@@ -58,7 +58,8 @@ import java.util.concurrent.TimeUnit;
  *              authenticator, the passkeys' provider) are made as they are wanted; the next is told of an account added
  *              meanwhile
  *   asleep     with the flag gms-sleeps: Windows suspends their process, its connection to this app ended ("asleep: their
- *              process may be suspended now"); a call made meanwhile is answered, by the same process, started again for this app
+ *              process may be suspended now"); a call made meanwhile is answered, by the same process, started again for this
+ *              app. Then the same over another channel, the first one closed
  *   stuck      with the flag gms-stuck: the same, but Windows does not let it run again; the call ends as if it were dead
  * and says "GmsUser: PASS", or "GmsUser: FAIL <why>".
  */
@@ -200,6 +201,14 @@ public class Main extends Activity {
             if (began - from > 60000) return "asleep: no call waited";
             Thread.sleep(100);
         }
+    }
+    /* This app's channel closed: its binding is made again by itself, over another. */
+    private String anotherChannel() throws Exception {
+        Object first = Class.forName("megler.Ipc").getMethod("connect", String.class, int.class).invoke(null, GMS, 1000);
+        first.getClass().getMethod("close").invoke(first);
+        if (!boundAgain.await(30, TimeUnit.SECONDS) || !unbound) return "asleep: another channel: bound " + (next != null) + ", told of the first one's end " + unbound;
+        Log.i(TAG, "asleep: another channel");
+        return null;
     }
     private String again(IBinder b, long token, PendingIntent theirs, Uri rows) throws Exception {
         final CountDownLatch died = new CountDownLatch(1);
@@ -630,6 +639,8 @@ public class Main extends Activity {
             if (why == null) why = observers(rows, v);
             if (why == null && flag("gms-ends")) why = again(b, token, theirs, rows);
             if (why == null && (flag("gms-sleeps") || flag("gms-stuck"))) why = asleep(b, token, flag("gms-stuck"));
+            if (why == null && flag("gms-sleeps")) why = anotherChannel();
+            if (why == null && flag("gms-sleeps")) why = asleep(next, token, false);
             if (why != null) { fail(why); return; }
             Log.i(TAG, "PASS");
         } catch (Throwable t) {

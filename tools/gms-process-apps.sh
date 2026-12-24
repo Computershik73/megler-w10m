@@ -20,7 +20,7 @@
 #                                                      and taken its channel's file away, answers it as it did the first
 #   tools/gms-process-apps.sh asleep [art]             Windows suspends their process, the client's connection to it ended (as it does
 #                                                      while the client is out of sight): the client has it started again, and it
-#                                                      goes on where it stood
+#                                                      goes on where it stood; and once more, over another channel of the client's
 #   tools/gms-process-apps.sh stuck [art]              the same, but Windows does not let their process run again: the client gives
 #                                                      the channel up, and its call ends
 #   tools/gms-process-apps.sh real <GmsCore.apk> [art] Google's own Play services, and gmsclient (their advertising ID),
@@ -140,14 +140,18 @@ elif [ "$MODE" = asleep ] || [ "$MODE" = stuck ]; then
   WINDOWS="$DATA/windows"; mkdir "$WINDOWS"; echo 2 > "$WINDOWS/state"
   MG_JAVA_BACKGROUND="$WINDOWS" MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
   client=$!
-  until grep -aq "GmsUser: asleep: their process may be suspended now" "$LOG" || ! kill -0 $client 2>/dev/null || grep -aq "GmsUser: FAIL" "$LOG"; do sleep 0.3; done
-  rm -f "$WINDOWS/start"
-  pkill -STOP -P $host; echo -1 > "$WINDOWS/state"
-  for i in $(seq 60); do [ -s "$WINDOWS/start" ] && break; sleep 0.5; done
-  restarted=$(cat "$WINDOWS/start" 2>/dev/null)
-  echo "started again for: ${restarted:-nothing: the client did not ask}"
-  sleep 1
-  [ "$MODE" = stuck ] || { pkill -CONT -P $host; echo 2 > "$WINDOWS/state"; }
+  suspended() { # <which time>
+    until [ "$(grep -ac "GmsUser: asleep: their process may be suspended now" "$LOG")" -ge $1 ] || ! kill -0 $client 2>/dev/null || grep -aq "GmsUser: FAIL" "$LOG"; do sleep 0.3; done
+    rm -f "$WINDOWS/start"
+    pkill -STOP -P $host; echo -1 > "$WINDOWS/state"
+    for i in $(seq 60); do [ -s "$WINDOWS/start" ] && break; sleep 0.5; done
+    restarted=$(cat "$WINDOWS/start" 2>/dev/null)
+    echo "started again for: ${restarted:-nothing: the client did not ask}"
+    sleep 1
+    [ "$MODE" = stuck ] || { pkill -CONT -P $host; echo 2 > "$WINDOWS/state"; }
+  }
+  suspended 1
+  [ "$MODE" = asleep ] && [ -n "$restarted" ] && { first=$restarted; suspended 2; [ "$first" != "$restarted" ] || restarted=; }
   until_said $client "$LOG" "$SAID"
   [ "$MODE" = stuck ] && pkill -CONT -P $host
   echo "client exit $?"
@@ -188,7 +192,7 @@ elif [ "$MODE" = again ]; then
     && grep -aqE "gmsuser ended: [1-9][0-9]* of its bindings here undone" "$HOSTLOG" && [ "$ran_here" = 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (channels' files left: $left; their code ran in the client: $ran_here)"
 elif [ "$MODE" = asleep ]; then
-  [ -n "$restarted" ] && grep -aq "GmsUser: asleep: ok" "$LOG" && grep -aq "GmsUser: PASS" "$LOG" && [ "$ran_here" = 0 ] \
+  [ -n "$restarted" ] && [ "$(grep -ac "GmsUser: asleep: ok" "$LOG")" -ge 2 ] && grep -aq "GmsUser: PASS" "$LOG" && [ "$ran_here" = 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (started again for: ${restarted:-nothing}; their code ran in the client: $ran_here)"
 elif [ "$MODE" = stuck ]; then
   [ -n "$restarted" ] && grep -aq "could not be started again, asked for 5 times: its channel is given up" "$LOG" && grep -aq "GmsUser: stuck: ok" "$LOG" \

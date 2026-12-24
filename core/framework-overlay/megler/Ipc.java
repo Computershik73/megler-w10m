@@ -897,7 +897,11 @@ public final class Ipc {
             }
             o.done.countDown();
         }
-        if (o.result != null) listen(o.result);
+        if (o.result == null) return;
+        // (Once it is among the channels to look after, and told whether or not one was looked after before: a keeper that finds none
+        // waits until it is told.)
+        if (o.result.request != null) { startKeeping(); keepNow(false); }
+        listen(o.result);
     }
 
     private static Connection openNow(String pkg, int timeoutMs) {
@@ -941,7 +945,6 @@ public final class Ipc {
         if (!finds) c.request = request;
         c.start();
         Peers.introduce(c);
-        if (!finds) startKeeping();
         Gsf.check();
         return c;
     }
