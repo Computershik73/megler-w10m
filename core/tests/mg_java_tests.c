@@ -5801,7 +5801,8 @@ static void app_results(int *at)
     expect_line("I/DataTest: app-results answered request=77 result=-1 authAccount=someone@example.com n=7 skipped=true", at, 30);
     /*
      * Then Android's Settings screens that Megler has (megler.SystemScreens), which the app opens: its own info (Force stop,
-     * Clear storage), which Back closes; then the accounts of a type it names, none, which Back closes too.
+     * Clear storage), which Back closes; then the accounts of a type it names, none, and the files received over Bluetooth, none,
+     * which Back closes too.
      */
     expect_line("D/Megler: launch megler.SystemScreens$AppInfo", at, 30);
     settle();
@@ -5814,6 +5815,11 @@ static void app_results(int *at)
     megler_key(4, true);
     megler_key(4, false);
     expect_line("D/Megler: finish megler.SystemScreens$Accounts", at, 30);
+    expect_line("D/Megler: launch megler.SystemScreens$BluetoothFiles", at, 30);
+    settle();
+    megler_key(4, true);
+    megler_key(4, false);
+    expect_line("D/Megler: finish megler.SystemScreens$BluetoothFiles", at, 30);
 }
 
 /*

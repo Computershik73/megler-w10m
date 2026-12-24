@@ -9179,6 +9179,14 @@ public class Main extends Activity {
             startActivity(new android.content.Intent("android.settings.SYNC_SETTINGS").putExtra("account_types", new String[] { "megler.test.none" }));
             return;
         }
+        if (sScreens == 3) {
+            /* (As Android 9's Settings opens it at Files received via Bluetooth.) */
+            sScreens = 4;
+            startActivity(new android.content.Intent("com.android.bluetooth.action.TransferHistory")
+                .setFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("direction", 1).putExtra("android.btopp.intent.extra.SHOW_ALL", true));
+            return;
+        }
         if (!sAnswered) return;
         sAnswered = false;
         File answer = new File("/data/megler-services/results/" + getPackageName() + "/" + Answer.class.getName() + ".json");
