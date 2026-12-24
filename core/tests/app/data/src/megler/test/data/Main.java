@@ -6890,6 +6890,48 @@ public class Main extends Activity {
             detail = "present=" + present + " read=" + text;
             return present && "avatar".equals(text) && file.delete();
         });
+        /*
+         * A CursorWindow through a parcel as the DataHolder of Google Play services writes its windows: the array in place, each
+         * item's length before it (their SafeParcelWriter.writeTypedArray), read back with createTypedArray. Its name, its start
+         * and every cell come, by their types; it is read only there, and stays as it is when the writer's is closed.
+         */
+        step("cursor-window-parcel", () -> {
+            android.database.CursorWindow w = new android.database.CursorWindow("games");
+            w.setNumColumns(5);
+            w.setStartPosition(3);
+            boolean filled = true;
+            for (int row = 3; row < 5; row++) {
+                filled &= w.allocRow() && w.putString("player " + row, row, 0) && w.putLong(1L << 40 | row, row, 1) && w.putDouble(row + 0.5, row, 2)
+                        && w.putBlob(new byte[] { (byte) row, -1 }, row, 3) && w.putNull(row, 4);
+            }
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeInt(1);
+            int at = p.dataPosition();
+            p.writeInt(1);
+            int from = p.dataPosition();
+            w.writeToParcel(p, 0);
+            int to = p.dataPosition();
+            p.setDataPosition(at);
+            p.writeInt(to - from);
+            p.setDataPosition(to);
+            p.writeString("after");
+            w.close();
+            p.setDataPosition(0);
+            android.database.CursorWindow[] all = p.createTypedArray(android.database.CursorWindow.CREATOR);
+            String after = p.readString();
+            p.recycle();
+            if (!filled || all == null || all.length != 1 || all[0] == null) { detail = "filled=" + filled + " windows=" + java.util.Arrays.toString(all); return false; }
+            android.database.CursorWindow r = all[0];
+            String name = String.valueOf(r);   // (its name first, as Android's)
+            detail = name + " from " + r.getStartPosition() + ", " + r.getNumRows() + " rows, then " + after;
+            if (r.getNumRows() != 2) return false;
+            detail += ": " + r.getString(4, 0) + ", " + r.getLong(4, 1) + ", " + r.getDouble(4, 2) + ", " + java.util.Arrays.toString(r.getBlob(4, 3)) + ", type " + r.getType(4, 4);
+            boolean cells = "player 4".equals(r.getString(4, 0)) && r.getLong(4, 1) == (1L << 40 | 4) && r.getDouble(4, 2) == 4.5
+                    && java.util.Arrays.equals(new byte[] { 4, -1 }, r.getBlob(4, 3)) && r.getType(4, 4) == android.database.Cursor.FIELD_TYPE_NULL;
+            boolean readOnly = !r.putLong(1, 3, 1) && !r.allocRow() && r.getLong(3, 1) == (1L << 40 | 3) && r.getNumRows() == 2;
+            detail += ", read only " + readOnly;
+            return name.startsWith("games ") && r.getStartPosition() == 3 && "after".equals(after) && cells && readOnly;
+        });
     }
 
     /**
