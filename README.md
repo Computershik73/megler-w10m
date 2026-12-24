@@ -328,7 +328,14 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
   developer packages doesn't stop them.
 - **a7ex-turcan**: TikTok Lite on a Lumia 830 -- video an app decodes itself handed over in one NEON pass, and its
   crash reporter's thread no longer spins ([#116](https://github.com/Computershik73/megler-w10m/pull/116),
-  [#117](https://github.com/Computershik73/megler-w10m/pull/117)).
+  [#117](https://github.com/Computershik73/megler-w10m/pull/117)); then faster sound, clocks and pictures drawn into pictures,
+  and less memory on phones with 1 GB ([#130](https://github.com/Computershik73/megler-w10m/pull/130) to
+  [#136](https://github.com/Computershik73/megler-w10m/pull/136)).
+- **Pedro1234-code**: Megler on Xbox ([docs/XBOX.md](docs/XBOX.md)) -- its picture, sign-in to the Device Portal, recovery
+  after the graphics device is lost -- a better translation of ARM64 code for x64, and the sound of games that wait for a
+  buffer's end without gaps ([#124](https://github.com/Computershik73/megler-w10m/pull/124),
+  [#128](https://github.com/Computershik73/megler-w10m/pull/128),
+  [#140](https://github.com/Computershik73/megler-w10m/pull/140)).
 - **airisu-dev**: Megler on ARM64 PCs with pointer authentication, where a C++ exception ended it
   ([#120](https://github.com/Computershik73/megler-w10m/pull/120)).
 - **Starkka15** ([Anuwp](https://github.com/Starkka15/anuwp)): Android 9's own runtime, ART, under Megler in place of
