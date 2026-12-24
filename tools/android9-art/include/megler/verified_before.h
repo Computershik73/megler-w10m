@@ -13,8 +13,9 @@
  * what is compiled is the same, byte for byte, as without one.
  *
  * The vdex has nothing of what the verifier asked about the app's own classes, which are what they were -- but for one the
- * class path has now as well, which is found there from now on, and for those that extend or implement it or another class
- * that is not what it was: whatever names one of them is verified again.
+ * class path has now as well, which is found there from now on, or no longer has; for one that cannot be loaded any more, as
+ * what it extends has become final; and for those that extend or implement a class that is not what it was. They and whatever
+ * names one of them are verified again.
  *
  * For that the compiler has to find the classes loaded that the verifier would have loaded for the methods it reads: the
  * type of an expression is known only where its class is there (ReferenceTypePropagation, LookupResolvedType). They are
@@ -31,9 +32,12 @@
 
 #include <algorithm>
 #include <atomic>
+#include <functional>
 #include <memory>
+#include <mutex>
 #include <unordered_map>
 #include <unordered_set>
+#include <utility>
 #include <vector>
 
 #include "art_field-inl.h"
@@ -52,6 +56,7 @@
 #include "mirror/class-inl.h"
 #include "mirror/class_loader.h"
 #include "mirror/dex_cache-inl.h"
+#include "scoped_thread_state_change-inl.h"
 #include "thread.h"
 #include "verifier/verifier_deps.h"
 
@@ -59,6 +64,8 @@ namespace art {
 
 class MeglerVerifiedBefore {
  public:
+  using Runner = std::function<void(size_t, const std::function<void(size_t)>&)>;
+
   // `deps`: what the earlier compile noted for `dex_files`. `notes`: what more, where they are quickened, or null. `ahead`: the
   // DEX files ahead of them on the class path, after the boot class path's. `compiles`: whether methods are compiled after this.
   MeglerVerifiedBefore(const std::vector<const DexFile*>& dex_files,
@@ -80,50 +87,34 @@ class MeglerVerifiedBefore {
     }
   }
 
-  size_t NumberOfFiles() const { return files_.size(); }
   // (Of DEX files that are compiled one by one a class may be asked for again with a later one's class loader.)
   uint32_t NumberTaken(uint32_t of) const { return std::min(taken_.load(std::memory_order_relaxed), of); }
 
-  // Asks what was noted for DEX file number `index` again. For each file once, by any thread.
-  void Ask(size_t index, Handle<mirror::ClassLoader> class_loader, Thread* self)
-      REQUIRES_SHARED(Locks::mutator_lock_) {
-    File& file = files_[index];
-    const DexFile& dex_file = *file.dex_file;
-    file.holds = deps_->MeglerWhatChanged(class_loader, dex_file, self, &file.changed) &&
-        (notes_ == nullptr || (notes_->unnamed == MeglerVerifierNotes::Unnamed() &&
-                               AskAncestry(notes_->files[index].ancestry, &file, class_loader, self)));
-    if (!file.holds) {
-      LOG(INFO) << "The earlier verification of " << dex_file.GetLocation() << " does not hold any more";
-      return;
+  // Before the classes of `dex_files` are verified, whose class loader is `class_loader`. What was noted of the class path is
+  // asked once for all DEX files, where each has a class loader of its own (quicken, verify) as well: it says nothing of which.
+  // What still holds goes over to `now`, the notes of this compile, as if noted by it.
+  void Ask(jobject class_loader, const std::vector<const DexFile*>& dex_files, verifier::VerifierDeps* now, const Runner& run)
+      REQUIRES(!Locks::mutator_lock_) {
+    if (deps_ != nullptr) {
+      run(files_.size(), [&](size_t index) { AskNoted(index, class_loader); });
+      GiveOver(now);
     }
-    std::vector<bool> not_verified(dex_file.NumTypeIds());
-    for (dex::TypeIndex type_idx : deps_->GetUnverifiedClasses(dex_file)) {
-      if (type_idx.index_ < not_verified.size()) {
-        not_verified[type_idx.index_] = true;
+    std::vector<std::pair<const DexFile*, uint32_t>> pieces;
+    for (const DexFile* dex_file : dex_files) {
+      for (uint32_t i = 0; i < dex_file->NumClassDefs(); i += kPiece) {
+        pieces.emplace_back(dex_file, i);
       }
     }
-    file.verified.resize(dex_file.NumClassDefs());
-    for (size_t i = 0; i != file.verified.size(); ++i) {
-      file.verified[i] = !not_verified[dex_file.GetClassDef(i).class_idx_.index_];
-    }
-    if (compiles_) {
-      file.loaded_types = MakeBits(dex_file.NumTypeIds());
-      file.loaded_fields = MakeBits(dex_file.NumFieldIds());
-      file.loaded_methods = MakeBits(dex_file.NumMethodIds());
-    }
-  }
-
-  // Once all have been asked: what still holds goes over to `now`, the notes of this compile, as if noted by it.
-  void GiveOver(verifier::VerifierDeps* now) {
-    const Descriptors changed = NotWhatTheyWere();
-    for (File& file : files_) {
+    lost_.clear();
+    run(pieces.size(), [&](size_t i) { AskOwn(*pieces[i].first, pieces[i].second, class_loader); });
+    for (const DexFile* dex_file : dex_files) {
+      File& file = *by_dex_file_.find(dex_file)->second;
       if (file.holds) {
-        now->MeglerTakeOver(deps_.get(), *file.dex_file, file.changed);
-        MarkChanged(&file, changed);
+        MarkChanged(&file, *now);
+        file.ready = true;
       }
       file.changed = verifier::VerifierDeps::MeglerChanged();
     }
-    deps_.reset();
   }
 
   // Whether `klass` is as good as verified. Then its methods are in `results`, where there are any, as the verifier puts them.
@@ -131,12 +122,13 @@ class MeglerVerifiedBefore {
       REQUIRES_SHARED(Locks::mutator_lock_) {
     const DexFile& dex_file = klass->GetDexFile();
     auto it = by_dex_file_.find(&dex_file);
-    if (it == by_dex_file_.end() || !it->second->holds) {
+    if (it == by_dex_file_.end() || !it->second->ready) {
       return false;
     }
     File& file = *it->second;
     const uint16_t class_def_index = klass->GetDexClassDefIndex();
-    if (class_def_index >= file.verified.size() || !file.verified[class_def_index]) {
+    if (class_def_index >= file.verified.size() || !file.verified[class_def_index] ||
+        (file.look && file.types[dex_file.GetClassDef(class_def_index).class_idx_.index_])) {
       return false;
     }
     const uint8_t* class_data = dex_file.GetClassData(dex_file.GetClassDef(class_def_index));
@@ -174,7 +166,9 @@ class MeglerVerifiedBefore {
 
   struct File {
     const DexFile* dex_file = nullptr;
+    bool all_types = false;       // `changed` has every class that is not what it was, whatever else holds.
     bool holds = false;           // What was noted holds, but for `changed`.
+    bool ready = false;           // It can be asked for its classes.
     bool look = false;            // Something did change.
     std::vector<bool> verified;   // By class definition: verified by the earlier compile.
     verifier::VerifierDeps::MeglerChanged changed;
@@ -190,6 +184,69 @@ class MeglerVerifiedBefore {
   };
 
   using Descriptors = std::unordered_set<const char*, HashDescriptor, SameDescriptor>;
+
+  static constexpr uint32_t kPiece = 256u;  // Classes asked for at a time.
+
+  // Asks what was noted for DEX file number `index` again. For each file once, by any thread.
+  void AskNoted(size_t index, jobject jclass_loader) REQUIRES(!Locks::mutator_lock_) {
+    ScopedObjectAccess soa(Thread::Current());
+    StackHandleScope<1> hs(soa.Self());
+    Handle<mirror::ClassLoader> class_loader(hs.NewHandle(soa.Decode<mirror::ClassLoader>(jclass_loader)));
+    File& file = files_[index];
+    const DexFile& dex_file = *file.dex_file;
+    file.holds = deps_->MeglerWhatChanged(class_loader, dex_file, soa.Self(), &file.changed);
+    file.all_types = file.changed.all_types &&
+        (notes_ == nullptr || (notes_->unnamed == MeglerVerifierNotes::Unnamed() &&
+                               AskAncestry(notes_->files[index].ancestry, &file, class_loader, soa.Self())));
+    if (!file.holds || !file.all_types) {
+      LOG(INFO) << "The earlier verification of " << dex_file.GetLocation() << " does not hold any more";
+      return;
+    }
+    std::vector<bool> not_verified(dex_file.NumTypeIds());
+    for (dex::TypeIndex type_idx : deps_->GetUnverifiedClasses(dex_file)) {
+      if (type_idx.index_ < not_verified.size()) {
+        not_verified[type_idx.index_] = true;
+      }
+    }
+    file.verified.resize(dex_file.NumClassDefs());
+    for (size_t i = 0; i != file.verified.size(); ++i) {
+      file.verified[i] = !not_verified[dex_file.GetClassDef(i).class_idx_.index_];
+    }
+    if (compiles_) {
+      file.loaded_types = MakeBits(dex_file.NumTypeIds());
+      file.loaded_fields = MakeBits(dex_file.NumFieldIds());
+      file.loaded_methods = MakeBits(dex_file.NumMethodIds());
+    }
+  }
+
+  // Once all have been asked. Where not all that changed is known none can be taken: another file's class may extend one that did.
+  void GiveOver(verifier::VerifierDeps* now) {
+    const bool all = std::all_of(files_.begin(), files_.end(), [](const File& file) { return file.all_types; });
+    changed_ = NotWhatTheyWere();
+    for (File& file : files_) {
+      file.holds = file.holds && all;
+      if (file.holds) {
+        now->MeglerTakeOver(deps_.get(), *file.dex_file, file.changed);
+      }
+    }
+    deps_.reset();
+  }
+
+  // Which of the DEX file's classes from number `begin` on cannot be loaded: goes to `lost_`.
+  void AskOwn(const DexFile& dex_file, uint32_t begin, jobject jclass_loader) REQUIRES(!Locks::mutator_lock_) {
+    ScopedObjectAccess soa(Thread::Current());
+    StackHandleScope<1> hs(soa.Self());
+    Handle<mirror::ClassLoader> class_loader(hs.NewHandle(soa.Decode<mirror::ClassLoader>(jclass_loader)));
+    ClassLinker* const class_linker = Runtime::Current()->GetClassLinker();
+    for (uint32_t i = begin, end = std::min(begin + kPiece, dex_file.NumClassDefs()); i != end; ++i) {
+      const char* const descriptor = dex_file.StringByTypeIdx(dex_file.GetClassDef(i).class_idx_);
+      if (class_linker->FindClass(soa.Self(), descriptor, class_loader) == nullptr) {
+        soa.Self()->ClearException();
+        std::lock_guard<std::mutex> hold(lock_);
+        lost_.insert(descriptor);
+      }
+    }
+  }
 
   // Says of which of the class path's classes the ancestry is another. False where nothing can be made of that.
   static bool AskAncestry(const std::vector<uint32_t>& ancestry,
@@ -234,8 +291,8 @@ class MeglerVerifiedBefore {
     return false;
   }
 
-  // The classes that are not what they were: those the notes say so of, those of the app the class path has now and had
-  // not, and every class of the app that extends or implements one of them.
+  // The classes that are not what they were: those the notes say so of (of which one may be the app's own now), those of the
+  // app the class path has now and had not, and every class of the app that extends or implements one of them.
   Descriptors NotWhatTheyWere() const {
     Descriptors changed;
     for (const File& file : files_) {
@@ -284,10 +341,16 @@ class MeglerVerifiedBefore {
 
   // What of the file is not what it was, for looking a class through. With a class goes all that names it: the fields and
   // the methods of it, a field of its type, a method that takes or gives one.
-  static void MarkChanged(File* file, const Descriptors& classes) {
+  void MarkChanged(File* file, const verifier::VerifierDeps& now) const {
     const verifier::VerifierDeps::MeglerChanged& changed = file->changed;
     const DexFile& dex_file = *file->dex_file;
-    file->types = TypesOf(dex_file, classes);
+    file->types = TypesOf(dex_file, changed_);
+    const std::vector<bool> lost = TypesOf(dex_file, lost_);
+    for (size_t i = 0; i != lost.size(); ++i) {
+      if (lost[i] && !now.MeglerNotFound(dex_file, dex::TypeIndex(i))) {  // (Else it could not be loaded then either.)
+        file->types[i] = true;
+      }
+    }
     const size_t types = std::count(file->types.begin(), file->types.end(), true);
     file->look = types != 0u || !changed.fields.empty() || !changed.methods.empty();
     if (!file->look) {
@@ -526,7 +589,10 @@ class MeglerVerifiedBefore {
   std::unique_ptr<verifier::VerifierDeps> deps_;
   const std::unique_ptr<MeglerVerifierNotes> notes_;
   const bool compiles_;
-  Descriptors ahead_;  // The classes ahead of the app's.
+  Descriptors ahead_;    // The classes ahead of the app's.
+  Descriptors changed_;  // NotWhatTheyWere().
+  std::mutex lock_;
+  Descriptors lost_;     // Of the DEX files verified next, the classes that cannot be loaded.
   std::vector<File> files_;
   std::unordered_map<const DexFile*, File*> by_dex_file_;
   std::atomic<uint32_t> taken_;

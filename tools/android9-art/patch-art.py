@@ -4622,6 +4622,7 @@ patch('runtime/verifier/verifier_deps.h', [
     std::vector<uint32_t> types;
     std::vector<uint32_t> fields;
     std::vector<uint32_t> methods;
+    bool all_types = false;  // Whether `types` has all there are.
   };
 
   // Asks what was noted for `dex_file` again, and says in `changed` what is no longer so. False where nothing can be made
@@ -4637,6 +4638,9 @@ patch('runtime/verifier/verifier_deps.h', [
   // Whether it was noted for `dex_file` that the type was found on the class path, ahead of the DEX files being compiled.
   bool MeglerFoundAhead(const DexFile& dex_file, dex::TypeIndex type_idx) const;
 
+  // Whether it was noted that it was not found at all.
+  bool MeglerNotFound(const DexFile& dex_file, dex::TypeIndex type_idx) const;
+
   // Takes from `before` what it noted for `dex_file`, but for what changed and for which classes were not verified: those
   // are looked at again. Nothing of the file may be noted here yet.
   void MeglerTakeOver(VerifierDeps* before, const DexFile& dex_file, const MeglerChanged& changed);
@@ -4644,20 +4648,27 @@ patch('runtime/verifier/verifier_deps.h', [
 ''', 'before'),
 ])
 patch('runtime/verifier/verifier_deps.cc', [
+    ('allflagsnoted', '''static constexpr uint32_t kAccVdexAccessFlags =
+    kAccPublic | kAccPrivate | kAccProtected | kAccStatic | kAccInterface;
+''', '''static constexpr uint32_t kAccVdexAccessFlags =
+    kAccPublic | kAccPrivate | kAccProtected | kAccStatic | kAccInterface |
+    kAccFinal | kAccAbstract;  // MEGLER: allflagsnoted -- a field to write, a class to make one of or to extend.
+''', 'replace'),
     ('whatchanged', '''bool VerifierDeps::VerifyDexFile(Handle<mirror::ClassLoader> class_loader,
 ''', '''// MEGLER: whatchanged -- each of `noted` asked by itself; false where too many are not what they were.
+static constexpr size_t kMeglerMost = 256u;
+
 template <typename T, typename Holds, typename IndexOf>
 static bool MeglerAskEach(const std::set<T>& noted,
                           Holds holds,
                           IndexOf index_of,
                           std::vector<uint32_t>* changed) NO_THREAD_SAFETY_ANALYSIS {
-  static constexpr size_t kMost = 256u;
   std::set<T> one;
   for (const T& entry : noted) {
     one.clear();
     one.insert(entry);
     if (!holds(one)) {
-      if (changed->size() == kMost) {
+      if (changed->size() == kMeglerMost) {
         return false;
       }
       changed->push_back(index_of(entry));
@@ -4671,15 +4682,25 @@ bool VerifierDeps::MeglerWhatChanged(Handle<mirror::ClassLoader> class_loader,
                                      Thread* self,
                                      MeglerChanged* changed) const {
   const DexFileDeps* deps = GetDexFileDeps(dex_file);
-  return deps != nullptr &&
-      MeglerAskEach(
-          deps->classes_,
-          [&](const std::set<ClassResolution>& one) NO_THREAD_SAFETY_ANALYSIS {
-            return VerifyClasses(class_loader, dex_file, one, self);
-          },
-          [](const ClassResolution& entry) { return entry.GetDexTypeIndex().index_; },
-          &changed->types) &&
-      MeglerAskEach(
+  if (deps == nullptr) {
+    return false;
+  }
+  ClassLinker* const class_linker = Runtime::Current()->GetClassLinker();
+  for (const ClassResolution& entry : deps->classes_) {
+    // (One found on the class path is to be there still: the DEX files may have one of the name themselves.)
+    const dex::TypeIndex type_idx = entry.GetDexTypeIndex();
+    mirror::Class* const klass =
+        FindClassAndClearException(class_linker, self, dex_file.StringByTypeIdx(type_idx), class_loader);
+    if (klass == nullptr ? entry.IsResolved()
+                         : !IsInClassPath(klass) || entry.GetAccessFlags() != GetAccessFlags(klass)) {
+      if (changed->types.size() == kMeglerMost) {
+        return false;
+      }
+      changed->types.push_back(type_idx.index_);
+    }
+  }
+  changed->all_types = true;
+  return MeglerAskEach(
           deps->fields_,
           [&](const std::set<FieldResolution>& one) NO_THREAD_SAFETY_ANALYSIS {
             return VerifyFields(class_loader, dex_file, one, self);
@@ -4706,6 +4727,11 @@ bool VerifierDeps::MeglerFoundAhead(const DexFile& dex_file, dex::TypeIndex type
   }
   auto it = deps->classes_.lower_bound(ClassResolution(type_idx, 0u));
   return it != deps->classes_.end() && it->GetDexTypeIndex() == type_idx && it->IsResolved();
+}
+
+bool VerifierDeps::MeglerNotFound(const DexFile& dex_file, dex::TypeIndex type_idx) const {
+  const DexFileDeps* deps = GetDexFileDeps(dex_file);
+  return deps != nullptr && deps->classes_.find(ClassResolution(type_idx, kUnresolvedMarker)) != deps->classes_.end();
 }
 
 void VerifierDeps::MeglerTakeOver(VerifierDeps* before, const DexFile& dex_file, const MeglerChanged& changed) {
@@ -4807,10 +4833,11 @@ class VerifierDepsTest;
 
 ''', 'before'),
     ('keepsbefore', '''  size_t max_arena_alloc_;
-''', '''  void MeglerAskBefore(jobject class_loader, verifier::VerifierDeps* now, TimingLogger* timings)
-      REQUIRES(!Locks::mutator_lock_);
+''', '''  void MeglerAskBefore(jobject class_loader,
+                       const std::vector<const DexFile*>& dex_files,
+                       verifier::VerifierDeps* now,
+                       TimingLogger* timings) REQUIRES(!Locks::mutator_lock_);
   std::unique_ptr<MeglerVerifiedBefore> megler_verified_before_;  // MEGLER: keepsbefore
-  bool megler_before_asked_ = false;
 ''', 'after'),
 ])
 patch('compiler/driver/compiler_driver.cc', [
@@ -4819,7 +4846,7 @@ patch('compiler/driver/compiler_driver.cc', [
 ''', 'after'),
     ('asksbefore', '''    Thread::Current()->SetVerifierDeps(verifier_deps);
     // Create per-thread VerifierDeps to avoid contention on the main one.
-''', '''    MeglerAskBefore(jclass_loader, verifier_deps, timings);  // MEGLER: asksbefore
+''', '''    MeglerAskBefore(jclass_loader, dex_files, verifier_deps, timings);  // MEGLER: asksbefore
 ''', 'before'),
     ('beforehere', '''void CompilerDriver::Verify(jobject jclass_loader,
 ''', '''// MEGLER: beforehere
@@ -4847,13 +4874,14 @@ void CompilerDriver::MeglerNoteVerified(jobject jclass_loader, MeglerVerifierNot
 }
 
 bool CompilerDriver::MeglerVerifiedByEarlier(mirror::Class* klass, VerificationResults* results) {
-  return megler_before_asked_ && megler_verified_before_->Verified(Thread::Current(), klass, results);
+  return megler_verified_before_ != nullptr && megler_verified_before_->Verified(Thread::Current(), klass, results);
 }
 
-// Once for all DEX files, several at a time -- where each has a class loader of its own (quicken, verify) as well: what was
-// noted says nothing of which.
-void CompilerDriver::MeglerAskBefore(jobject jclass_loader, verifier::VerifierDeps* now, TimingLogger* timings) {
-  if (megler_verified_before_ == nullptr || megler_before_asked_) {
+void CompilerDriver::MeglerAskBefore(jobject jclass_loader,
+                                     const std::vector<const DexFile*>& dex_files,
+                                     verifier::VerifierDeps* now,
+                                     TimingLogger* timings) {
+  if (megler_verified_before_ == nullptr) {
     return;
   }
   TimingLogger::ScopedTiming t("Ask Earlier Verification", timings);
@@ -4863,15 +4891,9 @@ void CompilerDriver::MeglerAskBefore(jobject jclass_loader, verifier::VerifierDe
                                  /* dex_file */ nullptr,
                                  dex_files_for_oat_file_,
                                  parallel_thread_pool_.get());
-  all.ForAllLambda(0u, megler_verified_before_->NumberOfFiles(), [this, jclass_loader](size_t index) {
-    ScopedObjectAccess soa(Thread::Current());
-    StackHandleScope<1> hs(soa.Self());
-    Handle<mirror::ClassLoader> class_loader(
-        hs.NewHandle(soa.Decode<mirror::ClassLoader>(jclass_loader)));
-    megler_verified_before_->Ask(index, class_loader, soa.Self());
-  }, parallel_thread_count_);
-  megler_verified_before_->GiveOver(now);
-  megler_before_asked_ = true;
+  megler_verified_before_->Ask(jclass_loader, dex_files, now, [&](size_t count, const std::function<void(size_t)>& fn) {
+    all.ForAllLambda(0u, count, [&fn](size_t index) { fn(index); }, parallel_thread_count_);
+  });
 }
 
 ''', 'before'),
@@ -4884,7 +4906,7 @@ void CompilerDriver::MeglerAskBefore(jobject jclass_loader, verifier::VerifierDe
     }
     Thread::Current()->SetVerifierDeps(nullptr);
     verifier_deps->MeglerForgetMemory();  // (memoryof, verifier_deps.h, says why)
-    if (megler_before_asked_ && dex_files.back() == dex_files_for_oat_file_.back()) {  // MEGLER: saysbefore
+    if (megler_verified_before_ != nullptr && dex_files.back() == dex_files_for_oat_file_.back()) {  // MEGLER: saysbefore
       uint32_t classes = 0u;
       for (const DexFile* dex_file : dex_files_for_oat_file_) {
         classes += dex_file->NumClassDefs();
