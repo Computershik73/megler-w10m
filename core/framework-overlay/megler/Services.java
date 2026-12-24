@@ -22,7 +22,8 @@
 // it is destroyed once nothing is bound to it either (destroyIfUnused); and it is bound as Android binds one, onBind once for
 // each intent, onUnbind as the last client of an intent goes, onRebind (Binding). A connection hears on the executor it was
 // bound with (OnExecutor). And a browser's Custom Tabs connection is Megler's (megler.CustomTabs), never a browser's own
-// service hosted here. Everything else is the original's, unchanged.
+// service hosted here. And an intent that names a service the app has not is for no service (find): it was for any other
+// whose filter has its action. Everything else is the original's, unchanged.
 package megler;
 
 import android.app.ActivityManager.RunningAppProcessInfo;
@@ -80,12 +81,10 @@ public final class Services {
     }
     /** One was started or stopped, or went into the foreground or out of it. */
     public static void changed() { Importance.changed(); }
+    /* The app's service an intent names, or the first whose filters take it (as megler.Broadcasts finds the receivers); null: none of the app's. */
     private static Manifest.Component find(Intent i) {
-        String pkg = i.getComponent() == null ? i.getPackage() : i.getComponent().getPackageName();
-        if (pkg != null && !pkg.equals(Native.packageName())) return null;
-        if (i.getComponent() != null) { for (Manifest.Component c : Manifest.services) if (c.name.equals(i.getComponent().getClassName())) return c; }
-        if (i.getAction() != null) for (Manifest.Component c : Manifest.services) for (Manifest.Filter f : c.filters) if (f.actions.contains(i.getAction())) return c;
-        return null;
+        java.util.List<Manifest.Component> found = Manifest.match(Manifest.services, i);
+        return found.isEmpty() ? null : found.get(0);
     }
     private static Service create(Manifest.Component c) throws Exception {
         Service s = sRunning.get(c.name);
