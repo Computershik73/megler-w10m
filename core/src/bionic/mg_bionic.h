@@ -309,10 +309,12 @@ void mg_pthread_set_stack_cap(u32 kb);
 u32 mg_pthread_stack_cap(void);
 /*
  * ART's threads' stacks committed as they grow, their top `kb` KB at first (mg_thread_stack_lazy; the flags
- * stack-commit-kb-<N>, stack-commit-whole), 0 whole as every other thread's; 256 on Windows.
+ * stack-commit-kb-<N>, stack-commit-whole), 0 whole as every other thread's; 256 on Windows, 64 on a weak phone
+ * (MG_AOT_WEAK_PHONE_MB or less).
  */
 void mg_pthread_set_stack_lazy(u32 kb);
 u32 mg_pthread_stack_lazy(void);
+u32 mg_pthread_stack_lazy_default(u64 physical);
 size_t mg_pthread_stack_cap_said(char *out, size_t cap);
 /* A thread id for `t`, which is the live thread of that id until mg_gthread_release_tid. */
 i32 mg_gthread_take_tid(mg_gthread *t);

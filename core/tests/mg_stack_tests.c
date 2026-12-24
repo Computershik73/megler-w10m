@@ -20,6 +20,7 @@
 #include <string.h>
 
 #include "../src/mg_base.h"
+#include "../src/bionic/mg_bionic.h"
 #include "../src/host/mg_host.h"
 
 static int t_checks, t_failed;
@@ -278,6 +279,7 @@ static void test_region_threads(void)
  * KB) is left as it was.
  */
 typedef struct lazy_run {
+    size_t top_kb;
     int laid, hole, bottom, read, moved, deep, small_left;
     u32 grown_before, grown_after;
 } lazy_run;
@@ -293,18 +295,19 @@ static MG_NOINLINE int lazy_frames(int n)
 static MG_HOSTCB void lazy_main(void *p)
 {
     lazy_run *r = (lazy_run *)p;
+    const size_t top = r->top_kb * KB;
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
     ULONG_PTR low = 0, high = 0;
     MEMORY_BASIC_INFORMATION m;
     volatile u8 *below;
     u32 laid = 0;
     mg_thread_stacks_lazy(&laid, &r->grown_before);
-    mg_thread_stack_lazy(256 * KB);
+    mg_thread_stack_lazy(top);
     GetCurrentThreadStackLimits(&low, &high);
-    r->laid = (ULONG_PTR)tib->StackLimit == high - 256 * KB;
-    r->hole = VirtualQuery((void *)(high - 256 * KB - 3 * 4096), &m, sizeof(m)) && m.State == MEM_RESERVE;
+    r->laid = (ULONG_PTR)tib->StackLimit == high - top;
+    r->hole = VirtualQuery((void *)(high - top - 3 * 4096), &m, sizeof(m)) && m.State == MEM_RESERVE;
     r->bottom = VirtualQuery((void *)(low + 32 * KB), &m, sizeof(m)) && m.State == MEM_COMMIT;
-    below = (volatile u8 *)(high - 256 * KB - 100 * KB);
+    below = (volatile u8 *)(high - top - 100 * KB);
     r->read = *below == 0;
     r->moved = (ULONG_PTR)tib->StackLimit <= (ULONG_PTR)below;
     r->deep = lazy_frames(150);
@@ -316,29 +319,42 @@ static MG_HOSTCB void lazy_small_main(void *p)
     lazy_run *r = (lazy_run *)p;
     NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
     void *was = tib->StackLimit;
-    mg_thread_stack_lazy(256 * KB);
+    mg_thread_stack_lazy(r->top_kb * KB);
     r->small_left = tib->StackLimit == was;
 }
 
 static void test_lazy_stack(void)
 {
-    lazy_run r;
-    mg_thread *t;
-    memset(&r, 0, sizeof(r));
-    t = mg_thread_start(lazy_main, &r, MB, "lazy stack");
-    CHECK(t != NULL);
-    if (t) mg_thread_join(t);
-    t = mg_thread_start(lazy_small_main, &r, 64 * KB, "lazy stack, small");
-    CHECK(t != NULL);
-    if (t) mg_thread_join(t);
-    CHECK(r.laid && r.hole && r.bottom);
-    CHECK(r.read && r.moved);
-    CHECK_INT(r.deep, 150);
-    CHECK(r.grown_after > r.grown_before);
-    CHECK(r.small_left);
-    say("  a stack committed as it grows: its top 256 KB and bottom 64 KB committed, the hole reserved %s, a read 100 KB below the "
-        "guard taken by the handler %s, 600 KB of frames %s, %u grows",
-        r.hole ? "yes" : "NO", r.read && r.moved ? "yes" : "NO", r.deep == 150 ? "yes" : "NO", (unsigned)(r.grown_after - r.grown_before));
+    static const size_t tops[] = { 256, 64 };
+    const u64 mb = (u64)1 << 20;
+    size_t i;
+    CHECK_INT((int)mg_pthread_stack_lazy_default(906 * mb), 64);
+    CHECK_INT((int)mg_pthread_stack_lazy_default(1536 * mb), 64);
+    CHECK_INT((int)mg_pthread_stack_lazy_default(1536 * mb + 1), 256);
+    CHECK_INT((int)mg_pthread_stack_lazy_default(1925 * mb), 256);
+    CHECK_INT((int)mg_pthread_stack_lazy_default(2929 * mb), 256);
+    CHECK_INT((int)mg_pthread_stack_lazy_default(0), 256);
+    for (i = 0; i < MG_COUNT(tops); i++) {
+        lazy_run r;
+        mg_thread *t;
+        memset(&r, 0, sizeof(r));
+        r.top_kb = tops[i];
+        t = mg_thread_start(lazy_main, &r, MB, "lazy stack");
+        CHECK(t != NULL);
+        if (t) mg_thread_join(t);
+        t = mg_thread_start(lazy_small_main, &r, 64 * KB, "lazy stack, small");
+        CHECK(t != NULL);
+        if (t) mg_thread_join(t);
+        CHECK(r.laid && r.hole && r.bottom);
+        CHECK(r.read && r.moved);
+        CHECK_INT(r.deep, 150);
+        CHECK(r.grown_after > r.grown_before);
+        CHECK(r.small_left);
+        say("  a stack committed as it grows: its top %u KB and bottom 64 KB committed, the hole reserved %s, a read 100 KB below the "
+            "guard taken by the handler %s, 600 KB of frames %s, %u grows",
+            (unsigned)r.top_kb, r.hole ? "yes" : "NO", r.read && r.moved ? "yes" : "NO", r.deep == 150 ? "yes" : "NO",
+            (unsigned)(r.grown_after - r.grown_before));
+    }
 }
 #endif
 

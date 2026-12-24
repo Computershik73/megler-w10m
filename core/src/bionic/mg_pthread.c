@@ -13,6 +13,7 @@
  * (ld/mg_tls.c) and an mg_gthread, which is also its pthread_t.
  */
 #include "mg_bionic.h"
+#include "../artvm/mg_aot.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../arm/mg_stubs.h"
 
@@ -801,13 +802,20 @@ u32 mg_pthread_stack_cap(void) { return g_stack_cap_kb; }
  * some 230 -- have stacks of 832 KB (ART's 768 KB for native code beside what the thread asked, artvm/mg_artvm.c), each
  * committed whole on Windows (mg_thread_whole_stack), while "by the most each has used: 32 KB or less 153, 64 38, 128 2":
  * about 190 MB of the Play Store's 1045 MB in Windows' count as it signed in to Google (0.1.0.957), where Android counts
- * the pages touched. Theirs are committed as they grow (mg_thread_stack_lazy): their top 256 KB, then as Windows' guard
- * page or the exception handler brings more. Other threads keep their stacks whole: an engine's (Unity's graphics thread
- * had a frame of 300 KB) may move sp further than any guard.
+ * the pages touched. Theirs are committed as they grow (mg_thread_stack_lazy): their top 256 KB (64 KB on a weak phone
+ * of MG_AOT_WEAK_PHONE_MB or less, where nearly all Java threads stay within 64 KB and Windows' 390 MB commit limit is
+ * tight), then as Windows' guard page or the exception handler brings more. Other threads keep their stacks whole: an
+ * engine's (Unity's graphics thread had a frame of 300 KB) may move sp further than any guard.
  */
 static volatile u32 g_stack_lazy_kb = MG_HOST_WINDOWS ? 256 : 0;
 void mg_pthread_set_stack_lazy(u32 kb) { g_stack_lazy_kb = kb; }
 u32 mg_pthread_stack_lazy(void) { return g_stack_lazy_kb; }
+
+u32 mg_pthread_stack_lazy_default(u64 physical)
+{
+    if (!MG_HOST_WINDOWS) return 0;
+    return physical && physical <= ((u64)MG_AOT_WEAK_PHONE_MB << 20) ? 64u : 256u;
+}
 
 static u32 stack_lazy_kb(const mg_lib *in)
 {
