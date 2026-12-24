@@ -96,7 +96,10 @@ class MeglerVerifiedBefore {
   void Ask(jobject class_loader, const std::vector<const DexFile*>& dex_files, verifier::VerifierDeps* now, const Runner& run)
       REQUIRES(!Locks::mutator_lock_) {
     if (deps_ != nullptr) {
-      run(files_.size(), [&](size_t index) { AskNoted(index, class_loader); });
+      run(files_.size(), [&](size_t index) {
+        FindHidden(&files_[index]);
+        AskNoted(index, class_loader);
+      });
       GiveOver(now);
     }
     std::vector<std::pair<const DexFile*, uint32_t>> pieces;
@@ -107,14 +110,14 @@ class MeglerVerifiedBefore {
     }
     lost_.clear();
     run(pieces.size(), [&](size_t i) { AskOwn(*pieces[i].first, pieces[i].second, class_loader); });
-    for (const DexFile* dex_file : dex_files) {
-      File& file = *by_dex_file_.find(dex_file)->second;
+    run(dex_files.size(), [&](size_t i) {
+      File& file = *by_dex_file_.find(dex_files[i])->second;
       if (file.holds) {
         MarkChanged(&file, *now);
         file.ready = true;
       }
       file.changed = verifier::VerifierDeps::MeglerChanged();
-    }
+    });
   }
 
   // Whether `klass` is as good as verified. Then its methods are in `results`, where there are any, as the verifier puts them.
@@ -171,6 +174,7 @@ class MeglerVerifiedBefore {
     bool ready = false;           // It can be asked for its classes.
     bool look = false;            // Something did change.
     std::vector<bool> verified;   // By class definition: verified by the earlier compile.
+    std::vector<const char*> hidden;  // Classes it defines that the class path has now and had not.
     verifier::VerifierDeps::MeglerChanged changed;
     std::vector<bool> types, fields, methods;  // By index in the file: not what it was (where `look`).
     Bits loaded_types, loaded_fields, loaded_methods;  // By index in the file: loaded already (where `compiles_`).
@@ -291,6 +295,16 @@ class MeglerVerifiedBefore {
     return false;
   }
 
+  void FindHidden(File* file) const {
+    const DexFile& dex_file = *file->dex_file;
+    for (uint32_t i = 0; i != dex_file.NumClassDefs(); ++i) {
+      const char* const descriptor = dex_file.StringByTypeIdx(dex_file.GetClassDef(i).class_idx_);
+      if (ahead_.find(descriptor) != ahead_.end() && !WasAhead(descriptor)) {
+        file->hidden.push_back(descriptor);
+      }
+    }
+  }
+
   // The classes that are not what they were: those the notes say so of (of which one may be the app's own now), those of the
   // app the class path has now and had not, and every class of the app that extends or implements one of them.
   Descriptors NotWhatTheyWere() const {
@@ -300,12 +314,7 @@ class MeglerVerifiedBefore {
       for (uint32_t i : file.changed.types) {
         changed.insert(dex_file.StringByTypeIdx(dex::TypeIndex(i)));
       }
-      for (uint32_t i = 0; i != dex_file.NumClassDefs(); ++i) {
-        const char* descriptor = dex_file.StringByTypeIdx(dex_file.GetClassDef(i).class_idx_);
-        if (ahead_.find(descriptor) != ahead_.end() && !WasAhead(descriptor)) {
-          changed.insert(descriptor);
-        }
-      }
+      changed.insert(file.hidden.begin(), file.hidden.end());
     }
     for (size_t before = 0u; changed.size() != before; ) {
       before = changed.size();
@@ -331,10 +340,30 @@ class MeglerVerifiedBefore {
   // By index: the file's types that are one of `classes`, or an array of one.
   static std::vector<bool> TypesOf(const DexFile& dex_file, const Descriptors& classes) {
     std::vector<bool> types(dex_file.NumTypeIds());
-    for (size_t i = 0; i != types.size() && !classes.empty(); ++i) {
-      const char* descriptor = dex_file.StringByTypeIdx(dex::TypeIndex(i));
-      types[i] = classes.find(descriptor) != classes.end() ||
-          (descriptor[0] == '[' && classes.find(descriptor + strspn(descriptor, "[")) != classes.end());
+    if (classes.empty()) {
+      return types;
+    }
+    // (They are in the order of their names, so that the arrays are the last.)
+    size_t i = types.size();
+    for (; i != 0u; --i) {
+      const char* const descriptor = dex_file.StringByTypeIdx(dex::TypeIndex(i - 1u));
+      if (descriptor[0] != '[') {
+        break;
+      }
+      types[i - 1u] = classes.find(descriptor) != classes.end() ||
+          classes.find(descriptor + strspn(descriptor, "[")) != classes.end();
+    }
+    if (classes.size() < i / 16u) {  // A few are looked for; else each name is.
+      for (const char* descriptor : classes) {
+        const DexFile::TypeId* const type_id = dex_file.FindTypeId(descriptor);
+        if (type_id != nullptr) {
+          types[dex_file.GetIndexForTypeId(*type_id).index_] = true;
+        }
+      }
+    } else {
+      while (i-- != 0u) {
+        types[i] = classes.find(dex_file.StringByTypeIdx(dex::TypeIndex(i))) != classes.end();
+      }
     }
     return types;
   }
