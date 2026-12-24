@@ -1414,6 +1414,7 @@ ANGLE's functions. This layer adds the display, the window, and the float adapte
   when the graphics processor may have drawn into it; an unlock after writing
   uploads what was written. A buffer is laid out as Android's `GraphicBuffer`
   is on 32-bit ARM, its `ANativeWindowBuffer` two words in, where ANGLE looks.
+  Its formats have one plane each, which `AHardwareBuffer_lockPlanes` gives.
   Chromium's WebView draws a page's canvases and WebGL into them.
 
 *Proven:* the EGL and GLES plumbing, against a stand-in; and on a phone, that ANGLE
