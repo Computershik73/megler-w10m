@@ -9,6 +9,10 @@
     <style name="SharedElement">
         <item name="android:transitionName">by-style</item>
     </style>
+    <!-- Animations.java: the theme that res/animator/parts.xml asks for its colour. -->
+    <style name="AccentTheme">
+        <item name="android:colorAccent">#FF123456</item>
+    </style>
     <!-- Main's step "theme-switch": the style a context is switched to after its theme was made. -->
     <style name="SwitchedTheme">
         <item name="android:colorForeground">#FF333333</item>

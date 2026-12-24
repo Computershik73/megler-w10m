@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Animations.java: 0.0625 at the half. -->
+<accelerateInterpolator xmlns:android="http://schemas.android.com/apk/res/android" android:factor="2" />

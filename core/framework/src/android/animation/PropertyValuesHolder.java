@@ -74,9 +74,10 @@ public class PropertyValuesHolder implements Cloneable {
     public static <V> PropertyValuesHolder ofMultiInt(String name, TypeConverter<V, int[]> c, TypeEvaluator<V> e, V... v) { return new PropertyValuesHolder(name).multi(c, e, v); }
     public static <T> PropertyValuesHolder ofMultiFloat(String name, TypeConverter<T, float[]> c, TypeEvaluator<T> e, Keyframe... k) { return new PropertyValuesHolder(name).multi(c, e, k); }
     public static <T> PropertyValuesHolder ofMultiInt(String name, TypeConverter<T, int[]> c, TypeEvaluator<T> e, Keyframe... k) { return new PropertyValuesHolder(name).multi(c, e, k); }
-    /* One coordinate of a path's points (ObjectAnimator.ofFloat and ofInt of two properties and a path). */
-    static PropertyValuesHolder ofCoordinate(String name, Property p, Path path, boolean y, boolean asInt) {
+    /* One coordinate of a path's points (ObjectAnimator.ofFloat and ofInt of two properties and a path), `error` at most from it. */
+    static PropertyValuesHolder ofCoordinate(String name, Property p, Path path, boolean y, boolean asInt, float error) {
         PropertyValuesHolder h = (p != null ? new PropertyValuesHolder(p) : new PropertyValuesHolder(name)).along(path, null);
+        if (error != 0.5f) h.mPath = path.approximate(error);
         h.mAxis = y ? 2 : 1;
         h.mKind = asInt ? INT : FLOAT;
         h.mType = asInt ? int.class : float.class;

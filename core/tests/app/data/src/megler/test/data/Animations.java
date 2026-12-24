@@ -1,6 +1,7 @@
 package megler.test.data;
 
 import android.animation.Animator;
+import android.animation.AnimatorInflater;
 import android.animation.AnimatorListenerAdapter;
 import android.animation.AnimatorSet;
 import android.animation.ArgbEvaluator;
@@ -14,6 +15,7 @@ import android.animation.PropertyValuesHolder;
 import android.animation.TimeAnimator;
 import android.animation.TimeInterpolator;
 import android.animation.ValueAnimator;
+import android.content.Context;
 import android.graphics.Path;
 import android.os.Handler;
 import android.os.Looper;
@@ -35,7 +37,7 @@ final class Animations {
     private static Choreographer.FrameCallback frames;
     private static Method lock;
 
-    static String all() throws Exception {
+    static String all(final Context c) throws Exception {
         final StringBuilder bad = new StringBuilder();
         Thread t = new Thread(() -> {
             try {
@@ -54,6 +56,8 @@ final class Animations {
                 setsOdd(bad);
                 times(bad);
                 small(bad);
+                xml(bad, c);
+                curves(bad, c);
             } catch (Throwable e) {
                 bad.append(e);
                 for (StackTraceElement s : e.getStackTrace()) bad.append(" < ").append(s);
@@ -274,8 +278,9 @@ final class Animations {
     /** Something with properties: public setters, one that is not, one of two numbers, and one named by itself. */
     public static class Thing {
         float alpha = 3, x, y, hidden;
-        int left, top;
+        int left, top, count, tint = 0xff000000;
         String label = "10";
+        Object shape;
         public void setAlpha(float v) { alpha = v; }
         public float getAlpha() { return alpha; }
         public void setX(float v) { x = v; }
@@ -285,6 +290,11 @@ final class Animations {
         public void setXY(float nx, float ny) { x = nx; y = ny; }
         public void move(int l, int t) { left = l; top = t; }
         public void setSpot(float[] p) { x = p[0]; y = p[1]; }
+        public void setCount(int c) { count = c; }
+        public int getCount() { return count; }
+        public void setTint(int c) { tint = c; }
+        public int getTint() { return tint; }
+        public void setShape(Object s) { shape = s; }
     }
     private static final Property<Thing, String> LABEL = new Property<Thing, String>(String.class, "label") {
         @Override public String get(Thing t) { return t.label; }
@@ -652,6 +662,49 @@ final class Animations {
         try { AnimationUtils.class.getMethod("unlockAnimationClock").invoke(null); } catch (Exception e) { bad.append(e); }
         long after = AnimationUtils.currentAnimationTimeMillis();
         is(bad, "the animations' clock let go", true, after != before && Math.abs(after - android.os.SystemClock.uptimeMillis()) < 5000);
+    }
+
+    private static ObjectAnimator load(Context c, int id, Thing t) {
+        ObjectAnimator a = (ObjectAnimator) AnimatorInflater.loadAnimator(c, id);
+        a.setTarget(t);
+        return a;
+    }
+    /* What the test app's res/animator has, read and moved to a place. */
+    private static void xml(StringBuilder bad, Context c) throws Exception {
+        Thing t = new Thing();
+        ObjectAnimator a = load(c, R.animator.keyframes, t);
+        t.tint = 0xff204060;
+        StringBuilder seen = new StringBuilder();
+        for (float f : new float[] { 0, 0.125f, 0.25f, 0.375f, 0.625f, 0.75f, 0.875f, 1 }) { a.setCurrentFraction(f); seen.append(Math.round(t.x * 10) / 10f).append('/').append(t.count).append(' '); }
+        is(bad, "keyframes from XML", "0.0/0 8.0/12 10.0/25 15.0/37 30.0/62 40.0/75 20.0/87 0.0/100  1000 ff204060", seen + " " + a.getDuration() + " " + Integer.toHexString(t.tint));
+        load(c, R.animator.along, t).setCurrentFraction(0.75f);
+        is(bad, "along a path from XML", "100.0 50.0", t.x + " " + t.y);
+        load(c, R.animator.morph, t).setCurrentFraction(0.5f);
+        Path half = (Path) t.shape.getClass().getMethod("path").invoke(t.shape);
+        near(bad, "half way between two shapes", 20, new android.graphics.PathMeasure(half, false).getLength());
+        String refused = "read";
+        try { AnimatorInflater.loadAnimator(c, R.animator.wrong_morph); } catch (android.view.InflateException e) { refused = e.getMessage(); }
+        is(bad, "shapes that do not match", " Can't morph from M0,0 L10,0 to M0,0 H10", refused);
+
+        Context themed = new android.view.ContextThemeWrapper(c, R.style.AccentTheme);
+        AnimatorSet s = (AnimatorSet) AnimatorInflater.loadAnimator(themed, R.animator.parts);
+        AnimatorSet inner = (AnimatorSet) s.getChildAnimations().get(1);
+        is(bad, "a set from XML", "2 3 550 200", s.getChildAnimations().size() + " " + inner.getChildAnimations().size() + " " + s.getTotalDuration() + " " + inner.getTotalDuration());
+        t.y = t.count = 0;
+        inner.setTarget(t);
+        inner.start();
+        inner.end();
+        float size = 30 * c.getResources().getDisplayMetrics().density;
+        is(bad, "its values", "ff123456 " + size + " " + (int) size, Integer.toHexString(t.tint) + " " + t.y + " " + t.count);
+    }
+    private static void curves(StringBuilder bad, Context c) {
+        near(bad, "a curve by a path", 0.8, AnimationUtils.loadInterpolator(c, R.interpolator.by_path).getInterpolation(0.5f));
+        near(bad, "a curve by its points", 0.5, AnimationUtils.loadInterpolator(c, R.interpolator.by_points).getInterpolation(0.5f));
+        near(bad, "a curve by its points, early", 0.03, AnimationUtils.loadInterpolator(c, R.interpolator.by_points).getInterpolation(0.2f));
+        near(bad, "a curve with a factor", 0.0625, AnimationUtils.loadInterpolator(c, R.interpolator.fourth_power).getInterpolation(0.5f));
+        android.view.animation.Animation in = AnimationUtils.makeInAnimation(c, true), out = AnimationUtils.makeOutAnimation(c, false), child = AnimationUtils.makeInChildBottomAnimation(c);
+        is(bad, "Android's own ways in and out", "AnimationSet AnimationSet AnimationSet DecelerateInterpolator AccelerateInterpolator", in.getClass().getSimpleName() + " " + out.getClass().getSimpleName()
+            + " " + child.getClass().getSimpleName() + " " + in.getInterpolator().getClass().getSimpleName() + " " + out.getInterpolator().getClass().getSimpleName());
     }
 
     /*

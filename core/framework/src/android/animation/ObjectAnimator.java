@@ -34,7 +34,7 @@ public final class ObjectAnimator extends ValueAnimator {
     public static ObjectAnimator ofInt(Object t, String x, String y, Path path) { return along(t, x, null, y, null, path, true); }
     public static <T> ObjectAnimator ofInt(T t, Property<T, Integer> x, Property<T, Integer> y, Path path) { return along(t, null, x, null, y, path, true); }
     private static ObjectAnimator along(Object t, String xName, Property x, String yName, Property y, Path path, boolean asInt) {
-        return ofPropertyValuesHolder(t, PropertyValuesHolder.ofCoordinate(xName, x, path, false, asInt), PropertyValuesHolder.ofCoordinate(yName, y, path, true, asInt));
+        return ofPropertyValuesHolder(t, PropertyValuesHolder.ofCoordinate(xName, x, path, false, asInt, 0.5f), PropertyValuesHolder.ofCoordinate(yName, y, path, true, asInt, 0.5f));
     }
     public static ObjectAnimator ofObject(Object t, String n, TypeConverter<PointF, ?> c, Path path) { return ofPropertyValuesHolder(t, PropertyValuesHolder.ofObject(n, c, path)); }
     public static <T, V> ObjectAnimator ofObject(T t, Property<T, V> p, TypeConverter<PointF, V> c, Path path) { return ofPropertyValuesHolder(t, PropertyValuesHolder.ofObject(p, c, path)); }

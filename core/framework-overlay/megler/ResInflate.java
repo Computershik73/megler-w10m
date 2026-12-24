@@ -1,14 +1,12 @@
 // Overlay of core/framework/src/megler/ResInflate.java (tools/build-framework.sh).
-// It differs in five places. The mask layer of a <ripple> is handed to the RippleDrawable before it is left out of the
+// It differs in these places. The mask layer of a <ripple> is handed to the RippleDrawable before it is left out of the
 // layers that are drawn. And an <adaptive-icon> is an AdaptiveIconDrawable (its background, foreground and monochrome
 // layers), where it was a LayerDrawable of its layers: launchers ask an icon whether it is adaptive, and draw it masked.
 // And an <inset>'s insets may be fractions of the drawable's bounds ("10%"), as Android 8 and later read them
 // (InsetDrawable.getInset: the value's type first, then a fraction or a dimension); the original read every one with
 // getDimensionPixelOffset, which throws for a fraction, and WhatsApp's adaptive icon, whose foreground is inset by 0.01%,
 // ended the app where its Appearance screen showed it (android/graphics/drawable/InsetDrawable.java says more).
-// And an animator's XML is read as Android's AnimatorInflater reads it: an element that is no animator's (a view animation's
-// <alpha>, say) is "Unknown animator name", thrown, where the original made a ValueAnimator of anything (animatorElement says
-// what that did to Messenger's first-run screen).
+// And animators are read by android.animation.AnimatorInflater, and an easing curve by its own class.
 // And a view animation's XML gives the animation what its attributes say and nothing else, as Android's Animation and
 // AnimationSet read it: a <set> hands its animations only what it was given itself (AnimationSet), so its startOffset,
 // fillBefore, fillAfter and repeatMode are set only where the XML has them -- and its duration: the original gave every
@@ -45,7 +43,7 @@ import android.view.animation.*;
 import java.util.ArrayList;
 import org.xmlpull.v1.XmlPullParser;
 
-/** Resources' XML files made into objects: drawables, colour selectors, view animations, animators, interpolators, font families. */
+/** Resources' XML files made into objects: drawables, colour selectors, view animations, interpolators, font families. */
 public final class ResInflate {
     private ResInflate() {}
 
@@ -640,106 +638,33 @@ public final class ResInflate {
         if (ta.hasValue(S.Animation_repeatMode)) a.setRepeatMode(ta.getInt(S.Animation_repeatMode, Animation.RESTART));
         int interp = ta.getResourceId(S.Animation_interpolator, 0);
         ta.recycle();
-        if (interp != 0) { try { a.setInterpolator(interpolator(r, r.getAnimation(interp))); } catch (Exception e) {} }
+        if (interp != 0) { try { a.setInterpolator(interpolator(r, null, r.getAnimation(interp))); } catch (Exception e) {} }
     }
-    public static android.view.animation.Interpolator interpolator(Resources r, XmlPullParser p) {
+    /*
+     * An easing curve's XML: each class reads its own attributes, by the theme where there is one. (A <pathInterpolator> with a
+     * path was a curve of control points it does not have: wrong in 31 of 32 apps.)
+     */
+    public static android.view.animation.Interpolator interpolator(Resources r, Resources.Theme t, XmlPullParser p) {
         try {
             toStart(p);
             AttributeSet set = as(p);
-            String n = p.getName();
-            switch (n) {
+            switch (p.getName()) {
             case "linearInterpolator": return new LinearInterpolator();
-            case "accelerateInterpolator": { TypedArray a = r.obtainAttributes(set, S.AccelerateInterpolator); float f = a.getFloat(S.AccelerateInterpolator_factor, 1); a.recycle(); return new AccelerateInterpolator(f); }
-            case "decelerateInterpolator": { TypedArray a = r.obtainAttributes(set, S.DecelerateInterpolator); float f = a.getFloat(S.DecelerateInterpolator_factor, 1); a.recycle(); return new DecelerateInterpolator(f); }
+            case "accelerateInterpolator": return new AccelerateInterpolator(r, t, set);
+            case "decelerateInterpolator": return new DecelerateInterpolator(r, t, set);
             case "accelerateDecelerateInterpolator": return new AccelerateDecelerateInterpolator();
-            case "overshootInterpolator": { TypedArray a = r.obtainAttributes(set, S.OvershootInterpolator); float f = a.getFloat(S.OvershootInterpolator_tension, 2); a.recycle(); return new OvershootInterpolator(f); }
-            case "anticipateInterpolator": { TypedArray a = r.obtainAttributes(set, S.AnticipateInterpolator); float f = a.getFloat(S.AnticipateInterpolator_tension, 2); a.recycle(); return new AnticipateInterpolator(f); }
-            case "anticipateOvershootInterpolator": { TypedArray a = r.obtainAttributes(set, S.AnticipateOvershootInterpolator); float f = a.getFloat(S.AnticipateOvershootInterpolator_tension, 2), e = a.getFloat(S.AnticipateOvershootInterpolator_extraTension, 1.5f); a.recycle(); return new AnticipateOvershootInterpolator(f, e); }
+            case "overshootInterpolator": return new OvershootInterpolator(r, t, set);
+            case "anticipateInterpolator": return new AnticipateInterpolator(r, t, set);
+            case "anticipateOvershootInterpolator": return new AnticipateOvershootInterpolator(r, t, set);
             case "bounceInterpolator": return new BounceInterpolator();
-            case "cycleInterpolator": { TypedArray a = r.obtainAttributes(set, S.CycleInterpolator); float f = a.getFloat(S.CycleInterpolator_cycles, 1); a.recycle(); return new CycleInterpolator(f); }
-            case "pathInterpolator": {
-                TypedArray a = r.obtainAttributes(set, S.PathInterpolator);
-                float x1 = a.getFloat(S.PathInterpolator_controlX1, 0), y1 = a.getFloat(S.PathInterpolator_controlY1, 0);
-                boolean cubic = a.hasValue(S.PathInterpolator_controlX2);
-                float x2 = a.getFloat(S.PathInterpolator_controlX2, 0), y2 = a.getFloat(S.PathInterpolator_controlY2, 0);
-                a.recycle();
-                return cubic ? new PathInterpolator(x1, y1, x2, y2) : new PathInterpolator(x1, y1);
+            case "cycleInterpolator": return new CycleInterpolator(r, t, set);
+            case "pathInterpolator": return new PathInterpolator(r, t, set);
+            default: throw new RuntimeException("Unknown interpolator name: " + p.getName());
             }
-            default: return new AccelerateDecelerateInterpolator();
-            }
-        } catch (Exception e) { return new AccelerateDecelerateInterpolator(); }
-    }
-
-    // =============================================================== animators
-    public static android.animation.Animator animator(Resources r, XmlPullParser p) {
-        try { toStart(p); return animatorElement(r, p); }
-        catch (RuntimeException e) { throw e; } catch (Exception e) { throw new Resources.NotFoundException("animator: " + e); }
-    }
-    /*
-     * An element of an animator's XML, as Android's AnimatorInflater.createAnimatorFromXml takes it: <set>, <objectAnimator>
-     * and <animator> are animators, a <propertyValuesHolder> standing where an animator would is none (null: a set leaves it
-     * out), and any other element is "Unknown animator name", thrown -- a view animation's <alpha>, <translate>, <scale> or
-     * <rotate>, alone or in a <set>. AndroidX's fragments count on that throw: an animation resource whose type is not named
-     * "anim" is tried as an animator first and taken as a view animation when that fails (FragmentAnim.loadAnimation), and
-     * Facebook's apps name the type of theirs "anim.2". This made a ValueAnimator of anything, so Messenger's fragments, which
-     * come in with an <alpha> of 200 ms, came in by an animator that animates nothing: a fragment waits for its animator's end
-     * before it is resumed (SpecialEffectsController), where a view animation lets it be resumed at once. The step of
-     * Messenger's first-run screen that asks to import the contacts opens its Bloks screen from onActivityCreated and only
-     * learns it did in onPause; paused 50 ms later by that screen, before its animator was over, it never was resumed, so never
-     * paused, and on coming back it did not move on: the screen stayed until Back (0.1.0.673).
-     */
-    private static android.animation.Animator animatorElement(Resources r, XmlPullParser p) throws Exception {
-        AttributeSet set = as(p);
-        String n = p.getName();
-        if ("set".equals(n)) {
-            TypedArray a = r.obtainAttributes(set, S.AnimatorSet);
-            boolean seq = a.getInt(S.AnimatorSet_ordering, 0) == 1;
-            a.recycle();
-            ArrayList<android.animation.Animator> kids = new ArrayList<>();
-            int depth = p.getDepth() + 1, tt;
-            while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
-                if (tt == XmlPullParser.START_TAG && p.getDepth() == depth) {
-                    android.animation.Animator kid = animatorElement(r, p);
-                    if (kid != null) kids.add(kid);
-                }
-            }
-            android.animation.AnimatorSet s = new android.animation.AnimatorSet();
-            if (seq) s.playSequentially(kids); else s.playTogether(kids);
-            return s;
+        } catch (Exception e) {
+            android.util.Log.w("Megler", "an interpolator's XML cannot be read, the usual curve stands in for it: " + e);
+            return new AccelerateDecelerateInterpolator();
         }
-        if ("propertyValuesHolder".equals(n)) { skip(p); return null; }
-        if (!"objectAnimator".equals(n) && !"animator".equals(n)) throw new RuntimeException("Unknown animator name: " + n);
-        TypedArray a = r.obtainAttributes(set, S.Animator);
-        TypedArray pa = r.obtainAttributes(set, S.PropertyAnimator);
-        int vt = a.getInt(S.Animator_valueType, 0);   // 0 float, 1 int, 2 path, 3 color
-        TypedValue from = a.peekValue(S.Animator_valueFrom), to = a.peekValue(S.Animator_valueTo);
-        if (from != null && from.isColorType() || to != null && to.isColorType()) vt = 3;
-        android.animation.ValueAnimator va;
-        if ("objectAnimator".equals(n)) { android.animation.ObjectAnimator oa = new android.animation.ObjectAnimator(); oa.setPropertyName(pa.getString(S.PropertyAnimator_propertyName)); va = oa; }
-        else va = new android.animation.ValueAnimator();
-        if (vt == 1 || vt == 3) {
-            int f = from != null ? from.data : 0, t = to != null ? to.data : 0;
-            if (from != null && to != null) va.setIntValues(f, t); else if (to != null) va.setIntValues(t); else va.setIntValues(f);
-            if (vt == 3) va.setEvaluator(android.animation.ArgbEvaluator.getInstance());
-        } else {
-            float f = val(from, r), t = val(to, r);
-            if (from != null && to != null) va.setFloatValues(f, t); else if (to != null) va.setFloatValues(t); else va.setFloatValues(f);
-        }
-        va.setDuration(a.getInt(S.Animator_duration, 300));
-        va.setStartDelay(a.getInt(S.Animator_startOffset, 0));
-        va.setRepeatCount(a.getInt(S.Animator_repeatCount, 0));
-        va.setRepeatMode(a.getInt(S.Animator_repeatMode, android.animation.ValueAnimator.RESTART));
-        int interp = a.getResourceId(S.Animator_interpolator, 0);
-        a.recycle(); pa.recycle();
-        if (interp != 0) { try { va.setInterpolator(interpolator(r, r.getAnimation(interp))); } catch (Exception e) {} }
-        skip(p);
-        return va;
-    }
-    private static float val(TypedValue v, Resources r) {
-        if (v == null) return 0;
-        if (v.type == TypedValue.TYPE_FLOAT) return v.getFloat();
-        if (v.type == TypedValue.TYPE_DIMENSION) return v.getDimension(r.getDisplayMetrics());
-        return v.data;
     }
 
     // =============================================================== fonts

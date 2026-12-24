@@ -1,0 +1,20 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Animations.java: three properties at once. The first by keyframes, some of which say when and some not (they lie at 0, 0.25,
+     0.5, 0.75 and 1), one with a curve of its own; the second an int; the third a colour whose first keyframe stands at the
+     half, so that it comes from what the property is. -->
+<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="1000"
+    android:interpolator="@android:anim/linear_interpolator">
+    <propertyValuesHolder android:propertyName="x">
+        <keyframe android:value="0" />
+        <keyframe android:value="10" android:interpolator="@interpolator/by_path" />
+        <keyframe android:value="20" />
+        <keyframe android:fraction="0.75" android:value="40" />
+        <keyframe android:value="0" />
+    </propertyValuesHolder>
+    <propertyValuesHolder android:propertyName="count" android:valueType="intType" android:valueFrom="0" android:valueTo="100" />
+    <propertyValuesHolder android:propertyName="tint">
+        <keyframe android:fraction="0.5" android:value="#ff204060" />
+        <keyframe android:fraction="0.75" android:value="#ff204060" />
+    </propertyValuesHolder>
+</objectAnimator>

@@ -947,8 +947,6 @@ public class Resources {
 
     // ---- animations (megler.ResInflate)
     public android.view.animation.Animation meglerLoadAnimation(int id) { return megler.ResInflate.animation(this, getAnimation(id)); }
-    public android.view.animation.Interpolator meglerLoadInterpolator(int id) { return megler.ResInflate.interpolator(this, getAnimation(id)); }
-    public android.animation.Animator meglerLoadAnimator(int id) { return megler.ResInflate.animator(this, getAnimation(id)); }
 
     // ---- themes and attributes
     public final Theme newTheme() {

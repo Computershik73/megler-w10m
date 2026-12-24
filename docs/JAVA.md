@@ -10116,9 +10116,10 @@ on a looper thread of its own and takes it back with `next()`.
   (Settings, Chats, Theme) ended the app: "Can't convert value at index 6 to
   dimension: type=0x6" (0.1.0.671). The data app's step "inset-fraction"
   inflates such insets and measures what they give.
-- `megler/ResInflate.java`, a few lines: an animator's XML is read as
-  Android's `AnimatorInflater` reads it, and an element that is no
-  animator's -- a view animation's `<alpha>`, `<translate>`, `<scale>` or
+- `android/animation/AnimatorInflater.java` (in `src`): an animator's XML
+  is read as Android's reads it, by the theme, with `<propertyValuesHolder>`
+  and `<keyframe>`, one path turned into another, and two properties moved
+  along a path; and an element that is no animator's -- a view animation's `<alpha>`, `<translate>`, `<scale>` or
   `<rotate>`, alone or in a `<set>` -- is "Unknown animator name", thrown.
   The inflater made a `ValueAnimator` of anything. AndroidX's fragments try
   an animation resource as an animator first when its type is not named
