@@ -115,6 +115,9 @@ u32 mg_views_high_made(void) { return 0; }
 
 /* (Code runs from a Mach memory entry's views as they are: mg_section_create's.) */
 mg_section *mg_section_create_code(u64 size) { return mg_section_create(size); }
+mg_section *mg_section_create_code_demand(u64 size) { return mg_section_create_code(size); }
+bool mg_section_commit_write(mg_section *s, void *p, size_t size) { (void)s; (void)p; (void)size; return true; }
+bool mg_section_expose(mg_section *s, void *p, size_t size, int prot) { (void)s; return mg_mem_protect(p, size, prot); }
 
 mg_section *mg_section_create(u64 size)
 {

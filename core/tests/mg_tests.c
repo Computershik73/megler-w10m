@@ -4968,6 +4968,45 @@ static void test_shm_lazy(void)
     if (p && p != (u8 *)(mg_addr)-1) munmap_(p, MB);
     if (q && q != (u8 *)(mg_addr)-1) munmap_(q, MB);
     close_(fd);
+    /* Demand-paged code section (SEC_RESERVE on Windows): 32 MB made, two private views mapped, one page committed and
+       exposed, COW written in view 1 -- untouched pages cost no SharedCommitUsage. */
+    if (mg_section_code_views()) {
+        enum { DSIZE = 32 * MB };
+        mg_section *sec;
+        void *win_base = NULL, *at1, *at2;
+        u8 *win, *v1, *v2;
+        charge = mg_mem_commit_charge(&private0, &shared0);
+        sec = mg_section_create_code_demand(DSIZE);
+        CHECK(sec != NULL);
+        if (sec) {
+            win = (u8 *)mg_section_map(sec, 0, 0x10000, true, &win_base);
+            at1 = mg_mem_reserve(DSIZE);
+            if (at1) mg_mem_release(at1, DSIZE);
+            v1 = win && at1 ? (u8 *)mg_section_map_private(sec, 0, DSIZE, at1) : NULL;
+            at2 = v1 ? mg_mem_reserve(DSIZE) : NULL;
+            if (at2) mg_mem_release(at2, DSIZE);
+            v2 = at2 ? (u8 *)mg_section_map_private(sec, 0, DSIZE, at2) : NULL;
+            CHECK(win && v1 && v2);
+            if (win && v1 && v2) {
+                CHECK(mg_section_commit_write(sec, win, MG_PAGE));
+                win[0] = 0x5a;
+                win[1] = 0x3c;
+                CHECK(mg_section_expose(sec, v1, MG_PAGE, MG_PROT_R) && mg_section_expose(sec, v2, MG_PAGE, MG_PROT_R));
+                CHECK(v1[0] == 0x5a && v1[1] == 0x3c && v2[0] == 0x5a && v2[1] == 0x3c);
+                CHECK(mg_mem_protect(v1, MG_PAGE, MG_PROT_RW));
+                v1[1] = 0x77;
+                CHECK(v1[1] == 0x77 && v2[1] == 0x3c && win[1] == 0x3c);
+                if (charge && mg_mem_commit_charge(&private1, &shared1) && shared0 != (u64)-1 && shared1 != (u64)-1) {
+                    CHECK(shared1 < shared0 + 4 * MB);
+                    say("  32 MB demand code section, 1 page filled: the sections' commit %+lld KB", ((long long)shared1 - (long long)shared0) / 1024);
+                }
+            }
+            if (v2) mg_section_unmap(v2, DSIZE);
+            if (v1) mg_section_unmap(v1, DSIZE);
+            if (win) mg_section_unmap(win_base, 0x10000);
+            mg_section_close(sec);
+        }
+    }
 }
 
 /*

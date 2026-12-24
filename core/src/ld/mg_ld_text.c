@@ -404,7 +404,7 @@ static bool protect_span(mg_lib *lib, mg_ld_text *t)
         while (e < t->pages && t->prot[e] == prot && (prot && ready(t, e)) == on && own_page(t, e) == own) e++;
         if (on) {
             u8 *p = lib->base + t->tlo + i * MG_PAGE;
-            if (!mg_mem_protect(p, (e - i) * MG_PAGE, prot)) {
+            if (!(own ? mg_mem_protect(p, (e - i) * MG_PAGE, prot) : mg_section_expose(t->sec, p, (e - i) * MG_PAGE, prot))) {
                 ok = false;
             } else {
                 if (prot == MG_PROT_RX) mg_icache_flush(p, (e - i) * MG_PAGE);
@@ -534,6 +534,7 @@ static u8 *window(mg_ld_text *t, u64 off)
         t->win_size = size;
         if (!t->win) return NULL;
     }
+    if (!mg_section_commit_write(t->sec, t->win + (off - at), MG_PAGE)) return NULL;
     return t->win + (off - at);
 }
 
@@ -598,7 +599,7 @@ static int page_in(mg_lib *lib, size_t pi)
         r = 2;
     } else if (!bit(t->filled, pi) && !fill_page(t, pi)) {
         r = -1;
-    } else if (!mg_mem_protect(page, MG_PAGE, prot)) {
+    } else if (!mg_section_expose(t->sec, page, MG_PAGE, prot)) {
         r = -1;
     } else {
         if (prot == MG_PROT_RX) mg_icache_flush(page, MG_PAGE);
@@ -691,7 +692,7 @@ static bool pages_in(const void *p, size_t size, bool app)
             /* The app takes the page's access over: its bytes are there for it first, and its faults are its own from now on. */
             mg_lock_acquire(&t->lock);
             if (!bit(lib->text_seen, pi) && !bit(lib->text_app, pi) && (bit(t->filled, pi) || fill_page(t, pi)) &&
-                mg_mem_protect(lib->base + t->tlo + (mg_addr)pi * MG_PAGE, MG_PAGE, t->prot[pi]))
+                mg_section_expose(t->sec, lib->base + t->tlo + (mg_addr)pi * MG_PAGE, MG_PAGE, t->prot[pi]))
                 bit_set(lib->text_seen, pi);
             bit_set(lib->text_app, pi);
             mg_lock_release(&t->lock);
@@ -1098,6 +1099,14 @@ static bool section_write(mg_ld_text *t, u64 off, const u8 *from, size_t n)
         void *base = NULL;
         u8 *w = (u8 *)mg_section_map(t->sec, at, view, true, &base);
         if (!w) return false;
+        {
+            u64 po = (off - at) & ~(u64)(MG_PAGE - 1);
+            size_t pn = MG_ALIGN_UP((size_t)((off - at) - po) + take, (size_t)MG_PAGE);
+            if (!mg_section_commit_write(t->sec, w + po, pn)) {
+                mg_section_unmap(base, view);
+                return false;
+            }
+        }
         memcpy(w + (off - at), from, take);
         mg_section_unmap(base, view);
         off += take;
@@ -1179,7 +1188,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
         text_free(t);
         return true;
     }
-    t->sec = mg_section_create_code(size);
+    t->sec = !eager ? mg_section_create_code_demand(size) : mg_section_create_code(size);
     if (!eager) {
         t->file = mg_file_open(src->path, MG_O_READ, &err);
         t->file_at = src->file ? 0 : src->at;

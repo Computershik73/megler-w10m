@@ -351,6 +351,7 @@ struct mg_section {
        may only be read (a file not opened to be run: PAGE_READONLY). NULL and false for one of the pagefile's. */
     HANDLE file;
     bool readonly;
+    bool reserved;                      /* created with SEC_RESERVE: pages committed on demand */
 };
 
 static volatile i32 g_views_kb;
@@ -361,6 +362,52 @@ u32 mg_views_kb(void) { return (u32)g_views_kb; }
 
 /* (Code runs from Windows' sections as they are: mg_section_create's.) */
 mg_section *mg_section_create_code(u64 size) { return mg_section_create(size); }
+
+static mg_section *section_create_reserved(u64 size)
+{
+    mg_section *s;
+    HANDLE h;
+    if (!size) return NULL;
+#if MG_UWP
+    h = CreateFileMappingFromApp(INVALID_HANDLE_VALUE, NULL, PAGE_EXECUTE_READWRITE | SEC_RESERVE, size, NULL);
+#else
+    h = CreateFileMappingW(INVALID_HANDLE_VALUE, NULL, PAGE_EXECUTE_READWRITE | SEC_RESERVE, (DWORD)(size >> 32), (DWORD)size, NULL);
+#endif
+    if (!h) return NULL;
+    s = (mg_section *)calloc(1, sizeof(*s));
+    if (!s) {
+        CloseHandle(h);
+        return NULL;
+    }
+    s->handle = h;
+    s->reserved = true;
+    return s;
+}
+
+bool mg_section_commit_write(mg_section *s, void *p, size_t size)
+{
+    if (!s || !s->reserved || !size) return true;
+    return valloc(p, size, MEM_COMMIT, PAGE_READWRITE) != NULL;
+}
+
+bool mg_section_expose(mg_section *s, void *p, size_t size, int prot)
+{
+    if (!s || !s->reserved) return mg_mem_protect(p, size, prot);
+    /* Commit read-only first (VirtualAllocFromApp refuses PAGE_EXECUTE_* directly), then flip to RX where needed. */
+    if (!valloc(p, size, MEM_COMMIT, PAGE_READONLY)) return false;
+    return prot == MG_PROT_R || vprotect(p, size, prot_of(prot)) != 0;
+}
+
+static bool reserved_code_views(void);
+
+mg_section *mg_section_create_code_demand(u64 size)
+{
+    if (reserved_code_views()) {
+        mg_section *s = section_create_reserved(size);
+        if (s) return s;
+    }
+    return mg_section_create_code(size);
+}
 
 mg_section *mg_section_create(u64 size)
 {
@@ -520,7 +567,7 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     /* (1: ViewShare, handed down to a copy of the process: a fork's child runs the same libraries' code, mg_host_fork_win32.c.) */
     if (g_nt_map_view(s->handle, GetCurrentProcess(), &base, 0, 0, &off, &view_size, 1, 0, s->readonly ? PAGE_READONLY : PAGE_EXECUTE_READ) < 0)
         return NULL;
-    if (base != at || !vprotect(at, size, PAGE_NOACCESS)) {
+    if (base != at || (!s->reserved && !vprotect(at, size, PAGE_NOACCESS))) {
         UnmapViewOfFile(base);
         return NULL;
     }
@@ -632,6 +679,80 @@ bool mg_section_code_views(void)
         InterlockedExchange(&known, k);
         if (k) mg_info("host: copy-on-write views of a section run code here: libraries' code is one copy for all their copies");
         else mg_warn("host: views of a section cannot run code here (Windows refused one): every library's code is a private copy of its own");
+    }
+    return k > 0;
+}
+
+/*
+ * Whether SEC_RESERVE sections can back demand-paged executable copy-on-write views here: a 128 KB reserved section is
+ * created, two pages committed through a writable view (`return 42` and 0x5a), exposed through two private views, executed,
+ * and copy-on-write checked on the second page. Untouched pages stay uncommitted and cost no SharedCommitUsage.
+ */
+static int probe_reserved_code_views(void)
+{
+    mg_section *s = section_create_reserved(0x20000);
+    u8 *win = NULL, *at = NULL, *v = NULL, *at2 = NULL, *v2 = NULL;
+    void *win_base = NULL;
+    int result = 0, ran = 0, ran2 = 0;
+    PVOID guard;
+    if (!s) return 0;
+    win = (u8 *)mg_section_map(s, 0, 0x20000, true, &win_base);
+    at = (u8 *)valloc(NULL, 0x20000, MEM_RESERVE, PAGE_READWRITE);
+    if (at) VirtualFree(at, 0, MEM_RELEASE);
+    v = win && at ? (u8 *)mg_section_map_private(s, 0, 0x20000, at) : NULL;
+    at2 = v ? (u8 *)valloc(NULL, 0x20000, MEM_RESERVE, PAGE_READWRITE) : NULL;
+    if (at2) VirtualFree(at2, 0, MEM_RELEASE);
+    v2 = at2 ? (u8 *)mg_section_map_private(s, 0, 0x20000, at2) : NULL;
+    if (v && v2 && mg_section_commit_write(s, win, 2 * MG_PAGE)) {
+#if defined(_M_ARM)
+        ((volatile u16 *)win)[0] = 0x202a;     /* movs r0, #42 */
+        ((volatile u16 *)win)[1] = 0x4770;     /* bx lr */
+#elif defined(_M_X64) || defined(_M_IX86) || defined(_M_ARM64)
+        probe_code(win, 42);
+#endif
+        win[MG_PAGE] = 0x5a;
+        if (mg_section_expose(s, v, MG_PAGE, MG_PROT_RX) && mg_section_expose(s, v + MG_PAGE, MG_PAGE, MG_PROT_R) &&
+            mg_section_expose(s, v2, MG_PAGE, MG_PROT_RX) && mg_section_expose(s, v2 + MG_PAGE, MG_PAGE, MG_PROT_R) &&
+            mg_mem_protect(v + MG_PAGE, MG_PAGE, MG_PROT_RW)) {
+            g_probe_faulted = 0;
+            g_probe_page = (mg_addr)v;
+            guard = AddVectoredExceptionHandler(1, probe_fault);
+            if (guard) {
+                FlushInstructionCache(GetCurrentProcess(), v, MG_PAGE);
+                FlushInstructionCache(GetCurrentProcess(), v2, MG_PAGE);
+#if defined(_M_ARM)
+                ran = ((int (*)(void))((mg_addr)v | 1))();
+                g_probe_page = (mg_addr)v2;
+                ran2 = ((int (*)(void))((mg_addr)v2 | 1))();
+#else
+                ran = ((int (*)(void))(void *)v)();
+                g_probe_page = (mg_addr)v2;
+                ran2 = ((int (*)(void))(void *)v2)();
+#endif
+                RemoveVectoredExceptionHandler(guard);
+            }
+            g_probe_page = 0;
+            v[MG_PAGE + 1] = 0x77;
+            result = ran == 42 && ran2 == 42 && !g_probe_faulted && v[MG_PAGE] == 0x5a && v[MG_PAGE + 1] == 0x77 &&
+                     win[MG_PAGE + 1] == 0 && v2[MG_PAGE] == 0x5a && v2[MG_PAGE + 1] == 0;
+        }
+    }
+    if (v2) mg_section_unmap(v2, 0x20000);
+    if (v) mg_section_unmap(v, 0x20000);
+    if (win) mg_section_unmap(win_base, 0x20000);
+    mg_section_close(s);
+    return result;
+}
+
+static bool reserved_code_views(void)
+{
+    static volatile LONG known = -1;
+    LONG k = known;
+    if (k < 0) {
+        k = probe_reserved_code_views() ? 1 : 0;
+        InterlockedExchange(&known, k);
+        if (k) mg_info("host: demand-paged code sections use SEC_RESERVE here: untouched code pages cost no commit");
+        else mg_warn("host: demand-paged code sections could not use SEC_RESERVE here: sections stay committed whole");
     }
     return k > 0;
 }
