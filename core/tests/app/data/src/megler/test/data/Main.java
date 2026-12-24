@@ -18147,24 +18147,32 @@ public class Main extends Activity {
     private void nightStyles() {
         step("night-styles", () -> {
             int was = getResources().getConfiguration().uiMode;
+            // (The platform's own themes of Settings' dialogs, no part of the SDK: Theme.DeviceDefault.Settings.Dialog.Alert and .Dialog.NoActionBar.)
+            int alert = 0x010303CC, plain = 0x010303CD, text = android.R.attr.colorForeground;
             int day = probeForeground(), dayBackground = settingsAttr(android.R.attr.colorBackground), dayLight = settingsAttr(android.R.attr.windowLightStatusBar);
+            String dialogs = Integer.toHexString(attrOf(alert, text)) + " " + Integer.toHexString(attrOf(plain, text));
             uiModeNow(android.content.res.Configuration.UI_MODE_TYPE_NORMAL | android.content.res.Configuration.UI_MODE_NIGHT_YES);
             int night = probeForeground(), nightBackground = settingsAttr(android.R.attr.colorBackground), nightLight = settingsAttr(android.R.attr.windowLightStatusBar);
+            dialogs += ", by night " + Integer.toHexString(attrOf(alert, text)) + " " + Integer.toHexString(attrOf(plain, text));
             uiModeNow(was);
             int back = probeForeground(), backBackground = settingsAttr(android.R.attr.colorBackground);
+            dialogs += ", back " + Integer.toHexString(attrOf(alert, text)) + " " + Integer.toHexString(attrOf(plain, text));
             detail = "uiMode 0x" + Integer.toHexString(was) + ": ProbeTheme's foreground " + Integer.toHexString(day) + ", by night " + Integer.toHexString(night)
                     + ", back " + Integer.toHexString(back) + "; Theme.DeviceDefault.Settings' background " + Integer.toHexString(dayBackground)
-                    + " light status bar " + dayLight + ", by night " + Integer.toHexString(nightBackground) + " " + nightLight + ", back " + Integer.toHexString(backBackground);
+                    + " light status bar " + dayLight + ", by night " + Integer.toHexString(nightBackground) + " " + nightLight + ", back " + Integer.toHexString(backBackground)
+                    + "; its dialogs' foreground " + dialogs;
             return (was & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_YES
                     && day == 0xFF111111 && night == 0xFF222222 && back == day
                     && dayBackground == 0xFFFAFAFA && dayLight != 0 && dayLight != 0x0BAD0BAD && nightBackground == 0xFF21272B && nightLight == 0
-                    && backBackground == dayBackground;
+                    && backBackground == dayBackground
+                    && dialogs.equals("ff000000 ff000000, by night ffffffff ffffffff, back ff000000 ff000000");
         });
     }
     /* An attribute's value in a theme of the platform's Theme.DeviceDefault.Settings made now. */
-    private int settingsAttr(int attr) {
+    private int settingsAttr(int attr) { return attrOf(android.R.style.Theme_DeviceDefault_Settings, attr); }
+    private int attrOf(int style, int attr) {
         android.content.res.Resources.Theme t = getResources().newTheme();
-        t.applyStyle(android.R.style.Theme_DeviceDefault_Settings, true);
+        t.applyStyle(style, true);
         android.util.TypedValue v = new android.util.TypedValue();
         return t.resolveAttribute(attr, v, true) ? v.data : 0x0BAD0BAD;
     }

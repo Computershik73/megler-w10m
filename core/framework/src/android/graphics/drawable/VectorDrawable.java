@@ -246,6 +246,29 @@ public class VectorDrawable extends Drawable {
         return true;
     }
 
+    /** Whether it is drawn in black alone and has no tint: an icon made for a light screen (Resources.nightIcon). */
+    public boolean meglerBlack() { return mTintList == null && black(mRoot) > 0; }
+    /* How many paths of a group are drawn in black; less than none once one is drawn in anything else. */
+    private static int black(Group g) {
+        int n = 0;
+        for (Node k : g.kids) {
+            int one = 0;
+            if (k instanceof Group) one = black((Group) k);
+            else if (!((PathNode) k).clip) {
+                PathNode p = (PathNode) k;
+                if (p.fillShader != null || p.strokeShader != null) return -1;
+                for (ColorStateList c : new ColorStateList[] { p.fill, p.stroke }) {
+                    if (c == null || c.getDefaultColor() >>> 24 == 0) continue;
+                    if (c.isStateful() || (c.getDefaultColor() & 0xFFFFFF) != 0) return -1;
+                    one++;
+                }
+            }
+            if (one < 0) return -1;
+            n += one;
+        }
+        return n;
+    }
+
     /** From <vector> (the parser on it): its groups, paths and clip paths. */
     public static VectorDrawable meglerInflate(Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set) throws XmlPullParserException, IOException {
         VectorDrawable v = new VectorDrawable();

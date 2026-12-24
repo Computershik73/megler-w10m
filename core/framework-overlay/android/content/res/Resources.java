@@ -80,6 +80,8 @@
 // too) -- where Android 9's resources have it light alone. Android's own Settings (AOSP 9), which Megler carries, is of that
 // theme (its Theme.SettingsBase): the night mode chosen in it (Developer options > Night mode, Display > Device theme) turned
 // every app of Megler's dark but Settings itself. Megler tells apps it is Android 14, whose Settings theme follows the night.
+// Its dialogs' themes are dark with it (nightDialog), and its icons that are black and have no tint of their own, drawn for a
+// light screen alone, take the theme's colour of icons (nightIcon).
 //
 // And the tables (tableOf): a resources.arsc that its APK stores rather than deflates -- as an app built for Android 11 or
 // later must -- is read where it lies in the APK, through a buffer over the file (megler.Native.mapApkFile), not copied into
@@ -573,10 +575,18 @@ public class Resources {
         if (e == null || !e.complex()) return null;
         Bag b = new Bag();
         // (The platform's Theme.DeviceDefault.Settings by night, as Android 10 and later have it: see the top.)
-        if (t == sFramework && id == megler.IR.style.Theme_DeviceDefault_Settings && mResourcesImpl.mCfg.night()) {
-            nightSettings(b);
-            cache.put(id, b);
-            return b;
+        if (t == sFramework && mResourcesImpl.mCfg.night()) {
+            int dark = nightDialog(id);
+            if (dark != 0) {
+                b = meglerBag(dark);
+                cache.put(id, b);
+                return b;
+            }
+            if (id == megler.IR.style.Theme_DeviceDefault_Settings) {
+                nightSettings(b);
+                cache.put(id, b);
+                return b;
+            }
         }
         int parent = t.bagParent(e);
         if (parent != 0 && parent != id) {
@@ -620,6 +630,24 @@ public class Resources {
         b.put(android.R.attr.colorBackground, ref, dark, null, 0);
         // (edge_effect_device_default_dark, Android 10's, is white)
         b.put(android.R.attr.colorEdgeEffect, ref, android.R.color.white, null, 0);
+    }
+    /*
+     * The dark theme that a dialog theme of the platform's Settings is by night, 0 for any other style. (In Android 14 the Settings'
+     * plain dialog is dark by night, and its alert is an AppCompat one that follows it; Android 9's Settings asks the platform for both, and
+     * the platform has them light alone. A list in such a dialog, whose rows Settings makes in the screen's own theme, was white on white:
+     * Display > Sleep.)
+     */
+    private static int nightDialog(int id) {
+        switch (id) {
+        case megler.IR.style.Theme_DeviceDefault_Settings_BaseDialog:
+        case megler.IR.style.Theme_DeviceDefault_Settings_Dialog: return megler.IR.style.Theme_DeviceDefault_Dialog;
+        case megler.IR.style.Theme_DeviceDefault_Settings_Dialog_Alert: return megler.IR.style.Theme_DeviceDefault_Dialog_Alert;
+        case megler.IR.style.Theme_DeviceDefault_Settings_Dialog_NoActionBar: return megler.IR.style.Theme_DeviceDefault_Dialog_NoActionBar;
+        case megler.IR.style.Theme_DeviceDefault_Settings_Dialog_Presentation: return megler.IR.style.Theme_DeviceDefault_Dialog_Presentation;
+        case megler.IR.style.Theme_DeviceDefault_Settings_DialogWhenLarge: return megler.IR.style.Theme_DeviceDefault_DialogWhenLarge;
+        case megler.IR.style.Theme_DeviceDefault_Settings_DialogWhenLarge_NoActionBar: return megler.IR.style.Theme_DeviceDefault_DialogWhenLarge_NoActionBar;
+        default: return 0;
+        }
     }
     /** The implementation's bags by id (ResourcesImpl.mBags: Resources that share it share them, as an AssetManager's). */
     private HashMap<Integer, Bag> bagCache() { ResourcesImpl i = mResourcesImpl; HashMap<Integer, Bag> b = i.mBags; if (b == null) i.mBags = b = new HashMap<>(); return b; }
@@ -845,7 +873,10 @@ public class Resources {
         String file = v.string.toString();
         Drawable d;
         try {
-            if (file.endsWith(".xml")) d = megler.ResInflate.drawable(this, meglerXml(file, rid), theme);
+            if (file.endsWith(".xml")) {
+                d = megler.ResInflate.drawable(this, meglerXml(file, rid), theme);
+                if (theme != null && rid >>> 24 == 0x7f && mResourcesImpl.mCfg.night() && "com.android.settings".equals(mResourcesImpl.mAssets.meglerPackageName())) nightIcon(d, theme);
+            }
             else d = megler.ResInflate.image(this, meglerFile(file, rid), file, v.density);
         } catch (NotFoundException e) { throw e; }
         catch (Exception e) {
@@ -855,6 +886,14 @@ public class Resources {
         }
         if (d != null && !file.endsWith(".xml")) { Drawable.ConstantState s = d.getConstantState(); if (s != null) cache.put(rid, s); }
         return d;
+    }
+    /* Android's own Settings by night: see the top. (The arrow of a screen's "Advanced" is one; an icon the app gives a tint of its own keeps that.) */
+    private static void nightIcon(Drawable d, Theme theme) {
+        if (!(d instanceof android.graphics.drawable.VectorDrawable) || !((android.graphics.drawable.VectorDrawable) d).meglerBlack()) return;
+        TypedArray a = theme.obtainStyledAttributes(new int[] { android.R.attr.colorControlNormal });
+        ColorStateList icons = a.getColorStateList(0);
+        a.recycle();
+        if (icons != null) d.setTintList(icons);
     }
     /** A preloaded drawable of that key, made for these resources and given the theme, as ResourcesImpl.loadDrawable does; null when there is none. */
     private Drawable meglerPreloaded(android.util.LongSparseArray<Drawable.ConstantState> preloaded, long key, Theme theme) {
