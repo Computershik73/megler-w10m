@@ -2175,6 +2175,7 @@ public class Main extends Activity {
             return true;
         });
         animationSet();
+        animationEnd();
         waitInterrupt();
         looperInterrupt();
         // A circular reveal played with another animator in an AnimatorSet, as Jamfish plays one as each song begins (the
@@ -15465,6 +15466,150 @@ public class Main extends Activity {
                     && "250/300 100+200 250+0 false | 100+200 250+0 false".equals(xmlPlain)
                     && "80+40 true 100+200 250+0 false | 80+240 80+40 true".equals(xmlGiven)
                     && "start,start,start end more true true false from 1000 started true ended true".equals(direct);
+        });
+    }
+
+    /**
+     * A view animation ends as Android's does, and lets the app do at its end what it does there (megler-w10m's issue 138):
+     *  - 4PDA's tabs: a tab leaves with a set whose listener clears the tab's animation each time it hears the end and hides
+     *    the tab the second time. The second call is Android's, from that clearAnimation (Animation.detach: the set has not
+     *    ended by its own word yet while it tells its listener), through the view's handler. Told once, the tab stayed where
+     *    it was, over the one opened next.
+     *  - An animation started from a set's listener as the set ends runs: the set started again so goes three rounds.
+     *  - A view that fades out and is taken away by the fade's listener, told after the frame, is not drawn whole before that:
+     *    it has its animation, at its end, for one frame more than that runs.
+     *  - A view whose animation stays (fillAfter) hears its end once too, and keeps it.
+     *  - A view leaving the window with its parent loses its animation, whose listener hears nothing.
+     *  - An animation keeps the start time it was given when a view takes it; cancelled it tells the end and gives no more; one
+     *    let go of before it started tells nothing.
+     */
+    private void animationEnd() {
+        step("animation-end", () -> {
+            final StringBuilder heard = new StringBuilder();
+            android.view.animation.Animation.AnimationListener hears = new android.view.animation.Animation.AnimationListener() {
+                @Override public void onAnimationStart(android.view.animation.Animation a) { heard.append("start "); }
+                @Override public void onAnimationRepeat(android.view.animation.Animation a) { heard.append("repeat "); }
+                @Override public void onAnimationEnd(android.view.animation.Animation a) { heard.append("end "); }
+            };
+            android.view.animation.Transformation t = new android.view.animation.Transformation();
+            android.view.animation.AlphaAnimation a = new android.view.animation.AlphaAnimation(0f, 1f);
+            a.setDuration(100);
+            a.setAnimationListener(hears);
+            android.view.View v = new android.view.View(this);
+            v.setAnimation(a);
+            v.clearAnimation();
+            a.setStartTime(5000);
+            v.setAnimation(a);
+            a.initialize(10, 10, 20, 20);
+            long kept = a.getStartTime();
+            boolean before = a.getTransformation(4990, t), middle = a.getTransformation(5050, t);
+            float half = t.getAlpha();
+            boolean end = a.getTransformation(5100, t), after = a.getTransformation(5101, t);
+            String whole = heard.toString().trim() + " " + before + " " + middle + " " + end + " " + after;
+            heard.setLength(0);
+            a.setStartTime(6000);
+            a.initialize(10, 10, 20, 20);
+            boolean on = a.getTransformation(6010, t);
+            a.cancel();
+            boolean cancelled = a.getTransformation(6020, t);
+            String cut = heard.toString().trim() + " " + on + " " + cancelled;
+            tabLeaves();
+            detail = "start time " + kept + ", half way " + half + "; " + whole + "; cancelled: " + cut;
+            return kept == 5000 && half > 0.4f && half < 0.6f && "start end true true true false".equals(whole) && "start end true false".equals(cut);
+        });
+    }
+
+    /* The views of the step "animation-end". */
+    private void tabLeaves() {
+        final boolean[] inDraw = new boolean[1];
+        final int[] ends = new int[1], rounds = new int[1], whole = new int[1];
+        final StringBuilder tabHeard = new StringBuilder(), filled = new StringBuilder(), lost = new StringBuilder();
+        final android.view.View tab = new android.view.View(this), again = new android.view.View(this), fading = new android.view.View(this), leaving = new android.view.View(this);
+        final android.view.View filling = new android.view.View(this) {
+            @Override protected void onAnimationStart() { super.onAnimationStart(); filled.append("start "); }
+            @Override protected void onAnimationEnd() { super.onAnimationEnd(); filled.append("end "); }
+        };
+        final android.view.animation.AlphaAnimation fade = new android.view.animation.AlphaAnimation(1f, 0f);
+        final android.widget.FrameLayout tabs = new android.widget.FrameLayout(this) {
+            @Override protected void dispatchDraw(android.graphics.Canvas c) {
+                inDraw[0] = true;
+                try { super.dispatchDraw(c); } finally { inDraw[0] = false; }
+            }
+            @Override protected boolean drawChild(android.graphics.Canvas c, android.view.View child, long time) {
+                boolean more = super.drawChild(c, child, time);
+                if (child == fading && fade.hasEnded() && child.getVisibility() == android.view.View.VISIBLE && child.getAnimation() == null) whole[0]++;
+                return more;
+            }
+        };
+        final android.widget.FrameLayout group = new android.widget.FrameLayout(this);
+        group.addView(leaving, new android.widget.FrameLayout.LayoutParams(10, 10));
+        for (android.view.View v : new android.view.View[] { tab, again, fading, filling, group }) {
+            v.setBackgroundColor(0xff664499);
+            tabs.addView(v, new android.widget.FrameLayout.LayoutParams(20, 20));
+        }
+        ((android.view.ViewGroup) text.getParent()).addView(tabs, new android.view.ViewGroup.LayoutParams(40, 40));
+        tabs.post(() -> {
+            android.view.animation.TranslateAnimation away = new android.view.animation.TranslateAnimation(android.view.animation.Animation.RELATIVE_TO_SELF, 0f,
+                    android.view.animation.Animation.RELATIVE_TO_SELF, -1f, android.view.animation.Animation.RELATIVE_TO_SELF, 0f, android.view.animation.Animation.RELATIVE_TO_SELF, 0f);
+            away.setDuration(60);
+            android.view.animation.AnimationSet hide = new android.view.animation.AnimationSet(true);
+            hide.setStartOffset(30);
+            hide.addAnimation(away);
+            hide.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+                @Override public void onAnimationStart(android.view.animation.Animation a) {}
+                @Override public void onAnimationRepeat(android.view.animation.Animation a) {}
+                @Override public void onAnimationEnd(android.view.animation.Animation a) {
+                    tabHeard.append(inDraw[0] ? "end-in-draw " : "end ");
+                    ends[0]++;
+                    tab.clearAnimation();
+                    if (ends[0] == 2) tab.setVisibility(android.view.View.INVISIBLE);
+                }
+            });
+            tab.startAnimation(hide);
+            android.view.animation.AlphaAnimation pulse = new android.view.animation.AlphaAnimation(1f, 0.5f);
+            pulse.setDuration(40);
+            final android.view.animation.AnimationSet pulses = new android.view.animation.AnimationSet(true);
+            pulses.addAnimation(pulse);
+            pulses.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+                @Override public void onAnimationStart(android.view.animation.Animation a) {}
+                @Override public void onAnimationRepeat(android.view.animation.Animation a) {}
+                @Override public void onAnimationEnd(android.view.animation.Animation a) { if (++rounds[0] < 3) again.startAnimation(pulses); }
+            });
+            again.startAnimation(pulses);
+            fade.setDuration(60);
+            fade.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+                @Override public void onAnimationStart(android.view.animation.Animation a) {}
+                @Override public void onAnimationRepeat(android.view.animation.Animation a) {}
+                @Override public void onAnimationEnd(android.view.animation.Animation a) { fading.setVisibility(android.view.View.GONE); }
+            });
+            fading.startAnimation(fade);
+            android.view.animation.AlphaAnimation stays = new android.view.animation.AlphaAnimation(1f, 0.5f);
+            stays.setDuration(60);
+            stays.setFillAfter(true);
+            filling.startAnimation(stays);
+            android.view.animation.AlphaAnimation goes = new android.view.animation.AlphaAnimation(1f, 0f);
+            goes.setDuration(60000);
+            goes.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+                @Override public void onAnimationStart(android.view.animation.Animation a) { lost.append("start "); tabs.post(() -> tabs.removeView(group)); }
+                @Override public void onAnimationRepeat(android.view.animation.Animation a) {}
+                @Override public void onAnimationEnd(android.view.animation.Animation a) { lost.append("end "); }
+            });
+            leaving.startAnimation(goes);
+            final long from = android.os.SystemClock.uptimeMillis();
+            tabs.postDelayed(new Runnable() {
+                @Override public void run() {
+                    boolean over = ends[0] >= 2 && rounds[0] >= 3 && fading.getVisibility() != android.view.View.VISIBLE && filled.toString().contains("end") && group.getParent() == null;
+                    if (!over && android.os.SystemClock.uptimeMillis() - from < 6000) { tabs.postDelayed(this, 100); return; }
+                    // (Two frames more, for what comes after the end.)
+                    tabs.invalidate();
+                    tabs.postDelayed(() -> { tabs.invalidate(); tabs.postDelayed(() -> {
+                        Log.i("DataTest", "animation-end tab=" + tabHeard.toString().trim() + " hidden=" + (tab.getVisibility() == android.view.View.INVISIBLE)
+                                + " rounds=" + rounds[0] + " whole=" + whole[0] + " filled=" + filled.toString().trim() + " " + (filling.getAnimation() == null ? "gone" : "kept")
+                                + " lost=" + lost.toString().trim() + " " + (leaving.getAnimation() == null ? "gone" : "kept"));
+                        ((android.view.ViewGroup) tabs.getParent()).removeView(tabs);
+                    }, 150); }, 150);
+                }
+            }, 300);
         });
     }
 

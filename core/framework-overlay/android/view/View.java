@@ -89,8 +89,12 @@
 // tells its listener inside that call (AnimationSet). A listener that ended the view's transition there -- androidx's
 // fragments and react-native-screens end a leaving view's so, ViewGroup.endViewTransition -- has taken the view from its
 // parent and from the window: it is not drawn into that parent's list any more, and no list of its own is recorded for it.
-// (An animation such a listener starts on the view at the set's end is cleared with the set, as Android's
-// finishAnimatingView clears whatever the view has then.)
+// The view keeps its animation, at its last transformation, for one frame more than it runs (Animation.getTransformation's
+// mOneMoreTime) and lets go of it once that frame is drawn (meglerFinishAnimating, Android's finishAnimatingView): what a
+// listener does at the end comes before that. clearAnimation lets go of it by Animation.detach, a detach from the window
+// without a word to it, and an animation draws its view whatever the view's visibility, as there: 4PDA hides a tab from the
+// second call of its set's listener (AnimationSet), which came from none of this, and its settings stayed over what was
+// opened next (megler-w10m's issue 138).
 //
 // And dispatchAttachedToWindow does nothing for a view attached to that window already, and detaches one attached to another
 // first: each onAttachedToWindow is followed by an onDetachedFromWindow before the next, as views that set something up there
@@ -255,6 +259,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private boolean mVerticalScrollBar, mHorizontalScrollBar;
     int mWindowAttachCount;
     private Animation mAnimation;
+    private boolean mAnimationStarted;              /* (Android's PFLAG_ANIMATION_STARTED: from onAnimationStart to onAnimationEnd) */
     private final Transformation mAnimTx = new Transformation();
     private ViewPropertyAnimator mAnimator;
     private StateListAnimator mStateListAnimator;
@@ -520,6 +525,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         onWindowVisibilityChanged(GONE);
         if (isShown()) onVisibilityAggregated(false);
         onDetachedFromWindow();
+        mAnimation = null;                          /* (as Android's onDetachedFromWindowInternal: its listener hears nothing) */
         if (mOnAttach != null) for (OnAttachStateChangeListener l : new ArrayList<>(mOnAttach)) l.onViewDetachedFromWindow(this);
         if (mRoot != null && mRoot.focused() == this) mRoot.setFocused(null);
         mRoot = null;
@@ -1099,9 +1105,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void startAnimation(Animation a) { a.setStartTime(Animation.START_ON_FIRST_FRAME); setAnimation(a); invalidateParent(); }
     public void setAnimation(Animation a) { mAnimation = a; if (a != null) { a.reset(); } }
     public Animation getAnimation() { return mAnimation; }
-    public void clearAnimation() { if (mAnimation != null) { mAnimation.cancel(); mAnimation = null; invalidateParent(); } }
-    protected void onAnimationStart() {}
-    protected void onAnimationEnd() {}
+    public void clearAnimation() { if (mAnimation != null) { mAnimation.detach(); mAnimation = null; invalidateParent(); } }
+    protected void onAnimationStart() { mAnimationStarted = true; }
+    protected void onAnimationEnd() { mAnimationStarted = false; }
+    /* As Android's ViewGroup.finishAnimatingView, after the frame that found the animation at its end: the view lets go of what
+       it has, unless it is to stay as the animation left it, and is told. */
+    private void meglerFinishAnimating(Animation a) {
+        if (!a.getFillAfter()) clearAnimation();
+        if (mAnimationStarted) { onAnimationEnd(); mAnimationStarted = false; }
+    }
     public boolean hasTransientState() { return false; }
     public void setHasTransientState(boolean t) {}
 
@@ -1493,9 +1505,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     /** As a parent draws a child: its position, transform, alpha and clip, then draw(). */
     void drawFromParent(Canvas c, ViewGroup parent) {
-        boolean animating = false;
-        if (mAnimation != null) {
-            Animation a = mAnimation;
+        final Animation a = mAnimation;
+        boolean more = false;
+        if (a != null) {
             if (!a.isInitialized()) {
                 a.initialize(getWidth(), getHeight(), parent.getWidth(), parent.getHeight());
                 // its listener told through the view's handler, as Android's applyLegacyAnimation has it (Animation.fireStart)
@@ -1505,18 +1517,21 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             }
             mAnimTx.clear();
             ViewGroup mine = mParent;
-            animating = a.getTransformation(android.view.animation.AnimationUtils.currentAnimationTimeMillis(), mAnimTx, 1f);
-            if (animating) invalidateParent();
-            else if (!a.getFillAfter()) { mAnimation = null; onAnimationEnd(); }
+            more = a.getTransformation(android.view.animation.AnimationUtils.currentAnimationTimeMillis(), mAnimTx, 1f);
+            if (more) invalidateParent();
             // Megler: a set's listener, told inside that, took the view from its parent (see the top of this file)
             if (mParent != mine) return;
         }
-        if (mVisibility != VISIBLE && !animating) return;
+        if (mVisibility == VISIBLE || a != null) meglerDrawIn(c, parent, a != null ? mAnimTx : null);
+        if (a != null && !more) meglerFinishAnimating(a);
+    }
+    /* (drawFromParent's drawing, with what the view's animation makes of it in this frame, if it has one.) */
+    private void meglerDrawIn(Canvas c, ViewGroup parent, Transformation animated) {
         int save = c.save();
         c.translate(mLeft, mTop);
         if (!hasIdentityMatrix()) c.concat(getMatrix());
         float alpha = mAlpha;
-        if (mAnimation != null) { if (!mAnimTx.getMatrix().isIdentity()) c.concat(mAnimTx.getMatrix()); alpha *= mAnimTx.getAlpha(); }
+        if (animated != null) { if (!animated.getMatrix().isIdentity()) c.concat(animated.getMatrix()); alpha *= animated.getAlpha(); }
         if (alpha <= 0.002f) {
             if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, "not drawn: its alpha is " + alpha);
             c.restoreToCount(save);
