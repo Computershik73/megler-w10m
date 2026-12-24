@@ -5,7 +5,7 @@
 // is told by getClipBounds that nothing is left of the clip (meglerTraceNoClip); and in drawColor(long,
 // BlendMode), which draws, where the original's was a signature alone; and in drawMesh, which Android 14 has and the
 // original lacked (it draws nothing and says so); and in drawing an ALPHA_8 bitmap as a mask in the paint's colour
-// (meglerMaskPaint). Everything else is the original's.
+// (meglerMaskPaint); and in clipRegion and drawRegion. Everything else is the original's.
 package android.graphics;
 
 /** Drawing into a Bitmap through megler.Gfx. The view system draws the window through one of these each frame. */
@@ -111,6 +111,13 @@ public class Canvas {
     public boolean clipOutRect(Rect r) { return clipOutRect((float) r.left, r.top, r.right, r.bottom); }
     public boolean clipPath(Path p) { return mNative == 0 || megler.Gfx.cvClipPath(mNative, p.ops, p.n, p.meglerFill(), 1); }
     public boolean clipPath(Path p, Region.Op op) { return op == Region.Op.DIFFERENCE ? clipOutPath(p) : clipPath(p); }
+    /** (A region is in the canvas's coordinates here; Android's old clipRegion took it in the screen's pixels.) */
+    public boolean clipRegion(Region region) { return clipPath(region.getBoundaryPath()); }
+    public boolean clipRegion(Region region, Region.Op op) { return clipPath(region.getBoundaryPath(), op); }
+    public void drawRegion(Region region, Paint p) {
+        Rect r = new Rect();
+        for (RegionIterator i = new RegionIterator(region); i.next(r); ) drawRect(r, p);
+    }
     public boolean clipOutPath(Path p) { return mNative == 0 || megler.Gfx.cvClipPath(mNative, p.ops, p.n, p.meglerFill(), 0); }
     public boolean getClipBounds(Rect r) {
         boolean ok = mNative != 0 && megler.Gfx.cvClipBounds(mNative, mClip);
@@ -306,8 +313,6 @@ public class Canvas {
     public static void freeTextLayoutCaches() {}
     public void clipOutShader(android.graphics.Shader p0) {}
     public boolean clipRectUnion(android.graphics.Rect p0) { return false; }
-    public boolean clipRegion(android.graphics.Region p0) { return false; }
-    public boolean clipRegion(android.graphics.Region p0, android.graphics.Region.Op p1) { return false; }
     public void clipShader(android.graphics.Shader p0) {}
     public void concat(android.graphics.Matrix44 p0) {}
     public void drawDoubleRoundRect(android.graphics.RectF p0, float[] p1, android.graphics.RectF p2, float[] p3, android.graphics.Paint p4) {}
@@ -322,7 +327,6 @@ public class Canvas {
     }
     public void drawPatch(android.graphics.NinePatch p0, android.graphics.Rect p1, android.graphics.Paint p2) {}
     public void drawPatch(android.graphics.NinePatch p0, android.graphics.RectF p1, android.graphics.Paint p2) {}
-    public void drawRegion(android.graphics.Region p0, android.graphics.Paint p1) {}
     public void drawTextRun(android.graphics.text.MeasuredText p0, int p1, int p2, int p3, int p4, float p5, float p6, boolean p7, android.graphics.Paint p8) {}
     public long getNativeCanvasWrapper() { return 0L; }
     public boolean isHighContrastTextEnabled() { return false; }

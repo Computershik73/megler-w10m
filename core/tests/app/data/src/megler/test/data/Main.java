@@ -18747,6 +18747,7 @@ public class Main extends Activity {
         step("named-members", () -> (detail = NamedMembers.all(this, getFilesDir())).isEmpty());
         // A picture decoded piece by piece (Regions.java).
         step("picture-regions", () -> (detail = Regions.all(getFilesDir())).isEmpty());
+        step("shapes", () -> (detail = Shapes.all()).isEmpty());
     }
 
     /*
