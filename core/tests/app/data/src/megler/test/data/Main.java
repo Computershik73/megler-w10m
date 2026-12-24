@@ -3643,6 +3643,7 @@ public class Main extends Activity {
             }
             getWindowManager().removeView(root);
             MediaBrowsing.start(this);
+            Copies.start(this);
         }, 500);
     }
 

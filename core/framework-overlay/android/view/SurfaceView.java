@@ -36,6 +36,7 @@
 // does a TextureView's. The codec drew each picture read back into a bitmap into this surface's canvas, and the window
 // drew that canvas's bitmap, read back and sent up again: three 1920x1080 copies through the memory a picture, and
 // YouTube's 1080p video, a SurfaceView's, was shown at four pictures a second (0.1.0.707, HP Elite x3).
+// And the newest frame for PixelCopy (meglerFrame).
 package android.view;
 
 import android.content.Context;
@@ -250,6 +251,14 @@ public class SurfaceView extends View {
         mGpuScaling = scaling;
         mGpuAt = System.nanoTime();
         if (!shown) postInvalidate();
+    }
+    /** For PixelCopy: the newest frame where it is a bitmap; or null, and into gpu the id and the size of one on the graphics processor. */
+    Bitmap meglerFrame(int[] gpu) {
+        synchronized (mLock) {
+            if (!mCreated || mGL) return null;
+            if (mGpuId != 0 && mGpuAt != 0) { gpu[0] = mGpuId; gpu[1] = mGpuW; gpu[2] = mGpuH; return null; }
+            return mHasFrame ? mFront : null;
+        }
     }
     /** Whether the window has drawn the last frame posted as a bitmap (true when none waits). */
     public boolean meglerFrameDrawn() { synchronized (mLock) { return mDrawn || !mCreated; } }
