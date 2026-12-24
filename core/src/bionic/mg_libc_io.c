@@ -813,7 +813,8 @@ static bool in_fixed_file(const char *g)
  *    deliberate simplification of sdcardfs's gid derivation; the app owns the files it makes here either way.
  *  - /proc/self/* (and the app's own pid, which normalize() rewrites to /proc/self): owned by the app, as /proc/<pid> is
  *    the process's. Other /proc, /sys, /dev entries and the structural root directories (/, /data, /storage, /mnt): root.
- * Other packages' data under /data/data or /data/user is not mounted at all and so is unreachable (ENOENT), as on Android.
+ * Other packages' data under /data/data or /data/user is not mounted at all and so is unreachable (ENOENT), as on Android,
+ * but for the folder of Google Play services' modules, which every app reads there (mg_run_files).
  */
 #define AID_ROOT 0u
 #define AID_SYSTEM 1000u

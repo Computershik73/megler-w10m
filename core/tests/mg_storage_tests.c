@@ -2319,6 +2319,35 @@ static void test_check(void)
 }
 
 /*
+ * The folder of Google Play services' modules has in an app the name it has in the process of their own package, which tells an app
+ * where a module's APK is by it. It is seen once that process has made it, and nothing else of their private files is there by that name.
+ */
+static void test_gms_modules(const char *data)
+{
+    static const char *const kept[][2] = {
+        { "device_protected/app_chimera/m/00000001", "Module.apk" }, { "device_protected/databases", "phenotype.db" }, { "files", "token" },
+    };
+    int i;
+    say("the folder of Google Play services' modules");
+    mg_run_files(data, data, PKG, NULL);
+    CHECK_INT(stat_errno("/data/data/com.google.android.gms/device_protected/app_chimera/m/00000001/Module.apk"), GE_NOENT);
+    for (i = 0; i < (int)MG_COUNT(kept); i++) {
+        char *dir = mg_sprintf("%s/services/data/com.google.android.gms/%s", data, kept[i][0]), *p = mg_sprintf("%s/%s", dir, kept[i][1]);
+        CHECK(mg_path_mkdirs(dir) && mg_file_write_all(p, "theirs", 6));
+        free(p);
+        p = mg_sprintf("/data/megler-services/com.google.android.gms/%s/%s", kept[i][0], kept[i][1]);
+        CHECK(!strcmp(get(p), "theirs"));
+        free(p);
+        p = mg_sprintf("/data/data/com.google.android.gms/%s/%s", kept[i][0], kept[i][1]);
+        if (i == 0) CHECK(!strcmp(get(p), "theirs"));
+        else CHECK_INT(stat_errno(p), GE_NOENT);
+        free(p);
+        free(dir);
+    }
+    CHECK(is_dir("/data/data/com.google.android.gms/device_protected/app_chimera/m"));
+}
+
+/*
  * mg_fs_shared_path: a file's name in the folder that every app's process has at one place, which is how a file of one
  * process's goes to another by its path (megler.IpcFd). A package's own folder may lie in it, whole or in part.
  */
@@ -2410,6 +2439,7 @@ static int run_in(const char *base, mg_storage_host_maker make, mg_test_sink sin
             test_no_links(data);
             test_many_apps(data);
             test_shared_path(data);
+            test_gms_modules(data);
             /* As the tests after this one found things: no links, nobody to ask, and the current directory where it was. */
             C.chdir("/");
         }

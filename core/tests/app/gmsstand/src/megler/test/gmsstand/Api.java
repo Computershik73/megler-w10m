@@ -21,6 +21,7 @@ import android.util.Log;
  *   8  the account of that name added here, or removed where there is one
  *   9  the broadcast Screen.SAID sent from here, to this package and to all
  *  10  the caller's attribution source held against who calls (Sources)
+ *  11  a module of theirs for the caller's process to load, as Dynamite's are: the path of its APK, in the folder they keep them in
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -41,6 +42,9 @@ public class Api extends Service {
                 return true;
             case 10:
                 Sources.asked(Api.this, data, reply);
+                return true;
+            case 11:
+                try { reply.writeString(module().getPath()); } catch (java.io.IOException e) { throw new IllegalStateException("the module could not be made", e); }
                 return true;
             case 9:
                 sendBroadcast(new Intent(Screen.SAID).setPackage(getPackageName()).putExtra("what", "theirs"));
@@ -80,6 +84,16 @@ public class Api extends Service {
             return false;
         }
     };
+    /* (This package's own APK is the module: it has classes the caller's process does not.) */
+    private java.io.File module() throws java.io.IOException {
+        java.io.File dir = new java.io.File(createDeviceProtectedStorageContext().getDir("chimera", 0), "m/00000001"), apk = new java.io.File(dir, "Module.uncompressed.apk");
+        dir.mkdirs();
+        try (java.io.InputStream in = new java.io.FileInputStream(getPackageCodePath()); java.io.OutputStream out = new java.io.FileOutputStream(apk)) {
+            byte[] b = new byte[16384];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+        }
+        return apk;
+    }
     @Override public IBinder onBind(Intent intent) {
         Log.i(TAG, "bound for " + intent + " in " + getPackageName() + "'s own process");
         return binder;

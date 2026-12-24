@@ -479,6 +479,25 @@ public class Main extends Activity {
         return null;
     }
 
+    /*
+     * A module of theirs whose code this process loads itself (Dynamite: Maps, Firebase's measurement), from the path they say: it is in
+     * their own folder, which has that name in their process.
+     */
+    private String module(IBinder b) throws Exception {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        b.transact(11, d, r, 0);
+        String path = r.readString();
+        d.recycle(); r.recycle();
+        String name = "megler.test.gmsstand.Keys";
+        ClassLoader loader = new dalvik.system.PathClassLoader(path, null, Context.class.getClassLoader());
+        Class<?> c;
+        try { c = loader.loadClass(name); }
+        catch (ClassNotFoundException e) { return "module: " + path + " (there " + new java.io.File(path).isFile() + "): " + e; }
+        if (c.getClassLoader() != loader) return "module: " + name + " is of " + c.getClassLoader();
+        Log.i(TAG, "module: ok, " + name + " loaded here from " + path);
+        return null;
+    }
+
     private void steps(IBinder b) {
         try {
             Parcel d = Parcel.obtain(), r = Parcel.obtain();
@@ -520,7 +539,8 @@ public class Main extends Activity {
             }
             Log.i(TAG, "pending: ok, sent from their process and heard here; theirs made by " + theirs.getCreatorPackage());
 
-            wrong = letGo();
+            wrong = module(b);
+            if (wrong == null) wrong = letGo();
             if (wrong != null) { fail(wrong); return; }
 
             startService(new Intent("megler.test.gmsstand.START").setPackage(GMS).putExtra("client", getPackageName()));
