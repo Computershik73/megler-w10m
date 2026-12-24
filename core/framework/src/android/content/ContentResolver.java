@@ -116,10 +116,9 @@ public class ContentResolver {
             return new java.io.FileInputStream(path);
         }
         if (SCHEME_ANDROID_RESOURCE.equals(s)) {
-            java.util.List<String> seg = u.getPathSegments();
-            android.content.res.Resources r = megler.ContextImpl.app().getResources();
-            int id = seg.size() == 1 ? Integer.parseInt(seg.get(0)) : r.getIdentifier(seg.get(1), seg.get(0), u.getAuthority());
-            return r.openRawResource(id);
+            OpenResourceIdResult r = getResourceId(u);
+            try { return r.r.openRawResource(r.id); }
+            catch (android.content.res.Resources.NotFoundException e) { throw new java.io.FileNotFoundException("Resource does not exist: " + u); }
         }
         ContentProvider p = provider(u);
         if (p != null) {
@@ -128,6 +127,30 @@ public class ContentResolver {
             try { return fd.createInputStream(); } catch (java.io.IOException e) { throw new java.io.FileNotFoundException(e.toString()); }
         }
         throw new java.io.FileNotFoundException("No content provider: " + u);
+    }
+    /**
+     * The resource an address android.resource://package/number or android.resource://package/type/name is of, as Android's: in that package's own
+     * resources, and a FileNotFoundException that says what is wrong with an address that is of none.
+     */
+    public OpenResourceIdResult getResourceId(Uri u) throws java.io.FileNotFoundException {
+        String pkg = u.getAuthority();
+        if (android.text.TextUtils.isEmpty(pkg)) throw new java.io.FileNotFoundException("No authority: " + u);
+        OpenResourceIdResult found = new OpenResourceIdResult();
+        try { found.r = megler.ContextImpl.app().getPackageManager().getResourcesForApplication(pkg); }
+        catch (android.content.pm.PackageManager.NameNotFoundException e) { throw new java.io.FileNotFoundException("No package found for authority: " + u); }
+        java.util.List<String> path = u.getPathSegments();
+        if (path == null) throw new java.io.FileNotFoundException("No path: " + u);
+        if (path.size() == 1) {
+            try { found.id = Integer.parseInt(path.get(0)); }
+            catch (NumberFormatException e) { throw new java.io.FileNotFoundException("Single path segment is not a resource ID: " + u); }
+        } else if (path.size() == 2) found.id = found.r.getIdentifier(path.get(1), path.get(0), pkg);
+        else throw new java.io.FileNotFoundException("More than two path segments: " + u);
+        if (found.id == 0) throw new java.io.FileNotFoundException("No resource found for: " + u);
+        return found;
+    }
+    public class OpenResourceIdResult {
+        public android.content.res.Resources r;
+        public int id;
     }
     public final java.io.OutputStream openOutputStream(Uri u) throws java.io.FileNotFoundException { return openOutputStream(u, "w"); }
     public final java.io.OutputStream openOutputStream(Uri u, String mode) throws java.io.FileNotFoundException {
@@ -146,12 +169,22 @@ public class ContentResolver {
         if (SCHEME_FILE.equals(u.getScheme())) return android.os.ParcelFileDescriptor.open(new java.io.File(u.getPath()), android.os.ParcelFileDescriptor.parseMode(mode));
         ContentProvider p = provider(u);
         if (p != null) return p.openFile(u, mode);
+        if (SCHEME_ANDROID_RESOURCE.equals(u.getScheme())) {   /* (a part of the APK) */
+            try { openAssetFileDescriptor(u, mode).close(); } catch (java.io.FileNotFoundException e) { throw e; } catch (java.io.IOException ignored) {}
+            throw new java.io.FileNotFoundException("Not a whole file");
+        }
         throw new java.io.FileNotFoundException("No content provider: " + u);
     }
     public final android.os.ParcelFileDescriptor openFileDescriptor(Uri u, String mode, android.os.CancellationSignal c) throws java.io.FileNotFoundException { return openFileDescriptor(u, mode); }
     public final android.content.res.AssetFileDescriptor openAssetFileDescriptor(Uri u, String mode) throws java.io.FileNotFoundException {
         ContentProvider p = provider(u);
         if (p != null) return p.openAssetFile(u, mode);
+        if (SCHEME_ANDROID_RESOURCE.equals(u.getScheme())) {
+            if (!"r".equals(mode)) throw new java.io.FileNotFoundException("Can't write resources: " + u);
+            OpenResourceIdResult r = getResourceId(u);
+            try { return r.r.openRawResourceFd(r.id); }
+            catch (android.content.res.Resources.NotFoundException e) { throw new java.io.FileNotFoundException("Resource does not exist: " + u); }
+        }
         android.os.ParcelFileDescriptor pfd = openFileDescriptor(u, mode);
         return new android.content.res.AssetFileDescriptor(pfd, 0, -1);
     }
@@ -393,7 +426,6 @@ public class ContentResolver {
     public java.util.List getOutgoingPersistedUriPermissions() { return new java.util.ArrayList(); }
     public java.util.List getOutgoingUriPermissions() { return new java.util.ArrayList(); }
     public java.lang.String getPackageName() { return null; }
-    public android.content.ContentResolver.OpenResourceIdResult getResourceId(android.net.Uri p0) { return null; }
     public int getTargetSdkVersion() { return 0; }
     public android.graphics.drawable.Drawable getTypeDrawable(java.lang.String p0) { return null; }
     public android.content.ContentResolver.MimeTypeInfo getTypeInfo(java.lang.String p0) { return null; }
@@ -412,13 +444,6 @@ public class ContentResolver {
         public android.graphics.drawable.Icon getIcon() { return (android.graphics.drawable.Icon) meglerProps.get("Icon"); }
         public java.lang.CharSequence getLabel() { return (java.lang.CharSequence) meglerProps.get("Label"); }
         MimeTypeInfo() { this((android.graphics.drawable.Icon) null, (java.lang.CharSequence) null, (java.lang.CharSequence) null); }
-    }
-    public static class OpenResourceIdResult {
-        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public int id;
-        public android.content.res.Resources r;
-        public OpenResourceIdResult(android.content.ContentResolver p0) {}
-        OpenResourceIdResult() { this((android.content.ContentResolver) null); }
     }
     // ---- end of generated nested classes
 }

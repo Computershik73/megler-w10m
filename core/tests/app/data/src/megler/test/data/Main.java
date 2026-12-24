@@ -18760,6 +18760,7 @@ public class Main extends Activity {
         step("states", () -> (detail = States.all(this)).isEmpty());
         step("list-positions", () -> (detail = Lists.all(this)).isEmpty());
         step("outlines", () -> (detail = Outlines.all(this)).isEmpty());
+        step("resource-addresses", () -> (detail = Addresses.all(this)).isEmpty());
     }
 
     /*
