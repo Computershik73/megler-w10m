@@ -1544,8 +1544,137 @@ static void test_agsl(void)
     mg_agsl_free(s);
     mg_agsl_free(child);
 
+    /* structs: nested structs, arrays of structs, in/out/inout/return, equality, ternary, COUI-style surface shader */
+    {
+        static const char *AGSL_STRUCT =
+            "#version 300\n"
+            "struct Inner { float2 sz; int tag; };\n"
+            "struct CommonDataRect { Inner box; float4 col; float radii[2]; };\n"
+            "uniform float4 uSurfaceColor;\n"
+            "uniform float uEffectAlpha;\n"
+            "uniform float u_commonArray[8];\n"
+            "CommonDataRect makeRect(float2 sz, float4 col) {\n"
+            "    return CommonDataRect(Inner(sz, 7), col, float[2](u_commonArray[0], u_commonArray[1]));\n"
+            "}\n"
+            "void tint(inout CommonDataRect r, out float gain) {\n"
+            "    r.col.r += 0.25;\n"
+            "    gain = r.radii[1];\n"
+            "}\n"
+            "half4 main(float2 p) {\n"
+            "    CommonDataRect a = makeRect(float2(u_commonArray[2], u_commonArray[3]), uSurfaceColor);\n"
+            "    CommonDataRect b = a;\n"
+            "    float g;\n"
+            "    tint(b, g);\n"
+            "    bool sameBefore = (a == makeRect(float2(u_commonArray[2], u_commonArray[3]), uSurfaceColor));\n"
+            "    bool diffAfter = (a != b);\n"
+            "    CommonDataRect arr[2] = CommonDataRect[2](a, b);\n"
+            "    int idx = p.x < 1.0 ? 0 : 1;\n"
+            "    arr[idx].col.b = sameBefore && diffAfter ? g : 0.0;\n"
+            "    CommonDataRect pick = p.x < 1.0 ? arr[0] : arr[1];\n"
+            "    return half4(pick.col.rgb * uEffectAlpha, uEffectAlpha);\n"
+            "}\n";
+        mg_agsl *st = mg_agsl_new(AGSL_STRUCT, err, sizeof(err));
+        CHECK(st != NULL);
+        if (st) {
+            float surf[4] = { 0.25f, 0.5f, 0.0f, 1.0f }, alpha = 1.0f;
+            float carr[8] = { 0.1f, 0.75f, 10.0f, 20.0f, 0, 0, 0, 0 };
+            u32 two[2];
+            CHECK(mg_agsl_set_floats(st, "uSurfaceColor", surf, 4));
+            CHECK(mg_agsl_set_floats(st, "uEffectAlpha", &alpha, 1));
+            CHECK(mg_agsl_set_floats(st, "u_commonArray", carr, 8));
+            CHECK(mg_agsl_render(st, two, 2, 1, 8, ident));
+            /* pixel 0: a -> (0.25, 0.50, 0.75, 1.0); pixel 1: b -> (0.50, 0.50, 0.75, 1.0) */
+            CHECK(agsl_px_near(two[0], 0xFF4080BFu, 1) && agsl_px_near(two[1], 0xFF8080BFu, 1));
+            mg_agsl_free(st);
+        }
+    }
+
+    /* 32-bit int/uint, uvec, and floatBitsToUint/floatBitsToInt/uintBitsToFloat/intBitsToFloat */
+    {
+        static const char *AGSL_BITS =
+            "uniform uint uSeed;\n"
+            "half4 main(float2 p) {\n"
+            "    uint u1 = floatBitsToUint(1.0);\n"
+            "    float back = uintBitsToFloat(0x3F000000u);\n"
+            "    uvec2 uv = floatBitsToUint(float2(0.25, 0.75));\n"
+            "    float2 fv = uintBitsToFloat(uv);\n"
+            "    uint h = floatBitsToUint(p.x) ^ uSeed;\n"
+            "    h ^= h >> 16u;\n"
+            "    h *= 0x7feb352du;\n"
+            "    h ^= h >> 15u;\n"
+            "    float hash = float(h & 0xFFu) / 255.0;\n"
+            "    bool ok = (u1 == 0x3F800000u) && ((0x80000000u >> 16u) == 0x00008000u)\n"
+            "           && (0xFFFFFFFFu > 1u) && (intBitsToFloat(floatBitsToInt(-0.5)) == -0.5);\n"
+            "    return half4(ok ? back : 0.0, fv.x + fv.y == 1.0 ? 0.75 : 0.0, hash, 1.0);\n"
+            "}\n";
+        mg_agsl *bt = mg_agsl_new(AGSL_BITS, err, sizeof(err));
+        CHECK(bt != NULL);
+        if (bt) {
+            i32 seed = (i32)0x9E3779B9u;
+            u32 row[2];
+            u32 x0_bits = 0x3F000000u; /* 0.5f */
+            u32 h0 = x0_bits ^ 0x9E3779B9u;
+            h0 ^= h0 >> 16; h0 *= 0x7feb352du; h0 ^= h0 >> 15;
+            CHECK(mg_agsl_kind(bt, "uSeed") == MG_AGSL_INT);
+            CHECK(mg_agsl_set_ints(bt, "uSeed", &seed, 1));
+            CHECK(mg_agsl_render(bt, row, 2, 1, 8, ident));
+            CHECK(agsl_px_near(row[0], 0xFF80BF00u | (h0 & 0xFFu), 1));
+            mg_agsl_free(bt);
+        }
+    }
+
+    /* screen-space derivatives: dFdx, dFdy, fwidth (including scaled canvas, 1x1 edge, and multithreaded) */
+    {
+        static const char *AGSL_DERIV =
+            "half4 main(float2 p) {\n"
+            "    float v = 0.25 * p.x + 0.5 * p.y;\n"
+            "    float2 dv = fwidth(float2(0.25 * p.x, 0.5 * p.y));\n"
+            "    return half4(dFdx(v), dFdy(v), dv.x + dv.y, 1.0);\n"
+            "}\n";
+        mg_agsl *dv = mg_agsl_new(AGSL_DERIV, err, sizeof(err));
+        CHECK(dv != NULL);
+        if (dv) {
+            u32 one[1], odd[3 * 3];
+            float scaled[6] = { 0.5f, 0, 0, 0, 0.5f, 0 };
+            /* identity: dFdx=0.25 (0x40), dFdy=0.50 (0x80), fwidth=0.75 (0xBF) */
+            CHECK(mg_agsl_render(dv, one, 1, 1, 4, ident));
+            CHECK(agsl_px_near(one[0], 0xFF4080BFu, 1));
+            CHECK(mg_agsl_render(dv, odd, 3, 3, 12, ident));
+            for (i = 0; i < 9; i++) CHECK(agsl_px_near(odd[i], 0xFF4080BFu, 1));
+            /* scaled by 0.5: dFdx=0.125 (0x20), dFdy=0.25 (0x40), fwidth=0.375 (0x60) */
+            CHECK(mg_agsl_render(dv, one, 1, 1, 4, scaled));
+            CHECK(agsl_px_near(one[0], 0xFF204060u, 1));
+            /* multithreaded >= 64K pixels with quad layout */
+            {
+                u32 *big = (u32 *)malloc(300 * 240 * 4);
+                int ok_all = 1;
+                CHECK(big && mg_agsl_render(dv, big, 300, 240, 1200, ident));
+                for (i = 0; big && i < 300 * 240; i += 997)
+                    if (!agsl_px_near(big[i], 0xFF4080BFu, 1)) ok_all = 0;
+                CHECK(ok_all);
+                free(big);
+            }
+            mg_agsl_free(dv);
+        }
+        /* child shader using fwidth propagates quad layout */
+        child = mg_agsl_new("half4 main(float2 p) { return half4(fwidth(0.25 * p.x + 0.5 * p.y), 0, 0, 1); }", err, sizeof(err));
+        s = mg_agsl_new("uniform shader c; half4 main(float2 p) { return c.eval(p); }", err, sizeof(err));
+        CHECK(child && s);
+        if (child && s) {
+            u32 one[1];
+            CHECK(mg_agsl_child_shader(s, "c", child, NULL));
+            CHECK(mg_agsl_render(s, one, 1, 1, 4, ident));
+            CHECK(agsl_px_near(one[0], 0xFFBF0000u, 1));
+        }
+        mg_agsl_free(s);
+        mg_agsl_free(child);
+    }
+
     /* refused, with why; and one that runs away is not drawn */
-    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL && strstr(err, "struct") != NULL);
+    CHECK(mg_agsl_new("struct Empty {}; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL && strstr(err, "empty struct") != NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; uniform S u; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { S a = S(1); return half4(a.y); }", err, sizeof(err)) == NULL && strstr(err, "no field") != NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { S a = S(1); S b = a + a; return half4(b.x); }", err, sizeof(err)) == NULL && strstr(err, "struct") != NULL);
     CHECK(mg_agsl_new("half4 main(float2 p) { discard; }", err, sizeof(err)) == NULL && strstr(err, "discard") != NULL);
     CHECK(mg_agsl_new("uniform float u; half4 main(float2 p) { u = 1; return half4(0); }", err, sizeof(err)) == NULL && strstr(err, "written") != NULL);
     CHECK(mg_agsl_new("half4 f(float2 p) { return f(p); } half4 main(float2 p) { return f(p); }", err, sizeof(err)) == NULL);
