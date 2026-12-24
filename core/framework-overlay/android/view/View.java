@@ -90,7 +90,7 @@
 // fragments and react-native-screens end a leaving view's so, ViewGroup.endViewTransition -- has taken the view from its
 // parent and from the window: it is not drawn into that parent's list any more, and no list of its own is recorded for it.
 // The view keeps its animation, at its last transformation, for one frame more than it runs (Animation.getTransformation's
-// mOneMoreTime) and lets go of it once that frame is drawn (meglerFinishAnimating, Android's finishAnimatingView): what a
+// mOneMoreTime) and lets go of it once that frame is drawn (ViewGroup.meglerFinishAnimating, Android's finishAnimatingView): what a
 // listener does at the end comes before that. clearAnimation lets go of it by Animation.detach, a detach from the window
 // without a word to it, and an animation draws its view whatever the view's visibility, as there: 4PDA hides a tab from the
 // second call of its set's listener (AnimationSet), which came from none of this, and its settings stayed over what was
@@ -259,7 +259,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private boolean mVerticalScrollBar, mHorizontalScrollBar;
     int mWindowAttachCount;
     private Animation mAnimation;
-    private boolean mAnimationStarted;              /* (Android's PFLAG_ANIMATION_STARTED: from onAnimationStart to onAnimationEnd) */
+    boolean mAnimationStarted;                      /* (Android's PFLAG_ANIMATION_STARTED: from onAnimationStart to onAnimationEnd) */
+    /** Megler: the group this view was taken out of, which draws it still (ViewGroup.mDisappearingChildren); null for any other. */
+    ViewGroup mMeglerLeaves;
     private final Transformation mAnimTx = new Transformation();
     private ViewPropertyAnimator mAnimator;
     private StateListAnimator mStateListAnimator;
@@ -1106,14 +1108,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setAnimation(Animation a) { mAnimation = a; if (a != null) { a.reset(); } }
     public Animation getAnimation() { return mAnimation; }
     public void clearAnimation() { if (mAnimation != null) { mAnimation.detach(); mAnimation = null; invalidateParent(); } }
+    /** Megler: one it had, back as it is after a detach (ViewGroup.meglerLetGo). */
+    final void meglerKeepAnimation(Animation a) { mAnimation = a; }
     protected void onAnimationStart() { mAnimationStarted = true; }
     protected void onAnimationEnd() { mAnimationStarted = false; }
-    /* As Android's ViewGroup.finishAnimatingView, after the frame that found the animation at its end: the view lets go of what
-       it has, unless it is to stay as the animation left it, and is told. */
-    private void meglerFinishAnimating(Animation a) {
-        if (!a.getFillAfter()) clearAnimation();
-        if (mAnimationStarted) { onAnimationEnd(); mAnimationStarted = false; }
-    }
     public boolean hasTransientState() { return false; }
     public void setHasTransientState(boolean t) {}
 
@@ -1199,7 +1197,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             mPrivateFlags |= PFLAG_FORCE_LAYOUT;
             mOldWidthSpec = Integer.MIN_VALUE;
             if (mParent != null && !mParent.isLayoutRequested()) mParent.requestLayout();
-            else if (mParent == null && mRoot != null) mRoot.requestLayout();
+            else if (mParent == null && mRoot != null && mMeglerLeaves == null) mRoot.requestLayout();
         } finally {
             if (first) sRequestingLayout = null;
         }
@@ -1391,6 +1389,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         // Megler: the list that draws what changed is to be recorded again -- this view's own, or its parent's for its place
         if (self) meglerListInvalid();
         else if (mParent != null) mParent.meglerListInvalid();
+        else if (mMeglerLeaves != null) mMeglerLeaves.meglerListInvalid();
         if (!sQuiet && (!self || mVisibility == VISIBLE || mAnimation != null)) meglerTellParents(this, this);
         meglerDamage(l, t, r, b, self);
     }
@@ -1523,7 +1522,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             if (mParent != mine) return;
         }
         if (mVisibility == VISIBLE || a != null) meglerDrawIn(c, parent, a != null ? mAnimTx : null);
-        if (a != null && !more) meglerFinishAnimating(a);
+        if (a != null && !more) parent.meglerFinishAnimating(this, a);
     }
     /* (drawFromParent's drawing, with what the view's animation makes of it in this frame, if it has one.) */
     private void meglerDrawIn(Canvas c, ViewGroup parent, Transformation animated) {
@@ -1631,13 +1630,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     /** Whether this is a WebView whose page is drawn on the graphics processor, through its draw functor (megler.WebFunctors). */
     final boolean meglerWebOnGpu() { return this instanceof android.webkit.WebView && megler.WebFunctors.on(); }
 
+    /** The group whose list draws this view's: its parent, or the one it is on its way out of. */
+    private View meglerDrawnBy() { return mParent != null ? mParent : mMeglerLeaves; }
+
     /** The list of the nearest view at or above this one that keeps one made invalid, and the way down to it noted. */
     final void meglerListInvalid() {
         View v = this;
-        while (v != null && !v.meglerListable()) v = v.mParent;
+        while (v != null && !v.meglerListable()) v = v.meglerDrawnBy();
         if (v == null) return;
         v.mMeglerListValid = false;
-        for (View p = v.mParent; p != null && !p.mMeglerSubtreeInvalid; p = p.mParent) p.mMeglerSubtreeInvalid = true;
+        for (View p = v.meglerDrawnBy(); p != null && !p.mMeglerSubtreeInvalid; p = p.meglerDrawnBy()) p.mMeglerSubtreeInvalid = true;
     }
 
     private void meglerDrawList(Canvas c, int w, int h) {
@@ -1726,6 +1728,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
                     View ch = g.getChildAt(i);
                     if (ch != null) ch.meglerUpdateLists();
                 }
+                java.util.ArrayList<?> leaving = g.mDisappearingChildren;
+                if (leaving != null) for (int i = 0; i < leaving.size(); i++) ((View) leaving.get(i)).meglerUpdateLists();
             }
         }
     }

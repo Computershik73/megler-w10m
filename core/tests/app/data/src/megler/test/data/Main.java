@@ -2176,6 +2176,7 @@ public class Main extends Activity {
         });
         animationSet();
         animationEnd();
+        animationRemoved();
         waitInterrupt();
         looperInterrupt();
         // A circular reveal played with another animator in an AnimatorSet, as Jamfish plays one as each song begins (the
@@ -15618,6 +15619,77 @@ public class Main extends Activity {
         StringBuilder b = new StringBuilder();
         for (android.view.animation.Animation a : s.getAnimations()) b.append(a.getDuration()).append('+').append(a.getStartOffset()).append(' ');
         return b.append(s.getAnimations().get(0).getFillAfter()).toString();
+    }
+
+    /* A view for the step "animation-removed", which says as it comes to the window and leaves it. */
+    private static class Leaver extends android.view.View {
+        final StringBuilder heard = new StringBuilder();
+        int draws;
+        Leaver(android.content.Context c) { super(c); setBackgroundColor(0xff664499); }
+        @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); heard.append("attached "); }
+        @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); heard.append("detached "); }
+        @Override protected void onDraw(android.graphics.Canvas c) { super.onDraw(c); draws++; }
+        android.view.animation.Animation fade(long ms) {
+            android.view.animation.AlphaAnimation a = new android.view.animation.AlphaAnimation(1f, 0.2f);
+            a.setDuration(ms);
+            a.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+                @Override public void onAnimationStart(android.view.animation.Animation x) { heard.append("start "); }
+                @Override public void onAnimationRepeat(android.view.animation.Animation x) {}
+                @Override public void onAnimationEnd(android.view.animation.Animation x) { heard.append("end "); }
+            });
+            heard.setLength(0);
+            startAnimation(a);
+            return a;
+        }
+    }
+    /*
+     * Views taken out of their group while their animations run, as an app fades out what it removes. Android's group draws
+     * each until its animation is at its end, attached and with no parent, and lets go of it then: `out`. One added to another
+     * group meanwhile goes on there; one whose animation is cleared is gone with the next frame; one in a view transition is
+     * out at its animation's end, its parent kept until endViewTransition.
+     */
+    private void animationRemoved() {
+        step("animation-removed", () -> {
+            final java.util.HashMap<android.view.View, Integer> drawn = new java.util.HashMap<>();
+            final android.widget.FrameLayout stage = new android.widget.FrameLayout(this) {
+                @Override protected boolean drawChild(android.graphics.Canvas c, android.view.View child, long time) {
+                    if (indexOfChild(child) < 0) drawn.merge(child, 1, Integer::sum);
+                    return super.drawChild(c, child, time);
+                }
+            };
+            final android.widget.FrameLayout other = new android.widget.FrameLayout(this);
+            final Leaver out = new Leaver(this), moved = new Leaver(this), cleared = new Leaver(this), passing = new Leaver(this);
+            for (android.view.View v : new android.view.View[] { out, moved, cleared, passing, other }) stage.addView(v, new android.widget.FrameLayout.LayoutParams(20, 20));
+            ((android.view.ViewGroup) text.getParent()).addView(stage, new android.view.ViewGroup.LayoutParams(40, 40));
+            stage.postDelayed(() -> {
+                out.fade(200);
+                final android.view.animation.Animation goes = moved.fade(60000);
+                cleared.fade(60000);
+                passing.fade(200);
+                stage.startViewTransition(passing);
+                stage.postDelayed(() -> {
+                    for (android.view.View v : new android.view.View[] { out, moved, cleared, passing }) stage.removeView(v);
+                    final String at = stage.getChildCount() + " " + out.isAttachedToWindow() + " " + (out.getParent() == null) + " " + (passing.getParent() == stage);
+                    out.heard.append("removed ");
+                    other.addView(moved, new android.widget.FrameLayout.LayoutParams(20, 20));
+                    cleared.clearAnimation();
+                    final long from = android.os.SystemClock.uptimeMillis();
+                    stage.postDelayed(new Runnable() {
+                        @Override public void run() {
+                            boolean over = !out.isAttachedToWindow() && !cleared.isAttachedToWindow() && !passing.isAttachedToWindow();
+                            if (!over && android.os.SystemClock.uptimeMillis() - from < 6000) { stage.postDelayed(this, 100); return; }
+                            boolean kept = passing.getParent() == stage;
+                            stage.endViewTransition(passing);
+                            Log.i("DataTest", "animation-removed at=" + at + " out=" + out.heard.toString().trim() + " drawn=" + (drawn.get(out) != null)
+                                    + " moved=" + moved.heard.toString().trim() + " " + (moved.getAnimation() == goes && !goes.hasEnded() && !drawn.containsKey(moved) ? "goes on" : "lost")
+                                    + " cleared=" + cleared.heard.toString().trim() + " passing=" + passing.heard.toString().trim() + " parent=" + kept + " " + (passing.getParent() != null));
+                            ((android.view.ViewGroup) stage.getParent()).removeView(stage);
+                        }
+                    }, 300);
+                }, 60);
+            }, 100);
+            return true;
+        });
     }
 
     /* The screens of the step "animation-set": a new view comes into the stack and the old one leaves it. */
