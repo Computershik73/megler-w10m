@@ -34,7 +34,13 @@
 // And in CHOICE_MODE_MULTIPLE_MODAL, which chooses as Android's does: a long press starts an action mode with the app's
 // MultiChoiceModeListener and chooses the row, a tap chooses or leaves another row while the mode goes on and opens none, and
 // the mode ends with the last row left. The listener was never called: a tap both chose a row and opened it, and there was no
-// way to delete or share several. Everything else is the original's, unchanged.
+// way to delete or share several.
+//
+// And in setSelection, setSelectionFromTop and a smooth scroll to a row that is not there: the position is kept for the layout
+// that goes to it, as Android's mSyncPosition. The original made it the first row's at once, and the layout, taking the rows
+// there for the new position's, put them back as they were: a list moved while its data was unchanged (to a letter of the
+// contacts, a line of a song's words) went on showing the rows it had, under other positions, until they were scrolled away.
+// Everything else is the original's, unchanged.
 package android.widget;
 
 import android.content.Context;
@@ -94,7 +100,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     private ModalChoice mModalChoice;
     private ActionMode mChoiceActionMode;
     int mWidthMeasureSpec;
-    int mSyncTop; boolean mNeedSync;
+    int mSyncPosition, mSyncTop; boolean mNeedSync;                 /* to be moved to a position at the next layout (setSelectionFromTopMegler) */
     private OnScrollListener mOnScrollListener;
     private RecyclerListener mRecyclerListener;
     private int mLastScrollState = OnScrollListener.SCROLL_STATE_IDLE;
@@ -476,7 +482,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             smoothScrollBy(child.getTop() - target, 250);
         } else setSelectionFromTopMegler(position, Math.max(0, offset));
     }
-    void setSelectionFromTopMegler(int position, int y) { if (mAdapter == null) return; mFirstPosition = Math.max(0, Math.min(position, mItemCount - 1)); mSyncTop = y; mNeedSync = true; requestLayout(); }
+    /* The next layout moves the list to a position, its row y pixels under the top. Until then the rows there keep the positions they show. */
+    void setSelectionFromTopMegler(int position, int y) { if (mAdapter == null || position < 0) return; mSyncPosition = position; mSyncTop = y; mNeedSync = true; requestLayout(); }
+    /* Where that row's top is to be, for the layout that does it: the first one's is the list's at the lowest. */
+    int meglerSync(int first) { mNeedSync = false; return mListPadding.top + (first > 0 ? mSyncTop : Math.min(0, mSyncTop)); }
     private int mFlingLastY;
     private final Runnable mFlingRunnable = new Runnable() {
         @Override public void run() {

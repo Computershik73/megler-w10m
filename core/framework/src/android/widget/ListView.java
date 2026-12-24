@@ -136,33 +136,35 @@ public class ListView extends AbsListView {
             invalidate();
             if (mAdapter == null) { resetList(); invokeOnItemScrollListener(); return; }
             final int childrenTop = mListPadding.top, childrenBottom = mBottom - mTop - mListPadding.bottom;
-            final int childCount = getChildCount();
+            final int childCount = getChildCount(), shown = mFirstPosition;             /* (the rows there are this one's and the next ones', wherever the list goes) */
             int topOffset = childCount > 0 ? getChildAt(0).getTop() : childrenTop;
             if (mDataChanged) handleDataChanged();
             mItemCount = mAdapter.getCount();
             if (mItemCount == 0) { resetList(); invokeOnItemScrollListener(); return; }
-            if (mNeedSync) { topOffset = childrenTop + mSyncTop; mNeedSync = false; }
+            int first = mFirstPosition;
+            final boolean moved = mNeedSync;
+            if (moved) { first = Math.min(mSyncPosition, mItemCount - 1); topOffset = meglerSync(first); }
             // every child back to the recycler, then fill again from the first position
-            final int firstPosition = mFirstPosition;
             for (int i = 0; i < childCount; i++) {
                 View c = getChildAt(i);
                 LayoutParams lp = (LayoutParams) c.getLayoutParams();
                 if (lp != null && lp.viewType == ITEM_VIEW_TYPE_HEADER_OR_FOOTER) continue;
-                mRecycler.addScrapView(c, firstPosition + i);
+                mRecycler.addScrapView(c, shown + i);
             }
             detachAllViewsFromParent();
             for (int i = 0; i < childCount; i++) {}
             mRecycler.removeSkippedScrap();
-            if (mScrollToEnd || mFirstPosition >= mItemCount) {
+            if (mScrollToEnd || first >= mItemCount) {
                 mScrollToEnd = false;
                 fillUp(mItemCount - 1, childrenBottom);
                 adjustViewsUpOrDown();
-            } else if (mStackFromBottom && childCount == 0) {
+            } else if (mStackFromBottom && childCount == 0 && !moved) {
                 fillUp(mItemCount - 1, childrenBottom);
                 adjustViewsUpOrDown();
             } else {
-                mFirstPosition = Math.max(0, Math.min(firstPosition, mItemCount - 1));
-                fillDown(mFirstPosition, Math.min(topOffset, childrenTop + 0) > childrenTop ? topOffset : topOffset);
+                mFirstPosition = Math.max(0, first);
+                fillDown(mFirstPosition, topOffset);
+                if (mFirstPosition > 0) fillUp(mFirstPosition - 1, topOffset - mDividerHeight);       /* those above it, where it is not at the top */
                 correctTooLow();
                 adjustViewsUpOrDown();
             }

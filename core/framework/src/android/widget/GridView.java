@@ -116,18 +116,25 @@ public class GridView extends AbsListView {
             invalidate();
             if (mAdapter == null) { resetList(); invokeOnItemScrollListener(); return; }
             final int childrenTop = mListPadding.top;
-            final int childCount = getChildCount();
+            final int childCount = getChildCount(), shown = mFirstPosition;
             int topOffset = childCount > 0 ? getChildAt(0).getTop() : childrenTop;
             if (mDataChanged) handleDataChanged();
             mItemCount = mAdapter.getCount();
             if (mItemCount == 0) { resetList(); invokeOnItemScrollListener(); return; }
-            if (mNeedSync) { topOffset = childrenTop + mSyncTop; mNeedSync = false; }
-            final int firstPosition = mFirstPosition;
-            for (int i = 0; i < childCount; i++) mRecycler.addScrapView(getChildAt(i), firstPosition + i);
+            int first = mFirstPosition;
+            if (mNeedSync) { first = Math.min(mSyncPosition, mItemCount - 1); first -= first % mNumColumns; topOffset = meglerSync(first); }
+            for (int i = 0; i < childCount; i++) mRecycler.addScrapView(getChildAt(i), shown + i);
             detachAllViewsFromParent();
             mRecycler.removeSkippedScrap();
-            if (mScrollToEnd || mFirstPosition >= mItemCount) { mScrollToEnd = false; int last = mItemCount - 1; fillUp(last - last % mNumColumns, getHeight() - mListPadding.bottom); }
-            else { int p = Math.max(0, Math.min(firstPosition, mItemCount - 1)); p -= p % mNumColumns; mFirstPosition = p; fillDown(p, topOffset); correctTooLow(); }
+            if (mScrollToEnd || first >= mItemCount) { mScrollToEnd = false; int last = mItemCount - 1; fillUp(last - last % mNumColumns, getHeight() - mListPadding.bottom); }
+            else {
+                int p = Math.max(0, first);
+                p -= p % mNumColumns;
+                mFirstPosition = p;
+                fillDown(p, topOffset);
+                if (p > 0) fillUp(p - mNumColumns, topOffset - mVerticalSpacing);
+                correctTooLow();
+            }
             java.util.ArrayList<View> l = new java.util.ArrayList<>(); mRecycler.reclaimScrapViews(l);
             for (View v : l) if (v.getParent() == null && v.isAttachedToWindow()) v.meglerDetach();
             mDataChanged = false;
