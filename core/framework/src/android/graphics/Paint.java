@@ -127,7 +127,18 @@ public class Paint {
     public void setStrokeCap(Cap c) { mCap = c == null ? Cap.BUTT : c; mP[P_CAP] = mCap.ordinal(); }
     public Join getStrokeJoin() { return mJoin; }
     public void setStrokeJoin(Join j) { mJoin = j == null ? Join.MITER : j; mP[P_JOIN] = mJoin.ordinal(); }
-    public boolean getFillPath(Path src, Path dst) { dst.set(src); return true; }
+    /** What drawing src with this paint fills: its effect's path, and round it what a stroke covers; false where it is a hairline. */
+    public boolean getFillPath(Path src, Path dst) {
+        PathEffect.How how = new PathEffect.How(this);
+        Path made = meglerEffect(src, how), of = made != null ? made : src;
+        float width = f(mP[P_STROKE]);
+        if (how.style == Style.FILL || !(width > 0)) { dst.set(of); return how.style != Style.STROKE; }
+        Path stroke = new Path();
+        new PathStroker(width, mCap, mJoin, f(mP[P_MITER]), stroke).stroke(of);
+        if (how.style == Style.FILL_AND_STROKE) stroke.addPath(of);
+        dst.set(stroke);
+        return true;
+    }
 
     public Shader getShader() { return mShader; }
     public Shader setShader(Shader s) {
@@ -156,6 +167,14 @@ public class Paint {
     public BlendMode getBlendMode() { return null; }
     public PathEffect getPathEffect() { return mPathEffect; }
     public PathEffect setPathEffect(PathEffect e) { mPathEffect = e; return e; }
+    /* What the effect makes of src, null where it leaves it as it is (or there is none); how.style is then what to draw it with. */
+    Path meglerEffect(Path src, PathEffect.How how) {
+        PathEffect e = mPathEffect;
+        if (e == null || src.n == 0) return null;
+        Path made = new Path();
+        made.setFillType(src.getFillType());
+        return e.meglerMake(src, made, how) ? made : null;
+    }
     public MaskFilter getMaskFilter() { return mMaskFilter; }
     /** A BlurMaskFilter's radius and style go into the packet: the core draws what such a paint fills blurred. Other filters are not drawn. */
     public MaskFilter setMaskFilter(MaskFilter m) {
