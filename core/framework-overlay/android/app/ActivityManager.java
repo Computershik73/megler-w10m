@@ -225,10 +225,12 @@ public class ActivityManager {
     public boolean isLowRamDevice() { return false; }
     public static boolean isRunningInTestHarness() { return false; }
     public static boolean isUserAMonkey() { return false; }
-    public static void getMyMemoryState(RunningAppProcessInfo out) { out.importance = RunningAppProcessInfo.IMPORTANCE_FOREGROUND; out.processName = megler.Processes.current(); out.pid = android.os.Process.myPid(); }
+    public static void getMyMemoryState(RunningAppProcessInfo out) { out.importance = RunningAppProcessInfo.IMPORTANCE_FOREGROUND; out.processName = megler.Processes.current(); out.pid = android.os.Process.myPid(); out.uid = android.os.Process.myUid(); }
     public java.util.List<RunningAppProcessInfo> getRunningAppProcesses() {
         java.util.ArrayList<RunningAppProcessInfo> l = new java.util.ArrayList<>();
-        l.add(new RunningAppProcessInfo(megler.Processes.current(), android.os.Process.myPid(), new String[] { megler.Native.packageName() }));
+        RunningAppProcessInfo mine = new RunningAppProcessInfo(megler.Processes.current(), android.os.Process.myPid(), new String[] { megler.Native.packageName() });
+        mine.uid = android.os.Process.myUid();
+        l.add(mine);
         // The apps whose requests for feature modules the Play Store is working on (megler.PlaySplits): they asked from the
         // front, where its service looks for them, and are behind only because the phone shows one app. (Their processes
         // are other ones of Windows: no pid of this one's kind.)

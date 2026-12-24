@@ -950,6 +950,7 @@ public final class Processes {
             java.util.ArrayList<RunningAppProcessInfo> l = new java.util.ArrayList<>();
             RunningAppProcessInfo i = new RunningAppProcessInfo(process, android.os.Process.myPid(), new String[] { Native.packageName() });
             i.importance = RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
+            i.uid = android.os.Process.myUid();
             l.add(i);
             return l;
         }

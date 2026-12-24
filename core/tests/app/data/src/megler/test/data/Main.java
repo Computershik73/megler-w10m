@@ -7534,7 +7534,10 @@ public class Main extends Activity {
                     }
                     String process = "?";
                     for (android.app.ActivityManager.RunningAppProcessInfo p : ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getRunningAppProcesses())
-                        if (p.pid == android.os.Process.myPid()) process = p.processName;
+                        if (p.pid == android.os.Process.myPid()) process = p.processName + (p.uid == android.os.Process.myUid() ? "" : " of uid " + p.uid);
+                    android.app.ActivityManager.RunningAppProcessInfo state = new android.app.ActivityManager.RunningAppProcessInfo();
+                    android.app.ActivityManager.getMyMemoryState(state);
+                    if (state.pid != android.os.Process.myPid() || state.uid != android.os.Process.myUid()) process += " in a state of uid " + state.uid;
                     reply.writeString("process=" + process + " marker=" + sMarker + " loader=" + Elsewhere.class.getClassLoader().getClass().getSimpleName()
                             + " application=" + (getApplication() != null));
                     return true;
