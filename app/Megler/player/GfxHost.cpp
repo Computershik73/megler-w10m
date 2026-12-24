@@ -4610,6 +4610,10 @@ ID2D1Bitmap1* translucentFrame(Composition::Layer& layer, const GpuDevice* d) {
     return layer.translucent.get();
 }
 
+bool boxCovers(const Box& outer, const Box& inner) {
+    return outer.l <= inner.l && outer.t <= inner.t && outer.r >= inner.r && outer.b >= inner.b;
+}
+
 /// With the composition's lock held: `part` of the window (the views'
 /// pixels, rows top first) composed into the window host's texture, whose
 /// rows are bottom first: the views copied in, turned over; and in each
@@ -4620,10 +4624,6 @@ ID2D1Bitmap1* translucentFrame(Composition::Layer& layer, const GpuDevice* d) {
 /// views (MEGLER_GL_ABOVE), opaque or, with MEGLER_GL_TRANSLUCENT, their
 /// premultiplied colours over what is there, as Android's compositor puts a
 /// surface on top of the window. An unchanged frame costs this and nothing else.
-bool boxCovers(const Box& outer, const Box& inner) {
-    return outer.l <= inner.l && outer.t <= inner.t && outer.r >= inner.r && outer.b >= inner.b;
-}
-
 bool composeWindow(ID2D1Bitmap1* onto, Box part) {
     State& s = G();
     Composition& c = composition();
