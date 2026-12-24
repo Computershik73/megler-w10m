@@ -2644,8 +2644,9 @@ public class Main extends Activity {
                 }
             }, new android.content.IntentFilter("megler.test.PENDING_OPTIONS"));
             android.app.PendingIntent p = android.app.PendingIntent.getBroadcast(this, 11, new android.content.Intent("megler.test.PENDING_OPTIONS"), 0);
-            final java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(2);
+            final java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(4);
             final int[] heard = new int[2];
+            final String[] kept = new String[2];
             android.os.HandlerThread thread = new android.os.HandlerThread("pending-finished");
             thread.start();
             final android.os.Handler on = new android.os.Handler(thread.getLooper());
@@ -2659,10 +2660,20 @@ public class Main extends Activity {
                 heard[1] = intent.getIntExtra("v", 0);
                 finished.countDown();
             }, null, "android.permission.ACCESS_FINE_LOCATION");
+            // (What it was made with stays over what its sender gives; one made immutable takes nothing of its sender's.)
+            for (int k = 0; k < 2; k++) {
+                final int which = k;
+                android.app.PendingIntent own = android.app.PendingIntent.getBroadcast(this, 13, new android.content.Intent("megler.test.PENDING_OWN" + k).putExtra("v", 7),
+                        k == 0 ? 0 : android.app.PendingIntent.FLAG_IMMUTABLE);
+                own.send(this, 0, new android.content.Intent().putExtra("v", 8).putExtra("w", 9), (pi, intent, code, data, extras) -> {
+                    kept[which] = intent.getIntExtra("v", 0) + "/" + intent.getIntExtra("w", 0);
+                    finished.countDown();
+                }, null);
+            }
             boolean told = finished.await(10, java.util.concurrent.TimeUnit.SECONDS);
             thread.quitSafely();
-            detail = "told " + told + ", heard " + heard[0] + "/" + heard[1];
-            return told && heard[0] == 105 && heard[1] == 6;
+            detail = "told " + told + ", heard " + heard[0] + "/" + heard[1] + ", kept " + kept[0] + ", immutable " + kept[1];
+            return told && heard[0] == 105 && heard[1] == 6 && "7/9".equals(kept[0]) && "7/0".equals(kept[1]);
         });
         // Alarms as Android keeps them: one for a PendingIntent, which setting it again moves and cancel takes away, and a
         // repeating one goes off each interval until it is cancelled (GmsCore's watchdog of its module setup is one).
@@ -18269,7 +18280,7 @@ public class Main extends Activity {
         });
     }
 
-    /* Intent.normalizeMimeType, toURI and the typed array extra of Android 13 (by reflection). */
+    /* Intent.normalizeMimeType, toURI and the typed array extra of Android 13 (by reflection); one filled in from another, and one as a key. */
     private void intentMembers() {
         step("intent-members", () -> {
             android.content.Intent i = new android.content.Intent("megler.test.ACTION");
@@ -18277,8 +18288,20 @@ public class Main extends Activity {
             Object[] rects = (Object[]) android.content.Intent.class.getMethod("getParcelableArrayExtra", String.class, Class.class).invoke(i, "rects", android.graphics.Rect.class);
             String mime = android.content.Intent.normalizeMimeType(" Text/HTML; charset=UTF-8");
             @SuppressWarnings("deprecation") String uri = i.toURI();
-            detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects);
-            return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0]);
+            android.content.Intent own = new android.content.Intent("megler.test.OWN").putExtra("v", 1).putExtra("own", 2);
+            android.content.Intent other = new android.content.Intent("megler.test.OTHER").setDataAndType(android.net.Uri.parse("megler:x"), "text/plain").addCategory("megler.test.CATEGORY")
+                    .setClassName("megler.test.other", "Main").setPackage("megler.test.other").setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("v", 3).putExtra("more", 4);
+            int changed = own.fillIn(other, 0);
+            String filled = own.getAction() + " " + own.getData() + " " + own.getType() + " " + own.getCategories() + " " + own.getPackage() + " " + own.getComponent() + " "
+                    + Integer.toHexString(own.getFlags()) + " " + own.getIntExtra("v", 0) + "/" + own.getIntExtra("own", 0) + "/" + own.getIntExtra("more", 0) + " " + changed;
+            changed = own.fillIn(other, android.content.Intent.FILL_IN_ACTION | android.content.Intent.FILL_IN_COMPONENT);
+            filled += "; " + own.getAction() + " " + own.getComponent().flattenToShortString() + " " + changed;
+            android.content.Intent.FilterComparison key = new android.content.Intent.FilterComparison(new android.content.Intent("megler.test.KEY").putExtra("v", 1)),
+                    same = new android.content.Intent.FilterComparison(new android.content.Intent("megler.test.KEY")), not = new android.content.Intent.FilterComparison(i);
+            boolean keys = key.equals(same) && key.hashCode() == same.hashCode() && !key.equals(not) && not.getIntent() == i;
+            detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects) + ", filled " + filled + ", keys " + keys;
+            return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0])
+                    && keys && ("megler.test.OWN megler:x text/plain [megler.test.CATEGORY] megler.test.other null 10000000 1/2/4 " + (2 | 4 | 16) + "; megler.test.OTHER megler.test.other/Main " + (1 | 8)).equals(filled);
         });
     }
 

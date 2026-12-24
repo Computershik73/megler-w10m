@@ -326,8 +326,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (p == null || !p.isActivity()) throw new IntentSender.SendIntentException("not an activity's PendingIntent: " + p);
         int request = MEGLER_REQUESTS + (sMeglerNextRequest++ & 0xffff);
         sMeglerRequests.put(request, callback);
-        Intent i = new Intent(p.meglerIntent());
-        if (fill != null) i.fillIn(fill, 0);
+        Intent i = p.meglerFilled(fill);
         megler.AppRunner.startActivity(this, i, request, null);
     }
     public final void meglerActivityResult(int request, int result, Intent data) {
@@ -721,8 +720,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             if (s != null) s.sendIntent(this, 0, fill, null, null);
             return;
         }
-        Intent i = new Intent(p.meglerIntent());
-        if (fill != null) i.fillIn(fill, 0);
+        Intent i = p.meglerFilled(fill);
         i.setFlags((i.getFlags() & ~mask) | (values & mask));
         startActivityForResult(i, request, o);
     }

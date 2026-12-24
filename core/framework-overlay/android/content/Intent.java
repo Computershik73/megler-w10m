@@ -1,6 +1,8 @@
 // Overlay of core/framework/src/android/content/Intent.java (tools/build-framework.sh). It differs in one member that was a
 // generated signature answering null: parseIntent, the intent an XML resource writes (<intent android:targetClass=...>),
-// now does what Android's does. And in normalizeMimeType, toURI and getParcelableArrayExtra of a class, which answered null.
+// now does what Android's does. And in normalizeMimeType, toURI and getParcelableArrayExtra of a class, which answered null,
+// in FilterComparison, which was equal to nothing, and in fillIn, which put the other's extras over the intent's own and took
+// neither type, categories, package, flags nor clip data.
 //
 // Why. AndroidX's PreferenceInflater makes a preference's <intent> child with parseIntent, and the preference starts it
 // when tapped. With null, no such preference did anything: microG's "Add Google account" (an <intent> naming its
@@ -211,12 +213,41 @@ public class Intent implements Cloneable, android.os.Parcelable {
     public String[] getStringArrayExtra(String k) { return extras == null ? null : extras.getStringArray(k); }
     public CharSequence[] getCharSequenceArrayExtra(String k) { return extras == null ? null : extras.getCharSequenceArray(k); }
     public Bundle getBundleExtra(String k) { return extras == null ? null : extras.getBundle(k); }
-    public int fillIn(Intent o, int flags) { if (o.action != null && action == null) action = o.action; if (o.data != null && data == null) data = o.data; if (o.extras != null) ex().putAll(o.extras); return 0; }
+    /** What this intent has not is taken from the other, and what it has where `how` says so (FILL_IN_...), as Android's: its
+     *  own extras stay over the other's of the same names, and a component is taken only where it is asked for. */
+    public int fillIn(Intent o, int how) {
+        int changed = 0;
+        if (o.action != null && (action == null || (how & FILL_IN_ACTION) != 0)) { action = o.action; changed |= FILL_IN_ACTION; }
+        if ((o.data != null || o.type != null) && ((data == null && type == null) || (how & FILL_IN_DATA) != 0)) { data = o.data; type = o.type; changed |= FILL_IN_DATA; }
+        if (o.identifier != null && (identifier == null || (how & FILL_IN_IDENTIFIER) != 0)) { identifier = o.identifier; changed |= FILL_IN_IDENTIFIER; }
+        if (o.categories != null && (categories == null || (how & FILL_IN_CATEGORIES) != 0)) { categories = new java.util.LinkedHashSet<>(o.categories); changed |= FILL_IN_CATEGORIES; }
+        if (o.pkg != null && (pkg == null || (how & FILL_IN_PACKAGE) != 0) && selector == null) { pkg = o.pkg; changed |= FILL_IN_PACKAGE; }
+        if (o.selector != null && (how & FILL_IN_SELECTOR) != 0 && pkg == null) { selector = new Intent(o.selector); changed |= FILL_IN_SELECTOR; }
+        if (o.clip != null && (clip == null || (how & FILL_IN_CLIP_DATA) != 0)) { clip = o.clip; changed |= FILL_IN_CLIP_DATA; }
+        if (o.component != null && (how & FILL_IN_COMPONENT) != 0) { component = o.component; changed |= FILL_IN_COMPONENT; }
+        flags |= o.flags;
+        if (o.sourceBounds != null && (sourceBounds == null || (how & FILL_IN_SOURCE_BOUNDS) != 0)) { sourceBounds = new android.graphics.Rect(o.sourceBounds); changed |= FILL_IN_SOURCE_BOUNDS; }
+        if (o.extras != null) {
+            Bundle all = new Bundle(o.extras);
+            if (extras != null) all.putAll(extras);
+            extras = all;
+        }
+        return changed;
+    }
     public boolean filterEquals(Intent o) { return o != null && java.util.Objects.equals(action, o.action) && java.util.Objects.equals(data, o.data) && java.util.Objects.equals(type, o.type) && java.util.Objects.equals(identifier, o.identifier) && java.util.Objects.equals(pkg, o.pkg) && java.util.Objects.equals(component, o.component) && java.util.Objects.equals(categories, o.categories); }
     public int filterHashCode() { return java.util.Objects.hash(action, data, type, identifier, pkg, component, categories); }
     public int describeContents() { return 0; }
     public void writeToParcel(android.os.Parcel p, int f) { p.writeValue(this); }
     @Override public String toString() { return "Intent { " + (action != null ? "act=" + action + " " : "") + (categories != null ? "cat=" + categories + " " : "") + (data != null ? "dat=" + data + " " : "") + (type != null ? "typ=" + type + " " : "") + (getFlags() != 0 ? "flg=0x" + Integer.toHexString(getFlags()) + " " : "") + (component != null ? "cmp=" + component.flattenToShortString() + " " : "") + (extras != null ? "(has extras) " : "") + "}"; }
+    /** An intent as a key: the same as another that filterEquals it. */
+    public static final class FilterComparison {
+        private final Intent intent;
+        private final int hash;
+        public FilterComparison(Intent intent) { this.intent = intent; hash = intent.filterHashCode(); }
+        public Intent getIntent() { return intent; }
+        @Override public boolean equals(Object o) { return o instanceof FilterComparison && intent.filterEquals(((FilterComparison) o).intent); }
+        @Override public int hashCode() { return hash; }
+    }
     /* A MIME type in its normal form, lower case and without parameters, as Android's; toURI, the old name of toUri(0); and the
        typed array extra of Android 13 (AndroidX's IntentCompat on 33 and later). They answered null (stubaudit, 2026-11-23). */
     public static String normalizeMimeType(String type) {
@@ -723,12 +754,6 @@ public class Intent implements Cloneable, android.os.Parcelable {
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public interface CommandOptionHandler {
         boolean handleOption(java.lang.String p0, android.os.ShellCommand p1);
-    }
-    public static final class FilterComparison {
-        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public FilterComparison(android.content.Intent p0) {}
-        public android.content.Intent getIntent() { return (android.content.Intent) meglerProps.get("Intent"); }
-        FilterComparison() { this((android.content.Intent) null); }
     }
     public static class NestedIntentKey {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
