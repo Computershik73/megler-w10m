@@ -1639,7 +1639,20 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         while (v != null && !v.meglerListable()) v = v.meglerDrawnBy();
         if (v == null) return;
         v.mMeglerListValid = false;
-        for (View p = v.meglerDrawnBy(); p != null && !p.mMeglerSubtreeInvalid; p = p.meglerDrawnBy()) p.mMeglerSubtreeInvalid = true;
+        View by = v.meglerDrawnBy();
+        if (by != null) by.meglerSubtreeInvalid();
+    }
+    /** A list below this view is invalid: noted here and up to the window, as far as it is not. */
+    private void meglerSubtreeInvalid() {
+        for (View p = this; p != null && !p.mMeglerSubtreeInvalid; p = p.meglerDrawnBy()) p.mMeglerSubtreeInvalid = true;
+    }
+    /**
+     * `child` is this view's from now on, whose list draws it. The way down to what was made invalid in it while it was no
+     * one's ends at the child, and every later one would stop there too, as noted already: it goes on from here.
+     */
+    final void meglerJoined(View child) {
+        meglerListInvalid();
+        if (child.mMeglerSubtreeInvalid) meglerSubtreeInvalid();
     }
 
     private void meglerDrawList(Canvas c, int w, int h) {

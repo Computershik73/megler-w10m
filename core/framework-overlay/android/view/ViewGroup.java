@@ -48,6 +48,11 @@
 // (TabsContainer) ended the mount of its React Native screen with "ColorSchemeCoordinator's setup method must not be called
 // again without calling teardown() first" (issue #22).
 //
+// And a row taken out of its parent and put back in one layout (RecyclerView's scrap, bound anew meanwhile) is drawn as it is
+// then: what changed in it while it was out was noted up to the row alone (View.meglerListInvalid), and the frame's walk, which
+// goes by those notes from the window down, never came there again. A text two groups deep in such a row stayed what it was,
+// for as long as the row did, whatever it was set to later.
+//
 // And the order a pointer finds the children in (touches, hovering, a mouse's other events): by Z where a child is raised
 // (elevation, translationZ), children of one Z in their drawing order, getChildDrawingOrder's where the group has one -- as
 // Android's buildTouchDispatchChildList and buildOrderedChildList, and as dispatchDraw already drew them. The original went
@@ -223,7 +228,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         mChildren[index] = child;
         mChildrenCount++;
         child.mParent = this;
-        meglerListInvalid();
+        meglerJoined(child);
         if (child.hasFocus()) requestChildFocus(child, child.findFocus());
         /* (Not while this group's own onAttachedToWindow runs: dispatchAttachedToWindow attaches the child after it.) */
         if (mRoot != null && !mMeglerAttaching) {
@@ -244,7 +249,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         System.arraycopy(mChildren, index, mChildren, index + 1, mChildrenCount - index);
         mChildren[index] = child; mChildrenCount++;
         child.mParent = this;
-        meglerListInvalid();
+        meglerJoined(child);
         /* a child detached from its parent stays attached to the window; one that never was joins it now, so the tree stays consistent */
         if (mRoot != null && !mMeglerAttaching && !child.isAttachedToWindow()) child.dispatchAttachedToWindow(mRoot, getVisibility());
         /* Android's (7 and later): this group and its visible children told whether they are shown -- a row RecyclerView puts

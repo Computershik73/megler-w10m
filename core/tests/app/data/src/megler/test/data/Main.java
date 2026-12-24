@@ -2177,6 +2177,7 @@ public class Main extends Activity {
         animationSet();
         animationEnd();
         animationRemoved();
+        rowOut();
         waitInterrupt();
         looperInterrupt();
         // A circular reveal played with another animator in an AnimatorSet, as Jamfish plays one as each song begins (the
@@ -15688,6 +15689,48 @@ public class Main extends Activity {
                     }, 300);
                 }, 60);
             }, 100);
+            return true;
+        });
+    }
+    /*
+     * A row its parent takes out and puts back in one layout, attached to the window all the while (RecyclerView's scrap, bound
+     * anew), with a view deep in it that asks to be drawn again while the row is out: it is, and again when it asks next. And
+     * a page taken out of the window and added again (`page`), as an app keeps its tabs' views: the same.
+     */
+    private void rowOut() {
+        rowOut("row-out", false);
+        rowOut("page-out", true);
+    }
+    private void rowOut(String name, boolean page) {
+        step(name, () -> {
+            class Rows extends android.widget.FrameLayout {
+                Rows(android.content.Context c) { super(c); }
+                void change(android.view.View row, Runnable meanwhile) {
+                    if (page) removeView(row); else detachViewFromParent(row);
+                    meanwhile.run();
+                    if (page) addView(row); else attachViewToParent(row, 0, row.getLayoutParams());
+                    invalidate();
+                }
+            }
+            final Rows rows = new Rows(this);
+            final android.widget.FrameLayout row = new android.widget.FrameLayout(this), inner = new android.widget.FrameLayout(this);
+            final Leaver leaf = new Leaver(this);
+            inner.addView(leaf, new android.widget.FrameLayout.LayoutParams(10, 10));
+            row.addView(inner, new android.widget.FrameLayout.LayoutParams(10, 10));
+            rows.addView(row, new android.widget.FrameLayout.LayoutParams(20, 20));
+            ((android.view.ViewGroup) text.getParent()).addView(rows, new android.view.ViewGroup.LayoutParams(40, 40));
+            rows.postDelayed(() -> {
+                final int first = leaf.draws;
+                rows.change(row, () -> leaf.invalidate());
+                rows.postDelayed(() -> {
+                    final int back = leaf.draws;
+                    leaf.invalidate();
+                    rows.postDelayed(() -> {
+                        Log.i("DataTest", name + " first=" + (first > 0) + " back=" + (back > first) + " again=" + (leaf.draws > back) + " " + leaf.heard.toString().trim());
+                        ((android.view.ViewGroup) rows.getParent()).removeView(rows);
+                    }, 300);
+                }, 300);
+            }, 300);
             return true;
         });
     }
