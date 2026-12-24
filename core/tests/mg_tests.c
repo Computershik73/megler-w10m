@@ -17405,6 +17405,13 @@ static void test_ipc(const char *scratch)
     }
     CHECK(mg_ipc_peer_uid(server) == 10100 && mg_ipc_peer_uid(client) == 10050 && mg_ipc_peer_pid(client) == mg_process_self_id());
     CHECK(mg_ipc_peer_level(server) == 3 && mg_ipc_peer_level(client) == 2);
+    /* A word of each side's, which the other reads as it is, no message sent; and nothing of a side that is closed. */
+    CHECK(mg_ipc_said(server) == 0 && mg_ipc_said(client) == 0);
+    mg_ipc_say(client, 400);
+    mg_ipc_say(server, 125);
+    CHECK(mg_ipc_said(server) == 400 && mg_ipc_said(client) == 125);
+    mg_ipc_say(client, 100);
+    CHECK(mg_ipc_said(server) == 100 && mg_ipc_said(client) == 125);
     CHECK(mg_ipc_is_server(server) && !mg_ipc_is_server(client));
     {
         ipc_server_t v[MG_IPC_UP];
@@ -17497,6 +17504,8 @@ static void test_ipc(const char *scratch)
         mg_thread_join(watch);
         CHECK(mg_ipc_dead(client));
         say("  the server's end: seen by the client's watch");
+        mg_ipc_say(server, 7);
+        CHECK(mg_ipc_said(server) == 0 && mg_ipc_said(client) == 125);
         mg_thread_join(down);
         CHECK(mg_ipc_slot_take(client, false) == -1 && mg_ipc_slot_take(client, true) == -1);
         CHECK(!ipc_call(client, 0, (const u8 *)"late", 4));

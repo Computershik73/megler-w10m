@@ -167,7 +167,9 @@ elif [ "$MODE" = late ]; then
 else
   start_host; until_host_says
   sleep 3
-  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 wait:$CLIENT_WAIT > "$LOG" 2>&1 &
+  # (their stand-in's client is hidden and shown again as it says: its step "behind")
+  [ "$MODE" = stand ] && { touch "$DATA/flags/gms-behind"; hides=("hide:GmsUser: behind: out of sight now" "show:GmsUser: behind: in front again now"); }
+  MG_JAVA_GMS_APK="$HOST_APK" timeout 900 $Q "$CLIENT_APK" "$DATA" "$WB/android-root" - 0 480x800@160 ${hides[@]+"${hides[@]}"} wait:$CLIENT_WAIT > "$LOG" 2>&1 &
   until_said $! "$LOG" "$SAID"
   echo "client exit $?"
 fi
@@ -185,7 +187,7 @@ elif [ "$MODE" != real ]; then
   grep -aq "GmsUser: who: they run in this app" "$LOG" || { echo "RESULT FAIL (they do not run in the client)"; exit; }
 fi
 if [ "$MODE" = stand ]; then
-  grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: main-thread query: 2 rows" "$LOG" && [ "$ran_here" = 0 ] \
+  grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: main-thread query: 2 rows" "$LOG" && grep -aq "GmsUser: behind: ok" "$LOG" && [ "$ran_here" = 0 ] \
     && echo "RESULT PASS" || echo "RESULT FAIL (their code ran in the client: $ran_here)"
 elif [ "$MODE" = again ]; then
   grep -aq "GmsUser: again: ok" "$LOG" && grep -aq "GmsUser: PASS" "$LOG" && grep -aq "GmsUser: PASS" "$LOG.2" && [ "$left" = 0 ] \

@@ -38,6 +38,7 @@ typedef struct {
     volatile u32 client_pid, client_uid, server_pid, server_uid;
     volatile i32 server_ready;
     volatile u32 client_level, server_level;   /* what each side can read (mg_ipc_create's level) */
+    volatile u32 client_word, server_word;     /* mg_ipc_say (a Megler's that has none leaves its at 0) */
 } head_t;
 
 #define IPC_SIZE ((size_t)IPC_HEAD + sizeof(slot_t) * MG_IPC_SLOTS)
@@ -250,6 +251,21 @@ bool mg_ipc_dead(const mg_ipc *c) { return c->dead || c->closing; }
 u32 mg_ipc_peer_pid(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_pid : c->head->server_pid; }
 u32 mg_ipc_peer_uid(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_uid : c->head->server_uid; }
 u32 mg_ipc_peer_level(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_level : c->head->server_level; }
+
+void mg_ipc_say(mg_ipc *c, u32 word)
+{
+    hold(c);
+    if (!c->closing && c->head) *(c->server ? &c->head->server_word : &c->head->client_word) = word;
+    unhold(c);
+}
+u32 mg_ipc_said(mg_ipc *c)
+{
+    u32 word = 0;
+    hold(c);
+    if (!c->closing && c->head) word = c->server ? c->head->client_word : c->head->server_word;
+    unhold(c);
+    return word;
+}
 
 static void died(mg_ipc *c)
 {

@@ -25,6 +25,7 @@
 // service hosted here. Everything else is the original's, unchanged.
 package megler;
 
+import android.app.ActivityManager.RunningAppProcessInfo;
 import android.app.Service;
 import android.content.*;
 import android.os.Handler;
@@ -70,6 +71,15 @@ public final class Services {
     private Services() {}
     /** The app's services that are running now (main thread). */
     public static java.util.List<Service> running() { return new java.util.ArrayList<>(sRunning.values()); }
+    /** What the app's services make its process to the system while no window of the app's is seen (megler.Importance). */
+    static int importance() {
+        synchronized (sRunning) {
+            for (Service s : sRunning.values()) if (s.meglerInForeground()) return RunningAppProcessInfo.IMPORTANCE_FOREGROUND_SERVICE;
+            return sStarted.isEmpty() ? RunningAppProcessInfo.IMPORTANCE_CACHED : RunningAppProcessInfo.IMPORTANCE_SERVICE;
+        }
+    }
+    /** One was started or stopped, or went into the foreground or out of it. */
+    public static void changed() { Importance.changed(); }
     private static Manifest.Component find(Intent i) {
         String pkg = i.getComponent() == null ? i.getPackage() : i.getComponent().getPackageName();
         if (pkg != null && !pkg.equals(Native.packageName())) return null;
@@ -119,6 +129,7 @@ public final class Services {
             try {
                 Service s = create(c);
                 synchronized (sRunning) { sStarted.add(c.name); }
+                changed();
                 try (Processes.InScope in = new Processes.InScope(s.getClass().getClassLoader())) {
                     s.onStartCommand(Processes.forLoader(i, s.getClass().getClassLoader()), 0, id);
                 }
@@ -161,7 +172,7 @@ public final class Services {
         Manifest.Component c = find(i);
         if (c == null) return HostedApps.stop(i);
         if (!sRunning.containsKey(c.name)) return false;
-        MicroG.onMain(() -> { synchronized (sRunning) { sStarted.remove(c.name); } destroyIfUnused(c.name); });
+        MicroG.onMain(() -> { synchronized (sRunning) { sStarted.remove(c.name); } changed(); destroyIfUnused(c.name); });
         return true;
     }
     /*
@@ -185,6 +196,7 @@ public final class Services {
             for (Binding b : was.values()) if (b.bound) unbound(s, b);
         }
         s.onDestroy();
+        changed();
     }
     /** Service.stopSelfResult: true when the service stops, false when a later start keeps it or it is not running. */
     public static boolean stopSelf(Service s, int id) {
@@ -199,7 +211,7 @@ public final class Services {
         return postStop(sLastStart, name, id, () -> {
             boolean still;
             synchronized (sRunning) { still = sRunning.get(name) == s; if (still) sStarted.remove(name); }
-            if (still) destroyIfUnused(name);
+            if (still) { changed(); destroyIfUnused(name); }
         });
     }
     public static boolean bind(Context from, Intent i, ServiceConnection conn) { return bind(from, i, conn, Context.BIND_AUTO_CREATE); }
@@ -540,6 +552,7 @@ public final class Services {
         }
         if (gone.isEmpty()) return;
         android.util.Log.i("Megler", "services gone with their process: " + gone);
+        changed();
         final java.util.ArrayList<Client> left = new java.util.ArrayList<>();
         synchronized (sRunning) {
             for (String name : gone) {

@@ -113,7 +113,9 @@ What there is now:
   package as its own package manager has it, with its target, meta-data, certificates and permissions, which the shell's list of
   apps does not have; and which of the permissions it holds again as they change, before the app itself hears that one was
   granted. So `checkPermission` and `enforceCallingPermission` there answer for the app that asks: one without the location
-  permission is told no place. The apps served are among the running processes, in front. An attribution source
+  permission is told no place. The apps served are among the running processes, each as important to the system as it
+  is (`megler.Importance`): in front, or what its services make it while it is out of sight. That is a word in the channel's file,
+  which their process reads as it is at that moment, and a change of it is told to who listens there. An attribution source
   (`AttributionSource`), which a callee holds against who calls, has out of a parcel from the other process the uid its
   package's app has in this one (`Peers.here`);
 - their own code in the app's process -- their screens, which run in the app that starts them -- asks as them, not as the app:

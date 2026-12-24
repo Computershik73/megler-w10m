@@ -62,6 +62,12 @@ bool mg_ipc_dead(const mg_ipc *c);
 u32 mg_ipc_peer_pid(const mg_ipc *c);
 u32 mg_ipc_peer_uid(const mg_ipc *c);
 u32 mg_ipc_peer_level(const mg_ipc *c);
+/*
+ * A word of this side's (megler.Importance: what its process is to the system now) that the other side reads as it is at that
+ * moment, whatever messages are on their way and however long either process was suspended; 0 until the first is said.
+ */
+void mg_ipc_say(mg_ipc *c, u32 word);
+u32 mg_ipc_said(mg_ipc *c);
 /* This side's end: its bytes let go (the other side learns it), the file unmapped. The client's file is removed. */
 void mg_ipc_close(mg_ipc *c);
 

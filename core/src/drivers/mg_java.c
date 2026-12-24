@@ -1836,8 +1836,10 @@ N(Native_ipcWatch) { if (c->args[0].j) mg_ipc_watch(ipc_of(c->args[0])); }
 N(Native_ipcPeer)
 {
     mg_ipc *ipc = ipc_of(c->args[0]);
-    c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : c->args[1].i == 1 ? (i32)mg_ipc_peer_uid(ipc) : (i32)mg_ipc_peer_level(ipc);
+    c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : c->args[1].i == 1 ? (i32)mg_ipc_peer_uid(ipc) :
+               c->args[1].i == 2 ? (i32)mg_ipc_peer_level(ipc) : (i32)mg_ipc_said(ipc);
 }
+N(Native_ipcSay) { if (c->args[0].j) mg_ipc_say(ipc_of(c->args[0]), (u32)c->args[1].i); }
 N(Native_ipcClose) { if (c->args[0].j) mg_ipc_close(ipc_of(c->args[0])); }
 N(Native_ipcSweep)
 {
@@ -2495,6 +2497,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "ipcReceive", NULL, Native_ipcReceive },
     { "megler/Native", "ipcWatch", NULL, Native_ipcWatch },
     { "megler/Native", "ipcPeer", NULL, Native_ipcPeer },
+    { "megler/Native", "ipcSay", NULL, Native_ipcSay },
     { "megler/Native", "ipcClose", NULL, Native_ipcClose },
     { "megler/Native", "ipcSweep", NULL, Native_ipcSweep },
     { "megler/Native", "sharedPath", NULL, Native_sharedPath },

@@ -13010,3 +13010,29 @@ Android's activity manager does (since 2026-12-24):
   `BindServiceFlags`, which answered false, bind.
 
 The data app's step `service-bindings` checks each.
+
+## How important the app is to the system
+
+An app asks how important its process is (`ActivityManager.getMyMemoryState`,
+`getRunningAppProcesses`: `RunningAppProcessInfo.importance`) to tell whether
+it is seen. It was told that it is in front, always. Firebase's messaging
+library looks there when a message comes that is a notification: in front it
+hands it to the app's code, out of sight it shows it. So a message for an app
+that plays on with its window hidden was never seen.
+
+`megler.Importance` has it as Android's activity manager does (since
+2026-12-24): in front (100) from the process's start and while its window may be
+seen; with the window hidden, what the app's services make it -- one in the
+foreground (125), one started (300), or neither (400). `Service.startForeground`
+and `stopForeground` keep that state and the service's type
+(`getForegroundServiceType`); the notification a service gives there is still
+not shown. A process with no window, started for other apps' requests, is at
+125 while it serves an app in front. Google Play services ask the same of their
+clients (`getUidImportance`, `getPackageImportance`,
+`addOnUidImportanceListener`; every uid was 0, and no listener heard): in a
+process of their own they know it by a word in the client's channel
+(docs/MICROG.md).
+
+The test `importance_out_of_sight` (the data app's `Main.Sight`) hides the app and
+shows it again; `tools/gms-process-apps.sh` does so with a client of Google Play
+services' own process.

@@ -230,8 +230,9 @@ public final class Peers {
     }
 
     /**
-     * The apps this process serves now, as running processes (ActivityManager.getRunningAppProcesses): in front, since Windows
-     * lets no app call from behind. Google Play services refuse a client that is not (a credential's screen, a phone number's).
+     * The apps this process serves now, as running processes (ActivityManager.getRunningAppProcesses), each as important as it
+     * says it is (megler.Importance). Google Play services refuse a client that is not in front (a credential's screen, a phone
+     * number's).
      */
     public static List<ActivityManager.RunningAppProcessInfo> running() {
         List<Ipc.Connection> served = Ipc.connected(true);
@@ -240,6 +241,7 @@ public final class Peers {
         for (Ipc.Connection c : served) {
             ActivityManager.RunningAppProcessInfo i = new ActivityManager.RunningAppProcessInfo(c.peerPackage, c.peerPid, new String[] { c.peerPackage });
             i.uid = c.peerUid;
+            i.importance = Importance.of(c);
             l.add(i);
         }
         return l;

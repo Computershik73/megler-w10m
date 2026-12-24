@@ -84,6 +84,8 @@ public final class Ipc {
     private static final int CHANGED = 22, ACCOUNTS = 23;
     /* What the client listens for of the server's broadcasts to all and to its own package, and one of them (toListeners). */
     private static final int LISTENS = 17, HEAR = 24;
+    /* What the client is to the system changed (megler.Importance): the word in the channel's file says to what. */
+    private static final int IMPORTANCE = 18;
     /* A PendingIntent's sender (Pending): its send. */
     private static final int SEND = 1;
     /* The client's messages: the first 9 slots (mg_ipc.h's MG_IPC_UP), served by the server; the server's: the next 5. The last of
@@ -99,6 +101,8 @@ public final class Ipc {
         final String peerPackage;
         /* The other app's uid as this process knows it, and a pid for its process (megler.Peers). */
         final int peerUid, peerPid, peerLevel;
+        /* What the other side was told last that this process is (Importance.say). */
+        int saidToBe = android.app.ActivityManager.RunningAppProcessInfo.IMPORTANCE_FOREGROUND;
         private volatile boolean dead;
         private final Object lock = new Object();
         private final HashMap<Integer, Export> exports = new HashMap<>();
@@ -122,7 +126,7 @@ public final class Ipc {
             this.oneway = inOrder("ipc-oneway " + peerPackage);
             this.outgoing = inOrder("ipc-out " + peerPackage);
         }
-        private static java.util.concurrent.ExecutorService inOrder(String name) {
+        static java.util.concurrent.ExecutorService inOrder(String name) {
             java.util.concurrent.ThreadPoolExecutor e = new java.util.concurrent.ThreadPoolExecutor(1, 1, 10, java.util.concurrent.TimeUnit.SECONDS,
                 new java.util.concurrent.LinkedBlockingQueue<>(), r -> {
                     Thread t = new Thread(r, name);
@@ -901,6 +905,7 @@ public final class Ipc {
         // (Once it is among the channels to look after, and told whether or not one was looked after before: a keeper that finds none
         // waits until it is told.)
         if (o.result.request != null) { startKeeping(); keepNow(false); }
+        Importance.say(o.result);
         listen(o.result);
     }
 
@@ -944,6 +949,7 @@ public final class Ipc {
         c.onDeath(() -> Native.backgroundApp(pkg, request, 0));
         if (!finds) c.request = request;
         c.start();
+        Importance.say(c);
         Peers.introduce(c);
         Gsf.check();
         return c;
@@ -1055,6 +1061,12 @@ public final class Ipc {
         final ArrayList<String> all = more;
         for (Connection c : connected(false)) if (GooglePackages.GMS.equals(c.peerPackage)) sender(c.peerPackage).execute(() -> tell(c, LISTENS, "what this app listens for", d -> d.writeStringList(all)));
     }
+    /** Told of what this app is to the system now, which the word in the channel's file says (megler.Importance). */
+    static void importanceChanged(Connection c) {
+        sender(c.peerPackage).execute(() -> tell(c, IMPORTANCE, "how important this app is", d -> {}));
+    }
+    /** Whether this process has served a channel. */
+    static boolean served() { synchronized (sServed) { return sWatching; } }
     private static void listen(Connection c) {
         if (!GooglePackages.GMS.equals(c.peerPackage)) return;
         ArrayList<String> all = Broadcasts.heard(Ipc::theirAction);
@@ -1737,11 +1749,13 @@ public final class Ipc {
         c.onDeath(() -> {
             host.clientEnded();
             synchronized (sServed) { if (sServed.get(name) == c) sServed.remove(name); sHosts.remove(host); }
+            Importance.changed();
         });
         Log.i(TAG, "the channel of " + client + " (pid " + c.peerPid + ", uid " + c.peerUid + ") taken up: " + name + "; memory "
               + (Native.memoryInUse() >> 20) + " MB of " + (Native.memoryLimit() >> 20));
         watchServed();
         c.start();
+        Importance.changed();
         new Thread(Accounts::serving, "ipc-accounts").start();
         return true;
     }
@@ -1871,6 +1885,7 @@ public final class Ipc {
                 return true;
             case CHANGED: changedThere(data); return true;
             case ACCOUNTS: accountsThere(data, conn); return true;
+            case IMPORTANCE: Importance.changed(); return true;
             case LISTENS: {
                 ArrayList<String> more = data.createStringArrayList();
                 synchronized (sServed) { if (more != null) listens.addAll(more); }

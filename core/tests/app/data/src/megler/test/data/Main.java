@@ -9065,6 +9065,88 @@ public class Main extends Activity {
     }
     private static boolean sAnswered;
 
+    /**
+     * How important this app's process is to the system, as it asks itself (ActivityManager's getMyMemoryState, its running
+     * processes, and the system's own getUidImportance and getPackageImportance), and as a listener of its uid's hears it: in
+     * front; out of sight, where the test's C side puts it once the app says so; there with a service started, in the
+     * foreground, out of it, and stopped; and in front again.
+     */
+    public static class Sight extends Activity {
+        private final java.util.List<Integer> heard = new java.util.ArrayList<>();
+        private String said = "";
+
+        @Override
+        protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            new Thread(() -> {
+                try { look((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)); }
+                catch (Throwable t) { Log.i("DataTest", "importance FAILED: " + said + ", " + t); }
+                runOnUiThread(this::finish);
+            }, "importance").start();
+        }
+        private boolean is(android.app.ActivityManager am, int importance) throws Exception {
+            android.app.ActivityManager.RunningAppProcessInfo me = new android.app.ActivityManager.RunningAppProcessInfo();
+            for (int i = 0; i < 4000; i++) {
+                android.app.ActivityManager.getMyMemoryState(me);
+                if (me.importance == importance) break;
+                Thread.sleep(5);
+            }
+            int listed = -1, uid = android.os.Process.myUid();
+            for (android.app.ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses()) if (p.pid == android.os.Process.myPid()) listed = p.importance;
+            Object ofUid = am.getClass().getMethod("getUidImportance", int.class).invoke(am, uid);
+            java.lang.reflect.Method ofPackage = am.getClass().getMethod("getPackageImportance", String.class);
+            Object own = ofPackage.invoke(am, getPackageName()), nobody = ofPackage.invoke(am, "com.example.nobody");
+            said += " " + me.importance + (listed == me.importance && ofUid.equals(listed) && own.equals(listed) && nobody.equals(1000) ? "" : "/" + listed + "/" + ofUid + "/" + own + "/" + nobody);
+            return me.importance == importance;
+        }
+        private void look(android.app.ActivityManager am) throws Exception {
+            Class<?> type = Class.forName("android.app.ActivityManager$OnUidImportanceListener");
+            Object l = java.lang.reflect.Proxy.newProxyInstance(getClassLoader(), new Class<?>[] { type }, (p, m, a) -> {
+                if (!"onUidImportance".equals(m.getName())) return "toString".equals(m.getName()) ? "the listener" : null;
+                synchronized (heard) { if ((Integer) a[0] == android.os.Process.myUid()) heard.add((Integer) a[1]); }
+                return null;
+            });
+            java.lang.reflect.Method add = am.getClass().getMethod("addOnUidImportanceListener", type, int.class), remove = am.getClass().getMethod("removeOnUidImportanceListener", type);
+            add.invoke(am, l, 200);
+            boolean twice = true, gone = true;
+            try { add.invoke(am, l, 200); } catch (java.lang.reflect.InvocationTargetException e) { twice = !(e.getCause() instanceof IllegalArgumentException); }
+            boolean ok = is(am, 100);
+            Log.i("DataTest", "importance out of sight now");
+            ok &= is(am, 400) & heard(1);
+            android.content.Intent plays = new android.content.Intent(this, Plays.class);
+            startService(plays);
+            ok &= is(am, 300);
+            for (int i = 0; i < 4000 && Plays.now == null; i++) Thread.sleep(5);
+            android.app.Notification n = new android.app.Notification.Builder(this).setContentTitle("plays").build();
+            Plays.now.startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            int kind = Plays.now.getForegroundServiceType();
+            ok &= is(am, 125) & heard(2);
+            Plays.now.stopForeground(true);
+            kind = kind * 10 + Plays.now.getForegroundServiceType();
+            ok &= is(am, 300) & heard(3);
+            stopService(plays);
+            ok &= is(am, 400);
+            Log.i("DataTest", "importance in front now");
+            ok &= is(am, 100) & heard(4);
+            remove.invoke(am, l);
+            try { remove.invoke(am, l); } catch (java.lang.reflect.InvocationTargetException e) { gone = !(e.getCause() instanceof IllegalArgumentException); }
+            ok &= "[400, 125, 300, 100]".equals(heard.toString()) && !twice && !gone && kind == 20;
+            Log.i("DataTest", "importance " + (ok ? "ok" : "FAILED") + ":" + said + "; heard " + heard + ", added twice " + twice + ", removed twice " + gone + ", types " + kind);
+        }
+        private boolean heard(int n) throws InterruptedException {
+            for (int i = 0; i < 2000; i++) {
+                synchronized (heard) { if (heard.size() >= n) return true; }
+                Thread.sleep(5);
+            }
+            return false;
+        }
+    }
+    public static final class Plays extends android.app.Service {
+        static volatile Plays now;
+        @Override public int onStartCommand(android.content.Intent i, int flags, int id) { now = this; return START_NOT_STICKY; }
+        @Override public android.os.IBinder onBind(android.content.Intent i) { return null; }
+    }
+
     /* The step window-token's other half: the activity's own window has its token as its views are attached (androidx.window). */
     @Override
     public void onAttachedToWindow() {

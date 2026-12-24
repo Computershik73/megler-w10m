@@ -510,6 +510,55 @@ public class Main extends Activity {
         return null;
     }
 
+    /** A service of this app's in the foreground, as a player's is while its app is out of sight. */
+    public static class Plays extends android.app.Service {
+        @Override public int onStartCommand(Intent i, int flags, int id) {
+            startForeground(1, new android.app.Notification.Builder(this).setContentTitle("plays").build());
+            return START_NOT_STICKY;
+        }
+        @Override public IBinder onBind(Intent i) { return null; }
+    }
+    private static int mine() {
+        android.app.ActivityManager.RunningAppProcessInfo me = new android.app.ActivityManager.RunningAppProcessInfo();
+        android.app.ActivityManager.getMyMemoryState(me);
+        return me.importance;
+    }
+    /* How important this app is there: by its uid, its package and the running processes' list; how important they are; a uid of nobody's; what they heard. */
+    private static String importance(IBinder b) throws android.os.RemoteException {
+        Parcel d = Parcel.obtain(), r = Parcel.obtain();
+        try {
+            b.transact(13, d, r, 0);
+            return r.readInt() + " " + r.readInt() + " " + r.readInt() + ", they " + r.readInt() + ", nobody " + r.readInt() + ", heard " + r.readString();
+        } finally { d.recycle(); r.recycle(); }
+    }
+    /* As this app is that to itself, it is so there at the very next call; and what they listen for reaches them soon. */
+    private static String until(IBinder b, int importance, String they, String heard) throws Exception {
+        for (long end = SystemClock.uptimeMillis() + 20000; mine() != importance; SystemClock.sleep(5))
+            if (SystemClock.uptimeMillis() > end) return "behind: this app is " + mine() + " to itself, not " + importance;
+        String at = importance(b), want = importance + " " + importance + " " + importance + ", they ";
+        if (!at.startsWith(want) || !at.matches(".*, they (" + they + "), nobody 1000, .*")) return "behind: " + importance + " here, there " + at;
+        for (long end = SystemClock.uptimeMillis() + 10000; !at.endsWith("heard " + heard) && SystemClock.uptimeMillis() < end; at = importance(b)) Thread.sleep(20);
+        return at.endsWith("heard " + heard) ? null : "behind: their process is to have heard " + heard + ": " + at;
+    }
+    /*
+     * This app out of sight, with a service in the foreground for a while, and in front again (the test hides its window and shows
+     * it): their process has it so at the very next call, and is told as it passes what it listens for.
+     */
+    private String behind(IBinder b) throws Exception {
+        String why = until(b, 100, "125", "[]");
+        if (why != null) return why;
+        Log.i(TAG, "behind: out of sight now");
+        if ((why = until(b, 400, "300|400", "[400]")) != null) return why;
+        startService(new Intent(this, Plays.class));
+        if ((why = until(b, 125, "300|400", "[400, 125]")) != null) return why;
+        stopService(new Intent(this, Plays.class));
+        if ((why = until(b, 400, "300|400", "[400, 125, 400]")) != null) return why;
+        Log.i(TAG, "behind: in front again now");
+        if ((why = until(b, 100, "125", "[400, 125, 400, 100]")) != null) return why;
+        Log.i(TAG, "behind: ok, their process knows whether this app is seen: " + importance(b));
+        return null;
+    }
+
     private static final Uri SETTINGS = Uri.parse("content://com.google.android.gsf.gservices");
     private String setting(String name) {
         try (Cursor c = getContentResolver().query(SETTINGS, null, null, new String[] { name }, null)) {
@@ -637,6 +686,7 @@ public class Main extends Activity {
             Log.i(TAG, "provider: ok, rows of every type and the caller, a call, an insert, an update, a delete and a type");
             String why = files();
             if (why == null) why = observers(rows, v);
+            if (why == null && flag("gms-behind")) why = behind(b);
             if (why == null && flag("gms-ends")) why = again(b, token, theirs, rows);
             if (why == null && (flag("gms-sleeps") || flag("gms-stuck"))) why = asleep(b, token, flag("gms-stuck"));
             if (why == null && flag("gms-sleeps")) why = anotherChannel();

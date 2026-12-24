@@ -1711,6 +1711,8 @@ public final class AppRunner {
         if (pause == sPausedByHost) return;
         if (pause) sHides++;
         sPausedByHost = pause;
+        // (Before anything the app asks from here on: it is in front, or no longer.)
+        Importance.changed();
         // (The other packages' processes this app speaks to run on with it: megler.Ipc.keep.)
         if (!pause) Ipc.keepNow(true);
         // Nothing laid out or drawn while the host's window is hidden, as Android draws no stopped app's windows.

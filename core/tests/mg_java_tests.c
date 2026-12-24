@@ -5816,6 +5816,21 @@ static void app_results(int *at)
     expect_line("D/Megler: finish megler.SystemScreens$Accounts", at, 30);
 }
 
+/*
+ * How important the app is to the system, as it asks it of itself (megler.Importance; its Main.Sight): in front, then its window
+ * hidden, there with a service started, in the foreground and stopped, and shown again.
+ */
+static void importance_out_of_sight(int *at)
+{
+    megler_start_activity("megler.test.data.Main$Sight");
+    expect_line("I/DataTest: importance out of sight now", at, 30);
+    megler_set_paused(true);
+    expect_line("I/DataTest: importance in front now", at, 60);
+    megler_set_paused(false);
+    expect_line("I/DataTest: importance ok: 100 400 300 125 300 400 100;", at, 60);
+    expect_line("D/Megler: finish megler.test.data.Main$Sight", at, 30);
+}
+
 static int run_data(void)
 {
     static const char *const steps[] = { "open", "kept", "insert", "query", "types", "update", "delete", "rollback", "commit", "deferred-transaction", "constraint",
@@ -6852,6 +6867,7 @@ static int run_data(void)
     system_requests();
     links_requests();
     app_results(&at);
+    importance_out_of_sight(&at);
     /*
      * The second run has the flags trace-net, trace-exceptions and trace-stacks on (tools/build-tests.sh puts them in its
      * data folder): the network steps' connections are said with where to and how they ended, the names looked up with their
@@ -8838,6 +8854,11 @@ static int run_app(void)
             mg_sleep_ns(300000000ull);
         } else if (sscanf(s, "wait:%d", &ms) == 1) {
             mg_sleep_ns((u64)ms * 1000000ull);
+        } else if (!strncmp(s, "hide:", 5) || !strncmp(s, "show:", 5)) {
+            /* The window hidden, or shown again, once the app has said the line. */
+            CHECK(wait_line(s + 5, 0, 300) >= 0);
+            megler_set_paused(*s == 'h');
+            continue;
         } else if (!strcmp(s, "back")) {
             megler_key(4, true);
             megler_key(4, false);

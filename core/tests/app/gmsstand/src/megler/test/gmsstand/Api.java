@@ -23,6 +23,8 @@ import android.util.Log;
  *  10  the caller's attribution source held against who calls (Sources)
  *  11  a module of theirs for the caller's process to load, as Dynamite's are: the path of its APK, in the folder they keep them in
  *  12  one of Google's settings (GServices) as this process reads it, set here first where the caller gives a value
+ *  13  how important the caller's process is, its package's, and this one; and what this process was told of the caller's since it
+ *      was asked first, as it passed the line between an app that is seen, or has a service in the foreground, and any other
  */
 public class Api extends Service {
     static final String TAG = "GmsStand";
@@ -58,6 +60,37 @@ public class Api extends Service {
                 try (android.database.Cursor c = getContentResolver().query(settings, null, null, new String[] { name }, null)) {
                     reply.writeString(c != null && c.moveToFirst() ? c.getString(1) : null);
                 }
+                return true;
+            }
+            case 13: {
+                final int uid = Binder.getCallingUid();
+                android.app.ActivityManager am = (android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE);
+                android.app.ActivityManager.RunningAppProcessInfo mine = new android.app.ActivityManager.RunningAppProcessInfo();
+                android.app.ActivityManager.getMyMemoryState(mine);
+                int listed = -1;
+                for (android.app.ActivityManager.RunningAppProcessInfo i : am.getRunningAppProcesses()) if (i.uid == uid) listed = i.importance;
+                try {
+                    // (the system's API, which Google Play services have)
+                    java.lang.reflect.Method ofUid = am.getClass().getMethod("getUidImportance", int.class);
+                    reply.writeInt((Integer) ofUid.invoke(am, uid));
+                    reply.writeInt((Integer) am.getClass().getMethod("getPackageImportance", String.class).invoke(am, getPackageManager().getNameForUid(uid)));
+                    reply.writeInt(listed);
+                    reply.writeInt(mine.importance);
+                    reply.writeInt((Integer) ofUid.invoke(am, 19999));
+                    synchronized (heard) {
+                        if (!listens) {
+                            Class<?> type = Class.forName("android.app.ActivityManager$OnUidImportanceListener");
+                            Object l = java.lang.reflect.Proxy.newProxyInstance(Api.class.getClassLoader(), new Class<?>[] { type }, (p, m, a) -> {
+                                if (!"onUidImportance".equals(m.getName())) return "equals".equals(m.getName()) ? (Object) (p == a[0]) : "hashCode".equals(m.getName()) ? (Object) 1 : "a listener";
+                                synchronized (heard) { if ((Integer) a[0] == uid) heard.add((Integer) a[1]); }
+                                return null;
+                            });
+                            am.getClass().getMethod("addOnUidImportanceListener", type, int.class).invoke(am, l, 125);
+                        }
+                        listens = true;
+                        reply.writeString(heard.toString());
+                    }
+                } catch (ReflectiveOperationException e) { throw new IllegalStateException(e); }
                 return true;
             }
             case 9:
@@ -98,6 +131,8 @@ public class Api extends Service {
             return false;
         }
     };
+    private final java.util.List<Integer> heard = new java.util.ArrayList<>();
+    private boolean listens;
     /* (This package's own APK is the module: it has classes the caller's process does not.) */
     private java.io.File module() throws java.io.IOException {
         java.io.File dir = new java.io.File(createDeviceProtectedStorageContext().getDir("chimera", 0), "m/00000001"), apk = new java.io.File(dir, "Module.uncompressed.apk");
