@@ -482,6 +482,10 @@ bool mg_g_malloc_no_room(size_t bytes);
  * `least` bytes were made.
  */
 bool mg_g_malloc_made(char *out, size_t cap, u64 least);
+/* The pieces of 64 KB that hold the blocks the host's heap had no room for (mg_libc_mem.c, gap_block), and how many blocks those
+   are; and for the tests: whether it is to have room for none from now on. */
+u32 mg_g_malloc_gaps(u32 *blocks);
+void mg_g_malloc_host_out(bool out);
 /* For the tests: blocks of `bytes` or more are mappings of their own from now on (the flag malloc-map-from-<KB>); 0: none, -1: as the flag says. */
 void mg_g_malloc_map_from(i32 bytes);
 /* The addresses the app's mappings (mmap) span, and the bytes of them reserved and not committed. */

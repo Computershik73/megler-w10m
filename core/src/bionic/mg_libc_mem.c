@@ -685,18 +685,14 @@ static size_t map_from(void)
 /* For the tests: blocks of `bytes` or more mapped each on its own from now on (0: none; -1: as the flag says). */
 void mg_g_malloc_map_from(i32 bytes) { g_map_from = bytes; }
 
-static size_t mapped_span(u32 off, u32 n) { return MG_ALIGN_UP((size_t)off + USABLE(n), (size_t)MG_PAGE); }
+static size_t mapped_span(u32 off, u32 n) { return MG_ALIGN_UP((size_t)off + host_usable(USABLE(n)), (size_t)MG_PAGE); }
 
-static void *mapped_block(size_t align, size_t n, mg_addr caller)
+/* One, or NULL where there is no stretch of addresses for it. */
+static void *mapped_alone(size_t align, size_t n)
 {
     const u32 off = (u32)(align > sizeof(ghdr) ? align : sizeof(ghdr));
-    const size_t span = mapped_span(off, (u32)n);
-    u8 *base = (u8 *)mg_mem_alloc(span), *p;
-    if (!base && no_room(span, caller)) base = (u8 *)mg_mem_alloc(span);
-    if (!base) {
-        mg_set_errno(GE_NOMEM);
-        return NULL;
-    }
+    u8 *base = (u8 *)mg_mem_alloc(mapped_span(off, (u32)n)), *p;
+    if (!base) return NULL;
     p = base + off;
     HDR(p)->offset = off | MAPPED;
     HDR(p)->size = (u32)n;
@@ -704,12 +700,166 @@ static void *mapped_block(size_t align, size_t n, mg_addr caller)
     return p;
 }
 
-/* The host's part of a block given back: a mapping of its own whole, else the host's heap's block. */
+static void *mapped_block(size_t align, size_t n, mg_addr caller)
+{
+    void *p = mapped_alone(align, n);
+    if (!p && no_room(n, caller)) p = mapped_alone(align, n);
+    if (!p) mg_set_errno(GE_NOMEM);
+    return p;
+}
+
+/*
+ * Blocks out of the gaps. The host's heap takes its addresses a megabyte at a time (the segment heap's segments, each at a
+ * multiple of a megabyte), and has no room for 17 KB where 88 MB are free in smaller stretches: Arknights ended so
+ * (0.1.0.977, HP Elite x3). What it refuses, with nothing left to give it (no_room), is made here, of pieces of 64 KB, the
+ * smallest stretch Windows gives addresses in, each shared by blocks of one size; a block of more than half a piece is a
+ * mapping of its own (mapped_alone). A block's header says so (GAP), the piece's start that far before it. The host's heap
+ * is asked first for every block, so that these are made only while it refuses, and a piece goes back to the system with
+ * the last of its blocks.
+ */
+#define GAP 0x40000000u
+#define GAP_PIECE ((size_t)65536)
+#define GAP_FIRST ((size_t)64)         /* its first block's place, the header right before it as every block's */
+#define GAP_MOST ((size_t)28672)       /* the most a block takes of one, its header among it */
+#define GAP_LISTS 36
+typedef struct gap_piece {
+    struct gap_piece *next, *prev;     /* in its size's list while it has room */
+    void *freed;                       /* its blocks given back, the last first, each with the next one's address */
+    u32 slot, slots;                   /* what each of its blocks takes, and how many it holds */
+    u32 made, used;                    /* how many were made so far, and how many live */
+} gap_piece;
+static struct {
+    gap_piece *open[GAP_LISTS];        /* the pieces with room, by size */
+    u32 pieces, blocks, say;
+} g_gaps;
+static mg_lock g_gaps_lock = MG_LOCK_NAMED("malloc's gaps");
+
+/* What a block of `need` bytes, its header among them, takes of a piece, and that size's list: to 256 in steps of 32, above it four sizes to a doubling. */
+static u32 gap_slot(size_t need, int *list)
+{
+    size_t step = 64;
+    int i = 8;
+    if (need <= 256) {
+        need = MG_ALIGN_UP(need, (size_t)32);
+        *list = (int)(need / 32) - 1;
+        return (u32)need;
+    }
+    for (; need > step * 8; step *= 2) i += 4;
+    *list = i + (int)((need - 1) / step) - 4;
+    return (u32)MG_ALIGN_UP(need, step);
+}
+
+/* A block of n bytes at a multiple of `align`, zeroed for calloc's, out of the gaps; NULL where not one of 64 KB is left. */
+static void *gap_block(size_t align, size_t n, bool zero)
+{
+    size_t need = host_usable(USABLE(n)) + sizeof(ghdr);
+    u32 pieces = 0, blocks = 0, slot;
+    gap_piece *g;
+    int list;
+    u8 *p;
+    if (guarding() || align > MG_PAGE) return NULL;
+    if (align > BIG_ALIGN || need > GAP_MOST) return mapped_alone(align > BIG_ALIGN ? align : BIG_ALIGN, n);
+    if (align > 32 && need <= 256) need = 257;     /* (at a multiple of 64, as the bigger ones are) */
+    slot = gap_slot(need, &list);
+    mg_lock_acquire(&g_gaps_lock);
+    g = g_gaps.open[list];
+    if (!g) {
+        g = (gap_piece *)mg_mem_alloc(GAP_PIECE);
+        if (!g) {
+            mg_lock_release(&g_gaps_lock);
+            return NULL;
+        }
+        g->slot = slot;
+        g->slots = (u32)((GAP_PIECE - GAP_FIRST) / slot);
+        g_gaps.open[list] = g;
+        if (++g_gaps.pieces > g_gaps.say) {
+            g_gaps.say = g_gaps.pieces * 4 - 1;
+            pieces = g_gaps.pieces;
+            blocks = g_gaps.blocks + 1;
+        }
+    }
+    p = (u8 *)g->freed;
+    if (p) g->freed = *(void **)p;
+    else p = (u8 *)g + GAP_FIRST + (size_t)slot * g->made++;
+    if (++g->used == g->slots) {                   /* full: out of the list, whose first it is */
+        g_gaps.open[list] = g->next;
+        if (g->next) g->next->prev = NULL;
+        g->next = NULL;
+    }
+    g_gaps.blocks++;
+    mg_lock_release(&g_gaps_lock);
+    HDR(p)->offset = (u32)(p - (u8 *)g) | GAP;
+    HDR(p)->size = (u32)n;
+    if (zero) memset(p, 0, USABLE(n));
+    counted((i32)n);
+    if (pieces)
+        mg_info("malloc: what the host's heap has no room for is made of the gaps between others' addresses, 64 KB at a time: "
+                "%u such pieces now, %u blocks in them", (unsigned)pieces, (unsigned)blocks);
+    return p;
+}
+
+static void gap_free(void *p)
+{
+    gap_piece *g = (gap_piece *)((u8 *)p - (HDR(p)->offset & ~GAP));
+    bool empty;
+    int list;
+    gap_slot(g->slot, &list);
+    mg_lock_acquire(&g_gaps_lock);
+    HDR(p)->offset |= TC_CACHED;                   /* (freed again, it is left undone and said, as a cached block) */
+    *(void **)p = g->freed;
+    g->freed = p;
+    g_gaps.blocks--;
+    if (g->used-- == g->slots) {                   /* room in it again */
+        g->next = g_gaps.open[list];
+        if (g->next) g->next->prev = g;
+        g_gaps.open[list] = g;
+    }
+    empty = !g->used;
+    if (empty) {
+        if (g->prev) g->prev->next = g->next;
+        else g_gaps.open[list] = g->next;
+        if (g->next) g->next->prev = g->prev;
+        g_gaps.pieces--;
+    }
+    mg_lock_release(&g_gaps_lock);
+    if (empty) mg_mem_release(g, GAP_PIECE);
+}
+
+u32 mg_g_malloc_gaps(u32 *blocks)
+{
+    u32 pieces;
+    mg_lock_acquire(&g_gaps_lock);
+    pieces = g_gaps.pieces;
+    if (blocks) *blocks = g_gaps.blocks;
+    mg_lock_release(&g_gaps_lock);
+    return pieces;
+}
+
+/* The host's part of a block given back: a mapping of its own whole, a gap's to its piece, else the host's heap's block. */
 static void host_free(void *p)
 {
     const u32 off = HDR(p)->offset;
     if (off & MAPPED) mg_mem_release((u8 *)p - (off & ~MAPPED), mapped_span(off & ~MAPPED, HDR(p)->size));
+    else if (off & GAP) gap_free(p);
     else free((u8 *)p - off);
+}
+
+/* The host's heap's bytes, zeroed for calloc's, asked for once more where room was made for them; or `raw`, a block of its, grown or shrunk to them, there or elsewhere. */
+static volatile i32 g_host_out;        /* (for the tests: it has room for nothing) */
+void mg_g_malloc_host_out(bool out) { mg_atomic_xchg(&g_host_out, out); }
+
+static u8 *host_block(size_t bytes, bool zero, mg_addr caller)
+{
+    u8 *raw = g_host_out ? NULL : (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
+    if (!raw && no_room(bytes, caller) && !g_host_out) raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
+    return raw;
+}
+
+static u8 *host_grown(u8 *raw, size_t bytes, mg_addr caller)
+{
+    u8 *grown = g_host_out ? NULL : (u8 *)realloc(raw, bytes);
+    if (!grown && no_room(bytes, caller) && !g_host_out) grown = (u8 *)realloc(raw, bytes);
+    return grown;
 }
 
 /* A block of n bytes at a multiple of align, its header right before it, from a host block made bigger to hold both
@@ -725,11 +875,10 @@ static void *aligned_block(size_t align, size_t n, bool zero, mg_addr caller)
     /* (A mapping's pages are zero: calloc's block is made as malloc's.) */
     if (!extra && n >= map_from() && align <= MG_PAGE) return mapped_block(align, n, caller);
     bytes = host_usable(USABLE(n)) + align + sizeof(ghdr) + extra;
-    raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
-    if (!raw && no_room(bytes, caller)) raw = (u8 *)(zero ? calloc(1, bytes) : malloc(bytes));
+    raw = host_block(bytes, zero, caller);
     if (!raw) {
-        mg_set_errno(GE_NOMEM);
-        return NULL;
+        if ((p = (u8 *)gap_block(align, n, zero)) == NULL) mg_set_errno(GE_NOMEM);
+        return p;
     }
     p = (u8 *)MG_ALIGN_UP((mg_addr)raw + sizeof(ghdr), (mg_addr)align);
     HDR(p)->offset = (u32)(p - raw);
@@ -750,12 +899,10 @@ static void *plain_block(size_t n, bool zero, mg_addr caller)
     size_t extra = guarding() ? GUARD : 0, align = block_align(n);
     u8 *raw;
     if (H_ALIGN < G_ALIGN || align > G_ALIGN) return aligned_block(align, n, zero, caller);
-    raw = (u8 *)(zero ? calloc(1, USABLE(n) + G_ALIGN + extra) : malloc(USABLE(n) + G_ALIGN + extra));
-    if (!raw && no_room(USABLE(n) + G_ALIGN + extra, caller))
-        raw = (u8 *)(zero ? calloc(1, USABLE(n) + G_ALIGN + extra) : malloc(USABLE(n) + G_ALIGN + extra));
+    raw = host_block(USABLE(n) + G_ALIGN + extra, zero, caller);
     if (!raw) {
-        mg_set_errno(GE_NOMEM);
-        return NULL;
+        if ((raw = (u8 *)gap_block(align, n, zero)) == NULL) mg_set_errno(GE_NOMEM);
+        return raw;
     }
     HDR(raw + G_ALIGN)->offset = (u32)G_ALIGN;
     HDR(raw + G_ALIGN)->size = (u32)n;
@@ -1026,32 +1173,30 @@ static void *g_realloc_marked(void *p, size_t n, mg_addr caller)
         size_t align = block_align(n), keep = USABLE(was) < USABLE(n) ? USABLE(was) : USABLE(n), need;
         u8 *raw = (u8 *)p - off, *grown;
         if (align == G_ALIGN) {
-            /* (Its contents first where the smaller block keeps them, G_ALIGN in, and back if the host cannot.) */
+            /* (Its contents first where the smaller block keeps them, G_ALIGN in, and back, with the header they went over, if
+               the host cannot.) */
             if (off != G_ALIGN) memmove(raw + G_ALIGN, p, keep);
-            grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
-            if (!grown && no_room(USABLE(n) + G_ALIGN, caller)) grown = (u8 *)realloc(raw, USABLE(n) + G_ALIGN);
-            if (!grown) {
-                if (off != G_ALIGN) memmove(p, raw + G_ALIGN, keep);
-                mg_set_errno(GE_NOMEM);
-                return NULL;
+            grown = host_grown(raw, USABLE(n) + G_ALIGN, caller);
+            if (!grown && off != G_ALIGN) {
+                memmove(p, raw + G_ALIGN, keep);
+                HDR(p)->offset = off;
+                HDR(p)->size = was;
             }
-            q = grown + G_ALIGN;
+            q = grown ? grown + G_ALIGN : NULL;
         } else {
             need = host_usable(USABLE(n)) + align + sizeof(ghdr);
             if (need < off + keep) need = off + keep;
-            grown = (u8 *)realloc(raw, need);
-            if (!grown && no_room(need, caller)) grown = (u8 *)realloc(raw, need);
-            if (!grown) {
-                mg_set_errno(GE_NOMEM);
-                return NULL;
-            }
-            q = (u8 *)MG_ALIGN_UP((mg_addr)grown + sizeof(ghdr), (mg_addr)align);
-            if (q != grown + off) memmove(q, grown + off, keep);
+            grown = host_grown(raw, need, caller);
+            q = grown ? (u8 *)MG_ALIGN_UP((mg_addr)grown + sizeof(ghdr), (mg_addr)align) : NULL;
+            if (grown && q != grown + off) memmove(q, grown + off, keep);
         }
-        HDR(q)->offset = (u32)((u8 *)q - grown);
-        HDR(q)->size = (u32)n;
-        counted((i32)((u32)n - was));
-        return q;
+        if (grown) {
+            HDR(q)->offset = (u32)((u8 *)q - grown);
+            HDR(q)->size = (u32)n;
+            counted((i32)((u32)n - was));
+            return q;
+        }
+        /* (No room for it in the host's heap: made anew, out of the gaps if need be.) */
     }
     /* An aligned block: the host cannot grow it in place and keep the alignment (nor a block's guard). */
     old = HDR(p)->size;
@@ -5501,7 +5646,7 @@ const mg_sym mg_tab_mem[] = {
 /* The locks of this file a fork's child must not find held (mg_proc.c): the mappings', the allocator's. */
 int mg_libc_mem_fork_locks(mg_lock **out, int max)
 {
-    mg_lock *mine[8];
+    mg_lock *mine[9];
     int n = 0, i;
     mine[0] = &g_region_lock;
     mine[1] = &g_write_back_lock;
@@ -5512,6 +5657,7 @@ int mg_libc_mem_fork_locks(mg_lock **out, int max)
     /* (The lazy mappings', which a fault in the child fills under; malloc's sample of who asked.) */
     mine[6] = &g_lazy_lock;
     mine[7] = &g_made_lock;
-    for (i = 0; i < 8 && n < max; i++) out[n++] = mine[i];
+    mine[8] = &g_gaps_lock;
+    for (i = 0; i < 9 && n < max; i++) out[n++] = mine[i];
     return n;
 }

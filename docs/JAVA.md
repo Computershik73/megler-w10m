@@ -8301,6 +8301,18 @@ call to make it and one to free it (`test_malloc_map_from`). Chromium's WebView 
 (`libwebviewchromium.so` imports none of the family: PartitionAlloc is its malloc,
 in mappings of its own), so its memory is among the app's mappings, not here.
 
+A block the heap has no room for, with no reserve of addresses left to give it and
+nothing past the Java heap's limit, is made **out of the gaps** (`gap_block`,
+2026-12-24): the heap wants a megabyte for a segment, at a multiple of a megabyte,
+and refuses 17 KB while 88 MB are free in smaller stretches (Arknights on the HP
+Elite x3, 0.1.0.977, 0.3 s before it ended). Windows gives addresses 64 KB at a
+time, so a piece of 64 KB holds the blocks of one size (to 256 bytes in steps of
+32, above that four sizes to a doubling), and one of more than 28 KB is a mapping
+of its own. The heap is asked first for every block, so none is made so while it
+has room; a piece goes back with its last block. The log says the pieces as they
+are 1, 4, 16, ... ("malloc: what the host's heap has no room for is made of the
+gaps between others' addresses"); `test_malloc_gaps`.
+
 **Objects are collected** (`mg_dvm_gc.c`, the next section). Every object is
 a zeroed allocation from the runtime's own heap (`mg_dvm_heap.c`). Allocation
 goes through one function, `alloc_raw` in `mg_dvm_object.c`, which also asks

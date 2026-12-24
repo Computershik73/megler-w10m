@@ -9613,6 +9613,154 @@ static void test_malloc_map_from(void)
 }
 
 /*
+ * Blocks out of the gaps (mg_libc_mem.c, gap_block), the host's heap having room for none (mg_g_malloc_host_out): of every
+ * size and alignment as malloc's own are, calloc's zero where a block lay before, grown and shrunk with what they held, from
+ * the host's heap into the gaps and back; blocks of one size share a piece; one freed twice is left undone; four threads
+ * that pass blocks between them; and every piece goes back with its last block. And a block of the host's heap that is
+ * shrunk, and cannot be, is as it was (its header lies where its contents were moved to). On a thread with no cache of
+ * freed blocks, which would give some of its own.
+ */
+static MG_HOSTCB void malloc_gaps_main(void *unused)
+{
+    static const u32 k_sizes[] = { 4, 8, 24, 25, 56, 100, 247, 248, 249, 255, 256, 257, 300, 504, 505, 1000, 4088, 4096, 4097, 5000, 8192,
+                                   16384, 17408, 20000, 28656, 28665, 30000, 40000, 65472, 65536, 100000, 700000 };
+    malloc_fns fn;
+    u32 blocks = 9, pieces, i, k, bad = 0;
+    u64 bytes0;
+    u8 *p[MG_COUNT(k_sizes)], *a, *b, *many[2100];
+    fn.m = (void *(*)(size_t))mg_bionic_find("malloc");
+    fn.c = (void *(*)(size_t, size_t))mg_bionic_find("calloc");
+    fn.r = (void *(*)(void *, size_t))mg_bionic_find("realloc");
+    fn.a = (void *(*)(size_t, size_t))mg_bionic_find("memalign");
+    fn.f = (void (*)(void *))mg_bionic_find("free");
+    fn.usable = (size_t (*)(const void *))mg_bionic_find("malloc_usable_size");
+    (void)unused;
+    if (!fn.m || !fn.c || !fn.r || !fn.a || !fn.f || !fn.usable || mg_flag("malloc-guard")) return;
+    CHECK_INT(mg_g_malloc_gaps(&blocks), 0);
+    CHECK_INT(blocks, 0);
+    bytes0 = mg_g_malloc_bytes();
+    /* Of the host's heap before it is out of room, for realloc below: one shrunk to where the quantum is all it needs, one grown. */
+    a = (u8 *)fn.m(5000);
+    b = (u8 *)fn.m(3000);
+    CHECK(a && b);
+    if (!a || !b) return;
+    share_fill(a, 5000);
+    share_fill(b, 3000);
+    mg_g_malloc_host_out(true);
+    for (k = 0; k < 4; k++) {
+        static const u32 k_aligns[] = { 0, 0, 128, 4096 };
+        for (i = 0; i < MG_COUNT(k_sizes); i++) {
+            size_t z;
+            p[i] = (u8 *)(k == 1 ? fn.c(1, k_sizes[i]) : k_aligns[k] ? fn.a(k_aligns[k], k_sizes[i]) : fn.m(k_sizes[i]));
+            CHECK(p[i] != NULL);
+            if (!p[i]) continue;
+            for (z = 0; k == 1 && z < share_usable(k_sizes[i]); z++) bad += p[i][z] != 0;
+            share_fill(p[i], k_sizes[i]);
+        }
+        for (i = 0; i < MG_COUNT(k_sizes); i++)
+            if (p[i]) bad += !share_check(&fn, p[i], k_sizes[i], k_aligns[k]);
+        CHECK_INT(bad, 0);
+        pieces = mg_g_malloc_gaps(&blocks);
+        if (k < 2) CHECK(pieces >= 1 && pieces <= 25 && blocks == 25);     /* (to 28656 bytes: what is bigger has a mapping of its own) */
+        else CHECK(pieces == 0 && blocks == 0);
+        for (i = 0; i < MG_COUNT(k_sizes); i++) fn.f(p[i]);
+        CHECK_INT(mg_g_malloc_gaps(&blocks), 0);
+        CHECK_INT(blocks, 0);
+    }
+    /* Shrunk and grown, out of the host's heap into the gaps and among them; and an alignment of 64 for a small one. */
+    a = (u8 *)fn.r(a, 100);
+    CHECK(a && share_size(a) == 5000 && a[99] == (u8)(5000u * 7u + 99u) && fn.usable(a) == share_usable(100));
+    b = (u8 *)fn.r(b, 40000);
+    CHECK(b && share_size(b) == 3000 && b[2999] == (u8)(3000u * 7u + 2999u) && fn.usable(b) == share_usable(40000));
+    b = (u8 *)fn.r(b, 6000);
+    CHECK(b && share_size(b) == 3000 && b[2999] == (u8)(3000u * 7u + 2999u) && fn.usable(b) == share_usable(6000));
+    b = (u8 *)fn.r(b, 300);
+    CHECK(b && share_size(b) == 3000 && b[299] == (u8)(3000u * 7u + 299u) && ((mg_addr)b & 63) == 0);
+    p[0] = (u8 *)fn.a(64, 40);
+    p[1] = (u8 *)fn.a(64, 40);
+    CHECK(p[0] && p[1] && (((mg_addr)p[0] | (mg_addr)p[1]) & 63) == 0);
+    fn.f(p[0]);
+    fn.f(p[1]);
+    /* Two thousand small ones in two pieces (2046 in the first), and one freed again while its piece lives. */
+    CHECK_INT(mg_g_malloc_gaps(&blocks), 2);
+    CHECK_INT(blocks, 2);
+    fn.f(a);
+    fn.f(b);
+    for (i = 0; i < MG_COUNT(many); i++) many[i] = (u8 *)fn.m(16);
+    CHECK_INT(mg_g_malloc_gaps(&blocks), 2);
+    CHECK_INT(blocks, MG_COUNT(many));
+    fn.f(many[7]);
+    fn.f(many[7]);
+    a = (u8 *)fn.m(16);
+    b = (u8 *)fn.m(16);
+    CHECK(a && b && a != b && mg_g_malloc_gaps(&blocks) == 2 && blocks == MG_COUNT(many) + 1);
+    many[7] = a;
+    fn.f(b);
+    /* The host's heap has room again: what lives in the gaps stays there until it is grown or freed. */
+    mg_g_malloc_host_out(false);
+    share_fill(many[9], 16);
+    many[9] = (u8 *)fn.r(many[9], 9000);
+    CHECK(many[9] && share_size(many[9]) == 16 && many[9][15] == (u8)(16u * 7u + 15u) && fn.usable(many[9]) == share_usable(9000));
+    (void)mg_g_malloc_gaps(&blocks);
+    CHECK_INT(blocks, MG_COUNT(many) - 1);
+    for (i = 0; i < MG_COUNT(many); i++) fn.f(many[i]);
+    CHECK_INT(mg_g_malloc_gaps(&blocks), 0);
+    CHECK_INT(blocks, 0);
+    CHECK(mg_g_malloc_bytes() - bytes0 < 65536 || bytes0 - mg_g_malloc_bytes() < 65536);
+    {
+        /* Four threads, with caches and without, the host's heap out of room and back while they run. */
+        static void *volatile slots[512];
+        malloc_share sh[4];
+        mg_thread *t[4];
+        for (i = 0; i < 4; i++) {
+            memset(&sh[i], 0, sizeof(sh[i]));
+            sh[i].fn = &fn;
+            sh[i].slots = slots;
+            sh[i].nslots = 512;
+            sh[i].rounds = 12000;
+            sh[i].seed = 0x9E3779B9u * (u32)(i + 5);
+        }
+        mg_g_malloc_host_out(true);
+        for (i = 0; i < 4; i++) {
+            mg_g_malloc_caches_allow(i & 1);
+            t[i] = mg_thread_start(malloc_sharer, &sh[i], 256u * 1024u, "malloc-sharer");
+            mg_sleep_ns(20000000ull);
+        }
+        for (i = 0; i < 40; i++) {
+            mg_g_malloc_host_out((i & 1) == 1);
+            mg_sleep_ns(5000000ull);
+        }
+        mg_g_malloc_host_out(true);
+        for (i = 0; i < 4; i++)
+            if (t[i]) mg_thread_join(t[i]);
+        pieces = mg_g_malloc_gaps(&blocks);
+        say("blocks out of the gaps: %u of them in %u pieces of 64 KB, left by four threads", (unsigned)blocks, (unsigned)pieces);
+        for (k = 0; k < 512; k++) {
+            u8 *q = (u8 *)slots[k];
+            slots[k] = NULL;
+            if (q && !share_check(&fn, q, share_size(q), 0)) sh[0].bad++;
+            fn.f(q);
+        }
+        mg_g_malloc_host_out(false);
+        CHECK(t[0] && t[1] && t[2] && t[3]);
+        CHECK(sh[0].bad + sh[1].bad + sh[2].bad + sh[3].bad == 0);
+        CHECK(blocks > 0);
+        CHECK_INT(mg_g_malloc_gaps(&blocks), 0);
+        CHECK_INT(blocks, 0);
+    }
+}
+
+static void test_malloc_gaps(void)
+{
+    mg_thread *t;
+    mg_g_malloc_caches_allow(0);
+    t = mg_thread_start(malloc_gaps_main, NULL, 256u * 1024u, "malloc-gaps");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    mg_g_malloc_caches_allow(-1);
+}
+
+/*
  * The threads by name, as the census says them (mg_java_threads_by_name): this thread named "mg-tests-77" by
  * pthread_setname_np is among the app's native threads as "mg-tests-#". (Not by prctl: its arguments are unsigned long,
  * 32 bits where the host is 64-bit Windows, and a pointer passed so would be cut.)
@@ -17534,6 +17682,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("malloc_threads", test_malloc_threads());
     GROUP("malloc_made", test_malloc_made());
     GROUP("malloc_map_from", test_malloc_map_from());
+    GROUP("malloc_gaps", test_malloc_gaps());
     GROUP("threads_by_name", test_threads_by_name());
     GROUP("appx_manifest", test_appx_manifest());
     GROUP("appx_pri", test_appx_pri());
