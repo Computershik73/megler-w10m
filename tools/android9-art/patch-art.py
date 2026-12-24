@@ -4168,6 +4168,54 @@ patch('runtime/class_loader_context.cc', [
 }
 ''', 'replace'),
 ])
+patch('runtime/base/mutex.cc', [
+    ('briefly', '''Mutex::Mutex(const char* name, LockLevel level, bool recursive)
+''', '''// MEGLER: briefly -- most of ART's locks are let go of in less time than a wait in the host's kernel and the wake out of it
+// take: a thread that finds one held looks at its word for about that long before it waits, as ART does since Android 11
+// (WaitBrieflyFor). Compiling Spotify was 148,000 waits, half of them for the class linker's lock.
+#if ART_USE_FUTEXES
+template <typename Free>
+static bool MeglerFreeSoon(const AtomicInteger& state, Free is_free) {
+  for (uint32_t i = 1; i <= 50; ++i) {
+    volatile uint32_t spun = 0;
+    for (const uint32_t spins = 10 * std::min(i, 3u); spun < spins; ) {
+      spun = spun + 1;
+    }
+    if (is_free(state.LoadRelaxed())) {
+      return true;
+    }
+  }
+  return false;
+}
+#endif
+
+''', 'before'),
+    ('brieflyheld', '''        // Failed to acquire, hang up.
+        ScopedContentionRecorder scr(this, SafeGetTid(self), GetExclusiveOwnerTid());
+        num_contenders_++;
+''', '''        if (MeglerFreeSoon(state_, [](int32_t state) { return state == 0; })) {  // MEGLER: brieflyheld
+          continue;
+        }
+''', 'before'),
+    ('brieflywritten', '''      // Failed to acquire, hang up.
+      ScopedContentionRecorder scr(this, SafeGetTid(self), GetExclusiveOwnerTid());
+      ++num_pending_writers_;
+      if (UNLIKELY(should_respond_to_empty_checkpoint_request_)) {
+        self->CheckEmptyCheckpointFromMutex();
+      }
+      if (futex(state_.Address(), FUTEX_WAIT, cur_state, nullptr, nullptr, 0) != 0) {
+''', '''      if (MeglerFreeSoon(state_, [](int32_t state) { return state == 0; })) {  // MEGLER: brieflywritten
+        continue;
+      }
+''', 'before'),
+    ('brieflyread', '''  // Owner holds it exclusively, hang up.
+  ScopedContentionRecorder scr(this, SafeGetTid(self), GetExclusiveOwnerTid());
+  ++num_pending_readers_;
+''', '''  if (MeglerFreeSoon(state_, [](int32_t state) { return state >= 0; })) {  // MEGLER: brieflyread
+    return;
+  }
+''', 'before'),
+])
 patch('compiler/linker/buffered_output_stream.h', [
     ('streambuffer', '''  static const size_t kBufferSize = 8 * KB;
 ''', '''  static const size_t kBufferSize = 256 * KB;  // MEGLER: streambuffer -- each is a call of the host's: 9,000 for Telegram's code.

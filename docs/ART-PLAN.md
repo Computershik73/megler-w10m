@@ -790,6 +790,9 @@ What it is made of, each in its commit and beside its edits in `tools/android9-a
   makes some of the profile stale, and all of ART is compiled again with a new one). It is optimized as it is linked too, as
   Android has these libraries (`lto: { thin: true }`; `MEGLER_ART_LTO=0` leaves it out): 11 to 13% less. `-O3` for `-O2` made
   them larger and an app's compile 1% longer.
+* *A look before a wait.* Android 9's locks wait in the kernel as soon as they are held, and most are free again before the
+  thread sleeps: compiling Spotify was 148,000 waits and 488,000 wakes. A thread looks at the lock for a few microseconds first
+  (`MeglerFreeSoon`, runtime/base/mutex.cc), as Android does since version 11: 14,000 waits, and a fifth less time.
 * *The end of a compile.* The HP needed 4.1 s after Spotify's compile was done (Subway Surfers 3.1, Telegram 1.9): the
   compiler let go of half a million methods one by one, and of the swap file they were in. All goes at once now; and the files
   are written out to the phone's storage once, not at each of some forty flushes.
