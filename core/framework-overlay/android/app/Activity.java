@@ -69,6 +69,8 @@
 // And its framework fragments are saved with its state and made again in the activity made in its place, as Android's
 // onSaveInstanceState and onCreate carry them (FragmentManager.meglerSaveAllState, meglerRestoreAllState): after a
 // configuration change such a screen came back empty.
+//
+// And startActionMode starts one, the window's (megler.ActionModes): it was null.
 package android.app;
 
 import android.content.*;
@@ -941,10 +943,12 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void closeContextMenu() {}
     public boolean onContextItemSelected(MenuItem item) { return false; }
     public void onContextMenuClosed(Menu m) {}
-    public ActionMode startActionMode(ActionMode.Callback cb) { return null; }
-    public ActionMode startActionMode(ActionMode.Callback cb, int type) { return null; }
+    /* The window's own (megler.ActionModes), which asks onWindowStartingActionMode first and puts the contextual bar where the
+       action bar is. */
+    public ActionMode startActionMode(ActionMode.Callback cb) { return getWindow().getDecorView().startActionMode(cb); }
+    public ActionMode startActionMode(ActionMode.Callback cb, int type) { return getWindow().getDecorView().startActionMode(cb, type); }
     public ActionMode onWindowStartingActionMode(ActionMode.Callback cb) { return null; }
-    public ActionMode onWindowStartingActionMode(ActionMode.Callback cb, int type) { return null; }
+    public ActionMode onWindowStartingActionMode(ActionMode.Callback cb, int type) { return onWindowStartingActionMode(cb); }
     public void onActionModeStarted(ActionMode m) {}
     public void onActionModeFinished(ActionMode m) {}
 

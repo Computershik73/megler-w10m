@@ -138,7 +138,7 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     public boolean onSearchRequested() { return false; }
     public final SearchEvent getSearchEvent() { return null; }
     public ActionMode onWindowStartingActionMode(ActionMode.Callback cb) { return null; }
-    public ActionMode onWindowStartingActionMode(ActionMode.Callback cb, int type) { return null; }
+    public ActionMode onWindowStartingActionMode(ActionMode.Callback cb, int type) { return onWindowStartingActionMode(cb); }
     public void onActionModeStarted(ActionMode m) {}
     public void onActionModeFinished(ActionMode m) {}
     public void takeKeyEvents(boolean get) { mWindow.takeKeyEvents(get); }

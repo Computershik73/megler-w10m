@@ -99,7 +99,10 @@
 // And dispatchAttachedToWindow does nothing for a view attached to that window already, and detaches one attached to another
 // first: each onAttachedToWindow is followed by an onDetachedFromWindow before the next, as views that set something up there
 // and tear it down at their detach expect (react-native-screens' TabsContainer throws at a second setup; see the overlay's
-// ViewGroup, issue #22). Everything else is the original's, unchanged.
+// ViewGroup, issue #22).
+//
+// And startActionMode asks the view's parents, as Android's, up to the window's decor, which makes the mode (megler.ActionModes,
+// which has why): it was null for every view. Everything else is the original's, unchanged.
 package android.view;
 
 import android.animation.StateListAnimator;
@@ -1943,6 +1946,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         return false;
     }
     public boolean callOnClick() { if (mOnClick != null) { mOnClick.onClick(this); return true; } return false; }
+    /** Android's: the parents pass it up to the window's decor (megler.ActionModes); null for a view in no window. */
+    public ActionMode startActionMode(ActionMode.Callback cb) { return startActionMode(cb, ActionMode.TYPE_PRIMARY); }
+    public ActionMode startActionMode(ActionMode.Callback cb, int type) {
+        ViewParent parent = getParent();
+        if (parent == null) return null;
+        try { return parent.startActionModeForChild(this, cb, type); }
+        catch (AbstractMethodError old) { return parent.startActionModeForChild(this, cb); }
+    }
     public boolean performLongClick() {
         boolean handled = false;
         if (mOnLongClick != null) handled = mOnLongClick.onLongClick(this);
@@ -2636,8 +2647,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setVerticalScrollbarTrackDrawable(android.graphics.drawable.Drawable p0) { meglerFill = megler.Fill.put(meglerFill, "VerticalScrollbarTrackDrawable", p0); }
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) { meglerFill = megler.Fill.put(meglerFill, "ViewTranslationCallback", p0); }
     public boolean shouldTrackHandwritingArea() { return false; }
-    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0) { return null; }
-    public android.view.ActionMode startActionMode(android.view.ActionMode.Callback p0, int p1) { return null; }
     public void startActivityForResult(android.content.Intent p0, int p1) {}
     public boolean startMovingTask(float p0, float p1) { return false; }
     public boolean toGlobalMotionEvent(android.view.MotionEvent p0) { return false; }
