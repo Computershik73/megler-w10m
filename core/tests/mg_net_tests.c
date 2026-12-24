@@ -581,6 +581,42 @@ static void test_shutdown(void)
 
 /* -------------------------------------------------------------------- UDP */
 
+/*
+ * Whether a refusal reaches a plain socket of this machine's own now, with nothing of the layer: 1 or 0. Linux tells each. Windows sends
+ * no ICMP "port unreachable" at all for a minute or two now and then, on loopback too, and why is not known: 0 of 127 told between
+ * 07:44:42 and 07:46:05 on 2026-12-24, half of that time on a PC at rest, while the messages it counts as sent (netstat -s -p icmp) stood
+ * still; 1086 of 1086 just before and 14071 of 14071 just after (Windows 11 26300).
+ */
+#ifdef _WIN32
+/* (Declared by hand: this file has no winsock2.h. The layer has started it.) */
+extern uintptr_t __stdcall socket(int family, int type, int protocol);
+extern int __stdcall bind(uintptr_t s, const void *a, int len);
+extern int __stdcall getsockname(uintptr_t s, void *a, int *len);
+extern int __stdcall connect(uintptr_t s, const void *a, int len);
+extern int __stdcall setsockopt(uintptr_t s, int level, int option, const char *v, int len);
+extern int __stdcall send(uintptr_t s, const char *buf, int n, int flags);
+extern int __stdcall recv(uintptr_t s, char *buf, int n, int flags);
+extern int __stdcall closesocket(uintptr_t s);
+extern int __stdcall WSAGetLastError(void);
+static int plain_refusal(void)
+{
+    uintptr_t c = socket(2, 2, 17), d = socket(2, 2, 17);        /* AF_INET, SOCK_DGRAM, IPPROTO_UDP */
+    u32 ms = 200;
+    int len = 16, told = 0;
+    u8 a[16] = { 2, 0, 0, 0, 127, 0, 0, 1 };
+    char b;
+    bool there = bind(d, a, 16) == 0 && getsockname(d, a, &len) == 0;
+    closesocket(d);
+    if (there && setsockopt(c, 0xFFFF, 0x1006, (const char *)&ms, sizeof(ms)) == 0 &&        /* SOL_SOCKET, SO_RCVTIMEO */
+        connect(c, a, 16) == 0 && send(c, "x", 1, 0) == 1 && recv(c, &b, 1, 0) < 0)
+        told = WSAGetLastError() == 10054;        /* WSAECONNRESET */
+    closesocket(c);
+    return told;
+}
+#else
+static int plain_refusal(void) { return 1; }
+#endif
+
 static void test_udp(void)
 {
     u8 sa_a[16], sa_b[16], from[28], buf[64];
@@ -703,16 +739,14 @@ static void test_udp(void)
      * A socket with a peer of its own whose port nobody listens on hears of the refusal: its next receive fails with
      * ECONNREFUSED, as Linux's does -- a QUIC client then goes over to TCP at once instead of waiting out its handshake.
      *
-     * The notice of a refusal may get lost: Windows gives up some of them when many go at once (a plain program's sockets, with
-     * nothing of the layer: 0 of 271 lost on a quiet PC, 49 of 2540 and 19 of 61 beside three others doing the same,
-     * 2026-12-22; 16 of 40 beside this suite and an emulated one, none of the next 120). One that comes is there within a
-     * millisecond. So up to forty tries of a fifth of a second, a new port each -- five of two seconds were all lost twice
-     * in a day --; a layer that keeps the refusal to itself fails them all.
+     * Windows does not always send the notice (plain_refusal above), and then nobody hears it. One that comes is there within
+     * a millisecond. So up to forty tries of a fifth of a second, a new port each, and after each that heard nothing a plain
+     * socket's of Windows' own asked the same: a layer that keeps the refusal to itself fails where Windows tells that one.
      */
     {
         u8 sa_c[16];
         t_timeval tv = { 0, 200000 };
-        int r = 0, e = 0, tries = 0;
+        int r = 0, e = 0, tries = 0, told = 0;
         do {
             int c = N.socket(AF_INET_, SOCK_DGRAM_, 0), d = N.socket(AF_INET_, SOCK_DGRAM_, 0);
             CHECK(c >= 0 && d >= 0 && N.bind(d, sa_c, sa4(sa_c, k_lo4, 0)) == 0);
@@ -724,9 +758,12 @@ static void test_udp(void)
             r = N.recv(c, buf, sizeof(buf), 0);
             e = err();
             N.close(c);
-        } while (++tries < 40 && r == -1 && e == GE_AGAIN);
+            if (r == -1 && e == GE_AGAIN) told += plain_refusal();
+        } while (++tries < 40 && told < 5 && r == -1 && e == GE_AGAIN);
         say("  a peer of its own that nobody listens for: the receive %d, errno %d, at try %d", r, r < 0 ? e : 0, tries);
-        CHECK(r == -1 && e == GE_CONNREFUSED);
+        if (r == -1 && e == GE_AGAIN && tries == 40 && told < 5)
+            say("  (not checked: this Windows told a plain program's socket of %d such refusals in %d, too)", told, tries);
+        else CHECK(r == -1 && e == GE_CONNREFUSED);
     }
 }
 
