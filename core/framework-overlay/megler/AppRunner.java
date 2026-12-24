@@ -1325,10 +1325,13 @@ public final class AppRunner {
 
     // ---- input from Megler
     /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down in bit 0 and the device + 1 above bit 8, y the meta state: key below); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory); 14 a mouse (mouse below); 15 the shell's input devices changed (InputDevice); 16 game controller `id`'s axes changed (joystick below); 17 every window drawn again whole (megler_redraw) */
-    private static void deliver(int[] ev) {
+    private static boolean deliver(int[] ev) {
         int n = ev[0];
+        // Whether anything but moves was there -- a finger's, the mouse's and its wheel's, a stick's: Looper.deliverInput.
+        boolean more = false;
         for (int k = 0; k < n; k++) {
             int phase = ev[1 + 4 * k], id = ev[2 + 4 * k];
+            if (phase != 1 && phase != 16 && (phase != 14 || (id & 15) == 4)) more = true;
             float x = Float.intBitsToFloat(ev[3 + 4 * k]), y = Float.intBitsToFloat(ev[4 + 4 * k]);
             try {
                 // Anything but a finger: the moves kept before it go out first (moveBatched).
@@ -1365,6 +1368,7 @@ public final class AppRunner {
                 throw e;
             }
         }
+        return more;
     }
     /*
      * A mouse over the window, from the shell (megler_mouse), in screen pixels: id's low four bits what it did -- 0 moved with

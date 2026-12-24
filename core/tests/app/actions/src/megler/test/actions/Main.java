@@ -205,6 +205,18 @@ public class Main extends Activity {
     @Override public void onActionModeStarted(ActionMode m) { super.onActionModeStarted(m); started = m; window.append(m.getType() == ActionMode.TYPE_FLOATING ? "+F" : "+P"); }
     @Override public void onActionModeFinished(ActionMode m) { super.onActionModeFinished(m); window.append(m.getType() == ActionMode.TYPE_FLOATING ? "-F" : "-P"); }
     @Override public void onBackPressed() { backs++; }
+    private boolean slowPress;
+    private final StringBuilder order = new StringBuilder();
+    /** A press the window is slow to handle, the first after slowPress is set: longer than a long press takes, and a message due after it. */
+    @Override public boolean dispatchTouchEvent(MotionEvent e) {
+        boolean taken = super.dispatchTouchEvent(e);
+        if (slowPress && e.getActionMasked() == MotionEvent.ACTION_DOWN) {
+            slowPress = false;
+            main.postAtFrontOfQueue(() -> order.append(" message"));
+            SystemClock.sleep(900);
+        } else if (e.getActionMasked() == MotionEvent.ACTION_UP) order.append(" up");
+        return taken;
+    }
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_F12) { if (e.getAction() == KeyEvent.ACTION_UP) hostDone = true; return true; }
         return super.dispatchKeyEvent(e);
@@ -421,6 +433,17 @@ public class Main extends Activity {
             main.postDelayed(() -> { try { touch(MotionEvent.ACTION_DOWN, x, y); } catch (Exception e) { Log.w(TAG, "quick", e); } }, 80);
             main.postDelayed(() -> { try { release(); } catch (Exception e) { Log.w(TAG, "quick", e); } }, 200);
         }, () -> same("clicks", 2, clicks[0]));
+        // A tap of the host's, 60 ms long, whose press takes the main thread 900 ms: its release is there by then, and goes before
+        // any message that is due, the long press among them.
+        final StringBuilder heard = new StringBuilder();
+        step("slow-press", () -> {
+            box.setOnClickListener(v -> heard.append(" click"));
+            box.setOnLongClickListener(v -> { heard.append(" long"); return true; });
+            order.setLength(0);
+            slowPress = true;
+            Rect r = on(box);
+            Log.i(TAG, "wants tap " + r.centerX() + "," + r.centerY());
+        }, () -> first(slowPress ? "the tap" : null, same("the order", " up message", order), same("heard", " click", heard)));
     }
 
     private void menus() {

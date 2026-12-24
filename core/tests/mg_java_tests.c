@@ -7884,7 +7884,7 @@ static int run_actions(void)
         "list-long-press", "list-release", "list-tap-chooses", "wants picture list", "list-item", "list-tap-leaves", "list-tap-ends", "list-tap-opens",
         "text-long-press", "text-release", "wants picture text", "text-copy", "text-insert", "text-insert-release", "text-paste", "text-all-press",
         "text-all-release", "text-all", "text-tap-ends", "text-custom", "text-custom-release", "text-custom-click", "wants back", "text-back",
-        "text-refused", "text-refused-release", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none", "quick-taps",
+        "text-refused", "text-refused-release", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none", "quick-taps", "wants tap", "slow-press",
     };
     char text[160];
     int at = -1, i, own = 0;
@@ -7894,6 +7894,12 @@ static int run_actions(void)
         expect_line(text, &at, i ? 30 : 120);
         if (!wants) { own++; continue; }
         if (!strcmp(steps[i], "wants back")) { megler_back(400, 10000); continue; }
+        if (!strcmp(steps[i], "wants tap")) {
+            int x = 0, y = 0;
+            CHECK(at >= 0 && sscanf(strstr(line_at(at), "wants tap ") + 10, "%d,%d", &x, &y) == 2);
+            tap(x, y);
+            continue;
+        }
         settle();
         snprintf(text, sizeof(text), "actions-%s", steps[i] + 14);
         write_picture(text);

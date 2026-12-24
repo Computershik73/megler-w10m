@@ -3145,7 +3145,16 @@ no native code or has it for 32-bit ARM.
   ended its last activity, asked for a frame -- a page or a dialog went --
   or none of these), and `moveTaskToBack` (Android 12's Back on a task's
   root activity among its callers) says the app went to the back. `megler_set_focused` has no
-  counterpart in the framework and is not passed on.
+  counterpart in the framework and is not passed on. What comes while an
+  event is handled is handled next, before any message that is due
+  (`Looper.deliverInput` looks until nothing but moves is left, four times at
+  most), as Android's receiver reads its channel until it is empty. Before
+  0.1.0.986 it looked once: where an app took more than half a second over a
+  finger's press, the release that was there already waited behind the long
+  press, which had fallen due, and a short tap was a long press (seen with a
+  WebView's first touch on a busy PC). The test app `actions`, step
+  "slow-press"; and the tap on the page of the in-app message in `webview`,
+  whose press takes that window 700 ms.
 - **Moves are batched, as Android batches them** (since 667). A finger's
   move is kept, not dispatched (`AppRunner.moveBatched`). The moves after it
   join it as its history (`MotionEvent.getHistorySize`, `getHistoricalX`

@@ -750,7 +750,11 @@ public class Main extends Activity {
     private WebView popupWeb;
     private android.view.View popupFilter, popupUnder;
 
-    /** Spotify's touch filter: a touch outside the page's rectangles (the WebView's pixels) is the filter's, never the WebView's. */
+    /**
+     * Spotify's touch filter: a touch outside the page's rectangles (the WebView's pixels) is the filter's, never the WebView's.
+     * It takes 700 ms over a press, longer than Chromium's long press: the tap's release is there by then and goes before
+     * Chromium's timer (Looper.deliverInput). On a busy PC the page had a long press instead of its click.
+     */
     final class PopupFilter extends android.widget.FrameLayout {
         PopupFilter() { super(Main.this); }
 
@@ -762,7 +766,9 @@ public class Main extends Activity {
                 if (e.getX() > r[i] && e.getY() > r[i + 1] && e.getX() < r[i] + r[i + 3] && e.getY() < r[i + 1] + r[i + 2]) inside = true;
             if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN)
                 Log.i(T, "popup-touch " + Math.round(e.getX()) + "," + Math.round(e.getY()) + (inside ? " inside" : " outside") + " the page's rectangles");
-            return inside ? super.dispatchTouchEvent(e) : true;
+            boolean taken = inside ? super.dispatchTouchEvent(e) : true;
+            if (e.getActionMasked() == android.view.MotionEvent.ACTION_DOWN) android.os.SystemClock.sleep(700);
+            return taken;
         }
     }
 
