@@ -18755,6 +18755,7 @@ public class Main extends Activity {
         step("tints", () -> (detail = Tints.all(this)).isEmpty());
         step("text-measures", () -> (detail = Measures.all(this)).isEmpty());
         step("animations", () -> (detail = Animations.all(this)).isEmpty());
+        step("vectors", () -> (detail = Vectors.still(this)).isEmpty());
     }
 
     /*

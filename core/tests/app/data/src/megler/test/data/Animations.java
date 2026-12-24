@@ -69,7 +69,7 @@ final class Animations {
         return bad.toString();
     }
 
-    private static void is(StringBuilder bad, String what, Object want, Object got) {
+    static void is(StringBuilder bad, String what, Object want, Object got) {
         if (!String.valueOf(want).equals(String.valueOf(got))) bad.append(what).append(": ").append(got).append(", not ").append(want).append("; ");
     }
     private static void near(StringBuilder bad, String what, double want, Object got) {
@@ -77,8 +77,8 @@ final class Animations {
     }
     /* Our times count from here: the system's have long been going when an app starts. */
     private static final long BEGAN = 100000;
-    private static void clock(long ms) { try { lock.invoke(null, BEGAN + ms); } catch (Exception e) { throw new IllegalStateException(e); } }
-    private static void frame(long ms) { clock(ms); frames.doFrame((BEGAN + ms) * 1000000L); }
+    static void clock(long ms) { try { lock.invoke(null, BEGAN + ms); } catch (Exception e) { throw new IllegalStateException(e); } }
+    static void frame(long ms) { clock(ms); frames.doFrame((BEGAN + ms) * 1000000L); }
 
     /* What a listener hears: + a start, - an end, x a cancelling, r a new round; < where it is told that it plays backwards. */
     private static final class Told implements Animator.AnimatorListener {
