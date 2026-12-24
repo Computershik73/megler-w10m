@@ -168,9 +168,11 @@ public class Paint {
     public Xfermode getXfermode() { return mXfermode; }
     /** Megler: the blend mode number (PorterDuff.Mode's; 3 = SRC_OVER). */
     public int meglerXfer() { return mP[P_XFER]; }
-    public Xfermode setXfermode(Xfermode x) { mXfermode = x; mP[P_XFER] = x == null ? 3 : x.mode; return x; }
-    public void setBlendMode(BlendMode m) { mP[P_XFER] = m == null ? 3 : m.n; }
-    public BlendMode getBlendMode() { return null; }
+    public Xfermode setXfermode(Xfermode x) { return install(x); }
+    private Xfermode install(Xfermode x) { mXfermode = x; mP[P_XFER] = x == null ? 3 : x.mode; return x; }
+    /* One thing with two names, as on Android: a paint given either is asked for the other. */
+    public void setBlendMode(BlendMode m) { install(m == null ? null : m.getXfermode()); }
+    public BlendMode getBlendMode() { return mXfermode == null ? null : BlendMode.fromValue(mXfermode.mode); }
     public PathEffect getPathEffect() { return mPathEffect; }
     public PathEffect setPathEffect(PathEffect e) { mPathEffect = e; return e; }
     /* What the effect makes of src, null where it leaves it as it is (or there is none); how.style is then what to draw it with. */
@@ -197,6 +199,8 @@ public class Paint {
     public float getShadowLayerDx() { return f(mP[P_SHDX]); }
     public float getShadowLayerDy() { return f(mP[P_SHDY]); }
     public int getShadowLayerColor() { return mP[P_SHCOL]; }
+    public long getShadowLayerColorLong() { return Color.pack(mP[P_SHCOL]); }
+    public boolean hasShadowLayer() { return getShadowLayerRadius() > 0; }
 
     public Align getTextAlign() { return mAlign; }
     public void setTextAlign(Align a) { mAlign = a == null ? Align.LEFT : a; mP[P_ALIGN] = mAlign.ordinal(); }
@@ -370,12 +374,10 @@ public class Paint {
     public float getRunCharacterAdvance(java.lang.CharSequence p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8, android.graphics.RectF p9, android.graphics.Paint.RunInfo p10) { return 0f; }
     public float getRunCharacterAdvance(char[] p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8) { return 0f; }
     public float getRunCharacterAdvance(char[] p0, int p1, int p2, int p3, int p4, boolean p5, int p6, float[] p7, int p8, android.graphics.RectF p9, android.graphics.Paint.RunInfo p10) { return 0f; }
-    public long getShadowLayerColorLong() { return 0L; }
     public float getTextRunAdvances(char[] p0, int p1, int p2, int p3, int p4, boolean p5, float[] p6, int p7) { return 0f; }
     public int getTextRunCursor(java.lang.CharSequence p0, int p1, int p2, boolean p3, int p4, int p5) { return 0; }
     public int getTextRunCursor(java.lang.String p0, int p1, int p2, boolean p3, int p4, int p5) { return 0; }
     public int getTextRunCursor(char[] p0, int p1, int p2, boolean p3, int p4, int p5) { return 0; }
-    public boolean hasShadowLayer() { return false; }
     public void setBidiFlags(int p0) { meglerFill = megler.Fill.put(meglerFill, "BidiFlags", Integer.valueOf(p0)); }
     public void setCompatibilityScaling(float p0) {}
     public void setFontVariationOverride(java.lang.String p0) { meglerFill = megler.Fill.put(meglerFill, "FontVariationOverride", p0); }

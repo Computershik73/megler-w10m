@@ -2,6 +2,8 @@ package megler.test.data;
 
 import android.content.Context;
 import android.graphics.Bitmap;
+import android.graphics.BlendMode;
+import android.graphics.BlendModeColorFilter;
 import android.graphics.Canvas;
 import android.graphics.Color;
 import android.graphics.ColorFilter;
@@ -19,14 +21,16 @@ import android.graphics.drawable.BitmapDrawable;
 import android.view.View;
 import android.widget.FrameLayout;
 import android.widget.ImageView;
+import java.lang.reflect.Method;
 
 /** Colour filters that are a matrix: pictures in grey, inverted, dimmed or washed out, by a paint, a drawable, a layer and a view's layer. */
 final class ColorFilters {
     private static final int RED = 0xFFE06020, GREEN = 0xFF20C060, HALF = 0x804080C0;
     private static final float[] INVERT = { -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0 };
 
-    static String all(Context context) {
+    static String all(Context context) throws Exception {
         StringBuilder bad = new StringBuilder();
+        modes(bad);
         arithmetic(bad);
         pictures(bad);
         paints(bad);
@@ -58,7 +62,7 @@ final class ColorFilters {
     }
 
     /* A pixel that was asked to be `want`, to a step or two of rounding. */
-    private static void is(StringBuilder bad, String what, int want, int got) {
+    static void is(StringBuilder bad, String what, int want, int got) {
         int slack = want >>> 24 == 255 || want == 0 ? 1 : 3;
         for (int shift = 0; shift < 32; shift += 8)
             if (Math.abs((want >> shift & 255) - (got >> shift & 255)) > slack) {
@@ -109,6 +113,46 @@ final class ColorFilters {
             bad.append("a matrix of 19 numbers; ");
         } catch (ArrayIndexOutOfBoundsException expected) {
         }
+    }
+
+    /* A transfer mode by its two names, and the filters that are one colour laid over what is drawn by a mode. */
+    private static void modes(StringBuilder bad) throws Exception {
+        Method back = BlendMode.class.getMethod("blendModeToPorterDuffMode", BlendMode.class), of = BlendMode.class.getMethod("fromValue", int.class);
+        Paint p = new Paint();
+        if (p.getBlendMode() != null || p.getXfermode() != null) bad.append("a new paint has a mode; ");
+        for (BlendMode m : BlendMode.values()) {
+            p.setBlendMode(m);
+            if (p.getBlendMode() != m || !(p.getXfermode() instanceof PorterDuffXfermode) || new Paint(p).getBlendMode() != m) bad.append("setBlendMode ").append(m).append("; ");
+        }
+        for (PorterDuff.Mode m : PorterDuff.Mode.values()) {
+            p.setXfermode(new PorterDuffXfermode(m));
+            if (p.getBlendMode() == null || back.invoke(null, p.getBlendMode()) != m) bad.append(m).append(" is ").append(p.getBlendMode()).append("; ");
+        }
+        /* The one named MULTIPLY by PorterDuff is MODULATE; that of BlendMode has no Porter-Duff mode, nor has COLOR_DODGE. */
+        p.setXfermode(new PorterDuffXfermode(PorterDuff.Mode.MULTIPLY));
+        if (p.getBlendMode() != BlendMode.MODULATE) bad.append("MULTIPLY; ");
+        if (back.invoke(null, BlendMode.MULTIPLY) != null || back.invoke(null, BlendMode.COLOR_DODGE) != null || back.invoke(null, (Object) null) != null || of.invoke(null, 99) != null) bad.append("modes there are not; ");
+        p.setBlendMode(null);
+        if (p.getBlendMode() != null || p.getXfermode() != null) bad.append("a mode taken away; ");
+        /* Drawn by it: what is under a hole of DST_OUT goes. */
+        Bitmap on = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+        Canvas c = new Canvas(on);
+        on.eraseColor(RED);
+        p.setBlendMode(BlendMode.DST_OUT);
+        c.drawRect(0, 0, 1, 1, p);
+        is(bad, "by DST_OUT", 0, on.getPixel(0, 0));
+        PorterDuffColorFilter f = new PorterDuffColorFilter(RED, PorterDuff.Mode.SRC_ATOP);
+        if (!f.equals(new PorterDuffColorFilter(RED, PorterDuff.Mode.SRC_ATOP)) || f.hashCode() != new PorterDuffColorFilter(RED, PorterDuff.Mode.SRC_ATOP).hashCode()
+                || f.equals(new PorterDuffColorFilter(GREEN, PorterDuff.Mode.SRC_ATOP)) || f.equals(new PorterDuffColorFilter(RED, PorterDuff.Mode.SRC_IN))) bad.append("PorterDuffColorFilter.equals; ");
+        if (!Integer.valueOf(RED).equals(f.getClass().getMethod("getColor").invoke(f)) || f.getClass().getMethod("getMode").invoke(f) != PorterDuff.Mode.SRC_ATOP) bad.append("PorterDuffColorFilter's colour and mode; ");
+        BlendModeColorFilter b = new BlendModeColorFilter(RED, BlendMode.COLOR_BURN);
+        if (b.getColor() != RED || b.getMode() != BlendMode.COLOR_BURN || !b.equals(new BlendModeColorFilter(RED, BlendMode.COLOR_BURN)) || b.equals(new BlendModeColorFilter(RED, BlendMode.SRC_IN)))
+            bad.append("BlendModeColorFilter; ");
+        /* A shadow is asked for, too. */
+        p.reset();
+        boolean none = p.getShadowLayerRadius() == 0;
+        p.setShadowLayer(3, 1, 2, GREEN);
+        if (!none || p.getShadowLayerColor() != GREEN || p.getShadowLayerColorLong() != Color.pack(GREEN) || p.getShadowLayerRadius() != 3) bad.append("a shadow's colour; ");
     }
 
     /* Four colours, a pixel each: red, green, a half transparent blue, nothing. */
