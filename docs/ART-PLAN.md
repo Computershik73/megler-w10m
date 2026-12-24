@@ -747,16 +747,20 @@ shorten it: the measure of each change was that the oat file is the same by SHA-
 13.0.1, Play Store 54, Instagram 453, TikTok Lite 37), and the count of instructions under qemu, which does not depend on
 what else the PC does. In thousands of millions:
 
-| app (its DEX as Google Play delivers it, but Telegram's) | before | now | compiled again over another framework |
+| app | before | now (2026-12-24) | compiled again over another framework |
 |---|---|---|---|
-| Telegram (DEX compressed in the APK) | 2140 | 1228 | 239 |
-| Play Store | 1594 | 921 | 247 |
-| Instagram | 4190 | 1745 | 474 |
-| TikTok Lite (no profile of its own: all compiled) | 1554 | 921 | 141 |
-| Facebook 583 (164 MB of DEX, compressed in the APK) | 3242 | 1672 | -- |
-| Google Play services' part for every app | 1847 | 658 | 198, and after their own compile |
+| Play Store | 1594 | 882 | 211 |
+| Instagram | 4190 | 1694 | 398 |
+| TikTok Lite (no profile of its own: all compiled) | 1554 | 897 | 124 |
+| Google Play services' part for every app | 1847 | 533 | 164, and after their own compile |
+| its DEX files compressed in the APK: Telegram (all compiled) | 2140 | 1202 | 194 |
+| Facebook 583 (164 MB of DEX) | 3242 | 1616 | 761 |
+| Spotify | 1340 | 641 | 386 |
+| WhatsApp | 1499 | 766 | 417 |
+| Subway Surfers | 1005 | 533 | 341 |
 
-(The last column by the framework of 0.1.0.967 and the next one; the notes for the next compile, up to 1%, are in the "now".)
+(The last column by the framework of 0.1.0.967 and the next one; the notes for the next compile, up to 1%, are in the "now". What is
+left of a repeated compile of compressed DEX files is most of all taking them out, laying them out by the profile and writing them.)
 
 What it is made of, each in its commit and beside its edits in `tools/android9-art/patch-art.py`:
 
@@ -872,9 +876,12 @@ the app in front, and the Library and an app's page say how far it is (`gMeglerD
 An app opened during its compile starts at once and runs by the JIT; its compile is left and done later, and not counted as
 one cut off.
 
-*To compare a change:* the same oat file by SHA-256 for these apps (the vdex: the strings that are in no DEX file have their
-numbers by which thread came first); per-stage times are in the log, "dex2oat's stages, in seconds: ...", under qemu and on
-the phone. A change that makes the verifier note other things must be asked itself with an altered framework.
+*To compare a change:* the same oat file by SHA-256 for these apps, and the same vdex but for the verifier's notes in it: the
+strings that are in no DEX file have their numbers by which thread came first, and a whole compile may note an assignment or two
+more than one that took the last one's verification, where a class of the framework has an interface now that it had not (Icon is
+Parcelable since 0.1.0.968: two branches that give one or the other meet in a Parcelable now, and met in an Object before). What
+is not noted was not needed for the verdict. Per-stage times are in the log, "dex2oat's stages, in seconds: ...", under qemu and
+on the phone. A change that makes the verifier note other things must be asked itself with an altered framework.
 
 ## How to tell it worked
 
