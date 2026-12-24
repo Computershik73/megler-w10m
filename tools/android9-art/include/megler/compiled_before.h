@@ -189,7 +189,10 @@ class MeglerCompiledBefore {
       const size_t file = pieces[i].first;
       const uint32_t end = std::min(pieces[i].second + kPiece, static_cast<uint32_t>(dex_files_[file]->NumMethodIds()));
       for (uint32_t index = pieces[i].second; index != end; ++index) {
-        const CompiledMethod* const compiled = driver->GetCompiledMethod(MethodReference(dex_files_[file], index));
+        const CompiledMethod* compiled = driver->GetCompiledMethod(MethodReference(dex_files_[file], index));
+        if (compiled != nullptr && compiled->GetQuickCode().empty()) {
+          compiled = nullptr;  // (Quickened only, which is in the vdex and not in the OAT file. Most of an app's are.)
+        }
         const char* const what =
             compiled != nullptr || written->Has(file, index) ? written->Difference(compiled, file, index) : nullptr;
         if (what != nullptr) {
