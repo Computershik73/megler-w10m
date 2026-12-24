@@ -102,7 +102,11 @@
 // ViewGroup, issue #22).
 //
 // And startActionMode asks the view's parents, as Android's, up to the window's decor, which makes the mode (megler.ActionModes,
-// which has why): it was null for every view. Everything else is the original's, unchanged.
+// which has why): it was null for every view.
+//
+// And a tap that begins while the one before it still looks pressed is a tap: the view is held pressed for 64 ms after a
+// finger has left it, and the end of that came into the second tap, which then clicked nothing and, held, was no long press.
+// Two quick taps on a key of a calculator or a PIN pad were one. Everything else is the original's, unchanged.
 package android.view;
 
 import android.animation.StateListAnimator;
@@ -2063,6 +2067,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         case MotionEvent.ACTION_DOWN:
             mHasPerformedLongPress = false;
             mMeglerIgnoreNextUp = false;
+            /* (The last tap's end, still to come, is not this one's: see the top of this file.) */
+            removeCallbacks(mUnsetPressed);
             if (performButtonActionOnTouchDown(e)) break;
             setPressed(true);
             drawableHotspotChanged(x, y);
