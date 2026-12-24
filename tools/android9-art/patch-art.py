@@ -4050,6 +4050,18 @@ patch('compiler/driver/compiler_driver.cc', [
   }
 ''', 'replace'),
 ])
+# What dex2oat writes went to the disk at every step: after each DEX file it took out of the APK, after each part of the OAT
+# file and of the vdex -- three dozen times for Spotify, waited for each time. The files are flushed once, as they are closed;
+# until then Windows writes behind.
+patch('compiler/linker/file_output_stream.cc', [
+    ('streamnotsynced', '''bool FileOutputStream::Flush() {
+  return file_->Flush() == 0;
+}
+''', '''bool FileOutputStream::Flush() {
+  return true;  // MEGLER: streamnotsynced -- the file has it all, and so have its views; the disk, once it is closed.
+}
+''', 'replace'),
+])
 # Where dex2oat compiles nothing it goes over an app's DEX files one by one, each with class loaders of its own, let go before
 # the next ones are made. Of the ones it makes for the class path, the parents, it let go none: a global reference to each
 # stayed. An Android app's have no DEX files of theirs; here Megler's framework is in one, and stayed registered with the first:
@@ -4092,6 +4104,12 @@ patch('runtime/class_loader_context.cc', [
   }
   return class_loader;
 }
+''', 'replace'),
+])
+patch('dex2oat/dex2oat.cc', [
+    ('outputsynced', '''        if (!FlushOutputFile(&vdex_files_[i]) || !FlushOutputFile(&oat_files_[i])) {
+''', '''        // MEGLER: outputsynced -- an app's are as they are closed (CompileApp).
+        if (IsImage() && (!FlushOutputFile(&vdex_files_[i]) || !FlushOutputFile(&oat_files_[i]))) {
 ''', 'replace'),
 ])
 patch('compiler/driver/compiled_method_storage.cc', [
