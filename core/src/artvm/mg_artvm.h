@@ -164,6 +164,8 @@ void mg_artvm_native_allocation(i64 bytes);
  * where the heap comes near it). mg_artvm_heap_give: a picture found no room (on its attached thread): the heap clamped now
  * where it does not need its tail, true where it was. mg_artvm_heap_out: an allocation found no room (any thread, a literal
  * `why`): as short, and where the heap is clamped already the next check lowers its limit to what it may still want.
+ * mg_artvm_heap_low: few addresses are left, though nothing was refused yet (likewise): as short, and then a first, smaller
+ * step of the same.
  * mg_artvm_heap_await: for that thread, with nothing left to give it: waits up to a quarter of a second for that check, true
  * where room was made meanwhile. mg_artvm_heap_said: "; the heap's growth limit ..." for the memory
  * line, or "".
@@ -171,6 +173,7 @@ void mg_artvm_native_allocation(i64 bytes);
 void mg_artvm_heap_bound(bool large_heap);
 void mg_artvm_heap_short(const char *why);
 void mg_artvm_heap_out(const char *why);
+void mg_artvm_heap_low(const char *why);
 bool mg_artvm_heap_await(void);
 void mg_artvm_heap_tick(void);
 bool mg_artvm_heap_give(const char *why);

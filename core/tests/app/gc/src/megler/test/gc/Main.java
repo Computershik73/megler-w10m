@@ -260,8 +260,9 @@ public class Main extends Activity {
         });
         step("lowered", () -> {
             /*
-             * The addresses are out, says the test at this line (mg_artvm_heap_out): under ART the heap's growth limit goes down
-             * to twice what the heap holds, and what was kept past it is the system's (core/src/artvm/mg_artvm.c, heap_lower).
+             * The addresses are few, says the test at this line (mg_artvm_heap_low), and then out (mg_artvm_heap_out): under ART
+             * the heap's growth limit goes down to twice what the heap holds, 128 MB at the least and then 96, and what was kept
+             * past it is the system's (core/src/artvm/mg_artvm.c, heap_lower).
              * The heap is the same under it: what was there is as it was, it fills up to the new limit and no further, and once
              * that is let go of there is room again. Four threads allocate while the limit goes down.
              */
@@ -286,7 +287,7 @@ public class Main extends Activity {
                 busy[t].start();
             }
             Log.i(T, "lowered ready");
-            for (int i = 0; i < 200 && r.maxMemory() == before; i++) Thread.sleep(50);
+            for (int i = 0; i < 200 && r.maxMemory() > 96L << 20; i++) Thread.sleep(50);
             long now = r.maxMemory();
             over[0] = true;
             for (Thread t : busy) t.join();

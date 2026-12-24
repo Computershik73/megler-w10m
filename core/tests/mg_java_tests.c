@@ -6962,15 +6962,20 @@ static int run_gc(void)
     for (i = 0; i < (int)MG_COUNT(steps); i++) {
         if (!strcmp(steps[i], "lowered")) {
             /*
-             * A block of malloc finds no room: under ART the heap, clamped at its limit, 192 MB, gives what it may do without
-             * at the main thread's next look, which this thread waits for, and is told that there is room.
+             * The addresses are few: under ART the heap, clamped at its limit, 192 MB, keeps 128 of them at the main thread's
+             * next look. Then a block of malloc finds no room, and it gives what it may do without of those as well: this
+             * thread waits for that look, and is told that there is room.
              */
             bool room;
             expect_line("I/GcTest: lowered ready", &at, 120);
+            if (mg_artvm_routed()) {
+                mg_artvm_heap_low("few addresses, says the test");
+                expect_line("art: the heap's growth limit lowered from 192 MB to 128 (few addresses, says the test", &at, 60);
+            }
             room = mg_g_malloc_no_room(17u << 10);
             if (mg_artvm_routed()) {
                 CHECK(room);
-                expect_line("art: the heap's growth limit lowered from 192 MB to", &at, 60);
+                expect_line("art: the heap's growth limit lowered from 128 MB to", &at, 60);
             }
         }
         snprintf(text, sizeof(text), "I/GcTest: %s ok%s", steps[i], mg_artvm_routed() && !strcmp(steps[i], "lowered") ? ": from 192 MB to" : "");

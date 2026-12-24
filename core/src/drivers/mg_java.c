@@ -3758,7 +3758,8 @@ static bool hot_rests(void) { return mg_run_paused() && !mg_audio_heard_within(1
  * And what the core itself keeps goes first: at the critical level for want of addresses the bitmaps' region where no bitmap
  * is in it (mg_base.c), and the heap's tail (artvm/mg_artvm.c), 64 MB each. Arknights ended so on the HP Elite x3 (0.1.0.974),
  * 30 seconds after its start, with both kept: the game's own picture is its engine's, which draws no bitmap and no frame of
- * the main thread's. Below that level the reserves are kept, for the allocation that finds no room and can ask for one:
+ * the main thread's. With fewer than 160 MB free after that the heap keeps twice what it holds, and the rest is the system's
+ * too (mg_artvm_heap_low). Below that level the reserves are kept, for the allocation that finds no room and can ask for one:
  * what a graphics driver or Windows itself allocates cannot. From the first level on, Java threads' stacks are made smaller.
  */
 static bool java_runs(void);
@@ -3865,7 +3866,8 @@ static void memory_look(u64 now)
     if (addresses) {
         if (free_mb < 384 || free_mb >= 512) mg_artvm_stacks_short(free_mb < 384);
         if (no_room || mg_java_trim_level(true, free_mb, largest, 0, 0, NULL) == 15) {
-            mg_artvm_heap_short("the addresses run short");
+            if (free_mb < 160) mg_artvm_heap_low("fewer than 160 MB of addresses free");
+            else mg_artvm_heap_short("the addresses run short");
             if (mg_big_region_give_up(0, "whatever needs them next: the addresses run short")) mg_room_note();
         }
     }
