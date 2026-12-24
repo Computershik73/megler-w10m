@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_java_gfx.h"
 #include "../src/dvm/mg_dvm.h"
@@ -1489,6 +1490,243 @@ static void test_shaders(void)
     CHECK(thrown()[0] == 0);
 }
 
+/* ------------------------------------------------- pictures decoded by native code */
+
+/*
+ * AImageDecoder (drivers/mg_java_picture.c), looked up as native code finds it. A PNG with alpha of the stand-in's own, and
+ * pictures whose header alone is real -- a JPEG on its side by its EXIF block, a grey one, a WebP and a GIF -- over a shell
+ * that says each is 3 x 2 and gives a pixel whose colour says where it is in the file: 40 * x + 100 * y in every channel,
+ * and for the grey one too.
+ */
+typedef struct pic_rect { i32 left, top, right, bottom; } pic_rect;
+
+static int g_pic_w, g_pic_h;           /* what the shell was last asked to decode at */
+
+static MEGLER_CB bool pic_size(void *user, const void *data, size_t size, int *w, int *h)
+{
+    (void)user;
+    (void)data;
+    (void)size;
+    *w = 3;
+    *h = 2;
+    return true;
+}
+
+static MEGLER_CB bool pic_decode(void *user, const void *data, size_t size, void *pixels, int w, int h, int stride)
+{
+    int x, y;
+    (void)user;
+    (void)data;
+    (void)size;
+    g_pic_w = w;
+    g_pic_h = h;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            u8 *p = (u8 *)pixels + (size_t)y * (size_t)stride + 4 * (size_t)x;
+            p[0] = p[1] = p[2] = (u8)(40 * x + 100 * y);
+            p[3] = 255;
+        }
+    return true;
+}
+
+typedef struct pic_file {
+    u8 data[4096];
+    size_t size;
+} pic_file;
+
+static MEGLER_CB bool pic_write(void *sink, const void *data, size_t size)
+{
+    pic_file *f = (pic_file *)sink;
+    if (size > sizeof(f->data) - f->size) return false;
+    memcpy(f->data + f->size, data, size);
+    f->size += size;
+    return true;
+}
+
+/* A JPEG as far as its frame's header: an EXIF block that says `turn` (0: none), little or big end first, and its components. */
+static size_t pic_jpeg(u8 *out, int turn, bool big, int components)
+{
+    static const u8 k_little[] = { 'I', 'I', '*', 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const u8 k_big[] = { 'M', 'M', 0, '*', 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+    size_t n = 0;
+    out[n++] = 0xFF;
+    out[n++] = 0xD8;
+    if (turn) {
+        const size_t len = 2 + 6 + sizeof(k_little);
+        out[n++] = 0xFF;
+        out[n++] = 0xE1;
+        out[n++] = (u8)(len >> 8);
+        out[n++] = (u8)len;
+        memcpy(out + n, "Exif\0\0", 6);
+        n += 6;
+        memcpy(out + n, big ? k_big : k_little, sizeof(k_little));
+        out[n + (big ? 19 : 18)] = (u8)turn;
+        n += sizeof(k_little);
+    }
+    out[n++] = 0xFF;
+    out[n++] = 0xC0;
+    out[n++] = 0;
+    out[n++] = (u8)(8 + 3 * components);
+    memcpy(out + n, "\x08\0\x02\0\x03", 5);
+    n += 5;
+    out[n++] = (u8)components;
+    memset(out + n, 1, 3 * (size_t)components + 8);
+    return n + 3 * (size_t)components + 8;
+}
+
+static void test_native_pictures(void)
+{
+    typedef struct pic pic;
+    int (*create)(const void *, size_t, pic **) = (int (*)(const void *, size_t, pic **))mg_bionic_find("AImageDecoder_createFromBuffer");
+    int (*create_fd)(int, pic **) = (int (*)(int, pic **))mg_bionic_find("AImageDecoder_createFromFd");
+    void (*destroy)(pic *) = (void (*)(pic *))mg_bionic_find("AImageDecoder_delete");
+    int (*format)(pic *, i32) = (int (*)(pic *, i32))mg_bionic_find("AImageDecoder_setAndroidBitmapFormat");
+    int (*straight)(pic *, bool) = (int (*)(pic *, bool))mg_bionic_find("AImageDecoder_setUnpremultipliedRequired");
+    int (*target)(pic *, i32, i32) = (int (*)(pic *, i32, i32))mg_bionic_find("AImageDecoder_setTargetSize");
+    int (*sampled)(const pic *, int, i32 *, i32 *) = (int (*)(const pic *, int, i32 *, i32 *))mg_bionic_find("AImageDecoder_computeSampledSize");
+    int (*crop)(pic *, pic_rect) = (int (*)(pic *, pic_rect))mg_bionic_find("AImageDecoder_setCrop");
+    const void *(*header)(const pic *) = (const void *(*)(const pic *))mg_bionic_find("AImageDecoder_getHeaderInfo");
+    i32 (*width)(const void *) = (i32 (*)(const void *))mg_bionic_find("AImageDecoderHeaderInfo_getWidth");
+    i32 (*height)(const void *) = (i32 (*)(const void *))mg_bionic_find("AImageDecoderHeaderInfo_getHeight");
+    const char *(*mime)(const void *) = (const char *(*)(const void *))mg_bionic_find("AImageDecoderHeaderInfo_getMimeType");
+    int (*alpha)(const void *) = (int (*)(const void *))mg_bionic_find("AImageDecoderHeaderInfo_getAlphaFlags");
+    size_t (*stride_of)(pic *) = (size_t (*)(pic *))mg_bionic_find("AImageDecoder_getMinimumStride");
+    int (*decode)(pic *, void *, size_t, size_t) = (int (*)(pic *, void *, size_t, size_t))mg_bionic_find("AImageDecoder_decodeImage");
+    const char *(*text)(int) = (const char *(*)(int))mg_bionic_find("AImageDecoder_resultToString");
+    static const u32 k_source[6] = { 0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u, 0x80800000u, 0x00000000u, 0xFFFFFFFFu };      /* B, G, R, A in memory */
+    megler_gfx_host spy = *mg_gfx_standin();
+    static pic_file png;
+    u8 file[256], out[64];
+    pic *p = (pic *)&png;
+    size_t n;
+    i32 w = 0, h = 0;
+    int i, turn;
+    say("  pictures native code decodes itself (AImageDecoder)");
+    CHECK(create && create_fd && destroy && format && straight && target && sampled && crop && header && width && height && mime && alpha && stride_of && decode && text);
+    if (!create || !create_fd || !destroy || !format || !straight || !target || !sampled || !crop || !header || !width || !height || !mime || !alpha || !stride_of || !decode || !text) return;
+    /* What is refused: no bytes, no place for the decoder, no picture. */
+    CHECK_INT(create(NULL, 5, &p), -5);
+    CHECK_INT(create("x", 0, &p), -5);
+    CHECK_INT(create("x", 1, NULL), -5);
+    CHECK(p == (pic *)&png);
+    CHECK_INT(create("this is not a picture at all, however long it is", 48, &p), -9);
+    CHECK(p == NULL);
+    CHECK(!strcmp(text(-9), "Unsupported format") && !strcmp(text(0), "Success") && !text(1) && !text(-12));
+    destroy(NULL);
+    /* A PNG with alpha, decoded by the stand-in: into rows longer than they need be, R, G, B, A, premultiplied. */
+    png.size = 0;
+    CHECK(spy.image_encode(spy.user, k_source, 3, 2, 12, MEGLER_GFX_PNG, 100, pic_write, &png) && png.size > 50);
+    CHECK_INT(create(png.data, png.size, &p), 0);
+    if (!p) return;
+    CHECK(width(header(p)) == 3 && height(header(p)) == 2 && !strcmp(mime(header(p)), "image/png") && alpha(header(p)) == 0);
+    CHECK_INT(stride_of(p), 12);
+    memset(out, 0xEE, sizeof(out));
+    CHECK_INT(decode(p, out, 16, 27), -5);
+    CHECK_INT(decode(p, out, 8, 64), -5);
+    CHECK_INT(decode(p, out, 14, 64), -5);
+    CHECK_INT(out[0], 0xEE);
+    CHECK_INT(decode(p, out, 16, 28), 0);
+    CHECK(!memcmp(out, "\0\0\xFF\xFF\0\xFF\0\xFF\xFF\0\0\xFF\xEE\xEE\xEE\xEE\x80\0\0\x80\0\0\0\0\xFF\xFF\xFF\xFF\xEE\xEE\xEE\xEE", 32));
+    CHECK_INT(format(p, 4), -3);
+    CHECK_INT(format(p, 8), -3);
+    CHECK_INT(format(p, 7), -3);
+    CHECK_INT(format(p, 11), -5);
+    /* Not multiplied by alpha, which a scaled picture cannot be; as halves; a part of it. */
+    CHECK_INT(straight(p, true), 0);
+    CHECK_INT(target(p, 6, 4), -4);
+    CHECK_INT(decode(p, out, 12, 24), 0);
+    CHECK(!memcmp(out + 12, "\xFF\0\0\x80\0\0\0\0\xFF\xFF\xFF\xFF", 12));
+    CHECK_INT(straight(p, false), 0);
+    CHECK_INT(format(p, 9), 0);
+    CHECK_INT(stride_of(p), 24);
+    CHECK_INT(crop(p, (pic_rect){ 0, 1, 1, 2 }), 0);
+    CHECK_INT(stride_of(p), 8);
+    CHECK_INT(decode(p, out, 8, 8), 0);
+    CHECK(!memcmp(out, "\x04\x38\0\0\0\0\x04\x38", 8));
+    CHECK_INT(crop(p, (pic_rect){ 0, 0, 4, 2 }), -5);
+    CHECK_INT(crop(p, (pic_rect){ 2, 0, 2, 2 }), -5);
+    CHECK_INT(crop(p, (pic_rect){ 0, 0, 0, 0 }), 0);
+    CHECK_INT(target(p, 0, 4), -4);
+    CHECK_INT(sampled(p, 2, &w, &h), 0);
+    CHECK(w == 1 && h == 1);
+    CHECK_INT(sampled(p, 0, &w, &h), -5);
+    destroy(p);
+    /* From a descriptor, from where it stands: a file with something before the picture. */
+    {
+        int (*memfd)(const char *, unsigned) = (int (*)(const char *, unsigned))mg_bionic_find("memfd_create");
+        const int fd = memfd ? memfd("picture", 0) : -1;
+        p = NULL;
+        if (fd >= 0) {
+            CHECK(mg_fd_write(fd, "before", 6) == 6 && mg_fd_write(fd, png.data, (u32)png.size) == (i32)png.size && mg_fd_seek(fd, 6, 0) == 6);
+            CHECK_INT(create_fd(fd, &p), 0);
+            CHECK(mg_fd_seek(fd, 0, 1) == 6);
+            mg_fd_close(fd);
+            memset(out, 0, sizeof(out));
+            CHECK(p && decode(p, out, 12, 24) == 0 && !memcmp(out, "\0\0\xFF\xFF\0\xFF\0\xFF\xFF\0\0\xFF", 12));
+            destroy(p);
+        } else {
+            say("    no memfd_create here: the picture of a descriptor not tried");
+        }
+    }
+    CHECK_INT(create_fd(-1, &p), -5);
+    /* A JPEG as its EXIF block says it stands: the file's 3 x 2 pixels, top row first, and what each turn makes of them. */
+    spy.image_size = pic_size;
+    spy.image_decode = pic_decode;
+    mg_java_gfx_set_host(&spy);
+    for (turn = 0; turn <= 8; turn++) {
+        static const u8 k_stands[9][6] = {
+            { 0, 40, 80, 100, 140, 180 }, { 0, 40, 80, 100, 140, 180 }, { 80, 40, 0, 180, 140, 100 }, { 180, 140, 100, 80, 40, 0 }, { 100, 140, 180, 0, 40, 80 },
+            { 0, 100, 40, 140, 80, 180 }, { 100, 0, 140, 40, 180, 80 }, { 180, 80, 140, 40, 100, 0 }, { 80, 180, 40, 140, 0, 100 },
+        };
+        const int sw = turn >= 5 ? 2 : 3, sh = 5 - sw;
+        bool right = true;
+        n = pic_jpeg(file, turn, turn & 1, 3);
+        p = NULL;
+        CHECK_INT(create(file, n, &p), 0);
+        if (!p) break;
+        CHECK(width(header(p)) == sw && height(header(p)) == sh && !strcmp(mime(header(p)), "image/jpeg") && alpha(header(p)) == 1);
+        CHECK_INT(decode(p, out, (size_t)sw * 4, 24), 0);
+        for (i = 0; i < 6; i++)
+            if (out[4 * i] != k_stands[turn][i] || out[4 * i + 2] != k_stands[turn][i] || out[4 * i + 3] != 255) right = false;
+        CHECK(right);
+        if (!right) say("    turn %d: %d %d %d %d %d %d", turn, out[0], out[4], out[8], out[12], out[16], out[20]);
+        /* Another size and a part of it, in 565: the shell is asked for the file's way up. */
+        CHECK_INT(target(p, 4, 6), 0);
+        CHECK_INT(crop(p, (pic_rect){ 1, 2, 3, 3 }), 0);
+        CHECK_INT(format(p, 4), 0);
+        CHECK_INT(format(p, 8), -3);
+        CHECK_INT(stride_of(p), 4);
+        CHECK_INT(decode(p, out, 4, 4), 0);
+        CHECK(turn >= 5 ? g_pic_w == 6 && g_pic_h == 4 : g_pic_w == 4 && g_pic_h == 6);
+        if (turn <= 1) {
+            const u32 a = 40 + 200, c = 80 + 200 - 256;
+            CHECK_HEX((u32)out[0] | (u32)out[1] << 8, (a >> 3) << 11 | (a >> 2) << 5 | a >> 3);
+            CHECK_HEX((u32)out[2] | (u32)out[3] << 8, (c >> 3) << 11 | (c >> 2) << 5 | c >> 3);
+        }
+        CHECK_INT(target(p, 2, 6), -4);
+        destroy(p);
+    }
+    /* A grey one, a byte a pixel. */
+    n = pic_jpeg(file, 0, false, 1);
+    CHECK_INT(create(file, n, &p), 0);
+    CHECK_INT(format(p, 8), 0);
+    CHECK_INT(stride_of(p), 3);
+    CHECK_INT(decode(p, out, 3, 6), 0);
+    CHECK(out[0] == 0 && out[1] == 40 && out[2] == 80 && out[3] == 100 && out[5] == 180);
+    destroy(p);
+    /* A GIF whose first frame has a colour that shows what is behind it, and one that has none. */
+    memcpy(file, "GIF89a\x03\0\x02\0\x80\0\0" "\0\0\0\xFF\xFF\xFF" "\x21\xFE\x02hi\0" "\x21\xF9\x04\x01\0\0\0\0" "\x2C\0\0\0\0\x03\0\x02\0\0", 43);
+    CHECK_INT(create(file, 43, &p), 0);
+    CHECK(!strcmp(mime(header(p)), "image/gif") && alpha(header(p)) == 0);
+    destroy(p);
+    file[28] = 0;
+    CHECK_INT(create(file, 43, &p), 0);
+    CHECK_INT(alpha(header(p)), 1);
+    destroy(p);
+    mg_java_gfx_set_host(mg_gfx_standin());
+    CHECK(thrown()[0] == 0);
+}
+
 /* ---------------------------------------------------------------------- paths */
 
 static void test_paths(void)
@@ -2815,6 +3053,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
     test_webp();
+    test_native_pictures();
     test_canvas();
     test_canvas_raster();
     test_drawing();

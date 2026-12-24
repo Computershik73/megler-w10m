@@ -72,6 +72,16 @@ bool mg_java_gfx_bitmap_info(i64 bm, mg_java_gfx_bitmap *out);
 void mg_java_gfx_bitmap_changed(i64 bm);
 /* Pixels from Android's order into the core's, every alpha 255 whatever it was. */
 void mg_java_gfx_swap_opaque(void *dst, const void *src, size_t pixels);
+/* Pixels from the core's order into Android's or back, alpha as it is; dst may be src. */
+void mg_java_gfx_swap(void *dst, const void *src, size_t pixels);
+/*
+ * An image file's bytes, as BitmapFactory's native takes them (Gfx.bmDecode), for native code that decodes pictures itself
+ * (the NDK's AImageDecoder, mg_java_picture.c). Which decoder reads them, 0 for none, and the picture's own size; then, with
+ * that decoder, the picture into width x height pixels of `stride` bytes a row, scaled to that size when it is another: B,
+ * G, R, A, premultiplied. No EXIF orientation is looked at.
+ */
+int mg_java_gfx_picture(const void *data, size_t size, int *width, int *height);
+bool mg_java_gfx_picture_decode(int decoder, const void *data, size_t size, void *pixels, int width, int height, int stride);
 /*
  * The next R, G, B, A the calling thread hands to a bitmap (Gfx.bmRaw), and no other, has no alpha of its own (a buffer of
  * format RGBX_8888), and 255 is meant. One pass over the picture then does what took one here and two there. False: none has.

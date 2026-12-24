@@ -48,6 +48,7 @@ where; **expected** and **not verified** mean what they say.
 | `core/src/drivers/mg_java.c` | the driver for an app that is Java: starts the runtime, the framework and the app; `megler.Native` (the log, the APK's files, the screen, input, the end) |
 | `core/src/drivers/mg_java_gfx.c` | `megler.Gfx`: bitmaps as memory, and `android.graphics` handed to the shell through `megler_gfx_host` |
 | `core/src/drivers/mg_java_ndk.c` | the NDK's functions that are about the framework's objects: libjnigraphics on its `Bitmap`; `ANativeWindow_fromSurface` on a `SurfaceView`'s or a `SurfaceTexture`'s `Surface`, and that window's EGL surfaces and software buffers ("A SurfaceView drawn by native code") |
+| `core/src/drivers/mg_java_picture.c` | the NDK's picture decoder, `AImageDecoder` (libjnigraphics), over the decoders under `BitmapFactory` |
 | `core/src/drivers/mg_java_sqlite.c` | `megler.Sqlite`: an app's databases |
 | `core/src/drivers/mg_java_camera.c` | `megler.CameraNative`: the phone's cameras behind the overlay's `android.hardware.Camera`, over the shell's (`megler_camera_host`): pictures copied as NV21, drawn for a view mirrored and turned, the news a preview thread waits for ("The cameras") |
 | `core/src/drivers/mg_java_webview.c` | what Android's platform gives the WebView besides Java: `WebViewLibraryLoader`'s natives (address space reserved, the library loaded into it from the WebView APK) and `libwebviewchromium_plat_support.so`'s tables, which are none ("The WebView") |
@@ -3510,7 +3511,15 @@ among them, and finds none of the app's there.
 (`drivers/mg_java_ndk.c`) work on the framework's `Bitmap`: the memory is the
 core's, B, G, R, A, and is turned to Android's R, G, B, A where it lies while
 it is locked; every bitmap is 32 bits a pixel here and `RGBA_8888` is what is
-reported, whatever its `Config` says. `ALooper_forThread` on a thread that
+reported, whatever its `Config` says. `AImageDecoder_*`
+(`drivers/mg_java_picture.c`) decode a picture file's bytes -- from memory, a
+descriptor or an asset -- into native code's own memory, with the decoders
+`BitmapFactory` has, in the formats, sizes and crops Android's does, a JPEG
+turned as its EXIF orientation says; an animated picture is its first frame.
+Android has them from API 30 on, and native code is told API 28 under ART;
+code that goes by Java's level calls them all the same: YouTube 21.44 ended
+some seconds after its start with a call through a null pointer, its weak
+import of `AImageDecoder_createFromBuffer`. `ALooper_forThread` on a thread that
 runs a Java `Looper` gives a looper made at that moment, and the Java message
 loop runs its descriptors' callbacks between messages (`Native.
 nativeLooperPoll`); a message loop nobody's native code asked about has none

@@ -754,6 +754,7 @@ static void swap_red_blue(u8 *dst, const u8 *src, size_t pixels, bool opaque)
 }
 
 void mg_java_gfx_swap_opaque(void *dst, const void *src, size_t pixels) { swap_red_blue((u8 *)dst, (const u8 *)src, pixels, true); }
+void mg_java_gfx_swap(void *dst, const void *src, size_t pixels) { swap_red_blue((u8 *)dst, (const u8 *)src, pixels, false); }
 
 /* What the calling thread's next pixels from R, G, B, A (G_bmRaw) have for alpha: true, anything, and 255 is meant. */
 static MG_THREAD_LOCAL bool t_raw_opaque;
@@ -2273,6 +2274,40 @@ N(G_bmAddress)
     c->ret.j = handle(b->px);
 }
 
+/* Who decodes a picture: the core's WebP decoder, its PNG decoder where the shell has none, or the shell. */
+enum { PICTURE_NONE, PICTURE_WEBP, PICTURE_PNG, PICTURE_SHELL };
+
+int mg_java_gfx_picture(const void *data, size_t size, int *width, int *height)
+{
+    bool sized = false;
+    int w = 0, h = 0, by = PICTURE_SHELL;
+    if (!data || !size) return PICTURE_NONE;
+    /*
+     * A WebP picture is the core's own to decode (webp/mg_webp.h): the phone's decoder has no WebP. In a build without
+     * the decoder it goes to the shell like any other picture, for whatever the shell can make of it.
+     */
+    if (mg_webp_is(data, size)) {
+        if (mg_webp_available()) by = PICTURE_WEBP;
+        else mg_note_once("java: the app has WebP pictures, and this build of the layer has no WebP decoder in it (build/webp: tools/webp-fetch.sh): they are left to the shell's");
+    }
+    if (by == PICTURE_WEBP) sized = mg_webp_size(data, size, &w, &h);
+    else if ((!G.image_size || !G.image_decode) && (sized = mg_png_size(data, size, &w, &h))) by = PICTURE_PNG;
+    else if (HAS(image_size)) GFX(sized = G.image_size(G.user, data, size, &w, &h));
+    if (!sized || w <= 0 || h <= 0) return PICTURE_NONE;
+    *width = w;
+    *height = h;
+    return by;
+}
+
+bool mg_java_gfx_picture_decode(int decoder, const void *data, size_t size, void *pixels, int width, int height, int stride)
+{
+    bool decoded = false;
+    if (decoder == PICTURE_WEBP) return mg_webp_decode(data, size, pixels, width, height, stride);
+    if (decoder == PICTURE_PNG) return mg_png_decode_bgra(data, size, pixels, width, height, stride);
+    if (decoder == PICTURE_SHELL && HAS(image_decode)) GFX(decoded = G.image_decode(G.user, data, size, pixels, width, height, stride));
+    return decoded;
+}
+
 /*
  * (byte[] data, int offset, int length, int sample, int[] outWH, boolean boundsOnly) -> long
  *
@@ -2287,30 +2322,13 @@ N(G_bmDecode)
     const u8 *data = (const u8 *)elements(c->args[0].l, 'B', 1);
     i64 len = length_of(c->args[0].l), off = c->args[1].i, n = c->args[2].i;
     i32 sample = c->args[3].i, *wh = (i32 *)elements(c->args[4].l, 'I', 2);
-    int w = 0, h = 0;
+    int w = 0, h = 0, by;
     gbitmap *b;
-    bool webp, png = false, decoded = false;
     if (!data || off < 0 || n <= 0 || off + n > len) return;
     if (sample < 1) sample = 1;
     data += (size_t)off;
-    /*
-     * A WebP picture is the core's own to decode (webp/mg_webp.h): the phone's decoder has no WebP. In a build without
-     * the decoder it goes to the shell like any other picture, for whatever the shell can make of it.
-     */
-    webp = mg_webp_is(data, (size_t)n);
-    if (webp && !mg_webp_available()) {
-        mg_note_once("java: the app has WebP pictures, and this build of the layer has no WebP decoder in it (build/webp: tools/webp-fetch.sh): they are left to the shell's");
-        webp = false;
-    }
-    if (webp) {
-        if (!mg_webp_size(data, (size_t)n, &w, &h)) return;
-    } else if ((!G.image_size || !G.image_decode) && mg_png_size(data, (size_t)n, &w, &h)) {
-        png = true;
-    } else {
-        bool sized = false;
-        if (HAS(image_size)) GFX(sized = G.image_size(G.user, data, (size_t)n, &w, &h));
-        if (!sized || w <= 0 || h <= 0) return;
-    }
+    by = mg_java_gfx_picture(data, (size_t)n, &w, &h);
+    if (!by) return;
     w = w / sample > 0 ? w / sample : 1;
     h = h / sample > 0 ? h / sample : 1;
     if (c->args[5].z) {
@@ -2320,13 +2338,10 @@ N(G_bmDecode)
         }
         return;
     }
-    if (!webp && !png && !HAS(image_decode)) return;
+    if (by == PICTURE_SHELL && !HAS(image_decode)) return;
     b = bm_new(w, h);
     if (!b) return;
-    if (webp) decoded = mg_webp_decode(data, (size_t)n, b->px, b->w, b->h, b->stride);
-    else if (png) decoded = mg_png_decode_bgra(data, (size_t)n, b->px, b->w, b->h, b->stride);
-    else GFX(decoded = G.image_decode(G.user, data, (size_t)n, b->px, b->w, b->h, b->stride));
-    if (!decoded) {
+    if (!mg_java_gfx_picture_decode(by, data, (size_t)n, b->px, b->w, b->h, b->stride)) {
         bm_free(b);
         return;
     }
