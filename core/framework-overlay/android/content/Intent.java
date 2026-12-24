@@ -4,7 +4,8 @@
 // in FilterComparison, which was equal to nothing, and in fillIn, which put the other's extras over the intent's own and took
 // neither type, categories, package, flags nor clip data. And in toUri, which wrote the data or else the action alone, and
 // parseUri, which read some of the parts of "intent:" and none of "android-app:": an app keeps its shortcuts so, a page opens
-// an app by such a link, and Google Play services refused the address of each app they were to index (seen 2026-12-24).
+// an app by such a link, and Google Play services refused the address of each app they were to index (seen 2026-12-24). And
+// in the copy, which had neither the selector nor the source bounds.
 //
 // Why. AndroidX's PreferenceInflater makes a preference's <intent> child with parseIntent, and the preference starts it
 // when tapped. With null, no such preference did anything: microG's "Add Google account" (an <intent> naming its
@@ -80,6 +81,7 @@ public class Intent implements Cloneable, android.os.Parcelable {
     public Intent(Intent o) {
         action = o.action; data = o.data; type = o.type; pkg = o.pkg; extras = o.extras == null ? null : new Bundle(o.extras); flags = o.flags; component = o.component;
         categories = o.categories == null ? null : new java.util.LinkedHashSet<>(o.categories); clip = o.clip; identifier = o.identifier;
+        selector = o.selector == null ? null : new Intent(o.selector); sourceBounds = o.sourceBounds == null ? null : new android.graphics.Rect(o.sourceBounds);
     }
     @Override public Object clone() { return new Intent(this); }
     public Intent cloneFilter() { Intent i = new Intent(action, data); i.type = type; i.component = component; i.pkg = pkg; i.categories = categories; return i; }

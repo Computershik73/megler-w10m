@@ -18491,9 +18491,16 @@ public class Main extends Activity {
             android.content.Intent.FilterComparison key = new android.content.Intent.FilterComparison(new android.content.Intent("megler.test.KEY").putExtra("v", 1)),
                     same = new android.content.Intent.FilterComparison(new android.content.Intent("megler.test.KEY")), not = new android.content.Intent.FilterComparison(i);
             boolean keys = key.equals(same) && key.hashCode() == same.hashCode() && !key.equals(not) && not.getIntent() == i;
+            android.content.Intent selects = new android.content.Intent("megler.test.SELECTS");
+            selects.setSelector(new android.content.Intent("megler.test.SELECTED"));
+            selects.setSourceBounds(new android.graphics.Rect(5, 6, 7, 8));
+            android.content.Intent copy = (android.content.Intent) selects.clone();
+            selects.getSelector().setAction("megler.test.LATER");
+            selects.getSourceBounds().left = 9;
+            filled += "; copied " + (copy.getSelector() == null ? null : copy.getSelector().getAction()) + " " + (copy.getSourceBounds() == null ? null : copy.getSourceBounds().flattenToString());
             detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects) + ", filled " + filled + ", keys " + keys;
             return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0])
-                    && keys && ("megler.test.OWN megler:x text/plain [megler.test.CATEGORY] megler.test.other null 10000000 1/2/4 " + (2 | 4 | 16) + "; megler.test.OTHER megler.test.other/Main " + (1 | 8)).equals(filled);
+                    && keys && ("megler.test.OWN megler:x text/plain [megler.test.CATEGORY] megler.test.other null 10000000 1/2/4 " + (2 | 4 | 16) + "; megler.test.OTHER megler.test.other/Main " + (1 | 8) + "; copied megler.test.SELECTED 5 6 7 8").equals(filled);
         });
     }
 
