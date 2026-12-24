@@ -1,6 +1,9 @@
 // Overlay of core/framework/src/android/graphics/Bitmap.java (tools/build-framework.sh).
 // It differs in meglerTraceRead, the flag trace-readbacks: the methods that bring a bitmap's pixels into the memory
 // (createBitmap of a bitmap, getPixel, getPixels, copyPixelsToBuffer, compress) say who called them for a large one.
+// And in copying its pixels, where they take four bytes each, as they are into a buffer of the Java heap and out of one, as
+// into a direct one: there they went one by one through colours not premultiplied, each time cut to a whole number, so that a
+// picture copied out and in again was darker wherever it is half clear, and a large one took its time.
 // Everything else is the original's.
 package android.graphics;
 
@@ -218,6 +221,11 @@ public final class Bitmap implements android.os.Parcelable {
     public void meglerSetRgba(long addr, boolean opaque) {
         if (addr != 0) { megler.Gfx.bmRaw(mNative, addr, true); if (opaque) megler.Gfx.bmOpaque(mNative); mGeneration++; }
     }
+    /** The pixels from a direct buffer at its position, as meglerCopyRgba gives them. */
+    public void meglerSetRgba(java.nio.ByteBuffer src) {
+        if (!src.isDirect() || src.remaining() < mWidth * mHeight * 4) throw new IllegalArgumentException("not the pixels of a " + mWidth + "x" + mHeight + " bitmap");
+        meglerSetRgba(meglerAddress(src) + src.position());
+    }
     /** Megler: the raw (premultiplied RGBA, top row first) pixels into a buffer at its position. */
     public void meglerCopyRgba(java.nio.ByteBuffer dst) {
         long a = meglerAddress(dst);
@@ -250,9 +258,16 @@ public final class Bitmap implements android.os.Parcelable {
     }
     /** The pixels in the config's form, as copyPixelsToBuffer gives them: premultiplied RGBA, alpha alone, or 565 / 4444 in the machine's order. */
     private byte[] meglerBytes() {
+        int k = meglerPixelBytes();
+        if (k == 4) {
+            java.nio.ByteBuffer raw = java.nio.ByteBuffer.allocateDirect(mWidth * mHeight * 4);
+            megler.Gfx.bmRaw(mNative, meglerAddress(raw), false);
+            byte[] out = new byte[raw.capacity()];
+            raw.get(out);
+            return out;
+        }
         int[] px = new int[mWidth * mHeight];
         getPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
-        int k = meglerPixelBytes();
         byte[] out = new byte[px.length * k];
         Config c = getConfig();
         boolean little = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN;
@@ -264,11 +279,6 @@ public final class Bitmap implements android.os.Parcelable {
                 int v = c == Config.RGB_565 ? (r >> 3) << 11 | (g >> 2) << 5 | b >> 3 : (r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | a >> 4;
                 out[2 * i] = (byte) (little ? v : v >> 8);
                 out[2 * i + 1] = (byte) (little ? v >> 8 : v);
-            } else {
-                out[4 * i] = (byte) r;
-                out[4 * i + 1] = (byte) g;
-                out[4 * i + 2] = (byte) b;
-                out[4 * i + 3] = (byte) a;
             }
         }
         return out;
@@ -296,17 +306,24 @@ public final class Bitmap implements android.os.Parcelable {
             java.nio.ByteBuffer.wrap(in).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer().put(v);
         } else return;
         int k = meglerPixelBytes();
+        if (k == 4) {
+            java.nio.ByteBuffer raw = java.nio.ByteBuffer.allocateDirect(n);
+            raw.put(in);
+            megler.Gfx.bmRaw(mNative, meglerAddress(raw), true);
+            mGeneration++;
+            return;
+        }
         Config c = getConfig();
         boolean little = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN;
         int[] px = new int[mWidth * mHeight];
         for (int i = 0; i < px.length; i++) {
             int r, g, b, a;
             if (k == 1) { a = in[i] & 255; r = g = b = 0; }
-            else if (k == 2) {
+            else {
                 int lo = in[2 * i] & 255, hi = in[2 * i + 1] & 255, v = little ? hi << 8 | lo : lo << 8 | hi;
                 if (c == Config.RGB_565) { r = (v >> 11) * 255 / 31; g = ((v >> 5) & 63) * 255 / 63; b = (v & 31) * 255 / 31; a = 255; }
                 else { r = (v >> 12) * 17; g = ((v >> 8) & 15) * 17; b = ((v >> 4) & 15) * 17; a = (v & 15) * 17; }
-            } else { r = in[4 * i] & 255; g = in[4 * i + 1] & 255; b = in[4 * i + 2] & 255; a = in[4 * i + 3] & 255; }
+            }
             // (premultiplied in the buffer; a pixel here is not)
             if (a != 0 && a != 255) { r = Math.min(255, r * 255 / a); g = Math.min(255, g * 255 / a); b = Math.min(255, b * 255 / a); }
             px[i] = a << 24 | r << 16 | g << 8 | b;

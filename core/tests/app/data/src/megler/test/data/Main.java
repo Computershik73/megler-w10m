@@ -6947,6 +6947,33 @@ public class Main extends Activity {
             return name.startsWith("games ") && r.getStartPosition() == 3 && "after".equals(after) && cells && readOnly;
         });
         /*
+         * A picture's pixels into a buffer of the Java heap and out of it, four times over, with half-clear ones among them: the
+         * same as into a direct buffer, and every pixel at the end as it was at first.
+         */
+        step("bitmap-heap-buffer", () -> {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888);
+            for (int y = 0; y < 30; y++) for (int x = 0; x < 40; x++) b.setPixel(x, y, (x * 6 + 21) << 24 | (x * 5) << 16 | (y * 8) << 8 | (x * y % 256));
+            java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(4800), heap = java.nio.ByteBuffer.allocate(4800);
+            b.copyPixelsToBuffer(direct);
+            b.copyPixelsToBuffer(heap);
+            java.nio.IntBuffer ints = java.nio.IntBuffer.wrap(new int[1200]);
+            b.copyPixelsToBuffer(ints);
+            direct.rewind(); heap.rewind(); ints.rewind();
+            boolean same = direct.equals(heap) && heap.duplicate().order(java.nio.ByteOrder.nativeOrder()).asIntBuffer().equals(ints);
+            android.graphics.Bitmap c = b;
+            for (int k = 0; k < 4; k++) {
+                heap.clear();
+                c.copyPixelsToBuffer(heap);
+                heap.rewind();
+                c = android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888);
+                c.copyPixelsFromBuffer(heap);
+            }
+            int off = 0;
+            for (int y = 0; y < 30; y++) for (int x = 0; x < 40; x++) if (b.getPixel(x, y) != c.getPixel(x, y)) off++;
+            detail = "the same in both buffers " + same + ", " + off + " pixels of 1200 off after four copies";
+            return same && off == 0;
+        });
+        /*
          * A notification through a parcel as an AIDL stub passes one (AndroidX's INotificationSideChannel): writeToParcel, and
          * Notification.CREATOR at the other end -- another object, with the same in it. And its copy, clone(), whose extras are its
          * own; a job's description, JobInfo.CREATOR; and the shapes' clone() by the types Android declares.
