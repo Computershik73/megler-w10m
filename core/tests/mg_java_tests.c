@@ -2917,10 +2917,12 @@ static int run_hello(void)
     /* A row of no fixed width shares what its weighted, widthless children asked for equally among them, as Android does for an app written for Android 7 or later. */
     CHECK(find_line("I/HelloTest: row unlimited=140:70+70 exact=200:100+100", 0) >= 0);
     {
-        /* A switch is two thumbs and its track's padding wide, as Android measures it, and wider than high; the track's picture is a few pixels that are stretched. */
+        /* A switch is two thumbs and its track's padding wide -- or what the thumb's picture leaves empty at its sides, where that is more --, as Android measures
+           it: 47 dp and 27 high, the theme's. The track's picture is a few pixels that are stretched. */
         int sw = 0, sh = 0, thumb = 0, trackpad = 0, track = 0, line = find_line("I/HelloTest: switch width=", 0);
         CHECK(line >= 0 && sscanf(strstr(line_at(line), "switch width="), "switch width=%d height=%d thumb=%d trackpad=%d track=%d", &sw, &sh, &thumb, &trackpad, &track) == 5);
         CHECK(thumb > 0 && sw == 2 * thumb + trackpad && sw > sh && sw > track);
+        CHECK(sw >= 46 * dp && sw <= 47 * dp && sh == 27 * dp);
         say("  a switch: %d x %d, its thumb %d, its track's padding %d, the track's picture %d wide", sw, sh, thumb, trackpad, track);
     }
     wait_line("I/HelloTest: layout text=", layout, 10);
@@ -6342,7 +6344,7 @@ static int run_data(void)
                                          "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-scrolls", "text-fields", "ripple-drawn",
                                          "scrolled-first", "scroll-bars", "fading-edges", "running-line", "late-frames", "text-told", "words-taken",
                                          "backspace-whole", "paint-has-glyph", "links-made", "drawable-same", "menus-inflated", "layout-turns", "layers-nested",
-                                         "seek-bar", "picture-bars", "progress-moves",
+                                         "seek-bar", "picture-bars", "progress-moves", "switch-slides",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",

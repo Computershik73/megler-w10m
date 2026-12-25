@@ -28,4 +28,8 @@
     <style name="Comes" parent="@android:style/Theme.Material.Light.Dialog">
         <item name="android:windowAnimationStyle">@style/ComesAndGoes</item>
     </style>
+    <style name="Words">
+        <item name="android:textSize">20px</item>
+        <item name="android:textColor">#ff0000</item>
+    </style>
 </resources>

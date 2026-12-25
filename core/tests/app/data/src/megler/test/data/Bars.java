@@ -38,6 +38,7 @@ import android.widget.ProgressBar;
 import android.widget.RatingBar;
 import android.widget.ScrollView;
 import android.widget.SeekBar;
+import android.widget.Switch;
 import java.util.TreeSet;
 
 /** What bars are made of, as Android 14's: the layers of a drawable each within the paddings of those under it; a seek bar's track, thumb and marks, and a finger on it; a rating bar's stars. */
@@ -401,6 +402,72 @@ final class Bars {
         return bad.toString();
     }
 
+    /** A switch's parts, and a finger on its thumb. */
+    static String switches(Context c) {
+        final StringBuilder bad = new StringBuilder();
+        final Switch s = new Switch(c);
+        final Box thumb = new Box(20, 14).pad(3, 1, 2, 1), track = new Box(6, 10).pad(4, 0, 5, 0);
+        s.setBackground(null);
+        s.setPadding(0, 0, 0, 0);
+        s.setMinHeight(0);
+        s.setMinimumHeight(0);
+        s.setSwitchMinWidth(0);
+        s.setShowText(false);
+        s.setSwitchPadding(7);
+        s.setThumbDrawable(thumb);
+        s.setTrackDrawable(track);
+        s.setGravity(Gravity.START | Gravity.CENTER_VERTICAL);
+        s.setText("ab");
+        lay(s, 100, 40);
+        is(bad, "beside its text", "46 7", s.getCompoundPaddingRight() + " " + s.getSwitchPadding());
+        draw(s);
+        is(bad, "off", "[61,13][100,27] [62,13][82,27]", at(track) + " " + at(thumb));
+        s.setChecked(true);
+        draw(s);
+        is(bad, "on: there at once out of a window", "[61,13][100,27] [77,13][97,27]", at(track) + " " + at(thumb));
+        s.setChecked(false);
+        s.setSwitchMinWidth(60);
+        lay(s, 100, 40);
+        draw(s);
+        is(bad, "no narrower than that", "[40,13][100,27] [41,13][61,27]", at(track) + " " + at(thumb));
+        s.setSwitchMinWidth(0);
+        lay(s, 100, 40);
+
+        final StringBuilder heard = new StringBuilder();
+        s.setOnCheckedChangeListener((b, on) -> heard.append(on).append(' '));
+        final int slop = ViewConfiguration.get(c).getScaledTouchSlop();
+        final long now = SystemClock.uptimeMillis();
+        touch(s, MotionEvent.ACTION_DOWN, 70, 20, now);
+        touch(s, MotionEvent.ACTION_MOVE, 71 + slop, 20, now);
+        touch(s, MotionEvent.ACTION_MOVE, 71 + slop + 6, 20, now);
+        draw(s);
+        is(bad, "the thumb goes with the finger", "[68,13][88,27] false", at(thumb) + " " + s.isChecked());
+        touch(s, MotionEvent.ACTION_MOVE, 71 + slop + 9, 20, now);
+        touch(s, MotionEvent.ACTION_MOVE, 71 + slop + 9, 20, now + 200);
+        touch(s, MotionEvent.ACTION_CANCEL, 71 + slop + 9, 20, now + 300);
+        draw(s);
+        is(bad, "back where the finger was taken away", "[62,13][82,27] false", at(thumb) + " " + s.isChecked() + heard);
+        touch(s, MotionEvent.ACTION_DOWN, 10, 20, now);
+        touch(s, MotionEvent.ACTION_MOVE, 40, 20, now);
+        touch(s, MotionEvent.ACTION_MOVE, 60, 20, now);
+        draw(s);
+        is(bad, "not by a finger beside it", "[62,13][82,27]", at(thumb));
+        touch(s, MotionEvent.ACTION_CANCEL, 60, 20, now);
+
+        s.setTextOn("ON");
+        s.setTextOff("OFF");
+        s.setShowText(true);
+        s.setThumbTextPadding(3);
+        final android.text.TextPaint p = new android.text.TextPaint();
+        s.setSwitchTextAppearance(c, R.style.Words);
+        p.setTextSize(20);
+        lay(s, 300, 40);
+        draw(s);
+        final int word = (int) Math.ceil(Math.max(android.text.Layout.getDesiredWidth("ON", p), android.text.Layout.getDesiredWidth("OFF", p))) + 6;
+        is(bad, "as wide as its words", word + 5, thumb.getBounds().width());
+        return bad.toString();
+    }
+
     private static final String NAME = "bars-alive";
     /** Bars in a window: a wait's movement in its time, there and back; one that moves of itself; progress from another thread; a progress that goes there by steps. */
     static void start(Activity a) {
@@ -415,6 +482,12 @@ final class Bars {
         final Box way = new Box(-1, 4) { @Override protected boolean onLevelChange(int l) { steps.add(l); return true; } };
         seek.setProgressDrawable(way);
         for (View v : new View[] { turning, vector, plain }) page.addView(v, new LinearLayout.LayoutParams(40, 40));
+        final Switch slides = new Switch(a);
+        final Box thumb = new Box(20, 14);
+        slides.setThumbDrawable(thumb);
+        slides.setTrackDrawable(new Box(6, 10));
+        slides.setShowText(false);
+        page.addView(slides, new LinearLayout.LayoutParams(200, 40));
         page.addView(seek, new LinearLayout.LayoutParams(200, 40));
         d.setContentView(page);
         d.show();
@@ -430,10 +503,13 @@ final class Bars {
             new Thread(() -> { seek.setProgress(10); seek.setProgress(20); }).start();
             final Runnable[] look = new Runnable[1];
             final int[] left = { 60 };
-            look[0] = () -> { levels.add(turning.getIndeterminateDrawable().getLevel()); if (left[0]-- > 0) h.postDelayed(look[0], 25); };
+            final TreeSet<Integer> places = new TreeSet<>();
+            slides.setChecked(true);
+            look[0] = () -> { levels.add(turning.getIndeterminateDrawable().getLevel()); places.add(thumb.getBounds().left); if (left[0]-- > 0) h.postDelayed(look[0], 25); };
             look[0].run();
             h.postDelayed(() -> {
                 is(bad, "another thread's, in the bar's own", "10 20 ", heard);
+                is(bad, "a switch's thumb slides there", "true", places.size() > 2 && slides.isChecked() ? "true" : String.valueOf(places));
                 is(bad, "turned by its level", "true", levels.size() > 6 && levels.last() > 6000 && levels.first() < 2500 ? "true" : String.valueOf(levels));
                 steps.clear();
                 seek.setProgress(90, true);
