@@ -7406,6 +7406,16 @@ static int run_jit(void)
         int k, lines = 0;
         CHECK(find_line("hot: the main thread is sampled by ART every ", 0) >= 0);
         CHECK(find_line("hot: the main thread, ", 0) < 0);
+        /* (And what it did up to the app's first frame is said once, as that has come: the start's samples alone.) */
+        i = find_line("hot: the app's first frame has come: what its main thread did until then", 0);
+        CHECK(i >= 0 && find_line("hot: the app's first frame has come: ", i + 1) < 0);
+        if (i >= 0) {
+            const int at = find_line("hot: the main thread (ART), ", i);
+            unsigned n = 0, s = 0;
+            CHECK(at > i && at < i + 40 && sscanf(strstr(g_lines[at], "hot: the main thread (ART), "), "hot: the main thread (ART), %u samples in %u s:", &n, &s) == 2);
+            CHECK(n > 0 && find_line("cpu: startup: the first frame ", 0) < at);
+            say("  the start: %u samples in %u s", n, s);
+        }
         for (i = 0; i < g_nlines; i++) {
             const char *l = g_lines[i], *p = strstr(l, "hot: the main thread (ART), ");
             unsigned n;

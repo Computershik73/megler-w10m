@@ -4162,9 +4162,11 @@ static MG_HOSTCB void hot_main(void *arg)
     /*
      * Under ART the main thread is sampled by ART's sampler (artvm/mg_artvm.c, mg_artvm_hot_start): the method this one
      * reads is the one Megler's own interpreter writes, which ART never does ("outside Java 100%"). This thread then wakes
-     * every 500 ms for the memory's look and says ART's sampler's lines every 10 s in place of its own.
+     * every 500 ms (100 before the app's first frame) for the memory's look and says ART's sampler's lines every 10 s in place
+     * of its own -- and once at the first frame, what they hold of its start: it was lost among the waits that come after it.
      */
     const bool art = mg_artvm_routed();
+    bool started = !art;
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = 0;
@@ -4187,7 +4189,7 @@ static MG_HOSTCB void hot_main(void *arg)
          * memory's look and the ten seconds' lines alone.
          */
         const u32 weight = art ? 100 : idle_before ? 4 : 1;
-        mg_sleep_ns(art ? 500000000ull : idle_before ? 20000000ull : 5000000ull);
+        mg_sleep_ns(art ? started ? 500000000ull : 100000000ull : idle_before ? 20000000ull : 5000000ull);
         idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
@@ -4267,6 +4269,12 @@ static MG_HOSTCB void hot_main(void *arg)
             if ((m->flags & DVM_ACC_NATIVE) && !main_waits(t, m)) hot_native(t, m);
         }
         now = mg_time_monotonic_ns();
+        if (!started && mg_cpu_marked(MG_CPU_FIRST_FRAME)) {
+            started = true;
+            mg_info("hot: the app's first frame has come: what its main thread did until then%s", said_at ? " (since the lines before)" : "");
+            mg_artvm_hot_say();
+            since = now;
+        }
         /* (Memory running short: looked at with the memory lines, and every two seconds while it is.) */
         if (now - looked_at >= (memory_look_soon() ? 2000000000ull : 10000000000ull)) {
             looked_at = now;

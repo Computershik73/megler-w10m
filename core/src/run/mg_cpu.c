@@ -1251,6 +1251,8 @@ static void close_window(void)
 
 /* ------------------------------------------------------------------ the app's start */
 
+bool mg_cpu_marked(int step) { return step >= 0 && step < MG_CPU_STEPS && C.marked[step] != 0; }
+
 void mg_cpu_mark(int step)
 {
     static const char *const names[MG_CPU_STEPS] = { "the runtime", "DEX files", "natives", "AppRunner.run", "the Application", "onCreate",
