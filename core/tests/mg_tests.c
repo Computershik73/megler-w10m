@@ -1794,12 +1794,10 @@ static void test_gpu_names(void)
     /* The flag gpu-host-name: the host's strings as before. */
     if (data && *data) {
         char flags[600], flag[600];
-        FILE *f;
         snprintf(flags, sizeof(flags), "%s/flags", data);
         snprintf(flag, sizeof(flag), "%s/flags/gpu-host-name", data);
         mg_path_mkdirs(flags);
-        f = fopen(flag, "w");
-        if (f) fclose(f);
+        mg_file_write_all(flag, "", 0);
         mg_gpu_forget();
         g_gpu_renderer = k_x3_angle;
         g_gpu_vendor = "Google Inc. (Qualcomm)";
@@ -3472,7 +3470,6 @@ static void test_astc_decode_flag(void)
     bind_fn bind;
     string_fn get_string;
     integerv_fn get_integerv;
-    FILE *f;
     say("textures: the flag astc-decode, where the OpenGL has ASTC itself");
     if (!data || !*data) {
         say("  (no data folder for the flag: not tried)");
@@ -3483,8 +3480,7 @@ static void test_astc_decode_flag(void)
     snprintf(flags, sizeof(flags), "%s/flags", data);
     snprintf(flag, sizeof(flag), "%s/flags/astc-decode", data);
     mg_path_mkdirs(flags);
-    f = fopen(flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(flag, "", 0);
     mg_gltex_reset();
     g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr GL_OES_compressed_ETC1_RGB8_texture";
     mg_gltex_set_host(f_astc_resolve);
@@ -10863,12 +10859,10 @@ static void test_compat_profiles(void)
     mg_java_media_set_host(&host);
     if (data && *data) {
         char flags[600], flag[600];
-        FILE *f;
         snprintf(flags, sizeof(flags), "%s/flags", data);
         snprintf(flag, sizeof(flag), "%s/flags/no-compat-profile", data);
         mg_path_mkdirs(flags);
-        f = fopen(flag, "w");
-        if (f) fclose(f);
+        mg_file_write_all(flag, "", 0);
         mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
         CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
         mg_path_remove(flag, NULL);
@@ -10896,13 +10890,11 @@ static void test_compat_profiles(void)
     }
     if (data && *data) {
         char flags[600], flag[600], off[600];
-        FILE *f;
         snprintf(flags, sizeof(flags), "%s/flags", data);
         snprintf(flag, sizeof(flag), "%s/flags/egl-level-9_3", data);
         snprintf(off, sizeof(off), "%s/flags/no-compat-profile", data);
         mg_path_mkdirs(flags);
-        f = fopen(flag, "w");
-        if (f) fclose(f);
+        mg_file_write_all(flag, "", 0);
         CHECK(mg_egl_angle_level_ahead() == 0x9300);
         mg_java_compat_decide("megler.test.flutter", true, 21);
         CHECK(mg_java_compat_sdk() == 28 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "Flutter"));
@@ -10919,8 +10911,7 @@ static void test_compat_profiles(void)
         CHECK(mg_java_compat_sdk() == 28);
         mg_java_compat_decide("megler.test.other", false, 21);
         CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
-        f = fopen(off, "w");
-        if (f) fclose(f);
+        mg_file_write_all(off, "", 0);
         mg_java_compat_decide("megler.test.flutter", true, 21);
         CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
         mg_path_remove(off, NULL);

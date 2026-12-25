@@ -74,21 +74,79 @@ int mg_api_fork_locks(mg_lock **out, int max)
     return 1;
 }
 
+/*
+ * What is in that folder, listed and kept a tenth of a second, or until this process makes, renames or removes a file
+ * anywhere (mg_path_changes): 165 flags were asked before an app's first frame, each by a question to the file system of its
+ * own -- one in five of all the start's -- about a folder that is empty on nearly every phone. One put there by another
+ * process counts a tenth of a second later at most; by this one, at once, as the tests need.
+ */
+#define FLAGS_LISTED 48
+static struct {
+    struct { char name[96]; bool is_dir; } one[FLAGS_LISTED];
+    int n;
+    bool whole;                        /* every name of it is in the list */
+    u32 changes;
+    u64 at_ns;                         /* 0: not listed yet */
+} g_flags_list;
+
+static MG_HOSTCB void flags_list_one(const char *name, bool is_dir, void *user)
+{
+    (void)user;
+    if (g_flags_list.n == FLAGS_LISTED || strlen(name) >= sizeof(g_flags_list.one[0].name)) {
+        g_flags_list.whole = false;
+        return;
+    }
+    mg_strlcpy(g_flags_list.one[g_flags_list.n].name, name, sizeof(g_flags_list.one[0].name));
+    g_flags_list.one[g_flags_list.n++].is_dir = is_dir;
+}
+
+/* The list as it is to be now, the folder made the first time (g_flags_lock held); false where it cannot be told whole. */
+static bool flags_listed(void)
+{
+    const u64 now = mg_time_monotonic_ns();
+    const u32 changes = mg_path_changes();
+    char path[700];
+    int err = 0;
+    snprintf(path, sizeof(path), "%s/flags", g_data_dir);
+    if (strcmp(g_flags_made_for, path)) {
+        mg_path_mkdirs(path);
+        mg_strlcpy(g_flags_made_for, path, sizeof(g_flags_made_for));
+        g_flags_list.at_ns = 0;
+    }
+    if (g_flags_list.at_ns && changes == g_flags_list.changes && now - g_flags_list.at_ns < 100000000ull) return g_flags_list.whole;
+    g_flags_list.n = 0;
+    g_flags_list.whole = true;
+    g_flags_list.changes = changes;
+    g_flags_list.at_ns = now ? now : 1;
+    if (!mg_path_list(path, flags_list_one, NULL, &err) && err != MG_E_NOENT) g_flags_list.whole = false;
+    return g_flags_list.whole;
+}
+
+/* (As Windows tells names apart: without regard to the case of A to Z.) */
+static bool same_flag(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        const char x = *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a, y = *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+        if (x != y) return false;
+    }
+    return *a == *b;
+}
+
 bool mg_flag(const char *name)
 {
     char path[700];
     mg_stat st;
-    bool on;
+    bool on = false, told;
+    int i;
     if (!g_data_dir[0]) return false;
-    snprintf(path, sizeof(path), "%s/flags", g_data_dir);
     mg_lock_acquire(&g_flags_lock);
-    if (strcmp(g_flags_made_for, path)) {
-        mg_path_mkdirs(path);
-        mg_strlcpy(g_flags_made_for, path, sizeof(g_flags_made_for));
-    }
+    told = flags_listed();
+    for (i = 0; told && i < g_flags_list.n && !on; i++) on = same_flag(g_flags_list.one[i].name, name);
     mg_lock_release(&g_flags_lock);
-    snprintf(path, sizeof(path), "%s/flags/%s", g_data_dir, name);
-    on = mg_path_stat(path, &st, NULL);
+    if (!told) {
+        snprintf(path, sizeof(path), "%s/flags/%s", g_data_dir, name);
+        on = mg_path_stat(path, &st, NULL);
+    }
     if (on) mg_warn("flag: %s is on (a file of that name is in the data folder's flags)", name);
     return on;
 }
@@ -151,13 +209,27 @@ static MG_HOSTCB void flags_each_one(const char *name, bool is_dir, void *user)
 /* Flags whose names carry what they are about (trace-calls-<class name prefix>): every one that starts with `prefix`. */
 void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user), void *user)
 {
-    char path[700];
+    char path[700], (*names)[96] = NULL;
     struct flags_each e;
-    int err = 0;
+    int err = 0, i, n = 0;
+    bool told;
     if (!g_data_dir[0]) return;
     e.prefix = prefix;
     e.fn = fn;
     e.user = user;
+    mg_lock_acquire(&g_flags_lock);
+    told = flags_listed();
+    if (told && g_flags_list.n) {
+        names = (char (*)[96])mg_alloc((size_t)g_flags_list.n * sizeof(*names));
+        for (i = 0; i < g_flags_list.n; i++)
+            if (!g_flags_list.one[i].is_dir) mg_strlcpy(names[n++], g_flags_list.one[i].name, sizeof(*names));
+    }
+    mg_lock_release(&g_flags_lock);
+    if (told) {
+        for (i = 0; i < n; i++) flags_each_one(names[i], false, &e);
+        free(names);
+        return;
+    }
     snprintf(path, sizeof(path), "%s/flags", g_data_dir);
     mg_path_list(path, flags_each_one, &e, &err);
 }

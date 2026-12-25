@@ -2866,7 +2866,6 @@ static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_
     size_t i;
     int l;
     bool all;
-    FILE *f;
     snprintf(r->scene, sizeof(r->scene), "the flag trace-draws");
     if (level_9_3) {
         gl1_say(r, "  (the flag trace-draws is tried in a context of OpenGL ES 3.0: not at 9_3)");
@@ -2879,11 +2878,9 @@ static void gl3_trace_draws(gl1_run *r, void *d, void *scenes_ctx, void *scenes_
     snprintf(flags, sizeof(flags), "%s/flags", data);
     snprintf(flag, sizeof(flag), "%s/flags/trace-draws", data);
     mg_path_mkdirs(flags);
-    f = fopen(flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(flag, "", 0);
     snprintf(dump_flag, sizeof(dump_flag), "%s/flags/dump-draws", data);
-    f = fopen(dump_flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(dump_flag, "", 0);
     for (i = 0; i < sizeof(texels); i++) texels[i] = (u8)(i * 3 + 1);
     mg_egl_dump_shaders_again();
     all = create && make_current && destroy_context;
@@ -3169,7 +3166,6 @@ static void gl3_program_binary(gl1_run *r, void *d, void *scenes_ctx, void *scen
     i32 length = 0, got = 0, linked = 0, k;
     size_t i;
     bool all;
-    FILE *f;
     snprintf(r->scene, sizeof(r->scene), "program binaries given back");
     if (level_9_3) {
         gl1_say(r, "  (program binaries are tried in a context of OpenGL ES 3.0: not at 9_3)");
@@ -3183,8 +3179,7 @@ static void gl3_program_binary(gl1_run *r, void *d, void *scenes_ctx, void *scen
     snprintf(dump_flag, sizeof(dump_flag), "%s/flags/dump-shaders", data);
     snprintf(refuse_flag, sizeof(refuse_flag), "%s/flags/no-program-binary", data);
     mg_path_mkdirs(flags);
-    f = fopen(dump_flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(dump_flag, "", 0);
     mg_egl_dump_shaders_again();
     all = create && make_current && destroy_context;
     memset(&g, 0, sizeof(g));
@@ -3273,8 +3268,7 @@ static void gl3_program_binary(gl1_run *r, void *d, void *scenes_ctx, void *scen
             px[1][1], px[1][2], px[1][3]);
     gl1_check(r, !memcmp(px[0], px[1], 4) && px[0][0] > 140 && px[0][2] < 70, "the program loaded from its binary did not draw as the one it was taken from");
     /* The flag no-program-binary: refused, as another driver's binary is. */
-    f = fopen(refuse_flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(refuse_flag, "", 0);
     mg_egl_dump_shaders_again();
     binary = (fn_binary)mg_egl_resolve("glProgramBinary");
     g_pb_count = 0;
@@ -3342,14 +3336,12 @@ static void gl3_vtf_fetch(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb
     u8 level[16 * 16 * 4], px[4] = { 0, 0, 0, 0 };
     size_t i;
     bool all;
-    FILE *f;
     snprintf(r->scene, sizeof(r->scene), "the flag vtf-fetch");
     if (level_9_3 || !data || !*data) return;
     snprintf(flags, sizeof(flags), "%s/flags", data);
     snprintf(flag, sizeof(flag), "%s/flags/vtf-fetch", data);
     mg_path_mkdirs(flags);
-    f = fopen(flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(flag, "", 0);
     mg_egl_dump_shaders_again();
     all = create && make_current && destroy_context;
     memset(&g, 0, sizeof(g));

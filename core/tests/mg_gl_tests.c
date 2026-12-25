@@ -359,7 +359,6 @@ static void test_display_choice(void)
     const int own = mg_host_d3d11_hardware_level();
     const bool own_below = own > 0 && own < 0x9300;
     int asked = 0, warp = 0;
-    FILE *f;
     say("the app's display on a graphics processor below 9_3 (this machine's own: %d_%d%s)", own >> 12, (own >> 8) & 15,
         own ? "" : ", no Direct3D");
     mg_gl_standin_reset(true, false);
@@ -377,8 +376,7 @@ static void test_display_choice(void)
         snprintf(flags, sizeof(flags), "%s/flags", data);
         snprintf(flag, sizeof(flag), "%s/flags/egl-level-9_1", data);
         mg_path_mkdirs(flags);
-        f = fopen(flag, "w");
-        if (f) fclose(f);
+        mg_file_write_all(flag, "", 0);
         CHECK(mg_egl_display_try(how, sizeof(how)) && !strcmp(how, "Direct3D 11 on WARP, in software"));
         mg_gl_standin_displays(&asked, &warp);
         CHECK(asked == 3 && warp == 1);
@@ -2059,7 +2057,6 @@ static void test_trace_textures(void)
     param_fn tex_param, sampler_param;
     void *d, *ctx;
     int major = 0, minor = 0, i;
-    FILE *f;
     say("textures: the flag trace-textures: a line for each texture made and each attachment, what it is and how it goes, and for "
         "a sampler's parameters and a texture's own");
     CHECK(get_display && initialize && create && make && destroy_ctx && gen && del && bind && image && compressed && gen_fbos && del_fbos && bind_fbo &&
@@ -2081,8 +2078,7 @@ static void test_trace_textures(void)
     snprintf(flags, sizeof(flags), "%s/flags", data);
     snprintf(flag, sizeof(flag), "%s/flags/trace-textures", data);
     mg_path_mkdirs(flags);
-    f = fopen(flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(flag, "", 0);
     mg_gltex_trace_flag_again();
     mg_egl_dump_shaders_again();
     tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
@@ -2179,7 +2175,6 @@ static void test_dump_shaders(void)
     void *d, *ctx, *got;
     size_t n, size = 0;
     int major = 0, minor = 0, i;
-    FILE *f;
     say("gl: the flag dump-shaders: each shader's source written into the data folder, and which program has which shader");
     CHECK(get_display && initialize && create && make && destroy_ctx && create_shader && create_program && delete_shader && delete_program);
     if (!get_display || !initialize || !create || !make || !destroy_ctx || !create_shader || !create_program || !delete_shader || !delete_program) return;
@@ -2193,8 +2188,7 @@ static void test_dump_shaders(void)
     snprintf(flags, sizeof(flags), "%s/flags", data);
     snprintf(flag, sizeof(flag), "%s/flags/dump-shaders", data);
     mg_path_mkdirs(flags);
-    f = fopen(flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(flag, "", 0);
     mg_egl_dump_shaders_again();
     source = (source_fn)mg_egl_resolve("glShaderSource");
     attach = (attach_fn)mg_egl_resolve("glAttachShader");
