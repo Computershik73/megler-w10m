@@ -621,12 +621,6 @@ public class Main extends Activity {
                 + ", polling then " + polling.invoke(queue);
             return has[0] && most < 1000000000L && waits && delayed && !t.isAlive() && !(Boolean) polling.invoke(queue);
         });
-        step("sensors", () -> {
-            /* The phone's sensors through the NDK (jni/natives.c, watchSensors): its events come later, on this thread's looper. */
-            int r = Lib.watchSensors(new Lib.SensorReport());
-            detail = "watchSensors=" + r;
-            return r == 1;
-        });
         step("gc-held", () -> {
             /* Twice: the global reference made in the first call must hold across the second's collection too. */
             int first = Lib.holdAcrossGc(), second = Lib.holdAcrossGc();
@@ -776,6 +770,13 @@ public class Main extends Activity {
             int calls = Lib.segvHandlerCalls();
             detail = "null " + npe + ", stack " + soe + ", the app's handler called " + calls + " times";
             return npe && soe && calls == 0 && s > 0;
+        });
+        /* (The last: what comes is in a queue of 256 events, five seconds of them, and this thread is to take them soon.) */
+        step("sensors", () -> {
+            /* The phone's sensors through the NDK (jni/natives.c, watchSensors): its events come later, on this thread's looper. */
+            int r = Lib.watchSensors(new Lib.SensorReport());
+            detail = "watchSensors=" + r;
+            return r == 1;
         });
     }
 
