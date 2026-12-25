@@ -48,6 +48,10 @@ bool mg_ld_add_apk(const char *path);
  */
 #define MG_LD_MAX_SCOPES 96
 bool mg_ld_add_service_apk(const char *path, int scope);
+/* Whether a scope is another process of the app's own (its APK the app's), not another package's service. */
+bool mg_ld_scope_is_apps_own(int scope);
+/* Whether a service scope's APK is open, for libraries to be loaded of: not once its process has ended (mg_ld_unload_scope). */
+bool mg_ld_scope_open(int scope);
 int mg_ld_set_scope(int scope);
 int mg_ld_scope(void);
 /* The linker's locks a fork's child must not find held (bionic/mg_proc.c): put in `out`, how many. */

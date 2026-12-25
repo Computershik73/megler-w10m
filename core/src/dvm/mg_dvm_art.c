@@ -193,16 +193,32 @@ void mg_dvm_loader_roots(void (*fn)(mg_jobj *, void *), void *user) {
         if (d && d->loader) fn(d->loader, user);
     }
 }
-/* The scope of the service loader that opened this APK, or 0. */
+/* The scope of the service loader that opened this APK, or 0. (Not one whose process has ended: no library is loaded there again.) */
 static int service_apk_scope(const char *source)
 {
     int i;
-    for (i = 1; i < SERVICE_SCOPES; i++) if (g_service_apks[i] && !strcmp(g_service_apks[i], source)) return i;
+    for (i = 1; i < SERVICE_SCOPES; i++) if (g_service_apks[i] && mg_ld_scope_open(i) && !strcmp(g_service_apks[i], source)) return i;
     return 0;
 }
 
-/* The same, for others: the scope whose service loader opened the APK of this guest path, or 0 (bionic/mg_libdl.c). */
-int mg_dvm_service_apk_scope(const char *apk) { return apk ? service_apk_scope(apk) : 0; }
+/*
+ * The same, for others: the scope of the APK of this guest path to load a library of it in, or 0 for the one the linker is in
+ * (bionic/mg_libdl.c). Several loaders may have opened one APK: the app's WebView and each process of the WebView package's (its
+ * renderer's, its JavaScript sandbox's: megler.Processes.webView), and each of the app's own processes. The one the linker is in
+ * now is meant where it is one of them, and the app's own APK asked for in the app's process is the app's. The first of them was
+ * given whoever asked: under Android's runtime the sandbox's process ran in the app's copy of Chromium's library and started a
+ * thread pool of its own there, and the app's WebView, started later, waited in its start for good -- YouTube ReVanced Extended,
+ * which solves YouTube's challenges in that sandbox, stood so with its video playing on (report #329).
+ */
+int mg_dvm_service_apk_scope(const char *apk)
+{
+    const int now = mg_ld_scope();
+    int scope;
+    if (!apk) return 0;
+    if (now > 0 && now < SERVICE_SCOPES && g_service_apks[now] && !strcmp(g_service_apks[now], apk)) return now;
+    scope = service_apk_scope(apk);
+    return now == 0 && scope > 0 && mg_ld_scope_is_apps_own(scope) ? 0 : scope;
+}
 
 /* Whether a loader puts dex files of its own on the app's path: the app's, or a plug-in loader of the app's. */
 static bool loader_on_app_path(mg_jobj *l)

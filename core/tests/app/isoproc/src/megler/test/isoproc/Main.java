@@ -75,6 +75,9 @@ public class Main extends Activity {
                         + Lib.statmKb() + " KB)");
                     // And its cmdline says its own name to its native code, as the app's process's says the app's.
                     Log.i(T, "named own=" + call(firstZero, Renderer.NAMED, 0) + " app=" + Lib.named(getPackageName()));
+                    // A library loaded by its path into the APK is each process's own as well: each of the three counts from 1.
+                    Log.i(T, "by path 0=" + call(firstZero, Renderer.BY_PATH, 0) + " 1=" + call(lastOne, Renderer.BY_PATH, 0) + " app=" + ByPath.next(Main.this)
+                        + " and again 0=" + call(firstZero, Renderer.BY_PATH, 0) + " app=" + ByPath.next(Main.this));
                     // Instance "1" _exits from a thread of its native code.
                     call(lastOne, Renderer.EXIT, 7);
                 }

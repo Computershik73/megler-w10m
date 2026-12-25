@@ -8693,6 +8693,8 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: statm own=true apart=true", 0, 60) >= 0);
     /* Its cmdline is its own name, by /proc/self and by its pid (both: 3), and the app's process's the package's. */
     CHECK(wait_line("I/IsoprocTest: named own=3 app=3", 0, 60) >= 0);
+    /* A library loaded by its path into the APK, as SoLoader loads one: a copy of each process's own too, the app's among them. */
+    CHECK(wait_line("I/IsoprocTest: by path 0=1 1=1 app=1 and again 0=2 app=2", 0, 60) >= 0);
     exit_at = wait_line("guest: _exit(7) by the process of scope ", 0, 60);
     CHECK(exit_at >= 0);
     CHECK(wait_line("I/Megler: process megler.test.isoproc:sandboxed:megler.test.isoproc.Renderer:1 (pid ", 0, 60) >= 0
@@ -8734,8 +8736,8 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: done", 0, 60) >= 0);
     CHECK(wait_line("an ended process's message ran", 0, 1) < 0);
     /*
-     * Each ended process gave back what it held: its threads stopped (the four it made, and the one that _exited), its copy of
-     * the library unloaded, the 4 MB it mapped unmapped, its exit function and thread key forgotten -- the app's own exit,
+     * Each ended process gave back what it held: its threads stopped (the four it made, and the one that _exited), its copies of
+     * the two libraries unloaded, the 4 MB it mapped unmapped, its exit function and thread key forgotten -- the app's own exit,
      * below, would have called that exit function in unmapped code.
      */
     {
@@ -8755,7 +8757,7 @@ static int run_isoproc(void)
                 say("  an ended process: %d threads stopped (%d ended), %d libraries, %d MB of mappings, %d of reservations, %d calls and %d keys"
                     " forgotten", stopped, ended, libs, mapped_mb, own_mb, calls, keys);
                 CHECK(ended == 0);
-                if (stopped >= 4 && libs == 1 && mapped_mb >= 4 && calls >= 1 && keys >= 1) given++;
+                if (stopped >= 4 && libs == 2 && mapped_mb >= 4 && calls >= 1 && keys >= 1) given++;
             }
         }
         CHECK(given == 2);

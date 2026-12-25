@@ -248,6 +248,10 @@ static bool scope_is_apps_own(int scope)
             !strcmp(s->entries[0].name, app->entries[0].name));
 }
 
+bool mg_ld_scope_is_apps_own(int scope) { return scope_is_apps_own(scope); }
+
+bool mg_ld_scope_open(int scope) { return scope > 0 && scope < MG_LD_MAX_SCOPES && g_service_apk_ready[scope]; }
+
 static const mg_zip_entry *apk_lib(const char *name, const mg_zip **in)
 {
     const char *abi = mg_ld_abi();
