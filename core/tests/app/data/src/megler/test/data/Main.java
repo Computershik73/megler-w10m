@@ -1338,6 +1338,21 @@ public class Main extends Activity {
             detail = "inner=" + inner + " app=" + Twin.who() + " loader=" + (probe.getClassLoader() == own) + " boot=" + (app == android.app.Activity.class);
             return "module".equals(inner) && "app".equals(Twin.who()) && probe.getClassLoader() == own && app == android.app.Activity.class;
         });
+        // The boot class path's loader has the framework's classes, as on Android, where they lie on that path, and none of the app's: Google Play services
+        // 26 asks it for them first where its modules' loader is one of its own (below API 29), for that one's parent has Google's classes alone. And
+        // the classes of a loader whose parent it is name the framework's. (Megler's own runtime has the app's and the platform's classes on one path, which it
+        // reaches by that loader: mg_dvm_art.c, VMClassLoader_findLoadedClass.)
+        step("boot-loader-framework", () -> {
+            ClassLoader boot = Object.class.getClassLoader();
+            String apps;
+            try { apps = boot.loadClass("megler.test.data.Twin").getName(); } catch (ClassNotFoundException e) { apps = "none"; }
+            boolean view = boot.loadClass("android.view.View") == android.view.View.class, string = boot.loadClass("java.lang.String") == String.class;
+            Class<?> probe = new dalvik.system.PathClassLoader(new java.io.File(getCacheDir(), "module-own.dex").getPath(), boot).loadClass("megler.test.data.ModuleProbe");
+            Object of = probe.getMethod("of", Context.class).invoke(null, this);
+            detail = "view=" + view + " string=" + string + " the app's=" + apps + " of=" + of;
+            boolean art = (Boolean) Class.forName("megler.Native").getMethod("art").invoke(null);
+            return view && string && (!art || "none".equals(apps)) && getPackageName().equals(of);
+        });
         // An APK's manifest read through an AssetManager of one's own, as Google Play services 26 reads each of its modules':
         // the hidden constructor, addAssetPath, openXmlResourceParser on the cookie it gave.
         step("asset-manager-manifest", () -> {

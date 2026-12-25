@@ -543,6 +543,36 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
     ('gctotals', 'static jlong VMDebug_countInstancesOfClass(', GC_TOTALS, 'before'),
 ])
 
+# The boot class path's loader has the framework's classes on Android, for it lies on that path. Here Megler's framework is the
+# system class loader's, and java.lang.BootClassLoader found none of it: Object.class.getClassLoader().loadClass("android...") threw, and
+# so did every loader whose parent it is. Google Play services 26 loads its modules with a loader of its own below API 29, which
+# asks the boot class path's first and its parent, that has only Google's own classes, last: no module of theirs loaded in a Flutter app on
+# a phone of Direct3D level 9_x, where Flutter is told API 28 (NoClassDefFoundError: android.content.Context; Lichess, 2026-12-24).
+#
+# BootClassLoader.loadClass asks here first, with no loader; nobody else does. What the system class loader has is looked for as ART
+# looks for an app's classes itself: the boot class path's own files first, then the framework's, no Java called and so no loader asked again.
+# The app's classes are none of it.
+BOOT_FRAMEWORK = '''  // MEGLER: bootframework
+  if (loader == nullptr && Runtime::Current()->IsStarted()) {
+    jobject system = Runtime::Current()->GetSystemClassLoader();
+    if (system != nullptr) {
+      StackHandleScope<1> hs(soa.Self());
+      c = VMClassLoader::FindClassInPathClassLoader(cl, soa, soa.Self(), descriptor.c_str(), descriptor_hash,
+                                                    hs.NewHandle(soa.Decode<mirror::ClassLoader>(system)));
+      if (c != nullptr) {
+        return soa.AddLocalReference<jclass>(c);
+      }
+    }
+  }
+
+'''
+patch('runtime/native/java_lang_VMClassLoader.cc', [
+    ('bootframework', '''  // The class wasn't loaded, yet, and our fast-path did not apply (e.g., we didn't understand the
+  // classloader chain).
+  return nullptr;
+''', BOOT_FRAMEWORK, 'before'),
+])
+
 # The boot class path's entries that may hold resources: jars. Megler's libcore overlay is a DEX file by itself, and
 # java.lang.VMClassLoader, which opens each entry as a jar for getResource, said so with an error and its stack at the top of
 # every app's log.
