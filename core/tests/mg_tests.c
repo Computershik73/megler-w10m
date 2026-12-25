@@ -9918,6 +9918,139 @@ static void test_threads_by_name(void)
     setname(self(), "");
 }
 
+#if defined(_WIN32)
+/* (Declared by hand: this file has no windows.h.) */
+__declspec(dllimport) void *__stdcall GetCurrentProcess(void);
+__declspec(dllimport) void *__stdcall GetCurrentThread(void);
+__declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
+__declspec(dllimport) void *__stdcall OpenThread(unsigned long access, int inherit, unsigned long id);
+__declspec(dllimport) int __stdcall CloseHandle(void *handle);
+__declspec(dllimport) unsigned long __stdcall SuspendThread(void *thread);
+__declspec(dllimport) unsigned long __stdcall ResumeThread(void *thread);
+__declspec(dllimport) void *__stdcall GetModuleHandleW(const unsigned short *name);
+__declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
+__declspec(dllimport) int __stdcall GetThreadPriority(void *thread);
+__declspec(dllimport) int __stdcall SetThreadPriority(void *thread, int level);
+__declspec(dllimport) int __stdcall ReadProcessMemory(void *process, const void *from, void *to, size_t n, size_t *got);
+
+/*
+ * A detached thread that has ended before pthread_create comes back to its maker: the thread's record went with it, and the
+ * maker writes nothing there any more (it put the host's handle there, by then into another block's memory or into a page
+ * given back: one of fourteen starts of Instagram Lite on an HP Elite x3). Each thread's work is sem_post itself. A third
+ * thread wakes by it, holds the maker where it is, inside pthread_create, until the new one has ended, and notes what the
+ * record's memory holds then (its address is the thread's id, given before the thread runs); the maker finds the same there
+ * as pthread_create comes back. All on one processor, the maker at the lowest level, or it would mostly be back before the
+ * third thread has its turn: such rounds do not count, and enough others are wanted. (The two functions of the process's
+ * processors are looked for as it runs: an app's import library, the self-check's, has them not.)
+ */
+enum { QUICK_MOST = 400, QUICK_WANTED = 40, QUICK_HEAP = 64 /* bytes at a freed block's start, the heap's own */ };
+typedef struct quick_watch {
+    int (*wait)(void *);
+    void *sem;
+    void *maker;                          /* its thread, to hold */
+    void *volatile id;                    /* of the thread just made */
+    volatile int inside;                  /* the round whose pthread_create the maker is in, 0 outside */
+    volatile int seen;                    /* the round whose record `was` holds */
+    volatile int over;
+    u8 was[sizeof(mg_gthread)];
+} quick_watch;
+
+/* (Memory that may be the heap's again, or no one's: read as another process's is.) */
+static bool quick_record(const void *id, u8 *out)
+{
+    size_t got = 0;
+    return id && ReadProcessMemory(GetCurrentProcess(), id, out, sizeof(mg_gthread), &got) && got == sizeof(mg_gthread);
+}
+
+static MG_HOSTCB void quick_watch_main(void *p)
+{
+    quick_watch *q = (quick_watch *)p;
+    int i;
+    SetThreadPriority(GetCurrentThread(), 2);                         /* (above the threads made) */
+    for (;;) {
+        q->wait(q->sem);
+        if (q->over) return;
+        SuspendThread(q->maker);
+        /* (`detached` is 2 from where a thread lets go of its record, just before it is freed: thread_finish.) */
+        for (i = 0; q->inside && i < 50; i++) {
+            const bool gone = quick_record(q->id, q->was) && ((const mg_gthread *)(const void *)q->was)->detached == 2;
+            mg_sleep_ns(1000000);
+            if (!gone) continue;
+            if (quick_record(q->id, q->was)) q->seen = q->inside;
+            break;
+        }
+        ResumeThread(q->maker);
+    }
+}
+
+static void test_thread_record(void)
+{
+    int (*init)(void *, int, unsigned) = (int (*)(void *, int, unsigned))mg_bionic_find("sem_init");
+    int (*post)(void *) = (int (*)(void *))mg_bionic_find("sem_post");
+    int (*attr_init)(void *) = (int (*)(void *))mg_bionic_find("pthread_attr_init");
+    int (*attr_detached)(void *, int) = (int (*)(void *, int))mg_bionic_find("pthread_attr_setdetachstate");
+    int (*create)(void **, const void *, mg_addr, void *) = (int (*)(void **, const void *, mg_addr, void *))mg_bionic_find("pthread_create");
+    static quick_watch q;
+    static u8 now[sizeof(mg_gthread)];
+    static u64 sem[8], attr[16];
+    void *kernel = GetModuleHandleW(L"kernel32.dll");
+    int (__stdcall *get_processors)(void *, size_t *, size_t *) = NULL;
+    int (__stdcall *set_processors)(void *, size_t) = NULL;
+    size_t process = 0, system = 0, k, at = 0;
+    const int level = GetThreadPriority(GetCurrentThread());
+    int i, made = 0, looked = 0, changed = 0;
+    mg_thread *watch;
+    if (kernel) {
+        get_processors = (int (__stdcall *)(void *, size_t *, size_t *))GetProcAddress(kernel, "GetProcessAffinityMask");
+        set_processors = (int (__stdcall *)(void *, size_t))GetProcAddress(kernel, "SetProcessAffinityMask");
+    }
+    if (!get_processors || !set_processors) {
+        say("threads that end before their maker goes on: not looked at, nothing keeps the process on one processor here");
+        return;
+    }
+    memset(&q, 0, sizeof(q));
+    q.wait = (int (*)(void *))mg_bionic_find("sem_wait");
+    q.sem = sem;
+    CHECK(init && post && attr_init && attr_detached && create && q.wait);
+    if (!init || !post || !attr_init || !attr_detached || !create || !q.wait) return;
+    init(sem, 0, 0);
+    attr_init(attr);
+    attr_detached(attr, 1);
+    q.maker = OpenThread(2u /* THREAD_SUSPEND_RESUME */, 0, GetCurrentThreadId());
+    CHECK(q.maker && get_processors(GetCurrentProcess(), &process, &system));
+    CHECK(set_processors(GetCurrentProcess(), process & (0 - process)));
+    watch = mg_thread_start(quick_watch_main, &q, 256u * 1024u, "quick-watch");
+    CHECK(watch != NULL);
+    SetThreadPriority(GetCurrentThread(), -2);                        /* (the lowest) */
+    for (i = 1; watch && i <= QUICK_MOST && looked < QUICK_WANTED; i++) {
+        q.id = NULL;
+        q.inside = i;
+        made += create((void **)&q.id, attr, mg_bionic_find("sem_post"), sem) == 0;
+        q.inside = 0;
+        if (q.seen != i || !quick_record(q.id, now)) continue;
+        looked++;
+        for (k = QUICK_HEAP; k < sizeof(mg_gthread) && now[k] == q.was[k]; k++) {}
+        if (k < sizeof(mg_gthread)) {
+            changed++;
+            at = k;
+        }
+    }
+    SetThreadPriority(GetCurrentThread(), level);
+    set_processors(GetCurrentProcess(), process);
+    q.over = 1;
+    post(sem);
+    if (watch) mg_thread_join(watch);
+    CloseHandle(q.maker);
+    say("threads that end before their maker goes on: %d made, the records of %d looked at once they had ended, %d changed after that (at byte "
+        "%u; the host's handle is at %u of a record's %u)", made, looked, changed, (unsigned)at, (unsigned)offsetof(mg_gthread, host),
+        (unsigned)sizeof(mg_gthread));
+    CHECK_INT(looked, QUICK_WANTED);
+    CHECK_INT(changed, 0);
+}
+#else
+static void test_thread_record(void) {}
+#endif
+
 static void test_malloc_threads(void)
 {
     malloc_fns fn;
@@ -17979,6 +18112,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("malloc_map_from", test_malloc_map_from());
     GROUP("malloc_gaps", test_malloc_gaps());
     GROUP("threads_by_name", test_threads_by_name());
+    GROUP("thread_record", test_thread_record());
     GROUP("appx_manifest", test_appx_manifest());
     GROUP("appx_pri", test_appx_pri());
     GROUP("arsc", test_arsc(libdir));
