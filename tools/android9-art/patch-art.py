@@ -1562,18 +1562,34 @@ __attribute__((visibility("default"))) void* (*MeglerFindNative)(const char* cls
 
 patch('runtime/java_vm_ext.cc', [
     ('findnativehook', 'void* JavaVMExt::FindCodeForNativeMethod(ArtMethod* m) {', FINDNATIVE, 'before'),
-    ('findnativecall', '''    native_method = FindCodeForNativeMethodInAgents(m);
-  }''', '''    native_method = FindCodeForNativeMethodInAgents(m);
-  }
-  if (native_method == nullptr && MeglerFindNative != nullptr) {  // MEGLER: findnativecall
+    # (Of a class of the framework's, on the system class loader, before the libraries are looked in: they are Megler's, bound
+    # as each is first called, core/src/artvm/mg_artvm.c, bound_when_called.)
+    ('findnativefirst', '''  void* native_method = libraries_->FindNativeMethod(self, m, detail);
+''', '''  void* native_method = nullptr;  // MEGLER: findnativefirst
+  auto megler_find = [&]() REQUIRES_SHARED(Locks::mutator_lock_) -> void* {
     std::string storage;
     const char* descriptor = c->GetDescriptor(&storage);
     std::string cls(descriptor[0] == 'L' ? descriptor + 1 : descriptor);
     if (!cls.empty() && cls.back() == ';') {
       cls.pop_back();
     }
-    native_method = MeglerFindNative(cls.c_str(), m->GetName(), m->GetSignature().ToString().c_str(),
-                                     m->IsStatic() ? 1 : 0);
+    return MeglerFindNative(cls.c_str(), m->GetName(), m->GetSignature().ToString().c_str(), m->IsStatic() ? 1 : 0);
+  };
+  jobject framework = Runtime::Current()->GetSystemClassLoader();
+  if (MeglerFindNative != nullptr && framework != nullptr && c->GetClassLoader() != nullptr &&
+      self->DecodeJObject(framework) == ObjPtr<mirror::Object>(c->GetClassLoader())) {
+    native_method = megler_find();
+    if (native_method != nullptr) {
+      return native_method;
+    }
+  }
+  native_method = libraries_->FindNativeMethod(self, m, detail);
+''', 'replace'),
+    ('findnativecall', '''    native_method = FindCodeForNativeMethodInAgents(m);
+  }''', '''    native_method = FindCodeForNativeMethodInAgents(m);
+  }
+  if (native_method == nullptr && MeglerFindNative != nullptr) {  // MEGLER: findnativecall
+    native_method = megler_find();
   }''', 'replace'),
 ])
 

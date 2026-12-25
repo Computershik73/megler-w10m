@@ -1977,19 +1977,37 @@ static u64 bridge(int slot, const u32 *w)
 typedef struct { const char *name, *sig; void *fn; } jni_native_method;
 static int bind_class(void *env, const char *cls_name, bool *full);
 
+/* (Of the tables and the natives bound: ART asks for one, find_native, with its mutator lock held, so that whoever holds this
+   lock calls nothing of ART's.) */
+static mg_lock g_natives_lock = MG_LOCK_NAMED("ART's natives' lock");
+static bool g_find_hook, g_bind_all;         /* libart asks for natives (MeglerFindNative); the flag art-bind-all */
+
+/*
+ * A class whose natives are bound as each is first called, ART asking for it (find_native): the framework's. Bound ahead, as
+ * the runtime started, they had android.opengl's eight classes loaded and 1300 methods looked through by reflection at every
+ * app's start, a quarter of the time ART took to start, for the few an app calls. Libcore's classes have natives of their own by then,
+ * which the tables' are to take the place of: theirs are registered at the start.
+ */
+static bool bound_when_called(const char *cls)
+{
+    if (!g_find_hook || g_bind_all) return false;
+    return !strncmp(cls, "megler/", 7) || (!strncmp(cls, "android/", 8) && strncmp(cls, "android/system/", 15) && strncmp(cls, "android/icu/", 12));
+}
+
 void mg_artvm_register(const mg_jhle *table)
 {
     if (!table) return;
-    mg_lock_acquire(&A.lock);
+    mg_lock_acquire(&g_natives_lock);
     A.tables = (const mg_jhle **)realloc((void *)A.tables, sizeof(*A.tables) * (size_t)(A.ntables + 1));
     A.tables[A.ntables++] = table;
-    mg_lock_release(&A.lock);
+    mg_lock_release(&g_natives_lock);
     /* After the start: the classes this table names (each once). */
     if (A.on) {
         void *env = mg_artvm_env();
         const mg_jhle *e, *f;
         bool full = false;
         for (e = table; env && e->cls && !full; e++) {
+            if (bound_when_called(e->cls)) continue;
             for (f = table; f < e; f++) if (!strcmp(f->cls, e->cls)) break;
             if (f == e) bind_class(env, e->cls, &full);
         }
@@ -2048,31 +2066,79 @@ static int class_natives(void *env, jref cls, class_native **out)
     return found;
 }
 
+/* The tables' entries by class, those of one class as they are preferred: the last table's first, a table's own in its order. */
+static struct table_entry { const mg_jhle *e; int order; } *g_entries;
+static int g_nentries, g_entries_of;         /* how many, of how many tables */
+
+static int entry_order(const void *a, const void *b)
+{
+    const struct table_entry *x = (const struct table_entry *)a, *y = (const struct table_entry *)b;
+    const int c = strcmp(x->e->cls, y->e->cls);
+    return c ? c : x->order < y->order ? -1 : x->order > y->order;
+}
+
+/* With g_natives_lock held. */
+static void entries_sorted(void)
+{
+    const mg_jhle *e;
+    int t, n = 0;
+    if (g_entries_of == A.ntables) return;
+    for (t = 0; t < A.ntables; t++) for (e = A.tables[t]; e->cls; e++) n++;
+    free(g_entries);
+    g_entries = (struct table_entry *)mg_alloc(sizeof(*g_entries) * (size_t)(n ? n : 1));
+    g_nentries = 0;
+    for (t = A.ntables - 1; t >= 0; t--)
+        for (e = A.tables[t]; e->cls; e++) {
+            g_entries[g_nentries].order = g_nentries;
+            g_entries[g_nentries++].e = e;
+        }
+    qsort(g_entries, (size_t)g_nentries, sizeof(*g_entries), entry_order);
+    g_entries_of = A.ntables;
+}
+
 /*
  * The entry that answers a native of the class: the last table's that names it, with its signature or none; else the last
  * that names no method (every native of the class: an absent feature's stand-in).
  */
 static const mg_jhle *entry_for(const char *cls, const char *name, const char *sig)
 {
-    int t, pass;
-    for (pass = 0; pass < 2; pass++) {
-        for (t = A.ntables - 1; t >= 0; t--) {
-            const mg_jhle *e;
-            for (e = A.tables[t]; e->cls; e++) {
-                if (strcmp(e->cls, cls)) continue;
-                if (pass == 0 ? (e->name && !strcmp(e->name, name) && (!e->sig || !strcmp(e->sig, sig))) : !e->name) return e;
-            }
-        }
+    int lo = 0, hi, pass, i;
+    entries_sorted();
+    hi = g_nentries;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (strcmp(g_entries[mid].e->cls, cls) < 0) lo = mid + 1;
+        else hi = mid;
     }
+    for (pass = 0; pass < 2; pass++)
+        for (i = lo; i < g_nentries && !strcmp(g_entries[i].e->cls, cls); i++) {
+            const mg_jhle *e = g_entries[i].e;
+            if (pass == 0 ? (e->name && !strcmp(e->name, name) && (!e->sig || !strcmp(e->sig, sig))) : !e->name) return e;
+        }
     return NULL;
 }
 
-static bool is_bound(const char *cls, const char *name, const char *sig)
+/* The slot a native is bound in, -1 for none; with g_natives_lock held, as slot_new below. */
+static int slot_of(const char *cls, const char *name, const char *sig)
 {
     int i;
     for (i = 0; i < A.nnatives; i++)
-        if (!strcmp(A.natives[i].cls, cls) && !strcmp(A.natives[i].name, name) && !strcmp(A.natives[i].sig, sig)) return true;
-    return false;
+        if (!strcmp(A.natives[i].name, name) && !strcmp(A.natives[i].cls, cls) && !strcmp(A.natives[i].sig, sig)) return i;
+    return -1;
+}
+
+/* A slot for a native a table's entry answers; -1 where there is none left, or its signature cannot be read. */
+static int slot_new(const mg_jhle *e, const char *cls, const char *name, const char *sig, bool is_static)
+{
+    art_native *nat = &A.natives[A.nnatives];
+    if (A.nnatives >= MG_ART_SLOTS || !shorty_of(sig, nat->shorty, sizeof(nat->shorty))) return -1;
+    nat->fn = e->fn;
+    nat->cls = mg_strdup(cls);
+    nat->name = mg_strdup(name);
+    nat->sig = mg_strdup(sig);
+    nat->is_static = is_static;
+    nat->jc = mg_jni_class(cls, NULL);
+    return A.nnatives++;
 }
 
 /* Every native of the class that a table answers and that is not registered yet, registered in one call. */
@@ -2081,34 +2147,27 @@ static int bind_class(void *env, const char *cls_name, bool *full)
     jref cls = find_class(env, cls_name);
     class_native *cn;
     jni_native_method *ms;
-    int n, k, count = 0, first = A.nnatives;
+    int n, k, count = 0;
     if (!cls) return 0;
     n = class_natives(env, cls, &cn);
     ms = (jni_native_method *)calloc((size_t)(n ? n : 1), sizeof(*ms));
+    mg_lock_acquire(&g_natives_lock);
     for (k = 0; k < n; k++) {
         const mg_jhle *e = entry_for(cls_name, cn[k].name, cn[k].sig);
-        art_native *nat;
-        if (!e || is_bound(cls_name, cn[k].name, cn[k].sig)) continue;
+        int slot;
+        if (!e || slot_of(cls_name, cn[k].name, cn[k].sig) >= 0) continue;
         if (A.nnatives >= MG_ART_SLOTS) { *full = true; break; }
-        nat = &A.natives[A.nnatives];
-        if (!shorty_of(cn[k].sig, nat->shorty, sizeof(nat->shorty))) continue;
-        nat->fn = e->fn;
-        nat->cls = mg_strdup(cls_name);
-        nat->name = mg_strdup(cn[k].name);
-        nat->sig = mg_strdup(cn[k].sig);
-        nat->is_static = cn[k].is_static;
-        nat->jc = mg_jni_class(cls_name, NULL);
-        ms[count].name = nat->name;
-        ms[count].sig = nat->sig;
-        ms[count].fn = k_tramps[A.nnatives];
-        count++;
-        A.nnatives++;
+        slot = slot_new(e, cls_name, cn[k].name, cn[k].sig, cn[k].is_static);
+        if (slot < 0) continue;
+        ms[count].name = cn[k].name;
+        ms[count].sig = cn[k].sig;
+        ms[count++].fn = k_tramps[slot];
     }
+    mg_lock_release(&g_natives_lock);
+    /* (Where ART refuses them the slots stay, unused: another thread's native may have been bound since.) */
     if (count && (MG_GFN(f_w_erpw, FN(env, J_RegisterNatives))(env, cls, ms, (u32)count) != 0 || exc(env))) {
         exc_clear(env);
         mg_warn("art: %s's natives were not registered", cls_name);
-        for (k = first; k < A.nnatives; k++) { free(A.natives[k].cls); free(A.natives[k].name); free(A.natives[k].sig); }
-        A.nnatives = first;
         count = 0;
     }
     for (k = 0; k < n; k++) { free(cn[k].name); free(cn[k].sig); }
@@ -2119,34 +2178,28 @@ static int bind_class(void *env, const char *cls_name, bool *full)
 }
 
 /*
- * ART asks (MeglerFindNative, tools/android9-art/patch-art.py) for a native method no library has: one of a class that
- * bind_class could not find by name, being in a loader of its own (the WebView provider's). Its trampoline, from the
- * tables; NULL for none. On ART's thread, its mutator lock held: Megler's own bookkeeping only, no JNI.
+ * ART asks (MeglerFindNative, tools/android9-art/patch-art.py) for a native method as it is first called: one of the
+ * framework's classes (bound_when_called), before any library is looked in, or one no library has, of a class that bind_class
+ * could not find by name, being in a loader of its own (the WebView provider's). Its trampoline, from the tables; NULL for
+ * none. On ART's thread, its mutator lock held: Megler's own bookkeeping only, no JNI.
  */
 static void *find_native(const char *cls, const char *name, const char *sig, int is_static)
 {
     const mg_jhle *e;
-    art_native *nat;
     void *fn = NULL;
-    int i;
+    bool full = false;
+    int slot;
     if (!cls || !name || !sig) return NULL;
-    mg_lock_acquire(&A.lock);
-    for (i = 0; i < A.nnatives && !fn; i++)
-        if (!strcmp(A.natives[i].cls, cls) && !strcmp(A.natives[i].name, name) && !strcmp(A.natives[i].sig, sig)) fn = k_tramps[i];
-    if (!fn && (e = entry_for(cls, name, sig)) != NULL && A.nnatives < MG_ART_SLOTS) {
-        nat = &A.natives[A.nnatives];
-        if (shorty_of(sig, nat->shorty, sizeof(nat->shorty))) {
-            nat->fn = e->fn;
-            nat->cls = mg_strdup(cls);
-            nat->name = mg_strdup(name);
-            nat->sig = mg_strdup(sig);
-            nat->is_static = is_static != 0;
-            nat->jc = mg_jni_class(cls, NULL);
-            fn = k_tramps[A.nnatives++];
-        }
+    mg_lock_acquire(&g_natives_lock);
+    slot = slot_of(cls, name, sig);
+    if (slot < 0 && (e = entry_for(cls, name, sig)) != NULL) {
+        slot = slot_new(e, cls, name, sig, is_static != 0);
+        full = slot < 0 && A.nnatives >= MG_ART_SLOTS;
     }
-    mg_lock_release(&A.lock);
-    if (fn) mg_info("art: %s.%s%s bound when ART asked for it (a class of a loader of its own)", cls, name, sig);
+    if (slot >= 0) fn = k_tramps[slot];
+    mg_lock_release(&g_natives_lock);
+    if (full) mg_warn("art: more natives than the %d trampolines: %s.%s%s is not bound", MG_ART_SLOTS, cls, name, sig);
+    if (fn && !bound_when_called(cls)) mg_info("art: %s.%s%s bound when ART asked for it (a class of a loader of its own)", cls, name, sig);
     return fn;
 }
 
@@ -2163,6 +2216,7 @@ int mg_artvm_bind(void)
         for (e = A.tables[t]; e->cls && !full; e++) {
             for (i = 0; i < nseen; i++) if (!strcmp(seen[i], e->cls)) break;
             if (i < nseen) continue;
+            if (bound_when_called(e->cls)) continue;
             seen = (char **)realloc(seen, sizeof(*seen) * (size_t)(nseen + 1));
             seen[nseen++] = (char *)e->cls;
             bound += bind_class(env, e->cls, &full);
@@ -4230,6 +4284,8 @@ static bool create_vm(void)
         {
             void **find = (void **)mg_ld_sym(art, "MeglerFindNative");
             if (find) *find = (void *)find_native;
+            g_find_hook = find != NULL;
+            g_bind_all = mg_flag("art-bind-all");
         }
         A.object_address = (mg_addr)mg_ld_sym(art, "MeglerObjectAddress");
         if (enter && leave && A.object_address) {
@@ -4403,7 +4459,8 @@ static bool create_vm(void)
         P.starting = false;
         return false;
     }
-    mg_info("art: ART started; %d of Megler's natives registered", mg_artvm_bind());
+    mg_info("art: ART started; %d of Megler's natives registered%s", mg_artvm_bind(),
+            g_find_hook && !g_bind_all ? ", the framework's bound as each is first called (the flag art-bind-all: all now)" : "");
     /* The main thread's sampler, started from the main thread once it is known (mg_artvm_hot_start). */
     HS.start = (mg_addr)mg_ld_sym(art, "MeglerHotStart");
     HS.report = (mg_addr)mg_ld_sym(art, "MeglerHotReport");

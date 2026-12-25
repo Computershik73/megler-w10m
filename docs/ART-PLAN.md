@@ -240,6 +240,13 @@ libcore's jars in `framework/art`). What it took:
   first called and a class whose static initialiser fails is failed for good, where the dvm looked again. They are
   bound a class at a time, the class's native methods found by reflection (which, unlike JNI's lookups, does not
   initialise it); a table entry with no method name answers every native of its class (an absent feature's).
+  *Since 2026-12-25 that is so for libcore's classes alone:* ART asks Megler for a native as it is first called
+  (`MeglerFindNative`, `find_native`), and the framework's classes (`megler/`, `android/`) are bound that way. Ahead of
+  time, every app's start loaded android.opengl's eight classes and looked 1300 methods through by reflection, 0.16 s of
+  the 0.53 ART took to start under qemu. The flag `art-bind-all` binds them all at the start again.
+- **The JIT's compiler loaded when there is something to compile** (2026-12-25, `MeglerCompilerReady` in
+  `tools/android9-art/patch-art.py`): by the JIT's own thread, before its first task takes the mutator lock, not by the
+  main thread as the runtime is made (`libdex2oat.so`, 3.5 MB: 0.06 s of those 0.53, some 0.1 on an HP Elite x3).
 - **Megler's stand-in libart.so** (the JNI tables and entry points some apps look up in maps) is not loaded with the
   flag: the real one is.
 - **The collector is CMS, not concurrent copying**: ART is built with no read barrier (`tools/android9-art.sh`) and
