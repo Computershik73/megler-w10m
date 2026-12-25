@@ -8,19 +8,34 @@ import android.view.View;
  * one, as Android's do: a view keeps the Enters of one line to itself (TextView.doKeyDown). It typed none, and the text view did it for some fields.
  */
 public abstract class BaseKeyListener extends MetaKeyKeyListener implements KeyListener {
-    public boolean backspace(View v, Editable c, int code, KeyEvent e) {
-        int a = Selection.getSelectionStart(c), b = Selection.getSelectionEnd(c);
+    public boolean backspace(View v, Editable c, int code, KeyEvent e) { return delete(v, c, e, false); }
+    public boolean forwardDelete(View v, Editable c, int code, KeyEvent e) { return delete(v, c, e, true); }
+    /** What is selected; with Ctrl a word, with Alt the line; else the character before the cursor, an emoji whole (megler.Backspace), or the one after it. */
+    private static boolean delete(View v, Editable c, KeyEvent e, boolean forward) {
+        if (!KeyEvent.metaStateHasNoModifiers(e.getMetaState() & ~(KeyEvent.META_SHIFT_MASK | KeyEvent.META_ALT_MASK | KeyEvent.META_CTRL_MASK))) return false;
+        final int a = Selection.getSelectionStart(c), b = Selection.getSelectionEnd(c);
         if (a < 0) return false;
         if (a != b) { c.delete(Math.min(a, b), Math.max(a, b)); return true; }
-        if (a > 0) { int n = a >= 2 && Character.isSurrogatePair(c.charAt(a - 2), c.charAt(a - 1)) ? 2 : 1; c.delete(a - n, a); return true; }
-        return false;
+        final boolean shift = getMetaState(c, META_SHIFT_ON, e) == 1, alt = getMetaState(c, META_ALT_ON, e) == 1;
+        if (e.isCtrlPressed()) return !shift && !alt && word(v, c, a, forward);
+        final android.text.Layout l = alt && v instanceof android.widget.TextView ? ((android.widget.TextView) v).getLayout() : null;
+        if (l != null) {
+            final int line = l.getLineForOffset(a), start = l.getLineStart(line), end = l.getLineEnd(line);
+            if (end != start) { c.delete(start, end); return true; }
+        }
+        final int to = forward ? megler.Backspace.to(c, a) : megler.Backspace.from(c, a);
+        if (to == a) return false;
+        c.delete(Math.min(a, to), Math.max(a, to));
+        return true;
     }
-    public boolean forwardDelete(View v, Editable c, int code, KeyEvent e) {
-        int a = Selection.getSelectionStart(c), b = Selection.getSelectionEnd(c);
-        if (a < 0) return false;
-        if (a != b) { c.delete(Math.min(a, b), Math.max(a, b)); return true; }
-        if (a < c.length()) { c.delete(a, a + 1); return true; }
-        return false;
+    private static boolean word(View v, Editable c, int at, boolean forward) {
+        if (at == (forward ? c.length() : 0)) return false;
+        final WordIterator words = v instanceof android.widget.TextView ? ((android.widget.TextView) v).getWordIterator() : new WordIterator();
+        words.setCharSequence(c, forward ? at : 0, forward ? c.length() : at);
+        int to = forward ? words.following(at) : words.preceding(at);
+        if (to == java.text.BreakIterator.DONE) to = forward ? c.length() : 0;
+        c.delete(Math.min(at, to), Math.max(at, to));
+        return true;
     }
     @Override public boolean onKeyDown(View v, Editable c, int code, KeyEvent e) {
         if (code == KeyEvent.KEYCODE_DEL && backspace(v, c, code, e) || code == KeyEvent.KEYCODE_FORWARD_DEL && forwardDelete(v, c, code, e)) {

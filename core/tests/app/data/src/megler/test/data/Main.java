@@ -18848,6 +18848,7 @@ public class Main extends Activity {
         step("late-frames", () -> (detail = Edges.frames()).isEmpty());
         step("text-told", () -> (detail = Words.told(this)).isEmpty());
         step("words-taken", () -> (detail = Words.taken(this)).isEmpty());
+        step("backspace-whole", () -> (detail = Words.deleted(this)).isEmpty());
         step("menus-inflated", () -> (detail = Menus.inflated(this)).isEmpty());
     }
 

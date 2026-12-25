@@ -232,8 +232,9 @@ public final class InputMethods {
             CharSequence sel = sConn.getSelectedText(0);
             if (sel != null && sel.length() > 0) sConn.commitText("", 1);
             else {
-                CharSequence before = sConn.getTextBeforeCursor(2, 0);
-                int n = before != null && before.length() == 2 && Character.isSurrogatePair(before.charAt(0), before.charAt(1)) ? 2 : 1;
+                /* (As much as is one character to who types: an emoji whole.) */
+                CharSequence before = sConn.getTextBeforeCursor(64, android.view.inputmethod.InputConnection.GET_TEXT_WITH_STYLES);
+                int n = before == null || before.length() == 0 ? 1 : before.length() - Backspace.from(before, before.length());
                 if (before == null || before.length() == 0) { long t = android.os.SystemClock.uptimeMillis(); sConn.sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0)); sConn.sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0)); }
                 else sConn.deleteSurroundingText(n, 0);
             }

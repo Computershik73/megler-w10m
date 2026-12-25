@@ -101,7 +101,29 @@ public class BaseInputConnection implements InputConnection {
         endBatchEdit();
         return true;
     }
-    public boolean deleteSurroundingTextInCodePoints(int before, int after) { return deleteSurroundingText(before, after); }
+    /** So many characters by code points; nothing where half of a pair is on the way. */
+    public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+        final Editable c = getEditable();
+        if (c == null) return false;
+        int a = Math.min(Selection.getSelectionStart(c), Selection.getSelectionEnd(c)), b = Math.max(Selection.getSelectionStart(c), Selection.getSelectionEnd(c));
+        final int ca = getComposingSpanStart(c), cb = getComposingSpanEnd(c);
+        if (ca != -1 && cb != -1) { a = Math.min(a, Math.min(ca, cb)); b = Math.max(b, Math.max(ca, cb)); }
+        if (a < 0) return true;
+        int from = a, to = b;
+        for (int i = 0; i < before && from > 0; i++) {
+            if (Character.isHighSurrogate(c.charAt(from - 1)) || Character.isLowSurrogate(c.charAt(from - 1)) && (from < 2 || !Character.isHighSurrogate(c.charAt(from - 2)))) return true;
+            from -= Character.charCount(Character.codePointBefore(c, from));
+        }
+        for (int i = 0; i < after && to < c.length(); i++) {
+            if (Character.isLowSurrogate(c.charAt(to)) || Character.isHighSurrogate(c.charAt(to)) && (to + 1 >= c.length() || !Character.isLowSurrogate(c.charAt(to + 1)))) return true;
+            to += Character.charCount(Character.codePointAt(c, to));
+        }
+        beginBatchEdit();
+        if (to > b) c.delete(b, to);
+        if (from < a) c.delete(from, a);
+        endBatchEdit();
+        return true;
+    }
     public boolean finishComposingText() { Editable c = getEditable(); if (c != null) { removeComposingSpans(c); sendAsKeys(); } return true; }
     public int getCursorCapsMode(int req) { Editable c = getEditable(); if (c == null) return 0; int a = Selection.getSelectionStart(c); return android.text.TextUtils.getCapsMode(c, Math.max(0, a), req); }
     public ExtractedText getExtractedText(ExtractedTextRequest r, int f) { return null; }

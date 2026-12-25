@@ -15,6 +15,7 @@ import android.text.TextWatcher;
 import android.text.style.URLSpan;
 import android.view.ActionMode;
 import android.view.InputDevice;
+import android.view.KeyEvent;
 import android.view.LayoutInflater;
 import android.view.Menu;
 import android.view.MenuInflater;
@@ -119,6 +120,54 @@ final class Words {
         return bad.toString();
     }
 
+    // ---- what a Backspace takes of it
+    private static String at(EditText e, int code, int meta) {
+        final long now = SystemClock.uptimeMillis();
+        e.onKeyDown(code, new KeyEvent(now, now, KeyEvent.ACTION_DOWN, code, 0, meta));
+        return e.getText().toString();
+    }
+    private static String escaped(String s) {
+        final StringBuilder b = new StringBuilder();
+        for (int i = 0; i < s.length(); i++) if (s.charAt(i) < 0x7f && s.charAt(i) >= 0x20) b.append(s.charAt(i)); else b.append(String.format("\\u%04x", (int) s.charAt(i)));
+        return b.toString();
+    }
+    static String deleted(Context c) {
+        final StringBuilder bad = new StringBuilder();
+        final String man = "\uD83D\uDC68", woman = "\uD83D\uDC69", girl = "\uD83D\uDC67", thumb = "\uD83D\uDC4D", skin = "\uD83C\uDFFD", with = "\u200D", look = "\uFE0F", screen = "\uD83D\uDCBB",
+            de = "\uD83C\uDDE9\uD83C\uDDEA", fr = "\uD83C\uDDEB\uD83C\uDDF7", england = "\uD83C\uDFF4\uDB40\uDC67\uDB40\uDC62\uDB40\uDC65\uDB40\uDC6E\uDB40\uDC67\uDB40\uDC7F";
+        final String[][] all = {
+            { "a letter", "ab", "a" }, { "an accent before its letter", "e\u0301", "e" }, { "a pair", "a" + thumb, "a" }, { "one with its skin", "a" + thumb + skin, "a" }, { "a skin alone", "a" + skin, "a" },
+            { "a family", "a" + man + with + woman + with + girl, "a" }, { "one at work, with her skin", "a" + woman + skin + with + screen, "a" }, { "two flags", de + fr, de }, { "one and a half", de + "\uD83C\uDDEB", de },
+            { "a key's cap", "a1" + look + "\u20E3", "a" }, { "a heart that is a picture", "a\u2764" + look, "a" }, { "an eye in a bubble", "a\uD83D\uDC41" + look + with + "\uD83D\uDDE8" + look, "a" }, { "a flag of tags", "a" + england, "a" },
+            { "a line's end of two", "a\r\n", "a" }, { "a new one", "a\uD83E\uDEE1", "a" }, { "a joiner after a letter", "ab" + with, "ab" },
+        };
+        for (String[] one : all) {
+            final EditText e = new EditText(c);
+            e.setSingleLine(false);
+            e.setText(one[1]);
+            e.setSelection(one[1].length());
+            is(bad, one[0], escaped(one[2]), escaped(at(e, KeyEvent.KEYCODE_DEL, 0)));
+        }
+        final EditText e = new EditText(c);
+        e.setSingleLine(false);
+        e.setText("one two-three\nfour");
+        e.setSelection(13);
+        is(bad, "with Ctrl, a word", "one two-\\u000afour", escaped(at(e, KeyEvent.KEYCODE_DEL, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON)));
+        e.setSelection(4);
+        is(bad, "and the one after", "one -\\u000afour", escaped(at(e, KeyEvent.KEYCODE_FORWARD_DEL, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON)));
+        laid(e, 300, 100);
+        is(bad, "with Alt, the line", "four", escaped(at(e, KeyEvent.KEYCODE_DEL, KeyEvent.META_ALT_ON | KeyEvent.META_ALT_LEFT_ON)));
+        e.setText(man + with + woman + with + girl + "x");
+        e.setSelection(0);
+        is(bad, "forwards, a family", "x", escaped(at(e, KeyEvent.KEYCODE_FORWARD_DEL, 0)));
+        e.setText("a" + thumb + "b" + thumb + "c");
+        e.setSelection(4);
+        final android.view.inputmethod.InputConnection in = e.onCreateInputConnection(new EditorInfo());
+        in.deleteSurroundingTextInCodePoints(2, 1);
+        is(bad, "by code points, as a keyboard asks", "ac", escaped(e.getText().toString()));
+        return bad.toString();
+    }
+
     // ---- what is taken of it
     /* Where the text's commands would come up. */
     private static final class Room extends FrameLayout {
@@ -156,8 +205,8 @@ final class Words {
             laid(room, 400, 60);
         }
         /* The middle of a letter; and a finger or a mouse there. */
-        private float x(int offset) { return (getLayout().getPrimaryHorizontal(offset) + getLayout().getPrimaryHorizontal(offset + 1)) / 2 - 0.2f; }
-        private float y(int offset) { int l = getLayout().getLineForOffset(offset); return (getLayout().getLineTop(l) + getLayout().getLineBottom(l)) / 2f; }
+        private float x(int offset) { return getTotalPaddingLeft() + (getLayout().getPrimaryHorizontal(offset) + getLayout().getPrimaryHorizontal(offset + 1)) / 2 - 0.2f; }
+        private float y(int offset) { int l = getLayout().getLineForOffset(offset); return getTotalPaddingTop() + (getLayout().getLineTop(l) + getLayout().getLineBottom(l)) / 2f; }
         void send(int action, float x, float y, boolean mouse) {
             if (action == MotionEvent.ACTION_DOWN) down = now;
             MotionEvent.PointerProperties p = new MotionEvent.PointerProperties();
