@@ -1603,7 +1603,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
          * parts round the span its text holds -- the other copy's text's views, or a reservation of its own that the patch
          * is made in, to be swapped for the views of a text of its own. Elsewhere one reservation, as before.
          */
-        if (mg_ld_text_span(lib)) {
+        if (mg_ld_text_span(lib, src)) {
             text = held ? held : mg_ld_text_find(lib, src, lib->map_size, below, isl);
             held = NULL;
             if (text || mg_ld_text_wanted(lib, src)) lib->map = mg_ld_text_reserve(lib, text, lib->map_size, below);
@@ -1685,7 +1685,10 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
         }
         committed += hi - lo;
     }
-    if (text && !mg_ld_text_fill_own(lib, src)) goto bad;
+    if (text && !mg_ld_text_fill_own(lib, src)) {
+        *again = true;
+        goto bad;
+    }
     t_map_steps[3] = mg_time_monotonic_ns();
     lib->go = go_note(lib);
     if (lib->dyn && !in_image(lib, (mg_addr)((const u8 *)lib->dyn - lib->base), 8)) lib->dyn = NULL;
@@ -1747,22 +1750,27 @@ static bool seal_text(mg_lib *lib)
     }
     for (i = 0; i < lib->phnum; i++) {
         const ElfW(Phdr) *p = &lib->phdr[i];
-        mg_addr lo, hi;
-        int prot;
+        mg_addr lo, hi, own[2][2];
+        int prot, n = 1, k;
         if (p->p_type != PT_LOAD) continue;
         lo = MG_ALIGN_DOWN(p->p_vaddr, MG_PAGE);
         hi = MG_ALIGN_UP(p->p_vaddr + p->p_memsz, MG_PAGE);
-        /* (What its text holds has its access from the text: mg_ld_text.c. Only what follows the span is the copy's own here.) */
-        if (lib->text && lo < lib->thi) lo = lib->thi;
-        if (lo >= hi) continue;
         if ((p->p_flags & PF_X) && (p->p_flags & PF_W))
             mg_warn("ld: %s: a segment is both writable and executable; it becomes executable only, and code that rewrites itself will fault", lib->name);
         prot = (p->p_flags & PF_X) ? MG_PROT_RX : (p->p_flags & PF_W) ? MG_PROT_RW : MG_PROT_R;
-        if (prot != MG_PROT_RW && !mg_mem_protect(lib->base + lo, hi - lo, prot)) {
-            mg_err("ld: %s: cannot make a segment %s -- is the codeGeneration capability granted?", lib->name, prot == MG_PROT_RX ? "executable" : "read-only");
-            return false;
+        /* (What its text holds has its access from the text: mg_ld_text.c. Only what lies before the span and past it is the copy's own here.) */
+        own[0][0] = lo;
+        own[0][1] = hi;
+        if (lib->text) mg_ld_text_own_parts(lib, lo, hi, own, &n);
+        for (k = 0; k < n; k++) {
+            u8 *at = lib->base + own[k][0];
+            const size_t size = (size_t)(own[k][1] - own[k][0]);
+            if (prot != MG_PROT_RW && !mg_mem_protect(at, size, prot)) {
+                mg_err("ld: %s: cannot make a segment %s -- is the codeGeneration capability granted?", lib->name, prot == MG_PROT_RX ? "executable" : "read-only");
+                return false;
+            }
+            if (prot == MG_PROT_RX) mg_icache_flush(at, size);
         }
-        if (prot == MG_PROT_RX) mg_icache_flush(lib->base + lo, hi - lo);
     }
     return true;
 }

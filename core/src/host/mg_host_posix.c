@@ -545,17 +545,24 @@ bool mg_section_code_views(void)
 /*
  * A file's section for views at exact addresses (mg_host.h): the file opened to be read, whose private mappings
  * (mg_section_map_private) are the file's pages, copies of their own where written, and may be run where the file's file
- * system allows it (`exec` asks nothing more here).
+ * system allows it: tried, with `exec`, on its first page.
  */
 mg_section *mg_section_of_file(const char *path, bool exec)
 {
     struct stat st;
     mg_section *s;
     int fd;
-    (void)exec;
     if (!path || mg_path_is_foreign(path)) return NULL;
     fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
+    if (exec) {
+        void *v = mmap(NULL, 4096, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+        if (v == MAP_FAILED) {
+            close(fd);
+            return NULL;
+        }
+        munmap(v, 4096);
+    }
     if (fstat(fd, &st) != 0 || !S_ISREG(st.st_mode) || !(s = (mg_section *)calloc(1, sizeof(*s)))) {
         close(fd);
         return NULL;

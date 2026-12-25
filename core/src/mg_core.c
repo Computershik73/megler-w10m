@@ -418,7 +418,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * filled and given it, and the access made again -- whoever made it, guest code, the core or Windows' code in the process.
      * First, before anything here that takes a lock or says something: the thread may hold anything.
      */
-    if (f->kind == MG_FAULT_ACCESS && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
+    if (f->kind == MG_FAULT_ACCESS && !f->unread && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
 #if MG_ARCH_X86_64 || MG_ARCH_X86
     /*
      * A read of a thread pointer's slot through the segment as the file has it, in the app's code that no walk saw: code
@@ -686,6 +686,10 @@ static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
             }
         }
         if (mg_flag("ld-demand-audit")) mg_ld_text_audit();
+        if (f->unread) {
+            size_t n = strlen(report);
+            snprintf(report + n, sizeof(report) - n, "\n  (the page is a file's, and its bytes could not be read: a disk that fails, or a card taken out)");
+        }
         if (f->kind == MG_FAULT_ACCESS) {
             /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
             size_t n = strlen(report);

@@ -4604,6 +4604,7 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         /* fall through */
     case EXCEPTION_IN_PAGE_ERROR:
         f.kind = MG_FAULT_ACCESS;
+        f.unread = er->ExceptionCode == EXCEPTION_IN_PAGE_ERROR;
         if (er->NumberParameters >= 2) {
             f.write = er->ExceptionInformation[0] == 1;
             f.exec = er->ExceptionInformation[0] == 8;

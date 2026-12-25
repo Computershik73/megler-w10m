@@ -399,10 +399,13 @@ typedef struct mg_ld_text_info {
     bool recorded;              /* made of the record an earlier start left of its patch (mg_ld_set_record_dir) */
     int users, first_scope;
     u64 bytes, filled, own;
+    u64 shown, edited;          /* of the span, what is views of the library's file, and of that the pages the patch writes into */
 } mg_ld_text_info;
 bool mg_ld_text_info_of(const mg_lib *lib, mg_ld_text_info *out);
 /* Over every library's text: the bytes of their spans, of them filled, and what the copies beyond each text's first did not take. */
 void mg_ld_text_totals(u64 *bytes, u64 *filled, u64 *shared);
+/* Of those bytes, what is shown from the libraries' files, each once; and the pages of it the copies made their own for the patch. */
+void mg_ld_text_shown(u64 *shown, u64 *made);
 /* The texts, the largest first, as many as `cap` has room for: "libchrome.so 61 of 217 MB filled, 3 copies; ...". False for none. */
 bool mg_ld_text_describe(char *out, size_t cap);
 /*

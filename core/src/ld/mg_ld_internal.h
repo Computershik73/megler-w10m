@@ -228,6 +228,7 @@ struct mg_lib {
     mg_ld_text *text;
     bool text_made;            /* the copy that made its text (the others map it) */
     mg_addr tlo, thi;
+    mg_addr lead;              /* how far past a view's granule its first page is: as its bytes are in its file, which its text then shows (mg_ld_text.c) */
     mg_ld_part *parts;
     int nparts;
     u8 *text_seen, *text_app;
@@ -242,11 +243,12 @@ struct mg_lib {
 
 /*
  * The shared code (mg_ld_text.c), for map_library: the span [tlo, thi) of a library's image its text would hold, set in
- * lib (false: none of a view's granule); the text of another copy with these very bytes and layout, NULL for none; whether
- * this copy is to make one; its addresses reserved in parts round its text (a scratch reservation of the span for a copy
- * that makes one, else the views of `t`): NULL where they could not be had, the caller reserves them whole as before.
+ * lib with how far past a granule's edge the image is to begin (false: none of a view's granule); the text of another copy with
+ * these very bytes and layout, NULL for none; whether this copy is to make one; its addresses reserved in parts round its text
+ * (a scratch reservation of the span for a copy that makes one, else the views of `t`): NULL where they could not be had,
+ * the caller reserves them whole as before.
  */
-bool mg_ld_text_span(mg_lib *lib);
+bool mg_ld_text_span(mg_lib *lib, const lib_source *src);
 /*
  * How large the library's islands are to be where that is known without counting over its code: by a text of it in the process, or
  * by the record on disk of one an earlier start made -- a text is made of that now, *held: the library's own copy's to map as
@@ -260,12 +262,13 @@ bool mg_ld_text_wanted(mg_lib *lib, const lib_source *src);
 u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below);
 /* A copy of `t`'s: whether the segment's pages [lo, hi) (by address from base) outside its text are its own to commit and read. */
 void mg_ld_text_own_parts(const mg_lib *lib, mg_addr lo, mg_addr hi, mg_addr out[2][2], int *n);
-/* A copy of a text's, its segments read: the pages of its text with addresses of its own, and its code past the text, as the text's are. */
+/* A copy of a text's, its segments read: the pages of its text with addresses of its own, and its code outside the text, as the text's
+   are. False where it could not be read, or its file's views were refused their access: it is mapped again. */
 bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src);
 /*
  * The first copy: patched where it is mapped, the patch recorded, its text made and its span swapped for its views. False
- * only where its span was taken by another allocation in the moment it was given back for the views: the library is then
- * mapped again, at other addresses (map_library's caller).
+ * only where its span was taken by another allocation in the moment it was given back for the views, or the views of its file were
+ * refused the access its code is to have: the library is then mapped again, at other addresses (map_library's caller).
  */
 bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl);
 /* A copy of a text's: its islands, traps and counts as the first copy's patch made them. */
@@ -276,6 +279,14 @@ void mg_ld_text_release(mg_lib *lib);
 u64 mg_ld_text_span_committed(const mg_lib *lib);
 /* Tests: texts made from now on with their second granule each copy's own, as 32-bit ARM's PLT makes one (any processor). */
 void mg_ld_text_test_own(bool on);
+/* Tests: libraries shown from their files where they can be (1), or never (0: a section's copy of them); -1: as the flags say. */
+void mg_ld_text_test_straight(int on);
+/* Tests: texts filled and patched as touched on a host that refuses it for the app's code (x86_64 Windows: the core's own code alone then touches them). */
+void mg_ld_text_test_demand(bool on);
+/* Tests: the views of libraries' files are refused their access while this is on. */
+void mg_ld_text_test_refuse(bool on);
+/* Tests: how many of the pages of a copy's span do not hold what they are to (its file's bytes, the patch's, its own addresses), of *looked; -1 where it has no text or its file is gone. */
+int mg_ld_text_test_differs(const mg_lib *lib, int *looked);
 /*
  * Tests: the next `times` first copies' spans taken by an allocation of the tests' own in the moment they are given back
  * for their text's views, as another thread's mapping takes one (mg_ld_text_make); mg_ld_text_test_spans_free gives those

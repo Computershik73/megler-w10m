@@ -204,8 +204,8 @@ MG_HOSTAPI void *mg_section_map_private(mg_section *s, u64 offset, size_t size, 
  * read only otherwise. Such a view is the file's pages until a page of it is written -- which Windows charges to no
  * process's commit, where a copy of the bytes is the process's own -- and holds the file while it is mapped
  * (mg_view_holds_file). Views go no further than the file's end. NULL where the file cannot be had so (Windows: one the
- * app may not run, or another package's) or the host makes none (Darwin). Closed by mg_section_close; its views stay.
- * ART's compiled code (bionic/mg_libc_mem.c, "oat views").
+ * app may not run, or another package's; POSIX: one on a file system that runs nothing) or the host makes none (Darwin).
+ * Closed by mg_section_close; its views stay. ART's compiled code (bionic/mg_libc_mem.c, "oat views"), and libraries' (ld/mg_ld_text.c).
  */
 MG_HOSTAPI mg_section *mg_section_of_file(const char *path, bool exec);
 /*
@@ -869,6 +869,9 @@ typedef struct mg_fault {
     /* No fetch and not said to be a write, by a host that cannot say a write (qemu-user: no fault status), at an address
        that can be read: a write, where the page is one written and run by turns (mg_core.c). */
     bool write_unknown;
+    /* The page is a view of a file's, and its bytes could not be read (Windows' in-page error: a disk that fails, a card
+       taken out): an access that nothing makes good. */
+    bool unread;
     mg_addr *regs;         /* MG_REG_COUNT of them, writable; NULL where the host cannot say */
     u32 *cpsr;             /* the flags (CPSR, EFLAGS, PSTATE), writable */
 } mg_fault;

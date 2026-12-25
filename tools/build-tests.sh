@@ -1083,6 +1083,8 @@ elif [ "$MODE" = win ]; then
     APK="${MEGLER_TEST_APK:-$USERPROFILE/Downloads/Hollow_Knight_22.10.2022_LQ.apk}"
     DVM=(--dvm "$(w "$ROOT/build/guest/armeabi-v7a/dvm")")
     [ -f "$APK" ] && DVM+=(--dvm-apk "$APK")
+    # (Guest libraries of this processor's, which this build maps and looks at and does not run: core/tests/mg_tests.c, text_from_file.)
+    [ -f "$ROOT/build/guest/x86_64/libt_text16k.so" ] && export MG_TESTS_GUEST_LIBS="$(w "$ROOT/build/guest/x86_64")"
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
     step "rm -rf $(q "$OUT/scratch") && $(q "$T" - "$(w "$OUT/scratch")" "${DVM[@]}" ${EXTRA[@]+"${EXTRA[@]}"})"
     if [ "$LIBCORE" = 1 ]; then

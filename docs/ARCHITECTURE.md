@@ -1134,6 +1134,43 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   (`mg_mem_set_before_system_read`). Not on x86_64 Windows, whose exceptions are laid
   over System V's red zone, and not for a library of Go's, whose goroutines' stacks are
   a few kilobytes: their texts are filled whole when made.
+- **Straight from its file.** Where a library lies in its file as it is to lie in
+  memory -- stored in its APK on a page's edge (zipalign), or a file of its own -- the
+  views are not a section's but the file's (`mg_section_of_file`, `straight_make`), as
+  Linux's linker maps a library: charged to nobody, brought in by the system as they
+  are touched and dropped by it when memory is short. A section is charged to the app
+  whole as it is made, filled or not: of the 286 MB Viber used on a Lumia 735, whose
+  limit is 390 (195 in the background), 89 were its libraries', 33 of them filled
+  (0.1.0.989), and each page was filled at a fault of its own, which cost the start as
+  well. Only the pages the patch writes into are a copy's own: made writable, which
+  makes a page of such a view a copy as it is written, the patch's bytes and the copy's
+  own addresses put in, and made code again (`edit_pages`), as the copy is mapped: 394
+  of `libart.so`'s 1188 pages, 7 of the 17283 of the WebView's library. Not at a first
+  touch, as a section's pages are filled: a rewritten PLT entry at a page's end reads
+  its thunk's address from the next page, and while one thread made that page another
+  would read the file's own word there and jump to it. So no granule is private to a
+  copy for its absolute words any more, and a library shown whole needs nothing of the
+  fault handler.
+  - A view begins on 64 KB in the file as in memory on Windows, and an APK keeps a
+    library on a page's edge. The image therefore begins as far past a granule's edge
+    as its bytes do in the file (`straight_lead`, `mg_lib.lead`): a library's base is on
+    a page's edge, as on Android, no longer on 64 KB. The span is what lies between the
+    first such edge in the image and the last below its writable pages; the pages before
+    it are the copy's own memory, as those after it always were.
+  - Read-only segments may lie at several distances from their places in the file (lld
+    puts each a page further on): the file is shown where most of their bytes lie, and
+    the granules left have a section, of their own size, filled as touched
+    (`granule_shown`, `slot`).
+  - As before are a library deflated in its APK or stored off a page's edge, one that is
+    patched in more than three quarters of its pages (half, where a section could not be
+    filled as touched: x86_64 Windows, a library of Go's), and any on a host
+    that makes no such section (Darwin) or lets no such page run: refused their access,
+    the library is mapped again and copied (`straight_refused`). The flag
+    `ld-no-file-views` leaves it out for all.
+  - The app's file stays open and mapped while the library is loaded. Removed, it is
+    moved aside as before; written over with `O_TRUNC`, which Windows refuses for a
+    mapped file, it is moved aside too and one of its name made
+    (`mg_host_win32.c`, `mapped_anew`).
 - **A library that is a file of its own** is read where it is, a piece at a time,
   through a handle the loader keeps for its fills (`lib_source.fh`,
   `open_lib_file`): it was read whole into a buffer, and an app's own file (not the
@@ -1144,10 +1181,8 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   "native libraries 55 MB"). As Linux's linker maps the file, a write over a
   library loaded changes what is filled of it later; a file deleted stays readable
   through the handle (`mg_path_unlink` moves a file in use aside). Its text is the
-  copy's own (no CRC-32 known: not shared with another scope's copy), and its
-  section is charged whole as any text's (see Commit below): what it saves is the
-  memory of the pages never touched and the buffer. `test_shared_text` loads
-  `libt_text.so` by its path, deletes the file and runs it.
+  copy's own (no CRC-32 known: not shared with another scope's copy).
+  `test_shared_text` loads `libt_text.so` by its path, deletes the file and runs it.
 - **A library its APK has deflated** (an app that Android's installer extracts
   the libraries of) is read from the file it was written out to in the app's
   library folder (`mg_ld_place_libs`, `mg_ld_note_placed`, `open_placed`), known
@@ -1216,7 +1251,8 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   reservation (`android_dlopen_ext`, Chromium's linker on 32-bit) keeps its private
   copy: that reservation is not the loader's to cut.
 - The flag `ld-private-copies` keeps every copy private, to compare; the flag
-  `ld-no-demand` fills every text whole when it is made.
+  `ld-no-demand` fills every text whole when it is made; the flag `ld-no-file-views`
+  shows none from its file.
 - **What a page fault does here.** The fault handler asks the loader first
   (`mg_ld_text_fault`, before anything that takes a lock or says something):
   the copy's span is found in a list read with no lock, the page filled under
@@ -1242,7 +1278,8 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   "ld: libX.so was being linked: a thread of the app's that acts on its pages
   waited N ms for that to end".
 - **Commit.** Windows 10 Mobile has no pagefile, and what an app commits is
-  what it may use. A text's section is committed whole when it is made, and
+  what it may use. Views of a library's file are not committed at all, but for
+  the pages made a copy's own. A text's section is committed whole when it is made, and
   charged to the process that makes it (its "shared commit": a 200 MB section,
   +200 MB at once, on Windows 11) -- once for every copy; its pages take
   memory only as they are filled. The copies' views are mapped read and
@@ -1262,10 +1299,13 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
 - **What is said.** The first copy: "ld: libX.so: N KB of its code and read-only
   data in a section its copies in other scopes share, filled as it is
   touched"; another copy: "N KB of text shared with scope S's copy (M KB of it
-  filled so far), K KB its own"; the memory line, "native libraries N MB, and
-  their code and read-only data X MB filled of Y MB, Z MB more mapped by their
-  copies in other scopes", and a line of its own of the largest texts ("java:
-  memory: libraries' code: libX.so N KB of M KB filled as touched, C copies").
+  filled so far), K KB its own"; one shown from its file: "N KB of its M KB of code
+  and read-only data are views of its file, P pages of them made the app's own for
+  the patch". The memory line, "native libraries N MB, and
+  their code and read-only data X MB filled of Y MB (V MB are their files' own
+  pages, but for W KB the patch changed), Z MB more mapped by their copies in
+  other scopes", and a line of its own of the largest texts ("java: memory:
+  libraries' code: libX.so N KB of M KB its own, the rest its file's, C copies").
 
 `mg_tests` checks it with `libt_text.so` (`guest/t_text.c`: 96 functions a
 page each, 128 KB of read-only data, a thread-pointer read on a page of its own
@@ -1277,6 +1317,12 @@ with 4 KB of private memory of its own (8 KB on 32-bit ARM: its PLT's
 granule), and runs on what the first filled, nothing more read; each copy's
 end gives its views back, and the text goes with the last; a third copy, of a
 text of its own again, is run by eight threads at once from its first touch.
+All of it runs twice: with the library off a page's edge in its APK, its text a
+section, and on one, its text views of the APK. `test_text_from_file` has
+libraries at each of the sixteen places an APK can have them on Windows, each
+page compared with the file and the patch (`mg_ld_text_test_differs`), in a copy
+of the process too, and the views refused their access; MSVC's build of the tests,
+which runs no guest code, maps the x86_64 libraries and looks at them.
 
 An island is the library's own bit of executable memory, within a branch's reach
 (16 MB) of its text: the thread-pointer trampolines, the PLT thunks, and a stub for

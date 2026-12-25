@@ -2305,6 +2305,42 @@ static bool stored_apk(const char *path, const char *const *names, const u8 *con
     return ok;
 }
 
+/*
+ * An APK of one stored entry whose bytes begin `pages` pages into it, as zipalign leaves an uncompressed library (its local
+ * header's extra field is the padding; at most 16, 64 KB).
+ */
+static bool aligned_apk(const char *path, const char *name, const u8 *data, u32 size, u32 pages)
+{
+    const u16 nl = (u16)strlen(name);
+    const u32 begin = pages * MG_PAGE, crc = (u32)crc32(crc32(0L, Z_NULL, 0), data, (uInt)size);
+    size_t at = 0, cd;
+    u8 *z = (u8 *)mg_alloc((size_t)begin + size + 46 + nl + 22);
+    bool ok;
+    mg_wr32(z, 0x04034b50u); mg_wr16(z + 4, 20);
+    mg_wr32(z + 14, crc); mg_wr32(z + 18, size); mg_wr32(z + 22, size);
+    mg_wr16(z + 26, nl); mg_wr16(z + 28, (u16)(begin - 30 - nl));
+    memcpy(z + 30, name, nl);
+    memcpy(z + begin, data, size);
+    at = cd = (size_t)begin + size;
+    mg_wr32(z + at, 0x02014b50u); mg_wr16(z + at + 4, 20); mg_wr16(z + at + 6, 20);
+    mg_wr32(z + at + 16, crc); mg_wr32(z + at + 20, size); mg_wr32(z + at + 24, size); mg_wr16(z + at + 28, nl);
+    memcpy(z + at + 46, name, nl);
+    at += 46 + nl;
+    mg_wr32(z + at, 0x06054b50u); mg_wr16(z + at + 8, 1); mg_wr16(z + at + 10, 1); mg_wr32(z + at + 12, (u32)(at - cd)); mg_wr32(z + at + 16, (u32)cd);
+    at += 22;
+    ok = mg_file_write_all(path, z, at);
+    free(z);
+    return ok;
+}
+
+/* Whether the host shows the file so that it may be run (mg_section_of_file). */
+static bool file_runs(const char *path)
+{
+    mg_section *s = mg_section_of_file(path, true);
+    mg_section_close(s);
+    return s != NULL;
+}
+
 /* Whether a file holds exactly these bytes. */
 static bool file_is(const char *dir, const char *name, const u8 *data, size_t size)
 {
@@ -14475,8 +14511,11 @@ static MG_HOSTCB void slot_racer(void *arg)
  * first copy's), filling the pages at its own addresses; the first runs on what it filled; each copy's end gives back its
  * views, and the text goes with the last. Then a third copy, of a text of its own again, run by eight threads at once from
  * its first touch.
+ *
+ * `from_file`: the library lies in its APK as zipalign leaves one, and its text is views of the APK itself ("straight from the
+ * file"), each copy's own only the pages the patch writes into; else it lies off a page's edge there, and its text is a section's.
  */
-static void test_shared_text(const char *libdir, const char *scratch)
+static void shared_text(const char *libdir, const char *scratch, bool from_file)
 {
     static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
     char *apk = mg_sprintf("%s/text.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
@@ -14494,7 +14533,7 @@ static void test_shared_text(const char *libdir, const char *scratch)
     u64 commit[3][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 } };
     bool charged = mg_mem_commit_charge(&commit[0][0], &commit[0][1]);
     mg_ld_text_totals(&bytes0, &filled0, &shared0);
-    say("guest library: libt_text.so's code shared by its copies in two scopes");
+    say("guest library: libt_text.so's code shared by its copies in two scopes%s", from_file ? ", views of its APK" : "");
     if (!mg_section_code_views()) {
         /* (iOS: a view of vm_map's copy is the section as it was when made, and a text is filled after its views are.) */
         say("  (not here: the host has no copy-on-write views of a section that show what is written to it later)");
@@ -14511,14 +14550,20 @@ static void test_shared_text(const char *libdir, const char *scratch)
     }
     data[0] = file;
     sizes[0] = (u32)size;
-    CHECK(stored_apk(apk, names, data, sizes, 1));
+    CHECK(from_file ? aligned_apk(apk, names[0], file, (u32)size, 3) : stored_apk(apk, names, data, sizes, 1));
+    if (from_file && !file_runs(apk)) {
+        say("  (not here: the host shows no file so that it may be run)");
+        goto out;
+    }
     CHECK(mg_ld_add_service_apk(apk, 60) && mg_ld_add_service_apk(apk, 61));
     previous = mg_ld_set_scope(60);
     a = mg_ld_load("libt_text.so");
     mg_ld_set_scope(previous);
     CHECK(a && mg_ld_init(a));
     if (!a) goto out;
-    CHECK(mg_ld_text_info_of(a, &ia) && !ia.shared && ia.users == 1 && ia.first_scope == 60 && ia.demand == demand);
+    /* (Views of the APK have nothing to be filled as touched: the patched pages are made as each copy is mapped.) */
+    CHECK(mg_ld_text_info_of(a, &ia) && !ia.shared && ia.users == 1 && ia.first_scope == 60 && ia.demand == (demand && !from_file));
+    CHECK(from_file ? ia.shown == ia.bytes && ia.edited && ia.edited < ia.bytes / 8 && ia.filled == ia.edited : !ia.shown);
     /* Loaded and its constructors run: of its pages only what relocation and the symbol tables touched is filled. */
     loaded = ia.filled;
     CHECK(!demand || loaded < ia.bytes / 4);
@@ -14544,6 +14589,8 @@ static void test_shared_text(const char *libdir, const char *scratch)
             (int)((i64)(commit[2][0] - commit[1][0]) / 1024), (int)((i64)(commit[2][1] - commit[1][1]) / 1024));
         CHECK((i64)(commit[2][0] - commit[1][0]) < (i64)(ib.bytes / 4));
         CHECK(commit[1][1] == (u64)-1 || (i64)(commit[2][1] - commit[1][1]) < (i64)(ib.bytes / 4));
+        /* (Views of the APK are charged to nobody.) */
+        CHECK(!from_file || commit[1][1] == (u64)-1 || (i64)(commit[1][1] - commit[0][1]) < (i64)(ib.bytes / 4));
     }
     /* The second copy's code is views of the first's text: as much address space as views, none of it its own memory. */
     say("  the text %u KB, the second copy's own %u KB of it; views %u KB more, the copy's private memory %u KB", (unsigned)(ib.bytes >> 10),
@@ -14558,7 +14605,7 @@ static void test_shared_text(const char *libdir, const char *scratch)
      * listed before its base was known), and Edge's renderer ended at its first touch of a page the browser had not filled
      * (0.1.0.819). And what the report says of a page of it.
      */
-    if (demand) {
+    if (demand && !from_file) {
         char why[600];
         const u8 *at = (const u8 *)FN(b, void *(*)(void), "tx_ctr");
         CHECK(mg_ld_text_explain((mg_addr)at, (mg_addr)at, false, true, why, sizeof(why)) > 0);
@@ -14570,10 +14617,18 @@ static void test_shared_text(const char *libdir, const char *scratch)
     CHECK_INT(text_calls(b), 0);
     CHECK(mg_ld_text_info_of(b, &ib));
     say("  the second copy run first: %u KB of the text filled once loaded, %u KB once it ran", (unsigned)(loaded >> 10), (unsigned)(ib.filled >> 10));
-    CHECK(!demand || ib.filled >= loaded + 96 * MG_PAGE);
-    /* The first runs on what the second filled: nothing more read. */
+    CHECK(from_file ? ib.filled == 2 * ib.edited : !demand || ib.filled >= loaded + 96 * MG_PAGE);
+    /* The first runs on what the second filled: nothing more read. (Of the APK's views each has the patched pages of its own.) */
     CHECK_INT(text_calls(a), 0);
     CHECK(mg_ld_text_info_of(a, &ia) && ia.filled == ib.filled);
+    /* And every page of both is the file's with the patch in it. */
+    {
+        int seen = 0, wrong = mg_ld_text_test_differs(a, &seen), seen_b = 0, wrong_b = mg_ld_text_test_differs(b, &seen_b);
+        say("  every page of the two compared with the library's file and its patch: %d and %d, %d and %d differ", seen, seen_b, wrong, wrong_b);
+        CHECK_INT(wrong, 0);
+        CHECK_INT(wrong_b, 0);
+        CHECK(seen >= 100 && seen_b == seen);
+    }
     /*
      * The second copy's end: its views and reservations given back, the text kept for the first. (Its views to the kilobyte:
      * the text's writable view that fills go through is a granule, or less at the span's end, wherever the last fill was.)
@@ -14582,7 +14637,7 @@ static void test_shared_text(const char *libdir, const char *scratch)
     n = mg_ld_unload_scope(61, libs, 8);
     CHECK_INT(n, 1);
     mg_ld_release_unloaded(libs, n);
-    CHECK_INT((int)(views1 - mg_views_kb()), (int)((ib.bytes - ib.own) >> 10));
+    CHECK_INT((int)(views1 - mg_views_kb()), (int)((ib.bytes - (ib.own - ib.edited)) >> 10));      /* (its patched pages are in views too) */
     CHECK(mg_ld_text_info_of(a, &ia) && ia.users == 1);
     CHECK_INT(text_calls(a), 0);
 unload:
@@ -14684,7 +14739,7 @@ unload:
      * A library that is a file of the app's, loaded by its path (System.load, as Facebook's SoLoader loads libcoldstart.so,
      * 35 MB, from lib-compressed): read where it is, not into a buffer of its size, and its code filled as touched from the
      * file, not a private copy of all of it (0.1.0.877) -- even once the file is deleted, as SoLoader may delete what it
-     * unpacked: the loader's handle keeps it.
+     * unpacked: the loader's handle keeps it. (A file begins on a page's edge: views of it, or, told not to, a section.)
      */
     {
         char *dir = mg_sprintf("%s/by-path", scratch), *own = mg_sprintf("%s/by-path/libt_text.so", scratch);
@@ -14699,8 +14754,9 @@ unload:
         /* (Where nothing is filled as touched, x86_64 Windows, a private copy as before: no text.) */
         memset(&ia, 0, sizeof(ia));
         memset(&ib, 0, sizeof(ib));
-        CHECK(!c || mg_ld_text_info_of(c, &ia) == demand);
-        CHECK(!demand || (!ia.shared && ia.users == 1 && ia.demand));
+        CHECK(!c || mg_ld_text_info_of(c, &ia) == (demand || from_file));
+        CHECK(!demand || (!ia.shared && ia.users == 1 && ia.demand == !from_file));
+        CHECK(!!ia.shown == from_file);
         if (c) {
             say("  a copy loaded by its path: %u KB of its text filled once loaded, its private memory %u KB", (unsigned)(ia.filled >> 10),
                 (unsigned)((mg_ld_image_bytes() - images1) >> 10));
@@ -14709,7 +14765,7 @@ unload:
             CHECK_INT(text_calls(c), 0);
             CHECK(!demand || mg_ld_text_info_of(c, &ib));
             say("  and %u KB once it ran, its file deleted meanwhile", (unsigned)(ib.filled >> 10));
-            CHECK(!demand || ib.filled >= ia.filled + 96 * MG_PAGE);
+            CHECK(!demand || (from_file ? ib.filled == ib.edited : ib.filled >= ia.filled + 96 * MG_PAGE));
             n = mg_ld_unload_scope(63, libs, 8);
             CHECK_INT(n, 1);
             mg_ld_release_unloaded(libs, n);
@@ -14727,6 +14783,16 @@ out:
     free(file);
     free(apk);
     free(path);
+}
+
+static void test_shared_text(const char *libdir, const char *scratch)
+{
+    int k;
+    for (k = 0; k < 2; k++) {
+        mg_ld_text_test_straight(k);
+        shared_text(libdir, scratch, k == 1);
+    }
+    mg_ld_text_test_straight(-1);
 }
 
 #if MG_ARCH_ARM32
@@ -14768,11 +14834,13 @@ static void text_out(int scope)
  * another scope's copy beside it; patched anew all the same, it is found to be what the record says. A record with a byte
  * wrong, or cut short, is not taken and is made again; and so for a library that is a file of its own, by its size and
  * times: written anew, its record is made anew. (Tens of kilobytes: libt_text.so is smaller than what a record is kept of otherwise.)
+ * `from_file`: its text views of the APK, where it lies as zipalign leaves it; else a section's.
  */
-static void test_text_records(const char *libdir, const char *scratch)
+static void text_records(const char *libdir, const char *scratch, bool from_file)
 {
     static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
-    char *apk = mg_sprintf("%s/records.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/ld-cache", scratch), *last = NULL, *record;
+    char *apk = mg_sprintf("%s/records.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/ld-cache%s", scratch, from_file ? "-file" : ""),
+         *last = NULL, *record;
     size_t size = 0, n = 0;
     u8 *file = mg_file_read_all(path, &size), *b;
     const u8 *data[1];
@@ -14781,8 +14849,9 @@ static void test_text_records(const char *libdir, const char *scratch)
     mg_ld_text_info info, other;
     mg_lib *lib, *second;
     u8 *hold = NULL, *at;
-    int agreed = 0, differed = 0, k;
-    say("guest library: libt_text.so's patch kept on disk for the next start");
+    int agreed0 = 0, differed0 = 0, agreed = 0, differed = 0, k;
+    say("guest library: libt_text.so's patch kept on disk for the next start%s", from_file ? ", its code views of its APK" : "");
+    mg_ld_text_test_records_counted(&agreed0, &differed0);
     if (!mg_section_code_views() || !file) {
         say("  (left out: no views of a section run code here, or no libt_text.so)");
         goto out;
@@ -14790,11 +14859,12 @@ static void test_text_records(const char *libdir, const char *scratch)
     mg_ld_text_totals(&bytes0, &filled0, &shared0);
     data[0] = file;
     sizes[0] = (u32)size;
-    CHECK(stored_apk(apk, names, data, sizes, 1));
+    CHECK(from_file ? aligned_apk(apk, names[0], file, (u32)size, 7) : stored_apk(apk, names, data, sizes, 1));
     mg_ld_set_record_dir(dir);
     mg_ld_text_test_record_from(1);
     lib = text_in(70, apk, &info);
-    CHECK(lib && !info.recorded && !info.shared && info.demand);
+    CHECK(lib && !info.recorded && !info.shared && info.demand == !from_file);
+    CHECK(from_file ? info.shown == info.bytes : !info.shown);
     if (!lib) goto out;
     at = lib->base;
     text_out(70);
@@ -14808,8 +14878,14 @@ static void test_text_records(const char *libdir, const char *scratch)
     /* (Where the first was, something else: the words of its own addresses are another's now.) */
     hold = (u8 *)mg_mem_reserve_at((u8 *)MG_ALIGN_DOWN((mg_addr)at, (mg_addr)65536), 65536);
     lib = text_in(71, apk, &info);
-    CHECK(lib && info.recorded && !info.shared && info.users == 1 && info.demand);
+    CHECK(lib && info.recorded && !info.shared && info.users == 1 && info.demand == !from_file);
     CHECK(lib && (!hold || lib->base != at));
+    CHECK(from_file ? info.shown == info.bytes : !info.shown);
+    if (lib) {
+        int seen = 0;
+        CHECK_INT(mg_ld_text_test_differs(lib, &seen), 0);
+        CHECK(seen > 100);
+    }
     second = text_in(72, apk, &other);
     CHECK(second && other.shared && other.users == 2);
     if (second) text_out(72);
@@ -14825,8 +14901,29 @@ static void test_text_records(const char *libdir, const char *scratch)
     if (lib) text_out(73);
     mg_ld_text_test_records_checked(false);
     mg_ld_text_test_records_counted(&agreed, &differed);
-    CHECK_INT(agreed, 1);
-    CHECK_INT(differed, 0);
+    CHECK_INT(agreed - agreed0, 1);
+    CHECK_INT(differed - differed0, 0);
+    /* Loaded where the app says (android_dlopen_ext), its code a private copy: nothing is kept of the text its record could make. */
+    {
+        enum { RANGE = 1 << 20 };
+        u8 *range = (u8 *)mg_mem_reserve(RANGE);
+        char why[200] = "";
+        int previous;
+        CHECK(range && mg_mem_commit(range, RANGE, MG_PROT_RW) && mg_mem_protect(range, RANGE, MG_PROT_NONE));
+        CHECK(!mg_ld_scope_open(83) && mg_ld_add_service_apk(apk, 83) && mg_ld_scope_open(83));
+        previous = mg_ld_set_scope(83);
+        lib = range ? mg_ld_load_placed("libt_text.so", range, RANGE, false, false, why, sizeof(why)) : NULL;
+        mg_ld_set_scope(previous);
+        CHECK(lib && lib->placed && !lib->text && mg_ld_init(lib));
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        CHECK(bytes == bytes0 && filled == filled0);
+        if (lib) {
+            CHECK_INT(text_calls(lib), 0);
+            text_out(83);
+        }
+        CHECK(!mg_ld_scope_open(83));
+        if (range) mg_mem_release(range, RANGE);
+    }
     /* A byte of it wrong, then half of it gone: patched, and its record there again. */
     for (k = 0; b && k < 2; k++) {
         if (!k) b[n / 2] ^= 0x40;
@@ -14866,6 +14963,7 @@ static void test_text_records(const char *libdir, const char *scratch)
             mg_ld_set_scope(previous);
             memset(&info, 0, sizeof(info));
             CHECK(lib && mg_ld_init(lib) && mg_ld_text_info_of(lib, &info) && info.recorded == (k == 1));
+            CHECK(!!info.shown == from_file);
             if (lib) CHECK_INT(text_calls(lib), 0);
             if (lib) {
                 int gone = mg_ld_unload_scope(80 + k, libs, 8);
@@ -14890,6 +14988,16 @@ out:
     free(apk);
     free(path);
     free(dir);
+}
+
+static void test_text_records(const char *libdir, const char *scratch)
+{
+    int k;
+    for (k = 0; k < 2; k++) {
+        mg_ld_text_test_straight(k);
+        text_records(libdir, scratch, k == 1);
+    }
+    mg_ld_text_test_straight(-1);
 }
 #endif
 
@@ -14943,7 +15051,7 @@ static void test_placed_library(const char *libdir, const char *scratch)
         mg_ld_set_scope(previous);
         CHECK(one && two && mg_ld_init(one) && mg_ld_init(two) && mg_ld_text_info_of(one, &a) && mg_ld_text_info_of(two, &b));
         say("  %s: %u KB of its %u KB of code and data filled once loaded", k ? "inflated" : "from its file", (unsigned)(a.filled >> 10), (unsigned)(a.bytes >> 10));
-        CHECK(a.demand == (demand && !k) && (!a.demand || a.filled < a.bytes / 3) && b.shared && b.users == 2);
+        CHECK((a.shown ? !k && !a.demand : a.demand == (demand && !k)) && (!a.demand || a.filled < a.bytes / 3) && b.shared && b.users == 2);
         if (one) CHECK_INT(text_calls(one), 0);
         if (two) CHECK_INT(text_calls(two), 0);
         for (previous = 0; previous < 2; previous++) {
@@ -18632,6 +18740,136 @@ static void test_host_fork(void)
     mg_hproc_close(child);
 }
 
+/*
+ * A library shown straight from its APK wherever zipalign may have put it there (ld/mg_ld_text.c, "straight from the file"): a view begins on
+ * 64 KB in a file as in memory on Windows, so the image begins as far past a granule's edge as its bytes do in the APK -- each
+ * of the sixteen pages such a distance can be, and libt_text16k.so too, whose code lies 12 KB further on than its read-only
+ * data has it: what of it the file does not show is a section's. It runs, every page of it holds the file's bytes and the
+ * patch's, and nothing of it is left once it goes. Then with the section's pages filled as they are touched, on a host that
+ * does not let the app's code fault so (x86_64 Windows): only looked at, by the core's own code, in a copy of the process too.
+ * A build that runs no guest code (MSVC's) looks at all of them so: Windows' own views, faults and copies are what it is there for.
+ */
+static void test_text_from_file(const char *libdir, const char *scratch)
+{
+    static const char *const k_libs[] = { "libt_text.so", "libt_text16k.so" };
+    const u32 views0 = mg_views_kb();
+    const u64 images0 = mg_ld_image_bytes();
+    int which, k;
+    say("guest library: shown straight from its APK, wherever it lies there");
+    if (!mg_section_code_views()) {
+        say("  (not here: the host's copies of a library are copies of its code)");
+        return;
+    }
+    mg_ld_text_test_straight(1);
+    for (which = 0; which < 2; which++) {
+        char *path = mg_sprintf("%s/%s", libdir, k_libs[which]), *name = mg_sprintf("lib/" MG_APK_ABI "/%s", k_libs[which]);
+        size_t size = 0;
+        u8 *file = mg_file_read_all(path, &size);
+        u64 shown = 0, bytes = 0, most = 0;
+        int ran = 0;
+        CHECK(file != NULL);
+        for (k = 1; file && k <= 18; k += MG_VIEW_GRANULE == MG_PAGE && k < 16 ? 5 : 1) {
+            /* (The seventeenth: a place again, what the section has of it filled as touched whatever the host. The last: the views refused their
+               access, as on a host that lets no file's code run after all, and the library mapped again as it was before.) */
+            const bool touched = k == 17, refused = k == 18;
+            const u32 pages = touched || refused ? 9 : (u32)k;       /* (There the span holds the patched pages on every processor.) */
+            char *apk = mg_sprintf("%s/from-file-%d-%d.apk", scratch, which, k);
+            mg_lib *lib, *libs[4];
+            mg_ld_text_info info;
+            int previous, n, seen = 0, wrong;
+            CHECK(aligned_apk(apk, name, file, (u32)size, pages));
+            if (!file_runs(apk)) {
+                say("  (not here: the host shows no file so that it may be run)");
+                mg_path_remove(apk, NULL);
+                free(apk);
+                break;
+            }
+            CHECK(mg_ld_add_service_apk(apk, 89));
+            previous = mg_ld_set_scope(89);
+            if (touched) mg_ld_text_test_demand(true);
+            mg_ld_text_test_refuse(refused);
+            lib = mg_ld_load(k_libs[which]);
+            mg_ld_text_test_refuse(false);
+            mg_ld_text_test_straight(1);
+            mg_ld_set_scope(previous);
+            CHECK(lib != NULL);
+            if (lib && refused) {
+                CHECK(mg_ld_text_info_of(lib, &info) && !info.shown);
+                CHECK_INT(mg_ld_text_test_differs(lib, &seen), 0);
+#if MG_GUEST_CODE
+                CHECK(mg_ld_init(lib));
+                CHECK_INT(text_calls(lib), 0);
+#endif
+                n = mg_ld_unload_scope(89, libs, 4);
+                CHECK_INT(n, 1);
+                mg_ld_release_unloaded(libs, n);
+            } else if (lib) {
+#if MG_GUEST_CODE
+                if (!touched) CHECK(mg_ld_init(lib));
+#endif
+                CHECK(mg_ld_text_info_of(lib, &info) && info.shown > 0 && info.shown <= info.bytes);
+                CHECK(!touched || (info.demand == (info.shown < info.bytes) && info.edited > 0));
+                /* libt_text.so's one read-only segment is all shown; and the other's code or data, whichever is more. */
+                CHECK(which ? info.shown * 2 >= info.bytes : info.shown == info.bytes);
+                CHECK_INT((int)(((mg_addr)lib->base + lib->vmin) % MG_VIEW_GRANULE), (int)lib->lead);
+                CHECK_INT((int)(((mg_addr)lib->base + lib->tlo) % MG_VIEW_GRANULE), 0);
+                CHECK(lib->tlo - lib->vmin < MG_VIEW_GRANULE && lib->thi > lib->tlo);
+                /* In a copy of the process its views are the parent's, the patched pages with them, and what is not filled yet is filled there. */
+                if (touched && !g_package_selftest) {
+                    mg_hproc child = 0;
+                    u32 host_id = 0;
+                    char why[200];
+                    int st = -1, r;
+                    mg_ld_text_fork(true, false);
+                    r = mg_host_fork(&child, &host_id, why, sizeof(why));
+                    if (r == 0) {
+                        int here = 0;
+                        mg_ld_text_fork(false, true);
+                        st = mg_ld_text_test_differs(lib, &here);
+                        mg_host_exit_now((st == 0 && here >= 100 ? 7 : 9) << 8);
+                    }
+                    mg_ld_text_fork(false, false);
+                    CHECK_INT(r, 1);
+                    if (r == 1) {
+                        CHECK(mg_hproc_ended(child, 20000000000ull, &st));
+                        CHECK_INT(st, 7 << 8);
+                        mg_hproc_close(child);
+                    } else {
+                        say("  no copy of the process: %s", why);
+                    }
+                    CHECK(mg_ld_text_info_of(lib, &info) && info.filled - info.edited <= (info.bytes - info.shown) / 2);
+                }
+                wrong = mg_ld_text_test_differs(lib, &seen);
+                if (wrong) say("  %s %u pages into its APK: %d of its %d pages are not what they are to be", k_libs[which], (unsigned)pages, wrong, seen);
+                CHECK_INT(wrong, 0);
+#if MG_GUEST_CODE
+                if (!touched) CHECK_INT(text_calls(lib), 0);
+#endif
+                CHECK(!touched || (mg_ld_text_info_of(lib, &info) && info.filled >= info.edited));
+                shown += info.shown;
+                bytes += info.bytes;
+                if (info.edited > most) most = info.edited;
+                ran++;
+                n = mg_ld_unload_scope(89, libs, 4);
+                CHECK_INT(n, 1);
+                mg_ld_release_unloaded(libs, n);
+            }
+            mg_ld_text_test_demand(false);
+            CHECK_INT((int)mg_views_kb(), (int)views0);
+            CHECK(mg_ld_image_bytes() == images0);
+            mg_path_remove(apk, NULL);
+            free(apk);
+        }
+        if (ran)
+            say("  %s at %d places: %u KB of its code and read-only data each time, %u of them the APK's pages, at most %u KB made its own for the patch",
+                k_libs[which], ran, (unsigned)(bytes / ran >> 10), (unsigned)(shown / ran >> 10), (unsigned)(most >> 10));
+        free(file);
+        free(path);
+        free(name);
+    }
+    mg_ld_text_test_straight(-1);
+}
+
 int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, void *user)
 {
     bool can_run;
@@ -18785,6 +19023,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 #endif
         if (libdir) {
             GROUP("guest", test_guest(libdir, scratch));
+            GROUP("text_from_file", test_text_from_file(libdir, scratch));
             GROUP("guest_sqlite", test_guest_sqlite(libdir, scratch));
             GROUP("app", test_app(libdir));
             GROUP("dvm", test_dvm(libdir, scratch, true));
@@ -18804,6 +19043,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 #else
     (void)can_run;
     say("(this build runs no guest code -- MSVC's x64 build, Windows' convention: the guest-code tests are skipped)");
+    /* (But a library is mapped, patched and looked at, where its folder is named: tools/build-tests.sh.) */
+    if (getenv("MG_TESTS_GUEST_LIBS") && getenv("MG_TESTS_GUEST_LIBS")[0])
+        GROUP("text_from_file", test_text_from_file(getenv("MG_TESTS_GUEST_LIBS"), scratch));
     GROUP("dvm", test_dvm(libdir, scratch, false));
 #endif
     /* What the libraries still loaded (Android's libcore's among them, with --dvm-android) have filled of their code (ld/mg_ld_text.c). */

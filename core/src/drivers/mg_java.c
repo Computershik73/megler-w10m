@@ -3114,26 +3114,29 @@ static void meter_census(const addr_reading *addr_cached)
 {
     u64 process = mg_mem_usage();
     mg_dvm_stats s;
-    char mem[1500];
+    char mem[1700];
     mg_dvm_get_stats(&s);
     mem[0] = 0;
     if (process) {
         /* And the parts of it the core can name: the Java heap's memory, the DEX files, what madvise has given back. */
         mg_dvm_heap_info hi;
-        u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0;
+        u64 dex_read = 0, dex_viewed = 0, given = 0, again = 0, anon = 0, files = 0, cached = 0, text = 0, text_filled = 0, text_shared = 0, text_shown = 0,
+            text_made = 0;
         u32 caches = 0, compactions = 0, dex_out_files = 0;
         u64 dex_left_out = 0, dex_copied = 0, bitmap_bytes = 0, big_bytes = 0;
         u32 bitmaps = 0, bigs, oat_views = 0;
         u64 oat_bytes = 0;
-        char code[160], commit[120], compacted[64], dex_out[120], fitted[80], oat[96];
+        char code[260], commit[120], compacted[64], dex_out[120], fitted[80], oat[96];
         u64 commit_private = 0, commit_shared = 0, compacted_bytes = 0;
         mg_dvm_heap_stats(&hi);
         /* (Their code and read-only data, in sections their copies share and filled as touched, ld/mg_ld_text.c: not in the line's own memory.) */
         mg_ld_text_totals(&text, &text_filled, &text_shared);
+        mg_ld_text_shown(&text_shown, &text_made);
         code[0] = 0;
         if (text)
-            snprintf(code, sizeof(code), ", and their code and read-only data %u MB filled of %u MB, %u MB more mapped by their copies in other scopes",
-                     (unsigned)(text_filled >> 20), (unsigned)(text >> 20), (unsigned)(text_shared >> 20));
+            snprintf(code, sizeof(code), ", and their code and read-only data %u MB filled of %u MB (%u MB are their files' own pages, but for %u KB the patch changed), "
+                     "%u MB more mapped by their copies in other scopes", (unsigned)(text_filled >> 20), (unsigned)(text >> 20), (unsigned)(text_shown >> 20),
+                     (unsigned)(text_made >> 10), (unsigned)(text_shared >> 20));
         mg_dvm_dex_memory(&dex_read, &dex_viewed);
         /* (And the bitmaps' pixels, and the core's big blocks at the top of the addresses: mg_base.c, "big blocks".) */
         mg_java_gfx_stats(&bitmap_bytes, &bitmaps);
