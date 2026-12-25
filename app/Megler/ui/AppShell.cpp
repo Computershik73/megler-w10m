@@ -446,16 +446,19 @@ void AppShell::refreshChrome() {
     setVisible(navigationBar_, !full);
     setVisible(tabBar_, !full);
     const bool canGoBack = stack.pages.size() > 1;
-    titleText_.Text(hs(page->title()));
+    // (Only a title that is another: XAML lays a text out again that is given again, and this comes four times a second.)
+    if (const hstring title = hs(page->title()); titleText_.Text() != title) titleText_.Text(title);
     setVisible(backButton_, canGoBack);
     titleText_.Margin(ThicknessHelper::FromLengths(canGoBack ? 4 : 16, 0, 8, 0));
     auto item = page->toolbarItem();
     if (toolbarHost_.Content() != item) toolbarHost_.Content(item);
+    if (backShown_ == int(canGoBack)) return;
     try {
         using winrt::Windows::UI::Core::AppViewBackButtonVisibility;
         using winrt::Windows::UI::Core::SystemNavigationManager;
         SystemNavigationManager::GetForCurrentView().AppViewBackButtonVisibility(
             canGoBack ? AppViewBackButtonVisibility::Visible : AppViewBackButtonVisibility::Collapsed);
+        backShown_ = canGoBack;
     } catch (...) {
     }
 }
@@ -530,6 +533,7 @@ void AppShell::selectTab(int tab) {
 }
 
 void AppShell::poll() {
+    const auto began = std::chrono::steady_clock::now();
     try {
         // Under the screen saver one of Megler's own pages is not looked at: it is not refreshed (it is again, and its chrome,
         // the moment the saver goes: AppShell::refreshChrome through the saver's word). The player's refresh goes on: it
@@ -616,6 +620,7 @@ void AppShell::poll() {
     } catch (const std::exception& e) {
         shellLog::write(std::string("ui: refresh failed: ") + e.what());
     }
+    if (saver_) saver_->polled(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()));
 }
 
 void AppShell::updateDisplayRequest() {

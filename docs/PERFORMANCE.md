@@ -536,6 +536,15 @@ the portal among it).
 7. *Megler's own watchers woke an idle process*: the main thread's sampler 200 times a second, the processor's profile and
    the watch of starved threads 40 each, on screen or not. Now 50, 10 and 4 while there is nothing to see
    (01b63028, 1b59e27b, 25b8fdd4).
+8. *A progress ring nobody saw* (found 2026-12-25, in every Megler until 0.1.0.989). Over a still page the screen saver's
+   lines gave the shell's own UI thread 10 to 22% of a core (Android's Settings, Facebook, Instagram Lite, WeChat: two
+   minutes with nothing drawn) and Megler's Library after an Update All 20 to 30%; the threads the profile does not know,
+   the shell's, had 63 to 83% of what the process took. The player's ring under the busy overlay was left active when the
+   overlay was collapsed at the app's first picture, and the Library's bar of the work on the apps when its card was: XAML
+   goes on with such an animation at every frame. Measured on a PC with Windows' own XAML (a ring of 36, five seconds each,
+   the UI thread's cycles): shown 205 million, under a collapsed parent 192, stopped 0.1; a bar 340, 319, 0.1; a page taken
+   out of the window 0.6; the same text set four times a second 63, the timer alone 24 to 41. They are stopped with what
+   hides them now (`setRunning`, ui/Theme.h), and the saver's lines say what the shell's polls take of the UI thread.
 
 **The lines that say it from 0.1.0.891 on** (each window, beside the old ones; their form, the numbers made up):
 

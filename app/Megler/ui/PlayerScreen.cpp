@@ -299,13 +299,14 @@ public:
         auto busy = vstack(14);
         busy.HorizontalAlignment(HorizontalAlignment::Center);
         busy.VerticalAlignment(VerticalAlignment::Center);
-        ProgressRing ring;
-        ring.IsActive(true);
-        ring.Width(36);
-        ring.Height(36);
-        ring.Foreground(brush(p.accentText));
-        ring.HorizontalAlignment(HorizontalAlignment::Center);
-        add(busy, ring);
+        // (Its ring runs while the overlay is up and no longer: showBusy.)
+        busyRing_ = ProgressRing();
+        busyRing_.IsActive(true);
+        busyRing_.Width(36);
+        busyRing_.Height(36);
+        busyRing_.Foreground(brush(p.accentText));
+        busyRing_.HorizontalAlignment(HorizontalAlignment::Center);
+        add(busy, busyRing_);
         busyText_ = text("", font::subheadline, weightMedium(), p.secondaryLabel);
         busyText_.HorizontalAlignment(HorizontalAlignment::Center);
         busyText_.TextAlignment(TextAlignment::Center);
@@ -821,6 +822,7 @@ private:
         const bool stopping = snap.state == session::State::running && snap.stopRequested;
         const bool up = !ended && (!started_ || waitingForPicture || stopping);
         setVisible(busyOverlay_, up);
+        setRunning(busyRing_, up);
         busyUp_ = up;
         if (!up && started_ && pictures > 0 && !firstPictureSaid_) {
             firstPictureSaid_ = true;
@@ -2475,6 +2477,7 @@ private:
     SwapChainPanel panel_{nullptr};
     Grid touchLayer_{nullptr};
     Grid busyOverlay_{nullptr};
+    ProgressRing busyRing_{nullptr};
     TextBlock busyText_{nullptr};
     Button closeWhileBusy_{nullptr};
     Grid menuOverlay_{nullptr};

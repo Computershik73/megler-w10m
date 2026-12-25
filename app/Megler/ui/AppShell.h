@@ -214,6 +214,7 @@ private:
     bool windowVisible_ = true, windowActive_ = true;   // Megler's window seen, and in front (the screen saver's)
     bool saverOverApp_ = false;                         // the page under the saver last polled was an app's window
     bool covered_ = false;                              // the app was last told the saver covers it (updateCovered)
+    int backShown_ = -1;                                // the window's own Back button: shown (1) or not (0), as Windows was last told
     winrt::Windows::Foundation::Point pointerAt_{-1, -1}; // where the mouse last moved to: one that stays put is no input
     bool singleAppOpened_ = false;  // an app's own package: its app has been opened (shell/AppPackage.h)
     bool foldersPublished_ = false; // Megler: its added folders listed for the separate apps (ui/SharedFolders.h)

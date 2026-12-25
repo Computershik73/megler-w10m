@@ -44,6 +44,8 @@ public:
     /// At every poll (UI thread). `eligible`: one of Megler's own screens is in front while Megler keeps the display on;
     /// `over`, what that screen is, for the log. Shows the saver once its time has come; while it is up, says what it costs.
     void poll(bool eligible, const std::string& over);
+    /// One of the shell's polls is over (AppShell::poll), and took this long: said beside what the process took.
+    void polled(uint64_t microseconds) { ++polls_, polling_ += microseconds; }
     /// Shown at once, whatever the clock says (the flag ui-saver).
     void show(const std::string& why);
     /// Taken away, the screen as it was. `why` for the log.
@@ -59,8 +61,9 @@ public:
 private:
     struct Cpu {
         uint64_t at = 0, process = 0, thread = 0; // ms of the clock; ms of the processor, the process's and this thread's
+        uint64_t polls = 0, polling = 0;          // the shell's polls so far, and the microseconds they took
     };
-    static Cpu cpuNow();
+    Cpu cpuNow() const;
     static std::string cpuBetween(const Cpu& from, const Cpu& to);
 
     void build();
@@ -91,6 +94,7 @@ private:
     uint64_t idleSampled_ = 0; // the clock's since() idleFrom_ was taken for
     uint64_t nextReport_ = 0;  // ms of the clock
     int reports_ = 0;
+    uint64_t polls_ = 0, polling_ = 0;
     bool mouseSeen_ = false;
     winrt::Windows::Foundation::Point mouseAt_{};
     screenSaver::Motion motion_;

@@ -101,8 +101,8 @@ public:
         // minutes (a Lumia 650's, from 574 to 610).
         updateText_ = text("", font::bodyMedium, weightNormal(), p.onSurface);
         updateText_.TextWrapping(TextWrapping::Wrap);
+        // (This bar and the one of the work on the apps run while they are shown: refresh.)
         updateBar_ = ProgressBar();
-        updateBar_.IsIndeterminate(true);
         updateBar_.Foreground(brush(p.primary));
         updateBar_.Background(brush(p.secondaryContainer));
         updateBar_.Margin(ThicknessHelper::FromLengths(0, 12, 0, 0));
@@ -178,7 +178,6 @@ public:
         workText_ = text("", font::bodyMedium, weightNormal(), p.onSurface);
         workText_.TextWrapping(TextWrapping::Wrap);
         workBar_ = ProgressBar();
-        workBar_.IsIndeterminate(true);
         workBar_.Foreground(brush(p.primary));
         workBar_.Background(brush(p.secondaryContainer));
         workBar_.Margin(ThicknessHelper::FromLengths(0, 12, 0, 0));
@@ -238,6 +237,7 @@ public:
         const std::string failed = updating.empty() ? appPackage::selfUpdateFailure() : std::string();
         setVisible(updateCard_, !updating.empty() || !failed.empty());
         setVisible(updateBar_, !updating.empty());
+        setRunning(updateBar_, !updating.empty());
         const std::string shown = updating.empty() ? failed : updating;
         if (!shown.empty() && shown != updateShown_) {
             updateShown_ = shown;
@@ -273,7 +273,7 @@ public:
         const int percent = working.empty() ? separateApps::compiling().percent : -1;
         if (working.empty()) working = separateApps::compilingLine();
         setVisible(workCard_, !working.empty());
-        workBar_.IsIndeterminate(percent < 0);
+        setRunning(workBar_, !working.empty() && percent < 0);
         if (percent >= 0) workBar_.Value(percent);
         if (!working.empty() && narrow(std::wstring(workText_.Text())) != working) workText_.Text(hs(working));
 
