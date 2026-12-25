@@ -153,7 +153,9 @@
 # (mg_tests --xaac, core/tests/mg_codec_tests.c): xHE-AAC with MPEG-D DRC and
 # AAC stereo, mono (in one channel) and 5.1 from core/tests/app/data/assets,
 # the PCM the same to the bit with the DRC decoder's memory fitted to the
-# stream and as libxaac estimates it, and that memory.
+# stream and as libxaac estimates it, and that memory. And libvpx's decoders
+# of VP9 and VP8 likewise (mg_tests --vpx), each picture held against
+# ffmpeg's own decoder's.
 #
 # The arm and arm64 builds run a Unity "game" through the Unity driver in a
 # process of its own (mg_tests --unity, unity-test.apk of
@@ -509,6 +511,9 @@ if [ "$MODE" = arm ]; then
     # libxaac's decoder on its own: the streams of the data app (xHE-AAC with DRC, AAC stereo, mono, 5.1).
     job xaac "" "libxaac's decoder on the data app's streams"
     step "$Q --xaac '$WROOT/core/tests/app/data/assets'"
+    # libvpx's decoders of VP9 and VP8 on their own, their pictures held against ffmpeg's decoder's.
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "$Q --vpx '$WROOT/core/tests/app/data/assets'"
     # The Unity "game" through the Unity driver (an app runs once in a process: a process of its own).
     job unity "" "the Unity test game"
     note "the Unity test game (build/guest/armeabi-v7a/unity-test.apk), through megler_run"
@@ -867,6 +872,8 @@ elif [ "$MODE" = arm64 ]; then
     step "rm -rf $WB/scratch-unity && qemu-aarch64 $WB/mg_tests --unity '$WROOT/build/guest/arm64-v8a/unity-test.apk' $WB/scratch-unity; s=\$?; rm -rf $WB/scratch-unity; exit \$s"
     job xaac "" "libxaac's decoder on the data app's streams"
     step "qemu-aarch64 $WB/mg_tests --xaac '$WROOT/core/tests/app/data/assets'"
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "qemu-aarch64 $WB/mg_tests --vpx '$WROOT/core/tests/app/data/assets'"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore with arm64-v8a's natives"
       note "$AGAIN, with arm64-v8a's natives (build/android9/root-arm64-v8a)"
@@ -1214,6 +1221,8 @@ PY
     # libxaac's decoder on its own, as on ARM.
     job xaac "" "libxaac's decoder on the data app's streams"
     step "$(q "$T" --xaac "$(w "$ROOT/core/tests/app/data/assets")")"
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "$(q "$T" --vpx "$(w "$ROOT/core/tests/app/data/assets")")"
     # Bundles of split APKs, unpacked as the shell unpacks them: the test app's and the real ones in build/bundles.
     job bundles "" "bundles of split APKs unpacked"
     step "rm -rf $(q "$OUT/scratch-bundles") && $(q "$T" --bundles "$(w "$ROOT/build/guest/java")" "$(w "$OUT/scratch-bundles")" "$(w "$ROOT/build/bundles")"); s=\$?; rm -rf $(q "$OUT/scratch-bundles"); exit \$s"

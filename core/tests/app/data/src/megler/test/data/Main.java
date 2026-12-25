@@ -6832,8 +6832,8 @@ public class Main extends Activity {
                 hevc = "IOException";
             }
             detail = "count=" + count + " " + names + "avc=" + found + " create=" + made + " hevc=" + hevc;
-            return count == 7 && ("c2.megler.avc.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder "
-                    + "c2.megler.flac.decoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
+            return count == 9 && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
+                    + "c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder c2.megler.flac.decoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });
         /*
@@ -9056,6 +9056,9 @@ public class Main extends Activity {
      *   libxaac said 2 channels and gave half of each frame;
      * - "codec-xhe": xHE-AAC (xhe.mgau, libxaac's own encoder made it), decoded by libxaac in the core: a block of 2048
      *   frames for each packet, and sound, not silence;
+     * - "codec-vp9", "codec-vp8": vp9.mgau and vp8.mgau, which the stand-in does not decode: libvpx does, in the core. No
+     *   csd; the pictures on a Surface over a SurfaceTexture as "codec-avc"'s, then a flush and the last twelve again, from
+     *   their key frame. The decoders are found for their types, software as Android's own are;
      * - "codec-avc-full": units queued with no output taken until dequeueInputBuffer says to try again, which it must say
      *   before all 24 are in, with eight pictures or more waiting (a decoder fills, as Android's do, and players pace
      *   themselves by that); with the waiting ones released it takes input again, and every picture comes out in order.
@@ -9081,6 +9084,38 @@ public class Main extends Activity {
             detail = out + " shown=" + Integer.toHexString(pixel) + " grey=" + grey;
             return out.inOrder(0, 24) && out.ended && out.formats == 1 && out.format.getInteger(android.media.MediaFormat.KEY_WIDTH) == s.width
                     && out.format.getInteger(android.media.MediaFormat.KEY_HEIGHT) == s.height && pixel == (0xFF000000 | grey << 16 | grey << 8 | grey);
+        });
+        for (final String kind : new String[] { "vp9", "vp8" }) step("codec-" + kind, () -> {
+            Stream s = Stream.read(getAssets(), kind + ".mgau");
+            android.media.MediaFormat f = s.format(false);
+            String found = new android.media.MediaCodecList(android.media.MediaCodecList.REGULAR_CODECS).findDecoderForFormat(f);
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(s.mime);
+            /* (API 29's members: by reflection.) */
+            boolean software = (Boolean) android.media.MediaCodecInfo.class.getMethod("isSoftwareOnly").invoke(codec.getCodecInfo())
+                    && !(Boolean) android.media.MediaCodecInfo.class.getMethod("isHardwareAccelerated").invoke(codec.getCodecInfo());
+            android.media.MediaCodecInfo.CodecProfileLevel[] levels = codec.getCodecInfo().getCapabilitiesForType(s.mime).profileLevels;
+            android.graphics.SurfaceTexture texture = new android.graphics.SurfaceTexture(false);
+            texture.setDefaultBufferSize(s.width, s.height);
+            android.view.Surface surface = new android.view.Surface(texture);
+            codec.configure(f, surface, null, 0);
+            codec.start();
+            Decoded all = new Decoded(), after = new Decoded();
+            feed(codec, s, 0, s.samples.size(), true, all, true);
+            android.graphics.Bitmap shown = (android.graphics.Bitmap) texture.getClass().getMethod("meglerFront").invoke(texture);
+            int pixel = shown == null ? 0 : shown.getPixel(s.width / 2, s.height / 2), grey = Math.min(255, (298 * (16 + 8 * 23 - 16) + 128) >> 8);
+            codec.flush();
+            feed(codec, s, 12, s.samples.size(), true, after, false);
+            String name = codec.getName();
+            codec.release();
+            surface.release();
+            texture.release();
+            detail = found + " software=" + software + " " + all + " after a flush: " + after + " shown=" + Integer.toHexString(pixel) + " grey=" + grey + " levels=" + levels.length + "/" + levels[0].profile + "/"
+                    + levels[0].level;
+            return ("c2.android." + kind + ".decoder").equals(found) && found.equals(name) && software && all.inOrder(0, 24) && all.ended && all.formats == 1
+                    && all.format.getInteger(android.media.MediaFormat.KEY_WIDTH) == s.width && all.format.getInteger(android.media.MediaFormat.KEY_HEIGHT) == s.height
+                    && after.inOrder(12, 12) && after.ended && Math.abs((pixel & 255) - grey) <= 4 && Math.abs((pixel >> 16 & 255) - grey) <= 4
+                    /* (Level 4, 1080p at 30, for VP9; VP8's versions are no measure.) */
+                    && levels.length == 1 && levels[0].profile == 1 && levels[0].level == (kind.equals("vp9") ? 64 : 1);
         });
         step("codec-avc-flush", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");

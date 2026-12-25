@@ -516,7 +516,7 @@ typedef struct megler_media_host {
  * An app that plays video or music through android.media.MediaCodec
  * (ExoPlayer does, and apps that use MediaCodec themselves) reads the file
  * itself and hands the decoder one sample at a time: an access unit of H.264
- * or H.265 (one picture), a packet of AAC or MP3. The layer takes the samples
+ * or H.265 (one picture), a frame of VP9 or VP8, a packet of AAC or MP3. The layer takes the samples
  * in all the forms Android lets an app hand them over -- start codes or
  * length prefixes, parameter sets in the stream or apart from it as the
  * codec-specific data, ADTS headers or none -- and asks the shell for the
@@ -525,13 +525,17 @@ typedef struct megler_media_host {
  *
  *   supports      whether a decoder of this kind (MEGLER_CODEC_*) is there.
  *                 Asked when an app first lists the decoders (MediaCodecList),
- *                 once for each kind; the app is shown those that are.
+ *                 once for each kind; the app is shown those that are. AAC,
+ *                 VP9 and VP8 it is shown whatever the answer: the layer has
+ *                 decoders of its own for them (libxaac, libvpx), whose pictures
+ *                 it draws from memory.
  *   open          a decoder for `format`, or NULL. Pictures: `width` and
  *                 `height` are what the app said (0 when it did not), and
  *                 `config` is the stream's parameter sets in Annex-B (each NAL
  *                 unit after a start code 00 00 00 01) -- SPS and PPS for
  *                 H.264, VPS, SPS and PPS for H.265 -- or nothing when the app
- *                 has not given them yet. Sound: `sample_rate` and `channels`
+ *                 has not given them yet, and for VP9 and VP8, which have none.
+ *                 Sound: `sample_rate` and `channels`
  *                 are the stream's (never 0), and `config` is AAC's
  *                 AudioSpecificConfig (always there for AAC: the layer makes
  *                 one when the app gave none) or, for MP3, nothing.
@@ -539,7 +543,9 @@ typedef struct megler_media_host {
  *                 one access unit in Annex-B; the first after open and after
  *                 each flush has the parameter sets in front of its slices
  *                 (the layer puts them there when the app's did not have
- *                 them), and a later one has them when they change. AAC: one
+ *                 them), and a later one has them when they change. VP9, VP8:
+ *                 a frame, or the frames of a VP9 superframe, as they are in
+ *                 the file. AAC: one
  *                 raw access unit, no ADTS header. MP3: one or more whole
  *                 frames. True when it was taken (what it decodes to may come
  *                 out later); false when the decoder failed on it, which the
@@ -574,7 +580,7 @@ typedef struct megler_media_host {
  *                 app has sought to a key frame).
  *   close         the decoder is done with.
  *   limits        optional: how large and how fast the pictures of a kind's
- *                 decoder (H.264, H.265) may be on this device, as a phone's
+ *                 decoder (H.264, H.265, VP9, VP8) may be on this device, as a phone's
  *                 media_codecs.xml says it for its own: true with *limits
  *                 filled, false when the shell cannot say. `max_width` x
  *                 `max_height` is the largest picture, the longer side first
@@ -624,7 +630,7 @@ typedef struct megler_media_host {
  * is listed then, and an app that asks for one is told there is none, as on
  * a phone without them.
  */
-enum { MEGLER_CODEC_H264 = 1, MEGLER_CODEC_H265 = 2, MEGLER_CODEC_AAC = 3, MEGLER_CODEC_MP3 = 4 };
+enum { MEGLER_CODEC_H264 = 1, MEGLER_CODEC_H265 = 2, MEGLER_CODEC_AAC = 3, MEGLER_CODEC_MP3 = 4, MEGLER_CODEC_VP9 = 5, MEGLER_CODEC_VP8 = 6 };
 enum { MEGLER_CODEC_NV12 = 1, MEGLER_CODEC_RGBA = 2, MEGLER_CODEC_BGRA = 3, MEGLER_CODEC_GPU = 4 };
 enum { MEGLER_CODEC_BT601 = 1, MEGLER_CODEC_BT709 = 2 };
 

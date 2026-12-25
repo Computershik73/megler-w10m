@@ -2,10 +2,11 @@
 """
 Writes the compressed streams the decoders' tests feed to MediaCodec, as an app's extractor would hand them over:
 one access unit (a picture) or one packet (of sound) at a time, each with its time, and the codec-specific data
-apart from them. Made with ffmpeg (libx264, libx265, its own AAC encoder, libmp3lame) and kept in the repository;
+apart from them. Made with ffmpeg (libx264, libx265, libvpx, its own AAC encoder, libmp3lame) and kept in the repository;
 nothing here runs during a build.
 
     python tools/media-test-streams.py [output folder]     (core/tests/app/data/assets unless told)
+    python tools/media-test-streams.py --vpx [output folder]
     python tools/media-test-streams.py --speed <folder>
 
   avc.mgau    H.264 Main, 168 x 94 (coded 176 x 96, so the decoder has a picture to crop), 30 pictures a second,
@@ -18,6 +19,13 @@ nothing here runs during a build.
               that changes its size (adaptive streaming does) goes on with.
   hevc.mgau   the same pictures as avc.mgau as H.265 Main (libx265), VPS, SPS and PPS together as csd-0.
   hevc10.mgau the same as H.265 Main 10, ten bits a sample (Y = 64 + 32 N of 1023), which decoders hand out as P010.
+  vp9.mgau, vp8.mgau  the pictures of avc.mgau as VP9 and VP8 (libvpx), a key frame every 12 pictures, no codec-specific
+              data; VP9's with frames that are only referred to (alternate references), each in one packet with the next.
+  vp9-odd.mgau  VP9, 175 x 143, 20 pictures of ffmpeg's moving test picture with noise over it, alternate references too:
+              a picture whose sides are odd, with every kind of block. What each picture is to the bit, as ffmpeg's own
+              decoder of VP9 has it (which is not libvpx's), is in vpx-crc.txt: the CRC-32 of its I420, one a line's word.
+  vp9-tiles.mgau  VP9, 1040 x 66, 8 such pictures in four columns of tiles, which a decoder's threads share out.
+  vp8-odd.mgau  VP8, 175 x 143, 20 such pictures.
   aac.mgau    AAC LC, 44100 Hz, stereo, half a second of a 440 Hz tone (made at half of full scale, and 3 dB less in
               each channel once ffmpeg makes it stereo: 8192 RMS): raw access units (the ADTS headers taken off) and the
               AudioSpecificConfig as csd-0.
@@ -45,6 +53,7 @@ win) and not kept in the repository:
   speed-avc-720p.mgau     H.264 High, 1280 x 720, 60 pictures, three B-pictures between references, an IDR a second
   speed-avc-1080p.mgau    the same at 1920 x 1080
   speed-hevc-1080p.mgau   H.265 Main at 1920 x 1080
+  speed-vp9-720p.mgau, speed-vp9-1080p.mgau  VP9 at 1.5 and 2.7 Mbit/s, YouTube's rates, in four columns of tiles
 
 The file: "MGMEDIA1", the MIME type in 32 bytes (zero-padded), then little-endian u32 width, height, sample rate,
 channels and the number of records; then each record: u32 flags (MediaCodec's: 1 key frame, 2 codec-specific
@@ -135,6 +144,50 @@ def video(name, mime, encoder, params, nal_type, config_types, drop_types, width
     write(name, mime, width, height, 0, 0, csd + records)
 
 
+def vpx(name, mime, encoder, params, width, height, count, source):
+    """VP9 or VP8 by libvpx: a packet a picture; the CRC-32 of each picture as ffmpeg's own decoder has it."""
+    with tempfile.TemporaryDirectory() as tmp:
+        ivf = os.path.join(tmp, "v.ivf")
+        run("ffmpeg", "-v", "error", "-y", "-f", "lavfi", "-i", source, "-frames:v", str(count), "-pix_fmt", "yuv420p", "-c:v", encoder, *params, "-f", "ivf", ivf)
+        data = open(ivf, "rb").read()
+        if struct.unpack("<HH", data[12:16]) != (width, height):
+            raise SystemExit("%s: the encoder made %dx%d of %dx%d" % ((name,) + struct.unpack("<HH", data[12:16]) + (width, height)))
+        sums = subprocess.run(["ffmpeg", "-v", "error", "-i", ivf, "-f", "framehash", "-hash", "CRC32", "-pix_fmt", "yuv420p", "-"], check=True,
+                              capture_output=True, text=True).stdout
+    records, at = [], struct.unpack("<H", data[6:8])[0]
+    while at + 12 <= len(data):
+        size, pts = struct.unpack("<IQ", data[at:at + 12])
+        frame = data[at + 12:at + 12 + size]
+        # (VP9: a key frame's first byte has frame_type 0 after the marker, the profile and show_existing_frame; VP8: bit 0 clear.)
+        key = not (frame[0] & 1) if encoder == "libvpx" else not (frame[0] & 0x0C)
+        records.append((FLAG_KEY if key else 0, pts * 1000000 // 30, frame))
+        at += 12 + size
+    write(name, mime, width, height, 0, 0, records)
+    crcs = [line.split(",")[-1].strip() for line in sums.splitlines() if line and not line.startswith("#")]
+    if len(crcs) != count or len(records) != count:
+        raise SystemExit("%s: %d packets, %d pictures of %d" % (name, len(records), len(crcs), count))
+    return crcs
+
+
+def vpx_all():
+    os.makedirs(OUT, exist_ok=True)
+    vp9, vp8 = "video/x-vnd.on2.vp9", "video/x-vnd.on2.vp8"
+    grey = "nullsrc=s=168x94:r=30,format=yuv420p,geq=lum='16+8*N':cb=128:cr=128"
+    keys = ["-g", "12", "-keyint_min", "12", "-auto-alt-ref", "1", "-lag-in-frames", "8"]
+    vpx("vp9.mgau", vp9, "libvpx-vp9", ["-crf", "20", "-b:v", "0", *keys], 168, 94, 24, grey)
+    vpx("vp8.mgau", vp8, "libvpx", ["-crf", "10", "-b:v", "1M", "-g", "12", "-keyint_min", "12"], 168, 94, 24, grey)
+    # (Cut out of a larger picture before its chroma is halved: ffmpeg's own sources round an odd side down.)
+    noisy = "testsrc2=s=1280x720:r=30,noise=alls=12:allf=t,format=yuv444p,crop=%d:%d:0:0:exact=1,format=yuv420p"
+    lines = [
+        ("vp9-odd.mgau", vpx("vp9-odd.mgau", vp9, "libvpx-vp9", ["-b:v", "250k", "-auto-alt-ref", "1", "-lag-in-frames", "12"], 175, 143, 20, noisy % (175, 143))),
+        ("vp9-tiles.mgau", vpx("vp9-tiles.mgau", vp9, "libvpx-vp9", ["-b:v", "700k", "-tile-columns", "2", "-row-mt", "1"], 1040, 66, 8, noisy % (1040, 66))),
+        ("vp8-odd.mgau", vpx("vp8-odd.mgau", vp8, "libvpx", ["-b:v", "250k"], 175, 143, 20, noisy % (175, 143))),
+    ]
+    with open(os.path.join(OUT, "vpx-crc.txt"), "w", newline="\n") as f:
+        for name, crcs in lines:
+            f.write(name + " " + " ".join(crcs) + "\n")
+
+
 def adts_frames(data):
     i = 0
     while i + 7 <= len(data):
@@ -220,6 +273,9 @@ def speed(folder):
     video("speed-hevc-1080p.mgau", "video/hevc", "libx265",
           ["-preset", "fast", "-crf", "28", "-x265-params", "log-level=error:bframes=3:keyint=30:min-keyint=30:scenecut=0"],
           lambda u: (u[0] >> 1) & 0x3F, (32, 33, 34), (35, 39, 40), 1920, 1080, 60, "testsrc2=s=1920x1080:r=30")
+    for w, h, rate in ((1280, 720, "1500k"), (1920, 1080, "2700k")):
+        vpx("speed-vp9-%dp.mgau" % h, "video/x-vnd.on2.vp9", "libvpx-vp9", ["-b:v", rate, "-deadline", "realtime", "-cpu-used", "6", "-row-mt", "1", "-tile-columns", "2",
+                                                                            "-g", "30"], w, h, 60, "testsrc2=s=%dx%d:r=30,noise=alls=8:allf=t" % (w, h))
 
 
 def xhe(encoder):
@@ -261,6 +317,10 @@ def main():
     if len(sys.argv) > 2 and sys.argv[1] == "--speed":
         speed(sys.argv[2])
         return
+    if len(sys.argv) > 1 and sys.argv[1] == "--vpx":
+        OUT = sys.argv[2] if len(sys.argv) > 2 else os.path.join(ROOT, "core", "tests", "app", "data", "assets")
+        vpx_all()
+        return
     if len(sys.argv) > 2 and sys.argv[1] == "--xhe":
         OUT = sys.argv[3] if len(sys.argv) > 3 else os.path.join(ROOT, "core", "tests", "app", "data", "assets")
         xhe(sys.argv[2])
@@ -288,6 +348,7 @@ def main():
             "-write_xing", "0", "-id3v2_version", "0", "-f", "mp3", mp3)
         records = [(FLAG_KEY, k * 1152 * 1000000 // 44100, f) for k, f in enumerate(mp3_frames(open(mp3, "rb").read()))]
         write("mp3.mgau", "audio/mpeg", 0, 0, 44100, 2, records)
+    vpx_all()
 
 
 main()

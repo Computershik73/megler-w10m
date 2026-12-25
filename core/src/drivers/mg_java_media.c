@@ -20,6 +20,8 @@
  * - AAC that Windows' decoder does not decode (xHE-AAC, AAC-LD, AAC-ELD: any audio object type but LC and HE-AAC v1
  *   and v2) is decoded here, by libxaac (xaac/mg_xaac.h), as is any AAC where the shell has no AAC decoder: its frames
  *   wait here, each with its packet's time, until Java takes them. The format's DRC keys go to it (setDrc).
+ * - VP9 and VP8, which every Android phone decodes: a frame a buffer, handed on as it is. Where the shell has no decoder of
+ *   them they are decoded here, by libvpx (vpx/mg_vpx.h), into pictures in memory; neither has pictures out of order.
  *
  * A frame handed to Java (nextFrame) is the shell's picture, kept until freeFrame; renderFrame turns it into the
  * Bitmap that MediaCodec then draws into the app's Surface. Sound is 16-bit, one or two channels.
@@ -38,6 +40,8 @@
 
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
+#include "../mg_core.h"
+#include "../vpx/mg_vpx.h"
 #include "../xaac/mg_xaac.h"
 #include "mg_java_gfx.h"
 
@@ -56,8 +60,17 @@ void mg_java_media_set_host(const megler_codec_host *host)
 
 static const char *kind_name(int kind)
 {
-    return kind == MEGLER_CODEC_H264 ? "H.264" : kind == MEGLER_CODEC_H265 ? "H.265" : kind == MEGLER_CODEC_AAC ? "AAC" : kind == MEGLER_CODEC_MP3 ? "MP3" : "?";
+    return kind == MEGLER_CODEC_H264 ? "H.264" : kind == MEGLER_CODEC_H265 ? "H.265" : kind == MEGLER_CODEC_AAC ? "AAC" : kind == MEGLER_CODEC_MP3 ? "MP3"
+         : kind == MEGLER_CODEC_VP9  ? "VP9"
+         : kind == MEGLER_CODEC_VP8  ? "VP8"
+                                     : "?";
 }
+
+/* VP9 and VP8: libvpx's where the shell has no decoder of them. */
+static bool is_vpx(int kind) { return kind == MEGLER_CODEC_VP9 || kind == MEGLER_CODEC_VP8; }
+
+/* "an H.264 decoder", "a VP9 decoder": for the log. */
+static const char *article(int kind) { return is_vpx(kind) ? "a" : "an"; }
 
 /* MIME types are compared as Android compares them, without regard to case. */
 static bool same_type(const char *a, const char *b)
@@ -72,6 +85,8 @@ static int kind_of(const char *mime)
     if (!mime) return 0;
     if (same_type(mime, "video/avc")) return MEGLER_CODEC_H264;
     if (same_type(mime, "video/hevc")) return MEGLER_CODEC_H265;
+    if (same_type(mime, "video/x-vnd.on2.vp9")) return MEGLER_CODEC_VP9;
+    if (same_type(mime, "video/x-vnd.on2.vp8")) return MEGLER_CODEC_VP8;
     if (same_type(mime, "audio/mp4a-latm")) return MEGLER_CODEC_AAC;
     if (same_type(mime, "audio/mpeg")) return MEGLER_CODEC_MP3;
     return 0;
@@ -105,7 +120,7 @@ static void blob_free(blob *b)
 }
 
 struct mg_mframe {
-    void *picture;                     /* the shell's */
+    void *picture;                     /* the shell's; NULL for a picture decoded here (libvpx's), whose memory follows the frame's */
     megler_codec_picture p;
     struct mg_mframe *next;
 };
@@ -139,6 +154,8 @@ struct mg_mcodec {
     mg_xaac *xaac;
     mg_xaac_drc drc;
     struct mg_mpcm *pcm, **pcm_tail;
+    /* VP9 and VP8 through libvpx instead of the shell's decoder. */
+    mg_vpx *vpx;
 };
 
 /* A frame of sound decoded in the core (libxaac's), until Java takes it. */
@@ -367,12 +384,59 @@ static void put_params(mg_mcodec *c, blob *out)
 
 static int params_needed(const mg_mcodec *c) { return c->kind == MEGLER_CODEC_H265 ? HAS_VPS | HAS_SPS | HAS_PPS : HAS_SPS | HAS_PPS; }
 
+static bool host_supports(int kind) { return g_host.open && g_host.push && g_host.supports && g_host.supports(g_host.user, kind); }
+
+/* libvpx's decoder of VP9 or VP8, in the core. */
+static bool vpx_open(mg_mcodec *c)
+{
+    c->vpx = mg_vpx_open(c->kind == MEGLER_CODEC_VP9, 0);
+    if (c->vpx) mg_info("media codec: a %s decoder of libvpx's (%s), for %dx%d", kind_name(c->kind), mg_vpx_version(), c->width, c->height);
+    return c->vpx != NULL;
+}
+
+/* A sample through it: its picture, copied out as NV12, waits for Java at once (VP9 and VP8 have none out of order). */
+static void vpx_push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us)
+{
+    mg_vpx_picture pic;
+    mg_mframe *f;
+    size_t luma, row;
+    bool shown;
+    c->pushed++;
+    if (!mg_vpx_decode(c->vpx, d, n, &pic, &shown)) {
+        if (++c->failed <= 3) mg_warn("media codec: libvpx's %s decoder failed on a sample of %u bytes at %lld ms: %s", kind_name(c->kind), (unsigned)n,
+                                      (long long)(time_us / 1000), mg_vpx_error(c->vpx));
+        return;
+    }
+    if (!shown) return;
+    row = ((size_t)pic.width + 1) & ~(size_t)1;
+    luma = row * (size_t)pic.height;
+    f = (mg_mframe *)mg_try_alloc(sizeof(*f) + luma + row * (((size_t)pic.height + 1) / 2));
+    if (!f) {
+        if (++c->failed <= 3) mg_warn("media codec: no memory for a picture of %dx%d: not shown", pic.width, pic.height);
+        return;
+    }
+    f->p.format = MEGLER_CODEC_NV12;
+    f->p.width = pic.width;
+    f->p.height = pic.height;
+    f->p.data = (u8 *)(f + 1);
+    f->p.chroma = f->p.data + luma;
+    f->p.stride = f->p.chroma_stride = (int)row;
+    f->p.matrix = pic.matrix;
+    f->p.full_range = pic.full_range;
+    f->p.time_us = time_us;
+    mg_vpx_nv12(&pic, (u8 *)(f + 1), (i32)row, (u8 *)(f + 1) + luma, (i32)row);
+    if (!c->pictures++) mg_info("media codec: the first %s picture, %dx%d NV12, at %lld ms", kind_name(c->kind), pic.width, pic.height, (long long)(time_us / 1000));
+    *c->ready_tail = f;
+    c->ready_tail = &f->next;
+}
+
 static bool video_open(mg_mcodec *c)
 {
     megler_codec_format f;
     blob config;
-    if (c->dec) return true;
+    if (c->dec || c->vpx) return true;
     if (!g_host.open) return false;
+    if (is_vpx(c->kind) && !host_supports(c->kind)) return vpx_open(c);
     memset(&config, 0, sizeof(config));
     put_params(c, &config);
     memset(&f, 0, sizeof(f));
@@ -383,9 +447,11 @@ static bool video_open(mg_mcodec *c)
     c->dec = g_host.open(g_host.user, c->kind, &f);
     blob_free(&config);
     c->fresh = true;
-    if (c->dec) mg_info("media codec: an %s decoder of the shell's, for %dx%d%s", kind_name(c->kind), c->width, c->height, c->sps.n ? "" : " (no parameter sets yet)");
-    else mg_warn("media codec: the shell would not make an %s decoder for %dx%d", kind_name(c->kind), c->width, c->height);
-    return c->dec != NULL;
+    if (c->dec) mg_info("media codec: %s %s decoder of the shell's, for %dx%d%s", article(c->kind), kind_name(c->kind), c->width, c->height,
+                        c->sps.n || is_vpx(c->kind) ? "" : " (no parameter sets yet)");
+    else mg_warn("media codec: the shell would not make %s %s decoder for %dx%d%s", article(c->kind), kind_name(c->kind), c->width, c->height,
+                 is_vpx(c->kind) ? ": libvpx's in the core instead" : "");
+    return c->dec != NULL || (is_vpx(c->kind) && vpx_open(c));
 }
 
 static void xaac_push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us);
@@ -394,6 +460,10 @@ static void push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us)
 {
     if (c->xaac) {
         xaac_push(c, d, n, time_us);
+        return;
+    }
+    if (c->vpx) {
+        vpx_push(c, d, n, time_us);
         return;
     }
     if (!c->dec || !g_host.push) return;
@@ -407,6 +477,18 @@ static void push(mg_mcodec *c, const u8 *d, size_t n, i64 time_us)
 static void video_decode(mg_mcodec *c, const u8 *d, size_t n, i64 time_us, i32 flags)
 {
     unit_walk w;
+    if (is_vpx(c->kind)) {
+        /* A frame, or a superframe, as it is. (Codec-specific data is VP9's CodecPrivate: its features again, which each frame says.) */
+        if (n && !(flags & FLAG_CONFIG) && video_open(c)) {
+            push(c, d, n, time_us);
+            pull_pictures(c, false);
+        }
+        if ((flags & FLAG_EOS) && c->dec) {
+            if (g_host.drain) g_host.drain(g_host.user, c->dec);
+            pull_pictures(c, true);
+        }
+        return;
+    }
     memset(&w, 0, sizeof(w));
     c->unit.n = 0;
     w.out = &c->unit;
@@ -658,8 +740,10 @@ static void audio_decode(mg_mcodec *c, const u8 *d, size_t n, i64 time_us, i32 f
 bool mg_mcodec_supported(const char *mime)
 {
     int kind = kind_of(mime);
-    /* (AAC always: what the shell does not decode, libxaac does.) */
-    return kind && g_host.open && (kind == MEGLER_CODEC_AAC || (g_host.supports && g_host.push && g_host.supports(g_host.user, kind)));
+    /* (The flag codec-no-vp9: neither of the two is listed, as before there was a decoder of them -- to see what an app takes instead, and what it costs.) */
+    if (is_vpx(kind) && mg_flag("codec-no-vp9")) return false;
+    /* (AAC, VP9 and VP8 always: what the shell does not decode, libxaac and libvpx do.) */
+    return kind && g_host.open && (kind == MEGLER_CODEC_AAC || is_vpx(kind) || host_supports(kind));
 }
 
 void mg_mcodec_limits(const char *mime, megler_codec_limits *out)
@@ -667,8 +751,8 @@ void mg_mcodec_limits(const char *mime, megler_codec_limits *out)
     int kind = kind_of(mime);
     megler_codec_limits l;
     memset(&l, 0, sizeof(l));
-    if ((kind == MEGLER_CODEC_H264 || kind == MEGLER_CODEC_H265) && g_host.limits && g_host.limits(g_host.user, kind, &l) && l.max_width >= 16 &&
-        l.max_height >= 16 && l.max_rate >= 1) {
+    if ((kind == MEGLER_CODEC_H264 || kind == MEGLER_CODEC_H265 || (is_vpx(kind) && host_supports(kind))) && g_host.limits &&
+        g_host.limits(g_host.user, kind, &l) && l.max_width >= 16 && l.max_height >= 16 && l.max_rate >= 1) {
         if (l.max_width < l.max_height) {
             int t = l.max_width;
             l.max_width = l.max_height;
@@ -718,7 +802,7 @@ mg_mcodec *mg_mcodec_create(const char *mime)
     return c;
 }
 
-static bool is_video(const mg_mcodec *c) { return c->kind == MEGLER_CODEC_H264 || c->kind == MEGLER_CODEC_H265; }
+static bool is_video(const mg_mcodec *c) { return c->kind == MEGLER_CODEC_H264 || c->kind == MEGLER_CODEC_H265 || is_vpx(c->kind); }
 
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3])
 {
@@ -731,7 +815,7 @@ bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 chan
         memset(&w, 0, sizeof(w));
         c->width = width > 0 ? width : 0;
         c->height = height > 0 ? height : 0;
-        for (i = 0; i < 3; i++)
+        for (i = 0; i < 3 && !is_vpx(c->kind); i++)
             if (csd[i] && csd_size[i] && !each_record_nal(c, csd[i], csd_size[i], take_nal, &w)) each_nal(c, csd[i], csd_size[i], take_nal, &w);
         ok = video_open(c);
     } else {
@@ -905,9 +989,11 @@ void mg_mcodec_destroy(mg_mcodec *c)
     if (c->dec && g_host.close) g_host.close(g_host.user, c->dec);
     c->dec = NULL;
     xaac_close(c);
+    mg_vpx_close(c->vpx);
+    c->vpx = NULL;
     mg_lock_release(&c->lock);
-    mg_info("media codec: an %s decoder closed after %lld samples, %lld pictures, %lld blocks of sound, %lld failures", kind_name(c->kind), (long long)c->pushed,
-            (long long)c->pictures, (long long)c->blocks, (long long)c->failed);
+    mg_info("media codec: %s %s decoder closed after %lld samples, %lld pictures, %lld blocks of sound, %lld failures", article(c->kind), kind_name(c->kind),
+            (long long)c->pushed, (long long)c->pictures, (long long)c->blocks, (long long)c->failed);
     blob_free(&c->vps);
     blob_free(&c->sps);
     blob_free(&c->pps);

@@ -112,6 +112,9 @@
  *       mode, ANGLE's translated shaders kept in the scratch folder's angle-cache and loaded again alone (gl3_shader_cache):
  *       in a new folder, then at a start after, then with every entry damaged -- three processes, one folder.
  *       Only in the build tools/build-tests.sh win makes; any other says so and does nothing
+ *   mg_tests --vpx <streams dir>
+ *       libvpx's decoders of VP9 and VP8 in the core on the streams there, on their own (mg_codec_tests.h, mg_codec_vpx_run):
+ *       every picture held against ffmpeg's own decoder's
  *   mg_tests --xaac <streams dir>
  *       libxaac's decoder in the core on the streams there (core/tests/app/data/assets), on its own (mg_codec_tests.h,
  *       mg_codec_xaac_run): xHE-AAC with MPEG-D DRC and AAC stereo, mono (its channels said three ways) and 5.1, each in
@@ -2427,6 +2430,11 @@ int main(int argc, char **argv)
     }
     if (argc >= 3 && !strcmp(argv[1], "--xaac")) {
         int checks = 0, failed = mg_codec_xaac_run(argv[2], NULL, NULL, &checks);
+        printf("%d checks, %d failed\n", checks, failed);
+        return failed ? 1 : 0;
+    }
+    if (argc >= 3 && !strcmp(argv[1], "--vpx")) {
+        int checks = 0, failed = mg_codec_vpx_run(argv[2], NULL, NULL, &checks);
         printf("%d checks, %d failed\n", checks, failed);
         return failed ? 1 : 0;
     }

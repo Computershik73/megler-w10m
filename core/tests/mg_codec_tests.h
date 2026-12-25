@@ -48,12 +48,20 @@ int mg_codec_gpu_lost_run(const char *streams, const struct megler_codec_host *h
  * where the decoder is made again for a mono stream it finds) or at a flush. mg_tests --xaac.
  */
 MEGLER_API int mg_codec_xaac_run(const char *streams, mg_test_sink sink, void *user, int *checks);
+/*
+ * libvpx's decoders in the core (vpx/mg_vpx.h) on their own: the streams vpx-crc.txt names (tools/media-test-streams.py:
+ * VP9 and VP8 with sides that are odd, VP9 in columns of tiles), every picture what ffmpeg's own decoder of them has, to
+ * the bit, on one thread and on four, its NV12 its planes; samples cut short or changed refused, or decoded to something,
+ * and the stream right again from its key frame on. Then vp9.mgau and vp8.mgau through the core's MediaCodec with a host
+ * that has no decoder at all. mg_tests --vpx.
+ */
+MEGLER_API int mg_codec_vpx_run(const char *streams, mg_test_sink sink, void *user, int *checks);
 /* Only the tests of H.265, Main and Main 10 (`how` says in their names what is different about the host this time). */
 int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host *host, const char *how, mg_test_sink sink, void *user, int *checks);
 
 /*
  * How fast the host's picture decoders are, with the core's codec over them as MediaCodec has it: the streams
- * `tools/media-test-streams.py --speed` makes (H.264 at 720p and 1080p, H.265 at 1080p, two seconds of a moving picture
+ * `tools/media-test-streams.py --speed` makes (H.264 and VP9 at 720p and 1080p, H.265 at 1080p, two seconds of a moving picture
  * each), those of them that are in `streams`, each decoded whole as fast as it goes: the time a picture takes to decode
  * and to be turned into a bitmap (renderFrame), and how many units went in before the first picture came out; and first
  * renderFrame alone, on a made-up picture of 1920 x 1080 with no decoder at work beside it. Checked:

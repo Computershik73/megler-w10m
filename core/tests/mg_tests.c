@@ -10834,7 +10834,9 @@ static void test_codecs(void)
     CHECK(!mg_mcodec_supported("video/avc") && !mg_mcodec_create("video/avc"));
     mg_java_media_set_host(mg_codec_standin());
     CHECK(mg_mcodec_supported("video/avc") && mg_mcodec_supported("VIDEO/AVC") && mg_mcodec_supported("audio/mp4a-latm") && mg_mcodec_supported("audio/mpeg"));
-    CHECK(!mg_mcodec_supported("video/hevc") && !mg_mcodec_supported("video/x-vnd.on2.vp8") && !mg_mcodec_supported(NULL));
+    CHECK(!mg_mcodec_supported("video/hevc") && !mg_mcodec_supported("video/av01") && !mg_mcodec_supported(NULL));
+    /* (The stand-in has neither: libvpx's in the core.) */
+    CHECK(mg_mcodec_supported("video/x-vnd.on2.vp9") && mg_mcodec_supported("video/x-vnd.on2.vp8"));
     {
         /* The device's limits as the shell says them, the longer side first however it said them; 1920 x 1088 at 30 where it cannot say. */
         megler_codec_limits l;

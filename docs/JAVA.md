@@ -12550,6 +12550,30 @@ What the core does between an app's buffers and that call:
   "media codec: an AAC decoder of libxaac's (audio object type 42)" and
   "xaac: libxaac's decoder for audio object type 42 (xHE-AAC), ... with the
   stream's MPEG-D DRC".
+- **VP9 and VP8.** Every Android phone decodes both, and Windows 10 Mobile has
+  a decoder of neither. An app's frame, or a VP9 superframe, goes on as it is
+  (codec-specific data is VP9's CodecPrivate, whose features each frame says
+  again: passed over). libvpx decodes them, Android's own decoder of both
+  (`external/libvpx`, BSD; `core/third_party/libvpx`, `core/src/vpx`), 8 bits a
+  sample, with its NEON functions on ARM and in plain C elsewhere, on as many
+  threads as the processor has, four at most. On Windows the shell does it
+  (`app/Megler/player/CodecHost.cpp`): each picture is written into an NV12
+  texture and turned into colour on the graphics processor, and from there it
+  is shown as a picture decoded there is. Where a shell says it has no decoder
+  of them the core does it, its pictures in memory. `MediaCodecList` lists
+  `c2.android.vp9.decoder` (Profile 0, the level of the size the device's class
+  decodes in software) and `c2.android.vp8.decoder`: the names Android's own
+  have, which these are, and as software, which they are too. The names count:
+  YouTube (21.45.90, with the RVX patches) uses a software decoder of VP9 only
+  when it is one of five its server's settings name (`c2.android.vp9.decoder`,
+  `OMX.google.vp9.decoder`, FFmpeg's and two of MediaTek's). A video that has
+  the quality asked for in VP9 alone never began without one: the server found
+  no picture to send (`sabr.no_video_selected`), and the player asked anew, some
+  twice a second. The flag file `codec-no-vp9` leaves both out of the list. The log says
+  "codec: a VP9 decoder, libvpx v1.15.2, for 1920x1080, on the processor", every
+  5 s of decoding what its time went to, and, once, every decoder the graphics
+  processor's driver has ("codec: the graphics processor's decoders, as its
+  driver names them (DXVA): ...").
 - **A picture to the screen.** `renderFrame` turns the shell's picture into
   the `Bitmap` MediaCodec draws: NV12 to colour with BT.601 or BT.709, video
   range or full, as the stream says, and as Android does when it says
