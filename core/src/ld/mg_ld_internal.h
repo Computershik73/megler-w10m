@@ -300,6 +300,14 @@ void mg_ld_text_test_take_spans(int times);
 void mg_ld_text_test_record_from(size_t size);
 void mg_ld_text_test_records_checked(bool on);
 void mg_ld_text_test_records_counted(int *agreed, int *differed);
+/*
+ * The libraries the records of an earlier build of Megler's name, the i-th of them (an APK's entry, or a file of its own); false past the
+ * last. Gathered by mg_ld_records_note_before, as the folder is named in a process that only compiles (mg_compile_only). And whether
+ * the library has a record of this build.
+ */
+void mg_ld_records_note_before(void);
+bool mg_ld_record_before(int i, const char **name, bool *keyed);
+bool mg_ld_record_there(const char *name, const lib_source *src);
 /* When the patcher and the loader were compiled: a record on disk is good for one build of them. */
 const char *mg_patch_build(void);
 const char *mg_ld_build(void);

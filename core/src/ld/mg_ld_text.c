@@ -1731,6 +1731,11 @@ void mg_ld_text_clone(mg_lib *lib)
  * this one is written, all of them after an end on a fault that came in a start which took one (mg_ld_records_doubted), and
  * Android's "Clear cache" takes them too.
  *
+ * And Megler is updated often, and a record is of one build: each app's first start after an update looked through its libraries
+ * again (the HP Elite x3, 0.1.0.989: 4.0 s of it Unity's libil2cpp.so, 2.2 the WebView's). Its code is compiled out of its
+ * sight then (megler_compile_ahead_only), and in that process the records are made too, of the libraries the earlier
+ * build's records name, which are those the app has loaded (record_before; mg_ld.c, mg_ld_records_ahead).
+ *
  * The flag no-ld-records neither reads nor writes them; ld-check-records patches every library as if there were none and says
  * whether its record agrees with what the patch found.
  */
@@ -1753,10 +1758,56 @@ static char *g_record_dir;
 static size_t g_record_from = RECORD_FROM;
 static volatile i32 g_records = -1, g_records_checked = -1;
 
+/* The libraries that records of other builds name, each once, as the folder was before any of this build's was written: by their
+   file's name, and whether the record was of an APK's entry (its CRC-32 known) or of a file of its own. */
+enum { BEFORE_MOST = 64 };
+static struct {
+    char *name;
+    bool keyed;
+} g_before[BEFORE_MOST];
+static int g_nbefore;
+
+static u32 record_build(void);
+
+static MG_HOSTCB void record_before(const char *name, bool is_dir, void *user)
+{
+    char ours[12];
+    const size_t n = strlen(name);
+    bool keyed;
+    int i;
+    (void)user;
+    snprintf(ours, sizeof(ours), "%08x-", (unsigned)record_build());
+    /* (<build>-<CRC-32>-<library>.text, <build>-file-<library>.text: record_path.) */
+    if (is_dir || n < 20 || strcmp(name + n - 5, ".text") || name[8] != '-' || !strncmp(name, ours, 9) || g_nbefore == BEFORE_MOST) return;
+    keyed = strncmp(name + 9, "file-", 5) != 0;
+    if (keyed && name[17] != '-') return;
+    name += keyed ? 18 : 14;
+    for (i = 0; i < g_nbefore; i++)
+        if (g_before[i].keyed == keyed && !strncmp(g_before[i].name, name, strlen(g_before[i].name)) && !strcmp(name + strlen(g_before[i].name), ".text")) return;
+    g_before[g_nbefore].name = mg_strdup(name);
+    g_before[g_nbefore].name[strlen(name) - 5] = 0;
+    g_before[g_nbefore++].keyed = keyed;
+}
+
+bool mg_ld_record_before(int i, const char **name, bool *keyed)
+{
+    if (i < 0 || i >= g_nbefore) return false;
+    *name = g_before[i].name;
+    *keyed = g_before[i].keyed;
+    return true;
+}
+
+void mg_ld_records_note_before(void)
+{
+    while (g_nbefore) free(g_before[--g_nbefore].name);
+    if (g_record_dir) mg_path_list(g_record_dir, record_before, NULL, NULL);
+}
+
 void mg_ld_set_record_dir(const char *dir)
 {
     free(g_record_dir);
     g_record_dir = dir && dir[0] ? mg_strdup(dir) : NULL;
+    if (mg_compile_only()) mg_ld_records_note_before();
 }
 void mg_ld_text_test_record_from(size_t size) { g_record_from = size ? size : RECORD_FROM; }
 void mg_ld_text_test_records_checked(bool on) { g_records_checked = on ? 1 : 0; }
@@ -1845,6 +1896,18 @@ static u8 *put(u8 *to, const void *from, size_t n)
 {
     if (n) memcpy(to, from, n);
     return to + n;
+}
+
+bool mg_ld_record_there(const char *name, const lib_source *src)
+{
+    char *path;
+    mg_stat st;
+    bool there;
+    if (!records_on()) return false;
+    path = record_path(name, src->keyed, src->crc);
+    there = mg_path_stat(path, &st, NULL);
+    free(path);
+    return there;
 }
 
 static void record_save(const mg_ld_text *t)
@@ -2067,6 +2130,9 @@ static void record_made(const mg_ld_text *t, mg_lib *lib, const lib_source *src)
 }
 #else
 void mg_ld_set_record_dir(const char *dir) { (void)dir; }
+void mg_ld_records_note_before(void) { }
+bool mg_ld_record_before(int i, const char **name, bool *keyed) { (void)i; (void)name; (void)keyed; return false; }
+bool mg_ld_record_there(const char *name, const lib_source *src) { (void)name; (void)src; return false; }
 void mg_ld_records_doubted(void) { }
 void mg_ld_text_test_record_from(size_t size) { (void)size; }
 void mg_ld_text_test_records_checked(bool on) { (void)on; }

@@ -5136,6 +5136,9 @@ static MG_HOSTCB void main_thread(void *arg)
     mg_gthread_set_ui(mg_gthread_self());
     mg_gthread_set_nice(mg_gthread_self(), -10);
     jit_cache_dirs();
+    /* (A process that only compiles the app's code gets no further than the first question to ART. The libraries put in their folder here are there for the
+       app's first start, and an APK's compressed ones for the look through them ahead of it, mg_ld_records_ahead.) */
+    if (mg_compile_only()) place_libraries();
     /* (Before either runtime starts: under ART they go to its class linker as it is made, artvm/mg_artvm.c.) */
     mg_flags_each("string-swap-", string_swap_flag, NULL);
     /* The app's compatibility profile, if it has one and the phone needs it (mg_java_compat.c); not where the process only

@@ -14948,6 +14948,42 @@ static void text_records(const char *libdir, const char *scratch, bool from_file
         CHECK(!mg_ld_scope_open(83));
         if (range) mg_mem_release(range, RANGE);
     }
+    /* A record of an earlier Megler's: the library is looked through for this one out of the app's sight (mg_ld_records_ahead), and the app's next load takes the record. */
+    {
+        char *before = mg_sprintf("%s/00000001%s", dir, last + 8), *path_of;
+        const char *named = NULL;
+        bool keyed = false;
+        const u64 images = mg_ld_image_bytes();
+        mg_stat st;
+        int previous;
+        CHECK(mg_path_rename(record, before, NULL));
+        mg_ld_records_note_before();
+        CHECK(mg_ld_record_before(0, &named, &keyed) && !strcmp(named, "libt_text.so") && keyed && !mg_ld_record_before(1, &named, &keyed));
+        CHECK(mg_ld_add_service_apk(apk, 84));
+        previous = mg_ld_set_scope(84);
+        CHECK_INT(mg_ld_records_ahead(), 1);
+        CHECK_INT(mg_ld_scope(), 84);
+        CHECK_INT(mg_ld_records_ahead(), 0);            /* (There now.) */
+        mg_ld_set_scope(previous);
+        CHECK(mg_path_stat(record, &st, NULL) && st.size == n);
+        CHECK(mg_ld_image_bytes() == images);
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        CHECK(bytes == bytes0 && filled == filled0);
+        path_of = mg_sprintf("%s/00000001-file-libother.so.text", dir);
+        CHECK(mg_file_write_all(path_of, "x", 1));
+        mg_ld_records_note_before();
+        CHECK(mg_ld_record_before(1, &named, &keyed) && !mg_ld_record_before(2, &named, &keyed));
+        CHECK_INT(mg_ld_records_ahead(), 0);
+        mg_path_remove(path_of, NULL);
+        mg_path_remove(before, NULL);
+        mg_ld_records_note_before();
+        CHECK(!mg_ld_record_before(0, &named, &keyed));
+        free(path_of);
+        free(before);
+        lib = text_in(85, apk, &info);
+        CHECK(lib && info.recorded);
+        if (lib) text_out(85);
+    }
     /* A byte of it wrong, then half of it gone: patched, and its record there again. */
     for (k = 0; b && k < 2; k++) {
         if (!k) b[n / 2] ^= 0x40;

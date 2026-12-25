@@ -121,6 +121,12 @@ void mg_ld_set_record_dir(const char *dir);
 /* The app ended on a fault: where this start took patches from those records, they go, and the next start makes them anew. */
 void mg_ld_records_doubted(void);
 /*
+ * In a process that only compiles its app's code (megler_compile_ahead_only), once it is compiled: what the patch finds in the libraries an
+ * earlier Megler's records name, the app's own, the WebView's and the runtime's, written down for this Megler's, so that the app's next start need
+ * not look through them. How many were made; 0 on processors that keep no records.
+ */
+int mg_ld_records_ahead(void);
+/*
  * The APK's library `name` (a file name: lib/<abi>/<name> of the first APK that has it, as the linker takes it; in a
  * service's scope, its APK's): the entry's size and CRC-32, and whether the APK stores it as it is -- such a library is
  * read where it lies when it is loaded, never whole in memory. False when no APK has it.

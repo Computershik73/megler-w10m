@@ -1216,7 +1216,10 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   or one whose text is filled whole. "Clear cache" takes the records. And where a
   text of the library is in the process already, another copy takes the islands'
   size from it, not from a count over the code: each of Chrome's renderers
-  counted `libchrome.so` over. The flag `no-ld-records` neither reads nor writes them;
+  counted `libchrome.so` over. After an update of Megler, whose build a record is of,
+  the process that compiles the app's code out of its sight makes the records of the
+  libraries that the earlier build's name (`mg_ld_records_ahead`), so that the app's
+  first start need not. The flag `no-ld-records` neither reads nor writes them;
   `ld-check-records` patches every library anew and says whether its record agrees.
   `test_text_records` runs `libt_text.so` made of its record at other addresses,
   compares, and spoils it.

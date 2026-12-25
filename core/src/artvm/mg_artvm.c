@@ -4445,6 +4445,7 @@ static bool create_vm(void)
         if (mg_compile_only()) {
             if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit") && !mg_flag("art-noaot"))
                 compile_gms(boot_path, boot_locations, said, sizeof(said));
+            mg_ld_records_ahead();
             mg_aot_progress_end();
             mg_compile_only_done(compiled, said);
         }

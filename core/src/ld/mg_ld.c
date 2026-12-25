@@ -448,7 +448,10 @@ static bool open_placed(lib_source *src, const char *name, const mg_zip_entry *e
     return false;
 }
 
-/* The library's source (lib_source): a stored entry of an APK as it lies, a deflated one's file, else the entry's or the file's bytes read (*owned: to be freed). */
+/*
+ * The library's source (lib_source): a stored entry of an APK as it lies, a deflated one's file, else the entry's or the file's bytes read (*owned: to be freed) --
+ * with `owned` NULL none are read, and a deflated entry that has no file is not found.
+ */
 static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool *owned)
 {
     const mg_zip *z = NULL;
@@ -458,7 +461,7 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
     u64 at;
     size_t size = 0;
     memset(src, 0, sizeof(*src));
-    *owned = false;
+    if (owned) *owned = false;
     if (e) {
         /* (Known by its APK and its entry's CRC-32: a copy in another scope finds the same bytes; a stored one is read again.) */
         src->path = z->path;
@@ -472,6 +475,7 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
             return true;
         }
         if (open_placed(src, name, e)) return true;
+        if (!owned) return false;
         src->path = z->path;
         src->crc = e->crc;
         src->keyed = z->path != NULL;
@@ -2609,6 +2613,70 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
         }
     }
     return bytes;
+}
+
+/* Its source as a record of that kind names it (`keyed`: an APK's entry). */
+static bool ahead_source(const char *name, bool keyed, lib_source *src)
+{
+    if (!read_lib_file(name, !keyed, src, NULL)) return false;
+    if (src->keyed == keyed) return true;
+    close_lib_source(src);
+    free(src->guest);
+    return false;
+}
+
+/* One of them: found again -- of an APK's entry in the app's APKs, else the WebView package's; of a file, among the runtime's --, mapped, which patches it and keeps the record, and let go. */
+static bool record_ahead(const char *name, bool keyed)
+{
+    enum { ROOM = 64 << 20 };
+    static const char webview[] = "/system/app/webview/webview.apk";
+    const int previous = mg_ld_scope();
+    lib_source src;
+    bool found, made = false;
+    load_lock();
+    found = ahead_source(name, keyed, &src);
+    if (!found && keyed) {
+        char *apk = mg_fs_host_path(webview);
+        mg_stat st;
+        if (apk && mg_path_stat(apk, &st, NULL) && mg_ld_add_service_apk(apk, MG_LD_MAX_SCOPES - 1)) {
+            mg_ld_set_scope(MG_LD_MAX_SCOPES - 1);
+            found = ahead_source(name, true, &src);
+        }
+        free(apk);
+    }
+    if (found) {
+        /*
+         * (It is a copy of the library's, for as long as it is patched: not where the phone has not so much free. What Windows says the process may
+         * use, mg_mem_limit, tells nothing here: 70 MB for one without a window, as each compile is, and those used 500 MB and up to 1070 and
+         * went on to their end, 26 of 28 on the HP Elite x3.)
+         */
+        const u64 available = mg_mem_available();
+        if (available && available < src.size + ROOM) {
+            mg_info("ld: %s: not looked through ahead of the app's start: the phone has %u MB free", name, (unsigned)(available >> 20));
+        } else if (src.refill && !mg_ld_record_there(name, &src)) {
+            bool again = false;
+            mg_lib *lib = map_library(name, &src, &again);
+            if (lib) mg_ld_release_unloaded(&lib, 1);
+            made = lib && mg_ld_record_there(name, &src);
+        }
+        close_lib_source(&src);
+        free(src.guest);
+    }
+    mg_ld_set_scope(previous);
+    load_unlock();
+    return made;
+}
+
+int mg_ld_records_ahead(void)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const char *name;
+    bool keyed;
+    int i, made = 0;
+    for (i = 0; mg_ld_record_before(i, &name, &keyed); i++) made += record_ahead(name, keyed);
+    if (i) mg_info("ld: of %d libraries an earlier Megler looked through for the app, %d looked through for this one, out of the app's sight, in %u ms",
+                   i, made, (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
+    return made;
 }
 
 bool mg_ld_is_guest_code(mg_addr pc)
