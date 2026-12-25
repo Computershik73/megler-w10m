@@ -1400,8 +1400,10 @@ static i32 process_of_scope(int scope)
 static void task_one(mg_gthread *t, void *user)
 {
     task_list *l = (task_list *)user;
-    if (l->n >= (int)MG_COUNT(l->tids) || t->exited || process_of_scope(t->ld_scope) != l->pid) return;
-    l->tids[l->n] = t->tid;
+    /* (The UI thread is the main thread of each of the app's processes: mg_gthread_told_tid.) */
+    const bool main_one = mg_gthread_told_tid(t) == mg_guest_getpid();
+    if (l->n >= (int)MG_COUNT(l->tids) || t->exited || (!main_one && process_of_scope(t->ld_scope) != l->pid)) return;
+    l->tids[l->n] = main_one ? l->pid : t->tid;
     mg_strlcpy(l->names[l->n], t->name, sizeof(l->names[0]));
     l->n++;
 }
@@ -5202,7 +5204,7 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
         char to[48];
         size_t len;
         if (path[6] == 's') snprintf(to, sizeof(to), "%d", (int)pid);
-        else snprintf(to, sizeof(to), "%d/task/%d", (int)pid, (int)mg_gthread_self()->tid);
+        else snprintf(to, sizeof(to), "%d/task/%d", (int)pid, (int)mg_gthread_told_tid(mg_gthread_self()));
         len = strlen(to);
         if (len > n) len = n;
         memcpy(buf, to, len);

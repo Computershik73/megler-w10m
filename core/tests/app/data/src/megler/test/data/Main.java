@@ -1654,6 +1654,26 @@ public class Main extends Activity {
             detail = "small=" + got[0] + " big=" + got[1] + " overflow=" + overflow[0];
             return got[0] == deep && got[1] == 20000 && overflow[0];
         });
+        // A thread's id: one number from Java and from native code (libcore's Os.gettid, the C library's), the main thread's the
+        // process's own, as the first thread of a process has it on Linux -- how native code tells that it runs there --, and the
+        // thread's folder in /proc/self/task by it, with its name.
+        step("thread-ids", () -> {
+            java.lang.reflect.Method gettid = Class.forName("android.system.Os").getMethod("gettid");
+            int pid = android.os.Process.myPid();
+            final String[] other = { "" };
+            Thread t = new Thread(() -> {
+                try {
+                    int id = android.os.Process.myTid();
+                    java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/self/task/" + id + "/comm"));
+                    other[0] = (id == (Integer) gettid.invoke(null)) + " " + (id != pid && id > 0) + " " + r.readLine();
+                    r.close();
+                } catch (Exception e) { other[0] = e.toString(); }
+            }, "ids-asked");
+            t.start();
+            t.join(10000);
+            detail = "main " + android.os.Process.myTid() + "/" + gettid.invoke(null) + " of " + pid + ", another " + other[0] + ", its folder " + new File("/proc/self/task/" + pid).isDirectory();
+            return android.os.Process.myTid() == pid && (Integer) gettid.invoke(null) == pid && other[0].equals("true true ids-asked") && new File("/proc/self/task/" + pid).isDirectory();
+        });
         // Another thread's priority, set and read by the id Process.myTid gave it, as Facebook's threads raise its UI thread and
         // its UI thread puts a helper in the background: the main thread's (4242) too. And the caller's own.
         step("thread-priority-of", () -> {

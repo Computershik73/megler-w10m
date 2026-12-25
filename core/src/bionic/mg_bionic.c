@@ -136,7 +136,15 @@ int mg_errno_of(int host_err)
 static mg_lock g_thread_lock = MG_LOCK_NAMED("the guest threads' lock");
 static u8 g_tid_used[4096];             /* a bit per thread id; ids are reused, as the kernel's are */
 static mg_gthread *g_tid_thread[32761];  /* the live thread of each id in use */
-static i32 g_tid_next = 1;
+static i32 g_tid_next = MG_APP_PID + 1;    /* (the process's own is the UI thread's: mg_gthread_set_ui) */
+static mg_gthread *volatile g_ui_thread;
+
+/* An id the app was told (mg_gthread_told_tid) as the table has it. */
+static i32 tid_of_told(i32 tid)
+{
+    mg_gthread *ui = g_ui_thread;
+    return ui && !ui->exited && tid == mg_guest_getpid() ? ui->tid : tid;
+}
 /* Who holds g_thread_lock, since when and where (the hang report): taken and let go only through these two. */
 static mg_holder g_thread_hold = MG_HOLDER_INIT;
 
@@ -240,7 +248,7 @@ void mg_stacks_census(char *out, size_t cap)
     }
     /* (And the main thread's and the render thread's, wherever they stand.) */
     for (i = 0; i < s.n && at < cap; i++)
-        if (i >= SAY && (s.v[i].tid == 1 || !strcmp(s.v[i].name, "RenderThread")))
+        if (i >= SAY && (s.v[i].tid == mg_proc_pid() || !strcmp(s.v[i].name, "RenderThread")))
             at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "; %s (%d) %u KB of %u", s.v[i].name[0] ? s.v[i].name : "?", (int)s.v[i].tid,
                                    (unsigned)used[i], (unsigned)(((u8 *)s.v[i].hi - (u8 *)s.v[i].lo) >> 10));
     /* (And the stacks of native code's threads made smaller than they asked for: mg_pthread.c, stack_capped.) */
@@ -278,6 +286,7 @@ int mg_gthread_signal_tid(i32 tid, int sig)
 {
     mg_gthread *t, *self = mg_gthread_self();   /* (first: a thread's first call makes its record, under the lock) */
     int r;
+    tid = tid_of_told(tid);
     if (tid <= 0 || tid >= (i32)MG_COUNT(g_tid_thread)) return 3;      /* ESRCH */
     thread_lock("mg_gthread_signal_tid");
     t = g_tid_thread[tid];
@@ -306,6 +315,21 @@ mg_gthread *mg_gthread_of_tid_or_first(i32 tid)
  * here), each said to have ended and with no host thread, so that nothing sends to, stops or waits for one. The calling
  * thread's id becomes the child's pid, as a process's first thread's is on Linux, where that id is free.
  */
+/* `self`'s id is the process's from now on, where that id is free; the threads' lock held. */
+static void take_process_id(mg_gthread *self, int pid)
+{
+    if (pid <= 0 || pid >= (int)MG_COUNT(g_tid_thread) || g_tid_thread[pid] || self->tid == pid) return;
+    if (self->tid > 0 && self->tid < (i32)MG_COUNT(g_tid_thread)) {
+        g_tid_used[self->tid >> 3] &= (u8)~(1 << (self->tid & 7));
+        g_tid_thread[self->tid] = NULL;
+    }
+    self->tid = pid;
+    g_tid_used[pid >> 3] |= (u8)(1 << (pid & 7));
+    g_tid_thread[pid] = self;
+}
+
+i32 mg_gthread_told_tid(const mg_gthread *t) { return t == g_ui_thread ? mg_guest_getpid() : t->tid; }
+
 void mg_bionic_after_fork_child(int pid)
 {
     mg_gthread *self = mg_gthread_self();
@@ -318,15 +342,8 @@ void mg_bionic_after_fork_child(int pid)
         t->host = NULL;
         t->exited = 1;
     }
-    if (pid > 0 && pid < (int)MG_COUNT(g_tid_thread) && !g_tid_thread[pid] && self->tid != pid) {
-        if (self->tid > 0 && self->tid < (i32)MG_COUNT(g_tid_thread)) {
-            g_tid_used[self->tid >> 3] &= (u8)~(1 << (self->tid & 7));
-            g_tid_thread[self->tid] = NULL;
-        }
-        self->tid = pid;
-        g_tid_used[pid >> 3] |= (u8)(1 << (pid & 7));
-        g_tid_thread[pid] = self;
-    }
+    take_process_id(self, pid);
+    if (g_ui_thread != self) g_ui_thread = NULL;
     thread_unlock();
     mg_signals_after_fork_child();
 }
@@ -463,6 +480,12 @@ static mg_thread *volatile g_ui_host;
 void mg_gthread_set_ui(mg_gthread *t)
 {
     g_ui_host = t ? t->sig_thread : NULL;
+    if (t) {
+        thread_lock("mg_gthread_set_ui");
+        take_process_id(t, mg_proc_pid());
+        thread_unlock();
+    }
+    g_ui_thread = t;
 #if defined(__QNXNTO__)
     if (t && t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(g_ui_host, t->nice));
 #endif
@@ -550,10 +573,30 @@ bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid
     return found;
 }
 
+bool mg_gthread_set_nice_of_tid(i32 tid, int nice)
+{
+    mg_gthread *t;
+    tid = tid_of_told(tid);
+    thread_lock("mg_gthread_set_nice_of_tid");
+    t = tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) ? g_tid_thread[tid] : NULL;
+    if (t) mg_gthread_set_nice(t, nice);
+    thread_unlock();
+    return t != NULL;
+}
+int mg_gthread_nice_of_tid(i32 tid, int none)
+{
+    tid = tid_of_told(tid);
+    thread_lock("mg_gthread_nice_of_tid");
+    if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid]) none = g_tid_thread[tid]->nice;
+    thread_unlock();
+    return none;
+}
+
 mg_thread *mg_gthread_host_of_tid(i32 tid)
 {
     /* (A host thread's record lives as long as the process; the guest thread's goes at its join, hence the lock.) */
     mg_thread *h = NULL;
+    tid = tid_of_told(tid);
     thread_lock("mg_gthread_host_of_tid");
     if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid]) h = g_tid_thread[tid]->sig_thread;
     thread_unlock();

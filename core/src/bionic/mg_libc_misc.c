@@ -341,6 +341,7 @@ static int g_getpid(void)
     if (pid) return pid;
     return g_virtual_process ? process_call(MEGLER_PROCESS_PID, 0, 0, 0) : mg_proc_pid();
 }
+int mg_guest_getpid(void) { return g_getpid(); }
 /*
  * The parent: init's 1 for the app's process (and its isolated ones), the forking process for a fork's child (mg_proc.c);
  * the ARM64 translator's own process model answers for its processes.
@@ -1149,7 +1150,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 20: return g_getpid();                                            /* getpid */
     case 224: {                                                           /* gettid */
         const i64 child = g_virtual_process ? g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) : 0;
-        return child > 0 ? (long)child : mg_gthread_self()->tid;
+        return child > 0 ? (long)child : mg_gthread_told_tid(mg_gthread_self());
     }
     case 240: return mg_g_futex((volatile i32 *)(mg_addr)a, (int)b, (int)c, (const void *)(mg_addr)d, (volatile i32 *)(mg_addr)e, (int)f);   /* futex */
     case 263: return ((gettime_fn)mg_bionic_find("clock_gettime"))((int)a, (void *)(mg_addr)b);          /* clock_gettime */
@@ -1533,11 +1534,25 @@ static int g_prlimit64(int pid, int resource, const g_rlimit64 *nl, g_rlimit64 *
     (void)nl;
     return old ? g_getrlimit64(resource, old) : 0;
 }
-/* struct rusage: two timevals and fourteen longs, none of them counted here. */
+/*
+ * struct rusage: two timevals and fourteen longs. The processor time the process (RUSAGE_SELF, 0) or the calling thread (RUSAGE_THREAD, 1) has had, all of it said
+ * to be the user's, as /proc/self/stat has it; and the memory the process has, in KB, for the most it had. The rest is not counted. (All of it was zero: a profiler
+ * that divides by the time a thread ran divided by none.)
+ */
 static int g_getrusage(int who, void *usage)
 {
-    (void)who;
+    g_timeval *time = (g_timeval *)usage;
+    u64 us;
+    if (who < -1 || who > 1) {
+        mg_set_errno(GE_INVAL);
+        return -1;
+    }
     memset(usage, 0, 2 * sizeof(g_timeval) + 14 * sizeof(glong));
+    if (who < 0) return 0;                         /* (RUSAGE_CHILDREN) */
+    us = (who ? mg_thread_cpu_ns(NULL) : mg_process_cpu_ns()) / 1000;
+    time[0].tv_sec = (gtime)(us / 1000000);
+    time[0].tv_usec = (glong)(us % 1000000);
+    ((glong *)(void *)(time + 2))[0] = (glong)(mg_mem_usage() >> 10);
     return 0;
 }
 /* PRIO_PROCESS with a thread's id, as Android sets a thread's (androidSetThreadPriority): that thread's nice value, and its
@@ -1545,20 +1560,14 @@ static int g_getrusage(int who, void *usage)
 static int g_getpriority(int which, int who)
 {
     mg_gthread *t = mg_gthread_self();
-    return which == 0 && (who == 0 || who == t->tid) ? (int)t->nice : 0;
+    return which != 0 ? 0 : who == 0 || who == mg_gthread_told_tid(t) ? (int)t->nice : mg_gthread_nice_of_tid(who, 0);
 }
 static int g_setpriority(int which, int who, int prio)
 {
     mg_gthread *t = mg_gthread_self();
-    mg_thread *host;
     if (which != 0) return 0;
-    if (who == 0 || who == t->tid) {
-        mg_gthread_set_nice(t, prio);
-        return 0;
-    }
-    /* Another thread of the app's: its host thread's priority (its record's nice value is its own to keep). */
-    host = mg_gthread_host_of_tid(who);
-    if (host) mg_thread_set_priority(host, mg_gthread_level_of_nice(host, prio));
+    if (who == 0 || who == mg_gthread_told_tid(t)) mg_gthread_set_nice(t, prio);
+    else mg_gthread_set_nice_of_tid(who, prio);
     return 0;
 }
 static int g_nice(int inc) { (void)inc; return 0; }
@@ -2938,7 +2947,7 @@ int mg_signal_send(mg_gthread *t, int sig)
  * every ten seconds for the threads that waited half a second of them at least. Whether the host's timer makes a game's
  * short sleeps longer than it meant, or a thread waits on another.
  */
-#define WAITS_MAX 128
+#define WAITS_MAX 256                  /* (by the ids, which begin at the process's) */
 typedef struct {
     u64 sleep_n, sleep_req, sleep_got, sleep_short;      /* sleeps; those under 3 ms */
     u64 timed_n, timed_req, timed_got, timed_out, late;  /* timed waits; those that ran out, by how much after */
@@ -2951,8 +2960,8 @@ static bool g_waits_on;
 static waits_stat *waits_of(mg_gthread *t)
 {
     waits_stat *w;
-    if (!g_waits_on || !t || t->tid <= 0 || t->tid >= WAITS_MAX) return NULL;
-    w = &g_waits[t->tid];
+    if (!g_waits_on || !t || t->tid < MG_APP_PID || t->tid >= MG_APP_PID + WAITS_MAX) return NULL;
+    w = &g_waits[t->tid - MG_APP_PID];
     if (strncmp(w->name, t->name, sizeof(w->name))) memcpy(w->name, t->name, sizeof(w->name));
     return w;
 }
@@ -2966,7 +2975,7 @@ static MG_HOSTCB void waits_observer(void *unused)
         int i;
         mg_sleep_ns(10000000000ull);
         if (mg_run_over()) return;
-        for (i = 1; i < WAITS_MAX; i++) {
+        for (i = 0; i < WAITS_MAX; i++) {
             waits_stat now = g_waits[i], d;
             d.sleep_n = now.sleep_n - last[i].sleep_n;
             d.sleep_req = now.sleep_req - last[i].sleep_req;
@@ -2985,7 +2994,7 @@ static MG_HOSTCB void waits_observer(void *unused)
             mg_info("waits: thread %d (\"%s\") in 10 s: slept %llu times (%llu under 3 ms), %.1f ms asked, %.1f ms taken; "
                     "timed waits %llu, %.1f ms at most asked, %.1f ms taken, %llu ran out, %.2f ms late each on average; "
                     "waits with no time %llu, %.1f ms",
-                    i, now.name, (unsigned long long)d.sleep_n, (unsigned long long)d.sleep_short, d.sleep_req / 1e6,
+                    i + MG_APP_PID, now.name, (unsigned long long)d.sleep_n, (unsigned long long)d.sleep_short, d.sleep_req / 1e6,
                     d.sleep_got / 1e6, (unsigned long long)d.timed_n, d.timed_req / 1e6, d.timed_got / 1e6,
                     (unsigned long long)d.timed_out, d.timed_out ? d.late / 1e6 / (double)d.timed_out : 0.0,
                     (unsigned long long)d.wait_n, d.wait_got / 1e6);
@@ -3155,9 +3164,9 @@ static int g_kill(int pid, int sig)
 /*
  * tgkill and tkill: to the thread of that id, as pthread_kill sends to one (mg_gthread_signal_tid). Both raised the signal
  * on the caller whatever thread was named: Mono stops each thread for its collector with tkill(tid, SIGPWR) (Unity's
- * libmono.so, CLARC, issue #53, whose tkill was missing), and the caller would have stopped itself. The caller's own id, or
- * the process's (the main thread's on Linux), is raise, as before: abort() ends so. EINVAL for no signal number, ESRCH
- * for no such thread; signal 0 only asks whether the thread is there.
+ * libmono.so, CLARC, issue #53, whose tkill was missing), and the caller would have stopped itself. The caller's own id is
+ * raise: abort() ends so; the process's id is its main thread's. EINVAL for no signal number, ESRCH for no such thread;
+ * signal 0 only asks whether the thread is there.
  */
 static int g_tgkill(int tgid, int tid, int sig)
 {
@@ -3172,8 +3181,10 @@ static int g_tgkill(int tgid, int tid, int sig)
         r = mg_proc_kill(tgid, sig);
         if (r != 0) return r < 0 ? -1 : 0;
     }
-    if (tid == (int)mg_gthread_self()->tid || tid == g_getpid()) return sig ? g_raise(sig) : 0;
+    if (tid == (int)mg_gthread_told_tid(mg_gthread_self())) return sig ? g_raise(sig) : 0;
     r = mg_gthread_signal_tid(tid, sig);
+    /* (A process with no UI thread -- the tests', an app of native code alone before its driver has one: its own id is the caller's.) */
+    if (r == GE_SRCH && tid == g_getpid()) return sig ? g_raise(sig) : 0;
     if (r) {
         mg_set_errno(r);
         return -1;

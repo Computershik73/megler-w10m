@@ -1381,7 +1381,7 @@ static int g_futex_wait_(volatile i32 *p, int v, const g_timespec *t)
 }
 static glong g_set_errno_(int e) { mg_set_errno(e); return -1; }
 static void **g_get_tls(void) { return mg_gthread_self()->tp; }
-static int g_pthread_gettid_(mg_gthread *t) { return t ? t->tid : -1; }
+static int g_pthread_gettid_(mg_gthread *t) { return t ? mg_gthread_told_tid(t) : -1; }
 
 /* ------------------------------------------------------------------------------- pthread: barriers, spin locks; C11's threads */
 

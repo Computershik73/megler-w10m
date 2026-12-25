@@ -991,8 +991,8 @@ static int g_detach(mg_gthread *t)
 
 static mg_gthread *g_self(void) { return mg_gthread_self(); }
 static int g_equal(mg_gthread *a, mg_gthread *b) { return a == b; }
-static int g_gettid_np(mg_gthread *t) { return t ? t->tid : -1; }
-static int g_gettid(void) { return mg_gthread_self()->tid; }
+static int g_gettid_np(mg_gthread *t) { return t ? mg_gthread_told_tid(t) : -1; }
+static int g_gettid(void) { return mg_gthread_told_tid(mg_gthread_self()); }
 
 static int g_attr_init(g_attr *a)
 {

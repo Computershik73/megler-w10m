@@ -334,8 +334,21 @@ void mg_gthreads_arm_breakpoints(void);
 void mg_gthread_set_nice(mg_gthread *t, int nice);
 /* The host's level (mg_thread_set_priority) for a nice value of the thread whose host thread is `host` (mg_bionic.c says how). */
 int mg_gthread_level_of_nice(const mg_thread *host, int nice);
-/* `t` is the app's UI thread, its main thread: at nice 0 to 9 it runs at normal, not below (mg_bionic.c, g_ui_host). */
+/* `t` is the app's UI thread, its main thread: at nice 0 to 9 it runs at normal, not below (mg_bionic.c, g_ui_host); and its id is the process's from then on. */
 void mg_gthread_set_ui(mg_gthread *t);
+/*
+ * A process's first thread has the process's id on Linux: gettid() == getpid() is how native code knows the main thread (Chromium's, Matrix's, npth's), and
+ * Process.myTid() == Process.myPid() how Java's does. The UI thread has it here (mg_gthread_set_ui), the threads made after it the ids that follow; and as it is
+ * the main thread of the app's other processes too, it is called by the id of the process whose code asks. mg_gthread_told_tid: the id `t` goes by where the app
+ * is told it (gettid, /proc/self/task, Process.myTid); what takes an id (tgkill, setpriority) takes that one back.
+ */
+#define MG_APP_PID 4242
+i32 mg_gthread_told_tid(const mg_gthread *t);
+/* getpid as the code that runs now has it (mg_libc_misc.c). */
+int mg_guest_getpid(void);
+/* Another thread's nice value by the id it goes by: false where there is no such thread; and what it is, or `none`. */
+bool mg_gthread_set_nice_of_tid(i32 tid, int nice);
+int mg_gthread_nice_of_tid(i32 tid, int none);
 /* The same for the guest thread whose host thread is `h` (false where it is none's); its nice value, or `none`. */
 bool mg_gthread_set_nice_of_host(mg_thread *h, int nice);
 int mg_gthread_nice_of_host(mg_thread *h, int none);

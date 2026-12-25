@@ -2336,13 +2336,13 @@ N(Native_thrownInService)
 /* threadNice(int): Process.setThreadPriority for the calling thread (mg_gthread_set_nice). */
 N(Native_threadNice) { mg_gthread_set_nice(mg_gthread_self(), c->args[0].i); }
 /*
- * threadNiceOf(Thread, int) and threadNiceGet(Thread): Process.setThreadPriority(tid, priority) and getThreadPriority(tid) for
- * another thread of the app's (android.os.Process finds the Thread by its id). Facebook's threads raise its UI thread so
- * (-14), and its UI thread puts a helper of its own in the background and back (19, -2), dozens of times a minute: none of
- * it was done, and the UI thread stayed at the 0 it had put itself back to.
+ * threadId: Process.myTid, gettid's (mg_gthread_told_tid). threadNiceOf(int, int) and threadNiceGet(int): Process.setThreadPriority(tid, priority) and
+ * getThreadPriority(tid) for a thread of the app's by that id, whoever asks: Facebook's threads raise its UI thread so. False, and 0, for an id of no
+ * thread's.
  */
-N(Native_threadNiceOf) { c->ret.z = mg_gthread_set_nice_of_host(mg_dvm_host_of_peer(c->args[0].l), c->args[1].i); }
-N(Native_threadNiceGet) { c->ret.i = mg_gthread_nice_of_host(mg_dvm_host_of_peer(c->args[0].l), 0); }
+N(Native_threadId) { c->ret.i = mg_gthread_told_tid(mg_gthread_self()); }
+N(Native_threadNiceOf) { c->ret.z = mg_gthread_set_nice_of_tid(c->args[0].i, c->args[1].i); }
+N(Native_threadNiceGet) { c->ret.i = mg_gthread_nice_of_tid(c->args[0].i, 0); }
 
 static void back_wake(void);
 
@@ -2562,6 +2562,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "backDone", NULL, Native_backDone },
     { "megler/Native", "toBack", NULL, Native_toBack },
     { "megler/Native", "threadNice", NULL, Native_threadNice },
+    { "megler/Native", "threadId", NULL, Native_threadId },
     { "megler/Native", "threadNiceOf", NULL, Native_threadNiceOf },
     { "megler/Native", "threadNiceGet", NULL, Native_threadNiceGet },
     { "megler/Native", "uptimeNanos", NULL, Native_uptimeNanos },
