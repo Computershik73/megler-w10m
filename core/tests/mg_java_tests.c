@@ -6944,6 +6944,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: alerts-asked ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: dropped-down ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: windows-come ok", 0, 120) >= 0);
+    /* A view that changed all over asks for a corner to be drawn again (Comings.asked). */
+    CHECK(wait_line("I/DataTest: part-asked ok", 0, 90) >= 0);
     /* What is told later and elsewhere: how the phone is held, what is done to files, what a provider answers (Heard.java). */
     CHECK(wait_line("I/DataTest: heard-of ok", 0, 90) >= 0);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */

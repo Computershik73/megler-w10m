@@ -3,7 +3,9 @@ package megler.test.data;
 import android.app.Activity;
 import android.app.Dialog;
 import android.graphics.Bitmap;
+import android.graphics.Canvas;
 import android.graphics.Color;
+import android.graphics.Paint;
 import android.graphics.drawable.ColorDrawable;
 import android.view.Gravity;
 import android.view.View;
@@ -58,9 +60,29 @@ final class Comings {
                 q.showAtLocation(white, Gravity.TOP | Gravity.LEFT, 200, 200);
                 s.until("one without a style", b -> blue(b, 250, 250), () -> {
                     q.dismiss();
-                    s.until("gone at once", b -> b.getPixel(250, 250) == Color.WHITE, () -> { page.dismiss(); s.done(); Heard.start(a); });
+                    s.until("gone at once", b -> b.getPixel(250, 250) == Color.WHITE, () -> { s.done(); asked(a, page); });
                 });
             }));
         }));
+    }
+    /** A view all of which has another colour asks for a corner of itself to be drawn again: hardware-accelerated drawing takes no notice of the rectangle. */
+    private static void asked(Activity a, Dialog page) {
+        final int red = 0xFFC04020;
+        final int[] colour = { BLUE };
+        final View halves = new View(a) {
+            private final Paint mPaint = new Paint();
+            @Override protected void onDraw(Canvas c) {
+                mPaint.setColor(colour[0]);
+                c.drawRect(0, 0, getWidth() / 2, getHeight(), mPaint);
+                c.drawRect(getWidth() / 2, 0, getWidth(), getHeight(), mPaint);
+            }
+        };
+        page.setContentView(halves);
+        final Screen s = new Screen("part-asked", new int[] { 4, 60 }, new int[] { 200, 400 }, new int[] { 460, 700 });
+        s.until("blue", b -> blue(b, 200, 400) && blue(b, 460, 700), () -> {
+            colour[0] = red;
+            halves.invalidate(0, 0, 10, 10);
+            s.until("all of it red", b -> b.getPixel(200, 400) == red && b.getPixel(460, 700) == red, () -> { page.dismiss(); s.done(); Heard.start(a); });
+        });
     }
 }

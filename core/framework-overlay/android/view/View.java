@@ -5,10 +5,10 @@
 //    the drawable's bounds, or this view's box as its parent draws it. On the way up the rectangle goes through each view's
 //    transform, its position and its parent's scrolling, and is clipped where a parent clips its children; a rectangle that
 //    is clipped away, or a view that is not visible (Android's skipInvalidate), asks for nothing. A view with an Animation on
-//    the way asks for the whole window, since its transformation is known only while it is drawn. But a view that draws
-//    through a list of its own and is invalidated whole -- invalidate(), a rectangle round all of it, invalidateDrawable --
-//    asks for no rectangle: what changed in it is left to the frame walk (meglerDefer, megler.Gfx.damage), as Android's
-//    renderer finds it node by node.
+//    the way asks for the whole window, since its transformation is known only while it is drawn. But of a view that draws
+//    through a list of its own what changed is left to the frame walk (meglerDefer, megler.Gfx.damage), as Android's
+//    renderer finds it node by node: invalidated whole -- invalidate(), a rectangle round all of it, invalidateDrawable -- it
+//    asks for no rectangle, and for a smaller one it asks as well (meglerInvalidate).
 //  - drawFromParent skips a child whose box lies outside the canvas's clip while the window draws only part of itself.
 //  - drawFromParent has the screen's canvas (megler.ViewRoot.ScreenCanvas) say the child's size while the child draws: on
 //    Android a view draws into a display list of its own size (its RenderNode's RecordingCanvas, hardware acceleration
@@ -1517,15 +1517,25 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         else meglerInvalidate(dirty.left, dirty.top, dirty.right, dirty.bottom);
     }
     public void invalidate(int l, int t, int r, int b) { meglerInvalidate(l, t, r, b); }
-    /** Megler: a rectangle of the view's content invalidated; one round all of the view's box as invalidate(). */
+    /**
+     * Megler: a rectangle of the view's content invalidated; one round all of the view's box as invalidate(). Android's
+     * hardware-accelerated drawing takes no notice of the rectangle (since Android 5: all of what the view draws is recorded
+     * again, and all of the view drawn), so one that is less than what changed shows it all there; here the walk finds what is
+     * outside it (meglerDefer). With the rectangle alone a WebView's page could stay an old one: its scroll bar, fading, asked
+     * for the strip it is in; Chromium was asked for the page's picture for that frame, a newer one than the last if tiles had
+     * come meanwhile, and took it for shown, while all but the strip was the picture before. A WebView the walk cannot answer
+     * for -- one with no list of its own -- is drawn whole.
+     */
     private void meglerInvalidate(int l, int t, int r, int b) {
         mPrivateFlags |= PFLAG_DIRTY;
+        final boolean walked = meglerDefer();
         l -= mScrollX;
         t -= mScrollY;
         r -= mScrollX;
         b -= mScrollY;
-        if (l <= 0 && t <= 0 && r >= getWidth() && b >= getHeight() && meglerDefer()) return;
-        meglerDirty(l, t, r, b, true);
+        if (walked && l <= 0 && t <= 0 && r >= getWidth() && b >= getHeight()) return;
+        if (!walked && this instanceof android.webkit.WebView) meglerDirty(0, 0, getWidth(), getHeight(), true);
+        else meglerDirty(l, t, r, b, true);
     }
     /*
      * Megler: the view's whole box invalidated, where it draws through a list of its own that was recorded before: what of it
