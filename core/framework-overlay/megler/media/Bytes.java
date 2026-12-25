@@ -144,6 +144,26 @@ public abstract class Bytes implements Closeable {
             }
         };
     }
+    /** A stream, read on as far as it is asked for and kept; its owner closes it. */
+    public static Bytes of(InputStream in) {
+        return new Bytes() {
+            private byte[] mAll = new byte[BLOCK];
+            private int mHave;
+            private boolean mEnd;
+            @Override public long size() { return mEnd ? mHave : -1; }
+            @Override protected int readAt(long at, byte[] b, int off, int n) throws IOException {
+                while (!mEnd && mHave < at + n) {
+                    if (mHave == mAll.length) { if (mHave > 256 << 20) throw new IOException("a stream of more than " + mHave + " bytes"); mAll = Arrays.copyOf(mAll, 2 * mHave); }
+                    final int k = in.read(mAll, mHave, mAll.length - mHave);
+                    if (k < 0) mEnd = true; else mHave += k;
+                }
+                if (at >= mHave) return -1;
+                final int k = (int) Math.min(n, mHave - at);
+                System.arraycopy(mAll, (int) at, b, off, k);
+                return k;
+            }
+        };
+    }
     /** An address, asked for a part at a time; one that gives only the whole is read on from where the last part ended. */
     public static Bytes of(URL url, Map<String, String> headers) throws IOException { return new Web(url, headers); }
     private static final class Web extends Bytes {

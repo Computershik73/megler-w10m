@@ -293,8 +293,8 @@ final class Films {
         /* Names of Android's own, and one that nobody has. */
         final StringBuilder n = new StringBuilder();
         for (String name : new String[] { "c2.android.aac.decoder", "OMX.google.h264.decoder", "c2.android.raw.decoder", "OMX.google.g711.alaw.decoder", "OMX.qcom.video.decoder.avc" })
-            try { final android.media.MediaCodec d = android.media.MediaCodec.createByCodecName(name); n.append(d.getName()).append(' '); d.release(); } catch (IllegalArgumentException e) { n.append("none "); }
-        is(bad, "by name", "c2.megler.aac.decoder c2.megler.avc.decoder c2.megler.raw.decoder c2.megler.g711.alaw.decoder none ", n);
+            try { final android.media.MediaCodec d = android.media.MediaCodec.createByCodecName(name); n.append(d.getName().equals(name)).append(' ').append(d.getClass().getMethod("getCanonicalName").invoke(d)).append(' '); d.release(); } catch (IllegalArgumentException e) { n.append("none "); }
+        is(bad, "by name", "true c2.megler.aac.decoder true c2.megler.avc.decoder true c2.megler.raw.decoder true c2.megler.g711.alaw.decoder none ", n);
         return bad.toString();
     }
     private static long first(Context c) throws IOException { final MediaExtractor x = asset(c, "tone.m4a"); x.selectTrack(0); final long t = x.getSampleTime(); x.release(); return t; }

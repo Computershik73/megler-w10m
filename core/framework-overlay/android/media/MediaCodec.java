@@ -659,7 +659,8 @@ public final class MediaCodec {
     public Surface createInputSurface() { throw new IllegalStateException("Megler has no encoders"); }
     public void signalEndOfInputStream() { throw new IllegalStateException("Megler has no encoders"); }
     public String getName() { return mName; }
-    public String getCanonicalName() { return mName; }
+    /** (getName() is the name it was made by: Android's own names are taken too.) */
+    public String getCanonicalName() { final MediaCodecInfo i = MediaCodecList.getInfoFor(mName); return i != null ? i.getName() : mName; }
     public MediaCodecInfo getCodecInfo() { return MediaCodecList.getInfoFor(mName); }
     public android.os.PersistableBundle getMetrics() {
         android.os.PersistableBundle b = new android.os.PersistableBundle();

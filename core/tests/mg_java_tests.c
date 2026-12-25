@@ -6345,7 +6345,7 @@ static int run_data(void)
                                          "scrolled-first", "scroll-bars", "fading-edges", "running-line", "late-frames", "text-told", "words-taken",
                                          "backspace-whole", "paint-has-glyph", "links-made", "drawable-same", "menus-inflated", "layout-turns", "layers-nested",
                                          "seek-bar", "picture-bars", "progress-moves", "switch-slides", "page-kept", "pictures-told", "values-equal",
-                                         "films-read", "sounds-read", "sounds-decoded",
+                                         "films-read", "sounds-read", "sounds-decoded", "photos-told",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",
