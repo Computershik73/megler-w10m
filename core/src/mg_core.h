@@ -68,6 +68,13 @@ void mg_props_each(void (*fn)(const char *name, const char *value, void *user), 
 u64 mg_mem_told(void);
 void mg_core_set_arm_state(int state);
 
+/*
+ * The build this program is, for what a build keeps on disk that is good for itself alone (the JIT's caches, the records of the
+ * loader's patches): the FNV-1a 64 `h` gone on over the image the core is -- its PE header's time stamp, size and checksum, its
+ * Mach-O's UUID, its ELF's build ID --, the same in each start of one build and another's at each link; 0 where the image has none.
+ */
+u64 mg_core_image_identity(u64 h);
+
 /* Called with a description of a fault in guest code that nothing could repair, before the process ends. */
 void mg_core_set_crash_hook(void (*hook)(const char *report));
 /*

@@ -380,6 +380,7 @@ static bool open_lib_file(lib_source *src, char *path)
     src->size = (size_t)st.size;
     src->path = src->owned_path = path;
     src->refill = true;
+    src->stamp = (((((u64)st.mtime_ns * 1099511628211ull) ^ (u64)st.ctime_ns) * 1099511628211ull ^ st.id) * 1099511628211ull ^ st.size) | 1;
     return true;
 }
 
@@ -1402,6 +1403,9 @@ static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
 
 static MG_THREAD_LOCAL u64 t_map_steps[6];
 
+/* When this file was compiled: what a patch's record on disk is good for (mg_ld_text.c, record_build). */
+const char *mg_ld_build(void) { return __DATE__ " " __TIME__; }
+
 /*
  * The library mapped, its segments read and its code patched; NULL where it cannot be. `*again` set where it may be
  * mapped again: its code's addresses were taken by another allocation as it was being mapped (mg_ld_text_make).
@@ -1412,7 +1416,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     const ElfW(Ehdr) *eh = &ehdr;
     ElfW(Phdr) *ph;
     mg_lib *lib;
-    mg_ld_text *text = NULL;
+    mg_ld_text *text = NULL, *held = NULL;
     mg_addr vmin = (mg_addr)-1, vmax = 0;
     size_t isl, image, below, size = src->size;
     u64 committed = 0;
@@ -1484,9 +1488,11 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     /*
      * One reservation: [island] image [island]. A Thumb branch reaches 16 MB,
      * so a library whose image is larger than that gets an island on both
-     * sides, and each patched instruction uses the nearer one.
+     * sides, and each patched instruction uses the nearer one. How large they are to be is counted over all of its code,
+     * but where another copy's text, or the record an earlier start left of one, has it (mg_ld_text_islands).
      */
-    isl = island_estimate(src, ph, (int)phnum);
+    isl = mg_ld_text_islands(lib, src, &held);
+    if (!isl) isl = island_estimate(src, ph, (int)phnum);
     image = MG_ALIGN_UP((size_t)(vmax - vmin), 65536);
     below = image > 14u * 1024 * 1024 ? isl : 0;
     if (g_place.active && (g_place.first || g_place.recursive)) {
@@ -1526,6 +1532,12 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
             g_place.next = (u8 *)MG_ALIGN_UP((mg_addr)(at + image + isl), (mg_addr)MG_PAGE);
         }
     }
+    if (lib->placed) {
+        /* (Its code is a private copy, where the app said: a text its record made is let go.) */
+        lib->tlo = lib->thi = 0;
+        mg_ld_text_let_go(held);
+        held = NULL;
+    }
     if (!lib->placed) {
         lib->map_size = below + image + isl;
         /*
@@ -1534,7 +1546,8 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
          * is made in, to be swapped for the views of a text of its own. Elsewhere one reservation, as before.
          */
         if (mg_ld_text_span(lib)) {
-            text = mg_ld_text_find(lib, src, lib->map_size, below, isl);
+            text = held ? held : mg_ld_text_find(lib, src, lib->map_size, below, isl);
+            held = NULL;
             if (text || mg_ld_text_wanted(lib, src)) lib->map = mg_ld_text_reserve(lib, text, lib->map_size, below);
             if (!lib->map) text = NULL;
         }
@@ -1642,6 +1655,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     mg_lock_release(&g_lock);
     return lib;
 bad:
+    mg_ld_text_let_go(held);
     /* (A placed image's range is the app's: only what the loader reserved itself is given back.) */
     if (lib->placed) {
         if (lib->island[0]) mg_mem_release(lib->island[0], lib->island_size[0]);

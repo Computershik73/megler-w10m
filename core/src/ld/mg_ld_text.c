@@ -37,6 +37,9 @@
  * the loader's to cut.
  *
  * The flag ld-private-copies keeps every copy private, as before, to compare.
+ *
+ * And what the first copy's patch found is kept on disk for the app's next start (32-bit ARM; "a text's record on disk",
+ * below): that start's first copy is made of the record as another scope's copy is made of a text in the process.
  */
 #include "mg_ld_internal.h"
 
@@ -63,7 +66,7 @@ struct mg_ld_text {
     /* what it is: the library's file name, the file it is or is in, the entry's CRC-32 and size; the patcher's flags */
     char *name, *path;
     u32 crc, env;
-    u64 file_size;
+    u64 file_size, stamp;
     /* the layout a copy has, which the edits and the islands are of */
     mg_addr vmin, vmax, tlo, thi;
     size_t map_size, below, isl;
@@ -91,6 +94,7 @@ struct mg_ld_text {
     mg_section *sec;
     int users, first_scope;
     bool keyed;                 /* known by its file and CRC-32: another copy may find it */
+    bool recorded;              /* made of its record on disk: no copy in this process was patched */
     /*
      * Filled as touched: the file its pages are read from again (its own handle, from where the library's bytes begin in
      * it), which of them the section holds, the lock a fill and a copy's page given its access are made under (never one
@@ -257,13 +261,14 @@ static bool same_path(const char *a, const char *b)
     }
 }
 
+/* (map_size 0: of whatever islands -- how large they are is what is asked then, mg_ld_text_islands.) */
 static mg_ld_text *text_find_locked(const char *name, const lib_source *src, u32 env, const mg_lib *lib, size_t map_size, size_t below, size_t isl)
 {
     mg_ld_text *t;
     for (t = g_texts; t; t = t->next)
         if (t->users > 0 && t->keyed && t->crc == src->crc && t->file_size == src->size && t->env == env && !strcmp(t->name, name) &&
             same_path(t->path, src->path) && t->vmin == lib->vmin && t->vmax == lib->vmax && t->tlo == lib->tlo && t->thi == lib->thi &&
-            t->map_size == map_size && t->below == below && t->isl == isl)
+            (!map_size || (t->map_size == map_size && t->below == below && t->isl == isl)))
             return t;
     return NULL;
 }
@@ -460,11 +465,7 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
     free(lib->parts);
     lib->parts = NULL;
     lib->nparts = 0;
-    if (t) {
-        mg_lock_acquire(&g_texts_lock);
-        t->users--;
-        mg_lock_release(&g_texts_lock);
-    }
+    mg_ld_text_let_go(t);
     mg_warn("ld: %s: its addresses could not be had in parts round its code: a private copy of it", lib->name);
     return NULL;
 }
@@ -634,6 +635,9 @@ static bool declined(mg_addr address, int r, int prot, bool again)
     return false;
 }
 
+/* The pages given their access at a touch, over every text, and the time the threads that touched them stood for it (microseconds). */
+static volatile i32 g_touched, g_touch_us;
+
 bool mg_ld_text_fault(mg_addr address, bool write, bool exec)
 {
     i32 from = 0;
@@ -646,7 +650,12 @@ bool mg_ld_text_fault(mg_addr address, bool write, bool exec)
     if (!lib || !(t = lib->text)) return false;
     pi = (size_t)((address - (mg_addr)(lib->base + t->tlo)) / MG_PAGE);
     page = (mg_addr)(lib->base + t->tlo) + (mg_addr)pi * MG_PAGE;
-    r = page_in(lib, pi);
+    {
+        const u64 began = mg_time_monotonic_ns();
+        r = page_in(lib, pi);
+        mg_atomic_add(&g_touched, r == 1);
+        mg_atomic_add(&g_touch_us, (i32)((mg_time_monotonic_ns() - began) / 1000u));
+    }
     if (r == 1) return true;
     if (r != 2) return declined(address, r, -2, false);
     /* Given its access already: a race, or an access the page's own does not allow. */
@@ -994,17 +1003,16 @@ static void test_take_span(const mg_lib *lib, u8 *span, size_t size)
     g_test_taken_total++;
 }
 
-/* The first copy's patch and islands as a text keeps them: its traps, counts, edits, the words of addresses of its own. */
-static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
+/* A text of the library's span with nothing of the patch in it yet: what it is known by, its layout, its segments and their pages' access. */
+static mg_ld_text *text_new(const mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
 {
     mg_ld_text *t = (mg_ld_text *)mg_alloc(sizeof(*t));
-    mg_svc_site *s;
-    u32 i, n = 0;
     int k;
     t->name = mg_strdup(lib->name);
     t->path = mg_strdup(src->path);
     t->crc = src->crc;
     t->keyed = src->keyed;
+    t->stamp = src->keyed ? 0 : src->stamp;
     t->file_size = src->size;
     t->env = mg_patch_env(lib);
     t->vmin = lib->vmin;
@@ -1014,14 +1022,7 @@ static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_si
     t->map_size = map_size;
     t->below = below;
     t->isl = isl;
-    t->base0 = (mg_addr)lib->base;
-    t->stats = lib->patch_stats;
     t->first_scope = mg_ld_scope();
-    if (lib->packed) {
-        t->npacked = (size_t)(lib->vmax / MG_PAGE) / 8 + 1;
-        t->packed = (u8 *)mg_alloc(t->npacked);
-        memcpy(t->packed, lib->packed, t->npacked);
-    }
     t->pages = (size_t)((t->thi - t->tlo) / MG_PAGE);
     t->granules = (size_t)((t->thi - t->tlo) / G);
     t->prot = (u8 *)mg_alloc(t->pages);
@@ -1041,6 +1042,23 @@ static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_si
         for (a = lo; a < hi; a += MG_PAGE)
             if (a >= t->tlo && a < t->thi && t->prot[(a - t->tlo) / MG_PAGE] != MG_PROT_RX)
                 t->prot[(a - t->tlo) / MG_PAGE] = (p->p_flags & PF_X) ? MG_PROT_RX : MG_PROT_R;
+    }
+    return t;
+}
+
+/* The first copy's patch and islands as a text keeps them: its traps, counts, edits, the words of addresses of its own. */
+static mg_ld_text *text_record(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
+{
+    mg_ld_text *t = text_new(lib, src, map_size, below, isl);
+    mg_svc_site *s;
+    u32 i, n = 0;
+    int k;
+    t->base0 = (mg_addr)lib->base;
+    t->stats = lib->patch_stats;
+    if (lib->packed) {
+        t->npacked = (size_t)(lib->vmax / MG_PAGE) / 8 + 1;
+        t->packed = (u8 *)mg_alloc(t->npacked);
+        memcpy(t->packed, lib->packed, t->npacked);
     }
     if (!record_edits(t, lib, src)) {
         text_free(t);
@@ -1137,9 +1155,19 @@ static void own_free(u8 **own_bytes, size_t n)
     free(own_bytes);
 }
 
-bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
+/* The host asked, once, to have what a file's or a socket's write reads filled first (before_system_read). */
+static void hook_reads(void)
 {
     static volatile i32 hooked;
+    if (!hooked && !mg_atomic_xchg(&hooked, 1)) mg_mem_set_before_system_read(before_system_read);
+}
+
+#if MG_ARCH_ARM32
+static void record_made(const mg_ld_text *t, mg_lib *lib, const lib_source *src);
+#endif
+
+bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
+{
     mg_ld_text *t;
     u8 *span = lib->base + lib->tlo, **own_bytes = NULL;
     size_t size = (size_t)(lib->thi - lib->tlo), g;
@@ -1277,7 +1305,10 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     t->next = g_texts;
     g_texts = t;
     mg_lock_release(&g_texts_lock);
-    if (t->demand && !hooked && !mg_atomic_xchg(&hooked, 1)) mg_mem_set_before_system_read(before_system_read);
+    if (t->demand) hook_reads();
+#if MG_ARCH_ARM32
+    record_made(t, lib, src);
+#endif
     if (t->demand)
         mg_info("ld: %s: %u KB of its code and read-only data in a section%s, filled as it is touched%s", lib->name, (unsigned)(size >> 10),
                 t->keyed ? " its copies in other scopes share" : "",
@@ -1289,6 +1320,8 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
 }
 
 /* ------------------------------------------------------------------ another copy */
+
+static volatile i32 g_records_taken;    /* the texts of this process that were made of records (mg_ld_records_doubted) */
 
 void mg_ld_text_clone(mg_lib *lib)
 {
@@ -1334,9 +1367,437 @@ void mg_ld_text_clone(mg_lib *lib)
     lib->stats = t->stats;
     lib->patch_stats = t->stats;
     lib->patched = true;
+    if (t->recorded && t->users == 1) {
+        lib->text_made = true;
+        mg_atomic_add(&g_records_taken, 1);
+        mg_info("ld: %s: %u KB of its code and read-only data in a section, filled as it is touched, its patch as an earlier start of the app's found it (%u "
+                "places, %u KB of islands)", lib->name, (unsigned)((t->thi - t->tlo) >> 10), (unsigned)t->nedits, (unsigned)((t->island_len[0] + t->island_len[1]) >> 10));
+        return;
+    }
     mg_info("ld: %s: %u KB of text shared with scope %d's copy (%u KB of it filled so far), %u KB its own", lib->name,
             (unsigned)((t->thi - t->tlo - mg_ld_text_span_committed(lib)) >> 10), t->first_scope,
             (unsigned)((t->demand ? (u64)t->nfilled * MG_PAGE : (u64)(t->thi - t->tlo)) >> 10), (unsigned)(mg_ld_text_span_committed(lib) >> 10));
+}
+
+/* ------------------------------------------------------------------ a text's record on disk */
+
+/*
+ * What the patch of a library found, kept for the app's next start. Each start looked through the whole of a library's code three
+ * times -- to count what its islands are to hold (mg_ld.c, island_estimate), to patch it, and to find the patch's bytes
+ * against the file's (record_edits) -- and so read all of it, though it is then filled as touched: the WebView's library,
+ * 69 MB, took 0.9 to 1.9 s of every start that shows a page on users' phones (reports of 0.1.0.980), YouTube ReVanced
+ * Extended's among them, and Unity's libil2cpp.so 0.8 to 2.4.
+ *
+ * The record is the text's own: the layout it is of, its edits, the words of addresses of the library's own, its islands,
+ * traps and counts. The next start makes a text of it in the process before the library is mapped (mg_ld_text_islands),
+ * and the library is then mapped as another scope's copy of that text is: nothing is walked, and of its code only the
+ * pages that are touched are read.
+ *
+ * It is good for the same bytes (the entry's CRC-32 and size; of a file of its own, the runtime's and those an app unpacks for
+ * itself, its size, times and number, one record a name), the same patch -- this build of Megler (record_build), the patcher's
+ * flags (mg_patch_env) and the place of the guest's thread pointer where it reads it, which its islands name -- and the same layout.
+ * With anything else the library is patched as before, and its record made anew. A record holds no address but the first
+ * copy's own, whose words it knows: a library whose patch writes one of the core's (the kernel's user helpers', a system
+ * call led out to the core) has none, nor has a packed one, one that is not filled as touched, one of less code than
+ * RECORD_FROM (walked as fast as a file is read). The files lie beside the app's other caches of Megler's making
+ * (<data>/apps/<package>/ld-cache, mg_ld_set_record_dir), a few kilobytes each; those of another build go as the first of
+ * this one is written, all of them after an end on a fault that came in a start which took one (mg_ld_records_doubted), and
+ * Android's "Clear cache" takes them too.
+ *
+ * The flag no-ld-records neither reads nor writes them; ld-check-records patches every library as if there were none and says
+ * whether its record agrees with what the patch found.
+ */
+#if MG_ARCH_ARM32
+enum { RECORD_MAGIC = 0x3152544D, RECORD_FROM = 256 << 10, RECORD_MOST = 16 << 20 };
+
+typedef struct record_head {
+    u32 magic, size;            /* the whole record's size in bytes */
+    u64 sum;                    /* FNV-1a of what follows this field */
+    u32 build, crc, env, map_size, below, isl;
+    u32 tp[8];                  /* where the guest's thread pointer is (record_tp) */
+    u64 file_size, stamp;
+    u32 vmin, vmax, tlo, thi, base0;
+    u32 nedits, pool, nabs, nsvc, island_len[2], nisland_abs[2];
+    mg_ld_stats stats;
+    char name[80];
+} record_head;
+
+static char *g_record_dir;
+static size_t g_record_from = RECORD_FROM;
+static volatile i32 g_records = -1, g_records_checked = -1;
+
+void mg_ld_set_record_dir(const char *dir)
+{
+    free(g_record_dir);
+    g_record_dir = dir && dir[0] ? mg_strdup(dir) : NULL;
+}
+void mg_ld_text_test_record_from(size_t size) { g_record_from = size ? size : RECORD_FROM; }
+void mg_ld_text_test_records_checked(bool on) { g_records_checked = on ? 1 : 0; }
+
+static bool records_on(void)
+{
+    if (g_records < 0) g_records = mg_flag("no-ld-records") ? 0 : 1;
+    return g_records > 0 && g_record_dir;
+}
+static bool records_checked(void)
+{
+    if (g_records_checked < 0) g_records_checked = mg_flag("ld-check-records") ? 1 : 0;
+    return g_records_checked > 0;
+}
+
+static u64 fnv(u64 h, const void *p, size_t n)
+{
+    const u8 *b = (const u8 *)p;
+    while (n--) h = (h ^ *b++) * 1099511628211ull;
+    return h;
+}
+static const u64 FNV = 14695981039346656037ull;
+
+/* This build's patcher: the program's own identity, and when the patcher's files were compiled for one that has none. */
+static u32 record_build(void)
+{
+    static const char when[] = __DATE__ " " __TIME__;
+    static u32 build;
+    if (!build) {
+        u64 h = fnv(fnv(FNV, when, sizeof(when)), mg_patch_build(), strlen(mg_patch_build()));
+        h = fnv(h, mg_ld_build(), strlen(mg_ld_build()));
+        h = fnv(h, &(u64){ mg_core_image_identity(FNV) }, sizeof(u64));
+        build = (u32)(h ^ h >> 32) | 1u;
+    }
+    return build;
+}
+
+static void record_tp(u32 tp[8])
+{
+    mg_addr start = 0;
+    int count = 0;
+    memset(tp, 0, 8 * sizeof(u32));
+    if (mg_guest_tp_chain(&start, &tp[4], &count)) {
+        tp[0] = 2;
+        tp[1] = (u32)start;
+        tp[2] = (u32)count;
+    } else if (mg_guest_tp_where(&tp[1], &tp[2])) {
+        tp[0] = 1;
+    }
+}
+
+static char *record_path(const char *name, bool keyed, u32 crc)
+{
+    return keyed ? mg_sprintf("%s/%08x-%08x-%s.text", g_record_dir, (unsigned)record_build(), (unsigned)crc, name)
+                 : mg_sprintf("%s/%08x-file-%s.text", g_record_dir, (unsigned)record_build(), name);
+}
+
+/* The bytes a record of these counts has. */
+static u64 record_size(const record_head *h)
+{
+    return sizeof(*h) + (u64)h->nedits * sizeof(text_edit) + h->pool + (u64)h->nabs * sizeof(mg_addr) + (u64)h->nsvc * (sizeof(mg_addr) + 1) +
+           h->island_len[0] + h->island_len[1] + ((u64)h->nisland_abs[0] + h->nisland_abs[1]) * sizeof(u32);
+}
+
+/* A file of the records' folder goes: of another build than this, or, with `all`, any. */
+static MG_HOSTCB void record_old(const char *name, bool is_dir, void *all)
+{
+    char ours[12];
+    snprintf(ours, sizeof(ours), "%08x-", (unsigned)record_build());
+    if (!is_dir && (all || strncmp(name, ours, strlen(ours)))) {
+        char *path = mg_sprintf("%s/%s", g_record_dir, name);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+}
+
+/* (An app that unpacks a library under a new name at each start would leave a record each time that nothing reads again.) */
+enum { RECORDS_MOST = 256 };
+static MG_HOSTCB void record_count(const char *name, bool is_dir, void *n)
+{
+    (void)name;
+    if (!is_dir) ++*(int *)n;
+}
+
+static u8 *put(u8 *to, const void *from, size_t n)
+{
+    if (n) memcpy(to, from, n);
+    return to + n;
+}
+
+static void record_save(const mg_ld_text *t)
+{
+    static volatile i32 cleaned;
+    record_head h;
+    u8 *b, *p;
+    char *path, *part;
+    int k, err = 0;
+    if ((!t->keyed && !t->stamp) || !t->demand || t->packed || t->stats.kuser_words || t->stats.svc_led_out || t->thi - t->tlo < g_record_from ||
+        strlen(t->name) >= sizeof(h.name)) return;
+    memset(&h, 0, sizeof(h));
+    h.magic = RECORD_MAGIC;
+    h.build = record_build();
+    h.crc = t->keyed ? t->crc : 0;
+    h.stamp = t->stamp;
+    h.env = t->env;
+    h.map_size = (u32)t->map_size;
+    h.below = (u32)t->below;
+    h.isl = (u32)t->isl;
+    record_tp(h.tp);
+    h.file_size = t->file_size;
+    h.vmin = t->vmin;
+    h.vmax = t->vmax;
+    h.tlo = t->tlo;
+    h.thi = t->thi;
+    h.base0 = t->base0;
+    h.nedits = t->nedits;
+    h.pool = t->nedits ? t->edits[t->nedits - 1].at + t->edits[t->nedits - 1].len : 0;
+    h.nabs = t->nabs;
+    h.nsvc = t->nsvc;
+    for (k = 0; k < 2; k++) {
+        h.island_len[k] = (u32)t->island_len[k];
+        h.nisland_abs[k] = t->nisland_abs[k];
+    }
+    h.stats = t->stats;
+    snprintf(h.name, sizeof(h.name), "%s", t->name);
+    if (record_size(&h) > RECORD_MOST) return;
+    h.size = (u32)record_size(&h);
+    b = (u8 *)mg_alloc(h.size);
+    p = put(b + sizeof(h), t->edits, h.nedits * sizeof(text_edit));
+    p = put(p, t->pool, h.pool);
+    p = put(p, t->abs, h.nabs * sizeof(mg_addr));
+    p = put(p, t->svc, h.nsvc * sizeof(mg_addr));
+    p = put(p, t->svc_reg, h.nsvc);
+    for (k = 0; k < 2; k++) {
+        p = put(p, t->island[k], h.island_len[k]);
+        p = put(p, t->island_abs[k], h.nisland_abs[k] * sizeof(u32));
+    }
+    memcpy(b, &h, sizeof(h));
+    h.sum = fnv(FNV, b + offsetof(record_head, build), h.size - offsetof(record_head, build));
+    memcpy(b, &h, sizeof(h));
+    mg_path_mkdirs(g_record_dir);
+    if (!mg_atomic_xchg(&cleaned, 1)) {
+        static bool all = true;
+        int kept = 0;
+        mg_path_list(g_record_dir, record_old, NULL, NULL);
+        mg_path_list(g_record_dir, record_count, &kept, NULL);
+        if (kept > RECORDS_MOST) mg_path_list(g_record_dir, record_old, &all, NULL);
+    }
+    path = record_path(t->name, t->keyed, t->crc);
+    part = mg_sprintf("%s.part", path);
+    if (!mg_file_write_all(part, b, h.size) || !mg_path_rename(part, path, &err)) {
+        mg_warn("ld: %s: the record of its patch could not be written (%s)", t->name, path);
+        mg_path_remove(part, NULL);
+    } else {
+        mg_info("ld: %s: what its patch found is kept for the app's next start (%u KB)", t->name, (unsigned)((h.size + 1023) >> 10));
+    }
+    free(path);
+    free(part);
+    free(b);
+}
+
+static const u8 *take(const u8 *from, void *to, size_t n)
+{
+    if (n) memcpy(to, from, n);
+    return from + n;
+}
+
+/* The text the library's record is of, its section and its file not opened yet; NULL where there is no record, or it is not this library's as it is now. */
+static mg_ld_text *record_load(const mg_lib *lib, const lib_source *src)
+{
+    char *path = record_path(lib->name, src->keyed, src->crc);
+    size_t size = 0;
+    u8 *b = mg_file_read_all(path, &size);
+    const u8 *p;
+    record_head h;
+    mg_ld_text *t = NULL;
+    u32 tp[8], i;
+    int k;
+    free(path);
+    if (!b) return NULL;
+    record_tp(tp);
+    if (size < sizeof(h)) goto out;
+    memcpy(&h, b, sizeof(h));
+    if (h.magic != RECORD_MAGIC || h.size != size || record_size(&h) != size || h.sum != fnv(FNV, b + offsetof(record_head, build), size - offsetof(record_head, build)) ||
+        h.build != record_build() || h.crc != (src->keyed ? src->crc : 0) || h.stamp != (src->keyed ? 0 : src->stamp) || h.file_size != src->size ||
+        h.env != mg_patch_env(lib) ||
+        h.vmin != lib->vmin || h.vmax != lib->vmax || h.tlo != lib->tlo || h.thi != lib->thi || strncmp(h.name, lib->name, sizeof(h.name)) ||
+        h.island_len[0] > h.below || h.island_len[1] > h.isl)
+        goto out;
+    /* (Where the guest's thread pointer is, for a library that reads it: a slot Windows gives each process anew as it starts.) */
+    if (h.stats.tp_reads && memcmp(h.tp, tp, sizeof(tp))) {
+        static volatile i32 said;
+        if (!mg_atomic_xchg(&said, 1))
+            mg_info("ld: %s: the record of its patch is of another place of the guest's thread pointer (%u, 0x%x; now %u, 0x%x): it is patched anew (said once)",
+                    lib->name, (unsigned)h.tp[1], (unsigned)h.tp[2], (unsigned)tp[1], (unsigned)tp[2]);
+        goto out;
+    }
+    t = text_new(lib, src, h.map_size, h.below, h.isl);
+    t->base0 = h.base0;
+    t->stats = h.stats;
+    t->nedits = h.nedits;
+    t->nabs = h.nabs;
+    t->nsvc = h.nsvc;
+    t->edits = (text_edit *)mg_alloc((size_t)(h.nedits + 1) * sizeof(text_edit));
+    t->pool = (u8 *)mg_alloc((size_t)h.pool + 1);
+    t->abs = (mg_addr *)mg_alloc((size_t)(h.nabs + 1) * sizeof(mg_addr));
+    t->svc = (mg_addr *)mg_alloc((size_t)(h.nsvc + 1) * sizeof(mg_addr));
+    t->svc_reg = (i8 *)mg_alloc((size_t)h.nsvc + 1);
+    p = take(b + sizeof(h), t->edits, h.nedits * sizeof(text_edit));
+    p = take(p, t->pool, h.pool);
+    p = take(p, t->abs, h.nabs * sizeof(mg_addr));
+    p = take(p, t->svc, h.nsvc * sizeof(mg_addr));
+    p = take(p, t->svc_reg, h.nsvc);
+    for (k = 0; k < 2; k++) {
+        t->island_len[k] = h.island_len[k];
+        t->nisland_abs[k] = h.nisland_abs[k];
+        if (h.island_len[k]) p = take(p, t->island[k] = (u8 *)mg_alloc(h.island_len[k]), h.island_len[k]);
+        if (h.nisland_abs[k]) p = take(p, t->island_abs[k] = (u32 *)mg_alloc(h.nisland_abs[k] * sizeof(u32)), h.nisland_abs[k] * sizeof(u32));
+    }
+    for (i = 0; i < t->nabs; i++)
+        if (t->abs[i] >= t->tlo && t->abs[i] < t->thi) bit_set(t->own, (size_t)((t->abs[i] - t->tlo) / G));
+    t->recorded = true;
+out:
+    free(b);
+    return t;
+}
+
+/*
+ * The app ended on a fault or an abort (run/mg_run.c, its end told already). Where this start took libraries' patches from
+ * records, the records go, and the next start patches anew: a record's sum tells what a disk did to it, not what the phone's
+ * memory did before the sum was made (a Lumia 650 of the tests flips a bit of some pages), and with one wrong record the app
+ * would end so at each start until Megler's next version. An app that ends for a reason of its own patches at every second start.
+ */
+void mg_ld_records_doubted(void)
+{
+    static bool all = true;
+    const int taken = mg_atomic_xchg(&g_records_taken, 0);
+    if (!taken || !g_record_dir) return;
+    mg_path_list(g_record_dir, record_old, &all, NULL);
+    mg_info("ld: the app's end came in a start that took %d libraries' patches from records: they go, and its next start patches anew", taken);
+}
+
+/* Two texts' own words set apart from their bases, for record_made's comparison: `t`'s pool with each word of its own addresses as from base 0. */
+static u8 *pool_from_zero(const mg_ld_text *t, u32 *size)
+{
+    u32 n = t->nedits ? t->edits[t->nedits - 1].at + t->edits[t->nedits - 1].len : 0, i, e = 0;
+    u8 *b = (u8 *)mg_alloc((size_t)n + 1);
+    memcpy(b, t->pool ? t->pool : b, t->pool ? n : 0);
+    for (i = 0; i < t->nabs; i++) {
+        mg_addr v;
+        u32 at;
+        while (e < t->nedits && t->edits[e].va + t->edits[e].len <= t->abs[i]) e++;
+        if (e == t->nedits || t->edits[e].va > t->abs[i] || t->edits[e].va + t->edits[e].len < t->abs[i] + sizeof(v)) continue;
+        at = t->edits[e].at + (u32)(t->abs[i] - t->edits[e].va);
+        memcpy(&v, b + at, sizeof(v));
+        v -= t->base0;
+        memcpy(b + at, &v, sizeof(v));
+    }
+    *size = n;
+    return b;
+}
+
+static bool islands_agree(const mg_ld_text *a, const mg_ld_text *b, int k)
+{
+    size_t i;
+    if (a->island_len[k] != b->island_len[k] || a->nisland_abs[k] != b->nisland_abs[k] ||
+        (a->nisland_abs[k] && memcmp(a->island_abs[k], b->island_abs[k], a->nisland_abs[k] * sizeof(u32)))) return false;
+    for (i = 0; i + 4 <= a->island_len[k]; i += 4) {
+        u32 x, y, j;
+        memcpy(&x, a->island[k] + i, 4);
+        memcpy(&y, b->island[k] + i, 4);
+        if (x == y) continue;
+        for (j = 0; j < a->nisland_abs[k] && a->island_abs[k][j] != i; j++) { }
+        if (j == a->nisland_abs[k] || x - a->base0 != y - b->base0) return false;
+    }
+    return true;
+}
+
+static volatile i32 g_records_agreed, g_records_differed;
+void mg_ld_text_test_records_counted(int *agreed, int *differed) { *agreed = g_records_agreed; *differed = g_records_differed; }
+
+/* A text was made of a copy patched here: kept for the next start; or, to check, compared with the record there is. */
+static void record_made(const mg_ld_text *t, mg_lib *lib, const lib_source *src)
+{
+    if (!records_on()) return;
+    if (records_checked()) {
+        mg_ld_text *r = record_load(lib, src);
+        if (r) {
+            u32 n = 0, m = 0;
+            u8 *x = pool_from_zero(t, &n), *y = pool_from_zero(r, &m);
+            const char *differs = r->map_size != t->map_size || r->below != t->below || r->isl != t->isl ? "its layout"
+                                : r->nedits != t->nedits || (t->nedits && memcmp(r->edits, t->edits, t->nedits * sizeof(text_edit))) ? "the places it changed"
+                                : r->nabs != t->nabs || (t->nabs && memcmp(r->abs, t->abs, t->nabs * sizeof(mg_addr))) ? "the words of its own addresses"
+                                : n != m || memcmp(x, y, n) ? "the bytes it wrote"
+                                : r->nsvc != t->nsvc || (t->nsvc && (memcmp(r->svc, t->svc, t->nsvc * sizeof(mg_addr)) || memcmp(r->svc_reg, t->svc_reg, t->nsvc))) ? "its traps"
+                                : !islands_agree(r, t, 0) || !islands_agree(r, t, 1) ? "its islands"
+                                : memcmp(&r->stats, &t->stats, sizeof(t->stats)) ? "its counts" : NULL;
+            free(x);
+            free(y);
+            text_free(r);
+            mg_atomic_add(differs ? &g_records_differed : &g_records_agreed, 1);
+            if (differs) mg_err("ld: %s: the record of its patch does not agree with the patch made anew: %s", lib->name, differs);
+            else mg_info("ld: %s: the record of its patch agrees with the patch made anew", lib->name);
+            if (!differs) return;
+        }
+    }
+    record_save(t);
+}
+#else
+void mg_ld_set_record_dir(const char *dir) { (void)dir; }
+void mg_ld_records_doubted(void) { }
+void mg_ld_text_test_record_from(size_t size) { (void)size; }
+void mg_ld_text_test_records_checked(bool on) { (void)on; }
+void mg_ld_text_test_records_counted(int *agreed, int *differed) { *agreed = *differed = 0; }
+#endif
+
+void mg_ld_text_let_go(mg_ld_text *t)
+{
+    if (!t) return;
+    mg_lock_acquire(&g_texts_lock);
+    if (--t->users <= 0) {
+        mg_ld_text **at;
+        for (at = &g_texts; *at && *at != t; at = &(*at)->next) { }
+        if (*at) *at = t->next;
+    } else {
+        t = NULL;
+    }
+    mg_lock_release(&g_texts_lock);
+    text_free(t);
+}
+
+size_t mg_ld_text_islands(mg_lib *lib, const lib_source *src, mg_ld_text **held)
+{
+    mg_ld_text *t = NULL;
+    size_t isl = 0;
+    *held = NULL;
+    if (!src->path || private_wanted() || !mg_section_code_views() || !mg_ld_text_span(lib)) return 0;
+    if (src->keyed) {
+        mg_lock_acquire(&g_texts_lock);
+        t = text_find_locked(lib->name, src, mg_patch_env(lib), lib, 0, 0, 0);
+        if (t) isl = t->isl;
+        mg_lock_release(&g_texts_lock);
+    }
+#if MG_ARCH_ARM32
+    if (!t && records_on() && !records_checked() && src->refill && (src->keyed || src->stamp) && !demand_refused(lib) && !mg_patch_lib_pristine(lib) &&
+        lib->thi - lib->tlo >= g_record_from && (t = record_load(lib, src)) != NULL) {
+        int err = 0;
+        t->sec = mg_section_create_code((size_t)(t->thi - t->tlo));
+        t->file = mg_file_open(src->path, MG_O_READ, &err);
+        t->file_at = src->fh ? 0 : src->at;
+        t->filled = (u8 *)calloc(t->pages / 8 + 1, 1);
+        mg_lock_init(&t->lock);
+        if (!t->sec || !t->file || !t->filled) {
+            text_free(t);
+            return 0;
+        }
+        t->demand = true;
+        t->users = 1;
+        hook_reads();
+        isl = t->isl;
+        *held = t;
+        mg_lock_acquire(&g_texts_lock);
+        t->next = g_texts;
+        g_texts = t;
+        mg_lock_release(&g_texts_lock);
+    }
+#endif
+    return isl;
 }
 
 /* ------------------------------------------------------------------ the end */
@@ -1350,17 +1811,7 @@ void mg_ld_text_release(mg_lib *lib)
     lib->parts = NULL;
     lib->nparts = 0;
     lib->text = NULL;
-    if (!t) return;
-    mg_lock_acquire(&g_texts_lock);
-    if (--t->users <= 0) {
-        mg_ld_text **at;
-        for (at = &g_texts; *at && *at != t; at = &(*at)->next) { }
-        if (*at) *at = t->next;
-    } else {
-        t = NULL;
-    }
-    mg_lock_release(&g_texts_lock);
-    text_free(t);
+    mg_ld_text_let_go(t);
 }
 
 /* ------------------------------------------------------------------ what is said of them */
@@ -1376,6 +1827,7 @@ bool mg_ld_text_info_of(const mg_lib *lib, mg_ld_text_info *out)
     out->first_scope = t->first_scope;
     out->shared = !lib->text_made;
     out->demand = t->demand;
+    out->recorded = t->recorded;
     out->filled = t->demand ? (u64)t->nfilled * MG_PAGE : out->bytes;
     return true;
 }
@@ -1419,6 +1871,8 @@ bool mg_ld_text_describe(char *out, size_t cap)
         if (b->failures) used += (size_t)snprintf(out + used, cap - used, " (%d pages could not be read)", (int)b->failures);
     }
     mg_lock_release(&g_texts_lock);
+    if (n && g_touched && used + 100 < cap)
+        snprintf(out + used, cap - used, "; %d pages given their access as they were touched, in %d ms of the threads' time", (int)g_touched, (int)(g_touch_us / 1000));
     return n > 0;
 }
 

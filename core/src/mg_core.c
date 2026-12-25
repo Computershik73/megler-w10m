@@ -1167,3 +1167,104 @@ void mg_core_thread_detail(char *out, size_t cap)
     out[0] = 0;
     if (g_fault_detail) g_fault_detail(out, cap);
 }
+
+/* ------------------------------------------------- the image the core is (mg_core.h) */
+
+static u64 fnv64(u64 h, const void *data, size_t n)
+{
+    const u8 *p = (const u8 *)data;
+    while (n--) h = (h ^ *p++) * 1099511628211ull;
+    return h;
+}
+
+#if !defined(__APPLE__)
+static u32 word_at(const u8 *p)
+{
+    u32 v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+#endif
+#if !defined(_WIN32) && !defined(__APPLE__)
+static u32 half_at(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8; }
+#endif
+
+#if defined(_WIN32)
+/* (Megler.exe on a phone: its header's time stamp, size and checksum, the same in every copy of one build.) */
+extern const u8 __ImageBase[];
+u64 mg_core_image_identity(u64 h)
+{
+    const u8 *dos = __ImageBase, *pe;
+    u32 at = word_at(dos + 0x3C);
+    if (dos[0] != 'M' || dos[1] != 'Z' || at > 4096) return 0;
+    pe = dos + at;
+    if (pe[0] != 'P' || pe[1] != 'E' || pe[2] || pe[3]) return 0;
+    h = fnv64(h, pe + 4, 20);                          /* the file header: machine, sections, time stamp... */
+    h = fnv64(h, pe + 24 + 56, 4);                     /* SizeOfImage */
+    h = fnv64(h, pe + 24 + 64, 4);                     /* CheckSum */
+    return h;
+}
+#elif defined(__APPLE__)
+/* (Megler on iOS, a Mach-O image: its LC_UUID, which each build's link makes anew, mg_host_module_stamp.) */
+u64 mg_core_image_identity(u64 h)
+{
+    u32 stamp = 0;
+    return mg_host_module_stamp((mg_addr)mg_core_image_identity, &stamp) ? fnv64(h, &stamp, sizeof(stamp)) : 0;
+}
+#elif defined(__GNUC__)
+/*
+ * (An ELF, the tests' program and the desktop's megler-core.so: its GNU build ID, which the linker makes of its contents, through
+ * the header the linker places at __ehdr_start.)
+ */
+extern const char __ehdr_start[] __attribute__((weak, visibility("hidden")));
+u64 mg_core_image_identity(u64 h)
+{
+    const u8 *e = (const u8 *)__ehdr_start, *ph;
+    u32 i, phnum, phentsize;
+    size_t phoff;
+    if (!e || e[0] != 0x7F || e[1] != 'E' || e[2] != 'L' || e[3] != 'F') return 0;
+    if (e[4] == 2) {
+        phoff = (size_t)((u64)word_at(e + 32) | (u64)word_at(e + 36) << 32);
+        phentsize = half_at(e + 54);
+        phnum = half_at(e + 56);
+    } else {
+        phoff = word_at(e + 28);
+        phentsize = half_at(e + 42);
+        phnum = half_at(e + 44);
+    }
+    for (i = 0; i < phnum; i++) {
+        const u8 *n, *end;
+        size_t off, filesz;
+        u64 vaddr;
+        ph = e + phoff + (size_t)i * phentsize;
+        if (word_at(ph) != 4) continue;                                     /* PT_NOTE */
+        if (e[4] == 2) {
+            vaddr = (u64)word_at(ph + 16) | (u64)word_at(ph + 20) << 32;
+            filesz = (size_t)((u64)word_at(ph + 32) | (u64)word_at(ph + 36) << 32);
+            off = (size_t)((u64)word_at(ph + 8) | (u64)word_at(ph + 12) << 32);
+        } else {
+            vaddr = word_at(ph + 8);
+            filesz = word_at(ph + 16);
+            off = word_at(ph + 4);
+        }
+        /* (Where the note is in memory: as far from the header as in the file, for the segment that holds both.) */
+        (void)vaddr;
+        n = e + off;
+        end = n + filesz;
+        while (n + 12 <= end) {
+            u32 namesz = word_at(n), descsz = word_at(n + 4), type = word_at(n + 8);
+            const u8 *name = n + 12, *desc = name + ((namesz + 3) & ~3u);
+            if (desc + descsz > end) break;
+            if (type == 3 && namesz == 4 && !memcmp(name, "GNU", 4)) return fnv64(h, desc, descsz);
+            n = desc + ((descsz + 3) & ~3u);
+        }
+    }
+    return 0;
+}
+#else
+u64 mg_core_image_identity(u64 h)
+{
+    (void)h;
+    return 0;
+}
+#endif

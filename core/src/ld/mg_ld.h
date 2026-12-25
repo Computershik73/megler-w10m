@@ -109,6 +109,13 @@ typedef struct mg_ld_placed {
 } mg_ld_placed;
 bool mg_ld_place_libs(const struct mg_zip *const *apks, int napks, const char *abi, const char *dir, const char *index, mg_ld_placed *out);
 /*
+ * The folder (the host's path, made when first written to) for what the patch of each of the app's large libraries found, kept so that
+ * its next start does not look through their code again (mg_ld_text.c, "a text's record on disk"; 32-bit ARM). NULL: none kept.
+ */
+void mg_ld_set_record_dir(const char *dir);
+/* The app ended on a fault: where this start took patches from those records, they go, and the next start makes them anew. */
+void mg_ld_records_doubted(void);
+/*
  * The APK's library `name` (a file name: lib/<abi>/<name> of the first APK that has it, as the linker takes it; in a
  * service's scope, its APK's): the entry's size and CRC-32, and whether the APK stores it as it is -- such a library is
  * read where it lies when it is loaded, never whole in memory. False when no APK has it.
@@ -384,6 +391,7 @@ u64 mg_ld_image_bytes(void);
  */
 typedef struct mg_ld_text_info {
     bool shared, demand;
+    bool recorded;              /* made of the record an earlier start left of its patch (mg_ld_set_record_dir) */
     int users, first_scope;
     u64 bytes, filled, own;
 } mg_ld_text_info;

@@ -9358,7 +9358,8 @@ static int run_webview(void)
     CHECK(line >= 0 && strstr(line_at(line), "chrome-client=null"));
     if (line >= 0) tap(x, y);
     CHECK(wait_line("I/WebViewTest: file-input ok photo.png image/png ", 0, 300) >= 0);
-    CHECK(find_line("I/MeglerPickers: request 1 (a WebView's file input of image/*): the page's file input has 1 file (.png)", 0) >= 0);
+    /* (Whatever the request's number is: a data folder kept from an earlier start goes on counting.) */
+    CHECK(find_line(" (a WebView's file input of image/*): the page's file input has 1 file (.png)", 0) >= 0);
     /*
      * An in-app message as Spotify's shows one (Main.popup): a page handed over with loadData in base64, an interface object
      * with overloaded methods, the page's touchable rectangles in CSS pixels times the app's density, a filter that keeps the

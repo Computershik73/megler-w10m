@@ -1523,6 +1523,9 @@ static void patch_cond_swp(mg_lib *lib, u8 *seg, size_t size)
     if (done) mg_info("ld: %s: %u SWP under a condition made a branch under it (QNX runs SWP whatever its condition)", lib->name, (unsigned)done);
 }
 #endif
+/* When this file was compiled: what a patch's record on disk is good for (ld/mg_ld_text.c, record_build). */
+const char *mg_patch_build(void) { return __DATE__ " " __TIME__; }
+
 /* What the patch of a library depends on beside its bytes (ld/mg_ld_text.c: copies share it only where it is the same). */
 u32 mg_patch_env(const mg_lib *lib)
 {

@@ -51,6 +51,7 @@ typedef struct lib_source {
     char *owned_path;           /* that path where the loader made it (a file's): freed with the source */
     char *guest;                /* an app's file's path as the app knows it (a folder of mg_ld_load_file_at's), or NULL: the loader frees it */
     u32 crc;
+    u64 stamp;                  /* a file of its own: what tells it from another and from itself written anew (its size, times and number), 0 where not known */
     bool keyed, refill;
 } lib_source;
 bool mg_ld_src_read(const lib_source *s, u64 off, void *dst, size_t n);
@@ -246,6 +247,14 @@ struct mg_lib {
  * that makes one, else the views of `t`): NULL where they could not be had, the caller reserves them whole as before.
  */
 bool mg_ld_text_span(mg_lib *lib);
+/*
+ * How large the library's islands are to be where that is known without counting over its code: by a text of it in the process, or
+ * by the record on disk of one an earlier start made -- a text is made of that now, *held: the library's own copy's to map as
+ * mg_ld_text_find's, or to let go. 0 where neither is.
+ */
+size_t mg_ld_text_islands(mg_lib *lib, const lib_source *src, mg_ld_text **held);
+/* A copy's hold of a text given up: the text goes with the last. */
+void mg_ld_text_let_go(mg_ld_text *t);
 mg_ld_text *mg_ld_text_find(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl);
 bool mg_ld_text_wanted(mg_lib *lib, const lib_source *src);
 u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below);
@@ -273,6 +282,16 @@ void mg_ld_text_test_own(bool on);
  * back. How many were taken so far.
  */
 void mg_ld_text_test_take_spans(int times);
+/*
+ * Tests: records kept of texts of `size` bytes and more (0: as many as ever); every text made anew and compared with its record
+ * (the flag ld-check-records); how many agreed so far, and how many did not.
+ */
+void mg_ld_text_test_record_from(size_t size);
+void mg_ld_text_test_records_checked(bool on);
+void mg_ld_text_test_records_counted(int *agreed, int *differed);
+/* When the patcher and the loader were compiled: a record on disk is good for one build of them. */
+const char *mg_patch_build(void);
+const char *mg_ld_build(void);
 int mg_ld_text_test_spans_taken(void);
 void mg_ld_text_test_spans_free(void);
 /* 32-bit ARM's patcher: a word at `at` written with an address of the library's own, which another copy's differs in. */

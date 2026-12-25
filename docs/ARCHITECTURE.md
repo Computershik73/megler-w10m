@@ -1148,6 +1148,33 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   section is charged whole as any text's (see Commit below): what it saves is the
   memory of the pages never touched and the buffer. `test_shared_text` loads
   `libt_text.so` by its path, deletes the file and runs it.
+- **What a patch found is kept for the next start** (32-bit ARM). A start went
+  over all of a library's code three times -- to count what its islands must
+  hold, to patch it, to find the patch's bytes against the file's -- and so read
+  every page of it, though the text is then filled as touched: 0.9 to 1.9 s of
+  every start that shows a page for the WebView's 69 MB. The text's record goes
+  to `<data>/apps/<package>/ld-cache` (`record_save`: the edits, the words of
+  addresses of the library's own, the islands, traps and counts; a few kilobytes
+  to some tens), and the next start makes the text of it before the library is
+  mapped (`mg_ld_text_islands`, `record_load`): the library is then mapped as
+  another scope's copy is, and of its code only the pages touched are read. A
+  record is good for the same bytes (an APK's entry by its CRC-32 and size, a
+  file of its own -- ART's libraries among them -- by its size, times and
+  number), the same build of Megler (`mg_core_image_identity`), the patcher's
+  same flags, the same layout and, for a library that reads the guest's thread
+  pointer, the same place of it; else the library is patched as before and its
+  record made again. An app's end on a fault or an abort takes the records away
+  where that start had used one (`mg_ld_records_doubted`): the next patches
+  anew, should a record have been wrong. Libraries of less
+  than 256 KB of code have none, nor those whose patch writes an address of the
+  core's (the kernel's user helpers', a system call of Go's led out), a packed one,
+  or one whose text is filled whole. "Clear cache" takes the records. And where a
+  text of the library is in the process already, another copy takes the islands'
+  size from it, not from a count over the code: each of Chrome's renderers
+  counted `libchrome.so` over. The flag `no-ld-records` neither reads nor writes them;
+  `ld-check-records` patches every library anew and says whether its record agrees.
+  `test_text_records` runs `libt_text.so` made of its record at other addresses,
+  compares, and spoils it.
 - **Pages of no segment's.** A library linked for 16 KB pages (the NDK's
   `libc++_shared.so` since r27, `-z max-page-size=16384`) has its code 16 KB past its
   read-only data: three pages between them in the span belong to no segment. A copy

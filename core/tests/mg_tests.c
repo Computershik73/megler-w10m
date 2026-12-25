@@ -14655,6 +14655,170 @@ out:
     free(path);
 }
 
+#if MG_ARCH_ARM32
+static MG_HOSTCB void record_file(const char *name, bool is_dir, void *user)
+{
+    char **last = (char **)user;
+    if (is_dir) return;
+    free(*last);
+    *last = mg_strdup(name);
+}
+
+/* libt_text.so loaded in `scope` from its APK, its code run: the library, what is said of its text in *info; NULL where it could not be. */
+static mg_lib *text_in(int scope, const char *apk, mg_ld_text_info *info)
+{
+    int previous;
+    mg_lib *lib;
+    memset(info, 0, sizeof(*info));
+    if (!mg_ld_add_service_apk(apk, scope)) return NULL;
+    previous = mg_ld_set_scope(scope);
+    lib = mg_ld_load("libt_text.so");
+    mg_ld_set_scope(previous);
+    if (!lib || !mg_ld_init(lib) || !mg_ld_text_info_of(lib, info)) return NULL;
+    CHECK_INT(text_calls(lib), 0);
+    return lib;
+}
+
+static void text_out(int scope)
+{
+    mg_lib *libs[8];
+    int n = mg_ld_unload_scope(scope, libs, 8);
+    CHECK_INT(n, 1);
+    mg_ld_release_unloaded(libs, n);
+}
+
+/*
+ * What a library's patch found, kept for the app's next start (ld/mg_ld_text.c, "a text's record on disk"): the first load patches it
+ * and leaves its record; loaded again once it is gone, as the next start does, at other addresses, it is made of the record --
+ * nothing counted, nothing patched -- and runs the same, its thread-pointer reads, system call and PLT with it, as does
+ * another scope's copy beside it; patched anew all the same, it is found to be what the record says. A record with a byte
+ * wrong, or cut short, is not taken and is made again; and so for a library that is a file of its own, by its size and
+ * times: written anew, its record is made anew. (Tens of kilobytes: libt_text.so is smaller than what a record is kept of otherwise.)
+ */
+static void test_text_records(const char *libdir, const char *scratch)
+{
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+    char *apk = mg_sprintf("%s/records.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/ld-cache", scratch), *last = NULL, *record;
+    size_t size = 0, n = 0;
+    u8 *file = mg_file_read_all(path, &size), *b;
+    const u8 *data[1];
+    u32 sizes[1], views0 = mg_views_kb();
+    u64 bytes0 = 0, filled0 = 0, shared0 = 0, bytes, filled, shared;
+    mg_ld_text_info info, other;
+    mg_lib *lib, *second;
+    u8 *hold = NULL, *at;
+    int agreed = 0, differed = 0, k;
+    say("guest library: libt_text.so's patch kept on disk for the next start");
+    if (!mg_section_code_views() || !file) {
+        say("  (left out: no views of a section run code here, or no libt_text.so)");
+        goto out;
+    }
+    mg_ld_text_totals(&bytes0, &filled0, &shared0);
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(stored_apk(apk, names, data, sizes, 1));
+    mg_ld_set_record_dir(dir);
+    mg_ld_text_test_record_from(1);
+    lib = text_in(70, apk, &info);
+    CHECK(lib && !info.recorded && !info.shared && info.demand);
+    if (!lib) goto out;
+    at = lib->base;
+    text_out(70);
+    mg_path_list(dir, record_file, &last, NULL);
+    CHECK(last && strstr(last, "libt_text.so.text"));
+    if (!last) goto out;
+    record = mg_sprintf("%s/%s", dir, last);
+    b = mg_file_read_all(record, &n);
+    say("  its record: %s, %u bytes", last, (unsigned)n);
+    CHECK(b && n > 200 && n < 65536);
+    /* (Where the first was, something else: the words of its own addresses are another's now.) */
+    hold = (u8 *)mg_mem_reserve_at((u8 *)MG_ALIGN_DOWN((mg_addr)at, (mg_addr)65536), 65536);
+    lib = text_in(71, apk, &info);
+    CHECK(lib && info.recorded && !info.shared && info.users == 1 && info.demand);
+    CHECK(lib && (!hold || lib->base != at));
+    second = text_in(72, apk, &other);
+    CHECK(second && other.shared && other.users == 2);
+    if (second) text_out(72);
+    if (lib) {
+        CHECK_INT(text_calls(lib), 0);
+        text_out(71);
+    }
+    if (hold) mg_mem_release(hold, 65536);
+    /* Patched anew, and compared. */
+    mg_ld_text_test_records_checked(true);
+    lib = text_in(73, apk, &info);
+    CHECK(lib && !info.recorded);
+    if (lib) text_out(73);
+    mg_ld_text_test_records_checked(false);
+    mg_ld_text_test_records_counted(&agreed, &differed);
+    CHECK_INT(agreed, 1);
+    CHECK_INT(differed, 0);
+    /* A byte of it wrong, then half of it gone: patched, and its record there again. */
+    for (k = 0; b && k < 2; k++) {
+        if (!k) b[n / 2] ^= 0x40;
+        CHECK(mg_file_write_all(record, b, k ? n / 2 : n));
+        if (!k) b[n / 2] ^= 0x40;
+        lib = text_in(74 + 2 * k, apk, &info);
+        CHECK(lib && !info.recorded);
+        if (lib) text_out(74 + 2 * k);
+        lib = text_in(75 + 2 * k, apk, &info);
+        CHECK(lib && info.recorded);
+        if (lib) text_out(75 + 2 * k);
+    }
+    /* The app's end on a fault: the records go where this start took one, and stay where it took none. */
+    for (k = 0; k < 2; k++) {
+        size_t left = 0;
+        u8 *is;
+        mg_ld_records_doubted();
+        is = mg_file_read_all(record, &left);
+        CHECK(k ? is && left == n : !is);
+        free(is);
+        lib = text_in(78 + k, apk, &info);
+        CHECK(lib && info.recorded == (k == 1));
+        if (lib) text_out(78 + k);
+    }
+    /* A file of its own: taken while it is the same file, not once it is written anew. */
+    {
+        char *own = mg_sprintf("%s/libt_text.so", scratch);
+        for (k = 0; k < 3; k++) {
+            int previous;
+            mg_lib *libs[8];
+            if (k != 1) {
+                mg_sleep_ns(20000000);
+                CHECK(mg_file_write_all(own, file, size));
+            }
+            previous = mg_ld_set_scope(80 + k);
+            lib = mg_ld_load_file_at(own, "/data/data/megler.test/lib-compressed/libt_text.so");
+            mg_ld_set_scope(previous);
+            memset(&info, 0, sizeof(info));
+            CHECK(lib && mg_ld_init(lib) && mg_ld_text_info_of(lib, &info) && info.recorded == (k == 1));
+            if (lib) CHECK_INT(text_calls(lib), 0);
+            if (lib) {
+                int gone = mg_ld_unload_scope(80 + k, libs, 8);
+                CHECK_INT(gone, 1);
+                mg_ld_release_unloaded(libs, gone);
+            }
+        }
+        mg_path_remove(own, NULL);
+        free(own);
+    }
+    CHECK_INT((int)mg_views_kb(), (int)views0);
+    mg_ld_text_totals(&bytes, &filled, &shared);
+    CHECK(bytes == bytes0 && filled == filled0 && shared == shared0);
+    free(b);
+    free(record);
+out:
+    mg_ld_set_record_dir(NULL);
+    mg_ld_text_test_record_from(0);
+    mg_path_remove(apk, NULL);
+    free(last);
+    free(file);
+    free(apk);
+    free(path);
+    free(dir);
+}
+#endif
+
 static bool deflated_apk(const char *path, const char *name, const u8 *data, u32 size);
 
 /*
@@ -15927,6 +16091,9 @@ static void test_guest(const char *libdir, const char *scratch)
 #endif
         test_process_copies(libdir, scratch, dep);
         test_shared_text(libdir, scratch);
+#if MG_ARCH_ARM32
+        test_text_records(libdir, scratch);
+#endif
         test_text_gap(libdir, scratch);
         test_text_span_taken(libdir, scratch);
         test_linking_patch(libdir, scratch);

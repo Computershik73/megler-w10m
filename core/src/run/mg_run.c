@@ -144,6 +144,8 @@ void mg_run_ended(int status, const char *reason)
     /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
     if (status == 0 && !reason) mg_core_app_ended_cleanly();
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
+    /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
+    if (status) mg_ld_records_doubted();
 }
 
 /* ------------------------------------------------------ the battery (mg_run.h) */
@@ -831,7 +833,7 @@ bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, c
  */
 bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, const char *package)
 {
-    char *ask = mg_sprintf("%s/clear-cache/%s", storage_dir, package), *internal, *own, *dirs[4];
+    char *ask = mg_sprintf("%s/clear-cache/%s", storage_dir, package), *internal, *own, *dirs[5];
     struct tree t;
     mg_stat st;
     size_t i;
@@ -846,6 +848,8 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     dirs[2] = mg_sprintf("%s/Android/data/%s/cache", own, package);
     /* And the code the JIT kept of its last runs (dvm/mg_dvm_jit_cache.c): Android's Clear cache takes its compiled code too. */
     dirs[3] = mg_sprintf("%s/apps/%s/jit-cache", data_dir, package);
+    /* And what the loader kept of its libraries' patches (ld/mg_ld_text.c). */
+    dirs[4] = mg_sprintf("%s/apps/%s/ld-cache", data_dir, package);
     memset(&t, 0, sizeof(t));
     for (i = 0; i < MG_COUNT(dirs); i++) {
         if (mg_path_stat(dirs[i], &st, NULL) && st.is_dir) {
@@ -856,7 +860,7 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     }
     mg_path_remove(ask, NULL);
     if (t.failed) mg_warn("run: the app's cache was cleared, as asked, but for %d file(s) or folder(s) that could not be removed (%d files removed)", t.failed, t.files);
-    else mg_info("run: the app's cache was cleared, as asked: %d files removed from %s, %s, %s and %s", t.files, dirs[0], dirs[1], dirs[2], dirs[3]);
+    else mg_info("run: the app's cache was cleared, as asked: %d files removed from %s, %s, %s, %s and %s", t.files, dirs[0], dirs[1], dirs[2], dirs[3], dirs[4]);
     free(ask);
     free(internal);
     free(own);
@@ -1161,6 +1165,12 @@ bool mg_run_start(const megler_run_config *config)
     }
     g_nsplits = g_config.split_count;
 
+    /* What the loader finds in its libraries' code is kept beside the app's other caches (ld/mg_ld_text.c). */
+    {
+        char *records = mg_sprintf("%s/apps/%s/ld-cache", megler_data_dir(), info.package);
+        mg_ld_set_record_dir(records);
+        free(records);
+    }
     if (!mg_ld_add_apk(config->apk_path)) {
         mg_run_set_error("the APK cannot be opened");
         mg_apk_info_free(&info);
