@@ -582,6 +582,16 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // `android` of the installed package, which is where tools/build-appx.sh --libcore (or --java) puts them. An app
         // with a native engine uses neither.
         config.gfx = gfxCallbacks();
+        // (Its device made meanwhile: the app's first drawing waited for it. A run with no window draws nothing.)
+        if (java && !gHeadless) {
+            std::thread([] {
+                try {
+                    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                } catch (...) {
+                }
+                GfxHost::shared().warm();
+            }).detach();
+        }
         // The window's pictures drawn on the graphics processor are shown from there, in this window (WindowHost.h).
         GfxHost::shared().setWindow(window->gfxWindow());
         // An app's own package has them in the shared folder, where Megler put them for its build (shell/AppPackage.h).

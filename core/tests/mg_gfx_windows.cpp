@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -149,6 +150,8 @@ const megler_gfx_host* mg_gfx_windows_host(void (*line)(const char* text, void* 
         for (const char* at = fonts; *at; at++) folder += wchar_t(static_cast<unsigned char>(*at));
         gfx.setFontFolder(folder.c_str());
     }
+    // (Its device made on another thread, as a session has it made while the app starts: the tests' first drawing finds it, or waits for it.)
+    std::thread([&gfx] { gfx.warm(); }).detach();
     host = gfx.callbacks();
     return &host;
 }

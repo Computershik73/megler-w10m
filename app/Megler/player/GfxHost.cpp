@@ -9747,6 +9747,16 @@ void GfxHost::setCopying(bool copying) {
     s.copyingAsked = copying;
 }
 
+void GfxHost::warm() {
+    if (!started()) return;
+    // (And the families of android.graphics.Typeface's constants, which every app's first text asks for, beside the default
+    // one that was made with the rest: their files are opened and read.)
+    guarded("warm", [] {
+        androidFamily(androidFamilyIndex("serif", MEGLER_GFX_SERIF));
+        androidFamily(androidFamilyIndex("monospace", MEGLER_GFX_MONOSPACE));
+    });
+}
+
 void GfxHost::setDrawing(Drawing drawing) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.startMutex);

@@ -180,6 +180,11 @@ public:
     typedef void (*LineFn)(const char* line, void* user);
     void setLog(LineFn fn, void* user);
 
+    /// Direct2D, DirectWrite and the graphics processor's device made now, on the calling thread, rather than at the app's
+    /// first drawing on its main thread, which waits for what is left of it: a third of a second of a start on an HP Elite x3.
+    /// After the settings below.
+    void warm();
+
     /// Where canvases are drawn: on the graphics processor where there is a
     /// device for it (the default), on WARP (Direct3D's software device,
     /// which draws as a graphics processor would: for a test on a machine

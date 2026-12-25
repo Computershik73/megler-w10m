@@ -612,6 +612,10 @@ still installed, which asks Windows for each of the phone's hundred packages, wa
 reads one of the system's certificates and not all of them twice (megler/Preload.java: 0.5 to 2.5 s of a fast core beside
 the app's start on users' phones). *To be measured on the phone: some 0.9 s a start.*
 
+And in the app's own part, 0.30 s of the main thread between "launch mark.via.Shell" and the first canvas were Direct3D's
+device, Direct2D and DirectWrite made at the first drawing (GfxHost.cpp, `start`): they are made on a thread of the shell's
+from the moment the session begins (`GfxHost::warm`), and the main thread waits for what is left of it.
+
 ## A game on ANGLE: Minecraft's GL thread (2026-12-16)
 
 Minecraft 1.14.60 on the Lumia 950 XL (ARM64, ANGLE over Qualcomm's desktop Direct3D 11 driver) made 12 frames a second
