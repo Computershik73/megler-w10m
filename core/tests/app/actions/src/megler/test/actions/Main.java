@@ -412,7 +412,8 @@ public class Main extends Activity {
             };
             field.setCustomSelectionActionModeCallback(said);
             started = null;
-            press(field, 7);
+            // (Long enough after the tap before: a second one right after it takes a word at once, and no long press comes of it.)
+            main.postDelayed(() -> { try { press(field, 7); } catch (Exception e) { Log.w(TAG, "custom", e); } }, 500);
         }, () -> { ArrayList<String> shown = texts(bar(started)); return shown.contains("Look up") && !shown.contains(text(android.R.string.copy)) ? null : "shown " + shown; });
         step("text-custom-release", () -> release(), () -> bar(started) != null ? null : "the toolbar");
         step("text-custom-click", () -> tap(find(bar(started), "Look up")), () -> first(same("clicks", 1, said.count("click:Look up")), same("selected", "6..10", field.getSelectionStart() + ".." + field.getSelectionEnd())));

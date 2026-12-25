@@ -1760,10 +1760,29 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             mTouchFocusSelected = mIgnoreUp = false;
             // (Another button of a mouse than its first is no tap of the text: its cursor and its selection stay.)
             mDiscardUp = e.isFromSource(InputDevice.SOURCE_MOUSE) && e.getButtonState() != 0 && !e.isButtonPressed(MotionEvent.BUTTON_PRIMARY);
+            final int taps = tapsWith(e);
             mDownX = e.getX();
             mDownY = e.getY();
             if (mText instanceof Spannable && hasEditor()) mTapped = getOffsetForPosition(mDownX, mDownY);
-        }
+            if (taps > 1 && canSelectText() && (e.isFromSource(InputDevice.SOURCE_MOUSE) || onText(mDownX, mDownY)) && requestFocus()) {
+                stopTextActionMode();
+                mTookByTaps = take(taps == 2 ? WORDS : PARAGRAPHS, mTapped);
+                if (mTookByTaps) return true;
+            }
+        } else if (mTaking != NOTHING_TAKEN || a == MotionEvent.ACTION_MOVE && drawnByMouse(e)) {
+            if (a == MotionEvent.ACTION_MOVE) { takeOn(getOffsetForPosition(e.getX(), e.getY())); return true; }
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                mUpAt = e.getEventTime();
+                mTaking = NOTHING_TAKEN;
+                /* (What a press has taken has its commands already; what taps or a mouse have gets them as they let go.) */
+                if (mTookByTaps) {
+                    mTookByTaps = false;
+                    if (a == MotionEvent.ACTION_UP && hasSelection()) startTextActionMode();
+                    return true;
+                }
+            }
+        } else if (a == MotionEvent.ACTION_UP) mUpAt = e.getEventTime();
+        else if (a == MotionEvent.ACTION_MOVE && !near(e)) mStrayed = true;
         boolean superResult = super.onTouchEvent(e);
         // The lift after a long press would take the selection from what that made or was made for.
         if (mDiscardUp && a == MotionEvent.ACTION_UP) { mDiscardUp = false; return superResult; }
@@ -1800,23 +1819,103 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (!isEnabled() || !(mText instanceof Spannable) || !(isTextEditable() || mTextIsSelectable)) return false;
         requestFocus();
         int offset = getOffsetForPosition(mDownX, mDownY);
-        /* (Within what is selected already its commands come back; beside it another word is taken.) */
-        boolean within = hasSelection() && offset >= Math.min(getSelectionStart(), getSelectionEnd()) && offset <= Math.max(getSelectionStart(), getSelectionEnd());
-        if (!within) stopTextActionMode();
-        if (!within && mText.length() > 0) {
-            if (offset < 0) selectAll();
-            else if (offset == mText.length() || Character.isWhitespace(mText.charAt(offset))) {
-                Selection.setSelection((Spannable) mText, offset);
-            } else {
-                java.text.BreakIterator words = java.text.BreakIterator.getWordInstance();
-                words.setText(mText.toString());
-                Selection.setSelection((Spannable) mText, words.preceding(offset + 1), words.following(offset));
-            }
+        /* (Beside the text the press puts the cursor there. Within what is selected already its commands come back; beside it another word is taken.) */
+        final boolean on = onText(mDownX, mDownY);
+        boolean within = on && hasSelection() && offset >= Math.min(getSelectionStart(), getSelectionEnd()) && offset <= Math.max(getSelectionStart(), getSelectionEnd());
+        if (!within) {
+            stopTextActionMode();
+            if (!on || !take(WORDS, offset)) Selection.setSelection((Spannable) mText, Math.max(0, offset));
         }
         invalidate();
         boolean commands = startTextActionMode();
         if (commands) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         return commands;
+    }
+
+    // ---- what a press, taps and a mouse take of the text, as Android's Editor (SelectionModifierCursorController, EditorTouchState)
+    private static final int NOTHING_TAKEN = 0, LETTERS = 1, WORDS = 2, PARAGRAPHS = 3;
+    /* By what the finger takes on as it moves, and what it took first, which stays taken; and whether taps or a mouse began it. */
+    private int mTaking, mTookFrom, mTookTo;
+    private boolean mTookByTaps;
+    /* The taps one after another: how many, when the last one came and went, and whether its finger went away from there. */
+    private int mTaps;
+    private long mDownAt, mUpAt;
+    private boolean mStrayed;
+    private boolean near(MotionEvent e) {
+        final float dx = e.getX() - mDownX, dy = e.getY() - mDownY;
+        final int slop = ViewConfiguration.get(getContext()).getScaledDoubleTapSlop();
+        return dx * dx + dy * dy < (float) slop * slop;
+    }
+    /* How many taps at one place this finger makes it: a second within the time for that, and a mouse's third. */
+    private int tapsWith(MotionEvent e) {
+        final long at = e.getEventTime(), time = ViewConfiguration.getDoubleTapTimeout();
+        final boolean again = at - mUpAt <= time && mUpAt - mDownAt <= time && (mTaps == 1 || mTaps == 2 && e.isFromSource(InputDevice.SOURCE_MOUSE));
+        final boolean there = again && !mStrayed && near(e);
+        mTaps = again ? mTaps + 1 : 1;
+        mDownAt = at;
+        mStrayed = mTookByTaps = false;
+        mTaking = NOTHING_TAKEN;
+        return there ? mTaps : 1;
+    }
+    /* A mouse that has gone off with its button held takes the letters on its way. */
+    private boolean drawnByMouse(MotionEvent e) {
+        if (!e.isFromSource(InputDevice.SOURCE_MOUSE) || !e.isButtonPressed(MotionEvent.BUTTON_PRIMARY) || mDiscardUp || mTapped < 0 || !isFocused() && !isFocusableInTouchMode() || !canSelectText()
+            || getOffsetForPosition(e.getX(), e.getY()) == mTapped) return false;
+        stopTextActionMode();
+        requestFocus();
+        return mTookByTaps = take(LETTERS, mTapped);
+    }
+    /* Whether that is on a line's letters, not beside them. */
+    private boolean onText(float x, float y) {
+        final Layout l = currentLayout();
+        if (l == null) return false;
+        final int line = l.getLineForVertical((int) Math.min(getHeight() - getTotalPaddingBottom() - 1, Math.max(0, y - getTotalPaddingTop())) + getScrollY());
+        final float at = Math.min(getWidth() - getTotalPaddingRight() - 1, Math.max(0, x - getTotalPaddingLeft())) + getScrollX();
+        return at >= l.getLineLeft(line) && at <= l.getLineRight(line);
+    }
+    /* A password, a number, an address: taken whole, whatever of it is pressed. */
+    private boolean takenWhole() {
+        final int kind = mInputType & EditorInfo.TYPE_MASK_CLASS, variation = mInputType & EditorInfo.TYPE_MASK_VARIATION;
+        return mTransformation instanceof PasswordTransformationMethod || kind == EditorInfo.TYPE_CLASS_NUMBER || kind == EditorInfo.TYPE_CLASS_PHONE || kind == EditorInfo.TYPE_CLASS_DATETIME
+            || variation == EditorInfo.TYPE_TEXT_VARIATION_URI || variation == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || variation == EditorInfo.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+            || variation == EditorInfo.TYPE_TEXT_VARIATION_FILTER;
+    }
+    /* What there is at a place: a link, a word -- the one that ends there too --, else the character; or the paragraph. */
+    private int[] at(int by, int offset) {
+        final int length = mText.length();
+        if (by == LETTERS) return new int[] { offset, offset };
+        if (by == PARAGRAPHS) {
+            final int end = TextUtils.indexOf(mText, '\n', offset);
+            return new int[] { offset == 0 ? 0 : TextUtils.lastIndexOf(mText, '\n', offset - 1) + 1, end < 0 ? length : end + 1 };
+        }
+        final android.text.style.URLSpan[] links = ((Spanned) mText).getSpans(offset, offset, android.text.style.URLSpan.class);
+        if (links.length > 0) return new int[] { ((Spanned) mText).getSpanStart(links[0]), ((Spanned) mText).getSpanEnd(links[0]) };
+        final android.text.method.WordIterator words = getWordIterator();
+        words.setCharSequence(mText, offset, offset);
+        final int start = words.getBeginning(offset), end = words.getEnd(offset);
+        if (start != java.text.BreakIterator.DONE && end != java.text.BreakIterator.DONE && start != end) return new int[] { start, end };
+        final megler.Graphemes letters = new megler.Graphemes(mText.toString(), null);
+        final int after = letters.cursor(offset, Paint.CURSOR_AFTER);
+        return new int[] { letters.cursor(after, Paint.CURSOR_BEFORE), after };
+    }
+    private boolean take(int by, int offset) {
+        if (mText.length() == 0 || offset < 0 || offset > mText.length()) return false;
+        if (by != LETTERS && takenWhole()) { selectAll(); mTaking = by; mTookFrom = 0; mTookTo = mText.length(); return true; }
+        final int[] what = at(by, offset);
+        if (by != LETTERS && what[0] >= what[1]) return false;
+        mTaking = by;
+        mTookFrom = what[0];
+        mTookTo = what[1];
+        /* (The page is not to be scrolled by the finger that takes on.) */
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        Selection.setSelection((Spannable) mText, what[0], what[1]);
+        return true;
+    }
+    private void takeOn(int offset) {
+        if (offset < 0 || offset > mText.length() || !(mText instanceof Spannable)) return;
+        final int[] what = at(mTaking, offset);
+        if (mTaking == LETTERS) Selection.setSelection((Spannable) mText, Math.min(mTookFrom, mText.length()), offset);
+        else Selection.setSelection((Spannable) mText, Math.min(mTookFrom, what[0]), Math.min(mText.length(), Math.max(mTookTo, what[1])));
     }
 
     // ---- the commands of the selection or of the cursor: a floating action mode of the window's, as Android's Editor starts it

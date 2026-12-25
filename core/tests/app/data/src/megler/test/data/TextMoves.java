@@ -190,7 +190,12 @@ final class TextMoves {
         is(bad, "a field with a click listener", "1 two", clicks[0] + " " + second.getText());
     }
 
-    private static MotionEvent touch(int action, float x, float y) { return MotionEvent.obtain(1, 2, action, x, y, 0); }
+    /* (Each finger long after the one before: two taps within a moment take a word.) */
+    private static long sNow;
+    private static MotionEvent touch(int action, float x, float y) {
+        if (action == MotionEvent.ACTION_DOWN) sNow += 5000;
+        return MotionEvent.obtain(sNow, sNow + (action == MotionEvent.ACTION_DOWN ? 0 : 10), action, x, y, 0);
+    }
     private static void tap(View v, float x, float y) { v.dispatchTouchEvent(touch(MotionEvent.ACTION_DOWN, x, y)); v.dispatchTouchEvent(touch(MotionEvent.ACTION_UP, x, y)); }
 
     private static void focus(StringBuilder bad, Context c) {
