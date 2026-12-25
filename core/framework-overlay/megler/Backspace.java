@@ -72,7 +72,7 @@ public final class Backspace {
     private static boolean tag(int c) { return c >= 0xE0020 && c <= 0xE007E; }
     private static boolean skin(int c) { return c >= 0x1F3FB && c <= 0x1F3FF; }
     /* (Those newer than the tables that are here are where all the pictures are.) */
-    private static boolean emoji(int c) { return c >= 0x1F300 && c <= 0x1FAFF || UCharacter.hasBinaryProperty(c, UProperty.EMOJI); }
+    public static boolean emoji(int c) { return c >= 0x1F300 && c <= 0x1FAFF || UCharacter.hasBinaryProperty(c, UProperty.EMOJI); }
     private static boolean hasSkins(int c) { return c == 0x1F91D || c == 0x1F93C || c >= 0x1F900 || UCharacter.hasBinaryProperty(c, UProperty.EMOJI_MODIFIER_BASE); }
 
     /** A place within what a span shows as one thing moved to its beginning or its end. */

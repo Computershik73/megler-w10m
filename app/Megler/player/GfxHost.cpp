@@ -8481,6 +8481,17 @@ float textMeasure(void*, const uint16_t* text, int count, const megler_gfx_paint
     return width;
 }
 
+/// How many of the run's glyphs are the font's for a character it has not: the first of every font.
+int textMissing(void*, const uint16_t* text, int count, const megler_gfx_paint* paint, void* typeface) {
+    int missing = 0;
+    if (!paint) return 0;
+    guarded("text_missing", [&] {
+        if (std::shared_ptr<Shaped> shaped = shapedRun(typeface, *paint, text, count))
+            for (const TextRun& run : shaped->plain) missing += int(std::count(run.glyphs.begin(), run.glyphs.end(), 0));
+    });
+    return missing;
+}
+
 float textMetrics(void*, const megler_gfx_paint* paint, void* typeface, float* out) {
     float spacing = 0;
     if (out) out[0] = out[1] = out[2] = out[3] = out[4] = 0;
@@ -10168,6 +10179,7 @@ megler_gfx_host GfxHost::callbacks() {
     host.draw_canvas = &drawCanvas;
     host.canvas_discard = &canvasDiscard;
     host.save_layer_paint = &saveLayerPaint;
+    host.text_missing = &textMissing;
     return host;
 }
 

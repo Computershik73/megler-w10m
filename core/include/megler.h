@@ -1407,6 +1407,11 @@ typedef struct megler_storage_host {
  *                  with none of its own (the second half of a surrogate pair,
  *                  a combining mark, the later letters of a ligature unless
  *                  the system splits it) gets 0. They add up to text_measure.
+ *   text_missing   (may be NULL) how many glyphs of the run neither the face
+ *                  nor any the shell falls back to has: those it draws as an
+ *                  empty box. 0: none, as it is taken for without this. (An
+ *                  app asks for each emoji newer than the phone and draws
+ *                  it with a font of its own then: Paint.hasGlyph.)
  *   text_path      (may be NULL) the outlines of the run's glyphs, for
  *                  Paint.getTextPath: draw_path's stream (verbs and absolute
  *                  coordinates as floats in the machine's order), handed to
@@ -1655,6 +1660,8 @@ typedef struct megler_gfx_host {
     bool (MEGLER_CB *image_decode_part)(void *user, const void *data, size_t size, const int *part, void *pixels, int width, int height, int stride);
     /* Optional: a layer put onto the picture through a colour filter (save_layer_paint, above). */
     void (MEGLER_CB *save_layer_paint)(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint);
+    /* Optional: how many of a run's glyphs would be the box that stands for one that no font has (see TEXT above). */
+    int (MEGLER_CB *text_missing)(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface);
 } megler_gfx_host;
 
 /*

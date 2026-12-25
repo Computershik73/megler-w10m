@@ -5722,6 +5722,17 @@ N(G_txMeasure)
     c->ret.f = text ? text_width(text, count, &p, tf_host(c->args[4].j)) : 0;
 }
 
+/* (String s, int start, int end, int[] paint, long typeface) -> int: how many of its characters no font of the shell's has; none where it does not say. */
+N(G_txMissing)
+{
+    gpaint p;
+    i32 count, none = 0;
+    const u16 *text = text_of(c->args[0].l, c->args[1].i, c->args[2].i, &count);
+    paint_of(c->args[3].l, &p);
+    if (text && count > 0 && G.text_missing) GFX(none = G.text_missing(G.user, text, count, &p.p, tf_host(c->args[4].j)));
+    c->ret.i = none;
+}
+
 /*
  * (int[] paint, long typeface, float[5] out) -> float
  *
@@ -6799,6 +6810,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "textureGone", "(I)V", G_textureGone },
     { "megler/Gfx", "cvDrawText", "(JLjava/lang/String;IIFF[IJJ)V", G_cvDrawText },
     { "megler/Gfx", "txMeasure", "(Ljava/lang/String;II[IJ)F", G_txMeasure },
+    { "megler/Gfx", "txMissing", "(Ljava/lang/String;II[IJ)I", G_txMissing },
     { "megler/Gfx", "txMetrics", "([IJ[F)F", G_txMetrics },
     { "megler/Gfx", "txBounds", "(Ljava/lang/String;II[IJ[I)V", G_txBounds },
     { "megler/Gfx", "txBreak", "(Ljava/lang/String;IIF[IJZ)I", G_txBreak },

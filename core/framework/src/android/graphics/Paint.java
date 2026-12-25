@@ -484,7 +484,27 @@ public class Paint {
         if ((index | count) < 0 || index + count > t.length) throw new ArrayIndexOutOfBoundsException();
         getTextPath(new String(t, index, count), 0, count, x, y, path);
     }
-    public boolean hasGlyph(String s) { return true; }
+    /**
+     * Whether the text is one character -- an emoji with all that is joined to it too -- that some font has. (Always so until now: an app with emoji of
+     * its own, for those newer than the phone, had none of them drawn, and there was an empty box.) Android looks at how many glyphs the text makes; here
+     * several that are drawn as one are known by being no wider: Windows makes a family out of its members, each a glyph.
+     */
+    public boolean hasGlyph(String s) {
+        final int n = s.length();
+        int all = 0, first = 0;
+        for (int i = 0, c; i < n; i += Character.charCount(c)) {
+            c = s.codePointAt(i);
+            /* (Half of a pair, and a look without what it is of.) */
+            if (Character.isBmpCodePoint(c) && Character.isSurrogate((char) c) || i == 0 && (c >= 0xFE00 && c <= 0xFE0F || c >= 0xE0100 && c <= 0xE01EF)) return false;
+            if (i == 0) first = c;
+            all++;
+        }
+        if (n == 0 || megler.Gfx.txMissing(s, 0, n, mP, meglerFace()) > 0) return false;
+        if (all == 1) return true;
+        float one = measureText(s, 0, Character.charCount(first));
+        if (megler.Backspace.emoji(first)) one = Math.max(one, measureText("\uD83D\uDE00"));
+        return measureText(s) <= one * 1.25f;
+    }
     public float getUnderlinePosition() { return getTextSize() / 9; }
     public float getUnderlineThickness() { return getTextSize() / 18; }
     public float getStrikeThruPosition() { return -getTextSize() * 0.3f; }

@@ -168,6 +168,16 @@ final class Words {
         return bad.toString();
     }
 
+    // ---- what can be drawn of it
+    static String glyphs() {
+        final StringBuilder bad = new StringBuilder();
+        final Paint p = new Paint();
+        final String[][] all = { { "a letter", "a", "true" }, { "a picture", "\uD83D\uDE00", "true" }, { "one no font has", "\uF8F3", "false" }, { "two letters", "ab", "false" }, { "nothing", "", "false" },
+            { "half of a pair", "\uD83D", "false" }, { "its other half", "\uDE00a", "false" }, { "a look of nothing", "\uFE0F", "false" } };
+        for (String[] one : all) is(bad, one[0], one[2], String.valueOf(p.hasGlyph(one[1])));
+        return bad.toString();
+    }
+
     // ---- what is taken of it
     /* Where the text's commands would come up. */
     private static final class Room extends FrameLayout {

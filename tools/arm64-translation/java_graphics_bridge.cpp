@@ -185,6 +185,10 @@ JavaGraphicsBridge::JavaGraphicsBridge(GuestMemory& memory, GuestImports& import
         const auto p = paint(a[3]);
         return floatBits(this->host.text_measure(this->host.user, text(a[1], integer(a[2])), integer(a[2]), &p, lookup(faces, a[4])));
     }, true);
+    GFX(text_missing, [this, text, paint](const auto& a, const auto&) {
+        const auto p = paint(a[3]);
+        return static_cast<std::uint32_t>(this->host.text_missing(this->host.user, text(a[1], integer(a[2])), integer(a[2]), &p, lookup(faces, a[4])));
+    });
     GFX(text_metrics, [this, paint](const auto& a, const auto&) {
         const auto p = paint(a[1]);
         return floatBits(this->host.text_metrics(this->host.user, &p, lookup(faces, a[2]),

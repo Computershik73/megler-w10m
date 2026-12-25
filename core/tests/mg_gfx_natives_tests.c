@@ -1384,6 +1384,10 @@ static void test_text(void)
     CHECK_FLOAT(call("txMeasure", 5, L(s), I(0), I(2), L(p), J(0)).f, 80);
     ints_of(p)[P_SCALEX] = (i32)mg_fb(1);
     ints_of(p)[P_LSPACE] = 0;
+    /* How many of its characters no font has: of the stand-in's, U+F8F3. */
+    CHECK_INT(call("txMissing", 5, L(s), I(0), I(4), L(p), J(0)).i, 0);
+    CHECK_INT(call("txMissing", 5, L(mg_dvm_new_string("a\xEF\xA3\xB3")), I(0), I(2), L(p), J(0)).i, 1);
+    CHECK_INT(call("txMissing", 5, L(NULL), I(0), I(2), L(p), J(0)).i, 0);
     /* The metrics, where Paint.getFontMetrics reads them: top, ascent, descent, bottom, leading; and the spacing returned. */
     CHECK_FLOAT(call("txMetrics", 3, L(p), J(0), L(out5)).f, 20);
     CHECK_FLOAT(floats_of(out5)[0], -16);
@@ -3689,6 +3693,14 @@ static void test_lists_on_shell(void)
     CHECK_INT(player_button_differ(face, &ink), 0);
     say("    the button's glyph: %d dark pixels, the least of the three ways", ink);
     CHECK(ink > 400);
+    {
+        /* What Paint.hasGlyph asks: letters of three scripts are there, some in fonts the shell falls back to; the numbers no character has are
+           in none; and a letter with an accent of its own character is no wider than without. */
+        mg_jobj *p = paint(0xFF000000u);
+        CHECK_INT(call("txMissing", 5, L(mg_dvm_new_string("A\xD0\x96\xE4\xB8\xAD")), I(0), I(3), L(p), J(0)).i, 0);
+        CHECK_INT(call("txMissing", 5, L(mg_dvm_new_string("A\xCD\xB8\xCD\xB9")), I(0), I(3), L(p), J(0)).i, 2);
+        CHECK_FLOAT(call("txMeasure", 5, L(mg_dvm_new_string("e\xCC\x81")), I(0), I(2), L(p), J(0)).f, call("txMeasure", 5, L(mg_dvm_new_string("e")), I(0), I(1), L(p), J(0)).f);
+    }
     shadows_on_shell();
     /* And the inverse fill rules, as the phone's Direct2D draws them: VK mp3 mod's scanner frame over its camera's picture. */
     test_inverse("on the shell's own drawing (Direct2D)");
@@ -3712,7 +3724,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     say("megler.Gfx's native methods, over the stand-in");
     /* One entry for each native method megler/Gfx.java declares. */
     for (e = mg_java_gfx_natives(); e->cls; e++) n += strcmp(e->cls, "megler/Gfx") == 0 && e->sig && e->fn;
-    CHECK_INT(n, 95);
+    CHECK_INT(n, 96);
     mg_java_gfx_set_host(mg_gfx_standin());
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
