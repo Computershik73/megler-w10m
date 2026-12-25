@@ -5,6 +5,7 @@
 #include "player/BarsHost.h"
 #include "player/DisplayHost.h"
 #include "player/MediaControls.h"
+#include "player/NotificationHost.h"
 #include "player/SystemHost.h"
 #include "library/PhoneAppsList.h"
 #include "player/CameraHost.h"
@@ -598,6 +599,9 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // Which way up the app wants its screen (player/DisplayHost.h); the surface's new size goes back through setSurface.
         config.display = DisplayHost::shared().callbacks();
         config.media_session = mediaControls::callbacks();
+        // The app's notifications as Windows' toasts (player/NotificationHost.h); a run with no window is for another app's request.
+        // (The flag no-notifications keeps them from Windows, to compare: the framework keeps them all the same.)
+        if (!gHeadless && !files::exists(platform::localStateDirectory() + L"\\flags\\no-notifications")) config.notifications = notificationHost::callbacks();
         config.system = systemHost::callbacks();
         config.apps_dir = gAppsDir.empty() ? nullptr : gAppsDir.c_str();
         // Windows' own fonts for the writing Android's fonts in the root have nothing for (issue #7): what draws its own text

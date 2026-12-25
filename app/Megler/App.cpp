@@ -17,12 +17,14 @@
 #include "library/Library.h"
 #include "player/AudioHost.h"
 #include "player/MediaControls.h"
+#include "player/NotificationHost.h"
 #include "player/NetworkState.h"
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
 #include "player/NfcHost.h"
 #include "player/PlayService.h"
 #include "player/Session.h"
+#include "player/SystemHost.h"
 #include "shell/AppPackage.h"
 #include "shell/CardProbe.h"
 #include "shell/ExtendedExecution.h"
@@ -293,6 +295,13 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         ensureContent();
         activate();
         if (args.Kind() == ActivationKind::Protocol && shell_) shell_->openLink(args.as<ProtocolActivatedEventArgs>().Uri());
+        // A toast of an app's, or a button on it that opens a page (player/NotificationHost.h): the app is told; one Megler plays and
+        // that does not run is started, as its own package just was.
+        if (args.Kind() == ActivationKind::ToastNotification) {
+            const std::string package = notificationHost::activated(args);
+            if (shell_ && !package.empty() && !appPackage::isSingleApp() && package != systemHost::runningPackage())
+                shell_->openLink(winrt::Windows::Foundation::Uri(appPackage::linkScheme() + L":run?package=" + widen(package)));
+        }
     }
 
     /// A background task of the package's, run in this process (Windows 10 1607's single-process model): an Android app's
@@ -309,6 +318,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             networkState::tell();
         }
         if (playService::backgroundActivated(args.TaskInstance())) return;
+        if (notificationHost::backgroundActivated(args.TaskInstance())) return;
         if (!NfcHost::backgroundActivated(args.TaskInstance())) shellLog::write("app: a background task of no kind known here");
     }
 
