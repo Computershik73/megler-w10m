@@ -81,8 +81,20 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     protected void onCreate(Bundle s) {}
     protected void onStart() { if (mActionBar != null) mActionBar.setShowHideAnimationEnabled(true); }
     protected void onStop() {}
-    public Bundle onSaveInstanceState() { return new Bundle(); }
-    public void onRestoreInstanceState(Bundle s) {}
+    /** What its views keep, and whether it is shown: for the activity that makes it again (a fragment's, or one an activity manages). */
+    public Bundle onSaveInstanceState() {
+        final Bundle b = new Bundle();
+        b.putBoolean("android:dialogShowing", mShowing);
+        if (mCreated) b.putBundle("android:dialogHierarchy", mWindow.saveHierarchyState());
+        return b;
+    }
+    public void onRestoreInstanceState(Bundle s) {
+        final Bundle views = s.getBundle("android:dialogHierarchy");
+        if (views == null) return;
+        dispatchOnCreate(s);
+        mWindow.restoreHierarchyState(views);
+        if (s.getBoolean("android:dialogShowing")) show();
+    }
     public Window getWindow() { return mWindow; }
     public View getCurrentFocus() { return mWindow.getCurrentFocus(); }
     public <T extends View> T findViewById(int id) { return mWindow.findViewById(id); }

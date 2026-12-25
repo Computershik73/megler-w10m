@@ -369,8 +369,27 @@ public class Window {
     public void setRestrictedCaptionAreaListener(OnRestrictedCaptionAreaChangedListener l) {}
     public void setSystemGestureExclusionRects(java.util.List<android.graphics.Rect> r) {}
     public android.view.WindowInsets getRootWindowInsetsMegler() { return mDecor == null ? null : mDecor.getRootWindowInsets(); }
-    public void restoreHierarchyState(Bundle b) {}
-    public Bundle saveHierarchyState() { return new Bundle(); }
+    /** What its views keep, each with an id, and which of them has the focus; as PhoneWindow's. */
+    public Bundle saveHierarchyState() {
+        final Bundle b = new Bundle();
+        final View decor = peekDecorView();
+        if (decor == null) return b;
+        final android.util.SparseArray<android.os.Parcelable> states = new android.util.SparseArray<>();
+        decor.saveHierarchyState(states);
+        b.putSparseParcelableArray("android:views", states);
+        final View focused = decor.findFocus();
+        if (focused != null && focused.getId() != View.NO_ID) b.putInt("android:focusedViewId", focused.getId());
+        return b;
+    }
+    public void restoreHierarchyState(Bundle b) {
+        final View decor = peekDecorView();
+        if (decor == null || b == null) return;
+        final android.util.SparseArray<android.os.Parcelable> states = b.getSparseParcelableArray("android:views");
+        if (states != null) decor.restoreHierarchyState(states);
+        final int id = b.getInt("android:focusedViewId", View.NO_ID);
+        final View focused = id != View.NO_ID ? decor.findViewById(id) : null;
+        if (focused != null) focused.requestFocus();
+    }
     public android.media.session.MediaController getMediaController() { return null; }
 
     // ---- the decor's events: through the callback (an activity or dialog), which hands back to these

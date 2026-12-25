@@ -400,19 +400,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         Bundle views = state != null ? state.getBundle(WINDOW_HIERARCHY_TAG) : null;
         if (views != null) meglerRestoreViews(views);
     }
-    private static final String WINDOW_HIERARCHY_TAG = "android:viewHierarchyState", VIEWS_TAG = "android:views", FOCUSED_ID_TAG = "android:focusedViewId";
+    private static final String WINDOW_HIERARCHY_TAG = "android:viewHierarchyState";
     /* The window's views' state, as PhoneWindow.saveHierarchyState: each view with an id that saves something, and the focused one; null with no window. */
     private Bundle meglerSaveViews() {
         View decor = mWindow != null ? mWindow.peekDecorView() : null;
         if (decor == null) return null;
         try {
-            android.util.SparseArray<android.os.Parcelable> states = new android.util.SparseArray<>();
-            decor.saveHierarchyState(states);
-            Bundle b = new Bundle();
-            b.putSparseParcelableArray(VIEWS_TAG, states);
-            View focused = decor.findFocus();
-            if (focused != null && focused.getId() != View.NO_ID) b.putInt(FOCUSED_ID_TAG, focused.getId());
-            return b;
+            return mWindow.saveHierarchyState();
         } catch (RuntimeException e) {
             android.util.Log.w("Megler", "the views of " + getClass().getName() + " could not save their state", e);
             return null;
@@ -422,11 +416,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         View decor = mWindow != null ? mWindow.peekDecorView() : null;
         if (decor == null) return;
         try {
-            android.util.SparseArray<android.os.Parcelable> states = b.getSparseParcelableArray(VIEWS_TAG);
-            if (states != null) decor.restoreHierarchyState(states);
-            int id = b.getInt(FOCUSED_ID_TAG, View.NO_ID);
-            View focused = id != View.NO_ID ? decor.findViewById(id) : null;
-            if (focused != null) focused.requestFocus();
+            mWindow.restoreHierarchyState(b);
         } catch (RuntimeException e) {
             android.util.Log.w("Megler", "the views of " + getClass().getName() + " could not have their state back", e);
         }

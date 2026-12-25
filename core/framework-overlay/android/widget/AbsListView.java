@@ -175,7 +175,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void invalidateViews() { mDataChanged = true; requestLayout(); invalidate(); }
     void resetList() {
         removeAllViewsInLayout();
-        mFirstPosition = 0; mDataChanged = false; mNeedSync = false; mSyncTop = 0;
+        mFirstPosition = 0; mDataChanged = false; mNeedSync = false; mSyncTop = 0; mPending = null;
         mOldSelectedPosition = INVALID_POSITION; mSelectedPosition = INVALID_POSITION; mNextSelectedPosition = INVALID_POSITION;
         mSelectorPosition = INVALID_POSITION; mSelectorRect.setEmpty();
         mResurrectToPosition = INVALID_POSITION; mSelectedTop = 0;
@@ -428,9 +428,102 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     /** Items per row: scrolling drops whole rows only. */
     int rowAlign() { return 1; }
     abstract int findMotionRow(int y);
+    /*
+     * What it keeps with the page's state: the row at its top and where that is, or the marked one, and which are checked. Given back once it has rows,
+     * which may come later than the state; lost with another adapter, as on Android. (A list was at its top again, none of its rows checked, when a page
+     * was come back to.)
+     */
+    static class SavedState extends BaseSavedState {
+        long selectedId, firstId;
+        int viewTop, position, height, checkedItemCount;
+        boolean inActionMode;
+        SparseBooleanArray checkState;
+        android.util.LongSparseArray<Integer> checkIdState;
+        SavedState(android.os.Parcelable s) { super(s); }
+        SavedState(android.os.Parcel in) {
+            super(in);
+            selectedId = in.readLong();
+            firstId = in.readLong();
+            viewTop = in.readInt();
+            position = in.readInt();
+            height = in.readInt();
+            inActionMode = in.readInt() != 0;
+            checkedItemCount = in.readInt();
+            checkState = in.readSparseBooleanArray();
+            final int n = in.readInt();
+            if (n > 0) { checkIdState = new android.util.LongSparseArray<>(); for (int i = 0; i < n; i++) { final long id = in.readLong(); checkIdState.put(id, in.readInt()); } }
+        }
+        @Override public void writeToParcel(android.os.Parcel out, int flags) {
+            super.writeToParcel(out, flags);
+            out.writeLong(selectedId);
+            out.writeLong(firstId);
+            out.writeInt(viewTop);
+            out.writeInt(position);
+            out.writeInt(height);
+            out.writeInt(inActionMode ? 1 : 0);
+            out.writeInt(checkedItemCount);
+            out.writeSparseBooleanArray(checkState);
+            final int n = checkIdState != null ? checkIdState.size() : 0;
+            out.writeInt(n);
+            for (int i = 0; i < n; i++) { out.writeLong(checkIdState.keyAt(i)); out.writeInt(checkIdState.valueAt(i)); }
+        }
+        public static final android.os.Parcelable.Creator<SavedState> CREATOR = new android.os.Parcelable.Creator<SavedState>() {
+            @Override public SavedState createFromParcel(android.os.Parcel in) { return new SavedState(in); }
+            @Override public SavedState[] newArray(int n) { return new SavedState[n]; }
+        };
+    }
+    private SavedState mPending;
+    @Override public android.os.Parcelable onSaveInstanceState() {
+        final SavedState s = new SavedState(super.onSaveInstanceState());
+        final SavedState p = mPending;
+        /* (Not given back yet: kept as it was.) */
+        if (p != null) {
+            s.selectedId = p.selectedId; s.firstId = p.firstId; s.viewTop = p.viewTop; s.position = p.position; s.height = p.height;
+            s.inActionMode = p.inActionMode; s.checkedItemCount = p.checkedItemCount; s.checkState = p.checkState; s.checkIdState = p.checkIdState;
+            return s;
+        }
+        s.selectedId = getSelectedItemId();
+        s.height = getHeight();
+        s.firstId = INVALID_POSITION;
+        if (s.selectedId >= 0) {
+            final View row = getSelectedView();
+            s.viewTop = row != null ? row.getTop() : 0;
+            s.position = getSelectedItemPosition();
+        } else if (getChildCount() > 0 && mItemCount > 0 && mFirstPosition > 0) {
+            s.viewTop = getChildAt(0).getTop();
+            s.position = Math.min(mFirstPosition, mItemCount - 1);
+            s.firstId = mAdapter.getItemId(s.position);
+        }
+        s.inActionMode = mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL && mChoiceActionMode != null;
+        if (mCheckStates != null) s.checkState = mCheckStates.clone();
+        if (mCheckedIdStates != null) s.checkIdState = mCheckedIdStates.clone();
+        s.checkedItemCount = mCheckedItemCount;
+        return s;
+    }
+    @Override public void onRestoreInstanceState(android.os.Parcelable state) {
+        if (!(state instanceof SavedState)) { super.onRestoreInstanceState(state); return; }
+        final SavedState s = (SavedState) state;
+        super.onRestoreInstanceState(s.getSuperState());
+        mDataChanged = true;
+        if (s.selectedId >= 0 || s.firstId >= 0) mPending = s;
+        if (s.checkState != null) mCheckStates = s.checkState;
+        if (s.checkIdState != null) mCheckedIdStates = s.checkIdState;
+        mCheckedItemCount = s.checkedItemCount;
+        if (s.inActionMode && mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL && mModalChoice != null) mChoiceActionMode = startActionMode(mModalChoice);
+        requestLayout();
+    }
+    private void giveBack() {
+        final SavedState s = mPending;
+        mPending = null;
+        final int at = Math.max(0, Math.min(s.position, mItemCount - 1));
+        if (s.selectedId >= 0 && !isInTouchMode()) setNextSelectedPositionInt(at);
+        /* (The row as far down as it was, if there is as much room as there was.) */
+        if (s.selectedId < 0 || s.height == getHeight()) setSelectionFromTopMegler(at, s.viewTop - mListPadding.top); else setSelectionFromTopMegler(at, 0);
+    }
     void handleDataChanged() {
         int count = mItemCount;
         if (count > 0) {
+            if (mPending != null) giveBack();
             if (mTranscriptMode == TRANSCRIPT_MODE_ALWAYS_SCROLL || (mTranscriptMode == TRANSCRIPT_MODE_NORMAL && mForceTranscriptScroll && mOldItemCount < count)) { mFirstPosition = Integer.MAX_VALUE; mNeedSync = false; mScrollToEnd = true; return; }
             if (mFirstPosition >= count) mFirstPosition = Math.max(0, count - 1);
             if (mSelectedPosition >= count) mSelectedPosition = count - 1;

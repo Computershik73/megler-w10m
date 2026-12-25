@@ -58,6 +58,34 @@ public class ExpandableListView extends ListView {
     public boolean expandGroup(int g, boolean animate) { boolean added = mExpanded.add(g); if (added) { mExpAdapter.onGroupExpanded(g); rebuild(); mFlat.notifyDataSetChanged(); if (mOnExpand != null) mOnExpand.onGroupExpand(g); } return added; }
     public boolean collapseGroup(int g) { boolean removed = mExpanded.remove(g); if (removed) { mExpAdapter.onGroupCollapsed(g); rebuild(); mFlat.notifyDataSetChanged(); if (mOnCollapse != null) mOnCollapse.onGroupCollapse(g); } return removed; }
     public boolean isGroupExpanded(int g) { return mExpanded.contains(g); }
+    /* Which are open is kept with the page's state too. */
+    static class SavedState extends BaseSavedState {
+        int[] open;
+        SavedState(android.os.Parcelable s) { super(s); }
+        private SavedState(android.os.Parcel in) { super(in); open = in.createIntArray(); }
+        @Override public void writeToParcel(android.os.Parcel out, int flags) { super.writeToParcel(out, flags); out.writeIntArray(open); }
+        public static final android.os.Parcelable.Creator<SavedState> CREATOR = new android.os.Parcelable.Creator<SavedState>() {
+            @Override public SavedState createFromParcel(android.os.Parcel in) { return new SavedState(in); }
+            @Override public SavedState[] newArray(int n) { return new SavedState[n]; }
+        };
+    }
+    @Override public android.os.Parcelable onSaveInstanceState() {
+        final SavedState s = new SavedState(super.onSaveInstanceState());
+        s.open = new int[mExpanded.size()];
+        int i = 0;
+        for (int g : mExpanded) s.open[i++] = g;
+        return s;
+    }
+    @Override public void onRestoreInstanceState(android.os.Parcelable state) {
+        if (!(state instanceof SavedState)) { super.onRestoreInstanceState(state); return; }
+        final SavedState s = (SavedState) state;
+        super.onRestoreInstanceState(s.getSuperState());
+        if (mExpAdapter == null || s.open == null) return;
+        mExpanded.clear();
+        for (int g : s.open) if (g < mExpAdapter.getGroupCount()) mExpanded.add(g);
+        rebuild();
+        mFlat.notifyDataSetChanged();
+    }
     public void setOnGroupCollapseListener(OnGroupCollapseListener l) { mOnCollapse = l; }
     public void setOnGroupExpandListener(OnGroupExpandListener l) { mOnExpand = l; }
     public void setOnGroupClickListener(OnGroupClickListener l) { mOnGroupClick = l; }

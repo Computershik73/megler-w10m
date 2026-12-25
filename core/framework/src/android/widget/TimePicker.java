@@ -40,6 +40,31 @@ public class TimePicker extends FrameLayout {
         else { mHour.setMinValue(1); mHour.setMaxValue(12); mHour.setFormatter(null); int h = mHourOfDay % 12; mHour.setValue(h == 0 ? 12 : h); mAmPm.setVisibility(VISIBLE); mAmPm.setValue(mHourOfDay >= 12 ? 1 : 0); }
         mMinute.setValue(mMinuteValue);
     }
+    /* What it keeps with the page's state, for the page made again and for a fragment that is come back to. */
+    static class SavedState extends BaseSavedState {
+        int hour;
+        int minute;
+        SavedState(android.os.Parcelable s) { super(s); }
+        private SavedState(android.os.Parcel in) { super(in); hour = in.readInt(); minute = in.readInt(); }
+        @Override public void writeToParcel(android.os.Parcel out, int flags) { super.writeToParcel(out, flags); out.writeInt(hour); out.writeInt(minute); }
+        public static final android.os.Parcelable.Creator<SavedState> CREATOR = new android.os.Parcelable.Creator<SavedState>() {
+            @Override public SavedState createFromParcel(android.os.Parcel in) { return new SavedState(in); }
+            @Override public SavedState[] newArray(int n) { return new SavedState[n]; }
+        };
+    }
+    @Override protected android.os.Parcelable onSaveInstanceState() {
+        final SavedState s = new SavedState(super.onSaveInstanceState());
+        s.hour = getHour();
+        s.minute = getMinute();
+        return s;
+    }
+    @Override protected void onRestoreInstanceState(android.os.Parcelable state) {
+        if (!(state instanceof SavedState)) { super.onRestoreInstanceState(state); return; }
+        final SavedState s = (SavedState) state;
+        super.onRestoreInstanceState(s.getSuperState());
+        setHour(s.hour);
+        setMinute(s.minute);
+    }
     public void setHour(int h) { mHourOfDay = Math.max(0, Math.min(23, h)); sync(); if (mListener != null) mListener.onTimeChanged(this, mHourOfDay, mMinuteValue); }
     public int getHour() { return mHourOfDay; }
     public void setMinute(int m) { mMinuteValue = Math.max(0, Math.min(59, m)); sync(); if (mListener != null) mListener.onTimeChanged(this, mHourOfDay, mMinuteValue); }

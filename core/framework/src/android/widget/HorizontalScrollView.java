@@ -308,11 +308,36 @@ public class HorizontalScrollView extends FrameLayout {
     @Override public void requestChildFocus(View child, View focused) { if (focused != null && focused.getRevealOnFocusHint()) { if (!mIsLayoutDirty) scrollToChild(focused); else mChildToScrollTo = focused; } super.requestChildFocus(child, focused); }
     @Override public boolean requestChildRectangleOnScreen(View child, Rect rect, boolean immediate) { rect.offset(child.getLeft() - child.getScrollX(), child.getTop() - child.getScrollY()); int d = computeScrollDeltaToGetChildRectOnScreen(rect); if (d != 0) { if (immediate) scrollBy(d, 0); else smoothScrollBy(d, 0); } return d != 0; }
     @Override public void requestLayout() { mIsLayoutDirty = true; super.requestLayout(); }
+    private int mKeptScroll = -1;
+    /* What it keeps with the page's state, for the page made again and for a fragment that is come back to. */
+    static class SavedState extends BaseSavedState {
+        int at;
+        SavedState(android.os.Parcelable s) { super(s); }
+        private SavedState(android.os.Parcel in) { super(in); at = in.readInt(); }
+        @Override public void writeToParcel(android.os.Parcel out, int flags) { super.writeToParcel(out, flags); out.writeInt(at); }
+        public static final android.os.Parcelable.Creator<SavedState> CREATOR = new android.os.Parcelable.Creator<SavedState>() {
+            @Override public SavedState createFromParcel(android.os.Parcel in) { return new SavedState(in); }
+            @Override public SavedState[] newArray(int n) { return new SavedState[n]; }
+        };
+    }
+    @Override protected android.os.Parcelable onSaveInstanceState() {
+        final SavedState s = new SavedState(super.onSaveInstanceState());
+        s.at = getScrollX();
+        return s;
+    }
+    @Override protected void onRestoreInstanceState(android.os.Parcelable state) {
+        if (!(state instanceof SavedState)) { super.onRestoreInstanceState(state); return; }
+        final SavedState s = (SavedState) state;
+        super.onRestoreInstanceState(s.getSuperState());
+        mKeptScroll = s.at;
+        requestLayout();
+    }
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
         super.onLayout(changed, l, t, r, b);
         mIsLayoutDirty = false;
         if (mChildToScrollTo != null && mChildToScrollTo.isAttachedToWindow()) scrollToChild(mChildToScrollTo);
         mChildToScrollTo = null;
+        if (!isLaidOut() && mKeptScroll >= 0) { mScrollX = mKeptScroll; mKeptScroll = -1; }
         if (!isLaidOut()) { final int childWidth = getChildCount() > 0 ? getChildAt(0).getMeasuredWidth() : 0; final int range = Math.max(0, childWidth - (r - l - mPaddingLeft - mPaddingRight)); if (mScrollX > range) mScrollX = range; else if (mScrollX < 0) mScrollX = 0; }
         scrollTo(mScrollX, mScrollY);
     }

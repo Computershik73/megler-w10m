@@ -45,6 +45,32 @@ public class DatePicker extends FrameLayout {
     private void notifyChanged() { if (mListener != null) mListener.onDateChanged(this, getYear(), getMonth(), getDayOfMonth()); if (mAutofill != null) mAutofill.onDateChanged(this, getYear(), getMonth(), getDayOfMonth()); }
     public void init(int year, int month, int day, OnDateChangedListener l) { mCurrent.set(year, month, day); clamp(); sync(); mListener = l; }
     public void setOnDateChangedListener(OnDateChangedListener l) { mListener = l; }
+    /* What it keeps with the page's state, for the page made again and for a fragment that is come back to. */
+    static class SavedState extends BaseSavedState {
+        int year;
+        int month;
+        int day;
+        SavedState(android.os.Parcelable s) { super(s); }
+        private SavedState(android.os.Parcel in) { super(in); year = in.readInt(); month = in.readInt(); day = in.readInt(); }
+        @Override public void writeToParcel(android.os.Parcel out, int flags) { super.writeToParcel(out, flags); out.writeInt(year); out.writeInt(month); out.writeInt(day); }
+        public static final android.os.Parcelable.Creator<SavedState> CREATOR = new android.os.Parcelable.Creator<SavedState>() {
+            @Override public SavedState createFromParcel(android.os.Parcel in) { return new SavedState(in); }
+            @Override public SavedState[] newArray(int n) { return new SavedState[n]; }
+        };
+    }
+    @Override protected android.os.Parcelable onSaveInstanceState() {
+        final SavedState s = new SavedState(super.onSaveInstanceState());
+        s.year = getYear();
+        s.month = getMonth();
+        s.day = getDayOfMonth();
+        return s;
+    }
+    @Override protected void onRestoreInstanceState(android.os.Parcelable state) {
+        if (!(state instanceof SavedState)) { super.onRestoreInstanceState(state); return; }
+        final SavedState s = (SavedState) state;
+        super.onRestoreInstanceState(s.getSuperState());
+        updateDate(s.year, s.month, s.day);
+    }
     public void updateDate(int year, int month, int day) { mCurrent.set(year, month, day); clamp(); sync(); notifyChanged(); }
     public int getYear() { return mCurrent.get(Calendar.YEAR); }
     public int getMonth() { return mCurrent.get(Calendar.MONTH); }

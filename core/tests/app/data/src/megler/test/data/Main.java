@@ -18860,6 +18860,7 @@ public class Main extends Activity {
         step("picture-bars", () -> (detail = Bars.pictures(this)).isEmpty());
         step("progress-moves", () -> (detail = Bars.moves(this)).isEmpty());
         step("switch-slides", () -> (detail = Bars.switches(this)).isEmpty());
+        step("page-kept", () -> (detail = Kept.all(this)).isEmpty());
     }
 
     /*

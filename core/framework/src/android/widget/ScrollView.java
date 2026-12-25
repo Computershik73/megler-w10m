@@ -348,11 +348,36 @@ public class ScrollView extends FrameLayout {
     @Override public void requestChildFocus(View child, View focused) { if (focused != null && focused.getRevealOnFocusHint()) { if (!mIsLayoutDirty) scrollToDescendant(focused); else mChildToScrollTo = focused; } super.requestChildFocus(child, focused); }
     @Override public boolean requestChildRectangleOnScreen(View child, Rect rectangle, boolean immediate) { rectangle.offset(child.getLeft() - child.getScrollX(), child.getTop() - child.getScrollY()); return scrollToChildRect(rectangle, immediate); }
     @Override public void requestLayout() { mIsLayoutDirty = true; super.requestLayout(); }
+    private int mKeptScroll = -1;
+    /* What it keeps with the page's state, for the page made again and for a fragment that is come back to. */
+    static class SavedState extends BaseSavedState {
+        int at;
+        SavedState(android.os.Parcelable s) { super(s); }
+        private SavedState(android.os.Parcel in) { super(in); at = in.readInt(); }
+        @Override public void writeToParcel(android.os.Parcel out, int flags) { super.writeToParcel(out, flags); out.writeInt(at); }
+        public static final android.os.Parcelable.Creator<SavedState> CREATOR = new android.os.Parcelable.Creator<SavedState>() {
+            @Override public SavedState createFromParcel(android.os.Parcel in) { return new SavedState(in); }
+            @Override public SavedState[] newArray(int n) { return new SavedState[n]; }
+        };
+    }
+    @Override protected android.os.Parcelable onSaveInstanceState() {
+        final SavedState s = new SavedState(super.onSaveInstanceState());
+        s.at = getScrollY();
+        return s;
+    }
+    @Override protected void onRestoreInstanceState(android.os.Parcelable state) {
+        if (!(state instanceof SavedState)) { super.onRestoreInstanceState(state); return; }
+        final SavedState s = (SavedState) state;
+        super.onRestoreInstanceState(s.getSuperState());
+        mKeptScroll = s.at;
+        requestLayout();
+    }
     @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
         super.onLayout(changed, l, t, r, b);
         mIsLayoutDirty = false;
         if (mChildToScrollTo != null && isViewDescendantOf(mChildToScrollTo, this)) scrollToDescendant(mChildToScrollTo);
         mChildToScrollTo = null;
+        if (!isLaidOut() && mKeptScroll >= 0) { mScrollY = mKeptScroll; mKeptScroll = -1; }
         if (!isLaidOut()) {
             final int childHeight = getChildCount() > 0 ? getChildAt(0).getMeasuredHeight() : 0;
             final int scrollRange = Math.max(0, childHeight - (b - t - mPaddingBottom - mPaddingTop));
