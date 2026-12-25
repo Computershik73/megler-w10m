@@ -16185,12 +16185,13 @@ public class Main extends Activity {
             for (android.view.View v : new android.view.View[] { out, moved, cleared, passing, other }) stage.addView(v, new android.widget.FrameLayout.LayoutParams(20, 20));
             ((android.view.ViewGroup) text.getParent()).addView(stage, new android.view.ViewGroup.LayoutParams(40, 40));
             stage.postDelayed(() -> {
-                out.fade(200);
+                out.fade(400);
                 final android.view.animation.Animation goes = moved.fade(60000);
                 cleared.fade(60000);
-                passing.fade(200);
+                passing.fade(400);
                 stage.startViewTransition(passing);
-                stage.postDelayed(() -> {
+                /* (Once their animations have begun: the first frame may be late on a busy machine.) */
+                final Runnable leave = () -> {
                     for (android.view.View v : new android.view.View[] { out, moved, cleared, passing }) stage.removeView(v);
                     final String at = stage.getChildCount() + " " + out.isAttachedToWindow() + " " + (out.getParent() == null) + " " + (passing.getParent() == stage);
                     out.heard.append("removed ");
@@ -16209,7 +16210,15 @@ public class Main extends Activity {
                             ((android.view.ViewGroup) stage.getParent()).removeView(stage);
                         }
                     }, 300);
-                }, 60);
+                };
+                stage.postDelayed(new Runnable() {
+                    private int waited;
+                    @Override public void run() {
+                        boolean begun = true;
+                        for (Leaver l : new Leaver[] { out, moved, cleared, passing }) begun &= l.heard.length() > 0;
+                        if (begun || ++waited > 500) leave.run(); else stage.postDelayed(this, 10);
+                    }
+                }, 10);
             }, 100);
             return true;
         });
