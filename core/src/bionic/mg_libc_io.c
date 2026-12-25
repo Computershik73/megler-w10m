@@ -629,6 +629,14 @@ static char *comm_name(void)
     return mg_sprintf("%.15s", name);
 }
 
+void mg_gthread_told_name(const mg_gthread *t, char *out, size_t cap)
+{
+    char *process = t->name[0] ? NULL : comm_name();
+    if (cap > 16) cap = 16;
+    mg_strlcpy(out, process ? process : t->name, cap);
+    free(process);
+}
+
 /* A path that begins with one of the shared storage's other names, said with its own; else the path as it is. Takes `g`. */
 static char *without_alias(char *g)
 {

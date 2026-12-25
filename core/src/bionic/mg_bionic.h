@@ -325,6 +325,10 @@ int mg_gthread_signal_tid(i32 tid, int sig);
 mg_thread *mg_gthread_host_of_tid(i32 tid);
 /* The name and id of the live guest thread on host thread `h` (compared, never read); false for none. */
 bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid);
+/* A Java thread's name for the C library and the kernel's files, as Android's runtime gives it: the caller's, or that of the thread on `h`. */
+void mg_gthread_name_java(const mg_thread *h, const char *name);
+/* The name `t` has for the C library: its own, else the process's main thread's (mg_libc_io.c), fifteen characters at most. */
+void mg_gthread_told_name(const mg_gthread *t, char *out, size_t cap);
 /* The host's hardware breakpoints given to the caller and every live guest thread (a library left as the file has it). */
 void mg_gthreads_arm_breakpoints(void);
 /*

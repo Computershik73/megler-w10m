@@ -573,6 +573,30 @@ bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid
     return found;
 }
 
+/*
+ * What pthread_getname_np, prctl(PR_GET_NAME) and /proc/self/task/<tid>/comm say of a Java thread. ART names its threads so
+ * (libartbase's SetThreadName) as they start and at each Thread.setName; the kernel keeps fifteen bytes, and a longer name
+ * gives its last ones where it has a dot and no '@' (a class's, a package's), else its first. Megler's own runtime told its
+ * threads' names only to its log: every one of them had the process's here.
+ */
+void mg_gthread_name_java(const mg_thread *h, const char *name)
+{
+    const size_t n = strlen(name);
+    int i;
+    if (n >= 15 && strchr(name, '.') && !strchr(name, '@')) name += n - 15;
+    if (!h) {
+        mg_strlcpy(mg_gthread_self()->name, name, 16);
+        return;
+    }
+    thread_lock("mg_gthread_name_java");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            mg_strlcpy(g_tid_thread[i]->name, name, 16);
+            break;
+        }
+    thread_unlock();
+}
+
 bool mg_gthread_set_nice_of_tid(i32 tid, int nice)
 {
     mg_gthread *t;

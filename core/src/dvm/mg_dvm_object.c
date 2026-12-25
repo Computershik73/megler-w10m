@@ -1421,6 +1421,8 @@ void mg_dvm_stacks_say(void)
     free(s);
 }
 
+void mg_dvm_thread_name(const mg_dvm_thread *t, char *out, size_t cap) { thread_name_copy(t, out, cap); }
+
 bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap)
 {
     mg_dvm_thread *t;

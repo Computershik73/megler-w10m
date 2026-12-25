@@ -919,6 +919,11 @@ static MG_HOSTCB void thread_main(void *arg)
     }
     guest_done = mg_time_monotonic_ns();
     t->peer = peer;
+    {
+        char name[80];
+        mg_dvm_thread_name(t, name, sizeof(name));
+        mg_gthread_name_java(NULL, name);
+    }
     mg_atomic_add(&g_thread_count, 1);
     thread_set_peer_word(peer, (i64)(mg_addr)t);
     {
@@ -1053,6 +1058,21 @@ N(Thread_nativeHoldsLock)
 /* An index into Thread.State: NEW, RUNNABLE once started, and TERMINATED once it has ended (its nativePeer gone, end_peer). */
 N(Thread_nativeGetStatus) { c->ret.i = !c->args[0].z ? 0 : thread_of(c->self) ? 1 : 5; }
 N(Thread_nothing) { (void)c; }
+/* setName() on a thread that runs: its name for native code too (mg_gthread_name_java). */
+N(Thread_nativeSetName)
+{
+    mg_jobj *lock = thread_get(c->self, TF_LOCK).l;
+    mg_dvm_thread *t;
+    /* (Under its lock, as Thread_nativeInterrupt: the thread is there until the lock is let go.) */
+    if (lock) mg_dvm_monitor_enter(lock);
+    t = thread_of(c->self);
+    if ((mg_addr)t > 1) {              /* (else not begun, and takes its name as it does; or ended) */
+        char name[80];
+        mg_dvm_thread_name(t, name, sizeof(name));
+        mg_gthread_name_java(t == mg_dvm_self() ? NULL : t->host, name);
+    }
+    if (lock) mg_dvm_monitor_exit(lock);
+}
 N(Thread_yield)
 {
     (void)c;
@@ -2850,7 +2870,7 @@ static const mg_jhle k_art[] = {
     { "java/lang/Thread", "nativeInterrupt", NULL, Thread_nativeInterrupt },
     { "java/lang/Thread", "nativeHoldsLock", NULL, Thread_nativeHoldsLock },
     { "java/lang/Thread", "nativeGetStatus", NULL, Thread_nativeGetStatus },
-    { "java/lang/Thread", "nativeSetName", NULL, Thread_nothing },
+    { "java/lang/Thread", "nativeSetName", NULL, Thread_nativeSetName },
     { "java/lang/Thread", "nativeSetPriority", NULL, Thread_nothing },
     { "java/lang/Thread", "sleep", "(Ljava/lang/Object;JI)V", Thread_sleep },
     { "java/lang/Thread", "yield", NULL, Thread_yield },

@@ -1054,7 +1054,8 @@ static int g_setname_np(mg_gthread *t, const char *name)
 static int g_getname_np(mg_gthread *t, char *buf, size_t n)
 {
     if (!t) return G_ESRCH;
-    mg_strlcpy(buf, t->name, n);
+    if (n < 16) return GE_RANGE;
+    mg_gthread_told_name(t, buf, n);
     return 0;
 }
 static int g_kill(mg_gthread *t, int sig) { return mg_signal_send(t, sig); }
