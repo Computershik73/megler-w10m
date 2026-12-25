@@ -4163,6 +4163,14 @@ static void string_swaps_to_art(mg_lib *art)
 typedef struct { const char *option; void *extra; } jvm_option;
 typedef struct { i32 version, n; jvm_option *options; u8 ignore_unrecognized; } jvm_init_args;
 
+/* (ART looks for the part in a class's descriptor, com/netease/nis: a flag is a file's name, so it has dots.) */
+static void jnitrace_flag(const char *rest, void *user)
+{
+    char *p = (char *)user;
+    snprintf(p, 160, "-Xjnitrace:%s", rest);
+    while ((p = strchr(p, '.')) != NULL) *p = '/';
+}
+
 static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
@@ -4352,6 +4360,17 @@ static bool create_vm(void)
     }
     /* The flag art-verbose: ART's own word of its start, its image and oat files, its heap and collections (VLOG). */
     if (mg_flag("art-verbose")) options[n++].option = "-verbose:startup,image,heap,oat,gc";
+    /* The flag art-jnitrace-<part of a class's name, com.netease.nis>: ART's own trace of the JNI calls made by the native methods of such classes, its CheckJNI on for it. It
+       says what a library asks for by name: one that looks for a method Android has and Megler has not clears the exception, and nothing else tells of it. */
+    {
+        static char trace[160];
+        mg_flags_each("art-jnitrace-", jnitrace_flag, trace);
+        if (trace[0]) {
+            options[n++].option = "-Xcheck:jni";
+            options[n++].option = trace;
+            mg_info("art: %s, with CheckJNI (the flag art-jnitrace-<part of a class's name>)", trace);
+        }
+    }
     for (i = 0; i < (size_t)n; i++) options[i].extra = NULL;
     args.version = 0x00010006;
     args.n = n;
