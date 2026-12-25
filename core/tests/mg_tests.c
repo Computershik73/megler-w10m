@@ -1598,6 +1598,34 @@ static void test_agsl(void)
         }
     }
 
+    /* a function of seventeen parameters, structs, an array and inouts among them, as COUI's surfaces blend their shapes (issue #129) */
+    {
+        static const char *AGSL_MANY =
+            "#version 300\n"
+            "struct RectCorner { float tl; float br; };\n struct ShapeCtx { float2 c; float r; };\n"
+            "uniform float pre[24];\n"
+            "void blendPair(float2 p, float2 point1, float2 point2, RectCorner rc1, RectCorner rc2, ShapeCtx shapeCtx1, ShapeCtx shapeCtx2, inout float raw1,\n"
+            "    inout float raw2, inout float sdf1, inout float sdf2, float2 invScale1, float2 invScale2, inout float minDist, float pre[24], inout float colorRangeC, inout float aaFactor) {\n"
+            "    raw1 += rc1.tl + shapeCtx1.r;\n    raw2 += rc2.br * invScale2.x;\n    sdf1 = point1.x + p.x;\n    sdf2 = point2.y + shapeCtx2.c.y;\n"
+            "    minDist = min(sdf1, sdf2);\n    colorRangeC = pre[23] + pre[int(p.x)];\n    aaFactor *= invScale1.y;\n}\n"
+            "half4 main(float2 position) {\n"
+            "    float a = 0.1, b = 0.2, c, d, e, f = 0.0, g = 0.5;\n"
+            "    blendPair(position, float2(1, 2), float2(3, 4), RectCorner(0.1, 0.2), RectCorner(0.3, 0.4), ShapeCtx(float2(5, 6), 0.3), ShapeCtx(float2(7, 8), 0.6), a, b, c, d, float2(1, 2), float2(0.5, 1), e, pre, f, g);\n"
+            "    return half4(a, b, f, e == c && d == 12.0 && g == 1.0 ? 1.0 : 0.0);\n}\n";
+        mg_agsl *mt = mg_agsl_new(AGSL_MANY, err, sizeof(err));
+        CHECK(mt != NULL);
+        if (mt) {
+            float pre[24] = { 0.125f, 0.25f };
+            u32 two[2];
+            pre[23] = 0.5f;
+            CHECK(mg_agsl_set_floats(mt, "pre", pre, 24));
+            CHECK(mg_agsl_render(mt, two, 2, 1, 8, ident));
+            /* 0.1 + 0.1 + 0.3; 0.2 + 0.4 x 0.5; 0.5 and the pixel's own */
+            CHECK(agsl_px_near(two[0], 0xFF8066A0u, 1) && agsl_px_near(two[1], 0xFF8066BFu, 1));
+            mg_agsl_free(mt);
+        }
+    }
+
     /* 32-bit int/uint, uvec, and floatBitsToUint/floatBitsToInt/uintBitsToFloat/intBitsToFloat */
     {
         static const char *AGSL_BITS =
