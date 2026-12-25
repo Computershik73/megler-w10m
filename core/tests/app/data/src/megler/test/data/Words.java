@@ -13,6 +13,7 @@ import android.text.SpannableStringBuilder;
 import android.text.TextUtils;
 import android.text.TextWatcher;
 import android.text.style.URLSpan;
+import android.text.util.Linkify;
 import android.view.ActionMode;
 import android.view.InputDevice;
 import android.view.KeyEvent;
@@ -28,6 +29,7 @@ import android.widget.EditText;
 import android.widget.FrameLayout;
 import android.widget.TextView;
 import java.util.Locale;
+import java.util.regex.Pattern;
 
 /**
  * What a text view makes of what it is told, by what Android 14 makes of it: how far its lines are from each other and from its edges, what a text
@@ -165,6 +167,43 @@ final class Words {
         final android.view.inputmethod.InputConnection in = e.onCreateInputConnection(new EditorInfo());
         in.deleteSurroundingTextInCodePoints(2, 1);
         is(bad, "by code points, as a keyboard asks", "ac", escaped(e.getText().toString()));
+        return bad.toString();
+    }
+
+    // ---- links in it, and the languages it may be in
+    private static String links(CharSequence t) {
+        final StringBuilder b = new StringBuilder();
+        final android.text.Spanned s = (android.text.Spanned) t;
+        final URLSpan[] all = s.getSpans(0, s.length(), URLSpan.class);
+        java.util.Arrays.sort(all, (x, y) -> s.getSpanStart(x) - s.getSpanStart(y));
+        for (URLSpan l : all) b.append(s.subSequence(s.getSpanStart(l), s.getSpanEnd(l))).append(" -> ").append(l.getURL()).append("; ");
+        return b.toString();
+    }
+    static String linked(Context c) {
+        final StringBuilder bad = new StringBuilder();
+        final int all = Linkify.WEB_URLS | Linkify.EMAIL_ADDRESSES | Linkify.PHONE_NUMBERS;
+        final SpannableString s = new SpannableString("see http://x.org/a?b=1, www.example.com or foo.sure. mail me@x.org or call +7 (912) 345-67-89. In 2024-12-25 at 10.");
+        is(bad, "made", true, Linkify.addLinks(s, all));
+        is(bad, "of a text of all kinds", "http://x.org/a?b=1 -> http://x.org/a?b=1; www.example.com -> http://www.example.com; me@x.org -> mailto:me@x.org; +7 (912) 345-67-89 -> tel:+79123456789; ", links(s));
+        final SpannableString days = new SpannableString("2024-12-25, 25.12.2024 10:30, 1-2-34 and 12-34-56-78");
+        Linkify.addLinks(days, Linkify.PHONE_NUMBERS);
+        is(bad, "a day is no number to call", "12-34-56-78 -> tel:12345678; ", links(days));
+        is(bad, "again, by one kind: the others go", "true me@x.org -> mailto:me@x.org; ", Linkify.addLinks(s, Linkify.EMAIL_ADDRESSES) + " " + links(s));
+        final SpannableString mails = new SpannableString("me@sub.domain.co.uk and a.sub.domain.co.uk");
+        Linkify.addLinks(mails, Linkify.WEB_URLS);
+        is(bad, "a mail's domain is none", "a.sub.domain.co.uk -> http://a.sub.domain.co.uk; ", links(mails));
+        is(bad, "a text that turns round", false, Linkify.addLinks(new SpannableString("http://x.org/\u202Egpj.exe"), all));
+        final TextView v = new TextView(c);
+        v.setText("hi @ann, see #tag or HTTPS://a.b");
+        Linkify.addLinks(v, Pattern.compile("@(\\w+)"), "app://user/", null, (m, url) -> m.group(1));
+        Linkify.addLinks(v, Pattern.compile("#\\w+"), "app://tag/");
+        Linkify.addLinks(v, Pattern.compile("(?i)https?://\\S+"), "http://", new String[] { "https://" }, (t, a, b) -> b - a > 3, null);
+        is(bad, "by an app's own patterns", "@ann -> app://user/ann; #tag -> app://tag/#tag; HTTPS://a.b -> https://a.b; ", links(v.getText()));
+        is(bad, "and they can be touched", true, v.getMovementMethod() instanceof android.text.method.LinkMovementMethod);
+
+        final LocaleList l = LocaleList.forLanguageTags("zh-TW,en-GB,fr");
+        is(bad, "the first of them an app has", "en-GB fr zh-TW", l.getFirstMatch(new String[] { "zh-CN", "fr", "en" }).toLanguageTag() + " " + l.getFirstMatch(new String[] { "de", "fr-CA" }).toLanguageTag() + " " + l.getFirstMatch(new String[] { "de" }).toLanguageTag());
+        is(bad, "by the way it is written", "zh-TW", l.getFirstMatch(new String[] { "zh-HK", "en" }).toLanguageTag());
         return bad.toString();
     }
 

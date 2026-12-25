@@ -21,10 +21,16 @@ public class Patterns {
             + "(?:" + DOMAIN_NAME + ")(?:\\:\\d{1,5})?)"
             + "(\\/(?:(?:[" + GOOD_IRI_CHAR + "\\;\\/\\?\\:\\@\\&\\=\\#\\~\\-\\.\\+\\!\\*\\'\\(\\)\\,\\_])|(?:\\%[a-fA-F0-9]{2}))*)?"
             + "(?:\\b|$)");
-    public static final Pattern AUTOLINK_WEB_URL = WEB_URL;
+    /* What is made a link of in a text of itself: an address with its protocol, whatever its name; or a name that ends in a domain there is, whole -- not
+       foo.su of foo.sure. (What follows the @ of a mail's is found too, whole, and left out by Linkify's filter. The domains by TOP_LEVEL_DOMAIN_STR: the other list ends with a bracket too many, which
+       closes a group of Android's own WEB_URL.) */
+    private static final String PORT_AND_PATH = "(?:\\:\\d{1,5})?(?:[/\\?](?:(?:[" + GOOD_IRI_CHAR + ";/\\?:@&=#~\\-\\.\\+!\\*'\\(\\),_\\$])|(?:%[a-fA-F0-9]{2}))*)?";
+    private static final String EDGE = "(?:\\b|$|^)";
+    public static final Pattern AUTOLINK_WEB_URL = Pattern.compile("(?:" + EDGE + "(?i:https?|rtsp|ftp)://(?:[a-zA-Z0-9\\$\\-_\\.\\+!\\*'\\(\\),;\\?&=%:]{1,90}@)?(?:(?:" + IRI + "\\.?)+|" + IP_ADDRESS + ")?" + PORT_AND_PATH + EDGE
+            + "|" + EDGE + "(?<!://)(?:(?:" + IRI + "\\.)+(?i:" + TOP_LEVEL_DOMAIN_STR + ")|" + IP_ADDRESS + ")(?![" + GOOD_IRI_CHAR + "@])" + PORT_AND_PATH + EDGE + ")");
     public static final Pattern EMAIL_ADDRESS = Pattern.compile(
             "[a-zA-Z0-9\\+\\.\\_\\%\\-\\+]{1,256}\\@[a-zA-Z0-9][a-zA-Z0-9\\-]{0,64}(\\.[a-zA-Z0-9][a-zA-Z0-9\\-]{0,25})+");
-    public static final Pattern AUTOLINK_EMAIL_ADDRESS = EMAIL_ADDRESS;
+    public static final Pattern AUTOLINK_EMAIL_ADDRESS = Pattern.compile(EDGE + "[a-zA-Z0-9\\+\\-_%'](?:[a-zA-Z0-9\\+\\-_%'\\.]{0,62}[a-zA-Z0-9\\+\\-_%'])?@(?:" + IRI + "\\.)+(?i:" + TOP_LEVEL_DOMAIN_STR + ")" + EDGE);
     public static final Pattern PHONE = Pattern.compile("(\\+[0-9]+[\\- \\.]*)?(\\([0-9]+\\)[\\- \\.]*)?([0-9][0-9\\- \\.]+[0-9])");
 
     public static final String concatGroups(Matcher m) {
