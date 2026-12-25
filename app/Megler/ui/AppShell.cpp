@@ -249,6 +249,11 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
     if (fullScreen == fullScreen_ && orientations == orientations_ && hideStatus == hideStatus_ && hideNavigation == hideNavigation_ &&
         lightStatus == lightStatus_)
         return;
+    // Out of sight nothing of the phone's is asked for: it is kept as it was, and what differs is asked for once the window is
+    // seen again (VisibilityChanged). An app goes on behind another -- Facebook, left a few seconds after it was opened, asked
+    // for another orientation while its start went on --, and Windows' AutoRotationPreferences then wrote through null in
+    // CoreUIComponents.dll and ended the process (HP Elite x3, 994).
+    if (!windowVisible_) return;
     const bool turn = fullScreen != fullScreen_ || orientations != orientations_;
     fullScreen_ = fullScreen;
     orientations_ = orientations;
@@ -730,6 +735,8 @@ void AppShell::watchInput() {
         if (saver_ && !e.Visible()) saver_->dismiss("Megler went out of sight");
         // (Seen again: its screens have been looked at only from now.)
         if (saver_ && e.Visible()) saver_->input();
+        // (And the orientation and the bars its app asked for meanwhile: applyFullScreen.)
+        if (e.Visible()) refreshChrome();
     });
     Window::Current().Activated([this](auto&&, winrt::Windows::UI::Core::WindowActivatedEventArgs const& e) {
         windowActive_ = e.WindowActivationState() != winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated;
