@@ -6291,12 +6291,18 @@ patch('runtime/dex/art_dex_file_loader.cc', [
 
 #include "base/file_magic.h"
 ''', '''#include <algorithm>  // MEGLER: extractedincludes
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <vector>
 
 #include "megler/parallel.h"
 
 ''', 'before'),
+    ('openedincludes', '''#include "dex/standard_dex_file.h"
+#include "zip_archive.h"
+''', '''#include "runtime.h"  // MEGLER: openedincludes
+''', 'after'),
     ('extractedlist', '''static constexpr OatDexFile* kNoOatDexFile = nullptr;
 ''', '''
 // MEGLER: extractedlist -- a DEX file taken out of an APK, by where it was opened from and what the APK says of it. In
@@ -6392,11 +6398,82 @@ static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& l
   });
 }
 ''', 'after'),
+    # A running app's DEX files, taken out of an APK or viewed in it, are the same memory for whoever opens the same one while
+    # it is open. The app's processes are scopes of one process here, and each had the whole APK's of its own: of an app not
+    # compiled yet Bilibili's thirty, 222 MB, four times over -- 889 of the 2048 MB a 32-bit process has addresses for, and
+    # none left as its download process began (issue #150). Nor is a file verified again that has been.
+    ('openedlist', '''bool ArtDexFileLoader::GetMultiDexChecksums(const char* filename,
+''', '''// MEGLER: openedlist -- the DEX files a running app has open, by where they were opened from and what the APK says of them.
+struct MeglerOpened {
+  std::string location;
+  uint32_t crc;
+  size_t size;
+  std::weak_ptr<MemMap> map;
+};
+
+class MeglerOpenedContainer : public DexFileContainer {
+ public:
+  explicit MeglerOpenedContainer(std::shared_ptr<MemMap> map) : map_(std::move(map)) { }
+  int GetPermissions() OVERRIDE { return map_->GetProtect(); }
+  bool IsReadOnly() OVERRIDE { return GetPermissions() == PROT_READ; }
+  bool EnableWrite() OVERRIDE { return false; }  // Others may read it.
+  bool DisableWrite() OVERRIDE { return IsReadOnly() || map_->Protect(PROT_READ); }
+
+ private:
+  const std::shared_ptr<MemMap> map_;
+};
+
+static std::mutex g_megler_opened_lock;
+static std::vector<MeglerOpened>* g_megler_opened = nullptr;
+static std::atomic<size_t> g_megler_again_files { 0u };  // Opened again, since it was last said.
+static std::atomic<size_t> g_megler_again_bytes { 0u };
+
+// The file's memory where it is open already in this app; null otherwise, and wherever no app runs.
+static std::shared_ptr<MemMap> MeglerOpenedBefore(const std::string& location, ZipEntry* entry) {
+  std::lock_guard<std::mutex> lock(g_megler_opened_lock);
+  if (g_megler_opened != nullptr) {
+    for (const MeglerOpened& one : *g_megler_opened) {
+      if (one.crc == entry->GetCrc32() && one.size == entry->GetUncompressedLength() && one.location == location) {
+        std::shared_ptr<MemMap> map = one.map.lock();
+        if (map != nullptr) {
+          g_megler_again_files++;
+          g_megler_again_bytes += one.size;
+          return map;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+// A file opened now, verified and read-only: whoever opens it next has this memory, for as long as somebody has it.
+static void MeglerNowOpened(const std::string& location, ZipEntry* entry, const std::shared_ptr<MemMap>& map) {
+  Runtime* runtime = Runtime::Current();
+  if (runtime == nullptr || runtime->IsAotCompiler()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_megler_opened_lock);
+  if (g_megler_opened == nullptr) {
+    g_megler_opened = new std::vector<MeglerOpened>;
+  }
+  g_megler_opened->erase(std::remove_if(g_megler_opened->begin(),
+                                        g_megler_opened->end(),
+                                        [](const MeglerOpened& one) { return one.map.expired(); }),
+                         g_megler_opened->end());
+  g_megler_opened->push_back(MeglerOpened { location, entry->GetCrc32(), entry->GetUncompressedLength(), map });
+}
+
+''', 'before'),
     ('extractedhere', '''  std::unique_ptr<MemMap> map;
   if (zip_entry->IsUncompressed()) {
     if (!zip_entry->IsAlignedTo(alignof(DexFile::Header))) {
 ''', '''  const std::shared_ptr<MeglerExtracted> megler_extracted = MeglerExtract(location, zip_entry.get());  // MEGLER: extractedhere
-''', 'before'),
+  std::shared_ptr<MemMap> megler_opened = MeglerOpenedBefore(location, zip_entry.get());
+  const bool megler_again = megler_opened != nullptr;
+  std::unique_ptr<MemMap> map;
+  if (!megler_again && zip_entry->IsUncompressed()) {
+    if (!zip_entry->IsAlignedTo(alignof(DexFile::Header))) {
+''', 'replace'),
     ('extractedelse', '''  if (map == nullptr) {
     // Default path for compressed ZIP entries,
     // and fallback for stored ZIP entries.
@@ -6405,13 +6482,13 @@ static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& l
 
   if (map == nullptr) {
     *error_msg = StringPrintf("Failed to extract '%s' from '%s': %s", entry_name, location.c_str(),
-''', '''  if (map == nullptr && megler_extracted == nullptr) {  // MEGLER: extractedelse
+''', '''  if (map == nullptr && megler_extracted == nullptr && !megler_again) {  // MEGLER: extractedelse
     // Default path for compressed ZIP entries,
     // and fallback for stored ZIP entries.
     map.reset(zip_entry->ExtractToMemMap(location.c_str(), entry_name, error_msg));
   }
 
-  if (map == nullptr && megler_extracted == nullptr) {
+  if (map == nullptr && megler_extracted == nullptr && !megler_again) {
     *error_msg = StringPrintf("Failed to extract '%s' from '%s': %s", entry_name, location.c_str(),
 ''', 'replace'),
     ('extractedopened', '''  std::unique_ptr<DexFile> dex_file = OpenCommon(map->Begin(),
@@ -6428,12 +6505,15 @@ static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& l
                                                  &verify_result);
 ''', '''  // MEGLER: extractedopened
   std::unique_ptr<DexFileContainer> megler_container;
-  const uint8_t* const megler_begin = megler_extracted != nullptr ? megler_extracted->begin : map->Begin();
-  const size_t megler_size = megler_extracted != nullptr ? megler_extracted->size : map->Size();
+  if (map != nullptr) {
+    megler_opened = std::move(map);
+  }
+  const uint8_t* const megler_begin = megler_extracted != nullptr ? megler_extracted->begin : megler_opened->Begin();
+  const size_t megler_size = megler_extracted != nullptr ? megler_extracted->size : megler_opened->Size();
   if (megler_extracted != nullptr) {
     megler_container.reset(new MeglerExtractedContainer(megler_extracted));
   } else {
-    megler_container.reset(new MemMapContainer(std::move(map)));
+    megler_container.reset(new MeglerOpenedContainer(megler_opened));
   }
   std::unique_ptr<DexFile> dex_file = OpenCommon(megler_begin,
                                                  megler_size,
@@ -6442,12 +6522,35 @@ static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& l
                                                  location,
                                                  zip_entry->GetCrc32(),
                                                  kNoOatDexFile,
-                                                 verify,
-                                                 verify_checksum,
+                                                 verify && !megler_again,
+                                                 verify_checksum && !megler_again,
                                                  error_msg,
                                                  std::move(megler_container),
                                                  &verify_result);
 ''', 'replace'),
+    ('openedsaid', '''      if (i == std::numeric_limits<size_t>::max()) {
+        LOG(ERROR) << "Overflow in number of dex files!";
+        break;
+      }
+    }
+
+''', '''    const size_t megler_files = g_megler_again_files.exchange(0u);  // MEGLER: openedsaid
+    const size_t megler_bytes = g_megler_again_bytes.exchange(0u);
+    if (megler_files != 0u) {
+      LOG(INFO) << megler_files << " of the DEX files of " << location << " were open already in this app: the same memory, "
+                << megler_bytes / 1024u << " KB";
+    }
+
+''', 'after'),
+    ('openednow', '''  *error_code = ZipOpenErrorCode::kNoError;
+  return dex_file;
+}
+
+// Technically we do not have a limitation with respect to the number of dex files that can be in a
+''', '''  if (megler_opened != nullptr && !megler_again) {  // MEGLER: openednow
+    MeglerNowOpened(location, zip_entry.get(), megler_opened);
+  }
+''', 'before'),
     ('extractedahead', '''  DCHECK(dex_files != nullptr) << "DexFile::OpenFromZip: out-param is nullptr";
 ''', '''  MeglerExtractAll(zip_archive, location);  // MEGLER: extractedahead
 ''', 'after'),

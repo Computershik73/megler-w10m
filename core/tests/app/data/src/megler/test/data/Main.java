@@ -3323,6 +3323,7 @@ public class Main extends Activity {
         audioEffectTypes();
         bootLoadedClass();
         bootLoadedCollecting();
+        dexOpenedTwice();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         mediaSession();
@@ -19467,6 +19468,33 @@ public class Main extends Activity {
             }
             return (art ? "the boot loader's true true; megler.test.data, remote 7, true, none, the app's unseen" : detail).equals(detail)
                     && detail.contains("; megler.test.data, remote 7, true, none, ");
+        });
+    }
+
+    /*
+     * An APK opened by two class loaders, as two of an app's processes have it: its code is in memory once -- of an app not
+     * compiled yet that is all of it, taken out of the APK: Bilibili's four processes had 222 MB each, and a 32-bit one has
+     * no addresses for that (megler-w10m issue 150) -- its classes are each one's own, and the second goes on when the first
+     * has been let go of with all it had. The line "dex-opened-twice".
+     */
+    private void dexOpenedTwice() {
+        step("dex-opened-twice", () -> {
+            final java.io.File f = new java.io.File(getCacheDir(), "twice.apk");
+            try (java.io.InputStream in = new java.io.FileInputStream(getApplicationInfo().publicSourceDir); java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+                byte[] b = new byte[65536];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            /* (Above both what is above the app's own: the framework.) */
+            ClassLoader above = Main.class.getClassLoader().getParent(), one = new dalvik.system.PathClassLoader(f.getPath(), above), two = new dalvik.system.PathClassLoader(f.getPath(), above);
+            Class<?> x = one.loadClass("megler.test.data.Twin"), y = two.loadClass("megler.test.data.Twin");
+            detail = x.getMethod("who").invoke(null) + " " + y.getMethod("who").invoke(null) + " " + (x != y) + " " + (x.getClassLoader() == one) + " " + (y.getClassLoader() == two);
+            final java.lang.ref.WeakReference<ClassLoader> gone = new java.lang.ref.WeakReference<>(one);
+            one = null;
+            x = null;
+            for (int i = 0; i < 20 && gone.get() != null; i++) { System.gc(); System.runFinalization(); Thread.sleep(20); }
+            detail += "; the first gone " + (gone.get() == null) + ", the second " + y.getMethod("who").invoke(null) + " " + two.loadClass("megler.test.data.Films").getDeclaredMethods().length;
+            f.delete();
+            return detail.startsWith("app app true true true; the first gone ") && detail.contains(", the second app ") && !detail.endsWith(" 0");
         });
     }
 

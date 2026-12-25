@@ -6419,7 +6419,9 @@ static int run_data(void)
                                          /* And a class loaded with the boot class loader finds the framework's (Instagram Lite). */
                                          "boot-loaded-class",
                                          /* And such classes loaded while the collector is at work (Instagram Lite's second process). */
-                                         "boot-loaded-collecting" };
+                                         "boot-loaded-collecting",
+                                         /* And an APK that two class loaders open: its code in memory once (Bilibili's four processes). */
+                                         "dex-opened-twice" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);
@@ -6638,8 +6640,11 @@ static int run_data(void)
     /* The service of the step "process-scope", in a process of another name: its own class scope, with that name and statics
        of its own. */
     CHECK(wait_line("I/DataTest: process-scope process=megler.test.data:elsewhere marker=0 loader=ServiceClassLoader application=true here=false", 0, 30) >= 0);
-    /* Its scope has the APK's DEX files read for the app's own, not a copy (dvm/mg_dvm_apk.c). */
-    if (!mg_artvm_routed()) CHECK(find_line("of its DEX files are the ones read before, shared", 0) >= 0);
+    /* Its scope has the APK's DEX files read for the app's own, not a copy (dvm/mg_dvm_apk.c; ART's, tools/android9-art/patch-art.py). */
+    CHECK(find_line(mg_artvm_routed() ? "of the DEX files of /data/app/megler.test.data-1/base.apk were open already in this app: the same memory"
+                                      : "of its DEX files are the ones read before, shared", 0) >= 0);
+    /* (ART's own, of the step dex-opened-twice.) */
+    if (mg_artvm_routed()) CHECK(find_line("of the DEX files of /data/data/megler.test.data/cache/twice.apk were open already in this app: the same memory", 0) >= 0);
     /* Its loader is a PathClassLoader under the boot class path's, as Android's loader of a process is, read by reflection as
        Facebook Lite's shell reads it (megler.ServiceClassLoader): one dexElement, the APK's DexFile, which defines the process's
        own Twin for the loader; the app's library folder on its path; a parent the app put there asked for a class the process
