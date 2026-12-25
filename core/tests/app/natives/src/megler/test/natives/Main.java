@@ -368,6 +368,18 @@ public class Main extends Activity {
             return "64x64 stride=256 format=1 rc=0".equals(told) && bm.getPixel(4, 4) == 0xFF00FF00 && bm.getPixel(20, 40) == 0xFFFF0000 && bm.getPixel(40, 4) == 0xFF0000FF
                     && bm.getPixel(15, 15) == 0xFF00FF00 && bm.getPixel(16, 16) == 0xFFFF0000 && bm.getPixel(63, 63) == 0x80FFFFFF;
         });
+        // One of two bytes a pixel and one of its alpha alone are so to native code; it writes one pixel, and the others keep what they had.
+        step("bitmap-forms", () -> {
+            Bitmap two = Bitmap.createBitmap(4, 2, Bitmap.Config.RGB_565), one = Bitmap.createBitmap(4, 2, Bitmap.Config.ALPHA_8), four = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            two.setPixels(new int[] { 0xFF123456, 0xFFFFFFFF, 0xFF000000, 0xFF0000FF, 0xFF00FF00, 0xFFFF0000, 0xFF808080, 0xFF00FFFF }, 0, 4, 0, 0, 4, 2);
+            one.setPixels(new int[] { 0x80000000, 0xFF000000, 0, 0x01000000, 0x02000000, 0x03000000, 0xFE000000, 0x40000000 }, 0, 4, 0, 0, 4, 2);
+            four.setHasAlpha(false);
+            detail = Lib.forms(two, 0xF81F) + ", " + Lib.forms(one, 0x41) + ", " + Lib.forms(four, 0) + "; " + Integer.toHexString(two.getPixel(0, 0) & 0xFFF8FCF8) + " "
+                    + Integer.toHexString(two.getPixel(1, 0)) + " " + Integer.toHexString(two.getPixel(3, 1)) + ", " + Integer.toHexString(one.getPixel(0, 0)) + " " + Integer.toHexString(one.getPixel(1, 0)) + " "
+                    + Integer.toHexString(one.getPixel(3, 1));
+            return ("4x2 stride=8 format=4 flags=1 rc=0,0 one: 11aa ffff 0 1f 7e0 f800 8410 7ff, 4x2 stride=4 format=8 flags=0 rc=0,0 one: 80 ff 0 1 2 3 fe 40, "
+                    + "1x1 stride=4 format=1 flags=1 rc=0,0 one: 0; ff103450 ffff00ff ff00ffff, 80000000 41000000 40000000").equals(detail);
+        });
         // A hardware buffer of native code's as a Java HardwareBuffer (AHardwareBuffer_toHardwareBuffer), and back
         // (_fromHardwareBuffer), and a Bitmap of what it holds (Bitmap.wrapHardwareBuffer), as Office's airspace.Image draws
         // its content (issue #75); closed, it is no buffer.

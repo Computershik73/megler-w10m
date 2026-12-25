@@ -147,6 +147,8 @@ typedef struct gbitmap {
     gcanvas *canvases;
     u32 id, version;                   /* for a shell that keeps textures: megler_gfx_image */
     i32 rgba_locks;                    /* above zero: the memory is in Android's order (mg_java_gfx_lock_rgba) */
+    u8 *formed;                        /* its pixels in two bytes or one each while native code has them locked so (mg_java_gfx_lock_form) */
+    i32 form, form_locks;              /* how many bytes, and how many hold it */
     i32 refs;                          /* display lists that draw it: it outlives the Java's bmFree until the last goes */
     bool released;                     /* the Java has freed it (bmFree), and only lists keep it */
     i32 presenting;                    /* its canvas is being shown, outside g_lock (present_bitmap): g_presented */
@@ -662,6 +664,7 @@ static void bm_destroy(gbitmap *b)
     if (G.bitmap_gone) GFX(G.bitmap_gone(G.user, b->id));
     b->magic = 0;
     mg_big_free(b->px);
+    free(b->formed);
     free(b);
 }
 
@@ -6288,6 +6291,88 @@ bool mg_java_gfx_lock_rgba(i64 bm, mg_java_gfx_bitmap *out)
     mg_lock_release(&g_lock);
     if (first) swap_red_blue(b->px, b->px, (size_t)b->w * (size_t)b->h, false);
     info_of(b, out);
+    return true;
+}
+
+/* A pixel of the memory in RGB_565's two bytes, and such two bytes as a pixel. */
+static u32 pixel_565(u32 p) { return (p >> 8 & 0xF800u) | (p >> 5 & 0x07E0u) | (p >> 3 & 0x001Fu); }
+static u32 pixel_of_565(u32 v)
+{
+    const u32 r = v >> 11 & 31, g = v >> 5 & 63, b = v & 31;
+    return 0xFF000000u | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
+}
+
+bool mg_java_gfx_lock_form(i64 bm, int bytes, mg_java_gfx_bitmap *out)
+{
+    gbitmap *b = bm_of(bm);
+    u8 *made = NULL;
+    bool locked;
+    i32 x, y;
+    if (!b || (bytes != 1 && bytes != 2)) return false;
+    bm_settle(b);
+    if (!b->formed) {
+        made = (u8 *)malloc((size_t)b->w * (size_t)b->h * (size_t)bytes);
+        if (!made) return false;
+        for (y = 0; y < b->h; y++) {
+            const u32 *row = bm_row(b, y);
+            u8 *a = made + (size_t)y * (size_t)b->w * (size_t)bytes;
+            if (bytes == 1) for (x = 0; x < b->w; x++) a[x] = (u8)(row[x] >> 24);
+            else for (x = 0; x < b->w; x++) ((u16 *)(void *)a)[x] = (u16)pixel_565(row[x]);
+        }
+    }
+    mg_lock_acquire(&g_lock);
+    if (!b->formed) {
+        b->formed = made;
+        b->form = bytes;
+        made = NULL;
+    }
+    locked = b->formed && b->form == bytes;
+    if (locked) {
+        b->form_locks++;
+        info_of(b, out);
+        if (out) {
+            out->pixels = b->formed;
+            out->stride = b->w * bytes;
+        }
+    }
+    mg_lock_release(&g_lock);
+    free(made);
+    return locked;
+}
+
+bool mg_java_gfx_unlock_form(i64 bm)
+{
+    gbitmap *b = bm_of(bm);
+    u8 *formed = NULL;
+    bool changed = false;
+    i32 x, y, bytes = 0;
+    if (!b || b->form_locks <= 0) return false;
+    mg_lock_acquire(&g_lock);
+    if (--b->form_locks == 0) {
+        formed = b->formed;
+        bytes = b->form;
+        b->formed = NULL;
+    }
+    mg_lock_release(&g_lock);
+    if (!formed) return true;
+    /* (Only what native code wrote: a pixel it left alone keeps what the two bytes have no room for.) */
+    for (y = 0; y < b->h; y++) {
+        u32 *row = bm_row(b, y);
+        const u8 *a = formed + (size_t)y * (size_t)b->w * (size_t)bytes;
+        for (x = 0; x < b->w; x++) {
+            const u32 was = row[x], v = bytes == 1 ? a[x] : ((const u16 *)(const void *)a)[x];
+            if (bytes == 1) {
+                if (was >> 24 == v) continue;
+                row[x] = v << 24;
+            } else {
+                if (pixel_565(was) == v && was >> 24 == 255) continue;
+                row[x] = pixel_565(was) == v ? was | 0xFF000000u : pixel_of_565(v);
+            }
+            changed = true;
+        }
+    }
+    free(formed);
+    if (changed) bm_changed(b);
     return true;
 }
 

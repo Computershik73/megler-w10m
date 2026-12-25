@@ -97,6 +97,13 @@ bool mg_java_gfx_picture_part(int decoder, const void *data, size_t size, int w,
 void mg_java_gfx_raw_opaque(bool on);
 bool mg_java_gfx_lock_rgba(i64 bm, mg_java_gfx_bitmap *out);
 void mg_java_gfx_unlock_rgba(i64 bm);
+/*
+ * The same for native code that has a bitmap of a config of fewer bytes a pixel: two (RGB_565) or one (ALPHA_8), in memory of
+ * its own, which is put back into the bitmap as the last lock goes, where it was written. False from the second: nobody has
+ * the bitmap locked so.
+ */
+bool mg_java_gfx_lock_form(i64 bm, int bytes, mg_java_gfx_bitmap *out);
+bool mg_java_gfx_unlock_form(i64 bm);
 
 /*
  * A canvas's pixels, to be drawn into directly (the WebView's software draw: drivers/mg_java_webview.c): the canvas's bitmap

@@ -637,6 +637,34 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_paint(JNIEnv *env, jclass
 }
 
 /*
+ * A Bitmap of any config through libjnigraphics: what is said of it, its first eight pixels as they lie in memory (of two bytes, one or four), and
+ * `value` written over the second. Locked twice, as a library does whose parts each lock what they draw into: both have the same memory.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_forms(JNIEnv *env, jclass cls, jobject bitmap, jint value)
+{
+    AndroidBitmapInfo info;
+    void *pixels = NULL, *again = NULL;
+    char text[240];
+    int rc, second, n, i, bytes;
+    (void)cls;
+    memset(&info, 0, sizeof(info));
+    rc = AndroidBitmap_getInfo(env, bitmap, &info);
+    if (rc == ANDROID_BITMAP_RESULT_SUCCESS) rc = AndroidBitmap_lockPixels(env, bitmap, &pixels);
+    second = AndroidBitmap_lockPixels(env, bitmap, &again);
+    n = snprintf(text, sizeof(text), "%ux%u stride=%u format=%d flags=%u rc=%d,%d %s:", (unsigned)info.width, (unsigned)info.height, (unsigned)info.stride, (int)info.format,
+                 (unsigned)info.flags, rc, second, pixels == again ? "one" : "two");
+    bytes = info.format == ANDROID_BITMAP_FORMAT_RGB_565 ? 2 : info.format == ANDROID_BITMAP_FORMAT_A_8 ? 1 : 4;
+    for (i = 0; pixels && i < 8 && i < (int)(info.width * info.height); i++) {
+        uint8_t *p = (uint8_t *)pixels + (size_t)(i / (int)info.width) * info.stride + (size_t)(i % (int)info.width) * bytes;
+        n += snprintf(text + n, sizeof(text) - n, " %x", bytes == 1 ? *p : bytes == 2 ? *(uint16_t *)(void *)p : *(uint32_t *)(void *)p);
+        if (i == 1 && bytes == 1) *p = (uint8_t)value;
+        if (i == 1 && bytes == 2) *(uint16_t *)(void *)p = (uint16_t)value;
+    }
+    if (AndroidBitmap_unlockPixels(env, bitmap) != 0 || AndroidBitmap_unlockPixels(env, bitmap) != 0) snprintf(text + n, sizeof(text) - n, " not unlocked");
+    return (*env)->NewStringUTF(env, text);
+}
+
+/*
  * A hardware buffer of native code's, given to Java (AHardwareBuffer_toHardwareBuffer), as Office's ARC renderer gives its
  * content surfaces (issue #75): libandroid's functions looked up by dlsym, as Office looks them up (dlerror after each); a
  * 4x2 RGBA_8888 buffer, its pixels written through a lock -- red, the last one green --, its Java object made and the native

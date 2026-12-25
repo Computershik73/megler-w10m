@@ -39,13 +39,14 @@
 #include "mg_java_gl.h"
 
 enum { G_BITMAP_OK = 0, G_BITMAP_BAD_PARAMETER = -1, G_BITMAP_JNI_EXCEPTION = -2 };
-enum { G_BITMAP_FORMAT_RGBA_8888 = 1 };
+enum { G_BITMAP_FORMAT_RGBA_8888 = 1, G_BITMAP_FORMAT_RGB_565 = 4, G_BITMAP_FORMAT_A_8 = 8 };
+enum { G_BITMAP_ALPHA_OPAQUE = 1 };
 
 /* AndroidBitmapInfo. */
 typedef struct g_bitmap_info {
     u32 width, height, stride;
     i32 format;
-    u32 flags;                         /* 0: premultiplied alpha, no hardware buffer */
+    u32 flags;                         /* 0: premultiplied alpha, G_BITMAP_ALPHA_OPAQUE: none; no hardware buffer */
 } g_bitmap_info;
 
 /* The core's bitmap of an android.graphics.Bitmap: its field mNative; 0 for anything else, and for a recycled one. */
@@ -58,18 +59,39 @@ static i64 bitmap_of(mg_jobj *bitmap)
     return v.j;
 }
 
+/*
+ * How many bytes a pixel of it takes to the app's native code, by its config: two for RGB_565, one for ALPHA_8, else four (the
+ * core keeps every config in four). A library that has made its bitmap RGB_565 writes two bytes a pixel, or refuses it for the
+ * format it is told ("Bitmap format is not RGB_565"): every bitmap was said to be RGBA_8888.
+ */
+static int bitmap_bytes(mg_jobj *bitmap)
+{
+    mg_jvalue config, number;
+    config.l = NULL;
+    number.i = 0;
+    if (!mg_dvm_get_field(bitmap, "mConfig", &config) || !config.l || !mg_dvm_get_field(config.l, "nativeInt", &number)) {
+        mg_dvm_clear_pending();
+        return 4;
+    }
+    return number.i == 3 ? 2 : number.i == 1 ? 1 : 4;
+}
+
 static int g_bitmap_get_info(void *env, mg_jobj *bitmap, g_bitmap_info *info)
 {
     mg_java_gfx_bitmap b;
+    mg_jvalue alpha;
     i64 bm = bitmap_of(bitmap);
     (void)env;
     if (!bm || !mg_java_gfx_bitmap_info(bm, &b)) return G_BITMAP_BAD_PARAMETER;
     if (info) {
         info->width = (u32)b.width;
         info->height = (u32)b.height;
-        info->stride = (u32)b.stride;
-        info->format = G_BITMAP_FORMAT_RGBA_8888;
-        info->flags = 0;
+        const int bytes = bitmap_bytes(bitmap);
+        alpha.z = 1;
+        if (!mg_dvm_get_field(bitmap, "mHasAlpha", &alpha)) mg_dvm_clear_pending();
+        info->stride = bytes == 4 ? (u32)b.stride : (u32)(b.width * bytes);
+        info->format = bytes == 2 ? G_BITMAP_FORMAT_RGB_565 : bytes == 1 ? G_BITMAP_FORMAT_A_8 : G_BITMAP_FORMAT_RGBA_8888;
+        info->flags = bytes == 2 || !alpha.z ? G_BITMAP_ALPHA_OPAQUE : 0;
     }
     return G_BITMAP_OK;
 }
@@ -78,10 +100,12 @@ static int g_bitmap_lock(void *env, mg_jobj *bitmap, void **address)
 {
     mg_java_gfx_bitmap b;
     i64 bm = bitmap_of(bitmap);
+    int bytes;
     (void)env;
     if (address) *address = NULL;
     if (!bm) return G_BITMAP_BAD_PARAMETER;
-    if (!mg_java_gfx_lock_rgba(bm, &b)) return G_BITMAP_JNI_EXCEPTION;
+    bytes = bitmap_bytes(bitmap);
+    if (!(bytes == 4 ? mg_java_gfx_lock_rgba(bm, &b) : mg_java_gfx_lock_form(bm, bytes, &b))) return G_BITMAP_JNI_EXCEPTION;
     if (address) *address = b.pixels;
     return G_BITMAP_OK;
 }
@@ -91,7 +115,7 @@ static int g_bitmap_unlock(void *env, mg_jobj *bitmap)
     i64 bm = bitmap_of(bitmap);
     (void)env;
     if (!bm) return G_BITMAP_BAD_PARAMETER;
-    mg_java_gfx_unlock_rgba(bm);
+    if (!mg_java_gfx_unlock_form(bm)) mg_java_gfx_unlock_rgba(bm);
     return G_BITMAP_OK;
 }
 
