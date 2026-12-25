@@ -39,6 +39,10 @@ public class PopupWindow {
         TypedArray a = c.obtainStyledAttributes(attrs, megler.S.PopupWindow, s, r);
         try { setBackgroundDrawable(a.getDrawable(megler.S.PopupWindow_popupBackground)); } catch (RuntimeException e) {}
         mElevation = a.getDimension(megler.S.PopupWindow_popupElevation, 0);
+        /* (How it comes and goes: its style's animation; the platform's, by the side it is on, where that is the old default, and in the place of the
+           transitions of Material's styles, which are not run.) */
+        final int moves = a.getResourceId(megler.S.PopupWindow_popupAnimationStyle, 0);
+        mAnimationStyle = moves == megler.IR.style.Animation_PopupWindow || moves == 0 && (a.getResourceId(megler.S.PopupWindow_popupEnterTransition, 0) != 0 || !a.hasValueOrEmpty(megler.S.PopupWindow_popupAnimationStyle)) ? -1 : moves;
         mOverlapAnchor = a.getBoolean(megler.S.PopupWindow_overlapAnchor, false);
         a.recycle();
     }

@@ -90,10 +90,14 @@
 // are native and take no time to speak of. Everything else is the original's, unchanged.
 package megler;
 
+import android.content.Context;
 import android.graphics.*;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.*;
+import android.view.animation.Animation;
+import android.view.animation.AnimationUtils;
+import android.view.animation.Transformation;
 import java.util.ArrayList;
 
 /**
@@ -295,6 +299,7 @@ public final class ViewRoot implements ViewParent {
     }
     public void remove() {
         if (mRemoved) return;
+        final Leaving going = mAttachPending ? null : leaving();
         mRemoved = true;
         fullRedraw("a window removed: " + windowName());
         boolean hadFocus = mHasFocus;
@@ -304,12 +309,16 @@ public final class ViewRoot implements ViewParent {
         // (one removed before its first frame was never attached, and is not detached)
         if (!mAttachPending) {
             sRemoving.add(mView);
+            final ArrayList<View> kept = View.sMeglerKept;
+            View.sMeglerKept = going != null ? going.views : null;
             try {
                 mView.meglerDetach();
                 mObserver.meglerAttached(false);
             } finally {
+                View.sMeglerKept = kept;
                 sRemoving.remove(mView);
             }
+            if (going != null) sLeaving.add(going);
         }
         mAttachPending = false;
         InputMethods.windowGone(this);
@@ -977,6 +986,128 @@ public final class ViewRoot implements ViewParent {
         for (ViewRoot r : roots) if (!r.mRemoved) r.mObserver.dispatchOnDraw();
         Native.frameMark(3, sRedrawn);
     }
+
+    // ---- a window's coming and going
+    /*
+     * As Android's window manager has it: by the animations of the window's style (LayoutParams.windowAnimations -- a dialog's theme gives one, a
+     * popup's setAnimationStyle, a toast has one), each a view's animation run on the window as a whole; what it dims is dimmed as far as it has come.
+     * One that is gone, its views detached and its place in the list given up, is seen as it was drawn last until its animation has run. (Every window
+     * was there at once and gone at once, a sheet that slides up from the screen's bottom too.)
+     *
+     * Not an activity's own window; nor one with a picture that is not in its views' lists (a SurfaceView, a TextureView, a WebView) as it goes; nor
+     * anything where the user has turned the animations off (Settings' developer options), or with the flag no-window-animations.
+     */
+    private Animation mMoves;       // its coming, while it runs
+    private Transformation mMoved;  // where it is in it in the frame being drawn; null: in its place
+    private float mCome = 1;        // how much of it: of its dimming
+    private boolean mCame;          // it has been seen
+    private static final class Leaving {
+        final ViewRoot window;
+        final Animation moves;
+        final RenderNode picture;
+        final int at, out;
+        final ArrayList<View> views = new ArrayList<>();
+        Transformation moved;
+        float left = 1;
+        Leaving(ViewRoot w, Animation m, RenderNode p, int at, int out) { window = w; moves = m; picture = p; this.at = at; this.out = out; }
+    }
+    private static final ArrayList<Leaving> sLeaving = new ArrayList<>();
+    private static int sNoMoves = -1;
+    private Animation moves(int which) {
+        if (mLp.windowAnimations == 0 || mLp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) return null;
+        if (sNoMoves < 0) sNoMoves = Native.flag("no-window-animations") ? 1 : 0;
+        final float scale = sNoMoves > 0 ? 0 : Look.animationScale(0);
+        if (scale <= 0) return null;
+        try {
+            final Context c = mView.getContext();
+            final android.content.res.TypedArray a = c.obtainStyledAttributes(mLp.windowAnimations, new int[] { which });
+            final int id = a.getResourceId(0, 0);
+            a.recycle();
+            if (id == 0) return null;
+            final Animation m = AnimationUtils.loadAnimation(c, id);
+            m.initialize(mW, mH, screenW(), screenH());
+            m.restrictDuration(10000);
+            m.scaleCurrentDuration(scale);
+            m.setStartTime(Animation.START_ON_FIRST_FRAME);
+            return m;
+        } catch (RuntimeException e) {
+            android.util.Log.w("ViewRoot", "a window's animation could not be read", e);
+            return null;
+        }
+    }
+    private static float part(Animation m, long now) {
+        final long whole = Math.max(1, m.computeDurationHint());
+        return Math.max(0, Math.min(1, (now - m.getStartTime()) / (float) whole));
+    }
+    /* Each window where it is in the frame that is drawn now; whether any goes on. */
+    private static boolean moveWindows(ArrayList<ViewRoot> roots) {
+        final long now = android.os.SystemClock.uptimeMillis();
+        boolean more = false;
+        for (ViewRoot r : roots) {
+            r.mMoved = null;
+            r.mCome = 1;
+            if (!r.drawn()) continue;
+            if (!r.mCame) { r.mCame = true; r.mMoves = r.moves(android.R.attr.windowEnterAnimation); }
+            if (r.mMoves == null) continue;
+            final Transformation t = new Transformation();
+            if (!r.mMoves.getTransformation(now, t)) { r.mMoves = null; continue; }
+            r.mMoved = t;
+            r.mCome = part(r.mMoves, now);
+            more = true;
+        }
+        for (int i = sLeaving.size() - 1; i >= 0; i--) {
+            final Leaving l = sLeaving.get(i);
+            l.moved = new Transformation();
+            if (l.moves.getTransformation(now, l.moved)) { l.left = 1 - part(l.moves, now); more = true; continue; }
+            sLeaving.remove(i);
+            l.picture.discardDisplayList();
+            for (View v : l.views) v.meglerLetGo();
+        }
+        return more;
+    }
+    /* The window as it is, before its views are detached, if it is to be seen going. */
+    private Leaving leaving() {
+        if (!mCame || !drawn() || mW <= 0 || mH <= 0 || sHostHidden || sCanvas == null || hasOwnPicture(mView)) return null;
+        final android.app.Activity of = activityOf(mView.getContext());
+        if (of != null && (of.isFinishing() || of.isDestroyed())) return null;
+        final Animation m = moves(android.R.attr.windowExitAnimation);
+        if (m == null) return null;
+        final int out = surfaceInset();
+        final RenderNode n = new RenderNode("a window that goes");
+        n.setPosition(-out, -out, mW + out, mH + out);
+        final RecordingCanvas c = n.beginRecording(mW + 2 * out, mH + 2 * out);
+        try {
+            c.translate(out, out);
+            mView.meglerWindowShadow(c, 1);
+            mView.meglerDrawScrolled(c);
+        } catch (RuntimeException e) {
+            android.util.Log.w("ViewRoot", "drawing the window that goes threw", e);
+            return null;
+        } finally {
+            n.endRecording();
+        }
+        return new Leaving(this, m, n, sRoots.indexOf(this), out);
+    }
+    private static boolean hasOwnPicture(View v) {
+        if (v instanceof android.view.SurfaceView || v instanceof android.view.TextureView || v instanceof android.webkit.WebView) return true;
+        if (v instanceof ViewGroup) for (int i = ((ViewGroup) v).getChildCount() - 1; i >= 0; i--) if (hasOwnPicture(((ViewGroup) v).getChildAt(i))) return true;
+        return false;
+    }
+    private static boolean dims(ViewRoot r) { return (r.mLp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && r.mLp.dimAmount > 0; }
+    /* What is behind it is dimmed by that part of what it asks for. */
+    private static void dim(Canvas c, ViewRoot r, float part) {
+        if (part > 0) c.drawColor(Color.argb(Math.round(Math.min(1, r.mLp.dimAmount) * part * 255), 0, 0, 0));
+    }
+    private static void drawLeaving(Canvas c, Leaving l) {
+        final ViewRoot r = l.window;
+        final int save = c.save(), out = l.out;
+        c.translate(r.mX, r.mY);
+        if (l.moved != null) c.concat(l.moved.getMatrix());
+        final float alpha = r.mLp.alpha * (l.moved != null ? l.moved.getAlpha() : 1);
+        if (alpha < 1f) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, alpha) * 255));
+        c.drawRenderNode(l.picture);
+        c.restoreToCount(save);
+    }
     /**
      * The phone's bars the top activity window wants hidden, and whether its status bar is light, told to the shell when
      * that changes (Native.systemBars: 1 the status bar, 2 the navigation bar, 4 light): the window's FLAG_FULLSCREEN, the
@@ -1282,7 +1413,9 @@ public final class ViewRoot implements ViewParent {
         int outer = sFrameNow;
         if (++sFrames == 0) sFrames = 1;
         sFrameNow = sFrames;
+        final boolean more = moveWindows(roots);
         try { drawFrame(roots); } finally { sFrameNow = outer; }
+        if (more) { fullRedraw("a window comes or goes"); scheduleFrame(); }
     }
     private static void drawFrame(ArrayList<ViewRoot> roots) {
         int sw = screenW(), sh = screenH();
@@ -1511,20 +1644,34 @@ public final class ViewRoot implements ViewParent {
         return Math.max((int) Math.ceil(mView.getZ() * 2), Math.max(Math.max(s.left, s.top), Math.max(s.right, s.bottom)));
     }
     private boolean drawn() { return !mRemoved && !mOwnerStopped && mView.getVisibility() == View.VISIBLE; }
+    private static int at(Leaving l, int windows) { return Math.min(l.at, windows); }
     /** Every window, bottom first, into a canvas of the screen as it is clipped; whether any was drawn. */
     private static boolean drawWindows(Canvas c, ArrayList<ViewRoot> roots, int sw, int sh) {
         /* What is dimmed is so once, under the highest window that wants it and by as much as that one says, as Android has one
            layer for it (com.android.server.wm.Dimmer): a dialog over a dialog does not darken what is under both a second time. */
-        ViewRoot dims = null;
         boolean drew = false;
-        for (ViewRoot r : roots) if (r.drawn() && (r.mLp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) dims = r;
-        for (ViewRoot r : roots) {
+        /* (One that comes or goes has a part of it, and the highest of the others the rest. From the top down: how much is left to each.) */
+        float rest = 1;
+        final int n = roots.size();
+        final float[] dims = new float[n];
+        for (int i = n; i >= 0; i--) {
+            for (int j = sLeaving.size() - 1; j >= 0; j--) if (at(sLeaving.get(j), n) == i && dims(sLeaving.get(j).window)) rest -= sLeaving.get(j).left * rest;
+            if (i == n || !roots.get(i).drawn() || !dims(roots.get(i))) continue;
+            dims[i] = roots.get(i).mCome * rest;
+            rest -= dims[i];
+        }
+        for (int i = 0; i <= n; i++) {
+            for (Leaving l : sLeaving) if (at(l, n) == i) { if (dims(l.window)) dim(c, l.window, l.left); drawLeaving(c, l); drew = true; }
+            if (i == n) break;
+            final ViewRoot r = roots.get(i);
             if (!r.drawn()) continue;
-            if (r == dims && r.mLp.dimAmount > 0) c.drawColor(Color.argb(Math.round(Math.min(1, r.mLp.dimAmount) * 255), 0, 0, 0));
+            if (dims[i] > 0) dim(c, r, dims[i]);
             int save = c.save(), out = r.surfaceInset();
             c.translate(r.mX, r.mY);
+            if (r.mMoved != null) c.concat(r.mMoved.getMatrix());
             c.clipRect(-out, -out, r.mW + out, r.mH + out);
-            if (r.mLp.alpha < 1f) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(r.mLp.alpha * 255));
+            final float alpha = r.mLp.alpha * (r.mMoved != null ? r.mMoved.getAlpha() : 1);
+            if (alpha < 1f) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, alpha) * 255));
             r.mView.meglerWindowShadow(c, 1);
             drew = true;
             ScreenCanvas screen = c instanceof ScreenCanvas ? (ScreenCanvas) c : null;

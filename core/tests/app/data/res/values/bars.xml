@@ -21,4 +21,11 @@
         <item name="android:overlapAnchor">true</item>
         <item name="android:gravity">start|center_vertical</item>
     </style>
+    <style name="ComesAndGoes">
+        <item name="android:windowEnterAnimation">@anim/slides_in</item>
+        <item name="android:windowExitAnimation">@anim/fades_away</item>
+    </style>
+    <style name="Comes" parent="@android:style/Theme.Material.Light.Dialog">
+        <item name="android:windowAnimationStyle">@style/ComesAndGoes</item>
+    </style>
 </resources>

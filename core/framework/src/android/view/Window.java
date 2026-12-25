@@ -87,6 +87,7 @@ public class Window {
         if (!mSoftInputSet) mAttrs.softInputMode = mDefaultSoftInput;
         mAttrs.layoutInDisplayCutoutMode = a.getInt(megler.S.Window_windowLayoutInDisplayCutoutMode, 0);
         if (!mElevationSet) mElevation = a.getDimension(megler.S.Window_windowElevation, 0);
+        if (mAttrs.windowAnimations == 0) mAttrs.windowAnimations = a.getResourceId(megler.S.Window_windowAnimationStyle, 0);
         if (mFloating) {
             if (!mLayoutSet) { mAttrs.width = WindowManager.LayoutParams.WRAP_CONTENT; mAttrs.height = WindowManager.LayoutParams.WRAP_CONTENT; }
             if (!mGravitySet) mAttrs.gravity = Gravity.CENTER;
@@ -123,7 +124,7 @@ public class Window {
     public void setGravity(int g) { mGravitySet = true; mAttrs.gravity = g; dispatchAttrs(); }
     public void setType(int t) { mAttrs.type = t; }
     public void setFormat(int f) { mAttrs.format = f; if (mTakenView != null) mTakenView.getHolder().setFormat(f); }
-    public void setWindowAnimations(int a) { mAttrs.windowAnimations = a; }
+    public void setWindowAnimations(int a) { mAttrs.windowAnimations = a; dispatchAttrs(); }
     public void setSoftInputMode(int m) {
         mSoftInputSet = m != WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED;
         if (mSoftInputSet) mAttrs.softInputMode = m;

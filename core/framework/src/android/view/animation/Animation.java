@@ -39,8 +39,15 @@ public abstract class Animation implements Cloneable {
     public void setDuration(long d) { mDuration = Math.max(0, d); }
     public long getDuration() { return mDuration; }
     public long computeDurationHint() { return (mStartOffset + mDuration) * (mRepeatCount < 0 ? 1 : mRepeatCount + 1); }
-    public void restrictDuration(long d) {}
-    public void scaleCurrentDuration(float s) { mDuration = (long) (mDuration * s); }
+    /** No longer than that in all: cut, and repeated no more than there is time for. */
+    public void restrictDuration(long d) {
+        if (mStartOffset > d) { mStartOffset = d; mDuration = 0; mRepeatCount = 0; return; }
+        long once = mDuration + mStartOffset;
+        if (once > d) { mDuration = d - mStartOffset; once = d; }
+        if (mDuration <= 0) { mDuration = 0; mRepeatCount = 0; return; }
+        if (mRepeatCount < 0 || mRepeatCount > d || once * mRepeatCount > d) mRepeatCount = Math.max(0, (int) (d / once) - 1);
+    }
+    public void scaleCurrentDuration(float s) { mDuration = (long) (mDuration * s); mStartOffset = (long) (mStartOffset * s); }
     public void setStartTime(long t) { mStartTime = t; mStarted = mEnded = false; mRepeated = 0; mCycleFlip = false; mMore = true; }
     public long getStartTime() { return mStartTime; }
     public void start() { setStartTime(-1); }

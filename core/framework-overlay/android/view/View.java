@@ -576,10 +576,13 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mKeepScreenOn) root.keepScreenOn(true);
         if (mOverlay != null) mOverlay.meglerAttached(root);
     }
+    /** Megler: while a window that is still to be seen going is taken away: its views, whose lists are let go once it has gone (megler.ViewRoot). */
+    public static ArrayList<View> sMeglerKept;
+    public final void meglerLetGo() { if (mRoot == null && mMeglerNode != null) mMeglerNode.discardDisplayList(); }
     void dispatchDetachedFromWindow() {
         if (mRoot == null) return;                  /* never attached (or already detached): listeners must not hear a second detach */
         // Megler: its display list let go; recorded again if it is drawn again
-        if (mMeglerNode != null) mMeglerNode.discardDisplayList();
+        if (mMeglerNode != null) { if (sMeglerKept != null) sMeglerKept.add(this); else mMeglerNode.discardDisplayList(); }
         mMeglerListValid = false;
         if (mOverlay != null) mOverlay.meglerDetached();
         if (mTooltip != null) mTooltip.hide();
