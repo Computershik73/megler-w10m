@@ -3857,6 +3857,48 @@ int t_iterate_phdr_libc(void)
 }
 
 /*
+ * What an app made for an Android before 7 reads of a library at its handle, the record of 32-bit bionic's linker (soinfo):
+ * its name at the start, its string table at 0xac and its symbols at 0xb0, looked through up to the string table that follows
+ * them, as WeChat looks for the number that ICU's functions end in (report #338) -- this function is among them, where the
+ * load bias at 0x11c (ARM; x86 has no .ARM.exidx' two words before it) says --, its first page and its size; and a record
+ * with nothing in it for a system library. 0, or the negated step that failed. On 64 bits a handle is nothing to read.
+ */
+int t_dl_record(void)
+{
+#if defined(__arm__) || defined(__i386__)
+#if defined(__arm__)
+    const int bias = 0x11c;
+#else
+    const int bias = 0x114;
+#endif
+    /* (This library, which is built three ways, each of its own name.) */
+    t_dl_info me;
+    const char *slash = dladdr((const void *)t_dl_record, &me) ? strrchr(me.fname, '/') : 0, *own = slash ? slash + 1 : me.fname;
+    const unsigned char *h = dlopen(own, 0), *sys = dlopen("liblog.so", 0);
+    const unsigned here = (unsigned)(size_t)t_dl_record;
+    const char *names;
+    const unsigned *sym;
+    unsigned first, size;
+    int n = 0;
+    if (!h || !sys) return -1;
+    if (strcmp((const char *)h, own)) return -2;
+    names = *(const char *const *)(h + 0xac);
+    sym = *(const unsigned *const *)(h + 0xb0);
+    while ((const char *)sym < names && strcmp(names + sym[0], "t_dl_record")) {
+        sym += 4;
+        n++;
+    }
+    if (!n || (const char *)sym >= names) return -3;
+    if (*(const unsigned *)(h + bias) + sym[1] != here) return -4;
+    first = *(const unsigned *)(h + 0x8c);
+    size = *(const unsigned *)(h + 0x90);
+    if (here < first || here - first >= size || *(const unsigned *)(h + 0x98) - first >= size) return -5;
+    if (*(const unsigned *)(sys + 0xac) || *(const unsigned *)(sys + 0xb0) || *(const unsigned *)(sys + 0xa4)) return -6;
+#endif
+    return 0;
+}
+
+/*
  * liblog's event log writers, which Android's liblog.so exports and the code T-Bank's and Mir Pay's protection unpacks
  * looks up in the linker's list (__android_log_btwrite): each answers the bytes of its entry (4 of the tag, 1 of the type
  * where there is one, the payload; a string's type and 4 bytes of its length too). 0, or the step that failed.
