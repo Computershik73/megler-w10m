@@ -2105,6 +2105,26 @@ __declspec(dllimport) void *__stdcall CreateFileA(const char *name, unsigned lon
 static void *open_by_path(void *user) { return CreateFileA((const char *)user, 0x80000000ul, 1ul | 4ul, NULL, 3ul, 0x80ul, NULL); }
 #endif
 
+typedef struct zip_opener { const char *path; int wrong; } zip_opener;
+
+/* One of the threads that open and close one archive over and over: each finds what is in it, however the others come and go. */
+static void MG_HOSTCB opens_archives(void *user)
+{
+    zip_opener *o = (zip_opener *)user;
+    int i;
+    for (i = 0; i < 300; i++) {
+        mg_zip z;
+        char err[80];
+        size_t size = 0;
+        u8 *data = NULL;
+        if (!mg_zip_open(&z, o->path, err, sizeof(err))) { o->wrong++; continue; }
+        if (z.count == 2 && mg_zip_find(&z, "lib/armeabi-v7a/libone.so")) data = mg_zip_read(&z, mg_zip_find(&z, "assets/a.txt"), 1000, &size);
+        if (!data || size != 20) o->wrong++;
+        free(data);
+        mg_zip_close(&z);
+    }
+}
+
 static void test_zip(const char *scratch)
 {
     static const u8 stored[] = "stored entry";
@@ -2164,6 +2184,51 @@ static void test_zip(const char *scratch)
             CHECK(!mg_zip_read(&z, a, 10, &size));          /* over the caller's limit */
         }
         mg_zip_close(&z);
+    }
+    /* The archives open on one file have its directory between them, and it goes with the last of them; a file written again
+       meanwhile has another. */
+    {
+        mg_zip one, two, again;
+        int before = mg_zip_directories();
+        size_t size = 0;
+        u8 *data;
+        CHECK(mg_zip_open(&one, path, err, sizeof(err)) && mg_zip_open(&two, path, err, sizeof(err)));
+        CHECK(one.count == 2 && one.entries == two.entries && mg_zip_directories() == before + 1);
+        mg_zip_close(&one);
+        CHECK(mg_zip_directories() == before + 1);
+        data = mg_zip_read(&two, mg_zip_find(&two, "assets/a.txt"), 1000, &size);
+        CHECK(data && size == 20 && data[19] == 'a');
+        free(data);
+        mg_sleep_ns(60000000ull);               /* (a file's time has grains) */
+        memcpy(zip + 30 + 16, "libtwo.so", 9);
+        memcpy(zip + cd + 46 + 16, "libtwo.so", 9);
+        CHECK(mg_file_write_all(path, zip, n));
+        CHECK(mg_zip_open(&again, path, err, sizeof(err)));
+        CHECK(mg_zip_find(&again, "lib/armeabi-v7a/libtwo.so") && !mg_zip_find(&again, "lib/armeabi-v7a/libone.so"));
+        CHECK(mg_zip_find(&two, "lib/armeabi-v7a/libone.so") && mg_zip_directories() == before + 2);
+        mg_zip_close(&two);
+        mg_zip_close(&again);
+        CHECK(mg_zip_directories() == before);
+        memcpy(zip + 30 + 16, "libone.so", 9);
+        memcpy(zip + cd + 46 + 16, "libone.so", 9);
+        mg_sleep_ns(60000000ull);
+        CHECK(mg_file_write_all(path, zip, n));
+    }
+    {
+        zip_opener openers[4];
+        mg_thread *threads[4];
+        int before = mg_zip_directories();
+        for (i = 0; i < 4; i++) {
+            openers[i].path = path;
+            openers[i].wrong = 0;
+            threads[i] = mg_thread_start(opens_archives, &openers[i], 256u * 1024u, "opens archives");
+            CHECK(threads[i] != NULL);
+        }
+        for (i = 0; i < 4; i++) {
+            if (threads[i]) mg_thread_join(threads[i]);
+            CHECK_INT(openers[i].wrong, 0);
+        }
+        CHECK(mg_zip_directories() == before);
     }
 #ifdef _WIN32
     /* The same archive as a file by handle (mg_host.h), as the shell gives the core one the user picked: under a path
