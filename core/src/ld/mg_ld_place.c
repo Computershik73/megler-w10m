@@ -3,7 +3,10 @@
  * <data>/lib here (drivers/mg_java.c, place_libraries). The class loader looks there (BaseDexClassLoader.findLibrary opens the
  * file to see that it is there), and so do apps: loaders that read a library's ELF header to load what it needs first
  * (Facebook's SoLoader), loaders that sum the files against the APK's entries (ByteDance's librarian), code that lists the
- * folder. The library that runs is still the APK's, taken from there by the linker.
+ * folder. The library that runs is the APK's, taken from there by the linker where the APK stores it as it is; one the APK has
+ * deflated is read from its file here (mg_ld_note_placed), where its pages are filled as they are touched, as Android runs it: it
+ * was inflated whole at every load, and its code kept whole in memory (YouTube's libgoogle3.so, 43 MB: 2.3 s of a start on a
+ * user's phone; Subway Surfers' libil2cpp.so, 65 MB, up to 4).
  *
  * Android's installer makes the folder anew at each install and update, so it holds this version's libraries and nothing
  * else. Up to 0.1.0.685 a file was written only when it was not there or not of the entry's size: an update whose library
@@ -56,8 +59,11 @@ static void lib_seen(const mg_zip_entry *e, void *user)
 
 /* ------------------------------------------------------------------ index */
 
-/* What the last placing wrote: a line of this, then one a library, "<its CRC-32 in hex> <its size> <its name>". */
-#define INDEX_HEAD "megler placed libraries 1\n"
+/*
+ * What the last placing wrote: a line of this, then one a library, "<its CRC-32 in hex> <its size> <its name>". (1 until 0.1.0.989,
+ * whose files were not run and not known to have reached the disk: summed once more, and then named here.)
+ */
+#define INDEX_HEAD "megler placed libraries 2\n"
 
 typedef struct index_line {
     char *name;
@@ -152,6 +158,15 @@ static bool holds_entry(const lib_of *l, const char *path)
     return mg_zip_file_crc(path, &crc, &size) && crc == l->e->crc && size == l->e->usize;
 }
 
+static void reach_disk(const char *path)
+{
+    int err = 0;
+    mg_file *f = mg_file_open(path, MG_O_READ | MG_O_WRITE, &err);
+    if (!f) return;
+    mg_file_sync(f);
+    mg_file_close(f);
+}
+
 /*
  * A library's file written from its entry, a piece at a time, and read back: the index will say it holds the entry's bytes,
  * and a Lumia 650 was seen to change a bit of what it copied (0.1.0.668). An empty file where it cannot be written.
@@ -164,6 +179,8 @@ static bool write_lib(const lib_of *l, const char *path)
         /* (The second time, a file in the way that may not be written -- made read-only -- is removed first.) */
         if (tries) mg_path_remove(path, NULL);
         if (!mg_zip_extract(l->zip, l->e, path, NULL, NULL, err, sizeof(err))) continue;
+        /* (On the disk before the index says it is there: this file runs, and a phone's battery may end a start.) */
+        reach_disk(path);
         if (holds_entry(l, path)) return true;
         snprintf(err, sizeof(err), "what was written does not read back as the APK's entry");
     }
@@ -185,6 +202,7 @@ bool mg_ld_place_libs(const struct mg_zip *const *apks, int napks, const char *a
     memset(out, 0, sizeof(*out));
     memset(&libs, 0, sizeof(libs));
     memset(&files, 0, sizeof(files));
+    mg_ld_note_placed(NULL, NULL, 0, 0);
     if (!dir || !dir[0] || !mg_path_mkdirs(dir)) return false;
     if (abi) {
         snprintf(prefix, sizeof(prefix), "lib/%s/", abi);
@@ -247,6 +265,7 @@ bool mg_ld_place_libs(const struct mg_zip *const *apks, int napks, const char *a
                 out->failed++;
             }
         }
+        if (l->placed && l->e->method) mg_ld_note_placed(l->name, path, l->e->crc, l->e->usize);
         free(path);
     }
     /* Written again only when it would say something else: a start that changed nothing writes nothing. */

@@ -394,7 +394,61 @@ static void close_lib_source(lib_source *src)
     src->path = NULL;
 }
 
-/* The library's source (lib_source): a stored entry of an APK as it lies, else the file's bytes read (*owned: to be freed). */
+/* ------------------------------------------------------------------ deflated libraries' files */
+
+/* The files mg_ld_place_libs wrote the APK's deflated libraries out to: a list, the latest first, under the loader's lock. */
+typedef struct placed_lib {
+    struct placed_lib *next;
+    char *name, *path;
+    u32 crc;
+    u64 size;
+} placed_lib;
+static placed_lib *g_placed;
+static volatile i32 g_inflate = -1;
+
+void mg_ld_note_placed(const char *name, const char *path, u32 crc, u64 size)
+{
+    placed_lib *p;
+    load_lock();
+    while (!name && (p = g_placed) != NULL) {
+        g_placed = p->next;
+        free(p->name);
+        free(p->path);
+        free(p);
+    }
+    if (name) {
+        p = (placed_lib *)mg_alloc(sizeof(*p));
+        p->name = mg_strdup(name);
+        p->path = mg_strdup(path);
+        p->crc = crc;
+        p->size = size;
+        p->next = g_placed;
+        g_placed = p;
+    }
+    load_unlock();
+}
+
+/* The entry's library read from its file: known by the entry's CRC-32, as a stored one in the APK is. */
+static bool open_placed(lib_source *src, const char *name, const mg_zip_entry *e)
+{
+    placed_lib *p;
+    if (g_inflate < 0) g_inflate = mg_flag("ld-inflate-libs") ? 1 : 0;
+    for (p = g_inflate > 0 ? NULL : g_placed; p; p = p->next) {
+        if (p->crc != e->crc || p->size != e->usize || strcmp(p->name, name)) continue;
+        if (!open_lib_file(src, mg_strdup(p->path))) return false;
+        if (src->size == e->usize) {
+            src->crc = e->crc;
+            src->keyed = true;
+            return true;
+        }
+        close_lib_source(src);
+        memset(src, 0, sizeof(*src));
+        return false;
+    }
+    return false;
+}
+
+/* The library's source (lib_source): a stored entry of an APK as it lies, a deflated one's file, else the entry's or the file's bytes read (*owned: to be freed). */
 static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool *owned)
 {
     const mg_zip *z = NULL;
@@ -417,6 +471,10 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
             src->refill = src->keyed;
             return true;
         }
+        if (open_placed(src, name, e)) return true;
+        src->path = z->path;
+        src->crc = e->crc;
+        src->keyed = z->path != NULL;
         src->file = mg_zip_read(z, e, 0x40000000u, &size);
         src->size = size;
         *owned = src->file != NULL;

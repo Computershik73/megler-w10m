@@ -14822,6 +14822,74 @@ out:
 static bool deflated_apk(const char *path, const char *name, const u8 *data, u32 size);
 
 /*
+ * A library the APK has deflated, written out to the app's library folder (mg_ld_place_libs): read from its file there and its code filled as it
+ * is touched, as Android runs it, and two copies share it; it was inflated whole at every load and its code kept whole in
+ * memory. With no file of its bytes noted, it is inflated as before.
+ */
+static void test_placed_library(const char *libdir, const char *scratch)
+{
+    char *apk = mg_sprintf("%s/placed.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/placed/lib", scratch),
+         *index = mg_sprintf("%s/placed/index", scratch), err[160];
+    const bool demand = !(MG_ARCH_X86_64 && MG_HOST_WINDOWS);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    mg_zip z;
+    const mg_zip *apks[1];
+    mg_ld_placed p;
+    int k;
+    memset(&z, 0, sizeof(z));
+    apks[0] = &z;
+    say("guest library: a deflated library read from the file it was written out to");
+    if (!mg_section_code_views() || !file) {
+        say("  (left out: no views of a section run code here, or no libt_text.so)");
+        goto out;
+    }
+    CHECK(deflated_apk(apk, "lib/" MG_GUEST_ABI "/libt_text.so", file, (u32)size));
+    if (!mg_zip_open(&z, apk, err, sizeof(err))) {
+        CHECK(false);
+        goto out;
+    }
+    mg_path_remove(index, NULL);
+    CHECK(mg_ld_place_libs(apks, 1, MG_GUEST_ABI, dir, index, &p) && p.libs == 1 && p.failed == 0);
+    CHECK(mg_ld_place_libs(apks, 1, MG_GUEST_ABI, dir, index, &p) && p.written == 0 && p.summed == 0);
+    /* From its file, twice (the second copy the first's text's); then inflated, no file of its bytes being noted. */
+    for (k = 0; k < 2; k++) {
+        mg_ld_text_info a, b;
+        mg_lib *one, *two, *libs[8];
+        int previous, n;
+        memset(&a, 0, sizeof(a));
+        memset(&b, 0, sizeof(b));
+        if (k) mg_ld_note_placed("libt_text.so", path, 1, size);        /* (a file of other bytes, its CRC-32 says) */
+        if (k) mg_ld_note_placed(NULL, NULL, 0, 0);
+        CHECK(mg_ld_add_service_apk(apk, 86 + 2 * k) && mg_ld_add_service_apk(apk, 87 + 2 * k));
+        previous = mg_ld_set_scope(86 + 2 * k);
+        one = mg_ld_load("libt_text.so");
+        mg_ld_set_scope(87 + 2 * k);
+        two = mg_ld_load("libt_text.so");
+        mg_ld_set_scope(previous);
+        CHECK(one && two && mg_ld_init(one) && mg_ld_init(two) && mg_ld_text_info_of(one, &a) && mg_ld_text_info_of(two, &b));
+        say("  %s: %u KB of its %u KB of code and data filled once loaded", k ? "inflated" : "from its file", (unsigned)(a.filled >> 10), (unsigned)(a.bytes >> 10));
+        CHECK(a.demand == (demand && !k) && (!a.demand || a.filled < a.bytes / 3) && b.shared && b.users == 2);
+        if (one) CHECK_INT(text_calls(one), 0);
+        if (two) CHECK_INT(text_calls(two), 0);
+        for (previous = 0; previous < 2; previous++) {
+            n = mg_ld_unload_scope(86 + 2 * k + previous, libs, 8);
+            CHECK_INT(n, 1);
+            mg_ld_release_unloaded(libs, n);
+        }
+    }
+    mg_zip_close(&z);
+out:
+    mg_ld_note_placed(NULL, NULL, 0, 0);
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+    free(dir);
+    free(index);
+}
+
+/*
  * A library by its path into an archive, "<apk>!/<entry>", an entry outside lib/<abi>/, as LSPatch's loader in a patched app
  * loads its own (System.load("<base.apk>!/assets/lspatch/so/armeabi-v7a/liblspatch.so"); report #297, Spotify on 957: "not
  * found"): a stored entry loads and runs, as Android's linker maps it from the archive; a deflated one, or none of that name,
@@ -15355,10 +15423,14 @@ static size_t answer_42(mg_addr *fn, u8 bytes[8])
  * all of it and one back, its 128 KB table is rewritten (each word XORed) and tx_ctr made to answer 42. Both calls answer
  * 0, the code runs as rewritten, and the log's account of what changed looks the library's symbols up for what it says
  * alone: it looked them up for every halfword that changed, and on the phone the 25 million of libil2cpp.so's took minutes
- * past the unpacking (0.1.0.844; under qemu the program stood in it).
+ * past the unpacking (0.1.0.844; under qemu the program stood in it). `placed`: the same with the library read from the file it was
+ * written out to (mg_ld_note_placed), its text filled as it is touched until the first mprotect asks for all of it.
  */
-static void test_unpack_in_place(const char *libdir, const char *scratch)
+static void test_unpack_in_place(const char *libdir, const char *scratch, bool placed)
 {
+    const int scope = placed ? 69 : 67;
+    u32 crc = 0;
+    u64 crc_of = 0;
     typedef int (*mprotect_fn)(void *, size_t, int);
     char *apk = mg_sprintf("%s/unpack.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
     size_t size = 0, n42 = 0;
@@ -15369,7 +15441,8 @@ static void test_unpack_in_place(const char *libdir, const char *scratch)
     unsigned *table = NULL, expected = 0, i;
     u32 lookups = 0;
     int previous, n, rwx = -1, rx = -1;
-    say("guest library: its code and read-only data rewritten in place between two mprotects over all of it, as a packer's init function unpacks them");
+    say("guest library: its code and read-only data rewritten in place between two mprotects over all of it, as a packer's init function unpacks them%s",
+        placed ? ", its pages filled as they are touched" : "");
     if (!file) {
         say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
         CHECK(file != NULL);
@@ -15377,8 +15450,12 @@ static void test_unpack_in_place(const char *libdir, const char *scratch)
     }
     CHECK(mprotect_ != NULL);
     CHECK(deflated_apk(apk, "lib/" MG_GUEST_ABI "/libt_text.so", file, (u32)size));
-    CHECK(mg_ld_add_service_apk(apk, 67));
-    previous = mg_ld_set_scope(67);
+    if (placed) {
+        CHECK(mg_zip_file_crc(path, &crc, &crc_of) && crc_of == size);
+        mg_ld_note_placed("libt_text.so", path, crc, size);
+    }
+    CHECK(mg_ld_add_service_apk(apk, scope));
+    previous = mg_ld_set_scope(scope);
     lib = mg_ld_load("libt_text.so");
     mg_ld_set_scope(previous);
     CHECK(lib && mg_ld_init(lib));
@@ -15415,11 +15492,12 @@ static void test_unpack_in_place(const char *libdir, const char *scratch)
     }
 unload:
     if (lib) {
-        n = mg_ld_unload_scope(67, libs, 4);
+        n = mg_ld_unload_scope(scope, libs, 4);
         CHECK_INT(n, 1);
         mg_ld_release_unloaded(libs, n);
     }
 out:
+    mg_ld_note_placed(NULL, NULL, 0, 0);
     mg_path_remove(apk, NULL);
     free(file);
     free(apk);
@@ -16094,10 +16172,12 @@ static void test_guest(const char *libdir, const char *scratch)
 #if MG_ARCH_ARM32
         test_text_records(libdir, scratch);
 #endif
+        test_placed_library(libdir, scratch);
         test_text_gap(libdir, scratch);
         test_text_span_taken(libdir, scratch);
         test_linking_patch(libdir, scratch);
-        test_unpack_in_place(libdir, scratch);
+        test_unpack_in_place(libdir, scratch, false);
+        test_unpack_in_place(libdir, scratch, true);
 #if MG_ARCH_ARM32
         test_packed_by_init(libdir, scratch);
 #endif

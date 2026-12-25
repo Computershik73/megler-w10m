@@ -1148,6 +1148,16 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   section is charged whole as any text's (see Commit below): what it saves is the
   memory of the pages never touched and the buffer. `test_shared_text` loads
   `libt_text.so` by its path, deletes the file and runs it.
+- **A library its APK has deflated** (an app that Android's installer extracts
+  the libraries of) is read from the file it was written out to in the app's
+  library folder (`mg_ld_place_libs`, `mg_ld_note_placed`, `open_placed`), known
+  by the entry's CRC-32: its text is filled as touched and shared by the app's
+  processes, as a stored one's. It was inflated whole at every load and its text
+  filled whole: 1 to 2.4 s of a start for YouTube's `libgoogle3.so` (43 MB, all
+  of it kept in memory) and Subway Surfers' `libil2cpp.so` on users' phones. The
+  files are flushed to the disk before the index names them, and those an earlier
+  Megler wrote are summed once. The flag `ld-inflate-libs` inflates them as
+  before.
 - **What a patch found is kept for the next start** (32-bit ARM). A start went
   over all of a library's code three times -- to count what its islands must
   hold, to patch it, to find the patch's bytes against the file's -- and so read

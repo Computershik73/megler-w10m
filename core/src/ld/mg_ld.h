@@ -109,6 +109,11 @@ typedef struct mg_ld_placed {
 } mg_ld_placed;
 bool mg_ld_place_libs(const struct mg_zip *const *apks, int napks, const char *abi, const char *dir, const char *index, mg_ld_placed *out);
 /*
+ * A file that holds the bytes of the library `name` the APK has deflated, that entry's CRC-32 and size: the linker reads it from there
+ * (mg_ld_place_libs says each; `name` NULL: none from now on). The flag ld-inflate-libs has it inflate the APK's as before.
+ */
+void mg_ld_note_placed(const char *name, const char *path, u32 crc, u64 size);
+/*
  * The folder (the host's path, made when first written to) for what the patch of each of the app's large libraries found, kept so that
  * its next start does not look through their code again (mg_ld_text.c, "a text's record on disk"; 32-bit ARM). NULL: none kept.
  */
