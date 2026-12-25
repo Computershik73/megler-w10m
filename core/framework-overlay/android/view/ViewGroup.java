@@ -494,8 +494,17 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean shouldDelayChildPressedState() { return true; }
     public void setTransitionGroup(boolean g) {}
     public boolean isTransitionGroup() { return false; }
-    public void setStaticTransformationsEnabled(boolean e) {}
+    /* What a group makes of a child as it draws it, its place and strength changed (Gallery, and the coverflows made of it). */
+    private boolean mStaticTransformations;
+    private android.view.animation.Transformation mStaticTransformation;
+    protected void setStaticTransformationsEnabled(boolean e) { mStaticTransformations = e; }
     protected boolean getChildStaticTransformation(View child, android.view.animation.Transformation t) { return false; }
+    android.view.animation.Transformation meglerStaticTransformation(View child) {
+        if (!mStaticTransformations) return null;
+        if (mStaticTransformation == null) mStaticTransformation = new android.view.animation.Transformation();
+        mStaticTransformation.clear();
+        return getChildStaticTransformation(child, mStaticTransformation) ? mStaticTransformation : null;
+    }
 
     /*
      * Android's FLAG_PREVENT_DISPATCH_ATTACHED_TO_WINDOW: set while this group's own onAttachedToWindow (and its listeners)

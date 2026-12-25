@@ -7080,6 +7080,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: bars-alive ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: alerts-asked ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: dropped-down ok", 0, 90) >= 0);
+    /* The widgets of Android's first years -- SlidingDrawer (Winamp, report #357), Gallery, ZoomControls, AnalogClock, AdapterViewFlipper -- and the lists by cursors (Olds.java). */
+    CHECK(wait_line("I/DataTest: old-widgets ok", 0, 90) >= 0);
     CHECK(wait_line("I/DataTest: windows-come ok", 0, 120) >= 0);
     /* A view that changed all over asks for a corner to be drawn again (Comings.asked). */
     CHECK(wait_line("I/DataTest: part-asked ok", 0, 90) >= 0);

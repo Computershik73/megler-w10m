@@ -1775,7 +1775,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         // Megler: a raised view's shadow is its parent's to draw (ViewGroup.dispatchDraw), but where this frame's step of an animation
         // moves the view, or the app draws its child itself between enableZ and disableZ
         if (getZ() > 0.001f && (parent.mMeglerCasts ? a != null : c.meglerInZ())) meglerDrawShadow(c, a != null ? mAnimTx : null, 1);
-        if (mVisibility == VISIBLE || a != null) meglerDrawIn(c, parent, a != null ? mAnimTx : null);
+        // (Whether it is to be seen the parent has asked, dispatchDraw; one that draws a child it has hidden sees it drawn: SlidingDrawer's content.)
+        meglerDrawIn(c, parent, a != null ? mAnimTx : parent.meglerStaticTransformation(this));
         if (a != null && !more) parent.meglerFinishAnimating(this, a);
     }
     /* (drawFromParent's drawing, with what the view's animation makes of it in this frame, if it has one.) */

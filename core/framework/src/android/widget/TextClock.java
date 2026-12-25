@@ -11,7 +11,23 @@ public class TextClock extends TextView {
     private CharSequence mFormat12 = DEFAULT_FORMAT_12_HOUR, mFormat24 = DEFAULT_FORMAT_24_HOUR;
     private String mTimeZone;
     private boolean mAttached;
-    private final Runnable mTicker = new Runnable() { public void run() { onTimeChanged(); long now = System.currentTimeMillis(); postDelayed(mTicker, 1000 - (now % 1000)); } };
+    /* (Each second only where it shows them, as Android's; else as the minute comes. And not while it is not seen.) */
+    private final Runnable mTicker = new Runnable() {
+        @Override public void run() {
+            removeCallbacks(this);
+            if (!mAttached || !mSeen) return;
+            onTimeChanged();
+            final long every = android.text.format.DateFormat.hasSeconds(getFormat()) ? 1000 : 60000;
+            postDelayed(this, every - System.currentTimeMillis() % every);
+        }
+    };
+    private boolean mSeen;
+    @Override public void onVisibilityAggregated(boolean seen) {
+        super.onVisibilityAggregated(seen);
+        if (mSeen == seen) return;
+        mSeen = seen;
+        mTicker.run();
+    }
     public TextClock(Context c) { this(c, null); }
     public TextClock(Context c, AttributeSet a) { this(c, a, 0); }
     public TextClock(Context c, AttributeSet a, int s) { this(c, a, s, 0); }

@@ -234,7 +234,7 @@ final class Drops {
                         is(bad, "Back puts it away and no more", "false true b", t.isPopupShowing() + " " + p.isShowing() + " " + t.getText());
                         p.dismiss();
                         Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
-                        Comings.start(a);
+                        Olds.start(a);
                     });
                 });
             });
