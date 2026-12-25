@@ -195,6 +195,8 @@ bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap);
 mg_jobj *mg_artvm_pending(void);
 void mg_artvm_clear_pending(void);
 const char *mg_artvm_describe_pending(char *buf, size_t n);
+/* The pending exception's frames and its causes' (mg_dvm_pending_stacks). */
+size_t mg_artvm_pending_stacks(char *buf, size_t n);
 
 #ifdef __cplusplus
 }

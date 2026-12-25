@@ -7297,6 +7297,35 @@ static int run_jit(void)
 /* ------------------------------------------------------------------ crash */
 
 /*
+ * `crash early`: the app's Application throws in its onCreate, before the main loop, whose Looper says the trace of what it lets through: an exception with a
+ * trace of twenty thousand frames, its cause a StackOverflowError. The app ends for it and not for a fault of the layer's own over so many frames, the shell is
+ * told where it was thrown, and the log has the frames, the first and the last of so many (megler.Thrown). Megler's own runtime says those it recorded as the
+ * exception was made, not those an app set after.
+ */
+static int run_crash_early(void)
+{
+    const bool art = mg_artvm_routed();
+    int at = -1, tries;
+    expect_line("I/CrashTest: application onCreate, about to throw", &at, 120);
+    for (tries = 0; tries < 6000 && running(); tries++) mg_sleep_ns(10000000ull);
+    CHECK(g_exited && g_status == -1);
+    say("  the app's end, as the shell is told it: %s", g_reason);
+    CHECK(strstr(g_reason, "java.lang.IllegalStateException: thrown in the application's onCreate, caused by java.lang.StackOverflowError") &&
+          strstr(g_reason, "(in megler.test.crash.App.level0)"));
+    CHECK(find_line("java: the main thread ended with java.lang.IllegalStateException: thrown in the application's onCreate", 0) >= 0);
+    CHECK(find_line("  at megler.test.crash.App.deeper(App.java:", 0) >= 0 && find_line("Caused by: java.lang.StackOverflowError", 0) >= 0);
+    if (art) {
+        CHECK(find_line("  at megler.test.crash.App.level0(App.java:1)", 0) >= 0 && find_line("  at megler.test.crash.App.level59(App.java:60)", 0) >= 0);
+        CHECK(find_line("  ... 19920 frames of 20000 not said", 0) >= 0 && find_line("level60(", 0) < 0);
+        CHECK(find_line("  at megler.test.crash.App.level19999(App.java:20000)", 0) >= 0);
+    } else {
+        CHECK(find_line("  at megler.test.crash.App.onCreate(App.java:", 0) >= 0);
+    }
+    CHECK(find_line("I/CrashTest: first onCreate", 0) < 0);
+    return g_failed;
+}
+
+/*
  * `crash`: an activity whose onCreate throws and nothing catches it. The app ends, as it would on Android; what is
  * checked is that the shell is told why in one sentence, the same one in on_exit's reason and in megler_last_error.
  */
@@ -9474,6 +9503,16 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flags);
         free(flag);
     }
+    /* crash's second run: its Application throws as it starts (run_crash_early; the app asks for the flag). */
+    if (!strcmp(which, "crash") && g_script_count && !strcmp(g_script[0], "early")) {
+        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/test-crash-early", megler_data_dir());
+        FILE *f;
+        mg_path_mkdirs(flags);
+        f = fopen(flag, "w");
+        if (f) fclose(f);
+        free(flags);
+        free(flag);
+    }
     /* The data app's second run is on another battery than the one the core has when nobody has said: what the app then reads is what was set here. */
     if (!strcmp(which, "data") && g_script_count && !strcmp(g_script[0], "run:2")) mg_battery_set(&k_battery_run2);
     /* And with its cache to be cleared as it starts, as Megler's app page asks for it (megler_ask_clear_cache): its step cache-cleared
@@ -9583,7 +9622,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "gms-host")) run_gms_host();
         else if (!strcmp(which, "demos")) run_demos();
         else if (!strcmp(which, "natives")) run_natives();
-        else if (!strcmp(which, "crash")) run_crash();
+        else if (!strcmp(which, "crash")) g_script_count && !strcmp(g_script[0], "early") ? run_crash_early() : run_crash();
         else if (!strcmp(which, "data")) run_data();
         else if (!strcmp(which, "gc")) run_gc();
         else if (!strcmp(which, "jit")) run_jit();

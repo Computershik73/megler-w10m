@@ -4516,16 +4516,21 @@ static void place_libraries(void)
 /*
  * Where an exception came from, for a person: the innermost method on its stack trace that is the app's own
  * ("com.example.Main.onCreate"), or, when none of the app's is on it, the innermost of all. Asked of the exception itself
- * (Throwable.getStackTrace), which still has its trace after the framework has logged it. Empty when it has none.
+ * (megler.Thrown.innermost, of its Throwable.getStackTrace), which still has its trace after the framework has logged it.
+ * Empty when it has none. (Its first frames alone: a StackOverflowError's trace is thousands long, and each frame asked
+ * about is an object C holds.)
  */
 static void thrown_in(mg_jobj *e, char *out, size_t n)
 {
-    mg_jvalue trace, cls, method;
+    mg_jvalue trace, cls, method, given[2];
     u32 i;
     int pass;
     out[0] = 0;
     trace.j = 0;
-    if (!e || !mg_dvm_call_virtual(e, "getStackTrace", "()[Ljava/lang/StackTraceElement;", NULL, &trace) || !trace.l) {
+    given[0].j = given[1].j = 0;
+    given[0].l = e;
+    given[1].i = 300;
+    if (!e || !mg_dvm_call_static("megler/Thrown", "innermost", "(Ljava/lang/Throwable;I)[Ljava/lang/StackTraceElement;", given, &trace) || !trace.l) {
         mg_dvm_clear_pending();
         return;
     }
@@ -4846,7 +4851,7 @@ static void register_natives(void)
 static MG_HOSTCB void main_thread(void *arg)
 {
     char *framework = mg_sprintf("%s/framework/megler-framework.dex", J.root), *res = mg_sprintf("%s/framework/framework-res.apk", J.root);
-    char why[1600], stack[8000];
+    char why[1600], stack[16000];
     mg_jvalue args[2];
     int i;
     (void)arg;

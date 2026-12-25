@@ -2153,7 +2153,7 @@ int mg_dvm_pending_stack(char *buf, size_t n)
 
 size_t mg_dvm_pending_stacks(char *buf, size_t n)
 {
-    MG_ART_ROUTE(strlen(mg_artvm_describe_pending(buf, n)));
+    MG_ART_ROUTE(mg_artvm_pending_stacks(buf, n));
     mg_jobj *e = mg_dvm_self()->pending;
     const i64 *v;
     i32 frames, depth;

@@ -1823,6 +1823,40 @@ const char *mg_artvm_describe_pending(char *buf, size_t n)
     return buf;
 }
 
+/*
+ * Its frames and its causes', as Megler's own runtime says them (mg_dvm_pending_stacks), from Java: megler.Thrown. What is pending stays so. (The exception
+ * alone was said here, with no frame: an app that ended in its Application's start, before the main loop, whose Looper says a trace, left a log that did not
+ * tell where -- in every report since apps' Java runs on ART, 0.1.0.953.) Where Java cannot say them, the exception and its causes as before.
+ */
+size_t mg_artvm_pending_stacks(char *buf, size_t n)
+{
+    void *env = mg_artvm_env();
+    jref e, c, m, s = NULL;
+    if (!n) return 0;
+    buf[0] = 0;
+    if (!env || !exc(env)) return 0;
+    e = MG_GFN(f_r_er, FN(env, J_ExceptionOccurred))(env, NULL);
+    exc_clear(env);
+    c = find_class(env, "megler/Thrown");
+    m = c ? MG_GFN(f_r_errs, FN(env, J_GetStaticMethodID))(env, c, "stacks", "(Ljava/lang/Throwable;)Ljava/lang/String;") : NULL;
+    if (m && !exc(env)) {
+        const u64 arg = (u64)(mg_addr)e;
+        s = (jref)(mg_addr)call_a(env, c, m, 'L', &arg, true);
+        if (s && !exc(env)) {
+            char *text = string_chars(env, s);
+            mg_strlcpy(buf, text, n);
+            free(text);
+        }
+    }
+    exc_clear(env);
+    del_local(env, s);
+    del_local(env, c);
+    MG_GFN(f_w_err0, FN(env, J_Throw))(env, e, NULL);
+    del_local(env, e);
+    if (!buf[0]) mg_artvm_describe_pending(buf, n);
+    return strlen(buf);
+}
+
 /* ---------------------------------------------------------------- ART calling C: the trampolines */
 
 /*
@@ -4475,5 +4509,6 @@ bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap) { (void)cl
 mg_jobj *mg_artvm_pending(void) { return NULL; }
 void mg_artvm_clear_pending(void) { }
 const char *mg_artvm_describe_pending(char *buf, size_t n) { (void)buf; (void)n; return NULL; }
+size_t mg_artvm_pending_stacks(char *buf, size_t n) { (void)buf; (void)n; return 0; }
 
 #endif
