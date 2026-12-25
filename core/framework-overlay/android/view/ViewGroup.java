@@ -205,6 +205,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         mMotionSplit = t.getBoolean(megler.S.ViewGroup_splitMotionEvents, true);
         if (t.getBoolean(megler.S.ViewGroup_animateLayoutChanges, false)) mTransition = new android.animation.LayoutTransition();
         mTouchscreenBlocksFocus = t.getBoolean(megler.S.ViewGroup_touchscreenBlocksFocus, false);
+        final int animates = t.getResourceId(megler.S.ViewGroup_layoutAnimation, 0);
+        if (animates > 0) setLayoutAnimation(android.view.animation.AnimationUtils.loadLayoutAnimation(getContext(), animates));
         t.recycle();
     }
     /** Megler: this group's class has an onDescendantInvalidated of its own, which its descendants' invalidations call
@@ -418,12 +420,43 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     private void addInArray(View child, int index) { if (mChildrenCount == mChildren.length) mChildren = java.util.Arrays.copyOf(mChildren, mChildrenCount * 2 + 4); System.arraycopy(mChildren, index, mChildren, index + 1, mChildrenCount - index); mChildren[index] = child; mChildrenCount++; meglerListInvalid(); }
     public void setLayoutTransition(android.animation.LayoutTransition t) { mTransition = t; }
     public android.animation.LayoutTransition getLayoutTransition() { return mTransition; }
-    public void setLayoutAnimation(LayoutAnimationController c) { mLayoutAnimation = c; }
+    /* The children's animation, each its own copy in its turn (LayoutAnimationController): given to them as the group is drawn next, whoever is there then. */
+    private boolean mLayoutAnimates, mLayoutAnimationRuns;
+    private android.view.animation.Animation.AnimationListener mLayoutAnimationListener;
+    public void setLayoutAnimation(LayoutAnimationController c) { mLayoutAnimation = c; if (c != null) mLayoutAnimates = true; }
     public LayoutAnimationController getLayoutAnimation() { return mLayoutAnimation; }
-    public void scheduleLayoutAnimation() {}
-    public void startLayoutAnimation() {}
+    public void scheduleLayoutAnimation() { mLayoutAnimates = true; }
+    public void startLayoutAnimation() { if (mLayoutAnimation != null) { mLayoutAnimates = true; requestLayout(); } }
+    private void meglerLayoutAnimates() {
+        if (!mLayoutAnimates || !canAnimate()) return;
+        for (int i = 0; i < mChildrenCount; i++) {
+            final View v = mChildren[i];
+            if (v.getVisibility() != VISIBLE) continue;
+            attachLayoutAnimationParameters(v, v.getLayoutParams(), i, mChildrenCount);
+            v.setAnimation(mLayoutAnimation.getAnimationForView(v));
+        }
+        mLayoutAnimation.start();
+        mLayoutAnimates = false;
+        mLayoutAnimationRuns = true;
+        if (mLayoutAnimationListener != null) mLayoutAnimationListener.onAnimationStart(mLayoutAnimation.getAnimation());
+    }
+    /* (Once no child has one any more, whoever listens hears it after the frame.) */
+    private void meglerLayoutAnimated() {
+        if (!mLayoutAnimationRuns || mLayoutAnimation == null) return;
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].getAnimation() != null && !mChildren[i].getAnimation().hasEnded()) return;
+        mLayoutAnimationRuns = false;
+        final android.view.animation.Animation a = mLayoutAnimation.getAnimation();
+        if (mLayoutAnimationListener != null) post(() -> { if (mLayoutAnimationListener != null) mLayoutAnimationListener.onAnimationEnd(a); });
+    }
+    protected void attachLayoutAnimationParameters(View child, ViewGroup.LayoutParams params, int index, int count) {
+        LayoutAnimationController.AnimationParameters p = params.layoutAnimationParameters;
+        if (p == null) params.layoutAnimationParameters = p = new LayoutAnimationController.AnimationParameters();
+        p.count = count;
+        p.index = index;
+    }
     protected boolean canAnimate() { return mLayoutAnimation != null; }
-    public void setLayoutAnimationListener(android.view.animation.Animation.AnimationListener l) {}
+    public void setLayoutAnimationListener(android.view.animation.Animation.AnimationListener l) { mLayoutAnimationListener = l; }
+    public android.view.animation.Animation.AnimationListener getLayoutAnimationListener() { return mLayoutAnimationListener; }
     public boolean isLayoutSuppressed() { return false; }
     public void suppressLayout(boolean s) {}
     public void setLayoutMode(int m) {}
@@ -922,6 +955,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
 
     // ---- drawing
     @Override protected void dispatchDraw(Canvas c) {
+        meglerLayoutAnimates();
         int save = c.save();
         // (Where there is a padding, as Android's: a group without one lets what its children draw outside it be seen, their shadows
         // among it, as far as its own parent does.)
@@ -962,6 +996,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             if (child == null) continue;
             if (child.getVisibility() == VISIBLE || child.getAnimation() != null) drawChild(c, child, getDrawingTime());
         }
+        meglerLayoutAnimated();
         if (mDisappearingChildren != null && !mDisappearingChildren.isEmpty()) {
             /* (From the last to the first, as Android's: they go as their animations end.) */
             Object[] leaving = mDisappearingChildren.toArray();
@@ -1289,7 +1324,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void addChildrenForAccessibility(java.util.ArrayList p0) {}
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
     public void addTransientView(android.view.View p0, int p1) {}
-    protected void attachLayoutAnimationParameters(android.view.View p0, android.view.ViewGroup.LayoutParams p1, int p2, int p3) {}
     public java.util.ArrayList buildTouchDispatchChildList() { return new java.util.ArrayList(); }
     public void captureTransitioningViews(java.util.List p0) {}
     protected void cleanupLayoutState(android.view.View child) {
@@ -1317,7 +1351,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public android.view.View findViewByAccessibilityIdTraversal(int p0) { return null; }
     public android.view.View findViewByAutofillIdTraversal(int p0) { return null; }
     public boolean getChildLocalHitRegion(android.view.View p0, android.graphics.Region p1, android.graphics.Matrix p2, boolean p3) { return false; }
-    public android.view.animation.Animation.AnimationListener getLayoutAnimationListener() { return null; }
     public int getPersistentDrawingCache() { return 0; }
     public android.view.View getTransientView(int p0) { return null; }
     public int getTransientViewCount() { return 0; }

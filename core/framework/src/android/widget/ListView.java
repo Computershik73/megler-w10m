@@ -54,6 +54,7 @@ public class ListView extends AbsListView {
     public int getFooterViewsCount() { return mFooterViewInfos.size(); }
     public boolean removeFooterView(View v) { if (mFooterViewInfos.size() > 0) { boolean result = false; if (mAdapter != null && ((HeaderViewListAdapter) mAdapter).removeFooter(v)) { if (mDataSetObserver != null) mDataSetObserver.onChanged(); result = true; } removeFixedViewInfo(v, mFooterViewInfos); return result; } return false; }
     @Override public ListAdapter getAdapter() { return mAdapter; }
+    @Override protected boolean canAnimate() { return super.canAnimate() && mItemCount > 0; }
     private void wrapHeaderListAdapterInternal() { mAdapter = new HeaderViewListAdapter(mHeaderViewInfos, mFooterViewInfos, mAdapter); }
     @Override public void setAdapter(ListAdapter adapter) {
         if (mHeaderViewInfos.size() > 0 || mFooterViewInfos.size() > 0) adapter = new HeaderViewListAdapter(mHeaderViewInfos, mFooterViewInfos, adapter);

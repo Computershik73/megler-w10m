@@ -61,8 +61,10 @@ final class Menus {
         final ListView list;
         final EditText field;
         String made = "";
-        Page(Context c) {
+        final Activity host;
+        Page(Activity c) {
             super(c, android.R.style.Theme_Material_Light_Dialog);
+            host = c;
             requestWindowFeature(Window.FEATURE_NO_TITLE);
             v = new TextView(c);
             v.setText("press");
@@ -220,6 +222,7 @@ final class Menus {
                 is(bad, "then gone", 0, windows() - before);
                 p.dismiss();
                 Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+                Turns.start(p.host);
             }), 1500);
         });
     }
