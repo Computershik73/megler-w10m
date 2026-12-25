@@ -592,6 +592,34 @@ thread gets. Windows' own figures stand beside it, and they are not the clock ev
 port "960/959/1958" for the Cortex-A57s is the balanced scheme's lowest allowed (49% of 1958), while its own tracing
 (Kernel-Pep frequency changes) shows them at up to 1958 MHz under load.
 
+## The stacks of threads that wait (2026-12-25)
+
+Android code moves its stack pointer by any amount and touches nothing between, so on
+Windows a thread that runs it has its stack committed ahead: whole, or, ART's threads,
+the top 256 KB and the lowest 64 (`mg_thread_whole_stack`, `mg_thread_stack_lazy`).
+That is memory Windows counts against the app, used or not. Viber on a Lumia 735
+(0.1.0.989, 1 GB of memory) had 87 threads, none of which had used more than 40 KB, and
+was ended in the background for its 285 MB of the 195 allowed there; a7ex-turcan counted
+103 to 162 such threads in TikTok Lite on a Lumia 830
+([#147](https://github.com/Computershik73/megler-w10m/pull/147)).
+
+A thread in one of the layer's waits runs none of the app's code, and what runs below
+it there, the core's and Windows' own, feels its way down a page at a time, which a
+guard page answers. So a wait that has lasted a second gives back what lies more than
+16 KB below the thread's frames, but for the lowest 64 KB, where ART's page at the end
+of a stack is, and takes it again before the thread goes on (`mg_thread_stack_rest`,
+`mg_thread_stack_back`): 84 KB of 320 stay, or of a megabyte. It is done in the waits
+on a word (`mg_futex_wait`, which are ART's, the C library's locks and conditions),
+those for descriptors (`io_wait_as`: a thread that nothing has come for in a second)
+and a message loop's. The main thread wakes too often for it; its 4 MB are committed as
+they grow, the top megabyte first. In a 32-bit process only; the flag `stack-no-rest`
+leaves it out. The memory lines say "N threads that wait have given back M MB of theirs
+for now". Not taken from #147 is a smaller top for the threads that run: one call of
+native code with a frame larger than the guard would end the app without a word.
+
+A thread that waits for sockets also looked at them again five times a second, for a
+change nobody told of; once nothing has come for two seconds it looks once a second.
+
 ## An app's start before its code runs (2026-12-25)
 
 Via's start on the HP Elite x3 (0.1.0.989, its own log, seconds after the tap; every app's was alike): 1.6 s of the 3.5 to

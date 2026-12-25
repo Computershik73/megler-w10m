@@ -3725,10 +3725,18 @@ void mg_lock_release(mg_lock *l)
 }
 void mg_cond_init(mg_cond *c) { InitializeConditionVariable((PCONDITION_VARIABLE)&c->cv); }
 
+/* Whether the calling thread's stack is committed for Android code (mg_thread_whole_stack, mg_thread_stack_lazy), and whether any such is given back over a long wait. */
+static MG_THREAD_LOCAL bool t_stack_android;
+/* What a thread's stack was before it was given back over a wait, where that could not be had again as the wait ended: asked for at the end of each later one (.from NULL: nothing is). */
+static MG_THREAD_LOCAL mg_stack_rest t_stack_owed;
+static volatile LONG g_rest_on = sizeof(void *) == 4;
+static void stack_owed(void);
+
 void mg_cond_wait(mg_cond *c, mg_lock *l)
 {
     WAIT_BEGIN_ON(MG_WAIT_COND, l->name, c, NULL);
     SleepConditionVariableSRW((PCONDITION_VARIABLE)&c->cv, (PSRWLOCK)&l->srw, INFINITE, 0);
+    if (t_stack_owed.from) stack_owed();
     WAIT_END();
     l->owner = t_current;
 }
@@ -3740,6 +3748,7 @@ bool mg_cond_wait_ns(mg_cond *c, mg_lock *l, u64 ns)
     WAIT_BEGIN_ON(MG_WAIT_COND, l->name, c, NULL);
     if (ms >= 0xFFFFFFFEull) ms = 0xFFFFFFFEull;
     woken = SleepConditionVariableSRW((PCONDITION_VARIABLE)&c->cv, (PSRWLOCK)&l->srw, (DWORD)ms, 0);
+    if (t_stack_owed.from) stack_owed();
     WAIT_END();
     l->owner = t_current;
     return woken != 0;
@@ -3756,11 +3765,37 @@ i64 mg_atomic_cas64(volatile i64 *p, i64 expect, i64 value) { return (i64)Interl
 
 bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
+    enum { FIRST_MS = (int)(MG_STACK_REST_AFTER_NS / 1000000ull) };
+    const bool owed = t_stack_owed.from != NULL;
     u64 ms = (timeout_ns + 999999ull) / 1000000ull;
+    DWORD left;
     BOOL woken;
     WAIT_BEGIN_ON(MG_WAIT_FUTEX, NULL, (const void *)addr, NULL);
     if (ms >= 0xFFFFFFFEull) ms = 0xFFFFFFFEull;
-    woken = WaitOnAddress((volatile VOID *)addr, &expect, sizeof(expect), timeout_ns ? (DWORD)ms : INFINITE);
+    left = timeout_ns ? (DWORD)ms : INFINITE;
+    /*
+     * (A wait that lasts gives the rest of the stack back after its first second: mg_thread_stack_rest. The word is looked at again as
+     * the second wait begins, so that a change in between is not missed.)
+     */
+    if (t_stack_android && g_rest_on && left > FIRST_MS) {
+        woken = WaitOnAddress((volatile VOID *)addr, &expect, sizeof(expect), FIRST_MS);
+        if (!woken && GetLastError() == ERROR_TIMEOUT) {
+            mg_stack_rest r;
+            const bool rested = mg_thread_stack_rest(&r);
+            DWORD e;
+            woken = WaitOnAddress((volatile VOID *)addr, &expect, sizeof(expect), left == INFINITE ? INFINITE : left - FIRST_MS);
+            e = GetLastError();
+            if (rested) mg_thread_stack_back(&r);
+            SetLastError(e);
+        }
+    } else {
+        woken = WaitOnAddress((volatile VOID *)addr, &expect, sizeof(expect), left);
+    }
+    if (owed) {
+        const DWORD e = GetLastError();
+        stack_owed();
+        SetLastError(e);
+    }
     WAIT_END();
     if (woken) return true;
     return GetLastError() != ERROR_TIMEOUT;
@@ -3837,6 +3872,7 @@ void mg_thread_stack_lazy(size_t top)
     }
     tib->StackLimit = want;
     t_stack_lazy = true;
+    t_stack_android = true;
     InterlockedIncrement(&g_stacks_lazy);
 }
 
@@ -3909,7 +3945,111 @@ void mg_thread_whole_stack(void)
         return;
     }
     tib->StackLimit = lowest;
+    t_stack_android = true;
 }
+
+/*
+ * The stack of a thread that waits for long. Android code has its stack committed ahead, whole or its top 256 KB, for it may move sp
+ * by any amount and touch nothing between; but a thread in one of the layer's waits runs none of it, and what does run below, the core's
+ * code and Windows', feels its way down a page at a time, which the guard page answers. And an app's threads wait nearly
+ * all of their time, most of them for minutes, all the more in the background, where Windows 10 Mobile allows an app half of what it
+ * may have on the screen: Viber on a Lumia 735 (0.1.0.989) had 87 threads there, no more than 32 KB used of each one's 320,
+ * and was ended for its 285 MB of the 195 allowed.
+ *
+ * So once a wait has lasted a second, what lies more than REST_KEEP below the thread's frames is given back, down to the lowest 64 KB (where
+ * ART's page at a stack's end is, mg_mem_stack_end), a guard page above the hole, which is how a stack committed as it
+ * grows looks; and the thread takes it again as its wait ends, before it goes on. Four calls of the system's, of some 50 us in all on a
+ * phone, for a wait of more than a second. Where the memory cannot be had again the stack is one that grows (stack_grow) until it can: it
+ * is asked for at the end of each of the thread's later waits (stack_owed), for its code was given a whole one for its large frames.
+ */
+#define REST_KEEP ((size_t)16 << 10)
+/* What it has to be worth. */
+#define REST_LEAST ((size_t)48 << 10)
+static volatile LONG g_rest_now, g_rest_kb, g_rest_times, g_rest_failed, g_rest_refuse;
+
+void mg_thread_stacks_rest_set(bool on) { InterlockedExchange(&g_rest_on, on ? 1 : 0); }
+bool mg_thread_stacks_rest_on(void) { return g_rest_on != 0; }
+
+void mg_thread_stacks_resting(u32 *now, u32 *kb, u32 *times, u32 *failed)
+{
+    *now = (u32)g_rest_now;
+    *kb = (u32)g_rest_kb;
+    *times = (u32)g_rest_times;
+    *failed = (u32)g_rest_failed;
+}
+
+bool mg_thread_stack_rest(mg_stack_rest *r)
+{
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    ULONG_PTR low = 0, high = 0;
+    const size_t page = 4096;
+    volatile u8 here = 0;
+    u8 *const limit = (u8 *)tib->StackLimit;
+    u8 *keep, *from;
+    if (!t_stack_android || !g_rest_on) return false;
+    /* (On its own stack: a signal's handler may run on one of the app's, sigaltstack, that the TEB does not name, and what waits below is then no part of it.) */
+    if ((u8 *)&here < limit || (u8 *)&here >= (u8 *)tib->StackBase) return false;
+    GetCurrentThreadStackLimits(&low, &high);
+    keep = (u8 *)(((ULONG_PTR)&here - REST_KEEP) & ~(ULONG_PTR)(page - 1));
+    /* (From the guard page of a stack that grows, or the lowest page of a whole one.) */
+    from = t_stack_lazy ? limit - page : limit;
+    if (from < (u8 *)low + STACK_LAZY_BOTTOM) from = (u8 *)low + STACK_LAZY_BOTTOM;
+    if (!low || limit > keep || keep > (u8 *)high || keep <= from + page || (size_t)(keep - page - from) < REST_LEAST) return false;
+    if (!vprotect(keep - page, page, PAGE_READWRITE | PAGE_GUARD)) return false;
+    if (!VirtualFree(from, (size_t)(keep - page - from), MEM_DECOMMIT)) {
+        vprotect(keep - page, page, PAGE_READWRITE);
+        return false;
+    }
+    tib->StackLimit = keep;
+    r->from = from;
+    r->limit = limit;
+    r->lazy = t_stack_lazy;
+    t_stack_lazy = true;               /* (should anything reach below the guard all the same: stack_grow) */
+    InterlockedIncrement(&g_rest_now);
+    InterlockedIncrement(&g_rest_times);
+    InterlockedExchangeAdd(&g_rest_kb, (LONG)((size_t)(keep - page - from) >> 10));
+    r->kb = (u32)((size_t)(keep - page - from) >> 10);
+    return true;
+}
+
+/* The calling thread's stack as `r` says it was; false where Windows has not the memory. */
+static bool stack_had_again(const mg_stack_rest *r)
+{
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    const size_t page = 4096;
+    u8 *const now = (u8 *)tib->StackLimit;      /* (as the wait left it, or lower: the guard page may have been touched meanwhile) */
+    u8 *const want = r->lazy ? (u8 *)r->limit : (u8 *)r->from;
+    if (want < now) {
+        if (g_rest_refuse > 0 && InterlockedDecrement(&g_rest_refuse) >= 0) {
+            SetLastError(ERROR_NOT_ENOUGH_MEMORY);
+            return false;
+        }
+        if (!valloc(want, (size_t)(now - want), MEM_COMMIT, PAGE_READWRITE) || !vprotect(want, (size_t)(now - want), PAGE_READWRITE)) return false;
+        if (r->lazy && (u8 *)r->from == want - page) valloc(want - page, page, MEM_COMMIT, PAGE_READWRITE | PAGE_GUARD);
+        tib->StackLimit = r->limit;
+    }
+    t_stack_lazy = r->lazy;
+    return true;
+}
+
+static void stack_owed(void)
+{
+    if (stack_had_again(&t_stack_owed)) t_stack_owed.from = NULL;
+}
+
+void mg_thread_stack_back(const mg_stack_rest *r)
+{
+    InterlockedDecrement(&g_rest_now);
+    InterlockedExchangeAdd(&g_rest_kb, -(LONG)r->kb);
+    if (stack_had_again(r)) return;
+    if (InterlockedIncrement(&g_rest_failed) <= 4)
+        mg_warn("host: thread %lu's stack, given back while it waited, could not be had again (%u KB, error %lu): it is committed as it grows, until it can be",
+                (unsigned long)GetCurrentThreadId(), (unsigned)r->kb, (unsigned long)GetLastError());
+    /* (What is owed already is all of it.) */
+    if (!t_stack_owed.from) t_stack_owed = *r;
+}
+
+void mg_thread_stack_test_refuse(int times) { InterlockedExchange(&g_rest_refuse, times); }
 
 /*
  * The TEB's DeallocationStack, the lowest address of the reservation of the thread's stack: what GetCurrentThreadStackLimits

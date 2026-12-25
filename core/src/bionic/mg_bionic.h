@@ -249,6 +249,7 @@ typedef struct mg_gthread {
     mg_lock sig_cond_lock;             /* held while that condition is broadcast for a signal, and while it is set so */
     mg_cond io_cond;                   /* what its waits for descriptors wait on (mg_libc_io.c, "who waits for what") */
     bool io_cond_ready;
+    u64 io_spell;                      /* since when it has waited for descriptors and nothing came (io_wait_as); 0: something did, or it does not wait */
     mg_thread *volatile sig_thread;    /* the thread itself, to interrupt it in the middle of guest code */
     /* While a guarded call of guest code runs on the thread (mg_jni_call_native_guarded): the stub setjmp's buffer it goes
        back to when that code faults beyond repair (mg_core.c), instead of the app ending. */

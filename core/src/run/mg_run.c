@@ -1278,6 +1278,8 @@ bool mg_run_start(const megler_run_config *config)
         if (mg_flag("stack-commit-whole")) kb = 0;
         mg_pthread_set_stack_lazy((u32)kb);
     }
+    /* And what a thread that waits for long gives back of its stack (host/mg_host_win32.c, mg_thread_stack_rest): stack-no-rest, nothing. */
+    if (mg_flag("stack-no-rest")) mg_thread_stacks_rest_set(false);
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
         int mb = 48, count = 2;
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);

@@ -5126,6 +5126,9 @@ static MG_HOSTCB void main_thread(void *arg)
     int i;
     (void)arg;
     g_java_started_ns = mg_time_monotonic_ns();
+    /* (Its stack of 4 MB committed as it grows too, its top megabyte first: the most any app's main thread was seen to use is some tens of KB. It
+       wakes too often, for its looks, to give anything back as it waits: mg_thread_stack_rest.) */
+    if (mg_pthread_stack_lazy()) mg_thread_stack_lazy((size_t)1 << 20);
     /*
      * Android's main thread is one of the app's own: libcore's native libraries run on it. And the app in front has its UI
      * thread at nice -10 (ActivityManagerService's TOP_APP_PRIORITY_BOOST, Android 9), above the app's other threads at 0:

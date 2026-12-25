@@ -1037,6 +1037,15 @@ void CoreBridge::bindHost(GuestImports& imports) {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         return true;
     });
+    // A guest thread's stack is the probe's own memory, all of it there: none is given back over a long wait.
+    for (const auto name : {"mg_thread_stack_rest", "mg_thread_stack_back", "mg_thread_stacks_rest_set", "mg_thread_stacks_rest_on"})
+        imports.bind(name, [](const auto&) -> Address { return 0; });
+    imports.bind("mg_thread_stacks_resting", [this](const auto& a) {
+        for (int i = 0; i < 4; ++i)
+            if (!memory.write(a[i], std::uint32_t{}))
+                throw std::runtime_error("invalid resting stacks output");
+        return 0;
+    });
     // The probe asks about its files by whole paths and times none of them; what it changed is always more than before.
     imports.bind("mg_path_add_root", [](const auto&) -> Address { return 0; });
     imports.bind("mg_path_from_roots", [](const auto&) -> Address { return 0; });

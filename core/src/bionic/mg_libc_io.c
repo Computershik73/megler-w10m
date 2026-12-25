@@ -2330,7 +2330,8 @@ u32 mg_fd_lock_taken_under_mappings(void) { return (u32)g_io_under_mappings; }
 /*
  * A wait that looks at an announcing object looks again after this at the latest: a change its module failed to announce
  * is seen within it, as the many other changes, which each woke every waiter, made it seen before. (Their callers work out
- * their own limits: a wait that ends so is one more look.)
+ * their own limits: a wait that ends so is one more look.) Of a thread that nothing has come for in two seconds, once a second:
+ * an app that stands still has a dozen such threads, each a connection kept open.
  */
 static u64 io_announced_look_ns(void)
 {
@@ -2341,6 +2342,10 @@ static u64 io_announced_look_ns(void)
     if (translated < 0) translated = !strcmp(mg_host_name(), "win32-x64-arm64-translated");
     if (translated) return 8000000ull;
 #endif
+    {
+        const mg_gthread *t = mg_gthread_self();
+        if (t->io_spell && mg_time_monotonic_ns() - t->io_spell > 2000000000ull) return 1000000000ull;
+    }
     return 200000000ull;
 }
 typedef struct io_waiter {
@@ -3131,9 +3136,28 @@ static int io_wait_as(io_waiter *w, u64 ns)
     /* (A thread of a process that ends meanwhile goes back to none of its code: mg_gwait says how.) */
     mg_atomic_xchg(&t->waiting, 1);
     if (!mg_signals_ready(t)) {
+        /*
+         * A thread nothing has come for in a second gives the rest of its stack back while it goes on waiting (mg_thread_stack_rest). A
+         * wait longer than that is cut there, and ends as if woken, for its caller to look again: what changed meanwhile
+         * is seen by that look, as a condition's signal between two waits would not be.
+         */
+        const u64 now = mg_time_monotonic_ns();
+        mg_stack_rest rest;
+        bool rested = false;
+        u64 cut = 0;
+        if (!t->io_spell) t->io_spell = now;
+        if (mg_thread_stacks_rest_on()) {
+            const u64 been = now - t->io_spell;
+            if (been >= MG_STACK_REST_AFTER_NS) rested = (!ns || ns >= 100000000ull) && mg_thread_stack_rest(&rest);
+            else if (!ns || ns > MG_STACK_REST_AFTER_NS - been) cut = MG_STACK_REST_AFTER_NS - been;
+        }
         mg_thread_wait_say("the app's wait for descriptors (poll, epoll, a socket's read)");
-        if (ns) ok = mg_cond_wait_ns(w->cond, &g_io_lock, ns);
+        if (cut) ok = mg_cond_wait_ns(w->cond, &g_io_lock, cut);
+        else if (ns) ok = mg_cond_wait_ns(w->cond, &g_io_lock, ns);
         else mg_cond_wait(w->cond, &g_io_lock);
+        if (rested) mg_thread_stack_back(&rest);
+        if (ok) t->io_spell = 0;
+        else if (cut) ok = true;
     }
     mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_cond = NULL;

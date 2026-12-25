@@ -441,15 +441,26 @@ void mg_java_wait_poll(mg_java_wait *w, int timeout_ms)
             w->in = NULL;
         } else {
             mg_gthread *t = mg_gthread_self();
+            const u64 began = mg_time_monotonic_ns();
+            mg_stack_rest rest;
+            bool rested = false, tried = !mg_thread_stacks_rest_on();
             mg_signal_wait_on(t, &w->cond);
             mg_atomic_xchg(&t->waiting, 1);
             while (!w->woken && !mg_signals_ready(t)) {
-                const u64 now = until ? mg_time_monotonic_ns() : 0;
+                const u64 now = mg_time_monotonic_ns();
+                u64 left = until ? until - now : 0;
                 if (until && now >= until) break;
+                /* (After its first second, the rest of the stack given back: mg_thread_stack_rest.) */
+                if (!tried && now - began >= MG_STACK_REST_AFTER_NS) {
+                    tried = true;
+                    rested = mg_thread_stack_rest(&rest);
+                }
+                if (!tried && (!left || left > MG_STACK_REST_AFTER_NS - (now - began))) left = MG_STACK_REST_AFTER_NS - (now - began);
                 mg_thread_wait_say("its next message (MessageQueue.nativePollOnce)");
-                if (!until) mg_cond_wait(&w->cond, &w->lock);
-                else mg_cond_wait_ns(&w->cond, &w->lock, until - now);
+                if (!left) mg_cond_wait(&w->cond, &w->lock);
+                else mg_cond_wait_ns(&w->cond, &w->lock, left);
             }
+            if (rested) mg_thread_stack_back(&rest);
             mg_atomic_xchg(&t->waiting, 0);
             mg_signal_wait_on(t, NULL);
             signalled = mg_signals_ready(t);

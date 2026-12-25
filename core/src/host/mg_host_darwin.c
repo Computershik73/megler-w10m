@@ -1293,6 +1293,11 @@ static void fault_stack_take(void)
 void mg_thread_whole_stack(void) { fault_stack_take(); }
 /* (Linux and Darwin commit a stack's pages as they are touched: nothing to lay out.) */
 void mg_thread_stack_lazy(size_t top) { (void)top; }
+bool mg_thread_stack_rest(mg_stack_rest *r) { (void)r; return false; }
+void mg_thread_stack_back(const mg_stack_rest *r) { (void)r; }
+void mg_thread_stacks_rest_set(bool on) { (void)on; }
+bool mg_thread_stacks_rest_on(void) { return false; }
+void mg_thread_stacks_resting(u32 *now, u32 *kb, u32 *times, u32 *failed) { *now = *kb = *times = *failed = 0; }
 void mg_thread_stacks_lazy(u32 *laid, u32 *grown) { *laid = *grown = 0; }
 
 /* Nothing of the host's own goes by a thread's stack limits here. */

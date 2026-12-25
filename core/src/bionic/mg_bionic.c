@@ -264,6 +264,16 @@ void mg_stacks_census(char *out, size_t cap)
             at += (size_t)snprintf(out + at, cap - at, "; ART's threads' stacks committed as they grow, %u so far, their top %u KB first (grown past a guard %u "
                                    "times; the flags stack-commit-kb-<N>, stack-commit-whole)", (unsigned)laid, (unsigned)mg_pthread_stack_lazy(), (unsigned)grown);
     }
+    /* (And what those that wait have given back meanwhile: mg_thread_stack_rest.) */
+    if (at + 3 < cap) {
+        u32 now = 0, kb = 0, times = 0, failed = 0;
+        mg_thread_stacks_resting(&now, &kb, &times, &failed);
+        if (times) {
+            at += (size_t)snprintf(out + at, cap - at, "; %u threads that wait have given back %u MB of theirs for now (%u times so far; the flag stack-no-rest)",
+                                   (unsigned)now, (unsigned)(kb >> 10), (unsigned)times);
+            if (failed && at + 3 < cap) at += (size_t)snprintf(out + at, cap - at, "; %u could not be had again whole", (unsigned)failed);
+        }
+    }
     (void)deepest_kb;
     free(s.v);
     free(used);

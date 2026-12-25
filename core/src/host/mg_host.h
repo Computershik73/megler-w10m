@@ -708,6 +708,30 @@ MG_HOSTAPI void mg_thread_whole_stack(void);
 MG_HOSTAPI void mg_thread_stack_lazy(size_t top);
 /* How many stacks were laid out so, and how many times one grew past its guard by more than a page. */
 MG_HOSTAPI void mg_thread_stacks_lazy(u32 *laid, u32 *grown);
+/*
+ * A long wait's stack given back (Windows, a 32-bit process): what the calling thread does not use of a stack committed for Android
+ * code (mg_thread_whole_stack, mg_thread_stack_lazy), all but its lowest 64 KB, while it waits in the layer's own code, which
+ * Windows' guard page is enough for. True where it was -- `r` says what, for mg_thread_stack_back, which the thread calls before it goes
+ * back to any of the app's code --, false where nothing was worth it, or on another host. For a wait that has lasted
+ * MG_STACK_REST_AFTER_NS; mg_futex_wait does it by itself.
+ */
+typedef struct mg_stack_rest {
+    void *from, *limit;
+    u32 kb;
+    bool lazy;
+} mg_stack_rest;
+#define MG_STACK_REST_AFTER_NS 1000000000ull
+MG_HOSTAPI bool mg_thread_stack_rest(mg_stack_rest *r);
+MG_HOSTAPI void mg_thread_stack_back(const mg_stack_rest *r);
+/* Whether any does (1 as a 32-bit process does by itself, 0 never: the flag stack-no-rest; the tests set 1 on any). */
+MG_HOSTAPI void mg_thread_stacks_rest_set(bool on);
+MG_HOSTAPI bool mg_thread_stacks_rest_on(void);
+/* How many threads' stacks are given back so now, how much of them in KB, how often it was done, and how often it could not be had again. */
+MG_HOSTAPI void mg_thread_stacks_resting(u32 *now, u32 *kb, u32 *times, u32 *failed);
+#if MG_HOST_WINDOWS
+/* For the tests: the memory of stacks given back is refused the next `times` times it is asked for again. */
+MG_HOSTAPI void mg_thread_stack_test_refuse(int times);
+#endif
 
 /* Thread-local slots of the host's own. */
 MG_HOSTAPI u32 mg_tls_alloc(void);
