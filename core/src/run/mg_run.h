@@ -170,6 +170,13 @@ typedef struct mg_media_volume {
 void mg_media_volume_read(mg_media_volume *out);
 /* False when it is what it was already. A level below 0: not followed (the rest is then nothing). */
 bool mg_media_volume_set(float level, bool muted, bool settable);
+/*
+ * The app sets it: Windows is asked by `ask` (megler_audio_host.volume), whether it took it. It is so here before Windows is
+ * asked, as what Windows says of it, or of a change after it, comes later and stands. A change the app is still to be told of
+ * is then the one it has made itself: two changes of Windows' at once, a move and a mute, were told as a mute each, the
+ * second after the app had set the volume because of the first -- one that turns it up when it is muted did so twice.
+ */
+bool mg_media_volume_by_app(float level, int mute, bool (MEGLER_CB *ask)(void *user, float level, int mute), void *user);
 u32 mg_media_volume_changes(void);
 
 /* The phone's cellular side, as megler_set_cellular says it (megler.h). Until it is said: no SIM. */

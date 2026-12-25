@@ -5587,6 +5587,7 @@ static void media_volume_changes(void)
 {
     int at = -1;
     float gain;
+    mg_media_volume now;
     CHECK(wait_line("I/DataTest: volume-ready now=15 fixed=false", 0, 30) >= 0);
     at = find_line("I/DataTest: volume-ready ", 0);
 
@@ -5605,6 +5606,9 @@ static void media_volume_changes(void)
     expect_line("I/DataTest: volume-muted stream=3 muted=true now=0", &at, 30);
     expect_line("I/DataTest: volume-raised now=10 muted=false", &at, 30);
     CHECK(wait_volume_asked("0.600 -1;0.667 0;", 30));
+    /* What the app set is the volume from then on, Windows' word of it still to come: a mute not told of yet would be news again. */
+    mg_media_volume_read(&now);
+    CHECK(now.level > 0.66f && now.level < 0.67f && !now.muted);
     CHECK(wait_line("I/DataTest: volume-muted stream=3 muted=false now=10", 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: volume-changed stream=3 value=10 prev=9 alias=3 now=10", 0, 30) >= 0);
 

@@ -254,6 +254,29 @@ bool mg_media_volume_set(float level, bool muted, bool settable)
     return changed;
 }
 
+bool mg_media_volume_by_app(float level, int mute, bool (MEGLER_CB *ask)(void *user, float level, int mute), void *user)
+{
+    mg_media_volume was, mine;
+    bool took;
+    mg_lock_acquire(&g_media_volume_lock);
+    was = g_media_volume;
+    if (was.followed) {
+        g_media_volume.level = level;
+        if (mute >= 0) g_media_volume.muted = mute != 0;
+    }
+    mine = g_media_volume;
+    mg_lock_release(&g_media_volume_lock);
+    took = ask(user, level, mute);
+    if (!took) {
+        mg_lock_acquire(&g_media_volume_lock);
+        if (g_media_volume.followed == mine.followed && g_media_volume.level == mine.level && g_media_volume.muted == mine.muted &&
+            g_media_volume.settable == mine.settable)
+            g_media_volume = was;
+        mg_lock_release(&g_media_volume_lock);
+    }
+    return took;
+}
+
 u32 mg_media_volume_changes(void) { return (u32)g_media_volume_changes; }
 
 /* ----------------------------------------------------- the SIM (mg_run.h) */

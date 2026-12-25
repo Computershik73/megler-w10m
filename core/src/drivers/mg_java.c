@@ -1278,7 +1278,7 @@ N(Native_setMediaVolume)
     int mute = c->args[1].i;
     if (!(level >= 0)) level = 0;
     if (level > 1) level = 1;
-    c->ret.z = h->volume ? h->volume(h->user, level, mute < 0 ? -1 : mute ? 1 : 0) : false;
+    c->ret.z = h->volume ? mg_media_volume_by_app(level, mute < 0 ? -1 : mute ? 1 : 0, h->volume, h->user) : false;
 }
 
 /* micRead(short[] buffer, offset, count, blocking): samples heard, into the buffer; how many. */
