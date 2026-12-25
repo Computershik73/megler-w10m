@@ -8177,8 +8177,11 @@ public class Main extends Activity {
                 unbindService(c);
                 was = lived();
                 check.accept("all-gone:" + was, "unbind one, unbind two, destroyed".equals(was));
-                bindService(one, e, BIND_AUTO_CREATE);
-                unbindService(e);
+                // (Both in one message of the main thread's: from here it may bind and tell in between, as on Android.)
+                new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> {
+                    bindService(one, e, BIND_AUTO_CREATE);
+                    unbindService(e);
+                });
                 was = lived();
                 check.accept("let-go-at-once:" + was + e.heard, "made, bind one, unbind one, destroyed".equals(was) && e.heard.length() == 0);
                 asked = bindService(one, f, 0);
