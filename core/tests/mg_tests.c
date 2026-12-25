@@ -4144,6 +4144,87 @@ static void test_mmap_census_names(void)
 }
 
 /*
+ * A block read after it was freed: on Android its page stays, and Windows' heap gives it back (bionic/mg_libc_mem.c,
+ * g_freed_mb). Discord 233.12 closes a database twice so. Runs of freed blocks between blocks that stay -- the heap keeps
+ * the range, and gives pages of it back -- are read, one written after, and the heap goes on with them: its new blocks
+ * there hold what is put into them, calloc's zeros. Whether it gives any back is the heap's to decide (after the rest of
+ * the core's tests it gave none): a page in the middle of a freed block, where the heap keeps nothing of its own, is then taken
+ * out by the test as the heap takes one.
+ */
+static void test_malloc_freed_read(void)
+{
+    typedef void *(*malloc_fn)(size_t);
+    typedef void *(*calloc_fn)(size_t, size_t);
+    typedef void (*free_fn)(void *);
+    enum { N = 900, SIZE = 20000 };
+    malloc_fn malloc_ = (malloc_fn)mg_bionic_find("malloc");
+    calloc_fn calloc_ = (calloc_fn)mg_bionic_find("calloc");
+    free_fn free_ = (free_fn)mg_bionic_find("free");
+    static u8 *p[N];
+    const u32 was = mg_g_malloc_freed_reads();
+    u32 i, k, other = 0, gone = 0;
+    say("malloc: blocks read after they were freed, as on Android, where their pages stay");
+    CHECK(malloc_ && calloc_ && free_);
+    if (!malloc_ || !calloc_ || !free_) return;
+    for (i = 0; i < N; i++) {
+        p[i] = (u8 *)malloc_(SIZE);
+        CHECK(p[i] != NULL);
+        if (!p[i]) return;
+        memset(p[i], 0x76, SIZE);
+    }
+    for (i = 0; i < N; i++)
+        if (i % 9) free_(p[i]);
+#if MG_HOST_WINDOWS
+    {
+        u8 *inside = NULL;
+        for (i = 0; i < N; i++)
+            if (i % 9) {
+                u8 *page = (u8 *)(((mg_addr)p[i] + 2 * 4096 - 1) & ~(mg_addr)4095);
+                for (; page + 2 * 4096 <= p[i] + SIZE; page += 4096) {
+                    bool there = false;
+                    int prot = 0;
+                    if (!mg_mem_page_state(page, &there, &prot)) continue;
+                    if (there) inside = page;
+                    else gone++;
+                }
+            }
+        say("  %u pages inside the freed blocks were given back by the heap%s", gone, gone ? "" : ": one is taken out as it would");
+        if (!gone && inside) {
+            mg_mem_decommit(inside, 4096);
+            gone = 1;
+        }
+        CHECK(gone > 0);
+    }
+#endif
+    /* (Every page of them: what it held, the heap's own notes, or zero -- it is there.) */
+    for (i = 0; i < N; i++)
+        if (i % 9)
+            for (k = 0; k < SIZE; k += 4096) {
+                const u8 v = ((volatile u8 *)p[i])[k + 0x61 < SIZE ? k + 0x61 : k];
+                if (v != 0x76 && v) other++;
+            }
+    say("  %u of the pages read were there again, %u held something of the heap's", mg_g_malloc_freed_reads() - was, other);
+#if MG_HOST_WINDOWS
+    CHECK(mg_g_malloc_freed_reads() - was >= gone);
+#endif
+    (void)gone;
+    for (i = 0; i < N; i++)
+        if (i % 9) {
+            p[i] = (u8 *)calloc_(1, SIZE);
+            CHECK(p[i] != NULL);
+            if (!p[i]) return;
+            for (k = 0; k < SIZE && !p[i][k]; k++) {}
+            CHECK(k == SIZE);
+            memset(p[i], 0x33, SIZE);
+        }
+    for (i = 0; i < N; i++) {
+        for (k = 0; k < SIZE && p[i][k] == (i % 9 ? 0x33 : 0x76); k++) {}
+        CHECK(k == SIZE);
+        free_(p[i]);
+    }
+}
+
+/*
  * What is big and lasts is reserved at the top of what is free on a 32-bit host (bionic/mg_libc_mem.c, "where what is big and
  * lasts goes"), tried here on any host (mg_mmap_set_high, mg_mmap_set_pieces): a big reservation of pieces, as Chrome's
  * linker makes one for each process's libchrome.so, lies above the small reservations made after it, and given back whole --
@@ -18170,6 +18251,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_heap_pieces", test_mmap_heap_pieces());
     GROUP("mmap_census_names", test_mmap_census_names());
     GROUP("mmap_lasting", test_mmap_lasting());
+    GROUP("malloc_freed_read", test_malloc_freed_read());
     GROUP("mmap_two_ends", test_mmap_two_ends());
     GROUP("mmap_hint_near", test_mmap_hint_near());
     GROUP("trim_level", test_trim_level());

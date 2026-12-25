@@ -835,13 +835,35 @@ u32 mg_g_malloc_gaps(u32 *blocks)
     return pieces;
 }
 
+/*
+ * A block the app has freed and reads again. On Android its page stays: jemalloc, and scudo after it, keep the pages small
+ * blocks lay in, or give back what is in them at most (madvise, and they read as zeros), and code with such a mistake in it
+ * runs so for years. Windows' heap decommits them, and the read ended the app: Discord 233.12 closes a database and closes it
+ * once more as its object goes; SQLite looks into what was the handle, finds that it is none and says SQLITE_MISUSE -- on
+ * Android; here, as soon as a message was sent, "access violation in libkv_storage.so" (report #347). So a page of the
+ * heap's that is not there, in a megabyte in which a block of the app's was freed, is committed again when it is read, zero
+ * (fix_fault_kind). The heap commits it itself as it needs it, there or not. The megabytes by their numbers, a place each.
+ */
+static u32 g_freed_mb[4096];
+static volatile i32 g_freed_reads;
+static void freed_at(const void *p)
+{
+    const u32 mb = (u32)((mg_addr)p >> 20);
+    if (g_freed_mb[mb & 4095] != mb) g_freed_mb[mb & 4095] = mb;
+}
+u32 mg_g_malloc_freed_reads(void) { return (u32)g_freed_reads; }
+
 /* The host's part of a block given back: a mapping of its own whole, a gap's to its piece, else the host's heap's block. */
 static void host_free(void *p)
 {
     const u32 off = HDR(p)->offset;
     if (off & MAPPED) mg_mem_release((u8 *)p - (off & ~MAPPED), mapped_span(off & ~MAPPED, HDR(p)->size));
     else if (off & GAP) gap_free(p);
-    else free((u8 *)p - off);
+    else {
+        freed_at(p);
+        freed_at((u8 *)p + HDR(p)->size);
+        free((u8 *)p - off);
+    }
 }
 
 /* The host's heap's bytes, zeroed for calloc's, asked for once more where room was made for them; or `raw`, a block of its, grown or shrunk to them, there or elsewhere. */
@@ -859,6 +881,7 @@ static u8 *host_grown(u8 *raw, size_t bytes, mg_addr caller)
 {
     u8 *grown = g_host_out ? NULL : (u8 *)realloc(raw, bytes);
     if (!grown && no_room(bytes, caller) && !g_host_out) grown = (u8 *)realloc(raw, bytes);
+    if (grown && grown != raw) freed_at(raw);
     return grown;
 }
 
@@ -5016,6 +5039,19 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
                 mg_warn("mmap: a page of the app's at %08x was %s and not marked given back (%s), %s; its last changes:%s", (unsigned)(mg_addr)page,
                         known && committed ? "committed with no access" : "not committed", write ? "written" : "read",
                         known && committed ? "given access again" : "committed again", events[0] ? events : " none kept");
+            mg_atomic_add(&g_fixed_heal, 1);
+            return true;
+        }
+        /* A page of the heap's, in which the app has freed a block and reads it again (g_freed_mb). */
+        if (!write && !r && g_freed_mb[(u32)(address >> 20) & 4095] == (u32)(address >> 20) && mg_mem_page_state(page, &committed, &prot) && !committed &&
+            mg_mem_commit(page, MG_PAGE, MG_PROT_RW)) {
+            if (mg_atomic_add(&g_freed_reads, 1) <= 8) {
+                const char *lib = NULL;
+                const void *base = NULL, *sym = NULL;
+                mg_ld_symbol_at((const void *)pc, &lib, &sym, &base);
+                mg_warn("malloc: %s+0x%x read %08x, in a block the app has freed: its page, which the heap had given back, is there again, zero (on "
+                        "Android it stays)", lib ? lib : "code of no library", (unsigned)(base ? pc - (mg_addr)base : pc), (unsigned)address);
+            }
             mg_atomic_add(&g_fixed_heal, 1);
             return true;
         }
