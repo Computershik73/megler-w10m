@@ -42,11 +42,12 @@
 // (mg_bionic_code_process), its native exit and _exit end it alone, and Process.killProcess of it ends it. Gecko keeps its
 // child processes by pid, and with the app's in every one Fennec's parent took a child for itself (issue #93).
 //
-// An intent that goes from one scope to another -- a broadcast, a service's start or binding -- has the objects among its
-// extras made again by the receiving scope's classes (forLoader), as Android's parcelling of it between processes makes
-// them: Play Store's download service broadcasts its progress with a parcelled proto of its own scope's class, and the main
-// process's receiver ended casting it to its own ("ProtoParsers$InternalDontUse cannot be cast to
-// ProtoParsers$InternalDontUse").
+// An intent that goes from one scope to another -- a broadcast, a service's start or binding, an activity's start, a new
+// intent for one that is there -- has the objects among its extras made again by the receiving scope's classes (forLoader),
+// as Android's parcelling of it between processes makes them: Play Store's download service broadcasts its progress with a
+// parcelled proto of its own scope's class, and the main process's receiver ended casting it to its own
+// ("ProtoParsers$InternalDontUse cannot be cast to ProtoParsers$InternalDontUse"); and WeChat ended as an activity of the
+// package's own process was started with a callback of the class ":tools" has (report #337).
 //
 // An isolated service (android:isolatedProcess) bound with an instance name (Context.bindIsolatedService) runs in a process of
 // its own for each name, as Android starts one for each (instance): Chrome's renderers, each a SandboxedProcessService0 bound
@@ -904,10 +905,13 @@ public final class Processes {
         return v;
     }
 
-    /* Whether an object's class is of another app scope than `l`'s (the platform's classes are every scope's). */
+    /* Whether an object's class is of another app scope than `l`'s (the platform's classes are every scope's, and what a loader
+       above `l` has is `l`'s too: an isolated split's loader and the app's). */
     private static boolean foreign(Object v, ClassLoader l) {
         ClassLoader own = v.getClass().getClassLoader();
-        return own != null && own != l && own != Object.class.getClassLoader() && own != android.app.Activity.class.getClassLoader();
+        if (own == null || own == Object.class.getClassLoader() || own == android.app.Activity.class.getClassLoader()) return false;
+        for (ClassLoader at = l; at != null; at = at.getParent()) if (at == own) return false;
+        return true;
     }
 
     private static Object adaptParcelable(android.os.Parcelable v, ClassLoader l) {

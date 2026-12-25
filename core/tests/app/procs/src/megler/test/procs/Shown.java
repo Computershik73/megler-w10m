@@ -71,6 +71,8 @@ abstract class Shown extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == 2) {
             Log.i("ProcsTest", who() + " heard Broken: " + result + " " + data);
+            startService(new Intent(this, Near.class).putExtra("show", true));
+            startService(new Intent(this, FarService.class).putExtra("show", true));
             exiting();
             return;
         }

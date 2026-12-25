@@ -432,8 +432,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         }
     }
     protected void onNewIntent(Intent i) {}
-    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android, paused around onNewIntent when it is up. */
+    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android, paused around onNewIntent when it is up.
+     *  Objects among its extras of another process of the app's are made again by this one's classes (megler.Processes.forLoader). */
     public void meglerNewIntent(Intent i) {
+        i = megler.Processes.forLoader(i, getClass().getClassLoader());
         boolean up = isResumedMegler();
         if (up) meglerPause();
         // The new intent's referrer while it hears it, as Instrumentation.callActivityOnNewIntent has it: the app's, which sent it.

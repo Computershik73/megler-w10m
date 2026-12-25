@@ -9,7 +9,8 @@
      Each process's Application puts a security provider of one name first in its process's list, which is the process's own,
      as the Google app's puts SslGuard there; each activity finds its own process's, and the other's taking it out of its
      list leaves the first's. Then the first activity starts Broken, in ":broken", whose Application throws: that process
-     ends, as it crashes on Android, Broken is not made, and the first hears RESULT_CANCELED. Then it starts and stops Exiting,
+     ends, as it crashes on Android, Broken is not made, and the first hears RESULT_CANCELED. Then each process's service starts
+     an activity of the other's (Seen) with an object of the app's own class among the extras. Then it starts and stops Exiting,
      in ":exiting", which calls System.exit(0) in its onDestroy: that process ends alone, as on Android, and the first goes on;
      bound to Exiting again, a fresh ":exiting" with an Application of its own, it asks it to end (Process.killProcess), hears
      it disconnected; bound once more, a thread of its process's hands an exception to its handler, which ends that one; then
@@ -29,6 +30,9 @@
         <activity-alias android:name=".FarAlias" android:targetActivity=".Far" android:exported="true" />
         <!-- The process whose Application throws as it is made: it ends, and Broken is never made. -->
         <activity android:name=".Broken" android:process=":broken" android:exported="false" />
+        <!-- One in each process, started from the other's service with an object of the app's own class among the extras. -->
+        <activity android:name=".Seen$Near" android:launchMode="singleTop" android:exported="false" />
+        <activity android:name=".Seen$Far" android:process=":far" android:launchMode="singleTop" android:exported="false" />
         <service android:name=".Near" android:exported="false" />
         <service android:name=".FarService" android:process=":far" android:exported="false" />
         <!-- A service whose process calls System.exit(0), as Gecko's child processes do: that process ends alone. -->

@@ -676,6 +676,8 @@ public final class AppRunner {
                 : gms ? MicroG.newActivity(cls) : android.app.ActivityThread.meglerInstrumentation().newActivity(Splits.loaderOf(info), cls, intent);
         if (gms || screen) a.meglerOtherProcess();
         Context base = gms ? MicroG.activityBase() : screen ? ContextImpl.forActivity() : ContextImpl.forActivity(info);
+        // (Started from another process of the app's, its intent's objects are made again by this one's classes too.)
+        if (!gms && !screen) intent = Processes.forLoader(intent, a.getClass().getClassLoader());
         a.meglerAttach(base, gms ? MicroG.activityApplication() : sApp, intent, info, caller, request);
         return a;
     }
