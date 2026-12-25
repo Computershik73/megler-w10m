@@ -119,6 +119,7 @@
 #include "../apk/mg_icon.h"
 #include "mg_agsl.h"
 #include "mg_java_gfx.h"
+#include "mg_shade.h"
 
 /* NEON where the compiler has it, as in mg_java_camera.c. */
 #if (MG_ARCH_ARM32 && defined(_MSC_VER)) || (defined(__GNUC__) && (defined(__ARM_NEON) || defined(__ARM_NEON__)))
@@ -174,6 +175,7 @@ struct gcanvas {
     i32 depth, cap;
     float sent[6];                     /* the matrix the shell has */
     gdlist *rec;                       /* a recording canvas's list (no bitmap, no shell's half): what is drawn is written there */
+    bool shadows;                      /* the screen's: what is raised throws its shadow on it (cvShadows). On Android no other canvas has shadows */
 };
 
 typedef struct gface {
@@ -1457,6 +1459,44 @@ static void box_point(gbox *o, float x, float y)
     box_y(o, y);
 }
 
+/* r cut down to clip; whether anything is left. */
+static bool rect_and(float *r, const float *clip)
+{
+    if (clip[0] > r[0]) r[0] = clip[0];
+    if (clip[1] > r[1]) r[1] = clip[1];
+    if (clip[2] < r[2]) r[2] = clip[2];
+    if (clip[3] < r[3]) r[3] = clip[3];
+    return r[2] > r[0] && r[3] > r[1];
+}
+
+static void box_add(gbox *o, const float *r)
+{
+    if (!(r[2] > r[0]) || !(r[3] > r[1])) return;
+    if (!o->any) {
+        o->l = r[0];
+        o->t = r[1];
+        o->r = r[2];
+        o->b = r[3];
+        o->any = true;
+        return;
+    }
+    if (r[0] < o->l) o->l = r[0];
+    if (r[1] < o->t) o->t = r[1];
+    if (r[2] > o->r) o->r = r[2];
+    if (r[3] > o->b) o->b = r[3];
+}
+
+static void box_add_box(gbox *o, const gbox *b)
+{
+    float r[4];
+    if (!b->any) return;
+    r[0] = b->l;
+    r[1] = b->t;
+    r[2] = b->r;
+    r[3] = b->b;
+    box_add(o, r);
+}
+
 /* Where one coordinate of a Bezier turns round between its ends, if it does: the points that can lie outside the end points' box. */
 static int bezier_turns(int order, const float *v, double *at)
 {
@@ -1658,6 +1698,14 @@ typedef struct gnode {
     i32 layer_alpha;                   /* 0..255: the alpha a layer of the node is put on with */
     i32 layer_paint[P_COUNT_MATRIX];            /* the layer's paint, as Paint.mP (RN_LAYER_PAINT); zeros after it when it has no colour matrix */
     u32 ver;                           /* one more each time rnSet changes a property, and at rnDiscard */
+    /* What its shadow is drawn from (shade_of): how high it stands (elevation and translationZ), its outline's alpha and the two
+       shadows' colours (rnShadow); and its outline as the caster: none, a rectangle with round corners, or another shape and its box. */
+    float z, cast_alpha;
+    u32 ambient, spot;
+    i32 cast_kind;                     /* CAST_* */
+    mg_shade_box cast;
+    u32 outline_sum;                   /* its path's numbers, summed: what tells another shape */
+    struct gshaded *shaded;            /* where the frame walk last found its shadow; the main thread's */
     /*
      * Where the frame walk (Gfx.damage) last found the node drawn: its list then (held), its properties' ver, the matrix
      * and the clip it was drawn with, the box on the screen it drew in, and the walk's number then (seen_multi: found twice
@@ -1679,6 +1727,9 @@ typedef struct gnode {
    the view's drawing), whose changes the View's invalidations say. */
 enum { RN_IDENTITY = 1, RN_CLIP_BOUNDS = 2, RN_CLIP_RECT = 4, RN_CLIP_OUTLINE = 8, RN_LAYER = 16, RN_LAYER_PAINT = 32, RN_VIEW = 64 };
 
+/* gnode.cast_kind. */
+enum { CAST_NONE, CAST_ROUND, CAST_SHAPE };
+
 typedef struct dl_head {
     u16 kind;
     u16 matrix;                        /* 1: the call's paint has a colour matrix, its 20 numbers the last bytes of the call (op_matrix) */
@@ -1687,7 +1738,7 @@ typedef struct dl_head {
 
 enum {
     DL_SAVE = 1, DL_SAVE_LAYER, DL_RESTORE, DL_MATRIX, DL_CLIP_RECT, DL_CLIP_PATH, DL_COLOR, DL_RECT, DL_RRECT, DL_OVAL, DL_PATH, DL_LINES,
-    DL_BITMAP, DL_BITMAP_M, DL_TEXT, DL_NODE, DL_LIST, DL_TEXTURE
+    DL_BITMAP, DL_BITMAP_M, DL_TEXT, DL_NODE, DL_LIST, DL_TEXTURE, DL_SHADOW
 };
 
 /* A shader as a call drew with it: the shader, and the local matrix it had then. */
@@ -1766,6 +1817,19 @@ typedef struct dl_list {
     dl_head h;
     gdlist *list;
 } dl_list;
+
+/*
+ * DL_SHADOW: the shadow of a node that stands higher than what is drawn here (gnode.z), where the node itself is drawn later. How
+ * high, its outline and the colours are the node's, as they are when the list is drawn; `alpha` what the node is drawn with
+ * beside its own (a View's), and `cut` what is left of the outline (`cuts`: a View's setClipBounds, a circular reveal).
+ */
+typedef struct dl_shadow {
+    dl_head h;
+    gnode *node;
+    float alpha;
+    i32 cuts;
+    mg_shade_box cut;
+} dl_shadow;
 
 /* How deep nodes and lists may be drawn inside each other: deeper is taken for a list that draws itself. */
 #define DL_DEPTH 200
@@ -1846,6 +1910,7 @@ static void dl_unref(gdlist *l)
         case DL_BITMAP:
         case DL_BITMAP_M: bm_unref(((const dl_bitmap *)h)->b); break;
         case DL_NODE: rn_unref(((const dl_node *)h)->node); break;
+        case DL_SHADOW: rn_unref(((const dl_shadow *)h)->node); break;
         case DL_LIST: dl_unref(((const dl_list *)h)->list); break;
         default: break;
         }
@@ -3732,6 +3797,7 @@ N(G_cvDrawText)
 /* ------------------------------------------------- Gfx: display lists drawn */
 
 static void node_play(gcanvas *v, gnode *n, int depth);
+static void shadow_play(gcanvas *v, const dl_shadow *o);
 
 /* While the render thread draws a frame the frame walk went through (G_damage): the screen's canvas and the walk's number, by
    whose boxes node_play leaves out a node that draws nowhere in the part drawn; and how many it left out, for its log. */
@@ -3895,6 +3961,7 @@ static void list_play(gcanvas *v, gdlist *l, int depth)
         case DL_BITMAP_M:
         case DL_TEXT: play_paint(v, h); break;
         case DL_NODE: node_play(v, ((const dl_node *)h)->node, depth + 1); break;
+        case DL_SHADOW: shadow_play(v, (const dl_shadow *)h); break;
         case DL_LIST: list_play(v, ((const dl_list *)h)->list, depth + 1); break;
         case DL_TEXTURE: draw_texture(v, ((const dl_texture *)h)->id, ((const dl_texture *)h)->dst, ((const dl_texture *)h)->alpha); break;
         default: break;
@@ -4068,6 +4135,443 @@ static void node_play(gcanvas *v, gnode *live, int depth)
     free(outline_made);
 }
 
+/* ------------------------------------------- Gfx: the shadows under raised nodes */
+
+/*
+ * A node that stands higher than what it lies on (rnShadow: a View's elevation and translationZ, a RenderNode's) has the two
+ * shadows Android gives it (mg_shade.h). The list that draws the node draws them first, by a call of their own (DL_SHADOW:
+ * ViewGroup.dispatchDraw puts several of like height before all of those nodes, as Android does), and they are drawn when
+ * the list is, from what the node is then: the shape of its outline, its place, its height. They are drawn from small
+ * pictures through the shell's draw_bitmap, a corner's stretched between the corners, so that a shadow of any size costs a
+ * few small draws and no shell has to know of shadows. The flag no-shadows draws none.
+ */
+
+static bool shadows_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = !mg_flag("no-shadows");
+    return on > 0;
+}
+
+/* The light (Gfx.light), read and set under g_lock. z 0: none has been said, and nothing has a shadow. */
+static mg_shade_light g_light;
+
+/* A node's two shadows as they are drawn from one place: worked out by shade_of. Compared byte by byte (walk_shadow): no holes. */
+typedef struct gshade {
+    mg_shade_part part[MG_SHADE_PARTS];
+    mg_shade_box caster;               /* the node's outline, in the coordinates the parts are in */
+    u32 alpha[MG_SHADE_PARTS], rgb[MG_SHADE_PARTS];
+    i32 covers;                        /* the node hides all that is under its outline: what of a shadow lies there is not drawn */
+    i32 upright;                       /* the coordinates are the canvas's pixels; else the node's own, drawn through m */
+    i32 shape;                         /* the outline is no rectangle with round corners: a picture of its own */
+    u32 shape_sum;                     /* ... of this path */
+    float m[6];
+    float box[4];                      /* what both of them draw in, in the canvas's pixels */
+} gshade;
+
+typedef struct gedges {
+    float *v;
+    i32 n, cap;                        /* edges */
+    const float *m;                    /* the matrix they go through, or none */
+} gedges;
+
+static void edge_keep(void *ctx, float x0, float y0, float x1, float y1)
+{
+    gedges *e = (gedges *)ctx;
+    float *q;
+    if (e->n >= e->cap) {
+        e->cap = e->cap * 2 + 64;
+        e->v = (float *)mg_realloc(e->v, sizeof(float) * 4 * (size_t)e->cap);
+    }
+    if (e->m) {
+        map_point(e->m, x0, y0, &x0, &y0);
+        map_point(e->m, x1, y1, &x1, &y1);
+    }
+    q = e->v + 4 * (size_t)e->n++;
+    q[0] = x0;
+    q[1] = y0;
+    q[2] = x1;
+    q[3] = y1;
+}
+
+/* What a node casts its shadow with, from its outline: worked out as the outline is set (rnSet), not each time it is drawn. */
+static i32 cast_of(i32 kind, const float *box, float radius, const float *path, i32 path_n, i32 fill, mg_shade_box *out)
+{
+    gedges e;
+    gpath p;
+    i32 i, got;
+    memset(out, 0, sizeof(*out));
+    if (kind == 1) {
+        if (!(box[2] > box[0]) || !(box[3] > box[1])) return CAST_NONE;
+        memcpy(out->side, box, sizeof(out->side));
+        for (i = 0; i < 4; i++) out->round[i] = radius;
+        mg_shade_fit(out);
+        return CAST_ROUND;
+    }
+    if (kind != 2 || path_n <= 0 || (fill & FILL_INVERSE)) return CAST_NONE;
+    memset(&e, 0, sizeof(e));
+    path_view(&p, path, path_n);
+    path_edges(&p, true, edge_keep, &e);
+    got = mg_shade_shape_box(e.v, e.n, out) ? CAST_ROUND : out->side[2] > out->side[0] ? CAST_SHAPE : CAST_NONE;
+    free(e.v);
+    return got;
+}
+
+/* The bytes' sum (FNV-1a), carried on from `sum`. */
+static u32 bytes_sum(u32 sum, const void *bytes, size_t n)
+{
+    const u8 *b = (const u8 *)bytes;
+    size_t i;
+    for (i = 0; i < n; i++) sum = (sum ^ b[i]) * 16777619u;
+    return sum;
+}
+
+/* A node copied with the light, under the lock both are set under. Its outline's path stays the node's: only its length is good. */
+static void shade_read(const gnode *live, gnode *n, mg_shade_light *light)
+{
+    mg_lock_acquire(&g_lock);
+    *n = *live;
+    *light = g_light;
+    mg_lock_release(&g_lock);
+}
+
+/*
+ * The shadows of a node drawn from the matrix `state`, on a canvas in the display's pixels. False: it has none -- it does
+ * not stand higher, is not to be seen, has no outline, or none is left of it. Skia draws them in pixels whatever the scale:
+ * the height and the light are the display's, not the node's.
+ */
+static bool shade_of(const gnode *n, const dl_shadow *o, const mg_shade_light *at, const float *state, gshade *s)
+{
+    static const float k_full[MG_SHADE_PARTS] = { MG_SHADE_AMBIENT_ALPHA, MG_SHADE_SPOT_ALPHA };
+    float place[6] = { 1, 0, 0, 0, 1, 0 }, m[6], back[6], r[4], det, unit = 1;
+    const float alpha = o->alpha * n->alpha * n->cast_alpha;
+    mg_shade_light light = *at;
+    mg_shade_box by;
+    gbox all;
+    int i, k;
+    memset(s, 0, sizeof(*s));
+    if (!(n->z > 0) || !(alpha > 0) || !n->cast_kind || !(light.z > 0)) return false;
+    place[2] = n->left;
+    place[5] = n->top;
+    matrix_concat(state, place, m);
+    if (!(n->flags & RN_IDENTITY)) matrix_concat(m, n->m, m);
+    det = m[0] * m[4] - m[1] * m[3];
+    if (!isfinite(det) || !(fabsf(det) > 1e-6f) || !isfinite(m[2]) || !isfinite(m[5])) return false;
+    s->caster = n->cast;
+    s->shape = n->cast_kind == CAST_SHAPE;
+    if (n->flags & RN_CLIP_RECT) {
+        memset(&by, 0, sizeof(by));
+        memcpy(by.side, n->clip, sizeof(by.side));
+        if (!mg_shade_cut(&s->caster, &by)) return false;
+    }
+    if (o->cuts && !mg_shade_cut(&s->caster, &o->cut)) return false;
+    /* (Cut, another shape is as good as the rectangle that is left: it is so for as long as an animation lasts.) */
+    if (memcmp(s->caster.side, n->cast.side, sizeof(n->cast.side)) != 0) s->shape = 0;
+    if (s->shape) {
+        s->shape_sum = bytes_sum(bytes_sum(2166136261u, &n->outline_fill, sizeof(n->outline_fill)), &n->outline_sum, sizeof(n->outline_sum));
+    }
+    s->upright = fabsf(m[1]) + fabsf(m[3]) < 1e-4f * (fabsf(m[0]) + fabsf(m[4]));
+    if (s->upright) {
+        /* In pixels, a mirrored one's corners changed over. */
+        const float scale = sqrtf(fabsf(det));
+        by = s->caster;
+        matrix_box(m, by.side[0], by.side[1], by.side[2], by.side[3], s->caster.side);
+        for (i = 0; i < 4; i++) {
+            k = m[0] < 0 ? i ^ 1 : i;
+            if (m[4] < 0) k = 3 - k;
+            s->caster.round[i] = by.round[k] * scale;
+        }
+        mg_shade_fit(&s->caster);
+        matrix_identity(s->m);
+        if (s->shape) s->shape_sum = bytes_sum(s->shape_sum, m, sizeof(float) * 2) ^ bytes_sum(2166136261u, m + 3, sizeof(float) * 2);
+    } else {
+        if (!matrix_invert(m, back)) return false;
+        map_point(back, light.x, light.y, &light.x, &light.y);
+        unit = 1 / sqrtf(fabsf(det));
+        memcpy(s->m, m, sizeof(s->m));
+    }
+    mg_shade_parts(&light, &s->caster, n->z, unit, s->part);
+    s->covers = alpha >= 1;
+    memset(&all, 0, sizeof(all));
+    for (k = 0; k < MG_SHADE_PARTS; k++) {
+        const u32 color = k == MG_SHADE_AMBIENT ? n->ambient : n->spot;
+        s->alpha[k] = (u32)(k_full[k] * alpha * (float)(color >> 24) / 255);
+        if (!s->alpha[k]) {
+            memset(&s->part[k], 0, sizeof(s->part[k]));
+            continue;
+        }
+        s->rgb[k] = color & 0x00FFFFFFu;
+        matrix_box(s->m, s->part[k].border.side[0], s->part[k].border.side[1], s->part[k].border.side[2], s->part[k].border.side[3], r);
+        box_add(&all, r);
+    }
+    if (!all.any) return false;
+    s->box[0] = all.l - 1;
+    s->box[1] = all.t - 1;
+    s->box[2] = all.r + 1;
+    s->box[3] = all.b + 1;
+    return isfinite(s->box[0]) && isfinite(s->box[1]) && isfinite(s->box[2]) && isfinite(s->box[3]);
+}
+
+/*
+ * The pictures shadows are drawn from, those last used: a corner's by its cells and the two numbers that make it
+ * (mg_shade_mask), a shape's by its path, its part and how far its edge is spread (mg_shade_shape_mask).
+ */
+typedef struct gmask {
+    gbitmap *b;
+    u32 key[6], used;
+} gmask;
+
+static struct {
+    gmask kept[24];
+    u32 clock, made;
+} M;
+static mg_lock g_mask_lock = MG_LOCK_NAMED("the shadows' pictures");
+
+/* The picture with that key, held for the caller (bm_unref), or NULL: none is kept. */
+static gbitmap *mask_kept(const u32 key[6])
+{
+    gbitmap *b = NULL;
+    int i;
+    mg_lock_acquire(&g_mask_lock);
+    for (i = 0; i < (int)MG_COUNT(M.kept) && !b; i++)
+        if (M.kept[i].b && !memcmp(M.kept[i].key, key, sizeof(M.kept[i].key))) {
+            M.kept[i].used = ++M.clock;
+            b = M.kept[i].b;
+            bm_ref(b);
+        }
+    mg_lock_release(&g_mask_lock);
+    return b;
+}
+
+/* A new one kept under its key, in the place of the one not used for the longest. */
+static void mask_keep(const u32 key[6], gbitmap *b)
+{
+    gbitmap *old;
+    gmask *at = &M.kept[0];
+    int i;
+    mg_lock_acquire(&g_mask_lock);
+    for (i = 0; i < (int)MG_COUNT(M.kept) && at->b; i++)
+        if (!M.kept[i].b || M.kept[i].used < at->used) at = &M.kept[i];
+    old = at->b;
+    at->b = b;
+    memcpy(at->key, key, sizeof(at->key));
+    at->used = ++M.clock;
+    M.made++;
+    mg_lock_release(&g_mask_lock);
+    if (old) bm_free(old);
+}
+
+/* All of them let go (another shell's from now on). */
+static void masks_drop(void)
+{
+    int i;
+    for (i = 0; i < (int)MG_COUNT(M.kept); i++) {
+        gbitmap *b;
+        mg_lock_acquire(&g_mask_lock);
+        b = M.kept[i].b;
+        M.kept[i].b = NULL;
+        mg_lock_release(&g_mask_lock);
+        if (b) bm_free(b);
+    }
+}
+
+/* A number above 0 as one of steps 1/16 of a doubling apart, and back: a shadow's edge that is 2 % wider is the same to the eye. */
+static i32 step_of(float v) { return whole(floor(log2(v > 1e-6f ? v : 1e-6f) * 16 + 0.5)); }
+static float step_back(i32 step) { return (float)exp2(step / 16.0); }
+
+static gbitmap *corner_mask(i32 cells, float round, float reach, u32 rgb)
+{
+    u32 key[6] = { 0 };
+    gbitmap *b;
+    key[0] = (u32)cells;
+    key[1] = (u32)(round * 64 + 0.5f);
+    key[2] = (u32)step_of(reach);
+    key[3] = rgb;
+    if ((b = mask_kept(key)) != NULL) return b;
+    b = bm_new(MG_SHADE_SIDE(cells), MG_SHADE_SIDE(cells));
+    if (!b) return NULL;
+    mg_shade_mask((u32 *)(void *)b->px, b->stride, cells, (float)key[1] / 64, step_back((i32)key[2]), rgb);
+    bm_changed(b);
+    bm_ref(b);
+    mask_keep(key, b);
+    return b;
+}
+
+/* The paint a shadow's picture is drawn with: only its alpha and that it is smooth. Its edges are the picture's: the pieces' own are sharp, so that none lies over another's. */
+static void shade_paint(gpaint *p, u32 alpha)
+{
+    paint_unpack(NULL, 0, p);
+    p->p.color = alpha << 24;
+    p->p.flags = MEGLER_GFX_FILTER_BITMAP;
+}
+
+/* One of the shadows of a rectangle with round corners, in nine pieces, those left out that its caster hides. */
+static MG_NOINLINE void shade_corners(gcanvas *v, const gshade *s, int k)
+{
+    const mg_shade_part *a = &s->part[k];
+    const float *side = a->border.side, *round = a->border.round;
+    float corner = a->reach, half = (side[2] - side[0] < side[3] - side[1] ? side[2] - side[0] : side[3] - side[1]) / 2;
+    float xs[4], ys[4], sx[4], sy[4], src[4], dst[4], finest;
+    gbitmap *pic[4] = { NULL, NULL, NULL, NULL };
+    gpaint p;
+    i32 cells = 8, i, j, x, y;
+    if (!(half > 0) || !(a->reach > 0)) return;
+    for (i = 0; i < 4; i++)
+        if (round[i] > corner) corner = round[i];
+    if (corner > half) corner = half;
+    /* As many cells as pixels, or twelve over the way to its full strength where that is fewer. */
+    finest = 12 * corner / a->reach < corner ? 12 * corner / a->reach : corner;
+    while (cells < 128 && (float)cells < finest) cells *= 2;
+    for (i = 0; i < 4; i++) {
+        for (j = 0; j < i && round[j] != round[i]; j++) {}
+        if (j < i) {
+            pic[i] = pic[j];
+            if (pic[i]) bm_ref(pic[i]);
+        } else {
+            pic[i] = corner_mask(cells, round[i] < corner ? round[i] / corner : 1, corner / a->reach, s->rgb[k]);
+        }
+    }
+    shade_paint(&p, s->alpha[k]);
+    xs[0] = side[0];
+    xs[1] = side[0] + corner;
+    xs[2] = side[2] - corner;
+    xs[3] = side[2];
+    ys[0] = side[1];
+    ys[1] = side[1] + corner;
+    ys[2] = side[3] - corner;
+    ys[3] = side[3];
+    if (s->upright)
+        for (i = 1; i < 3; i++) {
+            /* (Between whole pixels, for a shell that smooths a bitmap's edges whatever it is told.) */
+            xs[i] = floorf(xs[i] + 0.5f);
+            ys[i] = floorf(ys[i] + 0.5f);
+        }
+    /* Where those lie in the picture: less than a cell off the corner's inner side, for the whole pixels, and the three cells after it are as its last. */
+    sx[0] = sy[0] = 0;
+    sx[1] = (xs[1] - xs[0]) / corner * (float)cells;
+    sy[1] = (ys[1] - ys[0]) / corner * (float)cells;
+    sx[3] = sy[3] = (float)MG_SHADE_SIDE(cells);
+    sx[2] = sx[3] - (xs[3] - xs[2]) / corner * (float)cells;
+    sy[2] = sy[3] - (ys[3] - ys[2]) / corner * (float)cells;
+    for (y = 0; y < 3; y++)
+        for (x = 0; x < 3; x++) {
+            gbitmap *b = pic[y == 2 ? (x == 2 ? 2 : 3) : x == 2 ? 1 : 0];
+            dst[0] = xs[x];
+            dst[1] = ys[y];
+            dst[2] = xs[x + 1];
+            dst[3] = ys[y + 1];
+            if (!b || !(dst[2] > dst[0]) || !(dst[3] > dst[1]) || (s->covers && mg_shade_inside(&s->caster, dst))) continue;
+            /* (Between the corners the middle one of the three cells that are alike: whatever a smooth shell reads beside it is the same.) */
+            src[0] = x == 1 ? (float)(cells + 1) : sx[x];
+            src[1] = y == 1 ? (float)(cells + 1) : sy[y];
+            src[2] = x == 1 ? (float)(cells + 2) : sx[x + 1];
+            src[3] = y == 1 ? (float)(cells + 2) : sy[y + 1];
+            draw_bitmap(v, b, src, dst, &p, s->m);
+        }
+    for (i = 0; i < 4; i++)
+        if (pic[i]) bm_unref(pic[i]);
+}
+
+/* One of the shadows of any other shape, a picture of all of it. `n`'s outline path is the caller's copy. */
+static MG_NOINLINE void shade_shape(gcanvas *v, const gshade *s, int k, const gnode *n, const float *place)
+{
+    const mg_shade_part *a = &s->part[k];
+    const float *side = a->border.side;
+    const float w = side[2] - side[0], h = side[3] - side[1], longer = w > h ? w : h;
+    float src[4], dst[4], cell, m[6], spread;
+    u32 key[6] = { 0 };
+    gbitmap *b;
+    gpaint p;
+    i32 cw, ch;
+    if (!(w > 0) || !(h > 0) || !(a->reach > 0)) return;
+    cell = a->reach / 8 > longer / 96 ? a->reach / 8 : longer / 96;
+    cw = whole(ceil(w / cell));
+    ch = whole(ceil(h / cell));
+    cw = cw < 4 ? 4 : cw > 96 ? 96 : cw;
+    ch = ch < 4 ? 4 : ch > 96 ? 96 : ch;
+    /* What its edge is spread over to each side: the spot shadow's all of the way to its border, the ambient one's that border's distance. */
+    spread = s->caster.side[0] - side[0];
+    if (k == MG_SHADE_SPOT) spread = a->reach / 2;
+    key[0] = 0x80000000u | (u32)k << 16 | (u32)cw << 8 | (u32)ch;
+    key[1] = s->shape_sum;
+    key[2] = (u32)step_of(spread / longer);
+    key[3] = s->rgb[k];
+    key[4] = (u32)step_of(w / h);
+    if (!(b = mask_kept(key))) {
+        gedges e;
+        gpath path;
+        memset(&e, 0, sizeof(e));
+        /* The shape where the part has it: the spot one's is larger, about the light's foot -- all that matters is the box it fills. */
+        memcpy(m, place, sizeof(m));
+        if (k == MG_SHADE_SPOT) {
+            const float inner[4] = { side[0] + spread, side[1] + spread, side[2] - spread, side[3] - spread };
+            const float *c = s->caster.side;
+            const float sx = (inner[2] - inner[0]) / (c[2] - c[0]), sy = (inner[3] - inner[1]) / (c[3] - c[1]);
+            const float grow[6] = { sx, 0, inner[0] - c[0] * sx, 0, sy, inner[1] - c[1] * sy };
+            matrix_concat(grow, m, m);
+        }
+        e.m = m;
+        path_view(&path, n->outline_path, n->outline_n);
+        path_edges(&path, true, edge_keep, &e);
+        b = bm_new(cw, ch);
+        if (b && !mg_shade_shape_mask(e.v, e.n, (n->outline_fill & MEGLER_GFX_EVEN_ODD) != 0, k, side, spread, cw, ch, (u32 *)(void *)b->px, b->stride, s->rgb[k])) {
+            bm_free(b);
+            b = NULL;
+        }
+        free(e.v);
+        if (!b) return;
+        bm_changed(b);
+        bm_ref(b);
+        mask_keep(key, b);
+    }
+    shade_paint(&p, s->alpha[k]);
+    src[0] = src[1] = 0;
+    src[2] = (float)cw;
+    src[3] = (float)ch;
+    memcpy(dst, side, sizeof(dst));
+    draw_bitmap(v, b, src, dst, &p, s->m);
+    bm_unref(b);
+}
+
+/* A node's shadows drawn on a canvas that has them (cvShadows). */
+static MG_NOINLINE void shadow_play(gcanvas *v, const dl_shadow *o)
+{
+    float outline_path[128], *made = NULL;
+    mg_shade_light light;
+    gnode n;
+    gshade s;
+    int k;
+    if (!v || !v->shadows || !v->host || !o->node || cv_state(v)->empty || !shadows_on()) return;
+    mg_lock_acquire(&g_lock);
+    n = *o->node;
+    light = g_light;
+    if (n.cast_kind == CAST_SHAPE && n.outline_path && n.outline_n > 0) {
+        float *to = n.outline_n <= (i32)MG_COUNT(outline_path) ? outline_path : (made = (float *)mg_alloc(sizeof(float) * (size_t)n.outline_n));
+        memcpy(to, n.outline_path, sizeof(float) * (size_t)n.outline_n);
+        n.outline_path = to;
+    }
+    mg_lock_release(&g_lock);
+    if (shade_of(&n, o, &light, cv_state(v)->m, &s) && rects_meet(s.box, cv_state(v)->clip)) {
+        float place[6] = { 1, 0, 0, 0, 1, 0 };
+        if (s.shape && s.upright) {
+            /* (The outline's own coordinates to the parts', which for one that is not upright are the same.) */
+            float to[6] = { 1, 0, 0, 0, 1, 0 };
+            to[2] = n.left;
+            to[5] = n.top;
+            matrix_concat(cv_state(v)->m, to, place);
+            if (!(n.flags & RN_IDENTITY)) matrix_concat(place, n.m, place);
+        }
+        cv_send_matrix(v, s.m);
+        for (k = 0; k < MG_SHADE_PARTS; k++) {
+            if (!s.alpha[k]) continue;
+            if (s.shape) shade_shape(v, &s, k, &n, place);
+            else shade_corners(v, &s, k);
+        }
+        cv_send_matrix(v, cv_state(v)->m);
+    }
+    free(made);
+}
+
 /* --------------------------------------- Gfx: what a frame changes, node by node */
 
 /*
@@ -4089,6 +4593,9 @@ static void node_play(gcanvas *v, gnode *live, int depth)
  * What changed in a View's own list otherwise is the View's to say (the rectangles of View.meglerDamage). The nodes the
  * window's own calls draw are compared likewise. Where a node draws is the box of its own calls (list_own: worked out once
  * for each list, which never changes once recorded) and of its nodes', each as clipped.
+ *
+ * A shadow (DL_SHADOW) is where its node and the light put it, whatever the list says: each is kept as the walk last found it
+ * (gshaded), and one that is another now, or is no longer drawn at all, damages where it was and where it is.
  *
  * The render thread then leaves out a node that draws nowhere in the part of the screen being drawn (node_play), by the
  * box this walk found for it.
@@ -4120,44 +4627,6 @@ static struct {
 
 /* The walk done for the frame about to be handed over (G_damage to G_frame). */
 static u32 g_walk_ready;
-
-/* r cut down to clip; whether anything is left. */
-static bool rect_and(float *r, const float *clip)
-{
-    if (clip[0] > r[0]) r[0] = clip[0];
-    if (clip[1] > r[1]) r[1] = clip[1];
-    if (clip[2] < r[2]) r[2] = clip[2];
-    if (clip[3] < r[3]) r[3] = clip[3];
-    return r[2] > r[0] && r[3] > r[1];
-}
-
-static void box_add(gbox *o, const float *r)
-{
-    if (!(r[2] > r[0]) || !(r[3] > r[1])) return;
-    if (!o->any) {
-        o->l = r[0];
-        o->t = r[1];
-        o->r = r[2];
-        o->b = r[3];
-        o->any = true;
-        return;
-    }
-    if (r[0] < o->l) o->l = r[0];
-    if (r[1] < o->t) o->t = r[1];
-    if (r[2] > o->r) o->r = r[2];
-    if (r[3] > o->b) o->b = r[3];
-}
-
-static void box_add_box(gbox *o, const gbox *b)
-{
-    float r[4];
-    if (!b->any) return;
-    r[0] = b->l;
-    r[1] = b->t;
-    r[2] = b->r;
-    r[3] = b->b;
-    box_add(o, r);
-}
 
 static void walk_damage(const float *r) { box_add(&W.damage, r); }
 
@@ -4413,7 +4882,7 @@ static void list_own(gdlist *l)
     st[0].whole = false;
     for (at = 0; at < l->n; at += ((const dl_head *)(const void *)(l->ops + at))->size) {
         const dl_head *h = (const dl_head *)(const void *)(l->ops + at);
-        if (h->kind == DL_NODE || h->kind == DL_LIST) l->kids = true;
+        if (h->kind == DL_NODE || h->kind == DL_LIST || h->kind == DL_SHADOW) l->kids = true;
         if (all) continue;
         if (h->kind == DL_SAVE || h->kind == DL_SAVE_LAYER) {
             if (d + 1 >= (i32)MG_COUNT(st)) {
@@ -4435,7 +4904,7 @@ static void list_own(gdlist *l)
             if (d > 0) d--;
             continue;
         }
-        if (walk_state_op(&st[d], h, st[0].m) || h->kind == DL_NODE) continue;
+        if (walk_state_op(&st[d], h, st[0].m) || h->kind == DL_NODE || h->kind == DL_SHADOW) continue;
         if (h->kind == DL_LIST) {
             gdlist *sub = ((const dl_list *)(const void *)h)->list;
             if (!sub) continue;
@@ -4486,6 +4955,7 @@ static void own_box(gdlist *l, const wstate *s, gbox *out)
 }
 
 static void walk_node(gnode *live, const wstate *at, int mode, int depth, gbox *out);
+static void walk_shadow(const dl_shadow *o, const wstate *at, int mode, gbox *out);
 
 /* A list drawn from state `at`: its own box and its nodes' into out, the nodes compared (W_COMPARE) or only noted (W_UPDATE). */
 static void walk_list(gdlist *l, const wstate *at, int mode, int depth, gbox *out)
@@ -4519,6 +4989,7 @@ static void walk_list(gdlist *l, const wstate *at, int mode, int depth, gbox *ou
             continue;
         }
         if (walk_state_op(&W.st[d], h, at->m)) continue;
+        if (h->kind == DL_SHADOW) walk_shadow((const dl_shadow *)(const void *)h, &W.st[d], mode, out);
         if (h->kind != DL_NODE && h->kind != DL_LIST) continue;
         W.used = d + 1;
         if (h->kind == DL_NODE) walk_node(((const dl_node *)(const void *)h)->node, &W.st[d], mode, depth + 1, out);
@@ -4605,6 +5076,10 @@ static int diff_pass(const gdlist *was, const gdlist *now, const wstate *ns, int
                 walk_node(nb, &W.st[db], W_COMPARE, depth + 1, box);
                 W.used = base;
             }
+            break;
+        case DL_SHADOW:
+            /* (Of another node than before: the old one's, if nothing draws it now, is found gone at the walk's end.) */
+            if (act) walk_shadow((const dl_shadow *)(const void *)hb, &W.st[db], W_COMPARE, box);
             break;
         case DL_LIST: {
             gdlist *la = ((const dl_list *)(const void *)ha)->list, *lb = ((const dl_list *)(const void *)hb)->list;
@@ -4795,6 +5270,90 @@ static void walk_node(gnode *live, const wstate *at, int mode, int depth, gbox *
     box_add_box(out, &box);
 }
 
+/* A shadow as the walk last found it: its node (held), what was drawn and where, and that walk's number. All of it the main thread's. */
+typedef struct gshaded {
+    struct gshaded *next;
+    gnode *node;
+    gshade was;
+    float box[4];                      /* within the clip */
+    bool any;
+    u32 no;
+} gshaded;
+
+static gshaded *g_shaded;
+
+/* A shadow drawn from state `at` (walk_list): compared with the one its node had, when the walk compares, and kept for the next. Its box goes into out. */
+static void walk_shadow(const dl_shadow *o, const wstate *at, int mode, gbox *out)
+{
+    mg_shade_light light;
+    gnode n;
+    gshade s;
+    gshaded *e;
+    float box[4] = { 0, 0, 0, 0 };
+    bool any;
+    if (!o->node || !shadows_on()) return;
+    shade_read(o->node, &n, &light);
+    any = shade_of(&n, o, &light, at->m, &s);
+    if (any) {
+        memcpy(box, at->whole ? at->clip : s.box, sizeof(box));
+        any = rect_and(box, at->clip);
+    }
+    e = o->node->shaded;
+    if (!e) {
+        if (!any) return;
+        e = (gshaded *)mg_alloc(sizeof(*e));
+        rn_ref(o->node);
+        e->node = o->node;
+        e->next = g_shaded;
+        g_shaded = e;
+        o->node->shaded = e;
+    } else if (e->no == W.no) {
+        /* Drawn twice in one frame: only one is kept to compare with, so both are drawn again each time. */
+        if (!any) return;
+        walk_damage(box);
+        box_add(out, box);
+        if (e->any) {
+            gbox both;
+            memset(&both, 0, sizeof(both));
+            box_add(&both, e->box);
+            box_add(&both, box);
+            box[0] = both.l;
+            box[1] = both.t;
+            box[2] = both.r;
+            box[3] = both.b;
+        }
+        memcpy(e->box, box, sizeof(e->box));
+        e->any = true;
+        return;
+    }
+    if (mode == W_COMPARE && (any != e->any || (any && (memcmp(&s, &e->was, sizeof(s)) != 0 || memcmp(box, e->box, sizeof(box)) != 0)))) {
+        if (e->any) walk_damage(e->box);
+        if (any) walk_damage(box);
+    }
+    e->was = s;
+    memcpy(e->box, box, sizeof(e->box));
+    e->any = any;
+    e->no = W.no;
+    if (any) box_add(out, box);
+}
+
+/* At the walk's end: the shadows it did not find, whose nodes nothing draws any more, or nothing raises. Where each was is damaged. */
+static void walk_shadows_gone(void)
+{
+    gshaded **at = &g_shaded, *e;
+    while ((e = *at) != NULL) {
+        if (e->no == W.no) {
+            at = &e->next;
+            continue;
+        }
+        if (e->any) walk_damage(e->box);
+        *at = e->next;
+        e->node->shaded = NULL;
+        rn_unref(e->node);
+        free(e);
+    }
+}
+
 /*
  * (long rec, int width, int height, int[4] out, boolean compare) -> boolean: Gfx.damage. The frame the recording canvas has
  * recorded so far walked (above), from the screen's corner with the screen as the clip, before it is handed over; `compare`
@@ -4821,6 +5380,7 @@ N(G_damage)
     at.clip[3] = (float)h;
     at.whole = false;
     walk_list(v->rec, &at, c->args[4].z ? W_COMPARE : W_UPDATE, 0, &box);
+    walk_shadows_gone();
     g_walk_ready = W.no;
     out[0] = out[1] = out[2] = out[3] = 0;
     if (W.damage.any) {
@@ -4868,6 +5428,72 @@ N(G_cvDrawNode)
     node_play(v, n, 0);
 }
 
+/*
+ * (long cv, long node, float alpha, float left, top, right, bottom, float radius): the shadow of a node that is drawn after it
+ * (ViewGroup.dispatchDraw), where the canvas's matrix puts the node. `alpha` is what the node is drawn with beside its own; the
+ * rectangle, when `radius` is not below 0, is what of the node is to be seen, with that radius at its corners.
+ */
+N(G_cvDrawShadow)
+{
+    gcanvas *v = cv_of(c->args[0].j);
+    dl_shadow now, *o = &now;
+    gnode *n = rn_of(c->args[1].j);
+    const float alpha = number(c->args[2].f, 0), radius = number(c->args[7].f, -1);
+    int i;
+    if (!v || !n || !(alpha > 0)) return;
+    if (v->rec) o = (dl_shadow *)dl_put(v->rec, DL_SHADOW, sizeof(*o), 0);
+    else memset(&now, 0, sizeof(now));
+    o->node = n;
+    o->alpha = alpha < 1 ? alpha : 1;
+    o->cuts = radius >= 0;
+    for (i = 0; i < 4 && o->cuts; i++) {
+        o->cut.side[i] = c->args[3 + i].f;
+        o->cut.round[i] = radius;
+    }
+    if (v->rec) rn_ref(n);
+    else shadow_play(v, o);
+}
+
+/* (long cv, boolean on): whether what is raised throws its shadow on the canvas: the screen's alone, as on Android (megler.ViewRoot). */
+N(G_cvShadows)
+{
+    gcanvas *v = cv_of(c->args[0].j);
+    if (v) v->shadows = c->args[1].z != 0;
+}
+
+/*
+ * (float x, float y, float z, float radius): the light the shadows are thrown by, in the display's pixels: over its point (x, y),
+ * z in front of it, radius wide. As Android has it (HardwareRenderer.setLightSourceGeometry), one for all the windows.
+ */
+N(G_light)
+{
+    mg_shade_light l;
+    l.x = number(c->args[0].f, 0);
+    l.y = number(c->args[1].f, 0);
+    l.z = number(c->args[2].f, 0);
+    l.radius = number(c->args[3].f, 0);
+    mg_lock_acquire(&g_lock);
+    g_light = l;
+    mg_lock_release(&g_lock);
+}
+
+/*
+ * (long node, float z, float outlineAlpha, int ambient, int spot): what the node's shadow is drawn from beside its outline (rnSet):
+ * how high it stands, how opaque its outline says it is, the two shadows' colours. No change of the node itself: the frame walk
+ * finds a shadow that is another now by what it draws.
+ */
+N(G_rnShadow)
+{
+    gnode *n = rn_of(c->args[0].j);
+    if (!n) return;
+    mg_lock_acquire(&g_lock);
+    n->z = number(c->args[1].f, 0);
+    n->cast_alpha = number(c->args[2].f, 0);
+    n->ambient = (u32)c->args[3].i;
+    n->spot = (u32)c->args[4].i;
+    mg_lock_release(&g_lock);
+}
+
 /* (long cv, long list): a Picture drawn. A recording canvas writes the list to its own, as it is; any other draws it now. */
 N(G_cvDrawList)
 {
@@ -4896,6 +5522,7 @@ N(G_rnNew)
     n->alpha = 1;
     n->flags = RN_IDENTITY | RN_CLIP_BOUNDS;
     n->layer_alpha = 255;
+    n->ambient = n->spot = 0xFF000000u;
     mg_lock_acquire(&g_lock);
     g_rn_count++;
     mg_lock_release(&g_lock);
@@ -5002,8 +5629,10 @@ N(G_rnSet)
     const i32 *k = (const i32 *)elements(c->args[2].l, 'I', 5), *given = (const i32 *)elements(c->args[4].l, 'I', P_COUNT);
     gpath p;
     float *path = NULL, *old_path, m[6], alpha, radius;
-    i32 path_n = 0, path_fill = 0, kind, flags, layer_alpha, paint[P_COUNT_MATRIX];
-    bool changed;
+    i32 path_n = 0, path_fill = 0, kind, flags, layer_alpha, paint[P_COUNT_MATRIX], cast_kind = CAST_NONE;
+    mg_shade_box cast;
+    u32 sum = 0;
+    bool changed, outlined;
     int i;
     if (!n || !f || !k) return;
     /* The outline's path built first; then everything set at once, under the lock node_play reads it under. */
@@ -5030,14 +5659,22 @@ N(G_rnSet)
         if (matrix && length_of(c->args[4].l) < P_COUNT_MATRIX) paint[P_CFMODE] = -1;
     }
     layer_alpha = k[2] < 0 ? 0 : k[2] > 255 ? 255 : k[2];
+    /* (Whether the outline is another: nothing but this sets it, so it is compared before the lock, and the shadow's shape worked out.) */
+    outlined = n->outline_kind != kind || (kind == 1 && (memcmp(n->outline, f + 15, sizeof(n->outline)) != 0 || n->radius != radius)) ||
+               (kind == 2 && (n->outline_n != path_n || n->outline_fill != path_fill ||
+                              (path_n > 0 && memcmp(n->outline_path, path, sizeof(float) * (size_t)path_n) != 0)));
+    if (outlined) {
+        cast_kind = cast_of(kind, f + 15, radius, path, path_n, path_fill, &cast);
+        if (kind == 2) sum = bytes_sum(2166136261u, path, sizeof(float) * (size_t)path_n);
+    }
     mg_lock_acquire(&g_lock);
-    /* (What a flag leaves unused is not compared: the Java leaves the matrix's places as they were when the node has none.) */
+    /*
+     * (What a flag leaves unused is not compared: the Java leaves the matrix's places as they were when the node has none, and an
+     * outline that nothing is clipped to is the shadow's alone, which the walk compares by itself.)
+     */
     changed = n->left != f[0] || n->top != f[1] || n->right != f[2] || n->bottom != f[3] || n->alpha != alpha || n->flags != flags ||
-              n->outline_kind != kind || n->layer_alpha != layer_alpha || (!(flags & RN_IDENTITY) && memcmp(n->m, m, sizeof(m)) != 0) ||
-              ((flags & RN_CLIP_RECT) && memcmp(n->clip, f + 11, sizeof(n->clip)) != 0) ||
-              (kind == 1 && (memcmp(n->outline, f + 15, sizeof(n->outline)) != 0 || n->radius != radius)) ||
-              (kind == 2 && (n->outline_n != path_n || n->outline_fill != path_fill ||
-                             (path_n > 0 && memcmp(n->outline_path, path, sizeof(float) * (size_t)path_n) != 0))) ||
+              n->layer_alpha != layer_alpha || (!(flags & RN_IDENTITY) && memcmp(n->m, m, sizeof(m)) != 0) ||
+              ((flags & RN_CLIP_RECT) && memcmp(n->clip, f + 11, sizeof(n->clip)) != 0) || ((flags & RN_CLIP_OUTLINE) && outlined) ||
               ((flags & RN_LAYER_PAINT) && memcmp(n->layer_paint, paint, sizeof(n->layer_paint)) != 0);
     if (changed) n->ver++;
     n->left = f[0];
@@ -5058,6 +5695,11 @@ N(G_rnSet)
     n->outline_path = path;
     n->outline_n = path_n;
     if (kind == 2) n->outline_fill = path_fill;
+    if (outlined) {
+        n->cast_kind = cast_kind;
+        n->cast = cast;
+        n->outline_sum = sum;
+    }
     if (given) memcpy(n->layer_paint, paint, sizeof(n->layer_paint));
     mg_lock_release(&g_lock);
     free(old_path);
@@ -6196,6 +6838,9 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "cvRecord", "(II)J", G_cvRecord },
     { "megler/Gfx", "cvEndRecord", "(J)J", G_cvEndRecord },
     { "megler/Gfx", "cvDrawNode", "(JJ)V", G_cvDrawNode },
+    { "megler/Gfx", "cvDrawShadow", "(JJFFFFFF)V", G_cvDrawShadow },
+    { "megler/Gfx", "cvShadows", "(JZ)V", G_cvShadows },
+    { "megler/Gfx", "light", "(FFFF)V", G_light },
     { "megler/Gfx", "cvDrawList", "(JJ)V", G_cvDrawList },
     { "megler/Gfx", "dlFree", "(J)V", G_dlFree },
     { "megler/Gfx", "rnNew", "()J", G_rnNew },
@@ -6203,6 +6848,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "rnEnd", "(JJ)V", G_rnEnd },
     { "megler/Gfx", "rnDiscard", "(J)V", G_rnDiscard },
     { "megler/Gfx", "rnSet", "(J[F[I[F[I)V", G_rnSet },
+    { "megler/Gfx", "rnShadow", "(JFFII)V", G_rnShadow },
     { "megler/Gfx", "rnDefer", "(JZ)V", G_rnDefer },
     { "megler/Gfx", "damage", "(JII[IZ)Z", G_damage },
     { "megler/Gfx", "rnBytes", "(J)J", G_rnBytes },
@@ -6215,6 +6861,7 @@ const mg_jhle *mg_java_gfx_natives(void) { return k_gfx; }
 
 void mg_java_gfx_set_host(const megler_gfx_host *host)
 {
+    masks_drop();
     if (host) G = *host;
     else memset(&G, 0, sizeof(G));
 }
