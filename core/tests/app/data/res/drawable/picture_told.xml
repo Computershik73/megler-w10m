@@ -1,0 +1,3 @@
+<?xml version="1.0" encoding="utf-8"?>
+<bitmap xmlns:android="http://schemas.android.com/apk/res/android" android:src="@drawable/star" android:alpha="0.5" android:antialias="true" android:filter="false" android:dither="false"
+    android:gravity="bottom|right" android:tileModeX="repeat" android:autoMirrored="true" android:tint="#ff0000" android:tintMode="src_atop"/>

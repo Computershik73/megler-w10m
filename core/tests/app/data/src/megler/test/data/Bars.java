@@ -123,6 +123,29 @@ final class Bars {
         return bad.toString();
     }
 
+    /** What an XML picture says of itself. */
+    static String told(Context c) {
+        final StringBuilder bad = new StringBuilder();
+        final BitmapDrawable b = (BitmapDrawable) c.getDrawable(R.drawable.picture_told);
+        is(bad, "a picture", "true false false " + (Gravity.BOTTOM | Gravity.RIGHT) + " REPEAT null true 255", b.hasAntiAlias() + " " + b.isFilterBitmap() + " " + b.getPaint().isDither() + " " + b.getGravity() + " " + b.getTileModeX() + " " + b.getTileModeY() + " " + b.isAutoMirrored() + " " + b.getAlpha());
+        b.setTileModeXY(null, null);
+        b.setGravity(Gravity.FILL);
+        b.setBounds(0, 0, 12, 10);
+        b.setAlpha(255);
+        final Bitmap seen = Bitmap.createBitmap(12, 10, Bitmap.Config.ARGB_8888);
+        b.draw(new Canvas(seen));
+        is(bad, "half seen through still, and in its colour", "80ff0000 255", Integer.toHexString(seen.getPixel(5, 5)) + " " + b.getAlpha());
+        final Drawable copy = b.getConstantState().newDrawable();
+        copy.setBounds(0, 0, 12, 10);
+        seen.eraseColor(0);
+        copy.draw(new Canvas(seen));
+        is(bad, "and its copy", "80ff0000", Integer.toHexString(seen.getPixel(5, 5)));
+        final android.graphics.drawable.NinePatchDrawable n = (android.graphics.drawable.NinePatchDrawable) c.getDrawable(R.drawable.nine_told);
+        is(bad, "a nine-patch", "true true 255 -3", n.isAutoMirrored() + " " + n.getPaint().isDither() + " " + n.getAlpha() + " " + n.getOpacity());
+        is(bad, "the picture itself as it was", "false 255", c.getDrawable(R.drawable.nine).isAutoMirrored() + " " + c.getDrawable(R.drawable.nine).getAlpha());
+        return bad.toString();
+    }
+
     private static SeekBar bar(Context c, Drawable track, Drawable thumb) {
         final SeekBar s = new SeekBar(c);
         s.setBackground(null);

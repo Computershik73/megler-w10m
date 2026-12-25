@@ -159,24 +159,42 @@ public final class ResInflate {
             layers(r, p, t, set, rd);
             return rd;
         }
-        case "bitmap": case "nine-patch": {
+        case "bitmap": {
             TypedArray a = attrs(r, t, set, S.BitmapDrawable);
             Drawable src = a.getDrawable(S.BitmapDrawable_src);
-            int gravity = a.getInt(S.BitmapDrawable_gravity, android.view.Gravity.FILL);
-            int tile = a.getInt(S.BitmapDrawable_tileMode, -1);
             Tint tint = Tint.of(a, S.BitmapDrawable_tint, S.BitmapDrawable_tintMode);
-            float alpha = a.getFloat(S.BitmapDrawable_alpha, 1f);
-            boolean aa = a.getBoolean(S.BitmapDrawable_antialias, false);
+            Drawable made = src;
+            if (src instanceof BitmapDrawable) {
+                BitmapDrawable d = new BitmapDrawable(r, ((BitmapDrawable) src).getBitmap());
+                made = d;
+                if (a.hasValue(S.BitmapDrawable_mipMap)) d.setMipMap(a.getBoolean(S.BitmapDrawable_mipMap, false));
+                d.setAutoMirrored(a.getBoolean(S.BitmapDrawable_autoMirrored, false));
+                d.meglerBaseAlpha(a.getFloat(S.BitmapDrawable_alpha, 1));
+                d.setAntiAlias(a.getBoolean(S.BitmapDrawable_antialias, d.hasAntiAlias()));
+                d.setFilterBitmap(a.getBoolean(S.BitmapDrawable_filter, d.isFilterBitmap()));
+                d.setDither(a.getBoolean(S.BitmapDrawable_dither, d.getPaint().isDither()));
+                d.setGravity(a.getInt(S.BitmapDrawable_gravity, android.view.Gravity.FILL));
+                /* (tileMode for both ways, then one for each; "disabled" is -1.) */
+                int both = a.getInt(S.BitmapDrawable_tileMode, -2), x = a.getInt(S.BitmapDrawable_tileModeX, both), y = a.getInt(S.BitmapDrawable_tileModeY, both);
+                d.setTileModeXY(tile(x), tile(y));
+            }
             a.recycle();
             skip(p);
-            if (src instanceof BitmapDrawable) {
-                BitmapDrawable bd = new BitmapDrawable(r, ((BitmapDrawable) src).getBitmap());
-                bd.setGravity(gravity);
-                bd.setAntiAlias(aa);
-                if (tile >= 0) { Shader.TileMode m = tile == 1 ? Shader.TileMode.REPEAT : tile == 2 ? Shader.TileMode.MIRROR : Shader.TileMode.CLAMP; bd.setTileModeXY(m, m); }
-                if (alpha != 1f) bd.setAlpha(Math.round(alpha * 255));
-                return Tint.apply(tint, bd, bd.getState());
+            return made == null ? null : Tint.apply(tint, made, made.getState());
+        }
+        case "nine-patch": {
+            TypedArray a = attrs(r, t, set, S.NinePatchDrawable);
+            Drawable src = a.getDrawable(S.NinePatchDrawable_src);
+            Tint tint = Tint.of(a, S.NinePatchDrawable_tint, S.NinePatchDrawable_tintMode);
+            if (src instanceof NinePatchDrawable) {
+                NinePatchDrawable d = (NinePatchDrawable) src.mutate();
+                src = d;
+                d.setDither(a.getBoolean(S.NinePatchDrawable_dither, false));
+                d.setAutoMirrored(a.getBoolean(S.NinePatchDrawable_autoMirrored, false));
+                d.meglerBaseAlpha(a.getFloat(S.NinePatchDrawable_alpha, 1));
             }
+            a.recycle();
+            skip(p);
             return src == null ? null : Tint.apply(tint, src, src.getState());
         }
         case "inset": {
@@ -361,6 +379,7 @@ public final class ResInflate {
         if (v.type == TypedValue.TYPE_FLOAT) return v.getFloat();
         return def;
     }
+    private static Shader.TileMode tile(int mode) { return mode == 0 ? Shader.TileMode.CLAMP : mode == 1 ? Shader.TileMode.REPEAT : mode == 2 ? Shader.TileMode.MIRROR : null; }
     /** Skip to the end of the current element. */
     static void skip(XmlPullParser p) throws Exception {
         int depth = p.getDepth(), t;

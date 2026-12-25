@@ -10,6 +10,9 @@ public class BitmapDrawable extends Drawable {
     private int mGravity = android.view.Gravity.FILL, mTargetDensity = android.util.DisplayMetrics.DENSITY_DEFAULT;
     private Shader.TileMode mTileX, mTileY;
     private boolean mRebuildShader, mAutoMirrored;
+    private float mBaseAlpha = 1; // the XML's own, under the alpha it is given
+    /** Megler: its XML's alpha, which what sets its alpha later (a view that fades) does not take away. */
+    public void meglerBaseAlpha(float a) { mBaseAlpha = a; invalidateSelf(); }
     private final Rect mDst = new Rect();
 
     public BitmapDrawable() {}
@@ -69,7 +72,7 @@ public class BitmapDrawable extends Drawable {
         o.setAlpha(mBitmap != null && !mBitmap.hasAlpha() ? mPaint.getAlpha() / 255f : 0f);
     }
     @Override public int getOpacity() {
-        return mGravity != android.view.Gravity.FILL || mBitmap == null || mBitmap.hasAlpha() || mPaint.getAlpha() < 255 ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE;
+        return mGravity != android.view.Gravity.FILL || mBitmap == null || mBitmap.hasAlpha() || mPaint.getAlpha() < 255 || mBaseAlpha < 1 ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE;
     }
     /*
      * Tiled, or with a shader an app gave its paint, the bounds are filled with the paint; else the bitmap is drawn where its gravity has it. A tile
@@ -82,6 +85,8 @@ public class BitmapDrawable extends Drawable {
                 : new BitmapShader(mBitmap, mTileX == null ? Shader.TileMode.CLAMP : mTileX, mTileY == null ? Shader.TileMode.CLAMP : mTileY));
             mRebuildShader = false;
         }
+        final int alpha = mPaint.getAlpha();
+        if (mBaseAlpha != 1) mPaint.setAlpha((int) (alpha * mBaseAlpha + 0.5f));
         boolean tinted = meglerTintOn(mPaint), mirrored = mirrored();
         if (mTileX == null && mTileY == null) android.view.Gravity.apply(mGravity, getIntrinsicWidth(), getIntrinsicHeight(), getBounds(), mDst);
         else mDst.set(getBounds());
@@ -103,6 +108,7 @@ public class BitmapDrawable extends Drawable {
         }
         if (mirrored) c.restore();
         if (tinted) mPaint.setColorFilter(null);
+        if (mBaseAlpha != 1) mPaint.setAlpha(alpha);
     }
     /*
      * The constant state: the bitmap with its gravity, tiling, density, alpha, the paint's flags and the tint, as Android's
@@ -117,12 +123,13 @@ public class BitmapDrawable extends Drawable {
         private final Bitmap mBitmap;
         private final int mGravity, mDensity, mAlpha;
         private final Shader.TileMode mTileX, mTileY;
+        private final float mBaseAlpha;
         private final boolean mAntiAlias, mFilter, mDither, mAutoMirrored;
         private final Xfermode mXfermode;
         private final android.content.res.ColorStateList mTint;
         private final BlendMode mTintMode;
         BitmapState(BitmapDrawable d) {
-            mBitmap = d.mBitmap; mGravity = d.mGravity; mDensity = d.mTargetDensity; mAlpha = d.mPaint.getAlpha();
+            mBitmap = d.mBitmap; mGravity = d.mGravity; mDensity = d.mTargetDensity; mAlpha = d.mPaint.getAlpha(); mBaseAlpha = d.mBaseAlpha;
             mTileX = d.mTileX; mTileY = d.mTileY;
             mAntiAlias = d.mPaint.isAntiAlias(); mFilter = d.mPaint.isFilterBitmap(); mDither = d.mPaint.isDither();
             mXfermode = d.mPaint.getXfermode(); mAutoMirrored = d.mAutoMirrored;
@@ -142,6 +149,7 @@ public class BitmapDrawable extends Drawable {
             c.mPaint.setFilterBitmap(mFilter);
             c.mPaint.setDither(mDither);
             c.mPaint.setAlpha(mAlpha);
+            c.mBaseAlpha = mBaseAlpha;
             c.mTintList = mTint;
             c.mTintMode = mTintMode;
             return c;
