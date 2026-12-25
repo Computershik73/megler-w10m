@@ -162,6 +162,12 @@ final class Bitmaps {
         ByteBuffer bytes = ByteBuffer.allocate(8);
         a.copyPixelsToBuffer(bytes);
         is(bad, "the alpha alone", "4x2 ALPHA_8 320 alpha mutable ff 0 80 " + hex(BLACK), say(a) + " " + hex(bytes.get(0) & 255) + " " + hex(bytes.get(3) & 255) + " " + hex(bytes.get(4) & 255) + " " + hex(a.getPixel(1, 0)));
+        // (A colour put into one of alpha alone is read back as black of that alpha, by both ways of reading.)
+        final Bitmap mask = Bitmap.createBitmap(3, 2, ALPHA);
+        mask.setPixel(1, 1, 0x80ff8000);
+        final int[] masked = new int[6];
+        mask.getPixels(masked, 0, 3, 0, 0, 3, 2);
+        is(bad, "a colour in one of alpha", "80000000 80000000 0", hex(mask.getPixel(1, 1)) + " " + hex(masked[4]) + " " + hex(masked[0]));
         is(bad, "the alpha of one without any", "ff", hex(four(RGB, true).extractAlpha().getPixel(3, 0) >>> 24));
         Bitmap square = Bitmap.createBitmap(20, 10, ARGB);
         square.eraseColor(RED);

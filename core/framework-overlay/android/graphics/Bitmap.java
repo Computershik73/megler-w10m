@@ -381,7 +381,8 @@ public final class Bitmap implements android.os.Parcelable {
         checkPixels("getPixel");
         checkPixel(x, y);
         meglerTraceRead(this, "getPixel");
-        return megler.Gfx.bmGetPixel(mNative, x, y);
+        final int c = megler.Gfx.bmGetPixel(mNative, x, y);
+        return mConfig == Config.ALPHA_8 ? c & 0xFF000000 : c;       // (of alpha alone: black)
     }
     public Color getColor(int x, int y) { return Color.valueOf(getPixel(x, y)); }
     public void setPixel(int x, int y, int c) {
@@ -396,6 +397,7 @@ public final class Bitmap implements android.os.Parcelable {
         if (w == 0 || h == 0) return;
         checkPart(x, y, w, h, offset, stride, px);
         meglerPixels(px, offset, stride, x, y, w, h);
+        if (mConfig == Config.ALPHA_8) for (int r = 0; r < h; r++) for (int k = offset + r * stride, end = k + w; k < end; k++) px[k] &= 0xFF000000;
     }
     /** Megler: the pixels of a bitmap of any config, one the graphics processor alone holds on Android too. */
     public void meglerPixels(int[] px, int offset, int stride, int x, int y, int w, int h) {
