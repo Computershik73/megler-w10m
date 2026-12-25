@@ -177,6 +177,7 @@ struct mg_lib {
     size_t island_size[2], island_used[2], island_committed[2];
 
     bool relocated, sealed, inited, initing;
+    bool gone;                 /* its process has ended and its image with it (mg_ld_unload_scope): nothing is to be looked for in it */
     bool debug_listed;         /* in the linker's list of libraries (mg_ld_debug.c) */
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */

@@ -2438,8 +2438,22 @@ bool mg_ld_init(mg_lib *lib)
 
 /* ---------------------------------------------------------------- queries */
 
+bool mg_ld_loading_here(void) { return *(volatile u32 *)&g_load_owner == mg_thread_self_id(); }
+void mg_ld_loading_left(void)
+{
+    if (!mg_ld_loading_here()) return;
+    /* (However deep: a constructor's own dlopen runs constructors. What the lock keeps is whole while one runs, as such a dlopen needs it to be. And what a
+       load in the middle of its relocation has set, where a resolver of an IFUNC's ran, is nobody's any more.) */
+    g_place.active = false;
+    g_load_guest = NULL;
+    g_load_root = NULL;
+    g_load_depth = 1;
+    load_unlock();
+}
+
 void *mg_ld_sym(mg_lib *lib, const char *name)
 {
+    if (lib && lib->gone) return NULL;
     u32 gh = gnu_hash(name), sh = sysv_hash(name);
     const ElfW(Sym) *s;
     mg_lib *l;
@@ -2472,6 +2486,8 @@ void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in)
 
 void *mg_ld_sym_deep(mg_lib *lib, const char *name, mg_lib **found_in)
 {
+    /* (A handle of an ended process's: ART asks each library of a loader for a native method by it.) */
+    if (lib && lib->gone) return NULL;
     u32 gh = gnu_hash(name), sh = sysv_hash(name);
     int i;
     for (i = 0; i < lib->nscope; i++) {
@@ -2557,6 +2573,7 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max)
         if (prev) prev->so.next = next ? &next->so : NULL;
 #endif
         if (g_libs_tail == l) g_libs_tail = prev;
+        l->gone = true;
         out[n++] = l;
     }
     mg_lock_release(&g_lock);

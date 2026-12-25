@@ -9,6 +9,8 @@ final class Lib {
     static native int threadOwn();
     static native void exitSoon(int status);
     static native int hold();
+    static native int ask();
+    static native void stay();
     static native int statmKb();
     static native int named(String name);
     static native void crashSoon(int how);

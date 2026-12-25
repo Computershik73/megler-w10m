@@ -39,7 +39,7 @@ enum {
     J_SetStaticField0 = 154, J_NewString = 163, J_GetStringLength = 164, J_NewStringUTF = 167,
     J_GetStringUTFLength = 168, J_GetArrayLength = 171, J_NewObjectArray = 172, J_GetObjectArrayElement = 173,
     J_SetObjectArrayElement = 174, J_NewPrimArray0 = 175, J_GetPrimArrayRegion0 = 199, J_SetPrimArrayRegion0 = 207,
-    J_RegisterNatives = 215, J_GetStringRegion = 220, J_GetStringUTFRegion = 221,
+    J_RegisterNatives = 215, J_MonitorExit = 218, J_GetStringRegion = 220, J_GetStringUTFRegion = 221,
     J_GetPrimitiveArrayCritical = 222, J_ReleasePrimitiveArrayCritical = 223, J_NewWeakGlobalRef = 226, J_DeleteWeakGlobalRef = 227, J_ExceptionCheck = 228,
     J_NewDirectByteBuffer = 229, J_GetDirectBufferAddress = 230, J_GetDirectBufferCapacity = 231,
 };
@@ -163,6 +163,7 @@ static char *g_app_libraries, *g_app_library_hosts;
 /* The driver's start, put off until ART is needed (mg_artvm_prepare). */
 static struct {
     bool routed, starting, failed, app;
+    mg_addr art_lo, art_hi;            /* libart.so, where it lies */
     bool fill_standins;                /* an app of the platform's own: Megler's stand-ins give their names to Android 9's */
     char *apk;                         /* the app's APK, the first the driver adds once the app follows (its host path) */
     char *root;
@@ -987,6 +988,7 @@ void mg_artvm_hot_rest(bool rest)
  */
 int mg_dvm_loader_scope(mg_jobj *loader);
 int mg_dvm_library_scope(int scope);
+static void loading_in(int scope);
 static int library_scope_enter(void *env, void *loader)
 {
     mg_jobj *o = loader ? mg_artvm_handle(loader) : NULL;
@@ -1002,24 +1004,46 @@ static int library_scope_enter(void *env, void *loader)
         }
         o = r.l;
     }
+    loading_in(scope);
     return mg_ld_set_scope(scope > 0 ? scope : 0);
 }
-static void library_scope_leave(int previous) { mg_ld_set_scope(previous); }
+static void library_scope_leave(int previous)
+{
+    /* (Its JNI_OnLoad comes next, in the same native method: in its process's scope too, which that method's end leaves, native_scope_leave.) */
+    if (!mg_gthread_self()->loading) mg_ld_set_scope(previous);
+}
 
 /*
  * The linker's scope around every native method's call (ART's JniMethodStart and its end: tools/android9-art/patch-art.py,
  * "jniscope"), by the loader of the method's class, as Megler's runtime sets it (dvm/mg_dvm_interp.c): a scope loader's
  * object (its address; the collector never moves one) is known from openApk under ART (mg_artvm_note_scope_loader), any
  * other is the app's own, scope 0. The scope before is kept on a stack of the thread's own for the call's end.
+ *
+ * And a call of the code of one of the app's other processes is counted for as long as it is under way, whatever it calls
+ * (mg_bionic_process_code): the end of that process waits for it before the libraries go (process_end_main). Not counted, a
+ * thread was seen there only while its scope was the process's -- not in what the call made Java do, nor in a library's
+ * JNI_OnLoad, which ART calls in Runtime.nativeLoad, a method of the boot class path's -- and the library went from under it.
  */
 #define SCOPED_LOADERS 32
 static void *g_scope_loader[SCOPED_LOADERS];  /* by scope: its loader's object, as ART has it */
 static MG_THREAD_LOCAL int t_scope_stack[64];
 static MG_THREAD_LOCAL int t_scope_depth;
+static MG_THREAD_LOCAL u16 t_scope_counted[64]; /* the process each is counted in, 0 for none, and what else is to be known of the call: */
+#define COUNT_LOADING 0x8000                   /* counted by its library's loading */
+#define COUNT_REFUSED 0x4000                   /* of a process that has ended: no native code is found for it */
+#define COUNT_SCOPE 0xFF
 /* Whether the native method running is one of the boot class path's, of no loader; kept with the scope on that stack. */
 static MG_THREAD_LOCAL bool t_platform_native;
 #define SCOPE_PLATFORM_NATIVE 0x40000000
-#define ART_THREAD_NATIVE 91 /* art/runtime/thread_state.h: kNative */
+int mg_artvm_thread_state(const mg_gthread *t)
+{
+    /* (Bionic's TLS slot 7, TLS_SLOT_ART_THREAD_SELF: the thread's art::Thread, which begins with flags and state, 16 bits each.) */
+    const volatile u16 *self;
+    if (!P.art_hi || !t->tp || !(self = (const volatile u16 *)t->tp[7])) return 0;
+    return self[1];
+}
+bool mg_artvm_is_code(mg_addr a) { return a >= P.art_lo && a < P.art_hi; }
+
 bool mg_artvm_in_platform_native(void)
 {
     /*
@@ -1029,7 +1053,7 @@ bool mg_artvm_in_platform_native(void)
      */
     const u16 *const *env;
     if (!t_platform_native || !(env = (const u16 *const *)mg_artvm_env())) return false;
-    return env[1] && env[1][1] == ART_THREAD_NATIVE;
+    return env[1] && env[1][1] == MG_ART_NATIVE;
 }
 /* The loader of the outermost frame of an exception's backtrace that is an app's or a service's code (MeglerThrowableLoader),
    or NULL: none such, or libcore has dropped the backtrace. */
@@ -1046,25 +1070,86 @@ void mg_artvm_note_scope_loader(mg_jobj *loader, int scope)
     if (scope <= 0 || scope >= SCOPED_LOADERS || !env || !A.object_address || !loader) return;
     g_scope_loader[scope] = MG_GFN(f_p_er, A.object_address)(env, mg_artvm_ref(loader));
 }
-static void native_scope_enter(void *loader)
+static int native_scope_enter(void *loader)
 {
-    int scope = 0, i, previous;
+    int scope = 0, i, previous, ended = 0;
     if (loader)
         for (i = 1; i < SCOPED_LOADERS; i++)
             if (g_scope_loader[i] == loader) { scope = i; break; }
     previous = mg_ld_set_scope(scope);
-    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) t_scope_stack[t_scope_depth] = previous | (t_platform_native ? SCOPE_PLATFORM_NATIVE : 0);
+    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) {
+        t_scope_stack[t_scope_depth] = previous | (t_platform_native ? SCOPE_PLATFORM_NATIVE : 0);
+        t_scope_counted[t_scope_depth] = 0;
+        if (scope && mg_bionic_process_pid(scope)) {
+            mg_bionic_process_code(scope, 1);
+            t_scope_counted[t_scope_depth] = (u16)scope;
+        }
+    }
+    /* (Asked once it is counted: the process's end says so first and looks at the counts then.) */
+    if (scope && mg_bionic_scope_ended(scope)) {
+        ended = 1;
+        if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) t_scope_counted[t_scope_depth] |= COUNT_REFUSED;
+    }
     t_scope_depth++;
     t_platform_native = !loader;
+    return ended;
 }
 static void native_scope_leave(void)
 {
     if (t_scope_depth <= 0) return;
     t_scope_depth--;
     if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) {
+        const u16 counted = t_scope_counted[t_scope_depth];
+        if (counted & COUNT_SCOPE) mg_bionic_process_code(counted & COUNT_SCOPE, -1);
+        if (counted & COUNT_LOADING) mg_bionic_process_loading(counted & COUNT_SCOPE, -1);
         mg_ld_set_scope(t_scope_stack[t_scope_depth] & ~SCOPE_PLATFORM_NATIVE);
         t_platform_native = (t_scope_stack[t_scope_depth] & SCOPE_PLATFORM_NATIVE) != 0;
     }
+}
+/* The native method running (Runtime.nativeLoad) loads a library of the process of `scope` (library_scope_enter): counted in it to its end. */
+static void loading_in(int scope)
+{
+    const int at = t_scope_depth - 1;
+    if (scope <= 0 || at < 0 || at >= (int)MG_COUNT(t_scope_counted) || t_scope_counted[at] || !mg_bionic_process_pid(scope)) return;
+    mg_bionic_process_code(scope, 1);
+    t_scope_counted[at] = (u16)(scope | COUNT_LOADING);
+    mg_bionic_process_loading(scope, 1);
+}
+/* For JavaVMExt::FindCodeForNativeMethod (patch-art.py, MeglerCallRefused): the pid of the process whose native method the thread is in, where that was refused. */
+static int call_refused(void)
+{
+    const int at = t_scope_depth - 1;
+    if (at < 0 || at >= (int)MG_COUNT(t_scope_counted) || !(t_scope_counted[at] & COUNT_REFUSED)) return 0;
+    return mg_bionic_process_pid(t_scope_counted[at] & COUNT_SCOPE);
+}
+
+bool mg_artvm_monitor_exit(mg_jobj *o)
+{
+    void *const env = live_env();
+    bool ok;
+    if (!env || !o) return false;
+    ok = MG_GFN(i32 (*)(void *, jref), FN(env, J_MonitorExit))(env, mg_artvm_ref(o)) == 0;
+    if (exc(env)) exc_clear(env);                 /* (IllegalMonitorStateException) */
+    return ok;
+}
+
+/*
+ * The calling thread is about to stop for good, its process ended (bionic/mg_libc_misc.c, process_thread_end): true where ART knows nothing of
+ * it any more and it may end -- it never did, or it is detached now, in native code with none of Java's below it (kNative, no call of a native
+ * method under way). A thread with Java's frames stays, and waits: a collection reads them.
+ */
+bool mg_artvm_leave(const mg_gthread *t)
+{
+    const int state = mg_artvm_thread_state(t);
+    void *env;
+    if (!state) return true;
+    if (state != MG_ART_NATIVE || t_scope_depth > 0 || !A.vm || !(env = live_env())) return false;
+    /* (An exception it left goes with it: ART would hand it to the handler of uncaught ones, the app's.) */
+    MG_GFN(f_w_e, FN(env, J_ExceptionClear))(env);
+    unpin_all(env);
+    MG_GFN(i32 (*)(void *), VMFN(A.vm, V_DetachCurrentThread))(A.vm);
+    t_env = NULL;
+    return mg_artvm_thread_state(t) == 0;
 }
 
 /*
@@ -4252,6 +4337,10 @@ static bool create_vm(void)
        (bionic/mg_libc_misc.c, mg_signal_runtime_fault; tools/android9-art/sigchain.cc). Its handlers are there once the
        runtime's fault manager is made (Runtime::Init); before that it takes no fault. */
     if (art) mg_signal_set_runtime_handler((mg_addr)mg_ld_sym(art, "MeglerHandleFault"));
+    if (art) {
+        P.art_lo = (mg_addr)mg_ld_lib_base(art);
+        P.art_hi = P.art_lo + (mg_addr)mg_ld_lib_span(art);
+    }
     if (art) A.set_app_loader = (mg_addr)mg_ld_sym(art, "MeglerSetAppLoader");
     /*
      * A Java thread's stack: STACK_EXTRA_KB more than it asks for, not ART's 1 MB (tools/android9-art/patch-art.py,
@@ -4279,8 +4368,14 @@ static bool create_vm(void)
             *enter = (void *)library_scope_enter;
             *leave = (void *)library_scope_leave;
         }
-        enter = (void **)mg_ld_sym(art, "MeglerNativeScopeEnter");
+        /* (By its older name it answers nothing: libraries of ART's built before 2026-12-25.) */
+        enter = (void **)mg_ld_sym(art, "MeglerNativeCallBegins");
+        if (!enter) enter = (void **)mg_ld_sym(art, "MeglerNativeScopeEnter");
         leave = (void **)mg_ld_sym(art, "MeglerNativeScopeLeave");
+        {
+            void **refused = (void **)mg_ld_sym(art, "MeglerCallRefused");
+            if (refused) *refused = (void *)call_refused;
+        }
         {
             void **find = (void **)mg_ld_sym(art, "MeglerFindNative");
             if (find) *find = (void *)find_native;
@@ -4493,6 +4588,10 @@ bool mg_artvm_start(void *vm, void *env) { (void)vm; (void)env; return false; }
 bool mg_artvm_on(void) { return false; }
 bool mg_artvm_routed(void) { return false; }
 bool mg_artvm_flagged(void) { return false; }
+int mg_artvm_thread_state(const mg_gthread *t) { (void)t; return 0; }
+bool mg_artvm_is_code(mg_addr a) { (void)a; return false; }
+bool mg_artvm_monitor_exit(mg_jobj *o) { (void)o; return false; }
+bool mg_artvm_leave(const mg_gthread *t) { (void)t; return true; }
 bool mg_artvm_presumed(void) { return false; }
 void mg_artvm_set_root(const char *root)
 {

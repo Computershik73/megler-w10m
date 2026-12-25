@@ -8837,6 +8837,9 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: instance 1 bump=1,2 pid-own=true native-pid-same=true isolated=1 thread-own=1", 0, 120) >= 0);
     CHECK(wait_line("I/IsoprocTest: pids-differ=true", 0, 60) >= 0);
     CHECK(wait_line("I/IsoprocTest: held true true", 0, 60) >= 0);
+    /* "1" then has four threads in the machine's own code all the time (JNI's FindClass and GetMethodID) and three of Java's: its end stops each where
+       it holds nothing of the machine's, and what the app collects after it is collected. Chrome 159 stood still for good at that. */
+    CHECK(wait_line("I/IsoprocTest: busy true", 0, 60) >= 0);
     /* Its /proc/self/statm is its own memory -- the 4 MB it holds -- not the whole app's (Chrome's renderer, 0.1.0.806). */
     CHECK(wait_line("I/IsoprocTest: statm own=true apart=true", 0, 60) >= 0);
     /* Its cmdline is its own name, by /proc/self and by its pid (both: 3), and the app's process's the package's. */
@@ -8845,6 +8848,11 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: by path 0=1 1=1 app=1 and again 0=2 app=2", 0, 60) >= 0);
     exit_at = wait_line("guest: _exit(7) by the process of scope ", 0, 60);
     CHECK(exit_at >= 0);
+    /* A library of its was in its JNI_OnLoad then: its thread stops there and lets go of what every loading holds. A native method called after is refused, on the
+       main thread with the message that called it, and so is another library. */
+    CHECK(wait_line("I/IsoprocTest: after its process's end, refused: true", 0, 60) >= 0);
+    CHECK(wait_line("has ended: a message whose code called into it (", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: a library after its process's end, refused: true", 0, 60) >= 0);
     CHECK(wait_line("I/Megler: process megler.test.isoproc:sandboxed:megler.test.isoproc.Renderer:1 (pid ", 0, 60) >= 0
           && find_line("ends: its code called exit(7)", 0) >= 0);
     CHECK(wait_line("I/IsoprocTest: instance 1 disconnected", 0, 60) >= 0);
@@ -8876,22 +8884,37 @@ static int run_isoproc(void)
     CHECK(wait_line("guest: abort() (signal 6) in the process of scope ", 0, 60) >= 0);
     CHECK(wait_line(":c1 (pid ", 0, 60) >= 0 && find_line("ends: signal 6 ended it (a fatal fault in its code, or its abort)", 0) >= 0);
     CHECK(wait_line("I/IsoprocTest: crasher 1 disconnected; main bump=6", 0, 60) >= 0);
+    /* And in the JNI_OnLoad of a library just being loaded, and in a constructor: what that holds is let go of, for the app loads one below. */
+    CHECK(wait_line("guest: _exit(5) by the process of scope ", 0, 60) >= 0);
+    CHECK(wait_line("ended as a library of its was being loaded: Runtime's monitor is let go of (held 1 times)", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: crasher 2 disconnected; main bump=7", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: crasher 3 disconnected; main bump=8", 0, 60) >= 0);
+    CHECK(wait_line("guest: _exit(6) by the process of scope ", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: crasher 4 disconnected; main bump=9", 0, 60) >= 0);
     CHECK(running());
     /* One more posts a message of its code to the main thread and _exits before it is due: the message is not run, the app goes on. */
     CHECK(wait_line("I/IsoprocTest: poster disconnected", 0, 60) >= 0);
     CHECK(wait_line(":p (pid ", 0, 60) >= 0);
     CHECK(wait_line("has ended: a message of its code (megler.test.isoproc.Renderer$", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: collected", 0, 60) >= 0);
+    CHECK(wait_line("I/IsoprocTest: loaded after it: 7", 0, 60) >= 0);
+    /* (Four times: the slow library's, those of the three that ended in the loading of one.) */
+    {
+        int at3 = -1, left = 0;
+        while ((at3 = find_line("ended as a library of its was being loaded: Runtime's monitor is let go of (held 1 times)", at3 + 1)) >= 0) left++;
+        CHECK(left == 4);
+    }
     CHECK(wait_line("I/IsoprocTest: done", 0, 60) >= 0);
     CHECK(wait_line("an ended process's message ran", 0, 1) < 0);
     /*
      * Each ended process gave back what it held: its threads stopped (the four it made, and the one that _exited), its copies of
-     * the two libraries unloaded, the 4 MB it mapped unmapped, its exit function and thread key forgotten -- the app's own exit,
-     * below, would have called that exit function in unmapped code.
+     * the two libraries unloaded (three in "1", which loads another as it ends), the 4 MB it mapped unmapped, its exit function
+     * and thread key forgotten -- the app's own exit, below, would have called that exit function in unmapped code.
      */
     {
         int k, from = 0, given = 0;
-        /* (Twenty-seven end: "1" and "0", which held all that, "0" again, the chain's, the two throwers and the two crashers, which held nothing.) */
-        for (k = 0; k < 32 && given < 2; k++) {
+        /* (Thirty end: "1" and "0", which held all that, "0" again, the chain's, the two throwers and the five crashers, which held nothing.) */
+        for (k = 0; k < 36 && given < 2; k++) {
             int at2 = wait_line(" ended: ", from, 60), stopped = -1, ended = -1, libs = -1, lib_mb = -1, mapped_mb = -1, own_mb = -1, calls = -1,
                 keys = -1;
             const char *l = strstr(line_at(at2), " ended: ");
@@ -8905,7 +8928,7 @@ static int run_isoproc(void)
                 say("  an ended process: %d threads stopped (%d ended), %d libraries, %d MB of mappings, %d of reservations, %d calls and %d keys"
                     " forgotten", stopped, ended, libs, mapped_mb, own_mb, calls, keys);
                 CHECK(ended == 0);
-                if (stopped >= 4 && libs == 2 && mapped_mb >= 4 && calls >= 1 && keys >= 1) given++;
+                if (stopped >= 4 && libs >= 2 && mapped_mb >= 4 && calls >= 1 && keys >= 1) given++;
             }
         }
         CHECK(given == 2);

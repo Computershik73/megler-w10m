@@ -6665,6 +6665,53 @@ spinning -- and each end stops them and gives it all back, and the app's own
 exit runs none of it; then twenty more processes are bound, asked and let go
 one after another, each a fresh one.
 
+Where a thread of such a process stops, it holds nothing the others need
+(`mg_process_may_stop`, since 2026-12-25). On Android the process's Java machine
+goes with it; here there is one machine for all of them, and a thread that ART
+counts as running (`kRunnable`) is one its next collection waits for. Chrome 159
+under qemu stood still for good, four times of four, once its renderers started
+in 17 ms rather than 1.7 s (their library shown from its file): one let go of as
+it started had a thread in ART's `FindMethodID`, called by its `JNI_OnLoad`, and
+that is where it was stopped. So in the middle of code a thread stops only in the
+process's own copies of its libraries, never in `libart.so` or another library all
+the processes share, and only out of a call from Java or as a thread that is none
+of Java's (`kNative`); in a wait, where it is one of its libraries' or of Java's --
+`Object.wait`, `Thread.sleep`, a monitor --, not one of ART's own for a lock, for
+the end of a collection or for the go-ahead after it (told by the thread's state
+and by whose code made the futex call). Any other goes on, and is asked again a
+millisecond later; where that went on for a second, 20 times a second. A Java thread
+that only computes is so never stopped; it goes on for as long as it runs. A thread that
+stops while it loads a library lets go of what that holds, the loader's lock in a
+constructor and the monitor of the one `java.lang.Runtime` in a `JNI_OnLoad`, for every
+later `System.loadLibrary` needs both (`process_loading_left`); so does one that ends its
+process there itself, a renderer's that runs out of memory as it starts. Nothing is
+loaded for a process any more once it has ended (`mg_bionic_load_refused`).
+
+A thread that so goes on is not lost sight of. A call of the process's native code is
+counted on its thread (`mg_bionic_process_code`) with whatever it calls, Java's
+`Object.wait` among it, and so is the loading of a library from its `dlopen` to the end
+of its `JNI_OnLoad`; the end of the process waits for the counts before the libraries
+go. Under ART they are kept at the two places ART tells Megler of
+(`MeglerNativeCallBegins` and `MeglerNativeScopeLeave`, `tools/android9-art/patch-art.py`):
+before 2026-12-25 only Megler's own runtime kept them, and ART's threads were seen only
+while the linker's scope on them was the process's. A Java thread is the process's
+whose code starts it there too (`java_home`, `mg_pthread.c`), and one with a call of the
+ended process's native code on its stack stops wherever it may. A native method called
+after the end is refused with an `IllegalStateException` that says so, which the main
+loop knows and drops with the message that made the call (`megler.Processes`): Megler's own
+runtime throws it before the call, ART as it looks for the method's code, which it
+forgets as such a call begins.
+
+On Windows a thread the process made ends where it stops, and gives its stack back.
+Where ART has it in its list it is detached first; one that cannot be, with Java's
+frames on its stack, waits instead (`mg_artvm_leave`), for ART's next collection reads
+that stack, and only what it uses of it stays.
+
+`isoproc` has four threads call JNI's `FindClass` and `GetMethodID` without end as their
+process ends, a Java thread in a native method that does not come back, and a library
+in the middle of a `JNI_OnLoad`, and processes that end in a `JNI_OnLoad`, in a constructor, and during a
+`JNI_OnLoad` that never ends; then three collections, and a library loaded by the app.
+
 On 0.1.0.769 Chrome ran its New Tab Page for the whole two and a half minutes
 it was given, where 765 ended in one: seven of its processes ended and gave
 back what they held (101 MB of library and 6 MB of mappings each that had

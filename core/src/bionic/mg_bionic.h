@@ -269,11 +269,16 @@ typedef struct mg_gthread {
     /*
      * The end of the process whose code it runs (mg_bionic_end_process): scope_now is its linker scope as it is at each moment
      * (mg_ld_scope_ptr, the thread's own variable, which a native method's call changes), park says the thread is to stop
-     * for good at its next look (mg_signals_check), parked that it has, and waiting that it is in one of the waits that
-     * look when they end (mg_gwait, mg_gsleep, a wait for descriptors): such a thread goes back to no guest code.
+     * for good at its next look (mg_signals_check) where it may (mg_process_may_stop), parked that it has, and waiting that it
+     * is in one of the waits that look when they end (mg_gwait, mg_gsleep, a wait for descriptors): 1, such a thread goes back
+     * to no guest code; 2, one that may not stop for good there. futex_from is whose code made the futex system call it is in.
      */
     volatile int *scope_now;
     volatile i32 park, parked, waiting;
+    mg_addr futex_from;
+    /* The libraries of the app's other processes Java loads on it now, from the dlopen to the end of the JNI_OnLoad (Runtime.nativeLoad, called
+       with Runtime's monitor held): as it stops for good in the middle of one, that is let go of. */
+    int loading;
     /* Stopped with the rest of the process's threads, for a tracer or SIGSTOP, where it looked (mg_proc.c). */
     volatile i32 proc_stopped;
     /* Its end begun (mg_signals_thread_gone, under the signals' pump's lock): no signal's pump or kick reaches it any more. */
@@ -414,11 +419,19 @@ bool mg_signal_runtime_fault(mg_fault *f);
 void mg_signal_runtime_counts(u32 *nulls, u32 *others);
 /* (mg_proc.c's: the app's threads are to stop where they look, for a tracer or SIGSTOP.) */
 extern volatile i32 mg_proc_stop_all;
+/* Whether the calling thread (`t`), of an ended process, may stop for good where it is: mg_libc_misc.c. */
+bool mg_process_may_stop(const mg_gthread *t);
+/* What t->waiting is to say of a wait of the calling thread's (`t`): 1, or 2 where it may not stop for good in it. */
+i32 mg_process_waits_as(const mg_gthread *t);
+static inline bool mg_signals_sent(const mg_gthread *t)
+{
+    return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0;
+}
+/* Whether the calling thread (`t`) has something to look at (mg_signals_check). */
 static inline bool mg_signals_ready(const mg_gthread *t)
 {
     /* (A stop is for a thread that runs: one in a wait of the layer's is as good as stopped, and stops where the wait ends.) */
-    return ((u32)t->sig_pending & ~t->sig_blocked) != 0 || ((u32)t->sig_pending_rt & ~t->sig_blocked_rt) != 0 || (t->park && !t->parked) ||
-           (mg_proc_stop_all && !t->proc_stopped && !t->waiting);
+    return mg_signals_sent(t) || (t->park && !t->parked && mg_process_may_stop(t)) || (mg_proc_stop_all && !t->proc_stopped && !t->waiting);
 }
 /*
  * signalfd's side of the signals (mg_libc_io.c reads them, mg_libc_misc.c keeps them). Masks are of signals 1 to 64, bit
@@ -843,6 +856,12 @@ void mg_bionic_end_process(int ld_scope);
 bool mg_bionic_scope_ended(int ld_scope);
 /* A native method of the classes of the isolated process of `ld_scope` is called on this thread (+1), or has returned (-1). */
 void mg_bionic_process_code(int ld_scope, int delta);
+/* A library of that process is loaded for Java by the calling thread from now on (1), or is no more (-1): from the dlopen to the end of its JNI_OnLoad (Runtime.nativeLoad). */
+void mg_bionic_process_loading(int ld_scope, int delta);
+/* Whether the process whose library the calling thread is about to load has ended: it is not loaded any more. */
+bool mg_bionic_load_refused(void);
+/* The process of the scope ended in the middle of such a loading, on the calling thread, which goes no further: Runtime's monitor is to be let go of. */
+extern void (*mg_process_loading_left_hook)(int ld_scope);
 /* The thread keys that process made, or whose destructors are in `libs`, deleted (mg_pthread.c); how many. */
 int mg_pthread_forget_keys(int ld_scope, mg_lib *const *libs, int n);
 /* The app's mappings that code of `libs` made, unmapped whole (an ended process's: mg_bionic_end_process); the bytes. */

@@ -69,6 +69,8 @@ public class Main extends Activity {
                     Log.i(T, "pids-differ=" + (!pids.get("0").equals(pids.get("1"))));
                     // Each holds memory, an exit function, a thread key and four threads, which its end gives back.
                     Log.i(T, "held " + (call(firstZero, Renderer.HOLD, 0) != 0) + " " + (call(lastOne, Renderer.HOLD, 0) != 0));
+                    // And "1" has threads in the middle of Java's own code all the time, which stop as it ends, and where they hold nothing up.
+                    Log.i(T, "busy " + (call(lastOne, Renderer.BUSY, 0) >= 100));
                     // Its /proc/self/statm is its own: the 4 MB it holds, not the whole app's memory, which is one process's here.
                     int statm = call(firstZero, Renderer.STATM, 0);
                     Log.i(T, "statm own=" + (statm >= 4096) + " apart=" + (statm < 65536) + " (" + statm + " KB, the app's process "
@@ -78,7 +80,8 @@ public class Main extends Activity {
                     // A library loaded by its path into the APK is each process's own as well: each of the three counts from 1.
                     Log.i(T, "by path 0=" + call(firstZero, Renderer.BY_PATH, 0) + " 1=" + call(lastOne, Renderer.BY_PATH, 0) + " app=" + ByPath.next(Main.this)
                         + " and again 0=" + call(firstZero, Renderer.BY_PATH, 0) + " app=" + ByPath.next(Main.this));
-                    // Instance "1" _exits from a thread of its native code.
+                    // Instance "1" _exits from a thread of its native code, another in the JNI_OnLoad of a library just loaded.
+                    call(lastOne, Renderer.SLOW, 0);
                     call(lastOne, Renderer.EXIT, 7);
                 }
             }
@@ -148,6 +151,12 @@ public class Main extends Activity {
                     // of the core's.)
                     new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(new Runnable() {
                         @Override public void run() {
+                            // (No thread of an ended process is one a collection waits for.)
+                            for (int i = 0; i < 3; i++) Runtime.getRuntime().gc();
+                            Log.i(T, "collected");
+                            // (Nor has one stopped with what the loading of a library needs.)
+                            Slow.load();
+                            Log.i(T, "loaded after it: " + Slow.value());
                             Log.i(T, "done");
                             finish();
                         }
@@ -161,9 +170,11 @@ public class Main extends Activity {
     }
 
     /*
-     * Two more, a thread of whose native code ends on a fatal signal -- an undefined instruction (0), as Chromium's
+     * Five more. A thread of the first two's native code ends on a fatal signal -- an undefined instruction (0), as Chromium's
      * IMMEDIATE_CRASH ends a WebView renderer that ran out of memory, then abort() (1): each process ends alone, as the
-     * kernel's signal ends it on Android, its client is told, and the app runs on. It ended the whole app.
+     * kernel's signal ends it on Android, its client is told, and the app runs on. It ended the whole app. The next two end
+     * themselves as they load a library, in its JNI_OnLoad (2) and in a constructor of it (3), and the last (4) is ended while a
+     * JNI_OnLoad runs that never comes to an end.
      */
     private void crasher(final int how) {
         boolean ok = bindIsolatedService(new Intent(this, Renderer.class), Context.BIND_AUTO_CREATE, "c" + how, getMainExecutor(),
@@ -175,7 +186,7 @@ public class Main extends Activity {
                     told = true;
                     Log.i(T, "crasher " + how + " disconnected; main bump=" + Lib.bump());
                     unbindService(this);
-                    if (how == 0) crasher(1); else poster();
+                    if (how < 4) crasher(how + 1); else poster();
                 }
             });
         if (!ok) {

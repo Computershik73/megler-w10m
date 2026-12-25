@@ -404,11 +404,11 @@ public final class Processes {
         return true;
     }
 
-    /** Whether `t` is the refusal of a call into an ended isolated process's native code (mg_dvm_interp.c), which the main thread drops with that process's work. */
+    /** Whether `t` is the refusal of a call into an ended isolated process's native code (mg_dvm_interp.c), or to load a library of it, which the main thread drops with that process's work. */
     public static boolean endedCodeRefused(Throwable t) {
-        String m = t instanceof IllegalStateException ? t.getMessage() : null;
+        String m = t instanceof IllegalStateException || t instanceof UnsatisfiedLinkError ? t.getMessage() : null;
         if (m == null || !m.contains(": the process of its code (pid ") || !m.endsWith(") has ended")) return false;
-        droppedSaid(m.substring(m.indexOf("(pid ")), "a message whose code called into it (" + m + ")");
+        droppedSaid(m.substring(m.indexOf("(pid "), m.length() - " has ended".length()), "a message whose code called into it (" + m + ")");
         return true;
     }
 

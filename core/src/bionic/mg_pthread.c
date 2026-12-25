@@ -13,6 +13,7 @@
  * (ld/mg_tls.c) and an mg_gthread, which is also its pthread_t.
  */
 #include "mg_bionic.h"
+#include "../artvm/mg_artvm.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../arm/mg_stubs.h"
 
@@ -882,6 +883,9 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         mg_lib *in = mg_ld_lib_of((const void *)start);
         const size_t asked = stack;
         t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
+        /* (A Java thread, made by ART in Thread.nativeCreate: the process's whose Java code starts it, as Megler's own runtime has it. Its native
+           code's own threads are that by their scope.) */
+        if (in && mg_artvm_is_code(start)) t->java_home = mg_bionic_code_process();
         stack = stack_capped(stack, in);
         if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
         t->stack_lazy_kb = stack_lazy_kb(in);

@@ -445,7 +445,7 @@ void mg_java_wait_poll(mg_java_wait *w, int timeout_ms)
             mg_stack_rest rest;
             bool rested = false, tried = !mg_thread_stacks_rest_on();
             mg_signal_wait_on(t, &w->cond);
-            mg_atomic_xchg(&t->waiting, 1);
+            mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
             while (!w->woken && !mg_signals_ready(t)) {
                 const u64 now = mg_time_monotonic_ns();
                 u64 left = until ? until - now : 0;

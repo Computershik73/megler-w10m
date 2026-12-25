@@ -178,6 +178,10 @@ void *mg_ld_lib_base(const mg_lib *lib);
 const char *mg_ld_lib_name(const mg_lib *lib);
 /* The scope it was loaded in (mg_ld_set_scope): 0 the app's own, another for each copy a service or a module has of it. */
 int mg_ld_lib_scope(const mg_lib *lib);
+/* Whether the calling thread holds the loader's lock: it loads a library, or runs a constructor of one. */
+bool mg_ld_loading_here(void);
+/* The calling thread never goes back to that, its process ended by a constructor of its own (exit, abort): the lock is let go of. */
+void mg_ld_loading_left(void);
 /* The address space a library holds: its image and the code the patcher adds beside it. */
 size_t mg_ld_lib_extent(const mg_lib *lib);
 /* The library whose image -- from its first PT_LOAD's page to its last's end -- holds all of [p, p + size): NULL where none's does. */

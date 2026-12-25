@@ -8,6 +8,7 @@
 #include "../run/mg_run.h"
 #include "../arm/mg_stubs.h"
 #include "../dvm/mg_dvm_internal.h"
+#include "../artvm/mg_artvm.h"
 
 #include <stdio.h>
 
@@ -159,20 +160,27 @@ static volatile i32 g_scope_threads_ended[MAX_PROCESS_SCOPES];
  * libchrome.so -- 100 MB in a minute -- till no 101 MB were left in one piece for the next renderer (HP Elite x3,
  * 0.1.0.798). What else of it stays as it was: its record here (a joiner, which only the ended process would be, waits on),
  * its guest thread block (whose stack for system calls the thread may be on now), its Java thread alive to Java, a monitor
- * it holds held. Any other thread -- the app's own in a call of that code, or one the host made -- waits for good, as
+ * it holds held. Not one ART has in its list, with Java's frames on the stack that would go, which its next collection reads: such a
+ * thread waits for good (mg_artvm_leave). Any other thread -- the app's own in a call of that code, or one the host made -- waits for good, as
  * before; and so does every one under the flag park-ended-threads, to compare, and on a POSIX host, where the thread may be
  * in a signal's handler over guest code (the interrupt) and pthread_exit would unwind through frames nothing describes.
  * Never returns.
  */
+static void process_loading_left(mg_gthread *t, int scope);
 static MG_NORETURN void process_thread_end(mg_gthread *t, int own)
 {
-    if (MG_HOST_WINDOWS && own > 0 && own < MAX_PROCESS_SCOPES && !mg_flag("park-ended-threads")) {
+    mg_stack_rest rest;
+    /* (Out of ART's list where it can be, on every host.) */
+    const bool gone = own > 0 && own < MAX_PROCESS_SCOPES && !mg_flag("park-ended-threads") && mg_artvm_leave(t);
+    if (MG_HOST_WINDOWS && gone) {
         mg_signals_thread_gone(t);
         t->sig_thread = NULL;
         mg_atomic_add(&g_scope_threads_ended[own], 1);
         /* (By way of its host thread's own stack where it runs on a stack of the threads' stacks' region: mg_pthread.c.) */
         mg_gthread_exit(t);
     }
+    /* (What it does not use of its stack is given back for good: mg_thread_stack_rest.) */
+    mg_thread_stack_rest(&rest);
     for (;;) mg_sleep_ns(3600ull * 1000000000ull);
 }
 
@@ -190,6 +198,7 @@ static void process_exit(int status, const char *how)
         mg_info("guest: %s(%d) by the process of scope %d (pid %d): that process ends, the app goes on; this thread stops for good", how, status, scope, pid);
     /* (The scope stays the process's: its other threads' exit, which follows, parks them too. Told once is enough for Java.) */
     if (mg_process_exit_hook) mg_process_exit_hook(scope, status);
+    process_loading_left(t, scope);
     mg_atomic_xchg(&t->parked, 1);
     process_thread_end(t, t->java_home == scope || (t->host && t->ld_scope == scope) ? scope : 0);
 }
@@ -1152,7 +1161,15 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
         const i64 child = g_virtual_process ? g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) : 0;
         return child > 0 ? (long)child : mg_gthread_told_tid(mg_gthread_self());
     }
-    case 240: return mg_g_futex((volatile i32 *)(mg_addr)a, (int)b, (int)c, (const void *)(mg_addr)d, (volatile i32 *)(mg_addr)e, (int)f);   /* futex */
+    case 240: {                                                           /* futex */
+        /* (Whose, for a thread of one of the app's other processes: ART's own locks are none to stop for good at, mg_process_may_stop.) */
+        mg_gthread *const t = g_other_processes ? mg_gthread_self() : NULL;
+        long r;
+        if (t) t->futex_from = t_syscall_site ? t_syscall_site : (mg_addr)SYSCALL_CALLER();
+        r = mg_g_futex((volatile i32 *)(mg_addr)a, (int)b, (int)c, (const void *)(mg_addr)d, (volatile i32 *)(mg_addr)e, (int)f);
+        if (t) t->futex_from = 0;
+        return r;
+    }
     case 263: return ((gettime_fn)mg_bionic_find("clock_gettime"))((int)a, (void *)(mg_addr)b);          /* clock_gettime */
     case 192: return (long)(mg_addr)mg_g_mmap2((void *)(mg_addr)a, (size_t)b, (int)c, (int)d, (int)e, (u32)f);   /* mmap2 */
     case 91: return ((munmap_fn)mg_bionic_find("munmap"))((void *)(mg_addr)a, (size_t)b);                         /* munmap */
@@ -2624,33 +2641,46 @@ static void sig_kick(mg_gthread *t)
  * The threads with a signal still waiting. A thread that was inside this
  * layer or the system when it was told is told again every millisecond until
  * its handler has run: it comes back to guest code, or reaches a wait, soon.
+ * One that is to stop for good, its process ended, may be long in coming to
+ * where it may (mg_process_may_stop), or never come: with none but such
+ * threads left, after a second of it, they are told 20 times a second.
  */
 static struct {
     mg_lock lock;
     mg_gthread *threads[64];
     int count;
     mg_thread *thread;
-    volatile i32 busy;
+    volatile i32 busy, added;
 } G_SIGPUMP;
 
 static MG_HOSTCB void sigpump_main(void *arg)
 {
+    int parks = 0;                         /* rounds in a row for threads that are to stop for good alone */
     (void)arg;
     for (;;) {
         int i;
+        bool signals = false;
+        i32 added;
         mg_lock_acquire(&G_SIGPUMP.lock);
+        added = G_SIGPUMP.added;
         for (i = 0; i < G_SIGPUMP.count;) {
             mg_gthread *t = G_SIGPUMP.threads[i];
-            if (!mg_signals_ready(t)) {
+            const bool sent = mg_signals_sent(t) || (mg_proc_stop_all && !t->proc_stopped && !t->waiting);
+            if (!sent && (!t->park || t->parked)) {
                 G_SIGPUMP.threads[i] = G_SIGPUMP.threads[--G_SIGPUMP.count];
                 continue;
             }
-            sig_kick(t);
+            signals |= sent;
+            /* (One that is to stop for good, in a wait it may not stop in: that wait is let end as it will.) */
+            if (sent || t->waiting != 2) sig_kick(t);
             i++;
         }
+        parks = G_SIGPUMP.count && !signals ? parks + 1 : 0;
         mg_atomic_xchg(&G_SIGPUMP.busy, G_SIGPUMP.count ? 1 : 0);
         mg_lock_release(&G_SIGPUMP.lock);
-        if (G_SIGPUMP.busy) mg_sleep_ns(1000000ull);
+        /* (A thread told anew ends that longer wait at once: `added`.) */
+        if (G_SIGPUMP.busy && parks > 1000) mg_futex_wait(&G_SIGPUMP.added, added, 50000000ull);
+        else if (G_SIGPUMP.busy) mg_sleep_ns(1000000ull);
         else mg_futex_wait(&G_SIGPUMP.busy, 0, 0);
     }
 }
@@ -2674,8 +2704,10 @@ static void sigpump_add(mg_gthread *t)
         G_SIGPUMP.thread = mg_thread_start(sigpump_main, NULL, 128 * 1024, "signals");
     }
     mg_atomic_xchg(&G_SIGPUMP.busy, 1);
+    mg_atomic_add(&G_SIGPUMP.added, 1);
     mg_lock_release(&G_SIGPUMP.lock);
     mg_futex_wake(&G_SIGPUMP.busy, true);
+    mg_futex_wake(&G_SIGPUMP.added, true);
 }
 
 /* A thread told to look at once (mg_proc.c: a stop for a tracer), and again every millisecond until it has looked. */
@@ -2722,6 +2754,26 @@ void mg_bionic_process_code(int ld_scope, int delta)
     if (ld_scope > 0 && ld_scope < MAX_PROCESS_SCOPES) mg_atomic_add(&mg_gthread_self()->process_code[ld_scope], delta);
 }
 
+void (*mg_process_loading_left_hook)(int ld_scope);
+
+void mg_bionic_process_loading(int ld_scope, int delta)
+{
+    if (mg_bionic_process_pid(ld_scope)) mg_gthread_self()->loading += delta;
+}
+
+bool mg_bionic_load_refused(void) { return g_other_processes && mg_bionic_scope_ended(mg_ld_scope()); }
+
+/*
+ * The calling thread goes back to no code any more, and stood in the middle of a loading of its process's: what that holds is let go of,
+ * or no library would be loaded in the app again. That is the monitor of java.lang.Runtime, which a JNI_OnLoad runs with (the driver's hook), and the
+ * loader's lock, which a constructor runs with.
+ */
+static void process_loading_left(mg_gthread *t, int scope)
+{
+    if (t->loading > 0 && scope > 0 && mg_process_loading_left_hook) mg_process_loading_left_hook(scope);
+    mg_ld_loading_left();
+}
+
 /*
  * Whether thread `t` may run the code of the ended process of `scope` again, which its unloading waits out: a thread its
  * native code made (ld_scope), one that runs its code now (scope_now), and one with a call of a native method of its classes
@@ -2735,22 +2787,68 @@ static bool process_reaches(const mg_gthread *t, int scope)
 
 /*
  * Whether `t` stops for good where it looks next (process_park): a thread the ended process made, natively; one of its Java
- * threads (java_home: its classes started it) while it runs its code; and any other thread that runs its code not by a call
- * of a native method of its classes. Another thread of the app's in such a call -- Megler makes an isolated service's
- * binder calls on the caller's thread -- is waited out, not stopped: the app's own threads go on.
+ * threads (java_home: its classes started it) while it runs its code, or what a call of its native code called; and any other thread that
+ * runs its code not by a call of a native method of its classes. Another thread of the app's in such a call -- Megler makes an isolated
+ * service's binder calls on the caller's thread -- is waited out, not stopped: the app's own threads go on.
  */
 static bool process_stops(const mg_gthread *t)
 {
     volatile int *now = t->scope_now;
     int s = now ? *now : 0;
     if (t->ld_scope > 0 && mg_bionic_scope_ended(t->ld_scope)) return true;
+    if (t->java_home > 0 && mg_bionic_scope_ended(t->java_home) && t->process_code[t->java_home] > 0) return true;
     if (s <= 0 || s >= MAX_PROCESS_SCOPES || !mg_bionic_scope_ended(s)) return false;
     return t->java_home == s || t->process_code[s] <= 0;
 }
 
 /*
+ * Whether `t`, the calling thread, may stop for good where it is now, as far as the others are concerned. On Android a process's
+ * end takes its Java machine along; here the one machine is all the processes', and what a thread of it holds as it stops is
+ * held for good:
+ *
+ *  - a thread ART counts as running (kRunnable), which every collection waits for. Chrome 159 stood still as soon as ART collected:
+ *    a renderer let go of as it started had a thread stopped in ART's FindMethodID, called by its JNI_OnLoad;
+ *  - one in the middle of a collection, or with one of ART's own locks, or on its way through them;
+ *  - one in the runtime's libraries (libicu's, OpenSSL's) with a lock of theirs, which all processes share;
+ *  - one that loads a library: a constructor runs with the loader's lock held, and JNI_OnLoad with the monitor of the one
+ *    java.lang.Runtime. Every later System.loadLibrary would wait for it. (In the process's own code or a wait of it such a thread lets go
+ *    of both as it stops, process_loading_left; from a wait of Java's that cannot be done.)
+ *
+ * So in the middle of code it stops in the process's own alone, its copies of its libraries, and there only out of a call
+ * from Java or as a thread that is none of Java's: ART's kNative. (A method that is @CriticalNative or @FastNative runs as kRunnable.)
+ * In a wait: one of its libraries', or of Java's, in Object.wait, Thread.sleep or at a monitor; not ART's for a lock, for a
+ * collection to end or for the go-ahead after one, all of which are short. A thread that may not goes on, and is asked
+ * again a millisecond later; its process's libraries stay as long as it does (process_end_main).
+ */
+bool mg_process_may_stop(const mg_gthread *t)
+{
+    const int state = mg_artvm_thread_state(t);
+    const bool loads = t->loading > 0 || mg_ld_loading_here();
+    mg_addr r[MG_REG_COUNT];
+    u32 flags = 0;
+    if (mg_thread_interrupted_regs(r, &flags)) {
+        const mg_lib *in = mg_ld_lib_of((const void *)MG_CODE_ADDR(r[MG_REG_PC]));
+        return (!state || state == MG_ART_NATIVE) && in && mg_bionic_scope_ended(mg_ld_lib_scope(in));
+    }
+    switch (state) {
+    case 0:
+    case MG_ART_NATIVE:
+        return !t->futex_from || !mg_artvm_is_code(t->futex_from);
+    case MG_ART_TIMED_WAITING:
+    case MG_ART_SLEEPING:
+    case MG_ART_BLOCKED:
+    case MG_ART_WAITING:
+        return !loads;
+    default:
+        return false;
+    }
+}
+
+i32 mg_process_waits_as(const mg_gthread *t) { return g_other_processes && !mg_process_may_stop(t) ? 2 : 1; }
+
+/*
  * The look of a thread asked to stop (park): one that process_stops says stops for good goes back to no guest code -- it
- * stops here, holding nothing, as a thread the kernel took out holds nothing. One that has left the process's code since it
+ * stops here, holding nothing (mg_process_may_stop), as a thread the kernel took out holds nothing. One that has left the process's code since it
  * was asked (a call of the framework's, its scope another) goes on, and is asked again where it runs that code.
  *
  * A thread the process made -- by its native code (pthread_create, g_create: `host`), or by its classes (a Java thread,
@@ -2769,8 +2867,10 @@ static void process_park(mg_gthread *t)
         mg_atomic_xchg(&t->park, 0);
         return;
     }
+    if (!mg_process_may_stop(t)) return;
     own = t->java_home > 0 && mg_bionic_scope_ended(t->java_home) ? t->java_home
         : t->host && t->ld_scope > 0 && mg_bionic_scope_ended(t->ld_scope) ? t->ld_scope : 0;
+    process_loading_left(t, own ? own : t->scope_now ? *t->scope_now : 0);
     mg_atomic_xchg(&t->parked, 1);
     mg_trace("thread %d (%s) stops for good: its process has ended%s", (int)t->tid, t->name, own ? "; it ends" : "");
     process_thread_end(t, own);
@@ -2799,8 +2899,8 @@ static void process_end_scan(mg_gthread *t, void *user)
         mg_atomic_xchg(&t->park, 1);
         sigpump_add(t);
     }
-    /* One asked, in a wait that looks when it ends: it goes back to none of the process's code (mg_gwait), stopped as well. */
-    if (stops && t->waiting && t->park) {
+    /* One asked, in a wait that looks when it ends: it goes back to none of the process's code (mg_gwait), stopped as well -- where it may stop there. */
+    if (stops && t->waiting == 1 && t->park) {
         c->parked++;
         return;
     }
@@ -3032,7 +3132,7 @@ bool mg_gwait_as(volatile i32 *addr, i32 expect, u64 timeout_ns, const char *wha
     bool ok = true;
     t->sig_wait_addr = addr;
     /* (Said before the look, and taken back by an exchange, a barrier, before the look after: process_end_scan.) */
-    mg_atomic_xchg(&t->waiting, 1);
+    mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
     if (!mg_signals_ready(t)) {
         /* (A thread of the app's own, attached, with nothing of Java's under way: what its registers and stack keep of large arrays is its local references alone, mg_dvm_thread.idle_native.) */
         mg_dvm_thread *idle = mg_dvm_idle_native();
@@ -3086,7 +3186,7 @@ static void gsleep(u64 ns)
     u64 end;
     /* A short one is over before anyone would be kept waiting, and keeps the host's better timer. */
     if (ns < 3000000ull) {
-        mg_atomic_xchg(&t->waiting, 1);
+        mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
         mg_sleep_ns(ns);
         mg_atomic_xchg(&t->waiting, 0);
         if (mg_signals_ready(t)) mg_signals_check();
@@ -3102,7 +3202,7 @@ static void gsleep(u64 ns)
         }
         now = mg_time_monotonic_ns();
         if (now >= end) return;
-        mg_atomic_xchg(&t->waiting, 1);
+        mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
         if (!mg_signals_ready(t)) {
             mg_thread_wait_say("the app's sleep");
             mg_futex_wait(&t->sig_park, park, end - now);
@@ -3499,7 +3599,7 @@ static int g_sigwait(const gulong *set, int *sig)
             mg_signals_check();
             continue;
         }
-        mg_atomic_xchg(&t->waiting, 1);
+        mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
         if (!mg_signal_waiting(mask)) {
             mg_thread_wait_say("sigwait");
             mg_futex_wait(&t->sig_park, park, 0);

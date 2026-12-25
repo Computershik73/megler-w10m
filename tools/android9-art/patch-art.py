@@ -656,9 +656,14 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
 # getpid, exit and a fault there say that process. ART calls Megler's MeglerNativeScopeEnter with the loader's object (its
 # address: the collector here never moves objects) as a native method starts, and MeglerNativeScopeLeave as it ends
 # (every end pops the local references: PopLocalReferences). @CriticalNative methods have neither, as they have no JNIEnv.
+# MeglerNativeCallBegins is that hook since 2026-12-25, by a name of its own as it answers: not 0 where the process whose
+# code it is has ended, its libraries gone or going. The method's native code is forgotten then (UnregisterNative), and as the JNI stub
+# reads it only after this, the call asks for it anew: JavaVMExt::FindCodeForNativeMethod asks Megler in turn (MeglerCallRefused) and
+# throws what Megler's own runtime throws there (dvm/mg_dvm_interp.c), which megler.Processes knows -- where the call ran in what the library's
+# addresses held by then.
 JNI_SCOPE_DEFS = r'''// MEGLER: jniscopedefs
 extern "C" {
-__attribute__((visibility("default"))) void (*MeglerNativeScopeEnter)(void* loader) = nullptr;
+__attribute__((visibility("default"))) int (*MeglerNativeCallBegins)(void* loader) = nullptr;
 __attribute__((visibility("default"))) void (*MeglerNativeScopeLeave)() = nullptr;
 // A loader's object by its reference, for Megler to know it at MeglerNativeScopeEnter.
 __attribute__((visibility("default"))) void* MeglerObjectAddress(JNIEnv* env, jobject o) {
@@ -669,12 +674,12 @@ __attribute__((visibility("default"))) void* MeglerObjectAddress(JNIEnv* env, jo
 
 '''
 JNI_SCOPE = r'''// MEGLER: jniscope
-extern "C" void (*MeglerNativeScopeEnter)(void* loader);
+extern "C" int (*MeglerNativeCallBegins)(void* loader);
 extern "C" void (*MeglerNativeScopeLeave)();
 static inline void MeglerScopeEnter(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_) {
-  if (MeglerNativeScopeEnter == nullptr) return;
+  if (MeglerNativeCallBegins == nullptr) return;
   ArtMethod* native_method = *self->GetManagedStack()->GetTopQuickFrame();
-  MeglerNativeScopeEnter(native_method->GetDeclaringClass()->GetClassLoader());
+  if (MeglerNativeCallBegins(native_method->GetDeclaringClass()->GetClassLoader()) != 0) native_method->UnregisterNative();
 }
 static inline void MeglerScopeLeave() {
   if (MeglerNativeScopeLeave != nullptr) MeglerNativeScopeLeave();
@@ -1553,6 +1558,10 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
 # WebView's com.android.webview.chromium.DrawFunctor, in the WebView provider's loader): when no library has it, ART asks
 # Megler (MeglerFindNative, set by core/src/artvm/mg_artvm.c), which answers from its tables of host natives.
 FINDNATIVE = r'''// MEGLER: findnativehook
+// The pid of the process whose native method the calling thread is about to call, where that has ended; 0 for any other call.
+extern "C" {
+__attribute__((visibility("default"))) int (*MeglerCallRefused)() = nullptr;
+}
 extern "C" {
 __attribute__((visibility("default"))) void* (*MeglerFindNative)(const char* cls, const char* name, const char* sig,
                                                                    int is_static) = nullptr;
@@ -1565,7 +1574,13 @@ patch('runtime/java_vm_ext.cc', [
     # (Of a class of the framework's, on the system class loader, before the libraries are looked in: they are Megler's, bound
     # as each is first called, core/src/artvm/mg_artvm.c, bound_when_called.)
     ('findnativefirst', '''  void* native_method = libraries_->FindNativeMethod(self, m, detail);
-''', '''  void* native_method = nullptr;  // MEGLER: findnativefirst
+''', '''  const int ended = MeglerCallRefused != nullptr ? MeglerCallRefused() : 0;
+  if (UNLIKELY(ended != 0)) {
+    self->ThrowNewExceptionF("Ljava/lang/IllegalStateException;", "%s: the process of its code (pid %d) has ended",
+                             m->PrettyMethod(false).c_str(), ended);
+    return nullptr;
+  }
+  void* native_method = nullptr;  // MEGLER: findnativefirst
   auto megler_find = [&]() REQUIRES_SHARED(Locks::mutator_lock_) -> void* {
     std::string storage;
     const char* descriptor = c->GetDescriptor(&storage);

@@ -804,6 +804,20 @@ static void process_exited(int ld_scope, int status)
         mg_dvm_clear_pending();
     }
 }
+/*
+ * That thread, or another that stops with its process (mg_libc_misc.c, process_park), stood in the middle of loading a library: java.lang.Runtime's monitor
+ * is let go of, which Runtime.load and loadLibrary hold and every later loading in the app would have waited for.
+ */
+static void process_loading_left(int ld_scope)
+{
+    mg_jvalue runtime;
+    int n = 0;
+    runtime.j = 0;
+    if (mg_dvm_call_static("java/lang/Runtime", "getRuntime", "()Ljava/lang/Runtime;", NULL, &runtime) && runtime.l)
+        while (n < 64 && (mg_artvm_routed() ? mg_artvm_monitor_exit(runtime.l) : mg_dvm_monitor_exit(runtime.l))) n++;
+    mg_dvm_clear_pending();
+    mg_info("java: the process of scope %d ended as a library of its was being loaded: Runtime's monitor is let go of (held %d times)", ld_scope, n);
+}
 /* Whether the app is one of the platform's own (its manifest's sharedUserId is android.uid.system: Android's Settings), which
    counts on the platform's services being there (android.os.ServiceManager). */
 N(Native_platformApp) { c->ret.z = J.platform_app; }
@@ -5340,6 +5354,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     J.lock.name = "the main loop's lock (input, APKs)";
     J.config = config;
     mg_process_exit_hook = process_exited;
+    mg_process_loading_left_hook = process_loading_left;
     J.root = config->android_root && config->android_root[0] ? mg_strdup(config->android_root) : mg_sprintf("%s/android", megler_package_dir());
     /* (Its files too are asked about from there: mg_api.c, megler_init.) */
     if (!mg_flag("whole-paths")) mg_path_add_root(J.root);

@@ -168,8 +168,16 @@ static mg_jobj *JVM_NativeLoad(void *env, mg_jobj *path, mg_jobj *loader)
     if (!name) return NULL;
     /* (A library an isolated split's loader loads is the app's to the linker, and its JNI_OnLoad finds the split's classes.) */
     int scope = mg_dvm_loader_scope(loader), previous = mg_ld_set_scope(mg_dvm_library_scope(scope)), was_loading = g_loading_for_scope;
+    const int process = mg_bionic_process_pid(mg_dvm_library_scope(scope)) ? mg_dvm_library_scope(scope) : 0;
     g_loading_for_scope = scope;
-    bool loaded = load_native(name, loader == NULL, why, sizeof(why));
+    /* (Counted in its process, whose end waits for it, and not stopped for good in it: Runtime's monitor is held. mg_process_may_stop.) */
+    mg_bionic_process_code(process, 1);
+    mg_bionic_process_loading(process, 1);
+    bool loaded = false;
+    if (mg_bionic_load_refused()) snprintf(why, sizeof(why), "dlopen failed: library \"%s\": the process of its code (pid %d) has ended", name, mg_bionic_process_pid(process));
+    else loaded = load_native(name, loader == NULL, why, sizeof(why));
+    mg_bionic_process_loading(process, -1);
+    mg_bionic_process_code(process, -1);
     g_loading_for_scope = was_loading;
     mg_ld_set_scope(previous);
     if (loaded) return NULL;

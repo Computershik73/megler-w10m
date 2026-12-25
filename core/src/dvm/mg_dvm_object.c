@@ -1810,7 +1810,7 @@ static MG_NOINLINE void park_wait(mg_dvm_thread *self, mg_gthread *t, monitor *m
         mg_atomic_xchg(&self->parked, 1);
     }
     mg_signal_wait_on(t, &m->cv);
-    mg_atomic_xchg(&t->waiting, 1);
+    mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
     while (m->notified == seen && !self->interrupted && !mg_signals_ready(t)) {
         u64 now;
         if (!deadline) {

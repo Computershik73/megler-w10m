@@ -868,7 +868,7 @@ static int wait_signal(u64 mask, i32 *info, const g_timespec *rel)
         }
         now = rel ? mg_time_monotonic_ns() : 0;
         if (rel && now >= end) return fail(GE_AGAIN);
-        mg_atomic_xchg(&t->waiting, 1);
+        mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
         if (!mg_signal_waiting(mask)) {
             mg_thread_wait_say("sigtimedwait");
             mg_futex_wait(&t->sig_park, park, rel ? end - now : 0);

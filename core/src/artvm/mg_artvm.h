@@ -97,6 +97,18 @@ void *mg_artvm_out(mg_jobj *o);
 
 /* The calling thread's JNIEnv, attaching the thread to the VM when it is not yet. */
 void *mg_artvm_env(void);
+/*
+ * What ART says thread `t`, the calling one, does (art/runtime/thread_state.h; 0: it is none of ART's), and whether an address is
+ * in libart.so: for the end of one of the app's processes (bionic/mg_libc_misc.c, mg_process_may_stop).
+ */
+enum { MG_ART_TIMED_WAITING = 68, MG_ART_SLEEPING = 69, MG_ART_BLOCKED = 70, MG_ART_WAITING = 71, MG_ART_NATIVE = 91 };
+struct mg_gthread;
+int mg_artvm_thread_state(const struct mg_gthread *t);
+bool mg_artvm_is_code(mg_addr a);
+/* An object's monitor left once by the calling thread, however it was entered; false where the thread has it no more. */
+bool mg_artvm_monitor_exit(mg_jobj *o);
+/* The calling thread `t` is to end where it is: whether ART has it no more, detached where it can be. */
+bool mg_artvm_leave(const struct mg_gthread *t);
 
 /* Natives in C, as mg_dvm_register takes them: kept, and registered with ART for each class it has (mg_artvm_bind). */
 void mg_artvm_register(const mg_jhle *table);

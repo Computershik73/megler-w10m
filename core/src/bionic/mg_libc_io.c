@@ -3134,7 +3134,7 @@ static int io_wait_as(io_waiter *w, u64 ns)
     g_waiters = w;
     t->sig_wait_cond = w->cond;
     /* (A thread of a process that ends meanwhile goes back to none of its code: mg_gwait says how.) */
-    mg_atomic_xchg(&t->waiting, 1);
+    mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
     if (!mg_signals_ready(t)) {
         /*
          * A thread nothing has come for in a second gives the rest of its stack back while it goes on waiting (mg_thread_stack_rest). A
