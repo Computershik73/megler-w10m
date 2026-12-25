@@ -900,6 +900,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mBackground != null) mBackground.setHotspot(x, y);
         if (mFocusHighlight != null) mFocusHighlight.setHotspot(x, y);
         if (mForeground != null) mForeground.setHotspot(x, y);
+        dispatchDrawableHotspotChanged(x, y);
     }
     public void dispatchDrawableHotspotChanged(float x, float y) {}
     public void jumpDrawablesToCurrentState() {
@@ -2315,7 +2316,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean onCheckIsTextEditor() { return false; }
     public android.view.inputmethod.InputConnection onCreateInputConnection(android.view.inputmethod.EditorInfo o) { return null; }
     public boolean checkInputConnectionProxy(View v) { return false; }
-    public void cancelPendingInputEvents() { removeCallbacks(mPendingLongPress); mPrivateFlags &= ~PFLAG_PREPRESSED; }
+    public final void cancelPendingInputEvents() { dispatchCancelPendingInputEvents(); }
+    protected void dispatchCancelPendingInputEvents() { onCancelPendingInputEvents(); }
+    public void onCancelPendingInputEvents() { if (mPendingClick != null) removeCallbacks(mPendingClick); cancelLongPress(); }
     public void setPointerIcon(PointerIcon p) {}
     public PointerIcon getPointerIcon() { return null; }
     public PointerIcon onResolvePointerIcon(MotionEvent e, int i) { return null; }
@@ -2464,6 +2467,39 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         }
     };
     private final Runnable mUnsetPressed = () -> setPressed(false);
+    /*
+     * A finger that comes down in what may scroll presses the view only after a moment (PFLAG_PREPRESSED until then), when it has not begun a drag
+     * of that meanwhile; its long press counts from when it came down all the same. Every row lit up under the finger that scrolled its list.
+     */
+    private Runnable mPendingTap, mPendingClick;
+    private float mTapX, mTapY;
+    private void tapPending(float x, float y) {
+        if (mPendingTap == null) mPendingTap = () -> {
+            mPrivateFlags &= ~PFLAG_PREPRESSED;
+            pressedAt(mTapX, mTapY);
+            longPressPending(ViewConfiguration.getLongPressTimeout() - ViewConfiguration.getTapTimeout());
+        };
+        mPrivateFlags |= PFLAG_PREPRESSED;
+        mTapX = x;
+        mTapY = y;
+        postDelayed(mPendingTap, ViewConfiguration.getTapTimeout());
+    }
+    private void noTap() {
+        if (mPendingTap == null) return;
+        mPrivateFlags &= ~PFLAG_PREPRESSED;
+        removeCallbacks(mPendingTap);
+    }
+    private void pressedAt(float x, float y) { drawableHotspotChanged(x, y); setPressed(true); }
+    private void longPressPending(long in) {
+        if (!mLongClickable) return;
+        mHasPerformedLongPress = false;
+        removeCallbacks(mPendingLongPress);
+        postDelayed(mPendingLongPress, in);
+    }
+    public boolean isInScrollingContainer() {
+        for (ViewParent p = mParent; p instanceof ViewGroup; p = p.getParent()) if (((ViewGroup) p).shouldDelayChildPressedState()) return true;
+        return false;
+    }
     public boolean onTouchEvent(MotionEvent e) {
         float x = e.getX(), y = e.getY();
         int action = e.getActionMasked();
@@ -2487,29 +2523,40 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             /* (The last tap's end, still to come, is not this one's: see the top of this file.) */
             removeCallbacks(mUnsetPressed);
             if (performButtonActionOnTouchDown(e)) break;
-            setPressed(true);
-            drawableHotspotChanged(x, y);
-            if (mLongClickable) { removeCallbacks(mPendingLongPress); postDelayed(mPendingLongPress, ViewConfiguration.getLongPressTimeout()); }
+            if (isInScrollingContainer()) { tapPending(x, y); break; }
+            pressedAt(x, y);
+            longPressPending(ViewConfiguration.getLongPressTimeout());
             break;
         case MotionEvent.ACTION_MOVE:
             drawableHotspotChanged(x, y);
             if (x < -slop || y < -slop || x >= getWidth() + slop || y >= getHeight() + slop) {
+                noTap();
                 removeCallbacks(mPendingLongPress);
                 if (isPressed()) setPressed(false);
             }
             break;
-        case MotionEvent.ACTION_UP:
-            if (isPressed()) {
+        case MotionEvent.ACTION_UP: {
+            final boolean early = (mPrivateFlags & PFLAG_PREPRESSED) != 0;
+            if (isPressed() || early) {
+                /* (A touch that brings the focus is no click, as on Android.) */
+                final boolean focused = isFocusable() && isFocusableInTouchMode() && !isFocused() && requestFocus();
+                if (early) pressedAt(x, y);
                 if (!mHasPerformedLongPress) {
                     removeCallbacks(mPendingLongPress);
-                    if (isFocusable() && isFocusableInTouchMode() && !isFocused()) requestFocus();
-                    post(this::performClickInternal);
+                    if (!focused) {
+                        if (mPendingClick == null) mPendingClick = this::performClickInternal;
+                        post(mPendingClick);
+                    }
                 }
-                postDelayed(mUnsetPressed, ViewConfiguration.getPressedStateDuration());
+                /* (Let go before it was seen pressed, it is for a moment.) */
+                if (early) postDelayed(mUnsetPressed, ViewConfiguration.getPressedStateDuration()); else post(mUnsetPressed);
+                noTap();
             }
             break;
+        }
         case MotionEvent.ACTION_CANCEL:
             setPressed(false);
+            noTap();
             removeCallbacks(mPendingLongPress);
             mHasPerformedLongPress = false;
             break;
@@ -2608,7 +2655,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     public Bitmap meglerSnapshot() { return getDrawingCache(); }
     public boolean isAggregatedVisible() { return isShown(); }
-    public void onCancelPendingInputEvents() {}
     public void setOnReceiveContentListener(String[] mime, OnReceiveContentListener l) {}
     public ContentInfo performReceiveContent(ContentInfo c) { return c; }
     public ContentInfo onReceiveContent(ContentInfo c) { return c; }
@@ -2821,9 +2867,22 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public int getAutofillViewId() { return 0; }
     protected int getBottomPaddingOffset() { return 0; }
     public void getBoundsInWindow(android.graphics.Rect p0, boolean p1) {}
-    public void getBoundsOnScreen(android.graphics.Rect p0) {}
-    public void getBoundsOnScreen(android.graphics.Rect p0, boolean p1) {}
-    public void getBoundsOnScreen(android.graphics.RectF p0, boolean p1) {}
+    public void getBoundsOnScreen(android.graphics.Rect out) { getBoundsOnScreen(out, false); }
+    public void getBoundsOnScreen(android.graphics.Rect out, boolean clipToParent) {
+        android.graphics.RectF r = new android.graphics.RectF();
+        getBoundsOnScreen(r, clipToParent);
+        r.round(out);
+    }
+    /** The view's box on the screen; or what of it lies in all the views round it. */
+    public void getBoundsOnScreen(android.graphics.RectF out, boolean clipToParent) {
+        int[] at = new int[2];
+        getLocationOnScreen(at);
+        out.set(at[0], at[1], at[0] + getWidth(), at[1] + getHeight());
+        if (clipToParent) for (ViewParent p = mParent; p instanceof View; p = p.getParent()) {
+            ((View) p).getLocationOnScreen(at);
+            if (!out.intersect(at[0], at[1], at[0] + ((View) p).getWidth(), at[1] + ((View) p).getHeight())) { out.setEmpty(); return; }
+        }
+    }
     public android.view.contentcapture.ContentCaptureSession getContentCaptureSession() { return (android.view.contentcapture.ContentCaptureSession) megler.Fill.get(meglerFill, "ContentCaptureSession"); }
     public int getContentSensitivity() { return (megler.Fill.get(meglerFill, "ContentSensitivity") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "ContentSensitivity") : 0); }
     public int getDrawingCacheBackgroundColor() { return 0; }
@@ -2846,9 +2905,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected int getHorizontalScrollbarHeight() { return 0; }
     public android.graphics.drawable.Drawable getHorizontalScrollbarThumbDrawable() { return null; }
     public android.graphics.drawable.Drawable getHorizontalScrollbarTrackDrawable() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "HorizontalScrollbarTrackDrawable"); }
-    public void getHotspotBounds(android.graphics.Rect p0) {}
+    public void getHotspotBounds(android.graphics.Rect out) { if (mBackground != null) mBackground.getHotspotBounds(out); else getBoundsOnScreen(out); }
     public int getImportantForContentCapture() { return 0; }
-    public android.graphics.Matrix getInverseMatrix() { return null; }
+    public final android.graphics.Matrix getInverseMatrix() { return hasIdentityMatrix() ? new Matrix() : inverseMatrix(); }
     public java.lang.CharSequence getIterableTextForAccessibility() { return null; }
     protected float getLeftFadingEdgeStrength() { return 0f; }
     protected int getLeftPaddingOffset() { return 0; }
@@ -2920,7 +2979,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean isHandwritingDelegate() { return false; }
     public boolean isImportantForAutofill() { return false; }
     public boolean isImportantForContentCapture() { return false; }
-    public boolean isInScrollingContainer() { return false; }
     public boolean isLayoutDirectionInherited() { return false; }
     public boolean isLayoutRtl() { return false; }
     protected boolean isPaddingOffsetRequired() { return false; }
