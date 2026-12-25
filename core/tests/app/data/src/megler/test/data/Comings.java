@@ -58,7 +58,7 @@ final class Comings {
                 q.showAtLocation(white, Gravity.TOP | Gravity.LEFT, 200, 200);
                 s.until("one without a style", b -> blue(b, 250, 250), () -> {
                     q.dismiss();
-                    s.until("gone at once", b -> b.getPixel(250, 250) == Color.WHITE, () -> { page.dismiss(); s.done(); });
+                    s.until("gone at once", b -> b.getPixel(250, 250) == Color.WHITE, () -> { page.dismiss(); s.done(); Heard.start(a); });
                 });
             }));
         }));

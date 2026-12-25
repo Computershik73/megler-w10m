@@ -7751,11 +7751,18 @@ public class Main extends Activity {
 
     public static final class Synced extends android.content.ContentProvider {
         @Override public boolean onCreate() { return true; }
-        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        /* (Of "/rows" something, for Heard: two rows and the thread they were asked on.) */
+        private static boolean rows(android.net.Uri u) { return "/rows".equals(u.getPath()); }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) {
+            if (!rows(u)) return null;
+            final android.database.MatrixCursor c = new android.database.MatrixCursor(new String[] { p[0] });
+            for (String n : new String[] { "one", "two", Thread.currentThread().getName() }) c.addRow(new Object[] { n });
+            return c;
+        }
         @Override public String getType(android.net.Uri u) { return null; }
-        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
-        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
-        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return rows(u) ? android.net.Uri.withAppendedPath(u, v.getAsString("name")) : null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return rows(u) ? 4 : 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return rows(u) ? 3 : 0; }
         /** "content://megler.test.sync/config": the file Main's step provider-client-file wrote, read-only (as Google Play services' Chimera configuration); "/Handed.apk", install-provider's. */
         @Override public android.os.ParcelFileDescriptor openFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
             String file = "/config".equals(u.getPath()) ? "provider-config" : "/Handed.apk".equals(u.getPath()) ? "Handed.apk" : null;

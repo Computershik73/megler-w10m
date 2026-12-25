@@ -2276,6 +2276,28 @@ N(Native_memfdCreate)
 }
 
 /*
+ * inotify(int what, int fd, String path, int arg): the guest's inotify, for android.os.FileObserver, which reads the events
+ * itself: 0 makes one, 1 watches a path for the events in arg, 2 ends the watch arg. What the call gave, or -errno.
+ */
+N(Native_inotify)
+{
+    typedef int (*make_fn)(int);
+    typedef int (*add_fn)(int, const char *, u32);
+    typedef int (*rm_fn)(int, int);
+    static const char *const NAMES[3] = { "inotify_init1", "inotify_add_watch", "inotify_rm_watch" };
+    const int what = c->args[0].i;
+    void *f = what >= 0 && what < 3 ? mg_bionic_find(NAMES[what]) : NULL;
+    int r, *err = mg_errno_ptr();
+    if (!f || (what == 1 && !c->args[2].l)) {
+        c->ret.i = -22;    /* EINVAL */
+        return;
+    }
+    *err = 0;
+    r = what == 0 ? ((make_fn)f)(0) : what == 1 ? ((add_fn)f)(c->args[1].i, text_of(c->args[2].l), (u32)c->args[3].i) : ((rm_fn)f)(c->args[1].i, c->args[3].i);
+    c->ret.i = r >= 0 ? r : -(*err ? *err : 22);
+}
+
+/*
  * exit(): the framework calls it when the last activity is gone. The main
  * loop is told to end, and megler.AppRunner.run returns to main_thread below.
  */
@@ -2414,6 +2436,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "log", NULL, Native_log },
     { "megler/Native", "thrownInService", NULL, Native_thrownInService },
     { "megler/Native", "memfdCreate", NULL, Native_memfdCreate },
+    { "megler/Native", "inotify", NULL, Native_inotify },
     { "megler/Native", "readAsset", NULL, Native_readAsset },
     { "megler/Native", "listAssets", NULL, Native_listAssets },
     { "megler/Native", "assetFd", NULL, Native_assetFd },
