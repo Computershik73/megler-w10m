@@ -9303,8 +9303,21 @@ static int run_webview(void)
     CHECK(wait_line("I/WebViewTest: input-focused ok", 0, 120) >= 0);
     CHECK(shown_times(shown + 1));
     say("  the keyboard was asked for: kind %d, flags %d, enter %d", (int)K.kind, (int)K.flags, (int)K.enter);
+    shown = K.shown;
     megler_text_commit("hello");
     CHECK(wait_line("I/WebViewTest: input ok value=hello", 0, 120) >= 0);
+    /*
+     * A text area has the focus then, and the host's keyboard is asked for that. What Chromium's input connection does it does
+     * on a thread of its own (InputConnection.getHandler) and refuses elsewhere: an Enter, which begins a batch edit there,
+     * ended the app when all of it was called on the main thread (My Kyivstar's web page on a Lumia 735, 0.1.0.989).
+     */
+    CHECK(wait_line("I/WebViewTest: area-focused ok", 0, 60) >= 0);
+    CHECK(shown_times(shown + 1) || K.shown > shown);                /* (Chromium may restart its input once more) */
+    megler_text_commit("ab");
+    megler_text_key(MEGLER_TEXT_ENTER);
+    megler_text_commit("cd");
+    megler_text_key(MEGLER_TEXT_BACKSPACE);
+    CHECK(wait_line("I/WebViewTest: area ok value=ab|c", 0, 60) >= 0);
     settle();
     write_picture("webview-2");
     /*

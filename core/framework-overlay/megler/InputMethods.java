@@ -42,6 +42,11 @@
 // another field with the focus, and stays for one that lost the focus to none. A view that takes no text gets it as keys, as
 // native games ask for the keyboard (ANativeActivity_showSoftInput, a surface's showSoftInput): none came. And it comes only
 // for the view it serves, and is sent away only by the window it serves, so what an app asks in vain on Android it does here.
+//
+// And a connection that has a handler of its own (InputConnection.getHandler, since Android 7) is called on that handler's
+// thread, as Android calls it: Chromium's, in a WebView, Chrome and every browser made of it, wants it so, and asks the main
+// thread for the text while its own waits. Called on the main thread it ended the app at an Enter typed into a text area
+// (an AssertionError in its beginBatchEdit: My Kyivstar's web page, 0.1.0.989), and answered with the text of some time before.
 package megler;
 
 import android.view.KeyEvent;
@@ -116,7 +121,7 @@ public final class InputMethods {
     }
     private static void start(View v) {
         if (sFocused == v && sConn != null) return;
-        if (sConn != null) sConn.finishComposingText();
+        if (sConn != null) finishComposing(sConn);
         checkTyped();
         sFocused = v;
         sInfo = new EditorInfo();
@@ -128,7 +133,21 @@ public final class InputMethods {
         sTyped = !sKeys && isPassword(sInfo.inputType) && v instanceof android.widget.TextView ? new StringBuilder(((android.widget.TextView) v).getText()) : null;
         sTypedInto = false;
     }
-    private static void finish() { if (sConn != null) sConn.finishComposingText(); checkTyped(); sConn = null; sFocused = null; }
+    private static void finish() { if (sConn != null) finishComposing(sConn); checkTyped(); sConn = null; sFocused = null; }
+    /** The handler of a connection that is to be called on another thread than this one; null for one called here. */
+    private static android.os.Handler own(InputConnection c) {
+        try {
+            android.os.Handler h = c.getHandler();
+            return h != null && h.getLooper() != android.os.Looper.myLooper() ? h : null;
+        } catch (LinkageError e) {
+            return null;        // (one made for an Android before 7 has no such method)
+        }
+    }
+    private static void finishComposing(final InputConnection c) {
+        android.os.Handler own = own(c);
+        if (own != null) own.post(() -> c.finishComposingText());
+        else c.finishComposingText();
+    }
     public static void restart(View v) {
         if (v != sFocused) return;
         sConn = null;
@@ -211,7 +230,10 @@ public final class InputMethods {
             int state = sConn == null ? 2 : sKeys ? 3 : 1;
             View target = sFocused;
             int before = state == 1 && state != sSaid ? length(target) : -1;
-            boolean took = apply(k, it);
+            final InputConnection conn = sConn;
+            final EditorInfo info = sInfo;
+            final android.os.Handler own = state == 1 ? own(conn) : null;
+            boolean took = own != null ? own.post(() -> apply(conn, info, false, k, it)) : conn != null && apply(conn, info, sKeys, k, it);
             if (state == 1) typed(k, it);
             if (state != sSaid) tell(state, k, it, target, before, took);
         }
@@ -219,31 +241,30 @@ public final class InputMethods {
            keyboard is up for -- through a new connection too, when the watchers set the text and so restarted it. */
         if (sAsked != null && (sAsked == sConn || (sAskedView != null && sAskedView == sFocused))) left();
     }
-    /** One thing the keyboard sent, as the original's deliverPending handles it; false when a commit was refused. */
-    private static boolean apply(char k, String it) {
-        if (sConn == null) return false;
+    /** One thing the keyboard sent, as the original's deliverPending handles it, on the connection's thread; false when a commit was refused. */
+    private static boolean apply(InputConnection conn, EditorInfo info, boolean keys, char k, String it) {
         switch (k) {
         case 't':
-            if (!sKeys) return sConn.commitText(it.substring(1), 1);
+            if (!keys) return conn.commitText(it.substring(1), 1);
             /* (A keyboard gives a view that takes no text its letters one by one.) */
-            for (int i = 1, n; i < it.length(); i += n) sConn.commitText(it.substring(i, i + (n = Character.charCount(it.codePointAt(i)))), 1);
+            for (int i = 1, n; i < it.length(); i += n) conn.commitText(it.substring(i, i + (n = Character.charCount(it.codePointAt(i)))), 1);
             return true;
         case 'd': {
-            CharSequence sel = sConn.getSelectedText(0);
-            if (sel != null && sel.length() > 0) sConn.commitText("", 1);
+            CharSequence sel = conn.getSelectedText(0);
+            if (sel != null && sel.length() > 0) conn.commitText("", 1);
             else {
                 /* (As much as is one character to who types: an emoji whole.) */
-                CharSequence before = sConn.getTextBeforeCursor(64, android.view.inputmethod.InputConnection.GET_TEXT_WITH_STYLES);
+                CharSequence before = conn.getTextBeforeCursor(64, android.view.inputmethod.InputConnection.GET_TEXT_WITH_STYLES);
                 int n = before == null || before.length() == 0 ? 1 : before.length() - Backspace.from(before, before.length());
-                if (before == null || before.length() == 0) { long t = android.os.SystemClock.uptimeMillis(); sConn.sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0)); sConn.sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0)); }
-                else sConn.deleteSurroundingText(n, 0);
+                if (before == null || before.length() == 0) { long t = android.os.SystemClock.uptimeMillis(); conn.sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0)); conn.sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0)); }
+                else conn.deleteSurroundingText(n, 0);
             }
             return true;
         }
         case 'e': {
-            int action = enterAction(sInfo);
-            if (action == EditorInfo.IME_ACTION_NONE) sConn.commitText("\n", 1);
-            else sConn.performEditorAction(action);
+            int action = enterAction(info);
+            if (action == EditorInfo.IME_ACTION_NONE) conn.commitText("\n", 1);
+            else conn.performEditorAction(action);
             return true;
         }
         }

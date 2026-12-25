@@ -43,6 +43,9 @@ import java.nio.charset.StandardCharsets;
  *    OAuth server sends a login back, and shouldOverrideUrlLoading is asked about it and takes it;
  *  - input: the page's text field is where the log says (input-at), the test taps it, the field has the focus, the test types
  *    with the keyboard, and the field has the text;
+ *  - area: a text area put into the page has the focus (area-focused); the test types two letters, an Enter, two more and a
+ *    Backspace, as the keyboard sends them, and the area has the two lines: Chromium's input connection is called on its own
+ *    thread (InputConnection.getHandler), without which the Enter ended the app;
  *  - layers: a page of Chromium's layers that paint only part of themselves (LAYERS), whose boxes the log places (layers-at)
  *    and the test finds whole in the picture; the test's key F12 lets the app go on.
  *  - file-input: a page's <input type=file> in a WebView the app gives no chrome client, which the test taps (file-at): the
@@ -348,7 +351,7 @@ public class Main extends Activity {
             String text = v.substring(v.indexOf(':') + 1);
             if (text.equals("hello")) {
                 Log.i(T, "input ok value=" + text);
-                layers();
+                area();
                 return;
             }
             if (tries > 200) {
@@ -357,6 +360,28 @@ public class Main extends Activity {
                 return;
             }
             main.postDelayed(() -> watchInput(tries + 1, focused || now), 300);
+        });
+    }
+
+    /** A field of several lines, given the focus by the page, whose keyboard types on (the page has it since the tap). */
+    private void area() {
+        web.evaluateJavascript("(function(){ document.body.insertAdjacentHTML('beforeend', '<textarea id=t rows=3></textarea>');"
+                + " document.getElementById('t').focus(); return 'made'; })()", value -> watchArea(0, false));
+    }
+
+    private void watchArea(final int tries, final boolean focused) {
+        web.evaluateJavascript("(function(){ var t = document.getElementById('t');"
+                + " return (document.activeElement === t ? 'focus:' : 'blur:') + t.value.split(String.fromCharCode(10)).join('|'); })()", value -> {
+            String v = value == null ? "" : value.replace("\"", "");
+            boolean now = v.startsWith("focus:");
+            if (now && !focused) Log.i(T, "area-focused ok");
+            String text = v.substring(v.indexOf(':') + 1);
+            if (text.equals("ab|c") || tries > 200) {
+                Log.i(T, "area " + (text.equals("ab|c") ? "ok" : "FAILED focused=" + now) + " value=" + text);
+                layers();
+                return;
+            }
+            main.postDelayed(() -> watchArea(tries + 1, focused || now), 300);
         });
     }
 
