@@ -93,6 +93,7 @@ typedef struct cpu_acc {
     u64 self;                          /* the sampler's own thread */
     u64 known;                         /* all of the followed threads' time, the sampler's and those that ended included */
     u64 stopped_ns;                    /* how long threads were stopped to be sampled */
+    u64 lost_ns;                       /* of it, those that were running code of their own: what the profile took from them */
     u32 samples, waiting, idle, stops, kernel_samples;
 } cpu_acc;
 
@@ -479,6 +480,7 @@ typedef struct pend {
     i8 kernel;
     bool coded;                        /* interpreted, its method had compiled code then */
     bool main;                         /* the app's main thread's (mg_cpu_main_thread) */
+    u64 stopped_ns;                    /* how long the thread was stopped for it */
 } pend;
 #define PENDING 512
 static pend g_pend[PENDING];
@@ -487,7 +489,7 @@ static u32 g_round_waiting, g_round_idle, g_round_stops;
 /* Rounds this window, and of them those while instructions were watched (g_dvm.slow: a trace, a step limit, the runtime's
    profile or its count of instructions -- nothing compiled runs then, and bytecode is all interpreted). */
 static u32 g_rounds, g_rounds_watched;
-static u64 g_round_stopped_ns;
+static u64 g_round_stopped_ns, g_round_lost_ns;
 
 /* NULL when the round's list is full. */
 static pend *pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kernel)
@@ -502,6 +504,7 @@ static pend *pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kern
     p->kernel = (i8)kernel;
     p->coded = false;
     p->main = false;
+    p->stopped_ns = 0;
     return p;
 }
 
@@ -639,9 +642,11 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
              * every 25 ms; Facebook on the HP Elite x3, 878).
              */
             r->cycles_at = mg_thread_cycles(h);
-            g_round_stopped_ns += mg_time_monotonic_ns() - at;
+            at = mg_time_monotonic_ns() - at;
+            g_round_stopped_ns += at;
             g_round_stops++;
             pend *p = pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), regs.kernel);
+            if (p) p->stopped_ns = at;
             if (p && j && (void *)j == g_main_java && doing == DVM_DOING_NATIVE) p->main = true;
         }
     }
@@ -702,7 +707,7 @@ static void sample_round(void)
     int i;
     g_npend = 0;
     g_round_waiting = g_round_idle = g_round_stops = 0;
-    g_round_stopped_ns = 0;
+    g_round_stopped_ns = g_round_lost_ns = 0;
     g_rounds++;
     if (g_dvm.slow) g_rounds_watched++;
     mg_thread_each(round_one, NULL);
@@ -724,6 +729,7 @@ static void sample_round(void)
                 }
                 if (g_pcs) pc_add(p->pc);
             }
+            if (p->cat != CAT_KERNEL && p->cat != CAT_WINDOWS) g_round_lost_ns += p->stopped_ns;
             if (p->main) main_note(p->pc, p->kernel, p->kernel > 0 || mg_dvm_jit_holds(p->pc) ? -1 : mod_of(p->pc));
         }
         if (p->m && (p->cat == CAT_INTERP || p->cat == CAT_COMPILED)) {
@@ -751,6 +757,8 @@ static void sample_round(void)
     C.run.stops += g_round_stops;
     C.w.stopped_ns += g_round_stopped_ns;
     C.run.stopped_ns += g_round_stopped_ns;
+    C.w.lost_ns += g_round_lost_ns;
+    C.run.lost_ns += g_round_lost_ns;
     mg_lock_release(&g_lock);
 }
 
@@ -1172,10 +1180,10 @@ static void say_window(const char *what, const cpu_acc *a, u64 wall, u64 proc)
     int cores = mg_cpu_count();
     split_text(text, sizeof(text), a, proc);
     mg_info("cpu: %s%.1f s, the process %.2f of %d cores (%.0f%%): %s; %u samples, %u in the kernel, %u waiting, %u stalled; the profile's "
-            "thread %.2f%% of a core, threads stopped %.3f%% of the time (%u stops)",
+            "thread %.2f%% of a core, threads stopped %.3f%% of the time (%u stops), %.3f%% in code of their own",
             what, (double)wall / 1e9, wall ? (double)proc / (double)wall : 0.0, cores, wall ? 100.0 * (double)proc / (double)wall / cores : 0.0, text,
             (unsigned)a->samples, (unsigned)a->kernel_samples, (unsigned)a->waiting, (unsigned)a->idle, share(a->self, wall),
-            share(a->stopped_ns, wall), (unsigned)a->stops);
+            share(a->stopped_ns, wall), (unsigned)a->stops, share(a->lost_ns, wall));
 }
 
 static void files_seen(struct files_seen *now)
@@ -1399,7 +1407,14 @@ static MG_HOSTCB void sampler(void *arg)
          * samples in their proportions (account), so rounds further apart cost the shares nothing but grain.
          */
         const bool quiet = !C.dense && g_npend == 0;
-        const u64 period = C.period_ns * C.stretch;
+        u64 period = C.period_ns * C.stretch;
+        /*
+         * And what a round took from threads that were running code of their own is a fiftieth of the time to the next at most.
+         * A stop is a third of a millisecond where a core is free; with every core busy, as an app starts, the thread waits for one
+         * to be stopped on and for one to go on: 1.4 to 4 ms a stop over the first twenty seconds of twelve apps on the HP Elite
+         * x3 (0.1.0.989; those stopped in system calls, who lose nothing, among them), 40 times a second of every busy thread.
+         */
+        if (!C.dense && g_round_lost_ns * 50 > period) period = g_round_lost_ns * 50 > 1000000000ull ? 1000000000ull : g_round_lost_ns * 50;
         mg_run_timer_check();
         mg_sleep_ns(rests ? 1000000000ull : quiet && period < 100000000ull ? 100000000ull : period);
         mg_lock_acquire(&g_work);
