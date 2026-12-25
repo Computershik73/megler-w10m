@@ -9437,9 +9437,9 @@ public class Main extends Activity {
             final StringBuilder said = new StringBuilder();
             for (android.view.TextureView v : views) parent.addView(v, new android.widget.LinearLayout.LayoutParams(40, 40));
             // (Each stage once what it waits for has come -- the views attached and drawn, after the steps before have run --
-            // and a further 300 ms for any callback that should not come; a minute at most: the steps after this one hold the
-            // main thread, and under the second run's traces for longer.)
-            final long until = android.os.SystemClock.uptimeMillis() + 60000;
+            // and a further 300 ms for any callback that should not come; a minute at most from the first turn on: the steps after this one hold the
+            // main thread, for longer than that beside other work of the PC's.)
+            final long[] until = new long[1];
             final Runnable[] stages = new Runnable[3];
             stages[2] = () -> {
                 said.append(" again: available=").append(available[0]).append(',').append(available[1]).append(" shown=").append(views[0].isAvailable())
@@ -9453,11 +9453,12 @@ public class Main extends Activity {
                 if (first[1] != null) first[1].release();
             };
             stages[1] = () -> {
-                if (!(available[1] >= 2 && views[0].isAvailable()) && android.os.SystemClock.uptimeMillis() < until) { h.postDelayed(stages[1], 100); return; }
+                if (!(available[1] >= 2 && views[0].isAvailable()) && android.os.SystemClock.uptimeMillis() < until[0]) { h.postDelayed(stages[1], 100); return; }
                 h.postDelayed(stages[2], 300);
             };
             stages[0] = () -> {
-                if (!(available[0] >= 1 && available[1] >= 1) && android.os.SystemClock.uptimeMillis() < until) { h.postDelayed(stages[0], 100); return; }
+                if (until[0] == 0) until[0] = android.os.SystemClock.uptimeMillis() + 60000;
+                if (!(available[0] >= 1 && available[1] >= 1) && android.os.SystemClock.uptimeMillis() < until[0]) { h.postDelayed(stages[0], 100); return; }
                 said.append("attached: available=").append(available[0]).append(',').append(available[1]);
                 for (android.view.TextureView v : views) parent.removeView(v);
                 said.append(" detached: destroyed=").append(destroyed[0]).append(',').append(destroyed[1]).append(" given back=")
