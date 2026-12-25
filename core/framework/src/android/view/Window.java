@@ -71,10 +71,10 @@ public class Window {
         mTranslucent = a.getBoolean(megler.S.Window_windowIsTranslucent, false);
         if (a.getBoolean(megler.S.Window_windowNoTitle, false)) requestFeature(FEATURE_NO_TITLE);
         else if (a.getBoolean(megler.S.Window_windowActionBar, false)) requestFeature(FEATURE_ACTION_BAR);
-        if (a.getBoolean(megler.S.Window_windowFullscreen, false)) mAttrs.flags |= WindowManager.LayoutParams.FLAG_FULLSCREEN;
-        if (a.getBoolean(megler.S.Window_windowTranslucentStatus, false)) mAttrs.flags |= WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS;
-        if (a.getBoolean(megler.S.Window_windowTranslucentNavigation, false)) mAttrs.flags |= WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION;
-        if (a.getBoolean(megler.S.Window_windowDrawsSystemBarBackgrounds, false)) mAttrs.flags |= WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS;
+        if (a.getBoolean(megler.S.Window_windowFullscreen, false)) themed(WindowManager.LayoutParams.FLAG_FULLSCREEN);
+        if (a.getBoolean(megler.S.Window_windowTranslucentStatus, false)) themed(WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS);
+        if (a.getBoolean(megler.S.Window_windowTranslucentNavigation, false)) themed(WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION);
+        if (a.getBoolean(megler.S.Window_windowDrawsSystemBarBackgrounds, false)) themed(WindowManager.LayoutParams.FLAG_DRAWS_SYSTEM_BAR_BACKGROUNDS);
         if (!mStatusBarColorSet) mStatusBarColor = a.getColor(megler.S.Window_statusBarColor, 0xFF000000);
         if (!mNavigationBarColorSet) mNavigationBarColor = a.getColor(megler.S.Window_navigationBarColor, 0xFF000000);
         if (!mBackgroundSet) mBackground = a.getDrawable(megler.S.Window_windowBackground);
@@ -90,11 +90,19 @@ public class Window {
         if (mFloating) {
             if (!mLayoutSet) { mAttrs.width = WindowManager.LayoutParams.WRAP_CONTENT; mAttrs.height = WindowManager.LayoutParams.WRAP_CONTENT; }
             if (!mGravitySet) mAttrs.gravity = Gravity.CENTER;
-            if (a.getBoolean(megler.S.Window_backgroundDimEnabled, true)) { mAttrs.flags |= WindowManager.LayoutParams.FLAG_DIM_BEHIND; mAttrs.dimAmount = a.getFloat(megler.S.Window_backgroundDimAmount, 0.6f); }
+        }
+        /* What is behind is dimmed where the theme says so, and behind a floating window where it says nothing: a sheet from the
+           bottom is a dialog that fills the screen (Material's BottomSheetDialog: windowIsFloating false, backgroundDimEnabled true). */
+        if (a.getBoolean(megler.S.Window_backgroundDimEnabled, mFloating)) {
+            themed(WindowManager.LayoutParams.FLAG_DIM_BEHIND);
+            if (!mDimSet) mAttrs.dimAmount = a.getFloat(megler.S.Window_backgroundDimAmount, 0.5f);
         }
         a.recycle();
     }
-    private boolean mStatusBarColorSet, mNavigationBarColorSet, mBackgroundSet, mSoftInputSet, mLayoutSet, mGravitySet;
+    /* A flag of the theme's, unless the app has set or cleared that one itself: before its content, as a rule (Android's getForcedWindowFlags). */
+    private void themed(int flag) { mAttrs.flags |= flag & ~mFlagsSet; }
+    private int mFlagsSet;
+    private boolean mStatusBarColorSet, mNavigationBarColorSet, mBackgroundSet, mSoftInputSet, mLayoutSet, mGravitySet, mDimSet;
     public final Context getContext() { return mContext; }
     public final TypedArray getWindowStyle() { return mContext.obtainStyledAttributes(megler.S.Window); }
     public void setCallback(Callback cb) { mCallback = cb; }
@@ -109,7 +117,7 @@ public class Window {
     private void dispatchAttrs() { if (mCallback != null) mCallback.onWindowAttributesChanged(mAttrs); if (mDecor != null) { megler.ViewRoot r = megler.ViewRoot.of(mDecor); if (r != null) r.setLayoutParams(mAttrs); mDecor.requestApplyInsets(); } }
     public void addFlags(int f) { setFlags(f, f); }
     public void clearFlags(int f) { setFlags(0, f); }
-    public void setFlags(int f, int mask) { mAttrs.flags = (mAttrs.flags & ~mask) | (f & mask); dispatchAttrs(); }
+    public void setFlags(int f, int mask) { mAttrs.flags = (mAttrs.flags & ~mask) | (f & mask); mFlagsSet |= mask; dispatchAttrs(); }
     public void addPrivateFlags(int f) {}
     public void setLayout(int w, int h) { mLayoutSet = true; mAttrs.width = w; mAttrs.height = h; dispatchAttrs(); }
     public void setGravity(int g) { mGravitySet = true; mAttrs.gravity = g; dispatchAttrs(); }
@@ -117,7 +125,7 @@ public class Window {
     public void setFormat(int f) { mAttrs.format = f; if (mTakenView != null) mTakenView.getHolder().setFormat(f); }
     public void setWindowAnimations(int a) { mAttrs.windowAnimations = a; }
     public void setSoftInputMode(int m) { mSoftInputSet = true; mAttrs.softInputMode = m; }
-    public void setDimAmount(float a) { mAttrs.dimAmount = a; dispatchAttrs(); }
+    public void setDimAmount(float a) { mAttrs.dimAmount = a; mDimSet = true; dispatchAttrs(); }
     public void setBackgroundBlurRadius(int r) {}
     /** How high the window stands over what is behind it (the theme's windowElevation until the app says it): its decor's, which has the shadow. */
     private float mElevation;

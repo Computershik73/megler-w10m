@@ -283,7 +283,8 @@ final class Shadows {
     }
 
     /*
-     * And on the screen itself, over a white page: a dialog's and a popup's shadows are there as long as they are, and go with them.
+     * And on the screen itself, over a white page: a dialog's and a popup's shadows are there as long as they are, and go with them. Then
+     * the check of the dimming (Dims), which looks at the same places.
      */
     static void start(Activity a) {
         final FrameLayout content = a.findViewById(android.R.id.content);
@@ -317,7 +318,7 @@ final class Shadows {
                             p.dismiss();
                             screen.until("the page once that is gone", bare, () -> {
                                 screen.done();
-                                content.removeView(page);
+                                Dims.start(a, page);
                             });
                         });
                     });

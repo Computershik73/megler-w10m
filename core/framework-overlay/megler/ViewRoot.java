@@ -1363,17 +1363,17 @@ public final class ViewRoot implements ViewParent {
         Rect s = mLp.surfaceInsets;
         return Math.max((int) Math.ceil(mView.getZ() * 2), Math.max(Math.max(s.left, s.top), Math.max(s.right, s.bottom)));
     }
+    private boolean drawn() { return !mRemoved && !mOwnerStopped && mView.getVisibility() == View.VISIBLE; }
     /** Every window, bottom first, into a canvas of the screen as it is clipped; whether any was drawn. */
     private static boolean drawWindows(Canvas c, ArrayList<ViewRoot> roots, int sw, int sh) {
-        Paint dim = null;
+        /* What is dimmed is so once, under the highest window that wants it and by as much as that one says, as Android has one
+           layer for it (com.android.server.wm.Dimmer): a dialog over a dialog does not darken what is under both a second time. */
+        ViewRoot dims = null;
         boolean drew = false;
+        for (ViewRoot r : roots) if (r.drawn() && (r.mLp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0) dims = r;
         for (ViewRoot r : roots) {
-            if (r.mRemoved || r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
-            if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && r.mLp.dimAmount > 0) {
-                if (dim == null) dim = new Paint();
-                dim.setColor(Color.argb(Math.round(Math.min(1, r.mLp.dimAmount) * 0.6f * 255), 0, 0, 0));
-                c.drawRect(0, 0, sw, sh, dim);
-            }
+            if (!r.drawn()) continue;
+            if (r == dims && r.mLp.dimAmount > 0) c.drawColor(Color.argb(Math.round(Math.min(1, r.mLp.dimAmount) * 255), 0, 0, 0));
             int save = c.save(), out = r.surfaceInset();
             c.translate(r.mX, r.mY);
             c.clipRect(-out, -out, r.mW + out, r.mH + out);
