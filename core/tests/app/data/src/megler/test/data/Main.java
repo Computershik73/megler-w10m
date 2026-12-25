@@ -15259,6 +15259,75 @@ public class Main extends Activity {
             detail = String.format("changed=%d dynamic=%08x palette=%08x overlay=%08x plain=%08x system_accent1_100=%08x", changed, dynamic, palette, overlay, plain, want);
             return changed == 3 && dynamic == want && palette == want && overlay == want && plain == 0xFF111111;
         });
+        /*
+         * A table of colours alone, as Material Components makes one of its harmonized and content-based colours
+         * (ColorResourcesTableCreator) and gives it through a memfd that stands at its end (ColorResourcesLoaderCreator): the
+         * app's plain colour is the table's in the Resources it is added to, one the app has for Android 12 on stays the app's, as
+         * its configuration is the better one, a colour not in the table is as it was, and so is everything once it is taken off.
+         */
+        step("resources-table", () -> {
+            byte[] table = colourTable(getPackageName(), new int[] { R.color.tint_red, R.color.switch_bar_on }, new String[] { "tint_red", "switch_bar_on" },
+                new int[] { 0xFF123456, 0xFF654321 });
+            java.io.FileDescriptor memory = (java.io.FileDescriptor) android.system.Os.class.getMethod("memfd_create", String.class, int.class).invoke(null, "temp.arsc", 0);
+            new java.io.FileOutputStream(memory).write(table);
+            android.content.res.loader.ResourcesLoader loader = new android.content.res.loader.ResourcesLoader();
+            try (android.os.ParcelFileDescriptor fd = android.os.ParcelFileDescriptor.dup(memory)) {
+                loader.addProvider(android.content.res.loader.ResourcesProvider.loadFromTable(fd, null));
+            }
+            android.system.Os.close(memory);
+            android.content.res.Resources own = createConfigurationContext(new android.content.res.Configuration(getResources().getConfiguration())).getResources();
+            StringBuilder said = new StringBuilder();
+            for (int k = 0; k < 3; k++) {
+                if (k > 0) {
+                    android.content.res.Resources.class.getMethod(k == 1 ? "addLoaders" : "removeLoaders", android.content.res.loader.ResourcesLoader[].class)
+                        .invoke(own, (Object) new android.content.res.loader.ResourcesLoader[] { loader });
+                }
+                said.append(String.format("%08x %08x %08x; ", own.getColor(R.color.tint_red, null), own.getColor(R.color.switch_bar_on, null), own.getColor(R.color.switch_bar_off, null)));
+            }
+            detail = said.toString();
+            return detail.equals("ffe06020 ffd3e3fd ffe8eaed; ff123456 ffd3e3fd ffe8eaed; ffe06020 ffd3e3fd ffe8eaed; ");
+        });
+    }
+
+    /** A resources.arsc of these colours alone, laid out as Material Components' ColorResourcesTableCreator lays it out: the ids' type is "color", those before it "?1", "?2" and so on. */
+    private static byte[] colourTable(String pkg, int[] ids, String[] names, int[] colours) throws java.io.IOException {
+        int type = ids[0] >> 16 & 255, entries = 0;
+        for (int id : ids) entries = Math.max(entries, (id & 0xffff) + 1);
+        String[] types = new String[type];
+        for (int i = 0; i < type - 1; i++) types[i] = "?" + (i + 1);
+        types[type - 1] = "color";
+        byte[] none = strings(new String[0]), typeNames = strings(types), keys = strings(names);
+        int spec = 16 + 4 * entries, values = 84 + 4 * entries + 16 * ids.length, all = 288 + typeNames.length + keys.length + spec + values;
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(12 + none.length + all).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.putShort((short) 2).putShort((short) 12).putInt(b.capacity()).putInt(1).put(none);
+        b.putShort((short) 0x200).putShort((short) 288).putInt(all).putInt(ids[0] >>> 24);
+        for (int i = 0; i < 128; i++) b.putChar(i < pkg.length() ? pkg.charAt(i) : 0);
+        b.putInt(288).putInt(0).putInt(288 + typeNames.length).putInt(0).putInt(0).put(typeNames).put(keys);
+        b.putShort((short) 0x202).putShort((short) 16).putInt(spec).putInt(type).putInt(entries);
+        for (int e = 0; e < entries; e++) b.putInt(at(ids, e) >= 0 ? 0x40000000 : 0);
+        b.putShort((short) 0x201).putShort((short) 84).putInt(values).putInt(type).putInt(entries).putInt(84 + 4 * entries);
+        b.putInt(64).put(new byte[60]);
+        for (int e = 0; e < entries; e++) b.putInt(at(ids, e) >= 0 ? 16 * at(ids, e) : -1);
+        for (int i = 0; i < ids.length; i++) b.putShort((short) 8).putShort((short) 2).putInt(i).putShort((short) 8).put((byte) 0).put((byte) 0x1c).putInt(colours[i]);
+        return b.array();
+    }
+    private static int at(int[] ids, int entry) { for (int i = 0; i < ids.length; i++) if ((ids[i] & 0xffff) == entry) return i; return -1; }
+    /* A string pool of UTF-8 strings. */
+    private static byte[] strings(String[] all) throws java.io.IOException {
+        java.io.ByteArrayOutputStream text = new java.io.ByteArrayOutputStream();
+        int[] at = new int[all.length];
+        for (int i = 0; i < all.length; i++) {
+            at[i] = text.size();
+            text.write(all[i].length());
+            text.write(all[i].length());
+            text.write(all[i].getBytes("UTF-8"));
+            text.write(0);
+        }
+        while (text.size() % 4 != 0) text.write(0);
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(28 + 4 * at.length + text.size()).order(java.nio.ByteOrder.LITTLE_ENDIAN);
+        b.putShort((short) 1).putShort((short) 28).putInt(b.capacity()).putInt(at.length).putInt(0).putInt(0x100).putInt(28 + 4 * at.length).putInt(0);
+        for (int a : at) b.putInt(a);
+        return b.put(text.toByteArray()).array();
     }
 
     /**

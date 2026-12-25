@@ -11152,7 +11152,12 @@ on a looper thread of its own and takes it back with `next()`.
   0x7f ids (`maps_dav_one_way_16_256` and twenty more) in the app's table,
   `BitmapFactory.decodeResource` gave null, and the map's GL thread ended on
   `Bitmap.getWidth()` of it (`gmm6.vector.gl.aj`): Transit's map stayed empty
-  (0.1.0.671). Not done: a provider of a directory or of a table alone
+  (0.1.0.671). A provider of a table alone (`loadFromTable`) is that table,
+  read from its descriptor: Material Components gives an app its harmonized and
+  content-based colours so. And of the resources of one id the one whose
+  configuration suits the device best is taken, a loader's where it is as good,
+  as Android's AssetManager2 takes it: a colour the app has for Android 12 on
+  stays its own (the step "resources-table"). Not done: a provider of a directory
   (empty, said in the log), and the loaders' assets through the Resources'
   `AssetManager`. The data app's step "resources-loader" adds an APK of
   resources alone that it carries (`assets/loader.apk`,

@@ -235,6 +235,7 @@ public final class ResTable {
     public static final class Entry {
         public int off, flags, key, density, typeChunk, specFlags;
         ResTable src;
+        int[] cfg;   /* the configuration it is in */
         public boolean complex() { return (flags & 1) != 0; }
     }
 
@@ -320,6 +321,7 @@ public final class ResTable {
         r.flags = eb.getShort(bestOff + 2) & 0xffff;
         r.key = (r.flags & 8) != 0 ? sz : eb.getInt(bestOff + 4);
         r.density = best.density;
+        r.cfg = best.cfg;
         r.specFlags = t.specFlagsOff >= 0 && e < t.specCount ? t.specSrc.b.getInt(t.specFlagsOff + 4 * e) : 0;
         return r;
     }

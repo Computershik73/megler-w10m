@@ -323,6 +323,11 @@ public class Resources {
             android.content.res.loader.ResourcesProvider p = loaderOf(id);
             if (p != null) return p.meglerTable();
         }
+        return tableBeneath(id);
+    }
+    /* The table of an id where no loader comes before it. */
+    private ResTable tableBeneath(int id) {
+        ResourcesImpl i = mResourcesImpl;
         int p = id >>> 24;
         if (p == 0x7f && i.mPackageTable != null) return i.mPackageTable;
         if (p == 1) return sFramework;
@@ -331,18 +336,32 @@ public class Resources {
     }
 
     // ---- Megler: resources loaders (see the top of the file); they are the implementation's (ResourcesImpl.mLoaders)
-    /** The provider of a loader whose table has this id, the last loader and provider added first; null when none has. */
+    /**
+     * The provider of a loader whose resource of this id is taken, null for the one beneath the loaders: as Android's AssetManager2
+     * chooses, the one whose configuration suits the device best, and of two as good the later one's -- a colour of an app's that it
+     * has for the night, or for the newer levels alone, stays over a loader's plain one.
+     */
     private android.content.res.loader.ResourcesProvider loaderOf(int id) {
         ResourcesImpl impl = mResourcesImpl;
-        android.content.res.loader.ResourcesLoader[] loaders = impl.mLoaders;
-        for (int i = loaders.length - 1; i >= 0; i--) {
-            android.content.res.loader.ResourcesProvider[] ps = loaders[i].meglerProviders();
-            for (int k = ps.length - 1; k >= 0; k--) {
-                ResTable t = ps[k].meglerTable();
-                if (t != null && t.find(id, impl.mCfg) != null) return ps[k];
+        android.content.res.loader.ResourcesProvider taken = null;
+        ResTable.Entry best = null;
+        boolean looked = false;
+        for (android.content.res.loader.ResourcesLoader l : impl.mLoaders) {
+            for (android.content.res.loader.ResourcesProvider p : l.meglerProviders()) {
+                ResTable t = p.meglerTable();
+                ResTable.Entry there = t != null ? t.find(id, impl.mCfg) : null;
+                if (there == null) continue;
+                if (!looked) {
+                    ResTable own = tableBeneath(id);
+                    best = own != null ? own.find(id, impl.mCfg) : null;
+                    looked = true;
+                }
+                if (best != null && impl.mCfg.isBetter(best.cfg, there.cfg)) continue;
+                best = there;
+                taken = p;
             }
         }
-        return null;
+        return taken;
     }
     /** The id of a resource of a loader's by its name, in the package named (null: any), the last added first; 0 for none. */
     private int loaderIdentifier(String pkg, String type, String name) {
