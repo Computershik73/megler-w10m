@@ -590,6 +590,28 @@ thread gets. Windows' own figures stand beside it, and they are not the clock ev
 port "960/959/1958" for the Cortex-A57s is the balanced scheme's lowest allowed (49% of 1958), while its own tracing
 (Kernel-Pep frequency changes) shows them at up to 1958 MHz under load.
 
+## An app's start before its code runs (2026-12-25)
+
+Via's start on the HP Elite x3 (0.1.0.989, its own log, seconds after the tap; every app's was alike): 1.6 s of the 3.5 to
+its first frame went by before the core was asked to run it.
+
+| at | what |
+|---|---|
+| 0.11 | the shell's window is shown; the phone's folders are looked for on a thread of their own until 0.27 |
+| 0.42 | the poll, four times a second, sees that they are known and opens the app: "ui: showing Via" 0.44 |
+| 0.59 | the window has its size, without the phone's bars |
+| 0.97 | the poll has seen that size twice in a row: the surface's size is decided |
+| 1.52 | what the phone is has been asked of Windows, on the UI thread, one thing after another: the time zone 0.09 s, the outputs and the battery, the SIM 0.26, the network 0.07 |
+| 1.60 | "run: mark.via.gp" |
+
+Now a timer of its own looks after a start 40 times a second (`AppShell::lookQuickly`): the app is opened as the folders are
+known, and started once the panel covers the window and has held its size for an eighth of a second (`PlayerScreen::
+waitForShape`; a third where it does not cover it). What the phone is, is asked on a thread of its own as soon as the core is
+up (`phoneState::prepare`), and the start waits for the rest of it, if any. The check that Google Play services' package is
+still installed, which asks Windows for each of the phone's hundred packages, waits twenty seconds. On ART, Megler's preload
+reads one of the system's certificates and not all of them twice (megler/Preload.java: 0.5 to 2.5 s of a fast core beside
+the app's start on users' phones). *To be measured on the phone: some 0.9 s a start.*
+
 ## A game on ANGLE: Minecraft's GL thread (2026-12-16)
 
 Minecraft 1.14.60 on the Lumia 950 XL (ARM64, ANGLE over Qualcomm's desktop Direct3D 11 driver) made 12 frames a second

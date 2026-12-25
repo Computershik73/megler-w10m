@@ -38,6 +38,7 @@
 #include "player/InputDevices.h"
 #include "player/KeyboardHost.h"
 #include "player/MediaControls.h"
+#include "player/PhoneState.h"
 #include "player/Session.h"
 #include "player/StorageHost.h"
 #include "player/WindowHost.h"
@@ -341,7 +342,17 @@ public:
         return view_;
     }
 
+    /// Until the app is started: its window looked at, which starts it once it has its shape.
+    bool starting() override {
+        if (started_ || !host_ || session::snapshot().state != session::State::idle) return false;
+        turnWindow();
+        waitForShape();
+        return !started_;
+    }
+
     void appeared() override {
+        // (What the phone is, which the start waits for, asked of Windows meanwhile.)
+        phoneState::prepare();
         attachKeyboard();
         if (platform::isXbox() && !padTimer_) {
             padTimer_ = DispatcherTimer();
@@ -467,8 +478,10 @@ private:
 
     /// Play turned the display as this page was shown (landscape for a
     /// game, as the app's manifest asks for an app); the surface's size is
-    /// the panel's once that has happened -- the same size twice in a row,
-    /// of the shape asked for. A device that does not turn (a desktop
+    /// the panel's once that has happened -- the whole window's, held for
+    /// an eighth of a second, of the shape asked for. (A panel that does
+    /// not cover the window yet -- the phone's bars on their way -- is
+    /// given a third of a second.) A device that does not turn (a desktop
     /// window) is taken as it is after three seconds, the app's surface of
     /// its shape in it (areaFor).
     ///
@@ -479,16 +492,21 @@ private:
     /// stretched, and the pictures an auto run takes are right.
     void waitForShape() {
         const double width = host_.ActualWidth(), height = host_.ActualHeight();
-        ++waited_;
-        const bool settled = width > 0 && height > 0 && width == lastWidth_ && height == lastHeight_;
-        lastWidth_ = width;
-        lastHeight_ = height;
-        if (!settled) return;
+        const auto now = std::chrono::steady_clock::now();
+        if (width != lastWidth_ || height != lastHeight_ || shapeSince_ == std::chrono::steady_clock::time_point{}) {
+            if (waitingSince_ == std::chrono::steady_clock::time_point{}) waitingSince_ = now;
+            shapeSince_ = now;
+            lastWidth_ = width;
+            lastHeight_ = height;
+        }
+        const auto window = Window::Current().Bounds();
+        const bool whole = std::abs(width - window.Width) < 1 && std::abs(height - window.Height) < 1;
+        if (width <= 0 || height <= 0 || now - shapeSince_ < std::chrono::milliseconds(whole ? 125 : 333)) return;
         // (An upright app waits the same way for the display to be upright: it is, coming from the library, unless the
         // phone was lying on its side under a game a moment ago.)
         if (shapeFits(width, height)) {
             start(width, height);
-        } else if (waited_ >= 12) {
+        } else if (now - waitingSince_ >= std::chrono::seconds(3)) {
             if (landscapeOnly(orientations()) && files::exists(platform::localStateDirectory() + L"\\flags\\as-landscape")) {
                 shellLog::write("player: the screen did not turn; the app gets a landscape surface all the same (the flag as-landscape)");
                 start(height, width);
@@ -2518,8 +2536,8 @@ private:
     bool endShown_ = false;
     bool exitWhenEnded_ = false; // the app ended its last activity with Back in its own package, or the flag ui-quit stopped it
     bool backLeaves_ = false;    // the app went to the back with the last Back: it is the system's
-    int waited_ = 0;
-    double lastWidth_ = 0, lastHeight_ = 0;
+    double lastWidth_ = 0, lastHeight_ = 0;                     // the panel's size as last looked at (waitForShape)
+    std::chrono::steady_clock::time_point shapeSince_{}, waitingSince_{}; // since when it is that; since when it is looked at
     int wish_ = MEGLER_ORIENTATION_UNSPECIFIED; // how the app wants the screen held: Android's SCREEN_ORIENTATION_* (orientationWanted)
     int turnedFor_ = -100;                      // the wish a PC's window was last turned for (turnWindow)
     bool java_ = false;    // an app drawn through the shell, not a game

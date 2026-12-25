@@ -107,6 +107,7 @@ static void watchUiThread(winrt::Windows::UI::Core::CoreDispatcher dispatcher) {
 
 AppShell::~AppShell() {
     if (timer_) timer_.Stop();
+    if (quickTimer_) quickTimer_.Stop();
 }
 
 AppShell::Stack& AppShell::currentStack() { return *stacks_[size_t(selectedTab_)]; }
@@ -217,6 +218,7 @@ UIElement AppShell::root() {
     timer_.Interval(std::chrono::milliseconds(250));
     timer_.Tick([this](auto&&, auto&&) { poll(); });
     timer_.Start();
+    if (appPackage::isSingleApp()) lookQuickly();
     return root_;
 }
 
@@ -429,6 +431,7 @@ void AppShell::showTop() {
     page->appeared();
     page->refresh();
     refreshChrome();
+    if (page->starting()) lookQuickly();
 }
 
 void AppShell::refreshChrome() {
@@ -532,6 +535,71 @@ void AppShell::selectTab(int tab) {
     showTop();
 }
 
+// An app's own package opens its app as soon as the library has it read: straight into the player when it can
+// run here, else its page, which says why not. Before the player, Megler's folders the app has not got are offered
+// (ui/SharedFolders.h), once the phone's folders are known, to an app that asks for the storage.
+// Where what Megler put in the shared folder for it is not there (no shared folder, its APK or Android's files
+// missing), the app is not opened, and its
+// screen says why and what to do (ui/StartScreen.cpp): it showed the splash screen's picture for ever.
+bool AppShell::openSingleApp() {
+    if (!appPackage::isSingleApp() || singleAppOpened_) return false;
+    if (!appPackage::singleAppProblem().empty()) {
+        singleAppOpened_ = true;
+        return false;
+    }
+    const auto entry = Library::instance().find(appPackage::singleAppId());
+    if (entry && entry->analysed && (!arm64Runtime::canPlay(*entry) || StorageHost::shared().searched())) {
+        singleAppOpened_ = true;
+        shellLog::write("app package: opening " + entry->report.package);
+        const std::string id = entry->id;
+        if (arm64Runtime::canPlay(*entry) && playStoreCanStart(entry->report.package)) {
+            // The app's private files Megler handed over when it made this package, taken first (shell/AppPackage.h).
+            std::weak_ptr<AppShell> weak = weak_from_this();
+            const bool offerFolders = sharedFolders::wantedBy(entry->report);
+            runInBackground([] { appPackage::takeHandover(); },
+                            [weak, id, offerFolders] {
+                                auto play = [weak, id](int, int) {
+                                    if (auto self = weak.lock()) self->push(makePlayerScreen(*self, id));
+                                };
+                                if (offerFolders) sharedFolders::offer(false, play);
+                                else play(0, 0);
+                            });
+        } else {
+            push(makeAppDetailScreen(*this, id));
+        }
+    }
+    return !singleAppOpened_;
+}
+
+/*
+ * The start of an app does not wait for the poll: four times a second, it had each step of a start wait for its next turn, up to a
+ * quarter of a second each -- the app opened once the phone's folders are known, its window's size seen twice in a row -- 0.4 to 0.6 s
+ * of every start on an HP Elite x3.
+ */
+void AppShell::lookQuickly() {
+    if (!quickTimer_) {
+        quickTimer_ = DispatcherTimer();
+        quickTimer_.Interval(std::chrono::milliseconds(25));
+        quickTimer_.Tick([this](auto&&, auto&&) { quickLook(); });
+    }
+    quickUntil_ = GetTickCount64() + 20000;
+    if (!quickTimer_.IsEnabled()) quickTimer_.Start();
+}
+
+void AppShell::quickLook() {
+    bool more = false;
+    try {
+        more = openSingleApp();
+        if (!stacks_.empty() && currentStack().pages.back()->starting()) more = true;
+    } catch (const hresult_error& e) {
+        shellLog::write("ui: an app's start could not be looked after (the poll goes on with it): " + narrow(e.message()));
+    } catch (const std::exception& e) {
+        shellLog::write(std::string("ui: an app's start could not be looked after (the poll goes on with it): ") + e.what());
+    }
+    // (Something that keeps a start waiting for twenty seconds is the poll's to look after.)
+    if ((!more || GetTickCount64() > quickUntil_) && quickTimer_) quickTimer_.Stop();
+}
+
 void AppShell::poll() {
     const auto began = std::chrono::steady_clock::now();
     try {
@@ -559,36 +627,7 @@ void AppShell::poll() {
         if (windowVisible_) separateApps::takeUpCutOff(*this);
         // A newer Megler on GitHub, for this Windows and processor: offered, downloaded and installed (ui/Ota.h).
         ota::tick(*this);
-        // An app's own package opens its app as soon as the library has it read: straight into the player when it can
-        // run here, else its page, which says why not. Before the player, Megler's folders the app has not got are offered
-        // (ui/SharedFolders.h), once the phone's folders are known, to an app that asks for the storage.
-        // Where what Megler put in the shared folder for it is not there (no shared folder, its APK or Android's files
-        // missing), the app is not opened, and its
-        // screen says why and what to do (ui/StartScreen.cpp): it showed the splash screen's picture for ever.
-        if (appPackage::isSingleApp() && !singleAppOpened_ && !appPackage::singleAppProblem().empty()) singleAppOpened_ = true;
-        if (appPackage::isSingleApp() && !singleAppOpened_) {
-            const auto entry = Library::instance().find(appPackage::singleAppId());
-            if (entry && entry->analysed && (!arm64Runtime::canPlay(*entry) || StorageHost::shared().searched())) {
-                singleAppOpened_ = true;
-                shellLog::write("app package: opening " + entry->report.package);
-                const std::string id = entry->id;
-                if (arm64Runtime::canPlay(*entry) && playStoreCanStart(entry->report.package)) {
-                    // The app's private files Megler handed over when it made this package, taken first (shell/AppPackage.h).
-                    std::weak_ptr<AppShell> weak = weak_from_this();
-                    const bool offerFolders = sharedFolders::wantedBy(entry->report);
-                    runInBackground([] { appPackage::takeHandover(); },
-                                    [weak, id, offerFolders] {
-                                        auto play = [weak, id](int, int) {
-                                            if (auto self = weak.lock()) self->push(makePlayerScreen(*self, id));
-                                        };
-                                        if (offerFolders) sharedFolders::offer(false, play);
-                                        else play(0, 0);
-                                    });
-                } else {
-                    push(makeAppDetailScreen(*this, id));
-                }
-            }
-        }
+        openSingleApp();
         // Megler given no shared folder says so once a run: none of its apps can be installed as an app of its own, and where
         // Megler should be then (shell/Placement.h). On a memory card with a shared folder it has nothing to say (since
         // 0.1.0.699: Windows keeps one shared folder for a publisher's packages wherever they are). The Library says it above
@@ -1488,10 +1527,12 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
 
 void AppShell::suspending() {
     if (timer_) timer_.Stop();
+    if (quickTimer_) quickTimer_.Stop();
 }
 
 void AppShell::resuming() {
     if (timer_) timer_.Start();
+    if (quickTimer_) lookQuickly();
 }
 
 } // namespace megler::app::ui

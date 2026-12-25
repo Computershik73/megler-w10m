@@ -61,6 +61,9 @@ public:
     virtual bool showsAppWindow() { return false; }
     /// Every poll while visible, and right after being shown.
     virtual void refresh() {}
+    /// Asked right after the page is shown and then every few hundredths of a second for as long as it says true
+    /// (AppShell::lookQuickly): the page waits for something that a start waits for (the player, for its window's shape).
+    virtual bool starting() { return false; }
     virtual void appeared() {}
     virtual void disappeared() {}
 
@@ -217,6 +220,13 @@ private:
     int backShown_ = -1;                                // the window's own Back button: shown (1) or not (0), as Windows was last told
     winrt::Windows::Foundation::Point pointerAt_{-1, -1}; // where the mouse last moved to: one that stays put is no input
     bool singleAppOpened_ = false;  // an app's own package: its app has been opened (shell/AppPackage.h)
+    /// Opens it as soon as the library has it read and the phone's folders are known. False: there is nothing to wait for.
+    bool openSingleApp();
+    /// The quick timer, 40 times a second, while an app's start waits for something: its opening, the page's starting().
+    void lookQuickly();
+    void quickLook();
+    winrt::Windows::UI::Xaml::DispatcherTimer quickTimer_{nullptr};
+    unsigned long long quickUntil_ = 0;
     bool foldersPublished_ = false; // Megler: its added folders listed for the separate apps (ui/SharedFolders.h)
     bool storageShared_ = false;    // Megler: the copy of its storage to the shared folder has been started (shell/AppPackage.h)
     bool placementSaid_ = false;    // Megler: whether it is on a memory card (appPackage::meglerOnCard) has been said, once a run

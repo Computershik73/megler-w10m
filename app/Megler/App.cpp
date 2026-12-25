@@ -441,6 +441,8 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         gCoreUp = true;
         // (Apps' names are read in the phone's language.)
         startStep("telling the core the phone's language", [] { phoneState::tellLocale(); });
+        // An app's own package starts its app in a moment, which wants to know what the phone is.
+        if (appPackage::isSingleApp()) phoneState::prepare();
         startStep("reading the library", [] { Library::instance().load(); });
     }
 
