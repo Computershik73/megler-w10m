@@ -29,6 +29,7 @@ import java.nio.charset.StandardCharsets;
 /**
  * A WebView, which is Android's System WebView (Chromium) loaded from the Android root's WebView APK, as an app that logs in
  * through one uses it. An HTTP server of the app's own on 127.0.0.1 serves the pages. In order, each a line of the log:
+ *  - sandbox (in the run of that name): the WebView package's JavaScript sandbox runs scripts first (Sandbox);
  *  - provider: the WebView is made; its package and version;
  *  - load: a page from the server is loaded (onPageFinished), and its script has run (its title);
  *  - bridge: the page's script has called an object the app gave it with addJavascriptInterface;
@@ -85,6 +86,18 @@ public class Main extends Activity {
         // the WebView itself gives once it is loaded (checked at "user-agent" below).
         defaultAgent = android.webkit.WebSettings.getDefaultUserAgent(this);
         Log.i(T, "default user-agent " + defaultAgent + " ms=" + (SystemClock.uptimeMillis() - started));
+        // (The run "sandbox": the WebView's library loaded for the cookies alone, as RVX has it, and then the WebView package's
+        // JavaScript sandbox, a process of its own, before the app's first WebView.)
+        boolean sandbox = false;
+        try { sandbox = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, "test-js-sandbox")); }
+        catch (ReflectiveOperationException e) { Log.w(T, "which run this is: " + e); }
+        if (sandbox) {
+            CookieManager.getInstance();
+            Sandbox.run(this, this::begin);
+        } else begin();
+    }
+
+    private void begin() {
         // A WebView made for its user agent alone and dropped, as Gameloft's games make one (GLUtils.Device): in a 32-bit
         // process its provider waits (megler.LazyWebView), and Chromium is not loaded for it; the agent is the default one.
         try {

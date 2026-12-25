@@ -5915,7 +5915,7 @@ static int run_data(void)
                                             custom action, as PlaybackStateCompat makes it, and a RemoteUserInfo, as AndroidX Media
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
-                                         "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "parcel-descriptors", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
+                                         "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "typed-object", "parcel-descriptors", "asset-streams", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
                                          "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-ids", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "zoom-buttons", "zip-path-validator", "list-row-click", "list-drag", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
@@ -6702,6 +6702,8 @@ static int run_data(void)
     /* And a bundle in a reply of its binder, holding an object of its process's class: given this process's loader, the
        object is of this process's class (Bundle.setClassLoader, as WhatsApp reads Google Play services' TokenData). */
     CHECK(wait_line("I/DataTest: process-bundle note=in a bundle", 0, 30) >= 0);
+    /* Descriptors in an object of the app's given to another of its processes: one duplicate each, which that process closes. */
+    CHECK(wait_line("I/DataTest: process-descriptors word, end; word, end; word, end; word, end; word, end; word, end", 0, 60) >= 0);
     /*
      * And a file's lock between the two processes, which are class scopes of one virtual machine (the libcore overlay's
      * FileLockTable): the other's tryLock() answers null and its lock() waits, where the library's one table of locks threw
@@ -9162,8 +9164,22 @@ static int run_webview(void)
     int at = -1, i, line, x = -1, y = -1, bar[4], body[4];
     i32 shown;
     /* (The second run, the script's "multiprocess", has the flag webview-multiprocess: mg_tests_java_run.) */
-    const bool multi = g_script_count && !strcmp(g_script[0], "multiprocess");
+    const bool multi = g_script_count && !strcmp(g_script[0], "multiprocess"), sandbox = g_script_count && !strcmp(g_script[0], "sandbox");
     expect_line("I/WebViewTest: onCreate", &at, 120);
+    /*
+     * The run "sandbox" (Sandbox.java): the WebView package's JavaScript sandbox, bound as androidx.javascriptengine binds it, runs
+     * scripts in a process of its own -- a copy of Chromium's library of its own, which goes with it --, and the app's first
+     * WebView starts after it as if it had never been.
+     */
+    if (sandbox) {
+        CHECK(wait_line("I/WebViewTest: sandbox-done", 0, 600) >= 0);
+        CHECK(find_line("I/WebViewTest: sandbox ok said=said 42 ", 0) >= 0);
+        line = wait_line("process com.android.webview:js_sandboxed_process0 (pid ", 0, 60);
+        CHECK(line >= 0);
+        line = wait_line("process of scope ", 0, 60);
+        CHECK(line >= 0 && strstr(line_at(line), " its 1 libraries ("));
+        if (line >= 0) say("  %s", strstr(line_at(line), "process of scope "));
+    }
     /* The default User-Agent before any WebView: given before Chromium was loaded, and the WebView's own once it is. */
     line = wait_line("I/WebViewTest: default user-agent ", 0, 120);
     CHECK(line >= 0 && wait_line("I/WebViewFactory: Loading ", 0, 600) > line);
@@ -9271,12 +9287,12 @@ static int run_webview(void)
     /*
      * A WebView made for its user agent alone (as Gameloft's games make one) has the default agent; in a 32-bit process its
      * provider waits (megler.LazyWebView), so Chromium's library is loaded only after it, for the WebView the app shows,
-     * whose provider is made once the app asks more of it than its agent.
+     * whose provider is made once the app asks more of it than its agent. (The run "sandbox" has loaded it before, for the cookies.)
      */
     {
         const int agent = find_line("I/WebViewTest: agent-only ok", 0), loading = find_line("webview: loading libwebviewchromium.so", 0);
         CHECK(agent >= 0);
-        if (sizeof(void *) == 4) {
+        if (sizeof(void *) == 4 && !sandbox) {
             CHECK(agent >= 0 && loading > agent);
             CHECK(find_line(" ms ago has its provider now, for ", 0) >= 0);
         }
@@ -9515,9 +9531,11 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flag);
         natives_older_libraries(apk);
     }
-    /* webview's second run: with the flag webview-multiprocess, its renderer in a process of its own (run_webview). */
-    if (!strcmp(which, "webview") && g_script_count && !strcmp(g_script[0], "multiprocess")) {
-        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/webview-multiprocess", megler_data_dir());
+    /* webview's other runs: with the flag webview-multiprocess, its renderer in a process of its own; and with the WebView
+       package's JavaScript sandbox before the first WebView (run_webview; the app asks for the flag test-js-sandbox). */
+    if (!strcmp(which, "webview") && g_script_count && (!strcmp(g_script[0], "multiprocess") || !strcmp(g_script[0], "sandbox"))) {
+        char *flags = mg_sprintf("%s/flags", megler_data_dir()),
+             *flag = mg_sprintf("%s/flags/%s", megler_data_dir(), strcmp(g_script[0], "sandbox") ? "webview-multiprocess" : "test-js-sandbox");
         FILE *f;
         mg_path_mkdirs(flags);
         f = fopen(flag, "w");

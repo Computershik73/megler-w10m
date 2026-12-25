@@ -703,6 +703,10 @@ if [ "$MODE" = arm ]; then
         step "rm -rf $WB/java-data-webview"
         java_run webview webview - 0 480x800@160 multiprocess
         step "rm -rf $WB/java-data-webview"
+        # And once more after the WebView package's JavaScript sandbox, a process of its own (androidx.javascriptengine; run_webview).
+        note "the Java test app webview (build/guest/java/webview.apk), through megler_run: after a JavaScript sandbox"
+        java_run webview webview - 0 480x800@160 sandbox
+        step "rm -rf $WB/java-data-webview"
       else
         echo "(the Java test app webview is not run: no WebView in the Android root -- tools/webview-fetch.sh fetches it)"
       fi

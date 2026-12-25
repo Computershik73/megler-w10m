@@ -7518,6 +7518,36 @@ checks). Not seen on a phone yet; the flag stays the only way in until it is
 (and on a 32-bit phone the renderer's library costs 72 MB more of the app's
 2 GB).
 
+**The JavaScript sandbox (2026-12-25).** The WebView package has another
+isolated service, `JsSandboxService0`, which `androidx.javascriptengine` binds:
+V8 alone, with no page, in the process `com.android.webview:js_sandboxed_process0`.
+YouTube ReVanced Extended solves YouTube's challenges in it at every start,
+before the app's own first WebView, and then its interface stood for good while
+the video played on (report #329, 0.1.0.980: the main thread in Chromium's
+`ContentMain.start`, waiting on a condition). Two faults:
+
+- the process had no copy of `libwebviewchromium.so` of its own under Android's
+  runtime. Its `System.loadLibrary` opens the library by its path in the APK,
+  `<apk>!/lib/<abi>/<name>`, and such a path was looked for in the scope of the
+  first loader over that APK, which is the app's WebView, whoever asked
+  (`mg_dvm_service_apk_scope`). The sandbox started its own thread pool in the
+  app's copy, and the browser started there later waited for one that never
+  came. The scope the linker is in is meant now where its APK is that one, and
+  the app's own APK asked for in the app's process is the app's: another of the
+  app's processes over the same APK could be given the first one's libraries, or
+  the app itself could, by a loader that names the APK (SoLoader's). The test
+  app `isoproc` loads a second library so in each of its processes.
+- a script given through a file descriptor came as null, and the sandbox ended:
+  `Parcel.writeTypedObject` kept the object by a reference into the parcel's
+  table, where Chromium's stub reads a word and then the class's CREATOR by
+  hand, as every AIDL stub of before Android 6's `readTypedObject` does. A typed object is
+  laid out as Android's now, and an `AssetFileDescriptor` field by field, its
+  descriptor a duplicate the reader owns.
+
+The test app `webview` runs a third time so (the script's `sandbox`): scripts
+through strings and through pipes, one longer than a pipe holds, then the
+process's end, and every step of the first run after it.
+
 The WebView's `PackageInfo` lists its services from its manifest
 (`WebViewFactory.readPackageInfo`), and `megler.Services` binds a renderer
 service of them (`WebViewFactory.meglerRendererService`), with an instance name

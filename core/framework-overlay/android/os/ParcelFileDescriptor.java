@@ -154,6 +154,8 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     /** Megler: the descriptor taken over as it is: closing this closes it (megler.Flat, for one from another process). */
     public static ParcelFileDescriptor meglerAdopt(FileDescriptor fd) { return new ParcelFileDescriptor(fd, meglerCloser(fd), null); }
     public ParcelFileDescriptor dup() throws IOException { return meglerDup(mFd, mFile); }
+    /** Megler: a duplicate a parcel made for its reader (Parcel.meglerMoves). */
+    boolean meglerForReader;
     public FileDescriptor getFileDescriptor() { return mFd; }
     public int getFd() { try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); return d.getInt(mFd); } catch (Exception e) { return -1; } }
     /* Detached: the number is the caller's, and closing this no longer closes it. */
@@ -191,6 +193,7 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     @Override
     public void writeToParcel(Parcel out, int flags) {
         out.writeInt(0);
+        if (out.meglerMoves(this)) { out.meglerWriteOwned(mFd, this); return; }   // (made for the reader already)
         FileDescriptor copy;
         try { copy = (FileDescriptor) meglerOs("dup", mFd); } catch (IOException e) { copy = null; }
         if (copy == null) out.writeRawFileDescriptor(null);
@@ -202,7 +205,10 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
         public ParcelFileDescriptor createFromParcel(Parcel in) {
             if (in.readInt() != 0) in.readRawFileDescriptor();
             FileDescriptor fd = in.readRawFileDescriptor();
-            return fd == null ? null : new ParcelFileDescriptor(fd, meglerCloser(fd), null);
+            if (fd == null) return null;
+            ParcelFileDescriptor made = new ParcelFileDescriptor(fd, meglerCloser(fd), null);
+            made.meglerForReader = in.meglerForReader();
+            return made;
         }
         @Override
         public ParcelFileDescriptor[] newArray(int size) { return new ParcelFileDescriptor[size]; }

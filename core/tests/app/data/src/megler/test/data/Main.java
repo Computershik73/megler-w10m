@@ -617,6 +617,30 @@ public class Main extends Activity {
                     d3.recycle();
                     r3.recycle();
                     Log.i("DataTest", "process-bundle note=" + inBundle);
+                    // And descriptors in an object of the app's, given that process in a bundle's array, as a Parcelable and as a
+                    // typed object (Carrier writes its own by writeParcelable or by itself): each is one duplicate, that
+                    // process's: it writes a word and closes it, and with this process's own closed the pipe's reader hears the end.
+                    StringBuilder heard = new StringBuilder();
+                    for (int how = 0; how < 6; how++) {
+                        android.os.Parcel d5 = android.os.Parcel.obtain(), r5 = android.os.Parcel.obtain();
+                        try {
+                            android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+                            Carrier c = new Carrier(pipe[1], how >= 3);
+                            d5.writeInt(how % 3);
+                            if (how % 3 == 0) {
+                                android.os.Bundle carried = new android.os.Bundle();
+                                carried.putParcelableArray("carriers", new Carrier[] { c });
+                                d5.writeBundle(carried);
+                            } else if (how % 3 == 1) d5.writeParcelable(c, 0);
+                            else d5.writeTypedObject(c, 0);
+                            b.transact(14, d5, r5, 0);
+                            pipe[1].close();
+                            heard.append(how > 0 ? "; " : "").append(heardOf(pipe[0]));
+                        } catch (Exception e) { heard.append(e); }
+                        d5.recycle();
+                        r5.recycle();
+                    }
+                    Log.i("DataTest", "process-descriptors " + heard);
                     fileLocksAcrossScopes(b);
                 }
                 @Override public void onServiceDisconnected(android.content.ComponentName n) {}
@@ -6990,6 +7014,49 @@ public class Main extends Activity {
             return present && "avatar".equals(text) && file.delete();
         });
         /*
+         * An object written with writeTypedObject and read by hand, the word and then the CREATOR, as AIDL stubs of before Android
+         * 6 read it (Chromium's JavaScript sandbox, asked by androidx.javascriptengine), and one written by hand and read with
+         * readTypedObject: the layout is one, and what follows is read after it.
+         */
+        step("typed-object", () -> {
+            java.io.File file = new java.io.File(getCacheDir(), "typed-object.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write("a script of ours".getBytes("UTF-8")); }
+            android.content.res.AssetFileDescriptor script = new android.content.res.AssetFileDescriptor(
+                android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_ONLY), 2, 6);
+            Object[][] all = {
+                { script, android.content.res.AssetFileDescriptor.CREATOR }, { new android.content.Intent("megler.test.TYPED").putExtra("n", 7), android.content.Intent.CREATOR },
+                { android.net.Uri.parse("typed:object"), android.net.Uri.CREATOR }, { new android.graphics.Point(3, 4), android.graphics.Point.CREATOR },
+                { getPackageManager().getActivityInfo(getComponentName(), 0), android.content.pm.ActivityInfo.CREATOR }, { getComponentName(), android.content.ComponentName.CREATOR } };
+            StringBuilder said = new StringBuilder();
+            for (Object[] one : all) {
+                android.os.Parcelable v = (android.os.Parcelable) one[0];
+                android.os.Parcelable.Creator<?> c = (android.os.Parcelable.Creator<?>) one[1];
+                android.os.Parcel p = android.os.Parcel.obtain(), q = android.os.Parcel.obtain();
+                p.writeTypedObject(v, 0);
+                p.writeTypedObject((android.os.Parcelable) null, 0);
+                p.writeInt(77);
+                p.setDataPosition(0);
+                Object hand = p.readInt() != 0 ? c.createFromParcel(p) : null;
+                boolean none = p.readInt() == 0 && p.readInt() == 77;
+                q.writeInt(1);
+                v.writeToParcel(q, 0);
+                q.writeInt(77);
+                q.setDataPosition(0);
+                Object typed = q.readTypedObject(c);
+                boolean after = q.readInt() == 77;
+                for (Object got : new Object[] { hand, typed })
+                    said.append(got instanceof android.content.res.AssetFileDescriptor ? ((android.content.res.AssetFileDescriptor) got).getStartOffset() + "+" + ((android.content.res.AssetFileDescriptor) got).getLength()
+                        : got instanceof android.content.Intent ? ((android.content.Intent) got).getAction() + ((android.content.Intent) got).getIntExtra("n", 0) : got instanceof android.content.pm.ActivityInfo ? ((android.content.pm.ActivityInfo) got).name
+                        : String.valueOf(got)).append(none && after ? " " : "! ");
+                p.recycle();
+                q.recycle();
+            }
+            script.close();
+            detail = said.toString();
+            String me = getComponentName().toString(), name = getComponentName().getClassName();
+            return file.delete() && detail.equals("2+6 2+6 megler.test.TYPED7 megler.test.TYPED7 typed:object typed:object Point(3, 4) Point(3, 4) " + name + " " + name + " " + me + " " + me + " ");
+        });
+        /*
          * The descriptors a parcel carries are its own until they are read, as in Android's: the writing end of a pipe that went
          * into a parcel nobody read is closed as the parcel is let go, and the pipe's reader hears the end; so in a Bundle, and
          * in a parcel read half way. One read out of the parcel is its reader's, open until they close it.
@@ -7000,8 +7067,51 @@ public class Main extends Activity {
             String half = pipeThrough((w, p) -> { p.writeInt(5); w.writeToParcel(p, 0); p.setDataPosition(0); p.readInt(); return null; });
             String read = pipeThrough((w, p) -> { w.writeToParcel(p, 0); p.setDataPosition(0); return android.os.ParcelFileDescriptor.CREATOR.createFromParcel(p); });
             String readBundle = pipeThrough((w, p) -> { p.writeBundle(bundleOf(w)); p.setDataPosition(0); return p.readBundle(getClassLoader()).getParcelable("fd"); });
-            detail = "unread: " + unread + "; in a bundle: " + unreadBundle + "; half read: " + half + "; read: " + read + "; read from a bundle: " + readBundle;
-            return "end".equals(unread) && "end".equals(unreadBundle) && "end".equals(half) && "word, end".equals(read) && "word, end".equals(readBundle);
+            /* And so one written by itself as a Parcelable, as a value or as a typed object, and one in an AssetFileDescriptor. */
+            String others = pipeThrough((w, p) -> { p.writeParcelable(w, 0); return null; }) + "; "
+                + pipeThrough((w, p) -> { p.writeParcelable(w, 0); p.setDataPosition(0); return p.readParcelable(getClassLoader()); }) + "; "
+                + pipeThrough((w, p) -> { p.writeValue(w); p.setDataPosition(0); return (android.os.ParcelFileDescriptor) p.readValue(getClassLoader()); }) + "; "
+                + pipeThrough((w, p) -> { p.writeTypedObject(w, 0); p.setDataPosition(0); return p.readTypedObject(android.os.ParcelFileDescriptor.CREATOR); });
+            String assets = pipeThrough((w, p) -> { p.writeTypedObject(new android.content.res.AssetFileDescriptor(w, 0, -1), 0); return null; }) + "; "
+                + pipeThrough((w, p) -> { p.writeTypedObject(new android.content.res.AssetFileDescriptor(w, 0, -1), 0); p.setDataPosition(0);
+                    return p.readTypedObject((android.os.Parcelable.Creator<android.content.res.AssetFileDescriptor>) android.content.res.AssetFileDescriptor.CREATOR).getParcelFileDescriptor(); }) + "; "
+                + pipeThrough((w, p) -> { p.writeParcelable(new android.content.res.AssetFileDescriptor(w, 0, -1), 0); p.setDataPosition(0);
+                    return ((android.content.res.AssetFileDescriptor) p.readParcelable(getClassLoader())).getParcelFileDescriptor(); });
+            detail = "unread: " + unread + "; in a bundle: " + unreadBundle + "; half read: " + half + "; read: " + read + "; read from a bundle: " + readBundle
+                + "; by itself: " + others + "; an asset's: " + assets;
+            return "end".equals(unread) && "end".equals(unreadBundle) && "end".equals(half) && "word, end".equals(read) && "word, end".equals(readBundle)
+                && "end; word, end; word, end; word, end".equals(others) && "end; word, end; word, end".equals(assets);
+        });
+        /*
+         * The streams of an AssetFileDescriptor over what is no file, a pipe: read from its start on and no further than its length,
+         * skipped in, with no mark; and of one of unknown length to its end. Written over a file, from its start and no further
+         * than its length. Its extras come through a parcel with it.
+         */
+        step("asset-streams", () -> {
+            android.content.res.AssetFileDescriptor part = new android.content.res.AssetFileDescriptor(pipeOf("0123456789"), 2, 6);
+            StringBuilder said = new StringBuilder();
+            try (java.io.InputStream in = part.createInputStream()) {
+                said.append((char) in.read()).append(in.markSupported()).append(in.skip(2)).append(new String(allOf(in), "UTF-8")).append(in.read());
+            }
+            android.content.res.AssetFileDescriptor whole = new android.content.res.AssetFileDescriptor(pipeOf("to its end"), 0, android.content.res.AssetFileDescriptor.UNKNOWN_LENGTH);
+            try (java.io.InputStream in = whole.createInputStream()) { said.append(' ').append(new String(allOf(in), "UTF-8")); }
+            java.io.File file = new java.io.File(getCacheDir(), "asset-streams.txt");
+            try (java.io.FileOutputStream out = new java.io.FileOutputStream(file)) { out.write("0123456789".getBytes("UTF-8")); }
+            Bundle more = new Bundle();
+            more.putInt("n", 5);
+            android.content.res.AssetFileDescriptor there = new android.content.res.AssetFileDescriptor(
+                android.os.ParcelFileDescriptor.open(file, android.os.ParcelFileDescriptor.MODE_READ_WRITE), 3, 4, more);
+            android.os.Parcel p = android.os.Parcel.obtain();
+            there.writeToParcel(p, 0);
+            there.close();
+            p.setDataPosition(0);
+            android.content.res.AssetFileDescriptor got = (android.content.res.AssetFileDescriptor) android.content.res.AssetFileDescriptor.CREATOR.createFromParcel(p);
+            p.recycle();
+            said.append(' ').append(got.getStartOffset()).append('+').append(got.getLength()).append(" n=").append(got.getExtras().getInt("n"));
+            try (java.io.OutputStream out = got.createOutputStream()) { out.write('a'); out.write("bcdefg".getBytes("UTF-8")); }
+            try (java.io.InputStream in = new java.io.FileInputStream(file)) { said.append(' ').append(new String(allOf(in), "UTF-8")); }
+            detail = said.toString();
+            return detail.equals("2false2567-1 to its end 3+4 n=5 012abcd789") && file.delete();
         });
         /*
          * A CursorWindow through a parcel as the DataHolder of Google Play services writes its windows: the array in place, each
@@ -7115,6 +7225,19 @@ public class Main extends Activity {
         return b;
     }
 
+    /** The reading end of a pipe that `text` was written to, its writing end closed. */
+    private static android.os.ParcelFileDescriptor pipeOf(String text) throws java.io.IOException {
+        android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+        try (java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pipe[1])) { out.write(text.getBytes("UTF-8")); }
+        return pipe[0];
+    }
+    private static byte[] allOf(java.io.InputStream in) throws java.io.IOException {
+        java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+        byte[] b = new byte[64];
+        for (int n; (n = in.read(b)) > 0; ) all.write(b, 0, n);
+        return all.toByteArray();
+    }
+
     private interface Through { android.os.ParcelFileDescriptor put(android.os.ParcelFileDescriptor w, android.os.Parcel p) throws Exception; }
 
     /**
@@ -7131,10 +7254,14 @@ public class Main extends Activity {
         if (got != null) {
             try (java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(got)) { out.write("word".getBytes("UTF-8")); }
         }
+        return heardOf(pipe[0]);
+    }
+    /** What a pipe's reader hears in five seconds: each word, and "end" once nobody has its writing end open; null for nothing. */
+    private static String heardOf(final android.os.ParcelFileDescriptor reading) throws InterruptedException {
         final java.util.concurrent.LinkedBlockingQueue<String> heard = new java.util.concurrent.LinkedBlockingQueue<>();
         new Thread(() -> {
             StringBuilder said = new StringBuilder();
-            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(reading)) {
                 byte[] b = new byte[16];
                 for (int n; (n = in.read(b)) > 0; ) said.append(new String(b, 0, n, "UTF-8")).append(", ");
                 said.append("end");
@@ -7420,6 +7547,26 @@ public class Main extends Activity {
     static int sMarker;
 
     /** A Parcelable of this app's own, which Elsewhere's process has a class of its own of. */
+    /** The app's own Parcelable with a descriptor in it, written as Chromium's FileDescriptorInfo writes its (writeParcelable), or by itself. */
+    public static final class Carrier implements android.os.Parcelable {
+        final android.os.ParcelFileDescriptor fd;
+        final boolean itself;
+        Carrier(android.os.ParcelFileDescriptor fd, boolean itself) { this.fd = fd; this.itself = itself; }
+        @Override public int describeContents() { return CONTENTS_FILE_DESCRIPTOR; }
+        @Override public void writeToParcel(android.os.Parcel p, int flags) {
+            p.writeInt(itself ? 1 : 0);
+            if (itself) fd.writeToParcel(p, flags); else p.writeParcelable(fd, flags);
+        }
+        public static final Creator<Carrier> CREATOR = new Creator<Carrier>() {
+            @Override public Carrier createFromParcel(android.os.Parcel p) {
+                boolean itself = p.readInt() != 0;
+                return new Carrier(itself ? android.os.ParcelFileDescriptor.CREATOR.createFromParcel(p)
+                    : (android.os.ParcelFileDescriptor) p.readParcelable(Carrier.class.getClassLoader()), itself);
+            }
+            @Override public Carrier[] newArray(int n) { return new Carrier[n]; }
+        };
+    }
+
     public static final class Note implements android.os.Parcelable {
         final String text;
         Note(String text) { this.text = text; }
@@ -7638,6 +7785,14 @@ public class Main extends Activity {
                     }
                     if (code == 13) {
                         reply.writeString(base(getApplication()));
+                        return true;
+                    }
+                    if (code == 14) {
+                        int how = data.readInt();
+                        Carrier c = how == 0 ? (Carrier) data.readBundle(Main.class.getClassLoader()).getParcelableArray("carriers")[0]
+                            : how == 1 ? (Carrier) data.readParcelable(Main.class.getClassLoader()) : data.readTypedObject(Carrier.CREATOR);
+                        try (java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(c.fd)) { out.write("word".getBytes("UTF-8")); }
+                        catch (java.io.IOException e) { Log.w("DataTest", "process-descriptors", e); }
                         return true;
                     }
                     if (code == 9) {
