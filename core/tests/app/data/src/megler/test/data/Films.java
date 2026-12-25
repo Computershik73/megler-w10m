@@ -74,7 +74,7 @@ final class Films {
                 box("minf", box("vmhd", 1, new byte[8]), box("dinf", box("dref", 0, 1, box("url ", 1))), stbl)));
         final byte[] said = box("udta", box("meta", 0, box("hdlr", 0, 0, "mdir", "appl", new byte[9]), box("ilst", box("\u00A9nam", box("data", 1, 0, "A film".getBytes(StandardCharsets.UTF_8))),
             box("\u00A9ART", box("data", 1, 0, "Кто-то".getBytes(StandardCharsets.UTF_8))), box("trkn", box("data", 0, 0, (short) 0, (short) 3, (short) 12, (short) 0)), box("covr", box("data", 14, 0, cover)))));
-        final byte[] mvhd = box("mvhd", 0, 0x9B0B5180, 0, 1000, length / 30, 0x10000, new byte[76], 2);
+        final byte[] mvhd = box("mvhd", 0, 0x9B0B5180, 0, 1000, length / 30, 0x10000, (short) 0x100, new byte[10], ints(0x10000, 0, 0, 0, 0x10000, 0, 0, 0, 0x40000000), new byte[24], 2);
         if (!fragments) return all(ftyp, mdat, box("moov", mvhd, trak, said));
         /* Two fragments of twelve. */
         final byte[] moov = box("moov", mvhd, trak, box("mvex", box("trex", 0, 1, 1, STEP, 0, 0x10000)), said);
@@ -167,6 +167,70 @@ final class Films {
         is(bad, "its thumbnail", true, t != null && t.getHeight() > t.getWidth());
         file.delete();
         none.delete();
+        return bad.toString();
+    }
+
+    /** A film cut together without coding it anew: the pictures and a sound that begins before them, put into a file and read out of it again. */
+    static String muxed(Context c, int width, int height, List<byte[]> csd, List<byte[]> samples, List<Long> times) throws IOException {
+        final StringBuilder bad = new StringBuilder(), no = new StringBuilder();
+        final File file = new File(c.getCacheDir(), "muxed.mp4");
+        final MediaExtractor film = new MediaExtractor(), sound = asset(c, "tone.m4a");
+        film.setDataSource(source(film(width, height, csd, samples, times, new byte[1], false)));
+        final android.media.MediaMuxer m = new android.media.MediaMuxer(file.getPath(), android.media.MediaMuxer.OutputFormat.MUXER_OUTPUT_MPEG_4);
+        final ByteBuffer room = ByteBuffer.allocate(65536);
+        final android.media.MediaCodec.BufferInfo b = new android.media.MediaCodec.BufferInfo();
+        try { m.writeSampleData(0, room, b); no.append("written "); } catch (IllegalArgumentException e) { no.append("no track, "); }
+        try { m.addTrack(MediaFormat.createAudioFormat("audio/raw", 8000, 1)); no.append("taken "); } catch (IllegalStateException e) { no.append("not taken, "); }
+        try { m.setOrientationHint(45); no.append("turned "); } catch (IllegalArgumentException e) { no.append("not turned, "); }
+        final int v = m.addTrack(film.getTrackFormat(0)), a = m.addTrack(sound.getTrackFormat(0));
+        try { m.stop(); no.append("stopped "); } catch (IllegalStateException e) { no.append("not started, "); }
+        m.setOrientationHint(270);
+        m.setLocation(54.3169f, 48.4084f);
+        m.start();
+        try { m.addTrack(film.getTrackFormat(0)); no.append("taken"); } catch (IllegalStateException e) { no.append("too late"); }
+        is(bad, "refused", "no track, not taken, not turned, not started, too late", no);
+        film.selectTrack(0);
+        sound.selectTrack(0);
+        /* (Each time the one that is due.) */
+        for (int[] at = { 0, 0 }; at[0] >= 0 || at[1] >= 0;) {
+            final boolean picture = film.getSampleTime() != -1 && (sound.getSampleTime() == -1 || film.getSampleTime() <= sound.getSampleTime());
+            final MediaExtractor x = picture ? film : sound;
+            final int size = x.readSampleData(room, 7);
+            if (size < 0) break;
+            b.set(7, size, x.getSampleTime(), x.getSampleFlags());
+            m.writeSampleData(picture ? v : a, room, b);
+            x.advance();
+        }
+        m.stop();
+        m.release();
+        final MediaExtractor x = new MediaExtractor();
+        x.setDataSource(file.getPath());
+        is(bad, "its tracks", "2 270 video/avc audio/mp4a-latm 1024", x.getTrackCount() + " " + x.getTrackFormat(0).getInteger("rotation-degrees") + " " + x.getTrackFormat(0).getString(MediaFormat.KEY_MIME) + " " + x.getTrackFormat(1).getString(MediaFormat.KEY_MIME) + " " + x.getTrackFormat(1).getInteger("encoder-delay"));
+        for (int t = 0; t < 2; t++) {
+            final MediaExtractor was = t == 0 ? film : sound;
+            was.seekTo(-1000000, MediaExtractor.SEEK_TO_PREVIOUS_SYNC);
+            x.selectTrack(t);
+            int n = 0, right = 0;
+            final ByteBuffer other = ByteBuffer.allocate(65536);
+            do {
+                room.clear();
+                final int p = was.readSampleData(room, 0), q = x.readSampleData(other, 0);
+                if (p == q && room.equals(other) && Math.abs(was.getSampleTime() - x.getSampleTime()) <= 30 && was.getSampleFlags() == x.getSampleFlags()) right++;
+                n++;
+            } while (was.advance() & x.advance() && n < 100);
+            is(bad, "the samples of " + t, t == 0 ? "24 24 -1" : "23 23 -1", n + " " + right + " " + x.getSampleTime());
+            x.unselectTrack(t);
+        }
+        x.selectTrack(0);
+        x.advance();
+        x.selectTrack(1);
+        is(bad, "a track chosen later, from its beginning", "1 -23220", x.getSampleTrackIndex() + " " + Math.round(x.getSampleTime() / 10.0) * 10);
+        final MediaMetadataRetriever r = new MediaMetadataRetriever();
+        r.setDataSource(file.getPath());
+        is(bad, "what it says", "800 +54.3169+048.4084/ " + height + "x" + width + " 12", r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_DURATION) + " " + r.extractMetadata(MediaMetadataRetriever.METADATA_KEY_LOCATION) + " " + which(r.getFrameAtTime(400000)));
+        for (MediaExtractor e : new MediaExtractor[] { film, sound, x }) e.release();
+        r.release();
+        file.delete();
         return bad.toString();
     }
 

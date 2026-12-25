@@ -79,9 +79,8 @@ public final class MediaExtractor {
         final Container.Track t = track(index);
         if (mChosen[index]) return;
         mChosen[index] = true;
-        /* (From where the others are, or from the beginning.) */
-        final int now = now();
-        try { if (now >= 0) t.seek(mAhead[now].timeUs, SEEK_TO_CLOSEST_SYNC); mAhead[index] = t.next(); } catch (IOException e) { mAhead[index] = null; }
+        /* (From its beginning, wherever the others are.) */
+        try { t.seek(Long.MIN_VALUE / 4, SEEK_TO_PREVIOUS_SYNC); mAhead[index] = t.next(); } catch (IOException e) { mAhead[index] = null; }
     }
     public synchronized void unselectTrack(int index) { track(index); mChosen[index] = false; mAhead[index] = null; }
     public synchronized void seekTo(long timeUs, int mode) {

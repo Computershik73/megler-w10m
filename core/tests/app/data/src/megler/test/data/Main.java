@@ -18873,6 +18873,7 @@ public class Main extends Activity {
         step("pictures-told", () -> (detail = Bars.told(this)).isEmpty());
         step("values-equal", () -> (detail = Values.all(this)).isEmpty());
         step("films-read", () -> { final Stream s = Stream.read(getAssets(), "avc.mgau"); return (detail = Films.film(this, s.width, s.height, s.csd, s.samples, s.times)).isEmpty(); });
+        step("film-muxed", () -> { final Stream s = Stream.read(getAssets(), "avc.mgau"); return (detail = Films.muxed(this, s.width, s.height, s.csd, s.samples, s.times)).isEmpty(); });
         step("sounds-read", () -> (detail = Films.sounds(this)).isEmpty());
         step("sounds-decoded", () -> (detail = Films.decoded(this)).isEmpty());
         step("photos-told", () -> (detail = Photos.all(this)).isEmpty());
