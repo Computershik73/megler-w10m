@@ -1267,8 +1267,16 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void resetPivot() { mPrivateFlags &= ~PFLAG_HAS_PIVOT; mMatrixDirty = true; invalidateParent(); }
     public void setCameraDistance(float d) {}
     public float getCameraDistance() { return 1280; }
-    public void setAnimationMatrix(Matrix m) {}
-    public Matrix getAnimationMatrix() { return null; }
+    /* A transition's own matrix (AndroidX's ChangeTransform, a shared element between two fragments): over the view as it is drawn, before its own
+       transform, and touches know nothing of it. It was not drawn: the element stood at its end from the start. */
+    private Matrix mMeglerAnimationMatrix;
+    public void setAnimationMatrix(Matrix m) {
+        if (m == null && mMeglerAnimationMatrix == null) return;
+        invalidateParent();
+        mMeglerAnimationMatrix = m == null ? null : new Matrix(m);
+        invalidateParent();
+    }
+    public Matrix getAnimationMatrix() { return mMeglerAnimationMatrix == null ? null : new Matrix(mMeglerAnimationMatrix); }
     public boolean hasIdentityMatrix() {
         return mTranslationX == 0 && mTranslationY == 0 && mScaleX == 1 && mScaleY == 1 && mRotation == 0 && mRotationX == 0 && mRotationY == 0;
     }
@@ -1630,6 +1638,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             ViewGroup p = v.mParent;
             if (p != null && p.getClipChildren() && !box.intersect(0, 0, v.getWidth(), v.getHeight())) return;
             if (!v.hasIdentityMatrix()) v.getMatrix().mapRect(box);
+            if (v.mMeglerAnimationMatrix != null) v.mMeglerAnimationMatrix.mapRect(box);
             box.offset(v.mLeft, v.mTop);
             if (p == null) break;
             v = p;
@@ -1783,6 +1792,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private void meglerDrawIn(Canvas c, ViewGroup parent, Transformation animated) {
         int save = c.save();
         c.translate(mLeft, mTop);
+        if (mMeglerAnimationMatrix != null) c.concat(mMeglerAnimationMatrix);
         if (!hasIdentityMatrix()) c.concat(getMatrix());
         float alpha = mAlpha;
         if (animated != null) { if (!animated.getMatrix().isIdentity()) c.concat(animated.getMatrix()); alpha *= animated.getAlpha(); }
@@ -1959,6 +1969,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         }
         int save = c.save();
         c.translate(mLeft, mTop);
+        if (mMeglerAnimationMatrix != null) c.concat(mMeglerAnimationMatrix);
         if (!hasIdentityMatrix()) c.concat(getMatrix());
         if (animated != null && !animated.getMatrix().isIdentity()) c.concat(animated.getMatrix());
         if (mRevealClip != null) {

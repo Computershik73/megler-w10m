@@ -19307,6 +19307,31 @@ public class Main extends Activity {
         step("text-scrolls", () -> (detail = TextScrolls.all(this)).isEmpty());
         step("text-fields", () -> (detail = Fields.all(this)).isEmpty());
         step("ripple-drawn", () -> (detail = Presses.drawn(this)).isEmpty());
+        // A transition's matrix over a view (AndroidX's ChangeTransform): drawn before the view's own transform, and gone with null.
+        step("animation-matrix", () -> {
+            android.widget.FrameLayout parent = new android.widget.FrameLayout(this);
+            android.view.View child = new android.view.View(this);
+            child.setBackgroundColor(0xFFFF0000);
+            parent.addView(child, new android.widget.FrameLayout.LayoutParams(20, 20));
+            parent.measure(android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY), android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY));
+            parent.layout(0, 0, 100, 100);
+            android.graphics.Matrix m = new android.graphics.Matrix();
+            m.setScale(2, 2);
+            m.postTranslate(50, 30);
+            child.setTranslationX(5);
+            StringBuilder said = new StringBuilder();
+            for (int k = 0; k < 3; k++) {
+                child.setAnimationMatrix(k == 1 ? m : null);
+                android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(100, 100, android.graphics.Bitmap.Config.ARGB_8888);
+                parent.draw(new android.graphics.Canvas(b));
+                // (With it from 60, 30 on, 40 wide: the view's own 5 are doubled. Without it at 5, 0.)
+                for (int[] at : new int[][] { { 8, 5 }, { 58, 40 }, { 62, 32 }, { 98, 68 }, { 80, 72 } }) said.append(b.getPixel(at[0], at[1]) == 0xFFFF0000 ? 'x' : '.');
+                said.append(' ');
+            }
+            android.graphics.Matrix back = child.getAnimationMatrix();
+            detail = said + (back == null ? "" : ", not taken away: " + back);
+            return said.toString().equals("x.... ..xx. x.... ") && back == null;
+        });
         step("scrolled-first", () -> (detail = Edges.order(this)).isEmpty());
         step("scroll-bars", () -> (detail = Edges.bars(this)).isEmpty());
         step("fading-edges", () -> (detail = Edges.fading(this)).isEmpty());
