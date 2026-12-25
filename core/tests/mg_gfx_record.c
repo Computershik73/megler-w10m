@@ -13,8 +13,9 @@
  * their answers were the recording host's, and the layout that came of them
  * is in the coordinates of what was drawn.
  *
- * Both machines are little-endian and megler_gfx_paint is nineteen words of
- * four bytes on each, so the file is read as it was written.
+ * Both machines are little-endian and megler_gfx_paint begins with the same
+ * nineteen words of four bytes on each, so the file is read as it was
+ * written. A paint's colour matrix, which it points to, follows those.
  */
 #include <stdio.h>
 
@@ -26,8 +27,10 @@
 enum {
     R_CANVAS_NEW = 1, R_CANVAS_FREE, R_FLUSH, R_TOUCHED, R_SAVE, R_SAVE_LAYER, R_RESTORE, R_MATRIX, R_CLIP_RECT, R_CLIP_PATH,
     R_COLOR, R_RECT, R_ROUND_RECT, R_OVAL, R_PATH, R_BITMAP, R_TEXT, R_FACE_CREATE, R_FACE_DERIVE, R_FACE_DATA,
-    R_LINEAR, R_RADIAL, R_SWEEP, R_PATTERN, R_SHADER_MATRIX, R_SHADER_FREE, R_DECODE, R_PRESENT, R_COUNT
+    R_LINEAR, R_RADIAL, R_SWEEP, R_PATTERN, R_SHADER_MATRIX, R_SHADER_FREE, R_DECODE, R_PRESENT, R_SAVE_LAYER_BLUR, R_SAVE_LAYER_PAINT, R_COUNT
 };
+/* The paint's words in the record; a filter_mode of MATRIX_FOLLOWS in them: the twenty numbers of a colour matrix come next. */
+enum { PAINT_BYTES = 19 * 4, MATRIX_FOLLOWS = 100, MATRIX_NUMBERS = 20 };
 
 static const char k_magic[12] = "MGGFXREC 1\n";
 
@@ -199,6 +202,41 @@ static MEGLER_CB void r_save_layer(void *user, void *cv, const float *bounds, in
     INNER->save_layer(INNER->user, cv, bounds, alpha, blend);
 }
 
+static void put_paint(const megler_gfx_paint *paint)
+{
+    megler_gfx_paint p = *paint;
+    if (p.filter_matrix) p.filter_mode = MATRIX_FOLLOWS;
+    put(&p, PAINT_BYTES);
+    if (p.filter_matrix) put_floats(p.filter_matrix, MATRIX_NUMBERS);
+}
+
+static MEGLER_CB void r_save_layer_blur(void *user, void *cv, const float *bounds, int alpha, float radius_x, float radius_y, bool clamp)
+{
+    (void)user;
+    record_open();
+    put_id(cv);
+    puti(bounds != NULL);
+    if (bounds) put_floats(bounds, 4);
+    puti(alpha);
+    putf(radius_x);
+    putf(radius_y);
+    puti(clamp);
+    record_close(R_SAVE_LAYER_BLUR);
+    INNER->save_layer_blur(INNER->user, cv, bounds, alpha, radius_x, radius_y, clamp);
+}
+
+static MEGLER_CB void r_save_layer_paint(void *user, void *cv, const float *bounds, const megler_gfx_paint *paint)
+{
+    (void)user;
+    record_open();
+    put_id(cv);
+    puti(bounds != NULL);
+    if (bounds) put_floats(bounds, 4);
+    put_paint(paint);
+    record_close(R_SAVE_LAYER_PAINT);
+    INNER->save_layer_paint(INNER->user, cv, bounds, paint);
+}
+
 static MEGLER_CB void r_restore(void *user, void *cv)
 {
     (void)user;
@@ -262,7 +300,7 @@ static void put_shape(void *cv, float l, float t, float r, float b, const megler
     putf(t);
     putf(r);
     putf(b);
-    put(paint, sizeof(*paint));
+    put_paint(paint);
     put_id(shader);
 }
 
@@ -302,7 +340,7 @@ static MEGLER_CB void r_draw_path(void *user, void *cv, const float *path, int c
     put_id(cv);
     puti(count);
     puti(fill);
-    put(paint, sizeof(*paint));
+    put_paint(paint);
     put_id(shader);
     put_floats(path, count);
     record_close(R_PATH);
@@ -316,7 +354,7 @@ static MEGLER_CB void r_draw_bitmap(void *user, void *cv, const megler_gfx_image
     put_id(cv);
     put_floats(src, 4);
     put_floats(dst, 4);
-    put(paint, sizeof(*paint));
+    put_paint(paint);
     put_image(image);
     record_close(R_BITMAP);
     INNER->draw_bitmap(INNER->user, cv, image, src, dst, paint);
@@ -330,7 +368,7 @@ static MEGLER_CB void r_draw_text(void *user, void *cv, const uint16_t *text, in
     puti(count);
     putf(x);
     putf(y);
-    put(paint, sizeof(*paint));
+    put_paint(paint);
     put_id(typeface);
     put_id(shader);
     if (count > 0) put(text, 2 * (size_t)count);
@@ -543,6 +581,8 @@ static bool record_wrap(megler_gfx_host *gfx, const char *record_file)
     gfx->touched = r_touched;
     gfx->save = r_save;
     gfx->save_layer = r_save_layer;
+    if (inner.save_layer_blur) gfx->save_layer_blur = r_save_layer_blur;
+    if (inner.save_layer_paint) gfx->save_layer_paint = r_save_layer_paint;
     gfx->restore = r_restore;
     gfx->set_matrix = r_set_matrix;
     gfx->clip_rect = r_clip_rect;
@@ -660,6 +700,7 @@ int mg_gfx_record_run(const char *which, const char *apk, const char *android_ro
 typedef struct reader {
     const u8 *at, *end;
     bool bad;
+    float matrix[MATRIX_NUMBERS];      /* the last paint's */
 } reader;
 
 static const void *get(reader *r, size_t n)
@@ -696,10 +737,14 @@ static float *get_floats(reader *r, int n, float *into)
 }
 static bool get_paint(reader *r, megler_gfx_paint *paint)
 {
-    const void *p = get(r, sizeof(*paint));
+    const void *p = get(r, PAINT_BYTES);
     if (!p) return false;
-    memcpy(paint, p, sizeof(*paint));
-    return true;
+    memset(paint, 0, sizeof(*paint));
+    memcpy(paint, p, PAINT_BYTES);
+    if (paint->filter_mode != MATRIX_FOLLOWS) return true;
+    paint->filter_mode = -1;
+    paint->filter_matrix = get_floats(r, MATRIX_NUMBERS, r->matrix);
+    return paint->filter_matrix != NULL;
 }
 
 typedef struct pmem {
@@ -927,6 +972,25 @@ int mg_gfx_replay_run(const char *record_file, const megler_gfx_host *host, bool
             float *bounds = bounded ? get_floats(&r, 4, f) : NULL;
             int alpha = geti(&r), blend = geti(&r);
             if (cv && !r.bad) host->save_layer(host->user, cv, bounds, alpha, blend);
+            break;
+        }
+        case R_SAVE_LAYER_BLUR: {
+            bool bounded = geti(&r) != 0;
+            float *bounds = bounded ? get_floats(&r, 4, f) : NULL;
+            int alpha = geti(&r);
+            float x = getf(&r), y = getf(&r);
+            bool clamp = geti(&r) != 0;
+            if (!cv || r.bad) break;
+            if (host->save_layer_blur) host->save_layer_blur(host->user, cv, bounds, alpha, x, y, clamp);
+            else host->save_layer(host->user, cv, bounds, alpha, MEGLER_GFX_BLEND_SRC_OVER);
+            break;
+        }
+        case R_SAVE_LAYER_PAINT: {
+            bool bounded = geti(&r) != 0;
+            float *bounds = bounded ? get_floats(&r, 4, f) : NULL;
+            if (!get_paint(&r, &paint) || !cv || r.bad) break;
+            if (host->save_layer_paint) host->save_layer_paint(host->user, cv, bounds, &paint);
+            else host->save_layer(host->user, cv, bounds, (int)(paint.color >> 24), paint.blend);
             break;
         }
         case R_RESTORE:

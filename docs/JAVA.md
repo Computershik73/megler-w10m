@@ -48,6 +48,7 @@ where; **expected** and **not verified** mean what they say.
 | `core/src/drivers/mg_java.c` | the driver for an app that is Java: starts the runtime, the framework and the app; `megler.Native` (the log, the APK's files, the screen, input, the end) |
 | `core/src/drivers/mg_java_gfx.c` | `megler.Gfx`: bitmaps as memory, and `android.graphics` handed to the shell through `megler_gfx_host` |
 | `core/src/drivers/mg_java_ndk.c` | the NDK's functions that are about the framework's objects: libjnigraphics on its `Bitmap`; `ANativeWindow_fromSurface` on a `SurfaceView`'s or a `SurfaceTexture`'s `Surface`, and that window's EGL surfaces and software buffers ("A SurfaceView drawn by native code") |
+| `core/src/drivers/mg_java_picture.c` | the NDK's picture decoder, `AImageDecoder` (libjnigraphics), over the decoders under `BitmapFactory` |
 | `core/src/drivers/mg_java_sqlite.c` | `megler.Sqlite`: an app's databases |
 | `core/src/drivers/mg_java_camera.c` | `megler.CameraNative`: the phone's cameras behind the overlay's `android.hardware.Camera`, over the shell's (`megler_camera_host`): pictures copied as NV21, drawn for a view mirrored and turned, the news a preview thread waits for ("The cameras") |
 | `core/src/drivers/mg_java_webview.c` | what Android's platform gives the WebView besides Java: `WebViewLibraryLoader`'s natives (address space reserved, the library loaded into it from the WebView APK) and `libwebviewchromium_plat_support.so`'s tables, which are none ("The WebView") |
@@ -2865,6 +2866,13 @@ members as Android 9's); what it uses that `android.jar` lacks,
 `VMRuntime.getTargetSdkVersion()` and `System.logE` (the warning for Bouncy
 Castle's deprecated algorithms), it reaches by reflection.
 
+**The default handler of uncaught exceptions of each of an app's processes**
+is the overlay's too (`java/lang/Thread.java.members` and `.replace`; why in
+"Jobs"): Android 9's `Thread` with `getDefaultUncaughtExceptionHandler` and
+`setDefaultUncaughtExceptionHandler` answered by the process of the code that
+asks. `ThreadGroup`, of whose package-private members `Thread` uses two, is in
+the overlay unchanged (`.uses`).
+
 **Java 9 and 10's collection factories** are added that way to Android 9's
 `List`, `Set` and `Map` (Android's `Map.java` says it took them out):
 `List.of` and `Set.of` of 0 to 10 elements and of an array, `Map.of` of 0 to 10
@@ -3137,7 +3145,16 @@ no native code or has it for 32-bit ARM.
   ended its last activity, asked for a frame -- a page or a dialog went --
   or none of these), and `moveTaskToBack` (Android 12's Back on a task's
   root activity among its callers) says the app went to the back. `megler_set_focused` has no
-  counterpart in the framework and is not passed on.
+  counterpart in the framework and is not passed on. What comes while an
+  event is handled is handled next, before any message that is due
+  (`Looper.deliverInput` looks until nothing but moves is left, four times at
+  most), as Android's receiver reads its channel until it is empty. Before
+  0.1.0.986 it looked once: where an app took more than half a second over a
+  finger's press, the release that was there already waited behind the long
+  press, which had fallen due, and a short tap was a long press (seen with a
+  WebView's first touch on a busy PC). The test app `actions`, step
+  "slow-press"; and the tap on the page of the in-app message in `webview`,
+  whose press takes that window 700 ms.
 - **Moves are batched, as Android batches them** (since 667). A finger's
   move is kept, not dispatched (`AppRunner.moveBatched`). The moves after it
   join it as its history (`MotionEvent.getHistorySize`, `getHistoricalX`
@@ -3503,16 +3520,28 @@ among them, and finds none of the app's there.
 (`drivers/mg_java_ndk.c`) work on the framework's `Bitmap`: the memory is the
 core's, B, G, R, A, and is turned to Android's R, G, B, A where it lies while
 it is locked; every bitmap is 32 bits a pixel here and `RGBA_8888` is what is
-reported, whatever its `Config` says. `ALooper_forThread` on a thread that
+reported, whatever its `Config` says. `AImageDecoder_*`
+(`drivers/mg_java_picture.c`) decode a picture file's bytes -- from memory, a
+descriptor or an asset -- into native code's own memory, with the decoders
+`BitmapFactory` has, in the formats, sizes and crops Android's does, a JPEG
+turned as its EXIF orientation says; an animated picture is its first frame.
+Android has them from API 30 on, and native code is told API 28 under ART;
+code that goes by Java's level calls them all the same: YouTube 21.44 ended
+some seconds after its start with a call through a null pointer, its weak
+import of `AImageDecoder_createFromBuffer`. `ALooper_forThread` on a thread that
 runs a Java `Looper` gives a looper made at that moment, and the Java message
 loop runs its descriptors' callbacks between messages (`Native.
 nativeLooperPoll`); a message loop nobody's native code asked about has none
 and costs nothing. `AConfiguration` describes the surface the app was started
 on -- density, size in dp, orientation -- and says "en", "US" for the locale
-whatever Java's says. The API level is one number for the app's Java and its
-native code: the framework's `Build.VERSION.SDK_INT` (34) is put into
-`ro.build.version.sdk` when a Java app starts, and
-`android_get_device_api_level` and `AConfiguration_getSdkVersion` read that.
+whatever Java's says. The API level is the framework's
+(`Build.VERSION.SDK_INT`, 34) for the app's Java, and what
+`mg_java_native_level` makes of it for its native code, put into
+`ro.build.version.sdk` when a Java app starts, which
+`android_get_device_api_level` and `AConfiguration_getSdkVersion` read: on
+ART, which is Android 9's, 28 where the app runs on 28 as well; else Java's
+own number, but where a profile or the flag `sdk-<N>` tells Java one below the
+app's minSdkVersion, the framework's.
 `ANativeWindow_fromSurface` gives the window a `Surface` of the engine drivers'
 carries, and for the framework's `Surface` of a `SurfaceView` a window of the
 view's surface (of a `SurfaceTexture`, a window of the texture), which native
@@ -3647,16 +3676,36 @@ level, or the flag `egl-level-9_3`), an app whose native code has
 `libflutter.so` is told API 28, Android 9 -- the Android of Megler's runtime
 itself -- by a compatibility profile (`drivers/mg_java_compat.c`, "compat:
 Flutter gets the profile of API 28 ..."), and its engine draws with Skia. Not
-where the app's `minSdkVersion` is above 28 (said in the log), not under the
-user's flag `sdk-<N>`, not with the flag `no-compat-profile`; elsewhere (feature
-level 10_0 and up, Mesa's freedreno) it is told 34 and draws with Impeller as
-before. On this PC, `mg_tests --java app` with ANGLE itself
-(`MG_JAVA_ANGLE`) and Чтения 8.3.2's x86_64 code showed the same 11 failures
-with the flags `egl-level-9_3` and `no-compat-profile`; with `egl-level-9_3`
-alone it was told API 28, its engine took Skia (its log's "Impeller opt-out
-deprecated", no "Using the Impeller rendering backend") and no shader was
-refused. (That runner shows no picture of this app's `SurfaceView`: the app's
-frames are a phone's to show.)
+under the user's flag `sdk-<N>`, not with the flag `no-compat-profile`; elsewhere
+(feature level 10_0 and up, Mesa's freedreno) it is told 34 and draws with
+Impeller as before. An app whose `minSdkVersion` is above 28 -- its own, or that of
+the bundle's variant for Android 10 and later, as Google Play and APKPure give
+Lichess (29) -- is told so too: its Java alone, for the engine's choice is made
+by that; its native code, which may have been built for that minimum and check
+it, is told the framework's level (`mg_java_native_level`), and the log says
+both. (To 0.1.0.980 it was told 34 and kept Impeller: with the flag
+`egl-level-9_3` on the HP Elite x3, Lichess's cards and its menu stood on black
+where a blur or a gradient should have been.) Below API 29 Flutter also gives a
+video or a camera's picture a `SurfaceTexture`, which Megler has; above, an
+`ImageReader` whose pictures are hardware buffers, which it has not.
+
+On this PC, `mg_tests --java app` with ANGLE itself (`MG_JAVA_ANGLE`) and Чтения
+8.3.2's x86_64 code showed the same 11 failures with the flags `egl-level-9_3`
+and `no-compat-profile`; with `egl-level-9_3` alone it was told API 28, its
+engine took Skia (its log's "Impeller opt-out deprecated", no "Using the
+Impeller rendering backend") and no shader was refused. (That runner shows no
+picture of this app's `SurfaceView`: the app's frames are a phone's to show.)
+
+They were not looked at on such a phone before 0.1.0.980 went out, and a
+Lumia 640's owner wrote that Lichess had lost its buttons' backgrounds and drew
+one layer's text over another's. A Lumia 650 (Adreno 304, 9_3) with 0.1.0.980
+drew Lichess 0.32.4 so: Skia was told "Adreno (TM) 304" by "Qualcomm", as every
+app is, and took its ways for Qualcomm's own OpenGL ES over ANGLE. Told ANGLE's
+own name, the engine draws every one of them there (the home screen, the menu
+and the puzzles were looked at), so `libflutter.so` is told it now ("What an app
+is told of the graphics processor" in ARCHITECTURE.md). The HP Elite x3 held at
+9_3 by the flag `egl-level-9_3` draws right with either name: what a phone of 9_3
+draws, only such a phone shows.
 
 ### A SurfaceView drawn by native code
 
@@ -5034,7 +5083,13 @@ Megler's own look.
   others). References inside the platform's own resources keep Android 9's
   meaning. The data app's `system-colors` checks both.
 - The night bit of `Configuration.uiMode` is the theme. An app's DayNight
-  theme follows it.
+  theme follows it. Android's own Settings (AOSP 9), whose themes are the
+  platform's and light alone in Android 9's resources, is dark with it too, as
+  Android 10 and later have those themes (`Resources.nightSettings`): its
+  screens, its dialogs (`nightDialog`; a list in a light one was white on white),
+  and what it draws in black with no tint for a light screen alone -- 19 of its
+  208 vectors take the theme's colour of icons, the line before a row's switch
+  that of the theme's dividers (`nightIcon`).
 - Unless Android's own night mode says otherwise, as Android's Settings sets it
   for every app (Developer options > Night mode: `UiModeManager.setNightMode`,
   which only an app of the platform's own may change, as Android 9 locks it to
@@ -6055,7 +6110,8 @@ place that names the process says the own scope's: `Application.getProcessName`,
 `ActivityManager.getRunningAppProcesses` and `getMyMemoryState`
 (`Processes.current`: a scope's code is told its scope's), and the core's
 `/proc/self/cmdline` and the `Name` of `/proc/self/status`
-(`Native.setProcessName`, `mg_fs_set_process`); and hosted Google Play
+(`Native.setProcessName`, `mg_fs_set_process`; the other processes' own files,
+"Each process's own files under /proc" below); and hosted Google Play
 services' application, which takes the process its code is told for its main
 one (`megler.MicroG`). The package's own process is then a scope like any
 other, for its services and activities. An activity of another process than
@@ -6131,10 +6187,60 @@ and a class a DEX reference does not find never asks the loader (a loader of
 the app's that opens a file only when a class is missing is asked by
 `loadClass` and `Class.forName` alone).
 
-An uncaught exception of a thread of such a process ends that thread alone,
-as one of Google Play services' does, and the log says whose it was
-("process com.facebook.lite:fbns's thread ..."; `megler.Processes.threadsOf`):
-it said "Google Play services' thread" for every scope.
+Each process's own files under /proc. `/proc/<pid>` of any of the app's
+processes is that process's `/proc/self`, whichever of them asks (Android
+hides other processes there, those of the app's own user too, so no app is
+told less than on a phone), and `/proc/self` is that of the process whose code
+asks: `cmdline`, `comm`, `status`, `stat`, `statm` and `task` say its name, its
+pid, its threads (`mg_libc_io.c`, `proc_self`, `t_proc_scope`; the name from
+`Native.processScope`). Native code of a process is known by the linker's scope
+its thread runs in. Java's is not: `FileInputStream` opens a file in a native
+method of libcore's, which is of no process's scope, so there the core asks the
+runtime whose Java code the method runs for (`mg_bionic_code_process`,
+`mg_code_process_hook`): Megler's own by its frames, ART by
+`VMStack.getClosestUserClassLoader`, asked only while the thread runs a native
+method of the platform's and nothing is thrown. `android.system.Os.getpid`
+answers so too, as `Process.myPid` does. Before, Java code of any process but
+the app's own had `FileNotFoundException` for `/proc/<Process.myPid()>/cmdline`
+and the app's own process's name in `/proc/self/cmdline`. Bugly's instructions
+and many an app's `ProcessUtils` take the process's name from the first:
+Bilibili concept's ":pushservice" and ":ijkservice" had null for it, compared
+it (`endsWith`), and each ended with a `NullPointerException` as it started,
+and the app with them (megler-w10m issue 141; every version since each process
+has a pid of its own, issue #93). Tests: `procs` (`bypid=`, and `Os.getpid`,
+`/proc/self`'s link, `status` and `task` in `App.byPid`), `isoproc` (`named`,
+the same from native code).
+
+An uncaught exception of a thread of such a process ends that process alone, as
+Android ends it, and the log says whose it was ("process
+com.facebook.lite:fbns's thread ...": it said "Google Play services' thread"
+for every scope; one of Google Play services', or of another package hosted
+here, still ends its thread alone). It goes the way it goes on Android:
+`AppRunner.UncaughtLogging`, the runtime's pre-handler, logs "FATAL
+EXCEPTION" with that process's name and pid; a handler of the thread's own has
+it next, and the process then goes on; else the process's default handler.
+Every process has one of its own there, the platform's at first
+(`RuntimeInit`'s, which ends the process) and over it whatever its code sets
+with `Thread.setDefaultUncaughtExceptionHandler`, mostly a crash reporter's,
+which keeps the one it found and passes on to it. `java.lang.Thread` is the
+platform's, one for all of the app's processes here, and so was that default:
+the reporter of a process made later stood over the app's own, and what it
+passed on went down to the reporter of the app's own process. Only an
+exception thrown to a thread's end was kept from that. Kotlin's coroutines
+hand one that nobody handles to the thread's handler themselves: Bilibili
+concept's ":ijkservice" had such a one, the last in the row was Bugly's of the
+app's own process, and its `Process.killProcess(Process.myPid())` ended the
+whole app (megler-w10m issue 141). Now `Thread` (the libcore overlay:
+`Thread.java.members` and `.replace`) keeps a default handler for each of the
+app's other processes and answers and sets the one of the process of the code
+that asks (`meglerScope`, as for the security providers below); a process has
+its first, which ends it alone (`Processes.Crash`), before any of its code
+runs, and one that has ended has none. The app's own process, the packages
+hosted here and the platform's threads have the one there was. Tests: `procs`
+-- each process's Application finds the platform's handler and sets one over
+it as a crash reporter does; ":exiting" ends of an exception handed over so,
+the app's own handler never told; a thread with a handler of its own ends
+nothing -- `isoproc`, `data` ("ElsewhereEnds").
 
 `System.exit`, `Runtime.exit` and `Runtime.halt` (so `Process.killProcess` of
 its own pid) called by the code of such a process end that process alone, as
@@ -6183,7 +6289,13 @@ starts: the main process ends with `ProcessPhoenix` to come, the app runs as
 the next start runs as the main process. An exit with nothing to come ends
 the app as before. A record older than a minute is not taken (the user's
 next start is then the launcher's), and an app that has asked so ten times
-in a row, each within a minute of its start, ends the eleventh time. The test
+in a row, each within a minute of its start, ends the eleventh time.
+`Process.killProcess` of the app's own pid ends it as a killed process ends on
+Android: neither the shutdown hooks nor the exit handlers of its native code
+run (`Native.killing`, `mg_guest_exit_now`), which `Runtime.halt` runs there
+too. They ran, beside the app's threads that went on: Bilibili concept, killed
+by its crash reporter, had libc++ abort in one ("terminating": a thread still
+joinable) and ended with status 134 (issue #141). The test
 app `phoenix` does what ProcessPhoenix 1.x does, three runs over one data
 folder (`mg_java_tests.c`, `run_phoenix`; the core stays past the app's exit
 there, `mg_guest_exit_stays`). Not done: ProcessPhoenix 2 and later, whose
@@ -6894,6 +7006,33 @@ kept, Messenger's copy through the getters), `notification-channel-copy`
 and `notification-channels-kept`: what the first run made, the second finds,
 a silent channel's sound and attributes still null, a deleted one deleted.
 
+### Pictures decoded piece by piece
+
+`BitmapRegionDecoder` is how an app shows a picture too large to be held whole:
+a map, a comic's long page, a photograph looked at closely. The views that
+zoom (SubsamplingScaleImageView, the galleries') ask for the piece in sight, at
+the size it is seen in. It keeps the file's bytes and has each piece made by
+`megler.Gfx.bmDecodePart`, whose pixels are the bitmap's from the start:
+
+- the shell's `image_decode_part` (`megler_gfx_host`, optional). On Windows,
+  WIC hands over just the rows asked for. A JPEG made smaller is made so by its
+  own decoder; anything else, which may have alpha, is read 64 rows or so at a
+  time, premultiplied, and averaged;
+- a WebP's by libwebp's own cropping (`mg_webp_decode_part`). It begins a
+  lossy picture's piece at an even column and row whatever it is asked, so an
+  odd one is decoded a pixel wider and cut;
+- where neither can (a shell without the function, an animated WebP's first
+  frame), the picture is decoded whole, smaller by as much as the piece is to
+  be, and the piece cut out of it.
+
+As on Android: PNG, JPEG, WebP and HEIF only, an `IOException` for the rest;
+the bitmap is as large as the rectangle, empty where that reaches out of the
+picture; `inBitmap` takes the piece's size, and one too small for it keeps its
+own and takes what fits; the descriptor given stays where it stands. Tested by
+the data app's `picture-regions`, the drawing natives' tests and, on Windows,
+the scenes' (`check_image_parts`: every pixel against the picture decoded
+whole, or against the mean of those it covers).
+
 ### WebP pictures
 
 An app's pictures are WebP as often as PNG (Android's build tools convert
@@ -7235,12 +7374,10 @@ runs on the renderer's threads here (a binder's call back is made on the
 caller's thread), so one of the browser's may be counted the renderer's;
 closing them made the browser's own later close fail (EBADF), and Chromium's
 `ScopedFD` ends the app on that.
-Its renderer's process also sets the default uncaught-exception handler,
-which here is the whole app's (`Thread` is the platform's, one for every
-scope), and that handler kills its own pid: the app's own handler is kept
-now, and the isolated process's is said in the log and dropped
-(`megler.Processes.keepDefaultHandler`; a thread of the isolated process that
-throws to its end still ends that process). And its
+Its renderer's process also sets the default uncaught-exception handler, one
+that kills its own pid, and it was the whole app's. It is the renderer's
+process's own now, as every process's is ("Jobs", at `megler.Processes`; for a
+while what an isolated process set was only dropped). And its
 `onCreate` loads its library on the app's main thread (Android runs it on the
 renderer's own), which blocks the app's frames while it loads.
 
@@ -8506,7 +8643,10 @@ keeps a local reference in a local, which is what local references are for.
       waits or blocked in a socket's read, kept 9.6 MB int[] by stale words on
       their C stacks: 209 MB, until a `new[]` of Rive's found no room.
     The natives test app's steps `attached-decodes` and `loose-words` check
-    this.
+    this, up to three times with new arrays: a stack also holds random
+    numbers (under Linux the stack guard, and the registers `setjmp`
+    scrambles), and about once in a hundred runs one is an address in an array
+    and keeps it.
   - Every thread's frame stack, the interpreter's registers, from its base to
     its `sp` (plus a margin of 64 words, `DVM_FRAME_MARGIN`). A register is
     untyped here: an int that looks like an address keeps an object a little
@@ -8519,7 +8659,8 @@ keeps a local reference in a local, which is what local references are for.
     most every 30 s. The line is `gc: large objects a word of a thread's
     stack or registers reached first: [I 9.6 MB by a word of "..." (thread
     N): its C stack, 64 bytes in, pointing 1296 bytes into it`. It also says
-    how many loose words into large arrays were let go.
+    how many loose words into large arrays were let go; a line that tells
+    only that has 30 s of its own.
 - *Exact*:
   - Inside objects. A class's reference slots are its fields of type `L` or
     `[`, its superclasses' included, as a slot list made at link time. An
@@ -10014,9 +10155,10 @@ on a looper thread of its own and takes it back with `next()`.
   (Settings, Chats, Theme) ended the app: "Can't convert value at index 6 to
   dimension: type=0x6" (0.1.0.671). The data app's step "inset-fraction"
   inflates such insets and measures what they give.
-- `megler/ResInflate.java`, a few lines: an animator's XML is read as
-  Android's `AnimatorInflater` reads it, and an element that is no
-  animator's -- a view animation's `<alpha>`, `<translate>`, `<scale>` or
+- `android/animation/AnimatorInflater.java` (in `src`): an animator's XML
+  is read as Android's reads it, by the theme, with `<propertyValuesHolder>`
+  and `<keyframe>`, one path turned into another, and two properties moved
+  along a path; and an element that is no animator's -- a view animation's `<alpha>`, `<translate>`, `<scale>` or
   `<rotate>`, alone or in a `<set>` -- is "Unknown animator name", thrown.
   The inflater made a `ValueAnimator` of anything. AndroidX's fragments try
   an animation resource as an animator first when its type is not named
@@ -10335,6 +10477,16 @@ on a looper thread of its own and takes it back with `next()`.
   the main thread waited 830 to 870 ms in five seconds for frames it had
   handed over (the HP Elite x3, 0.1.0.877). The flag `no-render-thread` draws
   and shows each frame on the main thread.
+  And a view's list is recorded at most once in a frame
+  (`View.meglerRecordNow`, by the frame's number, `ViewRoot.meglerFrameNumber`),
+  as Android's ThreadedRenderer goes through a window's views once. What the
+  drawing itself invalidates -- a view's animation, which asks for its next
+  step so -- is for the next frame. Before, a view whose parent's list was
+  recorded with an ancestor's in the same frame was recorded with it and once
+  more on the walk after it: its animation went two steps on in that frame, and
+  one that ended there was over, the view whole again for that frame, before
+  `onAnimationEnd` could hide it. The data app's step "animation-frames" has
+  every list above a fading view recorded in every frame.
   And `dispatchDetachedFromWindow` leaves the view's `View.animate()`
   animation running, as Android's does: the framework's own cancelled it,
   which told its listener the animation's end inside whatever took the view
@@ -12970,3 +13122,55 @@ Megler's. Since 2026-12-22:
 
 The data app's steps `storage-use`, `storage-use-other`, `storage-use-external`
 and `storage-clear-now` and `test_storage_use` of `mg_storage_tests.c` check it.
+
+## The app's services, as they are bound
+
+`megler.Services` keeps what each of the app's services is bound for as
+Android's activity manager does (since 2026-12-24):
+
+- a **binding for each intent** a service is bound with, whatever its extras
+  (`Intent.FilterComparison`): `onBind` is called once for it, and every
+  connection gets that binder. It was called for each connection, so a service
+  that makes its binder there made one for each, and its clients shared
+  nothing;
+- **`onUnbind`** as the last connection of an intent goes, and **`onRebind`** for
+  the next one where `onUnbind` answered true (it was never called). The service
+  goes with the last connection of all, unless it is started;
+- a connection **let go of before it was made** (`unbindService` right after
+  `bindService`) hears nothing: the service is made, bound, unbound and
+  destroyed. The unbind found nothing to undo, so the service stayed bound for
+  good and the connection was told of it afterwards;
+- one bound **without `BIND_AUTO_CREATE`** neither makes the service nor keeps
+  it: it hears of the service something else makes, and of its end
+  (`onServiceDisconnected`, `onBindingDied`). It made the service;
+- one bound twice is told once; one bound with an **executor** (Android 10)
+  hears on it, where that was the main thread. The members with Android 14's
+  `BindServiceFlags`, which answered false, bind.
+
+The data app's step `service-bindings` checks each.
+
+## How important the app is to the system
+
+An app asks how important its process is (`ActivityManager.getMyMemoryState`,
+`getRunningAppProcesses`: `RunningAppProcessInfo.importance`) to tell whether
+it is seen. It was told that it is in front, always. Firebase's messaging
+library looks there when a message comes that is a notification: in front it
+hands it to the app's code, out of sight it shows it. So a message for an app
+that plays on with its window hidden was never seen.
+
+`megler.Importance` has it as Android's activity manager does (since
+2026-12-24): in front (100) from the process's start and while its window may be
+seen; with the window hidden, what the app's services make it -- one in the
+foreground (125), one started (300), or neither (400). `Service.startForeground`
+and `stopForeground` keep that state and the service's type
+(`getForegroundServiceType`); the notification a service gives there is still
+not shown. A process with no window, started for other apps' requests, is at
+125 while it serves an app in front. Google Play services ask the same of their
+clients (`getUidImportance`, `getPackageImportance`,
+`addOnUidImportanceListener`; every uid was 0, and no listener heard): in a
+process of their own they know it by a word in the client's channel
+(docs/MICROG.md).
+
+The test `importance_out_of_sight` (the data app's `Main.Sight`) hides the app and
+shows it again; `tools/gms-process-apps.sh` does so with a client of Google Play
+services' own process.

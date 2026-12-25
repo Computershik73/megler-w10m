@@ -1,0 +1,8 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Animations.java: two properties moved along a path, 200 long. -->
+<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:duration="1000"
+    android:interpolator="@android:anim/linear_interpolator"
+    android:pathData="M0,0 L100,0 v100"
+    android:propertyXName="x"
+    android:propertyYName="y" />

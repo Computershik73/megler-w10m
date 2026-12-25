@@ -6,6 +6,8 @@
 // A new name asks again:
 //   ui-shot-<name>          a picture of the window as it is now: LocalState\shot-ui-<name>.bmp (tools/phone.py shots)
 //   ui-frame-<name>         the running app's picture: LocalState\shot-frame-<name>.bmp; a Java app's page is drawn again for it
+//   ui-now-<name>           the next picture the app shows by itself, nothing drawn again for it (one put together of its changed
+//                           parts is seen as it is): LocalState\shot-now-<name>.bmp, once something in the app moves
 //   ui-tab-<name>-<n>       the tab n (0 Library, 1 Device, 2 Log, 3 Settings)
 //   ui-open-<name>-<n>      the library's app number n (from 0), its page
 //   ui-back-<name>          Back, as the phone's button (an app on its first screen goes to the back with it, as on
@@ -33,7 +35,7 @@
 //   ui-saver, ui-saver-<n>  the screen saver at once, over whatever screen of Megler's is in front (ui/ScreenSaver.h), as
 //                           if its minutes without input had passed; ui-back-<n> takes it away, as Back does
 //
-// Every flag here but the pictures (ui-shot, ui-frame), ui-buttons, ui-saver, ui-stacks and the probes stands for the user's doing something: the
+// Every flag here but the pictures (ui-shot, ui-frame, ui-now), ui-buttons, ui-saver, ui-stacks and the probes stands for the user's doing something: the
 // screen saver's time starts again, and a saver that is up goes before the flag is acted on.
 #pragma once
 

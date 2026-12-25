@@ -1121,6 +1121,20 @@ static void test_hardware_buffers(void)
         px[i * 4 + 3] = 255;
     }
     CHECK(unlock(b, &fence) == 0 && fence == -1);
+    /* By planes (API 29): the one there is, the same memory. */
+    {
+        typedef struct planes_t { u32 count; struct { void *data; u32 pixel_stride, row_stride; } plane[4]; } planes_t;
+        int (*lock_planes)(void *, u64, i32, const void *, planes_t *) = (int (*)(void *, u64, i32, const void *, planes_t *))mg_bionic_find("AHardwareBuffer_lockPlanes");
+        planes_t planes;
+        memset(&planes, 0xEE, sizeof(planes));
+        CHECK(lock_planes != NULL);
+        if (lock_planes) {
+            CHECK(lock_planes(b, 0x3, -1, NULL, &planes) == 0);
+            CHECK(planes.count == 1 && planes.plane[0].data == (void *)px && planes.plane[0].pixel_stride == 4 && planes.plane[0].row_stride == 16 && !planes.plane[1].data);
+            CHECK(unlock(b, NULL) == 0);
+            CHECK(lock_planes(b, 0x3, -1, NULL, NULL) == -22 && lock_planes(NULL, 0x3, -1, NULL, &planes) == -22 && planes.count == 0);
+        }
+    }
     client = client_of(b);
     CHECK(client == (void *)anwb);
     image = create_image(d, NULL, 0x3140, client, preserved);

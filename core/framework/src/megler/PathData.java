@@ -1,72 +1,161 @@
 package megler;
 
 import android.graphics.Path;
+import java.util.Arrays;
 
-/** SVG path data ("M10,10 L20,20 z", as vector drawables have it) into a Path. */
+/**
+ * SVG path data ("M10,10 L20,20 z", as vector drawables have it): its commands and their numbers, and the Path they draw. Two of
+ * the same commands may be gone between, number by number: so one shape turns into another.
+ */
 public final class PathData {
+    private char[] mVerbs = new char[16];
+    private int[] mCounts = new int[16];
+    private float[] mNumbers = new float[64];
+    private int mVerbCount, mNumberCount;
+
     private PathData() {}
-    public static Path parse(String d) {
-        Path p = new Path();
-        if (d == null) return p;
-        int n = d.length(), i = 0;
-        char cmd = 0;
-        float cx = 0, cy = 0, sx = 0, sy = 0, lcx = 0, lcy = 0;   /* current point, subpath start, last control point */
-        char last = 0;
-        float[] a = new float[8];
+    public PathData(String d) { read(d); }
+    public static Path parse(String d) { return d == null ? new Path() : new PathData(d).path(); }
+
+    /* How many numbers a command takes at a time. */
+    private static int numbers(char lower) {
+        switch (lower) {
+        case 'm': case 'l': case 't': return 2;
+        case 'h': case 'v': return 1;
+        case 'c': return 6;
+        case 's': case 'q': return 4;
+        case 'a': return 7;
+        default: return 0;
+        }
+    }
+    private void read(String d) {
+        int n = d.length(), i = 0, need = 0;
         while (i < n) {
             char c = d.charAt(i);
-            if (Character.isWhitespace(c) || c == ',') { i++; continue; }
-            if (Character.isLetter(c) && c != 'e' && c != 'E') { cmd = c; i++; if (cmd == 'z' || cmd == 'Z') { p.close(); cx = sx; cy = sy; last = cmd; } continue; }
-            int need;
-            switch (Character.toLowerCase(cmd)) {
-            case 'm': case 'l': case 't': need = 2; break;
-            case 'h': case 'v': need = 1; break;
-            case 'c': need = 6; break;
-            case 's': case 'q': need = 4; break;
-            case 'a': need = 7; break;
-            default: i++; continue;
+            if (c <= ' ' || c == ',') { i++; continue; }
+            if ((c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z') && c != 'e' && c != 'E') {
+                if (mVerbCount == mVerbs.length) { mVerbs = Arrays.copyOf(mVerbs, 2 * mVerbCount); mCounts = Arrays.copyOf(mCounts, 2 * mVerbCount); }
+                mVerbs[mVerbCount++] = c;
+                need = numbers(Character.toLowerCase(c));
+                i++;
+                continue;
             }
+            int began = i;
+            if (need == 0) { i++; continue; }
+            if (mNumberCount + need > mNumbers.length) mNumbers = Arrays.copyOf(mNumbers, 2 * mNumbers.length);
             for (int k = 0; k < need; k++) {
-                while (i < n && (Character.isWhitespace(d.charAt(i)) || d.charAt(i) == ',')) i++;
-                if (Character.toLowerCase(cmd) == 'a' && (k == 3 || k == 4) && i < n && (d.charAt(i) == '0' || d.charAt(i) == '1')) { a[k] = d.charAt(i) - '0'; i++; continue; }
-                int st = i;
-                boolean dot = false, exp = false;
-                if (i < n && (d.charAt(i) == '-' || d.charAt(i) == '+')) i++;
-                while (i < n) {
-                    char ch = d.charAt(i);
-                    if (ch >= '0' && ch <= '9') i++;
-                    else if (ch == '.' && !dot && !exp) { dot = true; i++; }
-                    else if ((ch == 'e' || ch == 'E') && !exp) { exp = true; i++; if (i < n && (d.charAt(i) == '-' || d.charAt(i) == '+')) i++; }
-                    else break;
+                while (i < n && ((c = d.charAt(i)) <= ' ' || c == ',')) i++;
+                float f = 0;
+                if (need == 7 && (k == 3 || k == 4) && i < n && (d.charAt(i) == '0' || d.charAt(i) == '1')) f = d.charAt(i++) - '0';       /* an arc's flags may stand close together */
+                else {
+                    int end = end(d, i);
+                    f = number(d, i, end);
+                    i = end;
                 }
-                a[k] = st == i ? 0 : Float.parseFloat(d.substring(st, i));
+                mNumbers[mNumberCount++] = f;
             }
-            boolean rel = Character.isLowerCase(cmd);
-            float ox = rel ? cx : 0, oy = rel ? cy : 0;
-            switch (Character.toLowerCase(cmd)) {
-            case 'm': cx = a[0] + ox; cy = a[1] + oy; p.moveTo(cx, cy); sx = cx; sy = cy; cmd = rel ? 'l' : 'L'; break;
-            case 'l': cx = a[0] + ox; cy = a[1] + oy; p.lineTo(cx, cy); break;
-            case 'h': cx = a[0] + ox; p.lineTo(cx, cy); break;
-            case 'v': cy = a[0] + (rel ? cy : 0); p.lineTo(cx, cy); break;
-            case 'c': p.cubicTo(a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy, a[4] + ox, a[5] + oy); lcx = a[2] + ox; lcy = a[3] + oy; cx = a[4] + ox; cy = a[5] + oy; break;
-            case 's': {
-                float rx = cx, ry = cy;
-                if ("cCsS".indexOf(last) >= 0) { rx = 2 * cx - lcx; ry = 2 * cy - lcy; }
-                p.cubicTo(rx, ry, a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy); lcx = a[0] + ox; lcy = a[1] + oy; cx = a[2] + ox; cy = a[3] + oy; break;
+            mCounts[mVerbCount - 1] += need;
+            if (i == began) i++;                /* nothing that can be read */
+        }
+    }
+    private static int end(String d, int i) {
+        int n = d.length();
+        boolean dot = false, exponent = false;
+        if (i < n && (d.charAt(i) == '-' || d.charAt(i) == '+')) i++;
+        for (; i < n; i++) {
+            char c = d.charAt(i);
+            if (c >= '0' && c <= '9') continue;
+            if (c == '.' && !dot && !exponent) dot = true;
+            else if ((c == 'e' || c == 'E') && !exponent) { exponent = true; if (i + 1 < n && (d.charAt(i + 1) == '-' || d.charAt(i + 1) == '+')) i++; }
+            else break;
+        }
+        return i;
+    }
+    private static final double[] TENS = { 1, 1e1, 1e2, 1e3, 1e4, 1e5, 1e6, 1e7, 1e8, 1e9, 1e10, 1e11, 1e12, 1e13, 1e14, 1e15 };
+    /* (An app's icons are thousands of short numbers: those are read without a string and a parser for each.) */
+    private static float number(String d, int from, int to) {
+        long digits = 0;
+        int count = 0, behind = -1, i = from;
+        boolean minus = i < to && d.charAt(i) == '-';
+        if (i < to && (minus || d.charAt(i) == '+')) i++;
+        for (; i < to; i++) {
+            char c = d.charAt(i);
+            if (c == '.') { behind = 0; continue; }
+            if (c < '0' || c > '9' || count == 15) break;
+            digits = 10 * digits + (c - '0');
+            if (digits != 0) count++;
+            if (behind >= 0 && ++behind == 15) { i++; break; }
+        }
+        if (i < to) try { return Float.parseFloat(d.substring(from, to)); } catch (NumberFormatException e) { return 0; }
+        float f = (float) (behind > 0 ? digits / TENS[behind] : digits);
+        return minus ? -f : f;
+    }
+
+    public boolean canMorph(PathData to) {
+        if (mVerbCount != to.mVerbCount) return false;
+        for (int i = 0; i < mVerbCount; i++) if (mVerbs[i] != to.mVerbs[i] || mCounts[i] != to.mCounts[i]) return false;
+        return true;
+    }
+    /** What is a fraction of the way from one to the other, in `into` (null: a new one). */
+    public static PathData between(PathData into, PathData from, PathData to, float fraction) {
+        if (!from.canMorph(to)) throw new IllegalArgumentException("Can't interpolate between two incompatible pathData");
+        if (into == null) into = new PathData();
+        int n = from.mNumberCount;
+        into.mVerbs = from.mVerbs;              /* (never changed once read) */
+        into.mCounts = from.mCounts;
+        into.mVerbCount = from.mVerbCount;
+        into.mNumberCount = n;
+        if (into.mNumbers.length < n) into.mNumbers = new float[n];
+        for (int i = 0; i < n; i++) into.mNumbers[i] = from.mNumbers[i] * (1 - fraction) + to.mNumbers[i] * fraction;
+        return into;
+    }
+
+    public Path path() {
+        Path p = new Path();
+        float[] a = mNumbers;
+        float cx = 0, cy = 0, sx = 0, sy = 0, lcx = 0, lcy = 0;   /* current point, subpath start, last control point */
+        char last = 0;
+        for (int v = 0, k = 0; v < mVerbCount; v++) {
+            char cmd = Character.toLowerCase(mVerbs[v]);
+            boolean rel = mVerbs[v] == cmd;
+            if (cmd == 'z') { p.close(); cx = sx; cy = sy; last = cmd; continue; }
+            int need = numbers(cmd);
+            for (int end = k + mCounts[v]; k < end; k += need, last = cmd) {
+                float ox = rel ? cx : 0, oy = rel ? cy : 0;
+                switch (cmd) {
+                case 'm':
+                    cx = a[k] + ox; cy = a[k + 1] + oy;
+                    if (k + mCounts[v] == end) { p.moveTo(cx, cy); sx = cx; sy = cy; } else p.lineTo(cx, cy);        /* a move's further points are lines */
+                    break;
+                case 'l': cx = a[k] + ox; cy = a[k + 1] + oy; p.lineTo(cx, cy); break;
+                case 'h': cx = a[k] + ox; p.lineTo(cx, cy); break;
+                case 'v': cy = a[k] + oy; p.lineTo(cx, cy); break;
+                case 'c': case 's': {
+                    float x = cx, y = cy;
+                    int at = k;
+                    if (cmd == 'c') { x = a[at++] + ox; y = a[at++] + oy; }
+                    else if (last == 'c' || last == 's') { x = 2 * cx - lcx; y = 2 * cy - lcy; }
+                    lcx = a[at] + ox; lcy = a[at + 1] + oy; cx = a[at + 2] + ox; cy = a[at + 3] + oy;
+                    p.cubicTo(x, y, lcx, lcy, cx, cy);
+                    break;
+                }
+                case 'q': case 't': {
+                    int at = k;
+                    if (cmd == 'q') { lcx = a[at++] + ox; lcy = a[at++] + oy; }
+                    else if (last == 'q' || last == 't') { lcx = 2 * cx - lcx; lcy = 2 * cy - lcy; }
+                    else { lcx = cx; lcy = cy; }
+                    cx = a[at] + ox; cy = a[at + 1] + oy;
+                    p.quadTo(lcx, lcy, cx, cy);
+                    break;
+                }
+                case 'a': {
+                    float x = a[k + 5] + ox, y = a[k + 6] + oy;
+                    arc(p, cx, cy, x, y, a[k], a[k + 1], a[k + 2], a[k + 3] != 0, a[k + 4] != 0);
+                    cx = x; cy = y;
+                    break;
+                }
+                }
             }
-            case 'q': p.quadTo(a[0] + ox, a[1] + oy, a[2] + ox, a[3] + oy); lcx = a[0] + ox; lcy = a[1] + oy; cx = a[2] + ox; cy = a[3] + oy; break;
-            case 't': {
-                float rx = cx, ry = cy;
-                if ("qQtT".indexOf(last) >= 0) { rx = 2 * cx - lcx; ry = 2 * cy - lcy; }
-                p.quadTo(rx, ry, a[0] + ox, a[1] + oy); lcx = rx; lcy = ry; cx = a[0] + ox; cy = a[1] + oy; break;
-            }
-            case 'a': {
-                float x2 = a[5] + ox, y2 = a[6] + oy;
-                arc(p, cx, cy, x2, y2, a[0], a[1], a[2], a[3] != 0, a[4] != 0);
-                cx = x2; cy = y2; break;
-            }
-            }
-            last = cmd;
         }
         return p;
     }

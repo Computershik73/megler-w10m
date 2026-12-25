@@ -29,8 +29,13 @@
  * uniforms count exceeds MAX_FRAGMENT_UNIFORM_VECTORS(28)"), and the app drew nothing of them: Чтения
  * (com.alekoleg.reading), AO3 reader and Privat24 black or half drawn (reports #229 #232 #254 #230, #178). Skia writes
  * its shaders for the context it finds, within OpenGL ES 2's minimum where that is all there is (WebGL 1's rules: gradients
- * of few stops unrolled, of more from a texture), and draws there. Not where the app names a minSdkVersion above 28 (it
- * cannot run on 28: it is told what every app is, and said so), nor under the user's flag sdk-<N>.
+ * of few stops unrolled, of more from a texture), and draws there -- told of ANGLE by its own name, as mg_gpuname.c has it
+ * for the engine. So is an app whose minSdkVersion is above 28 (Lichess's bundle as Google Play gives it to a phone of
+ * Android 10 and later: 29): its Java alone, which the engine's choice is made by; its native code is told the
+ * framework's level then (mg_java_native_level), as native code built for a minimum may check it. (To 0.1.0.980 such an
+ * app kept Impeller, and its cards and sheets stood on black.) Below API 29 Flutter also gives a video or a camera a
+ * SurfaceTexture, which Megler has, not an ImageReader of hardware buffers, which it has not. Not under the user's flag
+ * sdk-<N>.
  */
 #include "../dvm/mg_dvm.h"
 #include "../mg_core.h"
@@ -94,15 +99,7 @@ void mg_java_compat_decide(const char *package, bool flutter, int min_sdk)
         if (package && !strcmp(package, k_profiles[i].package)) p = &k_profiles[i];
     if (!p && flutter) {
         const int level = mg_egl_angle_level_ahead();
-        if (level && level < 0xa000) {
-            if (min_sdk > 28) {
-                mg_info("compat: the app is built with Flutter and ANGLE draws at Direct3D feature level %d_%d here, but its "
-                        "minSdkVersion is %d: it is told what every app is, and Impeller's gradients, blurs and filters draw "
-                        "nothing here", level >> 12, (level >> 8) & 15, min_sdk);
-                return;
-            }
-            p = &k_flutter_9_x;
-        }
+        if (level && level < 0xa000) p = &k_flutter_9_x;
     }
     if (!p) return;
     if (mg_flag("no-compat-profile")) {
@@ -119,6 +116,8 @@ void mg_java_compat_decide(const char *package, bool flutter, int min_sdk)
     }
     g_applied = p;
     mg_info("compat: %s gets the profile %s, because %s (the flag no-compat-profile keeps it off)", p->name, p->gives, p->because);
+    if (p->sdk && p->sdk < min_sdk)
+        mg_info("compat: the app's minSdkVersion is %d: API %d is told to its Java alone, its native code what every app's is", min_sdk, p->sdk);
     if (p->swaps) {
         char why[160];
         snprintf(why, sizeof(why), "%s's compatibility profile", p->name);
@@ -129,6 +128,13 @@ void mg_java_compat_decide(const char *package, bool flutter, int min_sdk)
 const char *mg_java_compat_name(void) { return g_applied ? g_applied->name : NULL; }
 
 int mg_java_compat_sdk(void) { return g_applied ? g_applied->sdk : 0; }
+
+int mg_java_native_level(int java, int framework, int min_sdk, bool art)
+{
+    if (java < min_sdk && java < framework) return framework;
+    if (art && java > 28 && min_sdk <= 28) return 28;
+    return java;
+}
 
 void mg_java_compat_props_each(void (*fn)(const char *name, const char *value, void *user), void *user)
 {

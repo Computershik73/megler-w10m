@@ -27,7 +27,7 @@ public class BluetoothSocketException extends java.io.IOException {
     public static final int UNIX_FILE_SOCKET_CREATION_FAILURE = 21;
     public static final int UNSPECIFIED = 0;
     public BluetoothSocketException(int p0) { super(); }
-    public BluetoothSocketException(int p0, java.lang.String p1) { super(); }
+    public BluetoothSocketException(int p0, java.lang.String p1) { super(p1); }
     public int getErrorCode() { return (meglerProps.get("ErrorCode") instanceof Integer ? (Integer) meglerProps.get("ErrorCode") : 0); }
     BluetoothSocketException() { this((int) 0); }
 }

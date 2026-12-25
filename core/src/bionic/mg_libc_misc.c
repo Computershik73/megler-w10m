@@ -115,11 +115,30 @@ static volatile i32 g_process_pid[MAX_PROCESS_SCOPES];
 void (*mg_process_exit_hook)(int ld_scope, int status);
 void (*mg_guarded_exit_hook)(int status, const char *how);
 
+int (*mg_code_process_hook)(void);
+/* Whether the app has had a process other than its own. */
+static volatile i32 g_other_processes;
+
 void mg_bionic_set_process(int ld_scope, int pid)
 {
-    if (ld_scope > 0 && ld_scope < MAX_PROCESS_SCOPES) mg_atomic_xchg(&g_process_pid[ld_scope], pid);
+    if (ld_scope <= 0 || ld_scope >= MAX_PROCESS_SCOPES) return;
+    mg_atomic_xchg(&g_process_pid[ld_scope], pid);
+    if (pid) g_other_processes = 1;
 }
 int mg_bionic_process_pid(int ld_scope) { return ld_scope > 0 && ld_scope < MAX_PROCESS_SCOPES ? g_process_pid[ld_scope] : 0; }
+int mg_bionic_pid_scope(int pid)
+{
+    int k;
+    for (k = 1; pid > 0 && k < MAX_PROCESS_SCOPES; k++)
+        if (g_process_pid[k] == pid) return k;
+    return 0;
+}
+int mg_bionic_code_process(void)
+{
+    int scope = mg_ld_scope();
+    if (!scope && g_other_processes && mg_code_process_hook) scope = mg_code_process_hook();
+    return mg_bionic_process_pid(scope) ? scope : 0;
+}
 
 /*
  * exit or _exit from the code of one of the app's other processes (the calling thread's scope, mg_ld_scope, which its
@@ -218,7 +237,7 @@ static void g_exit(int status)
         for (;;) mg_sleep_ns(3600ull * 1000000000ull);
     }
     if (mg_guest_exit_now) {
-        mg_info("guest: the process ends at once, its exit handlers not run (mg_guest_exit_now: the app is to be started again)");
+        mg_info("guest: the process ends at once, its exit handlers not run (mg_guest_exit_now: it was killed, or is to be started again)");
         _Exit(status);
     }
     run_exit_fns();

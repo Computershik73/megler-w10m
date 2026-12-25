@@ -1,0 +1,18 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vectors.java: lines across 100 pixels, ten high each: a part of one, a part of one that goes on past its end from its
+     beginning, nothing of one, one without a width (a hairline), and the first outline only of a path of two. The viewport is
+     twice as wide as the picture. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="100px"
+    android:height="60px"
+    android:viewportWidth="200"
+    android:viewportHeight="120"
+    android:autoMirrored="true"
+    android:name="whole">
+    <path android:strokeColor="#ff0000ff" android:strokeWidth="8" android:pathData="M0,10H200" android:trimPathStart="0.2" android:trimPathEnd="0.5" />
+    <path android:strokeColor="#ff0000ff" android:strokeWidth="8" android:pathData="M0,30H200" android:trimPathEnd="0.4" android:trimPathOffset="0.8" />
+    <path android:strokeColor="#ff0000ff" android:strokeWidth="8" android:pathData="M0,50H200" android:trimPathStart="0.3" android:trimPathEnd="0.3" />
+    <path android:strokeColor="#ff0000ff" android:pathData="M0,71H100" />
+    <path android:strokeColor="#ff0000ff" android:strokeWidth="8" android:pathData="M0,90H100M100,90H200" android:trimPathEnd="0.6" />
+    <group android:scaleX="0"><path android:fillColor="#ffff0000" android:pathData="M0,100h200v20h-200z" /></group>
+</vector>

@@ -26,7 +26,7 @@ public final class InlineSuggestionsRequest implements android.os.Parcelable {
     }
     public static final class Builder extends android.view.inputmethod.InlineSuggestionsRequest.BaseBuilder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(java.util.List p0) { super(); }
+        public Builder(java.util.List p0) { super(); meglerProps.put("InlinePresentationSpecs", p0); }
         public android.view.inputmethod.InlineSuggestionsRequest.Builder addInlinePresentationSpecs(android.widget.inline.InlinePresentationSpec p0) { return this; }
         public android.view.inputmethod.InlineSuggestionsRequest build() { android.view.inputmethod.InlineSuggestionsRequest x = new android.view.inputmethod.InlineSuggestionsRequest(); x.meglerProps.putAll(meglerProps); return x; }
         public android.view.inputmethod.InlineSuggestionsRequest.Builder setExtras(android.os.Bundle p0) { meglerProps.put("Extras", p0); return this; }

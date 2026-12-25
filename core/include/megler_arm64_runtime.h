@@ -11,8 +11,9 @@ extern "C" {
 
 /* Also bump on incompatible megler_run_config changes in the translated core.
  * ABI 15 includes the volume and clipboard callbacks, 16 the hand-over of an installer session's folder
- * (megler_system_host.install_folder). */
-#define MEGLER_ARM64_LAUNCH_ABI 16
+ * (megler_system_host.install_folder), 17 the drawing of a part of a picture and of a layer with a paint
+ * (megler_gfx_host.image_decode_part, save_layer_paint) and a paint's colour matrix (megler_gfx_paint.filter_matrix). */
+#define MEGLER_ARM64_LAUNCH_ABI 17
 
 /* Export the launch entry point under its ABI so stale runtime DLLs are rejected before launch. */
 #define MEGLER_ARM64_EXECUTE_FOR_ABI_(abi) megler_arm64_execute_v##abi

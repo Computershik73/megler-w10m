@@ -11,6 +11,7 @@ package android.text;
 public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback {
     public static class Metrics extends android.graphics.Paint.FontMetricsInt { public int width; public android.graphics.RectF getDrawingBoundingBox() { return new android.graphics.RectF(0, top, width, bottom); } }
     private StaticLayout mInner;
+    private boolean mFallbackSpacing;
     public BoringLayout(CharSequence source, TextPaint paint, int outerwidth, Alignment align, float mult, float add, Metrics metrics, boolean includePad) {
         super(source, paint, outerwidth, align, mult, add);
         mInner = oneLine(StaticLayout.Builder.obtain(source, 0, source.length(), paint, outerwidth).setAlignment(align).setLineSpacing(add, mult).setIncludePad(includePad));
@@ -20,6 +21,14 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
         mInner = oneLine(StaticLayout.Builder.obtain(source, 0, source.length(), paint, outerwidth).setAlignment(align).setLineSpacing(add, mult).setIncludePad(includePad)
                 .setEllipsize(ellipsize).setEllipsizedWidth(ellipsizedWidth).setMaxLines(ellipsize != null ? 1 : Integer.MAX_VALUE));
     }
+    /** Android 13's: whether a line is as high as the fonts its characters fall back to ask is only kept, as StaticLayout's is not heeded. */
+    public BoringLayout(CharSequence source, TextPaint paint, int outerWidth, Alignment align, float mult, float add, Metrics metrics, boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth,
+                        boolean useFallbackLineSpacing) {
+        super(source, paint, outerWidth, align, mult, add);
+        mFallbackSpacing = useFallbackLineSpacing;
+        mInner = oneLine(StaticLayout.Builder.obtain(source, 0, source.length(), paint, outerWidth).setAlignment(align).setLineSpacing(add, mult).setIncludePad(includePad)
+                .setUseLineSpacingFromFallbacks(useFallbackLineSpacing).setEllipsize(ellipsize).setEllipsizedWidth(ellipsizedWidth).setMaxLines(ellipsize != null ? 1 : Integer.MAX_VALUE));
+    }
     private static StaticLayout oneLine(StaticLayout.Builder b) {
         b.oneLine = true;
         return b.build();
@@ -28,6 +37,18 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
     public static BoringLayout make(CharSequence source, TextPaint paint, int outerwidth, Alignment align, float mult, float add, Metrics metrics, boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth) { return new BoringLayout(source, paint, outerwidth, align, mult, add, metrics, includePad, ellipsize, ellipsizedWidth); }
     public BoringLayout replaceOrMake(CharSequence source, TextPaint paint, int outerwidth, Alignment align, float mult, float add, Metrics metrics, boolean includePad) { return make(source, paint, outerwidth, align, mult, add, metrics, includePad); }
     public BoringLayout replaceOrMake(CharSequence source, TextPaint paint, int outerwidth, Alignment align, float mult, float add, Metrics metrics, boolean includePad, TextUtils.TruncateAt e, int ew) { return make(source, paint, outerwidth, align, mult, add, metrics, includePad, e, ew); }
+    // Android 13's, whose line spacing is always the font's own (1 and 0).
+    public static BoringLayout make(CharSequence source, TextPaint paint, int outerWidth, Alignment align, Metrics metrics, boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth, boolean useFallbackLineSpacing) {
+        return new BoringLayout(source, paint, outerWidth, align, 1f, 0f, metrics, includePad, ellipsize, ellipsizedWidth, useFallbackLineSpacing);
+    }
+    public BoringLayout replaceOrMake(CharSequence source, TextPaint paint, int outerWidth, Alignment align, Metrics metrics, boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth, boolean useFallbackLineSpacing) {
+        return make(source, paint, outerWidth, align, metrics, includePad, ellipsize, ellipsizedWidth, useFallbackLineSpacing);
+    }
+    public BoringLayout replaceOrMake(CharSequence source, TextPaint paint, int outerWidth, Alignment align, float mult, float add, Metrics metrics, boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth,
+                                      boolean useFallbackLineSpacing, boolean useBoundsForWidth, android.graphics.Paint.FontMetrics minimumFontMetrics) {
+        return new BoringLayout(source, paint, outerWidth, align, mult, add, metrics, includePad, ellipsize, ellipsizedWidth, useFallbackLineSpacing);
+    }
+    public boolean isFallbackLineSpacingEnabled() { return mFallbackSpacing; }
     public static Metrics isBoring(CharSequence text, TextPaint paint) { return isBoring(text, paint, null); }
     public static Metrics isBoring(CharSequence text, TextPaint paint, Metrics metrics) {
         if (TextUtils.indexOf(text, '\n') >= 0 || TextUtils.indexOf(text, '\t') >= 0) return null;
@@ -58,10 +79,6 @@ public class BoringLayout extends Layout implements TextUtils.EllipsizeCallback 
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     public static android.text.BoringLayout.Metrics isBoring(java.lang.CharSequence p0, android.text.TextPaint p1, android.text.TextDirectionHeuristic p2, boolean p3, android.graphics.Paint.FontMetrics p4, android.text.BoringLayout.Metrics p5) { return null; }
     public static android.text.BoringLayout.Metrics isBoring(java.lang.CharSequence p0, android.text.TextPaint p1, android.text.TextDirectionHeuristic p2, boolean p3, android.text.BoringLayout.Metrics p4) { return null; }
-    public static android.text.BoringLayout make(java.lang.CharSequence p0, android.text.TextPaint p1, int p2, android.text.Layout.Alignment p3, android.text.BoringLayout.Metrics p4, boolean p5, android.text.TextUtils.TruncateAt p6, int p7, boolean p8) { return null; }
     public android.graphics.RectF computeDrawingBoundingBox() { return null; }
-    public boolean isFallbackLineSpacingEnabled() { return false; }
-    public android.text.BoringLayout replaceOrMake(java.lang.CharSequence p0, android.text.TextPaint p1, int p2, android.text.Layout.Alignment p3, float p4, float p5, android.text.BoringLayout.Metrics p6, boolean p7, android.text.TextUtils.TruncateAt p8, int p9, boolean p10, boolean p11, android.graphics.Paint.FontMetrics p12) { return this; }
-    public android.text.BoringLayout replaceOrMake(java.lang.CharSequence p0, android.text.TextPaint p1, int p2, android.text.Layout.Alignment p3, android.text.BoringLayout.Metrics p4, boolean p5, android.text.TextUtils.TruncateAt p6, int p7, boolean p8) { return this; }
     // ---- end of generated members
 }

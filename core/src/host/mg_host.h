@@ -974,6 +974,9 @@ MG_HOSTAPI void mg_xfile_close(mg_xfile *f);
    was not had in time. */
 MG_HOSTAPI bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms);
 MG_HOSTAPI void mg_xfile_give(mg_xfile *f, u64 at);
+/* The wait of another thread on a byte of f's ends, the byte not had, and none waits on f from now on: whoever holds the
+   byte may be a process that does not run (one Windows has suspended), and lets go of nothing. */
+MG_HOSTAPI void mg_xfile_cancel(mg_xfile *f);
 /* The file's first `size` bytes mapped read-write and shared: what this process writes there the other reads. NULL where
    the host cannot. Unmapped by mg_xfile_unmap. */
 MG_HOSTAPI void *mg_xfile_map(mg_xfile *f, size_t size);
@@ -1294,6 +1297,8 @@ MG_HOSTAPI bool mg_sock_get(mg_sock *s, int option, int *value, int *err);
 MG_HOSTAPI bool mg_sock_multicast(mg_sock *s, bool join, const mg_sockaddr *group, const mg_sockaddr *iface, u32 index, int *err);
 /* Who is told that some socket's state may have changed; called on a thread of the host's, never with a lock of the caller's held. */
 MG_HOSTAPI void mg_sock_set_notify(void (MG_HOSTCB *changed)(void));
+/* Like mg_sock_set_notify, naming the specific socket whose state changed (NULL when the host cannot say which). */
+MG_HOSTAPI void mg_sock_set_notify_one(void (MG_HOSTCB *changed)(const mg_sock *s));
 
 /* ---------------------------------------------------- names and interfaces */
 

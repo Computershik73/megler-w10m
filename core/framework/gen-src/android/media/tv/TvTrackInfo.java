@@ -32,7 +32,7 @@ public final class TvTrackInfo implements android.os.Parcelable {
     protected TvTrackInfo() {}
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(int p0, java.lang.String p1) {}
+        public Builder(int p0, java.lang.String p1) { meglerProps.put("Type", Integer.valueOf(p0)); meglerProps.put("Id", p1); }
         public android.media.tv.TvTrackInfo build() { android.media.tv.TvTrackInfo x = new android.media.tv.TvTrackInfo(); x.meglerProps.putAll(meglerProps); return x; }
         public android.media.tv.TvTrackInfo.Builder setAudioChannelCount(int p0) { meglerProps.put("AudioChannelCount", Integer.valueOf(p0)); return this; }
         public android.media.tv.TvTrackInfo.Builder setAudioDescription(boolean p0) { meglerProps.put("AudioDescription", Boolean.valueOf(p0)); return this; }

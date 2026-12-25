@@ -29,7 +29,18 @@
 //
 // And in onInterceptTouchEvent, which no longer unpresses the row under the pointer when it goes up: a row that is clickable
 // itself (its own OnClickListener) has the event after the list, and clicks only while pressed. Play Store's drawer's rows
-// never clicked, nor any list's row of that kind. Everything else is the original's, unchanged.
+// never clicked, nor any list's row of that kind.
+//
+// And in CHOICE_MODE_MULTIPLE_MODAL, which chooses as Android's does: a long press starts an action mode with the app's
+// MultiChoiceModeListener and chooses the row, a tap chooses or leaves another row while the mode goes on and opens none, and
+// the mode ends with the last row left. The listener was never called: a tap both chose a row and opened it, and there was no
+// way to delete or share several.
+//
+// And in setSelection, setSelectionFromTop and a smooth scroll to a row that is not there: the position is kept for the layout
+// that goes to it, as Android's mSyncPosition. The original made it the first row's at once, and the layout, taking the rows
+// there for the new position's, put them back as they were: a list moved while its data was unchanged (to a letter of the
+// contacts, a line of a song's words) went on showing the rows it had, under other positions, until they were scrolled away.
+// Everything else is the original's, unchanged.
 package android.widget;
 
 import android.content.Context;
@@ -85,9 +96,11 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     SparseBooleanArray mCheckStates;
     android.util.LongSparseArray<Integer> mCheckedIdStates;
     int mCheckedItemCount;
-    MultiChoiceModeListener mMultiChoiceListener;
+    /* (CHOICE_MODE_MULTIPLE_MODAL: choosing goes on only while the action mode does that a long press starts.) */
+    private ModalChoice mModalChoice;
+    private ActionMode mChoiceActionMode;
     int mWidthMeasureSpec;
-    int mSyncTop; boolean mNeedSync;
+    int mSyncPosition, mSyncTop; boolean mNeedSync;                 /* to be moved to a position at the next layout (setSelectionFromTopMegler) */
     private OnScrollListener mOnScrollListener;
     private RecyclerListener mRecyclerListener;
     private int mLastScrollState = OnScrollListener.SCROLL_STATE_IDLE;
@@ -196,9 +209,41 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public int getChoiceMode() { return mChoiceMode; }
     public void setChoiceMode(int m) {
         mChoiceMode = m;
-        if (m != CHOICE_MODE_NONE) { if (mCheckStates == null) mCheckStates = new SparseBooleanArray(0); if (mCheckedIdStates == null && mAdapter != null && mAdapter.hasStableIds()) mCheckedIdStates = new android.util.LongSparseArray<>(0); }
+        if (mChoiceActionMode != null) { mChoiceActionMode.finish(); mChoiceActionMode = null; }
+        if (m != CHOICE_MODE_NONE) {
+            if (mCheckStates == null) mCheckStates = new SparseBooleanArray(0);
+            if (mCheckedIdStates == null && mAdapter != null && mAdapter.hasStableIds()) mCheckedIdStates = new android.util.LongSparseArray<>(0);
+            if (m == CHOICE_MODE_MULTIPLE_MODAL) { clearChoices(); setLongClickable(true); }
+        }
     }
-    public void setMultiChoiceModeListener(MultiChoiceModeListener l) { mMultiChoiceListener = l; }
+    public void setMultiChoiceModeListener(MultiChoiceModeListener l) { if (mModalChoice == null) mModalChoice = new ModalChoice(); mModalChoice.app = l; }
+    /*
+     * The action mode of CHOICE_MODE_MULTIPLE_MODAL, as Android's MultiChoiceModeWrapper: the app's listener, with the list's own
+     * part -- no long presses while it goes on, over when nothing is chosen any more, and nothing chosen when it is over. A
+     * long press gave the app's long-click listener here and a click both chose the item and opened it.
+     */
+    private final class ModalChoice implements MultiChoiceModeListener {
+        MultiChoiceModeListener app;
+        @Override public boolean onCreateActionMode(ActionMode m, android.view.Menu menu) {
+            if (app == null || !app.onCreateActionMode(m, menu)) return false;
+            setLongClickable(false);
+            return true;
+        }
+        @Override public boolean onPrepareActionMode(ActionMode m, android.view.Menu menu) { return app.onPrepareActionMode(m, menu); }
+        @Override public boolean onActionItemClicked(ActionMode m, android.view.MenuItem item) { return app.onActionItemClicked(m, item); }
+        @Override public void onDestroyActionMode(ActionMode m) {
+            app.onDestroyActionMode(m);
+            mChoiceActionMode = null;
+            clearChoices();
+            mDataChanged = true;
+            requestLayout();
+            setLongClickable(true);
+        }
+        @Override public void onItemCheckedStateChanged(ActionMode m, int position, long id, boolean checked) {
+            app.onItemCheckedStateChanged(m, position, id, checked);
+            if (getCheckedItemCount() == 0) m.finish();
+        }
+    }
     public int getCheckedItemCount() { return mCheckedItemCount; }
     public boolean isItemChecked(int p) { return mChoiceMode != CHOICE_MODE_NONE && mCheckStates != null && mCheckStates.get(p); }
     public int getCheckedItemPosition() { if (mChoiceMode == CHOICE_MODE_SINGLE && mCheckStates != null && mCheckStates.size() == 1) return mCheckStates.keyAt(0); return INVALID_POSITION; }
@@ -210,11 +255,17 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void clearChoices() { if (mCheckStates != null) mCheckStates.clear(); if (mCheckedIdStates != null) mCheckedIdStates.clear(); mCheckedItemCount = 0; updateOnScreenCheckedViews(); }
     public void setItemChecked(int position, boolean value) {
         if (mChoiceMode == CHOICE_MODE_NONE) return;
+        if (value && mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL && mChoiceActionMode == null) {
+            if (mModalChoice == null || mModalChoice.app == null)
+                throw new IllegalStateException("AbsListView: attempted to start selection mode for CHOICE_MODE_MULTIPLE_MODAL but no choice mode callback was supplied. Call setMultiChoiceModeListener to set a callback.");
+            mChoiceActionMode = startActionMode(mModalChoice);
+        }
         if (mChoiceMode == CHOICE_MODE_MULTIPLE || mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) {
             boolean old = mCheckStates.get(position);
             mCheckStates.put(position, value);
             if (mCheckedIdStates != null && mAdapter.hasStableIds()) { if (value) mCheckedIdStates.put(mAdapter.getItemId(position), position); else mCheckedIdStates.delete(mAdapter.getItemId(position)); }
             if (old != value) mCheckedItemCount += value ? 1 : -1;
+            if (mChoiceActionMode != null) mModalChoice.onItemCheckedStateChanged(mChoiceActionMode, position, mAdapter.getItemId(position), value);
         } else {
             boolean updateIds = mCheckedIdStates != null && mAdapter.hasStableIds();
             if (value || isItemChecked(position)) { mCheckStates.clear(); if (updateIds) mCheckedIdStates.clear(); }
@@ -237,7 +288,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (mChoiceMode != CHOICE_MODE_NONE) {
             handled = true;
             boolean checkedStateChanged = false;
-            if (mChoiceMode == CHOICE_MODE_MULTIPLE || mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) { boolean checked = !mCheckStates.get(position, false); setItemChecked(position, checked); checkedStateChanged = true; }
+            /* (A click chooses only while the action mode is on, and then opens nothing.) */
+            if (mChoiceMode == CHOICE_MODE_MULTIPLE || mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL && mChoiceActionMode != null) { dispatchItemClick = mChoiceActionMode == null; boolean checked = !mCheckStates.get(position, false); setItemChecked(position, checked); checkedStateChanged = true; }
             else if (mChoiceMode == CHOICE_MODE_SINGLE) { boolean checked = !mCheckStates.get(position, false); if (checked) { setItemChecked(position, true); checkedStateChanged = true; } }
             if (checkedStateChanged) updateOnScreenCheckedViews();
         }
@@ -245,6 +297,13 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         return handled;
     }
     boolean performLongPress(final View child, final int longPressPosition, final long longPressId) {
+        if (mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) {
+            if (mChoiceActionMode == null && mModalChoice != null && (mChoiceActionMode = startActionMode(mModalChoice)) != null) {
+                setItemChecked(longPressPosition, true);
+                performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+            }
+            return true;
+        }
         boolean handled = false;
         if (mOnItemLongClickListener != null) handled = mOnItemLongClickListener.onItemLongClick(this, child, longPressPosition, longPressId);
         if (!handled) { handled = super.showContextMenuForChild(this); }
@@ -315,7 +374,12 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (mMeglerLayoutPass && !mDataChanged) {
             // Megler: the row this position had before the layout, as it is: the adapter is not asked again (Android's getActiveView)
             View active = mMeglerActiveViews.get(position);
-            if (active != null) { mMeglerActiveViews.remove(position); outMetadata[0] = true; return active; }
+            if (active != null) {
+                mMeglerActiveViews.remove(position);
+                if (active.getLayoutParams() instanceof LayoutParams) ((LayoutParams) active.getLayoutParams()).scrappedFromPosition = position;
+                outMetadata[0] = true;
+                return active;
+            }
         }
         final View scrapView = mRecycler.getScrapView(position);
         final View child = mAdapter.getView(position, scrapView, this);
@@ -335,6 +399,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     }
     void setupChildChecked(View child, int position) {
         if (mChoiceMode != CHOICE_MODE_NONE && mCheckStates != null) { if (child instanceof Checkable) ((Checkable) child).setChecked(mCheckStates.get(position)); else child.setActivated(mCheckStates.get(position)); }
+    }
+    /* A row shown for another position than before: its drawables are at once what its state says (a new one's are as it is attached). */
+    static void meglerJump(View child, boolean used, int position) {
+        if (used && ((LayoutParams) child.getLayoutParams()).scrappedFromPosition != position) child.jumpDrawablesToCurrentState();
     }
     @Override protected ViewGroup.LayoutParams generateDefaultLayoutParams() { return new AbsListView.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT, 0); }
     @Override protected ViewGroup.LayoutParams generateLayoutParams(ViewGroup.LayoutParams p) { return new LayoutParams(p); }
@@ -400,7 +468,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         return false;
     }
     void offsetChildrenTopAndBottom(int offset) { final int count = getChildCount(); for (int i = 0; i < count; i++) getChildAt(i).offsetTopAndBottom(offset); }
-    void detachViewsFromParent(int start, int count) { for (int i = start + count - 1; i >= start; i--) { View v = getChildAt(i); detachViewFromParent(i); if (v.isAttachedToWindow()) v.meglerDetach(); } }
+    @Override protected void detachViewsFromParent(int start, int count) { for (int i = start + count - 1; i >= start; i--) { View v = getChildAt(i); detachViewFromParent(i); if (v.isAttachedToWindow()) v.meglerDetach(); } }
     public void scrollListBy(int y) { trackMotionScroll(-y, -y); }
     public boolean canScrollList(int direction) {
         final int childCount = getChildCount();
@@ -423,7 +491,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             smoothScrollBy(child.getTop() - target, 250);
         } else setSelectionFromTopMegler(position, Math.max(0, offset));
     }
-    void setSelectionFromTopMegler(int position, int y) { if (mAdapter == null) return; mFirstPosition = Math.max(0, Math.min(position, mItemCount - 1)); mSyncTop = y; mNeedSync = true; requestLayout(); }
+    /* The next layout moves the list to a position, its row y pixels under the top. Until then the rows there keep the positions they show. */
+    void setSelectionFromTopMegler(int position, int y) { if (mAdapter == null || position < 0) return; mSyncPosition = position; mSyncTop = y; mNeedSync = true; requestLayout(); }
+    /* Where that row's top is to be, for the layout that does it: the first one's is the list's at the lowest. */
+    int meglerSync(int first) { mNeedSync = false; return mListPadding.top + (first > 0 ? mSyncTop : Math.min(0, mSyncTop)); }
     private int mFlingLastY;
     private final Runnable mFlingRunnable = new Runnable() {
         @Override public void run() {
@@ -476,12 +547,29 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (Math.abs(deltaY) > mTouchSlop) {
             clearPressed();
             mTouchMode = TOUCH_MODE_SCROLL;
-            mLastY = y;
+            /*
+             * Megler: what lies past the slop scrolls with this move, as Android's scrollIfNeeded has it. The whole move was
+             * left out, however long: moves come batched, one event a frame, and a quick finger on a busy phone goes a hundred
+             * pixels in the first -- the list stayed that far behind it, and a drag up and back did not end where it began
+             * (the demos test's thirty moves at once: 32 pixels off, when the way up came as two events and the way back as one).
+             */
+            mLastY = mMotionY + (deltaY > 0 ? mTouchSlop : -mTouchSlop);
             if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
             reportScrollStateChange(OnScrollListener.SCROLL_STATE_TOUCH_SCROLL);
+            dragTo(y);
             return true;
         }
         return false;
+    }
+    /** The rows after the finger at `y`, by whole pixels: the rest of one stays for the next move (it was lost, up to a pixel a move). */
+    private void dragTo(float y) {
+        final int incremental = (int) (y - mLastY);
+        if (incremental == 0) return;
+        if (trackMotionScroll((int) (y - mMotionY), incremental)) {
+            if (incremental > 0) mEdgeGlowTop.onPull(incremental / (float) getHeight()); else mEdgeGlowBottom.onPull(-incremental / (float) getHeight());
+            invalidate();
+        }
+        mLastY += incremental;
     }
     private void clearPressed() {
         removeCallbacks(mPendingCheckForTap); removeCallbacks(mPendingCheckForLongPress);
@@ -526,15 +614,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             final float y = ev.getY(idx);
             switch (mTouchMode) {
             case TOUCH_MODE_DOWN: case TOUCH_MODE_TAP: case TOUCH_MODE_DONE_WAITING: startScrollIfNeeded(y); break;
-            case TOUCH_MODE_SCROLL: {
-                int incremental = (int) (y - mLastY);
-                if (incremental != 0) {
-                    boolean atEdge = trackMotionScroll((int) (y - mMotionY), incremental);
-                    if (atEdge) { if (incremental > 0) mEdgeGlowTop.onPull(incremental / (float) getHeight()); else mEdgeGlowBottom.onPull(-incremental / (float) getHeight()); invalidate(); }
-                    mLastY = y;
-                }
-                break;
-            }
+            case TOUCH_MODE_SCROLL: dragTo(y); break;
             }
             break;
         }
@@ -619,6 +699,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (!mEdgeGlowBottom.isFinished()) { int s = c.save(); int w = getWidth() - mPaddingLeft - mPaddingRight; c.translate(-w + mPaddingLeft, getHeight()); c.rotate(180, w, 0); mEdgeGlowBottom.setSize(w, getHeight()); if (mEdgeGlowBottom.draw(c)) invalidate(); c.restoreToCount(s); }
     }
     @Override protected boolean verifyDrawable(Drawable dr) { return mSelector == dr || super.verifyDrawable(dr); }
+    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mSelector != null) mSelector.jumpToCurrentState(); }
     @Override public void invalidateDrawable(Drawable d) { if (d == mSelector) { android.graphics.Rect b = d.getBounds(); invalidate(b.left, b.top, b.right, b.bottom); } else super.invalidateDrawable(d); }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); if (mAdapter != null && mDataSetObserver == null) { mDataSetObserver = new AdapterDataSetObserver(); mAdapter.registerDataSetObserver(mDataSetObserver); mDataChanged = true; mOldItemCount = mItemCount; mItemCount = mAdapter.getCount();
             // Megler: see the top of this file. Without a layout after this, mDataChanged stays set and no touch finds a row.

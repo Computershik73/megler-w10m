@@ -4,7 +4,7 @@ package android.security.identity;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class AccessControlProfileId {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public AccessControlProfileId(int p0) {}
+    public AccessControlProfileId(int p0) { meglerProps.put("Id", Integer.valueOf(p0)); }
     public int getId() { return (meglerProps.get("Id") instanceof Integer ? (Integer) meglerProps.get("Id") : 0); }
     AccessControlProfileId() { this((int) 0); }
 }

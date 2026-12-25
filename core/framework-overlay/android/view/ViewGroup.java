@@ -65,6 +65,11 @@
 // so -- startAnimation, then removeView -- was gone in one frame, and an onAnimationEnd that has something to do was never
 // heard. One in a view transition is out at its animation's end too, not drawn whole until endViewTransition comes.
 //
+// And getChildVisibleRect puts a child's rectangle into the window's coordinates and cuts it to what each view on the way
+// shows, as Android's: it said "all of it" of any rectangle and left it as it was, for whoever asks a parent itself
+// (View.getGlobalVisibleRect has a way of its own). And an action mode a view in the group asks for goes up to the window's
+// decor (startActionModeForChild), by the method without a type first where a group of the app's own has that alone.
+//
 // Everything else is the original's, unchanged.
 package android.view;
 
@@ -258,6 +263,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     protected void detachViewFromParent(View child) { int i = indexOfChild(child); if (i >= 0) detachViewFromParent(i); }
     protected void detachViewFromParent(int index) { View c = mChildren[index]; removeFromArray(index); if (c != null) c.mParent = null; }
+    protected void detachViewsFromParent(int start, int count) { for (int i = start + count - 1; i >= start; i--) detachViewFromParent(i); }
     protected void detachAllViewsFromParent() { for (int i = mChildrenCount - 1; i >= 0; i--) detachViewFromParent(i); }
     protected void removeDetachedView(View child, boolean animate) { meglerLeave(child, animate && child.getAnimation() != null); onViewRemoved(child); }
     private void removeFromArray(int index) {
@@ -466,7 +472,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     @Override protected void dispatchSetPressed(boolean p) { for (int i = 0; i < mChildrenCount; i++) { View c = mChildren[i]; if (!p || (!c.isClickable() && !c.isLongClickable())) c.setPressed(p); } }
     @Override protected void dispatchSetSelected(boolean s) { for (int i = 0; i < mChildrenCount; i++) mChildren[i].setSelected(s); }
     @Override protected void dispatchSetActivated(boolean a) { for (int i = 0; i < mChildrenCount; i++) mChildren[i].setActivated(a); }
-    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); for (int i = 0; i < mChildrenCount; i++) mChildren[i].jumpDrawablesToCurrentState(); }
+    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (!mMeglerAttaching) for (int i = 0; i < mChildrenCount; i++) mChildren[i].jumpDrawablesToCurrentState(); }
     @Override protected void drawableStateChanged() {
         super.drawableStateChanged();
         for (int i = 0; i < mChildrenCount; i++) { View c = mChildren[i]; if (c.isDuplicateParentStateEnabled()) c.refreshDrawableState(); }
@@ -534,11 +540,64 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void invalidateChild(View child, Rect r) { invalidate(true); }
     public ViewParent invalidateChildInParent(int[] loc, Rect r) { invalidate(true); return null; }
     public void recomputeViewAttributes(View child) {}
-    public boolean getChildVisibleRect(View child, Rect r, Point offset) { return true; }
+    /** Android's: a rectangle of a child's, in the child's coordinates, put into the window's and cut to what each view on the way shows. */
+    public boolean getChildVisibleRect(View child, Rect r, Point offset) { return getChildVisibleRect(child, r, offset, false); }
+    public boolean getChildVisibleRect(View child, Rect r, Point offset, boolean forceParentCheck) {
+        RectF f = new RectF(r);
+        int dx = child.mLeft - mScrollX, dy = child.mTop - mScrollY;
+        if (!child.hasIdentityMatrix()) {
+            child.getMatrix().mapRect(f);
+            if (offset != null) {
+                float[] at = { offset.x, offset.y };
+                child.getMatrix().mapPoints(at);
+                offset.set(Math.round(at[0]), Math.round(at[1]));
+            }
+        }
+        f.offset(dx, dy);
+        if (offset != null) offset.offset(dx, dy);
+        boolean seen = true;
+        if (mParent == null || mParent.getClipChildren()) seen = f.intersect(0, 0, getWidth(), getHeight());
+        if ((forceParentCheck || seen) && getClipToPadding()) seen = f.intersect(mPaddingLeft, mPaddingTop, getWidth() - mPaddingRight, getHeight() - mPaddingBottom);
+        Rect clip = getClipBounds();
+        if ((forceParentCheck || seen) && clip != null) seen = f.intersect(clip.left, clip.top, clip.right, clip.bottom);
+        r.set((int) Math.floor(f.left), (int) Math.floor(f.top), (int) Math.ceil(f.right), (int) Math.ceil(f.bottom));
+        if ((forceParentCheck || seen) && mParent != null) return mParent.getChildVisibleRect(this, r, offset, forceParentCheck);
+        if ((forceParentCheck || seen) && mRoot != null) seen = r.intersect(0, 0, mRoot.width(), mRoot.height());
+        return seen;
+    }
     public void focusableViewAvailable(View v) {}
     public boolean showContextMenuForChild(View original) { return false; }
     public boolean showContextMenuForChild(View original, float x, float y) { return false; }
-    public ActionMode startActionModeForChild(View original, ActionMode.Callback cb) { return null; }
+    /*
+     * As Android's: a view group passes an action mode of a view in it up to the window's decor. The one without a type is what
+     * older apps' groups override (to take a selection's mode over), so a primary mode asked for with its type goes through it
+     * too: sPass tells that nobody overrode it.
+     */
+    private static final ActionMode sPass = new ActionMode() {
+        @Override public void setTitle(CharSequence t) {} @Override public void setTitle(int r) {} @Override public void setSubtitle(CharSequence s) {} @Override public void setSubtitle(int r) {}
+        @Override public void setCustomView(View v) {} @Override public void invalidate() {} @Override public void finish() {} @Override public Menu getMenu() { return null; }
+        @Override public CharSequence getTitle() { return null; } @Override public CharSequence getSubtitle() { return null; } @Override public View getCustomView() { return null; }
+        @Override public MenuInflater getMenuInflater() { return null; }
+    };
+    private boolean mModeTyped, mModeUntyped;
+    public ActionMode startActionModeForChild(View original, ActionMode.Callback cb) {
+        if (mModeTyped) return sPass;
+        boolean was = mModeUntyped;
+        mModeUntyped = true;
+        try { return startActionModeForChild(original, cb, ActionMode.TYPE_PRIMARY); } finally { mModeUntyped = was; }
+    }
+    public ActionMode startActionModeForChild(View original, ActionMode.Callback cb, int type) {
+        if (!mModeUntyped && type == ActionMode.TYPE_PRIMARY) {
+            ActionMode mode;
+            mModeTyped = true;
+            try { mode = startActionModeForChild(original, cb); } finally { mModeTyped = false; }
+            if (mode != sPass) return mode;
+        }
+        ViewParent parent = getParent();
+        if (parent == null) return null;
+        try { return parent.startActionModeForChild(original, cb, type); }
+        catch (AbstractMethodError old) { return parent.startActionModeForChild(original, cb); }
+    }
     public void requestDisallowInterceptTouchEvent(boolean d) { mDisallowIntercept = d; if (mParent != null) mParent.requestDisallowInterceptTouchEvent(d); }
     public boolean requestChildRectangleOnScreen(View child, Rect r, boolean immediate) { return false; }
     public boolean requestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { return false; }
@@ -976,7 +1035,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public android.view.View findViewByAutofillIdTraversal(int p0) { return null; }
     protected android.view.View findViewByPredicateTraversal(java.util.function.Predicate p0, android.view.View p1) { return null; }
     public boolean getChildLocalHitRegion(android.view.View p0, android.graphics.Region p1, android.graphics.Matrix p2, boolean p3) { return false; }
-    public boolean getChildVisibleRect(android.view.View p0, android.graphics.Rect p1, android.graphics.Point p2, boolean p3) { return false; }
     public android.view.animation.Animation.AnimationListener getLayoutAnimationListener() { return null; }
     public int getPersistentDrawingCache() { return 0; }
     public boolean getTouchscreenBlocksFocus() { return false; }

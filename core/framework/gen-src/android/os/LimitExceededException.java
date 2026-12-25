@@ -5,5 +5,5 @@ package android.os;
 public class LimitExceededException extends java.lang.IllegalStateException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public LimitExceededException() { super(); }
-    public LimitExceededException(java.lang.String p0) { super(); }
+    public LimitExceededException(java.lang.String p0) { super(p0); }
 }

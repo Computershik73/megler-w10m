@@ -5,7 +5,7 @@ package android.service.quickaccesswallet;
 public final class GetWalletCardsError implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.service.quickaccesswallet.GetWalletCardsError.class);
-    public GetWalletCardsError(android.graphics.drawable.Icon p0, java.lang.CharSequence p1) {}
+    public GetWalletCardsError(android.graphics.drawable.Icon p0, java.lang.CharSequence p1) { meglerProps.put("Icon", p0); meglerProps.put("Message", p1); }
     public int describeContents() { return 0; }
     public android.graphics.drawable.Icon getIcon() { return (android.graphics.drawable.Icon) meglerProps.get("Icon"); }
     public java.lang.CharSequence getMessage() { return (java.lang.CharSequence) meglerProps.get("Message"); }

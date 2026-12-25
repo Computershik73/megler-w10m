@@ -1,13 +1,15 @@
 // Overlay of core/framework/src/android/view/Choreographer.java (tools/build-framework.sh).
 // It differs in postVsyncCallback and removeVsyncCallback, which were signatures alone, the frame data they give,
-// getLooper and the frame times (getLastFrameTimeNanos and the like), which were nulls and zeros, and the last frame's
-// time in a field of Android's name (mLastFrameTimeNanos), which apps read by reflection.
+// getLooper and the frame times (getLastFrameTimeNanos and the like), which were nulls and zeros, the last frame's
+// time in a field of Android's name (mLastFrameTimeNanos), which apps read by reflection, the animations' clock, which
+// stands at the frame's time during a frame (AnimationUtils.lockAnimationClock), and the time the commit callbacks see
+// after a long frame.
 // Everything else is the original's.
 package android.view;
 
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
+import android.view.animation.AnimationUtils;
 import java.util.ArrayList;
 
 /** Frames at 60 Hz on the main looper: input is already in, then animations, then the window's traversal (ViewRoot). */
@@ -78,6 +80,7 @@ public final class Choreographer {
             mInFrame = true;
             mLastFrameTimeNanos = now;
         }
+        AnimationUtils.lockAnimationClock(now / 1_000_000L, now + FRAME_NS);
         try {
             for (int type = 0; type < mQueues.length; type++) {
                 synchronized (this) {
@@ -85,6 +88,9 @@ public final class Choreographer {
                     int keep = 0;
                     int count = queue.size();
                     long due = System.nanoTime();
+                    // As on Android: once a frame has taken two intervals or more, what is done at its end sees a time near
+                    // that end (one interval before it at least, as the next frame may begin at once).
+                    if (type == CALLBACK_COMMIT && due - now >= 2 * FRAME_NS) mLastFrameTimeNanos = now = due - ((due - now) % FRAME_NS + FRAME_NS);
                     for (int i = 0; i < count; i++) {
                         Object[] entry = queue.get(i);
                         if ((Long) entry[2] <= due) mReady.add(entry);
@@ -102,6 +108,7 @@ public final class Choreographer {
             }
         } finally {
             mReady.clear();
+            AnimationUtils.unlockAnimationClock();
             synchronized (this) {
                 mInFrame = false;
                 for (ArrayList<Object[]> queue : mQueues) {

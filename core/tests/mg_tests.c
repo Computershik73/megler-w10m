@@ -949,39 +949,48 @@ static MG_HOSTCB void inherit_holder(void *arg)
 static void test_lock_holder_lifted(void)
 {
 #if MG_HOST_WINDOWS
-    enum { MOST = 72 };
+    enum { MOST = 72, TRIES = 12 };
     mg_thread *busy[MOST], *t;
     u64 from, took;
     u32 lifts0 = mg_thread_lock_lifts();
-    int i, n = mg_cpu_count() + 2;
+    int i, n = mg_cpu_count() + 2, tries = 0;
+    bool was_free;
     say("a thread at the lowest priority holding a lock is lifted to its waiter's level until it lets go (priority inheritance)");
     if (n > MOST) n = MOST;
-    g_inherit_held = g_inherit_go = 0;
-    g_starve_done = g_starve_spinning = 0;
-    g_starve_deadline = mg_time_monotonic_ns() + 3000000000ull;
-    mg_thread_set_priority(NULL, 2);
-    t = mg_thread_start(inherit_holder, NULL, 64u * 1024u, "inherit-holder");
-    CHECK(t != NULL);
-    while (t && !mg_atomic_cas(&g_inherit_held, 1, 1)) mg_sleep_ns(1000000ull);
-    for (i = 0; i < n; i++) busy[i] = mg_thread_start(starve_busy, NULL, 64u * 1024u, "starve-busy");
-    for (i = 0; i < 200 && mg_atomic_add(&g_starve_spinning, 0) < n; i++) mg_sleep_ns(5000000ull);
-    mg_atomic_xchg(&g_inherit_go, 1);
-    /* (Time for the holder to lower itself and lose its core to the busy threads.) */
-    mg_sleep_ns(20000000ull);
-    from = mg_time_monotonic_ns();
-    mg_lock_acquire(&g_inherit_lock);
-    took = mg_time_monotonic_ns() - from;
-    mg_lock_release(&g_inherit_lock);
-    mg_atomic_xchg(&g_starve_done, 1);
-    if (t) mg_thread_join(t);
-    for (i = 0; i < n; i++)
-        if (busy[i]) mg_thread_join(busy[i]);
-    mg_thread_set_priority(NULL, 0);
-    say("  %d busy threads above normal: the lock had after %.1f ms; %u lifts of a holder; the holder at level %d after it let go",
-        n, (double)took / 1e6, (unsigned)(mg_thread_lock_lifts() - lifts0), (int)(i64)g_inherit_level);
-    CHECK(took < 500000000ull);
+    do {
+        g_inherit_held = g_inherit_go = 0;
+        g_starve_done = g_starve_spinning = 0;
+        g_starve_deadline = mg_time_monotonic_ns() + 3000000000ull;
+        mg_thread_set_priority(NULL, 2);
+        t = mg_thread_start(inherit_holder, NULL, 64u * 1024u, "inherit-holder");
+        CHECK(t != NULL);
+        while (t && !mg_atomic_cas(&g_inherit_held, 1, 1)) mg_sleep_ns(1000000ull);
+        for (i = 0; i < n; i++) busy[i] = mg_thread_start(starve_busy, NULL, 64u * 1024u, "starve-busy");
+        for (i = 0; i < 200 && mg_atomic_add(&g_starve_spinning, 0) < n; i++) mg_sleep_ns(5000000ull);
+        mg_atomic_xchg(&g_inherit_go, 1);
+        /* (Time for the holder to lower itself and lose its core to the busy threads.) */
+        mg_sleep_ns(20000000ull);
+        from = mg_time_monotonic_ns();
+        was_free = mg_lock_try(&g_inherit_lock);
+        if (!was_free) mg_lock_acquire(&g_inherit_lock);
+        took = mg_time_monotonic_ns() - from;
+        mg_lock_release(&g_inherit_lock);
+        mg_atomic_xchg(&g_starve_done, 1);
+        if (t) mg_thread_join(t);
+        for (i = 0; i < n; i++)
+            if (busy[i]) mg_thread_join(busy[i]);
+        mg_thread_set_priority(NULL, 0);
+        say("  %d busy threads above normal: the lock had after %.1f ms%s; %u lifts of a holder; the holder at level %d after it let go",
+            n, (double)took / 1e6, was_free ? ", free already" : "", (unsigned)(mg_thread_lock_lifts() - lifts0), (int)(i64)g_inherit_level);
+        CHECK(took < 500000000ull);
+        CHECK_INT((int)(i64)g_inherit_level, -2);
+        /*
+         * (A holder that kept its core to the end of its 1 ms has let go before anybody waited, and nobody was to be lifted: the
+         * case has not come about, and is tried again. So it was on a PC with much else to do, 2026-12-25.)
+         */
+    } while (was_free && ++tries < TRIES);
+    CHECK(!was_free);
     CHECK(mg_thread_lock_lifts() > lifts0);
-    CHECK_INT((int)(i64)g_inherit_level, -2);
 #endif
 }
 
@@ -1544,8 +1553,137 @@ static void test_agsl(void)
     mg_agsl_free(s);
     mg_agsl_free(child);
 
+    /* structs: nested structs, arrays of structs, in/out/inout/return, equality, ternary, COUI-style surface shader */
+    {
+        static const char *AGSL_STRUCT =
+            "#version 300\n"
+            "struct Inner { float2 sz; int tag; };\n"
+            "struct CommonDataRect { Inner box; float4 col; float radii[2]; };\n"
+            "uniform float4 uSurfaceColor;\n"
+            "uniform float uEffectAlpha;\n"
+            "uniform float u_commonArray[8];\n"
+            "CommonDataRect makeRect(float2 sz, float4 col) {\n"
+            "    return CommonDataRect(Inner(sz, 7), col, float[2](u_commonArray[0], u_commonArray[1]));\n"
+            "}\n"
+            "void tint(inout CommonDataRect r, out float gain) {\n"
+            "    r.col.r += 0.25;\n"
+            "    gain = r.radii[1];\n"
+            "}\n"
+            "half4 main(float2 p) {\n"
+            "    CommonDataRect a = makeRect(float2(u_commonArray[2], u_commonArray[3]), uSurfaceColor);\n"
+            "    CommonDataRect b = a;\n"
+            "    float g;\n"
+            "    tint(b, g);\n"
+            "    bool sameBefore = (a == makeRect(float2(u_commonArray[2], u_commonArray[3]), uSurfaceColor));\n"
+            "    bool diffAfter = (a != b);\n"
+            "    CommonDataRect arr[2] = CommonDataRect[2](a, b);\n"
+            "    int idx = p.x < 1.0 ? 0 : 1;\n"
+            "    arr[idx].col.b = sameBefore && diffAfter ? g : 0.0;\n"
+            "    CommonDataRect pick = p.x < 1.0 ? arr[0] : arr[1];\n"
+            "    return half4(pick.col.rgb * uEffectAlpha, uEffectAlpha);\n"
+            "}\n";
+        mg_agsl *st = mg_agsl_new(AGSL_STRUCT, err, sizeof(err));
+        CHECK(st != NULL);
+        if (st) {
+            float surf[4] = { 0.25f, 0.5f, 0.0f, 1.0f }, alpha = 1.0f;
+            float carr[8] = { 0.1f, 0.75f, 10.0f, 20.0f, 0, 0, 0, 0 };
+            u32 two[2];
+            CHECK(mg_agsl_set_floats(st, "uSurfaceColor", surf, 4));
+            CHECK(mg_agsl_set_floats(st, "uEffectAlpha", &alpha, 1));
+            CHECK(mg_agsl_set_floats(st, "u_commonArray", carr, 8));
+            CHECK(mg_agsl_render(st, two, 2, 1, 8, ident));
+            /* pixel 0: a -> (0.25, 0.50, 0.75, 1.0); pixel 1: b -> (0.50, 0.50, 0.75, 1.0) */
+            CHECK(agsl_px_near(two[0], 0xFF4080BFu, 1) && agsl_px_near(two[1], 0xFF8080BFu, 1));
+            mg_agsl_free(st);
+        }
+    }
+
+    /* 32-bit int/uint, uvec, and floatBitsToUint/floatBitsToInt/uintBitsToFloat/intBitsToFloat */
+    {
+        static const char *AGSL_BITS =
+            "uniform uint uSeed;\n"
+            "half4 main(float2 p) {\n"
+            "    uint u1 = floatBitsToUint(1.0);\n"
+            "    float back = uintBitsToFloat(0x3F000000u);\n"
+            "    uvec2 uv = floatBitsToUint(float2(0.25, 0.75));\n"
+            "    float2 fv = uintBitsToFloat(uv);\n"
+            "    uint h = floatBitsToUint(p.x) ^ uSeed;\n"
+            "    h ^= h >> 16u;\n"
+            "    h *= 0x7feb352du;\n"
+            "    h ^= h >> 15u;\n"
+            "    float hash = float(h & 0xFFu) / 255.0;\n"
+            "    bool ok = (u1 == 0x3F800000u) && ((0x80000000u >> 16u) == 0x00008000u)\n"
+            "           && (0xFFFFFFFFu > 1u) && (intBitsToFloat(floatBitsToInt(-0.5)) == -0.5);\n"
+            "    return half4(ok ? back : 0.0, fv.x + fv.y == 1.0 ? 0.75 : 0.0, hash, 1.0);\n"
+            "}\n";
+        mg_agsl *bt = mg_agsl_new(AGSL_BITS, err, sizeof(err));
+        CHECK(bt != NULL);
+        if (bt) {
+            i32 seed = (i32)0x9E3779B9u;
+            u32 row[2];
+            u32 x0_bits = 0x3F000000u; /* 0.5f */
+            u32 h0 = x0_bits ^ 0x9E3779B9u;
+            h0 ^= h0 >> 16; h0 *= 0x7feb352du; h0 ^= h0 >> 15;
+            CHECK(mg_agsl_kind(bt, "uSeed") == MG_AGSL_INT);
+            CHECK(mg_agsl_set_ints(bt, "uSeed", &seed, 1));
+            CHECK(mg_agsl_render(bt, row, 2, 1, 8, ident));
+            CHECK(agsl_px_near(row[0], 0xFF80BF00u | (h0 & 0xFFu), 1));
+            mg_agsl_free(bt);
+        }
+    }
+
+    /* screen-space derivatives: dFdx, dFdy, fwidth (including scaled canvas, 1x1 edge, and multithreaded) */
+    {
+        static const char *AGSL_DERIV =
+            "half4 main(float2 p) {\n"
+            "    float v = 0.25 * p.x + 0.5 * p.y;\n"
+            "    float2 dv = fwidth(float2(0.25 * p.x, 0.5 * p.y));\n"
+            "    return half4(dFdx(v), dFdy(v), dv.x + dv.y, 1.0);\n"
+            "}\n";
+        mg_agsl *dv = mg_agsl_new(AGSL_DERIV, err, sizeof(err));
+        CHECK(dv != NULL);
+        if (dv) {
+            u32 one[1], odd[3 * 3];
+            float scaled[6] = { 0.5f, 0, 0, 0, 0.5f, 0 };
+            /* identity: dFdx=0.25 (0x40), dFdy=0.50 (0x80), fwidth=0.75 (0xBF) */
+            CHECK(mg_agsl_render(dv, one, 1, 1, 4, ident));
+            CHECK(agsl_px_near(one[0], 0xFF4080BFu, 1));
+            CHECK(mg_agsl_render(dv, odd, 3, 3, 12, ident));
+            for (i = 0; i < 9; i++) CHECK(agsl_px_near(odd[i], 0xFF4080BFu, 1));
+            /* scaled by 0.5: dFdx=0.125 (0x20), dFdy=0.25 (0x40), fwidth=0.375 (0x60) */
+            CHECK(mg_agsl_render(dv, one, 1, 1, 4, scaled));
+            CHECK(agsl_px_near(one[0], 0xFF204060u, 1));
+            /* multithreaded >= 64K pixels with quad layout */
+            {
+                u32 *big = (u32 *)malloc(300 * 240 * 4);
+                int ok_all = 1;
+                CHECK(big && mg_agsl_render(dv, big, 300, 240, 1200, ident));
+                for (i = 0; big && i < 300 * 240; i += 997)
+                    if (!agsl_px_near(big[i], 0xFF4080BFu, 1)) ok_all = 0;
+                CHECK(ok_all);
+                free(big);
+            }
+            mg_agsl_free(dv);
+        }
+        /* child shader using fwidth propagates quad layout */
+        child = mg_agsl_new("half4 main(float2 p) { return half4(fwidth(0.25 * p.x + 0.5 * p.y), 0, 0, 1); }", err, sizeof(err));
+        s = mg_agsl_new("uniform shader c; half4 main(float2 p) { return c.eval(p); }", err, sizeof(err));
+        CHECK(child && s);
+        if (child && s) {
+            u32 one[1];
+            CHECK(mg_agsl_child_shader(s, "c", child, NULL));
+            CHECK(mg_agsl_render(s, one, 1, 1, 4, ident));
+            CHECK(agsl_px_near(one[0], 0xFFBF0000u, 1));
+        }
+        mg_agsl_free(s);
+        mg_agsl_free(child);
+    }
+
     /* refused, with why; and one that runs away is not drawn */
-    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL && strstr(err, "struct") != NULL);
+    CHECK(mg_agsl_new("struct Empty {}; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL && strstr(err, "empty struct") != NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; uniform S u; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { S a = S(1); return half4(a.y); }", err, sizeof(err)) == NULL && strstr(err, "no field") != NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { S a = S(1); S b = a + a; return half4(b.x); }", err, sizeof(err)) == NULL && strstr(err, "struct") != NULL);
     CHECK(mg_agsl_new("half4 main(float2 p) { discard; }", err, sizeof(err)) == NULL && strstr(err, "discard") != NULL);
     CHECK(mg_agsl_new("uniform float u; half4 main(float2 p) { u = 1; return half4(0); }", err, sizeof(err)) == NULL && strstr(err, "written") != NULL);
     CHECK(mg_agsl_new("half4 f(float2 p) { return f(p); } half4 main(float2 p) { return f(p); }", err, sizeof(err)) == NULL);
@@ -1646,13 +1784,15 @@ static void test_gpu_names(void)
         say("  (no data folder for the flag gpu-host-name: not tried)");
     }
 
-    /* Whose code: everyone's but Chromium's. */
+    /* Whose code: everyone's but Chromium's and Flutter's engine's (whose Skia picks its driver's ways by ANGLE's own name). */
     CHECK(mg_gpu_told_to_library(NULL) && mg_gpu_told_to_library("libunity.so") && mg_gpu_told_to_library("libgame.so"));
     CHECK(mg_gpu_told_to_library("/data/app/com.gameloft.android.ANMP.GloftA9HM/lib/arm/libAsphalt9.so"));
     CHECK(mg_gpu_told_to_library("libchromaprint.so") && mg_gpu_told_to_library("libchrome_crashpad.so"));
     CHECK(!mg_gpu_told_to_library("libwebviewchromium.so"));
     CHECK(!mg_gpu_told_to_library("/system/app/webview/webview.apk!/lib/armeabi-v7a/libwebviewchromium.so"));
     CHECK(!mg_gpu_told_to_library("libchrome.so") && !mg_gpu_told_to_library("libmonochrome.so") && !mg_gpu_told_to_library("libmonochrome_64.so"));
+    CHECK(!mg_gpu_told_to_library("libflutter.so") && !mg_gpu_told_to_library("/data/app/org.lichess.mobileV2/base.apk!/lib/armeabi-v7a/libflutter.so"));
+    CHECK(mg_gpu_told_to_library("libflutter_soloud_plugin.so") && mg_gpu_told_to_library("libapp.so"));
     g_gpu_renderer = k_x3_angle;
     g_gpu_vendor = "Google Inc. (Qualcomm)";
 }
@@ -9778,6 +9918,139 @@ static void test_threads_by_name(void)
     setname(self(), "");
 }
 
+#if defined(_WIN32)
+/* (Declared by hand: this file has no windows.h.) */
+__declspec(dllimport) void *__stdcall GetCurrentProcess(void);
+__declspec(dllimport) void *__stdcall GetCurrentThread(void);
+__declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
+__declspec(dllimport) void *__stdcall OpenThread(unsigned long access, int inherit, unsigned long id);
+__declspec(dllimport) int __stdcall CloseHandle(void *handle);
+__declspec(dllimport) unsigned long __stdcall SuspendThread(void *thread);
+__declspec(dllimport) unsigned long __stdcall ResumeThread(void *thread);
+__declspec(dllimport) void *__stdcall GetModuleHandleW(const unsigned short *name);
+__declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
+__declspec(dllimport) int __stdcall GetThreadPriority(void *thread);
+__declspec(dllimport) int __stdcall SetThreadPriority(void *thread, int level);
+__declspec(dllimport) int __stdcall ReadProcessMemory(void *process, const void *from, void *to, size_t n, size_t *got);
+
+/*
+ * A detached thread that has ended before pthread_create comes back to its maker: the thread's record went with it, and the
+ * maker writes nothing there any more (it put the host's handle there, by then into another block's memory or into a page
+ * given back: one of fourteen starts of Instagram Lite on an HP Elite x3). Each thread's work is sem_post itself. A third
+ * thread wakes by it, holds the maker where it is, inside pthread_create, until the new one has ended, and notes what the
+ * record's memory holds then (its address is the thread's id, given before the thread runs); the maker finds the same there
+ * as pthread_create comes back. All on one processor, the maker at the lowest level, or it would mostly be back before the
+ * third thread has its turn: such rounds do not count, and enough others are wanted. (The two functions of the process's
+ * processors are looked for as it runs: an app's import library, the self-check's, has them not.)
+ */
+enum { QUICK_MOST = 400, QUICK_WANTED = 40, QUICK_HEAP = 64 /* bytes at a freed block's start, the heap's own */ };
+typedef struct quick_watch {
+    int (*wait)(void *);
+    void *sem;
+    void *maker;                          /* its thread, to hold */
+    void *volatile id;                    /* of the thread just made */
+    volatile int inside;                  /* the round whose pthread_create the maker is in, 0 outside */
+    volatile int seen;                    /* the round whose record `was` holds */
+    volatile int over;
+    u8 was[sizeof(mg_gthread)];
+} quick_watch;
+
+/* (Memory that may be the heap's again, or no one's: read as another process's is.) */
+static bool quick_record(const void *id, u8 *out)
+{
+    size_t got = 0;
+    return id && ReadProcessMemory(GetCurrentProcess(), id, out, sizeof(mg_gthread), &got) && got == sizeof(mg_gthread);
+}
+
+static MG_HOSTCB void quick_watch_main(void *p)
+{
+    quick_watch *q = (quick_watch *)p;
+    int i;
+    SetThreadPriority(GetCurrentThread(), 2);                         /* (above the threads made) */
+    for (;;) {
+        q->wait(q->sem);
+        if (q->over) return;
+        SuspendThread(q->maker);
+        /* (`detached` is 2 from where a thread lets go of its record, just before it is freed: thread_finish.) */
+        for (i = 0; q->inside && i < 50; i++) {
+            const bool gone = quick_record(q->id, q->was) && ((const mg_gthread *)(const void *)q->was)->detached == 2;
+            mg_sleep_ns(1000000);
+            if (!gone) continue;
+            if (quick_record(q->id, q->was)) q->seen = q->inside;
+            break;
+        }
+        ResumeThread(q->maker);
+    }
+}
+
+static void test_thread_record(void)
+{
+    int (*init)(void *, int, unsigned) = (int (*)(void *, int, unsigned))mg_bionic_find("sem_init");
+    int (*post)(void *) = (int (*)(void *))mg_bionic_find("sem_post");
+    int (*attr_init)(void *) = (int (*)(void *))mg_bionic_find("pthread_attr_init");
+    int (*attr_detached)(void *, int) = (int (*)(void *, int))mg_bionic_find("pthread_attr_setdetachstate");
+    int (*create)(void **, const void *, mg_addr, void *) = (int (*)(void **, const void *, mg_addr, void *))mg_bionic_find("pthread_create");
+    static quick_watch q;
+    static u8 now[sizeof(mg_gthread)];
+    static u64 sem[8], attr[16];
+    void *kernel = GetModuleHandleW(L"kernel32.dll");
+    int (__stdcall *get_processors)(void *, size_t *, size_t *) = NULL;
+    int (__stdcall *set_processors)(void *, size_t) = NULL;
+    size_t process = 0, system = 0, k, at = 0;
+    const int level = GetThreadPriority(GetCurrentThread());
+    int i, made = 0, looked = 0, changed = 0;
+    mg_thread *watch;
+    if (kernel) {
+        get_processors = (int (__stdcall *)(void *, size_t *, size_t *))GetProcAddress(kernel, "GetProcessAffinityMask");
+        set_processors = (int (__stdcall *)(void *, size_t))GetProcAddress(kernel, "SetProcessAffinityMask");
+    }
+    if (!get_processors || !set_processors) {
+        say("threads that end before their maker goes on: not looked at, nothing keeps the process on one processor here");
+        return;
+    }
+    memset(&q, 0, sizeof(q));
+    q.wait = (int (*)(void *))mg_bionic_find("sem_wait");
+    q.sem = sem;
+    CHECK(init && post && attr_init && attr_detached && create && q.wait);
+    if (!init || !post || !attr_init || !attr_detached || !create || !q.wait) return;
+    init(sem, 0, 0);
+    attr_init(attr);
+    attr_detached(attr, 1);
+    q.maker = OpenThread(2u /* THREAD_SUSPEND_RESUME */, 0, GetCurrentThreadId());
+    CHECK(q.maker && get_processors(GetCurrentProcess(), &process, &system));
+    CHECK(set_processors(GetCurrentProcess(), process & (0 - process)));
+    watch = mg_thread_start(quick_watch_main, &q, 256u * 1024u, "quick-watch");
+    CHECK(watch != NULL);
+    SetThreadPriority(GetCurrentThread(), -2);                        /* (the lowest) */
+    for (i = 1; watch && i <= QUICK_MOST && looked < QUICK_WANTED; i++) {
+        q.id = NULL;
+        q.inside = i;
+        made += create((void **)&q.id, attr, mg_bionic_find("sem_post"), sem) == 0;
+        q.inside = 0;
+        if (q.seen != i || !quick_record(q.id, now)) continue;
+        looked++;
+        for (k = QUICK_HEAP; k < sizeof(mg_gthread) && now[k] == q.was[k]; k++) {}
+        if (k < sizeof(mg_gthread)) {
+            changed++;
+            at = k;
+        }
+    }
+    SetThreadPriority(GetCurrentThread(), level);
+    set_processors(GetCurrentProcess(), process);
+    q.over = 1;
+    post(sem);
+    if (watch) mg_thread_join(watch);
+    CloseHandle(q.maker);
+    say("threads that end before their maker goes on: %d made, the records of %d looked at once they had ended, %d changed after that (at byte "
+        "%u; the host's handle is at %u of a record's %u)", made, looked, changed, (unsigned)at, (unsigned)offsetof(mg_gthread, host),
+        (unsigned)sizeof(mg_gthread));
+    CHECK_INT(looked, QUICK_WANTED);
+    CHECK_INT(changed, 0);
+}
+#else
+static void test_thread_record(void) {}
+#endif
+
 static void test_malloc_threads(void)
 {
     malloc_fns fn;
@@ -10416,9 +10689,10 @@ static void test_compat_profiles(void)
     mg_java_media_set_host(NULL);
     /*
      * An app built with Flutter where ANGLE draws at feature level 9_x (the flag egl-level-9_3 holds it there) is told API 28,
-     * where Flutter's engine draws with Skia, not with Impeller, whose shaders 9_x refuses; not one whose minSdkVersion is
-     * above 28, not an app without Flutter, not where ANGLE draws at this machine's own level (no flag: under qemu no
-     * Direct3D at all, on a PC its graphics processor's 10_0 or above), not with the flag no-compat-profile.
+     * where Flutter's engine draws with Skia, not with Impeller, whose shaders 9_x refuses -- one whose minSdkVersion is above
+     * 28 too, its Java alone (mg_java_native_level, below); not an app without Flutter, not where ANGLE draws at this
+     * machine's own level (no flag: under qemu no Direct3D at all, on a PC its graphics processor's 10_0 or above), not with
+     * the flag no-compat-profile.
      */
     say("compatibility profiles: an app built with Flutter is told API 28 where ANGLE draws at feature level 9_x");
     if (mg_egl_angle_level_ahead() >= 0x9300 && mg_egl_angle_level_ahead() < 0xa000) {
@@ -10447,7 +10721,9 @@ static void test_compat_profiles(void)
         mg_java_compat_decide("megler.test.flutter", true, 28);
         CHECK(mg_java_compat_sdk() == 28);
         mg_java_compat_decide("megler.test.flutter", true, 29);
-        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        CHECK(mg_java_compat_sdk() == 28 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "Flutter"));
+        mg_java_compat_decide("megler.test.flutter", true, 34);
+        CHECK(mg_java_compat_sdk() == 28);
         mg_java_compat_decide("megler.test.other", false, 21);
         CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
         f = fopen(off, "w");
@@ -10460,6 +10736,14 @@ static void test_compat_profiles(void)
     } else {
         say("  (no data folder for the flag egl-level-9_3: not tried)");
     }
+    /* What the app's native code is told then: Java's level; ART 9's under ART where the app runs on it; never one below the app's minimum. */
+    CHECK(mg_java_native_level(34, 34, 21, false) == 34 && mg_java_native_level(34, 34, 21, true) == 28);
+    CHECK(mg_java_native_level(34, 34, 28, true) == 28 && mg_java_native_level(34, 34, 29, true) == 34);
+    CHECK(mg_java_native_level(31, 34, 21, true) == 28 && mg_java_native_level(31, 34, 21, false) == 31);
+    CHECK(mg_java_native_level(28, 34, 0, true) == 28 && mg_java_native_level(28, 34, 28, false) == 28);
+    CHECK(mg_java_native_level(28, 34, 29, true) == 34 && mg_java_native_level(28, 34, 29, false) == 34);
+    CHECK(mg_java_native_level(28, 34, 36, true) == 34 && mg_java_native_level(34, 34, 36, true) == 34);
+    CHECK(mg_java_native_level(31, 34, 30, true) == 31 && mg_java_native_level(31, 34, 33, true) == 34);
 }
 
 /* ---------------------------------------------------------------- cameras */
@@ -12412,6 +12696,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_props")(), 28);
     CHECK_INT(FN(lib, int (*)(void), "t_dl")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_dl_absent")(), 0);
+    CHECK_INT(FN(lib, int (*)(void), "t_dl_record")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_loader_dl")(), 5);
 #if MG_ARCH_ARM32
     /* (Thumb's hooks on libc's hookable entries, and a Thumb or ARM udf as an app's trap: 32-bit ARM's alone.) */
@@ -12463,6 +12748,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm")(), 9);
     CHECK_INT(FN(lib, int (*)(void), "t_ashmem")(), 10);
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
+    CHECK_INT(FN(lib, int (*)(void), "t_memfd_file")(), 7);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_refused")(), 5);
@@ -17326,7 +17612,7 @@ static void MG_HOSTCB ipc_calls(void *arg)
         memset(b, i & 255, sizeof(b));
         b[0] = 'c';
         b[1] = (u8)i;
-        slot = mg_ipc_slot_take(k->c);
+        slot = mg_ipc_slot_take(k->c, false);
         if (slot < 0 || !ipc_call(k->c, slot, b, sizeof(b))) k->failed++;
         if (slot >= 0) mg_ipc_slot_give(k->c, slot);
     }
@@ -17350,7 +17636,7 @@ int mg_tests_ipc_serve(const char *path)
     ipc_server_t v[MG_IPC_UP];
     mg_thread *t[MG_IPC_UP];
     int err = 0, s;
-    mg_ipc *c = mg_ipc_attach(path, 10050, &err);
+    mg_ipc *c = mg_ipc_attach(path, 10050, 2, &err);
     if (!c) return 2;
     for (s = 0; s < MG_IPC_UP; s++) {
         v[s].c = c;
@@ -17363,11 +17649,22 @@ int mg_tests_ipc_serve(const char *path)
     return 0;
 }
 
+/* A client in a process of its own (mg_tests --ipc-ask <file>), which is ended with its channel open. */
+int mg_tests_ipc_ask(const char *path)
+{
+    int err = 0;
+    mg_ipc *c = mg_ipc_create(path, 10100, 3, &err);
+    if (!c) return 2;
+    mg_sleep_ns(60000000000ull);
+    mg_ipc_close(c);
+    return 0;
+}
+
 static void test_ipc(const char *scratch)
 {
     char *path = mg_sprintf("%s/ipc-test.chan", scratch), *path2 = mg_sprintf("%s/ipc-other.chan", scratch);
     int err = 0, s, i;
-    mg_ipc *client = mg_ipc_create(path, 10100, &err), *server;
+    mg_ipc *client = mg_ipc_create(path, 10100, 3, &err), *server;
     say("a channel between two processes: a shared file and its locks");
     if (!client && err == MG_E_INVAL) {
         say("  (this host has no locks of a handle of its own: no channel)");
@@ -17382,17 +17679,25 @@ static void test_ipc(const char *scratch)
     CHECK(!mg_ipc_ready(client, 50));
     {
         int e2 = 0;
-        mg_ipc *again = mg_ipc_create(path, 10101, &e2);
+        mg_ipc *again = mg_ipc_create(path, 10101, 3, &e2);
         CHECK(again == NULL);
         if (again) mg_ipc_close(again);
     }
-    server = mg_ipc_attach(path, 10050, &err);
+    server = mg_ipc_attach(path, 10050, 2, &err);
     CHECK(server != NULL && mg_ipc_ready(client, 1000));
     if (!server) {
         mg_ipc_close(client);
         return;
     }
     CHECK(mg_ipc_peer_uid(server) == 10100 && mg_ipc_peer_uid(client) == 10050 && mg_ipc_peer_pid(client) == mg_process_self_id());
+    CHECK(mg_ipc_peer_level(server) == 3 && mg_ipc_peer_level(client) == 2);
+    /* A word of each side's, which the other reads as it is, no message sent; and nothing of a side that is closed. */
+    CHECK(mg_ipc_said(server) == 0 && mg_ipc_said(client) == 0);
+    mg_ipc_say(client, 400);
+    mg_ipc_say(server, 125);
+    CHECK(mg_ipc_said(server) == 400 && mg_ipc_said(client) == 125);
+    mg_ipc_say(client, 100);
+    CHECK(mg_ipc_said(server) == 100 && mg_ipc_said(client) == 125);
     CHECK(mg_ipc_is_server(server) && !mg_ipc_is_server(client));
     {
         ipc_server_t v[MG_IPC_UP];
@@ -17406,8 +17711,8 @@ static void test_ipc(const char *scratch)
             v[s].served = 0;
             t[s] = mg_thread_start(ipc_serve, &v[s], 0, "ipc-serve");
         }
-        s = mg_ipc_slot_take(client);
-        CHECK(s >= 0 && s < MG_IPC_UP);
+        s = mg_ipc_slot_take(client, false);
+        CHECK(s >= 0 && s < MG_IPC_UP - 1);
         CHECK(ipc_call(client, s, (const u8 *)"hello", 5));
         /* Nothing at all, and a message of many pieces each way (300 KB). */
         CHECK(ipc_call(client, s, (const u8 *)"", 0));
@@ -17452,11 +17757,29 @@ static void test_ipc(const char *scratch)
             CHECK_INT(failed, 0);
             say("  ten threads, 300 calls each, on the 8 slots: done");
         }
+        /* Every slot for calls taken: the one kept for the streams' messages is still there, for them alone. */
+        {
+            int taken[MG_IPC_UP], stream;
+            for (i = 0; i < MG_IPC_UP - 1; i++) {
+                taken[i] = mg_ipc_slot_take(client, false);
+                CHECK(taken[i] >= 0 && taken[i] < MG_IPC_UP - 1);
+            }
+            stream = mg_ipc_slot_take(client, true);
+            CHECK_INT(stream, MG_IPC_UP - 1);
+            CHECK(ipc_call(client, stream, (const u8 *)"stream", 6));
+            mg_ipc_slot_give(client, stream);
+            for (i = 0; i < MG_IPC_UP - 1; i++) mg_ipc_slot_give(client, taken[i]);
+        }
         /* The server's own call: on one of its slots, which a thread of the client's serves. */
         back.c = client;
-        back.slot = mg_ipc_slot_take(server);
+        back.slot = mg_ipc_slot_take(server, false);
         back.served = 0;
-        CHECK(back.slot >= MG_IPC_UP && back.slot < MG_IPC_SLOTS);
+        CHECK(back.slot >= MG_IPC_UP && back.slot < MG_IPC_SLOTS - 1);
+        {
+            int stream = mg_ipc_slot_take(server, true);
+            CHECK_INT(stream, MG_IPC_SLOTS - 1);
+            mg_ipc_slot_give(server, stream);
+        }
         down = mg_thread_start(ipc_serve, &back, 0, "ipc-serve-down");
         CHECK(ipc_call(server, back.slot, (const u8 *)"callback", 8));
         say("  the server's own call: answered");
@@ -17467,8 +17790,10 @@ static void test_ipc(const char *scratch)
         mg_thread_join(watch);
         CHECK(mg_ipc_dead(client));
         say("  the server's end: seen by the client's watch");
+        mg_ipc_say(server, 7);
+        CHECK(mg_ipc_said(server) == 0 && mg_ipc_said(client) == 125);
         mg_thread_join(down);
-        CHECK(mg_ipc_slot_take(client) == -1);
+        CHECK(mg_ipc_slot_take(client, false) == -1 && mg_ipc_slot_take(client, true) == -1);
         CHECK(!ipc_call(client, 0, (const u8 *)"late", 4));
         /* The client's end in turn, as its watch makes it: the server's threads, waiting on the client's bytes, end. */
         mg_ipc_close(client);
@@ -17477,7 +17802,7 @@ static void test_ipc(const char *scratch)
     }
     /* The server in another process, ended as it serves: the client learns it from the locks the system let go of. */
     {
-        mg_ipc *c2 = mg_ipc_create(path2, 10100, &err);
+        mg_ipc *c2 = mg_ipc_create(path2, 10100, 3, &err);
         bool started = false;
         u64 t0;
         mg_thread *watch = NULL;
@@ -17504,7 +17829,7 @@ static void test_ipc(const char *scratch)
         if (c2 && started) {
             CHECK(mg_ipc_ready(c2, 20000));
             CHECK(mg_ipc_peer_pid(c2) != mg_process_self_id());
-            s = mg_ipc_slot_take(c2);
+            s = mg_ipc_slot_take(c2, false);
             CHECK(ipc_call(c2, s, (const u8 *)"across", 6));
             t0 = mg_time_monotonic_ns();
             for (i = 0; i < 1000; i++)
@@ -17537,6 +17862,110 @@ static void test_ipc(const char *scratch)
         if (started) waitpid(child, NULL, 0);
 #endif
         if (c2) mg_ipc_close(c2);
+    }
+    /* A client's end while the other side holds its bytes and does nothing, as a process does that Windows has suspended: the
+       client's own waits, a call's answer and its watch, end at once. */
+    {
+        mg_ipc *c4 = mg_ipc_create(path2, 10100, 3, &err), *still = c4 ? mg_ipc_attach(path2, 10050, 2, &err) : NULL;
+        ipc_caller_t k;
+        mg_thread *call, *watch;
+        u64 t0;
+        CHECK(c4 != NULL && still != NULL);
+        if (still) {
+            memset(&k, 0, sizeof(k));
+            k.c = c4;
+            k.calls = 1;
+            call = mg_thread_start(ipc_calls, &k, 0, "ipc-call");
+            watch = mg_thread_start(ipc_watching, c4, 0, "ipc-watch");
+            mg_sleep_ns(100000000ull);
+            CHECK(!mg_ipc_dead(c4));
+            t0 = mg_time_monotonic_ns();
+            mg_ipc_close(c4);
+            mg_thread_join(call);
+            mg_thread_join(watch);
+            CHECK_INT(k.failed, 1);
+            say("  a client's end, the other side holding still: its own waits ended in %.1f ms", (double)(mg_time_monotonic_ns() - t0) / 1e6);
+            mg_ipc_close(still);
+        } else if (c4) {
+            mg_ipc_close(c4);
+        }
+    }
+    /* A client's file is swept up once nobody has it, and not before. */
+    {
+        mg_stat st;
+        mg_ipc *c3 = mg_ipc_create(path2, 10100, 3, &err);
+        mg_xfile *x;
+        CHECK(c3 != NULL && !mg_ipc_sweep(path2) && mg_path_stat(path2, &st, NULL));
+        if (c3) mg_ipc_close(c3);
+        CHECK(!mg_path_stat(path2, &st, NULL));
+        x = mg_xfile_open(path2, 4096, &err);   /* (one left behind: a file that nobody holds a byte of) */
+        CHECK(x != NULL);
+        mg_xfile_close(x);
+        CHECK(mg_path_stat(path2, &st, NULL) && mg_ipc_sweep(path2) && !mg_path_stat(path2, &st, NULL));
+    }
+    /* The client in another process, ended with its channel open: its server takes its file away, and the name is free again. */
+    {
+        mg_ipc *of = NULL, *next;
+        mg_stat st;
+        bool started = false;
+        mg_thread *watch;
+#ifdef _WIN32
+        char *exe = NULL, *qexe = NULL, *qpath = NULL;
+        intptr_t child = -1;
+        if (!getenv("MG_TESTS_SQLITE_CHILD")) _get_pgmptr(&exe);
+        if (exe) {
+            qexe = mg_sprintf("\"%s\"", exe);
+            qpath = mg_sprintf("\"%s\"", path2);
+            _putenv("MG_TESTS_SQLITE_CHILD=1");
+            child = _spawnl(_P_NOWAIT, exe, qexe, "--ipc-ask", qpath, NULL);
+            _putenv("MG_TESTS_SQLITE_CHILD=");
+            started = child != -1;
+        }
+#elif !defined(MG_CORE_ELF)
+        pid_t child;
+        fflush(stdout);
+        child = fork();
+        if (child == 0) _exit(mg_tests_ipc_ask(path2));
+        started = child > 0;
+#endif
+        for (i = 0; started && !of && i < 2000; i++) {
+            /* (attached only once its client has made it: the look at a file that is not there would make one) */
+            if (mg_path_stat(path2, &st, NULL)) of = mg_ipc_attach(path2, 10050, 2, &err);
+            if (!of) mg_sleep_ns(10000000ull);
+        }
+        if (started) {
+            CHECK(of != NULL);
+            if (of) {
+                watch = mg_thread_start(ipc_watching, of, 0, "ipc-watch");
+                mg_sleep_ns(50000000ull);
+            }
+#ifdef _WIN32
+            TerminateProcess((void *)child, 9);
+#elif !defined(MG_CORE_ELF)
+            kill(child, SIGKILL);
+#endif
+            if (of) {
+                mg_thread_join(watch);
+                CHECK(mg_ipc_dead(of));
+                mg_ipc_close(of);
+                CHECK(!mg_path_stat(path2, &st, NULL));
+                next = mg_ipc_create(path2, 10100, 3, &err);
+                CHECK(next != NULL);
+                if (next) mg_ipc_close(next);
+                CHECK(!mg_path_stat(path2, &st, NULL));
+                say("  a client ended with its channel open: its file taken away by the server, the name taken again");
+            }
+        }
+#ifdef _WIN32
+        if (child != -1) {
+            int status;
+            _cwait(&status, child, 0);
+        }
+        free(qexe);
+        free(qpath);
+#elif !defined(MG_CORE_ELF)
+        if (started) waitpid(child, NULL, 0);
+#endif
     }
     free(path);
     free(path2);
@@ -17684,6 +18113,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("malloc_map_from", test_malloc_map_from());
     GROUP("malloc_gaps", test_malloc_gaps());
     GROUP("threads_by_name", test_threads_by_name());
+    GROUP("thread_record", test_thread_record());
     GROUP("appx_manifest", test_appx_manifest());
     GROUP("appx_pri", test_appx_pri());
     GROUP("arsc", test_arsc(libdir));

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vectors.java: one that goes on for ever. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/moving_vector">
+    <target android:name="mover" android:animation="@animator/move_for_ever" />
+</animated-vector>

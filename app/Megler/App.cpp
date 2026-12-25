@@ -92,6 +92,8 @@ void soundSaid(const char* when) {
 
 struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     std::shared_ptr<ui::AppShell> shell_;
+    /// Suspending was heard, and nothing since that says that the process runs again (goesOn).
+    std::atomic<bool> suspended_{false};
     bool contentMade_ = false;
     /// The core and the library, made once: by the window's content, or without a window for another app's request
     /// (player/PlayService.h), whichever comes first.
@@ -152,6 +154,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
 
         Suspending([this](auto&&, SuspendingEventArgs const& e) {
             shellLog::write("app: suspending");
+            suspended_ = true;
             // (From now until it resumes Megler's waits do not count the time: shell/ExtendedExecution.h, Stopwatch.)
             extendedExecution::setSuspended(true);
             soundSaid("as the app is suspended");
@@ -188,12 +191,9 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         });
         Resuming([this](auto&&, auto&&) {
             shellLog::write("app: resuming");
-            // (First of all: the app's threads that waited to read a database since it was suspended go on.)
-            megler_resume_databases();
-            extendedExecution::setSuspended(false);
+            goesOn();
             appPackage::probeDeployment("resumed");
             if (shell_) shell_->resuming();
-            session::setSuspended(false);
             // A call takes the screen, and may have come and gone while Megler was suspended under it.
             phoneEvents::check();
             // And the network may have come or gone meanwhile, with no NetworkStatusChanged to a suspended app: said again if so.
@@ -247,6 +247,15 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         }
     }
 
+    /// Windows lets the process it had suspended run again: what Suspending above held back goes on. Any thread.
+    void goesOn() {
+        suspended_ = false;
+        // (First of all: the app's threads that waited to read a database since it was suspended go on.)
+        megler_resume_databases();
+        extendedExecution::setSuspended(false);
+        session::setSuspended(false);
+    }
+
     void OnLaunched(LaunchActivatedEventArgs const& args) {
         shellLog::write("app: launched (previous state " + std::to_string(int(args.PreviousExecutionState())) + ")");
         // The UI thread above normal: an app's threads at nice 0 run at normal (bionic/mg_bionic.c, mg_app_threads_give_way),
@@ -291,6 +300,14 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
     /// And another package of Megler's that starts this one out of sight for a request of its app's (player/PlayService.h): the
     /// Play Store for an app's licence check.
     void OnBackgroundActivated(winrt::Windows::ApplicationModel::Activation::BackgroundActivatedEventArgs const& args) {
+        // A process that was suspended runs again for the task: Google Play services' own, with no window, which an app that is
+        // in front again asks for (megler.Ipc.keep). Whether Windows says Resuming to it too the log tells; its threads must not
+        // go on waiting for a database until its user opens it.
+        if (suspended_) {
+            shellLog::write("app: runs again, for a background task");
+            goesOn();
+            networkState::tell();
+        }
         if (playService::backgroundActivated(args.TaskInstance())) return;
         if (!NfcHost::backgroundActivated(args.TaskInstance())) shellLog::write("app: a background task of no kind known here");
     }

@@ -10,8 +10,8 @@ public final class SuggestionsInfo implements android.os.Parcelable {
     public static final int RESULT_ATTR_IN_THE_DICTIONARY = 1;
     public static final int RESULT_ATTR_LOOKS_LIKE_GRAMMAR_ERROR = 8;
     public static final int RESULT_ATTR_LOOKS_LIKE_TYPO = 2;
-    public SuggestionsInfo(int p0, java.lang.String[] p1) {}
-    public SuggestionsInfo(int p0, java.lang.String[] p1, int p2, int p3) {}
+    public SuggestionsInfo(int p0, java.lang.String[] p1) { meglerProps.put("SuggestionsAttributes", Integer.valueOf(p0)); }
+    public SuggestionsInfo(int p0, java.lang.String[] p1, int p2, int p3) { meglerProps.put("SuggestionsAttributes", Integer.valueOf(p0)); meglerProps.put("Cookie", Integer.valueOf(p2)); meglerProps.put("Sequence", Integer.valueOf(p3)); }
     public SuggestionsInfo(android.os.Parcel p0) {}
     public int describeContents() { return 0; }
     public int getCookie() { return (meglerProps.get("Cookie") instanceof Integer ? (Integer) meglerProps.get("Cookie") : 0); }

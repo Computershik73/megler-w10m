@@ -6,7 +6,7 @@ public final class Session2Command implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static int COMMAND_CODE_CUSTOM;
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.media.Session2Command.class);
-    public Session2Command(int p0) {}
+    public Session2Command(int p0) { meglerProps.put("CommandCode", Integer.valueOf(p0)); }
     public Session2Command(java.lang.String p0, android.os.Bundle p1) {}
     public int describeContents() { return 0; }
     public int getCommandCode() { return (meglerProps.get("CommandCode") instanceof Integer ? (Integer) meglerProps.get("CommandCode") : 0); }
@@ -19,7 +19,7 @@ public final class Session2Command implements android.os.Parcelable {
         public static final int RESULT_ERROR_UNKNOWN_ERROR = -1;
         public static final int RESULT_INFO_SKIPPED = 1;
         public static int RESULT_SUCCESS;
-        public Result(int p0, android.os.Bundle p1) {}
+        public Result(int p0, android.os.Bundle p1) { meglerProps.put("ResultCode", Integer.valueOf(p0)); meglerProps.put("ResultData", p1); }
         public int getResultCode() { return (meglerProps.get("ResultCode") instanceof Integer ? (Integer) meglerProps.get("ResultCode") : 0); }
         public android.os.Bundle getResultData() { return (android.os.Bundle) meglerProps.get("ResultData"); }
         Result() { this((int) 0, (android.os.Bundle) null); }

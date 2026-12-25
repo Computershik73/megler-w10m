@@ -1015,7 +1015,7 @@ static MG_HOSTCB void near_main(void *p)
 
 /* One run, on a thread of its own (near_driver), and what came of it. */
 typedef struct near_run {
-    u32 pace, started, damage;
+    u32 pace, started, damage, given_up;
     u64 before, collections, most_blocks, most_used, most_addresses, live0, live, ns;
     bool collected;
     mg_dvm_heap_info after;
@@ -1083,12 +1083,16 @@ static void near_test(u32 pace)
     mg_dvm_gc_result r;
     mg_dvm_heap_info gone;
     mg_thread *th;
+    int tries = 0;
+again:
     memset(&n, 0, sizeof(n));
     n.pace = pace;
+    n.given_up = mg_dvm_gc_stops_given_up();
     th = mg_thread_start(near_driver, &n, (size_t)256 << 10, "near driver");
     CHECK(th != NULL);
     if (!th) return;
     mg_thread_join(th);
+    n.given_up = mg_dvm_gc_stops_given_up() - n.given_up;
     say("  %s: %u MB made in %.1f s by %u threads, %u collections; %.1f MB lived at the end: the heap's blocks at most %.1f MB (%.1f times "
         "that), in use at most %.1f MB, the blocks %.1f MB once collected; the arenas' addresses at most %u MB, %u MB once collected (%u "
         "given back so far)",
@@ -1099,6 +1103,13 @@ static void near_test(u32 pace)
     CHECK(n.collected && n.started == NEAR_THREADS);
     CHECK_INT((i32)n.damage, 0);
     CHECK(n.collections > n.before);
+    /*
+     * A stop given up ("the stop's watch": nothing of the collector moved for five seconds) puts the next collection off by a
+     * second at the least, in which these threads make what they like: nothing to hold the heap to. So the run is made again.
+     */
+    if (n.given_up) say("  %u stops given up meanwhile, the last while %s", (unsigned)n.given_up, mg_dvm_gc_stop_given_up_step());
+    if (n.given_up && ++tries < 3) goto again;
+    CHECK_INT((i32)n.given_up, 0);
     /*
      * The heap near what lives: what is in use at most what lives, two budgets (a budget is half of what lives) and what a
      * thread makes before it sees one due; the blocks a little more, the cells' rounding and the blocks half used; the

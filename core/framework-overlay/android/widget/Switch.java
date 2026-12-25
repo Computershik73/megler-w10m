@@ -8,7 +8,8 @@
 // Android's track is a nine-patch a few pixels wide that is meant to be stretched (switch_track_material: 13 pixels at 280
 // dpi), so a switch measured 13 pixels wide, its parent gave it that, and the thumb, drawn at its own size from the left of
 // those 13 pixels, hung out over the edge: in a preference row, whose switch is the last thing in it, off the edge of the
-// screen. Apktool M's preference screens showed a sliver of each switch. Everything else is the original's, unchanged.
+// screen. Apktool M's preference screens showed a sliver of each switch. And in the tints of the thumb and the track, which
+// have modes and can be taken away (megler.Tint). Everything else is the original's, unchanged.
 package android.widget;
 
 import android.content.Context;
@@ -27,7 +28,7 @@ public class Switch extends CompoundButton {
     private float mPos;
     private boolean mShowText;
     private final Paint mPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-    private ColorStateList mThumbTint, mTrackTint;
+    private megler.Tint mThumbTint, mTrackTint;
     public Switch(Context c) { this(c, null); }
     public Switch(Context c, AttributeSet a) { this(c, a, android.R.attr.switchStyle); }
     public Switch(Context c, AttributeSet a, int s) { this(c, a, s, 0); }
@@ -38,17 +39,44 @@ public class Switch extends CompoundButton {
         mTextOn = a.getText(megler.S.Switch_textOn); mTextOff = a.getText(megler.S.Switch_textOff);
         mShowText = a.getBoolean(megler.S.Switch_showText, false);
         mSwitchMinWidth = a.getDimensionPixelSize(megler.S.Switch_switchMinWidth, 0);
-        mThumbTint = a.getColorStateList(megler.S.Switch_thumbTint); mTrackTint = a.getColorStateList(megler.S.Switch_trackTint);
+        mThumbTint = megler.Tint.of(a, megler.S.Switch_thumbTint, megler.S.Switch_thumbTintMode); mTrackTint = megler.Tint.of(a, megler.S.Switch_trackTint, megler.S.Switch_trackTintMode);
         a.recycle();
+        applyTints();
         if (mThumb != null) mThumb.setCallback(this);
         if (mTrack != null) mTrack.setCallback(this);
         mPos = isChecked() ? 1 : 0;
     }
-    public void setThumbDrawable(Drawable d) { mThumb = d; requestLayout(); } public Drawable getThumbDrawable() { return mThumb; }
+    public void setThumbDrawable(Drawable d) { if (mThumb != null) mThumb.setCallback(null); mThumb = d; if (d != null) d.setCallback(this); applyTints(); requestLayout(); } public Drawable getThumbDrawable() { return mThumb; }
     public void setThumbResource(int r) { setThumbDrawable(getContext().getDrawable(r)); }
-    public void setTrackDrawable(Drawable d) { mTrack = d; requestLayout(); } public Drawable getTrackDrawable() { return mTrack; }
+    public void setTrackDrawable(Drawable d) { if (mTrack != null) mTrack.setCallback(null); mTrack = d; if (d != null) d.setCallback(this); applyTints(); requestLayout(); } public Drawable getTrackDrawable() { return mTrack; }
+    @Override protected boolean verifyDrawable(Drawable who) { return who == mThumb || who == mTrack || super.verifyDrawable(who); }
+    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mThumb != null) mThumb.jumpToCurrentState(); if (mTrack != null) mTrack.jumpToCurrentState(); }
+    @Override protected void drawableStateChanged() {
+        super.drawableStateChanged();
+        boolean changed = mThumb != null && mThumb.isStateful() && mThumb.setState(getDrawableState());
+        changed |= mTrack != null && mTrack.isStateful() && mTrack.setState(getDrawableState());
+        if (changed) invalidate();
+    }
     public void setTrackResource(int r) { setTrackDrawable(getContext().getDrawable(r)); }
-    public void setThumbTintList(ColorStateList t) { mThumbTint = t; invalidate(); } public void setTrackTintList(ColorStateList t) { mTrackTint = t; invalidate(); }
+    private megler.Tint thumbTint() { if (mThumbTint == null) mThumbTint = new megler.Tint(); return mThumbTint; }
+    private megler.Tint trackTint() { if (mTrackTint == null) mTrackTint = new megler.Tint(); return mTrackTint; }
+    private void applyTints() {
+        mThumb = megler.Tint.apply(mThumbTint, mThumb, getDrawableState());
+        mTrack = megler.Tint.apply(mTrackTint, mTrack, getDrawableState());
+        invalidate();
+    }
+    public void setThumbTintList(ColorStateList t) { thumbTint().colours(t); applyTints(); }
+    public ColorStateList getThumbTintList() { return megler.Tint.colours(mThumbTint); }
+    public void setThumbTintMode(PorterDuff.Mode m) { setThumbTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getThumbTintMode() { return megler.Tint.porterDuff(mThumbTint); }
+    public void setThumbTintBlendMode(BlendMode m) { thumbTint().mode(m); applyTints(); }
+    public BlendMode getThumbTintBlendMode() { return megler.Tint.mode(mThumbTint); }
+    public void setTrackTintList(ColorStateList t) { trackTint().colours(t); applyTints(); }
+    public ColorStateList getTrackTintList() { return megler.Tint.colours(mTrackTint); }
+    public void setTrackTintMode(PorterDuff.Mode m) { setTrackTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getTrackTintMode() { return megler.Tint.porterDuff(mTrackTint); }
+    public void setTrackTintBlendMode(BlendMode m) { trackTint().mode(m); applyTints(); }
+    public BlendMode getTrackTintBlendMode() { return megler.Tint.mode(mTrackTint); }
     public void setTextOn(CharSequence t) { mTextOn = t; } public void setTextOff(CharSequence t) { mTextOff = t; } public CharSequence getTextOn() { return mTextOn; } public CharSequence getTextOff() { return mTextOff; }
     public void setShowText(boolean s) { mShowText = s; } public boolean getShowText() { return mShowText; }
     public void setSwitchMinWidth(int w) { mSwitchMinWidth = w; requestLayout(); } public int getSwitchMinWidth() { return mSwitchMinWidth; }
@@ -94,13 +122,11 @@ public class Switch extends CompoundButton {
             /* Android's Switch.onLayout and draw: the track over the whole switch; the thumb inside the track's padding, moved over what is left of it, its own padding outside its place. */
             int top = cy - mSwitchHeight / 2, bottom = top + mSwitchHeight;
             mTrack.setBounds(left, top, right, bottom);
-            if (mTrackTint != null) mTrack.setTintList(mTrackTint);
             mTrack.setState(state); mTrack.draw(c);
             mTrack.getPadding(mPad);
             int range = Math.max(0, mSwitchWidth - mThumbWidth - mPad.left - mPad.right), tx = left + mPad.left + (int) (range * mPos + 0.5f);
             mThumb.getPadding(mPad);
             mThumb.setBounds(tx - mPad.left, top, tx + mThumbWidth + mPad.right, bottom);
-            if (mThumbTint != null) mThumb.setTintList(mThumbTint);
             mThumb.setState(state); mThumb.draw(c);
             return;
         }
@@ -121,29 +147,18 @@ public class Switch extends CompoundButton {
     }
     @Override public CharSequence getAccessibilityClassName() { return Switch.class.getName(); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
-    private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     protected java.lang.CharSequence getButtonStateDescription() { return null; }
     public boolean getSplitTrack() { return false; }
     public int getThumbTextPadding() { return 0; }
-    public android.graphics.BlendMode getThumbTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "ThumbTintBlendMode"); }
-    public android.content.res.ColorStateList getThumbTintList() { return null; }
-    public android.graphics.PorterDuff.Mode getThumbTintMode() { return (android.graphics.PorterDuff.Mode) megler.Fill.get(meglerFill, "ThumbTintMode"); }
-    public android.graphics.BlendMode getTrackTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "TrackTintBlendMode"); }
-    public android.content.res.ColorStateList getTrackTintList() { return null; }
-    public android.graphics.PorterDuff.Mode getTrackTintMode() { return (android.graphics.PorterDuff.Mode) megler.Fill.get(meglerFill, "TrackTintMode"); }
     public void onPopulateAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     protected void onProvideStructure(android.view.ViewStructure p0, int p1, int p2) {}
     public void setSwitchTypeface(android.graphics.Typeface p0, int p1) {}
     public void setThumbIcon(android.graphics.drawable.Icon p0) {}
     public java.lang.Runnable setThumbIconAsync(android.graphics.drawable.Icon p0) { return null; }
     public java.lang.Runnable setThumbResourceAsync(int p0) { return null; }
-    public void setThumbTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "ThumbTintBlendMode", p0); }
-    public void setThumbTintMode(android.graphics.PorterDuff.Mode p0) { meglerFill = megler.Fill.put(meglerFill, "ThumbTintMode", p0); }
     public void setTrackIcon(android.graphics.drawable.Icon p0) {}
     public java.lang.Runnable setTrackIconAsync(android.graphics.drawable.Icon p0) { return null; }
     public java.lang.Runnable setTrackResourceAsync(int p0) { return null; }
-    public void setTrackTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "TrackTintBlendMode", p0); }
-    public void setTrackTintMode(android.graphics.PorterDuff.Mode p0) { meglerFill = megler.Fill.put(meglerFill, "TrackTintMode", p0); }
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class InspectionCompanion implements android.view.inspector.InspectionCompanion {

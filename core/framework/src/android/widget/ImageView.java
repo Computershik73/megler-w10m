@@ -21,8 +21,7 @@ public class ImageView extends View {
     private Matrix mMatrix = new Matrix(), mDrawMatrix;
     private boolean mAdjustViewBounds, mCropToPadding, mBaselineAlignBottom;
     private int mMaxWidth = Integer.MAX_VALUE, mMaxHeight = Integer.MAX_VALUE, mBaseline = -1, mDrawableWidth = -1, mDrawableHeight = -1, mAlpha = 255, mLevel;
-    private ColorStateList mTint;
-    private PorterDuff.Mode mTintMode = PorterDuff.Mode.SRC_IN;
+    private megler.Tint mTint;
     private ColorFilter mColorFilter;
     private int[] mState;
     private boolean mMergeState;
@@ -42,9 +41,10 @@ public class ImageView extends View {
         setMaxHeight(a.getDimensionPixelSize(megler.S.ImageView_maxHeight, Integer.MAX_VALUE));
         int st = a.getInt(megler.S.ImageView_scaleType, -1);
         if (st >= 0 && st < sScaleTypeArray.length) setScaleType(sScaleTypeArray[st]);
-        if (a.hasValue(megler.S.ImageView_tint)) mTint = a.getColorStateList(megler.S.ImageView_tint);
-        int tm = a.getInt(megler.S.ImageView_tintMode, -1);
-        if (tm == 3) mTintMode = PorterDuff.Mode.SRC_OVER; else if (tm == 9) mTintMode = PorterDuff.Mode.SRC_ATOP; else if (tm == 14) mTintMode = PorterDuff.Mode.MULTIPLY; else if (tm == 15) mTintMode = PorterDuff.Mode.SCREEN; else if (tm == 16) mTintMode = PorterDuff.Mode.ADD;
+        /* An XML's tint is laid over the picture (SRC_ATOP) unless it names a mode, setImageTintList's replaces its colours (SRC_IN): a photo
+           darkened by android:tint="#66000000" was a grey pane without its picture. */
+        if (a.hasValue(megler.S.ImageView_tint)) mTint = new megler.Tint().colours(a.getColorStateList(megler.S.ImageView_tint)).mode(BlendMode.SRC_ATOP);
+        if (a.hasValue(megler.S.ImageView_tintMode)) tint().mode(Drawable.parseBlendMode(a.getInt(megler.S.ImageView_tintMode, -1), megler.Tint.mode(mTint)));
         mCropToPadding = a.getBoolean(megler.S.ImageView_cropToPadding, false);
         a.recycle();
         if (d != null) setImageDrawable(d);
@@ -70,10 +70,24 @@ public class ImageView extends View {
     }
     public void setImageURI(Uri uri) {
         mResource = 0; mUri = uri;
-        Drawable d = null;
-        if (uri != null) { try (java.io.InputStream in = getContext().getContentResolver().openInputStream(uri)) { d = Drawable.createFromStream(in, null); } catch (Exception e) { android.util.Log.w("ImageView", "Unable to open content: " + uri, e); } }
-        updateDrawable(d);
+        updateDrawable(uri == null ? null : drawableOf(uri));
         requestLayout(); invalidate();
+    }
+    /* As Android's: a resource's drawable whatever it is made of, a file by its bare path, and what a provider or a file gives, its pixels as they are. */
+    private Drawable drawableOf(Uri uri) {
+        String scheme = uri.getScheme();
+        android.content.ContentResolver cr = getContext().getContentResolver();
+        try {
+            if ("android.resource".equals(scheme)) {
+                android.content.ContentResolver.OpenResourceIdResult r = cr.getResourceId(uri);
+                return r.r.getDrawable(r.id, getContext().getTheme());
+            }
+            if (!"content".equals(scheme) && !"file".equals(scheme)) return Drawable.createFromPath(uri.toString());
+            return ImageDecoder.decodeDrawable(ImageDecoder.createSource(cr, uri, getResources()));
+        } catch (Exception e) {
+            android.util.Log.w("ImageView", "Unable to open content: " + uri, e);
+            return null;
+        }
     }
     public void setImageDrawable(Drawable d) {
         if (mDrawable != d) {
@@ -88,12 +102,14 @@ public class ImageView extends View {
     public void setImageBitmap(Bitmap bm) { setImageDrawable(bm == null ? null : new BitmapDrawable(getResources(), bm)); }
     public void setImageState(int[] state, boolean merge) { mState = state; mMergeState = merge; if (mDrawable != null) { refreshDrawableState(); resizeFromDrawable(); } }
     public void setImageLevel(int level) { mLevel = level; if (mDrawable != null) { mDrawable.setLevel(level); resizeFromDrawable(); } }
-    public void setImageTintList(ColorStateList t) { mTint = t; applyTint(); }
-    public ColorStateList getImageTintList() { return mTint; }
-    public void setImageTintMode(PorterDuff.Mode m) { mTintMode = m; applyTint(); }
-    public PorterDuff.Mode getImageTintMode() { return mTintMode; }
-    public void setImageTintBlendMode(BlendMode m) {}
-    private void applyTint() { if (mDrawable != null && mTint != null) { mDrawable = mDrawable.mutate(); mDrawable.setTintList(mTint); mDrawable.setTintMode(mTintMode); if (mDrawable.isStateful()) mDrawable.setState(getDrawableState()); } invalidate(); }
+    private megler.Tint tint() { if (mTint == null) mTint = new megler.Tint(); return mTint; }
+    public void setImageTintList(ColorStateList t) { tint().colours(t); applyTint(); }
+    public ColorStateList getImageTintList() { return megler.Tint.colours(mTint); }
+    public void setImageTintMode(PorterDuff.Mode m) { setImageTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getImageTintMode() { return megler.Tint.porterDuff(mTint); }
+    public void setImageTintBlendMode(BlendMode m) { tint().mode(m); applyTint(); }
+    public BlendMode getImageTintBlendMode() { return megler.Tint.mode(mTint); }
+    private void applyTint() { if (mDrawable != null) mDrawable = megler.Tint.apply(mTint, mDrawable, getDrawableState()); invalidate(); }
     public final void setColorFilter(int color, PorterDuff.Mode mode) { setColorFilter(new PorterDuffColorFilter(color, mode)); }
     public final void setColorFilter(int color) { setColorFilter(color, PorterDuff.Mode.SRC_ATOP); }
     public final void clearColorFilter() { setColorFilter(null); }
@@ -114,7 +130,11 @@ public class ImageView extends View {
     public void setCropToPadding(boolean c) { if (mCropToPadding != c) { mCropToPadding = c; requestLayout(); invalidate(); } }
     public void animateTransform(Matrix m) { setImageMatrix(m); }
     private void updateDrawable(Drawable d) {
-        if (mDrawable != null) { mDrawable.setCallback(null); unscheduleDrawable(mDrawable); }
+        if (mDrawable != null) {
+            mDrawable.setCallback(null);
+            unscheduleDrawable(mDrawable);
+            if (mDrawable != d && isAttachedToWindow()) mDrawable.setVisible(false, false);
+        }
         mDrawable = d;
         if (d != null) {
             d.setCallback(this);
@@ -242,7 +262,6 @@ public class ImageView extends View {
     public void setSelected(boolean s) { super.setSelected(s); resizeFromDrawable(); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
-    public android.graphics.BlendMode getImageTintBlendMode() { return null; }
     public boolean isDefaultFocusHighlightNeeded(android.graphics.drawable.Drawable p0, android.graphics.drawable.Drawable p1) { return false; }
     public void onPopulateAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     public java.lang.Runnable setImageIconAsync(android.graphics.drawable.Icon p0) { return null; }

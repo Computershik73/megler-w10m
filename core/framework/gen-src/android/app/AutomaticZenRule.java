@@ -20,8 +20,8 @@ public final class AutomaticZenRule implements android.os.Parcelable {
     public static final int TYPE_THEATER = 6;
     public static final int TYPE_UNKNOWN = -1;
     public AutomaticZenRule(android.os.Parcel p0) {}
-    public AutomaticZenRule(java.lang.String p0, android.content.ComponentName p1, android.content.ComponentName p2, android.net.Uri p3, android.service.notification.ZenPolicy p4, int p5, boolean p6) {}
-    public AutomaticZenRule(java.lang.String p0, android.content.ComponentName p1, android.net.Uri p2, int p3, boolean p4) {}
+    public AutomaticZenRule(java.lang.String p0, android.content.ComponentName p1, android.content.ComponentName p2, android.net.Uri p3, android.service.notification.ZenPolicy p4, int p5, boolean p6) { meglerProps.put("Name", p0); meglerProps.put("Owner", p1); meglerProps.put("ConfigurationActivity", p2); meglerProps.put("ConditionId", p3); meglerProps.put("InterruptionFilter", Integer.valueOf(p5)); meglerProps.put("Enabled", Boolean.valueOf(p6)); }
+    public AutomaticZenRule(java.lang.String p0, android.content.ComponentName p1, android.net.Uri p2, int p3, boolean p4) { meglerProps.put("Name", p0); meglerProps.put("Owner", p1); meglerProps.put("ConditionId", p2); meglerProps.put("InterruptionFilter", Integer.valueOf(p3)); meglerProps.put("Enabled", Boolean.valueOf(p4)); }
     public static java.lang.String fieldsToString(int p0) { return null; }
     public int describeContents() { return 0; }
     public android.net.Uri getConditionId() { return (android.net.Uri) meglerProps.get("ConditionId"); }

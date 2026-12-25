@@ -162,7 +162,7 @@ public final class PhoneApps {
     }
 
     /* A uid of the app's own, the same at each start: 10200 and up (the running app's is 10100). */
-    private static int uidOf(String packageName) {
+    static int uidOf(String packageName) {
         return 10200 + (packageName.hashCode() & 0x7fffffff) % 9000;
     }
 
@@ -224,7 +224,9 @@ public final class PhoneApps {
     public static App find(String packageName) {
         if (packageName == null) return null;
         for (App a : all()) if (a.packageName.equals(packageName)) return a;
-        return null;
+        // (One connected with this process is there, whether the list has it yet or not: megler.Peers.)
+        PackageInfo peer = Peers.info(packageName);
+        return peer == null ? null : new App(packageName, null, peer.applicationInfo.nonLocalizedLabel.toString(), peer.versionName, peer.versionCode, uidOf(packageName));
     }
 
     /** The app's activities as the shell described them, or null when it has not. */
@@ -236,6 +238,8 @@ public final class PhoneApps {
     /** The app's signatures, its APK's certificates as the shell described them; null when it has not. */
     public static android.content.pm.Signature[] signatures(App a) {
         android.content.pm.Signature[] s = (android.content.pm.Signature[]) described(a)[2];
+        PackageInfo peer = s != null ? null : Peers.info(a.packageName);
+        if (peer != null) s = peer.signatures;
         return s != null ? s.clone() : null;
     }
 
@@ -421,6 +425,15 @@ public final class PhoneApps {
         i.uid = a.uid;
         i.flags = ApplicationInfo.FLAG_INSTALLED | ApplicationInfo.FLAG_HAS_CODE;
         i.targetSdkVersion = i.minSdkVersion = android.os.Build.VERSION.SDK_INT;
+        // (As the app says itself, once its process is connected with this one: Google Play services read their clients'.)
+        PackageInfo peer = Peers.info(a.packageName);
+        if (peer != null && peer.applicationInfo != null) {
+            i.targetSdkVersion = peer.applicationInfo.targetSdkVersion;
+            i.minSdkVersion = peer.applicationInfo.minSdkVersion;
+            i.className = peer.applicationInfo.className;
+            i.flags |= peer.applicationInfo.flags & (ApplicationInfo.FLAG_DEBUGGABLE | ApplicationInfo.FLAG_LARGE_HEAP);
+            if (peer.applicationInfo.metaData != null) i.metaData = new android.os.Bundle(peer.applicationInfo.metaData);
+        }
         // The kind of app its manifest says it is: Android's Settings sums the storage of the games, the music and the video
         // apps by it, and had every game among the other apps.
         Object[] said = described(a);
@@ -545,6 +558,11 @@ public final class PhoneApps {
         if (p.applicationInfo.splitNames != null) {
             p.splitNames = p.applicationInfo.splitNames.clone();
             p.splitRevisionCodes = new int[p.splitNames.length];
+        }
+        PackageInfo peer = (flags & android.content.pm.PackageManager.GET_PERMISSIONS) != 0 ? Peers.info(a.packageName) : null;
+        if (peer != null && peer.requestedPermissions != null) {
+            p.requestedPermissions = peer.requestedPermissions.clone();
+            p.requestedPermissionsFlags = peer.requestedPermissionsFlags.clone();
         }
         // Its own signatures, not the running app's (a PackageInfo's), and those only when asked for, as on Android; an app
         // the shell has not described has an empty one.

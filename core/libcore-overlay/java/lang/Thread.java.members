@@ -1,0 +1,68 @@
+
+    // ------------------------------------------------------------------------------------------------------------- Megler
+    /*
+     * Megler: a default handler of uncaught exceptions for each of the app's processes.
+     *
+     * On Android every process has one of its own: the platform's at first, which logs the exception and ends the process
+     * (RuntimeInit's KillApplicationHandler), and over it the app's, a crash reporter's, which keeps the one it found and
+     * passes on to it. Megler runs an app's other processes as class scopes of their own inside one virtual machine
+     * (megler.Processes), and this class, the platform's, is one for all of them. So the reporter of a process made later
+     * stood over the app's own, and what nothing caught in that process went down both: Bilibili concept's ":ijkservice" had
+     * an exception in a coroutine, which kotlinx hands to the thread's handler itself, and the last in the row was Bugly's of
+     * the app's own process, whose Process.killProcess(Process.myPid()) ended the whole app (megler-w10m issue 141).
+     *
+     * So set- and getDefaultUncaughtExceptionHandler (Thread.java.replace) are, for the code of another of the app's
+     * processes, that process's. Whose the code is, the runtime says, as it does for the lists of security providers
+     * (sun.security.jca.Providers): the class scope of the innermost frame of an app's code or of a scope's, and with none on
+     * the stack that of the code that started the thread (meglerScope, dvm/mg_dvm_art.c). A process's first handler is
+     * Megler's, which ends that process alone (megler.Processes). The rest -- the app's own process, the packages hosted here,
+     * the platform's own threads -- have the one there was, and an app with one process has no other (meglerDefaults null).
+     */
+
+    /* The default handlers of the app's other processes, each in an array of one (a null there: none), by the number of the
+       process's class scope, whose place is null where the scope is no such process; null while there is none. */
+    private static volatile UncaughtExceptionHandler[][] meglerDefaults;
+
+    /* The class scope of the code that asks, as the runtime numbers them: 0 for the app's own code and the platform's. */
+    private static native int meglerScope();
+
+    /* The place of the default handler of the process of class scope `scope`; null where that is none of the app's others. */
+    private static UncaughtExceptionHandler[] meglerPlace(int scope) {
+        UncaughtExceptionHandler[][] places = meglerDefaults;
+        return places != null && scope > 0 && scope < places.length ? places[scope] : null;
+    }
+
+    /* The same of the process of the code that asks. */
+    private static UncaughtExceptionHandler[] meglerPlace() {
+        return meglerDefaults == null ? null : meglerPlace(meglerScope());
+    }
+
+    /** Megler (megler.Processes, by reflection): the default handler of the process of class scope `scope`; 0: the app's own. */
+    public static UncaughtExceptionHandler meglerDefaultHandler(int scope) {
+        UncaughtExceptionHandler[] place = meglerPlace(scope);
+        if (place == null) return defaultUncaughtExceptionHandler;
+        synchronized (place) {
+            return place[0];
+        }
+    }
+
+    /**
+     * Megler (megler.Processes, by reflection): `eh` is the default handler of the process of class scope `scope` from now on,
+     * which has one of its own from the first such call, before any of its code runs; 0: of the app's own.
+     */
+    public static void meglerDefaultHandler(int scope, UncaughtExceptionHandler eh) {
+        if (scope <= 0) {
+            defaultUncaughtExceptionHandler = eh;
+            return;
+        }
+        synchronized (Thread.class) {
+            UncaughtExceptionHandler[][] places = meglerDefaults;
+            if (places == null || scope >= places.length) {
+                UncaughtExceptionHandler[][] more = new UncaughtExceptionHandler[Math.max(16, scope + 1)][];
+                if (places != null) System.arraycopy(places, 0, more, 0, places.length);
+                places = more;
+            }
+            places[scope] = new UncaughtExceptionHandler[] { eh };
+            meglerDefaults = places;
+        }
+    }

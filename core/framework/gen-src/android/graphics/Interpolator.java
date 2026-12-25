@@ -4,8 +4,8 @@ package android.graphics;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class Interpolator {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public Interpolator(int p0) {}
-    public Interpolator(int p0, int p1) {}
+    public Interpolator(int p0) { meglerProps.put("ValueCount", Integer.valueOf(p0)); }
+    public Interpolator(int p0, int p1) { meglerProps.put("ValueCount", Integer.valueOf(p0)); }
     protected void finalize() {}
     public int getKeyFrameCount() { return (meglerProps.get("KeyFrameCount") instanceof Integer ? (Integer) meglerProps.get("KeyFrameCount") : 0); }
     public int getValueCount() { return (meglerProps.get("ValueCount") instanceof Integer ? (Integer) meglerProps.get("ValueCount") : 0); }

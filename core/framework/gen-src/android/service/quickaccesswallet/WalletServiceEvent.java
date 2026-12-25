@@ -7,7 +7,7 @@ public final class WalletServiceEvent implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.service.quickaccesswallet.WalletServiceEvent.class);
     public static final int TYPE_NFC_PAYMENT_STARTED = 1;
     public static final int TYPE_WALLET_CARDS_UPDATED = 2;
-    public WalletServiceEvent(int p0) {}
+    public WalletServiceEvent(int p0) { meglerProps.put("EventType", Integer.valueOf(p0)); }
     public int describeContents() { return 0; }
     public int getEventType() { return (meglerProps.get("EventType") instanceof Integer ? (Integer) meglerProps.get("EventType") : 0); }
     public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }

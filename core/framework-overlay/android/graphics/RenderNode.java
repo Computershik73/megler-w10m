@@ -190,10 +190,11 @@ public final class RenderNode {
         f[10] = mAlpha;
         if (mClipToBounds) flags |= 2;
         if (mClipRect != null) { flags |= 4; f[11] = mClipRect.left; f[12] = mClipRect.top; f[13] = mClipRect.right; f[14] = mClipRect.bottom; }
-        if (mClipToOutline) flags |= 8;
-        if (mOutline != null && mOutline.mPath != null) {
+        // (An outline of nothing leaves nothing of the node, one not set all of it.)
+        if (mClipToOutline && mOutline != null) flags |= 8;
+        if (mOutline != null && mOutline.mMode == Outline.MODE_PATH) {
             kind = 2; path = mOutline.mPath.ops; count = mOutline.mPath.n; fill = mOutline.mPath.meglerFill();
-        } else if (mOutline != null && mOutline.mRect != null) {
+        } else if (mOutline != null && mOutline.mMode == Outline.MODE_ROUND_RECT) {
             kind = 1; f[15] = mOutline.mRect.left; f[16] = mOutline.mRect.top; f[17] = mOutline.mRect.right; f[18] = mOutline.mRect.bottom; f[19] = mOutline.mRadius;
         }
         boolean layer = mCompositing || mLayerType != 0 || mAlpha < 1f;
@@ -300,13 +301,9 @@ public final class RenderNode {
     public boolean getClipToOutline() { return mClipToOutline; }
     /** The outline is copied, its path with it, as Android copies it: the app reuses its Outline for the next node. */
     public boolean setOutline(Outline o) {
-        if (o == null) {
-            mOutline = null;
-        } else {
-            Outline copy = new Outline(o);
-            if (o.mPath != null) copy.mPath = new Path(o.mPath);
-            mOutline = copy;
-        }
+        if (o == null) mOutline = null;
+        else if (mOutline == null) mOutline = new Outline(o);
+        else mOutline.set(o);
         meglerChanged();
         return true;
     }
@@ -321,14 +318,14 @@ public final class RenderNode {
         if (o != null && !meglerSameOutline(o)) setOutline(o);
     }
 
-    /** Whether the node's outline is `o` in what the core takes of it (rnSet): the rectangle and its corners, or the path. */
+    /** Whether the node's outline is `o` in what the core takes of it (rnSet): the rectangle and its corners, or the path; and its alpha. */
     private boolean meglerSameOutline(Outline o) {
         Outline was = mOutline;
         if (was == null) return false;
-        if (was.mRect == null ? o.mRect != null : !was.mRect.equals(o.mRect)) return false;
-        if (was.mRect != null && was.mRadius != o.mRadius) return false;
+        if (was.mMode != o.mMode || was.mAlpha != o.mAlpha) return false;
+        if (was.mMode == Outline.MODE_ROUND_RECT) return was.mRect.equals(o.mRect) && was.mRadius == o.mRadius;
+        if (was.mMode != Outline.MODE_PATH) return true;
         Path a = was.mPath, b = o.mPath;
-        if (a == null || b == null) return a == b;
         if (a.n != b.n || a.meglerFill() != b.meglerFill()) return false;
         for (int i = 0; i < a.n; i++)
             if (Float.floatToIntBits(a.ops[i]) != Float.floatToIntBits(b.ops[i])) return false;

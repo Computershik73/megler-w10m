@@ -19,7 +19,7 @@ public final class DirectAction implements android.os.Parcelable {
     DirectAction() { this((android.app.DirectAction) null); }
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(java.lang.String p0) {}
+        public Builder(java.lang.String p0) { meglerProps.put("Id", p0); }
         public android.app.DirectAction build() { android.app.DirectAction x = new android.app.DirectAction(); x.meglerProps.putAll(meglerProps); return x; }
         public android.app.DirectAction.Builder setExtras(android.os.Bundle p0) { meglerProps.put("Extras", p0); return this; }
         public android.app.DirectAction.Builder setLocusId(android.content.LocusId p0) { meglerProps.put("LocusId", p0); return this; }

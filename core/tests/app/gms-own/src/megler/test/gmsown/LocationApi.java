@@ -77,8 +77,9 @@ public class LocationApi extends Service {
         l.setAccuracy(accuracy);
         l.setTime(System.currentTimeMillis());
         l.setElapsedRealtimeNanos(SystemClock.elapsedRealtimeNanos());
+        // (Mutable, FLAG_MUTABLE: an immutable one takes nothing of what its sender adds, the fix.)
         PendingIntent p = PendingIntent.getBroadcast(this, 0, new Intent("megler.test.gmsown.FLP_RESULT").setPackage(getPackageName()),
-                                                     PendingIntent.FLAG_IMMUTABLE);
+                                                     0x02000000);
         Intent fill = new Intent().putExtra(LocationManager.KEY_LOCATION_CHANGED, l).putExtra(RELEASE, 2641);
         sentAt = SystemClock.elapsedRealtime();
         try {

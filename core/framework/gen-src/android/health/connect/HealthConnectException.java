@@ -14,8 +14,8 @@ public class HealthConnectException extends java.lang.RuntimeException {
     public static final int ERROR_UNKNOWN = 1;
     public static final int ERROR_UNSUPPORTED_OPERATION = 9;
     public HealthConnectException(int p0) { super(); }
-    public HealthConnectException(int p0, java.lang.String p1) { super(); }
-    public HealthConnectException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(); }
+    public HealthConnectException(int p0, java.lang.String p1) { super(p1); }
+    public HealthConnectException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(p1, p2); }
     public int getErrorCode() { return (meglerProps.get("ErrorCode") instanceof Integer ? (Integer) meglerProps.get("ErrorCode") : 0); }
     HealthConnectException() { this((int) 0); }
 }

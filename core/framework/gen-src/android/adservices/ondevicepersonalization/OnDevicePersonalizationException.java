@@ -14,9 +14,9 @@ public class OnDevicePersonalizationException extends java.lang.Exception {
     public static final int ERROR_PERSONALIZATION_DISABLED = 2;
     public static final int ERROR_SCHEDULE_TRAINING_FAILED = 6;
     public OnDevicePersonalizationException(int p0) { super(); }
-    public OnDevicePersonalizationException(int p0, java.lang.String p1) { super(); }
-    public OnDevicePersonalizationException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(); }
-    public OnDevicePersonalizationException(int p0, java.lang.Throwable p1) { super(); }
+    public OnDevicePersonalizationException(int p0, java.lang.String p1) { super(p1); }
+    public OnDevicePersonalizationException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(p1, p2); }
+    public OnDevicePersonalizationException(int p0, java.lang.Throwable p1) { super(p1); }
     public static boolean isValidErrorCode(int p0) { return false; }
     public int getErrorCode() { return (meglerProps.get("ErrorCode") instanceof Integer ? (Integer) meglerProps.get("ErrorCode") : 0); }
     OnDevicePersonalizationException() { this((int) 0); }

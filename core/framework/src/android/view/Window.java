@@ -59,6 +59,8 @@ public class Window {
 
     public Window(Context c) { mContext = c; }
     private boolean mStyled;
+    /* Whether the app has set its content: Android's mContentParentExplicitlySet. */
+    private boolean mContentSet;
     /** The theme's window attributes: read when first needed (the decor, isFloating), so a theme the activity sets in onCreate counts. */
     private void ensureStyle() {
         if (mStyled) return;
@@ -67,8 +69,8 @@ public class Window {
         TypedArray a = c.obtainStyledAttributes(megler.S.Window);
         mFloating = a.getBoolean(megler.S.Window_windowIsFloating, false);
         mTranslucent = a.getBoolean(megler.S.Window_windowIsTranslucent, false);
-        if (a.getBoolean(megler.S.Window_windowNoTitle, false)) mFeatures |= 1 << FEATURE_NO_TITLE;
-        else if (a.getBoolean(megler.S.Window_windowActionBar, false) && (mFeatures & (1 << FEATURE_NO_TITLE)) == 0) mFeatures |= 1 << FEATURE_ACTION_BAR;
+        if (a.getBoolean(megler.S.Window_windowNoTitle, false)) requestFeature(FEATURE_NO_TITLE);
+        else if (a.getBoolean(megler.S.Window_windowActionBar, false)) requestFeature(FEATURE_ACTION_BAR);
         if (a.getBoolean(megler.S.Window_windowFullscreen, false)) mAttrs.flags |= WindowManager.LayoutParams.FLAG_FULLSCREEN;
         if (a.getBoolean(megler.S.Window_windowTranslucentStatus, false)) mAttrs.flags |= WindowManager.LayoutParams.FLAG_TRANSLUCENT_STATUS;
         if (a.getBoolean(megler.S.Window_windowTranslucentNavigation, false)) mAttrs.flags |= WindowManager.LayoutParams.FLAG_TRANSLUCENT_NAVIGATION;
@@ -124,14 +126,19 @@ public class Window {
     public void setPreferMinimalPostProcessing(boolean b) {}
     public void setHideOverlayWindows(boolean b) {}
     public void setFrameRateBoostOnTouchEnabled(boolean b) {}
+    /*
+     * A feature asked for, before the app sets its content; after that it is an exception, as on Android (which throws for
+     * FEATURE_NO_TITLE too). The decor may be there: androidx's SplashScreen looks at it (getDecorView) before super.onCreate,
+     * and Qt 6's QtActivity asks for the action bar after that, which was the exception here and ended Stellarium at its start
+     * (reports #333, #334). A window with no title, asked for or the theme's, has no action bar whichever came first.
+     */
     public boolean requestFeature(int f) {
-        if (mContentParent != null && f != FEATURE_NO_TITLE) throw new AndroidRuntimeExceptionMegler("requestFeature() must be called before adding content");
+        if (mContentSet && f != FEATURE_NO_TITLE) throw new android.util.AndroidRuntimeException("requestFeature() must be called before adding content");
+        if (f == FEATURE_ACTION_BAR && hasFeature(FEATURE_NO_TITLE)) return false;
         if (f == FEATURE_NO_TITLE) mFeatures &= ~(1 << FEATURE_ACTION_BAR);
-        if (f == FEATURE_ACTION_BAR) mFeatures &= ~(1 << FEATURE_NO_TITLE);
         mFeatures |= 1 << f;
         return true;
     }
-    static final class AndroidRuntimeExceptionMegler extends android.util.AndroidRuntimeException { AndroidRuntimeExceptionMegler(String s) { super(s); } }
     public boolean hasFeature(int f) { return (mFeatures & (1 << f)) != 0; }
     protected final int getFeatures() { return mFeatures; }
     public final int getLocalFeatures() { return mFeatures; }
@@ -178,12 +185,14 @@ public class Window {
         if (mContentParent == null) installDecor(); else mContentParent.removeAllViews();
         LayoutInflater.from(mContext).inflate(layout, mContentParent);
         if (mCallback != null && !mDestroyed) mCallback.onContentChanged();
+        mContentSet = true;
     }
     public void setContentView(View v) { setContentView(v, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.MATCH_PARENT)); }
     public void setContentView(View v, ViewGroup.LayoutParams p) {
         if (mContentParent == null) installDecor(); else mContentParent.removeAllViews();
         mContentParent.addView(v, p);
         if (mCallback != null && !mDestroyed) mCallback.onContentChanged();
+        mContentSet = true;
     }
     public void addContentView(View v, ViewGroup.LayoutParams p) {
         if (mContentParent == null) installDecor();

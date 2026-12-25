@@ -5,6 +5,6 @@ package android.adservices.exceptions;
 public class AdServicesException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public AdServicesException() { super(); }
-    public AdServicesException(java.lang.String p0) { super(); }
-    public AdServicesException(java.lang.String p0, java.lang.Throwable p1) { super(); }
+    public AdServicesException(java.lang.String p0) { super(p0); }
+    public AdServicesException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
 }

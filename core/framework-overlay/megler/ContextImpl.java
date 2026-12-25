@@ -202,7 +202,8 @@ public final class ContextImpl extends Context {
     @Override public void unregisterReceiver(BroadcastReceiver r) { Broadcasts.unregister(r); }
     @Override public ComponentName startService(Intent s) { return Services.start(this, s); }
     @Override public boolean stopService(Intent s) { return Services.stop(s); }
-    @Override public boolean bindService(Intent s, ServiceConnection c, int flags) { return Services.bind(this, s, c); }
+    @Override public boolean bindService(Intent s, ServiceConnection c, int flags) { return Services.bind(this, s, c, flags); }
+    @Override public boolean bindService(Intent s, int flags, java.util.concurrent.Executor e, ServiceConnection c) { return Services.bind(this, s, c, flags, e); }
     @Override public void unbindService(ServiceConnection c) { Services.unbind(c); }
     /* An isolated service in a process of its own for each instance name (megler.Services.bindIsolated): Chrome's renderers. */
     @Override public boolean bindIsolatedService(Intent s, int flags, String instance, java.util.concurrent.Executor e, ServiceConnection c) {
@@ -212,10 +213,14 @@ public final class ContextImpl extends Context {
      * The user's own services are the only ones there are: bound as bindService binds them. Chrome binds its other child
      * processes' services so, finding the method by reflection on the base context, which answered false.
      */
-    @Override public boolean bindServiceAsUser(Intent s, ServiceConnection c, int flags, android.os.Handler h, android.os.UserHandle u) { return bindService(s, c, flags); }
+    @Override public boolean bindServiceAsUser(Intent s, ServiceConnection c, int flags, android.os.Handler h, android.os.UserHandle u) { return bindService(s, flags, h::post, c); }
     @Override public boolean bindServiceAsUser(Intent s, ServiceConnection c, int flags, android.os.UserHandle u) { return bindService(s, c, flags); }
-    /* The app's own, as its manifest and the user have it (megler.Permissions): one process, so whoever asks is the app. */
-    @Override public int checkPermission(String p, int pid, int uid) { return Permissions.check(p); }
+    /* The app's own, as its manifest and the user have it (megler.Permissions); of another app whose process this one is
+       connected with, what it says it holds (megler.Peers). Any other uid is the app itself, one process. */
+    @Override public int checkPermission(String p, int pid, int uid) {
+        Integer theirs = uid == android.os.Process.myUid() ? null : Peers.permission(uid, p);
+        return theirs != null ? theirs : Permissions.check(p);
+    }
     @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException {
         if (pkg.equals(getPackageName()) || "android".equals(pkg)) return this;
         Context external = MicroG.context(pkg);

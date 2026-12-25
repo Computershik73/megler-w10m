@@ -57,7 +57,64 @@ bool mg_ld_src_read(const lib_source *s, u64 off, void *dst, size_t n);
 
 typedef struct mg_ld_text mg_ld_text;
 
+#if MG_ARCH_ARM32 || MG_ARCH_X86
+#define MG_LD_SOINFO 1
+/*
+ * The beginning of the record 32-bit bionic's linker keeps of a library (Android 9's linker/linker_soinfo.h). To an app made
+ * for an Android before 7 dlopen gives the record's address as the handle (soinfo::to_handle), as every earlier Android did,
+ * and such apps read it: WeChat 6.6.7 (target 23) looks through the symbols of libicuuc.so by its handle, for the number
+ * ICU's functions end in on this Android ("u_getVersion_60"), and read our own record so: a null pointer, and the app ended
+ * (report #338). The fields as Android 9 has them, down to the last one that is at the same place since Android 4: those it
+ * calls unused are 0, and flags do not say that a version of the record and the fields it brings follow (FLAG_NEW_SOINFO).
+ */
+typedef struct mg_soinfo {
+    char old_name[128];         /* its DT_SONAME */
+    const ElfW(Phdr) *phdr;     /* 0x80 */
+    size_t phnum;
+    mg_addr unused0;
+    mg_addr base;               /* 0x8c: its first page */
+    size_t size;
+    u32 unused1;
+    const ElfW(Dyn) *dynamic;   /* 0x98 */
+    u32 unused2, unused3;
+    struct mg_soinfo *next;     /* 0xa4: the library loaded after it */
+    u32 flags;
+    const char *strtab;         /* 0xac */
+    const ElfW(Sym) *symtab;    /* 0xb0 */
+    size_t nbucket, nchain;     /* of DT_HASH, 0 where it has none */
+    const u32 *bucket, *chain;
+    mg_addr **plt_got;          /* 0xc4: 0, as on ARM and x86 */
+    const mg_reloc *plt_rel;
+    size_t plt_rel_count;
+    const mg_reloc *rel;
+    size_t rel_count;
+    const mg_addr *preinit_array;
+    size_t preinit_array_count;
+    const mg_addr *init_array;  /* 0xe0 */
+    size_t init_array_count;
+    const mg_addr *fini_array;
+    size_t fini_array_count;
+    mg_addr init_func, fini_func;
+#if MG_ARCH_ARM32
+    const void *exidx;          /* 0xf8 */
+    size_t exidx_count;
+#endif
+    size_t ref_count;
+    struct {
+        mg_addr l_addr;
+        const char *l_name;
+        const ElfW(Dyn) *l_ld;
+        void *l_next, *l_prev;
+    } link_map_head;
+    bool constructors_called;
+    mg_addr load_bias;          /* ARM's 0x11c */
+} mg_soinfo;
+#endif
+
 struct mg_lib {
+#ifdef MG_LD_SOINFO
+    mg_soinfo so;              /* first: the library's handle is this record's address */
+#endif
     char *name, *soname;
     u8 *map;                   /* the whole reservation: island, image, island; or, placed, the image and what follows it */
     size_t map_size;

@@ -535,6 +535,7 @@ public class Main extends Activity {
         broadcastExplicit();
         serviceStopThread();
         boundServiceLifetime();
+        serviceBindings();
         // A stop by a start's id stops the service only when that was its latest start, as on Android (Twice says so).
         step("start-ids", () -> {
             startService(new android.content.Intent(this, Twice.class));
@@ -1628,17 +1629,20 @@ public class Main extends Activity {
         step("input-devices", () -> (detail = InputEvents.devices()).isEmpty());
         // The frame stacks of threads Java starts: two thousand calls deep on a thread of the default size, twenty thousand
         // on one that asked for 16 MB, and a recursion without end the StackOverflowError it is on Android, caught there.
+        // (Fifteen hundred under ART, whose interpreter takes some 400 bytes of the thread's own stack a call: a thread of the
+        // default size has 796 KB here, not Android's 1041 -- artvm/mg_artvm.c, STACK_EXTRA_KB.)
         step("thread-stack", () -> {
             final int[] got = { -1, -1 };
             final boolean[] overflow = { false };
-            Thread small = new Thread(() -> { got[0] = depth(2000); try { depth(Integer.MAX_VALUE); } catch (StackOverflowError e) { overflow[0] = true; } });
+            final int deep = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("art").invoke(null)) ? 1500 : 2000;
+            Thread small = new Thread(() -> { got[0] = depth(deep); try { depth(Integer.MAX_VALUE); } catch (StackOverflowError e) { overflow[0] = true; } });
             Thread big = new Thread(null, () -> got[1] = depth(20000), "deep", 16 << 20);
             small.start();
             big.start();
             small.join(60000);
             big.join(60000);
             detail = "small=" + got[0] + " big=" + got[1] + " overflow=" + overflow[0];
-            return got[0] == 2000 && got[1] == 20000 && overflow[0];
+            return got[0] == deep && got[1] == 20000 && overflow[0];
         });
         // Another thread's priority, set and read by the id Process.myTid gave it, as Facebook's threads raise its UI thread and
         // its UI thread puts a helper in the background: the main thread's (4242) too. And the caller's own.
@@ -2142,6 +2146,48 @@ public class Main extends Activity {
             detail = "rows=" + list.getChildCount() + " took=" + took;
             return took && list.getChildCount() > 0;
         });
+        // A list dragged by a finger whose first move is long (moves come batched, one event a frame): it follows from that
+        // move on, all but the slop, and by every part of a pixel after it -- where its rows take the finger down, and where
+        // the list has it. The first move was left out whole, and up to a pixel of each after it.
+        step("list-drag", () -> {
+            StringBuilder said = new StringBuilder();
+            boolean right = true;
+            for (int k = 0; k < 2; k++) {
+                final boolean rowsTake = k == 1;
+                android.widget.ListView list = new android.widget.ListView(this);
+                list.setDividerHeight(0);
+                list.setAdapter(new android.widget.BaseAdapter() {
+                    @Override public int getCount() { return 40; }
+                    @Override public Object getItem(int p) { return p; }
+                    @Override public long getItemId(int p) { return p; }
+                    @Override public android.view.View getView(int p, android.view.View convert, android.view.ViewGroup parent) {
+                        android.view.View v = new android.view.View(Main.this);
+                        v.setLayoutParams(new android.widget.AbsListView.LayoutParams(300, 60));
+                        if (rowsTake) v.setOnClickListener(x -> { });
+                        return v;
+                    }
+                });
+                list.measure(android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY),
+                             android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY));
+                list.layout(0, 0, 300, 300);
+                int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
+                long t = android.os.SystemClock.uptimeMillis(), down = t;
+                float[] at = { 250, 150, 148.4f, 146.8f, 145.2f, 143.6f, 142, 140.4f, 138.8f, 137.2f, 135.6f, 134, 250, 250 };
+                int[] went = new int[at.length];
+                for (int i = 0; i < at.length; i++) {
+                    t += i == at.length - 1 ? 500 : 16;
+                    int action = i == 0 ? android.view.MotionEvent.ACTION_DOWN : i == at.length - 1 ? android.view.MotionEvent.ACTION_UP : android.view.MotionEvent.ACTION_MOVE;
+                    android.view.MotionEvent e = android.view.MotionEvent.obtain(down, t, action, 20, at[i], 0);
+                    list.dispatchTouchEvent(e);
+                    e.recycle();
+                    went[i] = list.getFirstVisiblePosition() * 60 - list.getChildAt(0).getTop();
+                }
+                said.append(rowsTake ? " rows " : "list ").append(went[1]).append(' ').append(went[11]).append(' ').append(went[13]).append(" of ").append(100 - slop).append(' ').append(116 - slop).append(" 0;");
+                right &= went[0] == 0 && went[1] == 100 - slop && went[11] == 116 - slop && went[13] == 0;
+            }
+            detail = said.toString();
+            return right;
+        });
         // A view animation's listener told as Android tells it once the view is in a window: through the view's handler, after
         // the frame that started or ended the animation -- not inside its parent's drawing (Telegram changes its settings list
         // from such a listener, which done inside a RecyclerView's layout ends the app). Said when the animation has ended.
@@ -2176,6 +2222,7 @@ public class Main extends Activity {
         });
         animationSet();
         animationEnd();
+        animationFrames();
         animationRemoved();
         rowOut();
         waitInterrupt();
@@ -2537,6 +2584,22 @@ public class Main extends Activity {
                 return t != null && open;
             }
         });
+        // Typeface.Builder(String path), added in Android 8: loads the same font face as Builder(File), throws on null,
+        // and falls back when the file is absent.
+        step("typeface-path", () -> {
+            java.io.File font = new java.io.File("/system/fonts/ComingSoon.ttf");
+            android.graphics.Typeface byPath = new android.graphics.Typeface.Builder(font.getPath()).build();
+            android.graphics.Typeface byFile = new android.graphics.Typeface.Builder(font).build();
+            boolean nullThrew = false;
+            try {
+                new android.graphics.Typeface.Builder((String) null);
+            } catch (NullPointerException e) {
+                nullThrew = true;
+            }
+            android.graphics.Typeface missing = new android.graphics.Typeface.Builder("/system/fonts/does-not-exist.ttf").setFallback("sans-serif").build();
+            detail = "same=" + (byPath != null && byPath.equals(byFile)) + " nullThrew=" + nullThrew + " missing=" + (missing != null);
+            return byPath != null && byPath.equals(byFile) && nullThrew && missing != null;
+        });
         // The phone is set up (device_provisioned, user_setup_complete), as it is once its first-use setup is done: Play Store
         // runs no install until it is.
         step("device-provisioned", () -> {
@@ -2643,8 +2706,9 @@ public class Main extends Activity {
                 }
             }, new android.content.IntentFilter("megler.test.PENDING_OPTIONS"));
             android.app.PendingIntent p = android.app.PendingIntent.getBroadcast(this, 11, new android.content.Intent("megler.test.PENDING_OPTIONS"), 0);
-            final java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(2);
+            final java.util.concurrent.CountDownLatch finished = new java.util.concurrent.CountDownLatch(4);
             final int[] heard = new int[2];
+            final String[] kept = new String[2];
             android.os.HandlerThread thread = new android.os.HandlerThread("pending-finished");
             thread.start();
             final android.os.Handler on = new android.os.Handler(thread.getLooper());
@@ -2658,10 +2722,30 @@ public class Main extends Activity {
                 heard[1] = intent.getIntExtra("v", 0);
                 finished.countDown();
             }, null, "android.permission.ACCESS_FINE_LOCATION");
-            boolean told = finished.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            // (What it was made with stays over what its sender gives; one made immutable takes nothing of its sender's.)
+            for (int k = 0; k < 2; k++) {
+                final int which = k;
+                android.app.PendingIntent own = android.app.PendingIntent.getBroadcast(this, 13, new android.content.Intent("megler.test.PENDING_OWN" + k).putExtra("v", 7),
+                        k == 0 ? 0 : android.app.PendingIntent.FLAG_IMMUTABLE);
+                own.send(this, 0, new android.content.Intent().putExtra("v", 8).putExtra("w", 9), (pi, intent, code, data, extras) -> {
+                    kept[which] = intent.getIntExtra("v", 0) + "/" + intent.getIntExtra("w", 0);
+                    finished.countDown();
+                }, null);
+            }
+            // (And by its IntentSender: it tells its own OnFinished, and says whose it is.)
+            final android.content.IntentSender sender = p.getIntentSender();
+            final java.util.concurrent.CountDownLatch by = new java.util.concurrent.CountDownLatch(1);
+            final boolean[] same = new boolean[1];
+            sender.sendIntent(this, 0, new android.content.Intent().putExtra("v", 10), (s, intent, code, data, extras) -> {
+                same[0] = s == sender && intent.getIntExtra("v", 0) == 10;
+                by.countDown();
+            }, on, null);
+            boolean told = finished.await(10, java.util.concurrent.TimeUnit.SECONDS) && by.await(10, java.util.concurrent.TimeUnit.SECONDS);
             thread.quitSafely();
-            detail = "told " + told + ", heard " + heard[0] + "/" + heard[1];
-            return told && heard[0] == 105 && heard[1] == 6;
+            detail = "told " + told + ", heard " + heard[0] + "/" + heard[1] + ", kept " + kept[0] + ", immutable " + kept[1] + ", by its sender " + same[0] + " of " + sender.getCreatorPackage()
+                    + " " + sender.getCreatorUid();
+            return told && heard[0] == 105 && heard[1] == 6 && "7/9".equals(kept[0]) && "7/0".equals(kept[1]) && same[0] && getPackageName().equals(sender.getCreatorPackage())
+                    && sender.getCreatorUid() == android.os.Process.myUid();
         });
         // Alarms as Android keeps them: one for a PendingIntent, which setting it again moves and cancel takes away, and a
         // repeating one goes off each interval until it is cancelled (GmsCore's watchdog of its module setup is one).
@@ -3233,6 +3317,7 @@ public class Main extends Activity {
         wifiCurrentNetwork();
         platform9Members();
         nightStyles();
+        nightIcons();
         deviceTheme();
         fragmentResult();
         mathUtils();
@@ -3252,6 +3337,9 @@ public class Main extends Activity {
         drawableXmlInner();
         pendingActivities();
         intentMembers();
+        intentUris();
+        laterBuffers();
+        windowFeatures();
         tzdataVersion();
         memoryStats();
         smallValues();
@@ -3262,6 +3350,8 @@ public class Main extends Activity {
         listHeaderViews();
         frameworkCreators();
         audioEffectTypes();
+        bootLoadedClass();
+        bootLoadedCollecting();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         mediaSession();
@@ -3571,6 +3661,10 @@ public class Main extends Activity {
                 Log.i("DataTest", "quiet-popup-touch FAILED " + e);
             }
             getWindowManager().removeView(root);
+            MediaBrowsing.start(this);
+            Copies.start(this);
+            Animations.start();
+            States.start(this);
         }, 500);
     }
 
@@ -6889,6 +6983,159 @@ public class Main extends Activity {
             detail = "present=" + present + " read=" + text;
             return present && "avatar".equals(text) && file.delete();
         });
+        /*
+         * The descriptors a parcel carries are its own until they are read, as in Android's: the writing end of a pipe that went
+         * into a parcel nobody read is closed as the parcel is let go, and the pipe's reader hears the end; so in a Bundle, and
+         * in a parcel read half way. One read out of the parcel is its reader's, open until they close it.
+         */
+        step("parcel-descriptors", () -> {
+            String unread = pipeThrough((w, p) -> { w.writeToParcel(p, 0); return null; });
+            String unreadBundle = pipeThrough((w, p) -> { p.writeBundle(bundleOf(w)); return null; });
+            String half = pipeThrough((w, p) -> { p.writeInt(5); w.writeToParcel(p, 0); p.setDataPosition(0); p.readInt(); return null; });
+            String read = pipeThrough((w, p) -> { w.writeToParcel(p, 0); p.setDataPosition(0); return android.os.ParcelFileDescriptor.CREATOR.createFromParcel(p); });
+            String readBundle = pipeThrough((w, p) -> { p.writeBundle(bundleOf(w)); p.setDataPosition(0); return p.readBundle(getClassLoader()).getParcelable("fd"); });
+            detail = "unread: " + unread + "; in a bundle: " + unreadBundle + "; half read: " + half + "; read: " + read + "; read from a bundle: " + readBundle;
+            return "end".equals(unread) && "end".equals(unreadBundle) && "end".equals(half) && "word, end".equals(read) && "word, end".equals(readBundle);
+        });
+        /*
+         * A CursorWindow through a parcel as the DataHolder of Google Play services writes its windows: the array in place, each
+         * item's length before it (their SafeParcelWriter.writeTypedArray), read back with createTypedArray. Its name, its start
+         * and every cell come, by their types; it is read only there, and stays as it is when the writer's is closed.
+         */
+        step("cursor-window-parcel", () -> {
+            android.database.CursorWindow w = new android.database.CursorWindow("games");
+            w.setNumColumns(5);
+            w.setStartPosition(3);
+            boolean filled = true;
+            for (int row = 3; row < 5; row++) {
+                filled &= w.allocRow() && w.putString("player " + row, row, 0) && w.putLong(1L << 40 | row, row, 1) && w.putDouble(row + 0.5, row, 2)
+                        && w.putBlob(new byte[] { (byte) row, -1 }, row, 3) && w.putNull(row, 4);
+            }
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeInt(1);
+            int at = p.dataPosition();
+            p.writeInt(1);
+            int from = p.dataPosition();
+            w.writeToParcel(p, 0);
+            int to = p.dataPosition();
+            p.setDataPosition(at);
+            p.writeInt(to - from);
+            p.setDataPosition(to);
+            p.writeString("after");
+            w.close();
+            p.setDataPosition(0);
+            android.database.CursorWindow[] all = p.createTypedArray(android.database.CursorWindow.CREATOR);
+            String after = p.readString();
+            p.recycle();
+            if (!filled || all == null || all.length != 1 || all[0] == null) { detail = "filled=" + filled + " windows=" + java.util.Arrays.toString(all); return false; }
+            android.database.CursorWindow r = all[0];
+            String name = String.valueOf(r);   // (its name first, as Android's)
+            detail = name + " from " + r.getStartPosition() + ", " + r.getNumRows() + " rows, then " + after;
+            if (r.getNumRows() != 2) return false;
+            detail += ": " + r.getString(4, 0) + ", " + r.getLong(4, 1) + ", " + r.getDouble(4, 2) + ", " + java.util.Arrays.toString(r.getBlob(4, 3)) + ", type " + r.getType(4, 4);
+            boolean cells = "player 4".equals(r.getString(4, 0)) && r.getLong(4, 1) == (1L << 40 | 4) && r.getDouble(4, 2) == 4.5
+                    && java.util.Arrays.equals(new byte[] { 4, -1 }, r.getBlob(4, 3)) && r.getType(4, 4) == android.database.Cursor.FIELD_TYPE_NULL;
+            boolean readOnly = !r.putLong(1, 3, 1) && !r.allocRow() && r.getLong(3, 1) == (1L << 40 | 3) && r.getNumRows() == 2;
+            detail += ", read only " + readOnly;
+            return name.startsWith("games ") && r.getStartPosition() == 3 && "after".equals(after) && cells && readOnly;
+        });
+        /*
+         * A picture's pixels into a buffer of the Java heap and out of it, four times over, with half-clear ones among them: the
+         * same as into a direct buffer, and every pixel at the end as it was at first.
+         */
+        step("bitmap-heap-buffer", () -> {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888);
+            for (int y = 0; y < 30; y++) for (int x = 0; x < 40; x++) b.setPixel(x, y, (x * 6 + 21) << 24 | (x * 5) << 16 | (y * 8) << 8 | (x * y % 256));
+            java.nio.ByteBuffer direct = java.nio.ByteBuffer.allocateDirect(4800), heap = java.nio.ByteBuffer.allocate(4800);
+            b.copyPixelsToBuffer(direct);
+            b.copyPixelsToBuffer(heap);
+            java.nio.IntBuffer ints = java.nio.IntBuffer.wrap(new int[1200]);
+            b.copyPixelsToBuffer(ints);
+            direct.rewind(); heap.rewind(); ints.rewind();
+            boolean same = direct.equals(heap) && heap.duplicate().order(java.nio.ByteOrder.nativeOrder()).asIntBuffer().equals(ints);
+            android.graphics.Bitmap c = b;
+            for (int k = 0; k < 4; k++) {
+                heap.clear();
+                c.copyPixelsToBuffer(heap);
+                heap.rewind();
+                c = android.graphics.Bitmap.createBitmap(40, 30, android.graphics.Bitmap.Config.ARGB_8888);
+                c.copyPixelsFromBuffer(heap);
+            }
+            int off = 0;
+            for (int y = 0; y < 30; y++) for (int x = 0; x < 40; x++) if (b.getPixel(x, y) != c.getPixel(x, y)) off++;
+            detail = "the same in both buffers " + same + ", " + off + " pixels of 1200 off after four copies";
+            return same && off == 0;
+        });
+        /*
+         * A notification through a parcel as an AIDL stub passes one (AndroidX's INotificationSideChannel): writeToParcel, and
+         * Notification.CREATOR at the other end -- another object, with the same in it. And its copy, clone(), whose extras are its
+         * own; a job's description, JobInfo.CREATOR; and the shapes' clone() by the types Android declares.
+         */
+        step("notification-parcel", () -> {
+            android.app.Notification.Action act = new android.app.Notification.Action(7, "Reply", null);
+            android.app.Notification n = new android.app.Notification.Builder(this, "games").setSmallIcon(5).setContentTitle("Your move").setContentText("Player 3 waits").build();
+            n.actions = new android.app.Notification.Action[] { act };
+            android.app.job.JobInfo job = new android.app.job.JobInfo.Builder(41, new android.content.ComponentName(this, Main.class)).setMinimumLatency(1500).build();
+            android.os.Parcel p = android.os.Parcel.obtain();
+            p.writeInt(1);
+            n.writeToParcel(p, 0);
+            p.writeInt(1);
+            job.writeToParcel(p, 0);
+            p.writeString("after");
+            p.setDataPosition(0);
+            p.readInt();
+            android.app.Notification r = android.app.Notification.CREATOR.createFromParcel(p);
+            p.readInt();
+            android.app.job.JobInfo j = android.app.job.JobInfo.CREATOR.createFromParcel(p);
+            String after = p.readString();
+            p.recycle();
+            android.app.Notification c = n.clone();
+            c.extras.putString("own", "copy's");
+            android.graphics.drawable.shapes.ArcShape arc = new android.graphics.drawable.shapes.ArcShape(30, 90).clone();
+            android.graphics.drawable.shapes.PathShape path = new android.graphics.drawable.shapes.PathShape(new android.graphics.Path(), 10, 10).clone();
+            String title = r == null || r.extras == null ? null : r.extras.getString(android.app.Notification.EXTRA_TITLE);
+            detail = "title " + title + ", icon " + (r == null ? 0 : r.icon) + ", action " + (r == null || r.actions == null ? null : r.actions[0].title) + ", its own " + (r != n)
+                + "; job " + (j == null ? null : j.getId() + " after " + j.getMinLatencyMillis() + " ms of " + j.getService().getShortClassName()) + ", then " + after
+                + "; a copy of " + c.actions[0].clone().title + ", the first's extras kept " + !n.extras.containsKey("own") + "; an arc from " + arc.getStartAngle() + " over " + arc.getSweepAngle();
+            return "Your move".equals(title) && r != n && r.icon == 5 && "Reply".contentEquals(r.actions[0].title) && j != null && j.getId() == 41 && j.getMinLatencyMillis() == 1500
+                && "after".equals(after) && c != n && "Your move".equals(c.extras.getString(android.app.Notification.EXTRA_TITLE)) && !n.extras.containsKey("own")
+                && "Reply".contentEquals(c.actions[0].clone().title) && arc.getStartAngle() == 30f && arc.getSweepAngle() == 90f && path != null;
+        });
+    }
+
+    private static android.os.Bundle bundleOf(android.os.ParcelFileDescriptor fd) {
+        android.os.Bundle b = new android.os.Bundle();
+        b.putParcelable("fd", fd);
+        return b;
+    }
+
+    private interface Through { android.os.ParcelFileDescriptor put(android.os.ParcelFileDescriptor w, android.os.Parcel p) throws Exception; }
+
+    /**
+     * What a pipe's reader hears in five seconds whose writing end went into a parcel (`put`), once the parcel is let go and
+     * the writer's own is closed: a word first where `put` read the descriptor out of the parcel (it is written into that one,
+     * which is closed then), and "end".
+     */
+    private static String pipeThrough(Through put) throws Exception {
+        android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+        android.os.Parcel p = android.os.Parcel.obtain();
+        android.os.ParcelFileDescriptor got = put.put(pipe[1], p);
+        pipe[1].close();
+        p.recycle();
+        if (got != null) {
+            try (java.io.OutputStream out = new android.os.ParcelFileDescriptor.AutoCloseOutputStream(got)) { out.write("word".getBytes("UTF-8")); }
+        }
+        final java.util.concurrent.LinkedBlockingQueue<String> heard = new java.util.concurrent.LinkedBlockingQueue<>();
+        new Thread(() -> {
+            StringBuilder said = new StringBuilder();
+            try (java.io.InputStream in = new android.os.ParcelFileDescriptor.AutoCloseInputStream(pipe[0])) {
+                byte[] b = new byte[16];
+                for (int n; (n = in.read(b)) > 0; ) said.append(new String(b, 0, n, "UTF-8")).append(", ");
+                said.append("end");
+            } catch (java.io.IOException e) { said.append(e); }
+            heard.add(said.toString());
+        }, "pipe-through").start();
+        return heard.poll(5, java.util.concurrent.TimeUnit.SECONDS);
     }
 
     /**
@@ -7296,7 +7543,8 @@ public class Main extends Activity {
          * app's; a class that DexFile defines for the loader is this process's own; a loader the app puts in its parent field
          * is asked for what the process has not; and a DEX file this process opens for no loader (DexFile.loadDex, as Facebook
          * Lite opens the ones it unpacks) has its classes in this process: its ModuleProbe is found here, and its Twin is the
-         * APK's, which comes first.
+         * APK's, which comes first. (Under Megler's own runtime alone: ART, as on Android, has such a file's classes for who
+         * asks the DexFile itself.)
          */
         static String loader(android.content.Context c) {
             try {
@@ -7334,10 +7582,11 @@ public class Main extends Activity {
                 boolean before;
                 try { l.loadClass("megler.test.data.ModuleProbe"); before = true; } catch (ClassNotFoundException e) { before = false; }
                 dalvik.system.DexFile.loadDex(dex.getPath(), null, 0);
-                Class<?> probe = l.loadClass("megler.test.data.ModuleProbe");
+                Class<?> probe;
+                try { probe = l.loadClass("megler.test.data.ModuleProbe"); } catch (ClassNotFoundException e) { probe = null; }
                 return "path=" + (l instanceof dalvik.system.PathClassLoader) + " parent=" + (made == null ? "null" : made.getClass().getSimpleName()) + " elements=" + elements.length
                         + " apk=" + c.getApplicationInfo().sourceDir.equals(apk.getName()) + " libraries=" + libraries + " defined=" + (defined == Twin.class)
-                        + " above=" + (above == Elsewhere.class) + " opened=" + before + "/" + (probe.getClassLoader() == l) + " twin=" + probe.getMethod("twin").invoke(null);
+                        + " above=" + (above == Elsewhere.class) + " opened=" + before + "/" + (probe != null && probe.getClassLoader() == l) + " twin=" + (probe == null ? "none" : probe.getMethod("twin").invoke(null));
             } catch (Throwable e) {
                 return String.valueOf(e instanceof java.lang.reflect.InvocationTargetException ? e.getCause() : e);
             }
@@ -7380,7 +7629,10 @@ public class Main extends Activity {
                     }
                     String process = "?";
                     for (android.app.ActivityManager.RunningAppProcessInfo p : ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getRunningAppProcesses())
-                        if (p.pid == android.os.Process.myPid()) process = p.processName;
+                        if (p.pid == android.os.Process.myPid()) process = p.processName + (p.uid == android.os.Process.myUid() ? "" : " of uid " + p.uid);
+                    android.app.ActivityManager.RunningAppProcessInfo state = new android.app.ActivityManager.RunningAppProcessInfo();
+                    android.app.ActivityManager.getMyMemoryState(state);
+                    if (state.pid != android.os.Process.myPid() || state.uid != android.os.Process.myUid()) process += " in a state of uid " + state.uid;
                     reply.writeString("process=" + process + " marker=" + sMarker + " loader=" + Elsewhere.class.getClassLoader().getClass().getSimpleName()
                             + " application=" + (getApplication() != null));
                     return true;
@@ -7596,6 +7848,104 @@ public class Main extends Activity {
                 @Override public void onServiceDisconnected(android.content.ComponentName name) {}
             };
             return bindService(new android.content.Intent(this, Bound.class), conn, BIND_AUTO_CREATE);
+        });
+    }
+
+    /** A service that writes down its life: made, bound for an intent, let go of, bound for it again, started, destroyed. */
+    public static final class Lived extends android.app.Service {
+        static final java.util.List<String> life = java.util.Collections.synchronizedList(new java.util.ArrayList<>());
+        @Override public void onCreate() { life.add("made"); }
+        @Override public android.os.IBinder onBind(android.content.Intent i) { life.add("bind " + i.getAction()); return new android.os.Binder(); }
+        @Override public boolean onUnbind(android.content.Intent i) { life.add("unbind " + i.getAction()); return true; }
+        @Override public void onRebind(android.content.Intent i) { life.add("rebind " + i.getAction()); }
+        @Override public int onStartCommand(android.content.Intent i, int flags, int id) { life.add("start"); return START_NOT_STICKY; }
+        @Override public void onDestroy() { life.add("destroyed"); }
+    }
+    /** A connection that writes down what it hears, and on which thread. */
+    private static final class Hearing implements android.content.ServiceConnection {
+        final StringBuffer heard = new StringBuffer();
+        volatile android.os.IBinder binder;
+        volatile Thread on;
+        @Override public void onServiceConnected(android.content.ComponentName n, android.os.IBinder b) { heard.append('c'); binder = b; on = Thread.currentThread(); }
+        @Override public void onServiceDisconnected(android.content.ComponentName n) { heard.append('d'); }
+        @Override public void onBindingDied(android.content.ComponentName n) { heard.append('x'); }
+    }
+    private static String lived() {
+        android.os.SystemClock.sleep(50);
+        final java.util.concurrent.CountDownLatch idle = new java.util.concurrent.CountDownLatch(1);
+        // (what the calls posted, and what that posted)
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> new android.os.Handler(android.os.Looper.getMainLooper()).post(idle::countDown));
+        try { idle.await(600, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { /* (as it is) */ }   // (behind the steps that follow)
+        synchronized (Lived.life) {
+            String s = String.join(", ", Lived.life);
+            Lived.life.clear();
+            return s;
+        }
+    }
+
+    /**
+     * The app's service bound as Android binds one: onBind once for an intent, whatever its extras, whose binder each connection
+     * gets, and once more for another intent; onUnbind as the last connection of an intent goes, onRebind for the next where that
+     * answered true; destroyed with the last of all. One let go of at once is told nothing, though the service lived for it. One
+     * without BIND_AUTO_CREATE makes no service: it hears of the one that is started, and of its end. A connection bound twice is
+     * told once; one bound with an executor hears on it.
+     */
+    private void serviceBindings() {
+        step("service-bindings", () -> {
+            new Thread(() -> {
+                final Hearing a = new Hearing(), b = new Hearing(), c = new Hearing(), d = new Hearing(), e = new Hearing(), f = new Hearing(), g = new Hearing(), h = new Hearing();
+                final android.content.Intent one = new android.content.Intent("one", null, this, Lived.class), two = new android.content.Intent("two", null, this, Lived.class);
+                StringBuilder wrong = new StringBuilder();
+                java.util.function.BiConsumer<String, Boolean> check = (what, ok) -> { if (!ok) wrong.append(' ').append(what); };
+                boolean asked = bindService(one, a, BIND_AUTO_CREATE) & bindService(new android.content.Intent(one).putExtra("x", 1), b, BIND_AUTO_CREATE) & bindService(two, c, BIND_AUTO_CREATE);
+                String was = lived();
+                check.accept("bound:" + was, asked && "made, bind one, bind two".equals(was) && a.binder != null && a.binder == b.binder && c.binder != null && c.binder != a.binder);
+                unbindService(a);
+                was = lived();
+                check.accept("one-of-two-gone:" + was, was.isEmpty());
+                unbindService(b);
+                was = lived();
+                check.accept("both-gone:" + was, "unbind one".equals(was));
+                bindService(one, d, BIND_AUTO_CREATE);
+                was = lived();
+                check.accept("again:" + was, "rebind one".equals(was) && d.binder == a.binder);
+                unbindService(d);
+                unbindService(c);
+                was = lived();
+                check.accept("all-gone:" + was, "unbind one, unbind two, destroyed".equals(was));
+                bindService(one, e, BIND_AUTO_CREATE);
+                unbindService(e);
+                was = lived();
+                check.accept("let-go-at-once:" + was + e.heard, "made, bind one, unbind one, destroyed".equals(was) && e.heard.length() == 0);
+                asked = bindService(one, f, 0);
+                was = lived();
+                check.accept("not-made:" + was + f.heard, asked && was.isEmpty() && f.heard.length() == 0);
+                startService(two);
+                was = lived();
+                check.accept("started:" + was + f.heard, "made, bind one, start".equals(was) && "c".contentEquals(f.heard));
+                stopService(two);
+                was = lived();
+                check.accept("stopped:" + was + f.heard, "unbind one, destroyed".equals(was) && "cdx".contentEquals(f.heard));
+                unbindService(f);
+                bindService(one, g, BIND_AUTO_CREATE);
+                bindService(one, g, BIND_AUTO_CREATE);
+                was = lived();
+                check.accept("twice:" + was + g.heard, "made, bind one".equals(was) && "c".contentEquals(g.heard));
+                unbindService(g);
+                was = lived();
+                check.accept("twice-gone:" + was, "unbind one, destroyed".equals(was));
+                final java.util.concurrent.ExecutorService own = java.util.concurrent.Executors.newSingleThreadExecutor(r -> new Thread(r, "service-hearer"));
+                bindService(one, BIND_AUTO_CREATE, own, h);
+                was = lived();
+                android.os.SystemClock.sleep(200);
+                check.accept("executor:" + was + h.heard, h.on != null && "service-hearer".equals(h.on.getName()) && "c".contentEquals(h.heard));
+                unbindService(h);
+                was = lived();
+                check.accept("executor-gone:" + was, "unbind one, destroyed".equals(was));
+                own.shutdown();
+                Log.i("DataTest", "service-bindings-lived " + (wrong.length() == 0 ? "ok" : "FAILED" + wrong));
+            }, "service-binder").start();
+            return true;
         });
     }
 
@@ -8788,6 +9138,88 @@ public class Main extends Activity {
     }
     private static boolean sAnswered;
 
+    /**
+     * How important this app's process is to the system, as it asks itself (ActivityManager's getMyMemoryState, its running
+     * processes, and the system's own getUidImportance and getPackageImportance), and as a listener of its uid's hears it: in
+     * front; out of sight, where the test's C side puts it once the app says so; there with a service started, in the
+     * foreground, out of it, and stopped; and in front again.
+     */
+    public static class Sight extends Activity {
+        private final java.util.List<Integer> heard = new java.util.ArrayList<>();
+        private String said = "";
+
+        @Override
+        protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            new Thread(() -> {
+                try { look((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)); }
+                catch (Throwable t) { Log.i("DataTest", "importance FAILED: " + said + ", " + t); }
+                runOnUiThread(this::finish);
+            }, "importance").start();
+        }
+        private boolean is(android.app.ActivityManager am, int importance) throws Exception {
+            android.app.ActivityManager.RunningAppProcessInfo me = new android.app.ActivityManager.RunningAppProcessInfo();
+            for (int i = 0; i < 4000; i++) {
+                android.app.ActivityManager.getMyMemoryState(me);
+                if (me.importance == importance) break;
+                Thread.sleep(5);
+            }
+            int listed = -1, uid = android.os.Process.myUid();
+            for (android.app.ActivityManager.RunningAppProcessInfo p : am.getRunningAppProcesses()) if (p.pid == android.os.Process.myPid()) listed = p.importance;
+            Object ofUid = am.getClass().getMethod("getUidImportance", int.class).invoke(am, uid);
+            java.lang.reflect.Method ofPackage = am.getClass().getMethod("getPackageImportance", String.class);
+            Object own = ofPackage.invoke(am, getPackageName()), nobody = ofPackage.invoke(am, "com.example.nobody");
+            said += " " + me.importance + (listed == me.importance && ofUid.equals(listed) && own.equals(listed) && nobody.equals(1000) ? "" : "/" + listed + "/" + ofUid + "/" + own + "/" + nobody);
+            return me.importance == importance;
+        }
+        private void look(android.app.ActivityManager am) throws Exception {
+            Class<?> type = Class.forName("android.app.ActivityManager$OnUidImportanceListener");
+            Object l = java.lang.reflect.Proxy.newProxyInstance(getClassLoader(), new Class<?>[] { type }, (p, m, a) -> {
+                if (!"onUidImportance".equals(m.getName())) return "toString".equals(m.getName()) ? "the listener" : null;
+                synchronized (heard) { if ((Integer) a[0] == android.os.Process.myUid()) heard.add((Integer) a[1]); }
+                return null;
+            });
+            java.lang.reflect.Method add = am.getClass().getMethod("addOnUidImportanceListener", type, int.class), remove = am.getClass().getMethod("removeOnUidImportanceListener", type);
+            add.invoke(am, l, 200);
+            boolean twice = true, gone = true;
+            try { add.invoke(am, l, 200); } catch (java.lang.reflect.InvocationTargetException e) { twice = !(e.getCause() instanceof IllegalArgumentException); }
+            boolean ok = is(am, 100);
+            Log.i("DataTest", "importance out of sight now");
+            ok &= is(am, 400) & heard(1);
+            android.content.Intent plays = new android.content.Intent(this, Plays.class);
+            startService(plays);
+            ok &= is(am, 300);
+            for (int i = 0; i < 4000 && Plays.now == null; i++) Thread.sleep(5);
+            android.app.Notification n = new android.app.Notification.Builder(this).setContentTitle("plays").build();
+            Plays.now.startForeground(1, n, android.content.pm.ServiceInfo.FOREGROUND_SERVICE_TYPE_MEDIA_PLAYBACK);
+            int kind = Plays.now.getForegroundServiceType();
+            ok &= is(am, 125) & heard(2);
+            Plays.now.stopForeground(true);
+            kind = kind * 10 + Plays.now.getForegroundServiceType();
+            ok &= is(am, 300) & heard(3);
+            stopService(plays);
+            ok &= is(am, 400);
+            Log.i("DataTest", "importance in front now");
+            ok &= is(am, 100) & heard(4);
+            remove.invoke(am, l);
+            try { remove.invoke(am, l); } catch (java.lang.reflect.InvocationTargetException e) { gone = !(e.getCause() instanceof IllegalArgumentException); }
+            ok &= "[400, 125, 300, 100]".equals(heard.toString()) && !twice && !gone && kind == 20;
+            Log.i("DataTest", "importance " + (ok ? "ok" : "FAILED") + ":" + said + "; heard " + heard + ", added twice " + twice + ", removed twice " + gone + ", types " + kind);
+        }
+        private boolean heard(int n) throws InterruptedException {
+            for (int i = 0; i < 2000; i++) {
+                synchronized (heard) { if (heard.size() >= n) return true; }
+                Thread.sleep(5);
+            }
+            return false;
+        }
+    }
+    public static final class Plays extends android.app.Service {
+        static volatile Plays now;
+        @Override public int onStartCommand(android.content.Intent i, int flags, int id) { now = this; return START_NOT_STICKY; }
+        @Override public android.os.IBinder onBind(android.content.Intent i) { return null; }
+    }
+
     /* The step window-token's other half: the activity's own window has its token as its views are attached (androidx.window). */
     @Override
     public void onAttachedToWindow() {
@@ -8815,6 +9247,14 @@ public class Main extends Activity {
         if (sScreens == 2) {
             sScreens = 3;
             startActivity(new android.content.Intent("android.settings.SYNC_SETTINGS").putExtra("account_types", new String[] { "megler.test.none" }));
+            return;
+        }
+        if (sScreens == 3) {
+            /* (As Android 9's Settings opens it at Files received via Bluetooth.) */
+            sScreens = 4;
+            startActivity(new android.content.Intent("com.android.bluetooth.action.TransferHistory")
+                .setFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                .putExtra("direction", 1).putExtra("android.btopp.intent.extra.SHOW_ALL", true));
             return;
         }
         if (!sAnswered) return;
@@ -10866,12 +11306,13 @@ public class Main extends Activity {
             return back == f && range != null && range.startsWith("at ") && range.contains("14:53") && range.contains("15:38")
                     && plain != null && !plain.isEmpty() && duration != null && duration.toString().length() > 0;
         });
-        // A size as Android 9's Formatter words it, as LibChecker's app details lay it out: formatFileSize with SI or IEC units
+        // A size as Android's Formatter words it, as LibChecker's app details lay it out: formatFileSize with SI or IEC units
         // (with flags it said null, and the details ended on SpannableStringBuilder.append of it, issue #17), its rounding (two
-        // decimals up to 100, one with FLAG_SHORTER below 10, 900 still of the unit below), "" without a context; and a time
-        // rounded up to minutes (null too). The decimal separator is the run's locale's, as String.format's on Android.
+        // decimals up to 100, one with FLAG_SHORTER below 10, 900 still of the unit below), "" without a context; the size in
+        // parts, as Android's Settings lays it out; and a time in short, and rounded up to minutes (null too). In the language
+        // of the run (the words were English in every one: "15,25 GB" over a Russian screen's rows of "0,00 ГБ").
         step("format-file-size", () -> {
-            char point = java.text.DecimalFormatSymbols.getInstance().getDecimalSeparator();
+            final boolean russian = "ru".equals(java.util.Locale.getDefault().getLanguage());
             // (The flags and the forms that take them are hidden API, which LibChecker compiles against: reached by reflection.)
             Class<?> f = android.text.format.Formatter.class;
             java.lang.reflect.Method flagged = f.getMethod("formatFileSize", Context.class, long.class, int.class);
@@ -10881,11 +11322,24 @@ public class Main extends Activity {
                     bytes = android.text.format.Formatter.formatFileSize(this, 900L),
                     shorter = android.text.format.Formatter.formatShortFileSize(this, 12345678L),
                     none = android.text.format.Formatter.formatFileSize(null, 5L),
-                    minutes = (String) f.getMethod("formatShortElapsedTimeRoundingUpToMinutes", Context.class, long.class).invoke(null, this, 30000L);
+                    minutes = (String) f.getMethod("formatShortElapsedTimeRoundingUpToMinutes", Context.class, long.class).invoke(null, this, 30000L),
+                    large = android.text.format.Formatter.formatFileSize(this, 2500000000000000L), less = android.text.format.Formatter.formatFileSize(this, -1234567L);
+            java.lang.reflect.Method elapsed = f.getMethod("formatShortElapsedTime", Context.class, long.class);
+            String times = elapsed.invoke(null, this, 26 * 3600000L) + "; " + elapsed.invoke(null, this, 50 * 3600000L) + "; " + elapsed.invoke(null, this, 65000L) + "; " + elapsed.invoke(null, this, 5000L);
+            Object parts = f.getMethod("formatBytes", android.content.res.Resources.class, long.class, int.class).invoke(null, getResources(), 15250000000L,
+                    f.getField("FLAG_SI_UNITS").getInt(null) | f.getField("FLAG_CALCULATE_ROUNDED").getInt(null));
+            String apart = parts.getClass().getField("value").get(parts) + "|" + parts.getClass().getField("units").get(parts) + "|" + parts.getClass().getField("roundedBytes").getLong(parts);
             CharSequence shown = new android.text.SpannableStringBuilder("Size: ").append(two);
-            detail = "si=" + si + " two=" + two + " iec=" + iec + " zero=" + zero + " bytes=" + bytes + " shorter=" + shorter + " none=[" + none + "] minutes=" + minutes + " shown=" + shown;
-            return ("1" + point + "23 MB").equals(si) && ("12" + point + "35 MB").equals(two) && ("1" + point + "50 kB").equals(iec) && "0 B".equals(zero)
-                    && "900 B".equals(bytes) && "12 MB".equals(shorter) && "".equals(none) && "1 min".equals(minutes) && shown.toString().equals("Size: " + two);
+            long from = System.nanoTime();
+            for (int i = 0; i < 100; i++) android.text.format.Formatter.formatFileSize(this, 1234567L + i * 7654321L);
+            long each = (System.nanoTime() - from) / 100000;
+            String all = si + "; " + two + "; " + iec + "; " + zero + "; " + bytes + "; " + shorter + "; " + large + "; " + less + "; " + minutes + "; " + times + "; " + apart;
+            // (ICU's spaces may be no-break ones, and its minus a sign of its own. The Russian times have their dots in Android 9's ICU.)
+            String said = all.replace('\u00a0', ' ').replace('\u202f', ' ').replace('\u2212', '-').replace("\u200e", "");
+            detail = said + "; without a context [" + none + "]; " + each + " us each";
+            return "".equals(none) && shown.toString().equals("Size: " + two) && said.equals(russian
+                    ? "1,23 МБ; 12,35 МБ; 1,50 кБ; 0 Б; 900 Б; 12 МБ; 2,50 ПБ; -1,23 МБ; 1 мин.; 1 дн. 2 ч.; 2 дн.; 1 мин. 5 с.; 5 с.; 15,25|ГБ|15250000000"
+                    : "1.23 MB; 12.35 MB; 1.50 kB; 0 B; 900 B; 12 MB; 2.50 PB; -1.23 MB; 1 min; 1 day, 2 hr; 2 days; 1 min, 5 sec; 5 sec; 15.25|GB|15250000000");
         });
         // Android's FloatMath, gone from the SDK since API 23 and still in Android 9's framework, where cocos2d-x 2.x sizes its
         // labels' bitmaps with its ceil (Metal Slug 3's buttons had no text: the stub answered 0). By reflection, as the SDK
@@ -11635,7 +12089,7 @@ public class Main extends Activity {
             c.putInt(1).putInt(2).putInt(3).putInt(4).putInt(0);
             c.putInt(3).putInt(6).putInt(3).putInt(6);
             for (int i = 0; i < 9; i++) c.putInt(1);
-            android.graphics.drawable.NinePatchDrawable nine = new android.graphics.drawable.NinePatchDrawable(getResources(), new android.graphics.NinePatch(b, c.array(), null));
+            android.graphics.drawable.NinePatchDrawable nine = new android.graphics.drawable.NinePatchDrawable(getResources(), b, c.array(), new android.graphics.Rect(1, 3, 2, 4), null);
             android.graphics.drawable.Drawable nc = nine.getConstantState() != null ? nine.getConstantState().newDrawable(getResources()) : null;
             android.graphics.Rect pad = new android.graphics.Rect(), padCopy = new android.graphics.Rect();
             boolean patched = false;
@@ -11885,6 +12339,10 @@ public class Main extends Activity {
             android.system.Os.pwrite(fd, data, 0, data.length, 100);
             android.system.Os.pread(fd, back, 0, back.length, 100);
             long size = android.system.Os.fstat(fd).st_size;
+            // (A write past its end makes it longer, as any file: a stream's writes would go round for ever.)
+            android.system.Os.lseek(fd, 0, android.system.OsConstants.SEEK_END);
+            new java.io.FileOutputStream(fd).write(data);
+            boolean longer = android.system.Os.fstat(fd).st_size == size + data.length;
             android.system.Os.close(fd);
             int badFlag = 0;
             try {
@@ -11892,8 +12350,8 @@ public class Main extends Activity {
             } catch (java.lang.reflect.InvocationTargetException e) {
                 if (e.getCause() instanceof android.system.ErrnoException) badFlag = ((android.system.ErrnoException) e.getCause()).errno;
             }
-            detail = "size " + size + ", read back " + new String(back, "UTF-8") + ", bad flag errno " + badFlag;
-            return size == 4096 && java.util.Arrays.equals(data, back) && badFlag == android.system.OsConstants.EINVAL;
+            detail = "size " + size + ", read back " + new String(back, "UTF-8") + ", longer " + longer + ", bad flag errno " + badFlag;
+            return size == 4096 && java.util.Arrays.equals(data, back) && longer && badFlag == android.system.OsConstants.EINVAL;
         });
         // Android 13's SystemCleaner and Java 9's java.lang.ref.Cleaner, which Android 9's libcore has not (the libcore
         // overlay): OpenBubbles ended on SystemCleaner's NoClassDefFoundError. A cleaner's action runs once, at clean() or
@@ -15615,6 +16073,63 @@ public class Main extends Activity {
         });
     }
 
+    /*
+     * A frame goes through the window's views once, as Android's does: a view's animation takes one step in it, also where the
+     * display lists above the animated view are recorded in that frame with its parent's -- here a listener asks for all three
+     * before every frame. The parent's list was recorded with theirs and once more after them: the animation went two steps on
+     * in the frame, and one that ended there was over, its view drawn whole, before its listener was told.
+     */
+    private void animationFrames() {
+        step("animation-frames", () -> {
+            final int[] drawn = new int[1], most = new int[1], frames = new int[1], whole = new int[1], rounds = new int[1];
+            final android.view.View fading = new android.view.View(this);
+            fading.setBackgroundColor(0xff664499);
+            final android.view.animation.AlphaAnimation fade = new android.view.animation.AlphaAnimation(1f, 0f);
+            final android.widget.FrameLayout stage = new android.widget.FrameLayout(this) {
+                @Override protected boolean drawChild(android.graphics.Canvas c, android.view.View child, long time) {
+                    boolean more = super.drawChild(c, child, time);
+                    if (++drawn[0] > most[0]) most[0] = drawn[0];
+                    if (fade.hasEnded() && child.getVisibility() == android.view.View.VISIBLE && child.getAnimation() == null) whole[0]++;
+                    return more;
+                }
+            };
+            final android.widget.FrameLayout middle = new android.widget.FrameLayout(this), outer = new android.widget.FrameLayout(this);
+            stage.addView(fading, new android.widget.FrameLayout.LayoutParams(20, 20));
+            middle.addView(stage, new android.widget.FrameLayout.LayoutParams(30, 30));
+            outer.addView(middle, new android.widget.FrameLayout.LayoutParams(40, 40));
+            final android.view.ViewGroup window = (android.view.ViewGroup) text.getParent();
+            window.addView(outer, new android.view.ViewGroup.LayoutParams(40, 40));
+            final android.view.ViewTreeObserver.OnPreDrawListener before = () -> {
+                drawn[0] = 0;
+                frames[0]++;
+                outer.invalidate();
+                middle.invalidate();
+                stage.invalidate();
+                return true;
+            };
+            fade.setDuration(60);
+            fade.setAnimationListener(new android.view.animation.Animation.AnimationListener() {
+                @Override public void onAnimationStart(android.view.animation.Animation a) {}
+                @Override public void onAnimationRepeat(android.view.animation.Animation a) {}
+                @Override public void onAnimationEnd(android.view.animation.Animation a) {
+                    if (++rounds[0] < 3) { fading.startAnimation(fade); return; }
+                    fading.setVisibility(android.view.View.GONE);
+                    // (A frame more, for what comes after the end.)
+                    outer.postDelayed(() -> {
+                        outer.getViewTreeObserver().removeOnPreDrawListener(before);
+                        Log.i("DataTest", "animation-frames steps in a frame: " + most[0] + ", drawn whole: " + whole[0] + ", frames seen: " + (frames[0] > 6));
+                        window.removeView(outer);
+                    }, 100);
+                }
+            });
+            outer.post(() -> {
+                outer.getViewTreeObserver().addOnPreDrawListener(before);
+                fading.startAnimation(fade);
+            });
+            return true;
+        });
+    }
+
     /* Each animation of the set as "duration+start offset", and whether the first fills after. */
     private static String lengths(android.view.animation.AnimationSet s) {
         StringBuilder b = new StringBuilder();
@@ -17665,24 +18180,73 @@ public class Main extends Activity {
     private void nightStyles() {
         step("night-styles", () -> {
             int was = getResources().getConfiguration().uiMode;
+            // (The platform's own themes of Settings' dialogs, no part of the SDK: Theme.DeviceDefault.Settings.Dialog.Alert and .Dialog.NoActionBar.)
+            int alert = 0x010303CC, plain = 0x010303CD, text = android.R.attr.colorForeground;
             int day = probeForeground(), dayBackground = settingsAttr(android.R.attr.colorBackground), dayLight = settingsAttr(android.R.attr.windowLightStatusBar);
+            String dialogs = Integer.toHexString(attrOf(alert, text)) + " " + Integer.toHexString(attrOf(plain, text));
             uiModeNow(android.content.res.Configuration.UI_MODE_TYPE_NORMAL | android.content.res.Configuration.UI_MODE_NIGHT_YES);
             int night = probeForeground(), nightBackground = settingsAttr(android.R.attr.colorBackground), nightLight = settingsAttr(android.R.attr.windowLightStatusBar);
+            dialogs += ", by night " + Integer.toHexString(attrOf(alert, text)) + " " + Integer.toHexString(attrOf(plain, text));
             uiModeNow(was);
             int back = probeForeground(), backBackground = settingsAttr(android.R.attr.colorBackground);
+            dialogs += ", back " + Integer.toHexString(attrOf(alert, text)) + " " + Integer.toHexString(attrOf(plain, text));
             detail = "uiMode 0x" + Integer.toHexString(was) + ": ProbeTheme's foreground " + Integer.toHexString(day) + ", by night " + Integer.toHexString(night)
                     + ", back " + Integer.toHexString(back) + "; Theme.DeviceDefault.Settings' background " + Integer.toHexString(dayBackground)
-                    + " light status bar " + dayLight + ", by night " + Integer.toHexString(nightBackground) + " " + nightLight + ", back " + Integer.toHexString(backBackground);
+                    + " light status bar " + dayLight + ", by night " + Integer.toHexString(nightBackground) + " " + nightLight + ", back " + Integer.toHexString(backBackground)
+                    + "; its dialogs' foreground " + dialogs;
             return (was & android.content.res.Configuration.UI_MODE_NIGHT_MASK) != android.content.res.Configuration.UI_MODE_NIGHT_YES
                     && day == 0xFF111111 && night == 0xFF222222 && back == day
                     && dayBackground == 0xFFFAFAFA && dayLight != 0 && dayLight != 0x0BAD0BAD && nightBackground == 0xFF21272B && nightLight == 0
-                    && backBackground == dayBackground;
+                    && backBackground == dayBackground
+                    && dialogs.equals("ff000000 ff000000, by night ffffffff ffffffff, back ff000000 ff000000");
         });
     }
+    /*
+     * What Android's own Settings draws in black for a light screen alone, by night (megler: Resources.nightIcon): an icon of black
+     * paths takes the theme's colour of icons, a line of black the text's at 12 %; an icon and a line of another colour stay.
+     */
+    private void nightIcons() {
+        step("night-icons", () -> {
+            android.content.res.Resources r = getResources();
+            java.lang.reflect.Method night = android.content.res.Resources.class.getDeclaredMethod("nightIcon", android.graphics.drawable.Drawable.class, android.content.res.Resources.Theme.class);
+            night.setAccessible(true);
+            android.content.res.Resources.Theme dark = r.newTheme();
+            dark.applyStyle(android.R.style.Theme_DeviceDefault, true);
+            android.graphics.drawable.Drawable arrow = r.getDrawable(R.drawable.night_arrow, null), icon = r.getDrawable(R.drawable.night_icon, null),
+                    orange = r.getDrawable(R.drawable.thumb_icon, null);
+            String before = middle(arrow) + " " + middle(icon) + " " + middle(orange);
+            night.invoke(null, arrow, dark);
+            night.invoke(null, icon, dark);
+            night.invoke(null, orange, dark);
+            String off = middle(icon);
+            for (android.graphics.drawable.Drawable d : new android.graphics.drawable.Drawable[] { arrow, icon, orange }) d.setState(new int[] { android.R.attr.state_enabled });
+            String after = middle(arrow) + " " + middle(icon) + " " + middle(orange);
+            android.graphics.drawable.GradientDrawable line = new android.graphics.drawable.GradientDrawable(), blue = new android.graphics.drawable.GradientDrawable(),
+                    none = new android.graphics.drawable.GradientDrawable();
+            line.setColor(0x64000000);
+            blue.setColor(0x640000ff);
+            night.invoke(null, line, dark);
+            night.invoke(null, blue, dark);
+            night.invoke(null, none, dark);
+            String lines = Integer.toHexString(line.getColor().getDefaultColor()) + " " + Integer.toHexString(blue.getColor().getDefaultColor()) + " " + none.getColor();
+            detail = "the icons " + before + ", by night " + after + ", one of a row that is off " + off + "; the lines by night " + lines;
+            // (The dark theme's icons are white at 70 %, and at 30 % where the view they are in is not enabled. A tint leaves a path no
+            // stronger than it is: the arrow's black at 54 % is white at 54 %.)
+            return before.equals("8a000000 ff000000 ffff8000") && after.equals("8affffff b3ffffff ffff8000") && off.equals("4dffffff") && lines.equals("1fffffff 640000ff null");
+        });
+    }
+    /* The colour in the middle of a drawable drawn 24 pixels wide and high over nothing. */
+    private static String middle(android.graphics.drawable.Drawable d) {
+        android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(24, 24, android.graphics.Bitmap.Config.ARGB_8888);
+        d.setBounds(0, 0, 24, 24);
+        d.draw(new android.graphics.Canvas(b));
+        return Integer.toHexString(b.getPixel(12, 12));
+    }
     /* An attribute's value in a theme of the platform's Theme.DeviceDefault.Settings made now. */
-    private int settingsAttr(int attr) {
+    private int settingsAttr(int attr) { return attrOf(android.R.style.Theme_DeviceDefault_Settings, attr); }
+    private int attrOf(int style, int attr) {
         android.content.res.Resources.Theme t = getResources().newTheme();
-        t.applyStyle(android.R.style.Theme_DeviceDefault_Settings, true);
+        t.applyStyle(style, true);
         android.util.TypedValue v = new android.util.TypedValue();
         return t.resolveAttribute(attr, v, true) ? v.data : 0x0BAD0BAD;
     }
@@ -17999,7 +18563,8 @@ public class Main extends Activity {
                 public android.graphics.PointF get(Object o) { return at[0]; }
                 public void set(Object o, android.graphics.PointF p) { at[0] = p; }
             };
-            android.animation.ObjectAnimator along = android.animation.ObjectAnimator.ofObject(new Object(), point, (android.animation.TypeConverter<android.graphics.PointF, android.graphics.PointF>) null, path);
+            final Object target = new Object();      /* (an animator holds its target weakly) */
+            android.animation.ObjectAnimator along = android.animation.ObjectAnimator.ofObject(target, point, (android.animation.TypeConverter<android.graphics.PointF, android.graphics.PointF>) null, path);
             along.setInterpolator(new android.view.animation.LinearInterpolator());
             along.setDuration(1000);
             along.setCurrentFraction(0.5f);
@@ -18011,7 +18576,7 @@ public class Main extends Activity {
             android.animation.TypeConverter<android.graphics.PointF, Float> toX = new android.animation.TypeConverter<android.graphics.PointF, Float>(android.graphics.PointF.class, Float.class) {
                 public Float convert(android.graphics.PointF p) { return p.x; }
             };
-            android.animation.ObjectAnimator converted = android.animation.ObjectAnimator.ofPropertyValuesHolder(new Object(),
+            android.animation.ObjectAnimator converted = android.animation.ObjectAnimator.ofPropertyValuesHolder(target,
                     android.animation.PropertyValuesHolder.ofObject(xp, toX, path));
             converted.setInterpolator(new android.view.animation.LinearInterpolator());
             converted.setDuration(1000);
@@ -18028,7 +18593,7 @@ public class Main extends Activity {
                      ", eased " + eased;
             return points.length == 9 && Math.abs(points[3] - 2 / 3f) < 1e-4 && points[4] == 100 && points[5] == 0 && points[6] == 1 && points[8] == 50 &&
                    along != null && at[0] != null && Math.abs(at[0].x - 75) < 0.01 && at[0].y == 0 && Math.abs(x[0] - 37.5f) < 0.01 && !hadValue && k.hasValue() &&
-                   k.getType() == String.class && Math.abs(eased - 0.8f) < 1e-4;
+                   k.getType() == String.class && Math.abs(eased - 0.8f) < 1e-4 && along.getTarget() == target;
         });
     }
 
@@ -18055,7 +18620,7 @@ public class Main extends Activity {
         });
     }
 
-    /* Intent.normalizeMimeType, toURI and the typed array extra of Android 13 (by reflection). */
+    /* Intent.normalizeMimeType, toURI and the typed array extra of Android 13 (by reflection); one filled in from another, and one as a key. */
     private void intentMembers() {
         step("intent-members", () -> {
             android.content.Intent i = new android.content.Intent("megler.test.ACTION");
@@ -18063,10 +18628,123 @@ public class Main extends Activity {
             Object[] rects = (Object[]) android.content.Intent.class.getMethod("getParcelableArrayExtra", String.class, Class.class).invoke(i, "rects", android.graphics.Rect.class);
             String mime = android.content.Intent.normalizeMimeType(" Text/HTML; charset=UTF-8");
             @SuppressWarnings("deprecation") String uri = i.toURI();
-            detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects);
-            return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0]);
+            android.content.Intent own = new android.content.Intent("megler.test.OWN").putExtra("v", 1).putExtra("own", 2);
+            android.content.Intent other = new android.content.Intent("megler.test.OTHER").setDataAndType(android.net.Uri.parse("megler:x"), "text/plain").addCategory("megler.test.CATEGORY")
+                    .setClassName("megler.test.other", "Main").setPackage("megler.test.other").setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK).putExtra("v", 3).putExtra("more", 4);
+            int changed = own.fillIn(other, 0);
+            String filled = own.getAction() + " " + own.getData() + " " + own.getType() + " " + own.getCategories() + " " + own.getPackage() + " " + own.getComponent() + " "
+                    + Integer.toHexString(own.getFlags()) + " " + own.getIntExtra("v", 0) + "/" + own.getIntExtra("own", 0) + "/" + own.getIntExtra("more", 0) + " " + changed;
+            changed = own.fillIn(other, android.content.Intent.FILL_IN_ACTION | android.content.Intent.FILL_IN_COMPONENT);
+            filled += "; " + own.getAction() + " " + own.getComponent().flattenToShortString() + " " + changed;
+            android.content.Intent.FilterComparison key = new android.content.Intent.FilterComparison(new android.content.Intent("megler.test.KEY").putExtra("v", 1)),
+                    same = new android.content.Intent.FilterComparison(new android.content.Intent("megler.test.KEY")), not = new android.content.Intent.FilterComparison(i);
+            boolean keys = key.equals(same) && key.hashCode() == same.hashCode() && !key.equals(not) && not.getIntent() == i;
+            android.content.Intent selects = new android.content.Intent("megler.test.SELECTS");
+            selects.setSelector(new android.content.Intent("megler.test.SELECTED"));
+            selects.setSourceBounds(new android.graphics.Rect(5, 6, 7, 8));
+            android.content.Intent copy = (android.content.Intent) selects.clone();
+            selects.getSelector().setAction("megler.test.LATER");
+            selects.getSourceBounds().left = 9;
+            filled += "; copied " + (copy.getSelector() == null ? null : copy.getSelector().getAction()) + " " + (copy.getSourceBounds() == null ? null : copy.getSourceBounds().flattenToString());
+            detail = "mime " + mime + ", uri " + uri + ", rects " + Arrays.toString(rects) + ", filled " + filled + ", keys " + keys;
+            return "text/html".equals(mime) && uri != null && uri.equals(i.toUri(0)) && rects != null && rects.length == 1 && new android.graphics.Rect(1, 2, 3, 4).equals(rects[0])
+                    && keys && ("megler.test.OWN megler:x text/plain [megler.test.CATEGORY] megler.test.other null 10000000 1/2/4 " + (2 | 4 | 16) + "; megler.test.OTHER megler.test.other/Main " + (1 | 8) + "; copied megler.test.SELECTED 5 6 7 8").equals(filled);
         });
     }
+
+    /* An intent as a URI, both ways: the three forms, each part of one and what is not taken of a page's. */
+    private void intentUris() {
+        step("intent-uris", () -> {
+            final int INTENT = android.content.Intent.URI_INTENT_SCHEME, APP = android.content.Intent.URI_ANDROID_APP_SCHEME;
+            StringBuilder bad = new StringBuilder();
+            android.net.Uri page = android.net.Uri.parse("https://megler.example/a%20b?c=d#e");
+            android.content.Intent main = new android.content.Intent(android.content.Intent.ACTION_MAIN), view = new android.content.Intent(android.content.Intent.ACTION_VIEW, page);
+            uri(bad, "main", main.toUri(INTENT), "intent:#Intent;action=android.intent.action.MAIN;end");
+            uri(bad, "main, plain", main.toUri(0), "#Intent;action=android.intent.action.MAIN;end");
+            uri(bad, "nothing", new android.content.Intent().toUri(0), "");
+            uri(bad, "view, plain", view.toUri(0), "https://megler.example/a%20b?c=d#e");
+            uri(bad, "view", view.toUri(INTENT), "intent://megler.example/a%20b?c=d#e#Intent;scheme=https;end");
+            view.setPackage("megler.test.uri");
+            uri(bad, "app", view.toUri(APP), "android-app://megler.test.uri/https/megler.example/a%20b?c=d#e");
+            uri(bad, "app's start", new android.content.Intent(android.content.Intent.ACTION_MAIN).setPackage("megler.test.uri").toUri(APP), "android-app://megler.test.uri");
+            android.content.Intent all = new android.content.Intent("megler.test.A;B=C").setDataAndType(android.net.Uri.parse("megler:x/y"), "text/plain").addCategory("megler.test.CATEGORY")
+                    .setClassName("megler.test.uri", "megler.test.uri.Main").setFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK | 3);
+            all.setSourceBounds(new android.graphics.Rect(1, -2, 3, 4));
+            uri(bad, "each part", all.toUri(INTENT), "intent:x/y#Intent;scheme=megler;action=megler.test.A%3BB%3DC;category=megler.test.CATEGORY;type=text/plain;launchFlags=0x10000003;"
+                    + "component=megler.test.uri/.Main;sourceBounds=1%20-2%203%204;end");
+            all.putExtra("a;b", "c=d;\u0436").putExtra("yes", true).putExtra("byte", (byte) -1).putExtra("char", '\u0436').putExtra("double", 0.5).putExtra("float", 1.5f).putExtra("int", -7)
+               .putExtra("long", 1L << 40).putExtra("short", (short) 300).putExtra("left", new int[] { 1 });
+            android.content.Intent back = android.content.Intent.parseUri(all.toUri(INTENT), INTENT | android.content.Intent.URI_ALLOW_UNSAFE);
+            android.os.Bundle x = back.getExtras();
+            uri(bad, "read again", back.filterEquals(all) + " " + Integer.toHexString(back.getFlags()) + " " + back.getSourceBounds() + " " + x.size() + " " + x.get("a;b") + " " + x.get("yes") + " " + x.get("byte") + " "
+                    + x.get("char") + " " + x.get("double") + " " + x.get("float") + " " + x.get("int") + " " + x.get("long") + " " + x.get("short") + " " + x.get("byte").getClass().getSimpleName()
+                    + x.get("short").getClass().getSimpleName() + x.get("long").getClass().getSimpleName(),
+                    "true 10000003 " + all.getSourceBounds() + " 9 c=d;\u0436 true -1 \u0436 0.5 1.5 -7 1099511627776 300 ByteShortLong");
+            uri(bad, "no grants", Integer.toHexString(android.content.Intent.parseUri(all.toUri(INTENT), INTENT).getFlags()), "10000000");
+            android.content.Intent mail = new android.content.Intent(android.content.Intent.ACTION_MAIN), what = new android.content.Intent(android.content.Intent.ACTION_MAIN).addCategory("megler.test.MAIL");
+            mail.setSelector(what);
+            uri(bad, "selector", mail.toUri(INTENT), "intent:#Intent;action=android.intent.action.MAIN;SEL;action=android.intent.action.MAIN;category=megler.test.MAIL;end");
+            back = android.content.Intent.parseUri(mail.toUri(INTENT), INTENT);
+            uri(bad, "selector read", back.getCategories() + " " + (back.getSelector() == null ? null : back.getSelector().getCategories()), "null [megler.test.MAIL]");
+            for (String[] t : new String[][] {
+                    { "intent://scan/#Intent;scheme=zxing;package=megler.test.uri;S.browser_fallback_url=https%3A%2F%2Fa.example%2F;end", "android.intent.action.VIEW zxing://scan/ megler.test.uri" },
+                    { "android-app://megler.test.uri", "android.intent.action.MAIN null megler.test.uri" },
+                    { "android-app://megler.test.uri/https/megler.example/a/b?c=d", "android.intent.action.VIEW https://megler.example/a/b?c=d megler.test.uri" },
+                    { "android-app://megler.test.uri/https/megler.example#Intent;action=megler.test.A;end", "megler.test.A https://megler.example megler.test.uri" },
+                    { "android-app://megler.test.uri/megler", "android.intent.action.VIEW megler: megler.test.uri" },
+                    { "https://megler.example/#part", "android.intent.action.VIEW https://megler.example/#part null" },
+                    { "market://details?id=a#Intent;package=megler.test.uri;end", "android.intent.action.VIEW market://details?id=a#Intent;package=megler.test.uri;end null" } }) {
+                android.content.Intent i = android.content.Intent.parseUri(t[0], INTENT);
+                uri(bad, t[0], i.getAction() + " " + i.getData() + " " + i.getPackage(), t[1]);
+            }
+            uri(bad, "without the scheme asked", String.valueOf(android.content.Intent.parseUri("market://details?id=a#Intent;package=megler.test.uri;end", 0).getPackage()), "megler.test.uri");
+            for (String t : new String[] { "intent:#Intent;action=a", "intent:#Intent;what=a;end", "intent:#Intent;X.a=b;end" }) {
+                try { android.content.Intent.parseUri(t, INTENT); bad.append("; taken: ").append(t); } catch (java.net.URISyntaxException e) { /* as Android */ }
+            }
+            try { new android.content.Intent().toUri(APP); bad.append("; an app's address without a package"); } catch (IllegalArgumentException e) { /* as Android */ }
+            detail = bad.length() == 0 ? "as Android writes and reads them" : bad.substring(2);
+            return bad.length() == 0;
+        });
+    }
+    private static void uri(StringBuilder bad, String what, String got, String wanted) { if (!wanted.equals(got)) bad.append("; ").append(what).append(": ").append(got).append(", not ").append(wanted); }
+
+    /* java.nio's buffers as an app built for Android 14 calls them: what ByteBuffer.position(int) gives back is a ByteBuffer (LaterBuffers, compiled apart). */
+    private void laterBuffers() {
+        step("later-buffers", () -> {
+            detail = LaterBuffers.all();
+            return "8 4 4030201 3 4; 8 4 4030201 3 4; 5 8 5 true 6; 2 8 2 false 3; bc40".equals(detail);
+        });
+    }
+
+    /* A window's features, as PhoneWindow has them: asked for until the content is set, the decor there or not (androidx's splash screen looks at it
+       first, Qt then asks for the action bar), and no action bar with no title, whichever is asked for first and whether by the app or its theme. */
+    private void windowFeatures() {
+        step("window-features", () -> {
+            final int bar = android.view.Window.FEATURE_ACTION_BAR, untitled = android.view.Window.FEATURE_NO_TITLE, progress = android.view.Window.FEATURE_PROGRESS;
+            StringBuilder b = new StringBuilder();
+            android.view.Window w = window(android.R.style.Theme_DeviceDefault_NoActionBar);
+            w.getDecorView();
+            b.append("untitled ").append(w.requestFeature(bar)).append(w.hasFeature(bar)).append(w.hasFeature(untitled));
+            w = window(android.R.style.Theme_DeviceDefault_NoActionBar);
+            b.append("; asked ").append(w.requestFeature(bar)).append(w.hasFeature(bar));
+            w.getDecorView();
+            b.append(w.hasFeature(bar));
+            w = window(android.R.style.Theme_DeviceDefault);
+            w.getDecorView();
+            b.append("; barred ").append(w.hasFeature(bar)).append(w.requestFeature(bar)).append(w.requestFeature(untitled)).append(w.hasFeature(bar)).append(w.requestFeature(bar));
+            w = window(android.R.style.Theme_DeviceDefault);
+            w.addContentView(new android.view.View(this), new android.view.ViewGroup.LayoutParams(1, 1));
+            b.append("; added ").append(w.requestFeature(progress));
+            w.setContentView(new android.view.View(this));
+            Object after;
+            try { after = w.requestFeature(progress); } catch (RuntimeException e) { after = e; }
+            b.append("; set ").append(after);
+            detail = b.toString();
+            return ("untitled falsefalsetrue; asked truetruefalse; barred truetruetruefalsefalse; added true; "
+                + "set android.util.AndroidRuntimeException: requestFeature() must be called before adding content").equals(detail);
+        });
+    }
+    private android.view.Window window(int theme) { return new android.app.Dialog(this, theme).getWindow(); }
 
     /* The time zone data's version (hidden TimeUtils.getTimeZoneDatabaseVersion), as Android's: "2018e" and the like. */
     private void tzdataVersion() {
@@ -18149,6 +18827,23 @@ public class Main extends Activity {
             detail = "extras " + (e == null ? "null" : e.keySet());
             return e != null && "1".equals(e.getString("megler.first")) && "2".equals(e.getString("megler.more"));
         });
+        // What a notification was given, as its own app reads it back (Notifications.java; report 332).
+        step("notification-fields", () -> (detail = Notifications.all(this)).isEmpty());
+        // Members of Android's classes that real apps' code names (NamedMembers.java).
+        step("named-members", () -> (detail = NamedMembers.all(this, getFilesDir())).isEmpty());
+        // A picture decoded piece by piece (Regions.java).
+        step("picture-regions", () -> (detail = Regions.all(getFilesDir())).isEmpty());
+        step("shapes", () -> (detail = Shapes.all()).isEmpty());
+        step("colour-filters", () -> (detail = ColorFilters.all(this)).isEmpty());
+        step("tints", () -> (detail = Tints.all(this)).isEmpty());
+        step("text-measures", () -> (detail = Measures.all(this)).isEmpty());
+        step("animations", () -> (detail = Animations.all(this)).isEmpty());
+        step("vectors", () -> (detail = Vectors.still(this)).isEmpty());
+        step("states", () -> (detail = States.all(this)).isEmpty());
+        step("list-positions", () -> (detail = Lists.all(this)).isEmpty());
+        step("outlines", () -> (detail = Outlines.all(this)).isEmpty());
+        step("resource-addresses", () -> (detail = Addresses.all(this)).isEmpty());
+        step("nine-patches", () -> (detail = NinePatches.all(this)).isEmpty());
     }
 
     /*
@@ -18695,6 +19390,80 @@ public class Main extends Activity {
                     + " unknown " + unknown + " noGroup " + noGroup;
             return "android".equals(camera.packageName) && getPackageName().equals(own.packageName) && group != null && camera.group.equals(group.name)
                     && "android".equals(group.packageName) && unknown && noGroup;
+        });
+    }
+
+    /*
+     * A class of the app's loaded with the boot class loader out of the app's own APK and a method of it asked for by the
+     * framework's classes it takes (BootLoaded), as Facebook's apps do it: Instagram Lite ended four seconds after its start
+     * on "Class not found using the boot class loader", Megler's framework being the system class loader's under ART. (To
+     * Megler's own runtime all classes are one path, and such a class sees the app's too.) The line "boot-loaded-class".
+     */
+    private void bootLoadedClass() {
+        step("boot-loaded-class", () -> {
+            boolean art = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("art").invoke(null));
+            dalvik.system.DexFile apk = new dalvik.system.DexFile(getApplicationInfo().publicSourceDir);
+            String name = BootLoaded.class.getName();
+            Class<?> remote = apk.loadClass(name + "$Remote", null), k = apk.loadClass(name, null);
+            java.lang.reflect.Method m = k.getDeclaredMethod("apply", android.content.Context.class, android.content.pm.PackageManager.class);
+            m.setAccessible(true);
+            ClassLoader boot = Object.class.getClassLoader();
+            detail = "the boot loader's " + (k.getClassLoader() == boot) + " " + (remote.getClassLoader() == boot) + "; " + m.invoke(null, this, getPackageManager());
+            return (art ? "the boot loader's true true; megler.test.data, remote 7, true, none, the app's unseen" : detail).equals(detail)
+                    && detail.contains("; megler.test.data, remote 7, true, none, ");
+        });
+    }
+
+    /*
+     * The same class loaded with the boot class loader out of a DEX file opened anew each time (assets/module.dex), as each
+     * process of Facebook's apps does it once, while a thread keeps the collector at work and another makes garbage. From
+     * the second time on the class is in the boot loader's table already, and what ART made for the file (its DexCache) is
+     * kept by that table alone: a collection that had been over the table before let it go, and a later one read what lay
+     * there -- Instagram Lite ended so at two starts of sixteen, as its second process began. The line "boot-loaded-collecting".
+     */
+    private void bootLoadedCollecting() {
+        step("boot-loaded-collecting", () -> {
+            java.io.File f = new java.io.File(getCacheDir(), "module-boot.dex");
+            try (java.io.InputStream in = getAssets().open("module.dex"); java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+                byte[] b = new byte[8192];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+            final int[] collections = new int[1];
+            final Object[][] live = new Object[300][];       // (What a collection goes over between the tables and its pause.)
+            for (int i = 0; i < live.length; i++) {
+                live[i] = new Object[100];
+                for (int j = 0; j < live[i].length; j++) live[i][j] = new int[] { i, j };
+            }
+            Thread collector = new Thread(() -> {
+                while (!done.get()) {
+                    Runtime.getRuntime().gc();
+                    collections[0]++;
+                }
+            }, "collecting");
+            Thread garbage = new Thread(() -> {
+                Object[] last = new Object[64];
+                for (int i = 0; !done.get(); i++) last[i & 63] = new Object[1 + (i & 31)];
+            }, "garbage");
+            collector.start();
+            garbage.start();
+            Class<?> first = null;
+            int same = 0, loads = 0;
+            try {
+                for (; loads < 48; loads++) {
+                    Class<?> k = new dalvik.system.DexFile(f.getPath()).loadClass("megler.test.data.BootProbe", null);
+                    if (first == null) first = k;
+                    if (k != null && k == first) same++;
+                }
+            } finally {
+                done.set(true);
+                collector.join();
+                garbage.join();
+            }
+            for (int i = 0; i < 3; i++) Runtime.getRuntime().gc();
+            int[] kept = (int[]) live[299][99];
+            detail = same + " of " + loads + " loads gave the one class; " + collections[0] + " collections meanwhile; kept " + kept[0] + "," + kept[1];
+            return same == loads && kept[0] == 299 && kept[1] == 99;
         });
     }
 

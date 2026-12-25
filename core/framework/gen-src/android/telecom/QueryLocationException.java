@@ -12,9 +12,9 @@ public final class QueryLocationException extends java.lang.RuntimeException imp
     public static final int ERROR_SERVICE_UNAVAILABLE = 5;
     public static final int ERROR_UNSPECIFIED = 6;
     public static final java.lang.String QUERY_LOCATION_ERROR = "QueryLocationErrorKey";
-    public QueryLocationException(java.lang.String p0) { super(); }
-    public QueryLocationException(java.lang.String p0, int p1) { super(); }
-    public QueryLocationException(java.lang.String p0, int p1, java.lang.Throwable p2) { super(); }
+    public QueryLocationException(java.lang.String p0) { super(p0); }
+    public QueryLocationException(java.lang.String p0, int p1) { super(p0); }
+    public QueryLocationException(java.lang.String p0, int p1, java.lang.Throwable p2) { super(p0, p2); }
     public int describeContents() { return 0; }
     public int getCode() { return (meglerProps.get("Code") instanceof Integer ? (Integer) meglerProps.get("Code") : 0); }
     public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }

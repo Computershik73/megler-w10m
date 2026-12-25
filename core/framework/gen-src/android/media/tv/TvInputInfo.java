@@ -46,7 +46,7 @@ public final class TvInputInfo implements android.os.Parcelable {
     protected TvInputInfo() {}
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(android.content.Context p0, android.content.ComponentName p1) {}
+        public Builder(android.content.Context p0, android.content.ComponentName p1) { meglerProps.put("Component", p1); }
         public Builder(android.content.Context p0, android.content.pm.ResolveInfo p1) {}
         public android.media.tv.TvInputInfo build() { android.media.tv.TvInputInfo x = new android.media.tv.TvInputInfo(); x.meglerProps.putAll(meglerProps); return x; }
         public android.media.tv.TvInputInfo.Builder setCanPauseRecording(boolean p0) { meglerProps.put("CanPauseRecording", Boolean.valueOf(p0)); return this; }

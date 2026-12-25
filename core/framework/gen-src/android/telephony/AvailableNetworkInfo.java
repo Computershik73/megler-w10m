@@ -4,11 +4,13 @@ package android.telephony;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class AvailableNetworkInfo implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+    public boolean equals(java.lang.Object p0) { return p0 instanceof AvailableNetworkInfo && meglerProps.equals(((AvailableNetworkInfo) p0).meglerProps); }
+    public int hashCode() { return meglerProps.hashCode(); }
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telephony.AvailableNetworkInfo.class);
     public static final int PRIORITY_HIGH = 1;
     public static final int PRIORITY_LOW = 3;
     public static final int PRIORITY_MED = 2;
-    public AvailableNetworkInfo(int p0, int p1, java.util.List p2, java.util.List p3) {}
+    public AvailableNetworkInfo(int p0, int p1, java.util.List p2, java.util.List p3) { meglerProps.put("SubId", Integer.valueOf(p0)); meglerProps.put("Priority", Integer.valueOf(p1)); meglerProps.put("MccMncs", p2); meglerProps.put("Bands", p3); }
     public int describeContents() { return 0; }
     public java.util.List getBands() { return (meglerProps.get("Bands") != null ? (java.util.List) meglerProps.get("Bands") : new java.util.ArrayList()); }
     public java.util.List getMccMncs() { return (meglerProps.get("MccMncs") != null ? (java.util.List) meglerProps.get("MccMncs") : new java.util.ArrayList()); }

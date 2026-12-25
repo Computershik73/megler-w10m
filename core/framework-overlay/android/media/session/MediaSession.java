@@ -535,11 +535,10 @@ public final class MediaSession {
         public android.media.MediaDescription getDescription() { return mDescription; }
         public long getQueueId() { return mId; }
         public int describeContents() { return 0; }
-        // (The description as the object it is: MediaDescription here writes nothing of itself into a Parcel.)
-        public void writeToParcel(android.os.Parcel dest, int flags) { dest.writeParcelable(mDescription, flags); dest.writeLong(mId); }
+        public void writeToParcel(android.os.Parcel dest, int flags) { mDescription.writeToParcel(dest, flags); dest.writeLong(mId); }
         public static final android.os.Parcelable.Creator<QueueItem> CREATOR = new android.os.Parcelable.Creator<QueueItem>() {
             public QueueItem createFromParcel(android.os.Parcel in) {
-                android.media.MediaDescription description = in.readParcelable(QueueItem.class.getClassLoader());
+                android.media.MediaDescription description = android.media.MediaDescription.CREATOR.createFromParcel(in);
                 return new QueueItem(description, in.readLong());
             }
             public QueueItem[] newArray(int size) { return new QueueItem[size]; }

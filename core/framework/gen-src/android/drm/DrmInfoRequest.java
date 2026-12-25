@@ -10,7 +10,7 @@ public class DrmInfoRequest {
     public static final int TYPE_RIGHTS_ACQUISITION_INFO = 3;
     public static final int TYPE_RIGHTS_ACQUISITION_PROGRESS_INFO = 4;
     public static final int TYPE_UNREGISTRATION_INFO = 2;
-    public DrmInfoRequest(int p0, java.lang.String p1) {}
+    public DrmInfoRequest(int p0, java.lang.String p1) { meglerProps.put("InfoType", Integer.valueOf(p0)); meglerProps.put("MimeType", p1); }
     public java.lang.Object get(java.lang.String p0) { return null; }
     public int getInfoType() { return (meglerProps.get("InfoType") instanceof Integer ? (Integer) meglerProps.get("InfoType") : 0); }
     public java.lang.String getMimeType() { return (java.lang.String) meglerProps.get("MimeType"); }

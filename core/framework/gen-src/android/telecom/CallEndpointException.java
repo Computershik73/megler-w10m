@@ -10,7 +10,7 @@ public final class CallEndpointException extends java.lang.RuntimeException impl
     public static final int ERROR_ENDPOINT_DOES_NOT_EXIST = 1;
     public static final int ERROR_REQUEST_TIME_OUT = 2;
     public static final int ERROR_UNSPECIFIED = 4;
-    public CallEndpointException(java.lang.String p0, int p1) { super(); }
+    public CallEndpointException(java.lang.String p0, int p1) { super(p0); }
     public int describeContents() { return 0; }
     public int getCode() { return (meglerProps.get("Code") instanceof Integer ? (Integer) meglerProps.get("Code") : 0); }
     public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }

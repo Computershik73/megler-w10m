@@ -10,8 +10,11 @@
 // which Android's Settings' bars name, has the number of one of Android 12's system colours, which Resources gives when an
 // app's code asks by number, and their titles were white on light bars. And in onTouchEvent, as Android's: a toolbar eats every
 // touch, but one made clickable gets its click -- the original ate them all, and Android's Settings' search bar, whose
-// toolbar's click starts the search (SearchFeatureProvider.initSearchToolbar), did nothing when tapped. Everything else is
-// the original's.
+// toolbar's click starts the search (SearchFeatureProvider.initSearchToolbar), did nothing when tapped. And in its menu: a
+// change of the items is on the bar by itself (MenuImpl.meglerOnChange), and the buttons stay where only what they say has
+// changed; an item's own listener is asked before the toolbar's, and an item with a menu of its own opens it. An app that hid
+// an item, or gave it another icon, once the bar was there saw no difference. An item's icon comes tinted (MenuImpl).
+// Everything else is the original's.
 package android.widget;
 
 import android.content.Context;
@@ -183,7 +186,10 @@ public class Toolbar extends ViewGroup {
     /* (Shown once it has an icon, as Android's Toolbar puts its navigation button in only then: a content description or a click
        listener alone left an empty button before the title -- Android's Settings' toolbars name their description in XML.) */
     private void ensureNavButton() { if (mNavButton == null) { mNavButton = iconButton(); mNavButton.clearColorFilter(); mNavButton.setVisibility(GONE); addSystemView(mNavButton); } }
-    public Menu getMenu() { if (mMenu == null) mMenu = new megler.MenuImpl(getContext()); return mMenu; }
+    public Menu getMenu() { if (mMenu == null) { mMenu = new megler.MenuImpl(getContext()); mMenu.meglerOnChange(this::menuChanged); } return mMenu; }
+    /* A change of the menu's items is on the bar with the main thread's next turn, however many there were. */
+    private boolean mMenuPosted;
+    private void menuChanged() { if (!mMenuPosted) { mMenuPosted = true; post(() -> { mMenuPosted = false; meglerMenuChanged(); }); } }
     public void setOverflowIcon(Drawable d) { mOverflowIcon = d; if (mOverflow != null) mOverflow.setImageDrawable(d); }
     public Drawable getOverflowIcon() { return mOverflowIcon; }
     public void inflateMenu(int r) { new MenuInflater(getContext()).inflate(r, getMenu()); meglerMenuChanged(); }
@@ -207,54 +213,83 @@ public class Toolbar extends ViewGroup {
         if (mOnMenuItemClickListener != null && mOnMenuItemClickListener.onMenuItemClick(it)) return true;
         return false;
     }
-    /** Megler: the menu's items changed; rebuild the action buttons and the overflow. */
-    public void meglerMenuChanged() {
-        mMenuView.removeAllViews();
-        mOverflow = null;
-        if (mMenu == null) return;
-        boolean overflow = false;
-        int actions = 0, maxActions = Math.max(2, (int) (megler.Native.screenWidth() / mD / 120));
-        for (int i = 0; i < mMenu.size(); i++) {
-            final MenuItem it = mMenu.getItem(i);
-            if (!it.isVisible()) continue;
-            int show = ((megler.MenuImpl.Item) it).meglerShowAs();
-            boolean always = (show & MenuItem.SHOW_AS_ACTION_ALWAYS) != 0, ifRoom = (show & MenuItem.SHOW_AS_ACTION_IF_ROOM) != 0;
-            if ((always || (ifRoom && actions < maxActions)) && (it.getActionView() != null || it.getIcon() != null || it.getTitle() != null)) {
-                actions++;
-                View v;
-                if (it.getActionView() != null) { v = it.getActionView(); if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v); }
-                else if (it.getIcon() != null && (show & MenuItem.SHOW_AS_ACTION_WITH_TEXT) == 0) { ImageButton b = iconButton(); b.setImageDrawable(it.getIcon()); if (it.getIconTintList() != null) b.setImageTintList(it.getIconTintList()); else b.clearColorFilter(); b.setContentDescription(it.getTitle()); v = b; }
-                else { Button b = new Button(getContext(), null, 0); b.setText(it.getTitle()); b.setBackground(null); b.setTextColor(foreground()); b.setAllCaps(true); b.setPadding((int) (12 * mD), 0, (int) (12 * mD), 0); b.setMinHeight((int) (48 * mD)); b.setMinimumHeight((int) (48 * mD)); b.setGravity(Gravity.CENTER); v = b; }
-                v.setEnabled(it.isEnabled());
-                if (it.getActionView() == null) v.setOnClickListener(x -> { if (!onItem(it)) ((megler.MenuImpl.Item) it).meglerInvoke(); });
-                mMenuView.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
-            } else overflow = true;
-        }
-        if (overflow) {
-            mOverflow = iconButton();
-            mOverflow.setImageDrawable(mOverflowIcon != null ? mOverflowIcon : new OverflowDrawable(foreground(), mD));
-            mOverflow.clearColorFilter();
-            mOverflow.setContentDescription("More options");
-            mOverflow.setOnClickListener(v -> showOverflow());
-            mMenuView.addView(mOverflow);
-        }
-        requestLayout();
-    }
-    private void showOverflow() {
-        megler.MenuImpl rest = new megler.MenuImpl(getContext());
-        final ArrayList<MenuItem> hidden = new ArrayList<>();
-        int actions = 0, maxActions = Math.max(2, (int) (megler.Native.screenWidth() / mD / 120));
+    /* Which of the menu's items are on the bar, and which behind its overflow button. */
+    private void share(ArrayList<MenuItem> bar, ArrayList<MenuItem> rest) {
+        int maxActions = Math.max(2, (int) (megler.Native.screenWidth() / mD / 120));
         for (int i = 0; i < mMenu.size(); i++) {
             MenuItem it = mMenu.getItem(i);
             if (!it.isVisible()) continue;
             int show = ((megler.MenuImpl.Item) it).meglerShowAs();
             boolean always = (show & MenuItem.SHOW_AS_ACTION_ALWAYS) != 0, ifRoom = (show & MenuItem.SHOW_AS_ACTION_IF_ROOM) != 0;
-            if (always || (ifRoom && actions < maxActions)) { actions++; continue; }
-            hidden.add(it);
+            if ((always || (ifRoom && bar.size() < maxActions)) && (it.getActionView() != null || it.getIcon() != null || it.getTitle() != null)) bar.add(it);
+            else rest.add(it);
         }
-        megler.MenuImpl view = megler.MenuImpl.viewOf(getContext(), hidden);
-        Context pc = mPopupTheme != 0 ? new ContextThemeWrapper(getContext(), mPopupTheme) : getContext();
-        mOverflowPopup = PopupMenu.showMenu(pc, mOverflow != null ? mOverflow : this, view, Gravity.END, this::onItem, null);
+    }
+    /* What an item is on the bar: the view the app gave it, a picture or its words. */
+    private static Object shownAs(MenuItem it) {
+        if (it.getActionView() != null) return it.getActionView();
+        return it.getIcon() != null && (((megler.MenuImpl.Item) it).meglerShowAs() & MenuItem.SHOW_AS_ACTION_WITH_TEXT) == 0 ? ImageButton.class : Button.class;
+    }
+    private final ArrayList<MenuItem> mShown = new ArrayList<>();
+    private final ArrayList<Object> mShownAs = new ArrayList<>();
+    /**
+     * Megler: the menu's items changed. The buttons are made anew only when others are to be on the bar; else each is told what
+     * its item has now (a search view on the bar keeps the focus while the item beside it is greyed out).
+     */
+    public void meglerMenuChanged() {
+        ArrayList<MenuItem> bar = new ArrayList<>(), rest = new ArrayList<>();
+        ArrayList<Object> as = new ArrayList<>();
+        if (mMenu != null) share(bar, rest);
+        for (MenuItem it : bar) as.add(shownAs(it));
+        boolean same = bar.equals(mShown) && as.equals(mShownAs) && (mOverflow != null) == !rest.isEmpty();
+        for (int i = 0; same && i < as.size(); i++) if (as.get(i) instanceof View && ((View) as.get(i)).getParent() != mMenuView) same = false;
+        if (!same) {
+            mMenuView.removeAllViews();
+            mOverflow = null;
+            mShown.clear(); mShown.addAll(bar);
+            mShownAs.clear(); mShownAs.addAll(as);
+            for (int i = 0; i < bar.size(); i++) {
+                final MenuItem it = bar.get(i);
+                View v;
+                if (as.get(i) instanceof View) { v = (View) as.get(i); if (v.getParent() instanceof ViewGroup) ((ViewGroup) v.getParent()).removeView(v); }
+                else {
+                    if (as.get(i) == ImageButton.class) v = iconButton();
+                    else { Button b = new Button(getContext(), null, 0); b.setBackground(null); b.setTextColor(foreground()); b.setAllCaps(true); b.setPadding((int) (12 * mD), 0, (int) (12 * mD), 0); b.setMinHeight((int) (48 * mD)); b.setMinimumHeight((int) (48 * mD)); b.setGravity(Gravity.CENTER); v = b; }
+                    v.setOnClickListener(x -> PopupMenu.pick(popupContext(), x, it, Gravity.END, this::onItem, null));
+                }
+                mMenuView.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            }
+            if (!rest.isEmpty()) {
+                mOverflow = iconButton();
+                mOverflow.setImageDrawable(mOverflowIcon != null ? mOverflowIcon : new OverflowDrawable(foreground(), mD));
+                mOverflow.clearColorFilter();
+                mOverflow.setContentDescription("More options");
+                mOverflow.setOnClickListener(v -> showOverflow());
+                mMenuView.addView(mOverflow);
+            }
+            requestLayout();
+        }
+        for (int i = 0; i < bar.size(); i++) {
+            MenuItem it = bar.get(i);
+            View v = mMenuView.getChildAt(i);
+            CharSequence says = it.getContentDescription() != null ? it.getContentDescription() : it.getTitle();
+            if (as.get(i) == ImageButton.class) {
+                ImageButton b = (ImageButton) v;
+                if (b.getDrawable() != it.getIcon()) b.setImageDrawable(it.getIcon());
+                b.clearColorFilter();
+                b.setContentDescription(says);
+            } else if (as.get(i) == Button.class) {
+                if (!android.text.TextUtils.equals(((Button) v).getText(), it.getTitle())) ((Button) v).setText(it.getTitle());
+                if (it.getContentDescription() != null) v.setContentDescription(says);
+            }
+            v.setEnabled(it.isEnabled());
+        }
+    }
+    private Context popupContext() { return mPopupTheme != 0 ? new ContextThemeWrapper(getContext(), mPopupTheme) : getContext(); }
+    private void showOverflow() {
+        ArrayList<MenuItem> bar = new ArrayList<>(), rest = new ArrayList<>();
+        share(bar, rest);
+        mOverflowPopup = PopupMenu.showMenu(popupContext(), mOverflow != null ? mOverflow : this, megler.MenuImpl.viewOf(getContext(), rest), Gravity.END, this::onItem, null);
     }
     /** Three dots. */
     static final class OverflowDrawable extends Drawable {

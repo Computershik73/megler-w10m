@@ -7,10 +7,11 @@
 // and Play Store's install (its billing sheet's) got null for one and ended (package 539). And in its sends with an
 // OnFinished, a required permission or options (send's six- and seven-argument forms, send(Bundle), sendAndReturnResult),
 // which sent nothing: they send as the others do and then tell the OnFinished (sendAndReturnResult says why). And in what a
-// send's fill-in gives the intent, which was its extras alone: Intent.fillIn's, as Android's. And in getActivities with
+// send's fill-in gives the intent, which was its extras alone: Intent.fillIn's, as Android's, and nothing where it is immutable
+// (isImmutable said so of each). And in getActivities with
 // options, and the forms as a user, which answered null: as the forms without them. The rest is the original's, unchanged.
 // And another app's process's (megler.Ipc, meglerRemote): sent through a binder to where it was made, but for an activity of
-// Google Play services', which runs in the app's process here.
+// Google Play services', which runs in the app's process here; theirs that outlive their process are sent in their next.
 package android.app;
 
 import android.content.Context;
@@ -117,13 +118,12 @@ public final class PendingIntent implements android.os.Parcelable {
     public int sendAndReturnResult(Context c, int code, Intent fill, OnFinished f, android.os.Handler h, String requiredPermission, android.os.Bundle options)
             throws CanceledException {
         if (mCanceled) throw new CanceledException();
-        final Intent i = new Intent(mIntent);
-        if (fill != null) i.fillIn(fill, 0);
+        final Intent i = meglerFilled(fill);
         if ((mFlags & FLAG_ONE_SHOT) != 0) cancel();
         // (A fix of Google Play services' network location on its way to its fused provider: seen by megler.LocationService.)
         megler.LocationService.sent(this, i);
         if (mRemote != null && !(mKind == 0 && megler.GooglePackages.GMS.equals(mRemoteCreator) && !megler.GooglePackages.GMS.equals(megler.Native.packageName()))) {
-            if (!megler.Ipc.sendRemote(mRemote, code, fill)) throw new CanceledException("its process says it was canceled, or has ended");
+            if (!megler.Ipc.sendRemote(mRemote, code, fill) && !megler.Ipc.sendAfter(this, i)) throw new CanceledException("its process says it was canceled, or has ended");
         }
         else if (mKind == 0) mContext.startActivity(i);
         else if (mKind == 1) { if (requiredPermission != null) mContext.sendBroadcast(i, requiredPermission); else mContext.sendBroadcast(i); }
@@ -147,6 +147,12 @@ public final class PendingIntent implements android.os.Parcelable {
     public void cancel() { mCanceled = true; AlarmManager.meglerCanceled(this); }
     /** The intent it starts or sends (Activity.startIntentSenderForResult). */
     public Intent meglerIntent() { return mIntent; }
+    /** The same filled in from its sender's, as Android fills it in: by the FILL_IN_ bits among its flags, and an immutable one not at all. */
+    public Intent meglerFilled(Intent fill) {
+        Intent i = new Intent(mIntent);
+        if (fill != null && (mFlags & FLAG_IMMUTABLE) == 0) i.fillIn(fill, mFlags);
+        return i;
+    }
     /* The package of the context that made it, as Android records it: GmsCore's code in a client's process makes its own with
        its own context, and its task scheduler takes the package of a task's service from this (GcmNetworkManager's "app"). */
     public String getCreatorPackage() {
@@ -162,7 +168,7 @@ public final class PendingIntent implements android.os.Parcelable {
     }
     public android.os.UserHandle getCreatorUserHandle() { return android.os.UserHandle.getUserHandleForUid(0); }
     public android.content.IntentSender getIntentSender() { return android.content.IntentSender.meglerOf(this); }
-    public boolean isImmutable() { return true; } public boolean isActivity() { return mKind == 0; } public boolean isBroadcast() { return mKind == 1; } public boolean isService() { return mKind == 2; }
+    public boolean isImmutable() { return (mFlags & FLAG_IMMUTABLE) != 0; } public boolean isActivity() { return mKind == 0; } public boolean isBroadcast() { return mKind == 1; } public boolean isService() { return mKind == 2; }
     public int describeContents() { return 0; }
     /* Itself, in the parcel's table of this process's objects (Parcel.writeParcelable): it is one of this process's. */
     @Override public void writeToParcel(android.os.Parcel out, int flags) { out.writeParcelable(this, flags); }

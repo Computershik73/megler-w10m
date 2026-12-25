@@ -6,7 +6,7 @@ public final class SyncNotedAppOp implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.app.SyncNotedAppOp.class);
     public SyncNotedAppOp(int p0, int p1, java.lang.String p2, java.lang.String p3) {}
-    public SyncNotedAppOp(int p0, java.lang.String p1) {}
+    public SyncNotedAppOp(int p0, java.lang.String p1) { meglerProps.put("AttributionTag", p1); }
     public SyncNotedAppOp(int p0, java.lang.String p1, java.lang.String p2) {}
     public int describeContents() { return 0; }
     public java.lang.String getAttributionTag() { return (java.lang.String) meglerProps.get("AttributionTag"); }

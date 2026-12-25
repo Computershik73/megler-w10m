@@ -91,12 +91,16 @@
 //                           modes as a ColorMatrix (with the filter's colour
 //                           fixed, each is a sum of the colour, its alpha
 //                           and a constant), OVERLAY, DARKEN and LIGHTEN as
-//                           the Blend effect with a Flood; then cut by the
-//                           shape's coverage. On a bitmap's pixels: a copy of
-//                           the bitmap made in memory, as in memory, and kept
-//                           on the processor under the bitmap's id and
-//                           version and the tint (a tinted icon is tinted and
-//                           uploaded once).
+//                           the Blend effect with a Flood, a colour matrix as
+//                           the ColorMatrix effect that takes the alpha out
+//                           first; then cut by the shape's coverage. On a
+//                           bitmap's pixels: a copy of the bitmap made in
+//                           memory, as in memory, and kept on the processor
+//                           under the bitmap's id and version and the tint (a
+//                           tinted icon is tinted and uploaded once); a
+//                           larger bitmap through a matrix: the effect over
+//                           the kept bitmap itself. On a layer: as another
+//                           transfer mode's restore, the effect over its box.
 //       sweep gradients     their colours over the box worked out in memory
 //                           (Direct2D has no such brush) and uploaded, then
 //                           as a shader's colours.
@@ -290,6 +294,36 @@ struct Kept {
     const GpuDevice* dev = nullptr; // the device it is on
 };
 
+/// Whether a paint has a colour filter, of either kind (megler.h, "THE PAINT").
+inline bool hasFilter(const megler_gfx_paint& paint) { return paint.filter_mode >= 0 || paint.filter_matrix; }
+
+/// A paint's colour filter kept past the call that brought it: a matrix's numbers are only good during that.
+struct Filter {
+    int mode = -1;
+    uint32_t colour = 0;
+    bool byMatrix = false;
+    float matrix[20] = {};
+
+    Filter() = default;
+    explicit Filter(const megler_gfx_paint& paint) : mode(paint.filter_mode), colour(paint.filter_color), byMatrix(paint.filter_matrix != nullptr) {
+        if (byMatrix) std::memcpy(matrix, paint.filter_matrix, sizeof(matrix));
+    }
+    bool any() const { return mode >= 0 || byMatrix; }
+    bool operator==(const Filter& o) const {
+        return mode == o.mode && colour == o.colour && byMatrix == o.byMatrix && (!byMatrix || !std::memcmp(matrix, o.matrix, sizeof(matrix)));
+    }
+    /// A paint that has it, for what takes a filter from one; good as long as this is.
+    megler_gfx_paint paint() const {
+        megler_gfx_paint p = {};
+        p.color = 0xFF000000u;
+        p.blend = MEGLER_GFX_BLEND_SRC_OVER;
+        p.filter_mode = mode;
+        p.filter_color = colour;
+        p.filter_matrix = byMatrix ? matrix : nullptr;
+        return p;
+    }
+};
+
 /// Everything of the host's that outlives a call.
 struct State {
     // The log.
@@ -359,15 +393,20 @@ struct State {
     std::mutex keptMutex;
     std::unordered_map<uint32_t, Kept> kept;
     struct TintKey {
-        uint32_t id, colour;
-        int mode;
-        uint32_t alpha;
-        bool operator==(const TintKey& o) const { return id == o.id && colour == o.colour && mode == o.mode && alpha == o.alpha; }
+        uint32_t id, alpha;
+        Filter filter;
+        bool operator==(const TintKey& o) const { return id == o.id && alpha == o.alpha && filter == o.filter; }
     };
     struct TintHash {
         size_t operator()(const TintKey& k) const {
-            uint64_t h = (uint64_t(k.id) << 32 | k.colour) * 0x9E3779B97F4A7C15ull;
-            return size_t(h ^ (h >> 29) ^ (uint64_t(k.mode) << 8 | k.alpha));
+            uint64_t h = (uint64_t(k.id) << 32 | k.filter.colour) * 0x9E3779B97F4A7C15ull;
+            if (k.filter.byMatrix)
+                for (float v : k.filter.matrix) {
+                    uint32_t bits;
+                    std::memcpy(&bits, &v, 4);
+                    h = (h ^ bits) * 0x100000001B3ull;
+                }
+            return size_t(h ^ (h >> 29) ^ (uint64_t(uint32_t(k.filter.mode)) << 8 | k.alpha));
         }
     };
     std::unordered_map<TintKey, Kept, TintHash> tinted;
@@ -705,6 +744,41 @@ inline uint32_t blended(int mode, uint32_t s, uint32_t d) {
     // (arithmetic on a smoothed edge can make one) is brought back first.
     return blendChannel(mode, sa, da, sa, da) << 24 | blendChannel(mode, std::min((s >> 16) & 255, sa), (d >> 16) & 255, sa, da) << 16 |
            blendChannel(mode, std::min((s >> 8) & 255, sa), (d >> 8) & 255, sa, da) << 8 | blendChannel(mode, std::min(s & 255, sa), d & 255, sa, da);
+}
+
+/// A premultiplied pixel through a colour matrix (megler.h, "THE PAINT"):
+/// taken apart, each channel worked out and held to 0..255, put together.
+inline uint32_t throughMatrix(const float* m, uint32_t c) {
+    const uint32_t alpha = c >> 24;
+    float in[4] = {float((c >> 16) & 255), float((c >> 8) & 255), float(c & 255), float(alpha)}, out[4];
+    if (alpha && alpha < 255)
+        for (int i = 0; i < 3; i++) in[i] = std::min(255.0f, in[i] * 255.0f / float(alpha));
+    for (int i = 0; i < 4; i++, m += 5) {
+        const float v = m[0] * in[0] + m[1] * in[1] + m[2] * in[2] + m[3] * in[3] + m[4];
+        out[i] = v > 0 ? std::min(v, 255.0f) : 0.0f;
+    }
+    const float k = out[3] / 255.0f;
+    return uint32_t(out[3] + 0.5f) << 24 | uint32_t(out[0] * k + 0.5f) << 16 | uint32_t(out[1] * k + 0.5f) << 8 | uint32_t(out[2] * k + 0.5f);
+}
+
+/// `n` premultiplied pixels as the paint's alpha and its colour filter make them.
+void tintRow(uint32_t* out, const uint32_t* in, int n, const megler_gfx_paint& paint) {
+    const uint32_t alpha = paint.color >> 24;
+    if (paint.filter_matrix) {
+        // (Neighbours are often of one colour: an icon, a picture's white ground.)
+        uint32_t last = 0, made = throughMatrix(paint.filter_matrix, 0);
+        for (int x = 0; x < n; x++) {
+            const uint32_t c = faded(in[x], alpha);
+            if (c != last) {
+                last = c;
+                made = throughMatrix(paint.filter_matrix, c);
+            }
+            out[x] = made;
+        }
+        return;
+    }
+    const uint32_t filter = premultiplied(paint.filter_color);
+    for (int x = 0; x < n; x++) out[x] = blended(paint.filter_mode, filter, faded(in[x], alpha));
 }
 
 /// Whether a source with no alpha leaves the picture as it is under this
@@ -2129,6 +2203,7 @@ struct Level {
     int alpha = 255, blend = MEGLER_GFX_BLEND_SRC_OVER;
     float blurSigma = 0;            // save_layer_blur's: the blur's standard deviation in pixels, 0 for none ...
     bool blurClamp = false;         // ... and whether what lies beyond the layer is its edge carried on
+    Filter filter;                  // save_layer_paint's
 };
 
 /// A render target made over one part of a canvas's memory, kept for the
@@ -2413,6 +2488,15 @@ struct Source {
     uint32_t alpha = 255;             // multiplies every colour (a paint's, a layer's)
     int filterMode = -1;              // a colour filter: megler.h, "THE PAINT"
     uint32_t filter = 0;              // premultiplied
+    const float* matrix = nullptr;    // or a colour matrix, the paint's own
+
+    void filterBy(const megler_gfx_paint& paint) {
+        filterMode = paint.filter_mode;
+        filter = premultiplied(paint.filter_color);
+        matrix = paint.filter_matrix;
+    }
+    bool filters() const { return filterMode >= 0 || matrix; }
+    uint32_t filtered(uint32_t c) const { return matrix ? throughMatrix(matrix, c) : filterMode >= 0 ? blended(filterMode, filter, c) : c; }
 };
 
 inline uint32_t sweepAt(const Shader& s, const Matrix3x2F& toShader, int x, int y) {
@@ -2455,8 +2539,7 @@ void composeUntimed(Surface& target, Box box, const Source& src, const Surface* 
     if (box.empty()) return;
     const bool keeps = keepsUncovered(blend);
     const bool plain = !src.pixels && !src.sweep;
-    uint32_t solid = faded(src.solid, src.alpha);
-    if (plain && src.filterMode >= 0) solid = blended(src.filterMode, src.filter, solid);
+    const uint32_t solid = src.filtered(faded(src.solid, src.alpha));
     for (int y = box.t; y < box.b; y++) {
         uint32_t* d = target.row(y) + (box.l - target.ox);
         const uint32_t* c = cover ? cover->row(y) + (box.l - cover->ox) : nullptr;
@@ -2480,9 +2563,8 @@ void composeUntimed(Surface& target, Box box, const Source& src, const Surface* 
             } else {
                 s = p ? p[x] : sweepAt(*src.sweep, src.toShader, box.l + x, y);
                 // (Most of a layer is often nothing at all, and nothing leaves most modes' pictures as they are.)
-                if (!s && keeps && src.filterMode < 0) continue;
-                s = faded(s, src.alpha);
-                if (src.filterMode >= 0) s = blended(src.filterMode, src.filter, s);
+                if (!s && keeps && !src.filters()) continue;
+                s = src.filtered(faded(s, src.alpha));
             }
             if (covered == 255) {
                 d[x] = blended(blend, s, d[x]);
@@ -2801,14 +2883,46 @@ inline D2D1_VECTOR_4F vectorOf(uint32_t premultipliedColour) {
                           float(premultipliedColour >> 24) / 255.0f);
 }
 
-/// A colour filter (megler.h, THE PAINT) over `colours`: each colour C becomes
-/// the blend of S = the filter's colour and D = C. With S fixed, fifteen of
-/// the nineteen are a sum of C, C's alpha and S, which the ColorMatrix effect
-/// works out as it stands (premultiplied, clamped to 0..1); OVERLAY, DARKEN,
-/// LIGHTEN and MULTIPLY are the Blend effect with the colour as a Flood.
-Ref<ID2D1Image> filtered(GpuContext& g, ID2D1Image* colours, int mode, uint32_t filterColour) {
+/// `colours` through the ColorMatrix effect that has this place in the call's graph.
+Ref<ID2D1Image> byColorMatrix(GpuContext& g, GpuContext::Role role, ID2D1Image* colours, const D2D1_MATRIX_5X4_F& m, D2D1_COLORMATRIX_ALPHA_MODE alphas, BOOL clamp) {
     Ref<ID2D1Image> out;
-    const uint32_t f = premultiplied(filterColour);
+    ID2D1Effect* matrix = g.effect(role);
+    if (!matrix) return out;
+    matrix->SetInput(0, colours);
+    matrix->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, m);
+    matrix->SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE, alphas);
+    matrix->SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, clamp);
+    matrix->GetOutput(out.put());
+    return out;
+}
+
+/// `colours` at an alpha of 0..255, themselves at 255. Null when it cannot be done.
+Ref<ID2D1Image> atAlpha(GpuContext& g, const Ref<ID2D1Image>& colours, uint32_t alpha) {
+    if (alpha >= 255) return colours;
+    const float k = float(alpha) / 255.0f;
+    return byColorMatrix(g, GpuContext::opacity, colours.get(), D2D1::Matrix5x4F(k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0), matrixAsItStands, FALSE);
+}
+
+/// A paint's colour filter (megler.h, THE PAINT) over `colours`. A colour
+/// matrix is the ColorMatrix effect, which takes the alpha out of a colour
+/// and puts the new one in. By a mode each colour C becomes the blend of S =
+/// the filter's colour and D = C. With S fixed, fifteen of the nineteen are a
+/// sum of C, C's alpha and S, which the ColorMatrix effect works out as it
+/// stands (premultiplied, clamped to 0..1); OVERLAY, DARKEN, LIGHTEN and
+/// MULTIPLY are the Blend effect with the colour as a Flood.
+Ref<ID2D1Image> filtered(GpuContext& g, ID2D1Image* colours, const megler_gfx_paint& paint) {
+    Ref<ID2D1Image> out;
+    if (paint.filter_matrix) {
+        D2D1_MATRIX_5X4_F m = {};
+        float* cell = &m._11; // as below; Android's rows are the outputs, its constants of 0..255
+        for (int c = 0; c < 4; c++) {
+            for (int k = 0; k < 4; k++) cell[k * 4 + c] = paint.filter_matrix[c * 5 + k];
+            cell[4 * 4 + c] = paint.filter_matrix[c * 5 + 4] / 255.0f;
+        }
+        return byColorMatrix(g, GpuContext::filterMatrix, colours, m, D2D1_COLORMATRIX_ALPHA_MODE_PREMULTIPLIED, TRUE);
+    }
+    const int mode = paint.filter_mode;
+    const uint32_t f = premultiplied(paint.filter_color);
     D2D1_BLEND_MODE blendMode;
     if (blendOf(mode, &blendMode) && mode != MEGLER_GFX_BLEND_SCREEN) {
         ID2D1Effect* flood = g.effect(GpuContext::filterFlood);
@@ -2855,14 +2969,7 @@ Ref<ID2D1Image> filtered(GpuContext& g, ID2D1Image* colours, int mode, uint32_t 
         }
         cell[4 * 4 + c] = r;
     }
-    ID2D1Effect* matrix = g.effect(GpuContext::filterMatrix);
-    if (!matrix) return out;
-    matrix->SetInput(0, colours);
-    matrix->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, m);
-    matrix->SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE, matrixAsItStands);
-    matrix->SetValue(D2D1_COLORMATRIX_PROP_CLAMP_OUTPUT, TRUE);
-    matrix->GetOutput(out.put());
-    return out;
+    return byColorMatrix(g, GpuContext::filterMatrix, colours, m, matrixAsItStands, TRUE);
 }
 
 /// `a` -- the call's colours times its coverage, an image whose (0, 0) is
@@ -3018,7 +3125,7 @@ Ref<ID2D1Image> gpuColours(Canvas& cv, const Box& box, const megler_gfx_paint& p
     }
     Ref<ID2D1Image> colours;
     colours = Ref<ID2D1Image>(s->gpu);
-    if (paint.filter_mode >= 0) return filtered(g, colours.get(), paint.filter_mode, paint.filter_color);
+    if (hasFilter(paint)) return filtered(g, colours.get(), paint);
     return colours;
 }
 
@@ -3055,10 +3162,10 @@ bool gpuPaintInk(Canvas& cv, Surface& target, const Ink& ink, const megler_gfx_p
     box.intersect(target.bounds());
     if (box.empty()) return true;
     const bool keeps = keepsUncovered(paint.blend);
-    const bool apart = (shader && (shader->kind == Shader::sweep || paint.filter_mode >= 0)) || paint.style == MEGLER_GFX_FILL_AND_STROKE;
+    const bool apart = (shader && (shader->kind == Shader::sweep || hasFilter(paint))) || paint.style == MEGLER_GFX_FILL_AND_STROKE;
     ++G().effectsBy[paint.blend != MEGLER_GFX_BLEND_SRC_OVER ? State::whyInkMode
                     : shader && shader->kind == Shader::sweep ? State::whyInkSweep
-                    : shader && paint.filter_mode >= 0 ? State::whyInkShaderFilter
+                    : shader && hasFilter(paint) ? State::whyInkShaderFilter
                     : paint.style == MEGLER_GFX_FILL_AND_STROKE ? State::whyInkFillStroke : State::whyOther];
     Surface* c = nullptr;
     if (!keeps || apart) {
@@ -3126,10 +3233,11 @@ bool gpuDrawColor(Canvas& cv, Surface& target, const Box& box, uint32_t colour, 
     return gpuPut(cv, target, box, s->gpu.get(), c ? c->gpu.get() : nullptr, blend);
 }
 
-/// A layer put onto `outer` at its restore by a mode other than SRC_OVER:
-/// the layer's box at its alpha (the ColorMatrix effect), cut by the clip at
-/// the save where that is more than its box.
-bool gpuRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, int alpha, int blend) {
+/// A layer put onto `outer` at its restore by a mode other than SRC_OVER, or
+/// through a colour filter: the layer's box at its alpha (the ColorMatrix
+/// effect) and filtered, cut by the clip at the save where that is more than
+/// its box.
+bool gpuRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, int alpha, int blend, const Filter& filter) {
     GpuContext& g = *cv.gc;
     ++G().effectsBy[State::whyRestore];
     Surface* s = workSurface(cv, Canvas::workS, box, true);
@@ -3142,17 +3250,9 @@ bool gpuRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, int 
         gpuFailed("ID2D1Bitmap::CopyFromBitmap", hr, cv.gc->dev);
         return false;
     }
-    Ref<ID2D1Image> a(s->gpu);
-    if (alpha < 255) {
-        ID2D1Effect* e = g.effect(GpuContext::opacity);
-        if (!e) return false;
-        const float k = float(alpha) / 255.0f;
-        e->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1::Matrix5x4F(k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0));
-        e->SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE, matrixAsItStands);
-        e->SetInput(0, a.get());
-        a.reset();
-        e->GetOutput(a.put());
-    }
+    Ref<ID2D1Image> a = atAlpha(g, s->gpu, uint32_t(alpha));
+    if (a && filter.any()) a = filtered(g, a.get(), filter.paint());
+    if (!a) return false;
     const Clip& clip = cv.clip();
     Surface* c = nullptr;
     if (clip.g) {
@@ -3198,17 +3298,8 @@ bool gpuBlurRestore(Canvas& cv, Surface& outer, Surface& layer, const Box& box, 
     blur->SetValue(D2D1_GAUSSIANBLUR_PROP_BORDER_MODE, clamp ? D2D1_BORDER_MODE_HARD : D2D1_BORDER_MODE_SOFT);
     Ref<ID2D1Image> a;
     blur->GetOutput(a.put());
+    if (a) a = atAlpha(g, a, uint32_t(alpha));
     if (!a) return false;
-    if (alpha < 255) {
-        ID2D1Effect* e = g.effect(GpuContext::opacity);
-        if (!e) return false;
-        const float k = float(alpha) / 255.0f;
-        e->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1::Matrix5x4F(k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0));
-        e->SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE, matrixAsItStands);
-        e->SetInput(0, a.get());
-        a.reset();
-        e->GetOutput(a.put());
-    }
     const Clip& clip = cv.clip();
     Surface* c = nullptr;
     if (clip.g) {
@@ -3564,7 +3655,7 @@ bool roundWithin(const Ink& ink, const Matrix3x2F& m, const Clip& clip) {
 /// there, in a colour or through a brush, each pixel of the shape once.
 bool drawsDirect(const megler_gfx_paint& paint, const Shader* shader, int style) {
     if (paint.blend != MEGLER_GFX_BLEND_SRC_OVER) return false;
-    if (shader && (shader->kind == Shader::sweep || paint.filter_mode >= 0)) return false;
+    if (shader && (shader->kind == Shader::sweep || hasFilter(paint))) return false;
     // Filled and stroked, the two overlap: only what is opaque may be drawn twice.
     if (style == MEGLER_GFX_FILL_AND_STROKE && !(shader ? shader->opaque && (paint.color >> 24) == 255 : (paint.color >> 24) == 255)) return false;
     return true;
@@ -3634,8 +3725,7 @@ void paintInk(Canvas& cv, const Ink& ink, const megler_gfx_paint& paint, Shader*
     if (!cover) return;
     Source src;
     src.alpha = paint.color >> 24;
-    src.filterMode = paint.filter_mode;
-    src.filter = premultiplied(paint.filter_color);
+    src.filterBy(paint);
     if (!shader) {
         src.solid = premultiplied(paint.color | 0xFF000000u);
     } else if (shader->kind == Shader::sweep) {
@@ -3774,6 +3864,11 @@ megler_gfx_paint checked(const megler_gfx_paint& given) {
         p.filter_mode = -1;
     }
     if (p.filter_mode < 0) p.filter_mode = -1;
+    if (p.filter_matrix) {
+        p.filter_mode = -1;
+        for (int i = 0; i < 20; i++)
+            if (!std::isfinite(given.filter_matrix[i])) p.filter_matrix = nullptr;
+    }
     if (!(p.shadow_radius > 0) || !std::isfinite(p.shadow_radius) || !sane(p.shadow_dx) || !sane(p.shadow_dy)) p.shadow_radius = 0;
     // (A blur as wide as the screen would take as long as it sounds.)
     if (p.shadow_radius > 150) p.shadow_radius = 150;
@@ -4153,8 +4248,31 @@ Ref<ID2D1Bitmap1> backBitmapFor(const GpuDevice* d, ID3D11Texture2D* texture, bo
     return targetBitmapFor(d, texture, fresh, s.backBitmap, s.backTexture, s.backDev);
 }
 
-/// The parts the last two pictures that went straight into the swap chain's buffers changed, newest first (present's).
+/// The parts the last two pictures that went straight into the swap chain's buffers changed, newest first (present's and
+/// showComposed's, under windowMutex).
 Box gDirectParts[2];
+
+Box directDamage(const Box& part, const Box& all, int age, bool fresh) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.windowMutex);
+    Box draw = part;
+    if (age < 3 || fresh || !s.windowDirect.load()) {
+        draw = all;
+    } else {
+        draw.include(gDirectParts[0]);
+        draw.include(gDirectParts[1]);
+    }
+    gDirectParts[1] = gDirectParts[0];
+    gDirectParts[0] = part;
+    return draw;
+}
+
+void noteDirectWhole(const Box& all) {
+    State& s = G();
+    std::lock_guard<std::mutex> lock(s.windowMutex);
+    gDirectParts[1] = gDirectParts[0];
+    gDirectParts[0] = all;
+}
 
 /// The bitmap over the swap chain's back buffer let go of (no context keeps it as its target between pictures, present):
 /// resizing the buffers wants every reference to them gone.
@@ -4492,6 +4610,10 @@ ID2D1Bitmap1* translucentFrame(Composition::Layer& layer, const GpuDevice* d) {
     return layer.translucent.get();
 }
 
+bool boxCovers(const Box& outer, const Box& inner) {
+    return outer.l <= inner.l && outer.t <= inner.t && outer.r >= inner.r && outer.b >= inner.b;
+}
+
 /// With the composition's lock held: `part` of the window (the views'
 /// pixels, rows top first) composed into the window host's texture, whose
 /// rows are bottom first: the views copied in, turned over; and in each
@@ -4519,6 +4641,37 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
             return false;
         }
     }
+    struct VideoDraw {
+        Composition::Video v;
+        Ref<ID2D1Bitmap1> frame;
+    };
+    std::vector<VideoDraw> videos;
+    bool covered = false;
+    for (const Composition::Layer& layer : c.layers) {
+        if (layer.frame && !(layer.flags & MEGLER_GL_ABOVE) && boxCovers(layer.rect, part)) {
+            covered = true;
+            break;
+        }
+    }
+    if (!c.videos.empty()) {
+        std::vector<Composition::Video> sorted = c.videos;
+        std::sort(sorted.begin(), sorted.end(), [](const Composition::Video& a, const Composition::Video& b) { return a.order < b.order; });
+        videos.reserve(sorted.size());
+        {
+            KeptTextures& k = keptTextures();
+            std::lock_guard<std::mutex> lock(k.mutex);
+            for (const Composition::Video& v : sorted) {
+                Box b = v.clip;
+                b.intersect(part);
+                if (b.empty()) continue;
+                Ref<ID2D1Bitmap1> frame;
+                const auto found = k.byId.find(v.id);
+                if (k.dev == c.dev && found != k.byId.end() && found->second.have && found->second.topFirst) frame = found->second.frame;
+                if (frame && boxCovers(v.clip, part) && boxCovers(v.rect, part)) covered = true;
+                videos.push_back({v, std::move(frame)});
+            }
+        }
+    }
     ID2D1DeviceContext* dc = c.dc.get();
     const float h = float(c.height);
     const Matrix3x2F turned(1, 0, 0, -1, 0, h);
@@ -4526,8 +4679,12 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
     dc->BeginDraw();
     dc->SetTransform(turned);
     dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-    const D2D1_RECT_F whole = D2D1::RectF(float(part.l), float(part.t), float(part.r), float(part.b));
-    dc->DrawBitmap(c.views.get(), &whole, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &whole, nullptr);
+    // Skip the background copy of the views when an opaque under-layer or video overwrites every pixel of `part` with COPY
+    // right after: on Adreno 305 (Lumia 830) a full-screen video (TikTok) otherwise pays a wasted 720x1280 pass every frame.
+    if (!covered) {
+        const D2D1_RECT_F whole = D2D1::RectF(float(part.l), float(part.t), float(part.r), float(part.b));
+        dc->DrawBitmap(c.views.get(), &whole, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &whole, nullptr);
+    }
     for (int pass = 0; pass < 2; pass++)
         for (Composition::Layer& layer : c.layers) {
             if (!layer.frame || layer.rect.empty() || (layer.flags & MEGLER_GL_ABOVE) || ((layer.flags & MEGLER_GL_OVERLAY) != 0) != (pass == 1)) continue;
@@ -4553,34 +4710,23 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
         }
     // And the videos under the views: each newest picture (rows top first, so drawn turned as the views are), smoothly
     // scaled to its rectangle, in the part the views left open, then the views over it there.
-    if (!c.videos.empty()) {
-        std::vector<Composition::Video> videos = c.videos;
-        std::sort(videos.begin(), videos.end(), [](const Composition::Video& a, const Composition::Video& b) { return a.order < b.order; });
-        for (const Composition::Video& v : videos) {
-            Box b = v.clip;
-            b.intersect(part);
-            if (b.empty()) continue;
-            Ref<ID2D1Bitmap1> frame;
-            {
-                KeptTextures& k = keptTextures();
-                std::lock_guard<std::mutex> lock(k.mutex);
-                const auto found = k.byId.find(v.id);
-                if (k.dev == c.dev && found != k.byId.end() && found->second.have && found->second.topFirst) frame = found->second.frame;
-            }
-            if (!frame) {
-                ++s.videoCount[State::videoEmpty];
-                continue;
-            }
-            dc->SetTransform(turned);
-            const D2D1_RECT_F open = D2D1::RectF(float(b.l), float(b.t), float(b.r), float(b.b));
-            dc->PushAxisAlignedClip(open, D2D1_ANTIALIAS_MODE_ALIASED);
-            const D2D1_RECT_F at = D2D1::RectF(float(v.rect.l), float(v.rect.t), float(v.rect.r), float(v.rect.b));
-            dc->DrawBitmap(frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
-            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
-            dc->DrawBitmap(c.views.get(), &open, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &open, nullptr);
-            dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
-            dc->PopAxisAlignedClip();
+    for (const VideoDraw& vd : videos) {
+        if (!vd.frame) {
+            ++s.videoCount[State::videoEmpty];
+            continue;
         }
+        Box b = vd.v.clip;
+        b.intersect(part);
+        if (b.empty()) continue;
+        dc->SetTransform(turned);
+        const D2D1_RECT_F open = D2D1::RectF(float(b.l), float(b.t), float(b.r), float(b.b));
+        dc->PushAxisAlignedClip(open, D2D1_ANTIALIAS_MODE_ALIASED);
+        const D2D1_RECT_F at = D2D1::RectF(float(vd.v.rect.l), float(vd.v.rect.t), float(vd.v.rect.r), float(vd.v.rect.b));
+        dc->DrawBitmap(vd.frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
+        dc->DrawBitmap(c.views.get(), &open, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &open, nullptr);
+        dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
+        dc->PopAxisAlignedClip();
     }
     // And the layers over the views, in their order: a surface on top of the window (Flutter's whole interface, over a map).
     for (Composition::Layer& layer : c.layers) {
@@ -4803,6 +4949,7 @@ bool showStraight(const GfxHost::Window& window) {
         gpuFailed("ID2D1DeviceContext::EndDraw", hr, c.dev);
         return false;
     }
+    noteDirectWhole(all);
     s.windowDirect = true;
     c.pending = Box();
     if (!c.straight) {
@@ -4835,34 +4982,54 @@ bool showComposed(Box part, bool fresh) {
             (unsigned long long)c.straightShown.load());
     }
     ++c.composedShown;
-#if MG_MOBILE_GRAPHICS
-    ID3D11Texture2D* texture = window.target(window.user, c.width, c.height);
-    if (!texture) return false;
+    // Compose straight into the swap chain's back buffer where the window host has one of this size (WindowHost::backTarget),
+    // tracking the 3-buffer damage ring as present() does: avoids a full-screen CopyResource on every video or GL frame.
+    const Box all = boxOf(0, 0, c.width, c.height);
+    int age = 0;
+    ID3D11Texture2D* back = window.back && window.showBack ? window.back(window.user, c.width, c.height, &age) : nullptr;
+    if (!back) releaseBack();
+    const bool direct = back != nullptr;
     bool newTexture = false;
-    Ref<ID2D1Bitmap1> onto = windowBitmapFor(c.dev, texture, &newTexture);
-#else
+    Ref<ID2D1Bitmap1> onto;
+#if !MG_MOBILE_GRAPHICS
     Ref<ID3D11Texture2D> texture;
-    texture.attach(window.target(window.user, c.width, c.height));
-    if (!texture) return false;
-    bool newTexture = false;
-    Ref<ID2D1Bitmap1> onto = windowBitmapFor(c.dev, texture.get(), &newTexture);
 #endif
-    if (!onto) return false;
-    // (Pictures that went straight into the swap chain's buffers are not in the target: it is composed whole.)
-    if (s.windowDirect.exchange(false)) newTexture = true;
-    if (fresh || newTexture) {
-        part.l = part.t = 0;
-        part.r = c.width;
-        part.b = c.height;
+    if (direct) {
+        onto = backBitmapFor(c.dev, back, &newTexture);
+    } else {
+#if MG_MOBILE_GRAPHICS
+        ID3D11Texture2D* texture = window.target(window.user, c.width, c.height);
+        if (!texture) return false;
+        onto = windowBitmapFor(c.dev, texture, &newTexture);
+#else
+        texture.attach(window.target(window.user, c.width, c.height));
+        if (!texture) return false;
+        onto = windowBitmapFor(c.dev, texture.get(), &newTexture);
+#endif
+        // (Pictures that went straight into the swap chain's buffers are not in the target: it is composed whole.)
+        if (s.windowDirect.exchange(false)) newTexture = true;
     }
+    if (!onto) return false;
+    if (fresh || newTexture) part = all;
     part.include(c.pending);
     c.pending = Box();
-    if (!composeWindow(onto.get(), part)) return false;
+    const Box draw = direct ? directDamage(part, all, age, fresh || newTexture) : part;
+    if (!composeWindow(onto.get(), draw)) {
+        if (direct && c.dc) c.dc->SetTarget(nullptr);
+        return false;
+    }
+    if (direct) {
+        // No context keeps the buffer as its target between pictures: resizing the swap chain's buffers wants every reference gone.
+        if (c.dc) c.dc->SetTarget(nullptr);
+        s.windowDirect = true;
+        window.showBack(window.user);
+    } else {
 #if MG_MOBILE_GRAPHICS
-    window.show(window.user);
+        window.show(window.user);
 #else
-    window.show(window.user, texture.get());
+        window.show(window.user, texture.get());
 #endif
+    }
     return true;
 }
 
@@ -5405,6 +5572,7 @@ bool windowFrame(void*, void* handle, int width, int height) {
             say("a %dx%d window of native code's OpenGL ES is shown from its shared textures (window_frame): nothing read back", width, height);
         if (back) {
             if (n.straight++ == 0) say("its frames go straight into the swap chain's buffers");
+            noteDirectWhole(boxOf(0, 0, width, height));
             s.windowDirect = true;
             window.showBack(window.user);
         } else {
@@ -5849,20 +6017,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             s.windowCanvas = cv->serial;
         }
         if (fresh) part = base.bounds();
-        Box draw = part;
-        if (direct) {
-            // What the buffer lacks. The swap chain's three buffers take turns, so this one has the picture three back once
-            // three in a row have gone straight in (age): the parts the two since changed are drawn with this one's. Before
-            // that, or after anything else was shown, the whole picture.
-            if (age < 3 || fresh || !s.windowDirect.load()) {
-                draw = base.bounds();
-            } else {
-                draw.include(gDirectParts[0]);
-                draw.include(gDirectParts[1]);
-            }
-            gDirectParts[1] = gDirectParts[0];
-            gDirectParts[0] = part;
-        }
+        const Box draw = direct ? directDamage(part, base.bounds(), age, fresh) : part;
         GpuContext& g = *cv->gc;
         // The copy joins the frame's own drawing (a context's target can change while it draws), which is ended once, here.
         if (g.owner) g.owner->detach();
@@ -5931,8 +6086,9 @@ void save(void*, void* canvas) {
     });
 }
 
-/// save_layer, and save_layer_blur's layer, which restore puts onto the picture blurred (`sigma` in pixels, 0 for none).
-void beginLayer(Canvas* cv, const float* bounds, int alpha, int blend, float sigma, bool clamp) {
+/// save_layer, save_layer_blur's layer, which restore puts onto the picture blurred (`sigma` in pixels, 0 for none), and
+/// save_layer_paint's, which it puts on through a colour filter.
+void beginLayer(Canvas* cv, const float* bounds, int alpha, int blend, float sigma, bool clamp, const Filter& filter = Filter()) {
         Surface* outer = cv->target();
         Level level;
         level.clip = cv->clip();
@@ -5941,6 +6097,7 @@ void beginLayer(Canvas* cv, const float* bounds, int alpha, int blend, float sig
         level.blend = knownBlend(blend);
         level.blurSigma = sigma;
         level.blurClamp = clamp;
+        level.filter = filter;
         if (bounds && !sane(bounds[0], bounds[1], bounds[2], bounds[3])) bounds = nullptr;
         if (bounds) {
             double x0, y0, x1, y1;
@@ -5971,6 +6128,16 @@ void saveLayer(void*, void* canvas, const float* bounds, int alpha, int blend) {
     Canvas* cv = canvasOf(canvas);
     if (!cv) return;
     guarded("save_layer", [&] { beginLayer(cv, bounds, alpha, blend, 0, false); });
+}
+
+/// save_layer_paint: of the paint the alpha, the transfer mode and the colour filter.
+void saveLayerPaint(void*, void* canvas, const float* bounds, const megler_gfx_paint* given) {
+    Canvas* cv = canvasOf(canvas);
+    if (!cv || !given) return;
+    guarded("save_layer_paint", [&] {
+        const megler_gfx_paint paint = checked(*given);
+        beginLayer(cv, bounds, int(paint.color >> 24), paint.blend, 0, false, Filter(paint));
+    });
 }
 
 /// The widest blur a layer is given: Direct2D's GaussianBlur takes no more than 250.
@@ -6070,7 +6237,7 @@ void restoreLevel(Canvas& cv) {
     if (top.blurSigma > 0 && top.layer->gc && outer->gc &&
         gpuBlurRestore(cv, *outer, *top.layer, box, top.alpha, top.blurSigma, top.blurClamp))
         return;
-    if (top.layer->gc && outer->gc && top.blend == MEGLER_GFX_BLEND_SRC_OVER) {
+    if (top.layer->gc && outer->gc && top.blend == MEGLER_GFX_BLEND_SRC_OVER && !top.filter.any()) {
         // On the graphics processor, laid over the picture at the layer's alpha, under the clip at the save.
         if (!outer->begin()) return;
         outer->useClip(cv.clip());
@@ -6083,8 +6250,8 @@ void restoreLevel(Canvas& cv) {
         outer->drew(box);
         return;
     }
-    // Another mode: by Direct2D's effects.
-    if (top.layer->gc && outer->gc && gpuRestore(cv, *outer, *top.layer, box, top.alpha, top.blend)) return;
+    // Another mode, or through a colour filter: by Direct2D's effects.
+    if (top.layer->gc && outer->gc && gpuRestore(cv, *outer, *top.layer, box, top.alpha, top.blend, top.filter)) return;
     outer->end();
     if (top.layer->gc && !top.layer->pull(top.layer->bounds())) return;
     if (top.blurSigma > 0) {
@@ -6094,6 +6261,7 @@ void restoreLevel(Canvas& cv) {
     Source src;
     src.pixels = top.layer.get();
     src.alpha = uint32_t(top.alpha);
+    src.filterBy(top.filter.paint());
     compose(*outer, box, src, clipCover(cv, box), top.blend);
 }
 
@@ -6445,13 +6613,9 @@ Ref<ID2D1Bitmap> bitmapCopy(Surface& maker, const megler_gfx_image& image, const
     const uint8_t* first = static_cast<const uint8_t*>(image.pixels) + size_t(part.t) * size_t(image.stride) + size_t(part.l) * 4;
     HRESULT hr;
     if (paint) {
-        const uint32_t alpha = paint->color >> 24, filter = premultiplied(paint->filter_color);
         scratch.resize(size_t(part.width()) * size_t(part.height()));
-        for (int y = 0; y < part.height(); y++) {
-            const uint32_t* in = reinterpret_cast<const uint32_t*>(first + size_t(y) * size_t(image.stride));
-            uint32_t* out = scratch.data() + size_t(y) * size_t(part.width());
-            for (int x = 0; x < part.width(); x++) out[x] = blended(paint->filter_mode, filter, faded(in[x], alpha));
-        }
+        for (int y = 0; y < part.height(); y++)
+            tintRow(scratch.data() + size_t(y) * size_t(part.width()), reinterpret_cast<const uint32_t*>(first + size_t(y) * size_t(image.stride)), part.width(), *paint);
         hr = maker.rt->CreateBitmap(D2D1::SizeU(UINT32(part.width()), UINT32(part.height())), scratch.data(), UINT32(part.width()) * 4, properties, bitmap.put());
     } else {
         hr = maker.rt->CreateBitmap(D2D1::SizeU(UINT32(part.width()), UINT32(part.height())), first, UINT32(image.stride), properties, bitmap.put());
@@ -6578,7 +6742,7 @@ Ref<ID2D1Bitmap1> keptTinted(const GpuDevice* d, const megler_gfx_image& image, 
     if (!d || !d->resource || !image.id || !image.pixels || bytes > keptBudget / 8 || UINT32(image.width) > d->maxSize ||
         UINT32(image.height) > d->maxSize)
         return out;
-    State::TintKey key = {image.id, paint.filter_color, paint.filter_mode, paint.color >> 24};
+    const State::TintKey key = {image.id, paint.color >> 24, Filter(paint)};
     std::lock_guard<std::mutex> lock(s.keptMutex);
     // (Kept, and found, while `d` is the device drawn with: what a loss let go of is not filled again with the lost device's.)
     if (!gpuCurrent(d)) return out;
@@ -6594,12 +6758,9 @@ Ref<ID2D1Bitmap1> keptTinted(const GpuDevice* d, const megler_gfx_image& image, 
     }
     const uint64_t from = ticksNow();
     std::vector<uint32_t> pixels(size_t(image.width) * size_t(image.height));
-    const uint32_t alpha = paint.color >> 24, filter = premultiplied(paint.filter_color);
-    for (int y = 0; y < image.height; y++) {
-        const uint32_t* in = reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(image.pixels) + size_t(y) * size_t(image.stride));
-        uint32_t* to = pixels.data() + size_t(y) * size_t(image.width);
-        for (int x = 0; x < image.width; x++) to[x] = blended(paint.filter_mode, filter, faded(in[x], alpha));
-    }
+    for (int y = 0; y < image.height; y++)
+        tintRow(pixels.data() + size_t(y) * size_t(image.width),
+                reinterpret_cast<const uint32_t*>(static_cast<const uint8_t*>(image.pixels) + size_t(y) * size_t(image.stride)), image.width, paint);
     const HRESULT hr = d->resource->CreateBitmap(
         D2D1::SizeU(UINT32(image.width), UINT32(image.height)), pixels.data(), UINT32(image.width) * 4,
         D2D1::BitmapProperties1(D2D1_BITMAP_OPTIONS_NONE, D2D1::PixelFormat(DXGI_FORMAT_B8G8R8A8_UNORM, D2D1_ALPHA_MODE_PREMULTIPLIED), 96.0f, 96.0f), out.put());
@@ -6733,16 +6894,9 @@ Ref<ID2D1Bitmap1> bitmapForDrawing(Canvas& cv, const megler_gfx_image& image) {
     return keptBitmap(d, image);
 }
 
-/// The part `part` (whole pixels) of an image, `src` of it stretched onto
-/// `dst` through the canvas's matrix, onto a surface on the graphics
-/// processor that is drawing, under the canvas's clip: from the kept bitmap,
-/// a part of it through an image brush that is the part alone, its edge
-/// pixels going on beyond it, so that nothing outside the part shows; with a
-/// colour filter, a copy of the part made what the paint's alpha and the
-/// filter make it, as in memory.
-/// The context's image brush over the kept bitmap's part `part`, placed so that `src` of the image lands on `dst` (the
-/// drawing's coordinates), its edge pixels going on beyond the part. Null when it cannot be made.
-ID2D1ImageBrush* keptBrush(GpuContext& gc, ID2D1Bitmap1* kept, const Box& part, const float* src, const float* dst, float opacity,
+/// The context's image brush over the part `part` of a kept bitmap, or of an effect's picture of one, placed so that `src` of the
+/// image lands on `dst` (the drawing's coordinates), its edge pixels going on beyond the part. Null when it cannot be made.
+ID2D1ImageBrush* keptBrush(GpuContext& gc, ID2D1Image* kept, const Box& part, const float* src, const float* dst, float opacity,
                            D2D1_INTERPOLATION_MODE interpolation) {
     const D2D1_RECT_F within = D2D1::RectF(float(part.l), float(part.t), float(part.r), float(part.b));
     // (An image brush's own coordinates have the source rectangle's corner at their origin, as a brush over a copy of the
@@ -6768,21 +6922,40 @@ ID2D1ImageBrush* keptBrush(GpuContext& gc, ID2D1Bitmap1* kept, const Box& part, 
     return gc.imageBrush.get();
 }
 
+/// From how many pixels on a bitmap goes through a colour matrix by the ColorMatrix effect at each drawing, nothing tinted in
+/// memory and uploaded: a photograph shown in grey, or one whose saturation is animated as it comes in, a new matrix a frame.
+constexpr int64_t matrixByEffectFrom = 256 * 256;
+
+/// The part `part` (whole pixels) of an image, `src` of it stretched onto
+/// `dst` through the canvas's matrix, onto a surface on the graphics
+/// processor that is drawing, under the canvas's clip: from the kept bitmap,
+/// a part of it through an image brush that is the part alone, its edge
+/// pixels going on beyond it, so that nothing outside the part shows; with a
+/// colour filter, a copy of the part made what the paint's alpha and the
+/// filter make it, as in memory, or the filter as an effect over the kept
+/// bitmap (matrixByEffectFrom).
 bool gpuBitmapOn(Surface& s, Canvas& cv, const megler_gfx_image& image, const Box& part, const float* src, const float* dst, const megler_gfx_paint& paint) {
-    const bool filtered = paint.filter_mode >= 0, filterBitmap = (paint.flags & MEGLER_GFX_FILTER_BITMAP) != 0;
+    const bool tinted = hasFilter(paint), filterBitmap = (paint.flags & MEGLER_GFX_FILTER_BITMAP) != 0;
     const D2D1_RECT_F from = D2D1::RectF(src[0] - float(part.l), src[1] - float(part.t), src[2] - float(part.l), src[3] - float(part.t));
     const D2D1_RECT_F onto = D2D1::RectF(dst[0], dst[1], dst[2], dst[3]);
     const D2D1_BITMAP_INTERPOLATION_MODE sampling = filterBitmap ? D2D1_BITMAP_INTERPOLATION_MODE_LINEAR : D2D1_BITMAP_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
     const D2D1_INTERPOLATION_MODE interpolation = filterBitmap ? D2D1_INTERPOLATION_MODE_LINEAR : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
     // (Through a filter the kept copy is the tinted one, the paint's alpha in it already.)
-    const float opacity = filtered ? 1.0f : float(paint.color >> 24) / 255.0f;
-    Ref<ID2D1Bitmap1> kept = filtered ? keptTinted(cv.gc ? cv.gc->dev : nullptr, image, paint) : bitmapForDrawing(cv, image);
+    const float opacity = tinted ? 1.0f : float(paint.color >> 24) / 255.0f;
+    const bool byEffect = paint.filter_matrix && s.gc && int64_t(image.width) * int64_t(image.height) >= matrixByEffectFrom;
+    Ref<ID2D1Bitmap1> kept = tinted && !byEffect ? keptTinted(cv.gc ? cv.gc->dev : nullptr, image, paint) : bitmapForDrawing(cv, image);
+    Ref<ID2D1Image> shown(kept); // the kept bitmap, or an effect's picture of it
+    if (kept && byEffect) {
+        shown = atAlpha(*s.gc, shown, paint.color >> 24);
+        if (shown) shown = filtered(*s.gc, shown.get(), paint);
+        if (!shown) return false;
+    }
     const Clip& clip = cv.clip();
     const Box lands = coverOf(cv.matrix, dst[0], dst[1], dst[2], dst[3], 1);
     // Under a rounded rectangle's clip, a kept bitmap that reaches its corners (an album's cover in a rounded tile) is filled
     // through it with the image brush: no layer (Clip::round, fillThroughRound). Off its corners the box alone clips it.
     if (kept && s.gc && clip.round && !clip.offCorners(lands)) {
-        if (ID2D1ImageBrush* brush = keptBrush(*s.gc, kept.get(), part, src, dst, opacity, interpolation)) {
+        if (ID2D1ImageBrush* brush = keptBrush(*s.gc, shown.get(), part, src, dst, opacity, interpolation)) {
             const bool done = fillThroughRound(s, clip, cv.matrix, onto, brush);
             brush->SetImage(nullptr);
             if (done) return true;
@@ -6792,14 +6965,14 @@ bool gpuBitmapOn(Surface& s, Canvas& cv, const megler_gfx_image& image, const Bo
     s.setMatrix(cv.matrix);
     s.rt->SetAntialiasMode((paint.flags & MEGLER_GFX_ANTI_ALIAS) ? D2D1_ANTIALIAS_MODE_PER_PRIMITIVE : D2D1_ANTIALIAS_MODE_ALIASED);
     const bool whole = part.l == 0 && part.t == 0 && part.r == image.width && part.b == image.height;
-    if (kept && whole) {
+    if (kept && whole && !byEffect) {
         s.rt->DrawBitmap(kept.get(), &onto, opacity, sampling, &from);
         return true;
     }
     if (!kept) {
         // (An upload for this drawing alone, counted with the others in the log's line.)
         const uint64_t started = ticksNow();
-        Ref<ID2D1Bitmap> copy = bitmapCopy(s, image, part, filtered ? &paint : nullptr, cv.tint);
+        Ref<ID2D1Bitmap> copy = bitmapCopy(s, image, part, tinted ? &paint : nullptr, cv.tint);
         G().uploadTicks += ticksNow() - started;
         ++G().uploads;
         G().uploadPixels += uint64_t(part.width()) * uint64_t(part.height());
@@ -6807,7 +6980,7 @@ bool gpuBitmapOn(Surface& s, Canvas& cv, const megler_gfx_image& image, const Bo
         s.rt->DrawBitmap(copy.get(), &onto, opacity, sampling, &from);
         return true;
     }
-    ID2D1ImageBrush* brush = keptBrush(*s.gc, kept.get(), part, src, dst, opacity, interpolation);
+    ID2D1ImageBrush* brush = keptBrush(*s.gc, shown.get(), part, src, dst, opacity, interpolation);
     if (!brush) return false;
     s.rt->FillRectangle(onto, brush);
     // (The brush lets go of the bitmap, which may be dropped from the kept ones: Direct2D holds what it still has to draw.)
@@ -6878,7 +7051,7 @@ void drawBitmap(void*, void* canvas, const megler_gfx_image* image, const float*
 
         if (paint->blend == MEGLER_GFX_BLEND_SRC_OVER) {
             // Direct2D lays it over the picture. A colour filter is done to the copy's pixels first, the paint's alpha with it.
-            const bool filtered = paint->filter_mode >= 0;
+            const bool filtered = hasFilter(*paint);
             const uint8_t* imageFirst = static_cast<const uint8_t*>(image->pixels);
             const uint8_t* imageLast = imageFirst + size_t(image->height) * size_t(image->stride);
             const bool overlaps = imageFirst < target->px + size_t(target->h) * size_t(target->stride) && target->px < imageLast;
@@ -6941,8 +7114,7 @@ void drawBitmap(void*, void* canvas, const megler_gfx_image* image, const float*
         Source source;
         source.pixels = &colours;
         source.alpha = paint->color >> 24;
-        source.filterMode = paint->filter_mode;
-        source.filter = premultiplied(paint->filter_color);
+        source.filterBy(*paint);
         compose(*target, box, source, cover, paint->blend);
         ++G().composed;
     });
@@ -6986,7 +7158,7 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
         if (from->gc->inDraw) from->gc->finish(State::endOther);
         GpuContext& g = *cv->gc;
         const unsigned alpha = paint.color >> 24;
-        if (paint.filter_mode < 0 && paint.blend == MEGLER_GFX_BLEND_SRC_OVER) {
+        if (!hasFilter(paint) && paint.blend == MEGLER_GFX_BLEND_SRC_OVER) {
             // Fast path: unfiltered SRC_OVER whole-canvas draw uses DrawBitmap directly instead of building a ColorMatrix
             // effect and an ID2D1ImageBrush per call (avoids ~18 ms/5s brush churn and image-graph overhead on Adreno 305).
             if (!target->begin()) return;
@@ -6999,18 +7171,8 @@ bool drawCanvas(void*, void* canvas, void* source, const float* src, const float
             target->drew(box);
             ++G().direct;
         } else {
-            Ref<ID2D1Image> image(from->base.gpu);
-            if (alpha < 255) {
-                ID2D1Effect* opacity = g.effect(GpuContext::opacity);
-                if (!opacity) return;
-                const float k = float(alpha) / 255.0f;
-                opacity->SetValue(D2D1_COLORMATRIX_PROP_COLOR_MATRIX, D2D1::Matrix5x4F(k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0, k, 0, 0, 0, 0));
-                opacity->SetValue(D2D1_COLORMATRIX_PROP_ALPHA_MODE, matrixAsItStands);
-                opacity->SetInput(0, image.get());
-                image.reset();
-                opacity->GetOutput(image.put());
-            }
-            if (paint.filter_mode >= 0) image = filtered(g, image.get(), paint.filter_mode, paint.filter_color);
+            Ref<ID2D1Image> image = atAlpha(g, from->base.gpu, alpha);
+            if (image && hasFilter(paint)) image = filtered(g, image.get(), paint);
             if (!image) return;
             const auto interpolation = (paint.flags & MEGLER_GFX_FILTER_BITMAP) ? D2D1_INTERPOLATION_MODE_LINEAR : D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR;
             Ref<ID2D1ImageBrush> brush;
@@ -8856,6 +9018,94 @@ bool imageDecode(void*, const void* data, size_t size, void* pixels, int width, 
     return ok;
 }
 
+/// Rows of pixels, premultiplied, made fewer: every pixel of the result is the mean of those it covers.
+void averageRows(const uint32_t* in, int inWidth, int inRows, uint32_t* out, int outWidth) {
+    int from = 0;
+    for (int x = 0; x < outWidth; x++) {
+        const int to = int(int64_t(x + 1) * inWidth / outWidth);
+        uint64_t sum[4] = {};
+        for (int y = 0; y < inRows; y++) {
+            const uint32_t* row = in + size_t(y) * size_t(inWidth);
+            uint32_t b = 0, g = 0, r = 0, a = 0;
+            for (int i = from; i < to; i++) {
+                const uint32_t c = row[i];
+                b += c & 255;
+                g += (c >> 8) & 255;
+                r += (c >> 16) & 255;
+                a += c >> 24;
+            }
+            sum[0] += b;
+            sum[1] += g;
+            sum[2] += r;
+            sum[3] += a;
+        }
+        const uint64_t n = uint64_t(to - from) * uint64_t(inRows);
+        out[x] = uint32_t((sum[0] + n / 2) / n) | uint32_t((sum[1] + n / 2) / n) << 8 | uint32_t((sum[2] + n / 2) / n) << 16 | uint32_t((sum[3] + n / 2) / n) << 24;
+        from = to;
+    }
+}
+
+/// A part of the picture (left, top, right, bottom in its own pixels), as large as it is there or smaller. The picture itself
+/// is never held: its decoder hands over the rows asked for, from the top of the file on.
+bool imageDecodePart(void*, const void* data, size_t size, const int* part, void* pixels, int width, int height, int stride) {
+    bool ok = false;
+    guarded("image_decode_part", [&] {
+        if (!started() || !part || !pixels || width <= 0 || height <= 0 || stride < width * 4) return;
+        IWICImagingFactory* factory = wic();
+        Ref<IWICBitmapFrameDecode> frame;
+        bool jpeg = false;
+        UINT w = 0, h = 0;
+        if (!factory || !openImage(data, size, frame, &jpeg) || FAILED(frame->GetSize(&w, &h)) || !w || !h || w > 0x7fffffffu || h > 0x7fffffffu) return;
+        if (part[0] < 0 || part[1] < 0 || part[2] > int(w) || part[3] > int(h) || part[2] - part[0] < width || part[3] - part[1] < height) return;
+        const int partWidth = part[2] - part[0], partHeight = part[3] - part[1];
+        const bool scaled = partWidth != width || partHeight != height;
+        Ref<IWICBitmapSource> from(frame);
+        WICRect rect = { part[0], part[1], partWidth, partHeight };
+        HRESULT hr;
+        if (scaled && jpeg) {
+            // A JPEG has no alpha, and its decoder can hand it over smaller by itself: the picture smaller by as much as the
+            // part is to be, and the part of that.
+            const int wide = std::max(width, int((int64_t(w) * width + partWidth / 2) / partWidth));
+            const int high = std::max(height, int((int64_t(h) * height + partHeight / 2) / partHeight));
+            Ref<IWICBitmapScaler> scaler;
+            hr = factory->CreateBitmapScaler(scaler.put());
+            if (SUCCEEDED(hr)) hr = scaler->Initialize(frame.get(), UINT(wide), UINT(high), WICBitmapInterpolationModeFant);
+            if (FAILED(hr)) return;
+            from = Ref<IWICBitmapSource>(scaler);
+            rect = { std::min(int(int64_t(part[0]) * wide / int64_t(w)), wide - width), std::min(int(int64_t(part[1]) * high / int64_t(h)), high - height), width, height };
+        }
+        Ref<IWICFormatConverter> converter;
+        hr = factory->CreateFormatConverter(converter.put());
+        if (SUCCEEDED(hr)) hr = converter->Initialize(from.get(), wic32bppBGRA, WICBitmapDitherTypeNone, nullptr, 0.0, WICBitmapPaletteTypeCustom);
+        if (FAILED(hr)) return;
+        if (!scaled || jpeg) {
+            if (FAILED(converter->CopyPixels(&rect, UINT(stride), UINT(stride) * UINT(height - 1) + UINT(width) * 4, static_cast<BYTE*>(pixels)))) return;
+            premultiplyRows(static_cast<uint8_t*>(pixels), width, height, stride);
+            ok = true;
+            return;
+        }
+        // Smaller and perhaps with alpha: some rows of the part at a time, premultiplied and then averaged, so that the colour of
+        // pixels that do not show does not come into those that do.
+        const auto rowOf = [&](int y) { return int(int64_t(y) * partHeight / height); };
+        const int most = std::max(partHeight / height + 1, std::min(partHeight, 64));
+        if (uint64_t(partWidth) * uint64_t(most) > (uint64_t(1) << 28)) return;
+        std::vector<uint32_t> rows(size_t(partWidth) * size_t(most));
+        for (int y = 0; y < height;) {
+            const int first = rowOf(y);
+            int end = y + 1;
+            while (end < height && rowOf(end + 1) - first <= most) end++;
+            const WICRect some = { part[0], part[1] + first, partWidth, rowOf(end) - first };
+            if (FAILED(converter->CopyPixels(&some, UINT(partWidth) * 4, UINT(partWidth) * 4 * UINT(some.Height), reinterpret_cast<BYTE*>(rows.data())))) return;
+            premultiplyRows(reinterpret_cast<uint8_t*>(rows.data()), partWidth, some.Height, partWidth * 4);
+            for (; y < end; y++)
+                averageRows(rows.data() + size_t(rowOf(y) - first) * size_t(partWidth), partWidth, rowOf(y + 1) - rowOf(y),
+                            reinterpret_cast<uint32_t*>(static_cast<uint8_t*>(pixels) + size_t(y) * size_t(stride)), width);
+        }
+        ok = true;
+    });
+    return ok;
+}
+
 bool imageEncode(void*, const void* pixels, int width, int height, int stride, int format, int quality, megler_gfx_write write, void* sink) {
     bool ok = false;
     guarded("image_encode", [&] {
@@ -9905,6 +10155,7 @@ megler_gfx_host GfxHost::callbacks() {
     host.shader_free = &shaderFree;
     host.image_size = &imageSize;
     host.image_decode = &imageDecode;
+    host.image_decode_part = &imageDecodePart;
     host.image_encode = &imageEncode;
     host.bitmap_gone = &bitmapGone;
     host.present = &present;
@@ -9916,6 +10167,7 @@ megler_gfx_host GfxHost::callbacks() {
     host.draw_texture = &drawTexture;
     host.draw_canvas = &drawCanvas;
     host.canvas_discard = &canvasDiscard;
+    host.save_layer_paint = &saveLayerPaint;
     return host;
 }
 

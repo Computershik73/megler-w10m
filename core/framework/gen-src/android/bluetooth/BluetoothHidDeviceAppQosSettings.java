@@ -9,7 +9,7 @@ public final class BluetoothHidDeviceAppQosSettings implements android.os.Parcel
     public static final int SERVICE_BEST_EFFORT = 1;
     public static final int SERVICE_GUARANTEED = 2;
     public static int SERVICE_NO_TRAFFIC;
-    public BluetoothHidDeviceAppQosSettings(int p0, int p1, int p2, int p3, int p4, int p5) {}
+    public BluetoothHidDeviceAppQosSettings(int p0, int p1, int p2, int p3, int p4, int p5) { meglerProps.put("ServiceType", Integer.valueOf(p0)); meglerProps.put("TokenRate", Integer.valueOf(p1)); meglerProps.put("TokenBucketSize", Integer.valueOf(p2)); meglerProps.put("PeakBandwidth", Integer.valueOf(p3)); meglerProps.put("Latency", Integer.valueOf(p4)); meglerProps.put("DelayVariation", Integer.valueOf(p5)); }
     public int describeContents() { return 0; }
     public int getDelayVariation() { return (meglerProps.get("DelayVariation") instanceof Integer ? (Integer) meglerProps.get("DelayVariation") : 0); }
     public int getLatency() { return (meglerProps.get("Latency") instanceof Integer ? (Integer) meglerProps.get("Latency") : 0); }

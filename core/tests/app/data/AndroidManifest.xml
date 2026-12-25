@@ -82,6 +82,14 @@
         <!-- Asked for by another app (megler_start_activity, from the test's C side) and finished with a result for it: the result
              of an activity one app starts in another for one (Main's "app-results"). -->
         <activity android:name=".Main$Answer" android:exported="true" />
+        <!-- How important the app is to the system, seen, out of sight and with a service (started so by the test's C side too). -->
+        <activity android:name=".Main$Sight" android:exported="true" />
+        <service android:name=".Main$Plays" android:exported="false" />
+        <service android:name=".MediaBrowsing$Music" android:exported="false">
+            <intent-filter>
+                <action android:name="android.media.browse.MediaBrowserService" />
+            </intent-filter>
+        </service>
         <!-- A translucent activity over Main, as TikTok Lite's consent dialog is (Main's "translucent-over", F11). -->
         <activity android:name=".Main$Clear" android:theme="@android:style/Theme.Translucent.NoTitleBar" android:exported="false" />
         <!-- Credential providers as Google Play services declare theirs, each with the types it takes (Main's "credential-providers",
@@ -139,6 +147,8 @@
         <service android:name=".Main$Stopped" android:exported="false" />
         <!-- Bound, stopping itself in its onBind (Main's step "bound-service-lifetime"). -->
         <service android:name=".Main$Bound" android:exported="false" />
+        <!-- Bound for one intent and another by several connections (Main's step "service-bindings"). -->
+        <service android:name=".Main$Lived" android:exported="false" />
         <!-- Started twice, and stopped by its starts' ids (Main's step "start-ids"). -->
         <service android:name=".Main$Twice" android:exported="false" />
         <service android:name=".Main$Again" android:exported="false" />

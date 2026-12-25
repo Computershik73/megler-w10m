@@ -647,6 +647,8 @@ static void other_apps_find(void *user)
  * whichever Google Play services it is run with -- the app may be on microG and the Play Store is not.
  */
 #define PLAY_SPLITS_GUEST "/data/megler-play-splits"
+/* Google Play services' modules, in their data folder: what an app's own process loads of theirs (Dynamite: Maps, Firebase's measurement). */
+#define GMS_MODULES "com.google.android.gms/device_protected/app_chimera"
 bool mg_run_service_package(const char *package)
 {
     return !strcmp(package, "com.google.android.gms") || !strcmp(package, "com.google.android.gsf") ||
@@ -938,6 +940,17 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     mg_fs_configure(package, internal, own);
     mg_path_mkdirs(services);
     mg_fs_mount(SERVICES_GUEST, services);
+    /*
+     * And their modules' folder by the name it has in the process of Google Play services' own package, whose private files these are
+     * (mg_run_internal_dir): that process says to an app where a module's APK is by that name, and writes it so into their own list of
+     * them, which the services hosted in an app read too. Android has every app read this folder, and nothing else of their data: nor is
+     * anything else of it there by that name.
+     */
+    if (!mg_run_service_package(package)) {
+        char *modules = mg_sprintf("%s/" GMS_MODULES, services);
+        mg_fs_mount("/data/data/" GMS_MODULES, modules);
+        free(modules);
+    }
     free(services);
     services = mg_sprintf("%s/services/play-splits", storage_dir);
     mg_path_mkdirs(services);

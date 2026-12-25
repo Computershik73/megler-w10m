@@ -8,7 +8,9 @@
  * Formats: R8G8B8A8, R8G8B8X8, R8G8B8 and R5G6B5, of one layer, which OpenGL ES 2.0 has textures of; BLOB (memory for the
  * CPU, `width` bytes, height 1). Others, and protected content, cube maps and buffers of data for the graphics processor,
  * are refused with BAD_VALUE, as a gralloc that cannot make them refuses them; AHardwareBuffer_isSupported says which.
- * Several layers, or planes (AHardwareBuffer_lockPlanes), are not there.
+ * Several layers are not there; AHardwareBuffer_lockPlanes gives the one plane each of these formats has. (YouTube 21.44
+ * locks its buffers with that one alone, through a weak import, and native code is told API 28 here, whose libandroid has
+ * none: drivers/mg_java_picture.c.)
  *
  * A buffer's memory for the CPU is made at its first lock, and its texture at the first EGL image of it (ndk/mg_egl.c,
  * mg_egl_ahb_*): a lock for reading reads the texture back first when the graphics processor may have drawn into it, an
@@ -267,6 +269,29 @@ static int g_lock_and_get_info(void *buffer, u64 usage, i32 fence, const void *r
     return r;
 }
 
+/* AHardwareBuffer_Planes: one plane of whole pixels, as no format of several is made here. */
+typedef struct g_planes {
+    u32 count;
+    struct { void *data; u32 pixel_stride, row_stride; } plane[4];
+} g_planes;
+
+static int g_lock_planes(void *buffer, u64 usage, i32 fence, const void *rect, g_planes *out)
+{
+    mg_ahb *b = find(buffer);
+    void *at = NULL;
+    int r;
+    (void)rect;
+    if (out) memset(out, 0, sizeof(*out));
+    r = lock_common(buffer, usage, fence, out ? &at : NULL);
+    if (r == 0 && b) {
+        out->count = 1;
+        out->plane[0].data = at;
+        out->plane[0].pixel_stride = b->bpp;
+        out->plane[0].row_stride = b->width * b->bpp;
+    }
+    return r;
+}
+
 /* What was written goes to the texture, if there is one yet; else the texture is made with it. */
 static int g_unlock(void *buffer, i32 *fence)
 {
@@ -337,6 +362,7 @@ static const mg_sym g_tab[] = {
     MG_WRAP("AHardwareBuffer_isSupported", g_is_supported),
     MG_WRAP("AHardwareBuffer_lock", g_lock),
     MG_WRAP("AHardwareBuffer_lockAndGetInfo", g_lock_and_get_info),
+    MG_WRAP("AHardwareBuffer_lockPlanes", g_lock_planes),
     MG_WRAP("AHardwareBuffer_unlock", g_unlock),
     MG_WRAP("AHardwareBuffer_getId", g_get_id),
     MG_WRAP("AHardwareBuffer_sendHandleToUnixSocket", g_send_handle),

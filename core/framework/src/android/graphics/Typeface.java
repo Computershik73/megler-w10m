@@ -122,6 +122,7 @@ public class Typeface {
         private byte[] data; private java.io.File file; private int weight = -1; private boolean italic; private String fallback;
         /** (The file is the shell's through a view of it at build(), as createFromFile's.) */
         public Builder(java.io.File f) { file = f; }
+        public Builder(String path) { file = new java.io.File(path); }
         public Builder(android.content.res.AssetManager m, String path) { data = megler.Native.readAsset(path); }
         /** A font file open on a descriptor (Google Play services' downloaded fonts): read from it, the descriptor left open, as
          *  it stays the caller's. */

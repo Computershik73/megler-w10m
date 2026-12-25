@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
@@ -148,6 +149,32 @@ JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_statmKb(JNIEnv *env, jclass 
     if (fscanf(f, "%lu %lu", &size, &resident) != 2) resident = 0;
     fclose(f);
     return (jint)(resident * 4);
+}
+
+/* Whether the first string of the process's arguments in the file `path` is `name`. */
+static int says(const char *path, const char *name)
+{
+    char text[256];
+    size_t n;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[n] = 0;
+    return n > strlen(name) && !strcmp(text, name);
+}
+
+/* What the kernel's files say this process is called: 1 where /proc/self/cmdline says `name`, 2 where that of its getpid does. */
+JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_named(JNIEnv *env, jclass cls, jstring name)
+{
+    const char *want = (*env)->GetStringUTFChars(env, name, NULL);
+    char path[32];
+    int r;
+    (void)cls;
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)getpid());
+    r = (says("/proc/self/cmdline", want) ? 1 : 0) | (says(path, want) ? 2 : 0);
+    (*env)->ReleaseStringUTFChars(env, name, want);
+    return r;
 }
 
 JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_exitSoon(JNIEnv *env, jclass cls, jint status)

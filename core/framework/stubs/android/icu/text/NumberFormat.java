@@ -15,6 +15,7 @@ public abstract class NumberFormat extends java.text.Format {
     public static final int ACCOUNTINGCURRENCYSTYLE = 7;
     public static final int CASHCURRENCYSTYLE = 8;
     public static final int STANDARDCURRENCYSTYLE = 9;
+    public static NumberFormat getInstance(java.util.Locale locale) { return null; }
     public static NumberFormat getInstance(ULocale locale, int style) { return null; }
     public void setCurrency(Currency currency) {}
     public void setGroupingUsed(boolean used) {}

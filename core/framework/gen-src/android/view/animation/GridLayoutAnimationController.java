@@ -15,7 +15,7 @@ public class GridLayoutAnimationController extends android.view.animation.Layout
     public static final int PRIORITY_ROW = 2;
     public GridLayoutAnimationController(android.content.Context p0, android.util.AttributeSet p1) { super(p0, p1); }
     public GridLayoutAnimationController(android.view.animation.Animation p0) { super(p0); }
-    public GridLayoutAnimationController(android.view.animation.Animation p0, float p1, float p2) { super((android.view.animation.Animation) null); }
+    public GridLayoutAnimationController(android.view.animation.Animation p0, float p1, float p2) { super((android.view.animation.Animation) null); meglerProps.put("ColumnDelay", Float.valueOf(p1)); meglerProps.put("RowDelay", Float.valueOf(p2)); }
     public float getColumnDelay() { return (meglerProps.get("ColumnDelay") instanceof Float ? (Float) meglerProps.get("ColumnDelay") : 0f); }
     protected long getDelayForView(android.view.View p0) { return 0L; }
     public int getDirection() { return (meglerProps.get("Direction") instanceof Integer ? (Integer) meglerProps.get("Direction") : 0); }

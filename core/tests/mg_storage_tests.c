@@ -2319,6 +2319,75 @@ static void test_check(void)
 }
 
 /*
+ * The folder of Google Play services' modules has in an app the name it has in the process of their own package, which tells an app
+ * where a module's APK is by it. It is seen once that process has made it, and nothing else of their private files is there by that name.
+ */
+static void test_gms_modules(const char *data)
+{
+    static const char *const kept[][2] = {
+        { "device_protected/app_chimera/m/00000001", "Module.apk" }, { "device_protected/databases", "phenotype.db" }, { "files", "token" },
+    };
+    int i;
+    say("the folder of Google Play services' modules");
+    mg_run_files(data, data, PKG, NULL);
+    CHECK_INT(stat_errno("/data/data/com.google.android.gms/device_protected/app_chimera/m/00000001/Module.apk"), GE_NOENT);
+    for (i = 0; i < (int)MG_COUNT(kept); i++) {
+        char *dir = mg_sprintf("%s/services/data/com.google.android.gms/%s", data, kept[i][0]), *p = mg_sprintf("%s/%s", dir, kept[i][1]);
+        CHECK(mg_path_mkdirs(dir) && mg_file_write_all(p, "theirs", 6));
+        free(p);
+        p = mg_sprintf("/data/megler-services/com.google.android.gms/%s/%s", kept[i][0], kept[i][1]);
+        CHECK(!strcmp(get(p), "theirs"));
+        free(p);
+        p = mg_sprintf("/data/data/com.google.android.gms/%s/%s", kept[i][0], kept[i][1]);
+        if (i == 0) CHECK(!strcmp(get(p), "theirs"));
+        else CHECK_INT(stat_errno(p), GE_NOENT);
+        free(p);
+        free(dir);
+    }
+    CHECK(is_dir("/data/data/com.google.android.gms/device_protected/app_chimera/m"));
+}
+
+/*
+ * mg_fs_shared_path: a file's name in the folder that every app's process has at one place, which is how a file of one
+ * process's goes to another by its path (megler.IpcFd). A package's own folder may lie in it, whole or in part.
+ */
+static void test_shared_path(const char *scratch)
+{
+    static const struct { const char *path, *shared; } k_cases[] = {
+        { "/data/data/megler.shared.test/files/a b.db", "/shared-test/gms/files/a b.db" },
+        { "/data/data/megler.shared.test/files/a:b", "/shared-test/gms/files/a:b" },      /* (the guest's name, not the host's for it) */
+        { "/data/data/megler.shared.test", "/shared-test/gms" },
+        { "/data/data/megler.shared.test/files/../x", "/shared-test/gms/x" },
+        { "/shared-test/gms/y", "/shared-test/gms/y" },
+        { "/shared-test", "/shared-test" },
+        { "/data/data/megler.apart.test/in/deep/z", "/shared-test/part/deep/z" },         /* (a folder of a package's that lies elsewhere) */
+        { "/data/data/megler.apart.test/files/x", NULL },
+        { "/data/data/megler.beside.test/x", NULL },                                      /* (beside it, its name beginning with the folder's) */
+        { "files/a b.db", NULL },
+        { "", NULL },
+        { NULL, NULL },
+    };
+    static const char *const k_folders[][2] = {
+        { "/shared-test", "shared" }, { "/data/data/megler.shared.test", "shared/gms" }, { "/data/data/megler.apart.test", "apart" },
+        { "/data/data/megler.apart.test/in", "shared/part" }, { "/data/data/megler.beside.test", "shared-too" },
+    };
+    int i;
+    say("a file's name in the folder every app's process has");
+    for (i = 0; i < (int)MG_COUNT(k_folders); i++) {
+        char *dir = mg_sprintf("%s/%s", scratch, k_folders[i][1]);
+        CHECK(mg_path_mkdirs(dir));
+        mg_fs_mount(k_folders[i][0], dir);
+        free(dir);
+    }
+    for (i = 0; i < (int)MG_COUNT(k_cases); i++) {
+        char *got = mg_fs_shared_path(k_cases[i].path, "/shared-test");
+        CHECK(k_cases[i].shared ? got && !strcmp(got, k_cases[i].shared) : !got);
+        if (k_cases[i].shared ? !got || strcmp(got, k_cases[i].shared) : got != NULL) say("  %s gave %s", k_cases[i].path ? k_cases[i].path : "(null)", got ? got : "nothing");
+        free(got);
+    }
+}
+
+/*
  * All of it, in folders of its own under `base`: three for the roots and one
  * for the data. `make` NULL: the stand-in is asked; else whoever `make`
  * returns for the three folders, under the names the layout's tests link
@@ -2369,6 +2438,8 @@ static int run_in(const char *base, mg_storage_host_maker make, mg_test_sink sin
             test_check();
             test_no_links(data);
             test_many_apps(data);
+            test_shared_path(data);
+            test_gms_modules(data);
             /* As the tests after this one found things: no links, nobody to ask, and the current directory where it was. */
             C.chdir("/");
         }

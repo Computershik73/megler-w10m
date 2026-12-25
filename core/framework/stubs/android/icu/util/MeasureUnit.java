@@ -69,6 +69,15 @@ public class MeasureUnit implements java.io.Serializable {
     public static final MeasureUnit TEASPOON = null;
     public static final MeasureUnit TON = null;
     public static final MeasureUnit YARD = null;
+    public static final MeasureUnit BYTE = null;
+    public static final MeasureUnit KILOBYTE = null;
+    public static final MeasureUnit MEGABYTE = null;
+    public static final MeasureUnit GIGABYTE = null;
+    public static final MeasureUnit TERABYTE = null;
+    public static final TimeUnit DAY = null;
+    public static final TimeUnit HOUR = null;
+    public static final TimeUnit MINUTE = null;
+    public static final TimeUnit SECOND = null;
 
     MeasureUnit() {}
     public String getType() { return null; }

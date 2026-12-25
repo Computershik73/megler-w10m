@@ -4,6 +4,6 @@ package android.net.ipsec.ike.exceptions;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class IkeTimeoutException extends java.io.IOException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public IkeTimeoutException(java.lang.String p0) { super(); }
+    public IkeTimeoutException(java.lang.String p0) { super(p0); }
     IkeTimeoutException() { this((java.lang.String) null); }
 }

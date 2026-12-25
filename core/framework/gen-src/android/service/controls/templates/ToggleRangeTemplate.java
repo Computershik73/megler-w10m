@@ -4,8 +4,8 @@ package android.service.controls.templates;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class ToggleRangeTemplate extends android.service.controls.templates.ControlTemplate {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public ToggleRangeTemplate(java.lang.String p0, android.service.controls.templates.ControlButton p1, android.service.controls.templates.RangeTemplate p2) { super(); }
-    public ToggleRangeTemplate(java.lang.String p0, boolean p1, java.lang.CharSequence p2, android.service.controls.templates.RangeTemplate p3) { super(); }
+    public ToggleRangeTemplate(java.lang.String p0, android.service.controls.templates.ControlButton p1, android.service.controls.templates.RangeTemplate p2) { super(); meglerProps.put("Range", p2); }
+    public ToggleRangeTemplate(java.lang.String p0, boolean p1, java.lang.CharSequence p2, android.service.controls.templates.RangeTemplate p3) { super(); meglerProps.put("Checked", Boolean.valueOf(p1)); meglerProps.put("ActionDescription", p2); meglerProps.put("Range", p3); }
     public java.lang.CharSequence getActionDescription() { return (java.lang.CharSequence) meglerProps.get("ActionDescription"); }
     public android.service.controls.templates.RangeTemplate getRange() { return (android.service.controls.templates.RangeTemplate) meglerProps.get("Range"); }
     public int getTemplateType() { return (meglerProps.get("TemplateType") instanceof Integer ? (Integer) meglerProps.get("TemplateType") : 0); }

@@ -6,7 +6,7 @@ public final class DownloadableSubscription implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telephony.euicc.DownloadableSubscription.class);
     public java.lang.String encodedActivationCode;
-    public static android.telephony.euicc.DownloadableSubscription forActivationCode(java.lang.String p0) { return new DownloadableSubscription(); }
+    public static android.telephony.euicc.DownloadableSubscription forActivationCode(java.lang.String p0) { DownloadableSubscription x = new DownloadableSubscription(); x.meglerProps.put("EncodedActivationCode", p0); return x; }
     public int describeContents() { return 0; }
     public java.util.List getAccessRules() { return (meglerProps.get("AccessRules") != null ? (java.util.List) meglerProps.get("AccessRules") : new java.util.ArrayList()); }
     public java.lang.String getCarrierName() { return (java.lang.String) meglerProps.get("CarrierName"); }

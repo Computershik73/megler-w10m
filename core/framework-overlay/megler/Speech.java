@@ -506,6 +506,8 @@ public final class Speech {
     private static Context engineContext() {
         return new ContextWrapper(ContextImpl.app()) {
             @Override public String getPackageName() { return PACKAGE; }
+            @Override public String getOpPackageName() { return PACKAGE; }
+            @Override public String getBasePackageName() { return PACKAGE; }
             @Override public ApplicationInfo getApplicationInfo() { return applicationInfo(); }
         };
     }

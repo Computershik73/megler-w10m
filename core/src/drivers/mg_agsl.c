@@ -9,7 +9,8 @@
  * for all of them in one go, a loop the compiler can vectorise. Where the pixels part ways (an if, the ternary, && and ||,
  * a loop's condition, break, continue, return) a mask says which lanes go on: what is computed is computed for every
  * lane, only what is stored (an assignment, a declaration, a return value, an out parameter) is stored for the lanes of
- * the mask. Ints and bools live in the same floats (bools 0 and 1, ints whole numbers).
+ * the mask. Bools live in the same floats (0 and 1); ints and uints live in the same 32-bit lanes as exact two's-complement
+ * 32-bit values (so bit operations and floatBitsToUint/uintBitsToFloat keep all 32 bits).
  */
 #include <math.h>
 #include <setjmp.h>
@@ -30,23 +31,94 @@
 
 /* ------------------------------------------------------------------ types */
 
-enum { B_VOID, B_FLOAT, B_INT, B_BOOL, B_SHADER };
+enum { B_VOID, B_FLOAT, B_INT, B_UINT, B_BOOL, B_SHADER, B_STRUCT };
+
+typedef struct stdef stdef;
 
 typedef struct aty {
     u8 base;
     u8 rows;                            /* a vector's size, a matrix's column's; 1 for a scalar */
     u8 cols;                            /* a matrix's columns; 1 otherwise */
     u16 arr;                            /* an array's length; 0 for none */
+    const stdef *st;                    /* non-NULL when base == B_STRUCT */
 } aty;
 
-static aty ty(int base, int rows, int cols) { aty t; t.base = (u8)base; t.rows = (u8)rows; t.cols = (u8)cols; t.arr = 0; return t; }
-static int comps(aty t) { return t.rows * t.cols; }
+typedef struct sfield {
+    const char *name;
+    aty t;
+    int off;                            /* slot offset within the struct */
+} sfield;
+
+struct stdef {
+    const char *name;
+    sfield *f;
+    int nf;
+    int size;                           /* total slots of all fields */
+    stdef *next;
+};
+
+static aty ty(int base, int rows, int cols) { aty t; t.base = (u8)base; t.rows = (u8)rows; t.cols = (u8)cols; t.arr = 0; t.st = NULL; return t; }
+static aty ty_struct(const stdef *st) { aty t; t.base = B_STRUCT; t.rows = 1; t.cols = 1; t.arr = 0; t.st = st; return t; }
+static bool is_int_base(int b) { return b == B_INT || b == B_UINT; }
+static int comps(aty t) { return t.base == B_STRUCT ? t.st->size : (int)t.rows * (int)t.cols; }
 static int tsize(aty t) { return comps(t) * (t.arr ? t.arr : 1); }
-static bool same_shape(aty a, aty b) { return a.rows == b.rows && a.cols == b.cols && a.arr == b.arr; }
+static bool same_shape(aty a, aty b)
+{
+    if (a.base == B_STRUCT || b.base == B_STRUCT) return a.base == b.base && a.st == b.st && a.arr == b.arr;
+    return a.rows == b.rows && a.cols == b.cols && a.arr == b.arr;
+}
 static bool same_type(aty a, aty b) { return a.base == b.base && same_shape(a, b); }
-static bool is_scalar(aty t) { return t.rows == 1 && t.cols == 1 && !t.arr; }
-static bool is_matrix(aty t) { return t.cols > 1 && !t.arr; }
-static bool is_vector(aty t) { return t.cols == 1 && t.rows > 1 && !t.arr; }
+static bool is_scalar(aty t) { return t.base != B_STRUCT && t.rows == 1 && t.cols == 1 && !t.arr; }
+static bool is_matrix(aty t) { return t.base != B_STRUCT && t.cols > 1 && !t.arr; }
+static bool is_vector(aty t) { return t.base != B_STRUCT && t.cols == 1 && t.rows > 1 && !t.arr; }
+
+/* Strict-aliasing-safe 32-bit lane bit casts (int/uint values live bit-exact in float slots). */
+static u32 f2u(float f) { u32 u; memcpy(&u, &f, sizeof(u)); return u; }
+static float u2f(u32 u) { float f; memcpy(&f, &u, sizeof(f)); return f; }
+static i32 f2i(float f) { i32 i; memcpy(&i, &f, sizeof(i)); return i; }
+static float i2f(i32 i) { float f; memcpy(&f, &i, sizeof(f)); return f; }
+
+/* A float to a signed or unsigned 32-bit int without UB: NaN 0, out of range clamped. */
+static i32 toi(float v)
+{
+    if (!(v == v)) return 0;
+    if (v >= 2147483520.0f) return 2147483520;
+    if (v <= -2147483520.0f) return -2147483520;
+    return (i32)v;
+}
+
+static u32 tou(float v)
+{
+    if (!(v >= 0.0f)) return 0;
+    if (v >= 4294967040.0f) return 0xFFFFFFFFu;
+    return (u32)v;
+}
+
+static float cvt_val(float v, int from, int to)
+{
+    if (from == to) return v;
+    if (from == B_INT) {
+        i32 iv = f2i(v);
+        if (to == B_FLOAT) return (float)iv;
+        if (to == B_UINT) return u2f((u32)iv);
+        if (to == B_BOOL) return iv != 0 ? 1.0f : 0.0f;
+    } else if (from == B_UINT) {
+        u32 uv = f2u(v);
+        if (to == B_FLOAT) return (float)uv;
+        if (to == B_INT) return i2f((i32)uv);
+        if (to == B_BOOL) return uv != 0 ? 1.0f : 0.0f;
+    } else if (from == B_BOOL) {
+        bool b = v != 0.0f;
+        if (to == B_FLOAT) return b ? 1.0f : 0.0f;
+        if (to == B_INT) return i2f(b ? 1 : 0);
+        if (to == B_UINT) return u2f(b ? 1u : 0u);
+    } else {
+        if (to == B_INT) return i2f(toi(v));
+        if (to == B_UINT) return u2f(tou(v));
+        if (to == B_BOOL) return v != 0.0f ? 1.0f : 0.0f;
+    }
+    return v;
+}
 
 /* ------------------------------------------------------------------ arena */
 
@@ -85,7 +157,7 @@ static void afree(ablock *b)
 /* ------------------------------------------------------------------ the tree */
 
 enum {
-    E_CONST, E_VAR, E_CONV, E_SWZ, E_INDEX, E_NEG, E_NOT, E_BNOT, E_BIN, E_MATMUL, E_LOGIC, E_TERN, E_ASSIGN, E_POSTINC,
+    E_CONST, E_VAR, E_CONV, E_SWZ, E_FIELD, E_INDEX, E_NEG, E_NOT, E_BNOT, E_BIN, E_MATMUL, E_LOGIC, E_TERN, E_ASSIGN, E_POSTINC,
     E_CALL, E_BUILTIN, E_CTOR, E_EVAL,
     S_BLOCK, S_EXPR, S_DECL, S_IF, S_FOR, S_WHILE, S_DO, S_RET, S_BRK, S_CONT
 };
@@ -185,12 +257,12 @@ struct mg_agsl {
     int nginit;
     u64 serial;
     float *mem;
-    bool busy, aborted;
+    bool busy, aborted, uses_deriv;
 };
 
 /* ------------------------------------------------------------------ tokens */
 
-enum { K_EOF, K_ID, K_INT, K_FLT, K_OP };
+enum { K_EOF, K_ID, K_INT, K_UINT, K_FLT, K_OP };
 
 typedef struct tok {
     int k, n, line;
@@ -212,13 +284,14 @@ typedef struct P {
     size_t cap;
     scope_ent *sv;
     int nsv, capsv, depth;
+    stdef *structs;
     func *funcs;
     func *cur;
-    uni ubuf[64];
+    uni ubuf[128];
     int nu, nuval;
-    cst kbuf[512];
-    int nk;
-    node *gbuf[64];
+    cst *kbuf;
+    int nk, capk;
+    node *gbuf[128];
     int ng;
 } P;
 
@@ -282,7 +355,7 @@ static void lex(P *p, const char *src)
             t.k = K_ID;
         } else if (is_digit((unsigned char)*s) || (*s == '.' && is_digit((unsigned char)s[1]))) {
             double v = 0;
-            bool flt = false;
+            bool flt = false, uns = false;
             if (s[0] == '0' && (s[1] == 'x' || s[1] == 'X')) {
                 s += 2;
                 for (;; s++) {
@@ -308,8 +381,8 @@ static void lex(P *p, const char *src)
                 }
             }
             if (*s == 'f' || *s == 'F' || *s == 'h' || *s == 'H') { flt = true; s++; }
-            else if (*s == 'u' || *s == 'U') s++;
-            t.k = flt ? K_FLT : K_INT;
+            else if (*s == 'u' || *s == 'U') { uns = true; s++; }
+            t.k = flt ? K_FLT : uns ? K_UINT : K_INT;
             t.v = v;
         } else {
             t.k = K_OP;
@@ -364,41 +437,59 @@ static const char *ident(P *p)
     return s;
 }
 
-/* A type's name: float, half4, int2, bool3, float3x3, vec4, ivec2, mat4, mat2x3, void. */
-static bool type_name(const tok *t, aty *out)
+static const stdef *struct_named(P *p, const tok *t)
+{
+    stdef *st;
+    if (t->k != K_ID) return NULL;
+    for (st = p->structs; st; st = st->next)
+        if ((int)strlen(st->name) == t->n && !memcmp(st->name, t->s, (size_t)t->n)) return st;
+    return NULL;
+}
+
+/* A type's name: float, half4, int2, uint3, bool3, float3x3, vec4, ivec2, uvec2, mat4, mat2x3, void, or a struct. */
+static bool type_name(P *p, const tok *t, aty *out)
 {
     char b[16];
     const char *rest;
     int base;
     bool glsl = false, mat = false;
-    if (t->k != K_ID || t->n >= (int)sizeof(b)) return false;
-    memcpy(b, t->s, (size_t)t->n);
-    b[t->n] = 0;
-    if (!strcmp(b, "void")) { *out = ty(B_VOID, 1, 1); return true; }
-    if (!strncmp(b, "float", 5)) { base = B_FLOAT; rest = b + 5; }
-    else if (!strncmp(b, "half", 4)) { base = B_FLOAT; rest = b + 4; }
-    else if (!strncmp(b, "ushort", 6)) { base = B_INT; rest = b + 6; }
-    else if (!strncmp(b, "short", 5)) { base = B_INT; rest = b + 5; }
-    else if (!strncmp(b, "uint", 4)) { base = B_INT; rest = b + 4; }
-    else if (!strncmp(b, "int", 3)) { base = B_INT; rest = b + 3; }
-    else if (!strncmp(b, "bool", 4)) { base = B_BOOL; rest = b + 4; }
-    else if (!strncmp(b, "vec", 3)) { base = B_FLOAT; rest = b + 3; glsl = true; }
-    else if (!strncmp(b, "ivec", 4)) { base = B_INT; rest = b + 4; glsl = true; }
-    else if (!strncmp(b, "bvec", 4)) { base = B_BOOL; rest = b + 4; glsl = true; }
-    else if (!strncmp(b, "mat", 3)) { base = B_FLOAT; rest = b + 3; glsl = true; mat = true; }
-    else return false;
-    if (!rest[0]) {
-        if (glsl) return false;
-        *out = ty(base, 1, 1);
-        return true;
+    const stdef *st;
+    if (t->k != K_ID) return false;
+    if (t->n < (int)sizeof(b)) {
+        memcpy(b, t->s, (size_t)t->n);
+        b[t->n] = 0;
+        if (!strcmp(b, "void")) { *out = ty(B_VOID, 1, 1); return true; }
+        if (!strncmp(b, "float", 5)) { base = B_FLOAT; rest = b + 5; }
+        else if (!strncmp(b, "half", 4)) { base = B_FLOAT; rest = b + 4; }
+        else if (!strncmp(b, "ushort", 6)) { base = B_UINT; rest = b + 6; }
+        else if (!strncmp(b, "short", 5)) { base = B_INT; rest = b + 5; }
+        else if (!strncmp(b, "uint", 4)) { base = B_UINT; rest = b + 4; }
+        else if (!strncmp(b, "int", 3)) { base = B_INT; rest = b + 3; }
+        else if (!strncmp(b, "bool", 4)) { base = B_BOOL; rest = b + 4; }
+        else if (!strncmp(b, "vec", 3)) { base = B_FLOAT; rest = b + 3; glsl = true; }
+        else if (!strncmp(b, "ivec", 4)) { base = B_INT; rest = b + 4; glsl = true; }
+        else if (!strncmp(b, "uvec", 4)) { base = B_UINT; rest = b + 4; glsl = true; }
+        else if (!strncmp(b, "bvec", 4)) { base = B_BOOL; rest = b + 4; glsl = true; }
+        else if (!strncmp(b, "mat", 3)) { base = B_FLOAT; rest = b + 3; glsl = true; mat = true; }
+        else rest = NULL;
+        if (rest) {
+            if (!rest[0]) {
+                if (!glsl) { *out = ty(base, 1, 1); return true; }
+            } else if (rest[0] >= '2' && rest[0] <= '4') {
+                if (!rest[1]) {
+                    *out = mat ? ty(base, rest[0] - '0', rest[0] - '0') : ty(base, rest[0] - '0', 1);
+                    return true;
+                }
+                if (rest[1] == 'x' && rest[2] >= '2' && rest[2] <= '4' && !rest[3] && base == B_FLOAT && (mat || !glsl)) {
+                    *out = ty(base, rest[2] - '0', rest[0] - '0');   /* floatCxR: C columns of R rows */
+                    return true;
+                }
+            }
+        }
     }
-    if (rest[0] < '2' || rest[0] > '4') return false;
-    if (!rest[1]) {
-        *out = mat ? ty(base, rest[0] - '0', rest[0] - '0') : ty(base, rest[0] - '0', 1);
-        return true;
-    }
-    if (rest[1] == 'x' && rest[2] >= '2' && rest[2] <= '4' && !rest[3] && base == B_FLOAT && (mat || !glsl)) {
-        *out = ty(base, rest[2] - '0', rest[0] - '0');   /* floatCxR: C columns of R rows */
+    st = struct_named(p, t);
+    if (st) {
+        *out = ty_struct(st);
         return true;
     }
     return false;
@@ -488,7 +579,15 @@ static node *mkconst(P *p, aty t, const float *v)
     e->cv = cv;
     e->slot = slots(p, n);
     e->alias = true;
-    if (p->nk == (int)(sizeof(p->kbuf) / sizeof(p->kbuf[0]))) fail(p, "too many constants");
+    if (p->nk == p->capk) {
+        cst *more;
+        int cap = p->capk ? p->capk * 2 : 512;
+        if (cap > 65536) fail(p, "too many constants");
+        more = (cst *)realloc(p->kbuf, sizeof(cst) * (size_t)cap);
+        if (!more) fail(p, "no memory");
+        p->kbuf = more;
+        p->capk = cap;
+    }
     p->kbuf[p->nk].slot = e->slot;
     p->kbuf[p->nk].n = n;
     p->kbuf[p->nk].v = cv;
@@ -496,23 +595,35 @@ static node *mkconst(P *p, aty t, const float *v)
     return e;
 }
 
-static node *mkscalar(P *p, int base, float v) { return mkconst(p, ty(base, 1, 1), &v); }
+static node *mkscalar(P *p, int base, float v)
+{
+    float bits = base == B_INT ? i2f(toi(v)) : base == B_UINT ? u2f(tou(v)) : v;
+    return mkconst(p, ty(base, 1, 1), &bits);
+}
+static node *mkscalar_i(P *p, int base, i32 v)
+{
+    float bits = base == B_INT ? i2f(v) : base == B_UINT ? u2f((u32)v) : (float)v;
+    return mkconst(p, ty(base, 1, 1), &bits);
+}
+static node *mkscalar_u(P *p, u32 v)
+{
+    float bits = u2f(v);
+    return mkconst(p, ty(B_UINT, 1, 1), &bits);
+}
 
-/* The value converted to another base type of the same shape (int to float, float to int, to and from bool). */
+/* The value converted to another base type of the same shape (int/uint to float, float to int/uint, to and from bool). */
 static node *conv(P *p, node *e, int base)
 {
     node *c;
     aty t;
     if (e->t.base == base) return e;
-    if (e->t.base == B_VOID || e->t.base == B_SHADER || base == B_VOID || base == B_SHADER) fail(p, "a value of no type where one is wanted");
+    if (e->t.base == B_VOID || e->t.base == B_SHADER || e->t.base == B_STRUCT || base == B_VOID || base == B_SHADER || base == B_STRUCT)
+        fail(p, "a value of no type where one is wanted");
     if (e->k == E_CONST) {
         int i, n = tsize(e->t);
         float buf[64];
         if (n <= 64) {
-            for (i = 0; i < n; i++) {
-                float v = e->cv[i];
-                buf[i] = base == B_BOOL ? (v != 0) : base == B_INT ? (float)(int)v : v;
-            }
+            for (i = 0; i < n; i++) buf[i] = cvt_val(e->cv[i], e->t.base, base);
             t = e->t;
             t.base = (u8)base;
             return mkconst(p, t, buf);
@@ -530,7 +641,8 @@ static node *coerce(P *p, node *e, aty t, const char *what)
 {
     if (!same_shape(e->t, t)) fail(p, "%s: a value of another shape", what);
     if (e->t.base != t.base) {
-        if (t.base == B_BOOL || e->t.base == B_BOOL) fail(p, "%s: a bool where a number is wanted, or the other way", what);
+        if (t.base == B_BOOL || e->t.base == B_BOOL || t.base == B_STRUCT || e->t.base == B_STRUCT)
+            fail(p, "%s: a bool where a number is wanted, or the other way", what);
         e = conv(p, e, t.base);
     }
     return e;
@@ -544,7 +656,7 @@ static bool const_int(node *e, int *out)
     switch (e->k) {
     case E_CONST:
         if (!is_scalar(e->t)) return false;
-        *out = (int)e->cv[0];
+        *out = e->t.base == B_INT ? f2i(e->cv[0]) : e->t.base == B_UINT ? (int)f2u(e->cv[0]) : toi(e->cv[0]);
         return true;
     case E_VAR:
         return e->v->is_const && e->v->cinit && const_int(e->v->cinit, out);
@@ -596,6 +708,15 @@ static void mkref(P *p, node *e, lref *r)
         for (i = 0; i < e->nsw; i++) r->map[i] = (u8)(in.contig ? e->sw[i] : in.map[(int)e->sw[i]]);
         return;
     }
+    case E_FIELD: {
+        lref in;
+        mkref(p, e->a, &in);
+        if (!in.contig) fail(p, "a field of a swizzle is written");
+        *r = in;
+        r->base += e->slot2;
+        r->n = tsize(e->t);
+        return;
+    }
     case E_INDEX: {
         lref in;
         int k, esz = tsize(e->t);
@@ -606,7 +727,6 @@ static void mkref(P *p, node *e, lref *r)
         r->n = esz;
         if (const_int(e->b, &k)) {
             if (k < 0 || k >= count) fail(p, "an index out of range");
-            if (in.dyn) fail(p, "a constant index under one that is not, written");
             r->base += k * esz;
         } else {
             if (in.dyn) fail(p, "two indices that are not constants, written");
@@ -633,7 +753,7 @@ static node *mkindex(P *p, node *a, node *idx)
     node *e;
     int k, count;
     aty et;
-    if (a->t.base == B_SHADER || (is_scalar(a->t) && !a->t.arr)) fail(p, "an index into something that has no elements");
+    if (a->t.base == B_SHADER || (!a->t.arr && (a->t.base == B_STRUCT || is_scalar(a->t)))) fail(p, "an index into something that has no elements");
     if (!is_scalar(idx->t) || idx->t.base == B_BOOL) fail(p, "an index that is not a number");
     idx = conv(p, idx, B_INT);
     et = elem_type(a->t);
@@ -655,6 +775,33 @@ static node *mkindex(P *p, node *a, node *idx)
     return e;
 }
 
+static node *mkfield(P *p, node *a, const char *s, int n)
+{
+    const stdef *st = a->t.st;
+    const sfield *f = NULL;
+    node *e;
+    int i;
+    for (i = 0; i < st->nf; i++) {
+        if ((int)strlen(st->f[i].name) == n && !memcmp(st->f[i].name, s, (size_t)n)) {
+            f = &st->f[i];
+            break;
+        }
+    }
+    if (!f) fail(p, "struct '%s' has no field '%.*s'", st->name, n, s);
+    if (a->alias) {
+        e = mk(p, E_FIELD, f->t);
+        e->a = a;
+        e->slot = a->slot + f->off;
+        e->slot2 = f->off;
+        e->alias = true;
+        return e;
+    }
+    e = temp(p, E_FIELD, f->t);
+    e->a = a;
+    e->slot2 = f->off;
+    return e;
+}
+
 static int swz_comp(char c)
 {
     switch (c) {
@@ -673,7 +820,8 @@ static node *mkswz(P *p, node *a, const char *s, int n)
     node *e;
     int i, size = a->t.rows;
     bool contig = true;
-    if (a->t.arr || is_matrix(a->t) || a->t.base == B_SHADER || a->t.base == B_VOID) fail(p, "a swizzle of something that is not a vector");
+    if (a->t.arr || is_matrix(a->t) || a->t.base == B_SHADER || a->t.base == B_VOID || a->t.base == B_STRUCT)
+        fail(p, "a swizzle of something that is not a vector");
     if (n < 1 || n > 4) fail(p, "a swizzle of %d components", n);
     e = mk(p, E_SWZ, ty(a->t.base, n, 1));
     e->a = a;
@@ -697,9 +845,11 @@ static void unify(P *p, node **a, node **b)
 {
     int ba = (*a)->t.base, bb = (*b)->t.base;
     if (ba == bb) return;
-    if (ba == B_BOOL || bb == B_BOOL) fail(p, "a bool with a number");
+    if (ba == B_BOOL || bb == B_BOOL || ba == B_STRUCT || bb == B_STRUCT) fail(p, "incompatible types");
     if (ba == B_FLOAT) *b = conv(p, *b, B_FLOAT);
-    else *a = conv(p, *a, B_FLOAT);
+    else if (bb == B_FLOAT) *a = conv(p, *a, B_FLOAT);
+    else if (ba == B_UINT) *b = conv(p, *b, B_UINT);
+    else *a = conv(p, *a, B_UINT);
 }
 
 static void need_value(P *p, node *e)
@@ -715,6 +865,9 @@ static node *mkbin(P *p, int op, node *a, node *b)
     need_value(p, b);
     if (a->t.arr || b->t.arr) {
         if (op != OP_EQ && op != OP_NE) fail(p, "arithmetic on an array");
+    }
+    if (a->t.base == B_STRUCT || b->t.base == B_STRUCT) {
+        if (op != OP_EQ && op != OP_NE) fail(p, "arithmetic on a struct");
     }
     if (op == OP_LAND || op == OP_LOR || op == OP_LXOR) {
         if (a->t.base != B_BOOL || b->t.base != B_BOOL || !is_scalar(a->t) || !is_scalar(b->t)) fail(p, "&&, || or ^^ of something not a bool");
@@ -744,7 +897,8 @@ static node *mkbin(P *p, int op, node *a, node *b)
     }
     if (a->t.base == B_BOOL || b->t.base == B_BOOL) fail(p, "arithmetic on a bool");
     if (op == OP_BAND || op == OP_BOR || op == OP_BXOR || op == OP_SHL || op == OP_SHR) {
-        if (a->t.base != B_INT || b->t.base != B_INT || is_matrix(a->t) || is_matrix(b->t)) fail(p, "a bit operation on what is not an int");
+        if (!is_int_base(a->t.base) || !is_int_base(b->t.base) || is_matrix(a->t) || is_matrix(b->t)) fail(p, "a bit operation on what is not an int");
+        if (op == OP_BAND || op == OP_BOR || op == OP_BXOR) unify(p, &a, &b);
     } else {
         unify(p, &a, &b);
     }
@@ -774,8 +928,8 @@ static node *mkbin(P *p, int op, node *a, node *b)
         if (!same_shape(a->t, b->t)) fail(p, "arithmetic on values of other shapes");
         t = a->t;
     }
-    t.base = a->t.base == B_FLOAT || b->t.base == B_FLOAT ? B_FLOAT : B_INT;
-    if (op == OP_SHL || op == OP_SHR || op == OP_BAND || op == OP_BOR || op == OP_BXOR) t.base = B_INT;
+    if (op == OP_SHL || op == OP_SHR) t.base = a->t.base;
+    else t.base = a->t.base == B_FLOAT || b->t.base == B_FLOAT ? B_FLOAT : (a->t.base == B_UINT || b->t.base == B_UINT) ? B_UINT : B_INT;
     e = temp(p, E_BIN, t);
     e->op = (u8)op;
     e->a = a;
@@ -814,7 +968,9 @@ enum {
     BI_CW_END,
     BI_SELECT, BI_LENGTH, BI_DISTANCE, BI_DOT, BI_CROSS, BI_NORMALIZE, BI_FACEFORWARD, BI_REFLECT, BI_REFRACT, BI_MATCOMPMULT,
     BI_TRANSPOSE, BI_INVERSE, BI_DETERMINANT, BI_LT, BI_LE, BI_GT, BI_GE, BI_EQ, BI_NE, BI_ANY, BI_ALL, BI_NOT, BI_UNPREMUL,
-    BI_TOLINEAR, BI_FROMLINEAR
+    BI_TOLINEAR, BI_FROMLINEAR,
+    BI_FLOAT_BITS_TO_INT, BI_FLOAT_BITS_TO_UINT, BI_INT_BITS_TO_FLOAT, BI_UINT_BITS_TO_FLOAT,
+    BI_DFDX, BI_DFDY, BI_FWIDTH
 };
 
 static const struct bi { const char *name; int id, nmin, nmax; } BUILTINS[] = {
@@ -835,6 +991,9 @@ static const struct bi { const char *name; int id, nmin, nmax; } BUILTINS[] = {
     { "greaterThan", BI_GT, 2, 2 }, { "greaterThanEqual", BI_GE, 2, 2 }, { "equal", BI_EQ, 2, 2 },
     { "notEqual", BI_NE, 2, 2 }, { "any", BI_ANY, 1, 1 }, { "all", BI_ALL, 1, 1 }, { "not", BI_NOT, 1, 1 },
     { "unpremul", BI_UNPREMUL, 1, 1 }, { "toLinearSrgb", BI_TOLINEAR, 1, 1 }, { "fromLinearSrgb", BI_FROMLINEAR, 1, 1 },
+    { "floatBitsToInt", BI_FLOAT_BITS_TO_INT, 1, 1 }, { "floatBitsToUint", BI_FLOAT_BITS_TO_UINT, 1, 1 },
+    { "intBitsToFloat", BI_INT_BITS_TO_FLOAT, 1, 1 }, { "uintBitsToFloat", BI_UINT_BITS_TO_FLOAT, 1, 1 },
+    { "dFdx", BI_DFDX, 1, 1 }, { "dFdy", BI_DFDY, 1, 1 }, { "fwidth", BI_FWIDTH, 1, 1 },
 };
 
 static const struct bi *builtin_named(const tok *t)
@@ -853,19 +1012,20 @@ static node *mkbuiltin(P *p, const struct bi *bi, node **args, int n)
     if (n < bi->nmin || n > bi->nmax) fail(p, "%s with %d arguments", bi->name, n);
     for (i = 0; i < n; i++) {
         need_value(p, args[i]);
-        if (args[i]->t.arr) fail(p, "%s of an array", bi->name);
+        if (args[i]->t.arr || args[i]->t.base == B_STRUCT) fail(p, "%s of an array or struct", bi->name);
     }
     if (id == BI_ATAN && n == 2) id = BI_ATAN2;
     if (id == BI_MIX && args[2]->t.base == B_BOOL) id = BI_SELECT;
     for (i = 1; i < n; i++)
         if (comps(args[i]->t) > comps(args[widest]->t)) widest = i;
     if (id < BI_CW_END || id == BI_SELECT) {
-        bool all_int = true;
+        bool all_int = true, any_uint = false;
         int N = comps(args[widest]->t);
         for (i = 0; i < n; i++) {
             if (id == BI_SELECT && i == 2) continue;
             if (args[i]->t.base == B_BOOL) fail(p, "%s of a bool", bi->name);
-            if (args[i]->t.base != B_INT) all_int = false;
+            if (!is_int_base(args[i]->t.base)) all_int = false;
+            if (args[i]->t.base == B_UINT) any_uint = true;
             if (comps(args[i]->t) != 1 && comps(args[i]->t) != N) fail(p, "%s of values of other sizes", bi->name);
         }
         if (id == BI_SELECT && comps(args[2]->t) != 1 && comps(args[2]->t) != N) fail(p, "mix with a selector of another size");
@@ -874,7 +1034,8 @@ static node *mkbuiltin(P *p, const struct bi *bi, node **args, int n)
             t = comps(args[0]->t) >= comps(args[1]->t) ? args[0]->t : args[1]->t;
             if (comps(args[2]->t) > comps(t)) t = ty(t.base, args[2]->t.rows, 1);
         } else {
-            int base = all_int && (id == BI_ABS || id == BI_SIGN || id == BI_MIN || id == BI_MAX || id == BI_CLAMP) ? B_INT : B_FLOAT;
+            int base = all_int && (id == BI_ABS || id == BI_SIGN || id == BI_MIN || id == BI_MAX || id == BI_CLAMP)
+                     ? (any_uint ? B_UINT : B_INT) : B_FLOAT;
             for (i = 0; i < n; i++) args[i] = conv(p, args[i], base);
             t = args[widest]->t;
             t.base = (u8)base;
@@ -884,6 +1045,11 @@ static node *mkbuiltin(P *p, const struct bi *bi, node **args, int n)
             if (id >= BI_LT && id <= BI_NE) continue;
             if (id == BI_ANY || id == BI_ALL || id == BI_NOT) {
                 if (args[i]->t.base != B_BOOL) fail(p, "%s of what is not a bool", bi->name);
+                continue;
+            }
+            if (id == BI_INT_BITS_TO_FLOAT || id == BI_UINT_BITS_TO_FLOAT) {
+                if (!is_int_base(args[i]->t.base) || is_matrix(args[i]->t)) fail(p, "%s of what is not an int or uint", bi->name);
+                args[i] = conv(p, args[i], id == BI_INT_BITS_TO_FLOAT ? B_INT : B_UINT);
                 continue;
             }
             args[i] = conv(p, args[i], B_FLOAT);
@@ -930,6 +1096,18 @@ static node *mkbuiltin(P *p, const struct bi *bi, node **args, int n)
             break;
         case BI_UNPREMUL:
             if (comps(args[0]->t) != 4) fail(p, "unpremul of what is not a half4");
+            t = args[0]->t;
+            break;
+        case BI_FLOAT_BITS_TO_INT: case BI_FLOAT_BITS_TO_UINT:
+            if (is_matrix(args[0]->t)) fail(p, "%s of a matrix", bi->name);
+            t = ty(id == BI_FLOAT_BITS_TO_INT ? B_INT : B_UINT, args[0]->t.rows, 1);
+            break;
+        case BI_INT_BITS_TO_FLOAT: case BI_UINT_BITS_TO_FLOAT:
+            t = ty(B_FLOAT, args[0]->t.rows, 1);
+            break;
+        case BI_DFDX: case BI_DFDY: case BI_FWIDTH:
+            if (is_matrix(args[0]->t)) fail(p, "%s of a matrix", bi->name);
+            p->s->uses_deriv = true;
             t = args[0]->t;
             break;
         default:   /* toLinearSrgb, fromLinearSrgb */
@@ -982,12 +1160,19 @@ static node *mkctor(P *p, aty t, node **args, int n)
         et.arr = 0;
         if (n != t.arr) fail(p, "an array of %d made of %d values", t.arr, n);
         for (i = 0; i < n; i++) args[i] = coerce(p, args[i], et, "an array's element");
-    } else if (n == 1 && is_scalar(args[0]->t)) {
-        /* broadcast, or a matrix's diagonal */
-    } else if (n == 1 && is_matrix(args[0]->t) && is_matrix(t)) {
-        /* a matrix of another size: what overlaps, the identity elsewhere */
-    } else if (total < tsize(t)) {
-        fail(p, "a constructor with too few components (%d of %d)", total, tsize(t));
+    } else if (t.base == B_STRUCT) {
+        if (n != t.st->nf) fail(p, "struct '%s' takes %d fields, got %d", t.st->name, t.st->nf, n);
+        for (i = 0; i < n; i++) args[i] = coerce(p, args[i], t.st->f[i].t, "a struct's field");
+    } else {
+        for (i = 0; i < n; i++)
+            if (args[i]->t.base == B_STRUCT || args[i]->t.arr) fail(p, "a struct or array in a scalar/vector/matrix constructor");
+        if (n == 1 && is_scalar(args[0]->t)) {
+            /* broadcast, or a matrix's diagonal */
+        } else if (n == 1 && is_matrix(args[0]->t) && is_matrix(t)) {
+            /* a matrix of another size: what overlaps, the identity elsewhere */
+        } else if (total < tsize(t)) {
+            fail(p, "a constructor with too few components (%d of %d)", total, tsize(t));
+        }
     }
     e = temp(p, E_CTOR, t);
     e->nk = n;
@@ -1000,7 +1185,7 @@ static bool arg_matches(node *a, var *param, bool exact)
 {
     if (param->qual) return same_type(a->t, param->t);
     if (exact) return same_type(a->t, param->t);
-    return same_shape(a->t, param->t) && a->t.base != B_BOOL && param->t.base != B_BOOL && a->t.base != B_SHADER;
+    return same_shape(a->t, param->t) && a->t.base != B_BOOL && param->t.base != B_BOOL && a->t.base != B_SHADER && a->t.base != B_STRUCT && param->t.base != B_STRUCT;
 }
 
 static node *mkcall(P *p, const char *name, int nlen, node **args, int n)
@@ -1066,7 +1251,11 @@ static node *postfix(P *p, node *e)
                 p->i++;
                 expect(p, "(");
                 expect(p, ")");
-                e = mkscalar(p, B_INT, (float)e->t.arr);
+                e = mkscalar_i(p, B_INT, (i32)e->t.arr);
+            } else if (e->t.base == B_STRUCT && !e->t.arr) {
+                if (t->k != K_ID) fail(p, "a field name expected after '.'");
+                p->i++;
+                e = mkfield(p, e, t->s, t->n);
             } else {
                 /* a swizzle: xyzw, rgba or stpq, with SkSL's 0 and 1 after the first (rgb1) */
                 if (t->k != K_ID || t->n > 4) fail(p, "a swizzle expected after '.'");
@@ -1078,7 +1267,7 @@ static node *postfix(P *p, node *e)
             bool up = at(p, "++");
             p->i++;
             need_value(p, e);
-            if (e->t.base == B_BOOL || e->t.arr) fail(p, "++ or -- of what is not a number");
+            if (e->t.base == B_BOOL || e->t.base == B_STRUCT || e->t.arr) fail(p, "++ or -- of what is not a number");
             pi = mk(p, E_POSTINC, e->t);
             pi->a = e;
             pi->op = up ? OP_ADD : OP_SUB;
@@ -1099,9 +1288,18 @@ static node *primary(P *p)
     aty tt;
     node *args[64];
     int n;
-    if (t->k == K_INT || t->k == K_FLT) {
+    if (t->k == K_INT) {
+        i32 iv = t->v >= 2147483648.0 ? (i32)(u32)t->v : (i32)t->v;
         p->i++;
-        return mkscalar(p, t->k == K_INT ? B_INT : B_FLOAT, (float)t->v);
+        return mkscalar_i(p, B_INT, iv);
+    }
+    if (t->k == K_UINT) {
+        p->i++;
+        return mkscalar_u(p, (u32)t->v);
+    }
+    if (t->k == K_FLT) {
+        p->i++;
+        return mkscalar(p, B_FLOAT, (float)t->v);
     }
     if (tis(t, "true") || tis(t, "false")) {
         p->i++;
@@ -1114,7 +1312,7 @@ static node *primary(P *p)
         return e;
     }
     if (t->k != K_ID) fail(p, "an expression expected, not '%.*s'", t->n ? t->n : 3, t->n ? t->s : "end");
-    if (type_name(t, &tt)) {
+    if (type_name(p, t, &tt)) {
         p->i++;
         if (accept(p, "[")) {
             int len = 0;
@@ -1161,11 +1359,15 @@ static node *unary(P *p)
     if (accept(p, "-")) {
         node *a = unary(p), *e;
         need_value(p, a);
-        if (a->t.base == B_BOOL || a->t.arr) fail(p, "- of what is not a number");
+        if (a->t.base == B_BOOL || a->t.base == B_STRUCT || a->t.arr) fail(p, "- of what is not a number");
         if (a->k == E_CONST) {
             float buf[16];
             int i, n = tsize(a->t);
-            for (i = 0; i < n && i < 16; i++) buf[i] = -a->cv[i];
+            for (i = 0; i < n && i < 16; i++) {
+                if (a->t.base == B_INT) buf[i] = i2f((i32)(0u - (u32)f2i(a->cv[i])));
+                else if (a->t.base == B_UINT) buf[i] = u2f(0u - f2u(a->cv[i]));
+                else buf[i] = -a->cv[i];
+            }
             if (n <= 16) return mkconst(p, a->t, buf);
         }
         e = temp(p, E_NEG, a->t);
@@ -1182,7 +1384,7 @@ static node *unary(P *p)
     }
     if (accept(p, "~")) {
         node *a = unary(p), *e;
-        if (a->t.base != B_INT) fail(p, "~ of what is not an int");
+        if (!is_int_base(a->t.base) || a->t.arr) fail(p, "~ of what is not an int");
         e = temp(p, E_BNOT, a->t);
         e->a = a;
         return e;
@@ -1193,7 +1395,8 @@ static node *unary(P *p)
         p->i++;
         a = unary(p);
         need_value(p, a);
-        return mkassign(p, a, mkbin(p, up ? OP_ADD : OP_SUB, a, mkscalar(p, a->t.base, 1)));
+        if (a->t.base == B_BOOL || a->t.base == B_STRUCT || a->t.arr) fail(p, "++ or -- of what is not a number");
+        return mkassign(p, a, mkbin(p, up ? OP_ADD : OP_SUB, a, mkscalar_i(p, a->t.base, 1)));
     }
     return postfix(p, primary(p));
 }
@@ -1281,7 +1484,7 @@ static bool starts_decl(P *p)
     int k = 0;
     while (skip_word(pkn(p, k))) k++;
     if (tis(pkn(p, k), "const")) return true;
-    if (!type_name(pkn(p, k), &t)) return false;
+    if (!type_name(p, pkn(p, k), &t)) return false;
     return pkn(p, k + 1)->k == K_ID || tis(pkn(p, k + 1), "[");
 }
 
@@ -1295,20 +1498,11 @@ static int array_size(P *p)
 }
 
 /* [const] type name [N] [= init] {, name [N] [= init]} -- the declared variables' initialisations, as one S_DECL. */
-static node *decl(P *p, bool global)
+static node *decl_with_type(P *p, aty base, bool is_const)
 {
-    bool is_const = false;
-    aty base, t;
+    aty t;
     node *items[32];
     int n = 0;
-    for (;;) {
-        if (accept(p, "const")) is_const = true;
-        else if (skip_word(pk(p))) p->i++;
-        else break;
-    }
-    if (!type_name(pk(p), &base) || base.base == B_VOID) fail(p, "a type expected");
-    p->i++;
-    if (accept(p, "[")) base.arr = (u16)array_size(p);
     do {
         const char *name = ident(p);
         node *init = NULL, *s;
@@ -1335,8 +1529,75 @@ static node *decl(P *p, bool global)
         items[n++] = s;
     } while (accept(p, ","));
     expect(p, ";");
-    (void)global;
     return n == 1 ? items[0] : list_node(p, S_BLOCK, items, n);
+}
+
+static node *decl(P *p, bool global)
+{
+    bool is_const = false;
+    aty base;
+    for (;;) {
+        if (accept(p, "const")) is_const = true;
+        else if (skip_word(pk(p))) p->i++;
+        else break;
+    }
+    if (!type_name(p, pk(p), &base) || base.base == B_VOID) fail(p, "a type expected");
+    p->i++;
+    if (accept(p, "[")) base.arr = (u16)array_size(p);
+    (void)global;
+    return decl_with_type(p, base, is_const);
+}
+
+/* struct Name { field; ... } [var1, var2]; */
+static node *struct_decl(P *p)
+{
+    const char *name;
+    stdef *st;
+    sfield fbuf[64];
+    int nf = 0, total = 0, i;
+    expect(p, "struct");
+    name = ident(p);
+    for (st = p->structs; st; st = st->next)
+        if (!strcmp(st->name, name)) fail(p, "struct '%s' declared twice", name);
+    expect(p, "{");
+    while (!accept(p, "}")) {
+        aty base, ft;
+        if (pk(p)->k == K_EOF) fail(p, "'}' expected in struct '%s'", name);
+        if (accept(p, ";")) continue;
+        while (skip_word(pk(p))) p->i++;
+        if (!type_name(p, pk(p), &base) || base.base == B_VOID || base.base == B_SHADER) fail(p, "a field's type expected in struct '%s'", name);
+        p->i++;
+        if (accept(p, "[")) base.arr = (u16)array_size(p);
+        do {
+            const char *fname = ident(p);
+            ft = base;
+            if (accept(p, "[")) {
+                if (ft.arr) fail(p, "an array of arrays in struct '%s'", name);
+                ft.arr = (u16)array_size(p);
+            }
+            for (i = 0; i < nf; i++)
+                if (!strcmp(fbuf[i].name, fname)) fail(p, "field '%s' declared twice in struct '%s'", fname, name);
+            if (nf == (int)(sizeof(fbuf) / sizeof(fbuf[0]))) fail(p, "too many fields in struct '%s'", name);
+            fbuf[nf].name = fname;
+            fbuf[nf].t = ft;
+            fbuf[nf].off = total;
+            total += tsize(ft);
+            if (total > 4096) fail(p, "struct '%s' too big", name);
+            nf++;
+        } while (accept(p, ","));
+        expect(p, ";");
+    }
+    if (!nf) fail(p, "empty struct '%s'", name);
+    st = (stdef *)nalloc(p, sizeof(stdef));
+    st->name = name;
+    st->f = (sfield *)nalloc(p, sizeof(sfield) * (size_t)nf);
+    memcpy(st->f, fbuf, sizeof(sfield) * (size_t)nf);
+    st->nf = nf;
+    st->size = total;
+    st->next = p->structs;
+    p->structs = st;
+    if (accept(p, ";")) return NULL;
+    return decl_with_type(p, ty_struct(st), false);
 }
 
 static node *cond_of(P *p)
@@ -1448,6 +1709,10 @@ static node *stmt(P *p)
     if (accept(p, "break")) { expect(p, ";"); return mkstmt(p, S_BRK); }
     if (accept(p, "continue")) { expect(p, ";"); return mkstmt(p, S_CONT); }
     if (at(p, "discard")) fail(p, "discard, which AGSL has not");
+    if (at(p, "struct")) {
+        node *d = struct_decl(p);
+        return d ? d : list_node(p, S_BLOCK, NULL, 0);
+    }
     if (starts_decl(p)) return decl(p, false);
     s = mkstmt(p, S_EXPR);
     s->a = assign_expr(p);
@@ -1488,22 +1753,29 @@ static void uniform_decl(P *p)
         return;
     }
     if (tis(pk(p), "colorFilter") || tis(pk(p), "blender")) fail(p, "a %.*s input, which is not run here", pk(p)->n, pk(p)->s);
-    if (!type_name(pk(p), &t) || t.base == B_VOID) fail(p, "a uniform's type expected");
+    if (!type_name(p, pk(p), &t) || t.base == B_VOID || t.base == B_STRUCT) fail(p, "a uniform's type expected");
     p->i++;
-    name = ident(p);
     if (accept(p, "[")) t.arr = (u16)array_size(p);
+    do {
+        aty ut = t;
+        name = ident(p);
+        if (accept(p, "[")) {
+            if (ut.arr) fail(p, "an array of arrays");
+            ut.arr = (u16)array_size(p);
+        }
+        v = declare(p, name, ut, true);
+        v->uniform = true;
+        if (color && (ut.base != B_FLOAT || (comps(ut) != 3 && comps(ut) != 4) || ut.arr)) fail(p, "layout(color) on what is not a half3 or half4");
+        if (p->nu == (int)(sizeof(p->ubuf) / sizeof(p->ubuf[0]))) fail(p, "too many uniforms");
+        p->ubuf[p->nu].name = name;
+        p->ubuf[p->nu].t = ut;
+        p->ubuf[p->nu].slot = v->slot;
+        p->ubuf[p->nu].off = p->nuval;
+        p->ubuf[p->nu].color = color;
+        p->nuval += tsize(ut);
+        p->nu++;
+    } while (accept(p, ","));
     expect(p, ";");
-    v = declare(p, name, t, true);
-    v->uniform = true;
-    if (color && (t.base != B_FLOAT || (comps(t) != 3 && comps(t) != 4) || t.arr)) fail(p, "layout(color) on what is not a half3 or half4");
-    if (p->nu == (int)(sizeof(p->ubuf) / sizeof(p->ubuf[0]))) fail(p, "too many uniforms");
-    p->ubuf[p->nu].name = name;
-    p->ubuf[p->nu].t = t;
-    p->ubuf[p->nu].slot = v->slot;
-    p->ubuf[p->nu].off = p->nuval;
-    p->ubuf[p->nu].color = color;
-    p->nuval += tsize(t);
-    p->nu++;
 }
 
 static void function(P *p, aty ret, const char *name)
@@ -1524,7 +1796,7 @@ static void function(P *p, aty ret, const char *name)
                 else if (accept(p, "const") || skip_word(pk(p))) { if (skip_word(pk(p))) p->i++; }
                 else break;
             }
-            if (!type_name(pk(p), &t) || t.base == B_VOID) fail(p, "a parameter's type expected");
+            if (!type_name(p, pk(p), &t) || t.base == B_VOID) fail(p, "a parameter's type expected");
             p->i++;
             if (accept(p, "[")) t.arr = (u16)array_size(p);
             if (pk(p)->k == K_ID) pname = ident(p);
@@ -1594,7 +1866,14 @@ static void program(P *p)
             }
             continue;
         }
-        if (at(p, "struct")) fail(p, "a struct, which is not run here");
+        if (at(p, "struct")) {
+            node *d = struct_decl(p);
+            if (d) {
+                if (p->ng == (int)(sizeof(p->gbuf) / sizeof(p->gbuf[0]))) fail(p, "too many global variables");
+                p->gbuf[p->ng++] = d;
+            }
+            continue;
+        }
         if (at(p, "uniform") || at(p, "layout") || (at(p, "in") && !tis(pkn(p, 1), "("))) {
             uniform_decl(p);
             continue;
@@ -1602,7 +1881,7 @@ static void program(P *p)
         {
             int k = 0;
             while (skip_word(pkn(p, k)) || tis(pkn(p, k), "const")) k++;
-            if (type_name(pkn(p, k), &t) && pkn(p, k + 1)->k == K_ID && tis(pkn(p, k + 2), "(") && !tis(pkn(p, 0), "const")) {
+            if (type_name(p, pkn(p, k), &t) && pkn(p, k + 1)->k == K_ID && tis(pkn(p, k + 2), "(") && !tis(pkn(p, 0), "const")) {
                 const char *name;
                 p->i += k + 1;
                 name = ident(p);
@@ -1658,7 +1937,7 @@ static bool compile(P *p, const char *src)
     s->nuval = p->nuval;
     s->uval = (float *)nalloc(p, sizeof(float) * (size_t)(p->nuval ? p->nuval : 1));
     s->k = (cst *)nalloc(p, sizeof(cst) * (size_t)(p->nk ? p->nk : 1));
-    memcpy(s->k, p->kbuf, sizeof(cst) * (size_t)p->nk);
+    if (p->nk) memcpy(s->k, p->kbuf, sizeof(cst) * (size_t)p->nk);
     s->nk = p->nk;
     s->ginit = (node **)nalloc(p, sizeof(node *) * (size_t)(p->ng ? p->ng : 1));
     memcpy(s->ginit, p->gbuf, sizeof(node *) * (size_t)p->ng);
@@ -1688,6 +1967,7 @@ mg_agsl *mg_agsl_new(const char *src, char *err, size_t cap)
     ok = compile(p, src);
     free(p->t);
     free(p->sv);
+    free(p->kbuf);
     free(p);
     if (!ok) {
         afree(s->ar);
@@ -1760,7 +2040,7 @@ bool mg_agsl_set_ints(mg_agsl *s, const char *name, const i32 *v, int n)
     if (n <= 0) return true;
     buf = (float *)malloc(sizeof(float) * (size_t)n);
     if (!buf) return false;
-    for (i = 0; i < n; i++) buf[i] = u->t.base == B_BOOL ? (float)(v[i] != 0) : (float)v[i];
+    for (i = 0; i < n; i++) buf[i] = u->t.base == B_BOOL ? (float)(v[i] != 0) : u2f((u32)v[i]);
     set_values(s, u, buf, n);
     free(buf);
     return true;
@@ -1889,32 +2169,23 @@ static u32 truth(const float *v, u32 m)
     return t & m;
 }
 
-/* A float to an int without the undefined: NaN 0, out of range clamped. */
-static int toi(float v)
-{
-    if (!(v == v)) return 0;
-    if (v >= 2147483520.0f) return 2147483520;
-    if (v <= -2147483520.0f) return -2147483520;
-    return (int)v;
-}
-
 static int lane_index(float v, int n)
 {
-    int i;
-    if (!(v >= 0)) return 0;
-    i = (int)(v < 1e9f ? v : 1e9f);
-    return i >= n ? n - 1 : i;
+    i32 i = f2i(v);
+    if (i < 0) return 0;
+    return i >= n ? n - 1 : (int)i;
 }
 
 static void masked_copy(float *dst, const float *src, u32 m)
 {
     int l;
+    if (dst == src) return;
     if (m == 0xFFFFFFFFu) {
         memcpy(dst, src, sizeof(float) * L);
         return;
     }
     for (l = 0; l < L; l++)
-        if (m & (1u << l)) dst[l] = src[l];
+        if (m & (1u << l)) memcpy(&dst[l], &src[l], sizeof(float));
 }
 
 static void ev(R *r, node *e, u32 m);
@@ -1934,16 +2205,43 @@ static void store(R *r, const lref *ref, const float *src, u32 m)
             int at;
             if (!(m & (1u << l))) continue;
             at = ref->base + lane_index(idx[l], ref->dyn_n) * ref->stride;
-            for (c = 0; c < ref->n; c++) r->mem[(size_t)(at + (ref->contig ? c : ref->map[c])) * L + (size_t)l] = src[(size_t)c * L + (size_t)l];
+            for (c = 0; c < ref->n; c++)
+                memcpy(&r->mem[(size_t)(at + (ref->contig ? c : ref->map[c])) * L + (size_t)l], &src[(size_t)c * L + (size_t)l], sizeof(float));
         }
     }
 }
 
-static float cvt(float v, int to)
+static void eq_accum(aty t, const float *A, const float *B, float *O)
 {
-    if (to == B_BOOL) return v != 0 ? 1.0f : 0.0f;
-    if (to == B_INT) return (float)toi(v);
-    return v;
+    int i, l;
+    if (t.arr) {
+        aty et = t;
+        int esz;
+        et.arr = 0;
+        esz = tsize(et);
+        for (i = 0; i < t.arr; i++) eq_accum(et, A + (size_t)(i * esz) * L, B + (size_t)(i * esz) * L, O);
+        return;
+    }
+    if (t.base == B_STRUCT) {
+        for (i = 0; i < t.st->nf; i++) eq_accum(t.st->f[i].t, A + (size_t)t.st->f[i].off * L, B + (size_t)t.st->f[i].off * L, O);
+        return;
+    }
+    {
+        int n = comps(t);
+        if (is_int_base(t.base)) {
+            for (i = 0; i < n; i++) {
+                const float *a = A + (size_t)i * L, *b = B + (size_t)i * L;
+                for (l = 0; l < L; l++)
+                    if (f2u(a[l]) != f2u(b[l])) O[l] = 0;
+            }
+        } else {
+            for (i = 0; i < n; i++) {
+                const float *a = A + (size_t)i * L, *b = B + (size_t)i * L;
+                for (l = 0; l < L; l++)
+                    if (a[l] != b[l]) O[l] = 0;
+            }
+        }
+    }
 }
 
 static void ev_bin(R *r, node *e)
@@ -1951,14 +2249,10 @@ static void ev_bin(R *r, node *e)
     int n = tsize(e->t), na = tsize(e->a->t), nb = tsize(e->b->t), i, l;
     const float *A = SL(r, e->a->slot), *B = SL(r, e->b->slot);
     float *O = SL(r, e->slot);
-    bool ints = e->a->t.base == B_INT && e->b->t.base == B_INT;
+    int abase = e->a->t.base;
     if (e->op == OP_EQ || e->op == OP_NE) {
         for (l = 0; l < L; l++) O[l] = 1;
-        for (i = 0; i < na; i++) {
-            const float *a = A + (size_t)i * L, *b = B + (size_t)i * L;
-            for (l = 0; l < L; l++)
-                if (a[l] != b[l]) O[l] = 0;
-        }
+        eq_accum(e->a->t, A, B, O);
         if (e->op == OP_NE)
             for (l = 0; l < L; l++) O[l] = 1 - O[l];
         return;
@@ -1966,31 +2260,66 @@ static void ev_bin(R *r, node *e)
     for (i = 0; i < n; i++) {
         const float *a = A + (size_t)(na == 1 ? 0 : i) * L, *b = B + (size_t)(nb == 1 ? 0 : i) * L;
         float *o = O + (size_t)i * L;
-        switch (e->op) {
-        case OP_ADD: for (l = 0; l < L; l++) o[l] = a[l] + b[l]; break;
-        case OP_SUB: for (l = 0; l < L; l++) o[l] = a[l] - b[l]; break;
-        case OP_MUL: for (l = 0; l < L; l++) o[l] = a[l] * b[l]; break;
-        case OP_DIV:
-            if (ints) for (l = 0; l < L; l++) { int d = toi(b[l]); o[l] = d ? (float)(toi(a[l]) / d) : 0; }
-            else for (l = 0; l < L; l++) o[l] = a[l] / b[l];
-            break;
-        case OP_MOD:
-            if (ints) for (l = 0; l < L; l++) { int d = toi(b[l]); o[l] = d ? (float)(toi(a[l]) % d) : 0; }
-            else for (l = 0; l < L; l++) o[l] = a[l] - b[l] * floorf(a[l] / b[l]);
-            break;
-        case OP_LT: for (l = 0; l < L; l++) o[l] = a[l] < b[l] ? 1.0f : 0.0f; break;
-        case OP_GT: for (l = 0; l < L; l++) o[l] = a[l] > b[l] ? 1.0f : 0.0f; break;
-        case OP_LE: for (l = 0; l < L; l++) o[l] = a[l] <= b[l] ? 1.0f : 0.0f; break;
-        case OP_GE: for (l = 0; l < L; l++) o[l] = a[l] >= b[l] ? 1.0f : 0.0f; break;
-        case OP_BAND: for (l = 0; l < L; l++) o[l] = (float)(toi(a[l]) & toi(b[l])); break;
-        case OP_BOR: for (l = 0; l < L; l++) o[l] = (float)(toi(a[l]) | toi(b[l])); break;
-        case OP_BXOR: for (l = 0; l < L; l++) o[l] = (float)(toi(a[l]) ^ toi(b[l])); break;
-        case OP_SHL: for (l = 0; l < L; l++) o[l] = (float)(int)((unsigned)toi(a[l]) << (toi(b[l]) & 31)); break;
-        case OP_SHR: for (l = 0; l < L; l++) o[l] = (float)(toi(a[l]) >> (toi(b[l]) & 31)); break;
-        default: break;
+        if (abase == B_INT) {
+            switch (e->op) {
+            case OP_ADD: for (l = 0; l < L; l++) o[l] = i2f((i32)((u32)f2i(a[l]) + (u32)f2i(b[l]))); break;
+            case OP_SUB: for (l = 0; l < L; l++) o[l] = i2f((i32)((u32)f2i(a[l]) - (u32)f2i(b[l]))); break;
+            case OP_MUL: for (l = 0; l < L; l++) o[l] = i2f((i32)((u32)f2i(a[l]) * (u32)f2i(b[l]))); break;
+            case OP_DIV:
+                for (l = 0; l < L; l++) {
+                    i32 x = f2i(a[l]), d = f2i(b[l]);
+                    o[l] = i2f(d == 0 ? 0 : (x == (-2147483647 - 1) && d == -1) ? x : x / d);
+                }
+                break;
+            case OP_MOD:
+                for (l = 0; l < L; l++) {
+                    i32 x = f2i(a[l]), d = f2i(b[l]);
+                    o[l] = i2f(d == 0 ? 0 : (x == (-2147483647 - 1) && d == -1) ? 0 : x % d);
+                }
+                break;
+            case OP_LT: for (l = 0; l < L; l++) o[l] = f2i(a[l]) < f2i(b[l]) ? 1.0f : 0.0f; break;
+            case OP_GT: for (l = 0; l < L; l++) o[l] = f2i(a[l]) > f2i(b[l]) ? 1.0f : 0.0f; break;
+            case OP_LE: for (l = 0; l < L; l++) o[l] = f2i(a[l]) <= f2i(b[l]) ? 1.0f : 0.0f; break;
+            case OP_GE: for (l = 0; l < L; l++) o[l] = f2i(a[l]) >= f2i(b[l]) ? 1.0f : 0.0f; break;
+            case OP_BAND: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) & f2u(b[l])); break;
+            case OP_BOR: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) | f2u(b[l])); break;
+            case OP_BXOR: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) ^ f2u(b[l])); break;
+            case OP_SHL: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) << (f2u(b[l]) & 31u)); break;
+            case OP_SHR: for (l = 0; l < L; l++) o[l] = i2f(f2i(a[l]) >> (f2u(b[l]) & 31u)); break;
+            default: break;
+            }
+        } else if (abase == B_UINT) {
+            switch (e->op) {
+            case OP_ADD: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) + f2u(b[l])); break;
+            case OP_SUB: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) - f2u(b[l])); break;
+            case OP_MUL: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) * f2u(b[l])); break;
+            case OP_DIV: for (l = 0; l < L; l++) { u32 d = f2u(b[l]); o[l] = u2f(d ? f2u(a[l]) / d : 0u); } break;
+            case OP_MOD: for (l = 0; l < L; l++) { u32 d = f2u(b[l]); o[l] = u2f(d ? f2u(a[l]) % d : 0u); } break;
+            case OP_LT: for (l = 0; l < L; l++) o[l] = f2u(a[l]) < f2u(b[l]) ? 1.0f : 0.0f; break;
+            case OP_GT: for (l = 0; l < L; l++) o[l] = f2u(a[l]) > f2u(b[l]) ? 1.0f : 0.0f; break;
+            case OP_LE: for (l = 0; l < L; l++) o[l] = f2u(a[l]) <= f2u(b[l]) ? 1.0f : 0.0f; break;
+            case OP_GE: for (l = 0; l < L; l++) o[l] = f2u(a[l]) >= f2u(b[l]) ? 1.0f : 0.0f; break;
+            case OP_BAND: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) & f2u(b[l])); break;
+            case OP_BOR: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) | f2u(b[l])); break;
+            case OP_BXOR: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) ^ f2u(b[l])); break;
+            case OP_SHL: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) << (f2u(b[l]) & 31u)); break;
+            case OP_SHR: for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) >> (f2u(b[l]) & 31u)); break;
+            default: break;
+            }
+        } else {
+            switch (e->op) {
+            case OP_ADD: for (l = 0; l < L; l++) o[l] = a[l] + b[l]; break;
+            case OP_SUB: for (l = 0; l < L; l++) o[l] = a[l] - b[l]; break;
+            case OP_MUL: for (l = 0; l < L; l++) o[l] = a[l] * b[l]; break;
+            case OP_DIV: for (l = 0; l < L; l++) o[l] = a[l] / b[l]; break;
+            case OP_MOD: for (l = 0; l < L; l++) o[l] = a[l] - b[l] * floorf(a[l] / b[l]); break;
+            case OP_LT: for (l = 0; l < L; l++) o[l] = a[l] < b[l] ? 1.0f : 0.0f; break;
+            case OP_GT: for (l = 0; l < L; l++) o[l] = a[l] > b[l] ? 1.0f : 0.0f; break;
+            case OP_LE: for (l = 0; l < L; l++) o[l] = a[l] <= b[l] ? 1.0f : 0.0f; break;
+            case OP_GE: for (l = 0; l < L; l++) o[l] = a[l] >= b[l] ? 1.0f : 0.0f; break;
+            default: break;
+            }
         }
-        if (ints && (e->op == OP_ADD || e->op == OP_SUB || e->op == OP_MUL))
-            for (l = 0; l < L; l++) o[l] = (float)toi(o[l]);
     }
 }
 
@@ -2039,16 +2368,26 @@ static void ev_ctor(R *r, node *e)
     aty t = e->t;
     int n = tsize(t), i, l, k = 0;
     float *O = SL(r, e->slot);
-    if (!t.arr && e->nk == 1 && is_scalar(e->kids[0]->t)) {
-        const float *a = SL(r, e->kids[0]->slot);
-        for (i = 0; i < n; i++) {
-            float *o = O + (size_t)i * L;
-            bool diag = !is_matrix(t) || (i / t.rows == i % t.rows);
-            for (l = 0; l < L; l++) o[l] = diag ? cvt(a[l], t.base) : 0;
+    if (t.arr || t.base == B_STRUCT) {
+        for (i = 0; i < e->nk && k < n; i++) {
+            node *a = e->kids[i];
+            int na = tsize(a->t);
+            memcpy(O + (size_t)k * L, SL(r, a->slot), sizeof(float) * L * (size_t)na);
+            k += na;
         }
         return;
     }
-    if (!t.arr && e->nk == 1 && is_matrix(t) && is_matrix(e->kids[0]->t)) {
+    if (e->nk == 1 && is_scalar(e->kids[0]->t)) {
+        const float *a = SL(r, e->kids[0]->slot);
+        int from = e->kids[0]->t.base;
+        for (i = 0; i < n; i++) {
+            float *o = O + (size_t)i * L;
+            bool diag = !is_matrix(t) || (i / t.rows == i % t.rows);
+            for (l = 0; l < L; l++) o[l] = diag ? cvt_val(a[l], from, t.base) : 0;
+        }
+        return;
+    }
+    if (e->nk == 1 && is_matrix(t) && is_matrix(e->kids[0]->t)) {
         aty at = e->kids[0]->t;
         const float *A = SL(r, e->kids[0]->slot);
         int c, w;
@@ -2068,7 +2407,7 @@ static void ev_ctor(R *r, node *e)
             const float *s = A + (size_t)j * L;
             float *o = O + (size_t)k * L;
             if (a->t.base == t.base) memcpy(o, s, sizeof(float) * L);
-            else for (l = 0; l < L; l++) o[l] = cvt(s[l], t.base);
+            else for (l = 0; l < L; l++) o[l] = cvt_val(s[l], a->t.base, t.base);
         }
     }
 }
@@ -2170,8 +2509,16 @@ static void ev_builtin(R *r, node *e)
             case BI_LOG2: for (l = 0; l < L; l++) o[l] = log2f(a[l]); break;
             case BI_SQRT: for (l = 0; l < L; l++) o[l] = sqrtf(a[l]); break;
             case BI_INVSQRT: for (l = 0; l < L; l++) o[l] = 1.0f / sqrtf(a[l]); break;
-            case BI_ABS: for (l = 0; l < L; l++) o[l] = fabsf(a[l]); break;
-            case BI_SIGN: for (l = 0; l < L; l++) o[l] = a[l] > 0 ? 1.0f : a[l] < 0 ? -1.0f : 0.0f; break;
+            case BI_ABS:
+                if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]); o[l] = i2f(x < 0 ? (i32)(0u - (u32)x) : x); }
+                else if (e->t.base == B_UINT) memcpy(o, a, sizeof(float) * L);
+                else for (l = 0; l < L; l++) o[l] = fabsf(a[l]);
+                break;
+            case BI_SIGN:
+                if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]); o[l] = i2f(x > 0 ? 1 : x < 0 ? -1 : 0); }
+                else if (e->t.base == B_UINT) for (l = 0; l < L; l++) o[l] = u2f(f2u(a[l]) > 0u ? 1u : 0u);
+                else for (l = 0; l < L; l++) o[l] = a[l] > 0 ? 1.0f : a[l] < 0 ? -1.0f : 0.0f;
+                break;
             case BI_FLOOR: for (l = 0; l < L; l++) o[l] = floorf(a[l]); break;
             case BI_CEIL: for (l = 0; l < L; l++) o[l] = ceilf(a[l]); break;
             case BI_FRACT: for (l = 0; l < L; l++) o[l] = a[l] - floorf(a[l]); break;
@@ -2182,10 +2529,22 @@ static void ev_builtin(R *r, node *e)
             case BI_POW: for (l = 0; l < L; l++) o[l] = powf(a[l], b[l]); break;
             case BI_ATAN2: for (l = 0; l < L; l++) o[l] = atan2f(a[l], b[l]); break;
             case BI_MOD: for (l = 0; l < L; l++) o[l] = a[l] - b[l] * floorf(a[l] / b[l]); break;
-            case BI_MIN: for (l = 0; l < L; l++) o[l] = b[l] < a[l] ? b[l] : a[l]; break;
-            case BI_MAX: for (l = 0; l < L; l++) o[l] = a[l] < b[l] ? b[l] : a[l]; break;
+            case BI_MIN:
+                if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]), y = f2i(b[l]); o[l] = i2f(y < x ? y : x); }
+                else if (e->t.base == B_UINT) for (l = 0; l < L; l++) { u32 x = f2u(a[l]), y = f2u(b[l]); o[l] = u2f(y < x ? y : x); }
+                else for (l = 0; l < L; l++) o[l] = b[l] < a[l] ? b[l] : a[l];
+                break;
+            case BI_MAX:
+                if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]), y = f2i(b[l]); o[l] = i2f(x < y ? y : x); }
+                else if (e->t.base == B_UINT) for (l = 0; l < L; l++) { u32 x = f2u(a[l]), y = f2u(b[l]); o[l] = u2f(x < y ? y : x); }
+                else for (l = 0; l < L; l++) o[l] = a[l] < b[l] ? b[l] : a[l];
+                break;
             case BI_STEP: for (l = 0; l < L; l++) o[l] = b[l] < a[l] ? 0.0f : 1.0f; break;
-            case BI_CLAMP: for (l = 0; l < L; l++) { float v = a[l] < b[l] ? b[l] : a[l]; o[l] = c[l] < v ? c[l] : v; } break;
+            case BI_CLAMP:
+                if (e->t.base == B_INT) for (l = 0; l < L; l++) { i32 x = f2i(a[l]), lo = f2i(b[l]), hi = f2i(c[l]); i32 v = x < lo ? lo : x; o[l] = i2f(hi < v ? hi : v); }
+                else if (e->t.base == B_UINT) for (l = 0; l < L; l++) { u32 x = f2u(a[l]), lo = f2u(b[l]), hi = f2u(c[l]); u32 v = x < lo ? lo : x; o[l] = u2f(hi < v ? hi : v); }
+                else for (l = 0; l < L; l++) { float v = a[l] < b[l] ? b[l] : a[l]; o[l] = c[l] < v ? c[l] : v; }
+                break;
             case BI_MIX: for (l = 0; l < L; l++) o[l] = a[l] + (b[l] - a[l]) * c[l]; break;
             case BI_SMOOTHSTEP:
                 for (l = 0; l < L; l++) {
@@ -2194,7 +2553,9 @@ static void ev_builtin(R *r, node *e)
                     o[l] = t * t * (3 - 2 * t);
                 }
                 break;
-            case BI_SELECT: for (l = 0; l < L; l++) o[l] = c[l] != 0 ? b[l] : a[l]; break;
+            case BI_SELECT:
+                for (l = 0; l < L; l++) memcpy(&o[l], c[l] != 0 ? &b[l] : &a[l], sizeof(float));
+                break;
             default: break;
             }
         }
@@ -2272,17 +2633,33 @@ static void ev_builtin(R *r, node *e)
     case BI_DETERMINANT:
         matrix_inverse(A, NULL, e->kids[0]->t.rows, O);
         break;
-    case BI_LT: case BI_LE: case BI_GT: case BI_GE: case BI_EQ: case BI_NE:
+    case BI_LT: case BI_LE: case BI_GT: case BI_GE: case BI_EQ: case BI_NE: {
+        int ab = e->kids[0]->t.base;
         for (i = 0; i < N; i++) {
             const float *a = A + (size_t)i * L, *b = B + (size_t)i * L;
             float *o = O + (size_t)i * L;
-            for (l = 0; l < L; l++) {
-                bool v = id == BI_LT ? a[l] < b[l] : id == BI_LE ? a[l] <= b[l] : id == BI_GT ? a[l] > b[l] : id == BI_GE ? a[l] >= b[l]
-                       : id == BI_EQ ? a[l] == b[l] : a[l] != b[l];
-                o[l] = v ? 1.0f : 0.0f;
+            if (ab == B_INT) {
+                for (l = 0; l < L; l++) {
+                    i32 x = f2i(a[l]), y = f2i(b[l]);
+                    bool v = id == BI_LT ? x < y : id == BI_LE ? x <= y : id == BI_GT ? x > y : id == BI_GE ? x >= y : id == BI_EQ ? x == y : x != y;
+                    o[l] = v ? 1.0f : 0.0f;
+                }
+            } else if (ab == B_UINT) {
+                for (l = 0; l < L; l++) {
+                    u32 x = f2u(a[l]), y = f2u(b[l]);
+                    bool v = id == BI_LT ? x < y : id == BI_LE ? x <= y : id == BI_GT ? x > y : id == BI_GE ? x >= y : id == BI_EQ ? x == y : x != y;
+                    o[l] = v ? 1.0f : 0.0f;
+                }
+            } else {
+                for (l = 0; l < L; l++) {
+                    bool v = id == BI_LT ? a[l] < b[l] : id == BI_LE ? a[l] <= b[l] : id == BI_GT ? a[l] > b[l] : id == BI_GE ? a[l] >= b[l]
+                           : id == BI_EQ ? a[l] == b[l] : a[l] != b[l];
+                    o[l] = v ? 1.0f : 0.0f;
+                }
             }
         }
         break;
+    }
     case BI_ANY: case BI_ALL:
         for (l = 0; l < L; l++) {
             bool v = id == BI_ALL;
@@ -2302,6 +2679,46 @@ static void ev_builtin(R *r, node *e)
             float a = A[3 * L + l], k = a > 0 ? 1.0f / a : 0.0f;
             for (i = 0; i < 3; i++) O[(size_t)i * L + (size_t)l] = A[(size_t)i * L + (size_t)l] * k;
             O[3 * L + l] = a;
+        }
+        break;
+    case BI_FLOAT_BITS_TO_INT: case BI_FLOAT_BITS_TO_UINT:
+    case BI_INT_BITS_TO_FLOAT: case BI_UINT_BITS_TO_FLOAT:
+        memcpy(O, A, sizeof(float) * L * (size_t)N);
+        break;
+    case BI_DFDX:
+        for (i = 0; i < N; i++) {
+            const float *a = A + (size_t)i * L;
+            float *o = O + (size_t)i * L;
+            for (l = 0; l < L; l += 2) {
+                float d = a[l + 1] - a[l];
+                o[l] = o[l + 1] = d;
+            }
+        }
+        break;
+    case BI_DFDY:
+        for (i = 0; i < N; i++) {
+            const float *a = A + (size_t)i * L;
+            float *o = O + (size_t)i * L;
+            for (l = 0; l < L / 2; l++) {
+                float d = a[l + L / 2] - a[l];
+                o[l] = o[l + L / 2] = d;
+            }
+        }
+        break;
+    case BI_FWIDTH:
+        for (i = 0; i < N; i++) {
+            const float *a = A + (size_t)i * L;
+            float *o = O + (size_t)i * L;
+            for (l = 0; l < L / 2; l += 2) {
+                float dx0 = fabsf(a[l + 1] - a[l]);
+                float dx1 = fabsf(a[l + L / 2 + 1] - a[l + L / 2]);
+                float dy0 = fabsf(a[l + L / 2] - a[l]);
+                float dy1 = fabsf(a[l + L / 2 + 1] - a[l + 1]);
+                o[l] = dx0 + dy0;
+                o[l + 1] = dx0 + dy1;
+                o[l + L / 2] = dx1 + dy0;
+                o[l + L / 2 + 1] = dx1 + dy1;
+            }
         }
         break;
     default:   /* toLinearSrgb, fromLinearSrgb: the colour part; an alpha passes */
@@ -2450,22 +2867,31 @@ static void ev(R *r, node *e, u32 m)
         A = SL(r, e->a->slot);
         O = SL(r, e->slot);
         n = tsize(e->t);
-        for (i = 0; i < n * L; i++) O[i] = cvt(A[i], e->t.base);
+        for (i = 0; i < n * L; i++) O[i] = cvt_val(A[i], e->a->t.base, e->t.base);
         break;
     }
     case E_SWZ: {
         const float *A;
         float *O;
+        float one = e->t.base == B_INT ? i2f(1) : e->t.base == B_UINT ? u2f(1u) : 1.0f;
+        float zero = 0.0f;
         ev(r, e->a, m);
         A = SL(r, e->a->slot);
         O = SL(r, e->slot);
         for (i = 0; i < e->nsw; i++) {
             float *o = O + (size_t)i * L;
             if (e->sw[i] >= 0) memcpy(o, A + (size_t)e->sw[i] * L, sizeof(float) * L);
-            else for (l = 0; l < L; l++) o[l] = e->sw[i] == -1 ? 0.0f : 1.0f;
+            else {
+                const float *v = e->sw[i] == -1 ? &zero : &one;
+                for (l = 0; l < L; l++) memcpy(&o[l], v, sizeof(float));
+            }
         }
         break;
     }
+    case E_FIELD:
+        ev(r, e->a, m);
+        memcpy(SL(r, e->slot), SL(r, e->a->slot + e->slot2), sizeof(float) * L * (size_t)tsize(e->t));
+        break;
     case E_INDEX: {
         const float *A, *I;
         float *O;
@@ -2478,7 +2904,7 @@ static void ev(R *r, node *e, u32 m)
         O = SL(r, e->slot);
         for (l = 0; l < L; l++) {
             int k = lane_index(I[l], count);
-            for (i = 0; i < esz; i++) O[(size_t)i * L + (size_t)l] = A[(size_t)(k * esz + i) * L + (size_t)l];
+            for (i = 0; i < esz; i++) memcpy(&O[(size_t)i * L + (size_t)l], &A[(size_t)(k * esz + i) * L + (size_t)l], sizeof(float));
         }
         break;
     }
@@ -2489,9 +2915,15 @@ static void ev(R *r, node *e, u32 m)
         A = SL(r, e->a->slot);
         O = SL(r, e->slot);
         n = tsize(e->t) * L;
-        if (e->k == E_NEG) for (i = 0; i < n; i++) O[i] = -A[i];
-        else if (e->k == E_NOT) for (i = 0; i < n; i++) O[i] = A[i] != 0 ? 0.0f : 1.0f;
-        else for (i = 0; i < n; i++) O[i] = (float)~toi(A[i]);
+        if (e->k == E_NEG) {
+            if (e->t.base == B_INT) for (i = 0; i < n; i++) O[i] = i2f((i32)(0u - (u32)f2i(A[i])));
+            else if (e->t.base == B_UINT) for (i = 0; i < n; i++) O[i] = u2f(0u - f2u(A[i]));
+            else for (i = 0; i < n; i++) O[i] = -A[i];
+        } else if (e->k == E_NOT) {
+            for (i = 0; i < n; i++) O[i] = A[i] != 0 ? 0.0f : 1.0f;
+        } else {
+            for (i = 0; i < n; i++) O[i] = u2f(~f2u(A[i]));
+        }
         break;
     }
     case E_BIN:
@@ -2534,7 +2966,8 @@ static void ev(R *r, node *e, u32 m)
         B = SL(r, e->c->slot);
         n = tsize(e->t);
         for (i = 0; i < n; i++)
-            for (l = 0; l < L; l++) O[(size_t)i * L + (size_t)l] = (t >> l) & 1 ? A[(size_t)i * L + (size_t)l] : B[(size_t)i * L + (size_t)l];
+            for (l = 0; l < L; l++)
+                memcpy(&O[(size_t)i * L + (size_t)l], (t >> l) & 1 ? &A[(size_t)i * L + (size_t)l] : &B[(size_t)i * L + (size_t)l], sizeof(float));
         break;
     }
     case E_ASSIGN:
@@ -2552,7 +2985,15 @@ static void ev(R *r, node *e, u32 m)
         nw = SL(r, e->slot2);
         n = tsize(e->t) * L;
         memcpy(old, A, sizeof(float) * (size_t)n);
-        for (i = 0; i < n; i++) nw[i] = e->op == OP_ADD ? old[i] + 1 : old[i] - 1;
+        if (e->t.base == B_INT) {
+            u32 d = e->op == OP_ADD ? 1u : (u32)-1;
+            for (i = 0; i < n; i++) nw[i] = i2f((i32)((u32)f2i(old[i]) + d));
+        } else if (e->t.base == B_UINT) {
+            u32 d = e->op == OP_ADD ? 1u : (u32)-1;
+            for (i = 0; i < n; i++) nw[i] = u2f(f2u(old[i]) + d);
+        } else {
+            for (i = 0; i < n; i++) nw[i] = e->op == OP_ADD ? old[i] + 1 : old[i] - 1;
+        }
         if (e->ref->dyn) ev(r, e->ref->dyn, m);
         store(r, e->ref, nw, m);
         break;
@@ -2664,11 +3105,11 @@ static bool prepare(mg_agsl *s, int depth)
     }
     for (i = 0; i < s->nk; i++)
         for (j = 0; j < s->k[i].n; j++)
-            for (l = 0; l < L; l++) s->mem[(size_t)(s->k[i].slot + j) * L + (size_t)l] = s->k[i].v[j];
+            for (l = 0; l < L; l++) memcpy(&s->mem[(size_t)(s->k[i].slot + j) * L + (size_t)l], &s->k[i].v[j], sizeof(float));
     for (i = 0; i < s->nu; i++) {
         int n = tsize(s->u[i].t);
         for (j = 0; j < n; j++)
-            for (l = 0; l < L; l++) s->mem[(size_t)(s->u[i].slot + j) * L + (size_t)l] = s->uval[s->u[i].off + j];
+            for (l = 0; l < L; l++) memcpy(&s->mem[(size_t)(s->u[i].slot + j) * L + (size_t)l], &s->uval[s->u[i].off + j], sizeof(float));
     }
     s->busy = true;
     for (i = 0; i < s->nchild; i++)
@@ -2705,6 +3146,16 @@ static u32 channel(float v, float hi)
     return (u32)(v * 255.0f + 0.5f);
 }
 
+static bool has_deriv(const mg_agsl *s, int depth)
+{
+    int i;
+    if (!s || depth > MAX_DEPTH) return false;
+    if (s->uses_deriv) return true;
+    for (i = 0; i < s->nchild; i++)
+        if (s->ch[i].kind == 2 && has_deriv(s->ch[i].sh, depth + 1)) return true;
+    return false;
+}
+
 /* One worker's share of a render: rows first, first + step, ... in its own memory. */
 typedef struct rows_job {
     mg_agsl *s;
@@ -2712,6 +3163,7 @@ typedef struct rows_job {
     u32 *px;
     int w, h, stride, first, step;
     const float *m;
+    bool quads;
     bool abort;
 } rows_job;
 
@@ -2720,6 +3172,42 @@ static void MG_HOSTCB render_rows(void *arg)
     rows_job *j = (rows_job *)arg;
     float X[L], Y[L], out[4 * L];
     int x, y, l;
+    if (j->quads) {
+        /* 2x2 pixel quads for dFdx/dFdy/fwidth: lanes 0..15 = row y, lanes 16..31 = row y+1 (helper lanes active on odd edges). */
+        for (y = j->first; y < j->h && !j->abort; y += j->step) {
+            u32 *row0 = (u32 *)((u8 *)j->px + (size_t)y * (size_t)j->stride);
+            u32 *row1 = y + 1 < j->h ? (u32 *)((u8 *)j->px + (size_t)(y + 1) * (size_t)j->stride) : NULL;
+            float py0 = (float)y + 0.5f, py1 = (float)(y + 1) + 0.5f;
+            for (x = 0; x < j->w && !j->abort; x += L / 2) {
+                int n = j->w - x < L / 2 ? j->w - x : L / 2;
+                int pairs = (n + 1) / 2;
+                u32 rm = pairs * 2 == L / 2 ? 0xFFFFu : ((1u << (pairs * 2)) - 1u);
+                u32 mask = rm | (rm << (L / 2));
+                for (l = 0; l < L / 2; l++) {
+                    float pxc = (float)(x + l) + 0.5f;
+                    X[l] = j->m[0] * pxc + j->m[1] * py0 + j->m[2];
+                    Y[l] = j->m[3] * pxc + j->m[4] * py0 + j->m[5];
+                    X[l + L / 2] = j->m[0] * pxc + j->m[1] * py1 + j->m[2];
+                    Y[l + L / 2] = j->m[3] * pxc + j->m[4] * py1 + j->m[5];
+                }
+                run_main(j->s, j->mem, X, Y, mask, out, 0, &j->abort);
+                for (l = 0; l < n; l++) {
+                    u32 A = channel(out[3 * L + l], 1.0f);
+                    float hi = (float)A / 255.0f;
+                    row0[x + l] = A << 24 | channel(out[l], hi) << 16 | channel(out[L + l], hi) << 8 | channel(out[2 * L + l], hi);
+                }
+                if (row1) {
+                    for (l = 0; l < n; l++) {
+                        int k = l + L / 2;
+                        u32 A = channel(out[3 * L + k], 1.0f);
+                        float hi = (float)A / 255.0f;
+                        row1[x + l] = A << 24 | channel(out[k], hi) << 16 | channel(out[L + k], hi) << 8 | channel(out[2 * L + k], hi);
+                    }
+                }
+            }
+        }
+        return;
+    }
     for (y = j->first; y < j->h && !j->abort; y += j->step) {
         u32 *row = (u32 *)((u8 *)j->px + (size_t)y * (size_t)j->stride);
         float py = (float)y + 0.5f;
@@ -2752,10 +3240,11 @@ bool mg_agsl_render(mg_agsl *s, u32 *px, int w, int h, int stride, const float *
     rows_job jobs[RENDER_WORKERS];
     mg_thread *threads[RENDER_WORKERS];
     int n = 1, i, y;
-    bool abort = false;
+    bool abort = false, quads;
     if (!s || !px || w <= 0 || h <= 0 || stride < w * 4 || !m) return false;
+    quads = has_deriv(s, 0);
     if (!prepare(s, 0)) abort = true;
-    if (!abort && (i64)w * h >= 65536 && h >= 2 * RENDER_WORKERS) {
+    if (!abort && (i64)w * h >= 65536 && h >= (quads ? 4 : 2) * RENDER_WORKERS) {
         n = mg_cpu_count();
         if (n > RENDER_WORKERS) n = RENDER_WORKERS;
         for (i = 0; i < s->nchild; i++)
@@ -2770,9 +3259,10 @@ bool mg_agsl_render(mg_agsl *s, u32 *px, int w, int h, int stride, const float *
         jobs[i].w = w;
         jobs[i].h = h;
         jobs[i].stride = stride;
-        jobs[i].first = i;
-        jobs[i].step = n;
+        jobs[i].first = quads ? i * 2 : i;
+        jobs[i].step = quads ? n * 2 : n;
         jobs[i].m = m;
+        jobs[i].quads = quads;
         jobs[i].mem = s->mem;
         if (i == 0) continue;
         jobs[i].mem = (float *)malloc(sizeof(float) * L * (size_t)(s->nslots ? s->nslots : 1));

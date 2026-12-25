@@ -5,9 +5,9 @@
  * (Qualcomm)" (ANGLE) or "FD530" by "freedreno" (Mesa); and EGL_VENDOR as Android's EGL says it on every device,
  * "Android" (mg_gpuname.c; docs/ARCHITECTURE.md, "What an app is told of the graphics processor"). GL_VERSION and
  * GL_SHADING_LANGUAGE_VERSION are never changed: they are what the OpenGL ES in use is. Not for Chromium's code (the
- * WebView's, Chrome's), which chooses its own ways and its driver's workarounds by the host's strings, nor for the core's
- * own drawing and logs, which ask the host directly; the flag gpu-host-name (an app's own) tells the app the host's
- * strings as before.
+ * WebView's, Chrome's) and Flutter's engine, which choose their own ways and their driver's workarounds by the host's
+ * strings, nor for the core's own drawing and logs, which ask the host directly; the flag gpu-host-name (an app's own)
+ * tells the app the host's strings as before.
  */
 #ifndef MG_GPUNAME_H
 #define MG_GPUNAME_H
@@ -47,7 +47,9 @@ const char *mg_gpu_told_egl_vendor(const char *host);
  * Whether code of the library of this name (a path, or a name, as the loader has it; NULL for code that is no guest
  * library's) is told Android's names: not Chromium's -- libwebviewchromium.so (the WebView's), libchrome.so and
  * libmonochrome.so (Chrome's, Edge's, Brave's...) -- whose GPU code and ANGLE choose their ways and workarounds by the
- * host's strings and are told them as before.
+ * host's strings and are told them as before, nor Flutter's engine, libflutter.so, whose Skia does the same (GrGLUtil reads
+ * "ANGLE (" and what it draws with out of GL_RENDERER, GrGLCaps picks its ways by them): told "Adreno (TM) 304" by
+ * "Qualcomm" it took the ways of Qualcomm's own driver over ANGLE, and on a Lumia 650 buttons lost their backgrounds.
  */
 bool mg_gpu_told_to_library(const char *name);
 /* The flags read again and the names worked out again at the next question (the tests, between their OpenGLs). */

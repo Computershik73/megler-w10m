@@ -5,6 +5,6 @@ package android.nfc;
 public class FormatException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public FormatException() { super(); }
-    public FormatException(java.lang.String p0) { super(); }
-    public FormatException(java.lang.String p0, java.lang.Throwable p1) { super(); }
+    public FormatException(java.lang.String p0) { super(p0); }
+    public FormatException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
 }

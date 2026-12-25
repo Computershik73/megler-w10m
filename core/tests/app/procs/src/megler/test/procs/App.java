@@ -5,8 +5,12 @@ import android.app.ActivityManager;
 import android.app.Application;
 import android.app.Service;
 import android.content.Context;
+import android.system.Os;
 import android.util.Log;
+import java.io.BufferedReader;
+import java.io.File;
 import java.io.FileInputStream;
+import java.io.FileReader;
 import java.security.MessageDigest;
 import java.security.MessageDigestSpi;
 import java.security.Provider;
@@ -45,8 +49,39 @@ public class App extends Application {
         // thread has its own on Android: java.util.ServiceLoader loads by it (CCTV News' ":channel" found its provider of the
         // app's own scope "not a subtype" of its own interface).
         Log.i("ProcsTest", "context loader in " + madeIn + ": " + (Thread.currentThread().getContextClassLoader() == App.class.getClassLoader() ? "own" : "other"));
+        // Its process's default handler of uncaught exceptions too: the platform's at first, which ends the process, and over it
+        // the app's, as a crash reporter puts its own there as the Application is made and passes on to the one it found.
+        Thread.UncaughtExceptionHandler found = Thread.getDefaultUncaughtExceptionHandler();
+        Thread.setDefaultUncaughtExceptionHandler(new Crashes(madeIn, found));
+        Log.i("ProcsTest", "handler in " + madeIn + " found=" + (found == null ? "none" : found.getClass().getName().startsWith("megler.test.") ? "an app's" : "the platform's")
+            + " set=" + handler());
         // (the Application of ":broken" fails: on Android that process crashes as it starts, Broken)
         if (madeIn != null && madeIn.endsWith(":broken")) throw new IllegalStateException("procs: the Application of :broken fails on purpose");
+    }
+
+    /** A crash reporter's handler: it says whose it is, and passes the exception on to the one its Application found. */
+    static final class Crashes implements Thread.UncaughtExceptionHandler {
+        final String process;
+        private final Thread.UncaughtExceptionHandler found;
+        Crashes(String process, Thread.UncaughtExceptionHandler found) { this.process = process; this.found = found; }
+        @Override public void uncaughtException(Thread t, Throwable e) {
+            Log.i("ProcsTest", "handler of " + process + " told of " + t.getName() + " in " + getProcessName() + ": " + e.getMessage());
+            if (found != null) found.uncaughtException(t, e);
+        }
+    }
+
+    /** The process whose default handler of uncaught exceptions the code here has. */
+    static String handler() {
+        Thread.UncaughtExceptionHandler h = Thread.getDefaultUncaughtExceptionHandler();
+        return h instanceof Crashes ? ((Crashes) h).process : String.valueOf(h);
+    }
+
+    /** A thread with a handler of its own, which keeps the exception it ends with: its process goes on. */
+    static void kept(String who) {
+        Thread t = new Thread(() -> { throw new IllegalStateException("procs: kept on purpose"); }, "Kept");
+        t.setUncaughtExceptionHandler((thread, e) -> Log.i("ProcsTest", who + " kept " + thread.getName() + ": " + e.getMessage()));
+        t.start();
+        try { t.join(); } catch (InterruptedException e) { Log.i("ProcsTest", who + " kept FAILED: " + e); }
     }
 
     /** The provider each process's Application puts first, of one name in all, which says its process; it has a digest. */
@@ -90,8 +125,9 @@ public class App extends Application {
 
     /**
      * What a component is told of its process, every way an app asks -- Application.getProcessName, ActivityThread's and
-     * Process's by reflection (as Play Store asks), the ActivityManager of its context for this pid, /proc/self/cmdline --
-     * and the Application it has (its own and its context's), and the kind of loader its classes came from.
+     * Process's by reflection (as Play Store asks), the ActivityManager of its context for this pid, /proc/self/cmdline,
+     * /proc/<Process.myPid()>/cmdline on a thread of its own (byPid) -- and the Application it has (its own and its
+     * context's), and the kind of loader its classes came from.
      */
     static String report(Context c) {
         String am = "none";
@@ -100,7 +136,7 @@ public class App extends Application {
             for (ActivityManager.RunningAppProcessInfo p : m.getRunningAppProcesses()) if (p.pid == android.os.Process.myPid()) { am = p.processName; break; }
         Application own = c instanceof Activity ? ((Activity) c).getApplication() : c instanceof Service ? ((Service) c).getApplication() : null;
         return "process=" + Application.getProcessName() + " thread=" + asked("android.app.ActivityThread", "currentProcessName")
-            + " my=" + asked("android.os.Process", "myProcessName") + " am=" + am + " cmdline=" + cmdline()
+            + " my=" + asked("android.os.Process", "myProcessName") + " am=" + am + " cmdline=" + cmdline() + " bypid=" + byPid()
             + " app=" + which(own) + " context=" + which(c.getApplicationContext()) + " loader=" + App.class.getClassLoader().getClass().getSimpleName();
     }
 
@@ -125,6 +161,33 @@ public class App extends Application {
         } catch (Throwable t) {
             return "none(" + t.getClass().getSimpleName() + ")";
         }
+    }
+
+    /**
+     * The process's name as Bugly's instructions have an app find it, and Bilibili's ProcessUtils does (megler-w10m issue
+     * 141): the line of /proc/<Process.myPid()>/cmdline, trimmed, on a thread the process's code started. "wrong: " and what
+     * was wrong where the process's other files, or Os.getpid, say another process.
+     */
+    private static String byPid() {
+        final String[] name = new String[1];
+        Thread t = new Thread(() -> {
+            int pid = android.os.Process.myPid();
+            try (BufferedReader r = new BufferedReader(new FileReader("/proc/" + pid + "/cmdline"))) {
+                String line = r.readLine();
+                name[0] = line == null ? "null" : line.trim();
+                String self = Os.readlink("/proc/self"), of = null;
+                try (BufferedReader s = new BufferedReader(new FileReader("/proc/self/status"))) {
+                    for (String l = s.readLine(); l != null; l = s.readLine()) if (l.startsWith("Pid:")) of = l.substring(4).trim();
+                }
+                if (Os.getpid() != pid || !self.equals(String.valueOf(pid)) || !String.valueOf(pid).equals(of) || !new File("/proc/" + pid + "/task").isDirectory())
+                    name[0] = "wrong: pid " + pid + ", getpid " + Os.getpid() + ", self " + self + ", status " + of;
+            } catch (Exception e) {
+                name[0] = "none(" + e + ")";
+            }
+        });
+        t.start();
+        try { t.join(); } catch (InterruptedException e) { return "interrupted"; }
+        return name[0];
     }
 
     private static String cmdline() {

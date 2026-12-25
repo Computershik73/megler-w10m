@@ -5,10 +5,10 @@ package android.app.sdksandbox;
 public final class LoadSdkException extends java.lang.Exception implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.app.sdksandbox.LoadSdkException.class);
-    public LoadSdkException(int p0, java.lang.String p1) { super(); }
-    public LoadSdkException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(); }
-    public LoadSdkException(int p0, java.lang.String p1, java.lang.Throwable p2, android.os.Bundle p3) { super(); }
-    public LoadSdkException(java.lang.Throwable p0, android.os.Bundle p1) { super(); }
+    public LoadSdkException(int p0, java.lang.String p1) { super(p1); }
+    public LoadSdkException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(p1, p2); }
+    public LoadSdkException(int p0, java.lang.String p1, java.lang.Throwable p2, android.os.Bundle p3) { super(p1, p2); }
+    public LoadSdkException(java.lang.Throwable p0, android.os.Bundle p1) { super(p0); }
     public int describeContents() { return 0; }
     public android.os.Bundle getExtraInformation() { return (android.os.Bundle) meglerProps.get("ExtraInformation"); }
     public int getLoadSdkErrorCode() { return (meglerProps.get("LoadSdkErrorCode") instanceof Integer ? (Integer) meglerProps.get("LoadSdkErrorCode") : 0); }

@@ -29,7 +29,7 @@ public final class Control implements android.os.Parcelable {
     public static final class StatefulBuilder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public StatefulBuilder(android.service.controls.Control p0) {}
-        public StatefulBuilder(java.lang.String p0, android.app.PendingIntent p1) {}
+        public StatefulBuilder(java.lang.String p0, android.app.PendingIntent p1) { meglerProps.put("ControlId", p0); meglerProps.put("AppIntent", p1); }
         public android.service.controls.Control build() { android.service.controls.Control x = new android.service.controls.Control(); x.meglerProps.putAll(meglerProps); return x; }
         public android.service.controls.Control.StatefulBuilder setAppIntent(android.app.PendingIntent p0) { meglerProps.put("AppIntent", p0); return this; }
         public android.service.controls.Control.StatefulBuilder setAuthRequired(boolean p0) { meglerProps.put("AuthRequired", Boolean.valueOf(p0)); return this; }
@@ -49,7 +49,7 @@ public final class Control implements android.os.Parcelable {
     public static final class StatelessBuilder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public StatelessBuilder(android.service.controls.Control p0) {}
-        public StatelessBuilder(java.lang.String p0, android.app.PendingIntent p1) {}
+        public StatelessBuilder(java.lang.String p0, android.app.PendingIntent p1) { meglerProps.put("ControlId", p0); meglerProps.put("AppIntent", p1); }
         public android.service.controls.Control build() { android.service.controls.Control x = new android.service.controls.Control(); x.meglerProps.putAll(meglerProps); return x; }
         public android.service.controls.Control.StatelessBuilder setAppIntent(android.app.PendingIntent p0) { meglerProps.put("AppIntent", p0); return this; }
         public android.service.controls.Control.StatelessBuilder setControlId(java.lang.String p0) { meglerProps.put("ControlId", p0); return this; }

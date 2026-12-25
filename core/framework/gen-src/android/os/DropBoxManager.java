@@ -20,11 +20,11 @@ public class DropBoxManager {
     public static class Entry implements android.os.Parcelable, java.io.Closeable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.os.DropBoxManager.Entry.class);
-        public Entry(java.lang.String p0, long p1) {}
-        public Entry(java.lang.String p0, long p1, android.os.ParcelFileDescriptor p2, int p3) {}
-        public Entry(java.lang.String p0, long p1, java.io.File p2, int p3) {}
-        public Entry(java.lang.String p0, long p1, java.lang.String p2) {}
-        public Entry(java.lang.String p0, long p1, byte[] p2, int p3) {}
+        public Entry(java.lang.String p0, long p1) { meglerProps.put("Tag", p0); }
+        public Entry(java.lang.String p0, long p1, android.os.ParcelFileDescriptor p2, int p3) { meglerProps.put("Tag", p0); meglerProps.put("Flags", Integer.valueOf(p3)); }
+        public Entry(java.lang.String p0, long p1, java.io.File p2, int p3) { meglerProps.put("Tag", p0); meglerProps.put("Flags", Integer.valueOf(p3)); }
+        public Entry(java.lang.String p0, long p1, java.lang.String p2) { meglerProps.put("Tag", p0); }
+        public Entry(java.lang.String p0, long p1, byte[] p2, int p3) { meglerProps.put("Tag", p0); meglerProps.put("Flags", Integer.valueOf(p3)); }
         public void close() {}
         public int describeContents() { return 0; }
         public int getFlags() { return (meglerProps.get("Flags") instanceof Integer ? (Integer) meglerProps.get("Flags") : 0); }

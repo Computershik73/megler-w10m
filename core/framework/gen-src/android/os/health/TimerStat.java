@@ -6,7 +6,7 @@ public final class TimerStat implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.os.health.TimerStat.class);
     public TimerStat() {}
-    public TimerStat(int p0, long p1) {}
+    public TimerStat(int p0, long p1) { meglerProps.put("Count", Integer.valueOf(p0)); meglerProps.put("Time", Long.valueOf(p1)); }
     public TimerStat(android.os.Parcel p0) {}
     public int describeContents() { return 0; }
     public int getCount() { return (meglerProps.get("Count") instanceof Integer ? (Integer) meglerProps.get("Count") : 0); }

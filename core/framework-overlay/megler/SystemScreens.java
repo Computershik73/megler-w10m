@@ -26,6 +26,8 @@
 //    and Install puts them among the user's authorities (megler.UserCerts), RESULT_OK; Cancel or Back, RESULT_CANCELED. A
 //    certificate that is not an authority's, and a key with its certificate (KeyChain.EXTRA_PKCS12: Megler keeps no user
 //    credentials), are said not to be installed (issue #103).
+//  - the files received over Bluetooth (com.android.bluetooth.action.TransferHistory, the screen of Android's Bluetooth app
+//    that Android's Settings opens at Files received via Bluetooth): none, as Windows receives them and tells no app of it.
 // They are made from their classes, not by the app's component factory: on Android they are the Settings app's.
 package megler;
 
@@ -56,7 +58,8 @@ public final class SystemScreens {
 
     static final String ACCOUNTS = Accounts.class.getName(), APP_INFO = AppInfo.class.getName(), OPEN_BY_DEFAULT = OpenByDefault.class.getName(),
                         DEFAULT_APPS = DefaultApps.class.getName(), SETTINGS_SEARCH = SettingsSearch.class.getName(),
-                        REQUEST_ROLE = RequestRole.class.getName(), INSTALL_CERTIFICATE = InstallCertificate.class.getName();
+                        REQUEST_ROLE = RequestRole.class.getName(), INSTALL_CERTIFICATE = InstallCertificate.class.getName(),
+                        BLUETOOTH_FILES = BluetoothFiles.class.getName();
 
     /** The screen of these that `i` asks for, by class, or null. */
     static String screenFor(Intent i) {
@@ -79,6 +82,8 @@ public final class SystemScreens {
                 return RequestRole.asks(i) ? REQUEST_ROLE : null;
             case InstallCertificate.ACTION:
                 return INSTALL_CERTIFICATE;
+            case BluetoothFiles.ACTION:
+                return BLUETOOTH_FILES;
             default:
                 return null;
         }
@@ -92,15 +97,15 @@ public final class SystemScreens {
 
     static boolean isScreen(String cls) {
         return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls)
-            || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls);
+            || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls);
     }
 
-    /** What the manifest would say of such an activity: the platform's theme (Settings' own for its search), no more. */
+    /** What the manifest would say of such an activity: the platform's theme (Settings' own for what only Settings opens), no more. */
     static Manifest.Component component(String cls) {
         Manifest.Component c = new Manifest.Component();
         c.name = cls;
         c.kind = "activity";
-        c.theme = SETTINGS_SEARCH.equals(cls) ? android.R.style.Theme_DeviceDefault_Settings : android.R.style.Theme_DeviceDefault;
+        c.theme = SETTINGS_SEARCH.equals(cls) || BLUETOOTH_FILES.equals(cls) ? android.R.style.Theme_DeviceDefault_Settings : android.R.style.Theme_DeviceDefault;
         return c;
     }
 
@@ -576,6 +581,20 @@ public final class SystemScreens {
                 setResult(RESULT_CANCELED);
                 finish();
             }), 8);
+        }
+    }
+
+    // ---- the files received over Bluetooth
+
+    public static final class BluetoothFiles extends Activity {
+        static final String ACTION = "com.android.bluetooth.action.TransferHistory";
+
+        @Override
+        protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            LinearLayout column = page(this, "Bluetooth received");
+            add(this, column, text(this, "No transfer history", 20, false, 1f), 0);
+            add(this, column, text(this, "Files sent to this device over Bluetooth are received by Windows, not by Megler: look for them in File Explorer.", 14, false, 0.85f), 8);
         }
     }
 }

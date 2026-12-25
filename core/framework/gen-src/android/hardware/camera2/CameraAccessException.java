@@ -11,8 +11,8 @@ public class CameraAccessException extends android.util.AndroidException {
     public static final int CAMERA_IN_USE = 4;
     public static final int MAX_CAMERAS_IN_USE = 5;
     public CameraAccessException(int p0) { super(); }
-    public CameraAccessException(int p0, java.lang.String p1) { super(); }
-    public CameraAccessException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(); }
+    public CameraAccessException(int p0, java.lang.String p1) { super(p1); }
+    public CameraAccessException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(p1, p2); }
     public CameraAccessException(int p0, java.lang.Throwable p1) { super(); }
     public static java.lang.String getDefaultMessage(int p0) { return null; }
     public int getReason() { return (meglerProps.get("Reason") instanceof Integer ? (Integer) meglerProps.get("Reason") : 0); }

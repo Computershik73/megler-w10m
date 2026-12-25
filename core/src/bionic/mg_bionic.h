@@ -121,6 +121,7 @@ const mg_sym *mg_sensors_table(void);  /* ndk/mg_sensors.c: ASensorManager and i
 /* The device's API level as native code is told it (the property ro.build.version.sdk, 28 unless a driver has said otherwise). */
 int mg_sdk_level(void);
 const mg_sym *mg_java_ndk_table(void); /* drivers/mg_java_ndk.c: libjnigraphics, on the Java framework's Bitmap; ANativeWindow_fromSurface */
+const mg_sym *mg_java_picture_table(void); /* drivers/mg_java_picture.c: libjnigraphics' AImageDecoder */
 const mg_sym *mg_camera_ndk_table(void); /* drivers/mg_java_camera_ndk.c: libcamera2ndk's ACameraManager and its cameras' ACameraMetadata */
 
 /*
@@ -588,6 +589,11 @@ void mg_fs_other_apps(void (*find)(void *user), void *user);
 void mg_fs_other_apks(char *(*find)(const char *package, const char *file, void *user), void *user);
 /* The host path of a guest path, malloc'd; NULL for a path that has no place (it then does not exist). */
 char *mg_fs_host_path(const char *guest_path);
+/*
+ * The same file under the guest folder `at`, malloc'd: where another name of `at`'s folder on the host has it (the app's private
+ * files at /data/data/<package>, when they lie in a folder mounted at `at` too); NULL for a file that is not in it.
+ */
+char *mg_fs_shared_path(const char *guest_path, const char *at);
 const char *mg_fs_internal_dir(void);  /* guest paths */
 const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);
@@ -605,6 +611,8 @@ void mg_fs_maps_add_system_code(const void *lo, const void *hi, const char *name
 void mg_fs_maps_drop_system(const char *name);
 /* The Android process the app runs as where it is another than its package's (megler.Processes.own): /proc/self says it. */
 void mg_fs_set_process(const char *process);
+/* The name of the app's other process whose code has the linker's scope `ld_scope` (mg_bionic_set_process), for its files. */
+void mg_fs_set_scope_process(int ld_scope, const char *process);
 /* The process's argument area, which __progname points into (mg_libc_misc.c): named as zygote names an app's process; what
    the process wrote there itself, NULL while it has not. */
 void mg_bionic_set_argv0(const char *name);
@@ -745,8 +753,9 @@ MG_NORETURN void mg_guest_fatal(const char *fmt, ...) MG_PRINTF(1, 2);
 extern volatile i32 mg_guest_exit_stays;
 /*
  * exit() from guest code ends the process at once once the hook has been through, its exit handlers not run, as a killed
- * process runs none: an app that ends to be started again (mg_run_restart_asked), whose next process waits for this one
- * to be gone, and whose handlers took seconds and faulted in the WebView's library tearing it down (Viber, 0.1.0.758).
+ * process runs none: one that is killed (Process.killProcess, megler.Native.killing), and an app that ends to be started
+ * again (mg_run_restart_asked), whose next process waits for this one to be gone, and whose handlers took seconds and
+ * faulted in the WebView's library tearing it down (Viber, 0.1.0.758).
  */
 extern volatile i32 mg_guest_exit_now;
 
@@ -761,6 +770,16 @@ extern volatile i32 mg_guest_exit_now;
  */
 void mg_bionic_set_process(int ld_scope, int pid);
 int mg_bionic_process_pid(int ld_scope);
+/* The scope whose process has that pid; 0: none of them (the app's own process, whose pid is no scope's, too). */
+int mg_bionic_pid_scope(int pid);
+/*
+ * The scope of the process of the calling code; 0: the app's own. Its native code's is the thread's scope. Java's is asked
+ * of the runtime by mg_code_process_hook, where a native method of the platform's runs for it: a file is opened from Java in
+ * a method of libcore's, which is of no process's scope. The hook answers the scope of the innermost class of an app's on
+ * the stack, 0 where no such method runs; it is asked only once the app has another process than its own.
+ */
+int mg_bionic_code_process(void);
+extern int (*mg_code_process_hook)(void);
 extern void (*mg_process_exit_hook)(int ld_scope, int status);
 /*
  * A fatal fault in guest code -- an illegal instruction (Chromium's IMMEDIATE_CRASH after its out-of-memory report), an

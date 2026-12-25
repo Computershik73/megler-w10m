@@ -91,6 +91,7 @@ static struct {
     bool test_base;                    /* the app gets android.test.base (JUnit 3's junit.framework, android.test): see test_base_wanted */
     bool platform_app;                 /* an app of the platform's own (sharedUserId android.uid.system): see add_platform_framework */
     int min_sdk;                       /* the oldest Android the app runs on, its manifest's minSdkVersion (0: it names none) */
+    int framework_sdk;                 /* the framework's own Build.VERSION.SDK_INT, before a profile or the flag sdk-<N> (0: not read) */
     bool flutter;                      /* its native code has Flutter's engine (mg_apk_info.flutter): mg_java_compat_decide */
     /*
      * The app's splits (megler_run_config.split_apks, as many as there is room for): their names from their manifests
@@ -710,12 +711,14 @@ N(Native_setProcessName)
     mg_info("java: the app runs as the process %s", text_of(c->args[0].l));
 }
 /*
- * processScope(scope, pid): one of the app's other processes (megler.Processes) has the class scope `scope`, whose native code
- * is the linker's scope of that number: getpid there answers `pid`, and exit and _exit there end that process alone
- * (mg_bionic_set_process); pid 0 forgets it. Such an end is told to megler.Processes.exited (process_exited).
+ * processScope(scope, pid, name): one of the app's other processes (megler.Processes) has the class scope `scope`, whose
+ * native code is the linker's scope of that number: getpid there answers `pid`, /proc/<pid> is that process's by the name
+ * given (mg_fs_set_scope_process), and exit and _exit there end that process alone (mg_bionic_set_process); pid 0 forgets
+ * it. Such an end is told to megler.Processes.exited (process_exited).
  */
 N(Native_processScope)
 {
+    mg_fs_set_scope_process(mg_dvm_library_scope(c->args[0].i), c->args[2].l ? text_of(c->args[2].l) : "");
     mg_bionic_set_process(mg_dvm_library_scope(c->args[0].i), c->args[1].i);
     /*
      * And the addresses as it starts, its loader's DEX files opened (bionic/mg_libc_mem.c, mg_mmap_census_line): each such
@@ -1777,6 +1780,9 @@ N(Native_requestedActivity)
 /* restartAsked(activity): the app's own process ends with activities still to come (megler.Restarts): megler_restart_asked. */
 N(Native_restartAsked) { mg_run_restart_asked(c->args[0].l ? text_of(c->args[0].l) : NULL); }
 
+/* killing(): Process.killProcess of the app's own process, which halts next: no exit handlers of its native code run. */
+N(Native_killing) { (void)c; mg_atomic_xchg(&mg_guest_exit_now, 1); }
+
 /*
  * backgroundApp(package, request, what): another app the phone has, started out of sight for a request (MEGLER_BACKGROUND_START),
  * how that stands (MEGLER_BACKGROUND_STATE) or its end (MEGLER_BACKGROUND_END), as megler_system_host.background_app answers;
@@ -1805,15 +1811,17 @@ static void ipc_open(mg_jcall *c, bool server)
 {
     char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL;
     int err = 0;
-    mg_ipc *ipc = host ? (server ? mg_ipc_attach(host, (u32)c->args[1].i, &err) : mg_ipc_create(host, (u32)c->args[1].i, &err)) : NULL;
+    const u32 uid = (u32)c->args[1].i, level = (u32)c->args[2].i;
+    mg_ipc *ipc = host ? (server ? mg_ipc_attach(host, uid, level, &err) : mg_ipc_create(host, uid, level, &err)) : NULL;
     if (!ipc && !server) mg_warn("java: no channel at %s (error %d)", host ? host : "(no place)", err);
     free(host);
     c->ret.j = (i64)(intptr_t)ipc;
 }
+N(Native_ipcVersion) { c->ret.i = (i32)mg_ipc_version(); }
 N(Native_ipcCreate) { ipc_open(c, false); }
 N(Native_ipcAttach) { ipc_open(c, true); }
 N(Native_ipcReady) { c->ret.z = c->args[0].j && mg_ipc_ready(ipc_of(c->args[0]), (u32)c->args[1].i); }
-N(Native_ipcSlotTake) { c->ret.i = c->args[0].j ? mg_ipc_slot_take(ipc_of(c->args[0])) : -1; }
+N(Native_ipcSlotTake) { c->ret.i = c->args[0].j ? mg_ipc_slot_take(ipc_of(c->args[0]), c->args[1].z != 0) : -1; }
 N(Native_ipcSlotGive) { if (c->args[0].j) mg_ipc_slot_give(ipc_of(c->args[0]), c->args[1].i); }
 N(Native_ipcSend)
 {
@@ -1834,9 +1842,24 @@ N(Native_ipcWatch) { if (c->args[0].j) mg_ipc_watch(ipc_of(c->args[0])); }
 N(Native_ipcPeer)
 {
     mg_ipc *ipc = ipc_of(c->args[0]);
-    c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : (i32)mg_ipc_peer_uid(ipc);
+    c->ret.i = !ipc ? 0 : c->args[1].i == 0 ? (i32)mg_ipc_peer_pid(ipc) : c->args[1].i == 1 ? (i32)mg_ipc_peer_uid(ipc) :
+               c->args[1].i == 2 ? (i32)mg_ipc_peer_level(ipc) : (i32)mg_ipc_said(ipc);
 }
+N(Native_ipcSay) { if (c->args[0].j) mg_ipc_say(ipc_of(c->args[0]), (u32)c->args[1].i); }
 N(Native_ipcClose) { if (c->args[0].j) mg_ipc_close(ipc_of(c->args[0])); }
+N(Native_ipcSweep)
+{
+    char *host = c->args[0].l ? mg_fs_host_path(text_of(c->args[0].l)) : NULL;
+    c->ret.z = host && mg_ipc_sweep(host);
+    free(host);
+}
+/* sharedPath(path): where the file is in the services' folder, which every app's process has at one place; null for one elsewhere. */
+N(Native_sharedPath)
+{
+    char *shared = c->args[0].l ? mg_fs_shared_path(text_of(c->args[0].l), "/data/megler-services") : NULL;
+    c->ret.l = shared ? mg_dvm_new_string(shared) : NULL;
+    free(shared);
+}
 
 /* uninstallApp(package): another app the phone has, to uninstall; true when the shell asks the user (megler_system_host). */
 N(Native_uninstallApp)
@@ -2468,8 +2491,10 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "launchApp", NULL, Native_launchApp },
     { "megler/Native", "requestedActivity", NULL, Native_requestedActivity },
     { "megler/Native", "restartAsked", NULL, Native_restartAsked },
+    { "megler/Native", "killing", NULL, Native_killing },
     { "megler/Native", "uninstallApp", NULL, Native_uninstallApp },
     { "megler/Native", "backgroundApp", NULL, Native_backgroundApp },
+    { "megler/Native", "ipcVersion", NULL, Native_ipcVersion },
     { "megler/Native", "ipcCreate", NULL, Native_ipcCreate },
     { "megler/Native", "ipcAttach", NULL, Native_ipcAttach },
     { "megler/Native", "ipcReady", NULL, Native_ipcReady },
@@ -2479,7 +2504,10 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "ipcReceive", NULL, Native_ipcReceive },
     { "megler/Native", "ipcWatch", NULL, Native_ipcWatch },
     { "megler/Native", "ipcPeer", NULL, Native_ipcPeer },
+    { "megler/Native", "ipcSay", NULL, Native_ipcSay },
     { "megler/Native", "ipcClose", NULL, Native_ipcClose },
+    { "megler/Native", "ipcSweep", NULL, Native_ipcSweep },
+    { "megler/Native", "sharedPath", NULL, Native_sharedPath },
     { "megler/Native", "permission", NULL, Native_permission },
     { "megler/Native", "pick", NULL, Native_pick },
     { "megler/Native", "pickAnswer", NULL, Native_pickAnswer },
@@ -4577,16 +4605,19 @@ static void profile_build_prop(const char *name, const char *value, void *user)
 
 /*
  * The API level the app's native code is told (ro.build.version.sdk, android_get_device_api_level) when its Java is told
- * `java_level`: under ART on 32-bit ARM, ART 9's 28 where Java's is later and the app runs on 28 (its minSdkVersion), as
- * main_thread says why -- TikTok's libart_sym.so reads ART's own structures by it, and TikTok Lite's profile tells its
- * Java 31; else Java's.
+ * `java_level` (mg_java_native_level): under ART on 32-bit ARM, ART 9's 28 where Java's is later and the app runs on 28
+ * (its minSdkVersion), as main_thread says why -- TikTok's libart_sym.so reads ART's own structures by it, and TikTok
+ * Lite's profile tells its Java 31; the framework's where Java's is below the app's minSdkVersion -- a Flutter app's of
+ * Android 10 and later, told API 28 for the engine's choice of Skia; else Java's.
  */
 static int native_level(int java_level)
 {
 #if MG_ARCH_ARM32
-    if (mg_artvm_flagged() && java_level > 28 && J.min_sdk <= 28) return 28;
+    const bool art = mg_artvm_flagged();
+#else
+    const bool art = false;
 #endif
-    return java_level;
+    return mg_java_native_level(java_level, J.framework_sdk ? J.framework_sdk : java_level, J.min_sdk, art);
 }
 
 static void apply_profile(void)
@@ -4608,7 +4639,10 @@ static void apply_profile(void)
         if (mg_dvm_set_static("android/os/Build$VERSION", "SDK_INT", v)) {
             snprintf(level, sizeof(level), "%d", native_level(sdk));
             mg_sysprop_set("ro.build.version.sdk", level);
-            if (native_level(sdk) != sdk)
+            if (native_level(sdk) > sdk)
+                mg_info("java: the app is told it runs on API %d (%s), its native code API %d, the framework's: the app runs on Android API %d "
+                        "and later (its minSdkVersion)", sdk, from, native_level(sdk), J.min_sdk);
+            else if (native_level(sdk) != sdk)
                 mg_info("java: the app is told it runs on API %d (%s), its native code API %d, ART 9's", sdk, from, native_level(sdk));
             else
                 mg_info("java: the app is told it runs on API %d (%s)", sdk, from);
@@ -4845,6 +4879,7 @@ static MG_HOSTCB void main_thread(void *arg)
         sdk.j = 0;
         if (mg_dvm_get_static("android/os/Build$VERSION", "SDK_INT", &sdk) && sdk.i > 0) {
             char level[16];
+            J.framework_sdk = (int)sdk.i;
             snprintf(level, sizeof(level), "%d", (int)sdk.i);
 #if MG_ARCH_ARM32
             /*

@@ -119,6 +119,7 @@ public final class Permissions {
     public static void forget() {
         synchronized (sStates) { sStates.clear(); }
         sGmsLocation = -1;
+        Peers.permissionsChanged(false);
     }
 
     /** Context.checkPermission, checkSelfPermission and their kind, and PackageManager.checkPermission of the app's own package. */
@@ -213,6 +214,7 @@ public final class Permissions {
             // (Paused around it only where an answer changed: a question put away unanswered, or one Windows could not put,
             // leaves the app as it was, and an app that asks again in onResume does not ask for ever.)
             final boolean answered = changed;
+            if (changed) Peers.permissionsChanged(true);
             main().post(() -> activity.meglerPermissionsResult(code, permissions, results, fragment, answered));
         }, "megler-permissions");
         t.setDaemon(true);

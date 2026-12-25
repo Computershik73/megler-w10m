@@ -141,6 +141,8 @@ bool mg_artvm_add_app_library(const char *host_path);
 const char *mg_artvm_app_libraries(void);
 /* A scope loader (megler.ServiceClassLoader under ART) and its scope: native methods of its classes run in that scope. */
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope);
+/* Whether the calling thread runs a native method of the platform's, of a class of the boot class path: Java may be called. */
+bool mg_artvm_in_platform_native(void);
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t);
 /*
  * The main thread's sampler under ART (tools/android9-art/patch-art.py, "hotsampler"): mg_artvm_hot_start, on the main thread

@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vectors.java, by res/drawable/moving.xml. -->
+<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android" android:interpolator="@android:anim/linear_interpolator"
+    android:duration="1000" android:propertyName="pathData" android:valueFrom="M0,50h100v10h-100z" android:valueTo="M0,50h20v10h-20z" android:valueType="pathType" />

@@ -12,10 +12,12 @@ public class DrawableWrapper extends Drawable implements Drawable.Callback {
     @Override public int getIntrinsicWidth() { return mDrawable == null ? -1 : mDrawable.getIntrinsicWidth(); }
     @Override public int getIntrinsicHeight() { return mDrawable == null ? -1 : mDrawable.getIntrinsicHeight(); }
     @Override public boolean getPadding(Rect p) { return mDrawable != null ? mDrawable.getPadding(p) : super.getPadding(p); }
+    @Override public void getOutline(Outline o) { if (mDrawable != null) mDrawable.getOutline(o); else super.getOutline(o); }
     @Override public void setAlpha(int a) { if (mDrawable != null) mDrawable.setAlpha(a); }
     @Override public int getAlpha() { return mDrawable == null ? 255 : mDrawable.getAlpha(); }
     @Override public void setColorFilter(ColorFilter f) { if (mDrawable != null) mDrawable.setColorFilter(f); }
     @Override public void setTintList(android.content.res.ColorStateList t) { if (mDrawable != null) mDrawable.setTintList(t); }
+    @Override public void setTintBlendMode(BlendMode m) { if (mDrawable != null) mDrawable.setTintBlendMode(m); }
     @Override public boolean isStateful() { return mDrawable != null && mDrawable.isStateful(); }
     @Override protected boolean onStateChange(int[] s) { return mDrawable != null && mDrawable.setState(s); }
     @Override protected boolean onLevelChange(int l) { return mDrawable != null && mDrawable.setLevel(l); }

@@ -4,12 +4,14 @@ package android.hardware.camera2.params;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class RggbChannelVector {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+    public boolean equals(java.lang.Object p0) { return p0 instanceof RggbChannelVector && meglerProps.equals(((RggbChannelVector) p0).meglerProps); }
+    public int hashCode() { return meglerProps.hashCode(); }
     public static final int BLUE = 3;
     public static final int COUNT = 4;
     public static final int GREEN_EVEN = 1;
     public static final int GREEN_ODD = 2;
     public static int RED;
-    public RggbChannelVector(float p0, float p1, float p2, float p3) {}
+    public RggbChannelVector(float p0, float p1, float p2, float p3) { meglerProps.put("Red", Float.valueOf(p0)); meglerProps.put("GreenEven", Float.valueOf(p1)); meglerProps.put("GreenOdd", Float.valueOf(p2)); meglerProps.put("Blue", Float.valueOf(p3)); }
     public void copyTo(float[] p0, int p1) {}
     public float getBlue() { return (meglerProps.get("Blue") instanceof Float ? (Float) meglerProps.get("Blue") : 0f); }
     public float getComponent(int p0) { return 0f; }

@@ -1,8 +1,14 @@
 package android.animation;
+
+/*
+ * A value at a time of an animation (a fraction of it), and the curve by which that value is reached from the one before. One
+ * without a value has it read from the property at each start (mSetOnStart: read, not given).
+ */
 public abstract class Keyframe implements Cloneable {
     float mFraction; TimeInterpolator mInterpolator;
     /* Whether a value was given (ofFloat(fraction) and the like have none until setValue or the animation's start). */
     boolean mHasValue;
+    boolean mSetOnStart;
     public static Keyframe ofFloat(float f, float v) { FloatKeyframe k = new FloatKeyframe(); k.mFraction = f; k.v = v; k.mHasValue = true; return k; }
     public static Keyframe ofFloat(float f) { FloatKeyframe k = new FloatKeyframe(); k.mFraction = f; return k; }
     public static Keyframe ofInt(float f, int v) { IntKeyframe k = new IntKeyframe(); k.mFraction = f; k.v = v; k.mHasValue = true; return k; }

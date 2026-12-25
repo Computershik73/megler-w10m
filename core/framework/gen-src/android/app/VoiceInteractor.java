@@ -53,7 +53,7 @@ public final class VoiceInteractor {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.app.VoiceInteractor.Prompt.class);
         public Prompt(java.lang.CharSequence p0) {}
-        public Prompt(java.lang.CharSequence[] p0, java.lang.CharSequence p1) {}
+        public Prompt(java.lang.CharSequence[] p0, java.lang.CharSequence p1) { meglerProps.put("VisualPrompt", p1); }
         public int countVoicePrompts() { return 0; }
         public int describeContents() { return 0; }
         public java.lang.CharSequence getVisualPrompt() { return (java.lang.CharSequence) meglerProps.get("VisualPrompt"); }

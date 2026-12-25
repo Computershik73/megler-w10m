@@ -653,6 +653,7 @@ public final class HostedApps {
             }
             @Override public String getPackageName() { return pkg; }
             @Override public String getOpPackageName() { return pkg; }
+            @Override public String getBasePackageName() { return pkg; }
             @Override public ApplicationInfo getApplicationInfo() { return info; }
             @Override public String getPackageCodePath() { return apk; }
             @Override public String getPackageResourcePath() { return apk; }
@@ -683,7 +684,7 @@ public final class HostedApps {
             }
             @Override public Context createContextForSplit(String split) { return this; }
             // Its services are asked for as this package, not as the asking app: ContextWrapper asks its base, the app's own.
-            @Override public boolean bindService(Intent i, ServiceConnection c, int flags) { return Services.bind(this, i, c); }
+            @Override public boolean bindService(Intent i, ServiceConnection c, int flags) { return Services.bind(this, i, c, flags); }
             @Override public ComponentName startService(Intent i) { return Services.start(this, i); }
             @Override public ComponentName startForegroundService(Intent i) { return Services.start(this, i); }
             @Override public boolean stopService(Intent i) { return Services.stop(i); }
