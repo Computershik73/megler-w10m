@@ -18843,6 +18843,8 @@ public class Main extends Activity {
         step("fading-edges", () -> (detail = Edges.fading(this)).isEmpty());
         step("running-line", () -> (detail = Edges.lines(this)).isEmpty());
         step("late-frames", () -> (detail = Edges.frames()).isEmpty());
+        step("text-told", () -> (detail = Words.told(this)).isEmpty());
+        step("words-taken", () -> (detail = Words.taken(this)).isEmpty());
     }
 
     /*
