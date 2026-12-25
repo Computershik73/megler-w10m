@@ -667,8 +667,16 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (isFocused() && getDescendantFocusability() != FOCUS_AFTER_DESCENDANTS) return;
         p.focusableViewAvailable(v);
     }
-    public boolean showContextMenuForChild(View original) { return false; }
-    public boolean showContextMenuForChild(View original, float x, float y) { return false; }
+    /* A context menu asked for by something in the group: on to what the group is in, up to the window. Older apps' groups override the one without
+       a place, so that is asked first, and says no if nobody did (Android's FLAG_SHOW_CONTEXT_MENU_WITH_COORDS). */
+    private boolean mMenuHasPlace;
+    public boolean isShowingContextMenuWithCoords() { return mMenuHasPlace; }
+    public boolean showContextMenuForChild(View original) { return !mMenuHasPlace && getParent() != null && getParent().showContextMenuForChild(original); }
+    public boolean showContextMenuForChild(View original, float x, float y) {
+        mMenuHasPlace = true;
+        try { if (showContextMenuForChild(original)) return true; } finally { mMenuHasPlace = false; }
+        return getParent() != null && getParent().showContextMenuForChild(original, x, y);
+    }
     /*
      * As Android's: a view group passes an action mode of a view in it up to the window's decor. The one without a type is what
      * older apps' groups override (to take a selection's mode over), so a primary mode asked for with its type goes through it
@@ -717,7 +725,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean onNestedPrePerformAccessibilityAction(View target, int action, Bundle args) { return false; }
     public int getNestedScrollAxes() { return 0; }
     public void requestFitSystemWindows() {}
-    public void createContextMenu(ContextMenu m) {}
     public boolean onRequestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { return true; }
     public CharSequence getAccessibilityClassName() { return ViewGroup.class.getName(); }
     public void setClipChildren(boolean c) { mClipChildren = c; invalidate(true); }
@@ -1320,7 +1327,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean isAlwaysDrawnWithCacheEnabled() { return false; }
     public boolean isAnimationCacheEnabled() { return false; }
     protected boolean isChildrenDrawnWithCacheEnabled() { return (megler.Fill.get(meglerFill, "ChildrenDrawnWithCacheEnabled") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ChildrenDrawnWithCacheEnabled") : false); }
-    public boolean isShowingContextMenuWithCoords() { return false; }
     public void makeFrameworkOptionalFitsSystemWindows() {}
     @Override public void makeOptionalFitsSystemWindows() { super.makeOptionalFitsSystemWindows(); for (int i = 0; i < mChildrenCount; i++) mChildren[i].makeOptionalFitsSystemWindows(); }
     public void notifySubtreeAccessibilityStateChangedIfNeeded() {}

@@ -442,6 +442,7 @@ final class Edges {
                 is(bad, "twice, and still after that", "true 0.0", (now >= 2400 && now < 30000) + " " + of(m, "mAt").getFloat(m));
                 d.dismiss();
                 Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+                Menus.start((Activity) v.getContext());
             } catch (Exception e) {
                 Log.i("DataTest", NAME + " FAILED " + bad + e, e);
             }

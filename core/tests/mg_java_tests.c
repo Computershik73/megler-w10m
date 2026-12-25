@@ -6341,6 +6341,7 @@ static int run_data(void)
                                          "list-positions", "outlines", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
                                          "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-scrolls", "text-fields", "ripple-drawn",
                                          "scrolled-first", "scroll-bars", "fading-edges", "running-line", "late-frames", "text-told", "words-taken",
+                                         "menus-inflated",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",
@@ -6928,6 +6929,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: list-keys ok", 0, 90) >= 0);
     /* Scroll bars that come with a view and with a scroll and go by themselves, and a line of text that runs through its view (Edges.java). */
     CHECK(wait_line("I/DataTest: edges-alive ok", 0, 90) >= 0);
+    /* The menu a long press brings, of a view, of a list's row and of a text under a mouse (Menus.java). */
+    CHECK(wait_line("I/DataTest: context-menus ok", 0, 90) >= 0);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
     CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"
                                            : "I/DataTest: battery is level=100/100 status=5 plugged=1 health=2 voltage=4200 temperature=250 present=true technology=Li-ion capacity=100 charging=true",

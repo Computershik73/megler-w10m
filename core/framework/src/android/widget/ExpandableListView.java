@@ -62,6 +62,10 @@ public class ExpandableListView extends ListView {
     public void setOnGroupExpandListener(OnGroupExpandListener l) { mOnExpand = l; }
     public void setOnGroupClickListener(OnGroupClickListener l) { mOnGroupClick = l; }
     public void setOnChildClickListener(OnChildClickListener l) { mOnChildClick = l; }
+    @Override android.view.ContextMenu.ContextMenuInfo createContextMenuInfo(View view, int position, long id) {
+        final long packed = getExpandableListPosition(position);
+        return packed == PACKED_POSITION_VALUE_NULL ? super.createContextMenuInfo(view, position, id) : new ExpandableListContextMenuInfo(view, packed, id);
+    }
     public long getExpandableListPosition(int flat) { if (flat < 0 || flat >= mRows.size()) return PACKED_POSITION_VALUE_NULL; long[] r = mRows.get(flat); return r[1] < 0 ? getPackedPositionForGroup((int) r[0]) : getPackedPositionForChild((int) r[0], (int) r[1]); }
     public int getFlatListPosition(long packed) { int g = getPackedPositionGroup(packed), c = getPackedPositionType(packed) == PACKED_POSITION_TYPE_CHILD ? getPackedPositionChild(packed) : -1; for (int i = 0; i < mRows.size(); i++) if (mRows.get(i)[0] == g && mRows.get(i)[1] == c) return i; return -1; }
     public long getSelectedPosition() { return PACKED_POSITION_VALUE_NULL; }

@@ -286,6 +286,30 @@ public final class DecorView extends FrameLayout {
     @Override public ActionMode startActionMode(ActionMode.Callback cb, int type) { return modes().start(this, cb, type); }
     @Override public ActionMode startActionModeForChild(View from, ActionMode.Callback cb) { return startActionModeForChild(from, cb, ActionMode.TYPE_PRIMARY); }
     @Override public ActionMode startActionModeForChild(View from, ActionMode.Callback cb, int type) { return modes().start(from, cb, type); }
+    /* The window's one context menu (Android's DecorView, PhoneWindow): made by the view it is for and by those it is in, shown where that was
+       pressed; the window's callback hears what is picked, and then that the menu has gone. */
+    private Runnable mContextMenuAway;
+    @Override public boolean showContextMenuForChild(View from) { return !isShowingContextMenuWithCoords() && contextMenu(from, Float.NaN, Float.NaN); }
+    @Override public boolean showContextMenuForChild(View from, float x, float y) { return contextMenu(from, x, y); }
+    private boolean contextMenu(View from, float x, float y) {
+        closeContextMenu();
+        final MenuImpl menu = new MenuImpl(getContext());
+        from.createContextMenu(menu);
+        final Runnable[] mine = new Runnable[1];
+        mine[0] = android.widget.PopupMenu.showContextMenu(getContext(), from, menu, x, y,
+            item -> mWindow.getCallback() != null && mWindow.getCallback().onMenuItemSelected(Window.FEATURE_CONTEXT_MENU, item),
+            () -> {
+                if (mContextMenuAway == mine[0]) mContextMenuAway = null;
+                if (mWindow.getCallback() != null) mWindow.getCallback().onPanelClosed(Window.FEATURE_CONTEXT_MENU, menu);
+            });
+        mContextMenuAway = mine[0];
+        return mine[0] != null;
+    }
+    public void closeContextMenu() {
+        final Runnable away = mContextMenuAway;
+        mContextMenuAway = null;
+        if (away != null) away.run();
+    }
     /**
      * The contextual bar of an action mode, put where Android's window layouts have it: in the action bar's place; else above
      * the content, or over it when the theme says so (windowActionModeOverlay) or the content reaches under the status bar.

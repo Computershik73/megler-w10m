@@ -23,6 +23,9 @@ import java.util.Arrays;
  * database is left with three rows at the end, and a count of how often the app has run: the next run must find them.
  */
 public class Main extends Activity {
+    /** What an item of res/menu/things.xml calls (Menus.java). */
+    String menuPicked;
+    public void menuPicked(android.view.MenuItem item) { menuPicked = String.valueOf(item.getTitle()); }
     private final StringBuilder lines = new StringBuilder();
     private int ok, failed;
     private TextView text;
@@ -18845,6 +18848,7 @@ public class Main extends Activity {
         step("late-frames", () -> (detail = Edges.frames()).isEmpty());
         step("text-told", () -> (detail = Words.told(this)).isEmpty());
         step("words-taken", () -> (detail = Words.taken(this)).isEmpty());
+        step("menus-inflated", () -> (detail = Menus.inflated(this)).isEmpty());
     }
 
     /*

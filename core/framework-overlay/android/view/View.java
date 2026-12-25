@@ -2412,9 +2412,25 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setOnHoverListener(OnHoverListener l) { mOnHover = l; }
     public void setOnCapturedPointerListener(OnCapturedPointerListener l) {}
     public void setOnCreateContextMenuListener(OnCreateContextMenuListener l) { if (!isLongClickable()) setLongClickable(true); mOnContextMenu = l; }
-    public void createContextMenu(ContextMenu m) {}
-    public boolean showContextMenu() { return false; }
-    public boolean showContextMenu(float x, float y) { return false; }
+    /* What a list says of its row, for the menu that is made. */
+    protected ContextMenu.ContextMenuInfo getContextMenuInfo() { return null; }
+    /** The menu filled: by the view itself, by who listens for that, and by what it is in. */
+    public void createContextMenu(ContextMenu menu) {
+        final ContextMenu.ContextMenuInfo info = getContextMenuInfo();
+        final megler.MenuImpl m = menu instanceof megler.MenuImpl ? (megler.MenuImpl) menu : null;
+        if (m != null) m.meglerInfo(info);
+        onCreateContextMenu(menu);
+        if (mOnContextMenu != null) mOnContextMenu.onCreateContextMenu(menu, this, info);
+        if (m != null) m.meglerInfo(null);
+        if (getParent() != null) getParent().createContextMenu(menu);
+    }
+    protected void onCreateContextMenu(ContextMenu menu) {}
+    /**
+     * The view's context menu shown, by the window it is in (megler.DecorView), where it was pressed or in a dialog; false where neither it nor
+     * anything it is in puts something there. (There was none: the press that brings what can be done with a file, a message, a list's row did nothing.)
+     */
+    public boolean showContextMenu() { return getParent() != null && getParent().showContextMenuForChild(this); }
+    public boolean showContextMenu(float x, float y) { return getParent() != null && getParent().showContextMenuForChild(this, x, y); }
     public void setOnDragListener(OnDragListener l) { mOnDrag = l; }
     public boolean startDrag(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) { return false; }
     public final boolean startDragAndDrop(android.content.ClipData d, DragShadowBuilder s, Object local, int flags) { return false; }
@@ -2453,11 +2469,20 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean performLongClick() {
         boolean handled = false;
         if (mOnLongClick != null) handled = mOnLongClick.onLongClick(this);
-        if (!handled && mOnContextMenu != null) handled = showContextMenu();
+        /* (Whoever it is in may have a menu, or a list listen for its rows, whether the view itself has one or not.) */
+        if (!handled) handled = Float.isNaN(mLongX) || Float.isNaN(mLongY) ? showContextMenu() : showContextMenu(mLongX, mLongY);
         if (handled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         return handled;
     }
-    public boolean performLongClick(float x, float y) { return performLongClick(); }
+    /* (Where the long press is, for the one call of the method an app overrides.) */
+    private float mLongX = Float.NaN, mLongY = Float.NaN;
+    public boolean performLongClick(float x, float y) {
+        mLongX = x;
+        mLongY = y;
+        final boolean handled = performLongClick();
+        mLongX = mLongY = Float.NaN;
+        return handled;
+    }
     public boolean performContextClick() { return mOnContextClick != null && mOnContextClick.onContextClick(this); }
     public boolean performContextClick(float x, float y) { return performContextClick(); }
 
@@ -2534,7 +2559,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private final Runnable mPendingLongPress = new Runnable() {
         public void run() {
             if (isPressed() && mParent != null) {
-                if (performLongClick()) mHasPerformedLongPress = true;
+                if (performLongClick(mPressX, mPressY)) mHasPerformedLongPress = true;
             }
         }
     };
@@ -2544,7 +2569,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      * of that meanwhile; its long press counts from when it came down all the same. Every row lit up under the finger that scrolled its list.
      */
     private Runnable mPendingTap, mPendingClick;
-    private float mTapX, mTapY;
+    private float mTapX, mTapY, mPressX, mPressY;       /* (the second two: of the long press) */
     private void tapPending(float x, float y) {
         if (mPendingTap == null) mPendingTap = () -> {
             mPrivateFlags &= ~PFLAG_PREPRESSED;
@@ -2594,6 +2619,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             mMeglerIgnoreNextUp = false;
             /* (The last tap's end, still to come, is not this one's: see the top of this file.) */
             removeCallbacks(mUnsetPressed);
+            mPressX = x;
+            mPressY = y;
             if (performButtonActionOnTouchDown(e)) break;
             if (isInScrollingContainer()) { tapPending(x, y); break; }
             pressedAt(x, y);
@@ -2651,7 +2678,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (e.getRepeatCount() != 0) return false;
         boolean clickable = mClickable || mLongClickable;
         if (!clickable && mTooltip == null) return false;
-        if (clickable) { drawableHotspotChanged(getWidth() / 2f, getHeight() / 2f); setPressed(true); }
+        mPressX = getWidth() / 2f;
+        mPressY = getHeight() / 2f;
+        if (clickable) { drawableHotspotChanged(mPressX, mPressY); setPressed(true); }
         if (mLongClickable) {
             mHasPerformedLongPress = false;
             removeCallbacks(mPendingLongPress);
@@ -3062,7 +3091,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void onActivityResult(int p0, int p1, android.content.Intent p2) {}
     public boolean onCapturedPointerEvent(android.view.MotionEvent p0) { return false; }
     public void onCloseSystemDialogs(java.lang.String p0) {}
-    protected void onCreateContextMenu(android.view.ContextMenu p0) {}
     public void onCreateViewTranslationRequest(int[] p0, java.util.function.Consumer p1) {}
     public void onCreateVirtualViewTranslationRequests(long[] p0, int[] p1, java.util.function.Consumer p2) {}
     protected void onDisplayHint(int p0) {}

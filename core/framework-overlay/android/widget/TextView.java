@@ -1869,7 +1869,33 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
     @Override public boolean performLongClick() {
         // (Where anything took it, the app's own listener too, the finger's lift is not the text's.)
-        return mDiscardUp = super.performLongClick() || longPressed();
+        mLongClicked = true;
+        try { return mDiscardUp = super.performLongClick() || longPressed(); } finally { mLongClicked = false; }
+    }
+    /* A mouse's right button brings what can be done with the text as a menu where it was pressed, the cursor put there or the selection kept under it (a
+       long press has it over the text instead), as Android's Editor.onCreateContextMenu. */
+    private boolean mLongClicked;
+    private float mMenuX = Float.NaN, mMenuY = Float.NaN;
+    @Override public boolean showContextMenu(float x, float y) {
+        mMenuX = x;
+        mMenuY = y;
+        try { return super.showContextMenu(x, y); } finally { mMenuX = mMenuY = Float.NaN; }
+    }
+    @Override protected void onCreateContextMenu(android.view.ContextMenu menu) {
+        super.onCreateContextMenu(menu);
+        if (mLongClicked || Float.isNaN(mMenuX) || Float.isNaN(mMenuY) || !hasEditor() || !isEnabled()) return;
+        final int at = getOffsetForPosition(mMenuX, mMenuY);
+        if (at < 0) return;
+        requestFocus();
+        stopTextActionModeKeepingSelection();
+        final int start = Math.min(getSelectionStart(), getSelectionEnd()), end = Math.max(getSelectionStart(), getSelectionEnd());
+        if (mText instanceof Spannable && canSelectText() && (start == end || at < start || at > end)) Selection.setSelection((Spannable) mText, at);
+        final MenuItem.OnMenuItemClickListener picked = item -> onTextContextMenuItem(item.getItemId());
+        if (mText instanceof Editable) menu.add(Menu.NONE, android.R.id.cut, 4, android.R.string.cut).setAlphabeticShortcut('x').setEnabled(canCut()).setOnMenuItemClickListener(picked);
+        menu.add(Menu.NONE, android.R.id.copy, 5, android.R.string.copy).setAlphabeticShortcut('c').setEnabled(canCopy()).setOnMenuItemClickListener(picked);
+        if (mText instanceof Editable) menu.add(Menu.NONE, android.R.id.paste, 6, android.R.string.paste).setAlphabeticShortcut('v').setEnabled(canPaste()).setOnMenuItemClickListener(picked);
+        menu.add(Menu.NONE, android.R.id.shareText, 7, megler.IR.string.share).setEnabled(canShare()).setOnMenuItemClickListener(picked);
+        menu.add(Menu.NONE, android.R.id.selectAll, 8, android.R.string.selectAll).setAlphabeticShortcut('a').setEnabled(canSelectAllText()).setOnMenuItemClickListener(picked);
     }
     private boolean longPressed() {
         if (!isEnabled() || !(mText instanceof Spannable) || !(isTextEditable() || mTextIsSelectable)) return false;
@@ -2211,7 +2237,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void onActivityResult(int p0, int p1, android.content.Intent p2) {}
     public void onCommitCompletion(android.view.inputmethod.CompletionInfo p0) {}
     public void onCommitCorrection(android.view.inputmethod.CorrectionInfo p0) {}
-    protected void onCreateContextMenu(android.view.ContextMenu p0) {}
     public void onCreateViewTranslationRequest(int[] p0, java.util.function.Consumer p1) {}
     public void onInitializeAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}

@@ -361,6 +361,11 @@ public class FragmentManager {
         for (Fragment f : new ArrayList<>(mAdded)) if (!f.mHidden && f.mHasMenu && f.mMenuVisible) { f.onPrepareOptionsMenu(m); show = true; }
         return show;
     }
+    /** A context menu's item, offered to the fragments that are seen, as Android's dispatchContextItemSelected. */
+    boolean meglerContextItemSelected(android.view.MenuItem item) {
+        for (Fragment f : new ArrayList<>(mAdded)) if (!f.mHidden && f.onContextItemSelected(item)) return true;
+        return false;
+    }
     boolean meglerOptionsItemSelected(android.view.MenuItem item) {
         for (Fragment f : new ArrayList<>(mAdded)) if (!f.mHidden && f.mHasMenu && f.mMenuVisible && f.onOptionsItemSelected(item)) return true;
         return false;

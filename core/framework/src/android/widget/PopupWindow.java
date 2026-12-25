@@ -275,7 +275,7 @@ public class PopupWindow {
     public int getMaxAvailableHeight(View anchor, int yOffset, boolean ignoreBottomDecorations) {
         Rect frame = new Rect(); anchor.getWindowVisibleDisplayFrame(frame);
         anchor.getLocationOnScreen(mTmp);
-        int distanceToBottom = frame.bottom - (mTmp[1] + anchor.getHeight()) - yOffset, distanceToTop = mTmp[1] - frame.top + yOffset;
+        int distanceToBottom = frame.bottom - (mTmp[1] + (mOverlapAnchor ? 0 : anchor.getHeight())) - yOffset, distanceToTop = mTmp[1] - frame.top + yOffset;
         int returnedHeight = Math.max(distanceToBottom, distanceToTop);
         if (mBackground != null) { Rect pad = new Rect(); mBackground.getPadding(pad); returnedHeight -= pad.top + pad.bottom; }
         return returnedHeight;

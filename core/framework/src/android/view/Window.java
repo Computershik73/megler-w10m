@@ -320,7 +320,7 @@ public class Window {
     /** Megler: an event of the window's for the queue of its input, while one takes it: true when it went there. */
     public boolean meglerTakenInput(InputEvent e) { InputQueue q = mInputQueue; return q != null && q.meglerSend(e); }
     public void openPanel(int f, KeyEvent e) {}
-    public void closePanel(int f) {}
+    public void closePanel(int f) { if (f == FEATURE_CONTEXT_MENU && mDecor != null) mDecor.closeContextMenu(); }
     public void togglePanel(int f, KeyEvent e) {}
     public void invalidatePanelMenu(int f) {}
     public boolean performPanelShortcut(int f, int code, KeyEvent e, int flags) { return false; }

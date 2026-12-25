@@ -171,6 +171,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         checkFocus();
         requestLayout();
     }
+    /** Every row made anew by the adapter, where the list is: what an app asks for that has changed its rows without a word to the adapter. */
+    public void invalidateViews() { mDataChanged = true; requestLayout(); invalidate(); }
     void resetList() {
         removeAllViewsInLayout();
         mFirstPosition = 0; mDataChanged = false; mNeedSync = false; mSyncTop = 0;
@@ -311,7 +313,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (dispatchItemClick) handled |= super.performItemClick(view, position, id);
         return handled;
     }
-    boolean performLongPress(final View child, final int longPressPosition, final long longPressId) {
+    boolean performLongPress(final View child, final int longPressPosition, final long longPressId) { return performLongPress(child, longPressPosition, longPressId, Float.NaN, Float.NaN); }
+    boolean performLongPress(final View child, final int longPressPosition, final long longPressId, float x, float y) {
         if (mChoiceMode == CHOICE_MODE_MULTIPLE_MODAL) {
             if (mChoiceActionMode == null && mModalChoice != null && (mChoiceActionMode = startActionMode(mModalChoice)) != null) {
                 setItemChecked(longPressPosition, true);
@@ -321,10 +324,49 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         }
         boolean handled = false;
         if (mOnItemLongClickListener != null) handled = mOnItemLongClickListener.onItemLongClick(this, child, longPressPosition, longPressId);
-        if (!handled) { handled = super.showContextMenuForChild(this); }
+        if (!handled) {
+            mContextMenuInfo = createContextMenuInfo(child, longPressPosition, longPressId);
+            handled = Float.isNaN(x) || Float.isNaN(y) ? super.showContextMenuForChild(this) : super.showContextMenuForChild(this, x, y);
+        }
         if (handled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         return handled;
     }
+    /* The list's context menu: of the row that was pressed, which its listeners find in the menu's info. Something in a row that is pressed itself is that
+       row's too, and the list's own listener for a long press is asked first. */
+    private android.view.ContextMenu.ContextMenuInfo mContextMenuInfo;
+    android.view.ContextMenu.ContextMenuInfo createContextMenuInfo(View view, int position, long id) { return new AdapterContextMenuInfo(view, position, id); }
+    @Override protected android.view.ContextMenu.ContextMenuInfo getContextMenuInfo() { return mContextMenuInfo; }
+    @Override public boolean showContextMenu() { return rowsMenu(0, 0, false); }
+    @Override public boolean showContextMenu(float x, float y) { return rowsMenu(x, y, true); }
+    private boolean rowsMenu(float x, float y, boolean placed) {
+        final int position = pointToPosition((int) x, (int) y);
+        final View child = position == INVALID_POSITION ? null : getChildAt(position - mFirstPosition);
+        if (child == null) return placed ? super.showContextMenu(x, y) : super.showContextMenu();
+        mContextMenuInfo = createContextMenuInfo(child, position, mAdapter.getItemId(position));
+        return placed ? super.showContextMenuForChild(this, x, y) : super.showContextMenuForChild(this);
+    }
+    @Override public boolean showContextMenuForChild(View from) { return !isShowingContextMenuWithCoords() && menuFor(from, 0, 0, false); }
+    @Override public boolean showContextMenuForChild(View from, float x, float y) { return menuFor(from, x, y, true); }
+    private boolean menuFor(View from, float x, float y, boolean placed) {
+        final int position = getPositionForView(from);
+        if (position < 0 || mAdapter == null) return false;
+        final long id = mAdapter.getItemId(position);
+        if (mOnItemLongClickListener != null && mOnItemLongClickListener.onItemLongClick(this, from, position, id)) return true;
+        mContextMenuInfo = createContextMenuInfo(getChildAt(position - mFirstPosition), position, id);
+        return placed ? super.showContextMenuForChild(from, x, y) : super.showContextMenuForChild(from);
+    }
+    private final Rect mTouchFrame = new Rect();
+    /** The row at a place of the list, INVALID_POSITION between them. */
+    public int pointToPosition(int x, int y) {
+        for (int i = getChildCount() - 1; i >= 0; i--) {
+            final View child = getChildAt(i);
+            if (child.getVisibility() != VISIBLE) continue;
+            child.getHitRect(mTouchFrame);
+            if (mTouchFrame.contains(x, y)) return mFirstPosition + i;
+        }
+        return INVALID_POSITION;
+    }
+    public long pointToRowId(int x, int y) { final int at = pointToPosition(x, y); return at >= 0 ? mAdapter.getItemId(at) : INVALID_ROW_ID; }
     // ---- layout
     @Override protected void onMeasure(int ws, int hs) {
         if (mSelector == null) useDefaultSelector();
@@ -701,7 +743,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
                 mPendingCheckForLongPress = () -> {
                     View c = getChildAt(pos - mFirstPosition);
                     if (c != null && mTouchMode == TOUCH_MODE_TAP && !mDataChanged && mAdapter != null) {
-                        if (performLongPress(c, pos, mAdapter.getItemId(pos))) { mLongPressed = true; mTouchMode = TOUCH_MODE_REST; clearPressed(); }
+                        if (performLongPress(c, pos, mAdapter.getItemId(pos), mMotionX, mMotionY)) { mLongPressed = true; mTouchMode = TOUCH_MODE_REST; clearPressed(); }
                         else mTouchMode = TOUCH_MODE_DONE_WAITING;
                     }
                 };
@@ -721,6 +763,13 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (!mEdgeGlowTop.isFinished()) { int s = c.save(); c.translate(mPaddingLeft, 0); mEdgeGlowTop.setSize(getWidth() - mPaddingLeft - mPaddingRight, getHeight()); if (mEdgeGlowTop.draw(c)) invalidate(); c.restoreToCount(s); }
         if (!mEdgeGlowBottom.isFinished()) { int s = c.save(); int w = getWidth() - mPaddingLeft - mPaddingRight; c.translate(-w + mPaddingLeft, getHeight()); c.rotate(180, w, 0); mEdgeGlowBottom.setSize(w, getHeight()); if (mEdgeGlowBottom.draw(c)) invalidate(); c.restoreToCount(s); }
     }
+    /* (A list whose rows are seen in its paddings fades out at its edges, not at theirs; into its ground, where it has said what colour that is.) */
+    @Override protected boolean isPaddingOffsetRequired() { return !getClipToPadding(); }
+    @Override protected int getLeftPaddingOffset() { return getClipToPadding() ? 0 : -mPaddingLeft; }
+    @Override protected int getTopPaddingOffset() { return getClipToPadding() ? 0 : -mPaddingTop; }
+    @Override protected int getRightPaddingOffset() { return getClipToPadding() ? 0 : mPaddingRight; }
+    @Override protected int getBottomPaddingOffset() { return getClipToPadding() ? 0 : mPaddingBottom; }
+    @Override public int getSolidColor() { return mCacheColorHint; }
     /* Fading out at an edge: wholly where there are rows beyond the last one there, else as far as that one is. */
     @Override protected float getTopFadingEdgeStrength() {
         if (getChildCount() == 0) return super.getTopFadingEdgeStrength();
@@ -993,8 +1042,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void afterTextChanged(android.text.Editable p0) {}
     public void beforeTextChanged(java.lang.CharSequence p0, int p1, int p2, int p3) {}
     public int getBottomEdgeEffectColor() { return 0; }
-    protected int getBottomPaddingOffset() { return 0; }
-    protected android.view.ContextMenu.ContextMenuInfo getContextMenuInfo() { return null; }
     /** The selected row's, in the list's coordinates (Android's). */
     @Override public void getFocusedRect(android.graphics.Rect r) {
         View v = getSelectedView();
@@ -1002,15 +1049,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         v.getFocusedRect(r);
         offsetDescendantRectToMyCoords(v, r);
     }
-    protected int getLeftPaddingOffset() { return 0; }
-    protected int getRightPaddingOffset() { return 0; }
-    public int getSolidColor() { return 0; }
     public int getTopEdgeEffectColor() { return 0; }
-    protected int getTopPaddingOffset() { return 0; }
     protected boolean handleScrollBarDragging(android.view.MotionEvent p0) { return false; }
     protected void internalSetPadding(int p0, int p1, int p2, int p3) {}
-    public void invalidateViews() {}
-    protected boolean isPaddingOffsetRequired() { return false; }
     public boolean isSelectedChildViewEnabled() { return (megler.Fill.get(meglerFill, "SelectedChildViewEnabled") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "SelectedChildViewEnabled") : false); }
     protected boolean isVerticalScrollBarHidden() { return false; }
     protected void onDisplayHint(int p0) {}
@@ -1023,8 +1064,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void onRemoteAdapterDisconnected() {}
     public void onTextChanged(java.lang.CharSequence p0, int p1, int p2, int p3) {}
     public boolean performAccessibilityActionInternal(int p0, android.os.Bundle p1) { return false; }
-    public int pointToPosition(int p0, int p1) { return 0; }
-    public long pointToRowId(int p0, int p1) { return 0L; }
     protected void setOnScrollStateChangeListener(android.widget.AbsListView.OnScrollListener p0) {}
     public void setRemoteViewsAdapter(android.content.Intent p0, boolean p1) {}
     public java.lang.Runnable setRemoteViewsAdapterAsync(android.content.Intent p0) { return null; }
