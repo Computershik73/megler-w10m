@@ -1353,6 +1353,8 @@ public class Main extends Activity {
             boolean art = (Boolean) Class.forName("megler.Native").getMethod("art").invoke(null);
             return view && string && (!art || "none".equals(apps)) && getPackageName().equals(of);
         });
+        step("asked-answers", () -> (detail = Asked.answers(this)).isEmpty());
+        step("shortcuts", () -> (detail = Asked.shortcuts(this)).isEmpty());
         // An APK's manifest read through an AssetManager of one's own, as Google Play services 26 reads each of its modules':
         // the hidden constructor, addAssetPath, openXmlResourceParser on the cookie it gave.
         step("asset-manager-manifest", () -> {

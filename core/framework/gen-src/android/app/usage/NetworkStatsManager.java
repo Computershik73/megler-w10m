@@ -3,6 +3,7 @@ package android.app.usage;
 
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class NetworkStatsManager {
+    // Megler: nobody counts an app's traffic here. A query finds nothing, which is an answer without buckets on Android, never null.
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final int CALLBACK_LIMIT_REACHED = 0;
     public static final int CALLBACK_RELEASED = 1;
@@ -20,19 +21,19 @@ public class NetworkStatsManager {
     public android.net.NetworkStats getWifiUidStats() { return (android.net.NetworkStats) meglerProps.get("WifiUidStats"); }
     public void noteUidForeground(int p0, boolean p1) {}
     public void notifyNetworkStatus(java.util.List p0, java.util.List p1, java.lang.String p2, java.util.List p3) {}
-    public android.app.usage.NetworkStats queryDetails(int p0, java.lang.String p1, long p2, long p3) { return null; }
-    public android.app.usage.NetworkStats queryDetailsForDevice(android.net.NetworkTemplate p0, long p1, long p2) { return null; }
-    public android.app.usage.NetworkStats queryDetailsForUid(int p0, java.lang.String p1, long p2, long p3, int p4) { return null; }
-    public android.app.usage.NetworkStats queryDetailsForUid(android.net.NetworkTemplate p0, long p1, long p2, int p3) { return null; }
-    public android.app.usage.NetworkStats queryDetailsForUidTag(int p0, java.lang.String p1, long p2, long p3, int p4, int p5) { return null; }
-    public android.app.usage.NetworkStats queryDetailsForUidTagState(int p0, java.lang.String p1, long p2, long p3, int p4, int p5, int p6) { return null; }
-    public android.app.usage.NetworkStats queryDetailsForUidTagState(android.net.NetworkTemplate p0, long p1, long p2, int p3, int p4, int p5) { return null; }
-    public android.app.usage.NetworkStats querySummary(int p0, java.lang.String p1, long p2, long p3) { return null; }
-    public android.app.usage.NetworkStats querySummary(android.net.NetworkTemplate p0, long p1, long p2) { return null; }
-    public android.app.usage.NetworkStats.Bucket querySummaryForDevice(int p0, java.lang.String p1, long p2, long p3) { return null; }
-    public android.app.usage.NetworkStats.Bucket querySummaryForDevice(android.net.NetworkTemplate p0, long p1, long p2) { return null; }
-    public android.app.usage.NetworkStats.Bucket querySummaryForUser(int p0, java.lang.String p1, long p2, long p3) { return null; }
-    public android.app.usage.NetworkStats queryTaggedSummary(android.net.NetworkTemplate p0, long p1, long p2) { return null; }
+    public android.app.usage.NetworkStats queryDetails(int p0, java.lang.String p1, long p2, long p3) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats queryDetailsForDevice(android.net.NetworkTemplate p0, long p1, long p2) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats queryDetailsForUid(int p0, java.lang.String p1, long p2, long p3, int p4) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats queryDetailsForUid(android.net.NetworkTemplate p0, long p1, long p2, int p3) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats queryDetailsForUidTag(int p0, java.lang.String p1, long p2, long p3, int p4, int p5) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats queryDetailsForUidTagState(int p0, java.lang.String p1, long p2, long p3, int p4, int p5, int p6) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats queryDetailsForUidTagState(android.net.NetworkTemplate p0, long p1, long p2, int p3, int p4, int p5) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats querySummary(int p0, java.lang.String p1, long p2, long p3) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats querySummary(android.net.NetworkTemplate p0, long p1, long p2) { return new NetworkStats(); }
+    public android.app.usage.NetworkStats.Bucket querySummaryForDevice(int p0, java.lang.String p1, long p2, long p3) { return new NetworkStats.Bucket(); }
+    public android.app.usage.NetworkStats.Bucket querySummaryForDevice(android.net.NetworkTemplate p0, long p1, long p2) { return new NetworkStats.Bucket(); }
+    public android.app.usage.NetworkStats.Bucket querySummaryForUser(int p0, java.lang.String p1, long p2, long p3) { return new NetworkStats.Bucket(); }
+    public android.app.usage.NetworkStats queryTaggedSummary(android.net.NetworkTemplate p0, long p1, long p2) { return new NetworkStats(); }
     public void registerNetworkStatsProvider(java.lang.String p0, android.net.netstats.provider.NetworkStatsProvider p1) {}
     public void registerUsageCallback(int p0, java.lang.String p1, long p2, android.app.usage.NetworkStatsManager.UsageCallback p3) {}
     public void registerUsageCallback(int p0, java.lang.String p1, long p2, android.app.usage.NetworkStatsManager.UsageCallback p3, android.os.Handler p4) {}

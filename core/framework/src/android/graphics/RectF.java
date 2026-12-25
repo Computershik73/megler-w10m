@@ -52,7 +52,10 @@ public class RectF implements android.os.Parcelable {
     public int describeContents() { return 0; }
     public void printShortString(java.io.PrintWriter p0) {}
     public void scale(float p0) {}
-    public java.lang.String toShortString() { return null; }
-    public java.lang.String toShortString(java.lang.StringBuilder p0) { return null; }
+    public String toShortString() { return toShortString(new StringBuilder(32)); }
+    public String toShortString(StringBuilder sb) {
+        sb.setLength(0);
+        return sb.append('[').append(left).append(',').append(top).append("][").append(right).append(',').append(bottom).append(']').toString();
+    }
     // ---- end of generated members
 }

@@ -26,7 +26,11 @@ public class StorageManager {
     public boolean isEncrypted(java.io.File f) { return false; }
     public long getAllocatableBytes(java.util.UUID u) { return new java.io.File(megler.Native.dataDir()).getUsableSpace(); }
     public java.util.UUID getUuidForPath(java.io.File f) { return UUID_DEFAULT; }
-    public void allocateBytes(java.util.UUID u, long n) {}
+    /* (Nothing is set aside, as on Android: room that others' caches take is made there, which is not here.) */
+    public void allocateBytes(java.util.UUID u, long n) throws java.io.IOException {
+        final long may = getAllocatableBytes(u);
+        if (n > may) throw new java.io.IOException("Failed to allocate " + n + " because only " + may + " allocatable");
+    }
     public boolean isCacheBehaviorGroup(java.io.File f) { return false; }
     /**
      * The volumes as the storage daemon has them (hidden): the phone's private storage and the emulated storage on it, mounted,
@@ -158,7 +162,7 @@ public class StorageManager {
     public static java.io.File maybeTranslateEmulatedPathToInternal(java.io.File p0) { return null; }
     public void allocateBytes(java.io.FileDescriptor p0, long p1) {}
     public void allocateBytes(java.io.FileDescriptor p0, long p1, int p2) {}
-    public void allocateBytes(java.util.UUID p0, long p1, int p2) {}
+    public void allocateBytes(java.util.UUID u, long n, int flags) throws java.io.IOException { allocateBytes(u, n); }
     public long benchmark(java.lang.String p0) { return 0L; }
     public boolean checkPermissionReadImages(boolean p0, int p1, int p2, java.lang.String p3, java.lang.String p4) { return false; }
     public long computeStorageCacheBytes(java.io.File p0) { return 0L; }
@@ -168,9 +172,11 @@ public class StorageManager {
     public void fixupAppDir(java.io.File p0) {}
     public void forgetVolume(java.lang.String p0) {}
     public void format(java.lang.String p0) {}
-    public long getAllocatableBytes(java.util.UUID p0, int p1) { return 0L; }
-    public long getCacheQuotaBytes(java.util.UUID p0) { return 0L; }
-    public long getCacheSizeBytes(java.util.UUID p0) { return 0L; }
+    public long getAllocatableBytes(java.util.UUID u, int flags) { return getAllocatableBytes(u); }
+    /* How large an app's cache may grow: some make theirs so large, and 0 was none. Android shares out what is there by how much each app is used; 64 MB
+       is its least. */
+    public long getCacheQuotaBytes(java.util.UUID u) { return Math.max(64L << 20, Math.min(512L << 20, getAllocatableBytes(u) / 20)); }
+    public long getCacheSizeBytes(java.util.UUID u) { return megler.StorageUse.cacheBytes(); }
     public java.lang.String getCloudMediaProvider() { return (java.lang.String) megler.Fill.get(meglerFill, "CloudMediaProvider"); }
     public int getExternalStorageMountMode(int p0, java.lang.String p1) { return 0; }
     public long getInternalStorageBlockDeviceSize() { return 0L; }

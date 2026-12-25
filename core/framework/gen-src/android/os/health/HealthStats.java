@@ -29,4 +29,10 @@ public class HealthStats {
     public boolean hasTimer(int p0) { return false; }
     public boolean hasTimers(int p0) { return false; }
     HealthStats() { this((android.os.Parcel) null); }
+    /** Megler: a user's (UidHealthStats) with nothing measured in it, for nobody measures here. */
+    static HealthStats ofUid() {
+        final HealthStats s = new HealthStats();
+        s.meglerProps.put("DataType", "UidHealthStats");
+        return s;
+    }
 }

@@ -291,7 +291,7 @@ public class ApplicationInfo extends PackageItemInfo implements android.os.Parce
     public boolean isSystemExt() { return false; }
     public boolean isUpdatedSystemApp() { return false; }
     public boolean isVendor() { return false; }
-    public android.graphics.drawable.Drawable loadDefaultIcon(android.content.pm.PackageManager p0) { return null; }
+    public android.graphics.drawable.Drawable loadDefaultIcon(android.content.pm.PackageManager pm) { return pm.getDefaultActivityIcon(); }
     public java.lang.CharSequence loadDescription(android.content.pm.PackageManager p0) { return null; }
     public void maybeUpdateHiddenApiEnforcementPolicy(int p0) {}
     public void setAppClassNamesByProcess(android.util.ArrayMap p0) {}
