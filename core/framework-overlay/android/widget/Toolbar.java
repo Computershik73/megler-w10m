@@ -263,7 +263,8 @@ public class Toolbar extends ViewGroup {
                 mOverflow = iconButton();
                 mOverflow.setImageDrawable(mOverflowIcon != null ? mOverflowIcon : new OverflowDrawable(foreground(), mD));
                 mOverflow.clearColorFilter();
-                mOverflow.setContentDescription("More options");
+                mOverflow.setContentDescription(getContext().getString(megler.IR.string.action_menu_overflow_description));
+                mOverflow.setTooltipText(mOverflow.getContentDescription());
                 mOverflow.setOnClickListener(v -> showOverflow());
                 mMenuView.addView(mOverflow);
             }
@@ -278,9 +279,12 @@ public class Toolbar extends ViewGroup {
                 if (b.getDrawable() != it.getIcon()) b.setImageDrawable(it.getIcon());
                 b.clearColorFilter();
                 b.setContentDescription(says);
+                /* (A picture says what it is for under a finger that stays.) */
+                b.setTooltipText(it.getTooltipText() != null ? it.getTooltipText() : it.getTitle());
             } else if (as.get(i) == Button.class) {
-                if (!android.text.TextUtils.equals(((Button) v).getText(), it.getTitle())) ((Button) v).setText(it.getTitle());
+                if (!android.text.TextUtils.equals(((Button) v).getText(), it.getTitleCondensed())) ((Button) v).setText(it.getTitleCondensed());
                 if (it.getContentDescription() != null) v.setContentDescription(says);
+                v.setTooltipText(it.getTooltipText());
             }
             v.setEnabled(it.isEnabled());
         }

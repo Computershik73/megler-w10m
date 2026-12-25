@@ -286,7 +286,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private Matrix mMatrix, mInverse;
     private boolean mMatrixDirty = true;
     private ViewOutlineProvider mOutlineProvider = ViewOutlineProvider.BACKGROUND;
-    private CharSequence mContentDescription, mTooltip;
+    private CharSequence mContentDescription;
+    private MeglerTooltip mTooltip;
     private int mSystemUiVisibility, mLayoutDirection = LAYOUT_DIRECTION_LTR, mTextAlignment = TEXT_ALIGNMENT_GRAVITY, mTextDirection, mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS,
         mImportantForAccessibility, mScrollIndicators, mLabelFor = NO_ID, mNextFocusDown = NO_ID, mNextFocusUp = NO_ID, mNextFocusLeft = NO_ID, mNextFocusRight = NO_ID, mNextFocusForward = NO_ID;
     private boolean mVerticalScrollBar, mHorizontalScrollBar, mVerticalFades, mHorizontalFades;
@@ -404,7 +405,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case megler.S.View_transformPivotX: setPivotX(a.getDimension(at, 0)); break;
             case megler.S.View_transformPivotY: setPivotY(a.getDimension(at, 0)); break;
             case megler.S.View_contentDescription: mContentDescription = a.getText(at); break;
-            case megler.S.View_tooltipText: mTooltip = a.getText(at); break;
+            case megler.S.View_tooltipText: setTooltipText(a.getText(at)); break;
             case megler.S.View_foreground: mForeground = a.getDrawable(at); break;
             case megler.S.View_stateListAnimator: { int r = a.getResourceId(at, 0); if (r != 0) setStateListAnimator(android.animation.AnimatorInflater.loadStateListAnimator(mContext, r)); break; }
             case megler.S.View_foregroundGravity: mForegroundGravity = a.getInt(at, Gravity.FILL); break;
@@ -581,6 +582,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mMeglerNode != null) mMeglerNode.discardDisplayList();
         mMeglerListValid = false;
         if (mOverlay != null) mOverlay.meglerDetached();
+        if (mTooltip != null) mTooltip.hide();
         // (Its View.animate() animation runs on, as on Android: see the top of this file.)
         onWindowVisibilityChanged(GONE);
         if (isShown()) onVisibilityAggregated(false);
@@ -841,8 +843,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean performHapticFeedback(int c, int flags) { if (!mHapticEnabled && (flags & 1) == 0) return false; megler.Native.vibrate(c == HapticFeedbackConstants.LONG_PRESS ? 30 : 10); return true; }
     public void setContentDescription(CharSequence c) { mContentDescription = c; }
     public CharSequence getContentDescription() { return mContentDescription; }
-    public void setTooltipText(CharSequence t) { mTooltip = t; }
-    public CharSequence getTooltipText() { return mTooltip; }
+    public void setTooltipText(CharSequence t) {
+        if (t == null || t.length() == 0) { if (mTooltip != null) mTooltip.hide(); mTooltip = null; return; }
+        if (mTooltip == null) mTooltip = new MeglerTooltip(this);
+        mTooltip.text = t;
+    }
+    public CharSequence getTooltipText() { return mTooltip == null ? null : mTooltip.text; }
     public void setStateDescription(CharSequence s) {}
     public void setAccessibilityDelegate(AccessibilityDelegate d) { mAccessibilityDelegate = d; }
     public AccessibilityDelegate getAccessibilityDelegate() { return mAccessibilityDelegate; }
@@ -2471,6 +2477,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mOnLongClick != null) handled = mOnLongClick.onLongClick(this);
         /* (Whoever it is in may have a menu, or a list listen for its rows, whether the view itself has one or not.) */
         if (!handled) handled = Float.isNaN(mLongX) || Float.isNaN(mLongY) ? showContextMenu() : showContextMenu(mLongX, mLongY);
+        if (!handled && mTooltip != null) handled = mTooltip.pressed(Float.isNaN(mLongX) ? getWidth() / 2 : (int) mLongX, Float.isNaN(mLongY) ? getHeight() / 2 : (int) mLongY, mFingerDown);
         if (handled) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
         return handled;
     }
@@ -2540,7 +2547,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         return e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)
                && (a == MotionEvent.ACTION_HOVER_ENTER || a == MotionEvent.ACTION_HOVER_MOVE || a == MotionEvent.ACTION_HOVER_EXIT);
     }
-    public boolean dispatchHoverEvent(MotionEvent e) { if (mOnHover != null && mEnabled && mOnHover.onHover(this, e)) return true; return onHoverEvent(e); }
+    public boolean dispatchHoverEvent(MotionEvent e) { if (mTooltip != null) mTooltip.hovered(e); if (mOnHover != null && mEnabled && mOnHover.onHover(this, e)) return true; return onHoverEvent(e); }
     public boolean onHoverEvent(MotionEvent e) {
         boolean hoverable = mEnabled && (mClickable || mLongClickable || mContextClickable || mTooltip != null);
         if (!hoverable && !isHovered()) return false;
@@ -2558,7 +2565,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
 
     private final Runnable mPendingLongPress = new Runnable() {
         public void run() {
-            if (isPressed() && mParent != null) {
+            if ((isPressed() || !mClickable && !mLongClickable && !mContextClickable) && mParent != null) {
                 if (performLongClick(mPressX, mPressY)) mHasPerformedLongPress = true;
             }
         }
@@ -2587,8 +2594,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         removeCallbacks(mPendingTap);
     }
     private void pressedAt(float x, float y) { drawableHotspotChanged(x, y); setPressed(true); }
+    private boolean mFingerDown;
+    /** A window is touched, or a key is pressed or let go (megler.ViewRoot): whatever tooltip there is goes, a key's own after a moment. */
+    public static void meglerTooltipGoes(KeyEvent key) { MeglerTooltip.goes(key); }
     private void longPressPending(long in) {
-        if (!mLongClickable) return;
+        if (!mLongClickable && mTooltip == null) return;
         mHasPerformedLongPress = false;
         removeCallbacks(mPendingLongPress);
         postDelayed(mPendingLongPress, in);
@@ -2606,7 +2616,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             return clickable;
         }
         if (mTouchDelegate != null && mTouchDelegate.onTouchEvent(e)) return true;
-        if (!clickable) return false;
+        if (!clickable && mTooltip == null) return false;
         int slop = ViewConfiguration.get(mContext).getScaledTouchSlop();
         if (mMeglerIgnoreNextUp && (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL)) {
             mMeglerIgnoreNextUp = false;
@@ -2621,6 +2631,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             removeCallbacks(mUnsetPressed);
             mPressX = x;
             mPressY = y;
+            mFingerDown = e.getSource() == InputDevice.SOURCE_TOUCHSCREEN;
+            /* (One that has a tooltip and nothing else to be pressed for is not pressed.) */
+            if (!clickable) { longPressPending(ViewConfiguration.getLongPressTimeout()); break; }
             if (performButtonActionOnTouchDown(e)) break;
             if (isInScrollingContainer()) { tapPending(x, y); break; }
             pressedAt(x, y);
@@ -2635,6 +2648,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             }
             break;
         case MotionEvent.ACTION_UP: {
+            mFingerDown = false;
+            if (mTooltip != null) mTooltip.released();
+            if (!clickable) { removeCallbacks(mPendingLongPress); break; }
             final boolean early = (mPrivateFlags & PFLAG_PREPRESSED) != 0;
             if (isPressed() || early) {
                 /* (A touch that brings the focus is no click, as on Android.) */
@@ -2657,7 +2673,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             setPressed(false);
             noTap();
             removeCallbacks(mPendingLongPress);
-            mHasPerformedLongPress = false;
+            mHasPerformedLongPress = mFingerDown = false;
             break;
         }
         return true;
@@ -2681,11 +2697,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         mPressX = getWidth() / 2f;
         mPressY = getHeight() / 2f;
         if (clickable) { drawableHotspotChanged(mPressX, mPressY); setPressed(true); }
-        if (mLongClickable) {
-            mHasPerformedLongPress = false;
-            removeCallbacks(mPendingLongPress);
-            postDelayed(mPendingLongPress, ViewConfiguration.getLongPressTimeout());
-        }
+        longPressPending(ViewConfiguration.getLongPressTimeout());
         return true;
     }
     public boolean onKeyUp(int code, KeyEvent e) {
@@ -2734,7 +2746,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     public void autofill(android.view.autofill.AutofillValue v) {}
     public void autofill(android.util.SparseArray<android.view.autofill.AutofillValue> values) {}
-    public void setTooltip(CharSequence t) { mTooltip = t; }
+    public void setTooltip(CharSequence t) { setTooltipText(t); }
     public void setScrollCaptureHint(int h) {}
     public void setPreferKeepClear(boolean b) {}
     public void setHandwritingDelegatorCallback(Runnable r) {}

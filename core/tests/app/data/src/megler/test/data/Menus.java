@@ -27,7 +27,7 @@ import android.widget.TextView;
 import java.util.ArrayList;
 import java.util.List;
 
-/** Menus as Android has them: what XML says of their items; and (start) the menu that a long press brings, of a view, of a list's row and of a text under a mouse. */
+/** Menus as Android has them: what XML says of their items; and (start) the menu that a long press brings, of a view, of a list's row and of a text under a mouse, or the tooltip. */
 final class Menus {
     private static final String NAME = "context-menus";
 
@@ -192,7 +192,40 @@ final class Menus {
                 .replace("Выбрать все", "Select all").replace("Выделить все", "Select all").replace("Paste (not now)", "Paste"));
         is(bad, "its cursor put there", "6 6 true", p.field.getSelectionStart() + " " + p.field.getSelectionEnd() + " " + p.field.isFocused());
         p.getWindow().closePanel(Window.FEATURE_CONTEXT_MENU);
-        p.dismiss();
-        Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+
+        // A tooltip: where the press comes to nothing else, until the next touch, or for a moment once the finger is up.
+        final int before = windows();
+        p.v.setOnCreateContextMenuListener(null);
+        is(bad, "nothing to say", "false 0", p.v.performLongClick(5, 5) + " " + (windows() - before));
+        p.v.setTooltipText("what it is for");
+        is(bad, "a tooltip", "true 1", p.v.performLongClick(5, 5) + " " + (windows() - before));
+        p.v.performLongClick(5, 5);
+        is(bad, "one at a time", 1, windows() - before);
+        tap(p.list, 5, 85);
+        is(bad, "gone with a touch", 0, windows() - before);
+        p.v.setEnabled(false);
+        is(bad, "none of a view that is disabled", "false 0", p.v.performLongClick(5, 5) + " " + (windows() - before));
+        p.v.setEnabled(true);
+        p.v.setClickable(false);
+        p.v.setLongClickable(false);
+        final long down = SystemClock.uptimeMillis();
+        final MotionEvent finger = MotionEvent.obtain(down, down, MotionEvent.ACTION_DOWN, 5, 5, 0);
+        finger.setSource(InputDevice.SOURCE_TOUCHSCREEN);
+        is(bad, "a view that is only that takes the finger", "true false", p.v.onTouchEvent(finger) + " " + p.v.isPressed());
+        later(bad, () -> {
+            is(bad, "for as long as it stays", 1, windows() - before);
+            p.v.onTouchEvent(MotionEvent.obtain(down, SystemClock.uptimeMillis(), MotionEvent.ACTION_UP, 5, 5, 0));
+            is(bad, "and a moment after", 1, windows() - before);
+            new Handler(Looper.getMainLooper()).postDelayed(() -> later(bad, () -> {
+                is(bad, "then gone", 0, windows() - before);
+                p.dismiss();
+                Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+            }), 1500);
+        });
+    }
+    private static int windows() throws ReflectiveOperationException {
+        final java.lang.reflect.Field f = Class.forName("megler.ViewRoot").getDeclaredField("sRoots");
+        f.setAccessible(true);
+        return ((java.util.Collection<?>) f.get(null)).size();
     }
 }

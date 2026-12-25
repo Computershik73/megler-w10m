@@ -1694,6 +1694,7 @@ public final class ViewRoot implements ViewParent {
     /** A touch in screen coordinates, to the window it is for. */
     public static boolean dispatchTouch(MotionEvent e) {
         int am = e.getActionMasked();
+        if (am == MotionEvent.ACTION_DOWN) View.meglerTooltipGoes(null);
         if (am == MotionEvent.ACTION_DOWN || sTouchTarget == null || sTouchTarget.mRemoved) {
             sTouchTarget = null;
             float x = e.getRawX(), y = e.getRawY();
@@ -1731,6 +1732,7 @@ public final class ViewRoot implements ViewParent {
         return h;
     }
     public static boolean dispatchKey(KeyEvent e) {
+        View.meglerTooltipGoes(e);
         for (int i = sRoots.size() - 1; i >= 0; i--) {
             ViewRoot r = sRoots.get(i);
             if (!r.focusable() || r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
