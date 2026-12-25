@@ -11,7 +11,9 @@
 // (megler.MediaCodecNative.limits: what the shell finds this device's decoder takes, as a phone's media_codecs.xml says it),
 // where the original's said 4096 x 4096, 4K at 60 and level 5.2 on every phone, a Lumia 650 too. AAC's profiles take in
 // AAC-LD, AAC-ELD and xHE-AAC as well, which the core decodes with libxaac where the shell's (Windows') decoder does not
-// (core/src/xaac/mg_xaac.h), as Android's AAC decoder lists them. Everything else is the original's, unchanged.
+// (core/src/xaac/mg_xaac.h), as Android's AAC decoder lists them. The sounds every phone decodes whatever its chips are
+// -- plain sound, the telephone's, FLAC (megler.media.Sounds) -- are in it too, and a decoder of Android's own asked for by its
+// name (c2.android.aac.decoder, OMX.google.h264.decoder) is the one for that type here. Everything else is the original's.
 package android.media;
 
 import java.util.ArrayList;
@@ -39,6 +41,8 @@ public final class MediaCodecList {
                                 MediaCodecInfo.CodecProfileLevel.AACObjectLD, MediaCodecInfo.CodecProfileLevel.AACObjectELD, MediaCodecInfo.CodecProfileLevel.AACObjectXHE })));
             if (megler.MediaCodecNative.supported(MediaFormat.MIMETYPE_AUDIO_MPEG))
                 l.add(new MediaCodecInfo("c2.megler.mp3.decoder", false, MediaCodecInfo.CodecCapabilities.audio(MediaFormat.MIMETYPE_AUDIO_MPEG, 2, new int[0])));
+            for (String kind : megler.media.Sounds.KINDS)
+                l.add(new MediaCodecInfo("c2.megler." + kind.substring(6).replace('-', '.') + ".decoder", false, MediaCodecInfo.CodecCapabilities.sound(kind, 8, kind.startsWith("audio/g711") ? 48000 : 655350)));
             sInfos = l.toArray(new MediaCodecInfo[0]);
         }
         return sInfos;
@@ -52,7 +56,12 @@ public final class MediaCodecList {
     public MediaCodecList(int kind) {}
     public static int getCodecCount() { return infos().length; }
     public static MediaCodecInfo getCodecInfoAt(int i) { MediaCodecInfo[] a = infos(); if (i < 0 || i >= a.length) throw new IllegalArgumentException(); return a[i]; }
-    public static MediaCodecInfo getInfoFor(String name) { for (MediaCodecInfo i : infos()) if (i.getName().equals(name)) return i; return null; }
+    public static MediaCodecInfo getInfoFor(String name) {
+        for (MediaCodecInfo i : infos()) if (i.getName().equals(name)) return i;
+        /* (Android's own by their names, those of before too.) */
+        final String own = name.startsWith("c2.android.") ? name.substring(11) : name.startsWith("OMX.google.") ? name.substring(11).replace("h264.", "avc.") : null;
+        return own != null && !own.startsWith("megler.") ? getInfoFor("c2.megler." + own) : null;
+    }
     public MediaCodecInfo[] getCodecInfos() { return infos().clone(); }
     public String findDecoderForFormat(MediaFormat f) {
         String mime = f.getString(MediaFormat.KEY_MIME);

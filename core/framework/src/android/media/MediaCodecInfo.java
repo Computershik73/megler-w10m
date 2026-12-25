@@ -138,6 +138,8 @@ public final class MediaCodecInfo {
             c.mAudio = new AudioCapabilities(maxChannels);
             return c;
         }
+        /** Sound that is taken at any rate up to one. */
+        static CodecCapabilities sound(String mime, int maxChannels, int mostRate) { final CodecCapabilities c = audio(mime, maxChannels, new int[0]); c.mAudio.mMostRate = mostRate; return c; }
         public static CodecCapabilities createFromProfileLevel(String mime, int profile, int level) {
             CodecCapabilities c = mime.startsWith("video/") ? video(mime, new int[][] { { profile, level } }, VideoCapabilities.forLevel(mime, level)) : audio(mime, 8, new int[] { profile }); return c;
         }
@@ -636,12 +638,14 @@ public final class MediaCodecInfo {
     public static final class AudioCapabilities {
         private static final int[] RATES = { 7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000 };
         private final int mMaxChannels;
+        /* 0: only those of RATES. */
+        int mMostRate;
         AudioCapabilities(int maxChannels) { mMaxChannels = maxChannels; }
         protected AudioCapabilities() { this(8); }
         public Range<Integer> getBitrateRange() { return new Range<>(8000, 510000); }
-        public int[] getSupportedSampleRates() { return RATES.clone(); }
-        public Range<Integer>[] getSupportedSampleRateRanges() { Range<Integer>[] r = new Range[RATES.length]; for (int i = 0; i < RATES.length; i++) r[i] = new Range<>(RATES[i], RATES[i]); return r; }
-        public boolean isSampleRateSupported(int rate) { for (int r : RATES) if (r == rate) return true; return false; }
+        public int[] getSupportedSampleRates() { return mMostRate > 0 ? null : RATES.clone(); }
+        public Range<Integer>[] getSupportedSampleRateRanges() { if (mMostRate > 0) return new Range[] { new Range<>(1, mMostRate) }; Range<Integer>[] r = new Range[RATES.length]; for (int i = 0; i < RATES.length; i++) r[i] = new Range<>(RATES[i], RATES[i]); return r; }
+        public boolean isSampleRateSupported(int rate) { if (mMostRate > 0) return rate >= 1 && rate <= mMostRate; for (int r : RATES) if (r == rate) return true; return false; }
         public int getMaxInputChannelCount() { return mMaxChannels; }
         public int getMinInputChannelCount() { return 1; }
         public Range<Integer>[] getInputChannelCountRanges() { return new Range[] { new Range<>(1, mMaxChannels) }; }

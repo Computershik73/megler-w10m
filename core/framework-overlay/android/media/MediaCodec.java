@@ -19,7 +19,10 @@
 // dequeueInputBuffer or onInputBufferAvailable until it queues it, an output from dequeueOutputBuffer or
 // onOutputBufferAvailable until it releases it, and a flush or a stop makes every buffer the codec's again -- one the app
 // queues or releases that is not its own is refused (CodecException, -EACCES), and a flush waits for a sample being
-// decoded and lets nothing queued before it reach the decoder or the app after it. Everything else is the original's,
+// decoded and lets nothing queued before it reach the decoder or the app after it. Plain sound, the telephone's and FLAC,
+// which every phone decodes, are decoded in Java (megler.media.Sounds), and what a format says an encoder put before the
+// sound and behind it (encoder-delay, encoder-padding, as MediaExtractor tells them) is left out of what is given to the
+// app, as Android's MediaCodec leaves it out. Everything else is the original's,
 // unchanged.
 package android.media;
 
@@ -95,6 +98,8 @@ public final class MediaCodec {
     private final String mName, mMime;
     private final boolean mVideo;
     private long mNative;
+    /* Decoded here, not by the phone's decoders. */
+    private megler.media.Sounds mSounds;
     private int mState = ST_UNINITIALIZED, mGeneration, mScaling = VIDEO_SCALING_MODE_SCALE_TO_FIT;
     private final Object mLock = new Object();
     private Surface mSurface;
@@ -154,6 +159,7 @@ public final class MediaCodec {
 
     private MediaCodec(String name, String mime) throws IOException {
         mName = name; mMime = mime; mVideo = mime.startsWith("video/");
+        if (megler.media.Sounds.are(mime)) { mSounds = new megler.media.Sounds(mime); return; }
         mNative = megler.MediaCodecNative.create(mime);
         if (mNative == 0) throw new IOException("Failed to initialize " + name + ", error 0xfffffff4");
     }
@@ -168,7 +174,7 @@ public final class MediaCodec {
     public static MediaCodec createDecoderByType(String type) throws IOException {
         if (type == null) throw new NullPointerException();
         for (MediaCodecInfo i : MediaCodecList.infos()) for (String t : i.getSupportedTypes()) if (t.equalsIgnoreCase(type)) return new MediaCodec(i.getName(), t);
-        throw new IOException("Failed to create a decoder for " + type + " (Megler decodes H.264, HEVC, AAC and MP3)");
+        throw new IOException("Failed to create a decoder for " + type + " (Megler decodes H.264, HEVC, AAC, MP3, FLAC, G.711 and plain sound)");
     }
     public static MediaCodec createEncoderByType(String type) throws IOException { throw new IOException("Megler has no " + type + " encoder"); }
     public static Surface createPersistentInputSurface() { throw new IllegalArgumentException("Megler has no encoders"); }
@@ -195,8 +201,12 @@ public final class MediaCodec {
                     f.getInteger("aac-drc-cut-level", none), f.getInteger("aac-drc-boost-level", none), f.getInteger("aac-drc-heavy-compression", none),
                     f.getInteger("aac-drc-effect-type", none));
             }
-            if (!megler.MediaCodecNative.configure(mNative, w, h, rate, ch, bytes(f.getByteBuffer("csd-0")), bytes(f.getByteBuffer("csd-1")), bytes(f.getByteBuffer("csd-2"))))
+            if (mSounds != null) {
+                try { mSounds.configure(f); } catch (IOException | RuntimeException e) { throw new CodecException(0x80001000, "the codec refused the format " + format + ": " + e); }
+                rate = mSounds.rate; ch = mSounds.channels;
+            } else if (!megler.MediaCodecNative.configure(mNative, w, h, rate, ch, bytes(f.getByteBuffer("csd-0")), bytes(f.getByteBuffer("csd-1")), bytes(f.getByteBuffer("csd-2"))))
                 throw new CodecException(0x80001000, "the codec refused the format " + format);
+            mFront = Math.max(0, f.getInteger("encoder-delay", 0)); mBack = Math.max(0, f.getInteger("encoder-padding", 0)); mSaidRate = rate; mWaits = null;
             int max = f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0);
             if (max <= 0) max = mVideo ? Math.max(1 << 20, w * h * 3 / 2) : 1 << 16;
             mInputs = new ByteBuffer[INPUTS];
@@ -227,10 +237,30 @@ public final class MediaCodec {
         f.setInteger("stride", w); f.setInteger("slice-height", h);
         return f;
     }
-    private static MediaFormat audioFormat(int rate, int ch) {
+    private MediaFormat audioFormat(int rate, int ch) {
         MediaFormat f = MediaFormat.createAudioFormat("audio/raw", rate, ch);
-        f.setInteger("pcm-encoding", AudioFormat.ENCODING_PCM_16BIT);
+        f.setInteger("pcm-encoding", mSounds != null ? mSounds.encoding() : AudioFormat.ENCODING_PCM_16BIT);
         return f;
+    }
+    /*
+     * What the encoder put before the sound and behind it, in samples: the first is left out of the first outputs, the second waits
+     * here behind each output until more has come -- the end never lets it out (Android's SkipCutBuffer).
+     */
+    private int mFront, mBack, mSaidRate;
+    private byte[] mWaits;
+    private byte[] meglerCut(byte[] p, int rate, int channels) {
+        if (mFront == 0 && mBack == 0) return p;
+        /* (A decoder that gives out the sound at twice the rate the format said has twice as many of them.) */
+        final int each = channels * (mSounds == null || mSounds.encoding() == 2 ? 2 : mSounds.encoding() == 3 ? 1 : mSounds.encoding() == 21 ? 3 : 4);
+        if (mSaidRate > 0 && rate > 0 && rate != mSaidRate) { mFront = (int) ((long) mFront * rate / mSaidRate); mBack = (int) ((long) mBack * rate / mSaidRate); mSaidRate = rate; }
+        final int front = Math.min(mFront * each, p.length), back = mBack * each, held = mWaits != null ? mWaits.length : 0, all = held + p.length - front, out = Math.max(0, all - back);
+        mFront -= front / each;
+        if (back == 0) return front == 0 ? p : java.util.Arrays.copyOfRange(p, front, p.length);
+        final byte[] both = new byte[all];
+        if (held > 0) System.arraycopy(mWaits, 0, both, 0, held);
+        System.arraycopy(p, front, both, held, p.length - front);
+        mWaits = java.util.Arrays.copyOfRange(both, out, all);
+        return java.util.Arrays.copyOf(both, out);
     }
     public void start() {
         int gen; Integer[] inputs;
@@ -327,9 +357,27 @@ public final class MediaCodec {
     public void queueSecureInputBuffers(int index, ArrayDeque infos, ArrayDeque cryptos) { throw new CryptoException(CryptoException.ERROR_UNSUPPORTED_OPERATION, "Megler cannot decrypt protected media"); }
     /** With mDecodeLock held: the sample to the decoder, and what it gives out to the app (of generation `gen`). */
     private void decode(byte[] data, int size, long pts, int flags, int gen) {
-        megler.MediaCodecNative.decode(mNative, data, size, pts, flags);
-        collect(gen);
+        if (mSounds != null) {
+            byte[] p = null;
+            try { p = mSounds.decode(data, size, (flags & BUFFER_FLAG_CODEC_CONFIG) != 0); } catch (IOException | RuntimeException e) { android.util.Log.w("MediaCodec", mName + ": a sample at " + pts + " could not be decoded", e); }
+            if (p != null) sound(p, pts, mSounds.rate, mSounds.channels, gen);
+        } else {
+            megler.MediaCodecNative.decode(mNative, data, size, pts, flags);
+            collect(gen);
+        }
         if ((flags & BUFFER_FLAG_END_OF_STREAM) != 0) { Out e = new Out(); e.pts = pts; e.flags = BUFFER_FLAG_END_OF_STREAM; emit(e, false, gen); }
+    }
+    /* Decoded sound to the app, without what the encoder put round it. */
+    private void sound(byte[] p, long pts, int rate, int channels, int gen) {
+        p = meglerCut(p, rate, channels);
+        if (p.length == 0) return;
+        Out o = new Out();
+        o.data = ByteBuffer.allocateDirect(p.length).order(ByteOrder.nativeOrder()); o.data.put(p); o.data.flip();
+        o.size = p.length; o.pts = pts;
+        boolean changed = false;
+        if (rate != mRate || channels != mChannels || mFormatPendingFirst) { mRate = rate; mChannels = channels; mOutputFormat = audioFormat(mRate, mChannels); changed = true; }
+        mFormatPendingFirst = false;
+        emit(o, changed, gen);
     }
     private void collect(int gen) {
         for (;;) {
@@ -349,9 +397,8 @@ public final class MediaCodec {
             } else {
                 byte[] p = megler.MediaCodecNative.nextPcm(mNative, mInfo);
                 if (p == null) return;
-                o.data = ByteBuffer.allocateDirect(p.length).order(ByteOrder.nativeOrder()); o.data.put(p); o.data.flip();
-                o.size = p.length; o.pts = mInfo[0];
-                if ((int) mInfo[1] != mRate || (int) mInfo[2] != mChannels || mFormatPendingFirst) { mRate = (int) mInfo[1]; mChannels = (int) mInfo[2]; mOutputFormat = audioFormat(mRate, mChannels); changed = true; }
+                sound(p, mInfo[0], (int) mInfo[1], (int) mInfo[2], gen);
+                continue;
             }
             mFormatPendingFirst = false;
             emit(o, changed, gen);
@@ -549,7 +596,8 @@ public final class MediaCodec {
             }
             meglerSay("flushed (what it held let go)");
             dropOutputs();
-            megler.MediaCodecNative.flush(mNative);
+            mWaits = null;
+            if (mNative != 0) megler.MediaCodecNative.flush(mNative);
         }
     }
     public void stop() {
@@ -563,6 +611,7 @@ public final class MediaCodec {
             }
             meglerSay("stopped (what it held let go)");
             dropOutputs();
+            mWaits = null;
             if (mNative != 0) megler.MediaCodecNative.flush(mNative);
         }
     }
@@ -571,7 +620,7 @@ public final class MediaCodec {
         synchronized (mDecodeLock) {
             synchronized (mLock) {
                 if (mNative != 0) megler.MediaCodecNative.destroy(mNative);
-                mNative = megler.MediaCodecNative.create(mMime);
+                if (mSounds != null) mSounds = new megler.media.Sounds(mMime); else mNative = megler.MediaCodecNative.create(mMime);
                 mState = ST_UNINITIALIZED; mCallback = null; mCallbackHandler = null; mFormatPending = false; mFormatPendingFirst = true;
             }
         }

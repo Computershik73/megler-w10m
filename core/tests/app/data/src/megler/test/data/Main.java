@@ -6670,7 +6670,8 @@ public class Main extends Activity {
 
     /**
      * The decoders an app can have: those the shell has, which under the test runner is its stand-in's H.264, AAC and MP3
-     * and not H.265 (core/tests/mg_codec_standin.c). They are listed every way the list is asked for, one is found for a
+     * and not H.265 (core/tests/mg_codec_standin.c), and those of plain sound, the telephone's and FLAC, which are
+     * Megler's own. They are listed every way the list is asked for, one is found for a
      * film's format, one is made by its type, and asking for H.265 is the IOException Android throws when there is none.
      */
     private void codecs() {
@@ -6694,7 +6695,8 @@ public class Main extends Activity {
                 hevc = "IOException";
             }
             detail = "count=" + count + " " + names + "avc=" + found + " create=" + made + " hevc=" + hevc;
-            return count == 3 && "c2.megler.avc.decoder c2.megler.aac.decoder c2.megler.mp3.decoder ".equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
+            return count == 7 && ("c2.megler.avc.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder "
+                    + "c2.megler.flac.decoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });
         /*
@@ -18863,6 +18865,9 @@ public class Main extends Activity {
         step("page-kept", () -> (detail = Kept.all(this)).isEmpty());
         step("pictures-told", () -> (detail = Bars.told(this)).isEmpty());
         step("values-equal", () -> (detail = Values.all(this)).isEmpty());
+        step("films-read", () -> { final Stream s = Stream.read(getAssets(), "avc.mgau"); return (detail = Films.film(this, s.width, s.height, s.csd, s.samples, s.times)).isEmpty(); });
+        step("sounds-read", () -> (detail = Films.sounds(this)).isEmpty());
+        step("sounds-decoded", () -> (detail = Films.decoded(this)).isEmpty());
     }
 
     /*

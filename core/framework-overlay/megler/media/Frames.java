@@ -1,0 +1,163 @@
+// Added by the overlay: sound that is nothing but its frames one after the other: MP3, AAC with ADTS heads, AMR.
+package megler.media;
+
+import android.media.MediaFormat;
+import java.io.IOException;
+
+final class Frames extends Container {
+    private Frames(Bytes in) { super(in); }
+    static Container open(Bytes in, long from) throws IOException {
+        final long all = in.size() >= 0 ? in.size() : Long.MAX_VALUE / 2;
+        /* (Three frames that follow each other, within the first 128 KB.) */
+        for (long at = from; at < Math.min(all - 8, from + 131072); at++) {
+            if (in.u8(at) != 0xFF || (in.u8(at + 1) & 0xE0) != 0xE0) continue;
+            for (int kind = 0; kind < 2; kind++) {
+                long p = at;
+                int n = 0;
+                while (n < 4) { final int size = kind == 0 ? mpeg(in, p, all, null) : adts(in, p, all); if (size <= 0) break; p += size; n++; if (p >= all - 8) { n = 4; break; } }
+                if (n < 4) continue;
+                final Frames f = new Frames(in);
+                f.mime = kind == 0 ? "audio/mpeg" : "audio/aac-adts";
+                f.tracks.add(kind == 0 ? new Mpeg(in, at, all) : new Adts(in, at, all));
+                Id3.last(in, f.tags);
+                return f;
+            }
+        }
+        throw new IOException("a file of no kind that is known");
+    }
+
+    // ---- MP3
+    private static final int[] RATES1 = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 }, RATES2 = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
+        RATES1_2 = { 0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 }, RATES1_1 = { 0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 }, RATES2_1 = { 0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 };
+    /* A frame's size, 0 where there is none; out: samples a second, channels, samples in it, thousands of bits a second. */
+    private static int mpeg(Bytes in, long at, long all, int[] out) throws IOException {
+        if (at + 4 > all) return 0;
+        final int h = in.s32(at), version = h >> 19 & 3, layer = h >> 17 & 3, rate = h >> 12 & 15, freq = h >> 10 & 3;
+        if (h >>> 21 != 0x7FF || version == 1 || layer == 0 || rate == 0 || rate == 15 || freq == 3) return 0;
+        final boolean one = version == 3;
+        final int hz = (freq == 0 ? 44100 : freq == 1 ? 48000 : 32000) >> (one ? 0 : version == 2 ? 1 : 2);
+        final int kbit = layer == 3 ? (one ? RATES1_1 : RATES2_1)[rate] : one ? (layer == 2 ? RATES1_2 : RATES1)[rate] : RATES2[rate], samples = layer == 3 ? 384 : layer == 2 || one ? 1152 : 576;
+        if (out != null) { out[0] = hz; out[1] = (h >> 6 & 3) == 3 ? 1 : 2; out[2] = samples; out[3] = kbit; }
+        final int pad = h >> 9 & 1;
+        return layer == 3 ? (12000 * kbit / hz + pad) * 4 : samples / 8 * 1000 * kbit / hz + pad;
+    }
+    private static final class Mpeg extends Growing {
+        private final Bytes mIn;
+        private final long mAll;
+        private final int[] mHow = new int[4];
+        private long mNext;
+        Mpeg(Bytes in, long at, long all) throws IOException {
+            mIn = in;
+            mAll = all;
+            final int first = mpeg(in, at, all, mHow);
+            format.setString(MediaFormat.KEY_MIME, "audio/mpeg");
+            format.setInteger(MediaFormat.KEY_SAMPLE_RATE, mHow[0]);
+            format.setInteger(MediaFormat.KEY_CHANNEL_COUNT, mHow[1]);
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 4096);
+            /* The first may say how many there are (Xing, Info, VBRI) and has no sound; else as many as the first's size says. */
+            final boolean one = (in.u8(at + 1) & 8) != 0;
+            final long said = at + 4 + (one ? mHow[1] == 1 ? 17 : 32 : mHow[1] == 1 ? 9 : 17);
+            long frames = 0, bytes = 0;
+            boolean silent = false;
+            if (in.is(said, "Xing") || in.is(said, "Info")) {
+                silent = true;
+                final int has = in.s32(said + 4);
+                long p = said + 8;
+                if ((has & 1) != 0) { frames = in.u32(p); p += 4; }
+                if ((has & 2) != 0) { bytes = in.u32(p); p += 4; }
+                if ((has & 4) != 0) p += 100;
+                if ((has & 8) != 0) p += 4;
+                if (p + 24 < all && in.is(p, "L")) { final int v = in.u24(p + 21); if (v >> 12 > 0) { format.setInteger("encoder-delay", v >> 12); format.setInteger("encoder-padding", v & 0xFFF); } }
+            } else if (in.is(at + 36, "VBRI")) { silent = true; bytes = in.u32(at + 46); frames = in.u32(at + 50); }
+            mNext = silent ? at + first : at;
+            if (frames > 0) {
+                final long us = Mp4.us(frames * mHow[2], mHow[0]);
+                format.setLong(MediaFormat.KEY_DURATION, us);
+                format.setInteger(MediaFormat.KEY_BIT_RATE, bytes > 0 && us > 0 ? (int) (bytes * 8000000 / us) : mHow[3] * 1000);
+            } else {
+                format.setInteger(MediaFormat.KEY_BIT_RATE, mHow[3] * 1000);
+                if (in.size() > 0) format.setLong(MediaFormat.KEY_DURATION, (all - at) * 8000 / mHow[3]);
+            }
+        }
+        @Override protected boolean more() throws IOException {
+            for (int lost = 0; mNext + 4 <= mAll && lost < 65536; lost++, mNext++) {
+                final int size = mpeg(mIn, mNext, mAll, null);
+                if (size <= 0) continue;
+                if (mNext + size > mAll) return false;
+                add(mNext, size, Mp4.us((long) count * mHow[2], mHow[0]), true);
+                mNext += size;
+                return true;
+            }
+            return false;
+        }
+    }
+
+    // ---- AAC
+    private static int adts(Bytes in, long at, long all) throws IOException {
+        if (at + 7 > all || in.u8(at) != 0xFF || (in.u8(at + 1) & 0xF6) != 0xF0 || (in.u8(at + 2) >> 2 & 15) > 12) return 0;
+        final int size = (in.u8(at + 3) & 3) << 11 | in.u8(at + 4) << 3 | in.u8(at + 5) >> 5;
+        return size < 7 ? 0 : size;
+    }
+    private static final class Adts extends Growing {
+        private final Bytes mIn;
+        private final long mAll;
+        private final int mRate;
+        private long mNext;
+        Adts(Bytes in, long at, long all) throws IOException {
+            mIn = in;
+            mAll = all;
+            mNext = at;
+            final int b = in.u8(at + 2), channels = (b & 1) << 2 | in.u8(at + 3) >> 6;
+            mRate = Units.rate(b >> 2 & 15);
+            format.setString(MediaFormat.KEY_MIME, "audio/mp4a-latm");
+            format.setInteger(MediaFormat.KEY_SAMPLE_RATE, mRate);
+            format.setInteger(MediaFormat.KEY_CHANNEL_COUNT, channels == 0 ? 2 : channels);
+            csd(0, Units.aac((b >> 6) + 1, b >> 2 & 15, channels));
+            format.setInteger(MediaFormat.KEY_AAC_PROFILE, (b >> 6) + 1);
+            format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192);
+            /* (Its length: every frame is counted, as Android does, in a file that is not large; else by the first thousand.) */
+            long p = at;
+            int n = 0;
+            while (p < all && n < 4096) { final int size = adts(in, p, all); if (size <= 0) break; p += size; n++; }
+            final long us = Mp4.us(n * 1024L, mRate);
+            if (n > 0 && in.size() > 0) format.setLong(MediaFormat.KEY_DURATION, n < 4096 ? us : (long) ((double) us * (all - at) / (p - at)));
+        }
+        @Override protected boolean more() throws IOException {
+            final int size = adts(mIn, mNext, mAll);
+            if (size <= 0 || mNext + size > mAll) return false;
+            final int head = (mIn.u8(mNext + 1) & 1) != 0 ? 7 : 9;
+            add(mNext + head, size - head, Mp4.us(count * 1024L, mRate), true);
+            mNext += size;
+            return true;
+        }
+    }
+
+    // ---- AMR
+    static final class Amr extends Container {
+        private static final int[] NARROW = { 12, 13, 15, 17, 19, 20, 26, 31, 5 }, WIDE = { 17, 23, 32, 36, 40, 46, 50, 58, 60, 5 };
+        Amr(Bytes in) throws IOException {
+            super(in);
+            final boolean wide = in.is(5, "-WB\n");
+            mime = wide ? "audio/amr-wb" : "audio/amr";
+            final int[] sizes = wide ? WIDE : NARROW;
+            final Growing t = new Growing() {
+                private long mNext = wide ? 9 : 6;
+                @Override protected boolean more() throws IOException {
+                    if (in.size() >= 0 && mNext >= in.size()) return false;
+                    final int kind;
+                    try { kind = in.u8(mNext) >> 3 & 15; } catch (java.io.EOFException e) { return false; }
+                    final int size = kind < sizes.length ? 1 + sizes[kind] : 1;
+                    add(mNext, size, count * 20000L, true);
+                    mNext += size;
+                    return true;
+                }
+            };
+            t.format.setString(MediaFormat.KEY_MIME, wide ? "audio/amr-wb" : "audio/3gpp");
+            t.format.setInteger(MediaFormat.KEY_SAMPLE_RATE, wide ? 16000 : 8000);
+            t.format.setInteger(MediaFormat.KEY_CHANNEL_COUNT, 1);
+            t.format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 64);
+            if (in.size() > 0 && in.size() < 32 << 20) { while (t.more()); t.format.setLong(MediaFormat.KEY_DURATION, t.count * 20000L); }
+            tracks.add(t);
+        }
+    }
+}
