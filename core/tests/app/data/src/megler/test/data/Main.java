@@ -7411,6 +7411,14 @@ public class Main extends Activity {
                     got[1] += " " + (first.get(android.os.Looper.myQueue()) == later);
                     h.removeMessages(43);
                     got[1] += " " + first.get(android.os.Looper.myQueue());
+                    // (And a message's asynchronous mark is the second bit of its field "flags".)
+                    java.lang.reflect.Field flags = android.os.Message.class.getDeclaredField("flags");
+                    flags.setAccessible(true);
+                    android.os.Message marked = android.os.Message.obtain();
+                    marked.setAsynchronous(true);
+                    got[1] += " " + flags.getInt(marked) + marked.isAsynchronous();
+                    marked.setAsynchronous(false);
+                    got[1] += " " + flags.getInt(marked) + marked.isAsynchronous();
                 } catch (Throwable e) {
                     got[0] = e;
                 }
@@ -7418,7 +7426,7 @@ public class Main extends Activity {
             t.start();
             t.join(5000);
             detail = "next() gave " + got[0] + ", mMessages " + got[1];
-            return Integer.valueOf(42).equals(got[0]) && "42 43 null true null".equals(got[1]);
+            return Integer.valueOf(42).equals(got[0]) && "42 43 null true null 2true 0false".equals(got[1]);
         });
     }
 
