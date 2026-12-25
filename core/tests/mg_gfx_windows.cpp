@@ -1226,6 +1226,47 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
             check(gfx.showVideoFrame(id, blue, 16, 16) == 2 && directShown == 2 && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u &&
                       shown[8 * w + 40] == 0xFF0000C0u && shown[40 * w + 40] == 0xFFC0C000u,
                   "a new full-screen video frame composed straight into the back buffer did not update under the views");
+            // Something drawn over all of the window first, and the view with the video over all of it after (YouTube's page in
+            // full screen: its picture of the video's colours, then the player): the views open for the video whatever lies
+            // under it. And a colour that replaces all of what was drawn, and is drawn over then, in the same drawing.
+            const uint64_t halves = gfx.wipedInHalves();
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            check(gfx.wipedInHalves() == halves, "the first colour of a window's picture was drawn in two halves, with nothing under it yet to be shown");
+            megler_gfx_paint under = p;
+            under.color = 0xFF808000u;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            under.color = 0x99000000u;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            h->draw_texture(h->user, cv, id, 0, 0, w, hgt, 255);
+            h->draw_rect(h->user, cv, 4, 4, 12, 12, &p, nullptr);
+            directShown = 2;
+            check(gfx.wipedInHalves() == halves + 1, "the opening for a video over all of the window was one Clear, with something drawn under it");
+            // (The two rows in the middle, where the halves of the opening meet, have the video's two colours smoothed into one another.)
+            auto between = [&](uint32_t c) {
+                const int r = int(c >> 16 & 255), g = int(c >> 8 & 255), b = int(c & 255);
+                return abs(r - g) <= 2 && abs(r + b - 0xC0) <= 3;
+            };
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u && shown[8 * w + 40] == 0xFF0000C0u &&
+                      between(shown[(hgt / 2 - 1) * w + 60]) && between(shown[(hgt / 2) * w + 60]) && shown[(hgt - 1) * w + 2] == 0xFFC0C000u,
+                  "a video over all of the window, with something drawn under it first, is not seen");
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            h->draw_color(h->user, cv, 0xFF204060u, MEGLER_GFX_BLEND_SRC);
+            h->draw_rect(h->user, cv, 4, 4, 12, 12, &p, nullptr);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u && shown[2 * w + 40] == 0xFF204060u &&
+                      shown[(hgt - 2) * w + 40] == 0xFF204060u && shown[(hgt / 2) * w] == 0xFF204060u && shown[(hgt / 2 - 1) * w] == 0xFF204060u,
+                  "a colour that replaces all of a drawing under way did not");
+            // The same with a drawing by an effect before the opening (a transfer mode that is not one of Direct2D's own): it ends
+            // Direct2D's drawing, and what was drawn has not been handed to the graphics processor for that.
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            under.color = 0xFF808000u;
+            under.blend = MEGLER_GFX_BLEND_MULTIPLY;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            const uint64_t afterEffect = gfx.wipedInHalves();
+            h->draw_texture(h->user, cv, id, 0, 0, w, hgt, 255);
+            check(gfx.wipedInHalves() == afterEffect + 1, "the opening for a video over all of the window was one Clear, after a drawing by an effect");
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 40] == 0xFF0000C0u && shown[(hgt - 1) * w + 2] == 0xFFC0C000u,
+                  "a video over all of the window, with an effect drawn under it first, is not seen");
+            directShown = 2;
             // Partial video + partial view update straight into the back buffer.
             h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
             h->draw_texture(h->user, cv, id, 16, 8, 48, 40, 255);
