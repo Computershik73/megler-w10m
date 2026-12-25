@@ -462,6 +462,24 @@ public class Main extends Activity {
             detail = "calls=" + Lib.onLoadCalls;
             return Lib.onLoadCalls == 1;
         });
+        step("named-in-maps", () -> {
+            /* What maps calls a library's file opens, as on Android: the same bytes as in the library folder, not to be written (NetEase's libnesec.so reads its own so). */
+            String named = null;
+            try (java.io.BufferedReader maps = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"))) {
+                for (String line; (line = maps.readLine()) != null;) if (line.endsWith("/libnatives.so")) named = line.substring(line.indexOf('/'));
+            }
+            File there = new File(String.valueOf(named)), here = new File(libDir, "libnatives.so");
+            boolean same = true;
+            try (FileInputStream a = new FileInputStream(there); FileInputStream b = new FileInputStream(here)) {
+                byte[] x = new byte[65536], y = new byte[65536];
+                for (int n; (n = a.read(x)) == b.read(y) && n > 0;) same &= Arrays.equals(x, y);
+            }
+            String written = "written";
+            try (FileOutputStream out = new FileOutputStream(there, true)) { out.write(0); } catch (java.io.IOException e) { written = e.getMessage(); }
+            detail = named + " " + there.length() + " of " + here.length() + " same=" + same + " " + written + " " + Arrays.toString(there.getParentFile().list());
+            return named != null && named.startsWith("/data/app/megler.test.natives-1/lib/") && there.length() == here.length() && here.length() > 1000 && same && written.contains("Permission denied")
+                    && there.getParentFile().list().length == new File(libDir).list().length;
+        });
         step("own-file", () -> {
             /* A library the app unpacks for itself and loads by its path: the bytes of the second one under a name no APK has. */
             File copy = new File(getFilesDir(), "libunpacked.so");

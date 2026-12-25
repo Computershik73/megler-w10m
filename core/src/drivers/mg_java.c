@@ -4478,6 +4478,12 @@ static void mount_host_fonts(void)
  * the second start of an app writes nothing; what an older version had and
  * this one has not is removed. The library that runs is still the APK's,
  * taken from there by the linker (dvm/mg_dvm_jvm.c).
+ *
+ * The folder is there by today's name too, /data/app/<package>-1/lib/<isa>:
+ * what /proc/self/maps, dladdr and dl_iterate_phdr call an app's library
+ * (mg_fs_lib_path), and on Android a path from there opens. A library that
+ * looks itself up in maps and reads its own file -- NetEase's libnesec.so --
+ * got ENOENT.
  */
 static void place_libraries(void)
 {
@@ -4488,6 +4494,10 @@ static void place_libraries(void)
     mg_ld_placed placed;
     int n = 0;
     if (host && mg_path_mkdirs(host)) {
+        char *named = mg_fs_lib_path("", false);
+        named[strlen(named) - 1] = 0;
+        mg_fs_mount(named, host);
+        free(named);
         mg_ld_add_search_dir(host);
         while (n < MG_LD_MAX_APKS && (apks[n] = mg_ld_apk_at(n)) != NULL) n++;
         mg_ld_place_libs(apks, n, abi, host, index, &placed);
