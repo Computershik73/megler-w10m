@@ -73,6 +73,11 @@
 // And a movement method set to null leaves a text that is not typed into neither focusable nor clickable, as Android's
 // (setMovementMethod): it took the taps of its list's row. And setting one keeps the cursor of a text that has one.
 //
+// And a text that is longer or higher than its view is scrolled to the cursor as it moves or as the text is typed, by the
+// finger, and to where it begins where it has none (bringPointIntoView, before each frame that asks for it: onPreDraw); a
+// view that shows no more than so many lines has all of them laid out, the others below; and the page round the view is asked
+// to show the cursor. What was typed past a field's edge, or below its last line, was not seen at all.
+//
 // And the tint of the drawables beside the text has a mode, is there for drawables set later, and can be taken away
 // (megler.Tint). And the text's locales are the paint's (they were one locale kept here, and none in getTextLocales).
 // Everything else is the original's, unchanged.
@@ -159,6 +164,12 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private int[] mAutoSizes;                       /* the sizes autosizing chooses from, ascending, px */
     private float mLetterSpacing;
     private ChangeWatcher mChangeWatcher;
+    /* An app's own way of scrolling (setScroller) and when it was last asked; the place to be shown once there is a layout for it; and whether the
+       next frame is to look at where the text is scrolled to, also when the view is in a window again. */
+    private Scroller mScroller;
+    private long mLastScroll;
+    private int mDeferScroll = -1;
+    private boolean mPreDrawRegistered, mPreDrawDetached;
 
     public TextView(Context c) { this(c, null); }
     public TextView(Context c, AttributeSet a) { this(c, a, android.R.attr.textViewStyle); }
@@ -518,6 +529,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 mTransformed = mTransformation == null ? mText : mTransformation.getTransformation(mText, TextView.this);
                 relayoutText();
                 mBlinkStart = android.os.SystemClock.uptimeMillis();
+                int cursor = getSelectionStart();
+                if (cursor >= 0 || (mGravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM) registerForPreDraw();
+                if (cursor >= 0) bringPointIntoView(cursor);
             }
             sendOnTextChanged(s, st, b, c);
             TextView.this.onTextChanged(s, st, b, c);
@@ -530,6 +544,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             if (w == Selection.SELECTION_END || w == Selection.SELECTION_START) {
                 if (!isFocused()) mSelectionMoved = true;
                 mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();
+                if (t == mText && w == Selection.SELECTION_END) registerForPreDraw();
                 if (t == mText && (t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0) {
                     onSelectionChanged(w == Selection.SELECTION_START ? s : Selection.getSelectionStart(t), w == Selection.SELECTION_END ? s : Selection.getSelectionEnd(t));
                     selectionMoved();
@@ -542,6 +557,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             if (w == Selection.SELECTION_END || w == Selection.SELECTION_START) {
                 if (!isFocused()) mSelectionMoved = true;
                 mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();
+                if (t == mText && w == Selection.SELECTION_END) registerForPreDraw();
                 // As Android's spanChange: told once the change is whole, not of an intermediate one (Selection.setSelection's
                 // start), with the end that moved where it now is.
                 if ((t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0) {
@@ -922,6 +938,183 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         }
         setMeasuredDimension(width, height);
         autoSizeText(width - padH, height - padV);
+        /* (Where the text can be out of the view, the next frame looks at it.) */
+        int room = height - padV;
+        if (mMaxMode == LINES && mLayout.getLineCount() > mMaxLines) room = Math.min(room, mLayout.getLineTop(mMaxLines));
+        if (mMovement != null || mLayout.getWidth() > avail || mLayout.getHeight() > room) registerForPreDraw();
+        else scrollTo(0, 0);
+    }
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (mDeferScroll < 0) return;
+        int at = mDeferScroll;
+        mDeferScroll = -1;
+        bringPointIntoView(Math.min(at, mText.length()));
+    }
+
+    // ---- scrolling to the cursor
+    private void registerForPreDraw() {
+        if (mPreDrawRegistered) return;
+        getViewTreeObserver().addOnPreDrawListener(this);
+        mPreDrawRegistered = true;
+    }
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (mPreDrawDetached) { getViewTreeObserver().addOnPreDrawListener(this); mPreDrawDetached = false; }
+    }
+    /** Before a frame, once after what may have moved the text or its cursor: that is brought into the view, or the text's beginning. */
+    public boolean onPreDraw() {
+        if (currentLayout() != null) {
+            if (mMovement == null) bringTextIntoView();
+            else {
+                int cursor = getSelectionEnd();
+                if (cursor < 0 && (mGravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM) cursor = mText.length();
+                if (cursor >= 0) bringPointIntoView(cursor);
+            }
+        }
+        getViewTreeObserver().removeOnPreDrawListener(this);
+        mPreDrawRegistered = mPreDrawDetached = false;
+        return true;
+    }
+    private Layout shownLayout() { return mText.length() == 0 && mHint != null ? mHintLayout : currentLayout(); }
+    private int textWidth() { return getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight(); }
+    private int textHeight() { return getHeight() - getExtendedPaddingTop() - getExtendedPaddingBottom(); }
+    /* 1: the line keeps its left edge, -1: its right one, 0: its middle. */
+    private static int side(Layout l, int line) {
+        switch (l.getParagraphAlignment(line)) {
+        case ALIGN_NORMAL: return l.getParagraphDirection(line);
+        case ALIGN_OPPOSITE: return -l.getParagraphDirection(line);
+        case ALIGN_LEFT: return 1;
+        case ALIGN_RIGHT: return -1;
+        default: return 0;
+        }
+    }
+    /** A text without a cursor: to where its first line begins, or to its last line where it lies at the bottom. */
+    private boolean bringTextIntoView() {
+        Layout l = shownLayout();
+        if (l == null) return false;
+        boolean bottom = (mGravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;
+        int line = bottom ? l.getLineCount() - 1 : 0, hspace = textWidth(), vspace = textHeight(), ht = l.getHeight(), side = side(l, line);
+        int left = (int) Math.floor(l.getLineLeft(line)), right = (int) Math.ceil(l.getLineRight(line)), x;
+        if (side < 0) x = right - hspace;
+        else if (side == 0 && right - left < hspace) x = (right + left) / 2 - hspace / 2;
+        else x = left;
+        int y = bottom && ht >= vspace ? ht - vspace : 0;
+        if (x == getScrollX() && y == getScrollY()) return false;
+        scrollTo(x, y);
+        return true;
+    }
+    /** The view, and what it is in, scrolled as little as shows this place of the text, with half a line's room round it where there is any. */
+    public boolean bringPointIntoView(int offset) { return bringPointIntoView(offset, false); }
+    /** `anyway`: the views round it are asked though the focus is not here. */
+    public boolean bringPointIntoView(int offset, boolean anyway) {
+        if (isLayoutRequested()) { mDeferScroll = offset; return false; }
+        Layout l = shownLayout();
+        if (l == null) return false;
+        final int line = l.getLineForOffset(offset), side = side(l, line);
+        final int x = (int) l.getPrimaryHorizontal(offset, side > 0), top = l.getLineTop(line), bottom = l.getLineTop(line + 1), ht = l.getHeight();
+        final int hspace = textWidth(), vspace = textHeight();
+        final int left = (int) Math.floor(l.getLineLeft(line));
+        int right = (int) Math.ceil(l.getLineRight(line));
+        /* (Spaces that hang over a line's end are nothing to scroll to.) */
+        if (!mHorizontallyScrolling && right - left > hspace && right > x) right = Math.max(x, left + hspace);
+        final int vroom = Math.min((bottom - top) / 2, vspace / 4), hroom = Math.min((bottom - top) / 2, hspace / 4);
+        int hs = getScrollX(), vs = getScrollY();
+        if (top - vs < vroom) vs = top - vroom;
+        if (bottom - vs > vspace - vroom) vs = bottom - (vspace - vroom);
+        if (ht - vs < vspace) vs = ht - vspace;
+        if (vs < 0) vs = 0;
+        if (side != 0) {
+            if (x - hs < hroom) hs = x - hroom;
+            if (x - hs > hspace - hroom) hs = x - (hspace - hroom);
+            /* (No empty space at the end while there is text to show, and none at the edge the line keeps at all.) */
+            if (side < 0) { if (left > hs) hs = left; if (right - hs < hspace) hs = right - hspace; }
+            else { if (right - hs < hspace) hs = right - hspace; if (left > hs) hs = left; }
+        } else if (right - left <= hspace) hs = left - (hspace - (right - left)) / 2;
+        else if (x > right - hroom) hs = right - hspace;
+        else if (x < left + hroom) hs = left;
+        else if (left > hs) hs = left;
+        else if (right < hs + hspace) hs = right - hspace;
+        else {
+            if (x - hs < hroom) hs = x - hroom;
+            if (x - hs > hspace - hroom) hs = x - (hspace - hroom);
+        }
+        boolean changed = hs != getScrollX() || vs != getScrollY();
+        if (changed) {
+            int dx = hs - getScrollX(), dy = vs - getScrollY();
+            if (mScroller == null) scrollTo(hs, vs);
+            else {
+                if (android.view.animation.AnimationUtils.currentAnimationTimeMillis() - mLastScroll > 250) {
+                    mScroller.startScroll(getScrollX(), getScrollY(), dx, dy);
+                    invalidate();
+                } else {
+                    if (!mScroller.isFinished()) mScroller.abortAnimation();
+                    scrollBy(dx, dy);
+                }
+                mLastScroll = android.view.animation.AnimationUtils.currentAnimationTimeMillis();
+            }
+        }
+        if (anyway || isFocused()) {
+            Rect r = new Rect(x - 2, top, x + 2, bottom);
+            /* (With the paddings above the first line and below the last.) */
+            r.offset(getCompoundPaddingLeft(), getExtendedPaddingTop() + ((mGravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.TOP ? verticalOffset() : 0));
+            if (line == 0) r.top -= getExtendedPaddingTop();
+            if (line == l.getLineCount() - 1) r.bottom += getExtendedPaddingBottom();
+            changed |= requestRectangleOnScreen(r);
+        }
+        return changed;
+    }
+    /** The cursor put to the nearest place that is seen, where a finger has scrolled it away. */
+    public boolean moveCursorToVisibleOffset() {
+        Layout l = currentLayout();
+        int at = getSelectionStart();
+        if (!(mText instanceof Spannable) || l == null || at < 0 || at != getSelectionEnd()) return false;
+        int line = l.getLineForOffset(at), top = l.getLineTop(line), bottom = l.getLineTop(line + 1), vspace = textHeight(), room = Math.min((bottom - top) / 2, vspace / 4);
+        int vs = getScrollY(), hs = getScrollX();
+        if (top < vs + room) line = l.getLineForVertical(vs + room + (bottom - top));
+        else if (bottom > vspace + vs - room) line = l.getLineForVertical(vspace + vs - room - (bottom - top));
+        int a = l.getOffsetForHorizontal(line, hs), b = l.getOffsetForHorizontal(line, textWidth() + hs);
+        int to = Math.max(Math.min(a, b), Math.min(Math.max(a, b), at));
+        if (to == at) return false;
+        Selection.setSelection((Spannable) mText, to);
+        return true;
+    }
+    public void setScroller(Scroller s) { mScroller = s; }
+    @Override public void computeScroll() {
+        if (mScroller == null || !mScroller.computeScrollOffset()) return;
+        scrollTo(mScroller.getCurrX(), mScroller.getCurrY());
+        postInvalidate();
+    }
+    @Override protected int computeHorizontalScrollRange() {
+        Layout l = currentLayout();
+        if (l == null) return super.computeHorizontalScrollRange();
+        return mSingleLine && (Gravity.getAbsoluteGravity(mGravity, 0) & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.LEFT ? (int) l.getLineWidth(0) : l.getWidth();
+    }
+    @Override protected int computeVerticalScrollRange() { Layout l = currentLayout(); return l != null ? l.getHeight() : super.computeVerticalScrollRange(); }
+    @Override protected int computeVerticalScrollExtent() { return getHeight() - getCompoundPaddingTop() - getCompoundPaddingBottom(); }
+    public final boolean getHorizontallyScrolling() { return mHorizontallyScrolling; }
+    /** Where the cursor or the selection is, for what is looked for from here, and for the window that goes up above the keyboard. */
+    @Override public void getFocusedRect(Rect r) {
+        Layout l = currentLayout();
+        int s = getSelectionStart(), e = getSelectionEnd();
+        if (l == null || e < 0) { super.getFocusedRect(r); return; }
+        if (s < 0 || s >= e) {
+            int line = l.getLineForOffset(e), x = (int) l.getPrimaryHorizontal(e);
+            r.set(x - 2, l.getLineTop(line), x + 2, l.getLineBottom(line));
+        } else {
+            int first = l.getLineForOffset(s), last = l.getLineForOffset(e);
+            if (first == last) r.set((int) l.getPrimaryHorizontal(s), l.getLineTop(first), (int) l.getPrimaryHorizontal(e), l.getLineBottom(first));
+            else r.set(-1, l.getLineTop(first), l.getWidth() + 1, l.getLineBottom(last));
+        }
+        r.offset(getCompoundPaddingLeft(), getExtendedPaddingTop() + ((mGravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.TOP ? verticalOffset() : 0));
+        r.bottom += getExtendedPaddingBottom();
+    }
+    @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        if (mMovement != null && mText instanceof Spannable && currentLayout() != null) {
+            try { if (mMovement.onGenericMotionEvent(this, (Spannable) mText, e)) return true; }
+            catch (AbstractMethodError old) { /* (a movement method older than Android 3.1's) */ }
+        }
+        return super.onGenericMotionEvent(e);
     }
     private int mHintLayoutWidth;           /* what mHintLayout was made for */
     /** How high the view is for a layout: its lines, no more (`cap`) and no fewer than are asked for, and at least the drawables beside them. */
@@ -999,7 +1192,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 int top = mLayout.getLineTop(line), bottom = mLayout.getLineBottom(line);
                 mHighlightPaint.setColor(mCursorColor != null ? mCursorColor.getDefaultColor() : accentColor());
                 float cw = Math.max(2, getResources().getDisplayMetrics().density * 2);
-                c.drawRect(x - cw / 2, top, x + cw / 2, bottom, mHighlightPaint);
+                /* (Within the view, whole, at either end of what it shows: as Android's Editor.clampHorizontalPosition.) */
+                float at = Math.max(0, x - cw / 2);
+                if (at - sx >= hspace - cw) at = Math.max(sx, hspace + sx - cw); else if (Math.abs(at - sx) <= 1) at = sx;
+                c.drawRect(at, top, at + cw, bottom, mHighlightPaint);
             }
             postInvalidateDelayed(500 - (t % 500));
         }
@@ -1014,7 +1210,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (getContext().getTheme().resolveAttribute(android.R.attr.colorAccent, v, true) && v.type >= TypedValue.TYPE_FIRST_INT) return v.data;
         return 0xFF1A73E8;
     }
-    public boolean onPreDraw() { return true; }
 
     // ---- editing
     @Override public boolean onCheckIsTextEditor() { return mInputType != EditorInfo.TYPE_NULL && mText instanceof Editable; }
@@ -1405,7 +1600,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         });
     }
     @Override protected void onScrollChanged(int l, int t, int ol, int ot) { super.onScrollChanged(l, t, ol, ot); if (mTextActionMode != null) mTextActionMode.invalidateContentRect(); }
-    @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); stopTextActionModeKeepingSelection(); }
+    @Override protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (mPreDrawRegistered) { getViewTreeObserver().removeOnPreDrawListener(this); mPreDrawDetached = true; }
+        stopTextActionModeKeepingSelection();
+    }
     /** The back key ends them before the keyboard or the activity hears of it. */
     @Override public boolean onKeyPreIme(int code, KeyEvent e) { return code == KeyEvent.KEYCODE_BACK && handleBackInTextActionModeIfNeeded(e) || super.onKeyPreIme(code, e); }
     public boolean handleBackInTextActionModeIfNeeded(KeyEvent e) {
@@ -1510,8 +1709,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public static int getTextColor(Context c, TypedArray a, int def) { return def; }
     public void setRawTextSizeMegler(float s) { setRawTextSize(s); }
     public int getMarqueeRepeatLimit() { return 0; }
-    public boolean bringPointIntoView(int offset) { return false; }
-    public boolean moveCursorToVisibleOffset() { return false; }
     public void clearComposingText() {}
     public boolean isSuggestionsEnabled() { return false; }
     public void setTextClassifier(android.view.textclassifier.TextClassifier c) {}
@@ -1545,7 +1742,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public static android.content.res.ColorStateList getTextColors(android.content.Context p0, android.content.res.TypedArray p1) { return null; }
     public static void preloadFontCache() {}
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
-    public boolean bringPointIntoView(int p0, boolean p1) { return false; }
     public boolean canRedo() { return false; }
     public boolean canRequestAutofill() { return false; }
     public boolean canUndo() { return false; }
@@ -1567,7 +1763,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getFocusedSearchResultIndex() { return (megler.Fill.get(meglerFill, "FocusedSearchResultIndex") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultIndex") : 0); }
     public android.text.Highlights getHighlights() { return (android.text.Highlights) megler.Fill.get(meglerFill, "Highlights"); }
     public int getHorizontalOffsetForDrawables() { return 0; }
-    public boolean getHorizontallyScrolling() { return false; }
     public android.os.LocaleList getImeHintLocales() { return null; }
     public java.lang.CharSequence getIterableTextForAccessibility() { return null; }
     protected float getLeftFadingEdgeStrength() { return 0f; }
@@ -1615,7 +1810,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void onCommitCorrection(android.view.inputmethod.CorrectionInfo p0) {}
     protected void onCreateContextMenu(android.view.ContextMenu p0) {}
     public void onCreateViewTranslationRequest(int[] p0, java.util.function.Consumer p1) {}
-    protected void onDetachedFromWindowInternal() {}
     public void onInitializeAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}
     public void onInputConnectionClosedInternal() {}
@@ -1653,7 +1847,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setInputExtras(int p0) {}
     public void setLocalePreferredLineHeightForMinimumUsed(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "LocalePreferredLineHeightForMinimumUsed", Boolean.valueOf(p0)); }
     public void setMinimumFontMetrics(android.graphics.Paint.FontMetrics p0) { meglerFill = megler.Fill.put(meglerFill, "MinimumFontMetrics", p0); }
-    public void setScroller(android.widget.Scroller p0) {}
     public void setSearchResultHighlightColor(int p0) { meglerFill = megler.Fill.put(meglerFill, "SearchResultHighlightColor", Integer.valueOf(p0)); }
     public void setSearchResultHighlights(int[] p0) { meglerFill = megler.Fill.put(meglerFill, "SearchResultHighlights", p0); }
     public void setShiftDrawingOffsetForStartOverhang(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "ShiftDrawingOffsetForStartOverhang", Boolean.valueOf(p0)); }

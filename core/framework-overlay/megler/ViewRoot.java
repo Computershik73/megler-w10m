@@ -250,8 +250,9 @@ public final class ViewRoot implements ViewParent {
 
     /**
      * adjustPan: how far the window is moved up so that the focused view is above the keyboard -- as far as brings its bottom
-     * edge to the keyboard's top, no further than brings its top edge to the screen's top -- or 0. Asked at every frame, since
-     * the focus can move without a layout.
+     * edge to the keyboard's top, no further than brings its top edge to the screen's top -- or 0; and in a field that is higher
+     * than what is left of the screen, as far as its cursor asks (View.getFocusedRect). Asked at every frame, since the focus
+     * can move without a layout.
      */
     private void updatePan() {
         int pan = 0;
@@ -259,7 +260,14 @@ public final class ViewRoot implements ViewParent {
             int[] at = new int[2];
             mFocused.getLocationInWindow(at);
             int top = mLaidY + at[1], bottom = top + mFocused.getHeight(), visible = screenH() - sImeBottom;
-            if (bottom > visible) pan = Math.max(0, Math.min(bottom - visible, top));
+            if (bottom > visible) {
+                pan = Math.max(0, Math.min(bottom - visible, top));
+                Rect r = new Rect();
+                mFocused.getFocusedRect(r);
+                r.offset(-mFocused.getScrollX(), top - mFocused.getScrollY());
+                if (r.bottom - pan > visible) pan = r.bottom - visible;
+                if (r.top - pan < 0) pan = Math.max(0, r.top);
+            }
         }
         if (pan != mPan) {
             mPan = pan;
