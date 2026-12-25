@@ -18793,7 +18793,7 @@ public class Main extends Activity {
             android.widget.Button[] b = new android.widget.Button[3];
             for (int i = 0; i < b.length; i++) {
                 b[i] = new android.widget.Button(this);
-                b[i].setFocusable(true);
+                b[i].setFocusableInTouchMode(true);         /* (a view in no window is in the touch mode, as on Android) */
                 root.addView(b[i], new android.widget.LinearLayout.LayoutParams(200, 50));
             }
             root.measure(android.view.View.MeasureSpec.makeMeasureSpec(200, android.view.View.MeasureSpec.EXACTLY),
@@ -18865,6 +18865,7 @@ public class Main extends Activity {
         step("bitmap-copies", () -> (detail = Bitmaps.all(this)).isEmpty());
         step("drawable-paints", () -> (detail = DrawablePaints.all(this)).isEmpty());
         step("text-moves", () -> (detail = TextMoves.all(this)).isEmpty());
+        step("focus-rules", () -> (detail = Focus.all(this)).isEmpty());
     }
 
     /*

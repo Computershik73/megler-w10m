@@ -298,7 +298,26 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         setText(text, bt);
         if (hint != null) setHint(hint);
         updateTextColors();
-        if (bt == BufferType.EDITABLE || mTextIsSelectable) { setFocusable(true); setFocusableInTouchMode(true); setClickable(true); setLongClickable(true); }
+        if (mTextIsSelectable && bt != BufferType.EDITABLE) { setFocusableInTouchMode(true); setFocusable(FOCUSABLE_AUTO); }
+        /* As Android's: a text that can be typed into, or that something moves in, can be clicked; but what the layout or the style says of that stands,
+           and what it says of the focus whatever it says of the focus in the touch mode -- an EditText with focusable="false" (a field that opens a
+           list or a calendar) takes none, and brings no keyboard. It did here. */
+        boolean moves = mMovement != null || mKeyListener != null, click = moves || isClickable(), longClick = moves || isLongClickable();
+        int focusable = getFocusable();
+        TypedArray own = c.obtainStyledAttributes(attrs, megler.S.View, defStyleAttr, defStyleRes);
+        for (int i = 0, n = own.getIndexCount(); i < n; i++) {
+            int at = own.getIndex(i);
+            if (at == megler.S.View_clickable) click = own.getBoolean(at, click);
+            else if (at == megler.S.View_longClickable) longClick = own.getBoolean(at, longClick);
+            else if (at == megler.S.View_focusable) {
+                android.util.TypedValue v = own.peekValue(at);
+                if (v != null) focusable = v.type != android.util.TypedValue.TYPE_INT_BOOLEAN ? v.data : v.data != 0 ? FOCUSABLE : NOT_FOCUSABLE;
+            }
+        }
+        own.recycle();
+        if (focusable != getFocusable()) setFocusable(focusable);
+        setClickable(click);
+        setLongClickable(longClick);
     }
     private void setTypefaceFromAttrs(String family, int typefaceIndex, int style, int weight) {
         Typeface tf = null;
@@ -562,9 +581,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             // As Android's: a text that has spans already keeps its cursor or selection, and a text that nothing moves in and nobody types
             // into is no button (fixFocusableAndClickableSettings): the taps it would take are its row's.
             if (m != null && !(mText instanceof Spannable)) setText(mText, BufferType.SPANNABLE);
-            boolean takes = m != null || mKeyListener != null;
-            setFocusable(takes); setClickable(takes); setLongClickable(takes);
+            fixFocusableAndClickableSettings();
         }
+    }
+    private void fixFocusableAndClickableSettings() {
+        boolean takes = mMovement != null || mKeyListener != null;
+        setFocusable(takes ? FOCUSABLE : FOCUSABLE_AUTO);
+        setClickable(takes);
+        setLongClickable(takes);
     }
     public final MovementMethod getMovementMethod() { return mMovement; }
     public final void setLinksClickable(boolean w) { mLinksClickable = w; }
@@ -572,14 +596,28 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public final void setAutoLinkMask(int m) { mAutoLinkMask = m; }
     public final int getAutoLinkMask() { return mAutoLinkMask; }
     public android.text.style.URLSpan[] getUrls() { return mText instanceof Spanned ? ((Spanned) mText).getSpans(0, mText.length(), android.text.style.URLSpan.class) : new android.text.style.URLSpan[0]; }
-    public void setKeyListener(KeyListener k) { mKeyListener = k; if (k != null && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE); if (k != null) { mInputType = k.getInputType(); setFocusable(true); setFocusableInTouchMode(true); } else mInputType = EditorInfo.TYPE_NULL; }
+    public void setKeyListener(KeyListener k) {
+        mKeyListener = k;
+        if (k != null && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE);
+        fixFocusableAndClickableSettings();
+        mInputType = k != null ? k.getInputType() : EditorInfo.TYPE_NULL;
+    }
     public final KeyListener getKeyListener() { return mKeyListener; }
     public void setFilters(InputFilter[] f) { mFilters = f == null ? new InputFilter[0] : f; if (mText instanceof Editable) ((Editable) mText).setFilters(mFilters); }
     public InputFilter[] getFilters() { return mFilters; }
     /* Nothing changes when the view already is, or is not, selectable, as on Android (its Editor's flag is compared first):
        Viber's boxes of an activation code, EditTexts, are each told setTextIsSelectable(false), which left them neither
        focusable nor clickable -- a tap of one took no focus and brought no keyboard. */
-    public void setTextIsSelectable(boolean s) { if (s == mTextIsSelectable) return; mTextIsSelectable = s; setFocusableInTouchMode(s); setFocusable(s); setClickable(s); setLongClickable(s); if (s) { setMovementMethod(ArrowKeyMovementMethod.getInstance()); setText(mText, BufferType.SPANNABLE); } }
+    public void setTextIsSelectable(boolean s) {
+        if (s == mTextIsSelectable) return;
+        mTextIsSelectable = s;
+        setFocusableInTouchMode(s);
+        setFocusable(FOCUSABLE_AUTO);
+        setClickable(s);
+        setLongClickable(s);
+        setMovementMethod(s ? ArrowKeyMovementMethod.getInstance() : null);
+        setText(mText, s ? BufferType.SPANNABLE : BufferType.NORMAL);
+    }
     public boolean isTextSelectable() { return mTextIsSelectable; }
     public boolean isTextEditable() { return mText instanceof Editable && onCheckIsTextEditor() && isEnabled(); }
     public void setFreezesText(boolean f) { mFreezesText = f; }
@@ -1088,7 +1126,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean onTextContextMenuItem(int id) {
         int s = Math.max(0, Math.min(getSelectionStart(), getSelectionEnd()));
         int e = Math.max(0, Math.max(getSelectionStart(), getSelectionEnd()));
-        if (id == android.R.id.selectAll && canSelectAllText()) {
+        if (id == android.R.id.selectAll && canSelectText()) {
             selectAll();
         } else if (id == android.R.id.copy && canCopy() || id == android.R.id.cut && canCut()) {
             clipboard().setPrimaryClip(android.content.ClipData.newPlainText(null, mText.subSequence(s, e).toString()));
@@ -1108,19 +1146,24 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         return true;
     }
     @Override public boolean onKeyShortcut(int code, KeyEvent e) {
-        if (e.hasModifiers(KeyEvent.META_CTRL_ON)) {
-            switch (code) {
-            case KeyEvent.KEYCODE_A: code = android.R.id.selectAll; break;
-            case KeyEvent.KEYCODE_C: code = android.R.id.copy; break;
-            case KeyEvent.KEYCODE_X: code = android.R.id.cut; break;
-            case KeyEvent.KEYCODE_V: code = android.R.id.paste; break;
-            default: return super.onKeyShortcut(code, e);
-            }
-            // Consume even an unavailable operation: an empty clipboard must never type "v".
-            if (e.getAction() == KeyEvent.ACTION_DOWN) onTextContextMenuItem(code);
-            return true;
+        /* (What the text cannot do now is the window's to look at, whose menu may have the same shortcut.) */
+        if (e.hasModifiers(KeyEvent.META_CTRL_ON)) switch (code) {
+            case KeyEvent.KEYCODE_A: if (canSelectText()) return onTextContextMenuItem(android.R.id.selectAll); break;
+            case KeyEvent.KEYCODE_Z: if (canUndo()) return onTextContextMenuItem(android.R.id.undo); break;
+            case KeyEvent.KEYCODE_X: if (canCut()) return onTextContextMenuItem(android.R.id.cut); break;
+            case KeyEvent.KEYCODE_C: if (canCopy()) return onTextContextMenuItem(android.R.id.copy); break;
+            case KeyEvent.KEYCODE_V: if (canPaste()) return onTextContextMenuItem(android.R.id.paste); break;
+            case KeyEvent.KEYCODE_Y: if (canRedo()) return onTextContextMenuItem(android.R.id.redo); break;
+            default: break;
+        } else if (e.hasModifiers(KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON)) switch (code) {
+            case KeyEvent.KEYCODE_Z: if (canRedo()) return onTextContextMenuItem(android.R.id.redo); break;
+            case KeyEvent.KEYCODE_V: if (canPaste()) return onTextContextMenuItem(android.R.id.pasteAsPlainText); break;
+            default: break;
         }
         return super.onKeyShortcut(code, e);
+    }
+    private boolean canSelectText() {
+        return mText.length() != 0 && mText instanceof Spannable && isEnabled() && mMovement != null && mMovement.canSelectArbitrarily() && (mTextIsSelectable || isTextEditable());
     }
     /*
      * The keys, as Android's TextView takes them (doKeyDown, onKeyUp). First those that ask something of the text as a whole: an editor's action,
@@ -1135,8 +1178,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (!isEnabled()) return false;
         boolean first = e.getRepeatCount() == 0 && !KeyEvent.isModifierKey(code), plain = e.hasNoModifiers(), shift = e.hasModifiers(KeyEvent.META_SHIFT_ON);
         if (first) mKeyMoved = false;
-        // (The window asks no view for its shortcuts here, so the text does itself.)
-        if (e.isCtrlPressed() && onKeyShortcut(code, e)) return true;
         switch (code) {
         case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER:
             if (!plain) break;
@@ -1515,7 +1556,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public android.view.inputmethod.CursorAnchorInfo getCursorAnchorInfo(int p0, android.view.inputmethod.CursorAnchorInfo.Builder p1, android.graphics.Matrix p2) { return null; }
     protected int getFadeHeight(boolean p0) { return 0; }
     protected int getFadeTop(boolean p0) { return 0; }
-    public void getFocusedRect(android.graphics.Rect p0) {}
     public int getFocusedSearchResultHighlightColor() { return (megler.Fill.get(meglerFill, "FocusedSearchResultHighlightColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultHighlightColor") : 0); }
     public int getFocusedSearchResultIndex() { return (megler.Fill.get(meglerFill, "FocusedSearchResultIndex") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultIndex") : 0); }
     public android.text.Highlights getHighlights() { return (android.text.Highlights) megler.Fill.get(meglerFill, "Highlights"); }

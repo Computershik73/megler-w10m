@@ -112,7 +112,7 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
         if (mWindow.superDispatchKeyEvent(e)) return true;
         return e.dispatch(this, mDecor != null ? mDecor.getKeyDispatcherState() : null, this);
     }
-    public boolean dispatchKeyShortcutEvent(KeyEvent e) { return onKeyShortcut(e.getKeyCode(), e); }
+    public boolean dispatchKeyShortcutEvent(KeyEvent e) { return mWindow.superDispatchKeyShortcutEvent(e) || onKeyShortcut(e.getKeyCode(), e); }
     public boolean dispatchTouchEvent(MotionEvent e) { if (mWindow.superDispatchTouchEvent(e)) return true; return onTouchEvent(e); }
     public boolean dispatchTrackballEvent(MotionEvent e) { return onTrackballEvent(e); }
     public boolean dispatchGenericMotionEvent(MotionEvent e) { if (mWindow.superDispatchGenericMotionEvent(e)) return true; return onGenericMotionEvent(e); }

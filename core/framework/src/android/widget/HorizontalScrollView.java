@@ -174,9 +174,95 @@ public class HorizontalScrollView extends FrameLayout {
         awakenScrollBars();
     }
     private int getScrollRange() { int r = 0; if (getChildCount() > 0) r = Math.max(0, getChildAt(0).getWidth() - (getWidth() - mPaddingLeft - mPaddingRight)); return r; }
-    public boolean pageScroll(int direction) { int width = getWidth(); doScrollX(direction == View.FOCUS_RIGHT ? Math.min(width, getScrollRange() - mScrollX) : -Math.min(width, mScrollX)); return true; }
-    public boolean fullScroll(int direction) { doScrollX(direction == View.FOCUS_RIGHT ? getScrollRange() - mScrollX : -mScrollX); return true; }
-    public boolean arrowScroll(int direction) { int d = getMaxScrollAmount(); doScrollX(direction == View.FOCUS_RIGHT ? Math.min(d, getScrollRange() - mScrollX) : -Math.min(d, mScrollX)); return true; }
+    /* The keys, as ScrollView's, sideways: the left and right arrows, with Alt all the way, and Space for a page. */
+    @Override public boolean dispatchKeyEvent(KeyEvent e) { return super.dispatchKeyEvent(e) || executeKeyEvent(e); }
+    private boolean canScroll() { return getChildCount() > 0 && getWidth() < getChildAt(0).getWidth() + mPaddingLeft + mPaddingRight; }
+    public boolean executeKeyEvent(KeyEvent e) {
+        if (!canScroll()) {
+            if (!isFocused()) return false;
+            View next = FocusFinder.getInstance().findNextFocus(this, null, View.FOCUS_RIGHT);
+            return next != null && next != this && next.requestFocus(View.FOCUS_RIGHT);
+        }
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return false;
+        switch (e.getKeyCode()) {
+        case KeyEvent.KEYCODE_DPAD_LEFT: return e.isAltPressed() ? fullScroll(View.FOCUS_LEFT) : arrowScroll(View.FOCUS_LEFT);
+        case KeyEvent.KEYCODE_DPAD_RIGHT: return e.isAltPressed() ? fullScroll(View.FOCUS_RIGHT) : arrowScroll(View.FOCUS_RIGHT);
+        case KeyEvent.KEYCODE_SPACE: pageScroll(e.isShiftPressed() ? View.FOCUS_LEFT : View.FOCUS_RIGHT); return false;
+        default: return false;
+        }
+    }
+    public boolean pageScroll(int direction) {
+        int width = getWidth(), left;
+        if (direction == View.FOCUS_RIGHT) {
+            left = getScrollX() + width;
+            if (getChildCount() > 0 && left + width > getChildAt(0).getRight()) left = getChildAt(0).getRight() - width;
+        } else left = Math.max(0, getScrollX() - width);
+        return scrollAndFocus(direction, left, left + width);
+    }
+    public boolean fullScroll(int direction) {
+        int width = getWidth(), left = direction == View.FOCUS_RIGHT && getChildCount() > 0 ? getChildAt(0).getRight() - width : 0;
+        return scrollAndFocus(direction, left, left + width);
+    }
+    private boolean scrollAndFocus(int direction, int left, int right) {
+        int width = getWidth(), containerLeft = getScrollX(), containerRight = containerLeft + width;
+        boolean back = direction == View.FOCUS_LEFT, there = left >= containerLeft && right <= containerRight;
+        View next = focusableWithin(back, left, right);
+        if (next == null) next = this;
+        if (!there) doScrollX(back ? left - containerLeft : right - containerRight);
+        if (next != findFocus()) next.requestFocus(direction);
+        return !there;
+    }
+    /* What can have the focus between left and right: the first of it, or the last, but one that is wholly there before one that is not. */
+    private View focusableWithin(boolean first, int left, int right) {
+        View best = null;
+        boolean bestWhole = false;
+        for (View v : getFocusables(View.FOCUS_FORWARD)) {
+            int l = v.getLeft(), r = v.getRight();
+            if (left >= r || l >= right) continue;
+            boolean whole = left < l && r < right;
+            boolean nearer = best != null && (first ? l < best.getLeft() : r > best.getRight());
+            if (best == null || whole && !bestWhole || whole == bestWhole && nearer) { best = v; bestWhole = whole; }
+        }
+        return best;
+    }
+    private boolean isWithinDeltaOfScreen(View descendant, int delta) {
+        descendant.getDrawingRect(mTempRect);
+        offsetDescendantRectToMyCoords(descendant, mTempRect);
+        return mTempRect.right + delta >= getScrollX() && mTempRect.left - delta <= getScrollX() + getWidth();
+    }
+    /* (Not to a view that is not in sight: that would scroll there. The scroll view itself has the focus then.) */
+    @Override protected boolean onRequestFocusInDescendants(int direction, Rect prev) {
+        if (direction == View.FOCUS_FORWARD) direction = View.FOCUS_RIGHT;
+        else if (direction == View.FOCUS_BACKWARD) direction = View.FOCUS_LEFT;
+        FocusFinder f = FocusFinder.getInstance();
+        View next = prev == null ? f.findNextFocus(this, null, direction) : f.findNextFocusFromRect(this, prev, direction);
+        return next != null && isWithinDeltaOfScreen(next, 0) && next.requestFocus(direction, prev);
+    }
+    public boolean arrowScroll(int direction) {
+        View had = findFocus();
+        if (had == this) had = null;
+        View next = FocusFinder.getInstance().findNextFocus(this, had, direction);
+        if (next != null && isWithinDeltaOfScreen(next, getMaxScrollAmount())) {
+            next.getDrawingRect(mTempRect);
+            offsetDescendantRectToMyCoords(next, mTempRect);
+            doScrollX(computeScrollDeltaToGetChildRectOnScreen(mTempRect));
+            next.requestFocus(direction);
+        } else {
+            int delta = getMaxScrollAmount();
+            if (direction == View.FOCUS_LEFT) delta = -Math.min(delta, getScrollX());
+            else if (getChildCount() > 0) delta = Math.min(delta, getChildAt(0).getRight() - (getScrollX() + getWidth()));
+            if (delta == 0) return false;
+            doScrollX(delta);
+        }
+        if (had != null && had.isFocused() && !isWithinDeltaOfScreen(had, 0)) {
+            /* (The view that had it has been scrolled away: the scroll view has it now, and not another view of it.) */
+            int how = getDescendantFocusability();
+            setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+            requestFocus();
+            setDescendantFocusability(how);
+        }
+        return true;
+    }
     private void doScrollX(int delta) { if (delta != 0) { if (mSmoothScrollingEnabled) smoothScrollBy(delta, 0); else scrollBy(delta, 0); } }
     public final void smoothScrollBy(int dx, int dy) {
         if (getChildCount() == 0) return;
@@ -256,7 +342,6 @@ public class HorizontalScrollView extends FrameLayout {
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
-    public boolean executeKeyEvent(android.view.KeyEvent p0) { return false; }
     public int getLeftEdgeEffectColor() { return (megler.Fill.get(meglerFill, "LeftEdgeEffectColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "LeftEdgeEffectColor") : 0); }
     protected float getLeftFadingEdgeStrength() { return 0f; }
     public int getRightEdgeEffectColor() { return (megler.Fill.get(meglerFill, "RightEdgeEffectColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "RightEdgeEffectColor") : 0); }

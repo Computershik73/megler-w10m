@@ -74,8 +74,8 @@ public class Main extends Activity {
     private static void shortcut(TextView view, int code) {
         long now = SystemClock.uptimeMillis();
         for (int action : new int[] {KeyEvent.ACTION_DOWN, KeyEvent.ACTION_UP}) {
-            view.dispatchKeyEvent(new KeyEvent(now, now, action, code, 0,
-                    KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON));
+            KeyEvent key = new KeyEvent(now, now, action, code, 0, KeyEvent.META_CTRL_ON | KeyEvent.META_CTRL_LEFT_ON);
+            if (!view.dispatchKeyEvent(key) && action == KeyEvent.ACTION_DOWN) view.dispatchKeyShortcutEvent(key);
         }
     }
 }

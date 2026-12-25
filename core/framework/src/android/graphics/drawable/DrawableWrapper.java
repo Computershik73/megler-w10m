@@ -19,6 +19,7 @@ public class DrawableWrapper extends Drawable implements Drawable.Callback {
     @Override public void setTintList(android.content.res.ColorStateList t) { if (mDrawable != null) mDrawable.setTintList(t); }
     @Override public void setTintBlendMode(BlendMode m) { if (mDrawable != null) mDrawable.setTintBlendMode(m); }
     @Override public boolean isStateful() { return mDrawable != null && mDrawable.isStateful(); }
+    @Override public boolean hasFocusStateSpecified() { return mDrawable != null && mDrawable.hasFocusStateSpecified(); }
     @Override protected boolean onStateChange(int[] s) { return mDrawable != null && mDrawable.setState(s); }
     @Override protected boolean onLevelChange(int l) { return mDrawable != null && mDrawable.setLevel(l); }
     public void invalidateDrawable(Drawable who) { invalidateSelf(); }

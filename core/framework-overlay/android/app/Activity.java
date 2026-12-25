@@ -869,7 +869,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         View decor = w.peekDecorView();
         return e.dispatch(this, decor != null ? decor.getKeyDispatcherState() : null, this);
     }
-    public boolean dispatchKeyShortcutEvent(KeyEvent e) { return onKeyShortcut(e.getKeyCode(), e); }
+    public boolean dispatchKeyShortcutEvent(KeyEvent e) {
+        onUserInteraction();
+        return getWindow().superDispatchKeyShortcutEvent(e) || onKeyShortcut(e.getKeyCode(), e);
+    }
     public boolean dispatchTouchEvent(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) onUserInteraction();
         if (getWindow().superDispatchTouchEvent(e)) return true;
@@ -894,7 +897,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         return false;
     }
     public boolean onKeyMultiple(int code, int n, KeyEvent e) { return false; }
-    public boolean onKeyShortcut(int code, KeyEvent e) { return false; }
+    public boolean onKeyShortcut(int code, KeyEvent e) {
+        android.app.ActionBar bar = getActionBar();
+        return bar != null && bar.onKeyShortcut(code, e);
+    }
     public void onBackPressed() {
         if (mActionBar != null && mActionBar.collapseActionView()) return;
         if (mFragments != null && mFragments.popBackStackImmediate()) return;

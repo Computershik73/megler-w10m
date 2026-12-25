@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What the focus goes through in the steps of Focus.java: a toolbar, which is a group for the keyboard and shut to Tab; a row, whose
+     second view names the one after it; a field; a group nothing in which can have the focus; the one that has it first; and two views, one
+     of which is focusable for being clickable and the other not at all. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:id="@+id/focus_page" android:layout_width="300px" android:layout_height="240px" android:orientation="vertical">
+    <LinearLayout android:id="@+id/focus_bar" android:layout_width="300px" android:layout_height="40px" android:keyboardNavigationCluster="true" android:touchscreenBlocksFocus="true">
+        <View android:id="@+id/focus_up" android:layout_width="40px" android:layout_height="40px" android:clickable="true"/>
+        <View android:id="@+id/focus_menu" android:layout_width="40px" android:layout_height="40px" android:clickable="true"/>
+    </LinearLayout>
+    <LinearLayout android:id="@+id/focus_row" android:layout_width="300px" android:layout_height="40px">
+        <View android:id="@+id/focus_a" android:layout_width="100px" android:layout_height="40px" android:clickable="true"/>
+        <View android:id="@+id/focus_b" android:layout_width="100px" android:layout_height="40px" android:clickable="true" android:nextFocusForward="@+id/focus_e"/>
+    </LinearLayout>
+    <EditText android:id="@+id/focus_field" android:layout_width="200px" android:layout_height="40px" android:padding="0px" android:background="@null" android:inputType="text"/>
+    <FrameLayout android:layout_width="300px" android:layout_height="40px" android:descendantFocusability="blocksDescendants">
+        <View android:id="@+id/focus_d" android:layout_width="100px" android:layout_height="40px" android:clickable="true"/>
+    </FrameLayout>
+    <View android:id="@id/focus_e" android:layout_width="100px" android:layout_height="40px" android:clickable="true" android:focusedByDefault="true"/>
+    <LinearLayout android:layout_width="300px" android:layout_height="40px">
+        <View android:id="@+id/focus_f" android:layout_width="100px" android:layout_height="40px" android:clickable="true" android:focusable="auto"/>
+        <View android:id="@+id/focus_g" android:layout_width="100px" android:layout_height="40px" android:clickable="true" android:focusable="false"/>
+    </LinearLayout>
+</LinearLayout>

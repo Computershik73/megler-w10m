@@ -758,7 +758,13 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public int getBottomEdgeEffectColor() { return 0; }
     protected int getBottomPaddingOffset() { return 0; }
     protected android.view.ContextMenu.ContextMenuInfo getContextMenuInfo() { return null; }
-    public void getFocusedRect(android.graphics.Rect p0) {}
+    /** The selected row's, in the list's coordinates (Android's). */
+    @Override public void getFocusedRect(android.graphics.Rect r) {
+        View v = getSelectedView();
+        if (v == null || v.getParent() != this) { super.getFocusedRect(r); return; }
+        v.getFocusedRect(r);
+        offsetDescendantRectToMyCoords(v, r);
+    }
     protected int getLeftPaddingOffset() { return 0; }
     protected int getRightPaddingOffset() { return 0; }
     public int getSolidColor() { return 0; }

@@ -72,12 +72,23 @@ public class ScrollView extends FrameLayout {
         child.measure(cw, MeasureSpec.makeSafeMeasureSpec(Math.max(0, MeasureSpec.getSize(hs) - usedTotal), MeasureSpec.UNSPECIFIED));
     }
     @Override public boolean dispatchKeyEvent(KeyEvent e) { return super.dispatchKeyEvent(e) || executeKeyEvent(e); }
+    /*
+     * The keys, as Android's: the arrows go to the next view that can have the focus where it is within half a page, which is scrolled
+     * to, and scroll by half a page where there is none; a page, or all the way, gives the focus to a view of what is shown then.
+     */
     public boolean executeKeyEvent(KeyEvent e) {
-        if (!canScroll() || e.getAction() != KeyEvent.ACTION_DOWN) return false;
+        if (!canScroll()) {
+            if (!isFocused() || e.getKeyCode() == KeyEvent.KEYCODE_BACK || e.getKeyCode() == KeyEvent.KEYCODE_ESCAPE) return false;
+            View next = FocusFinder.getInstance().findNextFocus(this, null, View.FOCUS_DOWN);
+            return next != null && next != this && next.requestFocus(View.FOCUS_DOWN);
+        }
+        if (e.getAction() != KeyEvent.ACTION_DOWN) return false;
         switch (e.getKeyCode()) {
         case KeyEvent.KEYCODE_DPAD_UP: return e.isAltPressed() ? fullScroll(View.FOCUS_UP) : arrowScroll(View.FOCUS_UP);
         case KeyEvent.KEYCODE_DPAD_DOWN: return e.isAltPressed() ? fullScroll(View.FOCUS_DOWN) : arrowScroll(View.FOCUS_DOWN);
-        case KeyEvent.KEYCODE_SPACE: pageScroll(e.isShiftPressed() ? View.FOCUS_UP : View.FOCUS_DOWN); return true;
+        case KeyEvent.KEYCODE_SPACE: pageScroll(e.isShiftPressed() ? View.FOCUS_UP : View.FOCUS_DOWN); return false;
+        case KeyEvent.KEYCODE_MOVE_HOME: return fullScroll(View.FOCUS_UP);
+        case KeyEvent.KEYCODE_MOVE_END: return fullScroll(View.FOCUS_DOWN);
         case KeyEvent.KEYCODE_PAGE_UP: return pageScroll(View.FOCUS_UP);
         case KeyEvent.KEYCODE_PAGE_DOWN: return pageScroll(View.FOCUS_DOWN);
         }
@@ -226,13 +237,55 @@ public class ScrollView extends FrameLayout {
     }
     private boolean scrollAndFocus(int direction, int top, int bottom) {
         int height = getHeight(), containerTop = getScrollY(), containerBottom = containerTop + height;
-        boolean up = direction == View.FOCUS_UP;
-        if (top >= containerTop && bottom <= containerBottom) return false;
-        int delta = up ? (top - containerTop) : (bottom - containerBottom);
-        doScrollY(delta);
-        return true;
+        boolean up = direction == View.FOCUS_UP, there = top >= containerTop && bottom <= containerBottom;
+        View next = focusableWithin(up, top, bottom);
+        if (next == null) next = this;
+        if (!there) doScrollY(up ? (top - containerTop) : (bottom - containerBottom));
+        if (next != findFocus()) next.requestFocus(direction);
+        return !there;
+    }
+    /* What can have the focus between top and bottom: the first of it, or the last, but one that is wholly there before one that is not. */
+    private View focusableWithin(boolean first, int top, int bottom) {
+        View best = null;
+        boolean bestWhole = false;
+        for (View v : getFocusables(View.FOCUS_FORWARD)) {
+            int t = v.getTop(), b = v.getBottom();
+            if (top >= b || t >= bottom) continue;
+            boolean whole = top < t && b < bottom;
+            boolean nearer = best != null && (first ? t < best.getTop() : b > best.getBottom());
+            if (best == null || whole && !bestWhole || whole == bestWhole && nearer) { best = v; bestWhole = whole; }
+        }
+        return best;
+    }
+    private boolean isOffScreen(View descendant) { return !isWithinDeltaOfScreen(descendant, 0, getHeight()); }
+    /* (Not to one that is not in sight: that would scroll there. The scroll view itself has the focus then.) */
+    @Override protected boolean onRequestFocusInDescendants(int direction, Rect prev) {
+        if (direction == View.FOCUS_FORWARD) direction = View.FOCUS_DOWN;
+        else if (direction == View.FOCUS_BACKWARD) direction = View.FOCUS_UP;
+        FocusFinder f = FocusFinder.getInstance();
+        View next = prev == null ? f.findNextFocus(this, null, direction) : f.findNextFocusFromRect(this, prev, direction);
+        return next != null && !isOffScreen(next) && next.requestFocus(direction, prev);
     }
     public boolean arrowScroll(int direction) {
+        View had = findFocus();
+        if (had == this) had = null;
+        View next = FocusFinder.getInstance().findNextFocus(this, had, direction);
+        if (next != null && isWithinDeltaOfScreen(next, getMaxScrollAmount(), getHeight())) {
+            next.getDrawingRect(mTempRect);
+            offsetDescendantRectToMyCoords(next, mTempRect);
+            doScrollY(computeScrollDeltaToGetChildRectOnScreen(mTempRect));
+            next.requestFocus(direction);
+        } else if (!scrollHalf(direction)) return false;
+        if (had != null && had.isFocused() && isOffScreen(had)) {
+            /* (The view that had it has been scrolled away: the scroll view has it now, and not another view of it.) */
+            int how = getDescendantFocusability();
+            setDescendantFocusability(ViewGroup.FOCUS_BEFORE_DESCENDANTS);
+            requestFocus();
+            setDescendantFocusability(how);
+        }
+        return true;
+    }
+    private boolean scrollHalf(int direction) {
         int scrollDelta = getMaxScrollAmount();
         if (direction == View.FOCUS_UP && getScrollY() < scrollDelta) scrollDelta = getScrollY();
         else if (direction == View.FOCUS_DOWN && getChildCount() > 0) { int daBottom = getChildAt(0).getBottom(), screenBottom = getScrollY() + getHeight() - mPaddingBottom; if (daBottom - screenBottom < scrollDelta) scrollDelta = daBottom - screenBottom; }

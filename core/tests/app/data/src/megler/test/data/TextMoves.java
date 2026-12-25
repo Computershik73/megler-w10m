@@ -147,7 +147,7 @@ final class TextMoves {
         is(bad, "a key to a disabled field", "false a\u044B", key(f, KeyEvent.KEYCODE_A, 0) + " " + f.getText());
     }
 
-    private static void enter(StringBuilder bad, Context c) {
+    private static void enter(StringBuilder bad, Context c) throws ReflectiveOperationException {
         LinearLayout form = new LinearLayout(c);
         form.setOrientation(LinearLayout.VERTICAL);
         EditText first = field(c, "one", LINE), second = field(c, "two", LINE);
@@ -155,6 +155,7 @@ final class TextMoves {
         form.addView(second, 300, 40);
         form.measure(View.MeasureSpec.makeMeasureSpec(300, View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(80, View.MeasureSpec.EXACTLY));
         form.layout(0, 0, 300, 80);
+        Focus.root(form);
         List<String> told = new ArrayList<>();
         boolean[] takes = new boolean[1];
         TextView.OnEditorActionListener asked = (v, action, e) -> { told.add(action + (e == null ? "" : e.getAction() == KeyEvent.ACTION_DOWN ? " down" : " up")); return takes[0]; };

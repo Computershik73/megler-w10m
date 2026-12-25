@@ -82,6 +82,7 @@ final class Dims {
                                             screen.until("the page once all are gone", bare, () -> {
                                                 ((ViewGroup) page.getParent()).removeView(page);
                                                 screen.done();
+                                                Focus.start(a);
                                             });
                                         });
                                     });

@@ -111,6 +111,7 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
         return (p.left | p.top | p.right | p.bottom) != 0;
     }
     @Override public boolean isStateful() { for (Layer y : mLayers) if (y.d != null && y.d.isStateful()) return true; return false; }
+    @Override public boolean hasFocusStateSpecified() { for (Layer y : mLayers) if (y.d != null && y.d.hasFocusStateSpecified()) return true; return false; }
     @Override protected boolean onStateChange(int[] s) { boolean ch = false; for (Layer y : mLayers) if (y.d != null) ch |= y.d.setState(s); return ch; }
     @Override protected boolean onLevelChange(int lv) { boolean ch = false; for (Layer y : mLayers) if (y.d != null) ch |= y.d.setLevel(lv); return ch; }
     @Override public boolean setVisible(boolean v, boolean restart) { for (Layer y : mLayers) if (y.d != null) y.d.setVisible(v, restart); return super.setVisible(v, restart); }

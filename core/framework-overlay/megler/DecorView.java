@@ -85,6 +85,9 @@ public final class DecorView extends FrameLayout {
         super(c);
         mWindow = w;
         setWillNotDraw(false);
+        /* As PhoneWindow sets its decor: the focus is for what is in it, and is looked for within it. */
+        setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
+        setIsRootNamespace(true);
         TypedArray a = c.obtainStyledAttributes(S.Window);
         mCloseOnTouchOutside = a.getBoolean(S.Window_windowCloseOnTouchOutside, false);
         mMinWidthMajor = copy(a.peekValue(S.Window_windowMinWidthMajor));
@@ -463,6 +466,12 @@ public final class DecorView extends FrameLayout {
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e);
     }
+    /* (A key with Ctrl, Alt or Meta that no view took as a key: the focused view is asked for it as a shortcut, then the activity.) */
+    @Override public boolean dispatchKeyShortcutEvent(KeyEvent e) {
+        Window.Callback cb = mWindow.getCallback();
+        return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyShortcutEvent(e) : super.dispatchKeyShortcutEvent(e);
+    }
+    public boolean superDispatchKeyShortcutEvent(KeyEvent e) { return super.dispatchKeyShortcutEvent(e); }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchGenericMotionEvent(e) : super.dispatchGenericMotionEvent(e);
@@ -471,7 +480,9 @@ public final class DecorView extends FrameLayout {
     public boolean superDispatchKeyEvent(KeyEvent e) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && mModes != null && mModes.back(e)) return true;
         if (super.dispatchKeyEvent(e)) return true;
-        return false;
+        /* (Before the activity's own onKeyDown: the listeners for keys that no view took, View.addOnUnhandledKeyEventListener.) */
+        ViewRoot r = ViewRoot.of(this);
+        return r != null && r.dispatchUnhandledKeyEvent(e);
     }
     public boolean superDispatchGenericMotionEvent(MotionEvent e) { return super.dispatchGenericMotionEvent(e); }
     @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); Window.Callback cb = mWindow.getCallback(); if (cb != null && !mWindow.isDestroyed()) cb.onWindowFocusChanged(f); if (mModes != null) mModes.windowFocus(f); }

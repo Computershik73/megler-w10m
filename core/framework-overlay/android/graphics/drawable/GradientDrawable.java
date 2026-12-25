@@ -80,6 +80,9 @@ public class GradientDrawable extends Drawable {
     @Override public void setAlpha(int a) { mAlpha = a; invalidateSelf(); }
     @Override public int getAlpha() { return mAlpha; }
     @Override public boolean isStateful() { return (mSolid != null && mSolid.isStateful()) || (mStrokeColor != null && mStrokeColor.isStateful()) || super.isStateful(); }
+    @Override public boolean hasFocusStateSpecified() {
+        return mSolid != null && mSolid.hasFocusStateSpecified() || mStrokeColor != null && mStrokeColor.hasFocusStateSpecified() || super.hasFocusStateSpecified();
+    }
     @Override protected boolean onStateChange(int[] s) { invalidateSelf(); return true; }
     @Override protected void onBoundsChange(Rect b) { mShaderDirty = true; }
     @Override protected boolean onLevelChange(int l) { if (mUseLevel) { mShaderDirty = true; invalidateSelf(); return true; } return false; }

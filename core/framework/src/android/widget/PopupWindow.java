@@ -93,7 +93,7 @@ public class PopupWindow {
     public void setOnDismissListener(OnDismissListener l) { mOnDismissListener = l; }
     /** The window's root: the content on the popup background, closing on an outside touch or back. */
     private final class PopupDecor extends FrameLayout {
-        PopupDecor(Context c) { super(c); }
+        PopupDecor(Context c) { super(c); setIsRootNamespace(true); }
         @Override public boolean dispatchKeyEvent(KeyEvent e) {
             if (e.getKeyCode() == KeyEvent.KEYCODE_BACK) {
                 if (e.getAction() == KeyEvent.ACTION_DOWN && e.getRepeatCount() == 0) { KeyEvent.DispatcherState s = getKeyDispatcherState(); if (s != null) s.startTracking(e, this); return true; }

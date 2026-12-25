@@ -370,7 +370,7 @@ public class Window {
 
     // ---- the decor's events: through the callback (an activity or dialog), which hands back to these
     public boolean superDispatchKeyEvent(KeyEvent e) { return mDecor != null && mDecor.superDispatchKeyEvent(e); }
-    public boolean superDispatchKeyShortcutEvent(KeyEvent e) { return false; }
+    public boolean superDispatchKeyShortcutEvent(KeyEvent e) { return mDecor != null && mDecor.superDispatchKeyShortcutEvent(e); }
     public boolean superDispatchTouchEvent(MotionEvent e) { return mDecor != null && mDecor.superDispatchTouchEvent(e); }
     public boolean superDispatchTrackballEvent(MotionEvent e) { return false; }
     public boolean superDispatchGenericMotionEvent(MotionEvent e) { return mDecor != null && mDecor.superDispatchGenericMotionEvent(e); }

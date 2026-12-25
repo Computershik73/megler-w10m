@@ -72,6 +72,18 @@
 // And in the shadows: the light they are thrown by is said to the core (light), the frame's canvas has them, and a window that
 // stands higher -- a dialog, a popup -- has its own, for which it may draw outside its bounds (surfaceInset, drawWindows).
 //
+// And in the focus and the touch mode, as Android 14's ViewRootImpl has them (the section "the focus and the touch mode"):
+//  - every window is in the touch mode from a finger's or a mouse's touch on, and out of it from a key's that moves the focus or
+//    types; only what is focusable in touch mode keeps the focus in it, and the views' listeners hear of the change (Compose
+//    goes by it);
+//  - a window of an app for Android 8.1 or earlier, or one that opens out of the touch mode, gives its first view that can have
+//    it the focus as it is first laid out, and to a view that comes to be able to have it while nothing has;
+//  - a key no view took is offered to the listeners for such keys, with Ctrl, Alt or Meta held as a shortcut, and then moves the
+//    focus: the arrows, Tab and Shift+Tab, Ctrl+Tab from group to group; the first one, in the touch mode, shows where it is;
+//  - and the input method is told of the focus once a change of it has ended, with what became of it.
+// The original did none of it: no key moved the focus in an app (Tab and the arrows of a computer's or a Bluetooth keyboard, a
+// controller's directions), and what had the focus as a window opened depended on the app's asking for it alone.
+//
 // Why. Where a frame's time goes -- in Java and in which part of the frame, in the shell's drawing, in handing the picture
 // over -- is measured from the core's side (core/src/drivers/mg_java.c, "the frame meter", a line in the log every five
 // seconds while the app draws), and only the frame itself knows where its phases begin. Nothing else changes: the calls
@@ -418,10 +430,72 @@ public final class ViewRoot implements ViewParent {
         return mWindowId;
     }
     public View focused() { return mFocused; }
-    public void setFocused(View v) {
-        View old = mFocused;
-        mFocused = v;
-        if (old != v) InputMethods.focusChanged(old, v);
+
+    // ---- the focus and the touch mode
+    /*
+     * The focus is moving: a change of it begins (true) or has ended, one within another perhaps (a field gone, its focus sent
+     * on). Who has it is looked at when the outermost has ended, and the input method is told then: on Android it hears when the
+     * app's turn is over (ImeFocusController), of a field that lost the focus and has it back again nothing.
+     */
+    private int mFocusMoving;
+    public void meglerFocusMoves(boolean begins) {
+        if (begins) mFocusMoving++;
+        else if (--mFocusMoving == 0) checkFocus();
+    }
+    private void checkFocus() {
+        if (mFocusMoving != 0 || mRemoved || !mView.isAttachedToWindow()) return;
+        View old = mFocused, now = mView.findFocus();
+        if (old == now) return;
+        mFocused = now;
+        InputMethods.focusChanged(old, now);
+    }
+    /** A view detached from the window: it has no focus here any more, whatever it says itself. */
+    public void meglerFocusGone(View v) {
+        if (v != mFocused) return;
+        mFocused = null;
+        InputMethods.focusChanged(v, null);
+    }
+    /* (True as a phone starts: config_defaultInTouchMode.) */
+    private static boolean sTouchMode = true;
+    public static boolean inTouchMode() { return sTouchMode; }
+    /** The touch mode on or off, for every window; whether this window's focus moved for it. */
+    public boolean ensureTouchMode(boolean in) {
+        if (sTouchMode == in) return false;
+        sTouchMode = in;
+        boolean moved = false;
+        for (ViewRoot r : new ArrayList<>(sRoots)) {
+            if (r.mRemoved || r.mAttachPending) continue;
+            r.mObserver.meglerTouchMode(in);
+            boolean m = in ? r.enterTouchMode() : r.leaveTouchMode();
+            if (r == this) moved = m;
+        }
+        return moved;
+    }
+    /* What cannot have the focus in the touch mode gives it to the group round it that can and is asked after what is in it (a list), or up. */
+    private boolean enterTouchMode() {
+        View f = mView.findFocus();
+        if (f == null || f.isFocusableInTouchMode()) return false;
+        for (ViewParent p = f.getParent(); p instanceof ViewGroup; p = p.getParent()) {
+            ViewGroup g = (ViewGroup) p;
+            if (g.getDescendantFocusability() == ViewGroup.FOCUS_AFTER_DESCENDANTS && g.isFocusableInTouchMode()) return g.requestFocus();
+            if (g.isRootNamespace()) break;
+        }
+        f.clearFocusInternal(null, true, false);
+        return true;
+    }
+    private boolean leaveTouchMode() {
+        View f = mView.findFocus();
+        if (f != null && !(f instanceof ViewGroup && ((ViewGroup) f).getDescendantFocusability() == ViewGroup.FOCUS_AFTER_DESCENDANTS)) return false;
+        return mView.restoreDefaultFocus();
+    }
+    /* Something in a window has the focus whenever something can: out of the touch mode, and in an app for Android 8.1 or earlier always. */
+    private static boolean assignsFocus() { return !sTouchMode || Manifest.targetSdk < 28; }
+    /* The window's first layout is done: the focus where nothing took it before; or on into a group that had it before its children had a size. */
+    private void firstFocus() {
+        View f = mView.findFocus();
+        if (assignsFocus()) { if (!mView.hasFocus()) mView.restoreDefaultFocus(); }
+        else if (f instanceof ViewGroup && ((ViewGroup) f).getDescendantFocusability() == ViewGroup.FOCUS_AFTER_DESCENDANTS) f.restoreDefaultFocus();
+        checkFocus();
     }
     public boolean hasWindowFocus() { return mHasFocus; }
     public boolean isInLayout() { return mInLayout; }
@@ -1124,8 +1198,8 @@ public final class ViewRoot implements ViewParent {
         }
         if (mFirst) {
             mFirst = false;
+            firstFocus();
             if (mHasFocus) { mView.dispatchWindowFocusChanged(true); mObserver.meglerWindowFocus(true); }
-            if (mView.findFocus() == null && mView instanceof ViewGroup) { /* the first focusable view takes focus when it asks; nothing forced */ }
         }
     }
     /** The number of the frame being drawn (drawAll), in which each view's list is recorded once (View.meglerRecordNow); 0 outside of one. */
@@ -1574,6 +1648,7 @@ public final class ViewRoot implements ViewParent {
         }
         ViewRoot r = sTouchTarget;
         if (r == null) return false;
+        if (am == MotionEvent.ACTION_DOWN) r.ensureTouchMode(true);
         MotionEvent l = MotionEvent.obtain(e);
         l.offsetLocation(-r.mX, -r.mY);
         boolean h = r.queueInput(l) || r.mView.dispatchTouchEvent(l);
@@ -1587,10 +1662,115 @@ public final class ViewRoot implements ViewParent {
             ViewRoot r = sRoots.get(i);
             if (!r.focusable() || r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
             if (r.queueInput(e)) return true;
+            r.unhandledKeyBegins(e);
             if (r.mView.dispatchKeyEventPreIme(e)) return true;
-            return r.mView.dispatchKeyEvent(e);
+            return r.key(e);
         }
         return false;
+    }
+    /*
+     * A key after the input method, as ViewRootImpl's stages take it on: out of the touch mode with the first that moves the focus
+     * (which is all it does if the focus is shown for it) or types; to the views; to the listeners for keys no view took; as a
+     * shortcut; and on to move the focus.
+     */
+    private boolean key(KeyEvent e) {
+        final int code = e.getKeyCode();
+        final boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (sTouchMode && (down || e.getAction() == KeyEvent.ACTION_MULTIPLE) && (e.getFlags() & KeyEvent.FLAG_KEEP_TOUCH_MODE) == 0) {
+            if (e.hasNoModifiers() && movesFocus(code)) { if (ensureTouchMode(false)) return true; }
+            else if (e.getUnicodeChar() > 0) ensureTouchMode(false);
+        }
+        if (unhandledKeyHeld(e)) return true;
+        if (mView.dispatchKeyEvent(e)) return true;
+        if (mRemoved) return false;
+        if (dispatchUnhandledKeyEvent(e)) return true;
+        if (!down) return false;
+        int group = 0;
+        if (code == KeyEvent.KEYCODE_TAB) {
+            if (e.hasModifiers(KeyEvent.META_CTRL_ON)) group = View.FOCUS_FORWARD;
+            else if (e.hasModifiers(KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON)) group = View.FOCUS_BACKWARD;
+        }
+        if (group == 0 && !e.hasNoModifiers() && e.getRepeatCount() == 0 && !KeyEvent.isModifierKey(code)) {
+            if (mView.dispatchKeyShortcutEvent(e)) return true;
+            if (mRemoved) return false;
+        }
+        return group != 0 ? toGroup(group) : moveFocus(e);
+    }
+    private static boolean movesFocus(int code) {
+        switch (code) {
+        case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_DPAD_DOWN:
+        case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_PAGE_UP: case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_MOVE_HOME:
+        case KeyEvent.KEYCODE_MOVE_END: case KeyEvent.KEYCODE_TAB: case KeyEvent.KEYCODE_SPACE: case KeyEvent.KEYCODE_ENTER: return true;
+        default: return false;
+        }
+    }
+    private boolean moveFocus(KeyEvent e) {
+        int dir = 0;
+        if (e.hasNoModifiers()) switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_LEFT: dir = View.FOCUS_LEFT; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: dir = View.FOCUS_RIGHT; break;
+            case KeyEvent.KEYCODE_DPAD_UP: dir = View.FOCUS_UP; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: dir = View.FOCUS_DOWN; break;
+            case KeyEvent.KEYCODE_TAB: dir = View.FOCUS_FORWARD; break;
+            default: break;
+        } else if (e.getKeyCode() == KeyEvent.KEYCODE_TAB && e.hasModifiers(KeyEvent.META_SHIFT_ON)) dir = View.FOCUS_BACKWARD;
+        if (dir == 0) return false;
+        final View f = mView.findFocus();
+        if (f == null) return mView.restoreDefaultFocus();
+        final View next = f.focusSearch(dir);
+        if (next != null && next != f) {
+            /* (Where it comes from, in the next one's coordinates: a group gives it to its child nearest to there.) */
+            Rect from = new Rect();
+            f.getFocusedRect(from);
+            if (mView instanceof ViewGroup) {
+                ((ViewGroup) mView).offsetDescendantRectToMyCoords(f, from);
+                ((ViewGroup) mView).offsetRectIntoDescendantCoords(next, from);
+            }
+            if (next.requestFocus(dir, from)) return true;
+        }
+        /* (Nowhere to go: the views may do something with it yet -- a pager turns its page.) */
+        return mView.dispatchUnhandledMove(f, dir);
+    }
+    /* Ctrl+Tab: the next group for the keyboard gets the focus, the views that are in none of them as one more. */
+    private boolean toGroup(int dir) {
+        final View f = mView.findFocus();
+        if (f == null && mView.restoreDefaultFocus()) return true;
+        View group = f != null ? f.keyboardNavigationClusterSearch(null, dir) : keyboardNavigationClusterSearch(null, dir);
+        if (group != null && group.isRootNamespace()) {
+            if (group.restoreFocusNotInCluster()) return true;
+            group = keyboardNavigationClusterSearch(null, dir);
+        }
+        return group != null && group.restoreFocusInCluster(View.FOCUS_DOWN);
+    }
+    /*
+     * The listeners for keys no view took (View.addOnUnhandledKeyEventListener), as ViewRootImpl's UnhandledKeyManager keeps them:
+     * asked once for each key, before the activity's onKeyDown (DecorView.superDispatchKeyEvent) or, in a window without one, here;
+     * the view that took a key down has its repeats and its end before all others.
+     */
+    private boolean mUnhandledAsked = true;
+    private final android.util.SparseArray<java.lang.ref.WeakReference<View>> mUnhandledHeld = new android.util.SparseArray<>();
+    private java.lang.ref.WeakReference<View> mUnhandledTo;
+    private void unhandledKeyBegins(KeyEvent e) {
+        mUnhandledTo = null;
+        if (e.getAction() != KeyEvent.ACTION_UP) return;
+        int i = mUnhandledHeld.indexOfKey(e.getKeyCode());
+        if (i >= 0) { mUnhandledTo = mUnhandledHeld.valueAt(i); mUnhandledHeld.removeAt(i); }
+    }
+    private boolean unhandledKeyHeld(KeyEvent e) {
+        mUnhandledAsked = false;
+        if (mUnhandledTo == null) mUnhandledTo = mUnhandledHeld.get(e.getKeyCode());
+        if (mUnhandledTo == null) return false;
+        View v = mUnhandledTo.get();
+        if (e.getAction() == KeyEvent.ACTION_UP) mUnhandledTo = null;
+        if (v != null && v.isAttachedToWindow()) v.meglerUnhandledKeyHere(e);
+        return true;
+    }
+    public boolean dispatchUnhandledKeyEvent(KeyEvent e) {
+        if (mUnhandledAsked) return false;
+        mUnhandledAsked = true;
+        View took = mView.meglerUnhandledKey(e);
+        if (took != null && e.getAction() == KeyEvent.ACTION_DOWN && !KeyEvent.isModifierKey(e.getKeyCode())) mUnhandledHeld.put(e.getKeyCode(), new java.lang.ref.WeakReference<>(took));
+        return took != null;
     }
     /*
      * An event that is not a touch: a pointer's (a mouse hovering, its wheel, its buttons) to the window under it that takes
@@ -1609,6 +1789,7 @@ public final class ViewRoot implements ViewParent {
                 boolean modal = (r.mLp.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
                 if (!inside && !modal) continue;
             } else if (!r.focusable()) continue;
+            if (pointer && e.getActionMasked() == MotionEvent.ACTION_SCROLL) r.ensureTouchMode(true);
             MotionEvent l = MotionEvent.obtain(e);
             l.offsetLocation(-r.mX, -r.mY);
             return r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
@@ -1668,20 +1849,22 @@ public final class ViewRoot implements ViewParent {
     public void invalidateChild(View child, Rect r) { scheduleFrame(); }
     public ViewParent invalidateChildInParent(int[] loc, Rect r) { scheduleFrame(); return null; }
     public ViewParent getParent() { return null; }
-    public void requestChildFocus(View child, View focused) { setFocused(focused); }
+    public void requestChildFocus(View child, View focused) { checkFocus(); }
     public void recomputeViewAttributes(View child) {}
-    public void clearChildFocus(View child) { setFocused(null); }
+    public void clearChildFocus(View child) { checkFocus(); }
     public boolean getChildVisibleRect(View child, Rect r, Point offset) { return r.intersect(0, 0, mW, mH); }
-    public View focusSearch(View v, int dir) {
-        ArrayList<View> all = new ArrayList<>();
-        mView.addFocusables(all, dir);
-        if (all.isEmpty()) return null;
-        int i = all.indexOf(v);
-        if (dir == View.FOCUS_FORWARD || dir == View.FOCUS_DOWN || dir == View.FOCUS_RIGHT) return i + 1 < all.size() ? all.get(i + 1) : null;
-        return i > 0 ? all.get(i - 1) : null;
-    }
+    public View focusSearch(View v, int dir) { return mView instanceof ViewGroup ? android.view.FocusFinder.getInstance().findNextFocus((ViewGroup) mView, v, dir) : null; }
+    public View keyboardNavigationClusterSearch(View cluster, int dir) { return android.view.FocusFinder.getInstance().findNextKeyboardNavigationCluster(mView, cluster, dir); }
     public void bringChildToFront(View child) {}
-    public void focusableViewAvailable(View v) {}
+    public void focusableViewAvailable(View v) {
+        if (!mView.hasFocus()) { if (assignsFocus()) v.requestFocus(); return; }
+        /* (A group that has it until something in it can: that one.) */
+        View f = mView.findFocus();
+        if (!(f instanceof ViewGroup) || ((ViewGroup) f).getDescendantFocusability() != ViewGroup.FOCUS_AFTER_DESCENDANTS) return;
+        boolean in = v == f;
+        for (ViewParent p = v.getParent(); p != null && !in; p = p.getParent()) in = p == f;
+        if (in) v.requestFocus();
+    }
     public boolean showContextMenuForChild(View original) { return false; }
     public void createContextMenu(ContextMenu menu) {}
     public ActionMode startActionModeForChild(View original, ActionMode.Callback cb) { return null; }

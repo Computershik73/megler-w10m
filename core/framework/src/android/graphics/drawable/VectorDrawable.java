@@ -105,15 +105,17 @@ public class VectorDrawable extends Drawable {
     @Override public void setAlpha(int a) { if (mAlpha != a) { mAlpha = a; invalidateSelf(); } }
     @Override public int getAlpha() { return mAlpha; }
     @Override public void setColorFilter(ColorFilter f) { super.setColorFilter(f); invalidateSelf(); }
-    @Override public boolean isStateful() { return super.isStateful() || anyStateful(mRoot); }
-    private static boolean anyStateful(Group g) {
+    @Override public boolean isStateful() { return super.isStateful() || any(mRoot, false); }
+    @Override public boolean hasFocusStateSpecified() { return super.hasFocusStateSpecified() || any(mRoot, true); }
+    private static boolean any(Group g, boolean focus) {
         for (Node n : g.kids) {
-            if (n instanceof Group) { if (anyStateful((Group) n)) return true; continue; }
+            if (n instanceof Group) { if (any((Group) n, focus)) return true; continue; }
             PathNode p = (PathNode) n;
-            if (p.fill != null && p.fill.isStateful() || p.stroke != null && p.stroke.isStateful()) return true;
+            if (by(p.fill, focus) || by(p.stroke, focus)) return true;
         }
         return false;
     }
+    private static boolean by(ColorStateList c, boolean focus) { return c != null && (focus ? c.hasFocusStateSpecified() : c.isStateful()); }
     @Override protected boolean onStateChange(int[] s) { if (!isStateful()) return false; invalidateSelf(); return true; }
     @Override public void setAutoMirrored(boolean m) { if (mMirror != m) { mMirror = m; invalidateSelf(); } }
     @Override public boolean isAutoMirrored() { return mMirror; }

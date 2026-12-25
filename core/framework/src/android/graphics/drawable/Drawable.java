@@ -112,7 +112,8 @@ public abstract class Drawable {
     public void getHotspotBounds(Rect out) { out.set(mBounds); }
 
     public boolean isStateful() { return mTintList != null && mTintList.isStateful(); }
-    public boolean hasFocusStateSpecified() { return false; }
+    /** Whether what is drawn says itself that the focus is there (View draws a highlight where nothing does). */
+    public boolean hasFocusStateSpecified() { return mTintList != null && mTintList.hasFocusStateSpecified(); }
     public boolean setState(int[] state) {
         if (!java.util.Arrays.equals(mState, state)) { mState = state; return onStateChange(state); }
         return false;
