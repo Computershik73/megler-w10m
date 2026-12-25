@@ -184,6 +184,17 @@ MG_HOSTAPI mg_section *mg_section_create(u64 size);
  * file's private mappings, which may be run; elsewhere mg_section_create's.
  */
 MG_HOSTAPI mg_section *mg_section_create_code(u64 size);
+/*
+ * A section for code filled page by page as it is touched (ld/mg_ld_text.c): on Windows created with SEC_RESERVE so
+ * untouched pages cost no commit charge until mg_section_commit_write / mg_section_expose commits them; elsewhere
+ * mg_section_create_code.
+ */
+MG_HOSTAPI mg_section *mg_section_create_code_demand(u64 size);
+/* Commit [p, p + size) of a writable view (mg_section_map) of a demand section before writing; no-op elsewhere. */
+MG_HOSTAPI bool mg_section_commit_write(mg_section *s, void *p, size_t size);
+/* Expose filled pages [p, p + size) of a private view (mg_section_map_private) with `prot` (MG_PROT_R or MG_PROT_RX):
+   commits them on a demand section, or calls mg_mem_protect on an eager section. */
+MG_HOSTAPI bool mg_section_expose(mg_section *s, void *p, size_t size, int prot);
 MG_HOSTAPI void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base);
 /*
  * A view that may be read and run, not written: code written through a writable view of the same section (or the

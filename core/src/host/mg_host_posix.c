@@ -425,6 +425,20 @@ mg_section *mg_section_create_code(u64 size)
 #endif
 }
 
+mg_section *mg_section_create_code_demand(u64 size) { return mg_section_create_code(size); }
+
+bool mg_section_commit_write(mg_section *s, void *p, size_t size)
+{
+    (void)s; (void)p; (void)size;
+    return true;
+}
+
+bool mg_section_expose(mg_section *s, void *p, size_t size, int prot)
+{
+    (void)s;
+    return mg_mem_protect(p, size, prot);
+}
+
 void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base)
 {
     void *v;
