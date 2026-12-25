@@ -25,7 +25,7 @@ compile() {
     elif [ "$kind" = sys ]; then
       "$CC" $SYS_CFLAGS -O1 -g -c "$src" -o "$obj" 2> "$obj.log" || { cat "$obj.log"; return 1; }
     else
-      "$CC" $CORE_CFLAGS $SQL $WEBP -O1 -g -Icore/third_party/zlib -Icore/third_party/libxaac $3 -c "$src" -o "$obj" 2> "$obj.log" || { cat "$obj.log"; return 1; }
+      "$CC" $CORE_CFLAGS $SQL $WEBP -O1 -g -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx $3 -c "$src" -o "$obj" 2> "$obj.log" || { cat "$obj.log"; return 1; }
     fi
     [ -s "$obj.log" ] && cat "$obj.log"
   fi
