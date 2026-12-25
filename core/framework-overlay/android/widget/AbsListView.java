@@ -212,7 +212,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void setOnScrollListener(OnScrollListener l) { mOnScrollListener = l; invokeOnItemScrollListener(); }
     public void setRecyclerListener(RecyclerListener l) { mRecyclerListener = l; }
     public void setFriction(float f) { mScroller.setFriction(f); }
-    public void setVelocityScale(float s) {}
+    private float mVelocityScale = 1;
+    public void setVelocityScale(float s) { mVelocityScale = s; }
     public void setEdgeEffectColor(int c) { mEdgeGlowTop.setColor(c); mEdgeGlowBottom.setColor(c); }
     public void setBottomEdgeEffectColor(int c) { mEdgeGlowBottom.setColor(c); }
     public void setTopEdgeEffectColor(int c) { mEdgeGlowTop.setColor(c); }
@@ -356,6 +357,13 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         return placed ? super.showContextMenuForChild(from, x, y) : super.showContextMenuForChild(from);
     }
     private final Rect mTouchFrame = new Rect();
+    /* Views of the app's own that say there is more above and below, there as long as there is. */
+    private View mScrollUp, mScrollDown;
+    public void setScrollIndicators(View up, View down) { mScrollUp = up; mScrollDown = down; moreIsSaid(); }
+    private void moreIsSaid() {
+        if (mScrollUp != null) mScrollUp.setVisibility(canScrollList(-1) ? VISIBLE : INVISIBLE);
+        if (mScrollDown != null) mScrollDown.setVisibility(canScrollList(1) ? VISIBLE : INVISIBLE);
+    }
     /** The row at a place of the list, INVALID_POSITION between them. */
     public int pointToPosition(int x, int y) {
         for (int i = getChildCount() - 1; i >= 0; i--) {
@@ -391,6 +399,9 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (changed) for (int i = 0; i < childCount; i++) getChildAt(i).forceLayout();
         layoutRows();
         mInLayout = false;
+        final Runnable after = mAfterLayout;
+        mAfterLayout = null;
+        if (after != null) post(after);
     }
     // Megler: the rows on the screen are kept for the positions they show while the data is unchanged (see the top of the file)
     void layoutRows() {
@@ -474,7 +485,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     @Override protected boolean checkLayoutParams(ViewGroup.LayoutParams p) { return p instanceof AbsListView.LayoutParams; }
     // ---- scrolling
     private void reportScrollStateChange(int s) { if (s != mLastScrollState && mOnScrollListener != null) { mLastScrollState = s; mOnScrollListener.onScrollStateChanged(this, s); } else mLastScrollState = s; }
-    void invokeOnItemScrollListener() { if (mOnScrollListener != null) mOnScrollListener.onScroll(this, mFirstPosition, getChildCount(), mItemCount); onScrollChanged(0, 0, 0, 0); }
+    void invokeOnItemScrollListener() { if (mOnScrollListener != null) mOnScrollListener.onScroll(this, mFirstPosition, getChildCount(), mItemCount); onScrollChanged(0, 0, 0, 0); if (mScrollUp != null || mScrollDown != null) moreIsSaid(); }
     /** Move the items by deltaY; returns true when an end was hit. */
     boolean trackMotionScroll(int deltaY, int incrementalDeltaY) {
         final int childCount = getChildCount();
@@ -545,15 +556,43 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     }
     @Override public boolean canScrollVertically(int direction) { return canScrollList(direction); }
     public void smoothScrollBy(int distance, int duration) { startFling(0); mScroller.startScroll(0, 0, 0, distance, duration); mFlingLastY = 0; mTouchMode = TOUCH_MODE_FLING; postOnAnimation(mFlingRunnable); }
-    public void smoothScrollToPosition(int position) { smoothScrollToPositionFromTop(position, -1); }
-    public void smoothScrollToPosition(int position, int boundPosition) { smoothScrollToPosition(position); }
-    public void smoothScrollToPositionFromTop(int position, int offset, int duration) { smoothScrollToPositionFromTop(position, offset); }
-    public void smoothScrollToPositionFromTop(int position, int offset) {
-        View child = getChildAt(position - mFirstPosition);
-        if (child != null) {
-            int target = offset >= 0 ? offset + mListPadding.top : (child.getTop() < mListPadding.top ? mListPadding.top : child.getBottom() > getHeight() - mListPadding.bottom ? getHeight() - mListPadding.bottom - child.getHeight() : child.getTop());
-            smoothScrollBy(child.getTop() - target, 250);
-        } else setSelectionFromTopMegler(position, Math.max(0, offset));
+    /**
+     * To a row, over some frames: until all of it is seen, or its top is so far under the list's, `bound` (another row) staying in sight. Rows far off come by
+     * on the way as fast as that takes, those between beyond a few screens left out. (A row that was not on the screen was there at once.) After a change of
+     * the data, once the list has its rows again.
+     */
+    public void smoothScrollToPosition(int position) { towards(position, NEAREST, INVALID_POSITION, 200); }
+    public void smoothScrollToPosition(int position, int bound) { towards(position, NEAREST, bound, 200); }
+    public void smoothScrollToPositionFromTop(int position, int offset) { towards(position, offset, INVALID_POSITION, 200); }
+    public void smoothScrollToPositionFromTop(int position, int offset, int duration) { towards(position, offset, INVALID_POSITION, duration); }
+    private static final int NEAREST = Integer.MIN_VALUE;
+    private Runnable mTowards, mAfterLayout;
+    private void towards(int position, int offset, int bound, int time) {
+        if (mTowards != null) { removeCallbacks(mTowards); mTowards = null; }
+        mAfterLayout = null;
+        if (mAdapter == null) return;
+        if (mDataChanged || isLayoutRequested()) { mAfterLayout = () -> towards(position, offset, bound, time); return; }
+        if (getChildCount() == 0) return;
+        final int to = Math.max(0, Math.min(mItemCount - 1, position)), seen = getChildCount(), last = mFirstPosition + seen - 1;
+        final int near = bound != INVALID_POSITION ? to : to < mFirstPosition - 3 * seen ? to + 2 * seen : to > last + 3 * seen ? to - 3 * seen : to;
+        if (near == to) { step(to, offset, bound, time); return; }
+        setSelectionFromTopMegler(near, 0);
+        mAfterLayout = () -> towards(to, offset, bound, time);
+    }
+    private void step(int position, int offset, int bound, int time) {
+        mTowards = null;
+        final int count = getChildCount(), top = mListPadding.top, bottom = getHeight() - mListPadding.bottom;
+        if (count == 0 || mDataChanged) return;
+        final View row = getChildAt(position - mFirstPosition);
+        /* (Not there yet: on by most of a screen, and look again.) */
+        final int page = Math.max(1, (bottom - top) * 3 / 4);
+        int by = row == null ? position < mFirstPosition ? -page : page : offset != NEAREST ? row.getTop() - top - offset
+                 : row.getTop() < top ? row.getTop() - top : row.getBottom() > bottom ? Math.min(row.getBottom() - bottom, row.getTop() - top) : 0;
+        final View kept = bound == INVALID_POSITION ? null : getChildAt(bound - mFirstPosition);
+        if (kept != null) by = by > 0 ? Math.min(by, Math.max(0, kept.getTop() - top)) : Math.max(by, Math.min(0, kept.getBottom() - bottom));
+        if (by == 0) return;
+        if (row != null) smoothScrollBy(by, time);
+        else if (!trackMotionScroll(-by, -by)) postOnAnimation(mTowards = () -> step(position, offset, bound, time));
     }
     /* The next layout moves the list to a position, its row y pixels under the top. Until then the rows there keep the positions they show. */
     void setSelectionFromTopMegler(int position, int y) { if (mAdapter == null || position < 0) return; mSyncPosition = position; mSyncTop = y; mNeedSync = true; requestLayout(); }
@@ -700,7 +739,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
                 final VelocityTracker vt = mVelocityTracker;
                 vt.computeCurrentVelocity(1000, mMaxVelocity);
                 final int initialVelocity = (int) vt.getYVelocity(mActivePointerId);
-                if (Math.abs(initialVelocity) > mMinVelocity && getChildCount() > 0 && canScrollList(initialVelocity < 0 ? 1 : -1)) fling(-initialVelocity);
+                if (Math.abs(initialVelocity) > mMinVelocity && getChildCount() > 0 && canScrollList(initialVelocity < 0 ? 1 : -1)) fling((int) (-initialVelocity * mVelocityScale));
                 else { mTouchMode = TOUCH_MODE_REST; reportScrollStateChange(OnScrollListener.SCROLL_STATE_IDLE); }
                 break;
             }
@@ -1068,7 +1107,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void setRemoteViewsAdapter(android.content.Intent p0, boolean p1) {}
     public java.lang.Runnable setRemoteViewsAdapterAsync(android.content.Intent p0) { return null; }
     public void setRemoteViewsInteractionHandler(android.widget.RemoteViews.InteractionHandler p0) {}
-    public void setScrollIndicators(android.view.View p0, android.view.View p1) {}
     public void setSelectedChildViewEnabled(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "SelectedChildViewEnabled", Boolean.valueOf(p0)); }
     public boolean shouldDrawSelector() { return false; }
     // ---- end of generated members
