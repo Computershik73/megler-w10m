@@ -12,6 +12,7 @@
 
 #include "../adb/mg_adbd.h"
 #include "../apk/mg_apk.h"
+#include "../artvm/mg_aot.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../drivers/mg_driver.h"
@@ -1231,10 +1232,15 @@ bool mg_run_start(const megler_run_config *config)
     }
     /*
      * And ART's threads' stacks committed as they grow (bionic/mg_pthread.c, stack_lazy_kb): stack-commit-kb-<N>, their top N
-     * KB committed at first (64 to 1024; 256 on Windows), stack-commit-whole every stack committed whole as before.
+     * KB committed at first (64 to 1024; 256 on Windows, 64 on a weak phone of MG_AOT_WEAK_PHONE_MB or less),
+     * stack-commit-whole every stack committed whole as before.
      */
     {
-        int kb = (int)mg_pthread_stack_lazy();
+        mg_aot_plan plan;
+        char plan_said[256];
+        int kb;
+        mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+        kb = (int)mg_pthread_stack_lazy_default(plan.physical);
         mg_flags_each("stack-commit-kb-", stack_cap_flag, &kb);
         if (mg_flag("stack-commit-whole")) kb = 0;
         mg_pthread_set_stack_lazy((u32)kb);
