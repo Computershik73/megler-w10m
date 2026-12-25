@@ -364,7 +364,7 @@ public class Window {
     public void addOnFrameMetricsAvailableListener(OnFrameMetricsAvailableListener l, android.os.Handler h) {}
     public void removeOnFrameMetricsAvailableListener(OnFrameMetricsAvailableListener l) {}
     private megler.BackDispatcher mBackDispatcher;
-    public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() { if (mBackDispatcher == null) mBackDispatcher = new megler.BackDispatcher(); return mBackDispatcher; }
+    public android.window.OnBackInvokedDispatcher getOnBackInvokedDispatcher() { if (mBackDispatcher == null) mBackDispatcher = new megler.BackDispatcher(getContext()); return mBackDispatcher; }
     public boolean meglerDispatchBack() { return mBackDispatcher != null && mBackDispatcher.dispatch(); }
     public void setRestrictedCaptionAreaListener(OnRestrictedCaptionAreaChangedListener l) {}
     public void setSystemGestureExclusionRects(java.util.List<android.graphics.Rect> r) {}

@@ -1356,7 +1356,10 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
     public void findAutofillableViewsByTraversal(java.util.List p0) {}
     public void findNamedViews(java.util.Map p0) {}
-    public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(android.view.View p0, android.view.View p1) { return null; }
+    public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(View child, View requester) {
+        final ViewParent parent = getParent();
+        return parent == null ? null : parent.findOnBackInvokedDispatcherForChild(this, requester);
+    }
     public android.view.View findViewByAccessibilityIdTraversal(int p0) { return null; }
     public android.view.View findViewByAutofillIdTraversal(int p0) { return null; }
     public boolean getChildLocalHitRegion(android.view.View p0, android.graphics.Region p1, android.graphics.Matrix p2, boolean p3) { return false; }

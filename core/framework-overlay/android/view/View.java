@@ -2972,7 +2972,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void fakeFocusAfterAttachingToWindow() {}
     public void findAutofillableViewsByTraversal(java.util.List p0) {}
     public void findNamedViews(java.util.Map p0) {}
-    public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() { return null; }
+    /* (The window's its tree is in: megler.DecorView's.) */
+    public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() {
+        final ViewParent parent = getParent();
+        return parent == null ? null : parent.findOnBackInvokedDispatcherForChild(this, this);
+    }
     public android.view.View findViewByAccessibilityIdTraversal(int p0) { return this; }
     public android.view.View findViewByAutofillIdTraversal(int p0) { return this; }
     public void finishMovingTask() {}

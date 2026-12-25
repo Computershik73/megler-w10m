@@ -94,6 +94,8 @@ public final class DecorView extends FrameLayout {
         mMinWidthMinor = copy(a.peekValue(S.Window_windowMinWidthMinor));
         a.recycle();
     }
+    @Override public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() { return mWindow.getOnBackInvokedDispatcher(); }
+    @Override public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(View child, View requester) { return mWindow.getOnBackInvokedDispatcher(); }
     public static WindowInsetsController fallbackInsetsController() {
         if (sFallback == null) sFallback = new WindowInsetsController() {
             public void show(int t) {} public void hide(int t) {} public void setSystemBarsAppearance(int a, int m) {} public int getSystemBarsAppearance() { return 0; }

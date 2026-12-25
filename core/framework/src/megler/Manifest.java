@@ -23,6 +23,8 @@ public final class Manifest {
         public final ArrayList<Filter> filters = new ArrayList<>();
         /** The split whose manifest declares it (ComponentInfo.splitName), null for the base's. */
         public String split;
+        /** An activity's android:enableOnBackInvokedCallback, null where it says nothing: the application's then. */
+        public Boolean backCallbacks;
     }
     /** An <intent-filter> as Android's IntentFilter has it (megler.IntentMatch matches one). */
     public static final class Filter {
@@ -38,6 +40,8 @@ public final class Manifest {
     public static String packageName, applicationClass, versionName, appComponentFactory, appTaskAffinity;
     public static int versionCode, minSdk = 21, targetSdk = 34, appTheme, appLabel, appIcon, appFlags;
     public static boolean debuggable, largeHeap, hardwareAccelerated = true, extractNativeLibs = true, isGame;
+    /** android:enableOnBackInvokedCallback of <application> (megler.BackDispatcher); an activity's own is Component.backCallbacks. */
+    public static boolean backCallbacks;
     /** android:appCategory of <application>, ApplicationInfo's CATEGORY_*: -1 (undefined) when it has none. */
     public static int appCategory = -1;
     /** Whether the manifest has <uses-sdk>: one without is an app of Android 1's, whose target is that (megler.Permissions). */
@@ -158,6 +162,7 @@ public final class Manifest {
                     appCategory = p.getAttributeIntValue(NS, "appCategory", -1);
                     extractNativeLibs = p.getAttributeBooleanValue(NS, "extractNativeLibs", true);
                     hardwareAccelerated = p.getAttributeBooleanValue(NS, "hardwareAccelerated", true);
+                    backCallbacks = p.getAttributeBooleanValue(NS, "enableOnBackInvokedCallback", false);
                     appComponentFactory = full(p.getAttributeValue(NS, "appComponentFactory"));
                     appTaskAffinity = affinity(p.getAttributeValue(NS, "taskAffinity"), packageName, packageName);
                     break;
@@ -170,7 +175,7 @@ public final class Manifest {
                     cur.taskAffinity = affinity(p.getAttributeValue(NS, "taskAffinity"), appTaskAffinity, packageName);
                     if ("activity-alias".equals(tag)) {
                         String target = full(p.getAttributeValue(NS, "targetActivity"));
-                        for (Component a : activities) if (a.name.equals(target)) { cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; }
+                        for (Component a : activities) if (a.name.equals(target)) { cur.backCallbacks = a.backCallbacks; cur.theme = a.theme; cur.screenOrientation = a.screenOrientation; cur.configChanges = a.configChanges; cur.taskAffinity = a.taskAffinity; }
                         cur.parentActivity = target;
                     }
                     cur.theme = p.getAttributeResourceValue(NS, "theme", cur.theme);
@@ -178,6 +183,7 @@ public final class Manifest {
                     cur.icon = p.getAttributeResourceValue(NS, "icon", 0);
                     cur.screenOrientation = p.getAttributeIntValue(NS, "screenOrientation", cur.screenOrientation);
                     cur.configChanges = p.getAttributeIntValue(NS, "configChanges", cur.configChanges);
+                    if (p.getAttributeValue(NS, "enableOnBackInvokedCallback") != null) cur.backCallbacks = p.getAttributeBooleanValue(NS, "enableOnBackInvokedCallback", false);
                     cur.launchMode = p.getAttributeIntValue(NS, "launchMode", 0);
                     cur.initOrder = p.getAttributeIntValue(NS, "initOrder", 0);
                     cur.windowSoftInputMode = p.getAttributeIntValue(NS, "windowSoftInputMode", 0);

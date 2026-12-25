@@ -1355,6 +1355,7 @@ public class Main extends Activity {
         });
         step("asked-answers", () -> (detail = Asked.answers(this)).isEmpty());
         step("shortcuts", () -> (detail = Asked.shortcuts(this)).isEmpty());
+        step("back-callbacks", () -> (detail = Backs.back(this)).isEmpty());
         // An APK's manifest read through an AssetManager of one's own, as Google Play services 26 reads each of its modules':
         // the hidden constructor, addAssetPath, openXmlResourceParser on the cookie it gave.
         step("asset-manager-manifest", () -> {

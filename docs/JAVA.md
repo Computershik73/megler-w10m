@@ -4626,6 +4626,19 @@ The data app's `phone-settings-store`, `stream-volumes`, `lock-settings`,
 `keystore-platform` and `density-stable`, the Bluetooth app's `alias-set` and the Wi-Fi app's `saved`
 check them, beside `global-switches` (docs/ADB.md).
 
+### Back
+
+The phone's Back comes to the window in front as on Android 14. Where the app's
+manifest has `android:enableOnBackInvokedCallback`, of the activity or else of the
+application, it goes to the `OnBackInvokedCallback`s the window was given, the last of
+the highest priority (`megler/BackDispatcher`). Everywhere else, and where none was
+given, it is the key `KEYCODE_BACK`, down and up: the views' key listeners hear it, then
+the activity's or the dialog's `onBackPressed`. A callback given without the manifest's
+word is not taken, which the log says once in Android's words. Until 2026-12-25 every one
+was, and AndroidX gives one unasked as soon as it has something to go back from, a
+fragment on the back stack or an open drawer: an activity's own `onBackPressed` was
+passed over then. The data app's step `back-callbacks` checks both ways.
+
 ### The keyboard
 
 A Java app's text fields are edited with the shell's touch keyboard. The
