@@ -1037,6 +1037,8 @@ void CoreBridge::bindHost(GuestImports& imports) {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         return true;
     });
+    // Guest threads are scheduled cooperatively: nobody takes an address between its release and the next call.
+    imports.bind("mg_mem_hold_places", [](const auto&) -> Address { return 0; });
     // A guest thread's stack is the probe's own memory, all of it there: none is given back over a long wait.
     for (const auto name : {"mg_thread_stack_rest", "mg_thread_stack_back", "mg_thread_stacks_rest_set", "mg_thread_stacks_rest_on"})
         imports.bind(name, [](const auto&) -> Address { return 0; });

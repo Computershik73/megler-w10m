@@ -70,6 +70,13 @@ static struct {
     u8 *next, *end;
     char failed[160];
 } g_place;
+/* The least a library is that mg_ld_placed_before makes room for, and the room before it for the island below, which that of Chrome 159 takes 64 KB of. */
+#define PLACED_LEAST (16u << 20)
+#define PLACED_ISLAND (256u << 10)
+/* An image larger than this gets an island on both sides (a Thumb branch reaches 16 MB). */
+static bool g_test_fail_placed;
+static size_t g_below_from = 14u << 20;
+void mg_ld_test_below_from(size_t size) { g_below_from = size ? size : 14u << 20; }
 static int g_verbosity = 1;
 static size_t g_unresolved;
 /*
@@ -1482,6 +1489,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     mg_addr vmin = (mg_addr)-1, vmax = 0;
     size_t isl, image, below, size = src->size;
     u64 committed = 0;
+    bool lost = false;
     int i;
     if (size < sizeof(ElfW(Ehdr)) || !src_read(src, 0, &ehdr, sizeof(ehdr)) || memcmp(eh->e_ident, "\177ELF", 4)) {
         mg_err("ld: %s: not an ELF file", name);
@@ -1556,14 +1564,15 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     isl = mg_ld_text_islands(lib, src, &held);
     if (!isl) isl = island_estimate(src, ph, (int)phnum);
     image = MG_ALIGN_UP((size_t)(vmax - vmin), 65536);
-    below = image > 14u * 1024 * 1024 ? isl : 0;
+    below = image > g_below_from ? isl : 0;
     if (g_place.active && (g_place.first || g_place.recursive)) {
         /*
          * Where the app reserved (mg_ld_load_placed): the image starts at the range's start, as bionic puts it, and the
-         * upper island follows it in the range. The island below, for a large image, is a reservation of its own just
-         * under the range, within a branch's reach of the image's beginning.
+         * upper island follows it in the range.
          */
         size_t need = MG_ALIGN_UP((size_t)(vmax - vmin), MG_PAGE) + isl;
+        /* (Its upper island as far from it as anywhere else, where the range has the room: a text of it, or its record, is then of either.) */
+        if (image + isl <= (size_t)(g_place.end - g_place.next)) need = image + isl;
         g_place.first = false;
         if (need > (size_t)(g_place.end - g_place.next)) {
             snprintf(g_place.failed, sizeof(g_place.failed), "\"%s\" needs %u KB and the reserved space has %u KB", name, (unsigned)(need >> 10),
@@ -1571,34 +1580,55 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
             if (!g_place.hint) goto bad;
         } else {
             u8 *at = g_place.next;
-            image = MG_ALIGN_UP((size_t)(vmax - vmin), MG_PAGE);
+            image = need - isl;
             lib->placed = true;
             lib->map = at;
             lib->map_size = image + isl;
             lib->base = at - vmin;
             lib->island[1] = at + image;
             lib->island_size[1] = isl;
-            if (below) {
-                /*
-                 * Below the range, as near as it can be had. When nothing near is free (the app's reservation lies against
-                 * another mapping), there is none: what the patcher adds then all goes above the image, and a patch in the
-                 * image's first 16 MB that cannot reach it fails, with a line in the log (mg_island_alloc).
-                 */
-                u8 *want = (u8 *)MG_ALIGN_DOWN((mg_addr)at - below, (mg_addr)65536);
-                int k;
-                for (k = 0; k < 64 && !lib->island[0]; k++) lib->island[0] = (u8 *)mg_mem_reserve_at(want - (size_t)k * 65536, below);
-                if (lib->island[0]) lib->island_size[0] = below;
-                else mg_warn("ld: %s: no room below the reserved space for the code the patcher adds; it goes above the image", name);
-            }
             /* The range is the app's (an anonymous mapping, all of it committed); the image's pages are made writable to fill. */
             g_place.next = (u8 *)MG_ALIGN_UP((mg_addr)(at + image + isl), (mg_addr)MG_PAGE);
         }
     }
-    if (lib->placed) {
-        /* (Its code is a private copy, where the app said: a text its record made is let go.) */
-        lib->tlo = lib->thi = 0;
+    if (held && !mg_ld_text_fits(held, below + image + isl, below, isl)) {
         mg_ld_text_let_go(held);
         held = NULL;
+    }
+    if (lib->placed) {
+        /* Its code a text's views there too, where the reservation can be cut for them (mg_ld_text_place); else a private copy in the app's memory. */
+        if (mg_ld_text_span(lib, src)) {
+            text = held ? held : mg_ld_text_find(lib, src, below + image + isl, below, isl);
+            held = NULL;
+            if (!(text || mg_ld_text_wanted(lib, src)) || !mg_ld_text_place(lib, below, &text, &lost)) {
+                mg_ld_text_let_go(text);
+                text = NULL;
+                lib->tlo = lib->thi = 0;
+            }
+        } else {
+            lib->tlo = lib->thi = 0;
+        }
+        mg_ld_text_let_go(held);
+        held = NULL;
+        if (g_test_fail_placed) goto bad;
+        if (lost) {
+            mg_err("ld: %s: its addresses in the range the app reserved for it were taken by the system as its code was put there", name);
+            goto bad;
+        }
+        if (below && !lib->island[0]) {
+            /*
+             * The island below, for a large image, a reservation of its own under the range, as near as it can be had, within a branch's reach
+             * of the image's beginning. When nothing near is free (the app's reservation lies against another mapping), there is
+             * none: what the patcher adds then all goes above the image, and a patch in the image's first 16 MB that cannot
+             * reach it fails, with a line in the log (mg_island_alloc).
+             */
+            u8 *want = (u8 *)MG_ALIGN_DOWN((mg_addr)lib->map - below, (mg_addr)65536);
+            int k;
+            for (k = 0; k < 64 && !lib->island[0]; k++) lib->island[0] = (u8 *)mg_mem_reserve_at(want - (size_t)k * 65536, below);
+            lib->island_host = lib->island[0];
+            if (lib->island[0]) lib->island_size[0] = below;
+            else mg_warn("ld: %s: no room below the reserved space for the code the patcher adds; it goes above the image", name);
+        }
     }
     if (!lib->placed) {
         lib->map_size = below + image + isl;
@@ -1666,7 +1696,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
             mg_ld_text_own_parts(lib, lo, hi, own, &n);
             for (k = 0; k < n; k++) {
                 mg_addr a = own[k][0], b = own[k][1], from = a > p->p_vaddr ? a : p->p_vaddr, to = p->p_vaddr + p->p_filesz;
-                if (!mg_mem_commit(lib->base + a, b - a, MG_PROT_RW)) {
+                if (!mg_mem_commit(lib->base + a, b - a, MG_PROT_RW) || (lib->placed && !mg_mem_protect(lib->base + a, b - a, MG_PROT_RW))) {
                     mg_err("ld: %s: out of memory mapping a %u KB segment", name, (unsigned)((b - a) >> 10));
                     goto bad;
                 }
@@ -1690,7 +1720,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
         committed += hi - lo;
     }
     if (text && !mg_ld_text_fill_own(lib, src)) {
-        *again = true;
+        *again = !lib->placed;
         goto bad;
     }
     t_map_steps[3] = mg_time_monotonic_ns();
@@ -1706,8 +1736,8 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
         committed += mg_ld_text_span_committed(lib);
     } else if (lib->parts && lib->thi) {
         /* The first copy: patched here, in the reservation of its span; the patch recorded and the span swapped for a text's views. */
-        if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) {
-            *again = true;
+        if (!mg_ld_text_make(lib, src, below + image + isl, below, isl)) {
+            *again = !lib->placed;
             goto bad;
         }
         if (lib->text) committed = committed - segment_pages_in(lib, lib->tlo, lib->thi) + mg_ld_text_span_committed(lib);
@@ -1721,10 +1751,12 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     return lib;
 bad:
     mg_ld_text_let_go(held);
-    /* (A placed image's range is the app's: only what the loader reserved itself is given back.) */
+    /* (A placed image's range is the app's: only what the loader reserved itself is given back, and what was taken out of the range for it is the app's again.
+       One that was lost is somebody else's in part: no hand is laid on it.) */
     if (lib->placed) {
-        if (lib->island[0]) mg_mem_release(lib->island[0], lib->island_size[0]);
-        mg_mem_protect(lib->map, lib->map_size, MG_PROT_NONE);
+        if (lib->island_host) mg_mem_release(lib->island_host, lib->island_size[0]);
+        if (lib->lent) mg_ld_text_unplace(lib);
+        else if (!lost) mg_mem_protect(lib->map, lib->map_size, MG_PROT_NONE);
     } else if (lib->parts) {
         mg_ld_text_release(lib);
     } else if (lib->map) {
@@ -2327,6 +2359,66 @@ bool mg_ld_placed_overlap(const void *p, size_t size, u8 **lo, u8 **hi)
     return found;
 }
 
+/* The largest of the app's libraries stored in its APKs as they are, of PLACED_LEAST or more: its lead (mg_ld_text_lead_of), 0 where there is none or it cannot be told. */
+static size_t placed_lead(void)
+{
+    const char *abi = mg_ld_abi();
+    const mg_zip_entry *best = NULL;
+    char prefix[40];
+    size_t lead = 0, n;
+    lib_source src;
+    int i;
+    u32 k;
+    if (!abi) return 0;
+    n = (size_t)snprintf(prefix, sizeof(prefix), "lib/%s/", abi);
+    for (i = 0; i < g_napks; i++)
+        for (k = 0; k < g_apks[i].count; k++) {
+            const mg_zip_entry *e = &g_apks[i].entries[k];
+            if (e->method == 0 && e->usize >= PLACED_LEAST && (!best || e->usize > best->usize) && !strncmp(e->name, prefix, n) && !strchr(e->name + n, '/')) best = e;
+        }
+    if (!best || !read_lib_file(best->name + n, false, &src, NULL)) return 0;
+    {
+        ElfW(Ehdr) eh;
+        mg_lib lib;
+        memset(&lib, 0, sizeof(lib));
+        if (src_read(&src, 0, &eh, sizeof(eh)) && !memcmp(eh.e_ident, "\177ELF", 4) && eh.e_ident[4] == MG_ELFCLASS && eh.e_phnum && eh.e_phnum <= 64) {
+            lib.phnum = eh.e_phnum;
+            lib.phdr = (ElfW(Phdr) *)mg_alloc(sizeof(ElfW(Phdr)) * eh.e_phnum);
+            lib.vmin = (mg_addr)-1;
+            if (src_read(&src, eh.e_phoff, lib.phdr, sizeof(ElfW(Phdr)) * eh.e_phnum)) {
+                for (i = 0; i < lib.phnum; i++)
+                    if (lib.phdr[i].p_type == PT_LOAD && MG_ALIGN_DOWN(lib.phdr[i].p_vaddr, (mg_addr)MG_PAGE) < lib.vmin)
+                        lib.vmin = MG_ALIGN_DOWN(lib.phdr[i].p_vaddr, (mg_addr)MG_PAGE);
+                if (lib.vmin != (mg_addr)-1) lead = mg_ld_text_lead_of(&lib, &src);
+            }
+            free(lib.phdr);
+        }
+    }
+    mg_info("ld: the range the app's linker reserves for its library begins %u KB past a multiple of 64, as %s lies in the APK", (unsigned)(lead >> 10), best->name + n);
+    close_lib_source(&src);
+    free(src.guest);
+    return lead;
+}
+
+void mg_ld_test_fail_placed(bool on) { g_test_fail_placed = on; }
+static i32 g_test_before = -1;
+void mg_ld_test_placed_before(i32 bytes) { g_test_before = bytes; }
+
+size_t mg_ld_placed_before(const void *caller)
+{
+    static const char linker[] = "libchromium_android_linker";
+    static volatile i32 known = -1;
+    const mg_lib *in;
+    if (g_test_before >= 0) return (size_t)g_test_before;
+    if (!caller || !(in = mg_ld_lib_of(caller)) || strncmp(in->name, linker, sizeof(linker) - 1)) return 0;
+    if (known < 0) {
+        load_lock();
+        if (known < 0) known = (i32)placed_lead();
+        load_unlock();
+    }
+    return PLACED_ISLAND + (size_t)known;
+}
+
 mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bool recursive, char *why, size_t why_size)
 {
     mg_lib *lib;
@@ -2616,10 +2708,12 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
     for (i = 0; i < n; i++) {
         mg_lib *l = libs[i];
         if (l->placed) {
-            if (l->island[0]) {
-                mg_mem_release(l->island[0], l->island_size[0]);
+            if (l->island_host) {
+                mg_mem_release(l->island_host, l->island_size[0]);
                 bytes += l->island_size[0];
             }
+            /* (What it had of the app's range to itself: mg_ld_text_place.) */
+            if (l->parts) mg_ld_text_release(l);
         } else if (l->parts) {
             /* (Its addresses in parts round its text's views: mg_ld_text.c gives them back, and the text with its last copy.) */
             mg_ld_text_release(l);

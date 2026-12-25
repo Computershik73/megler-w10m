@@ -252,6 +252,13 @@ mg_lib *mg_ld_load_runtime(const char *name);
  */
 mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bool recursive, char *why, size_t why_size);
 /*
+ * How much is to be left before a big reservation that the code at `caller` maps (bionic/mg_libc_mem.c): Chromium's linker
+ * (libchromium_android_linker.so) reserves a range and places the browser's own library, the largest of its APK, at its start. The room is for the
+ * code the patcher adds below a large library, and makes the range begin as far past a multiple of 64 KB as the library's bytes
+ * do in the APK, whose pages can be shown there only then. 0 for any other caller's.
+ */
+size_t mg_ld_placed_before(const void *caller);
+/*
  * The part of [p, p + size) that a library placed in the app's range occupies -- its image and the code the patcher added
  * right after it -- as [*lo, *hi); false when none does. munmap leaves it (bionic has nothing after the image, so an app
  * may unmap the rest of its range there, and Chromium's linker does).

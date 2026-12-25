@@ -330,6 +330,9 @@ void mg_section_close(mg_section *s)
     free(s);
 }
 
+/* (No library is placed in parts here: ld/mg_ld_text.c has no views to put there.) */
+void mg_mem_hold_places(bool on) { (void)on; }
+
 void *mg_mem_reserve_at(void *p, size_t size)
 {
     /* A hint, which the kernel follows when the range is free; anything else is given back. */

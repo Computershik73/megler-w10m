@@ -672,6 +672,102 @@ static bool protect_span(mg_lib *lib, mg_ld_text *t, bool written)
     return ok;
 }
 
+/* The copy made one of `t`'s, its base known and the text's views where its span is: in the fault handler's list, where the text is filled as touched. */
+static bool text_on(mg_lib *lib, mg_ld_text *t)
+{
+    if (t && t->demand && (!pages_new(lib, t) || !range_add(lib))) {
+        pages_drop(lib);
+        return false;
+    }
+    lib->text = t;
+    return true;
+}
+
+/*
+ * A library placed at lib->map in a reservation of the app's (android_dlopen_ext): Chromium's linker has the browser's library put so, 101 MB in
+ * Chrome 159, and each of the browser's processes had a private copy of it, 202 of the 680 MB Chrome used on the HP Elite x3
+ * (0.1.0.989). Where the reservation is one of pieces (bionic/mg_libc_mem.c) those the library has to itself are taken out of it
+ * (mg_mmap_lend), and hold what they do of any library: what is before the span, the span -- the views of `*text`, or a
+ * reservation for the first copy to be patched in --, and what follows it there. What of the library lies past the last such
+ * piece stays in the app's memory, as all of it was. The island below, where there is one, is where a text's is, in the
+ * room left before the range (mg_ld_placed_before).
+ *
+ * False, nothing done, where it cannot be so: the library begins at another distance from a granule's edge than its text (the reservation is
+ * made to begin right for the file's views), or no pieces hold its span and that island. The app's other threads take none of the
+ * place in the moment it is given back (mg_mem_hold_places): one's table of JNI references had gone there in Chrome under qemu, and
+ * went with the range as the app's linker, told of a failure, unmapped it. Should a view be refused there, the library is a private
+ * copy; should its place not be had again, which only the system can have taken then, *lost.
+ */
+static void (*g_test_gap)(void);
+void mg_ld_text_test_gap(void (*fn)(void)) { g_test_gap = fn; }
+
+bool mg_ld_text_place(mg_lib *lib, size_t below, mg_ld_text **text, bool *lost)
+{
+    u8 *const span = lib->base + lib->tlo, *const end = lib->base + lib->thi;
+    u8 *lo = NULL, *hi = NULL;
+    bool had;
+    if (((mg_addr)lib->map & (G - 1)) != lib->lead || !mg_mmap_lend(lib->map, lib->map_size, below ? lib->map - below : span, end, &lo, &hi)) return false;
+    if (below) {
+        lib->island[0] = lib->map - below;
+        lib->island_size[0] = below;
+    }
+    lib->lent = lo;
+    lib->lent_end = hi;
+    lib->nparts = 0;
+    if (g_test_gap) g_test_gap();
+    if ((lo == span || (mg_mem_reserve_at(lo, (size_t)(span - lo)) == lo && part_add(lib, lo, (size_t)(span - lo), false))) &&
+        (*text ? map_span(lib, *text, span) : mg_mem_reserve_at(span, (size_t)(end - span)) == span && part_add(lib, span, (size_t)(end - span), false)) &&
+        (hi == end || (mg_mem_reserve_at(end, (size_t)(hi - end)) == end && part_add(lib, end, (size_t)(hi - end), false))) && text_on(lib, *text)) {
+        mg_mem_hold_places(false);
+        return true;
+    }
+    parts_drop(lib, 0);
+    had = mg_mem_reserve_at(lo, (size_t)(hi - lo)) == lo;
+    if (had && !part_add(lib, lo, (size_t)(hi - lo), false)) {
+        mg_mem_release(lo, (size_t)(hi - lo));
+        had = false;
+    }
+    if (had) {
+        mg_mem_hold_places(false);
+    } else {
+        /* (What of it can still be had is the app's again before anybody else may have it.) */
+        mg_mmap_take_back(lo, hi, lib->map);
+        lib->lent = lib->lent_end = NULL;
+    }
+    mg_ld_text_let_go(*text);
+    *text = NULL;
+    lib->tlo = lib->thi = 0;
+    if (had) mg_warn("ld: %s: its views could not be put where the app placed it: a private copy of it", lib->name);
+    else *lost = true;
+    return had;
+}
+
+/*
+ * A placed library that did not load after all: its parts given back, and their addresses the app's again, a reservation it may unmap, as its linker
+ * does of the whole range it asked for when it hears of the failure. Free, they would have been another thread's mapping's, and gone with that.
+ */
+void mg_ld_text_unplace(mg_lib *lib)
+{
+    /* (Its text's end takes the fault handler's list's lock and the texts': before the places are held.) */
+    mg_ld_part *const parts = lib->parts;
+    const int n = lib->nparts;
+    lib->parts = NULL;
+    lib->nparts = 0;
+    mg_ld_text_release(lib);
+    mg_mem_hold_places(true);
+    lib->parts = parts;
+    lib->nparts = n;
+    parts_drop(lib, 0);
+    mg_mmap_take_back(lib->lent, lib->lent_end, lib->map);
+    free(lib->parts);
+    lib->parts = NULL;
+    lib->lent = lib->lent_end = NULL;
+}
+
+bool mg_ld_text_fits(const mg_ld_text *t, size_t map_size, size_t below, size_t isl) { return t->map_size == map_size && t->below == below && t->isl == isl; }
+
+size_t mg_ld_text_lead_of(const mg_lib *lib, const lib_source *src) { return (size_t)straight_lead(lib, src); }
+
 u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below)
 {
     /* (All of it as far past a granule's edge as the image is to begin, and so a granule more; what lies before the span: the
@@ -681,20 +777,30 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
     for (tries = 0; tries < 4; tries++) {
         u8 *all = (u8 *)mg_mem_reserve_lasting(whole), *map, *span, *rest;
         u8 *base;
+        bool made;
         if (!all) break;
-        /* (Given back, and taken again at once in parts: what is before the span, the span, the rest with the island above.) */
+        /* (Given back, and taken again at once in parts: what is before the span, the span, the rest with the island above. The app's other threads
+           take none of it meanwhile.) */
+        mg_mem_hold_places(true);
         mg_mem_release(all, whole);
         map = all + lib->lead;
         base = map + below - lib->vmin;
         span = base + lib->tlo;
         rest = base + lib->thi;
         lib->nparts = 0;
-        if (before && (mg_mem_reserve_at(all, before) != all || !part_add(lib, all, before, false))) goto again;
-        if (t ? !map_span(lib, t, span) : (mg_mem_reserve_at(span, (size_t)(lib->thi - lib->tlo)) != span ||
-                                           !part_add(lib, span, (size_t)(lib->thi - lib->tlo), false)))
-            goto again;
-        if (mg_mem_reserve_at(rest, (size_t)(all + whole - rest)) != rest || !part_add(lib, rest, (size_t)(all + whole - rest), false))
-            goto again;
+        made = (!before || (mg_mem_reserve_at(all, before) == all && part_add(lib, all, before, false))) &&
+               (t ? map_span(lib, t, span) : (mg_mem_reserve_at(span, (size_t)(lib->thi - lib->tlo)) == span &&
+                                              part_add(lib, span, (size_t)(lib->thi - lib->tlo), false))) &&
+               mg_mem_reserve_at(rest, (size_t)(all + whole - rest)) == rest && part_add(lib, rest, (size_t)(all + whole - rest), false);
+        if (!made) {
+            bool had;
+            parts_drop(lib, 0);
+            had = mg_mem_reserve_at(all, whole) == all;
+            mg_mem_hold_places(false);
+            if (had) mg_mem_release(all, whole);
+            continue;
+        }
+        mg_mem_hold_places(false);
         /*
          * (A copy of another's: its pages get their access once its granules of its own are filled, mg_ld_text_fill_own.)
          * Its span goes into the fault handler's list at its own address: the base is set here, before range_add reads it
@@ -704,16 +810,12 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
          */
         if (t) {
             lib->base = base;
-            if (t->demand && (!pages_new(lib, t) || !range_add(lib))) {
-                pages_drop(lib);
+            if (!text_on(lib, t)) {
                 parts_drop(lib, 0);
                 break;
             }
-            lib->text = t;
         }
         return map;
-    again:
-        parts_drop(lib, 0);
     }
     free(lib->parts);
     lib->parts = NULL;
@@ -1289,10 +1391,12 @@ static bool span_flag(const mg_lib *lib)
     return mg_flag(name) && !mg_atomic_xchg(&g_span_flag_used, 1);
 }
 
+static bool test_takes(const mg_lib *lib) { return g_test_take > 0 || span_flag(lib); }
+
 static void test_take_span(const mg_lib *lib, u8 *span, size_t size)
 {
     if (g_test_take <= 0) {
-        if (span_flag(lib) && mg_mem_reserve_at(span, size) == span)
+        if (mg_mem_reserve_at(span, size) == span)
             mg_warn("ld: %s: its span (%u KB at %p) taken in the moment it is given back for its text's views, as the flag "
                     "ld-span-taken-%s asks", lib->name, (unsigned)(size >> 10), (void *)span, lib->name);
         return;
@@ -1479,7 +1583,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     mg_svc_site *s;
     const char *eager = NULL;
     int i, err = 0;
-    bool pristine = false;
+    bool pristine = false, taken, mapped, had;
     /*
      * A library whose code its relocation writes (DT_TEXTREL), or one left as the file has it (32-bit ARM, its sites at
      * hardware breakpoints of this copy's), keeps its private copy, and its patch where it always was: after relocation.
@@ -1562,10 +1666,15 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
         return true;
     }
     lib->text = t;
+    taken = test_takes(lib);
+    if (!taken) mg_mem_hold_places(true);
     mg_mem_release(span, size);
     lib->parts[i] = lib->parts[--lib->nparts];
-    test_take_span(lib, span, size);
-    if (!map_span(lib, t, span)) {
+    if (taken) test_take_span(lib, span, size);
+    mapped = map_span(lib, t, span);
+    had = mapped || mg_mem_reserve_at(span, size) == span;
+    if (!taken) mg_mem_hold_places(false);
+    if (!mapped) {
         /*
          * Taken meanwhile: its span again as its own, the patched bytes from the file and the edits, if it can still be had.
          *
@@ -1578,12 +1687,13 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
          * stretch. Discord 359.20 on a Lumia 950 XL (0.1.0.957), React Native's new architecture starting with Google Play
          * services' code in its process: libreact_codegen_RNCSlider.so lost its span so and did not load,
          * libappmodules.so was linked without it, its import of RNCSliderProps's VTT bound to 0, and Fabric's registry
-         * ended the app reading the VTT's third word, at address 8, as it made the slider's component descriptor.
+         * ended the app reading the VTT's third word, at address 8, as it made the slider's component descriptor. (The app's
+         * mappings and views wait for that moment now, mg_mem_hold_places: only the system's own allocations could come first.)
          */
         bool added;
         lib->text = NULL;
         if (t->demand) pages_drop(lib);
-        if (mg_mem_reserve_at(span, size) != span) {
+        if (!had) {
             mg_warn("ld: %s: its code's addresses were taken by another allocation as it was being loaded (in the moment they were given "
                     "back for its text's views): it is mapped again, at other addresses", lib->name);
             own_free(own_bytes, t->granules);

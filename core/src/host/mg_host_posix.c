@@ -464,6 +464,9 @@ void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
     return v;
 }
 
+/* The calling thread takes what it gives back again itself (mg_mem_hold_places): it stays mapped, and is mapped over. */
+static MG_THREAD_LOCAL bool t_holds_places;
+
 /* A copy-on-write view (MAP_PRIVATE) at exactly `at`, no access until protected: the kernel's hint, followed where the range is free. */
 void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
@@ -508,7 +511,7 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
         if (!moved) return NULL;
     }
 #endif
-    v = mmap(at, size, PROT_NONE, MAP_PRIVATE, s->fd, (off_t)offset);
+    v = mmap(at, size, PROT_NONE, MAP_PRIVATE | (t_holds_places ? MAP_FIXED : 0), s->fd, (off_t)offset);
     if (v == MAP_FAILED) return NULL;
     if (v != at) {
         munmap(v, size);
@@ -618,7 +621,8 @@ void mg_section_unmap(void *base, size_t size)
 #if defined(__QNXNTO__)
     view_remove(base);
 #endif
-    munmap(base, size);
+    if (t_holds_places) mmap(base, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MG_RESERVE_EXTRA, -1, 0);
+    else munmap(base, size);
     views_count(size, -1);
 }
 
@@ -647,10 +651,12 @@ void mg_section_close(mg_section *s)
     free(s);
 }
 
+void mg_mem_hold_places(bool on) { t_holds_places = on; }
+
 void *mg_mem_reserve_at(void *p, size_t size)
 {
     /* A hint, which the kernel follows when the range is free; anything else is given back. */
-    void *got = p ? mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA, -1, 0) : MAP_FAILED;
+    void *got = p ? mmap(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA | (t_holds_places ? MAP_FIXED : 0), -1, 0) : MAP_FAILED;
     if (got == MAP_FAILED) return NULL;
     if (got != p) {
         munmap(got, size);
@@ -1003,7 +1009,7 @@ void mg_mem_release(void *p, size_t size)
 #if MG_WATCH_BY_PROTECTION
     watch_forget(p);
 #endif
-    munmap(p, size);
+    if (!t_holds_places) munmap(p, size);
 }
 
 void mg_icache_flush(void *p, size_t size)

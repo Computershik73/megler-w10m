@@ -1167,6 +1167,35 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
     that makes no such section (Darwin) or lets no such page run: refused their access,
     the library is mapped again and copied (`straight_refused`). The flag
     `ld-no-file-views` leaves it out for all.
+  - **Where an app's linker places it.** Chromium's linker on 32-bit reserves 192 MB,
+    has the browser's library put at their start (`android_dlopen_ext`,
+    `mg_ld_load_placed`) and unmaps the rest. The copy there was private, for no view
+    fits into a reservation: the 101 MB of Chrome's library for the browser and as much
+    again for each renderer, 202 of the 680 MB Chrome used on the HP Elite x3
+    (0.1.0.989). But a reservation of that size is held in pieces of 1 MB
+    (`mg_libc_mem.c`, "pieces"), and those that hold nothing of the app's but the
+    library are taken out of its mapping and given back to the host (`mg_mmap_lend`),
+    for the library's parts to be put there as anywhere else (`mg_ld_text_place`). What
+    of it lies past the last such piece stays in the app's memory. For the file to be
+    shown there, the range that linker asks for begins as far past 64 KB as the largest
+    library stored in the app's APKs does in its own, and room is left before it for the
+    island below the image (`mg_ld_placed_before`). In a range of another making the
+    copy is private, as it was. The tests: `text_placed`, with pieces of 64 KB.
+  - **While addresses change hands** nobody else may have them. A reservation given back
+    to be taken again in parts is free for that moment on Windows 10 Mobile, which has
+    no placeholders, and the app's other threads map memory all the time, at the highest
+    addresses that are free: just there. In Chrome 159 under qemu, in 3 of some 30
+    runs, one's memory went into the place of a renderer's library; the load failed, the
+    app's linker unmapped its range, and that thread's table of JNI references with it.
+    `mg_mem_hold_places` has the app's mappings and views wait for as long as it takes
+    (Windows), or keeps the old reservation until each part replaces it (POSIX,
+    `MAP_FIXED`): for a placed library, for a copy's parts (`mg_ld_text_reserve`) and
+    for the span a first copy was patched in (`mg_ld_text_make`). What the system itself
+    allocates from the bottom up can still come first where nothing below has room; the
+    library is then mapped again elsewhere, or, placed, its load fails as Android's
+    does for want of memory. A placed library that does not load after all gives the
+    app its range back before anybody else may have it (`mg_ld_text_unplace`,
+    `mg_mmap_take_back`), for its linker unmaps the whole of it then.
   - The app's file stays open and mapped while the library is loaded. Removed, it is
     moved aside as before; written over with `O_TRUNC`, which Windows refuses for a
     mapped file, it is moved aside too and one of its name made
@@ -1250,9 +1279,7 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   `ld-span-taken` and `ld-span-taken-<library's file name>` do it to that library
   once. Views of a section that run code may be
   refused in an app container: probed once (`mg_section_code_views`), and where they
-  are, every copy stays private, as before. A library placed in the app's own
-  reservation (`android_dlopen_ext`, Chromium's linker on 32-bit) keeps its private
-  copy: that reservation is not the loader's to cut.
+  are, every copy stays private, as before.
 - The flag `ld-private-copies` keeps every copy private, to compare; the flag
   `ld-no-demand` fills every text whole when it is made; the flag `ld-no-file-views`
   shows none from its file.

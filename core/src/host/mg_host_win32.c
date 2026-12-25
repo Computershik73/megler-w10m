@@ -274,23 +274,38 @@ bool mg_mem_rwx(void)
     return k > 0;
 }
 
-void *mg_mem_reserve(size_t size)
-{
-    /* PAGE_NOACCESS is refused for a reservation by VirtualAllocFromApp on some builds; read-write is what gecko-w10m reserves with. */
-    return valloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
-}
-
-void *mg_mem_reserve_at(void *p, size_t size) { return p ? valloc(p, size, MEM_RESERVE, PAGE_READWRITE) : NULL; }
-
 /*
  * Places given back and taken again at once (mg_section_map_over, mg_section_unmap_reserve: an oat view put where its
  * reservation was, bionic/mg_libc_mem.c): Windows 10 Mobile has no placeholders, so for a moment the addresses are free, and
  * what the host itself puts at the top of what is free -- the app's mappings and views (MEM_TOP_DOWN), a reserve at the top
  * of the largest stretch -- would take them first, the place given back being just there. Those wait for the moment
  * (shared); the place is taken with the lock held alone. What the system or another library allocates goes from the bottom
- * up, and takes such a place only where nothing below has room.
+ * up, and takes such a place only where nothing below has room. mg_mem_hold_places: the same for a library the app's linker places
+ * (ld/mg_ld_text.c).
  */
 static SRWLOCK g_place_lock = SRWLOCK_INIT;
+static MG_THREAD_LOCAL bool t_holds_places;
+
+void *mg_mem_reserve(size_t size)
+{
+    /* PAGE_NOACCESS is refused for a reservation by VirtualAllocFromApp on some builds; read-write is what gecko-w10m reserves with. */
+    void *p;
+    AcquireSRWLockShared(&g_place_lock);
+    p = valloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
+    ReleaseSRWLockShared(&g_place_lock);
+    return p;
+}
+
+void *mg_mem_reserve_at(void *p, size_t size)
+{
+    void *got;
+    if (!p) return NULL;
+    /* (By the thread that holds the places too, which takes them again so.) */
+    if (!t_holds_places) AcquireSRWLockShared(&g_place_lock);
+    got = valloc(p, size, MEM_RESERVE, PAGE_READWRITE);
+    if (!t_holds_places) ReleaseSRWLockShared(&g_place_lock);
+    return got;
+}
 
 void *mg_mem_reserve_high(size_t size)
 {
@@ -299,6 +314,13 @@ void *mg_mem_reserve_high(size_t size)
     p = valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
     ReleaseSRWLockShared(&g_place_lock);
     return p;
+}
+
+void mg_mem_hold_places(bool on)
+{
+    if (on) AcquireSRWLockExclusive(&g_place_lock);
+    t_holds_places = on;
+    if (!on) ReleaseSRWLockExclusive(&g_place_lock);
 }
 
 static void *reserve_largest(size_t size, size_t keep);
@@ -1064,7 +1086,9 @@ void *mg_mem_alloc_fit(size_t size, bool watched)
         for (i = 0; i < g_nfit && !p; i++) {
             MEMORY_BASIC_INFORMATION info;
             if (g_fit[i].size < size) continue;
+            AcquireSRWLockShared(&g_place_lock);
             p = valloc((void *)g_fit[i].at, size, type, PAGE_READWRITE);
+            ReleaseSRWLockShared(&g_place_lock);
             if (p) {
                 g_fit[i].at += size;
                 g_fit[i].size -= size;
@@ -9090,7 +9114,7 @@ static bool reserve_take_locked(u32 mb, bool again)
     if (i == RESERVES) return false;
     best_size = largest_free(&best);
     if (best_size < (SIZE_T)size * 3) return false;
-    p = valloc((void *)((best + best_size - size) & ~(mg_addr)0xFFFF), size, MEM_RESERVE, PAGE_READWRITE);
+    p = mg_mem_reserve_at((void *)((best + best_size - size) & ~(mg_addr)0xFFFF), size);
     if (!p) return false;
     g_reserves[i].at = p;
     g_reserves[i].mb = mb;

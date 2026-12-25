@@ -538,6 +538,15 @@ u64 mg_mmap_kept_unmapped(void);
  */
 u64 mg_mmap_pieces_given(void);
 void mg_mmap_set_pieces(int on);
+void mg_mmap_set_piece_size(u32 size);     /* how large a piece is from now on, 0 a megabyte (the tests, with no reservation of pieces about) */
+/*
+ * For a library the loader places in such a reservation at `at`: its pieces that hold nothing of the app's outside [at, at + size), taken out of
+ * the app's mapping and given back to the host for the library to be put there at once: [*lo, *hi), the places held until the caller says
+ * mg_mem_hold_places(false). False, nothing done, where they would not hold all of [need_lo, need_hi).
+ */
+bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_hi, u8 **lo, u8 **hi);
+/* And [lo, hi) the app's again from `app` on, reserved and of no access: as much of it as can be had, nothing being there and the places held, which are let go of here. */
+void mg_mmap_take_back(u8 *lo, u8 *hi, u8 *app);
 /*
  * ART's main space ("dalvik-main space", private) made of pieces as well, from now on: where its heap's growth limit is
  * below its capacity, so that what ART unmaps of it as it clamps that limit goes back to the system (mg_libc_mem.c).

@@ -174,6 +174,8 @@ struct mg_lib {
 
     /* Code the patcher adds, within a branch's reach of the text: [0] below the image, [1] above it. */
     u8 *island[2];
+    u8 *island_host;           /* a placed library's [0]: the host's reservation it is in, of island_size[0] bytes */
+    u8 *lent, *lent_end;       /* a placed library's: what mg_mmap_lend took out of the app's mapping for it */
     size_t island_size[2], island_used[2], island_committed[2];
 
     bool relocated, sealed, inited, initing;
@@ -261,6 +263,25 @@ void mg_ld_text_let_go(mg_ld_text *t);
 mg_ld_text *mg_ld_text_find(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl);
 bool mg_ld_text_wanted(mg_lib *lib, const lib_source *src);
 u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below);
+/*
+ * The same for a library the app placed in a reservation of its own, at lib->map: true when its addresses there are in parts, its island of `below`
+ * bytes before the image among them, a copy of *text's or for one of its own to be made (as a private copy, lib->thi 0, where they could not
+ * be had again); false where they are the app's memory as before, or, *lost, nobody's any more.
+ */
+bool mg_ld_text_place(mg_lib *lib, size_t below, mg_ld_text **text, bool *lost);
+/* One so placed that did not load after all: its addresses the app's again. */
+void mg_ld_text_unplace(mg_lib *lib);
+/* (The tests: images from this size on have an island below them too, 0: as they do; and what is left before any big reservation, -1: as it is.) */
+void mg_ld_test_below_from(size_t size);
+void mg_ld_test_placed_before(i32 bytes);
+/* (And placed libraries fail to load once their addresses are taken out of the app's range, as for want of memory.) */
+void mg_ld_test_fail_placed(bool on);
+/* (And `fn` called in mg_ld_text_place, its addresses given back and not taken again yet; it may call no function of the host's that gives any.) */
+void mg_ld_text_test_gap(void (*fn)(void));
+/* Whether a text is of this layout (its islands as far from the image). */
+bool mg_ld_text_fits(const mg_ld_text *t, size_t map_size, size_t below, size_t isl);
+/* How far past a granule's edge the library is to begin for its file to be shown there: its headers read (phdr, phnum, vmin). */
+size_t mg_ld_text_lead_of(const mg_lib *lib, const lib_source *src);
 /* A copy of `t`'s: whether the segment's pages [lo, hi) (by address from base) outside its text are its own to commit and read. */
 void mg_ld_text_own_parts(const mg_lib *lib, mg_addr lo, mg_addr hi, mg_addr out[2][2], int *n);
 /* A copy of a text's, its segments read: the pages of its text with addresses of its own, and its code outside the text, as the text's

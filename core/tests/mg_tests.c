@@ -18930,6 +18930,303 @@ static void test_text_from_file(const char *libdir, const char *scratch)
     mg_ld_text_test_straight(-1);
 }
 
+/*
+ * What another thread of the app's does in the moment a placed library's addresses have been given back and are taken again
+ * (mg_ld_text_test_gap): it maps 64 KB three hundred times, which on every host goes to the highest addresses that are free, and those are there.
+ */
+enum { GRABS = 300, GRAB = 65536 };
+static struct {
+    volatile i32 go, done;
+    u32 *at[GRABS];
+} g_grab;
+
+static MG_HOSTCB void grab_main(void *arg)
+{
+    void *(*mmap_)(void *, size_t, int, int, int, i32) = (void *(*)(void *, size_t, int, int, int, i32))mg_bionic_find("mmap");
+    int i;
+    (void)arg;
+    while (!mg_atomic_add(&g_grab.go, 0)) mg_futex_wait(&g_grab.go, 0, 0);
+    for (i = 0; i < GRABS; i++) {
+        g_grab.at[i] = (u32 *)mmap_(NULL, GRAB, 3, 0x22, -1, 0);           /* (readable and writable; MAP_PRIVATE and MAP_ANONYMOUS) */
+        if (g_grab.at[i] == (u32 *)(mg_addr)-1) g_grab.at[i] = NULL;
+        if (g_grab.at[i]) g_grab.at[i][0] = g_grab.at[i][GRAB / 4 - 1] = (u32)i + 1;
+    }
+    mg_atomic_xchg(&g_grab.done, 1);
+    mg_futex_wake(&g_grab.done, true);
+}
+
+static void grab_now(void)
+{
+    mg_atomic_xchg(&g_grab.go, 1);
+    mg_futex_wake(&g_grab.go, true);
+    /* (On Windows it waits for the places itself.) */
+    mg_futex_wait(&g_grab.done, 0, 50000000ull);
+}
+
+#if MG_HOST_WINDOWS
+/* What Windows itself may do in that moment, which waits for nobody: the first 64 KB of the library's place are somebody else's. */
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *, size_t, unsigned long, unsigned long);
+__declspec(dllimport) int __stdcall VirtualFree(void *, size_t, unsigned long);
+static u32 *g_stolen;
+static void steal_now(void)
+{
+    u32 *p = (u32 *)VirtualAlloc(g_stolen, GRAB, 0x3000, 4);        /* (MEM_RESERVE and MEM_COMMIT; PAGE_READWRITE) */
+    if (p) p[0] = p[GRAB / 4 - 1] = 0x57A15E;
+    if (p != g_stolen) g_stolen = NULL;
+}
+
+/* Whether they are there still, as they were left. (Read as another process's memory is, which does not fault where there is none.) */
+static bool stolen_whole(void)
+{
+    u32 first = 0, last = 0;
+    size_t got = 0;
+    return g_stolen && ReadProcessMemory(GetCurrentProcess(), g_stolen, &first, 4, &got) && got == 4 && first == 0x57A15E &&
+           ReadProcessMemory(GetCurrentProcess(), g_stolen + GRAB / 4 - 1, &last, 4, &got) && got == 4 && last == 0x57A15E;
+}
+#endif
+
+/*
+ * A library put where the app says in a reservation of its own, as Chromium's linker has the browser's library put (android_dlopen_ext;
+ * ld/mg_ld_text.c, mg_ld_text_place): in a reservation held in pieces that begins as far past 64 KB as the library's bytes do in the APK, it is
+ * views of the APK there too, a second copy in another range another copy of the same text, and what the app unmaps of its range
+ * afterwards leaves the library as it is. In one that begins elsewhere, or is held whole, it is a private copy, as it was. Once the
+ * library has gone and the app has unmapped its range, nothing is left of either. A large library's island below it goes into the room before the range,
+ * and without room there it is a private copy, its island wherever it finds some. (Pieces of 64 KB, for the test's library is half a megabyte.)
+ * And while another thread maps memory in the very moment the addresses change hands, as an app's do: it has none of them (mg_mem_hold_places),
+ * and loses nothing of its own.
+ */
+static void test_text_placed(const char *libdir, const char *scratch)
+{
+    enum { RANGE = 32 << 20, PAGES = 5, ROOM = 256 << 10 };
+    void *(*mmap_)(void *, size_t, int, int, int, i32) = (void *(*)(void *, size_t, int, int, int, i32))mg_bionic_find("mmap");
+    int (*munmap_)(void *, size_t) = (int (*)(void *, size_t))mg_bionic_find("munmap");
+    char *path = mg_sprintf("%s/libt_text.so", libdir), *apk = mg_sprintf("%s/placed-text.apk", scratch);
+    const u32 views0 = mg_views_kb(), distance = MG_VIEW_GRANULE == MG_PAGE ? 0 : PAGES * MG_PAGE;
+    const u64 images0 = mg_ld_image_bytes();
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    int way;
+    say("guest library: placed in a reservation of the app's (android_dlopen_ext), shown there from its APK");
+    CHECK(file && mmap_ && munmap_ && aligned_apk(apk, "lib/" MG_APK_ABI "/libt_text.so", file, (u32)size, PAGES));
+    if (!file || !mmap_ || !munmap_) goto out;
+    if (!mg_section_code_views() || !file_runs(apk)) {
+        say("  (not here: the host shows no file so that it may be run)");
+        goto out;
+    }
+    mg_ld_text_test_straight(1);
+    for (way = 0; way < 5; way++) {
+        static const char *const ways[] = { "beginning as the APK has it", "beginning elsewhere", "held whole", "with room before it for the island below",
+                                            "with no such room" };
+        mg_lib *lib[2] = { NULL, NULL }, *libs[4];
+        u8 *range[2] = { NULL, NULL }, *at[2] = { NULL, NULL };
+        mg_ld_text_info info;
+        int k, n, seen = 0, previous;
+        const u32 before = way == 1 || way == 2 ? 0 : way == 3 ? ROOM + distance : distance;
+        const bool shown = way == 0 || way == 3 || (way == 1 && MG_VIEW_GRANULE == MG_PAGE);
+        char why[200] = "";
+        mg_mmap_set_piece_size(65536);
+        mg_ld_test_below_from(way >= 3 ? 65536 : 0);
+        for (k = 0; k < 2; k++) {
+            CHECK(mg_ld_add_service_apk(apk, 90 + k));
+            mg_mmap_set_pieces(way != 2);
+            mg_ld_test_placed_before((i32)before);
+            range[k] = (u8 *)mmap_(NULL, RANGE, 0, 0x22, -1, 0);       /* (PROT_NONE; MAP_PRIVATE and MAP_ANONYMOUS) */
+            mg_ld_test_placed_before(-1);
+            mg_mmap_set_pieces(-1);
+            CHECK(range[k] && range[k] != (u8 *)(mg_addr)-1);
+            if (!range[k] || range[k] == (u8 *)(mg_addr)-1) {
+                range[k] = NULL;
+                break;
+            }
+            CHECK(((mg_addr)range[k] & (MG_VIEW_GRANULE - 1)) == (before & (MG_VIEW_GRANULE - 1)));
+            at[k] = range[k] + (way == 1 ? MG_PAGE : 0);
+            if (at[k] > range[k]) CHECK_INT(munmap_(range[k], (size_t)(at[k] - range[k])), 0);
+            previous = mg_ld_set_scope(90 + k);
+            lib[k] = mg_ld_load_placed("libt_text.so", at[k], RANGE - (size_t)(at[k] - range[k]), false, false, why, sizeof(why));
+            mg_ld_set_scope(previous);
+            CHECK(lib[k] && lib[k]->placed && lib[k]->map == at[k] && (u8 *)mg_ld_lib_base(lib[k]) + lib[k]->vmin == at[k]);
+            CHECK(!lib[k] || way == 4 || !!lib[k]->island[0] == (way == 3));
+            CHECK(!lib[k] || way != 3 || (lib[k]->island[0] + lib[k]->island_size[0] == at[k] && !lib[k]->island_host));
+            if (!lib[k]) {
+                say("  not loaded: %s", why);
+                break;
+            }
+#if MG_GUEST_CODE
+            CHECK(mg_ld_init(lib[k]));
+#endif
+            memset(&info, 0, sizeof(info));
+            CHECK(mg_ld_text_info_of(lib[k], &info) == shown);
+            CHECK(!shown || (info.shown == info.bytes && info.users == k + 1 && info.shared == (k == 1)));
+            if (shown) CHECK_INT(mg_ld_text_test_differs(lib[k], &seen), 0);
+            /* The rest of the range given back, as Chromium's linker gives it back: the whole of it named, the library's part stays. */
+            CHECK_INT(munmap_(at[k], RANGE - (size_t)(at[k] - range[k])), 0);
+            if (shown) CHECK_INT(mg_ld_text_test_differs(lib[k], &seen), 0);
+        }
+        say("  in a range %s: %u KB of its code and read-only data, %u of them the APK's pages, for %d copies", ways[way], (unsigned)(info.bytes >> 10),
+            (unsigned)(info.shown >> 10), info.users);
+#if MG_GUEST_CODE
+        for (k = 1; k >= 0; k--)
+            if (lib[k]) CHECK_INT(text_calls(lib[k]), 0);
+#endif
+        for (k = 0; k < 2; k++) {
+            if (!lib[k]) continue;
+            n = mg_ld_unload_scope(90 + k, libs, 4);
+            CHECK_INT(n, 1);
+            mg_mem_unmap_made_by(libs, n);
+            mg_ld_release_unloaded(libs, n);
+            /* (Nothing of the library is named any more, so what is left of its range goes as the app unmaps it.) */
+            CHECK_INT(munmap_(at[k], RANGE - (size_t)(at[k] - range[k])), 0);
+        }
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+        CHECK(mg_ld_image_bytes() == images0);
+        for (k = 0; k < 2; k++) {
+            /* All of its addresses are free again, and those before it. */
+            const size_t whole = RANGE + MG_ALIGN_UP(before, 65536);
+            u8 *again = range[k] ? (u8 *)mg_mem_reserve_at(range[k] - before, whole) : NULL;
+            CHECK(!range[k] || again == range[k] - before);
+            if (again) mg_mem_release(again, whole);
+        }
+        mg_mmap_set_piece_size(0);
+        mg_ld_test_below_from(0);
+    }
+    /* Another thread maps memory in the moment the addresses change hands: it has none of them, and the library is there. */
+    {
+        int (*munmap_all)(void *, size_t) = munmap_;
+        mg_ld_text_info info;
+        mg_lib *lib = NULL, *libs[4];
+        mg_thread *t;
+        char why[200] = "";
+        int previous, n, k, had = 0, kept = 0;
+        u8 *at;
+        memset(&g_grab, 0, sizeof(g_grab));
+        memset(&info, 0, sizeof(info));
+        mg_mmap_set_piece_size(65536);
+        /* (The app's mappings at the top of what is free, as on every 32-bit host: only those wait.) */
+        mg_mmap_set_app_high(1);
+        mg_mmap_set_high(1);
+        CHECK(mg_ld_add_service_apk(apk, 92));
+        mg_mmap_set_pieces(1);
+        mg_ld_test_placed_before((i32)distance);
+        at = (u8 *)mmap_(NULL, RANGE, 0, 0x22, -1, 0);
+        mg_ld_test_placed_before(-1);
+        mg_mmap_set_pieces(-1);
+        CHECK(at && at != (u8 *)(mg_addr)-1);
+        t = mg_thread_start(grab_main, NULL, 256 * 1024, "grab");
+        CHECK(t != NULL);
+        if (t && at && at != (u8 *)(mg_addr)-1) {
+            mg_ld_text_test_gap(grab_now);
+            previous = mg_ld_set_scope(92);
+            lib = mg_ld_load_placed("libt_text.so", at, RANGE, false, false, why, sizeof(why));
+            mg_ld_set_scope(previous);
+            mg_ld_text_test_gap(NULL);
+            CHECK_INT((int)g_grab.go, 1);
+            mg_thread_join(t);
+            for (k = 0; k < GRABS; k++) {
+                had += g_grab.at[k] != NULL;
+                kept += g_grab.at[k] && g_grab.at[k][0] == (u32)k + 1 && g_grab.at[k][GRAB / 4 - 1] == (u32)k + 1;
+            }
+            CHECK(lib && lib->map == at && mg_ld_text_info_of(lib, &info) && info.shown == info.bytes);
+            CHECK_INT(had, GRABS);
+            CHECK_INT(kept, GRABS);
+            say("  while another thread maps %d MB in the moment its addresses change hands: %s, %d of the %d mappings as they were written",
+                (int)((u32)GRABS * GRAB >> 20), lib ? "loaded" : why, kept, had);
+            if (lib) {
+                n = mg_ld_unload_scope(92, libs, 4);
+                mg_mem_unmap_made_by(libs, n);
+                mg_ld_release_unloaded(libs, n);
+            }
+            munmap_all(at, RANGE);
+            for (k = 0; k < GRABS; k++)
+                if (g_grab.at[k]) munmap_all(g_grab.at[k], GRAB);
+        }
+        mg_mmap_set_high(-1);
+        mg_mmap_set_app_high(-1);
+        mg_mmap_set_piece_size(0);
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+    }
+    /* One that does not load once its addresses are taken out of the range: the range is the app's again, whole, until it unmaps it. */
+    {
+        char why[200] = "";
+        int previous;
+        const size_t whole = RANGE + MG_ALIGN_UP(distance, 65536);
+        u8 *at, *again;
+        mg_mmap_set_piece_size(65536);
+        CHECK(mg_ld_add_service_apk(apk, 93));
+        mg_mmap_set_pieces(1);
+        mg_ld_test_placed_before((i32)distance);
+        at = (u8 *)mmap_(NULL, RANGE, 0, 0x22, -1, 0);
+        mg_ld_test_placed_before(-1);
+        mg_mmap_set_pieces(-1);
+        CHECK(at && at != (u8 *)(mg_addr)-1);
+        if (at && at != (u8 *)(mg_addr)-1) {
+            u32 k;
+            int taken = 0;
+            mg_ld_test_fail_placed(true);
+            previous = mg_ld_set_scope(93);
+            CHECK(!mg_ld_load_placed("libt_text.so", at, RANGE, false, false, why, sizeof(why)));
+            mg_ld_set_scope(previous);
+            mg_ld_test_fail_placed(false);
+            for (k = 0; k < whole; k += 65536) {
+                u8 *p = (u8 *)mg_mem_reserve_at(at - distance + k, 65536);
+                if (p) {
+                    taken++;
+                    mg_mem_release(p, 65536);
+                }
+            }
+            CHECK_INT(taken, 0);
+            CHECK_INT(munmap_(at, RANGE), 0);
+            again = (u8 *)mg_mem_reserve_at(at - distance, whole);
+            CHECK(again == at - distance);
+            if (again) mg_mem_release(again, whole);
+            say("  one that fails to load (%s): %d of its range's 64 KB free for others before the app unmaps it", why, taken);
+        }
+        mg_mmap_set_piece_size(0);
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+    }
+#if MG_HOST_WINDOWS
+    /* Some of the place taken by the system in that moment: the library does not load, and what has been taken stays whose it is. */
+    {
+        char why[200] = "";
+        int previous;
+        const size_t whole = RANGE + MG_ALIGN_UP(distance, 65536);
+        u8 *at, *again;
+        mg_mmap_set_piece_size(65536);
+        CHECK(mg_ld_add_service_apk(apk, 94));
+        mg_mmap_set_pieces(1);
+        mg_ld_test_placed_before((i32)distance);
+        at = (u8 *)mmap_(NULL, RANGE, 0, 0x22, -1, 0);
+        mg_ld_test_placed_before(-1);
+        mg_mmap_set_pieces(-1);
+        CHECK(at && at != (u8 *)(mg_addr)-1);
+        if (at && at != (u8 *)(mg_addr)-1) {
+            g_stolen = (u32 *)MG_ALIGN_DOWN((mg_addr)at, (mg_addr)GRAB);
+            mg_ld_text_test_gap(steal_now);
+            previous = mg_ld_set_scope(94);
+            CHECK(!mg_ld_load_placed("libt_text.so", at, RANGE, false, false, why, sizeof(why)));
+            mg_ld_set_scope(previous);
+            mg_ld_text_test_gap(NULL);
+            CHECK(g_stolen != NULL);
+            CHECK(stolen_whole());
+            CHECK_INT(munmap_(at, RANGE), 0);
+            CHECK(stolen_whole());
+            if (g_stolen) VirtualFree(g_stolen, 0, 0x8000);              /* (MEM_RELEASE) */
+            again = (u8 *)mg_mem_reserve_at(at - distance, whole);
+            CHECK(again == at - distance);
+            if (again) mg_mem_release(again, whole);
+            say("  one whose place the system took some of in that moment: not loaded (%s), the system's 64 KB as they were", why);
+        }
+        mg_mmap_set_piece_size(0);
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+    }
+#endif
+    mg_ld_text_test_straight(-1);
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(path);
+    free(apk);
+}
+
 int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, void *user)
 {
     bool can_run;
@@ -19084,6 +19381,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
         if (libdir) {
             GROUP("guest", test_guest(libdir, scratch));
             GROUP("text_from_file", test_text_from_file(libdir, scratch));
+            GROUP("text_placed", test_text_placed(libdir, scratch));
             GROUP("guest_sqlite", test_guest_sqlite(libdir, scratch));
             GROUP("app", test_app(libdir));
             GROUP("dvm", test_dvm(libdir, scratch, true));
@@ -19104,8 +19402,10 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     (void)can_run;
     say("(this build runs no guest code -- MSVC's x64 build, Windows' convention: the guest-code tests are skipped)");
     /* (But a library is mapped, patched and looked at, where its folder is named: tools/build-tests.sh.) */
-    if (getenv("MG_TESTS_GUEST_LIBS") && getenv("MG_TESTS_GUEST_LIBS")[0])
+    if (getenv("MG_TESTS_GUEST_LIBS") && getenv("MG_TESTS_GUEST_LIBS")[0]) {
         GROUP("text_from_file", test_text_from_file(getenv("MG_TESTS_GUEST_LIBS"), scratch));
+        GROUP("text_placed", test_text_placed(getenv("MG_TESTS_GUEST_LIBS"), scratch));
+    }
     GROUP("dvm", test_dvm(libdir, scratch, false));
 #endif
     /* What the libraries still loaded (Android's libcore's among them, with --dvm-android) have filled of their code (ld/mg_ld_text.c). */

@@ -1523,9 +1523,15 @@ static void region_name(region *r, int fd, u64 offset, int prot, int flags)
  * less than a megabyte is kept. The host takes commit, protection and decommit over such a region a reservation at a time
  * (host/mg_host_win32.c, by_allocation). On a 64-bit host addresses are not short, and a reservation stays whole there
  * (mg_mmap_set_pieces has the tests try pieces anywhere).
+ *
+ * And a library placed in such a reservation (android_dlopen_ext) has the pieces it lies in to itself (mg_mmap_lend): its code can
+ * be views there, which no reservation may hold.
  */
-#define PIECE (1u << 20)
+static u32 g_piece = 1u << 20;              /* (smaller in the tests, mg_mmap_set_piece_size: their libraries are) */
+#define PIECE g_piece
 #define PIECED_MIN (16u << 20)
+
+void mg_mmap_set_piece_size(u32 size) { g_piece = size ? size : 1u << 20; }
 
 static volatile i32 g_pieces = -1;          /* -1: as the host is (pieces on a 32-bit one); 0 or 1: as the tests set it */
 static u64 g_pieces_given;                  /* the bytes of pieces given back so far (mg_mmap_pieces_given) */
@@ -3821,8 +3827,13 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         const bool go = site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
         /* (Shared memory never written, mapped privately, readable and writable: committed as touched, see zero_lazy_wanted.) */
         const bool zero_lazy = private_shm && !lazy_path && host_prot(prot) == MG_PROT_RW && zero_lazy_wanted(fd, size);
+        /* (Before the range an app's linker reserves for its library some room is left, and so that the range begins as far past 64 KB as the
+           library's bytes do in the APK, whose pages are then shown there: mg_ld_placed_before. The pages before it are the app's no more
+           than if it had unmapped them.) */
+        const size_t before = !addr && pieces_wanted(reserve, prot, flags) ? mg_ld_placed_before((const void *)MG_CODE_ADDR(caller)) : 0;
         size_t align = 0;
         bool pieced = false;
+        reserve += MG_ALIGN_UP(before, 65536);
         t_answer_refused = false;
         /* (A search over: the last answer was kept. Its refused places are forgotten.) */
         if (!searching) memset(t_refused, 0, sizeof(t_refused));
@@ -3876,12 +3887,13 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         r->path_shared = (flags & G_MAP_SHARED) != 0;
         region_maker(r, caller);
         r->live = (u8 *)mg_alloc(reserve / MG_PAGE / 8 + 1);
-        region_mark(r, 0, size, true);
-        if (!(prot & 7)) noaccess_mark(r, 0, size, true);
+        region_mark(r, before, size, true);
+        if (!(prot & 7)) noaccess_mark(r, before, size, true);
         r->opened = (prot & 7) || !(flags & G_MAP_ANONYMOUS);
         if (!(flags & G_MAP_ANONYMOUS)) region_name(r, fd, offset, prot, flags);
         if (private_shm) r->shm_name = mg_fd_shm_name(fd);
         t_last_answer = p;
+        p += before;
         mg_lock_acquire(&g_region_lock);
         region_link(r);
         /* (Its pages as madvise leaves them: the app's, uncommitted, zero when first touched.) */
@@ -4034,11 +4046,14 @@ static u8 *bits_from(const u8 *bits, size_t from, size_t count, u32 *set)
  * has no page of any more, given back to the host, and the region cut there (see "pieces"): those inside the range, and
  * the one at either end of it where the app had unmapped the rest of that piece before. They are one run: the region
  * then begins after it, ends before it, or ends before it with what follows a region of its own. Not the whole region,
- * which the caller gives back as a whole. Under the lock. The bytes given back.
+ * which the caller gives back as a whole. Under the lock. The bytes given back. `hold`: the places are held as they are given back, for the
+ * caller to let go of (mg_mem_hold_places); nothing is allocated after that.
  */
-static size_t region_cut(region *r, size_t offset, size_t size)
+static size_t region_cut(region *r, size_t offset, size_t size, bool hold)
 {
     size_t n = piece_count(r->size), first = offset / PIECE, last = (offset + size + PIECE - 1) / PIECE, lo, hi, cut_lo, cut_hi;
+    u8 *const base = r->base;
+    const size_t whole = r->size;
     region *t;
     if (!r->pieced || r->view || r->file || !size) return 0;
     if (last > n) last = n;
@@ -4048,8 +4063,6 @@ static size_t region_cut(region *r, size_t offset, size_t size)
     if (lo >= hi || (lo == 0 && hi == n)) return 0;
     cut_lo = lo * PIECE;
     cut_hi = hi == n ? r->size : hi * PIECE;
-    pieces_release(r->base, r->size, lo, hi);
-    g_pieces_given += cut_hi - cut_lo;
     if (hi < n) {
         /* What follows the run: a region of its own, as Linux splits a mapping that loses pages in its middle -- or, the run at the
            region's start, the region itself, moved up. */
@@ -4080,15 +4093,112 @@ static size_t region_cut(region *r, size_t offset, size_t size)
             t->serial = r->serial;
             *r = *t;
             free(t);
-            return cut_hi - cut_lo;
+        } else {
+            r->live_pages -= t->live_pages;
+            r->gone_pages -= t->gone_pages;
+            r->zero_pages -= t->zero_pages;
+            region_link(t);
         }
-        r->live_pages -= t->live_pages;
-        r->gone_pages -= t->gone_pages;
-        r->zero_pages -= t->zero_pages;
-        region_link(t);
     }
-    r->size = cut_lo;
+    if (lo) r->size = cut_lo;
+    if (hold) mg_mem_hold_places(true);
+    pieces_release(base, whole, lo, hi);
+    g_pieces_given += cut_hi - cut_lo;
     return cut_hi - cut_lo;
+}
+
+/*
+ * For the loader, which places a library in a reservation of the app's (ld/mg_ld_text.c, mg_ld_text_place): those of its pieces that
+ * hold no page of the app's outside [at, at + size) are taken out of the app's mapping, as if it had unmapped them, and given
+ * back to the host, for the library's views and reservations to be put there at once: [*lo, *hi), and the caller lets go of the places
+ * (mg_mem_hold_places) once they are. Only where they hold all of [need_lo, need_hi); false, nothing done, where they do not, or the
+ * range is not in one reservation of pieces.
+ */
+bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_hi, u8 **lo, u8 **hi)
+{
+    region *r, **link;
+    size_t n, first, last, offset, end, from, to;
+    bool ok = false;
+    mg_lock_acquire(&g_region_lock);
+    for (link = &g_regions; (r = *link) != NULL && !((u8 *)at >= r->base && (u8 *)at < r->base + r->size); link = &r->next) { }
+    if (!r || !r->pieced || r->view || r->file || size > r->size - (size_t)((u8 *)at - r->base)) goto out;
+    offset = (size_t)((u8 *)at - r->base);
+    end = offset + size;
+    n = piece_count(r->size);
+    first = offset / PIECE;
+    if (!region_dead(r, first * PIECE, offset - first * PIECE)) first++;
+    /* (And those before it that hold none, which are the room left there, mg_ld_placed_before: nothing else would give them back.) */
+    while (first && region_dead(r, (first - 1) * PIECE, PIECE)) first--;
+    last = end / PIECE;
+    if (last < n && region_dead(r, end, last * PIECE + piece_size(r->size, last) - end)) last++;
+    if (first >= last) goto out;
+    from = first * PIECE;
+    to = last == n ? r->size : last * PIECE;
+    *lo = r->base + from;
+    *hi = r->base + to;
+    if ((const u8 *)need_lo < *lo || (const u8 *)need_hi > *hi) goto out;
+    gone_mark(r, from, to - from, false);
+    region_mark(r, from, to - from, false);
+    if (r->live_pages) {
+        ok = region_cut(r, from, to - from, true) != 0;
+    } else {
+        *link = r->next;
+        mg_mem_hold_places(true);
+        region_release(r);
+        region_free(r);
+        ok = true;
+    }
+out:
+    mg_lock_release(&g_region_lock);
+    return ok;
+}
+
+void mg_mmap_take_back(u8 *lo, u8 *hi, u8 *app)
+{
+    /* (Whole, or by 64 KB where some of it is somebody else's by now: each run that is there a mapping of its own. They join the
+       app's once the places are let go of: whoever has the mappings' lock may want those. What lies before the app's is nobody's, and
+       is free again then as well.) */
+    u8 *const first = lo + ((app > lo ? (size_t)(app - lo) : 0) & ~(size_t)65535);
+    const bool before = first > lo && mg_mem_reserve_at(lo, (size_t)(first - lo)) == lo;
+    region *made = NULL, *r;
+    u8 *at = first;
+    while (at < hi) {
+        size_t size = at == first ? (size_t)(hi - first) : 65536;
+        bool there = mg_mem_reserve_at(at, size) == at;
+        if (!there && size > 65536) {
+            size = 65536;
+            there = mg_mem_reserve_at(at, size) == at;
+        }
+        if (there) {
+            const size_t from = at < app ? (size_t)(app - at) : 0;
+            /* (Not mg_alloc: out of memory it takes one of the host's reserves of addresses, whose lock others hold as they wait for the places.) */
+            r = (region *)calloc(1, sizeof(*r));
+            if (r) {
+                r->live = (u8 *)calloc(1, size / MG_PAGE / 8 + 1);
+                r->noaccess = (u8 *)calloc(1, size / MG_PAGE / 8 + 1);
+            }
+            if (r && r->live && r->noaccess) {
+                r->base = at;
+                r->size = size;
+                region_mark(r, from, size - from, true);
+                noaccess_mark(r, from, size - from, true);
+                r->next = made;
+                made = r;
+            } else if (r) {
+                /* (Reserved still, and nobody's: as much is lost as cannot be written down.) */
+                region_free(r);
+            }
+        }
+        at += size;
+    }
+    mg_mem_hold_places(false);
+    if (before) mg_mem_release(lo, (size_t)(first - lo));
+    mg_lock_acquire(&g_region_lock);
+    while ((r = made) != NULL) {
+        made = r->next;
+        region_link(r);
+    }
+    mg_lock_release(&g_region_lock);
 }
 
 u64 mg_mmap_pieces_given(void)
@@ -4184,7 +4294,7 @@ static int g_munmap(void *addr, size_t len)
             /* (Said, the first times, where it is much: Chrome's linker's range, of which its library took half.) */
             static volatile i32 said;
             const char *whose = r->pieced ? owner_name(r->maker, r->go) : NULL;
-            size_t cut = region_cut(r, offset, n);
+            size_t cut = region_cut(r, offset, n, false);
             mg_lock_release(&g_region_lock);
             if (cut >= PIECED_MIN / 2 && mg_atomic_add(&said, 1) <= 16)
                 mg_info("mmap: %u MB of a reservation (%s) that the app unmapped are the system's again, given back a megabyte at a time",

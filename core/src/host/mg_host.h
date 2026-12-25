@@ -56,6 +56,15 @@ MG_HOSTAPI void *mg_mem_reserve(size_t size);
 /* The same at exactly `p` (64 KB aligned), or NULL when any of it is taken. */
 MG_HOSTAPI void *mg_mem_reserve_at(void *p, size_t size);
 /*
+ * From mg_mem_hold_places(true) to mg_mem_hold_places(false), on one thread and for a moment: what it gives back (mg_mem_release, mg_section_unmap)
+ * nobody has before it has taken it again (mg_mem_reserve_at, mg_section_map_private there), for addresses that change from
+ * one allocation to others. On POSIX what is given back stays reserved, and what is put there replaces it (MAP_FIXED): all of it
+ * is to be taken again. Windows 10 Mobile has no placeholders, so for that moment the addresses are free, and the host's own
+ * allocations at the top of what is free -- the app's mappings and views -- wait; what the system allocates from the bottom up could still
+ * take some, where nothing below has room. No other of the host's functions that give addresses may be called meanwhile, nor anything logged.
+ */
+MG_HOSTAPI void mg_mem_hold_places(bool on);
+/*
  * The same at the highest free range that holds it: Windows otherwise takes the lowest (MEM_TOP_DOWN); POSIX's mmap places
  * downward from the top as it is, and this is mg_mem_reserve there. For what is big and lasts, kept apart from the many small
  * allocations that come and go at the bottom (bionic/mg_libc_mem.c, mg_mem_reserve_lasting).
