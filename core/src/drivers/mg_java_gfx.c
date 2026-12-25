@@ -2430,7 +2430,8 @@ bool mg_java_gfx_picture_part(int decoder, const void *data, size_t size, int w,
  * An image file into a new bitmap. `sample` is BitmapFactory's inSampleSize,
  * a power of two the framework has made of what the app asked: the result is
  * the picture's own size divided by it, rounded down, at least one pixel.
- * outWH gets that size. boundsOnly: the size and no bitmap. 0 when the bytes
+ * outWH gets that size, and whether the picture has alpha where it has a
+ * third place. boundsOnly: the size and no bitmap. 0 when the bytes
  * are no image the shell can read, and then outWH is left alone.
  */
 N(G_bmDecode)
@@ -2451,6 +2452,7 @@ N(G_bmDecode)
         if (wh) {
             wh[0] = w;
             wh[1] = h;
+            if (length_of(c->args[4].l) > 2) wh[2] = mg_java_picture_alpha(data, (size_t)n);
         }
         return;
     }
@@ -2464,6 +2466,7 @@ N(G_bmDecode)
     if (wh) {
         wh[0] = w;
         wh[1] = h;
+        if (length_of(c->args[4].l) > 2) wh[2] = mg_java_picture_alpha(data, (size_t)n);
     }
     c->ret.j = handle(b);
 }

@@ -10,6 +10,7 @@
 // (mime, configOf and reusable are BitmapRegionDecoder's too.)
 // And in what a picture says beside its pixels: a compiled nine-patch's parts, padding and insets go with the bitmap (NinePatch.Parts), scaled as
 // the picture is; the padding asked for is given; a bitmap has the density its options say; decodeResourceStream scales by the value's density.
+// And in the picture's alpha, which is its header's: a photograph has none, and an app that keeps it again makes a JPEG of it, not a PNG.
 package android.graphics;
 
 import java.io.InputStream;
@@ -37,18 +38,21 @@ public class BitmapFactory {
         if (d.length - o > 3 && d[o] == 'G' && d[o + 1] == 'I') return "image/gif";
         return "image/png";
     }
-    /* The config a decoded picture has: ARGB_8888 (the pixels are kept so whatever the config), but RGB_565 for a JPEG -- which
-       has no alpha -- when the app asks for that, as Android's decoder gives it (its bytes then count two a pixel). */
-    static Bitmap.Config configOf(Options o, String mime) {
-        return o != null && o.inPreferredConfig == Bitmap.Config.RGB_565 && "image/jpeg".equals(mime) ? Bitmap.Config.RGB_565 : Bitmap.Config.ARGB_8888;
+    /* The config a decoded picture has: ARGB_8888 (the pixels are kept so whatever the config), but RGB_565 for one without
+       alpha when the app asks for that, as Android's decoder gives it (its bytes then count two a pixel). */
+    static Bitmap.Config configOf(Options o, boolean alpha) {
+        return o != null && o.inPreferredConfig == Bitmap.Config.RGB_565 && !alpha ? Bitmap.Config.RGB_565 : Bitmap.Config.ARGB_8888;
     }
     /* The bitmap a decode goes into (Options.inBitmap), as Android takes it: a recycled one refused, an immutable one passed
        over (said once) for a new bitmap. */
     private static boolean sImmutableSaid;
     static Bitmap reusable(Options o) {
         Bitmap b = o != null ? o.inBitmap : null;
+        if (b != null && b.getConfig() == Bitmap.Config.HARDWARE) throw new IllegalArgumentException("Bitmaps with Config.HARDWARE are always immutable");
+        if (b != null && b.isRecycled()) throw new IllegalArgumentException("Cannot reuse a recycled Bitmap");
+        if (o != null && o.inMutable && o.inPreferredConfig == Bitmap.Config.HARDWARE)
+            throw new IllegalArgumentException("Bitmaps with Config.HARDWARE cannot be decoded into - they are immutable");
         if (b == null) return null;
-        if (b.isRecycled()) throw new IllegalArgumentException("Cannot reuse a recycled Bitmap");
         if (!b.isMutable()) {
             if (!sImmutableSaid) { sImmutableSaid = true; android.util.Log.w("BitmapFactory", "Unable to reuse an immutable bitmap as an image decoder target."); }
             return null;
@@ -61,15 +65,15 @@ public class BitmapFactory {
     /* outPadding: a nine-patch's padding, four times -1 for any other picture; left as it is where there is no bitmap (Android's). */
     private static Bitmap decode(byte[] data, int offset, int length, Rect outPadding, Options o) {
         if (data == null) return null;
-        int[] wh = new int[2];
+        int[] wh = { 0, 0, 1 };   // width, height, whether it has alpha
         int sample = o != null && o.inSampleSize > 1 ? Integer.highestOneBit(o.inSampleSize) : 1;
         String mime = mime(data, offset);
+        Bitmap reuse = reusable(o);
         if (o != null && o.inJustDecodeBounds) {
             megler.Gfx.bmDecode(data, offset, length, sample, wh, true);
-            o.outWidth = wh[0]; o.outHeight = wh[1]; o.outMimeType = mime; o.outConfig = configOf(o, mime);
+            o.outWidth = wh[0]; o.outHeight = wh[1]; o.outMimeType = mime; o.outConfig = configOf(o, wh[2] != 0);
             return null;
         }
-        Bitmap reuse = reusable(o);
         long n = megler.Gfx.bmDecode(data, offset, length, sample, wh, false);
         if (n == 0) {
             if (o != null) { o.outWidth = -1; o.outHeight = -1; }
@@ -77,9 +81,9 @@ public class BitmapFactory {
             if (o != null && o.inBitmap != null) throw new IllegalArgumentException("Problem decoding into existing bitmap");
             return null;
         }
-        Bitmap.Config config = configOf(o, mime);
+        Bitmap.Config config = configOf(o, wh[2] != 0);
         Bitmap b = new Bitmap(n, wh[0], wh[1], config, reuse != null || (o != null && o.inMutable));
-        if (config == Bitmap.Config.RGB_565) b.setHasAlpha(false);
+        b.setHasAlpha(wh[2] != 0);
         NinePatch.Parts nine = NinePatch.Parts.of(data, offset, length);
         float scale = 1;
         if (o != null) {
@@ -88,7 +92,7 @@ public class BitmapFactory {
             if (o.inScaled && o.inDensity > 0 && o.inTargetDensity > 0 && o.inDensity != o.inTargetDensity && o.inDensity != o.inScreenDensity) {
                 scale = o.inTargetDensity / (float) o.inDensity;
                 Bitmap sc = Bitmap.createScaledBitmap(b, Math.max(1, (int) (wh[0] * scale + 0.5f)), Math.max(1, (int) (wh[1] * scale + 0.5f)), true);
-                if (sc != b) { sc.setHasAlpha(b.hasAlpha()); b.recycle(); b = sc; }
+                if (sc != b) { if (!b.isMutable()) sc.meglerFixed(); b.recycle(); b = sc; }
                 o.outWidth = b.getWidth(); o.outHeight = b.getHeight();
                 if (nine != null) nine.scale(b.getWidth() / (float) wh[0], b.getHeight() / (float) wh[1], b.getWidth(), b.getHeight());
             }

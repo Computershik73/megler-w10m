@@ -81,6 +81,8 @@ void mg_java_gfx_swap(void *dst, const void *src, size_t pixels);
  * G, R, A, premultiplied. No EXIF orientation is looked at.
  */
 int mg_java_gfx_picture(const void *data, size_t size, int *width, int *height);
+/* Whether a picture has alpha, by its header: a PNG by its colour type, a JPEG never; true for what is no picture of Android's. */
+bool mg_java_picture_alpha(const void *data, size_t size);
 bool mg_java_gfx_picture_decode(int decoder, const void *data, size_t size, void *pixels, int width, int height, int stride);
 /*
  * A part of a picture of w x h that `decoder` reads: its own pixels part[0], part[1] .. part[2], part[3] (left, top, right,
