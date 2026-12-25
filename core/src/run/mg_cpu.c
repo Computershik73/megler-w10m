@@ -113,6 +113,9 @@ static struct {
     volatile i32 marked[MG_CPU_STEPS];
     volatile i32 ended;
     int lines;
+    u32 stretch;                       /* the rounds this many times further apart (own_share) */
+    bool still;                        /* the last window found the app at rest: the next is a minute (own_share) */
+    u64 clocks_at;                     /* when the cores' clocks were last measured */
 } C;
 
 /* ------------------------------------------------------------------ records */
@@ -1175,6 +1178,25 @@ static void say_window(const char *what, const cpu_acc *a, u64 wall, u64 proc)
 }
 
 /* The window closed: its threads' time counted and said, and what bytecode and native code it sampled most. */
+/*
+ * What the profile takes itself, bounded: its rounds twice as far apart once they took more than a hundredth of a core in the
+ * window before, up to eight times, and closer again below a third of that. An app of 62 threads, a few of them always in some
+ * slow system call, was looked at 40 times a second for 4.5% of a core while it stood still (Instagram Lite on the HP Elite x3,
+ * 0.1.0.980). And an app at rest, below 15% of a core, is said once a minute, or as soon as it has used three seconds more.
+ * Neither under the flag cpu-profile.
+ */
+#define OWN_MOST_PERCENT 1.0
+#define REST_NS 60000000000ull
+#define WOKEN_NS 3000000000ull
+static void own_share(u64 self, u64 proc, u64 window)
+{
+    const double own = window ? 100.0 * (double)self / (double)window : 0.0;
+    if (C.dense || window < 1000000000ull) return;
+    if (own > OWN_MOST_PERCENT && C.stretch < 8) C.stretch *= 2;
+    else if (own < OWN_MOST_PERCENT / 3 && C.stretch > 1) C.stretch /= 2;
+    C.still = proc * 100 < window * 15;
+}
+
 static void close_window(void)
 {
     const u64 now = mg_time_monotonic_ns(), proc = mg_process_cpu_ns();
@@ -1185,6 +1207,7 @@ static void close_window(void)
     w = C.w;
     memset(&C.w, 0, sizeof(C.w));
     mg_lock_release(&g_lock);
+    own_share(w.self, proc > C.w_proc ? proc - C.w_proc : 0, now - C.w_began);
     if (C.lines++ < 2000) {
         say_window("", &w, now - C.w_began, proc > C.w_proc ? proc - C.w_proc : 0);
         say_methods(C.dense ? 16 : 8, C.dense ? 16 : 4);
@@ -1196,11 +1219,15 @@ static void close_window(void)
             /*
              * The cores' clocks as the window ends, measured on each (what a running thread gets there), and Windows' own
              * figures beside them: a limit under the highest may be the phone holding them back (heat, the battery), or
-             * only the power scheme's lowest allowed, which some phones give as the clock now.
+             * only the power scheme's lowest allowed, which some phones give as the clock now. The measure keeps each core
+             * busy for a moment, a fifth of a second in all: once a minute after the first, and not for an app at rest.
              */
             char clocks[1600], power[200], busy[400];
-            if (mg_host_core_clocks(clocks, sizeof(clocks)))
-                mg_info("cpu: the cores' clocks, measured on each (Windows' own now/limit/highest beside): %s", clocks);
+            if (C.dense || !C.clocks_at || (!C.still && now - C.clocks_at >= REST_NS)) {
+                C.clocks_at = now;
+                if (mg_host_core_clocks(clocks, sizeof(clocks)))
+                    mg_info("cpu: the cores' clocks, measured on each (Windows' own now/limit/highest beside): %s", clocks);
+            }
             /*
              * And what holds them back: the battery, Windows' battery saver, the cores Windows has parked, and each core's
              * busy share of the window, every process's (Windows says which core ran how much, not whose). At 15-17 % the HP
@@ -1328,8 +1355,9 @@ static MG_HOSTCB void sampler(void *arg)
          * samples in their proportions (account), so rounds further apart cost the shares nothing but grain.
          */
         const bool quiet = !C.dense && g_npend == 0;
+        const u64 period = C.period_ns * C.stretch;
         mg_run_timer_check();
-        mg_sleep_ns(rests ? 1000000000ull : quiet ? 100000000ull : C.period_ns);
+        mg_sleep_ns(rests ? 1000000000ull : quiet && period < 100000000ull ? 100000000ull : period);
         mg_lock_acquire(&g_work);
         if (C.ended || mg_run_over()) {
             run_end();
@@ -1338,9 +1366,9 @@ static MG_HOSTCB void sampler(void *arg)
         }
         sample_round();
         now = mg_time_monotonic_ns();
-        if (now >= next) {
+        if (now >= next || (C.still && !rests && now - C.w_began >= C.window_ns && mg_process_cpu_ns() - C.w_proc >= WOKEN_NS)) {
             close_window();
-            next = now + (rests ? 60000000000ull : C.window_ns);
+            next = now + (rests || C.still ? REST_NS : C.window_ns);
         }
         mg_lock_release(&g_work);
     }
@@ -1358,6 +1386,7 @@ void mg_cpu_start(void)
     C.dense = (env && !strcmp(env, "dense")) || mg_flag("cpu-profile");
     C.period_ns = C.dense ? 5000000ull : mg_compile_only() ? 200000000ull : 25000000ull;
     C.window_ns = C.dense ? 10000000000ull : 20000000000ull;
+    C.stretch = 1;
     if (C.dense) {
         g_meth_all = (meth_count *)mg_alloc(sizeof(meth_count) * DENSE_METHODS);
         g_pcs = (struct dense_pc *)mg_alloc(sizeof(struct dense_pc) * DENSE_PCS);

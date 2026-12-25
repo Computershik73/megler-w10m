@@ -4440,6 +4440,24 @@ static void test_trim_level(void)
     CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)1300 << 20, (u64)1536 << 20, &back), 5);
     CHECK_INT(mg_java_trim_level(true, 301, 131, (u64)1400 << 20, (u64)1536 << 20, &back), 10);
     CHECK_INT(mg_java_trim_level(false, 0, 0, 0, 0, &back), 0);
+    /* And when the addresses are walked again for it: a walk of 100 ms, then one of 0.7 s. */
+    {
+        static const struct { u32 since_ms, took_ms, free_mb, grown_mb; bool due; } walks[] = {
+            { 1900, 100, 300, 0, false }, { 2000, 100, 300, 0, true }, { 9900, 100, 1500, 0, false }, { 10000, 100, 1500, 0, true },
+            { 13900, 700, 400, 0, false }, { 14000, 700, 400, 0, true },
+            { 59900, 700, 520, 0, false }, { 60000, 700, 520, 0, true }, { 69900, 700, 1500, 0, false }, { 70000, 700, 1500, 0, true },
+            { 119900, 3000, 1500, 0, false }, { 120000, 3000, 1500, 0, true },
+            { 13900, 700, 1500, 48, false }, { 14000, 700, 1500, 48, true }, { 14000, 700, 1500, 47, false },
+            { 19900, 3000, 300, 0, false }, { 20000, 3000, 300, 0, true },
+        };
+        int k;
+        for (k = 0; k < (int)MG_COUNT(walks); k++) {
+            const bool due = mg_java_walk_due((u64)walks[k].since_ms * 1000000u, (u64)walks[k].took_ms * 1000000u, walks[k].free_mb, (u64)walks[k].grown_mb << 20);
+            if (due != walks[k].due) say("  %u ms after a walk of %u ms that found %u MB, %u MB more held: %s", walks[k].since_ms, walks[k].took_ms, walks[k].free_mb,
+                                         walks[k].grown_mb, due ? "walked again" : "not walked");
+            CHECK(due == walks[k].due);
+        }
+    }
     CHECK(back);
 }
 

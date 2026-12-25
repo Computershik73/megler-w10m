@@ -3105,8 +3105,9 @@ static MG_HOSTCB const char *map_whose(const void *base, size_t size)
  */
 typedef struct addr_reading {
     bool valid;
-    u64 at;
+    u64 at, took;              /* when, and how long the walk took (ns) */
     u32 free_mb, largest, reserved, committed;
+    u64 held;                  /* what the app held then: its use, and its views (memory_held) */
 } addr_reading;
 
 static void meter_census(const addr_reading *addr_cached)
@@ -3970,12 +3971,11 @@ static bool java_runs(void);
 static struct {
     int told;                  /* the level last told, 0 none */
     bool short_seen;           /* the last look found memory short: look again in two seconds */
-    bool addr_short;           /* the last address-space walk found fewer than 512 MB free: walk again in two seconds */
     addr_reading addr;         /* the last address-space walk (reused between 10 s walks when only commit is short, and by meter_census) */
     u64 low_at;                /* when onLowMemory was last told */
     u32 refused;               /* mg_mmap_refused at the last look */
     volatile i32 test_free, test_largest, test_used, test_limit;   /* mg_java_memory_measures_test: MB, -1 as measured */
-} P = { 0, false, false, { false, 0, 0, 0, 0, 0 }, 0, 0, -1, -1, -1, -1 };
+} P = { 0, false, { false, 0, 0, 0, 0, 0, 0, 0 }, 0, 0, -1, -1, -1, -1 };
 
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb)
 {
@@ -4009,6 +4009,38 @@ int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u6
 /* Whether to look again soon: memory was short at the last look, an app's mapping has been refused since, or a test sets the measures. */
 static bool memory_look_soon(void) { return P.short_seen || mg_mmap_refused() != P.refused || P.test_free >= 0 || P.test_limit >= 0; }
 
+/*
+ * How long to wait before something that took `took` is done again: `times` that, so that it costs one part in `times` of a core,
+ * but `least` seconds, and two minutes at the most. Walking the addresses of an app that has them in thousands of pieces, for the
+ * look and for the memory's lines, took 9.7% of a core of an HP Elite x3 while the app stood still (Instagram Lite, 0.1.0.980).
+ */
+static u64 cost_wait(u64 took, u32 times, u32 least)
+{
+    const u64 wait = took * times, low = (u64)least * 1000000000ull;
+    return wait < low ? low : wait > 120000000000ull ? 120000000000ull : wait;
+}
+
+/* What the app holds of memory and of addresses, as far as is known without a walk: its use as the system counts it, and the views of files and sections. */
+static u64 memory_held(u64 used) { return used + ((u64)mg_views_kb() << 10); }
+
+/*
+ * Whether the address space is to be walked again, `since` ns after the last walk, which took `took` ns and found `free_mb` MB free, the
+ * app holding `grown` bytes more than then: every two seconds while addresses are short, every ten while there are plenty, but
+ * for no more than a twentieth of a core, and a hundredth. (An app may spend them quickly: X's WebView went from 433 MB free to
+ * 84 in seventy seconds. So as soon as it holds 48 MB more than at the last walk it is as if they were short, twenty seconds at the
+ * most, and with less than 1 GB free a minute is the longest wait.)
+ */
+bool mg_java_walk_due(u64 since, u64 took, u32 free_mb, u64 grown)
+{
+    u64 wait;
+    if (free_mb < 512 || grown >= (u64)48 << 20) {
+        wait = cost_wait(took, 20, 2);
+        return since >= (wait > 20000000000ull ? 20000000000ull : wait);
+    }
+    wait = cost_wait(took, 100, 10);
+    return since >= (free_mb < 1024 && wait > 60000000000ull ? 60000000000ull : wait);
+}
+
 static void memory_look(u64 now)
 {
     u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, refused = mg_mmap_refused();
@@ -4026,10 +4058,13 @@ static void memory_look(u64 now)
          * Walking the 2 GB address space with VirtualQuery costs ~100 ms of kernel CPU on a 1 GB phone (Lumia 830). An app
          * that sits above 70% of its 390 MB commit limit keeps P.short_seen set even with >1 GB of address space free: keep
          * checking the commit limit every 2 s, and walk the address space again every 2 s only while addresses themselves are
-         * short (<512 MB free) or a mapping was refused; otherwise once every 10 s.
+         * short (<512 MB free) or a mapping was refused; otherwise once every 10 s (mg_java_walk_due).
          */
-        const bool walk = !P.addr.valid || P.addr_short || refused != P.refused || now - P.addr.at >= 10000000000ull;
+        const u64 held = memory_held(used);
+        const bool walk = !P.addr.valid || refused != P.refused ||
+                          mg_java_walk_due(now - P.addr.at, P.addr.took, P.addr.free_mb, held > P.addr.held ? held - P.addr.held : 0);
         if (walk) {
+            const u64 began = mg_time_monotonic_ns();
             addresses = mg_host_address_space(&free_mb, &largest, &reserved, &committed);
             /*
              * The reserves of addresses (mg_host.h): given only to an allocation that found no room, never because the
@@ -4040,11 +4075,12 @@ static void memory_look(u64 now)
             if (addresses && mg_host_reserve_refill()) addresses = mg_host_address_space(&free_mb, &largest, &reserved, &committed);
             P.addr.valid = addresses;
             P.addr.at = now;
+            P.addr.took = mg_time_monotonic_ns() - began;
             P.addr.free_mb = free_mb;
             P.addr.largest = largest;
             P.addr.reserved = reserved;
             P.addr.committed = committed;
-            P.addr_short = addresses && free_mb < 512;
+            P.addr.held = held;
         } else {
             addresses = P.addr.valid;
             free_mb = P.addr.free_mb;
@@ -4118,6 +4154,8 @@ static MG_HOSTCB void hot_main(void *arg)
     int stuck_all = -1;
     u64 stuck_said_at = 0;
     u64 since = mg_time_monotonic_ns(), wait_since = 0, wait_last = 0, looked_at = since;
+    u64 said_at = 0, census_at = 0, census_took = 0;    /* the last ten seconds that were said; the memory's lines, and what they took */
+    i32 idle_ms = 0;
     const void *wait_on = NULL, *idle_on = NULL, *slot_on = NULL;
     bool wait_said = false, idle_before = false;
     int slot = -1;                     /* the wait() the last sample found the main thread in (g_waits), -1 none */
@@ -4131,7 +4169,6 @@ static MG_HOSTCB void hot_main(void *arg)
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
     P.told = 0;
     P.short_seen = false;
-    P.addr_short = false;
     P.addr.valid = false;
     P.addr.at = 0;
     P.low_at = 0;
@@ -4236,6 +4273,18 @@ static MG_HOSTCB void hot_main(void *arg)
             memory_look(now);
         }
         if (now - since >= 10000000000ull) {
+            /*
+             * An app at rest -- its main thread waited for a message all the ten seconds long -- is said once a minute, on ART,
+             * whose sampler goes on counting until it is asked; the memory's lines come no oftener than they cost a hundredth
+             * of a core (cost_wait).
+             */
+            mg_java_stats stats;
+            bool still;
+            mg_java_get_stats(&stats);
+            still = art && stats.idle_ms - idle_ms >= 9500 && said_at && now - said_at < 60000000000ull && !memory_look_soon();
+            idle_ms = stats.idle_ms;
+            if (still) goto lines_said;
+            said_at = now;
             if (art) mg_artvm_hot_say();
             else hot_say(samples, outside, collecting);
             /* (The flag stuck-force, with stuck-all and stuck-idle: every thread's stack every 10 s, 40 times, whatever the main thread does.) */
@@ -4249,7 +4298,12 @@ static MG_HOSTCB void hot_main(void *arg)
             slot = -1;
             mg_dvm_thread_starts_say();
             mg_dvm_made_say();
-            meter_census(&P.addr);
+            if (!census_at || now - census_at >= cost_wait(census_took, 100, 10)) {
+                census_at = mg_time_monotonic_ns();
+                meter_census(&P.addr);
+                census_took = mg_time_monotonic_ns() - census_at;
+            }
+        lines_said:
             /* The JIT's caches written when it is time to (dvm/mg_dvm_jit_cache.c). */
             mg_dvm_jit_cache_tick();
             memset(g_hot, 0, sizeof(g_hot));

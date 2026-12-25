@@ -560,6 +560,13 @@ the portal among it).
    thread 28 times a second while that slept (4 once it has for five seconds). Left: XAudio2's engine, made with every app
    and playing nothing in most, 4 million cycles a second on a PC (a ninth of the ring's), nothing once stopped
    (`StopEngine`; it plays again within a millisecond there) -- to be tried on a phone first.
+11. *What Megler measures with* (2026-12-25). Over a still Instagram Lite the thread "hot" took 9.7% of a core -- walking the
+   address space for the look at the memory and for its lines, some thousand pieces of it several times, every ten seconds
+   -- and the profile's own 4.5%; in a small app the two took 1 to 3%, and the cores' clocks a fifth of a second every
+   twenty. They keep to a hundredth of a core each now: the walks come no oftener than that allows (`cost_wait`,
+   drivers/mg_java.c; a twentieth while addresses are short), the profile's rounds go up to eight times further apart
+   (`own_share`, run/mg_cpu.c), the clocks are measured once a minute, and an app at rest is said once a minute, not every
+   ten and twenty seconds.
 
 **The lines that say it from 0.1.0.891 on** (each window, beside the old ones; their form, the numbers made up):
 
