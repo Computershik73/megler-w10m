@@ -1605,11 +1605,29 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             c.restore();
         }
     }
+    /**
+     * The view drawn into a canvas that is at its corner: scrolled first as far as its computeScroll says, the canvas moved by that, then
+     * drawn -- or its children alone, where it said that it will not draw and has nothing behind or before them -- all as Android's
+     * updateDisplayListIfDirty. (A group's computeScroll came after the canvas had been moved: while a page was flung its background, and
+     * its clip where it has a padding, were a step ahead of what was drawn between them. No other view's was called at all. And a group
+     * with a background whose onDraw is an app's own had it called only if it had said setWillNotDraw(false).)
+     */
+    public final void meglerDrawScrolled(Canvas c) {
+        computeScroll();
+        c.translate(-mScrollX, -mScrollY);
+        if ((mPrivateFlags & PFLAG_WILL_NOT_DRAW) == 0 || mBackground != null || mForeground != null || mFocusHighlight != null || !(this instanceof ViewGroup)) {
+            draw(c);
+            return;
+        }
+        mPrivateFlags &= ~PFLAG_DIRTY;
+        dispatchDraw(c);
+        if (mOverlay != null && !mOverlay.isEmpty()) mOverlay.meglerDraw(c);
+    }
     /** Background, content, children, foreground; the canvas is already in this view's coordinates. */
     public void draw(Canvas c) {
         mPrivateFlags &= ~PFLAG_DIRTY;
         drawBackground(c);
-        if ((mPrivateFlags & PFLAG_WILL_NOT_DRAW) == 0 || !(this instanceof ViewGroup)) onDraw(c);
+        onDraw(c);
         dispatchDraw(c);
         if (mOverlay != null && !mOverlay.isEmpty()) mOverlay.meglerDraw(c);
         onDrawForeground(c);
@@ -1740,7 +1758,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             c.restoreToCount(save);
             return;
         }
-        c.translate(-mScrollX, -mScrollY);
         megler.ViewRoot.ScreenCanvas screen = c instanceof megler.ViewRoot.ScreenCanvas ? (megler.ViewRoot.ScreenCanvas) c : null;
         long was = screen != null ? screen.meglerViewSize(w, h) : 0;
         // A view without a list of its own drawing into its parent's, or into the window's frame as a child of the window's
@@ -1751,7 +1768,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         boolean wasSoft = soft != null && soft.meglerSoftware(true);
         boolean wasScreenSoft = noList && screen != null && screen.meglerSoftware(true);
         try {
-            draw(c);
+            meglerDrawScrolled(c);
         } finally {
             if (screen != null) screen.meglerViewSizeBack(was);
             if (soft != null) soft.meglerSoftware(wasSoft);
@@ -1903,8 +1920,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         Canvas rc = n.meglerBeginViewRecording(w, h);
         int save = rc.save();
         try {
-            rc.translate(-mScrollX, -mScrollY);
-            draw(rc);
+            meglerDrawScrolled(rc);
         } catch (RuntimeException e) {
             // A view whose drawing throws keeps in its list what it drew before, and the lists of the views around it go on
             // with the views after it, as Android's would not (it ends the app). Out of this view, the exception cut every

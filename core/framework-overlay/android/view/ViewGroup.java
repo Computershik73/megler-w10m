@@ -1004,7 +1004,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     protected boolean drawChild(Canvas c, View child, long time) { child.drawFromParent(c, this); return false; }
     public long getDrawingTime() { return android.os.SystemClock.uptimeMillis(); }
-    @Override public void draw(Canvas c) { computeScroll(); super.draw(c); }
     void computeScrollTree() { computeScroll(); for (int i = 0; i < mChildrenCount; i++) if (mChildren[i] instanceof ViewGroup) ((ViewGroup) mChildren[i]).computeScrollTree(); else mChildren[i].computeScroll(); }
 
     // ---- touch

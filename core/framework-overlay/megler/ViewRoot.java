@@ -1056,7 +1056,7 @@ public final class ViewRoot implements ViewParent {
             Canvas c = new Canvas(b);
             // (Its first picture with every view said as its parent draws it: View.meglerTraceDraw.)
             View.sMeglerTraceDraw = mWindowShots == 1;
-            try { mView.draw(c); } finally { View.sMeglerTraceDraw = false; }
+            try { mView.meglerDrawScrolled(c); } finally { View.sMeglerTraceDraw = false; }
             b.compress(Bitmap.CompressFormat.PNG, 100, out);
             b.recycle();
             android.util.Log.d("ViewDump", "window as its views draw it: " + f);
@@ -1530,7 +1530,7 @@ public final class ViewRoot implements ViewParent {
             ScreenCanvas screen = c instanceof ScreenCanvas ? (ScreenCanvas) c : null;
             long was = screen != null ? screen.meglerViewSize(r.mW, r.mH) : 0;
             try {
-                r.mView.draw(c);
+                r.mView.meglerDrawScrolled(c);
             } catch (RuntimeException e) {
                 android.util.Log.e("ViewRoot", "drawing the window threw", e);
             } finally {
