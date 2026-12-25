@@ -3317,7 +3317,15 @@ no native code or has it for 32-bit ARM.
   because nothing caught <the exception>, caused by <its innermost cause> (in
   <the innermost method of the app's own on its stack>), which ends an app on
   Android too". The exception and the cause are cut to 150 bytes each, causes
-  in between are left out; the whole of it, with the stack, is in the log.
+  in between are left out; the whole of it, with the stack, is in the log
+  (`megler.Thrown` where ART runs the app: of a recursion without an end the
+  first 60 frames and the last 20). Then the app's own handler of uncaught
+  exceptions gets it, where it has set one, as on Android
+  (`megler.AppRunner.uncaughtOnMain`): one that goes back into the main loop has
+  the app go on; however else it ends the process, the reason told is the
+  exception; one that does neither within ten seconds is not waited for. An
+  activity it starts before it exits has the app started again for it
+  (`megler.Restarts`), once.
 - **The APK's files**: `Native.readApkFile` and the asset calls read the
   app's APK (0), the platform's resources (1: `framework/framework-res.apk` of
   the root, when it is there) and the app's split APKs (2 to 33:

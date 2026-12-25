@@ -350,6 +350,10 @@ collector for good. A light per-thread listing helped find it: the flag `trace-s
 and top frame every 10 seconds (`MeglerStartThreadDumper`; it takes only the thread list's lock, as `ThreadList::Dump`
 blocks on a thread that never checks in). `tools/android9-art-app.sh` takes such flags in `MEGLER_ART_FLAGS`.
 
+What a library asks of Android through JNI is in the log with the flag `art-jnitrace-<part of a class's name>` (`com.netease.nis`): ART's own
+`-Xjnitrace` for the native methods of such classes, its CheckJNI on for it. A library that looks for a method Megler has not clears the exception,
+and nothing else tells of it.
+
 **Milestone 3, 2026-12-17: every test app runs on ART** (`tools/android9-art-app.sh <app>`, under qemu): natives 154 checks,
 gc 24, hello 89, procs 60, isoproc 53, bluetooth 57, nfc 33, wifi 33, camera 45, gl 93, crossapp 58 and plugin 27 (run as
 the harness pairs them), phoenix's four runs (23, 22, 21, 22) and webview 85 (AOSP's Chromium 128 WebView,

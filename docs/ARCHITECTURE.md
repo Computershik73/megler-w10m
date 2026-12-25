@@ -1251,6 +1251,19 @@ are not provided: killpg"), where DANA's log (0.1.0.678) said only how many.
 `mg_tests` checks it on the guest libraries `libt_unres.so` and
 `libt_unres_many.so` (`guest/t_unres.c`).
 
+Of libc and libm few are left to be such. What Android's own lists
+(`libc.map.txt`, `libm.map.txt`) give an app of its ABI was looked through with
+libraries that import every name, and what was missing is in
+`bionic/mg_libc_more.c`, with the streams', the wide characters' and the
+mathematics' in their own files: SHA-1 (Unity 4's `libunity.so` hashes with
+libc's), interval timers with a thread each (`timer_create`, `setitimer`,
+`alarm`), barriers, spin locks and C11's threads, `iconv`, `glob`, `fmemopen`,
+`wprintf` and `wscanf` over 32-bit characters, 64-signal sets, complex numbers.
+What an app has no right to answers EPERM, and what a phone's kernel has not
+(System V's memory, semaphores and messages) ENOSYS, as there. Left out: the
+resolver's internals (`__ns_*`, `__res_*`), `fts`, libgcc's helpers. The group
+`libc_more` checks them.
+
 Memory an app asks for as writable and executable at once (a JIT's code heap) cannot
 exist. Such a region is writable until something executes in it and executable until
 something writes to it: the fault handler flips the page.
@@ -2837,7 +2850,9 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   listed under its name, and `mprotect` of the tables' page is said to work and
   changes nothing;
 - `/proc/self/task` (a folder for each guest thread of the calling thread's
-  process, by the id `gettid()` gives it, with its `comm`, `stat` and
+  process, by the id `gettid()` gives it -- the main thread's is the process's
+  id, as on Linux, whichever of the app's processes asks, and Java's
+  `Process.myTid` says the same number --, with its `comm`, `stat` and
   `status`: the process's, with the thread's id and name) and `/proc/self/fd`
   (a link for each descriptor open now); `status` and `stat` say the
   process's real number of threads. AppGuard (Ark ReCode's protection) lists
