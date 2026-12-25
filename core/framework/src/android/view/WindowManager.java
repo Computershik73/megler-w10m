@@ -51,7 +51,17 @@ public interface WindowManager extends ViewManager {
             format = o.format; windowAnimations = o.windowAnimations; alpha = o.alpha; dimAmount = o.dimAmount; screenBrightness = o.screenBrightness;
             layoutInDisplayCutoutMode = o.layoutInDisplayCutoutMode; screenOrientation = o.screenOrientation; systemUiVisibility = o.systemUiVisibility;
             horizontalMargin = o.horizontalMargin; verticalMargin = o.verticalMargin; token = o.token; mTitle = o.mTitle;
+            surfaceInsets.set(o.surfaceInsets); hasManualSurfaceInsets = o.hasManualSurfaceInsets; preservePreviousSurfaceInsets = o.preservePreviousSurfaceInsets;
             return 0xffffffff;
+        }
+        /** How far outside its bounds the window may draw: what the shadow of a raised window needs, as Android has it (megler.ViewRoot.drawWindows). */
+        public final android.graphics.Rect surfaceInsets = new android.graphics.Rect();
+        public final void setSurfaceInsets(View v, boolean manual, boolean preservePrevious) {
+            int in = (int) Math.ceil(v.getZ() * 2);
+            if (in == 0) surfaceInsets.setEmpty();
+            else surfaceInsets.set(Math.max(in, surfaceInsets.left), Math.max(in, surfaceInsets.top), Math.max(in, surfaceInsets.right), Math.max(in, surfaceInsets.bottom));
+            hasManualSurfaceInsets = manual;
+            preservePreviousSurfaceInsets = preservePrevious;
         }
         public void setFitInsetsTypes(int t) { mFitInsets = t != 0; }
         public void setFitInsetsSides(int s) {}
@@ -191,7 +201,6 @@ public interface WindowManager extends ViewManager {
         public boolean preservePreviousSurfaceInsets;
         public boolean receiveInsetsIgnoringZOrder;
         public int subtreeSystemUiVisibility;
-        public android.graphics.Rect surfaceInsets;
         public long userActivityTimeout;
         public static boolean isSubWindowType(int p0) { return false; }
         public static boolean isSystemAlertWindowType(int p0) { return false; }
@@ -223,7 +232,6 @@ public interface WindowManager extends ViewManager {
         public void setHdrConversionEnabled(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "HdrConversionEnabled", Boolean.valueOf(p0)); }
         public void setInsetsParams(java.util.List p0) {}
         public void setKeyboardCaptureEnabled(boolean p0) {}
-        public void setSurfaceInsets(android.view.View p0, boolean p1, boolean p2) {}
         public void setSystemApplicationOverlay(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "SystemApplicationOverlay", Boolean.valueOf(p0)); }
         public void setTrustedOverlay() {}
         public void setUserActivityTimeout(long p0) { meglerFill = megler.Fill.put(meglerFill, "UserActivityTimeout", Long.valueOf(p0)); }

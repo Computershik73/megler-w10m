@@ -69,6 +69,9 @@
 // And in WindowManager.updateViewLayout called from the window's own layout with the parameters the window has
 // (setLayoutParams): it asks for no other layout. See the note there.
 //
+// And in the shadows: the light they are thrown by is said to the core (light), the frame's canvas has them, and a window that
+// stands higher -- a dialog, a popup -- has its own, for which it may draw outside its bounds (surfaceInset, drawWindows).
+//
 // Why. Where a frame's time goes -- in Java and in which part of the frame, in the shell's drawing, in handing the picture
 // over -- is measured from the core's side (core/src/drivers/mg_java.c, "the frame meter", a line in the log every five
 // seconds while the app draws), and only the frame itself knows where its phases begin. Nothing else changes: the calls
@@ -1143,8 +1146,10 @@ public final class ViewRoot implements ViewParent {
             if (sCanvas != null) sCanvas.meglerRelease();
             sScreen = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
             sCanvas = new Canvas(sScreen);
+            if (meglerNodeDamage()) Gfx.cvShadows(sCanvas.meglerNative(), true);
             whole = true;
         }
+        light(sw, sh);
         if (sFrame == null) sFrame = new ScreenCanvas();
         // What the windows asked for, on the screen
         Rect part = sPart;
@@ -1222,6 +1227,23 @@ public final class ViewRoot implements ViewParent {
         if (!any && sPresentedAny) Gfx.present(0);
         sPresentedAny = any;
     }
+    /*
+     * The light that raised views throw their shadows by (Gfx.light), as Android has it for a window (ThreadedRenderer.setLightCenter,
+     * its light_y, light_z and light_radius): above the middle of the display's top edge, 600 dp in front of it, further from a
+     * display larger than a phone's, and 800 dp wide. The windows are all drawn on one picture here, the display's, so one light is
+     * all of theirs. Said when the display's size or density is another. (The frame walk, Gfx.damage, finds what changes in a
+     * shadow, so there are none where the flags no-view-lists or no-node-damage turn it off.)
+     */
+    private static int sLightW, sLightH;
+    private static float sLightDensity;
+    private static void light(int sw, int sh) {
+        float d = Native.density();
+        if (sw == sLightW && sh == sLightH && d == sLightDensity) return;
+        sLightW = sw;
+        sLightH = sh;
+        sLightDensity = d;
+        Gfx.light(sw / 2f, 0, 600 * d * (Math.min(sw, sh) / (450 * d) + 2) / 3, 800 * d);
+    }
     /* The canvas each frame is recorded on, for the render thread. */
     private static ScreenCanvas sFrame;
     private static final int[] sDamage = new int[4];
@@ -1258,6 +1280,7 @@ public final class ViewRoot implements ViewParent {
             if (sWholeCanvas != null) sWholeCanvas.meglerRelease();
             sWhole = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
             sWholeCanvas = new ScreenCanvas(sWhole);
+            if (meglerNodeDamage()) Gfx.cvShadows(sWholeCanvas.meglerNative(), true);
         }
         sWhole.eraseColor(0);
         drawWindows(sWholeCanvas, roots, sw, sh);
@@ -1308,6 +1331,8 @@ public final class ViewRoot implements ViewParent {
         }
 
         @Override public boolean isHardwareAccelerated() { return mFrames && !mSoftware && View.meglerViewLists(); }
+        /** (The one checkPart draws the windows on whole has them too, or it would not be the screen's picture.) */
+        @Override public boolean meglerShadows() { return !mSoftware && meglerNodeDamage(); }
 
         /** Whether the canvas says it is not hardware accelerated from now on; what it said before (RecordingCanvas's). */
         public boolean meglerSoftware(boolean on) {
@@ -1333,6 +1358,11 @@ public final class ViewRoot implements ViewParent {
         }
     }
 
+    /** How far outside its bounds the window may draw (LayoutParams.setSurfaceInsets): what the shadow of a dialog or a popup needs. */
+    private int surfaceInset() {
+        Rect s = mLp.surfaceInsets;
+        return Math.max((int) Math.ceil(mView.getZ() * 2), Math.max(Math.max(s.left, s.top), Math.max(s.right, s.bottom)));
+    }
     /** Every window, bottom first, into a canvas of the screen as it is clipped; whether any was drawn. */
     private static boolean drawWindows(Canvas c, ArrayList<ViewRoot> roots, int sw, int sh) {
         Paint dim = null;
@@ -1344,10 +1374,11 @@ public final class ViewRoot implements ViewParent {
                 dim.setColor(Color.argb(Math.round(Math.min(1, r.mLp.dimAmount) * 0.6f * 255), 0, 0, 0));
                 c.drawRect(0, 0, sw, sh, dim);
             }
-            int save = c.save();
+            int save = c.save(), out = r.surfaceInset();
             c.translate(r.mX, r.mY);
-            c.clipRect(0, 0, r.mW, r.mH);
-            if (r.mLp.alpha < 1f) c.saveLayerAlpha(0, 0, r.mW, r.mH, Math.round(r.mLp.alpha * 255));
+            c.clipRect(-out, -out, r.mW + out, r.mH + out);
+            if (r.mLp.alpha < 1f) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(r.mLp.alpha * 255));
+            r.mView.meglerWindowShadow(c, 1);
             drew = true;
             ScreenCanvas screen = c instanceof ScreenCanvas ? (ScreenCanvas) c : null;
             long was = screen != null ? screen.meglerViewSize(r.mW, r.mH) : 0;

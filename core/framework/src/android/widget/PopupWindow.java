@@ -126,7 +126,7 @@ public class PopupWindow {
         p.setTitle("PopupWindow");
         return p;
     }
-    private void preparePopup() {
+    private void preparePopup(WindowManager.LayoutParams p) {
         PopupDecor d = new PopupDecor(mContext);
         if (mContentView.getParent() instanceof ViewGroup) ((ViewGroup) mContentView.getParent()).removeView(mContentView);
         ViewGroup.LayoutParams clp = mContentView.getLayoutParams();
@@ -134,7 +134,12 @@ public class PopupWindow {
         int ch = mHeight == ViewGroup.LayoutParams.WRAP_CONTENT || clp == null ? ViewGroup.LayoutParams.WRAP_CONTENT : ViewGroup.LayoutParams.MATCH_PARENT;
         d.addView(mContentView, new FrameLayout.LayoutParams(mWidth == ViewGroup.LayoutParams.WRAP_CONTENT ? cw : ViewGroup.LayoutParams.MATCH_PARENT, mHeight == ViewGroup.LayoutParams.WRAP_CONTENT ? ch : ViewGroup.LayoutParams.MATCH_PARENT));
         if (mBackground != null) d.setBackground(mBackground);
-        d.setElevation(mElevation);
+        // What has the background is raised and has its shadow (Android's mBackgroundView): this one, or the content where the popup
+        // has no background, whose shadow is then not cut at the window's bounds.
+        View raised = mBackground != null ? d : mContentView;
+        if (raised != d) { d.setClipChildren(false); d.setClipToPadding(false); }
+        raised.setElevation(mElevation);
+        p.setSurfaceInsets(raised, true, true);
         mDecorView = d;
     }
     public void showAtLocation(View parent, int gravity, int x, int y) { showAtLocation(parent != null ? parent.getWindowToken() : null, gravity, x, y); }
@@ -144,7 +149,7 @@ public class PopupWindow {
         mAnchor = null;
         WindowManager.LayoutParams p = createParams();
         p.token = token;
-        preparePopup();
+        preparePopup(p);
         p.gravity = gravity == Gravity.NO_GRAVITY ? Gravity.TOP | Gravity.START : gravity;
         p.x = x; p.y = y;
         mWindowManager.addView(mDecorView, p);
@@ -157,7 +162,7 @@ public class PopupWindow {
         mAnchor = anchor; mAnchorXoff = xoff; mAnchorYoff = yoff; mAnchorGravity = gravity;
         WindowManager.LayoutParams p = createParams();
         p.token = anchor.getWindowToken();
-        preparePopup();
+        preparePopup(p);
         /*
          * Placed under the anchor and added first; then, of a size its content decides, measured in its window and placed
          * where that size has it go (above the anchor when it does not fit under it) -- once the main loop's turn that showed

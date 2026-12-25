@@ -6326,7 +6326,7 @@ static int run_data(void)
                                          /* And members of Android's classes that real apps name: PdfDocument, a cutout's
                                             bounds, Android 13's BoringLayout, Android 12's focal gradient ... */
                                          "named-members", "picture-regions", "shapes", "colour-filters", "tints", "text-measures", "animations", "vectors", "states",
-                                         "list-positions", "outlines", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
+                                         "list-positions", "outlines", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
                                          "drawable-paints",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
@@ -6893,6 +6893,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: pixel-copy ok", 0, 60) >= 0);
     CHECK(wait_line("I/DataTest: animations-run ok", 0, 60) >= 0);
     CHECK(wait_line("I/DataTest: states-seen ok", 0, 60) >= 0);
+    /* A dialog's and a popup's shadows on the screen, there while they are and gone with them (Shadows.java, the step "shadows"). */
+    CHECK(wait_line("I/DataTest: window-shadow ok", 0, 90) >= 0);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
     CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"
                                            : "I/DataTest: battery is level=100/100 status=5 plugged=1 health=2 voltage=4200 temperature=250 present=true technology=Li-ion capacity=100 charging=true",
@@ -7510,14 +7512,15 @@ static int run_gl(void)
         (int)GL.frames, (int)GL.places, (int)GL.composed);
     if (GL.refuse) CHECK(find_line("java: the shell did not take an OpenGL ES frame", 0) >= 0 && GL.composed == 0);
     else CHECK(find_line("java: the app draws with EGL on a view: from now on its window is composed by the shell", 0) >= 0 && GL.frames > 0 && GL.places > 0 && GL.composed > 0);
-    /* The views over the frames: the GL view's blue, the triangle's yellow at its centroid, the label over it, the EGL10 view's green. */
-    CHECK(pixel(gl[0] + 4, gl[1] + 4) == 0x0080FF);
+    /* The views over the frames: the GL view's blue, the action bar's shadow on its first rows, the triangle's yellow at its centroid, the label over it, the
+       EGL10 view's green. */
+    CHECK(pixel(gl[0] + 4, gl[1] + 8) == 0x0080FF && (pixel(gl[0] + 4, gl[1]) & 0xFF00) < 0x7800);
     CHECK(pixel(gl[0] + gl[2] / 2, gl[1] + gl[3] * 7 / 12) == 0xFFFF00);
     CHECK(pixel(gl[0] + gl[2] / 2, gl[1] + gl[3] / 8) == 0x0080FF);
     CHECK(pixel(label[0] + 2, label[1] + 2) == 0xFF00FF);
     CHECK(pixel(egl[0] + egl[2] / 2, egl[1] + egl[3] / 2) == 0x00FF00);
     /* And the TextureView's frame among the views, the right way up: orange over violet. */
-    CHECK(pixel(tex[0] + 4, tex[1] + 4) == 0xFF8000 && pixel(tex[0] + tex[2] - 4, tex[1] + tex[3] - 4) == 0x8000FF);
+    CHECK(pixel(tex[0] + 4, tex[1] + 8) == 0xFF8000 && pixel(tex[0] + tex[2] - 4, tex[1] + tex[3] - 4) == 0x8000FF);
     /* A fixed size half the view's: a new surface, onSurfaceChanged with that size, the frame scaled into the view. */
     expect_line("I/GlTest: fixed size asked ", &at, 60);
     snprintf(text, sizeof(text), "I/GlTest: changed %dx%d on GLThread", gl[2] / 2, gl[3] / 2);
@@ -7525,14 +7528,14 @@ static int run_gl(void)
     expect_line("I/GlTest: ready frames=", &at, 60);
     settle();
     write_picture("gl-2");
-    CHECK(pixel(gl[0] + 4, gl[1] + 4) == 0x0080FF);
+    CHECK(pixel(gl[0] + 4, gl[1] + 8) == 0x0080FF);
     CHECK(pixel(gl[0] + gl[2] / 2, gl[1] + gl[3] * 7 / 12) == 0xFFFF00);
     CHECK(pixel(label[0] + 2, label[1] + 2) == 0xFF00FF);
     /* (The TextureView is 64 wide by now, its right edge where it was, and drawn again: the texture's buffers are of that size
        from then on, and so is the surface after the swap that found it so, as on Android.) */
     CHECK(wait_line("I/GlTest: texture round 2 made=true swapped=true size=48x32 then 64x32 error=12288", 0, 60) >= 0);
     if (!GL.refuse) CHECK(AT.frames >= 4 && AT.drawn > 0);
-    CHECK(pixel(tex[0] + tex[2] - 60, tex[1] + 4) == 0xFF8000 && pixel(tex[0] + tex[2] - 4, tex[1] + tex[3] - 4) == 0x8000FF);
+    CHECK(pixel(tex[0] + tex[2] - 60, tex[1] + 8) == 0xFF8000 && pixel(tex[0] + tex[2] - 4, tex[1] + tex[3] - 4) == 0x8000FF);
     /* Paused: no frames. Resumed: the context made again (it was not to be kept), onSurfaceCreated and onSurfaceChanged again, a frame. */
     megler_set_paused(true);
     expect_line("I/GlTest: onPause", &at, 30);
@@ -9126,10 +9129,10 @@ static int run_webview(void)
     line = wait_line("I/WebViewTest: input-at ", 0, 300);
     CHECK(line >= 0 && sscanf(strstr(line_at(line), "input-at ") + 9, "%d,%d", &x, &y) == 2);
     if (line < 0) return g_failed;
-    /* The window shows the page: the yellow bar along the top of the WebView, under the action bar, and the blue body. */
+    /* The window shows the page: the yellow bar along the top of the WebView, under the action bar and the few rows its shadow falls on, and the blue body. */
     settle();
     write_picture("webview-1");
-    bar[0] = 0; bar[1] = 60; bar[2] = g_screen_w; bar[3] = 30;
+    bar[0] = 0; bar[1] = 64; bar[2] = g_screen_w; bar[3] = 26;
     body[0] = 0; body[1] = 300; body[2] = g_screen_w; body[3] = 200;
     say("  the window: %d of %d pixels of the bar yellow, %d of %d of the body blue", count_colour(bar, 0xFFD200), bar[2] * bar[3],
         count_colour(body, 0x1E78C8), body[2] * body[3]);

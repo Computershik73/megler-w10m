@@ -109,7 +109,11 @@
 // Two quick taps on a key of a calculator or a PIN pad were one.
 //
 // And the tints of the background and the foreground have modes, are there for drawables set later, and can be taken away
-// (megler.Tint). Everything else is the original's, unchanged.
+// (megler.Tint).
+//
+// And a view that stands higher than its parent throws a shadow on it (meglerDrawShadow, by its outline; drawn before the view by
+// ViewGroup.dispatchDraw, or before its own animation's picture by drawFromParent): elevation and translationZ only ordered the
+// touches, and cards, buttons and bars lay flat on their pages. Everything else is the original's, unchanged.
 package android.view;
 
 import android.animation.StateListAnimator;
@@ -355,6 +359,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case megler.S.View_translationY: ty = a.getDimension(at, 0); break;
             case megler.S.View_translationZ: tz = a.getDimension(at, 0); break;
             case megler.S.View_elevation: mElevation = a.getDimension(at, 0); break;
+            case megler.S.View_outlineAmbientShadowColor: setOutlineAmbientShadowColor(a.getColor(at, 0xFF000000)); break;
+            case megler.S.View_outlineSpotShadowColor: setOutlineSpotShadowColor(a.getColor(at, 0xFF000000)); break;
             case megler.S.View_rotation: rot = a.getFloat(at, 0); break;
             case megler.S.View_rotationX: rx = a.getFloat(at, 0); break;
             case megler.S.View_rotationY: ry = a.getFloat(at, 0); break;
@@ -1091,10 +1097,18 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setOutlineProvider(ViewOutlineProvider p) { mOutlineProvider = p; invalidateOutline(); }
     public ViewOutlineProvider getOutlineProvider() { return mOutlineProvider; }
     public void invalidateOutline() { invalidate(true); invalidateParent(); }
-    public void setOutlineAmbientShadowColor(int c) {}
-    public void setOutlineSpotShadowColor(int c) {}
+    /* (The shadow's two colours are the view's node's: a view that never sets one, nor casts one, needs none for it.) */
+    public void setOutlineAmbientShadowColor(int c) { if (c != getOutlineAmbientShadowColor()) { meglerNode().setAmbientShadowColor(c); invalidateParent(); } }
+    public int getOutlineAmbientShadowColor() { return mMeglerNode != null ? mMeglerNode.getAmbientShadowColor() : 0xFF000000; }
+    public void setOutlineSpotShadowColor(int c) { if (c != getOutlineSpotShadowColor()) { meglerNode().setSpotShadowColor(c); invalidateParent(); } }
+    public int getOutlineSpotShadowColor() { return mMeglerNode != null ? mMeglerNode.getSpotShadowColor() : 0xFF000000; }
     public float getElevation() { return mElevation; }
-    public void setElevation(float e) { if (e != mElevation) { mElevation = e; invalidateParent(); } }
+    public void setElevation(float e) { if (e != mElevation) { mElevation = e; meglerRaised(); } }
+    /** Megler: the view stands at another height: its node is told, for its shadow, and its parent, which draws the higher ones later and each shadow where it belongs. */
+    private void meglerRaised() {
+        if (mMeglerNode != null) { mMeglerNode.setElevation(mElevation); mMeglerNode.setTranslationZ(mTranslationZ); }
+        invalidateParent();
+    }
     public void setSystemGestureExclusionRects(java.util.List<Rect> r) {}
     public void setTouchDelegate(TouchDelegate d) { mTouchDelegate = d; }
     public TouchDelegate getTouchDelegate() { return mTouchDelegate; }
@@ -1109,7 +1123,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public float getTranslationY() { return mTranslationY; }
     public void setTranslationY(float t) { if (t != mTranslationY) { invalidateParent(); mTranslationY = t; mMatrixDirty = true; invalidateParent(); } }
     public float getTranslationZ() { return mTranslationZ; }
-    public void setTranslationZ(float t) { mTranslationZ = t; invalidateParent(); }
+    public void setTranslationZ(float t) { if (t != mTranslationZ) { mTranslationZ = t; meglerRaised(); } }
     public float getScaleX() { return mScaleX; }
     public void setScaleX(float s) { if (s != mScaleX) { mScaleX = s; mMatrixDirty = true; invalidateParent(); } }
     public float getScaleY() { return mScaleY; }
@@ -1577,6 +1591,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             // Megler: a set's listener, told inside that, took the view from its parent (see the top of this file)
             if (mParent != mine) return;
         }
+        // Megler: a raised view's shadow is its parent's to draw (ViewGroup.dispatchDraw), but where this frame's step of an animation
+        // moves the view, or the app draws its child itself between enableZ and disableZ
+        if (getZ() > 0.001f && (parent.mMeglerCasts ? a != null : c.meglerInZ())) meglerDrawShadow(c, a != null ? mAnimTx : null, 1);
         if (mVisibility == VISIBLE || a != null) meglerDrawIn(c, parent, a != null ? mAnimTx : null);
         if (a != null && !more) parent.meglerFinishAnimating(this, a);
     }
@@ -1722,14 +1739,62 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (child.mMeglerSubtreeInvalid) meglerSubtreeInvalid();
     }
 
-    private void meglerDrawList(Canvas c, int w, int h) {
+    /** The view's node: its list, its outline, and what its shadow is made of. */
+    private android.graphics.RenderNode meglerNode() {
         android.graphics.RenderNode n = mMeglerNode;
         if (n == null) {
             n = new android.graphics.RenderNode(getClass().getName());
             n.setClipToBounds(false);
             n.meglerSetView();
+            n.setElevation(mElevation);
+            n.setTranslationZ(mTranslationZ);
             mMeglerNode = n;
         }
+        return n;
+    }
+
+    /**
+     * Megler: this view's shadow drawn into what its parent draws, where the view is to be drawn after it: the core draws it from
+     * the node (megler.Gfx.cvDrawShadow), whose outline and height it reads as the list is drawn, so that a view recorded again
+     * after its parent has its own. As Android's: of what setClipBounds or a circular reveal leaves of the outline, and as opaque
+     * as the view. `animated`: what the view's animation makes of it in this frame; `alpha`: its window's.
+     */
+    final void meglerDrawShadow(Canvas c, Transformation animated, float alpha) {
+        int w = getWidth(), h = getHeight();
+        alpha *= mAlpha;
+        if (animated != null) alpha *= animated.getAlpha();
+        if (w <= 0 || h <= 0 || mOutlineProvider == null || alpha <= 0.002f) return;
+        android.graphics.RenderNode n = meglerNode();
+        if (mParent == null || !meglerListable() || !meglerListsOn()) {
+            // (No list is recorded into the node, which would say the size and the outline; a window's background has its bounds
+            // from the drawing, which comes after this.)
+            n.setPosition(0, 0, w, h);
+            Drawable b = getBackground();
+            if (b != null) b.setBounds(0, 0, w, h);
+            meglerNodeOutline(n);
+        } else if (mMeglerListValid && !mMeglerOutlined) {
+            // (Raised since its list was recorded, which needed no outline then.)
+            meglerNodeOutline(n);
+        }
+        int save = c.save();
+        c.translate(mLeft, mTop);
+        if (!hasIdentityMatrix()) c.concat(getMatrix());
+        if (animated != null && !animated.getMatrix().isIdentity()) c.concat(animated.getMatrix());
+        if (mRevealClip != null) {
+            float x = mRevealClip[0], y = mRevealClip[1], r = mRevealClip[2];
+            n.meglerDrawShadow(c, alpha, x - r, y - r, x + r, y + r, r);
+        } else if (mClipBounds != null) {
+            n.meglerDrawShadow(c, alpha, mClipBounds.left, mClipBounds.top, mClipBounds.right, mClipBounds.bottom, 0);
+        } else {
+            n.meglerDrawShadow(c, alpha, 0, 0, 0, 0, -1);
+        }
+        c.restoreToCount(save);
+    }
+    /** Megler: the shadow of a window's own view (megler.ViewRoot), a dialog's or a popup's, as opaque as the window. */
+    public final void meglerWindowShadow(Canvas c, float alpha) { if (getZ() > 0.001f && c.meglerShadows()) meglerDrawShadow(c, null, alpha); }
+
+    private void meglerDrawList(Canvas c, int w, int h) {
+        android.graphics.RenderNode n = meglerNode();
         if (meglerRecordNow() || !n.hasDisplayList() || n.getWidth() != w || n.getHeight() != h) meglerRecord(n, w, h);
         c.drawRenderNode(n);
     }
@@ -1785,16 +1850,20 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      * what is blurred. The Outline is one for all (the main thread's), as Android's AttachInfo has one.
      */
     private static final Outline sMeglerOutline = new Outline();
+    /** The node has the view's outline as it was when its list was recorded last: a view neither clipped to it nor raised does without. */
+    private boolean mMeglerOutlined;
     private void meglerNodeOutline(android.graphics.RenderNode n) {
-        if (!getClipToOutline() || mOutlineProvider == null || meglerBlurred()) {
-            n.meglerViewOutline(null);
+        boolean clip = getClipToOutline() && !meglerBlurred();
+        mMeglerOutlined = mOutlineProvider != null && (clip || getZ() > 0);
+        if (!mMeglerOutlined) {
+            n.meglerViewOutline(null, false);
             return;
         }
         Outline o = sMeglerOutline;
         o.setEmpty();
         o.setAlpha(1f);
         mOutlineProvider.getOutline(this, o);
-        n.meglerViewOutline(o);
+        n.meglerViewOutline(o, clip);
     }
 
     /** Whether the view is drawn blurred, through a layer of the shell's (drawFromParent): its RenderEffect's blur. */
@@ -2488,8 +2557,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected boolean getNotifiedContentCaptureAppeared() { return false; }
     public android.view.View.OnLongClickListener getOnLongClickListener() { return null; }
     public android.graphics.Insets getOpticalInsets() { return (android.graphics.Insets) megler.Fill.get(meglerFill, "OpticalInsets"); }
-    public int getOutlineAmbientShadowColor() { return 0; }
-    public int getOutlineSpotShadowColor() { return 0; }
     public android.os.OutcomeReceiver getPendingCredentialCallback() { return null; }
     public android.credentials.GetCredentialRequest getPendingCredentialRequest() { return (android.credentials.GetCredentialRequest) megler.Fill.get(meglerFill, "PendingCredentialRequest"); }
     public java.util.List getPreferKeepClearRects() { return (megler.Fill.get(meglerFill, "PreferKeepClearRects") != null ? (java.util.List) megler.Fill.get(meglerFill, "PreferKeepClearRects") : new java.util.ArrayList()); }
@@ -2525,7 +2592,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected boolean hasHoveredChild() { return false; }
     public boolean hasImeFocus() { return false; }
     protected boolean hasOpaqueScrollbars() { return false; }
-    public boolean hasShadow() { return false; }
+    public boolean hasShadow() { return mMeglerNode != null && mMeglerNode.hasShadow(); }
     public boolean hasTranslationTransientState() { return false; }
     public boolean hideAutofillHighlight() { return false; }
     public boolean includeForAccessibility() { return false; }

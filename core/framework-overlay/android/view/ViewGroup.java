@@ -70,6 +70,9 @@
 // (View.getGlobalVisibleRect has a way of its own). And an action mode a view in the group asks for goes up to the window's
 // decor (startActionModeForChild), by the method without a type first where a group of the app's own has that alone.
 //
+// And children are drawn by their height above the group (getZ), each one's shadow before it but, where several stand close
+// together, before the first of them, so that no shadow lies on a neighbour as high: Android's order (dispatchDraw).
+//
 // Everything else is the original's, unchanged.
 package android.view;
 
@@ -684,23 +687,42 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     // ---- drawing
     @Override protected void dispatchDraw(Canvas c) {
         int save = c.save();
-        if (mClipToPadding) c.clipRect(mScrollX + mPaddingLeft, mScrollY + mPaddingTop, mScrollX + getWidth() - mPaddingRight, mScrollY + getHeight() - mPaddingBottom);
+        // (Where there is a padding, as Android's: a group without one lets what its children draw outside it be seen, their shadows
+        // among it, as far as its own parent does.)
+        if (mClipToPadding && (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0)
+            c.clipRect(mScrollX + mPaddingLeft, mScrollY + mPaddingTop, mScrollX + getWidth() - mPaddingRight, mScrollY + getHeight() - mPaddingBottom);
         int n = mChildrenCount;
         View[] kids = mChildren.clone();
         boolean order = mChildrenDrawingOrder;
-        // children with a higher Z draw later
+        // Children with a higher Z are drawn later, those of one height in their order; and those above 0 have shadows, as Android's
+        // renderer draws them (HWUI, between enableZ and disableZ): the shadow of a child just before it, and with it those of
+        // the children after it that stand less than 0.1 higher than the one before, so that no card's shadow lies on its neighbour.
         int[] idx = new int[n];
-        for (int i = 0; i < n; i++) idx[i] = order ? getChildDrawingOrder(n, i) : i;
-        boolean anyZ = false;
-        for (int i = 0; i < n; i++) if (kids[idx[i]] != null && kids[idx[i]].getZ() != 0) { anyZ = true; break; }
-        if (anyZ) {
-            Integer[] o = new Integer[n]; for (int i = 0; i < n; i++) o[i] = idx[i];
-            final View[] k = kids;
-            java.util.Arrays.sort(o, (a, b) -> Float.compare(k[a].getZ(), k[b].getZ()));
-            for (int i = 0; i < n; i++) idx[i] = o[i];
+        float[] z = null;
+        for (int i = 0; i < n; i++) {
+            int at = order ? getChildDrawingOrder(n, i) : i;
+            float up = kids[at] != null ? kids[at].getZ() : 0;
+            if (up != 0 && z == null) z = new float[n];
+            int k = i;
+            if (z != null) {
+                for (; k > 0 && z[k - 1] > up; k--) { z[k] = z[k - 1]; idx[k] = idx[k - 1]; }
+                z[k] = up;
+            }
+            idx[k] = at;
         }
+        mMeglerCasts = z != null && z[n - 1] > 0.001f && c.meglerShadows();
+        int cast = 0;
+        if (mMeglerCasts) while (z[cast] <= 0.001f) cast++;
+        float last = 0;
         for (int i = 0; i < n; i++) {
             View child = kids[idx[i]];
+            if (mMeglerCasts && z[i] > 0.001f)
+                for (; cast < n && (cast == i || z[cast] - last < 0.1f); cast++) {
+                    View high = kids[idx[cast]];
+                    last = z[cast];
+                    // (One that an animation moves draws its own, with this frame's step of it: View.drawFromParent.)
+                    if (high != null && high.getVisibility() == VISIBLE && high.getAnimation() == null) high.meglerDrawShadow(c, null, 1);
+                }
             if (child == null) continue;
             if (child.getVisibility() == VISIBLE || child.getAnimation() != null) drawChild(c, child, getDrawingTime());
         }
@@ -717,10 +739,13 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
                 drawChild(c, v, getDrawingTime());
             }
         }
+        mMeglerCasts = false;
         c.restoreToCount(save);
         // Developer options' Show layout bounds (megler.PhoneSettings), as Android's ViewGroup.onDebugDraw draws them
         if (megler.PhoneSettings.debugLayout()) meglerDebugDraw(c, kids, n);
     }
+    /** The group draws its children now, and their shadows: one that is animated draws its own (View.drawFromParent). */
+    boolean mMeglerCasts;
     private static android.graphics.Paint sDebugBounds, sDebugCorners;
     /* Each child shown: its bounds in red, and its corners marked in blue, 8 dp long (Android's DEBUG_CORNERS_COLOR). */
     private void meglerDebugDraw(Canvas c, View[] kids, int n) {

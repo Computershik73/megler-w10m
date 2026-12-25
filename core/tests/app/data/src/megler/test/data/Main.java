@@ -3665,6 +3665,7 @@ public class Main extends Activity {
             Copies.start(this);
             Animations.start();
             States.start(this);
+            Shadows.start(this);
         }, 500);
     }
 
@@ -18842,6 +18843,7 @@ public class Main extends Activity {
         step("states", () -> (detail = States.all(this)).isEmpty());
         step("list-positions", () -> (detail = Lists.all(this)).isEmpty());
         step("outlines", () -> (detail = Outlines.all(this)).isEmpty());
+        step("shadows", () -> (detail = Shadows.all(this)).isEmpty());
         step("resource-addresses", () -> (detail = Addresses.all(this)).isEmpty());
         step("nine-patches", () -> (detail = NinePatches.all(this)).isEmpty());
         /* A turn by right angles is one exactly (Matrix.snap): rectangles stay rectangles, and a whole turn is none. */

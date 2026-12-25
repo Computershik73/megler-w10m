@@ -1992,6 +1992,39 @@ them equals the frame drawn whole. The hello app's `Layers` is a view drawn
 as Compose's is: its frames drawn in part must miss nothing and must not
 reach its own unchanged drawing.
 
+### Shadows
+
+Android draws two shadows under whatever stands higher than what it lies on
+(`elevation` + `translationZ`): an ambient one close round it, and a spot one
+from a light 600 dp in front of the display above the middle of its top edge.
+Their shape follows from the view's outline. `core/src/drivers/mg_shade.c`
+works it out as Skia does for Android; `mg_java_gfx.c` ("the shadows under
+raised nodes") draws it from small pictures of a corner, kept, in up to nine
+pieces, without those an opaque view hides. So every shell has shadows with
+no function of its own for them.
+- A view hands its node the outline, the height and the two colours
+  (`RenderNode.meglerPush`, `Gfx.rnShadow`). Its group draws the shadow where
+  Android does (`ViewGroup.dispatchDraw`): children sorted by height, a shadow
+  before the view, or before the first of several within 0.1 of each other.
+- Between `Canvas.enableZ` and `disableZ` nodes are kept back and drawn so
+  too: Compose puts each raised layer into a section of its own.
+- A window has the theme's `windowElevation` (a dialog 16 dp) or the popup's
+  `setElevation`, and may draw outside its bounds for its shadow, twice its
+  height each way (`LayoutParams.setSurfaceInsets`).
+- A shadow is part of what the frame walk compares: a view raised, lowered or
+  moved, its outline or the light changed damages where the shadow was and
+  where it is. The flag `no-node-damage` therefore has no shadows either.
+- A bitmap's canvas has none, as on Android, where a software canvas draws no
+  `RenderNode`.
+
+The flag `no-shadows` turns them off (to see what they cost). The natives'
+test `test_shadows` compares 288 points round a card with Android's numbers,
+worked out in the test, on the stand-in and on Direct2D (1 of 255 at most),
+and frames drawn in part with whole ones; `mg_tests --gfx-only` runs the
+drawing natives' tests alone. The data app's step "shadows" looks at the
+views, `enableZ` and a window's insets, its later check "window-shadow" at a
+dialog's and a popup's shadow on the screen.
+
 ### Measured, not tests
 
 - **`invoke-polymorphic` is not needed yet.** `python tools/dexasm.py dump

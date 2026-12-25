@@ -6,7 +6,9 @@
 // BlendMode), which draws, where the original's was a signature alone; and in drawMesh, which Android 14 has and the
 // original lacked (it draws nothing and says so); and in drawing an ALPHA_8 bitmap as a mask in the paint's colour
 // (meglerMaskPaint); and in drawing what a paint's path effect makes of a shape (meglerEffect), clipRegion and drawRegion; and in
-// drawTextOnPath (TextOnPath), which drew the text straight; and in drawPatch, which draws. Everything else is the original's.
+// drawTextOnPath (TextOnPath), which drew the text straight; and in drawPatch, which draws; and in enableZ and disableZ, between
+// which nodes that stand higher are drawn above the others, with their shadows (Compose raises its layers so). Everything else is
+// the original's.
 package android.graphics;
 
 /** Drawing into a Bitmap through megler.Gfx. The view system draws the window through one of these each frame. */
@@ -51,8 +53,58 @@ public class Canvas {
     public void setScreenDensity(int d) {}
     public int getMaximumBitmapWidth() { return 16384; }
     public int getMaximumBitmapHeight() { return 16384; }
-    public void enableZ() {}
-    public void disableZ() {}
+    /*
+     * Megler: from enableZ to disableZ what is drawn is put in order by how high it stands, and has its shadow, as Android's
+     * renderer does it. A RenderNode raised above 0 waits for disableZ, where those that waited are drawn, the lower ones first,
+     * each where the canvas's matrix was as it was given; the shadows of all of like height lie under all of those
+     * (meglerZSection). Compose draws each layer with a shadowElevation so, one layer to a section. Children of a ViewGroup
+     * have their order and shadows from it (ViewGroup.dispatchDraw); one that an app draws in a section of its own with
+     * drawChild has its shadow just before it (View.drawFromParent).
+     */
+    private java.util.ArrayList<RenderNode> mMeglerRaised;
+    private java.util.ArrayList<Matrix> mMeglerRaisedAt;
+    private boolean mMeglerInZ;
+    public void enableZ() { if (meglerShadows()) mMeglerInZ = true; }
+    public void disableZ() {
+        mMeglerInZ = false;
+        if (mMeglerRaised != null && !mMeglerRaised.isEmpty()) meglerZSection();
+    }
+    /** Megler: whether the canvas is between enableZ and disableZ. */
+    public boolean meglerInZ() { return mMeglerInZ; }
+    /** Megler: whether what is raised has a shadow on this canvas: a view's list, a RenderNode's, the window's frame. A bitmap has none, as on Android. */
+    public boolean meglerShadows() { return isHardwareAccelerated(); }
+    private void meglerZSection() {
+        java.util.ArrayList<RenderNode> kept = mMeglerRaised;
+        java.util.ArrayList<Matrix> keptAt = mMeglerRaisedAt;
+        mMeglerRaised = null;                    // (one that draws a section of its own in here starts anew)
+        mMeglerRaisedAt = null;
+        int n = kept.size();
+        RenderNode[] node = new RenderNode[n];
+        Matrix[] at = new Matrix[n];
+        for (int i = 0; i < n; i++) {
+            RenderNode r = kept.get(i);
+            int k = i;
+            for (; k > 0 && node[k - 1].meglerZ() > r.meglerZ(); k--) { node[k] = node[k - 1]; at[k] = at[k - 1]; }
+            node[k] = r;
+            at[k] = keptAt.get(i);
+        }
+        Matrix now = getMatrix();
+        float last = 0;
+        for (int drawn = 0, cast = 0; drawn < n; ) {
+            boolean shadow = cast < n && (cast == drawn || node[cast].meglerZ() - last < 0.1f);
+            int i = shadow ? cast++ : drawn++;
+            boolean moved = !at[i].equals(now);
+            int save = moved ? save() : 0;
+            if (moved) setMatrix(at[i]);
+            if (shadow) {
+                last = node[i].meglerZ();
+                node[i].meglerDrawShadow(this, 1, 0, 0, 0, 0, -1);
+            } else {
+                node[i].meglerDraw(this);
+            }
+            if (moved) restoreToCount(save);
+        }
+    }
     public DrawFilter getDrawFilter() { return null; }
     public void setDrawFilter(DrawFilter f) {}
 
@@ -347,7 +399,16 @@ public class Canvas {
     public void drawPicture(Picture pic, RectF dst) { save(); translate(dst.left, dst.top); if (pic.getWidth() > 0 && pic.getHeight() > 0) scale(dst.width() / pic.getWidth(), dst.height() / pic.getHeight()); drawPicture(pic); restore(); }
     public void drawPicture(Picture pic, Rect dst) { drawPicture(pic, new RectF(dst)); }
     public void drawVertices(VertexMode mode, int vc, float[] verts, int vo, float[] tex, int to, int[] colors, int co, short[] idx, int io, int ic, Paint p) {}
-    public void drawRenderNode(android.graphics.RenderNode n) { if (n != null) n.meglerDraw(this); }
+    public void drawRenderNode(android.graphics.RenderNode n) {
+        if (n == null) return;
+        if (mMeglerInZ && !n.meglerIsView() && n.meglerZ() > 0.001f) {
+            if (mMeglerRaised == null) { mMeglerRaised = new java.util.ArrayList<>(2); mMeglerRaisedAt = new java.util.ArrayList<>(2); }
+            mMeglerRaised.add(n);
+            mMeglerRaisedAt.add(getMatrix());
+            return;
+        }
+        n.meglerDraw(this);
+    }
 
     // ---- text
     public void drawText(String s, float x, float y, Paint p) { drawText(s, 0, s.length(), x, y, p); }

@@ -45,6 +45,8 @@
 // And the window's action modes (megler.ActionModes): started by a view of it, asked of its callback first; the contextual bar takes
 // the action bar's place, or lies above the content or over it (meglerActionModeBar); the back key ends that one first.
 //
+// And getBackground is the window's own background, as Android's decor has it: the outline a raised window's shadow is made of.
+//
 // Everything else is the original's, unchanged.
 package megler;
 
@@ -148,6 +150,8 @@ public final class DecorView extends FrameLayout {
         invalidate();
         requestLayout();
     }
+    /** The window's, as Android's: a dialog's shadow is of this one's outline. */
+    @Override public Drawable getBackground() { return mBackground != null ? mBackground : super.getBackground(); }
     @Override protected boolean verifyDrawable(Drawable who) { return who == mBackground || super.verifyDrawable(who); }
     /*
      * The whole window asked to be drawn again: the 50th time, the 100th, 200th, 400th and 800th said with who asked, in the
@@ -216,6 +220,10 @@ public final class DecorView extends FrameLayout {
             mTitle.setTitleTextColor(Color.luminance(bg) > 0.5f ? 0xDE000000 : 0xFFFFFFFF);
             mTitle.setTitle(title != null ? title : "");
             mTitle.setBackgroundColor(bg);
+            /* As high as the theme's action bar stands, whose shadow lies on the content (Android's WindowDecorActionBar). */
+            android.content.res.TypedArray s = c.obtainStyledAttributes(null, new int[] { android.R.attr.elevation }, android.R.attr.actionBarStyle, 0);
+            mTitle.setElevation(s.getDimensionPixelSize(0, 0));
+            s.recycle();
             mActionBar = mTitle;
             mStack.addView(mTitle, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, h));
         }

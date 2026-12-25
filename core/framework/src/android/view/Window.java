@@ -86,6 +86,7 @@ public class Window {
         mDefaultSoftInput = a.getInt(megler.S.Window_windowSoftInputMode, 0);
         if (!mSoftInputSet) mAttrs.softInputMode = mDefaultSoftInput;
         mAttrs.layoutInDisplayCutoutMode = a.getInt(megler.S.Window_windowLayoutInDisplayCutoutMode, 0);
+        if (!mElevationSet) mElevation = a.getDimension(megler.S.Window_windowElevation, 0);
         if (mFloating) {
             if (!mLayoutSet) { mAttrs.width = WindowManager.LayoutParams.WRAP_CONTENT; mAttrs.height = WindowManager.LayoutParams.WRAP_CONTENT; }
             if (!mGravitySet) mAttrs.gravity = Gravity.CENTER;
@@ -118,8 +119,16 @@ public class Window {
     public void setSoftInputMode(int m) { mSoftInputSet = true; mAttrs.softInputMode = m; }
     public void setDimAmount(float a) { mAttrs.dimAmount = a; dispatchAttrs(); }
     public void setBackgroundBlurRadius(int r) {}
-    public void setElevation(float e) {}
-    public float getElevation() { return 0; }
+    /** How high the window stands over what is behind it (the theme's windowElevation until the app says it): its decor's, which has the shadow. */
+    private float mElevation;
+    private boolean mElevationSet;
+    public void setElevation(float e) {
+        mElevation = e;
+        mElevationSet = true;
+        if (mDecor != null) { mDecor.setElevation(e); mAttrs.setSurfaceInsets(mDecor, true, false); }
+        dispatchAttrs();
+    }
+    public float getElevation() { return mElevation; }
     public void setClipToOutline(boolean c) {}
     public void setColorMode(int m) {}
     public void setSustainedPerformanceMode(boolean e) {}
@@ -168,6 +177,7 @@ public class Window {
         mDecor = new megler.DecorView(mContext, this);
         mDecor.setId(View.NO_ID);
         if (mBackground != null) mDecor.setWindowBackground(mBackground);
+        mDecor.setElevation(mElevation);
         // (A title bar of the themes before Holo where the window has no action bar and its theme or the app did not take the
         // title away, as Android's screen_title; the app's own with FEATURE_CUSTOM_TITLE. Not on a floating window: a
         // dialog's title is the dialog's.)
