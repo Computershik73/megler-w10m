@@ -19421,8 +19421,24 @@ public class Main extends Activity {
      * A class of the app's loaded with the boot class loader out of the app's own APK and a method of it asked for by the
      * framework's classes it takes (BootLoaded), as Facebook's apps do it: Instagram Lite ended four seconds after its start
      * on "Class not found using the boot class loader", Megler's framework being the system class loader's under ART. (To
-     * Megler's own runtime all classes are one path, and such a class sees the app's too.) The line "boot-loaded-class".
+     * Megler's own runtime all classes are one path, and such a class sees the app's too.) Those it has found it finds again
+     * once ART has forgotten them: the table of a file's classes has 1024 places, and one gives way to another. The app
+     * ended there, of a class that was null. The line "boot-loaded-class".
      */
+    private static void forgetTypes(Class<?> k) throws Exception {
+        java.lang.reflect.Field f = Class.class.getDeclaredField("dexCache");
+        f.setAccessible(true);
+        Object cache = f.get(k);
+        java.lang.reflect.Field table = cache.getClass().getDeclaredField("resolvedTypes"), n = cache.getClass().getDeclaredField("numResolvedTypes");
+        table.setAccessible(true);
+        n.setAccessible(true);
+        Class<?> unsafe = Class.forName("sun.misc.Unsafe");
+        java.lang.reflect.Field the = unsafe.getDeclaredField("theUnsafe");
+        the.setAccessible(true);
+        java.lang.reflect.Method put = unsafe.getMethod("putLong", long.class, long.class);
+        /* (Pairs of a class and its type's number, none being 0 and 0; but for the first place, where 0 is a number: 0 and 1.) */
+        for (int i = 0; i < n.getInt(cache); i++) put.invoke(the.get(null), table.getLong(cache) + 8L * i, i == 0 ? 1L << 32 : 0L);
+    }
     private void bootLoadedClass() {
         step("boot-loaded-class", () -> {
             boolean art = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("art").invoke(null));
@@ -19433,6 +19449,13 @@ public class Main extends Activity {
             m.setAccessible(true);
             ClassLoader boot = Object.class.getClassLoader();
             detail = "the boot loader's " + (k.getClassLoader() == boot) + " " + (remote.getClassLoader() == boot) + "; " + m.invoke(null, this, getPackageManager());
+            if (art) {
+                android.util.Log.i("DataTest", "boot-loaded-class: its classes are forgotten");
+                forgetTypes(k);
+                forgetTypes(remote);
+                Object again = m.invoke(null, this, getPackageManager());
+                if (!detail.endsWith("; " + again)) detail += ", and again " + again;
+            }
             return (art ? "the boot loader's true true; megler.test.data, remote 7, true, none, the app's unseen" : detail).equals(detail)
                     && detail.contains("; megler.test.data, remote 7, true, none, ");
         });

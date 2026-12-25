@@ -207,6 +207,29 @@ patch('runtime/class_linker.cc', [
 # path, here Megler's framework is the system class loader's. It found none: Instagram Lite asks such a class for its method
 # apply(Context, PackageManager), and the NoClassDefFoundError ended it four seconds after its start. The app's own classes
 # such a class does not find, as on Android, and what the boot class path's own files ask for is as it was.
+#
+# And it finds one again that it has found (bootloadedlookup). A DexCache keeps the classes a file's code has named in 1024
+# places, by the number of the type, and one gives way to another whose number ends alike; what has been resolved is then
+# looked up in the table of the class's loader, and has to be there: ART goes on without asking. The boot class loader's
+# has none of the framework's here, and the app ended at the next call of such a class's method.
+BOOT_LOADED_FROM = r'''// MEGLER: bootloadedfrom (tools/android9-art/patch-art.py)
+// Where a class of this DEX file finds the framework's when an app loaded it with the boot class loader; null for the files
+// of the boot class path, which have no need of it.
+static jobject MeglerLoaderForBootLoaded(ClassLinker* linker, const DexFile* dex_file) {
+  Runtime* runtime = Runtime::Current();
+  jobject system = runtime->IsAotCompiler() || !runtime->IsStarted() ? nullptr : runtime->GetSystemClassLoader();
+  const std::vector<const DexFile*>& boot = linker->GetBootClassPath();
+  return system == nullptr || std::find(boot.begin(), boot.end(), dex_file) != boot.end() ? nullptr : system;
+}
+
+'''
+BOOT_LOADED_LOOKUP = '''    if (UNLIKELY(type == nullptr) && class_loader == nullptr) {  // MEGLER: bootloadedlookup
+      jobject system = MeglerLoaderForBootLoaded(this, &dex_file);
+      if (system != nullptr) {
+        type = LookupClass(self, descriptor, hash, ObjPtr<mirror::ClassLoader>::DownCast(self->DecodeJObject(system)));
+      }
+    }
+'''
 BOOT_LOADED = r'''// MEGLER: bootloaded (tools/android9-art/patch-art.py)
 // A class of the framework named by a class that an app loaded with the boot class loader; or null, an exception pending.
 static ObjPtr<mirror::Class> MeglerFrameworkForBootLoaded(ClassLinker* linker,
@@ -214,13 +237,8 @@ static ObjPtr<mirror::Class> MeglerFrameworkForBootLoaded(ClassLinker* linker,
                                                           const char* descriptor,
                                                           Handle<mirror::DexCache> dex_cache)
     REQUIRES_SHARED(Locks::mutator_lock_) {
-  Runtime* runtime = Runtime::Current();
-  jobject system = runtime->IsAotCompiler() || !runtime->IsStarted() ? nullptr : runtime->GetSystemClassLoader();
+  jobject system = MeglerLoaderForBootLoaded(linker, dex_cache->GetDexFile());
   if (system == nullptr) {
-    return nullptr;
-  }
-  const std::vector<const DexFile*>& boot = linker->GetBootClassPath();
-  if (std::find(boot.begin(), boot.end(), dex_cache->GetDexFile()) != boot.end()) {
     return nullptr;
   }
   self->ClearException();
@@ -235,8 +253,13 @@ BOOT_LOADED_FIND = '''  if (UNLIKELY(resolved == nullptr) && class_loader == nul
     resolved = MeglerFrameworkForBootLoaded(this, self, descriptor, dex_cache);
   }
 '''
-RUNNING_ONLY = [BOOT_LOADED, BOOT_LOADED_FIND]  # Nothing dex2oat does: no app is compiled anew for it (compiler_rules).
+# Nothing dex2oat does: no app is compiled anew for it (compiler_rules).
+RUNNING_ONLY = [BOOT_LOADED_FROM, BOOT_LOADED_LOOKUP, BOOT_LOADED, BOOT_LOADED_FIND]
 patch('runtime/class_linker.cc', [
+    ('bootloadedfrom', '''ObjPtr<mirror::Class> ClassLinker::DoLookupResolvedType(dex::TypeIndex type_idx,
+''', BOOT_LOADED_FROM, 'before'),
+    ('bootloadedlookup', '''    type = LookupClass(self, descriptor, hash, class_loader.Ptr());
+''', BOOT_LOADED_LOOKUP, 'after'),
     ('bootloaded', '''ObjPtr<mirror::Class> ClassLinker::DoResolveType(dex::TypeIndex type_idx,
 ''', BOOT_LOADED, 'before'),
     ('bootloadedfind', '''  ObjPtr<mirror::Class> resolved = FindClass(self, descriptor, class_loader);
