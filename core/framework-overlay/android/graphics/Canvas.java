@@ -87,7 +87,7 @@ public class Canvas {
     public void translate(float dx, float dy) { if (dx != 0 || dy != 0) concat6(1, 0, dx, 0, 1, dy); }
     public void scale(float sx, float sy) { if (sx != 1 || sy != 1) concat6(sx, 0, 0, 0, sy, 0); }
     public final void scale(float sx, float sy, float px, float py) { translate(px, py); scale(sx, sy); translate(-px, -py); }
-    public void rotate(float deg) { if (deg != 0) { double r = Math.toRadians(deg); float c = (float) Math.cos(r), s = (float) Math.sin(r); concat6(c, -s, 0, s, c, 0); } }
+    public void rotate(float deg) { if (deg != 0) { double r = Math.toRadians(deg); float c = Matrix.snap(Math.cos(r)), s = Matrix.snap(Math.sin(r)); concat6(c, -s, 0, s, c, 0); } }
     public final void rotate(float deg, float px, float py) { translate(px, py); rotate(deg); translate(-px, -py); }
     public void skew(float sx, float sy) { concat6(1, sx, 0, sy, 1, 0); }
     public void concat(Matrix m) { if (m != null && !m.isIdentity() && mNative != 0) megler.Gfx.cvMatrix(mNative, m.meglerAffine(), false); }

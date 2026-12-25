@@ -18844,6 +18844,22 @@ public class Main extends Activity {
         step("outlines", () -> (detail = Outlines.all(this)).isEmpty());
         step("resource-addresses", () -> (detail = Addresses.all(this)).isEmpty());
         step("nine-patches", () -> (detail = NinePatches.all(this)).isEmpty());
+        /* A turn by right angles is one exactly (Matrix.snap): rectangles stay rectangles, and a whole turn is none. */
+        step("quarter-turns", () -> {
+            StringBuilder bad = new StringBuilder();
+            for (int d = -450; d <= 450; d += 45) {
+                android.graphics.Matrix[] by = { new android.graphics.Matrix(), new android.graphics.Matrix(), new android.graphics.Matrix(), new android.graphics.Matrix() };
+                by[0].setRotate(d);
+                by[1].preRotate(d);
+                by[2].postRotate(d, 3, 4);
+                android.graphics.Canvas c = new android.graphics.Canvas(bitmap(4, 4));
+                c.rotate(d);
+                c.getMatrix(by[3]);
+                for (int i = 0; i < by.length; i++)
+                    if (by[i].rectStaysRect() != (d % 90 == 0) || by[i].isIdentity() != (d % 360 == 0)) bad.append(d).append(" by way ").append(i).append(' ').append(by[i].toShortString()).append("; ");
+            }
+            return (detail = bad.toString()).isEmpty();
+        });
     }
 
     /*
