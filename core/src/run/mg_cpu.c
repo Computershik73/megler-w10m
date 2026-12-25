@@ -118,6 +118,7 @@ static struct {
     bool still;                        /* the last window found the app at rest: the next is a minute (own_share) */
     u64 clocks_at;                     /* when the cores' clocks were last measured */
     struct files_seen { mg_call_cost call[MG_CALLS]; u32 from_roots; } files, files_began;   /* the files' calls as last said (files_say), and as the profile began */
+    u64 faults, faults_began;          /* the page faults, the same */
 } C;
 
 /* ------------------------------------------------------------------ records */
@@ -1007,6 +1008,18 @@ static void say_exceptions(u64 wall)
     was_plt = plt;
 }
 
+/*
+ * The pages touched that were not in the process's working set, whatever brought them there: the first touch of memory, a page
+ * of a file, one Windows had taken away or compressed. On a phone of 1 GB half of the main thread's time as an app starts is the
+ * kernel's (a Lumia 735, 0.1.0.989), and few of its stops are in a system call.
+ */
+static void faults_say(const char *what, u64 *was, u64 wall)
+{
+    const u64 now = mg_mem_page_faults(), n = now - *was;
+    if (now && n >= 1000) mg_info("cpu: page faults%s: %llu, %.0f a second", what, (unsigned long long)n, wall ? (double)n * 1e9 / (double)wall : 0.0);
+    *was = now;
+}
+
 /* A thread as the lines of the busiest name it: its Java name, else its host name, else its kind. */
 static void top_name(const top_thread *t, char *out, size_t cap)
 {
@@ -1263,6 +1276,7 @@ static void close_window(void)
         say_places();
         say_threads(now - C.w_began);
         say_exceptions(now - C.w_began);
+        faults_say("", &C.faults, now - C.w_began);
         files_say("", &C.files);
         {
             /*
@@ -1346,6 +1360,7 @@ void mg_cpu_mark(int step)
         mg_info("cpu: startup's time, the process %.2f s of processor time to the first frame: %s", (double)proc / 1e9, text);
     }
     files_say(" up to the first frame", &C.files_began);
+    faults_say(" up to the first frame", &C.faults_began, C.mark_at[step]);
     /* And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line). */
     mg_mmap_census_line("at the app's first frame");
 }
@@ -1454,6 +1469,7 @@ void mg_cpu_start(void)
     C.proc_began = mg_process_cpu_ns();
     files_seen(&C.files_began);
     C.files = C.files_began;
+    C.faults = C.faults_began = mg_mem_page_faults();
     mg_atomic_xchg(&C.state, 1);
     t = mg_thread_start(sampler, NULL, (size_t)128 << 10, "cpu");
     if (!t) {
