@@ -6579,6 +6579,63 @@ public class Main extends Activity {
      * SecretKeyFactory; and a key that is in no entry of the store refused.
      */
     private void keystoreKeyInfo() {
+        /*
+         * RSA with OAEP padding and a key of the store. Android's store makes the padding's mask with SHA-1 whatever the digest, and apps count on it:
+         * they tell the public key's cipher so and the private key's nothing (Amazon's sign-in library, issue #112), which ended here in
+         * OAEP_DECODING_ERROR. With nothing said on either side it goes there and back too, and so does what an older Megler encrypted that way
+         * (the digest in the mask as well). A key of no store is the other providers' as before.
+         */
+        step("keystore-oaep", () -> {
+            final String t = "RSA/ECB/OAEPWithSHA-256AndMGF1Padding";
+            final byte[] plain = "sixteen bytes ok".getBytes("UTF-8");
+            java.security.KeyPairGenerator g = java.security.KeyPairGenerator.getInstance("RSA", "AndroidKeyStore");
+            g.initialize(new android.security.keystore.KeyGenParameterSpec.Builder("oaep", android.security.keystore.KeyProperties.PURPOSE_ENCRYPT | android.security.keystore.KeyProperties.PURPOSE_DECRYPT)
+                .setKeySize(1024).setDigests("SHA-1", "SHA-256", "SHA-512").setEncryptionPaddings("OAEPPadding").build());
+            g.generateKeyPair();
+            java.security.KeyStore ks = java.security.KeyStore.getInstance("AndroidKeyStore");
+            ks.load(null);
+            final java.security.PrivateKey own = (java.security.PrivateKey) ks.getKey("oaep", null);
+            final java.security.PublicKey pub = ks.getCertificate("oaep").getPublicKey();
+            final java.security.spec.AlgorithmParameterSpec sha1 = new javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA1, javax.crypto.spec.PSource.PSpecified.DEFAULT),
+                sha256 = new javax.crypto.spec.OAEPParameterSpec("SHA-256", "MGF1", java.security.spec.MGF1ParameterSpec.SHA256, javax.crypto.spec.PSource.PSpecified.DEFAULT);
+            StringBuilder said = new StringBuilder();
+            java.security.spec.AlgorithmParameterSpec[] ways = { sha1, null, sha256 };
+            for (int i = 0; i < 3; i++) {
+                javax.crypto.Cipher e = javax.crypto.Cipher.getInstance(t), d = javax.crypto.Cipher.getInstance(t);
+                if (ways[i] == null) e.init(javax.crypto.Cipher.ENCRYPT_MODE, pub); else e.init(javax.crypto.Cipher.ENCRYPT_MODE, pub, ways[i]);
+                d.init(javax.crypto.Cipher.DECRYPT_MODE, own);
+                byte[] c = e.doFinal(plain);
+                // (In two parts, then whole again with the same cipher; the one with parameters reads what was made with them.)
+                d.update(c, 0, 50);
+                said.append(java.util.Arrays.equals(d.doFinal(c, 50, c.length - 50), plain) ? 'x' : '.').append(java.util.Arrays.equals(d.doFinal(c), plain) ? 'x' : '.');
+                javax.crypto.Cipher p = javax.crypto.Cipher.getInstance(t);
+                p.init(javax.crypto.Cipher.DECRYPT_MODE, own, i == 2 ? sha256 : sha1);
+                said.append(java.util.Arrays.equals(p.doFinal(c), plain) ? 'x' : '.').append(' ');
+            }
+            // (A key wrapped, what the cipher says its parameters are, a message that is damaged, SHA-1 through and through, a key of no store.)
+            javax.crypto.Cipher w = javax.crypto.Cipher.getInstance(t), u = javax.crypto.Cipher.getInstance(t);
+            w.init(javax.crypto.Cipher.WRAP_MODE, pub);
+            u.init(javax.crypto.Cipher.UNWRAP_MODE, own);
+            said.append(java.util.Arrays.equals(u.unwrap(w.wrap(new javax.crypto.spec.SecretKeySpec(plain, "AES")), "AES", javax.crypto.Cipher.SECRET_KEY).getEncoded(), plain) ? 'x' : '.');
+            javax.crypto.spec.OAEPParameterSpec s = u.getParameters().getParameterSpec(javax.crypto.spec.OAEPParameterSpec.class);
+            said.append(' ').append(s.getDigestAlgorithm()).append('+').append(((java.security.spec.MGF1ParameterSpec) s.getMGFParameters()).getDigestAlgorithm());
+            u.init(javax.crypto.Cipher.DECRYPT_MODE, own);
+            try { u.doFinal(new byte[128]); said.append(" taken"); } catch (javax.crypto.BadPaddingException x) { said.append(" refused"); }
+            javax.crypto.Cipher one = javax.crypto.Cipher.getInstance("RSA/ECB/OAEPPadding"), back = javax.crypto.Cipher.getInstance("RSA/ECB/OAEPWithSHA-1AndMGF1Padding");
+            one.init(javax.crypto.Cipher.ENCRYPT_MODE, pub);
+            back.init(javax.crypto.Cipher.DECRYPT_MODE, own);
+            said.append(java.util.Arrays.equals(back.doFinal(one.doFinal(plain)), plain) ? " x" : " .");
+            java.security.KeyPairGenerator free = java.security.KeyPairGenerator.getInstance("RSA");
+            free.initialize(1024);
+            java.security.KeyPair k = free.generateKeyPair();
+            javax.crypto.Cipher e = javax.crypto.Cipher.getInstance(t), d = javax.crypto.Cipher.getInstance(t);
+            e.init(javax.crypto.Cipher.ENCRYPT_MODE, k.getPublic());
+            d.init(javax.crypto.Cipher.DECRYPT_MODE, k.getPrivate(), sha256);
+            said.append(java.util.Arrays.equals(d.doFinal(e.doFinal(plain)), plain) ? 'x' : '.');
+            ks.deleteEntry("oaep");
+            detail = said.toString();
+            return detail.equals("xxx xxx xxx x SHA-256+SHA-1 refused xx");
+        });
         step("keystore-key-info", () -> {
             java.security.KeyStore store = java.security.KeyStore.getInstance("AndroidKeyStore");
             store.load(null);

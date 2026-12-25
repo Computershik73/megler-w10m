@@ -2775,6 +2775,19 @@ attestation challenge, signs and verifies (PKCS#1 and PSS, SHA-256 and
 SHA-512), encrypts and decrypts (PKCS#1 and OAEP) with it, and asks the
 KeyInfo of it, of the EC pair and of the AES key.
 
+RSA with OAEP padding is the one cipher in which Android's store and the other
+providers differ: the store makes the padding's mask (MGF1) with SHA-1 whatever the
+digest is, the others with the digest, where the app gives no parameters. An app
+encrypts with the public key and "SHA-256, MGF1 with SHA-1", and decrypts with the
+private key and nothing said, as Android's documentation has it; Megler's store hands out ordinary keys, the
+ciphers were the others', and decrypting ended in `OAEP_DECODING_ERROR` (Amazon's
+sign-in library, issue #112). `javax.crypto.Cipher` asks the store first since 2026-12-26
+(`core/libcore-overlay/javax/crypto`, `meglerStoreCipher`): for a key of the store
+and OAEP without parameters it answers with a cipher of its own (`KeyStoreProvider.Oaep`), the
+others' with Android's parameters. A message it cannot read so is tried with the
+digest in the mask as well, as Megler encrypted until then. The data app's step
+is `keystore-oaep`.
+
 Google Play services' keys are one store, whichever process runs them: the file
 `.megler_keystore2` of their data folder, which every process that hosts them
 has (`/data/megler-services/com.google.android.gms`; the Google Play services

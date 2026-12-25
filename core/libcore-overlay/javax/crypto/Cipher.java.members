@@ -1,0 +1,17 @@
+
+    /*
+     * Megler: a key of the app's key store and RSA with OAEP padding, told no more (tryCombinations). Android's store has a cipher of its own for its keys, and
+     * takes other parameters than the providers for the rest; Megler's keys are ordinary ones that every provider takes, so it is asked first
+     * (megler.KeyStoreProvider): given the transformation's three parts and the key, its cipher, not initialized yet, or null for a key not of the store.
+     */
+    static java.util.function.BiFunction<String[], Key, CipherSpi> meglerStoreCipher;
+
+    private static CipherSpiAndProvider meglerOfStore(InitParams given, Provider provider, String[] parts)
+            throws InvalidKeyException {
+        if (meglerStoreCipher == null || given == null || given.key == null || given.spec != null || given.params != null || parts[2] == null
+                || !parts[2].regionMatches(true, 0, "OAEP", 0, 4) || (provider != null && !provider.getName().startsWith("AndroidKeyStore"))) return null;
+        final CipherSpi own = meglerStoreCipher.apply(parts, given.key);
+        if (own == null) return null;
+        own.engineInit(given.opmode, given.key, given.random);
+        return new CipherSpiAndProvider(own, provider != null ? provider : Security.getProvider("AndroidKeyStoreBCWorkaround"));
+    }
