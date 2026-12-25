@@ -54,6 +54,11 @@ float mg_audio_stream_gain_of(int stream);
 void mg_audio_limit(const float *mix, i16 *out, int frames, float *gain);
 /* The rate its frames are played at from now on: SoundPool's playback rate. */
 void mg_voice_set_rate(mg_voice *v, int rate);
+/*
+ * Its frames go by `speed` times as fast from now on, and sound `pitch` times as high: Android's PlaybackParams, each apart from the
+ * other (mg_audio_stretch.c), besides the rate. Both 1 when made. False: there was no memory for it, and nothing has changed.
+ */
+bool mg_voice_set_speed(mg_voice *v, float speed, float pitch);
 void mg_voice_set_done(mg_voice *v, mg_voice_done_fn fn, void *user);
 /* Buffers waiting (the one being played included), and how many have been played since the last clear. */
 u32 mg_voice_queued(mg_voice *v);
@@ -62,6 +67,8 @@ u32 mg_voice_played(mg_voice *v);
 u64 mg_voice_position(mg_voice *v);
 /* What that will be once all that waits has been played. */
 u64 mg_voice_end(mg_voice *v);
+/* Those taken from its queue and not heard yet, for its speed is being changed. */
+u32 mg_voice_held(mg_voice *v);
 
 /*
  * The tests' ear: `fn` hears each chunk the mixer mixes, MG_AUDIO_CHUNK frames of stereo floats, before the output's
@@ -94,10 +101,12 @@ void mg_pcm_play(mg_pcm *p, bool play);
 void mg_pcm_flush(mg_pcm *p);
 /* The stream stops as AudioTrack.stop has it: one that plays is heard to the end of what was written, one paused drops it. mg_pcm_position at that end. */
 u64 mg_pcm_stop(mg_pcm *p);
+/* Its frames at `rate` to the second from now on (AudioTrack.setPlaybackRate), `speed` times as fast and `pitch` times as high (PlaybackParams). */
+bool mg_pcm_speed(mg_pcm *p, int rate, float speed, float pitch);
 void mg_pcm_volume(mg_pcm *p, float left, float right);
 void mg_pcm_stream(mg_pcm *p, int stream);  /* Android's stream it plays in (mg_voice_set_stream) */
 u64 mg_pcm_position(mg_pcm *p);           /* frames played */
-int mg_pcm_pending(mg_pcm *p);            /* frames written and not yet played */
+int mg_pcm_pending(mg_pcm *p);            /* frames written and not yet heard */
 void mg_pcm_close(mg_pcm *p);
 
 #define MG_AUDIO_RATE 44100

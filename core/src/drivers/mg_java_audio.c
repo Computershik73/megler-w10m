@@ -185,6 +185,13 @@ N(Audio_trackStop)
     c->ret.j = t ? (i64)mg_pcm_stop(t->pcm) : 0;
 }
 
+/* trackSpeed(int id, int rate, float speed, float pitch): AudioTrack's playback rate, and PlaybackParams' speed and pitch. */
+N(Audio_trackSpeed)
+{
+    track *t = track_of(c->args[0].i);
+    c->ret.i = t && mg_pcm_speed(t->pcm, c->args[1].i, c->args[2].f, c->args[3].f);
+}
+
 N(Audio_trackVolume)
 {
     track *t = track_of(c->args[0].i);
@@ -836,6 +843,7 @@ static const mg_jhle k_audio[] = {
     { "megler/Audio", "trackPlay", NULL, Audio_trackPlay },
     { "megler/Audio", "trackFlush", NULL, Audio_trackFlush },
     { "megler/Audio", "trackStop", NULL, Audio_trackStop },
+    { "megler/Audio", "trackSpeed", NULL, Audio_trackSpeed },
     { "megler/Audio", "trackVolume", NULL, Audio_trackVolume },
     { "megler/Audio", "trackPosition", NULL, Audio_trackPosition },
     { "megler/Audio", "trackStream", NULL, Audio_trackStream },

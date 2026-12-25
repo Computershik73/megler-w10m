@@ -57,6 +57,7 @@
 #include "../src/ndk/mg_egl.h"
 #include "../src/ndk/mg_gpuname.h"
 #include "../src/ndk/mg_audio.h"
+#include "../src/ndk/mg_audio_stretch.h"
 #include "../src/ndk/mg_media.h"
 #include "../src/sqlite/mg_sqlite.h"
 #if defined(MG_HAVE_SQLITE) && MG_HAVE_SQLITE
@@ -11740,6 +11741,158 @@ static void test_audio_continuity(void)
 }
 
 /*
+ * A track played faster or slower at its own pitch, or higher at its own speed, and one stopped as soon as its last frame is written
+ * (mg_pcm_speed, mg_pcm_stop: AudioTrack's PlaybackParams and stop). What the mixer gives is heard whole: as long as the speed says, the
+ * sine in it as high as the pitch says and as loud as it was written, without a break; the track's head has gone by every frame.
+ */
+enum { SP_HEARD = 5 * MG_AUDIO_RATE };
+static struct {
+    float *heard;
+    volatile i32 frames, quiet;        /* frames of the mix from its first sound on, and how many of the last are silence */
+} g_sp;
+
+static void sp_tap(void *user, const float *mix, int frames)
+{
+    int k, n = g_sp.frames, quiet = g_sp.quiet;
+    (void)user;
+    for (k = 0; k < frames && n < SP_HEARD; k++)
+        if (n || mix[2 * k] != 0.0f) {
+            quiet = mix[2 * k] == 0.0f ? quiet + 1 : 0;
+            g_sp.heard[n++] = mix[2 * k];
+        }
+    mg_atomic_xchg(&g_sp.quiet, quiet);
+    mg_atomic_xchg(&g_sp.frames, n);
+}
+
+/* `tenths` of a second of a 440 Hz sine at `rate`; `own`: AudioTrack.setPlaybackRate's rate; what is heard of it lasts `ms`, at `hz`. Not `before` it plays: a while after. */
+static void speed_case(int rate, int own, int tenths, float speed, float pitch, int ms, double hz, bool before)
+{
+    enum { AT_ONCE = 1 << 14 };
+    const int all = rate / 10 * tenths;
+    i16 *pcm = (i16 *)mg_alloc((size_t)all * 4);
+    int k, written = 0, waited, n, first = -1, last = -1, crossings = 0, lull = 0, longest = 0;
+    float most = 0;
+    double seconds, heard_hz;
+    u64 end;
+    mg_pcm *p = mg_pcm_open(rate, 2, 1, 100);
+    CHECK(p != NULL);
+    if (!p) return;
+    for (k = 0; k < all; k++) pcm[k * 2] = pcm[k * 2 + 1] = (i16)(12000.0 * sin(0.7 + 2.0 * 3.14159265358979323846 * 440.0 * k / rate));
+    memset(g_sp.heard, 0, SP_HEARD * sizeof(float));
+    g_sp.frames = g_sp.quiet = 0;
+    mg_audio_tap(sp_tap, NULL);
+    mg_pcm_buffer(p, rate / 2);
+    if (before) CHECK(mg_pcm_speed(p, own, speed, pitch));
+    mg_pcm_play(p, true);
+    while (written < all) {
+        n = mg_pcm_write(p, pcm + (size_t)written * 2, all - written < AT_ONCE ? all - written : AT_ONCE, true);
+        if (n <= 0) break;
+        written += n;
+        if (!before) {
+            u64 at;
+            for (waited = 0; waited < 500 && mg_pcm_position(p) < (u64)rate / 4; waited++) mg_sleep_ns(2000000ull);
+            at = mg_pcm_position(p);
+            CHECK(mg_pcm_speed(p, own, speed, pitch));
+            ms = (int)((double)at * 1000 / rate + (double)((u64)all - at) * 1000 / own / speed);
+            before = true;
+        }
+    }
+    CHECK_INT(written, all);
+    CHECK(mg_pcm_pending(p) > 0);
+    end = mg_pcm_stop(p);
+    CHECK_INT((int)end, all);
+    for (waited = 0; waited < 800 && (g_sp.quiet < MG_AUDIO_RATE / 5 || mg_pcm_pending(p)); waited++) mg_sleep_ns(10000000ull);
+    mg_audio_tap(NULL, NULL);
+    CHECK_INT(mg_pcm_pending(p), 0);
+    CHECK_INT((int)mg_pcm_position(p), all);
+    mg_pcm_close(p);
+    mg_sleep_ns(30000000ull);
+    for (k = 0; k < g_sp.frames; k++) {
+        const float a = g_sp.heard[k] < 0 ? -g_sp.heard[k] : g_sp.heard[k];
+        if (a > most) most = a;
+        /* (Loud again within a wave's length: a break in the sound is a longer lull.) */
+        if (a > 0.15f) {
+            if (first < 0) first = k;
+            else if (k - last > longest) longest = k - last;
+            last = k;
+        }
+    }
+    for (k = first + 1; first >= 0 && k <= last; k++) crossings += (g_sp.heard[k - 1] < 0) != (g_sp.heard[k] < 0);
+    seconds = first >= 0 ? (double)(last - first) / MG_AUDIO_RATE : 0;
+    heard_hz = seconds > 0 ? crossings / seconds / 2 : 0;
+    lull = longest * 1000 / MG_AUDIO_RATE;
+    say("  %d Hz%s at %.2f, pitch %.2f: %.0f ms heard of %d ms (%d due), %.1f Hz, the loudest %.3f, the longest lull %d ms", rate, own != rate ? " told another rate" : "", (double)speed,
+        (double)pitch, seconds * 1000, tenths * 100, ms, heard_hz, (double)most, lull);
+    /* (A slow voice's last 24 ms are not drawn out.) */
+    CHECK(seconds * 1000 > ms - 40 && seconds * 1000 < ms + 45);
+    CHECK(heard_hz > hz * 0.985 && heard_hz < hz * 1.015);
+    CHECK(most > 0.33f && most < 0.40f);
+    CHECK(lull < 4);
+    free(pcm);
+}
+
+/*
+ * The end of a sound at speeds past those speed_case hears: `frames` of it at `tempo`, given as the mixer gives them, and drawn out to the last. What comes is as long as it
+ * is due; at a tempo of 8 up to 5631 frames came where 704 were due, which is more than there was room for.
+ */
+static void stretch_case(float tempo, int frames, int *worst)
+{
+    enum { AT_ONCE = 441 };
+    static float in[AT_ONCE * 2], mix[AT_ONCE * 2];
+    mg_stretch *t = mg_stretch_new();
+    int given = 0, came = 0, n, k, off;
+    CHECK(t != NULL);
+    if (!t) return;
+    mg_stretch_tempo(t, tempo);
+    for (k = 0; k < AT_ONCE * 2; k++) in[k] = 0.25f;
+    for (;;) {
+        while (given < frames && (n = mg_stretch_wants(t)) > 0) {
+            if (n > AT_ONCE) n = AT_ONCE;
+            if (n > frames - given) n = frames - given;
+            mg_stretch_put(t, in, n, n);
+            given += n;
+        }
+        memset(mix, 0, sizeof(mix));
+        n = mg_stretch_mix(t, mix, AT_ONCE, 1, 1, given >= frames);
+        for (k = 0; k < n * 2; k++)
+            if (mix[k] < 0.2f || mix[k] > 0.3f) *worst = 0x7fffffff;
+        came += n;
+        if (n < AT_ONCE && given >= frames) break;
+        if (came > frames * 12 + 100000) break;
+    }
+    off = came - (int)((double)frames / tempo);
+    if (off < 0) off = -off;
+    if (off > *worst) *worst = off;
+    free(t);
+}
+
+static void test_audio_speed(void)
+{
+    static const float k_tempos[] = { 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 6.5f, 8.0f };
+    int i, frames, worst;
+    say("a track's speed and pitch, each apart from the other, and its last frames after it is stopped");
+    for (i = 0; i < (int)(sizeof(k_tempos) / sizeof(k_tempos[0])); i++) {
+        worst = 0;
+        for (frames = 1; frames < 40000; frames += 331) stretch_case(k_tempos[i], frames, &worst);
+        say("  ends of every length at a tempo of %.1f: %d frames (%d ms) longer or shorter than due at the most", (double)k_tempos[i], worst, worst * 1000 / MG_AUDIO_RATE);
+        /* (The fade of the last piece, 8 ms; and a slow voice's last milliseconds are not drawn out.) */
+        CHECK(worst <= (k_tempos[i] < 1 ? 1500 : 400));
+    }
+    g_sp.heard = (float *)mg_alloc(SP_HEARD * sizeof(float));
+    speed_case(44100, 44100, 10, 1.0f, 1.0f, 1000, 440, true);
+    speed_case(48000, 48000, 20, 1.5f, 1.0f, 1333, 440, true);
+    speed_case(44100, 44100, 20, 2.0f, 1.0f, 1000, 440, true);
+    speed_case(22050, 22050, 10, 0.5f, 1.0f, 2000, 440, true);
+    speed_case(48000, 48000, 10, 1.0f, 1.5f, 1000, 660, true);
+    speed_case(44100, 44100, 10, 1.25f, 1.25f, 800, 550, true);
+    speed_case(24000, 48000, 10, 1.0f, 1.0f, 500, 880, true);
+    speed_case(48000, 48000, 20, 2.0f, 1.0f, 0, 440, false);
+    speed_case(44100, 44100, 10, 0.75f, 1.0f, 0, 440, false);
+    free(g_sp.heard);
+    g_sp.heard = NULL;
+}
+
+/*
  * libxaac's decoder that could not have all its memory (a 32-bit process short of addresses) is let go of without a call
  * into it: mg_xaac_close told it its input was over, and libxaac wrote through null there (Instagram, 0.1.0.880 and 885).
  * Each of the decoder's allocations fails once in turn; the open says no, or makes a decoder that decodes.
@@ -19355,6 +19508,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_limit", test_audio_limit());
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
+    GROUP("audio_speed", test_audio_speed());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
     GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
     GROUP("xaac_room", test_xaac_room());

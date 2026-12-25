@@ -12447,6 +12447,19 @@ network security configuration for it).
 The mixer gained per-channel volumes and a rate that can change
 (`mg_voice_set_gains`, `mg_voice_set_rate`) for these.
 
+**Speed and pitch.** `AudioTrack.setPlaybackRate`, `AudioTrack.setPlaybackParams` and
+`MediaPlayer.setPlaybackParams` did nothing until 2026-12-26: a message or a film
+played at one and a half went on at its own speed. The rate and the pitch are the
+mixer's step through the voice's frames. What of the speed is left then is the
+stretcher's (`ndk/mg_audio_stretch.c`), which every frame of the voice goes through: it lays down
+pieces of 40 to 90 ms taken as far apart as the speed says, each faded into the one before where
+the two are most alike (WSOLA), so that a voice stays as high as it was. The track's
+head goes on counting the track's own frames, as they are heard: those the
+stretcher holds, some tenth of a second, are not counted yet (`mg_voice_position`).
+`MediaPlayer`'s are Android's: once prepared, a speed starts it and 0 pauses it. The test
+group `audio_speed` listens to a sine at several speeds and pitches: how long, how
+high, how loud, no break in it; the data app's step "playback-params" compares two tracks' heads.
+
 The data app's steps:
 - "audio-track": a playing track takes a second of PCM in about a second;
 - "media-player": a WAV the step writes plays to its end in about its half second;

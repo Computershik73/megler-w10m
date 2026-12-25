@@ -724,6 +724,16 @@ u64 mg_pcm_stop(mg_pcm *p)
     return end;
 }
 
+bool mg_pcm_speed(mg_pcm *p, int rate, float speed, float pitch)
+{
+    bool ok = false;
+    if (!p) return false;
+    mg_lock_acquire(&p->lock);
+    if (!p->closed && !p->released && (ok = mg_voice_set_speed(p->voice, speed, pitch))) mg_voice_set_rate(p->voice, rate);
+    mg_lock_release(&p->lock);
+    return ok;
+}
+
 void mg_pcm_volume(mg_pcm *p, float left, float right)
 {
     if (!p) return;
@@ -740,7 +750,7 @@ void mg_pcm_stream(mg_pcm *p, int stream)
 }
 
 u64 mg_pcm_position(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_position(p->voice) : 0; }
-int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill) : 0; }
+int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill + mg_voice_held(p->voice)) : 0; }
 
 void mg_pcm_close(mg_pcm *p)
 {

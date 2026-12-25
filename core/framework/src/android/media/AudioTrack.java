@@ -79,10 +79,32 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     public static float getMaxVolume() { return 1f; }
     public static int getNativeOutputSampleRate(int streamType) { return 44100; }
     public int getSampleRate() { return mRate; }
-    public int getPlaybackRate() { return mRate; }
-    public int setPlaybackRate(int r) { return SUCCESS; }
-    public PlaybackParams getPlaybackParams() { return new PlaybackParams(); }
-    public void setPlaybackParams(PlaybackParams p) {}
+    /*
+     * How fast it is played: the rate its frames go by at (setPlaybackRate: faster is higher too), and PlaybackParams' speed and pitch,
+     * each apart from the other (the mixer's: ndk/mg_audio_stretch.c). The head counts the track's own frames at any of them. (All of it did
+     * nothing until 2026-12-26: a message played at one and a half went on at its own speed.)
+     */
+    private int mPlaybackRate;
+    private float mSpeed = 1, mPitch = 1;
+    private boolean applySpeed() { return mId < 0 || megler.Audio.trackSpeed(mId, getPlaybackRate(), mSpeed, mPitch); }
+    public int getPlaybackRate() { return mPlaybackRate > 0 ? mPlaybackRate : mRate; }
+    public int setPlaybackRate(int r) {
+        if (mState != STATE_INITIALIZED) return ERROR_INVALID_OPERATION;
+        if (r <= 0) return ERROR_BAD_VALUE;
+        mPlaybackRate = r;
+        applySpeed();
+        return SUCCESS;
+    }
+    public PlaybackParams getPlaybackParams() { return new PlaybackParams().setSpeed(mSpeed).setPitch(mPitch); }
+    public void setPlaybackParams(PlaybackParams p) {
+        if (p == null) throw new IllegalArgumentException("params is null");
+        final float speed = p.getSpeed(), pitch = p.getPitch();
+        // (What Android's mixer can: AUDIO_TIMESTRETCH_SPEED_MIN to _MAX, and its pitches.)
+        if (!(speed >= 0.01f && speed <= 20f) || !(pitch >= 0.25f && pitch <= 4f)) throw new IllegalArgumentException("speed " + speed + ", pitch " + pitch);
+        if (mState == STATE_UNINITIALIZED) throw new IllegalStateException("AudioTrack is uninitialized");
+        mSpeed = speed; mPitch = pitch;
+        applySpeed();
+    }
     public int getAudioFormat() { return mEncoding; }
     public AudioFormat getFormat() { return new AudioFormat.Builder().setEncoding(mEncoding).setSampleRate(mRate).setChannelMask(mChannels == 1 ? AudioFormat.CHANNEL_OUT_MONO : AudioFormat.CHANNEL_OUT_STEREO).build(); }
     public int getStreamType() { return AudioManager.STREAM_MUSIC; }
@@ -218,7 +240,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     @Override protected void finalize() throws Throwable { try { release(); } finally { super.finalize(); } }
     private void startStatic() {
         if (mStaticThread != null) return;
-        if (mId < 0) { mId = megler.Audio.trackOpen(mRate, mChannels); meglerStream(); applyVolume(); }
+        if (mId < 0) { mId = megler.Audio.trackOpen(mRate, mChannels); meglerStream(); applyVolume(); if (mPlaybackRate > 0 || mSpeed != 1 || mPitch != 1) applySpeed(); }
         megler.Audio.trackPlay(mId, true);
         final byte[] data = mStatic; final int len = mStaticLen; final int loops = mLoopCount;
         mStaticThread = new Thread(() -> {

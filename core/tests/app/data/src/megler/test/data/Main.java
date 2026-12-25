@@ -8586,6 +8586,53 @@ public class Main extends Activity {
             detail = "wrote " + written + ", the head as it stopped " + stopped + "; played again " + again + ", paused at " + paused + ", flushed " + flushed;
             return written == last && stopped == 0 && again >= 6000 && again <= 8820 && paused >= again && flushed == 0;
         });
+        /*
+         * PlaybackParams' speed and AudioTrack's playback rate, which nothing took notice of: two tracks beside each other, one at twice the
+         * speed, whose head goes twice as far in the same time. And a MediaPlayer, which a speed starts and 0 pauses.
+         */
+        step("playback-params", () -> {
+            final int rate = 22050;
+            final short[] pcm = new short[rate * 2];
+            for (int i = 0; i < pcm.length; i++) pcm[i] = (short) (Math.sin(i * 2 * Math.PI * 440 / rate) * 3000);
+            android.media.AudioTrack[] t = new android.media.AudioTrack[3];
+            for (int k = 0; k < 3; k++) {
+                t[k] = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, pcm.length * 2, android.media.AudioTrack.MODE_STREAM);
+                t[k].write(pcm, 0, pcm.length);
+            }
+            t[1].setPlaybackParams(new android.media.PlaybackParams().allowDefaults().setSpeed(2f));
+            int rated = t[2].setPlaybackRate(rate / 2);
+            int refused = 0;
+            for (float bad : new float[] { 0f, 30f }) try { t[1].setPlaybackParams(new android.media.PlaybackParams().setSpeed(bad)); } catch (IllegalArgumentException e) { refused++; }
+            for (android.media.AudioTrack x : t) x.play();
+            int[] head = new int[3];
+            // (Read while all three go: before it is played a track takes some 13800 frames.)
+            for (int n = 0; n < 300 && head[1] < 9000; n++) { Thread.sleep(10); for (int k = 0; k < 3; k++) head[k] = t[k].getPlaybackHeadPosition(); }
+            float speed = t[1].getPlaybackParams().getSpeed();
+            int own = t[2].getPlaybackRate();
+            for (android.media.AudioTrack x : t) { x.pause(); x.flush(); x.release(); }
+            double twice = (double) head[1] / Math.max(1, head[0]), half = (double) head[2] / Math.max(1, head[0]);
+            java.io.File wav = new java.io.File(getCacheDir(), "speed.wav");
+            writeWav(wav, 22050, 22050);
+            android.media.MediaPlayer mp = new android.media.MediaPlayer();
+            mp.setDataSource(wav.getPath());
+            mp.prepare();
+            mp.setPlaybackParams(new android.media.PlaybackParams().setSpeed(1.5f));
+            boolean started = mp.isPlaying();
+            Thread.sleep(100);
+            mp.setPlaybackParams(new android.media.PlaybackParams().setSpeed(0f));
+            boolean paused = !mp.isPlaying();
+            float kept = mp.getPlaybackParams().getSpeed();
+            mp.start();
+            int at = 0;
+            for (int n = 0; n < 300 && mp.isPlaying(); n++) { Thread.sleep(10); at = mp.getCurrentPosition(); }
+            boolean over = !mp.isPlaying();
+            mp.release();
+            detail = "the heads " + head[0] + ", " + head[1] + " (" + twice + "), " + head[2] + " (" + half + "); speed " + speed + ", rate " + own + ", " + refused
+                + " refused; the player started " + started + ", paused " + paused + ", its speed kept " + kept + ", over " + over + " at " + at;
+            return twice > 1.7 && twice < 2.2 && half > 0.4 && half < 0.6 && speed == 2f && rated == android.media.AudioTrack.SUCCESS && own == rate / 2 && refused == 2
+                && started && paused && kept == 1.5f && over && at >= 950;
+        });
         step("media-player", () -> {
             java.io.File wav = new java.io.File(getCacheDir(), "tone.wav");
             writeWav(wav, 22050, 11025);
