@@ -5331,6 +5331,8 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     J.config = config;
     mg_process_exit_hook = process_exited;
     J.root = config->android_root && config->android_root[0] ? mg_strdup(config->android_root) : mg_sprintf("%s/android", megler_package_dir());
+    /* (Its files too are asked about from there: mg_api.c, megler_init.) */
+    if (!mg_flag("whole-paths")) mg_path_add_root(J.root);
     /* ART or Megler's VM, by whether this root has ART and the flags (artvm/mg_artvm.c). */
     mg_artvm_set_root(J.root);
     mg_strlcpy(J.activity, info->activity, sizeof(J.activity));

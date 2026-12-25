@@ -1037,6 +1037,15 @@ void CoreBridge::bindHost(GuestImports& imports) {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         return true;
     });
+    // The probe asks about its files by whole paths and times none of them; what it changed is always more than before.
+    imports.bind("mg_path_add_root", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_path_from_roots", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_path_changes", [this](const auto&) -> Address { return ++state.path_changes; });
+    imports.bind("mg_host_call_costs", [this](const auto& a) {
+        if (!memory.write(a[0], std::array<mg_call_cost, MG_CALLS>{}))
+            throw std::runtime_error("invalid file call costs output");
+        return 0;
+    });
     imports.bind("mg_host_exception_counts", [this](const auto& a) {
         if (!memory.write(a[0], std::array<std::uint32_t, MG_EXC_KINDS>{}))
             throw std::runtime_error("invalid exception counts output");

@@ -93,7 +93,9 @@ Java thread. **graphics**: ANGLE, Mesa, Direct3D, DXGI, Direct2D, DirectWrite an
 its other DLLs' **user** code, and the followed threads' **kernel** time. **no module**: code in no module and not compiled
 by Megler's JIT (V8's). **not seen**: native code outside Java where no thread is stopped (the POSIX test hosts). **not
 sampled**: a thread's time no sample caught. **other threads**: the process's time beyond the threads followed. **profile**:
-the sampler's own thread. "waiting" and "stalled" count the looks that found a thread in a wait of the layer's and one that
+the sampler's own thread. "threads stopped" is the time from asking a thread to stop to letting it go: one in a system call
+stops as that returns and loses nothing, so that what the profile takes from the app is the part "in code of their own", and a
+round is followed by the next no sooner than fifty times that. "waiting" and "stalled" count the looks that found a thread in a wait of the layer's and one that
 had not run since the last look.
 
 `tools/cpu-report.py` turns logs (a `megler.log`, a folder of them, a Save All Logs ZIP, a test suite's output) into a
@@ -615,6 +617,25 @@ the app's start on users' phones). *To be measured on the phone: some 0.9 s a st
 And in the app's own part, 0.30 s of the main thread between "launch mark.via.Shell" and the first canvas were Direct3D's
 device, Direct2D and DirectWrite made at the first drawing (GfxHost.cpp, `start`): they are made on a thread of the shell's
 from the moment the session begins (`GfxHost::warm`), and the main thread waits for what is left of it.
+
+**The files.** In the profiles of fourteen apps' first twenty seconds on that phone, the place in Windows' code threads were
+found in most was `NtQueryFullAttributesFile`: what is this path? A plain app asks some 900 times before its first frame, one
+with Google Play services 8000 times in its first two or three minutes (under qemu); reckoned from the profiles, 0.6 to 0.9 ms
+each. What was done, and what was not:
+
+- `C:\Data` is another volume mounted there, so that Windows follows each path as far as that, begins again on the volume, and
+  goes through ten folders to the app's. Asked from the app's folder's handle (`mg_path_add_root`, `mg_host_win32.c`) a
+  question took 6 us in place of 14 on a PC, through such a mount point, where there is nothing, and 11 in place of 20 for
+  a file. The flag `whole-paths` leaves it out. *To be measured on the phone.*
+- One question in five before the first frame was the core's own, for a flag: the flags' folder is listed instead.
+- Half of the questions of an app with Google Play services come again within a tenth of a second (SQLite's `-wal` and
+  `-journal`, Play services' own configuration). They are asked of Windows again all the same: BlackBerry's host keeps the
+  answers for half a second (`mg_host_posix.c`), which would answer 51% of them, but then what another process changed is seen
+  late. Not taken for Windows unless the phone shows that what is left is worth it.
+
+The line "the files' calls", at the first frame and with each window, says how many paths were asked about, how many files
+opened, renamed or removed and written out to the disk, in how much time in all, and the time half of them took less than: a
+thread may lose its core inside a call, so that the sum says more than the calls cost.
 
 ## A game on ANGLE: Minecraft's GL thread (2026-12-16)
 

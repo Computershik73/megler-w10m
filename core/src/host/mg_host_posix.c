@@ -3170,7 +3170,7 @@ bool mg_file_by_handle(const char *path, void *(*open)(void *user), void *user)
     return false;
 }
 
-mg_file *mg_file_open(const char *path, int flags, int *err)
+mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 {
     int o = 0, fd;
     mg_file *f;
@@ -3316,7 +3316,7 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
     return ok;
 }
 
-bool mg_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
+bool mg_raw_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
 
 /*
  * Linux's locks of an open file description (F_OFD_SETLK): each open's own and binding every other, of this process too,
@@ -3742,7 +3742,7 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
     return true;
 }
 
-bool mg_path_stat(const char *path, mg_stat *st, int *err)
+bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
 {
     struct stat s;
 #if defined(__QNXNTO__)
@@ -3911,7 +3911,7 @@ static bool path_remove_now(const char *path, int *err)
     return true;
 }
 
-bool mg_path_remove(const char *path, int *err)
+bool mg_raw_path_remove(const char *path, int *err)
 {
     bool ok = path_remove_now(path, err);
     stat_forget_all();
@@ -3920,6 +3920,8 @@ bool mg_path_remove(const char *path, int *err)
 
 /* (unlink takes a name away at once here, whoever has the file open.) */
 void mg_path_add_trash(const char *dir) { (void)dir; }
+void mg_path_add_root(const char *dir) { (void)dir; }
+u32 mg_path_from_roots(void) { return 0; }
 
 static bool path_rmdir_now(const char *path, int *err)
 {
@@ -3964,7 +3966,7 @@ static bool path_rename_now(const char *from, const char *to, int *err)
     return true;
 }
 
-bool mg_path_rename(const char *from, const char *to, int *err)
+bool mg_raw_path_rename(const char *from, const char *to, int *err)
 {
     bool ok = path_rename_now(from, to, err);
     stat_forget_all();

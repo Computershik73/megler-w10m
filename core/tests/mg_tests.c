@@ -18473,6 +18473,136 @@ static void group_end(const char *name)
  */
 static volatile i32 g_fork_private;
 
+/* What a question about `rel` below `dir` answers, and opening it to be read, in one number to compare. */
+static u64 path_answer(const char *dir, const char *rel)
+{
+    char *path = mg_sprintf("%s/%s", dir, rel), first = 0;
+    mg_stat st;
+    mg_file *f;
+    int err = 0, ferr = 0;
+    u64 said = 0;
+    memset(&st, 0, sizeof(st));
+    if (mg_path_stat(path, &st, &err)) said = 1 | (st.is_dir ? 2 : 0) | (st.is_dir ? 0 : (st.size & 0xFFFF) << 8);
+    else said = (u64)(unsigned)err << 32;
+    f = mg_file_open(path, MG_O_READ, &ferr);
+    if (f) {
+        if (!(said & 2) && mg_file_read(f, &first, 1, &ferr) == 1) said |= (u64)(u8)first << 24;
+        mg_file_close(f);
+        said |= 4;
+    } else {
+        said |= (u64)(unsigned)ferr << 48;
+    }
+    free(path);
+    return said;
+}
+
+/*
+ * A folder kept open (mg_path_add_root): what lies below it is asked about, and opened to be read, from there. Each answer is
+ * to be the whole path's -- the same question asked of a copy of the same files below a folder that is not kept open -- and
+ * what changes below it is seen at once.
+ */
+static void test_path_roots(const char *scratch)
+{
+    static const char *const made[] = {
+        "a.txt", "sub/b.txt", "sub/deeper/c.bin", "\xD0\xB8\xD0\xBC\xD1\x8F/\xD1\x84.txt", "sub/with space.txt", "sub/.hidden", "sub/Upper.txt",
+        "sub/what?.txt", "sub/aux",
+    };
+    static const char *const asked[] = {
+        "a.txt", "sub", "sub/b.txt", "sub/deeper", "sub/deeper/c.bin", "\xD0\xB8\xD0\xBC\xD1\x8F", "\xD0\xB8\xD0\xBC\xD1\x8F/\xD1\x84.txt",
+        "sub/with space.txt", "sub/.hidden", "sub/uPPER.TXT", "sub/what?.txt", "sub/aux", "none", "sub/none", "sub/NUL", "none/none", "a.txt/none",
+        "sub/./b.txt", "sub/../a.txt", "sub//b.txt", "sub/b.txt.", "sub/b.txt ", "sub/deeper/", "sub/../none", ".", "sub/.", "a.txt/",
+    };
+    char *plain = mg_sprintf("%s/roots-plain", scratch), *rooted = mg_sprintf("%s/roots-kept", scratch);
+    char *deep[2] = { mg_strdup(plain), mg_strdup(rooted) }, *path, *other;
+    mg_call_cost was[MG_CALLS], is[MG_CALLS];
+    mg_stat st;
+    size_t i;
+    u32 kept_open;
+    int k, err = 0;
+    say("what lies below a folder that is kept open: the same answers as by the whole path");
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < MG_COUNT(made); i++) {
+            char *slash;
+            path = mg_sprintf("%s/%s", k ? rooted : plain, made[i]);
+            slash = strrchr(path, '/');
+            *slash = 0;
+            CHECK(mg_path_mkdirs(path));
+            *slash = '/';
+            CHECK(mg_file_write_all(path, made[i], strlen(made[i])));
+            free(path);
+        }
+        /* (And one whose whole name is longer than Win32 takes.) */
+        for (i = 0; i < 6; i++) {
+            path = mg_sprintf("%s/%s", deep[k], "a folder with a name of some sixty letters, six of them deep, nested");
+            free(deep[k]);
+            deep[k] = path;
+        }
+        CHECK(mg_path_mkdirs(deep[k]));
+        path = mg_sprintf("%s/last.txt", deep[k]);
+        CHECK(mg_file_write_all(path, "last", 4));
+        free(path);
+    }
+    mg_path_add_root(rooted);
+    mg_path_add_root(rooted);                                       /* (twice is once) */
+    /* (The copy lies below the tests' data folder, which may be kept open itself: its drive's letter in the other case is no such
+       folder's name.) */
+    for (k = 0; k < 2; k++) {
+        char *copy = k ? deep[0] : plain;
+        if (copy[0] && copy[1] == ':') copy[0] ^= 0x20;
+    }
+    kept_open = mg_path_from_roots();
+    for (i = 0; i < MG_COUNT(asked); i++) path_answer(plain, asked[i]);
+    CHECK(mg_path_from_roots() == kept_open);
+    for (i = 0; i < 12; i++) path_answer(rooted, asked[i]);
+    if (MG_HOST_WINDOWS) CHECK(mg_path_from_roots() - kept_open >= 12 + 9);      /* (a folder is not opened from there) */
+    mg_host_call_costs(was);
+    for (i = 0; i < MG_COUNT(asked); i++) {
+        const u64 want = path_answer(plain, asked[i]), got = path_answer(rooted, asked[i]);
+        CHECK(want == got);
+        if (want != got) say("  \"%s\": %llx by the whole path, %llx from the folder", asked[i], (unsigned long long)want, (unsigned long long)got);
+    }
+    CHECK(path_answer(deep[0], "last.txt") == path_answer(deep[1], "last.txt") && (path_answer(deep[1], "last.txt") & 1));
+    CHECK(path_answer(deep[0], "first.txt") == path_answer(deep[1], "first.txt"));
+    mg_host_call_costs(is);
+    CHECK(is[MG_CALL_STAT].n + is[MG_CALL_STAT_NONE].n - was[MG_CALL_STAT].n - was[MG_CALL_STAT_NONE].n >= 2 * MG_COUNT(asked));
+    CHECK(is[MG_CALL_OPEN].n - was[MG_CALL_OPEN].n >= 2 * MG_COUNT(asked) && is[MG_CALL_STAT].ns > was[MG_CALL_STAT].ns);
+    /* What changes there is seen at once: a file made, written on, renamed over, removed; its folder renamed away and made again. */
+    path = mg_sprintf("%s/sub/new.txt", rooted);
+    other = mg_sprintf("%s/sub/other.txt", rooted);
+    CHECK(!mg_path_stat(path, &st, &err) && err == MG_E_NOENT);
+    CHECK(mg_file_write_all(path, "one", 3) && mg_path_stat(path, &st, &err) && st.size == 3);
+    CHECK(mg_file_write_all(other, "seven77", 7) && mg_path_rename(other, path, &err) && mg_path_stat(path, &st, &err) && st.size == 7);
+    CHECK(!mg_path_stat(other, &st, &err) && err == MG_E_NOENT && mg_path_changes() != 0);
+    CHECK(mg_path_remove(path, &err) && !mg_path_stat(path, &st, &err) && err == MG_E_NOENT && !mg_file_open(path, MG_O_READ, &err) && err == MG_E_NOENT);
+    free(other);
+    free(path);
+    path = mg_sprintf("%s/sub", rooted);
+    other = mg_sprintf("%s/gone", rooted);
+    CHECK(mg_path_rename(path, other, &err) && !mg_path_stat(path, &st, &err) && err == MG_E_NOENT && mg_path_stat(other, &st, &err) && st.is_dir);
+    CHECK((path_answer(rooted, "sub/b.txt") >> 32 & 0xFFFF) == MG_E_NOENT && (path_answer(rooted, "gone/b.txt") & 1));
+    CHECK(mg_path_rename(other, path, &err) && (path_answer(rooted, "sub/b.txt") & 1));
+    /* And a copy of the process, to which the folder's handle is not handed down, answers as well. */
+    if (!g_package_selftest) {
+        mg_hproc child = 0;
+        u32 host_id = 0;
+        char why[200];
+        int status = -1;
+        const int r = mg_host_fork(&child, &host_id, why, sizeof(why));
+        if (r == 0) mg_host_exit_now((mg_path_stat(path, &st, &err) && st.is_dir && !mg_path_stat(other, &st, &err) && err == MG_E_NOENT ? 7 : 9) << 8);
+        CHECK_INT(r, 1);
+        if (r == 1) {
+            CHECK(mg_hproc_ended(child, 20000000000ull, &status));
+            CHECK_INT(status, 7 << 8);
+            mg_hproc_close(child);
+        }
+    }
+    free(other);
+    free(path);
+    for (k = 0; k < 2; k++) free(deep[k]);
+    free(plain);
+    free(rooted);
+}
+
 static void test_host_fork(void)
 {
     volatile i32 *shared;
@@ -18526,6 +18656,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     if (getenv("MG_TESTS_ONLY") && getenv("MG_TESTS_ONLY")[0]) say("(only the groups %s: MG_TESTS_ONLY)", getenv("MG_TESTS_ONLY"));
     GROUP("host", test_host(scratch));
     GROUP("host_fork", test_host_fork());
+    GROUP("path_roots", test_path_roots(scratch));
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());

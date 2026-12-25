@@ -310,6 +310,11 @@ bool megler_init(const megler_config *config)
     /* (Where a file still open is put as it is deleted: the app's data's disk, and the shared storage's, mg_path_remove.) */
     mg_path_add_trash(g_data_dir);
     if (g_storage_dir[0]) mg_path_add_trash(g_storage_dir);
+    /* (And what lies in them asked about from there: the flag whole-paths leaves that out, to compare.) */
+    if (!mg_flag("whole-paths")) {
+        mg_path_add_root(g_data_dir);
+        if (g_storage_dir[0]) mg_path_add_root(g_storage_dir);
+    }
     if (!mg_core_init()) return false;
     /* ART's boot image's addresses, held before anything else takes them (mg_mmap_hold_for_art; its base, --base in
      * tools/android9-art-image.sh). */

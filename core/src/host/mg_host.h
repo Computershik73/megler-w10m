@@ -1048,7 +1048,42 @@ MG_HOSTAPI bool mg_path_remove(const char *path, int *err);        /* a file */
  */
 MG_HOSTAPI void mg_path_add_trash(const char *dir);
 MG_HOSTAPI bool mg_path_rmdir(const char *path, int *err);
+/*
+ * A folder the app's files lie in, kept open from now on: what a path below it is, and a file below it opened to be read, is
+ * asked of the system from there, not by the whole path (mg_host_win32.c, root_of). The answers are the same. Up to six;
+ * nothing on POSIX hosts.
+ */
+MG_HOSTAPI void mg_path_add_root(const char *dir);
+/* How many such questions and openings were answered from one of those folders so far. */
+MG_HOSTAPI u32 mg_path_from_roots(void);
 MG_HOSTAPI bool mg_path_rename(const char *from, const char *to, int *err);
+/*
+ * What the files' calls cost: those by a path and the flushes, each kind counted, with the time from the call to its return
+ * (in which the thread may have lost its core: the middle one says more than the sum) and how many took under 8 us, 16, 32
+ * and so on. The processor's profile says them each window (run/mg_cpu.c): half of an app's processor time as it starts is
+ * Windows' on a phone, and nothing said how much of that its files are. Timed in mg_host_common.c, over the hosts' own.
+ */
+enum {
+    MG_CALL_STAT,          /* a path asked about */
+    MG_CALL_STAT_NONE,     /* one where there is nothing */
+    MG_CALL_OPEN,          /* a file opened or made, or not */
+    MG_CALL_MOVE,          /* renamed, removed */
+    MG_CALL_SYNC,          /* written out to the disk */
+    MG_CALLS
+};
+typedef struct mg_call_cost {
+    u32 n;
+    u32 under[16];         /* [i]: those that took under 8 us << i, and no less than half of that; the last, all above */
+    u64 ns;
+} mg_call_cost;
+MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
+/* Moves on each time this process has made or emptied a file, renamed or removed one: a folder listed since has not changed by it. */
+MG_HOSTAPI u32 mg_path_changes(void);
+MG_HOSTAPI bool mg_raw_path_stat(const char *path, mg_stat *st, int *err);
+MG_HOSTAPI mg_file *mg_raw_file_open(const char *path, int flags, int *err);
+MG_HOSTAPI bool mg_raw_file_sync(mg_file *f);
+MG_HOSTAPI bool mg_raw_path_remove(const char *path, int *err);
+MG_HOSTAPI bool mg_raw_path_rename(const char *from, const char *to, int *err);
 /*
  * A file made read-only or writable again, as chmod takes the write bits away and gives them back: Windows' read-only
  * attribute, or the owner's write bit. A directory is left as it is (true). The file stays removable and replaceable by

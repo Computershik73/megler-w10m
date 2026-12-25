@@ -5152,6 +5152,163 @@ static wchar_t *wide_path(const char *path)
     return long_path(w);
 }
 
+/* ------------------------------------------------- a path asked about from a folder on its way */
+
+/*
+ * What a file is, or that there is none, is what an app's process asks Windows most as it starts, and every question was the
+ * whole path's: on a phone C:\Data is another volume mounted there, so that Windows follows the path as far as that, begins
+ * again on the volume, and goes through the ten folders down to the app's. On a PC such a question takes 14 us (nothing
+ * there) to 20 (a file) by the whole path and 6 to 11 from a handle of the app's folder; in the profiles of fourteen apps'
+ * first twenty seconds on the HP Elite x3 (0.1.0.989) these questions were the place threads were found in most, with some
+ * 0.6 ms each. So the folders the app's files lie in are kept open (mg_path_add_root) and a path below one is asked about
+ * from there. Nothing is remembered: the answer is the file system's, as before. What it answers other than "it is there" and
+ * "there is nothing of the name" is asked again by the whole path, for Win32's own errors.
+ */
+typedef struct { USHORT length, room; wchar_t *text; } nt_name;
+typedef struct { ULONG length; HANDLE root; nt_name *name; ULONG attributes; void *security, *quality; } nt_object;
+typedef struct { LARGE_INTEGER created, accessed, written, changed, allocated, size; ULONG attributes; } nt_facts;
+typedef struct { ULONG_PTR status, information; } nt_io;
+typedef LONG(NTAPI *nt_query_facts_fn)(const nt_object *what, nt_facts *facts);
+typedef LONG(NTAPI *nt_create_file_fn)(HANDLE *file, ULONG access, const nt_object *what, nt_io *io, LARGE_INTEGER *allocation,
+                                       ULONG attributes, ULONG share, ULONG disposition, ULONG options, void *ea, ULONG ea_size);
+#define NT_NAME_NOT_FOUND ((LONG)0xC0000034)
+
+#define ROOTS_MAX 6
+static struct { wchar_t *name; size_t len; HANDLE h; } g_roots[ROOTS_MAX];
+static volatile LONG g_nroots;
+static SRWLOCK g_roots_lock = SRWLOCK_INIT;       /* (of adding one: they are read without it, and never go) */
+static nt_query_facts_fn g_query_facts;
+static nt_create_file_fn g_create_file;
+
+void mg_path_add_root(const char *dir)
+{
+    CREATEFILE2_EXTENDED_PARAMETERS ex;
+    HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
+    wchar_t *name;
+    size_t len;
+    HANDLE h;
+    LONG i, n;
+    if (!dir || !dir[0] || mg_path_is_foreign(dir) || !ntdll) return;
+    name = wide_path(dir);
+    if (!wcsncmp(name, L"\\\\?\\", 4)) memmove(name, name + 4, (wcslen(name) - 3) * sizeof(wchar_t));
+    len = wcslen(name);
+    AcquireSRWLockExclusive(&g_roots_lock);
+    if (!g_query_facts) g_query_facts = (nt_query_facts_fn)(void *)GetProcAddress(ntdll, "NtQueryFullAttributesFile");
+    if (!g_create_file) g_create_file = (nt_create_file_fn)(void *)GetProcAddress(ntdll, "NtCreateFile");
+    n = g_nroots;
+    for (i = 0; i < n && wcscmp(g_roots[i].name, name); i++) {}
+    if (i < n || n == ROOTS_MAX || len < 4 || !g_query_facts || !g_create_file) {
+        ReleaseSRWLockExclusive(&g_roots_lock);
+        free(name);
+        return;
+    }
+    memset(&ex, 0, sizeof(ex));
+    ex.dwSize = sizeof(ex);
+    ex.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;
+    h = CreateFile2(name, FILE_READ_ATTRIBUTES | FILE_TRAVERSE | SYNCHRONIZE, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                    OPEN_EXISTING, &ex);
+    if (h == INVALID_HANDLE_VALUE) {
+        ReleaseSRWLockExclusive(&g_roots_lock);
+        free(name);
+        return;
+    }
+    g_roots[n].name = name;
+    g_roots[n].len = len;
+    g_roots[n].h = h;
+    InterlockedExchange(&g_nroots, n + 1);
+    ReleaseSRWLockExclusive(&g_roots_lock);
+}
+
+static volatile LONG g_from_roots;
+
+u32 mg_path_from_roots(void) { return (u32)InterlockedCompareExchange(&g_from_roots, 0, 0); }
+
+/* (In a copy of the process the handles are not there, or are something else's by now: it asks by whole paths.) */
+static void roots_after_fork(void) { InterlockedExchange(&g_nroots, 0); }
+
+/*
+ * The deepest of those folders that `w` (wide_path's) lies below, and what is left of it in *rest; NULL where there is none,
+ * or where Win32 would make something else of a part of the rest than its name: ".", "..", one that ends with a dot or a
+ * space, an empty one.
+ */
+static HANDLE root_of(const wchar_t *w, nt_name *rest)
+{
+    const LONG n = InterlockedCompareExchange(&g_nroots, 0, 0);
+    LONG i, best = -1;
+    size_t len, at, part;
+    if (!n) return NULL;
+    if (w[0] == L'\\' && w[1] == L'\\' && w[2] == L'?' && w[3] == L'\\') w += 4;
+    len = wcslen(w);
+    for (i = 0; i < n; i++)
+        if (len > g_roots[i].len + 1 && w[g_roots[i].len] == L'\\' && (best < 0 || g_roots[i].len > g_roots[best].len)
+            && !wmemcmp(w, g_roots[i].name, g_roots[i].len)) best = i;
+    if (best < 0) return NULL;
+    part = g_roots[best].len + 1;
+    if ((len - part) * sizeof(wchar_t) > 0xFFF0) return NULL;
+    rest->text = (wchar_t *)w + part;
+    rest->length = rest->room = (USHORT)((len - part) * sizeof(wchar_t));
+    for (at = part; at <= len; at++) {
+        if (w[at] == L':' || w[at] == L'/') return NULL;
+        if (w[at] != L'\\' && w[at]) continue;
+        if (at == part || w[at - 1] == L'.' || w[at - 1] == L' ') return NULL;
+        part = at + 1;
+    }
+    return g_roots[best].h;
+}
+
+static void root_object(nt_object *o, HANDLE root, nt_name *rest)
+{
+    memset(o, 0, sizeof(*o));
+    o->length = sizeof(*o);
+    o->root = root;
+    o->name = rest;
+    o->attributes = 0x40;              /* OBJ_CASE_INSENSITIVE, as Win32's */
+}
+
+/* GetFileAttributesExW from a folder on the way: 1 with *a, 0 where there is nothing of the name, -1 to ask by the whole path. */
+static int facts_from_root(const wchar_t *w, WIN32_FILE_ATTRIBUTE_DATA *a)
+{
+    nt_name rest;
+    nt_object o;
+    nt_facts f;
+    LONG st;
+    HANDLE root = root_of(w, &rest);
+    if (!root) return -1;
+    root_object(&o, root, &rest);
+    st = g_query_facts(&o, &f);
+    if (st < 0 && st != NT_NAME_NOT_FOUND) return -1;
+    InterlockedIncrement(&g_from_roots);
+    if (st < 0) return 0;
+    a->dwFileAttributes = f.attributes;
+    a->ftCreationTime.dwLowDateTime = f.created.LowPart;
+    a->ftCreationTime.dwHighDateTime = (DWORD)f.created.HighPart;
+    a->ftLastAccessTime.dwLowDateTime = f.accessed.LowPart;
+    a->ftLastAccessTime.dwHighDateTime = (DWORD)f.accessed.HighPart;
+    a->ftLastWriteTime.dwLowDateTime = f.written.LowPart;
+    a->ftLastWriteTime.dwHighDateTime = (DWORD)f.written.HighPart;
+    a->nFileSizeLow = f.size.LowPart;
+    a->nFileSizeHigh = (DWORD)f.size.HighPart;
+    return 1;
+}
+
+/* A file that is there opened to be read, as CreateFile2(w, GENERIC_READ, <all shares>, OPEN_EXISTING, NULL) opens it: its
+   handle, NULL where there is nothing of the name, INVALID_HANDLE_VALUE to open it by the whole path. */
+static HANDLE read_from_root(const wchar_t *w)
+{
+    nt_name rest;
+    nt_object o;
+    nt_io io;
+    HANDLE h = NULL, root = root_of(w, &rest);
+    LONG st;
+    if (!root) return INVALID_HANDLE_VALUE;
+    root_object(&o, root, &rest);
+    st = g_create_file(&h, GENERIC_READ | SYNCHRONIZE | FILE_READ_ATTRIBUTES, &o, &io, NULL, 0, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE,
+                       1 /* FILE_OPEN */, 0x20 | 0x40 /* FILE_SYNCHRONOUS_IO_NONALERT, FILE_NON_DIRECTORY_FILE */, NULL, 0);
+    if (st < 0 && st != NT_NAME_NOT_FOUND) return INVALID_HANDLE_VALUE;
+    InterlockedIncrement(&g_from_roots);
+    return st < 0 ? NULL : h;
+}
+
 static char *utf8_of(const wchar_t *w)
 {
     int n = WideCharToMultiByte(CP_UTF8, 0, w, -1, NULL, 0, NULL, NULL);
@@ -5388,7 +5545,7 @@ mg_section *mg_section_of_file(const char *path, bool exec)
     return s;
 }
 
-mg_file *mg_file_open(const char *path, int flags, int *err)
+mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 {
     wchar_t *w;
     DWORD access = 0, disp;
@@ -5424,7 +5581,13 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
     else if (flags & MG_O_CREATE) disp = OPEN_ALWAYS;
     else if (flags & MG_O_TRUNC) disp = TRUNCATE_EXISTING;
     else disp = OPEN_EXISTING;
-    h = CreateFile2(w, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, disp, NULL);
+    h = access == GENERIC_READ && disp == OPEN_EXISTING ? read_from_root(w) : INVALID_HANDLE_VALUE;
+    if (!h) {
+        free(w);
+        if (err) *err = MG_E_NOENT;
+        return NULL;
+    }
+    if (h == INVALID_HANDLE_VALUE) h = CreateFile2(w, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, disp, NULL);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
         if (e == ERROR_ACCESS_DENIED) {
@@ -5563,7 +5726,7 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
     return ok != 0;
 }
 
-bool mg_file_sync(mg_file *f) { return FlushFileBuffers(f->h) != 0; }
+bool mg_raw_file_sync(mg_file *f) { return FlushFileBuffers(f->h) != 0; }
 
 /*
  * Windows' byte-range locks are the handle's and bind every other handle, of any process: what SQLite's own Windows layer
@@ -5832,11 +5995,12 @@ bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
     return ok != 0;
 }
 
-bool mg_path_stat(const char *path, mg_stat *st, int *err)
+bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
 {
     wchar_t *w;
     WIN32_FILE_ATTRIBUTE_DATA a;
     BOOL ok;
+    int from_root;
     if (mg_path_is_foreign(path)) {
         HANDLE h = foreign_handle(path, MG_O_READ, MG_FOREIGN_ANY, err);
         if (!h) return false;
@@ -5846,8 +6010,11 @@ bool mg_path_stat(const char *path, mg_stat *st, int *err)
         return ok != 0;
     }
     w = wide_path(path);
-    ok = GetFileAttributesExW(w, GetFileExInfoStandard, &a);
-    if (!ok) SET_ERR();
+    from_root = facts_from_root(w, &a);
+    ok = from_root > 0 || (from_root < 0 && GetFileAttributesExW(w, GetFileExInfoStandard, &a));
+    if (!from_root) {
+        if (err) *err = MG_E_NOENT;
+    } else if (!ok) SET_ERR();
     free(w);
     if (!ok) return false;
     memset(st, 0, sizeof(*st));
@@ -5976,7 +6143,7 @@ static bool remove_open(const wchar_t *w)
     return false;
 }
 
-bool mg_path_remove(const char *path, int *err)
+bool mg_raw_path_remove(const char *path, int *err)
 {
     wchar_t *w;
     BOOL ok;
@@ -6251,7 +6418,7 @@ static BOOL move_dir_in_use(const wchar_t *a, const wchar_t *b)
     return FALSE;
 }
 
-bool mg_path_rename(const char *from, const char *to, int *err)
+bool mg_raw_path_rename(const char *from, const char *to, int *err)
 {
     static volatile LONG said;
     wchar_t *a, *b;
@@ -9405,6 +9572,7 @@ void mg_host_threads_after_fork(void)
             o->self = NULL;
             o->h = NULL;
         }
+    roots_after_fork();
     /*
      * The host's own locks, free here whoever held them there: each is held over a few of the host's words and never by this
      * thread, which is in mg_host_fork. They are not taken before the copy as the core's are (bionic/mg_proc.c): the clone

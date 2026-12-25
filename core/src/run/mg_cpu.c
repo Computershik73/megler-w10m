@@ -116,6 +116,7 @@ static struct {
     u32 stretch;                       /* the rounds this many times further apart (own_share) */
     bool still;                        /* the last window found the app at rest: the next is a minute (own_share) */
     u64 clocks_at;                     /* when the cores' clocks were last measured */
+    struct files_seen { mg_call_cost call[MG_CALLS]; u32 from_roots; } files, files_began;   /* the files' calls as last said (files_say), and as the profile began */
 } C;
 
 /* ------------------------------------------------------------------ records */
@@ -1177,6 +1178,45 @@ static void say_window(const char *what, const cpu_acc *a, u64 wall, u64 proc)
             share(a->stopped_ns, wall), (unsigned)a->stops);
 }
 
+static void files_seen(struct files_seen *now)
+{
+    mg_host_call_costs(now->call);
+    now->from_roots = mg_path_from_roots();
+}
+
+/*
+ * What the app's files took since `last` (mg_host_call_costs): each kind's count, its time in all, and the time half of them
+ * took less than. Not said, and kept for the next line, while they are few and short.
+ */
+static void files_say(const char *what, struct files_seen *last)
+{
+    static const char *const kinds[MG_CALLS] = { "paths asked about", "with nothing there", "files opened", "renamed or removed", "written out to the disk" };
+    struct files_seen now;
+    char line[600];
+    size_t at = 0;
+    u64 ns = 0;
+    u32 n = 0;
+    int k, i;
+    files_seen(&now);
+    for (k = 0; k < MG_CALLS; k++) {
+        n += now.call[k].n - last->call[k].n;
+        ns += now.call[k].ns - last->call[k].ns;
+    }
+    if (n < 50 && ns < 50000000ull) return;
+    line[0] = 0;
+    for (k = 0; k < MG_CALLS && at + 120 < sizeof(line); k++) {
+        const u32 of = now.call[k].n - last->call[k].n;
+        u32 so_far = 0;
+        if (!of) continue;
+        for (i = 0; i < 15 && (so_far += now.call[k].under[i] - last->call[k].under[i]) * 2 < of; i++) {}
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%u %s in %.2f s, half of them %s %.2f ms", at ? "; " : "", (unsigned)of, kinds[k],
+                               (double)(now.call[k].ns - last->call[k].ns) / 1e9, i < 15 ? "under" : "over", 0.008 * (double)(1u << (i < 15 ? i : 14)));
+    }
+    mg_info("cpu: the files' calls%s: %s; %u of the first three from a folder kept open (the flag whole-paths: none)", what, line,
+            (unsigned)(now.from_roots - last->from_roots));
+    *last = now;
+}
+
 /* The window closed: its threads' time counted and said, and what bytecode and native code it sampled most. */
 /*
  * What the profile takes itself, bounded: its rounds twice as far apart once they took more than a hundredth of a core in the
@@ -1215,6 +1255,7 @@ static void close_window(void)
         say_places();
         say_threads(now - C.w_began);
         say_exceptions(now - C.w_began);
+        files_say("", &C.files);
         {
             /*
              * The cores' clocks as the window ends, measured on each (what a running thread gets there), and Windows' own
@@ -1296,6 +1337,7 @@ void mg_cpu_mark(int step)
                 (unsigned)s.classes_initialised, (unsigned)j.methods);
         mg_info("cpu: startup's time, the process %.2f s of processor time to the first frame: %s", (double)proc / 1e9, text);
     }
+    files_say(" up to the first frame", &C.files_began);
     /* And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line). */
     mg_mmap_census_line("at the app's first frame");
 }
@@ -1395,6 +1437,8 @@ void mg_cpu_start(void)
     }
     C.began = mg_time_monotonic_ns();
     C.proc_began = mg_process_cpu_ns();
+    files_seen(&C.files_began);
+    C.files = C.files_began;
     mg_atomic_xchg(&C.state, 1);
     t = mg_thread_start(sampler, NULL, (size_t)128 << 10, "cpu");
     if (!t) {
