@@ -472,6 +472,13 @@ took 30.7 s before the first frame; the next starts 5.5-5.7 s (Megler's VM 3.95 
   The framework's DEX changes with most builds, and then every app is compiled again.
 - The JIT's code cache stays writable and executable (patch `jitrwxcreate`, `jitrwxscope`): Android 9 turned the whole
   16 MB of it for each method committed, which under Megler committed, walked and flushed all of it each time.
+- **Numbers that came as 0 (2026-12-26, patch `osrfloats`).** A method that grows hot in a loop goes on in its compiled code
+  from the middle of the loop (on-stack replacement). Android 9's stub for it on ARM gives the core registers back to the
+  caller and not `s16` to `s31`: of those the method uses, the caller's were 0 once it returned. Compiled code keeps a
+  `double` or a `float` in them over a call, so a constant of a loop's, a time or a coordinate was 0 from then on.
+  In every version since the JIT came (0.1.0.248), wherever an app's code is not compiled ahead of time: before
+  its compile is over, in a plug-in's DEX files. The test app jit's step osr-floats. Found with the data app: a player asked for
+  one and a half times the speed got 0.
 
 **Faults handed to ART, implicit checks on (2026-12-20).** ART's compiled code -- the boot image, the framework's odex, the
 apps' code and the JIT's -- checks null and the stack's end ART's own way, as on Android: a null object's first access

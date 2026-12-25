@@ -7359,7 +7359,7 @@ static bool jit_prop(const char *prefix, char *value, size_t n)
 
 static int run_jit(void)
 {
-    static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "null", "null-kinds", "bounds",
+    static const char *const steps[] = { "ints", "longs", "doubles", "calls", "strings", "osr", "osr-floats", "null", "null-kinds", "bounds",
                                          "stack", "stack-thread", "art-122-npe", "art-018-soe", "throw", "deopt", "threads",
                                          "speed", "swap", "hot", "bench" };
     int at = -1, i, tries;

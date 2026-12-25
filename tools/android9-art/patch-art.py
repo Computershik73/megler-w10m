@@ -573,6 +573,35 @@ patch('runtime/native/java_lang_VMClassLoader.cc', [
 ''', BOOT_FRAMEWORK, 'before'),
 ])
 
+# A method that has become hot in a loop goes on in its compiled code from the middle of that loop (on-stack replacement, OSR): the stub below
+# lays out the compiled method's frame and jumps behind its beginning, where a method puts by the registers it uses of its caller's. At its end
+# the method takes them back from its frame all the same. The stub saved the core registers itself, and gave them back after it; not s16 to
+# s31. Of those the method had used, its caller's were 0 from then on: a double or a float that compiled code kept over the call -- a constant
+# of its loop's, a coordinate, a time -- was 0 once such a method had returned. Android 9's own fault, on ARM; later versions save them, as here. Seen in the test app
+# data (a player's speed of 1.5 came as 0); an app's code runs so until it has been compiled ahead of time, and a plug-in's always.
+patch('runtime/arch/arm/quick_entrypoints_arm.S', [
+    ('osrfloats', '''    SPILL_ALL_CALLEE_SAVE_GPRS             @ Spill regs (9)
+    SAVE_SIZE=9*4
+''', '''    SPILL_ALL_CALLEE_SAVE_GPRS             @ Spill regs (9)
+    vpush  {s16-s31}                       @ MEGLER: osrfloats (tools/android9-art/patch-art.py)
+    .cfi_adjust_cfa_offset 64
+    SAVE_SIZE=9*4+16*4
+''', 'replace'),
+    ('osrfloatsself', '''    ldr    r9, [r11, #40]                  @ Move managed thread pointer into r9
+''', '''    ldr    r9, [r11, #(40+16*4)]           @ Move managed thread pointer into r9 (MEGLER: osrfloatsself)
+''', 'replace'),
+    ('osrfloatsshorty', '''    ldr    r4, [sp, #36]                   @ load shorty
+''', '''    ldr    r4, [sp, #(36+16*4)]            @ load shorty (MEGLER: osrfloatsshorty)
+''', 'replace'),
+    ('osrfloatsback', '''.Losr_exit:
+    pop    {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+''', '''.Losr_exit:
+    vpop   {s16-s31}                       @ MEGLER: osrfloatsback
+    .cfi_adjust_cfa_offset -64
+    pop    {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+''', 'replace'),
+])
+
 # The first call of each method of Megler's framework that is its signature alone, said with who called it: what an app asks for that is
 # not there. Megler's own runtime says it (dvm/mg_dvm_interp.c); under ART nothing did, and since the phones run it (0.1.0.953) no log of an app showed it.
 #
