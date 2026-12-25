@@ -143,6 +143,7 @@ static struct {
     u32 released_live;                       /* handles of live strings and arrays let go of, unused (sweep) */
     int sweep_handles;                       /* all handles past which the next sweep is made */
     bool sweeping;
+    volatile i32 reading;                    /* arrays of objects being read (array_read): their elements' handles are not freed meanwhile */
     mg_jobj ***roots;                        /* slots C keeps objects in (mg_artvm_add_root) */
     int nroots;
     jref app_loader, m_load_class;           /* the app's PathClassLoader (AppRunner's), ClassLoader.loadClass */
@@ -360,11 +361,26 @@ static void array_read(void *env, art_obj *a)
             a->o.u.oarr.v = v;
             a->o.u.oarr.len = len;
         }
+        /*
+         * Each element gets a handle, and each past SWEEP_AT has the handles swept (mg_artvm_handle): thousands of elements, several times. Outside a native,
+         * where nothing is pinned, the array's own handle was let go of by the second sweep and freed by the fourth, as one unused since, while it was being
+         * filled: a StackOverflowError's trace, read for the sentence the app's end is told by, ended the app on a write into freed memory at its element 8175
+         * of 16366 (NetEase Music and IThome on 0.1.0.980 and 0.1.0.989), and nothing said where the recursion was. The array is pinned while it is read, no
+         * live element's handle is freed meanwhile, and all count as used when the last is.
+         */
+        mg_atomic_add(&a->pins, 1);
+        mg_atomic_add(&A.reading, 1);
         for (i = 0; i < len; i++) {
             jref e = MG_GFN(f_r_erw, FN(env, J_GetObjectArrayElement))(env, a->ref, i);
             a->o.u.oarr.v[i] = mg_artvm_handle(e);
             del_local(env, e);
         }
+        mg_lock_acquire(&A.lock);
+        a->used = A.sweeps;
+        for (i = 0; i < len; i++) if (a->o.u.oarr.v[i]) ((art_obj *)a->o.u.oarr.v[i])->used = A.sweeps;
+        mg_atomic_add(&a->pins, -1);
+        mg_atomic_add(&A.reading, -1);
+        mg_lock_release(&A.lock);
     } else {
         int esz = prim_size(a->etype);
         if (a->o.u.arr.len != len || !a->o.u.arr.data) {
@@ -556,7 +572,7 @@ static void sweep(void *env)
                 demoted++;
             } else if (!a->strong && !a->pins && a->weak &&
                        (same(env, a->weak, NULL) ||
-                        (A.sweeps - a->used >= RELEASE_SWEEPS && !a->dirty &&
+                        (A.sweeps - a->used >= RELEASE_SWEEPS && !a->dirty && !A.reading &&
                          (a->o.kind == MG_J_STRING || a->o.kind == MG_J_PRIM_ARRAY || a->o.kind == MG_J_OBJ_ARRAY) && !in_root(a)))) {
                 if (A.sweeps - a->used >= RELEASE_SWEEPS && !same(env, a->weak, NULL)) released++;
                 else freed++;
