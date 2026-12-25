@@ -3350,6 +3350,7 @@ public class Main extends Activity {
         listHeaderViews();
         frameworkCreators();
         audioEffectTypes();
+        bootLoadedClass();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         mediaSession();
@@ -19388,6 +19389,27 @@ public class Main extends Activity {
                     + " unknown " + unknown + " noGroup " + noGroup;
             return "android".equals(camera.packageName) && getPackageName().equals(own.packageName) && group != null && camera.group.equals(group.name)
                     && "android".equals(group.packageName) && unknown && noGroup;
+        });
+    }
+
+    /*
+     * A class of the app's loaded with the boot class loader out of the app's own APK and a method of it asked for by the
+     * framework's classes it takes (BootLoaded), as Facebook's apps do it: Instagram Lite ended four seconds after its start
+     * on "Class not found using the boot class loader", Megler's framework being the system class loader's under ART. (To
+     * Megler's own runtime all classes are one path, and such a class sees the app's too.) The line "boot-loaded-class".
+     */
+    private void bootLoadedClass() {
+        step("boot-loaded-class", () -> {
+            boolean art = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("art").invoke(null));
+            dalvik.system.DexFile apk = new dalvik.system.DexFile(getApplicationInfo().publicSourceDir);
+            String name = BootLoaded.class.getName();
+            Class<?> remote = apk.loadClass(name + "$Remote", null), k = apk.loadClass(name, null);
+            java.lang.reflect.Method m = k.getDeclaredMethod("apply", android.content.Context.class, android.content.pm.PackageManager.class);
+            m.setAccessible(true);
+            ClassLoader boot = Object.class.getClassLoader();
+            detail = "the boot loader's " + (k.getClassLoader() == boot) + " " + (remote.getClassLoader() == boot) + "; " + m.invoke(null, this, getPackageManager());
+            return (art ? "the boot loader's true true; megler.test.data, remote 7, true, none, the app's unseen" : detail).equals(detail)
+                    && detail.contains("; megler.test.data, remote 7, true, none, ");
         });
     }
 

@@ -202,6 +202,47 @@ patch('runtime/class_linker.cc', [
 ''', 'after'),
 ])
 
+# A class an app loads with the boot class loader -- new DexFile(<its own APK>).loadClass(name, null), as Facebook's apps load
+# helpers of theirs to be let call hidden members -- finds the framework's classes: on Android those lie on the boot class
+# path, here Megler's framework is the system class loader's. It found none: Instagram Lite asks such a class for its method
+# apply(Context, PackageManager), and the NoClassDefFoundError ended it four seconds after its start. The app's own classes
+# such a class does not find, as on Android, and what the boot class path's own files ask for is as it was.
+BOOT_LOADED = r'''// MEGLER: bootloaded (tools/android9-art/patch-art.py)
+// A class of the framework named by a class that an app loaded with the boot class loader; or null, an exception pending.
+static ObjPtr<mirror::Class> MeglerFrameworkForBootLoaded(ClassLinker* linker,
+                                                          Thread* self,
+                                                          const char* descriptor,
+                                                          Handle<mirror::DexCache> dex_cache)
+    REQUIRES_SHARED(Locks::mutator_lock_) {
+  Runtime* runtime = Runtime::Current();
+  jobject system = runtime->IsAotCompiler() || !runtime->IsStarted() ? nullptr : runtime->GetSystemClassLoader();
+  if (system == nullptr) {
+    return nullptr;
+  }
+  const std::vector<const DexFile*>& boot = linker->GetBootClassPath();
+  if (std::find(boot.begin(), boot.end(), dex_cache->GetDexFile()) != boot.end()) {
+    return nullptr;
+  }
+  self->ClearException();
+  StackHandleScope<1> hs(self);
+  Handle<mirror::ClassLoader> loader(
+      hs.NewHandle(ObjPtr<mirror::ClassLoader>::DownCast(self->DecodeJObject(system))));
+  return linker->FindClass(self, descriptor, loader);
+}
+
+'''
+BOOT_LOADED_FIND = '''  if (UNLIKELY(resolved == nullptr) && class_loader == nullptr) {  // MEGLER: bootloadedfind
+    resolved = MeglerFrameworkForBootLoaded(this, self, descriptor, dex_cache);
+  }
+'''
+RUNNING_ONLY = [BOOT_LOADED, BOOT_LOADED_FIND]  # Nothing dex2oat does: no app is compiled anew for it (compiler_rules).
+patch('runtime/class_linker.cc', [
+    ('bootloaded', '''ObjPtr<mirror::Class> ClassLinker::DoResolveType(dex::TypeIndex type_idx,
+''', BOOT_LOADED, 'before'),
+    ('bootloadedfind', '''  ObjPtr<mirror::Class> resolved = FindClass(self, descriptor, class_loader);
+''', BOOT_LOADED_FIND, 'after'),
+])
+
 APP_LOADER = r'''// MEGLER: apploader
 static jobject g_megler_app_loader = nullptr;
 
@@ -5451,7 +5492,8 @@ static bool g_megler_dex_files_together = false;
 
 def compiler_rules():
     '''The id of all that has a say in the code the compiler makes: its sources, dex2oat's, libdexfile's, the assembler's, and
-    of the runtime's the headers -- its objects' and threads' layout -- and the class linker; and what they are built with.'''
+    of the runtime's the headers -- its objects' and threads' layout -- and the class linker, but for what only a running app's
+    does (RUNNING_ONLY); and what they are built with.'''
     ours = Path(__file__).resolve().parent / 'include/megler'
     trees = ((art / 'compiler', ('.h', '.cc')), (art / 'dex2oat', ('.h', '.cc')), (art / 'libdexfile', ('.h', '.cc')),
              (art / 'libartbase', ('.h',)), (art / 'runtime', ('.h',)), (art.parent / 'external/vixl/src', ('.h', '.cc')),
@@ -5462,7 +5504,10 @@ def compiler_rules():
     script = (Path(__file__).resolve().parent.parent / 'android9-art.sh').read_text(encoding='utf-8')
     h = hashlib.sha256(' '.join(sorted(set(re.findall(r'-D(?:ART|IMT|USE|VIXL)_\w+(?:=[^\s"\')]+)?', script)))).encode() + b'\0')
     for p, top in sorted(files, key=lambda f: (f[1].name, f[0].relative_to(f[1]).as_posix())):
-        h.update(f'{top.name}/{p.relative_to(top).as_posix()}'.encode() + b'\0' + p.read_bytes().replace(b'\r\n', b'\n') + b'\0')
+        source = p.read_bytes().replace(b'\r\n', b'\n')
+        for text in RUNNING_ONLY:
+            source = source.replace(text.encode(), b'')
+        h.update(f'{top.name}/{p.relative_to(top).as_posix()}'.encode() + b'\0' + source + b'\0')
     return h.hexdigest()[:16]
 
 # vixl, the assembler the compiler emits ARM code with, has a list of all labels and literals referred to and not yet placed,

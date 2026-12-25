@@ -6400,7 +6400,9 @@ static int run_data(void)
                                          /* And a view told onRtlPropertiesChanged before its first measure (Compose's focus owner, report #199). */
                                          "rtl-properties",
                                          /* And permissions' defining packages and their groups' info (Aurora Store, report #266). */
-                                         "permission-definers" };
+                                         "permission-definers",
+                                         /* And a class loaded with the boot class loader finds the framework's (Instagram Lite). */
+                                         "boot-loaded-class" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);

@@ -364,6 +364,9 @@ What it took, beyond the steps above:
 - **Megler's framework is the system class loader's under ART**, not the boot class path's: what Megler keyed on "the boot
   loader" takes the system loader as the platform's too: the `megler.members` fallbacks (`MeglerIsPlatform`), and ART's
   `VMStack.getClosestUserClassLoader` (the process of the code asking, `megler.Processes.current`, `code_scope`).
+  And a class that an app loads with the boot class loader (`new DexFile(its APK).loadClass(name, null)`, as Facebook's
+  apps load helpers of theirs to be let call hidden members) finds the framework's classes through the system loader
+  (`MeglerFrameworkForBootLoaded` in `ClassLinker::DoResolveType`); the app's own it does not, as on Android.
 - **`System.exit` in one of the app's other processes ends that process alone** (`Runtime.nativeExit` under ART,
   `megler.Processes.exiting`), and **an uncaught exception ends the process of the code it came from**, read from ART's
   backtrace (`MeglerThrowableLoader`, `Native.thrownInService`).
