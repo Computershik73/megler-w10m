@@ -289,7 +289,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private CharSequence mContentDescription, mTooltip;
     private int mSystemUiVisibility, mLayoutDirection = LAYOUT_DIRECTION_LTR, mTextAlignment = TEXT_ALIGNMENT_GRAVITY, mTextDirection, mOverScrollMode = OVER_SCROLL_IF_CONTENT_SCROLLS,
         mImportantForAccessibility, mScrollIndicators, mLabelFor = NO_ID, mNextFocusDown = NO_ID, mNextFocusUp = NO_ID, mNextFocusLeft = NO_ID, mNextFocusRight = NO_ID, mNextFocusForward = NO_ID;
-    private boolean mVerticalScrollBar, mHorizontalScrollBar;
+    private boolean mVerticalScrollBar, mHorizontalScrollBar, mVerticalFades, mHorizontalFades;
+    private int mScrollBarStyle, mScrollBarPosition;
+    /** Its scroll bars and fading edges, where it has asked for any: nearly no view has. */
+    private MeglerEdges mEdges;
     int mWindowAttachCount;
     private Animation mAnimation;
     boolean mAnimationStarted;                      /* (Android's PFLAG_ANIMATION_STARTED: from onAnimationStart to onAnimationEnd) */
@@ -349,6 +352,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     private void readViewAttributes(TypedArray a) {
         int pad = -1, pl = -1, pt = -1, pr = -1, pb = -1, ph = -1, pv = -1, ps = Integer.MIN_VALUE, pe = Integer.MIN_VALUE;
         float tx = 0, ty = 0, tz = 0, rot = 0, rx = 0, ry = 0, sx = 1, sy = 1;
+        boolean edges = false;
         for (int i = 0, n = a.getIndexCount(); i < n; i++) {
             int at = a.getIndex(i);
             if (at == sTransitionNameAt) { mTransitionName = a.getString(at); continue; }
@@ -421,7 +425,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case megler.S.View_importantForAccessibility: mImportantForAccessibility = a.getInt(at, 0); break;
             case megler.S.View_scrollX: mScrollX = a.getDimensionPixelOffset(at, 0); break;
             case megler.S.View_scrollY: mScrollY = a.getDimensionPixelOffset(at, 0); break;
-            case megler.S.View_scrollbars: { int s = a.getInt(at, 0); mHorizontalScrollBar = (s & 0x100) != 0; mVerticalScrollBar = (s & 0x200) != 0; break; }
+            case megler.S.View_scrollbars: { int s = a.getInt(at, 0); mHorizontalScrollBar = (s & 0x100) != 0; mVerticalScrollBar = (s & 0x200) != 0; edges |= s != 0; break; }
+            case megler.S.View_scrollbarStyle: mScrollBarStyle = a.getInt(at, SCROLLBARS_INSIDE_OVERLAY); break;
+            case megler.S.View_verticalScrollbarPosition: mScrollBarPosition = a.getInt(at, SCROLLBAR_POSITION_DEFAULT); break;
+            case megler.S.View_scrollIndicators: mScrollIndicators = a.getInt(at, 0); break;
+            case megler.S.View_fadingEdge: if (megler.Manifest.targetSdk >= android.os.Build.VERSION_CODES.ICE_CREAM_SANDWICH) break;    /* (and for an older app as the next) */
+            case megler.S.View_requiresFadingEdge: { int f = a.getInt(at, 0); mHorizontalFades = (f & 0x1000) != 0; mVerticalFades = (f & 0x2000) != 0; edges |= f != 0; break; }
             case megler.S.View_nextFocusDown: mNextFocusDown = a.getResourceId(at, NO_ID); break;
             case megler.S.View_nextFocusUp: mNextFocusUp = a.getResourceId(at, NO_ID); break;
             case megler.S.View_nextFocusLeft: mNextFocusLeft = a.getResourceId(at, NO_ID); break;
@@ -434,6 +443,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case megler.S.View_outlineProvider: { int o = a.getInt(at, 0); mOutlineProvider = o == 1 ? null : o == 2 ? ViewOutlineProvider.BOUNDS : o == 3 ? ViewOutlineProvider.PADDED_BOUNDS : ViewOutlineProvider.BACKGROUND; break; }
             }
         }
+        if (edges) mEdges = new MeglerEdges(this, a);
         if (mFocusableAuto) mFocusable = mClickable;
         if (pad >= 0) { mPaddingLeft = mPaddingTop = mPaddingRight = mPaddingBottom = pad; }
         else {
@@ -589,7 +599,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     boolean mMeglerAttaching;               /* (a group's children do it for themselves as each is attached) */
     protected void onDetachedFromWindow() {}
-    protected void onWindowVisibilityChanged(int v) {}
+    /* (The scroll bars show for a moment as the view comes, longer than after a scroll.) */
+    protected void onWindowVisibilityChanged(int v) { if (v == VISIBLE && mEdges != null) awakenScrollBars(mEdges.delay * 4, true); }
     public int getWindowVisibility() { return mRoot != null ? VISIBLE : GONE; }
     private boolean mRevealOnFocusHint = true;
     public final void setRevealOnFocusHint(boolean h) { mRevealOnFocusHint = h; }
@@ -714,29 +725,65 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean isLayoutDirectionResolved() { return true; }
     public boolean isPaddingRelative() { return mUserPaddingStart != Integer.MIN_VALUE || mUserPaddingEnd != Integer.MIN_VALUE; }
     public boolean isVerticalScrollBarEnabled() { return mVerticalScrollBar; }
-    public int getVerticalScrollbarWidth() { return 0; }    // (none is drawn beside a view's content: getHorizontalScrollbarHeight)
+    public int getVerticalScrollbarWidth() { return mEdges == null ? 0 : mEdges.thickness(true); }
     public void setVerticalScrollBarEnabled(boolean e) { mVerticalScrollBar = e; }
     public boolean isHorizontalScrollBarEnabled() { return mHorizontalScrollBar; }
     public void setHorizontalScrollBarEnabled(boolean e) { mHorizontalScrollBar = e; }
-    public void setScrollBarStyle(int s) {}
-    public int getScrollBarStyle() { return SCROLLBARS_INSIDE_OVERLAY; }
-    public void setScrollbarFadingEnabled(boolean e) {}
-    public void setScrollBarSize(int s) {}
-    public void setVerticalScrollbarPosition(int p) {}
-    public void setScrollIndicators(int i) { mScrollIndicators = i; }
-    public void setScrollIndicators(int i, int mask) { mScrollIndicators = (mScrollIndicators & ~mask) | (i & mask); }
+    private MeglerEdges edges() { if (mEdges == null) mEdges = new MeglerEdges(this, null); return mEdges; }
+    /* (Where the bars lie: within the paddings or at the very edge. The two styles that push the content aside for them do not here.) */
+    public void setScrollBarStyle(int s) { if (mScrollBarStyle != s) { mScrollBarStyle = s; invalidate(); } }
+    public int getScrollBarStyle() { return mScrollBarStyle; }
+    public void setScrollbarFadingEnabled(boolean e) { edges().setFades(e); }
+    public boolean isScrollbarFadingEnabled() { return mEdges != null && mEdges.fades; }
+    public void setScrollBarSize(int s) { edges().size = s; }
+    public int getScrollBarSize() { return mEdges != null ? mEdges.size : ViewConfiguration.get(mContext).getScaledScrollBarSize(); }
+    public void setScrollBarFadeDuration(int ms) { edges().fadeTime = ms; }
+    public int getScrollBarFadeDuration() { return mEdges != null ? mEdges.fadeTime : ViewConfiguration.getScrollBarFadeDuration(); }
+    public void setScrollBarDefaultDelayBeforeFade(int ms) { edges().delay = ms; }
+    public int getScrollBarDefaultDelayBeforeFade() { return mEdges != null ? mEdges.delay : ViewConfiguration.getScrollDefaultDelay(); }
+    public void setVerticalScrollbarPosition(int p) { if (mScrollBarPosition != p) { mScrollBarPosition = p; invalidate(); } }
+    public int getVerticalScrollbarPosition() { return mScrollBarPosition; }
+    public void setVerticalScrollbarThumbDrawable(Drawable d) { edges().setThumb(true, d); }
+    public void setHorizontalScrollbarThumbDrawable(Drawable d) { edges().setThumb(false, d); }
+    public void setVerticalScrollbarTrackDrawable(Drawable d) { edges().setTrack(true, d); }
+    public void setHorizontalScrollbarTrackDrawable(Drawable d) { edges().setTrack(false, d); }
+    public Drawable getVerticalScrollbarThumbDrawable() { return mEdges != null ? mEdges.thumb(true) : null; }
+    public Drawable getHorizontalScrollbarThumbDrawable() { return mEdges != null ? mEdges.thumb(false) : null; }
+    public Drawable getVerticalScrollbarTrackDrawable() { return mEdges != null ? mEdges.track(true) : null; }
+    public Drawable getHorizontalScrollbarTrackDrawable() { return mEdges != null ? mEdges.track(false) : null; }
+    protected int getHorizontalScrollbarHeight() { return mEdges == null ? 0 : mEdges.thickness(false); }
+    /* (For a view made in code, which has no bars else, Android's setVerticalScrollBarEnabled alone giving it none. The theme's are taken
+       whatever array comes: an app that calls this by reflection has seldom the framework's own.) */
+    protected void initializeScrollbars(TypedArray ignored) { initializeScrollbarsInternal(ignored); }
+    protected void initializeScrollbarsInternal(TypedArray ignored) {
+        TypedArray a = mContext.obtainStyledAttributes(sViewAttrs);
+        try { mEdges = new MeglerEdges(this, a); } finally { a.recycle(); }
+    }
+    protected void initializeFadingEdge(TypedArray ignored) { edges(); }
+    protected void initializeFadingEdgeInternal(TypedArray ignored) { edges(); }
+    /* The thin lines at the edges beyond which there is more, dialogs' lists have. */
+    public void setScrollIndicators(int i) { setScrollIndicators(i, -1); }
+    public void setScrollIndicators(int i, int mask) {
+        int to = (mScrollIndicators & ~mask) | (i & mask);
+        if (to != mScrollIndicators) { mScrollIndicators = to; invalidate(); }
+    }
     public int getScrollIndicators() { return mScrollIndicators; }
-    public void setVerticalFadingEdgeEnabled(boolean e) {}
-    public void setHorizontalFadingEdgeEnabled(boolean e) {}
-    public void setFadingEdgeLength(int l) {}
-    public boolean isVerticalFadingEdgeEnabled() { return false; }
-    public boolean isHorizontalFadingEdgeEnabled() { return false; }
-    public int getVerticalFadingEdgeLength() { return 0; }
+    public void setVerticalFadingEdgeEnabled(boolean e) { if (e) edges(); mVerticalFades = e; }
+    public void setHorizontalFadingEdgeEnabled(boolean e) { if (e) edges(); mHorizontalFades = e; }
+    public void setFadingEdgeLength(int l) { edges().fadeLength = l; }
+    public boolean isVerticalFadingEdgeEnabled() { return mVerticalFades; }
+    public boolean isHorizontalFadingEdgeEnabled() { return mHorizontalFades; }
+    public int getVerticalFadingEdgeLength() { return mVerticalFades && mEdges != null ? mEdges.fadeLength : 0; }
     /** The colour a view says it is drawn solid in, for its fading edges: none (0), as Android's View answers unless overridden. */
     public int getSolidColor() { return 0; }
-    public int getHorizontalFadingEdgeLength() { return 0; }
-    protected float getTopFadingEdgeStrength() { return 0; }
-    protected float getBottomFadingEdgeStrength() { return 0; }
+    public int getHorizontalFadingEdgeLength() { return mHorizontalFades && mEdges != null ? mEdges.fadeLength : 0; }
+    protected float getTopFadingEdgeStrength() { return computeVerticalScrollOffset() > 0 ? 1 : 0; }
+    protected float getBottomFadingEdgeStrength() { return computeVerticalScrollOffset() + computeVerticalScrollExtent() < computeVerticalScrollRange() ? 1 : 0; }
+    protected float getLeftFadingEdgeStrength() { return computeHorizontalScrollOffset() > 0 ? 1 : 0; }
+    protected float getRightFadingEdgeStrength() { return computeHorizontalScrollOffset() + computeHorizontalScrollExtent() < computeHorizontalScrollRange() ? 1 : 0; }
+    /* Where the content that fades begins and how high it is: within the paddings, or as far beyond them as the view says it draws. */
+    protected int getFadeTop(boolean beyond) { return mPaddingTop + (beyond ? getTopPaddingOffset() : 0); }
+    protected int getFadeHeight(boolean beyond) { return getHeight() - mPaddingBottom - getFadeTop(beyond); }
     public int getOverScrollMode() { return mOverScrollMode; }
     public void setOverScrollMode(int m) { mOverScrollMode = m; }
     public void setNestedScrollingEnabled(boolean e) {}
@@ -1594,7 +1641,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void invalidateDrawableMegler() { invalidate(); }
     protected void onDraw(Canvas c) {}
     protected void dispatchDraw(Canvas c) {}
+    protected void onDrawScrollBars(Canvas c) { if (mEdges != null) mEdges.draw(c); }
+    protected void onDrawVerticalScrollBar(Canvas c, Drawable bar, int l, int t, int r, int b) { bar.setBounds(l, t, r, b); bar.draw(c); }
+    protected void onDrawHorizontalScrollBar(Canvas c, Drawable bar, int l, int t, int r, int b) { bar.setBounds(l, t, r, b); bar.draw(c); }
     public void onDrawForeground(Canvas c) {
+        if (mScrollIndicators != 0) edges().drawIndicators(c, mScrollIndicators);
+        onDrawScrollBars(c);
         if (mForeground != null) {
             Rect b = new Rect(0, 0, getWidth(), getHeight()), out = new Rect();
             if (mForegroundGravity == Gravity.FILL) out.set(b);
@@ -1627,8 +1679,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void draw(Canvas c) {
         mPrivateFlags &= ~PFLAG_DIRTY;
         drawBackground(c);
+        final int fading = mHorizontalFades || mVerticalFades ? edges().begin(c, mHorizontalFades, mVerticalFades) : -1;
         onDraw(c);
         dispatchDraw(c);
+        if (fading >= 0) mEdges.end(c, fading);
         if (mOverlay != null && !mOverlay.isEmpty()) mOverlay.meglerDraw(c);
         onDrawForeground(c);
         drawDefaultFocusHighlight(c);
@@ -2014,7 +2068,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             int ox = mScrollX, oy = mScrollY;
             mScrollX = x; mScrollY = y;
             onScrollChanged(x, y, ox, oy);
-            invalidate();
+            if (!awakenScrollBars()) invalidate();
         }
     }
     public void scrollBy(int x, int y) { scrollTo(mScrollX + x, mScrollY + y); }
@@ -2032,8 +2086,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected int computeVerticalScrollRange() { return getHeight(); }
     protected int computeVerticalScrollOffset() { return mScrollY; }
     protected int computeVerticalScrollExtent() { return getHeight(); }
-    protected boolean awakenScrollBars() { return false; }
-    protected boolean awakenScrollBars(int d) { return false; }
+    /* The scroll bars shown, for so long before they fade; whether they are, which is a drawing asked for. */
+    protected boolean awakenScrollBars() { return mEdges != null && awakenScrollBars(mEdges.delay, true); }
+    protected boolean awakenScrollBars(int d) { return awakenScrollBars(d, true); }
+    protected boolean awakenScrollBars(int d, boolean invalidate) { return mEdges != null && mEdges.awaken(d, invalidate); }
     protected boolean overScrollBy(int dx, int dy, int sx, int sy, int rx, int ry, int mx, int my, boolean touch) {
         int nx = sx + dx, ny = sy + dy;
         boolean cx = false, cy = false;
@@ -2650,8 +2706,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void autofill(android.view.autofill.AutofillValue v) {}
     public void autofill(android.util.SparseArray<android.view.autofill.AutofillValue> values) {}
     public void setTooltip(CharSequence t) { mTooltip = t; }
-    public void setVerticalScrollbarThumbDrawable(Drawable d) {}
-    public void setHorizontalScrollbarThumbDrawable(Drawable d) {}
     public void setScrollCaptureHint(int h) {}
     public void setPreferKeepClear(boolean b) {}
     public void setHandwritingDelegatorCallback(Runnable r) {}
@@ -2826,7 +2880,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
     public void addFrameMetricsListener(android.view.Window p0, android.view.Window.OnFrameMetricsAvailableListener p1, android.os.Handler p2) {}
     public void applyDrawableToTransparentRegion(android.graphics.drawable.Drawable p0, android.graphics.Region p1) {}
-    protected boolean awakenScrollBars(int p0, boolean p1) { return false; }
     public boolean canHaveDisplayList() { return false; }
     public boolean canNotifyAutofillEnterExitEvent() { return false; }
     protected boolean canReceivePointerEvents() { return false; }
@@ -2903,8 +2956,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public int getContentSensitivity() { return (megler.Fill.get(meglerFill, "ContentSensitivity") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "ContentSensitivity") : 0); }
     public int getDrawingCacheBackgroundColor() { return 0; }
     public int getDrawingCacheQuality() { return 0; }
-    protected int getFadeHeight(boolean p0) { return 0; }
-    protected int getFadeTop(boolean p0) { return 0; }
     public int getFadingEdge() { return 0; }
     public int getFadingEdgeLength() { return 0; }
     public boolean getFilterTouchesWhenObscured() { return (megler.Fill.get(meglerFill, "FilterTouchesWhenObscured") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "FilterTouchesWhenObscured") : false); }
@@ -2918,14 +2969,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public java.lang.Runnable getHandwritingDelegatorCallback() { return null; }
     public boolean getHasOverlappingRendering() { return false; }
     protected float getHorizontalScrollFactor() { return ViewConfiguration.get(getContext()).getScaledHorizontalScrollFactor(); }
-    protected int getHorizontalScrollbarHeight() { return 0; }
-    public android.graphics.drawable.Drawable getHorizontalScrollbarThumbDrawable() { return null; }
-    public android.graphics.drawable.Drawable getHorizontalScrollbarTrackDrawable() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "HorizontalScrollbarTrackDrawable"); }
     public void getHotspotBounds(android.graphics.Rect out) { if (mBackground != null) mBackground.getHotspotBounds(out); else getBoundsOnScreen(out); }
     public int getImportantForContentCapture() { return 0; }
     public final android.graphics.Matrix getInverseMatrix() { return hasIdentityMatrix() ? new Matrix() : inverseMatrix(); }
     public java.lang.CharSequence getIterableTextForAccessibility() { return null; }
-    protected float getLeftFadingEdgeStrength() { return 0f; }
     protected int getLeftPaddingOffset() { return 0; }
     public int[] getLocationOnScreen() { return null; }
     protected int getLongPressTimeoutMillis() { return 0; }
@@ -2939,12 +2986,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public int getRawTextDirection() { return 0; }
     public java.lang.String[] getReceiveContentMimeTypes() { return null; }
     public float getRequestedFrameRate() { return (megler.Fill.get(meglerFill, "RequestedFrameRate") instanceof Float ? (Float) megler.Fill.get(meglerFill, "RequestedFrameRate") : 0f); }
-    protected float getRightFadingEdgeStrength() { return 0f; }
     protected int getRightPaddingOffset() { return 0; }
     public android.view.AttachedSurfaceControl getRootSurfaceControl() { return null; }
-    public int getScrollBarDefaultDelayBeforeFade() { return (megler.Fill.get(meglerFill, "ScrollBarDefaultDelayBeforeFade") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "ScrollBarDefaultDelayBeforeFade") : 0); }
-    public int getScrollBarFadeDuration() { return (megler.Fill.get(meglerFill, "ScrollBarFadeDuration") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "ScrollBarFadeDuration") : 0); }
-    public int getScrollBarSize() { return 0; }
     public int getScrollCaptureHint() { return 0; }
     public int getSourceLayoutResId() { return 0; }
     public java.lang.CharSequence getStateDescription() { return null; }
@@ -2956,9 +2999,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public long getUniqueDrawingId() { return 0L; }
     public java.util.List getUnrestrictedPreferKeepClearRects() { return (megler.Fill.get(meglerFill, "UnrestrictedPreferKeepClearRects") != null ? (java.util.List) megler.Fill.get(meglerFill, "UnrestrictedPreferKeepClearRects") : new java.util.ArrayList()); }
     protected float getVerticalScrollFactor() { return ViewConfiguration.get(getContext()).getScaledVerticalScrollFactor(); }
-    public int getVerticalScrollbarPosition() { return 0; }
-    public android.graphics.drawable.Drawable getVerticalScrollbarThumbDrawable() { return null; }
-    public android.graphics.drawable.Drawable getVerticalScrollbarTrackDrawable() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "VerticalScrollbarTrackDrawable"); }
     public android.view.translation.ViewTranslationCallback getViewTranslationCallback() { return (android.view.translation.ViewTranslationCallback) megler.Fill.get(meglerFill, "ViewTranslationCallback"); }
     public android.view.translation.ViewTranslationResponse getViewTranslationResponse() { return null; }
     protected android.view.IWindow getWindow() { return null; }
@@ -2972,10 +3012,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean hideAutofillHighlight() { return false; }
     public boolean includeForAccessibility() { return false; }
     public boolean includeForAccessibility(boolean p0) { return false; }
-    protected void initializeFadingEdge(android.content.res.TypedArray p0) {}
-    protected void initializeFadingEdgeInternal(android.content.res.TypedArray p0) {}
-    protected void initializeScrollbars(android.content.res.TypedArray p0) {}
-    protected void initializeScrollbarsInternal(android.content.res.TypedArray p0) {}
     protected void internalSetPadding(int p0, int p1, int p2, int p3) {}
     protected void invalidateParentCaches() {}
     protected void invalidateParentIfNeeded() {}
@@ -3000,7 +3036,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected boolean isPaddingOffsetRequired() { return false; }
     public boolean isPreferKeepClear() { return false; }
     public boolean isScreenReaderFocusable() { return false; }
-    public boolean isScrollbarFadingEnabled() { return false; }
     public boolean isStylusHandwritingAvailable() { return false; }
     public boolean isTextAlignmentInherited() { return false; }
     public boolean isTextDirectionInherited() { return false; }
@@ -3031,9 +3066,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void onCreateViewTranslationRequest(int[] p0, java.util.function.Consumer p1) {}
     public void onCreateVirtualViewTranslationRequests(long[] p0, int[] p1, java.util.function.Consumer p2) {}
     protected void onDisplayHint(int p0) {}
-    protected void onDrawHorizontalScrollBar(android.graphics.Canvas p0, android.graphics.drawable.Drawable p1, int p2, int p3, int p4, int p5) {}
-    protected void onDrawScrollBars(android.graphics.Canvas p0) {}
-    protected void onDrawVerticalScrollBar(android.graphics.Canvas p0, android.graphics.drawable.Drawable p1, int p2, int p3, int p4, int p5) {}
     public void onGetCredentialException(java.lang.String p0, java.lang.String p1) {}
     public void onGetCredentialResponse(android.credentials.GetCredentialResponse p0) {}
     public void onInputConnectionClosedInternal() {}
@@ -3098,7 +3130,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setHandwritingBoundsOffsets(float p0, float p1, float p2, float p3) {}
     public void setHandwritingDelegateFlags(int p0) { meglerFill = megler.Fill.put(meglerFill, "HandwritingDelegateFlags", Integer.valueOf(p0)); }
     public void setHasTranslationTransientState(boolean p0) {}
-    public void setHorizontalScrollbarTrackDrawable(android.graphics.drawable.Drawable p0) { meglerFill = megler.Fill.put(meglerFill, "HorizontalScrollbarTrackDrawable", p0); }
     public void setIsCredential(boolean p0) {}
     public void setIsHandwritingDelegate(boolean p0) {}
     public void setNotifyAutofillManagerOnClick(boolean p0) {}
@@ -3120,8 +3151,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         invalidate(true);
         invalidateParent();
     }
-    public void setScrollBarDefaultDelayBeforeFade(int p0) { meglerFill = megler.Fill.put(meglerFill, "ScrollBarDefaultDelayBeforeFade", Integer.valueOf(p0)); }
-    public void setScrollBarFadeDuration(int p0) { meglerFill = megler.Fill.put(meglerFill, "ScrollBarFadeDuration", Integer.valueOf(p0)); }
     public void setScrollCaptureCallback(android.view.ScrollCaptureCallback p0) {}
     public void setShowingLayoutBounds(boolean p0) {}
     public void setSupplementalDescription(java.lang.CharSequence p0) { meglerFill = megler.Fill.put(meglerFill, "SupplementalDescription", p0); }
@@ -3129,7 +3158,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setTransitionVisibility(int p0) {}
     public void setUnrestrictedPreferKeepClearRects(java.util.List p0) { meglerFill = megler.Fill.put(meglerFill, "UnrestrictedPreferKeepClearRects", p0); }
     public void setUsageHint(int p0) {}
-    public void setVerticalScrollbarTrackDrawable(android.graphics.drawable.Drawable p0) { meglerFill = megler.Fill.put(meglerFill, "VerticalScrollbarTrackDrawable", p0); }
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) { meglerFill = megler.Fill.put(meglerFill, "ViewTranslationCallback", p0); }
     public boolean shouldTrackHandwritingArea() { return false; }
     public void startActivityForResult(android.content.Intent p0, int p1) {}

@@ -331,6 +331,10 @@ public class HorizontalScrollView extends FrameLayout {
             if (x != mScrollX || y != mScrollY) super.scrollTo(x, y);
         }
     }
+    /* (Fading out at an edge the more, the more of the content is beyond it.) */
+    @Override protected float getLeftFadingEdgeStrength() { return getChildCount() == 0 ? 0 : strength(mScrollX); }
+    @Override protected float getRightFadingEdgeStrength() { return getChildCount() == 0 ? 0 : strength(getChildAt(0).getRight() - mScrollX - (getWidth() - mPaddingRight)); }
+    private float strength(int beyond) { final int length = getHorizontalFadingEdgeLength(); return beyond < length ? beyond / (float) length : 1; }
     @Override public void draw(Canvas canvas) {
         super.draw(canvas);
         final int scrollX = mScrollX;
@@ -343,9 +347,7 @@ public class HorizontalScrollView extends FrameLayout {
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
     public int getLeftEdgeEffectColor() { return (megler.Fill.get(meglerFill, "LeftEdgeEffectColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "LeftEdgeEffectColor") : 0); }
-    protected float getLeftFadingEdgeStrength() { return 0f; }
     public int getRightEdgeEffectColor() { return (megler.Fill.get(meglerFill, "RightEdgeEffectColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "RightEdgeEffectColor") : 0); }
-    protected float getRightFadingEdgeStrength() { return 0f; }
     public void onInitializeAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}
     public boolean performAccessibilityActionInternal(int p0, android.os.Bundle p1) { return false; }

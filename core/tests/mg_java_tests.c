@@ -3705,6 +3705,9 @@ static u8 *snapshot(void)
 }
 
 /* How many pixels of a rectangle differ between a kept picture and the last one. */
+/* So many pixels at the right edge are not compared: a list's scroll bar is there for a while after the list comes and after it is scrolled. */
+static int g_bar;
+
 static int count_changed(const u8 *before, const int r[4])
 {
     int x, y, n = 0;
@@ -3712,7 +3715,7 @@ static int count_changed(const u8 *before, const int r[4])
     mg_lock_acquire(&W.lock);
     for (y = r[1]; y < r[1] + r[3]; y++)
         for (x = r[0]; x < r[0] + r[2]; x++)
-            if (x >= 0 && y >= 0 && x < W.width && y < W.height
+            if (x >= 0 && y >= 0 && x < W.width - g_bar && y < W.height
                 && memcmp(before + (size_t)y * (size_t)W.stride + 4 * (size_t)x, W.pixels + (size_t)y * (size_t)W.stride + 4 * (size_t)x, 3) != 0)
                 n++;
     mg_lock_release(&W.lock);
@@ -3726,7 +3729,7 @@ static bool changed_box(const u8 *before, int r[4])
     if (!before) return false;
     mg_lock_acquire(&W.lock);
     for (y = 0; y < W.height; y++)
-        for (x = 0; x < W.width; x++)
+        for (x = 0; x < W.width - g_bar; x++)
             if (memcmp(before + (size_t)y * (size_t)W.stride + 4 * (size_t)x, W.pixels + (size_t)y * (size_t)W.stride + 4 * (size_t)x, 3) != 0) {
                 if (x < x0) x0 = x;
                 if (x > x1) x1 = x;
@@ -3801,6 +3804,7 @@ static int run_demos(void)
     memset(row, 0, sizeof(row));
     memset(back, 0, sizeof(back));
     memset(toast, 0, sizeof(toast));
+    g_bar = 12;
     expect_line("I/DemoTest: list: created with 40 rows", &at, 120);
     shown = wait_line("I/DemoTest: list: shown rows=", 0, 60);
     CHECK(shown >= 0 && rect_in(line_at(shown), "row0", row));

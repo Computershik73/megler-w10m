@@ -42,6 +42,17 @@ public class GridView extends AbsListView {
     public int getRequestedColumnWidth() { return mRequestedColumnWidth; }
     public void setNumColumns(int n) { if (n != mRequestedNumColumns) { mRequestedNumColumns = n; requestLayout(); } }
     public int getNumColumns() { return mNumColumns; }
+    /* (By rows, as a list's are, not by what is in them.) */
+    private int rows(int items) { return mNumColumns > 0 ? (items + mNumColumns - 1) / mNumColumns : items; }
+    @Override protected int computeVerticalScrollExtent() { return getChildCount() == 0 ? 0 : rowsSeen(rows(getChildCount())); }
+    @Override protected int computeVerticalScrollOffset() {
+        if (getChildCount() == 0 || getChildAt(0).getHeight() == 0 || mNumColumns <= 0) return 0;
+        final View first = getChildAt(0);
+        /* (Filled from the bottom, the first row is the one that is not full.) */
+        final int short_ = isStackFromBottom() ? rows(mItemCount) * mNumColumns - mItemCount : 0;
+        return Math.max(0, (mFirstPosition + short_) / mNumColumns * 100 - first.getTop() * 100 / first.getHeight());
+    }
+    @Override protected int computeVerticalScrollRange() { return Math.max(0, rows(mItemCount) * 100); }
     private boolean determineColumns(int availableSpace) {
         final int requestedHorizontalSpacing = mRequestedHorizontalSpacing, stretchMode = mStretchMode, requestedColumnWidth = mRequestedColumnWidth;
         boolean didNotInitiallyFit = false;

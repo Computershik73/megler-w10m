@@ -486,7 +486,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         mBlockLayoutRequests = false;
         if (mSelectorPosition != INVALID_POSITION) { View s = getChildAt(mSelectorPosition - mFirstPosition); if (s != null) positionSelector(s); else mSelectorRect.setEmpty(); }
         invokeOnItemScrollListener();
-        invalidate();
+        if (!awakenScrollBars()) invalidate();
         return false;
     }
     void offsetChildrenTopAndBottom(int offset) { final int count = getChildCount(); for (int i = 0; i < count; i++) getChildAt(i).offsetTopAndBottom(offset); }
@@ -721,6 +721,20 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         if (!mEdgeGlowTop.isFinished()) { int s = c.save(); c.translate(mPaddingLeft, 0); mEdgeGlowTop.setSize(getWidth() - mPaddingLeft - mPaddingRight, getHeight()); if (mEdgeGlowTop.draw(c)) invalidate(); c.restoreToCount(s); }
         if (!mEdgeGlowBottom.isFinished()) { int s = c.save(); int w = getWidth() - mPaddingLeft - mPaddingRight; c.translate(-w + mPaddingLeft, getHeight()); c.rotate(180, w, 0); mEdgeGlowBottom.setSize(w, getHeight()); if (mEdgeGlowBottom.draw(c)) invalidate(); c.restoreToCount(s); }
     }
+    /* Fading out at an edge: wholly where there are rows beyond the last one there, else as far as that one is. */
+    @Override protected float getTopFadingEdgeStrength() {
+        if (getChildCount() == 0) return super.getTopFadingEdgeStrength();
+        if (mFirstPosition > 0) return 1;
+        final int top = getChildAt(0).getTop();
+        return top < mPaddingTop ? (mPaddingTop - top) / (float) getVerticalFadingEdgeLength() : super.getTopFadingEdgeStrength();
+    }
+    @Override protected float getBottomFadingEdgeStrength() {
+        final int count = getChildCount();
+        if (count == 0) return super.getBottomFadingEdgeStrength();
+        if (mFirstPosition + count < mItemCount) return 1;
+        final int below = getChildAt(count - 1).getBottom() - (getHeight() - mPaddingBottom);
+        return below > 0 ? below / (float) getVerticalFadingEdgeLength() : super.getBottomFadingEdgeStrength();
+    }
     @Override protected boolean verifyDrawable(Drawable dr) { return mSelector == dr || super.verifyDrawable(dr); }
     @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mSelector != null) mSelector.jumpToCurrentState(); }
     @Override public void invalidateDrawable(Drawable d) { if (d == mSelector) { android.graphics.Rect b = d.getBounds(); invalidate(b.left, b.top, b.right, b.bottom); } else super.invalidateDrawable(d); }
@@ -730,9 +744,31 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         }
     }
     @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); getViewTreeObserver().removeOnTouchModeChangeListener(this); mRecycler.clear(); removeCallbacks(mFlingRunnable); if (mAdapter != null && mDataSetObserver != null) { mAdapter.unregisterDataSetObserver(mDataSetObserver); mDataSetObserver = null; } }
-    @Override protected int computeVerticalScrollExtent() { final int count = getChildCount(); return count > 0 ? count * 100 : 0; }
-    @Override protected int computeVerticalScrollOffset() { final int firstPosition = mFirstPosition, childCount = getChildCount(); if (firstPosition >= 0 && childCount > 0) { final View view = getChildAt(0); final int top = view.getTop(); int height = view.getHeight(); if (height > 0) return Math.max(firstPosition * 100 - (top * 100) / height, 0); } return 0; }
-    @Override protected int computeVerticalScrollRange() { return Math.max(mItemCount * 100, 0); }
+    /* How much of the list is seen, how far on and of how much, in hundredths of a row: a row that is seen in part counts for that part. */
+    @Override protected int computeVerticalScrollExtent() {
+        final int count = getChildCount();
+        if (count == 0) return 0;
+        return mSmoothScrollbarEnabled ? rowsSeen(count) : 1;
+    }
+    /* So many rows, less what of the first and the last is beyond the edges. */
+    final int rowsSeen(int rows) {
+        final View first = getChildAt(0), last = getChildAt(getChildCount() - 1);
+        int seen = rows * 100;
+        if (first.getHeight() > 0) seen += first.getTop() * 100 / first.getHeight();
+        if (last.getHeight() > 0) seen -= (last.getBottom() - getHeight()) * 100 / last.getHeight();
+        return seen;
+    }
+    @Override protected int computeVerticalScrollOffset() {
+        final int count = getChildCount();
+        if (count == 0) return 0;
+        if (!mSmoothScrollbarEnabled) {
+            final int index = mFirstPosition == 0 ? 0 : mFirstPosition + count == mItemCount ? mItemCount : mFirstPosition + count / 2;
+            return (int) (mFirstPosition + count * (index / (float) mItemCount));
+        }
+        final View first = getChildAt(0);
+        return first.getHeight() > 0 ? Math.max(0, mFirstPosition * 100 - first.getTop() * 100 / first.getHeight()) : 0;
+    }
+    @Override protected int computeVerticalScrollRange() { return mSmoothScrollbarEnabled ? Math.max(mItemCount * 100, 0) : mItemCount; }
     public void setSelectionFromTop(int position, int y) {
         if (mAdapter == null) return;
         if (isInTouchMode()) mResurrectToPosition = position;

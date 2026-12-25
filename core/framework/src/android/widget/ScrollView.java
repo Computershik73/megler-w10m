@@ -385,6 +385,10 @@ public class ScrollView extends FrameLayout {
             if (x != mScrollX || y != mScrollY) super.scrollTo(x, y);
         }
     }
+    /* (Fading out at an edge the more, the more of the content is beyond it.) */
+    @Override protected float getTopFadingEdgeStrength() { return getChildCount() == 0 ? 0 : strength(mScrollY); }
+    @Override protected float getBottomFadingEdgeStrength() { return getChildCount() == 0 ? 0 : strength(getChildAt(0).getBottom() - mScrollY - (getHeight() - mPaddingBottom)); }
+    private float strength(int beyond) { final int length = getVerticalFadingEdgeLength(); return beyond < length ? beyond / (float) length : 1; }
     @Override public void draw(Canvas canvas) {
         super.draw(canvas);
         final int scrollY = mScrollY;
