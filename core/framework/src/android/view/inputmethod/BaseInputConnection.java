@@ -66,7 +66,19 @@ public class BaseInputConnection implements InputConnection {
     }
     public boolean commitCompletion(CompletionInfo t) { return false; }
     public boolean commitCorrection(CorrectionInfo i) { return false; }
-    public boolean commitText(CharSequence text, int pos) { replace(text, pos, false); return true; }
+    public boolean commitText(CharSequence text, int pos) { replace(text, pos, false); sendAsKeys(); return true; }
+    /*
+     * What is typed to a view that takes no text (`fullEditor` false) comes to its window as keys: those that type it, or one that has the characters.
+     */
+    private void sendAsKeys() {
+        Editable c = mFallbackMode ? getEditable() : null;
+        if (c == null || c.length() == 0) return;
+        String text = c.toString();
+        c.clear();
+        KeyEvent[] keys = text.length() == 1 ? android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray()) : null;
+        if (keys == null) keys = new KeyEvent[] { new KeyEvent(android.os.SystemClock.uptimeMillis(), text, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0) };
+        for (KeyEvent k : keys) sendKeyEvent(k);
+    }
     /* As Android's: before the selection and the composing text, then after them, the composing text left alone. */
     public boolean deleteSurroundingText(int before, int after) {
         Editable c = getEditable(); if (c == null) return false;
@@ -90,7 +102,7 @@ public class BaseInputConnection implements InputConnection {
         return true;
     }
     public boolean deleteSurroundingTextInCodePoints(int before, int after) { return deleteSurroundingText(before, after); }
-    public boolean finishComposingText() { Editable c = getEditable(); if (c != null) removeComposingSpans(c); return true; }
+    public boolean finishComposingText() { Editable c = getEditable(); if (c != null) { removeComposingSpans(c); sendAsKeys(); } return true; }
     public int getCursorCapsMode(int req) { Editable c = getEditable(); if (c == null) return 0; int a = Selection.getSelectionStart(c); return android.text.TextUtils.getCapsMode(c, Math.max(0, a), req); }
     public ExtractedText getExtractedText(ExtractedTextRequest r, int f) { return null; }
     /* These three as Android's: with the text's spans where GET_TEXT_WITH_STYLES asks for them. */
@@ -119,8 +131,9 @@ public class BaseInputConnection implements InputConnection {
     }
     public boolean performEditorAction(int action) {
         long t = android.os.SystemClock.uptimeMillis();
-        sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0));
-        sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0));
+        int device = android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE | KeyEvent.FLAG_EDITOR_ACTION;
+        sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0, device, 0, flags));
+        sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0, device, 0, flags));
         return true;
     }
     public boolean performContextMenuAction(int id) { return false; }

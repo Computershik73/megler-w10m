@@ -124,7 +124,11 @@ public class Window {
     public void setType(int t) { mAttrs.type = t; }
     public void setFormat(int f) { mAttrs.format = f; if (mTakenView != null) mTakenView.getHolder().setFormat(f); }
     public void setWindowAnimations(int a) { mAttrs.windowAnimations = a; }
-    public void setSoftInputMode(int m) { mSoftInputSet = true; mAttrs.softInputMode = m; }
+    public void setSoftInputMode(int m) {
+        mSoftInputSet = m != WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED;
+        if (mSoftInputSet) mAttrs.softInputMode = m;
+        dispatchAttrs();
+    }
     public void setDimAmount(float a) { mAttrs.dimAmount = a; mDimSet = true; dispatchAttrs(); }
     public void setBackgroundBlurRadius(int r) {}
     /** How high the window stands over what is behind it (the theme's windowElevation until the app says it): its decor's, which has the shadow. */

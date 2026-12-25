@@ -15,7 +15,7 @@ public class PopupWindow {
     private WindowManager mWindowManager;
     private View mContentView, mDecorView;
     private boolean mIsShowing, mFocusable, mTouchable = true, mOutsideTouchable, mClippingEnabled = true, mClipToScreen, mOverlapAnchor, mAttachedInDecor = true, mSplitTouchEnabled = true;
-    private int mWidth = ViewGroup.LayoutParams.WRAP_CONTENT, mHeight = ViewGroup.LayoutParams.WRAP_CONTENT, mInputMethodMode, mSoftInputMode, mAnimationStyle = -1, mWindowLayoutType = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
+    private int mWidth = ViewGroup.LayoutParams.WRAP_CONTENT, mHeight = ViewGroup.LayoutParams.WRAP_CONTENT, mInputMethodMode, mSoftInputMode = WindowManager.LayoutParams.SOFT_INPUT_STATE_UNCHANGED, mAnimationStyle = -1, mWindowLayoutType = WindowManager.LayoutParams.TYPE_APPLICATION_PANEL;
     private Drawable mBackground;
     private float mElevation;
     private OnDismissListener mOnDismissListener;
@@ -117,6 +117,7 @@ public class PopupWindow {
         p.format = android.graphics.PixelFormat.TRANSLUCENT;
         int flags = 0;
         if (!mFocusable) flags |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
+        if (mInputMethodMode == (mFocusable ? INPUT_METHOD_NOT_NEEDED : INPUT_METHOD_NEEDED)) flags |= WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
         if (!mTouchable) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
         if (mOutsideTouchable || mFocusable) flags |= WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH;
         if (!mFocusable || mOutsideTouchable) flags |= WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;

@@ -4617,6 +4617,20 @@ focused view's `InputConnection`).
   `FLAG_EDITOR_ACTION`, as Android's does, and `TextView.onKeyDown` never types
   such a key into the text (nor takes it as a click, unless the view has a
   click listener).
+- **What is typed goes where Android's `InputMethodManager` sends it** (after
+  0.1.0.989): to the view that has the focus in the window that has it, or to
+  that window. The keyboard goes from field to field with the focus, stays for
+  a field that lost the focus to none, and is left alone by a dialog that takes
+  no text (`FLAG_ALT_FOCUSABLE_IM`). It comes and goes as a window gets the
+  focus, by the window's `softInputMode` (`ViewRoot.keyboardFor`, the rules of
+  Android's input method service); `showSoftInput` brings it for the view it
+  serves alone, and `hideSoftInputFromWindow` is the serving window's. A view
+  that takes no text -- a native game's surface -- hears what is typed as keys.
+  The data app's later check "keyboard-states" (`Keyboards.java`) has all this.
+- **What the keyboard's action does in a field** is `TextView.onEditorAction`:
+  the app's listener first, then Next, Previous and Done; every other action,
+  and every one of a field whose app has said nothing of its keyboard, is the
+  key Enter to the field's window ("field-actions", `Fields.java`).
 - **Typed text goes where the field's own code leaves the cursor.** The
   framework's `BaseInputConnection` puts the cursor at the end of what is
   replaced before the text goes in, as Android's `replaceText` does, so that
@@ -4655,12 +4669,12 @@ names the view with the focus (or none), says whether that view gave an input
 connection, and for a `TextView` gives its text's length before and after. If
 the window's focused view (the one keys go to, `ViewRoot.keyFocus`) is a
 different view, the line names it too. After that a line is written only
-when something changes: text arriving while no view has the focus, or while
-the focused view has no input connection, and text reaching a field again.
+when something changes: text arriving while no window has the focus, or for
+a view that takes none and gets it as keys, and text reaching a field again.
 For example:
 
     java: the first thing the keyboard sent (text) reached the core and waits for the app's main thread
-    I/Megler: keyboard: the first thing the keyboard sent, typed text (1 character), finds no view with the focus: it goes nowhere
+    I/Megler: keyboard: the first thing the keyboard sent, typed text (1 character), finds megler.DecorView, which takes no text: it goes there as keys
     I/Megler: keyboard: typed text (5 characters) now goes to android.widget.EditText, which has the focus and an input connection; its text was 0 characters long and is 5 now
 
 The demos test checks all three lines. The app runner's script (`mg_tests

@@ -121,6 +121,13 @@ public final class ViewRoot implements ViewParent {
     private int mAdjust = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
     private boolean mDumpTimer;
     private boolean mLayoutRequested = true, mFirst = true, mRemoved, mHasFocus = true, mInLayout, mInsetsDirty = true;
+    /* Whether its views have been told that it has the focus: that waits for its first layout. */
+    private boolean mFocusSaid;
+    /* Opened by going on, not by coming back (SOFT_INPUT_IS_FORWARD_NAVIGATION): the keyboard may come with it. And asked for by its insets
+       controller before it had the focus. */
+    private boolean mForward, mImeAwaited;
+    /* Whether the app's windows are in front of the phone's others (hostFocused). */
+    private static boolean sHostFocus = true;
     /* A window of an activity's other than its own (a dialog, a popup) while that activity is stopped: hidden, as Android's
        window manager hides the windows of a token that is not visible (ownerStopped). */
     private boolean mOwnerStopped;
@@ -176,6 +183,8 @@ public final class ViewRoot implements ViewParent {
         // A dialog of an activity that is stopped comes up hidden, and shows when the activity is on the screen again.
         android.app.Activity of = r.ofToken() ? activityOf(v.getContext()) : null;
         if (of != null && of.meglerWindowsHidden()) { r.mOwnerStopped = true; r.mHasFocus = false; }
+        if (!sHostFocus || !r.focusable()) r.mHasFocus = false;
+        r.mForward = owner != null ? !owner.meglerMadeAgain() : (r.mLp.softInputMode & WindowManager.LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION) != 0;
         sRoots.add(at, r);
         if (under) for (int i = at + 1; i < sRoots.size(); i++) if (sRoots.get(i).focusable() && !sRoots.get(i).mOwnerStopped) { r.mHasFocus = false; break; }
         if (v.getLayoutParams() == null) v.setLayoutParams(r.mLp);
@@ -197,7 +206,7 @@ public final class ViewRoot implements ViewParent {
          * window (what DAVA's DavaActivity does in onWindowFocusChanged changes the windows), and a walk of the list itself
          * ended in a ConcurrentModificationException out of Dialog.show (World of Tanks Blitz's consent banner, OneTrust's).
          */
-        if (r.mHasFocus) for (ViewRoot o : new ArrayList<>(sRoots)) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.mView.dispatchWindowFocusChanged(false); o.mObserver.meglerWindowFocus(false); }
+        if (r.mHasFocus) for (ViewRoot o : new ArrayList<>(sRoots)) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.tellFocus(); }
         scheduleFrame();
         return r;
     }
@@ -303,12 +312,8 @@ public final class ViewRoot implements ViewParent {
             }
         }
         mAttachPending = false;
-        if (hadFocus) {
-            for (int i = sRoots.size() - 1; i >= 0; i--) {
-                ViewRoot o = sRoots.get(i);
-                if (o.focusable() && !o.mOwnerStopped) { if (!o.mHasFocus) { o.mHasFocus = true; o.mView.dispatchWindowFocusChanged(true); o.mObserver.meglerWindowFocus(true); } break; }
-            }
-        }
+        InputMethods.windowGone(this);
+        if (hadFocus) refocus();
         scheduleFrame();
     }
     /*
@@ -334,7 +339,10 @@ public final class ViewRoot implements ViewParent {
         if (mWatchAsks) asked("its window's parameters given" + (same(mLp, lp) ? " as they were" : ""));
         boolean looks = lp.type != mLp.type || lp.flags != mLp.flags || lp.format != mLp.format || lp.alpha != mLp.alpha || lp.dimAmount != mLp.dimAmount;
         if (((lp.flags ^ mLp.flags) & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) PhoneSettings.windowsChanged();
+        /* (One that is shown not to be focused and made focusable then has the focus, as full-screen games open their dialogs.) */
+        boolean could = focusable();
         mLp.copyFrom(lp);
+        if (could != focusable()) refocus();
         mView.setLayoutParams(mLp);
         mLayoutRequested = true;
         if (looks) fullRedraw("a window's parameters changed: " + windowName());
@@ -407,18 +415,73 @@ public final class ViewRoot implements ViewParent {
     /* The window focus where Android's window manager puts it: the top window that can take it and is not hidden. */
     private static void refocus() {
         ViewRoot top = null;
-        for (int i = sRoots.size() - 1; i >= 0 && top == null; i--) {
+        for (int i = sRoots.size() - 1; i >= 0 && top == null && sHostFocus; i--) {
             ViewRoot r = sRoots.get(i);
             if (!r.mRemoved && !r.mOwnerStopped && r.focusable()) top = r;
         }
         /* (A copy of the list, as in add: a window told of its focus may add or remove one.) */
         for (ViewRoot r : new ArrayList<>(sRoots)) {
-            boolean want = r == top;
-            if (r.mHasFocus == want) continue;
-            r.mHasFocus = want;
-            r.mView.dispatchWindowFocusChanged(want);
-            r.mObserver.meglerWindowFocus(want);
+            if (r == top) continue;
+            r.mHasFocus = false;
+            r.tellFocus();
         }
+        if (top == null || top.mRemoved) return;
+        top.mHasFocus = true;
+        top.tellFocus();
+    }
+    /**
+     * The app's windows in front of the phone's others, or behind them: another app's window has the focus then, and they hear of it, as on Android, once
+     * the activity has paused or resumed. (They were not told: a game that rests while its window has no focus went on, and one that waits for it as it
+     * comes back had none coming.)
+     */
+    static void hostFocused(boolean has) {
+        if (sHostFocus == has) return;
+        sHostFocus = has;
+        refocus();
+        if (!has) InputMethods.windowGone(null);
+    }
+    /*
+     * What the window's focus is now, told to its views and listeners, once it has been laid out. What is typed goes to the view that has its own focus
+     * from then on, or to the window, unless it leaves that to the one below (FLAG_ALT_FOCUSABLE_IM: a dialog that takes no text).
+     */
+    private void tellFocus() {
+        boolean has = mHasFocus && !mRemoved;
+        if (mFirst || has == mFocusSaid) return;
+        mFocusSaid = has;
+        boolean typed = has && (mLp.flags & WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM) == 0, another = false;
+        if (typed) {
+            View v = mView.findFocus();
+            another = InputMethods.window(this, v != null ? v : mView);
+        }
+        mView.dispatchWindowFocusChanged(has);
+        mObserver.meglerWindowFocus(has);
+        if (!typed || !mFocusSaid || mRemoved) return;
+        View v = mView.findFocus();
+        boolean editor = v != null && v.onCheckIsTextEditor(), forward = mForward, asked = mImeAwaited;
+        mForward = mImeAwaited = false;
+        /* (It comes of its own only where the window makes room for it, or the screen is large.) */
+        boolean room = adjustMode() == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                || mView.getResources().getConfiguration().isLayoutSizeAtLeast(android.content.res.Configuration.SCREENLAYOUT_SIZE_LARGE);
+        InputMethods.windowWants(asked ? 1 : keyboardFor(mLp.softInputMode & WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE, editor, room, another, forward));
+    }
+    /*
+     * Whether the keyboard comes (1), goes (-1) or stays as it is as a window gets the focus: Android's input method service, by the state its softInputMode
+     * names -- whether a field of it has its focus, whether another window had the focus before, whether it was opened by going on.
+     */
+    private static int keyboardFor(int state, boolean editor, boolean room, boolean another, boolean forward) {
+        if (!another && editor) return 0;
+        boolean may = editor || Manifest.targetSdk < 28;
+        switch (state) {
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED:
+            if (another && (!editor || !room)) return -1;
+            if (editor && forward) return 1;
+            break;
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN: if (forward) return -1; break;
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN: if (another) return -1; break;
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE: if (forward && may) return 1; break;
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE: if (another && may) return 1; break;
+        }
+        return editor ? 0 : -1;
     }
     public WindowManager.LayoutParams layoutParams() { return mLp; }
     private boolean focusable() { return (mLp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0; }
@@ -455,13 +518,12 @@ public final class ViewRoot implements ViewParent {
         View old = mFocused, now = mView.findFocus();
         if (old == now) return;
         mFocused = now;
-        InputMethods.focusChanged(old, now);
+        if (mFocusSaid) InputMethods.focusChanged(this, now);
     }
     /** A view detached from the window: it has no focus here any more, whatever it says itself. */
     public void meglerFocusGone(View v) {
-        if (v != mFocused) return;
-        mFocused = null;
-        InputMethods.focusChanged(v, null);
+        if (v == mFocused) mFocused = null;
+        InputMethods.gone(v);
     }
     /* (True as a phone starts: config_defaultInTouchMode.) */
     private static boolean sTouchMode = true;
@@ -689,11 +751,14 @@ public final class ViewRoot implements ViewParent {
         if (mInsetsController == null) mInsetsController = new WindowInsetsController() {
             int appearance, behavior;
             public void show(int types) {
-                if ((types & WindowInsets.Type.ime()) != 0 && mFocused != null) InputMethods.show(mFocused);
+                if ((types & WindowInsets.Type.ime()) != 0) {
+                    if (mFocusSaid) InputMethods.show(mFocused != null ? mFocused : mView);
+                    else mImeAwaited = true;
+                }
                 if (mView instanceof DecorView) ((DecorView) mView).meglerHideBars(types, false);
             }
             public void hide(int types) {
-                if ((types & WindowInsets.Type.ime()) != 0) InputMethods.hide();
+                if ((types & WindowInsets.Type.ime()) != 0) { mImeAwaited = false; InputMethods.hide(mToken, 0); }
                 if (mView instanceof DecorView) ((DecorView) mView).meglerHideBars(types, true);
             }
             public void setSystemBarsAppearance(int a, int mask) {
@@ -1207,7 +1272,7 @@ public final class ViewRoot implements ViewParent {
         if (mFirst) {
             mFirst = false;
             firstFocus();
-            if (mHasFocus) { mView.dispatchWindowFocusChanged(true); mObserver.meglerWindowFocus(true); }
+            tellFocus();
         }
     }
     /** The number of the frame being drawn (drawAll), in which each view's list is recorded once (View.meglerRecordNow); 0 outside of one. */
@@ -1678,14 +1743,18 @@ public final class ViewRoot implements ViewParent {
     }
     /** A key the keyboard sends (an InputConnection's, an editor action's Enter), after what the app's thread has to do now. */
     public void keyFromIme(final KeyEvent e) {
-        android.os.Message m = android.os.Message.obtain(mainHandler(), () -> {
+        sImeKeys.add(() -> {
             if (mRemoved) return;
             unhandledKeyBegins(e);
             key((e.getFlags() & KeyEvent.FLAG_FROM_SYSTEM) != 0 ? KeyEvent.changeFlags(e, e.getFlags() & ~KeyEvent.FLAG_FROM_SYSTEM) : e);
         });
+        android.os.Message m = android.os.Message.obtain(mainHandler(), ViewRoot::imeKeysNow);
         m.setAsynchronous(true);
         mainHandler().sendMessage(m);
     }
+    private static final java.util.concurrent.ConcurrentLinkedQueue<Runnable> sImeKeys = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    /** Those sent so far, in a turn of their own; before what the user does next (AppRunner.deliver), whatever is waiting for the thread. */
+    static void imeKeysNow() { for (Runnable r; (r = sImeKeys.poll()) != null; ) r.run(); }
     /*
      * A key after the input method, as ViewRootImpl's stages take it on: out of the touch mode with the first that moves the focus
      * (which is all it does if the focus is shown for it) or types; to the views; to the listeners for keys no view took; as a

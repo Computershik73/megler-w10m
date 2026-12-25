@@ -128,7 +128,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private int mCurTextColor = 0xFF000000, mCurHintTextColor = 0x80000000;
     private int mGravity = Gravity.TOP | Gravity.START;
     private Layout mLayout, mHintLayout;
-    private int mMaxLines = Integer.MAX_VALUE, mMinLines = 0, mMaxMode, mMinMode, mMaxWidth = Integer.MAX_VALUE, mMinWidth = 0, mMaxWidthMode = 2, mMinWidthMode = 2, mMaximum = Integer.MAX_VALUE, mMinimum;
+    private int mMaxLines = Integer.MAX_VALUE, mMinLines = 0, mMaxMode = LINES, mMinMode = LINES, mMaxWidth = Integer.MAX_VALUE, mMinWidth = 0, mMaxWidthMode = 2, mMinWidthMode = 2, mMaximum = Integer.MAX_VALUE, mMinimum;
     private static final int LINES = 1, EMS = LINES, PIXELS = 2;
     private boolean mSingleLine, mIncludePad = true, mAllCaps, mHorizontallyScrolling, mCursorVisible = true, mSelectAllOnFocus, mTextIsSelectable, mFreezesText, mLinksClickable = true;
     private TextUtils.TruncateAt mEllipsize;

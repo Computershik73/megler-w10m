@@ -57,7 +57,12 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
         mDecor = mWindow.getDecorView();
         WindowManager.LayoutParams l = mWindow.getAttributes();
         if (l.type == 0 || l.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) l.type = WindowManager.LayoutParams.TYPE_APPLICATION;
-        try { mWindowManager.addView(mDecor, l); } catch (RuntimeException e) { android.util.Log.w("Dialog", "could not show", e); return; }
+        /* (Opened by going on, for its keyboard: megler.ViewRoot.) */
+        int mode = l.softInputMode;
+        l.softInputMode |= WindowManager.LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION;
+        try { mWindowManager.addView(mDecor, l); }
+        catch (RuntimeException e) { android.util.Log.w("Dialog", "could not show", e); return; }
+        finally { l.softInputMode = mode; }
         mShowing = true;
         if (mOnShow != null) mOnShow.onShow(this);
     }

@@ -1336,6 +1336,7 @@ public final class AppRunner {
             if (phase != 1 && phase != 16 && (phase != 14 || (id & 15) == 4)) more = true;
             float x = Float.intBitsToFloat(ev[3 + 4 * k]), y = Float.intBitsToFloat(ev[4 + 4 * k]);
             try {
+                ViewRoot.imeKeysNow();
                 // Anything but a finger: the moves kept before it go out first (moveBatched).
                 if (phase >= 4) movesDispatched();
                 if (phase == 5) { back(id); continue; }
@@ -1728,6 +1729,10 @@ public final class AppRunner {
     }
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
+        hostPaused(pause);
+        if (!pause) ViewRoot.hostFocused(true);
+    }
+    private static void hostPaused(boolean pause) {
         if (pause) sHides++;
         sPausedByHost = pause;
         // (Before anything the app asks from here on: it is in front, or no longer.)
@@ -1752,6 +1757,7 @@ public final class AppRunner {
         Activity a = top();
         if (pause) {
             if (a != null && a.isResumedMegler()) a.meglerPause();
+            ViewRoot.hostFocused(false);
             /*
              * The host pauses the app only when its window is hidden whole (minimized, the screen off, the app suspended), and
              * the activities still started stop then, as Android stops those no one sees; Compose's recomposer stops its frame

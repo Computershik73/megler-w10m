@@ -135,6 +135,7 @@ final class Fields {
                         error(bad, f[0], f[1], to);
                         d.dismiss();
                         Log.i("DataTest", "field-actions " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+                        Keyboards.start(a);
                     });
                 });
             });

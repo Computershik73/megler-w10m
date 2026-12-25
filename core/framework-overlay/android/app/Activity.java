@@ -520,7 +520,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void meglerChanging(int changes) { mChangingConfigurations = true; mChangingConfigFlags = changes; }
     /* What it retains for the activity made again in its place (onRetainNonConfigurationInstance), and that one's having it. */
     public final Object meglerRetain() { return onRetainNonConfigurationInstance(); }
-    public final void meglerSetRetained(Object retained) { mLastNonConfig = retained; }
+    public final void meglerSetRetained(Object retained) { mLastNonConfig = retained; mMadeAgain = true; }
+    private boolean mMadeAgain;
+    /* Made in the place of one that was there already. */
+    public final boolean meglerMadeAgain() { return mMadeAgain; }
     /* The manifest's component it was started as (null for one an app made itself). */
     public final megler.Manifest.Component meglerInfo() { return mInfo; }
     /* The configuration it last met (megler.Screen); null before it is created. */

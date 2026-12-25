@@ -3357,7 +3357,7 @@ static void type_into_fields(const int row[4], int *at)
     /* Typed while no field has the focus: it goes nowhere, and the framework's log says so (megler.InputMethods in the overlay). */
     megler_text_commit("x");
     expect_line("java: the first thing the keyboard sent (text) reached the core and waits for the app's main thread", at, 30);
-    expect_line("I/Megler: keyboard: the first thing the keyboard sent, typed text (1 character), finds no view with the focus: it goes nowhere", at, 30);
+    expect_line("I/Megler: keyboard: the first thing the keyboard sent, typed text (1 character), finds megler.DecorView, which takes no text: it goes there as keys", at, 30);
     tap(row[0] + row[2] / 2, row[1] + row[3] * 7 + row[3] / 2);
     expect_line("I/DemoTest: list: clicked row 7 \"typing\"", at, 30);
     /* A field that sets its selection again in its onSelectionChanged, as WhatsApp's MentionableEntry does: told once a
@@ -6909,6 +6909,14 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: focus-keys ok", 0, 90) >= 0);
     /* The keyboard's actions in a field, the Enter among them that its app hears as a key, and an error said beside it (Fields.java). */
     CHECK(wait_line("I/DataTest: field-actions ok", 0, 90) >= 0);
+    /* What the keyboard types to and when it comes and goes with a window (Keyboards.java); a view that takes no text hears what is typed here as keys. */
+    if (wait_line("I/DataTest: keyboard-states typing", 0, 90) >= 0) {
+        megler_text_commit("aB");
+        megler_text_key(MEGLER_TEXT_BACKSPACE);
+        megler_text_commit("c");
+        megler_text_key(MEGLER_TEXT_ENTER);
+    }
+    CHECK(wait_line("I/DataTest: keyboard-states ok", 0, 90) >= 0);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
     CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"
                                            : "I/DataTest: battery is level=100/100 status=5 plugged=1 health=2 voltage=4200 temperature=250 present=true technology=Li-ion capacity=100 charging=true",

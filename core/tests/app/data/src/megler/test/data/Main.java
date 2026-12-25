@@ -13221,8 +13221,8 @@ public class Main extends Activity {
             String more = f.did(() -> f.ic.commitText("bc", 1));
             String key = f.did(() -> {
                 long t = android.os.SystemClock.uptimeMillis();
-                f.ic.sendKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DEL, 0));
-                f.ic.sendKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DEL, 0));
+                f.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_DOWN, android.view.KeyEvent.KEYCODE_DEL, 0));
+                f.dispatchKeyEvent(new android.view.KeyEvent(t, t, android.view.KeyEvent.ACTION_UP, android.view.KeyEvent.KEYCODE_DEL, 0));
             });
             f.ic.setSelection(0, 2);
             String selection = f.did(() -> f.ic.commitText("", 1));

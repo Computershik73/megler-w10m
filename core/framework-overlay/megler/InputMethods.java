@@ -34,6 +34,14 @@
 // letter that the text it typed was gone, and Gemini's typed text came out in reverse on an HP Elite x3 (0.1.0.739) --
 // whether this is what reversed it there is not known: no Windows 10 Mobile keyboard can be tried here. The text and the
 // cursor are compared whole (the text itself, not only its length), so a restart for text the app changed is afresh.
+//
+// And what the keyboard types to is what Android's InputMethodManager serves: the view with the focus in the window with the
+// focus, or that window itself, whether it edits text or not (serve). As the window gets the focus the keyboard comes, goes or
+// stays as its softInputMode says (megler.ViewRoot.keyboardComes): nobody asked, so a search page opened without it, and after
+// a dialog with a field had closed what was typed had nowhere to go until the field below was touched. The keyboard moves to
+// another field with the focus, and stays for one that lost the focus to none. A view that takes no text gets it as keys, as
+// native games ask for the keyboard (ANativeActivity_showSoftInput, a surface's showSoftInput): none came. And it comes only
+// for the view it serves, and is sent away only by the window it serves, so what an app asks in vain on Android it does here.
 package megler;
 
 import android.view.KeyEvent;
@@ -47,8 +55,14 @@ import android.view.inputmethod.InputConnection;
  * Native.pollText as a list of strings: "t<text>" commit, "d" delete one, "e" the editor action.
  */
 public final class InputMethods {
+    /* The window that had the focus last and deals with a keyboard, and what is served in it; the connection to that, its own or (sKeys) one that
+       makes keys of what is typed. */
+    private static ViewRoot sWindow;
     private static View sFocused;
+    private static boolean sKeys;
     private static InputConnection sConn;
+    /* Asked for by the app, not only as a window was opened; and to stay whatever comes (InputMethodManager's SHOW_IMPLICIT, SHOW_FORCED). */
+    private static boolean sExplicit, sForced;
     private static EditorInfo sInfo;
     private static boolean sShown;
     /* What the log last said of where the keyboard's text goes: 0 nothing yet, 1 into a view's input connection, 2 nowhere for want of a focused view, 3 nowhere for want of an input connection. */
@@ -68,11 +82,37 @@ public final class InputMethods {
     private static boolean sRestartAsk;
     private static android.os.Handler sHandler;
     private InputMethods() {}
+    private static android.os.Handler handler() { return sHandler != null ? sHandler : (sHandler = new android.os.Handler(android.os.Looper.getMainLooper())); }
     public static View focused() { return sFocused; }
     public static boolean shown() { return sShown; }
-    public static void focusChanged(View old, View now) {
-        if (now != null && now.onCheckIsTextEditor()) { start(now); }
-        else if (old != null && old == sFocused) { finish(); hide(); }
+    /** Whether what is served takes text, by a connection of its own (InputMethodManager.isAcceptingText). */
+    public static boolean accepts() { return sConn != null && !sKeys; }
+    /** A window has the focus, and `now` in it is served: whether it is another than the one that had it last. */
+    static boolean window(ViewRoot w, View now) {
+        boolean another = w != sWindow;
+        sWindow = w;
+        start(now);
+        return another;
+    }
+    /** The app's windows have lost the focus to another app, or this one is gone: whichever gets it next is another. */
+    static void windowGone(ViewRoot w) { if (w == null || w == sWindow) sWindow = null; }
+    /** A view of the window got the focus. (One that lost it to none is served on, as on Android, until it leaves its window: gone.) */
+    static void focusChanged(ViewRoot w, View now) {
+        if (w != sWindow || now == null || now == sFocused && sConn != null) return;
+        start(now);
+        if (sShown) ask(true);
+    }
+    /** A view has left its window: nothing is typed to it any more, and unless another is served by the end of the app's turn the keyboard goes. */
+    static void gone(View v) {
+        if (v != sFocused) return;
+        finish();
+        handler().post(() -> { if (sFocused == null && sShown) hide(android.view.inputmethod.InputMethodManager.HIDE_NOT_ALWAYS); });
+    }
+    /** The keyboard as the window that has the focus wants it, once that has been served: here, away (HIDE_NOT_ALWAYS) or as it is. */
+    static void windowWants(int how) {
+        if (how > 0) show(sFocused, android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT);
+        else if (how < 0 && sShown) hide(android.view.inputmethod.InputMethodManager.HIDE_NOT_ALWAYS);
+        else if (sShown && sConn != null) ask(true);
     }
     private static void start(View v) {
         if (sFocused == v && sConn != null) return;
@@ -80,8 +120,12 @@ public final class InputMethods {
         checkTyped();
         sFocused = v;
         sInfo = new EditorInfo();
+        sInfo.packageName = v.getContext().getPackageName();
+        sInfo.fieldId = v.getId();
         sConn = v.onCreateInputConnection(sInfo);
-        sTyped = sConn != null && isPassword(sInfo.inputType) && v instanceof android.widget.TextView ? new StringBuilder(((android.widget.TextView) v).getText()) : null;
+        sKeys = sConn == null;
+        if (sKeys) sConn = new android.view.inputmethod.BaseInputConnection(v, false);
+        sTyped = !sKeys && isPassword(sInfo.inputType) && v instanceof android.widget.TextView ? new StringBuilder(((android.widget.TextView) v).getText()) : null;
         sTypedInto = false;
     }
     private static void finish() { if (sConn != null) sConn.finishComposingText(); checkTyped(); sConn = null; sFocused = null; }
@@ -93,19 +137,37 @@ public final class InputMethods {
         /* The host is asked once the app's turn is over: a setText restarts with the cursor at the start, and the app puts it
            back after (the header says why). */
         sRestartAsk = true;
-        if (sHandler == null) sHandler = new android.os.Handler(android.os.Looper.getMainLooper());
-        sHandler.post(new Runnable() { public void run() { sRestartAsk = false; if (sShown && sConn != null) ask(true, true); } });
+        handler().post(new Runnable() { public void run() { sRestartAsk = false; if (sShown && sConn != null) ask(true, true); } });
     }
-    public static boolean show(View v) {
+    public static boolean show(View v) { return show(v, 0); }
+    /** The keyboard for a view, if it is the one served (InputMethodManager.showSoftInput). */
+    public static boolean show(View v, int flags) {
         if (v == null) return false;
-        if (v != sFocused) start(v);
-        if (sConn == null) return false;
+        if (!serves(v)) { refused(v); return false; }
+        if ((flags & android.view.inputmethod.InputMethodManager.SHOW_FORCED) != 0) sExplicit = sForced = true;
+        else if ((flags & android.view.inputmethod.InputMethodManager.SHOW_IMPLICIT) == 0) sExplicit = true;
         boolean up = sShown;
         sShown = true;
         ask(up);
         return true;
     }
-    public static boolean hide() { boolean was = sShown; sShown = false; sAsked = null; sAskedView = null; Native.showKeyboard(false, 0, 0); return was; }
+    public static boolean serves(View v) { return sFocused != null && (v == sFocused || sFocused.checkInputConnectionProxy(v)); }
+    private static String sRefused;
+    private static void refused(View v) {
+        String line = "the keyboard was asked for by " + v.getClass().getName() + (sFocused == null ? " while no window has the focus" : ", and what is typed goes to "
+                      + sFocused.getClass().getName()) + ": it does not come, as on Android";
+        if (line.equals(sRefused)) return;
+        android.util.Log.i("Megler", "keyboard: " + (sRefused = line));
+    }
+    public static boolean hide() { boolean was = sShown; sShown = sExplicit = sForced = false; sAsked = null; sAskedView = null; Native.showKeyboard(false, 0, 0); return was; }
+    /** Sent away, unless it was asked for more firmly than the flags allow for (InputMethodManager.HIDE_IMPLICIT_ONLY, HIDE_NOT_ALWAYS). */
+    public static boolean hide(int flags) {
+        if ((flags & android.view.inputmethod.InputMethodManager.HIDE_IMPLICIT_ONLY) != 0 && (sExplicit || sForced)) return false;
+        if ((flags & android.view.inputmethod.InputMethodManager.HIDE_NOT_ALWAYS) != 0 && sForced) return false;
+        return hide();
+    }
+    /** Sent away by a window: the one whose view is served, no other. */
+    public static boolean hide(android.os.IBinder window, int flags) { return sFocused != null && window != null && sFocused.getWindowToken() == window && hide(flags); }
     /**
      * The host is asked for its keyboard, for the field being edited (`up`: it was up already, as far as is known here). Once
      * more as it is, when it is up for this very connection and kind and the field's selection and length are as the
@@ -143,9 +205,10 @@ public final class InputMethods {
         if (items == null) return;
         for (String it : items) {
             if (it.isEmpty()) continue;
+            ViewRoot.imeKeysNow();
             char k = it.charAt(0);
-            if (k == 'h') { sShown = false; sAsked = null; sAskedView = null; continue; }   /* the host closed the keyboard */
-            int state = sConn != null ? 1 : sFocused == null ? 2 : 3;
+            if (k == 'h') { sShown = sExplicit = sForced = false; sAsked = null; sAskedView = null; continue; }   /* the host closed the keyboard */
+            int state = sConn == null ? 2 : sKeys ? 3 : 1;
             View target = sFocused;
             int before = state == 1 && state != sSaid ? length(target) : -1;
             boolean took = apply(k, it);
@@ -158,12 +221,13 @@ public final class InputMethods {
     }
     /** One thing the keyboard sent, as the original's deliverPending handles it; false when a commit was refused. */
     private static boolean apply(char k, String it) {
-        if (sConn == null) {
-            if (sFocused != null) { long t = android.os.SystemClock.uptimeMillis(); if (k == 'd') { sFocused.dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_DEL, 0)); sFocused.dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_DEL, 0)); } }
-            return false;
-        }
+        if (sConn == null) return false;
         switch (k) {
-        case 't': return sConn.commitText(it.substring(1), 1);
+        case 't':
+            if (!sKeys) return sConn.commitText(it.substring(1), 1);
+            /* (A keyboard gives a view that takes no text its letters one by one.) */
+            for (int i = 1, n; i < it.length(); i += n) sConn.commitText(it.substring(i, i + (n = Character.charCount(it.codePointAt(i)))), 1);
+            return true;
         case 'd': {
             CharSequence sel = sConn.getSelectedText(0);
             if (sel != null && sel.length() > 0) sConn.commitText("", 1);
@@ -206,10 +270,9 @@ public final class InputMethods {
         String window = keys == target ? "" : "; the window's focused view is " + (keys == null ? "none" : keys.getClass().getName());
         String line;
         if (state == 2) {
-            line = lead + " finds no view with the focus: it goes nowhere" + window;
+            line = lead + " finds no window with the focus: it goes nowhere" + window;
         } else if (state == 3) {
-            line = lead + " finds " + target.getClass().getName() + " with the focus but without an input connection: "
-                   + (k == 'd' ? "it goes to the view as a Delete key" : "it goes nowhere") + window;
+            line = lead + " finds " + target.getClass().getName() + ", which takes no text: it goes there as keys" + window;
         } else {
             int after = length(target);
             line = lead + (sSaid == 0 ? " went" : " now goes") + " to " + target.getClass().getName() + ", which has the focus and an input connection"

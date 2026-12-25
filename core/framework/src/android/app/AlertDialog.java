@@ -131,6 +131,8 @@ public class AlertDialog extends Dialog implements DialogInterface {
             root.addView(custom, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             root.flexible.add(custom);
         }
+        /* (One that takes no text leaves the keyboard to the window below it.) */
+        if (mView == null || !takesText(mView)) getWindow().addFlags(android.view.WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM);
         // buttons, end-aligned: neutral at the start, then negative, positive
         boolean any = false;
         for (CharSequence t : mButtonText) if (t != null) any = true;
@@ -176,6 +178,11 @@ public class AlertDialog extends Dialog implements DialogInterface {
         setContentView(root, new ViewGroup.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
         int sw = megler.Native.screenWidth();
         getWindow().setLayout(Math.min((int) (sw * 0.9f), (int) dp(560)), ViewGroup.LayoutParams.WRAP_CONTENT);
+    }
+    private static boolean takesText(View v) {
+        if (v.onCheckIsTextEditor()) return true;
+        if (v instanceof ViewGroup) for (int i = ((ViewGroup) v).getChildCount() - 1; i >= 0; i--) if (takesText(((ViewGroup) v).getChildAt(i))) return true;
+        return false;
     }
     public Button getButton(int which) { build(); int k = which == BUTTON_POSITIVE ? 0 : which == BUTTON_NEGATIVE ? 1 : which == BUTTON_NEUTRAL ? 2 : -1; return k < 0 ? null : mButtons[k]; }
     public ListView getListView() { build(); return mListView; }
