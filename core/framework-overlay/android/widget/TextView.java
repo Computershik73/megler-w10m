@@ -751,7 +751,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         }
         float size = mAutoSizes[best];
         mTextPaint.setTextSize(size);
-        if (size != orig || mLayout == null || mLayout.getWidth() != availW) { makeTextLayout(availW); mHintLayout = null; }
+        if (size != orig || mLayout == null || mLayout.getWidth() != availW) { makeTextLayout(availW); if (size != orig) mHintLayout = null; }
     }
     private boolean fits(int availW, int availH) {
         CharSequence t = mTransformed;
@@ -821,8 +821,15 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getCompoundPaddingBottom() { return getPaddingBottom() + (mDrawables[3] != null ? dh(3) + mDrawablePadding : 0); }
     public int getCompoundPaddingStart() { return getCompoundPaddingLeft(); }
     public int getCompoundPaddingEnd() { return getCompoundPaddingRight(); }
-    public int getExtendedPaddingTop() { return getCompoundPaddingTop(); }
-    public int getExtendedPaddingBottom() { return getCompoundPaddingBottom(); }
+    /* (With what a view that shows no more than so many lines of its text keeps clear of the others, which are laid out below: Android's.) */
+    public int getExtendedPaddingTop() { return getCompoundPaddingTop() + beyondLines(true); }
+    public int getExtendedPaddingBottom() { return getCompoundPaddingBottom() + beyondLines(false); }
+    private int beyondLines(boolean top) {
+        if (mMaxMode != LINES || mLayout == null || mLayout.getLineCount() <= mMaxLines) return 0;
+        int room = getHeight() - getCompoundPaddingTop() - getCompoundPaddingBottom() - mLayout.getLineTop(mMaxLines), g = mGravity & Gravity.VERTICAL_GRAVITY_MASK;
+        if (room <= 0 || g == (top ? Gravity.TOP : Gravity.BOTTOM)) return 0;
+        return g == (top ? Gravity.BOTTOM : Gravity.TOP) ? room : room / 2;
+    }
     public int getTotalPaddingLeft() { return getCompoundPaddingLeft(); }
     public int getTotalPaddingRight() { return getCompoundPaddingRight(); }
     public int getTotalPaddingStart() { return getCompoundPaddingLeft(); }
@@ -833,7 +840,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     // ---- layout
     private void relayout() { mLayoutDirty = true; mLayoutDirtyOther = true; mHintLayout = null; requestLayout(); invalidate(); }
     /** The text changed (an edit, a text set): its layout is made again when it is asked for (currentLayout()), else at the next measure. */
-    private void relayoutText() { mLayoutDirty = true; mLayoutStale = true; mHintLayout = null; requestLayout(); invalidate(); }
+    private void relayoutText() { mLayoutDirty = true; mLayoutStale = true; requestLayout(); invalidate(); }
     /**
      * The layout of the text as it is now, as Android's is between two measures: made again at the width it was made for
      * where the text changed since (an EditText's DynamicLayout reflows within the edit, before the watchers hear of it;
@@ -892,7 +899,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         int width;
         if (wm == MeasureSpec.EXACTLY) width = wsz;
         else {
-            int des = Math.max(desiredWidth(mTransformed), mHint != null && mText.length() == 0 ? desiredWidth(mHint) : 0);
+            /* (The hint counts whether it is seen or not, here and in the height: a field is no smaller for being typed into.) */
+            int des = Math.max(desiredWidth(mTransformed), mHint != null ? desiredWidth(mHint) : 0);
             width = des + padH;
             if (mMaxWidthMode == EMS) width = Math.min(width, mMaxWidth * getLineHeight() + padH); else width = Math.min(width, mMaxWidth);
             if (mMinWidthMode == EMS) width = Math.max(width, mMinWidth * getLineHeight() + padH); else width = Math.max(width, mMinWidth);
@@ -904,27 +912,26 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         int avail = width - padH;
         if (mLayoutDirty || mLayout == null || mLayout.getWidth() != avail && !(mHorizontallyScrolling && ellipsized() == null && mLayout.getWidth() >= avail)) {
             makeTextLayout(avail);
-            mHintLayout = null;
         }
-        if (mHint != null && mText.length() == 0 && (mHintLayout == null || mHintLayout.getWidth() != avail)) mHintLayout = makeLayout(mHint, avail, true);
+        if (mHint != null && (mHintLayout == null || mHintLayoutWidth != avail)) { mHintLayout = makeLayout(mHint, avail, true); mHintLayoutWidth = avail; }
         int height;
         if (hm == MeasureSpec.EXACTLY) height = hsz;
         else {
-            Layout l = mText.length() == 0 && mHintLayout != null ? mHintLayout : mLayout;
-            int lines = l.getLineCount();
-            int h = l.getLineTop(lines);
-            if (mMinMode == LINES && lines < mMinLines) h += (mMinLines - lines) * getLineHeight();
-            if (mMaxMode == LINES && lines > mMaxLines) h = l.getLineTop(mMaxLines);
-            height = h + padV;
-            if (mMaxMode == PIXELS) height = Math.min(height, mMaximum);
-            if (mMinMode == PIXELS) height = Math.max(height, mMinimum);
-            height = Math.max(height, getSuggestedMinimumHeight());
-            if (mDrawables[0] != null) height = Math.max(height, dh(0) + getPaddingTop() + getPaddingBottom());
-            if (mDrawables[2] != null) height = Math.max(height, dh(2) + getPaddingTop() + getPaddingBottom());
+            height = Math.max(desiredHeight(mLayout, true), desiredHeight(mHintLayout, mEllipsize != null));
             if (hm == MeasureSpec.AT_MOST) height = Math.min(hsz, height);
         }
         setMeasuredDimension(width, height);
         autoSizeText(width - padH, height - padV);
+    }
+    private int mHintLayoutWidth;           /* what mHintLayout was made for */
+    /** How high the view is for a layout: its lines, no more (`cap`) and no fewer than are asked for, and at least the drawables beside them. */
+    private int desiredHeight(Layout l, boolean cap) {
+        if (l == null) return 0;
+        int h = Math.max(l.getHeight(cap), Math.max(mDrawables[0] != null ? dh(0) : 0, mDrawables[2] != null ? dh(2) : 0)) + getCompoundPaddingTop() + getCompoundPaddingBottom();
+        if (mMaxMode == PIXELS) h = Math.min(h, mMaximum);
+        if (mMinMode == PIXELS) h = Math.max(h, mMinimum);
+        else if (l.getLineCount() < mMinLines) h += (mMinLines - l.getLineCount()) * getLineHeight();
+        return Math.max(h, getSuggestedMinimumHeight());
     }
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) { super.onSizeChanged(w, h, ow, oh); }
     private int verticalOffset() {
@@ -949,7 +956,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     // ---- drawing
     @Override protected void onDraw(Canvas c) {
         int w = getWidth(), h = getHeight();
-        int cl = getCompoundPaddingLeft(), cr = getCompoundPaddingRight(), ct = getExtendedPaddingTop(), cb = getExtendedPaddingBottom();
+        int cl = getCompoundPaddingLeft(), cr = getCompoundPaddingRight(), ct = getCompoundPaddingTop(), cb = getCompoundPaddingBottom();
         int vspace = h - cb - ct, hspace = w - cr - cl;
         // compound drawables, centered on their side
         int sx = getScrollX(), sy = getScrollY();
@@ -960,7 +967,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (mLayout == null || mLayoutDirty) { if (hspace > 0) makeTextLayout(hspace); else return; }
         Layout layout = mLayout;
         boolean hint = mText.length() == 0 && mHint != null;
-        if (hint) { if (mHintLayout == null) mHintLayout = makeLayout(mHint, hspace, true); layout = mHintLayout; }
+        if (hint) { if (mHintLayout == null) { mHintLayout = makeLayout(mHint, hspace, true); mHintLayoutWidth = hspace; } layout = mHintLayout; }
         mTextPaint.setColor(hint ? mCurHintTextColor : mCurTextColor);
         mTextPaint.drawableState = getDrawableState();
         c.save();
@@ -971,9 +978,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
          * drawn in them on Android: VK's sign-in field, 48 px high with 28 above and below (its row's own paddings leave it
          * no more), showed no text and no hint.
          */
-        int maxScrollY = mLayout.getHeight() - (h - getCompoundPaddingTop() - getCompoundPaddingBottom());
-        c.clipRect(cl + sx, sy == 0 ? 0 : ct + sy, w - cr + sx, h + sy - (sy == maxScrollY ? 0 : cb));
-        c.translate(cl, ct + voffset);
+        int maxScrollY = mLayout.getHeight() - vspace, et = getExtendedPaddingTop(), eb = getExtendedPaddingBottom();
+        c.clipRect(cl + sx, sy == 0 ? 0 : et + sy, w - cr + sx, h + sy - (sy == maxScrollY ? 0 : eb));
+        c.translate(cl, et + voffset);
         // the selection, then the text, then the cursor
         int ss = getSelectionStart(), se = getSelectionEnd();
         boolean focusedEditor = isFocused() && (mText instanceof Editable || mTextIsSelectable);

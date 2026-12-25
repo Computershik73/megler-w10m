@@ -18866,6 +18866,7 @@ public class Main extends Activity {
         step("drawable-paints", () -> (detail = DrawablePaints.all(this)).isEmpty());
         step("text-moves", () -> (detail = TextMoves.all(this)).isEmpty());
         step("focus-rules", () -> (detail = Focus.all(this)).isEmpty());
+        step("text-lines", () -> (detail = TextLines.all(this)).isEmpty());
     }
 
     /*
