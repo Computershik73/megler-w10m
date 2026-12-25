@@ -677,17 +677,24 @@ Linux maps a page of code at `0xffff0000` into every ARM process, which old
 code calls for what ARMv5 had no instructions for: `__kuser_cmpxchg64`
 (`0xffff0f60`), `__kuser_memory_barrier` (`0xffff0fa0`), `__kuser_cmpxchg`
 (`0xffff0fc0`), `__kuser_get_tls` (`0xffff0fe0`), and the helpers' version
-word at `0xffff0ffc`. Windows has its kernel there, so a call faults on
+word at `0xffff0ffc`. Windows has its kernel there. GCC's `linux-atomic.c`,
+which is in every library built for ARMv5 (`armeabi`), loads those addresses
+from words beside its code, so the loader gives such a word the address of the
+core's own helper as the library loads (`patch_kuser_word` in `arm/mg_patch.c`,
+the helpers in `arm/mg_stubs.S`), and the call is a call: WeChat 6.6.7 made
+3000 a second. Only a word that a load relative to pc reads is changed; an
+address got any other way (from the library's data, or put together by
+instructions) is as before: the call faults on
 executing the helper's address; the fault handler does the helper
 (`arm/mg_kuser.c`: the swap with an interlocked operation, r0 0 and C set when
 it swapped; the thread pointer; a full barrier) and resumes at the caller's
 `lr`. A read of the version faults on reading it: the load is decoded (Thumb's
 16-bit `ldr` with an immediate or a register, `ldr.w` with 12 bits, `ldr` with
 8 bits and writeback, ARM's `ldr`), given 5, and the thread goes on past it.
-Each call is a fault, so code that calls them in a tight loop is slow, not
+Each such call is a fault, so code that calls them in a tight loop is slow, not
 wrong. The Weather Channel's `libsqliteJni.so` called the barrier and ended
 the app (package 501). `mg_tests`' "the kernel's user helpers" checks each
-helper and each form of load.
+helper and each form of load, the guest test `t_kuser` the core's own.
 
 ### A fault in another process's code
 

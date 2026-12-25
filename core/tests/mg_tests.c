@@ -12697,6 +12697,22 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_dl")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_dl_absent")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_dl_record")(), 0);
+#if MG_ARCH_ARM32
+    /* The kernel's user helpers, by their addresses in words beside the code: the core's own there, but for the word that is
+       data (arm/mg_patch.c, patch_kuser_word). */
+    CHECK_INT(FN(lib, int (*)(void), "t_kuser")(), 0);
+#if MG_HOST_ARM32
+    {
+        static const int own[4] = { MG_STUB_KUSER_BARRIER, MG_STUB_KUSER_CMPXCHG, MG_STUB_KUSER_CMPXCHG64, MG_STUB_KUSER_VERSION };
+        mg_ld_stats st;
+        int i;
+        for (i = 0; i < 4; i++) CHECK(mg_stub(own[i]) && FN(lib, u32 (*)(int), "t_kuser_named")(i) == (u32)(mg_addr)mg_stub(own[i]));
+        CHECK(FN(lib, u32 (*)(int), "t_kuser_named")(4) == 0xffff0fc0u);
+        mg_ld_get_stats(lib, &st);
+        CHECK_INT(st.kuser_words, 9);
+    }
+#endif
+#endif
     CHECK_INT(FN(lib, int (*)(void), "t_loader_dl")(), 5);
 #if MG_ARCH_ARM32
     /* (Thumb's hooks on libc's hookable entries, and a Thumb or ARM udf as an app's trap: 32-bit ARM's alone.) */

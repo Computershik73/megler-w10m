@@ -1985,6 +1985,9 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         if (lib->stats.far_sites)
             mg_info("ld: %s: %u thread-pointer reads and system calls with no island in a branch's reach jump to theirs by its address",
                     lib->name, lib->stats.far_sites);
+        if (lib->stats.kuser_words)
+            mg_info("ld: %s: %u words of its code named the kernel's user helpers (old ARM code's atomics): given the core's own", lib->name,
+                    lib->stats.kuser_words);
 #elif MG_ARCH_X86_64 || MG_ARCH_X86
         /* (x86/mg_patch_x86.c: libcrypto's 16 were all data among its code -- ChaCha's "expand 32-byte k", AES's tables.) */
         if (lib->stats.tp_reads_failed)

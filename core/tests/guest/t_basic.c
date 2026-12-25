@@ -3856,6 +3856,74 @@ int t_iterate_phdr_libc(void)
     return 0;
 }
 
+#if defined(__arm__)
+/*
+ * The kernel's user helpers called as GCC's linux-atomic.c does in every library built for ARMv5: by their addresses, in
+ * words beside the code. The word that no load reads, and that looks the same, is data.
+ */
+#define KUSER_WORD(address) ".balign 4\n1: .word " address "\n"
+__attribute__((naked, noinline)) static int kuser_cmpxchg(int was, int now, volatile int *at)
+{
+    __asm__("ldr r3, 1f\nbx r3\n" KUSER_WORD("0xffff0fc0"));
+}
+/* The carry flag as the helper leaves it, set where the value was exchanged. */
+__attribute__((naked, noinline)) static int kuser_carry(int was, int now, volatile int *at)
+{
+    __asm__("push {r4, lr}\nldr r3, 1f\nblx r3\nmov r0, #0\nadc r0, r0, #0\npop {r4, pc}\n" KUSER_WORD("0xffff0fc0"));
+}
+__attribute__((naked, noinline)) static int kuser_cmpxchg64(const long long *was, const long long *now, volatile long long *at)
+{
+    __asm__("ldr r3, 1f\nbx r3\n" KUSER_WORD("0xffff0f60"));
+}
+/* The barrier, which changes no register: a + 2b + 4c + 8d + 16 times what r12 held, 1. */
+__attribute__((naked, noinline)) static int kuser_barrier(int a, int b, int c, int d)
+{
+    __asm__("push {r4, lr}\nldr r4, 1f\nmov r12, #1\nblx r4\nadd r0, r0, r1, lsl #1\nadd r0, r0, r2, lsl #2\nadd r0, r0, r3, lsl #3\n"
+            "add r0, r0, r12, lsl #4\npop {r4, pc}\n" KUSER_WORD("0xffff0fa0"));
+}
+__attribute__((naked, noinline)) static int kuser_version(void)
+{
+    __asm__("ldr r3, 1f\nldr r0, [r3]\nbx lr\n" KUSER_WORD("0xffff0ffc"));
+}
+__attribute__((naked, noinline)) static unsigned kuser_named_barrier(void) { __asm__("ldr r0, 1f\nbx lr\n" KUSER_WORD("0xffff0fa0")); }
+__attribute__((naked, noinline)) static unsigned kuser_named_cmpxchg(void) { __asm__("ldr r0, 1f\nbx lr\n" KUSER_WORD("0xffff0fc0")); }
+__attribute__((naked, noinline)) static unsigned kuser_named_cmpxchg64(void) { __asm__("ldr r0, 1f\nbx lr\n" KUSER_WORD("0xffff0f60")); }
+__attribute__((naked, noinline)) static unsigned kuser_named_version(void) { __asm__("ldr r0, 1f\nbx lr\n" KUSER_WORD("0xffff0ffc")); }
+__asm__(".pushsection .text.kuser_data, \"ax\", %progbits\n.balign 4\n.hidden kuser_data\n.type kuser_data, %object\n"
+        "kuser_data: .word 0, 0xffff0fc0, 0\n.size kuser_data, 12\n.popsection\n");
+extern const unsigned kuser_data[3] __attribute__((visibility("hidden")));
+
+/* What the code's words say now: 0 the barrier's, 1 and 2 the two exchanges', 3 the version's, 4 the word that is data. */
+unsigned t_kuser_named(int which)
+{
+    switch (which) {
+    case 0: return kuser_named_barrier();
+    case 1: return kuser_named_cmpxchg();
+    case 2: return kuser_named_cmpxchg64();
+    case 3: return kuser_named_version();
+    default: return *(const volatile unsigned *)&kuser_data[1];
+    }
+}
+
+/* What each does. 0, or the negated step that failed. */
+int t_kuser(void)
+{
+    volatile int word = 7;
+    volatile long long wide = 0x700000008ll;
+    const long long was = 0x700000008ll, now = 0x900000001ll, high = 0x800000001ll, low = 0x900000002ll;
+    if (kuser_cmpxchg(7, 9, &word) != 0 || word != 9) return -1;
+    if (kuser_cmpxchg(7, 5, &word) == 0 || word != 9) return -2;
+    if (kuser_carry(9, 4, &word) != 1 || word != 4) return -3;
+    if (kuser_carry(9, 5, &word) != 0 || word != 4) return -4;
+    if (kuser_cmpxchg64(&was, &now, &wide) != 0 || wide != now) return -5;
+    if (kuser_cmpxchg64(&high, &was, &wide) == 0 || wide != now) return -6;
+    if (kuser_cmpxchg64(&low, &was, &wide) == 0 || wide != now) return -7;
+    if (kuser_barrier(1, 2, 3, 4) != 1 + 4 + 12 + 32 + 16) return -8;
+    if (kuser_version() < 5) return -9;
+    return 0;
+}
+#endif
+
 /*
  * What an app made for an Android before 7 reads of a library at its handle, the record of 32-bit bionic's linker (soinfo):
  * its name at the start, its string table at 0xac and its symbols at 0xb0, looked through up to the string table that follows

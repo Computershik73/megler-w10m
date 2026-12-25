@@ -690,6 +690,47 @@ static bool t_svc_numbered(const u8 *seg, size_t i)
     return false;
 }
 
+/*
+ * The kernel's user helpers (mg_kuser.h) as a library's code names them: by their addresses in words beside it, as GCC's
+ * linux-atomic.c does, which is in every library built for ARMv5 (armeabi) -- five words for the barrier, 43 for the
+ * exchange. Such a call is a fault on Windows, done in the kernel's place (mg_core.c): WeChat 6.6.7 made 3000 a second.
+ * A word that a load relative to pc reads is given the address of the core's own helper as the library loads (mg_stubs.S),
+ * so that the call is a call. Any other word of such a value stays, data as it may be; and a helper's address got otherwise
+ * (put together by instructions, or kept among a library's data) is the fault it was.
+ */
+static bool loaded_by_code(const u8 *seg, size_t size, size_t at)
+{
+    const mg_addr word = (mg_addr)(seg + at);
+    size_t i = at > 4104 ? at - 4104 : 0;
+    for (i += ((mg_addr)seg + i) & 1; i + 4 <= size && i <= at + 4104; i += 2) {
+        const mg_addr here = (mg_addr)(seg + i), pc = (here + 4) & ~(mg_addr)3;
+        const u16 h = mg_rd16(seg + i);
+        if ((h & 0xF800) == 0x4800 && pc + (h & 0xFFu) * 4 == word) return true;               /* LDR Rt, [pc, #imm8 * 4] */
+        if (h == 0xF8DF && pc + (mg_rd16(seg + i + 2) & 0xFFFu) == word) return true;            /* LDR.W Rt, [pc, #imm12] */
+        if (h == 0xF85F && pc - (mg_rd16(seg + i + 2) & 0xFFFu) == word) return true;            /* LDR.W Rt, [pc, #-imm12] */
+        if (!(here & 3)) {                                                                      /* ARM: LDR Rt, [pc, #+/-imm12] */
+            const u32 w = mg_rd32(seg + i);
+            if ((w & 0x0F7F0000u) != 0x051F0000u) continue;
+            if (((w & 0x00800000u) ? here + 8 + (w & 0xFFFu) : here + 8 - (w & 0xFFFu)) == word) return true;
+        }
+    }
+    return false;
+}
+
+static void patch_kuser_word(mg_lib *lib, u8 *seg, size_t size, size_t at)
+{
+    const u32 w = mg_rd32(seg + at);
+    const int which = w == 0xFFFF0FA0u   ? MG_STUB_KUSER_BARRIER
+                      : w == 0xFFFF0FC0u ? MG_STUB_KUSER_CMPXCHG
+                      : w == 0xFFFF0F60u ? MG_STUB_KUSER_CMPXCHG64
+                      : w == 0xFFFF0FFCu ? MG_STUB_KUSER_VERSION
+                                         : 0;
+    void *own = which ? mg_stub(which) : NULL;
+    if (!own || !in_code(lib, seg + at, 4) || !loaded_by_code(seg, size, at)) return;
+    mg_wr32(seg + at, (u32)(mg_addr)own);
+    lib->stats.kuser_words++;
+}
+
 static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
@@ -700,8 +741,11 @@ static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
     for (i = 2; i + 2 <= size; i += 2)
         if (mg_rd16(seg + i) == 0xDF00 && t_svc_numbered(seg, i) && in_code(lib, seg + i, 2)) patch_svc_site(lib, seg + i, true, trap);
     for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
+        const u32 w = mg_rd32(seg + i);
         bool far = false;
-        if (mg_rd32(seg + i) != 0xEF000000u || !in_code(lib, seg + i, 4)) continue;
+        /* (In the same walk, one compare more for each word.) */
+        if (w >> 8 == 0xFFFF0Fu) patch_kuser_word(lib, seg, size, i);
+        if (w != 0xEF000000u || !in_code(lib, seg + i, 4)) continue;
         if (!trap && lib->go && lead_out_svc(lib, seg + i, &far)) {
             if (far) i += 4;
             continue;
