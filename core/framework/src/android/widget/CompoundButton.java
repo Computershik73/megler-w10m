@@ -72,12 +72,15 @@ public abstract class CompoundButton extends Button implements Checkable {
         if (d != null) {
             int vg = getGravity() & Gravity.VERTICAL_GRAVITY_MASK, h = d.getIntrinsicHeight(), w = d.getIntrinsicWidth();
             int top = vg == Gravity.BOTTOM ? getHeight() - h : vg == Gravity.CENTER_VERTICAL ? (getHeight() - h) / 2 : 0;
-            int left = getPaddingLeft();
-            d.setBounds(left, top, left + w, top + h);
-            if (getScrollX() == 0 && getScrollY() == 0) d.draw(c);
-            else { c.translate(getScrollX(), getScrollY()); d.draw(c); c.translate(-getScrollX(), -getScrollY()); }
+            /* (At the view's edge, as Android's: the padding is between it and the text, which apps set for that. It took the padding along, and
+               the text stood right beside it.) */
+            d.setBounds(0, top, w, top + h);
+            if (getBackground() != null) getBackground().setHotspotBounds(0, top, w, top + h);
         }
         super.onDraw(c);
+        if (d == null) return;
+        if (getScrollX() == 0 && getScrollY() == 0) d.draw(c);
+        else { c.translate(getScrollX(), getScrollY()); d.draw(c); c.translate(-getScrollX(), -getScrollY()); }
     }
     @Override protected int[] onCreateDrawableState(int extra) { int[] s = super.onCreateDrawableState(extra + 1); if (isChecked()) mergeDrawableStates(s, CHECKED_STATE_SET); return s; }
     @Override protected void drawableStateChanged() { super.drawableStateChanged(); if (mButtonDrawable != null && mButtonDrawable.isStateful() && mButtonDrawable.setState(getDrawableState())) invalidate(); }
