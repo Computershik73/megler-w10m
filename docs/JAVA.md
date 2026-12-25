@@ -4356,6 +4356,31 @@ surface of its shape in its middle, letterboxed. The core's NDK drivers
 follow it too (docs/ARCHITECTURE.md, "Graphics"). Tested by the screen app
 ("The screen resized and turned", above).
 
+### Widgets and windows as Android 14 has them
+
+Written after Android 14's own classes, since the version after 0.1.0.989. The checks are the data app's
+(`core/tests/app/data`, a class for each), on both runtimes.
+
+- **Text.** Lines are measured and broken as Android's (`StaticLayout`); the cursor is scrolled to;
+  a double tap or the mouse chooses words; a long press opens the menu; links are found by
+  Android's patterns; Backspace takes an emoji whole (`megler/Backspace.java`).
+- **What moves by itself.** Scroll bars, fading edges, tooltips, the marquee, the items of a list that
+  come one after another, a switch's thumb. All are drawn through the Choreographer, which counts
+  a frame for them only while they move.
+- **Bars.** `ProgressBar` runs an endless animation the way its style says and stands still for a
+  drawable that moves of itself; `SeekBar`'s thumb hangs over its track by its offset; `RatingBar`
+  is its picture side by side; `LayerDrawable` keeps each layer within the paddings of those under it.
+- **Popups.** `PopupWindow` follows its anchor, goes above it where there is no room below, and
+  takes the touch outside when it has the focus. `ListPopupWindow`, `Spinner`, the menus and completing
+  fields stand on it.
+- **Windows come and go** (`megler/ViewRoot.java`, `moveWindows`): a dialog's, a menu's and a popup's
+  enter and exit animations. A window that goes is a recording of its last frame, for its views may
+  belong to somebody else already. Not animated: activities, and windows with a surface or a web
+  page in them. The flag `no-window-animations` turns it off, and so does the scale 0 in Settings.
+- **Kept with the page.** An activity made again, or come back to, has its scroll place, a list's
+  position and check marks, what a spinner and a rating bar showed, and the dialogs it had open.
+- **Shadows** have a section of their own, and so has the keyboard.
+
 ### The phone's bars
 
 A Java app's status bar and navigation bar are the phone's own, as on
@@ -6985,6 +7010,43 @@ its folder, as Android has them for a file without tags), folders as rows of
 volume (a folder of one linked into `/sdcard` is part of it), the system's
 photo picker (`PICK_IMAGES`, another provider's: the system intents, branch
 `system-pickers`).
+
+### Media files: MediaExtractor, MediaMetadataRetriever, MediaMuxer, ExifInterface
+
+Since the version after 0.1.0.989; before, these four classes were signatures alone, and an app got
+no duration, no cover, no picture of a film and no track. All of it is Java, in
+`core/framework-overlay/megler/media/`, and runs on a PC's own Java as well.
+
+- **What is read.** `Container.open` looks at a file's first bytes: MP4 and its kin (QuickTime's,
+  3GP, M4A; whole or in fragments), Matroska and WebM, Ogg (Vorbis, Opus), MP3, AAC in ADTS, WAV,
+  FLAC and AMR. MPEG transport streams are not read. `Bytes` is where they come from: a path, a
+  descriptor (a duplicate of it: the app may close its own), an app's `MediaDataSource`, a stream, an
+  address asked for by ranges.
+- **As Android gives it out.** H.264's and H.265's units are led by start codes, their parameter sets
+  are `csd-0` and `csd-1`. Plain sound is 16-bit up to 16 bits and floating point above, whatever the
+  file has; a FLAC file's samples are sound already (`audio/raw`), FLAC in another container goes
+  through the decoder. What an encoder put before the sound has times before 0, and
+  `encoder-delay`/`encoder-padding` say how much it is: `MediaCodec` leaves it out
+  (`meglerCut`, Android's SkipCutBuffer). A film's own edit list is kept only as far as its first
+  picture goes, as on Android.
+- **A film's pictures.** `MediaMetadataRetriever.getFrameAtTime` decodes with the phone's own
+  decoder from the picture one can begin with, turned as the film says; without a decoder it is
+  Windows' thumbnail, where Windows has one.
+- **Decoders in Java** (`Sounds`): `audio/raw`, G.711 (A-law and µ-law) and FLAC, which every
+  Android phone has. Android's own names (`c2.android.aac.decoder`, `OMX.google.h264.decoder`) find
+  the decoder for that type.
+- **Written.** `MediaMuxer` writes MP4 and 3GP: H.264, H.265, AV1, MPEG-4 and H.263 pictures; AAC, MP3,
+  AMR and Opus sound. WebM, Ogg and HEIF are refused as a format that is not known. There are no
+  encoders, so what is written comes out of another file.
+- **Photos' tags.** `ExifInterface` has Android 14's tags and answers: JPEG, PNG, WebP, HEIF, AVIF and
+  the raw kinds built like TIFF are read, the first three written. The changed file is written beside
+  the old one and takes its place.
+
+The data app's steps `films-read`, `film-muxed`, `sounds-read`, `sounds-decoded` and `photos-told`
+check it on both runtimes, with an MP4 the test makes itself. Beside that, 28 files made by ffmpeg were
+read on a PC and compared with ffprobe's packets one by one, FLAC's sound was the same as ffmpeg's bit for
+bit in twelve kinds of encoding, and the files `MediaMuxer` and `ExifInterface` wrote were read by ffmpeg
+and by Pillow. Raw AC-3 and FLAC in Ogg are not read.
 
 ### The contacts provider: ContactsContract
 
