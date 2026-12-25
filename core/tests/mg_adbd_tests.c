@@ -715,8 +715,9 @@ static void test_switch(const char *scratch, const mg_adb_rsa_key *k)
     CHECK(port_within(false, 1200));
     CHECK(mg_file_write_all(file, off, strlen(off)));
     CHECK(port_within(false, 1200));
+    /* (Written by another process, as Settings writes it: found at the listener's next look, every three seconds while it is off.) */
     CHECK(mg_file_write_all(file, on, strlen(on)));
-    CHECK(port_within(true, 2000));
+    CHECK(port_within(true, 5000));
     if (mg_adbd_port() > 0 && cli_connect(&c, mg_adbd_port())) {
         CHECK(cli_handshake(&c, k, false, 3000) == 1);
         mg_file_write_all(file, off, strlen(off));
@@ -726,7 +727,7 @@ static void test_switch(const char *scratch, const mg_adb_rsa_key *k)
         cli_close(&c);
     }
     CHECK(mg_file_write_all(file, on, strlen(on)));
-    CHECK(port_within(true, 2000));
+    CHECK(port_within(true, 5000));
     if (mg_adbd_port() > 0 && cli_connect(&c, mg_adbd_port())) {
         CHECK(cli_handshake(&c, k, false, 3000) == 1);
         mg_adbd_clear_keys();
