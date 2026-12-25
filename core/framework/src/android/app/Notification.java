@@ -842,6 +842,7 @@ public class Notification implements android.os.Parcelable {
             all.putAll(mN.extras);
             mN.extras = all;
             mN.creationTime = System.currentTimeMillis();
+            if (mContext != null) addFieldsFromContext(mContext, mN);
             buildUnstyled();
             if (mStyle != null) {
                 mStyle.reduceImageSizes(mContext);
@@ -1053,8 +1054,9 @@ public class Notification implements android.os.Parcelable {
             if (v instanceof android.os.Parcelable || v instanceof android.os.Parcelable[] || v instanceof android.util.SparseArray || v instanceof java.util.ArrayList) extras.remove(key);
         }
     }
-    public static void addFieldsFromContext(android.content.Context p0, android.app.Notification p1) {}
-    public static void addFieldsFromContext(android.content.pm.ApplicationInfo p0, android.app.Notification p1) {}
+    /** Whose it is: the package of the context it was built with (Android's own do it as they build and post one). */
+    public static void addFieldsFromContext(android.content.Context p0, android.app.Notification p1) { addFieldsFromContext(p0.getApplicationInfo(), p1); }
+    public static void addFieldsFromContext(android.content.pm.ApplicationInfo p0, android.app.Notification p1) { p1.extras.putParcelable(EXTRA_BUILDER_APPLICATION_INFO, p0); }
     public static boolean areActionsVisiblyDifferent(android.app.Notification p0, android.app.Notification p1) { return false; }
     public static boolean areIconsDifferent(android.app.Notification p0, android.app.Notification p1) { return false; }
     public static boolean areRemoteViewsChanged(android.app.Notification.Builder p0, android.app.Notification.Builder p1) { return false; }

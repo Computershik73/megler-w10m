@@ -443,6 +443,7 @@ void mg_compile_only_done(int result, const char *said)
 int megler_compile_progress(void) { return mg_aot_progress(); }
 void megler_compile_left(void) { mg_artvm_compile_left(); }
 bool megler_restart_asked(void) { return mg_run_restart_wanted(); }
+bool megler_notification_answer(const char *key, int what, const char *reply) { return mg_java_notified(key, what, reply); }
 void megler_sms_received(const char *from, const char *body, int64_t time_ms) { mg_java_phone_sms(from, body, time_ms); }
 void megler_call_logged(const char *number, int64_t time_ms, int type, int duration_s) { mg_java_phone_call(number, time_ms, type, duration_s); }
 void megler_pick_done(unsigned id, int status, int count, const char *const *names) { mg_java_picked(id, status, count, names); }

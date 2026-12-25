@@ -76,10 +76,11 @@ static u64 g_java_started_ns;
 
 /* The phases of an event as megler.AppRunner.deliver reads them. */
 enum { EV_DOWN = 0, EV_MOVE = 1, EV_UP = 2, EV_CANCEL = 3, EV_KEY = 4, EV_BACK = 5, EV_HOST_PAUSE = 6, EV_TEXT = 7, EV_INSETS = 8, EV_PHONE = 10, EV_SURFACE = 11,
-       EV_PICKED = 12, EV_MEMORY = 13, EV_MOUSE = 14, EV_DEVICES = 15, EV_JOY = 16, EV_REDRAW = 17 };
+       EV_PICKED = 12, EV_MEMORY = 13, EV_MOUSE = 14, EV_DEVICES = 15, EV_JOY = 16, EV_REDRAW = 17, EV_NOTIFIED = 18 };
 
 #define MAX_TEXT 512
 #define MAX_PHONE 64
+#define MAX_NOTIFIED 32
 #define MAX_PICKED 16
 
 static struct {
@@ -141,6 +142,12 @@ static struct {
      */
     char *phone[MAX_PHONE];
     int nphone;
+    /*
+     * What the user did with the app's notifications and it has not taken yet, oldest first (megler_notification_answer):
+     * "<key>\n<what>\n<reply>", as megler.Notifications reads them. One EV_NOTIFIED event each.
+     */
+    char *notified[MAX_NOTIFIED];
+    int nnotified;
     /*
      * The answers of the phone's picker and camera the app has not taken yet (megler_pick_done): "<id>\n<status>\n" and the
      * name of each file followed by '\n', as Native.pickAnswer hands them to megler.Pickers. One EV_PICKED event each.
@@ -1707,6 +1714,78 @@ N(Native_mediaSessionMetadata)
                 c->args[2].l ? text_of(c->args[2].l) : NULL, px, px ? w : 0, px ? h : 0);
 }
 
+/* pollNotified(): the oldest thing the user did with a notification and the app has not taken (J.notified), as a String[1], or null. */
+N(Native_pollNotified)
+{
+    char *item = NULL;
+    mg_jobj *a;
+    mg_lock_acquire(&J.lock);
+    if (J.nnotified) {
+        item = J.notified[0];
+        memmove(&J.notified[0], &J.notified[1], sizeof(char *) * (size_t)--J.nnotified);
+    }
+    mg_lock_release(&J.lock);
+    c->ret.l = NULL;
+    if (!item) return;
+    a = mg_dvm_new_array("[Ljava/lang/String;", 1);
+    if (a) a->u.oarr.v[0] = mg_dvm_new_string(item);
+    free(item);
+    c->ret.l = a;
+}
+
+/* notificationsAllowed(), notificationShow(...), notificationHide(key): megler_notification_host; megler.Notifications says what is shown. */
+N(Native_notificationsAllowed)
+{
+    const megler_notification_host *h = &J.config->notifications;
+    c->ret.z = h->allowed ? h->allowed(h->user) : true;
+}
+N(Native_notificationHide)
+{
+    const megler_notification_host *h = &J.config->notifications;
+    if (h->hide) h->hide(h->user, text_of(c->args[0].l));
+}
+/* An int[]'s w x h pixels, or NULL. */
+static const uint32_t *pixels_of(mg_jobj *a, i32 w, i32 h)
+{
+    if (!a || a->kind != MG_J_PRIM_ARRAY || a->u.arr.etype != 'I' || w <= 0 || h <= 0 || w > 4096 || h > 4096 || a->u.arr.len < (u32)(w * h)) return NULL;
+    return (const uint32_t *)a->u.arr.data;
+}
+N(Native_notificationShow)
+{
+    const megler_notification_host *h = &J.config->notifications;
+    megler_notification n;
+    char *buttons, *p;
+    if (!h->show) return;
+    memset(&n, 0, sizeof(n));
+    n.key = text_of(c->args[0].l);
+    n.title = text_of(c->args[1].l);
+    n.text = text_of(c->args[2].l);
+    n.sub = text_of(c->args[3].l);
+    n.how = c->args[5].i;
+    n.when_ms = c->args[6].j;
+    n.until_ms = c->args[7].j;
+    n.icon = pixels_of(c->args[8].l, c->args[9].i, c->args[10].i);
+    if (n.icon) n.icon_w = c->args[9].i, n.icon_h = c->args[10].i;
+    n.picture = pixels_of(c->args[11].l, c->args[12].i, c->args[13].i);
+    if (n.picture) n.picture_w = c->args[12].i, n.picture_h = c->args[13].i;
+    /* A button a line: "number<tab>kind<tab>title<tab>hint". */
+    buttons = mg_strdup(text_of(c->args[4].l));
+    for (p = buttons; p && *p && n.button_count < MEGLER_NOTIFICATION_BUTTONS;) {
+        megler_notification_button *b = &n.buttons[n.button_count];
+        char *end = strchr(p, '\n'), *kind = strchr(p, '\t'), *title = kind ? strchr(kind + 1, '\t') : NULL, *hint = title ? strchr(title + 1, '\t') : NULL;
+        if (!end || !hint || hint > end) break;
+        *end = *kind = *title = *hint = 0;
+        b->number = atoi(p);
+        b->kind = atoi(kind + 1);
+        b->title = title + 1;
+        b->hint = hint + 1;
+        n.button_count++;
+        p = end + 1;
+    }
+    h->show(h->user, &n);
+    free(buttons);
+}
+
 /* nightMode(), accentColor(): the phone's look as the shell told it (megler_set_theme). paletteTone(seed, palette, tone). */
 N(Native_nightMode) { c->ret.z = g_theme_night != 0; }
 N(Native_accentColor) { c->ret.i = g_theme_accent; }
@@ -2516,6 +2595,10 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "gamepadAxes", NULL, Native_gamepadAxes },
     { "megler/Native", "pollText", NULL, Native_pollText },
     { "megler/Native", "pollPhone", NULL, Native_pollPhone },
+    { "megler/Native", "pollNotified", NULL, Native_pollNotified },
+    { "megler/Native", "notificationsAllowed", NULL, Native_notificationsAllowed },
+    { "megler/Native", "notificationShow", NULL, Native_notificationShow },
+    { "megler/Native", "notificationHide", NULL, Native_notificationHide },
     { "megler/Native", "showKeyboard", NULL, Native_showKeyboard },
     { "megler/Native", "showKeyboardAgain", NULL, Native_showKeyboardAgain },
     { "megler/Native", "systemBars", NULL, Native_systemBars },
@@ -5382,6 +5465,26 @@ static void push_phone(char *item, const char *what)
     mg_info("java: %s%s", what, queued ? ", for the app" : ", and the app has not taken the ones before: dropped");
     if (queued) push_event(EV_PHONE, 0, 0, 0);
     else free(item);
+}
+
+bool mg_java_notified(const char *key, int what, const char *reply)
+{
+    char *item;
+    bool queued = false;
+    if (!java_runs()) {
+        mg_info("java: a notification was answered (%d) while no Java app runs", what);
+        return false;
+    }
+    item = mg_sprintf("%s\n%d\n%s", key ? key : "", what, reply ? reply : "");
+    mg_lock_acquire(&J.lock);
+    if (J.nnotified < MAX_NOTIFIED) {
+        J.notified[J.nnotified++] = item;
+        queued = true;
+    }
+    mg_lock_release(&J.lock);
+    if (queued) push_event(EV_NOTIFIED, 0, 0, 0);
+    else free(item);
+    return queued;
 }
 
 /* A line of an item may not hold the line end that ends it. */

@@ -7153,6 +7153,66 @@ kept, Messenger's copy through the getters), `notification-channel-copy`
 and `notification-channels-kept`: what the first run made, the second finds,
 a silent channel's sound and attributes still null, a deleted one deleted.
 
+### Notifications
+
+`NotificationManager.notify` wrote a line in the log and no more: a messenger
+that ran on minimized got its messages, and its user heard of none. Now a
+notification is kept as Android's system keeps it and shown as a toast of
+Windows' (`megler.Notifications`, `megler_notification_host` in
+`core/include/megler.h`, the shell's `player/NotificationHost.cpp`).
+
+Kept: a copy of it as it was posted, under its tag and id, until it is canceled,
+put away or its time is over (`setTimeoutAfter`); `getActiveNotifications` gives
+copies back. One without a channel is not taken from an app made for Android 8 or
+later, nor one in a blocked channel or group; `cancel` and `cancelAll` leave a
+foreground service's, which goes with the foreground (`stopForeground`) or the
+service; canceling a group's summary takes its messages along; fifty at once.
+
+Shown, as a toast of the package the app runs in (an app's own package has its
+name and icon at the toast's head; one Megler plays has its name under the
+text): the title, the text opened (`BigTextStyle`, `InboxStyle`'s lines, the last
+three messages of a `MessagingStyle`), the subtext, the large icon or the last
+sender's portrait, a `BigPictureStyle`'s picture, and up to five buttons, a field
+for the words where one takes a reply. A channel without a sound gives a toast
+without one; one of low importance shows no banner and waits in the action
+centre, and so does one that asks to alert once and is there already, one whose
+group alerts for it, and any below high importance while the app is in front.
+
+Not shown, as Windows' toasts are no status bar: what says only that something
+runs (a foreground service's, an ongoing one, one with a progress bar), unless
+it is a call that comes in or an alarm that rings (a full screen intent with
+the category `call` or `alarm`: the toast stays and rings); a player's, which the
+system's media controls show; a group's summary while the group's messages are
+there; one without words. The log says of each that it was shown or why not, and
+never its words.
+
+What the user does goes back (`megler_notification_answer`): a toast pressed
+brings the app's window to the front and sends its content intent once the app
+is back, and takes it away where it is `setAutoCancel`; a button sends its
+intent, through a background task in the app's own process where it opens no
+page; a reply comes in the intent's `RemoteInput` results; one put away while
+it is a banner sends its delete intent. Where the app has ended meanwhile, a toast
+it left behind starts it and opens the page the notification was for: that
+intent is kept beside it in the app's data folder (`.megler_notifications`, a
+week at most), since here it goes with the process; its buttons do nothing then.
+`areNotificationsEnabled` is Windows' own switch for the package (Settings,
+System, Notifications & actions), and an app that opens Android's page of its
+notifications or of a channel (`APP_NOTIFICATION_SETTINGS`,
+`CHANNEL_NOTIFICATION_SETTINGS`) opens that one. The flag `no-notifications`
+keeps them from Windows, to compare.
+
+Not there: those of Google Play services in the app's process, which on Android are
+another app's (the log says one came: a notification has the package of the
+context it was built with, `EXTRA_BUILDER_APPLICATION_INFO`); a sound of the
+channel's own; pictures and buttons of a view of the app's own making
+(`RemoteViews`); bubbles; a notification listener (`NotificationListenerService`),
+which would need the other apps' notifications.
+
+The data app checks it with a phone of the test's own that does what a user
+would (`notices`): what is kept, what the phone is given, word by word, and what
+is not, and what the app hears of a press, a button, a reply, one put away and
+one whose time is over.
+
 ### Pictures decoded piece by piece
 
 `BitmapRegionDecoder` is how an app shows a picture too large to be held whole:

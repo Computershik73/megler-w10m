@@ -1997,6 +1997,58 @@ typedef struct megler_media_session_host {
 } megler_media_session_host;
 
 /*
+ * A Java app's notifications (android.app.NotificationManager), for the phone to show as its own: Windows' toasts and its
+ * action centre. The framework keeps them as Android's system does and decides which of them are for the user to see, and how
+ * (megler.Notifications); the host shows those, and says what the user did with them (megler_notification_answer).
+ *   allowed   Whether the user lets the phone show the app's notifications (Windows' settings), which is what the app is told
+ *             (NotificationManager.areNotificationsEnabled).
+ *   show      One to show, or to put in the place of the one shown with the same key. All of it is the call's: copied, or gone.
+ *   hide      The one with this key taken away, if it is still there.
+ * All of them come on the app's threads and must return at once. Left NULL, the app runs and its notifications are only kept.
+ * The words are the user's: they belong in no log.
+ */
+enum {
+    MEGLER_NOTIFICATION_QUIET = 1,  /* no banner and no sound: it is there to be found */
+    MEGLER_NOTIFICATION_SILENT = 2, /* a banner without a sound */
+    MEGLER_NOTIFICATION_CALL = 4,   /* a call comes in: it stays and rings until it is answered or taken away */
+    MEGLER_NOTIFICATION_ALARM = 8,  /* an alarm rings */
+    MEGLER_NOTIFICATION_ROUND = 16  /* its icon is somebody's portrait, shown round */
+};
+/* What a button does: opens one of the app's pages (its window is to come to the front); acts without it; or takes words first. */
+enum { MEGLER_NOTIFICATION_OPENS = 0, MEGLER_NOTIFICATION_ACTS = 1, MEGLER_NOTIFICATION_REPLIES = 2 };
+enum { MEGLER_NOTIFICATION_BUTTONS = 5 };
+typedef struct megler_notification_button {
+    int number;                     /* megler_notification_answer's `what` for it */
+    int kind;                       /* MEGLER_NOTIFICATION_OPENS, _ACTS or _REPLIES */
+    const char *title, *hint;       /* what it says; what the field for the words says (or "") */
+} megler_notification_button;
+typedef struct megler_notification {
+    const char *key;                /* sixteen digits, its name in every call */
+    const char *title, *text, *sub; /* UTF-8, "" for none; `text` may have several lines; `sub` stands apart (an account, a chat) */
+    int how;                        /* MEGLER_NOTIFICATION_* */
+    long long when_ms, until_ms;    /* when what it tells of was, and when it goes by itself: ms since 1970 (UTC), 0 for neither */
+    const uint32_t *icon, *picture; /* 0xAARRGGBB, row by row, or NULL */
+    int icon_w, icon_h, picture_w, picture_h;
+    int button_count;
+    megler_notification_button buttons[MEGLER_NOTIFICATION_BUTTONS];
+} megler_notification;
+typedef struct megler_notification_host {
+    void *user;
+    bool (MEGLER_CB *allowed)(void *user);
+    void (MEGLER_CB *show)(void *user, const megler_notification *n);
+    void (MEGLER_CB *hide)(void *user, const char *key);
+} megler_notification_host;
+/*
+ * The user pressed the notification itself (`what` MEGLER_NOTIFICATION_PRESSED), put it away (_PUT_AWAY), or pressed the button
+ * of that number, with the words typed for it (`reply`, else NULL). The app does what it asked for on its main thread: starts its
+ * page, once its window is back if it is hidden, or its receiver. False when no Java app runs: one that is started because its
+ * notification was pressed has its page opened by megler_start_activity, given MEGLER_NOTIFICATION_PREFIX and the key.
+ */
+enum { MEGLER_NOTIFICATION_PRESSED = -1, MEGLER_NOTIFICATION_PUT_AWAY = -2 };
+#define MEGLER_NOTIFICATION_PREFIX "megler.notification:"
+MEGLER_API bool megler_notification_answer(const char *key, int what, const char *reply);
+
+/*
  * The phone's location, for a Java app's android.location.LocationManager.
  *
  * A fix is where the phone was and when: degrees on WGS 84, metres, metres a second, degrees clockwise from north, and the time
@@ -2579,6 +2631,8 @@ typedef struct megler_run_config {
     megler_display_host display;
     /* What a Java app's media session says it plays (see megler_media_session_host). May be left NULL. */
     megler_media_session_host media_session;
+    /* A Java app's notifications (see megler_notification_host). May be left NULL. */
+    megler_notification_host notifications;
     /* What a Java app asks of the phone beyond its window: links, sharing, installing, other apps (see megler_system_host). May be left NULL. */
     megler_system_host system;
     /*

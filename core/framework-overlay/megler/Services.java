@@ -195,6 +195,7 @@ public final class Services {
             for (Binding b : was.values()) if (b.bound) unbound(s, b);
         }
         s.onDestroy();
+        s.meglerEnded();
         changed();
     }
     /** Service.stopSelfResult: true when the service stops, false when a later start keeps it or it is not running. */

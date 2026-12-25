@@ -1213,6 +1213,53 @@ static MEGLER_CB void media_metadata(void *user, const char *title, const char *
     media_heard(t);
 }
 
+/*
+ * The phone's notifications as the app has them shown (megler_notification_host): a line in the log for each, and what a user
+ * does with it as the words under its title ask (Notices.java): "press", "away", "button <number>", "reply <number> <words>".
+ */
+static struct { char key[20], title[40]; } g_notices[32];
+static int g_nnotices;
+static mg_lock g_notices_lock = MG_LOCK_INIT;
+static MEGLER_CB bool notices_allowed(void *user) { (void)user; return true; }
+static MEGLER_CB void notices_show(void *user, const megler_notification *n)
+{
+    char buttons[300] = "", text[200], *p;
+    int i;
+    (void)user;
+    for (i = 0; i < n->button_count; i++) {
+        const size_t at = strlen(buttons);
+        snprintf(buttons + at, sizeof(buttons) - at, " %d/%d/%s/%s", n->buttons[i].number, n->buttons[i].kind, n->buttons[i].title, n->buttons[i].hint);
+    }
+    mg_strlcpy(text, n->text, sizeof(text));
+    for (p = text; *p; p++)
+        if (*p == '\n') *p = '|';
+    mg_info("phone: shows %s how=%d text=%s sub=%s icon=%dx%d/%08x picture=%dx%d until=%d buttons:%s.", n->title, n->how, text, n->sub, n->icon_w, n->icon_h,
+            n->icon ? (unsigned)n->icon[0] : 0u, n->picture_w, n->picture_h, n->until_ms != 0, buttons);
+    mg_lock_acquire(&g_notices_lock);
+    for (i = 0; i < g_nnotices && strcmp(g_notices[i].key, n->key); i++) {}
+    if (i < (int)MG_COUNT(g_notices)) {
+        mg_strlcpy(g_notices[i].key, n->key, sizeof(g_notices[i].key));
+        mg_strlcpy(g_notices[i].title, n->title, sizeof(g_notices[i].title));
+        if (i == g_nnotices) g_nnotices++;
+    }
+    mg_lock_release(&g_notices_lock);
+    if (!strcmp(n->sub, "press")) CHECK(megler_notification_answer(n->key, MEGLER_NOTIFICATION_PRESSED, NULL));
+    else if (!strcmp(n->sub, "away")) CHECK(megler_notification_answer(n->key, MEGLER_NOTIFICATION_PUT_AWAY, NULL));
+    else if (!strncmp(n->sub, "button ", 7)) CHECK(megler_notification_answer(n->key, atoi(n->sub + 7), NULL));
+    else if (!strncmp(n->sub, "reply ", 6)) CHECK(megler_notification_answer(n->key, atoi(n->sub + 6), strchr(n->sub + 6, ' ') + 1));
+}
+static MEGLER_CB void notices_hide(void *user, const char *key)
+{
+    char title[40] = "nothing it showed";
+    int i;
+    (void)user;
+    mg_lock_acquire(&g_notices_lock);
+    for (i = 0; i < g_nnotices; i++)
+        if (!strcmp(g_notices[i].key, key)) mg_strlcpy(title, g_notices[i].title, sizeof(title));
+    mg_lock_release(&g_notices_lock);
+    mg_info("phone: takes away %s.", title);
+}
+
 /* What the app asked of the phone (megler_system_host): "launch=com.example.other/com.example.other.Main;install=Viewed.apk;". */
 static char g_system_heard[512];
 /* The launches of the apps the data app's links went to (links_requests), apart from what system_requests checks. */
@@ -2286,6 +2333,10 @@ static bool start(const char *apk, const char *android_root)
     cfg.media_session.state = media_state;
     cfg.media_session.metadata = media_metadata;
     g_media_heard[0] = 0;
+    cfg.notifications.allowed = notices_allowed;
+    cfg.notifications.show = notices_show;
+    cfg.notifications.hide = notices_hide;
+    g_nnotices = 0;
     cfg.system.install_apk = system_install;
     /* (The data app's second run has a shell that takes no folder, as Megler's was up to 0.1.0.971 and other shells are.) */
     cfg.system.install_folder = g_data_app && !(g_script_count && !strcmp(g_script[0], "run:2")) ? system_install_folder : NULL;
@@ -5401,6 +5452,53 @@ static void battery_changes(bool on_battery)
 }
 
 /*
+ * The app's notifications (Notices.java): what the phone was given of them -- the words, the pictures, the buttons, how --, what it
+ * was not (what only says that something runs, a group's summary beside the group's messages, one of no channel, one of a blocked
+ * one), what was taken away, and that the app heard what the user did. The first run leaves one, which is pressed in the second, as
+ * the shell says it of a notification whose app had ended: its page is opened with all it was given.
+ */
+static void notifications_shown(int run)
+{
+    static char left[20];
+    static const char *const shown[] = {
+        "phone: shows Anna how=0 text=Hi sub=reply 2 Hello there icon=8x8/ffff0000 picture=0x0 until=0 buttons: 0/1/Read/ 1/0/Open/ 2/2/Reply/Your words.",
+        "phone: shows Pressed how=0 text=goes sub=press icon=0x0/00000000 picture=0x0 until=0 buttons:.",
+        "phone: shows Button how=0 text=stays sub=button 0 icon=0x0/00000000 picture=0x0 until=0 buttons: 0/1/Do/.",
+        "phone: shows News how=1 text=low ", "phone: shows Usual how=1 text=in front ", "phone: shows Mute how=2 text=no sound ",
+        "phone: shows First how=0 text=of two ", "phone: shows Second how=0 text=of two ", "phone: shows Alone how=0 text=a summary of nothing ",
+        "phone: shows Trip: Boris how=16 text=Anna: Hi|Boris: Where to? ", "phone: shows Short how=0 text=lived sub= icon=0x0/00000000 picture=0x0 until=1 ",
+        "phone: shows Once how=0 text=one ", "phone: shows Once how=1 text=two ",
+        "phone: takes away Short.", "phone: takes away First.", "phone: takes away Second.", "phone: takes away Mute.", "phone: takes away Alone."
+    };
+    static const char *const not_shown[] = { "phone: shows Running", "phone: shows Load", "phone: shows Nowhere", "phone: shows Off", "phone: shows Guest", "phone: shows Two messages", "phone: takes away Pressed", "phone: takes away nothing" };
+    size_t i;
+    CHECK(wait_line("I/DataTest: notices ok", 0, 90) >= 0);
+    for (i = 0; i < MG_COUNT(shown) + MG_COUNT(not_shown); i++) {
+        const bool wanted = i < MG_COUNT(shown);
+        const char *line = wanted ? shown[i] : not_shown[i - MG_COUNT(shown)];
+        g_checks++;
+        if ((find_line(line, 0) >= 0) == wanted) continue;
+        g_failed++;
+        say("  FAIL: the phone was %sgiven \"%s\"", wanted ? "not " : "", line);
+    }
+    /* (What says the same again and makes no sound is not shown again.) */
+    CHECK(count_lines("phone: shows Once how=1 text=two ") == count_lines("phone: shows Once how=0 text=one "));
+    if (run == 1) {
+        CHECK(wait_line("phone: shows Left how=0 text=for the next run ", 0, 30) >= 0);
+        left[0] = 0;
+        for (i = 0; i < (size_t)g_nnotices; i++)
+            if (!strcmp(g_notices[i].title, "Left")) mg_strlcpy(left, g_notices[i].key, sizeof(left));
+        CHECK(strlen(left) == 16);
+    } else if (left[0]) {
+        char request[64];
+        CHECK(find_line("phone: shows Left", 0) < 0);
+        snprintf(request, sizeof(request), "%s%s", MEGLER_NOTIFICATION_PREFIX, left);
+        megler_start_activity(request);
+        CHECK(wait_line("I/DataTest: page-of-notice word=kept words=[a, b] at=Point(3, 4) data=talk:7", 0, 30) >= 0);
+    }
+}
+
+/*
  * The phone's text messages and calls, given as the shell gives them (megler_sms_received, megler_call_logged; megler.Phone):
  * a message from a number is SMS_RECEIVED, its sender, time and text read back from its PDU, and in content://sms/inbox; a
  * longer one from a sender with a name, in Russian and holding the app-specific SMS token, comes in two parts and sends the
@@ -6526,7 +6624,7 @@ static int run_data(void)
        and at the second's what the first left -- shared-1, rules-1-parent, rules-1-conversation and kept, and three it deleted
        (rules-1-a and rules-1-a2 with their group, kept-deleted), the group kept-group -- said once as they are read; neither
        run failed to read or write them. */
-    if (run == 2) CHECK(find_line("I/Megler: notification channels: 4 kept from the app's last run and 3 deleted, 1 group", 0) >= 0);
+    if (run == 2) CHECK(find_line("I/Megler: notification channels: 4 kept from the app's last run and 8 deleted, 1 group", 0) >= 0);
     else CHECK(find_line("I/Megler: notification channels: ", 0) < 0);
     CHECK(count_lines("I/Megler: notification channels: ") <= 1 && find_line("W/Megler: notification channels: ", 0) < 0);
     /*
@@ -6950,6 +7048,7 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: part-asked ok", 0, 90) >= 0);
     /* What is told later and elsewhere: how the phone is held, what is done to files, what a provider answers (Heard.java). */
     CHECK(wait_line("I/DataTest: heard-of ok", 0, 90) >= 0);
+    notifications_shown(run);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
     CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"
                                            : "I/DataTest: battery is level=100/100 status=5 plugged=1 health=2 voltage=4200 temperature=250 present=true technology=Li-ion capacity=100 charging=true",

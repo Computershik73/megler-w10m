@@ -86,6 +86,7 @@ final class Heard {
                 sHeld = null;
                 sFiles = null;
                 dir.delete();
+                Notices.start(a);
             }
         });
     }

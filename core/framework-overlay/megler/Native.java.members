@@ -147,6 +147,15 @@
      * is released or made inactive (megler.h, megler_media_session_host). android.media.session.MediaSession says it.
      */
     public static native void mediaSessionState(int state, long actions);
+    /** The app's notifications (megler_notification_host, core/src/drivers/mg_java.c), for megler.Notifications: whether the phone
+     *  shows them (true where the shell has none to ask); one shown, or in the place of the one with its key -- its words, its
+     *  buttons a line each ("number<tab>kind<tab>title<tab>hint"), how (megler.h, MEGLER_NOTIFICATION_*), when it came and when it goes
+     *  in ms since 1970 (0 for neither), its two pictures (ARGB) or null --; one taken away; and what the user did, "key\nwhat\nreply". */
+    public static native boolean notificationsAllowed();
+    public static native void notificationShow(String key, String title, String text, String sub, String buttons, int how, long when, long until,
+        int[] icon, int iconWidth, int iconHeight, int[] picture, int pictureWidth, int pictureHeight);
+    public static native void notificationHide(String key);
+    public static native String[] pollNotified();
     /** The phone's accent colour, ARGB, or 0 when the shell told none (megler_set_theme): the platform's accent, Material You's seed. */
     public static native int accentColor();
     /**

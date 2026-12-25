@@ -44,6 +44,8 @@ const struct mg_zip *mg_java_apk(int number);
  * the surface it covers. From any thread; queued for the app's main thread. Nothing happens when no Java app runs.
  */
 void mg_java_text(const char *utf8);
+/* megler_notification_answer: queued for the app's main thread (megler.Notifications, Native.pollNotified); false when no Java app runs. */
+bool mg_java_notified(const char *key, int what, const char *reply);
 /* megler_sms_received, megler_call_logged: queued for the app's main thread (megler.Phone, Native.pollPhone). */
 void mg_java_phone_sms(const char *from, const char *body, i64 time_ms);
 void mg_java_phone_call(const char *number, i64 time_ms, int type, int duration_s);

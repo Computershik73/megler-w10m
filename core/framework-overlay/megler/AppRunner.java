@@ -878,8 +878,8 @@ public final class AppRunner {
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
         if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
-        // (a channel another app's process made to this one: megler.Ipc)
-        if (Ipc.requested(request)) return;
+        // (a channel another app's process made to this one: megler.Ipc; a notification of an earlier run of the app)
+        if (Ipc.requested(request) || Notifications.requested(request)) return;
         Intent i = requested(request);
         if (i == null) return;
         AppResults.requested(i.getComponent().getClassName());
@@ -915,7 +915,7 @@ public final class AppRunner {
     public static boolean startedInBackground() { return sBackground; }
 
     private static boolean relayed(String request) {
-        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER);
+        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER) || request.startsWith(Notifications.MARKER);
     }
     private static Manifest.Component askedFor(String request) {
         int at = request.indexOf('~');
@@ -1092,6 +1092,14 @@ public final class AppRunner {
         if ("android.settings.LOCATION_SOURCE_SETTINGS".equals(action)) {
             android.util.Log.d("Megler", "startActivity " + i + " -> Windows' location settings (ms-settings:privacy-location)");
             Native.openUrl("ms-settings:privacy-location");
+            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
+            return;
+        }
+        // The app's own page of its notifications, or of one channel of them: Windows' page of them, where the package the app runs in
+        // has its switch (megler.Notifications).
+        if ("android.settings.APP_NOTIFICATION_SETTINGS".equals(action) || "android.settings.CHANNEL_NOTIFICATION_SETTINGS".equals(action)) {
+            android.util.Log.d("Megler", "startActivity " + action + " -> Windows' settings of notifications (ms-settings:notifications)");
+            Native.openUrl("ms-settings:notifications");
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
@@ -1401,6 +1409,7 @@ public final class AppRunner {
                 if (phase == 15) { android.view.InputDevice.meglerDevicesChanged(); continue; }
                 if (phase == 16) { PhoneSettings.input(); joystick(id); continue; }
                 if (phase == 17) { ViewRoot.redrawEverything("the shell asked"); continue; }
+                if (phase == 18) { Notifications.deliver(); continue; }
                 if (phase == 4) {
                     PhoneSettings.input();
                     key(id, ev[3 + 4 * k], ev[4 + 4 * k]);
@@ -1848,6 +1857,8 @@ public final class AppRunner {
         }
         if (!a.meglerStarted()) { a.meglerRestart(); a.meglerStart(); }
         if (!a.isResumedMegler()) a.meglerResume();
+        // (A notification pressed while the window was hidden: its page.)
+        Notifications.resumed();
     }
     /** The fingers on the screen now, in screen pixels (x, y pairs into `out`): how many (Show taps, megler.ViewRoot). */
     static int touchesNow(float[] out) {
