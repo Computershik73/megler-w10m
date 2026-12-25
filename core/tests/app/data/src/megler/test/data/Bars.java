@@ -445,6 +445,7 @@ final class Bars {
                     is(bad, "none works unseen", "false false false", turning.isAnimating() + " " + ((Animatable) vector.getIndeterminateDrawable()).isRunning() + " " + ((Animatable) plain.getIndeterminateDrawable()).isRunning());
                     d.dismiss();
                     Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+                    Alerts.start(a);
                 }, 700);
             }, 1800);
         });
