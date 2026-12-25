@@ -1637,6 +1637,64 @@ patch('runtime/oat_file_assistant.cc', [
 patch('runtime/jit/jit.cc', [
     ('jitlibrary', '''      kIsDebugBuild ? "libartd-compiler.so" : "libart-compiler.so", RTLD_NOW);''',
      '''      "libdex2oat.so", RTLD_NOW);  // MEGLER: jitlibrary''', 'replace'),
+    # And it is loaded as the first method is to be compiled, on the JIT's own thread, not by the app's main thread as the
+    # runtime is made: its 3.5 MB of code are mapped, relocated and looked through, some 0.1 s of every app's start on an HP
+    # Elite x3, whether or not anything is left to the JIT once the app is compiled ahead of time. Where it cannot be loaded,
+    # said once, nothing is compiled, as before.
+    ('lazycompiler', '''  if (jit_compiler_handle_ == nullptr && !LoadCompiler(error_msg)) {
+    return nullptr;
+  }
+''', '''  // MEGLER: lazycompiler (the compiler is loaded by MeglerCompilerReady)
+''', 'replace'),
+    ('lazycompilerready', '''bool Jit::CompileMethod(ArtMethod* method, Thread* self, bool osr) {
+  DCHECK(Runtime::Current()->UseJitCompilation());
+''', '''bool Jit::MeglerCompilerReady() {  // MEGLER: lazycompilerready
+  static std::mutex lock;
+  static bool refused = false;
+  if (LIKELY(__atomic_load_n(&jit_compiler_handle_, __ATOMIC_ACQUIRE) != nullptr)) {
+    return true;
+  }
+  std::lock_guard<std::mutex> g(lock);
+  if (jit_compiler_handle_ == nullptr && !refused) {
+    std::string error_msg;
+    if (!LoadCompiler(&error_msg)) {
+      refused = true;
+      LOG(WARNING) << "JIT: nothing is compiled: " << error_msg;
+    }
+  }
+  return jit_compiler_handle_ != nullptr;
+}
+
+bool Jit::CompileMethod(ArtMethod* method, Thread* self, bool osr) {
+  DCHECK(Runtime::Current()->UseJitCompilation());
+  if (!MeglerCompilerReady()) {
+    return false;
+  }
+''', 'replace'),
+    # (Before the task has the mutator lock: a collection does not wait for the library.)
+    ('lazycompilertask', '''  void Run(Thread* self) OVERRIDE {
+    ScopedObjectAccess soa(self);
+    if (kind_ == kCompile) {
+''', '''  void Run(Thread* self) OVERRIDE {
+    if (kind_ != kAllocateProfile) {
+      Jit::MeglerCompilerReady();  // MEGLER: lazycompilertask
+    }
+    ScopedObjectAccess soa(self);
+    if (kind_ == kCompile) {
+''', 'replace'),
+    ('lazycompilerinclude', '''#include <dlfcn.h>
+''', '''#include <dlfcn.h>
+#include <mutex>  // MEGLER: lazycompilerinclude
+''', 'replace'),
+])
+patch('runtime/jit/jit.h', [
+    ('lazycompilerdecl', '''  static bool LoadCompilerLibrary(std::string* error_msg);
+''', '''  static bool LoadCompilerLibrary(std::string* error_msg);
+
+  // MEGLER: lazycompilerdecl
+  // Whether there is a compiler: its library is loaded by the first who asks, the JIT's thread as a method is to be compiled.
+  static bool MeglerCompilerReady();
+''', 'replace'),
 ])
 # What ART compiles for ARM -- the boot image, the framework's odex, the apps' code and the JIT's -- checks null and the
 # stack's end ART's own implicit way, as on Android: the object's first access, and a load 16 KB below sp at a frame's entry
