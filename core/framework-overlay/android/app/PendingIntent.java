@@ -41,6 +41,10 @@ public final class PendingIntent implements android.os.Parcelable {
         return p;
     }
     public android.os.IBinder meglerRemoteSender() { return mRemote; }
+    /* (One asked for again is the same object here; another process's is by what sends it.) */
+    @Override public boolean equals(Object o) { return this == o || o instanceof PendingIntent && mRemote != null && mRemote.equals(((PendingIntent) o).mRemote); }
+    @Override public int hashCode() { return mRemote != null ? mRemote.hashCode() : System.identityHashCode(this); }
+    @Override public String toString() { return "PendingIntent{" + Integer.toHexString(System.identityHashCode(this)) + ": " + mCreator + " " + (mKind == 0 ? "startActivity" : mKind == 1 ? "broadcastIntent" : "startService") + "}"; }
     public int meglerKind() { return mKind; }
     public int meglerRequest() { return mRequest; }
     public int meglerFlags() { return mFlags; }

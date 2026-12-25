@@ -18862,6 +18862,7 @@ public class Main extends Activity {
         step("switch-slides", () -> (detail = Bars.switches(this)).isEmpty());
         step("page-kept", () -> (detail = Kept.all(this)).isEmpty());
         step("pictures-told", () -> (detail = Bars.told(this)).isEmpty());
+        step("values-equal", () -> (detail = Values.all(this)).isEmpty());
     }
 
     /*

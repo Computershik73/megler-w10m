@@ -1036,6 +1036,18 @@ public class Resources {
         private final java.util.ArrayList<int[]> mApplied = new java.util.ArrayList<>();
         Theme() {}
         public Resources getResources() { return Resources.this; }
+        /* (The same styles put on the same resources in the same order.) */
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Theme) || ((Theme) o).getResources() != getResources() || ((Theme) o).mKey != mKey) return false;
+            final java.util.ArrayList<int[]> a, b;
+            synchronized (this) { a = new java.util.ArrayList<>(mApplied); }
+            synchronized (o) { b = new java.util.ArrayList<>(((Theme) o).mApplied); }
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); i++) if (!java.util.Arrays.equals(a.get(i), b.get(i))) return false;
+            return true;
+        }
+        @Override public int hashCode() { return mKey; }
         public void applyStyle(int resId, boolean force) {
             if (resId == 0) return;
             Bag b = meglerBag(resId);

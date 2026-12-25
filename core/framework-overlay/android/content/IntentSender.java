@@ -14,6 +14,8 @@ public class IntentSender implements android.os.Parcelable {
     public static IntentSender meglerOf(android.app.PendingIntent p) { IntentSender s = new IntentSender(); s.meglerPending = p; return s; }
     /** The PendingIntent this sends, when one gave it (Activity.startIntentSenderForResult starts its activity). */
     public android.app.PendingIntent meglerPending() { return meglerPending; }
+    @Override public boolean equals(Object o) { return this == o || o instanceof IntentSender && meglerPending != null && meglerPending.equals(((IntentSender) o).meglerPending); }
+    @Override public int hashCode() { return meglerPending != null ? meglerPending.hashCode() : System.identityHashCode(this); }
     public void sendIntent(Context c, int code, Intent i, OnFinished f, android.os.Handler h) throws SendIntentException { sendIntent(c, code, i, f, h, null, null); }
     public void sendIntent(Context c, int code, Intent i, OnFinished f, android.os.Handler h, String requiredPermission) throws SendIntentException {
         sendIntent(c, code, i, f, h, requiredPermission, null);

@@ -27,6 +27,13 @@ public class RoundRectShape extends RectShape {
     }
 
     @Override public void draw(Canvas c, Paint p) { c.drawPath(mPath, p); }
+    @Override public boolean equals(Object o) {
+        if (this == o) return true;
+        if (!super.equals(o)) return false;
+        final RoundRectShape r = (RoundRectShape) o;
+        return java.util.Arrays.equals(mOuterRadii, r.mOuterRadii) && java.util.Objects.equals(mInset, r.mInset) && java.util.Arrays.equals(mInnerRadii, r.mInnerRadii) && java.util.Objects.equals(mInnerRect, r.mInnerRect);
+    }
+    @Override public int hashCode() { return 31 * (31 * java.util.Objects.hash(super.hashCode(), mInset, mInnerRect) + java.util.Arrays.hashCode(mOuterRadii)) + java.util.Arrays.hashCode(mInnerRadii); }
 
     @Override public void getOutline(Outline outline) {
         if (mInnerRect != null) return; // an inset, which may be a hole: no outline (Android's)
