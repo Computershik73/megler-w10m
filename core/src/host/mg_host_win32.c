@@ -832,6 +832,8 @@ static DWORD copy_prot(int prot) { return prot == MG_PROT_RW ? PAGE_WRITECOPY : 
 
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
+    /* (To VirtualAlloc null is no page but "wherever there is room": it reserved a new one and said it had committed this.) */
+    if (!p) return false;
     /* An executable commit is never allowed: commit writable, flip later. */
     if (prot == MG_PROT_RX) prot = MG_PROT_RW;
     if (valloc(p, size, MEM_COMMIT, prot_of(prot)) != NULL || by_allocation(p, size, commit_one, prot_of(prot), true)) return true;

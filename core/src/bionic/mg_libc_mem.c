@@ -842,14 +842,24 @@ u32 mg_g_malloc_gaps(u32 *blocks)
  * once more as its object goes; SQLite looks into what was the handle, finds that it is none and says SQLITE_MISUSE -- on
  * Android; here, as soon as a message was sent, "access violation in libkv_storage.so" (report #347). So a page of the
  * heap's that is not there, in a megabyte in which a block of the app's was freed, is committed again when it is read, zero
- * (fix_fault_kind). The heap commits it itself as it needs it, there or not. The megabytes by their numbers, a place each.
+ * (fix_fault_kind). The heap commits it itself as it needs it, there or not. The megabytes by their numbers and one more, a
+ * place each: 0 is none. (By their numbers alone the first megabyte was in every empty table: a read through null had "its
+ * page" committed, which at null is a page anywhere Windows likes, and was run again, and so on until no address was left --
+ * and ART reads through null wherever compiled code meets a null reference. TikTok Lite did not start on 994, on an HP Elite
+ * x3, and Facebook had 117 MB in one piece where it had 868.)
  */
 static u32 g_freed_mb[4096];
 static volatile i32 g_freed_reads;
 static void freed_at(const void *p)
 {
     const u32 mb = (u32)((mg_addr)p >> 20);
-    if (g_freed_mb[mb & 4095] != mb) g_freed_mb[mb & 4095] = mb;
+    if (g_freed_mb[mb & 4095] != mb + 1) g_freed_mb[mb & 4095] = mb + 1;
+}
+static bool freed_near(mg_addr at)
+{
+    const u32 mb = (u32)(at >> 20);
+    /* (Below 64 KB nothing is ever anybody's: a null pointer, and what is read a little past one.) */
+    return at >= 0x10000 && g_freed_mb[mb & 4095] == mb + 1;
 }
 u32 mg_g_malloc_freed_reads(void) { return (u32)g_freed_reads; }
 
@@ -5153,8 +5163,7 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
             return true;
         }
         /* A page of the heap's, in which the app has freed a block and reads it again (g_freed_mb). */
-        if (!write && !r && g_freed_mb[(u32)(address >> 20) & 4095] == (u32)(address >> 20) && mg_mem_page_state(page, &committed, &prot) && !committed &&
-            mg_mem_commit(page, MG_PAGE, MG_PROT_RW)) {
+        if (!write && !r && freed_near(address) && mg_mem_page_state(page, &committed, &prot) && !committed && mg_mem_commit(page, MG_PAGE, MG_PROT_RW)) {
             if (mg_atomic_add(&g_freed_reads, 1) <= 8) {
                 const char *lib = NULL;
                 const void *base = NULL, *sym = NULL;

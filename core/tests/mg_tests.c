@@ -4273,7 +4273,13 @@ static void test_mmap_census_names(void)
  * there hold what is put into them, calloc's zeros. Whether it gives any back is the heap's to decide (after the rest of
  * the core's tests it gave none): a page in the middle of a freed block, where the heap keeps nothing of its own, is then taken
  * out by the test as the heap takes one.
+ *
+ * And a read through null is no such block's, whatever was freed: nothing is made for it, and it is left to who looks for it
+ * (ART's compiled code reads through null references on purpose). On 994 a page was made anywhere for each, a read after the
+ * other, until the addresses were gone.
  */
+bool mg_mmap_fix_fault(mg_addr address, bool write, bool exec, mg_addr pc);
+
 static void test_malloc_freed_read(void)
 {
     typedef void *(*malloc_fn)(size_t);
@@ -4289,6 +4295,16 @@ static void test_malloc_freed_read(void)
     say("malloc: blocks read after they were freed, as on Android, where their pages stay");
     CHECK(malloc_ && calloc_ && free_);
     if (!malloc_ || !calloc_ || !free_) return;
+    {
+        static const mg_addr nulls[] = { 0, 4, 0x10, 0xFFC, 0x1000, 0xFFFC };
+        for (i = 0; i < (u32)MG_COUNT(nulls); i++) {
+            for (k = 0; k < 50 && !mg_mmap_fix_fault(nulls[i], false, false, 0); k++) {}
+            if (k < 50) say("  a read at %x was taken as a freed block's", (unsigned)nulls[i]);
+            CHECK(k == 50);
+        }
+        CHECK(mg_g_malloc_freed_reads() == was);
+        CHECK(!mg_mem_commit(NULL, 4096, MG_PROT_RW));
+    }
     for (i = 0; i < N; i++) {
         p[i] = (u8 *)malloc_(SIZE);
         CHECK(p[i] != NULL);
