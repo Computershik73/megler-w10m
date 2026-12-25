@@ -1196,6 +1196,15 @@ static void test_layout(const char *data)
     host.rename = counted_rename;
     host.thumbnail = g_inner.thumbnail ? counted_thumbnail : NULL;
     mg_run_files(data, data, PKG, &host);
+    /*
+     * The other apps' parts are looked for once a path may be in one, and not for one of the app's own part, there or not: every
+     * start asked for Megler's own folder there, and spent 0.05 to 0.3 s of its main thread on them on users' phones.
+     */
+    CHECK(mg_fs_other_apps_waiting());
+    CHECK(stat_errno("/sdcard/Android/data/" PKG "/no-such") == GE_NOENT && is_dir("/sdcard/Android/data/" PKG "/files"));
+    read_dir("/sdcard/Android/data/" PKG, &seen);
+    CHECK(times(&seen, "files") == 1 && mg_fs_other_apps_waiting());
+    CHECK(is_dir("/sdcard/Android/data/com.other.game") && !mg_fs_other_apps_waiting());
 
     /* Five names, one place. */
     CHECK(put("/sdcard/one.txt", "one place"));

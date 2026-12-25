@@ -607,6 +607,8 @@ void mg_fs_configure(const char *package, const char *internal_dir, const char *
 void mg_fs_shared_storage(const char *shared_dir, const mg_fs_link *links, int count);
 void mg_fs_other_app(const char *package, const char *external_dir);
 void mg_fs_other_apps(void (*find)(void *user), void *user);
+/* Whether they are still to be looked for: no path has asked for one yet. */
+bool mg_fs_other_apps_waiting(void);
 void mg_fs_other_apks(char *(*find)(const char *package, const char *file, void *user), void *user);
 /* The host path of a guest path, malloc'd; NULL for a path that has no place (it then does not exist). */
 char *mg_fs_host_path(const char *guest_path);

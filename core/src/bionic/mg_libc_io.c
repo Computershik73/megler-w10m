@@ -468,6 +468,8 @@ void mg_fs_other_apps(void (*find)(void *user), void *user)
     mg_lock_release(&g_others_lock);
 }
 
+bool mg_fs_other_apps_waiting(void) { return g_others_wanted != 0; }
+
 /*
  * What a normalized path is to the apps' own parts of the shared storage: 0 nothing, 1 the folder they are listed in
  * (Android/data, Android/obb), 2 a path in one of them, which has a package's name after it.
@@ -795,7 +797,9 @@ static bool leads_to_mount(const char *g)
     size_t len = strlen(g), i;
     i32 k, n;
     if (len == 1) return g_nmounts > 0;
-    if (apps_part_of(g)) others_mount();
+    /* (Below the folder the apps' parts are listed in, and below nothing in one of them: a missing folder of the app's own part,
+       Megler's for its install sessions, had every other app's looked for at each start, 0.05 to 0.3 s of the main thread.) */
+    if (apps_part_of(g) == 1) others_mount();
     n = g_nmounts;
     for (k = 0; k < n; k++) {
         const mount *m = MOUNT_AT(k);
@@ -5786,7 +5790,7 @@ static g_dir *g_opendir_listed(const char *path)
     /* What is mounted below it is in it, whether or not the host's folder has an entry of that name. */
     glen = strlen(g);
     any_case = !strncmp(g, EXTERNAL, EXTERNAL_LEN) && (!g[EXTERNAL_LEN] || g[EXTERNAL_LEN] == '/');
-    if (apps_part_of(g)) others_mount();
+    if (apps_part_of(g) == 1) others_mount();
     for (k = 0; k < g_nmounts; k++) {
         const mount *m = MOUNT_AT(k);
         if (m->glen <= glen || (glen > 1 && m->guest[glen] != '/') || !mount_same(m, g, glen)) continue;
