@@ -112,7 +112,7 @@ char *mg_dl_zip_entry_library(const char *path, char *why, size_t why_size);
 /* The tables, one per file; each ends with MG_END. */
 extern const mg_sym mg_tab_mem[], mg_tab_str[], mg_tab_wchar[], mg_tab_stdio[], mg_tab_io[], mg_tab_misc[], mg_tab_time[], mg_tab_math[],
     mg_tab_pthread[], mg_tab_dl[], mg_tab_log[], mg_tab_aeabi[], mg_tab_net[], mg_tab_netdb[], mg_tab_zlib[], mg_tab_ndk[], mg_tab_native_activity[], mg_tab_regex[],
-    mg_tab_unwind[];
+    mg_tab_unwind[], mg_tab_more[];
 const mg_sym *mg_opensles_table(void);
 const mg_sym *mg_media_table(void);    /* ndk/mg_media.c */
 const mg_sym *mg_aaudio_table(void);   /* ndk/mg_aaudio.c */
@@ -532,6 +532,10 @@ void *mg_g_calloc(size_t n, size_t m);
 void *mg_g_realloc(void *p, size_t n);
 void mg_g_free(void *p);
 char *mg_g_strdup(const char *s);
+/* wprintf and wscanf over texts of the guest's wide characters, of 32 bits (mg_libc_wchar.c): the text made, by the host's allocator, and its length, or -1; how many
+   were stored, or -1, and in *used how much of the text was read. */
+int mg_wformat(u32 **out, const u32 *fmt, va_list ap);
+int mg_wscan(const u32 *text, const u32 *fmt, va_list ap, size_t *used);
 
 /* --------------------------------------------------------------- the file system
  *

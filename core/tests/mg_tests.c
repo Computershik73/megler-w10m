@@ -21,6 +21,7 @@
 #include "mg_gl_standin.h"
 #include "mg_gfx_tests.h"
 #include "mg_net_tests.h"
+#include "mg_libc_more_tests.h"
 #include "mg_adbd_tests.h"
 #include "mg_sensor_tests.h"
 #include "mg_bluetooth_tests.h"
@@ -18233,6 +18234,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("network", test_network());
     GROUP("guest_strings", test_guest_strings());
     GROUP("libc_odds", test_libc_odds());
+    GROUP("libc_more", g_failed += mg_libc_more_tests_run(scratch, g_sink, g_sink_user, &g_checks));
     GROUP("malloc_threads", test_malloc_threads());
     GROUP("malloc_made", test_malloc_made());
     GROUP("malloc_map_from", test_malloc_map_from());
