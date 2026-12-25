@@ -65,6 +65,7 @@ public final class ContextImpl extends Context {
     public static android.app.LoadedApk packageInfoOf(Context c) {
         for (int i = 0; c != null && i < 16; i++) {
             if (c instanceof ContextImpl) return ((ContextImpl) c).mPackageInfo;
+            if (Processes.packageInfoOf(c) != null) return Processes.packageInfoOf(c);
             if (!(c instanceof ContextWrapper)) return null;
             c = ((ContextWrapper) c).getBaseContext();
         }

@@ -566,6 +566,12 @@ public class Main extends Activity {
                     data.recycle();
                     reply.recycle();
                     Log.i("DataTest", "process-loader " + said);
+                    data = android.os.Parcel.obtain();
+                    reply = android.os.Parcel.obtain();
+                    try { b.transact(13, data, reply, 0); said = reply.readString(); } catch (android.os.RemoteException e) { said = String.valueOf(e); }
+                    data.recycle();
+                    reply.recycle();
+                    Log.i("DataTest", "process-base " + said);
                     // And what that process's binder throws, as Android's Binder.execTransact ends it: an exception of the app's
                     // own kind is that process's to log and the call fails (false); one of the kinds a reply carries reaches
                     // this caller (WeChat's web pages and its main process's stub service, reports #200 and #202).
@@ -7521,6 +7527,20 @@ public class Main extends Activity {
          * APK's, which comes first. (Under Megler's own runtime alone: ART, as on Android, has such a file's classes for who
          * asks the DexFile itself.)
          */
+        /**
+         * What Alipay's quinox reads in each of its processes (code 13): of its Application's base context the field
+         * mPackageInfo by its name in the context's own class, and in that LoadedApk the process's class loader and its
+         * Application, and the context's Resources and ActivityThread.
+         */
+        static String base(android.app.Application app) {
+            try {
+                Object base = app.getBaseContext(), loaded = field(base, "mPackageInfo");
+                return "loader=" + (field(loaded, "mClassLoader") == Elsewhere.class.getClassLoader()) + " application=" + (field(loaded, "mApplication") == app)
+                        + " resources=" + (field(base, "mResources") == app.getResources()) + " thread=" + (field(base, "mMainThread") != null)
+                        + " attached=" + (android.app.Application.class.getField("mLoadedApk").get(app) == loaded);
+            } catch (Throwable e) { return String.valueOf(e); }
+        }
+        private static Object field(Object of, String name) throws Exception { java.lang.reflect.Field f = of.getClass().getDeclaredField(name); f.setAccessible(true); return f.get(of); }
         static String loader(android.content.Context c) {
             try {
                 final ClassLoader l = Elsewhere.class.getClassLoader();
@@ -7577,6 +7597,10 @@ public class Main extends Activity {
                     if (code == 10) {
                         // a thread of this process that ends with an uncaught exception (the log names whose it was)
                         new Thread(() -> { throw new IllegalStateException("a thread of elsewhere's ends"); }, "ElsewhereEnds").start();
+                        return true;
+                    }
+                    if (code == 13) {
+                        reply.writeString(base(getApplication()));
                         return true;
                     }
                     if (code == 9) {

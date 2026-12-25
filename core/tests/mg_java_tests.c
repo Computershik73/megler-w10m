@@ -6645,6 +6645,8 @@ static int run_data(void)
                                       : "of its DEX files are the ones read before, shared", 0) >= 0);
     /* (ART's own, of the step dex-opened-twice.) */
     if (mg_artvm_routed()) CHECK(find_line("of the DEX files of /data/data/megler.test.data/cache/twice.apk were open already in this app: the same memory", 0) >= 0);
+    /* The base context of its Application has the package's LoadedApk in Android's field, this process's own (Alipay, report #350). */
+    CHECK(wait_line("I/DataTest: process-base loader=true application=true resources=true thread=true attached=true", 0, 30) >= 0);
     /* Its loader is a PathClassLoader under the boot class path's, as Android's loader of a process is, read by reflection as
        Facebook Lite's shell reads it (megler.ServiceClassLoader): one dexElement, the APK's DexFile, which defines the process's
        own Twin for the loader; the app's library folder on its path; a parent the app put there asked for a class the process
