@@ -7328,6 +7328,34 @@ static int run_crash_early(void)
 }
 
 /*
+ * `crash handled`, `crash reported`: the app has a handler of uncaught exceptions of its own (App's comment), which gets the main thread's as on Android, once its
+ * frames are in the log. One goes back into the main loop and ends the app later with an exit of its own, which is what the shell is told; one exits at once, and
+ * the shell is told of the exception.
+ */
+static int run_crash_handled(bool reported)
+{
+    int at = -1, tries;
+    expect_line("java: the main thread ended with java.lang.IllegalStateException: thrown in the application's onCreate", &at, 120);
+    if (reported) {
+        expect_line("I/CrashTest: handler reports thrown in the application's onCreate", &at, 60);
+    } else {
+        expect_line("I/CrashTest: handler has thrown in the application's onCreate of main, main true, platform's true", &at, 60);
+        expect_line("the app's handler of uncaught exceptions goes back into the main loop: the app goes on", &at, 60);
+        expect_line("I/CrashTest: a message after it", &at, 60);
+        expect_line("I/CrashTest: the loop ended of another", &at, 60);
+    }
+    for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
+    say("  the app's end, as the shell is told it: %d, %s", (int)g_status, g_reason);
+    if (reported) {
+        CHECK(g_exited && g_status == -1 && strstr(g_reason, "nothing caught java.lang.IllegalStateException: thrown in the application's onCreate (in megler.test.crash.App.onCreate)"));
+        CHECK(!strcmp(megler_last_error(), g_reason));
+    } else {
+        CHECK(g_exited && g_status == 5 && !g_reason[0]);
+    }
+    return g_failed;
+}
+
+/*
  * `crash`: an activity whose onCreate throws and nothing catches it. The app ends, as it would on Android; what is
  * checked is that the shell is told why in one sentence, the same one in on_exit's reason and in megler_last_error.
  */
@@ -9505,10 +9533,12 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flags);
         free(flag);
     }
-    /* crash's second run: its Application throws as it starts (run_crash_early; the app asks for the flag). */
-    if (!strcmp(which, "crash") && g_script_count && !strcmp(g_script[0], "early")) {
-        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/test-crash-early", megler_data_dir());
+    /* crash's other runs: its Application throws as it starts (run_crash_early, run_crash_handled; the app asks for the flag). In the two its own exit ends the run,
+       not this process. */
+    if (!strcmp(which, "crash") && g_script_count) {
+        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/test-crash-%s", megler_data_dir(), g_script[0]);
         FILE *f;
+        if (strcmp(g_script[0], "early")) mg_atomic_xchg(&mg_guest_exit_stays, 1);
         mg_path_mkdirs(flags);
         f = fopen(flag, "w");
         if (f) fclose(f);
@@ -9624,7 +9654,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (!strcmp(which, "gms-host")) run_gms_host();
         else if (!strcmp(which, "demos")) run_demos();
         else if (!strcmp(which, "natives")) run_natives();
-        else if (!strcmp(which, "crash")) g_script_count && !strcmp(g_script[0], "early") ? run_crash_early() : run_crash();
+        else if (!strcmp(which, "crash")) !g_script_count ? run_crash() : !strcmp(g_script[0], "early") ? run_crash_early() : run_crash_handled(!strcmp(g_script[0], "reported"));
         else if (!strcmp(which, "data")) run_data();
         else if (!strcmp(which, "gc")) run_gc();
         else if (!strcmp(which, "jit")) run_jit();

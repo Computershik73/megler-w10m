@@ -44,6 +44,7 @@ public final class Looper {
     public static void loop() {
         Looper me = myLooper();
         boolean main = me == sMain;
+        if (main) megler.AppRunner.loops();
         for (;;) {
             Message m = me.mQueue.next(main);
             if (m == null) return;

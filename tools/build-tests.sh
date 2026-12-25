@@ -540,9 +540,11 @@ if [ "$MODE" = arm ]; then
           java_run hello hello "'$WROOT/build/java-pictures-upright'" 0 720x1280@320 again
         fi
         if [ "$app" = crash ]; then
-          note "the Java test app crash again, its Application throwing as it starts"
-          step "rm -rf $WB/java-data-crash"
-          java_run crash crash - 0 480x800@160 early
+          for how in early handled reported; do
+            note "the Java test app crash again, its Application throwing as it starts: $how"
+            step "rm -rf $WB/java-data-crash"
+            java_run crash crash - 0 480x800@160 $how
+          done
         fi
       done
       # Two apps that work together, as Total Commander and its plug-ins do: `crossapp`, the app that asks, with `plugin` among

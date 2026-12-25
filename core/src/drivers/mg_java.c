@@ -125,6 +125,7 @@ static struct {
     volatile i32 stop, exited, ended;
     int end_status;
     char end_reason[1600];
+    char dying[1600];                  /* why the app ends, should its handler of uncaught exceptions not come back (dyingOver) */
     mg_jobj *clipboard;
     mg_java_stats stats;
     /*
@@ -2335,6 +2336,19 @@ N(Native_thrownInService)
 
 /* threadNice(int): Process.setThreadPriority for the calling thread (mg_gthread_set_nice). */
 N(Native_threadNice) { mg_gthread_set_nice(mg_gthread_self(), c->args[0].i); }
+/* dyingOver(ends): the app's handler of uncaught exceptions has gone back into the main loop (false), or is not waited for any longer: the app ends (AppRunner.uncaughtOnMain). */
+N(Native_dyingOver)
+{
+    if (!c->args[0].z) {
+        mg_run_dying(NULL);
+        return;
+    }
+    J.end_status = -1;
+    mg_strlcpy(J.end_reason, J.dying, sizeof(J.end_reason));
+    mg_atomic_xchg(&J.ended, 1);
+    mg_run_set_error("%s", J.dying);
+    mg_run_ended(-1, J.dying);
+}
 /*
  * threadId: Process.myTid, gettid's (mg_gthread_told_tid). threadNiceOf(int, int) and threadNiceGet(int): Process.setThreadPriority(tid, priority) and
  * getThreadPriority(tid) for a thread of the app's by that id, whoever asks: Facebook's threads raise its UI thread so. False, and 0, for an id of no
@@ -2562,6 +2576,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "backDone", NULL, Native_backDone },
     { "megler/Native", "toBack", NULL, Native_toBack },
     { "megler/Native", "threadNice", NULL, Native_threadNice },
+    { "megler/Native", "dyingOver", NULL, Native_dyingOver },
     { "megler/Native", "threadId", NULL, Native_threadId },
     { "megler/Native", "threadNiceOf", NULL, Native_threadNiceOf },
     { "megler/Native", "threadNiceGet", NULL, Native_threadNiceGet },
@@ -4859,10 +4874,52 @@ static void register_natives(void)
     mg_dvm_register(mg_java_gl_natives());
 }
 
+/* What is pending, thrown and caught by nothing, said in the log and put into the sentence the app's end is told by; nothing is pending after. */
+static mg_jobj *say_uncaught(char *why, size_t size)
+{
+    /*
+     * An exception nothing caught came all the way up the main thread: thrown in an activity's onCreate, a
+     * listener, a message. Android ends the app there as well -- its default handler logs "FATAL EXCEPTION: main",
+     * kills the process and tells the user that the app has stopped -- so there is nothing to carry on with. What is
+     * left to do is to say why, once, in a sentence a person can be shown: the exception, and the method of the
+     * app's that threw it. The whole stack is in the log.
+     */
+    char what[2400], where[300], stack[16000];
+    mg_jobj *thrown = mg_dvm_pending();
+    stack[0] = 0;
+    mg_dvm_pending_stacks(stack, sizeof(stack));
+    if (!mg_dvm_describe_pending(what, sizeof(what))) mg_strlcpy(what, "an exception", sizeof(what));
+    mg_dvm_clear_pending();
+    mg_err("java: the main thread ended with %s", what);
+    {
+        /*
+         * Its stack and its causes', whole, a few frames to a line of the log (which holds 1024 bytes): one thrown
+         * from a layout's view has twenty of the inflater's frames above the app's own, and in one line with the
+         * exception it stopped at "at android.view." (Niagara Launcher's); and what went wrong is the cause's, where
+         * the cause was thrown (XDurak's InstantiationException is an Xposed class's static initializer's).
+         */
+        const char *p = stack;
+        while (*p) {
+            const char *end = p, *cut = NULL;
+            while (*end && end - p < 900) {
+                if (*end == '\n') cut = end;
+                end++;
+            }
+            if (!*end || !cut) cut = end;
+            mg_err("java:\n%.*s", (int)(cut - p), p);
+            p = *cut == '\n' ? cut + 1 : cut;
+        }
+    }
+    thrown_in(thrown, where, sizeof(where));
+    shorten(what);
+    snprintf(why, size, "the app stopped because nothing caught %s%s%s%s, which ends an app on Android too", what, where[0] ? " (in " : "", where, where[0] ? ")" : "");
+    return thrown;
+}
+
 static MG_HOSTCB void main_thread(void *arg)
 {
     char *framework = mg_sprintf("%s/framework/megler-framework.dex", J.root), *res = mg_sprintf("%s/framework/framework-res.apk", J.root);
-    char why[1600], stack[16000];
+    char why[1600];
     mg_jvalue args[2];
     int i;
     (void)arg;
@@ -4979,42 +5036,21 @@ static MG_HOSTCB void main_thread(void *arg)
         mg_info("java: starting %s%s%s", J.activity, J.application[0] ? " in " : "", J.application);
         mg_cpu_mark(MG_CPU_NATIVES);
         if (!mg_dvm_call_static("megler/AppRunner", "run", "(Ljava/lang/String;Ljava/lang/String;)V", args, NULL)) {
-            /*
-             * An exception nothing caught came all the way up the main thread: thrown in an activity's onCreate, a
-             * listener, a message. Android ends the app there as well -- its default handler logs "FATAL EXCEPTION: main",
-             * kills the process and tells the user that the app has stopped -- so there is nothing to carry on with. What is
-             * left to do is to say why, once, in a sentence a person can be shown: the exception, and the method of the
-             * app's that threw it. The whole stack is in the log.
-             */
-            char what[2400], where[300];
-            mg_jobj *thrown = mg_dvm_pending();
-            stack[0] = 0;
-            mg_dvm_pending_stacks(stack, sizeof(stack));
-            if (!mg_dvm_describe_pending(what, sizeof(what))) mg_strlcpy(what, "an exception", sizeof(what));
-            mg_dvm_clear_pending();
-            mg_err("java: the main thread ended with %s", what);
-            {
-                /*
-                 * Its stack and its causes', whole, a few frames to a line of the log (which holds 1024 bytes): one thrown
-                 * from a layout's view has twenty of the inflater's frames above the app's own, and in one line with the
-                 * exception it stopped at "at android.view." (Niagara Launcher's); and what went wrong is the cause's, where
-                 * the cause was thrown (XDurak's InstantiationException is an Xposed class's static initializer's).
-                 */
-                const char *p = stack;
-                while (*p) {
-                    const char *end = p, *cut = NULL;
-                    while (*end && end - p < 900) {
-                        if (*end == '\n') cut = end;
-                        end++;
-                    }
-                    if (!*end || !cut) cut = end;
-                    mg_err("java:\n%.*s", (int)(cut - p), p);
-                    p = *cut == '\n' ? cut + 1 : cut;
+            mg_jvalue threw, last;
+            threw.l = say_uncaught(why, sizeof(why));
+            /* And the app's own handler of such, as on Android (megler.AppRunner.uncaughtOnMain), which may end the process for it, or go on. */
+            last.l = NULL;
+            mg_strlcpy(J.dying, why, sizeof(J.dying));
+            mg_run_dying(why);
+            if (threw.l && mg_dvm_call_static("megler/AppRunner", "uncaughtOnMain", "(Ljava/lang/Throwable;)Ljava/lang/Throwable;", &threw, &last) && last.l != threw.l) {
+                why[0] = 0;
+                if (last.l) {
+                    mg_dvm_throw_object(last.l);
+                    say_uncaught(why, sizeof(why));
                 }
             }
-            thrown_in(thrown, where, sizeof(where));
-            shorten(what);
-            snprintf(why, sizeof(why), "the app stopped because nothing caught %s%s%s%s, which ends an app on Android too", what, where[0] ? " (in " : "", where, where[0] ? ")" : "");
+            mg_dvm_clear_pending();
+            mg_run_dying(NULL);
         }
         /* The last frame handed to the render thread shown before the app is said to have ended. */
         mg_java_gfx_frames_wait();

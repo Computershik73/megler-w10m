@@ -252,7 +252,7 @@ public final class AppRunner {
            Thread.dispatchUncaughtException calls first), as the handler an app sets may end the process without a word -- Weather
            Channel's (Taboola's, under Chromium's) calls System.exit(0); and there is always a default handler (apps wrap it and
            call through). Android's kills the app; this one lets the thread end, as Megler did before. */
-        UncaughtLogger uncaught = new UncaughtLogger();
+        UncaughtLogger uncaught = sUncaught;
         try { Thread.class.getMethod("setUncaughtExceptionPreHandler", Thread.UncaughtExceptionHandler.class).invoke(null, uncaught.logging); }
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
@@ -485,6 +485,55 @@ public final class AppRunner {
     static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) ->
         android.util.Log.e("Megler", Processes.threadsOf(Native.thrownInService(e)) + " thread " + t.getName()
             + " ended with an uncaught exception; on Android its process would, and the app goes on", e);
+    private static final UncaughtLogger sUncaught = new UncaughtLogger();
+
+    /* What nothing caught on the main thread, while the app's handler has it (uncaughtOnMain); null once the main loop runs again. */
+    private static volatile Throwable sDying;
+    /** The app ends for an exception nothing caught, whatever its handler does (megler.Restarts). */
+    static boolean dying() { return sDying != null; }
+    /**
+     * Nothing caught `t` on the main thread, and it has ended AppRunner.run (drivers/mg_java.c, which has said it in the log). Android's runtime hands it to the
+     * thread's handler of uncaught exceptions as the thread ends of it: the one the app has set, if any -- a crash reporter that keeps its report, one that
+     * starts the app again or shows a page of its own and ends the process, one that goes back into the main loop (a "never crash" library) and the app
+     * goes on. Here the app ended without a word to it. The reason stays the exception, however the handler ends the process; one that is not back in ten
+     * seconds, nor in the main loop, is not waited for. What the app ends for is answered: `t`, or what came out of the loop that ran again, null where that
+     * ended as an app's does.
+     */
+    public static Throwable uncaughtOnMain(Throwable t) {
+        final Thread main = Thread.currentThread();
+        Thread.UncaughtExceptionHandler h = main.getUncaughtExceptionHandler();
+        if (h == null || h == main.getThreadGroup()) h = Thread.getDefaultUncaughtExceptionHandler();
+        if (h == null || h instanceof UncaughtLogger) return t;
+        android.util.Log.i("Megler", "the main thread's exception goes to the app's handler of uncaught ones, " + h.getClass().getName());
+        sUncaught.logging.logged = t;
+        sDying = t;
+        final Thread watch = new Thread(() -> {
+            for (int i = 0; i < 100 && sDying == t; i++) android.os.SystemClock.sleep(100);
+            if (sDying != t) return;
+            android.util.Log.w("Megler", "the app's handler of uncaught exceptions is not back in ten seconds: the app ends without it");
+            Native.dyingOver(true);
+        }, "uncaught-watch");
+        watch.setDaemon(true);
+        watch.start();
+        Throwable last = t;
+        try {
+            h.uncaughtException(main, t);
+            if (sDying == null) last = null;
+        } catch (Throwable more) {
+            // (Android's default handler, Megler's here, is at the end of most chains, and throws it again on this thread.)
+            if (sDying == null) last = more;
+        }
+        sDying = null;
+        return last;
+    }
+    /** Looper.loop on the main thread: begun by the app's handler, it is the app that goes on, as on Android. */
+    public static void loops() {
+        if (sDying == null) return;
+        android.util.Log.i("Megler", "the app's handler of uncaught exceptions goes back into the main loop: the app goes on");
+        sDying = null;
+        Native.dyingOver(false);
+    }
+
     static final class UncaughtLogger implements Thread.UncaughtExceptionHandler {
         final UncaughtLogging logging = new UncaughtLogging();
         public void uncaughtException(Thread t, Throwable e) {

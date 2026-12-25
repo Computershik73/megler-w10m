@@ -359,7 +359,13 @@ void mg_run_restart_asked(const char *activity)
 
 bool mg_run_restart_wanted(void) { return g_restart != 0; }
 
-static void on_guest_exit(int status) { mg_run_ended(status, NULL); }
+static char g_dying[1600];
+void mg_run_dying(const char *reason) { mg_strlcpy(g_dying, reason ? reason : "", sizeof(g_dying)); }
+static void on_guest_exit(int status)
+{
+    if (g_dying[0]) mg_run_set_error("%s", g_dying);
+    mg_run_ended(g_dying[0] ? -1 : status, g_dying[0] ? g_dying : NULL);
+}
 static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);

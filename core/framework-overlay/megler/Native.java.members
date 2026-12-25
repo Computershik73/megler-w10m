@@ -16,6 +16,8 @@
     public static native String audioOutputName();
     /** The calling thread's Android priority (Process.setThreadPriority), -20 to 19: the host thread's after it (core/src/drivers/mg_java.c). */
     public static native void threadNice(int nice);
+    /** The app's handler has had an exception nothing caught on the main thread (megler.AppRunner.uncaughtOnMain): the app ends for it now, or goes on. */
+    public static native void dyingOver(boolean ends);
     /** The calling thread's id as gettid() gives it, the main thread's the process's (Process.myTid). */
     public static native int threadId();
     /** Another thread's of the app by that id (Process.setThreadPriority(tid, priority)): false where there is none. */
