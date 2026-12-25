@@ -6327,7 +6327,7 @@ static int run_data(void)
                                             bounds, Android 13's BoringLayout, Android 12's focal gradient ... */
                                          "named-members", "picture-regions", "shapes", "colour-filters", "tints", "text-measures", "animations", "vectors", "states",
                                          "list-positions", "outlines", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
-                                         "drawable-paints",
+                                         "drawable-paints", "text-moves",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",

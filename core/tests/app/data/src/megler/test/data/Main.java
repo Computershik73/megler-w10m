@@ -18864,6 +18864,7 @@ public class Main extends Activity {
         });
         step("bitmap-copies", () -> (detail = Bitmaps.all(this)).isEmpty());
         step("drawable-paints", () -> (detail = DrawablePaints.all(this)).isEmpty());
+        step("text-moves", () -> (detail = TextMoves.all(this)).isEmpty());
     }
 
     /*

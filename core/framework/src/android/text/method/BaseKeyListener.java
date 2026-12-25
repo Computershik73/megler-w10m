@@ -3,7 +3,10 @@ import android.text.Editable;
 import android.text.Selection;
 import android.view.KeyEvent;
 import android.view.View;
-/** Typing into an Editable from key events: printable keys insert, delete removes before the cursor. */
+/**
+ * Typing into an Editable from key events: printable keys insert, delete removes before the cursor. Enter types a line end where the listener takes
+ * one, as Android's do: a view keeps the Enters of one line to itself (TextView.doKeyDown). It typed none, and the text view did it for some fields.
+ */
 public abstract class BaseKeyListener extends MetaKeyKeyListener implements KeyListener {
     public boolean backspace(View v, Editable c, int code, KeyEvent e) {
         int a = Selection.getSelectionStart(c), b = Selection.getSelectionEnd(c);
@@ -20,16 +23,19 @@ public abstract class BaseKeyListener extends MetaKeyKeyListener implements KeyL
         return false;
     }
     @Override public boolean onKeyDown(View v, Editable c, int code, KeyEvent e) {
-        if (code == KeyEvent.KEYCODE_DEL) return backspace(v, c, code, e);
-        if (code == KeyEvent.KEYCODE_FORWARD_DEL) return forwardDelete(v, c, code, e);
-        int ch = e.getUnicodeChar();
-        if (ch != 0 && ch != '\n' && acceptChar((char) ch)) {
+        if (code == KeyEvent.KEYCODE_DEL && backspace(v, c, code, e) || code == KeyEvent.KEYCODE_FORWARD_DEL && forwardDelete(v, c, code, e)) {
+            adjustMetaAfterKeypress(c);
+            return true;
+        }
+        int ch = e.getUnicodeChar(getMetaState(c, e));
+        if (ch != 0 && acceptChar((char) ch)) {
             int a = Selection.getSelectionStart(c), b = Selection.getSelectionEnd(c);
             if (a < 0) { a = b = c.length(); }
             // As Android's QwertyKeyListener and NumberKeyListener: a selection typed over is first made a cursor at its end,
             // which ends up after the character typed; the selection's start, at the start of what is replaced, would stay.
             if (a != b) Selection.setSelection(c, Math.max(a, b));
             c.replace(Math.min(a, b), Math.max(a, b), String.valueOf((char) ch));
+            adjustMetaAfterKeypress(c);
             return true;
         }
         return super.onKeyDown(v, c, code, e);

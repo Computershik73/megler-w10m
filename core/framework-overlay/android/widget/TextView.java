@@ -61,6 +61,18 @@
 // It was a popup menu under the whole view, which knew nothing of the callbacks; that is left for a view in a popup window,
 // where no action mode starts.
 //
+// And the keys, the focus and a finger's lift are the text's as on Android (doKeyDown, onKeyUp, onFocusChanged, onTouchEvent,
+// each with what it does): the arrow keys, Home, End and the page keys move the cursor and select with Shift, by words with
+// Ctrl (the movement methods of android/text/method); Tab types nothing; Shift+Delete, Shift+Insert and Ctrl+Insert cut,
+// paste and copy; Enter's listener is asked by the action of a field of one line, and as the key comes up too; the Enter of
+// a field of one line goes on to the next field. What an app selects as the focus comes stays selected (its focus listener
+// is told last, and a selection made before is kept), and so does what is selected as the focus comes to a field that
+// selects all of it: the lift of the same tap put the cursor into it. After a long press that the app's own listener took,
+// and after a drag, the lift puts no cursor and brings no keyboard.
+//
+// And a movement method set to null leaves a text that is not typed into neither focusable nor clickable, as Android's
+// (setMovementMethod): it took the taps of its list's row. And setting one keeps the cursor of a text that has one.
+//
 // And the tint of the drawables beside the text has a mode, is there for drawables set later, and can be taken away
 // (megler.Tint). And the text's locales are the paint's (they were one locale kept here, and none in getTextLocales).
 // Everything else is the original's, unchanged.
@@ -465,6 +477,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             if (mChangeWatcher == null) mChangeWatcher = new ChangeWatcher();
             sp.setSpan(mChangeWatcher, 0, text.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE | (100 << Spanned.SPAN_PRIORITY_SHIFT));
             if (mMovement != null) { mMovement.initialize(this, sp); if (mText instanceof Editable && Selection.getSelectionStart(sp) < 0) Selection.setSelection(sp, text.length()); }
+            mSelectionMoved = false;   // (the movement method's own beginning is no selection the app made)
         }
         mTransformed = mTransformation == null ? text : mTransformation.getTransformation(text, this);
         if (mTransformed == null) mTransformed = text;
@@ -496,6 +509,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         // says (the Google app's Gemini field) heard nothing of it.
         public void onSpanAdded(Spannable t, Object w, int s, int e) {
             if (w == Selection.SELECTION_END || w == Selection.SELECTION_START) {
+                if (!isFocused()) mSelectionMoved = true;
                 mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();
                 if (t == mText && (t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0) {
                     onSelectionChanged(w == Selection.SELECTION_START ? s : Selection.getSelectionStart(t), w == Selection.SELECTION_END ? s : Selection.getSelectionEnd(t));
@@ -507,6 +521,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         public void onSpanRemoved(Spannable t, Object w, int s, int e) { if (w instanceof android.text.style.UpdateAppearance) relayout(); }
         public void onSpanChanged(Spannable t, Object w, int os, int oe, int ns, int ne) {
             if (w == Selection.SELECTION_END || w == Selection.SELECTION_START) {
+                if (!isFocused()) mSelectionMoved = true;
                 mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();
                 // As Android's spanChange: told once the change is whole, not of an intermediate one (Selection.setSelection's
                 // start), with the end that moved where it now is.
@@ -544,9 +559,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public final void setMovementMethod(MovementMethod m) {
         if (mMovement != m) {
             mMovement = m;
+            // As Android's: a text that has spans already keeps its cursor or selection, and a text that nothing moves in and nobody types
+            // into is no button (fixFocusableAndClickableSettings): the taps it would take are its row's.
             if (m != null && !(mText instanceof Spannable)) setText(mText, BufferType.SPANNABLE);
-            if (m != null && mText instanceof Spannable) m.initialize(this, (Spannable) mText);
-            setFocusable(true); setClickable(true); setLongClickable(true);
+            boolean takes = m != null || mKeyListener != null;
+            setFocusable(takes); setClickable(takes); setLongClickable(takes);
         }
     }
     public final MovementMethod getMovementMethod() { return mMovement; }
@@ -584,8 +601,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getOffsetForPosition(float x, float y) {
         Layout l = currentLayout();
         if (l == null) return -1;
-        int line = l.getLineForVertical((int) (y - getTotalPaddingTop() + getScrollY()));
-        return l.getOffsetForHorizontal(line, x - getTotalPaddingLeft() + getScrollX());
+        // (As Android's: within what the view shows of the text; past its edge a finger means the text at the edge.)
+        x = Math.min(getWidth() - getTotalPaddingRight() - 1, Math.max(0, x - getTotalPaddingLeft())) + getScrollX();
+        y = Math.min(getHeight() - getTotalPaddingBottom() - 1, Math.max(0, y - getTotalPaddingTop())) + getScrollY();
+        return l.getOffsetForHorizontal(l.getLineForVertical((int) y), x);
     }
 
     // ---- lines and sizes
@@ -978,6 +997,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         EditableInputConnection(TextView v) { super(v, true); mView = v; }
         @Override public Editable getEditable() { return mView.getEditableText(); }
         @Override public boolean performContextMenuAction(int id) { return mView.onTextContextMenuItem(id); }
+        @Override public boolean clearMetaKeyStates(int s) {
+            Editable t = getEditable();
+            if (t != null && mView.getKeyListener() != null) mView.getKeyListener().clearMetaKeyState(mView, t, s);
+            return t != null;
+        }
         @Override public boolean performEditorAction(int action) { mView.onEditorAction(action); return true; }
         @Override public boolean commitText(CharSequence t, int pos) { if (mView.getEditableText() == null) return false; return super.commitText(t, pos); }
     }
@@ -1042,7 +1066,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     /* The paint's, which setFontVariationSettings sets: Material's Chip and AppCompat's text helper read it back. */
     public String getFontVariationSettings() { return mTextPaint.getFontVariationSettings(); }
     public boolean isInputMethodTarget() { return megler.InputMethods.focused() == this; }
-    public boolean didTouchFocusSelect() { return false; }
     public void beginBatchEdit() {}
     public void endBatchEdit() {}
     public void onBeginBatchEdit() {}
@@ -1099,76 +1122,184 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         }
         return super.onKeyShortcut(code, e);
     }
-    @Override public boolean onKeyDown(int code, KeyEvent e) {
+    /*
+     * The keys, as Android's TextView takes them (doKeyDown, onKeyUp). First those that ask something of the text as a whole: an editor's action,
+     * cut, copy and paste. Then its key listener, which types and deletes; then its movement method, which moves the cursor or scrolls. What is left is
+     * the view's (a click) and the window's (the focus): Tab, with Shift too, always. A key held down that has moved something stays the text's when
+     * there is nowhere left to go (mKeyMoved), and so do a keyboard's arrow keys, which would take the focus out of a field at its end; a game
+     * controller's go on to the next view.
+     */
+    private boolean mKeyMoved, mEnterDown;
+    /** Whether the key was the text's; `many`: the event of keys that came at once (onKeyMultiple), of which `e` is one. */
+    private boolean doKeyDown(int code, KeyEvent e, KeyEvent many) {
+        if (!isEnabled()) return false;
+        boolean first = e.getRepeatCount() == 0 && !KeyEvent.isModifierKey(code), plain = e.hasNoModifiers(), shift = e.hasModifiers(KeyEvent.META_SHIFT_ON);
+        if (first) mKeyMoved = false;
+        // (The window asks no view for its shortcuts here, so the text does itself.)
         if (e.isCtrlPressed() && onKeyShortcut(code, e)) return true;
-        if (code == KeyEvent.KEYCODE_COPY) return onTextContextMenuItem(android.R.id.copy);
-        if (code == KeyEvent.KEYCODE_CUT) return onTextContextMenuItem(android.R.id.cut);
-        if (code == KeyEvent.KEYCODE_PASTE) return onTextContextMenuItem(android.R.id.paste);
-        boolean editorAction = (e.getFlags() & KeyEvent.FLAG_EDITOR_ACTION) != 0;
-        if (code == KeyEvent.KEYCODE_ENTER && onCheckIsTextEditor() && (!isMultiline() || editorAction)) {
-            if (mEditorAction != null && mEditorAction.onEditorAction(this, EditorInfo.IME_NULL, e)) return true;
-            // The Enter an editor action stands for (onEditorAction) goes into no text, as on Android (TextView.doKeyDown),
-            // and is no click unless the view has a click listener: a field of several lines whose Enter is Search searches
-            // and takes no line end.
-            if (editorAction && !hasOnClickListeners()) return true;
-            return super.onKeyDown(code, e);
+        switch (code) {
+        case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            if (!plain) break;
+            if (mEditorAction != null && mEditorAction.onEditorAction(this, enterAction(), e)) return mEnterDown = true;
+            // The Enter an editor action stands for (onEditorAction) goes into no text, nor does one of a field of one line; the
+            // focus goes on as it comes up (onKeyUp). It is no click unless the view has a click listener: a field of several
+            // lines whose Enter is Search searches and takes no line end.
+            if ((e.getFlags() & KeyEvent.FLAG_EDITOR_ACTION) != 0 || enterGoesOn()) return !hasOnClickListeners();
+            break;
+        case KeyEvent.KEYCODE_DPAD_CENTER: if (plain && enterGoesOn()) return false; break;
+        case KeyEvent.KEYCODE_TAB: if (plain || shift) return false; break;
+        case KeyEvent.KEYCODE_CUT: if (plain && canCut() && onTextContextMenuItem(android.R.id.cut)) return true; break;
+        case KeyEvent.KEYCODE_COPY: if (plain && canCopy() && onTextContextMenuItem(android.R.id.copy)) return true; break;
+        case KeyEvent.KEYCODE_PASTE: if (plain && canPaste() && onTextContextMenuItem(android.R.id.paste)) return true; break;
+        case KeyEvent.KEYCODE_FORWARD_DEL: if (shift && canCut() && onTextContextMenuItem(android.R.id.cut)) return true; break;
+        case KeyEvent.KEYCODE_INSERT:
+            if (shift && canPaste() && onTextContextMenuItem(android.R.id.paste)) return true;
+            if (e.hasModifiers(KeyEvent.META_CTRL_ON) && canCopy() && onTextContextMenuItem(android.R.id.copy)) return true;
+            break;
         }
-        if (mKeyListener != null && mText instanceof Editable && mKeyListener.onKeyDown(this, (Editable) mText, code, e)) return true;
-        if (mMovement != null && mText instanceof Spannable && mMovement.onKeyDown(this, (Spannable) mText, code, e)) return true;
-        if (code == KeyEvent.KEYCODE_ENTER && isMultiline() && mText instanceof Editable) { int s = Math.max(0, getSelectionStart()), en = Math.max(0, getSelectionEnd()); Selection.setSelection((Editable) mText, Math.max(s, en)); ((Editable) mText).replace(Math.min(s, en), Math.max(s, en), "\n"); return true; }
-        return super.onKeyDown(code, e);
+        if (mKeyListener != null && mText instanceof Editable) {
+            Editable t = (Editable) mText;
+            beginBatchEdit();
+            try {
+                if (many != null ? mKeyListener.onKeyOther(this, t, many) : mKeyListener.onKeyDown(this, t, code, e)) return true;
+            } finally { endBatchEdit(); }
+        }
+        if (mMovement != null && mText instanceof Spannable && currentLayout() != null) {
+            Spannable t = (Spannable) mText;
+            if (many != null ? mMovement.onKeyOther(this, t, many) : mMovement.onKeyDown(this, t, code, e)) {
+                if (first && many == null) mKeyMoved = true;
+                return true;
+            }
+            if (e.getSource() == InputDevice.SOURCE_KEYBOARD && code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_RIGHT) return true;
+        }
+        return mKeyMoved && !KeyEvent.isModifierKey(code);
+    }
+    /** Whether the text has one line: what can be typed into says so by its input type (which setInputType may have changed since the view was made). */
+    private boolean oneLine() { return !isMultiline() && (mSingleLine || mKeyListener != null); }
+    /** What a pressed Enter asks the editor action listener for: a field of one line its action, another nothing by name. */
+    private int enterAction() { return oneLine() ? mImeOptions & EditorInfo.IME_MASK_ACTION : EditorInfo.IME_NULL; }
+    /** Whether Enter goes on to the next field instead of into the text: where that has one line, or is an address or a subject. */
+    private boolean enterGoesOn() {
+        if (mKeyListener == null) return false;
+        if (oneLine()) return true;
+        int v = mInputType & EditorInfo.TYPE_MASK_VARIATION;
+        return v == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || v == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_SUBJECT;
+    }
+    @Override public boolean onKeyDown(int code, KeyEvent e) { return doKeyDown(code, e, null) || super.onKeyDown(code, e); }
+    /** Keys that come at once, as a text of characters does (KeyEvent.getCharacters). */
+    @Override public boolean onKeyMultiple(int code, int times, KeyEvent e) {
+        return doKeyDown(code, KeyEvent.changeAction(e, KeyEvent.ACTION_DOWN), e) || super.onKeyMultiple(code, times, e);
     }
     @Override public boolean onKeyUp(int code, KeyEvent e) {
+        if (!isEnabled()) return super.onKeyUp(code, e);
+        if (!KeyEvent.isModifierKey(code)) mKeyMoved = false;
+        if ((code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) && e.hasNoModifiers()) {
+            if (mEnterDown) {
+                mEnterDown = false;
+                if (mEditorAction != null && mEditorAction.onEditorAction(this, enterAction(), e)) return true;
+            }
+            boolean action = (e.getFlags() & KeyEvent.FLAG_EDITOR_ACTION) != 0;
+            if ((action || enterGoesOn()) && !hasOnClickListeners()) {
+                View next = focusSearch(FOCUS_DOWN);
+                if (next != null && next.requestFocus(FOCUS_DOWN)) { super.onKeyUp(code, e); return true; }
+                if (next == null && action) megler.InputMethods.hide();
+            }
+            return super.onKeyUp(code, e);
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER && e.hasNoModifiers()) {
+            if (!hasOnClickListeners() && mMovement != null && mLayout != null && onCheckIsTextEditor() && getShowSoftInputOnFocus()) megler.InputMethods.show(this);
+            return super.onKeyUp(code, e);
+        }
         if (mKeyListener != null && mText instanceof Editable && mKeyListener.onKeyUp(this, (Editable) mText, code, e)) return true;
-        if (mMovement != null && mText instanceof Spannable && mMovement.onKeyUp(this, (Spannable) mText, code, e)) return true;
+        if (mMovement != null && mText instanceof Spannable && mLayout != null && mMovement.onKeyUp(this, (Spannable) mText, code, e)) return true;
         return super.onKeyUp(code, e);
     }
+
+    /** Whether Android has an Editor for the text, which keeps its cursor: it can be typed into, or selected. */
+    private boolean hasEditor() { return mKeyListener != null || mTextIsSelectable || mSelectAllOnFocus || onCheckIsTextEditor(); }
+    /* The selection was changed while the text had no focus: taking the focus keeps it. The focus came with this touch. The finger's lift is not
+       the text's: after a long press that something took (mDiscardUp), or as the finger has scrolled the text (mIgnoreUp, cancelLongPress). And
+       where the finger last went down, for the cursor of a text that takes the focus by it; -1 once the focus went. */
+    private boolean mSelectionMoved, mTouchFocusSelected, mDiscardUp, mIgnoreUp;
+    private int mTapped = -1;
+    /**
+     * As Android's (Editor.onFocusChanged): the cursor goes where the finger went down, the movement method has its say, and what the app selected
+     * before stands; then the whole text is selected where that is asked for. The app's focus listener is told last (super): the selection it makes is
+     * the one that stays.
+     */
     @Override protected void onFocusChanged(boolean focused, int dir, Rect prev) {
-        super.onFocusChanged(focused, dir, prev);
+        boolean spans = mText instanceof Spannable;
         if (focused) {
             mBlinkStart = android.os.SystemClock.uptimeMillis();
-            if (mText instanceof Spannable) {
+            if (spans && hasEditor()) {
+                Spannable t = (Spannable) mText;
+                int start = getSelectionStart(), end = getSelectionEnd();
+                if (mTapped >= 0) Selection.setSelection(t, Math.min(mTapped, t.length()));
+                if (mMovement != null) mMovement.onTakeFocus(this, t, dir);
+                if (mSelectionMoved && start >= 0 && end >= 0) Selection.setSelection(t, start, end);
                 if (mSelectAllOnFocus) selectAll();
-                else if (getSelectionStart() < 0) Selection.setSelection((Spannable) mText, mText.length());
-                if (mMovement != null) mMovement.onTakeFocus(this, (Spannable) mText, dir);
+                else if (onCheckIsTextEditor() && getSelectionStart() < 0) Selection.setSelection(t, t.length());
+                mTouchFocusSelected = true;
             }
-        } else stopTextActionMode();
+            mSelectionMoved = false;
+            if (spans) MetaKeyKeyListener.resetMetaState((Spannable) mText);
+        } else {
+            mTapped = -1;
+            stopTextActionMode();
+        }
         if (mTransformation != null) mTransformation.onFocusChanged(this, mText, focused, dir, prev);
         invalidate();
+        super.onFocusChanged(focused, dir, prev);
     }
-    private boolean mTextLongPress;
+    public boolean didTouchFocusSelect() { return mTouchFocusSelected; }
+    /** Also what a finger that scrolls the text calls (Touch): its lift puts no cursor and brings no keyboard. */
+    @Override public void cancelLongPress() { super.cancelLongPress(); mIgnoreUp = true; }
+
     private float mDownX, mDownY;
+    /** As Android's: the movement method has the touch, and the finger's lift in a text with the focus puts the cursor there and brings the keyboard. */
     @Override public boolean onTouchEvent(MotionEvent e) {
         int a = e.getActionMasked();
         if (a == MotionEvent.ACTION_DOWN) {
-            mTextLongPress = false;
+            mTouchFocusSelected = mIgnoreUp = false;
+            // (Another button of a mouse than its first is no tap of the text: its cursor and its selection stay.)
+            mDiscardUp = e.isFromSource(InputDevice.SOURCE_MOUSE) && e.getButtonState() != 0 && !e.isButtonPressed(MotionEvent.BUTTON_PRIMARY);
             mDownX = e.getX();
             mDownY = e.getY();
+            if (mText instanceof Spannable && hasEditor()) mTapped = getOffsetForPosition(mDownX, mDownY);
         }
         boolean superResult = super.onTouchEvent(e);
-        // ArrowKeyMovementMethod would otherwise collapse the selection on release.
-        if (mTextLongPress && a == MotionEvent.ACTION_UP) return true;
-        if (a == MotionEvent.ACTION_UP) stopTextActionMode();
-        if ((mMovement != null || onCheckIsTextEditor()) && isEnabled() && mText instanceof Spannable && mLayout != null) {
-            boolean handled = false;
-            if (mMovement != null) handled |= mMovement.onTouchEvent(this, (Spannable) mText, e);
-            if (a == MotionEvent.ACTION_UP && isFocused() && onCheckIsTextEditor()) {
-                if (!(mMovement instanceof ArrowKeyMovementMethod)) { int off = getOffsetForPosition(e.getX(), e.getY()); if (off >= 0) Selection.setSelection((Spannable) mText, off); }
-                mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();   // the cursor shown at once, where it stays too
-                megler.InputMethods.show(this);
-                handled = true;
+        // The lift after a long press would take the selection from what that made or was made for.
+        if (mDiscardUp && a == MotionEvent.ACTION_UP) { mDiscardUp = false; return superResult; }
+        if (mMovement == null && !onCheckIsTextEditor() || !isEnabled() || !(mText instanceof Spannable) || mLayout == null) return superResult;
+        boolean handled = mMovement != null && mMovement.onTouchEvent(this, (Spannable) mText, e);
+        if (a == MotionEvent.ACTION_UP && !mIgnoreUp && isFocused() && (isTextEditable() || mTextIsSelectable)) {
+            int at = getOffsetForPosition(e.getX(), e.getY());
+            // (The links of a text that can be selected have no movement method of their own.)
+            if (mLinksClickable && mAutoLinkMask != 0 && mTextIsSelectable) {
+                ClickableSpan[] links = ((Spannable) mText).getSpans(at, at, ClickableSpan.class);
+                if (links.length > 0) links[0].onClick(this);
             }
-            if (handled) return true;
+            if (isTextEditable() && getShowSoftInputOnFocus()) megler.InputMethods.show(this);
+            stopTextActionMode();
+            // (All of it was selected as the focus came: this touch leaves it so.)
+            if (at >= 0 && mText.length() > 0 && !(mSelectAllOnFocus && didTouchFocusSelect())) Selection.setSelection((Spannable) mText, Math.min(at, mText.length()));
+            mBlinkStart = android.os.SystemClock.uptimeMillis();   // the cursor shown at once, where it stays too
+            invalidate();
+            handled = true;
         }
-        return superResult;
+        return handled || superResult;
     }
     @Override public boolean performClick() {
         boolean r = super.performClick();
-        if (onCheckIsTextEditor()) { if (!isFocused()) requestFocus(); megler.InputMethods.show(this); }
+        // (Not for the click that ends a drag of the text.)
+        if (onCheckIsTextEditor() && !mIgnoreUp) { if (!isFocused()) requestFocus(); megler.InputMethods.show(this); }
         return r;
     }
     @Override public boolean performLongClick() {
-        if (super.performLongClick()) return true;
+        // (Where anything took it, the app's own listener too, the finger's lift is not the text's.)
+        return mDiscardUp = super.performLongClick() || longPressed();
+    }
+    private boolean longPressed() {
         if (!isEnabled() || !(mText instanceof Spannable) || !(isTextEditable() || mTextIsSelectable)) return false;
         requestFocus();
         int offset = getOffsetForPosition(mDownX, mDownY);
@@ -1186,9 +1317,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             }
         }
         invalidate();
-        mTextLongPress = startTextActionMode();
-        if (mTextLongPress) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        return mTextLongPress;
+        boolean commands = startTextActionMode();
+        if (commands) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        return commands;
     }
 
     // ---- the commands of the selection or of the cursor: a floating action mode of the window's, as Android's Editor starts it
@@ -1333,7 +1464,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getMarqueeRepeatLimit() { return 0; }
     public boolean bringPointIntoView(int offset) { return false; }
     public boolean moveCursorToVisibleOffset() { return false; }
-    public void cancelLongPress() {}
     public void clearComposingText() {}
     public boolean isSuggestionsEnabled() { return false; }
     public void setTextClassifier(android.view.textclassifier.TextClassifier c) {}
@@ -1414,7 +1544,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     protected int getTopPaddingOffset() { return 0; }
     public int getTypefaceStyle() { return 0; }
     public boolean getUseBoundsForWidth() { return (megler.Fill.get(meglerFill, "UseBoundsForWidth") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "UseBoundsForWidth") : false); }
-    public android.text.method.WordIterator getWordIterator() { return null; }
+    /** The text's words, for the keys that go by them; each time a new one, of the text's language as it is. */
+    public android.text.method.WordIterator getWordIterator() { return new WordIterator(getTextLocale()); }
     public boolean handleClick(android.view.textclassifier.TextLinks.TextLinkSpan p0) { return false; }
     public void hideErrorIfUnchanged() {}
     public void hideFloatingToolbar(int p0) {}

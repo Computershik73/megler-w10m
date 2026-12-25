@@ -5,6 +5,7 @@ package android.view;
  * Shift (or Caps Lock), and the number it stands for; the number pad's digits with Num Lock only. Every device has this map
  * here (Android's virtual keyboard's Virtual.kcm is the same for these keys). getEvents gives the keys that type a text.
  * There were letters, digits and six signs, no shifted signs, no label or number, and getEvents gave nothing.
+ * With Ctrl, Alt or Meta a key types nothing: Ctrl+Z typed a z into the field, and Ctrl+B a b.
  */
 public class KeyCharacterMap implements android.os.Parcelable {
     public static final int VIRTUAL_KEYBOARD = -1, FULL = 4;
@@ -51,13 +52,19 @@ public class KeyCharacterMap implements android.os.Parcelable {
     public static boolean deviceHasKey(int code) { return deviceHasKeys(new int[] { code })[0]; }
     public static boolean[] deviceHasKeys(int[] codes) { return new android.hardware.input.InputManager().deviceHasKeys(codes); }
     public int getKeyboardType() { return FULL; }
-    public int getModifierBehavior() { return MODIFIER_BEHAVIOR_CHORDED_OR_TOGGLED; }
+    /** A full keyboard's: Shift, Ctrl and Alt go for the keys pressed while they are held, and for none after them. */
+    public int getModifierBehavior() { return MODIFIER_BEHAVIOR_CHORDED; }
 
     private static boolean valid(int code) { return code > 0 && code < LABEL.length; }
-    /** The character the key types with that meta state, as Android's: Shift and Caps Lock shift a letter, Shift a sign; 0 for none. */
+    /**
+     * The character the key types with that meta state, as Android's: Shift and Caps Lock shift a letter, Shift a sign; 0 for none, and with Ctrl, Alt or
+     * Meta, for which the map has nothing (KeyCharacterMap::matchesMetaState wants these exactly as they are held). (Not here: the accents that Alt with
+     * C, E, I, N, S and U gives.)
+     */
     public int get(int code, int meta) {
         if (!valid(code)) return 0;
         meta = KeyEvent.normalizeMetaState(meta);
+        if ((meta & (KeyEvent.META_CTRL_ON | KeyEvent.META_ALT_ON | KeyEvent.META_META_ON)) != 0) return 0;
         if (NUM_LOCK_ONLY[code] && (meta & KeyEvent.META_NUM_LOCK_ON) == 0) return 0;
         boolean shift = (meta & KeyEvent.META_SHIFT_ON) != 0;
         boolean letter = code >= KeyEvent.KEYCODE_A && code <= KeyEvent.KEYCODE_Z;

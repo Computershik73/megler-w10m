@@ -115,28 +115,61 @@ public abstract class Layout {
         if (a == Alignment.ALIGN_OPPOSITE || a == Alignment.ALIGN_RIGHT) return room - w;
         return 0;
     }
-    public float getPrimaryHorizontal(int off) { return getHorizontal(off); }
-    public float getPrimaryHorizontal(int off, boolean clamped) { return getHorizontal(off); }
-    public float getSecondaryHorizontal(int off) { return getHorizontal(off); }
-    private float getHorizontal(int off) {
+    public float getPrimaryHorizontal(int off) { return getHorizontal(off, false); }
+    public float getPrimaryHorizontal(int off, boolean clamped) { return getHorizontal(off, clamped); }
+    public float getSecondaryHorizontal(int off) { return getHorizontal(off, false); }
+    /* Clamped: no farther from the line's start than the layout is wide (a line that ends in spaces is wider). */
+    private float getHorizontal(int off, boolean clamped) {
         int line = getLineForOffset(off), s = getLineStart(line);
-        return getLineLeft(line) + megler.TextRuns.measure(mText, s, Math.min(off, getLineVisibleEnd(line)), mPaint);
+        float w = megler.TextRuns.measure(mText, s, Math.min(off, getLineVisibleEnd(line)), mPaint);
+        return getLineLeft(line) + (clamped ? Math.min(w, mWidth) : w);
     }
+    /**
+     * The place for a cursor in the line that is nearest to h, as Android's: between two characters as a reader sees them, never within one; and
+     * in every line but the last no farther than before its last char, the end of the line being the start of the next. (It went by chars and up to
+     * the line's end: a tap at the end of a line broken in a word put the cursor at the start of the next.)
+     */
     public int getOffsetForHorizontal(int line, float h) {
-        int s = getLineStart(line), e = getLineVisibleEnd(line);
-        float x = h - getLineLeft(line);
-        if (x <= 0) return s;
-        int best = e; float prev = 0;
-        for (int i = s + 1; i <= e; i++) {
-            float w = megler.TextRuns.measure(mText, s, i, mPaint);
-            if (w >= x) { best = (x - prev) < (w - x) ? i - 1 : i; break; }
-            prev = w;
+        int start = getLineStart(line), end = getLineEnd(line);
+        int last = line == getLineCount() - 1 ? end : step(line, end, false);
+        int low = start, high = last;   // by halves: the last character that begins left of h ...
+        while (high - low > 1) {
+            int mid = (low + high) >>> 1;
+            if (getHorizontal(begin(line, mid), false) < h) low = mid; else high = mid;
         }
-        return best;
+        int best = start, at = begin(line, low);
+        float off = Math.abs(getHorizontal(start, false) - h);
+        for (int i = 0; i < 2 && at < last; i++, at = step(line, at, true)) {   // ... or the one after it
+            float d = Math.abs(getHorizontal(at, false) - h);
+            if (d < off) { off = d; best = at; }
+        }
+        return Math.abs(getHorizontal(last, false) - h) <= off ? last : best;
     }
+    /* Where the character begins that the char at off is of. */
+    private int begin(int line, int off) { return off == getLineStart(line) ? off : step(line, step(line, off, true), false); }
     public int getOffsetForHorizontal(int line, float h, boolean primary) { return getOffsetForHorizontal(line, h); }
-    public int getOffsetToLeftOf(int off) { return Math.max(0, off - 1); }
-    public int getOffsetToRightOf(int off) { return Math.min(mText.length(), off + 1); }
+    /** The place for a cursor one character to the left, or to the right: past an emoji, a letter with its accents or a ReplacementSpan whole. */
+    public int getOffsetToLeftOf(int off) {
+        int line = getLineForOffset(off);
+        return off > getLineStart(line) ? step(line, off, false) : line > 0 ? step(line - 1, off, false) : off;
+    }
+    public int getOffsetToRightOf(int off) {
+        int line = getLineForOffset(off);
+        return off < getLineEnd(line) ? step(line, off, true) : off;
+    }
+    /* One such step from a place in the line. The letters are asked for together as far as they are drawn alike. */
+    private int step(int line, int off, boolean on) {
+        int from = getLineStart(line), to = getLineEnd(line);
+        if (off == (on ? to : from)) return off;
+        if (mSpannedText) {
+            Spanned text = (Spanned) mText;
+            int next;
+            while ((next = text.nextSpanTransition(from, to, MetricAffectingSpan.class)) < (on ? off + 1 : off)) from = next;
+            to = next;
+            for (ReplacementSpan r : text.getSpans(from, to, ReplacementSpan.class)) if (text.getSpanStart(r) < text.getSpanEnd(r)) return on ? to : from;
+        }
+        return mPaint.getTextRunCursor(mText, from, to, false, off, on ? Paint.CURSOR_AFTER : Paint.CURSOR_BEFORE);
+    }
     public void getCursorPath(int point, Path dest, CharSequence editingBuffer) {
         dest.reset();
         int line = getLineForOffset(point);

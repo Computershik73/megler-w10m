@@ -57,7 +57,13 @@ public class BaseInputConnection implements InputConnection {
     public boolean beginBatchEdit() { mBatch++; return true; }
     public boolean endBatchEdit() { if (mBatch > 0) mBatch--; return mBatch > 0; }
     public void closeConnection() { finishComposingText(); }
-    public boolean clearMetaKeyStates(int s) { return false; }
+    /** The Shift, Alt or Sym that the text says is held or locked is over (MetaKeyKeyListener). */
+    public boolean clearMetaKeyStates(int s) {
+        Editable c = getEditable();
+        if (c == null) return false;
+        android.text.method.MetaKeyKeyListener.clearMetaKeyState(c, s);
+        return true;
+    }
     public boolean commitCompletion(CompletionInfo t) { return false; }
     public boolean commitCorrection(CorrectionInfo i) { return false; }
     public boolean commitText(CharSequence text, int pos) { replace(text, pos, false); return true; }
