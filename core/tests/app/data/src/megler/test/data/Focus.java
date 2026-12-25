@@ -418,20 +418,22 @@ final class Focus {
                     old.dismiss();
                     target(28);
                     Log.i("DataTest", "focus-keys " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+                    Fields.start(a);
                 });
             });
         });
     }
-    private interface Checks { void run() throws Exception; }
-    private static void laid(Dialog p, StringBuilder bad, Checks then) {
+    interface Checks { void run() throws Exception; }
+    private static void laid(Dialog p, StringBuilder bad, Checks then) { laid("focus-keys", p, bad, then); }
+    static void laid(String name, Dialog p, StringBuilder bad, Checks then) {
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             View decor = p.getWindow().getDecorView();
-            if (!decor.hasWindowFocus() || decor.getHeight() == 0 || decor.isLayoutRequested()) { laid(p, bad, then); return; }
+            if (!decor.hasWindowFocus() || decor.getHeight() == 0 || decor.isLayoutRequested()) { laid(name, p, bad, then); return; }
             try {
                 then.run();
             } catch (Exception | LinkageError e) {
                 Throwable t = e.getCause() != null ? e.getCause() : e;
-                Log.i("DataTest", "focus-keys FAILED " + bad + t + " at " + (t.getStackTrace().length > 0 ? t.getStackTrace()[0] : "?"), t);
+                Log.i("DataTest", name + " FAILED " + bad + t + " at " + (t.getStackTrace().length > 0 ? t.getStackTrace()[0] : "?"), t);
             }
         }, 60);
     }

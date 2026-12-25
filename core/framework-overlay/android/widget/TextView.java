@@ -70,6 +70,10 @@
 // selects all of it: the lift of the same tap put the cursor into it. After a long press that the app's own listener took,
 // and after a drag, the lift puts no cursor and brings no keyboard.
 //
+// And a field has as many lines as its kind of input says, one or as many as are typed (a plain EditText has these); the
+// keyboard's action does what Android's does with it, the key Enter among that (onEditorAction); and the words of an error
+// (setError) are shown, in a popup under its icon, until something else is typed.
+//
 // And a movement method set to null leaves a text that is not typed into neither focusable nor clickable, as Android's
 // (setMovementMethod): it took the taps of its list's row. And setting one keeps the cursor of a text that has one.
 //
@@ -143,7 +147,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private MovementMethod mMovement;
     private TransformationMethod mTransformation;
     private InputFilter[] mFilters = new InputFilter[0];
+    /* The app has said something of its keyboard: an action listener, options, a label (Android's InputContentType). Where it has not, every action
+       of the keyboard's is the key Enter to it. */
+    private boolean mInputContent;
+    /* The error said beside the text while it has the focus (setError), whether it was said since the last key, its icon and what that stands before. */
     private CharSequence mError;
+    private boolean mErrorChanged, mErrorOnceAttached;
+    private Drawable mErrorIcon, mBehindError;
+    private PopupWindow mErrorPopup;
     private int mAutoLinkMask;
     private boolean mLayoutDirty = true;
     /* The text changed since the layout was made (an edit, a text set): the layout is made again, at the width it was made
@@ -185,7 +196,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (appearance != -1 && appearance != 0) applyTextAppearance(getContext(), appearance);   // not the overridable setter: a subclass is not constructed yet
         CharSequence text = "", hint = null;
         int inputType = EditorInfo.TYPE_NULL, ellipsize = -1, lines = -1, maxLines = -1, minLines = -1, ems = -1, maxEms = -1, minEms = -1, maxLength = -1;
-        boolean singleLine = false, password = false, editable = false, phone = false, hasNumeric = false;
+        boolean singleLine = false, password = false, editable = false, phone = false, hasNumeric = false, ownFont = false;
         int numeric = 0;
         String digits = null, family = null;
         int typefaceIndex = -1, styleIndex = -1, weight = -1;
@@ -201,7 +212,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             case megler.S.TextView_textColorLink: mLinkTextColor = ta.getColorStateList(at); break;
             case megler.S.TextView_textStyle: styleIndex = ta.getInt(at, -1); break;
             case megler.S.TextView_typeface: typefaceIndex = ta.getInt(at, -1); break;
-            case megler.S.TextView_fontFamily: { Typeface tf = null; try { tf = ta.getFont(at); } catch (Exception e) {} if (tf != null) mTextPaint.setTypeface(tf); else family = ta.getString(at); break; }
+            case megler.S.TextView_fontFamily: { Typeface tf = null; try { tf = ta.getFont(at); } catch (Exception e) {} if (tf != null) mTextPaint.setTypeface(tf); else family = ta.getString(at); ownFont = true; break; }
             case megler.S.TextView_textFontWeight: weight = ta.getInt(at, -1); break;
             case megler.S.TextView_gravity: mGravity = ta.getInt(at, mGravity); break;
             case megler.S.TextView_singleLine: singleLine = ta.getBoolean(at, false); break;
@@ -210,10 +221,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             case megler.S.TextView_lines: lines = ta.getInt(at, -1); break;
             case megler.S.TextView_ellipsize: ellipsize = ta.getInt(at, -1); break;
             case megler.S.TextView_inputType: inputType = ta.getInt(at, EditorInfo.TYPE_NULL); break;
-            case megler.S.TextView_imeOptions: mImeOptions = ta.getInt(at, mImeOptions); break;
-            case megler.S.TextView_imeActionLabel: mImeActionLabel = ta.getText(at); break;
-            case megler.S.TextView_imeActionId: mImeActionId = ta.getInt(at, 0); break;
-            case megler.S.TextView_privateImeOptions: mPrivateImeOptions = ta.getString(at); break;
+            case megler.S.TextView_imeOptions: mImeOptions = ta.getInt(at, mImeOptions); mInputContent = true; break;
+            case megler.S.TextView_imeActionLabel: mImeActionLabel = ta.getText(at); mInputContent = true; break;
+            case megler.S.TextView_imeActionId: mImeActionId = ta.getInt(at, 0); mInputContent = true; break;
+            case megler.S.TextView_privateImeOptions: setPrivateImeOptions(ta.getString(at)); break;
             case megler.S.TextView_drawableLeft: dl = ta.getDrawable(at); break;
             case megler.S.TextView_drawableTop: dt = ta.getDrawable(at); break;
             case megler.S.TextView_drawableRight: dr = ta.getDrawable(at); break;
@@ -278,29 +289,36 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (ds != null) dl = ds;
         if (de != null) dr = de;
         if (dl != null || dt != null || dr != null || db != null) setCompoundDrawablesWithIntrinsicBounds(dl, dt, dr, db);
-        if (password && inputType == EditorInfo.TYPE_NULL) inputType = EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD;
-        if (phone && inputType == EditorInfo.TYPE_NULL) inputType = EditorInfo.TYPE_CLASS_PHONE;
-        if (hasNumeric && inputType == EditorInfo.TYPE_NULL) inputType = EditorInfo.TYPE_CLASS_NUMBER | ((numeric & 2) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_SIGNED : 0) | ((numeric & 4) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_DECIMAL : 0);
-        if (editable && inputType == EditorInfo.TYPE_NULL) inputType = EditorInfo.TYPE_CLASS_TEXT;
+        /*
+         * What is typed into it, as Android's: a kind of input named says whether the text has one line, whatever is said of its lines (but not where
+         * its characters are named); a field of no kind named (a plain EditText) has as many as are typed, one only where singleLine says so. (It had
+         * one here, and took no Enter.)
+         */
+        if (inputType != EditorInfo.TYPE_NULL) singleLine = digits != null ? singleLine : !isMultilineInputType(inputType);
+        else if (digits != null) inputType = EditorInfo.TYPE_CLASS_TEXT;
+        else if (phone) inputType = EditorInfo.TYPE_CLASS_PHONE;
+        else if (hasNumeric) inputType = EditorInfo.TYPE_CLASS_NUMBER | ((numeric & 2) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_SIGNED : 0) | ((numeric & 4) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_DECIMAL : 0);
+        else if (password || editable || getDefaultEditable()) inputType = EditorInfo.TYPE_CLASS_TEXT;
+        if (password && (inputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT) inputType = inputType & ~EditorInfo.TYPE_MASK_VARIATION | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD;
         BufferType bt = BufferType.NORMAL;
-        if (inputType != EditorInfo.TYPE_NULL || getDefaultEditable()) {
-            mInputType = inputType != EditorInfo.TYPE_NULL ? inputType : EditorInfo.TYPE_CLASS_TEXT;
-            if (digits != null) mKeyListener = DigitsKeyListener.getInstance(digits);
-            else if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_NUMBER) mKeyListener = DigitsKeyListener.getInstance((mInputType & EditorInfo.TYPE_NUMBER_FLAG_SIGNED) != 0, (mInputType & EditorInfo.TYPE_NUMBER_FLAG_DECIMAL) != 0);
-            else if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_PHONE) mKeyListener = DialerKeyListener.getInstance();
-            else mKeyListener = TextKeyListener.getInstance();
+        if (inputType != EditorInfo.TYPE_NULL) {
+            mInputType = inputType;
+            mKeyListener = digits != null ? DigitsKeyListener.getInstance(digits) : listenerFor(inputType);
             bt = BufferType.EDITABLE;
             if (getDefaultMovementMethod() != null) mMovement = getDefaultMovementMethod();
-            if ((mInputType & EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) == 0 && (mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT) singleLine = singleLine || false;
             if (isPasswordInputType(mInputType)) mTransformation = PasswordTransformationMethod.getInstance();
-            if ((mInputType & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT || (mInputType & EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) == 0) { if (lines < 0 && maxLines < 0 && (mInputType & EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) == 0) singleLine = true; }
+            if (!ownFont && family == null && (isPasswordInputType(mInputType) || isVisiblePasswordInputType(mInputType))) setTypefaceFromAttrs(null, 3, Math.max(0, styleIndex), weight);
+            if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT)
+                mInputType = singleLine ? mInputType & ~EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE : mInputType | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
         } else if (mTextIsSelectable) { bt = BufferType.SPANNABLE; mMovement = ArrowKeyMovementMethod.getInstance(); }
         if (mAutoLinkMask != 0) bt = bt == BufferType.EDITABLE ? bt : BufferType.SPANNABLE;
         // textAllCaps from the layout or style: as Android, an all-caps transformation unless one is set already (password)
         if (mAllCaps && mTransformation == null) mTransformation = new AllCapsTransformation();
-        if (singleLine) applySingleLine(true, mTransformation == null);
         if (lines >= 0) setLines(lines);
         else { if (maxLines >= 0) setMaxLines(maxLines); if (minLines >= 0) setMinLines(minLines); }
+        if (singleLine) applySingleLine(true, mTransformation == null);
+        /* (A line nobody types into ends in an ellipsis unless something else is said.) */
+        if (singleLine && mKeyListener == null && ellipsize == -1) ellipsize = 3;
         if (ems >= 0) setEms(ems); else { if (maxEms >= 0) setMaxEms(maxEms); if (minEms >= 0) setMinEms(minEms); }
         if (ellipsize >= 1 && ellipsize <= 4) mEllipsize = new TextUtils.TruncateAt[] { null, TextUtils.TruncateAt.START, TextUtils.TruncateAt.MIDDLE, TextUtils.TruncateAt.END, TextUtils.TruncateAt.MARQUEE }[ellipsize];
         if (maxLength >= 0) mFilters = new InputFilter[] { new InputFilter.LengthFilter(maxLength) };
@@ -586,9 +604,85 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public CharSequence getHint() { return mHint; }
     public final void setHint(CharSequence hint) { mHint = hint; mHintLayout = null; if (mText.length() == 0) relayout(); invalidate(); }
     public final void setHint(int resid) { setHint(getContext().getResources().getText(resid)); }
-    public void setError(CharSequence e) { mError = e; invalidate(); }
-    public void setError(CharSequence e, Drawable icon) { setError(e); }
+    /*
+     * An error, as Android's Editor shows it: its icon at the end of the text, and its words in a popup below that while the field has the focus. It
+     * goes as something else is typed, unless the app says it again then. (The words were not shown at all.)
+     */
+    public void setError(CharSequence e) {
+        Drawable icon = e != null ? getContext().getDrawable(megler.IR.drawable.indicator_input_error) : null;
+        if (icon != null) icon.setBounds(0, 0, icon.getIntrinsicWidth(), icon.getIntrinsicHeight());
+        setError(e, icon);
+    }
+    public void setError(CharSequence e, Drawable icon) {
+        mError = TextUtils.stringOrSpannedString(e);
+        mErrorChanged = true;
+        setErrorIcon(mError != null ? icon : null);
+        if (mError == null) { hideError(); mErrorPopup = null; }
+        else if (isFocused()) showError();
+    }
     public CharSequence getError() { return mError; }
+    private void setErrorIcon(Drawable icon) {
+        if (mErrorIcon == icon) return;
+        if (mErrorIcon != null) {
+            mErrorIcon.setCallback(null);
+            mDrawables[2] = mBehindError;
+            mBehindError = null;
+        }
+        mErrorIcon = icon;
+        if (icon != null) {
+            mBehindError = mDrawables[2];
+            mDrawables[2] = icon;
+            if (icon.isStateful()) icon.setState(getDrawableState());
+            icon.setCallback(this);
+        }
+        relayout();
+    }
+    /* The theme's bubbles, which point up at the icon, or down at it (attributes private to Android 9's resources, which Megler ships). */
+    private static final int ERROR_MESSAGE_BACKGROUND = 0x01110030;
+    private void showError() {
+        if (getWindowToken() == null) { mErrorOnceAttached = true; return; }
+        float dp = getResources().getDisplayMetrics().density;
+        if (mErrorPopup == null) {
+            TextView words = (TextView) LayoutInflater.from(getContext()).inflate(megler.IR.layout.textview_hint, null);
+            TypedValue v = new TypedValue();
+            if (getContext().getTheme().resolveAttribute(ERROR_MESSAGE_BACKGROUND, v, true) && v.resourceId != 0) words.setBackgroundResource(v.resourceId);
+            mErrorPopup = new PopupWindow(words, (int) (200 * dp + 0.5f), (int) (50 * dp + 0.5f));
+            mErrorPopup.setFocusable(false);
+            mErrorPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
+        }
+        sizeError();
+        ((TextView) mErrorPopup.getContentView()).setText(mError);
+        if (mErrorPopup.isShowing()) mErrorPopup.update(this, errorX(), errorY(), mErrorPopup.getWidth(), mErrorPopup.getHeight());
+        else mErrorPopup.showAsDropDown(this, errorX(), errorY(), Gravity.TOP | Gravity.LEFT);
+    }
+    private void sizeError() {
+        TextView words = (TextView) mErrorPopup.getContentView();
+        Layout l = StaticLayout.Builder.obtain(mError, 0, mError.length(), words.getPaint(), getResources().getDimensionPixelSize(megler.IR.dimen.textview_error_popup_default_width)).build();
+        float w = 0;
+        for (int i = 0; i < l.getLineCount(); i++) w = Math.max(w, l.getLineWidth(i));
+        mErrorPopup.setWidth((int) Math.ceil(w) + words.getPaddingLeft() + words.getPaddingRight());
+        mErrorPopup.setHeight(l.getHeight() + words.getPaddingTop() + words.getPaddingBottom());
+    }
+    /* Its point, 25 dp from its right edge, under the icon's middle; and its top 2 dp above the icon's bottom. */
+    private int errorX() {
+        return getWidth() - mErrorPopup.getWidth() - getPaddingRight() - (mErrorIcon != null ? dw(2) : 0) / 2 + (int) (25 * getResources().getDisplayMetrics().density + 0.5f);
+    }
+    private int errorY() {
+        int top = getCompoundPaddingTop(), h = mErrorIcon != null ? dh(2) : 0;
+        return top + (getHeight() - top - getCompoundPaddingBottom() - h) / 2 + h - getHeight() - (int) (2 * getResources().getDisplayMetrics().density + 0.5f);
+    }
+    private void hideError() {
+        if (mErrorPopup != null && mErrorPopup.isShowing()) mErrorPopup.dismiss();
+        mErrorOnceAttached = false;
+    }
+    /** Before something is typed, and after it: an error that nobody has said since is over. */
+    public void resetErrorChangedFlag() { mErrorChanged = false; }
+    public void hideErrorIfUnchanged() { if (mError != null && !mErrorChanged) setError(null, null); }
+    @Override protected boolean setFrame(int l, int t, int r, int b) {
+        boolean changed = super.setFrame(l, t, r, b);
+        if (mErrorPopup != null && mErrorPopup.isShowing() && mError != null) showError();
+        return changed;
+    }
     public final void setTransformationMethod(TransformationMethod m) { if (m == mTransformation) return; mTransformation = m; setText(mText, mBufferType); }
     public final TransformationMethod getTransformationMethod() { return mTransformation; }
     public final void setMovementMethod(MovementMethod m) {
@@ -617,6 +711,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (k != null && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE);
         fixFocusableAndClickableSettings();
         mInputType = k != null ? k.getInputType() : EditorInfo.TYPE_NULL;
+        if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT)
+            mInputType = mSingleLine ? mInputType & ~EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE : mInputType | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
+        megler.InputMethods.restart(this);
     }
     public final KeyListener getKeyListener() { return mKeyListener; }
     public void setFilters(InputFilter[] f) { mFilters = f == null ? new InputFilter[0] : f; if (mText instanceof Editable) ((Editable) mText).setFilters(mFilters); }
@@ -796,6 +893,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         for (Drawable o : mDrawables) if (o != null) o.setCallback(null);
         for (Drawable x : d) if (x != null) { x.setCallback(this); if (x.isStateful()) x.setState(getDrawableState()); }
         mDrawables = d;
+        if (mErrorIcon != null) { mBehindError = r; d[2] = mErrorIcon; mErrorIcon.setCallback(this); }
         applyDrawableTint();
         relayout();
     }
@@ -961,6 +1059,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         if (mPreDrawDetached) { getViewTreeObserver().addOnPreDrawListener(this); mPreDrawDetached = false; }
+        if (mErrorOnceAttached) { mErrorOnceAttached = false; if (mError != null) showError(); }
     }
     /** Before a frame, once after what may have moved the text or its cursor: that is brought into the view, or the text's beginning. */
     public boolean onPreDraw() {
@@ -1200,10 +1299,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             postInvalidateDelayed(500 - (t % 500));
         }
         c.restore();
-        if (mError != null) {
-            mHighlightPaint.setColor(0xFFD32F2F);
-            c.drawRect(sx, sy + h - Math.max(2, getResources().getDisplayMetrics().density * 2), sx + w, sy + h, mHighlightPaint);
-        }
     }
     private int accentColor() {
         TypedValue v = new TypedValue();
@@ -1221,9 +1316,13 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         out.actionLabel = mImeActionLabel;
         out.actionId = mImeActionId;
         out.extras = mInputExtras;
+        /* (Whether there is a field below and above this one; and an action the app has not named: on to that, or done, but a new line where Enter
+           makes one.) */
+        if (editor(FOCUS_DOWN)) out.imeOptions |= EditorInfo.IME_FLAG_NAVIGATE_NEXT;
+        if (editor(FOCUS_UP)) out.imeOptions |= EditorInfo.IME_FLAG_NAVIGATE_PREVIOUS;
         if ((out.imeOptions & EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_UNSPECIFIED) {
-            View next = focusSearch(FOCUS_DOWN);
-            out.imeOptions |= next != null && next != this && next.onCheckIsTextEditor() ? EditorInfo.IME_ACTION_NEXT : EditorInfo.IME_ACTION_DONE;
+            out.imeOptions |= (out.imeOptions & EditorInfo.IME_FLAG_NAVIGATE_NEXT) != 0 ? EditorInfo.IME_ACTION_NEXT : EditorInfo.IME_ACTION_DONE;
+            if (!enterGoesOn()) out.imeOptions |= EditorInfo.IME_FLAG_NO_ENTER_ACTION;
         }
         if (isMultiline()) out.imeOptions |= EditorInfo.IME_FLAG_NO_ENTER_ACTION;
         out.hintText = mHint;
@@ -1231,7 +1330,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         out.initialCapsMode = getInputType() & (EditorInfo.TYPE_TEXT_FLAG_CAP_CHARACTERS | EditorInfo.TYPE_TEXT_FLAG_CAP_WORDS | EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES);
         return new EditableInputConnection(this);
     }
-    private boolean isMultiline() { return (mInputType & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE)) == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE); }
+    private boolean editor(int direction) { View next = focusSearch(direction); return next != null && next != this && next.onCheckIsTextEditor(); }
+    private boolean isMultiline() { return isMultilineInputType(mInputType); }
     static final class EditableInputConnection extends BaseInputConnection {
         private final TextView mView;
         EditableInputConnection(TextView v) { super(v, true); mView = v; }
@@ -1243,57 +1343,93 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             return t != null;
         }
         @Override public boolean performEditorAction(int action) { mView.onEditorAction(action); return true; }
-        @Override public boolean commitText(CharSequence t, int pos) { if (mView.getEditableText() == null) return false; return super.commitText(t, pos); }
-    }
-    public void onEditorAction(int action) {
-        if (mEditorAction != null && mEditorAction.onEditorAction(this, action, null)) return;
-        if (action == EditorInfo.IME_ACTION_NEXT) { View v = focusSearch(FOCUS_FORWARD); if (v != null && v.requestFocus(FOCUS_FORWARD)) return; }
-        if (action == EditorInfo.IME_ACTION_PREVIOUS) { View v = focusSearch(FOCUS_BACKWARD); if (v != null && v.requestFocus(FOCUS_BACKWARD)) return; }
-        if (action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_NEXT) {
-            megler.InputMethods.hide();
-            if (action != EditorInfo.IME_ACTION_DONE) {
-                long t = android.os.SystemClock.uptimeMillis();
-                // The Enter key the action stands for, as Android sends it: marked as an editor action's
-                // (FLAG_EDITOR_ACTION), which onKeyDown never types into the text.
-                int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE | KeyEvent.FLAG_EDITOR_ACTION;
-                dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
-                dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
-            }
+        @Override public boolean commitText(CharSequence t, int pos) {
+            if (mView.getEditableText() == null) return false;
+            mView.resetErrorChangedFlag();
+            boolean took = super.commitText(t, pos);
+            mView.hideErrorIfUnchanged();
+            return took;
         }
     }
-    public void setOnEditorActionListener(OnEditorActionListener l) { mEditorAction = l; }
+    /**
+     * What the keyboard's action does, as Android's: the listener is asked first; Next and Previous take the focus on, Done closes the keyboard. Every
+     * other action, and every one of a field whose app has said nothing of its keyboard, is the key Enter, pressed and let go in the field's window
+     * once the app's turn is over: an app hears it as it does a keyboard's (its onKey listener was not asked, and the keyboard closed at Go, Send and
+     * Search before the app had answered).
+     */
+    public void onEditorAction(int action) {
+        if (mInputContent) {
+            if (mEditorAction != null && mEditorAction.onEditorAction(this, action, null)) return;
+            if (action == EditorInfo.IME_ACTION_NEXT || action == EditorInfo.IME_ACTION_PREVIOUS) {
+                int way = action == EditorInfo.IME_ACTION_NEXT ? FOCUS_FORWARD : FOCUS_BACKWARD;
+                View v = focusSearch(way);
+                if (v != null) v.requestFocus(way);
+                return;
+            }
+            if (action == EditorInfo.IME_ACTION_DONE) { if (isInputMethodTarget()) megler.InputMethods.hide(); return; }
+        }
+        megler.ViewRoot window = megler.ViewRoot.of(getRootView());
+        if (window == null) return;
+        long t = android.os.SystemClock.uptimeMillis();
+        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE | KeyEvent.FLAG_EDITOR_ACTION;
+        window.keyFromIme(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
+        window.keyFromIme(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
+    }
+    public void setOnEditorActionListener(OnEditorActionListener l) { mEditorAction = l; mInputContent = true; }
+    /** As Android's: the kind of input says who types it, and whether the text has one line; a password is dots in letters of one width. */
     public void setInputType(int type) {
+        final boolean was = isPasswordInputType(mInputType), wasSeen = isVisiblePasswordInputType(mInputType), is = isPasswordInputType(type), seen = isVisiblePasswordInputType(type);
+        final KeyListener before = mKeyListener;
         mInputType = type;
-        KeyListener before = mKeyListener;
-        boolean multi = (type & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE)) == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE);
-        if (isPasswordInputType(type)) setTransformationMethod(PasswordTransformationMethod.getInstance());
-        else if (mTransformation instanceof PasswordTransformationMethod) setTransformationMethod(null);
-        if (type != EditorInfo.TYPE_NULL) {
-            if ((type & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_NUMBER) mKeyListener = DigitsKeyListener.getInstance((type & EditorInfo.TYPE_NUMBER_FLAG_SIGNED) != 0, (type & EditorInfo.TYPE_NUMBER_FLAG_DECIMAL) != 0);
-            else if ((type & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_PHONE) mKeyListener = DialerKeyListener.getInstance();
-            else if (mKeyListener == null) mKeyListener = TextKeyListener.getInstance();
-            // As Android's setKeyListenerOnly: the text made editable when the listener is another. An app's own setText that
-            // sets the input type again (MAX's) gets the same listener and stops there; called each time, it never ended.
-            if (mKeyListener != before && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE);
-            if (!multi && !mSingleLine && (type & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT) applySingleLine(true, false);
+        mKeyListener = listenerFor(type);
+        // As Android's setKeyListenerOnly: the text made editable when the listener is another. An app's own setText that
+        // sets the input type again (MAX's) gets the same listener and stops there; called each time, it never ended.
+        if (mKeyListener != before && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE);
+        boolean dots = false;
+        if (is) {
+            setTransformationMethod(PasswordTransformationMethod.getInstance());
+            setTypefaceFromAttrs(null, 3, Typeface.NORMAL, -1);
+        } else {
+            if (seen) setTypefaceFromAttrs(null, 3, Typeface.NORMAL, -1);
+            else if (was || wasSeen) setTypefaceFromAttrs(null, -1, Typeface.NORMAL, -1);
+            dots = (seen || was || wasSeen) && mTransformation instanceof PasswordTransformationMethod;
+        }
+        final boolean one = !isMultilineInputType(type);
+        if (one != mSingleLine || dots) {
+            applySingleLine(one, !is);
+            if (dots && mTransformation instanceof PasswordTransformationMethod) setTransformationMethod(null);
         }
         megler.InputMethods.restart(this);
     }
+    /* Who types a kind of input. */
+    private static KeyListener listenerFor(int type) {
+        switch (type & EditorInfo.TYPE_MASK_CLASS) {
+        case EditorInfo.TYPE_CLASS_NUMBER: return DigitsKeyListener.getInstance((type & EditorInfo.TYPE_NUMBER_FLAG_SIGNED) != 0, (type & EditorInfo.TYPE_NUMBER_FLAG_DECIMAL) != 0);
+        case EditorInfo.TYPE_CLASS_PHONE: return DialerKeyListener.getInstance();
+        default: return TextKeyListener.getInstance();
+        }
+    }
     public void setRawInputType(int type) { mInputType = type; }
     public int getInputType() { return mInputType; }
+    private static boolean isMultilineInputType(int t) {
+        return (t & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE)) == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE);
+    }
+    private static boolean isVisiblePasswordInputType(int t) {
+        return (t & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_MASK_VARIATION)) == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+    }
     private static boolean isPasswordInputType(int t) {
         int v = t & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_MASK_VARIATION);
         return v == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD) || v == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_WEB_PASSWORD) || v == (EditorInfo.TYPE_CLASS_NUMBER | EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD);
     }
-    public void setImeOptions(int o) { mImeOptions = o; }
+    public void setImeOptions(int o) { mImeOptions = o; mInputContent = true; }
     public int getImeOptions() { return mImeOptions; }
-    public void setImeActionLabel(CharSequence l, int id) { mImeActionLabel = l; mImeActionId = id; }
+    public void setImeActionLabel(CharSequence l, int id) { mImeActionLabel = l; mImeActionId = id; mInputContent = true; }
     public CharSequence getImeActionLabel() { return mImeActionLabel; }
     public int getImeActionId() { return mImeActionId; }
-    public void setPrivateImeOptions(String t) { mPrivateImeOptions = t; }
+    public void setPrivateImeOptions(String t) { mPrivateImeOptions = t; mInputContent = true; }
     public String getPrivateImeOptions() { return mPrivateImeOptions; }
-    public Bundle getInputExtras(boolean create) { if (mInputExtras == null && create) mInputExtras = new Bundle(); return mInputExtras; }
-    public void setImeHintLocales(android.os.LocaleList l) {}
+    public Bundle getInputExtras(boolean create) { if (mInputExtras == null && create) { mInputExtras = new Bundle(); mInputContent = true; } return mInputExtras; }
+    public void setImeHintLocales(android.os.LocaleList l) { mInputContent = true; }
     public void setShowSoftInputOnFocus(boolean s) {}
     public boolean getShowSoftInputOnFocus() { return true; }
     /* The callbacks are kept and given back, as Android's: AppCompat's text views wrap the one given and unwrap the one they get
@@ -1402,10 +1538,13 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         }
         if (mKeyListener != null && mText instanceof Editable) {
             Editable t = (Editable) mText;
+            resetErrorChangedFlag();
             beginBatchEdit();
-            try {
-                if (many != null ? mKeyListener.onKeyOther(this, t, many) : mKeyListener.onKeyDown(this, t, code, e)) return true;
-            } finally { endBatchEdit(); }
+            boolean typed;
+            try { typed = many != null ? mKeyListener.onKeyOther(this, t, many) : mKeyListener.onKeyDown(this, t, code, e); }
+            finally { endBatchEdit(); }
+            hideErrorIfUnchanged();
+            if (typed) return true;
         }
         if (mMovement != null && mText instanceof Spannable && currentLayout() != null) {
             Spannable t = (Spannable) mText;
@@ -1484,10 +1623,12 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 else if (onCheckIsTextEditor() && getSelectionStart() < 0) Selection.setSelection(t, t.length());
                 mTouchFocusSelected = true;
             }
+            if (mError != null) showError();
             mSelectionMoved = false;
             if (spans) MetaKeyKeyListener.resetMetaState((Spannable) mText);
         } else {
             mTapped = -1;
+            if (mError != null) hideError();
             stopTextActionMode();
         }
         if (mTransformation != null) mTransformation.onFocusChanged(this, mText, focused, dir, prev);
@@ -1603,6 +1744,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     @Override protected void onDetachedFromWindow() {
         super.onDetachedFromWindow();
         if (mPreDrawRegistered) { getViewTreeObserver().removeOnPreDrawListener(this); mPreDrawDetached = true; }
+        if (mError != null) hideError();
         stopTextActionModeKeepingSelection();
     }
     /** The back key ends them before the keyboard or the activity hears of it. */
@@ -1789,7 +1931,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     /** The text's words, for the keys that go by them; each time a new one, of the text's language as it is. */
     public android.text.method.WordIterator getWordIterator() { return new WordIterator(getTextLocale()); }
     public boolean handleClick(android.view.textclassifier.TextLinks.TextLinkSpan p0) { return false; }
-    public void hideErrorIfUnchanged() {}
     public void hideFloatingToolbar(int p0) {}
     public void hideHint() {}
     public boolean isAccessibilitySelectionExtendable() { return false; }
@@ -1834,7 +1975,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void prepareForExtendedAccessibilitySelection() {}
     public boolean previewHandwritingGesture(android.view.inputmethod.PreviewableHandwritingGesture p0, android.os.CancellationSignal p1) { return false; }
     public boolean requestActionMode(android.view.textclassifier.TextLinks.TextLinkSpan p0) { return false; }
-    public void resetErrorChangedFlag() {}
     protected void resetResolvedDrawables() {}
     public void sendAccessibilityEventInternal(int p0) {}
     public void setAccessibilitySelection(int p0, int p1) {}
@@ -1844,7 +1984,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setFocusedSearchResultIndex(int p0) { meglerFill = megler.Fill.put(meglerFill, "FocusedSearchResultIndex", Integer.valueOf(p0)); }
     public void setHighlights(android.text.Highlights p0) { meglerFill = megler.Fill.put(meglerFill, "Highlights", p0); }
     public void setImeConsumesInput(boolean p0) {}
-    public void setInputExtras(int p0) {}
     public void setLocalePreferredLineHeightForMinimumUsed(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "LocalePreferredLineHeightForMinimumUsed", Boolean.valueOf(p0)); }
     public void setMinimumFontMetrics(android.graphics.Paint.FontMetrics p0) { meglerFill = megler.Fill.put(meglerFill, "MinimumFontMetrics", p0); }
     public void setSearchResultHighlightColor(int p0) { meglerFill = megler.Fill.put(meglerFill, "SearchResultHighlightColor", Integer.valueOf(p0)); }

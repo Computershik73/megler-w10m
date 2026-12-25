@@ -140,7 +140,14 @@ public class BaseInputConnection implements InputConnection {
         return true;
     }
     public boolean setSelection(int s, int e) { Editable c = getEditable(); if (c == null) return false; int len = c.length(); if (s > len || e > len || s < 0 || e < 0) return true; Selection.setSelection(c, s, e); return true; }
-    public boolean sendKeyEvent(KeyEvent e) { mTargetView.dispatchKeyEvent(e); return false; }
+    /** A key of the keyboard's goes the way a hardware key does from there on: to the view's window, in its turn (Android's dispatchKeyFromIme). */
+    public boolean sendKeyEvent(KeyEvent e) {
+        View v = mTargetView;
+        megler.ViewRoot window = v != null ? megler.ViewRoot.of(v.getRootView()) : null;
+        if (window == null && (v = megler.InputMethods.focused()) != null) window = megler.ViewRoot.of(v.getRootView());
+        if (window != null) window.keyFromIme(e);
+        return false;
+    }
     public boolean reportFullscreenMode(boolean e) { return true; }
     public boolean commitContent(InputContentInfo i, int f, Bundle o) { return false; }
     /*

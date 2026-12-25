@@ -18868,6 +18868,7 @@ public class Main extends Activity {
         step("focus-rules", () -> (detail = Focus.all(this)).isEmpty());
         step("text-lines", () -> (detail = TextLines.all(this)).isEmpty());
         step("text-scrolls", () -> (detail = TextScrolls.all(this)).isEmpty());
+        step("text-fields", () -> (detail = Fields.all(this)).isEmpty());
     }
 
     /*

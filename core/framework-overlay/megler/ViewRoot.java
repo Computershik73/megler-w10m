@@ -1676,6 +1676,16 @@ public final class ViewRoot implements ViewParent {
         }
         return false;
     }
+    /** A key the keyboard sends (an InputConnection's, an editor action's Enter), after what the app's thread has to do now. */
+    public void keyFromIme(final KeyEvent e) {
+        android.os.Message m = android.os.Message.obtain(mainHandler(), () -> {
+            if (mRemoved) return;
+            unhandledKeyBegins(e);
+            key((e.getFlags() & KeyEvent.FLAG_FROM_SYSTEM) != 0 ? KeyEvent.changeFlags(e, e.getFlags() & ~KeyEvent.FLAG_FROM_SYSTEM) : e);
+        });
+        m.setAsynchronous(true);
+        mainHandler().sendMessage(m);
+    }
     /*
      * A key after the input method, as ViewRootImpl's stages take it on: out of the touch mode with the first that moves the focus
      * (which is all it does if the focus is shown for it) or types; to the views; to the listeners for keys no view took; as a

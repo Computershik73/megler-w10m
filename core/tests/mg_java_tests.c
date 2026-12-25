@@ -6335,7 +6335,7 @@ static int run_data(void)
                                             bounds, Android 13's BoringLayout, Android 12's focal gradient ... */
                                          "named-members", "picture-regions", "shapes", "colour-filters", "tints", "text-measures", "animations", "vectors", "states",
                                          "list-positions", "outlines", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
-                                         "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-scrolls",
+                                         "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-scrolls", "text-fields",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",
@@ -6907,6 +6907,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: window-dim ok", 0, 90) >= 0);
     /* The keys that move the focus in a window, the touch mode, and who has it when what had it is gone (Focus.java). */
     CHECK(wait_line("I/DataTest: focus-keys ok", 0, 90) >= 0);
+    /* The keyboard's actions in a field, the Enter among them that its app hears as a key, and an error said beside it (Fields.java). */
+    CHECK(wait_line("I/DataTest: field-actions ok", 0, 90) >= 0);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
     CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"
                                            : "I/DataTest: battery is level=100/100 status=5 plugged=1 health=2 voltage=4200 temperature=250 present=true technology=Li-ion capacity=100 charging=true",
