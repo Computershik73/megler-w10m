@@ -243,6 +243,52 @@ patch('runtime/class_linker.cc', [
 ''', BOOT_LOADED_FIND, 'after'),
 ])
 
+# What the boot class path's table keeps besides its classes -- the DexCache of each DEX file a class was loaded from with the
+# boot class loader, and the DexFile -- is looked at again in a concurrent collection's pause, as the classes logged since the
+# collection was over the table are. Nothing logged these, for on Android nothing else is needed: the first class loaded from
+# such a file is new to the table, is logged, and keeps the DexCache itself. Here the app's processes share the table: the
+# second one to load Facebook's helper (above) finds the class there, the new DexCache is the table's alone, and one put there
+# while a collection marked was let go. The next collection then read a free slot as an object, and the app ended (Instagram
+# Lite on 0.1.0.988, two starts of sixteen).
+STRONG_ROOTS_DECL = '''
+  // MEGLER: strongrootsdecl -- what is kept besides the classes and the oat files' roots.
+  template<class Visitor>
+  void MeglerVisitStrongRoots(const Visitor& visitor)
+      NO_THREAD_SAFETY_ANALYSIS
+      REQUIRES(!lock_)
+      REQUIRES_SHARED(Locks::mutator_lock_);
+'''
+STRONG_ROOTS = '''template<class Visitor>  // MEGLER: strongroots
+void ClassTable::MeglerVisitStrongRoots(const Visitor& visitor) {
+  ReaderMutexLock mu(Thread::Current(), lock_);
+  for (GcRoot<mirror::Object>& root : strong_roots_) {
+    visitor.VisitRoot(root.AddressWithoutBarrier());
+  }
+}
+
+'''
+STRONG_ROOTS_NEW = '''    // MEGLER: strongrootsnew
+    boot_class_table_->MeglerVisitStrongRoots(UnbufferedRootVisitor(visitor, RootInfo(kRootStickyClass)));
+'''
+RUNNING_ONLY += [STRONG_ROOTS_DECL, STRONG_ROOTS, STRONG_ROOTS_NEW]
+patch('runtime/class_table.h', [
+    ('strongrootsdecl', '''  template<class Visitor>
+  void VisitRoots(const Visitor& visitor)
+      NO_THREAD_SAFETY_ANALYSIS
+      REQUIRES(!lock_)
+      REQUIRES_SHARED(Locks::mutator_lock_);
+''', STRONG_ROOTS_DECL, 'after'),
+])
+patch('runtime/class_table-inl.h', [
+    ('strongroots', '''template <typename Visitor, ReadBarrierOption kReadBarrierOption>
+bool ClassTable::Visit(Visitor& visitor) {
+''', STRONG_ROOTS, 'before'),
+])
+patch('runtime/class_linker.cc', [
+    ('strongrootsnew', '''  } else if (!kUseReadBarrier && (flags & kVisitRootFlagNewRoots) != 0) {
+''', STRONG_ROOTS_NEW, 'after'),
+])
+
 APP_LOADER = r'''// MEGLER: apploader
 static jobject g_megler_app_loader = nullptr;
 

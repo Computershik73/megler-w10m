@@ -6402,7 +6402,9 @@ static int run_data(void)
                                          /* And permissions' defining packages and their groups' info (Aurora Store, report #266). */
                                          "permission-definers",
                                          /* And a class loaded with the boot class loader finds the framework's (Instagram Lite). */
-                                         "boot-loaded-class" };
+                                         "boot-loaded-class",
+                                         /* And such classes loaded while the collector is at work (Instagram Lite's second process). */
+                                         "boot-loaded-collecting" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);

@@ -367,6 +367,8 @@ What it took, beyond the steps above:
   And a class that an app loads with the boot class loader (`new DexFile(its APK).loadClass(name, null)`, as Facebook's
   apps load helpers of theirs to be let call hidden members) finds the framework's classes through the system loader
   (`MeglerFrameworkForBootLoaded` in `ClassLinker::DoResolveType`); the app's own it does not, as on Android.
+  The app's processes share ART's boot class table: what such a class came from (its file's `DexCache`) is visited again
+  in a collection's pause (`strongrootsnew`), as nothing logs it and the second process's belongs to the table alone.
 - **`System.exit` in one of the app's other processes ends that process alone** (`Runtime.nativeExit` under ART,
   `megler.Processes.exiting`), and **an uncaught exception ends the process of the code it came from**, read from ART's
   backtrace (`MeglerThrowableLoader`, `Native.thrownInService`).

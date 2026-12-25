@@ -3351,6 +3351,7 @@ public class Main extends Activity {
         frameworkCreators();
         audioEffectTypes();
         bootLoadedClass();
+        bootLoadedCollecting();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
         mediaSession();
@@ -19410,6 +19411,59 @@ public class Main extends Activity {
             detail = "the boot loader's " + (k.getClassLoader() == boot) + " " + (remote.getClassLoader() == boot) + "; " + m.invoke(null, this, getPackageManager());
             return (art ? "the boot loader's true true; megler.test.data, remote 7, true, none, the app's unseen" : detail).equals(detail)
                     && detail.contains("; megler.test.data, remote 7, true, none, ");
+        });
+    }
+
+    /*
+     * The same class loaded with the boot class loader out of a DEX file opened anew each time (assets/module.dex), as each
+     * process of Facebook's apps does it once, while a thread keeps the collector at work and another makes garbage. From
+     * the second time on the class is in the boot loader's table already, and what ART made for the file (its DexCache) is
+     * kept by that table alone: a collection that had been over the table before let it go, and a later one read what lay
+     * there -- Instagram Lite ended so at two starts of sixteen, as its second process began. The line "boot-loaded-collecting".
+     */
+    private void bootLoadedCollecting() {
+        step("boot-loaded-collecting", () -> {
+            java.io.File f = new java.io.File(getCacheDir(), "module-boot.dex");
+            try (java.io.InputStream in = getAssets().open("module.dex"); java.io.OutputStream out = new java.io.FileOutputStream(f)) {
+                byte[] b = new byte[8192];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            final java.util.concurrent.atomic.AtomicBoolean done = new java.util.concurrent.atomic.AtomicBoolean();
+            final int[] collections = new int[1];
+            final Object[][] live = new Object[300][];       // (What a collection goes over between the tables and its pause.)
+            for (int i = 0; i < live.length; i++) {
+                live[i] = new Object[100];
+                for (int j = 0; j < live[i].length; j++) live[i][j] = new int[] { i, j };
+            }
+            Thread collector = new Thread(() -> {
+                while (!done.get()) {
+                    Runtime.getRuntime().gc();
+                    collections[0]++;
+                }
+            }, "collecting");
+            Thread garbage = new Thread(() -> {
+                Object[] last = new Object[64];
+                for (int i = 0; !done.get(); i++) last[i & 63] = new Object[1 + (i & 31)];
+            }, "garbage");
+            collector.start();
+            garbage.start();
+            Class<?> first = null;
+            int same = 0, loads = 0;
+            try {
+                for (; loads < 48; loads++) {
+                    Class<?> k = new dalvik.system.DexFile(f.getPath()).loadClass("megler.test.data.BootProbe", null);
+                    if (first == null) first = k;
+                    if (k != null && k == first) same++;
+                }
+            } finally {
+                done.set(true);
+                collector.join();
+                garbage.join();
+            }
+            for (int i = 0; i < 3; i++) Runtime.getRuntime().gc();
+            int[] kept = (int[]) live[299][99];
+            detail = same + " of " + loads + " loads gave the one class; " + collections[0] + " collections meanwhile; kept " + kept[0] + "," + kept[1];
+            return same == loads && kept[0] == 299 && kept[1] == 99;
         });
     }
 
