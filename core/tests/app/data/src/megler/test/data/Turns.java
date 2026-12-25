@@ -154,6 +154,7 @@ final class Turns {
                         is(bad, "to the end of the last", "true", String.valueOf(at[1] - at[0] >= 390));
                         d.dismiss();
                         Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+                        Bars.start(a);
                     }, 1500);
                 }, 2500);
             }, 2000);

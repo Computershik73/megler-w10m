@@ -938,7 +938,8 @@ public class Main extends Activity {
             return Boolean.FALSE.equals(on);
         });
         // A ProgressBar that overrides getIndeterminateDrawable to cast it to a drawable of its own, as Material's progress
-        // indicators do, is made, and its indeterminate drawable is none until it sets one; a plain one has one to colour.
+        // indicators do, whose style names no drawable, is made, and its indeterminate drawable is none until it sets one; a plain
+        // one has one to colour.
         step("progress-subclass", () -> {
             Indicator i = new Indicator(this);
             android.graphics.drawable.Drawable plain = new android.widget.ProgressBar(this).getIndeterminateDrawable();
@@ -14843,7 +14844,7 @@ public class Main extends Activity {
     /** As Material's BaseProgressIndicator: its indeterminate drawable is its own kind, cast from the ProgressBar's. */
     static final class Indicator extends android.widget.ProgressBar {
         static final class Own extends android.graphics.drawable.ColorDrawable {}
-        Indicator(android.content.Context c) { super(c); }
+        Indicator(android.content.Context c) { super(c, null, 0); }
         @Override public Own getIndeterminateDrawable() { return (Own) super.getIndeterminateDrawable(); }
     }
 
@@ -18854,6 +18855,10 @@ public class Main extends Activity {
         step("drawable-same", () -> (detail = States.same(this)).isEmpty());
         step("menus-inflated", () -> (detail = Menus.inflated(this)).isEmpty());
         step("layout-turns", () -> (detail = Turns.all(this)).isEmpty());
+        step("layers-nested", () -> (detail = Bars.layers(this)).isEmpty());
+        step("seek-bar", () -> (detail = Bars.seek(this)).isEmpty());
+        step("picture-bars", () -> (detail = Bars.pictures(this)).isEmpty());
+        step("progress-moves", () -> (detail = Bars.moves(this)).isEmpty());
     }
 
     /*

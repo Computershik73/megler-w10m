@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <style name="Stars">
+        <item name="android:progressDrawable">@drawable/stars</item>
+    </style>
+    <style name="Waits">
+        <item name="android:indeterminateDrawable">@drawable/turns_twice</item>
+        <item name="android:indeterminate">true</item>
+        <item name="android:indeterminateDuration">400</item>
+        <item name="android:indeterminateBehavior">cycle</item>
+        <item name="android:interpolator">@android:anim/accelerate_interpolator</item>
+    </style>
+    <style name="WaitsVector">
+        <item name="android:indeterminateDrawable">@drawable/turning</item>
+        <item name="android:indeterminateOnly">true</item>
+    </style>
+</resources>
