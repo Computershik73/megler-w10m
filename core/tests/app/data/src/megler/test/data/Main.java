@@ -8998,7 +8998,8 @@ public class Main extends Activity {
         /*
          * The asynchronous mode's flush as TikTok Lite's player makes it (com.ss.ttm.player.AJMediaCodec): on its own
          * thread, then start() posted to the callbacks' thread; seven units before it, then from the IDR at 12. After the
-         * flush nothing comes until start(), then every input buffer again, and pictures 12 to 23 with the end.
+         * flush nothing comes until start(), then every input buffer again, and pictures 12 to 23 with the end. (But for the one
+         * callback that may be under way on its thread as the flush comes, as on Android: ExoPlayer counts its flushes for it.)
          */
         step("codec-avc-async-flush", () -> {
             final Stream s = Stream.read(getAssets(), "avc.mgau");
@@ -9010,19 +9011,23 @@ public class Main extends Activity {
             final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
             final int[] idr = { -1 };
             for (int k = 0; k < s.times.size(); k++) if ((s.times.get(k) * 30 + 500000) / 1000000 == 12) idr[0] = k;
-            final int[] next = { 0 }, inputsAfter = { 0 };
-            final boolean[] afterFlush = { false };
+            final int[] next = { 0 }, inputsAfter = { 0 }, between = { 0 };
+            final boolean[] flushed = { false }, afterFlush = { false };
             final String[] early = { "" };
             final java.util.concurrent.atomic.AtomicBoolean flushAsked = new java.util.concurrent.atomic.AtomicBoolean();
             codec.setCallback(new android.media.MediaCodec.Callback() {
                 @Override public void onInputBufferAvailable(android.media.MediaCodec c, int index) {
                     if (afterFlush[0]) inputsAfter[0]++;
+                    else if (flushed[0]) between[0]++;
                     if (!afterFlush[0] && next[0] >= 7) {
                         if (flushAsked.compareAndSet(false, true)) new Thread(() -> {
                             c.flush();
-                            afterFlush[0] = true;
-                            next[0] = idr[0];
-                            handler.post(c::start);
+                            flushed[0] = true;
+                            handler.post(() -> {
+                                afterFlush[0] = true;
+                                next[0] = idr[0];
+                                c.start();
+                            });
                         }, "codec-flusher").start();
                         return;
                     }
@@ -9041,6 +9046,7 @@ public class Main extends Activity {
                 @Override public void onOutputBufferAvailable(android.media.MediaCodec c, int index, android.media.MediaCodec.BufferInfo info) {
                     int picture = (int) ((info.presentationTimeUs * 30 + 500000) / 1000000);
                     boolean mine = afterFlush[0];
+                    if (!mine && flushed[0]) between[0]++;
                     if (mine && info.size > 0) out.pictures.add(picture);
                     // (One told before the flush and released as it comes is refused, as on Android: the flush took it back.)
                     try {
@@ -9069,8 +9075,8 @@ public class Main extends Activity {
                 codec.release();
                 thread.quitSafely();
             });
-            detail = "finished=" + finished + " " + out + " inputs handed after the flush=" + inputsAfter[0] + early[0];
-            return finished && out.inOrder(12, 12) && out.ended && out.formats <= 1 && inputsAfter[0] >= 8 && early[0].isEmpty();
+            detail = "finished=" + finished + " " + out + " inputs handed after the flush=" + inputsAfter[0] + ", callbacks between it and start()=" + between[0] + early[0];
+            return finished && out.inOrder(12, 12) && out.ended && out.formats <= 1 && inputsAfter[0] >= 8 && between[0] <= 1 && early[0].isEmpty();
         });
         step("codec-avc-inband", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
