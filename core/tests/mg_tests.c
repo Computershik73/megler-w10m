@@ -1856,6 +1856,30 @@ static void test_unlink_open(const char *scratch)
     }
     CHECK(mg_path_stat(done, &st, NULL) && st.is_dir);
     CHECK(mg_path_rmdir(done, &err));                               /* empty: nothing of the file left in it */
+#if MG_HOST_WINDOWS
+    /* A file a view shows is written anew all the same, and the view keeps what it was. (Linux cuts the file under the view.) */
+    {
+        char *shown = mg_sprintf("%s/shown.bin", trash);
+        u8 *was = (u8 *)mg_alloc(3 * MG_PAGE);
+        void *base = NULL;
+        size_t mapped = 0, i, kept = 0;
+        const u8 *v;
+        memset(was, 'a', 3 * MG_PAGE);
+        CHECK(mg_file_write_all(shown, was, 3 * MG_PAGE));
+        f = mg_file_open(shown, MG_O_READ, &err);
+        v = f ? (const u8 *)mg_file_map(f, 0, 3 * MG_PAGE, &base, &mapped) : NULL;
+        if (f) mg_file_close(f);
+        CHECK(v != NULL);
+        CHECK(mg_file_write_all(shown, "anew", 4));
+        CHECK(mg_path_stat(shown, &st, NULL) && st.size == 4);
+        for (i = 0; v && i < 3 * MG_PAGE; i++) kept += v[i] == 'a';
+        CHECK_INT((int)kept, 3 * MG_PAGE);
+        if (v) mg_section_unmap(base, mapped);
+        CHECK(mg_path_remove(shown, &err));
+        free(was);
+        free(shown);
+    }
+#endif
     free(dir);
     free(done);
     free(path);

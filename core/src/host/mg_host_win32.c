@@ -5546,6 +5546,21 @@ mg_section *mg_section_of_file(const char *path, bool exec)
     return s;
 }
 
+/*
+ * A file someone has a view of, cut and written anew (O_TRUNC): Windows cuts none (ERROR_USER_MAPPED_FILE), where Linux cuts it under
+ * the view. It is moved out of the way, as a file removed while open is (remove_open), and one of its name made: the view keeps
+ * the old. A library shown from its file (ld/mg_ld_text.c) is such a file, and an app may unpack its libraries over those it has loaded.
+ */
+static bool remove_open(const wchar_t *w);
+
+static HANDLE mapped_anew(const wchar_t *w, DWORD access)
+{
+    HANDLE h = INVALID_HANDLE_VALUE;
+    if (remove_open(w)) h = CreateFile2(w, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, CREATE_ALWAYS, NULL);
+    else SetLastError(ERROR_USER_MAPPED_FILE);
+    return h;
+}
+
 mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 {
     wchar_t *w;
@@ -5589,6 +5604,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         return NULL;
     }
     if (h == INVALID_HANDLE_VALUE) h = CreateFile2(w, access, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, disp, NULL);
+    if (h == INVALID_HANDLE_VALUE && (flags & MG_O_TRUNC) && GetLastError() == ERROR_USER_MAPPED_FILE) h = mapped_anew(w, access);
     if (h == INVALID_HANDLE_VALUE) {
         DWORD e = GetLastError();
         if (e == ERROR_ACCESS_DENIED) {
