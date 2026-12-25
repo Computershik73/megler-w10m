@@ -426,6 +426,8 @@ public final class Bitmap implements android.os.Parcelable {
     }
     private static java.lang.reflect.Field sAddress;
     /** A direct buffer's memory, for copying pixels straight into it (0 when it is not a direct one). */
+    /** Where a direct buffer's memory is, 0 of another: for the framework's own natives (android.renderscript's cells). */
+    public static long meglerBufferAddress(java.nio.Buffer b) { return meglerAddress(b); }
     static long meglerAddress(java.nio.Buffer b) {
         if (!b.isDirect()) return 0;
         try { if (sAddress == null) { sAddress = java.nio.Buffer.class.getDeclaredField("address"); sAddress.setAccessible(true); } return sAddress.getLong(b); } catch (Exception e) { return 0; }

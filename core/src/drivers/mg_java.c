@@ -5046,6 +5046,7 @@ static void register_natives(void)
     mg_dvm_register(mg_java_camera_natives());
     mg_java_location_set_host(&J.config->location);
     mg_dvm_register(mg_java_location_natives());
+    mg_dvm_register(mg_java_rs_natives());
     mg_dvm_register(mg_java_sensors_natives());
     mg_dvm_register(mg_java_bluetooth_natives());
     mg_dvm_register(mg_java_nfc_natives());

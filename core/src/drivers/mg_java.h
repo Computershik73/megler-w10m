@@ -168,6 +168,8 @@ void mg_java_camera_set_host(const megler_camera_host *host);
  * whether the app may have it (MEGLER_LOCATION_*, the user asked first with `ask`), start and stop, the newest fix.
  */
 const mg_jhle *mg_java_location_natives(void);
+/* megler.Rs (mg_java_rs.c): the loops of RenderScript's intrinsics. */
+const mg_jhle *mg_java_rs_natives(void);
 void mg_java_location_set_host(const megler_location_host *host);
 int mg_jlocation_access(bool ask);
 bool mg_jlocation_start(int interval_ms);

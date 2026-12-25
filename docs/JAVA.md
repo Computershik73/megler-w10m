@@ -7289,6 +7289,24 @@ files that only begin like WebP. The MSVC ARM build of the 29 files is clean
 at `/W3`. *Not measured:* how long a large lossy picture takes without NEON on
 the phone.
 
+### RenderScript: Android's own scripts, on the processor
+
+Half of the apps looked through (16 of 31) blur a picture with `ScriptIntrinsicBlur`: the page behind a player's cover, a
+dialog's background. `android.renderscript`'s classes were signatures alone, and the picture stayed empty. They are
+written out now (`core/framework-overlay/android/renderscript`): plain Java over cells in native memory, laid out as
+Android's CPU driver lays them out, with the intrinsics' loops in C (`core/src/drivers/mg_java_rs.c`, `megler.Rs`), shared
+out among up to four cores. Blur, colour matrix, 3x3 and 5x5 convolutions, tables, the cube of colours, blends,
+histograms, bicubic sizes and YUV are run, alone or in a `ScriptGroup`; each makes what Android's makes, to within a step.
+
+- An allocation made of a bitmap shares it, as since Android 4.3: what a script writes to it is the bitmap's at once,
+  and the bitmap is read again where it has been drawn on since.
+- **An app's own script** (`ScriptC`) is LLVM bitcode that a phone's compiler makes code of: there is none here. It does
+  nothing, as before, and the log says so once. (androidx's RenderScript brings its own libraries and needs none of this.)
+- Not had: allocations filled from a surface (`USAGE_IO_INPUT`), groups of closures (`ScriptGroup.Builder2`),
+  `ScriptIntrinsicBLAS`; mipmaps are counted, not made.
+
+The data app's step `scripts-run` reckons each result again on floats, cell by cell, and compares them.
+
 ### A decode into a bitmap of the app's (inBitmap), and reconfigure
 
 `BitmapFactory` decodes into the bitmap an app gives it in `Options.inBitmap`

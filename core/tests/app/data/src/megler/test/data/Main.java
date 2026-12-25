@@ -2889,7 +2889,7 @@ public class Main extends Activity {
             on.post(new Runnable() {
                 @Override public void run() {
                     long waited = android.os.SystemClock.elapsedRealtime() - since;
-                    if (timed.isHeld() && waited < 60000) {
+                    if (timed.isHeld() && waited < 240000) {
                         on.postDelayed(this, 100);
                         return;
                     }
@@ -19229,6 +19229,7 @@ public class Main extends Activity {
         step("sounds-read", () -> (detail = Films.sounds(this)).isEmpty());
         step("sounds-decoded", () -> (detail = Films.decoded(this)).isEmpty());
         step("photos-told", () -> (detail = Photos.all(this)).isEmpty());
+        step("scripts-run", () -> (detail = Scripts.all(this)).isEmpty());
     }
 
     /*
