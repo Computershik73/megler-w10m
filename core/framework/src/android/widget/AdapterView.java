@@ -96,20 +96,32 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     @Override public void setOnClickListener(OnClickListener l) { throw new RuntimeException("Don't call setOnClickListener for an AdapterView. You probably want setOnItemClickListener instead"); }
     @Override protected void dispatchSaveInstanceState(android.util.SparseArray<android.os.Parcelable> c) { dispatchFreezeSelfOnly(c); }
     @Override protected void dispatchRestoreInstanceState(android.util.SparseArray<android.os.Parcelable> c) { dispatchThawSelfOnly(c); }
+    /* The listener hears of a change that comes with a layout after it, as on Android: the row chosen is there then, and what it changes is no part of
+       that layout. (A spinner told it before the layout at times, with the row that had been chosen before.) */
+    private final Runnable mTellSelection = () -> { if (mDataChanged && isLayoutRequested() && getAdapter() != null) mTellPending = true; else tellSelection(); };
+    private boolean mTellPending;
     void selectionChanged() {
-        if (mOnItemSelectedListener != null) {
-            int selection = getSelectedItemPosition();
-            if (selection >= 0) { View v = getSelectedView(); mOnItemSelectedListener.onItemSelected(this, v, selection, getAdapter().getItemId(selection)); }
-            else mOnItemSelectedListener.onNothingSelected(this);
-        }
+        mTellPending = false;
+        if (mOnItemSelectedListener == null) return;
+        if (mInLayout || mBlockLayoutRequests) { removeCallbacks(mTellSelection); post(mTellSelection); }
+        else tellSelection();
+    }
+    private void tellSelection() {
+        mTellPending = false;
+        if (mOnItemSelectedListener == null) return;
+        int selection = getSelectedItemPosition();
+        if (selection >= 0) { View v = getSelectedView(); mOnItemSelectedListener.onItemSelected(this, v, selection, getAdapter().getItemId(selection)); }
+        else mOnItemSelectedListener.onNothingSelected(this);
     }
     void setSelectedPositionInt(int p) { mSelectedPosition = p; mSelectedRowId = getItemIdAtPosition(p); }
     void setNextSelectedPositionInt(int p) { mNextSelectedPosition = p; mNextSelectedRowId = getItemIdAtPosition(p); }
     void checkSelectionChanged() {
-        if (mSelectedPosition == mOldSelectedPosition && mSelectedRowId == mOldSelectedRowId) return;
-        mOldSelectedPosition = mSelectedPosition;
-        mOldSelectedRowId = mSelectedRowId;
-        selectionChanged();
+        if (mSelectedPosition != mOldSelectedPosition || mSelectedRowId != mOldSelectedRowId) {
+            mOldSelectedPosition = mSelectedPosition;
+            mOldSelectedRowId = mSelectedRowId;
+            selectionChanged();
+        }
+        if (mTellPending) mTellSelection.run();
     }
     @Override protected boolean canAnimate() { return super.canAnimate() && mItemCount > 0; }
     class AdapterDataSetObserver extends DataSetObserver {

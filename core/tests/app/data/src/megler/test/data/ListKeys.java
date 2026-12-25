@@ -39,8 +39,9 @@ final class ListKeys {
         { DOWN, "grid; grid 9 3/-20" }, { UP, "grid; grid 6 3/-20" }, { UP, "grid; grid 3 3/0" }, { HOME, "grid; grid 0 0/0" }, { ENTER, "grid; grid 0 0/0" },
         { END, "grid; grid 9 3/-20" }, { DOWN, "row 0; rows 0 0/0" }, { DOWN, "row 1; rows 1 0/0" }, { UP, "row 0; rows 0 0/0" }, { UP, "grid; grid 9 3/-20" },
     };
+    /* (What a layout selects is told after it: of the grid's first item, taken as the focus comes, and the nearest to it, taken at once after, the second alone.) */
     private static final String HEARD = "[list selected 0, list selected 1, list selected 3, list selected 4, list selected 8, list selected 19, list selected 14, list selected 0,"
-            + " list click 0, list nothing, list selected 0, list selected 19, grid selected 0, grid selected 1, grid selected 2, grid selected 5, grid selected 8, grid selected 9, grid selected 6,"
+            + " list click 0, list nothing, list selected 0, list selected 19, grid selected 1, grid selected 2, grid selected 5, grid selected 8, grid selected 9, grid selected 6,"
             + " grid selected 3, grid selected 0, grid click 0, grid selected 9]";
 
     private ListKeys() {}

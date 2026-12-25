@@ -54,7 +54,6 @@ public abstract class AbsSpinner extends AdapterView<SpinnerAdapter> {
         setNextSelectedPositionInt(position);
         setSelectedPositionInt(position);
         requestLayout(); invalidate();
-        post(this::checkSelectionChanged);
     }
     /* What is chosen is kept with the page's state: the row of that number, wherever it is then. */
     static class SavedState extends BaseSavedState {

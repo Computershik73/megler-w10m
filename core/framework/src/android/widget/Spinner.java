@@ -178,9 +178,9 @@ public class Spinner extends AbsSpinner implements DialogInterface.OnClickListen
             final int top = getPaddingTop() + (b - t - getPaddingTop() - getPaddingBottom() - h) / 2;
             mSelectedView.layout(left, top, left + w, top + h);
         }
-        mInLayout = false;
         mDataChanged = false;
         checkSelectionChanged();
+        mInLayout = false;
     }
 
     // ---- its list
