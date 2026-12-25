@@ -23,7 +23,9 @@ import java.util.List;
  * What the keyboard types to, and when it comes and goes with a window, as Android's InputMethodManager and the service behind it have it: what each state
  * of a window's softInputMode does as the window opens; the keyboard going from field to field with the focus, staying for a field that lost it to none,
  * and left alone by a dialog that takes no text; what an app may ask of it, and for which view; and a view that takes no text, which hears keys. (The
- * test types those once this says "keyboard-states typing": mg_java_tests.c.)
+ * test types those once this says "keyboard-states typing": mg_java_tests.c.) And a window that adds another as it hears that it has lost the focus, as
+ * DAVA's DavaActivity does: megler.ViewRoot walked the list of windows as it told them, and World of Tanks Blitz's consent banner never came up whole, a
+ * ConcurrentModificationException out of Dialog.show.
  */
 final class Keyboards {
     private static final String NAME = "keyboard-states";
@@ -33,6 +35,7 @@ final class Keyboards {
         final EditText f, g;
         final Button b;
         final List<Boolean> focus = new ArrayList<>();
+        View adds;
         Page(Activity a, int mode, boolean focused) {
             super(a, android.R.style.Theme_Material_Light_Dialog);
             requestWindowFeature(Window.FEATURE_NO_TITLE);
@@ -51,6 +54,8 @@ final class Keyboards {
         @Override public void onWindowFocusChanged(boolean has) {
             super.onWindowFocusChanged(has);
             if (focus != null) focus.add(has);
+            if (has || adds == null || adds.isAttachedToWindow()) return;
+            getWindow().getWindowManager().addView(adds, new LayoutParams(8, 8, LayoutParams.TYPE_APPLICATION, LayoutParams.FLAG_NOT_FOCUSABLE, android.graphics.PixelFormat.TRANSLUCENT));
         }
     }
 
@@ -103,9 +108,14 @@ final class Keyboards {
                 told.dismiss();
                 is(bad, "gone again", "up g text true", now(p) + " " + p.g.hasWindowFocus());
                 final Page over = new Page(a, ROOM, false);
+                p.adds = new View(a);
+                p.focus.clear();
                 over.show();
                 Focus.laid(NAME, over, bad, () -> {
                     is(bad, "a page over it", "down window keys", now(over));
+                    is(bad, "a window added as it came", "[false] [true] true true", p.focus + " " + over.focus + " " + p.adds.isAttachedToWindow() + " " + over.getWindow().getDecorView().hasWindowFocus());
+                    p.getWindow().getWindowManager().removeView(p.adds);
+                    p.adds = null;
                     over.dismiss();
                     is(bad, "gone again", "down g text", now(p));
                     asked(a, bad, p, m);
@@ -134,23 +144,27 @@ final class Keyboards {
                 final Page late = new Page(a, ROOM, true);
                 late.getWindow().addFlags(LayoutParams.FLAG_NOT_FOCUSABLE);
                 late.show();
-                Focus.laid(NAME, late, bad, () -> {
+                new Handler(Looper.getMainLooper()).postDelayed(() -> {
+                  try {
                     is(bad, "a page that is not to be focused", "[] up b keys", late.focus + " " + now(p));
                     late.getWindow().clearFlags(LayoutParams.FLAG_NOT_FOCUSABLE);
                     is(bad, "and then is", "[true] up f text", late.focus + " " + now(late));
                     late.dismiss();
                     m.showSoftInput(p.b, 0);
                     Log.i("DataTest", NAME + " typing");
-                    typed(bad, p, heard, 0);
-                });
+                    typed(a, bad, p, heard, 0);
+                  } catch (ReflectiveOperationException | RuntimeException e) {
+                    Log.i("DataTest", NAME + " FAILED " + bad + e, e);
+                  }
+                }, 500);
             } catch (ReflectiveOperationException | RuntimeException e) {
                 Log.i("DataTest", NAME + " FAILED " + bad + e, e);
             }
         });
     }
     private static final String TYPED = "[A 0, A 1, SHIFT_LEFT 0, B 0, B 1, SHIFT_LEFT 1, DEL 0, DEL 1, C 0, C 1, ENTER 0, ENTER 1]";
-    private static void typed(StringBuilder bad, Page p, List<String> heard, int waited) {
-        if (heard.size() < 12 && waited < 2400) { new Handler(Looper.getMainLooper()).postDelayed(() -> typed(bad, p, heard, waited + 1), 50); return; }
+    private static void typed(Activity a, StringBuilder bad, Page p, List<String> heard, int waited) {
+        if (heard.size() < 12 && waited < 2400) { new Handler(Looper.getMainLooper()).postDelayed(() -> typed(a, bad, p, heard, waited + 1), 50); return; }
         is(bad, "typed to the button", TYPED, heard);
         ((LinearLayout) p.b.getParent()).removeView(p.b);
         new Handler(Looper.getMainLooper()).post(() -> {
@@ -161,6 +175,7 @@ final class Keyboards {
             }
             p.dismiss();
             Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+            ListKeys.start(a);
         });
     }
 }

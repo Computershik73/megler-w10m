@@ -24,7 +24,12 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     public AdapterView(Context c) { this(c, null); }
     public AdapterView(Context c, AttributeSet a) { this(c, a, 0); }
     public AdapterView(Context c, AttributeSet a, int s) { this(c, a, s, 0); }
-    public AdapterView(Context c, AttributeSet a, int s, int r) { super(c, a, s, r); }
+    public AdapterView(Context c, AttributeSet a, int s, int r) {
+        super(c, a, s, r);
+        mDesiredFocusableState = getFocusable();
+        mDesiredFocusableInTouchModeState = isFocusableInTouchMode();
+        if (mDesiredFocusableState == FOCUSABLE_AUTO) super.setFocusable(NOT_FOCUSABLE);
+    }
     public void setOnItemClickListener(OnItemClickListener l) { mOnItemClickListener = l; }
     public final OnItemClickListener getOnItemClickListener() { return mOnItemClickListener; }
     public boolean performItemClick(View view, int position, long id) {
@@ -62,8 +67,26 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     public void setEmptyView(View v) { mEmptyView = v; final T adapter = getAdapter(); updateEmptyStatus(adapter == null || adapter.isEmpty()); }
     public View getEmptyView() { return mEmptyView; }
     boolean isInFilterMode() { return false; }
-    @Override public void setFocusable(boolean f) { super.setFocusable(f); }
-    void checkFocus() { final T adapter = getAdapter(); final boolean empty = adapter == null || adapter.getCount() == 0; if (mEmptyView != null) updateEmptyStatus(empty); }
+    /* One with nothing in it does not take the focus, whatever it was told; what it was told holds as soon as there is something. */
+    private int mDesiredFocusableState = FOCUSABLE_AUTO;
+    private boolean mDesiredFocusableInTouchModeState;
+    private boolean empty() { final T adapter = getAdapter(); return adapter == null || adapter.getCount() == 0; }
+    @Override public void setFocusable(int f) {
+        mDesiredFocusableState = f;
+        if ((f & (FOCUSABLE_AUTO | FOCUSABLE)) == 0) mDesiredFocusableInTouchModeState = false;
+        super.setFocusable(empty() ? NOT_FOCUSABLE : f);
+    }
+    @Override public void setFocusableInTouchMode(boolean f) {
+        mDesiredFocusableInTouchModeState = f;
+        if (f) mDesiredFocusableState = FOCUSABLE;
+        super.setFocusableInTouchMode(f && !empty());
+    }
+    void checkFocus() {
+        final boolean empty = empty();
+        super.setFocusableInTouchMode(!empty && mDesiredFocusableInTouchModeState);
+        super.setFocusable(empty ? NOT_FOCUSABLE : mDesiredFocusableState);
+        if (mEmptyView != null) updateEmptyStatus(empty);
+    }
     private void updateEmptyStatus(boolean empty) {
         if (empty) { if (mEmptyView != null) { mEmptyView.setVisibility(View.VISIBLE); setVisibility(View.GONE); } else setVisibility(View.VISIBLE); if (mDataChanged) onLayout(false, mLeft, mTop, mRight, mBottom); }
         else { if (mEmptyView != null) mEmptyView.setVisibility(View.GONE); setVisibility(View.VISIBLE); }

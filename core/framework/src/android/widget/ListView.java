@@ -141,6 +141,7 @@ public class ListView extends AbsListView {
             if (mDataChanged) handleDataChanged();
             mItemCount = mAdapter.getCount();
             if (mItemCount == 0) { resetList(); invokeOnItemScrollListener(); return; }
+            setSelectedPositionInt(mNextSelectedPosition);
             int first = mFirstPosition;
             final boolean moved = mNeedSync;
             if (moved) { first = Math.min(mSyncPosition, mItemCount - 1); topOffset = meglerSync(first); }
@@ -169,10 +170,11 @@ public class ListView extends AbsListView {
                 adjustViewsUpOrDown();
             }
             detachLeftoverScrap();
-            if (mSelectorPosition != INVALID_POSITION) { View s = getChildAt(mSelectorPosition - mFirstPosition); if (s != null) positionSelector(s); }
+            layoutSelection(mItemsCanFocus);
             mDataChanged = false;
             setNextSelectedPositionInt(mSelectedPosition);
             updateOnScreenCheckedViews();
+            checkSelectionChanged();
             invokeOnItemScrollListener();
         } finally {
             mBlockLayoutRequests = false;
@@ -271,10 +273,238 @@ public class ListView extends AbsListView {
             }
         }
     }
-    @Override public boolean onKeyDown(int keyCode, KeyEvent e) {
-        if (keyCode == KeyEvent.KEYCODE_DPAD_DOWN) { scrollListBy(getMaxScrollAmount() / 3); return true; }
-        if (keyCode == KeyEvent.KEYCODE_DPAD_UP) { scrollListBy(-getMaxScrollAmount() / 3); return true; }
-        return super.onKeyDown(keyCode, e);
+    // ---- keys: the selection goes from row to row (Android's commonKey and what it calls)
+    @Override public boolean onKeyDown(int code, KeyEvent e) { return selectionKey(code, 1, e) || super.onKeyDown(code, e); }
+    @Override public boolean onKeyMultiple(int code, int count, KeyEvent e) { return selectionKey(code, count, e) || super.onKeyMultiple(code, count, e); }
+    /* (What has the focus in a row leaves a key to the list where it does nothing with it.) */
+    @Override public boolean dispatchKeyEvent(KeyEvent e) {
+        return super.dispatchKeyEvent(e) || getFocusedChild() != null && e.getAction() == KeyEvent.ACTION_DOWN && onKeyDown(e.getKeyCode(), e);
+    }
+    private boolean selectionKey(int code, int count, KeyEvent e) {
+        if (mAdapter == null || !isAttachedToWindow()) return false;
+        if (mDataChanged) layoutChildren();
+        if (confirmed(code, e)) return true;
+        final boolean plain = e.hasNoModifiers(), alt = e.hasModifiers(KeyEvent.META_ALT_ON);
+        switch (code) {
+        case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_DPAD_DOWN: {
+            final int way = code == KeyEvent.KEYCODE_DPAD_UP ? FOCUS_UP : FOCUS_DOWN;
+            if (alt) return resurrectSelectionIfNeeded() || fullScroll(way);
+            if (!plain) return false;
+            boolean moved = resurrectSelectionIfNeeded();
+            if (!moved) while (count-- > 0 && arrowScroll(way)) moved = true;
+            return moved;
+        }
+        case KeyEvent.KEYCODE_DPAD_LEFT: return plain && sideways(FOCUS_LEFT);
+        case KeyEvent.KEYCODE_DPAD_RIGHT: return plain && sideways(FOCUS_RIGHT);
+        case KeyEvent.KEYCODE_PAGE_UP: return (plain || alt) && (resurrectSelectionIfNeeded() || (alt ? fullScroll(FOCUS_UP) : pageScroll(FOCUS_UP)));
+        case KeyEvent.KEYCODE_PAGE_DOWN: return (plain || alt) && (resurrectSelectionIfNeeded() || (alt ? fullScroll(FOCUS_DOWN) : pageScroll(FOCUS_DOWN)));
+        case KeyEvent.KEYCODE_MOVE_HOME: return plain && (resurrectSelectionIfNeeded() || fullScroll(FOCUS_UP));
+        case KeyEvent.KEYCODE_MOVE_END: return plain && (resurrectSelectionIfNeeded() || fullScroll(FOCUS_DOWN));
+        case KeyEvent.KEYCODE_TAB:
+            if (plain) return resurrectSelectionIfNeeded() || arrowScroll(FOCUS_DOWN);
+            return e.hasModifiers(KeyEvent.META_SHIFT_ON) && (resurrectSelectionIfNeeded() || arrowScroll(FOCUS_UP));
+        }
+        return false;
+    }
+    @Override int lookForSelectablePosition(int position, boolean down) {
+        if (mAdapter == null || isInTouchMode()) return INVALID_POSITION;
+        final int count = mAdapter.getCount();
+        if (down) { position = Math.max(0, position); while (position < count && !mAdapter.isEnabled(position)) position++; }
+        else { position = Math.min(position, count - 1); while (position >= 0 && !mAdapter.isEnabled(position)) position--; }
+        return position >= 0 && position < count ? position : INVALID_POSITION;
+    }
+    /* The one there, or the first after it that way that can be; where none is, the last before it on the way from the selected one. */
+    private int lookForSelectablePositionAfter(int current, int position, boolean down) {
+        if (mAdapter == null || isInTouchMode()) return INVALID_POSITION;
+        final int after = lookForSelectablePosition(position, down), count = mAdapter.getCount();
+        if (after != INVALID_POSITION) return after;
+        current = Math.max(-1, Math.min(current, count - 1));
+        if (down) { position = Math.min(position - 1, count - 1); while (position > current && !mAdapter.isEnabled(position)) position--; return position <= current ? INVALID_POSITION : position; }
+        position = Math.max(0, position + 1);
+        while (position < current && !mAdapter.isEnabled(position)) position++;
+        return position >= current ? INVALID_POSITION : position;
+    }
+    boolean pageScroll(int direction) {
+        final boolean down = direction == FOCUS_DOWN;
+        final int rows = getChildCount(), next = down ? Math.min(mItemCount - 1, mSelectedPosition + rows - 1) : Math.max(0, mSelectedPosition - rows - 1);
+        final int position = next < 0 ? next : lookForSelectablePositionAfter(mSelectedPosition, next, down);
+        if (position < 0) return false;
+        select(position, down && position > mItemCount - rows ? TO_LAST : !down && position < rows ? TO_FIRST : mPaddingTop + getVerticalFadingEdgeLength());
+        return true;
+    }
+    boolean fullScroll(int direction) {
+        final boolean up = direction == FOCUS_UP;
+        if (up ? mSelectedPosition == 0 : mSelectedPosition >= mItemCount - 1) return false;
+        final int position = lookForSelectablePositionAfter(mSelectedPosition, up ? 0 : mItemCount - 1, up);
+        if (position >= 0) select(position, up ? TO_FIRST : TO_LAST);
+        return true;
+    }
+    /** The focus within a row, left or right; a key that would take it out of the row to something else in the list does nothing. */
+    private boolean sideways(int direction) {
+        final View row = getSelectedView();
+        if (!mItemsCanFocus || row == null || !row.hasFocus() || !(row instanceof ViewGroup)) return false;
+        final View had = row.findFocus(), next = FocusFinder.getInstance().findNextFocus((ViewGroup) row, had, direction);
+        if (next != null) {
+            Rect r = null;
+            if (had != null) { had.getFocusedRect(r = mTempRect); offsetDescendantRectToMyCoords(had, r); offsetRectIntoDescendantCoords(next, r); }
+            if (next.requestFocus(direction, r)) return true;
+        }
+        final View beyond = FocusFinder.getInstance().findNextFocus((ViewGroup) getRootView(), had, direction);
+        return beyond != null && within(beyond);
+    }
+    private boolean within(View v) { for (ViewParent p = v.getParent(); p != null; p = p.getParent()) if (p == this) return true; return false; }
+    private boolean arrowScroll(int direction) {
+        if (getChildCount() <= 0) return false;
+        final boolean blocked = mBlockLayoutRequests, in = mInLayout;
+        mInLayout = true;
+        try {
+            final boolean moved = arrowScrollImpl(direction);
+            if (moved) playSoundEffect(SoundEffectConstants.getContantForFocusDirection(direction));
+            return moved;
+        } finally { mInLayout = in; mBlockLayoutRequests = blocked; }
+    }
+    /* What of the next row is to be seen under or over the selected one. */
+    private int preview() { return Math.max(2, getVerticalFadingEdgeLength()); }
+    private int mFocusPosition, mFocusScroll;             /* where focusRow took the focus: its row, and how far the list is to go for it */
+    private boolean arrowScrollImpl(int direction) {
+        View row = getSelectedView();
+        int at = mSelectedPosition, next = nextSelected(row, at, direction), scroll = toScroll(direction, next);
+        final boolean focused = mItemsCanFocus && focusRow(direction);
+        if (focused) { next = mFocusPosition; scroll = mFocusScroll; }
+        boolean changed = focused;
+        if (next != INVALID_POSITION) {
+            final View to = getChildAt(next - mFirstPosition);
+            if (row != null) row.setSelected(false);
+            if (to != null) to.setSelected(!focused);
+            setSelectedPositionInt(next);
+            setNextSelectedPositionInt(next);
+            row = getSelectedView();
+            at = next;
+            final View f = getFocusedChild();
+            if (mItemsCanFocus && !focused && f != null) f.clearFocus();
+            changed = true;
+            checkSelectionChanged();
+        }
+        if (scroll > 0) { trackMotionScroll(direction == FOCUS_UP ? scroll : -scroll, direction == FOCUS_UP ? scroll : -scroll); changed = true; }
+        if (mItemsCanFocus && !focused && row != null && row.hasFocus()) {
+            final View f = row.findFocus();
+            if (f != null && (!within(f) || distance(f) > 0)) f.clearFocus();
+        }
+        if (next == INVALID_POSITION && row != null && !within(row)) {
+            /* (Scrolled off: selected no more, and no key brings it back.) */
+            row = null;
+            hideSelector();
+            mResurrectToPosition = INVALID_POSITION;
+        }
+        if (!changed) return false;
+        if (row != null) {
+            mSelectorPosition = at;
+            if (row.hasFocus()) mSelectorRect.setEmpty(); else positionSelector(row);
+            mSelectedTop = row.getTop();
+        }
+        refreshDrawableState();
+        invalidate();
+        if (scroll <= 0) invokeOnItemScrollListener();
+        return true;
+    }
+    private int nextSelected(View row, int at, int direction) {
+        final int last = mFirstPosition + getChildCount() - 1;
+        int next;
+        if (direction == FOCUS_DOWN) {
+            if (row == null || row.getBottom() > getHeight() - mListPadding.bottom) return INVALID_POSITION;
+            next = at != INVALID_POSITION && at >= mFirstPosition ? at + 1 : mFirstPosition;
+        } else {
+            if (row == null || row.getTop() < mListPadding.top) return INVALID_POSITION;
+            next = at != INVALID_POSITION && at <= last ? at - 1 : last;
+        }
+        return next < 0 || next >= mAdapter.getCount() ? INVALID_POSITION : lookForSelectablePosition(next, direction == FOCUS_DOWN);
+    }
+    /* How far the list goes for a row to be selected (or for none: on by as much as it may), the rows as far as that one put there first. */
+    private int toScroll(int direction, int next) {
+        final int bottom = getHeight() - mListPadding.bottom, top = mListPadding.top;
+        int n = getChildCount();
+        if (direction == FOCUS_DOWN) {
+            final int i = next != INVALID_POSITION ? next - mFirstPosition : n - 1;
+            for (; n <= i; n++) makeAndAddView(mFirstPosition + n, getChildAt(n - 1).getBottom() + mDividerHeight, true);
+            final View v = getChildAt(i);
+            final int goal = bottom - (mFirstPosition + i < mItemCount - 1 ? preview() : 0);
+            if (v.getBottom() <= goal || next != INVALID_POSITION && goal - v.getTop() >= getMaxScrollAmount()) return 0;
+            int by = v.getBottom() - goal;
+            if (mFirstPosition + n == mItemCount) by = Math.min(by, getChildAt(n - 1).getBottom() - bottom);
+            return Math.min(by, getMaxScrollAmount());
+        }
+        while (next != INVALID_POSITION && next < mFirstPosition) { final int y = getChildAt(0).getTop() - mDividerHeight; makeAndAddView(--mFirstPosition, y, false); }
+        final int i = next != INVALID_POSITION ? next - mFirstPosition : 0;
+        final View v = getChildAt(i);
+        final int goal = top + (mFirstPosition + i > 0 ? preview() : 0);
+        if (v.getTop() >= goal || next != INVALID_POSITION && v.getBottom() - goal >= getMaxScrollAmount()) return 0;
+        int by = goal - v.getTop();
+        if (mFirstPosition == 0) by = Math.min(by, top - getChildAt(0).getTop());
+        return Math.min(by, getMaxScrollAmount());
+    }
+    /* In a list whose rows may have the focus: the next thing that way that can have it does, unless a row that can be selected lies before it, or it is too far. */
+    private boolean focusRow(int direction) {
+        final View row = getSelectedView();
+        final boolean down = direction == FOCUS_DOWN;
+        final View to;
+        if (row != null && row.hasFocus()) to = FocusFinder.getInstance().findNextFocus(this, row.findFocus(), direction);
+        else {
+            int y = down ? mListPadding.top + (mFirstPosition > 0 ? preview() : 0) : getHeight() - mListPadding.bottom - (mFirstPosition + getChildCount() - 1 < mItemCount ? preview() : 0);
+            if (row != null) y = down ? Math.max(y, row.getTop()) : Math.min(y, row.getBottom());
+            mTempRect.set(0, y, 0, y);
+            to = FocusFinder.getInstance().findNextFocusFromRect(this, mTempRect, direction);
+        }
+        if (to == null) return false;
+        int in = INVALID_POSITION;
+        for (int i = getChildCount() - 1; i >= 0 && in < 0; i--) if (getChildAt(i) == to || holds(getChildAt(i), to)) in = mFirstPosition + i;
+        if (in < 0) return false;
+        if (mSelectedPosition != INVALID_POSITION && in != mSelectedPosition) {
+            final int before = onScreen(down);
+            if (before != INVALID_POSITION && (down ? before < in : before > in)) return false;
+        }
+        to.getDrawingRect(mTempRect);
+        offsetDescendantRectToMyCoords(to, mTempRect);
+        int by = 0;
+        final int bottom = getHeight() - mListPadding.bottom;
+        if (!down && mTempRect.top < mListPadding.top) by = mListPadding.top - mTempRect.top + (in > 0 ? preview() : 0);
+        else if (down && mTempRect.bottom > bottom) by = mTempRect.bottom - bottom + (in < mItemCount - 1 ? preview() : 0);
+        if (by >= getMaxScrollAmount()) { if (distance(to) >= getMaxScrollAmount()) return false; by = getMaxScrollAmount(); }
+        to.requestFocus(direction);
+        mFocusPosition = in;
+        mFocusScroll = by;
+        return true;
+    }
+    private static boolean holds(View c, View v) { for (ViewParent p = v.getParent(); p != null; p = p.getParent()) if (p == c) return true; return false; }
+    /* The next row that can be selected of those on the screen. */
+    private int onScreen(boolean down) {
+        final int first = mFirstPosition, last = getLastVisiblePosition();
+        if (down) for (int i = Math.max(first, mSelectedPosition != INVALID_POSITION ? mSelectedPosition + 1 : first); i <= last; i++) { if (mAdapter.isEnabled(i) && getChildAt(i - first).getVisibility() == VISIBLE) return i; }
+        else for (int i = Math.min(last, mSelectedPosition != INVALID_POSITION ? mSelectedPosition - 1 : last); i >= first; i--) if (mAdapter.isEnabled(i) && getChildAt(i - first).getVisibility() == VISIBLE) return i;
+        return INVALID_POSITION;
+    }
+    /* How far a view is out of the list. */
+    private int distance(View v) {
+        v.getDrawingRect(mTempRect);
+        offsetDescendantRectToMyCoords(v, mTempRect);
+        final int bottom = getHeight() - mListPadding.bottom;
+        return mTempRect.bottom < mListPadding.top ? mListPadding.top - mTempRect.bottom : Math.max(0, mTempRect.top - bottom);
+    }
+    /** The focus comes: to the row nearest to where it was. */
+    @Override protected void onFocusChanged(boolean gain, int direction, Rect from) {
+        super.onFocusChanged(gain, direction, from);
+        int best = -1, top = 0, least = Integer.MAX_VALUE;
+        if (mAdapter != null && gain && from != null) {
+            from.offset(mScrollX, mScrollY);
+            for (int i = 0; i < getChildCount() && mFirstPosition + i < mAdapter.getCount(); i++) {
+                if (!mAdapter.isEnabled(mFirstPosition + i)) continue;
+                final View v = getChildAt(i);
+                v.getDrawingRect(mTempRect);
+                offsetDescendantRectToMyCoords(v, mTempRect);
+                final int d = getDistance(from, mTempRect, direction);
+                if (d < least) { least = d; best = i; top = v.getTop(); }
+            }
+        }
+        if (best >= 0) setSelectionFromTop(mFirstPosition + best, top - mListPadding.top); else requestLayout();
     }
     @Override public CharSequence getAccessibilityClassName() { return ListView.class.getName(); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)

@@ -40,6 +40,12 @@
 // that goes to it, as Android's mSyncPosition. The original made it the first row's at once, and the layout, taking the rows
 // there for the new position's, put them back as they were: a list moved while its data was unchanged (to a letter of the
 // contacts, a line of a song's words) went on showing the rows it had, under other positions, until they were scrolled away.
+//
+// And in the selection: the row the arrow keys are at, out of the touch mode, as Android's lists have it. A key takes it to the
+// next row that can be chosen and scrolls so far as shows that, Page Up and Down, Home and End go further, Enter is a tap of the
+// row, and held it is a long press; the row says that it is selected, the selector lies round it, and OnItemSelectedListener
+// hears of it. A touch puts it away and a key brings it back. The keys only scrolled a list, and nothing in it could be opened
+// by a keyboard or a controller.
 // Everything else is the original's, unchanged.
 package android.widget;
 
@@ -99,6 +105,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     /* (CHOICE_MODE_MULTIPLE_MODAL: choosing goes on only while the action mode does that a long press starts.) */
     private ModalChoice mModalChoice;
     private ActionMode mChoiceActionMode;
+    /* The row to take up again as the selection comes back, gone with the touch mode or the window's focus; and where the selected row's top is. */
+    int mResurrectToPosition = INVALID_POSITION, mSelectedTop;
+    private int mLastInTouchMode = -1;
+    private Runnable mPendingKeyLongPress;
     int mWidthMeasureSpec;
     int mSyncPosition, mSyncTop; boolean mNeedSync;                 /* to be moved to a position at the next layout (setSelectionFromTopMegler) */
     private OnScrollListener mOnScrollListener;
@@ -151,7 +161,11 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             adapter.registerDataSetObserver(mDataSetObserver);
             mRecycler.setViewTypeCount(adapter.getViewTypeCount());
             if (adapter.hasStableIds() && mChoiceMode != CHOICE_MODE_NONE && mCheckedIdStates == null) mCheckedIdStates = new android.util.LongSparseArray<>();
+            int first = mStackFromBottom ? lookForSelectablePosition(mItemCount - 1, false) : lookForSelectablePosition(0, true);
+            setSelectedPositionInt(first);
+            setNextSelectedPositionInt(first);
         } else mItemCount = 0;
+        if (mItemCount == 0) checkSelectionChanged();
         if (mCheckStates != null) mCheckStates.clear();
         if (mCheckedIdStates != null) mCheckedIdStates.clear();
         checkFocus();
@@ -162,6 +176,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         mFirstPosition = 0; mDataChanged = false; mNeedSync = false; mSyncTop = 0;
         mOldSelectedPosition = INVALID_POSITION; mSelectedPosition = INVALID_POSITION; mNextSelectedPosition = INVALID_POSITION;
         mSelectorPosition = INVALID_POSITION; mSelectorRect.setEmpty();
+        mResurrectToPosition = INVALID_POSITION; mSelectedTop = 0;
         invalidate();
     }
     // ---- attributes
@@ -332,10 +347,13 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         mInLayout = true;
         final int childCount = getChildCount();
         if (changed) for (int i = 0; i < childCount; i++) getChildAt(i).forceLayout();
-        // Megler: the rows on the screen are kept for the positions they show while the data is unchanged (see the top of the file)
+        layoutRows();
+        mInLayout = false;
+    }
+    // Megler: the rows on the screen are kept for the positions they show while the data is unchanged (see the top of the file)
+    void layoutRows() {
         mMeglerLayoutPass = true;
         try { layoutChildren(); } finally { mMeglerLayoutPass = false; meglerScrapActiveViews(); }
-        mInLayout = false;
     }
     /** Megler: while layoutChildren runs from onLayout. */
     private boolean mMeglerLayoutPass;
@@ -364,6 +382,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             if (mFirstPosition >= count) mFirstPosition = Math.max(0, count - 1);
             if (mSelectedPosition >= count) mSelectedPosition = count - 1;
             if (mNextSelectedPosition >= count) setNextSelectedPositionInt(count - 1);
+            if (!isInTouchMode()) {
+                int at = Math.max(0, mNextSelectedPosition), to = lookForSelectablePosition(at, true);
+                setNextSelectedPositionInt(to >= 0 ? to : lookForSelectablePosition(at, false));
+            }
         } else { mFirstPosition = 0; mSelectedPosition = mNextSelectedPosition = INVALID_POSITION; }
         if (mCheckStates != null && mCheckStates.size() > 0) { for (int i = mCheckStates.size() - 1; i >= 0; i--) if (mCheckStates.keyAt(i) >= count) mCheckStates.delete(mCheckStates.keyAt(i)); }
     }
@@ -701,16 +723,194 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     @Override protected boolean verifyDrawable(Drawable dr) { return mSelector == dr || super.verifyDrawable(dr); }
     @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mSelector != null) mSelector.jumpToCurrentState(); }
     @Override public void invalidateDrawable(Drawable d) { if (d == mSelector) { android.graphics.Rect b = d.getBounds(); invalidate(b.left, b.top, b.right, b.bottom); } else super.invalidateDrawable(d); }
-    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); if (mAdapter != null && mDataSetObserver == null) { mDataSetObserver = new AdapterDataSetObserver(); mAdapter.registerDataSetObserver(mDataSetObserver); mDataChanged = true; mOldItemCount = mItemCount; mItemCount = mAdapter.getCount();
+    @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); getViewTreeObserver().addOnTouchModeChangeListener(this); if (mAdapter != null && mDataSetObserver == null) { mDataSetObserver = new AdapterDataSetObserver(); mAdapter.registerDataSetObserver(mDataSetObserver); mDataChanged = true; mOldItemCount = mItemCount; mItemCount = mAdapter.getCount();
             // Megler: see the top of this file. Without a layout after this, mDataChanged stays set and no touch finds a row.
             requestLayout();
         }
     }
-    @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); mRecycler.clear(); removeCallbacks(mFlingRunnable); if (mAdapter != null && mDataSetObserver != null) { mAdapter.unregisterDataSetObserver(mDataSetObserver); mDataSetObserver = null; } }
+    @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); getViewTreeObserver().removeOnTouchModeChangeListener(this); mRecycler.clear(); removeCallbacks(mFlingRunnable); if (mAdapter != null && mDataSetObserver != null) { mAdapter.unregisterDataSetObserver(mDataSetObserver); mDataSetObserver = null; } }
     @Override protected int computeVerticalScrollExtent() { final int count = getChildCount(); return count > 0 ? count * 100 : 0; }
     @Override protected int computeVerticalScrollOffset() { final int firstPosition = mFirstPosition, childCount = getChildCount(); if (firstPosition >= 0 && childCount > 0) { final View view = getChildAt(0); final int top = view.getTop(); int height = view.getHeight(); if (height > 0) return Math.max(firstPosition * 100 - (top * 100) / height, 0); } return 0; }
     @Override protected int computeVerticalScrollRange() { return Math.max(mItemCount * 100, 0); }
-    public void setSelectionFromTop(int position, int y) { setSelectionFromTopMegler(position, y); }
+    public void setSelectionFromTop(int position, int y) {
+        if (mAdapter == null) return;
+        if (isInTouchMode()) mResurrectToPosition = position;
+        else if ((position = lookForSelectablePosition(position, true)) >= 0) setNextSelectedPositionInt(position);
+        setSelectionFromTopMegler(position, y);
+    }
+    // ---- the selection
+    /** Whether the selected row is shown as that: the list has the focus, out of the touch mode. */
+    boolean shouldShowSelector() { return isFocused() && !isInTouchMode(); }
+    /** The first row that can be selected from there on, down or up; none in the touch mode. */
+    int lookForSelectablePosition(int position, boolean down) { return mAdapter == null || isInTouchMode() || position < 0 || position >= mAdapter.getCount() ? INVALID_POSITION : position; }
+    static final int TO_FIRST = Integer.MIN_VALUE, TO_LAST = Integer.MAX_VALUE;
+    /* A row selected, and the list laid out at once with its top there (in the list's coordinates), or from its first row or its last. */
+    void select(int position, int top) {
+        setNextSelectedPositionInt(position);
+        if (top == TO_LAST) mScrollToEnd = true;
+        else { mSyncPosition = top == TO_FIRST ? 0 : position; mSyncTop = top == TO_FIRST ? 0 : top - mListPadding.top; mNeedSync = true; }
+        layoutRows();
+    }
+    /* The rows are there: the selected one says so and has the selector round it -- or the focus, where rows may have that (rowsFocus). */
+    void layoutSelection(boolean rowsFocus) {
+        final View sel = getSelectedView();
+        boolean shown = shouldShowSelector(), own = false;
+        if (sel != null && rowsFocus && hasFocus() && !sel.hasFocus()) {
+            own = sel.requestFocus();
+            View f = getFocusedChild();
+            if (!own && f != null) f.clearFocus();
+        }
+        for (int i = getChildCount() - 1; i >= 0; i--) { View v = getChildAt(i); v.setSelected(shown && !own && v == sel); }
+        if (sel != null) {
+            mSelectedTop = sel.getTop();
+            if (own) { mSelectorPosition = INVALID_POSITION; mSelectorRect.setEmpty(); }
+            else { mSelectorPosition = mSelectedPosition; positionSelector(sel); updateSelectorState(); }
+        } else if (mSelectorPosition != INVALID_POSITION) {
+            View s = getChildAt(mSelectorPosition - mFirstPosition);
+            if (s != null) positionSelector(s);
+        } else { mSelectedTop = 0; mSelectorRect.setEmpty(); }
+    }
+    private void updateSelectorState() {
+        /* (Pressed by a finger it has a state of its own: showPressed.) */
+        if (mSelector == null || isInTouchMode()) return;
+        int[] state = StateSet_NOTHING;
+        if (shouldShowSelector()) {
+            state = getDrawableState();
+            View sel = getSelectedView();
+            if (sel != null && !sel.isEnabled()) {
+                int[] left = new int[state.length];
+                int n = 0;
+                for (int s : state) if (s != android.R.attr.state_enabled) left[n++] = s;
+                state = java.util.Arrays.copyOf(left, n);
+            }
+        }
+        if (mSelector.isStateful() && mSelector.setState(state)) invalidate();
+    }
+    @Override protected void drawableStateChanged() { super.drawableStateChanged(); updateSelectorState(); }
+    /** The selection put away, to be taken up again there. */
+    void hideSelector() {
+        if (mSelectedPosition == INVALID_POSITION) return;
+        mResurrectToPosition = mNextSelectedPosition >= 0 ? mNextSelectedPosition : mSelectedPosition;
+        setSelectedPositionInt(INVALID_POSITION);
+        setNextSelectedPositionInt(INVALID_POSITION);
+        mSelectorPosition = INVALID_POSITION;
+        mSelectorRect.setEmpty();
+        mSelectedTop = 0;
+    }
+    boolean resurrectSelectionIfNeeded() {
+        if (mSelectedPosition >= 0 || !resurrectSelection()) return false;
+        updateSelectorState();
+        return true;
+    }
+    /** A row selected again as a key or the focus comes: the one there was, where it is on the screen, or else the first or the last that is seen whole. */
+    boolean resurrectSelection() {
+        final int n = getChildCount(), first = mFirstPosition, to = mResurrectToPosition;
+        if (n <= 0) return false;
+        int top = mListPadding.top, bottom = getHeight() - mListPadding.bottom, fade = getVerticalFadingEdgeLength(), pos, at = 0;
+        boolean down = true;
+        if (to >= first && to < first + n) {
+            View v = getChildAt((pos = to) - first);
+            at = v.getTop() < top ? top + fade : v.getBottom() > bottom ? bottom - v.getMeasuredHeight() - fade : v.getTop();
+        } else if (to < first) {
+            pos = first;
+            for (int i = 0; i < n; i++) {
+                int t = getChildAt(i).getTop();
+                if (i == 0) { at = t; if (first > 0 || t < top) top += fade; }
+                if (t >= top) { pos = first + i; at = t; break; }
+            }
+        } else {
+            down = false;
+            pos = first + n - 1;
+            for (int i = n - 1; i >= 0; i--) {
+                View v = getChildAt(i);
+                if (i == n - 1) { at = v.getTop(); if (first + n < mItemCount || v.getBottom() > bottom) bottom -= fade; }
+                if (v.getBottom() <= bottom) { pos = first + i; at = v.getTop(); break; }
+            }
+        }
+        mResurrectToPosition = INVALID_POSITION;
+        if (mTouchMode == TOUCH_MODE_FLING) endFling();
+        mTouchMode = TOUCH_MODE_REST;
+        final int wanted = pos;
+        pos = lookForSelectablePosition(pos, down);
+        if (pos < first || pos > getLastVisiblePosition()) return false;
+        select(pos, pos == wanted ? at : getChildAt(pos - first).getTop());
+        return true;
+    }
+    @Override protected void onFocusChanged(boolean gain, int direction, Rect from) {
+        super.onFocusChanged(gain, direction, from);
+        if (gain && mSelectedPosition < 0 && !isInTouchMode()) resurrectSelection();
+    }
+    @Override public void onWindowFocusChanged(boolean has) {
+        super.onWindowFocusChanged(has);
+        int in = isInTouchMode() ? 1 : 0;
+        if (!has) {
+            if (mTouchMode == TOUCH_MODE_FLING) endFling();
+            if (in == 0) mResurrectToPosition = mSelectedPosition;
+        } else if (in != mLastInTouchMode && mLastInTouchMode >= 0) {
+            if (in == 0) resurrectSelection();
+            else { hideSelector(); layoutRows(); }
+        }
+        mLastInTouchMode = in;
+    }
+    /** The touch mode begins: no row is selected then. */
+    public void onTouchModeChanged(boolean in) {
+        if (!in) return;
+        hideSelector();
+        if (getHeight() > 0 && getChildCount() > 0) layoutRows();
+        if (mSelector != null && mSelector.isStateful()) mSelector.setState(StateSet_NOTHING);
+    }
+    /** How far a row is from where the focus was, for the way it came. */
+    static int getDistance(Rect from, Rect to, int direction) {
+        int x, y;
+        switch (direction) {
+        case FOCUS_RIGHT: x = to.left - from.right; y = to.centerY() - from.centerY(); break;
+        case FOCUS_DOWN: x = to.centerX() - from.centerX(); y = to.top - from.bottom; break;
+        case FOCUS_LEFT: x = to.right - from.left; y = to.centerY() - from.centerY(); break;
+        case FOCUS_UP: x = to.centerX() - from.centerX(); y = to.bottom - from.top; break;
+        case FOCUS_FORWARD: case FOCUS_BACKWARD: x = to.centerX() - (from.right + from.width() / 2); y = to.centerY() - from.centerY(); break;
+        default: throw new IllegalArgumentException("direction must be one of {FOCUS_UP, FOCUS_DOWN, FOCUS_LEFT, FOCUS_RIGHT, FOCUS_FORWARD, FOCUS_BACKWARD}.");
+        }
+        return x * x + y * y;
+    }
+    /** Enter or its like goes down on the selected row: pressed, and held it is a long press. */
+    void keyPressed() {
+        if (!isEnabled() || !isClickable() || mSelector == null || !isFocused() || mSelectorRect.isEmpty()) return;
+        View v = getSelectedView();
+        if (v != null) {
+            if (v.hasExplicitFocusable()) return;
+            v.setPressed(true);
+        }
+        setPressed(true);
+        if (!isLongClickable() || mDataChanged) return;
+        if (mPendingKeyLongPress == null) mPendingKeyLongPress = () -> {
+            View row = getSelectedView();
+            if (!isPressed() || row == null) return;
+            if (!mDataChanged && !performLongPress(row, mSelectedPosition, mSelectedRowId)) return;
+            setPressed(false);
+            row.setPressed(false);
+        };
+        removeCallbacks(mPendingKeyLongPress);
+        postDelayed(mPendingKeyLongPress, ViewConfiguration.getLongPressTimeout());
+    }
+    @Override public boolean onKeyDown(int code, KeyEvent e) { return false; }
+    @Override public boolean onKeyUp(int code, KeyEvent e) {
+        if (!KeyEvent.isConfirmKey(code)) return super.onKeyUp(code, e);
+        if (!isEnabled()) return true;
+        removeCallbacks(mPendingKeyLongPress);
+        if (!isClickable() || !isPressed() || mSelectedPosition < 0 || mAdapter == null || mSelectedPosition >= mAdapter.getCount()) return super.onKeyUp(code, e);
+        View v = getSelectedView();
+        if (v != null) { performItemClick(v, mSelectedPosition, mSelectedRowId); v.setPressed(false); }
+        setPressed(false);
+        return true;
+    }
+    /* What Enter and its like do in a list whose selection the other keys move (ListView's and GridView's commonKey): bring it, or press its row. */
+    boolean confirmed(int code, KeyEvent e) {
+        if (!KeyEvent.isConfirmKey(code) || !e.hasNoModifiers()) return false;
+        if (resurrectSelectionIfNeeded()) return true;
+        if (e.getRepeatCount() != 0 || getChildCount() == 0) return false;
+        keyPressed();
+        return true;
+    }
     @Override public CharSequence getAccessibilityClassName() { return AbsListView.class.getName(); }
 
     /** Views off screen, by type, for adapters' convertView. */
@@ -785,7 +985,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public boolean onRemoteAdapterConnected() { return false; }
     public void onRemoteAdapterDisconnected() {}
     public void onTextChanged(java.lang.CharSequence p0, int p1, int p2, int p3) {}
-    public void onTouchModeChanged(boolean p0) {}
     public boolean performAccessibilityActionInternal(int p0, android.os.Bundle p1) { return false; }
     public int pointToPosition(int p0, int p1) { return 0; }
     public long pointToRowId(int p0, int p1) { return 0L; }

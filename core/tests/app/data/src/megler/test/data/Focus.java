@@ -365,7 +365,7 @@ final class Focus {
             return code == KeyEvent.KEYCODE_K;
         }
     }
-    private static boolean send(int action, int code, int meta) throws ReflectiveOperationException {
+    static boolean send(int action, int code, int meta) throws ReflectiveOperationException {
         long now = SystemClock.uptimeMillis();
         return (Boolean) Class.forName("megler.ViewRoot").getMethod("dispatchKey", KeyEvent.class).invoke(null, new KeyEvent(now, now, action, code, 0, meta));
     }
@@ -384,7 +384,7 @@ final class Focus {
         }
         return s.toString();
     }
-    private static void touch(float x, float y) throws ReflectiveOperationException {
+    static void touch(float x, float y) throws ReflectiveOperationException {
         long now = SystemClock.uptimeMillis();
         java.lang.reflect.Method m = Class.forName("megler.ViewRoot").getMethod("dispatchTouch", MotionEvent.class);
         m.invoke(null, MotionEvent.obtain(now, now, MotionEvent.ACTION_DOWN, x, y, 0));
