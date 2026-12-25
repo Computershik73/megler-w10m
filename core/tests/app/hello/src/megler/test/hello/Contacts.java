@@ -103,6 +103,17 @@ final class Contacts {
         ContactsContract.SyncState.set(client, account, state);
         boolean kept = Arrays.equals(state, ContactsContract.SyncState.get(client, account));
 
+        // A photo of the contact's, read as a file of its own and as a stream.
+        ContentValues photo = new ContentValues();
+        photo.put(ContactsContract.Data.RAW_CONTACT_ID, raw);
+        photo.put(ContactsContract.Data.MIMETYPE, CommonDataKinds.Photo.CONTENT_ITEM_TYPE);
+        photo.put(CommonDataKinds.Photo.PHOTO, new byte[] { 9, 8, 7, 6 });
+        r.insert(ContactsContract.Data.CONTENT_URI, photo);
+        Uri photoUri = Uri.withAppendedPath(ContentUris.withAppendedId(ContactsContract.Contacts.CONTENT_URI, contact), ContactsContract.Contacts.Photo.CONTENT_DIRECTORY);
+        int asFile, asStream;
+        try (android.os.ParcelFileDescriptor f = r.openFileDescriptor(photoUri, "r")) { asFile = (int) f.getStatSize(); }
+        try (java.io.InputStream in = r.openInputStream(photoUri)) { asStream = in.read(new byte[100]); }
+
         // The label Android gives a mobile phone.
         CharSequence label = CommonDataKinds.Phone.getTypeLabel(c.getResources(), CommonDataKinds.Phone.TYPE_MOBILE, null);
 
@@ -118,7 +129,7 @@ final class Contacts {
         client.release();
         return "client=true batch=" + inserted + " name=" + name + " alt=" + alt + " phone=" + phone + " lookup=" + lookedUp + " phonelookup=" + phoneLookup
             + " dirty=" + dirty + " synced=" + synced + " entity=" + sub + " syncstate=" + kept + " label=" + label + " deleted=" + deleted
-            + " contacts=" + contacts + " left=" + left;
+            + " contacts=" + contacts + " left=" + left + " photo=" + asFile + "," + asStream;
     }
 
     private static int dirtyOf(ContentResolver r, Uri rawUri, long raw) {

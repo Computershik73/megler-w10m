@@ -45,9 +45,36 @@ public abstract class ContentProvider implements ComponentCallbacks2 {
     public ParcelFileDescriptor openFile(Uri u, String mode, android.os.CancellationSignal c) throws java.io.FileNotFoundException { return openFile(u, mode); }
     public AssetFileDescriptor openAssetFile(Uri u, String mode) throws java.io.FileNotFoundException { ParcelFileDescriptor fd = openFile(u, mode); return fd != null ? new AssetFileDescriptor(fd, 0, -1) : null; }
     public AssetFileDescriptor openAssetFile(Uri u, String mode, android.os.CancellationSignal c) throws java.io.FileNotFoundException { return openAssetFile(u, mode); }
-    public AssetFileDescriptor openTypedAssetFile(Uri u, String mime, Bundle o) throws java.io.FileNotFoundException { return openAssetFile(u, "r"); }
-    protected final ParcelFileDescriptor openFileHelper(Uri u, String mode) throws java.io.FileNotFoundException { throw new java.io.FileNotFoundException(u.toString()); }
-    public <T> ParcelFileDescriptor openPipeHelper(Uri u, String mime, Bundle o, T args, PipeDataWriter<T> w) throws java.io.FileNotFoundException { throw new java.io.FileNotFoundException(u.toString()); }
+    /** As Android's: the file itself where anything will do or its type is one asked for; a provider that converts writes its own. */
+    public AssetFileDescriptor openTypedAssetFile(Uri u, String mime, Bundle o) throws java.io.FileNotFoundException {
+        if ("*/*".equals(mime)) return openAssetFile(u, "r");
+        String type = getType(u);
+        if (type != null && ClipDescription.compareMimeTypes(type, mime)) return openAssetFile(u, "r");
+        throw new java.io.FileNotFoundException("Can't open " + u + " as type " + mime);
+    }
+    /** As Android's: the file the column "_data" of the address's one row names (this and openPipeHelper answered that there was none). */
+    protected final ParcelFileDescriptor openFileHelper(Uri u, String mode) throws java.io.FileNotFoundException {
+        String path;
+        try (Cursor c = query(u, new String[] { "_data" }, null, null, null)) {
+            int n = c != null ? c.getCount() : 0;
+            if (n != 1) throw new java.io.FileNotFoundException((n == 0 ? "No entry for " : "Multiple items at ") + u);
+            c.moveToFirst();
+            int i = c.getColumnIndex("_data");
+            path = i >= 0 ? c.getString(i) : null;
+        }
+        if (path == null) throw new java.io.FileNotFoundException("Column _data not found.");
+        return ParcelFileDescriptor.open(new java.io.File(path), ParcelFileDescriptor.parseMode(mode));
+    }
+    /** As Android's: the reading end of a pipe that `w` writes on a thread of AsyncTask's, closed for it once it returns. */
+    public <T> ParcelFileDescriptor openPipeHelper(final Uri u, final String mime, final Bundle o, final T args, final PipeDataWriter<T> w) throws java.io.FileNotFoundException {
+        final ParcelFileDescriptor[] pipe;
+        try { pipe = ParcelFileDescriptor.createPipe(); } catch (java.io.IOException e) { throw new java.io.FileNotFoundException("failure making pipe"); }
+        android.os.AsyncTask.THREAD_POOL_EXECUTOR.execute(() -> {
+            w.writeDataToPipe(pipe[1], u, mime, o, args);
+            try { pipe[1].close(); } catch (java.io.IOException e) { android.util.Log.w("ContentProvider", "Failure closing pipe", e); }
+        });
+        return pipe[0];
+    }
     public String[] getStreamTypes(Uri u, String filter) { return null; }
     public Uri canonicalize(Uri u) { return null; }
     public Uri uncanonicalize(Uri u) { return u; }

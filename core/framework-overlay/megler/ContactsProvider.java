@@ -1040,7 +1040,8 @@ public final class ContactsProvider extends ContentProvider {
         } catch (java.io.IOException e) {
             throw new FileNotFoundException("contacts: the photo could not be written for reading: " + e);
         }
-        return new AssetFileDescriptor(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY), 0, bytes.length);
+        // (A whole file, as Android's gives a photo: openFileDescriptor refuses a part of one.)
+        return new AssetFileDescriptor(ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY), 0, AssetFileDescriptor.UNKNOWN_LENGTH);
     }
     @Override public ParcelFileDescriptor openFile(Uri u, String mode) throws FileNotFoundException {
         AssetFileDescriptor a = openAssetFile(u, mode);

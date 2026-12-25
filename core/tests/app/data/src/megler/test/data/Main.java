@@ -7114,6 +7114,24 @@ public class Main extends Activity {
             return detail.equals("2false2567-1 to its end 3+4 n=5 012abcd789") && file.delete();
         });
         /*
+         * What a provider gives through a pipe (openPipeHelper), read as any stream of an address; one that writes openAssetFile
+         * alone, asked for a file and for a stream to write; and a type its file is not of, refused.
+         */
+        step("provider-streams", () -> {
+            android.content.ContentResolver cr = getContentResolver();
+            android.net.Uri piped = android.net.Uri.parse("content://megler.test.streams/piped?word=through"), file = android.net.Uri.parse("content://megler.test.streams/file");
+            StringBuilder said = new StringBuilder();
+            try (java.io.InputStream in = cr.openInputStream(piped)) { said.append(new String(allOf(in), "UTF-8")); }
+            try (java.io.OutputStream out = cr.openOutputStream(file)) { out.write("written".getBytes("UTF-8")); }
+            try (android.os.ParcelFileDescriptor fd = cr.openFileDescriptor(file, "r"); java.io.InputStream in = new java.io.FileInputStream(fd.getFileDescriptor())) {
+                said.append(' ').append(new String(allOf(in), "UTF-8"));
+            }
+            try (android.content.res.AssetFileDescriptor afd = cr.openTypedAssetFileDescriptor(file, "text/*", null)) { said.append(' ').append(afd.getLength()); }
+            try { cr.openTypedAssetFileDescriptor(file, "image/*", null).close(); said.append(" any"); } catch (java.io.FileNotFoundException e) { said.append(" refused"); }
+            detail = said.toString();
+            return detail.equals("piped: through written 7 refused");
+        });
+        /*
          * A CursorWindow through a parcel as the DataHolder of Google Play services writes its windows: the array in place, each
          * item's length before it (their SafeParcelWriter.writeTypedArray), read back with createTypedArray. Its name, its start
          * and every cell come, by their types; it is read only there, and stays as it is when the writer's is closed.
@@ -7236,6 +7254,25 @@ public class Main extends Activity {
         byte[] b = new byte[64];
         for (int n; (n = in.read(b)) > 0; ) all.write(b, 0, n);
         return all.toByteArray();
+    }
+
+    /** "content://megler.test.streams": /piped, a text through openPipeHelper; /file, a file of the app's by openAssetFile alone. */
+    public static final class Streams extends android.content.ContentProvider {
+        @Override public boolean onCreate() { return true; }
+        @Override public android.database.Cursor query(android.net.Uri u, String[] p, String s, String[] a, String o) { return null; }
+        @Override public String getType(android.net.Uri u) { return "text/plain"; }
+        @Override public android.net.Uri insert(android.net.Uri u, android.content.ContentValues v) { return null; }
+        @Override public int delete(android.net.Uri u, String s, String[] a) { return 0; }
+        @Override public int update(android.net.Uri u, android.content.ContentValues v, String s, String[] a) { return 0; }
+        @Override public android.content.res.AssetFileDescriptor openAssetFile(android.net.Uri u, String mode) throws java.io.FileNotFoundException {
+            android.os.ParcelFileDescriptor fd = "/piped".equals(u.getPath())
+                ? openPipeHelper(u, "text/plain", null, u.getQueryParameter("word"), (out, of, mime, o, word) -> {
+                    try (java.io.OutputStream to = new java.io.FileOutputStream(out.getFileDescriptor())) { to.write(("piped: " + word).getBytes("UTF-8")); }
+                    catch (java.io.IOException e) { Log.e("DataTest", "piped", e); }
+                })
+                : android.os.ParcelFileDescriptor.open(new java.io.File(getContext().getCacheDir(), "provider-streams.txt"), android.os.ParcelFileDescriptor.parseMode(mode));
+            return new android.content.res.AssetFileDescriptor(fd, 0, android.content.res.AssetFileDescriptor.UNKNOWN_LENGTH);
+        }
     }
 
     private interface Through { android.os.ParcelFileDescriptor put(android.os.ParcelFileDescriptor w, android.os.Parcel p) throws Exception; }
