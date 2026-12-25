@@ -356,6 +356,7 @@ struct State {
     uint64_t lostAtTicks = 0;            // when the device last was found lost (lossMutex)
     uint32_t recoveryUnitMs = 1000;      // the unit the waits between tries are in (GfxHost::setRecoveryDelays)
     bool videoUnder = true;              // a TextureView's video drawn on the window's canvas goes under the views (setVideoUnder)
+    std::atomic<bool> wipeWhole{false};  // a picture is wiped whole by one Clear, as before (Surface::wipe; setWipeWhole)
 #if !MG_MOBILE_GRAPHICS
     std::atomic<bool> xboxSharedFrames{false};      // require a confirmed handoff for shared textures on Xbox
 #endif
@@ -506,6 +507,9 @@ struct State {
 
     std::atomic<uint64_t> clipSerial{1};
     std::atomic<uint64_t> canvases{0}, sessions{0}, direct{0}, composed{0}, layers{0}, runsShaped{0}, runsReused{0}, notes{0}, partTargets{0};
+    /// Direct2D's drawings on the graphics processor that have ended (EndDraw), how many of them had when a picture was last
+    /// shown -- those have gone to it for certain --, and the pictures wiped in two halves because one might not have (Surface::wipe).
+    std::atomic<uint64_t> drawingsEnded{0}, drawingsShown{0}, wipedInHalves{0};
     std::atomic<uint64_t> layerBlurs{0}; // layers put onto the picture blurred (save_layer_blur)
     std::atomic<uint64_t> layerPixels{0}; // the layers' extents, each cleared, drawn into and laid onto the picture
     // Where the drawing's time goes, in performance-counter ticks, and how much it moved: a line in the log every 5 s
@@ -1265,6 +1269,8 @@ struct GpuContext {
     ID2D1Image* target = nullptr; // dc's target now (the surface holds the reference)
     Surface* owner = nullptr;     // the surface drawing through it now
     bool inDraw = false;          // between BeginDraw and EndDraw
+    uint64_t session = 0;         // the drawing going on, or the last one: one more at each BeginDraw
+    uint64_t lastEnded = 0;       // which of all drawings the last of its own that ended was (State::drawingsEnded)
 
     // Direct2D's effects, which belong to the context that made them: one for each place an effect can have in one
     // call's graph (GfxHost.cpp, "Putting a drawing together on the graphics processor"), made when first needed.
@@ -1450,6 +1456,7 @@ struct Surface {
     Box gpuAhead;               // drawn on the processor and not yet read back into the memory
     Box memAhead;               // in the memory and not yet uploaded
     bool window = false;        // a window's picture, shown without the memory (present): its read-backs are counted apart
+    uint64_t drawnIn = 0;       // the drawing of its context's (GpuContext::session) it was last drawn on in; 0: never (wipe)
 
     Box bounds() const {
         Box b;
@@ -1665,6 +1672,31 @@ struct Surface {
         if (!gc) return;
         box.intersect(bounds());
         gpuAhead.include(box);
+        drawnIn = gc->session;
+    }
+
+    /// Every pixel of `box` (of the canvas's pixels) made `colour`, whatever was drawn there before; the clip on the render
+    /// target is taken off. By Direct2D's Clear, which an axis-aligned clip bounds -- and in two halves where the box is all
+    /// of the picture and something has been drawn on it: a Clear of the whole picture is done as the clearing of the render
+    /// target, and on an HP Elite x3 (Windows 10 Mobile 15254, Adreno 530) that came before what had been drawn, not after it.
+    /// YouTube's video in full screen was hidden so: its page draws a picture of the video's colours over all of the screen,
+    /// under the player, then the player's SurfaceView opens the views for the video -- all of the screen again --, and the
+    /// picture stayed there, over the video. A part of the picture is cleared by drawing into it, which keeps its place.
+    /// What was drawn counts until a picture has been shown after its EndDraw: a drawing by an effect ends Direct2D's (BeginDraw
+    /// follows), and hands nothing to the graphics processor yet.
+    void wipe(const Box& box, const D2D1_COLOR_F& colour) {
+        popClip();
+        rt->SetTransform(Matrix3x2F::Identity());
+        const bool before = gc && drawnIn && ((gc->inDraw && drawnIn == gc->session) || gc->lastEnded > G().drawingsShown.load());
+        const bool halves = before && box.covers(bounds()) && box.height() > 1 && !G().wipeWhole.load(std::memory_order_relaxed);
+        if (halves) ++G().wipedInHalves;
+        const int middle = halves ? box.t + box.height() / 2 : box.b;
+        for (int top = box.t, bottom = middle; top < box.b; top = bottom, bottom = box.b) {
+            rt->PushAxisAlignedClip(D2D1::RectF(float(box.l - ox), float(top - oy), float(box.r - ox), float(bottom - oy)), D2D1_ANTIALIAS_MODE_ALIASED);
+            rt->Clear(colour);
+            rt->PopAxisAlignedClip();
+        }
+        drew(box);
     }
 
     /// The context is to draw into another surface: this one's clip is
@@ -1694,6 +1726,7 @@ struct Surface {
         if (!gc->inDraw) {
             gc->dc->BeginDraw();
             gc->inDraw = true;
+            ++gc->session;
             ++G().sessions;
         }
         gc->owner = this;
@@ -1895,6 +1928,7 @@ void GpuContext::finish(int why) {
         const HRESULT hr = dc->EndDraw();
         const uint64_t took = ticksNow() - from;
         State& s = G();
+        lastEnded = ++s.drawingsEnded;
         s.endTicks += took;
         s.endsBy[why]++;
         s.endTicksBy[why] += took;
@@ -3046,9 +3080,7 @@ bool gpuPut(Canvas& cv, Surface& target, const Box& box, ID2D1Image* a, ID2D1Ima
                 // Every pixel covered whole: the mode alone; CLEAR leaves nothing.
                 if (!moded) {
                     if (!target.begin()) return false;
-                    target.useBoxClip(box);
-                    target.rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-                    target.drew(box);
+                    target.wipe(box, D2D1::ColorF(0, 0, 0, 0));
                     ++G().byEffects;
                     return true;
                 }
@@ -4959,7 +4991,9 @@ bool showStraight(const GfxHost::Window& window) {
             only->rect.width(), only->rect.height(), only->rect.l, only->rect.t, (unsigned long long)c.straightShown.load(), (unsigned long long)c.composedShown.load());
     }
     ++c.straightShown;
+    const uint64_t ended = s.drawingsEnded.load();
     window.showBack(window.user);
+    s.drawingsShown.store(ended);
     return true;
 }
 
@@ -5018,6 +5052,7 @@ bool showComposed(Box part, bool fresh) {
         if (direct && c.dc) c.dc->SetTarget(nullptr);
         return false;
     }
+    const uint64_t ended = s.drawingsEnded.load();
     if (direct) {
         // No context keeps the buffer as its target between pictures: resizing the swap chain's buffers wants every reference gone.
         if (c.dc) c.dc->SetTarget(nullptr);
@@ -5030,6 +5065,7 @@ bool showComposed(Box part, bool fresh) {
         window.show(window.user, texture.get());
 #endif
     }
+    s.drawingsShown.store(ended);
     return true;
 }
 
@@ -5813,15 +5849,8 @@ void drawTexture(void*, void* canvas, int id, float l, float t, float r, float b
             v.clip.intersect(cv->clip().box);
             v.clip.intersect(target->bounds());
             if (v.clip.empty()) return;
-            target->popClip();
-            target->rt->SetTransform(Matrix3x2F::Identity());
-            target->rt->PushAxisAlignedClip(D2D1::RectF(float(v.clip.l - target->ox), float(v.clip.t - target->oy), float(v.clip.r - target->ox),
-                                                        float(v.clip.b - target->oy)),
-                                             D2D1_ANTIALIAS_MODE_ALIASED);
-            target->rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-            target->rt->PopAxisAlignedClip();
+            target->wipe(v.clip, D2D1::ColorF(0, 0, 0, 0));
             target->setMatrix(cv->matrix);
-            target->drew(v.clip);
             Composition& c = composition();
             std::lock_guard<std::mutex> lock(c.mutex);
             c.layered = true;
@@ -6058,6 +6087,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             gpuFailed("ID2D1DeviceContext::EndDraw", hr, d);
             return;
         }
+        const uint64_t ended = s.drawingsEnded.load();
         if (direct) {
             s.windowDirect = true;
             window.showBack(window.user);
@@ -6068,6 +6098,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             window.show(window.user, texture.get());
 #endif
         }
+        s.drawingsShown.store(ended);
         base.window = true;
         ++s.shown;
         s.showTicks += ticksNow() - from;
@@ -6484,9 +6515,7 @@ void drawColor(void*, void* canvas, uint32_t color, int blend) {
                 // begins so), and Direct2D's Clear, which an axis-aligned clip bounds, is the whole of it.
                 if (box.covers(target->memAhead)) target->memAhead = Box();
                 if (!target->begin()) return;
-                target->useClip(clip);
-                target->rt->Clear(blend == MEGLER_GFX_BLEND_CLEAR ? D2D1::ColorF(0, 0, 0, 0) : colorOf(color));
-                target->drew(box);
+                target->wipe(box, blend == MEGLER_GFX_BLEND_CLEAR ? D2D1::ColorF(0, 0, 0, 0) : colorOf(color));
                 ++G().direct;
                 return;
             }
@@ -9872,6 +9901,10 @@ bool GfxHost::videoSupport() {
     const GpuDevice* d = gpuDev();
     return device() && d && d->videoSupport;
 }
+
+void GfxHost::setWipeWhole(bool whole) { G().wipeWhole.store(whole, std::memory_order_relaxed); }
+
+uint64_t GfxHost::wipedInHalves() const { return G().wipedInHalves.load(); }
 
 void GfxHost::setVideoUnder(bool under) {
     State& s = G();

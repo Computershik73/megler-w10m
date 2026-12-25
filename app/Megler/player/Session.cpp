@@ -231,6 +231,12 @@ megler_gfx_host gfxCallbacks(bool translated = false) {
         shellLog::write("flag: gfx-video-drawn is on: a TextureView's video is drawn among the views, not laid under them");
         gfx.setVideoUnder(false);
     }
+    // The flag "gfx-wipe-whole": the views' picture wiped by one Clear where all of it is, as before 995 (GfxHost::setWipeWhole):
+    // on an HP Elite x3 what had been drawn before stayed -- to compare.
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-wipe-whole")) {
+        shellLog::write("flag: gfx-wipe-whole is on: a picture is wiped whole by one Clear");
+        gfx.setWipeWhole(true);
+    }
     // The flag "no-gpu-trim": what the graphics processor keeps for use again is not cut when the addresses run short
     // (GfxHost.cpp, "addresses short").
     if (files::exists(platform::localStateDirectory() + L"\\flags\\no-gpu-trim")) {

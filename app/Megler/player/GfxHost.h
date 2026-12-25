@@ -306,6 +306,11 @@ public:
     /// window's composition, the views drawing a hole for it (the default),
     /// or is drawn among them as a bitmap. Before the first drawing.
     void setVideoUnder(bool under);
+    /// A picture wiped whole after something was drawn on it is wiped by one Clear, as before 995, instead of in two halves
+    /// (GfxHost.cpp, Surface::wipe): to compare.
+    void setWipeWhole(bool whole);
+    /// How many pictures have been wiped in two halves so far (for the tests: a PC's driver shows no difference).
+    uint64_t wipedInHalves() const;
     /// Whether every OpenGL ES frame is copied out of its texture and the copy waited for (the flag gl-copy-frames), where a
     /// texture of Mesa's ring that comes again is otherwise drawn from as it is. Before the first frame.
     void setCopyFrames(bool copy);
