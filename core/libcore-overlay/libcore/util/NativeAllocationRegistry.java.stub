@@ -1,0 +1,7 @@
+package libcore.util;
+
+/** A stand-in for javac (the platform's own class runs): what Pattern and Matcher call of it. */
+public class NativeAllocationRegistry {
+    public NativeAllocationRegistry(ClassLoader classLoader, long freeFunction, long size) {}
+    public Runnable registerNativeAllocation(Object referent, long nativePtr) { return null; }
+}

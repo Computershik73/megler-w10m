@@ -2929,6 +2929,36 @@ as documented); `copyOf` of one of them is that one. Java 10's
 `Stream.toList()` (Android 14), a default method as Java's is, gives an
 unmodifiable list that keeps nulls.
 
+**What else Java 9 to 17 added and Android 10 to 14 have** (API 29 to 34, the
+level apps are told) is added the same way (2026-12-25): the memory modes'
+reads, writes and comparisons of `java.util.concurrent.atomic`
+(`compareAndExchange`, `getAcquire`, `setRelease` ...: Alipay ended on
+`AtomicReference.compareAndExchange`, report #350); `InputStream.readAllBytes`,
+`readNBytes`, `skipNBytes` and `transferTo`, the null streams, readers and
+writers, the constructors and `ByteArrayOutputStream.toString` with a charset;
+`Files.readString`, `writeString` and `mismatch`, `Path.of`,
+`FileStore.getBlockSize`; `Duration`'s parts, `toSeconds`, `truncatedTo` and
+`dividedBy(Duration)`, `LocalDate` and `LocalTime.ofInstant`, `datesUntil`,
+`TimeUnit.toChronoUnit`, `of` and `convert(Duration)`; `takeWhile`, `dropWhile`,
+`iterate` with an end, `ofNullable` and `mapMulti` of the streams,
+`Collectors.filtering`, `flatMapping` and `teeing`; `Collection.toArray` with a
+function, `Enumeration.asIterator`, `Predicate.not`, `Objects.checkIndex` of
+long, the primitive `Optional`s' newer methods; `Matcher.results` and
+`replaceAll` with a function, `Pattern.asMatchPredicate`; `URLEncoder`,
+`URLDecoder` and `Properties.storeToXML` with a charset;
+`CompletableFuture.exceptionallyCompose` and its kin;
+`java.util.concurrent.Flow`; `SSLEngine`'s protocol negotiation; and
+`InMemoryDexClassLoader`'s constructor with the folders of native libraries.
+The data app's steps "java-atomics", "java-io", "java-time", "java-streams" and
+"java-others" call each by reflection.
+
+Not added: `java.lang.String`'s, `Math`'s and `Character`'s (`isBlank`,
+`repeat`, `floorMod(long, int)` ...), which D8 puts into every app built for an
+older Android itself; `Class`'s and `ClassLoader`'s; `StackWalker`,
+`java.lang.Record`, `SubmissionPublisher`, the buffers' `slice(int, int)` and
+absolute bulk `get`; and the X25519 and Ed25519 key classes, whose algorithms
+Android 9's Conscrypt has not, so that an app would take a way that then fails.
+
 Every class the overlay replaces keeps every member Android 9's has: the
 runtime names none of them (nothing in `core/src/dvm` asks for `java.util`'s
 collections or streams), and dexdump's lists of `core-oj.dex` and of the

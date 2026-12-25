@@ -1,0 +1,16 @@
+
+    // Megler: Java 9's asIterator, which Android has from Android 13 (API 33).
+
+    default Iterator<E> asIterator() {
+        return new Iterator<E>() {
+            @Override
+            public boolean hasNext() {
+                return hasMoreElements();
+            }
+
+            @Override
+            public E next() {
+                return nextElement();
+            }
+        };
+    }

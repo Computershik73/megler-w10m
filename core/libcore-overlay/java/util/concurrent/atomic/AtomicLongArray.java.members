@@ -1,0 +1,64 @@
+
+    // Megler: the reads, writes and comparisons of Java 9's memory modes, which Android has from Android 13 (API 33), made of the
+    // volatile ones Android 9 has: each at least as strong as its name asks. Alipay ended on AtomicReference.compareAndExchange
+    // (report #350).
+
+    public final long getPlain(int i) {
+        return get(i);
+    }
+
+    public final long getOpaque(int i) {
+        return get(i);
+    }
+
+    public final long getAcquire(int i) {
+        return get(i);
+    }
+
+    public final void setPlain(int i, long newValue) {
+        set(i, newValue);
+    }
+
+    public final void setOpaque(int i, long newValue) {
+        set(i, newValue);
+    }
+
+    public final void setRelease(int i, long newValue) {
+        lazySet(i, newValue);
+    }
+
+    public final long compareAndExchange(int i, long expectedValue, long newValue) {
+        for (;;) {
+            if (compareAndSet(i, expectedValue, newValue)) {
+                return expectedValue;
+            }
+            long now = get(i);
+            if (now != expectedValue) {
+                return now;
+            }
+        }
+    }
+
+    public final long compareAndExchangeAcquire(int i, long expectedValue, long newValue) {
+        return compareAndExchange(i, expectedValue, newValue);
+    }
+
+    public final long compareAndExchangeRelease(int i, long expectedValue, long newValue) {
+        return compareAndExchange(i, expectedValue, newValue);
+    }
+
+    public final boolean weakCompareAndSetPlain(int i, long expectedValue, long newValue) {
+        return compareAndSet(i, expectedValue, newValue);
+    }
+
+    public final boolean weakCompareAndSetVolatile(int i, long expectedValue, long newValue) {
+        return compareAndSet(i, expectedValue, newValue);
+    }
+
+    public final boolean weakCompareAndSetAcquire(int i, long expectedValue, long newValue) {
+        return compareAndSet(i, expectedValue, newValue);
+    }
+
+    public final boolean weakCompareAndSetRelease(int i, long expectedValue, long newValue) {
+        return compareAndSet(i, expectedValue, newValue);
+    }

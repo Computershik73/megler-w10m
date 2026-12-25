@@ -7,3 +7,11 @@
     public String getHandshakeApplicationProtocol() {
         throw new UnsupportedOperationException();
     }
+
+    public void setHandshakeApplicationProtocolSelector(java.util.function.BiFunction<SSLSocket, java.util.List<String>, String> selector) {
+        throw new UnsupportedOperationException();
+    }
+
+    public java.util.function.BiFunction<SSLSocket, java.util.List<String>, String> getHandshakeApplicationProtocolSelector() {
+        throw new UnsupportedOperationException();
+    }

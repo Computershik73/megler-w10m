@@ -1,0 +1,42 @@
+
+    // Megler: Java 9's toChronoUnit and of, and Java 11's convert(Duration), which Android has from Android 13 (API 33).
+
+    public java.time.temporal.ChronoUnit toChronoUnit() {
+        switch (this) {
+        case NANOSECONDS: return java.time.temporal.ChronoUnit.NANOS;
+        case MICROSECONDS: return java.time.temporal.ChronoUnit.MICROS;
+        case MILLISECONDS: return java.time.temporal.ChronoUnit.MILLIS;
+        case SECONDS: return java.time.temporal.ChronoUnit.SECONDS;
+        case MINUTES: return java.time.temporal.ChronoUnit.MINUTES;
+        case HOURS: return java.time.temporal.ChronoUnit.HOURS;
+        case DAYS: return java.time.temporal.ChronoUnit.DAYS;
+        default: throw new AssertionError();
+        }
+    }
+
+    public static TimeUnit of(java.time.temporal.ChronoUnit chronoUnit) {
+        switch (java.util.Objects.requireNonNull(chronoUnit, "chronoUnit")) {
+        case NANOS: return NANOSECONDS;
+        case MICROS: return MICROSECONDS;
+        case MILLIS: return MILLISECONDS;
+        case SECONDS: return SECONDS;
+        case MINUTES: return MINUTES;
+        case HOURS: return HOURS;
+        case DAYS: return DAYS;
+        default: throw new IllegalArgumentException("No TimeUnit equivalent for " + chronoUnit);
+        }
+    }
+
+    public long convert(java.time.Duration duration) {
+        long secs = duration.getSeconds();
+        int nano = duration.getNano();
+        if (secs < 0 && nano > 0) {   // (towards zero, as the other conversions truncate)
+            secs++;
+            nano -= 1000000000;
+        }
+        long whole = convert(secs, SECONDS), part = convert(nano, NANOSECONDS), sum = whole + part;
+        if (whole == Long.MAX_VALUE || whole == Long.MIN_VALUE) {
+            return whole;
+        }
+        return ((whole ^ sum) & (part ^ sum)) < 0 ? (whole > 0 ? Long.MAX_VALUE : Long.MIN_VALUE) : sum;
+    }

@@ -1656,6 +1656,12 @@ public class Main extends Activity {
         // (Android 11; Amazon Shopping's start ended on a NoSuchMethodError of requireNonNullElse) and Java 9 to 11's
         // Optional.isEmpty, ifPresentOrElse, or, stream and orElseThrow() (Android 13), the libcore overlay's; by reflection.
         step("objects-java9", () -> (detail = CollectionFactories.objects()).isEmpty());
+        // And the rest of Java 9 to 17 that Android 10 to 14 have and apps call (NewerJava).
+        step("java-atomics", () -> (detail = NewerJava.atomics()).isEmpty());
+        step("java-io", () -> (detail = NewerJava.streamsOfBytes(getCacheDir())).isEmpty());
+        step("java-time", () -> (detail = NewerJava.time()).isEmpty());
+        step("java-streams", () -> (detail = NewerJava.streams()).isEmpty());
+        step("java-others", () -> (detail = NewerJava.others()).isEmpty());
         // MotionEvent, KeyEvent, KeyCharacterMap and InputDevice as an app makes and reads them by itself (InputEvents.java): every
         // obtain (Play Store's sixteen arguments answered null, issue #94), a key's meta state and characters, the devices listed.
         step("motion-event-obtain", () -> (detail = InputEvents.motion()).isEmpty());

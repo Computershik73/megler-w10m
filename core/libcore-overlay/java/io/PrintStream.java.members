@@ -1,0 +1,14 @@
+
+    // Megler: Java 10's constructors with a charset, which Android has from Android 13 (API 33).
+
+    public PrintStream(OutputStream out, boolean autoFlush, Charset charset) {
+        this(autoFlush, java.util.Objects.requireNonNull(out, "Null output stream"), java.util.Objects.requireNonNull(charset, "charset"));
+    }
+
+    public PrintStream(String fileName, Charset charset) throws IOException {
+        this(false, java.util.Objects.requireNonNull(charset, "charset"), new FileOutputStream(fileName));
+    }
+
+    public PrintStream(File file, Charset charset) throws IOException {
+        this(false, java.util.Objects.requireNonNull(charset, "charset"), new FileOutputStream(file));
+    }

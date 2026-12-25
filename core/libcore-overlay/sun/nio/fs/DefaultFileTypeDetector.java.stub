@@ -1,0 +1,6 @@
+package sun.nio.fs;
+
+/** A stand-in for javac (the platform's own class runs): what java.nio.file.Files calls of it. */
+public class DefaultFileTypeDetector {
+    public static java.nio.file.spi.FileTypeDetector create() { return null; }
+}

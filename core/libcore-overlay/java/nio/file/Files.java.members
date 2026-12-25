@@ -1,0 +1,55 @@
+
+    // Megler: Java 11's readString and writeString and Java 12's mismatch, which Android has from Android 13 and 14 (API 33, 34).
+
+    public static String readString(Path path) throws IOException {
+        return readString(path, StandardCharsets.UTF_8);
+    }
+
+    public static String readString(Path path, Charset cs) throws IOException {
+        java.util.Objects.requireNonNull(path);
+        java.util.Objects.requireNonNull(cs);
+        return cs.newDecoder().decode(java.nio.ByteBuffer.wrap(readAllBytes(path))).toString();
+    }
+
+    public static Path writeString(Path path, CharSequence csq, OpenOption... options) throws IOException {
+        return writeString(path, csq, StandardCharsets.UTF_8, options);
+    }
+
+    public static Path writeString(Path path, CharSequence csq, Charset cs, OpenOption... options) throws IOException {
+        java.util.Objects.requireNonNull(path);
+        java.util.Objects.requireNonNull(csq);
+        java.nio.ByteBuffer b = cs.newEncoder().encode(java.nio.CharBuffer.wrap(csq));
+        byte[] bytes = new byte[b.remaining()];
+        b.get(bytes);
+        return write(path, bytes, options);
+    }
+
+    public static long mismatch(Path path, Path path2) throws IOException {
+        if (isSameFile(path, path2)) {
+            return -1;
+        }
+        try (InputStream one = new java.io.BufferedInputStream(newInputStream(path)); InputStream two = new java.io.BufferedInputStream(newInputStream(path2))) {
+            for (long at = 0; ; at++) {
+                int a = one.read(), b = two.read();
+                if (a != b) {
+                    return at;
+                }
+                if (a < 0) {
+                    return -1;
+                }
+            }
+        }
+    }
+
+    // Megler: what Android 9's compiler made of a try with resources: ART's boot image wants every method of core-oj's class here (Pattern.java.members).
+    private static void $closeResource(Throwable x, AutoCloseable r) throws Exception {
+        if (x == null) {
+            r.close();
+            return;
+        }
+        try {
+            r.close();
+        } catch (Throwable t) {
+            x.addSuppressed(t);
+        }
+    }

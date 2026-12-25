@@ -1,0 +1,10 @@
+
+    // Megler: Java 10's encode with a charset, which Android has from Android 13 (API 33).
+
+    public static String encode(String s, Charset charset) {
+        try {
+            return encode(s, charset.name());
+        } catch (UnsupportedEncodingException e) {
+            throw new IllegalArgumentException(e);
+        }
+    }

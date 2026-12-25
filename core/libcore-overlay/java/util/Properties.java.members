@@ -1,0 +1,6 @@
+
+    // Megler: Java 10's storeToXML with a charset, which Android has from Android 13 (API 33).
+
+    public void storeToXML(java.io.OutputStream os, String comment, java.nio.charset.Charset charset) throws java.io.IOException {
+        storeToXML(os, comment, charset.name());
+    }

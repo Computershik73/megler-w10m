@@ -1,0 +1,26 @@
+
+    // Megler: Java 12's exceptionallyAsync, exceptionallyCompose and exceptionallyComposeAsync, which Android has from Android 14 (API 34).
+
+    public default CompletionStage<T> exceptionallyAsync(java.util.function.Function<Throwable, ? extends T> fn) {
+        return handle((r, ex) -> ex == null ? this : this.<T>handleAsync((r1, ex1) -> fn.apply(ex1))).thenCompose(java.util.function.Function.identity());
+    }
+
+    public default CompletionStage<T> exceptionallyAsync(java.util.function.Function<Throwable, ? extends T> fn, Executor executor) {
+        return handle((r, ex) -> ex == null ? this : this.<T>handleAsync((r1, ex1) -> fn.apply(ex1), executor)).thenCompose(java.util.function.Function.identity());
+    }
+
+    public default CompletionStage<T> exceptionallyCompose(java.util.function.Function<Throwable, ? extends CompletionStage<T>> fn) {
+        return handle((r, ex) -> ex == null ? this : fn.apply(ex)).thenCompose(java.util.function.Function.identity());
+    }
+
+    public default CompletionStage<T> exceptionallyComposeAsync(java.util.function.Function<Throwable, ? extends CompletionStage<T>> fn) {
+        return handle((r, ex) -> ex == null ? this
+                : this.handleAsync((r1, ex1) -> fn.apply(ex1)).thenCompose(java.util.function.Function.<CompletionStage<T>>identity()))
+            .thenCompose(java.util.function.Function.identity());
+    }
+
+    public default CompletionStage<T> exceptionallyComposeAsync(java.util.function.Function<Throwable, ? extends CompletionStage<T>> fn, Executor executor) {
+        return handle((r, ex) -> ex == null ? this
+                : this.handleAsync((r1, ex1) -> fn.apply(ex1), executor).thenCompose(java.util.function.Function.<CompletionStage<T>>identity()))
+            .thenCompose(java.util.function.Function.identity());
+    }
