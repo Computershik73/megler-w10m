@@ -34,6 +34,8 @@ bool mg_voice_enqueue(mg_voice *v, const void *data, u32 bytes);
 void mg_voice_set_queue_max(mg_voice *v, u32 max);
 void mg_voice_clear(mg_voice *v);
 void mg_voice_set_playing(mg_voice *v, bool playing);
+/* A voice that plays goes on till what waits has been heard, and then rests, as if set not to play. */
+void mg_voice_play_out(mg_voice *v);
 void mg_voice_set_gain(mg_voice *v, float gain);
 /* Left and right, besides the gain: SoundPool's and AudioTrack's two volumes. Both 1 when made. */
 void mg_voice_set_gains(mg_voice *v, float left, float right);
@@ -58,6 +60,8 @@ u32 mg_voice_queued(mg_voice *v);
 u32 mg_voice_played(mg_voice *v);
 /* Frames of the voice's own format played since it was created. */
 u64 mg_voice_position(mg_voice *v);
+/* What that will be once all that waits has been played. */
+u64 mg_voice_end(mg_voice *v);
 
 /*
  * The tests' ear: `fn` hears each chunk the mixer mixes, MG_AUDIO_CHUNK frames of stereo floats, before the output's
@@ -88,6 +92,8 @@ int mg_pcm_buffer(mg_pcm *p, int frames);
 int mg_pcm_write(mg_pcm *p, const void *frames, int count, bool wait);
 void mg_pcm_play(mg_pcm *p, bool play);
 void mg_pcm_flush(mg_pcm *p);
+/* The stream stops as AudioTrack.stop has it: one that plays is heard to the end of what was written, one paused drops it. mg_pcm_position at that end. */
+u64 mg_pcm_stop(mg_pcm *p);
 void mg_pcm_volume(mg_pcm *p, float left, float right);
 void mg_pcm_stream(mg_pcm *p, int stream);  /* Android's stream it plays in (mg_voice_set_stream) */
 u64 mg_pcm_position(mg_pcm *p);           /* frames played */

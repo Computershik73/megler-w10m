@@ -178,6 +178,13 @@ N(Audio_trackFlush)
     if (t) mg_pcm_flush(t->pcm);
 }
 
+/* trackStop(int id): AudioTrack.stop, and trackPosition once what was written has been heard (mg_pcm_stop). */
+N(Audio_trackStop)
+{
+    track *t = track_of(c->args[0].i);
+    c->ret.j = t ? (i64)mg_pcm_stop(t->pcm) : 0;
+}
+
 N(Audio_trackVolume)
 {
     track *t = track_of(c->args[0].i);
@@ -828,6 +835,7 @@ static const mg_jhle k_audio[] = {
     { "megler/Audio", "trackWriteFloat", NULL, Audio_trackWriteFloat },
     { "megler/Audio", "trackPlay", NULL, Audio_trackPlay },
     { "megler/Audio", "trackFlush", NULL, Audio_trackFlush },
+    { "megler/Audio", "trackStop", NULL, Audio_trackStop },
     { "megler/Audio", "trackVolume", NULL, Audio_trackVolume },
     { "megler/Audio", "trackPosition", NULL, Audio_trackPosition },
     { "megler/Audio", "trackStream", NULL, Audio_trackStream },

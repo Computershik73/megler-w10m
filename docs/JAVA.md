@@ -12404,7 +12404,14 @@ network security configuration for it).
   flushed or closed (data app "audio-track-paused"). It waited for the play
   whatever the state, and TikTok Lite's players paused for a swipe back kept
   a thread in `AudioTrack.write` for good: the feed's next clip never played
-  (0.1.0.919). A static track's own thread waits for its play itself;
+  (0.1.0.919). A static track's own thread waits for its play itself.
+  `stop()` lets a track that plays be heard to the end of what was written, as
+  Android's does, and rests it then (`mg_pcm_stop`); one that is paused drops
+  it. ExoPlayer stops its track as it has written the last of a song or a
+  message, and until 2026-12-26 what the track still held, up to three quarters of
+  a second, was dropped: each of them ended early. The head is at 0 after
+  `stop()` and after `flush()`, which does nothing while the track plays (data
+  app "audio-track-stop"). AAudio's `requestStop` plays out likewise;
 - a sound (`SoundPool`) is decoded whole when loaded, and each play of it is a
   voice of the mixer at the sound's rate times the play's, with its two
   volumes and its loops;

@@ -149,7 +149,8 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     private static final boolean TRACE = System.getenv("TL_MEDIA_TRACE") != null;
     private long mTraceAt; private long mWritten;
     public int getPlaybackHeadPosition() {
-        int p = mId >= 0 ? (int) (megler.Audio.trackPosition(mId) - mBase) : 0;
+        // (0 once stopped, though the last of it is still heard; and while it is, of what was started after it.)
+        int p = mId >= 0 && mPlayState != PLAYSTATE_STOPPED ? (int) Math.max(0, megler.Audio.trackPosition(mId) - mBase) : 0;
         if (TRACE && System.currentTimeMillis() - mTraceAt > 1000) { mTraceAt = System.currentTimeMillis(); android.util.Log.d("AudioTrack", "track " + mId + " (" + mRate + " Hz, encoding " + mEncoding + ", " + (mPlayState == PLAYSTATE_PLAYING ? "playing" : "paused") + ") at frame " + p + ", " + mWritten + " bytes written, pending " + (mId >= 0 ? megler.Audio.trackPending(mId) : -1)); }
         return p;
     }
@@ -176,22 +177,42 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     public void play() {
         if (mState == STATE_UNINITIALIZED) throw new IllegalStateException("play() called on uninitialized AudioTrack.");
         if (mPlayState != PLAYSTATE_PLAYING) meglerSay(mPlayState == PLAYSTATE_PAUSED ? "played again" : "played");
+        // (Counted from here where it had been stopped: from the end of what is heard still of the time before.)
+        if (mPlayState == PLAYSTATE_STOPPED && mStopped && mId >= 0) { mBase = Math.max(mBase, mStoppedAt); mStopped = false; }
         mPlayState = PLAYSTATE_PLAYING;
         if (mMode == MODE_STATIC) startStatic();
         else megler.Audio.trackPlay(mId, true);
         positionWatch();
     }
     public void pause() { if (mPlayState == PLAYSTATE_PLAYING) { mPlayState = PLAYSTATE_PAUSED; if (mId >= 0) megler.Audio.trackPlay(mId, false); meglerSay("paused"); } }
+    /*
+     * A streaming track is heard to the end of what was written, as Android's is ("audio will stop playing after the last buffer that was
+     * written has been played"); one that is paused drops it, and a static one stops at once. An app writes the last of a sound and
+     * stops the track straight away -- ExoPlayer at the end of a song or a message --, and what the track still held, up to three
+     * quarters of a second, was dropped until 2026-12-26: every one of them ended early.
+     */
+    private boolean mStopped;
+    private long mStoppedAt;
     public void stop() {
         if (mState == STATE_UNINITIALIZED) throw new IllegalStateException("stop() called on uninitialized AudioTrack.");
-        if (mPlayState != PLAYSTATE_STOPPED) meglerSay("stopped");
+        final int was = mPlayState;
+        if (was != PLAYSTATE_STOPPED) meglerSay("stopped");
         mPlayState = PLAYSTATE_STOPPED;
         if (mStaticThread != null) { mStaticThread.interrupt(); mStaticThread = null; }
-        if (mId >= 0) { megler.Audio.trackFlush(mId); megler.Audio.trackPlay(mId, false); mBase = megler.Audio.trackPosition(mId); }
+        if (mId >= 0 && (mMode == MODE_STATIC || was != PLAYSTATE_STOPPED)) {
+            if (mMode == MODE_STATIC) { megler.Audio.trackFlush(mId); megler.Audio.trackPlay(mId, false); mStoppedAt = megler.Audio.trackPosition(mId); }
+            else mStoppedAt = megler.Audio.trackStop(mId);
+            mStopped = true;
+        }
         mMarkerReached = false;
         mNextPeriod = mPeriod;
     }
-    public void flush() { if (mId >= 0 && mMode == MODE_STREAM) megler.Audio.trackFlush(mId); }
+    /* (Nothing while it plays, as Android's; and the head is at 0 after it.) */
+    public void flush() {
+        if (mId < 0 || mMode != MODE_STREAM || mPlayState == PLAYSTATE_PLAYING) return;
+        megler.Audio.trackFlush(mId);
+        mBase = mStoppedAt = megler.Audio.trackPosition(mId);
+    }
     public void release() { stop0(); if (mId >= 0) { megler.Audio.trackClose(mId); mId = -1; } mState = STATE_UNINITIALIZED; }
     private void stop0() { try { if (mState != STATE_UNINITIALIZED) stop(); } catch (IllegalStateException e) {} }
     @Override protected void finalize() throws Throwable { try { release(); } finally { super.finalize(); } }

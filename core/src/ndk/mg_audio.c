@@ -43,6 +43,7 @@ struct mg_voice {
     float carry_l, carry_r;
     u32 dry;                           /* frames of silence since it ran dry while playing (0: it has not) */
     bool edge;                         /* it played to the end of the last chunk and had no more then */
+    bool last;                         /* it plays what waits, and then rests (mg_voice_play_out) */
     struct mg_voice *next;
 };
 
@@ -489,7 +490,12 @@ static MG_HOSTCB void mixer_thread(void *arg)
             }
             mg_lock_acquire(&g_lock);
             for (v = g_voices; v; v = v->next)
-                if (!v->dead && v->playing && !v->count && !v->carried) {
+                if (!v->dead && v->playing && v->last && !v->count) {
+                    /* (Heard to its end, but for the frame it would have gone from into the next buffer's.) */
+                    if (v->carried) v->position++;
+                    v->playing = v->last = v->edge = v->carried = false;
+                    v->pos = v->frac = v->dry = 0;
+                } else if (!v->dead && v->playing && !v->count && !v->carried) {
                     /* (Ran dry in this chunk after some of it, or silent all of it since.) */
                     if (v->dry) v->dry += MG_AUDIO_CHUNK;
                     else if (v->mixed_to > 0 && v->mixed_to < MG_AUDIO_CHUNK) v->dry = MG_AUDIO_CHUNK - v->mixed_to;
@@ -637,7 +643,26 @@ void mg_voice_set_playing(mg_voice *v, bool playing)
 {
     mg_lock_acquire(&g_lock);
     v->playing = playing;
+    v->last = false;
     mg_lock_release(&g_lock);
+}
+
+void mg_voice_play_out(mg_voice *v)
+{
+    mg_lock_acquire(&g_lock);
+    if (v->playing) v->last = true;
+    mg_lock_release(&g_lock);
+}
+
+u64 mg_voice_end(mg_voice *v)
+{
+    u64 end;
+    u32 i;
+    mg_lock_acquire(&g_lock);
+    end = v->position + (v->carried ? 1 : 0) - (v->count ? v->pos : 0);
+    for (i = 0; i < v->count; i++) end += v->queue[(v->head + i) % MAX_QUEUE].frames;
+    mg_lock_release(&g_lock);
+    return end;
 }
 
 void mg_voice_set_gain(mg_voice *v, float gain) { v->gain = gain < 0 ? 0 : gain; }

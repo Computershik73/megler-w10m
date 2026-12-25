@@ -8550,6 +8550,42 @@ public class Main extends Activity {
             return returned && back < 1000 && written[0] >= 0 && written[0] < pcm.length && more < pcm.length && pausedMs < 300 && primed > 0
                 && primed < pcm.length && primeMs < 300;
         });
+        /*
+         * A track stopped as soon as its last frame is written is heard to that frame, as Android's is: ExoPlayer stops its track so at a
+         * song's or a message's end, and the last of it, as much as the track's buffer holds, was dropped (the test waits for the
+         * line of its closing: as many frames played as written). Its head is at 0 then, and counts from there once it is played again; a flush does
+         * nothing while it plays, and puts the head to 0 when it is paused.
+         */
+        step("audio-track-stop", () -> {
+            final int rate = 22050, last = 11013;
+            android.media.AudioTrack t = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate * 2, android.media.AudioTrack.MODE_STREAM);
+            short[] pcm = new short[last];
+            for (int i = 0; i < pcm.length; i++) pcm[i] = (short) (Math.sin(i * 2 * Math.PI * 440 / rate) * 6000);
+            t.play();
+            int written = t.write(pcm, 0, pcm.length);
+            t.stop();
+            int stopped = t.getPlaybackHeadPosition();
+            Thread.sleep(1000);
+            t.release();
+            android.media.AudioTrack u = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate * 2, android.media.AudioTrack.MODE_STREAM);
+            u.play();
+            u.write(pcm, 0, 4410);
+            u.stop();
+            u.play();
+            u.write(pcm, 0, 8820);
+            u.flush();
+            int again = 0;
+            for (int n = 0; n < 200 && (again = u.getPlaybackHeadPosition()) < 6000; n++) Thread.sleep(10);
+            u.pause();
+            int paused = u.getPlaybackHeadPosition();
+            u.flush();
+            int flushed = u.getPlaybackHeadPosition();
+            u.release();
+            detail = "wrote " + written + ", the head as it stopped " + stopped + "; played again " + again + ", paused at " + paused + ", flushed " + flushed;
+            return written == last && stopped == 0 && again >= 6000 && again <= 8820 && paused >= again && flushed == 0;
+        });
         step("media-player", () -> {
             java.io.File wav = new java.io.File(getCacheDir(), "tone.wav");
             writeWav(wav, 22050, 11025);
