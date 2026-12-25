@@ -264,8 +264,13 @@ public final class Bitmap implements android.os.Parcelable {
     public final boolean isRecycled() { return mRecycled; }
     public final boolean hasAlpha() { return mHasAlpha && mConfig != Config.RGB_565; }
     public void setHasAlpha(boolean b) { mHasAlpha = b; }
-    public final boolean hasMipMap() { return false; }
-    public final void setHasMipMap(boolean b) {}
+    /* (What was asked for; pictures are drawn smaller without smaller copies of them here.) */
+    private boolean mHasMipMap;
+    public final boolean hasMipMap() { return mHasMipMap; }
+    public final void setHasMipMap(boolean b) {
+        if (mRecycled) throw new IllegalStateException("setHasMipMap called on a recycled bitmap");
+        mHasMipMap = b;
+    }
     public final boolean isPremultiplied() { return mPremultiplied && hasAlpha(); }
     public final void setPremultiplied(boolean b) { mPremultiplied = b; }
     public int getDensity() { return mDensity; }

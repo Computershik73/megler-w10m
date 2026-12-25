@@ -18861,6 +18861,7 @@ public class Main extends Activity {
             return (detail = bad.toString()).isEmpty();
         });
         step("bitmap-copies", () -> (detail = Bitmaps.all(this)).isEmpty());
+        step("drawable-paints", () -> (detail = DrawablePaints.all(this)).isEmpty());
     }
 
     /*

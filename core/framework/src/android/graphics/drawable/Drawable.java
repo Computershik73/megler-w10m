@@ -30,7 +30,7 @@ public abstract class Drawable {
     public abstract void draw(Canvas c);
     public void setAlpha(int a) {}
     public int getAlpha() { return 255; }
-    public void setColorFilter(ColorFilter f) { mColorFilter = f; }
+    public void setColorFilter(ColorFilter f) { mColorFilter = f; invalidateSelf(); }
     public void setColorFilter(int color, PorterDuff.Mode m) { setColorFilter(new PorterDuffColorFilter(color, m)); }
     public ColorFilter getColorFilter() { return mColorFilter; }
     public void clearColorFilter() { setColorFilter(null); }
@@ -95,6 +95,16 @@ public abstract class Drawable {
         if (mColorFilter != null) return mColorFilter;
         if (mTintList == null) return null;
         return new BlendModeColorFilter(mTintList.getColorForState(getState(), mTintList.getDefaultColor()), mTintMode);
+    }
+    /*
+     * For a drawable whose paint an app can have (getPaint): a colour filter is the paint's own, whoever put it there, and the tint's goes on it
+     * for one drawing, where it has none. True: it was put on, and is to be taken off after the drawing. (The paint's was written over at every
+     * drawing: an icon greyed with getPaint().setColorFilter had its own colours.)
+     */
+    boolean meglerTintOn(Paint paint) {
+        if (mTintList == null || paint.getColorFilter() != null) return false;
+        paint.setColorFilter(meglerTintFilter());
+        return true;
     }
     void updateTint() {}
     public void setHotspot(float x, float y) {}

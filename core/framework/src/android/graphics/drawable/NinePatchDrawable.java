@@ -65,8 +65,10 @@ public class NinePatchDrawable extends Drawable {
     }
 
     private boolean mirrored() { return mAutoMirrored && getLayoutDirection() == android.util.LayoutDirection.RTL; }
+    @Override public void setColorFilter(ColorFilter f) { mPaint.setColorFilter(f); invalidateSelf(); }
+    @Override public ColorFilter getColorFilter() { return mPaint.getColorFilter(); }
     @Override public void draw(Canvas c) {
-        mPaint.setColorFilter(meglerTintFilter());
+        boolean tinted = meglerTintOn(mPaint);
         Rect b = getBounds();
         int save = -1, from = mPatch.getDensity();
         if (c.getDensity() == 0 && from != 0 && from != mTargetDensity) {
@@ -81,6 +83,7 @@ public class NinePatchDrawable extends Drawable {
         }
         mPatch.draw(c, b, mPaint);
         if (save >= 0) c.restoreToCount(save);
+        if (tinted) mPaint.setColorFilter(null);
     }
 
     /*
