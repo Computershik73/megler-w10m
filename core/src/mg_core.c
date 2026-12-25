@@ -26,6 +26,7 @@ static volatile i32 g_plt_rescues, g_wx_flips, g_svc_calls, g_svc_on_block;
 static volatile i32 g_trap_svc_calls, g_bp_tp_reads, g_tp_at_use;
 static bool g_inited, g_can_run;
 static void (*g_crash_hook)(const char *report);
+void (*volatile mg_main_loop_wake)(void);
 static void (*g_fault_detail)(char *out, size_t cap);
 /* The app has ended by its own exit, cleanly (mg_core_app_ended_cleanly). */
 static volatile i32 g_ended_cleanly;

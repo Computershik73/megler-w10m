@@ -543,6 +543,23 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
     ('gctotals', 'static jlong VMDebug_countInstancesOfClass(', GC_TOTALS, 'before'),
 ])
 
+# The boot class path's entries that may hold resources: jars. Megler's libcore overlay is a DEX file by itself, and
+# java.lang.VMClassLoader, which opens each entry as a jar for getResource, said so with an error and its stack at the top of
+# every app's log.
+patch('runtime/native/java_lang_VMClassLoader.cc', [
+    ('bootjars', '''  const std::vector<const DexFile*>& path =
+      Runtime::Current()->GetClassLinker()->GetBootClassPath();
+''', '''  // MEGLER: bootjars
+  std::vector<const DexFile*> path;
+  for (const DexFile* entry : Runtime::Current()->GetClassLinker()->GetBootClassPath()) {
+    const std::string whole(DexFileLoader::GetBaseLocation(entry->GetLocation()));
+    if (whole.size() < 4 || whole.compare(whole.size() - 4, 4, ".dex") != 0) {
+      path.push_back(entry);
+    }
+  }
+''', 'replace'),
+])
+
 # The heap's growth limit lowered further than the one the heap was made with, for an app whose allocations find no addresses
 # (artvm/mg_artvm.c, "the heap's tail"): MeglerHeapLimit says the limit to VMRuntime.clampGrowthLimit's next call and reads,
 # after it, the limit that came to be, whole megabytes, or 0 where nothing was lowered. The allocator is held to it first --
@@ -750,8 +767,8 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
 #     count raised, its stack walked here, then let go of (ThreadList::Resume), as RequestSynchronousCheckpoint does; one that
 #     came back to Java just before is waited for 100 ms at most as above.
 # Each sample's method names are copied as it is taken (no method is read later, when its class may be gone), into fixed
-# tables of the ten seconds: no allocation a sample. While the thread waits for its looper's next message (Object.wait from
-# MessageQueue.next) it is sampled four times less often, each sample counting four. MeglerHotReport makes the ten seconds'
+# tables of the ten seconds: no allocation a sample. While the thread waits for its looper's next message (nativePollOnce, or
+# Object.wait from MessageQueue.next) it is sampled 4 to 25 times less often, each sample counting as many. MeglerHotReport makes the ten seconds'
 # lines and begins the next ten: called by Megler's own sampler thread, not ART's, it reads the tables alone.
 HOT = r'''// MEGLER: hotsampler (tools/android9-art/patch-art.py)
 namespace {
@@ -1113,8 +1130,11 @@ int HotOne(Thread* self, Hot* h, HotSample* here, HotSample** got) NO_THREAD_SAF
   return 0;
 }
 
-// Its looper's wait for the next message: Object.wait from MessageQueue.next.
+// Its looper's wait for the next message: the queue's nativePollOnce, or Object.wait from MessageQueue.next.
 bool HotIdle(const HotSample& s) {
+  if (s.state == kHotNative && s.n > 0 && strcmp(s.names[0], "android.os.MessageQueue.nativePollOnce") == 0) {
+    return true;
+  }
   if (s.state != kHotWaiting || s.n < 2) {
     return false;
   }
@@ -1134,7 +1154,9 @@ void HotLoop() {
   Thread* self = Thread::Current();
   Hot* h = g_hot;
   HotSample* here = new HotSample();
+  HotSample* rest = new HotSample();  // the last sample that found the thread waiting for a message
   uint32_t weight = 1;
+  uint32_t idle_ms = 0;  // how long it has been found so, sample after sample
   for (;;) {
     const uint32_t ms = h->interval_ms.load(std::memory_order_relaxed);
     if (ms == 0) {
@@ -1171,11 +1193,26 @@ void HotLoop() {
     if (got->owner != 0) {
       HotOwnerName(self, h, got->owner);
     }
+    const bool idle = HotIdle(*got);
+    if (idle) {
+      got->state = kHotWaiting;  // (In native code or not: it waits for a message.)
+    }
     {
       std::lock_guard<std::mutex> g(h->mu);
+      if (!idle && weight > 1) {
+        // (It left its wait some time since the sample before: the time between them is the wait's, this moment's its own.)
+        HotCount(h, *rest, weight - 1);
+        weight = 1;
+      }
       HotCount(h, *got, weight);
     }
-    weight = HotIdle(*got) ? 4 : 1;
+    if (idle) {
+      *rest = *got;
+    }
+    // (Four times less often while it waits; ten times once it has for a second and 25 times once for five: this thread's own
+    // wakes, 28 a second, were the most of a still app's once the main thread slept.)
+    idle_ms = idle ? idle_ms + weight * ms : 0;
+    weight = !idle ? 1 : idle_ms < 1000 ? 4 : idle_ms < 5000 ? 10 : 25;
   }
   runtime->DetachCurrentThread();
 }

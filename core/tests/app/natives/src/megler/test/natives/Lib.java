@@ -195,6 +195,14 @@ public class Lib {
     static native int sharedAt(int i);
     static native String configuration(AssetManager assets);
     static native int watchLooper(LooperReport report);
+    /** The calling thread is the one signalIt sends its signals to. */
+    static native void signalMe();
+
+    /** That thread sent a signal so many times: the longest until its handler had run there, in microseconds; negative where it had not. */
+    static native int signalIt(int times);
+
+    /** Whether the calling thread has a native looper: asked for, a Java message loop's thread has one from then on. */
+    static native boolean hasLooper();
     static native int watchSensors(SensorReport report);
     /** The system's ICU opened by name and a function of each of its two libraries found by its versioned name: the version, or below 1. */
     static native int icuVersion();

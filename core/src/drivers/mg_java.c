@@ -18,8 +18,8 @@
  * megler_run_config.android_root, or the folder `android` in the package.
  *
  * Input is not delivered: it is asked for. The framework's main loop calls
- * pollInput between messages (every 8 ms at most), so megler_touch and the
- * rest only queue here, and everything that happens to the app happens on its
+ * pollInput between messages, so megler_touch and the rest only queue here
+ * and wake that loop, and everything that happens to the app happens on its
  * main thread. Stopping is the same: a flag the next poll sees, which
  * finishes every activity; the framework then calls exit, and the main loop
  * is told to end.
@@ -702,11 +702,51 @@ N(Native_gmsSplitPaths)
  * Looper.prepare() and every turn of a message loop: the thread's native
  * looper, for native code that watches descriptors on its UI thread
  * (ALooper_forThread, ALooper_addFd). See ndk/mg_ndk.h. nativeLooperPoll
- * answers whether there is one, which is what makes an idle loop of a thread
- * other than the main one come round every 8 ms instead of sleeping.
+ * answers whether there is one: an idle loop of its thread waits in it then
+ * (nativePollOnce), not in its queue's own wait().
  */
 N(Native_looperPrepare) { (void)c; mg_looper_java_thread(); }
 N(Native_looperPoll) { c->ret.z = mg_looper_poll_thread(); }
+
+/*
+ * android.os.MessageQueue's native half: where the main thread's loop waits for its next message, and that of a thread native code
+ * watches descriptors on (ndk/mg_ndk.h, mg_java_wait). The main loop's is woken by whatever the shell has for it (push_event and
+ * the few beside it). Until 2026-12-25 both waited 8 ms at most and looked again: 65 to 120 wakes a second of an app with
+ * nothing to do, 3 to 5% of a core of the HP Elite x3 each, and a touch that waited up to 8 ms for its turn.
+ */
+static mg_java_wait *volatile g_main_wait;
+static volatile i32 g_main_idle_ms, g_main_idle_since;     /* what it has waited there, and since when it does now (ms of the clock, never 0; 0: it does not) */
+static MG_THREAD_LOCAL u64 t_poll_ns;        /* what the thread has waited in nativePollOnce so far (the frames' meter: idle) */
+
+static void main_wake(void) { mg_java_wait_wake(g_main_wait); }
+
+#define QUEUE_WAIT(a) ((mg_java_wait *)(mg_addr)(a).j)
+N(Queue_init) { c->ret.j = (i64)(mg_addr)mg_java_wait_new(); }
+N(Queue_destroy) { mg_java_wait_free(QUEUE_WAIT(c->args[0])); }
+N(Queue_pollOnce)
+{
+    mg_java_wait *w = QUEUE_WAIT(c->args[0]);
+    const bool main = w == g_main_wait;
+    const u64 began = mg_time_monotonic_ns();
+    u64 took;
+    if (main) g_main_idle_since = (i32)(u32)(began / 1000000u) | 1;
+    if (!mg_artvm_routed()) mg_dvm_wait_noted(c->self);
+    mg_java_wait_poll(w, c->args[1].i);
+    if (!mg_artvm_routed()) mg_dvm_wait_noted(NULL);
+    took = mg_time_monotonic_ns() - began;
+    t_poll_ns += took;
+    if (main) {
+        g_main_idle_since = 0;
+        mg_atomic_add(&g_main_idle_ms, (i32)(took / 1000000u));
+    }
+}
+N(Queue_wake) { mg_java_wait_wake(QUEUE_WAIT(c->args[0])); }
+N(Queue_isPolling) { c->ret.z = mg_java_wait_polling(QUEUE_WAIT(c->args[0])); }
+/* mainLoopWaits(ptr): the main thread's queue's. */
+N(Native_mainLoopWaits)
+{
+    if (!mg_atomic_cas_ptr((void *volatile *)&g_main_wait, NULL, QUEUE_WAIT(c->args[0]))) mg_main_loop_wake = main_wake;
+}
 N(Native_nothing) { (void)c; }
 N(Native_dataDir) { c->ret.l = mg_dvm_new_string(mg_fs_internal_dir()); }
 N(Native_externalDir) { c->ret.l = mg_dvm_new_string(mg_fs_external_dir()); }
@@ -1065,6 +1105,7 @@ void mg_java_start_activity(const char *activity_class)
     mg_strlcpy(g_requested_activity, activity_class, sizeof(g_requested_activity));
     mg_lock_release(&g_requested_lock);
     mg_atomic_xchg(&g_activity_requested, 1);
+    main_wake();
     mg_info("java: another app asks for the activity %s", activity_class);
 }
 
@@ -2550,6 +2591,12 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "setAppClassLoader", NULL, Native_setAppClassLoader },
     { "megler/Native", "nativeLooperPrepare", NULL, Native_looperPrepare },
     { "megler/Native", "nativeLooperPoll", NULL, Native_looperPoll },
+    { "megler/Native", "mainLoopWaits", NULL, Native_mainLoopWaits },
+    { "android/os/MessageQueue", "nativeInit", NULL, Queue_init },
+    { "android/os/MessageQueue", "nativeDestroy", NULL, Queue_destroy },
+    { "android/os/MessageQueue", "nativePollOnce", NULL, Queue_pollOnce },
+    { "android/os/MessageQueue", "nativeWake", NULL, Queue_wake },
+    { "android/os/MessageQueue", "nativeIsPolling", NULL, Queue_isPolling },
     { "megler/Native", "dataDir", NULL, Native_dataDir },
     { "megler/Native", "systemProperty", NULL, Native_systemProperty },
     { "megler/Native", "setSystemProperty", NULL, Native_setSystemProperty },
@@ -2805,7 +2852,12 @@ static bool present_canvas(void *user, void *canvas, int width, int height)
     return true;
 }
 
-void mg_java_get_stats(mg_java_stats *out) { *out = J.stats; }
+void mg_java_get_stats(mg_java_stats *out)
+{
+    const i32 since = g_main_idle_since;
+    *out = J.stats;
+    out->idle_ms = g_main_idle_ms + (since ? (i32)(u32)(mg_time_monotonic_ns() / 1000000u) - since : 0);
+}
 
 const struct mg_zip *mg_java_apk(int number)
 {
@@ -2866,7 +2918,7 @@ static void meter_read(meter_sum *r)
     r->present = t_present_ns;
     mg_dvm_thread_costs(&c);
     r->executed = c.executed;
-    r->waited = c.waited_ns;
+    r->waited = c.waited_ns + t_poll_ns;
     r->native = c.native_ns;
     r->natives = c.natives;
     r->alloc = c.alloc_ns;
@@ -3593,7 +3645,8 @@ static void hot_say(u32 samples, u32 outside, u32 collecting)
 static bool main_waits(const mg_dvm_thread *t, const mg_dvm_method *m)
 {
     if (t->waiting_monitor) return true;
-    return m && (m->flags & DVM_ACC_NATIVE) && !strcmp(m->name, "wait") && !strcmp(m->cls->name, "java/lang/Object");
+    return m && (m->flags & DVM_ACC_NATIVE) && ((!strcmp(m->name, "wait") && !strcmp(m->cls->name, "java/lang/Object")) ||
+                                                (!strcmp(m->name, "nativePollOnce") && !strcmp(m->cls->name, "android/os/MessageQueue")));
 }
 
 /* Whether the main thread, in a wait(), waits from MessageQueue.next: its looper's, for the next message. The method found once is kept. */
@@ -5303,6 +5356,7 @@ static void push_event(int phase, int id, i32 x, i32 y)
     J.events[4 * J.nevents + 3] = y;
     J.nevents++;
     mg_lock_release(&J.lock);
+    main_wake();
 }
 
 /*
@@ -5636,7 +5690,11 @@ static void java_stop(void)
 {
     /* Before the main loop runs there is nobody to ask. */
     mg_atomic_cas(&J.stop, 0, 1);
+    main_wake();
 }
+
+/* The surface is another (mg_run_set_surface): the main loop looks at it at once (surface_news). */
+static void java_resize(void) { main_wake(); }
 
 static int java_back(unsigned quiet_ms, unsigned max_ms)
 {
@@ -5692,5 +5750,5 @@ static int java_back(unsigned quiet_ms, unsigned max_ms)
     return verdict;
 }
 
-const mg_driver mg_driver_java = { "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, NULL, java_key_meta, java_mouse,
+const mg_driver mg_driver_java = { "java", java_start, java_touch, java_key, java_set_paused, NULL, java_stop, java_back, java_resize, java_key_meta, java_mouse,
                                     java_device_key, java_gamepad_axes, java_devices_changed };

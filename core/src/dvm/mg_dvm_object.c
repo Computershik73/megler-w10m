@@ -1484,8 +1484,8 @@ static void stuck_frames(const monitor_sample *s, int most)
 }
 
 /*
- * Whether a sample's wait is its looper's: the first frame that is not Object.wait is MessageQueue.next, where Megler's queue
- * waits for its next message -- a main thread with nothing to do, not one that stands in a wait. The data app's main thread was
+ * Whether a sample's wait is its looper's: the first frame that is not the wait itself (Object.wait, the queue's nativePollOnce) is
+ * MessageQueue.next, where a queue waits for its next message -- a main thread with nothing to do, not one that stands in a wait. The data app's main thread was
  * said so at its start, idle.
  */
 static bool looper_idle(const monitor_sample *s);
@@ -1512,6 +1512,7 @@ static bool looper_idle(const monitor_sample *s)
     for (j = 0; j < s->frames; ++j) {
         const mg_dvm_method *m = s->methods[j];
         if (!strcmp(m->cls->name, "java/lang/Object") && !strcmp(m->name, "wait")) continue;
+        if (!strcmp(m->cls->name, "android/os/MessageQueue") && !strcmp(m->name, "nativePollOnce")) continue;
         return !strcmp(m->cls->name, "android/os/MessageQueue") && !strcmp(m->name, "next");
     }
     return false;
@@ -1708,6 +1709,7 @@ static bool wait_machinery(const mg_dvm_method *m)
 {
     const char *c = m->cls->name;
     if (!strcmp(c, "java/lang/Object")) return !strcmp(m->name, "wait");
+    if (!strcmp(c, "android/os/MessageQueue")) return !strcmp(m->name, "nativePollOnce");
     if (!strcmp(c, "java/lang/Thread")) return !strncmp(m->name, "park", 4) || !strcmp(m->name, "sleep");
     return !strcmp(c, "sun/misc/Unsafe") || !strncmp(c, "java/util/concurrent/", 21);
 }
@@ -1862,6 +1864,17 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
     m->owner = me;
     m->count = held;
     return true;
+}
+
+void mg_dvm_wait_noted(mg_jobj *on)
+{
+    mg_dvm_thread *self = mg_dvm_self();
+    if (on) {
+        self->waiting_cls = wait_class(on);
+        self->waiting_caller = wait_caller(self);
+    }
+    self->waiting_on = on;
+    if (!on) self->woken_by = 0;
 }
 
 /*

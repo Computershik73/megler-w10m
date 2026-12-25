@@ -118,15 +118,16 @@ Play Store's main thread left frames undrawn for 12 s (0.1.0.957). There the mai
 (`tools/android9-art/patch-art.py`, "hotsampler"; started from `megler.Native.mainStarted`, `mg_artvm_hot_start`): a thread
 of ART's own takes, every 10 ms, the thread's state and the top 8 frames of its Java stack -- through a checkpoint the thread
 runs at its next suspend point while it runs Java, or at once, its suspend count raised, while it is in native code, waiting
-or blocked -- with the object a wait or a monitor's entry is on and the monitor's holder; every 40 ms while it waits for its
-looper's next message, each such sample counting 4. `hot_main` says three lines every 10 s in place of its own:
+or blocked -- with the object a wait or a monitor's entry is on and the monitor's holder; while it waits for its looper's
+next message every 40 ms, every 100 once it has for a second and every 250 once for five, each such sample counting 4, 10 or
+25. `hot_main` says three lines every 10 s in place of its own:
 
     hot: the main thread (ART), 990 samples in 10 s: runnable 30%, waiting 39%, blocked 30%
     hot: the main thread (ART), 990 samples, where it was: 30% runnable in megler.test.jit.Hot.spin from
         megler.test.jit.Hot.run; 30% blocked in megler.test.jit.Hot.blocked to enter the monitor of a megler.test.jit.Hot$Gate
         from megler.test.jit.Hot.run, held by thread 12 "hot-holder"; 30% waiting in java.lang.Object.wait on a
-        megler.test.jit.Hot$Bell from megler.test.jit.Hot.waits; 9% waiting in java.lang.Object.wait on a
-        android.os.MessageQueue from android.os.MessageQueue.next (its looper's wait for a message)
+        megler.test.jit.Hot$Bell from megler.test.jit.Hot.waits; 9% waiting in android.os.MessageQueue.nativePollOnce
+        from android.os.MessageQueue.next (its looper's wait for a message)
     hot: the main thread (ART), 990 samples, the methods most in its top 8 frames: 100% android.os.Looper.loop, ...
 
 (each a line of the log). The states are ART's: runnable (running Java), native, waiting (`Object.wait`, parked), sleeping,
@@ -545,6 +546,20 @@ the portal among it).
    the UI thread's cycles): shown 205 million, under a collapsed parent 192, stopped 0.1; a bar 340, 319, 0.1; a page taken
    out of the window 0.6; the same text set four times a second 63, the timer alone 24 to 41. They are stopped with what
    hides them now (`setRunning`, ui/Theme.h), and the saver's lines say what the shell's polls take of the UI thread.
+9. *A main loop that looked instead of waiting* (2026-12-25). An app with nothing to do had its main thread awake 65 to 120
+   times a second, 3 to 5% of a core, for the shell's touches (`pollInput`, every 8 ms at most) and for a native looper's
+   descriptors; so had each thread with a native looper -- two more in the process of Google Play services, 9% of a core
+   between the three. It waits in `android.os.MessageQueue.nativePollOnce` now, Android's own name for it: what the shell
+   has for it wakes it there (`main_wake`, drivers/mg_java.c), as a message or a descriptor does (`mg_java_wait`,
+   ndk/mg_ndk.h), and it looks four times a second for what changes without a wake (the battery, the network, the volume).
+   A touch no longer waits up to 8 ms for its turn. The frames' line says "idle" on ART too, whose Object.wait it could not
+   count.
+10. *Threads that woke for what is not there* (2026-12-25), in every app: the controllers' reading thread 125 times a second
+   without a controller (player/InputDevices.cpp: it waits for one now), the adb daemon's listener ten times a second with
+   USB debugging off (every three seconds now, and at once where the switch is this process's), ART's sampler of the main
+   thread 28 times a second while that slept (4 once it has for five seconds). Left: XAudio2's engine, made with every app
+   and playing nothing in most, 4 million cycles a second on a PC (a ninth of the ring's), nothing once stopped
+   (`StopEngine`; it plays again within a millisecond there) -- to be tried on a phone first.
 
 **The lines that say it from 0.1.0.891 on** (each window, beside the old ones; their form, the numbers made up):
 

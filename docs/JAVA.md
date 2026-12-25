@@ -3198,9 +3198,11 @@ no native code or has it for 32-bit ARM.
   `PackageManager.getSystemSharedLibraryNames` names it beside the Apache
   client.
 - **Input is asked for, not delivered.** The framework's main loop calls
-  `Native.pollInput` between messages, every 8 ms at most. `megler_touch`,
-  `megler_key` and `megler_set_paused` only queue (256 events; a move may be
-  dropped when the queue is full, what ends a gesture is not), so everything
+  `Native.pollInput` between messages. `megler_touch`, `megler_key` and
+  `megler_set_paused` only queue (256 events; a move may be dropped when the
+  queue is full, what ends a gesture is not) and wake that loop from its wait
+  for the next message (`MessageQueue.nativePollOnce`; until 2026-12-25 it
+  waited 8 ms at most and looked again: docs/PERFORMANCE.md), so everything
   that happens to the app happens on its main thread. Back is one event, when
   the key comes up; other keys pass as they are. `megler_back` sends it
   numbered and waits for what the app did with it: `AppRunner.back`
@@ -4658,7 +4660,7 @@ focused view's `InputConnection`).
   `megler_text_key` (Backspace, Enter, Delete, the arrows, Home, End),
   `megler_keyboard_closed`, `megler_keyboard_height`. Each is queued and reaches
   the app on its main thread with the next turn of its message loop
-  (`Native.pollInput`, 8 ms at most), in the order of the calls. Text,
+  (`Native.pollInput`), in the order of the calls. Text,
   Backspace and Enter go to the framework as the strings its
   `InputMethods.deliverPending` reads (`t<text>`, `d`, `e`, `h` for "put
   away"), one for each "text is waiting" event, so that they stay in order

@@ -565,10 +565,61 @@ public class Main extends Activity {
             }
             return false;
         });
+        step("signal-idle", () -> {
+            /*
+             * A thread that waits for its next message, and has no native looper, hears a signal at once: Unity's collector stops the
+             * threads it knows with one, the app's main thread among them, and waits for each to answer.
+             */
+            final android.os.HandlerThread t = new android.os.HandlerThread("signalled");
+            t.start();
+            final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+            new android.os.Handler(t.getLooper()).post(() -> { Lib.signalMe(); ready.countDown(); });
+            boolean there = ready.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            Thread.sleep(100);
+            int most = there ? Lib.signalIt(10) : -9;
+            t.quitSafely();
+            t.join(10000);
+            detail = "the longest " + most + " us";
+            return most >= 0 && most < 500000;
+        });
         step("looper-watched", () -> {
             int r = Lib.watchLooper(new Lib.LooperReport());
             detail = "watchLooper=" + r;
             return r == 1;
+        });
+        step("looper-woken", () -> {
+            /*
+             * A thread whose looper native code has asked for waits in it (android.os.MessageQueue.nativePollOnce), without an end when there is no
+             * message: one posted wakes it there, one of a later time comes at its time, and a quit ends it. It looked every 8 ms.
+             */
+            final android.os.HandlerThread t = new android.os.HandlerThread("native-looper");
+            t.start();
+            final android.os.Handler h = new android.os.Handler(t.getLooper());
+            final boolean[] has = { false };
+            h.post(() -> has[0] = Lib.hasLooper());
+            long most = 0;
+            for (int i = 0; i < 10; i++) {
+                Thread.sleep(30);
+                final java.util.concurrent.CountDownLatch come = new java.util.concurrent.CountDownLatch(1);
+                final long at = System.nanoTime();
+                h.post(come::countDown);
+                if (!come.await(10, java.util.concurrent.TimeUnit.SECONDS)) { detail = "message " + i + " never came, looper " + has[0]; return false; }
+                most = Math.max(most, System.nanoTime() - at);
+            }
+            Object queue = t.getLooper().getQueue();
+            java.lang.reflect.Method polling = android.os.MessageQueue.class.getMethod("isPolling");
+            boolean waits = false;
+            for (int i = 0; i < 100 && !waits; i++) { Thread.sleep(10); waits = (Boolean) polling.invoke(queue); }
+            final java.util.concurrent.CountDownLatch later = new java.util.concurrent.CountDownLatch(1);
+            final long at = System.nanoTime();
+            final long[] came = { 0 };
+            h.postDelayed(() -> { came[0] = System.nanoTime() - at; later.countDown(); }, 80);
+            boolean delayed = later.await(10, java.util.concurrent.TimeUnit.SECONDS) && came[0] >= 79000000L;
+            t.quitSafely();
+            t.join(10000);
+            detail = "looper " + has[0] + ", the longest " + most / 100000 / 10.0 + " ms, waits " + waits + ", later " + came[0] / 1000000 + " ms, ended " + !t.isAlive()
+                + ", polling then " + polling.invoke(queue);
+            return has[0] && most < 1000000000L && waits && delayed && !t.isAlive() && !(Boolean) polling.invoke(queue);
         });
         step("sensors", () -> {
             /* The phone's sensors through the NDK (jni/natives.c, watchSensors): its events come later, on this thread's looper. */

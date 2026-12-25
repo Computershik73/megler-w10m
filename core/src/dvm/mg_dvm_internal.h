@@ -1323,6 +1323,11 @@ void mg_dvm_monitor_enter(mg_jobj *o);
 /* False when the calling thread does not hold it. */
 bool mg_dvm_monitor_exit(mg_jobj *o);
 bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms);
+/*
+ * The calling thread waits in native code for its message queue `on` (android.os.MessageQueue.nativePollOnce), noted as a wait() on
+ * it is, for the lines that say where the main thread waits; NULL: no longer.
+ */
+void mg_dvm_wait_noted(mg_jobj *on);
 bool mg_dvm_monitor_notify(mg_jobj *o, bool all);
 void mg_dvm_monitor_interrupt(mg_dvm_thread *t);
 

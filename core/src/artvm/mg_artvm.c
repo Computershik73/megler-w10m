@@ -1195,7 +1195,7 @@ void mg_artvm_native_allocation(i64 bytes)
  * before the first mapping that found no room, both reserves gone within 0.3 s of it, malloc's 17 KB refused 4 s later).
  * Not for a heap whose double is near the limit as it is: Facebook's keeps what it may grow into, and an app told that its
  * memory is out by a limit of Megler's making is no better off. A thread whose allocation found no room, with nothing left
- * to give, waits a moment for the main thread to come to it (mg_artvm_heap_await): its loop looks every 8 ms.
+ * to give, waits a moment for the main thread to come to it (mg_artvm_heap_await), and wakes its loop for that.
  *
  * A first step of it comes before that: with fewer than 160 MB of addresses free the clamped heap's limit goes down to twice
  * what it holds, 128 MB at the least (mg_artvm_heap_low, drivers/mg_java.c's memory_look). On 0.1.0.978 Arknights' heap gave
@@ -1403,6 +1403,7 @@ bool mg_artvm_heap_await(void)
     const u32 given = mg_room_given();
     const u64 until = mg_time_monotonic_ns() + 250000000ull;
     if (!mg_artvm_heap_wanted() || mg_thread_self_id() == H.main || mg_atomic_add(&times, 1) > 16) return false;
+    if (mg_main_loop_wake) mg_main_loop_wake();
     while (mg_room_given() == given && mg_artvm_heap_wanted() && mg_time_monotonic_ns() < until) mg_sleep_ns(5000000ull);
     return mg_room_given() != given;
 }

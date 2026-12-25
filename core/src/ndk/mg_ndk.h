@@ -144,6 +144,19 @@ void mg_input_queue_destroy(mg_input_queue *q);
  */
 void mg_looper_java_thread(void);
 bool mg_looper_poll_thread(void);
+/*
+ * Where a Java message loop waits for its next message, as Android's does in its native looper (android.os.MessageQueue.nativePollOnce):
+ * until it is woken -- a message is the first now, or the shell has something for the main loop --, until a descriptor native code
+ * watches on the thread's looper is ready, whose callback is then run here, or until the time (ms; below 0, none) is over. A wake while
+ * nobody waits is kept, and the next wait is over at once: what comes between the loop's last look at its queue and its wait is not
+ * missed. Made by any thread, waited in by one; freed once neither that thread nor a waker has it.
+ */
+typedef struct mg_java_wait mg_java_wait;
+mg_java_wait *mg_java_wait_new(void);
+void mg_java_wait_free(mg_java_wait *w);
+void mg_java_wait_poll(mg_java_wait *w, int timeout_ms);
+void mg_java_wait_wake(mg_java_wait *w);
+bool mg_java_wait_polling(mg_java_wait *w);
 /* ALooper_addFd and ALooper_removeFd, for the NDK's other objects that watch a descriptor on an app's looper (mg_sensors.c's event queues). */
 int mg_looper_add_fd(void *looper, int fd, int ident, int events, mg_addr callback, void *data);
 int mg_looper_remove_fd(void *looper, int fd);

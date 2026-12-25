@@ -851,11 +851,10 @@ static void write_picture(const char *name)
 }
 
 /*
- * Waits until the app is still: no new picture for a moment, during which its main loop has come round twenty times
- * with nothing to do. The second half matters: under qemu a single picture can take the main thread longer than any
- * fixed moment, and a main loop that is not turning is one that is busy drawing it (or has not drawn its first yet).
- * Twenty turns of an idle loop are 160 ms, which outlasts what the framework delays by itself after a touch (a pressed
- * state held for 64 ms, a tap recognised after 100).
+ * Waits until the app is still: no new picture for a moment, 160 ms of which its main loop has waited for something to do.
+ * The second half matters: under qemu a single picture can take the main thread longer than any fixed moment, and a main
+ * loop that does not wait is one that is busy drawing it (or has not drawn its first yet). And 160 ms outlast what the
+ * framework delays by itself after a touch (a pressed state held for 64 ms, a tap recognised after 100).
  */
 /* When megler_run was called, and whether settle() has said what the start cost. */
 static u64 g_start_ns;
@@ -864,21 +863,21 @@ static bool g_start_said;
 static void settle(void)
 {
     mg_java_stats st;
-    i32 pictures, polls;
+    i32 pictures, idle;
     u64 since = mg_time_monotonic_ns();
     int tries;
     mg_java_get_stats(&st);
     /* (The views' pictures: an OpenGL surface drawn continuously is a new picture every frame and never still.) */
     pictures = st.frames;
-    polls = st.polls;
+    idle = st.idle_ms;
     for (tries = 0; tries < 6000 && running(); tries++) {
         mg_sleep_ns(10000000ull);
         mg_java_get_stats(&st);
         if (st.frames != pictures) {
             pictures = st.frames;
-            polls = st.polls;
+            idle = st.idle_ms;
             since = mg_time_monotonic_ns();
-        } else if (st.polls - polls >= 20 && mg_time_monotonic_ns() - since >= 200000000ull) {
+        } else if (st.idle_ms - idle >= 160 && mg_time_monotonic_ns() - since >= 200000000ull) {
             break;
         }
     }
@@ -2925,6 +2924,43 @@ static void say_cost(const char *what, const cost *a, const cost *b)
             (unsigned)(steps / 1000 / (u64)pictures));
 }
 
+static int by_u64(const void *a, const void *b) { return *(const u64 *)a < *(const u64 *)b ? -1 : *(const u64 *)a > *(const u64 *)b; }
+
+/*
+ * A main loop with nothing to do sleeps, as Android's does in nativePollOnce, and is awake at once for what the shell has for
+ * it. It came round every 8 ms until 0.1.0.989: 65 to 120 wakes a second and 3 to 5% of a core of an app that stood still on
+ * the HP Elite x3. (Four turns a second are left, for what changes without waking it.)
+ */
+static void main_loop_rests(void)
+{
+    mg_java_stats a, b;
+    u64 took[9];
+    int i;
+    settle();
+    mg_java_get_stats(&a);
+    mg_sleep_ns(1000000000ull);
+    mg_java_get_stats(&b);
+    say("  the main loop at rest: %d turns in a second, %d ms of it asleep", (int)(b.polls - a.polls), (int)(b.idle_ms - a.idle_ms));
+    CHECK(b.polls - a.polls <= 20);
+    CHECK(b.idle_ms - a.idle_ms >= 900);
+    for (i = 0; i < (int)MG_COUNT(took); i++) {
+        u64 since;
+        mg_sleep_ns(300000000ull + (u64)i * 7000000ull);
+        mg_java_get_stats(&a);
+        since = mg_time_monotonic_ns();
+        megler_redraw();
+        do {
+            mg_sleep_ns(200000);
+            mg_java_get_stats(&b);
+        } while (b.polls == a.polls && mg_time_monotonic_ns() - since < 2000000000ull);
+        took[i] = mg_time_monotonic_ns() - since;
+    }
+    qsort(took, MG_COUNT(took), sizeof(took[0]), by_u64);
+    say("  and awake for what comes in %.1f ms (the median of %d times; the longest %.1f)", (double)took[MG_COUNT(took) / 2] / 1e6, (int)MG_COUNT(took),
+        (double)took[MG_COUNT(took) - 1] / 1e6);
+    CHECK(took[MG_COUNT(took) / 2] < 60000000ull);
+}
+
 static int run_hello(void)
 {
     int at = -1, layout, button[4], swatch[4], mark[4], text[4], root[4], i, black_before, black_after, dp = g_screen_dpi / 160;
@@ -2991,6 +3027,7 @@ static int run_hello(void)
     profile_end("start");
     CHECK(W.pictures >= 1 && W.width == g_screen_w && W.height == g_screen_h);
     write_picture("hello-1-started");
+    main_loop_rests();
     {
         /* Drawn again when the shell asks (megler_redraw), though nothing on the page moves: for a picture of it (the flag ui-frame). */
         const i32 had = W.pictures;
@@ -4518,7 +4555,7 @@ static int run_natives(void)
                                          "throw-java", "find-class", "references", "reflection", "monitor", "thread", "thread-daemon", "needed-library", "asset",
                                          "bitmap", "bitmap-forms", "hardware-buffer", "direct-buffer", "configuration", "library-folder", "loaded-once", "named-in-maps", "own-file", "own-file-same-name",
                                          "dlopen-own-file", "missing-library",
-                                         "missing-method", "looper-watched", "sensors", "gc-held", "loose-words", "attached-decodes", "system-icu", "system-sound", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
+                                         "missing-method", "signal-idle", "looper-watched", "looper-woken", "sensors", "gc-held", "loose-words", "attached-decodes", "system-icu", "system-sound", "abi", "device", "string-alloc", "many-args", "deep-callbacks",
                                          "art-dexfile", "crash-handler" };
     int at = -1, layout, pic[4], i;
     char want[120];
@@ -7151,7 +7188,7 @@ static int run_data(void)
      * the method that waits. Facebook's main thread was 21% in Object.wait while its feed was flung (0.1.0.877), and nothing
      * said on what.
      */
-    CHECK(find_line(mg_artvm_routed() ? "waiting in java.lang.Object.wait on a android.os.MessageQueue from android.os.MessageQueue.next (its looper's wait for a message)"
+    CHECK(find_line(mg_artvm_routed() ? "waiting in android.os.MessageQueue.nativePollOnce from android.os.MessageQueue.next (its looper's wait for a message)"
                                       : "waiting on a android/os/MessageQueue in wait() from android/os/MessageQueue.next (its looper's wait for a message)", 0) >= 0);
     /* Then a monitor another thread holds for 6 s while it sleeps: the report says the holder's stack as well as the main
        thread's. Smash Hit's said only the holder's number (0.1.0.681). */

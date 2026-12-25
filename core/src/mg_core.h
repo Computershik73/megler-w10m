@@ -75,6 +75,12 @@ void mg_core_set_arm_state(int state);
  */
 u64 mg_core_image_identity(u64 h);
 
+/*
+ * The app's main message loop made to come round at once, from any thread that waits for what it does between its messages (the
+ * Java driver's, drivers/mg_java.c); NULL where no such loop runs. It sleeps while there is nothing for it.
+ */
+extern void (*volatile mg_main_loop_wake)(void);
+
 /* Called with a description of a fault in guest code that nothing could repair, before the process ends. */
 void mg_core_set_crash_hook(void (*hook)(const char *report));
 /*

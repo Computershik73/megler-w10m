@@ -199,6 +199,7 @@ typedef struct mg_looper {
     volatile i32 refs;
     int wake_fd;
     volatile i32 woken;                /* ALooper_wake asked for since the poll last looked (the descriptor is a kick as well) */
+    bool callbacks_only;               /* a Java message loop's, which has nobody to tell of a descriptor without a callback */
     mg_lock lock;
     looper_fd *fds;
     int nfds, cap;
@@ -211,10 +212,10 @@ static MG_THREAD_LOCAL bool t_java_looper;     /* the thread runs a Java message
 
 static mg_looper *g_looper_prepare(int opts)
 {
-    (void)opts;
     if (!t_looper) {
         mg_looper *l = (mg_looper *)mg_alloc(sizeof(*l));
         l->refs = 1;
+        l->callbacks_only = t_java_looper && !(opts & 1);      /* ALOOPER_PREPARE_ALLOW_NON_CALLBACKS */
         mg_lock_init(&l->lock);
         l->wake_fd = mg_fd_eventfd(0, 04000);      /* non-blocking */
         t_looper = l;
@@ -274,7 +275,10 @@ static int g_looper_add_fd(mg_looper *l, int fd, int ident, int events, mg_addr 
     int i;
     if (!l || fd < 0) return -1;
     if (callback) ident = POLL_CALLBACK;
-    else if (ident < 0) return -1;
+    else if (l->callbacks_only) {
+        mg_note_once("ndk: ALooper_addFd without a callback on the looper of a Java message loop: refused, as on Android (\"Invalid attempt to set NULL callback but not allowed for this looper.\")");
+        return -1;
+    } else if (ident < 0) return -1;
     mg_lock_acquire(&l->lock);
     for (i = 0; i < l->nfds && l->fds[i].fd != fd; i++) { }
     if (i == l->nfds) {
@@ -393,6 +397,91 @@ bool mg_looper_poll_thread(void)
     /* Callbacks of what is ready, and no waiting. A descriptor added without a callback has nobody to be reported to on such a thread. */
     while (g_looper_poll_all(0, NULL, NULL, NULL) >= 0) { }
     return true;
+}
+
+/* ---------------------------------------------- a Java message loop's wait (mg_ndk.h) */
+
+struct mg_java_wait {
+    mg_lock lock;
+    mg_cond cond;
+    bool woken, waiting;
+    mg_looper *in;                     /* the native looper the thread waits in, while it waits in one */
+};
+
+mg_java_wait *mg_java_wait_new(void)
+{
+    mg_java_wait *w = (mg_java_wait *)mg_alloc(sizeof(*w));
+    mg_lock_init(&w->lock);
+    mg_cond_init(&w->cond);
+    return w;
+}
+
+void mg_java_wait_free(mg_java_wait *w) { free(w); }
+
+/*
+ * A signal sent to the thread ends the wait, and its handler runs before this returns, as in the layer's other waits (mg_gwait,
+ * io_wait_as, which a native looper's is): Unity's and Mono's collectors stop every thread they know with one and wait for each
+ * to say it has, the app's main thread among them once C# has run there. A thread waiting here counts as stopped for a tracer too.
+ */
+void mg_java_wait_poll(mg_java_wait *w, int timeout_ms)
+{
+    mg_looper *l = t_looper;
+    const u64 until = timeout_ms > 0 ? mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull : 0;
+    bool signalled = false;
+    if (!w) return;
+    mg_lock_acquire(&w->lock);
+    if (!w->woken && timeout_ms) {
+        w->waiting = true;
+        if (l) {
+            w->in = l;
+            mg_lock_release(&w->lock);
+            /* (One callback's turn, or a wake's: the loop looks at its queue again after each.) */
+            looper_poll_once(l, timeout_ms, NULL, NULL, NULL);
+            mg_lock_acquire(&w->lock);
+            w->in = NULL;
+        } else {
+            mg_gthread *t = mg_gthread_self();
+            t->sig_wait_cond = &w->cond;
+            mg_atomic_xchg(&t->waiting, 1);
+            while (!w->woken && !mg_signals_ready(t)) {
+                const u64 now = until ? mg_time_monotonic_ns() : 0;
+                if (until && now >= until) break;
+                mg_thread_wait_say("its next message (MessageQueue.nativePollOnce)");
+                if (!until) mg_cond_wait(&w->cond, &w->lock);
+                else mg_cond_wait_ns(&w->cond, &w->lock, until - now);
+            }
+            mg_atomic_xchg(&t->waiting, 0);
+            t->sig_wait_cond = NULL;
+            signalled = mg_signals_ready(t);
+        }
+        w->waiting = false;
+    }
+    w->woken = false;
+    mg_lock_release(&w->lock);
+    if (signalled) mg_signals_check();
+}
+
+void mg_java_wait_wake(mg_java_wait *w)
+{
+    mg_looper *l;
+    if (!w) return;
+    mg_lock_acquire(&w->lock);
+    w->woken = true;
+    l = w->in;
+    if (w->waiting && !l) mg_cond_signal(&w->cond);
+    mg_lock_release(&w->lock);
+    /* (Loopers are never freed.) */
+    if (l) g_looper_wake(l);
+}
+
+bool mg_java_wait_polling(mg_java_wait *w)
+{
+    bool waiting;
+    if (!w) return false;
+    mg_lock_acquire(&w->lock);
+    waiting = w->waiting;
+    mg_lock_release(&w->lock);
+    return waiting;
 }
 
 /* ========================================================== AChoreographer */

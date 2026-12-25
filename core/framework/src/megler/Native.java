@@ -28,6 +28,8 @@ public final class Native {
     /** The NDK looper of this thread: made with the Java one, and its callbacks run between messages. */
     public static native void nativeLooperPrepare();
     public static native boolean nativeLooperPoll();
+    /** Where the main thread's loop waits (android.os.MessageQueue.nativeInit's): what the shell has for it wakes it there. */
+    public static native void mainLoopWaits(long ptr);
     /** Class.getClassLoader for the app's own classes. */
     public static native void setAppClassLoader(ClassLoader loader);
     public static native String dataDir();

@@ -13,7 +13,8 @@ extern "C" {
 /* What the running Java app has done so far: pictures handed to the shell, and turns of its main loop that asked for input. */
 typedef struct mg_java_stats {
     volatile i32 frames;
-    volatile i32 polls;
+    volatile i32 polls;                /* turns of the main loop */
+    volatile i32 idle_ms;              /* what it has waited in them for something to do, the wait it is in now among it */
 } mg_java_stats;
 void mg_java_get_stats(mg_java_stats *out);
 /*
