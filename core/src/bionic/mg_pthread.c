@@ -874,6 +874,7 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
     mg_gthread *t = (mg_gthread *)mg_alloc(sizeof(*t));
     mg_thread *host = NULL;
     size_t stack = attr && attr->stack_size ? attr->stack_size : 1024 * 1024;
+    mg_lock_init(&t->sig_cond_lock);
     t->start = start;
     t->arg = arg;
     /* (Its start's library's scope, else its creator's: Chrome's renderer makes its threads from libchrome.so's copy.) */

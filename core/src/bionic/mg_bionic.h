@@ -245,7 +245,8 @@ typedef struct mg_gthread {
     mg_addr sigill_pc, sigill_sp;
     /* In ART's fault handler, a fault of its own handed to it (mg_signal_runtime_fault): a fault meanwhile is not handed again. */
     volatile i32 in_runtime_fault;
-    mg_cond *volatile sig_wait_cond;   /* or the condition */
+    mg_cond *volatile sig_wait_cond;   /* or the condition (mg_signal_wait_on where the condition may be freed) */
+    mg_lock sig_cond_lock;             /* held while that condition is broadcast for a signal, and while it is set so */
     mg_cond io_cond;                   /* what its waits for descriptors wait on (mg_libc_io.c, "who waits for what") */
     bool io_cond_ready;
     mg_thread *volatile sig_thread;    /* the thread itself, to interrupt it in the middle of guest code */
@@ -383,6 +384,12 @@ static inline void mg_gthread_take_breakpoints(mg_gthread *t)
  * asked again a millisecond later.
  */
 int mg_signal_send(mg_gthread *t, int sig);            /* pthread_kill: 0 or an errno; signals 1 to 64 */
+/*
+ * The calling thread (`t`, its record) waits on this condition from now on, or, NULL, no more: a signal sent to it broadcasts it.
+ * Once this has returned for NULL nobody does, and what the condition is in may be freed. A wait looks mg_signals_ready(t) before
+ * it begins and after, says t->waiting meanwhile, and runs the handlers (mg_signals_check) with no lock held.
+ */
+void mg_signal_wait_on(mg_gthread *t, mg_cond *cond);
 int mg_signal_mask(int how, const gulong *set, gulong *old); /* pthread_sigmask: a sigset_t, a long */
 /* Runs the handlers of the signals waiting for the calling thread. Only where no lock of this layer is held. */
 MG_HOSTCB void mg_signals_check(void);

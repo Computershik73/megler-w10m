@@ -7,6 +7,7 @@
  * collector's design, and everything here goes through alloc_raw.
  */
 #include "../artvm/mg_artvm.h"
+#include "../bionic/mg_bionic.h"
 #include "mg_dvm_internal.h"
 #include "../run/mg_cpu.h"
 #include "../mg_core.h"
@@ -1798,15 +1799,19 @@ static void park_leave(mg_dvm_thread *self, monitor *m)
  * thread marked parked (1) before it waits; out of it (park_leave) before anything else. Nothing here holds an object:
  * the caller's (the object waited on) is in its frame or its registers, which setjmp has put in park_regs. A function of
  * its own, never inlined, so that its caller's frame is above `park_sp`.
+ *
+ * It ends when notified, interrupted, at the deadline, or for a signal sent to the thread (`t`), as the layer's other waits do.
  */
-static MG_NOINLINE void park_wait(mg_dvm_thread *self, monitor *m, u32 seen, u64 deadline)
+static MG_NOINLINE void park_wait(mg_dvm_thread *self, mg_gthread *t, monitor *m, u32 seen, u64 deadline)
 {
     volatile mg_addr here = 0;
     if (setjmp(self->park_regs) == 0) {
         self->park_sp = (mg_addr)&here;
         mg_atomic_xchg(&self->parked, 1);
     }
-    while (m->notified == seen && !self->interrupted) {
+    mg_signal_wait_on(t, &m->cv);
+    mg_atomic_xchg(&t->waiting, 1);
+    while (m->notified == seen && !self->interrupted && !mg_signals_ready(t)) {
         u64 now;
         if (!deadline) {
             mg_cond_wait(&m->cv, &m->mu);
@@ -1816,6 +1821,8 @@ static MG_NOINLINE void park_wait(mg_dvm_thread *self, monitor *m, u32 seen, u64
         if (now >= deadline) break;
         mg_cond_wait_ns(&m->cv, &m->mu, deadline - now);
     }
+    mg_atomic_xchg(&t->waiting, 0);
+    mg_signal_wait_on(t, NULL);
     park_leave(self, m);
     (void)here;
 }
@@ -1846,6 +1853,7 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
         u32 seen = m->notified;
         u64 started = mg_time_monotonic_ns(), deadline = ms > 0 ? started + (u64)ms * 1000000ull : 0;
         mg_dvm_thread *self = mg_dvm_self();
+        mg_gthread *t = mg_gthread_self();
         /*
          * Or until the thread is interrupted (Thread.interrupt), which Object.wait and Thread.sleep then throw for: at once
          * when it already was, as Java's do. The object is told before the flag is looked at, and Thread.interrupt sets the
@@ -1856,7 +1864,19 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
         self->waiting_caller = wait_caller(self);
         self->waiting_on = o;
         mg_atomic_xchg(&self->wait_sync, 1);
-        park_wait(self, m, seen, deadline);
+        for (;;) {
+            park_wait(self, t, m, seen, deadline);
+            if (!mg_signals_ready(t)) break;
+            /*
+             * A signal's handler runs here, the monitor free meanwhile, and the wait goes on: Unity's and Mono's collectors stop
+             * each thread they know with one and wait for it to say so, Java's threads that have called into C# among them.
+             * It ran when the thread was next notified.
+             */
+            mg_lock_release(&m->mu);
+            mg_signals_check();
+            mg_lock_acquire(&m->mu);
+            if (m->notified != seen || self->interrupted || (deadline && mg_time_monotonic_ns() >= deadline)) break;
+        }
         self->waiting_on = NULL;
         self->woken_by = m->notified != seen ? m->notifier : 0;
         self->waited_ns += mg_time_monotonic_ns() - started;

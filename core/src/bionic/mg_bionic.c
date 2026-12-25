@@ -343,6 +343,7 @@ void mg_bionic_after_fork_child(int pid)
         t->exited = 1;
     }
     take_process_id(self, pid);
+    mg_lock_init(&self->sig_cond_lock);        /* (another thread of the parent's may have held it, to tell this one of a signal) */
     if (g_ui_thread != self) g_ui_thread = NULL;
     thread_unlock();
     mg_signals_after_fork_child();
@@ -2074,6 +2075,7 @@ mg_gthread *mg_gthread_self(void)
     if (t) return t;
     t = (mg_gthread *)mg_alloc(sizeof(*t));
     t->tp = tp;
+    mg_lock_init(&t->sig_cond_lock);
     t->scope_now = mg_ld_scope_ptr();
     t->tid = mg_gthread_take_tid(t);
     mg_thread_stack_bounds(&t->stack_lo, &t->stack_hi);

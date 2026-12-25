@@ -441,7 +441,7 @@ void mg_java_wait_poll(mg_java_wait *w, int timeout_ms)
             w->in = NULL;
         } else {
             mg_gthread *t = mg_gthread_self();
-            t->sig_wait_cond = &w->cond;
+            mg_signal_wait_on(t, &w->cond);
             mg_atomic_xchg(&t->waiting, 1);
             while (!w->woken && !mg_signals_ready(t)) {
                 const u64 now = until ? mg_time_monotonic_ns() : 0;
@@ -451,7 +451,7 @@ void mg_java_wait_poll(mg_java_wait *w, int timeout_ms)
                 else mg_cond_wait_ns(&w->cond, &w->lock, until - now);
             }
             mg_atomic_xchg(&t->waiting, 0);
-            t->sig_wait_cond = NULL;
+            mg_signal_wait_on(t, NULL);
             signalled = mg_signals_ready(t);
         }
         w->waiting = false;

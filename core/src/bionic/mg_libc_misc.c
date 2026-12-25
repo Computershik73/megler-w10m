@@ -2585,15 +2585,25 @@ static void kick_stack(const mg_gthread *t, mg_addr *lo, mg_addr *hi)
     *hi = sp + size;
 }
 
+void mg_signal_wait_on(mg_gthread *t, mg_cond *cond)
+{
+    mg_lock_acquire(&t->sig_cond_lock);
+    t->sig_wait_cond = cond;
+    mg_lock_release(&t->sig_cond_lock);
+}
+
 /* Whatever the thread is doing, it is told: woken where it waits, or interrupted where it runs guest code. */
 static void sig_kick(mg_gthread *t)
 {
     volatile i32 *addr = t->sig_wait_addr;
-    mg_cond *cond = t->sig_wait_cond;
+    mg_cond *cond;
     mg_atomic_add(&t->sig_park, 1);
     mg_futex_wake(&t->sig_park, true);
     if (addr) mg_futex_wake(addr, true);
+    mg_lock_acquire(&t->sig_cond_lock);
+    cond = t->sig_wait_cond;
     if (cond) mg_cond_broadcast(cond);
+    mg_lock_release(&t->sig_cond_lock);
     if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) {
         mg_addr lo = 0, hi = 0;
         kick_stack(t, &lo, &hi);
