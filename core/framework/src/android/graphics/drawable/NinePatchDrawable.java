@@ -95,7 +95,7 @@ public class NinePatchDrawable extends Drawable {
      */
     private NinePatchState mMeglerState;
     /* (The state it gave last, as long as nothing has changed: asked twice it is the same one, as Android's is.) */
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         NinePatchState s = mMeglerState;
         if (s == null || !s.still(this)) mMeglerState = s = new NinePatchState(this);
         return s;

@@ -121,14 +121,13 @@ public class VectorDrawable extends Drawable {
     @Override public boolean isAutoMirrored() { return mMirror; }
     @Override public boolean onLayoutDirectionChanged(int d) { if (mMirror) invalidateSelf(); return mMirror; }
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
-    @Override public ConstantState getConstantState() { final VectorDrawable src = this; return new ConstantState() { public Drawable newDrawable() { VectorDrawable v = new VectorDrawable(); v.copy(src); return v; } }; }
+    @Override protected ConstantState meglerState() { final VectorDrawable src = this; return new ConstantState() { public Drawable newDrawable() { VectorDrawable v = new VectorDrawable(); v.copy(src); return v; } }; }
     private void copy(VectorDrawable o) {
         mRoot = o.mAnimated ? o.mRoot.copy() : o.mRoot;
         mVw = o.mVw; mVh = o.mVh; mW = o.mW; mH = o.mH;
         mAlpha = o.mAlpha; mMirror = o.mMirror;
         mTintList = o.mTintList; mTintMode = o.mTintMode;
     }
-    @Override public Drawable mutate() { return this; }
     /** (Hidden.) How long a pixel is in the viewport's units: an animation's paths are followed as exactly as this asks for. */
     public float getPixelSize() { return mW <= 0 || mH <= 0 || mVw <= 0 || mVh <= 0 ? 1 : Math.min(mVw / mW, mVh / mH); }
 

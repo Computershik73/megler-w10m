@@ -44,7 +44,7 @@ public class ShapeDrawable extends Drawable {
      * drawables' own copies.
      */
     private ConstantState mMeglerState;
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         if (mMeglerState == null) mMeglerState = new ConstantState() {
             @Override public Drawable newDrawable() { return meglerCopy(); }
         };

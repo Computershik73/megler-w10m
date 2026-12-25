@@ -18851,6 +18851,7 @@ public class Main extends Activity {
         step("backspace-whole", () -> (detail = Words.deleted(this)).isEmpty());
         step("paint-has-glyph", () -> (detail = Words.glyphs()).isEmpty());
         step("links-made", () -> (detail = Words.linked(this)).isEmpty());
+        step("drawable-same", () -> (detail = States.same(this)).isEmpty());
         step("menus-inflated", () -> (detail = Menus.inflated(this)).isEmpty());
         step("layout-turns", () -> (detail = Turns.all(this)).isEmpty());
     }

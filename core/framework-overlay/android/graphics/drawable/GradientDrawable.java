@@ -196,8 +196,7 @@ public class GradientDrawable extends Drawable {
             else c.drawRect(mRect, p);
         }
     }
-    @Override public Drawable mutate() { return this; }
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         final GradientDrawable src = this;
         return new ConstantState() { public Drawable newDrawable() { GradientDrawable g = new GradientDrawable(); g.copyFrom(src); return g; } };
     }

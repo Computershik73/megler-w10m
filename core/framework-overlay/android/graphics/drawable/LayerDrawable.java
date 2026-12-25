@@ -123,7 +123,7 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
     @Override public void setHotspot(float x, float y) { for (Layer l : mLayers) if (l.d != null) l.d.setHotspot(x, y); }
     @Override public void setHotspotBounds(int l, int t, int r, int b) { for (Layer y : mLayers) if (y.d != null) y.d.setHotspotBounds(l, t, r, b); }
     @Override public void jumpToCurrentState() { for (Layer y : mLayers) if (y.d != null) y.d.jumpToCurrentState(); }
-    @Override public Drawable mutate() { for (Layer y : mLayers) if (y.d != null) y.d.mutate(); return this; }
+    @Override public Drawable mutate() { for (Layer y : mLayers) if (y.d != null) y.d.mutate(); return super.mutate(); }
     public void invalidateDrawable(Drawable who) { invalidateSelf(); }
     public void scheduleDrawable(Drawable who, Runnable what, long when) { scheduleSelf(what, when); }
     public void unscheduleDrawable(Drawable who, Runnable what) { unscheduleSelf(what); }
@@ -138,7 +138,7 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
      * the drawable as it is when the copy is asked for, not as it was when the state was.
      */
     private LayerState mMeglerState;
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         if (mMeglerState == null) mMeglerState = new LayerState(this);
         return mMeglerState;
     }

@@ -41,7 +41,7 @@ public class DrawableWrapper extends Drawable implements Drawable.Callback {
      * drawable as it is when the copy is asked for, not as it was when the state was.
      */
     private WrapperState mMeglerState;
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         if (mMeglerState == null && meglerNewAround(null) != null) mMeglerState = new WrapperState(this);
         return mMeglerState;
     }

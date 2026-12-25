@@ -849,8 +849,21 @@ public class Resources {
         getValue(id, v, true);
         return loadDrawable(v, id, theme);
     }
-    /** A drawable value: a colour, an image file, or a drawable XML file. */
+    /** A drawable value: a colour, an image file, or a drawable XML file; all that come from one resource have one constant state (Drawable.Same). */
     public Drawable loadDrawable(TypedValue v, int id, Theme theme) {
+        final Drawable d = meglerLoadDrawable(v, id, theme);
+        final int from = v.resourceId != 0 ? v.resourceId : id;
+        if (d == null || from == 0) return d;
+        final android.util.SparseArray<java.lang.ref.WeakReference<Drawable.Same>> all = mResourcesImpl.mMeglerSame;
+        synchronized (all) {
+            final java.lang.ref.WeakReference<Drawable.Same> was = all.get(from);
+            Drawable.Same same = was == null ? null : was.get();
+            if (same == null) all.put(from, new java.lang.ref.WeakReference<>(same = new Drawable.Same()));
+            d.meglerSame(same);
+        }
+        return d;
+    }
+    private Drawable meglerLoadDrawable(TypedValue v, int id, Theme theme) {
         if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) {
             Drawable p = meglerPreloaded(ResourcesImpl.sPreloadedColorDrawables, v.data, theme);
             return p != null ? p : new android.graphics.drawable.ColorDrawable(v.data);

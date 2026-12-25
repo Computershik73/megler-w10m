@@ -112,7 +112,7 @@ public class BitmapDrawable extends Drawable {
      * when a copy is made: Resources keeps the state of an image it read first, and mutate() here is the drawable itself,
      * so what an app sets on that one after mutate() must not reach the copies Resources gives later.)
      */
-    @Override public ConstantState getConstantState() { return new BitmapState(this); }
+    @Override protected ConstantState meglerState() { return new BitmapState(this); }
     static final class BitmapState extends ConstantState {
         private final Bitmap mBitmap;
         private final int mGravity, mDensity, mAlpha;
