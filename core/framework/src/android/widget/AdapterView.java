@@ -15,7 +15,7 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     int mFirstPosition;
     int mItemCount, mOldItemCount;
     int mSelectedPosition = INVALID_POSITION, mNextSelectedPosition = INVALID_POSITION, mOldSelectedPosition = INVALID_POSITION;
-    long mSelectedRowId = INVALID_ROW_ID, mNextSelectedRowId = INVALID_ROW_ID;
+    long mSelectedRowId = INVALID_ROW_ID, mNextSelectedRowId = INVALID_ROW_ID, mOldSelectedRowId = INVALID_ROW_ID;
     boolean mDataChanged, mInLayout, mBlockLayoutRequests;
     private View mEmptyView;
     OnItemClickListener mOnItemClickListener;
@@ -105,7 +105,12 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     }
     void setSelectedPositionInt(int p) { mSelectedPosition = p; mSelectedRowId = getItemIdAtPosition(p); }
     void setNextSelectedPositionInt(int p) { mNextSelectedPosition = p; mNextSelectedRowId = getItemIdAtPosition(p); }
-    void checkSelectionChanged() { if (mSelectedPosition != mOldSelectedPosition) { selectionChanged(); mOldSelectedPosition = mSelectedPosition; } }
+    void checkSelectionChanged() {
+        if (mSelectedPosition == mOldSelectedPosition && mSelectedRowId == mOldSelectedRowId) return;
+        mOldSelectedPosition = mSelectedPosition;
+        mOldSelectedRowId = mSelectedRowId;
+        selectionChanged();
+    }
     @Override protected boolean canAnimate() { return super.canAnimate() && mItemCount > 0; }
     class AdapterDataSetObserver extends DataSetObserver {
         @Override public void onChanged() { mDataChanged = true; mOldItemCount = mItemCount; mItemCount = getAdapter().getCount(); checkFocus(); requestLayout(); }

@@ -8,7 +8,7 @@ import android.util.AttributeSet;
 import android.view.KeyEvent;
 import android.view.View;
 
-/** An edit text that filters an adapter as the user types and shows the matches in a drop-down. */
+/** An edit text that filters an adapter as the user types and shows the matches in a drop-down, whose rows its keys mark and take; as Android 14's. */
 public class AutoCompleteTextView extends EditText implements Filter.FilterListener {
     public interface Validator { boolean isValid(CharSequence t); CharSequence fixText(CharSequence invalid); }
     public interface OnDismissListener { void onDismiss(); }
@@ -18,7 +18,10 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
     private final ListPopupWindow mPopup;
     private AdapterView.OnItemClickListener mItemClickListener;
     private AdapterView.OnItemSelectedListener mItemSelectedListener;
-    private boolean mBlockCompletion, mPopupCanBeUpdated = true;
+    private boolean mBlockCompletion, mPopupCanBeUpdated = true, mGoesWhenTaken = true;
+    private int mLastKey = KeyEvent.KEYCODE_UNKNOWN, mHintLayout;
+    private TextView mHintView;
+    private android.database.DataSetObserver mObserver;
     private Validator mValidator;
     private CharSequence mHintText;
     private int mDropDownAnchorId = View.NO_ID;
@@ -40,17 +43,33 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
         mThreshold = a.getInt(megler.S.AutoCompleteTextView_completionThreshold, 2);
         mPopup.setWidth(a.getLayoutDimension(megler.S.AutoCompleteTextView_dropDownWidth, ListPopupWindow.WRAP_CONTENT));
         mPopup.setHeight(a.getLayoutDimension(megler.S.AutoCompleteTextView_dropDownHeight, ListPopupWindow.WRAP_CONTENT));
-        mHintText = a.getText(megler.S.AutoCompleteTextView_completionHint);
+        final CharSequence hint = a.getText(megler.S.AutoCompleteTextView_completionHint);
         a.recycle();
+        TypedArray b = c.obtainStyledAttributes(attrs, new int[] { android.R.attr.completionHintView, android.R.attr.dropDownSelector, android.R.attr.dropDownAnchor }, s, r);
+        mHintLayout = b.getResourceId(0, megler.IR.layout.simple_dropdown_hint);
+        try { final android.graphics.drawable.Drawable marked = b.getDrawable(1); if (marked != null) mPopup.setListSelector(marked); } catch (RuntimeException e) {}
+        mDropDownAnchorId = b.getResourceId(2, View.NO_ID);
+        b.recycle();
+        setCompletionHint(hint);
         mPopup.setOnItemClickListener((parent, v, position, id) -> performCompletion(v, position, id));
         addTextChangedListener(new TextWatcher() {
-            public void beforeTextChanged(CharSequence s, int st, int c, int a) {}
+            private boolean mWasOpen;
+            public void beforeTextChanged(CharSequence s, int st, int c, int a) { mWasOpen = isPopupShowing(); }
             public void onTextChanged(CharSequence s, int st, int b, int c) {}
-            public void afterTextChanged(Editable s) { doAfterTextChanged(); }
+            /* (A row taken by what was typed is the end of it.) */
+            public void afterTextChanged(Editable s) { if (!mBlockCompletion && (!mWasOpen || isPopupShowing())) doAfterTextChanged(); }
         });
         setRawInputType(getInputType() | android.text.InputType.TYPE_TEXT_FLAG_AUTO_COMPLETE);
     }
-    public void setCompletionHint(CharSequence h) { mHintText = h; }
+    public void setCompletionHint(CharSequence h) {
+        mHintText = h;
+        if (h == null) { mHintView = null; mPopup.setPromptView(null); return; }
+        if (mHintView == null) {
+            mHintView = android.view.LayoutInflater.from(getContext()).inflate(mHintLayout, null).findViewById(android.R.id.text1);
+            mHintView.setText(h);
+            mPopup.setPromptView(mHintView);
+        } else mHintView.setText(h);
+    }
     public CharSequence getCompletionHint() { return mHintText; }
     public int getDropDownWidth() { return mPopup.getWidth(); } public void setDropDownWidth(int w) { mPopup.setWidth(w); }
     public int getDropDownHeight() { return mPopup.getHeight(); } public void setDropDownHeight(int h) { mPopup.setHeight(h); }
@@ -60,9 +79,18 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
     public void setDropDownBackgroundResource(int id) { mPopup.setBackgroundDrawable(getContext().getDrawable(id)); }
     public void setDropDownVerticalOffset(int o) { mPopup.setVerticalOffset(o); } public int getDropDownVerticalOffset() { return mPopup.getVerticalOffset(); }
     public void setDropDownHorizontalOffset(int o) { mPopup.setHorizontalOffset(o); } public int getDropDownHorizontalOffset() { return mPopup.getHorizontalOffset(); }
-    public void setDropDownAnimationStyle(int a) {} public int getDropDownAnimationStyle() { return 0; }
-    public boolean isDropDownAlwaysVisible() { return false; } public void setDropDownAlwaysVisible(boolean v) {}
-    public boolean isDropDownDismissedOnCompletion() { return true; } public void setDropDownDismissedOnCompletion(boolean d) {}
+    public void setDropDownAnimationStyle(int a) { mPopup.setAnimationStyle(a); }
+    public int getDropDownAnimationStyle() { return mPopup.getAnimationStyle(); }
+    public boolean isDropDownAlwaysVisible() { return mPopup.isDropDownAlwaysVisible(); }
+    public void setDropDownAlwaysVisible(boolean v) { mPopup.setDropDownAlwaysVisible(v); }
+    public boolean isDropDownDismissedOnCompletion() { return mGoesWhenTaken; }
+    public void setDropDownDismissedOnCompletion(boolean d) { mGoesWhenTaken = d; }
+    public void setForceIgnoreOutsideTouch(boolean f) { mPopup.setForceIgnoreOutsideTouch(f); }
+    public int getInputMethodMode() { return mPopup.getInputMethodMode(); }
+    public void setInputMethodMode(int m) { mPopup.setInputMethodMode(m); }
+    public boolean isInputMethodNotNeeded() { return mPopup.isInputMethodNotNeeded(); }
+    @Deprecated public AdapterView.OnItemClickListener getItemClickListener() { return mItemClickListener; }
+    @Deprecated public AdapterView.OnItemSelectedListener getItemSelectedListener() { return mItemSelectedListener; }
     public int getThreshold() { return mThreshold; } public void setThreshold(int t) { mThreshold = Math.max(1, t); }
     public void setOnItemClickListener(AdapterView.OnItemClickListener l) { mItemClickListener = l; }
     public void setOnItemSelectedListener(AdapterView.OnItemSelectedListener l) { mItemSelectedListener = l; }
@@ -71,14 +99,20 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
     public void setOnDismissListener(OnDismissListener l) { mPopup.setOnDismissListener(l == null ? null : l::onDismiss); }
     public ListAdapter getAdapter() { return mAdapter; }
     public <T extends ListAdapter & Filterable> void setAdapter(T adapter) {
+        if (mObserver == null) mObserver = new android.database.DataSetObserver() {
+            @Override public void onChanged() { if (mAdapter != null) post(() -> { if (mAdapter != null) updateDropDownForFilter(mAdapter.getCount()); }); }
+        };
+        else if (mAdapter != null) mAdapter.unregisterDataSetObserver(mObserver);
         mAdapter = adapter;
+        if (adapter != null) adapter.registerDataSetObserver(mObserver);
         mFilter = adapter != null ? ((Filterable) adapter).getFilter() : null;
         mPopup.setAdapter(mAdapter);
     }
     public boolean enoughToFilter() { return getText().length() >= mThreshold; }
-    void doAfterTextChanged() {
-        if (mBlockCompletion) return;
-        if (enoughToFilter()) { if (mFilter != null) { mPopupCanBeUpdated = true; performFiltering(getText(), 0); } }
+    void doAfterTextChanged() { if (!mBlockCompletion) refreshAutoCompleteResults(); }
+    /** What fits what is written now is looked for, as if it had just been written. */
+    public final void refreshAutoCompleteResults() {
+        if (enoughToFilter()) { if (mFilter != null) { mPopupCanBeUpdated = true; performFiltering(getText(), mLastKey); } }
         else { if (!mPopup.isDropDownAlwaysVisible()) dismissDropDown(); if (mFilter != null) mFilter.filter(null); }
     }
     public boolean isPopupShowing() { return mPopup.isShowing(); }
@@ -97,7 +131,7 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
             mBlockCompletion = false;
             if (mItemClickListener != null) { final ListPopupWindow list = mPopup; if (selectedView == null || position < 0) { selectedView = list.getSelectedView(); position = list.getSelectedItemPosition(); id = list.getSelectedItemId(); } mItemClickListener.onItemClick(list.getListView(), selectedView, position, id); }
         }
-        dismissDropDown();
+        if (mGoesWhenTaken && !mPopup.isDropDownAlwaysVisible()) dismissDropDown();
     }
     public boolean isPerformingCompletion() { return mBlockCompletion; }
     public void setText(CharSequence text, boolean filter) { if (filter) setText(text); else { mBlockCompletion = true; setText(text); mBlockCompletion = false; } }
@@ -109,8 +143,25 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
         if ((count > 0) && enough) { if (hasFocus() && hasWindowFocus() && mPopupCanBeUpdated) showDropDown(); }
         else if (mPopup.isShowing()) { dismissDropDown(); mPopupCanBeUpdated = true; }
     }
-    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (!f) dismissDropDown(); }
-    @Override protected void onFocusChanged(boolean focused, int direction, android.graphics.Rect previous) { super.onFocusChanged(focused, direction, previous); if (!focused) { performValidation(); dismissDropDown(); } }
+    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); if (!f && !mPopup.isDropDownAlwaysVisible()) dismissDropDown(); }
+    @Override protected void onDisplayHint(int hint) { super.onDisplayHint(hint); if (hint == INVISIBLE && !mPopup.isDropDownAlwaysVisible()) dismissDropDown(); }
+    @Override public boolean onKeyDown(int key, KeyEvent e) {
+        if (mPopup.onKeyDown(key, e)) return true;
+        if (!isPopupShowing() && key == KeyEvent.KEYCODE_DPAD_DOWN && e.hasNoModifiers()) performValidation();
+        if (isPopupShowing() && key == KeyEvent.KEYCODE_TAB && e.hasNoModifiers()) return true;
+        mLastKey = key;
+        final boolean taken = super.onKeyDown(key, e);
+        mLastKey = KeyEvent.KEYCODE_UNKNOWN;
+        if (taken && isPopupShowing()) clearListSelection();
+        return taken;
+    }
+    @Override public boolean onKeyUp(int key, KeyEvent e) {
+        /* (Enter on a marked row, and Tab, take it.) */
+        if (mPopup.onKeyUp(key, e) && (key == KeyEvent.KEYCODE_ENTER || key == KeyEvent.KEYCODE_DPAD_CENTER || key == KeyEvent.KEYCODE_TAB)) { if (e.hasNoModifiers()) performCompletion(); return true; }
+        if (isPopupShowing() && key == KeyEvent.KEYCODE_TAB && e.hasNoModifiers()) { performCompletion(); return true; }
+        return super.onKeyUp(key, e);
+    }
+    @Override protected void onFocusChanged(boolean focused, int direction, android.graphics.Rect previous) { super.onFocusChanged(focused, direction, previous); if (!focused && !isTemporarilyDetached()) { performValidation(); if (!mPopup.isDropDownAlwaysVisible()) dismissDropDown(); } }
     @Override protected void onDetachedFromWindow() { dismissDropDown(); super.onDetachedFromWindow(); }
     public void dismissDropDown() { mPopup.dismiss(); mPopupCanBeUpdated = false; }
     public void showDropDownAfterLayout() { mPopup.postShow(); }
@@ -129,15 +180,7 @@ public class AutoCompleteTextView extends EditText implements Filter.FilterListe
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     public void ensureImeVisible(boolean p0) {}
-    public int getInputMethodMode() { return (megler.Fill.get(meglerFill, "InputMethodMode") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "InputMethodMode") : 0); }
-    public android.widget.AdapterView.OnItemClickListener getItemClickListener() { return null; }
-    public android.widget.AdapterView.OnItemSelectedListener getItemSelectedListener() { return null; }
-    public boolean isInputMethodNotNeeded() { return false; }
     public void onCommitCompletion(android.view.inputmethod.CompletionInfo p0) {}
-    protected void onDisplayHint(int p0) {}
-    public void refreshAutoCompleteResults() {}
-    public void setForceIgnoreOutsideTouch(boolean p0) {}
-    public void setInputMethodMode(int p0) { meglerFill = megler.Fill.put(meglerFill, "InputMethodMode", Integer.valueOf(p0)); }
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class InspectionCompanion implements android.view.inspector.InspectionCompanion {

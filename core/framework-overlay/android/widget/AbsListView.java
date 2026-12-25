@@ -865,6 +865,13 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     }
     // ---- the selection
     /** Whether the selected row is shown as that: the list has the focus, out of the touch mode. */
+    /** Megler: the row under the mouse in a drop-down is the marked one; none, where it has left. */
+    final void meglerMark(int position, View row) {
+        setSelectedPositionInt(position);
+        setNextSelectedPositionInt(position);
+        if (row != null) { mSelectorPosition = position; positionSelector(row); updateSelectorState(); } else hideSelector();
+        invalidate();
+    }
     boolean shouldShowSelector() { return isFocused() && !isInTouchMode(); }
     /** The first row that can be selected from there on, down or up; none in the touch mode. */
     int lookForSelectablePosition(int position, boolean down) { return mAdapter == null || isInTouchMode() || position < 0 || position >= mAdapter.getCount() ? INVALID_POSITION : position; }

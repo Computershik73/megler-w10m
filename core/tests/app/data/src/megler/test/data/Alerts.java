@@ -112,6 +112,7 @@ final class Alerts {
                     is(bad, "a wait", "true true", shows(wait.getWindow().getDecorView(), "Wait") + " " + wait.isIndeterminate());
                     wait.dismiss();
                     Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+                    Drops.start(a);
                 });
             }, 400);
         });

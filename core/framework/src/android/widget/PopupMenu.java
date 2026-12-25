@@ -55,24 +55,38 @@ public class PopupMenu {
             row.setGravity(Gravity.CENTER_VERTICAL);
             row.setMinimumWidth((int) (196 * d));
             row.setMinimumHeight((int) (48 * d));
-            row.setPadding((int) (12 * d), 0, (int) (12 * d), 0);
+            row.setPadding((int) (16 * d), 0, (int) (16 * d), 0);
             if (icons && it != null && it.getIcon() != null) {
                 ImageView v = new ImageView(c);
                 v.setImageDrawable(it.getIcon());
                 LinearLayout.LayoutParams at = new LinearLayout.LayoutParams((int) (24 * d), (int) (24 * d));
-                at.rightMargin = (int) (12 * d);
+                at.rightMargin = (int) (16 * d);
                 row.addView(v, at);
             }
             TextView t = new TextView(c);
             t.setText(it == null ? title : it.getTitle());
             t.setTextSize(android.util.TypedValue.COMPLEX_UNIT_SP, it == null ? 14 : 16);
+            t.setTextAppearance(looks(it == null ? android.R.attr.textAppearancePopupMenuHeader : android.R.attr.textAppearanceLargePopupMenu));
             t.setSingleLine(true);
-            if (it == null) t.setTypeface(android.graphics.Typeface.create("sans-serif-medium", 0));
-            else {
+            t.setEllipsize(android.text.TextUtils.TruncateAt.END);
+            if (it != null) {
                 t.setEnabled(it.isEnabled());
-                if (!it.isEnabled()) t.setAlpha(0.38f);
+                /* (Pale by its colours, where they have a paler one.) */
+                if (!it.isEnabled() && t.getTextColors().getColorForState(t.getDrawableState(), 0) == t.getTextColors().getDefaultColor()) t.setAlpha(0.38f);
             }
             row.addView(t, new LinearLayout.LayoutParams(0, ViewGroup.LayoutParams.WRAP_CONTENT, 1f));
+            if (it != null && it.hasSubMenu()) {
+                final android.content.res.TypedArray a = c.obtainStyledAttributes(null, new int[] { android.R.attr.subMenuArrow }, android.R.attr.listMenuViewStyle, 0);
+                final android.graphics.drawable.Drawable arrow = a.getDrawable(0);
+                a.recycle();
+                if (arrow != null) {
+                    ImageView v = new ImageView(c);
+                    v.setImageDrawable(arrow);
+                    LinearLayout.LayoutParams at = new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
+                    at.leftMargin = (int) (8 * d);
+                    row.addView(v, at);
+                }
+            }
             if (it != null && it.isCheckable()) {
                 CompoundButton box = ((megler.MenuImpl.Item) it).meglerIsExclusive() ? new RadioButton(c) : new CheckBox(c);
                 box.setChecked(it.isChecked());
@@ -82,6 +96,7 @@ public class PopupMenu {
             }
             return row;
         }
+        private int looks(int attr) { final android.util.TypedValue v = new android.util.TypedValue(); return c.getTheme().resolveAttribute(attr, v, true) ? v.resourceId : 0; }
         /* As wide as the widest row, but no wider than half the screen or 320 dp. */
         int width() {
             final android.util.DisplayMetrics m = c.getResources().getDisplayMetrics();
@@ -94,9 +109,9 @@ public class PopupMenu {
             return Math.min(w, Math.max(m.widthPixels / 2, (int) (320 * m.density)));
         }
     }
-    /** Megler: a menu's visible items in a list popup under the anchor; a pick goes to onClick (then the item's own listener / intent). */
+    /** Megler: a menu's visible items in a list popup by the anchor, as a bar's overflow menu (over its button in Material's style, under it in the older ones); a pick goes to onClick (then the item's own listener / intent). */
     public static ListPopupWindow showMenu(Context c, View anchor, megler.MenuImpl menu, int gravity, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
-        return show(c, anchor, menu, gravity, android.R.attr.listPopupWindowStyle, 0, null, null, false, onClick, onDismiss);
+        return show(c, anchor, menu, gravity, android.R.attr.actionOverflowMenuStyle, 0, null, null, false, onClick, onDismiss);
     }
     /* `at`: from the anchor's corner, for a menu that comes up where the finger was, with its title; else under the anchor. */
     private static ListPopupWindow show(Context c, View anchor, megler.MenuImpl menu, int gravity, int styleAttr, int styleRes, int[] at, CharSequence title, boolean icons,

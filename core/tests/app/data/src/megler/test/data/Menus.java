@@ -139,11 +139,11 @@ final class Menus {
         Focus.laid(NAME, p, bad, () -> {
             is(bad, "a view with a menu, long pressed", "true made true null", p.v.performLongClick(20, 10) + " " + p.heard());
             later(bad, () -> {
-                /* (From where it was pressed: 8 of the list's own, the title, and the rows of 48 each.) */
-                tap(p.v, 20 + 40, 10 + 8 + 48 * 2 + 24);
+                /* (From where it was pressed: the title, and the rows of 48 each.) */
+                tap(p.v, 20 + 40, 10 + 48 * 2 + 24);
                 later(bad, () -> {
                     is(bad, "an item that cannot be picked", "", p.heard());
-                    tap(p.v, 20 + 40, 10 + 8 + 48 + 24);
+                    tap(p.v, 20 + 40, 10 + 48 + 24);
                     later(bad, () -> {
                         is(bad, "one picked", "picked 6 one, closed 6", p.heard());
                         p.v.performLongClick(20, 10);
@@ -155,10 +155,10 @@ final class Menus {
         });
     }
     private static void within(Activity a, StringBuilder bad, Page p) throws ReflectiveOperationException {
-        tap(p.v, 20 + 40, 10 + 8 + 48 * 3 + 24);
+        tap(p.v, 20 + 40, 10 + 48 * 3 + 24);
         later(bad, () -> {
             is(bad, "one with a menu of its own", "picked 6 more", p.heard());
-            tap(p.v, 20 + 40, 10 + 8 + 24);
+            tap(p.v, 20 + 40, 10 + 24);
             later(bad, () -> {
                 is(bad, "one of that", "picked 6 deep, closed 6", p.heard());
                 is(bad, "without a place", "true made true null", p.v.showContextMenu() + " " + p.heard());

@@ -1,0 +1,2 @@
+<?xml version="1.0" encoding="utf-8"?>
+<inset xmlns:android="http://schemas.android.com/apk/res/android" android:insetLeft="1px" android:insetTop="2px" android:insetRight="3px" android:insetBottom="4px" android:drawable="@android:color/white"/>
