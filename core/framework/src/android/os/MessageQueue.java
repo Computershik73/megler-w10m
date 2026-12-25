@@ -11,8 +11,9 @@ package android.os;
  * message's code to find as it does there. Here it ended the Looper: next() returned null, as for a queue that has quit.
  */
 public final class MessageQueue {
-    private Message head;
-    private boolean quitting;
+    /* (Android's names: programs read the message that is next by reflection and by JNI, Gecko's event loop among them.) */
+    private Message mMessages;
+    private boolean mQuitting;
     private final java.util.ArrayList<IdleHandler> mIdleHandlers = new java.util.ArrayList<>();
     MessageQueue() {}
     MessageQueue(boolean quitAllowed) {}
@@ -23,7 +24,7 @@ public final class MessageQueue {
     }
     public void removeIdleHandler(IdleHandler h) { synchronized (this) { mIdleHandlers.remove(h); } }
     /** Whether nothing is due now. */
-    public boolean isIdle() { synchronized (this) { return head == null || SystemClock.uptimeMillis() < head.when; } }
+    public boolean isIdle() { synchronized (this) { return mMessages == null || SystemClock.uptimeMillis() < mMessages.when; } }
 
     /*
      * The queue's thread is woken only when the message is the first now, as Android's enqueueMessage wakes it (needWake):
@@ -31,29 +32,29 @@ public final class MessageQueue {
      * a pool's looper thread ran, found nothing due and waited again, each time any thread posted it something for later.
      */
     synchronized boolean enqueue(Message m, long when) {
-        if (quitting) return false;
+        if (mQuitting) return false;
         m.when = when;
-        if (head == null || when < head.when) { m.next = head; head = m; notifyAll(); }
-        else { Message p = head; while (p.next != null && p.next.when <= when) p = p.next; m.next = p.next; p.next = m; }
+        if (mMessages == null || when < mMessages.when) { m.next = mMessages; mMessages = m; notifyAll(); }
+        else { Message p = mMessages; while (p.next != null && p.next.when <= when) p = p.next; m.next = p.next; p.next = m; }
         return true;
     }
     synchronized void remove(Handler h, Runnable r, int what, boolean byWhat, Object token) {
-        Message prev = null, p = head;
+        Message prev = null, p = mMessages;
         while (p != null) {
             boolean hit = p.target == h && (byWhat ? p.what == what && (token == null || p.obj == token) : (r == null || p.callback == r) && (token == null || p.obj == token));
             if (byWhat == false && r == null && token == null) hit = p.target == h;
-            if (hit) { if (prev == null) head = p.next; else prev.next = p.next; p = p.next; }
+            if (hit) { if (prev == null) mMessages = p.next; else prev.next = p.next; p = p.next; }
             else { prev = p; p = p.next; }
         }
     }
-    synchronized boolean has(Handler h, int what) { for (Message p = head; p != null; p = p.next) if (p.target == h && p.what == what) return true; return false; }
+    synchronized boolean has(Handler h, int what) { for (Message p = mMessages; p != null; p = p.next) if (p.target == h && p.what == what) return true; return false; }
     synchronized boolean has(Handler h, int what, Object obj, boolean equal) {
-        for (Message p = head; p != null; p = p.next)
+        for (Message p = mMessages; p != null; p = p.next)
             if (p.target == h && p.what == what && (obj == null || (equal ? obj.equals(p.obj) : p.obj == obj))) return true;
         return false;
     }
-    synchronized boolean hasCallback(Handler h, Runnable r) { for (Message p = head; p != null; p = p.next) if (p.target == h && p.callback == r && r != null) return true; return false; }
-    synchronized boolean hasAny(Handler h) { for (Message p = head; p != null; p = p.next) if (p.target == h) return true; return false; }
+    synchronized boolean hasCallback(Handler h, Runnable r) { for (Message p = mMessages; p != null; p = p.next) if (p.target == h && p.callback == r && r != null) return true; return false; }
+    synchronized boolean hasAny(Handler h) { for (Message p = mMessages; p != null; p = p.next) if (p.target == h) return true; return false; }
     /*
      * Android's quit(safe): the queue takes no more messages, and the Looper ends once it has handled what is left -- after
      * Looper.quit() nothing, after quitSafely() the messages that were due when it was asked (those of a later time go).
@@ -62,12 +63,12 @@ public final class MessageQueue {
      * never ran when the thread had not taken it before the quit, and the main thread waited for ever.
      */
     synchronized void quit(boolean safe) {
-        if (quitting) return;
-        quitting = true;
+        if (mQuitting) return;
+        mQuitting = true;
         long now = SystemClock.uptimeMillis();
-        if (!safe || head == null || head.when > now) head = null;
+        if (!safe || mMessages == null || mMessages.when > now) mMessages = null;
         else {
-            Message p = head;
+            Message p = mMessages;
             while (p.next != null && p.next.when <= now) p = p.next;
             p.next = null;
         }
@@ -85,18 +86,18 @@ public final class MessageQueue {
             IdleHandler[] idlers = null;
             synchronized (this) {
                 long now = SystemClock.uptimeMillis();
-                if (head != null && head.when <= now) {
-                    Message m = head; head = m.next; m.next = null;
+                if (mMessages != null && mMessages.when <= now) {
+                    Message m = mMessages; mMessages = m.next; m.next = null;
                     if (interrupted) Thread.currentThread().interrupt();
                     return m;
                 }
                 // (A queue that has quit ends once what quit(safe) left is handled.)
-                if (quitting) { if (interrupted) Thread.currentThread().interrupt(); return null; }
+                if (mQuitting) { if (interrupted) Thread.currentThread().interrupt(); return null; }
                 if (pendingIdle < 0) pendingIdle = mIdleHandlers.size();
                 if (pendingIdle > 0) idlers = mIdleHandlers.toArray(new IdleHandler[0]);
                 else {
-                    long wait = head == null ? 8 : Math.min(8, head.when - now);
-                    if (!main) wait = head == null ? (mNativeLooper ? 8 : 0) : Math.max(1, mNativeLooper ? Math.min(8, head.when - now) : head.when - now);
+                    long wait = mMessages == null ? 8 : Math.min(8, mMessages.when - now);
+                    if (!main) wait = mMessages == null ? (mNativeLooper ? 8 : 0) : Math.max(1, mNativeLooper ? Math.min(8, mMessages.when - now) : mMessages.when - now);
                     try { if (wait <= 0) wait(); else wait(wait); } catch (InterruptedException e) { interrupted = true; }
                 }
             }

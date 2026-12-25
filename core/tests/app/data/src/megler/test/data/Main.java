@@ -7216,27 +7216,39 @@ public class Main extends Activity {
 
     /**
      * MessageQueue.next(), hidden API, as Gecko takes the Java looper's messages on its own thread: a message sent on a
-     * looper thread of the step's own comes back from it.
+     * looper thread of the step's own comes back from it. And the field it looks at first, mMessages, the message that is next with
+     * the later ones behind it (Message.next), as programs that watch an app's main thread read it too: Firefox 68 asks for it by
+     * JNI and went on with the NoSuchFieldError pending, which ended it.
      */
     private void queueNext() {
         step("queue-next", () -> {
-            final Object[] got = new Object[1];
+            final Object[] got = new Object[2];
             Thread t = new Thread(() -> {
                 android.os.Looper.prepare();
-                new android.os.Handler().sendEmptyMessage(42);
+                android.os.Handler h = new android.os.Handler();
+                h.sendEmptyMessageDelayed(43, 60000);
+                h.sendEmptyMessage(42);
                 try {
+                    java.lang.reflect.Field first = android.os.MessageQueue.class.getDeclaredField("mMessages"), behind = android.os.Message.class.getDeclaredField("next");
+                    first.setAccessible(true);
+                    behind.setAccessible(true);
+                    android.os.Message due = (android.os.Message) first.get(android.os.Looper.myQueue()), later = (android.os.Message) behind.get(due);
+                    got[1] = due.what + " " + later.what + " " + behind.get(later);
                     java.lang.reflect.Method next = android.os.MessageQueue.class.getDeclaredMethod("next");
                     next.setAccessible(true);
                     android.os.Message m = (android.os.Message) next.invoke(android.os.Looper.myQueue());
                     got[0] = m == null ? null : m.what;
+                    got[1] += " " + (first.get(android.os.Looper.myQueue()) == later);
+                    h.removeMessages(43);
+                    got[1] += " " + first.get(android.os.Looper.myQueue());
                 } catch (Throwable e) {
                     got[0] = e;
                 }
             }, "queue-next");
             t.start();
             t.join(5000);
-            detail = "next() gave " + got[0];
-            return Integer.valueOf(42).equals(got[0]);
+            detail = "next() gave " + got[0] + ", mMessages " + got[1];
+            return Integer.valueOf(42).equals(got[0]) && "42 43 null true null".equals(got[1]);
         });
     }
 

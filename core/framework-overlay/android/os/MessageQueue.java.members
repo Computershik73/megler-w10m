@@ -14,7 +14,7 @@
         StringBuilder b = new StringBuilder();
         int n = 0;
         synchronized (this) {
-            for (Message p = head; p != null; p = p.next, n++) {
+            for (Message p = mMessages; p != null; p = p.next, n++) {
                 if (n >= max) continue;
                 b.append(n == 0 ? ": " : "; ").append(p.callback != null ? p.callback.getClass().getName()
                     : (p.target != null ? p.target.getClass().getName() + " " : "") + "what 0x" + Integer.toHexString(p.what))
