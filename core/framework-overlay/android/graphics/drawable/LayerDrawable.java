@@ -17,7 +17,7 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
     public LayerDrawable(Drawable[] layers) { for (Drawable d : layers) add(d); } // no addLayer(): a subclass's is not called, as on Android
     LayerDrawable() {}
     public int addLayer(Drawable d) { return add(d); }
-    private int add(Drawable d) { Layer l = new Layer(); l.d = d; if (d != null) d.setCallback(this); mLayers.add(l); layout(getBounds()); return mLayers.size() - 1; }
+    final int add(Drawable d) { Layer l = new Layer(); l.d = d; if (d != null) d.setCallback(this); mLayers.add(l); layout(getBounds()); return mLayers.size() - 1; }
     public int getNumberOfLayers() { return mLayers.size(); }
     public Drawable getDrawable(int i) { return i >= 0 && i < mLayers.size() ? mLayers.get(i).d : null; }
     public void setDrawable(int i, Drawable d) { Layer l = mLayers.get(i); l.d = d; if (d != null) d.setCallback(this); layout(getBounds()); invalidateSelf(); }
@@ -121,6 +121,7 @@ public class LayerDrawable extends Drawable implements Drawable.Callback {
     @Override public void setTintList(android.content.res.ColorStateList t) { for (Layer y : mLayers) if (y.d != null) y.d.setTintList(t); }
     @Override public void setTintBlendMode(BlendMode m) { for (Layer y : mLayers) if (y.d != null) y.d.setTintBlendMode(m); }
     @Override public void setHotspot(float x, float y) { for (Layer l : mLayers) if (l.d != null) l.d.setHotspot(x, y); }
+    @Override public void setHotspotBounds(int l, int t, int r, int b) { for (Layer y : mLayers) if (y.d != null) y.d.setHotspotBounds(l, t, r, b); }
     @Override public void jumpToCurrentState() { for (Layer y : mLayers) if (y.d != null) y.d.jumpToCurrentState(); }
     @Override public Drawable mutate() { for (Layer y : mLayers) if (y.d != null) y.d.mutate(); return this; }
     public void invalidateDrawable(Drawable who) { invalidateSelf(); }

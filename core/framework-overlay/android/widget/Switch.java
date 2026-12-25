@@ -128,6 +128,7 @@ public class Switch extends CompoundButton {
             mThumb.getPadding(mPad);
             mThumb.setBounds(tx - mPad.left, top, tx + mThumbWidth + mPad.right, bottom);
             mThumb.setState(state); mThumb.draw(c);
+            if (getBackground() != null) getBackground().setHotspotBounds(tx, top, tx + mThumbWidth, bottom);
             return;
         }
         // Material 3 switch, drawn

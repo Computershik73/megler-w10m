@@ -11934,7 +11934,8 @@ public class Main extends Activity {
             android.graphics.drawable.Drawable.ConstantState rs = ripple.getConstantState();
             android.graphics.drawable.Drawable rc = rs != null ? rs.newDrawable().mutate() : null;
             android.graphics.drawable.Drawable rl = rc instanceof android.graphics.drawable.RippleDrawable
-                && ((android.graphics.drawable.RippleDrawable) rc).getNumberOfLayers() == 1 ? ((android.graphics.drawable.RippleDrawable) rc).getDrawable(0) : null;
+                && ((android.graphics.drawable.RippleDrawable) rc).getNumberOfLayers() == 2 && ((android.graphics.drawable.RippleDrawable) rc).getId(1) == android.R.id.mask
+                ? ((android.graphics.drawable.RippleDrawable) rc).getDrawable(0) : null;
             boolean rippled = rc != ripple && rl instanceof android.graphics.drawable.ColorDrawable && rl != content
                 && ((android.graphics.drawable.ColorDrawable) rl).getColor() == 0xff112233 && ripple.getDrawable(0) == content
                 && rl.getCallback() == rc && content.getCallback() == ripple;
@@ -18836,6 +18837,7 @@ public class Main extends Activity {
         step("text-lines", () -> (detail = TextLines.all(this)).isEmpty());
         step("text-scrolls", () -> (detail = TextScrolls.all(this)).isEmpty());
         step("text-fields", () -> (detail = Fields.all(this)).isEmpty());
+        step("ripple-drawn", () -> (detail = Presses.drawn(this)).isEmpty());
     }
 
     /*

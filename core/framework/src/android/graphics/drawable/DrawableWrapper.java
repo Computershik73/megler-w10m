@@ -21,6 +21,10 @@ public class DrawableWrapper extends Drawable implements Drawable.Callback {
     @Override public boolean isStateful() { return mDrawable != null && mDrawable.isStateful(); }
     @Override public boolean hasFocusStateSpecified() { return mDrawable != null && mDrawable.hasFocusStateSpecified(); }
     @Override protected boolean onStateChange(int[] s) { return mDrawable != null && mDrawable.setState(s); }
+    @Override public void setHotspot(float x, float y) { if (mDrawable != null) mDrawable.setHotspot(x, y); }
+    @Override public void setHotspotBounds(int l, int t, int r, int b) { if (mDrawable != null) mDrawable.setHotspotBounds(l, t, r, b); }
+    @Override public void getHotspotBounds(Rect out) { if (mDrawable != null) mDrawable.getHotspotBounds(out); else out.set(getBounds()); }
+    @Override public void jumpToCurrentState() { if (mDrawable != null) mDrawable.jumpToCurrentState(); }
     @Override protected boolean onLevelChange(int l) { return mDrawable != null && mDrawable.setLevel(l); }
     public void invalidateDrawable(Drawable who) { invalidateSelf(); }
     public void scheduleDrawable(Drawable who, Runnable what, long when) { scheduleSelf(what, when); }

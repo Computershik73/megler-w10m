@@ -175,7 +175,7 @@ final class Keyboards {
             }
             p.dismiss();
             Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
-            ListKeys.start(a);
+            Presses.start(a);
         });
     }
 }

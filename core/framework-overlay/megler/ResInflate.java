@@ -1,6 +1,6 @@
 // Overlay of core/framework/src/megler/ResInflate.java (tools/build-framework.sh).
-// It differs in these places. The mask layer of a <ripple> is handed to the RippleDrawable before it is left out of the
-// layers that are drawn. And an <adaptive-icon> is an AdaptiveIconDrawable (its background, foreground and monochrome
+// It differs in these places. The mask of a <ripple> is one of its layers, by its id, as the RippleDrawable of this overlay
+// takes it, and its radius is read. And an <adaptive-icon> is an AdaptiveIconDrawable (its background, foreground and monochrome
 // layers), where it was a LayerDrawable of its layers: launchers ask an icon whether it is adaptive, and draw it masked.
 // And an <inset>'s insets may be fractions of the drawable's bounds ("10%"), as Android 8 and later read them
 // (InsetDrawable.getInset: the value's type first, then a fraction or a dimension); the original read every one with
@@ -25,8 +25,8 @@
 // Why. Android's commonest ripple is one with nothing in it but a mask -- item_background_material, which is
 // ?attr/selectableItemBackground and the selector of every ListView: <ripple><item android:id="@android:id/mask">...</item>
 // </ripple>. The mask is not drawn; it says where the ripple may show, which for these is the view's own rectangle. The
-// original's inflater leaves the mask layer out, rightly, but never tells the RippleDrawable it had one. With no mask and
-// no layers the drawable takes itself for an unbounded ripple (a borderless icon button's) and draws its highlight as a
+// original's inflater left the mask layer out and never told the RippleDrawable it had one. With no mask and
+// no layers the drawable took itself for an unbounded ripple (a borderless icon button's) and drew its highlight as a
 // disc of half its longer side round its middle: for a pressed row of a list, a grey disc as wide as the screen over the
 // rows above and below it.
 package megler;
@@ -152,8 +152,10 @@ public final class ResInflate {
         case "ripple": {
             TypedArray a = attrs(r, t, set, S.RippleDrawable);
             ColorStateList c = a.getColorStateList(S.RippleDrawable_color);
+            int radius = a.getDimensionPixelSize(S.RippleDrawable_radius, RippleDrawable.RADIUS_AUTO);
             a.recycle();
             RippleDrawable rd = new RippleDrawable(c != null ? c : ColorStateList.valueOf(0x1F000000), null, null);
+            rd.setRadius(radius);
             layers(r, p, t, set, rd);
             return rd;
         }
@@ -400,7 +402,6 @@ public final class ResInflate {
             a.recycle();
             if (d == null) d = child(r, p, t);
             if (d == null) continue;
-            if (into instanceof RippleDrawable && id == android.R.id.mask) { ((RippleDrawable) into).meglerSetMask(d); continue; }   // Megler: see the top of the file
             int i = ld.addLayer(d);
             if (s != Integer.MIN_VALUE) l = s;
             if (e != Integer.MIN_VALUE) rt = e;

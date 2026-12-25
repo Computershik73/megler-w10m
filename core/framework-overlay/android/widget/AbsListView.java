@@ -598,7 +598,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         setPressed(false);
         View c = getChildAt(mMotionPosition - mFirstPosition);
         if (c != null) c.setPressed(false);
-        mSelectorPosition = INVALID_POSITION; mSelectorRect.setEmpty();
+        /* (The selector stays where it is, with nothing to show or to fade away there: a ripple goes on for a while.) */
         if (mSelector != null) mSelector.setState(StateSet_NOTHING);
         invalidate();
     }
@@ -686,7 +686,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         child.setPressed(true);
         mSelectorPosition = position;
         positionSelector(child);
-        if (mSelector != null) { mSelector.setState(new int[] { android.R.attr.state_pressed, android.R.attr.state_enabled }); mSelector.setHotspot(mMotionX, mMotionY); }
+        child.drawableHotspotChanged(mMotionX - child.getLeft(), mMotionY - child.getTop());
+        if (mSelector != null) { mSelector.setHotspot(mMotionX, mMotionY); mSelector.setState(new int[] { android.R.attr.state_pressed, android.R.attr.state_enabled }); }
         invalidate();
     }
     private void checkForTap() {

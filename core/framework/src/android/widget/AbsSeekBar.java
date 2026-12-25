@@ -80,6 +80,8 @@ public abstract class AbsSeekBar extends ProgressBar {
             int tw = mThumb.getIntrinsicWidth(), th = mThumb.getIntrinsicHeight();
             mThumb.setBounds((int) (x - tw / 2f), cy - th / 2, (int) (x + tw / 2f), cy + th / 2);
             mThumb.draw(c);
+            /* (What shows it held is round the thumb.) */
+            if (getBackground() != null) getBackground().setHotspotBounds((int) (x - tw / 2f), cy - th / 2, (int) (x + tw / 2f), cy + th / 2);
         } else {
             int col = getThumbTintList() != null ? getThumbTintList().getColorForState(getDrawableState(), accent) : accent;
             mP.setColor(col);

@@ -6335,7 +6335,7 @@ static int run_data(void)
                                             bounds, Android 13's BoringLayout, Android 12's focal gradient ... */
                                          "named-members", "picture-regions", "shapes", "colour-filters", "tints", "text-measures", "animations", "vectors", "states",
                                          "list-positions", "outlines", "shadows", "resource-addresses", "nine-patches", "quarter-turns", "bitmap-copies",
-                                         "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-scrolls", "text-fields",
+                                         "drawable-paints", "text-moves", "focus-rules", "text-lines", "text-scrolls", "text-fields", "ripple-drawn",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",
@@ -6917,6 +6917,8 @@ static int run_data(void)
         megler_text_key(MEGLER_TEXT_ENTER);
     }
     CHECK(wait_line("I/DataTest: keyboard-states ok", 0, 90) >= 0);
+    /* A finger on a button, on one in what scrolls and on one that takes the focus: when it is pressed and clicked, and the ripple it sends (Presses.java). */
+    CHECK(wait_line("I/DataTest: finger-presses ok", 0, 90) >= 0);
     /* The keys in a list and in a grid: the row they select, how far that scrolls, and what Enter does with it (ListKeys.java). */
     CHECK(wait_line("I/DataTest: list-keys ok", 0, 90) >= 0);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
