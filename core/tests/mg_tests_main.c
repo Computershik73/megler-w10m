@@ -9,6 +9,7 @@
  *       --dvm-android runs the runtime's tests on Android's own libcore from
  *       that folder, not on the built-in java.lang
  *   mg_tests --dvm-only <fixtures dir> <scratch dir> <android root | -> [trace] [guest library dir]
+ *   mg_tests --gfx-only <scratch dir> <android root | ->
  *       only the Dalvik runtime's tests: on Android's own libcore from that root
  *       (tools/dvm-android-root.sh makes one), or with "-" on the built-in java.lang
  *   mg_tests --gl-only <scratch dir> <android root | ->
@@ -2557,6 +2558,23 @@ int main(int argc, char **argv)
             return 1;
         }
         failed = mg_gl_natives_tests_run(NULL, NULL, &checks);
+        printf("%d checks, %d failed\n", checks, failed);
+        return failed ? 1 : 0;
+    }
+    if (argc >= 4 && !strcmp(argv[1], "--gfx-only")) {
+        /* Only megler.Gfx's natives' tests, with the runtime they need started for them: <scratch> <android root | ->. */
+        megler_config config;
+        int checks = 0, failed;
+        memset(&config, 0, sizeof(config));
+        config.data_dir = argv[2];
+        config.package_dir = argv[2];
+        megler_init(&config);
+        if (!(argv[3][0] == '-' && !argv[3][1] ? mg_dvm_start(NULL, 0) : mg_dvm_start_android(argv[3]))) {
+            printf("the runtime did not start\n");
+            return 1;
+        }
+        mg_gfx_natives_tests_set_scratch(argv[2]);
+        failed = mg_gfx_natives_tests_run(NULL, NULL, &checks);
         printf("%d checks, %d failed\n", checks, failed);
         return failed ? 1 : 0;
     }
