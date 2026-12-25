@@ -973,6 +973,95 @@ bool mg_artvm_hot_say(void)
     return true;
 }
 
+/*
+ * The first call of each of the framework's methods that are signatures alone, with who called it (patch-art.py, stubsaid): kept as ART tells them, on
+ * the thread that calls, and said with the ten seconds' lines, several on a line. What an app asked for that is not there: Megler's own runtime
+ * says each at once ("api: ... is a stub here"). The flag no-stub-report leaves them out.
+ */
+static struct {
+    mg_lock lock;
+    char text[16384];
+    size_t used;
+    u32 kept, lost, all;
+} SC = { MG_LOCK_INIT };
+
+static void stub_called(const char *method, const char *caller)
+{
+    char one[400];
+    int n = snprintf(one, sizeof(one), "%s <- %s\n", method ? method : "?", caller ? caller : "?");
+    if (n <= 0) return;
+    if (n >= (int)sizeof(one)) {
+        n = (int)sizeof(one) - 1;
+        one[n - 1] = '\n';
+    }
+    mg_lock_acquire(&SC.lock);
+    SC.all++;
+    if (SC.used + (size_t)n <= sizeof(SC.text)) {
+        memcpy(SC.text + SC.used, one, (size_t)n);
+        SC.used += (size_t)n;
+        SC.kept++;
+    } else {
+        SC.lost++;
+    }
+    mg_lock_release(&SC.lock);
+}
+
+void mg_artvm_stubs_say(void)
+{
+    char *text, *p, *next, line[960];
+    size_t used, at = 0;
+    u32 lost, all, on_line = 0;
+    if (!SC.used) return;
+    text = (char *)malloc(sizeof(SC.text) + 1);
+    if (!text) return;
+    mg_lock_acquire(&SC.lock);
+    used = SC.used;
+    memcpy(text, SC.text, used);
+    lost = SC.lost;
+    all = SC.all;
+    SC.used = 0;
+    SC.kept = SC.lost = 0;
+    mg_lock_release(&SC.lock);
+    text[used] = 0;
+    for (p = text; p && *p; p = next) {
+        size_t n;
+        next = strchr(p, '\n');
+        if (next) *next++ = 0;
+        n = strlen(p);
+        if (on_line && at + n + 2 >= sizeof(line)) {
+            mg_info("api: stubs called: %s", line);
+            on_line = 0;
+        }
+        if (!on_line) at = 0;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s", on_line ? "; " : "", p);
+        on_line++;
+    }
+    if (on_line) mg_info("api: stubs called: %s", line);
+    mg_info("api: %u of the framework's signatures called so far, each said once with who called it first%s", (unsigned)all, lost ? "; more came at once than could be kept" : "");
+    free(text);
+}
+
+/* Which they are (tools/framework-stub-bits.py), given to ART before it is made; ART changes the bytes, which stay. */
+static void stubs_set(mg_lib *art)
+{
+    const mg_addr set = (mg_addr)mg_ld_sym(art, "MeglerStubsSet");
+    void **called = (void **)mg_ld_sym(art, "MeglerStubCalled");
+    char *path;
+    u8 *bits;
+    size_t size = 0;
+    if (!set || !called || mg_flag("no-stub-report")) return;
+    path = mg_sprintf("%s/framework/megler-stubs.bits", P.root);
+    bits = mg_file_read_all(path, &size);
+    free(path);
+    if (!bits) return;
+    if (MG_GFN(i32 (*)(u8 *, size_t), set)(bits, size) <= 0) {
+        mg_warn("art: framework/megler-stubs.bits is not what ART takes: what an app asks for that is not there is not said");
+        free(bits);
+        return;
+    }
+    *called = (void *)stub_called;
+}
+
 void mg_artvm_hot_rest(bool rest)
 {
     if (!HS.ms || !HS.interval) return;
@@ -4376,6 +4465,7 @@ static bool create_vm(void)
             void **refused = (void **)mg_ld_sym(art, "MeglerCallRefused");
             if (refused) *refused = (void *)call_refused;
         }
+        stubs_set(art);
         {
             void **find = (void **)mg_ld_sym(art, "MeglerFindNative");
             if (find) *find = (void *)find_native;
@@ -4651,6 +4741,7 @@ bool mg_artvm_in_platform_native(void) { return false; }
 bool mg_artvm_hot_start(void) { return false; }
 bool mg_artvm_hot_say(void) { return false; }
 void mg_artvm_hot_rest(bool rest) { (void)rest; }
+void mg_artvm_stubs_say(void) {}
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t) { (void)t; return NULL; }
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer) { (void)peer; return NULL; }
 void mg_artvm_gc_totals(u64 *collections, u64 *ns)

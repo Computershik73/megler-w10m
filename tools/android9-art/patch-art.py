@@ -573,6 +573,161 @@ patch('runtime/native/java_lang_VMClassLoader.cc', [
 ''', BOOT_FRAMEWORK, 'before'),
 ])
 
+# The first call of each method of Megler's framework that is its signature alone, said with who called it: what an app asks for that is
+# not there. Megler's own runtime says it (dvm/mg_dvm_interp.c); under ART nothing did, and since the phones run it (0.1.0.953) no log of an app showed it.
+#
+# Megler says which methods those are, by their numbers in the framework's DEX files (tools/framework-stub-bits.py, MeglerStubsSet). As its
+# class is linked such a method is given the interpreter's entry in place of its compiled code; the interpreter sees by the place of a method's
+# code that it may be one, and as it is entered the first time MeglerStubCalled is told, its bit cleared, and its compiled code is its entry from then on.
+# Nothing else is slower for it: a class of the framework's asks a bit a method as it is linked, once.
+STUBS_INCLUDE = '''#include "nth_caller_visitor.h"  // MEGLER: stubsaidinclude
+'''
+STUBS_SAID = r'''// MEGLER: stubsaid (tools/android9-art/patch-art.py)
+struct MeglerStubDex {
+  std::atomic<const DexFile*> dex;  // null until its first class is linked
+  uint32_t checksum;
+  uint32_t methods;
+  uint8_t* bits;
+};
+static MeglerStubDex g_megler_stubs[2];
+static std::atomic<int> g_megler_stub_dexes(0);
+// Where the code of those files' methods lies, for the interpreter (interpreter/interpreter.cc, stubcode): in a compact DEX file's data section, which
+// lies apart in the .vdex, or in the file itself.
+const uint16_t* g_megler_stub_lo[2] = {nullptr, nullptr};
+const uint16_t* g_megler_stub_hi[2] = {nullptr, nullptr};
+
+extern "C" {
+// A signature's first call: the method, and whose code called it.
+__attribute__((visibility("default"))) void (*MeglerStubCalled)(const char* method, const char* caller) = nullptr;
+
+// Before the runtime is made: what tools/framework-stub-bits.py wrote, the caller's to keep and changed here. How many DEX files it is of.
+__attribute__((visibility("default"))) int MeglerStubsSet(uint8_t* data, size_t size) {
+  uint32_t word[2];
+  if (size < 8 || memcmp(data, "MSTB", 4) != 0) {
+    return 0;
+  }
+  memcpy(word, data + 4, 4);
+  const uint32_t files = std::min<uint32_t>(word[0], arraysize(g_megler_stubs));
+  size_t at = 8;
+  for (uint32_t i = 0; i < files; ++i) {
+    if (size - at < 8) {
+      return 0;
+    }
+    memcpy(word, data + at, 8);
+    at += 8;
+    const size_t bytes = (static_cast<size_t>(word[1]) + 31) / 32 * 4;
+    if (size - at < bytes) {
+      return 0;
+    }
+    g_megler_stubs[i].dex.store(nullptr, std::memory_order_relaxed);
+    g_megler_stubs[i].checksum = word[0];
+    g_megler_stubs[i].methods = word[1];
+    g_megler_stubs[i].bits = data + at;
+    at += bytes;
+  }
+  g_megler_stub_dexes.store(static_cast<int>(files), std::memory_order_release);
+  return static_cast<int>(files);
+}
+}
+
+static MeglerStubDex* MeglerStubsOf(const DexFile* dex) {
+  const int n = g_megler_stub_dexes.load(std::memory_order_acquire);
+  for (int i = 0; i < n; ++i) {
+    MeglerStubDex& s = g_megler_stubs[i];
+    const DexFile* known = s.dex.load(std::memory_order_acquire);
+    if (known == dex) {
+      return &s;
+    }
+    // (By the checksum of the file it was made from: dex2oat writes a compact DEX file one of its own.)
+    if (known == nullptr && dex->GetLocationChecksum() == s.checksum && dex->NumMethodIds() == s.methods) {
+      g_megler_stub_hi[i] = reinterpret_cast<const uint16_t*>(dex->DataBegin() + dex->DataSize());
+      g_megler_stub_lo[i] = reinterpret_cast<const uint16_t*>(dex->DataBegin());
+      s.dex.store(dex, std::memory_order_release);
+      return &s;
+    }
+  }
+  return nullptr;
+}
+
+// Whether the method is a signature nobody has called yet.
+static bool MeglerStubUnsaid(ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (g_megler_stub_dexes.load(std::memory_order_relaxed) == 0) {
+    return false;
+  }
+  const MeglerStubDex* s = MeglerStubsOf(method->GetDexFile());
+  const uint32_t at = method->GetDexMethodIndex();
+  return s != nullptr && at < s->methods && ((__atomic_load_n(&s->bits[at >> 3], __ATOMIC_RELAXED) >> (at & 7)) & 1) != 0;
+}
+
+// The interpreter enters a method of the framework's: a signature's first call is said, and its compiled code is its entry from now on (of a static
+// one whose class is not initialized yet as that ends: ClassLinker::FixupStaticTrampolines asks MeglerStubUnsaid again).
+void MeglerStubEntered(Thread* self, ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_) {
+  MeglerStubDex* s = MeglerStubsOf(method->GetDexFile());
+  const uint32_t at = method->GetDexMethodIndex();
+  if (s == nullptr || at >= s->methods) {
+    return;
+  }
+  uint8_t* const byte = &s->bits[at >> 3];
+  const uint8_t bit = static_cast<uint8_t>(1u << (at & 7));
+  if ((__atomic_load_n(byte, __ATOMIC_RELAXED) & bit) == 0 ||
+      (__atomic_fetch_and(byte, static_cast<uint8_t>(~bit), __ATOMIC_RELAXED) & bit) == 0) {
+    return;
+  }
+  if (MeglerStubCalled != nullptr) {
+    NthCallerVisitor visitor(self, 1);
+    visitor.WalkStack();
+    const std::string what = method->PrettyMethod();
+    const std::string from = visitor.caller != nullptr ? visitor.caller->PrettyMethod(false) : "native code";
+    MeglerStubCalled(what.c_str(), from.c_str());
+  }
+  ClassLinker* const linker = Runtime::Current()->GetClassLinker();
+  if (linker->IsQuickToInterpreterBridge(method->GetEntryPointFromQuickCompiledCode()) &&
+      (!method->IsStatic() || method->GetDeclaringClass()->IsInitialized())) {
+    const void* code = method->GetOatMethodQuickCode(linker->GetImagePointerSize());
+    if (code != nullptr) {
+      Runtime::Current()->GetInstrumentation()->UpdateMethodsCode(method, code);
+    }
+  }
+}
+
+'''
+STUBS_ENTRY = '''  if (UNLIKELY(MeglerStubUnsaid(method))) {  // MEGLER: stubentry
+    return true;
+  }
+
+'''
+RUNNING_ONLY += [STUBS_INCLUDE, STUBS_SAID, STUBS_ENTRY]
+patch('runtime/class_linker.cc', [
+    ('stubsaidinclude', '#include "nativehelper/scoped_local_ref.h"\n', STUBS_INCLUDE, 'after'),
+    ('stubsaid', 'bool ClassLinker::ShouldUseInterpreterEntrypoint(ArtMethod* method, const void* quick_code) {\n', STUBS_SAID, 'before'),
+    ('stubentry', '''    // Doing this check avoids doing compiled/interpreter transitions.
+    return true;
+  }
+
+''', STUBS_ENTRY, 'after'),
+])
+patch('runtime/interpreter/interpreter.cc', [
+    ('stubcode', '''namespace art {
+namespace interpreter {
+''', '''namespace art {
+// MEGLER: stubcode -- whether a method's code lies in Megler's framework, some of whose methods are to be said (class_linker.cc, stubsaid).
+extern const uint16_t* g_megler_stub_lo[2];
+extern const uint16_t* g_megler_stub_hi[2];
+void MeglerStubEntered(Thread* self, ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_);
+static ALWAYS_INLINE bool MeglerStubCode(const uint16_t* insns) {
+  return (insns >= g_megler_stub_lo[0] && insns < g_megler_stub_hi[0]) ||
+         (insns >= g_megler_stub_lo[1] && insns < g_megler_stub_hi[1]);
+}
+
+namespace interpreter {
+''', 'replace'),
+    ('stubinterp', '''  if (LIKELY(shadow_frame.GetDexPC() == 0)) {  // Entering the method, but not via deoptimization.
+''', '''    if (UNLIKELY(MeglerStubCode(accessor.Insns()))) {  // MEGLER: stubinterp
+      MeglerStubEntered(self, shadow_frame.GetMethod());
+    }
+''', 'after'),
+])
+
 # The boot class path's entries that may hold resources: jars. Megler's libcore overlay is a DEX file by itself, and
 # java.lang.VMClassLoader, which opens each entry as a jar for getResource, said so with an error and its stack at the top of
 # every app's log.

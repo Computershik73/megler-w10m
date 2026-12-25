@@ -4626,6 +4626,25 @@ The data app's `phone-settings-store`, `stream-volumes`, `lock-settings`,
 `keystore-platform` and `density-stable`, the Bluetooth app's `alias-set` and the Wi-Fi app's `saved`
 check them, beside `global-switches` (docs/ADB.md).
 
+### What an app asks for that is not there
+
+Some 14000 of the framework's methods are signatures alone: a generator wrote them
+from Android's own framework, they do nothing or answer 0, false or null, and
+`tools/list-stubs.py` lists them as the framework is built. Which of them an app calls
+says what it goes without, so the first call of each is in the app's log with who made
+it. Megler's own runtime says it at once: `api: android/os/Message.getWhen()J is a stub
+here (its signature alone), first called from com/example/A.b`.
+
+Under ART, which the phones run, nothing said it from 0.1.0.953 on. Since 2026-12-26 it
+comes with the ten seconds' lines, several calls on one: `api: stubs called: long
+android.os.Message.getWhen() <- com.example.A.b; ...`. ART is given the methods by their
+numbers in the framework's DEX files, a bit each (`framework/megler-stubs.bits`, 10 KB,
+`tools/framework-stub-bits.py`: those of the list whose body does nothing still, for some
+have been written since on the generated line). As such a method's class is linked its entry
+is the interpreter's; the interpreter tells of the first call, clears the bit, and gives
+the method its compiled code (`tools/android9-art/patch-art.py`, `stubsaid`). The flag
+`no-stub-report` leaves it out.
+
 ### Back
 
 The phone's Back comes to the window in front as on Android 14. Where the app's

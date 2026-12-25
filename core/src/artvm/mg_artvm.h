@@ -164,6 +164,8 @@ mg_jobj *mg_artvm_throwable_loader(mg_jobj *t);
 bool mg_artvm_hot_start(void);
 bool mg_artvm_hot_say(void);
 void mg_artvm_hot_rest(bool rest);
+/* The framework's bare signatures called since it was last asked, said (drivers/mg_java.c, hot_main). */
+void mg_artvm_stubs_say(void);
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer);
 void mg_artvm_gc_totals(u64 *collections, u64 *ns);
 /* ART's collector asked for what Megler's natives want (dvm/mg_dvm_gc.c routes here): a collection, finalization, native memory made. */

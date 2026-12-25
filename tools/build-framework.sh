@@ -117,6 +117,9 @@ while [ -f "$OUT/dex/classes$((PARTS + 1)).dex" ]; do
   mv "$OUT/dex/classes$PARTS.dex" "$OUT/megler-framework-classes$PARTS.dex"
 done
 rm -rf "$OUT/dex" "$OUT/classes" "$OUT/stubs" "$OUT/classes.jar"
+# And by their numbers in the DEX files, for ART (tools/framework-stub-bits.py).
+"${MEGLER_PYTHON:-python}" -I "$ROOT/tools/framework-stub-bits.py" "$(m "$OUT/megler-stubs.txt")" "$(m "$OUT/megler-stubs.bits")" "$(m "$DEX")" \
+  $(for n in $(seq 2 "$PARTS"); do m "$OUT/megler-framework-classes$n.dex"; done) || { echo "tools/framework-stub-bits.py failed" >&2; exit 1; }
 MORE=""
 if [ "$PARTS" = 2 ]; then
   MORE=" and a second DEX file of it (megler-framework-classes2.dex, $(( $(stat -c%s "$OUT/megler-framework-classes2.dex") / 1024 )) KB)"

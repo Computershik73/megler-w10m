@@ -4290,6 +4290,7 @@ static MG_HOSTCB void hot_main(void *arg)
             started = true;
             mg_info("hot: the app's first frame has come: what its main thread did until then%s", said_at ? " (since the lines before)" : "");
             mg_artvm_hot_say();
+            mg_artvm_stubs_say();
             since = now;
         }
         /* (Memory running short: looked at with the memory lines, and every two seconds while it is.) */
@@ -4312,6 +4313,7 @@ static MG_HOSTCB void hot_main(void *arg)
             said_at = now;
             if (art) mg_artvm_hot_say();
             else hot_say(samples, outside, collecting);
+            mg_artvm_stubs_say();
             /* (The flag stuck-force, with stuck-all and stuck-idle: every thread's stack every 10 s, 40 times, whatever the main thread does.) */
             if (!art) {
                 static int force = -1, forced;
