@@ -18838,6 +18838,11 @@ public class Main extends Activity {
         step("text-scrolls", () -> (detail = TextScrolls.all(this)).isEmpty());
         step("text-fields", () -> (detail = Fields.all(this)).isEmpty());
         step("ripple-drawn", () -> (detail = Presses.drawn(this)).isEmpty());
+        step("scrolled-first", () -> (detail = Edges.order(this)).isEmpty());
+        step("scroll-bars", () -> (detail = Edges.bars(this)).isEmpty());
+        step("fading-edges", () -> (detail = Edges.fading(this)).isEmpty());
+        step("running-line", () -> (detail = Edges.lines(this)).isEmpty());
+        step("late-frames", () -> (detail = Edges.frames()).isEmpty());
     }
 
     /*

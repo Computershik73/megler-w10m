@@ -244,6 +244,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             case megler.S.TextView_shadowDx: mShadowDx = ta.getFloat(at, 0); break;
             case megler.S.TextView_shadowDy: mShadowDy = ta.getFloat(at, 0); break;
             case megler.S.TextView_shadowRadius: mShadowRadius = ta.getFloat(at, 0); break;
+            case megler.S.TextView_marqueeRepeatLimit: mMarqueeRepeatLimit = ta.getInt(at, mMarqueeRepeatLimit); break;
             case megler.S.TextView_maxWidth: mMaxWidth = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxWidthMode = PIXELS; break;
             case megler.S.TextView_minWidth: mMinWidth = ta.getDimensionPixelSize(at, 0); mMinWidthMode = PIXELS; break;
             case megler.S.TextView_maxHeight: mMaximum = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxMode = PIXELS; break;
@@ -321,6 +322,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (singleLine && mKeyListener == null && ellipsize == -1) ellipsize = 3;
         if (ems >= 0) setEms(ems); else { if (maxEms >= 0) setMaxEms(maxEms); if (minEms >= 0) setMinEms(minEms); }
         if (ellipsize >= 1 && ellipsize <= 4) mEllipsize = new TextUtils.TruncateAt[] { null, TextUtils.TruncateAt.START, TextUtils.TruncateAt.MIDDLE, TextUtils.TruncateAt.END, TextUtils.TruncateAt.MARQUEE }[ellipsize];
+        if (ellipsize == 4) setHorizontalFadingEdgeEnabled(true);
         if (maxLength >= 0) mFilters = new InputFilter[] { new InputFilter.LengthFilter(maxLength) };
         if (mShadowRadius > 0) mTextPaint.setShadowLayer(mShadowRadius, mShadowDx, mShadowDy, mShadowColor);
         if (mTextColor == null) mTextColor = ColorStateList.valueOf(0xFF000000);
@@ -803,7 +805,108 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean getIncludeFontPadding() { return mIncludePad; }
     public void setEllipsize(TextUtils.TruncateAt w) { mEllipsize = w; relayout(); }
     public TextUtils.TruncateAt getEllipsize() { return mEllipsize; }
-    public void setMarqueeRepeatLimit(int n) {}
+    // ---- a line too long for its view running through it (ellipsize="marquee")
+    /**
+     * The text runs to the left for as long as the view has the focus or is selected, at 30 dp a second, a second copy of it coming in a third
+     * of the view's width after its end; where that has come to the beginning it stands for a while, and then once more, as often as the
+     * view says -- all as Android's TextView.Marquee. (The text had an ellipsis at its end instead, whatever the view was: the name of a
+     * long song could not be read in a player.)
+     */
+    private final class Marquee implements android.view.Choreographer.FrameCallback {
+        private static final int PAUSE = 1200;
+        private int mLeft;                              /* times to run yet, negative for no end */
+        private boolean mStarting, mRunning, mPausing;
+        private long mLast;
+        /* (By Android's name: apps set their own speed there.) */
+        private float mPixelsPerMs = 30 * getResources().getDisplayMetrics().density / 1000;
+        private float mAt, mEnd, mGhostFrom, mGhostAt, mFadeUntil, mFadeEnd;
+        private void ask(long delay) {
+            final android.view.Choreographer c = android.view.Choreographer.getInstance();
+            c.removeFrameCallback(this);
+            c.postFrameCallbackDelayed(this, delay);
+        }
+        void start(int times) {
+            if (times == 0) { stop(); return; }
+            mLeft = times;
+            final int width = marqueeRoom();
+            final float line = mLayout.getLineWidth(0), gap = width / 3f;
+            mAt = 0;
+            mGhostFrom = line - width + gap;
+            mEnd = mGhostFrom + width;
+            mGhostAt = line + gap;
+            mFadeUntil = line + width / 6f;
+            mFadeEnd = mGhostFrom + 2 * line;
+            mStarting = true;
+            mRunning = mPausing = false;
+            invalidate();
+            ask(0);
+        }
+        void stop() {
+            mStarting = mRunning = mPausing = false;
+            android.view.Choreographer.getInstance().removeFrameCallback(this);
+            if (mAt != 0) { mAt = 0; invalidate(); }
+        }
+        @Override public void doFrame(long nanos) {
+            final long now = nanos / 1000000;
+            if (mPausing) { mPausing = false; start(mLeft > 0 ? mLeft - 1 : mLeft); return; }
+            if (mStarting) { mStarting = false; mRunning = true; mLast = now; }
+            /* (Not on: whoever makes the view seen again, or gives it the focus, starts it anew.) */
+            if (!mRunning || !isAggregatedVisible() || !isFocused() && !isSelected()) return;
+            mAt += (now - mLast) * mPixelsPerMs;
+            mLast = now;
+            if (mAt > mEnd) { mAt = mEnd; mPausing = true; ask(PAUSE); } else ask(0);
+            invalidate();
+        }
+    }
+    private Marquee mMarquee;
+    private int mMarqueeRepeatLimit = 3;
+    private boolean mRestartMarquee;                    /* its layout is new: it starts again as the view is drawn next */
+    public void setMarqueeRepeatLimit(int n) { mMarqueeRepeatLimit = n; }
+    public int getMarqueeRepeatLimit() { return mMarqueeRepeatLimit; }
+    private int marqueeRoom() { return getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight(); }
+    private boolean marqueeGoes() { return mMarquee != null && (mMarquee.mStarting || mMarquee.mRunning); }
+    /* (Private, as Android's: apps' own text views have methods of these names.) */
+    private void startMarquee() {
+        if (mKeyListener != null || mLayout == null || marqueeGoes() || !isAggregatedVisible() || !isFocused() && !isSelected()) return;
+        final int room = marqueeRoom();
+        if (mLayout.getLineCount() != 1 || room <= 0 || mLayout.getLineWidth(0) <= room) return;
+        if (mMarquee == null) mMarquee = new Marquee();
+        mMarquee.start(mMarqueeRepeatLimit);
+    }
+    private void stopMarquee() { if (marqueeGoes()) mMarquee.stop(); }
+    private void startStopMarquee(boolean start) {
+        if (mEllipsize != TextUtils.TruncateAt.MARQUEE) return;
+        if (start) startMarquee(); else stopMarquee();
+    }
+    @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); startStopMarquee(focused); }
+    @Override public void onVisibilityAggregated(boolean visible) { super.onVisibilityAggregated(visible); startStopMarquee(visible); }
+    @Override public void setSelected(boolean selected) {
+        final boolean was = isSelected();
+        super.setSelected(selected);
+        if (selected != was) startStopMarquee(selected);
+    }
+    /* How strongly the line fades out at the view's sides, where it does (an XML's marquee): as far as it goes on there. */
+    private float fading(float beyond) { final int length = getHorizontalFadingEdgeLength(); return length == 0 ? 0 : Math.min(1, Math.abs(beyond) / length); }
+    @Override protected float getLeftFadingEdgeStrength() {
+        if (mEllipsize == TextUtils.TruncateAt.MARQUEE && marqueeGoes()) return mMarquee.mAt <= mMarquee.mFadeUntil ? fading(mMarquee.mAt) : 0;
+        if (getLineCount() != 1) return super.getLeftFadingEdgeStrength();
+        final float beyond = getScrollX() - getLayout().getLineLeft(0);
+        return beyond < 0 ? 0 : fading(beyond);
+    }
+    @Override protected float getRightFadingEdgeStrength() {
+        if (mEllipsize == TextUtils.TruncateAt.MARQUEE && marqueeGoes()) return fading(mMarquee.mFadeEnd - mMarquee.mAt);
+        if (getLineCount() != 1) return super.getRightFadingEdgeStrength();
+        final float beyond = getLayout().getLineRight(0) - getScrollX() - marqueeRoom();
+        return beyond < 0 ? 0 : fading(beyond);
+    }
+    /* What fades is the text, not the drawables beside it nor what is over and under it; and its shadow, which goes beyond the paddings. */
+    @Override protected int getFadeTop(boolean beyond) { return mLayout == null ? 0 : getExtendedPaddingTop() + verticalOffset() + (beyond ? getTopPaddingOffset() : 0); }
+    @Override protected int getFadeHeight(boolean beyond) { return mLayout == null ? 0 : mLayout.getHeight(); }
+    @Override protected boolean isPaddingOffsetRequired() { return mShadowRadius != 0 || mDrawables[0] != null || mDrawables[1] != null || mDrawables[2] != null || mDrawables[3] != null; }
+    @Override protected int getLeftPaddingOffset() { return getCompoundPaddingLeft() - getPaddingLeft() + (int) Math.min(0, mShadowDx - mShadowRadius); }
+    @Override protected int getTopPaddingOffset() { return (int) Math.min(0, mShadowDy - mShadowRadius); }
+    @Override protected int getBottomPaddingOffset() { return (int) Math.max(0, mShadowDy + mShadowRadius); }
+    @Override protected int getRightPaddingOffset() { return getPaddingRight() - getCompoundPaddingRight() + (int) Math.max(0, mShadowDx + mShadowRadius); }
     public void setBreakStrategy(int s) { mBreakStrategy = s; }
     public int getBreakStrategy() { return mBreakStrategy; }
     public void setHyphenationFrequency(int f) { mHyphenation = f; }
@@ -971,15 +1074,17 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
     /** The text's layout made for this width: what the next measure would make, and what currentLayout() makes again. */
     private void makeTextLayout(int width) {
+        stopMarquee();
+        mRestartMarquee = true;
         mLayout = makeLayout(mTransformed, width, false);
         mLayoutWidth = width;
         mLayoutDirty = mLayoutStale = mLayoutDirtyOther = false;
     }
     /** How the layout is ellipsized: as Android's makeNewLayout (shouldEllipsize), never while the text is editable (it has a
-        key listener) -- Chrome's address bar asks END of an EditText -- and a marquee as an end ellipsis. */
+        key listener) -- Chrome's address bar asks END of an EditText -- and not where it is to run through the view: whole then. */
     private TextUtils.TruncateAt ellipsized() {
         if (mEllipsize == null || mKeyListener != null) return null;
-        return mEllipsize == TextUtils.TruncateAt.MARQUEE ? TextUtils.TruncateAt.END : mEllipsize;
+        return mEllipsize == TextUtils.TruncateAt.MARQUEE ? null : mEllipsize;
     }
     private int desiredWidth(CharSequence t) { return t == null ? 0 : (int) Math.ceil(Layout.getDesiredWidth(t, mTextPaint)); }
     private Layout makeLayout(CharSequence text, int width, boolean hint) {
@@ -1024,9 +1129,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             if (wm == MeasureSpec.AT_MOST) width = Math.min(wsz, width);
         }
         int avail = width - padH;
-        if (mLayoutDirty || mLayout == null || mLayout.getWidth() != avail && !(mHorizontallyScrolling && ellipsized() == null && mLayout.getWidth() >= avail)) {
-            makeTextLayout(avail);
-        }
+        /* (Where the text scrolls sideways its layout is as wide as it is, if that is more than was asked for: good for any narrower view. One
+           that was not is made anew, or a text in its middle would be in the middle of what the view was before.) */
+        final int made = mLayout == null ? -1 : mLayout.getWidth();
+        if (mLayoutDirty || made != avail && !(mHorizontallyScrolling && ellipsized() == null && made > mLayoutWidth && made >= avail)) makeTextLayout(avail);
         if (mHint != null && (mHintLayout == null || mHintLayoutWidth != avail)) { mHintLayout = makeLayout(mHint, avail, true); mHintLayoutWidth = avail; }
         int height;
         if (hm == MeasureSpec.EXACTLY) height = hsz;
@@ -1247,6 +1353,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
 
     // ---- drawing
     @Override protected void onDraw(Canvas c) {
+        if (mRestartMarquee) { mRestartMarquee = false; startStopMarquee(true); }
         int w = getWidth(), h = getHeight();
         int cl = getCompoundPaddingLeft(), cr = getCompoundPaddingRight(), ct = getCompoundPaddingTop(), cb = getCompoundPaddingBottom();
         int vspace = h - cb - ct, hspace = w - cr - cl;
@@ -1271,8 +1378,13 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
          * no more), showed no text and no hint.
          */
         int maxScrollY = mLayout.getHeight() - vspace, et = getExtendedPaddingTop(), eb = getExtendedPaddingBottom();
-        c.clipRect(cl + sx, sy == 0 ? 0 : et + sy, w - cr + sx, h + sy - (sy == maxScrollY ? 0 : eb));
+        /* (And as far round it as the text's shadow goes.) */
+        float around = mShadowRadius != 0 ? 1 : 0;
+        c.clipRect(cl + sx + around * Math.min(0, mShadowDx - mShadowRadius), (sy == 0 ? 0 : et + sy) + around * Math.min(0, mShadowDy - mShadowRadius),
+                   w - cr + sx + around * Math.max(0, mShadowDx + mShadowRadius), h + sy - (sy == maxScrollY ? 0 : eb) + around * Math.max(0, mShadowDy + mShadowRadius));
         c.translate(cl, et + voffset);
+        final boolean runs = !hint && marqueeGoes() && mMarquee.mRunning;
+        if (runs) c.translate(-mMarquee.mAt, 0);
         // the selection, then the text, then the cursor
         int ss = getSelectionStart(), se = getSelectionEnd();
         boolean focusedEditor = isFocused() && (mText instanceof Editable || mTextIsSelectable);
@@ -1283,6 +1395,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             c.drawPath(sel, mHighlightPaint);
         }
         layout.draw(c);
+        if (runs && mMarquee.mAt > mMarquee.mGhostFrom) { c.translate(mMarquee.mGhostAt, 0); layout.draw(c); }
         if (focusedEditor && mCursorVisible && ss >= 0 && ss == se && mText instanceof Editable) {
             long t = android.os.SystemClock.uptimeMillis() - mBlinkStart;
             if ((t % 1000) < 500) {
@@ -1850,7 +1963,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     @Override public CharSequence getAccessibilityClassName() { return TextView.class.getName(); }
     public static int getTextColor(Context c, TypedArray a, int def) { return def; }
     public void setRawTextSizeMegler(float s) { setRawTextSize(s); }
-    public int getMarqueeRepeatLimit() { return 0; }
     public void clearComposingText() {}
     public boolean isSuggestionsEnabled() { return false; }
     public void setTextClassifier(android.view.textclassifier.TextClassifier c) {}
@@ -1897,24 +2009,16 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int[] getAutoSizeTextAvailableSizes() { return mAutoSizes != null ? mAutoSizes.clone() : new int[0]; }
     public java.lang.String[] getAutofillHints() { return null; }
     public android.view.autofill.AutofillValue getAutofillValue() { return null; }
-    protected int getBottomPaddingOffset() { return 0; }
     public android.view.inputmethod.CursorAnchorInfo getCursorAnchorInfo(int p0, android.view.inputmethod.CursorAnchorInfo.Builder p1, android.graphics.Matrix p2) { return null; }
-    protected int getFadeHeight(boolean p0) { return 0; }
-    protected int getFadeTop(boolean p0) { return 0; }
     public int getFocusedSearchResultHighlightColor() { return (megler.Fill.get(meglerFill, "FocusedSearchResultHighlightColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultHighlightColor") : 0); }
     public int getFocusedSearchResultIndex() { return (megler.Fill.get(meglerFill, "FocusedSearchResultIndex") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultIndex") : 0); }
     public android.text.Highlights getHighlights() { return (android.text.Highlights) megler.Fill.get(meglerFill, "Highlights"); }
     public int getHorizontalOffsetForDrawables() { return 0; }
-    public android.os.LocaleList getImeHintLocales() { return null; }
     public java.lang.CharSequence getIterableTextForAccessibility() { return null; }
-    protected float getLeftFadingEdgeStrength() { return 0f; }
-    protected int getLeftPaddingOffset() { return 0; }
     public int getLineAtCoordinate(float p0) { return 0; }
     public int getLineBreakStyle() { return 0; }
     public int getLineBreakWordStyle() { return 0; }
     public android.graphics.Paint.FontMetrics getMinimumFontMetrics() { return (android.graphics.Paint.FontMetrics) megler.Fill.get(meglerFill, "MinimumFontMetrics"); }
-    protected float getRightFadingEdgeStrength() { return 0f; }
-    protected int getRightPaddingOffset() { return 0; }
     public float getScaledTextSize() { return 0f; }
     public int getSearchResultHighlightColor() { return (megler.Fill.get(meglerFill, "SearchResultHighlightColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "SearchResultHighlightColor") : 0); }
     public int[] getSearchResultHighlights() { return (int[]) megler.Fill.get(meglerFill, "SearchResultHighlights"); }
@@ -1925,7 +2029,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public android.view.inputmethod.TextBoundsInfo getTextBoundsInfo(android.graphics.RectF p0) { return null; }
     public android.text.TextDirectionHeuristic getTextDirectionHeuristic() { return android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR; }
     public java.util.Locale getTextServicesLocale() { return null; }
-    protected int getTopPaddingOffset() { return 0; }
     public int getTypefaceStyle() { return 0; }
     public boolean getUseBoundsForWidth() { return (megler.Fill.get(meglerFill, "UseBoundsForWidth") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "UseBoundsForWidth") : false); }
     /** The text's words, for the keys that go by them; each time a new one, of the text's language as it is. */
@@ -1939,7 +2042,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean isCursorVisibleFromAttr() { return false; }
     public boolean isLocalePreferredLineHeightForMinimumUsed() { return (megler.Fill.get(meglerFill, "LocalePreferredLineHeightForMinimumUsed") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "LocalePreferredLineHeightForMinimumUsed") : false); }
     public boolean isOffsetMappingAvailable() { return false; }
-    protected boolean isPaddingOffsetRequired() { return false; }
     public boolean isPositionVisible(float p0, float p1) { return false; }
     public boolean isStylusHandwritingAvailable() { return false; }
     public void makeNewLayout(int p0, int p1, android.text.BoringLayout.Metrics p2, android.text.BoringLayout.Metrics p3, int p4, boolean p5) {}
@@ -1996,8 +2098,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setUseBoundsForWidth(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "UseBoundsForWidth", Boolean.valueOf(p0)); }
     public boolean shouldTrackHandwritingArea() { return false; }
     public boolean showUIForTouchScreen() { return false; }
-    protected void startMarquee() {}
-    protected void stopMarquee() {}
     protected boolean supportsAutoSizeText() { return false; }
     public int transformedToOriginal(int p0, int p1) { return 0; }
     public boolean useDynamicLayout() { return false; }
