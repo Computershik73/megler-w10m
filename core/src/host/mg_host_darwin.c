@@ -3836,13 +3836,6 @@ u32 mg_host_reserve_held(u32 *count)
 
 u32 mg_thread_live_count(void) { return 0; }
 
-bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
-{
-    (void)k;
-    (void)whose;
-    return false;
-}
-
 u64 mg_host_reserved_in(const void *base, size_t size)
 {
     (void)base;
@@ -3884,9 +3877,10 @@ void mg_host_d3d11_texture_free(void *texture, void *mutex) { (void)texture; (vo
 
 /*
  * The regions of the address space one by one (vm_region_recurse_64 at depth 0: the shared cache of the system's libraries
- * is one region, a submap): what lies between two regions is free. f is called with each region; false ends the walk.
+ * is one region, a submap): what lies between two regions is free. f is called with each region; false ends the walk. Its
+ * short facts, which walk no pages (the long ones count each region's resident pages, a page at a time).
  */
-typedef bool (*region_fn)(vm_address_t at, vm_size_t size, const vm_region_submap_info_data_64_t *info, void *ctx);
+typedef bool (*region_fn)(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info, void *ctx);
 
 static vm_address_t walk_regions(region_fn f, void *ctx)
 {
@@ -3894,8 +3888,8 @@ static vm_address_t walk_regions(region_fn f, void *ctx)
     for (;;) {
         vm_size_t size = 0;
         natural_t depth = 0;
-        vm_region_submap_info_data_64_t info;
-        mach_msg_type_number_t count = VM_REGION_SUBMAP_INFO_COUNT_64;
+        vm_region_submap_short_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
         if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS) break;
         if (!f(at, size, &info, ctx)) break;
         end = at + size;
@@ -3911,7 +3905,7 @@ typedef struct {
     vm_address_t prev_end;
 } stretches_ctx;
 
-static bool stretch_region(vm_address_t at, vm_size_t size, const vm_region_submap_info_data_64_t *info, void *ctx)
+static bool stretch_region(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info, void *ctx)
 {
     stretches_ctx *c = (stretches_ctx *)ctx;
     (void)info;
@@ -4022,7 +4016,7 @@ typedef struct {
     vm_address_t prev_end;
 } map_ctx;
 
-static const char *region_label(vm_address_t at, vm_size_t size, const vm_region_submap_info_data_64_t *info)
+static const char *region_label(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info)
 {
     const char *label;
     Dl_info dl;
@@ -4066,7 +4060,7 @@ static const char *region_label(vm_address_t at, vm_size_t size, const vm_region
     return info->protection == VM_PROT_NONE ? "others, no access" : "others";
 }
 
-static bool map_region(vm_address_t at, vm_size_t size, const vm_region_submap_info_data_64_t *info, void *ctx)
+static bool map_region(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info, void *ctx)
 {
     map_ctx *c = (map_ctx *)ctx;
     const char *label;
@@ -4108,6 +4102,151 @@ static void map_line_add(char *line, size_t cap, size_t *used, const char *item)
     }
     memcpy(line + *used, text, strlen(text) + 1);
     *used += strlen(text);
+}
+
+/*
+ * What holds the addresses, by kind (mg_host.h), as Mach says it region by region: the images -- the shared cache of the
+ * system's libraries (a submap) and what dyld loaded --, the views of files and the memory shared by a Mach memory entry, and
+ * the private memory, committed where it has access and reserved where it has none. Mach has no allocation as Windows has
+ * one (VirtualAlloc's, of one base however its pages' access is set since): part of a region given another access becomes a
+ * region of its own, the second beginning in their object where the first ends (an anonymous region begins at 0 as it is
+ * made). So an allocation here is a run of private regions side by side of one tag, each beginning in its object where the
+ * one before it ends -- Mach joins no two of more than 128 KB of their own. Its owner as `whose` names it; else a thread's
+ * stack or the system's memory by its tag (malloc's, IOKit's, Core Animation's); else none: the core's memory of no owner,
+ * among which the allocations of exactly 1 MB no one has are counted (Windows' segment heap's there). The stacks of the
+ * program's header are Windows' alone: none here.
+ */
+#define CENSUS_OWNERS 6
+typedef struct census_size {
+    u32 kb, count;
+    struct { const char *whose; u32 count; } by[CENSUS_OWNERS];
+} census_size;
+
+typedef struct census_ctx {
+    mg_host_address_kinds *k;
+    mg_address_whose_fn whose;
+    census_size *seen;
+    int nseen, max;
+    u64 images, views, priv, priv_reserved, others_1mb_reserved;
+    /* The allocation being added up: where it begins and ends, its bytes and those of no access, its tag and object, and where in that the next region would go on. */
+    vm_address_t base, end;
+    u64 size, reserved, next_offset;
+    unsigned tag;
+    u32 object;
+} census_ctx;
+
+/* (Kept from one census to the next under g_map_lock: a census may be asked for on a thread of a small stack.) */
+static census_size g_census_seen[192];
+
+static void census_owner(census_size *s, const char *whose)
+{
+    int i;
+    for (i = 0; i < CENSUS_OWNERS && s->by[i].count && s->by[i].whose != whose; i++) {}
+    if (i == CENSUS_OWNERS) return;
+    s->by[i].whose = whose;
+    s->by[i].count++;
+}
+
+/* The allocation added up so far counted by its size, with its owner. */
+static void census_close(census_ctx *c)
+{
+    const char *owner;
+    u32 kb;
+    int i;
+    if (!c->size) return;
+    owner = c->whose ? c->whose((const void *)c->base, (size_t)c->size) : NULL;
+    if (!owner && c->tag && c->tag != CORE_TAG) owner = tag_label(c->tag);
+    if (!owner && c->size == ((u64)1 << 20)) {
+        c->k->others_1mb++;
+        c->others_1mb_reserved += c->reserved;
+    }
+    kb = (u32)(c->size >> 10);
+    for (i = 0; i < c->nseen && c->seen[i].kb != kb; i++) {}
+    if (i == c->nseen && c->nseen < c->max) {
+        memset(&c->seen[i], 0, sizeof(c->seen[i]));
+        c->seen[c->nseen++].kb = kb;
+    }
+    if (i < c->nseen) {
+        c->seen[i].count++;
+        census_owner(&c->seen[i], owner);
+    }
+    c->size = 0;
+}
+
+static bool census_region(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info, void *ctx)
+{
+    census_ctx *c = (census_ctx *)ctx;
+    Dl_info dl;
+    if (info->is_submap || (dladdr((const void *)at, &dl) && dl.dli_fname)) {
+        census_close(c);
+        c->images += size;
+        return true;
+    }
+    if (info->external_pager || info->share_mode == SM_SHARED || info->share_mode == SM_TRUESHARED || info->share_mode == SM_SHARED_ALIASED) {
+        census_close(c);
+        c->views += size;
+        return true;
+    }
+    if (info->protection == VM_PROT_NONE) c->priv_reserved += size;
+    else c->priv += size;
+    if (c->size && at == c->end && info->user_tag == c->tag && info->offset == c->next_offset &&
+        (info->object_id == c->object || !info->object_id || !c->object)) {
+        /* (The same allocation, another access: the object it has, where the part before it had none yet.) */
+        if (!c->object) c->object = info->object_id;
+    } else {
+        census_close(c);
+        c->base = at;
+        c->tag = info->user_tag;
+        c->object = info->object_id;
+        c->reserved = 0;
+    }
+    c->size += size;
+    c->end = at + size;
+    c->next_offset = info->offset + size;
+    if (info->protection == VM_PROT_NONE) c->reserved += size;
+    return true;
+}
+
+bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
+{
+    census_ctx c;
+    int i, j, o;
+    memset(k, 0, sizeof(*k));
+    memset(&c, 0, sizeof(c));
+    c.k = k;
+    c.whose = whose;
+    c.seen = g_census_seen;
+    c.max = (int)MG_COUNT(g_census_seen);
+    pthread_mutex_lock(&g_map_lock);
+    walk_regions(census_region, &c);
+    census_close(&c);
+    k->images_mb = (u32)(c.images >> 20);
+    k->views_mb = (u32)(c.views >> 20);
+    k->private_mb = (u32)(c.priv >> 20);
+    k->private_reserved_mb = (u32)(c.priv_reserved >> 20);
+    k->others_1mb_reserved_mb = (u32)(c.others_1mb_reserved >> 20);
+    /* The four sizes that hold the most, and of each the owners with the most of them (none named: NULL), as Windows' census. */
+    for (j = 0; j < 4 && c.nseen; j++) {
+        int best = -1;
+        for (i = 0; i < c.nseen; i++)
+            if (c.seen[i].count && (best < 0 || (u64)c.seen[i].kb * c.seen[i].count > (u64)c.seen[best].kb * c.seen[best].count)) best = i;
+        if (best < 0) break;
+        k->sizes[j].kb = c.seen[best].kb;
+        k->sizes[j].count = c.seen[best].count;
+        for (o = 0; o < MG_ADDRESS_OWNERS; o++) {
+            int top = -1, b;
+            for (b = 0; b < CENSUS_OWNERS; b++)
+                if (c.seen[best].by[b].count && (top < 0 || c.seen[best].by[b].count > c.seen[best].by[top].count)) top = b;
+            if (top < 0) break;
+            k->sizes[j].by[o].whose = c.seen[best].by[top].whose;
+            k->sizes[j].by[o].count = c.seen[best].by[top].count;
+            c.seen[best].by[top].count = 0;
+        }
+        c.seen[best].count = 0;
+        k->nsizes = j + 1;
+    }
+    pthread_mutex_unlock(&g_map_lock);
+    return true;
 }
 
 void mg_host_address_map(const char *why, bool always)
