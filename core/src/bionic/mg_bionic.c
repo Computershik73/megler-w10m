@@ -854,28 +854,31 @@ static MG_HOSTCB void stacks_observer(void *unused)
  * stands still waits, asked for when it does: trace-stacks and trace-native-stacks are read at the start and have said
  * their lines in the first minutes -- TikTok Lite stood still at a swipe after eight (0.1.0.916), nothing of its threads
  * said by then. On a thread of its own, the caller (the shell's UI thread) not held while threads are stopped and said.
+ *
+ * Under ART the native round comes first, and then ART says its own threads' stacks, as Android has it write them for an app
+ * that does not answer (SIGQUIT, to the log): for those it has every thread come to a stop, and one that does not come to it
+ * is what the native round has said by then.
  */
 static MG_HOSTCB void stacks_now(void *unused)
 {
     enum { MOST = 256 };
+    const bool art = mg_artvm_on();
     native_stack *stacks;
     int lines = 0;
     (void)unused;
-    if (mg_artvm_on()) {
-        /* (ART's own of every thread of its, as Android has it write them for an app that does not answer: SIGQUIT, to the log.) */
+    if (!art) mg_dvm_stacks_say();
+    stacks = (native_stack *)malloc(sizeof(native_stack) * MOST);
+    if (stacks) {
+        mg_info("stacks: native round now, every thread that runs guest code (asked for while the app runs)");
+        stacks_round(stacks, MOST, &lines, MOST);
+        free(stacks);
+    } else {
+        mg_warn("stacks: no memory for the native threads' round");
+    }
+    if (art) {
         mg_info("stacks: ART's threads now (SIGQUIT)");
         mg_signal_waited(3);
-        return;
     }
-    mg_dvm_stacks_say();
-    stacks = (native_stack *)malloc(sizeof(native_stack) * MOST);
-    if (!stacks) {
-        mg_warn("stacks: no memory for the native threads' round");
-        return;
-    }
-    mg_info("stacks: native round now, every thread that runs guest code (asked for while the app runs)");
-    stacks_round(stacks, MOST, &lines, MOST);
-    free(stacks);
 }
 
 void mg_bionic_stacks_now(void)
