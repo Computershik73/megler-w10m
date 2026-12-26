@@ -201,6 +201,7 @@ public final class ViewRoot implements ViewParent {
          * start of its gallery while the popup was attached within the call ("ViewTreeLifecycleOwner not found from
          * android.widget.PopupWindow$PopupDecor"). The other windows are attached here, as before.
          */
+        layoutComes();      // (before its views are attached: what waited for that is run once they are laid out)
         if (r.mLp != null && r.mLp.type >= WindowManager.LayoutParams.FIRST_SUB_WINDOW && r.mLp.type <= WindowManager.LayoutParams.LAST_SUB_WINDOW)
             r.mAttachPending = true;
         else
@@ -356,6 +357,7 @@ public final class ViewRoot implements ViewParent {
         mLayoutRequested = true;
         if (looks) fullRedraw("a window's parameters changed: " + windowName());
         scheduleFrame();
+        layoutComes();
     }
 
     /*
@@ -671,6 +673,28 @@ public final class ViewRoot implements ViewParent {
         if (mWatchAsks) asked("a view's requestLayout, first asked by " + View.meglerRequestingLayout());
         mLayoutRequested = true;
         scheduleFrame();
+        layoutComes();
+    }
+    /*
+     * While a layout is asked for, the main thread's messages wait until it is done, as on Android, whose ViewRootImpl sets a barrier in the queue as it asks
+     * for its traversal and takes it away as that comes. So what an app posts after it changed a view -- view.post(...), a Handler's post -- finds the
+     * view laid out, its new size and its lines; and what it posted to a view before there was a window (View.post keeps that until the view is
+     * attached) finds the first layout. To 0.1.0.989 such a task was run at once, before the layout: a width of 0, a list scrolled to a row it did not
+     * have yet, an animation from the old height. Only for a layout, not for a drawing alone (Android's is for both): nobody can tell, and the
+     * messages do not wait. Frames, touches and what an app has marked asynchronous pass it.
+     */
+    private static int sBarrier = -1;
+    private static Boolean sNoBarrier;
+    private static void layoutComes() {
+        if (sBarrier >= 0 || sHostHidden || Looper.myLooper() != Looper.getMainLooper()) return;
+        if (sNoBarrier == null) sNoBarrier = Native.flag("no-layout-barrier");
+        if (!sNoBarrier) sBarrier = Looper.myLooper().getQueue().postSyncBarrier();
+    }
+    private static void layoutHere() {
+        if (sBarrier < 0) return;
+        final int was = sBarrier;
+        sBarrier = -1;
+        Looper.getMainLooper().getQueue().removeSyncBarrier(was);
     }
     /*
      * A window laid out at each of its last LAID_RUN frames, which nothing on the screen may show (ReVanced Extended's watch page
@@ -741,6 +765,7 @@ public final class ViewRoot implements ViewParent {
         mInsetsDirty = true;
         mLayoutRequested = true;
         scheduleFrame();
+        layoutComes();
     }
     public WindowInsets insets() { return mWindowInsets; }
     public int systemUi() { return mSystemUi; }
@@ -875,6 +900,7 @@ public final class ViewRoot implements ViewParent {
         }
         fullRedraw("the screen was resized or turned");
         scheduleFrame();
+        layoutComes();
     }
     public static int imeHeight() { return sImeBottom; }
     public static int[] screenInsetsMegler() { return sInsets; }
@@ -950,7 +976,7 @@ public final class ViewRoot implements ViewParent {
     public static void hostHidden(boolean hidden) {
         if (sHostHidden == hidden) return;
         sHostHidden = hidden;
-        if (hidden) return;
+        if (hidden) { layoutHere(); return; }
         Brightness.reload();
         fullRedraw("the app's window is on the screen again");
         scheduleFrame();
@@ -959,6 +985,9 @@ public final class ViewRoot implements ViewParent {
         sScheduled = false;
         sScheduledAt = 0;
         sStallSaid = false;
+        /* (Whether a task waits for the layout: it is laid out for that also where the drawing is put off, below.) */
+        final boolean awaited = sBarrier >= 0 && Looper.getMainLooper().getQueue().meglerHeldBack();
+        layoutHere();
         if (sHostHidden) return;      /* (what asked for the frame waits: hostHidden asks for one as the window comes back) */
         /*
          * The render thread still drawing the frame before: this one put off to the next vsync, the main thread left to its
@@ -970,6 +999,7 @@ public final class ViewRoot implements ViewParent {
         if (sNoDefer == null) sNoDefer = Native.flag("no-frame-defer");
         if (!sNoDefer && sDeferred < 8 && Gfx.frameDrawing()) {
             sDeferred++;
+            if (awaited) for (ViewRoot r : new ArrayList<>(sRoots)) if (!r.mRemoved) r.performLayout();
             scheduleFrame();
             sFrameRequests--;
             return;

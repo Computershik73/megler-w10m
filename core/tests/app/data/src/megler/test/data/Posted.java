@@ -120,7 +120,7 @@ final class Posted {
                 Animations.is(bad, "before the window", "[first true 200 true, a frame's 200, later 200]", heard);
                 heard.clear();
                 changed(bad, d, page, text, heard);
-            } catch (ReflectiveOperationException | RuntimeException e) {
+            } catch (RuntimeException e) {
                 Log.i("DataTest", NAME + " FAILED " + bad + e, e);
             }
         }, 700);
@@ -143,7 +143,7 @@ final class Posted {
                 d.dismiss();
                 Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
                 Edges.start(sActivity);
-            } catch (ReflectiveOperationException | RuntimeException e) {
+            } catch (RuntimeException e) {
                 Log.i("DataTest", NAME + " FAILED " + bad + e, e);
             }
         }, 500);

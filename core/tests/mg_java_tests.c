@@ -7115,6 +7115,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: finger-presses ok", 0, 90) >= 0);
     /* The keys in a list and in a grid: the row they select, how far that scrolls, and what Enter does with it (ListKeys.java). */
     CHECK(wait_line("I/DataTest: list-keys ok", 0, 90) >= 0);
+    /* What is posted to views before there is a window, and while a layout is asked for, is run once they are laid out (Posted.java). */
+    CHECK(wait_line("I/DataTest: posted-in-time ok", 0, 90) >= 0);
     /* Scroll bars that come with a view and with a scroll and go by themselves, and a line of text that runs through its view (Edges.java). */
     CHECK(wait_line("I/DataTest: edges-alive ok", 0, 90) >= 0);
     /* The menu a long press brings, of a view, of a list's row and of a text under a mouse (Menus.java). */

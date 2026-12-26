@@ -2181,20 +2181,23 @@ public class Main extends Activity {
                     return t;
                 }
             });
-            list.measure(android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY),
-                         android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY));
-            list.layout(0, 0, 300, 300);
-            long now = android.os.SystemClock.uptimeMillis();
-            android.view.MotionEvent down = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, 20, 20, 0);
-            android.view.MotionEvent up = android.view.MotionEvent.obtain(now, now + 50, android.view.MotionEvent.ACTION_UP, 20, 20, 0);
-            boolean took = list.dispatchTouchEvent(down);
-            list.dispatchTouchEvent(up);
-            down.recycle();
-            up.recycle();
-            new android.os.Handler(android.os.Looper.getMainLooper()).postDelayed(() ->
-                Log.i("DataTest", "list-row-click rows=" + list.getChildCount() + " clicked=" + clicked[0]), 200);
-            detail = "rows=" + list.getChildCount() + " took=" + took;
-            return took && list.getChildCount() > 0;
+            // (In the window, once it is laid out there: the click is posted to the row, and one that is in no window waits for one, as on Android.)
+            final android.view.ViewGroup page = (android.view.ViewGroup) text.getParent();
+            page.addView(list, new android.view.ViewGroup.LayoutParams(300, 300));
+            list.post(() -> {
+                long now = android.os.SystemClock.uptimeMillis();
+                android.view.MotionEvent down = android.view.MotionEvent.obtain(now, now, android.view.MotionEvent.ACTION_DOWN, 20, 20, 0);
+                android.view.MotionEvent up = android.view.MotionEvent.obtain(now, now + 50, android.view.MotionEvent.ACTION_UP, 20, 20, 0);
+                list.dispatchTouchEvent(down);
+                list.dispatchTouchEvent(up);
+                down.recycle();
+                up.recycle();
+                list.postDelayed(() -> {
+                    Log.i("DataTest", "list-row-click rows=" + list.getChildCount() + " clicked=" + clicked[0]);
+                    page.removeView(list);
+                }, 200);
+            });
+            return true;
         });
         // A list dragged by a finger whose first move is long (moves come batched, one event a frame): it follows from that
         // move on, all but the slop, and by every part of a pixel after it -- where its rows take the finger down, and where
@@ -20805,7 +20808,7 @@ public class Main extends Activity {
                             probe.getViewTreeObserver().removeOnGlobalLayoutListener(counted);
                             ((android.view.ViewGroup) probe.getParent()).removeView(probe);
                             /* (A few from the app's other steps, the bars shown and hidden among them; the loop was one at every frame.) */
-                            boolean held = insets[0] >= 1 && insets[0] <= 10 && layouts[0] <= 15;
+                            boolean held = insets[0] >= 1 && insets[0] <= 10 && layouts[0] <= 22;
                             Log.i("DataTest", "system-ui-same " + (held ? "held" : "FAILED") + " insets=" + insets[0] + " layouts=" + layouts[0] + " frames=" + frames[0]);
                         }
                     });

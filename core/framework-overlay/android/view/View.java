@@ -544,12 +544,36 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     public Handler getHandler() { return mRoot != null ? mRoot.handler() : null; }
     private Handler anyHandler() { Handler h = getHandler(); return h != null ? h : megler.ViewRoot.mainHandler(); }
-    public boolean post(Runnable r) { return anyHandler().post(r); }
-    public boolean postDelayed(Runnable r, long ms) { return anyHandler().postDelayed(r, ms); }
-    public void postOnAnimation(Runnable r) { Choreographer.getMainThreadInstance().postCallback(Choreographer.CALLBACK_ANIMATION, r, null); }
-    public void postOnAnimationDelayed(Runnable r, long ms) { Choreographer.getMainThreadInstance().postCallbackDelayed(Choreographer.CALLBACK_ANIMATION, r, null, ms); }
+    /*
+     * What is posted to a view that is in no window waits until it is, as Android's HandlerActionQueue has it: a task and its delay, which begins then. An
+     * activity's onCreate posts so what needs its views' sizes; the task is run once they have been attached and laid out (megler.ViewRoot.layoutComes).
+     * It was run at once, whether the view ever came into a window or not.
+     */
+    private ArrayList<Object[]> mRunQueue;
+    private void runLater(Runnable r, long ms) { synchronized (this) { if (mRunQueue == null) mRunQueue = new ArrayList<>(4); mRunQueue.add(new Object[] { r, ms }); } }
+    public boolean post(Runnable r) {
+        final Handler h = getHandler();
+        if (h != null) return h.post(r);
+        runLater(r, 0);
+        return true;
+    }
+    public boolean postDelayed(Runnable r, long ms) {
+        final Handler h = getHandler();
+        if (h != null) return h.postDelayed(r, ms);
+        runLater(r, ms);
+        return true;
+    }
+    public void postOnAnimation(Runnable r) {
+        if (mRoot != null) Choreographer.getMainThreadInstance().postCallback(Choreographer.CALLBACK_ANIMATION, r, null); else runLater(r, 0);
+    }
+    public void postOnAnimationDelayed(Runnable r, long ms) {
+        if (mRoot != null) Choreographer.getMainThreadInstance().postCallbackDelayed(Choreographer.CALLBACK_ANIMATION, r, null, ms); else runLater(r, ms);
+    }
     public boolean removeCallbacks(Runnable r) {
-        if (r != null) { anyHandler().removeCallbacks(r); Choreographer.getMainThreadInstance().removeCallbacks(Choreographer.CALLBACK_ANIMATION, r, null); }
+        if (r == null) return true;
+        anyHandler().removeCallbacks(r);
+        Choreographer.getMainThreadInstance().removeCallbacks(Choreographer.CALLBACK_ANIMATION, r, null);
+        synchronized (this) { if (mRunQueue != null) for (int i = mRunQueue.size() - 1; i >= 0; i--) if (mRunQueue.get(i)[0] == r) mRunQueue.remove(i); }
         return true;
     }
 
@@ -567,6 +591,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         mWindowAttachCount++;
         mPrivateFlags |= PFLAG_DRAWABLE_STATE_DIRTY;
         if (mFloatingObserver != null) { root.observer().merge(mFloatingObserver); mFloatingObserver = null; }
+        if (mRunQueue != null) {
+            final ArrayList<Object[]> waited;
+            synchronized (this) { waited = mRunQueue; mRunQueue = null; }
+            for (Object[] w : waited) root.handler().postDelayed((Runnable) w[0], (Long) w[1]);
+        }
         onAttachedToWindow();
         if (mOnAttach != null) for (OnAttachStateChangeListener l : new ArrayList<>(mOnAttach)) l.onViewAttachedToWindow(this);
         onWindowVisibilityChanged(VISIBLE);

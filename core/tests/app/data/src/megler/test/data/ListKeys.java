@@ -124,7 +124,7 @@ final class ListKeys {
             Animations.is(bad, "heard", HEARD, heard);
             d.dismiss();
             Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
-            Edges.start((android.app.Activity) page.getContext());
+            Posted.start((android.app.Activity) page.getContext());
             return;
         }
         final int code = (Integer) KEYS[i][0];
