@@ -190,6 +190,8 @@ final class Bars {
         draw(s);
         is(bad, "drawn", "10 14 210 20; | 202 11 218 23; ", track.drawn + "| " + thumb.drawn);
         s.setThumbOffset(0);
+        s.setProgress(99);
+        s.setProgress(100);            /* (The thumb goes as the progress does.) */
         is(bad, "within the ends", "[184,9][200,21]", at(thumb));
         s.setThumbOffset(8);
         s.setMaxHeight(40);

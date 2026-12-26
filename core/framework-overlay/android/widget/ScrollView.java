@@ -679,15 +679,8 @@ public class ScrollView extends FrameLayout {
                  * isFinished() is correct.
                 */
                 mScroller.computeScrollOffset();
-                mIsBeingDragged = !mScroller.isFinished() || !mEdgeGlowBottom.isFinished()
-                    || !mEdgeGlowTop.isFinished();
-                // Catch the edge effect if it is active.
-                if (!mEdgeGlowTop.isFinished()) {
-                    mEdgeGlowTop.onPullDistance(0f, ev.getX() / getWidth());
-                }
-                if (!mEdgeGlowBottom.isFinished()) {
-                    mEdgeGlowBottom.onPullDistance(0f, 1f - ev.getX() / getWidth());
-                }
+                // Megler: a fling alone is caught, no glow (EdgeEffect.getDistance).
+                mIsBeingDragged = !mScroller.isFinished();
                 if (mIsBeingDragged && mScrollStrictSpan == null) {
                     mScrollStrictSpan = StrictMode.enterCriticalSpan("ScrollView-scroll");
                 }

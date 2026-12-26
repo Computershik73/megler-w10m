@@ -623,15 +623,8 @@ public class HorizontalScrollView extends FrameLayout {
                 * otherwise don't.  mScroller.isFinished should be false when
                 * being flinged.
                 */
-                mIsBeingDragged = !mScroller.isFinished() || !mEdgeGlowLeft.isFinished()
-                        || !mEdgeGlowRight.isFinished();
-                // Catch the edge effect if it is active.
-                if (!mEdgeGlowLeft.isFinished()) {
-                    mEdgeGlowLeft.onPullDistance(0f, 1f - ev.getY() / getHeight());
-                }
-                if (!mEdgeGlowRight.isFinished()) {
-                    mEdgeGlowRight.onPullDistance(0f, ev.getY() / getHeight());
-                }
+                // Megler: a fling alone is caught, no glow (EdgeEffect.getDistance).
+                mIsBeingDragged = !mScroller.isFinished();
                 break;
             }
 

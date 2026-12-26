@@ -73,7 +73,11 @@ public class SurfaceView extends View {
         public void setFixedSize(int w, int h) { mFixed = true; mFixedW = w; mFixedH = h; post(() -> sizeChanged()); }
         public void setSizeFromLayout() { mFixed = false; post(() -> sizeChanged()); }
         public void setFormat(int f) { if (f != mFormat) { mFormat = f; if (mGL) invalidate(); } }
-        public void setKeepScreenOn(boolean b) { SurfaceView.this.setKeepScreenOn(b); }
+        /* (From a player's thread too.) */
+        public void setKeepScreenOn(boolean b) {
+            if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) SurfaceView.this.setKeepScreenOn(b);
+            else SurfaceView.this.post(() -> SurfaceView.this.setKeepScreenOn(b));
+        }
         public Canvas lockCanvas() { return lock(null); }
         public Canvas lockCanvas(Rect dirty) { return lock(dirty); }
         public void unlockCanvasAndPost(Canvas c) { post(c); }

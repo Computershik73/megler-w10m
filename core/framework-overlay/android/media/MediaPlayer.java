@@ -176,7 +176,7 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
         };
     }
     private static final java.util.HashSet<MediaPlayer> sPlay = new java.util.HashSet<>();
-    private static void playing(MediaPlayer mp, boolean plays) { synchronized (sPlay) { if (plays) sPlay.add(mp); else sPlay.remove(mp); } }
+    private static void playing(MediaPlayer mp, boolean plays) { synchronized (sPlay) { if (plays) sPlay.add(mp); else sPlay.remove(mp); } mp.screen(plays); }
     /** The source as megler.media.Player has it; null where it is the mixer's own decoders': a short sound, or something with a part the player has no decoder for (`anyway`: that too). */
     private megler.media.Player film(int gen, boolean anyway) throws java.io.IOException {
         final byte[] bytes; final FileDescriptor fd; final long offset, length; final String url; final Map<String, String> headers; final MediaDataSource source;
@@ -502,10 +502,18 @@ public class MediaPlayer implements AudioRouting, VolumeAutomation {
     public int getDuration() { return mState == IDLE || mState == INITIALIZED || mState == ERROR ? -1 : mDuration; }
     public int getVideoWidth() { return mWidth; }
     public int getVideoHeight() { return mHeight; }
-    public void setDisplay(android.view.SurfaceHolder h) { setSurface(h == null ? null : h.getSurface()); }
-    public void setSurface(android.view.Surface s) { synchronized (mLock) { mSurface = s; if (mFilm != null) mFilm.surface(s); } }
+    public void setDisplay(android.view.SurfaceHolder h) {
+        setSurface(h == null ? null : h.getSurface());
+        mHolder = h;
+        screen(mState == STARTED);
+    }
+    /* The screen stays on while it plays on a view's surface, for an app that asks for that. */
+    private volatile android.view.SurfaceHolder mHolder;
+    private volatile boolean mScreenOn;
+    private void screen(boolean plays) { final android.view.SurfaceHolder h = mHolder; if (h != null) h.setKeepScreenOn(mScreenOn && plays); }
+    public void setSurface(android.view.Surface s) { screen(false); mHolder = null; synchronized (mLock) { mSurface = s; if (mFilm != null) mFilm.surface(s); } }
     public void setVideoScalingMode(int m) { if (m != 1 && m != 2) throw new IllegalArgumentException("scaling mode"); synchronized (mLock) { mScaling = m; if (mFilm != null) mFilm.scaling(m); } }
-    public void setScreenOnWhilePlaying(boolean b) {}
+    public void setScreenOnWhilePlaying(boolean b) { if (mScreenOn != b) { mScreenOn = b; screen(mState == STARTED); } }
     public void setWakeMode(Context c, int mode) {}
     /* Android's stream it plays in (setAudioStreamType, setAudioAttributes' usage), music unless said: the volume it plays at. */
     private volatile int mStream = AudioManager.STREAM_MUSIC;

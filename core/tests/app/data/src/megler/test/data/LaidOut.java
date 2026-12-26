@@ -141,6 +141,7 @@ final class LaidOut {
         said.append("; ").append(at.getLeft()).append(' ').append(beside.getLeft());
         // Left to right again, all of it.
         page.setLayoutDirection(View.LAYOUT_DIRECTION_LTR);
+        r.requestLayout();
         laid(page, 300, 100);
         said.append("; ").append(row.getLeft()).append(' ').append(first.getLeft()).append(' ').append(second.getLeft()).append(' ').append(at.getLeft()).append(' ').append(beside.getLeft());
         return said.toString();

@@ -1756,12 +1756,13 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public static int combineMeasuredStates(int a, int b) { return a | b; }
     protected void onMeasure(int ws, int hs) { setMeasuredDimension(getDefaultSize(getSuggestedMinimumWidth(), ws), getDefaultSize(getSuggestedMinimumHeight(), hs)); }
     /*
-     * As Android's: what it measured since it last asked for a layout is known by the sizes it was asked for (the last four), and it is not measured
+     * As Android's: what it measured since it last asked for a layout is known by the sizes it was asked for (the last sixteen), and it is not measured
      * for one of them again. A parent may ask a child twice in each of its own layouts, of other sizes each time -- a RelativeLayout, a LinearLayout with
      * weights --, and the child and all that is in it was measured both times, though nothing had changed there: twice for each such parent above it,
      * and as often for each view that had asked for a layout somewhere else. Nor is it measured for exactly the size it has (an app for Android 6 or
      * earlier excepted, whose weights count on it).
      */
+    private static final int MEASURES = 16;
     private long[] mMeasuredFor;            /* the sizes asked for and what it measured, by turns */
     private int mMeasuredForCount, mMeasuredForNext;
     public final void measure(int ws, int hs) {
@@ -1788,9 +1789,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         mOldWidthSpec = ws; mOldHeightSpec = hs;
         /* (Looked for again: what it measured may have asked for a layout, and all is forgotten then.) */
         if (at >= mMeasuredForCount) {
-            if (mMeasuredFor == null) mMeasuredFor = new long[8];
-            if (mMeasuredForCount < 4) at = mMeasuredForCount++;
-            else { at = mMeasuredForNext; mMeasuredForNext = at + 1 & 3; }
+            if (mMeasuredForCount < MEASURES) {
+                at = mMeasuredForCount++;
+                if (mMeasuredFor == null) mMeasuredFor = new long[4];
+                else if (2 * at == mMeasuredFor.length) mMeasuredFor = java.util.Arrays.copyOf(mMeasuredFor, 4 * at);
+            } else {
+                at = mMeasuredForNext;
+                mMeasuredForNext = (at + 1) % MEASURES;
+            }
             mMeasuredFor[2 * at] = asked;
         }
         mMeasuredFor[2 * at + 1] = (long) mMeasuredWidth << 32 | mMeasuredHeight & 0xffffffffL;
