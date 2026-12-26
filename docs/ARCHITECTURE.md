@@ -635,6 +635,16 @@ stays as the file has it: the reads answered at their use and the PLT. A library
 that sums the patched bytes then ends itself as before; one that sums only what
 is left gets past.
 
+**A library that can neither be changed nor run as it is** is not loaded, and
+`dlopen` and `System.load` say why (`mg_ld_unfit` in `ld/mg_ld.c`; the flag
+`load-unfit` loads it all the same). `libAIVPlayReadyLicensing.so`, Amazon's own
+PlayReady in MX Player, makes 238 system calls of its own by `svc 0`, far more
+than there are breakpoints for, and sums the code they lie in; at a sum that
+differs it brings the process down, by a fault of another kind each time. With
+not one byte of it written it came through under qemu, where its calls reach
+Linux. MX Player goes on without it, and without Amazon's protected films, for
+which Megler has no decryption module anyway.
+
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an
 exception made holds whatever was on the stack there, and `NtContinue` sets

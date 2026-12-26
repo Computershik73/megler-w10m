@@ -328,6 +328,14 @@ static bool load_native_lifted(const char *name_or_path, bool runtime, char *why
     mg_core_trap_counts(&traps[0], &traps[1], &traps[2]);
     if (!runtime && mg_bionic_is_system_lib(base)) return true;
     if (lib && java_loaded(lib)) return true;
+    if (!lib && !runtime) {
+        const char *unfit = mg_ld_unfit(base);
+        if (unfit) {
+            snprintf(why, why_size, "dlopen failed: library \"%s\" does not run here: %s", name_or_path, unfit);
+            mg_note_once("ld: %s is not loaded: %s", base, unfit);
+            return false;
+        }
+    }
     if (lib) {
         /* in the process already, not yet by Java: its JNI_OnLoad is run now, once (see above) */
     } else if (runtime) {

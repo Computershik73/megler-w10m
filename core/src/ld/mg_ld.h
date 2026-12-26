@@ -156,6 +156,8 @@ mg_lib *mg_ld_load(const char *name);
  * ld-absent-needed-loads loads it as before.
  */
 const char *mg_ld_absent_needed(const mg_lib *lib);
+/* Why the library of this name (or path) is not loaded, being one that can neither run as it is nor be changed: NULL for every other. */
+const char *mg_ld_unfit(const char *name);
 /* Run the constructors of a library and of anything it needs that has not run. */
 bool mg_ld_init(mg_lib *lib);
 /*

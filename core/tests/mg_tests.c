@@ -14854,6 +14854,14 @@ static void test_dlopen_system_libs(void)
         e = dl_error();
         CHECK(e != NULL && strstr(e, absent[i]) != NULL && strstr(e, "not found") != NULL);
     }
+    /* One that can neither run as it is nor be changed (mg_ld_unfit), by its path as System.load gives it: said why, whether it is there or not. */
+    {
+        const char *e;
+        CHECK(dl_open("/data/data/a.b/lib/libAIVPlayReadyLicensing.so", 0) == NULL);
+        e = dl_error();
+        CHECK(e != NULL && strstr(e, "libAIVPlayReadyLicensing.so") != NULL && strstr(e, "does not run here") != NULL);
+        CHECK(mg_ld_unfit("libAIVPlayReadyLicensing.so") != NULL && mg_ld_unfit("libAIVDash.so") == NULL && mg_ld_unfit("/x/libAIVPlayReadyLicensing.so.1") == NULL);
+    }
 }
 
 #if !MG_ARCH_ARM32

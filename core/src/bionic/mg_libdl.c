@@ -180,9 +180,16 @@ char *mg_dl_zip_entry_library(const char *path, char *why, size_t why_size)
 static void *open_from(const char *name, int flags, const void *caller);
 int mg_dvm_service_apk_scope(const char *apk);
 
-/* A library of a process that has ended is not loaded any more: nothing would run its code to the end. */
+/* A library of a process that has ended is not loaded any more: nothing would run its code to the end. Nor is one that cannot run here (mg_ld_unfit). */
 static bool load_refused(const char *name)
 {
+    const char *unfit = mg_ld_unfit(name);
+    if (unfit) {
+        snprintf(g_dlerror, sizeof(g_dlerror), "dlopen failed: library \"%s\" does not run here: %s", name, unfit);
+        g_dlerror_set = true;
+        mg_note_once("ld: %s is not loaded: %s", name, unfit);
+        return true;
+    }
     if (!mg_bionic_load_refused()) return false;
     snprintf(g_dlerror, sizeof(g_dlerror), "dlopen failed: library \"%s\": the process of its code (pid %d) has ended", name, mg_bionic_process_pid(mg_ld_scope()));
     g_dlerror_set = true;
