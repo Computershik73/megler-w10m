@@ -1061,8 +1061,9 @@ static void g_draw_texture(void *user, void *canvas, int id, float left, float t
     if (!px || (px != g_window_px[0] && px != g_window_px[1])) {
         /*
          * A canvas over a bitmap's memory (a picture of a view drawn into a Bitmap, PixelCopy's, a test's): the picture read
-         * back from the graphics processor and drawn into it, turned over within its rectangle: its rows come bottom first,
-         * and CoreGraphics puts an image's first row at the rectangle's top in this y-down space.
+         * back from the graphics processor and drawn into it as it is -- its rows come bottom first, and CoreGraphics, in this
+         * y-down space, puts an image's first row at the rectangle's bottom (turned over within its rectangle as well, the
+         * WebView test's draw-node read the page's bar at the bottom).
          */
         const int f = g_pics[i].front;
         const unsigned tex = g_pics[i].tex[f];
@@ -1075,8 +1076,6 @@ static void g_draw_texture(void *user, void *canvas, int id, float left, float t
         if (!img) return;
         CGContextSaveGState(c->cg);
         CGContextConcatCTM(c->cg, c->m);
-        CGContextTranslateCTM(c->cg, 0, top + bottom);
-        CGContextScaleCTM(c->cg, 1, -1);
         CGContextSetAlpha(c->cg, alpha / 255.0f);
         CGContextSetInterpolationQuality(c->cg, kCGInterpolationDefault);
         CGContextDrawImage(c->cg, CGRectMake(left, top, right - left, bottom - top), img);
