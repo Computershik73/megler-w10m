@@ -96,7 +96,7 @@ public class SurfaceTexture {
                 mBackCanvas = null;
                 mBack = null;
             }
-            mLocked = false; mTimestamp = meglerStamp();
+            mLocked = false; mTimestamp = meglerStamp(); mMeglerWhen = 0;
             mLock.notifyAll();
         }
         android.view.View v = meglerView;
@@ -209,7 +209,8 @@ public class SurfaceTexture {
         m[5] = -1f;
         m[13] = 1f;
     }
-    public long getTimestamp() { return mTimestamp; }
+    /** The producer's time for the frame (a decoder's pictures have the time they were released for, or their own: players tell them apart by it), or when it came. */
+    public long getTimestamp() { long when = mMeglerWhen; return when != 0 ? when : mTimestamp; }
     public int getDataSpace() { return 0; }
     public boolean isSingleBuffered() { return false; }
     public void release() {

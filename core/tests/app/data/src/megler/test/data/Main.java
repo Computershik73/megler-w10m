@@ -9004,6 +9004,54 @@ public class Main extends Activity {
     }
 
     /** The stream's samples from..to (in decode order) through a started decoder, the last with the end of the stream when `end`. */
+    /** "codec-at-its-time": seven pictures held, six of them released with a time ahead, then a flush before the last one's. */
+    private static boolean atItsTime(Stream s, android.view.Surface surface, StringBuilder said) throws Exception {
+        android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+        codec.configure(s.format(true), surface, null, 0);
+        final java.util.List<long[]> seen = new java.util.ArrayList<>();
+        codec.setOnFrameRenderedListener((c, pts, at) -> { synchronized (seen) { seen.add(new long[] { pts, at }); } }, null);
+        codec.start();
+        java.util.List<Integer> held = new java.util.ArrayList<>();
+        java.util.List<Long> pts = new java.util.ArrayList<>();
+        android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+        int queued = 0;
+        for (long give = System.nanoTime() + 10000000000L; held.size() < 7 && System.nanoTime() < give;) {
+            int i = queued < s.samples.size() ? codec.dequeueInputBuffer(0) : -1;
+            if (i >= 0) {
+                byte[] data = s.samples.get(queued);
+                codec.getInputBuffer(i).put(data);
+                codec.queueInputBuffer(i, 0, data.length, s.times.get(queued++), 0);
+            }
+            i = codec.dequeueOutputBuffer(info, 10000);
+            if (i >= 0) { held.add(i); pts.add(info.presentationTimeUs); }
+        }
+        if (held.size() < 7) { said.append("only ").append(held.size()).append(" pictures"); codec.release(); return false; }
+        /* The first at once, so that what a first picture makes is made. */
+        codec.releaseOutputBuffer(held.get(0), true);
+        long from = System.nanoTime();
+        /* (All within a second: a time further away is none, on Android too.) */
+        long[] due = { 0, 150, 250, 350, 450, 450, 950 };
+        for (int k = 1; k < 7; k++) codec.releaseOutputBuffer(held.get(k), from + due[k] * 1000000);
+        long took = (System.nanoTime() - from) / 1000000;
+        Thread.sleep(700);
+        codec.flush();
+        Thread.sleep(500);
+        codec.release();
+        int[] want = { 0, 1, 2, 3, 5 };
+        boolean good = took < 100;
+        said.append("six released in ").append(took).append(" ms; shown");
+        synchronized (seen) {
+            good &= seen.size() == want.length;
+            for (int k = 0; k < seen.size(); k++) {
+                long at = (seen.get(k)[1] - from) / 1000000;
+                int which = pts.indexOf(seen.get(k)[0]);
+                said.append(' ').append(which).append(" at ").append(at).append(" ms");
+                if (k < want.length) good &= which == want[k] && (k == 0 || at >= due[which] - 2);
+            }
+        }
+        return good;
+    }
+
     private static void feed(android.media.MediaCodec codec, Stream s, int from, int to, boolean end, Decoded out, boolean render) {
         for (int k = from; k < to; k++) {
             int i;
@@ -9066,7 +9114,12 @@ public class Main extends Activity {
      * - "codec-size-changed": a VP9 stream of one size and one of another, all of it queued before anything is taken: the
      *   second's format is told after the first's last picture, not before it, and each output has its own format;
      * - "codec-configured-again": stopped, the codec is configured and started once more, as Android's can be, and gives all
-     *   24 pictures again, the output format first; not configured, it does not start.
+     *   24 pictures again, the output format first; not configured, it does not start;
+     * - "codec-texture-time": a picture's time in a SurfaceTexture an app reads itself is the one it was released with, or
+     *   its own (Media3 and others tell the frames apart by it);
+     * - "codec-at-its-time": pictures released with a time for a SurfaceView's surface: the call returns at once, each is
+     *   shown at its time and not before, of two that are due together the later one; and none after a flush (said by
+     *   "codec-at-its-time-done", from the thread that does it once the surface is there).
      */
     private void mediaCodec() {
         step("codec-avc", () -> {
@@ -9475,6 +9528,64 @@ public class Main extends Activity {
             codec.release();
             detail = "not configured refused=" + refused + "; before: " + first.pictures + "; after: " + second;
             return refused && second.inOrder(0, 24) && second.ended && second.formats == 1;
+        });
+        step("codec-texture-time", () -> {
+            Stream s = Stream.read(getAssets(), "avc.mgau");
+            android.graphics.SurfaceTexture texture = new android.graphics.SurfaceTexture(false);
+            texture.setDefaultBufferSize(s.width, s.height);
+            android.view.Surface surface = new android.view.Surface(texture);
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+            codec.configure(s.format(true), surface, null, 0);
+            codec.start();
+            StringBuilder said = new StringBuilder();
+            android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+            int queued = 0, shown = 0;
+            boolean good = true;
+            for (long give = System.nanoTime() + 3000000000L; shown < 4 && System.nanoTime() < give;) {
+                int i = queued < s.samples.size() ? codec.dequeueInputBuffer(0) : -1;
+                if (i >= 0) {
+                    byte[] data = s.samples.get(queued);
+                    codec.getInputBuffer(i).put(data);
+                    codec.queueInputBuffer(i, 0, data.length, s.times.get(queued++), 0);
+                }
+                i = codec.dequeueOutputBuffer(info, 10000);
+                if (i < 0) continue;
+                long pts = info.presentationTimeUs, given = 5000000000L + shown;
+                if (shown % 2 == 0) codec.releaseOutputBuffer(i, given); else codec.releaseOutputBuffer(i, true);
+                long time = texture.getTimestamp();
+                good &= time == (shown % 2 == 0 ? given : pts * 1000);
+                said.append(time).append(shown % 2 == 0 ? " (given) " : " (its own " + pts + " us) ");
+                shown++;
+            }
+            codec.release();
+            surface.release();
+            texture.release();
+            detail = said.toString();
+            return good && shown == 4;
+        });
+        step("codec-at-its-time", () -> {
+            final Stream s = Stream.read(getAssets(), "avc.mgau");
+            final android.view.ViewGroup parent = (android.view.ViewGroup) text.getParent();
+            final android.view.SurfaceView view = new android.view.SurfaceView(this);
+            view.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
+                @Override public void surfaceCreated(final android.view.SurfaceHolder holder) {
+                    new Thread(() -> {
+                        String said;
+                        boolean good = false;
+                        try {
+                            StringBuilder b = new StringBuilder();
+                            good = atItsTime(s, holder.getSurface(), b);
+                            said = b.toString();
+                        } catch (Throwable t) { said = t.toString(); }
+                        Log.i("DataTest", "codec-at-its-time-done " + (good ? "ok" : "FAILED") + " " + said);
+                        new android.os.Handler(android.os.Looper.getMainLooper()).post(() -> parent.removeView(view));
+                    }).start();
+                }
+                @Override public void surfaceChanged(android.view.SurfaceHolder h, int f, int w, int hh) {}
+                @Override public void surfaceDestroyed(android.view.SurfaceHolder h) {}
+            });
+            parent.addView(view, new android.widget.LinearLayout.LayoutParams(s.width, s.height));
+            return true;
         });
         step("codec-mp3", () -> {
             Stream s = Stream.read(getAssets(), "mp3.mgau");

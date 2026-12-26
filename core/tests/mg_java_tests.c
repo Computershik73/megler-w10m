@@ -6322,7 +6322,7 @@ static int run_data(void)
                                             the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
                                             by libxaac; VP9 and VP8, which the stand-in has no decoder of, by libvpx. */
                                          "codec-avc", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
-                                         "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-mp3", "codec-aac-profiles", "codec-xhe",
+                                         "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-texture-time", "codec-at-its-time", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
                                          "textureview-kept",
@@ -7010,6 +7010,8 @@ static int run_data(void)
     /* "textureview-kept": a texture the listener kept and the app gave back is shown again without onSurfaceTextureAvailable,
        one not given back is replaced by a new one, said available (as Android's TextureView; TikTok Lite at a swipe, 0.1.0.917). */
     CHECK(wait_line("I/DataTest: textureview-kept-done ", 0, 90) >= 0 && find_line("I/DataTest: textureview-kept-done ok", 0) >= 0);
+    /* "codec-at-its-time": a picture released with a time is on the SurfaceView then, not as it was released. */
+    CHECK(wait_line("I/DataTest: codec-at-its-time-done ", 0, 90) >= 0 && find_line("I/DataTest: codec-at-its-time-done ok", 0) >= 0);
     /* The window's insets, when its views are first laid out, say the frame they are relative to: the screen, which the window fills. */
     {
         int frame = wait_line("I/DataTest: insets-frame ", 0, 30), fw = 0, fh = 0;

@@ -12525,6 +12525,16 @@ Android's codec does in a process of its own:
   first output that is of another format than the one told last, and
   `getOutputFormat(int)` is that output's own, as each picture keeps its own
   size until it is shown.
+- **A picture's time.** One released with `releaseOutputBuffer(int, long)` for
+  a SurfaceView's or a TextureView's surface is shown at that time, on a thread
+  of its own ("MediaCodec_show", `meglerShows`), and of several that are due
+  the newest, as Android's surface does it; a time that has passed, or is more
+  than a second away, is none. Players release up to 50 ms ahead, as their loop
+  comes round: shown at once, two pictures met in one turn of the screen and
+  the next had none. Whoever else reads a surface (an `ImageReader`, an app's
+  own OpenGL ES) gets each picture as it is released, and
+  `SurfaceTexture.getTimestamp` tells the time given with it, or the picture's
+  own, by which Media3's effects know their frames.
 - **A codec used again.** After `stop()` the codec is configured for its next
   stream and started, as Android's can be; it refused (`IllegalStateException`).
 
@@ -12708,7 +12718,14 @@ The tests:
     queued before anything is taken: the second's format comes after the
     first's last picture, and each output has its own;
   - "codec-configured-again": stopped, not started without a format,
-    configured, and all 24 pictures again.
+    configured, and all 24 pictures again;
+  - "codec-texture-time": the time of a picture in a SurfaceTexture an app
+    reads itself is the one it was released with, or the picture's own;
+  - "codec-at-its-time" (its result "codec-at-its-time-done", which the runner
+    waits for): six pictures released with times ahead for a SurfaceView's
+    surface: the calls return at once, each picture is shown at its time and
+    not before, of two that are due together the later one, and none after a
+    flush.
 - the shell's own decoders on a PC (`tools/build-tests.sh win`, as
   `mg_tests --codec-windows`: `core/tests/mg_codec_tests.c` over
   `player/CodecHost.cpp`, built into the test program with

@@ -4,7 +4,9 @@
     // TextureView showing the texture draws it and the listener hears of it on its handler. Drawn into a canvas of the
     // texture's first, it would be drawn twice and, on the graphics processor, read back once a picture.
     /** A frame that is a whole bitmap: the front buffer from now on. The producer does not write into it while it is. False when released or locked. */
-    public boolean meglerPostBitmap(Bitmap b) {
+    public boolean meglerPostBitmap(Bitmap b) { return meglerPostBitmap(b, 0); }
+    /** The same with the producer's own time for it (MediaCodec.releaseOutputBuffer's), which getTimestamp tells; 0: none, the time it came. */
+    public boolean meglerPostBitmap(Bitmap b, long when) {
         synchronized (mLock) {
             if (mReleased || mLocked || b == null) return false;
             if (mFrontCanvas != null) mFrontCanvas.meglerRelease();
@@ -15,6 +17,7 @@
             mBackCanvas = null;
             mThird = null;
             mTimestamp = meglerStamp();
+            mMeglerWhen = when;
         }
         android.view.View v = meglerView;
         if (v != null) v.postInvalidate();
@@ -50,7 +53,11 @@
      * window it composes (MediaCodec's pictures decoded on the graphics processor): the view is not drawn again for it, its
      * listener only told, as Android tells it of each frame.
      */
-    public void meglerGpuFrame(int id, int w, int h, boolean shown) {
+    public void meglerGpuFrame(int id, int w, int h, boolean shown) { meglerGpuFrame(id, w, h, shown, 0); }
+    /** The producer's own time for the newest frame, where it gave one (0: none). */
+    private volatile long mMeglerWhen;
+    public void meglerGpuFrame(int id, int w, int h, boolean shown, long when) {
+        mMeglerWhen = when;
         mMeglerGpuWidth = w;
         mMeglerGpuHeight = h;
         mMeglerGpuAt = System.nanoTime();
@@ -62,7 +69,7 @@
         if (l != null && hd != null) hd.post(() -> l.onFrameAvailable(this));
     }
     /** Whether the newest frame is the shell's, on the graphics processor, rather than a bitmap of this texture's (meglerFront). */
-    public boolean meglerGpuNewest() { return mMeglerGpuId != 0 && mMeglerGpuAt != 0 && mMeglerGpuAt >= getTimestamp(); }
+    public boolean meglerGpuNewest() { return mMeglerGpuId != 0 && mMeglerGpuAt != 0 && mMeglerGpuAt >= mTimestamp; }
     /** The size of the newest frame on the graphics processor (meglerGpuFrame's), 0 before the first. */
     public int meglerGpuWidth() { return mMeglerGpuWidth; }
     public int meglerGpuHeight() { return mMeglerGpuHeight; }
