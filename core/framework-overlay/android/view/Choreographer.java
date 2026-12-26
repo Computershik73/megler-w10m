@@ -33,7 +33,8 @@ public final class Choreographer {
     private long mLastFrameTimeNanos;
     private final Runnable mDoFrame = this::doFrame;
 
-    private Choreographer(Looper l) { mHandler = new Handler(l); for (int i = 0; i < 5; i++) mQueues[i] = new ArrayList<>(); }
+    /* (Its messages pass a barrier: ViewRoot's waits for the frame.) */
+    private Choreographer(Looper l) { mHandler = new Handler(l, null, true); for (int i = 0; i < 5; i++) mQueues[i] = new ArrayList<>(); }
     public static Choreographer getInstance() {
         Choreographer c = sThread.get();
         if (c == null) {

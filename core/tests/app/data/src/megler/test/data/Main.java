@@ -9394,6 +9394,10 @@ public class Main extends Activity {
             detail = said.toString();
             return good && detail.endsWith("; canvas: 5x3 16,32,48,255; canvas: 5x3 112,128,144,255 third=refused");
         });
+        step("message-queue", () -> {
+            detail = Posted.queue();
+            return ("[message 7, task, message 0]; [b, a, c]; barrier: true [passes] [behind] IllegalStateException; told=1,1").equals(detail);
+        });
         step("codec-no-surface", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau"), a = Stream.read(getAssets(), "aac.mgau");
             StringBuilder said = new StringBuilder();

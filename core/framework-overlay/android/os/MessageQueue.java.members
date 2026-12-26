@@ -16,7 +16,7 @@
         synchronized (this) {
             for (Message p = mMessages; p != null; p = p.next, n++) {
                 if (n >= max) continue;
-                b.append(n == 0 ? ": " : "; ").append(p.callback != null ? p.callback.getClass().getName()
+                b.append(n == 0 ? ": " : "; ").append(p.target == null ? "a barrier" : p.callback != null ? p.callback.getClass().getName()
                     : (p.target != null ? p.target.getClass().getName() + " " : "") + "what 0x" + Integer.toHexString(p.what))
                  .append(p.when <= now ? ", due " + (now - p.when) + " ms ago" : ", due in " + (p.when - now) + " ms");
             }

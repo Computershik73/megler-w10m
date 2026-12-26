@@ -3337,6 +3337,13 @@ no native code or has it for 32-bit ARM.
   the first. The natives app's NativeActivity is tapped in its middle and off
   it (a tap in the middle hides a swapped or mirrored axis) with the flag on, and
   the test checks the coordinates its library read and the flag's lines.
+- **The queue's own rules** are Android's: `removeCallbacks(null)` takes nothing
+  away. It took every message of the handler's to 0.1.0.989: an app calls it so for a task it may
+  not have made, as a page closes or a view goes, and a time-out or the next step of a loading that waited
+  in the same handler was gone. A null task is an empty message (Bluesky's video view posts
+  one as it is made, and could not be: report #312). What is put at the front goes before what was put there earlier.
+  `Looper.setMessageLogging`'s printer hears each message and its end. `MessageQueue.postSyncBarrier`,
+  which apps reach by reflection, holds back what is not asynchronous, as Android's does.
 - **Frames are the framework's business**: its `Choreographer` and `ViewRoot`
   draw when something was invalidated, into a bitmap the size of the screen,
   and call `Gfx.present`. That is `megler_window_host.present_pixels`: the
