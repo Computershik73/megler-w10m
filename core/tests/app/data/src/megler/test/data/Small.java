@@ -307,4 +307,29 @@ final class Small {
         f.delete();
         return said.toString();
     }
+
+    /** Clocks, an interrupted sleep, a handler's one messenger, the collector's figures. */
+    static String clocks() throws Exception {
+        final StringBuilder said = new StringBuilder();
+        final long cpu = android.os.SystemClock.currentThreadTimeMillis(), up = android.os.SystemClock.uptimeMillis();
+        android.os.SystemClock.sleep(300);
+        said.append(android.os.SystemClock.uptimeMillis() - up >= 300).append(' ').append(android.os.SystemClock.currentThreadTimeMillis() - cpu < 150);
+        final boolean[] slept = new boolean[2];
+        final Thread t = new Thread(() -> {
+            final long from = android.os.SystemClock.uptimeMillis();
+            android.os.SystemClock.sleep(300);
+            slept[0] = android.os.SystemClock.uptimeMillis() - from >= 300;
+            slept[1] = Thread.interrupted();
+        });
+        t.start();
+        Thread.sleep(50);
+        t.interrupt();
+        t.join();
+        said.append("; ").append(slept[0]).append(' ').append(slept[1]);
+        final Handler h = new Handler(Looper.getMainLooper());
+        final android.os.Messenger one = new android.os.Messenger(h), two = new android.os.Messenger(h);
+        said.append("; ").append(one.equals(two)).append(' ').append(one.getBinder() == two.getBinder()).append(' ').append(one.equals(new android.os.Messenger(new Handler(Looper.getMainLooper()))));
+        said.append("; ").append(Long.parseLong(android.os.Debug.getRuntimeStat("art.gc.gc-count")) >= 0).append(' ').append(android.os.Debug.getRuntimeStats().containsKey("art.gc.gc-time")).append(' ').append(android.os.Debug.threadCpuTimeNanos() > 0);
+        return said.toString();
+    }
 }

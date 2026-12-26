@@ -12,6 +12,8 @@ public class Handler {
      */
     final Looper mLooper;
     final MessageQueue mQueue;
+    /** Its messenger, made by the first that asks for one (Messenger.of). */
+    IBinder mMessenger;
     final Callback mCallback;
     final boolean mAsynchronous;
     public Handler() { this(Looper.myLooper() != null ? Looper.myLooper() : Looper.getMainLooper(), null); }

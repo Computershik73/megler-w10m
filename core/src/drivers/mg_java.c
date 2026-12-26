@@ -884,6 +884,7 @@ N(Native_displayRotation)
     c->ret.i = s.rotation & 3;
 }
 N(Native_uptimeNanos) { c->ret.j = (i64)mg_time_monotonic_ns(); }
+N(SystemClock_threadNanos) { c->ret.j = (i64)mg_thread_cpu_ns(NULL); }
 /* flag(name): a switch for trying something on the phone (mg_flag): a file of that name in the data folder's flags. */
 N(Native_flag) { c->ret.z = mg_flag_kept(text_of(c->args[0].l)); }
 N(Native_systemProperty)
@@ -2732,6 +2733,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "threadNiceOf", NULL, Native_threadNiceOf },
     { "megler/Native", "threadNiceGet", NULL, Native_threadNiceGet },
     { "megler/Native", "uptimeNanos", NULL, Native_uptimeNanos },
+    { "android/os/SystemClock", "nativeThreadNanos", "()J", SystemClock_threadNanos },
     { "megler/Native", "frameMark", NULL, Native_frameMark },
     { "megler/Native", "mainStarted", NULL, Native_mainStarted },
     { "megler/Native", "heapBound", NULL, Native_heapBound },

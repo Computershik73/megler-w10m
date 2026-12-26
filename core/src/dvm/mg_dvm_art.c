@@ -2181,6 +2181,29 @@ N(VMClassLoader_getBootClassPathEntries)
     c->ret.l = a;
 }
 
+/*
+ * The collector's figures, numbered as ART's (VMDebug's art.gc.*): 0 its collections, 1 their time in ms, 4 and 5 those that stopped the app --
+ * the same here, and the time they stopped it. The bytes (2, 3) and the rates (6, 7) are not counted.
+ */
+static mg_jobj *runtime_stat(int id)
+{
+    u64 n = 0, ns = 0;
+    char t[24];
+    mg_dvm_gc_totals(&n, &ns);
+    if (id == 6 || id == 7) return mg_dvm_new_string("0:0");
+    snprintf(t, sizeof(t), "%llu", (unsigned long long)(id == 0 || id == 4 ? n : id == 1 || id == 5 ? ns / 1000000u : 0));
+    return mg_dvm_new_string(t);
+}
+
+N(VMDebug_getRuntimeStatInternal) { c->ret.l = c->args[0].i >= 0 && c->args[0].i < 8 ? runtime_stat(c->args[0].i) : NULL; }
+N(VMDebug_getRuntimeStatsInternal)
+{
+    int i;
+    mg_jobj *a = mg_dvm_new_array("[Ljava/lang/String;", 8);
+    for (i = 0; a && i < 8; i++) a->u.oarr.v[i] = runtime_stat(i);
+    c->ret.l = a;
+}
+
 N(VMRuntime_classPath) { c->ret.l = mg_dvm_new_string("."); }
 N(VMRuntime_vmVersion) { c->ret.l = mg_dvm_new_string("2.1.0"); }
 N(VMRuntime_vmLibrary) { c->ret.l = mg_dvm_new_string("libart.so"); }
@@ -2914,6 +2937,8 @@ static const mg_jhle k_art[] = {
 
     { "dalvik/system/VMRuntime", "bootClassPath", NULL, VMRuntime_bootClassPath },
     { "dalvik/system/VMRuntime", "classPath", NULL, VMRuntime_classPath },
+    { "dalvik/system/VMDebug", "getRuntimeStatInternal", "(I)Ljava/lang/String;", VMDebug_getRuntimeStatInternal },
+    { "dalvik/system/VMDebug", "getRuntimeStatsInternal", "()[Ljava/lang/String;", VMDebug_getRuntimeStatsInternal },
     { "dalvik/system/VMRuntime", "vmVersion", NULL, VMRuntime_vmVersion },
     { "dalvik/system/VMRuntime", "vmLibrary", NULL, VMRuntime_vmLibrary },
     { "dalvik/system/VMRuntime", "vmInstructionSet", NULL, VMRuntime_instructionSet },

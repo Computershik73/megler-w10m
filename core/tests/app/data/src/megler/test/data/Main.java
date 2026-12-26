@@ -9435,6 +9435,10 @@ public class Main extends Activity {
             detail = Small.descriptorsRead(this);
             return "9 9 9 0 0".equals(detail);
         });
+        step("clocks", () -> {
+            detail = Small.clocks();
+            return "true true; true true; true true false; true true true".equals(detail);
+        });
         step("db-windows", () -> {
             detail = Databases.windows(this);
             return ("rows=6000 windowed=true right=true; too big: SQLiteBlobTooBigException: Row too big to fit into CursorWindow requiredPos=0, totalRows=1; "
