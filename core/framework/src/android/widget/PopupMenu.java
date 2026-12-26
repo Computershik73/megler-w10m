@@ -14,12 +14,12 @@ public class PopupMenu {
     private int mGravity;
     private final int mStyleAttr, mStyleRes;
     private boolean mIcons;
-    private ListPopupWindow mPopup;
+    private Shown mPopup;
     private OnMenuItemClickListener mMenuItemClickListener;
     private OnDismissListener mOnDismissListener;
     public PopupMenu(Context c, View anchor) { this(c, anchor, Gravity.NO_GRAVITY); }
     public PopupMenu(Context c, View anchor, int gravity) { this(c, anchor, gravity, android.R.attr.popupMenuStyle, 0); }
-    public PopupMenu(Context c, View anchor, int gravity, int popupStyleAttr, int popupStyleRes) { mContext = c; mAnchor = anchor; mGravity = gravity; mStyleAttr = popupStyleAttr; mStyleRes = popupStyleRes; mMenu = new megler.MenuImpl(c); }
+    public PopupMenu(Context c, View anchor, int gravity, int popupStyleAttr, int popupStyleRes) { mContext = c; mAnchor = anchor; mGravity = gravity; mStyleAttr = popupStyleAttr; mStyleRes = popupStyleRes; mMenu = new megler.MenuImpl(c).meglerHolder(this::picked, it -> { if (mPopup != null) mPopup.picked(it); }); }
     public void setGravity(int g) { mGravity = g; }
     public int getGravity() { return mGravity; }
     public View.OnTouchListener getDragToOpenListener() { return null; }
@@ -27,7 +27,12 @@ public class PopupMenu {
     public MenuInflater getMenuInflater() { return new MenuInflater(mContext); }
     public void inflate(int menuRes) { getMenuInflater().inflate(menuRes, mMenu); }
     public void setForceShowIcon(boolean f) { mIcons = f; }
-    public void show() { mPopup = show(mContext, mAnchor, mMenu, mGravity, mStyleAttr, mStyleRes, null, null, mIcons, item -> mMenuItemClickListener != null && mMenuItemClickListener.onMenuItemClick(item), () -> { if (mOnDismissListener != null) mOnDismissListener.onDismiss(this); }); }
+    public void show() {
+        if (mPopup != null && mPopup.isShowing()) return;
+        final Shown p = new Shown(mContext, mAnchor, mGravity, mStyleAttr, mStyleRes, null, mIcons, this::picked, () -> { if (mOnDismissListener != null) mOnDismissListener.onDismiss(this); });
+        mPopup = p.show(mMenu, null) ? p : null;
+    }
+    private boolean picked(MenuItem item) { return mMenuItemClickListener != null && mMenuItemClickListener.onMenuItemClick(item); }
     public void dismiss() { if (mPopup != null) mPopup.dismiss(); }
     public void setOnMenuItemClickListener(OnMenuItemClickListener l) { mMenuItemClickListener = l; }
     public void setOnDismissListener(OnDismissListener l) { mOnDismissListener = l; }
@@ -35,10 +40,10 @@ public class PopupMenu {
     private static final class Rows extends BaseAdapter {
         private final Context c;
         private final CharSequence title;
-        private final boolean icons;
+        private final boolean icons, groups;
         private final ArrayList<MenuItem> items = new ArrayList<>();
         Rows(Context c, megler.MenuImpl menu, CharSequence title, boolean icons) {
-            this.c = c; this.title = title; this.icons = icons;
+            this.c = c; this.title = title; this.icons = icons; groups = menu.meglerGroupDivider();
             for (int i = 0; i < menu.size(); i++) if (menu.getItem(i).isVisible()) items.add(menu.getItem(i));
         }
         MenuItem at(int i) { return title == null ? items.get(i) : i == 0 ? null : items.get(i - 1); }
@@ -47,9 +52,27 @@ public class PopupMenu {
         @Override public long getItemId(int i) { return at(i) == null ? 0 : at(i).getItemId(); }
         @Override public boolean areAllItemsEnabled() { return false; }
         @Override public boolean isEnabled(int i) { return at(i) != null && at(i).isEnabled(); }
+        /* (With a line over the first item of a group, where the menu is to have them.) */
         @Override public View getView(int i, View old, ViewGroup parent) {
+            final LinearLayout all = new LinearLayout(c);
+            all.setOrientation(LinearLayout.VERTICAL);
+            final ImageView line = new ImageView(c);
+            line.setId(megler.IR.id.group_divider);
+            final MenuItem it = at(i), before = i > 0 ? at(i - 1) : null;
+            line.setVisibility(groups && it != null && before != null && it.getGroupId() != before.getGroupId() ? View.VISIBLE : View.GONE);
+            if (line.getVisibility() == View.VISIBLE) {
+                final android.content.res.TypedArray a = c.obtainStyledAttributes(new int[] { android.R.attr.listDivider });
+                line.setImageDrawable(a.getDrawable(0));
+                a.recycle();
+                line.setScaleType(ImageView.ScaleType.FIT_XY);
+            }
+            all.addView(line, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, Math.max(1, (int) c.getResources().getDisplayMetrics().density)));
+            all.addView(row(it), new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, ViewGroup.LayoutParams.WRAP_CONTENT));
+            if (it != null) all.setContentDescription(it.getContentDescription());
+            return all;
+        }
+        private View row(MenuItem it) {
             final float d = c.getResources().getDisplayMetrics().density;
-            final MenuItem it = at(i);
             LinearLayout row = new LinearLayout(c);
             row.setOrientation(LinearLayout.HORIZONTAL);
             row.setGravity(Gravity.CENTER_VERTICAL);
@@ -109,36 +132,67 @@ public class PopupMenu {
             return Math.min(w, Math.max(m.widthPixels / 2, (int) (320 * m.density)));
         }
     }
-    /** Megler: a menu's visible items in a list popup by the anchor, as a bar's overflow menu (over its button in Material's style, under it in the older ones); a pick goes to onClick (then the item's own listener / intent). */
-    public static ListPopupWindow showMenu(Context c, View anchor, megler.MenuImpl menu, int gravity, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
-        return show(c, anchor, menu, gravity, android.R.attr.actionOverflowMenuStyle, 0, null, null, false, onClick, onDismiss);
+    /**
+     * Megler: a menu's list on the screen, by its anchor: a bar's overflow menu (over its button in Material's style, under it in the older ones), a popup, a context menu. A
+     * pick goes to `onClick` (then to the item's intent), and an item's own menu comes in the place of the list; `onDismiss` hears once that nothing is shown any more.
+     */
+    public static final class Shown {
+        private final Context c;
+        private final View anchor;
+        private final int gravity, styleAttr, styleRes;
+        private final int[] at;                 /* from the anchor's corner, for a menu that comes up where the finger was, with its title; else under the anchor */
+        private final boolean icons;
+        private final java.util.function.Predicate<MenuItem> onClick;
+        private final Runnable onDismiss;
+        private ListPopupWindow popup;
+        private boolean switching;
+        Shown(Context c, View anchor, int gravity, int styleAttr, int styleRes, int[] at, boolean icons, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
+            this.c = c; this.anchor = anchor; this.gravity = gravity; this.styleAttr = styleAttr; this.styleRes = styleRes; this.at = at; this.icons = icons; this.onClick = onClick; this.onDismiss = onDismiss;
+        }
+        /** False where there is nothing in the menu that is to be seen. */
+        boolean show(megler.MenuImpl menu, CharSequence title) {
+            final Rows rows = new Rows(c, menu, title, icons);
+            if (rows.items.isEmpty()) return false;
+            final ListPopupWindow p = new ListPopupWindow(c, null, styleAttr, styleRes);
+            p.setAdapter(rows);
+            p.setAnchorView(anchor);
+            p.setDropDownGravity(gravity);
+            p.setModal(true);
+            p.setContentWidth(rows.width());
+            if (at != null) { p.setOverlapAnchor(true); p.setHorizontalOffset(at[0]); p.setVerticalOffset(at[1]); }
+            /* (The one who has the menu hears of the pick before the menu goes, as Android's performItemAction has it, and of its going once: not as
+               an item's own menu comes in its place.) */
+            p.setOnItemClickListener((parent, view, pos, id) -> {
+                final MenuItem it = rows.at(pos);
+                if (it == null || !it.isEnabled()) return;
+                ((megler.MenuImpl.Item) it).meglerInvoke(onClick);
+                picked(it);
+            });
+            p.setOnDismissListener(() -> {
+                if (popup == p) popup = null;
+                if (!switching && onDismiss != null) onDismiss.run();
+            });
+            popup = p;
+            p.show();
+            return true;
+        }
+        /** An item was picked (none: the menu is to go): its own menu in the place of the list, or nothing any more. */
+        void picked(MenuItem it) {
+            final ListPopupWindow p = popup;
+            if (p == null) return;
+            if (it == null || !it.hasSubMenu()) { p.dismiss(); return; }
+            switching = true;
+            try { p.dismiss(); } finally { switching = false; }
+            if (!show((megler.MenuImpl) it.getSubMenu(), null) && onDismiss != null) onDismiss.run();
+        }
+        public void dismiss() { if (popup != null) popup.dismiss(); }
+        public boolean isShowing() { return popup != null && popup.isShowing(); }
+        public ListView getListView() { return isShowing() ? popup.getListView() : null; }
     }
-    /* `at`: from the anchor's corner, for a menu that comes up where the finger was, with its title; else under the anchor. */
-    private static ListPopupWindow show(Context c, View anchor, megler.MenuImpl menu, int gravity, int styleAttr, int styleRes, int[] at, CharSequence title, boolean icons,
-                                        java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
-        final Rows rows = new Rows(c, menu, title, icons);
-        if (rows.items.isEmpty()) return null;
-        final ListPopupWindow p = new ListPopupWindow(c, null, styleAttr, styleRes);
-        p.setAdapter(rows);
-        p.setAnchorView(anchor);
-        p.setDropDownGravity(gravity);
-        p.setModal(true);
-        p.setContentWidth(rows.width());
-        if (at != null) { p.setOverlapAnchor(true); p.setHorizontalOffset(at[0]); p.setVerticalOffset(at[1]); }
-        /* (The one who has the menu hears of the pick before the menu goes, as Android's performItemAction has it, and of its going once: not as
-           an item's own menu comes in its place.) */
-        final boolean[] on = { false };
-        p.setOnItemClickListener((parent, view, pos, id) -> {
-            final MenuItem it = rows.at(pos);
-            if (it == null || !it.isEnabled()) return;
-            on[0] = it.hasSubMenu();
-            ((megler.MenuImpl.Item) it).meglerInvoke(onClick);
-            p.dismiss();
-            if (on[0] && show(c, anchor, (megler.MenuImpl) it.getSubMenu(), gravity, styleAttr, styleRes, at, null, icons, onClick, onDismiss) == null && onDismiss != null) onDismiss.run();
-        });
-        p.setOnDismissListener(() -> { if (onDismiss != null && !on[0]) onDismiss.run(); });
-        p.show();
-        return p;
+    /** Megler: a menu's list, as a bar's overflow menu; null where nothing in it is to be seen. */
+    public static Shown showMenu(Context c, View anchor, megler.MenuImpl menu, int gravity, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
+        final Shown s = new Shown(c, anchor, gravity, android.R.attr.actionOverflowMenuStyle, 0, null, false, onClick, onDismiss);
+        return s.show(menu, null) ? s : null;
     }
     /**
      * Megler: a view's context menu where it was pressed, with its title, or in a dialog where that is not known, as Android's ContextMenuBuilder
@@ -146,8 +200,8 @@ public class PopupMenu {
      */
     public static Runnable showContextMenu(Context c, View of, megler.MenuImpl menu, float x, float y, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
         if (!Float.isNaN(x) && !Float.isNaN(y)) {
-            final ListPopupWindow p = show(c, of, menu, Gravity.NO_GRAVITY, android.R.attr.contextPopupMenuStyle, 0, new int[] { Math.round(x), Math.round(y) }, menu.meglerHeaderTitle(), false, onClick, onDismiss);
-            return p == null ? null : p::dismiss;
+            final Shown s = new Shown(c, of, Gravity.NO_GRAVITY, android.R.attr.contextPopupMenuStyle, 0, new int[] { Math.round(x), Math.round(y) }, false, onClick, onDismiss);
+            return s.show(menu, menu.meglerHeaderTitle()) ? s::dismiss : null;
         }
         final Rows rows = new Rows(c, menu, null, false);
         if (rows.items.isEmpty()) return null;
@@ -169,16 +223,7 @@ public class PopupMenu {
         d.show();
         return () -> { d.dismiss(); gone.run(); };
     }
-    /**
-     * Megler: an item picked, as Android's MenuBuilder.performItemAction: those who listen for it are asked in turn, and an item
-     * with a menu of its own then opens it.
-     */
-    static void pick(Context c, View anchor, MenuItem it, int gravity, java.util.function.Predicate<MenuItem> onClick, Runnable onDismiss) {
-        if (!it.isEnabled()) return;
-        ((megler.MenuImpl.Item) it).meglerInvoke(onClick);
-        if (it.hasSubMenu()) showMenu(c, anchor, (megler.MenuImpl) it.getSubMenu(), gravity, onClick, onDismiss);
-    }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
-    public android.widget.ListView getMenuListView() { return mPopup != null && mPopup.isShowing() ? mPopup.getListView() : null; }
+    public android.widget.ListView getMenuListView() { return mPopup != null ? mPopup.getListView() : null; }
     // ---- end of generated members
 }

@@ -659,22 +659,27 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void smoothScrollToPositionFromTop(int position, int offset, int duration) { towards(position, offset, INVALID_POSITION, duration); }
     private static final int NEAREST = Integer.MIN_VALUE;
     private Runnable mTowards, mAfterLayout;
-    private void towards(int position, int offset, int bound, int time) {
+    /* (A finger put down, or another place asked for: it goes on no more.) */
+    private void towardsNothing() {
         if (mTowards != null) { removeCallbacks(mTowards); mTowards = null; }
         mAfterLayout = null;
+    }
+    private void towards(int position, int offset, int bound, int time) {
+        towardsNothing();
         if (mAdapter == null) return;
         if (mDataChanged || isLayoutRequested()) { mAfterLayout = () -> towards(position, offset, bound, time); return; }
         if (getChildCount() == 0) return;
         final int to = Math.max(0, Math.min(mItemCount - 1, position)), seen = getChildCount(), last = mFirstPosition + seen - 1;
         final int near = bound != INVALID_POSITION ? to : to < mFirstPosition - 3 * seen ? to + 2 * seen : to > last + 3 * seen ? to - 3 * seen : to;
         if (near == to) { step(to, offset, bound, time); return; }
+        reportScrollStateChange(OnScrollListener.SCROLL_STATE_FLING);
         setSelectionFromTopMegler(near, 0);
         mAfterLayout = () -> towards(to, offset, bound, time);
     }
     private void step(int position, int offset, int bound, int time) {
         mTowards = null;
         final int count = getChildCount(), top = mListPadding.top, bottom = getHeight() - mListPadding.bottom;
-        if (count == 0 || mDataChanged) return;
+        if (count == 0 || mDataChanged) { arrived(); return; }
         final View row = getChildAt(position - mFirstPosition);
         /* (Not there yet: on by most of a screen, and look again.) */
         final int page = Math.max(1, (bottom - top) * 3 / 4);
@@ -682,10 +687,13 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
                  : row.getTop() < top ? row.getTop() - top : row.getBottom() > bottom ? Math.min(row.getBottom() - bottom, row.getTop() - top) : 0;
         final View kept = bound == INVALID_POSITION ? null : getChildAt(bound - mFirstPosition);
         if (kept != null) by = by > 0 ? Math.min(by, Math.max(0, kept.getTop() - top)) : Math.max(by, Math.min(0, kept.getBottom() - bottom));
-        if (by == 0) return;
-        if (row != null) smoothScrollBy(by, time);
-        else if (!trackMotionScroll(-by, -by)) postOnAnimation(mTowards = () -> step(position, offset, bound, time));
+        if (by == 0) { arrived(); return; }
+        if (row != null) { smoothScrollBy(by, time); return; }
+        /* (The whole way is one fling to who listens: a list that came to its row by these steps alone never said that it stands.) */
+        reportScrollStateChange(OnScrollListener.SCROLL_STATE_FLING);
+        if (trackMotionScroll(-by, -by)) arrived(); else postOnAnimation(mTowards = () -> step(position, offset, bound, time));
     }
+    private void arrived() { if (mLastScrollState == OnScrollListener.SCROLL_STATE_FLING) endFling(); }
     /* The next layout moves the list to a position, its row y pixels under the top. Until then the rows there keep the positions they show. */
     void setSelectionFromTopMegler(int position, int y) { if (mAdapter == null || position < 0) return; mSyncPosition = position; mSyncTop = y; mNeedSync = true; requestLayout(); }
     /* Where that row's top is to be, for the layout that does it: the first one's is the list's at the lowest. */
@@ -717,6 +725,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain(); else mVelocityTracker.clear();
             mVelocityTracker.addMovement(ev);
             mNestedYOffset = 0;
+            towardsNothing();
             startNestedScroll(SCROLL_AXIS_VERTICAL);
             if (touchMode == TOUCH_MODE_FLING) { endFling(); mTouchMode = TOUCH_MODE_SCROLL; return true; }
             int motionPosition = findMotionRow((int) mMotionY);

@@ -27,6 +27,14 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
     /** How items added without a word of it are shown (an action mode's: as actions where there is room). */
     public MenuImpl meglerDefaultShowAs(int a) { mDefaultShowAs = a; return this; }
     private void changed() { if (mOnChange != null) mOnChange.run(); }
+    /*
+     * Who has the menu and hears of a pick, whoever picks -- a finger, or the app (performIdentifierAction, a shortcut) --: an activity, a toolbar, a popup. And what
+     * becomes of the list it is shown in then: closed, or an item's own menu in its place. A menu within one is its holder's too.
+     */
+    private java.util.function.Predicate<MenuItem> mHolder;
+    private java.util.function.Consumer<MenuItem> mPicked;
+    public MenuImpl meglerHolder(java.util.function.Predicate<MenuItem> holder, java.util.function.Consumer<MenuItem> picked) { mHolder = holder; mPicked = picked; return this; }
+    private MenuImpl outer() { MenuImpl m = this; while (m.mParent != null) m = m.mParent.meglerMenu(); return m; }
     /** What the items added from now on are of, for a context menu's listeners (MenuItem.getMenuInfo): the row of a list. */
     public void meglerInfo(ContextMenu.ContextMenuInfo i) { mInfo = i; }
     public CharSequence meglerHeaderTitle() { return mHeader; }
@@ -36,7 +44,7 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
     public static MenuImpl viewOf(Context c, java.util.List<MenuItem> items) { MenuImpl m = new MenuImpl(c); for (MenuItem i : items) m.mItems.add((Item) i); return m; }
     public class Item implements MenuItem {
         int id, group, order; CharSequence title, condensed; Drawable icon; Intent intent; boolean checkable, checked, visible = true, enabled = true;
-        char numeric, alpha; OnMenuItemClickListener click; View actionView; ActionProvider provider; MenuImpl sub; int showAs; OnActionExpandListener expand;
+        char numeric, alpha; int numericModifiers = KeyEvent.META_CTRL_ON, alphaModifiers = KeyEvent.META_CTRL_ON; OnMenuItemClickListener click; View actionView; ActionProvider provider; MenuImpl sub; int showAs; OnActionExpandListener expand;
         Tint tint; CharSequence description, tooltip;
         ContextMenu.ContextMenuInfo info; boolean exclusive;
         private Tint tint() { if (tint == null) tint = new Tint(); return tint; }
@@ -47,14 +55,19 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
         private MenuItem iconTinted() { if (icon != null) icon = Tint.apply(tint, icon, icon.getState()); changed(); return this; }
         @Override public MenuItem setContentDescription(CharSequence d) { description = d; changed(); return this; } @Override public CharSequence getContentDescription() { return description; }
         @Override public MenuItem setTooltipText(CharSequence t) { tooltip = t; return this; } @Override public CharSequence getTooltipText() { return tooltip; }
+        MenuImpl meglerMenu() { return MenuImpl.this; }
         public SubMenu meglerSubMenu() { if (sub == null) { sub = new MenuImpl(mContext); sub.mParent = this; sub.mHeader = title; } return sub; }
         public int getItemId() { return id; } public int getGroupId() { return group; } public int getOrder() { return order; }
         public MenuItem setTitle(CharSequence t) { title = t; changed(); return this; } public MenuItem setTitle(int r) { return setTitle(mContext.getText(r)); } public CharSequence getTitle() { return title; }
         public MenuItem setTitleCondensed(CharSequence t) { condensed = t; return this; } public CharSequence getTitleCondensed() { return condensed != null ? condensed : title; }
         public MenuItem setIcon(Drawable d) { icon = d; return iconTinted(); } public MenuItem setIcon(int r) { return setIcon(r == 0 ? null : mContext.getDrawable(r)); } public Drawable getIcon() { return icon; }
         public MenuItem setIntent(Intent i) { intent = i; return this; } public Intent getIntent() { return intent; }
-        public MenuItem setShortcut(char n, char a) { numeric = n; alpha = a; return this; } public MenuItem setNumericShortcut(char c) { numeric = c; return this; } public char getNumericShortcut() { return numeric; }
-        public MenuItem setAlphabeticShortcut(char c) { alpha = c; return this; } public char getAlphabeticShortcut() { return alpha; }
+        public MenuItem setShortcut(char n, char a) { numeric = n; alpha = Character.toLowerCase(a); return this; }
+        public MenuItem setShortcut(char n, char a, int nm, int am) { setNumericShortcut(n, nm); return setAlphabeticShortcut(a, am); }
+        public MenuItem setNumericShortcut(char c) { numeric = c; return this; } public char getNumericShortcut() { return numeric; }
+        public MenuItem setNumericShortcut(char c, int m) { numeric = c; numericModifiers = KeyEvent.normalizeMetaState(m); return this; } public int getNumericModifiers() { return numericModifiers; }
+        public MenuItem setAlphabeticShortcut(char c) { alpha = Character.toLowerCase(c); return this; } public char getAlphabeticShortcut() { return alpha; }
+        public MenuItem setAlphabeticShortcut(char c, int m) { alpha = Character.toLowerCase(c); alphaModifiers = KeyEvent.normalizeMetaState(m); return this; } public int getAlphabeticModifiers() { return alphaModifiers; }
         public MenuItem setCheckable(boolean c) { checkable = c; return this; } public boolean isCheckable() { return checkable; }
         /** (Of a group of which one is checked at a time, this one: the others are not.) */
         public MenuItem setChecked(boolean c) {
@@ -89,7 +102,7 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
             }
             return provider != null && provider.onPerformDefaultAction();
         }
-        public boolean meglerInvoke() { return meglerInvoke(null); }
+        public boolean meglerInvoke() { return meglerInvoke(outer().mHolder); }
     }
     /* Where Android has the items of a category among the others: selected ones' alternatives, none, alternatives, secondary, containers, the system's. */
     private static final int[] CATEGORIES = { 1, 4, 5, 3, 2, 0 };
@@ -116,7 +129,21 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
     public SubMenu addSubMenu(int r) { return addInternal(0, 0, 0, mContext.getText(r)).meglerSubMenu(); }
     public SubMenu addSubMenu(int g, int id, int o, CharSequence t) { return addInternal(g, id, o, t).meglerSubMenu(); }
     public SubMenu addSubMenu(int g, int id, int o, int r) { return addInternal(g, id, o, mContext.getText(r)).meglerSubMenu(); }
-    public int addIntentOptions(int g, int id, int o, android.content.ComponentName c, Intent[] s, Intent i, int f, MenuItem[] out) { return 0; }
+    /** An item for each activity that can do it, as AOSP's MenuBuilder has it: each starts the intent there. */
+    public int addIntentOptions(int g, int id, int o, android.content.ComponentName c, Intent[] specifics, Intent i, int f, MenuItem[] out) {
+        final android.content.pm.PackageManager pm = mContext.getPackageManager();
+        final java.util.List<android.content.pm.ResolveInfo> l = pm.queryIntentActivityOptions(c, specifics, i, 0);
+        if ((f & FLAG_APPEND_TO_GROUP) == 0) removeGroup(g);
+        final int n = l == null ? 0 : l.size();
+        for (int k = 0; k < n; k++) {
+            final android.content.pm.ResolveInfo r = l.get(k);
+            final Intent start = new Intent(r.specificIndex < 0 ? i : specifics[r.specificIndex]);
+            start.setComponent(new android.content.ComponentName(r.activityInfo.applicationInfo.packageName, r.activityInfo.name));
+            final MenuItem item = add(g, id, o, r.loadLabel(pm)).setIcon(r.loadIcon(pm)).setIntent(start);
+            if (out != null && r.specificIndex >= 0) out[r.specificIndex] = item;
+        }
+        return n;
+    }
     /** (The first of that number alone, as Android's: many an item has none, which is 0.) */
     public void removeItem(int id) { for (int i = 0; i < mItems.size(); i++) if (mItems.get(i).id == id) { mItems.remove(i); changed(); return; } }
     public void removeGroup(int g) { for (int i = mItems.size() - 1; i >= 0; i--) if (mItems.get(i).group == g) mItems.remove(i); changed(); }
@@ -128,11 +155,44 @@ public class MenuImpl implements Menu, SubMenu, ContextMenu {
     public MenuItem findItem(int id) { for (Item i : mItems) { if (i.id == id) return i; if (i.sub != null) { MenuItem f = i.sub.findItem(id); if (f != null) return f; } } return null; }
     public int size() { return mItems.size(); }
     public MenuItem getItem(int i) { return mItems.get(i); }
-    public void close() {}
-    public boolean performShortcut(int k, KeyEvent e, int f) { return false; }
-    public boolean isShortcutKey(int k, KeyEvent e) { return false; }
-    public boolean performIdentifierAction(int id, int f) { MenuItem i = findItem(id); return i != null && ((Item) i).meglerInvoke(); }
-    public void setQwertyMode(boolean q) {}
+    public void close() { final MenuImpl o = outer(); if (o.mPicked != null) o.mPicked.accept(null); }
+    public boolean performShortcut(int k, KeyEvent e, int f) {
+        final Item i = shortcut(k, e);
+        final boolean done = i != null && picked(i, f);
+        if ((f & FLAG_ALWAYS_PERFORM_CLOSE) != 0) close();
+        return done;
+    }
+    public boolean isShortcutKey(int k, KeyEvent e) { return shortcut(k, e) != null; }
+    public boolean performIdentifierAction(int id, int f) { return picked((Item) findItem(id), f); }
+    private boolean picked(Item i, int f) {
+        if (i == null || !i.enabled) return false;
+        final boolean done = i.meglerInvoke();
+        final MenuImpl o = outer();
+        if (o.mPicked != null && (i.sub != null || (f & FLAG_PERFORM_NO_CLOSE) == 0)) o.mPicked.accept(i.sub != null ? i : null);
+        return done || i.sub != null;
+    }
+    /* The item a key is the shortcut of: letters, or numbers on a phone's keys, with the modifiers the item asks for (Ctrl where it says none). */
+    private boolean mQwerty, mGroupDivider;
+    public void setGroupDividerEnabled(boolean d) { mGroupDivider = d; changed(); }
+    public boolean meglerGroupDivider() { return outer().mGroupDivider; }
+    public void setQwertyMode(boolean q) { mQwerty = q; }
+    private Item shortcut(int key, KeyEvent e) {
+        final KeyCharacterMap.KeyData d = new KeyCharacterMap.KeyData();
+        if (!e.getKeyData(d) && key != KeyEvent.KEYCODE_DEL) return null;
+        final int state = KeyEvent.normalizeMetaState(e.getMetaState());
+        Item only = null;
+        int found = 0;
+        for (Item i : mItems) {
+            if (i.sub != null) { final Item s = ((MenuImpl) i.sub).shortcut(key, e); if (s != null) return s; }
+            final char c = mQwerty ? i.alpha : i.numeric;
+            final int wants = mQwerty ? i.alphaModifiers : i.numericModifiers;
+            if (c == 0 || !i.enabled || (state & SUPPORTED_MODIFIERS_MASK) != (wants & SUPPORTED_MODIFIERS_MASK)) continue;
+            if (c != d.meta[0] && c != d.meta[2] && !(mQwerty && c == '\b' && key == KeyEvent.KEYCODE_DEL)) continue;
+            only = i;
+            found++;
+        }
+        return only;
+    }
     public MenuImpl setHeaderTitle(int r) { return setHeaderTitle(mContext.getText(r)); }
     public MenuImpl setHeaderTitle(CharSequence t) { mHeader = t; mHeaderView = null; return this; }
     public MenuImpl setHeaderIcon(int r) { return setHeaderIcon(mContext.getDrawable(r)); }

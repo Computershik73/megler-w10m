@@ -776,4 +776,21 @@ public final class S {
     public static final int GridLayout_Layout_layout_columnSpan = 4;
     public static final int GridLayout_Layout_layout_rowWeight = 5;
     public static final int GridLayout_Layout_layout_columnWeight = 6;
+    public static final int[] SearchView = { 0x010100f2, 0x0101011f, 0x01010220, 0x01010264, 0x010102fa, 0x01010358, 0x01010481, 0x01010482, 0x01010483, 0x01010484, 0x01010485, 0x01010486, 0x01010487, 0x01010488, 0x010104d4, 0x01110022 /* defaultQueryHint, the platform's own */ };
+    public static final int SearchView_defaultQueryHint = 15;
+    public static final int SearchView_layout = 0;
+    public static final int SearchView_maxWidth = 1;
+    public static final int SearchView_inputType = 2;
+    public static final int SearchView_imeOptions = 3;
+    public static final int SearchView_iconifiedByDefault = 4;
+    public static final int SearchView_queryHint = 5;
+    public static final int SearchView_closeIcon = 6;
+    public static final int SearchView_goIcon = 7;
+    public static final int SearchView_searchIcon = 8;
+    public static final int SearchView_voiceIcon = 9;
+    public static final int SearchView_commitIcon = 10;
+    public static final int SearchView_suggestionRowLayout = 11;
+    public static final int SearchView_queryBackground = 12;
+    public static final int SearchView_submitBackground = 13;
+    public static final int SearchView_searchHintIcon = 14;
 }

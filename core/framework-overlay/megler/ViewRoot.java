@@ -552,6 +552,11 @@ public final class ViewRoot implements ViewParent {
         }
         return moved;
     }
+    /** The same from outside of any window (android.app.Instrumentation). */
+    public static void touchMode(boolean in) {
+        for (ViewRoot r : new ArrayList<>(sRoots)) { r.ensureTouchMode(in); return; }
+        sTouchMode = in;
+    }
     /* What cannot have the focus in the touch mode gives it to the group round it that can and is asked after what is in it (a list), or up. */
     private boolean enterTouchMode() {
         View f = mView.findFocus();
@@ -1010,27 +1015,36 @@ public final class ViewRoot implements ViewParent {
         for (ViewRoot r : roots) if (!r.mRemoved) r.performLayout();
         updateBars(roots);
         updateBrightness(roots);
-        boolean held = !roots.isEmpty();
-        for (ViewRoot r : roots) if (!r.mRemoved) { if (r.mObserver.dispatchOnPreDraw()) scheduleFrame(); else held = false; }
-        if (held && heldBack()) { Native.frameMark(3, 0); return; }
+        final long now = android.os.SystemClock.uptimeMillis();
+        boolean any = roots.isEmpty();
+        ArrayList<ViewRoot> shown = roots;
+        for (ViewRoot r : roots) {
+            if (r.mRemoved) continue;
+            final boolean waits = r.mObserver.dispatchOnPreDraw();
+            if (waits) scheduleFrame(); else r.mHeldSince = 0;
+            if (!waits || !r.heldBack(now)) { any = true; continue; }
+            if (r.mCame) continue;
+            if (shown == roots) shown = new ArrayList<>(roots);
+            shown.remove(r);
+        }
+        if (!any) { Native.frameMark(3, 0); return; }
         Native.frameMark(2, 0);
-        if (!held) sHeldSince = 0;
-        drawAll(roots);
-        for (ViewRoot r : roots) if (!r.mRemoved) r.mObserver.dispatchOnDraw();
+        drawAll(shown);
+        for (ViewRoot r : shown) if (!r.mRemoved) r.mObserver.dispatchOnDraw();
         Native.frameMark(3, sRedrawn);
     }
 
     /*
-     * An OnPreDrawListener that says false holds the frame back, as on Android: what was seen last stays -- as an app starts, its splash, which androidx's
-     * SplashScreen.setKeepOnScreenCondition keeps so until the app has something to show; it was seen half made. All windows are one picture here: only
-     * when every one of them says so. And for five seconds at the most: what it waits for may be what this phone has not.
+     * An OnPreDrawListener that says false holds its window's frame back, as on Android: what was seen last stays -- as an app starts, its splash, which
+     * androidx's SplashScreen.setKeepOnScreenCondition keeps so until the app has something to show; it was seen half made. All windows are one picture
+     * here: it is not drawn when every one of them says so, and one that was never seen is left out of it (a menu that is moved to where it fits once
+     * its size is known). And for ten seconds at the most: what it waits for may be what this phone has not.
      */
-    private static long sHeldSince;
-    private static boolean heldBack() {
-        final long now = android.os.SystemClock.uptimeMillis();
-        if (sHeldSince == 0) sHeldSince = now;
-        if (now - sHeldSince < 5000) return true;
-        if (now - sHeldSince < 6000) android.util.Log.w("Megler", "views: the app holds its picture back for 5 s (OnPreDrawListener): drawn all the same");
+    private long mHeldSince;
+    private boolean heldBack(long now) {
+        if (mHeldSince == 0) mHeldSince = now;
+        if (now - mHeldSince < 10000) return true;
+        if (now - mHeldSince < 11000) android.util.Log.w("Megler", "views: the app holds its picture back for 10 s (OnPreDrawListener): drawn all the same");
         return false;
     }
     // ---- a window's coming and going

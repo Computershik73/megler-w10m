@@ -186,7 +186,7 @@ public class Toolbar extends ViewGroup {
     /* (Shown once it has an icon, as Android's Toolbar puts its navigation button in only then: a content description or a click
        listener alone left an empty button before the title -- Android's Settings' toolbars name their description in XML.) */
     private void ensureNavButton() { if (mNavButton == null) { mNavButton = iconButton(); mNavButton.clearColorFilter(); mNavButton.setVisibility(GONE); addSystemView(mNavButton); } }
-    public Menu getMenu() { if (mMenu == null) { mMenu = new megler.MenuImpl(getContext()); mMenu.meglerOnChange(this::menuChanged); } return mMenu; }
+    public Menu getMenu() { if (mMenu == null) { mMenu = new megler.MenuImpl(getContext()).meglerHolder(this::onItem, this::picked); mMenu.meglerOnChange(this::menuChanged); } return mMenu; }
     /* A change of the menu's items is on the bar with the main thread's next turn, however many there were. */
     private boolean mMenuPosted;
     private void menuChanged() { if (!mMenuPosted) { mMenuPosted = true; post(() -> { mMenuPosted = false; meglerMenuChanged(); }); } }
@@ -208,7 +208,14 @@ public class Toolbar extends ViewGroup {
     public int getContentInsetEndWithActions() { return mContentInsetEnd; } public void setContentInsetEndWithActions(int i) {}
     public int getCurrentContentInsetStart() { return mContentInsetStart; } public int getCurrentContentInsetEnd() { return mContentInsetEnd; }
     public int getCurrentContentInsetLeft() { return mContentInsetStart; } public int getCurrentContentInsetRight() { return mContentInsetEnd; }
-    private ListPopupWindow mOverflowPopup;
+    private PopupMenu.Shown mOverflowPopup;
+    /* An item was picked, by a finger or by the app: the open list goes, or the item's own menu comes in its place, else by its button. */
+    private void picked(MenuItem it) {
+        if (isOverflowMenuShowing()) { mOverflowPopup.picked(it); return; }
+        if (it == null || !it.hasSubMenu()) return;
+        final int at = mShown.indexOf(it);
+        mOverflowPopup = PopupMenu.showMenu(popupContext(), at >= 0 ? mMenuView.getChildAt(at) : mOverflow != null ? mOverflow : this, (megler.MenuImpl) it.getSubMenu(), Gravity.END, this::onItem, null);
+    }
     private boolean onItem(MenuItem it) {
         if (mOnMenuItemClickListener != null && mOnMenuItemClickListener.onMenuItemClick(it)) return true;
         return false;
@@ -255,7 +262,7 @@ public class Toolbar extends ViewGroup {
                 else {
                     if (as.get(i) == ImageButton.class) v = iconButton();
                     else { Button b = new Button(getContext(), null, 0); b.setBackground(null); b.setTextColor(foreground()); b.setAllCaps(true); b.setPadding((int) (12 * mD), 0, (int) (12 * mD), 0); b.setMinHeight((int) (48 * mD)); b.setMinimumHeight((int) (48 * mD)); b.setGravity(Gravity.CENTER); v = b; }
-                    v.setOnClickListener(x -> PopupMenu.pick(popupContext(), x, it, Gravity.END, this::onItem, null));
+                    v.setOnClickListener(x -> { if (it.isEnabled()) { ((megler.MenuImpl.Item) it).meglerInvoke(this::onItem); picked(it); } });
                 }
                 mMenuView.addView(v, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT));
             }
