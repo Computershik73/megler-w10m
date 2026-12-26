@@ -7001,6 +7001,24 @@ patch('runtime/oat_file_assistant.cc', [
 ''', 'replace'),
 ])
 
+# An image of classes named by a list (--image-classes, tools/android9-art-image.sh). A class that an earlier DEX file of the boot class path has too -- Megler's
+# libcore overlay is ahead of Android's files -- is that file's: the later one's methods of the same name are none of the image's, and the writer ended on
+# the first that the overlay's class has not (Duration.toSeconds of core-oj.jar).
+patch('dex2oat/linker/oat_writer.cc', [
+    ('imageclassof', '''    return writer_->GetCompilerDriver()->IsImageClass(class_descriptor);
+''', '''    if (!writer_->GetCompilerDriver()->IsImageClass(class_descriptor)) {
+      return false;
+    }
+    // MEGLER: imageclassof -- the class of that name is this DEX file's, not an earlier one's.
+    Thread* self = Thread::Current();
+    ObjPtr<mirror::Class> klass = class_linker_->LookupResolvedType(
+        dex_file_->GetClassDef(class_def_index_).class_idx_,
+        class_linker_->FindDexCache(self, *dex_file_),
+        class_loader_);
+    return klass == nullptr || &klass->GetDexFile() == dex_file_;
+''', 'replace'),
+])
+
 
 write_patched()
 write_rules()

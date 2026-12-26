@@ -18,6 +18,8 @@
 #   MEGLER_QEMU_CPU     cortex-a7
 #   MEGLER_DEX2OAT_JOBS dex2oat's threads (4)
 #   MEGLER_DEX2OAT_FILTER  its compiler filter (speed)
+#   MEGLER_BOOT_CLASSES the classes the boot image holds ready made, a file of names (tools/android9-art/boot-classes.txt, which says
+#                       what they are for); none: those the runtime itself is made of alone, as before 2026-12-27
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -33,6 +35,7 @@ die() { echo "android9-art-image: $*" >&2; exit 1; }
 [ -f "$A9/root-art/framework/core-oj.jar" ] || die "no $A9/root-art/framework/core-oj.jar: run tools/android9-art-run.sh once"
 w() { echo "/mnt/$(echo "${1:1:1}" | tr A-Z a-z)${1:2}"; }
 R="$(w "$ROOT")"
+OUT="$WB/art-image"
 
 BOOT=(/system/framework/megler-libcore.dex /system/framework/art/megler-art-boot.jar)
 for j in core-oj core-libart conscrypt okhttp bouncycastle apache-xml; do BOOT+=("/system/framework/art/$j.jar"); done
@@ -42,6 +45,15 @@ ARGS="$ARGS --image=/data/arm/boot.art --oat-file=/data/arm/boot.oat --oat-locat
 ARGS="$ARGS --instruction-set=arm --instruction-set-variant=cortex-a7 --instruction-set-features=default"
 ARGS="$ARGS --base=0x50000000 --compiler-filter=$FILTER -j$JOBS --no-generate-debug-info --no-generate-mini-debug-info"
 ARGS="$ARGS --avoid-storing-invocation --runtime-arg -Xms64m --runtime-arg -Xmx512m ${MEGLER_DEX2OAT_EXTRA:-}"
+CLASSES="${MEGLER_BOOT_CLASSES:-$ROOT/tools/android9-art/boot-classes.txt}"
+CLASSES_COPY=true
+if [ "$CLASSES" = none ]; then CLASSES=/dev/null
+else
+  [ -f "$CLASSES" ] || die "no $CLASSES (MEGLER_BOOT_CLASSES)"
+  CLASSES="$(cd "$(dirname "$CLASSES")" && pwd)/$(basename "$CLASSES")"
+  CLASSES_COPY="cp '$(w "$CLASSES")' $OUT/boot-classes.txt"
+  ARGS="$ARGS --image-classes=/data/boot-classes.txt"
+fi
 
 # Then Megler's framework, which ART runs from the system class path as /system/megler-art/<name> (mg_artvm.c,
 # mg_artvm_add_path), compiled against that image: an odex and a vdex for each of its DEX files, for that path, which
@@ -61,12 +73,11 @@ FARGS="$FARGS --no-generate-debug-info --no-generate-mini-debug-info --avoid-sto
 FARGS="$FARGS --runtime-arg -Xbootclasspath:$BOOTCP --runtime-arg -Xbootclasspath-locations:$BOOTCP"
 FARGS="$FARGS --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xmx512m ${MEGLER_DEX2OAT_EXTRA:-}"
 
-OUT="$WB/art-image"
 # Made again only when what it is made from changed: the boot image from ART's libraries, the boot class path and the
 # arguments (image/arm/.inputs); the framework's odex from those and the framework's DEX (image/oat/arm/.inputs). An
 # image made again from the same files is another file all the same (its times, its layout), and every app compiled
 # against the old one would be compiled again at the next update of Megler's (artvm/mg_artvm.c, boot.id).
-BOOT_INPUTS=$( (cat "$A9/lib-art/"*.so "$A9/root-art/framework/"*.jar "$A9/root/framework/megler-libcore.dex"; echo "$ARGS $CPU") | sha256sum | cut -c1-64)
+BOOT_INPUTS=$( (cat "$A9/lib-art/"*.so "$A9/root-art/framework/"*.jar "$A9/root/framework/megler-libcore.dex" "$CLASSES"; echo "$ARGS $CPU") | sha256sum | cut -c1-64)
 FRAMEWORK_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex; echo "$FARGS $FRAMEWORK") | sha256sum | cut -c1-64)
 BOOT_SAME=0
 if [ -f "$A9/image/arm/boot.oat" ] && [ "$(cat "$A9/image/arm/.inputs" 2>/dev/null)" = "$BOOT_INPUTS" ]; then
@@ -83,6 +94,7 @@ MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
   cp -u '$R/$A9/root/framework/megler-libcore.dex' $WB/android-root/framework/
   cp -u '$R/$A9/root/framework/'megler-framework*.dex $WB/android-root/framework/
   rm -rf $OUT && mkdir -p $OUT/arm
+  $CLASSES_COPY
   cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
       $WB/android-root $OUT $ARGS
   ls -la $OUT/arm

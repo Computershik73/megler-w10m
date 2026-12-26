@@ -957,6 +957,18 @@ An idea left: the framework's classes made, not only verified, as Android's zygo
 linker had 8% of Via's start. It would need both DEX files in one OAT file, and would cost each app the memory of the classes it never
 asks for, unless a profile names those most apps do.
 
+**The boot class path's classes ready made (2026-12-27, branch bb10-1226).** The boot image was made without a list of classes, and dex2oat
+then puts none in but the few the runtime itself is made of (1.6 MB of `boot.art`): each app made the others again at each of its starts. Of
+the 3,428 classes Play Store makes up to its first frame (the flag `art-verbose-class`) 1,040 were the boot class path's, of Settings' 2,962
+in all 1,000; and an app's own image can hold no class below one that is not in the boot image. `tools/android9-art/boot-classes.txt` names
+2,896 now: Android 9's own `preloaded-classes` as far as they are there, and what else those two apps make where nothing runs as it is
+initialized (dex2oat runs an initializer as it makes the image, and what it found stays: the file says which class showed it). `boot.art` is
+3.7 MB, of which an app's own memory is what it writes into. Up to Play Store's first frame 44 are left of the 1,040, and Megler's key
+store step takes 60 ms under qemu for 110. The boot image being another, everything compiled against it is compiled again once.
+
+What a start makes then: of Play Store's 2,318 classes 1,218 are its own (1,034 in no profile of its APK's: see the next paragraph) and 855
+the framework's, which the idea above is about.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
