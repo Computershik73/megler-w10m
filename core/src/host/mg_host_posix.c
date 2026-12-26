@@ -1455,6 +1455,9 @@ struct mg_thread {
      */
     mg_thread_regs regs;
     volatile i32 go_on, stopped;
+    /* How many hold it stopped now, and the lock its stops are begun and ended under (stops_lock). */
+    i32 holders;
+    volatile i32 stops_locked;
     /*
      * For the processor's profile (mg_thread_each): its name, its place in the list of the threads mg_thread_start started,
      * how deep it is in the layer's waits now (written by the thread alone), and the profile's word.
@@ -2136,6 +2139,20 @@ static void flag_wait(mg_thread *t, int want)
 #endif
 }
 
+/*
+ * Several may stop one thread at once: the collector, the main thread's sampler, a stop for a tracer that reads its registers.
+ * The first stops it and the last lets it go on, as Windows counts its stops (SuspendThread). They shared the two flags
+ * without a word to each other: the go-on of one's was taken for the other's, and the thread ran on under the second's hands,
+ * or had left its handler again before the second looked, which then waited for a thread that was not to come -- the
+ * collector until its watch gave the stop up after five seconds, the agent of a traced process for ever (the test app forks,
+ * under qemu-arm: a copy that attached to its parent was never told of the parent's stop).
+ */
+static void stops_lock(mg_thread *t)
+{
+    while (mg_atomic_cas(&t->stops_locked, 0, 1) != 0) mg_thread_yield();
+}
+static void stops_unlock(mg_thread *t) { mg_atomic_xchg(&t->stops_locked, 0); }
+
 bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
     memset(out, 0, sizeof(*out));
@@ -2143,24 +2160,35 @@ bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
     u64 from;
     pthread_once(&g_suspend_once, suspend_setup);
     from = mg_time_monotonic_ns();
-    t->go_on = 0;
-    if (thread_signal(t, SUSPEND_SIGNAL) != 0) return false;
-    /* (An interlocked read: the registers were saved before the flag was set.) */
-    flag_wait(t, 1);
+    stops_lock(t);
+    if (!t->holders) {
+        t->go_on = 0;
+        if (thread_signal(t, SUSPEND_SIGNAL) != 0) {
+            stops_unlock(t);
+            return false;
+        }
+        /* (An interlocked read: the registers were saved before the flag was set.) */
+        flag_wait(t, 1);
+        t->stop_from = from;
+        mg_atomic_add(&t->stops, 1);
+    }
+    t->holders++;
     *out = t->regs;
+    stops_unlock(t);
     out->kernel = -1;
-    t->stop_from = from;
-    mg_atomic_add(&t->stops, 1);
     return true;
 }
 
 void mg_thread_resume(mg_thread *t)
 {
     if (!t || t->gone) return;
-    if (t->stop_from) t->stopped_ns += mg_time_monotonic_ns() - t->stop_from;
-    mg_atomic_xchg(&t->go_on, 1);
-    if (thread_signal(t, RESUME_SIGNAL) != 0) return;
-    flag_wait(t, 0);
+    stops_lock(t);
+    if (t->holders > 0 && --t->holders == 0) {
+        if (t->stop_from) t->stopped_ns += mg_time_monotonic_ns() - t->stop_from;
+        mg_atomic_xchg(&t->go_on, 1);
+        if (thread_signal(t, RESUME_SIGNAL) == 0) flag_wait(t, 0);
+    }
+    stops_unlock(t);
 }
 
 #if defined(__QNXNTO__)
@@ -7527,6 +7555,9 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
         if (t) {
             t->t = pthread_self();
             thread_note(t);
+            /* (One of the parent's may have been about to stop it.) */
+            t->holders = 0;
+            t->stops_locked = 0;
         }
         return 0;
     }
