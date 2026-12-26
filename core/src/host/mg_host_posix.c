@@ -7325,25 +7325,119 @@ int mg_host_d3d11_feature_level(void *device)
 
 int mg_host_d3d11_hardware_level(void) { return 0; }
 
+#if defined(__QNXNTO__)
+/*
+ * Random numbers, on QNX: ChaCha20 (RFC 8439's block function) run by a key of the system's, 512 bytes at a time, of which the first 32 are the
+ * next key and what is given out is erased as it is -- as OpenBSD's arc4random gives them. The system's own are a message to a process of
+ * its, 7 ms each while an app starts, and Android's BoringSSL asks for some in each of its calls. The key takes in 32 bytes of the
+ * system's anew after every megabyte and in a copy of the process.
+ */
+void mg_chacha20_block(const u32 in[16], u8 out[64])
+{
+    u32 x[16];
+    int i;
+#define ROTL(v, n) ((v) << (n) | (v) >> (32 - (n)))
+#define QUARTER(a, b, c, d) \
+    x[a] += x[b], x[d] = ROTL(x[d] ^ x[a], 16), x[c] += x[d], x[b] = ROTL(x[b] ^ x[c], 12), x[a] += x[b], x[d] = ROTL(x[d] ^ x[a], 8), x[c] += x[d], x[b] = ROTL(x[b] ^ x[c], 7)
+    memcpy(x, in, sizeof(x));
+    for (i = 0; i < 10; i++) {
+        QUARTER(0, 4, 8, 12);
+        QUARTER(1, 5, 9, 13);
+        QUARTER(2, 6, 10, 14);
+        QUARTER(3, 7, 11, 15);
+        QUARTER(0, 5, 10, 15);
+        QUARTER(1, 6, 11, 12);
+        QUARTER(2, 7, 8, 13);
+        QUARTER(3, 4, 9, 14);
+    }
+    for (i = 0; i < 16; i++) {
+        const u32 v = x[i] + in[i];
+        out[4 * i] = (u8)v, out[4 * i + 1] = (u8)(v >> 8), out[4 * i + 2] = (u8)(v >> 16), out[4 * i + 3] = (u8)(v >> 24);
+    }
+#undef QUARTER
+#undef ROTL
+}
+
+static pthread_mutex_t g_random_lock = PTHREAD_MUTEX_INITIALIZER;
+static bool system_random(u8 *buf, size_t n);
+static bool own_random(u8 *buf, size_t n)
+{
+    enum { BLOCKS = 8, SIZE = 64 * BLOCKS, KEY = 32, SEED_EVERY = 1 << 20 };
+    static u32 state[16] = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574 };
+    static u8 pool[SIZE];
+    static size_t left, since;
+    static u32 of_copy;
+    static bool seeded;
+    bool ok = true;
+    int i;
+    pthread_mutex_lock(&g_random_lock);
+    while (n && ok) {
+        if (!seeded || since >= SEED_EVERY || of_copy != g_copies) {
+            u8 seed[KEY];
+            ok = system_random(seed, sizeof(seed));
+            if (!ok) break;
+            for (i = 0; i < KEY; i++) state[4 + i / 4] ^= (u32)seed[i] << (8 * (i % 4));
+            memset(seed, 0, sizeof(seed));
+            left = since = 0;
+            of_copy = g_copies;
+            seeded = true;
+        }
+        if (!left) {
+            for (i = 0; i < BLOCKS; i++) {
+                mg_chacha20_block(state, pool + 64 * i);
+                if (!++state[12]) state[13]++;
+            }
+            for (i = 0; i < KEY / 4; i++) memcpy(&state[4 + i], pool + 4 * i, 4);
+            memset(pool, 0, KEY);
+            left = SIZE - KEY;
+        }
+        {
+            const size_t take = n < left ? n : left;
+            u8 *from = pool + SIZE - left;
+            memcpy(buf, from, take);
+            memset(from, 0, take);
+            buf += take;
+            n -= take;
+            left -= take;
+            since += take;
+        }
+    }
+    pthread_mutex_unlock(&g_random_lock);
+    return ok;
+}
+#endif
+
 /* (Open once and for good: an open costs an app of BlackBerry 10 half a millisecond to thirty, and Play Store's start asked for 73.) */
 static int g_random_fd = -1;
 static pthread_once_t g_random_once = PTHREAD_ONCE_INIT;
 static void random_open(void) { g_random_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC); }
 
-void mg_random(void *buf, size_t n)
+/* As much of it as the system gives: how much. */
+static size_t system_random_part(u8 *buf, size_t n)
 {
     size_t got = 0;
     int fd;
     pthread_once(&g_random_once, random_open);
     fd = g_random_fd;
-    if (fd >= 0) {
-        while (got < n) {
-            ssize_t r = read(fd, (u8 *)buf + got, n - got);
-            if (r < 0 && errno == EINTR) continue;
-            if (r <= 0) break;
-            got += (size_t)r;
-        }
+    while (fd >= 0 && got < n) {
+        ssize_t r = read(fd, buf + got, n - got);
+        if (r < 0 && errno == EINTR) continue;
+        if (r <= 0) break;
+        got += (size_t)r;
     }
+    return got;
+}
+#if defined(__QNXNTO__)
+static bool system_random(u8 *buf, size_t n) { return system_random_part(buf, n) == n; }
+#endif
+
+void mg_random(void *buf, size_t n)
+{
+    size_t got;
+#if defined(__QNXNTO__)
+    if (own_random((u8 *)buf, n)) return;
+#endif
+    got = system_random_part((u8 *)buf, n);
     for (; got < n; got++) ((u8 *)buf)[got] = (u8)rand();
 }
 
@@ -7517,7 +7611,7 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
 static pthread_mutex_t *host_lock_at(int i)
 {
     static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
-                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock };
+                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
     if (i < AHEAD_LOCKS) return &g_ahead_lock[i];

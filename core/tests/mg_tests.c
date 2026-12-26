@@ -2375,6 +2375,58 @@ static void small_reads(const char *scratch)
     free(is);
     free(got);
 }
+/*
+ * Random numbers: on BlackBerry 10 the core's own generator run by the system's key (host/mg_host_posix.c, own_random). Its block is RFC
+ * 8439's (2.3.2), what it gives is not what it gave, and a copy of the process gives others than its parent.
+ */
+#if defined(__QNXNTO__)
+extern void mg_chacha20_block(const u32 in[16], u8 out[64]);
+#endif
+static void test_random(const char *scratch)
+{
+    u8 a[600], b[600];
+    u32 i, ones = 0;
+    say("random numbers");
+#if defined(__QNXNTO__)
+    {
+        static const u8 is[64] = { 0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0,
+                                   0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4, 0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2, 0xd7, 0x05,
+                                   0xd9, 0x8b, 0x02, 0xa2, 0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9, 0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e };
+        u32 in[16] = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x09000000, 0x4a000000, 0 };
+        u8 out[64];
+        for (i = 0; i < 32; i++) in[4 + i / 4] |= i << (8 * (i % 4));
+        mg_chacha20_block(in, out);
+        CHECK(!memcmp(out, is, 64));
+    }
+#endif
+    mg_random(a, sizeof(a));
+    mg_random(b, sizeof(b));
+    CHECK(memcmp(a, b, sizeof(a)) != 0);
+    for (i = 0; i < 8 * sizeof(a); i++) ones += (a[i / 8] >> (i % 8) & 1) + (b[i / 8] >> (i % 8) & 1);
+    /* (9600 bits: 4800 of them, give or take six times 49.) */
+    CHECK(ones > 4500 && ones < 5100);
+    if (!g_package_selftest && !MG_HOST_WINDOWS) {
+        char *path = mg_sprintf("%s/random.bin", scratch);
+        mg_hproc child = 0;
+        u32 id = 0;
+        char why[200];
+        int code = -1, made = mg_host_fork(&child, &id, why, sizeof(why));
+        size_t n = 0;
+        u8 *its;
+        if (made == 0) {
+            mg_random(b, 32);
+            mg_host_exit_now((mg_file_write_all(path, b, 32) ? 7 : 9) << 8);
+        }
+        mg_random(a, 32);
+        CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+        if (made == 1) mg_hproc_close(child);
+        its = (u8 *)mg_file_read_all(path, &n);
+        CHECK(its && n == 32 && memcmp(its, a, 32) != 0);
+        free(its);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+}
 
 static void test_small_reads(const char *scratch)
 {
@@ -20835,6 +20887,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("small_reads", test_small_reads(scratch));
+    GROUP("random", test_random(scratch));
     GROUP("apps_read", test_apps_read(scratch));
     GROUP("file_views", test_file_views(scratch));
     GROUP("lock_holders", test_lock_holders());
