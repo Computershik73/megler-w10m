@@ -515,8 +515,6 @@ public class ListView extends AbsListView {
     public android.graphics.drawable.Drawable getOverscrollFooter() { return null; }
     public android.graphics.drawable.Drawable getOverscrollHeader() { return null; }
     public void onInitializeAccessibilityNodeInfoForItem(android.view.View p0, int p1, android.view.accessibility.AccessibilityNodeInfo p2) {}
-    public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}
-    public boolean performAccessibilityActionInternal(int p0, android.os.Bundle p1) { return false; }
     protected boolean recycleOnMeasure() { return false; }
     public void setSelectionAfterHeaderView() {}
     protected android.widget.HeaderViewListAdapter wrapHeaderListAdapterInternal(java.util.ArrayList p0, java.util.ArrayList p1, android.widget.ListAdapter p2) { return null; }

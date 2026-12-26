@@ -2142,6 +2142,16 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (ss.selStart >= 0 && mText instanceof Spannable) Selection.setSelection((Spannable) mText, Math.min(ss.selStart, mText.length()), Math.min(ss.selEnd, mText.length()));
     }
     @Override public CharSequence getAccessibilityClassName() { return TextView.class.getName(); }
+    @Override public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo i) {
+        super.onInitializeAccessibilityNodeInfoInternal(i);
+        i.setPassword(getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod);
+        i.setText(android.text.TextUtils.isEmpty(getText()) ? getHint() : getTransformed());
+    }
+    @Override public void onPopulateAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent e) {
+        super.onPopulateAccessibilityEventInternal(e);
+        final CharSequence t = android.text.TextUtils.isEmpty(getText()) ? getHint() : getTransformed();
+        if (!android.text.TextUtils.isEmpty(t) && e.getText() != null) e.getText().add(t);
+    }
     public static int getTextColor(Context c, TypedArray a, int def) { return def; }
     public void setRawTextSizeMegler(float s) { setRawTextSize(s); }
     public void clearComposingText() { if (mText instanceof Spannable) android.view.inputmethod.BaseInputConnection.removeComposingSpans((Spannable) mText); }
@@ -2238,18 +2248,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void onCommitCompletion(android.view.inputmethod.CompletionInfo p0) {}
     public void onCommitCorrection(android.view.inputmethod.CorrectionInfo p0) {}
     public void onCreateViewTranslationRequest(int[] p0, java.util.function.Consumer p1) {}
-    public void onInitializeAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
-    public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}
     public void onInputConnectionClosedInternal() {}
     public void onInputConnectionOpenedInternal(android.view.inputmethod.InputConnection p0, android.view.inputmethod.EditorInfo p1, android.os.Handler p2) {}
     public void onPerformSpellCheck() {}
-    public void onPopulateAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     protected void onProvideStructure(android.view.ViewStructure p0, int p1, int p2) {}
     public void onRequestCursorUpdatesInternal(int p0, int p1) {}
     public void onResolveDrawables(int p0) {}
     public void onScreenStateChanged(int p0) {}
     public int originalToTransformed(int p0, int p1) { return 0; }
-    public boolean performAccessibilityActionInternal(int p0, android.os.Bundle p1) { return false; }
     public int performHandwritingDeleteGesture(android.view.inputmethod.DeleteGesture p0) { return 0; }
     public int performHandwritingDeleteRangeGesture(android.view.inputmethod.DeleteRangeGesture p0) { return 0; }
     public int performHandwritingInsertGesture(android.view.inputmethod.InsertGesture p0) { return 0; }
@@ -2263,7 +2269,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean previewHandwritingGesture(android.view.inputmethod.PreviewableHandwritingGesture p0, android.os.CancellationSignal p1) { return false; }
     public boolean requestActionMode(android.view.textclassifier.TextLinks.TextLinkSpan p0) { return false; }
     protected void resetResolvedDrawables() {}
-    public void sendAccessibilityEventInternal(int p0) {}
     public void setAccessibilitySelection(int p0, int p1) {}
     public void setEnforceImePolicyUser(android.os.UserHandle p0) {}
     public void setExtracting(android.view.inputmethod.ExtractedTextRequest p0) {}

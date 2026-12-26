@@ -114,6 +114,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         public LayoutParams(int w, int h) { width = w; height = h; }
         public LayoutParams(LayoutParams o) { width = o.width; height = o.height; }
         LayoutParams() {}
+        protected void encodeProperties(android.view.ViewHierarchyEncoder encoder) {}
         protected void setBaseAttributes(TypedArray a, int wi, int hi) { width = a.getLayoutDimension(wi, "layout_width"); height = a.getLayoutDimension(hi, "layout_height"); }
         public void resolveLayoutDirection(int d) {}
         protected static String sizeToString(int s) { return s == WRAP_CONTENT ? "wrap-content" : s == MATCH_PARENT ? "match-parent" : String.valueOf(s); }
@@ -416,7 +417,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     public void setOnHierarchyChangeListener(OnHierarchyChangeListener l) { mOnHierarchy = l; }
     public void updateViewLayout(View v, LayoutParams p) { if (!checkLayoutParams(p)) throw new IllegalArgumentException("Invalid LayoutParams supplied to " + this); v.setLayoutParams(p); }
-    void onSetLayoutParams(View child, LayoutParams p) { requestLayout(); }
+    protected void onSetLayoutParams(View child, LayoutParams p) { requestLayout(); }
     protected boolean checkLayoutParams(LayoutParams p) { return p != null; }
     public LayoutParams generateLayoutParams(AttributeSet attrs) { return new LayoutParams(getContext(), attrs); }
     protected LayoutParams generateLayoutParams(LayoutParams p) { return p; }
@@ -601,7 +602,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (insetsAnimationStops()) return;
         for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowInsetsAnimationEnd(animation);
     }
-    void onChildVisibilityChanged(View child, int old, int now) {}
+    protected void onChildVisibilityChanged(View child, int old, int now) {}
     /* (To what is in it and cannot be pressed itself, or has the group's state for its own: a row's ripple begins at the finger.) */
     @Override public void dispatchDrawableHotspotChanged(float x, float y) {
         for (int i = 0; i < mChildrenCount; i++) {
@@ -786,7 +787,13 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean onNestedPrePerformAccessibilityAction(View target, int action, Bundle args) { return false; }
     public int getNestedScrollAxes() { return mNestedAxes; }
     public void requestFitSystemWindows() {}
-    public boolean onRequestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { return true; }
+    public boolean onRequestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { final AccessibilityDelegate d = getAccessibilityDelegate(); return d != null ? d.onRequestSendAccessibilityEvent(this, child, e) : onRequestSendAccessibilityEventInternal(child, e); }
+    public boolean onRequestSendAccessibilityEventInternal(View child, android.view.accessibility.AccessibilityEvent e) { return true; }
+    @Override public boolean dispatchPopulateAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent e) {
+        if (super.dispatchPopulateAccessibilityEventInternal(e)) return true;
+        for (int i = 0; i < getChildCount(); i++) if (getChildAt(i).getVisibility() == VISIBLE && getChildAt(i).dispatchPopulateAccessibilityEvent(e)) return true;
+        return false;
+    }
     public CharSequence getAccessibilityClassName() { return ViewGroup.class.getName(); }
     public void setClipChildren(boolean c) { mClipChildren = c; invalidate(true); }
     /*
@@ -1411,7 +1418,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected void onDebugDraw(android.graphics.Canvas p0) {}
     protected void onDebugDrawMargins(android.graphics.Canvas p0, android.graphics.Paint p1) {}
     public void onDescendantUnbufferedRequested() {}
-    public boolean onRequestSendAccessibilityEventInternal(android.view.View p0, android.view.accessibility.AccessibilityEvent p1) { return false; }
     protected boolean pointInHoveredChild(android.view.MotionEvent p0) { return false; }
     public void propagateRequestedFrameRate(float p0, boolean p1) {}
     public void removeTransientView(android.view.View p0) {}

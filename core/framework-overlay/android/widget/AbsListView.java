@@ -1250,12 +1250,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void onFilterComplete(int p0) {}
     public void onGlobalLayout() {}
     public void onInitializeAccessibilityNodeInfoForItem(android.view.View p0, int p1, android.view.accessibility.AccessibilityNodeInfo p2) {}
-    public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}
     public void onProvideContentCaptureStructure(android.view.ViewStructure p0, int p1) {}
     public boolean onRemoteAdapterConnected() { return false; }
     public void onRemoteAdapterDisconnected() {}
     public void onTextChanged(java.lang.CharSequence p0, int p1, int p2, int p3) {}
-    public boolean performAccessibilityActionInternal(int p0, android.os.Bundle p1) { return false; }
     protected void setOnScrollStateChangeListener(android.widget.AbsListView.OnScrollListener p0) {}
     public void setRemoteViewsAdapter(android.content.Intent p0, boolean p1) {}
     public java.lang.Runnable setRemoteViewsAdapterAsync(android.content.Intent p0) { return null; }
