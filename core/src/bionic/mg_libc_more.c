@@ -738,7 +738,7 @@ static void err_say(int e, const char *fmt, va_list ap)
 {
     char *line;
     char text[1024] = "";
-    if (fmt) vsnprintf(text, sizeof(text), fmt, ap);
+    if (fmt) mg_guest_vsnprintf(text, sizeof(text), fmt, ap);
     line = mg_sprintf("%s: %s%s%s\n", LIBC(const char *, "getprogname", (void))(), text, fmt && e >= 0 ? ": " : "", e >= 0 ? LIBC(char *, "strerror", (int))(e) : "");
     to_stderr(line);
     free(line);
@@ -757,7 +757,7 @@ static void g_warnx(const char *fmt, ...) { va_list ap; va_start(ap, fmt); g_vwa
 static void error_say(int status, int e, const char *file, unsigned line, const char *fmt, va_list ap)
 {
     char text[1024], *all, where[300] = "";
-    vsnprintf(text, sizeof(text), fmt, ap);
+    mg_guest_vsnprintf(text, sizeof(text), fmt, ap);
     if (file) snprintf(where, sizeof(where), "%s:%u: ", file, line);
     LIBC(int, "fflush", (void *))(*(void **)mg_bionic_find("stdout"));
     if (g_error_print_progname) MG_GFN(void (*)(void), g_error_print_progname)();

@@ -166,6 +166,14 @@ enum {
 };
 
 int *mg_errno_ptr(void);
+/* vsnprintf as bionic answers it (mg_printf.c), which a guest's printf family is given where the host's own will not do: QNX's. */
+int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap);
+#if defined(__QNXNTO__)
+#define mg_guest_vsnprintf mg_vsnprintf
+#else
+#define mg_guest_vsnprintf vsnprintf
+#endif
+int mg_guest_snprintf(char *out, size_t cap, const char *fmt, ...);
 /* argv as the kernel lays it out for a process, envp (empty) and the auxiliary vector after it: what a library's init
    functions are given (mg_libc_misc.c). */
 char **mg_bionic_initial_argv(void);
@@ -644,6 +652,8 @@ typedef struct mg_fs_link {
     bool read_only;                    /* access(W_OK) says no; the writes themselves are refused by whoever owns the root */
 } mg_fs_link;
 void mg_fs_configure(const char *package, const char *internal_dir, const char *external_dir);
+/* Asked before that: where the app's compiled code is, if not beside its data (megler_run_config.code_dir); its folder dalvik-cache is ART's. */
+void mg_fs_set_code_dir(const char *dir);
 void mg_fs_shared_storage(const char *shared_dir, const mg_fs_link *links, int count);
 void mg_fs_other_app(const char *package, const char *external_dir);
 void mg_fs_other_apps(void (*find)(void *user), void *user);
@@ -712,6 +722,9 @@ void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx, u32 *lazy);
 u32 mg_g_malloc_freed_reads(void);
 /* For the tests: how many places of the app's changed code were looked up among its library's symbols for the log so far. */
 u32 mg_mmap_code_change_lookups(void);
+/* A library's addresses are given back: what mprotect kept of the app's patches in it is forgotten (ld/mg_ld.c). */
+void mg_mmap_code_gone(const void *at, size_t size);
+u32 mg_mmap_code_kept(void);           /* how many ranges of the app's code are kept so (the tests) */
 /* What the app's mappings hold now, as far as they are its own (mapped, not made no-access, not given back): anonymous
    memory, and the copies of files mapped privately. Views of shared memory are not in it. */
 void mg_mmap_usage(u64 *anon, u64 *files);

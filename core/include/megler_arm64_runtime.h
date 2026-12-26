@@ -15,8 +15,9 @@ extern "C" {
  * (megler_gfx_host.image_decode_part, save_layer_paint) and a paint's colour matrix (megler_gfx_paint.filter_matrix),
  * 18 the characters no font has (megler_gfx_host.text_missing), 19 the notifications (megler_notification_host),
  * 20 a decoded picture copied for another Direct3D device (megler_codec_host.copy_picture), 21 the phone's vibration
- * (megler_system_host.vibrate). */
-#define MEGLER_ARM64_LAUNCH_ABI 21
+ * (megler_system_host.vibrate), 22 where the apps' compiled code and what the loader found of their libraries is
+ * kept (megler_run_config.code_dir, ld_records_dir). */
+#define MEGLER_ARM64_LAUNCH_ABI 22
 
 /* Export the launch entry point under its ABI so stale runtime DLLs are rejected before launch. */
 #define MEGLER_ARM64_EXECUTE_FOR_ABI_(abi) megler_arm64_execute_v##abi

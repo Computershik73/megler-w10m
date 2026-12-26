@@ -5366,6 +5366,35 @@ static bool test_base_wanted(const mg_apk_info *info)
     return false;
 }
 
+static void ram_files_flag(const char *rest, void *user)
+{
+    long mb = strtol(rest, NULL, 10);
+    if (mb >= 0 && mb <= 1024) *(int *)user = (int)mb;
+}
+
+/*
+ * What an app run from this Android root needs of it begun, once for a root: its files are asked about from there; those of them kept in memory
+ * between the runs of apps found, where the host does that (mg_host.h: 200 MB of them at most; the flag ram-files-<MB> says another
+ * number, 0 none); ART or Megler's VM chosen, by whether the root has ART and the flags (artvm/mg_artvm.c), and ART's code on its way
+ * to its place. The shell may have it done while it makes its window (megler_android_root_ahead); else the app's start does.
+ */
+static void root_begin(const char *root)
+{
+    static char *begun;
+    int mb = 200;
+    if (!root || !root[0] || (begun && !strcmp(begun, root))) return;
+    free(begun);
+    begun = mg_strdup(root);
+    if (!mg_flag("whole-paths")) mg_path_add_root(root);
+    mg_path_lasting(root);
+    if (!mg_flag("no-known-folders")) mg_path_known(root, 0);
+    mg_flags_each("ram-files-", ram_files_flag, &mb);
+    mg_ram_files_root(root, (u32)mb);
+    mg_artvm_set_root(root);
+}
+
+void megler_android_root_ahead(const char *android_root) { root_begin(android_root); }
+
 static bool java_start(const megler_run_config *config, const mg_apk_info *info)
 {
     mg_stat st;
@@ -5378,10 +5407,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     mg_process_exit_hook = process_exited;
     mg_process_loading_left_hook = process_loading_left;
     J.root = config->android_root && config->android_root[0] ? mg_strdup(config->android_root) : mg_sprintf("%s/android", megler_package_dir());
-    /* (Its files too are asked about from there: mg_api.c, megler_init.) */
-    if (!mg_flag("whole-paths")) mg_path_add_root(J.root);
-    /* ART or Megler's VM, by whether this root has ART and the flags (artvm/mg_artvm.c). */
-    mg_artvm_set_root(J.root);
+    root_begin(J.root);
     mg_strlcpy(J.activity, info->activity, sizeof(J.activity));
     mg_strlcpy(J.application, info->application, sizeof(J.application));
     mg_strlcpy(J.package, info->package, sizeof(J.package));

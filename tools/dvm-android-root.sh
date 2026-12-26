@@ -51,6 +51,7 @@
 #                           the Java framework an app with an Activity runs
 #                           on, where tools/build-framework.sh has built it
 #   framework/megler-stubs.txt
+#   framework/megler-stubs.hash
 #   framework/megler-stubs.bits
 #                           its methods that are signatures alone, whose
 #                           first calls the runtime says (tools/list-stubs.py)
@@ -288,6 +289,7 @@ if [ -f "$ROOT/build/framework/megler-framework.dex" ]; then
   # And the list of its methods that are signatures alone (tools/list-stubs.py), whose first calls the runtime says.
   [ ! -f "$ROOT/build/framework/megler-stubs.txt" ] || cp -u "$ROOT/build/framework/megler-stubs.txt" "$OUT/framework/"
   [ ! -f "$ROOT/build/framework/megler-stubs.bits" ] || cp -u "$ROOT/build/framework/megler-stubs.bits" "$OUT/framework/"
+  [ ! -f "$ROOT/build/framework/megler-stubs.hash" ] || cp -u "$ROOT/build/framework/megler-stubs.hash" "$OUT/framework/"
   FW="the Java framework"
 fi
 echo "${OUT#$ROOT/}: $(size "$OUT") KB in all: framework $(size "$OUT/framework") KB ($FW, $RES_SAID), lib $(size "$OUT/lib") KB ($LIBS libraries and $SYSLIBS of the system's named), $CERTS certificates, $FONTS fonts, usr $(size "$OUT/usr") KB, $WEBVIEW"

@@ -4609,7 +4609,7 @@ static void g_vsyslog(int priority, const char *fmt, va_list ap)
         }
     }
     form[n] = 0;
-    vsnprintf(line, sizeof(line), form, ap);
+    mg_guest_vsnprintf(line, sizeof(line), form, ap);
     mg_log(level <= 3 ? MG_LOG_ERROR : level == 4 ? MG_LOG_WARN : level <= 6 ? MG_LOG_INFO : MG_LOG_DEBUG, "%c/%s: %s",
            level <= 3 ? 'E' : level == 4 ? 'W' : level <= 6 ? 'I' : 'D', g_syslog_ident, line);
 }

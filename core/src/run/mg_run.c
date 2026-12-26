@@ -979,6 +979,13 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
 #endif
     mg_fs_configure(package, internal, own);
     mg_path_mkdirs(services);
+    /* The app's own files, which its process alone changes, and the services' data, which Megler's processes do (mg_path_known; the flag no-known-folders). */
+    if (!mg_flag("no-known-folders")) {
+        char *shared = mg_sprintf("%s/services", storage_dir);
+        mg_path_known(internal, 60000);
+        mg_path_known(shared, 60000);
+        free(shared);
+    }
     mg_fs_mount(SERVICES_GUEST, services);
     /*
      * And their modules' folder by the name it has in the process of Google Play services' own package, whose private files these are
@@ -1078,6 +1085,39 @@ static void reserve_count_flag(const char *rest, void *user)
     if (end != rest && n >= 0 && n <= 4) *(int *)user = (int)n;
 }
 
+/*
+ * Whether the Google Play services an app is given are microG's (mg_apk_is_microg), kept in the data folder with the file it
+ * was found of: the APK's folder has thousands of entries, read through at every start of every app -- 60 ms on a BlackBerry.
+ */
+static bool services_are_microg(const char *apk)
+{
+    char *path = mg_sprintf("%s/services-kind.txt", megler_data_dir()), *is = NULL, *was;
+    mg_stat st;
+    size_t n = 0;
+    bool microg;
+    if (mg_path_stat(apk, &st, NULL)) {
+        is = mg_sprintf("%llu %lld %s\n", (unsigned long long)st.size, (long long)st.mtime_ns, apk);
+        was = (char *)mg_file_read_all(path, &n);
+        if (was && n == strlen(is) + 1 && !memcmp(was, is, n - 1) && (was[n - 1] == '0' || was[n - 1] == '1')) {
+            microg = was[n - 1] == '1';
+            free(was);
+            free(is);
+            free(path);
+            return microg;
+        }
+        free(was);
+    }
+    microg = mg_apk_is_microg(apk);
+    if (is) {
+        char *text = mg_sprintf("%s%d", is, microg ? 1 : 0);
+        mg_file_write_all(path, text, strlen(text));
+        free(text);
+    }
+    free(is);
+    free(path);
+    return microg;
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -1117,6 +1157,7 @@ bool mg_run_start(const megler_run_config *config)
     g_apk_path = mg_strdup(config->apk_path);
     g_config.apk_path = g_apk_path;
     g_config.gms_apk_path = config->gms_apk_path ? mg_strdup(config->gms_apk_path) : NULL;
+    g_config.code_dir = config->code_dir && config->code_dir[0] ? mg_strdup(config->code_dir) : NULL;
     g_config.gms_splits_dir = config->gms_apk_path && config->gms_splits_dir && config->gms_splits_dir[0] ? mg_strdup(config->gms_splits_dir) : NULL;
     g_config.gms_package = config->gms_package && config->gms_package[0] ? mg_strdup(config->gms_package) : NULL;
     /*
@@ -1127,7 +1168,7 @@ bool mg_run_start(const megler_run_config *config)
      */
     {
         const bool variant = g_config.gms_package && strcmp(g_config.gms_package, "com.google.android.gms") != 0;
-        g_services_microg = (config->gms_apk_path && (variant || mg_apk_is_microg(config->gms_apk_path))) ||
+        g_services_microg = (config->gms_apk_path && (variant || services_are_microg(config->gms_apk_path))) ||
                             ((!strcmp(info.package, "com.google.android.gms") || (g_config.gms_package && !strcmp(info.package, g_config.gms_package))) &&
                              (info.microg_components || mg_apk_is_microg(config->apk_path)));
     }
@@ -1172,11 +1213,25 @@ bool mg_run_start(const megler_run_config *config)
     }
     g_nsplits = g_config.split_count;
 
-    /* What the loader finds in its libraries' code is kept beside the app's other caches (ld/mg_ld_text.c). */
+    /* What the loader finds in its libraries' code is kept beside the app's other caches (ld/mg_ld_text.c), or for every app where the shell says. */
     {
-        char *records = mg_sprintf("%s/apps/%s/ld-cache", megler_data_dir(), info.package);
+        char *records = config->ld_records_dir && config->ld_records_dir[0] ? mg_strdup(config->ld_records_dir)
+                                                                            : mg_sprintf("%s/apps/%s/ld-cache", megler_data_dir(), info.package);
         mg_ld_set_record_dir(records);
         free(records);
+    }
+    mg_path_lasting(config->apk_path);
+    if (config->splits_dir) mg_path_lasting(config->splits_dir);
+    if (!mg_flag("no-known-folders")) {
+        /* (The APKs' folder, where ART looks for code beside each: Megler puts an app there while it runs, but not this one.) */
+        const char *slash = config->apk_path ? strrchr(config->apk_path, '/') : NULL;
+        if (slash && slash > config->apk_path) {
+            char *folder = mg_sprintf("%.*s", (int)(slash - config->apk_path), config->apk_path);
+            mg_path_known(folder, 30000);
+            free(folder);
+        }
+        if (config->code_dir) mg_path_known(config->code_dir, 60000);
+        if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
     }
     if (!mg_ld_add_apk(config->apk_path)) {
         mg_run_set_error("the APK cannot be opened");
@@ -1198,6 +1253,7 @@ bool mg_run_start(const megler_run_config *config)
     mg_bluetooth_set_host(&g_config.bluetooth);
     /* The phone's NFC, for its android.nfc: tags read, card emulation (run/mg_nfc.c). */
     mg_nfc_set_host(&g_config.nfc);
+    mg_fs_set_code_dir(config->code_dir);
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
     /* What the app takes of the storage, measured by itself for Android's Storage page (run/mg_storage_use.h). */

@@ -43,6 +43,13 @@
  *
  * A library that lies in its file as it is to lie in memory -- an APK's stored entry, a file of its own -- needs no section: the
  * views are the file's, and a copy's own are only the pages the patch writes into ("straight from the file", below).
+ *
+ * And on BlackBerry 10 (QNX) no text is a section's. Only a file's pages may be run there, not shared memory's, so the section
+ * was a file: made as large as the text, which QNX's file system does by writing it full of zeros -- 6 s for the 69 MB of the WebView's
+ * library, at every start that showed a page --, and then a signal, a read, a write and two changes of access for what was touched.
+ * A library is shown straight from its file, or copied whole with its patch, all of its granules the copy's own: where it does not lie
+ * in its file as in memory, and where the host keeps the file in memory (the Android root's, mg_ram_files_root: 20 ms for the 4.7 MB
+ * of libart.so), up to WHOLE_MOST of it.
  */
 #include "mg_ld_internal.h"
 
@@ -262,18 +269,14 @@ static void pages_drop(mg_lib *lib);
  * where most of their bytes are, and the rest has a section, of its own size, filled as touched as without the file's views.
  *
  * What cannot be: a library deflated in its APK, or stored there off a page's edge; a host that makes no such section. The flag
- * ld-no-file-views leaves it out. (QNX: not tried there; the flag ld-file-views asks for it.)
+ * ld-no-file-views leaves it out.
  */
 static volatile i32 g_straight = -1;
 void mg_ld_text_test_straight(int on) { g_straight = on; }
 
 static bool straight_wanted(const lib_source *src)
 {
-#if defined(__QNXNTO__)
-    if (g_straight < 0) g_straight = mg_flag("ld-file-views") ? 1 : 0;
-#else
     if (g_straight < 0) g_straight = mg_flag("ld-no-file-views") ? 0 : 1;
-#endif
     return g_straight > 0 && src->refill && src->path && !src->file && src->at % MG_PAGE == 0;
 }
 
@@ -300,6 +303,22 @@ static mg_addr straight_lead(const mg_lib *lib, const lib_source *src)
     }
 #undef LEAD_OF
     return lead;
+}
+
+/* (With the flag ld-no-file-views the sections are there on QNX too, as they were: to compare, and for the tests of them.) */
+static bool no_sections(void) { return MG_CODE_ONLY_OF_FILES && g_straight != 0; }
+
+enum { WHOLE_MOST = 16 << 20 };
+static bool whole_copy(const mg_lib *lib, const lib_source *src)
+{
+    return no_sections() && src->fh && mg_file_in_memory(src->fh) && lib->thi - lib->tlo <= WHOLE_MOST;
+}
+
+/* The text's own granules all of them: a copy of the library's own, whole, with the text's edits. */
+static void own_all(mg_ld_text *t)
+{
+    memset(t->own, 0xFF, t->granules / 8 + 1);
+    t->sec_size = 0;
 }
 
 /* ------------------------------------------------------------------ the span */
@@ -517,6 +536,7 @@ static bool straight_make(mg_ld_text *t, const lib_source *src, bool eager)
     t->slot = (u32 *)mg_alloc(t->granules * sizeof(*t->slot));
     for (g = 0; g < t->granules; g++) {
         if (bit(t->shown, g)) t->own[g >> 3] &= (u8)~(1u << (g & 7));
+        else if (no_sections()) bit_set(t->own, g);
         else if (!bit(t->own, g)) t->slot[g] = (u32)rest++;
     }
     t->nshown = shown;
@@ -906,7 +926,8 @@ static void apply_edits(const mg_ld_text *t, mg_addr va, u8 *dst, size_t n, mg_a
 static bool read_span(const mg_ld_text *t, const lib_source *src, mg_addr va, u8 *dst, size_t n)
 {
     int i;
-    memset(dst, 0, n);
+    for (i = 0; i < t->nsegs && !(t->segs[i].vaddr <= va && va + n <= t->segs[i].vaddr + t->segs[i].filesz); i++) { }
+    if (i == t->nsegs) memset(dst, 0, n);
     for (i = 0; i < t->nsegs; i++) {
         const text_seg *s = &t->segs[i];
         mg_addr a = s->vaddr > va ? s->vaddr : va, b = s->vaddr + s->filesz < va + n ? s->vaddr + s->filesz : va + n;
@@ -935,14 +956,27 @@ static u8 *window(mg_ld_text *t, u64 off)
 }
 
 /*
- * Page `pi` of the span into the section (the text's lock held): the file's bytes read again, zero where no segment has
- * any (a page of the section no one has written is zero), the patch's over them. Nothing here touches the library's own
- * pages, takes a lock of the loader's or says anything: a thread faults here holding whatever it holds.
+ * How many pages a touch brings in, the one touched among them: those of its 64 KB that are as it is. On BlackBerry 10 (QNX) what
+ * a page costs is the messages, not its bytes: a signal, a read of the file, a write into the section, its access. Elsewhere
+ * the page alone.
  */
-static bool fill_page(mg_ld_text *t, size_t pi)
+#if defined(__QNXNTO__)
+enum { RUN = 16 };
+#else
+enum { RUN = 1 };
+#endif
+
+/*
+ * `n` pages of the span from `pi` on (RUN at most, side by side in the section) into it (the text's lock held): the file's bytes
+ * read again, zero where no segment has any (a page of the section no one has written is zero), the patch's over them. Nothing here
+ * touches the library's own pages, takes a lock of the loader's or says anything: a thread faults here holding whatever it holds.
+ */
+static bool fill_pages(mg_ld_text *t, size_t pi, size_t n)
 {
     mg_addr va = t->tlo + (mg_addr)pi * MG_PAGE;
+    const size_t size = n * MG_PAGE;
     u8 *dst = t->page_buf, *win;
+    size_t k;
     int i;
     /*
      * The page made in a buffer of the text's and written into the section with no view of it where the host can (QNX:
@@ -951,44 +985,55 @@ static bool fill_page(mg_ld_text *t, size_t pi)
      * page, which Google Play services gives 60 s.
      */
     if (!dst) {
-        if (t->no_section_write || !(dst = t->page_buf = (u8 *)malloc(MG_PAGE))) dst = NULL;
+        if (t->no_section_write || !(dst = t->page_buf = (u8 *)malloc(RUN * MG_PAGE))) dst = NULL;
     }
     if (!dst) {
+        /* (The window is a granule's, which the pages of a run are all in.) */
         if (!(dst = window(t, section_at(t, pi)))) return false;
     } else {
-        memset(dst, 0, MG_PAGE);
+        memset(dst, 0, size);
     }
     for (i = 0; i < t->nsegs; i++) {
         const text_seg *s = &t->segs[i];
-        mg_addr a = s->vaddr > va ? s->vaddr : va, b = s->vaddr + s->filesz < va + MG_PAGE ? s->vaddr + s->filesz : va + MG_PAGE;
+        mg_addr a = s->vaddr > va ? s->vaddr : va, b = s->vaddr + s->filesz < va + size ? s->vaddr + s->filesz : va + size;
         int err = 0;
         if (b > a && mg_file_pread(t->file, dst + (a - va), (size_t)(b - a), t->file_at + s->offset + (a - s->vaddr), &err) != (i64)(b - a))
             return false;
     }
-    apply_edits(t, va, dst, MG_PAGE, 0);
-    if (dst == t->page_buf && !mg_section_write(t->sec, section_at(t, pi), dst, MG_PAGE)) {
+    apply_edits(t, va, dst, size, 0);
+    if (dst == t->page_buf && !mg_section_write(t->sec, section_at(t, pi), dst, size)) {
         /* (No such write here: through the window from now on.) */
         t->no_section_write = true;
         if (!(win = window(t, section_at(t, pi)))) return false;
-        memcpy(win, dst, MG_PAGE);
+        memcpy(win, dst, size);
     }
-    bit_set(t->filled, pi);
-    t->nfilled++;
+    for (k = 0; k < n; k++) bit_set(t->filled, pi + k);
+    t->nfilled += n;
     return true;
 }
+
+static bool fill_page(mg_ld_text *t, size_t pi) { return fill_pages(t, pi, 1); }
 
 /* The bytes of page `pi` there for this copy to be given its access: filled in the section now, where they are not (of the file's views they are). */
 static bool page_there(mg_ld_text *t, size_t pi) { return shown_page(t, pi) || bit(t->filled, pi) || fill_page(t, pi); }
 
+/* Whether page `i` can come in with page `pi`, which is to be filled and given its access: as that is in all of it. (The text's lock held.) */
+static bool comes_with(const mg_lib *lib, size_t i, size_t pi)
+{
+    const mg_ld_text *t = lib->text;
+    return t->prot[i] == t->prot[pi] && !bit(lib->text_app, i) && !bit(lib->text_seen, i) && !own_page(t, i) && !shown_page(t, i) && !bit(t->filled, i);
+}
+
 /*
- * Page `pi` of a copy's span given its access, filled first where the section has it not: 1 given now, 2 given already
- * (by another thread, meanwhile), 0 not the loader's (a page of no segment's; one the app has taken over), -1 when its
- * bytes could not be read.
+ * Page `pi` of a copy's span given its access, filled first where the section has it not, and the pages round it with it (RUN):
+ * 1 given now, 2 given already (by another thread, meanwhile), 0 not the loader's (a page of no segment's; one the app has taken
+ * over), -1 when its bytes could not be read.
  */
 static int page_in(mg_lib *lib, size_t pi)
 {
     mg_ld_text *t = lib->text;
     u8 prot = t->prot[pi], *page = lib->base + t->tlo + (mg_addr)pi * MG_PAGE;
+    size_t first = pi, end = pi + 1, k;
     int r;
     if (!prot) return 0;
     mg_lock_acquire(&t->lock);
@@ -996,14 +1041,24 @@ static int page_in(mg_lib *lib, size_t pi)
         r = 0;
     } else if (bit(lib->text_seen, pi)) {
         r = 2;
-    } else if (!page_there(t, pi)) {
-        r = -1;
-    } else if (!mg_mem_protect(page, MG_PAGE, prot)) {
-        r = -1;
     } else {
-        if (prot == MG_PROT_RX) mg_icache_flush(page, MG_PAGE);
-        bit_set(lib->text_seen, pi);
-        r = 1;
+        if (RUN > 1 && comes_with(lib, pi, pi)) {
+            const size_t lo = pi / RUN * RUN, hi = lo + RUN < t->pages ? lo + RUN : t->pages;
+            while (first > lo && comes_with(lib, first - 1, pi)) first--;
+            while (end < hi && comes_with(lib, end, pi)) end++;
+            if (end - first > 1 && !fill_pages(t, first, end - first)) {
+                first = pi;
+                end = pi + 1;
+            }
+            page = lib->base + t->tlo + (mg_addr)first * MG_PAGE;
+        }
+        if (!page_there(t, pi) || !mg_mem_protect(page, (end - first) * MG_PAGE, prot)) {
+            r = -1;
+        } else {
+            if (prot == MG_PROT_RX) mg_icache_flush(page, (end - first) * MG_PAGE);
+            for (k = first; k < end; k++) bit_set(lib->text_seen, k);
+            r = 1;
+        }
     }
     mg_lock_release(&t->lock);
     if (r < 0) mg_atomic_add(&t->failures, 1);
@@ -1638,7 +1693,20 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     if (eager && !src->keyed && !straight_wanted(src)) return true;
     t = text_record(lib, src, map_size, below, isl);
     if (!t) return true;
-    if (!straight_make(t, src, eager != NULL) && eager && !src->keyed) {
+    if (whole_copy(lib, src) || (no_sections() && !straight_make(t, src, eager != NULL))) {
+        /* (It stays as it is, a copy of its own; what the patch found is kept for the next start, where it can be read again.) */
+        if (eager) {
+            text_free(t);
+            return true;
+        }
+        t->kept = true;
+#if MG_ARCH_ARM32
+        record_made(t, lib, src);
+#endif
+        text_free(t);
+        return true;
+    }
+    if (!t->shown && !straight_make(t, src, eager != NULL) && eager && !src->keyed) {
         text_free(t);
         return true;
     }
@@ -1827,7 +1895,10 @@ void mg_ld_text_clone(mg_lib *lib)
     if (t->recorded && t->users == 1) {
         lib->text_made = true;
         mg_atomic_add(&g_records_taken, 1);
-        if (t->shown)
+        if (!t->shown && !t->demand)
+            mg_info("ld: %s: %u KB of its code and read-only data copied whole, its patch as an earlier start of the app's found it (%u places, %u KB of islands)",
+                    lib->name, (unsigned)((t->thi - t->tlo) >> 10), (unsigned)t->nedits, (unsigned)((t->island_len[0] + t->island_len[1]) >> 10));
+        else if (t->shown)
             mg_info("ld: %s: %u KB of its %u KB of code and read-only data are views of its file, its patch as an earlier start of the app's found it (%u places, "
                     "in %u pages made the app's own; %u KB of islands)", lib->name, (unsigned)((u64)t->nshown * G >> 10),
                     (unsigned)((t->thi - t->tlo) >> 10), (unsigned)t->nedits, (unsigned)t->nedited, (unsigned)((t->island_len[0] + t->island_len[1]) >> 10));
@@ -2305,7 +2376,7 @@ size_t mg_ld_text_islands(mg_lib *lib, const lib_source *src, mg_ld_text **held)
     if (!t && records_on() && !records_checked() && src->refill && (src->keyed || src->stamp) && !demand_refused(lib) && !mg_patch_lib_pristine(lib) &&
         lib->thi - lib->tlo >= g_record_from && (t = record_load(lib, src)) != NULL) {
         int err = 0;
-        straight_make(t, src, false);
+        if (whole_copy(lib, src) || (!straight_make(t, src, false) && no_sections())) own_all(t);
         mg_lock_init(&t->lock);
         if (t->sec_size) {
             t->sec = mg_section_create_code(t->sec_size);

@@ -2691,6 +2691,17 @@ typedef struct megler_run_config {
     /* The app has ended: by its own exit (status), by a crash (reason names it), or by megler_stop. Called once, from any thread. */
     void (MEGLER_CB *on_exit)(void *user, int status, const char *reason);
     void *user;
+    /*
+     * Where the app's code compiled ahead of time is kept (ART's dalvik cache), for a shell that has it compiled by a process without the
+     * app's own data folder: on BlackBerry 10 that is the app's sandbox's alone, and Megler's library compiles the code as it installs the
+     * app, into Megler's shared folder. NULL: beside the app's data, where a process of the app's own compiles it (megler_compile_ahead_only).
+     */
+    const char *code_dir;
+    /*
+     * Where the loader keeps what it found of libraries' patches (ld/mg_ld_text.c), for every app alike: the Android root's libraries are
+     * the same ones in all of them, and looking through the WebView's takes 15 s on BlackBerry 10. NULL: each app its own, beside its data.
+     */
+    const char *ld_records_dir;
 } megler_run_config;
 
 /*
@@ -2698,6 +2709,12 @@ typedef struct megler_run_config {
  * the log and in megler_last_error, when it cannot start.
  */
 MEGLER_API bool megler_run(const megler_run_config *config);
+/*
+ * What an app that runs from this Android root (megler_run_config.android_root, the same path) needs of it begun at once: to be called
+ * after megler_init by a shell that knows a Java app is what it will run and has its window still to make. On BlackBerry 10 ART's code
+ * is copied to its place meanwhile, on the other core. Without the call megler_run begins with it.
+ */
+MEGLER_API void megler_android_root_ahead(const char *android_root);
 /*
  * Whether the app runs. When it ends this turns false first and on_exit is
  * called second, in that order always: inside on_exit and after it, this is

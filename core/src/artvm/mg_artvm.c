@@ -24,6 +24,8 @@
 void mg_mmap_hold_for_art_again(void);
 /* mg_libc_mem.c: the boot image's addresses given back where ART is not chosen (mg_artvm_set_root). */
 void mg_mmap_hold_for_art_drop(void);
+/* The boot image's code of ART's files at `root` copied to its place now, on another thread, where the host is one for which that saves the main thread the time (bionic/mg_libc_mem.c). */
+void mg_mmap_art_ahead(const char *root);
 
 #if MG_ARCH_ARM32
 
@@ -2513,20 +2515,27 @@ bool mg_artvm_routed(void) { return P.routed; }
 
 /*
  * Megler runs apps on ART where its Android root has ART: on Windows (the phones and the RT package) when the root has
- * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it). The flag dvm puts an
- * app on Megler's own VM, to tell the two apart when an app misbehaves; the flag art puts it on ART anywhere else (the
- * test runs under qemu, tools/android9-art-app.sh; Megler on Android, BB10 and iOS, whose packages carry no ART yet).
+ * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it), and on BlackBerry 10. The
+ * flag dvm puts an app on Megler's own VM, to tell the two apart when an app misbehaves; the flag art puts it on ART anywhere
+ * else (the test runs under qemu, tools/android9-art-app.sh; Megler on Android and iOS, whose packages carry no ART yet).
  * Decided when the Java driver knows its root (mg_artvm_set_root); before that only presumed (mg_artvm_presumed), for
  * the boot image's addresses held from megler_init, which are given back where ART is not chosen after all.
  */
 static volatile i32 g_art_chosen = -1;
+#if defined(__QNXNTO__)
+#define ART_WHERE_IT_IS 1
+#define ART_UNVERIFIED 1
+#else
+#define ART_WHERE_IT_IS MG_HOST_WINDOWS
+#define ART_UNVERIFIED 0
+#endif
 
 bool mg_artvm_presumed(void)
 {
     if (g_art_chosen >= 0) return g_art_chosen == 1;
     if (mg_flag("dvm")) return false;
     if (mg_flag("art")) return true;
-    return MG_HOST_WINDOWS != 0;
+    return ART_WHERE_IT_IS != 0;
 }
 
 void mg_artvm_set_root(const char *root)
@@ -2535,7 +2544,7 @@ void mg_artvm_set_root(const char *root)
     if (g_art_chosen >= 0) return;
     if (mg_flag("dvm")) on = false;
     else if (mg_flag("art")) on = true;
-    else if (MG_HOST_WINDOWS && root && root[0]) {
+    else if (ART_WHERE_IT_IS && root && root[0]) {
         char *lib = mg_sprintf("%s/lib-art/libart.so", root);
         mg_stat st;
         on = mg_path_stat(lib, &st, NULL) && st.size > 0;
@@ -2544,6 +2553,7 @@ void mg_artvm_set_root(const char *root)
     g_art_chosen = on ? 1 : 0;
     if (on) mg_info("art: the app runs on Android's own runtime, ART (the flag dvm puts it on Megler's VM)");
     else mg_mmap_hold_for_art_drop();
+    if (on && root && !mg_flag("art-no-image")) mg_mmap_art_ahead(root);
     /* Started to compile the app's code alone (megler_compile_ahead_only): on Megler's own runtime there is none to compile. */
     if (!on && mg_compile_only()) mg_compile_only_done(MEGLER_COMPILE_NONE, "the app runs on Megler's own runtime: nothing to compile ahead of time");
 }
@@ -2551,11 +2561,17 @@ void mg_artvm_set_root(const char *root)
 bool mg_artvm_flagged(void) { return g_art_chosen == 1; }
 
 /* Where the shell looks for apps whose code is to be compiled ahead of time (<shared>/aot/<package>.wanted): the shared
-   folder's, P.root being <shared>/android/<root> in an app's own package; NULL in Megler's own package. */
+   folder's, P.root being <shared>/android/<root> in an app's own package; NULL in Megler's own package. On BlackBerry 10 there is one
+   root for every app, <shared>/android: the folder beside it. */
 static char *aot_folder(void)
 {
     const char *r = P.root, *last = NULL, *before = NULL, *p;
     if (!r) return NULL;
+#if defined(__QNXNTO__)
+    last = strrchr(r, '/');
+    if (last && last > r) return mg_sprintf("%.*s/aot", (int)(last - r), r);
+    last = NULL;
+#endif
     for (p = r; *p; p++)
         if (*p == '/' || *p == '\\') {
             if (p[1]) {
@@ -4496,7 +4512,7 @@ static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
     char *lib_dir, *path, *boot_path, *boot_locations, *class_path;
-    jvm_option options[28];
+    jvm_option options[40];
     jvm_init_args args;
     mg_lib *art;
     void *create, *vm = NULL, *env = NULL;
@@ -4699,6 +4715,17 @@ static bool create_vm(void)
         snprintf(locale, sizeof(locale), "-Duser.locale=%s", mg_locale_tag());
         options[n++].option = locale;
         mg_info("art: the language and region %s (user.locale)", mg_locale_tag());
+    }
+    /*
+     * The app's bytecode not verified as it runs, on a slow phone (BlackBerry 10): what Android's Developer options have for debuggable apps
+     * ("Verify bytecode of debuggable apps", ActivityManager's DISABLE_VERIFIER). A class whose methods name others that are not in the
+     * app is left for the run by dex2oat, which could not resolve them, and verified at every start as it is first used; of a method that
+     * names a thousand classes every one is loaded for it. TikTok Lite's main thread spent 5 s of its start so on the Leap: its first
+     * frame came after 11.6 s with it and 8.0 without. The flags art-verify and art-no-verify say it either way.
+     */
+    if (mg_flag("art-no-verify") || (ART_UNVERIFIED && !mg_flag("art-verify"))) {
+        options[n++].option = "-Xverify:none";
+        mg_info("art: the app's bytecode is not verified as it runs (the flag art-verify: it is)");
     }
     /* The flag art-verbose: ART's own word of its start, its image and oat files, its heap and collections (VLOG). */
     if (mg_flag("art-verbose")) options[n++].option = "-verbose:startup,image,heap,oat,gc";

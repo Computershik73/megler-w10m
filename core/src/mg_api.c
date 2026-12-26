@@ -76,11 +76,17 @@ int mg_api_fork_locks(mg_lock **out, int max)
 
 /*
  * What is in that folder, listed and kept a tenth of a second, or until this process makes, renames or removes a file
- * anywhere (mg_path_changes): 165 flags were asked before an app's first frame, each by a question to the file system of its
+ * there (mg_path_changes): 165 flags were asked before an app's first frame, each by a question to the file system of its
  * own -- one in five of all the start's -- about a folder that is empty on nearly every phone. One put there by another
  * process counts a tenth of a second later at most; by this one, at once, as the tests need.
  */
 #define FLAGS_LISTED 48
+/* (A second on QNX, whose file system takes 1 to 9 ms to list a folder.) */
+#if defined(__QNXNTO__)
+#define FLAGS_KEPT_NS 1000000000ull
+#else
+#define FLAGS_KEPT_NS 100000000ull
+#endif
 static struct {
     struct { char name[96]; bool is_dir; } one[FLAGS_LISTED];
     int n;
@@ -113,7 +119,7 @@ static bool flags_listed(void)
         mg_strlcpy(g_flags_made_for, path, sizeof(g_flags_made_for));
         g_flags_list.at_ns = 0;
     }
-    if (g_flags_list.at_ns && changes == g_flags_list.changes && now - g_flags_list.at_ns < 100000000ull) return g_flags_list.whole;
+    if (g_flags_list.at_ns && changes == g_flags_list.changes && now - g_flags_list.at_ns < FLAGS_KEPT_NS) return g_flags_list.whole;
     g_flags_list.n = 0;
     g_flags_list.whole = true;
     g_flags_list.changes = changes;
