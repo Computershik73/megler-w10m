@@ -3937,7 +3937,16 @@ static u64 gms_work(void)
     tries = mg_sprintf("%s/tries", dir);
     text = mg_file_read_all(tries, &size);
     if (!done && !(text && size && atoi((const char *)text) >= 2)) {
-        work = mg_aot_work(apk_dex_bytes(g_gms_apk), quicken);
+        /* (By its own profile at the first try, where the phone has the memory: gms_one.) */
+        mg_aot_plan plan;
+        char said[320];
+        size_t profile_size = 0;
+        u64 dex_bytes = 0, id = 0;
+        u8 *profile = NULL;
+        mg_aot_plan_here(&plan, said, sizeof(said));
+        if (plan.together && !(text && size && atoi((const char *)text) >= 1)) profile = app_profile(g_gms_apk, &profile_size, &dex_bytes, &id);
+        work = mg_aot_work(dex_bytes ? dex_bytes : apk_dex_bytes(g_gms_apk), profile ? "--compiler-filter=speed-profile" : quicken);
+        free(profile);
         n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
         for (i = 0; i < n; i++) work += mg_aot_work(apk_dex_bytes(paths[i]), quicken);
         mg_apk_free_list(paths, n);
@@ -4048,21 +4057,47 @@ static MG_HOSTCB void gms_verified_old_one(const char *name, bool is_dir, void *
 /*
  * One of their APKs compiled for every app: `host_apk`, which dex2oat reads as `dex_file` and apps have at `location`, into
  * `oat` (guest paths); what the verifier found of it before taken where `take`, and what it finds kept. 1 where it went.
+ *
+ * GmsCore by its own profile (app_profile): its 108 MB of DEX are far too much to compile, and none of it was: all of its code
+ * was interpreted in every app that uses it, and the JIT compiled what ran most of it anew at each start -- a seventh of the
+ * processor time of Telegram's first ten seconds on the HP Elite x3 (996, the flag cpu-profile), beside the app's own start.
+ * Its build says which methods are worth it: 15021 of 950,000 (26.41.31). The code is in Megler's package (tools/
+ * android9-art-ready.sh); for a GmsCore that has updated itself the phone makes it, where it has the memory to verify the
+ * DEX files together (mg_aot.h) and at the first try -- else none, as before.
  */
 static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char *dex_file, const char *location, const char *oat, const char *ctx,
                    const char *filter, const char *boot_option, const char *locations_option, const mg_aot_plan *plan, bool take)
 {
     static int number;
     const char *rules = verifier_rules(lib);
-    char *kept = take ? gms_verified_had(host_apk, rules) : NULL, *host_oat;
+    char *kept = take ? gms_verified_had(host_apk, rules) : NULL, *host_oat, *profile_guest = NULL, *profile_host = NULL;
     aot_files files = { 0 };
+    size_t profile_size = 0;
+    u64 dex_bytes = 0, id = 0;
+    u8 *profile = plan->together && take ? app_profile(host_apk, &profile_size, &dex_bytes, &id) : NULL;
     i32 rc;
     if (kept) {
         files.verified = mg_sprintf("/data/megler-aot/verified-%d.vdex", ++number);
         mg_fs_mount(files.verified, kept);
     }
+    if (profile) {
+        profile_guest = beside_oat(oat, "prof");
+        profile_host = mg_fs_host_path(profile_guest);
+        if (!profile_host || !mg_file_write_all(profile_host, profile, profile_size)) {
+            free(profile_guest);
+            profile_guest = NULL;
+        }
+        free(profile);
+    }
+    if (profile_guest) {
+        filter = "--compiler-filter=speed-profile";
+        mg_info("art: %s is compiled by its own profile (%u bytes)", location, (unsigned)profile_size);
+    }
     dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(host_apk), filter));
-    rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, plan, -1, &files);
+    rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, false, plan, -1, &files);
+    if (profile_host) mg_path_remove(profile_host, NULL);
+    free(profile_guest);
+    free(profile_host);
     if (rc == 0 && (host_oat = mg_fs_host_path(oat)) != NULL) {
         char *vdex = beside_oat(host_oat, "vdex");
         keep_gms_verified(vdex, host_apk, rules);
@@ -4145,7 +4180,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     mg_fs_mount("/data/megler-aot-gms", dir);
     mg_fs_mount("/data/megler-aot/GmsCore.apk", g_gms_apk);
     mg_info("art: Google Play services' code is compiled ahead of time now, once for every app (%s)", dir);
-    /* (dex2oat's threads and heap by the phone's memory, as for an app's; no swap file: quickened, it compiles no code.) */
+    /* (dex2oat's threads and heap by the phone's memory, as for an app's; no swap file: quickened it compiles no code, by its profile little of it.) */
     mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
     plan.swap = false;
     mg_info("art: dex2oat by %s", plan_said);

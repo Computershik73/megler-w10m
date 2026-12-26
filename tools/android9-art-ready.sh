@@ -67,7 +67,9 @@ made() {
     $copies cp '$(w "$HELLO")' \$A/
     run() { # run <folder> <APK> [variables]: the APK's code compiled as its package's process does it
       local D=\$W/\$1 P=\$2; shift 2
-      mkdir -p \$D/flags; touch \$D/flags/art \$D/flags/art-compile-only \$D/flags/art-keep-verified
+      # (Under the emulator the core does not know how much memory there is, and compiles as for the smallest phone: Google Play
+      # services' code without their profile, artvm/mg_artvm.c, gms_one.)
+      mkdir -p \$D/flags; touch \$D/flags/art \$D/flags/art-compile-only \$D/flags/art-keep-verified \$D/flags/art-aot-memory-4096
       (cd $WB; env \"\$@\" timeout 1500 qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --java any \$P \$D \$W/android/now - 0 720x1280@320 > \$D.log 2>&1) || true
       grep -a -E 'art: (the app.s code compiled|dex2oat did not|[0-9]+ of [0-9]+ APKs|compiled ahead of time alone)' \$D.log | cut -c1-200 | sed 's/^/    /' || true
     }
