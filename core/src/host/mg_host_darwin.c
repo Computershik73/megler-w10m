@@ -425,12 +425,33 @@ size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *u
 static void (*g_before_system_write)(void *p, size_t size);
 void mg_mem_set_before_system_write(void (*fn)(void *p, size_t size)) { g_before_system_write = fn; }
 
+/*
+ * A page's state by Mach (vm_region): a page here has its access or none, and one with none is what this host's decommit
+ * leaves (mg_mem_decommit: an anonymous mapping with no access), so it is said not committed. The core heals such a page
+ * where it knows the app did not make it so -- a block of the heap's read after it was freed, its page given back (the
+ * core's test "malloc: blocks read after they were freed", which ended the iPad 2's run where this said nothing). False
+ * where no region holds the page.
+ */
 bool mg_mem_page_state(const void *p, bool *committed, int *prot)
 {
-    (void)p;
-    (void)committed;
-    (void)prot;
-    return false;
+    vm_address_t at = (vm_address_t)p & ~(vm_address_t)(MG_PAGE - 1);
+    const vm_address_t want = at;
+    vm_size_t size = 0;
+    vm_region_basic_info_data_t info;
+    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT;
+    mach_port_t object = MACH_PORT_NULL;
+    if (vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO, (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS || at > want)
+        return false;
+    *committed = info.protection != VM_PROT_NONE;
+    switch (info.protection & (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) {
+    case VM_PROT_NONE: *prot = MG_PROT_NONE; break;
+    case VM_PROT_READ: *prot = MG_PROT_R; break;
+    case VM_PROT_READ | VM_PROT_WRITE: *prot = MG_PROT_RW; break;
+    case VM_PROT_READ | VM_PROT_EXECUTE: *prot = MG_PROT_RX; break;
+    case VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE: *prot = MG_PROT_RWX; break;
+    default: *prot = -1; break;
+    }
+    return true;
 }
 int mg_mem_writable(const void *p)
 {
