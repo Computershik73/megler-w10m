@@ -4602,6 +4602,8 @@ static void jnitrace_flag(const char *rest, void *user)
     while ((p = strchr(p, '.')) != NULL) *p = '/';
 }
 
+static void verbose_flag(const char *rest, void *user) { snprintf((char *)user, 40, "-verbose:%s", rest); }
+
 static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
@@ -4823,6 +4825,12 @@ static bool create_vm(void)
     }
     /* The flag art-verbose: ART's own word of its start, its image and oat files, its heap and collections (VLOG). */
     if (mg_flag("art-verbose")) options[n++].option = "-verbose:startup,image,heap,oat,gc";
+    /* The flag art-verbose-<part>: ART's word of one part of it, by its own name (class: each class as it is made, and of which file; profiler, jit, verifier). */
+    {
+        static char part[40];
+        mg_flags_each("art-verbose-", verbose_flag, part);
+        if (part[0]) options[n++].option = part;
+    }
     /* The flag art-jnitrace-<part of a class's name, com.netease.nis>: ART's own trace of the JNI calls made by the native methods of such classes, its CheckJNI on for it. It
        says what a library asks for by name: one that looks for a method Android has and Megler has not clears the exception, and nothing else tells of it. */
     {
