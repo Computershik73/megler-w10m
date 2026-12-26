@@ -5257,6 +5257,94 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
  * top of what is free on a 32-bit host, as the app's other views (view_high). The file handle is kept with the view, as a
  * read-only one's is (view_hold_dup).
  */
+/*
+ * What bringing pages in costs (mg_host.h, the flag probe-pages). An app's start on the HP Elite x3 takes 74,000 page faults up to its first frame (Telegram,
+ * 0.1.0.995), and the kernel some 2 of the 7 s of processor time the start takes. So 16 MB are touched a page at a time, and asked for a piece at a time
+ * first: VirtualLock puts a range's pages where the process sees them, and they stay as it is let go of.
+ */
+typedef BOOL(WINAPI *lock_pages_fn)(LPVOID, SIZE_T);
+typedef BOOL(WINAPI *working_set_fn)(HANDLE, SIZE_T, SIZE_T, DWORD);
+
+static double touched_us(volatile u8 *p, size_t size, bool write)
+{
+    const u64 began = mg_time_monotonic_ns();
+    size_t i;
+    u32 sum = 0;
+    for (i = 0; i < size; i += 4096) {
+        if (write) p[i] = 1;
+        else sum += p[i];
+    }
+    (void)sum;
+    return (double)(mg_time_monotonic_ns() - began) / 1000.0 / (double)(size / 4096);
+}
+
+void mg_host_page_costs(const char *file, void (MG_HOSTCB *line)(const char *text, void *user), void *user)
+{
+    enum { WHOLE = 16 << 20 };
+    static const SIZE_T pieces[3] = { (SIZE_T)1 << 20, 65536, 16384 };
+    HMODULE base = GetModuleHandleW(L"kernelbase.dll"), old = GetModuleHandleW(L"kernel32.dll");
+    lock_pages_fn lock = NULL, unlock = NULL;
+    working_set_fn room = NULL;
+    char text[400];
+    mg_file *f;
+    int kind, k, err = 0;
+    if (base || old) {
+        HMODULE from = base ? base : old;
+        lock = (lock_pages_fn)(void *)GetProcAddress(from, "VirtualLock");
+        unlock = (lock_pages_fn)(void *)GetProcAddress(from, "VirtualUnlock");
+        room = (working_set_fn)(void *)GetProcAddress(from, "SetProcessWorkingSetSizeEx");
+        if (!room && old) room = (working_set_fn)(void *)GetProcAddress(old, "SetProcessWorkingSetSizeEx");
+    }
+    {
+        const BOOL given = room && room(GetCurrentProcess(), (SIZE_T)24 << 20, (SIZE_T)900 << 20, 2 | 8 /* neither end a hard one */);
+        snprintf(text, sizeof(text), "VirtualLock %s, SetProcessWorkingSetSizeEx %s (24 MB at least: %s, error %lu)", lock && unlock ? "there" : "not there",
+                 room ? "there" : "not there", given ? "given" : "not given", given ? 0ul : (unsigned long)GetLastError());
+        line(text, user);
+    }
+    f = file ? mg_file_open(file, MG_O_READ, &err) : NULL;
+    if (file && !f) line("the file could not be opened: memory of the process's own alone", user);
+    for (kind = 0; kind < (f ? 2 : 1); kind++) {
+        double alone, after, asked = 0;
+        for (k = -2; k < 3; k++) {
+            void *view = NULL;
+            size_t mapped = 0;
+            u8 *p = kind ? (u8 *)mg_file_map(f, 0, WHOLE, &view, &mapped) : (u8 *)valloc(NULL, WHOLE, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+            int refused = 0;
+            DWORD why = 0;
+            if (!p) {
+                snprintf(text, sizeof(text), "%s: 16 MB not to be had", kind ? "a view of the file" : "memory of its own");
+                line(text, user);
+                break;
+            }
+            if (k < 0) {
+                /* (The first of a file's may read it from the disk: not said.) */
+                alone = touched_us(p, WHOLE, !kind);
+                if (k == -1) {
+                    snprintf(text, sizeof(text), "%s: %.2f us a page touched one by one", kind ? "a view of a file that is in memory" : "memory of its own, zero", alone);
+                    line(text, user);
+                }
+            } else if (lock && unlock) {
+                const SIZE_T piece = pieces[k];
+                const u64 began = mg_time_monotonic_ns();
+                SIZE_T at;
+                for (at = 0; at < WHOLE; at += piece) {
+                    if (lock(p + at, piece)) unlock(p + at, piece);
+                    else if (!refused++) why = GetLastError();
+                }
+                asked = (double)(mg_time_monotonic_ns() - began) / 1000.0 / (WHOLE / 4096);
+                after = touched_us(p, WHOLE, !kind);
+                snprintf(text, sizeof(text), "%s: %.2f us a page asked for %u KB at a time, %.2f us touched after; %d of %u pieces refused (error %lu)",
+                         kind ? "a view of a file that is in memory" : "memory of its own, zero", asked, (unsigned)(piece >> 10), after, refused, (unsigned)(WHOLE / piece),
+                         (unsigned long)why);
+                line(text, user);
+            }
+            if (kind) mg_section_unmap(view, mapped);
+            else VirtualFree(p, 0, MEM_RELEASE);
+        }
+    }
+    if (f) mg_file_close(f);
+}
+
 void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
 {
     u64 aligned = offset & ~(u64)0xFFFF;

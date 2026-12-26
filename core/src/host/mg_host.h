@@ -1511,6 +1511,8 @@ MG_HOSTAPI bool mg_host_kmt_probe(const char *package_dir, const char *data_dir,
  * public key or id is written. Windows alone: elsewhere one line says so.
  */
 MG_HOSTAPI void mg_host_tpm_probe(const char *data_dir, void (MG_HOSTCB *line)(const char *text, void *user), void *user);
+/* What bringing a page in costs here, touched one by one and asked for many at a time (the flag probe-pages), said line by line; `file`: one of 16 MB or more. */
+MG_HOSTAPI void mg_host_page_costs(const char *file, void (MG_HOSTCB *line)(const char *text, void *user), void *user);
 /*
  * The linker's time stamp of the module an address is in (a PE file's TimeDateStamp), which its build's map says at its top
  * ("Timestamp is ..."): which build a report's module+offset addresses are of. False where there is none (an ELF, POSIX).

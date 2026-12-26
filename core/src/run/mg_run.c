@@ -368,6 +368,13 @@ static void on_guest_exit(int status)
     if (g_dying[0]) mg_run_set_error("%s", g_dying);
     mg_run_ended(g_dying[0] ? -1 : status, g_dying[0] ? g_dying : NULL);
 }
+/* What a page costs here (the flag probe-pages, mg_host_page_costs), into the log. */
+static void MG_HOSTCB probe_pages_line(const char *text, void *user)
+{
+    (void)user;
+    mg_info("pages: %s", text);
+}
+
 static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);
@@ -1208,6 +1215,7 @@ bool mg_run_start(const megler_run_config *config)
     mg_info("run: %s (%s) with the %s driver, %dx%d at %d dpi, turned %d degrees", info.package, info.label[0] ? info.label : "no label", g_driver->name,
             config->width, config->height, config->density_dpi, (config->rotation & 3) * 90);
     mg_bionic_hang_watch_start();
+    if (mg_flag("probe-pages")) mg_host_page_costs(config->apk_path, probe_pages_line, NULL);
     /* Where the process's time goes, every thread of it, always (run/mg_cpu.c; the flag no-cpu leaves it off). */
     mg_cpu_start();
     if (mg_flag("trace-cpu")) mg_bionic_cpu_trace_start();
