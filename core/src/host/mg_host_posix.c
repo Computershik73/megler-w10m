@@ -291,6 +291,47 @@ static void view_add(mg_section *s, void *base, size_t size, u64 offset, int pro
     }
 }
 
+/*
+ * The shared views of files that are written (mg_file_map_shared). What is written into one is in the file as other handles read it
+ * once it was written out (msync), else a while after the view is gone -- at once on Linux (probe/viewwrite.c) --: so each is
+ * written out before it goes, and when the app asks for it.
+ */
+static struct { u8 *base; size_t size; u64 id; } g_out[32];
+
+static void out_add(void *base, size_t size, u64 id)
+{
+    size_t i;
+    pthread_mutex_lock(&g_views_lock);
+    for (i = 0; i < MG_COUNT(g_out) && g_out[i].base; i++) {}
+    if (i < MG_COUNT(g_out)) {
+        g_out[i].base = (u8 *)base;
+        g_out[i].size = size;
+        g_out[i].id = id;
+    }
+    pthread_mutex_unlock(&g_views_lock);
+}
+
+static void out_write(const void *p, size_t size, bool goes)
+{
+    size_t i;
+    for (i = 0; i < MG_COUNT(g_out); i++) {
+        u8 *base, *lo, *hi;
+        u64 id = 0;
+        pthread_mutex_lock(&g_views_lock);
+        base = g_out[i].base;
+        lo = (u8 *)p > base ? (u8 *)p : base;
+        hi = (u8 *)p + size < base + g_out[i].size ? (u8 *)p + size : base + g_out[i].size;
+        id = g_out[i].id;
+        if (base && lo < hi && goes) g_out[i].base = NULL;
+        pthread_mutex_unlock(&g_views_lock);
+        if (!base || lo >= hi) continue;
+        msync(lo, (size_t)(hi - lo), MS_SYNC);
+        mg_known_written(id);
+    }
+}
+
+void mg_view_write_out(const void *p, size_t size) { out_write(p, size, false); }
+
 static void view_remove(void *base)
 {
     int i;
@@ -675,6 +716,7 @@ void mg_section_unmap(void *base, size_t size)
     if (!base || !size) return;
 #if defined(__QNXNTO__)
     view_remove(base);
+    out_write(base, size, true);
 #endif
     if (t_holds_places) mmap(base, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MG_RESERVE_EXTRA, -1, 0);
     else munmap(base, size);
@@ -3346,6 +3388,9 @@ void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_
     if (!f || !size) return NULL;
     v = mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
+#if defined(__QNXNTO__)
+    out_add(v, size + delta, f->id);
+#endif
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;

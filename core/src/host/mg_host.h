@@ -1173,11 +1173,14 @@ void mg_path_lasting(const char *path);
  */
 void mg_path_known(const char *path, u32 keep_ms);
 void mg_path_known_counts(u32 *answered, u32 *listed);
+/* What was written into a shared view of a file (mg_file_map_shared) in [p, p + size) put into the file, where the host does not have it there at once (QNX). */
+void mg_view_write_out(const void *p, size_t size);
 /* (The core's test: `change` is called once, between the system's next answer to a mg_path_stat and its keeping.) */
 void mg_path_stat_test_meanwhile(void (*change)(void *user), void *user);
 #else
 #define mg_path_lasting(path) ((void)(path))
 #define mg_path_known(path, keep_ms) ((void)(path), (void)(keep_ms))
+#define mg_view_write_out(p, size) ((void)(p), (void)(size))
 #endif
 /* Moves on each time this process has made or emptied a file, renamed or removed one, in a folder of flags (a path with "flags" in
    it): the list of them the core keeps (mg_api.c) has not changed since by it. */

@@ -6059,6 +6059,7 @@ static int g_msync(void *addr, size_t len, int flags)
 {
     (void)flags;
     write_back_range(addr, len);
+    mg_view_write_out(addr, len);
     return 0;
 }
 static int g_mincore(void *addr, size_t len, u8 *vec)
