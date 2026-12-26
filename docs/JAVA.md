@@ -10948,7 +10948,8 @@ on a looper thread of its own and takes it back with `next()`.
   buffers and has samples (up to fifty seconds of them), would have decoded
   everything it had loaded in one turn of its loop and kept every picture
   until its time. The NDK's decoder here (`ndk/mg_media.c`) had learnt the
-  same from Unity.
+  same from Unity. (Pictures: see "A thread of the codec's own" under
+  "Decoders for MediaCodec".)
 
 - `android/preference/PreferenceActivity.java`, the largest: the activity's
   content and preference headers. Android's `onCreate` sets a layout in which
@@ -12505,6 +12506,26 @@ Android's decoders, rather than once the decoder's whole picture buffer is
 full (on this PC's H.264 decoder, after 2 units of the test stream instead
 of 18 to 24, varying with its threads). The flag file
 `codec-no-low-latency` brings the decoders' own way back.
+Between the app and all of that, `MediaCodec` (the overlay's) does what
+Android's codec does in a process of its own:
+
+- **A thread of the codec's own.** `queueInputBuffer` of a picture decoder
+  returns at once; the sample is decoded on the codec's thread
+  ("MediaCodec_loop", `meglerDecodes`), which comes with the first sample and
+  goes when none came for five seconds. It was decoded where it was queued: on
+  an HP Elite x3 a 1080p picture at 60 a second held YouTube's player up for
+  14.8 ms of each 16.7, eight of them in a row when the player filled its
+  buffers, and pictures already decoded waited past their time meanwhile (11
+  of 60 a second dropped). The thread decodes only while fewer than eight
+  outputs wait to be released, or for their time. A flush, a stop or a release
+  empties what is queued and waits for the sample being decoded. Sound is
+  decoded where it is queued, as before: a packet takes well under a
+  millisecond.
+- **Formats in their place.** `INFO_OUTPUT_FORMAT_CHANGED` comes before the
+  first output that is of another format than the one told last, and
+  `getOutputFormat(int)` is that output's own, as each picture keeps its own
+  size until it is shown.
+
 What the core does between an app's buffers and that call:
 
 - **Pictures.** An app may hand H.264 and H.265 over with start codes or
@@ -12678,9 +12699,12 @@ The tests:
     decoded by libxaac: 22 blocks of 2048 frames, 44100 Hz in two channels,
     sound and not silence;
   - "codec-avc-full": units queued and no output taken: the decoder is
-    full (`dequeueInputBuffer` says try again) with eight pictures or more
-    waiting, before all 24 are in; once the waiting ones are released it
-    takes input again, and all 24 come out in order.
+    full (`dequeueInputBuffer` says try again) with eight pictures waiting
+    and no more, before all 24 are in; once the waiting ones are released it
+    takes input again, and all 24 come out in order;
+  - "codec-size-changed": a VP9 stream of one size and one of another, all
+    queued before anything is taken: the second's format comes after the
+    first's last picture, and each output has its own.
 - the shell's own decoders on a PC (`tools/build-tests.sh win`, as
   `mg_tests --codec-windows`: `core/tests/mg_codec_tests.c` over
   `player/CodecHost.cpp`, built into the test program with

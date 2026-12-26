@@ -9060,8 +9060,11 @@ public class Main extends Activity {
      *   csd; the pictures on a Surface over a SurfaceTexture as "codec-avc"'s, then a flush and the last twelve again, from
      *   their key frame. The decoders are found for their types, software as Android's own are;
      * - "codec-avc-full": units queued with no output taken until dequeueInputBuffer says to try again, which it must say
-     *   before all 24 are in, with eight pictures or more waiting (a decoder fills, as Android's do, and players pace
-     *   themselves by that); with the waiting ones released it takes input again, and every picture comes out in order.
+     *   before all 24 are in, with eight pictures waiting and no more (a decoder fills, as Android's do, and players pace
+     *   themselves by that; what it has no room for it leaves undecoded); with the waiting ones released it takes input
+     *   again, and every picture comes out in order;
+     * - "codec-size-changed": a VP9 stream of one size and one of another, all of it queued before anything is taken: the
+     *   second's format is told after the first's last picture, not before it, and each output has its own format.
      */
     private void mediaCodec() {
         step("codec-avc", () -> {
@@ -9394,7 +9397,7 @@ public class Main extends Activity {
             codec.configure(s.format(true), null, null, 0);
             codec.start();
             int queued = 0;
-            for (int i; queued < s.samples.size() && (i = codec.dequeueInputBuffer(0)) >= 0; queued++) {
+            for (int i; queued < s.samples.size() && (i = codec.dequeueInputBuffer(300000)) >= 0; queued++) {
                 byte[] data = s.samples.get(queued);
                 codec.getInputBuffer(i).put(data);
                 codec.queueInputBuffer(i, 0, data.length, s.times.get(queued), 0);
@@ -9414,7 +9417,7 @@ public class Main extends Activity {
                 out.pictures.add((int) ((info.presentationTimeUs * 30 + 500000) / 1000000));
             }
             for (int i : waiting) codec.releaseOutputBuffer(i, false);
-            int back = codec.dequeueInputBuffer(0);
+            int back = codec.dequeueInputBuffer(1000000);
             if (back >= 0) {
                 byte[] data = s.samples.get(queued);
                 codec.getInputBuffer(back).put(data);
@@ -9424,7 +9427,35 @@ public class Main extends Activity {
             }
             codec.release();
             detail = "queued " + queued + " before it was full, " + waiting.size() + " pictures waiting, input again=" + (back >= 0) + "; " + out;
-            return full && waiting.size() >= 8 && back >= 0 && out.inOrder(0, s.samples.size()) && out.ended;
+            return full && waiting.size() == 8 && back >= 0 && out.inOrder(0, s.samples.size()) && out.ended;
+        });
+        step("codec-size-changed", () -> {
+            Stream a = Stream.read(getAssets(), "vp9.mgau"), b = Stream.read(getAssets(), "vp9-odd.mgau");
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType(a.mime);
+            codec.configure(a.format(false), null, null, 0);
+            codec.start();
+            for (int k = 0; k < 6; k++) {
+                Stream s = k < 3 ? a : b;
+                int i = codec.dequeueInputBuffer(1000000);
+                byte[] data = s.samples.get(k % 3);
+                codec.getInputBuffer(i).put(data);
+                codec.queueInputBuffer(i, 0, data.length, k * 1000, k == 5 ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+            }
+            Thread.sleep(300);
+            StringBuilder said = new StringBuilder();
+            android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+            for (int turns = 0; turns < 40; turns++) {
+                int i = codec.dequeueOutputBuffer(info, 100000);
+                if (i == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) said.append('[').append(codec.getOutputFormat().getInteger("width")).append("] ");
+                if (i < 0) continue;
+                if (info.size > 0) said.append(info.presentationTimeUs / 1000).append(':').append(codec.getOutputFormat(i).getInteger("width")).append(' ');
+                codec.releaseOutputBuffer(i, false);
+                if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) break;
+            }
+            codec.release();
+            detail = said.toString();
+            String w = "" + a.width, v = "" + b.width;
+            return !w.equals(v) && detail.equals("[" + w + "] 0:" + w + " 1:" + w + " 2:" + w + " [" + v + "] 3:" + v + " 4:" + v + " 5:" + v + " ");
         });
         step("codec-mp3", () -> {
             Stream s = Stream.read(getAssets(), "mp3.mgau");
