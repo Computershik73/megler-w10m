@@ -947,7 +947,7 @@ static int g_cacheflush(long start, long end, long flags)
 
 /*
  * rt_sigaction by number: the kernel's struct (handler, flags, restorer, a 64-bit mask) to bionic's 32-bit sigaction
- * (handler, a 32-bit mask, flags, restorer) and back. The mask's real-time half is not kept: sigaction here has none.
+ * (handler, a 32-bit mask, flags, restorer) and back; the mask's real-time half, which that has no room for, beside it.
  */
 static long rt_sigaction(int sig, const gulong *act, gulong *old, size_t mask_size)
 {
@@ -976,15 +976,25 @@ static long rt_sigaction(int sig, const gulong *act, gulong *old, size_t mask_si
         in.restorer = act[2];
         in.mask = act[3];
     }
+#if !MG_GUEST_LP64
+    {
+        u32 rt = 0;
+        mg_signal_action_rt(sig, NULL, &rt);
+        r = ((sigaction_fn)mg_bionic_find("sigaction"))(sig, act ? &in : NULL, old ? &out : NULL);
+        if (r == 0 && act) {
+            const u32 upper = (u32)act[4];
+            mg_signal_action_rt(sig, &upper, NULL);
+        }
+        if (r == 0 && old) old[4] = rt;
+    }
+#else
     r = ((sigaction_fn)mg_bionic_find("sigaction"))(sig, act ? &in : NULL, old ? &out : NULL);
+#endif
     if (r == 0 && old) {
         old[0] = out.handler;
         old[1] = (gulong)out.flags;
         old[2] = out.restorer;
         old[3] = out.mask;
-#if !MG_GUEST_LP64
-        old[4] = 0;
-#endif
     }
     return r;
 }
@@ -1071,7 +1081,6 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     typedef int (*epoll_ctl_fn)(int, int, int, void *);
     typedef int (*epoll_wait_fn)(int, void *, int, int);
     typedef int (*nanosleep_fn)(const void *, void *);
-    typedef int (*sigprocmask_fn)(int, const gulong *, gulong *);
     typedef int (*madvise_fn)(void *, size_t, int);
     typedef int (*mincore_fn)(void *, size_t, void *);
     typedef int (*epoll_pwait_fn)(int, void *, int, int, const void *);
@@ -1259,23 +1268,24 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
      */
     case 162: return ((nanosleep_fn)mg_bionic_find("nanosleep"))((const void *)(mg_addr)a, (void *)(mg_addr)b);      /* nanosleep */
     case 175: {                                                                                       /* rt_sigprocmask */
-        gulong set = 0, old = 0;
-        int r;
+        u64 set = 0, old = 0;
+        int e;
         if (d != 8) {
             mg_set_errno(GE_INVAL);
             return -1;
         }
-        if (b) set = ((const u32 *)(mg_addr)b)[0];
-        r = ((sigprocmask_fn)mg_bionic_find("sigprocmask"))((int)a, b ? &set : NULL, c ? &old : NULL);
-        if (r == 0 && c) {
-            ((u32 *)(mg_addr)c)[0] = (u32)old;
-            ((u32 *)(mg_addr)c)[1] = 0;
+        if (b) memcpy(&set, (const void *)(mg_addr)b, 8);
+        e = mg_signal_mask64((int)a, b ? &set : NULL, c ? &old : NULL);
+        if (e) {
+            mg_set_errno(e);
+            return -1;
         }
-        return r;
+        if (c) memcpy((void *)(mg_addr)c, &old, 8);
+        return 0;
     }
     case 220: return ((madvise_fn)mg_bionic_find("madvise"))((void *)(mg_addr)a, (size_t)b, (int)c);                 /* madvise */
     case 219: return ((mincore_fn)mg_bionic_find("mincore"))((void *)(mg_addr)a, (size_t)b, (void *)(mg_addr)c);     /* mincore */
-    case 346: return ((epoll_pwait_fn)mg_bionic_find("epoll_pwait"))((int)a, (void *)(mg_addr)b, (int)c, (int)d, (const void *)(mg_addr)e);  /* epoll_pwait */
+    case 346: return ((epoll_pwait_fn)mg_bionic_find("epoll_pwait64"))((int)a, (void *)(mg_addr)b, (int)c, (int)d, (const void *)(mg_addr)e);  /* epoll_pwait */
     case 55: return ((fcntl_fn)mg_bionic_find("fcntl"))((int)a, (int)b, (uintptr_t)c);                                /* fcntl */
     case 1:                                                               /* exit */
     case 2:                                                               /* fork */
@@ -1416,17 +1426,17 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 125: return ((mprotect_fn)mg_bionic_find("mprotect"))((void *)(mg_addr)a, (size_t)b, (int)c);                   /* mprotect */
     case 168: return ((poll_fn)mg_bionic_find("poll"))((void *)(mg_addr)a, (unsigned)b, (int)c);                         /* poll */
     case 335: { /* pselect6 packs the signal mask and its size in argument six. */
-        typedef int (*pselect_fn)(int, u32 *, u32 *, u32 *, const void *, const gulong *);
+        typedef int (*pselect_fn)(int, u32 *, u32 *, u32 *, const void *, const void *);
         const gulong *arg = (const gulong *)(mg_addr)f;
-        const gulong *mask = arg ? (const gulong *)(mg_addr)arg[0] : 0;
+        const void *mask = arg ? (const void *)(mg_addr)arg[0] : 0;
         if (mask && arg[1] != 8) {
             mg_set_errno(GE_INVAL);
             return -1;
         }
-        return ((pselect_fn)mg_bionic_find("pselect"))((int)a, (u32 *)(mg_addr)b,
+        return ((pselect_fn)mg_bionic_find("pselect64"))((int)a, (u32 *)(mg_addr)b,
             (u32 *)(mg_addr)c, (u32 *)(mg_addr)d, (const void *)(mg_addr)e, mask);
     }
-    case 336: return ((ppoll_fn)mg_bionic_find("ppoll"))((void *)(mg_addr)a, (unsigned)b, (const void *)(mg_addr)c, (const void *)(mg_addr)d);  /* ppoll */
+    case 336: return ((ppoll_fn)mg_bionic_find("ppoll64"))((void *)(mg_addr)a, (unsigned)b, (const void *)(mg_addr)c, (const void *)(mg_addr)d);  /* ppoll */
     case 191: return ((rlimit_fn)mg_bionic_find("getrlimit"))((int)a, (void *)(mg_addr)b);                               /* ugetrlimit */
     case 75: return 0;                                                                                                   /* setrlimit */
     case 369: return ((prlimit_fn)mg_bionic_find("prlimit64"))((int)a, (int)b, (const void *)(mg_addr)c, (void *)(mg_addr)d);  /* prlimit64 */
@@ -1939,8 +1949,9 @@ static gssize g_getrandom(void *buf, size_t n, unsigned flags) { (void)flags; mg
  * bionic's sigset_t is an unsigned long: signals 1 to 32 in 32-bit Android, 1 to
  * 64 in 64-bit. The real-time ones, 33 to 64, are sent all the same (libcore's
  * AsynchronousCloseMonitor sends 34 to wake a thread blocked on a socket being
- * closed); a thread keeps them in a word of their own, which a 32-bit mask has
- * no say over and a 64-bit one has in its upper half (set_rt).
+ * closed); a thread keeps them in a word of their own, which a mask of 64 has
+ * in its upper half (set_rt) and a 32-bit one leaves open, as bionic makes the
+ * kernel's 64 of it.
  */
 #if MG_GUEST_LP64
 typedef struct g_sigaction {
@@ -1958,6 +1969,10 @@ typedef struct g_sigaction {
 } g_sigaction;
 #endif
 static g_sigaction g_sigs[65];
+#if !MG_GUEST_LP64
+/* The upper halves of their masks, which came by sigaction64 or by number. */
+static u32 g_sigs_rt[65];
+#endif
 
 /* At an exec (mg_proc.c): the old image's exit handlers gone with it; the new one's own register themselves. */
 void mg_bionic_exit_fns_clear(void)
@@ -1970,9 +1985,13 @@ void mg_bionic_exit_fns_clear(void)
 /* At an exec (mg_proc.c): every signal's handler back to its default, as the kernel makes them for a new image; one ignored stays so. */
 void mg_signals_reset_for_exec(void)
 {
+    const u32 none = 0;
     int i;
     for (i = 1; i < 65; i++)
-        if (g_sigs[i].handler > 1) memset(&g_sigs[i], 0, sizeof(g_sigs[i]));
+        if (g_sigs[i].handler > 1) {
+            memset(&g_sigs[i], 0, sizeof(g_sigs[i]));
+            mg_signal_action_rt(i, &none, NULL);
+        }
 }
 
 /*
@@ -2010,18 +2029,34 @@ static int g_sigaction_fn(int sig, const g_sigaction *act, g_sigaction *old)
         return -1;
     }
     if (old) *old = g_sigs[sig];
-    if (act) g_sigs[sig] = *act;
+    if (act) {
+        const u32 none = 0;
+        g_sigs[sig] = *act;
+        mg_signal_action_rt(sig, &none, NULL);
+    }
     return 0;
 }
 
+void mg_signal_action_rt(int sig, const u32 *set, u32 *old)
+{
+#if MG_GUEST_LP64
+    (void)sig;                                              /* (in the mask itself) */
+    (void)set;
+    if (old) *old = 0;
+#else
+    if (old) *old = sig >= 1 && sig <= 64 ? g_sigs_rt[sig] : 0;
+    if (set && sig >= 1 && sig <= 64) g_sigs_rt[sig] = *set;
+#endif
+}
+
+/* signal, as bionic has it: a handler with nothing more in its mask, and what it cut short begun again (SA_RESTART). */
 static mg_addr g_signal(int sig, mg_addr handler)
 {
-    mg_addr old;
-    if (sig < 1 || sig > 64) return (mg_addr)-1;                  /* SIG_ERR */
-    old = g_sigs[sig].handler;
-    g_sigs[sig].handler = handler;
-    g_sigs[sig].flags = 0;
-    return old;
+    g_sigaction a, was;
+    memset(&a, 0, sizeof(a));
+    a.handler = handler;
+    a.flags = G_SA_RESTART;
+    return g_sigaction_fn(sig, &a, &was) ? (mg_addr)-1 /* SIG_ERR */ : was.handler;
 }
 
 /* Whether `a` is on the thread's alternate signal stack (sigaltstack). */
@@ -2408,7 +2443,8 @@ bool mg_signal_runtime_fault(mg_fault *f)
 
 /*
  * The signals that wait for the process rather than for a thread: one the app sent itself with kill while the sending thread
- * blocked it and a signalfd's mask has it (g_kill), as Linux keeps a signal pending for the process that no thread takes.
+ * blocked it and a signalfd's mask has it (g_kill), one of kill's or of a timer's that every thread of the app's blocks
+ * (mg_signal_send_process), as Linux keeps a signal pending for the process that no thread takes.
  * A signalfd reads them (mg_signal_take); a thread's handler runs one when the thread unblocks it (mg_signals_check);
  * sigpending says them. Bit n-1 for signal n, the real-time ones in a word of their own. And how many open signalfds have
  * each signal in their masks (mg_signalfd_watch).
@@ -2557,6 +2593,9 @@ MG_HOSTCB void mg_signals_check(void)
         saved_rt = t->sig_blocked_rt;
         t->sig_blocked |= (u32)a.mask;
         t->sig_blocked_rt |= set_rt(a.mask);
+#if !MG_GUEST_LP64
+        t->sig_blocked_rt |= g_sigs_rt[sig];
+#endif
         if (!(a.flags & G_SA_NODEFER)) {
             if (sig <= 32) t->sig_blocked |= bit;
             else t->sig_blocked_rt |= bit;
@@ -3211,41 +3250,124 @@ static void gsleep(u64 ns)
     }
 }
 
-int mg_signal_mask(int how, const gulong *set, gulong *old)
+/* SIGKILL and SIGSTOP, which the kernel takes out of every mask: nobody holds them back. */
+#define SIG_NEVER_HELD (1ull << 8 | 1ull << 18)
+
+int mg_signal_mask64(int how, const u64 *set, u64 *old)
 {
     mg_gthread *t = mg_gthread_self();
-    if (old) *old = (gulong)((u64)t->sig_blocked | (sizeof(gulong) > 4 ? (u64)t->sig_blocked_rt << 32 : 0));
+    if (old) *old = sig_set64((i32)t->sig_blocked, (i32)t->sig_blocked_rt);
     if (set) {
-        u32 low = (u32)*set, rt = set_rt(*set);
+        const u32 low = (u32)(*set & ~SIG_NEVER_HELD), rt = (u32)(*set >> 32);
         if (how == 0) {                                     /* SIG_BLOCK */
             t->sig_blocked |= low;
             t->sig_blocked_rt |= rt;
         } else if (how == 1) {                              /* SIG_UNBLOCK */
             t->sig_blocked &= ~low;
             t->sig_blocked_rt &= ~rt;
-        } else if (how == 2) {                              /* SIG_SETMASK: a 32-bit set leaves the real-time ones as they were */
+        } else if (how == 2) {                              /* SIG_SETMASK */
             t->sig_blocked = low;
-            if (sizeof(gulong) > 4) t->sig_blocked_rt = rt;
+            t->sig_blocked_rt = rt;
         } else {
             return GE_INVAL;
         }
         /* (The process's waiting signals too, which this thread may have just unblocked: g_sig_shared.) */
-        if (mg_signals_ready(t) || ((u32)g_sig_shared & ~t->sig_blocked) || ((u32)g_sig_shared_rt & ~t->sig_blocked_rt)) mg_signals_check();
+        if (mg_signals_ready(t) || mg_signals_shared_open(t)) mg_signals_check();
     }
     return 0;
+}
+
+bool mg_signals_shared_open(const mg_gthread *t)
+{
+    return ((u32)g_sig_shared & ~t->sig_blocked) != 0 || ((u32)g_sig_shared_rt & ~t->sig_blocked_rt) != 0;
+}
+
+/*
+ * A signal for the process rather than for one of its threads. The kernel gives it to the main thread where that lets it through, else to another that does, and
+ * keeps it for the process where all hold it back: for the first that lets it through again, waits for it (sigwait, sigtimedwait) or reads it through a signalfd.
+ * open_thread: the id of the one it goes to, 0 for none. Of the threads the layer made of the host's for itself none counts, which have no mask of the app's.
+ */
+typedef struct { int sig; bool main_there; i32 main_open, other, unmade; } open_look;
+static void open_look_one(mg_gthread *t, void *user)
+{
+    open_look *l = (open_look *)user;
+    const i32 told = mg_gthread_told_tid(t);
+    const bool open = !sig_blocked_by(t, l->sig);
+    if (t->exited || t->sig_gone) return;
+    if (told == mg_guest_getpid()) {
+        l->main_there = true;
+        if (open) l->main_open = told;
+    } else if (open && t->start) {
+        if (!l->other) l->other = told;
+    } else if (open && t->sig_thread && !l->unmade) {
+        l->unmade = told;
+    }
+}
+static i32 open_thread(int sig)
+{
+    open_look l;
+    memset(&l, 0, sizeof(l));
+    l.sig = sig;
+    mg_gthreads_each(open_look_one, &l);
+    /* (A process with no UI thread, the tests' or one of native code alone: its main thread is one the layer did not make.) */
+    return l.main_open ? l.main_open : l.other ? l.other : l.main_there ? 0 : l.unmade;
+}
+static void look_again_one(mg_gthread *t, void *user)
+{
+    (void)user;
+    mg_atomic_add(&t->sig_park, 1);
+    mg_futex_wake(&t->sig_park, true);
+}
+static void keep_for_process(int sig)
+{
+    sig_set(&g_sig_shared, &g_sig_shared_rt, sig);
+    mg_fd_signals_changed();
+    mg_gthreads_each(look_again_one, NULL);
+}
+void mg_signal_send_process(int sig)
+{
+    int round;
+    if (sig < 1 || sig > 64) return;
+    for (round = 0; round < 8; round++) {
+        const i32 to = open_thread(sig);
+        if (to) {
+            if (to == mg_gthread_told_tid(mg_gthread_self())) {
+                raise_now(sig);
+                return;
+            }
+            if (!mg_gthread_signal_tid(to, sig)) return;
+            continue;                                       /* (It has ended meanwhile.) */
+        }
+        keep_for_process(sig);
+        /* (One that let it through between the look and this has not seen it.) */
+        if (!open_thread(sig) || !sig_clear(&g_sig_shared, &g_sig_shared_rt, sig)) return;
+    }
+}
+
+int mg_signal_mask(int how, const gulong *set, gulong *old)
+{
+    const u64 s = set ? *set : 0;
+    u64 was = 0;
+    const int e = mg_signal_mask64(how, set ? &s : NULL, old ? &was : NULL);
+    if (old) *old = (gulong)was;
+    return e;
 }
 
 /*
  * kill of the app's own process: a signal the sending thread blocks, which an open signalfd's mask has, waits for the process
  * (g_sig_shared), where the signalfd reads it -- Apple's libdispatch blocks the signals of its signal sources and sends each
- * on with kill(getpid(), signo) for its signalfd. Any other is handled at once on the sending thread, as before.
+ * on with kill(getpid(), signo) for its signalfd. One every thread of the app's blocks waits so too, for the thread that is or
+ * will be in sigwait for it. Any other is handled at once on the sending thread, as before; and one that ends the app where it
+ * has no handler (raise_now) ends it.
  */
 static int kill_own(int sig)
 {
-    if (sig >= 1 && sig <= 64 && g_sigfd_watch[sig] > 0 && sig_blocked_by(mg_gthread_self(), sig)) {
-        sig_set(&g_sig_shared, &g_sig_shared_rt, sig);
-        mg_fd_signals_changed();
-        return 0;
+    if (sig >= 1 && sig <= 64 && sig_blocked_by(mg_gthread_self(), sig)) {
+        const bool ends = g_sigs[sig].handler == 0 && (sig == 6 || sig == 11 || sig == 4 || sig == 7 || sig == 8);
+        if (g_sigfd_watch[sig] > 0 || (!ends && !open_thread(sig))) {
+            keep_for_process(sig);
+            return 0;
+        }
     }
     return raise_now(sig);
 }
@@ -3546,21 +3668,21 @@ static int g_sigfillset(gulong *set) { *set = (gulong)-1; return 0; }
 static int g_sigaddset(gulong *set, int sig) { if (sig >= 1 && sig <= SIGSET_BITS) *set |= (gulong)1 << (sig - 1); return 0; }
 static int g_sigdelset(gulong *set, int sig) { if (sig >= 1 && sig <= SIGSET_BITS) *set &= ~((gulong)1 << (sig - 1)); return 0; }
 static int g_sigismember(const gulong *set, int sig) { return sig >= 1 && sig <= SIGSET_BITS ? (int)((*set >> (sig - 1)) & 1) : 0; }
-static int g_sigpending(gulong *set)
+u64 mg_signals_held_waiting(void)
 {
-    mg_gthread *t = mg_gthread_self();
-    u64 waiting = sig_set64(t->sig_pending, t->sig_pending_rt) | sig_set64(g_sig_shared, g_sig_shared_rt);
-    *set = (gulong)(waiting & ((u64)t->sig_blocked | ((u64)t->sig_blocked_rt << 32)));
-    return 0;
+    const mg_gthread *t = mg_gthread_self();
+    return (sig_set64(t->sig_pending, t->sig_pending_rt) | sig_set64(g_sig_shared, g_sig_shared_rt)) & sig_set64((i32)t->sig_blocked, (i32)t->sig_blocked_rt);
 }
+static int g_sigpending(gulong *set) { *set = (gulong)mg_signals_held_waiting(); return 0; }
 
-/* Waits, with `set` as the mask, until a handler has run on this thread. */
-static int g_sigsuspend(const gulong *set)
+/* Waits, with `mask` as the mask, until a handler has run on this thread. */
+int mg_signal_suspend(u64 mask)
 {
     mg_gthread *t = mg_gthread_self();
-    u32 saved = t->sig_blocked;
+    const u32 saved = t->sig_blocked, saved_rt = t->sig_blocked_rt;
     i32 before = t->sig_handled;
-    t->sig_blocked = set ? (u32)*set : 0;
+    t->sig_blocked = (u32)(mask & ~SIG_NEVER_HELD);
+    t->sig_blocked_rt = (u32)(mask >> 32);
     for (;;) {
         i32 park = t->sig_park;
         mg_signals_check();
@@ -3568,15 +3690,17 @@ static int g_sigsuspend(const gulong *set)
         mg_futex_wait(&t->sig_park, park, 0);
     }
     t->sig_blocked = saved;
+    t->sig_blocked_rt = saved_rt;
     if (mg_signals_ready(t)) mg_signals_check();
     mg_set_errno(GE_INTR);
     return -1;
 }
+static int g_sigsuspend(const gulong *set) { return mg_signal_suspend(set ? *set : 0); }
 /* pause: that wait with the mask the thread has. (Microsoft OneDrive's libQt.so imports it, and there was none.) */
 static int g_pause(void)
 {
-    gulong blocked = mg_gthread_self()->sig_blocked;
-    return g_sigsuspend(&blocked);
+    const mg_gthread *t = mg_gthread_self();
+    return mg_signal_suspend(sig_set64((i32)t->sig_blocked, (i32)t->sig_blocked_rt));
 }
 /*
  * sigwait: takes one of the signals in `set` (which the thread blocks) as it waits for the thread or the process, and
@@ -3586,7 +3710,7 @@ static int g_pause(void)
 static int g_sigwait(const gulong *set, int *sig)
 {
     mg_gthread *t = mg_gthread_self();
-    u64 mask = set ? (u64)(u32)*set : 0;
+    u64 mask = set ? *set : 0;
     i32 info[4];
     if (!mask) return GE_INVAL;
     for (;;) {

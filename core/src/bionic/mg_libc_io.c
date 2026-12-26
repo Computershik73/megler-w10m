@@ -7445,21 +7445,24 @@ static int ready_locked(gobj *o, int events)
  * `interruptible`: a signal handled meanwhile ends the wait with EINTR, as
  * poll, select and epoll_wait do on Linux whatever the handler asked for.
  * The layer's own callers (the looper) go on waiting instead. `mask`: the
- * signal mask while waiting (ppoll, pselect, epoll_pwait), a sigset_t: an
- * unsigned long, whose signals 1 to 32 are what is kept of it here.
+ * signal mask while waiting (ppoll, pselect, epoll_pwait), of 64 signals. One
+ * that was held back and that it lets through ends the wait where nothing is
+ * ready, as Linux has it: the mask's change and the wait are one step.
  */
 typedef int (*ready_check)(void *ctx, bool *looks_itself);
 
-static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interruptible, const gulong *mask)
+static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interruptible, const u64 *mask)
 {
     u64 deadline = timeout_ms > 0 ? mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull : 0;
     mg_gthread *t = mask ? mg_gthread_self() : NULL;
-    u32 saved = 0;
+    u32 saved = 0, saved_rt = 0;
     int result;
     io_init();
     if (t) {
         saved = t->sig_blocked;
-        t->sig_blocked = (u32)*mask;
+        saved_rt = t->sig_blocked_rt;
+        t->sig_blocked = (u32)(*mask & ~(1ull << 8 | 1ull << 18));             /* (SIGKILL and SIGSTOP are never held back.) */
+        t->sig_blocked_rt = (u32)(*mask >> 32);
     }
     mg_lock_acquire(&g_io_lock);
     for (;;) {
@@ -7497,7 +7500,15 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
             const u64 look = io_announced_look_ns();
             if (!left || left > look) left = look;
         }
-        w = io_wait_as(&me, left);
+        if (t && mg_signals_shared_open(t)) {
+            const i32 handled = t->sig_handled;
+            mg_lock_release(&g_io_lock);
+            mg_signals_check();
+            mg_lock_acquire(&g_io_lock);
+            w = t->sig_handled != handled ? MG_FD_HANDLER_RAN : MG_FD_WOKEN;
+        } else {
+            w = io_wait_as(&me, left);
+        }
         if (interruptible && w >= MG_FD_HANDLER_RAN) {
             result = -1;
             break;
@@ -7506,6 +7517,7 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
     mg_lock_release(&g_io_lock);
     if (t) {
         t->sig_blocked = saved;
+        t->sig_blocked_rt = saved_rt;
         if (mg_signals_ready(t)) mg_signals_check();
     }
     if (result < 0) mg_set_errno(GE_INTR);
@@ -7564,7 +7576,17 @@ static int timeout_of(gtime sec, glong frac, i64 per_ms)
     return ms > 0x7FFFFFFF ? 0x7FFFFFFF : (int)ms;
 }
 
-static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const gulong *mask)
+/*
+ * The ones that take a mask, by its 64 signals (Android's ppoll64, pselect64 and epoll_pwait64, and the calls by number), and by a sigset_t: an unsigned long, whose
+ * real-time signals on 32-bit Android are let through, as bionic makes the kernel's set of it.
+ */
+static const u64 *mask_wide(const gulong *mask, u64 *wide)
+{
+    if (!mask) return NULL;
+    *wide = *mask;
+    return wide;
+}
+static int g_ppoll64(mg_pollfd *fds, unsigned count, const g_timespec *ts, const u64 *mask)
 {
     poll_ctx c;
     int ms = ts ? timeout_of(ts->tv_sec, ts->tv_nsec, 1000000) : -1;
@@ -7576,13 +7598,18 @@ static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const g
     c.count = (int)count;
     return wait_ready(poll_check, &c, ms, true, mask);
 }
+static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const gulong *mask)
+{
+    u64 wide;
+    return g_ppoll64(fds, count, ts, mask_wide(mask, &wide));
+}
 
 /*
  * select: bionic's fd_set is 1024 bits in longs, and on a little-endian processor descriptor n is bit n % 32 of the
  * 32-bit word n / 32 whatever a long's width, which is how they are read here; what is cleared of them is whole longs,
  * as Linux clears them. Readable, writable and exceptional are what Linux makes of poll's bits.
  */
-static int select_wait(int nfds, u32 *rd, u32 *wr, u32 *ex, int timeout_ms, const gulong *mask)
+static int select_wait(int nfds, u32 *rd, u32 *wr, u32 *ex, int timeout_ms, const u64 *mask)
 {
     mg_pollfd *p;
     poll_ctx c;
@@ -7646,9 +7673,14 @@ static int g_select(int nfds, u32 *rd, u32 *wr, u32 *ex, g_timeval *tv)
     return r;
 }
 
-static int g_pselect(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const gulong *mask)
+static int g_pselect64(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const u64 *mask)
 {
     return select_wait(nfds, rd, wr, ex, ts ? timeout_of(ts->tv_sec, ts->tv_nsec, 1000000) : -1, mask);
+}
+static int g_pselect(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const gulong *mask)
+{
+    u64 wide;
+    return g_pselect64(nfds, rd, wr, ex, ts, mask_wide(mask, &wide));
 }
 
 /*
@@ -7805,7 +7837,7 @@ static int epoll_check(void *ctx, bool *looks_itself)
     return got;
 }
 
-static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, const gulong *mask)
+static int g_epoll_pwait64(int epfd, g_epoll_event *out, int max, int timeout_ms, const u64 *mask)
 {
     epoll_ctx c;
     int got;
@@ -7823,7 +7855,12 @@ static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, 
     return got;
 }
 
-static int g_epoll_wait(int epfd, g_epoll_event *out, int max, int timeout_ms) { return g_epoll_pwait(epfd, out, max, timeout_ms, NULL); }
+static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, const gulong *mask)
+{
+    u64 wide;
+    return g_epoll_pwait64(epfd, out, max, timeout_ms, mask_wide(mask, &wide));
+}
+static int g_epoll_wait(int epfd, g_epoll_event *out, int max, int timeout_ms) { return g_epoll_pwait64(epfd, out, max, timeout_ms, NULL); }
 
 /*
  * eventfd and eventfd2: flags other than EFD_SEMAPHORE, EFD_NONBLOCK and EFD_CLOEXEC are refused with EINVAL, as Linux
@@ -8182,8 +8219,8 @@ const mg_sym mg_tab_io[] = {
     IO("eventfd_read", g_eventfd_read), IO("eventfd_write", g_eventfd_write), IO("fchmodat", g_fchmodat),
     IO("timerfd_create", g_timerfd_create), IO("timerfd_settime", g_timerfd_settime), IO("timerfd_gettime", g_timerfd_gettime), IO("dup", g_dup), IO("dup2", g_dup2), IO("dup3", g_dup3),
     IO("fcntl", g_fcntl), IO("__fcntl64", g_fcntl), IO("ioctl", g_ioctl), IO("isatty", g_isatty),
-    IO("poll", g_poll), IO("__poll_chk", g_poll), IO("ppoll", g_ppoll), IO("__ppoll_chk", g_ppoll), IO("select", g_select),
-    IO("pselect", g_pselect), IO("epoll_create", g_epoll_create), IO("epoll_create1", g_epoll_create1), IO("epoll_ctl", g_epoll_ctl),
-    IO("epoll_wait", g_epoll_wait), IO("epoll_pwait", g_epoll_pwait),
+    IO("poll", g_poll), IO("__poll_chk", g_poll), IO("ppoll", g_ppoll), IO("__ppoll_chk", g_ppoll), IO("ppoll64", g_ppoll64), IO("__ppoll64_chk", g_ppoll64), IO("select", g_select),
+    IO("pselect", g_pselect), IO("pselect64", g_pselect64), IO("epoll_create", g_epoll_create), IO("epoll_create1", g_epoll_create1), IO("epoll_ctl", g_epoll_ctl),
+    IO("epoll_wait", g_epoll_wait), IO("epoll_pwait", g_epoll_pwait), IO("epoll_pwait64", g_epoll_pwait64),
     MG_END
 };

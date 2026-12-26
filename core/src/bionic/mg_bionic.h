@@ -390,6 +390,9 @@ static inline void mg_gthread_take_breakpoints(mg_gthread *t)
  * asked again a millisecond later.
  */
 int mg_signal_send(mg_gthread *t, int sig);            /* pthread_kill: 0 or an errno; signals 1 to 64 */
+void mg_signal_send_process(int sig);                  /* a signal for the process, as a timer's is: mg_libc_misc.c */
+/* Whether a signal that waits for the process is one the calling thread (`t`) lets through: mg_signals_check runs its handler. */
+bool mg_signals_shared_open(const mg_gthread *t);
 /*
  * The calling thread (`t`, its record) waits on this condition from now on, or, NULL, no more: a signal sent to it broadcasts it.
  * Once this has returned for NULL nobody does, and what the condition is in may be freed. A wait looks mg_signals_ready(t) before
@@ -397,6 +400,12 @@ int mg_signal_send(mg_gthread *t, int sig);            /* pthread_kill: 0 or an 
  */
 void mg_signal_wait_on(mg_gthread *t, mg_cond *cond);
 int mg_signal_mask(int how, const gulong *set, gulong *old); /* pthread_sigmask: a sigset_t, a long */
+/* The same of all 64 signals, as sigprocmask64 and the call by number have it (a set of 32 says "not held" of the others, as in bionic). */
+int mg_signal_mask64(int how, const u64 *set, u64 *old);
+u64 mg_signals_held_waiting(void);                     /* sigpending64: those that wait for the calling thread or the process and that it holds back */
+int mg_signal_suspend(u64 mask);                       /* sigsuspend64 */
+/* The upper half (signals 33 to 64) of the mask the handler of `sig` runs with, which 32-bit Android's struct sigaction has no room for; NULL: not asked, not set. */
+void mg_signal_action_rt(int sig, const u32 *set, u32 *old);
 /* Runs the handlers of the signals waiting for the calling thread. Only where no lock of this layer is held. */
 MG_HOSTCB void mg_signals_check(void);
 /* Whether the app may write [p, p + n), as a system call finds out before it writes its answer there: false for EFAULT. */

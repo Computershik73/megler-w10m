@@ -810,8 +810,8 @@ static void g_psiginfo(const i32 *info, const char *s) { g_psignal(info[0], s); 
 /* --------------------------------------------------------------------------------------------------------- signals, the rest */
 
 /*
- * A signal set of 64 signals, which 32-bit Android has beside its sigset_t of 32 (sigset64_t, API 28), and what takes one: on the calls by number, whose
- * sets are 64 bits wide on every ABI. On the 64-bit ones the two are the same type, and these the plain functions.
+ * A signal set of 64 signals, which 32-bit Android has beside its sigset_t of 32 (sigset64_t, API 28), and what takes one. (Its waits, ppoll64, pselect64 and
+ * epoll_pwait64, are where the others are: mg_libc_io.c.) On the 64-bit ABIs the two are the same type, and these do what the plain functions do.
  */
 static int g_sigemptyset64(u64 *s) { if (!s) return fail(GE_INVAL); *s = 0; return 0; }
 static int g_sigfillset64(u64 *s) { if (!s) return fail(GE_INVAL); *s = ~(u64)0; return 0; }
@@ -819,27 +819,37 @@ static int g_sigaddset64(u64 *s, int n) { if (!s || n < 1 || n > 64) return fail
 static int g_sigdelset64(u64 *s, int n) { if (!s || n < 1 || n > 64) return fail(GE_INVAL); *s &= ~(1ull << (n - 1)); return 0; }
 static int g_sigismember64(const u64 *s, int n) { if (!s || n < 1 || n > 64) return fail(GE_INVAL); return (int)(*s >> (n - 1) & 1); }
 #if !MG_GUEST_LP64
-typedef struct g_sigaction64 { mg_addr handler; i32 flags; mg_addr restorer; u64 mask; } g_sigaction64;
+/* (Its mask is two longs, as bionic's sigset64_t is: a 64-bit number would stand four bytes further on where such are aligned to eight.) */
+typedef struct g_sigaction64 { mg_addr handler; i32 flags; mg_addr restorer; u32 mask[2]; } g_sigaction64;
 typedef struct g_sigaction32 { mg_addr handler; gulong mask; i32 flags; mg_addr restorer; } g_sigaction32;
+typedef char sigaction64_is_bionics[sizeof(g_sigaction64) == 20 ? 1 : -1];
 static int g_sigaction64_fn(int sig, const g_sigaction64 *a, g_sigaction64 *old)
 {
     g_sigaction32 in, was;
+    u32 upper = 0, was_upper = 0;
     int r;
     if (a) {
         in.handler = a->handler;
-        in.mask = (gulong)a->mask;
+        in.mask = a->mask[0];
         in.flags = a->flags;
         in.restorer = a->restorer;
+        upper = a->mask[1];
     }
+    mg_signal_action_rt(sig, NULL, &was_upper);
     r = LIBC(int, "sigaction", (int, const void *, void *))(sig, a ? &in : NULL, old ? &was : NULL);
-    if (!r && old) {
+    if (r) return r;
+    if (a) mg_signal_action_rt(sig, &upper, NULL);
+    if (old) {
         old->handler = was.handler;
         old->flags = was.flags;
         old->restorer = was.restorer;
-        old->mask = was.mask;
+        old->mask[0] = (u32)was.mask;
+        old->mask[1] = was_upper;
     }
-    return r;
+    return 0;
 }
+#else
+static int g_sigaction64_fn(int sig, const void *a, void *old) { return LIBC(int, "sigaction", (int, const void *, void *))(sig, a, old); }
 #endif
 
 /* A signal of the set waited for, this long; what siginfo_t says of it: the signal, errno, the code, the sender's pid and uid. */
@@ -894,81 +904,16 @@ static int g_sigwait64(const u64 *set, int *sig)
 #define SIG_UNBLOCK_ 1
 #define SIG_SETMASK_ 2
 #define G_SA_RESTART 0x10000000
-static int mask_of(int how, u64 set, u64 *old)
+static int g_sigprocmask64(int how, const u64 *set, u64 *old)
 {
-#if MG_GUEST_LP64
-    return LIBC(int, "sigprocmask", (int, const u64 *, u64 *))(how, &set, old);
-#else
-    return (int)LIBC(long, "syscall", (long, long, const u64 *, u64 *, long))(175, how, &set, old, 8);
-#endif
+    const int e = mg_signal_mask64(how, set, old);
+    return e ? fail(e) : 0;
 }
-#if !MG_GUEST_LP64
-static int g_sigprocmask64(int how, const u64 *set, u64 *old) { return (int)LIBC(long, "syscall", (long, long, const u64 *, u64 *, long))(175, how, set, old, 8); }
-static int g_pthread_sigmask64(int how, const u64 *set, u64 *old)
-{
-    const int was = *mg_errno_ptr(), r = g_sigprocmask64(how, set, old) ? *mg_errno_ptr() : 0;
-    mg_set_errno(was);
-    return r;
-}
-/* (Those that hold a mask for a wait: the wait's plain form between the mask's change and its going back, the ones past 32 with it.) */
-static int g_sigpending64(u64 *set)
-{
-    gulong low = 0;
-    const int r = LIBC(int, "sigpending", (gulong *))(&low);
-    *set = low;
-    return r;
-}
-static int masked_begin(const u64 *mask, u64 *was) { return mask ? mask_of(SIG_SETMASK_, *mask, was) : 0; }
-static int masked_end(const u64 *mask, const u64 *was, int r)
-{
-    const int e = *mg_errno_ptr();
-    if (mask) mask_of(SIG_SETMASK_, *was, NULL);
-    mg_set_errno(e);
-    return r;
-}
-static int g_sigsuspend64(const u64 *mask)
-{
-    gulong low = (gulong)*mask;
-    return LIBC(int, "sigsuspend", (const gulong *))(&low);
-}
-static int g_ppoll64(void *fds, gulong n, const g_timespec *rel, const u64 *mask)
-{
-    u64 was = 0;
-    if (masked_begin(mask, &was)) return -1;
-    return masked_end(mask, &was, LIBC(int, "ppoll", (void *, gulong, const g_timespec *, const void *))(fds, n, rel, NULL));
-}
-static int g_pselect64(int n, void *r, void *w, void *e, const g_timespec *rel, const u64 *mask)
-{
-    u64 was = 0;
-    if (masked_begin(mask, &was)) return -1;
-    return masked_end(mask, &was, LIBC(int, "pselect", (int, void *, void *, void *, const g_timespec *, const void *))(n, r, w, e, rel, NULL));
-}
-static int g_epoll_pwait64(int fd, void *events, int n, int ms, const u64 *mask)
-{
-    u64 was = 0;
-    if (masked_begin(mask, &was)) return -1;
-    return masked_end(mask, &was, LIBC(int, "epoll_pwait", (int, void *, int, int, const void *))(fd, events, n, ms, NULL));
-}
-static int g_signalfd64(int fd, const u64 *set, int flags)
-{
-    gulong low = (gulong)*set;
-    return LIBC(int, "signalfd", (int, const gulong *, int))(fd, &low, flags);
-}
-#else
-/* (One set for all 64 signals: Android gives the plain functions these names too.) */
-static int g_sigaction64_fn(int sig, const void *a, void *old) { return LIBC(int, "sigaction", (int, const void *, void *))(sig, a, old); }
-static int g_sigprocmask64(int how, const u64 *set, u64 *old) { return LIBC(int, "sigprocmask", (int, const u64 *, u64 *))(how, set, old); }
-static int g_pthread_sigmask64(int how, const u64 *set, u64 *old) { return LIBC(int, "pthread_sigmask", (int, const u64 *, u64 *))(how, set, old); }
-static int g_sigpending64(u64 *set) { return LIBC(int, "sigpending", (u64 *))(set); }
-static int g_sigsuspend64(const u64 *mask) { return LIBC(int, "sigsuspend", (const u64 *))(mask); }
-static int g_ppoll64(void *fds, gulong n, const g_timespec *rel, const u64 *mask) { return LIBC(int, "ppoll", (void *, gulong, const g_timespec *, const void *))(fds, n, rel, mask); }
-static int g_pselect64(int n, void *r, void *w, void *e, const g_timespec *rel, const u64 *mask)
-{
-    return LIBC(int, "pselect", (int, void *, void *, void *, const g_timespec *, const void *))(n, r, w, e, rel, mask);
-}
-static int g_epoll_pwait64(int fd, void *events, int n, int ms, const u64 *mask) { return LIBC(int, "epoll_pwait", (int, void *, int, int, const void *))(fd, events, n, ms, mask); }
-static int g_signalfd64(int fd, const u64 *set, int flags) { return LIBC(int, "signalfd", (int, const u64 *, int))(fd, set, flags); }
-#endif
+static int mask_of(int how, u64 set, u64 *old) { return g_sigprocmask64(how, &set, old); }
+static int g_pthread_sigmask64(int how, const u64 *set, u64 *old) { return mg_signal_mask64(how, set, old); }
+static int g_sigpending64(u64 *set) { *set = mg_signals_held_waiting(); return 0; }
+static int g_sigsuspend64(const u64 *mask) { return mg_signal_suspend(*mask); }
+static int g_signalfd64(int fd, const u64 *set, int flags) { return mg_fd_signalfd4(fd, set, 8, flags); }
 
 /* BSD's and System V's, over those. */
 static int g_sigblock(int mask) { u64 old = 0; return mask_of(SIG_BLOCK_, (u32)mask, &old) ? -1 : (int)old; }
@@ -980,11 +925,9 @@ static int g_sigignore(int sig) { return LIBC(mg_addr, "signal", (int, mg_addr))
 static int g_sigpause(int sig)
 {
     u64 now = 0;
-    gulong low;
     if (sig < 1 || sig > 64) return fail(GE_INVAL);
     if (mask_of(SIG_BLOCK_, 0, &now)) return -1;
-    low = (gulong)(now & ~(1ull << (sig - 1)));
-    return LIBC(int, "sigsuspend", (const gulong *))(&low);
+    return mg_signal_suspend(now & ~(1ull << (sig - 1)));
 }
 static mg_addr g_sigset(int sig, mg_addr handler)
 {
@@ -1520,7 +1463,7 @@ static int g_timespec_get(g_timespec *t, int base) { return base == 1 && !LIBC(i
  * its time and then sends its signal or calls its function. (They answered ENOSYS, setitimer and alarm that all was well: an app that waited for its SIGALRM
  * waited for good.)
  *
- * A process's signal goes to its main thread, as the kernel picks it where that thread does not block it.
+ * A timer's signal is the process's: the main thread's where that does not block it, else another's, or it waits for one (mg_signal_send_process).
  */
 typedef struct g_itimerspec { g_timespec interval, value; } g_itimerspec;
 typedef struct g_sigevent {
@@ -1541,17 +1484,23 @@ typedef struct g_timer {
 
 static void timer_fire(const g_sigevent *e)
 {
-    const int pid = LIBC(int, "getpid", (void))();
     if (e->notify == EV_THREAD) {
         if (e->u.thread.function) MG_GFN(void (*)(void *), e->u.thread.function)(e->value);
-    } else if (e->notify != EV_NONE && e->signo > 0) {
-        LIBC(int, "tgkill", (int, int, int))(pid, e->notify == EV_THREAD_ID ? e->u.tid : pid, e->signo);
+    } else if (e->notify == EV_THREAD_ID) {
+        LIBC(int, "tgkill", (int, int, int))(LIBC(int, "getpid", (void))(), e->u.tid, e->signo);
+    } else if (e->notify != EV_NONE) {
+        mg_signal_send_process(e->signo);
     }
 }
 
 static void *timer_thread(void *arg)
 {
     g_timer *t = (g_timer *)arg;
+    if (t->ev.notify != EV_THREAD) {
+        /* (No code of the app's runs here: no signal of the process's is this thread's to take.) */
+        const u64 all = ~(u64)0;
+        mg_signal_mask64(SIG_SETMASK_, &all, NULL);
+    }
     mg_lock_acquire(&t->lock);
     while (!t->gone) {
         const u64 now = mg_time_monotonic_ns();
@@ -1761,7 +1710,7 @@ const mg_sym mg_tab_more[] = {
     MG_DATA("error_print_progname", &g_error_print_progname), MG_DATA("sys_siglist", g_sys_siglist), MG_DATA("sys_signame", g_sys_signame), X("psignal", g_psignal), X("psiginfo", g_psiginfo),
     X("sigemptyset64", g_sigemptyset64), X("sigfillset64", g_sigfillset64), X("sigaddset64", g_sigaddset64), X("sigdelset64", g_sigdelset64), X("sigismember64", g_sigismember64),
     X("sigaction64", g_sigaction64_fn), X("sigprocmask64", g_sigprocmask64), X("pthread_sigmask64", g_pthread_sigmask64), X("sigpending64", g_sigpending64), X("sigsuspend64", g_sigsuspend64),
-    X("ppoll64", g_ppoll64), X("pselect64", g_pselect64), X("epoll_pwait64", g_epoll_pwait64), X("signalfd64", g_signalfd64),
+    X("signalfd64", g_signalfd64),
 #if !MG_GUEST_LP64
     /* (The 32-bit ABIs' alone, kept for the first NDKs' apps.) */
     X("__atomic_cmpxchg", g_atomic_cmpxchg), X("__atomic_swap", g_atomic_swap), X("__atomic_inc", g_atomic_inc), X("__atomic_dec", g_atomic_dec),
