@@ -1905,6 +1905,17 @@ static void test_unlink_open(const char *scratch)
     free(trash);
 }
 
+/* Until a file written now has another time than the one written before it: a file's time has grains, whole seconds on BlackBerry 10
+   (probe/statgrain.c: of 29 writes 60 ms apart, 27 left every word of the stat as it was). */
+static void file_time_passes(void)
+{
+#if defined(__QNXNTO__)
+    mg_sleep_ns(1000000000ull - mg_time_realtime_ns() % 1000000000ull + 20000000ull);
+#else
+    mg_sleep_ns(60000000ull);
+#endif
+}
+
 static void test_host(const char *scratch)
 {
     u8 *p;
@@ -2249,7 +2260,7 @@ static void test_zip(const char *scratch)
         data = mg_zip_read(&two, mg_zip_find(&two, "assets/a.txt"), 1000, &size);
         CHECK(data && size == 20 && data[19] == 'a');
         free(data);
-        mg_sleep_ns(60000000ull);               /* (a file's time has grains) */
+        file_time_passes();
         memcpy(zip + 30 + 16, "libtwo.so", 9);
         memcpy(zip + cd + 46 + 16, "libtwo.so", 9);
         CHECK(mg_file_write_all(path, zip, n));
@@ -2261,7 +2272,7 @@ static void test_zip(const char *scratch)
         CHECK(mg_zip_directories() == before);
         memcpy(zip + 30 + 16, "libone.so", 9);
         memcpy(zip + cd + 46 + 16, "libone.so", 9);
-        mg_sleep_ns(60000000ull);
+        file_time_passes();
         CHECK(mg_file_write_all(path, zip, n));
     }
     {
@@ -15368,7 +15379,7 @@ static void text_records(const char *libdir, const char *scratch, bool from_file
             int previous;
             mg_lib *libs[8];
             if (k != 1) {
-                mg_sleep_ns(20000000);
+                file_time_passes();
                 CHECK(mg_file_write_all(own, file, size));
             }
             previous = mg_ld_set_scope(80 + k);
