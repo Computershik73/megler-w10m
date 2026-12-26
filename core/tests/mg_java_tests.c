@@ -4068,7 +4068,9 @@ static int run_demos(void)
              * Moves that come faster than the frames go out batched (AppRunner.moveBatched): thirty moves of 2 pixels up
              * sent at once, held and lifted, then thirty down. The list has every move as a sample (an event's history and
              * itself), in fewer events, and is where it was. (Not up and back in one batch: the event's own place would be
-             * where the finger came down, and the list, which reads only that, would take it for a tap.)
+             * where the finger came down, and the list, which reads only that, would take it for a tap. And told once more
+             * where it is before it is lifted, as a finger held still is: how fast it went is reckoned from the last moves
+             * alone, and where the thirty did not fall into one millisecond, on a slow machine, the list was flung.)
              */
             int burst, events = 0, samples = 0, from, got;
             for (burst = 0; burst < 2; burst++) {
@@ -4077,13 +4079,15 @@ static int run_demos(void)
                 megler_touch(0, 1, (float)x, (float)start);
                 for (k = 1; k <= 30; k++) megler_touch(1, 1, (float)x, (float)(start + dir * 2 * k));
                 mg_sleep_ns(150000000ull);
+                megler_touch(1, 1, (float)x, (float)(start + dir * 60));
+                mg_sleep_ns(150000000ull);
                 megler_touch(2, 1, (float)x, (float)(start + dir * 60));
                 got = wait_line("I/DemoTest: list: a finger's moves came as ", from, 30);
                 events = samples = 0;
                 if (got >= 0) sscanf(strstr(line_at(got), "came as ") + 8, "%d events of %d samples", &events, &samples);
-                say("  thirty moves at once came to the list as %d events of %d samples", events, samples);
-                CHECK(samples == 30);
-                CHECK(events >= 1 && events < 30);
+                say("  thirty moves at once, and one more, came to the list as %d events of %d samples", events, samples);
+                CHECK(samples == 31);
+                CHECK(events >= 1 && events < 31);
                 CHECK(find_line("list: a move's samples out of order", from) < 0);
                 settle();
             }
