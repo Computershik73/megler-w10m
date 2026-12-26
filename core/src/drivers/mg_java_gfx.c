@@ -148,8 +148,9 @@ typedef struct gbitmap {
     gcanvas *canvases;
     u32 id, version;                   /* for a shell that keeps textures: megler_gfx_image */
     i32 rgba_locks;                    /* above zero: the memory is in Android's order (mg_java_gfx_lock_rgba) */
-    u8 *formed;                        /* its pixels in two bytes or one each while native code has them locked so (mg_java_gfx_lock_form) */
-    i32 form, form_locks;              /* how many bytes, and how many hold it */
+    u8 *formed;                        /* its pixels in two bytes or one each for native code that locks them so (mg_java_gfx_lock_form); kept for the next lock */
+    size_t formed_size;
+    i32 form, form_locks;              /* how many bytes a pixel, and how many hold it */
     i32 refs;                          /* display lists that draw it: it outlives the Java's bmFree until the last goes */
     bool released;                     /* the Java has freed it (bmFree), and only lists keep it */
     i32 presenting;                    /* its canvas is being shown, outside g_lock (present_bitmap): g_presented */
@@ -6961,16 +6962,34 @@ static u32 pixel_of_565(u32 v)
     return 0xFF000000u | (r << 3 | r >> 2) << 16 | (g << 2 | g >> 4) << 8 | (b << 3 | b >> 2);
 }
 
+/*
+ * The memory they are given in stays the bitmap's until the bitmap goes, at one address, as a bitmap's pixels do on Android: a library that keeps the address of its
+ * first lock and writes there after it has let go of it writes into nobody else's.
+ */
 bool mg_java_gfx_lock_form(i64 bm, int bytes, mg_java_gfx_bitmap *out)
 {
     gbitmap *b = bm_of(bm);
     u8 *made = NULL;
-    bool locked;
+    size_t size;
+    bool locked, first;
     i32 x, y;
     if (!b || (bytes != 1 && bytes != 2)) return false;
     bm_settle(b);
-    if (!b->formed) {
-        made = (u8 *)malloc((size_t)b->w * (size_t)b->h * (size_t)bytes);
+    size = (size_t)b->w * (size_t)b->h * (size_t)bytes;
+    mg_lock_acquire(&g_lock);
+    first = b->form_locks == 0;
+    if (first) {
+        /* (Taken out while it is filled anew: the bitmap may have been drawn on since.) */
+        made = b->formed;
+        b->formed = NULL;
+        if (made && b->formed_size != size) {
+            free(made);
+            made = NULL;
+        }
+    }
+    mg_lock_release(&g_lock);
+    if (first) {
+        if (!made) made = (u8 *)malloc(size);
         if (!made) return false;
         for (y = 0; y < b->h; y++) {
             const u32 *row = bm_row(b, y);
@@ -6982,6 +7001,7 @@ bool mg_java_gfx_lock_form(i64 bm, int bytes, mg_java_gfx_bitmap *out)
     mg_lock_acquire(&g_lock);
     if (!b->formed) {
         b->formed = made;
+        b->formed_size = size;
         b->form = bytes;
         made = NULL;
     }
@@ -7010,7 +7030,6 @@ bool mg_java_gfx_unlock_form(i64 bm)
     if (--b->form_locks == 0) {
         formed = b->formed;
         bytes = b->form;
-        b->formed = NULL;
     }
     mg_lock_release(&g_lock);
     if (!formed) return true;
@@ -7030,7 +7049,6 @@ bool mg_java_gfx_unlock_form(i64 bm)
             changed = true;
         }
     }
-    free(formed);
     if (changed) bm_changed(b);
     return true;
 }
