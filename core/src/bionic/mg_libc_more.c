@@ -480,28 +480,29 @@ static size_t g_iconv_fn(void *cd, char **in, size_t *in_left, char **out, size_
 
 typedef struct g_entry { char *key; void *data; } g_entry;
 typedef struct g_hnode { struct g_hnode *next; g_entry e; } g_hnode;
-/* The caller's struct hsearch_data: a pointer to the table, how many it was made for, how many there are. */
-typedef struct g_hsearch { g_hnode **table; size_t size, filled; } g_hsearch;
+/* The caller's struct hsearch_data is one pointer in bionic, to a table that is the library's own (glibc's has three words). */
+typedef struct g_htab { size_t size; g_hnode *at[1]; } g_htab;
+typedef struct g_hsearch { g_htab *table; } g_hsearch;
+typedef char hsearch_data_is_bionics[sizeof(g_hsearch) == sizeof(void *) ? 1 : -1];
 static g_hsearch g_htable;
 
 static int g_hcreate_r(size_t n, g_hsearch *h)
 {
     size_t size = 16;
     if (h->table) return 0;
-    if (n > (size_t)-1 / sizeof(*h->table) / 4) { mg_set_errno(GE_NOMEM); return 0; }
+    if (n > (size_t)-1 / sizeof(g_hnode *) / 4) { mg_set_errno(GE_NOMEM); return 0; }
     while (size < n) size *= 2;
-    h->table = (g_hnode **)calloc(size, sizeof(*h->table));
+    h->table = (g_htab *)calloc(1, sizeof(g_htab) + size * sizeof(g_hnode *));
     if (!h->table) { mg_set_errno(GE_NOMEM); return 0; }
-    h->size = size;
-    h->filled = 0;
+    h->table->size = size;
     return 1;
 }
 static void g_hdestroy_r(g_hsearch *h)
 {
     size_t i;
     if (!h || !h->table) return;
-    for (i = 0; i < h->size; i++) {
-        g_hnode *n = h->table[i], *next;
+    for (i = 0; i < h->table->size; i++) {
+        g_hnode *n = h->table->at[i], *next;
         for (; n; n = next) {
             next = n->next;
             free(n);
@@ -518,7 +519,7 @@ static int g_hsearch_r(g_entry e, int enter, g_entry **found, g_hsearch *h)
     *found = NULL;
     if (!h->table) { mg_set_errno(GE_SRCH); return 0; }
     for (p = e.key; *p; p++) v = v * 33 + (u8)*p;
-    at = &h->table[v & (h->size - 1)];
+    at = &h->table->at[v & (h->table->size - 1)];
     for (n = *at; n; n = n->next)
         if (!strcmp(n->e.key, e.key)) { *found = &n->e; return 1; }
     if (!enter) { mg_set_errno(GE_SRCH); return 0; }
@@ -527,7 +528,6 @@ static int g_hsearch_r(g_entry e, int enter, g_entry **found, g_hsearch *h)
     n->e = e;
     n->next = *at;
     *at = n;
-    h->filled++;
     *found = &n->e;
     return 1;
 }
@@ -1329,36 +1329,50 @@ static int g_pthread_gettid_(mg_gthread *t) { return t ? mg_gthread_told_tid(t) 
 /* ------------------------------------------------------------------------------- pthread: barriers, spin locks; C11's threads */
 
 /*
- * A barrier: how many it is for, and one word with the round in its upper half and how many have come in its lower. The one that completes a round begins the
- * next with none and wakes the others; those wait for the round to be another.
+ * A barrier, as bionic's is: those that come count themselves in, wait for the word to say that all are there, and count themselves out; the last out lets the next
+ * round begin. So who comes again before the others have left waits for that, and so does pthread_barrier_destroy: its caller may free the barrier's memory, or
+ * leave the frame it stands in, at once. (Before, the barrier was one word of the round and of how many had come, which a thread just woken looked at once more,
+ * in what was somebody else's memory by then.)
  */
-typedef struct g_barrier { u32 need; volatile i32 state; i32 shared, reserved; } g_barrier;
+typedef struct g_barrier { u32 need; volatile i32 open, in; i32 shared; } g_barrier;
+static void barrier_wait_while(g_barrier *b, i32 open)
+{
+    while (b->open == open) mg_gwait_as(&b->open, open, 0, "the app's pthread barrier");
+}
 static int g_barrier_init(g_barrier *b, const i32 *attr, u32 n)
 {
-    if (!n || n > 0xFFFF) return GE_INVAL;
+    if (!n) return GE_INVAL;
     b->need = n;
     b->shared = attr ? *attr : 0;
-    mg_atomic_xchg(&b->state, 0);
+    mg_atomic_xchg(&b->in, 0);
+    mg_atomic_xchg(&b->open, 0);
     return 0;
 }
-static int g_barrier_destroy(g_barrier *b) { return b->state & 0xFFFF ? GE_BUSY : 0; }
+static int g_barrier_destroy(g_barrier *b)
+{
+    if (!b->need) return GE_INVAL;
+    barrier_wait_while(b, 1);
+    if (b->in) return GE_BUSY;
+    b->need = 0;
+    return 0;
+}
 static int g_barrier_wait(g_barrier *b)
 {
-    for (;;) {
-        const i32 s = b->state;
-        const u32 round = (u32)s >> 16;
-        if (((u32)s & 0xFFFF) + 1 >= b->need) {
-            if (mg_atomic_cas(&b->state, s, (i32)((round + 1) << 16)) != s) continue;
-            mg_futex_wake(&b->state, true);
-            return -1;                             /* PTHREAD_BARRIER_SERIAL_THREAD */
-        }
-        if (mg_atomic_cas(&b->state, s, s + 1) != s) continue;
-        for (;;) {
-            const i32 now = b->state;
-            if ((u32)now >> 16 != round) return 0;
-            mg_gwait_as(&b->state, now, 0, "the app's pthread barrier");
-        }
+    const u32 need = b->need;
+    int r = 0;
+    barrier_wait_while(b, 1);
+    if ((u32)mg_atomic_add(&b->in, 1) == need) {
+        r = -1;                                    /* PTHREAD_BARRIER_SERIAL_THREAD */
+        mg_atomic_xchg(&b->open, 1);
+        mg_futex_wake(&b->open, true);
+    } else {
+        barrier_wait_while(b, 0);
     }
+    if (!mg_atomic_add(&b->in, -1)) {
+        mg_atomic_xchg(&b->open, 0);
+        mg_futex_wake(&b->open, true);
+    }
+    return r;
 }
 static int g_int_set0(i32 *p) { *p = 0; return 0; }
 static int g_int_set(i32 *p, i32 v) { if (v != 0 && v != 1) return GE_INVAL; *p = v; return 0; }
