@@ -1,245 +1,1247 @@
-// Overlay of core/framework/src/android/os/ParcelFileDescriptor.java (tools/build-framework.sh).
-// It differs in what dup and the descriptors it is given own, which is now Android's:
-//  - dup(FileDescriptor), dup() and fromFd(int) make a descriptor of their own (Os.dup), and the result owns it: close()
-//    closes that copy, and the original stays as it was. The original's wrapped the same descriptor and owned nothing.
-//  - adoptFd(int) takes the descriptor over: close() closes it.
-//  - detachFd() gives the number away: close() no longer closes it, nor does the stream open() made it with (its
-//    FileDescriptor object holds -1 from then on), whose finalizer closed it when the stream was collected.
-//
-// Why. Code duplicates a descriptor and then closes its own: GeckoView's GeckoRuntime.startCrashHelper (Firefox 152)
-// makes two socket pairs with Os.socketpair, wraps each end with ParcelFileDescriptor.dup, closes the four originals,
-// and hands the duplicates' numbers to Gecko with detachFd. With no duplicate those numbers were the closed ones' (-1, as
-// libcore leaves a closed FileDescriptor), and Gecko's crash helper client stopped on "fd != -1" (a MOZ_CRASH) as Gecko
-// started.
-//
-// And it goes into a Parcel and comes out of one as Android's does (writeToParcel, CREATOR): a duplicate of its descriptor,
-// which the one read from the Parcel owns, so that the writer may close its own. It had neither, and the CREATOR was null:
-// microG's People service hands Play Store the account's picture so (IPeopleCallbacks.onParcelFileDescriptor), and Play
-// Store's stub stopped on a NullPointerException as it read it (no avatar).
-//
-// And the file it was opened from is said (meglerFile), for android.content.res.loader.ResourcesProvider.loadFromApk, which
-// opens an APK by its descriptor: Google Play services' modules' resources.
-//
-// And getStatSize() asks the descriptor (Os.fstat), as Android's: the size of a regular file or a link, -1 of anything else
-// (a socket, a pipe) or of a descriptor that cannot be asked. It was the length of the file open() was given, and -1 for
-// every descriptor made another way (dup, fromFd, adoptFd, one read from a Parcel), whatever it was a descriptor of.
-// AssetFileDescriptor.getLength() goes by it (see there: Files by Google's copies).
-//
-// And fromSocket and fromDatagramSocket give a duplicate of the socket's descriptor, as Android 10 and later do; they gave null
-// (Facebook Lite, see there).
-//
-// And createPipe and createSocketPair make them, as Android's (see there): the one threw, the other gave null.
-//
-// Everything else is the original's, unchanged.
+/*
+ * Copyright (C) 2006 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.os;
 
-import java.io.*;
+import static android.system.OsConstants.AF_UNIX;
+import static android.system.OsConstants.O_CLOEXEC;
+import static android.system.OsConstants.SEEK_SET;
+import static android.system.OsConstants.SOCK_SEQPACKET;
+import static android.system.OsConstants.SOCK_STREAM;
+import static android.system.OsConstants.S_IROTH;
+import static android.system.OsConstants.S_IRWXG;
+import static android.system.OsConstants.S_IRWXU;
+import static android.system.OsConstants.S_ISLNK;
+import static android.system.OsConstants.S_ISREG;
+import static android.system.OsConstants.S_IWOTH;
 
+import android.content.BroadcastReceiver;
+import android.content.ContentProvider;
+import android.content.ContentResolver;
+import android.net.Uri;
+import android.os.MessageQueue.OnFileDescriptorEventListener;
+import android.system.ErrnoException;
+import android.system.Os;
+import android.system.OsConstants;
+import android.system.StructStat;
+import android.util.Log;
+
+import dalvik.system.CloseGuard;
+
+import libcore.io.IoUtils;
+
+import java.io.Closeable;
+import java.io.File;
+import java.io.FileDescriptor;
+import java.io.FileInputStream;
+import java.io.FileNotFoundException;
+import java.io.FileOutputStream;
+import java.io.IOException;
+import java.io.InterruptedIOException;
+import java.io.UncheckedIOException;
+import java.net.DatagramSocket;
+import java.net.Socket;
+
+/*
+ * Megler: Android's own (14), and what differs is marked so. It took the place of one on Java's streams, which emptied a file opened
+ * to be written alone, made one that was to be there already, and gave null for a descriptor whose closing somebody waits for (a document
+ * provider's openDocument with an OnCloseListener); and a descriptor that nobody closed is closed when it is collected.
+ *
+ * The file it was opened from is said (meglerFile), for android.content.res.loader.ResourcesProvider.loadFromApk, which opens an APK by its
+ * descriptor: Google Play services' modules' resources. A number given away (detachFd) is the caller's process's own from then on, as the
+ * descriptor a process was handed is on Android: that process's end closes it -- the WebView's renderer's end of its Mojo channel, which the
+ * browser then hears closed (megler.Processes). And a parcel's reader has a duplicate of its own, made as it is written (writeToParcel).
+ */
+/**
+ * The FileDescriptor returned by {@link Parcel#readFileDescriptor}, allowing
+ * you to close it when done with it.
+ */
 public class ParcelFileDescriptor implements Parcelable, Closeable {
-    public static final int MODE_READ_ONLY = 0x10000000, MODE_WRITE_ONLY = 0x20000000, MODE_READ_WRITE = 0x30000000, MODE_CREATE = 0x08000000,
-        MODE_TRUNCATE = 0x04000000, MODE_APPEND = 0x02000000, MODE_WORLD_READABLE = 1, MODE_WORLD_WRITEABLE = 2;
+    private static final String TAG = "ParcelFileDescriptor";
+
     private final FileDescriptor mFd;
-    private final Closeable mOwner;
-    private final File mFile;
-    ParcelFileDescriptor(FileDescriptor fd, Closeable owner, File f) { mFd = fd; mOwner = owner; mFile = f; }
-    public ParcelFileDescriptor(ParcelFileDescriptor o) { this(o.mFd, o.mOwner, o.mFile); }
-    public static int parseMode(String m) {
-        int r;
-        if ("r".equals(m)) r = MODE_READ_ONLY;
-        else if ("w".equals(m) || "wt".equals(m)) r = MODE_WRITE_ONLY | MODE_CREATE | MODE_TRUNCATE;
-        else if ("wa".equals(m)) r = MODE_WRITE_ONLY | MODE_CREATE | MODE_APPEND;
-        else if ("rw".equals(m)) r = MODE_READ_WRITE | MODE_CREATE;
-        else if ("rwt".equals(m)) r = MODE_READ_WRITE | MODE_CREATE | MODE_TRUNCATE;
-        else throw new IllegalArgumentException("Bad mode '" + m + "'");
-        return r;
-    }
-    public static ParcelFileDescriptor open(File f, int mode) throws FileNotFoundException {
-        try {
-            if ((mode & MODE_READ_WRITE) == MODE_READ_ONLY) { FileInputStream in = new FileInputStream(f); return new ParcelFileDescriptor(in.getFD(), in, f); }
-            if ((mode & MODE_READ_WRITE) == MODE_WRITE_ONLY) { FileOutputStream out = new FileOutputStream(f, (mode & MODE_APPEND) != 0); return new ParcelFileDescriptor(out.getFD(), out, f); }
-            RandomAccessFile raf = new RandomAccessFile(f, "rw");
-            if ((mode & MODE_TRUNCATE) != 0) raf.setLength(0);
-            return new ParcelFileDescriptor(raf.getFD(), raf, f);
-        } catch (FileNotFoundException e) { throw e; } catch (IOException e) { throw new FileNotFoundException(e.toString()); }
-    }
-    /** Megler: the FileDescriptor object made to hold no descriptor (-1), the number given away. */
-    private static void meglerForget(FileDescriptor f) {
-        megler.Fd.set(f, -1);
-    }
-    /** Megler: a FileDescriptor object for a descriptor number. */
-    private static FileDescriptor meglerOf(int fd) { return megler.Fd.made(fd); }
-    /** Megler: libcore's android.system.Os.dup or close, by reflection (the stubs the framework is compiled against have no Os). */
-    private static Object meglerOs(String name, FileDescriptor fd) throws IOException {
-        try {
-            return Class.forName("android.system.Os").getMethod(name, FileDescriptor.class).invoke(null, fd);
-        } catch (java.lang.reflect.InvocationTargetException e) {
-            throw new IOException(e.getCause());
-        } catch (ReflectiveOperationException e) {
-            throw new IOException(e);
-        }
-    }
-    /** Megler: what closes a descriptor this object owns, once. */
-    private static Closeable meglerCloser(final FileDescriptor fd) {
-        return () -> { if (fd.valid()) meglerOs("close", fd); };
-    }
-    /** Megler: a descriptor of its own for `fd` (Os.dup), which closing the result closes, as Android's dup makes. */
-    private static ParcelFileDescriptor meglerDup(FileDescriptor fd, File f) throws IOException {
-        FileDescriptor copy = (FileDescriptor) meglerOs("dup", fd);
-        return new ParcelFileDescriptor(copy, meglerCloser(copy), f);
-    }
-    public static ParcelFileDescriptor dup(FileDescriptor fd) throws IOException { return meglerDup(fd, null); }
-    public static ParcelFileDescriptor fromFd(int fd) throws IOException { return meglerDup(meglerOf(fd), null); }
-    /*
-     * A socket's descriptor, a duplicate of its own (libcore's getFileDescriptor$), as Android's: the socket keeps its own. They
-     * were null, and Facebook Lite's early socket ("Failed to get fd from EarlySocket") left its first activity waiting for
-     * good from its second start on.
+
+    /**
+     * Optional socket used to communicate close events, status at close, and
+     * detect remote process crashes.
      */
-    public static ParcelFileDescriptor fromSocket(java.net.Socket socket) { return meglerSocketDup(socket, java.net.Socket.class); }
-    public static ParcelFileDescriptor fromDatagramSocket(java.net.DatagramSocket socket) { return meglerSocketDup(socket, java.net.DatagramSocket.class); }
-    private static ParcelFileDescriptor meglerSocketDup(Object socket, Class<?> c) {
-        FileDescriptor fd;
-        try {
-            fd = (FileDescriptor) c.getMethod("getFileDescriptor$").invoke(socket);
-        } catch (ReflectiveOperationException e) {
-            return null;
+    private FileDescriptor mCommFd;
+
+    /**
+     * Wrapped {@link ParcelFileDescriptor}, if any. Used to avoid
+     * double-closing {@link #mFd}.
+     * mClosed is always true if mWrapped is non-null.
+     */
+    private final ParcelFileDescriptor mWrapped;
+
+    /**
+     * Maximum {@link #mStatusBuf} size; longer status messages will be
+     * truncated.
+     */
+    private static final int MAX_STATUS = 1024;
+
+    /**
+     * Temporary buffer used by {@link #readCommStatus(FileDescriptor, byte[])},
+     * allocated on-demand.
+     */
+    private byte[] mStatusBuf;
+
+    /**
+     * Status read by {@link #checkError()}, or null if not read yet.
+     */
+    private Status mStatus;
+
+    private volatile boolean mClosed;
+
+    private final CloseGuard mGuard = CloseGuard.get();
+
+    /**
+     * For use with {@link #open}: if {@link #MODE_CREATE} has been supplied and
+     * this file doesn't already exist, then create the file with permissions
+     * such that any application can read it.
+     *
+     * @deprecated Creating world-readable files is very dangerous, and likely
+     *             to cause security holes in applications. It is strongly
+     *             discouraged; instead, applications should use more formal
+     *             mechanism for interactions such as {@link ContentProvider},
+     *             {@link BroadcastReceiver}, and {@link android.app.Service}.
+     *             There are no guarantees that this access mode will remain on
+     *             a file, such as when it goes through a backup and restore.
+     */
+    @Deprecated
+    public static final int MODE_WORLD_READABLE = 0x00000001;
+
+    /**
+     * For use with {@link #open}: if {@link #MODE_CREATE} has been supplied and
+     * this file doesn't already exist, then create the file with permissions
+     * such that any application can write it.
+     *
+     * @deprecated Creating world-writable files is very dangerous, and likely
+     *             to cause security holes in applications. It is strongly
+     *             discouraged; instead, applications should use more formal
+     *             mechanism for interactions such as {@link ContentProvider},
+     *             {@link BroadcastReceiver}, and {@link android.app.Service}.
+     *             There are no guarantees that this access mode will remain on
+     *             a file, such as when it goes through a backup and restore.
+     */
+    @Deprecated
+    public static final int MODE_WORLD_WRITEABLE = 0x00000002;
+
+    /**
+     * For use with {@link #open}: open the file with read-only access.
+     */
+    public static final int MODE_READ_ONLY = 0x10000000;
+
+    /**
+     * For use with {@link #open}: open the file with write-only access.
+     */
+    public static final int MODE_WRITE_ONLY = 0x20000000;
+
+    /**
+     * For use with {@link #open}: open the file with read and write access.
+     */
+    public static final int MODE_READ_WRITE = 0x30000000;
+
+    /**
+     * For use with {@link #open}: create the file if it doesn't already exist.
+     */
+    public static final int MODE_CREATE = 0x08000000;
+
+    /**
+     * For use with {@link #open}: erase contents of file when opening.
+     */
+    public static final int MODE_TRUNCATE = 0x04000000;
+
+    /**
+     * For use with {@link #open}: append to end of file while writing.
+     */
+    public static final int MODE_APPEND = 0x02000000;
+
+    /**
+     * Create a new ParcelFileDescriptor wrapped around another descriptor. By
+     * default all method calls are delegated to the wrapped descriptor.
+     */
+    public ParcelFileDescriptor(ParcelFileDescriptor wrapped) {
+        // We keep a strong reference to the wrapped PFD, and rely on its
+        // finalizer to trigger CloseGuard. All calls are delegated to wrapper.
+        mWrapped = wrapped;
+        mFd = null;
+        mCommFd = null;
+        mClosed = true;
+    }
+
+    /** {@hide} */
+    public ParcelFileDescriptor(FileDescriptor fd) {
+        this(fd, null);
+    }
+
+    /** {@hide} */
+    public ParcelFileDescriptor(FileDescriptor fd, FileDescriptor commChannel) {
+        if (fd == null) {
+            throw new NullPointerException("FileDescriptor must not be null");
         }
+        mWrapped = null;
+        mFd = fd;
+
+        mCommFd = commChannel;
+
+        mGuard.open("close");
+    }
+
+    /**
+     * Create a new ParcelFileDescriptor accessing a given file.
+     * <p>
+     * This method should only be used for files that you have direct access to;
+     * if you'd like to work with files hosted outside your app, use an API like
+     * {@link ContentResolver#openFile(Uri, String, CancellationSignal)}.
+     *
+     * @param file The file to be opened.
+     * @param mode The desired access mode, must be one of
+     *            {@link #MODE_READ_ONLY}, {@link #MODE_WRITE_ONLY}, or
+     *            {@link #MODE_READ_WRITE}; may also be any combination of
+     *            {@link #MODE_CREATE}, {@link #MODE_TRUNCATE},
+     *            {@link #MODE_WORLD_READABLE}, and
+     *            {@link #MODE_WORLD_WRITEABLE}.
+     * @return a new ParcelFileDescriptor pointing to the given file.
+     * @throws FileNotFoundException if the given file does not exist or can not
+     *             be opened with the requested mode.
+     * @see #parseMode(String)
+     */
+    public static ParcelFileDescriptor open(File file, int mode) throws FileNotFoundException {
+        final FileDescriptor fd = openInternal(file, mode);
+        if (fd == null) return null;
+
+        final ParcelFileDescriptor opened = new ParcelFileDescriptor(fd);
+        opened.mFile = file;
+        return opened;
+    }
+
+    /**
+     * Create a new ParcelFileDescriptor accessing a given file.
+     * <p>
+     * This method should only be used for files that you have direct access to;
+     * if you'd like to work with files hosted outside your app, use an API like
+     * {@link ContentResolver#openFile(Uri, String, CancellationSignal)}.
+     *
+     * @param file The file to be opened.
+     * @param mode The desired access mode, must be one of
+     *            {@link #MODE_READ_ONLY}, {@link #MODE_WRITE_ONLY}, or
+     *            {@link #MODE_READ_WRITE}; may also be any combination of
+     *            {@link #MODE_CREATE}, {@link #MODE_TRUNCATE},
+     *            {@link #MODE_WORLD_READABLE}, and
+     *            {@link #MODE_WORLD_WRITEABLE}.
+     * @param handler to call listener from; must not be null.
+     * @param listener to be invoked when the returned descriptor has been
+     *            closed; must not be null.
+     * @return a new ParcelFileDescriptor pointing to the given file.
+     * @throws FileNotFoundException if the given file does not exist or can not
+     *             be opened with the requested mode.
+     * @see #parseMode(String)
+     */
+    // We can't accept a generic Executor here, since we need to use
+    // MessageQueue.addOnFileDescriptorEventListener()
+    public static ParcelFileDescriptor open(File file, int mode, Handler handler,
+            final OnCloseListener listener) throws IOException {
+        if (handler == null) {
+            throw new IllegalArgumentException("Handler must not be null");
+        }
+        if (listener == null) {
+            throw new IllegalArgumentException("Listener must not be null");
+        }
+
+        final FileDescriptor fd = openInternal(file, mode);
+        if (fd == null) return null;
+
+        return fromFd(fd, handler, listener);
+    }
+
+    /**
+     * Create a new ParcelFileDescriptor wrapping an already-opened file.
+     *
+     * @param pfd The already-opened file.
+     * @param handler to call listener from.
+     * @param listener to be invoked when the returned descriptor has been
+     *            closed.
+     * @return a new ParcelFileDescriptor pointing to the given file.
+     */
+    // We can't accept a generic Executor here, since we need to use
+    // MessageQueue.addOnFileDescriptorEventListener()
+    public static ParcelFileDescriptor wrap(ParcelFileDescriptor pfd,
+            Handler handler, OnCloseListener listener) throws IOException {
+        final FileDescriptor original = new FileDescriptor();
+        megler.Fd.set(original, pfd.detachFd());
+        return fromFd(original, handler, listener);
+    }
+
+    /** {@hide} */
+    public static ParcelFileDescriptor fromFd(FileDescriptor fd, Handler handler,
+            final OnCloseListener listener) throws IOException {
+        if (handler == null) {
+            throw new IllegalArgumentException("Handler must not be null");
+        }
+        if (listener == null) {
+            throw new IllegalArgumentException("Listener must not be null");
+        }
+
+        final FileDescriptor[] comm = createCommSocketPair();
+        final ParcelFileDescriptor pfd = new ParcelFileDescriptor(fd, comm[0]);
+        final MessageQueue queue = handler.getLooper().getQueue();
+        queue.addOnFileDescriptorEventListener(comm[1],
+                OnFileDescriptorEventListener.EVENT_INPUT, new OnFileDescriptorEventListener() {
+            @Override
+            public int onFileDescriptorEvents(FileDescriptor fd, int events) {
+                Status status = null;
+                if ((events & OnFileDescriptorEventListener.EVENT_INPUT) != 0) {
+                    final byte[] buf = new byte[MAX_STATUS];
+                    status = readCommStatus(fd, buf);
+                } else if ((events & OnFileDescriptorEventListener.EVENT_ERROR) != 0) {
+                    status = new Status(Status.DEAD);
+                }
+                if (status != null) {
+                    queue.removeOnFileDescriptorEventListener(fd);
+                    IoUtils.closeQuietly(fd);
+                    listener.onClose(status.asIOException());
+                    return 0;
+                }
+                return EVENT_INPUT;
+            }
+        });
+
+        return pfd;
+    }
+
+    private static FileDescriptor openInternal(File file, int mode) throws FileNotFoundException {
+        final int flags = FileUtils.translateModePfdToPosix(mode) | O_CLOEXEC;
+
+        int realMode = S_IRWXU | S_IRWXG;
+        if ((mode & MODE_WORLD_READABLE) != 0) realMode |= S_IROTH;
+        if ((mode & MODE_WORLD_WRITEABLE) != 0) realMode |= S_IWOTH;
+
+        final String path = file.getPath();
         try {
-            return fd != null && fd.valid() ? dup(fd) : null;
+            return Os.open(path, flags, realMode);
+        } catch (ErrnoException e) {
+            throw new FileNotFoundException(e.getMessage());
+        }
+    }
+
+    /**
+     * Create a new ParcelFileDescriptor that is a dup of an existing
+     * FileDescriptor.  This obeys standard POSIX semantics, where the
+     * new file descriptor shared state such as file position with the
+     * original file descriptor.
+     */
+    public static ParcelFileDescriptor dup(FileDescriptor orig) throws IOException {
+        try {
+            return new ParcelFileDescriptor(Os.dup(orig));
+        } catch (ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
+    }
+
+    /**
+     * Create a new ParcelFileDescriptor that is a dup of the existing
+     * FileDescriptor.  This obeys standard POSIX semantics, where the
+     * new file descriptor shared state such as file position with the
+     * original file descriptor.
+     */
+    public ParcelFileDescriptor dup() throws IOException {
+        if (mWrapped != null) {
+            return mWrapped.dup();
+        } else {
+            return dup(getFileDescriptor());
+        }
+    }
+
+    /**
+     * Create a new ParcelFileDescriptor from a raw native fd.  The new
+     * ParcelFileDescriptor holds a dup of the original fd passed in here,
+     * so you must still close that fd as well as the new ParcelFileDescriptor.
+     *
+     * @param fd The native fd that the ParcelFileDescriptor should dup.
+     *
+     * @return Returns a new ParcelFileDescriptor holding a FileDescriptor
+     * for a dup of the given fd.
+     */
+    public static ParcelFileDescriptor fromFd(int fd) throws IOException {
+        return dup(megler.Fd.made(fd));
+    }
+
+    /**
+     * Take ownership of a raw native fd in to a new ParcelFileDescriptor.
+     * The returned ParcelFileDescriptor now owns the given fd, and will be
+     * responsible for closing it.
+     * <p>
+     * <strong>WARNING:</strong> You must not close the fd yourself after
+     * this call, and ownership of the file descriptor must have been
+     * released prior to the call to this function.
+     *
+     * @param fd The native fd that the ParcelFileDescriptor should adopt.
+     *
+     * @return Returns a new ParcelFileDescriptor holding a FileDescriptor
+     * for the given fd.
+     */
+    public static ParcelFileDescriptor adoptFd(int fd) {
+        return new ParcelFileDescriptor(megler.Fd.made(fd));
+    }
+
+    /**
+     * Create a new ParcelFileDescriptor from the specified Socket.  The new
+     * ParcelFileDescriptor holds a dup of the original FileDescriptor in
+     * the Socket, so you must still close the Socket as well as the new
+     * ParcelFileDescriptor.
+     * <p>
+     * <strong>WARNING:</strong> Prior to API level 29, this function would not
+     * actually dup the Socket's FileDescriptor, and would take a
+     * reference to the its internal FileDescriptor instead. If the Socket
+     * gets garbage collected before the ParcelFileDescriptor, this may
+     * lead to the ParcelFileDescriptor being unexpectedly closed. To avoid
+     * this, the following pattern can be used:
+     * <pre>{@code
+     *    ParcelFileDescriptor pfd = ParcelFileDescriptor.fromSocket(socket).dup();
+     * }</pre>
+     *
+     * @param socket The Socket whose FileDescriptor is used to create
+     *               a new ParcelFileDescriptor.
+     *
+     * @return A new ParcelFileDescriptor with a duped copy of the
+     * FileDescriptor of the specified Socket.
+     *
+     * @throws UncheckedIOException if {@link #dup(FileDescriptor)} throws IOException.
+     */
+    public static ParcelFileDescriptor fromSocket(Socket socket) {
+        FileDescriptor fd = meglerOf(socket, Socket.class);
+        try {
+            return fd != null ? ParcelFileDescriptor.dup(fd) : null;
         } catch (IOException e) {
             throw new UncheckedIOException(e);
         }
     }
-    public static ParcelFileDescriptor adoptFd(int fd) { FileDescriptor f = meglerOf(fd); return new ParcelFileDescriptor(f, meglerCloser(f), null); }
-    /*
-     * A pipe, its read end first, and a socket pair, as Android's: each end a descriptor its ParcelFileDescriptor owns (Os.pipe,
-     * Os.socketpair over AF_UNIX). createPipe threw "pipes are not supported": androidx.javascriptengine hands the code it
-     * evaluates to the sandbox through one (Utils.writeBytesIntoPipeAsync), and a YouTube patch's player (RVX, report #291)
-     * had every evaluation fail. The reliable forms are these too: no channel for the other end's errors here.
+
+    /**
+     * Create a new ParcelFileDescriptor from the specified DatagramSocket. The
+     * new ParcelFileDescriptor holds a dup of the original FileDescriptor in
+     * the DatagramSocket, so you must still close the DatagramSocket as well
+     * as the new ParcelFileDescriptor.
+     * <p>
+     * <strong>WARNING:</strong> Prior to API level 29, this function would not
+     * actually dup the DatagramSocket's FileDescriptor, and would take a
+     * reference to the its internal FileDescriptor instead. If the DatagramSocket
+     * gets garbage collected before the ParcelFileDescriptor, this may
+     * lead to the ParcelFileDescriptor being unexpectedly closed. To avoid
+     * this, the following pattern can be used:
+     * <pre>{@code
+     *    ParcelFileDescriptor pfd = ParcelFileDescriptor.fromDatagramSocket(socket).dup();
+     * }</pre>
+     *
+     * @param datagramSocket The DatagramSocket whose FileDescriptor is used
+     *               to create a new ParcelFileDescriptor.
+     *
+     * @return A new ParcelFileDescriptor with a duped copy of the
+     * FileDescriptor of the specified Socket.
+     *
+     * @throws UncheckedIOException if {@link #dup(FileDescriptor)} throws IOException.
+     */
+    public static ParcelFileDescriptor fromDatagramSocket(DatagramSocket datagramSocket) {
+        FileDescriptor fd = meglerOf(datagramSocket, DatagramSocket.class);
+        try {
+            return fd != null ? ParcelFileDescriptor.dup(fd) : null;
+        } catch (IOException e) {
+            throw new UncheckedIOException(e);
+        }
+    }
+
+    /**
+     * Create two ParcelFileDescriptors structured as a data pipe.  The first
+     * ParcelFileDescriptor in the returned array is the read side; the second
+     * is the write side.
      */
     public static ParcelFileDescriptor[] createPipe() throws IOException {
-        FileDescriptor[] fds;
         try {
-            fds = (FileDescriptor[]) Class.forName("android.system.Os").getMethod("pipe").invoke(null);
-        } catch (java.lang.reflect.InvocationTargetException e) {
-            throw new IOException(e.getCause());
-        } catch (ReflectiveOperationException e) {
-            throw new IOException(e);
+            final FileDescriptor[] fds = Os.pipe();
+            return new ParcelFileDescriptor[] {
+                    new ParcelFileDescriptor(fds[0]),
+                    new ParcelFileDescriptor(fds[1]) };
+        } catch (ErrnoException e) {
+            throw e.rethrowAsIOException();
         }
-        return new ParcelFileDescriptor[] { new ParcelFileDescriptor(fds[0], meglerCloser(fds[0]), null), new ParcelFileDescriptor(fds[1], meglerCloser(fds[1]), null) };
     }
-    public static ParcelFileDescriptor[] createReliablePipe() throws IOException { return createPipe(); }
-    public static ParcelFileDescriptor[] createSocketPair() throws IOException { return createSocketPair(meglerOsConstant("SOCK_STREAM")); }
+
+    /**
+     * Create two ParcelFileDescriptors structured as a data pipe. The first
+     * ParcelFileDescriptor in the returned array is the read side; the second
+     * is the write side.
+     * <p>
+     * The write end has the ability to deliver an error message through
+     * {@link #closeWithError(String)} which can be handled by the read end
+     * calling {@link #checkError()}, usually after detecting an EOF.
+     * This can also be used to detect remote crashes.
+     */
+    public static ParcelFileDescriptor[] createReliablePipe() throws IOException {
+        try {
+            final FileDescriptor[] comm = createCommSocketPair();
+            final FileDescriptor[] fds = Os.pipe();
+            return new ParcelFileDescriptor[] {
+                    new ParcelFileDescriptor(fds[0], comm[0]),
+                    new ParcelFileDescriptor(fds[1], comm[1]) };
+        } catch (ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
+    }
+
+    /**
+     * Create two ParcelFileDescriptors structured as a pair of sockets
+     * connected to each other. The two sockets are indistinguishable.
+     */
+    public static ParcelFileDescriptor[] createSocketPair() throws IOException {
+        return createSocketPair(SOCK_STREAM);
+    }
+
+    /**
+     * @hide
+     */
     public static ParcelFileDescriptor[] createSocketPair(int type) throws IOException {
-        FileDescriptor a = new FileDescriptor(), b = new FileDescriptor();
         try {
-            Class.forName("android.system.Os").getMethod("socketpair", int.class, int.class, int.class, FileDescriptor.class, FileDescriptor.class)
-                .invoke(null, meglerOsConstant("AF_UNIX"), type, 0, a, b);
-        } catch (java.lang.reflect.InvocationTargetException e) {
-            throw new IOException(e.getCause());
-        } catch (ReflectiveOperationException e) {
-            throw new IOException(e);
-        }
-        return new ParcelFileDescriptor[] { new ParcelFileDescriptor(a, meglerCloser(a), null), new ParcelFileDescriptor(b, meglerCloser(b), null) };
-    }
-    public static ParcelFileDescriptor[] createReliableSocketPair() throws IOException { return createSocketPair(); }
-    public static ParcelFileDescriptor[] createReliableSocketPair(int type) throws IOException { return createSocketPair(type); }
-    /** Megler: one of android.system.OsConstants, by reflection (see meglerOs). */
-    private static int meglerOsConstant(String name) throws IOException {
-        try {
-            return Class.forName("android.system.OsConstants").getField(name).getInt(null);
-        } catch (ReflectiveOperationException e) {
-            throw new IOException(e);
+            final FileDescriptor fd0 = new FileDescriptor();
+            final FileDescriptor fd1 = new FileDescriptor();
+            Os.socketpair(AF_UNIX, type, 0, fd0, fd1);
+            return new ParcelFileDescriptor[] {
+                    new ParcelFileDescriptor(fd0),
+                    new ParcelFileDescriptor(fd1) };
+        } catch (ErrnoException e) {
+            throw e.rethrowAsIOException();
         }
     }
-    /** Megler: the descriptor taken over as it is: closing this closes it (megler.Flat, for one from another process). */
-    public static ParcelFileDescriptor meglerAdopt(FileDescriptor fd) { return new ParcelFileDescriptor(fd, meglerCloser(fd), null); }
-    public ParcelFileDescriptor dup() throws IOException { return meglerDup(mFd, mFile); }
-    /** Megler: a duplicate a parcel made for its reader (Parcel.meglerMoves). */
-    boolean meglerForReader;
-    public FileDescriptor getFileDescriptor() { return mFd; }
-    public int getFd() { return megler.Fd.of(mFd); }
-    /* Detached: the number is the caller's, and closing this no longer closes it. */
-    private boolean mDetached;
-    public int detachFd() {
-        mDetached = true;
-        int fd = getFd();
-        // (And the FileDescriptor object lets go of the number too: the stream open() opened it with shares that object, and
-        // its finalizer, which outlives the detach, closed the number later -- by then Chromium's own, or another's it had
-        // been given to: the WebView's file input handed its picked file's number to Chromium, the stream was collected, and
-        // the browser's GPU thread found a shared memory region's descriptor closed under it (EBADF, Chromium's ScopedFD).)
-        if (fd >= 0) meglerForget(mFd);
-        // (The number given away is the caller's process's own now, as the descriptor a process was handed is on Android:
-        // its end closes it -- the WebView's renderer's end of its Mojo channel, which the browser then hears closed.)
-        if (fd >= 0) megler.Processes.claimDescriptor(fd);
-        return fd;
+
+    /**
+     * Create two ParcelFileDescriptors structured as a pair of sockets
+     * connected to each other. The two sockets are indistinguishable.
+     * <p>
+     * Both ends have the ability to deliver an error message through
+     * {@link #closeWithError(String)} which can be detected by the other end
+     * calling {@link #checkError()}, usually after detecting an EOF.
+     * This can also be used to detect remote crashes.
+     */
+    public static ParcelFileDescriptor[] createReliableSocketPair() throws IOException {
+        return createReliableSocketPair(SOCK_STREAM);
     }
-    /** As Android's: the size fstat says, of a regular file (S_IFREG) or a link (S_IFLNK); -1 of anything else, and where fstat fails. */
+
+    /**
+     * @hide
+     */
+    public static ParcelFileDescriptor[] createReliableSocketPair(int type) throws IOException {
+        try {
+            final FileDescriptor[] comm = createCommSocketPair();
+            final FileDescriptor fd0 = new FileDescriptor();
+            final FileDescriptor fd1 = new FileDescriptor();
+            Os.socketpair(AF_UNIX, type, 0, fd0, fd1);
+            return new ParcelFileDescriptor[] {
+                    new ParcelFileDescriptor(fd0, comm[0]),
+                    new ParcelFileDescriptor(fd1, comm[1]) };
+        } catch (ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
+    }
+
+    private static FileDescriptor[] createCommSocketPair() throws IOException {
+        try {
+            // Use SOCK_SEQPACKET so that we have a guarantee that the status
+            // is written and read atomically as one unit and is not split
+            // across multiple IO operations.
+            final FileDescriptor comm1 = new FileDescriptor();
+            final FileDescriptor comm2 = new FileDescriptor();
+            Os.socketpair(AF_UNIX, SOCK_SEQPACKET, 0, comm1, comm2);
+            IoUtils.setBlocking(comm1, false);
+            IoUtils.setBlocking(comm2, false);
+            return new FileDescriptor[] { comm1, comm2 };
+        } catch (ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
+    }
+
+    /**
+     * @hide Please use createPipe() or ContentProvider.openPipeHelper().
+     * Gets a file descriptor for a read-only copy of the given data.
+     *
+     * @param data Data to copy.
+     * @param name Name for the shared memory area that may back the file descriptor.
+     *        This is purely informative and may be {@code null}.
+     * @return A ParcelFileDescriptor.
+     * @throws IOException if there is an error while creating the shared memory area.
+     */
+    @Deprecated
+    public static ParcelFileDescriptor fromData(byte[] data, String name) throws IOException {
+        if (data == null) return null;
+        MemoryFile file = new MemoryFile(name, data.length);
+        try {
+            if (data.length > 0) {
+                file.writeBytes(data, 0, 0, data.length);
+            }
+            FileDescriptor fd = file.getFileDescriptor();
+            return fd != null ? ParcelFileDescriptor.dup(fd) : null;
+        } finally {
+            file.close();
+        }
+    }
+
+    /**
+     * Converts a string representing a file mode, such as "rw", into a bitmask suitable for use
+     * with {@link #open}.
+     * <p>
+     * The argument must define at least one of the following base access modes:
+     * <ul>
+     * <li>"r" indicates the file should be opened in read-only mode, equivalent
+     * to {@link OsConstants#O_RDONLY}.
+     * <li>"w" indicates the file should be opened in write-only mode,
+     * equivalent to {@link OsConstants#O_WRONLY}.
+     * <li>"rw" indicates the file should be opened in read-write mode,
+     * equivalent to {@link OsConstants#O_RDWR}.
+     * </ul>
+     * In addition to a base access mode, the following additional modes may
+     * requested:
+     * <ul>
+     * <li>"a" indicates the file should be opened in append mode, equivalent to
+     * {@link OsConstants#O_APPEND}. Before each write, the file offset is
+     * positioned at the end of the file.
+     * <li>"t" indicates the file should be opened in truncate mode, equivalent
+     * to {@link OsConstants#O_TRUNC}. If the file already exists and is a
+     * regular file and is opened for writing, it will be truncated to length 0.
+     * </ul>
+     *
+     * @param mode The string representation of the file mode. Can be "r", "w", "wt", "wa", "rw"
+     *             or "rwt".
+     * @return A bitmask representing the given file mode.
+     * @throws IllegalArgumentException if the given string does not match a known file mode.
+     */
+    public static int parseMode(String mode) {
+        return FileUtils.translateModePosixToPfd(FileUtils.translateModeStringToPosix(mode));
+    }
+
+    /**
+     * Return the filesystem path of the real file on disk that is represented
+     * by the given {@link FileDescriptor}.
+     *
+     * @hide
+     */
+    public static File getFile(FileDescriptor fd) throws IOException {
+        try {
+            final String path = Os.readlink("/proc/self/fd/" + megler.Fd.of(fd));
+            if (OsConstants.S_ISREG(Os.stat(path).st_mode)
+                    || OsConstants.S_ISCHR(Os.stat(path).st_mode)) {
+                return new File(path);
+            } else {
+                throw new IOException("Not a regular file or character device: " + path);
+            }
+        } catch (ErrnoException e) {
+            throw e.rethrowAsIOException();
+        }
+    }
+
+    /**
+     * Retrieve the actual FileDescriptor associated with this object.
+     *
+     * @return Returns the FileDescriptor associated with this object.
+     */
+    public FileDescriptor getFileDescriptor() {
+        if (mWrapped != null) {
+            return mWrapped.getFileDescriptor();
+        } else {
+            return mFd;
+        }
+    }
+
+    /**
+     * Return the total size of the file representing this fd, as determined by
+     * {@code stat()}. Returns -1 if the fd is not a file.
+     */
     public long getStatSize() {
-        try {
-            Object st = meglerOs("fstat", mFd);
-            int kind = st.getClass().getField("st_mode").getInt(st) & 0170000;
-            return kind == 0100000 || kind == 0120000 ? st.getClass().getField("st_size").getLong(st) : -1;
-        } catch (IOException | ReflectiveOperationException e) {
-            return -1;
+        if (mWrapped != null) {
+            return mWrapped.getStatSize();
+        } else {
+            try {
+                final StructStat st = Os.fstat(mFd);
+                if (S_ISREG(st.st_mode) || S_ISLNK(st.st_mode)) {
+                    return st.st_size;
+                } else {
+                    return -1;
+                }
+            } catch (ErrnoException e) {
+                Log.w(TAG, "fstat() failed: " + e);
+                return -1;
+            }
         }
     }
-    /** Megler: the file this was opened from (open), or null: what ResourcesProvider.loadFromApk opens the APK by. */
-    public File meglerFile() { return mFile; }
-    public void close() throws IOException { if (mOwner != null && !mDetached) mOwner.close(); }
-    public void closeWithError(String msg) throws IOException { close(); }
-    public void checkError() throws IOException {}
-    public int describeContents() { return CONTENTS_FILE_DESCRIPTOR; }
-    /** As Android's: no channel for errors (0), then the descriptor -- here a duplicate, which the one read owns. */
+
+    /**
+     * This is needed for implementing AssetFileDescriptor.AutoCloseOutputStream,
+     * and I really don't think we want it to be public.
+     * @hide
+     */
+    public long seekTo(long pos) throws IOException {
+        if (mWrapped != null) {
+            return mWrapped.seekTo(pos);
+        } else {
+            try {
+                return Os.lseek(mFd, pos, SEEK_SET);
+            } catch (ErrnoException e) {
+                throw e.rethrowAsIOException();
+            }
+        }
+    }
+
+    /**
+     * Return the native fd int for this ParcelFileDescriptor.  The
+     * ParcelFileDescriptor still owns the fd, and it still must be closed
+     * through this API.
+     * <p>
+     * <strong>WARNING:</strong> Do not call close on the return value of this
+     * function or pass it to a function that assumes ownership of the fd.
+     */
+    public int getFd() {
+        if (mWrapped != null) {
+            return mWrapped.getFd();
+        } else {
+            if (mClosed) {
+                throw new IllegalStateException("Already closed");
+            }
+            return megler.Fd.of(mFd);
+        }
+    }
+
+    /**
+     * Return the native fd int for this ParcelFileDescriptor and detach it from
+     * the object here. You are now responsible for closing the fd in native
+     * code.
+     * <p>
+     * You should not detach when the original creator of the descriptor is
+     * expecting a reliable signal through {@link #close()} or
+     * {@link #closeWithError(String)}.
+     *
+     * @see #canDetectErrors()
+     */
+    public int detachFd() {
+        if (mWrapped != null) {
+            return mWrapped.detachFd();
+        } else {
+            if (mClosed) {
+                throw new IllegalStateException("Already closed");
+            }
+            final int fd = megler.Fd.of(mFd);
+            megler.Fd.set(mFd, -1);
+            // (Megler: the class's note above)
+            if (fd >= 0) megler.Processes.claimDescriptor(fd);
+            writeCommStatusAndClose(Status.DETACHED, null);
+            mClosed = true;
+            mGuard.close();
+            releaseResources();
+            return fd;
+        }
+    }
+
+    /**
+     * Close the ParcelFileDescriptor. This implementation closes the underlying
+     * OS resources allocated to represent this stream.
+     *
+     * @throws IOException
+     *             If an error occurs attempting to close this ParcelFileDescriptor.
+     */
     @Override
-    public void writeToParcel(Parcel out, int flags) {
-        out.writeInt(0);
-        if (out.meglerMoves(this)) { out.meglerWriteOwned(mFd, this); return; }   // (made for the reader already)
-        FileDescriptor copy;
-        try { copy = (FileDescriptor) meglerOs("dup", mFd); } catch (IOException e) { copy = null; }
-        if (copy == null) out.writeRawFileDescriptor(null);
-        else out.meglerWriteOwned(copy, meglerAdopt(copy));   // (the parcel's until it is read)
-        if ((flags & PARCELABLE_WRITE_RETURN_VALUE) != 0) { try { close(); } catch (IOException e) {} }
-    }
-    public static final Parcelable.Creator<ParcelFileDescriptor> CREATOR = new Parcelable.Creator<ParcelFileDescriptor>() {
-        @Override
-        public ParcelFileDescriptor createFromParcel(Parcel in) {
-            if (in.readInt() != 0) in.readRawFileDescriptor();
-            FileDescriptor fd = in.readRawFileDescriptor();
-            if (fd == null) return null;
-            ParcelFileDescriptor made = new ParcelFileDescriptor(fd, meglerCloser(fd), null);
-            made.meglerForReader = in.meglerForReader();
-            return made;
+    public void close() throws IOException {
+        if (mWrapped != null) {
+            try {
+                mWrapped.close();
+            } finally {
+                releaseResources();
+            }
+        } else {
+            closeWithStatus(Status.OK, null);
         }
-        @Override
-        public ParcelFileDescriptor[] newArray(int size) { return new ParcelFileDescriptor[size]; }
-    };
+    }
+
+    /**
+     * Close the ParcelFileDescriptor, informing any peer that an error occurred
+     * while processing. If the creator of this descriptor is not observing
+     * errors, it will close normally.
+     *
+     * @param msg describing the error; must not be null.
+     */
+    public void closeWithError(String msg) throws IOException {
+        if (mWrapped != null) {
+            try {
+                mWrapped.closeWithError(msg);
+            } finally {
+                releaseResources();
+            }
+        } else {
+            if (msg == null) {
+                throw new IllegalArgumentException("Message must not be null");
+            }
+            closeWithStatus(Status.ERROR, msg);
+        }
+    }
+
+    private void closeWithStatus(int status, String msg) {
+        if (mClosed) return;
+        mClosed = true;
+        if (mGuard != null) {
+            mGuard.close();
+        }
+        // Status MUST be sent before closing actual descriptor
+        writeCommStatusAndClose(status, msg);
+        IoUtils.closeQuietly(mFd);
+        releaseResources();
+    }
+
+    /**
+     * Called when the fd is being closed, for subclasses to release any other resources
+     * associated with it, such as acquired providers.
+     * @hide
+     */
+    public void releaseResources() {
+    }
+
+    private byte[] getOrCreateStatusBuffer() {
+        if (mStatusBuf == null) {
+            mStatusBuf = new byte[MAX_STATUS];
+        }
+        return mStatusBuf;
+    }
+
+    private void writeCommStatusAndClose(int status, String msg) {
+        if (mCommFd == null) {
+            // Not reliable, or someone already sent status
+            if (msg != null) {
+                Log.w(TAG, "Unable to inform peer: " + msg);
+            }
+            return;
+        }
+
+        if (status == Status.DETACHED) {
+            Log.w(TAG, "Peer expected signal when closed; unable to deliver after detach");
+        }
+
+        try {
+            if (status == Status.SILENCE) return;
+
+            // Since we're about to close, read off any remote status. It's
+            // okay to remember missing here.
+            mStatus = readCommStatus(mCommFd, getOrCreateStatusBuffer());
+
+            // Skip writing status when other end has already gone away.
+            if (mStatus != null) return;
+
+            try {
+                final byte[] buf = getOrCreateStatusBuffer();
+                int writePtr = 0;
+
+                for (int i = 0; i < 4; i++) buf[writePtr + i] = (byte) (status >> 24 - 8 * i);
+                writePtr += 4;
+
+                if (msg != null) {
+                    final byte[] rawMsg = msg.getBytes();
+                    final int len = Math.min(rawMsg.length, buf.length - writePtr);
+                    System.arraycopy(rawMsg, 0, buf, writePtr, len);
+                    writePtr += len;
+                }
+
+                // Must write the entire status as a single operation.
+                Os.write(mCommFd, buf, 0, writePtr);
+            } catch (ErrnoException e) {
+                // Reporting status is best-effort
+                Log.w(TAG, "Failed to report status: " + e);
+            } catch (InterruptedIOException e) {
+                // Reporting status is best-effort
+                Log.w(TAG, "Failed to report status: " + e);
+            }
+
+        } finally {
+            IoUtils.closeQuietly(mCommFd);
+            mCommFd = null;
+        }
+    }
+
+    private static Status readCommStatus(FileDescriptor comm, byte[] buf) {
+        try {
+            // Must read the entire status as a single operation.
+            final int n = Os.read(comm, buf, 0, buf.length);
+            if (n == 0) {
+                // EOF means they're dead
+                return new Status(Status.DEAD);
+            } else {
+                final int status = (buf[0] & 0xff) << 24 | (buf[1] & 0xff) << 16 | (buf[2] & 0xff) << 8 | buf[3] & 0xff;
+                if (status == Status.ERROR) {
+                    final String msg = new String(buf, 4, n - 4);
+                    return new Status(status, msg);
+                }
+                return new Status(status);
+            }
+        } catch (ErrnoException e) {
+            if (e.errno == OsConstants.EAGAIN) {
+                // Remote is still alive, but no status written yet
+                return null;
+            } else {
+                Log.d(TAG, "Failed to read status; assuming dead: " + e);
+                return new Status(Status.DEAD);
+            }
+        } catch (InterruptedIOException e) {
+            Log.d(TAG, "Failed to read status; assuming dead: " + e);
+            return new Status(Status.DEAD);
+        }
+    }
+
+    /**
+     * Indicates if this ParcelFileDescriptor can communicate and detect remote
+     * errors/crashes.
+     *
+     * @see #checkError()
+     */
+    public boolean canDetectErrors() {
+        if (mWrapped != null) {
+            return mWrapped.canDetectErrors();
+        } else {
+            return mCommFd != null;
+        }
+    }
+
+    /**
+     * Detect and throw if the other end of a pipe or socket pair encountered an
+     * error or crashed. This allows a reader to distinguish between a valid EOF
+     * and an error/crash.
+     * <p>
+     * If this ParcelFileDescriptor is unable to detect remote errors, it will
+     * return silently.
+     *
+     * @throws IOException for normal errors.
+     * @throws FileDescriptorDetachedException
+     *            if the remote side called {@link #detachFd()}. Once detached, the remote
+     *            side is unable to communicate any errors through
+     *            {@link #closeWithError(String)}.
+     * @see #canDetectErrors()
+     */
+    public void checkError() throws IOException {
+        if (mWrapped != null) {
+            mWrapped.checkError();
+        } else {
+            if (mStatus == null) {
+                if (mCommFd == null) {
+                    Log.w(TAG, "Peer didn't provide a comm channel; unable to check for errors");
+                    return;
+                }
+
+                // Try reading status; it might be null if nothing written yet.
+                // Either way, we keep comm open to write our status later.
+                mStatus = readCommStatus(mCommFd, getOrCreateStatusBuffer());
+            }
+
+            if (mStatus == null || mStatus.status == Status.OK) {
+                // No status yet, or everything is peachy!
+                return;
+            } else {
+                throw mStatus.asIOException();
+            }
+        }
+    }
+
+    /**
+     * An InputStream you can create on a ParcelFileDescriptor, which will
+     * take care of calling {@link ParcelFileDescriptor#close
+     * ParcelFileDescriptor.close()} for you when the stream is closed.
+     */
     public static class AutoCloseInputStream extends FileInputStream {
         private final ParcelFileDescriptor mPfd;
-        public AutoCloseInputStream(ParcelFileDescriptor p) { super(p.getFileDescriptor()); mPfd = p; }
-        @Override public void close() throws IOException { try { super.close(); } finally { mPfd.close(); } }
+
+        public AutoCloseInputStream(ParcelFileDescriptor pfd) {
+            super(pfd.getFileDescriptor());
+            mPfd = pfd;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                mPfd.close();
+            }
+        }
+
+        @Override
+        public int read() throws IOException {
+            final int result = super.read();
+            if (result == -1 && mPfd.canDetectErrors()) {
+                // Check for errors only on EOF, to minimize overhead.
+                mPfd.checkError();
+            }
+            return result;
+        }
+
+        @Override
+        public int read(byte[] b) throws IOException {
+            final int result = super.read(b);
+            if (result == -1 && mPfd.canDetectErrors()) {
+                mPfd.checkError();
+            }
+            return result;
+        }
+
+        @Override
+        public int read(byte[] b, int off, int len) throws IOException {
+            final int result = super.read(b, off, len);
+            if (result == -1 && mPfd.canDetectErrors()) {
+                mPfd.checkError();
+            }
+            return result;
+        }
     }
+
+    /**
+     * An OutputStream you can create on a ParcelFileDescriptor, which will
+     * take care of calling {@link ParcelFileDescriptor#close
+     * ParcelFileDescriptor.close()} for you when the stream is closed.
+     */
     public static class AutoCloseOutputStream extends FileOutputStream {
         private final ParcelFileDescriptor mPfd;
-        public AutoCloseOutputStream(ParcelFileDescriptor p) { super(p.getFileDescriptor()); mPfd = p; }
-        @Override public void close() throws IOException { try { super.close(); } finally { mPfd.close(); } }
+
+        public AutoCloseOutputStream(ParcelFileDescriptor pfd) {
+            super(pfd.getFileDescriptor());
+            mPfd = pfd;
+        }
+
+        @Override
+        public void close() throws IOException {
+            try {
+                super.close();
+            } finally {
+                mPfd.close();
+            }
+        }
     }
-    // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
-    public static android.os.ParcelFileDescriptor fromData(byte[] p0, java.lang.String p1) { return null; }
-    public static android.os.ParcelFileDescriptor fromFd(java.io.FileDescriptor p0, android.os.Handler p1, android.os.ParcelFileDescriptor.OnCloseListener p2) { return null; }
-    public static java.io.File getFile(java.io.FileDescriptor p0) { return null; }
-    public static android.os.ParcelFileDescriptor open(java.io.File p0, int p1, android.os.Handler p2, android.os.ParcelFileDescriptor.OnCloseListener p3) { return null; }
-    public static android.os.ParcelFileDescriptor wrap(android.os.ParcelFileDescriptor p0, android.os.Handler p1, android.os.ParcelFileDescriptor.OnCloseListener p2) { return null; }
-    public boolean canDetectErrors() { return false; }
-    public void releaseResources() {}
-    public long seekTo(long p0) { return 0L; }
-    // ---- end of generated members
-    // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
-    public static class FileDescriptorDetachedException extends java.io.IOException {
-        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public FileDescriptorDetachedException() { super(); }
+
+    @Override
+    public String toString() {
+        if (mWrapped != null) {
+            return mWrapped.toString();
+        } else {
+            return "{ParcelFileDescriptor: " + mFd + "}";
+        }
     }
+
+    @Override
+    protected void finalize() throws Throwable {
+        if (mWrapped != null) {
+            releaseResources();
+        }
+        if (mGuard != null) {
+            mGuard.warnIfOpen();
+        }
+        try {
+            if (!mClosed) {
+                // mWrapped was and is null.
+                closeWithStatus(Status.LEAKED, null);
+            }
+        } finally {
+            super.finalize();
+        }
+    }
+
+    @Override
+    public int describeContents() {
+        if (mWrapped != null) {
+            return mWrapped.describeContents();
+        } else {
+            return Parcelable.CONTENTS_FILE_DESCRIPTOR;
+        }
+    }
+
+    /**
+     * {@inheritDoc}
+     * If {@link Parcelable#PARCELABLE_WRITE_RETURN_VALUE} is set in flags,
+     * the file descriptor will be closed after a copy is written to the Parcel.
+     */
+    @Override
+    public void writeToParcel(Parcel out, int flags) {
+        if (mWrapped != null) {
+            try {
+                mWrapped.writeToParcel(out, flags);
+            } finally {
+                releaseResources();
+            }
+        } else {
+            out.writeInt(mCommFd != null ? 1 : 0);
+            if (out.meglerMoves(this)) out.meglerWriteOwned(mFd, this);   // (Megler: made for the reader already)
+            else out.writeRawFileDescriptor(mFd);
+            if (mCommFd != null) out.writeRawFileDescriptor(mCommFd);
+            if ((flags & PARCELABLE_WRITE_RETURN_VALUE) != 0 && !mClosed) {
+                // Not a real close, so emit no status
+                closeWithStatus(Status.SILENCE, null);
+            }
+        }
+    }
+
+    public static final Parcelable.Creator<ParcelFileDescriptor> CREATOR
+            = new Parcelable.Creator<ParcelFileDescriptor>() {
+        @Override
+        public ParcelFileDescriptor createFromParcel(Parcel in) {
+            int hasCommChannel = in.readInt();
+            final FileDescriptor fd = in.readRawFileDescriptor();
+            FileDescriptor commChannel = null;
+            if (hasCommChannel != 0) {
+                commChannel = in.readRawFileDescriptor();
+            }
+            // (Megler: none, where the writer's could not be duplicated)
+            if (fd == null) return null;
+            return meglerRead(in, fd, commChannel);
+        }
+
+        @Override
+        public ParcelFileDescriptor[] newArray(int size) {
+            return new ParcelFileDescriptor[size];
+        }
+    };
+
+    /**
+     * Callback indicating that a ParcelFileDescriptor has been closed.
+     */
     public interface OnCloseListener {
-        void onClose(java.io.IOException p0);
+        /**
+         * Event indicating the ParcelFileDescriptor to which this listener was
+         * attached has been closed.
+         *
+         * @param e error state, or {@code null} if closed cleanly.
+         *        If the close event was the result of
+         *        {@link ParcelFileDescriptor#detachFd()}, this will be a
+         *        {@link FileDescriptorDetachedException}. After detach the
+         *        remote side may continue reading/writing to the underlying
+         *        {@link FileDescriptor}, but they can no longer deliver
+         *        reliable close/error events.
+         */
+        public void onClose(IOException e);
     }
-    // ---- end of generated nested classes
+
+    /**
+     * Exception that indicates that the file descriptor was detached.
+     */
+    public static class FileDescriptorDetachedException extends IOException {
+
+        private static final long serialVersionUID = 0xDe7ac4edFdL;
+
+        public FileDescriptorDetachedException() {
+            super("Remote side is detached");
+        }
+    }
+
+    /**
+     * Internal class representing a remote status read by
+     * {@link ParcelFileDescriptor#readCommStatus(FileDescriptor, byte[])}.
+     *
+     * Warning: this must be kept in sync with ParcelFileDescriptorStatus at
+     * frameworks/native/libs/binder/Parcel.cpp
+     */
+    private static class Status {
+        /** Special value indicating remote side died. */
+        public static final int DEAD = -2;
+        /** Special value indicating no status should be written. */
+        public static final int SILENCE = -1;
+
+        /** Remote reported that everything went better than expected. */
+        public static final int OK = 0;
+        /** Remote reported error; length and message follow. */
+        public static final int ERROR = 1;
+        /** Remote reported {@link #detachFd()} and went rogue. */
+        public static final int DETACHED = 2;
+        /** Remote reported their object was finalized. */
+        public static final int LEAKED = 3;
+
+        public final int status;
+        public final String msg;
+
+        public Status(int status) {
+            this(status, null);
+        }
+
+        public Status(int status, String msg) {
+            this.status = status;
+            this.msg = msg;
+        }
+
+        public IOException asIOException() {
+            switch (status) {
+                case DEAD:
+                    return new IOException("Remote side is dead");
+                case OK:
+                    return null;
+                case ERROR:
+                    return new IOException("Remote error: " + msg);
+                case DETACHED:
+                    return new FileDescriptorDetachedException();
+                case LEAKED:
+                    return new IOException("Remote side was leaked");
+                default:
+                    return new IOException("Unknown status: " + status);
+            }
+        }
+
+        @Override
+        public String toString() {
+            return "{" + status + ": " + msg + "}";
+        }
+    }
+
+    /** Megler: the file this was opened from (open), or null. */
+    public File meglerFile() { return mWrapped != null ? mWrapped.meglerFile() : mFile; }
+    private File mFile;
+    /** Megler: a duplicate a parcel made for its reader (Parcel.meglerMoves). */
+    boolean meglerForReader;
+    /** Megler: the descriptor taken over as it is: closing this closes it (megler.Flat, for one from another process). */
+    public static ParcelFileDescriptor meglerAdopt(FileDescriptor fd) { return new ParcelFileDescriptor(fd); }
+    /** Megler: a duplicate for a parcel's reader; none where there can be none. */
+    static FileDescriptor meglerDuplicate(FileDescriptor fd) {
+        try {
+            return fd == null ? null : Os.dup(fd);
+        } catch (ErrnoException e) {
+            Log.w(TAG, "a descriptor written to a parcel: " + e);
+            return null;
+        }
+    }
+    /** Megler: what a parcel's reader has of the descriptor in it. */
+    static ParcelFileDescriptor meglerRead(Parcel in, FileDescriptor fd, FileDescriptor comm) {
+        final ParcelFileDescriptor made = new ParcelFileDescriptor(fd, comm);
+        made.meglerForReader = in.meglerForReader();
+        in.meglerMadeAgain(made);
+        return made;
+    }
+    /** Megler: made to keep a descriptor that goes by itself, for as long as nobody has read it (Parcel.taken); let go of, it closes nothing any more. */
+    boolean meglerKeeps;
+    void meglerLetGo() { if (meglerKeeps) meglerTake(); }
+    /** Megler: the descriptor itself, the caller's to close from here on. */
+    FileDescriptor meglerTake() {
+        if (mWrapped != null) return mWrapped.meglerTake();
+        mClosed = true;
+        mGuard.close();
+        return mFd;
+    }
+    /** Megler: one that keeps the descriptor of an object that has it bare (megler.Flat, for one from another process), and one that has it for good. */
+    public static ParcelFileDescriptor meglerKeeper(FileDescriptor fd) { final ParcelFileDescriptor d = new ParcelFileDescriptor(fd); d.meglerKeeps = true; return d; }
+    public ParcelFileDescriptor meglerHolds() { meglerKeeps = false; return this; }
+    /** Megler: libcore's getFileDescriptor$ of a socket, which javac does not know. */
+    private static FileDescriptor meglerOf(Object socket, Class<?> kind) {
+        try {
+            final FileDescriptor fd = (FileDescriptor) kind.getMethod("getFileDescriptor$").invoke(socket);
+            return fd != null && fd.valid() ? fd : null;
+        } catch (ReflectiveOperationException e) {
+            return null;
+        }
+    }
 }

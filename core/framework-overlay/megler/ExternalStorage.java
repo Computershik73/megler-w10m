@@ -300,6 +300,6 @@ public final class ExternalStorage extends DocumentsProvider {
     @Override public ParcelFileDescriptor openDocument(String documentId, String mode, CancellationSignal signal) throws FileNotFoundException {
         File f = fileOf(documentId);
         if (f.isDirectory()) throw new FileNotFoundException(documentId + " is a directory");
-        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.parseMode(mode));
+        return ParcelFileDescriptor.open(f, ParcelFileDescriptor.parseMode("w".equals(mode) ? "wt" : mode));
     }
 }

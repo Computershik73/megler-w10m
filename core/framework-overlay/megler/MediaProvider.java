@@ -559,7 +559,7 @@ public final class MediaProvider extends ContentProvider {
         if (parent != null) parent.mkdirs();
         final long id = r.id;
         // When what was written is closed, the row is read again from the file (Android's provider hears the close too).
-        return new ParcelFileDescriptor(ParcelFileDescriptor.open(f, ParcelFileDescriptor.parseMode(mode))) {
+        return new ParcelFileDescriptor(ParcelFileDescriptor.open(f, ParcelFileDescriptor.parseMode("w".equals(mode) ? "wt" : mode))) {
             private boolean closed;
             @Override public void close() throws IOException {
                 try { super.close(); }

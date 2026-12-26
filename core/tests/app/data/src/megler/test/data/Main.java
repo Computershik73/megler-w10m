@@ -626,12 +626,14 @@ public class Main extends Activity {
                     Log.i("DataTest", "process-bundle note=" + inBundle);
                     // And descriptors in an object of the app's, given that process in a bundle's array, as a Parcelable and as a
                     // typed object (Carrier writes its own by writeParcelable or by itself): each is one duplicate, that
-                    // process's: it writes a word and closes it, and with this process's own closed the pipe's reader hears the end.
+                    // process's: it writes a word and closes it, and with this process's own closed, and the parcel let go of, the
+                    // pipe's reader hears the end.
                     StringBuilder heard = new StringBuilder();
                     for (int how = 0; how < 6; how++) {
                         android.os.Parcel d5 = android.os.Parcel.obtain(), r5 = android.os.Parcel.obtain();
+                        android.os.ParcelFileDescriptor[] pipe = null;
                         try {
-                            android.os.ParcelFileDescriptor[] pipe = android.os.ParcelFileDescriptor.createPipe();
+                            pipe = android.os.ParcelFileDescriptor.createPipe();
                             Carrier c = new Carrier(pipe[1], how >= 3);
                             d5.writeInt(how % 3);
                             if (how % 3 == 0) {
@@ -642,10 +644,10 @@ public class Main extends Activity {
                             else d5.writeTypedObject(c, 0);
                             b.transact(14, d5, r5, 0);
                             pipe[1].close();
-                            heard.append(how > 0 ? "; " : "").append(heardOf(pipe[0]));
                         } catch (Exception e) { heard.append(e); }
                         d5.recycle();
                         r5.recycle();
+                        try { heard.append(how > 0 ? "; " : "").append(heardOf(pipe[0])); } catch (Exception e) { heard.append(e); }
                     }
                     Log.i("DataTest", "process-descriptors " + heard);
                     fileLocksAcrossScopes(b);
@@ -9422,6 +9424,16 @@ public class Main extends Activity {
         step("api-access", () -> {
             detail = Small.access(this);
             return "kept true true true 345 true".equals(detail);
+        });
+        step("descriptors", () -> {
+            detail = Small.descriptors(this);
+            return ("true true true true OperationCanceledException; x123456789 x123456789y 0; FileNotFoundException false true-1; "
+                + "well, IOException Remote error: disk full, FileDescriptorDetachedException Remote side is detached; "
+                + "true IOException: Remote error: half of it; IllegalStateException: Already closed; falsetrue").equals(detail);
+        });
+        step("descriptors-read", () -> {
+            detail = Small.descriptorsRead(this);
+            return "9 9 9 0 0".equals(detail);
         });
         step("db-windows", () -> {
             detail = Databases.windows(this);

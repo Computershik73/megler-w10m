@@ -84,11 +84,33 @@ public final class Parcel {
     }
     /** Megler: closed as the parcel is let go: a descriptor the writer of an answer hands over with it, and has no more use for. */
     public void meglerCloses(ParcelFileDescriptor d) { if (d != null) own(d, new ArrayList<>(java.util.Collections.singletonList(d))); }
-    /** Megler: a duplicate made for this parcel's reader (ParcelFileDescriptor.writeToParcel): `made` closes it. */
+    /** Megler: a duplicate made for this parcel's reader (ParcelFileDescriptor.writeToParcel): `made` closes it, for as long as nobody has read it. */
     void meglerWriteOwned(java.io.FileDescriptor fd, ParcelFileDescriptor made) {
-        writeRawFileDescriptor(fd);
-        if (fd != null) own(fd, new ArrayList<>(java.util.Collections.singletonList(made)));
+        writeObj(fd);
+        keep(fd, made);
     }
+    private void keep(java.io.FileDescriptor fd, ParcelFileDescriptor made) {
+        if (fd == null) return;
+        made.meglerKeeps = true;
+        own(fd, new ArrayList<>(java.util.Collections.singletonList(made)));
+    }
+    /*
+     * The object of the table, for its reader. A descriptor by itself (a ParcelFileDescriptor's own is written so) stays the parcel's until that is let go, and who
+     * reads it has a duplicate, each time, as Android's reader does. Anything else is the reader's now, with what the parcel made for it; what kept a bare descriptor
+     * in it lets go of that, whose finalizer closed it under the reader otherwise. And what is made again of a parcel's object -- for the parcel it goes into
+     * (mForReader), which keeps the descriptors in its turn, or for a reader of another class scope (mMoves) -- has the descriptors themselves.
+     */
+    private Object taken(Object o) {
+        if (o instanceof java.io.FileDescriptor && !mForReader && !mMoves) return ParcelFileDescriptor.meglerDuplicate((java.io.FileDescriptor) o);
+        final List<ParcelFileDescriptor> its = mOwned == null ? null : mOwned.remove(o);
+        if (its != null && !mForReader) for (ParcelFileDescriptor d : its) d.meglerLetGo();
+        return o;
+    }
+    /** Megler: this parcel is an object of another's, which keeps its descriptors (megler.Flat). */
+    public Parcel meglerAgain() { mForReader = true; return this; }
+    /* What was made of the descriptors read out of this parcel, while it is an object made again (ownDescriptors). */
+    private List<ParcelFileDescriptor> mMadeAgain;
+    void meglerMadeAgain(ParcelFileDescriptor d) { if (mForReader) { if (mMadeAgain == null) mMadeAgain = new ArrayList<>(1); mMadeAgain.add(d); } }
     public int dataSize() { return mSize; }
     public int dataAvail() { return Math.max(0, mSize - mPos); }
     public int dataPosition() { return mPos; }
@@ -199,14 +221,49 @@ public final class Parcel {
     public void appendFrom(Parcel p, int off, int len) {
         if (mLive == null) mLive = p.mLive;
         int at = put(len); System.arraycopy(p.mBuf, off, mBuf, at, len);
-        if (!p.mObjects.isEmpty()) { /* references in the copied range keep pointing into p's table: copy it whole, shifted */
-            int base = mObjects.size(); mObjects.addAll(p.mObjects);
-            for (int i = at; i + 4 <= at + len; i += 4) {} /* indices are not rewritten; objects are only found by position */
-            if (base != 0) { /* keep the simple case exact: a fresh parcel copying another */ }
+        if (p.mObjects.isEmpty()) return;
+        /* The range names its objects by their numbers in p's table: that comes with it, and the numbers move by what was here before. The descriptors p
+           keeps for its reader are duplicated, as Android's are: p closes its own. */
+        final int base = mObjects.size(), count = p.mObjects.size();
+        for (Object o : p.mObjects.toArray()) {
+            if (p.mOwned != null && p.mOwned.containsKey(o)) {
+                if (o instanceof java.io.FileDescriptor) {
+                    final java.io.FileDescriptor copy = ParcelFileDescriptor.meglerDuplicate((java.io.FileDescriptor) o);
+                    if (copy != null) keep(copy, ParcelFileDescriptor.meglerAdopt(copy));
+                    o = copy;
+                } else {
+                    final List<ParcelFileDescriptor> made = new ArrayList<>(1);
+                    o = ownDescriptors(o, 0, made, false);
+                    own(o, made);
+                }
+            }
+            mObjects.add(o);
+        }
+        if (base != 0) for (int i = at; i + 8 <= at + len; i += 4) {
+            final int k = word(mBuf, i + 4);
+            if (word(mBuf, i) != OBJECT || k < 0 || k >= count) continue;
+            putWord(mBuf, i + 4, k + base);
+            i += 4;
         }
     }
-    public boolean hasFileDescriptors() { for (Object o : mObjects) if (o instanceof java.io.FileDescriptor || o instanceof ParcelFileDescriptor) return true; return false; }
+    public boolean hasFileDescriptors() { for (Object o : mObjects) if (o instanceof java.io.FileDescriptor || hasFileDescriptors(o)) return true; return false; }
     public boolean hasFileDescriptors(int off, int len) { return hasFileDescriptors(); }
+    /** Whether a value of a bundle's or a parcel's has a descriptor in it: what says so itself (describeContents), and what is in arrays, lists and maps. */
+    public static boolean hasFileDescriptors(Object value) {
+        if (value instanceof Parcel) return ((Parcel) value).hasFileDescriptors();
+        if (value instanceof Parcelable) return (((Parcelable) value).describeContents() & Parcelable.CONTENTS_FILE_DESCRIPTOR) != 0;
+        if (value instanceof android.util.SparseArray) {
+            final android.util.SparseArray<?> all = (android.util.SparseArray<?>) value;
+            for (int i = 0; i < all.size(); i++) if (hasFileDescriptors(all.valueAt(i))) return true;
+        } else if (value instanceof Object[]) {
+            for (Object v : (Object[]) value) if (hasFileDescriptors(v)) return true;
+        } else if (value instanceof java.util.List) {
+            for (Object v : (java.util.List<?>) value) if (hasFileDescriptors(v)) return true;
+        } else if (value instanceof java.util.Map) {
+            for (java.util.Map.Entry<?, ?> e : ((java.util.Map<?, ?>) value).entrySet()) if (hasFileDescriptors(e.getKey()) || hasFileDescriptors(e.getValue())) return true;
+        }
+        return false;
+    }
 
     // ---- primitives
     public void writeInt(int v) { int a = put(4); mBuf[a] = (byte) v; mBuf[a + 1] = (byte) (v >> 8); mBuf[a + 2] = (byte) (v >> 16); mBuf[a + 3] = (byte) (v >> 24); }
@@ -319,7 +376,8 @@ public final class Parcel {
         if (readInt() != OBJECT) return null;
         int i = readInt();
         Object o = i >= 0 && i < mObjects.size() ? mObjects.get(i) : null;
-        if (mOwned != null && o != null) mOwned.remove(o);   // (the reader's now)
+        if (o == null) return null;
+        o = taken(o);
         if (o instanceof ParcelFileDescriptor && !mForReader && !mMoves) ((ParcelFileDescriptor) o).meglerForReader = false;
         return o;
     }
@@ -388,8 +446,18 @@ public final class Parcel {
                 }
                 return c != null ? c : v;
             }
-            if (v instanceof ArrayList) {
-                ArrayList<?> a = (ArrayList<?>) v;
+            if (v instanceof Map) {
+                Map<Object, Object> c = null;
+                for (Map.Entry<?, ?> e : ((Map<?, ?>) v).entrySet()) {
+                    Object d = ownDescriptors(e.getValue(), depth + 1, made, moves);
+                    if (d == e.getValue()) continue;
+                    if (c == null) c = v instanceof android.util.ArrayMap ? new android.util.ArrayMap<>((Map) v) : new java.util.HashMap<>((Map) v);
+                    c.put(e.getKey(), d);
+                }
+                return c != null ? c : v;
+            }
+            if (v instanceof List) {
+                List<?> a = (List<?>) v;
                 ArrayList<Object> c = null;
                 for (int i = 0; i < a.size(); i++) {
                     Object d = ownDescriptors(a.get(i), depth + 1, made, moves);
@@ -397,9 +465,15 @@ public final class Parcel {
                 }
                 return c != null ? c : v;
             }
+            if (v instanceof android.content.Intent) {   // (which goes into a parcel as itself)
+                Bundle all = ((android.content.Intent) v).getExtras();
+                if (all == null || !all.hasFileDescriptors()) return v;
+                return new android.content.Intent((android.content.Intent) v).replaceExtras(withOwnDescriptors(all, made, moves));
+            }
             if (v instanceof Parcelable) {
                 // Written out through its own writeToParcel; made again through its creator only when a descriptor was in it.
                 Parcel q = obtain();
+                q.mMadeOf = v;
                 q.mForReader = true;
                 q.mMoves = moves;
                 boolean again = false;
@@ -408,6 +482,7 @@ public final class Parcel {
                     boolean any = false;
                     for (int i = 0; i < q.mObjects.size(); i++) {
                         Object o = q.mObjects.get(i);
+                        if (o == v) continue;   // (one that writes itself, megler.Parcels)
                         List<ParcelFileDescriptor> its = q.mOwned == null ? null : q.mOwned.get(o);
                         if (its != null) { made.addAll(its); any = true; continue; }   // (a duplicate of q's own making already)
                         Object d = ownDescriptors(o, depth + 1, made, moves);
@@ -421,7 +496,11 @@ public final class Parcel {
                     again = made2 != null;
                     return again ? made2 : v;
                 } finally {
-                    if (moves && !again) q.mOwned = null;   // (`v` stays, with its own)
+                    if (moves && !again) {   // (`v` stays, with its own, which nothing made of them meanwhile may close)
+                        if (q.mMadeAgain != null) for (ParcelFileDescriptor d : q.mMadeAgain) d.meglerTake();
+                        for (ParcelFileDescriptor d : made) d.meglerKeeps = false;
+                        q.mOwned = null;
+                    }
                     q.recycle();   // (and what its creator did not read is closed)
                 }
             }
@@ -430,15 +509,23 @@ public final class Parcel {
         }
         return v;
     }
-    public Bundle readBundle() { return (Bundle) readObj(); }
+    /** (One of no length where nothing is left to read, as Android reads its length as 0.) */
+    public Bundle readBundle() { return dataAvail() == 0 ? new Bundle() : (Bundle) readObj(); }
     public Bundle readBundle(ClassLoader l) { Bundle b = readBundle(); if (b != null && l != null) b.setClassLoader(l); return b; }
     public void writePersistableBundle(PersistableBundle b) { writeObj(b); }
     public PersistableBundle readPersistableBundle() { return (PersistableBundle) readObj(); }
     public PersistableBundle readPersistableBundle(ClassLoader l) { return readPersistableBundle(); }
     public void writeParcelable(Parcelable p, int flags) { writeObj(ownDescriptor(p)); }
-    /* A descriptor written by itself: a duplicate, the parcel's until it is read, as one in a Bundle is (withOwnDescriptors). */
+    /** Megler: the object as it is, to be made over for a reader of another class scope (megler.Processes). */
+    public void meglerWriteItself(Parcelable p) { writeObj(p); }
+    /* What is written as an object, with duplicates of the descriptors in it, the parcel's until it is read, as those in a Bundle are (withOwnDescriptors). */
+    private Object mMadeOf;
     private <T> T ownDescriptor(T v) {
-        if (!(v instanceof ParcelFileDescriptor) && !(v instanceof android.content.res.AssetFileDescriptor)) return v;
+        try {
+            if (v == null || v == mMadeOf || !hasFileDescriptors((Object) v)) return v;
+        } catch (RuntimeException e) {   // (an app's own describeContents)
+            return v;
+        }
         List<ParcelFileDescriptor> made = new ArrayList<>(1);
         Object copy = ownDescriptors(v, 0, made, mMoves);
         own(copy, made);
@@ -457,7 +544,7 @@ public final class Parcel {
         if (objectNext()) return (T) adapt(readObj(), c);
         return readInt() != 0 ? c.createFromParcel(this) : null;
     }
-    public <T extends Parcelable> void writeTypedList(List<T> v) { writeObj(v == null ? null : new ArrayList<>(v)); }
+    public <T extends Parcelable> void writeTypedList(List<T> v) { writeObj(v == null ? null : ownDescriptor(new ArrayList<>(v))); }
     public <T extends Parcelable> void writeTypedList(List<T> v, int flags) { writeTypedList(v); }
     public <T> ArrayList<T> createTypedArrayList(Parcelable.Creator<T> c) {
         if (!objectNext()) return writtenList(c);
@@ -469,7 +556,7 @@ public final class Parcel {
         o.clear();
         if (v != null) o.addAll((List<T>) adaptAll(v, c));
     }
-    public <T extends Parcelable> void writeTypedArray(T[] v, int flags) { writeObj(v); }
+    public <T extends Parcelable> void writeTypedArray(T[] v, int flags) { writeObj(ownDescriptor(v)); }
     public <T> T[] createTypedArray(Parcelable.Creator<T> c) {
         if (!objectNext()) return writtenArray(c);
         return (T[]) adaptArray((Object[]) readObj(), c);
@@ -478,14 +565,14 @@ public final class Parcel {
         T[] v = objectNext() ? (T[]) adaptArray((Object[]) readObj(), c) : writtenArray(c);
         if (v != null) System.arraycopy(v, 0, o, 0, Math.min(v.length, o.length));
     }
-    public void writeParcelableArray(Parcelable[] v, int flags) { writeObj(v); }
+    public void writeParcelableArray(Parcelable[] v, int flags) { writeObj(ownDescriptor(v)); }
     public <T> T[] readParcelableArray(ClassLoader l, Class<T> c) {
         Object[] a = adaptArray((Object[]) readObj(), l);
         // (One of another process's is a Parcelable[]: the class asked for makes the array.)
         return (T[]) (a == null || c == null || c.isAssignableFrom(a.getClass().getComponentType()) ? a : java.util.Arrays.copyOf(a, a.length, ((T[]) java.lang.reflect.Array.newInstance(c, 0)).getClass()));
     }
     public Parcelable[] readParcelableArray(ClassLoader l) { return (Parcelable[]) adaptArray((Object[]) readObj(), l); }
-    public void writeParcelableList(List<? extends Parcelable> v, int flags) { writeObj(v == null ? null : new ArrayList<>(v)); }
+    public void writeParcelableList(List<? extends Parcelable> v, int flags) { writeObj(v == null ? null : ownDescriptor(new ArrayList<>(v))); }
     public <T extends Parcelable> List<T> readParcelableList(List<T> o, ClassLoader l) { List<T> v = (List<T>) readObj(); o.clear(); if (v != null) for (T t : v) o.add((T) adapt(t, l)); return o; }
     public List readParcelableList(List o, ClassLoader l, Class c) { return readParcelableList(o, l); }
     public void writeSerializable(java.io.Serializable s) { writeObj(s); }
@@ -493,19 +580,19 @@ public final class Parcel {
     public Object readSerializable(ClassLoader l, Class c) { return adaptSerializable(readObj(), l != null ? l : dalvik.system.VMStack.getClosestUserClassLoader()); }
     public void writeValue(Object v) { writeObj(ownDescriptor(v)); } public void writeValue(int type, Object v) { writeValue(v); }
     public Object readValue(ClassLoader l) { Object v = readObj(); return v instanceof Parcelable[] ? adaptArray((Object[]) v, l) : adapt(v, l); }
-    public void writeMap(Map v) { writeObj(v == null ? null : new java.util.HashMap(v)); }
+    public void writeMap(Map v) { writeObj(v == null ? null : ownDescriptor(new java.util.HashMap(v))); }
     public void readMap(Map o, ClassLoader l) { Map v = (Map) readObj(); if (v != null) o.putAll(v); }
     public void readMap(Map o, ClassLoader l, Class k, Class v) { readMap(o, l); }
     public java.util.HashMap readHashMap(ClassLoader l) { Map v = (Map) readObj(); return v == null ? null : new java.util.HashMap(v); }
     public java.util.HashMap readHashMap(ClassLoader l, Class k, Class v) { return readHashMap(l); }
-    public void writeList(List v) { writeObj(v == null ? null : new ArrayList(v)); }
+    public void writeList(List v) { writeObj(v == null ? null : ownDescriptor(new ArrayList(v))); }
     public void readList(List o, ClassLoader l) { List v = (List) readObj(); if (v != null) o.addAll(v); }
     public void readList(List o, ClassLoader l, Class c) { readList(o, l); }
     public ArrayList readArrayList(ClassLoader l) { List v = (List) readObj(); if (v == null) return null; ArrayList out = new ArrayList(v.size()); for (Object o : v) out.add(adapt(o, l)); return out; }
     public ArrayList readArrayList(ClassLoader l, Class c) { return readArrayList(l); }
-    public void writeArray(Object[] v) { writeObj(v); } public Object[] readArray(ClassLoader l) { return (Object[]) readObj(); } public Object[] readArray(ClassLoader l, Class c) { return readArray(l); }
+    public void writeArray(Object[] v) { writeObj(ownDescriptor(v)); } public Object[] readArray(ClassLoader l) { return (Object[]) readObj(); } public Object[] readArray(ClassLoader l, Class c) { return readArray(l); }
     /* (A copy: what the sender does with its map afterwards is not in the parcel.) */
-    public void writeArrayMap(android.util.ArrayMap v) { writeObj(v == null ? null : new android.util.ArrayMap(v)); }
+    public void writeArrayMap(android.util.ArrayMap v) { writeObj(v == null ? null : ownDescriptor(new android.util.ArrayMap(v))); }
     public void readArrayMap(android.util.ArrayMap o, ClassLoader l) { readArrayMap(o, (ClassLoaderProvider) null); }
     public void readArrayMap(android.util.ArrayMap o, ClassLoaderProvider p) { Map v = (Map) readObj(); if (v != null) o.putAll(v); }
     public void writeArraySet(android.util.ArraySet v) { writeObj(v); } public android.util.ArraySet readArraySet(ClassLoader l) { return (android.util.ArraySet) readObj(); }
@@ -520,10 +607,22 @@ public final class Parcel {
     public void writeBinderList(List v) { writeObj(v == null ? null : new ArrayList(v)); } public ArrayList createBinderArrayList() { List v = (List) readObj(); return v == null ? null : new ArrayList(v); } public void readBinderList(List o) { List v = (List) readObj(); o.clear(); if (v != null) o.addAll(v); }
     public void writeInterfaceArray(IInterface[] v) { writeObj(v); } public IInterface[] createInterfaceArray(java.util.function.IntFunction f, java.util.function.Function g) { return (IInterface[]) readObj(); } public void readInterfaceArray(IInterface[] o, java.util.function.Function g) { IInterface[] v = (IInterface[]) readObj(); if (v != null) System.arraycopy(v, 0, o, 0, Math.min(v.length, o.length)); }
     public void writeInterfaceList(List v) { writeObj(v == null ? null : new ArrayList(v)); } public ArrayList createInterfaceArrayList(java.util.function.Function f) { List v = (List) readObj(); return v == null ? null : new ArrayList(v); } public void readInterfaceList(List o, java.util.function.Function f) { List v = (List) readObj(); o.clear(); if (v != null) o.addAll(v); }
-    public void writeFileDescriptor(java.io.FileDescriptor fd) { writeObj(fd); }
-    public ParcelFileDescriptor readFileDescriptor() { Object o = readObj(); try { return o instanceof ParcelFileDescriptor ? (ParcelFileDescriptor) o : o instanceof java.io.FileDescriptor ? ParcelFileDescriptor.dup((java.io.FileDescriptor) o) : null; } catch (java.io.IOException e) { return null; } }
-    public void writeRawFileDescriptor(java.io.FileDescriptor fd) { writeObj(fd); }
-    public java.io.FileDescriptor readRawFileDescriptor() { Object o = readObj(); return o instanceof java.io.FileDescriptor ? (java.io.FileDescriptor) o : o instanceof ParcelFileDescriptor ? ((ParcelFileDescriptor) o).getFileDescriptor() : null; }
+    /* (A duplicate, as Android's: the writer may close its own at once.) */
+    public void writeFileDescriptor(java.io.FileDescriptor fd) { writeRawFileDescriptor(fd); }
+    public ParcelFileDescriptor readFileDescriptor() {
+        final Object o = readObj();
+        return o instanceof java.io.FileDescriptor ? ParcelFileDescriptor.meglerRead(this, (java.io.FileDescriptor) o, null) : o instanceof ParcelFileDescriptor ? (ParcelFileDescriptor) o : null;
+    }
+    public void writeRawFileDescriptor(java.io.FileDescriptor fd) {
+        final java.io.FileDescriptor copy = ParcelFileDescriptor.meglerDuplicate(fd);
+        writeObj(copy);
+        if (copy != null) keep(copy, ParcelFileDescriptor.meglerAdopt(copy));
+    }
+    /** The descriptor, the caller's to close. */
+    public java.io.FileDescriptor readRawFileDescriptor() {
+        final Object o = readObj();
+        return o instanceof java.io.FileDescriptor ? (java.io.FileDescriptor) o : o instanceof ParcelFileDescriptor ? ((ParcelFileDescriptor) o).meglerTake() : null;
+    }
     public Parcelable readCreator(Parcelable.Creator c, ClassLoader l) { return (Parcelable) c.createFromParcel(this); }
 
     // ---- binder headers and exceptions, as AIDL code writes and reads them
@@ -578,7 +677,6 @@ public final class Parcel {
     public static long getGlobalAllocCount() { return 0L; }
     public static long getGlobalAllocSize() { return 0L; }
     public static int getValueType(java.lang.Object p0) { return 0; }
-    public static boolean hasFileDescriptors(java.lang.Object p0) { return false; }
     protected static android.os.Parcel obtain(int p0) { return null; }
     protected static android.os.Parcel obtain(long p0) { return null; }
     public static void setStackTraceParceling(boolean p0) {}
@@ -589,7 +687,13 @@ public final class Parcel {
     public java.lang.Object createFixedArray(java.lang.Class p0, android.os.Parcelable.Creator p1, int[] p2) { return null; }
     public java.lang.Object createFixedArray(java.lang.Class p0, java.util.function.Function p1, int[] p2) { return null; }
     public java.lang.Object createFixedArray(java.lang.Class p0, int[] p1) { return null; }
-    public java.io.FileDescriptor[] createRawFileDescriptorArray() { return null; }
+    public java.io.FileDescriptor[] createRawFileDescriptorArray() {
+        final int n = readInt();
+        if (n < 0) return null;
+        final java.io.FileDescriptor[] f = new java.io.FileDescriptor[n];
+        for (int i = 0; i < n; i++) f[i] = readRawFileDescriptor();
+        return f;
+    }
     public void destroy() {}
     public java.lang.Object getClassCookie(java.lang.Class p0) { return null; }
     public int getFlags() { return (megler.Fill.get(meglerFill, "Flags") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "Flags") : 0); }
@@ -607,7 +711,10 @@ public final class Parcel {
     public void readFixedArray(java.lang.Object p0) {}
     public void readFixedArray(java.lang.Object p0, android.os.Parcelable.Creator p1) {}
     public void readFixedArray(java.lang.Object p0, java.util.function.Function p1) {}
-    public void readRawFileDescriptorArray(java.io.FileDescriptor[] p0) {}
+    public void readRawFileDescriptorArray(java.io.FileDescriptor[] f) {
+        if (readInt() != f.length) throw new RuntimeException("bad array lengths");
+        for (int i = 0; i < f.length; i++) f[i] = readRawFileDescriptor();
+    }
     public android.os.Parcelable readSquashed(android.os.Parcel.SquashReadHelper p0) { return null; }
     public void removeClassCookie(java.lang.Class p0, java.lang.Object p1) {}
     public boolean replaceCallingWorkSourceUid(int p0) { return false; }
@@ -618,7 +725,11 @@ public final class Parcel {
     public void setPropagateAllowBlocking() {}
     public void setReadWriteHelper(android.os.Parcel.ReadWriteHelper p0) {}
     public void writeFixedArray(java.lang.Object p0, int p1, int[] p2) {}
-    public void writeRawFileDescriptorArray(java.io.FileDescriptor[] p0) {}
+    public void writeRawFileDescriptorArray(java.io.FileDescriptor[] f) {
+        if (f == null) { writeInt(-1); return; }
+        writeInt(f.length);
+        for (java.io.FileDescriptor fd : f) writeRawFileDescriptor(fd);
+    }
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public interface ClassLoaderProvider {

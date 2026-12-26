@@ -921,7 +921,7 @@ public final class Processes {
     private static Object adaptParcelable(android.os.Parcelable v, ClassLoader l) {
         android.os.Parcel p = android.os.Parcel.obtain();
         try {
-            p.writeParcelable(v, 0);
+            p.meglerWriteItself(v);   // (its descriptors go over, Parcel.meglerMoves)
             p.setDataPosition(0);
             Object o = p.readParcelable(l);
             return o != null ? o : v;

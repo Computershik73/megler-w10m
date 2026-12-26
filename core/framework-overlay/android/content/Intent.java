@@ -252,8 +252,8 @@ public class Intent implements Cloneable, android.os.Parcelable {
     public Bundle getExtras() { return extras == null ? null : new Bundle(extras); }
     private Bundle ex() { if (extras == null) extras = new Bundle(); return extras; }
     public boolean hasExtra(String k) { return extras != null && extras.containsKey(k); }
-    public boolean hasFileDescriptors() { return false; }
-    public void setExtrasClassLoader(ClassLoader l) {}
+    public boolean hasFileDescriptors() { return extras != null && extras.hasFileDescriptors(); }
+    public void setExtrasClassLoader(ClassLoader l) { if (extras != null) extras.setClassLoader(l); }
     public Intent putExtra(String k, boolean v) { ex().putBoolean(k, v); return this; }
     public Intent putExtra(String k, byte v) { ex().putByte(k, v); return this; }
     public Intent putExtra(String k, char v) { ex().putChar(k, v); return this; }
@@ -341,7 +341,7 @@ public class Intent implements Cloneable, android.os.Parcelable {
     }
     public boolean filterEquals(Intent o) { return o != null && java.util.Objects.equals(action, o.action) && java.util.Objects.equals(data, o.data) && java.util.Objects.equals(type, o.type) && java.util.Objects.equals(identifier, o.identifier) && java.util.Objects.equals(pkg, o.pkg) && java.util.Objects.equals(component, o.component) && java.util.Objects.equals(categories, o.categories); }
     public int filterHashCode() { return java.util.Objects.hash(action, data, type, identifier, pkg, component, categories); }
-    public int describeContents() { return 0; }
+    public int describeContents() { return extras != null ? extras.describeContents() : 0; }
     public void writeToParcel(android.os.Parcel p, int f) { p.writeValue(this); }
     @Override public String toString() { return "Intent { " + (action != null ? "act=" + action + " " : "") + (categories != null ? "cat=" + categories + " " : "") + (data != null ? "dat=" + data + " " : "") + (type != null ? "typ=" + type + " " : "") + (getFlags() != 0 ? "flg=0x" + Integer.toHexString(getFlags()) + " " : "") + (component != null ? "cmp=" + component.flattenToShortString() + " " : "") + (extras != null ? "(has extras) " : "") + "}"; }
     /** An intent as a key: the same as another that filterEquals it. */

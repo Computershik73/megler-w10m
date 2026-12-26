@@ -35,7 +35,7 @@ public abstract class FileObserver {
         @Override public void run() {
             if (mFd < 0) return;
             final byte[] b = new byte[16384];
-            try (FileInputStream in = new FileInputStream(ParcelFileDescriptor.adoptFd(mFd).getFileDescriptor())) {
+            try (FileInputStream in = new FileInputStream(megler.Fd.made(mFd))) {
                 for (int n; (n = in.read(b)) > 0;) {
                     final ByteBuffer e = ByteBuffer.wrap(b, 0, n).order(ByteOrder.nativeOrder());
                     while (e.remaining() >= 16) {

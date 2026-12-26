@@ -1,6 +1,8 @@
 package megler.test.data;
 
 import android.app.Activity;
+import android.content.Intent;
+import android.os.Bundle;
 import android.os.Handler;
 import android.os.HandlerThread;
 import android.os.Looper;
@@ -160,6 +162,149 @@ final class Small {
         said.append("; ").append(thrown(() -> { Looper.getMainLooper().quit(); return "quit"; }));
         // No stack trace is kept for a file that is opened (CloseGuard, as Android's own start leaves it).
         said.append("; guard ").append(Class.forName("dalvik.system.CloseGuard").getMethod("isEnabled").invoke(null));
+        return said.toString();
+    }
+
+    private static String content(java.io.File f) throws java.io.IOException {
+        final byte[] b = new byte[(int) f.length()];
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { return in.read(b) < 0 ? "" : new String(b, 0, b.length, "UTF-8"); }
+    }
+    private static void written(java.io.File f, String text) throws java.io.IOException { try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) { out.write(text.getBytes("UTF-8")); } }
+
+    /** Files copied by the platform's own method, descriptors opened as asked for, and who hears that one is closed. */
+    static String descriptors(Activity a) throws Exception {
+        final StringBuilder said = new StringBuilder();
+        final java.io.File dir = new java.io.File(a.getFilesDir(), "descriptors"), from = new java.io.File(dir, "from"), to = new java.io.File(dir, "to");
+        dir.mkdirs();
+        to.delete();
+        final StringBuilder big = new StringBuilder();
+        while (big.length() < 1300000) big.append("one line of the file ").append(big.length()).append('\n');
+        written(from, big.toString());
+        // FileUtils.copy: streams, and descriptors with a listener and one who calls it off.
+        try (java.io.FileInputStream in = new java.io.FileInputStream(from); java.io.FileOutputStream out = new java.io.FileOutputStream(to)) { said.append(android.os.FileUtils.copy((java.io.InputStream) in, out) == from.length()); }
+        said.append(' ').append(content(to).contentEquals(big));
+        final List<Long> steps = new ArrayList<>();
+        try (java.io.FileInputStream in = new java.io.FileInputStream(from); java.io.FileOutputStream out = new java.io.FileOutputStream(to)) {
+            android.os.FileUtils.copy(in.getFD(), out.getFD(), null, Runnable::run, steps::add);
+        }
+        said.append(' ').append(content(to).contentEquals(big)).append(' ').append(steps.size() >= 3 && steps.get(steps.size() - 1) == from.length());
+        final android.os.CancellationSignal off = new android.os.CancellationSignal();
+        off.cancel();
+        said.append(' ').append(thrown(() -> { try (java.io.FileInputStream in = new java.io.FileInputStream(from); java.io.FileOutputStream out = new java.io.FileOutputStream(to)) { return android.os.FileUtils.copy(in, out, off, null, null); } }).replaceAll(":.*", ""));
+        // Opened to be written alone it keeps what is in it; one that is not there is made only when asked for; a folder has a descriptor too.
+        written(to, "0123456789");
+        try (ParcelFileDescriptor p = ParcelFileDescriptor.open(to, ParcelFileDescriptor.MODE_WRITE_ONLY)) { new java.io.FileOutputStream(p.getFileDescriptor()).write('x'); }
+        said.append("; ").append(content(to));
+        try (ParcelFileDescriptor p = ParcelFileDescriptor.open(to, ParcelFileDescriptor.MODE_READ_WRITE | ParcelFileDescriptor.MODE_APPEND)) { new java.io.FileOutputStream(p.getFileDescriptor()).write('y'); }
+        said.append(' ').append(content(to));
+        try (ParcelFileDescriptor p = ParcelFileDescriptor.open(to, ParcelFileDescriptor.parseMode("rwt"))) { said.append(' ').append(p.getStatSize()); }
+        said.append("; ").append(thrown(() -> ParcelFileDescriptor.open(new java.io.File(dir, "none"), ParcelFileDescriptor.MODE_READ_WRITE)).replaceAll(":.*", "")).append(' ').append(new java.io.File(dir, "none").exists());
+        try (ParcelFileDescriptor p = ParcelFileDescriptor.open(dir, ParcelFileDescriptor.MODE_READ_ONLY)) { said.append(' ').append(p.getFd() > 2).append(p.getStatSize()); }
+        // A document provider's descriptor: its owner hears that the client is through with it, how, and that it let go of it.
+        final HandlerThread t = new HandlerThread("closes");
+        t.start();
+        final LinkedBlockingQueue<String> closed = new LinkedBlockingQueue<>();
+        final ParcelFileDescriptor.OnCloseListener l = e -> closed.add(e == null ? "well" : e.getClass().getSimpleName() + " " + e.getMessage());
+        final int all = ParcelFileDescriptor.parseMode("rw");
+        ParcelFileDescriptor.open(to, all, new Handler(t.getLooper()), l).close();
+        said.append("; ").append(closed.poll(10, TimeUnit.SECONDS));
+        ParcelFileDescriptor.open(to, all, new Handler(t.getLooper()), l).closeWithError("disk full");
+        said.append(", ").append(closed.poll(10, TimeUnit.SECONDS));
+        ParcelFileDescriptor.adoptFd(ParcelFileDescriptor.open(to, all, new Handler(t.getLooper()), l).detachFd()).close();
+        said.append(", ").append(closed.poll(10, TimeUnit.SECONDS));
+        t.quit();
+        final ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createReliablePipe();
+        pipe[1].closeWithError("half of it");
+        said.append("; ").append(pipe[0].canDetectErrors()).append(' ').append(thrown(() -> new ParcelFileDescriptor.AutoCloseInputStream(pipe[0]).read()));
+        final ParcelFileDescriptor was = ParcelFileDescriptor.open(to, ParcelFileDescriptor.MODE_READ_ONLY);
+        was.close();
+        said.append("; ").append(thrown(was::getFd));
+        // A bundle knows of the descriptors in it.
+        final android.os.Bundle b = new android.os.Bundle(), in = new android.os.Bundle();
+        b.putBundle("in", in);
+        said.append("; ").append(b.hasFileDescriptors());
+        try (ParcelFileDescriptor p = ParcelFileDescriptor.open(to, ParcelFileDescriptor.MODE_READ_ONLY)) {
+            in.putParcelableArray("all", new android.os.Parcelable[] { p });
+            said.append(b.hasFileDescriptors());
+        }
+        to.delete();
+        from.delete();
+        return said.toString();
+    }
+
+    /* How many of the process's descriptors are open on the file. */
+    private static int openOn(java.io.File f) {
+        int n = 0;
+        for (int i = 0; i < 1024; i++) try { if (android.system.Os.readlink("/proc/self/fd/" + i).endsWith("/" + f.getName())) n++; } catch (android.system.ErrnoException e) { }
+        return n;
+    }
+    private static void collected() throws InterruptedException { for (int i = 0; i < 4; i++) { System.gc(); System.runFinalization(); Thread.sleep(20); } }
+    private interface Into { void write(android.os.Parcel p) throws Exception; }
+    private interface From { ParcelFileDescriptor read(android.os.Parcel p) throws Exception; }
+    private static ParcelFileDescriptor through(Into into, From from) throws Exception {
+        final android.os.Parcel p = android.os.Parcel.obtain();
+        try { into.write(p); p.setDataPosition(0); return from == null ? null : from.read(p); } finally { p.recycle(); }
+    }
+
+    /** A descriptor read out of a parcel is its reader's alone: the collector closes nothing under it, and of those nobody read none stays open. */
+    static String descriptorsRead(Activity a) throws Exception {
+        final StringBuilder said = new StringBuilder();
+        final java.io.File f = new java.io.File(a.getFilesDir(), "read-out-of-a-parcel.txt");
+        written(f, "0123456789");
+        final List<ParcelFileDescriptor> got = new ArrayList<>();
+        final ClassLoader l = Small.class.getClassLoader();
+        try (ParcelFileDescriptor d = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)) {
+            // As the stubs AIDL makes have it, as an object, and bare.
+            got.add(through(p -> d.writeToParcel(p, 0), ParcelFileDescriptor.CREATOR::createFromParcel));
+            got.add(through(p -> p.writeParcelable(d, 0), p -> p.readParcelable(l)));
+            got.add(through(p -> p.writeFileDescriptor(d.getFileDescriptor()), android.os.Parcel::readFileDescriptor));
+            // Within objects, one in the other.
+            final Bundle b = new Bundle(), in = new Bundle();
+            in.putParcelable("asset", new android.content.res.AssetFileDescriptor(d, 0, 10));
+            b.putBundle("in", in);
+            got.add(through(p -> p.writeBundle(b), p -> { final Bundle r = p.readBundle(l).getBundle("in"); r.setClassLoader(l); return ((android.content.res.AssetFileDescriptor) r.getParcelable("asset")).getParcelFileDescriptor(); }));
+            final Intent i = new Intent("x").putExtra("all", new android.os.Parcelable[] { d });
+            got.add(through(p -> p.writeParcelable(i, 0), p -> (ParcelFileDescriptor) ((Intent) p.readParcelable(l)).getParcelableArrayExtra("all")[0]));
+            // A parcel put behind another's own objects, and gone since.
+            got.add(through(p -> {
+                final android.os.Parcel q = android.os.Parcel.obtain();
+                q.writeInt(7);
+                d.writeToParcel(q, 0);
+                p.writeBundle(b);
+                p.appendFrom(q, 0, q.dataSize());
+                q.recycle();
+            }, p -> { p.readBundle(l); return p.readInt() == 7 ? ParcelFileDescriptor.CREATOR.createFromParcel(p) : null; }));
+            // In a list and a map of the app's own.
+            got.add(through(p -> p.writeTypedList(Collections.singletonList(d)), p -> p.createTypedArrayList(ParcelFileDescriptor.CREATOR).get(0)));
+            got.add(through(p -> p.writeMap(Collections.singletonMap("d", d)), p -> (ParcelFileDescriptor) p.readHashMap(l).get("d")));
+            // Read twice: two of them.
+            got.add(through(p -> d.writeToParcel(p, 0), p -> { ParcelFileDescriptor.CREATOR.createFromParcel(p).close(); p.setDataPosition(0); return ParcelFileDescriptor.CREATOR.createFromParcel(p); }));
+        }
+        collected();
+        final byte[] ten = new byte[16];
+        final java.util.Set<Integer> numbers = new java.util.HashSet<>();
+        for (int i = 0; i < got.size(); i++) {
+            String is = "none";
+            try {
+                numbers.add(got.get(i).getFd());
+                android.system.Os.lseek(got.get(i).getFileDescriptor(), 0, android.system.OsConstants.SEEK_SET);
+                is = new String(ten, 0, android.system.Os.read(got.get(i).getFileDescriptor(), ten, 0, 16), "UTF-8");
+            } catch (Exception e) { is = e.toString(); }
+            if (!"0123456789".equals(is)) said.append(i).append(": ").append(is).append("; ");
+        }
+        said.append(got.size()).append(' ').append(numbers.size()).append(' ').append(openOn(f));
+        for (ParcelFileDescriptor d : got) if (d != null) d.close();
+        said.append(' ').append(openOn(f));
+        // Nobody read them: gone with the parcel, and with one that was only dropped.
+        try (ParcelFileDescriptor d = ParcelFileDescriptor.open(f, ParcelFileDescriptor.MODE_READ_ONLY)) {
+            for (int i = 0; i < 10; i++) through(p -> d.writeToParcel(p, 0), null);
+            final Thread t = new Thread(() -> { for (int i = 0; i < 10; i++) d.writeToParcel(android.os.Parcel.obtain(), 0); });
+            t.start();
+            t.join();   // (and nothing of its stack is left to hold the last)
+        }
+        collected();
+        said.append(' ').append(openOn(f));
+        f.delete();
         return said.toString();
     }
 }

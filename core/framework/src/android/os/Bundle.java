@@ -23,7 +23,8 @@ public final class Bundle extends BaseBundle implements Cloneable, Parcelable {
        own, ended the app with a ClassCastException as it asked for its Google Drive backup. */
     public void setClassLoader(ClassLoader l) { mLoader = l; if (l != null) megler.Processes.adaptBundle(this, l); }
     public ClassLoader getClassLoader() { return mLoader; }
-    public boolean hasFileDescriptors() { return false; }
+    /** Whether a descriptor is in it, in an array, a list or a bundle of it too. */
+    public boolean hasFileDescriptors() { for (Object v : map.values()) if (Parcel.hasFileDescriptors(v)) return true; return false; }
     public void putAll(Bundle b) { if (b != null) map.putAll(b.map); }
     public void putByte(String k, byte v) { map.put(k, v); }
     public byte getByte(String k) { return getByte(k, (byte) 0); }
@@ -79,9 +80,9 @@ public final class Bundle extends BaseBundle implements Cloneable, Parcelable {
     public android.util.Size getSize(String k) { Object v = map.get(k); return v instanceof android.util.Size ? (android.util.Size) v : null; }
     public void putSizeF(String k, android.util.SizeF v) { map.put(k, v); }
     public android.util.SizeF getSizeF(String k) { Object v = map.get(k); return v instanceof android.util.SizeF ? (android.util.SizeF) v : null; }
-    public int describeContents() { return 0; }
+    public int describeContents() { return hasFileDescriptors() ? CONTENTS_FILE_DESCRIPTOR : 0; }
     public void writeToParcel(Parcel p, int flags) { p.writeBundle(this); }
-    public void readFromParcel(Parcel p) { Bundle b = p.readBundle(); if (b != null) map.putAll(b.map); }
+    public void readFromParcel(Parcel p) { Bundle b = p.readBundle(); map.clear(); if (b != null) map.putAll(b.map); }
     @Override public String toString() { return "Bundle[" + map + "]"; }
     /* Android's (hidden): a value of any kind a Bundle holds. A signature alone here hid BaseBundle's, and what was put was
        lost: the extras of a batch's operations (ContentProviderOperation) and of an Intent read from another app (megler.Flat). */
