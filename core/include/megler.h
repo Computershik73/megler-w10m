@@ -1920,6 +1920,9 @@ typedef struct megler_display_host {
  *                app's package: "<package>.apks" for several APKs, "<package>.apk" for one. True: the shell has it, as with
  *                install_apk, and removes what it does not keep; false: it took nothing, all is where it was, and install_apk
  *                is called as above. Left NULL: the same as false. The app's thread.
+ *   vibrate      The phone's vibration (android.os.Vibrator; megler.Vibration has the patterns): on for `ms` milliseconds from now, in place of what it
+ *                did, five seconds at the most; 0: off; below 0: nothing changed. What it answers: 1 where there is one, 0 where nothing vibrates (a
+ *                PC). At once, on any thread. Left NULL: none.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -1989,6 +1992,7 @@ typedef struct megler_system_host {
     int (MEGLER_CB *adb_key)(void *user, const char *fingerprint, const char *comment);
     int (MEGLER_CB *background_app)(void *user, const char *package, const char *request, int what);
     bool (MEGLER_CB *install_folder)(void *user, const char *host_path, const char *name);
+    int (MEGLER_CB *vibrate)(void *user, int ms);
 } megler_system_host;
 
 /*

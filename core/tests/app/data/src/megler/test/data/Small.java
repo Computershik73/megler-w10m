@@ -332,4 +332,38 @@ final class Small {
         said.append("; ").append(Long.parseLong(android.os.Debug.getRuntimeStat("art.gc.gc-count")) >= 0).append(' ').append(android.os.Debug.getRuntimeStats().containsKey("art.gc.gc-time")).append(' ').append(android.os.Debug.threadCpuTimeNanos() > 0);
         return said.toString();
     }
+
+    /** What the phone's motor is asked for: the test beside reads "shell: vibrate <ms>" (mg_java_tests.c, vibrations). */
+    static String vibration(Activity a) throws Exception {
+        final StringBuilder said = new StringBuilder();
+        final android.os.Vibrator v = (android.os.Vibrator) a.getSystemService(android.content.Context.VIBRATOR_SERVICE);
+        said.append(v.hasVibrator());
+        v.vibrate(50);
+        Thread.sleep(80);
+        v.vibrate(new long[] { 0, 61, 40, 82 }, -1);
+        Thread.sleep(400);
+        // A call's: until it is answered.
+        v.vibrate(android.os.VibrationEffect.createWaveform(new long[] { 20, 33 }, 0));
+        Thread.sleep(300);
+        v.cancel();
+        // One takes the place of another, and what cannot be is refused as Android refuses it, or said in the log alone.
+        v.vibrate(new long[] { 0, 4000 }, 0);
+        Thread.sleep(50);
+        v.vibrate(new long[] { 100, 71 }, -1);
+        Thread.sleep(300);
+        v.vibrate(0);
+        said.append("; ").append(thrown(() -> { v.vibrate(new long[] { 1, 2 }, 2); return "vibrates"; }).replaceAll(":.*", ""));
+        said.append("; ").append(thrown(() -> android.os.VibrationEffect.createOneShot(10, 0)).replaceAll(":.*", ""));
+        said.append(' ').append(thrown(() -> android.os.VibrationEffect.createWaveform(new long[] { 1, 2 }, new int[] { 255 }, -1)).replaceAll(":.*", ""));
+        said.append(' ').append(thrown(() -> android.os.VibrationEffect.createOneShot(0, 200)).replaceAll(":.*", ""));
+        final java.lang.reflect.Method duration = android.os.VibrationEffect.class.getMethod("getDuration");
+        said.append("; ").append(duration.invoke(android.os.VibrationEffect.createWaveform(new long[] { 100, 60 }, -1))).append(' ').append(duration.invoke(android.os.VibrationEffect.createWaveform(new long[] { 1, 6 }, 1)))
+            .append(' ').append(duration.invoke(android.os.VibrationEffect.createPredefined(android.os.VibrationEffect.EFFECT_DOUBLE_CLICK)));
+        // And a view's: a long press, unless the view has none.
+        final android.view.View view = new android.view.View(a);
+        said.append("; ").append(view.isHapticFeedbackEnabled()).append(' ').append(view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS));
+        view.setHapticFeedbackEnabled(false);
+        said.append(' ').append(view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS));
+        return said.toString();
+    }
 }

@@ -1912,6 +1912,14 @@ static MEGLER_CB int system_permission(void *user, const char *group, bool ask)
     return state;
 }
 
+/* The phone's vibration (megler_system_host.vibrate), a line for each time it is asked (the data app's step "vibration"). */
+static MEGLER_CB int system_vibrate(void *user, int ms)
+{
+    (void)user;
+    if (ms >= 0) mg_info("shell: vibrate %d", ms);
+    return 1;
+}
+
 /*
  * The shell's part in one app starting another's activity: what is heard is the package and the activity's class. The request
  * may carry more after the class -- '~' and the name of the file the app wrote the whole intent into (megler.PhoneApps) --
@@ -2364,6 +2372,7 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.permission = system_permission;
     cfg.system.adb_key = system_adb_key;
     cfg.system.background_app = system_background;
+    cfg.system.vibrate = system_vibrate;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
     if (g_pickers_app || g_webview_app) cfg.system.pick = system_pick;
@@ -6345,7 +6354,7 @@ static int run_data(void)
                                             headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
                                             the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
                                             by libxaac; VP9 and VP8, which the stand-in has no decoder of, by libvpx. */
-                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "db-windows", "db-statements", "db-log", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
+                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "db-windows", "db-statements", "db-log", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
                                          "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-texture-time", "codec-at-its-time", "codec-forgotten", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
@@ -6596,6 +6605,18 @@ static int run_data(void)
     for (i = 0; i < (int)MG_COUNT(steps); i++) {
         snprintf(text, sizeof(text), "I/DataTest: %s ok", steps[i]);
         expect_line(text, &at, 60);
+    }
+    /* What the step "vibration" had the phone's motor do, in order: a buzz; a pattern's two; a call's again and again, and off; one called off by another that
+       begins with a pause; a long press. */
+    {
+        static const char *const buzzes[] = { "50", "61", "82", "33", "33", "33", "0", "4000", "0", "71", "30" };
+        int at = -1, k;
+        for (k = 0; k < (int)MG_COUNT(buzzes); k++) {
+            snprintf(text, sizeof(text), "shell: vibrate %s", buzzes[k]);
+            expect_line(text, &at, 5);
+        }
+        g_checks++;
+        if (count_lines("shell: vibrate 33") > 9) { g_failed++; say("  FAIL: a pattern of 53 ms played for 300 ms buzzed %d times", count_lines("shell: vibrate 33")); }
     }
     snprintf(text, sizeof(text), "I/DataTest: done ok=%d failed=0", (int)MG_COUNT(steps));
     expect_line(text, &at, 60);

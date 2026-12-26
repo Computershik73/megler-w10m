@@ -1894,6 +1894,13 @@ N(Native_installFolder)
     free(host);
 }
 
+/* nativeVibrate(ms): the phone's vibration on for so long, 0: off, below 0 only whether there is one (megler_system_host.vibrate). */
+N(Vibration_nativeVibrate)
+{
+    const megler_system_host *s = &J.config->system;
+    c->ret.i = s->vibrate && !mg_flag("no-vibration") ? s->vibrate(s->user, c->args[0].i) : 0;
+}
+
 /* launchApp(package, activity): another app the phone has, started; true when the shell started it. */
 N(Native_launchApp)
 {
@@ -2722,7 +2729,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "accentColor", NULL, Native_accentColor },
     { "megler/Native", "paletteTone", NULL, Native_paletteTone },
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
-    { "megler/Native", "vibrate", NULL, Native_nothing },
+    { "megler/Vibration", "nativeVibrate", "(I)I", Vibration_nativeVibrate },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
     { "megler/Native", "exit", NULL, Native_exit },
     { "megler/Native", "backDone", NULL, Native_backDone },

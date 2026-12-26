@@ -9439,6 +9439,11 @@ public class Main extends Activity {
             detail = Small.clocks();
             return "true true; true true; true true false; true true true".equals(detail);
         });
+        step("vibration", () -> {
+            detail = Small.vibration(this);
+            return ("true; ArrayIndexOutOfBoundsException; IllegalArgumentException IllegalArgumentException IllegalArgumentException; "
+                + "160 9223372036854775807 150; true true false").equals(detail);
+        });
         step("db-windows", () -> {
             detail = Databases.windows(this);
             return ("rows=6000 windowed=true right=true; too big: SQLiteBlobTooBigException: Row too big to fit into CursorWindow requiredPos=0, totalRows=1; "

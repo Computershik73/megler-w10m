@@ -872,7 +872,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setHapticFeedbackEnabled(boolean e) { mHapticEnabled = e; }
     public boolean isHapticFeedbackEnabled() { return mHapticEnabled; }
     public boolean performHapticFeedback(int c) { return performHapticFeedback(c, 0); }
-    public boolean performHapticFeedback(int c, int flags) { if (!mHapticEnabled && (flags & 1) == 0) return false; megler.Native.vibrate(c == HapticFeedbackConstants.LONG_PRESS ? 30 : 10); return true; }
+    /** Felt where the phone vibrates, unless the view or Android's setting ("Touch vibration") says no -- the two may be passed over (FLAG_IGNORE_VIEW_SETTING 1, FLAG_IGNORE_GLOBAL_SETTING 2). */
+    public boolean performHapticFeedback(int c, int flags) {
+        if (!mHapticEnabled && (flags & 1) == 0 || c == HapticFeedbackConstants.NO_HAPTICS) return false;
+        if ((flags & 2) == 0 && android.provider.Settings.System.getInt(getContext().getContentResolver(), android.provider.Settings.System.HAPTIC_FEEDBACK_ENABLED, 1) == 0) return false;
+        if (!megler.Vibration.there()) return false;
+        megler.Vibration.once(c == HapticFeedbackConstants.LONG_PRESS || c == HapticFeedbackConstants.REJECT ? 30 : 10);
+        return true;
+    }
     public void setContentDescription(CharSequence c) { mContentDescription = c; }
     public CharSequence getContentDescription() { return mContentDescription; }
     public void setTooltipText(CharSequence t) {
