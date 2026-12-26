@@ -117,6 +117,7 @@ typedef struct art_obj {
     struct art_obj *next;          /* in its bucket */
     char etype;                    /* an array's element type ('L' for objects), 0 otherwise */
     bool dirty;                    /* in the thread's list of arrays to write back */
+    bool in_place;                 /* an array of numbers whose `data` is the Java heap's own (array_at) */
     volatile i32 pins;             /* native calls running that used it (each thread's outermost call, once) */
 } art_obj;
 
@@ -376,6 +377,29 @@ static void array_copy_failed(art_obj *a, u32 len, int esz)
     }
 }
 
+/*
+ * Where an array's elements are in the Java heap: nothing moves there under the collector ART is run with (CMS, for the foreground and the background), and
+ * GetPrimitiveArrayCritical gives the place itself. NULL where it gave a copy. A native then reads and writes the array itself, as an app's own natives do through
+ * that call: each array that came to one of Megler's natives, or was made by one, was copied out of the heap and back again however little of it was used. A resource
+ * table of 9.6 MB read from its file for Java was so in memory four times, 38 MB of pages touched on the way to Play Store's first frame. The flag art-array-copies: as before.
+ */
+static void *array_at(void *env, jref ref)
+{
+    static int wanted = -1;
+    u8 copy = 0;
+    void *at;
+    if (wanted < 0) wanted = mg_flag("art-array-copies") ? 0 : 1;
+    if (!wanted) return NULL;
+    at = MG_GFN(f_p_erp, FN(env, J_GetPrimitiveArrayCritical))(env, ref, &copy);
+    if (!at) {
+        if (exc(env)) exc_clear(env);
+        return NULL;
+    }
+    /* (JNI_ABORT: a copy, had ART made one, dropped.) */
+    MG_GFN(f_v_erpw, FN(env, J_ReleasePrimitiveArrayCritical))(env, ref, at, copy ? 2 : 0);
+    return copy ? NULL : at;
+}
+
 static void array_read(void *env, art_obj *a)
 {
     u32 len = MG_GFN(f_w_err0, FN(env, J_GetArrayLength))(env, a->ref, NULL), i;
@@ -411,7 +435,14 @@ static void array_read(void *env, art_obj *a)
         mg_lock_release(&A.lock);
     } else {
         int esz = prim_size(a->etype);
-        if (a->o.u.arr.len != len || !a->o.u.arr.data) {
+        void *at = array_at(env, a->ref);
+        if (at || a->in_place) {
+            if (!a->in_place) free(a->o.u.arr.data);
+            a->o.u.arr.data = at;
+            a->o.u.arr.len = len;
+            a->in_place = at != NULL;
+        }
+        if (!a->in_place && (a->o.u.arr.len != len || !a->o.u.arr.data)) {
             void *data = calloc(len ? len : 1, (size_t)esz);
             if (!data) {
                 array_copy_failed(a, len, esz);
@@ -423,7 +454,7 @@ static void array_read(void *env, art_obj *a)
         }
         a->o.u.arr.esz = (u8)esz;
         a->o.u.arr.etype = a->etype;
-        if (len) MG_GFN(f_v_erwwp, FN(env, J_GetPrimArrayRegion0 + prim_index(a->etype)))(env, a->ref, 0, len, a->o.u.arr.data);
+        if (len && !a->in_place) MG_GFN(f_v_erwwp, FN(env, J_GetPrimArrayRegion0 + prim_index(a->etype)))(env, a->ref, 0, len, a->o.u.arr.data);
     }
     dirty(a);
 }
@@ -434,7 +465,7 @@ static void array_write(void *env, art_obj *a)
     if (a->etype == 'L') {
         for (i = 0; i < a->o.u.oarr.len; i++)
             MG_GFN(f_v_erwr, FN(env, J_SetObjectArrayElement))(env, a->ref, i, a->o.u.oarr.v[i] ? ((art_obj *)a->o.u.oarr.v[i])->ref : NULL);
-    } else if (a->o.u.arr.len) {
+    } else if (a->o.u.arr.len && !a->in_place) {
         MG_GFN(f_v_erwwp, FN(env, J_SetPrimArrayRegion0 + prim_index(a->etype)))(env, a->ref, 0, a->o.u.arr.len, a->o.u.arr.data);
     }
 }
@@ -580,7 +611,7 @@ static void free_handle(art_obj *a)
 {
     if (a->o.kind == MG_J_STRING) { free(a->o.u.str.utf8); free(a->o.u.str.u16); }
     else if (a->etype == 'L') free(a->o.u.oarr.v);
-    else if (a->etype) free(a->o.u.arr.data);
+    else if (a->etype && !a->in_place) free(a->o.u.arr.data);
     free(a);
 }
 
