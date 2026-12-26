@@ -62,7 +62,8 @@ public abstract class Animation implements Cloneable {
     public boolean getFillBefore() { return mFillBefore; }
     public void setFillAfter(boolean f) { mFillAfter = f; }
     public boolean getFillAfter() { return mFillAfter; }
-    public void setZAdjustment(int z) {}
+    private int mZAdjustment;
+    public void setZAdjustment(int z) { mZAdjustment = z; }
     public void setBackgroundColor(int c) {}
     public void setDetachWallpaper(boolean d) {}
     public boolean willChangeTransformationMatrix() { return true; }
@@ -148,7 +149,7 @@ public abstract class Animation implements Cloneable {
     public void getInvalidateRegion(int p0, int p1, int p2, int p3, android.graphics.RectF p4, android.view.animation.Transformation p5) {}
     public boolean getShowBackdrop() { return (megler.Fill.get(meglerFill, "ShowBackdrop") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ShowBackdrop") : false); }
     public boolean getShowWallpaper() { return (megler.Fill.get(meglerFill, "ShowWallpaper") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ShowWallpaper") : false); }
-    public int getZAdjustment() { return 0; }
+    public int getZAdjustment() { return mZAdjustment; }
     public boolean hasAlpha() { return false; }
     public boolean hasRoundedCorners() { return false; }
     public void initializeInvalidateRegion(int p0, int p1, int p2, int p3) {}

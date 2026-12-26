@@ -50,8 +50,15 @@ public final class ViewTreeObserver {
     @Deprecated public void removeGlobalOnLayoutListener(OnGlobalLayoutListener l) { live().mLayout.remove(l); }
     public void addOnPreDrawListener(OnPreDrawListener l) { live().mPreDraw.add(l); }
     public void removeOnPreDrawListener(OnPreDrawListener l) { live().mPreDraw.remove(l); }
-    public void addOnDrawListener(OnDrawListener l) { live().mDraw.add(l); }
-    public void removeOnDrawListener(OnDrawListener l) { live().mDraw.remove(l); }
+    /* Not from a listener that is being told: Android refuses it for whoever is written for Android 8 and later. */
+    private boolean mDrawing;
+    private ViewTreeObserver notDrawing(String what) {
+        final ViewTreeObserver o = live();
+        if (o.mDrawing && dalvik.system.VMRuntime.getRuntime().getTargetSdkVersion() >= 26) throw new IllegalStateException("Cannot call " + what + " inside of onDraw");
+        return o;
+    }
+    public void addOnDrawListener(OnDrawListener l) { notDrawing("addOnDrawListener").mDraw.add(l); }
+    public void removeOnDrawListener(OnDrawListener l) { notDrawing("removeOnDrawListener").mDraw.remove(l); }
     public void addOnWindowFocusChangeListener(OnWindowFocusChangeListener l) { live().mFocus.add(l); }
     public void removeOnWindowFocusChangeListener(OnWindowFocusChangeListener l) { live().mFocus.remove(l); }
     public void addOnWindowAttachListener(OnWindowAttachListener l) { live().mAttach.add(l); }
@@ -69,7 +76,7 @@ public final class ViewTreeObserver {
     public final void dispatchOnGlobalLayout() { for (OnGlobalLayoutListener l : mLayout) l.onGlobalLayout(); }
     void dispatchGlobalLayout() { dispatchOnGlobalLayout(); }
     public final boolean dispatchOnPreDraw() { boolean cancel = false; for (OnPreDrawListener l : mPreDraw) cancel |= !l.onPreDraw(); return cancel; }
-    public final void dispatchOnDraw() { for (OnDrawListener l : mDraw) l.onDraw(); for (Runnable r : mFrameCommit) r.run(); mFrameCommit.clear(); }
+    public final void dispatchOnDraw() { mDrawing = true; try { for (OnDrawListener l : mDraw) l.onDraw(); } finally { mDrawing = false; } for (Runnable r : mFrameCommit) r.run(); mFrameCommit.clear(); }
     final void dispatchOnWindowFocusChange(boolean f) { for (OnWindowFocusChangeListener l : mFocus) l.onWindowFocusChanged(f); }
     final void dispatchOnWindowAttachedChange(boolean a) { for (OnWindowAttachListener l : mAttach) { if (a) l.onWindowAttached(); else l.onWindowDetached(); } }
     final void dispatchOnGlobalFocusChange(View o, View n) { for (OnGlobalFocusChangeListener l : mGlobalFocus) l.onGlobalFocusChanged(o, n); }

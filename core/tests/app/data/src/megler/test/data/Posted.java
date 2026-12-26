@@ -157,11 +157,33 @@ final class Posted {
                 main.post(() -> {
                     Animations.is(bad, "a dialog's end", "[dismissed, told true]", heard);
                     Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
-                    Edges.start(sActivity);
+                    held(sActivity);
                 });
             } catch (RuntimeException e) {
                 Log.i("DataTest", NAME + " FAILED " + bad + e, e);
             }
         }, 500);
+    }
+    /** A frame that who is asked before it holds back is not drawn until that says yes: a splash that stays until there is something to see. */
+    private static void held(Activity a) {
+        final View decor = a.getWindow().getDecorView();
+        final List<String> heard = new ArrayList<>();
+        final android.view.ViewTreeObserver.OnDrawListener drawn = () -> heard.add("drawn");
+        decor.getViewTreeObserver().addOnPreDrawListener(new android.view.ViewTreeObserver.OnPreDrawListener() {
+            @Override public boolean onPreDraw() {
+                final boolean yes = heard.size() == 3;
+                heard.add(yes ? "yes" : "no");
+                if (yes) decor.getViewTreeObserver().removeOnPreDrawListener(this);
+                return yes;
+            }
+        });
+        decor.getViewTreeObserver().addOnDrawListener(drawn);
+        decor.invalidate();
+        new Handler(Looper.getMainLooper()).postDelayed(() -> {
+            decor.getViewTreeObserver().removeOnDrawListener(drawn);
+            final String is = heard.size() > 5 ? heard.subList(0, 5).toString() : heard.toString();
+            Log.i("DataTest", "frame-held " + ("[no, no, no, yes, drawn]".equals(is) ? "ok" : "FAILED " + heard));
+            Edges.start(a);
+        }, 600);
     }
 }

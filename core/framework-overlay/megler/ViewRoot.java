@@ -1010,13 +1010,29 @@ public final class ViewRoot implements ViewParent {
         for (ViewRoot r : roots) if (!r.mRemoved) r.performLayout();
         updateBars(roots);
         updateBrightness(roots);
-        for (ViewRoot r : roots) if (!r.mRemoved && r.mObserver.dispatchOnPreDraw()) { scheduleFrame(); }
+        boolean held = !roots.isEmpty();
+        for (ViewRoot r : roots) if (!r.mRemoved) { if (r.mObserver.dispatchOnPreDraw()) scheduleFrame(); else held = false; }
+        if (held && heldBack()) { Native.frameMark(3, 0); return; }
         Native.frameMark(2, 0);
+        if (!held) sHeldSince = 0;
         drawAll(roots);
         for (ViewRoot r : roots) if (!r.mRemoved) r.mObserver.dispatchOnDraw();
         Native.frameMark(3, sRedrawn);
     }
 
+    /*
+     * An OnPreDrawListener that says false holds the frame back, as on Android: what was seen last stays -- as an app starts, its splash, which androidx's
+     * SplashScreen.setKeepOnScreenCondition keeps so until the app has something to show; it was seen half made. All windows are one picture here: only
+     * when every one of them says so. And for five seconds at the most: what it waits for may be what this phone has not.
+     */
+    private static long sHeldSince;
+    private static boolean heldBack() {
+        final long now = android.os.SystemClock.uptimeMillis();
+        if (sHeldSince == 0) sHeldSince = now;
+        if (now - sHeldSince < 5000) return true;
+        if (now - sHeldSince < 6000) android.util.Log.w("Megler", "views: the app holds its picture back for 5 s (OnPreDrawListener): drawn all the same");
+        return false;
+    }
     // ---- a window's coming and going
     /*
      * As Android's window manager has it: by the animations of the window's style (LayoutParams.windowAnimations -- a dialog's theme gives one, a

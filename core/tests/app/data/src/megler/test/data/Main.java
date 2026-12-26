@@ -9476,6 +9476,14 @@ public class Main extends Activity {
             detail = Nested.wishes(this);
             return "true 50 false truetrue; truetruefalsetruefalse; 0.5 0.5 true truefalse; truefalse; 4 words true 7 1.5".equals(detail);
         });
+        step("finger-speed", () -> {
+            detail = Fingers.speeds();
+            return "500 600 200 500 0 500 0; 500 5 300 1000".equals(detail);
+        });
+        step("touch-uncopied", () -> {
+            detail = Fingers.down(this);
+            return "true true 42.040.0; 0:19/13 34, 2:27/23 42 after 25; 0:5.0/5.0 5.0, 3:6.0/6.0 6.0 | 2 2; 1true 39 38 106.0".equals(detail);
+        });
         step("codec-no-surface", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau"), a = Stream.read(getAssets(), "aac.mgau");
             StringBuilder said = new StringBuilder();

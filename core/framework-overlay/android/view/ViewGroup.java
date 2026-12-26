@@ -300,6 +300,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (child.hasTransientState()) childHasTransientStateChanged(child, false);
         meglerLeave(child, animate && child.getAnimation() != null);
         onViewRemoved(child);
+        if (mOnHierarchy != null) mOnHierarchy.onChildViewRemoved(this, child);
     }
     private void removeFromArray(int index) {
         System.arraycopy(mChildren, index + 1, mChildren, index, mChildrenCount - index - 1);
@@ -315,6 +316,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void removeAllViewsInLayout() { removeViewsInternal(0, mChildrenCount); }
     /* (Several at once: the focus goes on from here when all of them are out, not to one that is about to go.) */
     private void removeViewsInternal(int start, int count) {
+        if (start < 0 || count < 0 || start + count > mChildrenCount) throw new IndexOutOfBoundsException();
         final megler.ViewRoot root = mRoot;
         final View focused = mFocused;
         boolean had = false;
@@ -470,7 +472,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     @Override public final void layout(int l, int t, int r, int b) { if (mSuppressLayout) mLayoutCalledWhileSuppressed = true; else super.layout(l, t, r, b); }
     public void setLayoutMode(int m) {}
     public int getLayoutMode() { return LAYOUT_MODE_CLIP_BOUNDS; }
-    public void setPersistentDrawingCache(int c) {}
+    public void setPersistentDrawingCache(int c) { mPersistentDrawingCache = c & PERSISTENT_ALL_CACHES; }
     public void setAlwaysDrawnWithCacheEnabled(boolean e) {}
     public void setAnimationCacheEnabled(boolean e) {}
     public void setChildrenDrawingCacheEnabled(boolean e) {}
@@ -1178,6 +1180,20 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         return out;
     }
     private boolean dispatchToChild(MotionEvent e, View child, boolean cancel, int idBits) {
+        /*
+         * As Android's: the event itself, moved to the child's place and back, where all of its pointers are the child's and the child is not turned. It was a
+         * copy at each level of the tree, of every place in the batch: a hundred objects for each move of a finger over a page of some depth.
+         */
+        if (child != null && child.hasIdentityMatrix() && (idBits == -1 || !mMotionSplit || (e.getPointerIdBits() & ~idBits) == 0)) {
+            final int action = e.getAction();
+            final float dx = mScrollX - child.mLeft, dy = mScrollY - child.mTop;
+            if (cancel) e.setAction(MotionEvent.ACTION_CANCEL);
+            e.offsetLocation(dx, dy);
+            final boolean took = child.dispatchTouchEvent(e);
+            e.offsetLocation(-dx, -dy);
+            if (cancel) e.setAction(action);
+            return took;
+        }
         MotionEvent t = idBits != -1 && mMotionSplit ? e.split(idBits) : MotionEvent.obtain(e);
         if (cancel) t.setAction(MotionEvent.ACTION_CANCEL);
         if (child == null) { boolean h = super.dispatchTouchEvent(t); return h; }
@@ -1240,11 +1256,11 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             return false;
         }
         // moves, ups and cancels: to each child with pointers in the event
-        ArrayList<View> done = new ArrayList<>();
+        next:
         for (int i = 0; i < 16; i++) {
             View c = mTouchTarget[i];
-            if (c == null || done.contains(c)) continue;
-            done.add(c);
+            if (c == null) continue;
+            for (int k = 0; k < i; k++) if (mTouchTarget[k] == c) continue next;
             int bits = bitsOf(c);
             if (mMotionSplit) {
                 // only if one of its pointers is in this event
@@ -1346,7 +1362,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected java.util.ArrayList mDisappearingChildren;
     protected int mGroupFlags;
     protected android.view.ViewGroup.OnHierarchyChangeListener mOnHierarchyChangeListener;
-    protected int mPersistentDrawingCache;
+    protected int mPersistentDrawingCache = PERSISTENT_SCROLLING_CACHE;
     public void addChildrenForAccessibility(java.util.ArrayList p0) {}
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
     public void addTransientView(android.view.View p0, int p1) {}
@@ -1380,7 +1396,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public android.view.View findViewByAccessibilityIdTraversal(int p0) { return null; }
     public android.view.View findViewByAutofillIdTraversal(int p0) { return null; }
     public boolean getChildLocalHitRegion(android.view.View p0, android.graphics.Region p1, android.graphics.Matrix p2, boolean p3) { return false; }
-    public int getPersistentDrawingCache() { return 0; }
+    public int getPersistentDrawingCache() { return mPersistentDrawingCache; }
     public android.view.View getTransientView(int p0) { return null; }
     public int getTransientViewCount() { return 0; }
     public int getTransientViewIndex(int p0) { return 0; }
