@@ -18,6 +18,7 @@
 #include "../mg_core.h"
 #include "mg_bionic.h"
 #include "mg_fd.h"
+#include "../dvm/mg_dvm.h"
 #include "../ld/mg_ld.h"
 
 #include <stdarg.h>
@@ -330,9 +331,10 @@ static void atfork_run(int which)
 /*
  * The layer's locks a child is likely to need, held by the forking thread across the copy so that none is held in the
  * child by a thread it does not have (a lock taken by another thread at that moment would be taken for good there): the
- * log's, the threads', the descriptors', the mappings', the libraries', the exit handlers'. Taken by trying, all of them
- * or none and again a moment later, so that no order among them has to be known; let go of in both after. ntdll holds the
- * heaps', the loader's and the PEB's itself across RtlCloneUserProcess on a Windows that has RtlPrepareForProcessCloning.
+ * log's, the threads', the descriptors', the mappings', the libraries', the exit handlers'; and the collector's, so that it
+ * stops no thread meanwhile (dvm/mg_dvm_gc.c, g_stop_lock). Taken by trying, all of them or none and again a moment later,
+ * so that no order among them has to be known; let go of in both after. ntdll holds the heaps', the loader's and the PEB's
+ * itself across RtlCloneUserProcess on a Windows that has RtlPrepareForProcessCloning.
  */
 static mg_lock *g_fork_locks[48];
 static int g_nfork_locks;
@@ -347,6 +349,7 @@ static void fork_locks_collect(void)
     g_nfork_locks += mg_libc_misc_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_nfork_locks += mg_net_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_nfork_locks += mg_api_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
+    g_nfork_locks += mg_dvm_gc_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_fork_locks[g_nfork_locks++] = &g_proc_lock;
     g_fork_locks[g_nfork_locks++] = &g_kids_lock;
     g_nfork_locks += mg_base_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
