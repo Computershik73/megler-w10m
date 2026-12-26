@@ -1548,7 +1548,13 @@ ANGLE's functions. This layer adds the display, the window, and the float adapte
   uploads what was written. A buffer is laid out as Android's `GraphicBuffer`
   is on 32-bit ARM, its `ANativeWindowBuffer` two words in, where ANGLE looks.
   Its formats have one plane each, which `AHardwareBuffer_lockPlanes` gives.
-  Chromium's WebView draws a page's canvases and WebGL into them.
+  Chromium's WebView draws a page's canvases and WebGL into them. As many EGL
+  images of a buffer are there as the app asks for: the one of its texture is
+  given again while it lives. A picture that is on the shell's Direct3D device
+  already -- a video's, for an image reader (`ndk/mg_image_reader.c`) -- is
+  copied into a texture that ANGLE's device shares with it, and the buffer's
+  images are then of that one (`mg_egl_ahb_picture`; docs/JAVA.md, "A page's
+  video").
 
 *Proven:* the EGL and GLES plumbing, against a stand-in; and on a phone, that ANGLE
 loads from the package and makes a display and a context (Direct3D 11 at feature

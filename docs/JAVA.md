@@ -3772,8 +3772,9 @@ it, is told the framework's level (`mg_java_native_level`), and the log says
 both. (To 0.1.0.980 it was told 34 and kept Impeller: with the flag
 `egl-level-9_3` on the HP Elite x3, Lichess's cards and its menu stood on black
 where a blur or a gradient should have been.) Below API 29 Flutter also gives a
-video or a camera's picture a `SurfaceTexture`, which Megler has; above, an
-`ImageReader` whose pictures are hardware buffers, which it has not.
+video or a camera's picture a `SurfaceTexture`; above, an `ImageReader` whose
+pictures are hardware buffers ("A page's video", below: Megler has it since
+this version, and before it such a picture of a Flutter app's was empty).
 
 On this PC, `mg_tests --java app` with ANGLE itself (`MG_JAVA_ANGLE`) and Чтения
 8.3.2's x86_64 code showed the same 11 failures with the flags `egl-level-9_3`
@@ -8003,10 +8004,8 @@ functor -- the page's bar and body their exact colours, the layers' page whole
 italic, Cyrillic, shadowed, turned) and paths (SVG curves, dashes, joins,
 even-odd, arcs, a 60-pointed star, canvas arcs and curves) comes out as
 Chromium's software drawing of it but for the edges' anti-aliasing: 96% of its
-pixels the same, 0.02% different by more than 48 of 255. WebGL is not offered
-at 9_3 (Chromium's command buffer wants 8 varying vectors and ANGLE has 7
-there; told 8, Chromium still made no WebGL context): a page's
-`getContext("webgl")` gives none, as before.
+pixels the same, 0.02% different by more than 48 of 255. WebGL was not offered
+at 9_3 up to 0.1.0.989; it is now ("WebGL's textures of depth", below).
 
 What it costs a Lumia 650 (1 GB, 390 MB for an app): a functor's pbuffer of
 the part shown, rounded up to 64 pixels (768x1216 for 720x1168: 3.7 MB), and
@@ -8309,6 +8308,81 @@ what a pixel it cleared green reads: under qemu `webgl=no`; on a phone,
 with buffers, it should read `webgl=yes:0.255.0.255`, and the log name the
 first buffer (`AHardwareBuffer_allocate: the first buffer: 300x150`).
 
+**A page's video** comes to Chromium as hardware buffers too, from Android 9
+on. It asks `libmediandk.so` for an image reader (`AImageReader_newWithUsage`:
+five images at most, for the graphics processor to read), gives the reader's
+window to a `MediaCodec` to draw on, takes each picture as it comes
+(`AImageReader_acquireLatestImageAsync`), and draws an EGL image of the
+picture's buffer in the page. To 0.1.0.989 the layer had none of these
+functions, and a call of one answered 0, which is `AMEDIA_OK`, with no reader:
+a video was a black field with its sound (Chrome 159 on the HP Elite x3), or
+the WebView went blank with it (Lightning on a Lumia 950 XL, report #362: 620
+pictures decoded, none shown). In every browser and every app's WebView.
+
+- `ndk/mg_image_reader.c` is the reader: its images, each a hardware buffer
+  (`ndk/mg_ahb.c`), who draws the next one, which wait to be taken and which
+  the app has. No more than the app asked for are out at once
+  (`AMEDIA_IMGREADER_MAX_IMAGES_ACQUIRED`); one more is there for whoever
+  draws, and the oldest that waits gives way to a new picture. The functions
+  of `libmediandk.so` are over it, `AImage_getPlaneData` for a reader whose
+  pictures the processor reads (YUV_420_888 as three planes, RGBA as one).
+- `drivers/mg_java_images.c` and `megler.media.ReaderTexture` are its other
+  side: the reader's surface is a `SurfaceTexture`'s, so whatever draws on one
+  gives the reader its pictures -- a `MediaCodec`, `lockCanvas`, a native
+  window, EGL, a camera's preview (which such a reader gets as the camera has
+  it, not turned). Java's `ImageReader` of pictures for the graphics processor
+  has one as well (`Image.getHardwareBuffer`): Flutter from 3.24 on shows
+  videos, maps, web pages and the camera's picture through it on Android 10
+  and later.
+- **On the graphics processor alone.** `MediaCodec`'s pictures are decoded and
+  turned into colour on the shell's Direct3D device, and ANGLE draws on its own:
+  read back and sent up again, one of 1280x720 is 11 MB moved by the
+  processor. So a buffer has a texture both devices share, with a keyed mutex
+  (`mg_egl_ahb_picture`, `mg_host_d3d11_shared_texture`): the shell copies the
+  picture into it (`megler_codec_host.copy_picture`), and the app's EGL images
+  are of it (`EGL_ANGLE_image_d3d11_texture`). Only once an image of the
+  reader's has been drawn is it known on which display, so the first go through
+  the memory; and all do where the shared texture is refused, and on Mesa. The
+  log says "egl: a picture ... copied into a hardware buffer on the graphics
+  processor", the codec how long the first copy took, and the reader as it
+  closes how many of its pictures went so.
+- **As many images as are asked for.** Chromium makes a second EGL image of a
+  buffer where the page takes the video's picture itself, on a canvas or as a
+  texture of WebGL's. ANGLE makes no second one of a texture (`EGL_BAD_ACCESS`),
+  so a buffer's image is given again, counted, and destroyed with the last that
+  has it (`buffer_image`, `ndk/mg_egl.c`).
+- **At feature level 9_3** Chromium makes no context of its command buffer's
+  with fewer than the eight varying vectors OpenGL ES 2 promises, and so had no
+  decoder ("DecoderStatus::Codes::kUnsupportedConfig") nor WebGL there: ANGLE
+  counts seven, for the position takes one of Direct3D's eight. An app is told
+  eight at least (`w_get_integerv`, `ndk/mg_gltex.c`).
+- **The test.** The WebView test app's page plays a clip, stops it and takes
+  its picture both ways. The stand-in's decoder gives flat grey pictures, and
+  its OpenGL ES draws nothing: the picture is looked at in the desktop test
+  program with ANGLE itself (`MG_JAVA_ANGLE`, above), Chromium 128's x86_64
+  code showing every pixel of it at this PC's own level and at 9_3. The
+  natives app's step "image-reader" and the data app's "image-readers" draw
+  into readers and read them under qemu, and the checks of ANGLE
+  (`mg_angle_windows.c`, "an image reader's pictures") copy pictures from one
+  Direct3D device to another. On a phone it has not been seen yet.
+
+**WebGL's textures of depth.** Chromium's own ANGLE makes no texture of 32 bits
+of depth without `GL_OES_depth_texture`, which ANGLE over Direct3D does not
+name (it has its own, `GL_ANGLE_depth_texture`), and a page was not offered
+`WEBGL_depth_texture`. In a context of OpenGL ES 3, whose textures may be of
+depth in any case, every app is told of it (`context_of_3`, `ndk/mg_gltex.c`).
+At feature level 9_3 Chromium alone is, and needs it for WebGL itself: without
+it, it has no depth together with a stencil there ("OES_packed_depth_stencil
+support is required"). No texture of depth can be read at that level, so pages
+are not offered the extension there: Chromium's switch `disable-gl-extensions`,
+put on the WebView's command line by `megler.WebViewFlags` and on the
+browsers' by `bionic/mg_libc_io.c`. What a page draws with WebGL is checked
+step by step by the test app (`assets/webgl.js`, 23 steps: textures, blending, a stencil, cube
+maps, pictures drawn into textures, instances, depth), with ANGLE itself at
+both levels. Points wider than a pixel are not drawn at 9_3: ANGLE makes them
+in a geometry shader, which the level has not (`GL_ALIASED_POINT_SIZE_RANGE`
+says so on a phone).
+
 **Between the two sides.** `AHardwareBuffer_toHardwareBuffer` and
 `_fromHardwareBuffer` give native code's buffer a Java
 `android.hardware.HardwareBuffer` (the framework's overlay: the buffer's
@@ -8404,11 +8478,10 @@ address for both of Chromium's mappings was tried: Chromium counts its
 mappings by address, and ended on its own check of that
 (`shared_memory_tracker.cc(68)`, "Check failed: it != usages_.end()").
 
-**What is not there.** Drawing on the graphics processor (the GL functor);
-`AImageReader` and the rest of the imports the layer does not provide (video,
-camera); the WebView APK's own processes and services (its developer UI, its
-variations seed service: "Failed to bind to WebView service", which it
-survives); class loaders of their own (above).
+**What is not there.** A page's recording (there are no encoders); the WebView
+APK's own processes and services (its developer UI, its variations seed
+service: "Failed to bind to WebView service", which it survives); class loaders
+of their own (above).
 
 ### Monitors and threads
 
