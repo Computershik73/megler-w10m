@@ -1165,6 +1165,8 @@ MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);
  */
 #if defined(__QNXNTO__)
 void mg_path_lasting(const char *path);
+/* (The core's test: `change` is called once, between the system's next answer to a mg_path_stat and its keeping.) */
+void mg_path_stat_test_meanwhile(void (*change)(void *user), void *user);
 #else
 #define mg_path_lasting(path) ((void)(path))
 #endif

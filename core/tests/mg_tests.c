@@ -1916,6 +1916,155 @@ static void file_time_passes(void)
 #endif
 }
 
+/*
+ * What a path's stat says right after each change: the change, and nothing older. Files written anew, added to, cut, given a time,
+ * renamed over one another and removed, folders made, moved with what is in them and removed, by lot; every path asked about after
+ * each step and held against what was done. BlackBerry 10's host keeps a stat for a while (host/mg_host_posix.c, stat_look), and
+ * must forget what this process changes. Then a file written by another between the system's answer and its keeping, as a second
+ * thread may: that answer is of before the write, and must not be kept as one of after it.
+ */
+enum { FOLLOW_DIRS = 3, FOLLOW_FILES = 4 };
+static char *follow_path(const char *scratch, int d, int f)
+{
+    return f < 0 ? mg_sprintf("%s/follow/d%d", scratch, d) : mg_sprintf("%s/follow/d%d/f%d.bin", scratch, d, f);
+}
+
+#if defined(__QNXNTO__)
+static MG_HOSTCB void follow_meanwhile(void *user)
+{
+    CHECK(mg_file_write_all((const char *)user, "written meanwhile", 17));
+}
+#endif
+
+static void test_stat_follows(const char *scratch)
+{
+    enum { STEPS = 240, MOST = 3000 };
+    bool there[FOLLOW_DIRS] = { false };
+    i32 size[FOLLOW_DIRS][FOLLOW_FILES];
+    u8 *data = (u8 *)calloc(1, MOST);
+    char *top = mg_sprintf("%s/follow", scratch);
+    u32 lot = 2463534242u, wrong = 0, refused = 0, kinds[8] = { 0 };
+    int step, d, f;
+    const u64 t0 = mg_time_monotonic_ns();
+    say("a path's stat right after each change of it, %d changes by lot", (int)STEPS);
+    memset(size, 0xff, sizeof(size));
+    CHECK(mg_path_mkdirs(top));
+    for (step = 0; step < STEPS; step++) {
+        int kind, d2, f2, n;
+        bool ok = false, may = false;
+        char *a, *b;
+        i64 time = 0;
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        kind = (int)(lot % 8u);
+        d = (int)((lot >> 4) % FOLLOW_DIRS); f = (int)((lot >> 8) % FOLLOW_FILES);
+        d2 = (int)((lot >> 12) % FOLLOW_DIRS); f2 = (int)((lot >> 16) % FOLLOW_FILES);
+        n = (int)((lot >> 20) % MOST);
+        a = follow_path(scratch, d, kind == 5 || kind == 6 ? -1 : f);
+        b = follow_path(scratch, d2, kind == 6 ? -1 : f2);
+        kinds[kind]++;
+        if (kind == 0 || kind == 1) {                 /* written anew */
+            may = there[d];
+            ok = mg_file_write_all(a, data, (size_t)n);
+            if (may) size[d][f] = n;
+        } else if (kind == 2) {                       /* added to, then cut, asked about while it is open too */
+            mg_stat st;
+            mg_file *o;
+            may = there[d] && size[d][f] >= 0;
+            o = mg_file_open(a, MG_O_WRITE | MG_O_APPEND, NULL);
+            ok = o != NULL;
+            if (o && may) {
+                for (d2 = 0; d2 < 3; d2++) {
+                    if (mg_file_write(o, data, (size_t)n / 3 + 1, NULL) != n / 3 + 1) wrong++;
+                    size[d][f] += n / 3 + 1;
+                    if (!mg_path_stat(a, &st, NULL) || st.size != (u64)size[d][f]) wrong++;
+                }
+                if (!mg_file_truncate(o, (u64)n / 2, NULL)) wrong++;
+                size[d][f] = n / 2;
+                if (!mg_path_stat(a, &st, NULL) || st.size != (u64)size[d][f]) wrong++;
+            }
+            if (o) mg_file_close(o);
+        } else if (kind == 3) {                       /* removed */
+            may = there[d] && size[d][f] >= 0;
+            ok = mg_path_remove(a, NULL);
+            size[d][f] = -1;
+        } else if (kind == 4) {                       /* renamed, over another it may be */
+            may = there[d] && size[d][f] >= 0 && there[d2];
+            ok = mg_path_rename(a, b, NULL);
+            if (may && (d != d2 || f != f2)) {
+                size[d2][f2] = size[d][f];
+                size[d][f] = -1;
+            }
+        } else if (kind == 5) {                       /* a folder made, or removed where it is empty */
+            may = true;
+            for (n = 0; n < FOLLOW_FILES && there[d]; n++) may = may && size[d][n] < 0;
+            ok = there[d] ? mg_path_rmdir(a, NULL) : mg_path_mkdir(a, NULL);
+            if (may) there[d] = !there[d];
+        } else if (kind == 6) {                       /* a folder moved to where none is, what is in it with it */
+            if (!there[d] || there[d2]) may = ok = false;
+            else {
+                may = true;
+                ok = mg_path_rename(a, b, NULL);
+                there[d] = false;
+                there[d2] = true;
+                memcpy(size[d2], size[d], sizeof(size[d]));
+                memset(size[d], 0xff, sizeof(size[d]));
+            }
+        } else {                                      /* given a time */
+            mg_stat st;
+            may = there[d] && size[d][f] >= 0;
+            time = (1500000000ll + 2 * n) * 1000000000ll;
+            ok = mg_path_set_times(a, MG_TIME_KEEP, time, NULL);
+            if (may && (!mg_path_stat(a, &st, NULL) || st.mtime_ns != time)) wrong++;
+        }
+        if (ok != may) {
+            refused++;
+            say("  step %d: a change of kind %d of %s was %s", step, kind, a, ok ? "made, which could not be" : "not made");
+        }
+        free(a);
+        free(b);
+        for (d = 0; d < FOLLOW_DIRS; d++) {
+            for (f = -1; f < FOLLOW_FILES; f++) {
+                char *path = follow_path(scratch, d, f);
+                mg_stat st;
+                const bool is = mg_path_stat(path, &st, NULL), want = there[d] && (f < 0 || size[d][f] >= 0);
+                if (is != want || (is && (st.is_dir != (f < 0) || (f >= 0 && st.size != (u64)size[d][f])))) {
+                    if (wrong++ < 8)
+                        say("  step %d (kind %d): %s is %s of %llu bytes, was made %s of %d", step, kind, path, is ? st.is_dir ? "a folder" : "a file" : "not there,",
+                            (unsigned long long)(is ? st.size : 0), want ? f < 0 ? "a folder" : "a file" : "none,", f < 0 ? 0 : (int)size[d][f]);
+                }
+                free(path);
+            }
+        }
+    }
+    say("  %.2f s: %u wrong answers, %u changes that went another way", (double)(mg_time_monotonic_ns() - t0) / 1e9, (unsigned)wrong, (unsigned)refused);
+    CHECK_INT((int)wrong, 0);
+    CHECK_INT((int)refused, 0);
+    for (d = 0; d < 8; d++) CHECK(kinds[d] > 10);
+#if defined(__QNXNTO__)
+    {
+        char *one = mg_sprintf("%s/one.bin", top);
+        mg_stat st;
+        CHECK(mg_file_write_all(one, "before", 6));
+        mg_path_stat_test_meanwhile(follow_meanwhile, one);
+        CHECK(mg_path_stat(one, &st, NULL) && st.size == 6);
+        CHECK(mg_path_stat(one, &st, NULL) && st.size == 17);
+        CHECK(mg_path_remove(one, NULL) && !mg_path_stat(one, &st, NULL));
+        free(one);
+    }
+#endif
+    for (d = 0; d < FOLLOW_DIRS; d++) {
+        for (f = FOLLOW_FILES - 1; f >= -1; f--) {
+            char *path = follow_path(scratch, d, f);
+            if (there[d] && f >= 0 && size[d][f] >= 0) mg_path_remove(path, NULL);
+            if (there[d] && f < 0) mg_path_rmdir(path, NULL);
+            free(path);
+        }
+    }
+    CHECK(mg_path_rmdir(top, NULL));
+    free(top);
+    free(data);
+}
+
 static void test_host(const char *scratch)
 {
     u8 *p;
@@ -19686,6 +19835,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host", test_host(scratch));
     GROUP("host_fork", test_host_fork());
     GROUP("path_roots", test_path_roots(scratch));
+    GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());

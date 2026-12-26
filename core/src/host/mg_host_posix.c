@@ -3197,6 +3197,16 @@ static void stat_changed(const char *path)
     }
 }
 
+/* The core's test: called once, between the system's next answer and its keeping. */
+static void (*g_stat_meanwhile)(void *user);
+static void *g_stat_meanwhile_user;
+
+void mg_path_stat_test_meanwhile(void (*change)(void *user), void *user)
+{
+    g_stat_meanwhile_user = user;
+    g_stat_meanwhile = change;
+}
+
 /* 1: kept and copied out (its answer in *ok); 0: not kept. */
 static int stat_look(const char *path, u32 h, mg_stat *st, int *err, bool *ok)
 {
@@ -4482,8 +4492,13 @@ bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
         /* (What was changed so far, and the time, before the stat: a change made meanwhile leaves this answer old already.) */
         gen = g_stat_changes;
         at = mg_time_monotonic_ns();
-        if (AGAIN(stat(path, &s)) != 0) {
-            int e = err_of(errno);
+        const int r = AGAIN(stat(path, &s)), e = r ? err_of(errno) : 0;
+        if (g_stat_meanwhile) {
+            void (*change)(void *) = g_stat_meanwhile;
+            g_stat_meanwhile = NULL;
+            change(g_stat_meanwhile_user);
+        }
+        if (r != 0) {
             if (err) *err = e;
             stat_keep(path, h, gen, at, false, NULL, e);
             return false;
