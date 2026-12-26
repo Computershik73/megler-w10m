@@ -345,6 +345,9 @@ int mg_fs_host_fonts(const char *guest_root, const char *list, const char *made,
     return used;
 }
 
+static char g_code_dir[700];
+void mg_fs_set_code_dir(const char *dir) { mg_strlcpy(g_code_dir, dir ? dir : "", sizeof(g_code_dir)); }
+
 void mg_fs_configure(const char *package, const char *internal_dir, const char *external_dir)
 {
     static const char *const own[] = { "data", "obb" };
@@ -373,13 +376,14 @@ void mg_fs_configure(const char *package, const char *internal_dir, const char *
     /*
      * ART's dalvik cache (/data/dalvik-cache/arm, where it looks for an app's code compiled ahead of time, by its APK's path:
      * data@app@<package>-1@base.apk@classes.dex and .vdex): a folder beside the app's data, not in it, so that clearing the
-     * app's data keeps its compiled code and the app sees none of it (docs/ART-PLAN.md, milestone 6).
+     * app's data keeps its compiled code and the app sees none of it (docs/ART-PLAN.md, milestone 6). Or where the shell says
+     * (mg_fs_set_code_dir).
      */
     {
         const char *slash = strrchr(internal_dir, '/'), *back = strrchr(internal_dir, '\\');
         if (back > slash) slash = back;
-        if (slash) {
-            h = mg_sprintf("%.*s/dalvik-cache", (int)(slash - internal_dir), internal_dir);
+        if (slash || g_code_dir[0]) {
+            h = g_code_dir[0] ? mg_sprintf("%s/dalvik-cache", g_code_dir) : mg_sprintf("%.*s/dalvik-cache", (int)(slash - internal_dir), internal_dir);
             p = mg_sprintf("%s/arm", h);
             mg_path_mkdirs(p);
             free(p);

@@ -1150,6 +1150,7 @@ bool mg_run_start(const megler_run_config *config)
     g_apk_path = mg_strdup(config->apk_path);
     g_config.apk_path = g_apk_path;
     g_config.gms_apk_path = config->gms_apk_path ? mg_strdup(config->gms_apk_path) : NULL;
+    g_config.code_dir = config->code_dir && config->code_dir[0] ? mg_strdup(config->code_dir) : NULL;
     g_config.gms_splits_dir = config->gms_apk_path && config->gms_splits_dir && config->gms_splits_dir[0] ? mg_strdup(config->gms_splits_dir) : NULL;
     g_config.gms_package = config->gms_package && config->gms_package[0] ? mg_strdup(config->gms_package) : NULL;
     /*
@@ -1205,12 +1206,15 @@ bool mg_run_start(const megler_run_config *config)
     }
     g_nsplits = g_config.split_count;
 
-    /* What the loader finds in its libraries' code is kept beside the app's other caches (ld/mg_ld_text.c). */
+    /* What the loader finds in its libraries' code is kept beside the app's other caches (ld/mg_ld_text.c), or for every app where the shell says. */
     {
-        char *records = mg_sprintf("%s/apps/%s/ld-cache", megler_data_dir(), info.package);
+        char *records = config->ld_records_dir && config->ld_records_dir[0] ? mg_strdup(config->ld_records_dir)
+                                                                            : mg_sprintf("%s/apps/%s/ld-cache", megler_data_dir(), info.package);
         mg_ld_set_record_dir(records);
         free(records);
     }
+    mg_path_lasting(config->apk_path);
+    if (config->splits_dir) mg_path_lasting(config->splits_dir);
     if (!mg_ld_add_apk(config->apk_path)) {
         mg_run_set_error("the APK cannot be opened");
         mg_apk_info_free(&info);
@@ -1231,6 +1235,7 @@ bool mg_run_start(const megler_run_config *config)
     mg_bluetooth_set_host(&g_config.bluetooth);
     /* The phone's NFC, for its android.nfc: tags read, card emulation (run/mg_nfc.c). */
     mg_nfc_set_host(&g_config.nfc);
+    mg_fs_set_code_dir(config->code_dir);
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
     /* What the app takes of the storage, measured by itself for Android's Storage page (run/mg_storage_use.h). */
