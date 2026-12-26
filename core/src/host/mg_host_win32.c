@@ -4295,11 +4295,15 @@ static DWORD tp_slot(void)
     return g_tp_slot;
 }
 
-#if !defined(_M_ARM)
 /*
  * The slots are taken as the process starts, among the C runtime's initializers, before any of the system's DLLs that
  * come later can take the TEB's 64: in a desktop app's process XAML and what it loads had taken 76 by the time the shell
  * started the core, and the two the core got then were in TlsExpansionSlots, out of reach of a patched instruction.
+ *
+ * On a phone for another reason: the slot is in the code a library's patch makes, and so in the record kept of it. One process
+ * with a window had two slots more in use by the time the core asked than one without, an app's compile among those: libart.so
+ * and every other library that reads the thread pointer was patched anew as an app was first opened, 70 to 85 ms on the HP
+ * Elite x3 (0.1.0.995). Taken here it is the same in both.
  */
 static int __cdecl take_slots_early(void)
 {
@@ -4311,7 +4315,6 @@ static int __cdecl take_slots_early(void)
 __attribute__((used))
 #endif
 __declspec(allocate(".CRT$XIU")) static int(__cdecl *const g_take_slots_early)(void) = take_slots_early;
-#endif
 
 #if defined(_M_ARM64)
 /*
