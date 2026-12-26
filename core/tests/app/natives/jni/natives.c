@@ -1014,7 +1014,7 @@ static void *decoder(void *arg)
     JNIEnv *env = NULL;
     JavaVMAttachArgs args;
     jmethodID decode;
-    int seen = 0, k, good;
+    int seen, k, good;
     char name[24];
     snprintf(name, sizeof(name), "decoder %d", (int)(intptr_t)arg);
     args.version = JNI_VERSION_1_6;
@@ -1023,6 +1023,7 @@ static void *decoder(void *arg)
     if ((*g_vm)->AttachCurrentThread(g_vm, &env, &args) != JNI_OK || !env) return NULL;
     decode = (*env)->GetStaticMethodID(env, g_lib, "decodeToBitmap", "([B)[I");
     pthread_mutex_lock(&g_dec.lock);
+    seen = g_dec.round;
     g_dec.started++;
     pthread_cond_broadcast(&g_dec.done);
     for (;;) {
@@ -1116,6 +1117,10 @@ JNIEXPORT void JNICALL Java_megler_test_natives_Lib_stashInside(JNIEnv *env, jcl
     jint *p = (*env)->GetIntArrayElements(env, a, NULL);
     (void)cls;
     if (!p) return;
+    /* (The step may run again: what blocks then waits for the next unblock.) */
+    pthread_mutex_lock(&g_block_lock);
+    g_unblocked = 0;
+    pthread_mutex_unlock(&g_block_lock);
     g_stash = (uintptr_t)(p + 1000);
     (*env)->ReleaseIntArrayElements(env, a, p, JNI_ABORT);
 }

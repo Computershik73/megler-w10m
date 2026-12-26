@@ -8,7 +8,7 @@
 #include <string.h>
 
 #define IPC_MAGIC 0x5049474Du   /* "MGIP" */
-#define IPC_VERSION 1
+#define IPC_VERSION 2
 #define IPC_HEAD 4096
 #define IPC_CHUNK (64 * 1024 - 16)
 
@@ -37,6 +37,8 @@ typedef struct {
     volatile u32 magic, version, slots, chunk;
     volatile u32 client_pid, client_uid, server_pid, server_uid;
     volatile i32 server_ready;
+    volatile u32 client_level, server_level;   /* what each side can read (mg_ipc_create's level) */
+    volatile u32 client_word, server_word;     /* mg_ipc_say (a Megler's that has none leaves its at 0) */
 } head_t;
 
 #define IPC_SIZE ((size_t)IPC_HEAD + sizeof(slot_t) * MG_IPC_SLOTS)
@@ -58,7 +60,7 @@ struct mg_ipc {
     mg_lock lock;
     mg_cond freed;
     volatile i32 users;       /* calls under way, and the channel's own reference until it is closed */
-    volatile i32 dead, closing;
+    volatile i32 dead, closing, let_go;
 };
 
 static int my_dir(const mg_ipc *c) { return c->server ? 1 : 0; }
@@ -78,12 +80,13 @@ static void hold(mg_ipc *c) { mg_atomic_add(&c->users, 1); }
 /*
  * The last of the calls under way, the channel closed: its handles and the file's view go (and the client's file). The
  * structure itself stays, its handles NULL: a call that comes after the end (another thread of the caller's, which had the
- * channel before it was closed) finds it closed and touches nothing (each call looks before it uses a handle).
+ * channel before it was closed) finds it closed and touches nothing (each call looks before it uses a handle) -- nor lets
+ * them go a second time as it ends, while the first may still be at it.
  */
 static void unhold(mg_ipc *c)
 {
     int s;
-    if (mg_atomic_add(&c->users, -1) != 0) return;
+    if (mg_atomic_add(&c->users, -1) != 0 || mg_atomic_xchg(&c->let_go, 1)) return;
     for (s = 0; s < MG_IPC_SLOTS; s++) {
         mg_xfile_close(c->s[s].x);
         c->s[s].x = NULL;
@@ -136,7 +139,21 @@ fail:
     return NULL;
 }
 
-mg_ipc *mg_ipc_create(const char *host_path, u32 uid, int *err)
+/* The path's file taken away where no client has it: 1; 0: a client has it; -1: it does not open. */
+static int take_away(const char *path)
+{
+    mg_xfile *x = mg_xfile_open(path, IPC_SIZE, NULL);
+    int left;
+    if (!x) return -1;
+    left = mg_xfile_take(x, ALIVE_CLIENT, 0);
+    if (left) mg_path_remove(path, NULL);   /* (the byte held: a client that opens it now takes another name) */
+    mg_xfile_close(x);
+    return left;
+}
+
+bool mg_ipc_sweep(const char *host_path) { return take_away(host_path) == 1; }
+
+mg_ipc *mg_ipc_create(const char *host_path, u32 uid, u32 level, int *err)
 {
     mg_ipc *c = open_side(host_path, false, err);
     int s, d;
@@ -151,6 +168,12 @@ mg_ipc *mg_ipc_create(const char *host_path, u32 uid, int *err)
     mg_xfile_give(c->watch, ALIVE_SERVER);
     for (s = 0; s < MG_IPC_SLOTS; s++)
         if (!mg_xfile_take(c->s[s].x, SIGNAL(s, 0, 0), 0)) goto busy;
+    /*
+     * The path still names this file: an ended client's file of that name may have been taken away (mg_ipc_watch, mg_ipc_sweep)
+     * between its opening here and the byte's taking, and no server would find this one. (The look itself makes a file then,
+     * and takes it away.)
+     */
+    if (take_away(host_path) != 0) goto busy;
     memset(c->map, 0, IPC_HEAD);
     for (s = 0; s < MG_IPC_SLOTS; s++)
         for (d = 0; d < 2; d++) {
@@ -163,6 +186,7 @@ mg_ipc *mg_ipc_create(const char *host_path, u32 uid, int *err)
     c->head->chunk = IPC_CHUNK;
     c->head->client_pid = mg_process_self_id();
     c->head->client_uid = uid;
+    c->head->client_level = level;
     mg_atomic_xchg((volatile i32 *)&c->head->magic, (i32)IPC_MAGIC);
     return c;
 busy:
@@ -173,7 +197,9 @@ busy:
     return NULL;
 }
 
-mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, int *err)
+u32 mg_ipc_version(void) { return IPC_VERSION; }
+
+mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, u32 level, int *err)
 {
     mg_ipc *c = open_side(host_path, true, err);
     int s;
@@ -190,6 +216,7 @@ mg_ipc *mg_ipc_attach(const char *host_path, u32 uid, int *err)
         if (!mg_xfile_take(c->s[s].x, SIGNAL(s, 1, 0), 0)) goto stale;
     c->head->server_pid = mg_process_self_id();
     c->head->server_uid = uid;
+    c->head->server_level = level;
     mg_atomic_xchg(&c->head->server_ready, 1);
     return c;
 stale:
@@ -223,6 +250,22 @@ bool mg_ipc_is_server(const mg_ipc *c) { return c->server; }
 bool mg_ipc_dead(const mg_ipc *c) { return c->dead || c->closing; }
 u32 mg_ipc_peer_pid(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_pid : c->head->server_pid; }
 u32 mg_ipc_peer_uid(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_uid : c->head->server_uid; }
+u32 mg_ipc_peer_level(const mg_ipc *c) { return !c->head ? 0 : c->server ? c->head->client_level : c->head->server_level; }
+
+void mg_ipc_say(mg_ipc *c, u32 word)
+{
+    hold(c);
+    if (!c->closing && c->head) *(c->server ? &c->head->server_word : &c->head->client_word) = word;
+    unhold(c);
+}
+u32 mg_ipc_said(mg_ipc *c)
+{
+    u32 word = 0;
+    hold(c);
+    if (!c->closing && c->head) word = c->server ? c->head->client_word : c->head->server_word;
+    unhold(c);
+    return word;
+}
 
 static void died(mg_ipc *c)
 {
@@ -232,9 +275,10 @@ static void died(mg_ipc *c)
     mg_lock_release(&c->lock);
 }
 
-int mg_ipc_slot_take(mg_ipc *c)
+int mg_ipc_slot_take(mg_ipc *c, bool stream)
 {
     int lo = c->server ? MG_IPC_UP : 0, hi = c->server ? MG_IPC_SLOTS : MG_IPC_UP, s;
+    if (stream) lo = hi - 1; else hi--;
     mg_lock_acquire(&c->lock);
     for (;;) {
         if (c->dead || c->closing) {
@@ -366,8 +410,12 @@ out:
 void mg_ipc_watch(mg_ipc *c)
 {
     hold(c);
-    if (!c->dead && !c->closing && mg_xfile_take(c->watch, c->server ? ALIVE_CLIENT : ALIVE_SERVER, MG_XFILE_FOREVER))
+    if (!c->dead && !c->closing && mg_xfile_take(c->watch, c->server ? ALIVE_CLIENT : ALIVE_SERVER, MG_XFILE_FOREVER)) {
+        /* (A client that Windows ended has left its file, 1.8 MB: the server takes it away, the client's byte in its hand, so
+           that a client of that name which starts now takes another.) */
+        if (c->server && c->path) mg_path_remove(c->path, NULL);
         mg_xfile_give(c->watch, c->server ? ALIVE_CLIENT : ALIVE_SERVER);
+    }
     died(c);
     unhold(c);
 }
@@ -382,14 +430,16 @@ void mg_ipc_close(mg_ipc *c)
     mg_lock_release(&c->lock);
     /*
      * This side's bytes let go: its alive byte (the other side's watch learns of the end) and both of its direction in each
-     * slot (a wait of the other side's on one ends, and finds nothing new). Its own waits end as the other side does the
-     * same, or ends; the last of them takes the handles and the view away (unhold).
+     * slot (a wait of the other side's on one ends, and finds nothing new). Its own waits end here and now, whatever the other
+     * side does, which may be suspended; the last of them takes the handles and the view away (unhold).
      */
     if (c->alive) mg_xfile_give(c->alive, c->server ? ALIVE_SERVER : ALIVE_CLIENT);
     for (s = 0; s < MG_IPC_SLOTS; s++)
         if (c->s[s].x) {
             mg_xfile_give(c->s[s].x, SIGNAL(s, d, 0));
             mg_xfile_give(c->s[s].x, SIGNAL(s, d, 1));
+            mg_xfile_cancel(c->s[s].x);
         }
+    if (c->watch) mg_xfile_cancel(c->watch);
     unhold(c);
 }

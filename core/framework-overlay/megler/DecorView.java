@@ -42,6 +42,9 @@
 // for ever, and CLARC (com.GoldenTricycle.ClarcPrem) froze after a few steps, its main thread and the engine's passing
 // thousands of touches a second.
 //
+// And the window's action modes (megler.ActionModes): started by a view of it, asked of its callback first; the contextual bar takes
+// the action bar's place, or lies above the content or over it (meglerActionModeBar); the back key ends that one first.
+//
 // Everything else is the original's, unchanged.
 package megler;
 
@@ -259,7 +262,60 @@ public final class DecorView extends FrameLayout {
         mTabStrip = strip;
         if (strip != null) mStack.addView(strip, mActionBar != null ? mStack.indexOfChild(mActionBar) + 1 : 0, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (int) (48 * Native.density())));
     }
-    public void showActionBar(boolean show) { if (mActionBar != null) mActionBar.setVisibility(show ? VISIBLE : GONE); }
+    private boolean mActionBarShown = true;
+    public void showActionBar(boolean show) { mActionBarShown = show; if (mActionBar != null && !mModeReplaces) mActionBar.setVisibility(show ? VISIBLE : GONE); }
+
+    // ---- action modes (megler.ActionModes)
+    private ActionModes mModes;
+    private View mModeBar;
+    private int mModeBarHeight;
+    private boolean mModeReplaces;                              /* (the contextual bar is where the action bar was) */
+    private ActionModes modes() { if (mModes == null) mModes = new ActionModes(this, mWindow); return mModes; }
+    @Override public ActionMode startActionMode(ActionMode.Callback cb) { return startActionMode(cb, ActionMode.TYPE_PRIMARY); }
+    @Override public ActionMode startActionMode(ActionMode.Callback cb, int type) { return modes().start(this, cb, type); }
+    @Override public ActionMode startActionModeForChild(View from, ActionMode.Callback cb) { return startActionModeForChild(from, cb, ActionMode.TYPE_PRIMARY); }
+    @Override public ActionMode startActionModeForChild(View from, ActionMode.Callback cb, int type) { return modes().start(from, cb, type); }
+    /**
+     * The contextual bar of an action mode, put where Android's window layouts have it: in the action bar's place; else above
+     * the content, or over it when the theme says so (windowActionModeOverlay) or the content reaches under the status bar.
+     * Null takes it away.
+     */
+    void meglerActionModeBar(View bar, int height) {
+        if (mModeBar != null) {
+            if (mModeBar.getParent() instanceof ViewGroup) ((ViewGroup) mModeBar.getParent()).removeView(mModeBar);
+            mModeBar = null;
+            if (mModeReplaces) { mModeReplaces = false; mActionBar.setVisibility(mActionBarShown ? VISIBLE : GONE); }
+        }
+        if (bar == null) return;
+        mModeBar = bar;
+        mModeBarHeight = height;
+        boolean stacked = stackParams() != null;
+        if (stacked && mActionBar != null && mActionBar.getParent() == mStack && mActionBar.getVisibility() == VISIBLE) {
+            mModeReplaces = true;
+            mStack.addView(bar, mStack.indexOfChild(mActionBar), new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, height));
+            mActionBar.setVisibility(GONE);
+            return;
+        }
+        TypedArray a = getContext().obtainStyledAttributes(new int[] { android.R.attr.windowActionModeOverlay });
+        boolean over = a.getBoolean(0, false) || mWindow.hasFeature(Window.FEATURE_ACTION_MODE_OVERLAY) || underStatusBar() > 0;
+        a.recycle();
+        if (stacked && !over) { mStack.addView(bar, 0, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, height)); return; }
+        addView(bar, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, height, Gravity.TOP));
+        placeModeBar();
+    }
+    /* How far the content reaches under the status bar: its height, where the decor does not keep the content off it. */
+    private int underStatusBar() { return mInsetTop > 0 || mWindow.meglerFullscreen() || mWindow.isFloating() ? 0 : ViewRoot.screenInsetsMegler()[1]; }
+    /* Over the content, below the status bar -- or up to the screen's top with its own background behind that. */
+    private void placeModeBar() {
+        if (mModeBar == null || mModeBar.getParent() != this) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mModeBar.getLayoutParams();
+        int under = underStatusBar(), h = mModeBarHeight + under;
+        if (lp.topMargin == mInsetTop && lp.leftMargin == mInsetLeft && lp.rightMargin == mInsetRight && lp.height == h && mModeBar.getPaddingTop() == under) return;
+        lp.setMargins(mInsetLeft, mInsetTop, mInsetRight, 0);
+        lp.height = h;
+        mModeBar.setPadding(mModeBar.getPaddingLeft(), under, mModeBar.getPaddingRight(), mModeBar.getPaddingBottom());
+        mModeBar.setLayoutParams(lp);
+    }
 
     /** A floating window (a dialog) is at least the theme's minimum width: a fraction of the screen's, or a size. */
     @Override protected void onMeasure(int ws, int hs) {
@@ -280,6 +336,11 @@ public final class DecorView extends FrameLayout {
 
     // ---- insets: the decor keeps its content off the bars unless the app lays out under them
     @Override public WindowInsets dispatchApplyWindowInsets(WindowInsets in) {
+        WindowInsets rest = applyInsets(in);
+        placeModeBar();
+        return rest;
+    }
+    private WindowInsets applyInsets(WindowInsets in) {
         // Each bar by itself (Window.meglerFitsStatusBar, overlaid members): the navigation bar's side goes with it in landscape.
         ViewRoot root = ViewRoot.of(this);
         int sys = root != null ? root.systemUi() : 0;
@@ -400,11 +461,12 @@ public final class DecorView extends FrameLayout {
     }
     public boolean superDispatchTouchEvent(MotionEvent e) { return super.dispatchTouchEvent(e); }
     public boolean superDispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && mModes != null && mModes.back(e)) return true;
         if (super.dispatchKeyEvent(e)) return true;
         return false;
     }
     public boolean superDispatchGenericMotionEvent(MotionEvent e) { return super.dispatchGenericMotionEvent(e); }
-    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); Window.Callback cb = mWindow.getCallback(); if (cb != null && !mWindow.isDestroyed()) cb.onWindowFocusChanged(f); }
+    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); Window.Callback cb = mWindow.getCallback(); if (cb != null && !mWindow.isDestroyed()) cb.onWindowFocusChanged(f); if (mModes != null) mModes.windowFocus(f); }
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         mWindow.meglerAttached();
@@ -415,6 +477,7 @@ public final class DecorView extends FrameLayout {
         super.onDetachedFromWindow();
         Window.Callback cb = mWindow.getCallback();
         if (cb != null) cb.onDetachedFromWindow();
+        if (mModes != null) mModes.detached();
         mWindow.meglerDetached();
     }
     public Window getWindowMegler() { return mWindow; }

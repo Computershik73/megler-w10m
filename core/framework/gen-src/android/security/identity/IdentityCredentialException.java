@@ -4,7 +4,7 @@ package android.security.identity;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class IdentityCredentialException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public IdentityCredentialException(java.lang.String p0) { super(); }
-    public IdentityCredentialException(java.lang.String p0, java.lang.Throwable p1) { super(); }
+    public IdentityCredentialException(java.lang.String p0) { super(p0); }
+    public IdentityCredentialException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
     IdentityCredentialException() { this((java.lang.String) null); }
 }

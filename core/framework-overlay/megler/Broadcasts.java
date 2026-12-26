@@ -57,6 +57,11 @@
 // and getSentFromPackage) where the sender's options share its identity (BroadcastOptions.setShareIdentityEnabled):
 // Messenger's own receivers refuse a broadcast of its own that comes from no one (sharedSender).
 // And a receiver an isolated split declares is made by the split's class loader and given the split's context (megler.Splits).
+// And a broadcast that names a package goes to the receivers registered for that package alone, as Android's does: Google Play
+// services' code hosted in the app registers receivers of its own here, for their package (packageOf). What they send their own
+// package reached their manifest's receivers and never one they had registered -- an alarm of theirs, a screen's word to
+// another --, and what the app sends its own reached theirs. And where they run in a process of their own, what that process
+// broadcasts to all, or to its own package, reaches the receivers of it here (heardThere; megler.Ipc.toListeners).
 //
 // Everything else is the original's, unchanged.
 package megler;
@@ -82,6 +87,7 @@ public final class Broadcasts {
         final Handler on = handler != null ? handler : new Handler(Looper.getMainLooper());
         /* With no receiver there is nothing to keep: the call only asks for the sticky intent. (A null in the list was a NullPointerException waiting for the first broadcast its filter matched.) */
         if (r != null) synchronized (sReceivers) { sReceivers.add(new Object[] { r, f, context, on }); }
+        if (r != null && f != null) Ipc.listens(f);
         /* A receiver of the Bluetooth radio's broadcasts: the framework's thread that hears the radio runs from now on (megler.Bluetooth). */
         for (int k = 0; f != null && k < f.countActions(); k++) if (f.getAction(k) != null && f.getAction(k).startsWith("android.bluetooth.")) { Bluetooth.ensure(); break; }
         Intent first = null;
@@ -180,8 +186,9 @@ public final class Broadcasts {
         // The old way to have a saved file shown in the gallery (ACTION_MEDIA_SCANNER_SCAN_FILE, which Android's media
         // scanner hears): the media provider indexes it (megler.MediaProvider). The app's own receivers hear it too.
         MediaProvider.broadcast(i);
-        // A broadcast for microG's package goes to microG's receivers (megler.MicroG), as Android sends it to that app.
-        if (MicroG.send(from, i)) return;
+        // A broadcast for microG's package goes to microG's receivers (megler.MicroG), as Android sends it to that app: its
+        // manifest's, and those its code has registered here.
+        if (MicroG.send(from, i)) { deliver(from, i, targets(from, i, permission, also, holdsAlso, false), options); return; }
         // And one of the implicit broadcasts Google's system configuration lets through (CHECKIN_COMPLETE) to its receivers too.
         MicroG.sendImplicit(from, i);
         // The Play Store's word to another app of the feature modules that app asked it for goes to that app (megler.PlaySplits).
@@ -189,7 +196,29 @@ public final class Broadcasts {
         // One for another app whose process has a channel to this one goes there (megler.Ipc: Google Play services' process
         // sends an app its FCM message so).
         if (Ipc.deliverToClient(i)) return;
+        // (and Google Play services' process, what it sends to all or to itself, to the apps it serves that listen for it)
+        Ipc.toListeners(i);
         deliver(from, i, targets(from, i, permission, also, holdsAlso, true), options);
+    }
+    /** A broadcast that Google Play services' own process sent to all, or to its own package, whose receivers may be here: their
+     *  screens run in the app. The manifest's hear what Android 8 lets reach them. */
+    static void heardThere(Intent i) {
+        Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
+        deliver(app, i, targets(app, i, null, null, false, i.getPackage() == null && (Manifest.targetSdk < 26 || MicroG.implicit(i.getAction()))), null);
+    }
+    /** The package a receiver is registered for: the context's as Android has it, that of the app whose code runs. */
+    private static String packageOf(Context c) { return c == null ? Native.packageName() : c.getBasePackageName(); }
+    /** The actions of theirs that a receiver of this process's hears now (megler.Ipc.listens). */
+    static ArrayList<String> heard(java.util.function.Predicate<String> which) {
+        ArrayList<String> l = new ArrayList<>();
+        synchronized (sReceivers) {
+            for (Object[] e : sReceivers) for (int k = 0; e[1] != null && k < ((IntentFilter) e[1]).countActions(); k++) {
+                String a = ((IntentFilter) e[1]).getAction(k);
+                if (a != null && which.test(a) && !l.contains(a)) l.add(a);
+            }
+        }
+        for (Manifest.Component c : Manifest.receivers) for (Manifest.Filter f : c.filters) for (String a : f.actions) if (which.test(a) && !l.contains(a)) l.add(a);
+        return l;
     }
     /** `i` to each of `targets` on its thread (the main thread for one that gave none), with the sender's options. */
     private static void deliver(Context from, Intent i, ArrayList<Object[]> targets, Bundle options) {
@@ -241,9 +270,11 @@ public final class Broadcasts {
     public static void sendOrdered(Context from, Intent i, String permission, Bundle options, BroadcastReceiver resultReceiver, Handler scheduler, int code, String data, Bundle extras) {
         final Context ctx = AppRunner.application() != null ? AppRunner.application() : from;
         ArrayList<Object[]> targets;
-        if (MicroG.send(from, i) || Ipc.deliverToClient(i)) targets = new ArrayList<>();
+        if (MicroG.send(from, i)) targets = targets(from, i, permission, null, false, false);
+        else if (Ipc.deliverToClient(i)) targets = new ArrayList<>();
         else {
             MicroG.sendImplicit(from, i);
+            Ipc.toListeners(i);
             targets = targets(from, i, permission, null, false, true);
         }
         next(targets, 0, i, code, data, extras, resultReceiver, scheduler, ctx, sharedSender(from, options));
@@ -280,9 +311,10 @@ public final class Broadcasts {
     private static ArrayList<Object[]> targets(Context from, Intent i, String permission, String also, boolean holdsAlso, boolean manifest) {
         final Context ctx = AppRunner.application() != null ? AppRunner.application() : from;
         ArrayList<Object[]> targets = new ArrayList<>();
-        /* Receivers registered at run time hear implicit intents only: one that names a component is for that component. */
+        /* Receivers registered at run time hear implicit intents only: one that names a component is for that component; and one that
+           names a package, only those registered for it. */
         if (i.getComponent() == null)
-            synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(i.getAction()) && allowed((Context) e[2], permission, also, holdsAlso)) targets.add(e); }
+            synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(i.getAction()) && (i.getPackage() == null || i.getPackage().equals(packageOf((Context) e[2]))) && allowed((Context) e[2], permission, also, holdsAlso)) targets.add(e); }
         if (manifest) for (Manifest.Component c : Manifest.match(Manifest.receivers, i)) {
             if (!enabled(ctx, c) || !allowed(ctx, permission, also, holdsAlso)) continue;
             // A receiver assigned to another Android process needs that process's

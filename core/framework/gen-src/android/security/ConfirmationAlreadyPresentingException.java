@@ -5,5 +5,5 @@ package android.security;
 public class ConfirmationAlreadyPresentingException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public ConfirmationAlreadyPresentingException() { super(); }
-    public ConfirmationAlreadyPresentingException(java.lang.String p0) { super(); }
+    public ConfirmationAlreadyPresentingException(java.lang.String p0) { super(p0); }
 }

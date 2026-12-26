@@ -4,7 +4,7 @@ package android.security;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class AttestedKeyPair {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public AttestedKeyPair(java.security.KeyPair p0, java.util.List p1) {}
+    public AttestedKeyPair(java.security.KeyPair p0, java.util.List p1) { meglerProps.put("KeyPair", p0); meglerProps.put("AttestationRecord", p1); }
     public AttestedKeyPair(java.security.KeyPair p0, java.security.cert.Certificate[] p1) {}
     public java.util.List getAttestationRecord() { return (meglerProps.get("AttestationRecord") != null ? (java.util.List) meglerProps.get("AttestationRecord") : new java.util.ArrayList()); }
     public java.security.KeyPair getKeyPair() { return (java.security.KeyPair) meglerProps.get("KeyPair"); }

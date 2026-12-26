@@ -1125,7 +1125,16 @@ public final class ViewRoot implements ViewParent {
             if (mView.findFocus() == null && mView instanceof ViewGroup) { /* the first focusable view takes focus when it asks; nothing forced */ }
         }
     }
+    /** The number of the frame being drawn (drawAll), in which each view's list is recorded once (View.meglerRecordNow); 0 outside of one. */
+    public static int meglerFrameNumber() { return sFrameNow; }
+    private static int sFrameNow, sFrames;
     private static void drawAll(ArrayList<ViewRoot> roots) {
+        int outer = sFrameNow;
+        if (++sFrames == 0) sFrames = 1;
+        sFrameNow = sFrames;
+        try { drawFrame(roots); } finally { sFrameNow = outer; }
+    }
+    private static void drawFrame(ArrayList<ViewRoot> roots) {
         int sw = screenW(), sh = screenH();
         boolean whole = sFullRedraw;
         if (sScreen == null || sScreen.getWidth() != sw || sScreen.getHeight() != sh) {

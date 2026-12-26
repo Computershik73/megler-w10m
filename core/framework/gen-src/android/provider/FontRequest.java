@@ -4,8 +4,8 @@ package android.provider;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class FontRequest {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public FontRequest(java.lang.String p0, java.lang.String p1, java.lang.String p2) {}
-    public FontRequest(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.util.List p3) {}
+    public FontRequest(java.lang.String p0, java.lang.String p1, java.lang.String p2) { meglerProps.put("ProviderAuthority", p0); meglerProps.put("ProviderPackage", p1); meglerProps.put("Query", p2); }
+    public FontRequest(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.util.List p3) { meglerProps.put("ProviderAuthority", p0); meglerProps.put("ProviderPackage", p1); meglerProps.put("Query", p2); meglerProps.put("Certificates", p3); }
     public java.util.List getCertificates() { return (meglerProps.get("Certificates") != null ? (java.util.List) meglerProps.get("Certificates") : new java.util.ArrayList()); }
     public java.lang.String getIdentifier() { return (java.lang.String) meglerProps.get("Identifier"); }
     public java.lang.String getProviderAuthority() { return (java.lang.String) meglerProps.get("ProviderAuthority"); }

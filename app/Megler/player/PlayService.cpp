@@ -169,7 +169,8 @@ fire_and_forget openOut(std::shared_ptr<Outgoing> o, std::wstring family) {
 }
 
 /// The request asked again over a connection that is open (or opening): the package's app is handed it again -- a new
-/// request of megler.PlaySplits' in the same app's folder. An answer that does not come is the connection's to say.
+/// request of megler.PlaySplits' in the same app's folder. An answer that does not come is the connection's to say -- but for
+/// a channel's, whose calls have waited long when it is asked again (megler.Ipc.keep): it is another connection's to open then.
 fire_and_forget askAgainOut(std::shared_ptr<Outgoing> o) {
     co_await winrt::resume_background();
     for (int i = 0; i < 200 && o->state.load() == MEGLER_BACKGROUND_OPENING; i++) co_await std::chrono::milliseconds(50);
@@ -183,8 +184,10 @@ fire_and_forget askAgainOut(std::shared_ptr<Outgoing> o) {
         ValueSet message;
         message.Insert(L"request", box_value(widen(o->request)));
         const AppServiceResponse response = co_await c.SendMessageAsync(message);
+        const bool heard = response.Status() == AppServiceResponseStatus::Success;
         shellLog::write("play service: " + o->package + " asked again for " + o->request + ": " +
-                        (response.Status() == AppServiceResponseStatus::Success ? "handed over" : format("no answer (AppServiceResponseStatus %d)", int(response.Status()))));
+                        (heard ? "handed over" : format("no answer (AppServiceResponseStatus %d)", int(response.Status()))));
+        if (!heard && isIpcRequest(o->request)) failedOut(o, "it did not answer when it was asked again");
     } catch (...) {
         shellLog::write("play service: " + o->package + " could not be asked again for " + o->request);
     }
@@ -201,12 +204,18 @@ int startOut(const std::string& package, const std::string& request) {
         return 0;
     }
     std::shared_ptr<Outgoing> o;
+    AppServiceConnection failed{nullptr};
     {
         std::lock_guard<std::mutex> lock(gOutMutex);
         auto it = gOut.find(keyOf(package, request));
         if (it != gOut.end() && it->second->state.load() > 0) {
             askAgainOut(it->second);
             return 1;
+        }
+        // (One that failed may be open still, unanswered: closed for the new one.)
+        if (it != gOut.end()) {
+            it->second->ended = true;
+            failed = it->second->connection;
         }
         o = std::make_shared<Outgoing>();
         o->package = package;
@@ -215,6 +224,10 @@ int startOut(const std::string& package, const std::string& request) {
     }
     shellLog::write("play service: " + package + " is started in the background for " + request + " (" + narrow(family) + ", app service " +
                     narrow(serviceName) + ")");
+    try {
+        if (failed) failed.Close();
+    } catch (...) {
+    }
     openOut(o, family);
     return 1;
 }
@@ -282,6 +295,7 @@ constexpr int LINGER_MS = 3000;
 /// after its last connection went -- Windows suspends it meanwhile, and wakes it for the next app that asks -- so that the
 /// next app's start does not wait for their process's cold start (some ten seconds on the HP Elite x3).
 constexpr int IPC_LINGER_MS = 10 * 60000;
+constexpr int WOKEN_WAIT_MS = 5000;
 std::atomic<bool> gServedIpc{false};
 Clock::time_point gHeadlessAt;
 std::function<void()> gCoreStarter;
@@ -357,6 +371,9 @@ void finishIn(const std::shared_ptr<Incoming>& in, const std::string& why) {
     if (linger != LINGER_MS) shellLog::write(format("play service: no connection is left; this process serves channels and is kept %d min for the next", linger / 60000));
     std::thread([generation, linger] {
         std::this_thread::sleep_for(std::chrono::milliseconds(linger));
+        // (Windows suspends this process while it lingers, and lets it go on for the next app that asks: the time may have run
+        // out long ago then, and the connection that woke it is taken up only now.)
+        if (linger != LINGER_MS) std::this_thread::sleep_for(std::chrono::milliseconds(WOKEN_WAIT_MS));
         bool none;
         {
             std::lock_guard<std::mutex> lock(gInMutex);

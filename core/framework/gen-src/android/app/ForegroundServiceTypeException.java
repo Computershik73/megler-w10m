@@ -4,6 +4,6 @@ package android.app;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public abstract class ForegroundServiceTypeException extends android.app.ServiceStartNotAllowedException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public ForegroundServiceTypeException(java.lang.String p0) { super(); }
+    public ForegroundServiceTypeException(java.lang.String p0) { super(p0); }
     ForegroundServiceTypeException() { this((java.lang.String) null); }
 }

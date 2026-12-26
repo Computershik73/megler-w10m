@@ -1000,6 +1000,21 @@ static void library_scope_leave(int previous) { mg_ld_set_scope(previous); }
 static void *g_scope_loader[SCOPED_LOADERS];  /* by scope: its loader's object, as ART has it */
 static MG_THREAD_LOCAL int t_scope_stack[64];
 static MG_THREAD_LOCAL int t_scope_depth;
+/* Whether the native method running is one of the boot class path's, of no loader; kept with the scope on that stack. */
+static MG_THREAD_LOCAL bool t_platform_native;
+#define SCOPE_PLATFORM_NATIVE 0x40000000
+#define ART_THREAD_NATIVE 91 /* art/runtime/thread_state.h: kNative */
+bool mg_artvm_in_platform_native(void)
+{
+    /*
+     * The method's own code, not ART's in the middle of something: the thread is in the state kNative (JNIEnvExt's self_, whose
+     * first word is flags and state, 16 bits each), as it runs a native method. ART's own reads come in another -- a thread's
+     * dump, asked for by SIGQUIT, reads /proc/self/task/<tid>/stat with the thread runnable --, where no Java may be called.
+     */
+    const u16 *const *env;
+    if (!t_platform_native || !(env = (const u16 *const *)mg_artvm_env())) return false;
+    return env[1] && env[1][1] == ART_THREAD_NATIVE;
+}
 /* The loader of the outermost frame of an exception's backtrace that is an app's or a service's code (MeglerThrowableLoader),
    or NULL: none such, or libcore has dropped the backtrace. */
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t)
@@ -1022,14 +1037,18 @@ static void native_scope_enter(void *loader)
         for (i = 1; i < SCOPED_LOADERS; i++)
             if (g_scope_loader[i] == loader) { scope = i; break; }
     previous = mg_ld_set_scope(scope);
-    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) t_scope_stack[t_scope_depth] = previous;
+    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) t_scope_stack[t_scope_depth] = previous | (t_platform_native ? SCOPE_PLATFORM_NATIVE : 0);
     t_scope_depth++;
+    t_platform_native = !loader;
 }
 static void native_scope_leave(void)
 {
     if (t_scope_depth <= 0) return;
     t_scope_depth--;
-    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) mg_ld_set_scope(t_scope_stack[t_scope_depth]);
+    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) {
+        mg_ld_set_scope(t_scope_stack[t_scope_depth] & ~SCOPE_PLATFORM_NATIVE);
+        t_platform_native = (t_scope_stack[t_scope_depth] & SCOPE_PLATFORM_NATIVE) != 0;
+    }
 }
 
 /*
@@ -4401,6 +4420,7 @@ void mg_artvm_throw_object(mg_jobj *e) { (void)e; }
 bool mg_artvm_add_app_library(const char *host_path) { (void)host_path; return false; }
 const char *mg_artvm_app_libraries(void) { return NULL; }
 void mg_artvm_note_scope_loader(mg_jobj *loader, int scope) { (void)loader; (void)scope; }
+bool mg_artvm_in_platform_native(void) { return false; }
 bool mg_artvm_hot_start(void) { return false; }
 bool mg_artvm_hot_say(void) { return false; }
 void mg_artvm_hot_rest(bool rest) { (void)rest; }

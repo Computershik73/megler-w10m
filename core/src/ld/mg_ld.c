@@ -1119,6 +1119,52 @@ static bool parse_dynamic(mg_lib *lib)
     return true;
 }
 
+#ifdef MG_LD_SOINFO
+_Static_assert(offsetof(mg_soinfo, base) == 0x8c && offsetof(mg_soinfo, dynamic) == 0x98 && offsetof(mg_soinfo, next) == 0xa4 &&
+               offsetof(mg_soinfo, strtab) == 0xac && offsetof(mg_soinfo, symtab) == 0xb0 && offsetof(mg_soinfo, init_array) == 0xe0 &&
+               offsetof(mg_soinfo, load_bias) == (MG_ARCH_ARM32 ? 0x11c : 0x114), "the record of 32-bit bionic's linker");
+/* What an old app reads of the library at its handle (mg_soinfo), once its dynamic section is read; `next` is the list's. */
+static void fill_soinfo(mg_lib *lib)
+{
+    mg_soinfo *so = &lib->so;
+    const ElfW(Dyn) *d;
+    mg_strlcpy(so->old_name, lib->soname ? lib->soname : lib->name, sizeof(so->old_name));
+    so->phdr = lib->phdr;
+    so->phnum = (size_t)lib->phnum;
+    so->base = (mg_addr)lib->base + lib->vmin;
+    so->size = (size_t)(lib->vmax - lib->vmin);
+    so->dynamic = lib->dyn;
+    so->flags = 1u | (lib->gnu_buckets ? 0x40u : 0);   /* FLAG_LINKED, FLAG_GNU_HASH */
+    so->strtab = lib->strtab;
+    so->symtab = lib->symtab;
+    so->nbucket = lib->sysv_nbucket;
+    so->nchain = lib->sysv_nchain;
+    so->bucket = lib->sysv_bucket;
+    so->chain = lib->sysv_chain;
+    so->plt_rel = lib->jmprel;
+    so->plt_rel_count = lib->pltrelsz / sizeof(mg_reloc);
+    so->rel = lib->rel;
+    so->rel_count = lib->relsz / sizeof(mg_reloc);
+    so->init_array = lib->init_array;
+    so->init_array_count = lib->init_array_count;
+    so->init_func = lib->init_fn ? (mg_addr)lib->base + lib->init_fn : 0;
+    for (d = lib->dyn; d->d_tag != DT_NULL; d++) {
+        if (d->d_tag == DT_FINI) so->fini_func = (mg_addr)lib->base + d->d_val;
+        else if (d->d_tag == DT_FINI_ARRAY) so->fini_array = (const mg_addr *)(lib->base + d->d_val);
+        else if (d->d_tag == DT_FINI_ARRAYSZ) so->fini_array_count = d->d_val / sizeof(mg_addr);
+    }
+#if MG_ARCH_ARM32
+    so->exidx = lib->exidx;
+    so->exidx_count = (size_t)lib->exidx_count;
+#endif
+    so->ref_count = 1;
+    so->link_map_head.l_addr = (mg_addr)lib->base;
+    so->link_map_head.l_name = lib->soname ? lib->soname : lib->name;
+    so->link_map_head.l_ld = lib->dyn;
+    so->load_bias = (mg_addr)lib->base;
+}
+#endif
+
 /* Thread-pointer reads in [off, off + size) of the source, as mg_patch_count_tp_reads counts them in one buffer. */
 static size_t count_tp_reads(const lib_source *src, u64 off, size_t size)
 {
@@ -1569,6 +1615,9 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     lib->go = go_note(lib);
     if (lib->dyn && !in_image(lib, (mg_addr)((const u8 *)lib->dyn - lib->base), 8)) lib->dyn = NULL;
     if (!parse_dynamic(lib)) goto bad;
+#ifdef MG_LD_SOINFO
+    fill_soinfo(lib);
+#endif
     if (text) {
         /* Patched already: its text is the first copy's, its islands and traps as that copy's patch made them. */
         mg_ld_text_clone(lib);
@@ -1854,6 +1903,9 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
     mg_lock_acquire(&g_lock);
     if (g_libs_tail) g_libs_tail->next = lib;
     else g_libs = lib;
+#ifdef MG_LD_SOINFO
+    if (g_libs_tail) g_libs_tail->so.next = &lib->so;
+#endif
     g_libs_tail = lib;
     mg_lock_release(&g_lock);
     if (!g_load_root) g_load_root = lib;
@@ -2285,6 +2337,9 @@ bool mg_ld_init(mg_lib *lib)
         MG_GFN(void (*)(int, char **, char **), fn)(1, argv, envp);
     }
     lib->inited = true;
+#ifdef MG_LD_SOINFO
+    lib->so.constructors_called = true;
+#endif
     lib->initing = false;
     load_unlock();
     return true;
@@ -2407,6 +2462,9 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max)
         }
         if (prev) prev->next = next;
         else g_libs = next;
+#ifdef MG_LD_SOINFO
+        if (prev) prev->so.next = next ? &next->so : NULL;
+#endif
         if (g_libs_tail == l) g_libs_tail = prev;
         out[n++] = l;
     }

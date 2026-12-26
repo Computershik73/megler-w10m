@@ -8,7 +8,7 @@ public final class GpsStatus {
     public static final int GPS_EVENT_SATELLITE_STATUS = 4;
     public static final int GPS_EVENT_STARTED = 1;
     public static final int GPS_EVENT_STOPPED = 2;
-    public static android.location.GpsStatus create(android.location.GnssStatus p0, int p1) { return new GpsStatus(); }
+    public static android.location.GpsStatus create(android.location.GnssStatus p0, int p1) { GpsStatus x = new GpsStatus(); x.meglerProps.put("TimeToFirstFix", Integer.valueOf(p1)); return x; }
     public int getMaxSatellites() { return (meglerProps.get("MaxSatellites") instanceof Integer ? (Integer) meglerProps.get("MaxSatellites") : 0); }
     public java.lang.Iterable getSatellites() { return (meglerProps.get("Satellites") != null ? (java.lang.Iterable) meglerProps.get("Satellites") : new java.util.ArrayList()); }
     public int getTimeToFirstFix() { return (meglerProps.get("TimeToFirstFix") instanceof Integer ? (Integer) meglerProps.get("TimeToFirstFix") : 0); }

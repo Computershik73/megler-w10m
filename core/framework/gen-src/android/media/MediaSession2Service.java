@@ -14,7 +14,7 @@ public abstract class MediaSession2Service extends android.app.Service {
     public void removeSession(android.media.MediaSession2 p0) {}
     public static class MediaNotification {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public MediaNotification(int p0, android.app.Notification p1) {}
+        public MediaNotification(int p0, android.app.Notification p1) { meglerProps.put("NotificationId", Integer.valueOf(p0)); meglerProps.put("Notification", p1); }
         public android.app.Notification getNotification() { return (android.app.Notification) meglerProps.get("Notification"); }
         public int getNotificationId() { return (meglerProps.get("NotificationId") instanceof Integer ? (Integer) meglerProps.get("NotificationId") : 0); }
         MediaNotification() { this((int) 0, (android.app.Notification) null); }

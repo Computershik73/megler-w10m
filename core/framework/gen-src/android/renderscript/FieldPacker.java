@@ -5,7 +5,7 @@ package android.renderscript;
 public class FieldPacker {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public FieldPacker(int p0) {}
-    public FieldPacker(byte[] p0) {}
+    public FieldPacker(byte[] p0) { meglerProps.put("Data", p0); }
     public void addBoolean(boolean p0) {}
     public void addF32(float p0) {}
     public void addF32(android.renderscript.Float2 p0) {}

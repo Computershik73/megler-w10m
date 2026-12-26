@@ -374,8 +374,12 @@ public class PackageManager {
     }
     public String[] getSystemSharedLibraryNames() { return new String[] { "android.test.base", "org.apache.http.legacy" }; }
     /* The app's own as megler.Permissions has them; Google's packages hold theirs, as a phone's system apps; another app's are
-       not known here, and are granted as before. */
-    public int checkPermission(String perm, String pkg) { return mine(pkg) ? megler.Permissions.check(perm) : PERMISSION_GRANTED; }
+       those it says it holds, once its process is connected with this one (megler.Peers), and else not known here: granted. */
+    public int checkPermission(String perm, String pkg) {
+        if (mine(pkg)) return megler.Permissions.check(perm);
+        Integer theirs = megler.Peers.permission(pkg, perm);
+        return theirs != null ? theirs : PERMISSION_GRANTED;
+    }
     public boolean isPermissionRevokedByPolicy(String perm, String pkg) { return false; }
     /* A dangerous permission of Android's says so, with its group (megler.Permissions), as Android's does: an app that asks
        which of its permissions it must request reads protectionLevel. */
@@ -704,9 +708,12 @@ public class PackageManager {
         if (uid == megler.GooglePackages.SHARED_UID && uid != android.os.Process.myUid()) return "com.google.uid.shared:" + uid;   /* a shared uid's name, as Android's */
         String other = otherOfUid(uid); return other != null ? other : megler.Native.packageName();
     }
-    /* Another app the phone has by its uid (megler.PhoneApps gives each one of its own), else null: the running app's. */
+    /* Another app the phone has by its uid (megler.PhoneApps gives each one of its own; one connected with this process,
+       megler.Peers, may not be in its list yet), else null: the running app's. */
     private static String otherOfUid(int uid) {
         if (uid == android.os.Process.myUid()) return null;
+        String peer = megler.Peers.packageOfUid(uid);
+        if (peer != null) return peer;
         for (megler.PhoneApps.App a : megler.PhoneApps.all()) if (a.uid == uid) return a.packageName;
         return null;
     }

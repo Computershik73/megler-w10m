@@ -5,7 +5,8 @@
  * parameter" for anything that is not one of its objects.
  *
  * libjnigraphics: AndroidBitmap_getInfo, AndroidBitmap_lockPixels,
- * AndroidBitmap_unlockPixels on an android.graphics.Bitmap. The Bitmap's
+ * AndroidBitmap_unlockPixels on an android.graphics.Bitmap (its picture
+ * decoder is mg_java_picture.c). The Bitmap's
  * pixels are the core's own memory (mg_java_gfx.c), kept as B, G, R, A,
  * premultiplied; native code is promised ANDROID_BITMAP_FORMAT_RGBA_8888, so
  * a lock turns the memory to that order where it lies and the unlock turns

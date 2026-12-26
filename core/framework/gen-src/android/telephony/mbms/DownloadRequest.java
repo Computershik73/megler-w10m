@@ -22,7 +22,7 @@ public final class DownloadRequest implements android.os.Parcelable {
     protected DownloadRequest() {}
     public static class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(android.net.Uri p0, android.net.Uri p1) {}
+        public Builder(android.net.Uri p0, android.net.Uri p1) { meglerProps.put("SourceUri", p0); meglerProps.put("DestinationUri", p1); }
         public static android.telephony.mbms.DownloadRequest.Builder fromDownloadRequest(android.telephony.mbms.DownloadRequest p0) { return new Builder(); }
         public static android.telephony.mbms.DownloadRequest.Builder fromSerializedRequest(byte[] p0) { return new Builder(); }
         public android.telephony.mbms.DownloadRequest build() { android.telephony.mbms.DownloadRequest x = new android.telephony.mbms.DownloadRequest(); x.meglerProps.putAll(meglerProps); return x; }

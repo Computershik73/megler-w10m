@@ -33,6 +33,7 @@ extern "C" {
  * length. `v6`: as a socket of AF_INET6 has its addresses, an IPv4 one written
  * ::ffff:a.b.c.d. A host address with no family is the wildcard of `v6`'s.
  */
+/* The address as Android's struct sockaddr_in6 or sockaddr_in at `out`, and its length: G_SIN6_LEN or G_SIN_LEN bytes, nothing written after them. */
 u32 mg_net_sockaddr_out(const mg_sockaddr *a, bool v6, u8 *out);
 /* The host's sockaddr from Android's: 0, or the errno for one that is not an internet address (EINVAL, EAFNOSUPPORT). AF_UNSPEC: family 0. */
 int mg_net_sockaddr_in(const void *sa, u32 len, mg_sockaddr *a);

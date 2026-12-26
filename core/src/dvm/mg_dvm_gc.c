@@ -390,15 +390,17 @@ static void big_kept_note(const marker *k, void *o, mg_addr at, mg_addr w)
  * a word of "Rive CmdServer" (thread 7996): its frame stack above its frames, 48 bytes in". In a collection that stops the
  * app the exact roots and what they reach were marked before: the word alone keeps the object. In one alongside the app
  * every root is pushed before any is followed, and an object may be in a field too. Nothing when there were none.
+ * Collections that only let loose words go have 30 s of their own: they said so and nothing told of the array that a word
+ * kept a moment later (the natives app's loose-words step, 2026-12-24).
  */
-static u64 g_big_said_ns;
+static u64 g_big_said_ns[2];
 static void big_kept_say(u64 now)
 {
     char line[1400], name[64];
     size_t at;
     i32 n = g_nbig_kept, i, loose = g_loose_let_go;
-    if ((!n && !loose) || now - g_big_said_ns < 30000000000ull) return;
-    g_big_said_ns = now;
+    if ((!n && !loose) || now - g_big_said_ns[n > 0] < 30000000000ull) return;
+    g_big_said_ns[n > 0] = now;
     at = (size_t)snprintf(line, sizeof(line), "gc:");
     if (loose)
         at += (size_t)snprintf(line + at, sizeof(line) - at, " %d loose words of threads in native code or waits pointed into large primitive "
@@ -1119,6 +1121,7 @@ static void (*volatile g_in_stop)(int stop);        /* the tests': called by the
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop)) { g_in_stop = fn; }
 void mg_dvm_gc_set_stop_watch(u32 ticks) { mg_atomic_xchg(&g_watch_ticks, ticks ? (i32)ticks : WATCH_TICKS); }
 u32 mg_dvm_gc_stops_given_up(void) { return (u32)g_stops_given_up; }
+const char *mg_dvm_gc_stop_given_up_step(void) { return g_given_up_step; }
 
 static u32 stop_progress(void)
 {

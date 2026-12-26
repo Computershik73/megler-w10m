@@ -8,13 +8,15 @@
  * return), which is what makes it fast enough for a card's or a button's background; a big picture is shared among up to
  * four threads, row by row (mg_agsl_render).
  *
- * What is understood: the AGSL of Android 13 on -- uniforms of float, half, int and bool types, their vectors and matrices
- * and arrays of them, layout(color) uniforms, uniform shader inputs and their eval(), functions (in, out and inout
- * parameters, no recursion, as SkSL allows none), local variables and constants, if/else, for and while loops, break,
- * continue and return, the ternary and every operator of GLSL ES, swizzles (with SkSL's 0 and 1), constructors, and the
- * built-in functions of GLSL ES 1.0 with SkSL's saturate, unpremul, toLinearSrgb and fromLinearSrgb. Not: structs, a
- * ColorFilter or Blender input, a main of another form than half4 main(float2). A program with them is refused
- * (mg_agsl_new: NULL and why), and the framework falls back as before.
+ * What is understood: the AGSL of Android 13 on -- uniforms of float, half, int, uint and bool types, their vectors and
+ * matrices and arrays of them, layout(color) uniforms, uniform shader inputs and their eval(), structs (including nested
+ * structs, struct arrays, constructors, field access and parameters/returns), functions (in, out and inout parameters, no
+ * recursion, as SkSL allows none), local variables and constants, if/else, for and while loops, break, continue and return,
+ * the ternary and every operator of GLSL ES, swizzles (with SkSL's 0 and 1), constructors, and the built-in functions of
+ * GLSL ES (including floatBitsToInt/floatBitsToUint/intBitsToFloat/uintBitsToFloat and screen-space derivatives
+ * dFdx/dFdy/fwidth) with SkSL's saturate, unpremul, toLinearSrgb and fromLinearSrgb. Not: a ColorFilter or Blender input,
+ * a main of another form than half4 main(float2). A program with them is refused (mg_agsl_new: NULL and why), and the
+ * framework falls back as before.
  *
  * Colours: what main returns and what eval() gives are premultiplied, as in AGSL; a layout(color) uniform is given
  * unpremultiplied (setColorUniform); the working colour space is sRGB.

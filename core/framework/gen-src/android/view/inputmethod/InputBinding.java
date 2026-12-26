@@ -5,7 +5,7 @@ package android.view.inputmethod;
 public final class InputBinding implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.inputmethod.InputBinding.class);
-    public InputBinding(android.view.inputmethod.InputConnection p0, android.os.IBinder p1, int p2, int p3) {}
+    public InputBinding(android.view.inputmethod.InputConnection p0, android.os.IBinder p1, int p2, int p3) { meglerProps.put("Uid", Integer.valueOf(p2)); meglerProps.put("Pid", Integer.valueOf(p3)); }
     public InputBinding(android.view.inputmethod.InputConnection p0, android.view.inputmethod.InputBinding p1) {}
     public int describeContents() { return 0; }
     public android.view.inputmethod.InputConnection getConnection() { return (android.view.inputmethod.InputConnection) meglerProps.get("Connection"); }

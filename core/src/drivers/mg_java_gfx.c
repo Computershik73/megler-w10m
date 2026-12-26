@@ -522,6 +522,22 @@ static u32 filtered(int mode, u32 filter, u32 color)
     return out;
 }
 
+/* The same for a colour matrix (megler_gfx_paint.filter_matrix): four rows of five, red to blue as they are, not premultiplied. */
+static u32 matrixed(const float *m, u32 color)
+{
+    float in[4], v;
+    u32 out = 0;
+    int i;
+    for (i = 0; i < 4; i++) in[i] = (float)((color >> (i == 3 ? 24 : 16 - 8 * i)) & 255);
+    for (i = 0; i < 4; i++, m += 5) {
+        v = m[0] * in[0] + m[1] * in[1] + m[2] * in[2] + m[3] * in[3] + m[4];
+        if (!(v > 0)) v = 0;
+        if (v > 255) v = 255;
+        out |= (u32)(v + 0.5f) << (i == 3 ? 24 : 16 - 8 * i);
+    }
+    return out;
+}
+
 /* ---------------------------------------------------------------- bitmaps */
 
 /* (`say`: a big one that finds no room says so and the address map; bm_new_collecting says it only after its second try.) */
@@ -754,6 +770,7 @@ static void swap_red_blue(u8 *dst, const u8 *src, size_t pixels, bool opaque)
 }
 
 void mg_java_gfx_swap_opaque(void *dst, const void *src, size_t pixels) { swap_red_blue((u8 *)dst, (const u8 *)src, pixels, true); }
+void mg_java_gfx_swap(void *dst, const void *src, size_t pixels) { swap_red_blue((u8 *)dst, (const u8 *)src, pixels, false); }
 
 /* What the calling thread's next pixels from R, G, B, A (G_bmRaw) have for alpha: true, anything, and 255 is meant. */
 static MG_THREAD_LOCAL bool t_raw_opaque;
@@ -872,6 +889,8 @@ enum {
     P_SCALEX, P_SKEWX, P_LSPACE, P_XFER, P_CFCOLOR, P_CFMODE, P_ALPHA, P_BLUR, P_BLURSTYLE, P_COUNT
 };
 enum { PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64 };
+/* A P_CFMODE of its own for a colour matrix, whose 20 numbers then follow the packet (Paint.setColorFilter): P_COUNT_MATRIX ints in all. */
+enum { CF_MATRIX = 100, CF_NUMBERS = 20, P_COUNT_MATRIX = P_COUNT + CF_NUMBERS };
 
 typedef struct gpaint {
     megler_gfx_paint p;
@@ -896,10 +915,12 @@ static int blend_number(i32 mode)
 }
 
 /*
- * The paint of a drawing call, unpacked and made safe to hand on. No array
- * is the default paint: what drawBitmap(bitmap, ..., null) draws with.
+ * The paint of a drawing call, unpacked and made safe to hand on: a packet of
+ * `ints` (P_COUNT, or P_COUNT_MATRIX with a colour matrix, which stays where it is:
+ * the paint is good while the packet is). No array is the default paint: what
+ * drawBitmap(bitmap, ..., null) draws with.
  */
-static void paint_unpack(const i32 *a, gpaint *out)
+static void paint_unpack(const i32 *a, u32 ints, gpaint *out)
 {
     megler_gfx_paint *p = &out->p;
     memset(out, 0, sizeof(*out));
@@ -934,8 +955,15 @@ static void paint_unpack(const i32 *a, gpaint *out)
     p->text_skew_x = number(mg_f((u32)a[P_SKEWX]), 0);
     p->letter_spacing = number(mg_f((u32)a[P_LSPACE]), 0);
     p->blend = blend_number(a[P_XFER]);
-    p->filter_mode = a[P_CFMODE] < 0 ? -1 : blend_number(a[P_CFMODE]);
-    out->filter_full = a[P_CFMODE] < 0 ? -1 : blend_known(a[P_CFMODE]);
+    if (a[P_CFMODE] == CF_MATRIX) {
+        const float *m = (const float *)(const void *)(a + P_COUNT);
+        int i;
+        for (i = 0; i < CF_NUMBERS && ints >= P_COUNT_MATRIX && isfinite(m[i]); i++) {}
+        if (i == CF_NUMBERS) p->filter_matrix = m;
+    } else if (a[P_CFMODE] >= 0) {
+        p->filter_mode = blend_number(a[P_CFMODE]);
+        out->filter_full = blend_known(a[P_CFMODE]);
+    }
     p->filter_color = (u32)a[P_CFCOLOR];
     p->shadow_radius = number(mg_f((u32)a[P_SHRAD]), 0);
     if (!(p->shadow_radius > 0)) p->shadow_radius = 0;
@@ -947,7 +975,7 @@ static void paint_unpack(const i32 *a, gpaint *out)
     out->blur_style = a[P_BLURSTYLE] >= 0 && a[P_BLURSTYLE] <= 3 ? (int)a[P_BLURSTYLE] : 0;
 }
 
-static void paint_of(mg_jobj *array, gpaint *out) { paint_unpack((const i32 *)elements(array, 'I', P_COUNT), out); }
+static void paint_of(mg_jobj *array, gpaint *out) { paint_unpack((const i32 *)elements(array, 'I', P_COUNT), length_of(array), out); }
 
 /*
  * The paint for one drawing call. False when the call draws nothing: DST
@@ -967,6 +995,10 @@ static bool paint_for(mg_jobj *array, bool plain, gpaint *out)
     if (plain && out->p.filter_mode >= 0) {
         out->p.color = filtered(out->filter_full >= 0 ? out->filter_full : out->p.filter_mode, out->p.filter_color, out->p.color);
         out->p.filter_mode = -1;
+    }
+    if (plain && out->p.filter_matrix) {
+        out->p.color = matrixed(out->p.filter_matrix, out->p.color);
+        out->p.filter_matrix = NULL;
     }
     return true;
 }
@@ -1621,7 +1653,7 @@ typedef struct gnode {
     i32 outline_n, outline_fill, outline_kind;
     i32 flags;                         /* RN_* */
     i32 layer_alpha;                   /* 0..255: the alpha a layer of the node is put on with */
-    i32 layer_paint[P_COUNT];          /* the layer's paint, as Paint.mP (RN_LAYER_PAINT) */
+    i32 layer_paint[P_COUNT_MATRIX];            /* the layer's paint, as Paint.mP (RN_LAYER_PAINT); zeros after it when it has no colour matrix */
     u32 ver;                           /* one more each time rnSet changes a property, and at rnDiscard */
     /*
      * Where the frame walk (Gfx.damage) last found the node drawn: its list then (held), its properties' ver, the matrix
@@ -1646,7 +1678,7 @@ enum { RN_IDENTITY = 1, RN_CLIP_BOUNDS = 2, RN_CLIP_RECT = 4, RN_CLIP_OUTLINE = 
 
 typedef struct dl_head {
     u16 kind;
-    u16 spare;
+    u16 matrix;                        /* 1: the call's paint has a colour matrix, its 20 numbers the last bytes of the call (op_matrix) */
     u32 size;                          /* of the whole call, this head included */
 } dl_head;
 
@@ -1668,6 +1700,8 @@ typedef struct dl_layer {
     i32 bounded, alpha, blend;
     float blur[3];                     /* radius x, radius y, clamp: a blurred layer's (cv_save), when blurred */
     i32 blurred;
+    i32 filter_mode;                   /* its colour filter (cv_save_layer): -1 for none, or a matrix's (h.matrix) */
+    u32 filter_color;
 } dl_layer;
 
 typedef struct dl_matrix {
@@ -1856,6 +1890,39 @@ static void *dl_put(gdlist *l, int kind, size_t size, size_t extra)
     return h;
 }
 
+/*
+ * A colour matrix is kept as the last bytes of the call that is drawn with it, and the paint in the call without it: lists are
+ * compared byte by byte (diff_pass), and a pointer would say nothing of what it points to. `extra` as dl_put's.
+ */
+static void *dl_put_paint(gdlist *l, int kind, size_t size, size_t extra, const float *matrix)
+{
+    dl_head *h = (dl_head *)dl_put(l, kind, size, extra + (matrix ? sizeof(float) * CF_NUMBERS : 0));
+    if (matrix) {
+        h->matrix = 1;
+        memcpy((u8 *)h + h->size - sizeof(float) * CF_NUMBERS, matrix, sizeof(float) * CF_NUMBERS);
+    }
+    return h;
+}
+
+static const float *op_matrix(const dl_head *h)
+{
+    return h->matrix ? (const float *)(const void *)((const u8 *)h + h->size - sizeof(float) * CF_NUMBERS) : NULL;
+}
+
+/* The paint in a call put with dl_put_paint, and that paint again when the call is drawn. */
+static void op_paint_keep(gpaint *in, const gpaint *p)
+{
+    *in = *p;
+    in->p.filter_matrix = NULL;
+}
+
+static gpaint op_paint(const dl_head *h, const gpaint *in)
+{
+    gpaint p = *in;
+    p.p.filter_matrix = op_matrix(h);
+    return p;
+}
+
 /* The shader of a call being recorded, as it is now. */
 static void shot_of(gshader *s, gshot *out)
 {
@@ -2015,10 +2082,12 @@ static bool cv_draw(gcanvas *v, bool replaces)
 }
 
 /*
- * A save, or a layer's: `layer` with its alpha and blend, and `blur` (radius x, radius y, clamp) for a layer put onto the
- * picture blurred (save_layer_blur, megler.h): source-over, through save_layer, sharp, where the shell has no blur.
+ * A save, or a layer's: `layer` with its alpha and blend, `blur` (radius x, radius y, clamp) for a layer put onto the
+ * picture blurred (save_layer_blur, megler.h): source-over, through save_layer, sharp, where the shell has no blur; and
+ * `filter` for one put onto it through a colour filter, the paint that has it (save_layer_paint; save_layer, unfiltered,
+ * where the shell has none).
  */
-static i32 cv_save(gcanvas *v, const float *bounds, bool layer, int alpha, int blend, const float *blur)
+static i32 cv_save_by(gcanvas *v, const float *bounds, bool layer, int alpha, int blend, const float *blur, const megler_gfx_paint *filter)
 {
     gstate *s;
     if (v->depth + 1 >= v->cap) {
@@ -2038,24 +2107,38 @@ static i32 cv_save(gcanvas *v, const float *bounds, bool layer, int alpha, int b
     if (v->host) {
         /* A layer the shell cannot make is still a save: the restores must go on matching. */
         if (layer && blur && G.save_layer_blur) GFX(G.save_layer_blur(G.user, v->host, bounds, alpha, blur[0], blur[1], blur[2] != 0));
+        else if (layer && filter && G.save_layer_paint) GFX(G.save_layer_paint(G.user, v->host, bounds, filter));
         else if (layer && HAS(save_layer)) GFX(G.save_layer(G.user, v->host, bounds, alpha, blur ? MEGLER_GFX_BLEND_SRC_OVER : blend));
         else if (HAS(save)) GFX(G.save(G.user, v->host));
     }
     if (v->rec) {
         if (layer) {
-            dl_layer *o = (dl_layer *)dl_put(v->rec, DL_SAVE_LAYER, sizeof(*o), 0);
+            dl_layer *o = (dl_layer *)dl_put_paint(v->rec, DL_SAVE_LAYER, sizeof(*o), 0, filter ? filter->filter_matrix : NULL);
             if (bounds) memcpy(o->bounds, bounds, sizeof(o->bounds));
             o->bounded = bounds != NULL;
             o->alpha = alpha;
             o->blend = blend;
             o->blurred = blur != NULL;
             if (blur) memcpy(o->blur, blur, sizeof(o->blur));
+            o->filter_mode = filter ? filter->filter_mode : -1;
+            o->filter_color = filter ? filter->filter_color : 0;
         } else {
             dl_put(v->rec, DL_SAVE, sizeof(dl_head), 0);
         }
     }
     /* What Canvas.save returns: the count before it, the number restoreToCount takes to undo it. */
     return v->depth;
+}
+
+static i32 cv_save(gcanvas *v, const float *bounds, bool layer, int alpha, int blend, const float *blur)
+{
+    return cv_save_by(v, bounds, layer, alpha, blend, blur, NULL);
+}
+
+/* A layer by a paint: its alpha, blend and colour filter. */
+static i32 cv_save_layer(gcanvas *v, const float *bounds, const megler_gfx_paint *p)
+{
+    return cv_save_by(v, bounds, true, (int)(p->color >> 24), p->blend, NULL, p->filter_mode >= 0 || p->filter_matrix ? p : NULL);
 }
 
 static void cv_restore(gcanvas *v)
@@ -2273,6 +2356,74 @@ N(G_bmAddress)
     c->ret.j = handle(b->px);
 }
 
+/* Who decodes a picture: the core's WebP decoder, its PNG decoder where the shell has none, or the shell. */
+enum { PICTURE_NONE, PICTURE_WEBP, PICTURE_PNG, PICTURE_SHELL };
+
+int mg_java_gfx_picture(const void *data, size_t size, int *width, int *height)
+{
+    bool sized = false;
+    int w = 0, h = 0, by = PICTURE_SHELL;
+    if (!data || !size) return PICTURE_NONE;
+    /*
+     * A WebP picture is the core's own to decode (webp/mg_webp.h): the phone's decoder has no WebP. In a build without
+     * the decoder it goes to the shell like any other picture, for whatever the shell can make of it.
+     */
+    if (mg_webp_is(data, size)) {
+        if (mg_webp_available()) by = PICTURE_WEBP;
+        else mg_note_once("java: the app has WebP pictures, and this build of the layer has no WebP decoder in it (build/webp: tools/webp-fetch.sh): they are left to the shell's");
+    }
+    if (by == PICTURE_WEBP) sized = mg_webp_size(data, size, &w, &h);
+    else if ((!G.image_size || !G.image_decode) && (sized = mg_png_size(data, size, &w, &h))) by = PICTURE_PNG;
+    else if (HAS(image_size)) GFX(sized = G.image_size(G.user, data, size, &w, &h));
+    if (!sized || w <= 0 || h <= 0) return PICTURE_NONE;
+    *width = w;
+    *height = h;
+    return by;
+}
+
+bool mg_java_gfx_picture_decode(int decoder, const void *data, size_t size, void *pixels, int width, int height, int stride)
+{
+    bool decoded = false;
+    if (decoder == PICTURE_WEBP) return mg_webp_decode(data, size, pixels, width, height, stride);
+    if (decoder == PICTURE_PNG) return mg_png_decode_bgra(data, size, pixels, width, height, stride);
+    if (decoder == PICTURE_SHELL && HAS(image_decode)) GFX(decoded = G.image_decode(G.user, data, size, pixels, width, height, stride));
+    return decoded;
+}
+
+/* The whole picture, made smaller by as much as the part is to be, and the part cut out of it. */
+static bool picture_cut(int decoder, const void *data, size_t size, int w, int h, const int part[4], void *pixels, int width, int height, int stride)
+{
+    const i64 pw = part[2] - part[0], ph = part[3] - part[1];
+    i64 sw = ((i64)w * width + pw / 2) / pw, sh = ((i64)h * height + ph / 2) / ph, x, y;
+    u8 *whole = NULL;
+    bool decoded;
+    int r;
+    if (sw < width) sw = width;
+    if (sh < height) sh = height;
+    if (sw * sh <= ((i64)1 << 28)) whole = (u8 *)mg_big_alloc((size_t)sw * (size_t)sh * 4, "a picture decoded whole for a part of it");
+    if (!whole) {
+        mg_warn("gfx: a picture of %dx%d finds no room at %lldx%lld to have a part of it cut out", w, h, (long long)sw, (long long)sh);
+        return false;
+    }
+    decoded = mg_java_gfx_picture_decode(decoder, data, size, whole, (int)sw, (int)sh, (int)sw * 4);
+    x = (i64)part[0] * sw / w;
+    y = (i64)part[1] * sh / h;
+    if (x > sw - width) x = sw - width;
+    if (y > sh - height) y = sh - height;
+    for (r = 0; decoded && r < height; r++)
+        memcpy((u8 *)pixels + (size_t)r * (size_t)stride, whole + ((size_t)(y + r) * (size_t)sw + (size_t)x) * 4, (size_t)width * 4);
+    mg_big_free(whole);
+    return decoded;
+}
+
+bool mg_java_gfx_picture_part(int decoder, const void *data, size_t size, int w, int h, const int part[4], void *pixels, int width, int height, int stride)
+{
+    bool decoded = false;
+    if (decoder == PICTURE_WEBP) decoded = mg_webp_decode_part(data, size, part, pixels, width, height, stride);
+    else if (decoder == PICTURE_SHELL && G.image_decode_part) GFX(decoded = G.image_decode_part(G.user, data, size, part, pixels, width, height, stride));
+    return decoded || picture_cut(decoder, data, size, w, h, part, pixels, width, height, stride);
+}
+
 /*
  * (byte[] data, int offset, int length, int sample, int[] outWH, boolean boundsOnly) -> long
  *
@@ -2287,30 +2438,13 @@ N(G_bmDecode)
     const u8 *data = (const u8 *)elements(c->args[0].l, 'B', 1);
     i64 len = length_of(c->args[0].l), off = c->args[1].i, n = c->args[2].i;
     i32 sample = c->args[3].i, *wh = (i32 *)elements(c->args[4].l, 'I', 2);
-    int w = 0, h = 0;
+    int w = 0, h = 0, by;
     gbitmap *b;
-    bool webp, png = false, decoded = false;
     if (!data || off < 0 || n <= 0 || off + n > len) return;
     if (sample < 1) sample = 1;
     data += (size_t)off;
-    /*
-     * A WebP picture is the core's own to decode (webp/mg_webp.h): the phone's decoder has no WebP. In a build without
-     * the decoder it goes to the shell like any other picture, for whatever the shell can make of it.
-     */
-    webp = mg_webp_is(data, (size_t)n);
-    if (webp && !mg_webp_available()) {
-        mg_note_once("java: the app has WebP pictures, and this build of the layer has no WebP decoder in it (build/webp: tools/webp-fetch.sh): they are left to the shell's");
-        webp = false;
-    }
-    if (webp) {
-        if (!mg_webp_size(data, (size_t)n, &w, &h)) return;
-    } else if ((!G.image_size || !G.image_decode) && mg_png_size(data, (size_t)n, &w, &h)) {
-        png = true;
-    } else {
-        bool sized = false;
-        if (HAS(image_size)) GFX(sized = G.image_size(G.user, data, (size_t)n, &w, &h));
-        if (!sized || w <= 0 || h <= 0) return;
-    }
+    by = mg_java_gfx_picture(data, (size_t)n, &w, &h);
+    if (!by) return;
     w = w / sample > 0 ? w / sample : 1;
     h = h / sample > 0 ? h / sample : 1;
     if (c->args[5].z) {
@@ -2320,19 +2454,48 @@ N(G_bmDecode)
         }
         return;
     }
-    if (!webp && !png && !HAS(image_decode)) return;
+    if (by == PICTURE_SHELL && !HAS(image_decode)) return;
     b = bm_new(w, h);
     if (!b) return;
-    if (webp) decoded = mg_webp_decode(data, (size_t)n, b->px, b->w, b->h, b->stride);
-    else if (png) decoded = mg_png_decode_bgra(data, (size_t)n, b->px, b->w, b->h, b->stride);
-    else GFX(decoded = G.image_decode(G.user, data, (size_t)n, b->px, b->w, b->h, b->stride));
-    if (!decoded) {
+    if (!mg_java_gfx_picture_decode(by, data, (size_t)n, b->px, b->w, b->h, b->stride)) {
         bm_free(b);
         return;
     }
     if (wh) {
         wh[0] = w;
         wh[1] = h;
+    }
+    c->ret.j = handle(b);
+}
+
+/*
+ * (byte[] data, int offset, int length, int[] part) -> long
+ *
+ * A part of an image file in a new bitmap (BitmapRegionDecoder). `part` is ten numbers: the picture's own pixels, left, top,
+ * right and bottom, inside it; the width and height they are made, their own or smaller; where in the bitmap they go; and
+ * the bitmap's size. What they do not cover of the bitmap stays empty. 0 when it cannot be read.
+ */
+N(G_bmDecodePart)
+{
+    const u8 *data = (const u8 *)elements(c->args[0].l, 'B', 1);
+    const i32 *p = (const i32 *)elements(c->args[3].l, 'I', 10);
+    i64 len = length_of(c->args[0].l), off = c->args[1].i, n = c->args[2].i;
+    int w = 0, h = 0, by, part[4];
+    i32 width, height, x, y;
+    gbitmap *b;
+    if (!data || !p || off < 0 || n <= 0 || off + n > len) return;
+    part[0] = p[0], part[1] = p[1], part[2] = p[2], part[3] = p[3];
+    width = p[4], height = p[5], x = p[6], y = p[7];
+    data += (size_t)off;
+    by = mg_java_gfx_picture(data, (size_t)n, &w, &h);
+    if (!by || part[0] < 0 || part[1] < 0 || part[0] >= part[2] || part[1] >= part[3] || part[2] > w || part[3] > h) return;
+    if (width < 1 || height < 1 || width > part[2] - part[0] || height > part[3] - part[1]) return;
+    if (x < 0 || y < 0 || (i64)x + width > p[8] || (i64)y + height > p[9]) return;
+    b = bm_new(p[8], p[9]);
+    if (!b) return;
+    if (!mg_java_gfx_picture_part(by, data, (size_t)n, w, h, part, b->px + (size_t)y * (size_t)b->stride + (size_t)x * 4, width, height, b->stride)) {
+        bm_free(b);
+        return;
     }
     c->ret.j = handle(b);
 }
@@ -2595,6 +2758,20 @@ N(G_cvSaveLayerBlur)
 }
 N(G_cvSaveLayerMode) { save_layer(c, blend_number(c->args[6].i)); }
 
+/* (long, l, t, r, b, int[] paint): saveLayer with a Paint that has a colour filter; of the paint its alpha, transfer mode and filter. */
+N(G_cvSaveLayerPaint)
+{
+    gcanvas *v = cv_of(c->args[0].j);
+    float bounds[4];
+    gpaint p;
+    int i;
+    c->ret.i = 1;
+    if (!v) return;
+    for (i = 0; i < 4; i++) bounds[i] = c->args[1 + i].f;
+    paint_of(c->args[5].l, &p);
+    c->ret.i = cv_save_layer(v, bounds[2] - bounds[0] > 0 && bounds[3] - bounds[1] > 0 ? bounds : NULL, &p.p);
+}
+
 N(G_cvRestore)
 {
     gcanvas *v = cv_of(c->args[0].j);
@@ -2828,20 +3005,20 @@ static void draw_path(gcanvas *v, const gpath *path, int fill, const gpaint *p, 
 /* A call with a rectangle's numbers, written to a recording canvas's list. */
 static void rec_rect(gdlist *l, int kind, const float *r, int count, const gpaint *p, gshader *sh)
 {
-    dl_rect *o = (dl_rect *)dl_put(l, kind, sizeof(*o), 0);
+    dl_rect *o = (dl_rect *)dl_put_paint(l, kind, sizeof(*o), 0, p->p.filter_matrix);
     memcpy(o->r, r, sizeof(float) * (size_t)count);
-    o->p = *p;
+    op_paint_keep(&o->p, p);
     shot_of(sh, &o->s);
 }
 
 /* A built path written to a recording canvas's list (DL_PATH), or the points of drawLines and drawPoints (DL_LINES). */
 static void rec_path(gdlist *l, int kind, const float *f, i32 n, int fill, bool points, const gpaint *p, gshader *sh)
 {
-    dl_path *o = (dl_path *)dl_put(l, kind, sizeof(*o), sizeof(float) * (size_t)n);
+    dl_path *o = (dl_path *)dl_put_paint(l, kind, sizeof(*o), sizeof(float) * (size_t)n, p->p.filter_matrix);
     o->fill = fill;
     o->points = points;
     o->n = n;
-    o->p = *p;
+    op_paint_keep(&o->p, p);
     shot_of(sh, &o->s);
     if (n) memcpy(o + 1, f, sizeof(float) * (size_t)n);
 }
@@ -3135,7 +3312,8 @@ static void draw_bitmap(gcanvas *v, gbitmap *b, float *src, float *dst, const gp
  */
 static void alpha_mask_paint(megler_gfx_paint *p)
 {
-    u32 c = p->filter_mode >= 0 ? filtered(p->filter_mode, p->filter_color, p->color) : p->color;
+    u32 c = p->filter_mode >= 0 ? filtered(p->filter_mode, p->filter_color, p->color) : p->filter_matrix ? matrixed(p->filter_matrix, p->color) : p->color;
+    p->filter_matrix = NULL;
     p->filter_mode = MEGLER_GFX_BLEND_SRC_IN;
     p->filter_color = c | 0xFF000000u;
     p->color = (c & 0xFF000000u) | (p->color & 0x00FFFFFFu);
@@ -3153,11 +3331,11 @@ static bool bitmap_paint(mg_jobj *paint, gpaint *p)
 /* A bitmap drawn, written to a recording canvas's list: the bitmap itself, whose pixels are those it has when the list is drawn. */
 static dl_bitmap *rec_bitmap(gdlist *l, int kind, gbitmap *b, const gpaint *p)
 {
-    dl_bitmap *o = (dl_bitmap *)dl_put(l, kind, sizeof(*o), 0);
+    dl_bitmap *o = (dl_bitmap *)dl_put_paint(l, kind, sizeof(*o), 0, p->p.filter_matrix);
     bm_ref(b);
     o->b = b;
     o->version = b->version;
-    o->p = *p;
+    op_paint_keep(&o->p, p);
     return o;
 }
 
@@ -3376,12 +3554,12 @@ static void shape_put(gcanvas *v, const gshape *s, const gpaint *p, gshader *sh)
 {
     if (v->rec) {
         if (s->kind == DL_TEXT) {
-            dl_text *o = (dl_text *)dl_put(v->rec, DL_TEXT, sizeof(*o), sizeof(u16) * (size_t)s->count);
+            dl_text *o = (dl_text *)dl_put_paint(v->rec, DL_TEXT, sizeof(*o), sizeof(u16) * (size_t)s->count, p->p.filter_matrix);
             o->x = s->x;
             o->y = s->y;
             o->face = s->face;
             o->count = s->count;
-            o->p = *p;
+            op_paint_keep(&o->p, p);
             shot_of(sh, &o->s);
             memcpy(o + 1, s->text, sizeof(u16) * (size_t)s->count);
         } else if (s->kind == DL_PATH || s->kind == DL_LINES) {
@@ -3499,6 +3677,7 @@ static void shape_call(gcanvas *v, const gshape *s, const gpaint *p, gshader *sh
     cut = sharp;
     cut.p.color = 0xFF000000u;
     cut.p.filter_mode = -1;
+    cut.p.filter_matrix = NULL;
     cut.p.shadow_radius = 0;
     cut.p.blend = MEGLER_GFX_BLEND_SRC_OVER;
     around = p->blur_style != BLUR_NORMAL;
@@ -3587,16 +3766,77 @@ static void path_view(gpath *p, const float *f, i32 n)
 static MG_NOINLINE void play_path(gcanvas *v, const dl_path *o, int kind)
 {
     gpath p;
+    gpaint paint;
     bool was;
     path_view(&p, (const float *)(o + 1), o->n);
     if (kind == DL_CLIP_PATH) {
         cv_clip_path(v, &p, o->fill, o->op);
         return;
     }
+    paint = op_paint(&o->h, &o->p);
     was = shot_on(&o->s);
-    if (kind == DL_PATH) draw_path(v, &p, o->fill, &o->p, sh_host(o->s.sh));
-    else draw_lines(v, (const float *)(o + 1), o->n, o->points != 0, &o->p, sh_host(o->s.sh));
+    if (kind == DL_PATH) draw_path(v, &p, o->fill, &paint, sh_host(o->s.sh));
+    else draw_lines(v, (const float *)(o + 1), o->n, o->points != 0, &paint, sh_host(o->s.sh));
     shot_off(&o->s, was);
+}
+
+/* Its other calls that draw with a paint, on a frame of their own for the paint's sake. */
+static MG_NOINLINE void play_paint(gcanvas *v, const dl_head *h)
+{
+    float src[4], dst[4];
+    gpaint p;
+    bool was;
+    switch (h->kind) {
+    case DL_RECT:
+    case DL_RRECT:
+    case DL_OVAL: {
+        const dl_rect *o = (const dl_rect *)(const void *)h;
+        p = op_paint(h, &o->p);
+        was = shot_on(&o->s);
+        if (h->kind == DL_RECT) draw_rect(v, o->r[0], o->r[1], o->r[2], o->r[3], &p, sh_host(o->s.sh));
+        else if (h->kind == DL_RRECT) draw_round_rect(v, o->r[0], o->r[1], o->r[2], o->r[3], o->r[4], o->r[5], &p, sh_host(o->s.sh));
+        else draw_oval(v, o->r[0], o->r[1], o->r[2], o->r[3], &p, sh_host(o->s.sh));
+        shot_off(&o->s, was);
+        break;
+    }
+    case DL_BITMAP:
+    case DL_BITMAP_M: {
+        const dl_bitmap *o = (const dl_bitmap *)(const void *)h;
+        p = op_paint(h, &o->p);
+        bitmap_drawn(o->b, o->version);
+        if (h->kind == DL_BITMAP_M) {
+            draw_bitmap_m(v, o->b, o->m, &p);
+            break;
+        }
+        memcpy(src, o->src, sizeof(src));
+        memcpy(dst, o->dst, sizeof(dst));
+        draw_bitmap(v, o->b, src, dst, &p, NULL);
+        break;
+    }
+    case DL_TEXT: {
+        const dl_text *o = (const dl_text *)(const void *)h;
+        p = op_paint(h, &o->p);
+        was = shot_on(&o->s);
+        draw_text(v, (const u16 *)(const void *)(o + 1), o->count, o->x, o->y, &p, o->face, sh_host(o->s.sh));
+        shot_off(&o->s, was);
+        break;
+    }
+    default: break;
+    }
+}
+
+/* A layer a list saves. */
+static MG_NOINLINE void play_layer(gcanvas *v, const dl_layer *o)
+{
+    megler_gfx_paint p;
+    memset(&p, 0, sizeof(p));
+    p.color = (u32)o->alpha << 24;
+    p.blend = o->blend;
+    p.filter_mode = o->filter_mode;
+    p.filter_color = o->filter_color;
+    p.filter_matrix = op_matrix(&o->h);
+    cv_save_by(v, o->bounded ? o->bounds : NULL, true, o->alpha, o->blend, o->blurred ? o->blur : NULL,
+               p.filter_mode >= 0 || p.filter_matrix ? &p : NULL);
 }
 
 /*
@@ -3608,10 +3848,9 @@ static MG_NOINLINE void play_path(gcanvas *v, const dl_path *o, int kind)
  */
 static void list_play(gcanvas *v, gdlist *l, int depth)
 {
-    float base[6], src[4], dst[4];
+    float base[6];
     i32 floor_depth;
     size_t at;
-    bool was;
     if (!v || !l) return;
     if (depth > DL_DEPTH) {
         mg_note_once("gfx: display lists drawn inside each other more than %d deep, which is a list that draws itself: what is deeper is left out", DL_DEPTH);
@@ -3625,11 +3864,7 @@ static void list_play(gcanvas *v, gdlist *l, int depth)
         const dl_head *h = (const dl_head *)(const void *)(l->ops + at);
         switch (h->kind) {
         case DL_SAVE: cv_save(v, NULL, false, 255, MEGLER_GFX_BLEND_SRC_OVER, NULL); break;
-        case DL_SAVE_LAYER: {
-            const dl_layer *o = (const dl_layer *)h;
-            cv_save(v, o->bounded ? o->bounds : NULL, true, o->alpha, o->blend, o->blurred ? o->blur : NULL);
-            break;
-        }
+        case DL_SAVE_LAYER: play_layer(v, (const dl_layer *)h); break;
         case DL_RESTORE:
             if (v->depth > floor_depth) cv_restore(v);
             break;
@@ -3649,34 +3884,10 @@ static void list_play(gcanvas *v, gdlist *l, int depth)
         case DL_COLOR: draw_color(v, ((const dl_color *)h)->color, ((const dl_color *)h)->blend); break;
         case DL_RECT:
         case DL_RRECT:
-        case DL_OVAL: {
-            const dl_rect *o = (const dl_rect *)h;
-            was = shot_on(&o->s);
-            if (h->kind == DL_RECT) draw_rect(v, o->r[0], o->r[1], o->r[2], o->r[3], &o->p, sh_host(o->s.sh));
-            else if (h->kind == DL_RRECT) draw_round_rect(v, o->r[0], o->r[1], o->r[2], o->r[3], o->r[4], o->r[5], &o->p, sh_host(o->s.sh));
-            else draw_oval(v, o->r[0], o->r[1], o->r[2], o->r[3], &o->p, sh_host(o->s.sh));
-            shot_off(&o->s, was);
-            break;
-        }
-        case DL_BITMAP: {
-            const dl_bitmap *o = (const dl_bitmap *)h;
-            memcpy(src, o->src, sizeof(src));
-            memcpy(dst, o->dst, sizeof(dst));
-            bitmap_drawn(o->b, o->version);
-            draw_bitmap(v, o->b, src, dst, &o->p, NULL);
-            break;
-        }
+        case DL_OVAL:
+        case DL_BITMAP:
         case DL_BITMAP_M:
-            bitmap_drawn(((const dl_bitmap *)h)->b, ((const dl_bitmap *)h)->version);
-            draw_bitmap_m(v, ((const dl_bitmap *)h)->b, ((const dl_bitmap *)h)->m, &((const dl_bitmap *)h)->p);
-            break;
-        case DL_TEXT: {
-            const dl_text *o = (const dl_text *)h;
-            was = shot_on(&o->s);
-            draw_text(v, (const u16 *)(const void *)(o + 1), o->count, o->x, o->y, &o->p, o->face, sh_host(o->s.sh));
-            shot_off(&o->s, was);
-            break;
-        }
+        case DL_TEXT: play_paint(v, h); break;
         case DL_NODE: node_play(v, ((const dl_node *)h)->node, depth + 1); break;
         case DL_LIST: list_play(v, ((const dl_list *)h)->list, depth + 1); break;
         case DL_TEXTURE: draw_texture(v, ((const dl_texture *)h)->id, ((const dl_texture *)h)->dst, ((const dl_texture *)h)->alpha); break;
@@ -3708,10 +3919,10 @@ static MG_NOINLINE void node_clip_outline(gcanvas *v, const gnode *n)
 }
 
 /*
- * A node whose layer has a colour filter, which a layer of the shell's
- * cannot have (save_layer takes an alpha and a mode): drawn into a bitmap of
- * the node's size and the bitmap put on with the layer's paint, as every
- * node was drawn before nodes kept lists.
+ * A node whose layer has a colour filter, for a shell whose layers cannot
+ * have one (no save_layer_paint): drawn into a bitmap of the node's size and
+ * the bitmap put on with the layer's paint, as every node was drawn before
+ * nodes kept lists.
  */
 static MG_NOINLINE void node_through_bitmap(gcanvas *v, const gnode *n, gdlist *l, float w, float h, int depth)
 {
@@ -3724,7 +3935,7 @@ static MG_NOINLINE void node_through_bitmap(gcanvas *v, const gnode *n, gdlist *
     if (!b) return;
     t = cv_make(b);
     list_play(t, l, depth);
-    paint_unpack(n->layer_paint, &p);
+    paint_unpack(n->layer_paint, P_COUNT_MATRIX, &p);
     p.p.color = (p.p.color & 0x00FFFFFFu) | (u32)n->layer_alpha << 24;
     src[0] = src[1] = dst[0] = dst[1] = 0;
     src[2] = dst[2] = (float)b->w;
@@ -3740,6 +3951,17 @@ static MG_NOINLINE void node_through_bitmap(gcanvas *v, const gnode *n, gdlist *
     }
     cv_free(t);
     bm_free(b);
+}
+
+/* The same through a layer of the shell's, which it puts on by the paint. */
+static MG_NOINLINE void node_through_filter(gcanvas *v, const gnode *n, gdlist *l, const float *bounds, int depth)
+{
+    gpaint p;
+    if (!(bounds[2] > bounds[0]) || !(bounds[3] > bounds[1])) return;
+    paint_unpack(n->layer_paint, P_COUNT_MATRIX, &p);
+    p.p.color = (p.p.color & 0x00FFFFFFu) | (u32)n->layer_alpha << 24;
+    cv_save_layer(v, bounds, &p.p);
+    list_play(v, l, depth);
 }
 
 /*
@@ -3816,9 +4038,11 @@ static void node_play(gcanvas *v, gnode *live, int depth)
             if (n->clip[3] < bounds[3]) bounds[3] = n->clip[3];
         }
         if (filter >= 0) {
+            /* (Clipped before it: a filter can give transparent pixels a colour, and those outside are none of the node's.) */
             cv_clip_rect(v, bounds[0], bounds[1], bounds[2], bounds[3], MEGLER_GFX_CLIP_INTERSECT);
             if (flags & RN_CLIP_OUTLINE) node_clip_outline(v, n);
-            node_through_bitmap(v, n, l, w, h, depth);
+            if (G.save_layer_paint) node_through_filter(v, n, l, bounds, depth);
+            else node_through_bitmap(v, n, l, w, h, depth);
             while (v->depth > d0) cv_restore(v);
             dl_unref(l);
             free(outline_made);
@@ -4151,11 +4375,11 @@ static bool walk_state_op(wstate *s, const dl_head *h, const float *base)
     }
 }
 
-/* Whether what a layer's call draws changes all of its clip: a layer put on by another mode than SRC_OVER, or blurred. */
+/* Whether what a layer's call draws changes all of its clip: a layer put on by another mode than SRC_OVER, blurred, or through a colour filter. */
 static bool layer_all(const dl_head *h)
 {
     const dl_layer *o = (const dl_layer *)(const void *)h;
-    return o->blurred || o->blend != MEGLER_GFX_BLEND_SRC_OVER;
+    return o->blurred || o->blend != MEGLER_GFX_BLEND_SRC_OVER || o->filter_mode >= 0 || h->matrix;
 }
 
 static bool far_box(const float *r) { return r[0] <= -WALK_FAR / 2 || r[1] <= -WALK_FAR / 2 || r[2] >= WALK_FAR / 2 || r[3] >= WALK_FAR / 2; }
@@ -4761,18 +4985,18 @@ N(G_rnDefer)
  *   i  0 the RN_* flags; 1 the outline's kind: 0 none or empty, 1 a rectangle, 2 a path; 2 the alpha a layer is put
  *      on with, 0..255; 3 the path's fill rule (1 even-odd); 4 how many floats of the path count
  *
- * The path is the framework's operations (android.graphics.Path.ops), built here. The layer paint is Paint.mP, read for
- * its mode and colour filter (RN_LAYER_PAINT). A property that changes counts in the node's ver, for the frame walk; the
+ * The path is the framework's operations (android.graphics.Path.ops), built here. The layer paint is Paint.mP, a colour
+ * matrix after it, read for its mode and colour filter (RN_LAYER_PAINT). A property that changes counts in the node's ver, for the frame walk; the
  * same properties handed over again do not.
  */
 N(G_rnSet)
 {
     gnode *n = rn_of(c->args[0].j);
     const float *f = (const float *)elements(c->args[1].l, 'F', 20);
-    const i32 *k = (const i32 *)elements(c->args[2].l, 'I', 5), *paint = (const i32 *)elements(c->args[4].l, 'I', P_COUNT);
+    const i32 *k = (const i32 *)elements(c->args[2].l, 'I', 5), *given = (const i32 *)elements(c->args[4].l, 'I', P_COUNT);
     gpath p;
     float *path = NULL, *old_path, m[6], alpha, radius;
-    i32 path_n = 0, path_fill = 0, kind, flags, layer_alpha;
+    i32 path_n = 0, path_fill = 0, kind, flags, layer_alpha, paint[P_COUNT_MATRIX];
     bool changed;
     int i;
     if (!n || !f || !k) return;
@@ -4792,7 +5016,13 @@ N(G_rnSet)
     for (i = 0; i < 6; i++) m[i] = number(f[4 + i], i == 0 || i == 4 ? 1.0f : 0.0f);
     alpha = number(f[10], 1);
     radius = number(f[19], 0);
-    flags = paint ? k[0] : k[0] & ~RN_LAYER_PAINT;
+    flags = given ? k[0] : k[0] & ~RN_LAYER_PAINT;
+    memset(paint, 0, sizeof(paint));
+    if (given) {
+        const bool matrix = given[P_CFMODE] == CF_MATRIX;
+        memcpy(paint, given, sizeof(i32) * (matrix && length_of(c->args[4].l) >= P_COUNT_MATRIX ? P_COUNT_MATRIX : P_COUNT));
+        if (matrix && length_of(c->args[4].l) < P_COUNT_MATRIX) paint[P_CFMODE] = -1;
+    }
     layer_alpha = k[2] < 0 ? 0 : k[2] > 255 ? 255 : k[2];
     mg_lock_acquire(&g_lock);
     /* (What a flag leaves unused is not compared: the Java leaves the matrix's places as they were when the node has none.) */
@@ -4822,7 +5052,7 @@ N(G_rnSet)
     n->outline_path = path;
     n->outline_n = path_n;
     if (kind == 2) n->outline_fill = path_fill;
-    if (paint) memcpy(n->layer_paint, paint, sizeof(n->layer_paint));
+    if (given) memcpy(n->layer_paint, paint, sizeof(n->layer_paint));
     mg_lock_release(&g_lock);
     free(old_path);
 }
@@ -5890,6 +6120,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "bmOpaque", "(J)V", G_bmOpaque },
     { "megler/Gfx", "bmAddress", "(J)J", G_bmAddress },
     { "megler/Gfx", "bmDecode", "([BIII[IZ)J", G_bmDecode },
+    { "megler/Gfx", "bmDecodePart", "([BII[I)J", G_bmDecodePart },
     { "megler/Gfx", "bmCompress", "(JII)[B", G_bmCompress },
     { "megler/Gfx", "bmCopy", "(JIIII[FZ)J", G_bmCopy },
     { "megler/Gfx", "cvNew", "(J)J", G_cvNew },
@@ -5898,6 +6129,7 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "cvSaveLayer", "(JFFFFI)I", G_cvSaveLayer },
     { "megler/Gfx", "cvSaveLayerBlur", "(JFFFFIFFZ)I", G_cvSaveLayerBlur },
     { "megler/Gfx", "cvSaveLayerMode", "(JFFFFII)I", G_cvSaveLayerMode },
+    { "megler/Gfx", "cvSaveLayerPaint", "(JFFFF[I)I", G_cvSaveLayerPaint },
     { "megler/Gfx", "cvRestore", "(J)V", G_cvRestore },
     { "megler/Gfx", "cvRestoreTo", "(JI)V", G_cvRestoreTo },
     { "megler/Gfx", "cvSaveCount", "(J)I", G_cvSaveCount },

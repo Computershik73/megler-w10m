@@ -224,7 +224,8 @@ void poll(AppShell& shell) {
         // A flag that does something stands for the user's doing it: the screen saver's time starts again, and a saver that
         // is up goes first (ui-back's Back takes it away and does nothing more, as the phone's button). Those that only
         // look -- a picture of the window or of the app's, the saver itself, a probe -- leave it as it is.
-        const bool looks = flag.rfind(L"ui-shot-", 0) == 0 || flag.rfind(L"ui-frame-", 0) == 0 || flag.rfind(L"ui-saver", 0) == 0 ||
+        const bool looks = flag.rfind(L"ui-shot-", 0) == 0 || flag.rfind(L"ui-frame-", 0) == 0 || flag.rfind(L"ui-now-", 0) == 0 ||
+                           flag.rfind(L"ui-saver", 0) == 0 ||
                            flag.rfind(L"ui-dump-module-", 0) == 0 || flag == L"ui-probe-breakpoints" || flag.rfind(L"ui-stacks-", 0) == 0 ||
                            flag.rfind(L"ui-buttons-", 0) == 0;
         if (!looks) shell.flagActed(flag.rfind(L"ui-back-", 0) != 0, "the flag " + narrow(flag));
@@ -277,11 +278,12 @@ void poll(AppShell& shell) {
             char out[2048];
             megler_probe_breakpoints(out, sizeof(out));
             shellLog::write(std::string("ui: breakpoints: ") + out);
-        } else if (flag.rfind(L"ui-frame-", 0) == 0) {
+        } else if (flag.rfind(L"ui-frame-", 0) == 0 || flag.rfind(L"ui-now-", 0) == 0) {
             if (auto window = session::window()) {
                 window->requestScreenshot(platform::localStateDirectory() + L"\\shot-" + flag.substr(3) + L".bmp");
                 // It is written as the app shows its next picture, which a page where nothing moves has none of: drawn again for it.
-                megler_redraw();
+                // Not for ui-now: a picture drawn whole for the shot hides what one made of its changed parts left stale.
+                if (flag.rfind(L"ui-frame-", 0) == 0) megler_redraw();
             }
         } else if (flag.rfind(L"ui-tab-", 0) == 0) {
             const int tab = lastNumber(flag);

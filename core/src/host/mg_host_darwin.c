@@ -2057,6 +2057,7 @@ mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
 void mg_xfile_close(mg_xfile *f) { (void)f; }
 bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms) { (void)f; (void)at; (void)timeout_ms; return false; }
 void mg_xfile_give(mg_xfile *f, u64 at) { (void)f; (void)at; }
+void mg_xfile_cancel(mg_xfile *f) { (void)f; }
 void *mg_xfile_map(mg_xfile *f, size_t size) { (void)f; (void)size; return NULL; }
 void mg_xfile_unmap(void *at, size_t size) { (void)at; (void)size; }
 
@@ -2405,7 +2406,9 @@ struct mg_sock {
 static int g_watch_fd = -1;
 static pthread_once_t g_watch_once = PTHREAD_ONCE_INIT;
 static void (*volatile g_sock_notify)(void);
+static void (*volatile g_sock_notify_one)(const mg_sock *);
 void mg_sock_set_notify(void (*changed)(void)) { g_sock_notify = changed; }
+void mg_sock_set_notify_one(void (*changed)(const mg_sock *s)) { g_sock_notify_one = changed; }
 
 static void watch_body(void *arg)
 {
@@ -2421,7 +2424,10 @@ static void watch_body(void *arg)
             mg_err("host: the wait on the sockets failed (errno %d): nobody waiting on a socket is told of a change any more", errno);
             return;
         }
-        if (n > 0 && g_sock_notify) g_sock_notify();
+        if (n > 0) {
+            if (g_sock_notify_one) g_sock_notify_one(NULL);
+            else if (g_sock_notify) g_sock_notify();
+        }
     }
 }
 

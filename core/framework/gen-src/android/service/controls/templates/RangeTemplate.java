@@ -4,7 +4,7 @@ package android.service.controls.templates;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class RangeTemplate extends android.service.controls.templates.ControlTemplate {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public RangeTemplate(java.lang.String p0, float p1, float p2, float p3, float p4, java.lang.CharSequence p5) { super(); }
+    public RangeTemplate(java.lang.String p0, float p1, float p2, float p3, float p4, java.lang.CharSequence p5) { super(); meglerProps.put("MinValue", Float.valueOf(p1)); meglerProps.put("MaxValue", Float.valueOf(p2)); meglerProps.put("CurrentValue", Float.valueOf(p3)); meglerProps.put("StepValue", Float.valueOf(p4)); meglerProps.put("FormatString", p5); }
     public float getCurrentValue() { return (meglerProps.get("CurrentValue") instanceof Float ? (Float) meglerProps.get("CurrentValue") : 0f); }
     public java.lang.CharSequence getFormatString() { return (java.lang.CharSequence) meglerProps.get("FormatString"); }
     public float getMaxValue() { return (meglerProps.get("MaxValue") instanceof Float ? (Float) meglerProps.get("MaxValue") : 0f); }

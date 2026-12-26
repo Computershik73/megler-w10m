@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- States.java: green for on, blue for off, and res/drawable/moving.xml between them, there and back; red for pressed, which has
+     no id and so no transition. -->
+<animated-selector xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:state_pressed="true"><shape><solid android:color="#ffff0000" /></shape></item>
+    <item android:id="@+id/switched_on" android:state_checked="true"><shape><solid android:color="#ff00ff00" /></shape></item>
+    <item android:id="@+id/switched_off"><shape><solid android:color="#ff0000ff" /></shape></item>
+    <transition android:fromId="@id/switched_off" android:toId="@id/switched_on" android:drawable="@drawable/moving" android:reversible="true" />
+</animated-selector>

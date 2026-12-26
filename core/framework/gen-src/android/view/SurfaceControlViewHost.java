@@ -35,7 +35,13 @@ public class SurfaceControlViewHost {
         public boolean isFocusable() { return (meglerProps.get("Focusable") instanceof Boolean ? (Boolean) meglerProps.get("Focusable") : false); }
         LayoutParams() { this((int) 0, (int) 0, (boolean) false); }
     }
-    public static abstract class SurfacePackage implements android.os.Parcelable {
-        protected SurfacePackage() {}
+    // (Written by hand: the generator left out the members of a class with no constructor of its own. There is no compositor to
+    // give one's surface to another process: none is ever made here.)
+    public static final class SurfacePackage implements android.os.Parcelable {
+        public static final android.os.Parcelable.Creator<SurfacePackage> CREATOR = megler.Parcels.kept(SurfacePackage.class);
+        SurfacePackage() {}
+        public int describeContents() { return 0; }
+        public void writeToParcel(android.os.Parcel out, int flags) { megler.Parcels.write(out, this); }
+        public void release() {}
     }
 }

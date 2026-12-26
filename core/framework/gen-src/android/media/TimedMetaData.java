@@ -4,7 +4,7 @@ package android.media;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class TimedMetaData {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public TimedMetaData(long p0, byte[] p1) {}
+    public TimedMetaData(long p0, byte[] p1) { meglerProps.put("MetaData", p1); }
     public byte[] getMetaData() { return (byte[]) meglerProps.get("MetaData"); }
     public long getTimestamp() { return (meglerProps.get("Timestamp") instanceof Long ? (Long) meglerProps.get("Timestamp") : 0L); }
     TimedMetaData() { this((long) 0L, (byte[]) null); }

@@ -5606,6 +5606,7 @@ void mg_file_unlock(mg_file *f, u64 offset, u64 length)
 struct mg_xfile {
     HANDLE h;
     HANDLE ev;
+    volatile LONG cancelled;   /* mg_xfile_cancel */
 };
 
 mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
@@ -5632,6 +5633,7 @@ mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
         return NULL;
     }
     f = (mg_xfile *)mg_alloc(sizeof(*f));
+    f->cancelled = 0;
     f->h = h;
     f->ev = CreateEventExW(NULL, NULL, CREATE_EVENT_MANUAL_RESET, EVENT_ALL_ACCESS);
     if (!f->ev) {
@@ -5663,6 +5665,8 @@ bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms)
     ResetEvent(f->ev);
     if (LockFileEx(f->h, LOCKFILE_EXCLUSIVE_LOCK | (timeout_ms ? 0 : LOCKFILE_FAIL_IMMEDIATELY), 0, 1, 0, &o)) return true;
     if (GetLastError() != ERROR_IO_PENDING) return false;
+    /* (Cancelled before this wait was there to be cancelled: mg_xfile_cancel, which says so first, did not find it.) */
+    if (InterlockedCompareExchange(&f->cancelled, 0, 0)) CancelIoEx(f->h, &o);
     if (WaitForSingleObjectEx(f->ev, timeout_ms == MG_XFILE_FOREVER ? INFINITE : timeout_ms, FALSE) != WAIT_OBJECT_0) {
         /* (Cancelled, or granted as it was cancelled: which, the result says.) */
         CancelIoEx(f->h, &o);
@@ -5678,6 +5682,12 @@ void mg_xfile_give(mg_xfile *f, u64 at)
     o.Offset = (DWORD)at;
     o.OffsetHigh = (DWORD)(at >> 32);
     UnlockFileEx(f->h, 0, 1, 0, &o);
+}
+
+void mg_xfile_cancel(mg_xfile *f)
+{
+    InterlockedExchange(&f->cancelled, 1);
+    CancelIoEx(f->h, NULL);
 }
 
 void *mg_xfile_map(mg_xfile *f, size_t size)
@@ -6711,7 +6721,9 @@ struct mg_sock {
 };
 
 static void (*volatile g_sock_notify)(void);
+static void (*volatile g_sock_notify_one)(const mg_sock *);
 void mg_sock_set_notify(void (*changed)(void)) { g_sock_notify = changed; }
+void mg_sock_set_notify_one(void (*changed)(const mg_sock *s)) { g_sock_notify_one = changed; }
 
 static bool wsa_start(void)
 {
@@ -6822,6 +6834,7 @@ static VOID CALLBACK sock_event(PTP_CALLBACK_INSTANCE instance, PVOID context, P
 {
     mg_sock *k = (mg_sock *)context;
     void (*notify)(void) = g_sock_notify;
+    void (*notify_one)(const mg_sock *) = g_sock_notify_one;
     WSANETWORKEVENTS ne;
     (void)instance;
     (void)result;
@@ -6847,7 +6860,8 @@ static VOID CALLBACK sock_event(PTP_CALLBACK_INSTANCE instance, PVOID context, P
     } else {
         WSAResetEvent(k->ev);
     }
-    if (notify) notify();
+    if (notify_one) notify_one(k);
+    else if (notify) notify();
     if (!k->closing) SetThreadpoolWait(wait, k->ev, NULL);
 }
 
@@ -6966,7 +6980,12 @@ static VOID CALLBACK ping_work(PTP_CALLBACK_INSTANCE instance, PVOID context, PT
         InterlockedExchange(&p->ready, 1);
     }
     InterlockedExchange(&p->busy, 0);
-    if (ok && g_sock_notify) g_sock_notify();
+    if (ok) {
+        void (*notify_one)(const mg_sock *) = g_sock_notify_one;
+        void (*notify)(void) = g_sock_notify;
+        if (notify_one) notify_one(k);
+        else if (notify) notify();
+    }
 }
 
 static mg_sock *ping_open(int family, int type, int *err)

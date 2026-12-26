@@ -122,6 +122,10 @@ public class AdaptiveIconDrawable extends Drawable implements Drawable.Callback 
         if (mBackground != null) mBackground.setColorFilter(f);
         if (mForeground != null) mForeground.setColorFilter(f);
     }
+    @Override public void setTintBlendMode(android.graphics.BlendMode m) {
+        if (mBackground != null) mBackground.setTintBlendMode(m);
+        if (mForeground != null) mForeground.setTintBlendMode(m);
+    }
     @Override public void setTintList(android.content.res.ColorStateList t) {
         if (mBackground != null) mBackground.setTintList(t);
         if (mForeground != null) mForeground.setTintList(t);

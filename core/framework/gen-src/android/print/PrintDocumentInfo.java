@@ -19,7 +19,7 @@ public final class PrintDocumentInfo implements android.os.Parcelable {
     protected PrintDocumentInfo() {}
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(java.lang.String p0) {}
+        public Builder(java.lang.String p0) { meglerProps.put("Name", p0); }
         public android.print.PrintDocumentInfo build() { android.print.PrintDocumentInfo x = new android.print.PrintDocumentInfo(); x.meglerProps.putAll(meglerProps); return x; }
         public android.print.PrintDocumentInfo.Builder setContentType(int p0) { meglerProps.put("ContentType", Integer.valueOf(p0)); return this; }
         public android.print.PrintDocumentInfo.Builder setPageCount(int p0) { meglerProps.put("PageCount", Integer.valueOf(p0)); return this; }

@@ -278,7 +278,12 @@ libcore's jars in `framework/art`). What it took:
   `MEGLER:` and made anew by each run, on the files as they were fetched), for what Megler's runtime does when it resolves a
   member:
   - **java.nio's covariant returns** (`ByteBuffer.position(I)Ljava/nio/ByteBuffer;` is Buffer's): codecs and DRM in
-    the data test;
+    the data test. The verifier takes what such a call gives by the call, not by Buffer's method (`covariantreturn`, since
+    2026-12-24): until then a class whose next call is made on it (`position(4).slice()`), or that returns or keeps it as a
+    ByteBuffer, was refused whole as the app ran (`VerifyError`: "'this' argument 'Reference: java.nio.Buffer' not instance
+    of 'Reference: java.nio.ByteBuffer'"). In 0.1.0.953 to 0.1.0.980 that ended every Chrome and Edge at its start (their
+    message readers; reports 299, 306, 307, 311, 317, 323, 330 and 331). Step `later-buffers` of the data test, compiled
+    against Android 14's signatures (`src-later`, tools/build-test-app.sh);
   - **megler.members** (core/framework-overlay/megler/members): a *static* method or static field a boot class lacks
     is that class's, for app code (ICU's `ListFormatter.getInstance(Locale, Type, Width)`, `MeasureUnit.PERCENT`);
   - **Class.forName from the framework finds the app's classes** (`MeglerSetAppLoader`, told the app's loader by
@@ -352,11 +357,18 @@ the harness pairs them), phoenix's four runs (23, 22, 21, 22) and webview 85 (AO
 (its thread-start timings, its shared DEX files and the DEX files it inflates, its stuck-thread reports, its API-stub
 lines, and its one namespace in which a `DexFile.loadDex` file's classes are any loader's, which on Android and on ART
 they are not) and demos' 2 of 169 (its interpreter's share in the processor profile). gmem is no app of the harness's.
+Since 2026-12-24 the data run asks each machine for what that machine does, and nothing of it fails on ART (858 checks on
+2026-12-25); demos' two are left.
 
 What it took, beyond the steps above:
 - **Megler's framework is the system class loader's under ART**, not the boot class path's: what Megler keyed on "the boot
   loader" takes the system loader as the platform's too: the `megler.members` fallbacks (`MeglerIsPlatform`), and ART's
   `VMStack.getClosestUserClassLoader` (the process of the code asking, `megler.Processes.current`, `code_scope`).
+  And a class that an app loads with the boot class loader (`new DexFile(its APK).loadClass(name, null)`, as Facebook's
+  apps load helpers of theirs to be let call hidden members) finds the framework's classes through the system loader
+  (`MeglerFrameworkForBootLoaded` in `ClassLinker::DoResolveType`); the app's own it does not, as on Android.
+  The app's processes share ART's boot class table: what such a class came from (its file's `DexCache`) is visited again
+  in a collection's pause (`strongrootsnew`), as nothing logs it and the second process's belongs to the table alone.
 - **`System.exit` in one of the app's other processes ends that process alone** (`Runtime.nativeExit` under ART,
   `megler.Processes.exiting`), and **an uncaught exception ends the process of the code it came from**, read from ART's
   backtrace (`MeglerThrowableLoader`, `Native.thrownInService`).

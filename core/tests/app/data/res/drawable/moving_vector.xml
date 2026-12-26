@@ -1,0 +1,17 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vectors.java: what res/drawable/moving.xml moves. -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android"
+    android:width="100px"
+    android:height="60px"
+    android:viewportWidth="100"
+    android:viewportHeight="60"
+    android:name="whole">
+    <group android:name="mover"><path android:fillColor="#ffff0000" android:pathData="M0,0h10v10h-10z" /></group>
+    <path android:name="line" android:strokeColor="#ff0000ff" android:strokeWidth="4" android:pathData="M0,15H100" />
+    <path android:name="tone" android:fillColor="#ff00ff00" android:pathData="M0,20h100v10h-100z" />
+    <path android:name="shape" android:fillColor="#ff0000ff" android:pathData="M0,40h10v10h-10z" />
+    <group>
+        <clip-path android:name="hole" android:pathData="M0,50h100v10h-100z" />
+        <path android:fillColor="#ff0000ff" android:pathData="M0,50h100v10h-100z" />
+    </group>
+</vector>

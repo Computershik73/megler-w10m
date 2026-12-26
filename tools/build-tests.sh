@@ -208,7 +208,9 @@
 # `pickers`, the intents of Android's documents UI, photo picker and camera app
 # answered by a stand-in for the shell's picker and camera (mg_java_tests.c,
 # system_pick): the results, the picked files' provider and the package
-# manager's answers. And `playclient` and `playstore`, Play Feature Delivery
+# manager's answers. And `actions`, the toolbars of what is selected (action
+# modes), a list that chooses several rows and menus that change. And
+# `playclient` and `playstore`, Play Feature Delivery
 # (docs/PLAY-FEATURE-DELIVERY.md): an app that asks the Play Store for a
 # feature module as Play Core does, and a stand-in for the Play Store, run in
 # turn over one data folder as a phone's two processes have a folder in common
@@ -521,7 +523,7 @@ if [ "$MODE" = arm ]; then
         step "$Q --java $app $WB/$app.apk $WB/java-data-$data $WB/android-root $*"
       }
       PICS="'$WROOT/build/java-pictures'"
-      for app in hello demos natives crash gc gl screen bluetooth nfc wifi pickers; do
+      for app in hello demos natives crash gc gl screen bluetooth nfc wifi pickers actions; do
         if [ ! -f "$ROOT/build/guest/java/$app.apk" ]; then
           echo "(the Java test app $app is not run: build/guest/java/$app.apk was not built -- its native library needs the NDK, see tools/build-test-app.sh)"
           continue

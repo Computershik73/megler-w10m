@@ -23,14 +23,17 @@ public class FarService extends Service {
         return new Binder();
     }
 
-    /* Started with "throw": a thread of its process's throws to its end, which ends that process, as on Android (Shown). */
+    /* Started with "throw": a thread of its process's throws to its end, which ends that process, as on Android (Shown). With
+       "show": an activity of the other process, given an object of the app's own class (Seen). */
     @Override
     public int onStartCommand(Intent i, int flags, int id) {
         if (i != null && i.getBooleanExtra("throw", false)) {
             final String process = android.app.Application.getProcessName();
+            App.kept("far-service");
             Log.i("ProcsTest", "far-service throws on a thread in " + process);
             new Thread(() -> { throw new IllegalStateException("procs: a thread of " + process + " throws on purpose"); }, "Thrower").start();
         }
+        if (i != null && i.getBooleanExtra("show", false)) Seen.show(this, Seen.Near.class);
         return START_NOT_STICKY;
     }
 }

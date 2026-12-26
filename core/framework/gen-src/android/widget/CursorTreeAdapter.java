@@ -4,8 +4,8 @@ package android.widget;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public abstract class CursorTreeAdapter extends android.widget.BaseExpandableListAdapter implements android.widget.Filterable, android.widget.CursorFilter.CursorFilterClient {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public CursorTreeAdapter(android.database.Cursor p0, android.content.Context p1) { super(); }
-    public CursorTreeAdapter(android.database.Cursor p0, android.content.Context p1, boolean p2) { super(); }
+    public CursorTreeAdapter(android.database.Cursor p0, android.content.Context p1) { super(); meglerProps.put("Cursor", p0); }
+    public CursorTreeAdapter(android.database.Cursor p0, android.content.Context p1, boolean p2) { super(); meglerProps.put("Cursor", p0); }
     protected abstract void bindChildView(android.view.View p0, android.content.Context p1, android.database.Cursor p2, boolean p3);
     protected abstract void bindGroupView(android.view.View p0, android.content.Context p1, android.database.Cursor p2, boolean p3);
     public void changeCursor(android.database.Cursor p0) {}

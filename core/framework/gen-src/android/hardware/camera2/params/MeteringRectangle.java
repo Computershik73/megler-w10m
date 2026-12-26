@@ -7,9 +7,9 @@ public final class MeteringRectangle {
     public static final int METERING_WEIGHT_DONT_CARE = 0;
     public static final int METERING_WEIGHT_MAX = 1000;
     public static int METERING_WEIGHT_MIN;
-    public MeteringRectangle(int p0, int p1, int p2, int p3, int p4) {}
-    public MeteringRectangle(android.graphics.Point p0, android.util.Size p1, int p2) {}
-    public MeteringRectangle(android.graphics.Rect p0, int p1) {}
+    public MeteringRectangle(int p0, int p1, int p2, int p3, int p4) { meglerProps.put("X", Integer.valueOf(p0)); meglerProps.put("Y", Integer.valueOf(p1)); meglerProps.put("Width", Integer.valueOf(p2)); meglerProps.put("Height", Integer.valueOf(p3)); meglerProps.put("MeteringWeight", Integer.valueOf(p4)); }
+    public MeteringRectangle(android.graphics.Point p0, android.util.Size p1, int p2) { meglerProps.put("MeteringWeight", Integer.valueOf(p2)); }
+    public MeteringRectangle(android.graphics.Rect p0, int p1) { meglerProps.put("Rect", p0); meglerProps.put("MeteringWeight", Integer.valueOf(p1)); }
     public boolean equals(android.hardware.camera2.params.MeteringRectangle p0) { return false; }
     public int getHeight() { return (meglerProps.get("Height") instanceof Integer ? (Integer) meglerProps.get("Height") : 0); }
     public int getMeteringWeight() { return (meglerProps.get("MeteringWeight") instanceof Integer ? (Integer) meglerProps.get("MeteringWeight") : 0); }

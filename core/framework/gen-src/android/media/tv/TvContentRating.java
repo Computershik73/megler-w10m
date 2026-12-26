@@ -5,7 +5,7 @@ package android.media.tv;
 public final class TvContentRating {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static android.media.tv.TvContentRating UNRATED;
-    public static android.media.tv.TvContentRating createRating(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.lang.String[] p3) { return new TvContentRating(); }
+    public static android.media.tv.TvContentRating createRating(java.lang.String p0, java.lang.String p1, java.lang.String p2, java.lang.String[] p3) { TvContentRating x = new TvContentRating(); x.meglerProps.put("Domain", p0); x.meglerProps.put("RatingSystem", p1); return x; }
     public static android.media.tv.TvContentRating unflattenFromString(java.lang.String p0) { return new TvContentRating(); }
     public boolean contains(android.media.tv.TvContentRating p0) { return false; }
     public java.lang.String flattenToString() { return null; }

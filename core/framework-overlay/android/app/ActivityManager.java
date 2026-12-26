@@ -22,6 +22,8 @@
 // And the process running with this pid (getRunningAppProcesses, getMyMemoryState) is named as Application.getProcessName
 // names it to the code that asks (megler.Processes.current): the app's own scope is the process of the activity it was
 // started for, the Google app's ":googleapp", where it was the package's always.
+// And how important a process is (RunningAppProcessInfo.importance, getUidImportance, getPackageImportance, and the listeners
+// of a uid's) is megler.Importance's: in front only while the app may be seen. The original's was in front always.
 package android.app;
 public class ActivityManager {
     /** The activity manager's hidden interface: for an app of the platform's own, megler.PlatformInterfaces' (the phone's one
@@ -225,10 +227,13 @@ public class ActivityManager {
     public boolean isLowRamDevice() { return false; }
     public static boolean isRunningInTestHarness() { return false; }
     public static boolean isUserAMonkey() { return false; }
-    public static void getMyMemoryState(RunningAppProcessInfo out) { out.importance = RunningAppProcessInfo.IMPORTANCE_FOREGROUND; out.processName = megler.Processes.current(); out.pid = android.os.Process.myPid(); }
+    public static void getMyMemoryState(RunningAppProcessInfo out) { out.importance = megler.Importance.mine(); out.processName = megler.Processes.current(); out.pid = android.os.Process.myPid(); out.uid = android.os.Process.myUid(); }
     public java.util.List<RunningAppProcessInfo> getRunningAppProcesses() {
         java.util.ArrayList<RunningAppProcessInfo> l = new java.util.ArrayList<>();
-        l.add(new RunningAppProcessInfo(megler.Processes.current(), android.os.Process.myPid(), new String[] { megler.Native.packageName() }));
+        RunningAppProcessInfo mine = new RunningAppProcessInfo(megler.Processes.current(), android.os.Process.myPid(), new String[] { megler.Native.packageName() });
+        mine.uid = android.os.Process.myUid();
+        mine.importance = megler.Importance.mine();
+        l.add(mine);
         // The apps whose requests for feature modules the Play Store is working on (megler.PlaySplits): they asked from the
         // front, where its service looks for them, and are behind only because the phone shows one app. (Their processes
         // are other ones of Windows: no pid of this one's kind.)
@@ -239,8 +244,16 @@ public class ActivityManager {
             if (a != null) info.uid = a.uid;
             l.add(info);
         }
+        // The apps this process serves over channels (Google Play services' own process: megler.Peers).
+        l.addAll(megler.Peers.running());
         return l;
     }
+    /* What a process of that uid, or package, is to the system; and a listener told as a uid's passes the cut point (megler.Importance). */
+    public int getUidImportance(int uid) { return megler.Importance.ofUid(uid); }
+    public int getPackageImportance(String pkg) { return megler.Importance.ofPackage(pkg); }
+    public void addOnUidImportanceListener(OnUidImportanceListener l, int cutpoint) { megler.Importance.listen(l, cutpoint, null); }
+    public void addOnUidImportanceListener(OnUidImportanceListener l, int cutpoint, int[] uids) { megler.Importance.listen(l, cutpoint, uids); }
+    public void removeOnUidImportanceListener(OnUidImportanceListener l) { megler.Importance.unlisten(l); }
     public java.util.List<RunningTaskInfo> getRunningTasks(int max) { return new java.util.ArrayList<>(); }
     public java.util.List<AppTask> getAppTasks() { java.util.ArrayList<AppTask> l = new java.util.ArrayList<>(); l.add(new AppTask()); return l; }
     public java.util.List<RunningServiceInfo> getRunningServices(int max) { return new java.util.ArrayList<>(); }
@@ -461,8 +474,6 @@ public class ActivityManager {
     public static int staticGetMemoryClass() { return 0; }
     public int addAppTask(android.app.Activity p0, android.content.Intent p1, android.app.ActivityManager.TaskDescription p2, android.graphics.Bitmap p3) { return 0; }
     public void addApplicationStartInfoCompletionListener(java.util.concurrent.Executor p0, java.util.function.Consumer p1) {}
-    public void addOnUidImportanceListener(android.app.ActivityManager.OnUidImportanceListener p0, int p1) {}
-    public void addOnUidImportanceListener(android.app.ActivityManager.OnUidImportanceListener p0, int p1, int[] p2) {}
     public void addStartInfoTimestamp(int p0, long p1) {}
     public void alwaysShowUnsupportedCompileSdkWarning(android.content.ComponentName p0) {}
     public void appNotResponding(java.lang.String p0) {}
@@ -482,7 +493,6 @@ public class ActivityManager {
     public int getFrontActivityScreenCompatMode() { return (megler.Fill.get(meglerFill, "FrontActivityScreenCompatMode") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FrontActivityScreenCompatMode") : 0); }
     public java.util.List getHistoricalProcessStartReasons(int p0) { return new java.util.ArrayList(); }
     public boolean getPackageAskScreenCompat(java.lang.String p0) { return false; }
-    public int getPackageImportance(java.lang.String p0) { return 0; }
     public int getPackageScreenCompatMode(java.lang.String p0) { return 0; }
     public java.util.List getProcessesInErrorState() { return new java.util.ArrayList(); }
     public java.util.List getRecentTasks(int p0, int p1) { return new java.util.ArrayList(); }
@@ -494,7 +504,6 @@ public class ActivityManager {
     public java.lang.String getSwitchingToUserMessage(int p0) { return null; }
     public long getTotalRam() { return 0L; }
     public int[] getUidFrozenState(int[] p0) { return null; }
-    public int getUidImportance(int p0) { return 0; }
     public int getUidProcessCapabilities(int p0) { return 0; }
     public int getUidProcessState(int p0) { return 0; }
     public void holdLock(android.os.IBinder p0, int p1) {}
@@ -515,7 +524,6 @@ public class ActivityManager {
     public void notifySystemPropertiesChanged() {}
     public void registerUidFrozenStateChangedCallback(java.util.concurrent.Executor p0, android.app.ActivityManager.UidFrozenStateChangedCallback p1) {}
     public void removeApplicationStartInfoCompletionListener(java.util.function.Consumer p0) {}
-    public void removeOnUidImportanceListener(android.app.ActivityManager.OnUidImportanceListener p0) {}
     public void resetAppErrors() {}
     public void restartPackage(java.lang.String p0) {}
     public void scheduleApplicationInfoChanged(java.util.List p0, int p1) {}

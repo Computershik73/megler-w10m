@@ -1810,6 +1810,12 @@ static MEGLER_CB int system_permission(void *user, const char *group, bool ask)
         /* (Every other app is let have what it asks for; what was asked of the user is noted all the same: gms-host's Google
            Location Accuracy, which no app has an answer kept for until the user is asked.) */
         if (!strcmp(group, "location_accuracy") && !ask) return MEGLER_PERMISSION_UNDECIDED;
+        /* MG_JAVA_ASK: a group the user has not been asked about yet, and allows once asked (tools/gms-process-apps.sh). */
+        {
+            static volatile bool asked;
+            const char *undecided = getenv("MG_JAVA_ASK");
+            if (undecided && !strcmp(undecided, group) && !(asked |= ask)) return MEGLER_PERMISSION_UNDECIDED;
+        }
         if (ask) {
             size_t n = strlen(g_permissions_asked);
             snprintf(g_permissions_asked + n, sizeof(g_permissions_asked) - n, "%s;", group);
@@ -1871,18 +1877,37 @@ static MEGLER_CB bool system_launch(void *user, const char *package, const char 
  * megler_system_host.background_app: the Play Store started out of sight for the licensing client (megler.PlayLicensing) or
  * Play Feature Delivery's (megler.PlaySplits), heard as "background=<package>/<request>;" and its end as
  * "background-end=<package>/<request>;"; the start open, but refused in the licensing client's run `refused` (Windows could
- * not start the Play Store's package), and lost 20 s after it in the feature client's runs with no Play Store to take it.
+ * not start the Play Store's package), and lost 20 s after it in the feature client's runs with no Play Store to take it. An app
+ * run by --java app with MG_JAVA_BACKGROUND=refused is told that whatever it started did not take its request
+ * (tools/gms-process-apps.sh gone); and with MG_JAVA_BACKGROUND=<folder> a script plays Windows' part (asleep): "state" in it
+ * says how the start stands (MEGLER_BACKGROUND_...), and "start" is written with the request at each start.
  */
 static u64 g_background_at;
+static int background_by_script(const char *folder, const char *request, int what)
+{
+    char path[420], said[16] = "";
+    FILE *f;
+    snprintf(path, sizeof(path), "%s/%s", folder, what == MEGLER_BACKGROUND_START ? "start" : "state");
+    if (what == MEGLER_BACKGROUND_END) return 0;
+    f = fopen(path, what == MEGLER_BACKGROUND_START ? "w" : "r");
+    if (!f) return 0;
+    if (what == MEGLER_BACKGROUND_START) fputs(request, f);
+    else if (!fgets(said, sizeof(said), f)) said[0] = 0;
+    fclose(f);
+    return what == MEGLER_BACKGROUND_START ? 1 : atoi(said);
+}
 static MEGLER_CB int system_background(void *user, const char *package, const char *request, int what)
 {
     char t[420];
+    const char *by = getenv("MG_JAVA_BACKGROUND");
     (void)user;
+    if (by && strchr(by, '/')) return background_by_script(by, request, what);
     if (what == MEGLER_BACKGROUND_STATE) {
         /* (Play Feature Delivery's runs with no Play Store to take the request, 1 and 4: Windows could not start it, as an
            OpenAsync says that waited for a process it could not start -- here 20 s after the start.) */
         if (g_play_client && (g_play_phase == 1 || g_play_phase == 4))
             return mg_time_monotonic_ns() - g_background_at < 20000000000ull ? MEGLER_BACKGROUND_OPENING : MEGLER_BACKGROUND_FAILED;
+        if (by && !strcmp(by, "refused")) return MEGLER_BACKGROUND_FAILED;
         return MEGLER_BACKGROUND_OPEN;
     }
     if (what == MEGLER_BACKGROUND_START) g_background_at = mg_time_monotonic_ns();
@@ -5776,7 +5801,8 @@ static void app_results(int *at)
     expect_line("I/DataTest: app-results answered request=77 result=-1 authAccount=someone@example.com n=7 skipped=true", at, 30);
     /*
      * Then Android's Settings screens that Megler has (megler.SystemScreens), which the app opens: its own info (Force stop,
-     * Clear storage), which Back closes; then the accounts of a type it names, none, which Back closes too.
+     * Clear storage), which Back closes; then the accounts of a type it names, none, and the files received over Bluetooth, none,
+     * which Back closes too.
      */
     expect_line("D/Megler: launch megler.SystemScreens$AppInfo", at, 30);
     settle();
@@ -5789,6 +5815,26 @@ static void app_results(int *at)
     megler_key(4, true);
     megler_key(4, false);
     expect_line("D/Megler: finish megler.SystemScreens$Accounts", at, 30);
+    expect_line("D/Megler: launch megler.SystemScreens$BluetoothFiles", at, 30);
+    settle();
+    megler_key(4, true);
+    megler_key(4, false);
+    expect_line("D/Megler: finish megler.SystemScreens$BluetoothFiles", at, 30);
+}
+
+/*
+ * How important the app is to the system, as it asks it of itself (megler.Importance; its Main.Sight): in front, then its window
+ * hidden, there with a service started, in the foreground and stopped, and shown again.
+ */
+static void importance_out_of_sight(int *at)
+{
+    megler_start_activity("megler.test.data.Main$Sight");
+    expect_line("I/DataTest: importance out of sight now", at, 30);
+    megler_set_paused(true);
+    expect_line("I/DataTest: importance in front now", at, 60);
+    megler_set_paused(false);
+    expect_line("I/DataTest: importance ok: 100 400 300 125 300 400 100;", at, 60);
+    expect_line("D/Megler: finish megler.test.data.Main$Sight", at, 30);
 }
 
 static int run_data(void)
@@ -5844,7 +5890,8 @@ static int run_data(void)
                                             ActivityManager describes it. And registerReceiver's other forms through a ContextWrapper. And a
                                             ViewGroup made without its constructor calling an overridable setWillNotDraw. And an EditText's
                                             cursor and selection handles. And ParcelFileDescriptor's dup, detachFd and adoptFd, its pipe and socket pair, and one
-                                            through a Parcel (writeToParcel and CREATOR), as an AIDL stub passes it. And a theme
+                                            through a Parcel (writeToParcel and CREATOR), as an AIDL stub passes it; the
+                                            descriptors of a parcel nobody read, closed with it; and a CursorWindow's rows. And a theme
                                             attribute that names itself. And MessageQueue.next(), and the app's storage statistics. And a
                                             broadcast that names its receiver, which reaches that receiver alone. And a service stopped from
                                             another thread, destroyed on the main thread, a PendingIntent's creator, and a receiver registered with a
@@ -5854,8 +5901,8 @@ static int run_data(void)
                                             custom action, as PlaybackStateCompat makes it, and a RemoteUserInfo, as AndroidX Media
                                             makes one. And a proxy of an interface of 600 methods. And sound from Java: an
                                             AudioTrack written to, a MediaPlayer of a WAV and of an Ogg Vorbis asset, a SoundPool. */
-                                         "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "pfd-pipe",
-                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "animation-listener", "animation-set", "animation-end", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
+                                         "xml", "asset-fd", "tasks", "wrapper-receiver", "viewgroup-flag", "text-drawables", "pfd-dup", "pfd-detach-stream", "pfd-parcel", "parcel-descriptors", "cursor-window-parcel", "bitmap-heap-buffer", "notification-parcel", "pfd-pipe",
+                                         "theme-selfref", "dialog-panel", "queue-next", "storage-stats", "storage-use", "storage-use-other", "storage-use-sizes", "storage-use-external", "storage-clear-now", "broadcast-explicit", "service-stop-thread", "bound-service-lifetime", "service-bindings", "start-ids", "process-scope", "job-scheduler", "job-content-trigger", "downloads", "download-resume", "xml-transformer", "download-manager", "rollback-service", "role-manager", "art-manager", "progress-subclass", "telephony", "microphone", "biometric", "lock-screens", "provider-process", "base64-android", "manage-storage", "ordered-broadcast", "hardware-accelerated", "descendant-invalidated", "invalidate-override", "invalidate-in-constructor", "image-matrix-before-layout", "delegate-last-scope", "own-first-scope", "asset-manager-manifest", "big-asset", "file-available", "path-iterator", "mutable-context", "exec", "crc32c", "class-value", "nine-patch-constructors", "subscription-ids", "filter-categories", "intent-categories", "resolved-filter", "broadcast-identity", "arrays-ranges", "collection-factories", "unmodifiable-collectors", "objects-java9", "motion-event-obtain", "key-event-api", "input-devices", "thread-stack", "thread-priority-of", "icu-number", "icu-new-units", "audio-route", "expand-template", "list-fragment", "fragment-saved-state", "stub-said", "handler-thread", "thread-starts", "managed-dialog", "input-format", "dialog-of-stopped", "focus-window-added", "zoom-buttons", "zip-path-validator", "list-row-click", "list-drag", "animation-listener", "animation-set", "animation-end", "animation-frames", "animation-removed", "row-out", "page-out", "wait-interrupt", "looper-interrupt", "circular-reveal", "animatorset-null-child", "animator-values", "time-animator-end", "detached-animator", "animator-listener", "animator-not-animation", "observer-merged", "popup-measured-attached", "popup-on-screen", "popup-dropdown-fill", "theme-wrapper-assets", "dialog-fragment-view", "window-token", "task-stack-builder", "drawable-container-children", "canvas-draw-mesh", "accessibility-actions", "observer-tree", "typeface-descriptor", "typeface-path", "device-provisioned", "global-switches", "users", "app-restrictions", "start-asked", "pending-intent-creator", "pending-intent-flags", "pending-intent-options", "alarm-replace-cancel", "alarm-listeners", "wake-lock", "cell-info-update", "messenger-forwarded", "insets-builder", "insets-consumed", "insets-siblings", "broadcast-handler", "broadcast-unregistered", "prefs-spaced-key", "prefs-null-key", "account-removed", "sync", "google-signed-out", "package-installer", "batch-operations", "wifi", "media-metadata", "playback-state", "remote-user-info", "media-key-controller", "container-state", "context-params", "theme-accent", "system-colors", "system-colors-v31", "phone-apps", "phone-apps-source", "package-parser", "phone-apps-activities", "phone-apps-signatures", "check-signatures", "install-intent", "install-session", "install-splits", "install-provider", "install-kept", "install-preapproval", "bitmap-bytes", "bitmap-reuse", "file-read-only", "file-execute", "file-times", "gl-debug-helper", "resources-array-override", "handler-looper", "link-properties", "custom-tabs", "app-dir-database", "nsd", "component-state", "disabled-activities", "adaptive-icon", "idle-handler", "uri-builder", "documents-contract", "resources-manager", "documents-provider", "package-service", "url-query-sanitizer", "html-tag-handler", "stats-manager", "hidden-interface-types", "credential-manager", "credential-provider-values", "credential-request-values", "many-interfaces", "proxy-many-methods", "apk-path", "archive-meta-data", "maps-paths", "apk-optimization",
                                          /* And an <inset> whose insets are fractions of its bounds, WhatsApp's adaptive icon's 0.01% among them. */
                                          "inset-fraction",
                                          /* And a WorkSource through a Parcel and back, as a location request of Google Play services' carries one. */
@@ -6254,7 +6301,7 @@ static int run_data(void)
                                          /* And the night mode met while the app runs: a theme made then has the night's styles
                                             (values-night, and the platform's Theme.DeviceDefault.Settings dark, which Android's
                                             Settings is of), and the day's once it is back. */
-                                         "night-styles",
+                                         "night-styles", "night-icons",
                                          /* And Settings' Display > Device theme, the same night mode (megler.Look). */
                                          "device-theme",
                                          /* And a framework fragment's request answered to the fragment (Settings' Sound's ringtone
@@ -6274,6 +6321,12 @@ static int run_data(void)
                                          "path-approximate",
                                          /* And Notification.Builder's extras past a null (issue #44, Media3's MediaStyle). */
                                          "notification-extras",
+                                         /* And a notification read back by its own app, whole (report 332, Instagram). */
+                                         "notification-fields",
+                                         /* And members of Android's classes that real apps name: PdfDocument, a cutout's
+                                            bounds, Android 13's BoringLayout, Android 12's focal gradient ... */
+                                         "named-members", "picture-regions", "shapes", "colour-filters", "tints", "text-measures", "animations", "vectors", "states",
+                                         "list-positions", "outlines", "resource-addresses", "nine-patches",
                                          /* And runOnUiThread before an activity is attached: posted, as Android's (issue #53,
                                             react-native-splash-screen). */
                                          "run-on-ui-thread",
@@ -6299,6 +6352,11 @@ static int run_data(void)
                                          "pending-activities",
                                          /* And Intent.normalizeMimeType, toURI and the typed array extra. */
                                          "intent-members",
+                                         "intent-uris",
+                                         /* java.nio's buffers by Android 14's signatures (Chrome's message reader). */
+                                         "later-buffers",
+                                         /* And a window's features, asked for until its content is set (Qt 6 after androidx's splash screen). */
+                                         "window-features",
                                          /* And the time zone data's version (Google's libraries as they start). */
                                          "tzdata-version",
                                          /* And the process's memory and getMemoryStat's summaries (Google's Primes). */
@@ -6342,7 +6400,11 @@ static int run_data(void)
                                          /* And a view told onRtlPropertiesChanged before its first measure (Compose's focus owner, report #199). */
                                          "rtl-properties",
                                          /* And permissions' defining packages and their groups' info (Aurora Store, report #266). */
-                                         "permission-definers" };
+                                         "permission-definers",
+                                         /* And a class loaded with the boot class loader finds the framework's (Instagram Lite). */
+                                         "boot-loaded-class",
+                                         /* And such classes loaded while the collector is at work (Instagram Lite's second process). */
+                                         "boot-loaded-collecting" };
     int at = -1, want = 0, run = 0, line, i;
     char text[120];
     if (g_script_count) sscanf(g_script[0], "run:%d", &want);
@@ -6528,6 +6590,9 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: service-stop ok main=1 elsewhere=0", 0, 30) >= 0);
     /* The service of the step "bound-service-lifetime": its stopSelf in onBind left it while bound; the unbind ended it. */
     CHECK(wait_line("I/DataTest: bound-service ok destroyed-while-bound=0 unbound=1 destroyed=1", 0, 30) >= 0);
+    /* The step "service-bindings": onBind once for an intent, onUnbind, onRebind, a connection let go of at once, none made without
+       BIND_AUTO_CREATE, a connection's executor -- each as Android's activity manager has it. */
+    CHECK(wait_line("I/DataTest: service-bindings-lived ok", 0, 60) >= 0);
     /* The browser's Custom Tabs connection bound (step custom-tabs): Windows' browser's, Megler's, answering warmup and a new session. */
     CHECK(wait_line("I/DataTest: custom-tabs-bound ok com.android.browser/.CustomTabsService warmup=true session=true", 0, 30) >= 0);
     /* The app's own service registered over multicast DNS, found by a discovery of its type, resolved (step nsd: megler.Mdns). */
@@ -6537,8 +6602,12 @@ static int run_data(void)
      * the main thread's lines, mg_dvm_art.c), with the slowest start's steps and the HandlerThreads' run() to their looper.
      */
     CHECK(find_line("I/DataTest: thread-starts bench: 12 threads, start() to run() ", 0) >= 0);
-    CHECK(wait_line(" started by Java in 10 s, from start() to run() ", 0, 30) >= 0);
-    CHECK(find_line(" its runtime's record, ", 0) >= 0 && find_line(" HandlerThreads from run() to their looper's notify (what getLooper() waits for) ", 0) >= 0);
+    /* (What Megler's own runtime alone says -- this census, the lines of its DEX files, stubs and waits below -- is not
+       looked for under ART: such a run had thirteen failures for good, and two real ones went unseen among them.) */
+    if (!mg_artvm_routed()) {
+        CHECK(wait_line(" started by Java in 10 s, from start() to run() ", 0, 30) >= 0);
+        CHECK(find_line(" its runtime's record, ", 0) >= 0 && find_line(" HandlerThreads from run() to their looper's notify (what getLooper() waits for) ", 0) >= 0);
+    }
     /* The service of the step "start-ids": a stop by its first start's id did not stop it, one by its latest did. */
     CHECK(wait_line("I/DataTest: start-ids ok early=false latest=true", 0, 30) >= 0);
     /* The step "install-kept": the installer session the first run left open, found again by the second, as Android keeps one. */
@@ -6555,18 +6624,24 @@ static int run_data(void)
        of its own. */
     CHECK(wait_line("I/DataTest: process-scope process=megler.test.data:elsewhere marker=0 loader=ServiceClassLoader application=true here=false", 0, 30) >= 0);
     /* Its scope has the APK's DEX files read for the app's own, not a copy (dvm/mg_dvm_apk.c). */
-    CHECK(find_line("of its DEX files are the ones read before, shared", 0) >= 0);
+    if (!mg_artvm_routed()) CHECK(find_line("of its DEX files are the ones read before, shared", 0) >= 0);
     /* Its loader is a PathClassLoader under the boot class path's, as Android's loader of a process is, read by reflection as
        Facebook Lite's shell reads it (megler.ServiceClassLoader): one dexElement, the APK's DexFile, which defines the process's
        own Twin for the loader; the app's library folder on its path; a parent the app put there asked for a class the process
        has not; and a DEX file the process opened for no loader in the process's scope (its ModuleProbe not there before, the
-       loader's after, with the APK's Twin). */
-    CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
+       loader's after, with the APK's Twin). Under ART its parent is the framework's own loader, the system's PathClassLoader,
+       the platform's own libraries follow the APK, and no loader has the classes of a DEX file opened for none, as on Android. */
+    if (mg_artvm_routed()) {
+        int said = wait_line("I/DataTest: process-loader path=true parent=PathClassLoader elements=", 0, 30);
+        CHECK(said >= 0 && strstr(line_at(said), " apk=true libraries=true defined=true above=true opened=false/false twin=none") != NULL);
+    } else {
+        CHECK(wait_line("I/DataTest: process-loader path=true parent=BootClassLoader elements=1 apk=true libraries=true defined=true above=true opened=false/true twin=app", 0, 30) >= 0);
+    }
     /* A binder of another process throwing: the app's own kind of exception logged there and the call false with an empty reply,
        an IllegalStateException on to the caller, as Binder.execTransact has them (WeChat, reports #200 and #202). */
     CHECK(wait_line("I/DataTest: process-exception unknown=false/0 known=java.lang.IllegalStateException: elsewhere refuses", 0, 30) >= 0);
     CHECK(find_line("W/Binder: *** Uncaught remote exception!", 0) >= 0);
-    CHECK(find_line("elsewhere.dex: opened by the code of scope", 0) >= 0);
+    if (!mg_artvm_routed()) CHECK(find_line("elsewhere.dex: opened by the code of scope", 0) >= 0);
     /* A thread of that process ending with an uncaught exception ends that process, as on Android, and the app goes on; the log
        names the process (megler.Processes.threadsOf): Facebook Lite's ":fbns" was "Google Play services' thread AppCreate". */
     CHECK(wait_line("E/Megler: process megler.test.data:elsewhere's thread ElsewhereEnds ended with an uncaught exception; its process ends with it, as on Android", 0, 30) >= 0);
@@ -6575,13 +6650,14 @@ static int run_data(void)
      * Its DEX file, which the APK deflates, inflated into the data folder on the first run and viewed from there, not read into
      * memory; the second run finds it there and makes none (dvm/mg_dvm_apk.c).
      */
-    CHECK(find_line(g_script_count && !strcmp(g_script[0], "run:2") ? "1 inflated into the data folder's dex (0 of them now)"
-                                                                     : "1 inflated into the data folder's dex (1 of them now)", 0) >= 0);
+    if (!mg_artvm_routed())
+        CHECK(find_line(g_script_count && !strcmp(g_script[0], "run:2") ? "1 inflated into the data folder's dex (0 of them now)"
+                                                                         : "1 inflated into the data folder's dex (1 of them now)", 0) >= 0);
     /*
      * And a copy of it named the old way, with a hash of the APK's path, which the version in that path made anew at every
      * update of Megler: put there in the first run, removed when the second reads its DEX files.
      */
-    {
+    if (!mg_artvm_routed()) {
         int at = find_line(" of its DEX files are views of files", 0);
         const char *line = at >= 0 ? line_at(at) : NULL, *dvm = line ? strstr(line, "dvm: ") : NULL, *colon = dvm ? strchr(dvm + 5, ':') : NULL;
         char base[64] = "", *stale;
@@ -6688,6 +6764,10 @@ static int run_data(void)
        three times over; a faded-out view taken away by its listener before it is drawn whole; an animation that stays, its view
        told of its end all the same; one whose view left the window with its parent, nothing said (megler-w10m's issue 138). */
     CHECK(wait_line("I/DataTest: animation-end tab=end-in-draw end hidden=true rounds=3 whole=0 filled=start end kept lost=start gone", 0, 30) >= 0);
+    /* The step "animation-frames": a fade under two groups whose lists a listener has recorded again in every frame. It took two
+       steps in each, its parent's list recorded with theirs and again after them, and at its end was drawn whole before its
+       listener was told (View.meglerRecordNow; the check above failed for it now and then). */
+    CHECK(wait_line("I/DataTest: animation-frames steps in a frame: 1, drawn whole: 0, frames seen: true", 0, 30) >= 0);
     /* The views of the step "animation-removed", taken out of their group while their animations run: drawn to the end, attached
        and with no parent, and detached then; one added elsewhere meanwhile goes on there; one cleared is gone; one in a view
        transition out at its animation's end. */
@@ -6732,7 +6812,8 @@ static int run_data(void)
     /* The account the step "account-removed" added and removed: told as removed, with its name and type. */
     CHECK(wait_line("I/DataTest: account-removed-broadcast ok removed=removed by run ", 0, 30) >= 0);
     /* The stub the step "stub-said" called: its first call said, with the app's method that called it (megler-stubs.txt). */
-    CHECK(find_line("api: android/app/Fragment.getEnterTransition()Landroid/transition/Transition; is a stub here (its signature alone), first called from megler/test/data/Main", 0) >= 0);
+    if (!mg_artvm_routed())
+        CHECK(find_line("api: android/app/Fragment.getEnterTransition()Landroid/transition/Transition; is a stub here (its signature alone), first called from megler/test/data/Main", 0) >= 0);
     /* The sync the step "sync" asked for: on the adapter's own thread, with the provider's client, the account syncable. */
     CHECK(wait_line("I/DataTest: sync-performed ok thread=SyncAdapterThread-", 0, 30) >= 0);
     /* The sound the step "audio-track" and those after it started: each MediaPlayer played to its end, the SoundPool's sound played once loaded. */
@@ -6805,6 +6886,12 @@ static int run_data(void)
     expect_line("I/DataTest: quiet-popup-touch ok", &at, 30);
     /* And its parameters given to the window manager again from its own layout ask for no other layout (megler.ViewRoot.setLayoutParams). */
     expect_line("I/DataTest: quiet-popup-layout ok", &at, 30);
+    /* A music app's screen reaches its own playback service (android.media.browse.MediaBrowser, MediaBrowsing.java). */
+    CHECK(wait_line("I/DataTest: media-browser ok", 0, 60) >= 0);
+    /* What a window and a surface show, copied for the app (android.view.PixelCopy, Copies.java). */
+    CHECK(wait_line("I/DataTest: pixel-copy ok", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: animations-run ok", 0, 60) >= 0);
+    CHECK(wait_line("I/DataTest: states-seen ok", 0, 60) >= 0);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
     CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"
                                            : "I/DataTest: battery is level=100/100 status=5 plugged=1 health=2 voltage=4200 temperature=250 present=true technology=Li-ion capacity=100 charging=true",
@@ -6819,6 +6906,7 @@ static int run_data(void)
     system_requests();
     links_requests();
     app_results(&at);
+    importance_out_of_sight(&at);
     /*
      * The second run has the flags trace-net, trace-exceptions and trace-stacks on (tools/build-tests.sh puts them in its
      * data folder): the network steps' connections are said with where to and how they ended, the names looked up with their
@@ -6877,8 +6965,9 @@ static int run_data(void)
     megler_key(142, true);
     megler_key(142, false);
     expect_line("I/DataTest: stuck-main ok", &at, 60);
-    CHECK(find_line("stuck: the main thread has stood ", 0) >= 0 && find_line("in wait() of a java/lang/Object", 0) >= 0
-          && find_line("stuck:   megler/test/data/Main.stuckMain line ", 0) >= 0);
+    if (!mg_artvm_routed())
+        CHECK(find_line("stuck: the main thread has stood ", 0) >= 0 && find_line("in wait() of a java/lang/Object", 0) >= 0
+              && find_line("stuck:   megler/test/data/Main.stuckMain line ", 0) >= 0);
     /* And not its looper's wait for the next message, which is the main thread with nothing to do (looper_idle). */
     CHECK(find_line("in wait() of a android/os/MessageQueue", 0) < 0);
     /*
@@ -6893,9 +6982,11 @@ static int run_data(void)
         int head = wait_line("stacks: every Java thread now (asked for while the app runs)", 0, 30), m;
         CHECK(head >= 0);
         CHECK(wait_line("stacks: native round now", head, 30) >= 0); /* (After the last of them: each is a line of its own, and they take a while.) */
-        for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
-        CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
-        CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
+        if (!mg_artvm_routed()) {
+            for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
+            CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
+            CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
+        }
     }
     /*
      * The main thread's profile says what its waits were on, every 10 s (mg_java.c, hot_waits_say): the looper's, and the 8 s
@@ -6903,13 +6994,16 @@ static int run_data(void)
      * the method that waits. Facebook's main thread was 21% in Object.wait while its feed was flung (0.1.0.877), and nothing
      * said on what.
      */
-    CHECK(find_line("waiting on a android/os/MessageQueue in wait() from android/os/MessageQueue.next (its looper's wait for a message)", 0) >= 0);
+    CHECK(find_line(mg_artvm_routed() ? "waiting in java.lang.Object.wait on a android.os.MessageQueue from android.os.MessageQueue.next (its looper's wait for a message)"
+                                      : "waiting on a android/os/MessageQueue in wait() from android/os/MessageQueue.next (its looper's wait for a message)", 0) >= 0);
     /* Then a monitor another thread holds for 6 s while it sleeps: the report says the holder's stack as well as the main
        thread's. Smash Hit's said only the holder's number (0.1.0.681). */
     expect_line("I/DataTest: stuck-holder ok", &at, 60);
-    CHECK(find_line("waiting on a java/lang/Object in wait() from megler/test/data/Main.stuckMain", 0) >= 0);
-    CHECK(find_line("and 1 holder of the monitors waited for:", 0) >= 0 && find_line("stuck: thread ", 0) >= 0
-          && find_line("stuck:   megler/test/data/Main.stuckHolder line ", 0) >= 0);
+    if (!mg_artvm_routed()) {
+        CHECK(find_line("waiting on a java/lang/Object in wait() from megler/test/data/Main.stuckMain", 0) >= 0);
+        CHECK(find_line("and 1 holder of the monitors waited for:", 0) >= 0 && find_line("stuck: thread ", 0) >= 0
+              && find_line("stuck:   megler/test/data/Main.stuckHolder line ", 0) >= 0);
+    }
     /* An Instrumentation of the app's own put in ActivityThread.mInstrumentation (F10, Main.replacedInstrumentation): it is asked
        for the next activity started, makes one of another class for a name of no class, and is called at each step of that
        one's life before the activity is, as TikTok Lite's "mini" app has its own make the activities of a feature module it
@@ -7775,6 +7869,57 @@ static int run_wifi(void)
     return g_failed;
 }
 
+/* ----------------------------------------------------------------- actions */
+
+/*
+ * `actions` (core/tests/app/actions): the toolbar that floats beside what is selected, in a view and in text fields, the
+ * contextual bar in the action bar's place, a list that chooses several rows, a Toolbar whose menu changes while it is shown.
+ * The app touches itself as the shell would and looks at what came of it; here its steps are waited for in their order, the
+ * pictures are taken, and Back is pressed as the shell presses it. View.startActionMode answered null before: no text of a
+ * WebView, of Compose or of Firefox could be copied or pasted.
+ */
+static int run_actions(void)
+{
+    static const char *const steps[] = {
+        "floating", "wants picture floating", "floating-click", "floating-more", "wants picture floating-more", "floating-more-click", "floating-less",
+        "floating-invalidate", "floating-menu-changed", "floating-moves", "floating-hides", "floating-returns", "floating-finish", "floating-replaced",
+        "floating-view-gone", "floating-view-back", "refused", "window-own", "group-own", "group-floating", "group-done",
+        "contextual", "wants picture contextual", "contextual-click", "wants back", "contextual-back", "contextual-done", "contextual-close",
+        "list-long-press", "list-release", "list-tap-chooses", "wants picture list", "list-item", "list-tap-leaves", "list-tap-ends", "list-tap-opens",
+        "text-long-press", "text-release", "wants picture text", "text-copy", "text-insert", "text-insert-release", "text-paste", "text-all-press",
+        "text-all-release", "text-all", "text-tap-ends", "text-custom", "text-custom-release", "text-custom-click", "wants back", "text-back",
+        "text-refused", "text-refused-release", "menu-added", "menu-click", "menu-own-listener", "menu-retitled", "menu-hidden", "visible-part", "visible-none", "quick-taps", "wants tap", "slow-press",
+    };
+    char text[160];
+    int at = -1, i, own = 0;
+    for (i = 0; i < (int)MG_COUNT(steps); i++) {
+        const bool wants = !strncmp(steps[i], "wants ", 6);
+        snprintf(text, sizeof(text), "I/ActionsTest: %s%s", steps[i], wants ? "" : " ok");
+        expect_line(text, &at, i ? 30 : 120);
+        if (!wants) { own++; continue; }
+        if (!strcmp(steps[i], "wants back")) { megler_back(400, 10000); continue; }
+        if (!strcmp(steps[i], "wants tap")) {
+            int x = 0, y = 0;
+            CHECK(at >= 0 && sscanf(strstr(line_at(at), "wants tap ") + 10, "%d,%d", &x, &y) == 2);
+            tap(x, y);
+            continue;
+        }
+        settle();
+        snprintf(text, sizeof(text), "actions-%s", steps[i] + 14);
+        write_picture(text);
+        megler_key(142, true);
+        megler_key(142, false);
+        snprintf(text, sizeof(text), "I/ActionsTest: %s ok", steps[i] + 6);
+        expect_line(text, &at, 30);
+        own++;
+    }
+    snprintf(text, sizeof(text), "I/ActionsTest: done ok=%d failed=0", own);
+    expect_line(text, &at, 30);
+    CHECK(find_line("FATAL EXCEPTION", 0) < 0);
+    if (g_failed) say_app_lines("/ActionsTest: ");
+    return g_failed;
+}
+
 /*
  * The system's picker and camera (the test app pickers, on the test's stand-in for the shell's, system_pick): each intent an
  * app sends Android's documents UI, photo picker and camera app answered as the app expects -- the files' URIs and ClipData,
@@ -8008,13 +8153,13 @@ static int run_plugin(void)
     return g_failed;
 }
 
-/* What a component of the test app procs says of its process (App.report): told `process` every way an app asks, the
-   process's cmdline `cmdline` (the own scope's: one native process), the Application made in `process` and the first there,
-   its classes from `loader`. */
-static void procs_line(char *out, size_t size, const char *who, const char *process, const char *cmdline, const char *loader)
+/* What a component of the test app procs says of its process (App.report): told `process` every way an app asks -- by
+   /proc/self/cmdline, and by the file of its pid, too --, the Application made in `process` and the first there, its classes
+   from `loader`. */
+static void procs_line(char *out, size_t size, const char *who, const char *process, const char *loader)
 {
-    snprintf(out, size, "I/ProcsTest: %s process=%s thread=%s my=%s am=%s cmdline=%s app=%s#1 context=%s#1 loader=%s", who, process, process,
-             process, process, cmdline, process, process, loader);
+    snprintf(out, size, "I/ProcsTest: %s process=%s thread=%s my=%s am=%s cmdline=%s bypid=%s app=%s#1 context=%s#1 loader=%s", who, process,
+             process, process, process, process, process, process, process, loader);
 }
 
 /* The line activity `who` of `process` says of the security provider ProcsTest (`what`: "providers" and the like): its own
@@ -8031,9 +8176,9 @@ static void providers_line(char *out, size_t size, const char *who, const char *
  * intent reached FarAlias (the script's `alias`: procs_request), an alias of Far's that names no process, it runs as ":far"
  * -- its Application made for that process, /proc/self/cmdline saying it -- Far's intent names the alias, and the package's
  * own process is the scope. Either way each component is told its own process by Application.getProcessName,
- * ActivityThread.currentProcessName, Process.myProcessName, its ActivityManager and (for the own scope's)
- * /proc/self/cmdline, and has its process's Application, one made there; the other activity, of the other process,
- * answers the first with its process's name. The receiver of the own process hears the broadcast, the other's is not run.
+ * ActivityThread.currentProcessName, Process.myProcessName, its ActivityManager, /proc/self/cmdline and the cmdline of
+ * its Process.myPid (issue #141), and has its process's Application, one made there; the other activity, of the other
+ * process, answers the first with its process's name. The receiver of the own process hears the broadcast, the other's is not run.
  * Each process has its own list of security providers, which its Application puts a provider of one name first in, as the
  * Google app's puts SslGuard. A process whose code calls System.exit, as Gecko's child processes do, ends alone (Exiting,
  * in ":exiting"), and a component of it made later starts it again; one whose thread throws to its end ends too, its
@@ -8058,14 +8203,14 @@ static int run_procs(void)
     } else {
         expect_line("I/ProcsTest: main intent megler.test.procs.Main via=null", &at, 120);
     }
-    procs_line(line, sizeof(line), far ? "far" : "main", own, own, "PathClassLoader");
+    procs_line(line, sizeof(line), far ? "far" : "main", own, "PathClassLoader");
     expect_line(line, &at, 120);
     /* The services: the own process's in the app's scope, the other's in that process's, whose Application is made once. */
-    procs_line(line, sizeof(line), far ? "far-service" : "near-service", own, own, "PathClassLoader");
+    procs_line(line, sizeof(line), far ? "far-service" : "near-service", own, "PathClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
     snprintf(made, sizeof(made), "I/ProcsTest: application made in %s #1", other);
     CHECK(wait_line(made, 0, 120) >= 0);
-    procs_line(line, sizeof(line), far ? "near-service" : "far-service", other, own, "ServiceClassLoader");
+    procs_line(line, sizeof(line), far ? "near-service" : "far-service", other, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
     /* FarService, bound on the main thread in whichever process it is, has its own loader as the thread's context class
        loader, and so has a thread it starts (Bilibili concept's ":ijkservice" loaded the app's scope's class by it, #102). */
@@ -8087,7 +8232,7 @@ static int run_procs(void)
         }
     }
     /* The other activity: in the other process's scope, with that scope's Application, the services' one. */
-    procs_line(line, sizeof(line), far ? "main" : "far", other, own, "ServiceClassLoader");
+    procs_line(line, sizeof(line), far ? "main" : "far", other, "ServiceClassLoader");
     CHECK(wait_line(line, 0, 120) >= 0);
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard %s: -1 from %s", far ? "far" : "main", far ? "Main" : "Far", other);
     CHECK(wait_line(line, 0, 120) >= 0);
@@ -8163,10 +8308,21 @@ static int run_procs(void)
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard Broken: 0 null", far ? "far" : "main");
     CHECK(wait_line(line, second, 60) > second);
     /*
+     * Then an activity of each process started from the other's code with an object of the app's own class among its extras, and
+     * sent another in a second intent: each is of the receiving process's class (Seen; WeChat's WebViewStubProxyUI, report #337).
+     */
+    CHECK(wait_line("I/ProcsTest: seen in megler.test.procs: made from megler.test.procs:far", second, 60) > second);
+    CHECK(wait_line("I/ProcsTest: seen in megler.test.procs: told from megler.test.procs:far", second, 60) > second);
+    CHECK(wait_line("I/ProcsTest: seen in megler.test.procs:far: made from megler.test.procs", second, 60) > second);
+    CHECK(wait_line("I/ProcsTest: seen in megler.test.procs:far: told from megler.test.procs", second, 60) > second);
+    /*
      * Then Exiting, in ":exiting", whose onDestroy calls System.exit(0) as Gecko's child processes do (issue #32): that process
      * ends alone, as on Android -- the app goes on, with no FATAL EXCEPTION -- and Exiting bound again is in a fresh
      * ":exiting", its Application made again as the first of its process, which a start asking it to end ends too, with
-     * Process.killProcess of its own pid, which does not return: its client hears it disconnected, and finishes.
+     * Process.killProcess of its own pid, which does not return: its client hears it disconnected. A third one has a thread
+     * hand an exception to its handler, as kotlinx.coroutines does with one nobody handles: the process's default handler,
+     * the app's of that process over the platform's, has it, and the process ends alone. It was the last handler any process
+     * had set, over those of the others, and the app's own ended the app (Bilibili concept, issue #141).
      */
     third = wait_line("I/ProcsTest: exiting-service onDestroy in megler.test.procs:exiting", second, 60);
     CHECK(third > second);
@@ -8178,27 +8334,44 @@ static int run_procs(void)
     CHECK(wait_line("I/ProcsTest: exiting-service started in megler.test.procs:exiting exit=true", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected .Exiting", far ? "far" : "main");
     CHECK(wait_line(line, third, 60) > third);
+    CHECK(wait_line("I/ProcsTest: handler of megler.test.procs:exiting told of Coroutine in megler.test.procs:exiting: procs: handed over on purpose", third, 60) > third);
+    CHECK(wait_line(") ends: its thread Coroutine ended with an uncaught exception", third, 60) > third);
+    snprintf(made, sizeof(made), "I/ProcsTest: %s handler=%s", far ? "far" : "main", own);
+    CHECK(wait_line(made, third, 60) > third);
+    CHECK(count_lines(line) == 2);
     CHECK(count_lines(") ends: its code called exit(0)") == 1 && count_lines(") ends: Process.killProcess") == 1);
     /*
      * Then a thread of the other process -- not isolated -- throws to its end: that process ends, as on Android, and the first
      * activity, bound to its service since the start, hears it disconnected and finishes. Fennec's GPU process went on with
-     * no Gecko after its Gecko thread faulted, and the browser was never told (issue #93).
+     * no Gecko after its Gecko thread faulted, and the browser was never told (issue #93). Its process's default handler is
+     * told first, and a thread before it that has a handler of its own ended nothing.
      */
+    snprintf(line, sizeof(line), "I/ProcsTest: %s kept Kept: procs: kept on purpose", far ? "near-service" : "far-service");
+    CHECK(wait_line(line, third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s throws on a thread in %s", far ? "near-service" : "far-service", other);
+    CHECK(wait_line(line, third, 60) > third);
+    snprintf(line, sizeof(line), "I/ProcsTest: handler of %s told of Thrower in %s: procs: a thread of %s throws on purpose", other, other, other);
     CHECK(wait_line(line, third, 60) > third);
     CHECK(wait_line("thread Thrower ended with an uncaught exception; its process ends with it, as on Android", third, 60) > third);
     CHECK(wait_line(") ends: its thread Thrower ended with an uncaught exception", third, 60) > third);
     snprintf(line, sizeof(line), "I/ProcsTest: %s disconnected %s", far ? "far" : "main", far ? ".Near" : ".FarService");
     CHECK(wait_line(line, third, 60) > third);
-    CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 2);
+    CHECK(count_lines("I/ProcsTest: application made in megler.test.procs:exiting #1") == 3);
     CHECK(find_line("exiting-service FAILED", 0) < 0);
     for (tries = 0; tries < 3000 && running(); tries++) mg_sleep_ns(10000000ull);
     CHECK(g_exited && g_status == 0);
     if (g_exited) say("  the app ended with status %d%s%s", g_status, g_reason[0] ? ": " : "", g_reason);
     else say("  the app did not end with its first activity");
-    CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 1);
+    /* (Broken's, and of the two threads that threw to their ends; the one handed over goes to no log but its handler's.) */
+    CHECK(find_line("I/ProcsTest: broken made", 0) < 0 && count_lines("FATAL EXCEPTION") == 3);
+    snprintf(line, sizeof(line), "Process: %s, PID: 3000", other);
+    CHECK(find_line("E/AndroidRuntime: FATAL EXCEPTION: Kept", third) > third && find_line("E/AndroidRuntime: FATAL EXCEPTION: Thrower", third) > third
+          && find_line(line, third) > third);
+    /* Each process found the platform's handler as it started, set its own over it, and no handler was told of another's. */
+    CHECK(count_lines("I/ProcsTest: handler in ") == 6 && count_lines(" found=the platform's set=megler.test.procs") == 6);
+    CHECK(count_lines("I/ProcsTest: handler of ") == 2);
     /* One Application in each process, and no other process named; started for Far, its launcher activity came second. */
-    CHECK(count_lines("I/ProcsTest: application made in ") == 5);
+    CHECK(count_lines("I/ProcsTest: application made in ") == 6);
     /* No DEX file the processes' loaders opened had ART say "Unsupported class loader" for its loader (the class loader
        context of each: megler.ServiceClassLoader is a PathClassLoader to ART, patch-art.py "svcloader"). */
     if (mg_artvm_routed()) CHECK(find_line("Unsupported class loader", 0) < 0);
@@ -8404,6 +8577,8 @@ static int run_isoproc(void)
     CHECK(wait_line("I/IsoprocTest: held true true", 0, 60) >= 0);
     /* Its /proc/self/statm is its own memory -- the 4 MB it holds -- not the whole app's (Chrome's renderer, 0.1.0.806). */
     CHECK(wait_line("I/IsoprocTest: statm own=true apart=true", 0, 60) >= 0);
+    /* Its cmdline is its own name, by /proc/self and by its pid (both: 3), and the app's process's the package's. */
+    CHECK(wait_line("I/IsoprocTest: named own=3 app=3", 0, 60) >= 0);
     exit_at = wait_line("guest: _exit(7) by the process of scope ", 0, 60);
     CHECK(exit_at >= 0);
     CHECK(wait_line("I/Megler: process megler.test.isoproc:sandboxed:megler.test.isoproc.Renderer:1 (pid ", 0, 60) >= 0
@@ -8805,6 +8980,11 @@ static int run_app(void)
             mg_sleep_ns(300000000ull);
         } else if (sscanf(s, "wait:%d", &ms) == 1) {
             mg_sleep_ns((u64)ms * 1000000ull);
+        } else if (!strncmp(s, "hide:", 5) || !strncmp(s, "show:", 5)) {
+            /* The window hidden, or shown again, once the app has said the line. */
+            CHECK(wait_line(s + 5, 0, 300) >= 0);
+            megler_set_paused(*s == 'h');
+            continue;
         } else if (!strcmp(s, "back")) {
             megler_key(4, true);
             megler_key(4, false);
@@ -8931,8 +9111,6 @@ static int run_webview(void)
         /* (Its renderer's copy of the library, loaded by Chromium's own System.loadLibrary in that process's scope.) */
         CHECK(count_lines("webview: libwebviewchromium.so loaded at ") == 1);
         CHECK(find_line("binding org.chromium.content.app.SandboxedProcessService", 0) < 0);
-        /* Its ChildProcessService sets the default uncaught-exception handler, its own process's on Android: the app keeps its own. */
-        CHECK(find_line("set the default uncaught-exception handler (", 0) >= 0 && find_line(": it would be its own process's on Android; the app keeps its own", 0) >= 0);
     } else {
         CHECK(find_line("SandboxedProcessService", 0) < 0);
     }
@@ -9065,9 +9243,12 @@ static int run_webview(void)
         tap(x, y);
     }
     CHECK(wait_line("I/WebViewTest: popup-touch ", 0, 120) >= 0 && strstr(line_at(wait_line("I/WebViewTest: popup-touch ", 0, 1)), " inside "));
-    CHECK(wait_line("I/WebViewTest: popup ok id=open", 0, 120) >= 0);
+    line = wait_line("I/WebViewTest: popup ok id=open", 0, 120);
+    CHECK(line >= 0);
     /* (The message's container is raised over a flat sibling added after it: the tap is the raised one's, by Z, as on Android.) */
     CHECK(find_line("I/WebViewTest: popup-under ", 0) < 0);
+    /* (The app goes on from the page's call alone: without it nothing below comes, and each step would be waited for.) */
+    if (line < 0) return g_failed;
     line = find_line("I/WebViewTest: popup-scale ", 0);
     if (line >= 0) say("  the in-app message: %s", strstr(line_at(line), "popup-scale "));
     /*
@@ -9364,6 +9545,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         else if (g_lvl_client) run_lvlclient();
         else if (!strcmp(which, "screen")) run_screen();
         else if (!strcmp(which, "scroll")) run_scroll();
+        else if (!strcmp(which, "actions")) run_actions();
         else if (!strcmp(which, "bluetooth")) run_bluetooth();
         else if (!strcmp(which, "nfc")) run_nfc();
         else if (!strcmp(which, "wifi")) run_wifi();

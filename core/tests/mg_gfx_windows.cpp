@@ -1196,6 +1196,42 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
                   "a video drawn on another canvas too was taken from under the window's views");
             h->canvas_free(h->user, snapshot);
         }
+        // Composed straight into the swap chain's back buffer (Window::back / showBack), both partial and full-screen
+        // (covering the entire window so composeWindow skips the background view copy before drawing the video and UI over it).
+        {
+            static int directShown;
+            directShown = 0;
+            megler::app::GfxHost::Window directWindow = window;
+            directWindow.back = windowBack;
+            directWindow.showBack = [](void* user) {
+                ++directShown;
+#if MG_MOBILE_GRAPHICS
+                windowShow(user);
+#else
+                windowShow(user, g_window.texture);
+#endif
+            };
+            gfx.setWindow(directWindow);
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->draw_texture(h->user, cv, id, 0, 0, w, hgt, 255);
+            h->draw_rect(h->user, cv, 4, 4, 12, 12, &p, nullptr);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && directShown == 1 && readWindow(shown),
+                  "a full-screen video under the views was not composed straight into the back buffer");
+            check(shown.size() == size_t(w) * hgt && shown[8 * w + 8] == 0xFFFF0000u && shown[8 * w + 40] == 0xFF00C000u &&
+                      shown[40 * w + 40] == 0xFF00C0C0u,
+                  "a full-screen video composed straight into the back buffer did not show the video and views over it");
+            check(gfx.showVideoFrame(id, blue, 16, 16) == 2 && directShown == 2 && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u &&
+                      shown[8 * w + 40] == 0xFF0000C0u && shown[40 * w + 40] == 0xFFC0C000u,
+                  "a new full-screen video frame composed straight into the back buffer did not update under the views");
+            // Partial video + partial view update straight into the back buffer.
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->draw_texture(h->user, cv, id, 16, 8, 48, 40, 255);
+            h->draw_rect(h->user, cv, 20, 10, 28, 18, &p, nullptr);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && directShown == 3 && gfx.showVideoFrame(id, green, 16, 16) == 2 && directShown == 4 &&
+                      readWindow(shown) && shown[14 * w + 40] == 0xFF00C000u && shown[14 * w + 24] == 0xFFFF0000u && shown[4 * w + 4] == 0xFFFFFFFFu,
+                  "a partial video composed straight into the back buffer did not keep the views around and over it");
+            gfx.setWindow(window);
+        }
         h->texture_frame(h->user, id, nullptr, 0, 0);
         h->canvas_free(h->user, cv);
     }

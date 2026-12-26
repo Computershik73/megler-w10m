@@ -7,7 +7,7 @@ public final class StatusHints implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telecom.StatusHints.class);
     public StatusHints(android.content.ComponentName p0, java.lang.CharSequence p1, int p2, android.os.Bundle p3) {}
     public StatusHints(android.graphics.drawable.Icon p0) {}
-    public StatusHints(java.lang.CharSequence p0, android.graphics.drawable.Icon p1, android.os.Bundle p2) {}
+    public StatusHints(java.lang.CharSequence p0, android.graphics.drawable.Icon p1, android.os.Bundle p2) { meglerProps.put("Label", p0); meglerProps.put("Icon", p1); meglerProps.put("Extras", p2); }
     public static int getUserIdFromAuthority(java.lang.String p0, int p1) { return 0; }
     public static android.graphics.drawable.Icon validateAccountIconUserBoundary(android.graphics.drawable.Icon p0, android.os.UserHandle p1) { return null; }
     public int describeContents() { return 0; }

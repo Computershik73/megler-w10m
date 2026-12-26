@@ -6,7 +6,11 @@ public class Binder implements IBinder {
     private String mDescriptor;
     public Binder() {}
     public Binder(String descriptor) { mDescriptor = descriptor; }
-    public static final int getCallingPid() { return android.os.Process.myPid(); }
+    /* The app's own process, or that of the app whose call from another process runs here (megler.Ipc). */
+    public static final int getCallingPid() {
+        int[] relayed = sMeglerRelayed.isEmpty() ? null : sMeglerRelayed.get(Thread.currentThread());
+        return relayed != null && relayed[1] == 0 ? relayed[2] : android.os.Process.myPid();
+    }
     /*
      * The app's uid, the one process's -- or, for the length of a call made as another's: Google Play services', for a call
      * their hosted code makes into a provider of the app's (megler.Callers: Files by Google's shared folder); another app's,
@@ -23,7 +27,7 @@ public class Binder implements IBinder {
     }
     /*
      * Megler: the calls passed on from other apps' processes, each on the thread that makes it, until meglerCallingUid(-1)
-     * there: by thread, the caller's uid and whether the callee cleared it. Each thread its own, as each binder thread is on
+     * there: by thread, the caller's uid, whether the callee cleared it, and its pid. Each thread its own, as each binder thread is on
      * Android: a split install request is passed on the Play Store's main thread while a licence check is passed on a thread
      * of its own (the Play Store's licensing service blocks its caller while its libraries load), and each is the call of
      * the app that made it -- with one slot for both, one could be told the other's caller, or its own process.
@@ -33,7 +37,14 @@ public class Binder implements IBinder {
     /** @hide */
     public static void meglerCallingUid(int uid) {
         if (uid < 0) sMeglerRelayed.remove(Thread.currentThread());
-        else sMeglerRelayed.put(Thread.currentThread(), new int[] { uid, 0 });
+        else sMeglerRelayed.put(Thread.currentThread(), new int[] { uid, 0, android.os.Process.myPid() });
+    }
+    /** The caller of what this thread runs from here on: another process's (megler.Ipc). What it was is given back by meglerCallerWas. @hide */
+    public static Object meglerCaller(int uid, int pid) { return sMeglerRelayed.put(Thread.currentThread(), new int[] { uid, 0, pid }); }
+    /** @hide */
+    public static void meglerCallerWas(Object was) {
+        if (was == null) sMeglerRelayed.remove(Thread.currentThread());
+        else sMeglerRelayed.put(Thread.currentThread(), (int[]) was);
     }
     public static final int getCallingUidOrThrow() { return getCallingUid(); }
     public static final UserHandle getCallingUserHandle() { return UserHandle.getUserHandleForUid(getCallingUid()); }

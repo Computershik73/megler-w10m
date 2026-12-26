@@ -7,7 +7,7 @@
  * ANGLE's "ANGLE (Qualcomm, Qualcomm Adreno 530 (0x46363432) Direct3D11 vs_5_0 ps_5_0, D3D11-11.18.1052.29)" on the HP
  * Elite x3, which World of Tanks Blitz logged as its GPU model and placed in its Medium tier as one it did not know, and
  * Mesa's "FD530" by "freedreno". Android on the same Snapdragon 820 says "Adreno (TM) 530" by "Qualcomm"; so does Megler
- * now, for every app's code but Chromium's.
+ * now, for every app's code but Chromium's and Flutter's engine's.
  */
 #include "mg_gpuname.h"
 
@@ -234,8 +234,8 @@ static const told *told_for(const char *renderer, const char *vendor, const u8 *
             t->android = mg_gpu_android_name(renderer, vendor, t->renderer, sizeof(t->renderer), t->vendor, sizeof(t->vendor));
             if (t->android)
                 mg_info("gl: apps are told of \"%s\" by \"%s\", as Android names this graphics processor (the host's OpenGL ES says \"%s\" by \"%s\"; "
-                        "GL_VERSION and the shading language's version are its own); Chromium's code is told the host's, and so is an app with the "
-                        "flag gpu-host-name",
+                        "GL_VERSION and the shading language's version are its own); Chromium's code and Flutter's engine are told the host's, and "
+                        "so is an app with the flag gpu-host-name",
                         t->renderer, t->vendor, renderer, vendor ? vendor : "(nobody)");
             else
                 mg_info("gl: apps are told of the graphics processor as the host's OpenGL ES names it, \"%s\" by \"%s\": no name of Android's is "
@@ -267,14 +267,14 @@ const char *mg_gpu_told_egl_vendor(const char *host)
 
 bool mg_gpu_told_to_library(const char *name)
 {
-    static const char *const k_chromium[] = { "libwebviewchromium", "libmonochrome", "libchrome.so" };
+    static const char *const k_told_the_host[] = { "libwebviewchromium", "libmonochrome", "libchrome.so", "libflutter.so" };
     const char *base, *p;
     size_t i;
     if (!name) return true;
     for (base = p = name; *p; p++)
         if (*p == '/' || *p == '\\' || *p == '!') base = p + 1;
-    for (i = 0; i < MG_COUNT(k_chromium); i++)
-        if (starts(base, k_chromium[i])) return false;
+    for (i = 0; i < MG_COUNT(k_told_the_host); i++)
+        if (starts(base, k_told_the_host[i])) return false;
     return true;
 }
 

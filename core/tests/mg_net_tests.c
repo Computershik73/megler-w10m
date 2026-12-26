@@ -581,6 +581,42 @@ static void test_shutdown(void)
 
 /* -------------------------------------------------------------------- UDP */
 
+/*
+ * Whether a refusal reaches a plain socket of this machine's own now, with nothing of the layer: 1 or 0. Linux tells each. Windows sends
+ * no ICMP "port unreachable" at all for a minute or two now and then, on loopback too, and why is not known: 0 of 127 told between
+ * 07:44:42 and 07:46:05 on 2026-12-24, half of that time on a PC at rest, while the messages it counts as sent (netstat -s -p icmp) stood
+ * still; 1086 of 1086 just before and 14071 of 14071 just after (Windows 11 26300).
+ */
+#ifdef _WIN32
+/* (Declared by hand: this file has no winsock2.h. The layer has started it.) */
+extern uintptr_t __stdcall socket(int family, int type, int protocol);
+extern int __stdcall bind(uintptr_t s, const void *a, int len);
+extern int __stdcall getsockname(uintptr_t s, void *a, int *len);
+extern int __stdcall connect(uintptr_t s, const void *a, int len);
+extern int __stdcall setsockopt(uintptr_t s, int level, int option, const char *v, int len);
+extern int __stdcall send(uintptr_t s, const char *buf, int n, int flags);
+extern int __stdcall recv(uintptr_t s, char *buf, int n, int flags);
+extern int __stdcall closesocket(uintptr_t s);
+extern int __stdcall WSAGetLastError(void);
+static int plain_refusal(void)
+{
+    uintptr_t c = socket(2, 2, 17), d = socket(2, 2, 17);        /* AF_INET, SOCK_DGRAM, IPPROTO_UDP */
+    u32 ms = 200;
+    int len = 16, told = 0;
+    u8 a[16] = { 2, 0, 0, 0, 127, 0, 0, 1 };
+    char b;
+    bool there = bind(d, a, 16) == 0 && getsockname(d, a, &len) == 0;
+    closesocket(d);
+    if (there && setsockopt(c, 0xFFFF, 0x1006, (const char *)&ms, sizeof(ms)) == 0 &&        /* SOL_SOCKET, SO_RCVTIMEO */
+        connect(c, a, 16) == 0 && send(c, "x", 1, 0) == 1 && recv(c, &b, 1, 0) < 0)
+        told = WSAGetLastError() == 10054;        /* WSAECONNRESET */
+    closesocket(c);
+    return told;
+}
+#else
+static int plain_refusal(void) { return 1; }
+#endif
+
 static void test_udp(void)
 {
     u8 sa_a[16], sa_b[16], from[28], buf[64];
@@ -703,16 +739,14 @@ static void test_udp(void)
      * A socket with a peer of its own whose port nobody listens on hears of the refusal: its next receive fails with
      * ECONNREFUSED, as Linux's does -- a QUIC client then goes over to TCP at once instead of waiting out its handshake.
      *
-     * The notice of a refusal may get lost: Windows gives up some of them when many go at once (a plain program's sockets, with
-     * nothing of the layer: 0 of 271 lost on a quiet PC, 49 of 2540 and 19 of 61 beside three others doing the same,
-     * 2026-12-22; 16 of 40 beside this suite and an emulated one, none of the next 120). One that comes is there within a
-     * millisecond. So up to forty tries of a fifth of a second, a new port each -- five of two seconds were all lost twice
-     * in a day --; a layer that keeps the refusal to itself fails them all.
+     * Windows does not always send the notice (plain_refusal above), and then nobody hears it. One that comes is there within
+     * a millisecond. So up to forty tries of a fifth of a second, a new port each, and after each that heard nothing a plain
+     * socket's of Windows' own asked the same: a layer that keeps the refusal to itself fails where Windows tells that one.
      */
     {
         u8 sa_c[16];
         t_timeval tv = { 0, 200000 };
-        int r = 0, e = 0, tries = 0;
+        int r = 0, e = 0, tries = 0, told = 0;
         do {
             int c = N.socket(AF_INET_, SOCK_DGRAM_, 0), d = N.socket(AF_INET_, SOCK_DGRAM_, 0);
             CHECK(c >= 0 && d >= 0 && N.bind(d, sa_c, sa4(sa_c, k_lo4, 0)) == 0);
@@ -724,9 +758,12 @@ static void test_udp(void)
             r = N.recv(c, buf, sizeof(buf), 0);
             e = err();
             N.close(c);
-        } while (++tries < 40 && r == -1 && e == GE_AGAIN);
+            if (r == -1 && e == GE_AGAIN) told += plain_refusal();
+        } while (++tries < 40 && told < 5 && r == -1 && e == GE_AGAIN);
         say("  a peer of its own that nobody listens for: the receive %d, errno %d, at try %d", r, r < 0 ? e : 0, tries);
-        CHECK(r == -1 && e == GE_CONNREFUSED);
+        if (r == -1 && e == GE_AGAIN && tries == 40 && told < 5)
+            say("  (not checked: this Windows told a plain program's socket of %d such refusals in %d, too)", told, tries);
+        else CHECK(r == -1 && e == GE_CONNREFUSED);
     }
 }
 
@@ -1548,11 +1585,17 @@ static void test_dns_resolver(void)
 
 static void test_interfaces(void)
 {
+    static const u16 asked[] = { 0x8913, 0x8915, 0x8917, 0x8919, 0x891b, 0x8921, 0x8927, 0x8933 };
     t_ifaddrs *list = NULL, *f;
-    u8 rq[40];                                       /* a struct ifreq: 32 bytes in 32-bit Android, 40 in 64-bit */
+    u8 rq[96];                                       /* a struct ifreq: 32 bytes in 32-bit Android, 40 in 64-bit; and what is after it */
+    struct { int len; void *buf; } conf;
+    const size_t ifreq = MG_GUEST_LP64 ? 40 : 32;
     char name[16];
-    bool lo_link = false, lo_v4 = false;
-    int s, count = 0;
+    /* The loopback's first IPv4 address and its mask, as the host lists them: what the ioctls answer with (WSL's lo has a second address, 10.255.255.254, which one C library lists first). */
+    u8 lo_first[4] = { 0, 0, 0, 0 }, lo_mask[4] = { 0, 0, 0, 0 };
+    bool lo_link = false, lo_v4 = false, lo_any = false;
+    int s, count = 0, i;
+    size_t k;
     u32 index;
     say("network: getifaddrs, if_nametoindex and the ioctls that ask about an interface");
     CHECK(N.getifaddrs(&list) == 0 && list);
@@ -1561,12 +1604,17 @@ static void test_interfaces(void)
         if (strcmp(f->ifa_name, "lo")) continue;
         CHECK((f->ifa_flags & (IFF_UP_ | IFF_LOOPBACK_)) == (IFF_UP_ | IFF_LOOPBACK_));
         if (f->ifa_addr && mg_rd16(f->ifa_addr) == 17) lo_link = true;
+        if (!lo_any && f->ifa_addr && f->ifa_netmask && mg_rd16(f->ifa_addr) == AF_INET_) {
+            lo_any = true;
+            memcpy(lo_first, f->ifa_addr + 4, 4);
+            memcpy(lo_mask, f->ifa_netmask + 4, 4);
+        }
         if (f->ifa_addr && mg_rd16(f->ifa_addr) == AF_INET_ && !memcmp(f->ifa_addr + 4, k_lo4, 4)) {
             lo_v4 = true;
             CHECK(f->ifa_netmask && mg_rd16(f->ifa_netmask) == AF_INET_ && f->ifa_netmask[4] == 255 && f->ifa_netmask[5] == 0);
         }
     }
-    CHECK(lo_link && lo_v4);
+    CHECK(lo_link && lo_v4 && lo_any);
     say("  %d entries; the loopback is lo, with 127.0.0.1", count);
     N.freeifaddrs(list);
     index = N.if_nametoindex("lo");
@@ -1579,6 +1627,25 @@ static void test_interfaces(void)
     CHECK(N.ioctl(s, SIOCGIFINDEX_, rq) == 0 && mg_rd32(rq + 16) == index);
     mg_strlcpy((char *)rq, "no-such0", 16);
     CHECK(N.ioctl(s, SIOCGIFFLAGS_, rq) == -1 && err() == GE_NODEV);
+    /* Its addresses, and nothing written after the structure, whatever is asked: what is there is the app's, often its stack's guard. */
+    for (i = 0; i < (int)(sizeof(asked) / sizeof(asked[0])); i++) {
+        memset(rq, 0xA5, sizeof(rq));
+        memset(rq, 0, 16);
+        mg_strlcpy((char *)rq, "lo", 16);
+        CHECK(N.ioctl(s, asked[i], rq) == 0);
+        if (asked[i] == 0x8915 || asked[i] == 0x8917) CHECK(mg_rd16(rq + 16) == AF_INET_ && !memcmp(rq + 20, lo_first, 4));
+        if (asked[i] == 0x891b) CHECK(mg_rd16(rq + 16) == AF_INET_ && !memcmp(rq + 20, lo_mask, 4));
+        for (k = ifreq; k < sizeof(rq) && rq[k] == 0xA5; k++) { }
+        if (k < sizeof(rq)) say("  ioctl 0x%x wrote %d bytes after the start of a struct ifreq of %d", asked[i], (int)k, (int)ifreq);
+        CHECK(k == sizeof(rq));
+    }
+    /* Nor after the room SIOCGIFCONF is given: that of one entry here. */
+    memset(rq, 0xA5, sizeof(rq));
+    conf.len = (int)ifreq;
+    conf.buf = rq;
+    CHECK(N.ioctl(s, 0x8912, &conf) == 0 && conf.len == (int)ifreq && mg_rd16(rq + 16) == AF_INET_);
+    for (k = ifreq; k < sizeof(rq) && rq[k] == 0xA5; k++) { }
+    CHECK(k == sizeof(rq));
     N.close(s);
 }
 
@@ -2270,6 +2337,96 @@ int mg_net_check_run(const char *public_host, const char *path, mg_test_sink sin
 
 /* ------------------------------------------------------------------- run */
 
+/* -------------------------------------------------- targeted socket wakeups */
+
+typedef struct mock_wake_obj {
+    volatile i32 ready;
+    volatile i32 polls;
+} mock_wake_obj;
+
+static int mock_wake_poll(void *obj, int events)
+{
+    mock_wake_obj *m = (mock_wake_obj *)obj;
+    mg_atomic_add(&m->polls, 1);
+    return (events & POLLIN_) && mg_atomic_add(&m->ready, 0) ? POLLIN_ : 0;
+}
+
+static const void *mock_wake_key(void *obj) { return obj; }
+
+static const mg_fd_ops k_mock_wake_ops = { NULL, NULL, mock_wake_poll, NULL, NULL, NULL, NULL, 0, true, mock_wake_key };
+
+typedef struct mock_waiter_arg {
+    int fd;
+    int result;
+} mock_waiter_arg;
+
+static MG_HOSTCB void mock_waiter_main(void *arg)
+{
+    mock_waiter_arg *a = (mock_waiter_arg *)arg;
+    mg_pollfd p;
+    p.fd = a->fd;
+    p.events = POLLIN_;
+    p.revents = 0;
+    a->result = mg_fd_poll(&p, 1, 2000);
+}
+
+static void test_targeted_wake(void)
+{
+    enum { NIDLE = 8 };
+    mock_wake_obj idle[NIDLE], active;
+    mock_waiter_arg args[NIDLE];
+    mg_thread *threads[NIDLE];
+    i32 before[NIDLE];
+    int active_fd, i, looks, spurious = 0;
+    u64 began = now_ms(), deadline;
+    say("network: targeted socket wakeups (no thundering herd on idle sockets)");
+    memset(idle, 0, sizeof(idle));
+    memset(&active, 0, sizeof(active));
+    active_fd = mg_fd_register(&k_mock_wake_ops, &active);
+    CHECK(active_fd >= 0);
+    for (i = 0; i < NIDLE; i++) {
+        args[i].fd = mg_fd_register(&k_mock_wake_ops, &idle[i]);
+        args[i].result = -1;
+        CHECK(args[i].fd >= 0);
+        threads[i] = mg_thread_start(mock_waiter_main, &args[i], 128 * 1024, "wake-idle");
+        CHECK(threads[i] != NULL);
+    }
+    deadline = now_ms() + 1000;
+    while (now_ms() < deadline) {
+        int entered = 0;
+        for (i = 0; i < NIDLE; i++)
+            if (mg_atomic_add(&idle[i].polls, 0) >= 1) entered++;
+        if (entered == NIDLE) break;
+        mg_sleep_ns(1000000ull);
+    }
+    /* Let all waiters enter io_wait_as under g_io_lock. */
+    mg_sleep_ns(10000000ull);
+    for (i = 0; i < NIDLE; i++) before[i] = mg_atomic_add(&idle[i].polls, 0);
+    /* 200 targeted notifications for `active` must not wake any of the NIDLE idle waiters. */
+    for (i = 0; i < 200; i++) mg_fd_notify_key(&active);
+    mg_sleep_ns(20000000ull);
+    for (i = 0; i < NIDLE; i++) {
+        i32 after = mg_atomic_add(&idle[i].polls, 0);
+        if (after > before[i]) spurious += (int)(after - before[i]);
+    }
+    /* (Each waiter looks by itself every 200 ms, or 8 under the ARM64 translator, io_announced_look_ns: none has yet, unless a busy PC
+     * held this thread up that long.) */
+    looks = NIDLE * (int)((now_ms() - began) / (strcmp(mg_host_name(), "win32-x64-arm64-translated") ? 200 : 8));
+    CHECK(spurious <= looks);
+    /* Targeted wake on each idle object wakes that waiter cleanly. */
+    for (i = 0; i < NIDLE; i++) {
+        mg_atomic_xchg(&idle[i].ready, 1);
+        mg_fd_notify_key(&idle[i]);
+    }
+    for (i = 0; i < NIDLE; i++) {
+        if (threads[i]) mg_thread_join(threads[i]);
+        CHECK_INT(args[i].result, 1);
+        if (args[i].fd >= 0) N.close(args[i].fd);
+    }
+    if (active_fd >= 0) N.close(active_fd);
+    say("  %d idle socket waiters across 200 notifications on another socket: %d spurious wakes, %d looks of their own allowed", NIDLE, spurious, looks);
+}
+
 int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
 {
     int was_checks = t_checks, was_failed = t_failed, refused = 0;
@@ -2321,6 +2478,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
     test_options();
     test_descriptor();
     test_waiting();
+    test_targeted_wake();
     test_unix();
     test_unix_rights();
     test_names();

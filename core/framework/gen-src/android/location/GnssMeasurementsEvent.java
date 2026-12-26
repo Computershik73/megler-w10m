@@ -26,7 +26,14 @@ public final class GnssMeasurementsEvent implements android.os.Parcelable {
         public android.location.GnssMeasurementsEvent.Builder setMeasurements(java.util.Collection p0) { meglerProps.put("Measurements", p0); return this; }
         public android.location.GnssMeasurementsEvent.Builder setMeasurements(android.location.GnssMeasurement[] p0) { meglerProps.put("Measurements", p0); return this; }
     }
+    // (Written by hand: the generator left out the members of a class with no constructor of its own.)
     public static abstract class Callback {
-        protected Callback() {}
+        public static final int STATUS_NOT_SUPPORTED = 0;
+        public static final int STATUS_READY = 1;
+        public static final int STATUS_LOCATION_DISABLED = 2;
+        public static final int STATUS_NOT_ALLOWED = 3;
+        public Callback() {}
+        public void onGnssMeasurementsReceived(GnssMeasurementsEvent event) {}
+        public void onStatusChanged(int status) {}
     }
 }

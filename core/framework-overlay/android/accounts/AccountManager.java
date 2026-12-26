@@ -92,7 +92,7 @@ public class AccountManager {
 
     private static final String TAG = "AccountManager";
     /** The authenticators' calls: off the main thread, as Android's run on their binder threads. */
-    private static final ExecutorService CALLS = Executors.newCachedThreadPool();
+    static final ExecutorService CALLS = Executors.newCachedThreadPool();
     private static final Handler MAIN = new Handler(Looper.getMainLooper());
 
     private final Context mContext;
@@ -366,22 +366,10 @@ public class AccountManager {
             public void onServiceConnected(ComponentName name, IBinder binder) {
                 AbstractAccountAuthenticator a = AbstractAccountAuthenticator.of(binder);
                 if (a == null) { result.fail(new AuthenticatorException("the service " + name + " is not an authenticator")); return; }
-                CALLS.execute(() -> {
-                    try {
-                        if (added && auth.microG && !megler.MicroG.isMicroG()) checkedIn(activity);
-                        Bundle now = call.run(a, wrapped);
-                        if (now != null) wrapped.onResult(now);
-                    } catch (NetworkErrorException e) {
-                        wrapped.onError(ERROR_CODE_NETWORK_ERROR, e.getMessage());
-                    } catch (UnsupportedOperationException e) {
-                        wrapped.onError(ERROR_CODE_UNSUPPORTED_OPERATION, "not supported: " + e.getMessage());
-                    } catch (IllegalArgumentException e) {
-                        wrapped.onError(ERROR_CODE_BAD_ARGUMENTS, "not supported: " + e.getMessage());
-                    } catch (Throwable t) {
-                        android.util.Log.w(TAG, type + "'s authenticator failed", t);
-                        wrapped.onError(ERROR_CODE_REMOTE_EXCEPTION, t.toString());
-                    }
-                });
+                CALLS.execute(() -> AbstractAccountAuthenticator.answer(wrapped, type, () -> {
+                    if (added && auth.microG && type.startsWith("com.google") && !megler.MicroG.isMicroG()) checkedIn(activity);
+                    return call.run(a, wrapped);
+                }));
             }
             public void onServiceDisconnected(ComponentName name) { result.fail(new AuthenticatorException("the authenticator went: " + name)); }
             public void onNullBinding(ComponentName name) { result.fail(new AuthenticatorException("the authenticator " + name + " gave no binder")); }
@@ -417,7 +405,8 @@ public class AccountManager {
         megler.Checkin.await(60000);
     }
 
-    /** The options as the system passes them on: the caller's package, uid and pid added. */
+    /** The options as the system passes them on: the caller's package, uid and pid added. (In Google Play services' own process
+     *  the uid and pid are those this app has there: megler.Peers.callerOf.) */
     private Bundle options(Bundle given) {
         Bundle o = given == null ? new Bundle() : new Bundle(given);
         o.putString(KEY_ANDROID_PACKAGE_NAME, callerPackage());
@@ -526,11 +515,7 @@ public class AccountManager {
     public AccountManagerFuture<String> getAuthTokenLabel(String accountType, String authTokenType, AccountManagerCallback<String> callback, Handler handler) {
         if (accountType == null) throw new IllegalArgumentException("accountType is null");
         if (authTokenType == null) throw new IllegalArgumentException("authTokenType is null");
-        Result<Bundle> inner = session(accountType, null, null, null, (a, r) -> {
-            Bundle b = new Bundle();
-            b.putString(KEY_AUTH_TOKEN_LABEL, a.getAuthTokenLabel(authTokenType));
-            return b;
-        }, null);
+        Result<Bundle> inner = session(accountType, null, null, null, (a, r) -> a.authTokenLabel(r, authTokenType), null);
         return map(inner, callback, handler, b -> b.getString(KEY_AUTH_TOKEN_LABEL));
     }
     public AccountManagerFuture<Boolean> isCredentialsUpdateSuggested(Account account, String statusToken, AccountManagerCallback<Boolean> callback,

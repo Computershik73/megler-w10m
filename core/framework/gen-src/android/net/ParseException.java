@@ -5,7 +5,7 @@ package android.net;
 public class ParseException extends java.lang.RuntimeException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public java.lang.String response;
-    public ParseException(java.lang.String p0) { super(); }
-    public ParseException(java.lang.String p0, java.lang.Throwable p1) { super(); }
+    public ParseException(java.lang.String p0) { super(p0); }
+    public ParseException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
     ParseException() { this((java.lang.String) null); }
 }

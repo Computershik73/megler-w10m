@@ -71,11 +71,11 @@ public final class AccessibilityEvent extends android.view.accessibility.Accessi
     public static final int WINDOWS_CHANGE_TITLE = 4;
     public java.lang.StackTraceElement[] originStackTrace;
     public AccessibilityEvent() { super(); }
-    public AccessibilityEvent(int p0) { super(); }
+    public AccessibilityEvent(int p0) { super(); meglerProps.put("EventType", Integer.valueOf(p0)); }
     public AccessibilityEvent(android.view.accessibility.AccessibilityEvent p0) { super(); }
     public static java.lang.String eventTypeToString(int p0) { return null; }
     public static android.view.accessibility.AccessibilityEvent obtain() { return new AccessibilityEvent(); }
-    public static android.view.accessibility.AccessibilityEvent obtain(int p0) { return new AccessibilityEvent(); }
+    public static android.view.accessibility.AccessibilityEvent obtain(int p0) { AccessibilityEvent x = new AccessibilityEvent(); x.meglerProps.put("EventType", Integer.valueOf(p0)); return x; }
     public static android.view.accessibility.AccessibilityEvent obtain(android.view.accessibility.AccessibilityEvent p0) { return new AccessibilityEvent(); }
     public static android.view.accessibility.AccessibilityEvent obtainWindowsChangedEvent(int p0, int p1, int p2) { return new AccessibilityEvent(); }
     public void appendRecord(android.view.accessibility.AccessibilityRecord p0) {}

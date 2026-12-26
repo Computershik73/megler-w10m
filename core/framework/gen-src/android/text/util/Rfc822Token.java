@@ -4,7 +4,9 @@ package android.text.util;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class Rfc822Token {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public Rfc822Token(java.lang.String p0, java.lang.String p1, java.lang.String p2) {}
+    public boolean equals(java.lang.Object p0) { return p0 instanceof Rfc822Token && meglerProps.equals(((Rfc822Token) p0).meglerProps); }
+    public int hashCode() { return meglerProps.hashCode(); }
+    public Rfc822Token(java.lang.String p0, java.lang.String p1, java.lang.String p2) { meglerProps.put("Name", p0); meglerProps.put("Address", p1); meglerProps.put("Comment", p2); }
     public static java.lang.String quoteComment(java.lang.String p0) { return null; }
     public static java.lang.String quoteName(java.lang.String p0) { return null; }
     public static java.lang.String quoteNameIfNecessary(java.lang.String p0) { return null; }

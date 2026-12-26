@@ -34,7 +34,8 @@
  *     its blend mode, as far as the clip and the cut-outs outside it let it --
  *     an animation's mattes and masks (Lottie's: DST_IN, DST_OUT layers within
  *     a layer) need that. Without memory for it, it is a save whose alpha
- *     multiplies what is drawn until the restore. A blurred layer
+ *     multiplies what is drawn until the restore. A layer with a colour
+ *     filter (save_layer_paint) is put on through it. A blurred layer
  *     (save_layer_blur) is drawn into memory of its own too, blurred at the restore by a
  *     Gaussian of the standard deviation megler.h gives (to three of them,
  *     in two passes) and laid over the picture by its alpha.
@@ -105,6 +106,7 @@ typedef struct sstate {
     u8 *own;                           /* a layer's own pixels as allocated (NULL: none) */
     int layer_blend;                   /* how it is put on (not blurred) */
     bool blurred;
+    megler_gfx_paint *filter;          /* a layer's colour filter, a paint of its own with the matrix behind it (NULL: none) */
 } sstate;
 
 typedef struct scanvas {
@@ -218,6 +220,39 @@ static u32 blended(int mode, u32 s, u32 d)
     if (mode == MEGLER_GFX_BLEND_SRC) return s;
     return blend_channel(mode, sa, da, sa, da) << 24 | blend_channel(mode, (s >> 16) & 255, (d >> 16) & 255, sa, da) << 16 |
            blend_channel(mode, (s >> 8) & 255, (d >> 8) & 255, sa, da) << 8 | blend_channel(mode, s & 255, d & 255, sa, da);
+}
+
+/* A premultiplied colour through a colour matrix (megler.h, THE PAINT). */
+static u32 matrixed(const float *m, u32 c)
+{
+    const u32 a = c >> 24;
+    float in[4], v[4];
+    int i;
+    in[0] = (float)((c >> 16) & 255);
+    in[1] = (float)((c >> 8) & 255);
+    in[2] = (float)(c & 255);
+    in[3] = (float)a;
+    if (a && a < 255)
+        for (i = 0; i < 3; i++) {
+            in[i] = in[i] * 255.0f / (float)a;
+            if (in[i] > 255) in[i] = 255;
+        }
+    for (i = 0; i < 4; i++, m += 5) {
+        v[i] = m[0] * in[0] + m[1] * in[1] + m[2] * in[2] + m[3] * in[3] + m[4];
+        if (!(v[i] > 0)) v[i] = 0;
+        if (v[i] > 255) v[i] = 255;
+    }
+    for (i = 0; i < 3; i++) v[i] = v[i] * v[3] / 255.0f;
+    return (u32)(v[3] + 0.5f) << 24 | (u32)(v[0] + 0.5f) << 16 | (u32)(v[1] + 0.5f) << 8 | (u32)(v[2] + 0.5f);
+}
+
+static bool has_filter(const megler_gfx_paint *p) { return p->filter_mode >= 0 || p->filter_matrix; }
+
+/* A premultiplied colour through a paint's colour filter, when it has one. */
+static u32 tinted(const megler_gfx_paint *p, u32 c)
+{
+    if (p->filter_matrix) return matrixed(p->filter_matrix, c);
+    return p->filter_mode >= 0 ? blended(p->filter_mode, premultiplied(p->filter_color), c) : c;
 }
 
 /* --------------------------------------------------------------- canvases */
@@ -343,6 +378,7 @@ static MEGLER_CB void s_save(void *user, void *canvas)
     v->st[v->depth].under = NULL;
     v->st[v->depth].own = NULL;
     v->st[v->depth].blurred = false;
+    v->st[v->depth].filter = NULL;
 }
 
 /*
@@ -400,6 +436,7 @@ static void layer_put(scanvas *v, sstate *s)
         u8 *row = v->px + (size_t)y * (size_t)v->stride;
         for (x = x0; x < x1; x++) {
             u32 p = faded(mg_rd32(from + 4 * (size_t)x), s->layer_alpha);
+            if (s->filter) p = tinted(s->filter, p);
             if (blend == MEGLER_GFX_BLEND_SRC_OVER && !p) continue;
             if (outer->cuts && cut_out(outer, x, y)) continue;
             mg_wr32(row + 4 * (size_t)x, blended(blend, p, mg_rd32(row + 4 * (size_t)x)));
@@ -407,6 +444,21 @@ static void layer_put(scanvas *v, sstate *s)
     }
     free(s->own);
     s->own = NULL;
+    free(s->filter);
+    s->filter = NULL;
+}
+
+/* A layer put on through the paint's colour filter, after its alpha. (Without memory for the layer: unfiltered.) */
+static MEGLER_CB void s_save_layer_paint(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint)
+{
+    sstate *s;
+    megler_gfx_paint *p;
+    s_save_layer(user, canvas, bounds, (int)(paint->color >> 24), paint->blend);
+    s = state((scanvas *)canvas);
+    if (!s->own) return;
+    s->filter = p = (megler_gfx_paint *)mg_alloc(sizeof(*p) + sizeof(float) * 20);
+    *p = *paint;
+    if (paint->filter_matrix) p->filter_matrix = (const float *)memcpy(p + 1, paint->filter_matrix, sizeof(float) * 20);
 }
 
 /*
@@ -979,8 +1031,7 @@ static u32 source_of(scanvas *v, const megler_gfx_paint *p, const sshader *shade
 {
     u32 c = premultiplied(p->color);
     if (shader) c = faded(shader->color, p->color >> 24);
-    if (p->filter_mode >= 0) c = blended(p->filter_mode, premultiplied(p->filter_color), c);
-    return faded(c, state(v)->alpha);
+    return faded(tinted(p, c), state(v)->alpha);
 }
 
 /*
@@ -996,8 +1047,7 @@ static u32 shade_of(scanvas *v, const megler_gfx_paint *p, const sshader *sh, do
     x = (m[4] * dx - m[1] * dy) / det;
     y = (m[0] * dy - m[3] * dx) / det;
     c = faded(sh->at(sh, x, y), p->color >> 24);
-    if (p->filter_mode >= 0) c = blended(p->filter_mode, premultiplied(p->filter_color), c);
-    return faded(c, state(v)->alpha);
+    return faded(tinted(p, c), state(v)->alpha);
 }
 
 /* Whether a call paints with a shell's own shader, pixel by pixel. */
@@ -1028,12 +1078,8 @@ static void shade_span(scanvas *v, const megler_gfx_paint *p, const sshader *sh,
     if (sh->span) sh->span(sh, x, y0, sx, sy, n, out);
     else
         for (i = 0; i < n; i++) out[i] = sh->at(sh, x + i * sx, y0 + i * sy);
-    if (alpha >= 255 && p->filter_mode < 0 && layer >= 255) return;
-    for (i = 0; i < n; i++) {
-        u32 c = faded(out[i], alpha);
-        if (p->filter_mode >= 0) c = blended(p->filter_mode, premultiplied(p->filter_color), c);
-        out[i] = faded(c, layer);
-    }
+    if (alpha >= 255 && !has_filter(p) && layer >= 255) return;
+    for (i = 0; i < n; i++) out[i] = faded(tinted(p, faded(out[i], alpha)), layer);
 }
 
 /* Pixels of their own colours over [x0, x0 + n) of a row by SRC_OVER, to the bit as blended() makes them: four at a time with NEON. */
@@ -1308,7 +1354,7 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
     const float *m = s->m;
     double det = (double)m[0] * m[4] - (double)m[1] * m[3], lx, ly, dx, dy;
     i32 box[4], x, y, sx, sy, sx0, sy0, sx1, sy1;
-    u32 alpha = paint->color >> 24, filter = premultiplied(paint->filter_color), c;
+    u32 alpha = paint->color >> 24, c;
     (void)user;
     if (!image || !image->pixels || !(fabs(det) > 1e-30) || !(dst[2] > dst[0]) || !(dst[3] > dst[1])) return;
     sx0 = pixel_at(floor(src[0]));
@@ -1333,7 +1379,7 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
      */
     if (m[1] == 0 && m[3] == 0 && box[0] < box[2] && box[1] < box[3]) {
         i32 stack_cols[1024], *cols = box[2] - box[0] <= 1024 ? stack_cols : (i32 *)malloc(sizeof(i32) * (size_t)(box[2] - box[0]));
-        const bool plain = alpha == 255 && paint->filter_mode < 0 && s->alpha >= 255 && paint->blend == MEGLER_GFX_BLEND_SRC_OVER;
+        const bool plain = alpha == 255 && !has_filter(paint) && s->alpha >= 255 && paint->blend == MEGLER_GFX_BLEND_SRC_OVER;
         if (cols) {
             /*
              * (A plain paint with no cut-outs, every column of the box in `dst`: a row whose source pixels were all opaque
@@ -1420,8 +1466,7 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
                         else if (c) mg_wr32(row + 4 * (size_t)x, blended(MEGLER_GFX_BLEND_SRC_OVER, c, mg_rd32(row + 4 * (size_t)x)));
                         continue;
                     }
-                    c = faded(c, alpha);
-                    if (paint->filter_mode >= 0) c = blended(paint->filter_mode, filter, c);
+                    c = tinted(paint, faded(c, alpha));
                     mg_wr32(row + 4 * (size_t)x, blended(paint->blend, faded(c, s->alpha), mg_rd32(row + 4 * (size_t)x)));
                 }
             }
@@ -1447,8 +1492,7 @@ static MEGLER_CB void s_draw_bitmap(void *user, void *canvas, const megler_gfx_i
             if (sy < sy0) sy = sy0;
             if (sy > sy1) sy = sy1;
             c = faded(mg_rd32((const u8 *)image->pixels + (size_t)sy * (size_t)image->stride + 4 * (size_t)sx), alpha);
-            if (paint->filter_mode >= 0) c = blended(paint->filter_mode, filter, c);
-            mg_wr32(row + 4 * (size_t)x, blended(paint->blend, faded(c, s->alpha), mg_rd32(row + 4 * (size_t)x)));
+            mg_wr32(row + 4 * (size_t)x, blended(paint->blend, faded(tinted(paint, c), s->alpha), mg_rd32(row + 4 * (size_t)x)));
         }
     }
 }
@@ -2133,6 +2177,7 @@ const megler_gfx_host *mg_gfx_standin(void)
         .image_decode = s_image_decode,
         .image_encode = s_image_encode,
         .bitmap_gone = s_bitmap_gone,
+        .save_layer_paint = s_save_layer_paint,
     };
     return &host;
 }

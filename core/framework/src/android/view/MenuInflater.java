@@ -16,7 +16,7 @@ public class MenuInflater {
     private void parse(XmlPullParser p, Menu menu) throws Exception {
         int[] itemAttrs = sorted(android.R.attr.id, android.R.attr.title, android.R.attr.icon, android.R.attr.orderInCategory, android.R.attr.checkable, android.R.attr.checked,
                                  android.R.attr.visible, android.R.attr.enabled, android.R.attr.showAsAction, android.R.attr.titleCondensed, android.R.attr.menuCategory,
-                                 android.R.attr.actionLayout, android.R.attr.actionViewClass);
+                                 android.R.attr.actionLayout, android.R.attr.actionViewClass, android.R.attr.iconTint, android.R.attr.iconTintMode);
         int[] groupAttrs = sorted(android.R.attr.id, android.R.attr.checkableBehavior, android.R.attr.visible, android.R.attr.enabled, android.R.attr.orderInCategory);
         java.util.ArrayDeque<Menu> menus = new java.util.ArrayDeque<>();
         menus.push(menu);
@@ -42,6 +42,9 @@ public class MenuInflater {
                     int order = a.getInt(idx(itemAttrs, android.R.attr.orderInCategory), 0);
                     MenuItem item = menus.peek().add(group, id, order, title != null ? title : "");
                     item.setIcon(a.getDrawable(idx(itemAttrs, android.R.attr.icon)));
+                    int tint = idx(itemAttrs, android.R.attr.iconTint), tintMode = idx(itemAttrs, android.R.attr.iconTintMode);
+                    if (a.hasValue(tintMode)) item.setIconTintBlendMode(android.graphics.drawable.Drawable.parseBlendMode(a.getInt(tintMode, -1), null));
+                    if (a.hasValue(tint)) item.setIconTintList(a.getColorStateList(tint));
                     item.setCheckable(a.getBoolean(idx(itemAttrs, android.R.attr.checkable), groupCheck != 0));
                     item.setChecked(a.getBoolean(idx(itemAttrs, android.R.attr.checked), false));
                     item.setVisible(a.getBoolean(idx(itemAttrs, android.R.attr.visible), groupVisible));

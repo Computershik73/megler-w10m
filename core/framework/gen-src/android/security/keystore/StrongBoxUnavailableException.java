@@ -5,7 +5,7 @@ package android.security.keystore;
 public class StrongBoxUnavailableException extends java.security.ProviderException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public StrongBoxUnavailableException() { super(); }
-    public StrongBoxUnavailableException(java.lang.String p0) { super(); }
-    public StrongBoxUnavailableException(java.lang.String p0, java.lang.Throwable p1) { super(); }
-    public StrongBoxUnavailableException(java.lang.Throwable p0) { super(); }
+    public StrongBoxUnavailableException(java.lang.String p0) { super(p0); }
+    public StrongBoxUnavailableException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
+    public StrongBoxUnavailableException(java.lang.Throwable p0) { super(p0); }
 }

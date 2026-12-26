@@ -177,7 +177,7 @@ public final class ShortcutInfo implements android.os.Parcelable {
     public static class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public Builder(android.content.Context p0) {}
-        public Builder(android.content.Context p0, java.lang.String p1) {}
+        public Builder(android.content.Context p0, java.lang.String p1) { meglerProps.put("Id", p1); }
         public android.content.pm.ShortcutInfo.Builder addCapabilityBinding(android.content.pm.Capability p0, android.content.pm.CapabilityParams p1) { return this; }
         public android.content.pm.ShortcutInfo build() { android.content.pm.ShortcutInfo x = new android.content.pm.ShortcutInfo(); x.meglerProps.putAll(meglerProps); return x; }
         public android.content.pm.ShortcutInfo.Builder setActivity(android.content.ComponentName p0) { meglerProps.put("Activity", p0); return this; }

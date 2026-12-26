@@ -1,33 +1,89 @@
 package android.graphics.drawable;
 
+import android.content.res.Resources;
+import android.content.res.TypedArray;
+import android.os.SystemClock;
+import android.util.AttributeSet;
+import megler.ResInflate;
+import megler.S;
+import org.xmlpull.v1.XmlPullParser;
+import org.xmlpull.v1.XmlPullParserException;
+
+/**
+ * Pictures shown one after the other (an <animation-list>). As Android's: one that is hidden stops and goes on when it is seen again, and one
+ * that plays once still says that it is running when it is over, until it is stopped (to play it again an app stops it first).
+ */
 public class AnimationDrawable extends DrawableContainer implements Runnable, Animatable {
     private final java.util.ArrayList<Integer> mDurations = new java.util.ArrayList<>();
-    private boolean mOneShot, mRunning;
+    private boolean mOneShot, mRunning, mAnimating;         /* mAnimating: started, seen or not */
     private int mFrame;
-    public void addFrame(Drawable d, int duration) { addChild(d); mDurations.add(duration); if (mCurIndex < 0) selectDrawable(0); }
+    public void addFrame(Drawable d, int duration) {
+        add(d, duration);
+        if (!mRunning) setFrame(0, true, false);
+    }
+    private void add(Drawable d, int duration) { addChild(d); mDurations.add(duration); }
     public int getNumberOfFrames() { return mDurations.size(); }
     /* A copy (DrawableContainer's constant state): the same frames and durations, one shot or not, not running. */
     @Override DrawableContainer meglerNewEmpty() { AnimationDrawable a = new AnimationDrawable(); a.setOneShot(mOneShot); return a; }
-    @Override void meglerAddCopy(DrawableContainer to, int i, Drawable child) { ((AnimationDrawable) to).addFrame(child, mDurations.get(i)); }
+    @Override void meglerAddCopy(DrawableContainer to, int i, Drawable child) { ((AnimationDrawable) to).add(child, mDurations.get(i)); }
+    @Override void meglerCopied() { setFrame(0, true, false); }
     public Drawable getFrame(int i) { return mChildren.get(i); }
     public int getDuration(int i) { return mDurations.get(i); }
+    public long getTotalDuration() { long all = 0; for (int ms : mDurations) all += ms; return all; }
     public boolean isOneShot() { return mOneShot; }
     public void setOneShot(boolean o) { mOneShot = o; }
-    public void start() { if (!mRunning && !mDurations.isEmpty()) { mRunning = true; mFrame = 0; selectDrawable(0); scheduleSelf(this, android.os.SystemClock.uptimeMillis() + mDurations.get(0)); } }
-    public void stop() { mRunning = false; unscheduleSelf(this); }
-    public boolean isRunning() { return mRunning; }
-    public void run() {
-        if (!mRunning) return;
-        int next = mFrame + 1;
-        if (next >= mDurations.size()) { if (mOneShot) { mRunning = false; return; } next = 0; }
-        mFrame = next;
-        selectDrawable(next);
-        scheduleSelf(this, android.os.SystemClock.uptimeMillis() + mDurations.get(next));
+    public void start() {
+        mAnimating = true;
+        if (!mRunning) setFrame(0, false, mDurations.size() > 1 || !mOneShot);
     }
-    @Override public boolean setVisible(boolean v, boolean restart) { boolean ch = super.setVisible(v, restart); if (!v) unscheduleSelf(this); else if (restart || mRunning) { mRunning = false; start(); } return ch; }
+    public void stop() {
+        mAnimating = false;
+        if (!mRunning) return;
+        mFrame = 0;
+        unscheduleSelf(this);
+    }
+    public boolean isRunning() { return mRunning; }
+    @Override public void unscheduleSelf(Runnable what) { mRunning = false; super.unscheduleSelf(what); }
+    public void run() {
+        int next = mFrame + 1, n = mDurations.size();
+        boolean last = mOneShot && next >= n - 1;
+        if (!mOneShot && next >= n) next = 0;
+        setFrame(next, false, !last);
+    }
+    private void setFrame(int frame, boolean stop, boolean animate) {
+        if (frame >= mDurations.size()) return;
+        mAnimating = animate;
+        selectDrawable(frame);
+        if (stop || animate) unscheduleSelf(this);
+        mFrame = frame;
+        if (!animate) return;
+        mRunning = true;
+        scheduleSelf(this, SystemClock.uptimeMillis() + mDurations.get(frame));
+    }
+    @Override public boolean setVisible(boolean v, boolean restart) {
+        boolean changed = super.setVisible(v, restart);
+        if (!v) unscheduleSelf(this);
+        else if (restart || changed) setFrame(restart || !mRunning && !mOneShot || mFrame >= mDurations.size() ? 0 : mFrame, true, mAnimating);
+        return changed;
+    }
+    @Override public void inflate(Resources r, XmlPullParser p, AttributeSet set, Resources.Theme t) throws XmlPullParserException, java.io.IOException {
+        TypedArray a = obtainAttributes(r, t, set, S.AnimationDrawable);
+        meglerRead(a.getBoolean(S.AnimationDrawable_visible, true), a.getBoolean(S.AnimationDrawable_variablePadding, false), false, 0, 0, true, false);
+        mOneShot = a.getBoolean(S.AnimationDrawable_oneshot, false);
+        a.recycle();
+        int depth = p.getDepth() + 1, type;
+        while ((type = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || type != XmlPullParser.END_TAG)) {
+            if (type != XmlPullParser.START_TAG || p.getDepth() > depth || !"item".equals(p.getName())) continue;
+            a = obtainAttributes(r, t, set, S.AnimationDrawableItem);
+            int duration = a.getInt(S.AnimationDrawableItem_duration, 100);
+            Drawable d = a.getDrawable(S.AnimationDrawableItem_drawable);
+            a.recycle();
+            add(ResInflate.item(r, p, t, d), duration);
+        }
+        setFrame(0, true, false);
+    }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     public void clearMutated() {}
-    public long getTotalDuration() { return 0L; }
     protected void setConstantState(android.graphics.drawable.DrawableContainer.DrawableContainerState p0) {}
     // ---- end of generated members
 }

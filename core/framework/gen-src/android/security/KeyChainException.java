@@ -5,7 +5,7 @@ package android.security;
 public class KeyChainException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public KeyChainException() { super(); }
-    public KeyChainException(java.lang.String p0) { super(); }
-    public KeyChainException(java.lang.String p0, java.lang.Throwable p1) { super(); }
-    public KeyChainException(java.lang.Throwable p0) { super(); }
+    public KeyChainException(java.lang.String p0) { super(p0); }
+    public KeyChainException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
+    public KeyChainException(java.lang.Throwable p0) { super(p0); }
 }

@@ -8,9 +8,9 @@ public final class ImsException extends java.lang.Exception {
     public static final int CODE_ERROR_SERVICE_UNAVAILABLE = 1;
     public static final int CODE_ERROR_UNSPECIFIED = 0;
     public static final int CODE_ERROR_UNSUPPORTED_OPERATION = 2;
-    public ImsException(java.lang.String p0) { super(); }
-    public ImsException(java.lang.String p0, int p1) { super(); }
-    public ImsException(java.lang.String p0, int p1, java.lang.Throwable p2) { super(); }
+    public ImsException(java.lang.String p0) { super(p0); }
+    public ImsException(java.lang.String p0, int p1) { super(p0); }
+    public ImsException(java.lang.String p0, int p1, java.lang.Throwable p2) { super(p0, p2); }
     public int getCode() { return (meglerProps.get("Code") instanceof Integer ? (Integer) meglerProps.get("Code") : 0); }
     ImsException() { this((java.lang.String) null); }
 }

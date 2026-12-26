@@ -71,6 +71,8 @@ abstract class Shown extends Activity {
     protected void onActivityResult(int request, int result, Intent data) {
         if (request == 2) {
             Log.i("ProcsTest", who() + " heard Broken: " + result + " " + data);
+            startService(new Intent(this, Near.class).putExtra("show", true));
+            startService(new Intent(this, FarService.class).putExtra("show", true));
             exiting();
             return;
         }
@@ -85,8 +87,9 @@ abstract class Shown extends Activity {
      * Exiting, in ":exiting", started and stopped: its onDestroy calls System.exit(0), which ends that process alone, and this
      * activity goes on. Bound again, Exiting is in a fresh ":exiting" -- its Application made again, the first of its process --
      * and, asked to end as it is started (Process.killProcess of its own pid), ends that one too: this activity hears it
-     * disconnected. Then the other process's service has a thread throw to its end, which ends that process: this activity
-     * hears its service disconnected, and finishes.
+     * disconnected. Bound once more, it has a thread hand an exception to its handler, which ends the third. Then the other
+     * process's service has a thread throw to its end, which ends that process: this activity hears its service disconnected,
+     * and finishes, its own process's default handler never told of any of them.
      */
     private void exiting() {
         final android.os.Handler h = new android.os.Handler();
@@ -95,20 +98,31 @@ abstract class Shown extends Activity {
         h.postDelayed(() -> stopService(exiting), 300);
         h.postDelayed(() -> {
             Log.i("ProcsTest", who() + " alive after :exiting ended");
-            bindService(exiting, new ServiceConnection() {
-                @Override public void onServiceConnected(ComponentName name, IBinder b) {
-                    Log.i("ProcsTest", who() + " bound " + name.getShortClassName());
-                    startService(new Intent(exiting).putExtra("exit", true));
-                }
-                @Override public void onServiceDisconnected(ComponentName name) {
-                    Log.i("ProcsTest", who() + " disconnected " + name.getShortClassName());
-                    // Then the other process's service, bound since the start, has a thread of its process throw to its end:
-                    // that process ends, as on Android, and this activity hears its service disconnected, and finishes.
-                    throwing = other() == Far.class ? FarService.class : Near.class;
-                    startService(new Intent(Shown.this, throwing).putExtra("throw", true));
-                }
-            }, BIND_AUTO_CREATE);
+            bindExiting("exit", () -> bindExiting("hand", () -> {
+                // Then the other process's service, bound since the start, has a thread of its process throw to its end:
+                // that process ends, as on Android, and this activity hears its service disconnected, and finishes.
+                Log.i("ProcsTest", who() + " handler=" + App.handler());
+                throwing = other() == Far.class ? FarService.class : Near.class;
+                startService(new Intent(this, throwing).putExtra("throw", true));
+            }));
         }, 900);
+    }
+
+    /* Exiting bound, asked to end its process the way `how` once it is, and `then` as it is heard disconnected (and let go of:
+       Android would start its process again for the binding). */
+    private void bindExiting(String how, Runnable then) {
+        final Intent exiting = new Intent(this, Exiting.class);
+        bindService(exiting, new ServiceConnection() {
+            @Override public void onServiceConnected(ComponentName name, IBinder b) {
+                Log.i("ProcsTest", who() + " bound " + name.getShortClassName());
+                startService(new Intent(exiting).putExtra(how, true));
+            }
+            @Override public void onServiceDisconnected(ComponentName name) {
+                Log.i("ProcsTest", who() + " disconnected " + name.getShortClassName());
+                unbindService(this);
+                then.run();
+            }
+        }, BIND_AUTO_CREATE);
     }
 
     @Override

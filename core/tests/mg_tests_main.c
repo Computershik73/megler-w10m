@@ -2454,6 +2454,7 @@ int main(int argc, char **argv)
     }
     if (argc >= 4 && !strcmp(argv[1], "--sqlite-hold")) return mg_tests_sqlite_hold(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "--ipc-serve")) return mg_tests_ipc_serve(argv[2]);
+    if (argc >= 3 && !strcmp(argv[1], "--ipc-ask")) return mg_tests_ipc_ask(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "--adbd"))
         return mg_adbd_serve(argv[2], argc >= 4 ? atoi(argv[3]) : 5555, !(argc >= 5 && !strcmp(argv[4], "refuse")));
     if (argc >= 3 && !strcmp(argv[1], "--adbd-tests")) {

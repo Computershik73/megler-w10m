@@ -12,9 +12,9 @@
 // is Play Store's (ActivityThread.currentApplication): its meta-data com.google.android.gms.version is not the WebView's
 // 243030000, the check throws, and the WebView says "Google Play Services' Fido2 API is not available" -- the same dead end.
 //
-// So the manager does what Android's service does, in this process (Play services are hosted in it): it binds each of their
-// providers' services (MicroG.bindAsSystemNow, with CATEGORY, for which CredentialProviderService.onBind gives the service
-// itself: Bound), asks each onBeginGetCredential (onBeginCreateCredential) with the app's options and a CallingAppInfo of
+// So the manager does what Android's service does, in this process (Play services are hosted in it; where they run in a process
+// of their own, megler.Ipc, their services are asked over its channel: Remote): it binds each of their providers' services
+// (MicroG.bindAsSystemNow, with CATEGORY, for which CredentialProviderService.onBind gives the service itself: Bound), asks each onBeginGetCredential (onBeginCreateCredential) with the app's options and a CallingAppInfo of
 // the app's package, signatures and the page's origin, and shows what they answer over the app's activity: a passkey, an
 // account's sign-in to unlock them, "a passkey on another device", the providers' actions. One entry alone is opened at once
 // (their own screens say what it is). The entry's PendingIntent is started for a result from that activity
@@ -43,6 +43,7 @@ import android.content.Intent;
 import android.content.pm.PackageInfo;
 import android.content.pm.PackageManager;
 import android.content.pm.ServiceInfo;
+import android.credentials.ClearCredentialStateException;
 import android.credentials.CreateCredentialException;
 import android.credentials.CreateCredentialRequest;
 import android.credentials.CreateCredentialResponse;
@@ -56,6 +57,8 @@ import android.os.Handler;
 import android.os.IBinder;
 import android.os.Looper;
 import android.os.OutcomeReceiver;
+import android.os.Parcel;
+import android.os.RemoteException;
 import android.service.credentials.Action;
 import android.service.credentials.BeginCreateCredentialRequest;
 import android.service.credentials.BeginCreateCredentialResponse;
@@ -63,6 +66,7 @@ import android.service.credentials.BeginGetCredentialOption;
 import android.service.credentials.BeginGetCredentialRequest;
 import android.service.credentials.BeginGetCredentialResponse;
 import android.service.credentials.CallingAppInfo;
+import android.service.credentials.ClearCredentialStateRequest;
 import android.service.credentials.CreateEntry;
 import android.service.credentials.CredentialEntry;
 import android.service.credentials.CredentialProviderService;
@@ -96,10 +100,110 @@ public final class Credentials {
      */
     static CredentialProviderService[] sTestProviders;
 
-    /** What a provider's service gives the manager's binding: the service itself, in this process (Android's gives its ICredentialProviderService). */
+    /*
+     * The transactions of a provider's service (Android's ICredentialProviderService), all one-way: a request and the binder
+     * its answer comes to -- which is told of a binder that cancels the request, then the response, or the exception by its
+     * type and words.
+     */
+    private static final int BEGIN_GET = 1, BEGIN_CREATE = 2, CLEAR = 3;
+    private static final int CANCELLABLE = 1, RESPONSE = 2, FAILURE = 3;
+
+    private interface Written { void to(Parcel p); }
+    private static void send(IBinder to, int code, Written what) throws RemoteException {
+        Parcel d = Parcel.obtain();
+        try {
+            what.to(d);
+            to.transact(code, d, null, IBinder.FLAG_ONEWAY);
+        } finally {
+            d.recycle();
+        }
+    }
+
+    /**
+     * What a provider's service gives the manager's binding: the service itself, in this process (Android's gives its
+     * ICredentialProviderService). The manager of an app's process asks Google Play services' own through its transactions,
+     * each request run on the main thread, as Android's service runs them.
+     */
     static final class Bound extends android.os.Binder {
         final CredentialProviderService service;
         Bound(CredentialProviderService service) { this.service = service; }
+        @Override protected boolean onTransact(final int code, Parcel data, Parcel reply, int flags) throws RemoteException {
+            if (code < BEGIN_GET || code > CLEAR) return super.onTransact(code, data, reply, flags);
+            // (as the system's alone: BIND_CREDENTIAL_PROVIDER_SERVICE is held by nobody else)
+            int uid = android.os.Binder.getCallingUid();
+            if (uid != android.os.Process.myUid()) throw new SecurityException("uid " + uid + " asks a credential provider itself");
+            final Object request = data.readValue(null);
+            final IBinder answer = data.readStrongBinder();
+            final CancellationSignal signal = new CancellationSignal();
+            send(answer, CANCELLABLE, p -> p.writeStrongBinder(new android.os.Binder() {
+                @Override protected boolean onTransact(int c, Parcel d, Parcel r, int f) { signal.cancel(); return true; }
+            }));
+            final OutcomeReceiver receiver = new OutcomeReceiver() {
+                @Override public void onResult(Object r) {
+                    try { send(answer, RESPONSE, p -> p.writeValue(r)); } catch (RemoteException e) { /* (the app has ended) */ }
+                }
+                @Override public void onError(Throwable e) {
+                    final String type = e instanceof GetCredentialException ? ((GetCredentialException) e).getType() : e instanceof CreateCredentialException ? ((CreateCredentialException) e).getType()
+                        : e instanceof ClearCredentialStateException ? ((ClearCredentialStateException) e).getType() : null;
+                    try { send(answer, FAILURE, p -> { p.writeString(type); p.writeString(type != null ? e.getMessage() : String.valueOf(e)); }); } catch (RemoteException x) { /* (likewise) */ }
+                }
+            };
+            sMain.post(() -> {
+                try {
+                    if (code == BEGIN_GET) service.onBeginGetCredential((BeginGetCredentialRequest) request, signal, receiver);
+                    else if (code == BEGIN_CREATE) service.onBeginCreateCredential((BeginCreateCredentialRequest) request, signal, receiver);
+                    else service.onClearCredentialState((ClearCredentialStateRequest) request, signal, receiver);
+                } catch (Throwable t) {
+                    Log.w(TAG, service.getClass().getName() + " failed at a request", t);
+                    receiver.onError(t);
+                }
+            });
+            return true;
+        }
+    }
+
+    /** A provider's service in another process: each request goes there, and its answer, or that its process ended, comes to the receiver. */
+    @SuppressWarnings({ "unchecked", "rawtypes" })
+    private static final class Remote extends CredentialProviderService {
+        private final IBinder there;
+        Remote(IBinder there) { this.there = there; }
+        private interface Failure { Throwable of(String type, String words); }
+        private void ask(int code, Object request, CancellationSignal signal, OutcomeReceiver receiver, Failure failure, String unknown) {
+            final java.util.concurrent.atomic.AtomicBoolean answered = new java.util.concurrent.atomic.AtomicBoolean();
+            final IBinder.DeathRecipient ended = () -> { if (answered.compareAndSet(false, true)) receiver.onError(failure.of(unknown, "the credential provider's process has ended")); };
+            android.os.Binder answer = new android.os.Binder() {
+                @Override protected boolean onTransact(int c, Parcel d, Parcel r, int f) {
+                    if (c == CANCELLABLE) {
+                        final IBinder cancel = d.readStrongBinder();
+                        if (signal != null) signal.setOnCancelListener(() -> {
+                            try { send(cancel, 1, p -> { }); } catch (RemoteException e) { /* (nothing to cancel) */ }
+                            if (answered.compareAndSet(false, true)) there.unlinkToDeath(ended, 0);   // (nobody waits for its answer any more)
+                        });
+                        return true;
+                    }
+                    if (!answered.compareAndSet(false, true)) return true;
+                    there.unlinkToDeath(ended, 0);
+                    if (c == RESPONSE) receiver.onResult(d.readValue(null));
+                    else { String type = d.readString(), words = d.readString(); receiver.onError(failure.of(type != null ? type : unknown, words)); }
+                    return true;
+                }
+            };
+            try {
+                there.linkToDeath(ended, 0);
+                send(there, code, p -> { p.writeValue(request); p.writeStrongBinder(answer); });
+            } catch (RemoteException e) {
+                ended.binderDied();
+            }
+        }
+        @Override public void onBeginGetCredential(BeginGetCredentialRequest request, CancellationSignal signal, OutcomeReceiver receiver) {
+            ask(BEGIN_GET, request, signal, receiver, GetCredentialException::new, GetCredentialException.TYPE_UNKNOWN);
+        }
+        @Override public void onBeginCreateCredential(BeginCreateCredentialRequest request, CancellationSignal signal, OutcomeReceiver receiver) {
+            ask(BEGIN_CREATE, request, signal, receiver, CreateCredentialException::new, CreateCredentialException.TYPE_UNKNOWN);
+        }
+        @Override public void onClearCredentialState(ClearCredentialStateRequest request, CancellationSignal signal, OutcomeReceiver receiver) {
+            ask(CLEAR, request, signal, receiver, ClearCredentialStateException::new, ClearCredentialStateException.TYPE_UNKNOWN);
+        }
     }
 
     /**
@@ -191,20 +295,21 @@ public final class Credentials {
     }
 
     /** Those services bound, on the main thread, each once and kept as the system keeps them (MicroG.bindAsSystemNow). */
-    private static List<Provider> bind(List<Declared> declared) {
+    private static List<Provider> bind(List<Declared> declared, long timeoutMs) {
         ArrayList<Provider> out = new ArrayList<>();
         CredentialProviderService[] tests = sTestProviders;
         for (int n = 0; n < declared.size(); n++) {
             Intent i = declared.get(n).intent;
             IBinder b = null;
             try {
-                if (tests == null) b = MicroG.bindAsSystemNow(i, 5000);
+                if (tests == null) b = MicroG.bindAsSystemNow(i, timeoutMs);
                 else for (CredentialProviderService s : tests) if (s.getClass().getName().equals(i.getComponent().getClassName())) b = s.onBind(i);
             } catch (Throwable t) {
                 Log.w(TAG, "the credential provider " + i.getComponent().flattenToShortString() + " failed to bind", t);
                 continue;
             }
             if (b instanceof Bound) out.add(new Provider(declared.get(n), ((Bound) b).service));
+            else if (b instanceof Ipc.RemoteBinder) out.add(new Provider(declared.get(n), new Remote(b)));
             else Log.w(TAG, "the credential provider " + i.getComponent().flattenToShortString() + " did not bind (" + (b == null ? "no binder" : b.getClass().getName()) + ")");
         }
         return out;
@@ -212,13 +317,23 @@ public final class Credentials {
 
     /** The session `session` makes of the providers bound, on the main thread, as Android's service calls its providers there; `none` where none binds. */
     private static void onMain(final List<Declared> declared, final java.util.function.Function<List<Provider>, Session> session, final Runnable none) {
-        Runnable go = () -> {
-            List<Provider> providers = bind(declared);
-            if (providers.isEmpty()) { none.run(); return; }
-            session.apply(providers).start();
-        };
+        if (sTestProviders == null && MicroG.remote()) {
+            // (Google Play services' own process may have to start first, which the main thread is not to wait for.)
+            Thread t = new Thread(() -> {
+                final List<Provider> providers = bind(declared, 30000);
+                sMain.post(() -> begun(providers, session, none));
+            }, "credential-providers");
+            t.setDaemon(true);
+            t.start();
+            return;
+        }
+        Runnable go = () -> begun(bind(declared, 5000), session, none);
         if (Looper.myLooper() == Looper.getMainLooper()) go.run();
         else sMain.post(go);
+    }
+    private static void begun(List<Provider> providers, java.util.function.Function<List<Provider>, Session> session, Runnable none) {
+        if (providers.isEmpty()) none.run();
+        else session.apply(providers).start();
     }
 
     /** The activity a context is of (the WebView's is its window's), else the app's top one. */
@@ -285,6 +400,8 @@ public final class Credentials {
         final List<Provider> providers;
         /** Each provider's answer (by its place in providers), null until it answers, FALSE for none. */
         final Object[] answers;
+        /** Each provider's own signal: cancelled where the request ends before it has answered. */
+        final CancellationSignal[] signals;
         int waiting;
         boolean shown, done;
         AlertDialog dialog;
@@ -294,6 +411,7 @@ public final class Credentials {
             this.over = over; this.app = app; this.cancel = cancel; this.executor = executor; this.callback = callback; this.rpId = rpId;
             this.providers = providers;
             answers = new Object[providers.size()];
+            signals = new CancellationSignal[providers.size()];
         }
 
         abstract String what();
@@ -316,7 +434,7 @@ public final class Credentials {
                 + ": asks " + asked);
             if (cancel != null) cancel.setOnCancelListener(() -> sMain.post(() -> end(null)));
             waiting = providers.size();
-            final CancellationSignal signal = new CancellationSignal();
+            for (int n = 0; n < signals.length; n++) signals[n] = new CancellationSignal();
             for (int n = 0; n < providers.size(); n++) {
                 final int k = n;
                 OutcomeReceiver receiver = new OutcomeReceiver() {
@@ -327,7 +445,7 @@ public final class Credentials {
                     }
                 };
                 try {
-                    begin(k, signal, receiver);
+                    begin(k, signals[k], receiver);
                 } catch (Throwable t) {
                     Log.w(TAG, providers.get(k).name.flattenToShortString() + " failed at " + what(), t);
                     answered(k, null);
@@ -336,10 +454,13 @@ public final class Credentials {
             sMain.postDelayed(() -> {
                 if (shown || done) return;
                 Log.w(TAG, waiting + " of " + providers.size() + " credential providers did not answer " + what() + " in " + BEGIN_TIMEOUT_MS + " ms");
-                signal.cancel();
+                cancelProviders();
                 waiting = 0;
                 show();
             }, BEGIN_TIMEOUT_MS);
+        }
+        private void cancelProviders() {
+            for (int k = 0; k < signals.length; k++) if (answers[k] == null && signals[k] != null) signals[k].cancel();
         }
 
         void answered(int k, Object answer) {
@@ -448,7 +569,7 @@ public final class Credentials {
         /** The app told `error`, or (null) nothing: it cancelled. */
         void end(Throwable error) {
             if (done) return;
-            if (error == null) { done = true; dismiss(); return; }
+            if (error == null) { done = true; cancelProviders(); dismiss(); return; }
             Log.i(TAG, what() + " of " + app.getPackageName() + " answered: " + error.getMessage());
             finish(() -> callback.onError(error));
         }

@@ -5,7 +5,7 @@ package android.service.quickaccesswallet;
 public final class GetWalletCardsResponse implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.service.quickaccesswallet.GetWalletCardsResponse.class);
-    public GetWalletCardsResponse(java.util.List p0, int p1) {}
+    public GetWalletCardsResponse(java.util.List p0, int p1) { meglerProps.put("WalletCards", p0); meglerProps.put("SelectedIndex", Integer.valueOf(p1)); }
     public int describeContents() { return 0; }
     public int getSelectedIndex() { return (meglerProps.get("SelectedIndex") instanceof Integer ? (Integer) meglerProps.get("SelectedIndex") : 0); }
     public java.util.List getWalletCards() { return (meglerProps.get("WalletCards") != null ? (java.util.List) meglerProps.get("WalletCards") : new java.util.ArrayList()); }

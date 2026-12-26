@@ -73,6 +73,8 @@ public class Main extends Activity {
                     int statm = call(firstZero, Renderer.STATM, 0);
                     Log.i(T, "statm own=" + (statm >= 4096) + " apart=" + (statm < 65536) + " (" + statm + " KB, the app's process "
                         + Lib.statmKb() + " KB)");
+                    // And its cmdline says its own name to its native code, as the app's process's says the app's.
+                    Log.i(T, "named own=" + call(firstZero, Renderer.NAMED, 0) + " app=" + Lib.named(getPackageName()));
                     // Instance "1" _exits from a thread of its native code.
                     call(lastOne, Renderer.EXIT, 7);
                 }

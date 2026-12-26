@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vectors.java, by res/drawable/moving.xml. -->
+<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android" android:interpolator="@android:anim/linear_interpolator"
+    android:duration="1000" android:propertyName="translateX" android:valueFrom="0" android:valueTo="80" />

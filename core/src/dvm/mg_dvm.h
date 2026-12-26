@@ -277,12 +277,13 @@ void mg_dvm_gc_set_marker_pace(u32 pace);
  * a round before it joins it, and one made by the collecting thread with the threads stopped (`stop`: 0 a collection that
  * stops the app while it marks, 1 and 2 the stops of one alongside the app) -- where a test takes a lock that a stopped
  * thread holds; after how many looks of the watch that find nothing moved a stop is given up (0: as built, 20 looks,
- * 5 s); and how many stops have been given up so far.
+ * 5 s); how many stops have been given up so far, and what the last of them was doing ("" when none was).
  */
 void mg_dvm_gc_set_helper_wakes(void (*fn)(void));
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop));
 void mg_dvm_gc_set_stop_watch(u32 ticks);
 u32 mg_dvm_gc_stops_given_up(void);
+const char *mg_dvm_gc_stop_given_up_step(void);
 /*
  * Windows suspends the app (frozen: true) or resumes it (false), as the shell tells the core (mg_api.c): a stop's clock goes
  * on meanwhile, and the collector says that time apart and does not count it as its own.

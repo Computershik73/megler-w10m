@@ -17,8 +17,13 @@
 #define DL_CALLER() __builtin_return_address(0)
 #endif
 
-/* What dlopen returns for a system library: its symbols are the shims'. */
+/* What dlopen returns for a system library: its symbols are the shims'. An old app that reads the linker's record at a handle
+   (mg_soinfo) finds one with nothing in it. */
+#ifdef MG_LD_SOINFO
+static mg_soinfo g_system_handle;
+#else
 static int g_system_handle;
+#endif
 #define SYSTEM_HANDLE ((void *)&g_system_handle)
 
 /* 32-bit bionic's RTLD_DEFAULT and RTLD_NEXT, and 64-bit bionic's RTLD_NEXT (its RTLD_DEFAULT is 0). dlsym took a

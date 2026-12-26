@@ -22,7 +22,7 @@ public final class PrinterInfo implements android.os.Parcelable {
     protected PrinterInfo() {}
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(android.print.PrinterId p0, java.lang.String p1, int p2) {}
+        public Builder(android.print.PrinterId p0, java.lang.String p1, int p2) { meglerProps.put("Name", p1); meglerProps.put("Status", Integer.valueOf(p2)); }
         public Builder(android.print.PrinterInfo p0) {}
         public android.print.PrinterInfo build() { android.print.PrinterInfo x = new android.print.PrinterInfo(); x.meglerProps.putAll(meglerProps); return x; }
         public android.print.PrinterInfo.Builder incCustomPrinterIconGen() { return this; }

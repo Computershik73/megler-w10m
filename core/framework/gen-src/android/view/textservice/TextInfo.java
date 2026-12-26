@@ -6,9 +6,9 @@ public final class TextInfo implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.textservice.TextInfo.class);
     public TextInfo(android.os.Parcel p0) {}
-    public TextInfo(java.lang.CharSequence p0, int p1, int p2, int p3, int p4) {}
-    public TextInfo(java.lang.String p0) {}
-    public TextInfo(java.lang.String p0, int p1, int p2) {}
+    public TextInfo(java.lang.CharSequence p0, int p1, int p2, int p3, int p4) { meglerProps.put("CharSequence", p0); meglerProps.put("Cookie", Integer.valueOf(p3)); }
+    public TextInfo(java.lang.String p0) { meglerProps.put("Text", p0); }
+    public TextInfo(java.lang.String p0, int p1, int p2) { meglerProps.put("Text", p0); meglerProps.put("Cookie", Integer.valueOf(p1)); }
     public int describeContents() { return 0; }
     public java.lang.CharSequence getCharSequence() { return (java.lang.CharSequence) meglerProps.get("CharSequence"); }
     public int getCookie() { return (meglerProps.get("Cookie") instanceof Integer ? (Integer) meglerProps.get("Cookie") : 0); }

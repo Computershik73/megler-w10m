@@ -16,9 +16,31 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- (a screen of theirs an app starts, which runs in the app) -->
+        <activity android:name="megler.test.gmsstand.Screen" android:exported="true" />
+        <!-- (one whose intent their process makes: an account's sign-in) -->
+        <activity android:name="megler.test.gmsstand.SignIn" android:exported="true" />
+        <activity android:name="megler.test.gmsstand.Keys$Key" android:exported="true" />
+        <service android:name="megler.test.gmsstand.Keys" android:exported="true" android:permission="android.permission.BIND_CREDENTIAL_PROVIDER_SERVICE">
+            <intent-filter>
+                <action android:name="android.service.credentials.CredentialProviderService" />
+            </intent-filter>
+            <meta-data android:name="android.credentials.provider" android:resource="@xml/passkeys" />
+        </service>
+        <service android:name="megler.test.gmsstand.Authenticator" android:exported="true">
+            <intent-filter>
+                <action android:name="android.accounts.AccountAuthenticator" />
+            </intent-filter>
+            <meta-data android:name="android.accounts.AccountAuthenticator" android:resource="@xml/authenticator" />
+        </service>
         <service android:name="megler.test.gmsstand.Api" android:exported="true">
             <intent-filter>
                 <action android:name="megler.test.gmsstand.API" />
+            </intent-filter>
+        </service>
+        <service android:name="megler.test.gmsstand.Short" android:exported="true">
+            <intent-filter>
+                <action android:name="megler.test.gmsstand.SHORT" />
             </intent-filter>
         </service>
         <service android:name="megler.test.gmsstand.Started" android:exported="true">
@@ -29,6 +51,12 @@
         <receiver android:name="megler.test.gmsstand.Ping" android:exported="true">
             <intent-filter>
                 <action android:name="megler.test.gmsstand.PING" />
+            </intent-filter>
+        </receiver>
+        <!-- (told of the accounts, as theirs are) -->
+        <receiver android:name="megler.test.gmsstand.Told" android:exported="false">
+            <intent-filter>
+                <action android:name="android.accounts.LOGIN_ACCOUNTS_CHANGED" />
             </intent-filter>
         </receiver>
         <provider android:name="megler.test.gmsstand.Rows" android:authorities="com.google.android.gms.standin.rows" android:exported="true" />

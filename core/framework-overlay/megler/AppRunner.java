@@ -189,7 +189,8 @@ public final class AppRunner {
     private static final float[] xs = new float[16], ys = new float[16];
     private static int down;
     private static long downTime;
-    private static boolean sPausedByHost;
+    private static volatile boolean sPausedByHost;
+    private static volatile int sHides;
 
     private static ClassLoader sLoader;
     /** The app's class loader, as Android gives every app: a PathClassLoader over its APK and splits. Its classes say they come from
@@ -207,6 +208,12 @@ public final class AppRunner {
             Native.setAppClassLoader(sLoader);
             Thread.currentThread().setContextClassLoader(sLoader);
         } catch (Throwable t) { android.util.Log.w("Megler", "the app's class loader: " + t); }
+        finally { sLoaderTried.countDown(); }
+    }
+    private static final java.util.concurrent.CountDownLatch sLoaderTried = new java.util.concurrent.CountDownLatch(1);
+    /** Until the app's class loader is made, `ms` at most: a call of another app's process may come before it (megler.Ipc). */
+    static void awaitClassLoader(long ms) {
+        try { sLoaderTried.await(ms, java.util.concurrent.TimeUnit.MILLISECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
     }
 
     private static AppComponentFactory sFactory = AppComponentFactory.DEFAULT;
@@ -276,7 +283,9 @@ public final class AppRunner {
         String request = again != null ? null : Native.requestedActivity();
         // (Google Play services in a process of their own, megler.Ipc: a channel another app's process made to this one is
         // taken up at once, before the Application is made -- the other app waits for that, and each of its calls waits here
-        // for what it needs; and an app that uses them asks for their process at once, which is there by the app's first ask.)
+        // for what it needs; and an app that uses them asks for their process at once, which is there by the app's first ask.
+        // Their own process says first that it takes such channels.)
+        Ipc.hostStarted();
         if (request != null && request.startsWith(BACKGROUND + Ipc.MARKER)) Ipc.requested(request.substring(BACKGROUND.length()));
         // (and channels made for this process that no shell asks it to take up: the tests' two processes)
         Ipc.scanIfAsked();
@@ -448,10 +457,11 @@ public final class AppRunner {
         if (sMakingApplication && sApp == null) processApplication(app);
     }
     /* Android's LoggingHandler: FATAL EXCEPTION, the thread, the process and the stack. A thread of Google Play services' (or of
-       another of the app's own processes, megler.Processes: the line names whose, Processes.threadsOf) ends
+       another package's hosted here: the line names whose, Processes.threadsOf) ends
        alone, as GmsCore's own process would on Android: as the pre-handler runs before any other, it gives the thread a handler
        of its own that says so and goes no further. MicroG's default one (ServiceCrashes) did that, but an app's handler made
-       default later sits over it: Weather Channel's Taboola handler called System.exit(0) when a thread of GmsCore's crashed. */
+       default later sits over it: Weather Channel's Taboola handler called System.exit(0) when a thread of GmsCore's crashed.
+       A thread of another of the app's own processes has its own handler, or its process's (Processes.uncaught). */
     static final class UncaughtLogging implements Thread.UncaughtExceptionHandler {
         volatile Throwable logged;
         public void uncaughtException(Thread t, Throwable e) {
@@ -460,8 +470,10 @@ public final class AppRunner {
                 t.setUncaughtExceptionHandler(PROCESS_EXITED);
                 return;
             }
-            if (t != Looper.getMainLooper().getThread() && Native.thrownInService(e) != 0) {
-                t.setUncaughtExceptionHandler(SERVICE_THREAD_ENDS);
+            int scope = t != Looper.getMainLooper().getThread() ? Native.thrownInService(e) : 0;
+            if (scope != 0) {
+                if (Processes.ownPid(scope)) Processes.uncaught(scope, t, e);
+                else t.setUncaughtExceptionHandler(SERVICE_THREAD_ENDS);
                 return;
             }
             logged = e;
@@ -470,14 +482,9 @@ public final class AppRunner {
     }
     static final Thread.UncaughtExceptionHandler PROCESS_EXITED = (t, e) ->
         android.util.Log.i("Megler", "thread " + t.getName() + " ended: " + e.getMessage());
-    /* (And one of the app's other processes, which has a pid of its own, ends with it, as on Android: Processes.endForUncaught.) */
-    static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) -> {
-        int scope = Native.thrownInService(e);
-        boolean ends = Processes.ownPid(scope);
-        android.util.Log.e("Megler", Processes.threadsOf(scope) + " thread " + t.getName() + " ended with an uncaught exception; "
-            + (ends ? "its process ends with it, as on Android" : "on Android its process would, and the app goes on"), e);
-        if (ends) Processes.endForUncaught(scope, t.getName());
-    };
+    static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) ->
+        android.util.Log.e("Megler", Processes.threadsOf(Native.thrownInService(e)) + " thread " + t.getName()
+            + " ended with an uncaught exception; on Android its process would, and the app goes on", e);
     static final class UncaughtLogger implements Thread.UncaughtExceptionHandler {
         final UncaughtLogging logging = new UncaughtLogging();
         public void uncaughtException(Thread t, Throwable e) {
@@ -669,6 +676,8 @@ public final class AppRunner {
                 : gms ? MicroG.newActivity(cls) : android.app.ActivityThread.meglerInstrumentation().newActivity(Splits.loaderOf(info), cls, intent);
         if (gms || screen) a.meglerOtherProcess();
         Context base = gms ? MicroG.activityBase() : screen ? ContextImpl.forActivity() : ContextImpl.forActivity(info);
+        // (Started from another process of the app's, its intent's objects are made again by this one's classes too.)
+        if (!gms && !screen) intent = Processes.forLoader(intent, a.getClass().getClassLoader());
         a.meglerAttach(base, gms ? MicroG.activityApplication() : sApp, intent, info, caller, request);
         return a;
     }
@@ -1071,9 +1080,24 @@ public final class AppRunner {
         if (system) {
             final Activity caller = from instanceof Activity ? (Activity) from : top();
             if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            else if (Native.platformApp()) notHere(i, caller);
+            return;
+        }
+        // Android's own Settings expects no such exception where it opens a screen of another of the system's apps: on a phone each is
+        // there. It ended here at Files received via Bluetooth (report #324), as it had at Free up space and Brightness level before
+        // those were answered: one that nothing answers is said not to be here, and Settings goes on.
+        if (Native.platformApp()) {
+            final Activity caller = from instanceof Activity ? (Activity) from : top();
+            if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
+            notHere(i, caller);
             return;
         }
         throw new ActivityNotFoundException("No Activity found to handle " + i);
+    }
+    /* A screen of the system's that Android's Settings asked for and Megler has not got: the user is told so. */
+    private static void notHere(Intent i, Activity over) {
+        android.util.Log.w("Megler", "startActivity " + i + ": a screen of the system's that is not here");
+        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, "This screen is not in Megler", android.widget.Toast.LENGTH_LONG).show());
     }
     /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
     private static final String PHONE_PROCESS = "com.android.phone";
@@ -1303,10 +1327,13 @@ public final class AppRunner {
 
     // ---- input from Megler
     /** events: [n, then n x (phase, id, xbits, ybits), optional n x (timeLow, timeHigh)] -- phase 0 down, 1 move, 2 up, 3 cancel; 4 key (id = code, x = down in bit 0 and the device + 1 above bit 8, y the meta state: key below); 5 back; 6 host pause (id 1) / resume (0); 7 text waiting; 8 insets changed; 9 web view events waiting; 10 the phone's messages and calls; 11 the surface resized or turned (megler.Screen); 12 the phone's picker or camera answered request `id` (megler.Pickers); 13 memory runs short (id the onTrimMemory level, 0 none new; x 1 for onLowMemory); 14 a mouse (mouse below); 15 the shell's input devices changed (InputDevice); 16 game controller `id`'s axes changed (joystick below); 17 every window drawn again whole (megler_redraw) */
-    private static void deliver(int[] ev) {
+    private static boolean deliver(int[] ev) {
         int n = ev[0];
+        // Whether anything but moves was there -- a finger's, the mouse's and its wheel's, a stick's: Looper.deliverInput.
+        boolean more = false;
         for (int k = 0; k < n; k++) {
             int phase = ev[1 + 4 * k], id = ev[2 + 4 * k];
+            if (phase != 1 && phase != 16 && (phase != 14 || (id & 15) == 4)) more = true;
             float x = Float.intBitsToFloat(ev[3 + 4 * k]), y = Float.intBitsToFloat(ev[4 + 4 * k]);
             try {
                 // Anything but a finger: the moves kept before it go out first (moveBatched).
@@ -1343,6 +1370,7 @@ public final class AppRunner {
                 throw e;
             }
         }
+        return more;
     }
     /*
      * A mouse over the window, from the shell (megler_mouse), in screen pixels: id's low four bits what it did -- 0 moved with
@@ -1633,6 +1661,8 @@ public final class AppRunner {
     }
     /** Whether the shell's window is hidden now (hostPause): what comes for the app waits for it to be in front again (megler.Pickers). */
     static boolean pausedByHost() { return sPausedByHost; }
+    /** How often it was hidden so far. */
+    static int hides() { return sHides; }
     /**
      * The answer of Windows' location settings to an activity that opened them for a result: RESULT_CANCELED, as Android's
      * Settings answers its Back, when the app is in front again (hostPause) -- or after five seconds when the page never hid
@@ -1698,7 +1728,12 @@ public final class AppRunner {
     }
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
+        if (pause) sHides++;
         sPausedByHost = pause;
+        // (Before anything the app asks from here on: it is in front, or no longer.)
+        Importance.changed();
+        // (The other packages' processes this app speaks to run on with it: megler.Ipc.keep.)
+        if (!pause) Ipc.keepNow(true);
         // Nothing laid out or drawn while the host's window is hidden, as Android draws no stopped app's windows.
         ViewRoot.hostHidden(pause);
         // a result another app's activity left for this one comes first, as onActivityResult comes before onResume
@@ -1707,11 +1742,13 @@ public final class AppRunner {
         // (and a request to turn the Bluetooth radio on that showed the phone's settings: the radio as it is now)
         if (!pause) Bluetooth.resumed();
         // and what the shell said of the permission groups is asked again: the user may have changed Windows' settings meanwhile
-        if (!pause) Permissions.forget();
+        if (!pause) { Permissions.forget(); Accounts.again(); }
         // and the apps' look (the night mode, the font size) as another app or the phone's theme may have changed it: the activities come back to it
         if (!pause) Look.check();
         // and the phone's own settings another process changed meanwhile (auto-rotate)
         if (!pause) PhoneSettings.check();
+        // and Google's (GServices), which another app's check-in may have changed
+        if (!pause) Gsf.check();
         Activity a = top();
         if (pause) {
             if (a != null && a.isResumedMegler()) a.meglerPause();

@@ -62,35 +62,129 @@ other package's process out of sight, and keeps it while the connection lasts, t
 for the Play Store's licence checks), which gave it a memory limit of 70 MB there.
 
 What there is now:
-- the channel (`core/src/run/mg_ipc.c`, the host's `mg_xfile`): 12 slots, each a call's turns, messages of any length in
-  pieces, each side's end told to the other by the lock the system lets go of; the mg_tests group `ipc`;
+- the channel (`core/src/run/mg_ipc.c`, the host's `mg_xfile`): 14 slots, 9 for the app's messages and 5 for theirs, each a
+  call's turns, messages of any length in pieces, each side's end told to the other by the lock the system lets go of. Its
+  head holds what each side can read (`megler.Ipc.LEVEL`): the two packages are updated each by itself. The mg_tests group
+  `ipc`;
 - Binder over it (`megler.Ipc`): a Parcel's bytes and its objects written out (`megler.Flat`), a Binder as a number of the
   channel's, a proxy on the other side (`Ipc.RemoteBinder`) and the same object again on the way back, calls back on the
   waiting thread, one-way calls in order, the caller's uid, death recipients and `onServiceDisconnected`; a client binds a
   service of the other process through its root. Turned on per package by the flag `ipc-bind-<package>`; the test apps
-  `ipchost` and `ipcclient` (`tools/ipc-apps.sh`) run as two processes under qemu, on Megler's VM and on ART;
+  `ipchost` and `ipcclient` (`tools/ipc-apps.sh`) run as two processes under qemu, on Megler's VM and on ART. A one-way
+  call leaves from a queue of its own (512 KB at most, as Binder's space for them): its caller never waits for a process
+  Windows has suspended;
+- file descriptors over it (`megler.IpcFd`), wherever a Parcel, a Bundle or an intent holds one, by one of three ways. A file
+  in the services' shared folder goes by its path, and is the same file on the other side, at the same place. Another file
+  that is only read is copied to the shared folder, from where it stands, and the copy deleted as the other side opens it. A
+  pipe, a socket or a file that is written goes as a stream: the other side gets one end of a socket pair of its own, and
+  what is written into it, the end of writing and the reader's going away are carried both ways, 256 KB at most under way.
+  The streams' messages have the last slot of each direction to themselves, so that calls that fill the others cannot keep
+  back the bytes they wait for. The descriptors a parcel carries are the parcel's until they are read
+  (`android.os.Parcel.mOwned`), and what nobody read is closed with it;
+- the framework's objects that a Parcel here keeps as themselves (`megler.Parcels.kept`: some 170 classes, a Notification, an
+  IntentFilter, a PackageInfo, the credential requests), by the fields they hold (`megler.Fields`): the class's name, and each
+  field that is not at its default, by its name, so that two packages of two versions of Megler's understand each other. One
+  object held twice, or holding itself, is one on the other side too. What is bound to its process (a context, a view, a
+  surface, anything with an address of the core's in it) is null there, and the log says so once for its class. A picture goes
+  as its pixels, a set or a map as the class it is of;
 - the shell takes the request `megler.Ipc:<file>` (`player/PlayService.cpp`) and keeps such a connection as long as the
   asking app does.
 
 - with the flag `gms-process` (an app's own, off by default) Google Play services are reached so: their package's own
   process, started out of sight for the app's channel (the shell's request `megler.Ipc:<file>`), runs them as the app it
   is; the app's bindings (and the system's: Accounts, Geocoder), starts and stops, broadcasts to them and calls to their
-  exported providers (rows whole into a MatrixCursor, a call's Bundle, insert, update, delete, type; the provider's
-  `getCallingPackage` is the app) go there; a broadcast their process sends the app comes back over the channel; a
+  exported providers (rows whole into a MatrixCursor, a call's Bundle, insert, update, delete, type, a file of theirs; the
+  provider's `getCallingPackage` is the app, and what the provider throws is thrown in the app) go there; a change of the
+  rows of a `com.google.android.` provider told in one process is told to the other's observers; a broadcast their process
+  sends the app comes back over the channel; a
   PendingIntent goes across as a binder its sends go through to where it was made (one of their activities' is started in
   the app). Their manifest is still read in the app, to tell what is theirs; none of their code runs there. The test apps
   `gmsstand` (a stand-in of their package) and `gmsuser` (`tools/gms-process-apps.sh`), and Google's own with `gmsclient`
   (`tools/gms-process-apps.sh real <GmsCore.apk>`). The serving process says once a minute which channels it serves and its
-  memory against the shell's limit.
+  memory against the shell's limit;
+- which of the two ways an app goes is settled once, before its first ask of them (`MicroG.remote`). Their own process writes
+  at each of its starts what it takes (`/data/megler-services/ipc/com.google.android.gms.host`: the version of the channels'
+  files and the level of the messages, `Ipc.hostStarted`). Where it has not -- its package is of an older Megler's, or has not
+  run since it was installed or updated -- they run in the app as without the flag, and half a minute later the app asks
+  their process for a channel once, for the apps that start after it (`Ipc.askLater`, at most hourly);
+- who calls (`megler.Peers`). Every process here says 10100 of its own uid, so an app is known to theirs by the uid
+  `megler.PhoneApps` gives its package, and they to the app by their shared one: `Binder.getCallingUid` and `getCallingPid`,
+  `getPackagesForUid`, `getNameForUid`, `AppOpsManager.checkPackage`. As it opens a channel an app says what it is: its
+  package as its own package manager has it, with its target, meta-data, certificates and permissions, which the shell's list of
+  apps does not have; and which of the permissions it holds again as they change, before the app itself hears that one was
+  granted. So `checkPermission` and `enforceCallingPermission` there answer for the app that asks: one without the location
+  permission is told no place. The apps served are among the running processes, each as important to the system as it
+  is (`megler.Importance`): in front, or what its services make it while it is out of sight. That is a word in the channel's file,
+  which their process reads as it is at that moment, and a change of it is told to who listens there. An attribution source
+  (`AttributionSource`), which a callee holds against who calls, has out of a parcel from the other process the uid its
+  package's app has in this one (`Peers.here`);
+- their own code in the app's process -- their screens, which run in the app that starts them -- asks as them, not as the app:
+  its bindings and provider calls go to a root of their own, and every binder that comes back or goes there with such a call
+  is theirs too (`Ipc.Connection.Speaker`). Their package's context an app makes for itself (`createPackageContext`, their
+  client library's modules) is lent to it, and what is asked through that one is the app's, as on a phone;
+- an intent for one of their screens that their process made (a PendingIntent's, a sign-in's) holds objects of their classes,
+  which the app has not, or has others of the same short name. What is the platform's in it is read as it comes; what is theirs
+  stays as the bytes it came as (`megler.Flat.Unread`) until the screen starts, whose class loader makes it
+  (`megler.Processes.forLoader`): an intent that is never sent does not bring their classes into the app. An answer to their own
+  code there is read with their classes at once;
+- a module of theirs that an app loads into itself (Dynamite: Maps, Firebase's measurement) it finds by the path their
+  process says. That path is in their own data folder, `/data/data/com.google.android.gms`, which an app's process knows only
+  as a part of the shared folder: so the modules' (`device_protected/app_chimera`) has its name there as well
+  (`mg_run_files` in `core/src/run/mg_run.c`);
+- Google's settings (GServices, `content://com.google.android.gsf.gservices`) are not asked for over the channel. Every process has
+  a provider of Google Services Framework's own over one database, which keeps them in memory; before each query the database
+  is asked whether another process changed it, and the provider made anew if so (`megler.Gsf`). So an app has the Android ID as
+  soon as their check-in, in their process, has it. That they changed is told as any other change of rows, and, where nobody
+  could tell it, as the app comes back in front or opens a channel;
+- an account request (`android.accounts.AccountManager`) reaches the authenticator in their process as Android's service
+  reaches one: by a one-way transaction with a response, to which the answer or the error comes back
+  (`AbstractAccountAuthenticator`, `IAccountAuthenticatorResponse.Proxy`). There it runs on a thread of its own, as it takes as
+  long as the network does and a channel's one-way calls run one after another. Who asks is written into its options by what
+  the channel knows of him (`megler.Peers.callerOf`); an app that names another's package is refused. The accounts themselves
+  are in the shared file (Accounts below), which every process reads. Whichever process changes them tells the one at the other
+  end, and each tells its own app, once (`LOGIN_ACCOUNTS_CHANGED`, `ACTION_ACCOUNT_REMOVED`). Their process keeps what it was
+  told last (`accounts/told-com.google.android.gms.json`), and hears of what changed while it did not run as it serves its first
+  app; an app that comes back in front looks at the file;
+- a passkey request (`megler.Credentials`) asks their credential providers over the channel by the requests of Android's
+  `ICredentialProviderService` (get, create, clear), each run on their main thread; the answer, the exception by its type and
+  words, and the app's cancelling go back and forth, and the entry chosen opens their screen in the app. The providers are bound
+  off the main thread, 30 s at most: their process may have to start first;
+- their process asked for and not to be had (the shell says it did not take the request, or has ended; or nothing in 60 s) is
+  told at once, and they run in the app from there on (`MicroG.hostHere`): the bindings, starts, broadcasts and provider
+  calls that waited for it are made in the app. Where it was there before, only after three such openings in a row: Windows
+  may have ended it, or its package may be being updated. `tools/gms-process-apps.sh none` and `gone` run both;
+- Windows may end either process at any time. When it was theirs, the app is told as on Android (its connections of the end,
+  its death recipients, `DeadObjectException` from a proxy) and goes on with their next process, started for its next ask: a
+  binding is made again by itself (after 1 s, and later each time it fails; a minute's life starts the count anew), a
+  provider's reading call in which it ended is made once more, a PendingIntent the ended process made is sent in the next, and
+  the system's bindings there are made again as they are wanted. When it was the app's, their process lets go of what the app
+  had bound and takes its channel's file away. `tools/gms-process-apps.sh again` runs both;
+- Windows runs their process out of sight only while an app in front holds a connection to its app service. As the app goes,
+  minimized or with the screen off, Windows ends the connection and suspends their process where it stands, its end of the
+  channel held ("Windows canceled the task (BackgroundTaskCancellationReason 7, SystemPolicy)", "app: suspending"). So the app
+  looks after the connection while it is in front, or a call of its waits (`megler.Ipc.keep`), and opens it again for the
+  same channel once it is gone: their process goes on, the databases it was held off from as it was suspended are let go of
+  (`App::OnBackgroundActivated`), and it answers what was asked meanwhile. An opening that Windows gave up as the app went
+  is made anew as the app comes back, and is no reason to run them in the app. Where Windows refuses five times in half a
+  minute, with the app in front, the channel is given up as if their process had ended, so that no call waits for good.
+  `tools/gms-process-apps.sh asleep` and `stuck` suspend their process so;
+- what an app starts, stops and sends there, and what they send it, arrives in the order it was asked in;
+- a broadcast their process sends to all, or to its own package, reaches the receivers of it in the app as well: those of
+  their screens, which run there, and, of one sent to all, the app's own. The app tells their process which of their actions
+  (`com.google.`...) it has receivers for, as it opens the channel and as another is registered (`megler.Ipc.toListeners`).
 
-Not yet: file descriptors across (a provider's `openFile`, pipes), their activities in their own package (they run in the
-app as before), a client's process ended and started again while their process keeps its state for it. Without the flag
-they are hosted in each app's process as below.
+Not yet: their activities in their own package (they run in the app as before), and a message or a fix for an app whose
+process is not there. Without the flag they are hosted in each app's process as below.
 
 ## Check-in and broadcasts
 
 `megler.MicroG` reads microG's receivers and routes a broadcast that names
 microG's package or one of its receivers to them (`megler.Broadcasts.send`).
+One that names a package also reaches the receivers registered at run time for
+that package, and those alone, whichever process's code registered them: a
+receiver's package is its context's (`Context.getBasePackageName`). Up to
+0.1.0.980 the Play services' own registered receivers heard nothing sent to
+their package, and heard what an app sent to its own.
 When microG's code first runs in an app (its Application is created), its
 receivers that list `BOOT_COMPLETED` hear it once in that process, as after
 Android's boot. microG's check-in trigger then checks in when device

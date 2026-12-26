@@ -1,14 +1,12 @@
 // Overlay of core/framework/src/megler/ResInflate.java (tools/build-framework.sh).
-// It differs in five places. The mask layer of a <ripple> is handed to the RippleDrawable before it is left out of the
+// It differs in these places. The mask layer of a <ripple> is handed to the RippleDrawable before it is left out of the
 // layers that are drawn. And an <adaptive-icon> is an AdaptiveIconDrawable (its background, foreground and monochrome
 // layers), where it was a LayerDrawable of its layers: launchers ask an icon whether it is adaptive, and draw it masked.
 // And an <inset>'s insets may be fractions of the drawable's bounds ("10%"), as Android 8 and later read them
 // (InsetDrawable.getInset: the value's type first, then a fraction or a dimension); the original read every one with
 // getDimensionPixelOffset, which throws for a fraction, and WhatsApp's adaptive icon, whose foreground is inset by 0.01%,
 // ended the app where its Appearance screen showed it (android/graphics/drawable/InsetDrawable.java says more).
-// And an animator's XML is read as Android's AnimatorInflater reads it: an element that is no animator's (a view animation's
-// <alpha>, say) is "Unknown animator name", thrown, where the original made a ValueAnimator of anything (animatorElement says
-// what that did to Messenger's first-run screen).
+// And animators are read by android.animation.AnimatorInflater, and an easing curve by its own class.
 // And a view animation's XML gives the animation what its attributes say and nothing else, as Android's Animation and
 // AnimationSet read it: a <set> hands its animations only what it was given itself (AnimationSet), so its startOffset,
 // fillBefore, fillAfter and repeatMode are set only where the XML has them -- and its duration: the original gave every
@@ -21,6 +19,7 @@
 // never saw its attributes (one named by its tag was inflated already), and one without the attribute was null.
 // And the class such an element names is found as DrawableInflater finds it, with the Resources' class loader, and in
 // the loaders of the app's isolated splits (drawableClass): the original looked with its own loader alone.
+// And the tint of a <bitmap>, a <nine-patch> and a <shape> has the mode the XML names (tintMode).
 // Everything else is the original's, unchanged.
 //
 // Why. Android's commonest ripple is one with nothing in it but a mask -- item_background_material, which is
@@ -44,7 +43,7 @@ import android.view.animation.*;
 import java.util.ArrayList;
 import org.xmlpull.v1.XmlPullParser;
 
-/** Resources' XML files made into objects: drawables, colour selectors, view animations, animators, interpolators, font families. */
+/** Resources' XML files made into objects: drawables, colour selectors, view animations, interpolators, font families. */
 public final class ResInflate {
     private ResInflate() {}
 
@@ -90,8 +89,12 @@ public final class ResInflate {
             return new ColorStateList(s, c);
         } catch (RuntimeException e) { throw e; } catch (Exception e) { throw new Resources.NotFoundException("color state list: " + e); }
     }
-    /** The state_* attributes of an item: positive when true, negative when false. */
-    static int[] stateSpec(AttributeSet set) {
+    /**
+     * The states of an item, positive when true and negative when false: Android's state_* attributes, and any of the app's own, which may be
+     * called something else ("cbr_stateApproved": left out, its item was that of no state, and always the one shown). One of the app's that
+     * is no state, such as an alpha, is no true, and nothing has it.
+     */
+    public static int[] stateSpec(AttributeSet set) {
         int n = set.getAttributeCount(), k = 0;
         int[] s = new int[n];
         for (int i = 0; i < n; i++) {
@@ -102,67 +105,25 @@ public final class ResInflate {
                 || id == android.R.attr.left || id == android.R.attr.top || id == android.R.attr.right || id == android.R.attr.bottom || id == android.R.attr.gravity
                 || id == android.R.attr.width || id == android.R.attr.height || id == android.R.attr.minLevel || id == android.R.attr.maxLevel) continue;
             try { name = set.getAttributeName(i); } catch (Exception e) {}
-            if (name != null && !name.startsWith("state_")) continue;
+            if (id >>> 24 == 1 && name != null && !name.startsWith("state_")) continue;
             s[k++] = set.getAttributeBooleanValue(i, false) ? id : -id;
         }
         return java.util.Arrays.copyOf(s, k);
     }
 
     // =============================================================== images
-    /** A PNG, JPEG or WebP resource: a BitmapDrawable, or a NinePatchDrawable when the PNG has a compiled nine-patch chunk. */
+    /**
+     * A PNG, JPEG or WebP resource: a BitmapDrawable, or a NinePatchDrawable when the PNG has a compiled nine-patch chunk, whatever the file is called (an app's
+     * packer may have given it another name than .9.png). It is scaled to the screen's density as it is read, a nine-patch's parts with it.
+     */
     public static Drawable image(Resources r, byte[] data, String path, int density) {
         BitmapFactory.Options o = new BitmapFactory.Options();
-        o.inDensity = density == 0 ? 160 : density == 0xffff ? r.getDisplayMetrics().densityDpi : density;
         o.inTargetDensity = r.getDisplayMetrics().densityDpi;
-        o.inScaled = density != 0xffff;
-        byte[] chunk = path.endsWith(".9.png") ? ninePatchChunk(data) : null;
-        if (chunk != null) o.inScaled = false;
-        Bitmap b = BitmapFactory.decodeByteArray(data, 0, data.length, o);
+        o.inDensity = density == 0 ? 160 : density == 0xffff ? o.inTargetDensity : density;
+        Rect pad = new Rect();
+        Bitmap b = BitmapFactory.meglerDecode(data, pad, o);
         if (b == null) throw new Resources.NotFoundException("cannot decode " + path);
-        b.setDensity(chunk != null ? o.inDensity : o.inTargetDensity);
-        if (chunk != null) {
-            Rect pad = new Rect();
-            NinePatchDrawable np = new NinePatchDrawable(r, scaleNine(b, o.inDensity, o.inTargetDensity), scaleChunk(chunk, o.inDensity, o.inTargetDensity, pad), pad, path);
-            return np;
-        }
-        return new BitmapDrawable(r, b);
-    }
-    /** aapt's compiled nine-patch: the npTc chunk of the PNG (big-endian), turned into the in-memory layout NinePatch reads (native order). */
-    static byte[] ninePatchChunk(byte[] png) {
-        int off = 8;
-        while (off + 8 <= png.length) {
-            int len = ((png[off] & 255) << 24) | ((png[off + 1] & 255) << 16) | ((png[off + 2] & 255) << 8) | (png[off + 3] & 255);
-            String type = new String(png, off + 4, 4, java.nio.charset.StandardCharsets.US_ASCII);
-            if ("npTc".equals(type) && off + 8 + len <= png.length) {
-                java.nio.ByteBuffer in = java.nio.ByteBuffer.wrap(png, off + 8, len).order(java.nio.ByteOrder.BIG_ENDIAN);
-                java.nio.ByteBuffer out = java.nio.ByteBuffer.allocate(len).order(java.nio.ByteOrder.nativeOrder());
-                byte w = in.get(); byte nx = in.get(); byte ny = in.get(); byte nc = in.get();
-                out.put((byte) 1).put(nx).put(ny).put(nc);
-                out.putInt(in.getInt()); out.putInt(in.getInt());
-                for (int i = 0; i < 4; i++) out.putInt(in.getInt());     // padding left right top bottom
-                out.putInt(in.getInt());                                  // colors offset
-                while (in.remaining() >= 4 && out.remaining() >= 4) out.putInt(in.getInt());
-                return out.array();
-            }
-            if ("IEND".equals(type)) break;
-            off += 12 + len;
-        }
-        return null;
-    }
-    private static Bitmap scaleNine(Bitmap b, int from, int to) {
-        if (from == to || from <= 0) return b;
-        float s = to / (float) from;
-        return Bitmap.createScaledBitmap(b, Math.max(1, Math.round(b.getWidth() * s)), Math.max(1, Math.round(b.getHeight() * s)), true);
-    }
-    private static byte[] scaleChunk(byte[] c, int from, int to, Rect padOut) {
-        java.nio.ByteBuffer b = java.nio.ByteBuffer.wrap(c).order(java.nio.ByteOrder.nativeOrder());
-        float s = from == to || from <= 0 ? 1 : to / (float) from;
-        int nx = b.get(1) & 255, ny = b.get(2) & 255;
-        int[] pad = new int[4];
-        for (int i = 0; i < 4; i++) { pad[i] = Math.round(b.getInt(12 + 4 * i) * s); b.putInt(12 + 4 * i, pad[i]); }
-        padOut.set(pad[0], pad[2], pad[1], pad[3]);
-        for (int i = 0; i < nx + ny; i++) { int o = 32 + 4 * i; if (o + 4 <= c.length) b.putInt(o, Math.round(b.getInt(o) * s)); }
-        return c;
+        return Drawable.meglerOf(r, b, pad, path);
     }
 
     // =============================================================== drawables
@@ -184,7 +145,8 @@ public final class ResInflate {
         String name = p.getName();
         AttributeSet set = as(p);
         switch (name) {
-        case "selector": case "animated-selector": return selector(r, p, t, set);
+        case "selector": return read(new StateListDrawable(), r, p, t, set);
+        case "animated-selector": return read(new AnimatedStateListDrawable(), r, p, t, set);
         case "shape": return shape(r, p, t, set);
         case "layer-list": return layers(r, p, t, set, null);
         case "ripple": {
@@ -200,7 +162,7 @@ public final class ResInflate {
             Drawable src = a.getDrawable(S.BitmapDrawable_src);
             int gravity = a.getInt(S.BitmapDrawable_gravity, android.view.Gravity.FILL);
             int tile = a.getInt(S.BitmapDrawable_tileMode, -1);
-            ColorStateList tint = a.getColorStateList(S.BitmapDrawable_tint);
+            Tint tint = Tint.of(a, S.BitmapDrawable_tint, S.BitmapDrawable_tintMode);
             float alpha = a.getFloat(S.BitmapDrawable_alpha, 1f);
             boolean aa = a.getBoolean(S.BitmapDrawable_antialias, false);
             a.recycle();
@@ -210,12 +172,10 @@ public final class ResInflate {
                 bd.setGravity(gravity);
                 bd.setAntiAlias(aa);
                 if (tile >= 0) { Shader.TileMode m = tile == 1 ? Shader.TileMode.REPEAT : tile == 2 ? Shader.TileMode.MIRROR : Shader.TileMode.CLAMP; bd.setTileModeXY(m, m); }
-                if (tint != null) bd.setTintList(tint);
                 if (alpha != 1f) bd.setAlpha(Math.round(alpha * 255));
-                return bd;
+                return Tint.apply(tint, bd, bd.getState());
             }
-            if (src != null && tint != null) src.setTintList(tint);
-            return src;
+            return src == null ? null : Tint.apply(tint, src, src.getState());
         }
         case "inset": {
             TypedArray a = attrs(r, t, set, S.InsetDrawable);
@@ -294,44 +254,14 @@ public final class ResInflate {
             }
             return chosen != null ? chosen : new ColorDrawable(0);
         }
-        case "level-list": {
-            LevelListDrawable ld = new LevelListDrawable();
-            int depth = p.getDepth() + 1, tt;
-            while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
-                if (tt != XmlPullParser.START_TAG || p.getDepth() > depth || !"item".equals(p.getName())) continue;
-                TypedArray a = attrs(r, t, as(p), S.LevelListDrawableItem);
-                int lo = a.getInt(S.LevelListDrawableItem_minLevel, 0), hi = a.getInt(S.LevelListDrawableItem_maxLevel, 0);
-                Drawable d = a.getDrawable(S.LevelListDrawableItem_drawable);
-                a.recycle();
-                if (d == null) d = child(r, p, t);
-                ld.addLevel(lo, hi, d);
-            }
-            return ld;
-        }
+        case "level-list": return read(new LevelListDrawable(), r, p, t, set);
         case "transition": {
             LayerDrawable tmp = layers(r, p, t, set, null);
             Drawable[] ds = new Drawable[tmp.getNumberOfLayers()];
             for (int i = 0; i < ds.length; i++) ds[i] = tmp.getDrawable(i);
             return new TransitionDrawable(ds);
         }
-        case "animation-list": {
-            TypedArray a = attrs(r, t, set, S.AnimationDrawable);
-            boolean one = a.getBoolean(S.AnimationDrawable_oneshot, false);
-            a.recycle();
-            AnimationDrawable ad = new AnimationDrawable();
-            ad.setOneShot(one);
-            int depth = p.getDepth() + 1, tt;
-            while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
-                if (tt != XmlPullParser.START_TAG || p.getDepth() > depth || !"item".equals(p.getName())) continue;
-                TypedArray ia = attrs(r, t, as(p), S.AnimationDrawableItem);
-                int dur = ia.getInt(S.AnimationDrawableItem_duration, 100);
-                Drawable d = ia.getDrawable(S.AnimationDrawableItem_drawable);
-                ia.recycle();
-                if (d == null) d = child(r, p, t);
-                ad.addFrame(d, dur);
-            }
-            return ad;
-        }
+        case "animation-list": return read(new AnimationDrawable(), r, p, t, set);
         case "color": {
             TypedArray a = attrs(r, t, set, S.ColorDrawable);
             int c = a.getColor(S.ColorDrawable_color, 0);
@@ -340,13 +270,7 @@ public final class ResInflate {
             return new ColorDrawable(c);
         }
         case "vector": return VectorDrawable.meglerInflate(r, p, t, set);
-        case "animated-vector": {
-            TypedArray a = attrs(r, t, set, S.AnimatedVectorDrawable);
-            Drawable d = a.getDrawable(S.AnimatedVectorDrawable_drawable);
-            a.recycle();
-            skip(p);
-            return new AnimatedVectorDrawable(d != null ? d : new ColorDrawable(0));
-        }
+        case "animated-vector": return read(new AnimatedVectorDrawable(), r, p, t, set);
         case "adaptive-icon": case "maskable-icon": {
             Drawable background = null, foreground = null, monochrome = null;
             int depth = p.getDepth() + 1, tt;
@@ -368,16 +292,10 @@ public final class ResInflate {
             // makes it (see the top of the file)
             String cls = set.getAttributeValue(null, "class");
             if (cls == null) throw new android.view.InflateException("<drawable> tag must specify class attribute");
-            Drawable d = (Drawable) drawableClass(r, cls).newInstance();
-            d.inflate(r, p, set, t);
-            return d;
+            return read((Drawable) drawableClass(r, cls).newInstance(), r, p, t, set);
         }
         default:
-            if (name.indexOf('.') > 0) {
-                Drawable d = (Drawable) drawableClass(r, name).newInstance();
-                d.inflate(r, p, set, t);
-                return d;
-            }
+            if (name.indexOf('.') > 0) return read((Drawable) drawableClass(r, name).newInstance(), r, p, t, set);
             android.util.Log.w("Megler", "unknown drawable tag " + name + " " + p.getPositionDescription());
             skip(p);
             return new ColorDrawable(0);
@@ -443,6 +361,19 @@ public final class ResInflate {
         int depth = p.getDepth(), t;
         while ((t = p.next()) != XmlPullParser.END_DOCUMENT && !(t == XmlPullParser.END_TAG && p.getDepth() == depth)) {}
     }
+    /* A drawable that reads its element itself. */
+    private static Drawable read(Drawable d, Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set) throws Exception {
+        d.inflate(r, p, set, t);
+        return d;
+    }
+    /** What an <item> of a list of drawables shows: the drawable its attribute gave, else its element's; nothing where it has neither (Android throws). */
+    public static Drawable item(Resources r, XmlPullParser p, Resources.Theme t, Drawable given) {
+        if (given != null) return given;
+        try {
+            Drawable d = child(r, p, t);
+            return d != null ? d : new ColorDrawable(0);
+        } catch (RuntimeException e) { throw e; } catch (Exception e) { Resources.NotFoundException n = new Resources.NotFoundException(p.getPositionDescription() + ": " + e); n.initCause(e); throw n; }
+    }
     /** The first child element's drawable, then the rest of this element skipped. */
     static Drawable child(Resources r, XmlPullParser p, Resources.Theme t) throws Exception {
         int depth = p.getDepth(), tt;
@@ -451,23 +382,6 @@ public final class ResInflate {
             if (tt == XmlPullParser.START_TAG && d == null) { d = element(r, p, t); }
         }
         return d;
-    }
-
-    private static Drawable selector(Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set) throws Exception {
-        StateListDrawable sl = new StateListDrawable();
-        int depth = p.getDepth() + 1, tt;
-        while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
-            if (tt != XmlPullParser.START_TAG || p.getDepth() > depth) continue;
-            if (!"item".equals(p.getName())) { skip(p); continue; }
-            AttributeSet is = as(p);
-            int[] spec = stateSpec(is);
-            TypedArray a = attrs(r, t, is, S.StateListDrawableItem);
-            Drawable d = a.getDrawable(S.StateListDrawableItem_drawable);
-            a.recycle();
-            if (d == null) d = child(r, p, t);
-            sl.addState(spec, d);
-        }
-        return sl;
     }
 
     private static LayerDrawable layers(Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set, LayerDrawable into) throws Exception {
@@ -506,7 +420,7 @@ public final class ResInflate {
         g.setInnerRadiusRatio(a.getFloat(S.GradientDrawable_innerRadiusRatio, 3));
         if (a.hasValue(S.GradientDrawable_thickness)) g.setThickness(a.getDimensionPixelSize(S.GradientDrawable_thickness, -1));
         g.setThicknessRatio(a.getFloat(S.GradientDrawable_thicknessRatio, 9));
-        ColorStateList tint = a.getColorStateList(S.GradientDrawable_tint);
+        Tint tint = Tint.of(a, S.GradientDrawable_tint, S.GradientDrawable_tintMode);
         a.recycle();
         int depth = p.getDepth() + 1, tt;
         while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
@@ -570,8 +484,7 @@ public final class ResInflate {
             }
             }
         }
-        if (tint != null) g.setTintList(tint);
-        return g;
+        return Tint.apply(tint, g, g.getState());
     }
 
     // =============================================================== view animations and interpolators
@@ -642,106 +555,33 @@ public final class ResInflate {
         if (ta.hasValue(S.Animation_repeatMode)) a.setRepeatMode(ta.getInt(S.Animation_repeatMode, Animation.RESTART));
         int interp = ta.getResourceId(S.Animation_interpolator, 0);
         ta.recycle();
-        if (interp != 0) { try { a.setInterpolator(interpolator(r, r.getAnimation(interp))); } catch (Exception e) {} }
+        if (interp != 0) { try { a.setInterpolator(interpolator(r, null, r.getAnimation(interp))); } catch (Exception e) {} }
     }
-    public static android.view.animation.Interpolator interpolator(Resources r, XmlPullParser p) {
+    /*
+     * An easing curve's XML: each class reads its own attributes, by the theme where there is one. (A <pathInterpolator> with a
+     * path was a curve of control points it does not have: wrong in 31 of 32 apps.)
+     */
+    public static android.view.animation.Interpolator interpolator(Resources r, Resources.Theme t, XmlPullParser p) {
         try {
             toStart(p);
             AttributeSet set = as(p);
-            String n = p.getName();
-            switch (n) {
+            switch (p.getName()) {
             case "linearInterpolator": return new LinearInterpolator();
-            case "accelerateInterpolator": { TypedArray a = r.obtainAttributes(set, S.AccelerateInterpolator); float f = a.getFloat(S.AccelerateInterpolator_factor, 1); a.recycle(); return new AccelerateInterpolator(f); }
-            case "decelerateInterpolator": { TypedArray a = r.obtainAttributes(set, S.DecelerateInterpolator); float f = a.getFloat(S.DecelerateInterpolator_factor, 1); a.recycle(); return new DecelerateInterpolator(f); }
+            case "accelerateInterpolator": return new AccelerateInterpolator(r, t, set);
+            case "decelerateInterpolator": return new DecelerateInterpolator(r, t, set);
             case "accelerateDecelerateInterpolator": return new AccelerateDecelerateInterpolator();
-            case "overshootInterpolator": { TypedArray a = r.obtainAttributes(set, S.OvershootInterpolator); float f = a.getFloat(S.OvershootInterpolator_tension, 2); a.recycle(); return new OvershootInterpolator(f); }
-            case "anticipateInterpolator": { TypedArray a = r.obtainAttributes(set, S.AnticipateInterpolator); float f = a.getFloat(S.AnticipateInterpolator_tension, 2); a.recycle(); return new AnticipateInterpolator(f); }
-            case "anticipateOvershootInterpolator": { TypedArray a = r.obtainAttributes(set, S.AnticipateOvershootInterpolator); float f = a.getFloat(S.AnticipateOvershootInterpolator_tension, 2), e = a.getFloat(S.AnticipateOvershootInterpolator_extraTension, 1.5f); a.recycle(); return new AnticipateOvershootInterpolator(f, e); }
+            case "overshootInterpolator": return new OvershootInterpolator(r, t, set);
+            case "anticipateInterpolator": return new AnticipateInterpolator(r, t, set);
+            case "anticipateOvershootInterpolator": return new AnticipateOvershootInterpolator(r, t, set);
             case "bounceInterpolator": return new BounceInterpolator();
-            case "cycleInterpolator": { TypedArray a = r.obtainAttributes(set, S.CycleInterpolator); float f = a.getFloat(S.CycleInterpolator_cycles, 1); a.recycle(); return new CycleInterpolator(f); }
-            case "pathInterpolator": {
-                TypedArray a = r.obtainAttributes(set, S.PathInterpolator);
-                float x1 = a.getFloat(S.PathInterpolator_controlX1, 0), y1 = a.getFloat(S.PathInterpolator_controlY1, 0);
-                boolean cubic = a.hasValue(S.PathInterpolator_controlX2);
-                float x2 = a.getFloat(S.PathInterpolator_controlX2, 0), y2 = a.getFloat(S.PathInterpolator_controlY2, 0);
-                a.recycle();
-                return cubic ? new PathInterpolator(x1, y1, x2, y2) : new PathInterpolator(x1, y1);
+            case "cycleInterpolator": return new CycleInterpolator(r, t, set);
+            case "pathInterpolator": return new PathInterpolator(r, t, set);
+            default: throw new RuntimeException("Unknown interpolator name: " + p.getName());
             }
-            default: return new AccelerateDecelerateInterpolator();
-            }
-        } catch (Exception e) { return new AccelerateDecelerateInterpolator(); }
-    }
-
-    // =============================================================== animators
-    public static android.animation.Animator animator(Resources r, XmlPullParser p) {
-        try { toStart(p); return animatorElement(r, p); }
-        catch (RuntimeException e) { throw e; } catch (Exception e) { throw new Resources.NotFoundException("animator: " + e); }
-    }
-    /*
-     * An element of an animator's XML, as Android's AnimatorInflater.createAnimatorFromXml takes it: <set>, <objectAnimator>
-     * and <animator> are animators, a <propertyValuesHolder> standing where an animator would is none (null: a set leaves it
-     * out), and any other element is "Unknown animator name", thrown -- a view animation's <alpha>, <translate>, <scale> or
-     * <rotate>, alone or in a <set>. AndroidX's fragments count on that throw: an animation resource whose type is not named
-     * "anim" is tried as an animator first and taken as a view animation when that fails (FragmentAnim.loadAnimation), and
-     * Facebook's apps name the type of theirs "anim.2". This made a ValueAnimator of anything, so Messenger's fragments, which
-     * come in with an <alpha> of 200 ms, came in by an animator that animates nothing: a fragment waits for its animator's end
-     * before it is resumed (SpecialEffectsController), where a view animation lets it be resumed at once. The step of
-     * Messenger's first-run screen that asks to import the contacts opens its Bloks screen from onActivityCreated and only
-     * learns it did in onPause; paused 50 ms later by that screen, before its animator was over, it never was resumed, so never
-     * paused, and on coming back it did not move on: the screen stayed until Back (0.1.0.673).
-     */
-    private static android.animation.Animator animatorElement(Resources r, XmlPullParser p) throws Exception {
-        AttributeSet set = as(p);
-        String n = p.getName();
-        if ("set".equals(n)) {
-            TypedArray a = r.obtainAttributes(set, S.AnimatorSet);
-            boolean seq = a.getInt(S.AnimatorSet_ordering, 0) == 1;
-            a.recycle();
-            ArrayList<android.animation.Animator> kids = new ArrayList<>();
-            int depth = p.getDepth() + 1, tt;
-            while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
-                if (tt == XmlPullParser.START_TAG && p.getDepth() == depth) {
-                    android.animation.Animator kid = animatorElement(r, p);
-                    if (kid != null) kids.add(kid);
-                }
-            }
-            android.animation.AnimatorSet s = new android.animation.AnimatorSet();
-            if (seq) s.playSequentially(kids); else s.playTogether(kids);
-            return s;
+        } catch (Exception e) {
+            android.util.Log.w("Megler", "an interpolator's XML cannot be read, the usual curve stands in for it: " + e);
+            return new AccelerateDecelerateInterpolator();
         }
-        if ("propertyValuesHolder".equals(n)) { skip(p); return null; }
-        if (!"objectAnimator".equals(n) && !"animator".equals(n)) throw new RuntimeException("Unknown animator name: " + n);
-        TypedArray a = r.obtainAttributes(set, S.Animator);
-        TypedArray pa = r.obtainAttributes(set, S.PropertyAnimator);
-        int vt = a.getInt(S.Animator_valueType, 0);   // 0 float, 1 int, 2 path, 3 color
-        TypedValue from = a.peekValue(S.Animator_valueFrom), to = a.peekValue(S.Animator_valueTo);
-        if (from != null && from.isColorType() || to != null && to.isColorType()) vt = 3;
-        android.animation.ValueAnimator va;
-        if ("objectAnimator".equals(n)) { android.animation.ObjectAnimator oa = new android.animation.ObjectAnimator(); oa.setPropertyName(pa.getString(S.PropertyAnimator_propertyName)); va = oa; }
-        else va = new android.animation.ValueAnimator();
-        if (vt == 1 || vt == 3) {
-            int f = from != null ? from.data : 0, t = to != null ? to.data : 0;
-            if (from != null && to != null) va.setIntValues(f, t); else if (to != null) va.setIntValues(t); else va.setIntValues(f);
-            if (vt == 3) va.setEvaluator(android.animation.ArgbEvaluator.getInstance());
-        } else {
-            float f = val(from, r), t = val(to, r);
-            if (from != null && to != null) va.setFloatValues(f, t); else if (to != null) va.setFloatValues(t); else va.setFloatValues(f);
-        }
-        va.setDuration(a.getInt(S.Animator_duration, 300));
-        va.setStartDelay(a.getInt(S.Animator_startOffset, 0));
-        va.setRepeatCount(a.getInt(S.Animator_repeatCount, 0));
-        va.setRepeatMode(a.getInt(S.Animator_repeatMode, android.animation.ValueAnimator.RESTART));
-        int interp = a.getResourceId(S.Animator_interpolator, 0);
-        a.recycle(); pa.recycle();
-        if (interp != 0) { try { va.setInterpolator(interpolator(r, r.getAnimation(interp))); } catch (Exception e) {} }
-        skip(p);
-        return va;
-    }
-    private static float val(TypedValue v, Resources r) {
-        if (v == null) return 0;
-        if (v.type == TypedValue.TYPE_FLOAT) return v.getFloat();
-        if (v.type == TypedValue.TYPE_DIMENSION) return v.getDimension(r.getDisplayMetrics());
-        return v.data;
     }
 
     // =============================================================== fonts

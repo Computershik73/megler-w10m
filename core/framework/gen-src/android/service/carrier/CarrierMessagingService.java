@@ -75,21 +75,21 @@ public abstract class CarrierMessagingService extends android.app.Service {
     }
     public static final class SendMmsResult {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public SendMmsResult(int p0, byte[] p1) {}
+        public SendMmsResult(int p0, byte[] p1) { meglerProps.put("SendStatus", Integer.valueOf(p0)); meglerProps.put("SendConfPdu", p1); }
         public byte[] getSendConfPdu() { return (byte[]) meglerProps.get("SendConfPdu"); }
         public int getSendStatus() { return (meglerProps.get("SendStatus") instanceof Integer ? (Integer) meglerProps.get("SendStatus") : 0); }
         SendMmsResult() { this((int) 0, (byte[]) null); }
     }
     public static final class SendMultipartSmsResult {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public SendMultipartSmsResult(int p0, int[] p1) {}
+        public SendMultipartSmsResult(int p0, int[] p1) { meglerProps.put("SendStatus", Integer.valueOf(p0)); meglerProps.put("MessageRefs", p1); }
         public int[] getMessageRefs() { return (int[]) meglerProps.get("MessageRefs"); }
         public int getSendStatus() { return (meglerProps.get("SendStatus") instanceof Integer ? (Integer) meglerProps.get("SendStatus") : 0); }
         SendMultipartSmsResult() { this((int) 0, (int[]) null); }
     }
     public static final class SendSmsResult {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public SendSmsResult(int p0, int p1) {}
+        public SendSmsResult(int p0, int p1) { meglerProps.put("SendStatus", Integer.valueOf(p0)); meglerProps.put("MessageRef", Integer.valueOf(p1)); }
         public int getMessageRef() { return (meglerProps.get("MessageRef") instanceof Integer ? (Integer) meglerProps.get("MessageRef") : 0); }
         public int getSendStatus() { return (meglerProps.get("SendStatus") instanceof Integer ? (Integer) meglerProps.get("SendStatus") : 0); }
         SendSmsResult() { this((int) 0, (int) 0); }

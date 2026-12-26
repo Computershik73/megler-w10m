@@ -4,12 +4,14 @@
     // it: the guest's own memfd_create, through megler.Native.memfdCreate (the framework's, found by name), makes the shared
     // memory, which every mapping of the descriptor sees, as Linux's. Its errors are the call's: EINVAL for a flag other than
     // MFD_CLOEXEC, MFD_ALLOW_SEALING, MFD_NOEXEC_SEAL and MFD_EXEC or a name longer than 249 bytes.
+    // (By the system class loader: under ART the framework is its, not the boot class path's, and Class.forName from here
+    // looks at the boot class path alone -- every call said ENOSYS on the phones.)
     public static FileDescriptor memfd_create(String name, int flags) throws ErrnoException {
         if (name == null) throw new NullPointerException("name == null");
         int r;
         FileDescriptor fd = new FileDescriptor();
         try {
-            r = (Integer) Class.forName("megler.Native").getMethod("memfdCreate", String.class, int.class).invoke(null, name, flags);
+            r = (Integer) Class.forName("megler.Native", true, ClassLoader.getSystemClassLoader()).getMethod("memfdCreate", String.class, int.class).invoke(null, name, flags);
             if (r >= 0) FileDescriptor.class.getMethod("setInt$", int.class).invoke(fd, r);
         } catch (ReflectiveOperationException e) {
             throw new ErrnoException("memfd_create", OsConstants.ENOSYS);
