@@ -1,0 +1,9 @@
+<<<
+            if (!matchLimited || matchList.size() < limit - 1) {
+                String match = input.subSequence(index, m.start()).toString();
+===
+            if (!matchLimited || matchList.size() < limit - 1) {
+                // Megler: as Android 10 has it for apps written for it and later: "abc".split("") begins with no empty text.
+                if (index == 0 && index == m.start() && m.start() == m.end() && dalvik.system.VMRuntime.getRuntime().getTargetSdkVersion() > 28) continue;
+                String match = input.subSequence(index, m.start()).toString();
+>>>

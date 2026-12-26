@@ -1,0 +1,6 @@
+package libcore.io;
+
+/** A stand-in for javac (the platform's own class runs). */
+public final class IoUtils {
+    public static boolean canOpenReadOnly(String path) { return false; }
+}
