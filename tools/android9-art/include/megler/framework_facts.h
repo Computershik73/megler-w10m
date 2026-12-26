@@ -4,7 +4,8 @@
  * An app's code goes by the framework's classes -- a field's offset, a method's place in the vtable, the body of a small
  * method compiled into its caller -- and they change with Megler, while the app's DEX files stay. This is a file of all
  * that, made once for a framework, with its odex (tools/android9-art-image.sh; dex2oat's --megler-describe-framework=):
- *   of a class: its flags and superclass; its objects' size, which its subclasses' fields come after; the length of its
+ *   of a class: its flags and superclass, and whether the verifier has found it sound, without which its methods are
+ *     compiled into no other; its objects' size, which its subclasses' fields come after; the length of its
  *     vtable, which their methods come after; the interfaces it has;
  *   of a field: its offset and flags;
  *   of a method: its flags and its place in the vtable; and its code, if the compiler may look into it.
@@ -39,6 +40,7 @@
 #include "mirror/class_loader.h"
 #include "mirror/dex_cache-inl.h"
 #include "mirror/iftable-inl.h"
+#include "oat_file.h"
 #include "scoped_thread_state_change-inl.h"
 
 namespace art {
@@ -345,7 +347,7 @@ class FrameworkFacts {
     of = Class();
     of.name = NameOf(klass);
     of.kind = Short(Mix(Mix(klass->GetAccessFlags() & (kAccJavaFlagsMask | kAccClassIsFinalizable),
-                            klass->IsErroneous() ? 1u : 0u),
+                            klass->IsErroneous() ? 1u : IsSound(klass) ? 2u : 0u),
                         super == nullptr ? 0u : NameOf(super)));
     of.size = klass->IsVariableSize() ? 0u : klass->GetObjectSize();
     of.vtable = klass->IsInterface() ? 0u : klass->GetVTableLength();
@@ -368,6 +370,13 @@ class FrameworkFacts {
     std::sort(described->methods.begin(), described->methods.end(), [](const Method& a, const Method& b) {
       return a.name != b.name ? a.name < b.name : a.fact != b.fact ? a.fact < b.fact : a.code < b.code;
     });
+  }
+
+  // Whether the framework's own OAT file says that the class verified: an app's compile takes its word for it.
+  static bool IsSound(mirror::Class* klass) REQUIRES_SHARED(Locks::mutator_lock_) {
+    const OatFile::OatDexFile* const oat = klass->GetDexFile().GetOatDexFile();
+    return klass->IsVerified() ||
+        (oat != nullptr && oat->GetOatFile() != nullptr && oat->GetOatClass(klass->GetDexClassDefIndex()).GetStatus() >= ClassStatus::kVerified);
   }
 
   static void Add(ArtField* field, Described* described) REQUIRES_SHARED(Locks::mutator_lock_) {

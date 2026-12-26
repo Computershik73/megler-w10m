@@ -4636,6 +4636,19 @@ patch('runtime/class_loader_context.cc', [
   return class_loader;
 }
 ''', 'replace'),
+    # (An OAT file compiled with DEX files in sight that it is not to be held to, as one of the special shared library is held to none: Megler's framework, whose files lie
+    # beside each other on the class path, tools/android9-art-image.sh.)
+    ('storedspecial', '''  if (special_shared_library_) {
+    return OatFile::kSpecialSharedLibrary;
+  }
+
+  if (stored_context != nullptr) {
+''', '''  if (special_shared_library_ || (stored_context != nullptr && stored_context->special_shared_library_)) {  // MEGLER: storedspecial
+    return OatFile::kSpecialSharedLibrary;
+  }
+
+  if (stored_context != nullptr) {
+''', 'replace'),
     ('contextchecked', '''                                Runtime::Current()->IsVerificationEnabled(),
                                 /*verify_checksum*/ true,
 ''', '''                                // MEGLER: contextchecked -- Megler's framework was verified as its own code was compiled:
