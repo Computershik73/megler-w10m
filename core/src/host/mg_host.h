@@ -497,6 +497,15 @@ MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
 MG_HOSTAPI bool mg_thread_there(mg_thread *t);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
 /*
+ * Where another thread that runs, or is ready to, is: its pc and sp, for the processor's profile, without stopping it. 2 one that runs, on
+ * the other processor, asked by a signal; 1 one that is ready and has no processor just now, where the kernel left it -- as often
+ * as not a call that waited, not where its time goes --; 0 one that waits, or did not say in half a millisecond. (QNX alone: -1 on
+ * every other host.)
+ */
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs);
+/* The calls a thread is in, of the host's own program: the first return addresses into its code on the stack from `sp` up, `max` at most, zeros after them (QNX). */
+void mg_host_called_from(mg_addr sp, mg_addr *out, int max);
+/*
  * The callers of a stopped thread's frame, by the host's own unwinding tables (a DLL's .pdata on Windows ARM): up to `max`
  * return addresses into `out`, the frame's caller first; the number found. `stack` is a copy of the thread's stack taken
  * while it was stopped -- `len` bytes from the address `at`, which its sp is in --, and only that copy is read (the thread

@@ -56,7 +56,9 @@
 #include <net/if_dl.h>
 #include <process.h>
 #include <sys/neutrino.h>
+#include <sys/debug.h>
 #include <sys/procfs.h>
+#include <sys/states.h>
 #include <malloc.h>
 #include <sys/procmgr.h>
 #include <sys/iomsg.h>
@@ -1458,6 +1460,11 @@ struct mg_thread {
     mg_thread *list_prev, *list_next;
     bool listed;
     volatile i32 waits;
+#if defined(__QNXNTO__)
+    /* Where it was found, asked by mg_thread_where (1: asked, 2: said). */
+    volatile i32 where;
+    volatile mg_addr where_pc, where_sp;
+#endif
     void *volatile note;
     /* The waits it came out of (mg_thread_wakes): written by the thread alone. */
     volatile i32 wakes;
@@ -2152,6 +2159,125 @@ void mg_thread_resume(mg_thread *t)
     if (thread_signal(t, RESUME_SIGNAL) != 0) return;
     flag_wait(t, 0);
 }
+
+#if defined(__QNXNTO__)
+static u32 g_copies;                       /* how often this process, or one it was copied from, was copied (fork_host) */
+
+#define WHERE_SIGNAL (SIGRTMIN + 10)
+VFP_KEPT_HANDLER(on_where)
+static void VFP_BODY(on_where)(int sig, siginfo_t *si, void *ctx)
+{
+    mg_thread *t = t_current;
+    const ARM_CPU_REGISTERS *g = &((ucontext_t *)ctx)->uc_mcontext.cpu;
+    (void)sig; (void)si;
+    if (!t) return;
+    t->where_pc = g->gpr[ARM_REG_PC];
+    t->where_sp = g->gpr[ARM_REG_SP];
+    __sync_synchronize();
+    t->where = 2;
+}
+
+static int g_own_as = -1;              /* /proc/self/as; a copy of the process opens its own */
+/* The program's own code: [g_code_lo, g_code_hi). */
+static mg_addr g_code_lo, g_code_hi;
+static void where_setup(void)
+{
+    struct sigaction sa;
+    Dl_info info;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = on_where;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(WHERE_SIGNAL, &sa, NULL);
+    if (dladdr((void *)where_setup, &info) && info.dli_fbase) {
+        const u8 *base = (const u8 *)info.dli_fbase;
+        u32 phoff;
+        u16 n, size, i;
+        memcpy(&phoff, base + 28, 4);
+        memcpy(&size, base + 42, 2);
+        memcpy(&n, base + 44, 2);
+        for (i = 0; i < n; i++) {
+            u32 ph[8];
+            memcpy(ph, base + phoff + i * size, sizeof(ph));
+            if (ph[0] == 1 && (ph[6] & 1)) {
+                g_code_lo = (mg_addr)base + ph[2];
+                g_code_hi = g_code_lo + ph[5];
+            }
+        }
+    }
+}
+
+void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
+{
+    /* (By way of the system, which says no where the stack ends.) */
+    u32 at[400];
+    ssize_t got;
+    int i, n = 0;
+    memset(out, 0, sizeof(*out) * (size_t)max);
+    if (!g_code_hi || !sp || g_own_as < 0 || lseek64(g_own_as, (off64_t)(sp & ~(mg_addr)3), SEEK_SET) == -1) return;
+    got = read(g_own_as, at, sizeof(at));
+    for (i = 0; i < (int)(got / 4) && n < max; i++) {
+        const u32 w = at[i];
+        u16 h[2];
+        if (w < g_code_lo + 4 || w >= g_code_hi) continue;
+        if (w & 1) {
+            memcpy(h, (const void *)(mg_addr)((w & ~1u) - 4), 4);
+            if (((h[0] & 0xF800) == 0xF000 && (h[1] & 0xC000) == 0xC000) || (h[1] & 0xFF87) == 0x4780) out[n++] = w & ~1u;
+        } else if (!(w & 3)) {
+            u32 a;
+            memcpy(&a, (const void *)(mg_addr)(w - 4), 4);
+            if ((a & 0x0F000000) == 0x0B000000 || (a & 0x0FFFFFF0) == 0x012FFF30 || (a & 0xFE000000) == 0xFA000000) out[n++] = w;
+        }
+    }
+}
+
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    static u32 of_copy;
+    procfs_status st;
+    memset(regs, 0, sizeof(*regs));
+    regs->kernel = -1;
+    if (!t || t->gone) return 0;
+    if (g_own_as < 0 || of_copy != g_copies) {
+        if (g_own_as >= 0) close(g_own_as);
+        g_own_as = open("/proc/self/as", O_RDONLY | O_CLOEXEC);
+        of_copy = g_copies;
+        if (g_own_as < 0) return -1;
+    }
+    memset(&st, 0, sizeof(st));
+    st.tid = (pthread_t)t->t;
+    if (devctl(g_own_as, DCMD_PROC_TIDSTATUS, &st, sizeof(st), 0) != EOK || st.tid != (pthread_t)t->t) return 0;
+    if (st.state == STATE_RUNNING) {
+        const u64 until = mg_time_monotonic_ns() + 500000ull;
+        pthread_once(&once, where_setup);
+        t->where = 1;
+        if (thread_signal(t, WHERE_SIGNAL) != 0) return 0;
+        while (t->where != 2) if (mg_time_monotonic_ns() > until) return 0;
+        __sync_synchronize();
+        regs->pc = t->where_pc;
+        regs->sp = t->where_sp;
+        return 2;
+    }
+    if (st.state != STATE_READY) return 0;
+    pthread_once(&once, where_setup);
+    regs->pc = (mg_addr)st.ip;
+    regs->sp = (mg_addr)st.sp;
+    return 1;
+}
+#else
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
+{
+    (void)t;
+    memset(regs, 0, sizeof(*regs));
+    return -1;
+}
+void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
+{
+    (void)sp;
+    memset(out, 0, sizeof(*out) * (size_t)max);
+}
+#endif
 
 void mg_thread_suspend_report(char *out, size_t size) { snprintf(out, size, "registers as the signal's handler found them"); }
 
@@ -3625,7 +3751,6 @@ static bool g_ram_trusted;                                        /* the index i
 static u32 g_ram_hits;
 static u64 g_ram_hit_bytes;
 static pthread_mutex_t g_ram_lock = PTHREAD_MUTEX_INITIALIZER;
-static u32 g_copies;                       /* how often this process, or one it was copied from, was copied (fork_host) */
 
 static void ram_want(const char *path)
 {
@@ -7031,10 +7156,10 @@ void mg_random(void *buf, size_t n)
     if (fd >= 0) {
         while (got < n) {
             ssize_t r = read(fd, (u8 *)buf + got, n - got);
+            if (r < 0 && errno == EINTR) continue;
             if (r <= 0) break;
             got += (size_t)r;
         }
-        close(fd);
     }
     for (; got < n; got++) ((u8 *)buf)[got] = (u8)rand();
 }

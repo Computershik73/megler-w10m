@@ -5801,6 +5801,24 @@ void mg_mmap_files_free(mg_mmap_file *files, u32 count)
     free(files);
 }
 
+bool mg_mmap_named_at(const void *p, char *name, size_t cap, u64 *offset)
+{
+    region *r;
+    bool is = false;
+    size_t i;
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(p);
+    if (r && (r->path || r->shm_name)) {
+        const char *slash = r->path ? strrchr(r->path, '/') : NULL;
+        mg_strlcpy(name, slash ? slash + 1 : r->path ? r->path : r->shm_name, cap);
+        *offset = (u64)((const u8 *)p - r->base) + (r->path ? r->path_offset : 0);
+        is = true;
+    }
+    mg_lock_release(&g_region_lock);
+    for (i = 0; is && name[i]; i++) if (name[i] == ' ') name[i] = '-';
+    return is;
+}
+
 const char *mg_mmap_whose(const void *base)
 {
     region *r;
