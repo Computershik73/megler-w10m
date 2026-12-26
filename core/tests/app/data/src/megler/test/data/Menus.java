@@ -43,7 +43,7 @@ final class Menus {
             MenuItem it = m.getItem(i);
             all.append(it.getTitle()).append(it.isCheckable() ? it.isChecked() ? "+" : "-" : "").append(' ');
         }
-        is(bad, "the items, by their categories", "red+ green- plain named secondary system ", all.toString());
+        is(bad, "the items, by their categories", "red+ green- plain named more- after- secondary system ", all.toString());
         m.findItem(R.id.menu_green).setChecked(true);
         is(bad, "one of a group checked", "false true", m.findItem(R.id.menu_red).isChecked() + " " + m.findItem(R.id.menu_green).isChecked());
         final MenuItem named = m.findItem(R.id.menu_named);
@@ -51,7 +51,33 @@ final class Menus {
         is(bad, "its short title", "2nd", m.findItem(R.id.menu_second).getTitleCondensed());
         a.menuPicked = "";
         is(bad, "and the method its click is", "true named", m.performIdentifierAction(R.id.menu_named, 0) + " " + a.menuPicked);
+        is(bad, "a menu in an item", "more: hidden, a picture, [deep: shown, deeper: shown, [deepest: shown]]; after: hidden", told(m, 4) + "; " + told(m, 5));
+        /* An app's own menu (AppCompat's is one): it is asked for a submenu as such, and not for an item that is made one of afterwards. */
+        final List<String> asked = new ArrayList<>();
+        new MenuInflater(a).inflate(R.menu.things, own(Menu.class, asked, ""));
+        is(bad, "asked of an app's own menu", "add system, add red, add green, add plain, add secondary, add named, addSubMenu more, more: add deep, more: addSubMenu deeper, deeper: add deepest, add after",
+           String.join(", ", asked));
         return bad.toString();
+    }
+    private static String told(Menu m, int at) {
+        final MenuItem it = m.getItem(at);
+        final StringBuilder s = new StringBuilder().append(it.getTitle()).append(it.isVisible() ? ": shown" : ": hidden");
+        if (it.getIcon() != null) s.append(", a picture");
+        if (it.hasSubMenu()) for (int i = 0; i < it.getSubMenu().size(); i++) s.append(i == 0 ? ", [" : ", ").append(told(it.getSubMenu(), i)).append(i + 1 == it.getSubMenu().size() ? "]" : "");
+        return s.toString();
+    }
+    /* A menu, or an item, no class of Android's: it says what is asked of it for a new item. */
+    private static <T> T own(Class<T> kind, List<String> asked, String in) {
+        return kind.cast(java.lang.reflect.Proxy.newProxyInstance(Menus.class.getClassLoader(), new Class<?>[] { kind }, (self, m, args) -> {
+            final boolean sub = m.getName().equals("addSubMenu");
+            if (sub || m.getName().equals("add")) {
+                final String title = String.valueOf(args[args.length - 1]);
+                asked.add(in + m.getName() + " " + title);
+                return sub ? own(android.view.SubMenu.class, asked, title + ": ") : own(MenuItem.class, asked, "");
+            }
+            if (m.getName().equals("getItem")) return own(MenuItem.class, asked, "");
+            return m.getReturnType() == MenuItem.class ? self : m.getReturnType() == boolean.class ? (Object) false : null;
+        }));
     }
 
     /* A page whose window hears of its menus, and what a view's own parents are given of one. */
