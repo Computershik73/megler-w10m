@@ -2897,8 +2897,8 @@ static volatile i32 g_art_hold_left;
  * anywhere: addresses are reserved for each here, and are what ART is answered as it asks for that file's reservation, which it names
  * ("dalvik-ElfFile reservation for <file>"). What the thread has not come to yet when ART wants it, ART's thread copies as before.
  */
-enum { AHEAD_NONE, AHEAD_LISTED, AHEAD_COPYING, AHEAD_THERE };
-enum { AHEAD_FILES = 3 };
+enum { AHEAD_NONE, AHEAD_LISTED, AHEAD_COPYING, AHEAD_THERE, AHEAD_PLACE /* (addresses alone, no code: the app's own, mg_mmap_art_app) */ };
+enum { AHEAD_FILES = 4, AHEAD_APP = 3 };
 typedef struct ahead_file {
     volatile i32 state;
     u8 *lo, *hi;                       /* its code's pages */
@@ -3100,6 +3100,63 @@ void mg_mmap_art_ahead(const char *root)
 #endif
 }
 
+/*
+ * An app's own image -- what ART's app image is: the classes its compile made ready, 18.5 MB of Play Store's -- and the app's code, each where the image was made for them to
+ * be. The image's compile was told its place (artvm/mg_artvm.c, APP_IMAGE_AT), its header says it and the code's, and both are held from before ART starts. ART asks for its
+ * image there, and is shown the file (mg_file_map_own), of which it reads what it uses; and a reservation for the code's file, which it names, is given there. Anywhere else
+ * ART has every address in the image to write anew as it opens it: the place it was made for otherwise lies in what is the Java heap's here, so all of it was read in,
+ * 0.65 s before Play Store's first frame on the BlackBerry Leap, and all its pages written.
+ */
+static struct { u8 *at; size_t size; } g_app_image;
+
+void mg_mmap_art_app(const char *host_code, const char *code)
+{
+#if MG_RESERVATION_PARTS
+    char *image = mg_sprintf("%.*s.art", (int)(strrchr(host_code, '.') - host_code), host_code);
+    ahead_file *const a = &g_ahead[AHEAD_APP];
+    u32 head[9];
+    int err = 0;
+    mg_file *f = mg_file_open(image, MG_O_READ, &err);
+    const bool ok = f && mg_file_pread(f, head, sizeof(head), 0, &err) == (i64)sizeof(head) && !memcmp(head, "art\n", 4) && head[2] && !((head[2] | head[5]) & (MG_PAGE - 1)) &&
+                    head[5] >= head[2] + head[3] && head[8] > head[5];
+    if (f) mg_file_close(f);
+    free(image);
+    if (!ok || g_app_image.at || a->state != AHEAD_NONE) return;
+    g_app_image.size = MG_ALIGN_UP((size_t)head[3], (size_t)MG_PAGE);
+    g_app_image.at = (u8 *)mg_mem_reserve_at((void *)(uintptr_t)head[2], g_app_image.size);
+    memset(a, 0, sizeof(*a));
+    a->size = MG_ALIGN_UP((size_t)(head[8] - head[5]), (size_t)65536);
+    a->at = (u8 *)mg_mem_reserve_at((void *)(uintptr_t)head[5], a->size);
+    if (a->at) {
+        a->name = mg_sprintf("dalvik-ElfFile reservation for %s", code);
+        a->state = AHEAD_PLACE;
+        g_aheads++;
+    }
+    mg_info("art: the app's image, %u KB, %s at %08x, and its code, %u KB, %s at %08x", (unsigned)(g_app_image.size >> 10), g_app_image.at ? "to be" : "is not to be had",
+            (unsigned)head[2], (unsigned)(a->size >> 10), a->at ? "to be" : "is not to be had", (unsigned)head[5]);
+#else
+    (void)host_code;
+    (void)code;
+#endif
+}
+
+/* What of those addresses ART has not asked for, the app's code opened: anyone's again. */
+void mg_mmap_art_app_opened(void)
+{
+#if MG_RESERVATION_PARTS
+    ahead_file *const a = &g_ahead[AHEAD_APP];
+    u8 *const image = g_app_image.at;
+    g_app_image.at = NULL;
+    if (image) mg_mem_release(image, g_app_image.size);
+    if (mg_atomic_cas(&a->state, AHEAD_PLACE, AHEAD_NONE) == AHEAD_PLACE) {
+        if (a->at) mg_mem_release(a->at, a->size);
+        a->at = NULL;
+        mg_atomic_add(&g_aheads, -1);
+    }
+    if (image) mg_info("art: the app's image was not asked for where it was made to be");
+#endif
+}
+
 /* The one of them a reservation asked for is for: at the boot image's address, all of its code in it; or by its name. */
 static ahead_file *ahead_for(const u8 *addr, size_t size, int fd)
 {
@@ -3108,7 +3165,7 @@ static ahead_file *ahead_for(const u8 *addr, size_t size, int fd)
     int i;
     for (i = 0; i < AHEAD_FILES && !found; i++) {
         ahead_file *a = &g_ahead[i];
-        if (a->state == AHEAD_NONE) continue;
+        if (a->state == AHEAD_NONE || (a->state == AHEAD_PLACE && !a->at)) continue;
         if (!a->name) {
             if (addr && addr <= a->lo && addr + size >= a->hi) found = a;
         } else if (!addr && a->at && MG_ALIGN_UP(size, (size_t)65536) == a->size && (name || (fd >= 0 && (name = mg_fd_shm_name(fd)) != NULL)) && !strcmp(name, a->name)) {
@@ -3916,6 +3973,28 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         mg_set_errno(GE_INVAL);
         return G_MAP_FAILED;
     }
+    /* (The app's own image, asked for at the place it was made for: mg_mmap_art_app.) */
+    if (addr && (u8 *)addr == g_app_image.at && size == g_app_image.size && !offset && !(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) &&
+        (prot & 7) == (G_PROT_READ | G_PROT_WRITE)) {
+        p = g_app_image.at;
+        g_app_image.at = NULL;
+        if (mg_fd_file_map_own(fd, offset, len, p)) {
+            r = (region *)mg_alloc(sizeof(*r));
+            r->base = p;
+            r->size = size;
+            r->view = p;
+            r->view_size = size;
+            region_maker(r, caller);
+            r->live = (u8 *)mg_alloc(size / MG_PAGE / 8 + 1);
+            region_mark(r, 0, size, true);
+            region_name(r, fd, offset, prot, flags);
+            mg_lock_acquire(&g_region_lock);
+            region_link(r);
+            mg_lock_release(&g_region_lock);
+            return p;
+        }
+        mg_mem_release(p, size);
+    }
     if (go_up_front_refused(len, prot, flags)) {
         mg_set_errno(GE_NOMEM);
         return G_MAP_FAILED;
@@ -4233,6 +4312,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (ahead && !addr && reserve == ahead->size) {
             p = ahead->at;
             ahead->at = NULL;
+            if (mg_atomic_cas(&ahead->state, AHEAD_PLACE, AHEAD_NONE) == AHEAD_PLACE) mg_atomic_add(&g_aheads, -1);
         }
         /* (On any page's edge where a reservation may begin on one: ART's heap right after its boot image, which was reserved at that
            hint's refusal somewhere else, given back, and asked for again with none -- 30 ms for its 256 MB on the BlackBerry Leap.) */

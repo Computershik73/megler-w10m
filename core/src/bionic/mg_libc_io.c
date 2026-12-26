@@ -4174,6 +4174,18 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
     return p;
 }
 
+/* (The view's length is whole pages: what the file has not of its last one is zero in it.) */
+bool mg_fd_file_map_own(int fd, u64 offset, size_t len, void *at)
+{
+    bool made = false;
+    mg_stat st;
+    WITH_FD(fd, o, false)
+    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) != 1 && mg_file_stat(o->file, &st) && view_bytes(&st, offset, len) != 0)
+        made = mg_file_map_own(o->file, offset, MG_ALIGN_UP(len, (size_t)MG_PAGE), at);
+    fd_put(o);
+    return made;
+}
+
 bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at)
 {
     bool made = false;

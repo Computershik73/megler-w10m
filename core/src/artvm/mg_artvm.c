@@ -26,6 +26,9 @@ void mg_mmap_hold_for_art_again(void);
 void mg_mmap_hold_for_art_drop(void);
 /* The boot image's code of ART's files at `root` copied to its place now, on another thread, where the host is one for which that saves the main thread the time (bionic/mg_libc_mem.c). */
 void mg_mmap_art_ahead(const char *root);
+/* The places the app's own image (beside its compiled code) was made for, its own and the code's, held for ART from now on; and what of them it has not asked for given back. */
+void mg_mmap_art_app(const char *host_code, const char *code);
+void mg_mmap_art_app_opened(void);
 
 #if MG_ARCH_ARM32
 
@@ -1825,6 +1828,7 @@ void mg_artvm_set_app_loader(mg_jobj *loader)
         del_local(env, c);
     }
     A.app_loader = loader ? new_global(env, mg_artvm_ref(loader)) : NULL;
+    if (loader) mg_mmap_art_app_opened();
     if (old) MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, old);
     /* Class.forName from the framework finds the app's classes too, as in Megler's runtime (patch-art.py, "forname"). */
     if (A.set_app_loader) MG_GFN(f_v_er, A.set_app_loader)(env, A.app_loader);
@@ -2833,6 +2837,12 @@ static void aot_files_free(aot_files *f)
  * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none); of the last compile what
  * `files` says, and what it says left for the next. Its status.
  */
+/*
+ * Where an app's image is made for, its code right after it: below the boot image, above what an app's process has mapped by the time ART starts. dex2oat's own choice, 64 MB
+ * past the boot image's code, is in the midst of the Java heap here.
+ */
+#define APP_IMAGE_AT 0x40000000u
+
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
                        const mg_aot_plan *plan, int swap_fd, const aot_files *files)
@@ -2849,6 +2859,10 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *code_notes_arg = files->code ? mg_sprintf("--megler-notes-before=%s", files->code_notes) : NULL;
     char *code_facts_arg = files->code ? mg_sprintf("--megler-framework-before=%s", files->code_facts) : NULL;
     char *notes_arg = files->notes ? mg_sprintf("--megler-notes=%s", files->notes) : NULL;
+    /* An app image beside the code: the classes the profile names, loaded and linked, for ART to map as the app starts (oat_file_assistant.cc,
+       OpenImageSpace). */
+    char *image_arg = profile && mg_flag("art-app-image") ? mg_sprintf("--app-image-file=%.*s.art", (int)(strrchr(oat, '.') - oat), oat) : NULL;
+    char *image_at_arg = image_arg ? mg_sprintf("--base=0x%x", APP_IMAGE_AT) : NULL;
     char *argv[48];
     int argc = 0;
     i32 rc;
@@ -2910,6 +2924,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
         if (mg_flag("art-aot-check-taken")) argv[argc++] = (char *)"--megler-check-taken";
     }
     if (notes_arg) argv[argc++] = notes_arg;
+    if (image_arg) argv[argc++] = image_arg, argv[argc++] = image_at_arg;
     if (code_arg || notes_arg) argv[argc++] = (char *)"--megler-framework=" FACTS_GUEST;
     if (files->more) argv[argc++] = (char *)"--megler-keep-context";
     argv[argc] = NULL;
@@ -2919,7 +2934,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg); free(checks_arg);
-    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg);
+    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg); free(image_arg); free(image_at_arg);
     return rc;
 }
 
@@ -3452,6 +3467,7 @@ stamped:
             goto out;
         } else if (!cut) {
             mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
+            if (!only) mg_mmap_art_app(host_oat, oat);
             snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
             result = MEGLER_COMPILED_ALREADY;
             goto out;

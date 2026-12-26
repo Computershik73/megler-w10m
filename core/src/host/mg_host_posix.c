@@ -3576,6 +3576,16 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     return (u8 *)v + delta;
 }
 
+#if defined(__QNXNTO__)
+bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at)
+{
+    if (!f || !size || f->ram || (offset & (MG_PAGE - 1))) return false;
+    if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, f->fd, (off_t)offset) != at) return false;
+    views_count(size, 1);
+    return true;
+}
+#endif
+
 void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
 {
     u64 aligned = offset & ~(u64)(sysconf(_SC_PAGESIZE) - 1);

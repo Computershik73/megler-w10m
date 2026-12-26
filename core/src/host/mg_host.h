@@ -1042,6 +1042,11 @@ MG_HOSTAPI void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, s
  */
 MG_HOSTAPI void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 /*
+ * Such a view put over what is reserved at `at`, readable and writable from the first, a page the process' own as the system finds it written: where the host
+ * makes one anywhere (BlackBerry 10). False elsewhere, and where it could not: `at` may then be no one's any more.
+ */
+MG_HOSTAPI bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at);
+/*
  * A view of [offset, offset + size) of a file opened for reading and writing, readable and writable and shared, backed by
  * the file: what is written into it is the file's, and what is written to the file through the file is in it (Windows'
  * views and its cached reads and writes are one memory), as MAP_SHARED has it on Linux. Not memory of the process's own:
