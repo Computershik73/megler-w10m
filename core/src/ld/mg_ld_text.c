@@ -775,7 +775,7 @@ u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below
     const size_t whole = map_size + (lib->lead ? G : 0), before = (size_t)(lib->lead + below + (lib->tlo - lib->vmin));
     int tries;
     for (tries = 0; tries < 4; tries++) {
-        u8 *all = (u8 *)mg_mem_reserve_lasting(whole), *map, *span, *rest;
+        u8 *all = (u8 *)mg_ld_reserve_lasting(whole), *map, *span, *rest;
         u8 *base;
         bool made;
         if (!all) break;

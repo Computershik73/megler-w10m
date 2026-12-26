@@ -3859,8 +3859,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             else if (!p) mg_atomic_add(&g_hints_passed, 1);
         }
         if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false, false);
-        /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends".) */
-        if (!p) p = (u8 *)reserve_app(reserve, lasting, !go);
+        /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends". What finds no room there waits for that of a process that
+           has just ended, should it be on its way back: mg_ends_again. Not for a probe of a huge size, which is answered no everywhere.) */
+        if (!p) {
+            mg_ends ends = mg_ends_seen();
+            while (!(p = (u8 *)reserve_app(reserve, lasting, !go)) && reserve <= ((size_t)256 << 20) && mg_ends_again(&ends)) {}
+        }
         /* (The very place the caller has just given back untouched, again: somewhere else, see answer_again.) */
         if (p && searching && !lasting && was_refused(p, reserve)) p = answer_again(p, reserve, align, !go);
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none

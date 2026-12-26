@@ -2812,6 +2812,33 @@ int mg_libc_misc_fork_locks(mg_lock **out, int max)
 /* ------------------------------------------------ the end of one of the app's other processes */
 
 static volatile i32 g_scope_ended[MAX_PROCESS_SCOPES];
+/* The ends whose memory is on its way back, and how many have had it given back: a futex word (mg_ends_again). */
+static volatile i32 g_ends_going, g_ends_done;
+
+mg_ends mg_ends_seen(void)
+{
+    mg_ends e;
+    e.done = g_ends_done;
+    e.left_ns = 1500000000ull;
+    return e;
+}
+
+bool mg_ends_again(mg_ends *e)
+{
+    for (;;) {
+        const i32 done = g_ends_done;
+        const u64 began = mg_time_monotonic_ns();
+        u64 took;
+        if (done != e->done) {
+            e->done = done;
+            return true;
+        }
+        if (g_ends_going <= 0 || !e->left_ns) return g_ends_done != done;
+        mg_futex_wait(&g_ends_done, done, e->left_ns);
+        took = mg_time_monotonic_ns() - began;
+        e->left_ns = took < e->left_ns ? e->left_ns - took : 0;
+    }
+}
 
 bool mg_bionic_scope_ended(int ld_scope) { return ld_scope > 0 && ld_scope < MAX_PROCESS_SCOPES && g_scope_ended[ld_scope]; }
 
@@ -2960,8 +2987,9 @@ static void process_end_scan(mg_gthread *t, void *user)
     }
     if (!process_reaches(t, c->scope)) return;
     stops = process_stops(t);
-    if (stops && !t->park) {
-        /* (Asked, then woken or stopped in the middle of guest code by the signals' pump: mg_signals_check looks.) */
+    if (stops) {
+        /* (Asked, then woken or stopped in the middle of guest code by the signals' pump: mg_signals_check looks. Told to the pump at each look, which has room
+           for 64 threads at a time: one it had none for would have been left in its wait, its process's memory gone from under it.) */
         mg_atomic_xchg(&t->park, 1);
         sigpump_add(t);
     }
@@ -3008,7 +3036,8 @@ static int forget_process_calls(mg_lib *const *libs, int n)
  * asked to stop (process_end_scan), and any other thread in a call of its native code waited out. Its own copies of the
  * libraries go (mg_ld_unload_scope), what they mapped is unmapped (mg_mem_unmap_made_by) and their reservations given back
  * (mg_ld_release_unloaded); exit functions, signal handlers and thread keys of their code are forgotten. A process whose
- * threads have not all stopped in 30 seconds keeps it all, as before, with a line in the log saying which hold it.
+ * threads have not all stopped in 30 seconds keeps it all until they have, with a line in the log saying which hold it: they
+ * are looked at every two seconds from then on.
  */
 static MG_HOSTCB void process_end_main(void *arg)
 {
@@ -3016,16 +3045,20 @@ static MG_HOSTCB void process_end_main(void *arg)
     mg_lib *libs[32];
     process_scan c;
     u64 libs_bytes = 0, mapped, released;
+    const u64 began = mg_time_monotonic_ns();
+    bool late = false;
     for (round = 0;; round++) {
         memset(&c, 0, sizeof(c));
         c.scope = scope;
         mg_gthreads_each(process_end_scan, &c);
         if (!c.holding) break;
-        if (round == 600) {
-            mg_warn("process of scope %d: %d threads still may run its code after 30 s:%s; what it holds stays", scope, c.holding, c.who);
-            return;
+        if (!late && mg_time_monotonic_ns() - began > 30000000000ull) {
+            late = true;
+            mg_atomic_add(&g_ends_going, -1);
+            mg_warn("process of scope %d: %d threads still may run its code after 30 s:%s; what it holds stays until they have stopped", scope, c.holding, c.who);
         }
-        mg_sleep_ns(50000000ull);
+        /* (Most have stopped within milliseconds, and the next process may be waiting for the room: mg_ends_again.) */
+        mg_sleep_ns(late ? 2000000000ull : round < 10 ? 5000000ull : 50000000ull);
     }
     /* (Its sockets first, as the kernel closes a dead process's: the other end of each hears it.) */
     fds = mg_fd_close_process(scope);
@@ -3040,11 +3073,16 @@ static MG_HOSTCB void process_end_main(void *arg)
     }
     mapped = mg_mem_unmap_made_by(libs, n);
     released = mg_ld_release_unloaded(libs, n);
+    if (!late) mg_atomic_add(&g_ends_going, -1);
+    mg_atomic_add(&g_ends_done, 1);
+    mg_futex_wake(&g_ends_done, true);
     mg_info("process of scope %d (pid %d) ended: %d of its threads stopped for good (%d of them ended, their stacks given back); its %d"
             " libraries (%u MB) unloaded, %u MB of its mappings and %u MB of the libraries' own reservations given back, %d exit functions"
             " and signal handlers and %d thread keys forgotten, %d sockets shut -- as Android's kernel gives back a process that ends", scope,
             mg_bionic_process_pid(scope), c.parked, (int)g_scope_threads_ended[scope], n, (unsigned)(libs_bytes >> 20), (unsigned)(mapped >> 20),
             (unsigned)(released >> 20), calls, keys, fds);
+    /* (Its APK's directory last, which needs the loader's lock: who holds that may be waiting for what has just come back.) */
+    mg_ld_close_scope(scope);
 }
 
 void mg_bionic_end_process(int ld_scope)
@@ -3052,9 +3090,14 @@ void mg_bionic_end_process(int ld_scope)
     mg_thread *h;
     if (ld_scope <= 0 || ld_scope >= MAX_PROCESS_SCOPES || !g_process_pid[ld_scope]) return;
     if (mg_atomic_xchg(&g_scope_ended[ld_scope], 1)) return;
+    mg_atomic_add(&g_ends_going, 1);
     h = mg_thread_start(process_end_main, (void *)(mg_addr)ld_scope, 128 * 1024, "process-end");
-    if (h) mg_thread_detach(h);
-    else mg_warn("process of scope %d: no thread to give back what it holds; it stays", ld_scope);
+    if (h) {
+        mg_thread_detach(h);
+    } else {
+        mg_atomic_add(&g_ends_going, -1);
+        mg_warn("process of scope %d: no thread to give back what it holds; it stays", ld_scope);
+    }
 }
 
 void mg_signals_thread_gone(mg_gthread *t)

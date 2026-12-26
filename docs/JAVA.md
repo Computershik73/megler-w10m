@@ -6703,7 +6703,13 @@ every mapping they made (`mg_mem_unmap_made_by`, by the mapping's maker: the
 linker's reservation with the image in it, the heaps' super pages, V8's),
 gives back their own reservations, and forgets their exit functions, signal
 handlers and thread keys. A process whose threads have not all stopped in 30
-seconds keeps it all, with a line naming them. The test app `isoproc` checks
+seconds keeps it all until they have, with a line naming them: they are looked
+at every two seconds from then on. All that takes a quarter of a second, and the
+process that comes next may ask for its room before it is over: Chrome's next
+renderer found no 101 MB for `libchrome.so` 34 ms before the last one's were
+back (HP Elite x3, 0.1.0.996), and was not started. So a library and a big
+mapping of the app's that find no room wait for an end that is under way, a
+second and a half at most (`mg_ends_again`), and are tried once more. The test app `isoproc` checks
 it: each of two renderers maps 4 MB, registers an exit function and a thread
 key, and starts four threads -- waiting for good, sleeping, in timed waits,
 spinning -- and each end stops them and gives it all back, and the app's own

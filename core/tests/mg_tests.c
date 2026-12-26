@@ -8327,6 +8327,79 @@ static MG_HOSTCB const char *census_whose(const void *base, size_t size)
 }
 
 /* The largest free stretches of address space, which the crash report names (mg_host_free_stretches): largest first. */
+/* A thread of an ended process that runs its code still, until it is told; and one in a wait of its own that nobody ends. */
+static volatile i32 g_end_stay, g_end_began, g_end_never;
+static void *end_stays_thread(void *arg)
+{
+    (void)arg;
+    mg_atomic_add(&g_end_began, 1);
+    while (!g_end_stay) mg_sleep_ns(1000000ull);
+    return NULL;
+}
+static void *end_waits_thread(void *arg)
+{
+    (void)arg;
+    mg_atomic_add(&g_end_began, 1);
+    for (;;) mg_gwait(&g_end_never, 0, 0);
+    return NULL;                                   /* (never) */
+}
+static MG_HOSTCB void end_told_main(void *arg)
+{
+    (void)arg;
+    mg_sleep_ns(200000000ull);
+    mg_atomic_xchg(&g_end_stay, 1);
+}
+static void end_left_one(mg_gthread *t, void *user)
+{
+    if (t->ld_scope == 47 && !t->exited && !t->parked) ++*(int *)user;
+}
+
+/*
+ * What an ended process held comes back once its threads have stopped, and who finds no room meanwhile waits for that, not longer than a second and a half in all, and
+ * not at all where no process has ended (mg_ends_again). Then a process of more threads than the signals' pump has room for at a time: each hears that it is to stop.
+ */
+static void test_process_ends(void)
+{
+    typedef int (*create_fn)(void **, const void *, void *(*)(void *), void *);
+    create_fn create_ = (create_fn)mg_bionic_find("pthread_create");
+    mg_ends e = mg_ends_seen();
+    u64 t0 = mg_time_monotonic_ns();
+    int previous, i, left;
+    void *t[80];
+    mg_thread *h;
+    say("the end of one of the app's processes: its room is waited for, its threads all stop");
+    CHECK(create_ != NULL && !mg_ends_again(&e) && mg_time_monotonic_ns() - t0 < 500000000ull);
+    mg_bionic_set_process(46, 30046);
+    mg_bionic_set_process(47, 30047);
+    previous = mg_ld_set_scope(46);
+    CHECK_INT(create_(&t[0], NULL, end_stays_thread, NULL), 0);
+    mg_ld_set_scope(47);
+    for (i = 0; i < 80; i++) CHECK_INT(create_(&t[i], NULL, end_waits_thread, NULL), 0);
+    mg_ld_set_scope(previous);
+    for (i = 0; i < 1000 && g_end_began < 81; i++) mg_sleep_ns(5000000ull);
+    CHECK_INT(g_end_began, 81);
+    e = mg_ends_seen();
+    mg_bionic_end_process(46);
+    h = mg_thread_start(end_told_main, NULL, 64 * 1024, "tells the end");
+    t0 = mg_time_monotonic_ns();
+    CHECK(mg_ends_again(&e));
+    t0 = mg_time_monotonic_ns() - t0;
+    CHECK(t0 >= 150000000ull && t0 < 1500000000ull);
+    CHECK(!mg_ends_again(&e));
+    if (h) mg_thread_join(h);
+    mg_sleep_ns(100000000ull);                     /* (the last of them surely in its wait) */
+    e = mg_ends_seen();
+    mg_bionic_end_process(47);
+    for (i = 0; i < 10 && !mg_ends_again(&e); i++) e.left_ns = 1000000000ull;
+    for (i = 0; i < 100; i++) {
+        left = 0;
+        mg_gthreads_each(end_left_one, &left);
+        if (!left) break;
+        mg_sleep_ns(20000000ull);
+    }
+    CHECK_INT(left, 0);
+}
+
 static void test_free_stretches(void)
 {
     u32 s[4] = { 0, 0, 0, 0 }, free_mb = 0, largest = 0, reserved = 0, committed = 0;
@@ -19512,6 +19585,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("shm_views", test_shm_views());
     GROUP("shm_lazy", test_shm_lazy());
     GROUP("free_stretches", test_free_stretches());
+    GROUP("process_ends", test_process_ends());
     GROUP("address_reserve", test_address_reserve());
     GROUP("big_blocks", test_big_blocks());
     GROUP("bitmap_region", test_bitmap_region());

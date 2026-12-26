@@ -70,6 +70,10 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max);
 u64 mg_ld_scope_bytes(int scope);
 bool mg_ld_lib_holds(const mg_lib *lib, mg_addr a);
 u64 mg_ld_release_unloaded(mg_lib **libs, int n);
+/* And its service's APK closed, once nothing of it is loaded any more: with the loader's lock, as a load in another scope looks through every one. */
+void mg_ld_close_scope(int scope);
+/* mg_mem_reserve_lasting for a library, which waits for the room of a process that has just ended (mg_ends_again). */
+void *mg_ld_reserve_lasting(size_t size);
 /* The APKs added, for asset access; NULL past the last. */
 const struct mg_zip *mg_ld_apk_at(int index);
 /* A folder to look for libraries in by file name, after the APKs. */

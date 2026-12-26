@@ -121,6 +121,16 @@ static void load_lock(void)
     g_load_lift = lift;
 }
 
+/* The same where nobody loads (and the calling thread does not either); false, nothing taken, where somebody does. */
+static bool load_try(void)
+{
+    if (!mg_lock_try(&g_load_lock)) return false;
+    g_load_owner = mg_thread_self_id();
+    g_load_depth = 1;
+    g_load_lift = -1;
+    return true;
+}
+
 static void note_code_range(const u8 *map, size_t size);
 
 static void load_unlock(void)
@@ -1644,7 +1654,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
             if (!lib->map) text = NULL;
         }
         /* (At the top of what is free on a 32-bit host: an image lasts, and the next process's copy goes where one that ended was, mg_libc_mem.c.) */
-        if (!lib->map) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+        if (!lib->map) lib->map = (u8 *)mg_ld_reserve_lasting(lib->map_size);
         /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
         if (!lib->map) {
             char why[160];
@@ -2641,6 +2651,22 @@ static void forget_code_range(const u8 *map, size_t size)
 }
 
 /*
+ * The directory of a scope's APK, which its own loads read and every other's look through for a library that is needed (lib_anywhere), and its file closed: nothing
+ * loads there again. With the loader's lock, as those read it; `wait`: false where nothing is done unless that is free.
+ */
+static void close_scope(int scope, bool wait)
+{
+    if (scope <= 0 || scope >= MG_LD_MAX_SCOPES || !g_service_apk_ready[scope]) return;
+    if (wait || mg_ld_loading_here()) load_lock();
+    else if (!load_try()) return;
+    if (g_service_apk_ready[scope]) {
+        g_service_apk_ready[scope] = false;
+        mg_zip_close(&g_service_apks[scope]);
+    }
+    load_unlock();
+}
+
+/*
  * The libraries of linker scope `scope` -- the copies of an isolated process of the app's that has ended, none of whose
  * threads can run their code any more (bionic/mg_libc_misc.c, mg_bionic_end_process) -- taken out of the linker's lists:
  * no lookup, dlsym, dl_iterate_phdr, unwinding or r_debug finds them from now on, and their code is no guest code. Their
@@ -2669,11 +2695,8 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max)
         out[n++] = l;
     }
     mg_lock_release(&g_lock);
-    /* (Its APK's directory, which only loads in this scope read, and its file: closed, as nothing loads there again.) */
-    if (scope < MG_LD_MAX_SCOPES && g_service_apk_ready[scope]) {
-        g_service_apk_ready[scope] = false;
-        mg_zip_close(&g_service_apks[scope]);
-    }
+    /* (Not waited for here: who loads may be waiting for what these libraries hold, which is given back after this. Then the last thing done.) */
+    close_scope(scope, false);
     for (i = 0; i < n; i++) {
         l = out[i];
         if (l->map) forget_code_range(l->map, l->map_size);
@@ -2682,6 +2705,16 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max)
         mg_tls_forget(l);
     }
     return n;
+}
+
+void mg_ld_close_scope(int scope) { close_scope(scope, true); }
+
+void *mg_ld_reserve_lasting(size_t size)
+{
+    mg_ends ends = mg_ends_seen();
+    void *p;
+    while (!(p = mg_mem_reserve_lasting(size)) && mg_ends_again(&ends)) {}
+    return p;
 }
 
 /* Whether `a` is in what library `lib` occupies: its reservation, or what it was placed in, and its island below. */

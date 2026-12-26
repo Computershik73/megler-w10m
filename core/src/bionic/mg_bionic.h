@@ -875,6 +875,14 @@ extern void (*mg_guarded_exit_hook)(int status, const char *how);
  * instead of running (mg_bionic_scope_ended). Any thread.
  */
 void mg_bionic_end_process(int ld_scope);
+/*
+ * For who finds no room for something big. What a process that has ended held comes back a moment after its end was said, once its threads have stopped, and the
+ * process that takes its place may ask just before: Chrome's next renderer. mg_ends_seen is taken before the first try; mg_ends_again after one that found no room:
+ * true when something has come back since, or does within the time that is left (a second and a half in all), and it is to be tried once more.
+ */
+typedef struct mg_ends { i32 done; u64 left_ns; } mg_ends;
+mg_ends mg_ends_seen(void);
+bool mg_ends_again(mg_ends *e);
 /* Whether the process of linker scope `ld_scope` has ended (mg_bionic_end_process). */
 bool mg_bionic_scope_ended(int ld_scope);
 /* A native method of the classes of the isolated process of `ld_scope` is called on this thread (+1), or has returned (-1). */
