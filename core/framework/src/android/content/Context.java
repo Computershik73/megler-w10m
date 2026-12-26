@@ -422,7 +422,8 @@ public abstract class Context {
     }
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.Handler p3, android.os.UserHandle p4) { return false; }
     public boolean bindServiceAsUser(android.content.Intent p0, android.content.ServiceConnection p1, int p2, android.os.UserHandle p3) { return false; }
-    public boolean canLoadUnsafeResources() { return false; }
+    /** Whether its resources may be what runs code of their own, as a font does: always, for an app's own. */
+    public boolean canLoadUnsafeResources() { return true; }
     public boolean canStartActivityForResult() { return false; }
     public int checkCallingOrSelfUriPermission(android.net.Uri p0, int p1) { return 0; }
     public int[] checkCallingOrSelfUriPermissions(java.util.List p0, int p1) { return null; }
@@ -455,9 +456,9 @@ public abstract class Context {
     public android.content.ContentCaptureOptions getContentCaptureOptions() { return (android.content.ContentCaptureOptions) megler.Fill.get(meglerFill, "ContentCaptureOptions"); }
     public java.io.File getCrateDir(java.lang.String p0) { return null; }
     public int getDeviceId() { return 0; }
-    public android.view.Display getDisplayNoVerify() { return null; }
+    public android.view.Display getDisplayNoVerify() { return getDisplay(); }
     public java.lang.String getFeatureId() { return null; }
-    public android.os.Handler getMainThreadHandler() { return null; }
+    public android.os.Handler getMainThreadHandler() { return new Handler(getMainLooper()); }
     public int getNextAutofillId() { return 0; }
     public android.content.ContextParams getParams() { return null; }
     public int getPermissionRequestState(java.lang.String p0) { return 0; }
@@ -469,7 +470,7 @@ public abstract class Context {
     public java.io.File getSharedPreferencesPath(java.lang.String p0) { return null; }
     public java.io.File getSharedPrefsFile(java.lang.String p0) { return null; }
     public android.content.Context.BindServiceFlags getUpdateableFlags() { return null; }
-    public android.os.UserHandle getUser() { return null; }
+    public android.os.UserHandle getUser() { return android.os.Process.myUserHandle(); }
     public android.graphics.drawable.Drawable getWallpaper() { return (android.graphics.drawable.Drawable) megler.Fill.get(meglerFill, "Wallpaper"); }
     public int getWallpaperDesiredMinimumHeight() { return 0; }
     public int getWallpaperDesiredMinimumWidth() { return 0; }
@@ -530,8 +531,13 @@ public abstract class Context {
     public void startActivityForResult(java.lang.String p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
     public android.content.ComponentName startForegroundServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return null; }
     public boolean startInstrumentation(android.content.ComponentName p0, java.lang.String p1, android.os.Bundle p2) { return false; }
-    public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4) {}
-    public void startIntentSender(android.content.IntentSender p0, android.content.Intent p1, int p2, int p3, int p4, android.os.Bundle p5) {}
+    public void startIntentSender(android.content.IntentSender s, android.content.Intent fill, int mask, int values, int more) throws IntentSender.SendIntentException {
+        startIntentSender(s, fill, mask, values, more, null);
+    }
+    /** What a PendingIntent of an activity names is started, from a context that is none too. */
+    public void startIntentSender(android.content.IntentSender s, android.content.Intent fill, int mask, int values, int more, android.os.Bundle options) throws IntentSender.SendIntentException {
+        s.sendIntent(this, 0, fill, null, null, null, options);
+    }
     public android.content.ComponentName startServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return null; }
     public boolean stopServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) { return false; }
     public void unregisterDeviceIdChangeListener(java.util.function.IntConsumer p0) {}

@@ -192,6 +192,8 @@ public final class ViewRoot implements ViewParent {
         sRoots.add(at, r);
         if (under) for (int i = at + 1; i < sRoots.size(); i++) if (sRoots.get(i).focusable() && !sRoots.get(i).mOwnerStopped) { r.mHasFocus = false; break; }
         if (v.getLayoutParams() == null) v.setLayoutParams(r.mLp);
+        r.mOwnDirection = v.getRawLayoutDirection() != View.LAYOUT_DIRECTION_INHERIT;
+        r.direct(v.getResources().getConfiguration());
         fullRedraw("a window added: " + r.windowName());
         /*
          * A sub-window (a PopupWindow's, a drop-down's, a panel's: types 1000 to 1999) hears it is attached at its first
@@ -215,6 +217,9 @@ public final class ViewRoot implements ViewParent {
         scheduleFrame();
         return r;
     }
+    /* A window whose views were not told to go one way goes the way of the language: from the right to the left in Arabic, Hebrew, Persian, Urdu (where the app's manifest has supportsRtl). */
+    private boolean mOwnDirection;
+    private void direct(android.content.res.Configuration c) { if (!mOwnDirection && mView.getRawLayoutDirection() != c.getLayoutDirection()) mView.setLayoutDirection(c.getLayoutDirection()); }
     private WindowInsets computeInsets() {
         mAdjust = adjustMode();
         return insetsWithIme(sImeBottom);
@@ -895,6 +900,7 @@ public final class ViewRoot implements ViewParent {
         for (ViewRoot r : new ArrayList<>(sRoots)) {
             if (r.mRemoved) continue;
             if (configChanged && before.contains(r)) {
+                r.direct(c);
                 try { r.mView.dispatchConfigurationChanged(new android.content.res.Configuration(c)); }
                 catch (RuntimeException e) { android.util.Log.e("ViewRoot", "a view's onConfigurationChanged threw", e); throw e; }
             }

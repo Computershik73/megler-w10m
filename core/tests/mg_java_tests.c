@@ -213,11 +213,20 @@ static int count_lines(const char *text)
 static const char *line_at(int i) { return i >= 0 && i < g_nlines ? g_lines[i] : ""; }
 const char *megler_data_dir(void);
 
-/* Waits for a line of the log, up to `seconds`, while the app runs; its number, or -1. */
+/* Waits for a line of the log, up to `seconds`, while the app runs; its number, or -1. That a step is "ok" is not waited for once the app has said it FAILED. */
 static int wait_line(const char *text, int from, int seconds)
 {
+    char failed[200] = "";
+    size_t n = strlen(text);
     int tries, at = -1;
-    for (tries = 0; tries < seconds * 100 && (at = find_line(text, from)) < 0 && running(); tries++) mg_sleep_ns(10000000ull);
+    if (n > 3 && n + 8 < sizeof(failed) && !strcmp(text + n - 3, " ok")) {
+        memcpy(failed, text, n - 2);
+        strcpy(failed + n - 2, "FAILED");
+    }
+    for (tries = 0; tries < seconds * 100 && (at = find_line(text, from)) < 0 && running(); tries++) {
+        if (failed[0] && tries % 20 == 19 && find_line(failed, from) >= 0) break;
+        mg_sleep_ns(10000000ull);
+    }
     return at >= 0 ? at : find_line(text, from);
 }
 
@@ -9382,7 +9391,8 @@ static int run_gms_host(void)
 /* -------------------------------------------------------------- any app */
 
 /*
- * The script: "tap:X,Y", "drag:X,Y,X2,Y2", "wait:MILLISECONDS", "back", "key:CODE", "start:REQUEST" (another app asks for an
+ * The script: "tap:X,Y", "drag:X,Y,X2,Y2", "press:X,Y", "move:X,Y" and "lift" (a finger that stays, for what shows meanwhile),
+ * "wait:MILLISECONDS", "back", "key:CODE", "start:REQUEST" (another app asks for an
  * activity of the app's, MG_JAVA_START_ACTIVITY's way but while the app runs), in the order given. After each the app is waited for
  * until it is still (a minute at most) and its picture written as app-N. And the keyboard's part, as a phone's shell plays it:
  * "type:TEXT" (megler_text_commit), "textkey:N" (megler_text_key, MEGLER_TEXT_*), "kbd:PIXELS" (megler_keyboard_height).
@@ -9390,7 +9400,7 @@ static int run_gms_host(void)
 static int run_app(void)
 {
     char name[40];
-    int i, n = 1, x, y, x2, y2, k, ms, code, tries;
+    int i, n = 1, x = 0, y = 0, x2, y2, k, ms, code, tries;
     /* MG_JAVA_PROFILE=after:N: the profile from the end of the script's Nth step (0: from the start of the script) to its end. */
     int after = g_profile_step && !strncmp(g_profile_step, "after:", 6) ? atoi(g_profile_step + 6) : -1;
     i32 pictures = W.pictures;
@@ -9414,6 +9424,20 @@ static int run_app(void)
             }
             mg_sleep_ns(400000000ull);
             megler_touch(2, 1, (float)x2, (float)y2);
+            mg_sleep_ns(300000000ull);
+        } else if (sscanf(s, "press:%d,%d", &x, &y) == 2) {
+            megler_touch(0, 1, (float)x, (float)y);
+            mg_sleep_ns(900000000ull);
+        } else if (sscanf(s, "move:%d,%d", &x2, &y2) == 2) {
+            for (k = 1; k <= 12; k++) {
+                mg_sleep_ns(30000000ull);
+                megler_touch(1, 1, (float)(x + (x2 - x) * k / 12), (float)(y + (y2 - y) * k / 12));
+            }
+            x = x2;
+            y = y2;
+            mg_sleep_ns(400000000ull);
+        } else if (!strcmp(s, "lift")) {
+            megler_touch(2, 1, (float)x, (float)y);
             mg_sleep_ns(300000000ull);
         } else if (sscanf(s, "wait:%d", &ms) == 1) {
             mg_sleep_ns((u64)ms * 1000000ull);
@@ -9974,6 +9998,7 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (!strcmp(which, "data")) megler_set_timezone(g_script_count && !strcmp(g_script[0], "run:2") ? "Nowhere/At_All" : "Europe/Berlin");
     /* And in the language and region the shell names, likewise before the start: English (United States), and in the second run Russian (Russia). */
     if (!strcmp(which, "data")) megler_set_locale(g_script_count && !strcmp(g_script[0], "run:2") ? "ru-RU" : "en-US");
+    if (getenv("MG_JAVA_LANGUAGE")) megler_set_locale(getenv("MG_JAVA_LANGUAGE"));      /* (for a look at an app in another: ar-EG, he-IL) */
     /* For an app that is not a test's, MG_JAVA_TIMEZONE names the zone it is started in: a real app as on a phone that has one. */
     if (!strcmp(which, "app") && getenv("MG_JAVA_TIMEZONE")) megler_set_timezone(getenv("MG_JAVA_TIMEZONE"));
     /* The test apps' frames drawn in part are each checked against the whole screen drawn again (megler.ViewRoot.checkPart). */

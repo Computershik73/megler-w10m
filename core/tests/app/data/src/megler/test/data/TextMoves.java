@@ -122,6 +122,7 @@ final class TextMoves {
         is(bad, "an arrow after it", "2 1", after(f, 0, LEFT, LEFT));
         f.setSelection(2, 6);
         is(bad, "the other arrow", "6 7", after(f, 0, RIGHT, RIGHT));
+        f.requestFocus();           /* (without the focus the whole text is cut) */
         f.setSelection(0, 6);
         is(bad, "Shift+Delete, Shift+Insert twice", "true true true", key(f, KeyEvent.KEYCODE_FORWARD_DEL, SHIFT) + " " + key(f, KeyEvent.KEYCODE_INSERT, SHIFT) + " "
                 + key(f, KeyEvent.KEYCODE_INSERT, SHIFT));

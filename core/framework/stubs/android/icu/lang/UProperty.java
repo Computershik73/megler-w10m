@@ -9,6 +9,7 @@ public interface UProperty {
     int EMOJI_MODIFIER_BASE = 60;
     int EAST_ASIAN_WIDTH = 4100;
     int JOINING_TYPE = 0x1007;
+    int GRAPHEME_CLUSTER_BREAK = 0x1012;
     int LINE_BREAK = 0x1008;
     int WORD_BREAK = 0x1014;
 }

@@ -166,24 +166,32 @@ public class AndroidBidi {
         } else {
             swap = runCount > 1;
         }
+        // Megler: Android 14's own looks the levels up as if every line began its paragraph, and goes on two runs behind
+        // the group it has turned round: of a second group the first run stayed where it was ("abc XYZ def XYZ 25, XYZ").
+        // Android 15 leaves all this to ICU.
         if (swap) {
             for (int level = maxLevel - 1; level >= minLevel; --level) {
                 for (int i = 0; i < ld.length; i += 2) {
-                    if (levels[ld[i]] >= level) {
+                    if (levelOf(levels, lstart, visLen, ld[i], baseLevel) >= level) {
                         int e = i + 2;
-                        while (e < ld.length && levels[ld[e]] >= level) {
+                        while (e < ld.length && levelOf(levels, lstart, visLen, ld[e], baseLevel) >= level) {
                             e += 2;
                         }
                         for (int low = i, hi = e - 2; low < hi; low += 2, hi -= 2) {
                             int x = ld[low]; ld[low] = ld[hi]; ld[hi] = x;
                             x = ld[low+1]; ld[low+1] = ld[hi+1]; ld[hi+1] = x;
                         }
-                        i = e + 2;
+                        i = e;
                     }
                 }
             }
         }
         return new Directions(ld);
+    }
+
+    /* The level of the run that begins there: the blanks at the end of a line go the way of the paragraph. */
+    private static int levelOf(byte[] levels, int lstart, int visLen, int start, int baseLevel) {
+        return start >= visLen ? baseLevel : levels[lstart + start];
     }
 }
 

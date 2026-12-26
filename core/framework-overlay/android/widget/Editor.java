@@ -159,7 +159,7 @@ public class Editor {
     private static final boolean DEBUG_UNDO = false;
 
     // Specifies whether to use the magnifier when pressing the insertion or selection handles.
-    private static final boolean FLAG_USE_MAGNIFIER = false;    // Megler: there is no Magnifier yet.
+    private static final boolean FLAG_USE_MAGNIFIER = true;
 
     // Specifies how far to make the cursor start float when drag the cursor away from the
     // beginning or end of the line.
@@ -520,7 +520,7 @@ public class Editor {
             // be measured at the time of Editor instance being created.
             final Magnifier.Builder builder = mNewMagnifierEnabled
                     ? createBuilderWithInlineMagnifierDefaults()
-                    : new Magnifier.Builder(mTextView);
+                    : Magnifier.createBuilderWithOldMagnifierDefaults(mTextView);
             mMagnifierAnimator = new MagnifierMotionAnimator(builder.build());
         }
         return mMagnifierAnimator;

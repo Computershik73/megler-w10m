@@ -12,6 +12,7 @@ import android.text.method.PasswordTransformationMethod;
 import android.util.Log;
 import android.view.KeyEvent;
 import android.view.LayoutInflater;
+import android.view.View;
 import android.view.ViewGroup;
 import android.view.Window;
 import android.view.inputmethod.EditorInfo;
@@ -152,6 +153,8 @@ final class Fields {
     }
     /** The words of an error that are shown now, and whether its icon is. */
     private static String shown(EditText f) throws ReflectiveOperationException {
+        f.forceLayout();        /* (its icon is beside the text once it has been measured) */
+        f.measure(View.MeasureSpec.makeMeasureSpec(f.getWidth(), View.MeasureSpec.EXACTLY), View.MeasureSpec.makeMeasureSpec(f.getHeight(), View.MeasureSpec.EXACTLY));
         java.lang.reflect.Field e = TextView.class.getDeclaredField("mEditor");
         e.setAccessible(true);
         final Object editor = e.get(f);

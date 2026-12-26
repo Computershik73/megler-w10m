@@ -36,12 +36,28 @@ public class Typeface {
     public static Typeface create(Typeface family, int style) {
         if (family == null) family = DEFAULT;
         if (family.mStyle == style) return family;
-        return new Typeface(megler.Gfx.tfDerive(family.native_instance, style, 0), style);
+        return made(family, style, style, 0);
     }
     public static Typeface create(Typeface family, int weight, boolean italic) {
+        if (weight < 0 || weight > 1000) throw new IllegalArgumentException("weight is out of range of [0, 1000]");
         if (family == null) family = DEFAULT;
         int style = (weight >= 600 ? BOLD : 0) | (italic ? ITALIC : 0);
-        return new Typeface(megler.Gfx.tfDerive(family.native_instance, style, weight), style);
+        return made(family, 16 + 2 * weight + (italic ? 1 : 0), style, weight);
+    }
+    /* What was made of this one, by its style or its weight: one of each, as Android keeps them. (There was a new face of the shell's each time -- for every row
+       of a list that sets a bold text --, which had its texts shaped anew, and stayed.) */
+    private android.util.SparseArray<Typeface> mMade;
+    private static Typeface made(Typeface of, int key, int style, int weight) {
+        synchronized (of) {
+            if (of.mMade == null) of.mMade = new android.util.SparseArray<>(4);
+            Typeface t = of.mMade.get(key);
+            if (t == null) {
+                t = new Typeface(megler.Gfx.tfDerive(of.native_instance, style, weight), style);
+                t.mFamily = of.mFamily;
+                of.mMade.put(key, t);
+            }
+            return t;
+        }
     }
     public static Typeface defaultFromStyle(int style) { return style == NORMAL ? DEFAULT : create(DEFAULT, style); }
     public static Typeface createFromAsset(android.content.res.AssetManager mgr, String path) {

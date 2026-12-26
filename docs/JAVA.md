@@ -4471,11 +4471,17 @@ Written after Android 14's own classes, since the version after 0.1.0.989. The c
   - *From right to left.* A paragraph goes the way of its first letter that has one (ICU's `Bidi`), and each run of a
     line is measured and drawn in its own direction: `Paint.PF_RTL` in the packet, `MEGLER_GFX_TEXT_RTL` in
     `megler_gfx_paint.flags`. `app/Megler/player/GfxHost.cpp` gives it to DirectWrite; a shell that does not
-    know the flag draws the letters right and a mark at a run's end on the wrong side of it.
+    know the flag draws the letters right and a mark at a run's end on the wrong side of it. The order of a line's
+    runs is put right over Android 14's own (`AndroidBidi.directions`), which leaves the first word of a second such
+    group where it was. In a language written so (Arabic, Hebrew, Persian, Urdu) a window whose app has
+    `android:supportsRtl` is laid out from the right as a whole (`ViewRoot.direct`), and resources for `ldrtl` are
+    taken (`ResTable.Config`). `MG_JAVA_LANGUAGE=ar-EG` shows an app so in the tests' program.
   - *Widths* come from the core in 64ths of a pixel (`in_64ths`, `mg_java_gfx.c`), as FreeType's do: a text
     is as wide whether it is added up from the left, from the right or by pieces. `Paint.measureText` rounds up
     to whole pixels, as Android's; `Paint.meglerWidth` does not.
   - *An edit* lays out the paragraphs it is in and no others (`DynamicLayout`).
+- **Where a cursor may stand** (`megler/Graphemes.java`): Android's rules, but a mark or an emoji made of several is
+  one character whatever the font. Windows' fonts draw some side by side, and half a flag was left behind.
 - **Text fields**: Android's own `TextView`, `EditText` and `Editor`, and its input connections
   (`android/view/inputmethod`): selection handles, the floating toolbar with cut, copy, paste, share and what other
   apps do with a text (`ACTION_PROCESS_TEXT`), suggestions, undo and redo (Ctrl+Z, Ctrl+Y), the cursor dragged
@@ -10501,19 +10507,7 @@ on a looper thread of its own and takes it back with `next()`.
   off the screen: Apktool M's preference screens showed a sliver of each
   (half of each on the phone). They are 70 x 47 now, off and on as Material
   draws them.
-- `megler/TextRuns.java`, one statement of `draw`: a span that changes the
-  text's measure is applied to the paint once when the text is drawn. A
-  `MetricAffectingSpan` has `updateMeasureState` for measuring and
-  `updateDrawState` for drawing, and they do the same thing to a paint;
-  Android's `TextLine` calls the one or the other. The framework's own `draw`
-  called both. For a span that sets something that is harmless; a
-  `RelativeSizeSpan` multiplied the size twice, a `ScaleXSpan` likewise, a
-  superscript rose twice as far. Lines were broken for one size and drawn in
-  another: the heading of Apktool M's licence (`Html.fromHtml` makes an
-  `<h1>` a `RelativeSizeSpan(1.5f)` and bold) was laid out at 1.5 times the
-  text's size and drawn at 2.25 times, every line running out of the dialog
-  on the right. Bold had nothing to do with it: the stand-in, whose bold is
-  as wide as its regular, cut the heading off exactly as the phone did.
+
 - `android/widget/ListPopupWindow.java`, one statement of `show`: a popup
   that wraps its content is as high as its rows and, around them, what the
   list and the popup's background keep clear (Android's `buildDropDown`:
@@ -10765,13 +10759,6 @@ on a looper thread of its own and takes it back with `next()`.
   so a drawable named so never saw its attributes; one named by its tag (a
   class's name as the element) was inflated already. The data app's step
   "drawable-class".
-- `android/text/TextLine.java`, added: Android's hidden `TextLine`, its cache
-  of three lines (`private static final TextLine[] sCached`) and the
-  `obtain` and `recycle` that keep lines there, for the apps that reach into
-  it by reflection -- the common workaround for the cache leaking the last
-  texts drawn empties it. Megler's layouts do not use it. Apple Music's
-  `com.apple.android.music.k.e` logged a `ClassNotFoundException` for it at
-  every start (0.1.0.826). The data app's step "text-line".
 
 - `android/app/Activity.java`, two methods: `initWindowDecorActionBar` makes
   the window's decor before it asks whether the window has an action bar, as
@@ -11411,52 +11398,7 @@ on a looper thread of its own and takes it back with `next()`.
   that kept its request did not hear them. The step "cleanup-layout-state"
   has such a group hear each request of its child.
 
-- `android/widget/TextView.java`, the cursor's and the selection handles'
-  drawables (API 29): `getTextCursorDrawable` gives what the style or
-  `setTextCursorDrawable` set, else a stand-in made once (2 dp wide, in the
-  text's colour); `getTextSelectHandle`, `Left` and `Right` give what was set,
-  else a stand-in 22 dp square; their setters keep what they are given. The
-  framework's own getters returned null, which Android's never do for an
-  `EditText` of a platform theme, and its setters dropped what they were
-  given or kept an `Integer` the getter cast to a `Drawable`. Chromium's
-  omnibox (Brave 1.97) tints all four with `mutate().setTint(...)` and the
-  browser's activity ended there. Nothing draws them here; the cursor is
-  drawn as before. The data app's step "text-drawables" asks an `EditText`
-  for all four, tints them, and sets one.
-  And `onMeasure` makes the layout again for another width where the text
-  ends in an ellipsis, as Android's does when the width it ellipsizes at
-  changes. A single line scrolls horizontally, so a layout wider than the
-  view was kept as good enough, its ellipsis where that wider width ended. A
-  `LinearLayout` not given an exact width measures a weighted child at its
-  own width first and at its share after: Transit's search cards'
-  single-line titles kept the layout of the first measure, and the line was
-  cut at the view's edge with no ellipsis (0.1.0.684). The data app's step
-  "ellipsis-narrower" measures such a title at 500 pixels and then at 200:
-  the ellipsis at 200.
-  And a view that scrolls horizontally is laid out as wide as its text
-  whatever its lines, as Android's `makeNewLayout` does (`VERY_WIDE`), and a
-  text with a key listener (editable) is never ellipsized (Android's
-  `shouldEllipsize`). Megler widened only a view of one line and ellipsized
-  an editable one too: Chrome 158's address bar is a field of up to 5 lines
-  (`setSingleLine(false)`, `setMaxLines`) that scrolls horizontally while it
-  shows the page's address and asks an end ellipsis, and a long address took
-  two lines of it (0.1.0.794). The data app's step "scrolling-lines": such a
-  field is one line wider than the view, not ellipsized, and wraps once it no
-  longer scrolls.
 
-- `android/text/BoringLayout.java` and `android/text/StaticLayout.java`: a
-  BoringLayout is one line whatever its width, as Android's -- the width
-  places the line, and with an ellipsis the line is shortened to the
-  ellipsized width. It was a StaticLayout made at the width, broken wherever
-  the shell's line breaking found the text wider than that. Facebook's
-  `TextLayoutBuilder` makes a BoringLayout of a single-line text at its own
-  measured width (the ceiling of `Layout.getDesiredWidth`, or less where the
-  text may take less), and Messenger's time badge on a story circle ("3 ч.")
-  came out in two lines in its pill (0.1.0.687). The StaticLayout inside is
-  told not to break its lines (`Builder.oneLine`, package-private). The data
-  app's step "boring-layout-one-line" makes a badge's BoringLayout at half
-  its width and at its own, and a name's with an ellipsis at half its width:
-  one line each, all of the badge's text on it.
 
 - `android/os/ParcelFileDescriptor.java`, what `dup` and the descriptors it
   is given own, which is now Android's: `dup(FileDescriptor)`, `dup()` and
