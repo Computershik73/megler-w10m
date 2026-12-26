@@ -3,6 +3,7 @@
 #include "player/PermissionHost.h"
 
 #include "library/Library.h"
+#include "player/AskedAhead.h"
 #include "player/LocationHost.h"
 #include "player/SystemHost.h"
 #include "shell/Files.h"
@@ -23,6 +24,8 @@
 #include <cstring>
 #include <memory>
 #include <mutex>
+#include <optional>
+#include <system_error>
 #include <thread>
 
 namespace megler::app::permissionHost {
@@ -92,6 +95,11 @@ int windowsNow(const std::string& group) {
         return s == DeviceAccessStatus::DeniedBySystem ? MEGLER_PERMISSION_GRANTED : ofAccess(s);
     }
     return ofAccess(DeviceAccessInformation::CreateFromDeviceClass(group == "camera" ? DeviceClass::VideoCapture : DeviceClass::AudioCapture).CurrentStatus());
+}
+
+AskedAhead<int>& locationAhead() {
+    static AskedAhead<int>* const a = new AskedAhead<int>(); // (never destroyed: an app's thread may be asking as the process ends)
+    return *a;
 }
 
 /// Whether Windows let this app's package open the camera (or the microphone) when the app asked for it, where Windows'
@@ -310,6 +318,10 @@ int gmsQuestion(bool ask) {
 
 } // namespace
 
+void prepare() {
+    locationAhead().ask([] { return windowsNow("location"); });
+}
+
 int MEGLER_CB thunk(void*, const char* name, bool ask) {
     const std::string group = name ? name : "";
     if (group == gmsLocationGroup) return gmsQuestion(ask);
@@ -325,7 +337,9 @@ int MEGLER_CB thunk(void*, const char* name, bool ask) {
     };
     int windowsState = MEGLER_PERMISSION_UNDECIDED;
     if (windowsCounts()) {
-        inMta([&] { windowsState = windowsNow(group); });
+        const auto ahead = group == "location" ? locationAhead().take() : std::nullopt;
+        if (ahead) windowsState = *ahead;
+        else inMta([&] { windowsState = windowsNow(group); });
         if (windowsState == MEGLER_PERMISSION_UNDECIDED && openedBefore(package, group)) windowsState = MEGLER_PERMISSION_GRANTED;
     }
     int state = decide(g->decider, said, windowsState, run);
@@ -341,7 +355,13 @@ int MEGLER_CB thunk(void*, const char* name, bool ask) {
         }
         state = decide(g->decider, kept(package, group), windowsState, run);
     }
-    if (group == "location" && windowsCounts()) sayWindows(group, package);
+    // (Asked once more, for the log's words: not while the app waits.)
+    if (group == "location" && windowsCounts()) {
+        try {
+            std::thread([group, package] { sayWindows(group, package); }).detach();
+        } catch (const std::system_error&) {
+        }
+    }
     if (ask)
         shellLog::write("permissions: " + package + " asked for " + group + ": " + stateName(state) +
                         (said == MEGLER_PERMISSION_DENIED_FIXED && g->decider != Decider::megler ? " (Don't allow, in its App Permissions)"

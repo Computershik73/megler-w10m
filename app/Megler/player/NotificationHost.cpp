@@ -2,6 +2,7 @@
 
 #include "player/NotificationHost.h"
 
+#include "player/AskedAhead.h"
 #include "player/SystemHost.h"
 #include "player/ToastXml.h"
 #include "shell/AppPackage.h"
@@ -233,12 +234,22 @@ void hideNow(const std::string& key, const std::string& package) {
 
 // ---- the core's calls, on the app's threads
 
-bool MEGLER_CB allowedThunk(void*) {
+bool allowedNow() {
     try {
         return ToastNotificationManager::CreateToastNotifier().Setting() == NotificationSetting::Enabled;
     } catch (...) {
         return true; // (a package Windows has not seen a toast of yet has no setting either)
     }
+}
+
+AskedAhead<bool>& allowedAhead() {
+    static AskedAhead<bool>* const a = new AskedAhead<bool>(); // (never destroyed: an app's thread may be asking as the process ends)
+    return *a;
+}
+
+bool MEGLER_CB allowedThunk(void*) {
+    if (const auto said = allowedAhead().take()) return *said;
+    return allowedNow();
 }
 
 Picture pictureOf(const uint32_t* pixels, int width, int height) {
@@ -320,6 +331,10 @@ struct Held {
     }
 };
 } // namespace
+
+void prepare() {
+    allowedAhead().ask([] { return allowedNow(); });
+}
 
 megler_notification_host callbacks() {
     megler_notification_host host = {};

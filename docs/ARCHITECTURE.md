@@ -2454,7 +2454,10 @@ what 1703 has (frame readers and source groups came with 1607):
   was asked since; **the light** is the `TorchControl`'s.
 - What a camera was seen to do when opened (focus, a light) is kept in
   `LocalState\camera.txt`, so that an app that asks the package manager
-  before it opens one is told on the next start.
+  before it opens one is told on the next start. Which cameras a phone has is
+  kept beside it (`cameras-found.txt`, with the build of Windows it was found
+  under): how many there are and which way they look is answered from there,
+  and Windows asked only once one is to be opened.
 - **Threads.** The core's calls come on the app's threads, which have no COM
   apartment: each is done on a thread of the host's own in the multithreaded
   apartment while the caller waits (and given up on after 15 s, three minutes

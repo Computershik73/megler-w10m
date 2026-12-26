@@ -19,6 +19,7 @@
 #include "player/MediaControls.h"
 #include "player/NotificationHost.h"
 #include "player/NetworkState.h"
+#include "player/PermissionHost.h"
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
 #include "player/NfcHost.h"
@@ -45,6 +46,8 @@
 
 #include <chrono>
 #include <exception>
+#include <system_error>
+#include <thread>
 
 using namespace winrt;
 using namespace winrt::Windows::ApplicationModel;
@@ -442,7 +445,21 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         // (Apps' names are read in the phone's language.)
         startStep("telling the core the phone's language", [] { phoneState::tellLocale(); });
         // An app's own package starts its app in a moment, which wants to know what the phone is.
-        if (appPackage::isSingleApp()) phoneState::prepare();
+        if (appPackage::isSingleApp()) {
+            phoneState::prepare();
+            // And its app asks in a moment what Windows is slow to say (player/AskedAhead.h).
+            try {
+                std::thread([] {
+                    try {
+                        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                    } catch (...) {
+                    }
+                    notificationHost::prepare();
+                    permissionHost::prepare();
+                }).detach();
+            } catch (const std::system_error&) {
+            }
+        }
         startStep("reading the library", [] { Library::instance().load(); });
     }
 

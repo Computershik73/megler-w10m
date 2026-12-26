@@ -558,9 +558,9 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // such a process little memory (70 MB on the HP Elite x3, its own use 190-270 MB).
         if (!gHeadless) {
             // A Java app's android.hardware.Camera: the phone's cameras through Windows.Media.Capture (player/CameraHost.h), held
-            // upright by nature on a phone, what was learnt of them kept in LocalState.
-            CameraHost::shared().configure(platform::localStateDirectory() + L"\\camera.txt", platform::localStateDirectory() + L"\\flags",
-                                           platform::isMobile());
+            // upright by nature on a phone, what was learnt of them kept in LocalState -- there with which there are, too.
+            CameraHost::shared().configure(platform::localStateDirectory() + L"\\camera.txt", platform::localStateDirectory() + L"\\flags", platform::isMobile(),
+                                           platform::isMobile() ? platform::localStateDirectory() + L"\\cameras-found.txt" : std::wstring(), platform::osVersion());
             config.camera = CameraHost::shared().callbacks();
             // A Java app's LocationManager: the phone's location through Windows.Devices.Geolocation, or the place set in Settings
             // (player/LocationHost.h).

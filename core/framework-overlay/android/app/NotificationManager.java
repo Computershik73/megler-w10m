@@ -328,7 +328,7 @@ public class NotificationManager {
     }
 
     /** Whether the phone shows the app's: Windows' own switch for them (its settings' Notifications & actions). */
-    public boolean areNotificationsEnabled() { return megler.Native.notificationsAllowed(); }
+    public boolean areNotificationsEnabled() { return megler.Permissions.notifications(); }
     public boolean areNotificationsPaused() { return false; }
     public int getImportance() { return IMPORTANCE_DEFAULT; }
     public android.service.notification.StatusBarNotification[] getActiveNotifications() { return megler.Notifications.active(); }

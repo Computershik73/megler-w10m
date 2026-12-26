@@ -212,8 +212,12 @@ namespace {
 std::mutex gMutex; // everything below
 bool gSearched = false;
 std::vector<Device> gDevices;
-std::wstring gStateFile, gFlagFolder;
+std::wstring gStateFile, gFlagFolder, gFoundFile;
+std::string gSystem;
 bool gPortraitNative = false;
+/// The cameras an earlier start of the app's found (foundBefore), where they were read; looked for once.
+bool gLooked = false;
+std::vector<Device> gFoundBefore;
 
 /// LocalState\camera.txt: "<focus> <light> <id>" a line, what was seen when each camera was last opened.
 void readState(std::vector<Device>& devices) {
@@ -252,6 +256,55 @@ void placeDevice(Device& d) {
         // A front camera looks the other way, so the same mounting turns its picture the other way round.
         d.orientation = int((360u - ((gPortraitNative ? 90u : 0u) + d.angle) % 360u) % 360u);
     }
+}
+
+/// The cameras as placed and as the flags have them, and what was seen of each when it was last opened. With gMutex held.
+void finish(std::vector<Device>& devices);
+
+/*
+ * The cameras an earlier start of the app's found, from gFoundFile: "<Windows>" and then "<panel>\t<angle>\t<angle known>\t<id>\t<name>" a line. A phone's are
+ * built in, and nearly every app, or Google Play services in it, asks as it starts whether there are any (PackageManager.hasSystemFeature, Camera.getNumberOfCameras), most on
+ * their main thread: Windows took 0.1 to 0.6 s to say so on the HP Elite x3, at every start. Those are answered from here; Windows is asked once a camera is to be opened.
+ * Written where Windows found some; another build of Windows asks anew. False where there are none. With gMutex held.
+ */
+bool foundBefore() {
+    if (gLooked) return !gFoundBefore.empty();
+    gLooked = true;
+    std::string text, line;
+    if (gFoundFile.empty() || !files::read(gFoundFile, text)) return false;
+    std::istringstream lines(text);
+    if (!std::getline(lines, line) || line != gSystem) return false;
+    std::vector<Device> found;
+    while (std::getline(lines, line)) {
+        Device d;
+        int panel = 0, known = 0, at = 0;
+        if (sscanf(line.c_str(), "%d\t%u\t%d\t%n", &panel, &d.angle, &known, &at) < 3 || !at) return false;
+        const size_t tab = line.find('\t', size_t(at));
+        if (tab == std::string::npos) return false;
+        d.panel = Panel(panel);
+        d.angleKnown = known != 0;
+        d.id = line.substr(size_t(at), tab - size_t(at));
+        d.name = line.substr(tab + 1);
+        found.push_back(std::move(d));
+    }
+    if (found.empty()) return false;
+    finish(found);
+    gFoundBefore = std::move(found);
+    return true;
+}
+
+/// With gMutex held.
+void keepFound() {
+    if (gFoundFile.empty() || gDevices.empty()) return;
+    std::string text = gSystem + "\n";
+    for (const Device& d : gDevices) {
+        std::string name = d.name;
+        for (char& c : name)
+            if (c == '\t' || c == '\n' || c == '\r') c = ' ';
+        text += format("%d\t%u\t%d\t%s\t%s\n", int(d.panel), unsigned(d.angle), d.angleKnown ? 1 : 0, d.id.c_str(), name.c_str());
+    }
+    std::string before;
+    if (!files::read(gFoundFile, before) || before != text) files::write(gFoundFile, text);
 }
 
 std::vector<Device> findGroups() {
@@ -320,6 +373,19 @@ std::string describe(int i, const Device& d) {
                   panelName(d.panel), d.angleKnown ? std::to_string(d.angle).c_str() : "?");
 }
 
+void finish(std::vector<Device>& devices) {
+    readState(devices);
+    for (size_t i = 0; i < devices.size(); i++) {
+        placeDevice(devices[i]);
+        const int forced = flagOrientation(int(i));
+        if (forced >= 0) {
+            shellLog::write(format("camera: flag camera-orientation-%d-%d: camera %d's picture is taken as turned %d degrees, not %d", int(i), forced, int(i), forced,
+                                   devices[i].orientation));
+            devices[i].orientation = forced;
+        }
+    }
+}
+
 /// The cameras, looked for once, on the worker (Windows' calls want an apartment).
 void search() {
     {
@@ -331,6 +397,7 @@ void search() {
         std::string how;
     };
     auto s = std::make_shared<Search>();
+    const auto began = std::chrono::steady_clock::now();
     if (!worker().run(
             [s] {
                 try {
@@ -360,20 +427,23 @@ void search() {
     std::lock_guard<std::mutex> lock(gMutex);
     if (gSearched) return;
     gSearched = true;
-    readState(found);
-    for (size_t i = 0; i < found.size(); i++) {
-        placeDevice(found[i]);
-        const int forced = flagOrientation(int(i));
-        if (forced >= 0) {
-            shellLog::write(format("camera: flag camera-orientation-%d-%d: camera %d's picture is taken as turned %d degrees, not %d", int(i), forced, int(i), forced,
-                                   found[i].orientation));
-            found[i].orientation = forced;
-        }
-    }
+    finish(found);
     gDevices = std::move(found);
+    keepFound();
     std::string list;
     for (size_t i = 0; i < gDevices.size(); i++) list += (i ? "; " : "") + describe(int(i), gDevices[i]);
-    shellLog::write(format("camera: %d cameras, looked for %s%s%s", int(gDevices.size()), how.c_str(), gDevices.empty() ? "" : ": ", list.c_str()));
+    shellLog::write(format("camera: %d cameras, looked for %s in %.0f ms%s%s", int(gDevices.size()), how.c_str(),
+                           std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count(), gDevices.empty() ? "" : ": ", list.c_str()));
+}
+
+/// The cameras as an app may ask of them without opening one: those of an earlier start until Windows has been asked. With gMutex held by `lock`, given back for the search.
+const std::vector<Device>& devices(std::unique_lock<std::mutex>& lock) {
+    if (!gSearched && !foundBefore()) {
+        lock.unlock();
+        search();
+        lock.lock();
+    }
+    return gSearched ? gDevices : gFoundBefore;
 }
 
 bool device(int index, Device& out) {
@@ -506,8 +576,10 @@ CameraHost& CameraHost::shared() {
     return *host;
 }
 
-void CameraHost::configure(const std::wstring& stateFile, const std::wstring& flagFolder, bool portraitNative) {
+void CameraHost::configure(const std::wstring& stateFile, const std::wstring& flagFolder, bool portraitNative, const std::wstring& foundFile, const std::string& system) {
     std::lock_guard<std::mutex> lock(gMutex);
+    gFoundFile = foundFile;
+    gSystem = system;
     gStateFile = stateFile;
     gFlagFolder = flagFolder;
     gPortraitNative = portraitNative;
@@ -536,14 +608,15 @@ std::string CameraHost::summary() {
 }
 
 int CameraHost::countThunk(void*) {
-    search();
-    std::lock_guard<std::mutex> lock(gMutex);
-    return int(gDevices.size());
+    std::unique_lock<std::mutex> lock(gMutex);
+    return int(devices(lock).size());
 }
 
 bool CameraHost::infoThunk(void*, int index, megler_camera_info* info) {
-    Device d;
-    if (!device(index, d)) return false;
+    std::unique_lock<std::mutex> lock(gMutex);
+    const std::vector<Device>& all = devices(lock);
+    if (index < 0 || index >= int(all.size())) return false;
+    const Device d = all[size_t(index)];
     *info = {};
     info->facing = d.facing;
     info->orientation = d.orientation;

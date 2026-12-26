@@ -654,7 +654,8 @@ each. What was done, and what was not:
 - `C:\Data` is another volume mounted there, so that Windows follows each path as far as that, begins again on the volume, and
   goes through ten folders to the app's. Asked from the app's folder's handle (`mg_path_add_root`, `mg_host_win32.c`) a
   question took 6 us in place of 14 on a PC, through such a mount point, where there is nothing, and 11 in place of 20 for
-  a file. The flag `whole-paths` leaves it out. *To be measured on the phone.*
+  a file. The flag `whole-paths` leaves it out. On the phone (0.1.0.996) half of the questions took less than 0.13 ms in
+  place of 0.26, a tenth to a fifth of a second in all before the first frame either way: no start is seen to be faster for it.
 - One question in five before the first frame was the core's own, for a flag: the flags' folder is listed instead.
 - Half of the questions of an app with Google Play services come again within a tenth of a second (SQLite's `-wal` and
   `-journal`, Play services' own configuration). They are asked of Windows again all the same: BlackBerry's host keeps the
@@ -664,6 +665,19 @@ each. What was done, and what was not:
 The line "the files' calls", at the first frame and with each window, says how many paths were asked about, how many files
 opened, renamed or removed and written out to the disk, in how much time in all, and the time half of them took less than: a
 thread may lose its core inside a call, so that the sum says more than the calls cost.
+
+**What an app asks of Windows as it starts** (2026-12-26). The lines "hot: ... where it was" of 996's starts on the HP Elite x3 name the
+calls an app's main thread stood in while Windows made up its mind. Android answers each from what it knows already:
+
+| asked | stood | now |
+|---|---|---|
+| `WifiManager.getConnectionInfo` | behind a scan of 4.3 s of Google Play services', WhatsApp's main thread for 2 s of it | the shell's Wi-Fi has a thread for questions beside the one that scans, joins and turns the radio, and gives what it knows, asking again behind it (`WifiHost.cpp`) |
+| a `NetworkCallback` registered | 30 ms each, the others waiting; Chrome registers six before its first picture, Google Play services twenty | the network's `LinkProperties` are looked up before the lock and stand for five seconds or until the network changes (`megler/Connectivity.java`), the name servers for one (`mg_net_dns_servers`) |
+| whether there is a camera | 0.1 to 0.6 s, in nearly every app | a phone's cameras are those an earlier start found (`LocalState\cameras-found.txt`) until one is to be opened |
+| `areNotificationsEnabled` | 0.04 to 0.2 s | asked by the shell as the app's package starts (`AskedAhead.h`), and again once the app is in front again |
+| the location's permission | 0.05 to 0.09 s | the same; the log's words of it no longer wait for |
+
+The line "start: Megler's own part before the app's Application took N ms, of it (ms) ..." names what is left before the app's own code.
 
 ## A game on ANGLE: Minecraft's GL thread (2026-12-16)
 

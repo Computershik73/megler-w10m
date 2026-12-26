@@ -114,9 +114,18 @@ public final class Permissions {
         return s;
     }
 
+    private static volatile Boolean sNotifications;
+    /** Whether Windows shows the app's notifications, asked once until forget() (NotificationManager.areNotificationsEnabled). */
+    public static boolean notifications() {
+        Boolean b = sNotifications;
+        if (b == null) sNotifications = b = Native.notificationsAllowed();
+        return b;
+    }
+
     /** What the shell said is forgotten: the app is in front again, and the user may have changed Windows' settings or the
      *  app's App Permissions meanwhile. */
     public static void forget() {
+        sNotifications = null;
         synchronized (sStates) { sStates.clear(); }
         sGmsLocation = -1;
         Peers.permissionsChanged(false);

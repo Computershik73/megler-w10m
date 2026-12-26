@@ -27,6 +27,9 @@
 
 namespace megler::app::notificationHost {
 
+/// Asks Windows whether the app's notifications are shown, for the app's first question (player/AskedAhead.h). On a thread of
+/// the multithreaded apartment.
+void prepare();
 /// The callbacks for megler_run_config.notifications.
 megler_notification_host callbacks();
 
