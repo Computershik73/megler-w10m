@@ -2905,6 +2905,7 @@ typedef struct ahead_file {
     u64 offset;                        /* and the file's bytes they hold: from here, */
     size_t bytes;                      /* so many */
     char *host;                        /* the file */
+    bool shown;                        /* they are the file's own pages, no copy */
     char *name;                        /* its reservation's, where it goes anywhere; NULL: the boot image's */
     u8 *at;                            /* and the addresses reserved for that, until ART has them */
     size_t size;
@@ -2998,6 +2999,13 @@ static MG_HOSTCB void ahead_main(void *arg)
         mg_file *f;
         bool ok;
         if (mg_atomic_cas(&a->state, AHEAD_LISTED, AHEAD_COPYING) != AHEAD_LISTED) continue;
+        /* (From the file itself, where that is in memory: nothing to copy.) */
+        a->shown = mg_file_code_shown(a->host, a->offset, size, a->lo);
+        if (a->shown) {
+            mg_atomic_xchg(&a->state, AHEAD_THERE);
+            continue;
+        }
+        mg_file_code_keep(a->host, a->offset, size);
         f = mg_file_open(a->host, MG_O_READ, &err);
         ok = f && mg_mem_commit(a->lo, size, MG_PROT_RW);
         while (ok && done < a->bytes) {
@@ -3236,8 +3244,8 @@ static bool ahead_there(const u8 *p, size_t len, int prot, int flags, int fd, u6
     there = mg_atomic_xchg(&a->state, AHEAD_NONE) == AHEAD_THERE;
     if (there) mg_atomic_add(&g_aheads, -1);
     if (same && there)
-        mg_info("mmap: %u KB of ART's code, of %s, copied to %p ahead of it (%u ms waited for)", (unsigned)(len >> 10), strrchr(a->host, '/') + 1, (void *)p,
-                (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
+        mg_info("mmap: %u KB of ART's code, of %s, %s %p ahead of it (%u ms waited for)", (unsigned)(len >> 10), strrchr(a->host, '/') + 1,
+                a->shown ? "shown from its file at" : "copied to", (void *)p, (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
     return same && there;
 }
 

@@ -4107,6 +4107,78 @@ static void ram_check(bool all)
     if (gone) mg_info("host: %d of the Android root's files in memory let go of: %s", gone, all ? "the phone's memory runs short" : "the root has others by their names");
 }
 
+/*
+ * A file's code shown from the file. BlackBerry 10 runs a file's pages and no shared memory's, and a file's pages come into memory one by one as a view of it is touched:
+ * 6 us for one that is there, 100 to 600 for one that is not. They stay there when a process that has them mapped ends (and go with the last munmap of a view:
+ * probe/resident.c). So where they are there, a view is all it takes: the 23 MB of ART's own code were copied at each app's start, 190 to 225 ms of a
+ * processor beside the app's own, and were each app's own memory. A few of them are looked at, and the time each took says which it is.
+ */
+#define CODE_LOOKS 24
+bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at)
+{
+    const u64 slow_after = SYSPAGE_ENTRY(qtime)->cycles_per_sec / 11000;     /* 90 us */
+    const size_t pages = size / MG_PAGE;
+    volatile u8 sum = 0;
+    int fd, k, slow = 0;
+    void *v;
+    if (pages < CODE_LOOKS || (offset & (MG_PAGE - 1))) return false;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    v = mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, (off_t)offset);
+    close(fd);
+    for (k = 0; v == at && k < CODE_LOOKS && slow <= CODE_LOOKS / 6; k++) {
+        const u64 t0 = ClockCycles();
+        sum += ((const volatile u8 *)at)[(pages * (size_t)k / CODE_LOOKS + (size_t)k % 7) % pages * MG_PAGE];
+        if (ClockCycles() - t0 > slow_after) slow++;
+    }
+    if (v == at && slow <= CODE_LOOKS / 6) return true;
+    /* (The few pages just read go with it: they are not many. A view that could not be made may have taken what was there away.) */
+    mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA | MAP_FIXED, -1, 0);
+    return false;
+}
+
+#define CODE_KEPT 8
+static struct { char *path; u64 offset; size_t size; } g_code[CODE_KEPT];
+static volatile i32 g_ncode;
+
+void mg_file_code_keep(const char *path, u64 offset, size_t size)
+{
+    pthread_mutex_lock(&g_ram_lock);
+    if (g_ncode < CODE_KEPT) {
+        g_code[g_ncode].path = mg_strdup(path);
+        g_code[g_ncode].offset = offset;
+        g_code[g_ncode].size = size;
+        __sync_synchronize();
+        g_ncode++;
+    }
+    pthread_mutex_unlock(&g_ram_lock);
+}
+
+/* What was asked for so: each page of a view looked at, and the view left as it is, for its pages to stay once this process has ended. */
+static void code_bring(void)
+{
+    const u64 start = mg_time_monotonic_ns();
+    size_t all = 0;
+    int i;
+    for (i = 0; i < g_ncode; i++) {
+        volatile u8 sum = 0;
+        size_t at;
+        void *v;
+        int fd;
+        if (!g_code[i].path || ram_free() < (u64)g_code[i].size + (300ull << 20)) continue;
+        fd = open(g_code[i].path, O_RDONLY | O_CLOEXEC);
+        if (fd < 0) continue;
+        v = mmap(NULL, g_code[i].size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, (off_t)g_code[i].offset);
+        close(fd);
+        if (v == MAP_FAILED) continue;
+        for (at = 0; at < g_code[i].size; at += MG_PAGE) sum += ((const volatile u8 *)v)[at];
+        all += g_code[i].size;
+        free(g_code[i].path);
+        g_code[i].path = NULL;
+    }
+    if (all) mg_info("host: %u KB of the Android root's code brought into memory for the next apps' starts, in %u ms", (unsigned)(all >> 10), (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
+}
+
 static MG_HOSTCB void ram_main(void *arg)
 {
     struct sched_param p;
@@ -4122,6 +4194,7 @@ static MG_HOSTCB void ram_main(void *arg)
         u64 total = 0, start, before;
         int i, n, had = g_ram->n;
         mg_sleep_ns(turn ? 60000000000ull : RAM_AFTER_NS);
+        code_bring();
         other = mg_atomic_cas(&g_ram->busy, 0, me);
         /* (One that ended meanwhile has left its word there.) */
         if (other && other != me && (kill(other, 0) == 0 || errno != ESRCH || mg_atomic_cas(&g_ram->busy, other, me) != other)) continue;

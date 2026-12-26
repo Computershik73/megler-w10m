@@ -1088,6 +1088,14 @@ MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, si
 #if defined(__QNXNTO__)
 void mg_ram_files_root(const char *root, u32 most_mb);
 void mg_ram_files_counts(u32 *files, u64 *bytes);
+/*
+ * Code of a file of the root's (whole pages of it, from `offset`) shown at `at`, over what is reserved there, to be run: from the file itself, whose pages all of
+ * Megler's processes then share, where they are in the phone's memory already. False where they are not: `at` is reserved as it was, and a copy is made
+ * of what is kept in memory (mg_ram_files_root), which cannot be run where it is. mg_file_code_keep has them brought in once the app has started, for the
+ * next one.
+ */
+bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at);
+void mg_file_code_keep(const char *path, u64 offset, size_t size);
 bool mg_file_in_memory(const mg_file *f);
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #else
