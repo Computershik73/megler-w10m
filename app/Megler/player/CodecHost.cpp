@@ -1031,6 +1031,13 @@ struct CodecHost::Codec {
         GpuVideo& g = *video;
         ID3D11VideoProcessorInputView* input = inputView(texture, slice);
         GpuPool::Slot out = pool->take(g, visibleWidth, visibleHeight);
+        // (Given back wherever no picture is made of it. Each picture the driver refused a view for left its texture counted, and
+        // when all that may be there was counted so, every decoder's pictures were read back until the app ended.)
+        struct Back {
+            GpuPool& pool;
+            GpuPool::Slot& slot;
+            ~Back() { pool.give(std::move(slot)); }
+        } back{*pool, out};
         if (out.texture && (!out.view || out.madeFor != vpGeneration)) {
             D3D11_VIDEO_PROCESSOR_OUTPUT_VIEW_DESC desc = {};
             desc.ViewDimension = D3D11_VPOV_DIMENSION_TEXTURE2D;
