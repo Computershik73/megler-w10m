@@ -1,0 +1,10 @@
+package android.icu.text;
+
+/* Compile-only: libcore's own class is what runs. */
+public final class RelativeDateTimeFormatter {
+    public enum AbsoluteUnit { SUNDAY, MONDAY, TUESDAY, WEDNESDAY, THURSDAY, FRIDAY, SATURDAY, DAY, WEEK, MONTH, YEAR, NOW }
+    public enum Direction { LAST_2, LAST, THIS, NEXT, NEXT_2, PLAIN }
+    private RelativeDateTimeFormatter() {}
+    public static RelativeDateTimeFormatter getInstance() { throw new UnsupportedOperationException(); }
+    public String format(Direction direction, AbsoluteUnit unit) { throw new UnsupportedOperationException(); }
+}

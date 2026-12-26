@@ -297,7 +297,8 @@ public class ProgressBar extends View {
         refreshProgress(android.R.id.progress, p, fromUser, animate);
         return true;
     }
-    float getScale() { return scaleOf(mProgress); }
+    float meglerScale() { return scaleOf(mProgress); }
+    boolean mMirrorForRtl;                  /* (where it goes from the right to the left with the layout) */
     public synchronized void setSecondaryProgress(int p) {
         if (mIndeterminate) return;
         p = Math.max(mMin, Math.min(mMax, p));

@@ -1887,7 +1887,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         requestLayout();
     }
     public int getBaseline() { return -1; }
-    public void onConfigurationChanged(android.content.res.Configuration c) {}
+    protected void onConfigurationChanged(android.content.res.Configuration c) {}
     public void dispatchConfigurationChanged(android.content.res.Configuration c) { onConfigurationChanged(c); }
 
     // ---- insets
@@ -3021,7 +3021,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         return e.isFromSource(InputDevice.SOURCE_CLASS_POINTER)
                && (a == MotionEvent.ACTION_HOVER_ENTER || a == MotionEvent.ACTION_HOVER_MOVE || a == MotionEvent.ACTION_HOVER_EXIT);
     }
-    public boolean dispatchHoverEvent(MotionEvent e) { if (mTooltip != null) mTooltip.hovered(e); if (mOnHover != null && mEnabled && mOnHover.onHover(this, e)) return true; return onHoverEvent(e); }
+    protected boolean dispatchHoverEvent(MotionEvent e) { if (mTooltip != null) mTooltip.hovered(e); if (mOnHover != null && mEnabled && mOnHover.onHover(this, e)) return true; return onHoverEvent(e); }
     public boolean onHoverEvent(MotionEvent e) {
         boolean hoverable = mEnabled && (mClickable || mLongClickable || mContextClickable || mTooltip != null);
         if (!hoverable && !isHovered()) return false;

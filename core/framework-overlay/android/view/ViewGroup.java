@@ -1167,7 +1167,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         t.setAction(action);
         return super.dispatchHoverEvent(t);
     }
-    @Override public boolean dispatchHoverEvent(MotionEvent e) {
+    @Override protected boolean dispatchHoverEvent(MotionEvent e) {
         final int action = e.getActionMasked();
         final float x = e.getX(), y = e.getY();
         java.util.ArrayList<View> was = mMeglerHoverTargets, now = new java.util.ArrayList<>();

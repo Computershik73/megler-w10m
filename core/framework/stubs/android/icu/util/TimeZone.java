@@ -4,4 +4,5 @@ package android.icu.util;
 public abstract class TimeZone {
     public static TimeZone getDefault() { return null; }
     public String getID() { return null; }
+    public int getOffset(long date) { return 0; }
 }
