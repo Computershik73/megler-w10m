@@ -957,6 +957,14 @@ i64 mg_mem_committed(const void *p, size_t size)
     return -1;
 }
 
+#if defined(__QNXNTO__)
+/* (QNX has no mincore: which pages of a stack were touched cannot be asked.) */
+i64 mg_mem_touched_from(const void *lo, const void *hi)
+{
+    (void)lo; (void)hi;
+    return -1;
+}
+#else
 i64 mg_mem_touched_from(const void *lo, const void *hi)
 {
     const uintptr_t page = (uintptr_t)sysconf(_SC_PAGESIZE);
@@ -972,6 +980,7 @@ i64 mg_mem_touched_from(const void *lo, const void *hi)
     }
     return 0;
 }
+#endif
 
 size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *user), void *user)
 {
@@ -1739,13 +1748,11 @@ bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
     ucontext_t *uc = (ucontext_t *)t_interrupted_ctx;
     int i;
     if (!uc) return false;
-#if defined(__QNXNTO__)
-    /* (QNX lays its context out otherwise: not said there.) */
-    (void)uc;
-    (void)i;
-    (void)regs;
-    (void)flags;
-    return false;
+#if defined(__QNXNTO__) && defined(__arm__)
+    /* (QNX ARM: r0..r15 in cpu.gpr[], the status word in cpu.spsr, as for a stop: on_suspend.) */
+    for (i = 0; i < 16; i++) regs[i] = (mg_addr)uc->uc_mcontext.cpu.gpr[i];
+    *flags = (u32)uc->uc_mcontext.cpu.spsr;
+    if (*flags & 0x20u) regs[15] |= 1u;
 #elif defined(__arm__)
     {
         const unsigned long *r = &uc->uc_mcontext.arm_r0;
