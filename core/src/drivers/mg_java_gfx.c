@@ -689,12 +689,19 @@ static void bm_free(gbitmap *b)
      * it). Its shell half goes now, as the shell is promised it: every save
      * undone, flushed, while the memory is still there. The canvas itself
      * stays, counts its saves as before, and draws nothing from here on.
+     * (Memory that nothing reads any more is not brought up to date: the
+     * window's picture was read back from the graphics processor each time
+     * the screen was turned, to be let go of at once.)
      */
     for (v = b->canvases; v; v = v->next) {
         if (v->host) {
             for (i = v->depth; i > 0 && G.restore; i--) GFX(G.restore(G.user, v->host));
-            if (v->dirty && G.flush) GFX(G.flush(G.user, v->host));
-            if (G.canvas_free) GFX(G.canvas_free(G.user, v->host));
+            if (b->refs <= 0 && G.canvas_discard) {
+                GFX(G.canvas_discard(G.user, v->host));
+            } else {
+                if (v->dirty && G.flush) GFX(G.flush(G.user, v->host));
+                if (G.canvas_free) GFX(G.canvas_free(G.user, v->host));
+            }
         }
         v->host = NULL;
         v->bm = NULL;

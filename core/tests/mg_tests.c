@@ -5733,6 +5733,49 @@ static void test_apps_read(const char *scratch)
 }
 
 /*
+ * A place in the host's code is named, or said to have no name, wherever it is (mg_host_export_near): over all the code of QNX's C library
+ * and of this program, every 64 bytes. (QNX's dladdr gives names that lie outside all memory for some places: the last lines of a run that
+ * was profiled ended the app.)
+ */
+#if defined(__QNX__)
+#include <dlfcn.h>
+#endif
+static void test_export_near(void)
+{
+#if defined(__QNX__)
+    void *const from[2] = { dlsym(RTLD_DEFAULT, "qsort"), (void *)(mg_addr)test_export_near };
+    int k;
+    say("the names of places in the host's code");
+    for (k = 0; k < 2; k++) {
+        Dl_info info;
+        u32 named = 0, wrong = 0, phoff, i;
+        u16 each, n;
+        const u8 *base;
+        CHECK(dladdr(from[k], &info) && info.dli_fbase);
+        base = (const u8 *)info.dli_fbase;
+        memcpy(&phoff, base + 28, 4);
+        memcpy(&each, base + 42, 2);
+        memcpy(&n, base + 44, 2);
+        for (i = 0; i < n; i++) {
+            u32 ph[8], o;
+            memcpy(ph, base + phoff + i * each, sizeof(ph));
+            if (ph[0] != 1 || !(ph[6] & 1)) continue;
+            for (o = 0; o < ph[5]; o += 64) {
+                char name[48];
+                mg_addr sym = 0;
+                if (!mg_host_export_near((ph[2] >= (mg_addr)base ? 0 : (mg_addr)base) + ph[2] + o, name, sizeof(name), &sym)) continue;
+                named++;
+                if (!name[0] || !sym) wrong++;
+            }
+        }
+        printf("  %s: %u places named\n", info.dli_fname, (unsigned)named);
+        CHECK(named > 100);
+        CHECK_INT(wrong, 0);
+    }
+#endif
+}
+
+/*
  * A write into a page the app made read-only is the app's: the fault is not repaired (mg_mmap_fix_fault), so that its handler hears of
  * it, as on Linux. A host that cannot say a page's access (every one but Windows) gave the page its access and let the
  * write go on. The pages beside it are repaired as before; and so is it once the app may write it, or has mapped it anew.
@@ -20701,6 +20744,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
     GROUP("mmap_read_only", test_mmap_read_only());
+    GROUP("export_near", test_export_near());
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("time_clocks", test_time_monotonic_and_clocks());
     GROUP("mmap_none_shm", test_mmap_none_shm());
