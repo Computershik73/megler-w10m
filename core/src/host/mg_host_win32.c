@@ -35,6 +35,7 @@
 #include <malloc.h>
 #include <stdlib.h>
 #include <stdio.h>
+#include <wchar.h>
 
 #if defined(WINAPI_FAMILY) && (WINAPI_FAMILY == WINAPI_FAMILY_APP)
 #define MG_UWP 1

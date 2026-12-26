@@ -19291,7 +19291,7 @@ static void grab_now(void)
     mg_futex_wait(&g_grab.done, 0, 50000000ull);
 }
 
-#if MG_HOST_WINDOWS
+#if MG_HOST_WINDOWS && !defined(MG_CORE_ELF)
 /* What Windows itself may do in that moment, which waits for nobody: the first 64 KB of the library's place are somebody else's. */
 __declspec(dllimport) void *__stdcall VirtualAlloc(void *, size_t, unsigned long, unsigned long);
 __declspec(dllimport) int __stdcall VirtualFree(void *, size_t, unsigned long);
@@ -19511,7 +19511,7 @@ static void test_text_placed(const char *libdir, const char *scratch)
         mg_mmap_set_piece_size(0);
         CHECK_INT((int)mg_views_kb(), (int)views0);
     }
-#if MG_HOST_WINDOWS
+#if MG_HOST_WINDOWS && !defined(MG_CORE_ELF)
     /* Some of the place taken by the system in that moment: the library does not load, and what has been taken stays whose it is. */
     {
         char why[200] = "";

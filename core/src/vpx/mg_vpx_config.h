@@ -35,5 +35,6 @@
 #endif
 
 #include "../../third_party/libvpx/vpx_config.h"
+#include "mg_vpx_threads.h"
 
 #endif

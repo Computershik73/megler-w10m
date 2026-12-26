@@ -1951,16 +1951,16 @@ static MEGLER_CB bool system_launch(void *user, const char *package, const char 
 static u64 g_background_at;
 static int background_by_script(const char *folder, const char *request, int what)
 {
-    char path[420], said[16] = "";
-    FILE *f;
+    char path[420], *said;
+    size_t size = 0;
+    int state;
     snprintf(path, sizeof(path), "%s/%s", folder, what == MEGLER_BACKGROUND_START ? "start" : "state");
     if (what == MEGLER_BACKGROUND_END) return 0;
-    f = fopen(path, what == MEGLER_BACKGROUND_START ? "w" : "r");
-    if (!f) return 0;
-    if (what == MEGLER_BACKGROUND_START) fputs(request, f);
-    else if (!fgets(said, sizeof(said), f)) said[0] = 0;
-    fclose(f);
-    return what == MEGLER_BACKGROUND_START ? 1 : atoi(said);
+    if (what == MEGLER_BACKGROUND_START) return mg_file_write_all(path, request, strlen(request)) ? 1 : 0;
+    said = (char *)mg_file_read_all(path, &size);
+    state = said && size ? atoi(said) : 0;
+    free(said);
+    return state;
 }
 static MEGLER_CB int system_background(void *user, const char *package, const char *request, int what)
 {
