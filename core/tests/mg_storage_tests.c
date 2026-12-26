@@ -924,6 +924,23 @@ static void test_clear_services_data(const char *data)
     CHECK(mg_path_stat(mark, &st, NULL) && !mg_path_stat(dir, &st, NULL));
     free(dir);
     free(mark);
+    /* Whether an app's start may leave their boot work for later (mg_java.c, gms_boot_hold): the device registered and a Google account there. */
+    say("Google Play services settled: the device has checked in and a Google account is signed in");
+    p = mg_sprintf("%s/services/data/com.google.android.gms/shared_prefs", data);
+    dir = mg_sprintf("%s/services/data/accounts", data);
+    mark = mg_sprintf("%s/Checkin.xml", p);
+    CHECK(mg_path_mkdirs(p) && mg_path_mkdirs(dir));
+    free(p);
+    p = mg_sprintf("%s/accounts.json", dir);
+    CHECK(!mg_run_services_settled(data));
+    CHECK(mg_file_write_all(mark, "s android_id 123\n", 17) && !mg_run_services_settled(data));
+    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.example\"}]}", 39) && !mg_run_services_settled(data));
+    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.google\"}]}", 38) && mg_run_services_settled(data));
+    CHECK(mg_file_write_all(mark, "s digest x\n", 11) && !mg_run_services_settled(data));
+    CHECK(mg_path_remove(p, NULL) && mg_path_remove(mark, NULL));
+    free(p);
+    free(dir);
+    free(mark);
 }
 
 /*

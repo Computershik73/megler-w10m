@@ -17,6 +17,8 @@ typedef struct mg_java_stats {
     volatile i32 idle_ms;              /* what it has waited in them for something to do, the wait it is in now among it */
 } mg_java_stats;
 void mg_java_get_stats(mg_java_stats *out);
+/* A file of the apps folder (megler_run_config.apps_dir), whole: read again only where it is not the one read before (mg_java.c). Freed by who asks; NULL where there is none. */
+u8 *mg_java_apps_read(const char *path, size_t *size);
 /*
  * For the tests: every frame a window draws in part (its dirty region) is checked against the same frame drawn whole, and a
  * difference is a line in the log ("ViewRoot: ... drawn in part missed"). Set before the app starts. Costs a second drawing

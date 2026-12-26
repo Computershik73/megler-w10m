@@ -59,7 +59,7 @@ typedef struct folder {
 #define BUCKETS 256
 #define ENTRIES_MOST 1000              /* of one folder */
 #define KEPT_MOST 40000                /* of them all: then they are read anew as they are asked about */
-#define ROOTS 8
+#define ROOTS 12
 static folder *g_table[BUCKETS];
 static u32 g_kept;
 static struct {
@@ -104,26 +104,44 @@ static bool plain(const char *p)
 
 /*
  * The words Megler's processes share, one for a root by its path's hash (two roots at one word forget more than they must, no
- * less). Made by the first of them, for the group the shared folder is of: every app is in that, and no other's process.
+ * less). Made by the first of them, for the group BlackBerry's shared folder is of: every app of Megler's is in that.
  */
+#define SHARED_FOLDER "/accounts/1000/shared/misc"
 #define WORDS 1024
+#define WRITES 1024                    /* and as many after them for files that are written, by their number (mg_known_written) */
+#define WORDS_SIZE ((WORDS + WRITES) * sizeof(u32))
+static volatile u32 *g_words;
 static volatile u32 *words(const char *path)
 {
-    static volatile u32 *all;
     static bool tried;
     struct stat st, s;
     int fd;
-    if (tried) return all;
+    if (tried) return g_words;
     tried = true;
-    if (stat(path, &st) != 0) return NULL;
+    if (stat(SHARED_FOLDER, &st) != 0 && stat(path, &st) != 0) return NULL;
     fd = shm_open("/megler-changes", O_RDWR | O_CREAT, 0660);
     if (fd < 0) return NULL;
-    if (fstat(fd, &s) == 0 && (s.st_size >= (off_t)(WORDS * sizeof(u32)) || (fchown(fd, (uid_t)-1, st.st_gid) == 0 && fchmod(fd, 0660) == 0 && ftruncate(fd, WORDS * sizeof(u32)) == 0))) {
-        void *p = mmap(NULL, WORDS * sizeof(u32), PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
-        if (p != MAP_FAILED) all = (volatile u32 *)p, g_shared = true;
+    if (fstat(fd, &s) == 0 && (s.st_size >= (off_t)WORDS_SIZE || (fchown(fd, (uid_t)-1, st.st_gid) == 0 && fchmod(fd, 0660) == 0 && ftruncate(fd, WORDS_SIZE) == 0))) {
+        void *p = mmap(NULL, WORDS_SIZE, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+        if (p != MAP_FAILED) g_words = (volatile u32 *)p, g_shared = true;
     }
     close(fd);
-    return all;
+    return g_words;
+}
+
+/* A file's word among them: files whose numbers fall together share one. */
+static volatile u32 *writes_of(u64 id) { return g_words + WORDS + (u32)(((u32)id * 2654435761u) >> 22); }
+
+void mg_known_written(u64 id)
+{
+    if (g_words) __sync_fetch_and_add(writes_of(id), 1);
+}
+
+bool mg_known_writes(u64 id, u32 *n)
+{
+    if (!g_words) return false;
+    *n = *writes_of(id);
+    return true;
 }
 
 void mg_path_known(const char *path, u32 keep_ms)

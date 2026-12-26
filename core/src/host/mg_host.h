@@ -497,6 +497,15 @@ MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
 MG_HOSTAPI bool mg_thread_there(mg_thread *t);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
 /*
+ * Where another thread that runs, or is ready to, is: its pc and sp, for the processor's profile, without stopping it. 2 one that runs, on
+ * the other processor, asked by a signal; 1 one that is ready and has no processor just now, where the kernel left it -- as often
+ * as not a call that waited, not where its time goes --; 0 one that waits, or did not say in half a millisecond. (QNX alone: -1 on
+ * every other host.)
+ */
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs);
+/* The calls a thread is in, of the host's own program: the first return addresses into its code on the stack from `sp` up, `max` at most, zeros after them (QNX). */
+void mg_host_called_from(mg_addr sp, mg_addr *out, int max);
+/*
  * The callers of a stopped thread's frame, by the host's own unwinding tables (a DLL's .pdata on Windows ARM): up to `max`
  * return addresses into `out`, the frame's caller first; the number found. `stack` is a copy of the thread's stack taken
  * while it was stopped -- `len` bytes from the address `at`, which its sp is in --, and only that copy is read (the thread
@@ -1173,11 +1182,14 @@ void mg_path_lasting(const char *path);
  */
 void mg_path_known(const char *path, u32 keep_ms);
 void mg_path_known_counts(u32 *answered, u32 *listed);
+/* What was written into a shared view of a file (mg_file_map_shared) in [p, p + size) put into the file, where the host does not have it there at once (QNX). */
+void mg_view_write_out(const void *p, size_t size);
 /* (The core's test: `change` is called once, between the system's next answer to a mg_path_stat and its keeping.) */
 void mg_path_stat_test_meanwhile(void (*change)(void *user), void *user);
 #else
 #define mg_path_lasting(path) ((void)(path))
 #define mg_path_known(path, keep_ms) ((void)(path), (void)(keep_ms))
+#define mg_view_write_out(p, size) ((void)(p), (void)(size))
 #endif
 /* Moves on each time this process has made or emptied a file, renamed or removed one, in a folder of flags (a path with "flags" in
    it): the list of them the core keeps (mg_api.c) has not changed since by it. */

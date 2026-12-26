@@ -56,7 +56,9 @@
 #include <net/if_dl.h>
 #include <process.h>
 #include <sys/neutrino.h>
+#include <sys/debug.h>
 #include <sys/procfs.h>
+#include <sys/states.h>
 #include <malloc.h>
 #include <sys/procmgr.h>
 #include <sys/iomsg.h>
@@ -290,6 +292,47 @@ static void view_add(mg_section *s, void *base, size_t size, u64 offset, int pro
         v->s = s;
     }
 }
+
+/*
+ * The shared views of files that are written (mg_file_map_shared). What is written into one is in the file as other handles read it
+ * once it was written out (msync), else a while after the view is gone -- at once on Linux (probe/viewwrite.c) --: so each is
+ * written out before it goes, and when the app asks for it.
+ */
+static struct { u8 *base; size_t size; u64 id; } g_out[32];
+
+static void out_add(void *base, size_t size, u64 id)
+{
+    size_t i;
+    pthread_mutex_lock(&g_views_lock);
+    for (i = 0; i < MG_COUNT(g_out) && g_out[i].base; i++) {}
+    if (i < MG_COUNT(g_out)) {
+        g_out[i].base = (u8 *)base;
+        g_out[i].size = size;
+        g_out[i].id = id;
+    }
+    pthread_mutex_unlock(&g_views_lock);
+}
+
+static void out_write(const void *p, size_t size, bool goes)
+{
+    size_t i;
+    for (i = 0; i < MG_COUNT(g_out); i++) {
+        u8 *base, *lo, *hi;
+        u64 id = 0;
+        pthread_mutex_lock(&g_views_lock);
+        base = g_out[i].base;
+        lo = (u8 *)p > base ? (u8 *)p : base;
+        hi = (u8 *)p + size < base + g_out[i].size ? (u8 *)p + size : base + g_out[i].size;
+        id = g_out[i].id;
+        if (base && lo < hi && goes) g_out[i].base = NULL;
+        pthread_mutex_unlock(&g_views_lock);
+        if (!base || lo >= hi) continue;
+        msync(lo, (size_t)(hi - lo), MS_SYNC);
+        mg_known_written(id);
+    }
+}
+
+void mg_view_write_out(const void *p, size_t size) { out_write(p, size, false); }
 
 static void view_remove(void *base)
 {
@@ -675,6 +718,7 @@ void mg_section_unmap(void *base, size_t size)
     if (!base || !size) return;
 #if defined(__QNXNTO__)
     view_remove(base);
+    out_write(base, size, true);
 #endif
     if (t_holds_places) mmap(base, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MG_RESERVE_EXTRA, -1, 0);
     else munmap(base, size);
@@ -1416,6 +1460,11 @@ struct mg_thread {
     mg_thread *list_prev, *list_next;
     bool listed;
     volatile i32 waits;
+#if defined(__QNXNTO__)
+    /* Where it was found, asked by mg_thread_where (1: asked, 2: said). */
+    volatile i32 where;
+    volatile mg_addr where_pc, where_sp;
+#endif
     void *volatile note;
     /* The waits it came out of (mg_thread_wakes): written by the thread alone. */
     volatile i32 wakes;
@@ -1601,7 +1650,7 @@ static void *thread_main(void *p)
     t->fn(t->arg);
     if (g_end_hook) g_end_hook();
     list_leave(t);
-    while (mg_atomic_cas(&t->users, 0, 0) != 0) sched_yield();
+    while (mg_atomic_cas(&t->users, 0, 0) != 0) mg_thread_yield();
     return NULL;
 }
 
@@ -2111,6 +2160,125 @@ void mg_thread_resume(mg_thread *t)
     flag_wait(t, 0);
 }
 
+#if defined(__QNXNTO__)
+static u32 g_copies;                       /* how often this process, or one it was copied from, was copied (fork_host) */
+
+#define WHERE_SIGNAL (SIGRTMIN + 10)
+VFP_KEPT_HANDLER(on_where)
+static void VFP_BODY(on_where)(int sig, siginfo_t *si, void *ctx)
+{
+    mg_thread *t = t_current;
+    const ARM_CPU_REGISTERS *g = &((ucontext_t *)ctx)->uc_mcontext.cpu;
+    (void)sig; (void)si;
+    if (!t) return;
+    t->where_pc = g->gpr[ARM_REG_PC];
+    t->where_sp = g->gpr[ARM_REG_SP];
+    __sync_synchronize();
+    t->where = 2;
+}
+
+static int g_own_as = -1;              /* /proc/self/as; a copy of the process opens its own */
+/* The program's own code: [g_code_lo, g_code_hi). */
+static mg_addr g_code_lo, g_code_hi;
+static void where_setup(void)
+{
+    struct sigaction sa;
+    Dl_info info;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_sigaction = on_where;
+    sa.sa_flags = SA_SIGINFO | SA_RESTART;
+    sigemptyset(&sa.sa_mask);
+    sigaction(WHERE_SIGNAL, &sa, NULL);
+    if (dladdr((void *)where_setup, &info) && info.dli_fbase) {
+        const u8 *base = (const u8 *)info.dli_fbase;
+        u32 phoff;
+        u16 n, size, i;
+        memcpy(&phoff, base + 28, 4);
+        memcpy(&size, base + 42, 2);
+        memcpy(&n, base + 44, 2);
+        for (i = 0; i < n; i++) {
+            u32 ph[8];
+            memcpy(ph, base + phoff + i * size, sizeof(ph));
+            if (ph[0] == 1 && (ph[6] & 1)) {
+                g_code_lo = (mg_addr)base + ph[2];
+                g_code_hi = g_code_lo + ph[5];
+            }
+        }
+    }
+}
+
+void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
+{
+    /* (By way of the system, which says no where the stack ends.) */
+    u32 at[400];
+    ssize_t got;
+    int i, n = 0;
+    memset(out, 0, sizeof(*out) * (size_t)max);
+    if (!g_code_hi || !sp || g_own_as < 0 || lseek64(g_own_as, (off64_t)(sp & ~(mg_addr)3), SEEK_SET) == -1) return;
+    got = read(g_own_as, at, sizeof(at));
+    for (i = 0; i < (int)(got / 4) && n < max; i++) {
+        const u32 w = at[i];
+        u16 h[2];
+        if (w < g_code_lo + 4 || w >= g_code_hi) continue;
+        if (w & 1) {
+            memcpy(h, (const void *)(mg_addr)((w & ~1u) - 4), 4);
+            if (((h[0] & 0xF800) == 0xF000 && (h[1] & 0xC000) == 0xC000) || (h[1] & 0xFF87) == 0x4780) out[n++] = w & ~1u;
+        } else if (!(w & 3)) {
+            u32 a;
+            memcpy(&a, (const void *)(mg_addr)(w - 4), 4);
+            if ((a & 0x0F000000) == 0x0B000000 || (a & 0x0FFFFFF0) == 0x012FFF30 || (a & 0xFE000000) == 0xFA000000) out[n++] = w;
+        }
+    }
+}
+
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    static u32 of_copy;
+    procfs_status st;
+    memset(regs, 0, sizeof(*regs));
+    regs->kernel = -1;
+    if (!t || t->gone) return 0;
+    if (g_own_as < 0 || of_copy != g_copies) {
+        if (g_own_as >= 0) close(g_own_as);
+        g_own_as = open("/proc/self/as", O_RDONLY | O_CLOEXEC);
+        of_copy = g_copies;
+        if (g_own_as < 0) return -1;
+    }
+    memset(&st, 0, sizeof(st));
+    st.tid = (pthread_t)t->t;
+    if (devctl(g_own_as, DCMD_PROC_TIDSTATUS, &st, sizeof(st), 0) != EOK || st.tid != (pthread_t)t->t) return 0;
+    if (st.state == STATE_RUNNING) {
+        const u64 until = mg_time_monotonic_ns() + 500000ull;
+        pthread_once(&once, where_setup);
+        t->where = 1;
+        if (thread_signal(t, WHERE_SIGNAL) != 0) return 0;
+        while (t->where != 2) if (mg_time_monotonic_ns() > until) return 0;
+        __sync_synchronize();
+        regs->pc = t->where_pc;
+        regs->sp = t->where_sp;
+        return 2;
+    }
+    if (st.state != STATE_READY) return 0;
+    pthread_once(&once, where_setup);
+    regs->pc = (mg_addr)st.ip;
+    regs->sp = (mg_addr)st.sp;
+    return 1;
+}
+#else
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
+{
+    (void)t;
+    memset(regs, 0, sizeof(*regs));
+    return -1;
+}
+void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
+{
+    (void)sp;
+    memset(out, 0, sizeof(*out) * (size_t)max);
+}
+#endif
+
 void mg_thread_suspend_report(char *out, size_t size) { snprintf(out, size, "registers as the signal's handler found them"); }
 
 /* (x18 is nobody's here: mg_host.h.) */
@@ -2214,7 +2382,28 @@ int mg_thread_snapshot_id(u32 id, mg_thread_regs *regs, mg_addr *words, int max_
     memset(regs, 0, sizeof(*regs));
     return -1;
 }
-void mg_thread_yield(void) { sched_yield(); }
+/*
+ * QNX runs the highest of the ready threads and no other, and sched_yield lets those of this one's priority run alone: a loop
+ * that yields until a thread of a lower one has done its part (a FILE's lock, a guest's spin lock, a stop) keeps a core from it
+ * for good, and two such loops both of a phone's -- a tool of this repository's that waited so left a BlackBerry Leap with no
+ * processor for anything below it. So one that yields again and again sleeps a moment after some turns.
+ */
+void mg_thread_yield(void)
+{
+#if defined(__QNXNTO__)
+    static __thread u32 turns;
+    static __thread u64 last;
+    const u64 now = mg_time_monotonic_ns();
+    turns = now - last > 1000000ull ? 1 : turns + 1;
+    last = now;
+    if (turns > 64) {
+        struct timespec ts = { 0, 100000 };
+        nanosleep(&ts, NULL);
+        return;
+    }
+#endif
+    sched_yield();
+}
 
 void mg_host_timer_fine(bool want) { (void)want; }
 
@@ -3105,9 +3294,16 @@ struct mg_file {
     char *written;                     /* QNX: the path of a file opened for writing, whose kept stat its writes forget */
     bool dirty;                        /* ... and it was written */
 #if defined(__QNXNTO__)
-    const struct ram_file *ram;        /* read from its copy in memory (ram_look), whose descriptor `fd` is; else NULL */
-    u64 ram_at;                        /* where the next read begins */
+    const struct ram_file *ram;        /* read from its copy in memory (ram_look), or open once for all (lasting_look): whose descriptor `fd` is; else NULL */
+    u64 ram_at;                        /* where the next read begins, of one read by offsets (placed) */
     mg_file *next, **at;               /* among those open for writing (g_written) */
+    bool soft;                         /* a file of the app's or Megler's open to be read alone: its place is kept here, and small reads are read ahead (ahead_read) */
+    u64 id;                            /* the file's number */
+    pthread_mutex_t place_lock;        /* its place's (place_take) */
+    u32 copy;                          /* ... in which copy of the process (g_copies) */
+    u8 *ahead;                         /* what was read ahead: ahead_n bytes from ahead_at on */
+    u64 ahead_at, ahead_ns;
+    u32 ahead_n, ahead_writes;
 #endif
 };
 
@@ -3267,6 +3463,31 @@ static void stat_forget(const char *path) { (void)path; }
 static void stat_changed(const char *path) { (void)path; }
 #endif
 
+#if defined(__QNXNTO__)
+/*
+ * A file that is viewed has a page of it mapped for as long as the process runs. QNX lets go of all it has of a file in memory as the last view of
+ * it is closed (munmap; not as a process ends with views open, so that the next has them): Play Store's name and icon looked for in a view
+ * of its APK, closed again, had its code read from the flash anew, and its first frame came after 5.4 s in place of 3.0.
+ */
+#define KEPT_FILES 256
+#define KEPT_LEAST (512u << 10)
+static bool view_kept_file(const mg_file *f, u64 *size);
+static void view_keep(const mg_file *f)
+{
+    static u64 kept[KEPT_FILES];
+    static int n;
+    u64 size = 0;
+    int i;
+    if (!f->id || !view_kept_file(f, &size) || size < KEPT_LEAST) return;
+    pthread_mutex_lock(&g_views_lock);
+    for (i = 0; i < n && kept[i] != f->id; i++) {}
+    if (i == n && n < KEPT_FILES && mmap(NULL, 4096, PROT_READ, MAP_SHARED, f->fd, 0) != MAP_FAILED) kept[n++] = f->id;
+    pthread_mutex_unlock(&g_views_lock);
+}
+#else
+#define view_keep(f) ((void)(f))
+#endif
+
 void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
 {
     u64 aligned = offset & ~(u64)(sysconf(_SC_PAGESIZE) - 1);
@@ -3275,6 +3496,7 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     if (!f || !size) return NULL;
     v = mmap(NULL, size + delta, PROT_READ, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
+    view_keep(f);
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;
@@ -3282,11 +3504,13 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
 }
 
 #if defined(__QNXNTO__)
-bool mg_file_in_memory(const mg_file *f) { return f && f->ram; }
+/* (Of its struct, further down: ram_file.) */
+static bool in_memory(const mg_file *f);
+bool mg_file_in_memory(const mg_file *f) { return f && in_memory(f); }
 
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at)
 {
-    if (!f || !f->ram || !size || (offset & (MG_PAGE - 1)) || ((mg_addr)at & (MG_PAGE - 1))) return false;
+    if (!f || !in_memory(f) || !size || (offset & (MG_PAGE - 1)) || ((mg_addr)at & (MG_PAGE - 1))) return false;
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(at, size)) return false;
 #endif
@@ -3302,6 +3526,7 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     if (!f || !size) return NULL;
     v = mmap(NULL, size + delta, PROT_READ, MAP_PRIVATE, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
+    view_keep(f);
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;
@@ -3316,6 +3541,9 @@ void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_
     if (!f || !size) return NULL;
     v = mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
+#if defined(__QNXNTO__)
+    out_add(v, size + delta, f->id);
+#endif
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;
@@ -3373,7 +3601,7 @@ void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t
     const size_t delta = (size_t)(offset - aligned);
     u8 *v;
     if (!f || !size) return NULL;
-    if (f->ram) return mg_file_map(f, offset, size, base, mapped);       /* (its pages are there: nothing to read) */
+    if (in_memory(f)) return mg_file_map(f, offset, size, base, mapped);       /* (its pages are there: nothing to read) */
     v = (u8 *)mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (v == (u8 *)MAP_FAILED) return NULL;
     if (!read_into(f, aligned, v, size + delta)) {
@@ -3395,7 +3623,7 @@ void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_
     size_t head, tail_at;
     u8 *r;
     if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
-    if (f->ram) return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
+    if (in_memory(f)) return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
     head = (delta + *hole_lo + page - 1) & ~(page - 1);
     tail_at = (delta + *hole_hi) & ~(page - 1);
     if (tail_at <= head || tail_at >= whole) return NULL;
@@ -3533,9 +3761,21 @@ typedef struct ram_file {
     struct ram_file *next;
     u32 made;
     int fd;
-    const u8 *base;
+    const u8 *base;                        /* NULL: no copy, the file itself, open (lasting_look) */
     mg_stat st;                            /* the file's own */
+    char *path;                            /* ... and its path */
 } ram_file;
+static bool in_memory(const mg_file *f) { return f->ram && f->ram->base; }
+/* Whether a view of a file leaves a page of it mapped (view_keep), and its size: one that is only read -- an APK, compiled code, a font --, not one in memory. */
+static bool view_kept_file(const mg_file *f, u64 *size)
+{
+    struct stat s;
+    if (in_memory(f) || !(f->ram || f->soft)) return false;
+    if (f->ram) *size = f->ram->st.size;
+    else if (fstat(f->fd, &s) == 0) *size = (u64)s.st_size;
+    else return false;
+    return true;
+}
 static void fill_stat(const struct stat *s, mg_stat *st);
 static ram_index *volatile g_ram;
 static char g_ram_root[512];
@@ -3635,6 +3875,48 @@ static const ram_file *ram_look(const char *path)
         if (fd >= 0) close(fd);
     }
     if (r) g_ram_hits++, g_ram_hit_bytes += r->st.size;
+    pthread_mutex_unlock(&g_ram_lock);
+    return r;
+}
+
+/*
+ * A file nobody changes while an app runs (mg_path_lasting: its APKs, the Android root) is open once for all who open it to be read:
+ * each has a place of its own in it (ram_at) and reads by offsets. An open is 3 ms to an app on BlackBerry 10, and TikTok
+ * Lite's start opened its fifteen APKs eight times each. NULL: opened as any other.
+ */
+#define LASTING_MOST 96
+static const ram_file *lasting_look(const char *path, int *err)
+{
+    static ram_file *all;
+    static int n;
+    ram_file *r;
+    struct stat s;
+    int fd;
+    *err = MG_E_OK;
+    if (!stat_lasts(path)) return NULL;
+    pthread_mutex_lock(&g_ram_lock);
+    for (r = all; r && strcmp(r->path, path) != 0; r = r->next) {}
+    pthread_mutex_unlock(&g_ram_lock);
+    if (r || n >= LASTING_MOST) return r;
+    fd = AGAIN(open(path, O_RDONLY | O_CLOEXEC));
+    if (fd < 0) {
+        *err = err_of(errno);
+        return NULL;
+    }
+    if (fstat(fd, &s) != 0 || S_ISDIR(s.st_mode)) {
+        close(fd);
+        *err = MG_E_ISDIR;
+        return NULL;
+    }
+    /* (Another thread's open of it meanwhile: one of the two is kept twice, to no harm.) */
+    r = (ram_file *)calloc(1, sizeof(*r));
+    r->fd = fd;
+    r->path = strdup(path);
+    fill_stat(&s, &r->st);
+    pthread_mutex_lock(&g_ram_lock);
+    r->next = all;
+    all = r;
+    n++;
     pthread_mutex_unlock(&g_ram_lock);
     return r;
 }
@@ -3872,21 +4154,34 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     int o = 0, fd;
     mg_file *f;
 #if defined(__QNXNTO__)
-    if (g_ram && !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !mg_path_is_foreign(path)) {
-        const ram_file *r = ram_look(path);
+    if (!(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !mg_path_is_foreign(path)) {
+        const ram_file *r = g_ram ? ram_look(path) : NULL;
+        if (!r) {
+            int why = mg_known_open(path);
+            if (why == MG_E_OK) r = lasting_look(path, &why);
+            if (why != MG_E_OK) {
+                if (err) *err = why;
+                return NULL;
+            }
+        }
         if (r) {
             /* (The copy's descriptor is every open one's of it: mg_file_close leaves it.) */
             f = (mg_file *)mg_alloc(sizeof(*f));
             memset(f, 0, sizeof(*f));
             f->fd = r->fd;
             f->ram = r;
+            f->id = r->st.id;
+            pthread_mutex_init(&f->place_lock, NULL);
+            f->copy = g_copies;
             if (err) *err = MG_E_OK;
             return f;
         }
     }
     u32 ticket = 0;
+    bool regular = false;
+    u64 id = 0;
     if (!mg_path_is_foreign(path)) {
-        const int known = flags & MG_O_CREATE ? MG_E_OK : mg_known_open(path);
+        const int known = (flags & MG_O_WRITE) && !(flags & MG_O_CREATE) ? mg_known_open(path) : MG_E_OK;      /* (to be read: asked above) */
         if (known != MG_E_OK) {
             if (err) *err = known;
             return NULL;
@@ -3923,6 +4218,10 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
             return NULL;
         }
 #if defined(__QNXNTO__)
+        if (said) {
+            regular = S_ISREG(st.st_mode);
+            id = (u64)st.st_ino;
+        }
         if (said && !mg_path_is_foreign(path)) {
             mg_stat now;
             memset(&now, 0, sizeof(now));
@@ -3935,6 +4234,11 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     memset(f, 0, sizeof(*f));
     f->fd = fd;
 #if defined(__QNXNTO__)
+    pthread_mutex_init(&f->place_lock, NULL);
+    f->copy = g_copies;
+    f->id = id;
+    f->soft = regular && !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !strncmp(path, "/accounts/", 10);
+    if (flags & MG_O_TRUNC) mg_known_written(id);
     if (flags & (MG_O_CREATE | MG_O_TRUNC)) stat_changed(path);
     if (flags & MG_O_WRITE) {
         f->written = strdup(path);
@@ -3959,6 +4263,7 @@ static void written(mg_file *f)
 #if defined(__QNXNTO__)
     pthread_mutex_lock(&g_written_lock);           /* (its path may change under a rename: written_moved) */
     f->dirty = true;
+    mg_known_written(f->id);
     stat_forget(f->written);
     mg_known_ask(f->written);
     pthread_mutex_unlock(&g_written_lock);
@@ -3990,6 +4295,7 @@ void mg_file_close(mg_file *f)
 {
     if (!f) return;
 #if defined(__QNXNTO__)
+    free(f->ahead);
     if (f->ram) {
         free(f);
         return;
@@ -4043,15 +4349,82 @@ static bool read_again(void *buf, size_t n, int *tries)
 }
 #endif
 
+#if defined(__QNXNTO__)
+/* Whether a file's place is kept here, and it is read by offsets: an lseek asks nobody, and one descriptor may be several's. */
+static bool placed(const mg_file *f) { return f->ram || f->soft; }
+
+/* The place's lock. A thread of the parent's may have held it as the process was copied (mg_host_fork): the copy has it anew. */
+static void place_take(mg_file *f)
+{
+    if (f->copy != g_copies) {
+        pthread_mutex_lock(&g_ram_lock);
+        if (f->copy != g_copies) {
+            pthread_mutex_init(&f->place_lock, NULL);
+            f->copy = g_copies;
+        }
+        pthread_mutex_unlock(&g_ram_lock);
+    }
+    pthread_mutex_lock(&f->place_lock);
+}
+
+/*
+ * A small read of a file that is only read, out of 8 KB read at once. What a read costs Linux a microsecond is a message to
+ * the file system here, a fifth of a millisecond when nobody else asks it and five when an app starts, whatever its
+ * size; and Java's RandomAccessFile reads an int a byte at a time, DataInputStream a short: Google Play services read a table of
+ * theirs two bytes a message for as long as Play Store was looked at. What was read ahead is good while nobody of
+ * Megler's has written into the file (mg_known_writes), and for half a second, for others. -1: read as any other.
+ */
+#define AHEAD_SMALL 1024
+#define AHEAD_SIZE 8192
+#define AHEAD_LOCKS 16
+static pthread_mutex_t g_ahead_lock[AHEAD_LOCKS] = { [0 ... AHEAD_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER };
+static i64 ahead_read(mg_file *f, void *buf, size_t n, u64 offset)
+{
+    pthread_mutex_t *m = &g_ahead_lock[((uintptr_t)f >> 5) % AHEAD_LOCKS];
+    const u64 now = mg_time_monotonic_ns();
+    u32 writes;
+    i64 got = -1;
+    if (!mg_known_writes(f->id, &writes)) return -1;
+    pthread_mutex_lock(m);
+    /* (Short of its size, it ends with the file.) */
+    if (!f->ahead || offset < f->ahead_at || offset + n > f->ahead_at + (f->ahead_n < AHEAD_SIZE ? ~0ull - f->ahead_at : f->ahead_n) || f->ahead_writes != writes ||
+        now - f->ahead_ns > 500000000ull) {
+        ssize_t r;
+        if (!f->ahead) f->ahead = (u8 *)malloc(AHEAD_SIZE);
+        if (f->ahead) {
+            do r = pread(f->fd, f->ahead, AHEAD_SIZE, (off_t)offset); while (r < 0 && errno == EINTR);
+            f->ahead_at = offset;
+            f->ahead_n = r > 0 ? (u32)r : 0;
+            f->ahead_writes = writes;
+            f->ahead_ns = r < 0 ? 0 : now;
+            if (r < 0) goto done;
+        } else goto done;
+    }
+    {
+        const u64 in = offset - f->ahead_at, have = in < f->ahead_n ? f->ahead_n - in : 0;
+        if (n > have) n = (size_t)have;
+        BEFORE_SYSTEM_WRITE(buf, n);
+        memcpy(buf, f->ahead + in, n);
+        got = (i64)n;
+    }
+done:
+    pthread_mutex_unlock(m);
+    return got;
+}
+#endif
+
 i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 {
     ssize_t r;
 #if defined(__QNXNTO__)
     int tries = 0;
     off_t at;
-    if (f->ram) {
-        i64 got = mg_file_pread(f, buf, n, f->ram_at, err);
+    if (placed(f)) {
+        i64 got;
+        place_take(f);
+        got = mg_file_pread(f, buf, n, f->ram_at, err);
         if (got > 0) f->ram_at += (u64)got;
+        pthread_mutex_unlock(&f->place_lock);
         return got;
     }
     at = g_nwatched && watch_overlaps(buf, n) ? lseek(f->fd, 0, SEEK_CUR) : (off_t)-1;
@@ -4083,12 +4456,16 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
     ssize_t r;
 #if defined(__QNXNTO__)
     int tries = 0;
-    if (f->ram) {
+    if (in_memory(f)) {
         if (offset >= f->ram->st.size) return 0;
         if (n > f->ram->st.size - offset) n = (size_t)(f->ram->st.size - offset);
         BEFORE_SYSTEM_WRITE(buf, n);
         memcpy(buf, f->ram->base + offset, n);
         return (i64)n;
+    }
+    if (n && n <= AHEAD_SMALL && placed(f)) {
+        const i64 got = ahead_read(f, buf, n, offset);
+        if (got >= 0) return got;
     }
 #endif
     BEFORE_SYSTEM_WRITE(buf, n);
@@ -4117,8 +4494,18 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
 {
     off_t r;
 #if defined(__QNXNTO__)
-    if (f->ram) {
-        const i64 to = offset + (whence == 0 ? 0 : whence == 1 ? (i64)f->ram_at : (i64)f->ram->st.size);
+    if (placed(f)) {
+        i64 to = offset;
+        if (whence == 1) to += (i64)f->ram_at;
+        if (whence == 2) {
+            struct stat s;
+            if (f->ram) to += (i64)f->ram->st.size;
+            else if (fstat(f->fd, &s) == 0) to += (i64)s.st_size;
+            else {
+                SET_ERR();
+                return -1;
+            }
+        }
         if (to < 0) {
             errno = EINVAL;
             SET_ERR();
@@ -6792,17 +7179,24 @@ int mg_host_d3d11_feature_level(void *device)
 
 int mg_host_d3d11_hardware_level(void) { return 0; }
 
+/* (Open once and for good: an open costs an app of BlackBerry 10 half a millisecond to thirty, and Play Store's start asked for 73.) */
+static int g_random_fd = -1;
+static pthread_once_t g_random_once = PTHREAD_ONCE_INIT;
+static void random_open(void) { g_random_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC); }
+
 void mg_random(void *buf, size_t n)
 {
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     size_t got = 0;
+    int fd;
+    pthread_once(&g_random_once, random_open);
+    fd = g_random_fd;
     if (fd >= 0) {
         while (got < n) {
             ssize_t r = read(fd, (u8 *)buf + got, n - got);
+            if (r < 0 && errno == EINTR) continue;
             if (r <= 0) break;
             got += (size_t)r;
         }
-        close(fd);
     }
     for (; got < n; got++) ((u8 *)buf)[got] = (u8)rand();
 }
@@ -6977,9 +7371,11 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
 static pthread_mutex_t *host_lock_at(int i)
 {
     static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
-                                            &g_sleepers_lock, &g_written_lock };
+                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
+    if (i < AHEAD_LOCKS) return &g_ahead_lock[i];
+    i -= AHEAD_LOCKS;
     if (!i--) return mg_known_forking();
     return i < FUTEX_LINES ? &g_futex[i].m : NULL;
 }
@@ -7036,6 +7432,7 @@ static pid_t fork_host(bool *locks)
     err = errno;
     if (pid == 0) {
         g_is_copy = true;
+        g_copies++;
         host_locks_anew();
         mg_known_copied(*locks);
     } else if (*locks) {

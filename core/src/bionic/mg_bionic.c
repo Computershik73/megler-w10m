@@ -1,4 +1,5 @@
 /* The symbol registry, errno, guest threads' state and system properties. */
+#include "../artvm/mg_artvm.h"
 #include "mg_bionic.h"
 
 #include "../mg_core.h"
@@ -860,6 +861,12 @@ static MG_HOSTCB void stacks_now(void *unused)
     native_stack *stacks;
     int lines = 0;
     (void)unused;
+    if (mg_artvm_on()) {
+        /* (ART's own of every thread of its, as Android has it write them for an app that does not answer: SIGQUIT, to the log.) */
+        mg_info("stacks: ART's threads now (SIGQUIT)");
+        mg_signal_waited(3);
+        return;
+    }
     mg_dvm_stacks_say();
     stacks = (native_stack *)malloc(sizeof(native_stack) * MOST);
     if (!stacks) {

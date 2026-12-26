@@ -885,8 +885,89 @@ N(Native_displayRotation)
 }
 N(Native_uptimeNanos) { c->ret.j = (i64)mg_time_monotonic_ns(); }
 N(SystemClock_threadNanos) { c->ret.j = (i64)mg_thread_cpu_ns(NULL); }
+/*
+ * Google Play services' boot, put off. megler.MicroG gives them Android's BOOT_COMPLETED and CHECKIN in every app's process that hosts
+ * them, as soon as their Application is made there: their modules' boot work, one of a BlackBerry Leap's two cores for some 20 s,
+ * just as the app makes its first page. Play Store's came after 11 to 21 s with it and 10 to 12 without. On Android it is done
+ * once after the phone's start, in processes of their own. So where it is dear it waits until the app has started and the process
+ * is quiet: MicroG.boot asks for the flag gms-no-boot first and is told that it is there; later, on the main thread, it is
+ * called again and told that it is not. A first sign-in waits for their check-in: nothing is put off before there was one.
+ *
+ * On BlackBerry 10, but for the flag gms-boot-at-once; elsewhere with the flag gms-boot-later.
+ */
+#define BOOT_AFTER_NS 8000000000ull     /* after the first frame, no sooner */
+#define BOOT_QUIET_NS 2000000000ull     /* so long the process has used less than */
+#define BOOT_QUIET_OF 3                 /* ... a third of a core */
+#define BOOT_LATEST_NS 45000000000ull   /* a game that draws all the time is never quiet: then all the same */
+enum { BOOT_NOT_ASKED, BOOT_HELD, BOOT_DUE, BOOT_DONE };
+static volatile i32 g_gms_boot;
+
+static MG_HOSTCB void gms_boot_wait(void *arg)
+{
+    const u64 held = mg_time_monotonic_ns();
+    u64 first = 0, at = held, cpu = mg_process_cpu_ns();
+    (void)arg;
+    for (;;) {
+        u64 now;
+        mg_sleep_ns(500000000ull);
+        if (mg_run_over()) return;
+        now = mg_time_monotonic_ns();
+        if (!first && mg_cpu_marked(MG_CPU_FIRST_FRAME)) first = now;
+        if (now - held >= BOOT_LATEST_NS) break;
+        if (now - at < BOOT_QUIET_NS) continue;
+        {
+            const u64 used = mg_process_cpu_ns();
+            const bool quiet = (used - cpu) * BOOT_QUIET_OF < now - at;
+            at = now;
+            cpu = used;
+            if (quiet && first && now - first >= BOOT_AFTER_NS) break;
+        }
+    }
+    mg_atomic_xchg(&g_gms_boot, BOOT_DUE);
+    main_wake();
+    mg_info("java: Google Play services are told of Android's boot now, %.1f s after they asked for it", (double)(mg_time_monotonic_ns() - held) / 1e9);
+}
+
+/* Whether MicroG.boot is to leave it for now (the caller says so to it as the flag gms-no-boot). */
+static bool gms_boot_hold(void)
+{
+    mg_thread *t;
+#if defined(__QNXNTO__)
+    if (mg_flag_kept("gms-boot-at-once")) return false;
+#else
+    if (!mg_flag_kept("gms-boot-later")) return false;
+#endif
+    if (g_gms_boot != BOOT_NOT_ASKED) return g_gms_boot == BOOT_HELD;
+    if (!strcmp(mg_fs_package(), "com.google.android.gms") || !mg_run_services_settled(megler_storage_dir())) return false;
+    mg_atomic_xchg(&g_gms_boot, BOOT_HELD);
+    t = mg_thread_start(gms_boot_wait, NULL, (size_t)64 << 10, "gms-boot");
+    if (!t) {
+        mg_atomic_xchg(&g_gms_boot, BOOT_DONE);
+        return false;
+    }
+    mg_thread_detach(t);
+    mg_info("java: ... not yet: their boot work waits until the app has started and is quiet (no flag gms-no-boot is there)");
+    return true;
+}
+
+/* On the main thread, at its next look for input: the boot that is due. */
+static void gms_boot_news(void)
+{
+    mg_jvalue g;
+    if (mg_atomic_cas(&g_gms_boot, BOOT_DUE, BOOT_DONE) != BOOT_DUE) return;
+    g.j = 0;
+    if (!mg_dvm_call_static("megler/MicroG", "get", "()Lmegler/MicroG;", NULL, &g) || (g.l && !mg_dvm_call_virtual(g.l, "boot", "()V", NULL, NULL))) {
+        mg_warn("java: Google Play services were not told of Android's boot: %s", mg_dvm_pending() ? mg_dvm_class_name(mg_dvm_pending()) : "megler.MicroG.boot did not run");
+        mg_dvm_clear_pending();
+    }
+}
+
 /* flag(name): a switch for trying something on the phone (mg_flag): a file of that name in the data folder's flags. */
-N(Native_flag) { c->ret.z = mg_flag_kept(text_of(c->args[0].l)); }
+N(Native_flag)
+{
+    const char *name = text_of(c->args[0].l);
+    c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold());
+}
 N(Native_systemProperty)
 {
     const char *name = c->args[0].l ? text_of(c->args[0].l) : NULL;
@@ -1187,6 +1268,7 @@ N(Native_pollInput)
     if (mg_media_volume_changes() != J.media_volume_changes) media_volume_news();
     surface_news();
     requested_activity();
+    if (g_gms_boot == BOOT_DUE) gms_boot_news();
     /* (The heap's tail, once the addresses want it: artvm/mg_artvm.c. A game's main thread draws no frames, whose meter checks it.) */
     if (mg_artvm_heap_wanted()) mg_artvm_heap_tick();
     /*
@@ -2131,6 +2213,56 @@ N(Native_pickAnswer)
     c->ret.l = a;
 }
 
+/*
+ * A file of the apps folder, whole (freed by who asks; NULL where there is none): the one read before, where it is still the same by its number,
+ * size and time. The phone's apps, their descriptions and the settings Megler's apps share are asked for over and over -- 90 times in Play
+ * Store's first 20 s --, each an open, a read and a close: 26 ms on a BlackBerry whose threads stand in line for files. One
+ * written less than two seconds before it is read is not kept: its time, whole seconds there, may not tell it from the next.
+ */
+#define APPS_KEPT 64
+#define APPS_KEPT_SIZE 65536
+static struct { char *path; mg_stat st; u8 *bytes; } g_apps_kept[APPS_KEPT];
+static u32 g_apps_kept_next;
+static mg_lock g_apps_kept_lock = MG_LOCK_INIT;
+
+u8 *mg_java_apps_read(const char *path, size_t *size)
+{
+    mg_stat st;
+    u8 *bytes = NULL;
+    u32 i;
+    if (!mg_path_stat(path, &st, NULL) || st.is_dir) return NULL;
+    mg_lock_acquire(&g_apps_kept_lock);
+    for (i = 0; i < APPS_KEPT; i++)
+        if (g_apps_kept[i].path && !strcmp(g_apps_kept[i].path, path)) break;
+    if (i < APPS_KEPT && g_apps_kept[i].st.id == st.id && g_apps_kept[i].st.size == st.size && g_apps_kept[i].st.mtime_ns == st.mtime_ns &&
+        (bytes = (u8 *)malloc((size_t)st.size + 1)) != NULL) {
+        memcpy(bytes, g_apps_kept[i].bytes, (size_t)st.size);
+        *size = (size_t)st.size;
+    }
+    mg_lock_release(&g_apps_kept_lock);
+    if (bytes) return bytes;
+    bytes = mg_file_read_all(path, size);
+    if (bytes && *size == st.size && st.size <= APPS_KEPT_SIZE && (i64)mg_time_realtime_ns() - st.mtime_ns > 2000000000ll) {
+        u8 *kept = (u8 *)malloc(*size + 1);
+        if (kept) {
+            memcpy(kept, bytes, *size);
+            mg_lock_acquire(&g_apps_kept_lock);
+            for (i = 0; i < APPS_KEPT; i++)
+                if (g_apps_kept[i].path && !strcmp(g_apps_kept[i].path, path)) break;
+            if (i == APPS_KEPT) i = g_apps_kept_next++ % APPS_KEPT;
+            if (!g_apps_kept[i].path || strcmp(g_apps_kept[i].path, path)) {
+                free(g_apps_kept[i].path);
+                g_apps_kept[i].path = mg_strdup(path);
+            }
+            free(g_apps_kept[i].bytes);
+            g_apps_kept[i].bytes = kept;
+            g_apps_kept[i].st = st;
+            mg_lock_release(&g_apps_kept_lock);
+        }
+    }
+    return bytes;
+}
+
 /* appsList(): apps.txt of the apps the phone has (megler_run_config.apps_dir), or null when there is none. */
 N(Native_appsList)
 {
@@ -2139,7 +2271,7 @@ N(Native_appsList)
     c->ret.l = NULL;
     if (!J.config->apps_dir) return;
     path = mg_sprintf("%s/apps.txt", J.config->apps_dir);
-    text = (char *)mg_file_read_all(path, &size);
+    text = (char *)mg_java_apps_read(path, &size);
     free(path);
     if (!text) return;
     text = (char *)realloc(text, size + 1);
@@ -2163,7 +2295,7 @@ static bool apps_package_ok(const char *package)
 static mg_jobj *apps_file(char *path)
 {
     size_t size = 0;
-    u8 *bytes = mg_file_read_all(path, &size);
+    u8 *bytes = mg_java_apps_read(path, &size);
     mg_jobj *o = bytes ? bytes_of(bytes, size) : NULL;
     free(bytes);
     free(path);
@@ -4598,7 +4730,7 @@ static char *other_apk_base(const char *package, bool say)
     mg_stat st;
     if (!apps_package_ok(package)) return NULL;
     path = mg_sprintf("%s/%s/source.txt", J.config->apps_dir, package);
-    text = (char *)mg_file_read_all(path, &size);
+    text = (char *)mg_java_apps_read(path, &size);
     free(path);
     if (!text) return NULL;
     line = (char *)memchr(text, '\n', size);

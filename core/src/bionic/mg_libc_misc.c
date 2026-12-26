@@ -3441,6 +3441,9 @@ static int kill_own(int sig)
     }
     return raise_now(sig);
 }
+/* A signal for the thread that waits for it (sigwait), whatever others let it through: ART's catcher of SIGQUIT. */
+void mg_signal_waited(int sig) { keep_for_process(sig); }
+
 /* kill: another of the app's processes (mg_proc.c) by its pid, a group of them; this one's own by its pid or 0. */
 static int g_kill(int pid, int sig)
 {

@@ -124,6 +124,40 @@ typedef struct arsc {
     pool strings;
 } arsc;
 
+/*
+ * An APK's resource table for as long as it is looked through: where it is stored in the APK, as apps for Android 11 and later have it, a view
+ * of the file, of which only what is looked at is read; else read whole. An app's name and icon are looked for five times
+ * as it starts, and each read the table again: Android's own Settings', 9 MB, for 0.8 s from a BlackBerry Leap's flash.
+ */
+typedef struct arsc_bytes {
+    const u8 *data;
+    size_t size;
+    u8 *read;                          /* it was read: its memory */
+    void *base;                        /* it is a view: the view's */
+    size_t mapped;
+} arsc_bytes;
+
+static void arsc_bytes_get(arsc_bytes *b, const mg_zip *z)
+{
+    const mg_zip_entry *e = mg_zip_find(z, "resources.arsc");
+    u64 at = 0;
+    memset(b, 0, sizeof(*b));
+    if (!e || e->usize > ARSC_MAX) return;
+    if (e->usize > 65536 && mg_zip_stored_at(z, e, &at) && at < z->size && e->usize <= z->size - at &&
+        (b->data = (const u8 *)mg_file_map(z->file, at, (size_t)e->usize, &b->base, &b->mapped)) != NULL) {
+        b->size = (size_t)e->usize;
+        return;
+    }
+    b->data = b->read = mg_zip_read(z, e, ARSC_MAX, &b->size);
+}
+
+static void arsc_bytes_free(arsc_bytes *b)
+{
+    if (b->read) free(b->read);
+    else if (b->data) mg_section_unmap(b->base, b->mapped);
+    memset(b, 0, sizeof(*b));
+}
+
 static bool arsc_open(arsc *a, const u8 *data, u32 size)
 {
     memset(a, 0, sizeof(*a));
@@ -1285,9 +1319,10 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
  */
 static bool read_manifest(const char *apk_path, mg_zip *z, mg_apk_info *info)
 {
-    const mg_zip_entry *me, *re;
-    u8 *manifest, *resources = NULL;
-    size_t msize = 0, rsize = 0;
+    const mg_zip_entry *me;
+    u8 *manifest;
+    size_t msize = 0;
+    arsc_bytes resources;
     arsc res;
     memset(info, 0, sizeof(*info));
     if (!mg_zip_open(z, apk_path, info->error, sizeof(info->error))) return false;
@@ -1298,18 +1333,17 @@ static bool read_manifest(const char *apk_path, mg_zip *z, mg_apk_info *info)
         return false;
     }
     manifest = mg_zip_read(z, me, 16u << 20, &msize);
-    re = mg_zip_find(z, "resources.arsc");
-    if (re) resources = mg_zip_read(z, re, ARSC_MAX, &rsize);
-    arsc_open(&res, resources, (u32)rsize);
+    arsc_bytes_get(&resources, z);
+    arsc_open(&res, resources.data, (u32)resources.size);
     if (!manifest || !parse_manifest(info, &res, manifest, (u32)msize)) {
         mg_strlcpy(info->error, "the APK's manifest cannot be read", sizeof(info->error));
         free(manifest);
-        free(resources);
+        arsc_bytes_free(&resources);
         mg_zip_close(z);
         return false;
     }
     free(manifest);
-    free(resources);
+    arsc_bytes_free(&resources);
     return true;
 }
 
@@ -1389,15 +1423,14 @@ bool mg_apk_read_app(const char *apk_path, const char *const *splits, int nsplit
      * configurations, a density split the pictures for its density -- often the only pictures of the icon there are.
      */
     for (k = 0; k < nz && (info->icon_id || (info->label_id && !info->label[0])); k++) {
-        const mg_zip_entry *re = mg_zip_find(zips[k], "resources.arsc");
-        size_t rsize = 0;
-        u8 *resources = re ? mg_zip_read(zips[k], re, ARSC_MAX, &rsize) : NULL;
+        arsc_bytes resources;
         arsc res;
-        if (!resources) continue;
-        arsc_open(&res, resources, (u32)rsize);
+        arsc_bytes_get(&resources, zips[k]);
+        if (!resources.data) continue;
+        arsc_open(&res, resources.data, (u32)resources.size);
         if (info->icon_id && arsc_string(&res, info->icon_id, true, info->icon_path, sizeof(info->icon_path), &icon_score)) info->icon_apk = given[k];
         if (info->label_id && !info->label[0]) arsc_string(&res, info->label_id, false, info->label, sizeof(info->label), &label_score);
-        free(resources);
+        arsc_bytes_free(&resources);
     }
     if (!info->label[0]) {
         const char *dot = strrchr(info->package, '.');
@@ -1906,7 +1939,7 @@ char *megler_apk_report_splits(const char *apk_path, const char *splits_dir)
 /* The APK and its splits, their files and resource tables, for drawing an icon (mg_icon.h). */
 typedef struct icon_apks {
     mg_zip zips[1 + MG_APK_MAX_SPLITS];
-    u8 *tables[1 + MG_APK_MAX_SPLITS];
+    arsc_bytes tables[1 + MG_APK_MAX_SPLITS];
     arsc res[1 + MG_APK_MAX_SPLITS];
     int n;
 } icon_apks;
@@ -1940,12 +1973,9 @@ static icon_apks *apks_open(const char *apk_path, char *const *splits, int nspli
     int k;
     for (k = -1; k < nsplits && a->n < (int)MG_COUNT(a->zips); k++) {
         char err[160];
-        const mg_zip_entry *e;
-        size_t rsize = 0;
         if (!mg_zip_open(&a->zips[a->n], k < 0 ? apk_path : splits[k], err, sizeof(err))) continue;
-        e = mg_zip_find(&a->zips[a->n], "resources.arsc");
-        a->tables[a->n] = e ? mg_zip_read(&a->zips[a->n], e, ARSC_MAX, &rsize) : NULL;
-        arsc_open(&a->res[a->n], a->tables[a->n], (u32)rsize);
+        arsc_bytes_get(&a->tables[a->n], &a->zips[a->n]);
+        arsc_open(&a->res[a->n], a->tables[a->n].data, (u32)a->tables[a->n].size);
         a->n++;
     }
     return a;
@@ -1955,8 +1985,8 @@ static void apks_close(icon_apks *a)
 {
     int k;
     for (k = 0; k < a->n; k++) {
+        arsc_bytes_free(&a->tables[k]);
         mg_zip_close(&a->zips[k]);
-        free(a->tables[k]);
     }
     free(a);
 }

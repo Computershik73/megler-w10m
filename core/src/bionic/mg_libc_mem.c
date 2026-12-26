@@ -1831,6 +1831,59 @@ static void noaccess_mark(region *r, size_t offset, size_t size, bool on)
 }
 
 static bool noaccess_has(const region *r, size_t page) { return r->noaccess && (r->noaccess[page >> 3] & (1u << (page & 7))) != 0; }
+
+/*
+ * What the app made read-only of its anonymous memory, for a host that cannot say a page's access (mg_mem_page_state: every one but
+ * Windows). A fault at a page the app has is taken there for one this layer left without its access, which it is given
+ * (fix_fault_kind): a write into a page the app itself made read-only went on so, where Linux tells the app of it. With more
+ * of them than there is room for the oldest is forgotten, and is as it was. Under the lock.
+ */
+#define RO_MOST 256
+static struct { mg_addr lo, hi; } g_ro[RO_MOST];
+static u32 g_nro, g_ro_oldest;
+
+static void ro_add(mg_addr lo, mg_addr hi)
+{
+    u32 i;
+    for (i = 0; i < g_nro; i++) {
+        if (g_ro[i].hi == lo) g_ro[i].hi = hi;
+        else if (g_ro[i].lo == hi) g_ro[i].lo = lo;
+        else continue;
+        return;
+    }
+    i = g_nro < RO_MOST ? g_nro++ : g_ro_oldest++ % RO_MOST;
+    g_ro[i].lo = lo;
+    g_ro[i].hi = hi;
+}
+
+static void ro_mark(const u8 *p, size_t size, bool on)
+{
+    const mg_addr lo = (mg_addr)p, hi = lo + size;
+    u32 i;
+    for (i = 0; i < g_nro; i++) {
+        const mg_addr was_lo = g_ro[i].lo, was_hi = g_ro[i].hi;
+        if (was_hi <= lo || was_lo >= hi) continue;
+        if (was_lo < lo) {
+            g_ro[i].hi = lo;
+            if (was_hi > hi) ro_add(hi, was_hi);
+        } else if (was_hi > hi) {
+            g_ro[i].lo = hi;
+        } else {
+            g_ro[i--] = g_ro[--g_nro];
+        }
+    }
+    if (on && size) ro_add(lo, hi);
+}
+
+static bool ro_has(const u8 *page)
+{
+    u32 i;
+    for (i = 0; i < g_nro; i++) if ((mg_addr)page >= g_ro[i].lo && (mg_addr)page < g_ro[i].hi) return true;
+    return false;
+}
+
+/* Whether an access asked for is one to read, not to write. */
+static bool only_read(int prot) { return (prot & 7) && !(prot & G_PROT_WRITE); }
 static bool live_has(const region *r, size_t page) { return (r->live[page >> 3] & (1u << (page & 7))) != 0; }
 
 /*
@@ -4095,6 +4148,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             }
         }
         if (!(flags & G_MAP_ANONYMOUS) && !private_shm) r->anon = false;
+        ro_mark((const u8 *)addr, size, r->anon && only_read(prot));
         if ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) r->opened = true;
         mem_note(!(prot & 7) ? 'N' : 'A', addr, size);
         view = r->view != NULL;
@@ -4243,6 +4297,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         p += before;
         mg_lock_acquire(&g_region_lock);
         region_link(r);
+        if (r->anon && only_read(prot)) ro_mark(p, size, true);
         /* (Its pages as madvise leaves them: the app's, uncommitted, zero when first touched.) */
         if (zero_lazy) {
             gone_mark(r, 0, size, true);
@@ -4607,6 +4662,7 @@ static int g_munmap(void *addr, size_t len)
         n = (size_t)(end - at) < r->size - offset ? (size_t)(end - at) : r->size - offset;
         at += n;
         gone_mark(r, offset, n, false);
+        ro_mark(r->base + offset, n, false);
         region_mark(r, offset, n, false);
         if (!r->live_pages) {
             /* The last of it: the reservation goes back. (This thread's last answer, untouched: refused, see hint_followed.) */
@@ -5214,6 +5270,7 @@ static int g_mprotect(void *addr, size_t len, int prot)
             size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             if (r->gone_pages) gone_mark(r, off, n, false);
             noaccess_mark(r, off, n, !(prot & 7));
+            ro_mark(p, n, r->anon && only_read(prot));
             if (r->oat) oat_prots(r, off, n, prot);
             if (prot & 7) r->opened = true;
             if (r->file) r->file_prot = host_prot(prot);
@@ -5528,7 +5585,7 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
         if (r && r->anon && !r->view && !r->file && !r->wx) {
             size_t index = (size_t)(page - r->base) / MG_PAGE;
             known = mg_mem_page_state(page, &committed, &prot);
-            if (live_has(r, index) && !noaccess_has(r, index)) {
+            if (live_has(r, index) && !noaccess_has(r, index) && (known || !ro_has(page))) {
                 /* Not committed: committed again, zero. Committed with no access, which the app did not ask for: given it back. */
                 if (!known || !committed) heal = mg_mem_commit(page, MG_PAGE, MG_PROT_RW);
                 else if (prot == MG_PROT_NONE) heal = mg_mem_protect(page, MG_PAGE, MG_PROT_RW);
@@ -5539,7 +5596,12 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
         mg_lock_release(&g_region_lock);
         if (heal) {
             static volatile i32 said;
-            if (mg_atomic_add(&said, 1) <= 8)
+            /* (Where the host does not say a page's state, two threads that touch one given back at once look so: the second's fault, too late.) */
+            if (!known) {
+                if (mg_atomic_add(&said, 1) <= 2)
+                    mg_info("mmap: a fault at %08x, a page of the app's that is there or lost its access: given it (this host does not say which); its last changes:%s",
+                            (unsigned)address, events[0] ? events : " none kept");
+            } else if (mg_atomic_add(&said, 1) <= 8)
                 mg_warn("mmap: a page of the app's at %08x was %s and not marked given back (%s), %s; its last changes:%s", (unsigned)(mg_addr)page,
                         known && committed ? "committed with no access" : "not committed", write ? "written" : "read",
                         known && committed ? "given access again" : "committed again", events[0] ? events : " none kept");
@@ -5737,6 +5799,24 @@ void mg_mmap_files_free(mg_mmap_file *files, u32 count)
     u32 i;
     for (i = 0; i < count; i++) free(files[i].path);
     free(files);
+}
+
+bool mg_mmap_named_at(const void *p, char *name, size_t cap, u64 *offset)
+{
+    region *r;
+    bool is = false;
+    size_t i;
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(p);
+    if (r && (r->path || r->shm_name)) {
+        const char *slash = r->path ? strrchr(r->path, '/') : NULL;
+        mg_strlcpy(name, slash ? slash + 1 : r->path ? r->path : r->shm_name, cap);
+        *offset = (u64)((const u8 *)p - r->base) + (r->path ? r->path_offset : 0);
+        is = true;
+    }
+    mg_lock_release(&g_region_lock);
+    for (i = 0; is && name[i]; i++) if (name[i] == ' ') name[i] = '-';
+    return is;
 }
 
 const char *mg_mmap_whose(const void *base)
@@ -6059,6 +6139,7 @@ static int g_msync(void *addr, size_t len, int flags)
 {
     (void)flags;
     write_back_range(addr, len);
+    mg_view_write_out(addr, len);
     return 0;
 }
 static int g_mincore(void *addr, size_t len, u8 *vec)

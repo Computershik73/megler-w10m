@@ -780,6 +780,33 @@ static void sign_google_accounts_out(const char *storage_dir)
     free(mark);
 }
 
+/* Whether a file of the services' has this text in it. */
+static bool said_in(const char *path, const char *text)
+{
+    const size_t len = strlen(text);
+    size_t n = 0, i;
+    u8 *all = mg_file_read_all(path, &n);
+    bool is = false;
+    for (i = 0; all && !is && i + len <= n; i++) is = all[i] == (u8)text[0] && !memcmp(all + i, text, len);
+    free(all);
+    return is;
+}
+
+/*
+ * Whether Google's own Play services have registered this device already (their check-in's answer, the Android ID, is in their
+ * Checkin preferences) and a Google account is signed in: then nothing at an app's start waits for their boot work (mg_java.c,
+ * gms_boot_hold). A first sign-in waits for the check-in.
+ */
+bool mg_run_services_settled(const char *storage_dir)
+{
+    char *checkin = mg_sprintf("%s/services/data/com.google.android.gms/shared_prefs/Checkin.xml", storage_dir);
+    char *accounts = mg_sprintf("%s/services/data/accounts/accounts.json", storage_dir);
+    const bool is = !g_services_microg && said_in(checkin, "android_id") && said_in(accounts, "\"com.google\"");
+    free(checkin);
+    free(accounts);
+    return is;
+}
+
 /*
  * The keys Google Play services make in Android's key store (megler.KeyStoreProvider) are kept with the services' data, in
  * their folder of the services' shared one: one store for the services in every app's process, as their data is one. They
@@ -1118,6 +1145,29 @@ static bool services_are_microg(const char *apk)
     return microg;
 }
 
+/*
+ * Before anything of the app is read: its APKs stay what they are while it runs (mg_path_lasting), and what lies in their folder, among
+ * the code compiled of it and in the loader's records is Megler's alone to change (mg_path_known; the flag no-known-folders).
+ */
+static void files_begin(const megler_run_config *config)
+{
+    const char *slash = config->apk_path ? strrchr(config->apk_path, '/') : NULL;
+    if (!slash) return;
+    mg_path_lasting(config->apk_path);
+    if (config->splits_dir) mg_path_lasting(config->splits_dir);
+    if (mg_flag("no-known-folders")) return;
+    if (slash > config->apk_path) {
+        /* (ART looks for code beside each APK. Megler puts another app there while this one runs.) */
+        char *folder = mg_sprintf("%.*s", (int)(slash - config->apk_path), config->apk_path);
+        mg_path_known(folder, 30000);
+        free(folder);
+    }
+    /* (The shell writes it too, whose hand this layer does not see: looked at again after two seconds.) */
+    if (config->apps_dir) mg_path_known(config->apps_dir, 2000);
+    if (config->code_dir) mg_path_known(config->code_dir, 60000);
+    if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -1135,6 +1185,7 @@ bool mg_run_start(const megler_run_config *config)
         mg_run_set_error("no APK given");
         return false;
     }
+    files_begin(config);
     mg_apk_free_list(g_splits, g_nsplits);
     gather_splits(config);
     if (!mg_apk_read_app(config->apk_path, (const char *const *)g_splits, g_nsplits, config->splits_dir, &info)) {
@@ -1219,19 +1270,6 @@ bool mg_run_start(const megler_run_config *config)
                                                                             : mg_sprintf("%s/apps/%s/ld-cache", megler_data_dir(), info.package);
         mg_ld_set_record_dir(records);
         free(records);
-    }
-    mg_path_lasting(config->apk_path);
-    if (config->splits_dir) mg_path_lasting(config->splits_dir);
-    if (!mg_flag("no-known-folders")) {
-        /* (The APKs' folder, where ART looks for code beside each: Megler puts an app there while it runs, but not this one.) */
-        const char *slash = config->apk_path ? strrchr(config->apk_path, '/') : NULL;
-        if (slash && slash > config->apk_path) {
-            char *folder = mg_sprintf("%.*s", (int)(slash - config->apk_path), config->apk_path);
-            mg_path_known(folder, 30000);
-            free(folder);
-        }
-        if (config->code_dir) mg_path_known(config->code_dir, 60000);
-        if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
     }
     if (!mg_ld_add_apk(config->apk_path)) {
         mg_run_set_error("the APK cannot be opened");

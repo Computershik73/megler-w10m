@@ -1467,6 +1467,16 @@ static void heap_start_flag(const char *rest, void *user)
     if (mb >= 4 && mb <= 192) *(u32 *)user = (u32)mb;
 }
 
+/*
+ * What ART's heap starts with, but on a weak phone. On BlackBerry 10, whose two cores are the app's start's whole, more: each collection is 150 to 300 ms
+ * of one of them, a fourteenth of Play Store's first 12 s, and one of the four goes (its front page after 9.7 s for 10.1).
+ */
+#if defined(__QNXNTO__)
+#define HEAP_START_MB 48u
+#else
+#define HEAP_START_MB 16u
+#endif
+
 /* The growth limit the heap is made with (the flags art-heap-limit-<MB>, 0 or the capacity for none), its main space in pieces then. */
 static u32 heap_limit_choose(void)
 {
@@ -4682,7 +4692,7 @@ static bool create_vm(void)
         static char start[24];
         u32 mb = 0;
         mg_flags_each("art-heap-start-", heap_start_flag, &mb);
-        snprintf(start, sizeof(start), "-Xms%um", (unsigned)(mb ? mb : weak_phone ? 8u : 16u));
+        snprintf(start, sizeof(start), "-Xms%um", (unsigned)(mb ? mb : weak_phone ? 8u : HEAP_START_MB));
         options[n++].option = start;
         if (mb) mg_info("art: the heap starts with %u MB (the flag art-heap-start-<MB>)", (unsigned)mb);
     }

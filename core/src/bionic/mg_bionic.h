@@ -502,6 +502,8 @@ size_t mg_bionic_hang_heading(char *out, size_t cap, size_t at);
 void mg_bionic_native_stacks_start(void);
 /* Every Java thread's stack and a native round of every guest thread, now, once, on a thread of their own (megler_say_stacks). */
 void mg_bionic_stacks_now(void);
+/* A signal for the app's thread that waits for it (sigwait). */
+void mg_signal_waited(int sig);
 /* The flag trace-profile: the busiest threads sampled sixty times a second, by module and address (LocalState\profile.txt). */
 void mg_bionic_profile_start(void);
 /* The flag fast-cores: the app's busiest threads on the fastest cores, a service's busy ones at the lowest priority. */
@@ -768,6 +770,8 @@ void mg_mmap_go_refused(u32 *count, u64 *bytes);
  * "<library>'s mappings", "the app's mappings"; NULL when no mapping of the app's starts there.
  */
 const char *mg_mmap_whose(const void *base);
+/* The app's mapping an address is in: its file's name, or its shared memory's, no blank in it, and the place in it. False where it has neither. */
+bool mg_mmap_named_at(const void *p, char *name, size_t cap, u64 *offset);
 /* Whose a view of the app's at `base` is, named for the address map ("libchrome.so's views"), or NULL. */
 const char *mg_mmap_view_whose(const void *base);
 /* Whether an address is in a mapping of the app's (mmap's, of a library's or of its own code): not the layer's own memory. */

@@ -374,6 +374,10 @@ static u8 host_module_cat(const char *name)
     size_t i;
     lower(name, low, sizeof(low));
     if (!strcmp(low, "megler-core.so") || !strcmp(low, "megler.exe") || !strcmp(low, "mg_tests.exe")) return CAT_CORE;
+#if defined(__QNXNTO__)
+    if (!strncmp(low, "megler-player", 13) || !strncmp(low, "mg_tests", 8)) return CAT_CORE;
+    if (!strcmp(low, "libglesv2.so.1") || !strcmp(low, "libegl.so.1") || !strncmp(low, "libglesv2_", 10) || !strncmp(low, "libegl_", 7) || !strncmp(low, "libgsl", 6)) return CAT_GRAPHICS;
+#endif
     for (i = 0; i < MG_COUNT(graphics); i++)
         if (!strcmp(low, graphics[i])) return CAT_GRAPHICS;
     for (i = 0; i < MG_COUNT(drivers); i++)
@@ -448,6 +452,10 @@ static struct dense_pc {
     u32 n, main;                       /* all threads'; of them the app's main thread's */
 } *g_pcs;
 static u32 g_pcs_lost;
+/* ... and, on QNX, those in the program's and the system's own code once more by the calls of the program's they were under. */
+#define DENSE_PAIRS 16384
+#define BY 3
+static struct dense_pair { mg_addr by[BY], pc; u32 n; } *g_pairs;
 
 static void meth_add(meth_count *t, u32 slots, mg_dvm_method *m, bool compiled, bool coded)
 {
@@ -477,6 +485,21 @@ static void pc_add(mg_addr pc, bool main)
     g_pcs_lost++;
 }
 
+static void pair_add(const mg_addr *by, mg_addr pc)
+{
+    u32 i = (u32)((u64)((by[0] >> 1) ^ (by[1] << 3) ^ (by[2] << 5) ^ (pc << 7)) * 2654435761u) & (DENSE_PAIRS - 1), k;
+    for (k = 0; k < 64; k++, i = (i + 1) & (DENSE_PAIRS - 1)) {
+        if (!g_pairs[i].pc) {
+            memcpy(g_pairs[i].by, by, sizeof(g_pairs[i].by));
+            g_pairs[i].pc = pc;
+        }
+        if (g_pairs[i].pc == pc && !memcmp(g_pairs[i].by, by, sizeof(g_pairs[i].by))) {
+            g_pairs[i].n++;
+            return;
+        }
+    }
+}
+
 /* A round's samples, put to what they are once no thread is stopped. */
 typedef struct pend {
     cpu_rec *r;
@@ -486,7 +509,9 @@ typedef struct pend {
     i8 kernel;
     bool coded;                        /* interpreted, its method had compiled code then */
     bool main;                         /* the app's main thread's (mg_cpu_main_thread) */
+    bool ready;                        /* QNX: it had no processor just then (mg_thread_where): not among the addresses kept */
     u64 stopped_ns;                    /* how long the thread was stopped for it */
+    mg_addr by[BY];                    /* cpu-profile, on QNX: the program's own calls it was in (mg_host_called_from) */
 } pend;
 #define PENDING 512
 static pend g_pend[PENDING];
@@ -510,7 +535,9 @@ static pend *pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kern
     p->kernel = (i8)kernel;
     p->coded = false;
     p->main = false;
+    p->ready = false;
     p->stopped_ns = 0;
+    p->by[0] = 0;
     return p;
 }
 
@@ -553,7 +580,7 @@ static void main_note(mg_addr pc, int kernel, int mod)
     }
 }
 
-#if !MG_HOST_WINDOWS
+#if !MG_HOST_WINDOWS && !defined(__QNXNTO__)
 /* A native method's own code where the thread cannot be stopped: its binding's library, or the core's C. */
 static u8 native_cat(mg_dvm_method *m)
 {
@@ -633,7 +660,21 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
         pend_add(r, CAT_DRAWING, NULL, 0, -1);
         return;
     }
-#if MG_HOST_WINDOWS
+#if defined(__QNXNTO__)
+    {
+        mg_thread_regs regs;
+        pend *p;
+        const int where = mg_thread_where(h, &regs);
+        if (where <= 0) {
+            g_round_waiting++;
+            return;
+        }
+        p = pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), -1);
+        if (p && j && (void *)j == g_main_java && doing == DVM_DOING_NATIVE) p->main = true;
+        if (p) p->ready = where == 1;
+        if (p && where == 2 && g_pairs) mg_host_called_from(regs.sp, p->by, BY);
+    }
+#elif MG_HOST_WINDOWS
     {
         /* Stopped for as long as its pc takes to read; nothing locked meanwhile. */
         mg_thread_regs regs;
@@ -733,7 +774,8 @@ static void sample_round(void)
                     rec_mod(p->r, mod);
                     if (!mg_ld_is_guest_code(p->pc)) place_add(p->pc);
                 }
-                if (g_pcs) pc_add(p->pc, p->main);
+                if (g_pcs && !p->ready) pc_add(p->pc, p->main);
+                if (g_pairs && p->by[0] && mod >= 0 && !mg_ld_is_guest_code(p->pc)) pair_add(p->by, p->pc);
             }
             if (p->cat != CAT_KERNEL && p->cat != CAT_WINDOWS) g_round_lost_ns += p->stopped_ns;
             if (p->main) main_note(p->pc, p->kernel, p->kernel > 0 || mg_dvm_jit_holds(p->pc) ? -1 : mod_of(p->pc));
@@ -1187,10 +1229,10 @@ static void say_main(void)
    first frame, in cpu-profile-start.txt: what the start was. */
 static void dense_file(const char *name, double seconds)
 {
-    size_t cap = 4096 + (size_t)DENSE_METHODS * 160 + (size_t)DENSE_PCS * 128, at = 0;
+    size_t cap = 4096 + (size_t)DENSE_METHODS * 160 + (size_t)DENSE_PCS * 128 + (g_pairs ? (size_t)DENSE_PAIRS * 128 : 0), at = 0;
     char *file, path[700];
     u32 i, pcs = 0, mains = 0;
-    int of_main;
+    int of_main, k;
     if (!g_meth_all || !g_pcs) return;
     file = (char *)malloc(cap);
     if (!file) return;
@@ -1213,9 +1255,23 @@ static void dense_file(const char *name, double seconds)
             int mod;
             if (!g_pcs[i].pc || !n) continue;
             mod = mod_of(g_pcs[i].pc);
-            if (mod < 0) at += (size_t)snprintf(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)n);
+            if (mod < 0) {
+                /* (ART's code compiled ahead of time by its file and offset in it, its JIT's by the name of its memory.) */
+                char named[160];
+                u64 off = 0;
+                if (mg_mmap_named_at((const void *)g_pcs[i].pc, named, sizeof(named), &off))
+                    at += (size_t)snprintf(file + at, cap - at, "run %s 0x%llx %u\n", named, (unsigned long long)off, (unsigned)n);
+                else at += (size_t)snprintf(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)n);
+            }
             else at += (size_t)snprintf(file + at, cap - at, "run %s 0x%x %u\n", g_mods[mod].name, (unsigned)(g_pcs[i].pc - g_mods[mod].base), (unsigned)n);
         }
+    }
+    for (i = 0; g_pairs && i < DENSE_PAIRS && at + 200 < cap; i++) {
+        const int by = g_pairs[i].n ? mod_of(g_pairs[i].by[0]) : -1, in = by >= 0 ? mod_of(g_pairs[i].pc) : -1;
+        if (in < 0) continue;
+        at += (size_t)snprintf(file + at, cap - at, "under %s", g_mods[by].name);
+        for (k = 0; k < BY; k++) at += (size_t)snprintf(file + at, cap - at, "%s0x%x", k ? "," : " ", (unsigned)(g_pairs[i].by[k] ? g_pairs[i].by[k] - g_mods[by].base : 0));
+        at += (size_t)snprintf(file + at, cap - at, " %s 0x%x %u\n", g_mods[in].name, (unsigned)(g_pairs[i].pc - g_mods[in].base), (unsigned)g_pairs[i].n);
     }
     snprintf(path, sizeof(path), "%s/%s", megler_data_dir(), name);
     if (!mg_file_write_all(path, file, at)) mg_info("cpu: %s could not be written", path);
@@ -1422,6 +1478,13 @@ void mg_cpu_mark(int step)
     files_say(" up to the first frame", &C.files_began);
     faults_say(" up to the first frame", &C.faults_began, C.mark_at[step]);
     memory_calls_say(" up to the first frame", C.memory_began);
+#if defined(__QNXNTO__)
+    {
+        u32 answered = 0, listed = 0;
+        mg_path_known_counts(&answered, &listed);
+        mg_info("cpu: %u questions about paths answered by heart up to the first frame, for %u folders read", (unsigned)answered, (unsigned)listed);
+    }
+#endif
     /*
      * And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line), by the sampler's thread at its
      * next round: they are gone through a region at a time, 30 to 70 ms on the HP Elite x3, which every app's first picture waited for.
@@ -1532,6 +1595,9 @@ void mg_cpu_start(void)
     if (C.dense) {
         g_meth_all = (meth_count *)mg_alloc(sizeof(meth_count) * DENSE_METHODS);
         g_pcs = (struct dense_pc *)mg_alloc(sizeof(struct dense_pc) * DENSE_PCS);
+#if defined(__QNXNTO__)
+        g_pairs = (struct dense_pair *)mg_alloc(sizeof(struct dense_pair) * DENSE_PAIRS);
+#endif
     }
     C.began = mg_time_monotonic_ns();
     C.proc_began = mg_process_cpu_ns();

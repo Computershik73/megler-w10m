@@ -2176,6 +2176,240 @@ static void stat_follows(const char *scratch, bool known)
     free(data);
 }
 
+typedef struct small_reader { mg_file *f; volatile int stop, wrong; } small_reader;
+static MG_HOSTCB void small_reads_on(void *arg)
+{
+    small_reader *s = (small_reader *)arg;
+    u8 b[4];
+    while (!s->stop) if (mg_file_seek(s->f, 0, 0, NULL) != 0 || mg_file_read(s->f, b, 4, NULL) != 4) s->wrong++;
+}
+
+/*
+ * A file read in small pieces while it is written, cut and made longer by another handle, by lot: each read gives what is in it
+ * then, from where the last one ended or where a seek put it. BlackBerry 10's host reads such a file ahead and gives the
+ * pieces out of what it has (host/mg_host_posix.c, ahead_read), and keeps its place itself. Then by a copy of the process.
+ */
+static void small_reads(const char *scratch)
+{
+    enum { MOST = 40000, STEPS = 6000 };
+    char *path = mg_sprintf("%s/small-reads.bin", scratch);
+    u8 *is = (u8 *)malloc(MOST), got[2048];
+    u32 lot = 88675123u, size = 20000, at = 0, i, k, wrong = 0, reads = 0, writes = 0;
+    mg_file *r, *w;
+    const u64 t0 = mg_time_monotonic_ns();
+    say("a file read in small pieces while another handle writes it, %d steps by lot", (int)STEPS);
+    for (i = 0; i < MOST; i++) is[i] = (u8)(i * 7 + (i >> 8));
+    CHECK(mg_file_write_all(path, is, size));
+    r = mg_file_open(path, MG_O_READ, NULL);
+    w = mg_file_open(path, MG_O_READ | MG_O_WRITE, NULL);
+    CHECK(r && w);
+    for (i = 0; r && w && i < STEPS; i++) {
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        k = lot % 32u;
+        if (k < 24) {                                 /* read: 1 to 8 bytes mostly, now and then more than is read ahead for */
+            const u32 n = k < 20 ? 1 + ((lot >> 8) & 7) : k < 23 ? 1 + ((lot >> 8) & 1023) : 1025 + ((lot >> 8) & 1023), left = at < size ? size - at : 0, want = n < left ? n : left;
+            const i64 g = k & 1 ? mg_file_read(r, got, n, NULL) : mg_file_pread(r, got, n, at, NULL);
+            if (g != (i64)want || memcmp(got, is + at, want)) {
+                if (wrong++ < 8) say("  step %u: %u bytes at %u of %u: %d read, %u there%s", i, n, at, size, (int)g, want, g == (i64)want ? ", others" : "");
+            }
+            if (k & 1) at += want;
+            else if (mg_file_seek(r, want, 1, NULL) != (i64)(at + want)) wrong++;
+            else at += want;
+            reads++;
+        } else if (k < 27) {                          /* moved */
+            const u32 to = (lot >> 8) % (size + 100);
+            if ((k == 24 ? mg_file_seek(r, to, 0, NULL) : k == 25 ? mg_file_seek(r, (i64)to - (i64)size, 2, NULL) : mg_file_seek(r, (i64)to - (i64)at, 1, NULL)) != (i64)to) wrong++;
+            at = to;
+        } else if (k < 30) {                          /* written, near where it is read more often than not */
+            u32 where = k == 27 ? (lot >> 8) % size : at < size ? at : size - 1, n = 1 + ((lot >> 24) & 31), m;
+            if (where + n > MOST) n = MOST - where;
+            for (m = 0; m < n; m++) is[where + m] = (u8)(lot >> (m & 15));
+            if (mg_file_pwrite(w, is + where, n, where, NULL) != (i64)n) wrong++;
+            if (where + n > size) size = where + n;
+            writes++;
+        } else if (k == 30) {                         /* longer */
+            const u32 n = (lot >> 8) % 300;
+            if (size + n <= MOST) {
+                if (n && mg_file_pwrite(w, is + size, n, size, NULL) != (i64)n) wrong++;
+                size += n;
+            }
+        } else if (size > 5000) {                     /* cut */
+            size -= (lot >> 8) % 2000;
+            if (!mg_file_truncate(w, size, NULL)) wrong++;
+        }
+    }
+    say("  %u reads, %u writes in %.2f s: %u wrong", reads, writes, (double)(mg_time_monotonic_ns() - t0) / 1e9, wrong);
+    CHECK_INT((int)wrong, 0);
+    /* Written by another process: a copy of this one. */
+    if (r && w && !g_package_selftest && !MG_HOST_WINDOWS) {
+        mg_hproc child = 0;
+        u32 id = 0;
+        char why[200];
+        int code = -1, made;
+        CHECK(mg_file_seek(r, 100, 0, NULL) == 100 && mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, is + 100, 4));
+        made = mg_host_fork(&child, &id, why, sizeof(why));
+        if (made == 0) mg_host_exit_now((mg_file_pwrite(w, "copy", 4, 104, NULL) == 4 ? 7 : 9) << 8);
+        CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+        if (made == 1) mg_hproc_close(child);
+        CHECK(mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, "copy", 4));
+    }
+    /* The process copied while another thread reads of the same handle all the time: what that one holds as it is copied is the copy's to have. */
+    if (r && !g_package_selftest && !MG_HOST_WINDOWS) {
+        small_reader s = { r, 0, 0 };
+        mg_thread *t = mg_thread_start(small_reads_on, &s, 64u * 1024u, "small-reads");
+        int copies = 0;
+        for (i = 0; t && i < 12; i++) {
+            mg_hproc child = 0;
+            u32 id = 0;
+            char why[200];
+            int code = -1;
+            const int made = mg_host_fork(&child, &id, why, sizeof(why));
+            if (made == 0) {
+                bool ok = mg_file_pread(r, got, 4, 50, NULL) == 4 && !memcmp(got, is + 50, 4);
+#if defined(__QNXNTO__)
+                /* (Its place is each process' own there; on Linux the other's thread moves it.) */
+                ok = ok && mg_file_seek(r, 50, 0, NULL) == 50 && mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, is + 50, 4);
+#endif
+                mg_host_exit_now((ok ? 7 : 9) << 8);
+            }
+            if (made != 1) break;
+            if (mg_hproc_ended(child, 10000000000ull, &code) && code == 7 << 8) copies++;
+            mg_hproc_close(child);
+        }
+        s.stop = 1;
+        if (t) mg_thread_join(t);
+        CHECK_INT(copies, 12);
+        CHECK_INT(s.wrong, 0);
+    }
+    if (r) mg_file_close(r);
+    if (w) mg_file_close(w);
+    CHECK(mg_path_remove(path, NULL));
+    free(path);
+    free(is);
+}
+static void test_small_reads(const char *scratch)
+{
+    char *known = mg_sprintf("%s/small-reads", scratch);
+    small_reads(scratch);
+    /* (And in a folder that is known by heart, which is when BlackBerry 10's host knows of what other processes write. One of its own: the
+       storage's tests write into the scratch folder past the layer.) */
+    CHECK(mg_path_mkdirs(known));
+    mg_path_known(known, 60000);
+    small_reads(known);
+    free(known);
+}
+
+/*
+ * Views of files as an app has them: read by eight threads at once from places by lot, each byte the file's; its last page's
+ * rest zero; given no access and access again, in parts; a page of a private one written, the file and the rest as they were;
+ * read by the system, a write out of it, and by a copy of the process.
+ */
+typedef struct view_reader { const u8 *v, *is; u32 size, lot; volatile i32 wrong; } view_reader;
+static MG_HOSTCB void view_reads(void *user)
+{
+    view_reader *r = (view_reader *)user;
+    u32 lot = r->lot, i, k, wrong = 0;
+    for (i = 0; i < 4000; i++) {
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        for (k = 0; k < 40; k += 13) wrong += r->v[(lot + k * 100) % r->size] != r->is[(lot + k * 100) % r->size];
+    }
+    r->wrong = (i32)wrong;
+}
+
+static void test_file_views(const char *scratch)
+{
+    enum { SIZE = 3 * 1024 * 1024 + 5000, THREADS = 8 };
+    char *path = mg_sprintf("%s/views.bin", scratch), *out = mg_sprintf("%s/views-out.bin", scratch);
+    u8 *is = (u8 *)malloc(SIZE), *back;
+    int kind, i;
+    u32 k;
+    const u32 views0 = mg_views_kb();
+    say("views of a file, shared and private, read by %d threads at once", (int)THREADS);
+    for (k = 0; k < SIZE; k++) is[k] = (u8)(k * 31 + (k >> 9) + (k >> 17));
+    CHECK(mg_file_write_all(path, is, SIZE));
+    for (kind = 0; kind < 4; kind++) {
+        /* (At the file's start, and 8 KB and some bytes into it.) */
+        const u32 from = kind & 2 ? 8192 + 100 : 0, size = SIZE - from, page = 4096;
+        mg_file *f = mg_file_open(path, MG_O_READ, NULL), *o;
+        void *base = NULL;
+        size_t mapped = 0, n;
+        u8 *v = f ? (u8 *)(kind & 1 ? mg_file_map_cow(f, from, size, &base, &mapped) : mg_file_map(f, from, size, &base, &mapped)) : NULL, *edge;
+        view_reader r[THREADS];
+        mg_thread *t[THREADS];
+        const u64 t0 = mg_time_monotonic_ns();
+        CHECK(v != NULL);
+        if (f) mg_file_close(f);
+        if (!v) continue;
+        /* Written out of by the system, before anything of it was touched: 200 KB across pieces. */
+        o = mg_file_open(out, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL);
+        CHECK(o && mg_file_write(o, v + 1000000, 200000, NULL) == 200000);
+        if (o) mg_file_close(o);
+        back = mg_file_read_all(out, &n);
+        CHECK(back && n == 200000 && !memcmp(back, is + from + 1000000, n));
+        free(back);
+        for (i = 0; i < THREADS; i++) {
+            memset(&r[i], 0, sizeof(r[i]));
+            r[i].v = v;
+            r[i].is = is + from;
+            r[i].size = size;
+            r[i].lot = 123459876u + (u32)i * 7919u + (u32)kind;
+            t[i] = mg_thread_start(view_reads, &r[i], 64u * 1024u, "view-reads");
+        }
+        for (i = 0; i < THREADS; i++) {
+            if (t[i]) mg_thread_join(t[i]);
+            CHECK_INT(r[i].wrong, 0);
+        }
+        CHECK(!memcmp(v, is + from, size));
+        for (k = size; (from + k) % page; k++) if (v[k]) break;
+        CHECK((from + k) % page == 0);
+        say("  %s from %u: %.0f ms", kind & 1 ? "private," : "shared,", from, (double)(mg_time_monotonic_ns() - t0) / 1e6);
+        /* No access to part of it, and access again; to be read as before. */
+        edge = (u8 *)MG_ALIGN_UP((mg_addr)v + 700000, (mg_addr)page);
+        CHECK(mg_mem_protect(edge, 40 * page, MG_PROT_NONE) && mg_mem_protect(edge, 40 * page, MG_PROT_R) && !memcmp(v, is + from, size));
+        if (kind & 1) {
+            CHECK(mg_mem_protect(edge, 2 * page, MG_PROT_RW));
+            edge[5] ^= 0xFF;
+            edge[page + 7] ^= 0xFF;
+            CHECK(edge[5] == (u8)(is[from + (u32)(edge - v) + 5] ^ 0xFF) && edge[6] == is[from + (u32)(edge - v) + 6]);
+            back = mg_file_read_all(path, &n);
+            CHECK(back && n == SIZE && !memcmp(back, is, SIZE));
+            free(back);
+        }
+        mg_section_unmap(base, mapped);
+    }
+    /* One that is given no access before anything of it was touched, then access to its middle alone; and read by a copy of the process first. */
+    {
+        mg_file *f = mg_file_open(path, MG_O_READ, NULL);
+        void *base = NULL;
+        size_t mapped = 0;
+        u8 *v = f ? (u8 *)mg_file_map_cow(f, 0, SIZE, &base, &mapped) : NULL;
+        CHECK(v != NULL);
+        if (f) mg_file_close(f);
+        if (v) {
+            CHECK(mg_mem_protect(v, mapped, MG_PROT_NONE) && mg_mem_protect(v + 12288, 1024 * 1024, MG_PROT_R));
+            CHECK(!memcmp(v + 12288, is + 12288, 1024 * 1024));
+            CHECK(mg_mem_protect(v, mapped, MG_PROT_R));
+            if (!g_package_selftest && !MG_HOST_WINDOWS) {
+                mg_hproc child = 0;
+                u32 id = 0;
+                char why[200];
+                int code = -1;
+                const int made = mg_host_fork(&child, &id, why, sizeof(why));
+                if (made == 0) mg_host_exit_now((!memcmp(v, is, SIZE) ? 7 : 9) << 8);
+                CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+                if (made == 1) mg_hproc_close(child);
+            }
+            CHECK(!memcmp(v, is, SIZE));
+            mg_section_unmap(base, mapped);
+        }
+    }
+    CHECK_INT((int)mg_views_kb(), (int)views0);
+    CHECK(mg_path_remove(path, NULL) && mg_path_remove(out, NULL));
+    free(path);
+    free(out);
+    free(is);
+}
+
 static void test_stat_follows(const char *scratch)
 {
     stat_follows(scratch, false);
@@ -5470,6 +5704,77 @@ out:
 }
 
 /*
+ * A file Megler's apps share is given from memory as long as it is the same one (mg_java_apps_read): another by its size, its time or its number is
+ * read again, and so is one written in the same second as the one before, at the same size, whose time tells nothing.
+ */
+static void test_apps_read(const char *scratch)
+{
+    char *path = mg_sprintf("%s/apps-read.txt", scratch), *other = mg_sprintf("%s/apps-read.new", scratch);
+    const i64 long_ago = (i64)(mg_time_realtime_ns() / 1000000000ull - 1000) * 1000000000ll;
+    size_t n = 0;
+    u8 *b;
+#define IS(text) (b = mg_java_apps_read(path, &n), n = b && n == strlen(text) && !memcmp(b, text, n), free(b), n != 0)
+    say("files Megler's apps share, given from memory while they are the same");
+    mg_path_remove(path, NULL);
+    CHECK((b = mg_java_apps_read(path, &n)) == NULL);
+    /* Just written, and written again at once at the same size: read each time. */
+    CHECK(mg_file_write_all(path, "one", 3) && IS("one") && IS("one"));
+    CHECK(mg_file_write_all(path, "two", 3) && IS("two"));
+    CHECK(mg_file_write_all(path, "three", 5) && IS("three"));
+    /* An old one is kept; of the same size and another time, it is read again. */
+    CHECK(mg_path_set_times(path, long_ago, long_ago, NULL) && IS("three") && IS("three"));
+    CHECK(mg_file_write_all(path, "THREE", 5) && mg_path_set_times(path, long_ago + 1000000000ll, long_ago + 1000000000ll, NULL) && IS("THREE"));
+    /* Another file by that name, a second and more older. */
+    CHECK(mg_file_write_all(other, "FOUR!", 5) && mg_path_set_times(other, long_ago, long_ago, NULL) && mg_path_rename(other, path, NULL) && IS("FOUR!"));
+    CHECK(mg_path_remove(path, NULL) && (b = mg_java_apps_read(path, &n)) == NULL);
+#undef IS
+    free(path);
+    free(other);
+}
+
+/*
+ * A write into a page the app made read-only is the app's: the fault is not repaired (mg_mmap_fix_fault), so that its handler hears of
+ * it, as on Linux. A host that cannot say a page's access (every one but Windows) gave the page its access and let the
+ * write go on. The pages beside it are repaired as before; and so is it once the app may write it, or has mapped it anew.
+ */
+extern bool mg_mmap_fix_fault(mg_addr address, bool write, bool exec, mg_addr pc);
+static void test_mmap_read_only(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    enum { READ = 1, WRITE = 2, PRIVATE = 0x02, FIXED = 0x10, ANON = 0x20, PAGE = 4096, PAGES = 48 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    u8 *p;
+    int i;
+    say("mmap: a write into a page the app made read-only is the app's to hear of");
+    CHECK(mmap_ && munmap_ && mprotect_);
+    if (!mmap_ || !munmap_ || !mprotect_) return;
+    p = (u8 *)mmap_(NULL, PAGES * PAGE, READ | WRITE, PRIVATE | ANON, -1, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    for (i = 0; i < PAGES; i++) p[i * PAGE] = (u8)(i + 1);
+#define REPAIRED(k) mg_mmap_fix_fault((mg_addr)p + (k) * PAGE + 8, true, false, 0)
+    CHECK(REPAIRED(3));
+    /* Pages 10 to 29 read-only, 15 to 19 of them written again. */
+    CHECK(mprotect_(p + 10 * PAGE, 20 * PAGE, READ) == 0 && mprotect_(p + 15 * PAGE, 5 * PAGE, READ | WRITE) == 0);
+    CHECK(REPAIRED(9) && !REPAIRED(10) && !REPAIRED(14) && REPAIRED(15) && REPAIRED(19) && !REPAIRED(20) && !REPAIRED(29) && REPAIRED(30));
+    for (i = 0; i < PAGES; i++) CHECK(p[i * PAGE] == (u8)(i + 1));
+    p[17 * PAGE] = 99;
+    CHECK(p[17 * PAGE] == 99);
+    /* One of them mapped anew, to be written; one mapped anew to be read; the rest writable again. */
+    CHECK(mmap_(p + 25 * PAGE, PAGE, READ | WRITE, PRIVATE | ANON | FIXED, -1, 0) == p + 25 * PAGE && REPAIRED(25) && !REPAIRED(24) && !REPAIRED(26) && p[25 * PAGE] == 0);
+    CHECK(mmap_(p + 40 * PAGE, PAGE, READ, PRIVATE | ANON | FIXED, -1, 0) == p + 40 * PAGE && !REPAIRED(40) && REPAIRED(41) && p[40 * PAGE] == 0);
+    CHECK(mprotect_(p, PAGES * PAGE, READ | WRITE) == 0);
+    for (i = 0; i < PAGES; i++) if (!REPAIRED(i)) break;
+    CHECK_INT(i, PAGES);
+#undef REPAIRED
+    CHECK(munmap_(p, PAGES * PAGE) == 0);
+}
+
+/*
  * A writable shared mapping of a file the Java runtime's code makes -- dex2oat's of the app's DEX in its vdex, and of its swap
  * file -- is a view of the file (bionic/mg_libc_mem.c; the tests' mg_mmap_set_shared_views_any for any code): none of it a
  * copy among the app's mappings (mg_mmap_usage) or, where the host says it, the process's own memory; what is written into
@@ -5524,11 +5829,21 @@ static void test_mmap_shared_view(const char *scratch)
         CHECK(same);
         c = mg_mem_committed(p, 2 * CHUNK);
         CHECK(c == -1 || c == 0);
-        /* Written into: the file's at once, through the descriptor. */
+        /* Written into: the file's at once, through the descriptor; on QNX once the app says so (msync). */
         memcpy(p + 10, "viewed", 6);
+#if defined(__QNXNTO__)
+        {
+            int (*msync_)(void *, size_t, int) = (int (*)(void *, size_t, int))mg_bionic_find("msync");
+            CHECK(msync_ && msync_(p, PAGE, 4) == 0);
+        }
+#endif
         CHECK(pread_(fd, back, 6, CHUNK + 10) == 6 && !memcmp(back, "viewed", 6));
-        /* Written through the descriptor: in the view. */
-        CHECK(pwrite_(fd, "fd-way", 6, CHUNK + PAGE + 3) == 6 && !memcmp(p + PAGE + 3, "fd-way", 6));
+        /* Written through the descriptor: in the view (not on QNX, where a view's page is what the file was as it was first touched). */
+        CHECK(pwrite_(fd, "fd-way", 6, CHUNK + PAGE + 3) == 6);
+#if defined(__QNXNTO__)
+        memcpy(p + PAGE + 3, "fd-way", 6);
+#endif
+        CHECK(!memcmp(p + PAGE + 3, "fd-way", 6));
         /* Read-only and writable again, as dex2oat makes its DEX's view. */
         CHECK(mprotect_(p, 2 * CHUNK, READ) == 0 && p[10] == 'v');
         CHECK(mprotect_(p, 2 * CHUNK, READ | WRITE) == 0);
@@ -20306,6 +20621,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host_fork", test_host_fork());
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
+    GROUP("small_reads", test_small_reads(scratch));
+    GROUP("apps_read", test_apps_read(scratch));
+    GROUP("file_views", test_file_views(scratch));
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());
@@ -20374,6 +20692,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_cow_runs", test_mmap_cow_runs(scratch));
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
+    GROUP("mmap_read_only", test_mmap_read_only());
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("time_clocks", test_time_monotonic_and_clocks());
     GROUP("mmap_none_shm", test_mmap_none_shm());
