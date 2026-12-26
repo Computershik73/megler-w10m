@@ -930,6 +930,9 @@ typedef struct sig_args {
     void *ctx;
 } sig_args;
 
+/* The context the calling thread's interruption interrupted, while the function it was sent to runs (mg_thread_interrupted_regs). */
+static MG_THREAD_LOCAL ucontext_t *t_interrupted_ctx;
+
 static void interrupt_body(void *p)
 {
     sig_args *a = (sig_args *)p;
@@ -938,10 +941,27 @@ static void interrupt_body(void *p)
         /* (The patcher's word for a register: the thread may have been in the middle of a piece of island that keeps one
            there, and what runs here may use the word too.) */
         mg_addr scratch = g_guest_scratch;
+        ucontext_t *was = t_interrupted_ctx;
         mg_atomic_add(&g_interrupts_done, 1);
+        t_interrupted_ctx = uc;
         g_interrupt_fn();
+        t_interrupted_ctx = was;
         g_guest_scratch = scratch;
     }
+}
+
+bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
+{
+    const ucontext_t *uc = t_interrupted_ctx;
+    int i;
+    if (!uc || !uc->uc_mcontext) return false;
+    for (i = 0; i < 13; i++) regs[i] = (mg_addr)uc->uc_mcontext->__ss.__r[i];
+    regs[13] = (mg_addr)uc->uc_mcontext->__ss.__sp;
+    regs[14] = (mg_addr)uc->uc_mcontext->__ss.__lr;
+    regs[15] = (mg_addr)uc->uc_mcontext->__ss.__pc;
+    *flags = (u32)uc->uc_mcontext->__ss.__cpsr;
+    if (*flags & 0x20u) regs[15] |= 1u;
+    return true;
 }
 
 static void on_interrupt(int sig, siginfo_t *si, void *ctx)
@@ -3502,6 +3522,111 @@ bool mg_host_module_dump(const char *name, const char *path, mg_addr *base, size
     (void)name; (void)path; (void)base; (void)size;
     return false;
 }
+
+/*
+ * The app's processes as copies of this one (mg_host.h): not on iOS, where an app's processes stay scopes of this one, as
+ * before fork came to the core -- mg_host_fork refuses, saying so, and the core keeps them here. Shared memory and the
+ * processes' wake counters work within this process alone; the write watch is Windows' (nothing here).
+ */
+bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
+{
+    (void)dir;
+    (void)shared_dir;
+    snprintf(out, size, "no copy of the process is made on iOS: its processes are scopes of this one");
+    return false;
+}
+
+void *mg_shared_alloc(size_t size)
+{
+    void *p = mm(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+static volatile i32 *g_proc_words;
+static int g_proc_nwords;
+
+bool mg_proc_events_make(int n)
+{
+    if (g_proc_words) return n <= g_proc_nwords;
+    g_proc_words = (volatile i32 *)mg_shared_alloc((size_t)n * sizeof(i32));
+    if (!g_proc_words) return false;
+    g_proc_nwords = n;
+    return true;
+}
+
+u32 mg_proc_event_seq(int i) { return g_proc_words && i >= 0 && i < g_proc_nwords ? (u32)g_proc_words[i] : 0; }
+
+void mg_proc_event_set(int i)
+{
+    if (!g_proc_words || i < 0 || i >= g_proc_nwords) return;
+    mg_atomic_add(&g_proc_words[i], 1);
+    mg_futex_wake(&g_proc_words[i], true);
+}
+
+bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
+{
+    if (!g_proc_words || i < 0 || i >= g_proc_nwords) {
+        mg_sleep_ns(timeout_ns);
+        return false;
+    }
+    if ((u32)g_proc_words[i] != seq) return true;
+    mg_futex_wait(&g_proc_words[i], (i32)seq, timeout_ns ? timeout_ns : 1);
+    return (u32)g_proc_words[i] != seq;
+}
+
+int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
+{
+    (void)child;
+    (void)host_id;
+    snprintf(why, size, "iOS: an app's process is not copied here, its processes are scopes of this one");
+    return -1;
+}
+
+void mg_host_fork_started(void) {}
+mg_hproc mg_host_parent(void) { return 0; }
+u32 mg_host_pid(void) { return (u32)getpid(); }
+
+bool mg_hproc_read(mg_hproc p, mg_addr at, void *buf, size_t n)
+{
+    (void)p; (void)at; (void)buf; (void)n;
+    return false;
+}
+
+bool mg_hproc_write(mg_hproc p, mg_addr at, const void *buf, size_t n)
+{
+    (void)p; (void)at; (void)buf; (void)n;
+    return false;
+}
+
+bool mg_hproc_ended(mg_hproc p, u64 timeout_ns, int *status)
+{
+    (void)p;
+    mg_sleep_ns(timeout_ns);
+    if (status) *status = 0;
+    return false;
+}
+
+bool mg_hproc_kill(mg_hproc p, int status)
+{
+    (void)p;
+    (void)status;
+    return false;
+}
+
+void mg_hproc_close(mg_hproc p) { (void)p; }
+mg_hproc mg_hproc_open(u32 host_id) { (void)host_id; return 0; }
+
+void mg_host_exit_now(int status)
+{
+    if ((status & 0x7f) == 0) _exit((status >> 8) & 0xff);
+    signal(status & 0x7f, SIG_DFL);
+    kill(getpid(), status & 0x7f);
+    _exit(128 + (status & 0x7f));
+}
+
+void mg_file_set_inherit(mg_file *f, bool on) { (void)f; (void)on; }
+void mg_section_set_inherit(mg_section *s, bool on) { (void)s; (void)on; }
+void mg_mem_watch_open(void *p, size_t size) { (void)p; (void)size; }
 
 bool mg_host_probe_breakpoints(char *out, size_t size)
 {
