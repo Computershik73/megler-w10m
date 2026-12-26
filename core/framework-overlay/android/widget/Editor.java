@@ -197,6 +197,18 @@ public class Editor {
     private static final int FLAG_MISSPELLED_OR_GRAMMAR_ERROR =
             SuggestionSpan.FLAG_MISSPELLED | SuggestionSpan.FLAG_GRAMMAR_ERROR;
 
+    private interface MagnifierHandleTrigger {
+        int INSERTION = 0;
+        int SELECTION_START = 1;
+        int SELECTION_END = 2;
+    }
+
+    interface TextActionMode {
+        int SELECTION = 0;
+        int INSERTION = 1;
+        int TEXT_LINK = 2;
+    }
+
     // Default content insertion handler.
     private final TextViewOnReceiveContentListener mDefaultOnReceiveContentListener =
             new TextViewOnReceiveContentListener();
@@ -508,7 +520,7 @@ public class Editor {
             // be measured at the time of Editor instance being created.
             final Magnifier.Builder builder = mNewMagnifierEnabled
                     ? createBuilderWithInlineMagnifierDefaults()
-                    : Magnifier.createBuilderWithOldMagnifierDefaults(mTextView);
+                    : new Magnifier.Builder(mTextView);
             mMagnifierAnimator = new MagnifierMotionAnimator(builder.build());
         }
         return mMagnifierAnimator;
@@ -546,9 +558,7 @@ public class Editor {
         final int height = (int)(sourceHeight * zoom);
         final int width = (int)(aspectRatio * Math.max(sourceHeight, mMinLineHeightForMagnifier));
 
-        params.setFishEyeStyle()
-                .setSize(width, height)
-                .setSourceSize(width, sourceHeight)
+        params.setSize(width, height)
                 .setElevation(0)
                 .setInitialZoom(zoom)
                 .setClippingEnabled(false);
@@ -722,30 +732,11 @@ public class Editor {
         unregisterOnBackInvokedCallback();
     }
 
+    // Megler: Back is a key here, which the text view hears before the app does (TextView.onKeyPreIme).
     private void unregisterOnBackInvokedCallback() {
-        if (!mBackCallbackRegistered) {
-            return;
-        }
-        ViewRootImpl viewRootImpl = getTextView().getViewRootImpl();
-        if (viewRootImpl != null
-                && viewRootImpl.getOnBackInvokedDispatcher().isOnBackInvokedCallbackEnabled()) {
-            viewRootImpl.getOnBackInvokedDispatcher()
-                    .unregisterOnBackInvokedCallback(mBackCallback);
-            mBackCallbackRegistered = false;
-        }
     }
 
     private void registerOnBackInvokedCallback() {
-        if (mBackCallbackRegistered) {
-            return;
-        }
-        ViewRootImpl viewRootImpl = mTextView.getViewRootImpl();
-        if (viewRootImpl != null
-                && viewRootImpl.getOnBackInvokedDispatcher().isOnBackInvokedCallbackEnabled()) {
-            viewRootImpl.getOnBackInvokedDispatcher().registerOnBackInvokedCallback(
-                    OnBackInvokedDispatcher.PRIORITY_DEFAULT, mBackCallback);
-            mBackCallbackRegistered = true;
-        }
     }
 
     private void discardTextDisplayLists() {
@@ -5466,8 +5457,6 @@ public class Editor {
                     mDrawCursorOnMagnifier =
                             showPosInView.x < lineLeft - CURSOR_START_FLOAT_DISTANCE_PX
                             || showPosInView.x > lineRight + CURSOR_START_FLOAT_DISTANCE_PX;
-                    mMagnifierAnimator.mMagnifier.setDrawCursor(
-                            mDrawCursorOnMagnifier, mDrawableForCursor);
                     boolean cursorVisible = mCursorVisible;
                     // Updates cursor visibility, so that the real cursor and the float cursor on
                     // magnifier surface won't appear at the same time.
@@ -5484,7 +5473,6 @@ public class Editor {
                     if (lineHeight < mMinLineHeightForMagnifier) {
                         zoom = zoom * mMinLineHeightForMagnifier / lineHeight;
                     }
-                    mMagnifierAnimator.mMagnifier.updateSourceFactors(lineHeight, zoom);
                     mMagnifierAnimator.mMagnifier.show(showPosInView.x, showPosInView.y);
                 } else {
                     mMagnifierAnimator.show(showPosInView.x, showPosInView.y);
@@ -7103,8 +7091,6 @@ public class Editor {
         private static final int FADE_OUT_DURATION = 400;
 
         public CorrectionHighlighter() {
-            mPaint.setCompatibilityScaling(
-                    mTextView.getResources().getCompatibilityInfo().applicationScale);
             mPaint.setStyle(Paint.Style.FILL);
         }
 

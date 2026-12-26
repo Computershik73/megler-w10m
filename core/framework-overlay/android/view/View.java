@@ -668,7 +668,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         onWindowVisibilityChanged(GONE);
         if (isShown()) onVisibilityAggregated(false);
         onDetachedFromWindow();
-        mAnimation = null;                          /* (as Android's onDetachedFromWindowInternal: its listener hears nothing) */
+        onDetachedFromWindowInternal();
         if (mOnAttach != null) for (OnAttachStateChangeListener l : new ArrayList<>(mOnAttach)) l.onViewDetachedFromWindow(this);
         if (mRoot != null) mRoot.meglerFocusGone(this);
         mRoot = null;
@@ -683,6 +683,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     boolean mMeglerAttaching;               /* (a group's children do it for themselves as each is attached) */
     protected void onDetachedFromWindow() {}
+    /** What a class of the platform's does as its view goes, whatever an app's class over it does in onDetachedFromWindow. */
+    protected void onDetachedFromWindowInternal() {
+        mAnimation = null;                  /* (its listener hears nothing) */
+    }
     /* (The scroll bars show for a moment as the view comes, longer than after a scroll.) */
     protected void onWindowVisibilityChanged(int v) { if (v == VISIBLE && mEdges != null) awakenScrollBars(mEdges.delay * 4, true); }
     public int getWindowVisibility() { return mRoot != null ? VISIBLE : GONE; }
@@ -3428,7 +3432,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected void damageInParent() { invalidateParent(); }
     public void debug() {}
     protected void debug(int p0) {}
-    public boolean dispatchActivityResult(java.lang.String p0, int p1, int p2, android.content.Intent p3) { return false; }
+    /** The result of an activity this view started (startActivityForResult), if it is the view of that name. */
+    public boolean dispatchActivityResult(java.lang.String who, int request, int result, android.content.Intent data) {
+        if (mStartActivityRequestWho == null || !mStartActivityRequestWho.equals(who)) return false;
+        onActivityResult(request, result, data);
+        mStartActivityRequestWho = null;
+        return true;
+    }
+    private String mStartActivityRequestWho;
     public void dispatchCreateViewTranslationRequest(java.util.Map p0, int[] p1, android.view.translation.TranslationCapability p2, java.util.List p3) {}
     public void dispatchDisplayHint(int hint) { onDisplayHint(hint); }
     protected boolean dispatchGenericFocusedEvent(android.view.MotionEvent p0) { return false; }
@@ -3677,7 +3688,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setUsageHint(int p0) {}
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) { meglerFill = megler.Fill.put(meglerFill, "ViewTranslationCallback", p0); }
     public boolean shouldTrackHandwritingArea() { return false; }
-    public void startActivityForResult(android.content.Intent p0, int p1) {}
+    public void startActivityForResult(android.content.Intent i, int request) {
+        mStartActivityRequestWho = "@android:view:" + System.identityHashCode(this);
+        getContext().startActivityForResult(mStartActivityRequestWho, i, request, null);
+    }
     public boolean startMovingTask(float p0, float p1) { return false; }
     public boolean toGlobalMotionEvent(MotionEvent e) { if (mRoot == null) return false; final Matrix m = new Matrix(); transformMatrixToGlobal(m); e.transform(m); return true; }
     public boolean toLocalMotionEvent(MotionEvent e) { if (mRoot == null) return false; final Matrix m = new Matrix(); transformMatrixToLocal(m); e.transform(m); return true; }

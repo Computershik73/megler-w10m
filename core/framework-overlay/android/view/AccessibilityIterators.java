@@ -16,7 +16,6 @@
 
 package android.view;
 
-import android.content.res.Configuration;
 import android.os.Build;
 
 import java.text.BreakIterator;
@@ -67,8 +66,7 @@ public final class AccessibilityIterators {
         }
     }
 
-    static class CharacterTextSegmentIterator extends AbstractTextSegmentIterator
-            implements ViewRootImpl.ConfigChangedCallback {
+    static class CharacterTextSegmentIterator extends AbstractTextSegmentIterator {
         private static CharacterTextSegmentIterator sInstance;
 
         private Locale mLocale;
@@ -85,7 +83,6 @@ public final class AccessibilityIterators {
         private CharacterTextSegmentIterator(Locale locale) {
             mLocale = locale;
             onLocaleChanged(locale);
-            ViewRootImpl.addConfigCallback(this);
         }
 
         @Override
@@ -146,17 +143,7 @@ public final class AccessibilityIterators {
             return getRange(start, end);
         }
 
-        @Override
-        public void onConfigurationChanged(Configuration globalConfig) {
-            final Locale locale = globalConfig.getLocales().get(0);
-            if (locale == null) {
-                return;
-            }
-            if (!mLocale.equals(locale)) {
-                mLocale = locale;
-                onLocaleChanged(locale);
-            }
-        }
+        /* Megler: the language it was made with is the one the process keeps (Android hears of a new one from ViewRootImpl). */
 
         protected void onLocaleChanged(Locale locale) {
             mImpl = BreakIterator.getCharacterInstance(locale);

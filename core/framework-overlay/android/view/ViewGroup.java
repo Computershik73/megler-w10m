@@ -1841,7 +1841,11 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public android.graphics.Bitmap createSnapshot(android.view.ViewDebug.CanvasProvider p0, boolean p1) { return null; }
     protected void debug(int p0) {}
     protected void destroyHardwareResources() {}
-    public boolean dispatchActivityResult(java.lang.String p0, int p1, int p2, android.content.Intent p3) { return false; }
+    public boolean dispatchActivityResult(java.lang.String who, int request, int result, android.content.Intent data) {
+        if (super.dispatchActivityResult(who, request, result, data)) return true;
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].dispatchActivityResult(who, request, result, data)) return true;
+        return false;
+    }
     public void dispatchCreateViewTranslationRequest(java.util.Map p0, int[] p1, android.view.translation.TranslationCapability p2, java.util.List p3) {}
     public void dispatchDisplayHint(int hint) { super.dispatchDisplayHint(hint); for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchDisplayHint(hint); }
     protected boolean dispatchGenericFocusedEvent(android.view.MotionEvent p0) { return false; }

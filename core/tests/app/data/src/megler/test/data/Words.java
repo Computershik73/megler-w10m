@@ -251,6 +251,7 @@ final class Words {
             setText(text);
             room = new Room(c);
             room.addView(this, new FrameLayout.LayoutParams(400, 60));
+            room.setLayoutParams(new android.view.WindowManager.LayoutParams());      /* (a window of its own, so far as the text can tell: only there it is chosen by the finger) */
             laid(room, 400, 60);
         }
         /* The middle of a letter; and a finger or a mouse there. */

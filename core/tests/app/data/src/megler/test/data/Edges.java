@@ -311,9 +311,11 @@ final class Edges {
         made.setGravity(android.view.Gravity.CENTER_HORIZONTAL);
         made.setText("ab");
         laid(made, 100, 20);
-        final float wider = made.getLayout().getLineLeft(0);
+        made.onPreDraw();       /* (as before a frame: it is scrolled to where its text is, on a line without an end) */
+        final float wider = made.getLayout().getLineLeft(0) - made.getScrollX();
         laid(made, 60, 20);
-        is(bad, "a short one in the middle of a view made narrower", String.valueOf(wider - 20), String.valueOf(made.getLayout().getLineLeft(0)));
+        made.onPreDraw();
+        is(bad, "a short one in the middle of a view made narrower", "44.0 24.0", wider + " " + (made.getLayout().getLineLeft(0) - made.getScrollX()));
         return bad.toString();
     }
 

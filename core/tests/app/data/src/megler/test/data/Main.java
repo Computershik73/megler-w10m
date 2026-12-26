@@ -20048,6 +20048,7 @@ public class Main extends Activity {
         step("text-moves", () -> (detail = TextMoves.all(this)).isEmpty());
         step("focus-rules", () -> (detail = Focus.all(this)).isEmpty());
         step("text-lines", () -> (detail = TextLines.all(this)).isEmpty());
+        step("text-directions", () -> (detail = Directions.all(this)).isEmpty());
         step("text-scrolls", () -> (detail = TextScrolls.all(this)).isEmpty());
         step("text-fields", () -> (detail = Fields.all(this)).isEmpty());
         step("ripple-drawn", () -> (detail = Presses.drawn(this)).isEmpty());

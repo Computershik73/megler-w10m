@@ -1066,14 +1066,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         setTextInternal("");
 
         final Resources res = getResources();
-        final CompatibilityInfo compat = res.getCompatibilityInfo();
 
         mTextPaint = new TextPaint(Paint.ANTI_ALIAS_FLAG);
         mTextPaint.density = res.getDisplayMetrics().density;
-        mTextPaint.setCompatibilityScaling(compat.applicationScale);
 
         mHighlightPaint = new Paint(Paint.ANTI_ALIAS_FLAG);
-        mHighlightPaint.setCompatibilityScaling(compat.applicationScale);
 
         mMovement = getDefaultMovementMethod();
 
@@ -2426,17 +2423,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
      * @attr ref android.R.styleable#TextView_text
      */
     public CharSequence getText() {
-        if (mUseTextPaddingForUiTranslation) {
-            ViewTranslationCallback callback = getViewTranslationCallback();
-            if (callback != null && callback instanceof TextViewTranslationCallback) {
-                TextViewTranslationCallback defaultCallback =
-                        (TextViewTranslationCallback) callback;
-                if (defaultCallback.isTextPaddingEnabled()
-                        && defaultCallback.isShowingTranslation()) {
-                    return defaultCallback.getPaddedText(mText, mTransformed);
-                }
-            }
-        }
         return mText;
     }
 
@@ -4523,7 +4509,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (size != mTextPaint.getTextSize()) {
             mTextPaint.setTextSize(size);
 
-            maybeRecalculateLineHeight();
             if (shouldRequestLayout && mLayout != null) {
                 // Do not auto-size right after setting the text size.
                 mNeedsAutoSizeText = false;
@@ -7642,21 +7627,15 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             }
         }
 
-        ViewRootImpl viewRootImpl = getViewRootImpl();
-        if (viewRootImpl != null) {
-            long eventTime = SystemClock.uptimeMillis();
-            viewRootImpl.dispatchKeyFromIme(
-                    new KeyEvent(eventTime, eventTime,
-                    KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                    KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE
-                    | KeyEvent.FLAG_EDITOR_ACTION));
-            viewRootImpl.dispatchKeyFromIme(
-                    new KeyEvent(SystemClock.uptimeMillis(), eventTime,
-                    KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0,
-                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0,
-                    KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE
-                    | KeyEvent.FLAG_EDITOR_ACTION));
+        // Megler: the window's own way for a key that the keyboard sends, once the app's turn is over.
+        final megler.ViewRoot window = megler.ViewRoot.of(getRootView());
+        if (window != null) {
+            final long eventTime = SystemClock.uptimeMillis();
+            final int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE | KeyEvent.FLAG_EDITOR_ACTION;
+            window.keyFromIme(new KeyEvent(eventTime, eventTime, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
+            window.keyFromIme(new KeyEvent(eventTime, eventTime, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0,
+                    KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
         }
     }
 
@@ -7892,7 +7871,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     /////////////////////////////////////////////////////////////////////////
 
     private int getBoxHeight(Layout l) {
-        Insets opticalInsets = isLayoutModeOptical(mParent) ? getOpticalInsets() : Insets.NONE;
+        Insets opticalInsets = isLayoutModeOptical(getParent()) ? getOpticalInsets() : Insets.NONE;
         int padding = (l == mHintLayout)
                 ? getCompoundPaddingTop() + getCompoundPaddingBottom()
                 : getExtendedPaddingTop() + getExtendedPaddingBottom();
@@ -8821,7 +8800,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             voffset = getVerticalOffset(true);
         }
 
-        if (isLayoutModeOptical(mParent)) {
+        if (isLayoutModeOptical(getParent())) {
             voffset -= getOpticalInsets().top;
         }
 
@@ -9394,10 +9373,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 outAttrs.initialCapsMode = ic.getCursorCapsMode(getInputType());
                 outAttrs.setInitialSurroundingText(mText);
                 outAttrs.contentMimeTypes = getReceiveContentMimeTypes();
-                if (android.view.inputmethod.Flags.editorinfoHandwritingEnabled()
-                        && isAutoHandwritingEnabled()) {
-                    outAttrs.setStylusHandwritingEnabled(true);
-                }
                 ArrayList<Class<? extends HandwritingGesture>> gestures = new ArrayList<>();
                 gestures.add(SelectGesture.class);
                 gestures.add(SelectRangeGesture.class);
@@ -10872,14 +10847,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         boolean sizeChanged = false;
 
         if (mLayout != null) {
-            // Check if our width changed
-            if (mLayoutParams.width == LayoutParams.WRAP_CONTENT) {
+            // Check if our width changed. (Megler: a view that is in no group, and so has no parameters, is as wide and as high as its text. It ended the app.)
+            if (mLayoutParams == null || mLayoutParams.width == LayoutParams.WRAP_CONTENT) {
                 sizeChanged = true;
                 invalidate();
             }
 
             // Check if our height changed
-            if (mLayoutParams.height == LayoutParams.WRAP_CONTENT) {
+            if (mLayoutParams == null || mLayoutParams.height == LayoutParams.WRAP_CONTENT) {
                 int desiredHeight = getDesiredHeight();
 
                 if (desiredHeight != this.getHeight()) {
@@ -10910,7 +10885,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         // If we have a fixed width, we can just swap in a new text layout
         // if the text height stays the same or if the view height is fixed.
 
-        if ((mLayoutParams.width != LayoutParams.WRAP_CONTENT
+        if (mLayoutParams != null && (mLayoutParams.width != LayoutParams.WRAP_CONTENT
                 || (mMaxWidthMode == mMinWidthMode && mMaxWidth == mMinWidth))
                 && (mHint == null || mHintLayout != null)
                 && (mRight - mLeft - getCompoundPaddingLeft() - getCompoundPaddingRight() > 0)) {
@@ -12030,9 +12005,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             // since the user can trigger autofill manually on not important views.
             final AutofillManager afm = mContext.getSystemService(AutofillManager.class);
             if (afm != null) {
-                if (android.view.autofill.Helper.sVerbose) {
-                    Log.v(LOG_TAG, "notifyAutoFillManagerAfterTextChanged");
-                }
                 afm.notifyValueChanged(TextView.this);
             }
         }
@@ -12865,16 +12837,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
 
     final <T> T getServiceManagerForUser(String packageName, Class<T> managerClazz) {
-        if (mTextOperationUser == null) {
-            return getContext().getSystemService(managerClazz);
-        }
-        try {
-            Context context = getContext().createPackageContextAsUser(
-                    packageName, 0 /* flags */, mTextOperationUser);
-            return context.getSystemService(managerClazz);
-        } catch (PackageManager.NameNotFoundException e) {
-            return null;
-        }
+        return getContext().getSystemService(managerClazz);     /* Megler: there is one user */
     }
 
     /**
@@ -13035,10 +12998,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 try {
                     structure.setTextIdEntry(getResources().getResourceEntryName(mTextId));
                 } catch (Resources.NotFoundException e) {
-                    if (android.view.autofill.Helper.sVerbose) {
-                        Log.v(LOG_TAG, "onProvideAutofillStructure(): cannot set name for text id "
-                                + mTextId + ": " + e.getMessage());
-                    }
+                    /* (as it was: no name) */
                 }
             }
             String[] mimeTypes = getReceiveContentMimeTypes();
@@ -13215,10 +13175,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             try {
                 structure.setHintIdEntry(getResources().getResourceEntryName(mHintId));
             } catch (Resources.NotFoundException e) {
-                if (android.view.autofill.Helper.sVerbose) {
-                    Log.v(LOG_TAG, "onProvideAutofillStructure(): cannot set name for hint id "
-                            + mHintId + ": " + e.getMessage());
-                }
+                /* (as it was: no name) */
             }
         }
         structure.setHint(getHint());
@@ -14555,8 +14512,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                     }
                 };
                 CompletableFuture.supplyAsync(supplier)
-                        .completeOnTimeout(null, 1, TimeUnit.SECONDS)
-                        .thenAccept(consumer);
+                        .thenAccept(consumer);     /* Megler: Android 9's java.util.concurrent has no completeOnTimeout */
                 return true;
             }
         }
@@ -15050,7 +15006,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     /**
      * @hide
      */
-    @Override
     public TextSegmentIterator getIteratorForGranularity(int granularity) {
         switch (granularity) {
             case AccessibilityNodeInfo.MOVEMENT_GRANULARITY_LINE: {
@@ -15072,7 +15027,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 }
             } break;
         }
-        return super.getIteratorForGranularity(granularity);
+        return null;     /* Megler: views have no granularities of their own, with no accessibility service to ask */
     }
 
     /**
@@ -15578,53 +15533,5 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         } else {
             Log.d(LOG_TAG, location + ": " + String.format(msgFormat, msgArgs));
         }
-    }
-
-    /**
-     * Collects a {@link ViewTranslationRequest} which represents the content to be translated in
-     * the view.
-     *
-     * <p>NOTE: When overriding the method, it should not collect a request to translate this
-     * TextView if it is displaying a password.
-     *
-     * @param supportedFormats the supported translation format. The value could be {@link
-     *                         android.view.translation.TranslationSpec#DATA_FORMAT_TEXT}.
-     * @param requestsCollector {@link Consumer} to receiver the {@link ViewTranslationRequest}
-     *                                         which contains the information to be translated.
-     */
-    @Override
-    public void onCreateViewTranslationRequest(int[] supportedFormats,
-            Consumer<ViewTranslationRequest> requestsCollector) {
-        if (supportedFormats == null || supportedFormats.length == 0) {
-            if (false) {
-                Log.w(LOG_TAG, "Do not provide the support translation formats.");
-            }
-            return;
-        }
-        ViewTranslationRequest.Builder requestBuilder =
-                new ViewTranslationRequest.Builder(getAutofillId());
-        // Support Text translation
-        if (ArrayUtils.contains(supportedFormats, TranslationSpec.DATA_FORMAT_TEXT)) {
-            if (mText == null || mText.length() == 0) {
-                if (false) {
-                    Log.w(LOG_TAG, "Cannot create translation request for the empty text.");
-                }
-                return;
-            }
-            boolean isPassword = isAnyPasswordInputType() || hasPasswordTransformationMethod();
-            if (isTextEditable() || isPassword) {
-                Log.w(LOG_TAG, "Cannot create translation request. editable = "
-                        + isTextEditable() + ", isPassword = " + isPassword);
-                return;
-            }
-            // TODO(b/176488462): apply the view's important for translation
-            requestBuilder.setValue(ViewTranslationRequest.ID_TEXT,
-                    TranslationRequestValue.forText(mText));
-            if (!TextUtils.isEmpty(getContentDescription())) {
-                requestBuilder.setValue(ViewTranslationRequest.ID_CONTENT_DESCRIPTION,
-                        TranslationRequestValue.forText(getContentDescription()));
-            }
-        }
-        requestsCollector.accept(requestBuilder.build());
     }
 }

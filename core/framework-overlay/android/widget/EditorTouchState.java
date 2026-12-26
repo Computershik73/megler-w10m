@@ -34,6 +34,13 @@ public class EditorTouchState {
     private float mLastUpX, mLastUpY;
     private long mLastUpMillis;
     private boolean mIsOnHandle;
+    /** The states of a run of taps. */
+    public interface MultiTapStatus {
+        int NONE = 0;
+        int FIRST_TAP = 1;
+        int DOUBLE_TAP = 2;
+        int TRIPLE_CLICK = 3; // Only for mouse input.
+    }
     private int mMultiTapStatus = MultiTapStatus.NONE;
     private boolean mMultiTapInSameArea;
 

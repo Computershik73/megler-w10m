@@ -8081,12 +8081,14 @@ std::shared_ptr<Shaped> shape(const Typeface& face, float size, float spacing, b
     shaped->widths.assign(size_t(count), 0.0f);
     shaped->flags.assign(size_t(count), 0);
     // One run on one line: what would break a line or move to a tab stop is taken out before DirectWrite sees it. A line
-    // feed and the other control characters become a zero width space, a tab a space.
+    // feed and the other control characters become a zero width space, a tab a space. (So does a soft hyphen: within a word it
+    // is nothing, and where a line ends at one the framework draws a hyphen after it. And U+FEFF, with which Android fills
+    // the place of what an ellipsis stands for.)
     std::vector<wchar_t> clean(static_cast<size_t>(count));
     for (int i = 0; i < count; i++) {
         const uint16_t u = text[i];
         if (u == '\n') shaped->flags[size_t(i)] |= unitNewline;
-        clean[size_t(i)] = u == '\t' ? L' ' : (u < 0x20 || (u >= 0x7F && u < 0xA0) || u == 0x2028 || u == 0x2029) ? wchar_t(0x200B) : wchar_t(u);
+        clean[size_t(i)] = u == '\t' ? L' ' : (u < 0x20 || (u >= 0x7F && u < 0xA0) || u == 0xAD || u == 0xFEFF || u == 0x2028 || u == 0x2029) ? wchar_t(0x200B) : wchar_t(u);
     }
     Ref<IDWriteTextLayout> layout;
     HRESULT hr = s.dwrite->CreateTextLayout(clean.data(), UINT32(count), face.format.get(), 0.0f, 0.0f, layout.put());

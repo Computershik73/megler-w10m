@@ -109,7 +109,7 @@ public class ContextWrapper extends Context {
         return b().bindServiceAsUser(p0, p1, p2, p3);
     }
     public boolean canLoadUnsafeResources() { return false; }
-    public boolean canStartActivityForResult() { return false; }
+    public boolean canStartActivityForResult() { return b().canStartActivityForResult(); }
     public int checkCallingOrSelfUriPermission(android.net.Uri p0, int p1) { return 0; }
     public int[] checkCallingOrSelfUriPermissions(java.util.List p0, int p1) { return null; }
     public int[] checkCallingUriPermissions(java.util.List p0, int p1) { return null; }
@@ -210,7 +210,7 @@ public class ContextWrapper extends Context {
     public void startActivityAsUser(android.content.Intent p0, android.os.UserHandle p1) {
         startActivity(p0);
     }
-    public void startActivityForResult(java.lang.String p0, android.content.Intent p1, int p2, android.os.Bundle p3) {}
+    public void startActivityForResult(java.lang.String who, android.content.Intent i, int request, android.os.Bundle o) { b().startActivityForResult(who, i, request, o); }
     public android.content.ComponentName startForegroundServiceAsUser(android.content.Intent p0, android.os.UserHandle p1) {
         return startForegroundService(p0);
     }

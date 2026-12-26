@@ -12,7 +12,8 @@ public final class TextClassificationManager {
     public TextClassificationManager(android.content.Context p0) {}
     TextClassificationManager() { this((android.content.Context) null); }
 
-    public static android.view.textclassifier.TextClassificationConstants getSettings(android.content.Context p0) { return null; }
+    private static final TextClassificationConstants SETTINGS = new TextClassificationConstants();
+    public static android.view.textclassifier.TextClassificationConstants getSettings(android.content.Context p0) { return SETTINGS; }
 
     /** The app's own classifier where it set one, else Android's NO_OP (no system classifier here). */
     public android.view.textclassifier.TextClassifier getTextClassifier() { return custom != null ? custom : TextClassifier.NO_OP; }

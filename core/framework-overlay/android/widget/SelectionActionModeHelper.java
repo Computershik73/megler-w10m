@@ -35,7 +35,6 @@ import android.util.Log;
 import android.view.ActionMode;
 import android.view.ViewConfiguration;
 import android.view.textclassifier.SelectionEvent;
-import android.view.textclassifier.SelectionEvent.InvocationMethod;
 import android.view.textclassifier.TextClassification;
 import android.view.textclassifier.TextClassificationConstants;
 import android.view.textclassifier.TextClassificationContext;

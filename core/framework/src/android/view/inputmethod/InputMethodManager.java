@@ -16,6 +16,8 @@ public final class InputMethodManager {
         View v = megler.InputMethods.focused();
         if (v != null && v.getWindowToken() == token) toggleSoftInput(show, hide);
     }
+    /** Megler: a context for a connection that was made without a view: the one of the view that takes what is typed. */
+    public android.content.Context getFallbackContextFromServedView() { final View v = megler.InputMethods.focused(); return v == null ? null : v.getContext(); }
     public boolean isActive() { return megler.InputMethods.focused() != null; }
     public boolean isActive(View v) { return megler.InputMethods.serves(v); }
     public boolean isAcceptingText() { return megler.InputMethods.accepts(); }
@@ -78,7 +80,8 @@ public final class InputMethodManager {
     public void hideSoftInputFromInputMethod(android.os.IBinder p0, int p1) {}
     public void hideSoftInputFromServerForTest() {}
     public void hideStatusIcon(android.os.IBinder p0) {}
-    public void invalidateInput(android.view.View p0) {}
+    /** The text of the view was set anew (TextView.setText): the keyboard begins again with it, as with restartInput. */
+    public void invalidateInput(android.view.View v) { megler.InputMethods.restart(v); }
     public boolean isConnectionlessStylusHandwritingAvailable() { return false; }
     public boolean isCurrentRootView(android.view.View p0) { return false; }
     public boolean isCursorAnchorInfoEnabled() { return false; }

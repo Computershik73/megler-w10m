@@ -152,9 +152,12 @@ final class Fields {
     }
     /** The words of an error that are shown now, and whether its icon is. */
     private static String shown(EditText f) throws ReflectiveOperationException {
-        java.lang.reflect.Field p = TextView.class.getDeclaredField("mErrorPopup");
+        java.lang.reflect.Field e = TextView.class.getDeclaredField("mEditor");
+        e.setAccessible(true);
+        final Object editor = e.get(f);
+        java.lang.reflect.Field p = editor.getClass().getDeclaredField("mErrorPopup");
         p.setAccessible(true);
-        PopupWindow w = (PopupWindow) p.get(f);
+        PopupWindow w = (PopupWindow) p.get(editor);
         return (w != null && w.isShowing() ? String.valueOf(((TextView) w.getContentView()).getText()) : "nothing") + (f.getCompoundDrawables()[2] != null ? " icon" : "");
     }
     private static void error(StringBuilder bad, EditText f, EditText other, InputConnection keyboard) throws ReflectiveOperationException {

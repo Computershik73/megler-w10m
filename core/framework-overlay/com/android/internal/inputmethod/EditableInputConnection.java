@@ -16,11 +16,6 @@
 
 package com.android.internal.inputmethod;
 
-import static android.view.inputmethod.InputConnectionProto.CURSOR_CAPS_MODE;
-import static android.view.inputmethod.InputConnectionProto.EDITABLE_TEXT;
-import static android.view.inputmethod.InputConnectionProto.SELECTED_TEXT;
-import static android.view.inputmethod.InputConnectionProto.SELECTED_TEXT_END;
-import static android.view.inputmethod.InputConnectionProto.SELECTED_TEXT_START;
 
 import android.graphics.RectF;
 import android.os.Bundle;
@@ -29,13 +24,11 @@ import android.text.Editable;
 import android.text.Selection;
 import android.text.method.KeyListener;
 import android.util.Log;
-import android.util.proto.ProtoOutputStream;
 import android.view.inputmethod.BaseInputConnection;
 import android.view.inputmethod.CompletionInfo;
 import android.view.inputmethod.CorrectionInfo;
 import android.view.inputmethod.DeleteGesture;
 import android.view.inputmethod.DeleteRangeGesture;
-import android.view.inputmethod.DumpableInputConnection;
 import android.view.inputmethod.ExtractedText;
 import android.view.inputmethod.ExtractedTextRequest;
 import android.view.inputmethod.HandwritingGesture;
@@ -60,7 +53,7 @@ import java.util.function.IntConsumer;
  * {@link android.widget.EditText}.
  */
 public final class EditableInputConnection extends BaseInputConnection
-        implements DumpableInputConnection {
+        {
     private static final boolean DEBUG = false;
     private static final String TAG = "EditableInputConnection";
 
@@ -269,7 +262,7 @@ public final class EditableInputConnection extends BaseInputConnection
 
     @Override
     public void requestTextBoundsInfo(
-            RectF bounds, @CallbackExecutor Executor executor,
+            RectF bounds, Executor executor,
             Consumer<TextBoundsInfoResult> consumer) {
         final TextBoundsInfo textBoundsInfo = mTextView.getTextBoundsInfo(bounds);
         final int resultCode;
@@ -295,7 +288,7 @@ public final class EditableInputConnection extends BaseInputConnection
 
     @Override
     public void performHandwritingGesture(
-            HandwritingGesture gesture, @CallbackExecutor Executor executor,
+            HandwritingGesture gesture, Executor executor,
             IntConsumer consumer) {
         int result;
         if (gesture instanceof SelectGesture) {
@@ -327,29 +320,5 @@ public final class EditableInputConnection extends BaseInputConnection
             PreviewableHandwritingGesture gesture,
             CancellationSignal cancellationSignal) {
         return mTextView.previewHandwritingGesture(gesture, cancellationSignal);
-    }
-
-    @Override
-    public void dumpDebug(ProtoOutputStream proto, long fieldId) {
-        final long token = proto.start(fieldId);
-        CharSequence editableText = mTextView.getText();
-        CharSequence selectedText = getSelectedText(0 /* flags */);
-        if (InputConnectionProtoDumper.DUMP_TEXT) {
-            if (editableText != null) {
-                proto.write(EDITABLE_TEXT, editableText.toString());
-            }
-            if (selectedText != null) {
-                proto.write(SELECTED_TEXT, selectedText.toString());
-            }
-        }
-        final Editable content = getEditable();
-        if (content != null) {
-            int start = Selection.getSelectionStart(content);
-            int end = Selection.getSelectionEnd(content);
-            proto.write(SELECTED_TEXT_START, start);
-            proto.write(SELECTED_TEXT_END, end);
-        }
-        proto.write(CURSOR_CAPS_MODE, getCursorCapsMode(0));
-        proto.end(token);
     }
 }

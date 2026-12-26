@@ -788,15 +788,20 @@ int mg_gfx_windows_check_direction(const megler_gfx_host* h, void (*line)(const 
     h->text_bounds(h->user, word, 3, &leftward, nullptr, box);
     snprintf(text, sizeof(text), "  FAIL its ink is from %.2f to %.2f of its %.2f", box[0], box[2], whole);
     check(box[0] > -4 && box[2] < whole + 4 && box[2] - box[0] > whole / 2, text);
-    int dark = 0, far = apart(picture({{word, 3, 40, &leftward}}), picture({{mark, 1, 40, &paint}, {letters, 2, 40 + markWide, &paint}}), &dark);
-    snprintf(text, sizeof(text), "  FAIL the mark at the end of a run from right to left is not at its left end: %d of %d dark pixels far apart", far, dark);
-    check(dark > 100 && far < dark / 8, text);
-    far = apart(picture({{word, 3, 40, &paint}}), picture({{letters, 2, 40, &paint}, {mark, 1, 40 + lettersWide, &paint}}), &dark);
-    snprintf(text, sizeof(text), "  FAIL the mark at the end of a run of a text from left to right is not at its right end: %d of %d dark pixels far apart", far, dark);
-    check(dark > 100 && far < dark / 8, text);
-    far = apart(picture({{open, 1, 40, &leftward}}), picture({{close, 1, 40, &paint}}), &dark);
-    snprintf(text, sizeof(text), "  FAIL a bracket in a run from right to left is not the other one: %d of %d dark pixels far apart", far, dark);
-    check(dark > 30 && far < dark / 8, text);
+    int dark = 0, differ = apart(picture({{word, 3, 40, &leftward}}), picture({{mark, 1, 40, &paint}, {letters, 2, 40 + markWide, &paint}}), &dark);
+    snprintf(text, sizeof(text), "  FAIL the mark at the end of a run from right to left is not at its left end: %d of %d dark pixels far apart", differ, dark);
+    check(dark > 100 && differ < dark / 8, text);
+    differ = apart(picture({{word, 3, 40, &paint}}), picture({{letters, 2, 40, &paint}, {mark, 1, 40 + lettersWide, &paint}}), &dark);
+    snprintf(text, sizeof(text), "  FAIL the mark at the end of a run of a text from left to right is not at its right end: %d of %d dark pixels far apart", differ, dark);
+    check(dark > 100 && differ < dark / 8, text);
+    differ = apart(picture({{open, 1, 40, &leftward}}), picture({{close, 1, 40, &paint}}), &dark);
+    snprintf(text, sizeof(text), "  FAIL a bracket in a run from right to left is not the other one: %d of %d dark pixels far apart", differ, dark);
+    check(dark > 30 && differ < dark / 8, text);
+    static const uint16_t soft[] = {'n', 'o', 0xAD, 'o', 0xFEFF, 'n'}, plain[] = {'n', 'o', 'o', 'n'};
+    const float softWide = h->text_measure(h->user, soft, 6, &paint, nullptr), plainWide = h->text_measure(h->user, plain, 4, &paint, nullptr);
+    differ = apart(picture({{soft, 6, 40, &paint}}), picture({{plain, 4, 40, &paint}}), &dark);
+    snprintf(text, sizeof(text), "  FAIL a soft hyphen or an empty space within a word is seen or takes room: %.2f wide and %.2f without it, %d of %d dark pixels far apart", softWide, plainWide, differ, dark);
+    check(dark > 100 && differ < dark / 8 && std::abs(softWide - plainWide) < 0.6f, text);
     return failed;
 }
 

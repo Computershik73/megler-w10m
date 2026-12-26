@@ -33,8 +33,6 @@ import android.text.SpannableStringBuilder;
 import android.text.Spanned;
 import android.util.Log;
 import android.view.ContentInfo;
-import android.view.ContentInfo.Flags;
-import android.view.ContentInfo.Source;
 import android.view.OnReceiveContentListener;
 import android.view.View;
 import android.view.inputmethod.EditorInfo;

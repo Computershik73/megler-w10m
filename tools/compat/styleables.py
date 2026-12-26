@@ -9,11 +9,16 @@ R$styleable's static initializer, and they were left null. An app that reads a t
 SettingsLib's SettingsDrawerActivity) read the length of null.
 
 This reads framework.dex (and its classes2, classes3), finds android.R$styleable, and walks its <clinit>: each array is
-a new-array, a fill-array-data and a sput-object. It writes core/framework/src/megler/Styleables.java, which holds them
-as text, and gives each `public static int[] NAME;` of R.java's styleable class its array
-(`= megler.Styleables.get("NAME")`), and its index constants the platform's values where they differ (R.java was made
-from another release's signatures: 64 of them did, in the manifest's and app widgets' styleables). With --check it only says what it would change, and whether R.java's index
-constants are the platform's.
+a new-array, a fill-array-data and a sput-object. It writes each `public static int[] NAME` of R.java's styleable class
+with its array, and its index constants with the platform's values where they differ (R.java was made from another
+release's signatures: 64 of them did, in the manifest's and app widgets' styleables). (The arrays were kept as text in a
+class of their own, and read out of it at every app's start: three thousand numbers.) With --check it only says what it
+would change, and whether R.java's index constants are the platform's.
+
+The attributes newer than that platform (R.java has the names of the newest release: TextAppearance_fontVariationSettings,
+View_clipToOutline...) are added after the platform's in each array, in the order of their ids, and their constants say where:
+the platform's own places stay as they are, for apps built with them. An array that platform has not is made of them alone. Their numbers in the newest release's arrays are other
+attributes' in these: a layout's android:clipToOutline was read from a private attribute's place.
 """
 import io
 import os
@@ -23,7 +28,7 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.dirname(os.path.abspath(__file__))))
 R_JAVA = os.path.join(ROOT, 'core', 'framework', 'src', 'android', 'R.java')
-OUT_JAVA = os.path.join(ROOT, 'core', 'framework', 'src', 'megler', 'Styleables.java')
+ARRAY = r'public static int\[\] (\w+)(?: = \{[^}]*\})?;'
 TARGET = 'Landroid/R$styleable;'
 
 
@@ -191,6 +196,24 @@ def platform(boot):
     raise SystemExit('no %s in %s/framework*.dex' % (TARGET, boot))
 
 
+def newer(arrays, constants, names, attrs):
+    """Adds the attributes of R.java's constants that the platform's arrays have not; attrs is {name: id} of the public ones."""
+    known = sorted(arrays, key=len, reverse=True)
+    more = {}
+    for constant in names:
+        if constant in constants:
+            continue
+        array = next((n for n in known if constant.startswith(n + '_')), None)
+        ident = attrs.get(constant[len(array) + 1:]) if array else None
+        if ident is not None and ident not in arrays[array]:
+            more.setdefault(array, []).append((ident, constant))
+    for array, found in more.items():
+        for ident, constant in sorted(found):
+            constants[constant] = len(arrays[array])
+            arrays[array].append(ident)
+    return sum(len(found) for found in more.values())
+
+
 def main():
     args = [a for a in sys.argv[1:] if not a.startswith('--')]
     check = '--check' in sys.argv
@@ -199,72 +222,35 @@ def main():
     src = io.open(R_JAVA, encoding='utf-8', newline='').read()
     crlf = '\r\n' in src
     text = src.replace('\r\n', '\n')
-    start = text.index('    public static final class styleable {')
+    start = text.index('    public static class styleable {')
     end = text.index('\n    }\n', start)
     body = text[start:end]
-    ours = re.findall(r'public static int\[\] (\w+)(?: = megler\.Styleables\.get\("\w+"\))?;', body)
+    ours = re.findall(ARRAY, body)
     ints = dict((n, int(v)) for n, v in re.findall(r'public static final int (\w+) = (-?\d+);', body))
+    at = text.index('    public static final class attr {')
+    attrs = dict((n, int(v, 16)) for n, v in re.findall(r'public static final int (\w+) = (0x[0-9a-f]+);', text[at:text.index('\n    }\n', at)]))
+    had, known = len(arrays), len(constants)
     missing = [n for n in ours if n not in arrays]
+    for n in missing:
+        arrays[n] = []
+    added = newer(arrays, constants, ints, attrs)
     differ = [n for n, v in ints.items() if n in constants and constants[n] != v]
-    print('%s: %d arrays, %d index constants; R.java: %d arrays (%d not in the platform), %d constants (%d differ)'
-          % (where, len(arrays), len(constants), len(ours), len(missing), len(ints), len(differ)))
+    print('%s: %d arrays, %d index constants, %d attributes newer than the platform; R.java: %d arrays (%d not in the platform), %d constants (%d differ)'
+          % (where, had, known, added, len(ours), len(missing), len(ints), len(differ)))
+    print('  arrays newer than the platform: %s' % ', '.join('%s (%d)' % (n, len(arrays[n])) for n in missing))
     for n in differ[:20]:
         print('  differs: %s = %d here, %d in the platform' % (n, ints[n], constants[n]))
     if check:
         return
     # The index constants go with the arrays: where R.java's (of another release) say otherwise, the platform's.
-    # Megler's Styleables.java: the arrays as text, in literals short enough for a class file.
-    lines = []
-    for n in sorted(arrays):
-        lines.append('%s=%s;' % (n, ','.join('%x' % (v & 0xFFFFFFFF) for v in arrays[n])))
-    chunks, cur = [], ''
-    for line in lines:
-        if len(cur) + len(line) > 30000:
-            chunks.append(cur)
-            cur = ''
-        cur += line
-    if cur:
-        chunks.append(cur)
-    out = ['// Generated by tools/compat/styleables.py from the platform\'s framework.dex (android.R$styleable\'s static',
-           '// initializer); do not edit. The arrays of android.R.styleable, as the platform makes them: R.java\'s styleable',
-           '// fields are given theirs from here.',
-           'package megler;', '',
-           'public final class Styleables {',
-           '    private Styleables() {}',
-           '    private static java.util.HashMap<String, int[]> sArrays;',
-           '    private static final String[] DATA = {']
-    for c in chunks:
-        out.append('        "%s",' % c)
-    out += ['    };', '',
-            '    /** The array of that name; an empty one if the platform has none of it. */',
-            '    public static synchronized int[] get(String name) {',
-            '        if (sArrays == null) {',
-            '            sArrays = new java.util.HashMap<>();',
-            '            for (String chunk : DATA)',
-            '                for (String entry : chunk.split(";")) {',
-            '                    int eq = entry.indexOf(\'=\');',
-            '                    if (eq <= 0) continue;',
-            '                    String list = entry.substring(eq + 1);',
-            '                    String[] parts = list.isEmpty() ? new String[0] : list.split(",");',
-            '                    int[] a = new int[parts.length];',
-            '                    for (int i = 0; i < a.length; i++) a[i] = (int) Long.parseLong(parts[i], 16);',
-            '                    sArrays.put(entry.substring(0, eq), a);',
-            '                }',
-            '        }',
-            '        int[] a = sArrays.get(name);',
-            '        return a != null ? a : new int[0];',
-            '    }',
-            '}', '']
-    io.open(OUT_JAVA, 'w', encoding='utf-8', newline='').write('\n'.join(out))
-    new_body = re.sub(r'public static int\[\] (\w+)(?: = megler\.Styleables\.get\("\w+"\))?;',
-                      lambda m: 'public static int[] %s = megler.Styleables.get("%s");' % (m.group(1), m.group(1)), body)
+    new_body = re.sub(ARRAY, lambda m: 'public static int[] %s = {%s};' % (m.group(1), ', '.join('0x%08x' % (v & 0xFFFFFFFF) for v in arrays[m.group(1)])), body)
     new_body = re.sub(r'public static final int (\w+) = (-?\d+);',
                       lambda m: 'public static final int %s = %d;' % (m.group(1), constants.get(m.group(1), int(m.group(2)))), new_body)
     text = text[:start] + new_body + text[end:]
     if crlf:
         text = text.replace('\n', '\r\n')
     io.open(R_JAVA, 'w', encoding='utf-8', newline='').write(text)
-    print('wrote %s (%d arrays in %d literals) and gave R.java\'s %d arrays theirs' % (os.path.relpath(OUT_JAVA, ROOT), len(arrays), len(chunks), len(ours)))
+    print('gave R.java\'s %d arrays theirs: %d attributes' % (len(ours), sum(len(arrays[n]) for n in ours)))
 
 
 if __name__ == '__main__':

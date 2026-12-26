@@ -347,7 +347,7 @@ public final class ResInflate {
             return c;
         }
     }
-    /** The private attributes frameDuration and framesCount in android.R.styleable.AnimatedRotateDrawable (megler.Styleables). */
+    /** The private attributes frameDuration and framesCount in android.R.styleable.AnimatedRotateDrawable (android.R, by tools/compat/styleables.py). */
     private static final int ANIMATED_ROTATE_FRAME_DURATION = 4, ANIMATED_ROTATE_FRAMES_COUNT = 5;
     private static float pct(String s) { if (s == null) return -1; s = s.trim(); try { return s.endsWith("%") ? Float.parseFloat(s.substring(0, s.length() - 1)) / 100f : Float.parseFloat(s); } catch (NumberFormatException e) { return -1; } }
     /**

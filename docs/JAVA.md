@@ -4337,11 +4337,7 @@ and the clip then happen), and drawn again from its record by Direct2D and
 DirectWrite on a PC (`--gfx-replay`); DirectWrite's measures, bounds and
 breaks of the font's digits through the shell's own functions are sane. The
 paragraphs, the clips (`getClipBounds` is never false for them) and the
-lists are as on Android. Where Megler differs from Android on this path, and
-was not found to matter here: `BoringLayout.isBoring` and `make` of API 33
-are signatures alone (Compose then lays every text out as a `StaticLayout`),
-and `isFallbackLineSpacingEnabled` is false (Compose then pads a line by its
-glyphs' ink where it reaches beyond the font's ascent or descent).
+lists are as on Android.
 
 The flag `trace-text` says on the phone where a short run of text goes: the
 framework who is told by `getClipBounds` that nothing is left of the clip
@@ -4463,9 +4459,29 @@ follow it too (docs/ARCHITECTURE.md, "Graphics"). Tested by the screen app
 Written after Android 14's own classes, since the version after 0.1.0.989. The checks are the data app's
 (`core/tests/app/data`, a class for each), on both runtimes.
 
-- **Text.** Lines are measured and broken as Android's (`StaticLayout`); the cursor is scrolled to;
-  a double tap or the mouse chooses words; a long press opens the menu; links are found by
-  Android's patterns; Backspace takes an emoji whole (`megler/Backspace.java`).
+- **Text** (`android/text`, `android/text/method`, `android/graphics/text`): Android's own `Layout`,
+  `StaticLayout`, `DynamicLayout`, `BoringLayout`, `MeasuredParagraph`, `PrecomputedText` and `TextLine`,
+  its key listeners, movement methods and transformations. What they ask native code for on Android is
+  written here in Java: `megler/LineBreaks.java` ends the lines (minikin's two ways: each line as long as
+  it can be, or all of them as even as they can be), `megler/LineWords.java` says where a line may end
+  (ICU's line breaks, with minikin's rules for addresses and e-mail), `android/graphics/text/MeasuredText.java`
+  keeps each character's advance, asked of the shell once a paragraph, `megler/Graphemes.java` tells where a
+  character ends. A line ends within a word at a hyphen or a soft hyphen alone: there are no hyphenation
+  patterns.
+  - *From right to left.* A paragraph goes the way of its first letter that has one (ICU's `Bidi`), and each run of a
+    line is measured and drawn in its own direction: `Paint.PF_RTL` in the packet, `MEGLER_GFX_TEXT_RTL` in
+    `megler_gfx_paint.flags`. `app/Megler/player/GfxHost.cpp` gives it to DirectWrite; a shell that does not
+    know the flag draws the letters right and a mark at a run's end on the wrong side of it.
+  - *Widths* come from the core in 64ths of a pixel (`in_64ths`, `mg_java_gfx.c`), as FreeType's do: a text
+    is as wide whether it is added up from the left, from the right or by pieces. `Paint.measureText` rounds up
+    to whole pixels, as Android's; `Paint.meglerWidth` does not.
+  - *An edit* lays out the paragraphs it is in and no others (`DynamicLayout`).
+- **Text fields**: Android's own `TextView`, `EditText` and `Editor`, and its input connections
+  (`android/view/inputmethod`): selection handles, the floating toolbar with cut, copy, paste, share and what other
+  apps do with a text (`ACTION_PROCESS_TEXT`), suggestions, undo and redo (Ctrl+Z, Ctrl+Y), the cursor dragged
+  by the finger, an error's popup. Taken out of them: the magnifier over a dragged handle, the translation of a screen, handwriting,
+  the system's metrics. Words are chosen by a double tap or the mouse; links are found by Android's patterns; Backspace takes an
+  emoji whole (`megler/Backspace.java`).
 - **What moves by itself.** Scroll bars, fading edges, tooltips, the marquee, the items of a list that
   come one after another, a switch's thumb. All are drawn through the Choreographer, which counts
   a frame for them only while they move.
