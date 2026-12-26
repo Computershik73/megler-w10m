@@ -1159,6 +1159,19 @@ bool mg_mcodec_render(const megler_codec_picture *p, void *bgra, i32 width, i32 
     return true;
 }
 
+bool mg_mcodec_render_rgba(const megler_codec_picture *p, void *rgba, i32 width, i32 height, i32 stride)
+{
+    const bool bgra = p && p->format == MEGLER_CODEC_BGRA;
+    i32 y;
+    if (!bgra && !mg_mcodec_render(p, rgba, width, height, stride)) return false;
+    /* (What the shell reads back from the graphics processor is turned as it is copied; the rest where it lies.) */
+    for (y = 0; y < height && y < p->height; y++) {
+        u8 *d = (u8 *)rgba + (size_t)y * (size_t)stride;
+        mg_java_gfx_swap_opaque(d, bgra ? p->data + (size_t)y * (size_t)p->stride : d, (size_t)(width < p->width ? width : p->width));
+    }
+    return true;
+}
+
 /* ------------------------------------------------------------ natives */
 
 #define CODEC ((mg_mcodec *)(mg_addr)c->args[0].j)

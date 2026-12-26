@@ -83,6 +83,10 @@ bool mg_java_threads_by_name(char *out, size_t cap);
 const mg_jhle *mg_java_sqlite_natives(void);
 /* android.app.NativeActivity and android.view.InputQueue: an app's own activity on top of NativeActivity (mg_java_ndk.c). */
 const mg_jhle *mg_java_ndk_natives(void);
+/* megler.media.ReaderTexture: the pictures of image readers, native code's and Java's (mg_java_images.c). */
+const mg_jhle *mg_java_images_natives(void);
+/* The android.hardware.HardwareBuffer of an AHardwareBuffer, which takes a reference of its own (mg_java_ndk.c); NULL for none. */
+mg_jobj *mg_java_hardware_buffer(void *buffer);
 /* megler.Audio: AudioTrack, MediaPlayer and SoundPool (mg_java_audio.c). */
 const mg_jhle *mg_java_audio_natives(void);
 
@@ -147,6 +151,8 @@ bool mg_mcodec_frame_on_gpu(const mg_mframe *f);
 int mg_mcodec_frame_show(mg_mframe *f, i32 texture_id);
 /* A picture into memory of the core's bitmaps (B, G, R, A, top row first), as much of it as fits. */
 bool mg_mcodec_render(const megler_codec_picture *p, void *bgra, i32 width, i32 height, i32 stride);
+/* The same in Android's order, R, G, B, A. */
+bool mg_mcodec_render_rgba(const megler_codec_picture *p, void *rgba, i32 width, i32 height, i32 stride);
 void mg_mcodec_free_frame(mg_mframe *f);
 void mg_mcodec_flush(mg_mcodec *c);
 /* Whether the codec has failed for good (its AAC decoder could not be made again at a flush): MediaCodec's error state. */

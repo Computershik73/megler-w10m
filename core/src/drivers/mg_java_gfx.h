@@ -95,6 +95,7 @@ bool mg_java_gfx_picture_part(int decoder, const void *data, size_t size, int w,
  * format RGBX_8888), and 255 is meant. One pass over the picture then does what took one here and two there. False: none has.
  */
 void mg_java_gfx_raw_opaque(bool on);
+bool mg_java_gfx_raw_is_opaque(void);
 bool mg_java_gfx_lock_rgba(i64 bm, mg_java_gfx_bitmap *out);
 void mg_java_gfx_unlock_rgba(i64 bm);
 /*

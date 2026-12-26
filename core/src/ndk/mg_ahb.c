@@ -209,6 +209,37 @@ static int g_allocate(const g_desc *d, void **out)
     return 0;
 }
 
+mg_ahb *mg_ahb_new(u32 width, u32 height, u64 usage)
+{
+    g_desc d;
+    void *b = NULL;
+    memset(&d, 0, sizeof(d));
+    d.width = width;
+    d.height = height;
+    d.layers = 1;
+    d.format = F_R8G8B8A8;
+    d.usage = usage & ~(u64)(U_PROTECTED | U_GPU_CUBE_MAP | U_GPU_DATA_BUFFER);
+    return g_allocate(&d, &b) == 0 ? (mg_ahb *)b : NULL;
+}
+
+u8 *mg_ahb_pixels(mg_ahb *b)
+{
+    u8 *p;
+    mg_lock_acquire(&b->lock);
+    if (!b->pixels) b->pixels = (u8 *)calloc((size_t)b->width * b->height, b->bpp);
+    p = b->pixels;
+    mg_lock_release(&b->lock);
+    return p;
+}
+
+void mg_ahb_written(mg_ahb *b)
+{
+    mg_lock_acquire(&b->lock);
+    b->cpu_newer = true;
+    if (b->texture && mg_egl_ahb_upload(b)) b->cpu_newer = false;
+    mg_lock_release(&b->lock);
+}
+
 static int g_is_supported(const g_desc *d) { return supported(d) ? 1 : 0; }
 
 static void g_describe(const void *buffer, g_desc *out)

@@ -64,6 +64,14 @@ mg_ahb *mg_ahb_of(const void *ahardwarebuffer);
  */
 void mg_ahb_hold(mg_ahb *b);
 void mg_ahb_let_go(mg_ahb *b);
+/*
+ * A buffer of the layer's own making, a reference of the caller's: R, G, B, A, width * 4 bytes a row (an image reader's
+ * picture, ndk/mg_image_reader.c). Its pixels, to be written by who no one else shares the buffer with then; and written:
+ * they go to its texture, if there is one. NULL where there is no memory.
+ */
+mg_ahb *mg_ahb_new(u32 width, u32 height, u64 usage);
+u8 *mg_ahb_pixels(mg_ahb *b);
+void mg_ahb_written(mg_ahb *b);
 /* What OpenGL ES calls its pixels, for glTexImage2D and glReadPixels; false for a format no texture is made of (BLOB). */
 bool mg_ahb_gl_format(const mg_ahb *b, u32 *format, u32 *type);
 

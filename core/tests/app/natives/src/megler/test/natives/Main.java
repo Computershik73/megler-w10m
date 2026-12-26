@@ -395,6 +395,14 @@ public class Main extends Activity {
             hb.close();
             return ok && hb.isClosed() && Bitmap.wrapHardwareBuffer(hb, null) == null;
         });
+        // Native code's image reader (libmediandk's AImageReader), as Chromium has one for each video of a page: drawn on by
+        // native code through its window and by Java through its Surface (ANativeWindow_toSurface), its pictures taken (jni/images.c).
+        step("image-reader", () -> {
+            detail = Images.reader();
+            return ("made=0 again=0 refused=-10004,-10004 about=8x4,23,2 window=1 none=-30001,1,-1"
+                    + "; drawn=0 told=1,1 taken=0,-1 6x2 0,0,6,2 format=23 planes=3 timed=1 buffer=6x2,1 ff0000ff ff00ff00 yuv=52,90,5a,f0"
+                    + "; surface=1 told=4 first=ffff0000 newest=ff604020 third=-30002; quiet=4; gone=1").equals(detail);
+        });
         step("direct-buffer", () -> {
             ByteBuffer mine = ByteBuffer.allocateDirect(16);
             mine.put(0, (byte) 5);

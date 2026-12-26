@@ -31,6 +31,7 @@
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
 #include "../ndk/mg_egl.h"
+#include "../ndk/mg_image_reader.h"
 #include "../ndk/mg_ndk.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
@@ -143,7 +144,7 @@ static int g_bitmap_unlock(void *env, mg_jobj *bitmap)
  * is read back at each swap, R, G, B, A, and handed over the right way up; a software buffer is handed over as R, G, B, A.
  */
 
-#define MAX_WINDOWS 16
+#define MAX_WINDOWS 64
 #define NW_GONE (-19)                  /* status_t NO_INIT */
 #define NW_BAD_VALUE (-22)
 #define NW_INVALID_OPERATION (-38)
@@ -930,6 +931,48 @@ static mg_nwindow *g_window_from_surface(void *env, mg_jobj *surface)
 
 struct mg_nwindow *mg_java_ndk_window_from_surface(mg_jobj *surface) { return g_window_from_surface(NULL, surface); }
 
+/*
+ * An image reader's window (ndk/mg_image_reader.c): that of a texture of the framework's which hands each picture drawn on it
+ * to the reader (megler.media.ReaderTexture). The texture holds a reference of the reader's until it goes.
+ */
+struct mg_nwindow *mg_java_image_window(mg_image_reader *r)
+{
+    mg_jvalue args[3], ret;
+    i32 width, height;
+    char why[300];
+    if (!mg_dvm_running()) return NULL;
+    mg_image_reader_size(r, &width, &height);
+    memset(args, 0, sizeof(args));
+    args[0].j = (i64)(mg_addr)r;
+    args[1].i = width;
+    args[2].i = height;
+    ret.j = 0;
+    mg_image_reader_hold(r);
+    if (mg_dvm_call_static("megler/media/ReaderTexture", "meglerOf", "(JII)Lmegler/media/ReaderTexture;", args, &ret) && ret.l) return window_of(NULL, ret.l);
+    mg_warn("java: no surface for an image reader: %s", mg_dvm_describe_pending(why, sizeof(why)));
+    mg_dvm_clear_pending();
+    mg_image_reader_let_go(r);
+    return NULL;
+}
+
+void mg_java_image_window_gone(struct mg_nwindow *w) { mg_atomic_xchg(&((view_window *)w)->valid, 0); }
+
+/*
+ * ANativeWindow_toSurface: the Surface of a window that is of a view or of a texture, as ANativeWindow_fromSurface gives them
+ * (the way back gives the same window). NULL for the app's whole window, which no Surface of Java's is.
+ */
+static mg_jobj *surface_of(mg_nwindow *b)
+{
+    const view_window *w = b && b->ops == &k_view_window ? (const view_window *)b : NULL;
+    mg_jvalue arg, ret;
+    ret.j = 0;
+    if (!w || !w->valid) return NULL;
+    arg.l = owner_of(w);
+    if (mg_dvm_call_static("android/view/Surface", "meglerOf", "(Ljava/lang/Object;)Landroid/view/Surface;", &arg, &ret)) return ret.l;
+    mg_dvm_clear_pending();
+    return NULL;
+}
+
 /* --------------------------------------------- the asset manager of an AssetManager
  *
  * AAssetManager_fromJava. The framework's AssetManager is one of three kinds (android/content/res/AssetManager.java): the
@@ -1050,6 +1093,8 @@ static mg_jobj *hb_object(void *buffer, bool acquire)
     return ret.l;
 }
 
+mg_jobj *mg_java_hardware_buffer(void *buffer) { return hb_object(buffer, true); }
+
 static void *g_hb_from_java(void *env, mg_jobj *hb)
 {
     mg_jvalue v;
@@ -1142,13 +1187,20 @@ static int g_bitmap_get_info_app(void *env, void *b, g_bitmap_info *info) { retu
 static int g_bitmap_lock_app(void *env, void *b, void **address) { return g_bitmap_lock(env, mg_artvm_in(b), address); }
 static int g_bitmap_unlock_app(void *env, void *b) { return g_bitmap_unlock(env, mg_artvm_in(b)); }
 static mg_nwindow *g_window_from_surface_app(void *env, void *surface) { return g_window_from_surface(env, mg_artvm_in(surface)); }
+static void *g_window_to_surface_app(void *env, mg_nwindow *w)
+{
+    mg_jobj *o = surface_of(w);
+    (void)env;
+    if (!o) mg_note_once("java: ANativeWindow_toSurface of a window that is of no view and no texture, or is gone: NULL");
+    return o ? mg_artvm_out(o) : NULL;
+}
 static void *g_am_from_java_app(void *env, void *am) { return g_am_from_java(env, mg_artvm_in(am)); }
 
 static const mg_sym k_java_ndk[] = {
     MG_WRAP("AHardwareBuffer_toHardwareBuffer", g_hb_to_java_app), MG_WRAP("AHardwareBuffer_fromHardwareBuffer", g_hb_from_java_app),
     MG_WRAP("AndroidBitmap_getInfo", g_bitmap_get_info_app), MG_WRAP("AndroidBitmap_lockPixels", g_bitmap_lock_app),
     MG_WRAP("AndroidBitmap_unlockPixels", g_bitmap_unlock_app),
-    MG_WRAP("ANativeWindow_fromSurface", g_window_from_surface_app),
+    MG_WRAP("ANativeWindow_fromSurface", g_window_from_surface_app), MG_WRAP("ANativeWindow_toSurface", g_window_to_surface_app),
     MG_WRAP("AAssetManager_fromJava", g_am_from_java_app),
     MG_END
 };

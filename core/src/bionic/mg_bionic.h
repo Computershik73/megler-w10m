@@ -117,6 +117,7 @@ const mg_sym *mg_opensles_table(void);
 const mg_sym *mg_media_table(void);    /* ndk/mg_media.c */
 const mg_sym *mg_aaudio_table(void);   /* ndk/mg_aaudio.c */
 const mg_sym *mg_ahb_table(void);      /* ndk/mg_ahb.c: AHardwareBuffer */
+const mg_sym *mg_image_reader_table(void); /* ndk/mg_image_reader.c: libmediandk's AImageReader and AImage */
 const mg_sym *mg_sensors_table(void);  /* ndk/mg_sensors.c: ASensorManager and its queues */
 /* The device's API level as native code is told it (the property ro.build.version.sdk, 28 unless a driver has said otherwise). */
 int mg_sdk_level(void);

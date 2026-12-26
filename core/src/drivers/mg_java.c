@@ -5081,6 +5081,7 @@ static void register_natives(void)
     mg_dvm_add_root(&J.clipboard);
     mg_dvm_register(mg_java_gfx_natives());
     mg_dvm_register(mg_java_ndk_natives());
+    mg_dvm_register(mg_java_images_natives());
     /* OpenGL ES and EGL from Java, and the window they are shown in: composed by the shell where it can. (At the surface's
        size as the app starts; the composing follows the views' picture when the surface changes, mg_java_gl_views.) */
     {

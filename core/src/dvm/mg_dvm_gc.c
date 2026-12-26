@@ -35,8 +35,9 @@
 
 /* ------------------------------------------------------------ the C roots */
 
-/* (A Java app's GL threads take 32, the window's layers 8, native code's windows of SurfaceViews 48: 64 was not enough.) */
-#define MAX_ROOTS 256
+/* (A Java app's GL threads take 32, the window's layers 8, native code's windows 256: 64 of them, of a view, a texture and two
+   bitmaps each.) */
+#define MAX_ROOTS 512
 static mg_jobj **g_roots[MAX_ROOTS];
 static volatile i32 g_nroots;
 

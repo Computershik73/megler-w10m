@@ -180,6 +180,7 @@ public final class MediaCodec {
         String own = s.getClass() == Surface.class ? "" : " (a " + s.getClass().getName() + ")";
         String valid = s.isValid() ? "" : ", not valid";
         android.graphics.SurfaceTexture t = s.meglerTexture;
+        if (t instanceof megler.media.ReaderTexture) return "the surface of an image reader @" + Integer.toHexString(System.identityHashCode(t)) + own + valid;
         if (t != null) {
             android.view.View v = t.meglerView;
             return "the surface of texture @" + Integer.toHexString(System.identityHashCode(t)) + own + (v != null ? ", shown by a " + v.getClass().getName() : ", shown by no view")
@@ -713,6 +714,8 @@ public final class MediaCodec {
      * 15 MB each way a frame, which left TikTok Lite's videos at four pictures a second.
      */
     private boolean drawSurfaceTexture(Out o, android.graphics.SurfaceTexture t) {
+        // An image reader's surface: the picture goes into one of its images.
+        if (t instanceof megler.media.ReaderTexture) return ((megler.media.ReaderTexture) t).meglerFrame(o.frame, o.when);
         // A picture decoded on the graphics processor stays there: the texture's newest frame, which its TextureView draws
         // from there (as an OpenGL ES frame), nothing read back into a bitmap and sent up again.
         // Where the shell lays the video under the views, it has shown the window already: the view is not drawn again.

@@ -781,6 +781,7 @@ void mg_java_gfx_swap(void *dst, const void *src, size_t pixels) { swap_red_blue
 /* What the calling thread's next pixels from R, G, B, A (G_bmRaw) have for alpha: true, anything, and 255 is meant. */
 static MG_THREAD_LOCAL bool t_raw_opaque;
 void mg_java_gfx_raw_opaque(bool on) { t_raw_opaque = on; }
+bool mg_java_gfx_raw_is_opaque(void) { return t_raw_opaque; }
 
 /* ---- scaling a bitmap without the shell: createScaledBitmap, and every picture a resource scales to the screen's density */
 
