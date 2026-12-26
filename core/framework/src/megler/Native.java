@@ -15,6 +15,8 @@ public final class Native {
     public static native byte[] readApkFile(int apk, String path);
     /** The APK's resources.arsc cut down to the resources of no language and of these languages; whole if it cannot be. */
     public static native byte[] readApkResourceTable(int apk, String[] languages);
+    /** The same as it was kept at an earlier start, where it lies in its file; null where none is kept: read then (readApkResourceTable). */
+    public static native java.nio.ByteBuffer viewApkResourceTable(int apk, String[] languages);
     public static native long apkFileFd(int apk, String path);
     public static native long apkFileLength(int apk, String path);
     public static native String apkPath();

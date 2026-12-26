@@ -334,6 +334,19 @@ final class Small {
         return said.toString();
     }
 
+    /** Another package's resource table (the platform's stands for Google Play services' here) cut to two languages: read and kept the first time, viewed in its file from then on, the same byte by byte. */
+    static String tables() throws Exception {
+        final Class<?> core = Class.forName("megler.Native");
+        final java.lang.reflect.Method read = core.getMethod("readApkResourceTable", int.class, String[].class), view = core.getMethod("viewApkResourceTable", int.class, String[].class);
+        final String[] languages = { "eo", "en" };
+        final byte[] table = (byte[]) read.invoke(null, 1, languages);
+        final java.nio.ByteBuffer kept = (java.nio.ByteBuffer) view.invoke(null, 1, languages);
+        if (kept == null) return "not kept";
+        final byte[] seen = new byte[kept.remaining()];
+        final boolean direct = kept.isDirect();
+        kept.get(seen);
+        return (table.length > 1000000) + " " + direct + " " + java.util.Arrays.equals(table, seen) + " " + view.invoke(null, 1, new String[] { "tlh" }) + " " + view.invoke(null, 99, languages);
+    }
     /** What the phone's motor is asked for: the test beside reads "shell: vibrate <ms>" (mg_java_tests.c, vibrations). */
     static String vibration(Activity a) throws Exception {
         final StringBuilder said = new StringBuilder();

@@ -543,47 +543,104 @@ N(Native_mapApkFile) { c->ret.l = apk_view(c->args[0].i, text_of(c->args[1].l));
  * another package's resources in the app (Google Play services' 84 MB table, of which the phone's language and English
  * are a tenth: apk/mg_arsc.h says why).
  */
+/* The languages of a String[], each as a resource table names it, eight at most: how many. `joined`: "-ru-en". */
+typedef struct table_languages {
+    char names[8][8], joined[80];
+    const char *langs[8];
+    int n;
+} table_languages;
+static void languages_of(mg_jobj *list, table_languages *t)
+{
+    int i;
+    memset(t, 0, sizeof(*t));
+    for (i = 0; list && i < (int)list->u.oarr.len && t->n < 8; i++)
+        if (list->u.oarr.v[i]) {
+            const char *l = text_of(list->u.oarr.v[i]);
+            size_t at = strlen(t->joined);
+            if (!*l || strspn(l, "abcdefghijklmnopqrstuvwxyz") != strlen(l)) continue;
+            mg_strlcpy(t->names[t->n], l, sizeof(t->names[0]));
+            t->langs[t->n] = t->names[t->n];
+            snprintf(t->joined + at, sizeof(t->joined) - at, "-%s", t->names[t->n]);
+            t->n++;
+        }
+}
+/* The name an APK's file has, for the log. */
+static const char *apk_name(int apk)
+{
+    const char *file = strrchr(J.apk_path[apk], '/');
+    if (!file) file = strrchr(J.apk_path[apk], '\\');
+    return file ? file + 1 : J.apk_path[apk];
+}
+/* Where a table cut to the languages is kept (readApkResourceTable, below), to be freed; NULL for one that is not. */
+static char *kept_table(int apk, const mg_zip_entry *e, const table_languages *t)
+{
+    return e->usize >= (1u << 20) && t->n ? mg_sprintf("%s.%08x%s.arsc", J.apk_path[apk], (unsigned)e->crc, t->joined) : NULL;
+}
+
+/*
+ * viewApkResourceTable(apk, languages): the table readApkResourceTable cut and kept at an earlier start, viewed where it is,
+ * as a direct java.nio.ByteBuffer, for the process's life; null where none is kept yet or it cannot be viewed. Google Play
+ * services' are 9.6 MB, and were a byte[] in the heap of every app that has them in its process, which is nearly every app:
+ * as much memory of each app's own, and more for the collector to go round. A view's pages are the file's, the same for all
+ * of them, and Windows takes back what it needs.
+ */
+N(Native_viewApkResourceTable)
+{
+    const int apk = c->args[0].i;
+    const mg_zip_entry *e;
+    table_languages t;
+    mg_file *f;
+    mg_stat st;
+    void *base = NULL;
+    size_t mapped = 0;
+    const u8 *b = NULL;
+    char *kept;
+    c->ret.l = NULL;
+    if (apk < 0 || apk >= MAX_APKS || !J.apk_open[apk] || mg_flag("no-table-views")) return;
+    e = mg_zip_find(&J.apk[apk], "resources.arsc");
+    if (!e) return;
+    languages_of(c->args[1].l, &t);
+    if (!(kept = kept_table(apk, e, &t))) return;
+    f = mg_file_open(kept, MG_O_READ, NULL);
+    if (f && mg_file_stat(f, &st) && st.size >= 12 && st.size <= 0x7FFFFFFFu) b = (const u8 *)mg_file_read_view(f, 0, (size_t)st.size, &base, &mapped);
+    if (f) mg_file_close(f);
+    /* (A table's first chunk is the whole of it: RES_TABLE_TYPE, its header's 12 bytes, and its size.) */
+    if (b && b[0] == 2 && b[1] == 0 && b[2] == 12 && b[3] == 0 && ((u32)b[4] | (u32)b[5] << 8 | (u32)b[6] << 16 | (u32)b[7] << 24) == (u32)st.size) {
+        mg_atomic_add(&g_apk_viewed_kb, (i32)(MG_ALIGN_UP(mapped, (size_t)65536) >> 10));
+        mg_info("java: %s's resource table: %u KB with the languages the app has (%s), as cut before, viewed where it is kept", apk_name(apk), (unsigned)(st.size >> 10), t.joined + 1);
+        c->ret.l = mg_jni_new_direct_buffer((void *)b, (i64)st.size);
+    } else if (base) {
+        mg_section_unmap(base, mapped);
+    }
+    free(kept);
+}
+
 N(Native_readApkResourceTable)
 {
-    int apk = c->args[0].i, n = 0, i;
-    mg_jobj *list = c->args[1].l;
-    char names[8][8], joined[80];
-    const char *langs[8], *file;
+    const int apk = c->args[0].i;
+    table_languages t;
+    const char *file;
     const mg_zip_entry *e;
     size_t size = 0, cut_size = 0;
     u8 *data, *cut;
-    char *kept = NULL;
+    char *kept;
     c->ret.l = NULL;
     if (apk < 0 || apk >= MAX_APKS || !J.apk_open[apk]) return;
     e = mg_zip_find(&J.apk[apk], "resources.arsc");
     if (!e) return;
-    joined[0] = 0;
-    for (i = 0; list && i < (int)list->u.oarr.len && n < 8; i++)
-        if (list->u.oarr.v[i]) {
-            const char *l = text_of(list->u.oarr.v[i]);
-            size_t at = strlen(joined);
-            if (!*l || strspn(l, "abcdefghijklmnopqrstuvwxyz") != strlen(l)) continue;
-            mg_strlcpy(names[n], l, sizeof(names[n]));
-            langs[n] = names[n];
-            snprintf(joined + at, sizeof(joined) - at, "-%s", names[n]);
-            n++;
-        }
-    file = strrchr(J.apk_path[apk], '/');
-    if (!file) file = strrchr(J.apk_path[apk], '\\');
-    file = file ? file + 1 : J.apk_path[apk];
+    languages_of(c->args[1].l, &t);
+    file = apk_name(apk);
     /*
      * The table cut down is kept beside the APK, named for the table's CRC-32 and the languages, and read from there the next
      * time, by every app: Google Play services' 84 MB were read and cut at every app's start (0.7 s on the phone), for the
      * same 9 MB each time. The APK is in the services' shared folder, which all of Megler's packages can write to.
      */
-    if (e->usize >= (1u << 20) && n) {
+    if ((kept = kept_table(apk, e, &t)) != NULL) {
         static const u8 table[] = { 2, 0, 12, 0 };        /* RES_TABLE_TYPE, its header's size */
-        mg_jobj *have;
-        kept = mg_sprintf("%s.%08x%s.arsc", J.apk_path[apk], (unsigned)e->crc, joined);
-        have = bytes_of_file(kept, table, sizeof(table));
+        mg_jobj *have = bytes_of_file(kept, table, sizeof(table));
         if (have) {
             c->ret.l = have;
-            mg_info("java: %s's resource table: %u KB with the languages the app has (%s), as cut before", file, (unsigned)(have->u.arr.len >> 10), joined + 1);
+            mg_info("java: %s's resource table: %u KB with the languages the app has (%s), as cut before", file, (unsigned)(have->u.arr.len >> 10), t.joined + 1);
             free(kept);
             return;
         }
@@ -592,10 +649,10 @@ N(Native_readApkResourceTable)
         free(kept);
         return;
     }
-    cut = size >= (1u << 20) && n ? mg_arsc_keep_languages(data, size, langs, n, &cut_size) : NULL;
+    cut = size >= (1u << 20) && t.n ? mg_arsc_keep_languages(data, size, t.langs, t.n, &cut_size) : NULL;
     if (cut) {
         mg_info("java: %s's resource table: %u KB, %u KB with the languages the app has (%s)", file, (unsigned)(size >> 10), (unsigned)(cut_size >> 10),
-                joined + 1);
+                t.joined + 1);
         c->ret.l = bytes_of(cut, cut_size);
         if (kept) {
             /* Written aside and renamed: another app may read it meanwhile, or write it too. */
@@ -2756,6 +2813,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "readApkFile", NULL, Native_readApkFile },
     { "megler/Native", "mapApkFile", NULL, Native_mapApkFile },
     { "megler/Native", "readApkResourceTable", NULL, Native_readApkResourceTable },
+    { "megler/Native", "viewApkResourceTable", NULL, Native_viewApkResourceTable },
     { "megler/Native", "addApk", NULL, Native_addApk },
     { "megler/Native", "listApkFiles", NULL, Native_listApkFiles },
     { "megler/Native", "apkFileFd", NULL, Native_apkFileFd },

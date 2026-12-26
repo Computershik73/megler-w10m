@@ -1723,8 +1723,11 @@ next start (Megler's own uninstall forgets it at once). And:
   had 4096 and 8192).
 - Google Play services' resource table cut down (see Memory) is kept beside its
   APK in the services' shared folder, named for the table's CRC-32 and the
-  languages, and read from there by every app after the first: its 84 MB were
-  read and cut at each start, 0.7 s.
+  languages, and used from there by every app after the first: its 84 MB were
+  read and cut at each start, 0.7 s. It is viewed where it lies
+  (`Native.viewApkResourceTable`), not read into the heap: 9.6 MB of every
+  app's own memory were that, the same in each. The flag `no-table-views`
+  reads it as before. The data app's step "table-viewed" compares the two.
 
 What is left is the interpreter running the app's own start, and Google Play
 services starting in the same process beside it.
@@ -8656,7 +8659,8 @@ what was done:
   no language, of English and of the phone's languages (`apk/mg_arsc.c`, which
   also renumbers the strings the kept resources use; `readApkResourceTable`):
   about a tenth of it. The log says each one cut ("GmsCore.apk's resource
-  table: ... KB, ... KB with the languages the app has"). The app's own table
+  table: ... KB, ... KB with the languages the app has"), and from the next
+  start on that the cut one is "viewed where it is kept". The app's own table
   stays whole, since an app may switch its language itself. The core's tests
   cut microG's GmsCore's table to two languages and compare the strings the
   kept resources have with the whole table's.

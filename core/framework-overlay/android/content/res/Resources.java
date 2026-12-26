@@ -242,12 +242,13 @@ public class Resources {
                 if (t != null) return t;
             }
             String[] languages = tableLanguages();
-            byte[] data = megler.Native.readApkResourceTable(apk, languages);
-            ResTable t = new ResTable(data == null ? emptyTable() : data);
+            final ResTable whole = cutTable(apk, languages);
+            ResTable t = whole != null ? whole : new ResTable(emptyTable());
             if (splits != null) for (int s : splits) {
-                byte[] sd = megler.Native.readApkResourceTable(s, languages);
-                if (sd == null) continue;
-                try { t.merge(new ResTable(sd)); }
+                try {
+                    final ResTable st = cutTable(s, languages);
+                    if (st != null) t.merge(st);
+                }
                 catch (RuntimeException e) { android.util.Log.w("Resources", "the resources.arsc of a split of " + meglerDescribeTable(t) + " (APK " + s + "): " + e); }
             }
             synchronized (sLock) {
@@ -255,6 +256,13 @@ public class Resources {
             }
             return t;
         }
+    }
+    /* An APK's table with the resources of these languages: where it is kept since an earlier start, read there and not copied; else read, and kept. Null where the APK has none. */
+    private static ResTable cutTable(int apk, String[] languages) {
+        final java.nio.ByteBuffer v = megler.Native.viewApkResourceTable(apk, languages);
+        if (v != null) return new ResTable(v.asReadOnlyBuffer(), 0);
+        final byte[] data = megler.Native.readApkResourceTable(apk, languages);
+        return data != null ? new ResTable(data) : null;
     }
     /** English and the phone's languages, by the codes resource tables use. */
     private static String[] tableLanguages() {
