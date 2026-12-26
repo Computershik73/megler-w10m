@@ -169,7 +169,7 @@ static void say(const char *fmt, ...)
 
 /* ---------------------------------------------------------------- the log */
 
-#define MAX_LINES 8000
+#define MAX_LINES 40000        /* (the data app's second run says more than 8000 where the machine is slow: its stacks every two seconds, and what came after was not found) */
 static mg_lock g_log_lock = MG_LOCK_INIT;
 static char *g_lines[MAX_LINES];
 static volatile i32 g_nlines;
@@ -181,6 +181,7 @@ MEGLER_CB void mg_java_tests_log(int level, const char *line, void *user)
     (void)user;
     mg_lock_acquire(&g_log_lock);
     if (g_nlines < MAX_LINES) g_lines[g_nlines++] = mg_strdup(line);
+    if (g_nlines == MAX_LINES - 1) g_lines[g_nlines++] = mg_strdup("the test keeps no more lines than these: what comes now is not found");
     mg_lock_release(&g_log_lock);
     if (g_verbose || level >= MEGLER_LOG_WARN) {
         printf("%s%s\n", level >= MEGLER_LOG_ERROR ? "E " : level == MEGLER_LOG_WARN ? "W " : "  ", line);
