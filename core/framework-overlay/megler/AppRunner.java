@@ -258,6 +258,9 @@ public final class AppRunner {
 
     public static void run(String activityClass, String applicationClass) throws Exception {
         step(null);
+        /* As ActivityThread.main: no stack trace is taken as a file, a socket or a database is opened, for a warning should it never be closed. libcore
+           begins with that on, and each open of a FileInputStream here walked its thread's whole stack. */
+        dalvik.system.CloseGuard.setEnabled(false);
         // Watched from here, Application.onCreate and all: an app that stays on "starting" says in the log where its main thread is.
         Native.mainStarted();
         step("the profiles");
