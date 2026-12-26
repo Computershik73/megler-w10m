@@ -240,12 +240,32 @@ public final class AppRunner {
         }
     }
 
+    /*
+     * How long each part of a start took that is Megler's own, for the log: what comes before the app's Application (0.3 to 0.4 s of every app's start on the HP Elite x3, 996)
+     * and between its onCreate and its first activity. Those under a millisecond are not named.
+     */
+    private static final StringBuilder sSteps = new StringBuilder();
+    private static long sStepsBegan, sStepAt;
+    private static void step(String done) {
+        final long now = System.nanoTime(), took = now - sStepAt;
+        if (done == null) { sSteps.setLength(0); sStepsBegan = now; }
+        else if (took >= 1000000) sSteps.append(sSteps.length() == 0 ? "" : ", ").append(done).append(' ').append((took + 500000) / 1000000);
+        sStepAt = now;
+    }
+    private static void sayStepsBefore(String what) {
+        android.util.Log.i("Megler", "start: Megler's own part before " + what + " took " + (sStepAt - sStepsBegan + 500000) / 1000000 + " ms" + (sSteps.length() == 0 ? "" : ", of it (ms) " + sSteps));
+    }
+
     public static void run(String activityClass, String applicationClass) throws Exception {
+        step(null);
         // Watched from here, Application.onCreate and all: an app that stays on "starting" says in the log where its main thread is.
         Native.mainStarted();
+        step("the profiles");
         android.webkit.MimeTypeMap.meglerInstallDefault();
+        step("MIME types");
         KeyStoreProvider.install();
         IntegrityTools.installProfile();
+        step("the key store");
         Looper.prepareMainLooper();
         sHandler = new Handler(Looper.getMainLooper());
         /* as RuntimeInit: every exception nothing caught is logged before any handler has it (its LoggingHandler, the pre-handler
@@ -259,20 +279,25 @@ public final class AppRunner {
         // As RuntimeInit.commonInit: the system property http.agent, the user agent HttpURLConnection and apps' own clients send.
         // It was not set, and TikTok 37's start read it and ended on its null (NetWorkInjectImpl.getUserAgentString).
         if (System.getProperty("http.agent") == null) System.setProperty("http.agent", defaultUserAgent());
+        step("the looper and handlers");
         Manifest.read();
+        step("the manifest");
         // The app's targetSdkVersion told to the runtime, as handleBindApplication tells it: libcore's compatibility checks
         // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
         // ClassLoader), which libcore refuses only above 24, and the app ended at its start.
         dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(Manifest.targetSdk);
         // And its heap's growth limit, as handleBindApplication has it: clamped without largeHeap (Native.heapBound).
         Native.heapBound(Manifest.largeHeap);
+        step("the heap's limit");
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
+        step("the look");
         // (the locale's formats made beside the start, as the zygote has them made on Android: megler.Preload)
         Preload.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
         PhoneSettings.started();
         Screen.started();
+        step("the settings and the screen");
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
         // that process for it. The Google app's launcher activity is in ":googleapp", and its Application builds the object
@@ -281,6 +306,7 @@ public final class AppRunner {
         // process of the first of them, which it starts in place of its launcher activity.
         Restarts.Again again = Restarts.take();
         String request = again != null ? null : Native.requestedActivity();
+        step("restarts");
         // (Google Play services in a process of their own, megler.Ipc: a channel another app's process made to this one is
         // taken up at once, before the Application is made -- the other app waits for that, and each of its calls waits here
         // for what it needs; and an app that uses them asks for their process at once, which is there by the app's first ask.
@@ -290,29 +316,39 @@ public final class AppRunner {
         // (and channels made for this process that no shell asks it to take up: the tests' two processes)
         Ipc.scanIfAsked();
         Ipc.warmGms();
+        step("channels");
         Manifest.Component first = again != null ? again.first : request != null && !relayed(request) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
+        step("the process");
         installClassLoader();
+        step("the class loader");
         ClassLoader pathLoader = classLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());
         // Bound to the app, as handleBindApplication first sets mBoundApplication: what PairIP's factory reads (ActivityThread).
         android.app.ActivityThread.meglerBound(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader);
+        step("the binding");
         installComponentFactory();
+        step("the component factory");
         ContextImpl base = ContextImpl.app();
+        step("the context");
         // The process is bound to the package as Android's handleBindApplication binds it, before the Application is made:
         // ActivityThread.mBoundApplication and its LoadedApk, which code reads by reflection and JNI (android.app.LoadedApk).
         android.app.ActivityThread.meglerBind(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader, classLoader(), sFactory, base, providerInfos());
         // (and the base context has that LoadedApk in mPackageInfo, as Android's ContextImpl of the package has: megler.ContextImpl)
         ContextImpl.packageBound(android.app.ActivityThread.meglerPackageInfo());
+        step("the package");
         // As Android's handleBindApplication, before the app's code can make anything of TLS: the user's folder of authorities
         // for conscrypt's TrustedCertificateStore (AndroidCAStore's "user:" aliases, megler.UserCerts), and the app's network
         // security configuration.
         UserCerts.bind();
         android.security.net.config.NetworkSecurityConfigProvider.install(base);
+        step("network security");
         // The security providers are as a fresh process of the app's has them: its other processes, each with a list of its
         // own here, begin with them so (megler.Processes.providersReady).
         Processes.providersReady();
+        step("the security providers");
+        sayStepsBefore("the app's Application");
         String appCls = applicationClass != null ? applicationClass : Manifest.applicationClass;
         // The Application is made and attached by the process's Instrumentation, as Android's LoadedApk.makeApplication has
         // it made (android.app.Instrumentation.newApplication, overlaid: the component factory makes it, applicationMade
@@ -343,12 +379,17 @@ public final class AppRunner {
         Native.startStep(2);
         android.app.ActivityThread.meglerInstrumentation().callApplicationOnCreate(app);
         Native.startStep(3);
+        step(null);
         synchronized (sCreatedLock) { sCreated = true; sCreatedLock.notifyAll(); }
         Syncs.started();
+        step("syncs");
         Installs.sweep(app);
+        step("installs");
         // (the AID groups of its HostApduServices registered with the phone, as Android's NFC service registers an installed
         // app's: megler.Nfc. Nothing for an app with none.)
         Nfc.appStarted();
+        step("NFC");
+        if (sSteps.length() > 0) sayStepsBefore("the first activity");
         Manifest.Component launcher = Manifest.activity(activityClass);
         Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         // started through the launcher's alias, the activity's component is the alias (Android compares that, not the class, when

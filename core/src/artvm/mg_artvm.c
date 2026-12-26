@@ -1402,6 +1402,7 @@ static struct {
     const char *volatile short_why; /* why the addresses were said to run short (a literal), NULL while they are not */
     u32 held_most;                 /* the reserves of addresses held at the most so far, MB */
     u64 footprint;                 /* the heap's footprint as it was decided */
+    bool binding;                  /* it is being decided as the app is bound */
     jref m_total, m_clamp, m_clear;
     /* Once clamped: the limit lowered (heap_lower). */
     volatile u32 *set;             /* libart's MeglerHeapLimit; NULL in one without it */
@@ -1475,7 +1476,8 @@ static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
     bool said;
     if (mg_atomic_cas(&H.decided, HEAP_OPEN, clamp ? HEAP_CLAMPED : HEAP_CLEARED) != HEAP_OPEN) return false;
     H.footprint = footprint;
-    said = mg_host_address_space(&free0, &largest0, &reserved, &committed);
+    /* (Not as the app is bound: the addresses are gone through twice for it, a call for each of some thousand regions, at every start.) */
+    said = !H.binding && mg_host_address_space(&free0, &largest0, &reserved, &committed);
     call_a(env, A.vmruntime, clamp ? H.m_clamp : H.m_clear, 'V', NULL, false);
     if (exc(env)) exc_clear(env);
     if (clamp) {
@@ -1600,7 +1602,9 @@ void mg_artvm_heap_bound(bool large_heap)
     /* (The flag art-heap-large: as an app with largeHeap, its tail kept for it -- to try Facebook's way with another app.) */
     if (!large_heap && mg_flag("art-heap-large")) large_heap = true;
     if (!large_heap) {
+        H.binding = true;
         heap_decide(env, true, "the app has no largeHeap: as Android clamps it as it binds the app", heap_footprint(env));
+        H.binding = false;
         return;
     }
     mg_info("art: the heap's growth limit %u MB of its %u (largeHeap): the %u MB past it kept for the heap until its footprint comes within "
