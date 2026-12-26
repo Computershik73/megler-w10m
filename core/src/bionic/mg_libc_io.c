@@ -4170,6 +4170,18 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
     return p;
 }
 
+bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at)
+{
+    bool made = false;
+    mg_stat st;
+    size_t n;
+    WITH_FD(fd, o, false)
+    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) == 0 && mg_file_in_memory(o->file) && mg_file_stat(o->file, &st) && (n = view_bytes(&st, offset, len)) != 0)
+        made = mg_file_map_over(o->file, offset, n, at);
+    fd_put(o);
+    return made;
+}
+
 /* (To the file's end where the length goes past it within its last page, view_bytes: the DEX dex2oat copied into the vdex.) */
 void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped)
 {

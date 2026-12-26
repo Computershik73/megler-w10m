@@ -24,6 +24,8 @@
 void mg_mmap_hold_for_art_again(void);
 /* mg_libc_mem.c: the boot image's addresses given back where ART is not chosen (mg_artvm_set_root). */
 void mg_mmap_hold_for_art_drop(void);
+/* The boot image's code of ART's files at `root` copied to its place now, on another thread, where the host is one for which that saves the main thread the time (bionic/mg_libc_mem.c). */
+void mg_mmap_art_ahead(const char *root);
 
 #if MG_ARCH_ARM32
 
@@ -2507,6 +2509,7 @@ void mg_artvm_set_root(const char *root)
     g_art_chosen = on ? 1 : 0;
     if (on) mg_info("art: the app runs on Android's own runtime, ART (the flag dvm puts it on Megler's VM)");
     else mg_mmap_hold_for_art_drop();
+    if (on && root && !mg_flag("art-no-image")) mg_mmap_art_ahead(root);
     /* Started to compile the app's code alone (megler_compile_ahead_only): on Megler's own runtime there is none to compile. */
     if (!on && mg_compile_only()) mg_compile_only_done(MEGLER_COMPILE_NONE, "the app runs on Megler's own runtime: nothing to compile ahead of time");
 }

@@ -81,6 +81,8 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
  * file's end.
  */
 void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped);
+/* A read-only private view of a descriptor's file put at `at`, over what is mapped there, where the host keeps the file in memory (mg_file_map_over). */
+bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at);
 /*
  * The same view for a mapping that is private and read-only, where the descriptor is of a file of the host's own
  * (mg_fs_mount_host_file) opened read-only and the range is within it; NULL for anything else, errno left as it was.
