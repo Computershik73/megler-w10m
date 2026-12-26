@@ -6127,6 +6127,11 @@ static int libc_resolve(const char *name, int family, int flags, mg_sockaddr **a
     hints.ai_socktype = SOCK_STREAM;
     hints.ai_flags = ((flags & MG_RESOLVE_CANONICAL) ? AI_CANONNAME : 0) | ((flags & MG_RESOLVE_ADDRCONFIG) ? AI_ADDRCONFIG : 0);
     e = getaddrinfo(name, NULL, &hints, &res);
+#if defined(__QNXNTO__)
+    /* (QNX's says EAI_NODATA of a name that does not exist as of one without such an address, and which in h_errno, the thread's own:
+       probe/dnsprobe.c. Android's DnsResolver is asked the difference, NXDOMAIN or an answer of no records.) */
+    if (e == EAI_NODATA && h_errno == HOST_NOT_FOUND) return MG_EAI_NONAME;
+#endif
     if (e) return eai_of(e);
     for (ai = res; ai; ai = ai->ai_next) {
         mg_sockaddr a;
