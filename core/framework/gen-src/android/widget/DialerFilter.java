@@ -18,7 +18,7 @@ public class DialerFilter extends android.widget.RelativeLayout {
     public java.lang.CharSequence getLetters() { return (java.lang.CharSequence) meglerProps.get("Letters"); }
     public int getMode() { return (meglerProps.get("Mode") instanceof Integer ? (Integer) meglerProps.get("Mode") : 0); }
     public boolean isQwertyKeyboard() { return (meglerProps.get("QwertyKeyboard") instanceof Boolean ? (Boolean) meglerProps.get("QwertyKeyboard") : false); }
-    public void onFinishInflate() {}
+    protected void onFinishInflate() {}
     public void onFocusChanged(boolean p0, int p1, android.graphics.Rect p2) {}
     public boolean onKeyDown(int p0, android.view.KeyEvent p1) { return false; }
     public boolean onKeyUp(int p0, android.view.KeyEvent p1) { return false; }

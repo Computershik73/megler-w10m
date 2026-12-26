@@ -662,7 +662,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void addOnAttachStateChangeListener(OnAttachStateChangeListener l) { if (mOnAttach == null) mOnAttach = new ArrayList<>(); mOnAttach.add(l); }
     public void removeOnAttachStateChangeListener(OnAttachStateChangeListener l) { if (mOnAttach != null) mOnAttach.remove(l); }
     public int getWindowAttachCount() { return mWindowAttachCount; }
-    public void onFinishInflate() {}
+    protected void onFinishInflate() {}
     protected void onFinishInflateMegler() { onFinishInflate(); }
 
     // ---- visibility and state

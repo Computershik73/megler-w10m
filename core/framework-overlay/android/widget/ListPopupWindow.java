@@ -40,6 +40,14 @@ public class ListPopupWindow {
     private final Rect mTmp = new Rect();
     private final Runnable mUnmark = this::clearListSelection;
     private final Runnable mShow = () -> { if (mAnchor != null && mAnchor.getWindowToken() != null) show(); };
+    /* A list of which few rows are to be seen goes over the keyboard when it is held or scrolled. */
+    private int mExpands = Integer.MAX_VALUE;
+    private final Runnable mExpand = this::expand;
+    private void expand() {
+        if (mList == null || !mList.isAttachedToWindow() || mList.getCount() <= mList.getChildCount() || mList.getChildCount() > mExpands) return;
+        mPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NOT_NEEDED);
+        show();
+    }
 
     public ListPopupWindow(Context c) { this(c, null, android.R.attr.listPopupWindowStyle, 0); }
     public ListPopupWindow(Context c, AttributeSet a) { this(c, a, android.R.attr.listPopupWindowStyle, 0); }
@@ -122,6 +130,7 @@ public class ListPopupWindow {
         if (showing) show();
     }
     public void postShow() { mHandler.post(mShow); }
+    void setListItemExpandMax(int max) { mExpands = max; }
 
     // ---- shown
     public void show() {
@@ -139,6 +148,12 @@ public class ListPopupWindow {
         mPopup.setWidth(mWidth == WRAP_CONTENT ? mAnchor.getWidth() : mWidth);
         mPopup.setHeight(mHeight == WRAP_CONTENT ? height : mHeight);
         mPopup.setIsClippedToScreen(true);
+        mPopup.setTouchInterceptor((v, e) -> {
+            final int what = e.getAction(), x = (int) e.getX(), y = (int) e.getY();
+            if (what == MotionEvent.ACTION_DOWN && mPopup.isShowing() && x >= 0 && x < mPopup.getWidth() && y >= 0 && y < mPopup.getHeight()) mHandler.postDelayed(mExpand, 250);
+            else if (what == MotionEvent.ACTION_UP) mHandler.removeCallbacks(mExpand);
+            return false;
+        });
         mPopup.setEpicenterBounds(mEpicenter);
         mPopup.showAsDropDown(mAnchor, mOffsetX, mOffsetY, mGravity);
         mList.setSelection(ListView.INVALID_POSITION);
@@ -158,6 +173,14 @@ public class ListPopupWindow {
             mList.setOnItemSelectedListener(mItemSelectedListener != null ? mItemSelectedListener : new AdapterView.OnItemSelectedListener() {
                 @Override public void onItemSelected(AdapterView<?> p, View v, int at, long id) { if (at != -1 && mList != null) mList.hidden = false; }
                 @Override public void onNothingSelected(AdapterView<?> p) {}
+            });
+            mList.setOnScrollListener(new AbsListView.OnScrollListener() {
+                @Override public void onScroll(AbsListView l, int first, int seen, int all) {}
+                @Override public void onScrollStateChanged(AbsListView l, int state) {
+                    if (state != SCROLL_STATE_TOUCH_SCROLL || isInputMethodNotNeeded() || mPopup.getContentView() == null) return;
+                    mHandler.removeCallbacks(mExpand);
+                    mExpand.run();
+                }
             });
             View content = mList;
             if (mPrompt != null) {

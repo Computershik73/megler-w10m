@@ -11,7 +11,7 @@ public class TwoLineListItem extends RelativeLayout {
     public TwoLineListItem(Context c, AttributeSet attrs) { this(c, attrs, 0); }
     public TwoLineListItem(Context c, AttributeSet attrs, int defStyleAttr) { this(c, attrs, defStyleAttr, 0); }
     public TwoLineListItem(Context c, AttributeSet attrs, int defStyleAttr, int defStyleRes) { super(c, attrs, defStyleAttr, defStyleRes); }
-    @Override public void onFinishInflate() {
+    @Override protected void onFinishInflate() {
         super.onFinishInflate();
         mText1 = findViewById(android.R.id.text1);
         mText2 = findViewById(android.R.id.text2);
