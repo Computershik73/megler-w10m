@@ -126,6 +126,10 @@ static int qnx_stat_in(const char *dir, const char *name, struct stat *s)
 
 #include "mg_host_android.h"
 
+#if defined(MG_COUNT_CALLS)
+#include "hostcalls.h"                 /* a build that counts what is asked of the system, by who asks (probe/hostcalls.h) */
+#endif
+
 /* ---------------------------------------------------------------- memory */
 
 static int prot_of(int prot)
