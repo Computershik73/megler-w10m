@@ -751,11 +751,14 @@ static bool debugging_on(void)
         return on = false;
     }
     /*
-     * (A time of the last two seconds says nothing: a file system that keeps times to the second -- iOS 6's HFS+ -- gives two
-     * writes of the same size within one second the same one, and "adb_enabled=0" is as long as "adb_enabled=1".)
+     * (A recent time says nothing: a file system that keeps times to the second -- iOS 6's HFS+ -- gives two writes of the same
+     * size within one second the same one, and "adb_enabled=0" is as long as "adb_enabled=1". Recent is within a look's
+     * interval and the second's grain and one more: a time read up to a second early at the first look after the write, up to
+     * OFF_LOOK_MS after it. Two seconds were too few: USB debugging turned on within the second it was turned off in was not
+     * found at a look three seconds on, nor ever after -- the iPad 2's core tests, mg_adbd_tests.c's switch.)
      */
     if (read_once && !mg_atomic_xchg(&g_setting_changed, 0) && st.size == seen.size && st.mtime_ns == seen.mtime_ns && st.id == seen.id &&
-        (i64)(mg_time_realtime_ns() - (u64)st.mtime_ns) > 2000000000ll)
+        (i64)(mg_time_realtime_ns() - (u64)st.mtime_ns) > (OFF_LOOK_MS + 2000) * 1000000ll)
         return on;
     seen = st;
     read_once = true;
