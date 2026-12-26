@@ -19073,11 +19073,12 @@ static void test_text_from_file(const char *libdir, const char *scratch)
         u64 shown = 0, bytes = 0, most = 0;
         int ran = 0;
         CHECK(file != NULL);
-        for (k = 1; file && k <= 18; k += MG_VIEW_GRANULE == MG_PAGE && k < 16 ? 5 : 1) {
-            /* (The seventeenth: a place again, what the section has of it filled as touched whatever the host. The last: the views refused their
-               access, as on a host that lets no file's code run after all, and the library mapped again as it was before.) */
-            const bool touched = k == 17, refused = k == 18;
-            const u32 pages = touched || refused ? 9 : (u32)k;       /* (There the span holds the patched pages on every processor.) */
+        for (k = 1; file && k <= 19; k += MG_VIEW_GRANULE == MG_PAGE && k < 16 ? 5 : 1) {
+            /* (The seventeenth: a place again, what the section has of it filled as touched whatever the host. Then the views refused their
+               access, as on a host that lets no file's code run after all, and the library mapped again as it was before. The last: no memory for the
+               pages the patch writes into, the first time, and the library mapped again as it was to be, from its file.) */
+            const bool touched = k == 17, refused = k == 18, short_of = k == 19;
+            const u32 pages = touched || refused || short_of ? 9 : (u32)k;       /* (There the span holds the patched pages on every processor.) */
             char *apk = mg_sprintf("%s/from-file-%d-%d.apk", scratch, which, k);
             mg_lib *lib, *libs[4];
             mg_ld_text_info info;
@@ -19093,8 +19094,10 @@ static void test_text_from_file(const char *libdir, const char *scratch)
             previous = mg_ld_set_scope(89);
             if (touched) mg_ld_text_test_demand(true);
             mg_ld_text_test_refuse(refused);
+            mg_ld_text_test_no_memory(short_of ? 1 : 0);
             lib = mg_ld_load(k_libs[which]);
             mg_ld_text_test_refuse(false);
+            mg_ld_text_test_no_memory(0);
             mg_ld_text_test_straight(1);
             mg_ld_set_scope(previous);
             CHECK(lib != NULL);

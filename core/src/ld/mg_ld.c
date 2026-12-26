@@ -2827,7 +2827,11 @@ bool mg_ld_is_guest_code(mg_addr pc)
 {
     i32 n = g_code_range_count, i;
     for (i = 0; i < n; i++)
-        if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) return true;
+        if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) {
+            /* (An entry taken or let go of meanwhile may have given one end of each of two ranges: read again, past a full barrier.) */
+            mg_atomic_add(&g_code_range_count, 0);
+            if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) return true;
+        }
     return false;
 }
 

@@ -220,8 +220,14 @@ static mg_lib *range_next(mg_addr a, mg_addr b, i32 *from)
         mg_addr lo = g_ranges[i].lo, hi = g_ranges[i].hi;
         if (hi && a < hi && b > lo) {
             mg_lib *lib = g_ranges[i].lib;
+            /* (An entry taken or let go of meanwhile: what was read may be one end of each of two spans. Read again, past a full barrier.) */
+            mg_atomic_add(&g_nranges, 0);
+            if (g_ranges[i].lo != lo || g_ranges[i].hi != hi || g_ranges[i].lib != lib) {
+                i--;
+                continue;
+            }
             *from = i + 1;
-            if (lib && g_ranges[i].hi == hi) return lib;
+            if (lib) return lib;
         }
     }
     *from = n;
@@ -604,8 +610,12 @@ static bool ready(const mg_ld_text *t, size_t i)
 /*
  * A host that maps a file to be run and then refuses its pages the access to be: no library is shown from its file any more in this
  * process, and the one that found it out is mapped again (map_library's caller), its code copied as before. True for such a text.
+ *
+ * (Not so where there was no memory for the pages the patch writes into, which are charged to the app: the views are as good as before, and
+ * copying whole libraries from then on would take the most where there is the least. That load is tried again as it is, a few times, and fails then.)
  */
-static volatile i32 g_test_refuse;
+static volatile i32 g_test_refuse, g_test_no_memory;
+void mg_ld_text_test_no_memory(int times) { mg_atomic_xchg(&g_test_no_memory, times); }
 void mg_ld_text_test_refuse(bool on) { g_test_refuse = on ? 1 : 0; }
 
 static bool straight_refused(const mg_lib *lib, const mg_ld_text *t)
@@ -631,22 +641,31 @@ static bool edit_pages(mg_lib *lib, const mg_ld_text *t, size_t first, size_t n)
 {
     const mg_addr va = t->tlo + (mg_addr)first * MG_PAGE;
     u8 *at = lib->base + va;
+    if (g_test_no_memory > 0 && mg_atomic_add(&g_test_no_memory, -1) >= 0) return false;
     if (!mg_mem_protect_copies(at, n * MG_PAGE)) return false;
     apply_edits(t, va, at, n * MG_PAGE, (mg_addr)lib->base - t->base0);
     mg_icache_flush(at, n * MG_PAGE);
     return true;
 }
 
-static bool protect_span(mg_lib *lib, mg_ld_text *t, bool written)
+/* What became of a span's access: as wanted; no memory for the pages the patch writes into; or some page refused what it is to have. */
+enum { SPAN_OK, SPAN_NO_MEMORY, SPAN_REFUSED };
+
+static int protect_span(mg_lib *lib, mg_ld_text *t, bool written)
 {
     size_t i, e;
-    bool ok = true;
+    int how = SPAN_OK;
     if (t->demand) mg_lock_acquire(&t->lock);
     for (i = 0; t->shown && i < t->pages; i = e) {
         e = i + 1;
         if (!shown_page(t, i) || !bit(t->edited, i) || !t->prot[i]) continue;
         while (e < t->pages && shown_page(t, e) && bit(t->edited, e) && t->prot[e] && joined(t, e)) e++;
-        if (!edit_pages(lib, t, i, e - i)) ok = false;
+        if (!edit_pages(lib, t, i, e - i)) {
+            if (t->demand) mg_lock_release(&t->lock);
+            mg_warn("ld: %s: no memory for the %u KB of its code that the patch writes into (error %u)", lib->name, (unsigned)((e - i) * MG_PAGE >> 10),
+                    (unsigned)mg_host_last_error());
+            return SPAN_NO_MEMORY;
+        }
     }
     i = 0;
     while (i < t->pages) {
@@ -658,7 +677,7 @@ static bool protect_span(mg_lib *lib, mg_ld_text *t, bool written)
         if (on) {
             u8 *p = lib->base + t->tlo + i * MG_PAGE;
             if ((g_test_refuse && t->shown) || !mg_mem_protect(p, (e - i) * MG_PAGE, prot)) {
-                ok = false;
+                how = SPAN_REFUSED;
             } else {
                 /* (The file's own pages the system brings in as it brings in any code; the patched among them are flushed: edit_pages.) */
                 if (prot == MG_PROT_RX && (written || !shown_page(t, i))) mg_icache_flush(p, (e - i) * MG_PAGE);
@@ -669,7 +688,19 @@ static bool protect_span(mg_lib *lib, mg_ld_text *t, bool written)
         i = e;
     }
     if (t->demand) mg_lock_release(&t->lock);
-    return ok;
+    return how;
+}
+
+/* The span given its access; false where the library is to be mapped again. */
+static bool span_protected(mg_lib *lib, mg_ld_text *t, bool written)
+{
+    const int how = protect_span(lib, t, written);
+    if (how == SPAN_NO_MEMORY) return false;
+    if (how == SPAN_REFUSED) {
+        if (straight_refused(lib, t)) return false;
+        mg_warn("ld: %s: a page of its code could not be given its access", lib->name);
+    }
+    return true;
 }
 
 /* The copy made one of `t`'s, its base known and the text's views where its span is: in the fault handler's list, where the text is filled as touched. */
@@ -1017,6 +1048,7 @@ bool mg_ld_text_fault(mg_addr address, bool write, bool exec)
     int r, prot = -2;
     if (!lib || !(t = lib->text)) return false;
     pi = (size_t)((address - (mg_addr)(lib->base + t->tlo)) / MG_PAGE);
+    if (pi >= t->pages) return false;
     page = (mg_addr)(lib->base + t->tlo) + (mg_addr)pi * MG_PAGE;
     {
         const u64 began = mg_time_monotonic_ns();
@@ -1235,11 +1267,7 @@ bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src)
         if (p->p_type == PT_LOAD && (p->p_flags & PF_X) && p->p_vaddr + p->p_filesz > end) end = p->p_vaddr + p->p_filesz;
     }
     if (end > t->thi) apply_edits(t, t->thi, lib->base + t->thi, (size_t)(end - t->thi), delta);
-    if (!protect_span(lib, t, false)) {
-        if (straight_refused(lib, t)) return false;
-        mg_warn("ld: %s: a page of its code could not be given its access", lib->name);
-    }
-    return true;
+    return span_protected(lib, t, false);
 }
 
 u64 mg_ld_text_span_committed(const mg_lib *lib)
@@ -1719,10 +1747,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
     own_free(own_bytes, t->granules);
     t->users = 1;
     lib->text_made = true;
-    if (!protect_span(lib, t, src->fh != NULL)) {
-        if (straight_refused(lib, t)) return false;
-        mg_warn("ld: %s: a page of its code could not be given its access", lib->name);
-    }
+    if (!span_protected(lib, t, src->fh != NULL)) return false;
     mg_lock_acquire(&g_texts_lock);
     t->next = g_texts;
     g_texts = t;
@@ -2387,7 +2412,10 @@ bool mg_ld_text_describe(char *out, size_t cap)
         used += (size_t)snprintf(out + used, cap - used, "%s%s %u KB of %u KB %s%s, %d cop%s", i ? "; " : "", b->name,
                                  (unsigned)(text_filled(b) >> 10), (unsigned)(span >> 10), b->shown ? "its own, the rest its file's" : "filled",
                                  b->demand && !b->shown ? " as touched" : "", b->users, b->users == 1 ? "y" : "ies");
+        /* (What it would have taken, where a name was too long for the room: the end of that is what there is.) */
+        if (used >= cap) used = cap - 1;
         if (b->failures) used += (size_t)snprintf(out + used, cap - used, " (%d pages could not be read)", (int)b->failures);
+        if (used >= cap) used = cap - 1;
     }
     mg_lock_release(&g_texts_lock);
     if (n && g_touched && used + 100 < cap)

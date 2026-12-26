@@ -307,6 +307,8 @@ void mg_ld_text_test_straight(int on);
 void mg_ld_text_test_demand(bool on);
 /* Tests: the views of libraries' files are refused their access while this is on. */
 void mg_ld_text_test_refuse(bool on);
+/* Tests: this many times there is no memory for the pages of such a view that the patch writes into. */
+void mg_ld_text_test_no_memory(int times);
 /* Tests: how many of the pages of a copy's span do not hold what they are to (its file's bytes, the patch's, its own addresses), of *looked; -1 where it has no text or its file is gone. */
 int mg_ld_text_test_differs(const mg_lib *lib, int *looked);
 /*
