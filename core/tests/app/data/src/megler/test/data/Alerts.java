@@ -98,8 +98,8 @@ final class Alerts {
         p.setProgressStyle(ProgressDialog.STYLE_HORIZONTAL);
         p.setMessage("Loading");
         p.setMax(200);
-        p.setProgress(50);
         p.show();
+        p.setProgress(50);          /* (Set before it is shown it is lost, as on Android.) */
         Focus.laid(NAME, p, bad, () -> {
             final View all = p.getWindow().getDecorView();
             is(bad, "how far it is", "true true true", shows(all, "Loading") + " " + shows(all, "50/200") + " " + shows(all, NumberFormat.getPercentInstance().format(0.25)));

@@ -102,6 +102,18 @@ final class Posted {
             if (m != null) m.getTarget().dispatchMessage(m);
         }
     }
+    /** A button of an alert pressed: what it does is said by a message (AlertController), and so is that the alert goes; both within this call. */
+    static void pressed(android.app.AlertDialog d, int which) throws ReflectiveOperationException {
+        final java.lang.reflect.Field alert = android.app.AlertDialog.class.getDeclaredField("mAlert");
+        alert.setAccessible(true);
+        final java.lang.reflect.Field of = alert.getType().getDeclaredField(which == android.content.DialogInterface.BUTTON_POSITIVE ? "mButtonPositiveMessage"
+            : which == android.content.DialogInterface.BUTTON_NEGATIVE ? "mButtonNegativeMessage" : "mButtonNeutralMessage");
+        of.setAccessible(true);
+        final Message m = Message.obtain((Message) of.get(alert.get(d)));
+        m.getTarget().dispatchMessage(m);
+        d.dismiss();
+        ended(d, false);
+    }
     static void start(Activity a) {
         final StringBuilder bad = new StringBuilder();
         final List<String> heard = new ArrayList<>();

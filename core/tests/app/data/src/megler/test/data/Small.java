@@ -132,6 +132,7 @@ final class Small {
         final CountDownLatch through = new CountDownLatch(1);
         h.post(through::countDown);
         through.await(10, TimeUnit.SECONDS);
+        for (int i = 0; i < 200 && m.getTarget() != null; i++) Thread.sleep(5);     /* (that last one may have been it: until it is given back) */
         said.append("; emptied ").append(m.what).append(' ').append(m.obj).append(' ').append(m.getTarget());
         final List<Boolean> again = Collections.synchronizedList(new ArrayList<>());
         h.post(() -> again.add(thrown(() -> { Looper.prepare(); return "two"; }).equals("RuntimeException: Only one Looper may be created per thread")));

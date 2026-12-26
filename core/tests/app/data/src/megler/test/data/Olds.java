@@ -230,7 +230,7 @@ final class Olds {
         put(page, z, 40, 40, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
         final AnalogClock c = new AnalogClock(a);
         put(page, c, 40, 200, ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT);
-        final AdapterViewFlipper f = new AdapterViewFlipper(a);
+        final AdapterViewFlipper f = new AdapterViewFlipper(a, null);        /* (One made of a context alone stops at its last, on Android too.) */
         f.setAdapter(new BaseAdapter() {
             @Override public int getCount() { return 3; }
             @Override public Object getItem(int i) { return i; }
@@ -256,10 +256,10 @@ final class Olds {
                     is(bad, "hidden, and shown", View.GONE, z.getVisibility());
                     z.show();
                     is(bad, "a clock as large as its dial", "true true", (c.getWidth() == c.getHeight()) + " " + (c.getWidth() > 50));
-                    is(bad, "a flipper's first", "0 item 0 1", f.getDisplayedChild() + " " + ((TextView) f.getCurrentView()).getText() + " " + f.getChildCount());
+                    is(bad, "a flipper's first", "0 item 0 1", f.getDisplayedChild() + " " + ((TextView) ((ViewGroup) f.getCurrentView()).getChildAt(0)).getText() + " " + f.getChildCount());
                     f.showNext();
                     later(bad, 500, () -> {
-                        is(bad, "its next, the first gone", "1 item 1 1", f.getDisplayedChild() + " " + ((TextView) f.getCurrentView()).getText() + " " + f.getChildCount());
+                        is(bad, "its next, the first to go with the one after", "1 item 1 2", f.getDisplayedChild() + " " + ((TextView) ((ViewGroup) f.getCurrentView()).getChildAt(0)).getText() + " " + f.getChildCount());
                         f.startFlipping();
                         later(bad, 850, () -> {
                             f.stopFlipping();

@@ -1,3 +1,19 @@
+/*
+ * Copyright (C) 2008 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.widget;
 
 import android.content.Context;
@@ -7,36 +23,93 @@ import android.view.MotionEvent;
 import android.view.View;
 import android.view.animation.AlphaAnimation;
 
-/** Megler: a button to come closer and one to go back, side by side, which fade in and out, as Android's. */
+import com.android.internal.R;
+
+/**
+ * The {@code ZoomControls} class displays a simple set of controls used for zooming and
+ * provides callbacks to register for events.
+ * @deprecated This functionality and UI is better handled with custom views and layouts
+ * rather than a dedicated zoom-control widget
+ */
 @Deprecated
 public class ZoomControls extends LinearLayout {
-    private final ZoomButton mZoomIn, mZoomOut;
-    public ZoomControls(Context c) { this(c, null); }
-    public ZoomControls(Context c, AttributeSet attrs) {
-        super(c, attrs);
+
+    private final ZoomButton mZoomIn;
+    private final ZoomButton mZoomOut;
+
+    public ZoomControls(Context context) {
+        this(context, null);
+    }
+
+    public ZoomControls(Context context, AttributeSet attrs) {
+        super(context, attrs);
         setFocusable(false);
-        LayoutInflater.from(c).inflate(megler.IR.layout.zoom_controls, this, true);
-        mZoomIn = findViewById(megler.IR.id.zoomIn);
-        mZoomOut = findViewById(megler.IR.id.zoomOut);
+
+        LayoutInflater inflater = (LayoutInflater) context
+                .getSystemService(Context.LAYOUT_INFLATER_SERVICE);
+        inflater.inflate(R.layout.zoom_controls, this, // we are the parent
+                true);
+
+        mZoomIn = (ZoomButton) findViewById(R.id.zoomIn);
+        mZoomOut = (ZoomButton) findViewById(R.id.zoomOut);
     }
-    public void setOnZoomInClickListener(View.OnClickListener l) { mZoomIn.setOnClickListener(l); }
-    public void setOnZoomOutClickListener(View.OnClickListener l) { mZoomOut.setOnClickListener(l); }
-    public void setZoomSpeed(long ms) {
-        mZoomIn.setZoomSpeed(ms);
-        mZoomOut.setZoomSpeed(ms);
+
+    public void setOnZoomInClickListener(OnClickListener listener) {
+        mZoomIn.setOnClickListener(listener);
     }
-    /* (What is under it does not get its touches.) */
-    @Override public boolean onTouchEvent(MotionEvent e) { return true; }
-    public void show() { fade(VISIBLE, 0f, 1f); }
-    public void hide() { fade(GONE, 1f, 0f); }
-    private void fade(int visibility, float from, float to) {
-        final AlphaAnimation a = new AlphaAnimation(from, to);
-        a.setDuration(500);
-        startAnimation(a);
+
+    public void setOnZoomOutClickListener(OnClickListener listener) {
+        mZoomOut.setOnClickListener(listener);
+    }
+
+    /*
+     * Sets how fast you get zoom events when the user holds down the
+     * zoom in/out buttons.
+     */
+    public void setZoomSpeed(long speed) {
+        mZoomIn.setZoomSpeed(speed);
+        mZoomOut.setZoomSpeed(speed);
+    }
+
+    @Override
+    public boolean onTouchEvent(MotionEvent event) {
+
+        /* Consume all touch events so they don't get dispatched to the view
+         * beneath this view.
+         */
+        return true;
+    }
+
+    public void show() {
+        fade(View.VISIBLE, 0.0f, 1.0f);
+    }
+
+    public void hide() {
+        fade(View.GONE, 1.0f, 0.0f);
+    }
+
+    private void fade(int visibility, float startAlpha, float endAlpha) {
+        AlphaAnimation anim = new AlphaAnimation(startAlpha, endAlpha);
+        anim.setDuration(500);
+        startAnimation(anim);
         setVisibility(visibility);
     }
-    public void setIsZoomInEnabled(boolean enabled) { mZoomIn.setEnabled(enabled); }
-    public void setIsZoomOutEnabled(boolean enabled) { mZoomOut.setEnabled(enabled); }
-    @Override public boolean hasFocus() { return mZoomIn.hasFocus() || mZoomOut.hasFocus(); }
-    @Override public CharSequence getAccessibilityClassName() { return ZoomControls.class.getName(); }
+
+    public void setIsZoomInEnabled(boolean isEnabled) {
+        mZoomIn.setEnabled(isEnabled);
+    }
+
+    public void setIsZoomOutEnabled(boolean isEnabled) {
+        mZoomOut.setEnabled(isEnabled);
+    }
+
+    @Override
+    public boolean hasFocus() {
+        return mZoomIn.hasFocus() || mZoomOut.hasFocus();
+    }
+
+    @Override
+    public CharSequence getAccessibilityClassName() {
+        return ZoomControls.class.getName();
+    }
 }

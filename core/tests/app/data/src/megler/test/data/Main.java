@@ -7400,6 +7400,7 @@ public class Main extends Activity {
                 if (list == 0) b.setMessage("Agree?");
                 else b.setItems(new CharSequence[] { "One", "Two" }, null);
                 android.app.AlertDialog d = b.create();
+                d.create();             // (What is in it is made as it is shown, or so.)
                 android.widget.Button ok = d.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
                 android.view.View root = ((android.view.ViewGroup) d.findViewById(android.R.id.content)).getChildAt(0);
                 int w = (int) (400 * getResources().getDisplayMetrics().density);
@@ -18576,9 +18577,8 @@ public class Main extends Activity {
                 android.widget.ListView list = d.getListView();
                 int checked = list.getCheckedItemPosition(), n = list.getAdapter().getCount();
                 String first = String.valueOf(list.getAdapter().getItem(0)), second = String.valueOf(list.getAdapter().getItem(1));
-                if (k < 2) d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
-                else d.cancel();
-                Posted.ended(d, k == 2);
+                if (k < 2) Posted.pressed(d, android.content.DialogInterface.BUTTON_POSITIVE);
+                else { d.cancel(); Posted.ended(d, true); }
                 said.append(" picker ").append(k).append(": ").append(n).append(" choices, ").append(first).append(" / ").append(second).append(", checked ").append(checked)
                     .append(" -> result ").append(sPickedResult).append(" ").append(sPicked);
                 held &= n >= 2 && "Default notification sound".equals(first) && "None".equals(second) && f.get(null) == null;

@@ -64,8 +64,9 @@ final class Kept {
             groups = new ExpandableListView(c);
             groups.setAdapter(new SimpleExpandableListAdapter(c, Collections.nCopies(3, Collections.singletonMap("a", "b")), android.R.layout.simple_expandable_list_item_1, new String[] { "a" }, new int[] { android.R.id.text1 },
                 Collections.nCopies(3, Collections.nCopies(2, Collections.singletonMap("a", "c"))), android.R.layout.simple_expandable_list_item_1, new String[] { "a" }, new int[] { android.R.id.text1 }));
-            day = new DatePicker(c);
-            time = new TimePicker(c);
+            /* (Those with wheels: the others' pages are there in a window alone.) */
+            day = new DatePicker(new android.view.ContextThemeWrapper(c, android.R.style.Theme_Holo));
+            time = new TimePicker(new android.view.ContextThemeWrapper(c, android.R.style.Theme_Holo));
             field = new EditText(c);
             final View[] all = { box, line, down, across, list, groups, day, time, field };
             for (int i = 0; i < all.length; i++) { all[i].setId(1000 + i); addView(all[i], new LayoutParams(200, i == 2 || i == 4 ? 100 : i == 5 ? 400 : 60)); }
