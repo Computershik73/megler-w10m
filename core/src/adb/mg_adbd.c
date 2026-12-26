@@ -739,7 +739,9 @@ static volatile i32 g_setting_changed;
 static bool debugging_on(void)
 {
     static mg_stat seen;
+    static u64 seen_at;
     static bool on, read_once;
+    const u64 now = mg_time_realtime_ns();
     mg_stat st;
     size_t size = 0;
     u8 *text;
@@ -751,13 +753,16 @@ static bool debugging_on(void)
         return on = false;
     }
     /*
-     * (A time of the last two seconds says nothing: a file system that keeps times to the second -- iOS 6's HFS+ -- gives two
-     * writes of the same size within one second the same one, and "adb_enabled=0" is as long as "adb_enabled=1".)
+     * (What was read within two seconds of the file's time is read once more: a file system that keeps times to the second -- iOS 6's
+     * HFS+, BlackBerry 10's -- gives two writes of the same size within one second the same one, and "adb_enabled=0" is as long as
+     * "adb_enabled=1". It is the last reading's moment that counts, not this look's: a look comes every three seconds, and by then
+     * the time of a write made right after the reading is old as well. Turned off and on within a second, it stayed off so.)
      */
     if (read_once && !mg_atomic_xchg(&g_setting_changed, 0) && st.size == seen.size && st.mtime_ns == seen.mtime_ns && st.id == seen.id &&
-        (i64)(mg_time_realtime_ns() - (u64)st.mtime_ns) > 2000000000ll)
+        (i64)(seen_at - (u64)st.mtime_ns) > 2000000000ll)
         return on;
     seen = st;
+    seen_at = now;
     read_once = true;
     text = mg_file_read_all(D.opt.enabled_file, &size);
     on = false;

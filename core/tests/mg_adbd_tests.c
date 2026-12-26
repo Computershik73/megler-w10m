@@ -726,6 +726,17 @@ static void test_switch(const char *scratch, const mg_adb_rsa_key *k)
         CHECK(port_within(false, 2000));
         cli_close(&c);
     }
+    /* Off and on again within one second, the daemon having read it between the two, where a file's time is whole seconds
+       (BlackBerry 10's, iOS 6's; here both writes are given the one): on all the same, at one of the next looks. */
+    {
+        const i64 second = (i64)(mg_time_realtime_ns() / 1000000000ull) * 1000000000ll;
+        CHECK(mg_file_write_all(file, off, strlen(off)) && mg_path_set_times(file, MG_TIME_KEEP, second, NULL));
+        mg_adbd_setting_changed();
+        CHECK(port_within(false, 2000));
+        mg_sleep_ns(100000000ull);
+        CHECK(mg_file_write_all(file, on, strlen(on)) && mg_path_set_times(file, MG_TIME_KEEP, second, NULL));
+        CHECK(port_within(true, 5000));
+    }
     CHECK(mg_file_write_all(file, on, strlen(on)));
     CHECK(port_within(true, 5000));
     if (mg_adbd_port() > 0 && cli_connect(&c, mg_adbd_port())) {
