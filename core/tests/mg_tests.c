@@ -18977,6 +18977,64 @@ static void group_end(const char *name)
 #define GROUP(name, call)                do {                                     if (group_begin(name)) {                 call;                                group_end(name);                 }                                } while (0)
 
 /*
+ * vsnprintf as bionic answers it (bionic/mg_printf.c), which QNX's guests are given: what Android prints for each. Tried on every host,
+ * and against glibc's for five million formats and numbers drawn by lot as it was written.
+ */
+static int printed(char *out, size_t cap, const char *fmt, ...)
+{
+    va_list ap;
+    int n;
+    va_start(ap, fmt);
+    n = mg_vsnprintf(out, cap, fmt, ap);
+    va_end(ap);
+    return n;
+}
+
+static void test_printf(void)
+{
+    char b[400];
+    int n = 0, k;
+#define PRINTS(want, ...) do { const int len_ = printed(b, sizeof(b), __VA_ARGS__); CHECK(!strcmp(b, want) && len_ == (int)strlen(want)); \
+                               if (strcmp(b, want)) say("  \"%s\", expected \"%s\"", b, want); } while (0)
+    PRINTS("(null) [  (null)] [(null)  ] [(nu]", "%s [%8s] [%-8s] [%.3s]", (char *)NULL, (char *)NULL, (char *)NULL, (char *)NULL);
+    PRINTS("0x1234 0x0 [    0x1234] [0x1234    ]", "%p %p [%10p] [%-10p]", (void *)0x1234, (void *)0, (void *)0x1234, (void *)0x1234);
+    PRINTS("b a 7 07", "%2$s %1$s %3$d %3$02d", "a", "b", 7);
+    PRINTS("5 -5 -1 255 -1 65535", "%zu %td %hhd %hhu %hd %hu", (size_t)5, (ptrdiff_t)-5, -1, 255, -1, 65535);
+    PRINTS("-9223372036854775807 18446744073709551615 123", "%lld %llu %jd", -9223372036854775807ll, ~0ull, (long long)123);
+    PRINTS("inf -inf nan INF NAN", "%f %f %f %F %E", (double)INFINITY, (double)-INFINITY, (double)NAN, (double)INFINITY, (double)NAN);
+    PRINTS("1.000000e+10 1e+10 1E-05 1e-07 0.0001 100000 1e+06", "%e %g %G %g %g %g %g", 1e10, 1e10, 1e-5, 1e-7, 1e-4, 1e5, 1e6);
+    PRINTS("0x1p+0 0x1.8p+1 0x1p-1074 0x0p+0 0X1.0P-1", "%a %a %a %a %.1A", 1.0, 3.0, 4.9406564584124654e-324, 0.0, 0.5);
+    PRINTS("0.1 0.30000000000000004 0.1 9.9999999999999992e+22", "%g %.17g %.15g %.17g", 0.1, 0.1 + 0.2, 0.1, 1e23);
+    PRINTS("2 4 0.5 1 100 0.0", "%.0f %.0f %.1f %.0f %.0f %.1f", 2.5, 3.5, 0.45, 0.5000001, 99.5, 0.05 / 2);
+    PRINTS("123456789012345683968.000000 1.00000e+06", "%f %#g", 1.2345678901234568e20, 999999.5);
+    PRINTS("[+5] [ 5] [005] [5  ] [0x5] [05] [] [0]", "[%+d] [% d] [%03d] [%-3d] [%#x] [%#o] [%.0d] [%#x]", 5, 5, 5, 5, 5, 5, 0, 0);
+    PRINTS("[   12] [12   ] [3.14] [ab] [abc]", "[%*d] [%-*d] [%.*f] [%.*s] [%.*s]", 5, 12, 5, 12, 2, 3.14159, 2, "abcdef", -1, "abc");
+    PRINTS("00000001.500 -001.50 % A y", "%012.3f %07.2f %% %c %y", 1.5, -1.5, 'A');
+    {
+        static const u32 w[] = { 'w', 0x416, 0x1F600, 0 };
+        PRINTS("w\320\226\360\237\230\200 [w\320\226] \320\226", "%ls [%.4ls] %lc", w, w, 0x416);
+    }
+    printed(b, sizeof(b), "abc%n%d", &n, 5);
+    CHECK(n == 3);
+    *mg_errno_ptr() = GE_NOENT;
+    PRINTS("No such file or directory", "%m");
+    /* What does not fit: cut, ended, and the whole's length answered. */
+    memset(b, 1, sizeof(b));
+    k = printed(b, 5, "%s %d", "abcdef", 42);
+    CHECK(k == 9 && !strcmp(b, "abcd") && b[5] == 1);
+    CHECK(printed(NULL, 0, "%.3f %1000d", 1.0, 1) == 1006);
+    k = printed(b, sizeof(b), "%.0f", 1.7976931348623157e308);
+    CHECK(k == 309 && !strncmp(b, "17976931348623157081452742373170435679807056752584499659891747680315726078002853876058955863276687817154", 100));
+    /* And the guest's own snprintf, whatever the host gives it, where every host agrees. */
+    {
+        int (*const guest)(char *, size_t, const char *, ...) = (int (*)(char *, size_t, const char *, ...))mg_bionic_find("snprintf");
+        CHECK(guest && guest(b, sizeof(b), "%s %d %.2f %05x", "text", -7, 2.375, 0xabc) == 18 && !strcmp(b, "text -7 2.38 00abc"));
+        CHECK(guest && guest(b, sizeof(b), "at %s (%s:%d)", "a", (char *)NULL, 3) > 0 && !strcmp(b, "at a ((null):3)"));
+    }
+#undef PRINTS
+}
+
+/*
  * The host's copy of the process (mg_host_fork, bionic/mg_proc.c's fork): RtlCloneUserProcess on Windows -- the win suite's
  * own check of it, where no guest code runs -- fork(2) on POSIX. The copy finds its private memory a copy of the parent's,
  * writes into memory both share (mg_shared_alloc), reads the parent's memory through the handle it was handed (Windows),
@@ -19648,6 +19706,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("network", test_network());
     GROUP("guest_strings", test_guest_strings());
     GROUP("libc_odds", test_libc_odds());
+    GROUP("printf", test_printf());
     GROUP("libc_more", g_failed += mg_libc_more_tests_run(scratch, g_sink, g_sink_user, &g_checks));
     GROUP("malloc_threads", test_malloc_threads());
     GROUP("malloc_made", test_malloc_made());

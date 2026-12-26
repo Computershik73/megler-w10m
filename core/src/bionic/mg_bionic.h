@@ -166,6 +166,14 @@ enum {
 };
 
 int *mg_errno_ptr(void);
+/* vsnprintf as bionic answers it (mg_printf.c), which a guest's printf family is given where the host's own will not do: QNX's. */
+int mg_vsnprintf(char *out, size_t cap, const char *fmt, va_list ap);
+#if defined(__QNXNTO__)
+#define mg_guest_vsnprintf mg_vsnprintf
+#else
+#define mg_guest_vsnprintf vsnprintf
+#endif
+int mg_guest_snprintf(char *out, size_t cap, const char *fmt, ...);
 /* argv as the kernel lays it out for a process, envp (empty) and the auxiliary vector after it: what a library's init
    functions are given (mg_libc_misc.c). */
 char **mg_bionic_initial_argv(void);

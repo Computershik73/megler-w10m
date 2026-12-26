@@ -9,7 +9,8 @@
  * those macros always call the functions behind them (__srget, __swbuf).
  *
  * Formatting is the host's vsnprintf and vsscanf: a guest va_list is a host
- * va_list (bionic/mg_bionic.h).
+ * va_list (bionic/mg_bionic.h). On QNX the vsnprintf is this layer's own
+ * (mg_printf.c).
  */
 #include "mg_bionic.h"
 
@@ -950,15 +951,15 @@ static int g_ftrylockfile(void *fp)
 
 /* ----------------------------------------------------------------- printf */
 
-static int g_vsnprintf(char *buf, size_t n, const char *fmt, va_list ap) { return vsnprintf(buf, n, fmt, ap); }
-static int g_vsprintf(char *buf, const char *fmt, va_list ap) { return vsnprintf(buf, 0x7FFFFFFF, fmt, ap); }
+static int g_vsnprintf(char *buf, size_t n, const char *fmt, va_list ap) { return mg_guest_vsnprintf(buf, n, fmt, ap); }
+static int g_vsprintf(char *buf, const char *fmt, va_list ap) { return mg_guest_vsnprintf(buf, 0x7FFFFFFF, fmt, ap); }
 
 static int g_snprintf(char *buf, size_t n, const char *fmt, ...)
 {
     va_list ap;
     int r;
     va_start(ap, fmt);
-    r = vsnprintf(buf, n, fmt, ap);
+    r = mg_guest_vsnprintf(buf, n, fmt, ap);
     va_end(ap);
     return r;
 }
@@ -968,7 +969,7 @@ static int g_sprintf(char *buf, const char *fmt, ...)
     va_list ap;
     int r;
     va_start(ap, fmt);
-    r = vsnprintf(buf, 0x7FFFFFFF, fmt, ap);
+    r = mg_guest_vsnprintf(buf, 0x7FFFFFFF, fmt, ap);
     va_end(ap);
     return r;
 }
@@ -976,12 +977,12 @@ static int g_sprintf(char *buf, const char *fmt, ...)
 static int g_vsnprintf_chk(char *buf, size_t n, int flags, size_t cap, const char *fmt, va_list ap)
 {
     (void)flags; (void)cap;
-    return vsnprintf(buf, n, fmt, ap);
+    return mg_guest_vsnprintf(buf, n, fmt, ap);
 }
 static int g_vsprintf_chk(char *buf, int flags, size_t cap, const char *fmt, va_list ap)
 {
     (void)flags;
-    return vsnprintf(buf, cap ? cap : 0x7FFFFFFF, fmt, ap);
+    return mg_guest_vsnprintf(buf, cap ? cap : 0x7FFFFFFF, fmt, ap);
 }
 static int g_snprintf_chk(char *buf, size_t n, int flags, size_t cap, const char *fmt, ...)
 {
@@ -989,7 +990,7 @@ static int g_snprintf_chk(char *buf, size_t n, int flags, size_t cap, const char
     int r;
     (void)flags; (void)cap;
     va_start(ap, fmt);
-    r = vsnprintf(buf, n, fmt, ap);
+    r = mg_guest_vsnprintf(buf, n, fmt, ap);
     va_end(ap);
     return r;
 }
@@ -999,7 +1000,7 @@ static int g_sprintf_chk(char *buf, int flags, size_t cap, const char *fmt, ...)
     int r;
     (void)flags;
     va_start(ap, fmt);
-    r = vsnprintf(buf, cap ? cap : 0x7FFFFFFF, fmt, ap);
+    r = mg_guest_vsnprintf(buf, cap ? cap : 0x7FFFFFFF, fmt, ap);
     va_end(ap);
     return r;
 }
@@ -1011,14 +1012,14 @@ static int format_alloc(char **out, const char *fmt, va_list ap)
     char small[256];
     int n;
     va_copy(ap2, ap);
-    n = vsnprintf(small, sizeof(small), fmt, ap);
+    n = mg_guest_vsnprintf(small, sizeof(small), fmt, ap);
     if (n < 0) {
         va_end(ap2);
         return -1;
     }
     *out = (char *)mg_alloc((size_t)n + 1);
     if ((size_t)n < sizeof(small)) memcpy(*out, small, (size_t)n + 1);
-    else vsnprintf(*out, (size_t)n + 1, fmt, ap2);
+    else mg_guest_vsnprintf(*out, (size_t)n + 1, fmt, ap2);
     va_end(ap2);
     return n;
 }

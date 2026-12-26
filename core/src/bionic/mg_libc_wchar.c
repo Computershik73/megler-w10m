@@ -605,11 +605,11 @@ int mg_wformat(u32 **out, const u32 *fmt, va_list ap)
         case 'a': case 'A': case 'e': case 'E': case 'f': case 'F': case 'g': case 'G': {
             const double v = len == 'L' ? (double)va_arg(ap, long double) : va_arg(ap, double);
             snprintf(spec, sizeof(spec), "%%%s*%s%c", flags, prec >= 0 ? ".*" : "", (char)*p);
-            n = prec >= 0 ? snprintf(text, sizeof(text), spec, width, prec, v) : snprintf(text, sizeof(text), spec, width, v);
+            n = prec >= 0 ? mg_guest_snprintf(text, sizeof(text), spec, width, prec, v) : mg_guest_snprintf(text, sizeof(text), spec, width, v);
             if (n >= (int)sizeof(text)) {
                 got = big = (char *)mg_alloc((size_t)n + 1);
-                if (prec >= 0) snprintf(big, (size_t)n + 1, spec, width, prec, v);
-                else snprintf(big, (size_t)n + 1, spec, width, v);
+                if (prec >= 0) mg_guest_snprintf(big, (size_t)n + 1, spec, width, prec, v);
+                else mg_guest_snprintf(big, (size_t)n + 1, spec, width, v);
             }
             break;
         }
