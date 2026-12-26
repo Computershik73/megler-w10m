@@ -392,11 +392,23 @@ static struct {
     volatile i32 probe_turns, probes, probes_free;
 } GL = { MG_LOCK_INIT };
 
-/* The data run's: 4 MB counted toward the collector in pieces of a picture's size, on a thread that has never run Android code. */
+/*
+ * The data run's: 4 MB counted toward the collector in pieces of a picture's size, on a thread that has never run Android code. Then, as an app's sound callback does on
+ * Megler's mixer's thread, the Java machine asked for this thread's JNIEnv by the app's own way into it: there is none, which is what it says.
+ */
 static MG_HOSTCB void count_native_memory(void *arg)
 {
+    void *const vm = mg_artvm_vm(), *env = arg;
     int i;
     for (i = 0; i < 8; i++) mg_dvm_gc_native((i64)512 << 10);
+    if (vm) {
+        i32 (*const get)(void *, void **, i32) = MG_GFN(i32 (*)(void *, void **, i32), (*(void ***)vm)[6 /* GetEnv */]);
+        const i32 said = get(vm, &env, 0x00010006);
+        if (said != -2 /* JNI_EDETACHED */ || env) {
+            say("  a thread of the host's asked for its JNIEnv: %d", (int)said);
+            return;
+        }
+    }
     *(bool *)arg = true;
 }
 
