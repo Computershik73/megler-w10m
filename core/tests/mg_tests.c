@@ -15462,9 +15462,11 @@ static void test_placed_library(const char *libdir, const char *scratch)
         mg_ld_set_scope(87 + 2 * k);
         two = mg_ld_load("libt_text.so");
         mg_ld_set_scope(previous);
-        CHECK(one && two && mg_ld_init(one) && mg_ld_init(two) && mg_ld_text_info_of(one, &a) && mg_ld_text_info_of(two, &b));
+        CHECK(one && two && mg_ld_init(one) && mg_ld_init(two));
+        /* (Inflated, each copy has its code to itself where the host runs no memory two mappings share: ld/mg_ld_text.c.) */
+        CHECK(MG_CODE_ONLY_OF_FILES && k ? !mg_ld_text_info_of(one, &a) && !mg_ld_text_info_of(two, &b) : mg_ld_text_info_of(one, &a) && mg_ld_text_info_of(two, &b));
         say("  %s: %u KB of its %u KB of code and data filled once loaded", k ? "inflated" : "from its file", (unsigned)(a.filled >> 10), (unsigned)(a.bytes >> 10));
-        CHECK((a.shown ? !k && !a.demand : a.demand == (demand && !k)) && (!a.demand || a.filled < a.bytes / 3) && b.shared && b.users == 2);
+        CHECK((MG_CODE_ONLY_OF_FILES && k) || ((a.shown ? !k && !a.demand : a.demand == (demand && !k)) && (!a.demand || a.filled < a.bytes / 3) && b.shared && b.users == 2));
         if (one) CHECK_INT(text_calls(one), 0);
         if (two) CHECK_INT(text_calls(two), 0);
         for (previous = 0; previous < 2; previous++) {
@@ -15680,6 +15682,8 @@ static void test_text_gap(const char *libdir, const char *scratch)
         say("  (left out: a section's views do not run code here, or do not show what is filled in later -- mg_section_code_views)");
         goto out;
     }
+    /* (The sections are tried, which a host that runs only files' pages has at that flag alone: ld/mg_ld_text.c.) */
+    if (MG_CODE_ONLY_OF_FILES) mg_ld_text_test_straight(0);
     for (k = 0; k < 2; k++) {
         const u8 *data[1];
         u32 sizes[1];
@@ -15762,6 +15766,7 @@ static void test_text_gap(const char *libdir, const char *scratch)
         free(apk);
     }
 out:
+    if (MG_CODE_ONLY_OF_FILES) mg_ld_text_test_straight(-1);
     free(file);
     free(path);
 }
@@ -15796,6 +15801,7 @@ static void test_text_span_taken(const char *libdir, const char *scratch)
         CHECK(file != NULL);
         goto out;
     }
+    if (MG_CODE_ONLY_OF_FILES) mg_ld_text_test_straight(0);          /* (the sections, as in test_text_gap) */
     data[0] = file;
     sizes[0] = (u32)size;
     CHECK(stored_apk(apk, names, data, sizes, 1));
@@ -15842,6 +15848,7 @@ static void test_text_span_taken(const char *libdir, const char *scratch)
     CHECK(bytes == bytes0 && filled == filled0 && shared == shared0);
     mg_path_remove(apk, NULL);
 out:
+    if (MG_CODE_ONLY_OF_FILES) mg_ld_text_test_straight(-1);
     free(file);
     free(apk);
     free(path);
@@ -19293,7 +19300,7 @@ static void test_text_from_file(const char *libdir, const char *scratch)
                 if (!touched) CHECK(mg_ld_init(lib));
 #endif
                 CHECK(mg_ld_text_info_of(lib, &info) && info.shown > 0 && info.shown <= info.bytes);
-                CHECK(!touched || (info.demand == (info.shown < info.bytes) && info.edited > 0));
+                CHECK(!touched || (info.demand == (info.shown < info.bytes && !MG_CODE_ONLY_OF_FILES) && info.edited > 0));
                 /* libt_text.so's one read-only segment is all shown; and the other's code or data, whichever is more. */
                 CHECK(which ? info.shown * 2 >= info.bytes : info.shown == info.bytes);
                 CHECK_INT((int)(((mg_addr)lib->base + lib->vmin) % MG_VIEW_GRANULE), (int)lib->lead);

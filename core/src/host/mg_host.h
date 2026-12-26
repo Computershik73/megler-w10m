@@ -1081,6 +1081,12 @@ bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
 #define mg_file_in_memory(f) ((void)(f), false)
 #define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
 #endif
+/* Whether the host runs no memory that two mappings share but a file's (QNX), so that a library's code is no section's: ld/mg_ld_text.c. */
+#if defined(__QNXNTO__)
+#define MG_CODE_ONLY_OF_FILES 1
+#else
+#define MG_CODE_ONLY_OF_FILES 0
+#endif
 /* Whether part of a reservation can be given back (mg_mem_release), the rest staying: Windows' is given back whole. (Said of the
    hosts where the difference is felt: BlackBerry 10 takes 0.2 ms for each mapping made.) */
 #if defined(__QNXNTO__)

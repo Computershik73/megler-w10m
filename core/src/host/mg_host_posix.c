@@ -3486,6 +3486,7 @@ bool mg_file_by_handle(const char *path, void *(*open)(void *user), void *user)
 #define RAM_NAMES "megler-files"
 #define RAM_INDEX "/" RAM_NAMES "-2"       /* (another number for another form of it: those of the other numbers go as this one is made) */
 #define RAM_MOST 400
+#define RAM_LARGEST (40u << 20)            /* (not the WebView's library, 69 MB: shown from its file, ld/mg_ld_text.c) */
 #define RAM_AFTER_NS 20000000000ull
 typedef struct ram_entry {
     u32 hash;                              /* its path's */
@@ -3656,7 +3657,7 @@ static bool ram_keep(const char *path, u64 *total)
     size_t at = 0;
     int fd, in;
     if (strlen(path) >= sizeof(e->path) || AGAIN(stat(path, &s)) != 0 || !S_ISREG(s.st_mode) || s.st_size <= 0) return true;
-    if (was && ram_same(was, &s)) return true;
+    if ((was && ram_same(was, &s)) || s.st_size > RAM_LARGEST) return true;
     if (g_ram->n >= RAM_MOST) return false;
     if (*total + (u64)s.st_size > g_ram_budget || ram_free() < (u64)s.st_size + (300ull << 20)) return true;
     in = open(path, O_RDONLY | O_CLOEXEC);
