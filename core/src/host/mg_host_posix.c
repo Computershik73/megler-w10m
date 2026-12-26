@@ -56,6 +56,7 @@
 #include <process.h>
 #include <sys/neutrino.h>
 #include <sys/procfs.h>
+#include <malloc.h>
 #include <sys/procmgr.h>
 #include <sys/iomsg.h>
 /* (In QNX's C library, not in its dirent.h.) */
@@ -154,6 +155,32 @@ static void exec_abilities_once(void)
         PROCMGR_ADN_ROOT    | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_MAP_FIXED,
         PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AOP_INHERIT_YES | PROCMGR_AID_MAP_FIXED,
         PROCMGR_AID_EOL);
+}
+
+/*
+ * QNX's heap, which the guest's malloc and the runtime's objects of more than 2 KB stand on, as it is best for them; before
+ * anything runs. It takes memory of the system in arenas of 32 KB and gives an empty one back at once, past the 12 it keeps;
+ * a bigger block is a mapping of its own; and a thread that finds the heap's lock taken tries 10 times, then sleeps, which
+ * on QNX is two calls of the kernel and a wait for its turn. On the BlackBerry Leap (probe/mallocbench.c, 2026-12-26):
+ *
+ *                                         as it was      so
+ *     a block of 20 KB, of 900            197 us         10 us
+ *     a block of 60 KB, of 200            267 us         2.5 us
+ *     four threads, 200,000 small each    4.1 s          1.4 s
+ *
+ * Arenas of 252 KB, the most it takes, 32 MB of empty ones kept, and the lock tried 1000 times. The heap has at most those
+ * 32 MB more of the system for it (66 for 39 in use, where it had 44, with blocks of 40 KB to 4 MB at random); told to give
+ * nothing back at all (MALLOC_MEMORY_HOLD) it took 850. A freed block's pages stay readable while its arena is kept, too,
+ * as on Android -- some apps read them (test_malloc_freed_read).
+ */
+static void __attribute__((constructor)) heap_settings(void)
+{
+    const char *as = getenv("MEGLER_HEAP");
+    if (as && !strcmp(as, "plain")) return;                  /* (as it was, to compare) */
+    mallopt(MALLOC_ARENA_SIZE, 252 * 1024);
+    mallopt(MALLOC_ARENA_CACHE_MAXBLK, 256);
+    mallopt(MALLOC_ARENA_CACHE_MAXSZ, 32 << 20);
+    mallopt(MALLOC_SET_MAX_LOCK_RETRY, 1000);
 }
 #else
 #define exec_abilities_once() ((void)0)
