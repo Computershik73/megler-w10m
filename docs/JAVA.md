@@ -12525,6 +12525,8 @@ Android's codec does in a process of its own:
   first output that is of another format than the one told last, and
   `getOutputFormat(int)` is that output's own, as each picture keeps its own
   size until it is shown.
+- **A codec used again.** After `stop()` the codec is configured for its next
+  stream and started, as Android's can be; it refused (`IllegalStateException`).
 
 What the core does between an app's buffers and that call:
 
@@ -12704,7 +12706,9 @@ The tests:
     takes input again, and all 24 come out in order;
   - "codec-size-changed": a VP9 stream of one size and one of another, all
     queued before anything is taken: the second's format comes after the
-    first's last picture, and each output has its own.
+    first's last picture, and each output has its own;
+  - "codec-configured-again": stopped, not started without a format,
+    configured, and all 24 pictures again.
 - the shell's own decoders on a PC (`tools/build-tests.sh win`, as
   `mg_tests --codec-windows`: `core/tests/mg_codec_tests.c` over
   `player/CodecHost.cpp`, built into the test program with

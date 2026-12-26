@@ -674,24 +674,21 @@ public final class MediaCodec {
             if (mNative != 0) megler.MediaCodecNative.flush(mNative);
         }
     }
+    /**
+     * As Android's, whatever state it is in: the codec is as one just made, to be configured for another stream (an app that keeps
+     * its decoder for the next film does so), and one that called back has to be given its callback again.
+     */
     public void stop() {
         synchronized (mDecodeLock) {
             synchronized (mLock) {
                 if (mState == ST_RELEASED) throw new IllegalStateException();
                 mGeneration++;
                 giveAllBack();
-                if (mState == ST_RUNNING || mState == ST_FLUSHED) mState = ST_CONFIGURED;
                 mLock.notifyAll();
             }
             meglerSay("stopped (what it held let go)");
             dropOutputs();
             mWaits = null;
-            if (mNative != 0) megler.MediaCodecNative.flush(mNative);
-        }
-    }
-    public void reset() {
-        stop();
-        synchronized (mDecodeLock) {
             synchronized (mLock) {
                 if (mNative != 0) megler.MediaCodecNative.destroy(mNative);
                 if (mSounds != null) mSounds = new megler.media.Sounds(mMime); else mNative = megler.MediaCodecNative.create(mMime);
@@ -699,6 +696,7 @@ public final class MediaCodec {
             }
         }
     }
+    public void reset() { stop(); }
     public void release() {
         synchronized (mLock) { if (mState == ST_RELEASED) return; mGeneration++; mState = ST_RELEASED; mWork.clear(); mLock.notifyAll(); }
         meglerSay("released");

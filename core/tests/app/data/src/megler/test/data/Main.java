@@ -9064,7 +9064,9 @@ public class Main extends Activity {
      *   themselves by that; what it has no room for it leaves undecoded); with the waiting ones released it takes input
      *   again, and every picture comes out in order;
      * - "codec-size-changed": a VP9 stream of one size and one of another, all of it queued before anything is taken: the
-     *   second's format is told after the first's last picture, not before it, and each output has its own format.
+     *   second's format is told after the first's last picture, not before it, and each output has its own format;
+     * - "codec-configured-again": stopped, the codec is configured and started once more, as Android's can be, and gives all
+     *   24 pictures again, the output format first; not configured, it does not start.
      */
     private void mediaCodec() {
         step("codec-avc", () -> {
@@ -9456,6 +9458,23 @@ public class Main extends Activity {
             detail = said.toString();
             String w = "" + a.width, v = "" + b.width;
             return !w.equals(v) && detail.equals("[" + w + "] 0:" + w + " 1:" + w + " 2:" + w + " [" + v + "] 3:" + v + " 4:" + v + " 5:" + v + " ");
+        });
+        step("codec-configured-again", () -> {
+            Stream s = Stream.read(getAssets(), "avc.mgau");
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+            Decoded first = new Decoded(), second = new Decoded();
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            feed(codec, s, 0, 5, false, first, false);
+            codec.stop();
+            boolean refused = false;
+            try { codec.start(); } catch (IllegalStateException e) { refused = true; }
+            codec.configure(s.format(true), null, null, 0);
+            codec.start();
+            feed(codec, s, 0, s.samples.size(), true, second, false);
+            codec.release();
+            detail = "not configured refused=" + refused + "; before: " + first.pictures + "; after: " + second;
+            return refused && second.inOrder(0, 24) && second.ended && second.formats == 1;
         });
         step("codec-mp3", () -> {
             Stream s = Stream.read(getAssets(), "mp3.mgau");
