@@ -523,17 +523,29 @@ static gfloat g_scalbf(gfloat x, gfloat n) { return mg_gfb((float)scalb_by(mg_gf
 /* The exceptions are not to be made traps, and none is one. */
 static int g_feenableexcept(int e) { (void)e; return -1; }
 static int g_no_excepts(int e) { (void)e; return 0; }
-static int g_except_flag(void *flag, int e) { (void)e; if (flag) *(u32 *)flag = 0; return 0; }
+/* (fexcept_t is 16 bits wide on the two x86s, 32 on the ARMs.) */
+#if MG_ARCH_X86 || MG_ARCH_X86_64
+typedef u16 g_fexcept;
+#else
+typedef u32 g_fexcept;
+#endif
+static int g_except_flag(g_fexcept *flag, int e) { (void)e; if (flag) *flag = 0; return 0; }
 static int g_set_except_flag(const void *flag, int e) { (void)flag; (void)e; return 0; }
 static const u32 g_fe_dfl_env[4] = { 0 };
 
 /*
  * <complex.h>. A complex number is passed as the structure of its two parts: a float's bits each on 32-bit ARM, returned in memory as one of more than four
- * bytes is there; floats on the others. Computed in double.
+ * bytes is there; floats on the others. On 32-bit x86 one of floats comes back in edx and eax, as no structure does there: as the 64-bit number of its two parts'
+ * bits. Computed in double.
  */
 typedef struct cplx { double re, im; } cplx;
 typedef struct gcplx { gdouble re, im; } gcplx;
 typedef struct gcplxf { gfloat re, im; } gcplxf;
+#if MG_ARCH_X86
+typedef u64 gcplxf_back;
+#else
+typedef gcplxf gcplxf_back;
+#endif
 typedef struct gcplxl { gldouble re, im; } gcplxl;
 static cplx cx(double re, double im) { cplx z; z.re = re; z.im = im; return z; }
 static cplx c_add(cplx a, cplx b) { return cx(a.re + b.re, a.im + b.im); }
@@ -599,16 +611,24 @@ static cplx of_g(gcplx z) { return cx(mg_gd(z.re), mg_gd(z.im)); }
 static cplx of_gf(gcplxf z) { return cx(mg_gf(z.re), mg_gf(z.im)); }
 static cplx of_gl(gcplxl z) { return cx(mg_gld(z.re), mg_gld(z.im)); }
 static gcplx to_g(cplx z) { gcplx r; r.re = mg_gdb(z.re); r.im = mg_gdb(z.im); return r; }
-static gcplxf to_gf(cplx z) { gcplxf r; r.re = mg_gfb((float)z.re); r.im = mg_gfb((float)z.im); return r; }
+static gcplxf_back to_gf(cplx z)
+{
+    gcplxf r;
+    gcplxf_back b;
+    r.re = mg_gfb((float)z.re);
+    r.im = mg_gfb((float)z.im);
+    memcpy(&b, &r, sizeof(b));
+    return b;
+}
 static gcplxl to_gl(cplx z) { gcplxl r; r.re = mg_gldb(z.re); r.im = mg_gldb(z.im); return r; }
 #define C1(name, fn) \
     static gcplx g_##name(gcplx z) { return to_g(fn(of_g(z))); } \
-    static gcplxf g_##name##f(gcplxf z) { return to_gf(fn(of_gf(z))); } \
+    static gcplxf_back g_##name##f(gcplxf z) { return to_gf(fn(of_gf(z))); } \
     static gcplxl g_##name##l(gcplxl z) { return to_gl(fn(of_gl(z))); }
 C1(cexp, c_exp) C1(clog, c_log) C1(csqrt, c_sqrt) C1(csin, c_sin) C1(ccos, c_cos) C1(ctan, c_tan) C1(csinh, c_sinh) C1(ccosh, c_cosh) C1(ctanh, c_tanh)
 C1(casin, c_asin) C1(cacos, c_acos) C1(catan, c_atan) C1(casinh, c_asinh) C1(cacosh, c_acosh) C1(catanh, c_atanh) C1(cproj, c_proj) C1(conj, c_conj)
 static gcplx g_cpow(gcplx a, gcplx b) { return to_g(c_pow(of_g(a), of_g(b))); }
-static gcplxf g_cpowf(gcplxf a, gcplxf b) { return to_gf(c_pow(of_gf(a), of_gf(b))); }
+static gcplxf_back g_cpowf(gcplxf a, gcplxf b) { return to_gf(c_pow(of_gf(a), of_gf(b))); }
 static gcplxl g_cpowl(gcplxl a, gcplxl b) { return to_gl(c_pow(of_gl(a), of_gl(b))); }
 /* (Those that answer a real number.) */
 #define CR(name, expr) \
