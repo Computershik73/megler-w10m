@@ -8,9 +8,8 @@
  * macros that read _r, _w, _flags and _file. The counters are kept at zero so
  * those macros always call the functions behind them (__srget, __swbuf).
  *
- * Formatting is the host's vsnprintf and vsscanf: a guest va_list is a host
- * va_list (bionic/mg_bionic.h). On QNX the vsnprintf is this layer's own
- * (mg_printf.c).
+ * Formatting is this layer's own vsnprintf (mg_printf.c) and the host's
+ * vsscanf: a guest va_list is a host va_list (bionic/mg_bionic.h).
  */
 #include "mg_bionic.h"
 

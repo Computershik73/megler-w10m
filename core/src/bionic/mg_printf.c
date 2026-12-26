@@ -1,8 +1,10 @@
 /*
- * vsnprintf as bionic answers it, for a host whose own is not to be given to Android's code (mg_guest_vsnprintf, mg_bionic.h): QNX's.
+ * vsnprintf as bionic answers it, for Android's code (mg_guest_vsnprintf, mg_bionic.h).
  *
- * A guest's printf family is the host's vsnprintf elsewhere, glibc's or Windows', which agree with bionic's on nearly everything.
- * BlackBerry 10's does not (probe/printfprobe.c): a NULL string is a crash there, where Android prints "(null)" -- ART names the
+ * It was the host's own at first. Windows' knows no argument by its number: "%2$s %1$s", which translated texts are full of, came out as
+ * "$s $s"; nor %m, nor the flag '; a pointer has no 0x there and is padded with zeros, and a wide character is 16 bits where Android's is
+ * 32. (And it takes half as long again for a number with a fraction as this does.) glibc's differs on a null pointer alone. BlackBerry 10's
+ * would not do at all (probe/printfprobe.c): a NULL string is a crash there, where Android prints "(null)" -- ART names the
  * file of a stack trace's line so where the app's code has none, and the WebView's start ended on it --, a pointer has no 0x, %m is
  * not known, %a is another form of the same number, and a decimal half is rounded up, not to even, from digits that are wrong after
  * the seventeenth. So here all of it is done: every conversion of bionic's (its vfprintf is OpenBSD's), the arguments' order asked for
