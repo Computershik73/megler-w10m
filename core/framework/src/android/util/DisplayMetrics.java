@@ -10,7 +10,9 @@ public class DisplayMetrics {
     public int widthPixels, heightPixels, densityDpi;
     public float density, scaledDensity, xdpi, ydpi;
     public DisplayMetrics() {}
-    public void setToDefaults() {
+    public void setToDefaults() { meglerScreen(); widthPixels = heightPixels = 0; }
+    /** The screen's own size and density now: what Display and Resources begin with. */
+    public void meglerScreen() {
         widthPixels = megler.Native.screenWidth();
         heightPixels = megler.Native.screenHeight();
         density = megler.Native.density();

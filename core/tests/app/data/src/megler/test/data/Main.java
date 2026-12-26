@@ -9401,6 +9401,11 @@ public class Main extends Activity {
             detail = Posted.queue();
             return ("[message 7, task, message 0]; [b, a, c]; barrier: true [passes] [behind] IllegalStateException; told=1,1").equals(detail);
         });
+        step("small-classes", () -> {
+            detail = Small.classes();
+            return ("3e00 -2.5 0.099975586 true; 6 true; 640x480 1.5x2.0 NumberFormatException; printed; +1d2h3m4s5ms; Europe/Paris; P E; "
+                + "IllegalStateException a01 btrue c e12345678901234567890; 0 true").equals(detail);
+        });
         step("api-access", () -> {
             detail = Small.access(this);
             return "kept true true true 345 true".equals(detail);

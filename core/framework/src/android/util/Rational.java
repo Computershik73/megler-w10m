@@ -54,7 +54,7 @@ public final class Rational extends Number implements Comparable<Rational> {
     }
     private void readObject(ObjectInputStream in) throws IOException, ClassNotFoundException {
         in.defaultReadObject();
-        if (mDenominator < 0 || mDenominator == 0 && Math.abs(mNumerator) > 1 || mNumerator == 0 && mDenominator > 1 || mDenominator != 0 && mNumerator != 0 && gcd(mNumerator, mDenominator) > 1)
+        if (mDenominator == 0 && Math.abs(mNumerator) > 1 || mNumerator == 0 && mDenominator > 1 || mDenominator != 0 && mNumerator != 0 && gcd(mNumerator, mDenominator) > 1)
             throw new InvalidObjectException("Rational must be deserialized from a reduced form");
     }
 }

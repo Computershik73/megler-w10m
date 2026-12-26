@@ -71,7 +71,7 @@ public class ResourcesImpl {
     public ResourcesImpl(AssetManager assets, DisplayMetrics metrics, Configuration config, android.view.DisplayAdjustments displayAdjustments) {
         mAssets = assets;
         mPlatformOnly = assets.meglerPlatformOnly();
-        mMetrics.setToDefaults();
+        mMetrics.meglerScreen();
         if (metrics != null) mMetrics.setTo(metrics);
         /* a configuration given here overrides the device's only where it says something (Android's updateFrom) */
         if (config != null) mConfiguration.updateFrom(config);

@@ -4,8 +4,8 @@ import android.util.DisplayMetrics;
 
 public class Display {
     public static final int DEFAULT_DISPLAY = 0, INVALID_DISPLAY = -1, STATE_UNKNOWN = 0, STATE_OFF = 1, STATE_ON = 2, FLAG_SECURE = 2, FLAG_ROUND = 16;
-    public void getMetrics(DisplayMetrics m) { m.setToDefaults(); }
-    public void getRealMetrics(DisplayMetrics m) { m.setToDefaults(); }
+    public void getMetrics(DisplayMetrics m) { m.meglerScreen(); }
+    public void getRealMetrics(DisplayMetrics m) { m.meglerScreen(); }
     public void getSize(android.graphics.Point p) { p.x = megler.Native.screenWidth(); p.y = megler.Native.screenHeight(); }
     public void getRealSize(android.graphics.Point p) { getSize(p); }
     public void getRectSize(android.graphics.Rect r) { r.set(0, 0, megler.Native.screenWidth(), megler.Native.screenHeight()); }

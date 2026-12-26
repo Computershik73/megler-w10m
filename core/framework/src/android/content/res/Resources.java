@@ -37,7 +37,7 @@ public class Resources {
     public Resources(AssetManager a) { this(a, null, null); }
     public Resources(AssetManager a, DisplayMetrics m, Configuration c) {
         mAssets = a;
-        mMetrics.setToDefaults();
+        mMetrics.meglerScreen();
         if (m != null) mMetrics.setTo(m);
         /* a configuration given here overrides the device's only where it says something (Android's updateFrom) */
         if (c != null) mConfig.updateFrom(c);
