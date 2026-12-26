@@ -2176,6 +2176,118 @@ static void stat_follows(const char *scratch, bool known)
     free(data);
 }
 
+typedef struct small_reader { mg_file *f; volatile int stop, wrong; } small_reader;
+static MG_HOSTCB void small_reads_on(void *arg)
+{
+    small_reader *s = (small_reader *)arg;
+    u8 b[4];
+    while (!s->stop) if (mg_file_seek(s->f, 0, 0, NULL) != 0 || mg_file_read(s->f, b, 4, NULL) != 4) s->wrong++;
+}
+
+/*
+ * A file read in small pieces while it is written, cut and made longer by another handle, by lot: each read gives what is in it
+ * then, from where the last one ended or where a seek put it. BlackBerry 10's host reads such a file ahead and gives the
+ * pieces out of what it has (host/mg_host_posix.c, ahead_read), and keeps its place itself. Then by a copy of the process.
+ */
+static void small_reads(const char *scratch)
+{
+    enum { MOST = 40000, STEPS = 6000 };
+    char *path = mg_sprintf("%s/small-reads.bin", scratch);
+    u8 *is = (u8 *)malloc(MOST), got[2048];
+    u32 lot = 88675123u, size = 20000, at = 0, i, k, wrong = 0, reads = 0, writes = 0;
+    mg_file *r, *w;
+    const u64 t0 = mg_time_monotonic_ns();
+    say("a file read in small pieces while another handle writes it, %d steps by lot", (int)STEPS);
+    for (i = 0; i < MOST; i++) is[i] = (u8)(i * 7 + (i >> 8));
+    CHECK(mg_file_write_all(path, is, size));
+    r = mg_file_open(path, MG_O_READ, NULL);
+    w = mg_file_open(path, MG_O_READ | MG_O_WRITE, NULL);
+    CHECK(r && w);
+    for (i = 0; r && w && i < STEPS; i++) {
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        k = lot % 32u;
+        if (k < 24) {                                 /* read: 1 to 8 bytes mostly, now and then more than is read ahead for */
+            const u32 n = k < 20 ? 1 + ((lot >> 8) & 7) : k < 23 ? 1 + ((lot >> 8) & 1023) : 1025 + ((lot >> 8) & 1023), left = at < size ? size - at : 0, want = n < left ? n : left;
+            const i64 g = k & 1 ? mg_file_read(r, got, n, NULL) : mg_file_pread(r, got, n, at, NULL);
+            if (g != (i64)want || memcmp(got, is + at, want)) {
+                if (wrong++ < 8) say("  step %u: %u bytes at %u of %u: %d read, %u there%s", i, n, at, size, (int)g, want, g == (i64)want ? ", others" : "");
+            }
+            if (k & 1) at += want;
+            else if (mg_file_seek(r, want, 1, NULL) != (i64)(at + want)) wrong++;
+            else at += want;
+            reads++;
+        } else if (k < 27) {                          /* moved */
+            const u32 to = (lot >> 8) % (size + 100);
+            if ((k == 24 ? mg_file_seek(r, to, 0, NULL) : k == 25 ? mg_file_seek(r, (i64)to - (i64)size, 2, NULL) : mg_file_seek(r, (i64)to - (i64)at, 1, NULL)) != (i64)to) wrong++;
+            at = to;
+        } else if (k < 30) {                          /* written, near where it is read more often than not */
+            u32 where = k == 27 ? (lot >> 8) % size : at < size ? at : size - 1, n = 1 + ((lot >> 24) & 31), m;
+            if (where + n > MOST) n = MOST - where;
+            for (m = 0; m < n; m++) is[where + m] = (u8)(lot >> (m & 15));
+            if (mg_file_pwrite(w, is + where, n, where, NULL) != (i64)n) wrong++;
+            if (where + n > size) size = where + n;
+            writes++;
+        } else if (k == 30) {                         /* longer */
+            const u32 n = (lot >> 8) % 300;
+            if (size + n <= MOST) {
+                if (n && mg_file_pwrite(w, is + size, n, size, NULL) != (i64)n) wrong++;
+                size += n;
+            }
+        } else if (size > 5000) {                     /* cut */
+            size -= (lot >> 8) % 2000;
+            if (!mg_file_truncate(w, size, NULL)) wrong++;
+        }
+    }
+    say("  %u reads, %u writes in %.2f s: %u wrong", reads, writes, (double)(mg_time_monotonic_ns() - t0) / 1e9, wrong);
+    CHECK_INT((int)wrong, 0);
+    /* Written by another process: a copy of this one. */
+    if (r && w && !g_package_selftest && !MG_HOST_WINDOWS) {
+        mg_hproc child = 0;
+        u32 id = 0;
+        char why[200];
+        int code = -1, made;
+        CHECK(mg_file_seek(r, 100, 0, NULL) == 100 && mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, is + 100, 4));
+        made = mg_host_fork(&child, &id, why, sizeof(why));
+        if (made == 0) mg_host_exit_now((mg_file_pwrite(w, "copy", 4, 104, NULL) == 4 ? 7 : 9) << 8);
+        CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+        if (made == 1) mg_hproc_close(child);
+        CHECK(mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, "copy", 4));
+    }
+    /* The process copied while another thread reads of the same handle all the time: what that one holds as it is copied is the copy's to have. */
+    if (r && !g_package_selftest && !MG_HOST_WINDOWS) {
+        small_reader s = { r, 0, 0 };
+        mg_thread *t = mg_thread_start(small_reads_on, &s, 64u * 1024u, "small-reads");
+        int copies = 0;
+        for (i = 0; t && i < 12; i++) {
+            mg_hproc child = 0;
+            u32 id = 0;
+            char why[200];
+            int code = -1;
+            const int made = mg_host_fork(&child, &id, why, sizeof(why));
+            if (made == 0) mg_host_exit_now((mg_file_seek(r, 50, 0, NULL) == 50 && mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, is + 50, 4) ? 7 : 9) << 8);
+            if (made != 1) break;
+            if (mg_hproc_ended(child, 10000000000ull, &code) && code == 7 << 8) copies++;
+            mg_hproc_close(child);
+        }
+        s.stop = 1;
+        if (t) mg_thread_join(t);
+        CHECK_INT(copies, 12);
+        CHECK_INT(s.wrong, 0);
+    }
+    if (r) mg_file_close(r);
+    if (w) mg_file_close(w);
+    CHECK(mg_path_remove(path, NULL));
+    free(path);
+    free(is);
+}
+static void test_small_reads(const char *scratch)
+{
+    small_reads(scratch);
+    /* (And in a folder that is known by heart, which is when BlackBerry 10's host knows of what other processes write.) */
+    mg_path_known(scratch, 60000);
+    small_reads(scratch);
+}
+
 static void test_stat_follows(const char *scratch)
 {
     stat_follows(scratch, false);
@@ -19965,6 +20077,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host_fork", test_host_fork());
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
+    GROUP("small_reads", test_small_reads(scratch));
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());

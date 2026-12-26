@@ -33,6 +33,12 @@ void mg_known_refused(const char *path, int err);
 void mg_known_gone(const char *path);
 void mg_known_made_dir(const char *path);
 void mg_known_moved(const char *from, const char *to);
+/*
+ * The file of that number was written, by this process; and how often it was by any of Megler's -- more often than it was, maybe, never
+ * less --, for who keeps some of what is in it (mg_host_posix.c's reads ahead). False where another process's writes are not known.
+ */
+void mg_known_written(u64 id);
+bool mg_known_writes(u64 id, u32 *n);
 /* Whether a path lies in a folder that is known by heart. */
 bool mg_known_root(const char *path);
 /* fork: before it, the lock to be held over it; and in the copy (`whole`: it was held). */
