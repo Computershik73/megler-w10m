@@ -58,6 +58,9 @@
 #include <sys/neutrino.h>
 #include <sys/debug.h>
 #include <sys/procfs.h>
+/* (QNX declares these two only where all of its extensions are asked for.) */
+extern off64_t lseek64(int, off64_t, int);
+extern ssize_t pread64(int, void *, size_t, off64_t);
 #include <sys/states.h>
 #include <malloc.h>
 #include <sys/procmgr.h>
@@ -6921,6 +6924,22 @@ bool mg_host_export_near(mg_addr address, char *name, size_t size, mg_addr *at)
 {
     Dl_info info;
     if (!size || !dladdr((void *)address, &info) || !info.dli_sname || !info.dli_saddr) return false;
+#if defined(__QNX__)
+    {
+        /*
+         * (By way of the system, which says no where nothing is: for some places in its own libraries QNX's dladdr gives a name that lies
+         * outside all memory. The run's last lines, with where the processor's time went, ended the app so.)
+         */
+        const int as = open("/proc/self/as", O_RDONLY | O_CLOEXEC);
+        const ssize_t got = as < 0 ? -1 : pread64(as, name, size - 1, (off64_t)(mg_addr)info.dli_sname);
+        if (as >= 0) close(as);
+        if (got <= 0) return false;
+        name[got] = 0;
+        if (!name[0]) return false;
+        if (at) *at = (mg_addr)info.dli_saddr;
+        return true;
+    }
+#endif
     snprintf(name, size, "%s", info.dli_sname);
     if (at) *at = (mg_addr)info.dli_saddr;
     return true;
