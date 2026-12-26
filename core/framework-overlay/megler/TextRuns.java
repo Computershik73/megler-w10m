@@ -73,6 +73,12 @@ public final class TextRuns {
             }
             w = wp.measureText(s, i, next);
             if (wp.bgColor != 0) { Paint bg = new Paint(); bg.setColor(wp.bgColor); c.drawRect(x, top, x + w, bottom, bg); }
+            if (wp.underlineColor != 0) {   // (one of a colour and a thickness of its own: a suggestion's)
+                Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+                line.setColor(wp.underlineColor);
+                float under = baseline + wp.baselineShift + wp.getUnderlinePosition();
+                c.drawRect(x, under, x + w, under + Math.max(1, wp.getUnderlineThickness()), line);
+            }
             c.drawText(s, i, next, x, baseline + wp.baselineShift, wp);
             x += w;
             i = next;

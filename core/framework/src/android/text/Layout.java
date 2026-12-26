@@ -263,7 +263,7 @@ public abstract class Layout {
             Spanned t = (Spanned) mText;
             if (t.getSpans(0, t.length(), LineBackgroundSpan.class).length > 0) for (int line = first; line < last; line++) {
                 int s = getLineStart(line), e = getLineEnd(line);
-                for (LineBackgroundSpan b : paragraphSpans(t, s, e, LineBackgroundSpan.class)) b.drawBackground(c, mPaint, 0, mWidth, getLineTop(line), getLineBaseline(line), getLineTop(line + 1), mText, s, e, line);
+                for (LineBackgroundSpan b : paragraphSpans(t, s, e, LineBackgroundSpan.class)) if (t.getSpanStart(b) < e && t.getSpanEnd(b) > s) b.drawBackground(c, mPaint, 0, mWidth, getLineTop(line), getLineBaseline(line), getLineTop(line + 1), mText, s, e, line);
             }
         }
         if (highlight != null && hp != null) { if (cursorOffsetVertical != 0) c.translate(0, cursorOffsetVertical); c.drawPath(highlight, hp); if (cursorOffsetVertical != 0) c.translate(0, -cursorOffsetVertical); }

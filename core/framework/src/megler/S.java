@@ -238,7 +238,7 @@ public final class S {
     public static final int TextView_lastBaselineToBottomHeight = 69;
     public static final int TextView_lineHeight = 70;
     public static final int TextView_textFontWeight = 71;
-    public static final int[] TextAppearance = { 0x01010095, 0x01010096, 0x01010097, 0x01010098, 0x01010099, 0x0101009a, 0x0101009b, 0x01010161, 0x01010162, 0x01010163, 0x01010164, 0x0101038c, 0x010103ac, 0x0101045d, 0x010104b6, 0x010104b7, 0x01010585 };
+    public static final int[] TextAppearance = { 0x01010095, 0x01010096, 0x01010097, 0x01010098, 0x01010099, 0x0101009a, 0x0101009b, 0x01010161, 0x01010162, 0x01010163, 0x01010164, 0x0101038c, 0x010103ac, 0x0101045d, 0x010104b6, 0x010104b7, 0x01010570, 0x01010585, 0x01010592 };
     public static final int TextAppearance_textSize = 0;
     public static final int TextAppearance_typeface = 1;
     public static final int TextAppearance_textStyle = 2;
@@ -255,7 +255,9 @@ public final class S {
     public static final int TextAppearance_elegantTextHeight = 13;
     public static final int TextAppearance_letterSpacing = 14;
     public static final int TextAppearance_fontFeatureSettings = 15;
-    public static final int TextAppearance_textFontWeight = 16;
+    public static final int TextAppearance_fontVariationSettings = 16;
+    public static final int TextAppearance_textFontWeight = 17;
+    public static final int TextAppearance_textLocale = 18;
     public static final int[] ImageView = { 0x01010119, 0x0101011d, 0x0101011e, 0x0101011f, 0x01010120, 0x01010121, 0x01010122, 0x01010123, 0x0101031c, 0x010103fb };
     public static final int ImageView_src = 0;
     public static final int ImageView_scaleType = 1;

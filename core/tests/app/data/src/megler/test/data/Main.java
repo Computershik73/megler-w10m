@@ -11360,7 +11360,8 @@ public class Main extends Activity {
                 public void processingInstruction(String t, String d) {}
                 public void skippedEntity(String n) {}
             }
-            android.text.Spanned custom = android.text.Html.fromHtml("<mark data-x=\"7\">a</mark>b", null, new Attrs());
+            // (Within an element of HTML's own: Android's parser puts html and body around one of those, not around one it does not know.)
+            android.text.Spanned custom = android.text.Html.fromHtml("<b><mark data-x=\"7\">a</mark>b</b>", null, new Attrs());
             android.text.Spanned styled = android.text.Html.fromHtml("<b>bold</b> and <i>it</i><br>next", 0);
             android.text.style.StyleSpan[] styles = styled.getSpans(0, styled.length(), android.text.style.StyleSpan.class);
             boolean stylesOk = styles.length == 2 && styles[0].getStyle() == android.graphics.Typeface.BOLD && styled.getSpanStart(styles[0]) == 0
@@ -20113,6 +20114,9 @@ public class Main extends Activity {
         step("words-taken", () -> (detail = Words.taken(this)).isEmpty());
         step("backspace-whole", () -> (detail = Words.deleted(this)).isEmpty());
         step("paint-has-glyph", () -> (detail = Words.glyphs()).isEmpty());
+        step("texts", () -> (detail = Texts.all(this)).isEmpty());
+        step("text-long-line", () -> "8 true".equals(detail = Texts.longLine()));
+        step("text-drawn", () -> "true true".equals(detail = Texts.drawn(this)));
         step("links-made", () -> (detail = Words.linked(this)).isEmpty());
         step("drawable-same", () -> (detail = States.same(this)).isEmpty());
         step("menus-inflated", () -> (detail = Menus.inflated(this)).isEmpty());

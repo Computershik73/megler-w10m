@@ -5,6 +5,7 @@ public final class ULocale implements java.io.Serializable, Comparable<ULocale> 
     private ULocale() {}
     public static ULocale getDefault() { return null; }
     public static ULocale forLocale(java.util.Locale locale) { return null; }
+    public boolean isRightToLeft() { return false; }
     public static ULocale addLikelySubtags(ULocale locale) { return null; }
     public java.util.Locale toLocale() { return null; }
     public String getLanguage() { return null; }

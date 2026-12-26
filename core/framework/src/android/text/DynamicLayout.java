@@ -34,7 +34,7 @@ public class DynamicLayout extends Layout {
     public static final class Builder {
         private final CharSequence b; private final TextPaint p; private final int w; private Alignment a = Alignment.ALIGN_NORMAL; private float m = 1, ad; private boolean pad = true; private TextUtils.TruncateAt e; private int ew; private CharSequence d;
         private Builder(CharSequence b, TextPaint p, int w) { this.b = b; this.p = p; this.w = w; ew = w; d = b; }
-        public static Builder obtain(CharSequence base, TextPaint p, int w) { return new Builder(base, p, w); }
+        public static Builder obtain(CharSequence base, TextPaint p, int w) { if (base == null || p == null) throw new NullPointerException(); return new Builder(base, p, w); }
         public Builder setDisplayText(CharSequence t) { d = t; return this; } public Builder setAlignment(Alignment x) { a = x; return this; } public Builder setTextDirection(TextDirectionHeuristic x) { return this; }
         public Builder setLineSpacing(float add, float mult) { ad = add; m = mult; return this; } public Builder setIncludePad(boolean x) { pad = x; return this; } public Builder setUseLineSpacingFromFallbacks(boolean x) { return this; }
         public Builder setBreakStrategy(int s) { return this; } public Builder setHyphenationFrequency(int f) { return this; } public Builder setJustificationMode(int j) { return this; }

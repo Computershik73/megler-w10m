@@ -241,6 +241,7 @@ public class StaticLayout extends Layout {
             mBase = new int[] { mOne.top, mOne.ascent, mOne.descent, mOne.bottom };
         }
         private final int[] mBase;          /* the text's own font's measures */
+        private int mLast = 64;             /* how many letters the line before had */
         void paragraph(int from, int to) {
             this.from = from;
             this.to = to;
@@ -248,7 +249,9 @@ public class StaticLayout extends Layout {
             mString = null;
             mKnown = 0;
             mBreaksHere = false;
+            mPlain = 0;
         }
+        private int mPlain;                 /* whether the paragraph is of one style and has no tab: 1, -1; 0: not looked yet */
         private String string() { return mString != null ? mString : (mString = TextUtils.substring(mText, from, to)); }
         /** The width at a place in the text; what lies outside the paragraph (its line end) has none. */
         float at(int off) {
@@ -322,10 +325,25 @@ public class StaticLayout extends Layout {
         int line(int s, int avail) {
             final float room = Math.max(1, avail) + 0.5f;
             int next;
-            if (!mStyled && string().indexOf('\t') < 0) {
+            if (mPlain == 0) mPlain = !mStyled && string().indexOf('\t') < 0 ? 1 : -1;
+            if (mPlain > 0) {
                 final int i = s - from, n = to - from;
-                int fit = megler.Gfx.txBreak(string(), i, n, room, mPaint.mP, mPaint.meglerFace(), true);
-                if (fit <= 0) fit = megler.Gfx.txBreak(string(), i, n, room, mPaint.mP, mPaint.meglerFace(), false);
+                /*
+                 * (Of a long paragraph as much as may fit, and more where all of that does: the text is handed over for every line, and one of a million
+                 * letters without a line's end -- a page's source, an answer of a server's -- was copied whole each time.)
+                 */
+                int some = mLast * 2 + 64, fit;
+                while (true) {
+                    int end = some < n - i ? i + some : n;
+                    if (end < n && Character.isLowSurrogate(string().charAt(end))) end++;
+                    final boolean whole = i == 0 && end == n;
+                    final String part = whole ? string() : string().substring(i, end);
+                    fit = megler.Gfx.txBreak(part, 0, part.length(), room, mPaint.mP, mPaint.meglerFace(), true);
+                    if (fit <= 0) fit = megler.Gfx.txBreak(part, 0, part.length(), room, mPaint.mP, mPaint.meglerFace(), false);
+                    if (end == n || fit < part.length()) break;
+                    some *= 4;
+                }
+                if (fit > 0) mLast = fit;
                 /* (One character at least, a whole one.) */
                 next = fit > 0 ? Math.min(to, s + fit) : from + mPaint.getTextRunCursor(string(), i, n, false, i, Paint.CURSOR_AFTER);
             } else {

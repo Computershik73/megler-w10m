@@ -311,8 +311,10 @@ public final class Parcel {
     public void writeStringNoHelper(String s) { writeString16(s); } public String readStringNoHelper() { return readString16(); }
     public void writeString8NoHelper(String s) { writeString8(s); } public String readString8NoHelper() { return readString8(); }
     public void writeString16NoHelper(String s) { writeString16(s); } public String readString16NoHelper() { return readString16(); }
-    public void writeCharSequence(CharSequence v) { writeObj(v); }
-    public CharSequence readCharSequence() { return (CharSequence) readObj(); }
+    /* (As Android lays a text out: its letters, and of its spans those that a parcel carries. In bytes of a version of before it is an object.) */
+    public void writeCharSequence(CharSequence v) { android.text.TextUtils.writeToParcel(v, this, 0); }
+    public boolean meglerObjectNext() { return objectNext(); }
+    public CharSequence readCharSequence() { return objectNext() ? (CharSequence) readObj() : android.text.TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(this); }
     public void writeCharSequenceArray(CharSequence[] v) { if (v == null) { writeInt(-1); return; } writeInt(v.length); for (CharSequence c : v) writeCharSequence(c); }
     public CharSequence[] readCharSequenceArray() { int n = readInt(); if (n < 0) return null; CharSequence[] r = new CharSequence[n]; for (int i = 0; i < n; i++) r[i] = readCharSequence(); return r; }
     public void writeCharSequenceList(ArrayList<CharSequence> v) { if (v == null) { writeInt(-1); return; } writeInt(v.size()); for (CharSequence c : v) writeCharSequence(c); }
