@@ -1679,6 +1679,14 @@ static void *reserve_app(size_t size, bool lasting, bool app)
     return lasting || (app && app_high()) ? mg_mem_reserve_lasting(size) : mg_mem_reserve(size);
 }
 
+/* How many of a byte's bits are set. (MSVC compiles this too, which has no __builtin_popcount.) */
+static u32 bits_of(u8 b)
+{
+    b = (u8)(b - ((b >> 1) & 0x55));
+    b = (u8)((b & 0x33) + ((b >> 2) & 0x33));
+    return (u32)((b + (b >> 4)) & 0x0F);
+}
+
 /* Of byte `b` of a page bitmap, the bits of pages [page, end) (page < end, one of them in it). */
 static u8 bits_in(size_t b, size_t page, size_t end)
 {
@@ -1697,8 +1705,8 @@ static void region_mark(region *r, size_t offset, size_t size, bool on)
         const u8 in = bits_in(b, page, end), change = (u8)((on ? ~r->live[b] : r->live[b]) & in);
         if (!change) continue;
         r->live[b] ^= change;
-        if (on) r->live_pages += (u32)__builtin_popcount(change);
-        else r->live_pages -= (u32)__builtin_popcount(change);
+        if (on) r->live_pages += bits_of(change);
+        else r->live_pages -= bits_of(change);
     }
 }
 
@@ -1782,10 +1790,10 @@ static void gone_mark(region *r, size_t offset, size_t size, bool on)
         const u8 in = bits_in(b, page, end), change = (u8)(in & (on ? r->live[b] & ~r->gone[b] : r->gone[b]));
         if (!change) continue;
         r->gone[b] ^= change;
-        n += (u32)__builtin_popcount(change);
+        n += bits_of(change);
         /* (Not given back any more: not a zero page untouched either.) */
         if (!on && r->zero && (r->zero[b] & change)) {
-            r->zero_pages -= (u32)__builtin_popcount((u8)(r->zero[b] & change));
+            r->zero_pages -= bits_of((u8)(r->zero[b] & change));
             r->zero[b] &= (u8)~change;
         }
     }
