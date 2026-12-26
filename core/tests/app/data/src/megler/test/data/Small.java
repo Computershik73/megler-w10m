@@ -59,6 +59,15 @@ final class Small {
         final android.util.DisplayMetrics d = new android.util.DisplayMetrics();
         d.setToDefaults();
         said.append("; ").append(d.widthPixels).append(' ').append(d.density > 0);
+        // What is in the map in the parcel is what was in it then.
+        final android.os.Parcel p = android.os.Parcel.obtain();
+        final android.content.ContentValues v = new android.content.ContentValues();
+        v.put("k", 1);
+        v.writeToParcel(p, 0);
+        v.put("k", 2);
+        p.setDataPosition(0);
+        said.append("; ").append(android.content.ContentValues.CREATOR.createFromParcel(p).get("k"));
+        p.recycle();
         return said.toString();
     }
 

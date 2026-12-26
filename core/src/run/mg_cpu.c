@@ -40,6 +40,7 @@
 #include "../dvm/mg_dvm_internal.h"
 #include "../bionic/mg_bionic.h"
 #include "../ld/mg_ld.h"
+#include "../sqlite/mg_sqlite.h"
 #include "../mg_core.h"
 #include "../ndk/mg_audio.h"
 #include "mg_run.h"
@@ -119,6 +120,7 @@ static struct {
     bool still;                        /* the last window found the app at rest: the next is a minute (own_share) */
     u64 clocks_at;                     /* when the cores' clocks were last measured */
     struct files_seen { mg_call_cost call[MG_CALLS]; u32 from_roots; } files, files_began;   /* the files' calls as last said (files_say), and as the profile began */
+    mg_sqlite_cost databases[MG_SQLITE_KINDS];   /* and the databases' (databases_say) */
     u64 faults, faults_began;          /* the page faults, the same */
     mg_call_cost memory[MG_MEMORY_CALLS], memory_began[MG_MEMORY_CALLS];     /* and the memory's calls */
 } C;
@@ -1271,6 +1273,29 @@ static void files_say(const char *what, struct files_seen *last)
     *last = now;
 }
 
+/* What the app's databases read, wrote and waited for the disk for since they were last said. */
+static void databases_say(void)
+{
+    static const char *const kinds[MG_SQLITE_KINDS] = { "the app's own", "their logs", "shared ones" };
+    mg_sqlite_cost now[MG_SQLITE_KINDS];
+    char line[400];
+    size_t at = 0;
+    u32 n = 0;
+    int k;
+    mg_sqlite_costs(now);
+    for (k = 0; k < MG_SQLITE_KINDS; k++) n += now[k].reads - C.databases[k].reads + now[k].writes - C.databases[k].writes;
+    if (n < 50) return;
+    line[0] = 0;
+    for (k = 0; k < MG_SQLITE_KINDS && at + 120 < sizeof(line); k++) {
+        const mg_sqlite_cost *a = &C.databases[k], *b = &now[k];
+        if (b->reads == a->reads && b->writes == a->writes && b->syncs == a->syncs) continue;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s: %u read, %u written, waited for the disk %u times, %.2f s", at ? "; " : "", kinds[k],
+                               (unsigned)(b->reads - a->reads), (unsigned)(b->writes - a->writes), (unsigned)(b->syncs - a->syncs), (double)(b->sync_us - a->sync_us) / 1e6);
+    }
+    mg_info("cpu: the databases: %s", line);
+    memcpy(C.databases, now, sizeof(now));
+}
+
 /* The window closed: its threads' time counted and said, and what bytecode and native code it sampled most. */
 /*
  * What the profile takes itself, bounded: its rounds twice as far apart once they took more than a hundredth of a core in the
@@ -1312,6 +1337,7 @@ static void close_window(void)
         faults_say("", &C.faults, now - C.w_began);
         memory_calls_say("", C.memory);
         files_say("", &C.files);
+        databases_say();
         {
             /*
              * The cores' clocks as the window ends, measured on each (what a running thread gets there), and Windows' own

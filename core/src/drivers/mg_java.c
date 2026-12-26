@@ -5058,6 +5058,7 @@ static void register_natives(void)
     mg_dvm_register(k_native);
     mg_dvm_register(k_absent);
     mg_dvm_register(mg_java_sqlite_natives());
+    mg_dvm_register(mg_java_window_natives());
     mg_dvm_register(mg_java_webview_natives());
     mg_dvm_register(mg_java_audio_natives());
     mg_java_media_set_host(&J.config->codec);

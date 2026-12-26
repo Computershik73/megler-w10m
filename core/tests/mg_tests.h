@@ -37,6 +37,7 @@ unsigned mg_tests_x18_clobber(unsigned us);
  * gone (a minute at most). 0 when all of it went as it should.
  */
 int mg_tests_sqlite_hold(const char *db, const char *flag);
+int mg_tests_sqlite_log(const char *db, const char *flag);
 /* The server's end of a channel (run/mg_ipc.h) in a process of its own, until it is ended: mg_tests --ipc-serve <file>. */
 int mg_tests_ipc_serve(const char *path);
 /* A client of one in a process of its own, ended with its channel open: mg_tests --ipc-ask <file>. */

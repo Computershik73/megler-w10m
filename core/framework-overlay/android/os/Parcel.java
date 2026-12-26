@@ -504,7 +504,10 @@ public final class Parcel {
     public ArrayList readArrayList(ClassLoader l) { List v = (List) readObj(); if (v == null) return null; ArrayList out = new ArrayList(v.size()); for (Object o : v) out.add(adapt(o, l)); return out; }
     public ArrayList readArrayList(ClassLoader l, Class c) { return readArrayList(l); }
     public void writeArray(Object[] v) { writeObj(v); } public Object[] readArray(ClassLoader l) { return (Object[]) readObj(); } public Object[] readArray(ClassLoader l, Class c) { return readArray(l); }
-    public void writeArrayMap(android.util.ArrayMap v) { writeObj(v); } public void readArrayMap(android.util.ArrayMap o, ClassLoaderProvider p) { Map v = (Map) readObj(); if (v != null) o.putAll(v); }
+    /* (A copy: what the sender does with its map afterwards is not in the parcel.) */
+    public void writeArrayMap(android.util.ArrayMap v) { writeObj(v == null ? null : new android.util.ArrayMap(v)); }
+    public void readArrayMap(android.util.ArrayMap o, ClassLoader l) { readArrayMap(o, (ClassLoaderProvider) null); }
+    public void readArrayMap(android.util.ArrayMap o, ClassLoaderProvider p) { Map v = (Map) readObj(); if (v != null) o.putAll(v); }
     public void writeArraySet(android.util.ArraySet v) { writeObj(v); } public android.util.ArraySet readArraySet(ClassLoader l) { return (android.util.ArraySet) readObj(); }
     public void writeTypedArrayMap(android.util.ArrayMap v, int f) { writeObj(v); } public android.util.ArrayMap createTypedArrayMap(Parcelable.Creator c) { return (android.util.ArrayMap) readObj(); }
     public void writeTypedSparseArray(android.util.SparseArray v, int f) { writeObj(v); } public android.util.SparseArray createTypedSparseArray(Parcelable.Creator c) { return (android.util.SparseArray) readObj(); }

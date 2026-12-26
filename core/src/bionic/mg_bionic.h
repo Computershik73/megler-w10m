@@ -657,6 +657,8 @@ char *mg_fs_host_path(const char *guest_path);
  * files at /data/data/<package>, when they lie in a folder mounted at `at` too); NULL for a file that is not in it.
  */
 char *mg_fs_shared_path(const char *guest_path, const char *at);
+/* Whether native code of the app's has the file at this path of the host's open. */
+bool mg_fs_host_file_open(const char *host_path);
 const char *mg_fs_internal_dir(void);  /* guest paths */
 const char *mg_fs_external_dir(void);
 const char *mg_fs_package(void);

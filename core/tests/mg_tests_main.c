@@ -2462,6 +2462,7 @@ int main(int argc, char **argv)
         return ok ? 0 : 1;
     }
     if (argc >= 4 && !strcmp(argv[1], "--sqlite-hold")) return mg_tests_sqlite_hold(argv[2], argv[3]);
+    if (argc >= 4 && !strcmp(argv[1], "--sqlite-log")) return mg_tests_sqlite_log(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "--ipc-serve")) return mg_tests_ipc_serve(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "--ipc-ask")) return mg_tests_ipc_ask(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "--adbd"))

@@ -17530,6 +17530,291 @@ int mg_tests_sqlite_hold(const char *db, const char *flag)
     return rc == SQLITE_OK ? 0 : 1;
 }
 
+/* The first column of the first row as text: whether it is `text`. */
+static bool sq_says(sqlite3 *db, const char *sql, const char *text)
+{
+    sqlite3_stmt *st = NULL;
+    const char *got = NULL;
+    bool same;
+    if (sqlite3_prepare_v2(db, sql, -1, &st, NULL) == SQLITE_OK && sqlite3_step(st) == SQLITE_ROW) got = (const char *)sqlite3_column_text(st, 0);
+    same = got && !strcmp(got, text);
+    if (!same) say("  %s: \"%s\", not \"%s\"", sql, got ? got : "nothing", text);
+    sqlite3_finalize(st);
+    return same;
+}
+
+/*
+ * The other process of test_sqlite_log (mg_tests --sqlite-log): the database is open in the first one, whose hundred rows are in the log and not in the
+ * file. This one reads them through its own view of the log's index, adds a hundred more in a transaction each, says so, waits for a row of the first
+ * one's, and leaves.
+ */
+int mg_tests_sqlite_log(const char *db, const char *flag)
+{
+    sqlite3 *h = NULL;
+    int tries, i, rc;
+    if (!mg_sqlite_start() || sqlite3_open_v2(db, &h, SQLITE_OPEN_READWRITE, NULL) != SQLITE_OK) return 1;
+    sqlite3_busy_timeout(h, 5000);
+    if (!sq_says(h, "PRAGMA journal_mode", "wal")) return 2;
+    if (sq_int(h, "SELECT count(*) FROM t") != 100) return 3;
+    for (i = 0, rc = SQLITE_OK; i < 100 && rc == SQLITE_OK; i++) rc = sqlite3_exec(h, "INSERT INTO t(name) VALUES('of the other process')", NULL, NULL, NULL);
+    if (rc != SQLITE_OK || !mg_file_write_all(flag, "written", 7)) return 4;
+    for (tries = 0; tries < 6000 && sq_int(h, "SELECT count(*) FROM t WHERE name = 'the last'") != 1; tries++) mg_sleep_ns(10000000ull);
+    if (tries == 6000 || !sq_says(h, "PRAGMA integrity_check", "ok")) return 5;
+    return sqlite3_close(h) == SQLITE_OK ? 0 : 6;
+}
+
+/* Threads that write and read one database, each through a connection of its own (test_sqlite_log). */
+typedef struct sq_worker {
+    const char *path;
+    int rows, errors, backwards;
+    bool writes;
+    volatile i32 *left;
+} sq_worker;
+
+static MG_HOSTCB void sq_worker_main(void *arg)
+{
+    sq_worker *w = (sq_worker *)arg;
+    sqlite3 *db = NULL;
+    int i, seen = 0;
+    if (sqlite3_open_v2(w->path, &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_NOMUTEX, NULL) != SQLITE_OK) w->errors++;
+    sqlite3_busy_timeout(db, 20000);
+    sqlite3_exec(db, "PRAGMA synchronous=OFF", NULL, NULL, NULL);
+    if (w->writes) {
+        for (i = 0; i < w->rows; i++)
+            if (sqlite3_exec(db, "BEGIN IMMEDIATE; INSERT INTO t(name, v) VALUES('one of two', 1); INSERT INTO t(name, v) VALUES('two of two', -1); COMMIT", NULL, NULL, NULL) != SQLITE_OK) w->errors++;
+        mg_atomic_add(w->left, -1);
+    } else {
+        /* (Never half of a transaction, and never fewer than before.) */
+        while (*w->left > 0) {
+            int n = sq_int(db, "SELECT count(*) FROM t WHERE name LIKE '% of two'"), sum = sq_int(db, "SELECT CAST(total(v) AS INTEGER) FROM t WHERE name LIKE '% of two'");
+            if (n < seen || n % 2 || sum != 0) w->backwards++;
+            seen = n;
+            w->rows++;
+        }
+    }
+    sqlite3_close(db);
+}
+
+static void sq_threads(const char *path, const char *what)
+{
+    enum { WRITERS = 3, READERS = 3, EACH = 60 };
+    sq_worker w[WRITERS + READERS];
+    mg_thread *t[WRITERS + READERS];
+    volatile i32 left = WRITERS;
+    sqlite3 *db = NULL;
+    int i, errors = 0, backwards = 0, reads = 0;
+    memset(w, 0, sizeof(w));
+    for (i = 0; i < WRITERS + READERS; i++) {
+        w[i].path = path;
+        w[i].writes = i < WRITERS;
+        w[i].rows = i < WRITERS ? EACH : 0;
+        w[i].left = &left;
+        t[i] = mg_thread_start(sq_worker_main, &w[i], 512u * 1024u, "sqlite-worker");
+    }
+    for (i = 0; i < WRITERS + READERS; i++) {
+        if (t[i]) mg_thread_join(t[i]);
+        errors += w[i].errors;
+        backwards += w[i].backwards;
+        if (!w[i].writes) reads += w[i].rows;
+    }
+    CHECK_INT(errors, 0);
+    CHECK_INT(backwards, 0);
+    CHECK_INT(sqlite3_open_v2(path, &db, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+    CHECK_INT(sq_int(db, "SELECT count(*) FROM t WHERE name LIKE '% of two'"), 2 * WRITERS * EACH);
+    CHECK(sq_says(db, "PRAGMA integrity_check", "ok"));
+    CHECK_INT(sqlite3_exec(db, "DELETE FROM t WHERE name LIKE '% of two'", NULL, NULL, NULL), SQLITE_OK);
+    say("  %s: %d transactions of %d threads, read %d times meanwhile by %d more", what, WRITERS * EACH, WRITERS, reads, READERS);
+    sqlite3_close(db);
+}
+
+/* What the host was asked so far: for the databases of the kind (`paths` false), or about any path (the process's other threads ask now and then). */
+static u32 sq_asked(int kind, bool paths)
+{
+    mg_sqlite_cost c[MG_SQLITE_KINDS];
+    mg_call_cost calls[MG_CALLS];
+    mg_sqlite_costs(c);
+    mg_host_call_costs(calls);
+    return paths ? calls[MG_CALL_STAT].n + calls[MG_CALL_STAT_NONE].n + calls[MG_CALL_OPEN].n : c[kind].reads + c[kind].writes;
+}
+
+/* Fifty times the same question, nothing written meanwhile: answered from memory. (After the first, which looks at what was written before.) */
+static void sq_known(sqlite3 *db, int kind, int rows)
+{
+    u32 pieces, paths;
+    int i;
+    CHECK_INT(sq_int(db, "SELECT count(*) FROM t"), rows);
+    pieces = sq_asked(kind, false);
+    paths = sq_asked(kind, true);
+    for (i = 0; i < 50; i++) CHECK_INT(sq_int(db, "SELECT count(*) FROM t"), rows);
+    CHECK_INT(sq_asked(kind, false), pieces);
+    CHECK(sq_asked(kind, true) - paths < 10);
+}
+
+/*
+ * The write-ahead log (mg_sqlite.c, "the write-ahead log's shared memory"). Readers see the database as it was when they began while another connection
+ * writes and commits; one writes at a time; nothing waits for the disk at a commit with synchronous=NORMAL; the last connection to go leaves one file.
+ * A second process shares the log's index. The app's own databases are read with nothing asked of the host once they are in memory. And a database in
+ * Google Play services' folder, which every app opens, keeps its rollback journal.
+ */
+static void test_sqlite_log(const char *scratch)
+{
+    char *path = mg_sprintf("%s/sqlite-log.db", scratch), *log = mg_sprintf("%s-wal", path), *shm = mg_sprintf("%s-shm", path), *text;
+    sqlite3 *a = NULL, *b = NULL;
+    sqlite3_stmt *st = NULL;
+    mg_sqlite_cost before[MG_SQLITE_KINDS], after[MG_SQLITE_KINDS];
+    mg_stat fs;
+    int i, round;
+    say("SQLite: the write-ahead log");
+    for (round = 0; round < 2; round++) {
+        /* (The second time in the app's own folder, whose databases nobody else opens.) */
+        const int kind = round ? MG_SQLITE_OWN : MG_SQLITE_SHARED, kind_log = round ? MG_SQLITE_LOGS : MG_SQLITE_SHARED;
+        if (round) {
+            char *own = mg_sprintf("%s/sqlite-own", scratch);
+            mg_path_mkdirs(own);
+            mg_fs_mount(mg_fs_internal_dir(), own);
+            free(path);
+            free(log);
+            free(shm);
+            path = mg_sprintf("%s/log.db", own);
+            log = mg_sprintf("%s-wal", path);
+            shm = mg_sprintf("%s-shm", path);
+            free(own);
+        }
+        mg_path_remove(path, NULL);
+        mg_path_remove(log, NULL);
+        mg_path_remove(shm, NULL);
+        a = b = NULL;
+        CHECK_INT(sqlite3_open_v2(path, &a, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL), SQLITE_OK);
+        CHECK(sq_says(a, "PRAGMA journal_mode=WAL", "wal"));
+        CHECK_INT(sqlite3_exec(a, "PRAGMA synchronous=NORMAL; CREATE TABLE t(id INTEGER PRIMARY KEY, name TEXT, v REAL)", NULL, NULL, NULL), SQLITE_OK);
+        mg_sqlite_costs(before);
+        for (i = 0; i < 100; i++) CHECK_INT(sqlite3_exec(a, "INSERT INTO t(name, v) VALUES('a row', 0)", NULL, NULL, NULL), SQLITE_OK);
+        mg_sqlite_costs(after);
+        CHECK_INT(after[kind].syncs + after[kind_log].syncs, before[kind].syncs + before[kind_log].syncs);
+        CHECK(mg_path_stat(log, &fs, NULL) && fs.size > 100 * 4096);
+        /* (The log's index: a file, or, of the app's own, memory of this process alone.) */
+        CHECK(round ? !mg_path_stat(shm, &fs, NULL) : mg_path_stat(shm, &fs, NULL) && fs.size == 32768);
+        /* A second connection: what is in the log and not in the file. */
+        CHECK_INT(sqlite3_open_v2(path, &b, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        sqlite3_busy_timeout(b, 0);
+        CHECK_INT(sq_int(b, "SELECT count(*) FROM t"), 100);
+        /* It reads on while the first writes and commits, the database as it was; and cannot write beside it. */
+        CHECK_INT(sqlite3_exec(a, "BEGIN IMMEDIATE; INSERT INTO t(name) VALUES('new')", NULL, NULL, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(b, "SELECT count(*) FROM t"), 100);
+        CHECK_INT(sqlite3_exec(b, "INSERT INTO t(name) VALUES('refused')", NULL, NULL, NULL), SQLITE_BUSY);
+        CHECK_INT(sqlite3_prepare_v2(b, "SELECT count(*) FROM t", -1, &st, NULL), SQLITE_OK);
+        CHECK_INT(sqlite3_exec(b, "BEGIN", NULL, NULL, NULL), SQLITE_OK);
+        CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 100);
+        CHECK_INT(sqlite3_exec(a, "COMMIT", NULL, NULL, NULL), SQLITE_OK);
+        sqlite3_reset(st);
+        CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 100);
+        sqlite3_reset(st);
+        CHECK_INT(sqlite3_exec(b, "COMMIT", NULL, NULL, NULL), SQLITE_OK);
+        CHECK(sqlite3_step(st) == SQLITE_ROW && sqlite3_column_int(st, 0) == 101);
+        sqlite3_finalize(st);
+        CHECK_INT(sqlite3_exec(b, "DELETE FROM t WHERE name = 'new'", NULL, NULL, NULL), SQLITE_OK);
+        CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 100);
+        /* (The app being suspended: a connection to a database in this mode, whose file it holds shared for good, keeps nobody waiting.) */
+        CHECK(mg_sqlite_locks_held() == 0 && megler_settle_databases(20));
+        megler_resume_databases();
+        /* Read again, nothing written meanwhile: from memory, with no look at the disk where nobody else can have written. */
+        if (round) sq_known(a, kind, 100);
+        sq_threads(path, round ? "a log in the app's own folder" : "a log elsewhere");
+#ifdef _WIN32
+        if (!round) {
+            char *flag = mg_sprintf("%s/sqlite-log.flag", scratch), *exe = NULL, *qexe, *qdb, *qflag;
+            intptr_t child;
+            int tries, status = -1;
+            say("SQLite: a second process with the same log");
+            mg_path_remove(flag, NULL);
+            if (!getenv("MG_TESTS_SQLITE_CHILD")) _get_pgmptr(&exe);
+            _putenv("MG_TESTS_SQLITE_CHILD=1");
+            qexe = mg_sprintf("\"%s\"", exe ? exe : "");
+            qdb = mg_sprintf("\"%s\"", path);
+            qflag = mg_sprintf("\"%s\"", flag);
+            child = exe ? _spawnl(_P_NOWAIT, exe, qexe, "--sqlite-log", qdb, qflag, NULL) : -1;
+            CHECK(child != -1);
+            for (tries = 0; tries < 3000 && child != -1 && !mg_path_stat(flag, &fs, NULL); tries++) mg_sleep_ns(10000000ull);
+            CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 200);
+            CHECK_INT(sq_int(b, "SELECT count(*) FROM t WHERE name = 'of the other process'"), 100);
+            sqlite3_busy_timeout(b, 5000);
+            CHECK_INT(sqlite3_exec(b, "INSERT INTO t(name) VALUES('the last')", NULL, NULL, NULL), SQLITE_OK);
+            if (child != -1) _cwait(&status, child, 0);
+            _putenv("MG_TESTS_SQLITE_CHILD=");
+            say("  the other process ended with %d", status);
+            CHECK(status == 0);
+            CHECK_INT(sqlite3_exec(a, "DELETE FROM t WHERE id > 100", NULL, NULL, NULL), SQLITE_OK);
+            mg_path_remove(flag, NULL);
+            free(qflag);
+            free(qdb);
+            free(qexe);
+            free(flag);
+        }
+#endif
+        /* The last one closes: the log is in the database, and it and its index are gone. */
+        CHECK(sqlite3_close(a) == SQLITE_OK && mg_path_stat(log, &fs, NULL) && (round || mg_path_stat(shm, &fs, NULL)));
+        CHECK(sqlite3_close(b) == SQLITE_OK && !mg_path_stat(log, &fs, NULL) && !mg_path_stat(shm, &fs, NULL));
+        /* What an app that was ended leaves: the database, its log and whatever the index held. All that was committed is there. */
+        CHECK_INT(sqlite3_open_v2(path, &a, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+        CHECK(sq_says(a, "PRAGMA journal_mode", "wal") && sq_int(a, "SELECT count(*) FROM t") == 100);
+        CHECK_INT(sqlite3_exec(a, "PRAGMA wal_autocheckpoint=0; INSERT INTO t(name) VALUES('in the log alone')", NULL, NULL, NULL), SQLITE_OK);
+        {
+            static const char *const ends[] = { "", "-wal" };
+            char *left = mg_sprintf("%s.left", path);
+            size_t n, k;
+            for (k = 0; k < MG_COUNT(ends); k++) {
+                char *from = mg_sprintf("%s%s", path, ends[k]), *to = mg_sprintf("%s%s", left, ends[k]);
+                u8 *whole = mg_file_read_all(from, &n);
+                CHECK(whole && mg_file_write_all(to, whole, n));
+                free(whole);
+                free(to);
+                free(from);
+            }
+            text = mg_sprintf("%s-shm", left);
+            CHECK(mg_file_write_all(text, "what was here before", 20));
+            free(text);
+            CHECK_INT(sqlite3_open_v2(left, &b, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+            CHECK(sq_int(b, "SELECT count(*) FROM t") == 101 && sq_says(b, "PRAGMA integrity_check", "ok"));
+            CHECK(sqlite3_close(b) == SQLITE_OK);
+            /* Made one of the rollback journal's again, and what follows is as it was before. */
+            CHECK_INT(sqlite3_open_v2(left, &b, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+            CHECK(sq_says(b, "PRAGMA journal_mode=DELETE", "delete") && sq_int(b, "SELECT count(*) FROM t") == 101);
+            CHECK_INT(sqlite3_exec(b, "PRAGMA synchronous=FULL", NULL, NULL, NULL), SQLITE_OK);
+            mg_sqlite_costs(before);
+            CHECK_INT(sqlite3_exec(b, "INSERT INTO t(name) VALUES('safe')", NULL, NULL, NULL), SQLITE_OK);
+            mg_sqlite_costs(after);
+            say("  a write with a rollback journal waits for the disk %u times", (unsigned)(after[kind].syncs - before[kind].syncs));
+            CHECK_INT(after[kind].syncs - before[kind].syncs, 3);
+            if (round) sq_known(b, kind, 102);
+            sqlite3_close(b);
+            sq_threads(left, round ? "a rollback journal in the app's own folder" : "a rollback journal elsewhere");
+            mg_path_remove(left, NULL);
+            free(left);
+        }
+        sqlite3_close(a);
+        a = b = NULL;
+        mg_path_remove(path, NULL);
+    }
+    /* Google Play services' folder: asked for a log, a database there stays with its journal. */
+    {
+        char *dir = mg_sprintf("%s/sqlite-services", scratch), *db = mg_sprintf("%s/log.db", dir);
+        mg_path_mkdirs(dir);
+        mg_fs_mount("/data/megler-services", dir);
+        mg_path_remove(db, NULL);
+        CHECK(!mg_sqlite_wal_place(db) && mg_sqlite_wal_place(path));
+        CHECK_INT(sqlite3_open_v2(db, &a, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL), SQLITE_OK);
+        CHECK(sq_says(a, "PRAGMA journal_mode=WAL", "delete"));
+        CHECK_INT(sqlite3_exec(a, "CREATE TABLE t(name); INSERT INTO t VALUES('x')", NULL, NULL, NULL), SQLITE_OK);
+        sqlite3_close(a);
+        mg_path_remove(db, NULL);
+        free(db);
+        free(dir);
+    }
+    free(shm);
+    free(log);
+    free(path);
+}
+
 static void test_sqlite(const char *scratch)
 {
     char *path = mg_sprintf("%s/sqlite-test.db", scratch), *journal = mg_sprintf("%s/sqlite-test.db-journal", scratch);
@@ -17584,10 +17869,6 @@ static void test_sqlite(const char *scratch)
     CHECK_INT(sqlite3_exec(a, "UPDATE t SET v = 0 WHERE id = 1", NULL, NULL, NULL), SQLITE_BUSY);
     sqlite3_finalize(st);
     CHECK_INT(sqlite3_exec(a, "UPDATE t SET v = 0 WHERE id = 1", NULL, NULL, NULL), SQLITE_OK);
-    /* No write-ahead log (it needs memory shared between connections): asked for, the journal stays what it was. */
-    CHECK_INT(sqlite3_prepare_v2(a, "PRAGMA journal_mode=WAL", -1, &st, NULL), SQLITE_OK);
-    CHECK(sqlite3_step(st) == SQLITE_ROW && !strcmp((const char *)sqlite3_column_text(st, 0), "delete"));
-    sqlite3_finalize(st);
     CHECK(sqlite3_close(a) == SQLITE_OK && sqlite3_close(b) == SQLITE_OK);
     /* Closed and opened again: what was committed is there. */
     a = NULL;
@@ -17784,8 +18065,16 @@ static void test_sqlite(const char *scratch)
     sqlite3_close(m);
     free(path);
     free(journal);
+    test_sqlite_log(scratch);
 }
 #else
+int mg_tests_sqlite_log(const char *db, const char *flag)
+{
+    (void)db;
+    (void)flag;
+    return 1;
+}
+
 int mg_tests_sqlite_hold(const char *db, const char *flag)
 {
     (void)db;

@@ -27,6 +27,14 @@
 #define SQLITE_DEFAULT_AUTOVACUUM 1
 #define SQLITE_DEFAULT_JOURNAL_SIZE_LIMIT 1048576
 #define SQLITE_HAVE_ISNAN 1
+/*
+ * And where its migrations would: with SQLite's own way of today ALTER TABLE ... RENAME writes the new name into the other tables' foreign keys and
+ * refuses where a view or a trigger names a table that is gone for the moment, which is how an app that makes a table anew leaves its schema halfway.
+ */
+#define SQLITE_DEFAULT_LEGACY_ALTER_TABLE 1
+#define SQLITE_ALLOW_ROWID_IN_VIEW 1
+/* The pages all of the connections keep in memory share one limit (sqlite3_soft_heap_limit64, mg_sqlite.c). */
+#define SQLITE_ENABLE_MEMORY_MANAGEMENT 1
 
 /* It is somebody else's code, and compiles with warnings of its own at the levels this core is built at. */
 #if defined(_MSC_VER)

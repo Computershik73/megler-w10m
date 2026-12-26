@@ -15,10 +15,13 @@
  *
  * Built: thread-safe (serialized), no loading of extensions, no shared
  * libraries of any kind, temporary tables in memory, full-text search (FTS3,
- * FTS4, FTS5) as Android's own build has it. No write-ahead log: that needs
- * memory shared between connections, which this layer does not give; a
- * database asked to use one stays with its rollback journal, which is what
- * SQLite itself does on a file system without shared memory.
+ * FTS4, FTS5) as Android's own build has it. An app's own databases may have a
+ * write-ahead log, whose index its connections share as views of the -shm file
+ * (mg_sqlite.c, "the write-ahead log's shared memory"); those that every app
+ * shares, in Google Play services' folder, and those in the shared storage may
+ * not: asked for one, such a database stays with its rollback journal, which is
+ * what SQLite itself does on a file system without shared memory. The flag
+ * no-sqlite-wal: none has it.
  */
 #ifndef MG_SQLITE_H
 #define MG_SQLITE_H
@@ -57,6 +60,23 @@ int mg_sqlite_waiting(void);
  * and no checkpoint at its close (mg_sqlite.c says why). Before any statement on it; false where that could not be done.
  */
 bool mg_sqlite_read_wal(void *handle);
+/*
+ * What the databases have cost so far: pieces read and written, and how often what was written had to be on the disk before the app went
+ * on, which is what a write costs (9 ms on the HP Elite x3), with the time those took. For the log (run/mg_cpu.c).
+ */
+enum {
+    MG_SQLITE_OWN,         /* the app's own databases and their journals */
+    MG_SQLITE_LOGS,        /* their write-ahead logs */
+    MG_SQLITE_SHARED,      /* the ones other apps open too, and those outside its folder */
+    MG_SQLITE_KINDS
+};
+typedef struct mg_sqlite_cost {
+    u32 reads, writes, syncs;
+    u64 sync_us;
+} mg_sqlite_cost;
+void mg_sqlite_costs(mg_sqlite_cost out[MG_SQLITE_KINDS]);
+/* Whether the database at this path of the host's may have a write-ahead log. */
+bool mg_sqlite_wal_place(const char *host);
 
 #ifdef __cplusplus
 }

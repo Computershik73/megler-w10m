@@ -1505,6 +1505,8 @@ void CoreBridge::bindFiles(GuestImports& imports) {
     };
     imports.bind("mg_file_map", mapFile);
     imports.bind("mg_file_read_view", mapFile);
+    // No memory is one with a file here: a database that other processes open has no write-ahead log (sqlite/mg_sqlite.c).
+    imports.bind("mg_file_map_shared", [](const auto&) { return 0; });
     // Contiguous, read-only copies are used for DEX. The core falls back to them when holed views are unavailable.
     for (auto name : {"mg_file_map_holed", "mg_file_read_view_holed"})
         imports.bind(name, [](const auto&) { return 0; });

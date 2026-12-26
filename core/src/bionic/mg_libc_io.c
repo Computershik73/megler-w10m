@@ -4431,6 +4431,15 @@ static u32 file_ino(const char *host_path)
     return ino;
 }
 
+bool mg_fs_host_file_open(const char *host_path)
+{
+    bool open;
+    mg_lock_acquire(&g_io_lock);
+    open = ino_open(ino_of_key(path_hash(host_path))) > 0;
+    mg_lock_release(&g_io_lock);
+    return open;
+}
+
 /*
  * The name at the host path `h` is gone (unlink; `g`, the guest's name of it): a file still open there keeps its number,
  * and the path has a new one. A database's is said: not its write-ahead log's or the index of that, which SQLite unlinks

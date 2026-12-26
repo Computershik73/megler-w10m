@@ -392,17 +392,24 @@ public class Main extends Activity {
         step("wal-restored", () -> {
             /*
              * A database in the write-ahead log's format, as Android writes one and a backup brings one back (WhatsApp's
-             * msgstore.db after a restore): made here in exclusive locking mode, the one way this SQLite writes that format,
-             * left with its header saying so, then opened as an app opens it. Before 0.1.0.673 the first statement on it
-             * failed with SQLITE_CANTOPEN; now the open makes it a rollback journal's and the rows are there.
+             * msgstore.db after a restore): copied here with its log while it is open, so that its last rows are in the log
+             * alone, and then opened as an app opens one, without that log. Before 0.1.0.673 the first statement on it failed
+             * with SQLITE_CANTOPEN; the open makes it a rollback journal's, and the rows are there, the log's too.
              */
             deleteDatabase("restored.db");
-            File file = getDatabasePath("restored.db");
-            SQLiteDatabase w = SQLiteDatabase.openOrCreateDatabase(file, null);
-            w.execSQL("PRAGMA locking_mode=EXCLUSIVE");
-            String mode = DatabaseUtils.stringForQuery(w, "PRAGMA journal_mode=WAL", null);
+            deleteDatabase("backed-up.db");
+            File file = getDatabasePath("restored.db"), from = getDatabasePath("backed-up.db");
+            SQLiteDatabase w = SQLiteDatabase.openOrCreateDatabase(from, null);
+            w.enableWriteAheadLogging();
+            String mode = DatabaseUtils.stringForQuery(w, "PRAGMA journal_mode", null);
             w.execSQL("CREATE TABLE m (id INTEGER PRIMARY KEY, body TEXT)");
             for (int i = 1; i <= 50; i++) w.execSQL("INSERT INTO m (body) VALUES (?)", new Object[] { "message " + i });
+            for (String part : new String[] { "", "-wal" }) {
+                try (java.io.FileInputStream in = new java.io.FileInputStream(from + part); java.io.FileOutputStream out = new java.io.FileOutputStream(file + part)) {
+                    byte[] b = new byte[8192];
+                    for (int n; (n = in.read(b)) > 0;) out.write(b, 0, n);
+                }
+            }
             w.close();
             byte[] head = new byte[20];
             try (java.io.FileInputStream in = new java.io.FileInputStream(file)) {
@@ -417,22 +424,22 @@ public class Main extends Activity {
                 if (in.read(head) != head.length) return false;
             }
             detail = "mode=" + mode + " header " + before + "->" + head[18] + " rows=" + rows + " last=" + last;
-            return "wal".equals(mode) && before == 2 && head[18] == 1 && rows == 50 && "message 50".equals(last) && deleteDatabase("restored.db");
+            return "wal".equals(mode) && before == 2 && head[18] == 1 && rows == 50 && "message 50".equals(last) && deleteDatabase("restored.db") && deleteDatabase("backed-up.db");
         });
         step("wal-read-only", () -> {
             /*
              * A database in the write-ahead log's format that another SQLite keeps open, opened only to be read: Apple
              * Music 4.0.0 moves its stores out of the databases its native SQLite keeps so (mpl_db/accounts.sqlitedb), each
              * opened OPEN_READONLY and not closed, and every first statement failed with SQLITE_CANTOPEN -- a failed
-             * migration to the app, which then ended at its main screen (0.1.0.826). The writer here stays open in exclusive
-             * locking mode, its rows only in the -wal file; two connections opened only to read, one after the other with
-             * the first still open, read every row, the log's too, and leave the file in its format; the writer goes on.
+             * migration to the app, which then ended at its main screen (0.1.0.826). The writer here stays open, its rows
+             * only in the -wal file; two connections opened only to read, one after the other with the first still open,
+             * read every row, the log's too, and leave the file in its format; the writer goes on.
              */
             deleteDatabase("kept-wal.db");
             File file = getDatabasePath("kept-wal.db");
             SQLiteDatabase w = SQLiteDatabase.openOrCreateDatabase(file, null);
-            w.execSQL("PRAGMA locking_mode=EXCLUSIVE");
-            String mode = DatabaseUtils.stringForQuery(w, "PRAGMA journal_mode=WAL", null);
+            w.enableWriteAheadLogging();
+            String mode = DatabaseUtils.stringForQuery(w, "PRAGMA journal_mode", null);
             w.execSQL("CREATE TABLE account (dsid INTEGER, name TEXT)");
             for (int i = 1; i <= 20; i++) w.execSQL("INSERT INTO account VALUES (?, ?)", new Object[] { i, "user " + i });
             long logged = new File(file.getPath() + "-wal").length();
@@ -9404,11 +9411,30 @@ public class Main extends Activity {
         step("small-classes", () -> {
             detail = Small.classes();
             return ("3e00 -2.5 0.099975586 true; 6 true; 640x480 1.5x2.0 NumberFormatException; printed; +1d2h3m4s5ms; Europe/Paris; P E; "
-                + "IllegalStateException a01 btrue c e12345678901234567890; 0 true").equals(detail);
+                + "IllegalStateException a01 btrue c e12345678901234567890; 0 true; 1").equals(detail);
         });
         step("api-access", () -> {
             detail = Small.access(this);
             return "kept true true true 345 true".equals(detail);
+        });
+        step("db-windows", () -> {
+            detail = Databases.windows(this);
+            return ("rows=6000 windowed=true right=true; too big: SQLiteBlobTooBigException: Row too big to fit into CursorWindow requiredPos=0, totalRows=1; "
+                + "types=12340 as text 42,1.25,0x10,null as numbers 1,16,42.0,0 as bytes 2,5,null copied 0x10; "
+                + "SQLiteException: unknown error (code 0 SQLITE_OK): Unable to convert BLOB to string; "
+                + "IllegalStateException: Couldn't read row 0, col 9 from CursorWindow.  Make sure the Cursor is initialized correctly before accessing data from it.; "
+                + "parcel 7 1 true -5 false").equals(detail);
+        });
+        step("db-statements", () -> {
+            detail = Databases.statements(this);
+            return ("kept=true; SQLiteConstraintException: UNIQUE constraint failed: t.name (code 2067 SQLITE_CONSTRAINT_UNIQUE); "
+                + "SQLiteException: no such table: gone (code 1 SQLITE_ERROR): , while compiling: SELECT * FROM gone; "
+                + "SQLiteException: unknown error (code 0 SQLITE_OK): Queries can be performed using SQLiteDatabase query or rawQuery methods only.; "
+                + "locale=true; renamed: nothing, but 0; called off: OperationCanceledException true; blob -1 123-1").equals(detail);
+        });
+        step("db-log", () -> {
+            detail = Databases.log(this);
+            return ("true wal 1; meanwhile 1 true; after 2; file beside: true; closed: false; false false 2; twice 2 3 SQLiteReadOnlyDatabaseException").equals(detail);
         });
         step("codec-no-surface", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau"), a = Stream.read(getAssets(), "aac.mgau");
