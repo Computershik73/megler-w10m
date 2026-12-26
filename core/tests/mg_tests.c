@@ -72,6 +72,13 @@
 #include "../src/zip/mg_zip.h"
 #include "../src/xaac/mg_xaac.h"
 
+/* (iOS, where the host's ways differ: no copy of the app's process, file times kept to the second.) */
+#if defined(__APPLE__)
+#define TESTS_ON_IOS 1
+#else
+#define TESTS_ON_IOS 0
+#endif
+
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
 /* Whether this is a package's Self-test (megler_selftest hands mg_tests_run a sink for its lines; the suites do not). */
@@ -2249,7 +2256,9 @@ static void test_zip(const char *scratch)
         data = mg_zip_read(&two, mg_zip_find(&two, "assets/a.txt"), 1000, &size);
         CHECK(data && size == 20 && data[19] == 'a');
         free(data);
-        mg_sleep_ns(60000000ull);               /* (a file's time has grains) */
+        /* (A file's time has grains: iOS 6's HFS+ keeps it to the second, and a file written again within one at its own size,
+           in place, is the same file by every fact the directories go by.) */
+        mg_sleep_ns(TESTS_ON_IOS ? 1100000000ull : 60000000ull);
         memcpy(zip + 30 + 16, "libtwo.so", 9);
         memcpy(zip + cd + 46 + 16, "libtwo.so", 9);
         CHECK(mg_file_write_all(path, zip, n));
@@ -19084,8 +19093,8 @@ static void test_path_roots(const char *scratch)
     CHECK(mg_path_rename(path, other, &err) && !mg_path_stat(path, &st, &err) && err == MG_E_NOENT && mg_path_stat(other, &st, &err) && st.is_dir);
     CHECK((path_answer(rooted, "sub/b.txt") >> 32 & 0xFFFF) == MG_E_NOENT && (path_answer(rooted, "gone/b.txt") & 1));
     CHECK(mg_path_rename(other, path, &err) && (path_answer(rooted, "sub/b.txt") & 1));
-    /* And a copy of the process, to which the folder's handle is not handed down, answers as well. */
-    if (!g_package_selftest) {
+    /* And a copy of the process, to which the folder's handle is not handed down, answers as well (none on iOS: mg_host_fork). */
+    if (!g_package_selftest && !TESTS_ON_IOS) {
         mg_hproc child = 0;
         u32 host_id = 0;
         char why[200];
@@ -19115,6 +19124,13 @@ static void test_host_fork(void)
     int r, st = -1;
     if (g_package_selftest) {
         say("(the host's copy of the process is not tried in a package's Self-test)");
+        return;
+    }
+    if (TESTS_ON_IOS) {
+        /* (iOS: an app's process is not copied, its processes stay scopes of this one -- mg_host_fork refuses, saying so.) */
+        char why[200];
+        CHECK_INT(mg_host_fork(NULL, NULL, why, sizeof(why)), -1);
+        say("(no copy of the process on iOS: %s)", why);
         return;
     }
     say("the host's copy of the process: its private memory a copy, memory shared, the parent's memory, its exit status");
