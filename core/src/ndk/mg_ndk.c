@@ -193,7 +193,9 @@ typedef struct looper_fd {
     int fd, ident, events;
     mg_addr callback;
     void *data;
+    struct mg_java_wait *java;         /* a listener of Java's is told, by the message loop that waits here (mg_java_wait_watch) */
 } looper_fd;
+static void java_event(struct mg_java_wait *w, int fd, int events);
 
 typedef struct mg_looper {
     volatile i32 refs;
@@ -294,6 +296,7 @@ static int g_looper_add_fd(mg_looper *l, int fd, int ident, int events, mg_addr 
     l->fds[i].events = events;
     l->fds[i].callback = callback;
     l->fds[i].data = data;
+    l->fds[i].java = NULL;
     mg_lock_release(&l->lock);
     looper_kick(l);
     return 1;
@@ -342,7 +345,10 @@ static int looper_poll_once(mg_looper *l, int timeout_ms, int *out_fd, int *out_
                 continue;
             }
             events = ((re & MG_POLLIN) ? 1 : 0) | ((re & MG_POLLOUT) ? 2 : 0) | ((re & MG_POLLERR) ? 4 : 0) | ((re & MG_POLLHUP) ? 8 : 0) | ((re & 0x20) ? 16 : 0);
-            if (snapshot[i].callback) {
+            if (snapshot[i].java) {
+                called = true;
+                java_event(snapshot[i].java, snapshot[i].fd, events);
+            } else if (snapshot[i].callback) {
                 called = true;
                 if (!MG_GFN(int (*)(int, int, void *), snapshot[i].callback)(snapshot[i].fd, events, snapshot[i].data)) g_looper_remove_fd(l, snapshot[i].fd);
             } else if (l->npending < (int)MG_COUNT(l->pending)) {
@@ -416,6 +422,9 @@ struct mg_java_wait {
     mg_cond cond;
     bool woken, waiting;
     mg_looper *in;                     /* the native looper the thread waits in, while it waits in one */
+    /* Descriptors Java's listeners watch: what was asked since the thread last waited, and what has come and was not told yet. */
+    struct java_fd { int fd, events; } *asked, *come;
+    int nasked, ncome, asked_room, come_room;
 };
 
 mg_java_wait *mg_java_wait_new(void)
@@ -426,7 +435,91 @@ mg_java_wait *mg_java_wait_new(void)
     return w;
 }
 
-void mg_java_wait_free(mg_java_wait *w) { free(w); }
+void mg_java_wait_free(mg_java_wait *w)
+{
+    if (!w) return;
+    free(w->asked);
+    free(w->come);
+    free(w);
+}
+
+static void java_fd_put(struct java_fd **list, int *n, int *room, int fd, int events)
+{
+    if (*n == *room) {
+        *room = *room ? *room * 2 : 4;
+        *list = (struct java_fd *)mg_realloc(*list, sizeof(**list) * (size_t)*room);
+    }
+    (*list)[*n].fd = fd;
+    (*list)[(*n)++].events = events;
+}
+
+/* From any thread: the loop's thread takes it up before it next waits, and is woken to. */
+void mg_java_wait_watch(mg_java_wait *w, int fd, int events)
+{
+    if (!w) return;
+    mg_lock_acquire(&w->lock);
+    java_fd_put(&w->asked, &w->nasked, &w->asked_room, fd, events);
+    mg_lock_release(&w->lock);
+    mg_java_wait_wake(w);
+}
+
+static void java_event(mg_java_wait *w, int fd, int events)
+{
+    int i;
+    mg_lock_acquire(&w->lock);
+    for (i = 0; i < w->ncome && w->come[i].fd != fd; i++) { }
+    if (i < w->ncome) w->come[i].events |= events;
+    else java_fd_put(&w->come, &w->ncome, &w->come_room, fd, events);
+    mg_lock_release(&w->lock);
+}
+
+bool mg_java_wait_event(mg_java_wait *w, int *fd, int *events)
+{
+    bool any;
+    if (!w) return false;
+    mg_lock_acquire(&w->lock);
+    any = w->ncome > 0;
+    if (any) {
+        *fd = w->come[0].fd;
+        *events = w->come[0].events;
+        memmove(w->come, w->come + 1, sizeof(*w->come) * (size_t)--w->ncome);
+    }
+    mg_lock_release(&w->lock);
+    return any;
+}
+
+/* On the loop's own thread, its lock held: what was asked put into the thread's native looper, made if there was none. */
+static void java_watches(mg_java_wait *w)
+{
+    mg_looper *l;
+    int i, k;
+    if (!w->nasked) return;
+    if (!t_looper) g_looper_prepare(0);
+    l = t_looper;
+    mg_lock_acquire(&l->lock);
+    for (k = 0; k < w->nasked; k++) {
+        const struct java_fd a = w->asked[k];
+        for (i = 0; i < l->nfds && l->fds[i].fd != a.fd; i++) { }
+        if (!a.events) {
+            if (i < l->nfds && l->fds[i].java) l->fds[i] = l->fds[--l->nfds];
+            continue;
+        }
+        if (i == l->nfds) {
+            if (l->nfds == l->cap) {
+                l->cap = l->cap ? l->cap * 2 : 8;
+                l->fds = (looper_fd *)mg_realloc(l->fds, sizeof(looper_fd) * (size_t)l->cap);
+            }
+            l->nfds++;
+        }
+        memset(&l->fds[i], 0, sizeof(l->fds[i]));
+        l->fds[i].fd = a.fd;
+        l->fds[i].ident = POLL_CALLBACK;
+        l->fds[i].events = a.events;
+        l->fds[i].java = w;
+    }
+    w->nasked = 0;
+    mg_lock_release(&l->lock);
+}
 
 /*
  * A signal sent to the thread ends the wait, and its handler runs before this returns, as in the layer's other waits (mg_gwait,
@@ -435,11 +528,13 @@ void mg_java_wait_free(mg_java_wait *w) { free(w); }
  */
 void mg_java_wait_poll(mg_java_wait *w, int timeout_ms)
 {
-    mg_looper *l = t_looper;
+    mg_looper *l;
     const u64 until = timeout_ms > 0 ? mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull : 0;
     bool signalled = false;
     if (!w) return;
     mg_lock_acquire(&w->lock);
+    java_watches(w);
+    l = t_looper;
     if (!w->woken && timeout_ms) {
         w->waiting = true;
         if (l) {

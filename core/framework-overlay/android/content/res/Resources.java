@@ -1010,8 +1010,7 @@ public class Resources {
         int apk = fileApk(path, v.resourceId != 0 ? v.resourceId : id);
         long fdoff = megler.Native.apkFileFd(apk, path);
         if (fdoff == -1) throw new NotFoundException("File " + path + " is compressed and cannot be opened as a file descriptor");
-        java.io.FileDescriptor fd = new java.io.FileDescriptor();
-        try { java.lang.reflect.Field f = java.io.FileDescriptor.class.getDeclaredField("descriptor"); f.setAccessible(true); f.setInt(fd, (int) (fdoff >>> 40)); } catch (Exception e) {}
+        java.io.FileDescriptor fd = megler.Fd.made((int) (fdoff >>> 40));
         return new AssetFileDescriptor(path, fd, fdoff & 0xFFFFFFFFFFL, megler.Native.apkFileLength(apk, path));
     }
     public Typeface getFont(int id) {

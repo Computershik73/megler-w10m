@@ -157,6 +157,12 @@ void mg_java_wait_free(mg_java_wait *w);
 void mg_java_wait_poll(mg_java_wait *w, int timeout_ms);
 void mg_java_wait_wake(mg_java_wait *w);
 bool mg_java_wait_polling(mg_java_wait *w);
+/*
+ * A descriptor that a listener of Java's watches on this loop (MessageQueue.addOnFileDescriptorEventListener), from any thread; events as
+ * ALooper's (1 input, 2 output, 4 error), 0: no more. And what has come of those, one at a time, for the loop to tell: false when there is nothing.
+ */
+void mg_java_wait_watch(mg_java_wait *w, int fd, int events);
+bool mg_java_wait_event(mg_java_wait *w, int *fd, int *events);
 /* ALooper_addFd and ALooper_removeFd, for the NDK's other objects that watch a descriptor on an app's looper (mg_sensors.c's event queues). */
 int mg_looper_add_fd(void *looper, int fd, int ident, int events, mg_addr callback, void *data);
 int mg_looper_remove_fd(void *looper, int fd);

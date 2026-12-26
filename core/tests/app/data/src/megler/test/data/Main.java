@@ -9408,6 +9408,12 @@ public class Main extends Activity {
             detail = Posted.queue();
             return ("[message 7, task, message 0]; [b, a, c]; barrier: true [passes] [behind] IllegalStateException; told=1,1").equals(detail);
         });
+        step("message-life", () -> {
+            detail = Small.messages();
+            return ("IllegalStateException: This message is already in use.; IllegalStateException: This message cannot be recycled because it is still in use.; "
+                + "1 2 obj, This message is already in use., 3 0 null; emptied 0 null null; pipe null 1 null true; prepared twice [true]; dead false; "
+                + "IllegalStateException: Main thread not allowed to quit.; guard false").equals(detail);
+        });
         step("small-classes", () -> {
             detail = Small.classes();
             return ("3e00 -2.5 0.099975586 true; 6 true; 640x480 1.5x2.0 NumberFormatException; printed; +1d2h3m4s5ms; Europe/Paris; P E; "

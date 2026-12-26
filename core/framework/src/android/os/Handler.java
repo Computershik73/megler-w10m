@@ -103,7 +103,7 @@ public class Handler {
     public final void removeCallbacksAndEqualMessages(Object token) { mQueue.removeEqual(this, 0, false, token); }
     public String getMessageName(Message m) { return m.callback != null ? m.callback.getClass().getName() : "0x" + Integer.toHexString(m.what); }
     public String getTraceName(Message m) { return getClass().getName() + ": " + getMessageName(m); }
-    public final void dump(android.util.Printer pw, String prefix) { pw.println(prefix + this); }
+    public final void dump(android.util.Printer pw, String prefix) { pw.println(prefix + this + " @ " + SystemClock.uptimeMillis()); mLooper.dump(pw, prefix + "  "); }
     public final void dumpMine(android.util.Printer pw, String prefix) { dump(pw, prefix); }
     /** Runs r on this handler's thread and waits for it (Android's hidden runWithScissors). */
     public final boolean runWithScissors(Runnable r, long timeout) {

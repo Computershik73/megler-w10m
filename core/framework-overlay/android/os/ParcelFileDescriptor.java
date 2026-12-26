@@ -64,10 +64,10 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     }
     /** Megler: the FileDescriptor object made to hold no descriptor (-1), the number given away. */
     private static void meglerForget(FileDescriptor f) {
-        try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); d.setInt(f, -1); } catch (Exception e) {}
+        megler.Fd.set(f, -1);
     }
     /** Megler: a FileDescriptor object for a descriptor number. */
-    private static FileDescriptor meglerOf(int fd) { FileDescriptor f = new FileDescriptor(); try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); d.setInt(f, fd); } catch (Exception e) {} return f; }
+    private static FileDescriptor meglerOf(int fd) { return megler.Fd.made(fd); }
     /** Megler: libcore's android.system.Os.dup or close, by reflection (the stubs the framework is compiled against have no Os). */
     private static Object meglerOs(String name, FileDescriptor fd) throws IOException {
         try {
@@ -157,7 +157,7 @@ public class ParcelFileDescriptor implements Parcelable, Closeable {
     /** Megler: a duplicate a parcel made for its reader (Parcel.meglerMoves). */
     boolean meglerForReader;
     public FileDescriptor getFileDescriptor() { return mFd; }
-    public int getFd() { try { java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor"); d.setAccessible(true); return d.getInt(mFd); } catch (Exception e) { return -1; } }
+    public int getFd() { return megler.Fd.of(mFd); }
     /* Detached: the number is the caller's, and closing this no longer closes it. */
     private boolean mDetached;
     public int detachFd() {

@@ -742,6 +742,13 @@ N(Queue_pollOnce)
 }
 N(Queue_wake) { mg_java_wait_wake(QUEUE_WAIT(c->args[0])); }
 N(Queue_isPolling) { c->ret.z = mg_java_wait_polling(QUEUE_WAIT(c->args[0])); }
+N(Queue_watch) { mg_java_wait_watch(QUEUE_WAIT(c->args[0]), c->args[1].i, c->args[2].i); }
+/* The next descriptor with something for its listener: its number in the upper half, the events in the lower; 0: none. */
+N(Queue_event)
+{
+    int fd = 0, events = 0;
+    c->ret.j = mg_java_wait_event(QUEUE_WAIT(c->args[0]), &fd, &events) ? (i64)fd << 32 | (u32)events : 0;
+}
 /* mainLoopWaits(ptr): the main thread's queue's. */
 N(Native_mainLoopWaits)
 {
@@ -2496,13 +2503,11 @@ static void back_wake(void);
 
 N(Native_exit)
 {
-    mg_jvalue looper;
     (void)c;
     mg_atomic_xchg(&J.exited, 1);
     /* A Back being waited for (java_back) hears of the end: an app that finishes itself a moment after its Back. */
     back_wake();
-    looper.j = 0;
-    if (mg_dvm_call_static("android/os/Looper", "getMainLooper", "()Landroid/os/Looper;", NULL, &looper) && looper.l) mg_dvm_call_virtual(looper.l, "quit", "()V", NULL, NULL);
+    mg_dvm_call_static("android/os/Looper", "meglerMainOver", "()V", NULL, NULL);
 }
 
 /*
@@ -2611,6 +2616,8 @@ static const mg_jhle k_native[] = {
     { "android/os/MessageQueue", "nativePollOnce", NULL, Queue_pollOnce },
     { "android/os/MessageQueue", "nativeWake", NULL, Queue_wake },
     { "android/os/MessageQueue", "nativeIsPolling", NULL, Queue_isPolling },
+    { "android/os/MessageQueue", "nativeSetFileDescriptorEvents", "(JII)V", Queue_watch },
+    { "android/os/MessageQueue", "nativeNextEvent", "(J)J", Queue_event },
     { "megler/Native", "dataDir", NULL, Native_dataDir },
     { "megler/Native", "systemProperty", NULL, Native_systemProperty },
     { "megler/Native", "setSystemProperty", NULL, Native_setSystemProperty },

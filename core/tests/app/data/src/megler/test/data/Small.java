@@ -99,4 +99,67 @@ final class Small {
         said.append(' ').append(w.getMeasuredWidth() > 0);
         return said.toString();
     }
+
+    /** A message's life, and a loop's rules. */
+    static String messages() throws Exception {
+        final StringBuilder said = new StringBuilder();
+        final HandlerThread t = new HandlerThread("messages");
+        t.start();
+        final LinkedBlockingQueue<Message> had = new LinkedBlockingQueue<>();
+        final LinkedBlockingQueue<String> heard = new LinkedBlockingQueue<>();
+        final CountDownLatch go = new CountDownLatch(1);
+        final Handler h = new Handler(t.getLooper()) {
+            @Override public void handleMessage(Message m) {
+                heard.add(m.what + " " + m.arg1 + " " + m.obj);
+                if (m.what == 1) heard.add(thrown(() -> { sendMessage(m); return "sent"; }).replaceAll(".*\\} ", "").replaceAll("@.*", ""));
+                had.add(m);
+            }
+        };
+        h.post(() -> { try { go.await(); } catch (InterruptedException e) { } });
+        final Message m = h.obtainMessage(1, 2, 0, "obj");
+        h.sendMessage(m);
+        // In the queue once: a second time is refused, and what waits behind it is still there.
+        said.append(thrown(() -> h.sendMessage(m)).replaceAll("\\{.*\\} ", ""));
+        said.append("; ").append(thrown(() -> { m.recycle(); return "given back"; }));
+        h.sendEmptyMessage(3);
+        go.countDown();
+        said.append("; ").append(heard.poll(10, TimeUnit.SECONDS)).append(", ").append(heard.poll(10, TimeUnit.SECONDS)).append(", ").append(heard.poll(10, TimeUnit.SECONDS));
+        had.poll(10, TimeUnit.SECONDS);
+        had.poll(10, TimeUnit.SECONDS);
+        // Handled, it is emptied, and is the next one obtained by somebody.
+        final CountDownLatch through = new CountDownLatch(1);
+        h.post(through::countDown);
+        through.await(10, TimeUnit.SECONDS);
+        said.append("; emptied ").append(m.what).append(' ').append(m.obj).append(' ').append(m.getTarget());
+        final List<Boolean> again = Collections.synchronizedList(new ArrayList<>());
+        h.post(() -> again.add(thrown(() -> { Looper.prepare(); return "two"; }).equals("RuntimeException: Only one Looper may be created per thread")));
+        // A pipe watched on the loop: told when there is something to read, once more when the other end is closed, and no more then.
+        final ParcelFileDescriptor[] pipe = ParcelFileDescriptor.createPipe();
+        final LinkedBlockingQueue<Integer> events = new LinkedBlockingQueue<>();
+        t.getLooper().getQueue().addOnFileDescriptorEventListener(pipe[0].getFileDescriptor(), MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT, (fd, what) -> {
+            events.add(what);
+            if ((what & MessageQueue.OnFileDescriptorEventListener.EVENT_ERROR) != 0) return 0;
+            try { new java.io.FileInputStream(fd).read(new byte[8]); } catch (java.io.IOException e) { }
+            return MessageQueue.OnFileDescriptorEventListener.EVENT_INPUT;
+        });
+        final Integer quiet = events.poll(300, TimeUnit.MILLISECONDS);
+        final java.io.OutputStream out = new java.io.FileOutputStream(pipe[1].getFileDescriptor());
+        out.write(7);
+        final Integer first = events.poll(10, TimeUnit.SECONDS), none = events.poll(300, TimeUnit.MILLISECONDS);
+        pipe[1].close();
+        final Integer closed = events.poll(10, TimeUnit.SECONDS);
+        said.append("; pipe ").append(quiet).append(' ').append(first).append(' ').append(none).append(' ').append(closed != null && (closed & MessageQueue.OnFileDescriptorEventListener.EVENT_ERROR) != 0);
+        pipe[0].close();
+        final CountDownLatch last = new CountDownLatch(1);
+        h.post(last::countDown);
+        last.await(10, TimeUnit.SECONDS);
+        said.append("; prepared twice ").append(again);
+        t.quit();
+        t.join(10000);
+        said.append("; dead ").append(h.sendEmptyMessage(1));
+        said.append("; ").append(thrown(() -> { Looper.getMainLooper().quit(); return "quit"; }));
+        // No stack trace is kept for a file that is opened (CloseGuard, as Android's own start leaves it).
+        said.append("; guard ").append(Class.forName("dalvik.system.CloseGuard").getMethod("isEnabled").invoke(null));
+        return said.toString();
+    }
 }
