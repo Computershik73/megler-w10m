@@ -83,6 +83,15 @@ static int g_checks, g_failed;
 static mg_test_sink g_sink;
 /* Whether this is a package's Self-test (megler_selftest hands mg_tests_run a sink for its lines; the suites do not). */
 static bool g_package_selftest;
+
+/* Whether the host makes a section of a file (mg_section_of_file): every one but Darwin, whose views are of memory alone. */
+static bool host_file_sections(const char *path)
+{
+    mg_section *s = mg_section_of_file(path, false);
+    mg_section_close(s);
+    return s != NULL;
+}
+
 static void *g_sink_user;
 
 static void say(const char *fmt, ...)
@@ -5054,6 +5063,10 @@ static void test_mmap_oat_views(const char *scratch)
     f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
     CHECK(f && mg_file_write(f, data, OT_FILE, &err) == OT_FILE);
     if (f) mg_file_close(f);
+    if (!host_file_sections(path)) {
+        say("  (left out: the host makes no section of a file -- Darwin's views are of memory alone --, and an oat file stays a copy)");
+        goto out;
+    }
     mg_fs_mount("/oat-files", scratch);
     CHECK(mmap_ && open_ && munmap_ && mprotect_ && close_);
     if (!mmap_ || !open_ || !munmap_ || !mprotect_ || !close_) goto out;
@@ -12774,7 +12787,8 @@ static void *guest_fn(mg_lib *lib, const char *name)
  * Called by guest code on a thread of its own (t_stack_threads) with its stack as pthread_getattr_np says it and a local's
  * address: the same stack as the host says it (mg_thread_stack_bounds: on Windows the TEB's, what the system goes by) and
  * as the thread's record says it (what the collectors scan and the census counts), the local within it -- and, where the
- * threads' stacks' region is (bionic/mg_pthread.c, region_main: 32-bit ARM), one of the region's.
+ * threads' stacks' region is (bionic/mg_pthread.c, region_main: 32-bit ARM, on a host that can be told a thread's stack --
+ * not Darwin's, where a thread runs on its own), one of the region's.
  */
 static int host_stack_seen(void *lo, size_t size, void *sp)
 {
@@ -12784,7 +12798,7 @@ static int host_stack_seen(void *lo, size_t size, void *sp)
     if (blo != lo || bhi != (void *)((u8 *)lo + size)) return 0;
     if (g->stack_lo != lo || g->stack_hi != (void *)((u8 *)lo + size)) return 0;
     if ((u8 *)sp < (u8 *)lo || (u8 *)sp >= (u8 *)lo + size) return 0;
-    if (MG_ARCH_ARM32 && mg_stack_region_size() && (!mg_stack_region_has(lo) || g->region == NULL)) return 0;
+    if (MG_ARCH_ARM32 && mg_thread_stack_can_tell() && mg_stack_region_size() && (!mg_stack_region_has(lo) || g->region == NULL)) return 0;
     return 1;
 }
 
@@ -12820,9 +12834,9 @@ static void test_stack_region_guest(mg_lib *lib)
     typedef int (*seen_fn)(void *, size_t, void *);
     typedef int (*threads_fn)(int, size_t, size_t, int, seen_fn, void **, size_t *);
     threads_fn threads = (threads_fn)SYM(lib, "t_stack_threads");
-    /* (The region turned on for this test where it can be had -- 32-bit ARM's -- and put back as it was after.) */
+    /* (The region turned on for this test where it can be had -- 32-bit ARM's, the host told a thread's stack -- and put back as it was after.) */
     const u32 region_was = mg_stack_region_size();
-    const bool region = MG_ARCH_ARM32 && (mg_stack_region_set(256), mg_stack_region_size() > 0);
+    const bool region = MG_ARCH_ARM32 && mg_thread_stack_can_tell() && (mg_stack_region_set(256), mg_stack_region_size() > 0);
     const size_t kb = 1024, dflt = stack_expected(1024 * kb), small = stack_expected(832 * kb);
     mg_stack_region_info before, after;
     void *los[16], *lo1 = NULL, *lo2 = NULL, *lo3 = NULL;
@@ -13430,6 +13444,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         static bool forked_once;
         if (g_package_selftest) {
             say("  (fork is not tried in a package's Self-test)");
+        } else if (TESTS_ON_IOS) {
+            /* (iOS: an app's process is not copied, its processes are scopes of this one -- mg_host_fork refuses, saying so.) */
+            say("  (fork is not tried on iOS, where the app's processes are scopes of one)");
         } else if (!forked_once) {
             int r;
             mg_thread *dog;
@@ -15368,7 +15385,8 @@ static void text_records(const char *libdir, const char *scratch, bool from_file
             int previous;
             mg_lib *libs[8];
             if (k != 1) {
-                mg_sleep_ns(20000000);
+                /* (Past the grain of the file's time: iOS 6's HFS+ keeps it to the second, and the record goes by it.) */
+                mg_sleep_ns(TESTS_ON_IOS ? 1100000000ull : 20000000ull);
                 CHECK(mg_file_write_all(own, file, size));
             }
             previous = mg_ld_set_scope(80 + k);
@@ -15405,12 +15423,19 @@ out:
 
 static void test_text_records(const char *libdir, const char *scratch)
 {
+    char *probe = mg_sprintf("%s/libt_text.so", libdir);
+    const bool views = host_file_sections(probe);
     int k;
     for (k = 0; k < 2; k++) {
+        if (k == 1 && !views) {
+            say("guest library: libt_text.so's code views of its APK left out: the host makes no section of a file (Darwin's views are of memory alone)");
+            break;
+        }
         mg_ld_text_test_straight(k);
         text_records(libdir, scratch, k == 1);
     }
     mg_ld_text_test_straight(-1);
+    free(probe);
 }
 #endif
 

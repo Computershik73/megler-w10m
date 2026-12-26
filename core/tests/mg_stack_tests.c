@@ -110,10 +110,13 @@ static void test_region_pieces(void)
     CHECK(a_lo && a_hi == a_lo + MB);
     /* (At the top of its piece: the piece's last byte is the stack's, the byte after it no piece's.) */
     CHECK(a_hi && mg_stack_region_has(a_hi - 1) && !mg_stack_region_has(a_hi) && mg_stack_region_has(a_lo - 1));
-    /* (Its pages as the host says them, where it does: Windows.) */
+    /*
+     * (Its pages as the host says them, where it does: Windows, Darwin. The page that ends it is Windows' guard page,
+     * committed; elsewhere a page of no access (mg_mem_stack_end), which Mach says is not committed where it was never touched.)
+     */
     if (a_lo && mg_mem_page_state(a_lo, &committed, &prot)) {
         CHECK(!committed);
-        CHECK(mg_mem_page_state(a_lo + MG_PAGE, &committed, &prot) && committed);
+        CHECK(mg_mem_page_state(a_lo + MG_PAGE, &committed, &prot) && (MG_HOST_WINDOWS ? committed : prot == MG_PROT_NONE));
         CHECK(mg_mem_page_state(a_lo + 2 * MG_PAGE, &committed, &prot) && committed && prot == MG_PROT_RW);
         CHECK(mg_mem_page_state(a_hi - MG_PAGE, &committed, &prot) && committed && prot == MG_PROT_RW);
     }
