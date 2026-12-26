@@ -959,6 +959,7 @@ static void test_lock_holder_lifted(void)
     bool was_free;
     say("a thread at the lowest priority holding a lock is lifted to its waiter's level until it lets go (priority inheritance)");
     if (n > MOST) n = MOST;
+    (void)mg_thread_current();                     /* (this thread known to the layer, which lifts for no other: the groups before this one see to it where they run) */
     do {
         g_inherit_held = g_inherit_go = 0;
         g_starve_done = g_starve_spinning = 0;

@@ -280,57 +280,86 @@ bool mg_mem_rwx(void)
  * what the host itself puts at the top of what is free -- the app's mappings and views (MEM_TOP_DOWN), a reserve at the top
  * of the largest stretch -- would take them first, the place given back being just there. Those wait for the moment
  * (shared); the place is taken with the lock held alone. What the system or another library allocates goes from the bottom
- * up, and takes such a place only where nothing below has room. mg_mem_hold_places: the same for a library the app's linker places
- * (ld/mg_ld_text.c).
+ * up, and takes such a place only where nothing below has room; it waits too where that costs nothing (places_await).
+ * mg_mem_hold_places: the same for a library the app's linker places (ld/mg_ld_text.c), and for a big reservation made
+ * pieces (bionic/mg_libc_mem.c).
+ *
+ * The lock is Windows' own, of which no waiter lifts the holder (lock_holder_lift). A thread of an app's pool, below normal,
+ * that lost its core with it kept the mappings of every other thread waiting, the UI thread's among them, for as long as the
+ * cores were busy: loads of small libraries took 0.6 to 2.2 s in the step that reserves, in Subway Surfers, WhatsApp and
+ * Telegram on the HP Elite x3 (0.1.0.995, 996). So who takes it alone, and who takes it with others from below normal, runs
+ * at the highest of an app's levels until it lets go.
  */
 static SRWLOCK g_place_lock = SRWLOCK_INIT;
 static MG_THREAD_LOCAL bool t_holds_places;
+enum { PLACES_HELD, PLACES_TAKEN, PLACES_LIFTED };      /* (held: by the calling thread already, alone) */
+static int places_take(bool alone);
+static void places_give(bool alone, int how);
+
+/* Who allocates from the bottom up waits for such a moment to pass, a few milliseconds at most: the collector allocates with threads stopped, one of which may hold them. */
+static void places_await(void)
+{
+    int i;
+    if (t_holds_places) return;
+    for (i = 0; i < 105; i++) {
+        if (TryAcquireSRWLockShared(&g_place_lock)) {
+            ReleaseSRWLockShared(&g_place_lock);
+            return;
+        }
+        if (i < 100) SwitchToThread();
+        else Sleep(1);
+    }
+}
 
 void *mg_mem_reserve(size_t size)
 {
     /* PAGE_NOACCESS is refused for a reservation by VirtualAllocFromApp on some builds; read-write is what gecko-w10m reserves with. */
-    void *p;
-    AcquireSRWLockShared(&g_place_lock);
-    p = valloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
-    ReleaseSRWLockShared(&g_place_lock);
+    const int how = places_take(false);
+    void *p = valloc(NULL, size, MEM_RESERVE, PAGE_READWRITE);
+    places_give(false, how);
     return p;
 }
 
 void *mg_mem_reserve_at(void *p, size_t size)
 {
     void *got;
+    int how;
     if (!p) return NULL;
     /* (By the thread that holds the places too, which takes them again so.) */
-    if (!t_holds_places) AcquireSRWLockShared(&g_place_lock);
+    how = places_take(false);
     got = valloc(p, size, MEM_RESERVE, PAGE_READWRITE);
-    if (!t_holds_places) ReleaseSRWLockShared(&g_place_lock);
+    places_give(false, how);
     return got;
 }
 
 void *mg_mem_reserve_high(size_t size)
 {
-    void *p;
-    AcquireSRWLockShared(&g_place_lock);
-    p = valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
-    ReleaseSRWLockShared(&g_place_lock);
+    const int how = places_take(false);
+    void *p = valloc(NULL, size, MEM_RESERVE | MEM_TOP_DOWN, PAGE_READWRITE);
+    places_give(false, how);
     return p;
 }
 
+static MG_THREAD_LOCAL int t_places_how;
+
 void mg_mem_hold_places(bool on)
 {
-    if (on) AcquireSRWLockExclusive(&g_place_lock);
-    t_holds_places = on;
-    if (!on) ReleaseSRWLockExclusive(&g_place_lock);
+    if (on) {
+        t_places_how = places_take(true);
+        t_holds_places = true;
+    } else {
+        t_holds_places = false;
+        places_give(true, t_places_how);
+    }
 }
 
 static void *reserve_largest(size_t size, size_t keep);
 
 void *mg_mem_reserve_largest(size_t size, size_t keep)
 {
-    void *p;
-    AcquireSRWLockShared(&g_place_lock);
-    p = reserve_largest(size, keep);
-    ReleaseSRWLockShared(&g_place_lock);
+    const int how = places_take(false);
+    void *p = reserve_largest(size, keep);
+    places_give(false, how);
     return p;
 }
 
@@ -438,18 +467,30 @@ static void *view_high(HANDLE h, bool writable, u64 aligned, size_t size)
     PVOID base = NULL;
     SIZE_T view_size = size;
     LARGE_INTEGER at;
+    int how;
     if (g_views_high < 0 ? sizeof(void *) != 4 : !g_views_high) return NULL;
     if (!nt_map_view()) return NULL;
     at.QuadPart = (LONGLONG)aligned;
     /* (1: ViewShare, the view handed down to a copy of the process, as MapViewOfFile hands it: fork, mg_host_fork_win32.c. Not while a
        place is being taken again: g_place_lock.) */
-    AcquireSRWLockShared(&g_place_lock);
+    how = places_take(false);
     if (g_nt_map_view(h, GetCurrentProcess(), &base, 0, 0, &at, &view_size, 1, MEM_TOP_DOWN, writable ? PAGE_READWRITE : PAGE_READONLY) < 0)
         base = NULL;
-    ReleaseSRWLockShared(&g_place_lock);
+    places_give(false, how);
     if (!base) return NULL;
     mg_atomic_add(&g_views_high_made, 1);
     return base;
+}
+
+/* A view where Windows puts one: from the bottom up. */
+static void *view_low(HANDLE m, DWORD access, u64 aligned, size_t size)
+{
+    places_await();
+#if MG_UWP
+    return MapViewOfFileFromApp(m, access, aligned, size);
+#else
+    return MapViewOfFile(m, access, (DWORD)(aligned >> 32), (DWORD)aligned, size);
+#endif
 }
 
 void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base)
@@ -459,11 +500,7 @@ void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void
     void *v;
     if (!s || !size) return NULL;
     v = view_high(s->handle, writable, aligned, size + delta);
-#if MG_UWP
-    if (!v) v = MapViewOfFileFromApp(s->handle, writable ? FILE_MAP_WRITE : FILE_MAP_READ, aligned, size + delta);
-#else
-    if (!v) v = MapViewOfFile(s->handle, writable ? FILE_MAP_WRITE : FILE_MAP_READ, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
-#endif
+    if (!v) v = view_low(s->handle, writable ? FILE_MAP_WRITE : FILE_MAP_READ, aligned, size + delta);
     if (!v) return NULL;
     views_count(size + delta, 1);
     if (base) *base = v;
@@ -476,11 +513,7 @@ void *mg_section_map_code(mg_section *s, u64 offset, size_t size, void **base)
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!s || !size) return NULL;
-#if MG_UWP
-    v = MapViewOfFileFromApp(s->handle, FILE_MAP_READ | FILE_MAP_EXECUTE, aligned, size + delta);
-#else
-    v = MapViewOfFile(s->handle, FILE_MAP_READ | FILE_MAP_EXECUTE, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
-#endif
+    v = view_low(s->handle, FILE_MAP_READ | FILE_MAP_EXECUTE, aligned, size + delta);
     if (!v) return NULL;
     views_count(size + delta, 1);
     if (base) *base = v;
@@ -561,10 +594,10 @@ int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t
 {
     u8 *const base = (u8 *)at;
     bool mapped, kept;
-    int result;
+    int result, how;
     *head = *tail = true;
     if (!s || !size || size > whole || ((mg_addr)at & 0xFFFF) || (size & 0xFFFF) || (whole & 0xFFFF)) return 0;
-    AcquireSRWLockExclusive(&g_place_lock);
+    how = places_take(true);
     VirtualFree(base, 0, MEM_RELEASE);
     mapped = mg_section_map_private(s, offset, size, base) == base;
     kept = mapped && (size == whole || valloc(base + size, whole - size, MEM_RESERVE, PAGE_READWRITE) == base + size);
@@ -580,18 +613,18 @@ int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t
             result = -1;
         }
     }
-    ReleaseSRWLockExclusive(&g_place_lock);
+    places_give(true, how);
     return result;
 }
 
 /* Such a view unmapped and its place reserved again at once (mg_host.h), the host's own allocations at the top waiting meanwhile. */
 void *mg_section_unmap_reserve(void *base, size_t size)
 {
+    const int how = places_take(true);
     void *p;
-    AcquireSRWLockExclusive(&g_place_lock);
     mg_section_unmap(base, size);
     p = valloc(base, size, MEM_RESERVE, PAGE_READWRITE);
-    ReleaseSRWLockExclusive(&g_place_lock);
+    places_give(true, how);
     return p == base ? p : NULL;
 }
 
@@ -975,8 +1008,16 @@ void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_b
 #define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
 void mg_mem_release(void *p, size_t size) { (void)size; VirtualFree(p, 0, MEM_RELEASE); }
 void mg_icache_flush(void *p, size_t size) { FlushInstructionCache(GetCurrentProcess(), p, size); }
-void *mg_mem_alloc(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE); }
-void *mg_mem_alloc_watched(size_t size) { return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE); }
+void *mg_mem_alloc(size_t size)
+{
+    places_await();
+    return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
+}
+void *mg_mem_alloc_watched(size_t size)
+{
+    places_await();
+    return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT | MEM_WRITE_WATCH, PAGE_READWRITE);
+}
 u32 mg_host_last_error(void) { return (u32)GetLastError(); }
 
 /*
@@ -1088,9 +1129,8 @@ void *mg_mem_alloc_fit(size_t size, bool watched)
         for (i = 0; i < g_nfit && !p; i++) {
             MEMORY_BASIC_INFORMATION info;
             if (g_fit[i].size < size) continue;
-            AcquireSRWLockShared(&g_place_lock);
+            places_await();
             p = valloc((void *)g_fit[i].at, size, type, PAGE_READWRITE);
-            ReleaseSRWLockShared(&g_place_lock);
             if (p) {
                 g_fit[i].at += size;
                 g_fit[i].size -= size;
@@ -1690,6 +1730,33 @@ static void lock_held_end(mg_thread *me)
     if (!InterlockedExchange(&me->prio_held, 0)) return;
     InterlockedIncrement(&me->prio_seq);
     prio_apply(me, GetCurrentThread());
+}
+
+static int places_take(bool alone)
+{
+    mg_thread *me = t_current;
+    int how = PLACES_TAKEN;
+    if (t_holds_places) return PLACES_HELD;
+    if (me && prio_effective(me) < (alone ? PRIO_HELD_MOST : 0)) {
+        LONG was;
+        do was = read_long(&me->prio_held);
+        while (was < PRIO_HELD_MOST + PRIO_HELD_BIAS && InterlockedCompareExchange(&me->prio_held, PRIO_HELD_MOST + PRIO_HELD_BIAS, was) != was);
+        InterlockedIncrement(&me->prio_seq);
+        prio_apply(me, GetCurrentThread());
+        how = PLACES_LIFTED;
+    }
+    if (alone) AcquireSRWLockExclusive(&g_place_lock);
+    else AcquireSRWLockShared(&g_place_lock);
+    return how;
+}
+
+static void places_give(bool alone, int how)
+{
+    if (how == PLACES_HELD) return;
+    if (alone) ReleaseSRWLockExclusive(&g_place_lock);
+    else ReleaseSRWLockShared(&g_place_lock);
+    /* (With one of the layer's locks held still, its own level comes back as it lets go of that: mg_lock_release.) */
+    if (how == PLACES_LIFTED && t_current->locks_held <= 0) lock_held_end(t_current);
 }
 
 void mg_thread_runs_app_code(void)
@@ -5094,11 +5161,7 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     if (!m) return NULL;
     /* (At the top of what is free on a 32-bit host, as the app's other mappings: view_high.) */
     v = view_high(m, false, aligned, size + delta);
-#if MG_UWP
-    if (!v) v = MapViewOfFileFromApp(m, FILE_MAP_READ, aligned, size + delta);
-#else
-    if (!v) v = MapViewOfFile(m, FILE_MAP_READ, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
-#endif
+    if (!v) v = view_low(m, FILE_MAP_READ, aligned, size + delta);
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;
     view_hold_dup(v, f->h);
@@ -5123,6 +5186,7 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     PVOID v = NULL;
     SIZE_T view_size = size + delta;
     LARGE_INTEGER at;
+    int how;
     if (!f || !size || !nt_map_view()) return NULL;
 #if MG_UWP
     m = CreateFileMappingFromApp(f->h, NULL, PAGE_WRITECOPY, 0, NULL);
@@ -5134,9 +5198,9 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     /* (1: ViewShare, handed down to a fork's copy as Linux's fork hands down a MAP_PRIVATE mapping -- the pages the process
        wrote its copy's, the others the file's -- mg_host_fork_win32.c; at the top of what is free on a 32-bit host, as the
        app's other views: view_high.) */
-    AcquireSRWLockShared(&g_place_lock);
+    how = places_take(false);
     if (g_nt_map_view(m, GetCurrentProcess(), &v, 0, 0, &at, &view_size, 1, high ? MEM_TOP_DOWN : 0, PAGE_READONLY) < 0) v = NULL;
-    ReleaseSRWLockShared(&g_place_lock);
+    places_give(false, how);
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;
     view_hold_dup(v, f->h);
@@ -5166,11 +5230,7 @@ void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_
 #endif
     if (!m) return NULL;
     v = view_high(m, true, aligned, size + delta);
-#if MG_UWP
-    if (!v) v = MapViewOfFileFromApp(m, FILE_MAP_WRITE, aligned, size + delta);
-#else
-    if (!v) v = MapViewOfFile(m, FILE_MAP_WRITE, (DWORD)(aligned >> 32), (DWORD)aligned, size + delta);
-#endif
+    if (!v) v = view_low(m, FILE_MAP_WRITE, aligned, size + delta);
     CloseHandle(m);                    /* the view keeps the mapping */
     if (!v) return NULL;
     view_hold_dup(v, f->h);
@@ -5193,7 +5253,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     const bool high = g_views_high < 0 ? sizeof(void *) == 4 : g_views_high > 0;
     HANDLE m;
     u8 *result = NULL;
-    int tries;
+    int tries, how;
     if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size || !nt_map_view()) return NULL;
     head = delta + *hole_lo;
     head_room = (head + 0xFFFF) & ~(size_t)0xFFFF;
@@ -5205,7 +5265,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     m = CreateFileMappingW(f->h, NULL, PAGE_READONLY, 0, 0, NULL);
 #endif
     if (!m) return NULL;
-    AcquireSRWLockShared(&g_place_lock);
+    how = places_take(false);
     for (tries = 0; tries < 3 && !result; tries++) {
         u8 *at = (u8 *)valloc(NULL, whole, MEM_RESERVE | (high ? MEM_TOP_DOWN : 0), PAGE_READWRITE);
         PVOID b0, b1;
@@ -5226,7 +5286,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
         }
         result = at + delta;
     }
-    ReleaseSRWLockShared(&g_place_lock);
+    places_give(false, how);
     CloseHandle(m);                    /* the views keep the mapping */
     if (!result) return NULL;
     view_hold_dup(result - delta, f->h);
@@ -5668,11 +5728,7 @@ void *mg_file_map_code(const char *path, size_t *size)
         CloseHandle(h);
         return NULL;
     }
-#if MG_UWP
-    v = MapViewOfFileFromApp(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, (SIZE_T)sz.QuadPart);
-#else
-    v = MapViewOfFile(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, 0, (SIZE_T)sz.QuadPart);
-#endif
+    v = view_low(m, FILE_MAP_READ | FILE_MAP_EXECUTE, 0, (SIZE_T)sz.QuadPart);
     CloseHandle(m);
     if (!v || !view_hold(v, h)) CloseHandle(h);
     if (!v) return NULL;

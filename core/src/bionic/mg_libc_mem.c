@@ -1586,12 +1586,18 @@ static size_t piece_count(size_t size) { return (size + PIECE - 1) / PIECE; }
 static int pieces_make(u8 *p, size_t size)
 {
     size_t k, n = piece_count(size);
+    int made = 1;
+    /* (With the places held: the range is at the top of what is free, where the other threads' mappings would go meanwhile.) */
+    mg_mem_hold_places(true);
     mg_mem_release(p, size);
     for (k = 0; k < n; k++)
         if (mg_mem_reserve_at(p + k * PIECE, piece_size(size, k)) != p + k * PIECE) break;
-    if (k == n) return 1;
-    while (k-- > 0) mg_mem_release(p + k * PIECE, piece_size(size, k));
-    return mg_mem_reserve_at(p, size) == p ? 0 : -1;
+    if (k < n) {
+        while (k-- > 0) mg_mem_release(p + k * PIECE, piece_size(size, k));
+        made = mg_mem_reserve_at(p, size) == p ? 0 : -1;
+    }
+    mg_mem_hold_places(false);
+    return made;
 }
 
 /* Pieces [from, to) of a pieced region of `size` bytes at `base`, given back to the host. */
