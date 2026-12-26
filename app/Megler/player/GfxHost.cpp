@@ -6550,6 +6550,60 @@ void drawColor(void*, void* canvas, uint32_t color, int blend) {
     });
 }
 
+/// The pixels between two edges of a rectangle, `a` before `b`, of those from `lo` up to `hi`: an edge past those is theirs. False where an edge
+/// that is to be smooth lies within a pixel, which it covers in part.
+bool wholePixels(float a, float b, int lo, int hi, bool smooth, int* from, int* to) {
+    const auto edge = [&](float at, int* pixel) {
+        if (at <= float(lo)) {
+            *pixel = lo;
+        } else if (at >= float(hi)) {
+            *pixel = hi;
+        } else if (smooth) {
+            const float whole = std::round(at);
+            if (std::fabs(at - whole) > 1.0f / 256) return false;
+            *pixel = int(whole);
+        } else {
+            *pixel = int(std::ceil(at - 0.5f)); // (not smoothed, a pixel is in where its middle is)
+        }
+        return true;
+    };
+    return edge(a, from) && edge(b, to);
+}
+
+/// A filled rectangle of one colour that takes the place of what is under it -- by CLEAR, or by SRC -- on the graphics processor: Direct2D's Clear within
+/// it, as a drawColor of that kind is, where its edges are pixels' or lie past the clip's. True when it was drawn so.
+///
+/// An animation of mattes, Lottie's, clears each of its layers by a rectangle larger than the layer as it begins it. Put on as another mode each took a copy
+/// of the picture and two surfaces more, 1.1 ms on the HP Elite x3: six in each frame of WhatsApp's first page, a third of what the frame took.
+bool wipedRect(Canvas& cv, const Ink& ink, const megler_gfx_paint& paint, const Shader* shader) {
+    if ((paint.blend != MEGLER_GFX_BLEND_CLEAR && paint.blend != MEGLER_GFX_BLEND_SRC) || ink.style != MEGLER_GFX_FILL) return false;
+    if (paint.blend == MEGLER_GFX_BLEND_SRC && (shader || hasFilter(paint))) return false;
+    if (paint.shadow_radius > 0 && (paint.shadow_color >> 24) != 0) return false;
+    Surface* target = cv.target();
+    const Clip& clip = cv.clip();
+    if (!target || !target->gc || clip.g || !scalesOnly(cv.matrix)) return false;
+    Box box = clip.box;
+    box.intersect(target->bounds());
+    if (box.empty()) return true;
+    const D2D1_POINT_2F p = cv.matrix.TransformPoint(D2D1::Point2F(ink.box.left, ink.box.top));
+    const D2D1_POINT_2F q = cv.matrix.TransformPoint(D2D1::Point2F(ink.box.right, ink.box.bottom));
+    const bool smooth = (paint.flags & MEGLER_GFX_ANTI_ALIAS) != 0;
+    int l, t, r, b;
+    if (!wholePixels(std::min(p.x, q.x), std::max(p.x, q.x), box.l, box.r, smooth, &l, &r) ||
+        !wholePixels(std::min(p.y, q.y), std::max(p.y, q.y), box.t, box.b, smooth, &t, &b))
+        return false;
+    if (l >= r || t >= b) return true;
+    box.l = l;
+    box.t = t;
+    box.r = r;
+    box.b = b;
+    if (box.covers(target->memAhead)) target->memAhead = Box();
+    if (!target->begin()) return true;
+    target->wipe(box, paint.blend == MEGLER_GFX_BLEND_CLEAR ? D2D1::ColorF(0, 0, 0, 0) : colorOf(paint.color));
+    ++G().direct;
+    return true;
+}
+
 void drawRect(void*, void* canvas, float left, float top, float right, float bottom, const megler_gfx_paint* given, void* shader) {
     Canvas* cv = canvasOf(canvas);
     if (!cv || !given) return;
@@ -6565,6 +6619,7 @@ void drawRect(void*, void* canvas, float left, float top, float right, float bot
         ink.r = right;
         ink.b = bottom;
         inkStroke(ink, *paint);
+        if (wipedRect(*cv, ink, *paint, shaderOf(shader))) return;
         paintInk(*cv, ink, *paint, shaderOf(shader));
     });
 }
