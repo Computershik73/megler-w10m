@@ -10829,7 +10829,9 @@ on a looper thread of its own and takes it back with `next()`.
   an alias is found by an intent that names the activity. The framework's own file kept
   the old activity whatever its mode, gave it the intent by `setIntent`
   alone, and called its `onActivityResult(-1, RESULT_CANCELED, null)`, which
-  Android never does. Instagram 333's signed-out screen, brought back so after
+  Android never does. With `FLAG_ACTIVITY_REORDER_TO_FRONT` instead the one
+  in the stack comes over the others, which stay under it, and hears
+  `onNewIntent`; it was made a second time before. Instagram 333's signed-out screen, brought back so after
   it had downloaded its Russian strings, finished on that, and with no
   activity left the app ended with status 0. The crash app's first activity,
   started through an alias, goes through both cases with `Top` before it
