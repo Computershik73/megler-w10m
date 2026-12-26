@@ -3625,10 +3625,18 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
 }
 
 #if defined(__QNXNTO__)
+/* New memory's pages, each touched: for what a read is about to fill (touch_first says why). */
+static void touch_new(void *p, size_t n)
+{
+    size_t at;
+    for (at = 0; at < n; at += MG_PAGE) ((volatile u8 *)p)[at] = 0;
+}
+
 /* [offset, offset + len) of the file read into `to`. */
 static bool read_into(mg_file *f, u64 offset, u8 *to, size_t len)
 {
     size_t done = 0;
+    touch_new(to, len);
     while (done < len) {
         ssize_t r = pread(f->fd, to + done, len - done > ((size_t)4 << 20) ? ((size_t)4 << 20) : len - done, (off_t)(offset + done));
         if (r < 0 && errno == EINTR) continue;
@@ -4021,7 +4029,9 @@ static bool ram_keep(const char *path, u64 *total)
     if (fd >= 0 && v && v != (u8 *)MAP_FAILED) {
         while (at < (size_t)s.st_size) {
             const size_t left = (size_t)s.st_size - at;
-            ssize_t r = AGAIN(read(in, v + at, left < PIECE ? left : PIECE));
+            ssize_t r;
+            touch_new(v + at, left < PIECE ? left : PIECE);
+            r = AGAIN(read(in, v + at, left < PIECE ? left : PIECE));
             if (r <= 0) break;
             at += (size_t)r;
         }
@@ -4450,6 +4460,26 @@ static void place_take(mg_file *f)
 #define AHEAD_MOST 65536
 #define AHEAD_LOCKS 16
 static pthread_mutex_t g_ahead_lock[AHEAD_LOCKS] = { [0 ... AHEAD_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER };
+/*
+ * What a read is about to fill, a byte of each page of it written first. BlackBerry 10's kernel gives a driver's answer into memory that nothing has touched yet at 65 us a
+ * page -- it meets each page as it copies, and begins again --, and into memory touched a moment before at 14, the touch in them: 9.6 MB of a file the file system had
+ * in 156 ms and in 34 (probe/readfresh.c). And what is read into is mostly new: a whole file's bytes, a DEX file's, a library's pages. Play Store's own image was so
+ * 0.65 s in being read, before its first frame. Bytes past the file's end stay as they were.
+ */
+#define TOUCH_LEAST ((size_t)2 * MG_PAGE)
+static void touch_first(int fd, void *buf, size_t n, u64 offset)
+{
+    volatile u8 *p = (volatile u8 *)buf, *const end = p + n, *sure = p;
+    struct stat s;
+    if (n < TOUCH_LEAST) return;
+    /* (Of the bytes that are the file's surely none is looked at first: a look at a new page is a fault of its own.) */
+    if (n >= 65536 && fstat(fd, &s) == 0 && S_ISREG(s.st_mode) && (u64)s.st_size > offset) sure = (u64)s.st_size - offset < n ? p + ((u64)s.st_size - offset) : end;
+    while (p < end) {
+        *p = p < sure ? 0 : *p;
+        p = (volatile u8 *)MG_ALIGN_UP((mg_addr)p + 1, (mg_addr)MG_PAGE);
+    }
+}
+
 static i64 ahead_read(mg_file *f, void *buf, size_t n, u64 offset)
 {
     pthread_mutex_t *m = &g_ahead_lock[((uintptr_t)f >> 5) % AHEAD_LOCKS];
@@ -4468,7 +4498,11 @@ static i64 ahead_read(mg_file *f, void *buf, size_t n, u64 offset)
         if (f->ahead && f->ahead_n == f->ahead_cap && offset > f->ahead_at && offset <= f->ahead_at + f->ahead_n && cap < AHEAD_MOST) cap = cap < 32768 ? 32768 : AHEAD_MOST;
         if (cap != f->ahead_cap) {
             u8 *more = (u8 *)realloc(f->ahead, cap);
-            if (more) f->ahead = more, f->ahead_cap = cap;
+            if (more) {
+                touch_new(more, cap);
+                f->ahead = more;
+                f->ahead_cap = cap;
+            }
         }
         if (f->ahead) {
             do r = pread(f->fd, f->ahead, f->ahead_cap, (off_t)offset); while (r < 0 && errno == EINTR);
@@ -4512,6 +4546,12 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
     at = g_nwatched && watch_overlaps(buf, n) ? lseek(f->fd, 0, SEEK_CUR) : (off_t)-1;
 #endif
     BEFORE_SYSTEM_WRITE(buf, n);
+#if defined(__QNXNTO__)
+    if (n >= 65536) {
+        const off_t from = lseek(f->fd, 0, SEEK_CUR);          /* (no pipe's nor a device's: refused there) */
+        if (from >= 0) touch_first(f->fd, buf, n, (u64)from);
+    }
+#endif
     for (;;) {
         do r = read(f->fd, buf, n); while (r < 0 && errno == EINTR);
 #if defined(__QNXNTO__)
@@ -4565,6 +4605,9 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
     }
 #endif
     BEFORE_SYSTEM_WRITE(buf, n);
+#if defined(__QNXNTO__)
+    touch_first(f->fd, buf, n, offset);
+#endif
     for (;;) {
         do r = pread(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
 #if defined(__QNXNTO__)

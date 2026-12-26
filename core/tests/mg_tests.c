@@ -2376,6 +2376,47 @@ static void small_reads(const char *scratch)
     free(got);
 }
 /*
+ * Reads of more than a file has, by a place and by an offset, into memory in use and into memory nothing touched yet: what the file has, and past it nothing changed.
+ * (BlackBerry 10's host writes a byte of each page it is to read into first: touch_first.)
+ */
+static void test_long_reads(const char *scratch)
+{
+    static const u32 sizes[] = { 1, 4096, 10000, 65536, 70001, 200000 }, asked[] = { 5000, 8192, 20000, 65536, 100000, 300000 };
+    char *path = mg_sprintf("%s/long-reads.bin", scratch);
+    u8 *is = (u8 *)malloc(200000), *in = (u8 *)malloc(300000 + 64);
+    u32 i, k, n, wrong = 0, runs = 0;
+    say("reads of more than a file has");
+    for (i = 0; i < 200000; i++) is[i] = (u8)(i * 7 + (i >> 9));
+    for (i = 0; i < MG_COUNT(sizes); i++) {
+        mg_file *f;
+        CHECK(mg_file_write_all(path, is, sizes[i]));
+        f = mg_file_open(path, MG_O_READ, NULL);
+        CHECK(f != NULL);
+        for (k = 0; f && k < MG_COUNT(asked) * 4; k++) {
+            const u32 want = asked[k / 4], from = k & 1 ? sizes[i] / 3 : 0, left = sizes[i] - from, gets = want < left ? want : left, off = k & 2 ? 13 : 0;
+            i64 g;
+            for (n = 0; n < want + 64; n++) in[n] = (u8)(n ^ 0x5a);
+            g = k & 1 ? mg_file_pread(f, in + off, want, from, NULL) : mg_file_seek(f, 0, 0, NULL) == 0 ? mg_file_read(f, in + off, want, NULL) : -1;
+            if (g != (i64)gets || memcmp(in + off, is + from, gets)) wrong++;
+            for (n = 0; n < want + 64; n++) if ((n < off || n >= off + gets) && in[n] != (u8)(n ^ 0x5a)) { wrong++; break; }
+            runs++;
+        }
+        {
+            u8 *fresh = (u8 *)mg_mem_alloc(300000);
+            CHECK(f && fresh && mg_file_pread(f, fresh, 300000, 0, NULL) == (i64)sizes[i] && !memcmp(fresh, is, sizes[i]) && !fresh[sizes[i]] && !fresh[299999]);
+            if (fresh) mg_mem_release(fresh, 300000);
+        }
+        if (f) mg_file_close(f);
+    }
+    say("  %u reads: %u wrong", runs, wrong);
+    CHECK_INT((int)wrong, 0);
+    mg_path_remove(path, NULL);
+    free(path);
+    free(is);
+    free(in);
+}
+
+/*
  * Random numbers: on BlackBerry 10 the core's own generator run by the system's key (host/mg_host_posix.c, own_random). Its block is RFC
  * 8439's (2.3.2), what it gives is not what it gave, and a copy of the process gives others than its parent.
  */
@@ -20888,6 +20929,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("small_reads", test_small_reads(scratch));
     GROUP("random", test_random(scratch));
+    GROUP("long_reads", test_long_reads(scratch));
     GROUP("apps_read", test_apps_read(scratch));
     GROUP("file_views", test_file_views(scratch));
     GROUP("lock_holders", test_lock_holders());
