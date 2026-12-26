@@ -2282,10 +2282,14 @@ static void small_reads(const char *scratch)
 }
 static void test_small_reads(const char *scratch)
 {
+    char *known = mg_sprintf("%s/small-reads", scratch);
     small_reads(scratch);
-    /* (And in a folder that is known by heart, which is when BlackBerry 10's host knows of what other processes write.) */
-    mg_path_known(scratch, 60000);
-    small_reads(scratch);
+    /* (And in a folder that is known by heart, which is when BlackBerry 10's host knows of what other processes write. One of its own: the
+       storage's tests write into the scratch folder past the layer.) */
+    CHECK(mg_path_mkdirs(known));
+    mg_path_known(known, 60000);
+    small_reads(known);
+    free(known);
 }
 
 /*
@@ -5690,6 +5694,35 @@ out:
     if (fd >= 0 && close_) close_(fd);
     free(data);
     free(path);
+}
+
+/*
+ * A file Megler's apps share is given from memory as long as it is the same one (mg_java_apps_read): another by its size, its time or its number is
+ * read again, and so is one written in the same second as the one before, at the same size, whose time tells nothing.
+ */
+static void test_apps_read(const char *scratch)
+{
+    char *path = mg_sprintf("%s/apps-read.txt", scratch), *other = mg_sprintf("%s/apps-read.new", scratch);
+    const i64 long_ago = (i64)(mg_time_realtime_ns() / 1000000000ull - 1000) * 1000000000ll;
+    size_t n = 0;
+    u8 *b;
+#define IS(text) (b = mg_java_apps_read(path, &n), n = b && n == strlen(text) && !memcmp(b, text, n), free(b), n != 0)
+    say("files Megler's apps share, given from memory while they are the same");
+    mg_path_remove(path, NULL);
+    CHECK((b = mg_java_apps_read(path, &n)) == NULL);
+    /* Just written, and written again at once at the same size: read each time. */
+    CHECK(mg_file_write_all(path, "one", 3) && IS("one") && IS("one"));
+    CHECK(mg_file_write_all(path, "two", 3) && IS("two"));
+    CHECK(mg_file_write_all(path, "three", 5) && IS("three"));
+    /* An old one is kept; of the same size and another time, it is read again. */
+    CHECK(mg_path_set_times(path, long_ago, long_ago, NULL) && IS("three") && IS("three"));
+    CHECK(mg_file_write_all(path, "THREE", 5) && mg_path_set_times(path, long_ago + 1000000000ll, long_ago + 1000000000ll, NULL) && IS("THREE"));
+    /* Another file by that name, a second and more older. */
+    CHECK(mg_file_write_all(other, "FOUR!", 5) && mg_path_set_times(other, long_ago, long_ago, NULL) && mg_path_rename(other, path, NULL) && IS("FOUR!"));
+    CHECK(mg_path_remove(path, NULL) && (b = mg_java_apps_read(path, &n)) == NULL);
+#undef IS
+    free(path);
+    free(other);
 }
 
 /*
@@ -20241,6 +20274,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("small_reads", test_small_reads(scratch));
+    GROUP("apps_read", test_apps_read(scratch));
     GROUP("file_views", test_file_views(scratch));
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());

@@ -59,7 +59,7 @@ typedef struct folder {
 #define BUCKETS 256
 #define ENTRIES_MOST 1000              /* of one folder */
 #define KEPT_MOST 40000                /* of them all: then they are read anew as they are asked about */
-#define ROOTS 8
+#define ROOTS 12
 static folder *g_table[BUCKETS];
 static u32 g_kept;
 static struct {

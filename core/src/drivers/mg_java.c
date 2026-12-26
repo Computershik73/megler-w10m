@@ -2198,6 +2198,56 @@ N(Native_pickAnswer)
     c->ret.l = a;
 }
 
+/*
+ * A file of the apps folder, whole (freed by who asks; NULL where there is none): the one read before, where it is still the same by its number,
+ * size and time. The phone's apps, their descriptions and the settings Megler's apps share are asked for over and over -- 90 times in Play
+ * Store's first 20 s --, each an open, a read and a close: 26 ms on a BlackBerry whose threads stand in line for files. One
+ * written less than two seconds before it is read is not kept: its time, whole seconds there, may not tell it from the next.
+ */
+#define APPS_KEPT 64
+#define APPS_KEPT_SIZE 65536
+static struct { char *path; mg_stat st; u8 *bytes; } g_apps_kept[APPS_KEPT];
+static u32 g_apps_kept_next;
+static mg_lock g_apps_kept_lock = MG_LOCK_INIT;
+
+u8 *mg_java_apps_read(const char *path, size_t *size)
+{
+    mg_stat st;
+    u8 *bytes = NULL;
+    u32 i;
+    if (!mg_path_stat(path, &st, NULL) || st.is_dir) return NULL;
+    mg_lock_acquire(&g_apps_kept_lock);
+    for (i = 0; i < APPS_KEPT; i++)
+        if (g_apps_kept[i].path && !strcmp(g_apps_kept[i].path, path)) break;
+    if (i < APPS_KEPT && g_apps_kept[i].st.id == st.id && g_apps_kept[i].st.size == st.size && g_apps_kept[i].st.mtime_ns == st.mtime_ns &&
+        (bytes = (u8 *)malloc((size_t)st.size + 1)) != NULL) {
+        memcpy(bytes, g_apps_kept[i].bytes, (size_t)st.size);
+        *size = (size_t)st.size;
+    }
+    mg_lock_release(&g_apps_kept_lock);
+    if (bytes) return bytes;
+    bytes = mg_file_read_all(path, size);
+    if (bytes && *size == st.size && st.size <= APPS_KEPT_SIZE && (i64)mg_time_realtime_ns() - st.mtime_ns > 2000000000ll) {
+        u8 *kept = (u8 *)malloc(*size + 1);
+        if (kept) {
+            memcpy(kept, bytes, *size);
+            mg_lock_acquire(&g_apps_kept_lock);
+            for (i = 0; i < APPS_KEPT; i++)
+                if (g_apps_kept[i].path && !strcmp(g_apps_kept[i].path, path)) break;
+            if (i == APPS_KEPT) i = g_apps_kept_next++ % APPS_KEPT;
+            if (!g_apps_kept[i].path || strcmp(g_apps_kept[i].path, path)) {
+                free(g_apps_kept[i].path);
+                g_apps_kept[i].path = mg_strdup(path);
+            }
+            free(g_apps_kept[i].bytes);
+            g_apps_kept[i].bytes = kept;
+            g_apps_kept[i].st = st;
+            mg_lock_release(&g_apps_kept_lock);
+        }
+    }
+    return bytes;
+}
+
 /* appsList(): apps.txt of the apps the phone has (megler_run_config.apps_dir), or null when there is none. */
 N(Native_appsList)
 {
@@ -2206,7 +2256,7 @@ N(Native_appsList)
     c->ret.l = NULL;
     if (!J.config->apps_dir) return;
     path = mg_sprintf("%s/apps.txt", J.config->apps_dir);
-    text = (char *)mg_file_read_all(path, &size);
+    text = (char *)mg_java_apps_read(path, &size);
     free(path);
     if (!text) return;
     text = (char *)realloc(text, size + 1);
@@ -2230,7 +2280,7 @@ static bool apps_package_ok(const char *package)
 static mg_jobj *apps_file(char *path)
 {
     size_t size = 0;
-    u8 *bytes = mg_file_read_all(path, &size);
+    u8 *bytes = mg_java_apps_read(path, &size);
     mg_jobj *o = bytes ? bytes_of(bytes, size) : NULL;
     free(bytes);
     free(path);
@@ -4664,7 +4714,7 @@ static char *other_apk_base(const char *package, bool say)
     mg_stat st;
     if (!apps_package_ok(package)) return NULL;
     path = mg_sprintf("%s/%s/source.txt", J.config->apps_dir, package);
-    text = (char *)mg_file_read_all(path, &size);
+    text = (char *)mg_java_apps_read(path, &size);
     free(path);
     if (!text) return NULL;
     line = (char *)memchr(text, '\n', size);

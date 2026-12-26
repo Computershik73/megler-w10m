@@ -1162,6 +1162,8 @@ static void files_begin(const megler_run_config *config)
         mg_path_known(folder, 30000);
         free(folder);
     }
+    /* (The shell writes it too, whose hand this layer does not see: looked at again after two seconds.) */
+    if (config->apps_dir) mg_path_known(config->apps_dir, 2000);
     if (config->code_dir) mg_path_known(config->code_dir, 60000);
     if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
 }

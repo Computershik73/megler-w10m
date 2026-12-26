@@ -7017,10 +7017,17 @@ int mg_host_d3d11_feature_level(void *device)
 
 int mg_host_d3d11_hardware_level(void) { return 0; }
 
+/* (Open once and for good: an open costs an app of BlackBerry 10 half a millisecond to thirty, and Play Store's start asked for 73.) */
+static int g_random_fd = -1;
+static pthread_once_t g_random_once = PTHREAD_ONCE_INIT;
+static void random_open(void) { g_random_fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC); }
+
 void mg_random(void *buf, size_t n)
 {
-    int fd = open("/dev/urandom", O_RDONLY | O_CLOEXEC);
     size_t got = 0;
+    int fd;
+    pthread_once(&g_random_once, random_open);
+    fd = g_random_fd;
     if (fd >= 0) {
         while (got < n) {
             ssize_t r = read(fd, (u8 *)buf + got, n - got);
