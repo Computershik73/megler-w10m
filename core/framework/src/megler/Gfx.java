@@ -16,6 +16,8 @@ public final class Gfx {
     public static native void bmOpaque(long bm);
     public static native long bmAddress(long bm);
     public static native long bmDecode(byte[] data, int offset, int length, int sample, int[] outWH, boolean boundsOnly);
+    /** A part of a picture: left, top, right, bottom in it; the size it is made; where in the bitmap it goes; the bitmap's size. */
+    public static native long bmDecodePart(byte[] data, int offset, int length, int[] part);
     public static native byte[] bmCompress(long bm, int format, int quality);
     public static native long bmCopy(long bm, int x, int y, int w, int h, float[] matrix, boolean filter);
 
@@ -24,6 +26,8 @@ public final class Gfx {
     public static native int cvSave(long cv);
     public static native int cvSaveLayer(long cv, float l, float t, float r, float b, int alpha);
     public static native int cvSaveLayerMode(long cv, float l, float t, float r, float b, int alpha, int mode);
+    /** The same by a paint's packet: its alpha, transfer mode and colour filter. */
+    public static native int cvSaveLayerPaint(long cv, float l, float t, float r, float b, int[] paint);
     public static native void cvRestore(long cv);
     public static native void cvRestoreTo(long cv, int count);
     public static native int cvSaveCount(long cv);
@@ -44,6 +48,8 @@ public final class Gfx {
     public static native void cvDrawText(long cv, String s, int start, int end, float x, float y, int[] paint, long typeface, long shader);
 
     public static native float txMeasure(String s, int start, int end, int[] paint, long typeface);
+    /** How many of the run's characters no font has: drawn as an empty box. */
+    public static native int txMissing(String s, int start, int end, int[] paint, long typeface);
     public static native float txMetrics(int[] paint, long typeface, float[] out);
     public static native void txBounds(String s, int start, int end, int[] paint, long typeface, int[] out);
     public static native int txBreak(String s, int start, int end, float maxWidth, int[] paint, long typeface, boolean words);

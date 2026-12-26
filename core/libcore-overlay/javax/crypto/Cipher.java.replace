@@ -1,0 +1,11 @@
+<<<
+        // Enumerate all the transforms we need to try
+===
+        // Megler: the key store's own cipher for a key of it (Cipher.java.members)
+        final CipherSpiAndProvider ofStore = meglerOfStore(initParams, provider, tokenizedTransformation);
+        if (ofStore != null) {
+            return ofStore;
+        }
+
+        // Enumerate all the transforms we need to try
+>>>

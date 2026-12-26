@@ -814,7 +814,14 @@ bool mg_dvm_stub_listed(const char *cls, const char *name, const char *sig)
     n = snprintf(key, sizeof(key), "%s %s %s", cls, name, sig);
     if (n <= 0 || n >= (int)sizeof(key)) return false;
     h = stub_hash(key, (size_t)n);
-    return bsearch(&h, g_stubs, g_nstubs, sizeof(*g_stubs), stub_cmp) != NULL;
+    size_t first = 0, last = g_nstubs;
+    while (first < last) {
+        size_t middle = first + (last - first) / 2;
+        if (g_stubs[middle] < h) first = middle + 1;
+        else if (g_stubs[middle] > h) last = middle;
+        else return true;
+    }
+    return false;
 }
 
 static bool read_method(mg_dvm_class *c, mg_dvm_method *m, u32 idx, u32 flags, u32 code_off, link_error *err)

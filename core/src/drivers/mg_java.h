@@ -13,7 +13,8 @@ extern "C" {
 /* What the running Java app has done so far: pictures handed to the shell, and turns of its main loop that asked for input. */
 typedef struct mg_java_stats {
     volatile i32 frames;
-    volatile i32 polls;
+    volatile i32 polls;                /* turns of the main loop */
+    volatile i32 idle_ms;              /* what it has waited in them for something to do, the wait it is in now among it */
 } mg_java_stats;
 void mg_java_get_stats(mg_java_stats *out);
 /*
@@ -44,6 +45,8 @@ const struct mg_zip *mg_java_apk(int number);
  * the surface it covers. From any thread; queued for the app's main thread. Nothing happens when no Java app runs.
  */
 void mg_java_text(const char *utf8);
+/* megler_notification_answer: queued for the app's main thread (megler.Notifications, Native.pollNotified); false when no Java app runs. */
+bool mg_java_notified(const char *key, int what, const char *reply);
 /* megler_sms_received, megler_call_logged: queued for the app's main thread (megler.Phone, Native.pollPhone). */
 void mg_java_phone_sms(const char *from, const char *body, i64 time_ms);
 void mg_java_phone_call(const char *number, i64 time_ms, int type, int duration_s);
@@ -56,6 +59,8 @@ void mg_java_start_activity(const char *activity_class);
 void mg_java_keyboard_height(int pixels);
 /* How much of each edge of the surface the phone's bars cover (megler.h, megler_set_insets). Kept for the next app when none runs. */
 void mg_java_set_insets(int left, int top, int right, int bottom);
+/* Every window drawn again whole (megler.h, megler_redraw). */
+void mg_java_redraw(void);
 /* The phone's accent colour and night (megler.h, megler_set_theme), for the next app to read as it starts. */
 void mg_java_set_theme(uint32_t accent_argb, bool night);
 /*
@@ -65,6 +70,8 @@ void mg_java_set_theme(uint32_t accent_argb, bool night);
  * by, in MB (-1: as measured; the limit's -1 leaves the use measured too).
  */
 int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u64 limit, bool *recovered);
+/* Whether the address space is to be walked again for it: `since` ns after a walk that took `took` ns and found `free_mb` MB free, the app holding `grown` bytes more. */
+bool mg_java_walk_due(u64 since, u64 took, u32 free_mb, u64 grown);
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb);
 /*
  * The threads by name, as the census says them ("java: threads by name"): the runtime's by their java.lang.Thread's names,
@@ -76,6 +83,10 @@ bool mg_java_threads_by_name(char *out, size_t cap);
 const mg_jhle *mg_java_sqlite_natives(void);
 /* android.app.NativeActivity and android.view.InputQueue: an app's own activity on top of NativeActivity (mg_java_ndk.c). */
 const mg_jhle *mg_java_ndk_natives(void);
+/* megler.media.ReaderTexture: the pictures of image readers, native code's and Java's (mg_java_images.c). */
+const mg_jhle *mg_java_images_natives(void);
+/* The android.hardware.HardwareBuffer of an AHardwareBuffer, which takes a reference of its own (mg_java_ndk.c); NULL for none. */
+mg_jobj *mg_java_hardware_buffer(void *buffer);
 /* megler.Audio: AudioTrack, MediaPlayer and SoundPool (mg_java_audio.c). */
 const mg_jhle *mg_java_audio_natives(void);
 
@@ -97,6 +108,32 @@ bool mg_mcodec_supported(const char *mime);
 /* How large and how fast a picture decoder's pictures may be (megler_codec_host.limits), the longer side first; 1920 x
    1088 at 30 where the shell cannot say. */
 void mg_mcodec_limits(const char *mime, megler_codec_limits *out);
+/*
+ * Whether the phone decodes MEGLER_CODEC_H264 or _H265 on its graphics processor, by the shell's limits (their `hardware`:
+ * on Windows, a DXVA decoder profile of that kind): 1 yes, 0 no, -1 where the shell cannot say (no limits from it). Said
+ * once in the log ("media: the phone decodes H.265 on its graphics processor: no"). After mg_java_media_set_host.
+ */
+int mg_mcodec_gpu_decodes(int kind);
+/*
+ * Compatibility profiles (mg_java_compat.c): what Megler tells a known app of its own accord on a phone where it needs it
+ * (TikTok Lite where no H.265 is decoded on the graphics processor; an app built with Flutter where ANGLE draws at feature
+ * level 9_x). Decided for the app's package -- whether its native code has Flutter's engine, its minSdkVersion (0: none
+ * named) -- before its runtime starts, after mg_java_media_set_host and the flags string-swap- (its string swaps follow
+ * theirs); said in the log; off with the flag no-compat-profile. Then the name of the one applied (NULL: none), its API
+ * level (0: none; it may be below the app's minSdkVersion: mg_java_native_level) and its system properties, the user's
+ * props.txt to go over them.
+ */
+void mg_java_compat_decide(const char *package, bool flutter, int min_sdk);
+const char *mg_java_compat_name(void);
+int mg_java_compat_sdk(void);
+void mg_java_compat_props_each(void (*fn)(const char *name, const char *value, void *user), void *user);
+/*
+ * The API level the app's native code is told (ro.build.version.sdk, android_get_device_api_level) where its Java is told
+ * `java` and the framework's own is `framework` (34). Never an Android older than the app runs on (`min_sdk`, its
+ * minSdkVersion; 0: it names none), which native code built for that minimum may check and end the app: the framework's
+ * then. Under ART on 32-bit ARM (`art`) ART 9's 28, where Java's is later and the app runs on 28. Else Java's.
+ */
+int mg_java_native_level(int java, int framework, int min_sdk, bool art);
 mg_mcodec *mg_mcodec_create(const char *mime);
 bool mg_mcodec_configure(mg_mcodec *c, i32 width, i32 height, i32 rate, i32 channels, const u8 *const csd[3], const size_t csd_size[3]);
 /* AAC's DRC keys (aac-target-ref-level, aac-encoded-target-level, aac-drc-cut-level, aac-drc-boost-level,
@@ -114,8 +151,14 @@ bool mg_mcodec_frame_on_gpu(const mg_mframe *f);
 int mg_mcodec_frame_show(mg_mframe *f, i32 texture_id);
 /* A picture into memory of the core's bitmaps (B, G, R, A, top row first), as much of it as fits. */
 bool mg_mcodec_render(const megler_codec_picture *p, void *bgra, i32 width, i32 height, i32 stride);
+/* A picture on the graphics processor copied there into a texture another Direct3D device shares (megler_codec_host.copy_picture). */
+bool mg_mcodec_frame_copy(mg_mframe *f, void *shared);
+/* The same in Android's order, R, G, B, A. */
+bool mg_mcodec_render_rgba(const megler_codec_picture *p, void *rgba, i32 width, i32 height, i32 stride);
 void mg_mcodec_free_frame(mg_mframe *f);
 void mg_mcodec_flush(mg_mcodec *c);
+/* Whether the codec has failed for good (its AAC decoder could not be made again at a flush): MediaCodec's error state. */
+bool mg_mcodec_failed(mg_mcodec *c);
 void mg_mcodec_destroy(mg_mcodec *c);
 /* width << 16 | height: as configured, then the latest picture's. */
 i32 mg_mcodec_size(mg_mcodec *c);
@@ -133,6 +176,8 @@ void mg_java_camera_set_host(const megler_camera_host *host);
  * whether the app may have it (MEGLER_LOCATION_*, the user asked first with `ask`), start and stop, the newest fix.
  */
 const mg_jhle *mg_java_location_natives(void);
+/* megler.Rs (mg_java_rs.c): the loops of RenderScript's intrinsics. */
+const mg_jhle *mg_java_rs_natives(void);
 void mg_java_location_set_host(const megler_location_host *host);
 int mg_jlocation_access(bool ask);
 bool mg_jlocation_start(int interval_ms);
@@ -169,6 +214,8 @@ int mg_jcamera_count(void);
 bool mg_jcamera_info(int index, megler_camera_info *out);
 int mg_jcamera_features(void);
 mg_jcamera *mg_jcamera_open(int index, int *error);
+/* Whether Windows refused camera `index` a short while ago: an open is then refused at once, as Android refuses an app without the permission. */
+bool mg_jcamera_refused(int index);
 const megler_camera_caps *mg_jcamera_caps(mg_jcamera *c);
 bool mg_jcamera_start(mg_jcamera *c, int width, int height, int fps);
 void mg_jcamera_stop(mg_jcamera *c);

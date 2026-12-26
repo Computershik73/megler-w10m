@@ -7,7 +7,9 @@ properties, for the whole process GMS runs in.
 
 These are **templates, opt-in, and applied per app**. Nothing here is shipped active or
 loaded by default: `IntegrityProfile` only does anything when one of these files is
-present in a client's own data directory.
+present in a client's own data directory. And only a build made with
+`MEGLER_INTEGRITY_TOOLS=1` has `IntegrityProfile` and carries this folder: default builds,
+Megler's releases among them, have neither.
 
 ## How to use
 

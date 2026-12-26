@@ -13,6 +13,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 
+#include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_java_gfx.h"
 #include "../src/dvm/mg_dvm.h"
@@ -203,6 +204,22 @@ static mg_jobj *paint(u32 color)
     p[P_ALPHA] = 255;
     return a;
 }
+
+/* The packet of a Paint with a ColorMatrixColorFilter: longer by the matrix's twenty numbers, which stay there (Paint.setColorFilter). */
+enum { CF_MATRIX = 100, CF_NUMBERS = 20 };
+static mg_jobj *matrix_paint(u32 color, const float *matrix)
+{
+    mg_jobj *plain = paint(color), *a = mg_dvm_new_array("[I", P_COUNT + CF_NUMBERS);
+    memcpy(ints_of(a), ints_of(plain), sizeof(i32) * P_COUNT);
+    ints_of(a)[P_CFMODE] = CF_MATRIX;
+    memcpy(ints_of(a) + P_COUNT, matrix, sizeof(float) * CF_NUMBERS);
+    return a;
+}
+
+/* Grey as ColorMatrix.setSaturation(0) makes it; every colour the other way round; blue added, and a ground where there was nothing. */
+static const float k_grey[CF_NUMBERS] = { .213f, .715f, .072f, 0, 0, .213f, .715f, .072f, 0, 0, .213f, .715f, .072f, 0, 0, 0, 0, 0, 1, 0 };
+static const float k_inverted[CF_NUMBERS] = { -1, 0, 0, 0, 255, 0, -1, 0, 0, 255, 0, 0, -1, 0, 255, 0, 0, 0, 1, 0 };
+static const float k_ground[CF_NUMBERS] = { 1, 0, 0, 0, 0, 0, 1, 0, 0, 0, 0, 0, 1, 0, 255, 0, 0, 0, 1, 128 };
 
 /* ---------------------------------------------------------- reading a bitmap */
 
@@ -1040,8 +1057,17 @@ static void test_drawing(void)
 /* ------------------------------------------------------------------ the paint */
 
 static megler_gfx_paint g_seen;
+static float g_seen_matrix[CF_NUMBERS];
 static void *g_seen_shader;
 static int g_seen_calls;
+
+/* The paint a shell is handed, kept: its matrix is only there during the call. */
+static void seen(const megler_gfx_paint *paint)
+{
+    g_seen = *paint;
+    if (paint->filter_matrix) memcpy(g_seen_matrix, paint->filter_matrix, sizeof(g_seen_matrix));
+    g_seen_calls++;
+}
 
 /* A shell that only notes the paint it is handed. */
 static MEGLER_CB void spy_rect(void *user, void *canvas, float left, float top, float right, float bottom, const megler_gfx_paint *paint, void *shader)
@@ -1052,9 +1078,23 @@ static MEGLER_CB void spy_rect(void *user, void *canvas, float left, float top, 
     (void)top;
     (void)right;
     (void)bottom;
-    g_seen = *paint;
+    seen(paint);
     g_seen_shader = shader;
-    g_seen_calls++;
+}
+
+static MEGLER_CB void spy_layer_paint(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint)
+{
+    (void)bounds;
+    seen(paint);
+    mg_gfx_standin()->save(user, canvas);
+}
+
+static int g_layer_alpha, g_layer_blend;
+static MEGLER_CB void spy_layer(void *user, void *canvas, const float *bounds, int alpha, int blend)
+{
+    g_layer_alpha = alpha;
+    g_layer_blend = blend;
+    mg_gfx_standin()->save_layer(user, canvas, bounds, alpha, blend);
 }
 
 static void test_paint(void)
@@ -1162,6 +1202,111 @@ static void test_paint(void)
     CHECK(thrown()[0] == 0);
 }
 
+/* ------------------------------------------------------------ colour matrices */
+
+/*
+ * A colour matrix in a Paint: worked out here for a plain colour, handed on for everything else, for a layer too; and a packet
+ * that says it has one and has not is no filter. What it does to a picture's pixels, on the stand-in, whose arithmetic is
+ * megler.h's words. (Which of its calls a list keeps it in, and that the frame walk sees another matrix: test_lists, test_walk.)
+ */
+static void test_matrices(void)
+{
+    megler_gfx_host spy = *mg_gfx_standin();
+    i64 bm = call("bmNew", 2, I(16), I(16)).j, cv = call("cvNew", 1, J(bm)).j, pic = call("bmNew", 2, I(4), I(1)).j, sh;
+    mg_jobj *grey = matrix_paint(0x80FF0000u, k_grey), *p;
+    i32 n;
+    say("  colour matrices");
+    spy.draw_rect = spy_rect;
+    spy.save_layer_paint = spy_layer_paint;
+    mg_java_gfx_set_host(&spy);
+    /* Half transparent red: 0.213 of 255 in all three, the alpha as it was; and no filter left for the shell to do. */
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(grey), J(0));
+    CHECK_HEX(g_seen.color, 0x80363636u);
+    CHECK(g_seen.filter_matrix == NULL && g_seen.filter_mode == -1);
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(matrix_paint(0x80FF4000u, k_inverted)), J(0));
+    CHECK_HEX(g_seen.color, 0x8000BFFFu);
+    /* With a shader it is the shell's: the paint's own colour, the matrix beside it, and no mode. */
+    sh = call("shLinear", 7, F(0), F(0), F(8), F(0), L(NULL), L(NULL), I(0)).j;
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(grey), J(sh));
+    CHECK_HEX(g_seen.color, 0x80FF0000u);
+    CHECK(g_seen.filter_mode == -1 && g_seen.filter_matrix != NULL && !memcmp(g_seen_matrix, k_grey, sizeof(k_grey)));
+    /* A packet without the numbers, or with one that is none: no filter. */
+    p = paint(0x80FF0000u);
+    ints_of(p)[P_CFMODE] = CF_MATRIX;
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(p), J(sh));
+    CHECK(g_seen.filter_mode == -1 && g_seen.filter_matrix == NULL);
+    p = matrix_paint(0x80FF0000u, k_grey);
+    ints_of(p)[P_COUNT + 7] = 0x7FC00000;
+    call("cvDrawRect", 7, J(cv), F(0), F(0), F(1), F(1), L(p), J(0));
+    CHECK_HEX(g_seen.color, 0x80FF0000u);
+    /* A layer's paint: its alpha, its transfer mode and its filter, of either kind; the count before it is answered, as save does. */
+    p = matrix_paint(0x99123456u, k_inverted);
+    ints_of(p)[P_XFER] = 9;
+    n = call("cvSaveLayerPaint", 6, J(cv), F(2), F(3), F(9), F(8), L(p)).i;
+    CHECK_INT(n, 1);
+    CHECK(g_seen.color >> 24 == 0x99 && g_seen.blend == MEGLER_GFX_BLEND_SRC_ATOP && g_seen.filter_mode == -1 && g_seen.filter_matrix != NULL);
+    CHECK(!memcmp(g_seen_matrix, k_inverted, sizeof(k_inverted)));
+    p = paint(0xFF000000u);
+    ints_of(p)[P_CFCOLOR] = (i32)0xFF20C040u;
+    ints_of(p)[P_CFMODE] = 5;
+    call("cvSaveLayerPaint", 6, J(cv), F(0), F(0), F(0), F(0), L(p));
+    CHECK(g_seen.filter_matrix == NULL && g_seen.filter_mode == MEGLER_GFX_BLEND_SRC_IN && g_seen.filter_color == 0xFF20C040u);
+    CHECK_INT(call("cvSaveCount", 1, J(cv)).i, 3);
+    call("cvRestoreTo", 2, J(cv), I(1));
+    /* A shell whose layers know no filter gets the layer without it. */
+    spy.save_layer_paint = NULL;
+    spy.save_layer = spy_layer;
+    mg_java_gfx_set_host(&spy);
+    p = matrix_paint(0x99000000u, k_inverted);
+    ints_of(p)[P_XFER] = 9;
+    call("cvSaveLayerPaint", 6, J(cv), F(2), F(3), F(9), F(8), L(p));
+    CHECK(g_layer_alpha == 0x99 && g_layer_blend == MEGLER_GFX_BLEND_SRC_ATOP);
+    call("cvRestore", 1, J(cv));
+    CHECK_INT(call("cvSaveCount", 1, J(cv)).i, 1);
+    CHECK_INT(call("cvSaveLayerPaint", 6, J(0), F(0), F(0), F(1), F(1), L(p)).i, 1);
+    mg_java_gfx_set_host(mg_gfx_standin());
+
+    /* A picture's pixels: opaque red, white at half, green, nothing. */
+    call("bmSetPixel", 4, J(pic), I(0), I(0), I((i32)0xFFFF0000u));
+    call("bmSetPixel", 4, J(pic), I(1), I(0), I((i32)0x80FFFFFFu));
+    call("bmSetPixel", 4, J(pic), I(2), I(0), I((i32)0xFF00FF00u));
+    call("bmSetPixel", 4, J(pic), I(3), I(0), I(0));
+    erase(bm);
+    call("cvDrawBitmap", 11, J(cv), J(pic), F(0), F(0), F(4), F(1), F(0), F(0), F(4), F(1), L(matrix_paint(0xFF000000u, k_grey)));
+    CHECK_HEX(word(bm, 0, 0), 0xFF363636u);
+    CHECK_HEX(word(bm, 1, 0), 0x80808080u);
+    CHECK_HEX(word(bm, 2, 0), 0xFFB6B6B6u);
+    CHECK_HEX(word(bm, 3, 0), 0);
+    /* A constant on the alpha: what was transparent has the matrix's colour, blue at half; the paint's alpha comes before the filter. */
+    call("cvDrawBitmap", 11, J(cv), J(pic), F(0), F(0), F(4), F(1), F(0), F(1), F(4), F(2), L(matrix_paint(0xFF000000u, k_ground)));
+    CHECK_HEX(word(bm, 0, 1), 0xFFFF00FFu);
+    CHECK_HEX(word(bm, 3, 1), 0x80000080u);
+    call("cvDrawBitmap", 11, J(cv), J(pic), F(0), F(0), F(4), F(1), F(0), F(2), F(4), F(3), L(matrix_paint(0x80000000u, k_inverted)));
+    CHECK_HEX(word(bm, 0, 2), 0x80008080u);
+    CHECK_HEX(word(bm, 3, 2), 0);
+    /* A shader's colours (the stand-in's gradient is its first, black here), and those of a layer, transparent ones in its box too. */
+    call("cvDrawRect", 7, J(cv), F(0), F(4), F(4), F(6), L(matrix_paint(0xFF000000u, k_inverted)), J(sh));
+    CHECK_HEX(word(bm, 1, 5), 0xFFFFFFFFu);
+    call("cvSaveLayerPaint", 6, J(cv), F(8), F(8), F(14), F(14), L(matrix_paint(0xFF000000u, k_ground)));
+    call("cvDrawRect", 7, J(cv), F(9), F(9), F(11), F(11), L(paint(0xFF00FF00u)), J(0));
+    call("cvRestore", 1, J(cv));
+    CHECK_HEX(word(bm, 10, 10), 0xFF00FFFFu);
+    CHECK_HEX(word(bm, 13, 13), 0x80000080u);
+    CHECK_HEX(word(bm, 14, 14), 0);
+    CHECK_HEX(word(bm, 7, 8), 0);
+    /* Text and lines are a plain colour through it. */
+    erase(bm);
+    p = matrix_paint(0xFFFF0000u, k_grey);
+    ints_of(p)[P_TEXTSIZE] = (i32)mg_fb(10);
+    call("cvDrawText", 9, J(cv), L(mg_dvm_new_string("W")), I(0), I(1), F(2), F(12), L(p), J(0), J(0));
+    CHECK_HEX(word(bm, 4, 9), 0xFF363636u);
+    call("shFree", 1, J(sh));
+    call("cvFree", 1, J(cv));
+    call("bmFree", 1, J(pic));
+    call("bmFree", 1, J(bm));
+    CHECK(thrown()[0] == 0);
+}
+
 /* ----------------------------------------------------------------------- text */
 
 /* A shell's text_path that gives what it is told to, whatever the text. */
@@ -1239,6 +1384,10 @@ static void test_text(void)
     CHECK_FLOAT(call("txMeasure", 5, L(s), I(0), I(2), L(p), J(0)).f, 80);
     ints_of(p)[P_SCALEX] = (i32)mg_fb(1);
     ints_of(p)[P_LSPACE] = 0;
+    /* How many of its characters no font has: of the stand-in's, U+F8F3. */
+    CHECK_INT(call("txMissing", 5, L(s), I(0), I(4), L(p), J(0)).i, 0);
+    CHECK_INT(call("txMissing", 5, L(mg_dvm_new_string("a\xEF\xA3\xB3")), I(0), I(2), L(p), J(0)).i, 1);
+    CHECK_INT(call("txMissing", 5, L(NULL), I(0), I(2), L(p), J(0)).i, 0);
     /* The metrics, where Paint.getFontMetrics reads them: top, ascent, descent, bottom, leading; and the spacing returned. */
     CHECK_FLOAT(call("txMetrics", 3, L(p), J(0), L(out5)).f, 20);
     CHECK_FLOAT(floats_of(out5)[0], -16);
@@ -1485,6 +1634,360 @@ static void test_shaders(void)
     CHECK(g_colors[0] == 0xFF000000u && g_colors[1] == 0xFF000000u);
     mg_java_gfx_set_host(mg_gfx_standin());
     call("cvFree", 1, J(cv));
+    call("bmFree", 1, J(bm));
+    CHECK(thrown()[0] == 0);
+}
+
+/* ------------------------------------------------- pictures decoded by native code */
+
+/*
+ * AImageDecoder (drivers/mg_java_picture.c), looked up as native code finds it. A PNG with alpha of the stand-in's own, and
+ * pictures whose header alone is real -- a JPEG on its side by its EXIF block, a grey one, a WebP and a GIF -- over a shell
+ * that says each is 3 x 2 and gives a pixel whose colour says where it is in the file: 40 * x + 100 * y in every channel,
+ * and for the grey one too.
+ */
+typedef struct pic_rect { i32 left, top, right, bottom; } pic_rect;
+
+static int g_pic_w, g_pic_h;           /* what the shell was last asked to decode at */
+
+static MEGLER_CB bool pic_size(void *user, const void *data, size_t size, int *w, int *h)
+{
+    (void)user;
+    (void)data;
+    (void)size;
+    *w = 3;
+    *h = 2;
+    return true;
+}
+
+static MEGLER_CB bool pic_decode(void *user, const void *data, size_t size, void *pixels, int w, int h, int stride)
+{
+    int x, y;
+    (void)user;
+    (void)data;
+    (void)size;
+    g_pic_w = w;
+    g_pic_h = h;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            u8 *p = (u8 *)pixels + (size_t)y * (size_t)stride + 4 * (size_t)x;
+            p[0] = p[1] = p[2] = (u8)(40 * x + 100 * y);
+            p[3] = 255;
+        }
+    return true;
+}
+
+typedef struct pic_file {
+    u8 data[4096];
+    size_t size;
+} pic_file;
+
+static MEGLER_CB bool pic_write(void *sink, const void *data, size_t size)
+{
+    pic_file *f = (pic_file *)sink;
+    if (size > sizeof(f->data) - f->size) return false;
+    memcpy(f->data + f->size, data, size);
+    f->size += size;
+    return true;
+}
+
+/* A JPEG as far as its frame's header: an EXIF block that says `turn` (0: none), little or big end first, and its components. */
+static size_t pic_jpeg(u8 *out, int turn, bool big, int components)
+{
+    static const u8 k_little[] = { 'I', 'I', '*', 0, 8, 0, 0, 0, 1, 0, 0x12, 1, 3, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0 };
+    static const u8 k_big[] = { 'M', 'M', 0, '*', 0, 0, 0, 8, 0, 1, 1, 0x12, 0, 3, 0, 0, 0, 1, 0, 0, 0, 0, 0, 0, 0, 0 };
+    size_t n = 0;
+    out[n++] = 0xFF;
+    out[n++] = 0xD8;
+    if (turn) {
+        const size_t len = 2 + 6 + sizeof(k_little);
+        out[n++] = 0xFF;
+        out[n++] = 0xE1;
+        out[n++] = (u8)(len >> 8);
+        out[n++] = (u8)len;
+        memcpy(out + n, "Exif\0\0", 6);
+        n += 6;
+        memcpy(out + n, big ? k_big : k_little, sizeof(k_little));
+        out[n + (big ? 19 : 18)] = (u8)turn;
+        n += sizeof(k_little);
+    }
+    out[n++] = 0xFF;
+    out[n++] = 0xC0;
+    out[n++] = 0;
+    out[n++] = (u8)(8 + 3 * components);
+    memcpy(out + n, "\x08\0\x02\0\x03", 5);
+    n += 5;
+    out[n++] = (u8)components;
+    memset(out + n, 1, 3 * (size_t)components + 8);
+    return n + 3 * (size_t)components + 8;
+}
+
+static void test_native_pictures(void)
+{
+    typedef struct pic pic;
+    int (*create)(const void *, size_t, pic **) = (int (*)(const void *, size_t, pic **))mg_bionic_find("AImageDecoder_createFromBuffer");
+    int (*create_fd)(int, pic **) = (int (*)(int, pic **))mg_bionic_find("AImageDecoder_createFromFd");
+    void (*destroy)(pic *) = (void (*)(pic *))mg_bionic_find("AImageDecoder_delete");
+    int (*format)(pic *, i32) = (int (*)(pic *, i32))mg_bionic_find("AImageDecoder_setAndroidBitmapFormat");
+    int (*straight)(pic *, bool) = (int (*)(pic *, bool))mg_bionic_find("AImageDecoder_setUnpremultipliedRequired");
+    int (*target)(pic *, i32, i32) = (int (*)(pic *, i32, i32))mg_bionic_find("AImageDecoder_setTargetSize");
+    int (*sampled)(const pic *, int, i32 *, i32 *) = (int (*)(const pic *, int, i32 *, i32 *))mg_bionic_find("AImageDecoder_computeSampledSize");
+    int (*crop)(pic *, pic_rect) = (int (*)(pic *, pic_rect))mg_bionic_find("AImageDecoder_setCrop");
+    const void *(*header)(const pic *) = (const void *(*)(const pic *))mg_bionic_find("AImageDecoder_getHeaderInfo");
+    i32 (*width)(const void *) = (i32 (*)(const void *))mg_bionic_find("AImageDecoderHeaderInfo_getWidth");
+    i32 (*height)(const void *) = (i32 (*)(const void *))mg_bionic_find("AImageDecoderHeaderInfo_getHeight");
+    const char *(*mime)(const void *) = (const char *(*)(const void *))mg_bionic_find("AImageDecoderHeaderInfo_getMimeType");
+    int (*alpha)(const void *) = (int (*)(const void *))mg_bionic_find("AImageDecoderHeaderInfo_getAlphaFlags");
+    size_t (*stride_of)(pic *) = (size_t (*)(pic *))mg_bionic_find("AImageDecoder_getMinimumStride");
+    int (*decode)(pic *, void *, size_t, size_t) = (int (*)(pic *, void *, size_t, size_t))mg_bionic_find("AImageDecoder_decodeImage");
+    const char *(*text)(int) = (const char *(*)(int))mg_bionic_find("AImageDecoder_resultToString");
+    static const u32 k_source[6] = { 0xFF0000FFu, 0xFF00FF00u, 0xFFFF0000u, 0x80800000u, 0x00000000u, 0xFFFFFFFFu };      /* B, G, R, A in memory */
+    megler_gfx_host spy = *mg_gfx_standin();
+    static pic_file png;
+    u8 file[256], out[64];
+    pic *p = (pic *)&png;
+    size_t n;
+    i32 w = 0, h = 0;
+    int i, turn;
+    say("  pictures native code decodes itself (AImageDecoder)");
+    CHECK(create && create_fd && destroy && format && straight && target && sampled && crop && header && width && height && mime && alpha && stride_of && decode && text);
+    if (!create || !create_fd || !destroy || !format || !straight || !target || !sampled || !crop || !header || !width || !height || !mime || !alpha || !stride_of || !decode || !text) return;
+    /* What is refused: no bytes, no place for the decoder, no picture. */
+    CHECK_INT(create(NULL, 5, &p), -5);
+    CHECK_INT(create("x", 0, &p), -5);
+    CHECK_INT(create("x", 1, NULL), -5);
+    CHECK(p == (pic *)&png);
+    CHECK_INT(create("this is not a picture at all, however long it is", 48, &p), -9);
+    CHECK(p == NULL);
+    CHECK(!strcmp(text(-9), "Unsupported format") && !strcmp(text(0), "Success") && !text(1) && !text(-12));
+    destroy(NULL);
+    /* A PNG with alpha, decoded by the stand-in: into rows longer than they need be, R, G, B, A, premultiplied. */
+    png.size = 0;
+    CHECK(spy.image_encode(spy.user, k_source, 3, 2, 12, MEGLER_GFX_PNG, 100, pic_write, &png) && png.size > 50);
+    CHECK_INT(create(png.data, png.size, &p), 0);
+    if (!p) return;
+    CHECK(width(header(p)) == 3 && height(header(p)) == 2 && !strcmp(mime(header(p)), "image/png") && alpha(header(p)) == 0);
+    CHECK_INT(stride_of(p), 12);
+    memset(out, 0xEE, sizeof(out));
+    CHECK_INT(decode(p, out, 16, 27), -5);
+    CHECK_INT(decode(p, out, 8, 64), -5);
+    CHECK_INT(decode(p, out, 14, 64), -5);
+    CHECK_INT(out[0], 0xEE);
+    CHECK_INT(decode(p, out, 16, 28), 0);
+    CHECK(!memcmp(out, "\0\0\xFF\xFF\0\xFF\0\xFF\xFF\0\0\xFF\xEE\xEE\xEE\xEE\x80\0\0\x80\0\0\0\0\xFF\xFF\xFF\xFF\xEE\xEE\xEE\xEE", 32));
+    CHECK_INT(format(p, 4), -3);
+    CHECK_INT(format(p, 8), -3);
+    CHECK_INT(format(p, 7), -3);
+    CHECK_INT(format(p, 11), -5);
+    /* Not multiplied by alpha, which a scaled picture cannot be; as halves; a part of it. */
+    CHECK_INT(straight(p, true), 0);
+    CHECK_INT(target(p, 6, 4), -4);
+    CHECK_INT(decode(p, out, 12, 24), 0);
+    CHECK(!memcmp(out + 12, "\xFF\0\0\x80\0\0\0\0\xFF\xFF\xFF\xFF", 12));
+    CHECK_INT(straight(p, false), 0);
+    CHECK_INT(format(p, 9), 0);
+    CHECK_INT(stride_of(p), 24);
+    CHECK_INT(crop(p, (pic_rect){ 0, 1, 1, 2 }), 0);
+    CHECK_INT(stride_of(p), 8);
+    CHECK_INT(decode(p, out, 8, 8), 0);
+    CHECK(!memcmp(out, "\x04\x38\0\0\0\0\x04\x38", 8));
+    CHECK_INT(crop(p, (pic_rect){ 0, 0, 4, 2 }), -5);
+    CHECK_INT(crop(p, (pic_rect){ 2, 0, 2, 2 }), -5);
+    CHECK_INT(crop(p, (pic_rect){ 0, 0, 0, 0 }), 0);
+    CHECK_INT(target(p, 0, 4), -4);
+    CHECK_INT(sampled(p, 2, &w, &h), 0);
+    CHECK(w == 1 && h == 1);
+    CHECK_INT(sampled(p, 0, &w, &h), -5);
+    destroy(p);
+    /* From a descriptor, from where it stands: a file with something before the picture. */
+    {
+        int (*memfd)(const char *, unsigned) = (int (*)(const char *, unsigned))mg_bionic_find("memfd_create");
+        const int fd = memfd ? memfd("picture", 0) : -1;
+        p = NULL;
+        if (fd >= 0) {
+            CHECK(mg_fd_write(fd, "before", 6) == 6 && mg_fd_write(fd, png.data, (u32)png.size) == (i32)png.size && mg_fd_seek(fd, 6, 0) == 6);
+            CHECK_INT(create_fd(fd, &p), 0);
+            CHECK(mg_fd_seek(fd, 0, 1) == 6);
+            mg_fd_close(fd);
+            memset(out, 0, sizeof(out));
+            CHECK(p && decode(p, out, 12, 24) == 0 && !memcmp(out, "\0\0\xFF\xFF\0\xFF\0\xFF\xFF\0\0\xFF", 12));
+            destroy(p);
+        } else {
+            say("    no memfd_create here: the picture of a descriptor not tried");
+        }
+    }
+    CHECK_INT(create_fd(-1, &p), -5);
+    /* A JPEG as its EXIF block says it stands: the file's 3 x 2 pixels, top row first, and what each turn makes of them. */
+    spy.image_size = pic_size;
+    spy.image_decode = pic_decode;
+    mg_java_gfx_set_host(&spy);
+    for (turn = 0; turn <= 8; turn++) {
+        static const u8 k_stands[9][6] = {
+            { 0, 40, 80, 100, 140, 180 }, { 0, 40, 80, 100, 140, 180 }, { 80, 40, 0, 180, 140, 100 }, { 180, 140, 100, 80, 40, 0 }, { 100, 140, 180, 0, 40, 80 },
+            { 0, 100, 40, 140, 80, 180 }, { 100, 0, 140, 40, 180, 80 }, { 180, 80, 140, 40, 100, 0 }, { 80, 180, 40, 140, 0, 100 },
+        };
+        const int sw = turn >= 5 ? 2 : 3, sh = 5 - sw;
+        bool right = true;
+        n = pic_jpeg(file, turn, turn & 1, 3);
+        p = NULL;
+        CHECK_INT(create(file, n, &p), 0);
+        if (!p) break;
+        CHECK(width(header(p)) == sw && height(header(p)) == sh && !strcmp(mime(header(p)), "image/jpeg") && alpha(header(p)) == 1);
+        CHECK_INT(decode(p, out, (size_t)sw * 4, 24), 0);
+        for (i = 0; i < 6; i++)
+            if (out[4 * i] != k_stands[turn][i] || out[4 * i + 2] != k_stands[turn][i] || out[4 * i + 3] != 255) right = false;
+        CHECK(right);
+        if (!right) say("    turn %d: %d %d %d %d %d %d", turn, out[0], out[4], out[8], out[12], out[16], out[20]);
+        /* Another size and a part of it, in 565: the shell is asked for the file's way up. */
+        CHECK_INT(target(p, 4, 6), 0);
+        CHECK_INT(crop(p, (pic_rect){ 1, 2, 3, 3 }), 0);
+        CHECK_INT(format(p, 4), 0);
+        CHECK_INT(format(p, 8), -3);
+        CHECK_INT(stride_of(p), 4);
+        CHECK_INT(decode(p, out, 4, 4), 0);
+        CHECK(turn >= 5 ? g_pic_w == 6 && g_pic_h == 4 : g_pic_w == 4 && g_pic_h == 6);
+        if (turn <= 1) {
+            const u32 a = 40 + 200, c = 80 + 200 - 256;
+            CHECK_HEX((u32)out[0] | (u32)out[1] << 8, (a >> 3) << 11 | (a >> 2) << 5 | a >> 3);
+            CHECK_HEX((u32)out[2] | (u32)out[3] << 8, (c >> 3) << 11 | (c >> 2) << 5 | c >> 3);
+        }
+        CHECK_INT(target(p, 2, 6), -4);
+        destroy(p);
+    }
+    /* A grey one, a byte a pixel. */
+    n = pic_jpeg(file, 0, false, 1);
+    CHECK_INT(create(file, n, &p), 0);
+    CHECK_INT(format(p, 8), 0);
+    CHECK_INT(stride_of(p), 3);
+    CHECK_INT(decode(p, out, 3, 6), 0);
+    CHECK(out[0] == 0 && out[1] == 40 && out[2] == 80 && out[3] == 100 && out[5] == 180);
+    destroy(p);
+    /* A GIF whose first frame has a colour that shows what is behind it, and one that has none. */
+    memcpy(file, "GIF89a\x03\0\x02\0\x80\0\0" "\0\0\0\xFF\xFF\xFF" "\x21\xFE\x02hi\0" "\x21\xF9\x04\x01\0\0\0\0" "\x2C\0\0\0\0\x03\0\x02\0\0", 43);
+    CHECK_INT(create(file, 43, &p), 0);
+    CHECK(!strcmp(mime(header(p)), "image/gif") && alpha(header(p)) == 0);
+    destroy(p);
+    file[28] = 0;
+    CHECK_INT(create(file, 43, &p), 0);
+    CHECK_INT(alpha(header(p)), 1);
+    destroy(p);
+    mg_java_gfx_set_host(mg_gfx_standin());
+    CHECK(thrown()[0] == 0);
+}
+
+/* A shell that reads a part of a picture by itself: what it was asked for, and whether it says it could. */
+static int g_part_asked[4], g_part_calls;
+static bool g_part_can;
+
+static MEGLER_CB bool pic_part(void *user, const void *data, size_t size, const int *part, void *pixels, int w, int h, int stride)
+{
+    int x, y;
+    (void)user;
+    (void)data;
+    (void)size;
+    g_part_calls++;
+    memcpy(g_part_asked, part, sizeof(g_part_asked));
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) mg_wr32((u8 *)pixels + (size_t)y * (size_t)stride + 4 * (size_t)x, 0xFF070707u);
+    return g_part_can;
+}
+
+/* BitmapRegionDecoder's native: the picture's l, t .. r, b as w x h pixels, at x, y of a bitmap of bw x bh. */
+static i64 part_of(mg_jobj *file, int size, int l, int t, int r, int b, int w, int h, int x, int y, int bw, int bh)
+{
+    const i32 part[10] = { l, t, r, b, w, h, x, y, bw, bh };
+    return call("bmDecodePart", 4, L(file), I(0), I(size), L(ints(part, 10))).j;
+}
+
+/*
+ * A part of a picture (BitmapRegionDecoder): asked of the shell where it can cut one out by itself; where it cannot, or says
+ * no, the picture decoded -- smaller by as much as the part is to be -- and the part cut out of that; and of a WebP by its own
+ * decoder, which begins a lossy one's part at an even pixel only.
+ */
+static void test_picture_parts(void)
+{
+    megler_gfx_host spy = *mg_gfx_standin();
+    mg_jobj *file = bytes("a photograph", 12), *wh = ints(NULL, 2);
+    i64 bm, whole;
+    int x, y, wrong;
+    say("  a part of a picture, for BitmapRegionDecoder");
+    spy.image_size = pic_size;
+    spy.image_decode = pic_decode;
+    spy.image_decode_part = pic_part;
+    mg_java_gfx_set_host(&spy);
+    g_part_calls = 0;
+    g_part_can = true;
+    bm = part_of(file, 12, 1, 0, 3, 2, 2, 2, 1, 1, 4, 3);
+    CHECK(bm != 0 && g_part_calls == 1 && g_part_asked[0] == 1 && g_part_asked[1] == 0 && g_part_asked[2] == 3 && g_part_asked[3] == 2);
+    CHECK_HEX(word(bm, 1, 1), 0xFF070707u);
+    CHECK_HEX(word(bm, 2, 2), 0xFF070707u);
+    CHECK_HEX(word(bm, 0, 1), 0);
+    CHECK_HEX(word(bm, 3, 1), 0);
+    CHECK_HEX(word(bm, 1, 0), 0);
+    call("bmFree", 1, J(bm));
+    /* The shell says no, and then has no such function: the whole, and the part of it. */
+    g_part_can = false;
+    for (x = 0; x < 2; x++) {
+        bm = part_of(file, 12, 1, 0, 3, 2, 2, 2, 0, 0, 2, 2);
+        CHECK(bm != 0 && g_part_calls == 2 && g_pic_w == 3 && g_pic_h == 2);
+        CHECK_HEX(word(bm, 0, 0), 0xFF282828u);
+        CHECK_HEX(word(bm, 1, 0), 0xFF505050u);
+        CHECK_HEX(word(bm, 1, 1), 0xFFB4B4B4u);
+        call("bmFree", 1, J(bm));
+        spy.image_decode_part = NULL;
+        mg_java_gfx_set_host(&spy);
+    }
+    /* At half the size the whole is decoded at half its size too. */
+    bm = part_of(file, 12, 1, 0, 3, 2, 1, 1, 0, 0, 1, 1);
+    CHECK(bm != 0 && g_pic_w == 2 && g_pic_h == 1);
+    CHECK_HEX(word(bm, 0, 0), 0xFF000000u);
+    call("bmFree", 1, J(bm));
+    /* Nothing that does not lie in the picture, or in the bitmap, and nothing made larger. */
+    CHECK(part_of(file, 12, -1, 0, 3, 2, 3, 2, 0, 0, 3, 2) == 0 && part_of(file, 12, 0, 0, 4, 2, 4, 2, 0, 0, 4, 2) == 0 && part_of(file, 12, 0, 0, 3, 3, 3, 3, 0, 0, 3, 3) == 0);
+    CHECK(part_of(file, 12, 2, 0, 2, 2, 1, 2, 0, 0, 1, 2) == 0 && part_of(file, 12, 0, 0, 2, 2, 0, 2, 0, 0, 2, 2) == 0 && part_of(file, 12, 0, 0, 2, 2, 3, 2, 0, 0, 3, 2) == 0);
+    CHECK(part_of(file, 12, 0, 0, 2, 2, 2, 2, 1, 0, 2, 2) == 0 && part_of(file, 12, 0, 0, 2, 2, 2, 2, -1, 0, 2, 2) == 0);
+    mg_java_gfx_set_host(mg_gfx_standin());
+    if (!mg_webp_available()) return;
+    /* Lossless, exactly: across the middle of the four quadrants of 16; and at half the size. */
+    file = bytes(k_webp_lossless, (int)sizeof(k_webp_lossless));
+    bm = part_of(file, (int)sizeof(k_webp_lossless), 11, 13, 30, 31, 19, 18, 0, 0, 19, 18);
+    CHECK(bm != 0);
+    CHECK_HEX(word(bm, 4, 2), 0xFFFF0000u);
+    CHECK_HEX(word(bm, 5, 2), 0x00000000u);
+    CHECK_HEX(word(bm, 4, 3), 0xFF0000FFu);
+    CHECK_HEX(word(bm, 5, 3), 0x80808080u);
+    call("bmFree", 1, J(bm));
+    bm = part_of(file, (int)sizeof(k_webp_lossless), 8, 8, 24, 24, 8, 8, 2, 1, 12, 10);
+    CHECK(bm != 0);
+    CHECK_HEX(word(bm, 1, 1), 0x00000000u);
+    CHECK_HEX(word(bm, 2, 1), 0xFFFF0000u);
+    CHECK_HEX(word(bm, 9, 1), 0x00000000u);
+    CHECK_HEX(word(bm, 2, 8), 0xFF0000FFu);
+    CHECK_HEX(word(bm, 9, 8), 0x80808080u);
+    call("bmFree", 1, J(bm));
+    /* Lossy, from an even pixel and from an odd one: what the whole has there. */
+    file = bytes(k_webp_lossy, (int)sizeof(k_webp_lossy));
+    whole = call("bmDecode", 6, L(file), I(0), I((int)sizeof(k_webp_lossy)), I(1), L(wh), Z(false)).j;
+    for (x = 6; x <= 7; x++) {
+        const int from = x;
+        bm = part_of(file, (int)sizeof(k_webp_lossy), from, from + 2, 28, 30, 28 - from, 28 - from, 0, 0, 28 - from, 28 - from);
+        CHECK(bm != 0);
+        wrong = 0;
+        for (y = 0; bm && y < 28 - from; y++) {
+            int i;
+            for (i = 0; i < 28 - from; i++) wrong += !near_word(word(bm, i, y), word(whole, i + from, y + from + 2), 6);
+        }
+        CHECK_INT(wrong, 0);
+        call("bmFree", 1, J(bm));
+    }
+    call("bmFree", 1, J(whole));
+    /* An animation's first frame, a square of 16 at (8, 8) of its canvas, is decoded whole for it. */
+    file = bytes(k_webp_anim_part, (int)sizeof(k_webp_anim_part));
+    bm = part_of(file, (int)sizeof(k_webp_anim_part), 4, 5, 20, 21, 16, 16, 0, 0, 16, 16);
+    CHECK(bm != 0);
+    CHECK_HEX(word(bm, 4, 3), 0xFFFF00FFu);
+    CHECK_HEX(word(bm, 3, 3), 0x00000000u);
+    CHECK_HEX(word(bm, 4, 2), 0x00000000u);
     call("bmFree", 1, J(bm));
     CHECK(thrown()[0] == 0);
 }
@@ -1883,6 +2386,37 @@ static void paint_cases(i64 cv, i64 pic, i64 shader)
         call("cvDrawRect", 7, J(cv), F(x + 1), F(y + 1), F(x + 6), F(y + 6), L(paint(0xFF2080F0u)), J(0));
         call("cvRestore", 1, J(cv));
     }
+    /* Through a colour matrix: each kind of call has a place for its numbers of its own; and a layer, through a mode's filter too. */
+    for (i = 0; i < 3; i++) {
+        mg_jobj *p = matrix_paint(0xC0F0A020u, i == 0 ? k_grey : i == 1 ? k_inverted : k_ground);
+        ints_of(p)[P_TEXTSIZE] = (i32)mg_fb(8);
+        CELL();
+        call("cvDrawBitmap", 11, J(cv), J(pic), F(0), F(0), F(4), F(4), F(x), F(y), F(x + 7), F(y + 7), L(p));
+        CELL();
+        at[2] = x;
+        at[5] = y;
+        call("cvDrawBitmapM", 4, J(cv), J(pic), L(floats(at, 6)), L(p));
+        CELL();
+        call("cvDrawRRect", 9, J(cv), F(x), F(y), F(x + 7), F(y + 7), F(2), F(2), L(p), J(shader));
+        CELL();
+        call("cvDrawText", 9, J(cv), L(mg_dvm_new_string("W")), I(0), I(1), F(x), F(y + 7), L(p), J(0), J(shader));
+        CELL();
+        at[2] = x;
+        at[5] = y;
+        call("cvSave", 1, J(cv));
+        call("cvMatrix", 3, J(cv), L(floats(at, 6)), Z(false));
+        call("cvDrawPath", 6, J(cv), L(floats(tri, 10)), I(10), I(0), L(p), J(shader));
+        call("cvRestore", 1, J(cv));
+        CELL();
+        if (i == 1) {
+            p = paint(0xC0000000u);
+            ints_of(p)[P_CFCOLOR] = (i32)0xFF20C040u;
+            ints_of(p)[P_CFMODE] = 9;
+        }
+        call("cvSaveLayerPaint", 6, J(cv), F(x), F(y), F(x + 7), F(y + 7), L(p));
+        call("cvDrawRect", 7, J(cv), F(x + 1), F(y + 1), F(x + 6), F(y + 6), L(paint(0xFF2080F0u)), J(0));
+        call("cvRestore", 1, J(cv));
+    }
 #undef CELL
 }
 
@@ -2213,12 +2747,317 @@ static void test_walk(void)
     walk_view(0xFF60C060u, true);
     CHECK(walk_frame(sc, screen, whole, true, out) && box_is(out, 9, 19, 211, 121));
     CHECK_INT(differ(screen, whole), 0);
-    call("rnFree", 1, J(g_walk_view));
-    call("rnFree", 1, J(g_walk_bar));
+    /*
+     * What only a colour matrix changes is a change: the bar a picture drawn in grey, the same again, then inverted; and the bar's
+     * layer by a matrix, by the same again, by another.
+     */
+    {
+        const i64 pic = call("bmNew", 2, I(2), I(1)).j;
+        mg_jobj *f = floats(NULL, 20), *k = ints(NULL, 5);
+        int i;
+        call("bmErase", 2, J(pic), I((i32)0xFFE08020u));
+        for (i = 0; i < 6; i++) {
+            const float *m = i % 3 == 2 ? k_inverted : k_grey;
+            bool found;
+            if (i < 3) {
+                const i64 rc = call("cvRecord", 2, I(100), I(10)).j;
+                call("cvDrawBitmap", 11, J(rc), J(pic), F(0), F(0), F(2), F(1), F(0), F(0), F(100), F(10), L(matrix_paint(0xFF000000u, m)));
+                call("rnEnd", 2, J(g_walk_bar), J(rc));
+                call("cvFree", 1, J(rc));
+            } else {
+                floats_of(f)[0] = floats_of(f)[1] = 5;
+                floats_of(f)[2] = 105;
+                floats_of(f)[3] = 15;
+                floats_of(f)[10] = 1;
+                ints_of(k)[0] = RN_IDENTITY | RN_LAYER | RN_LAYER_PAINT;
+                ints_of(k)[2] = 255;
+                call("rnSet", 5, J(g_walk_bar), L(f), L(k), L(NULL), L(matrix_paint(0xFF000000u, m)));
+            }
+            found = walk_frame(sc, screen, whole, true, out);
+            CHECK(found == (i % 3 != 1));
+            CHECK_INT(differ(screen, whole), 0);
+        }
+        /* (Inverted in the list and once more by the layer: the picture's own colour.) */
+        CHECK_HEX(word(whole, 20, 30), 0xFFE08020u);
+        call("rnFree", 1, J(g_walk_view));
+        call("rnFree", 1, J(g_walk_bar));
+        call("bmFree", 1, J(pic));
+    }
     call("rnFree", 1, J(g_walk_far));
     call("cvFree", 1, J(sc));
     call("bmFree", 1, J(screen));
     call("bmFree", 1, J(whole));
+    CHECK(thrown()[0] == 0);
+}
+
+/*
+ * The shadows under raised nodes (Gfx.cvDrawShadow, rnShadow, light), on a white ground under a card of 100 by 60 at (70, 40):
+ * as dark, point by point beside and under the card's edges, as Android's two shadows are by their own numbers, worked out
+ * here apart from the core's; none where Android has none; cut, rounded, of another shape, turned, coloured, translucent;
+ * and in frames drawn in part (Gfx.damage), which have to be the frames drawn whole: a card raised, lowered, moved, its light
+ * moved, its shadow let go.
+ */
+static i64 g_shade_card;
+static float g_shade_light[4] = { 120, 0, 600, 800 };
+
+static void shade_light(float x, float y, float z, float radius)
+{
+    g_shade_light[0] = x;
+    g_shade_light[1] = y;
+    g_shade_light[2] = z;
+    g_shade_light[3] = radius;
+    call("light", 4, F(x), F(y), F(z), F(radius));
+}
+
+/* The card's node at (70, 40), its list a field over all of it in `color` (none: 0), its outline of `kind`: 1 its box with that radius. */
+static void shade_card(u32 color, i32 kind, float radius, const float *matrix, float alpha)
+{
+    static const float box[4] = { 0, 0, 100, 60 };
+    if (color) node_rect(g_shade_card, 100, 60, 0, 0, 100, 60, color);
+    else {
+        i64 rc = call("cvRecord", 2, I(100), I(60)).j;
+        call("rnEnd", 2, J(g_shade_card), J(rc));
+        call("cvFree", 1, J(rc));
+    }
+    node_set(g_shade_card, 70, 40, 170, 100, matrix, alpha, alpha < 1 ? RN_LAYER : 0, (i32)(alpha * 255), NULL, kind, box, radius);
+}
+
+static void shade_calls(i64 cv, float alpha, const float *cut, float radius)
+{
+    call("cvDrawShadow", 8, J(cv), J(g_shade_card), F(alpha), F(cut ? cut[0] : 0), F(cut ? cut[1] : 0), F(cut ? cut[2] : 0), F(cut ? cut[3] : 0), F(cut ? radius : -1));
+    call("cvDrawNode", 2, J(cv), J(g_shade_card));
+}
+
+/* The shadow and the card drawn on white, on a canvas that has shadows or not. */
+static void shade_draw(i64 bm, bool on, float alpha, const float *cut, float radius)
+{
+    i64 cv = call("cvNew", 1, J(bm)).j;
+    call("bmErase", 2, J(bm), I(-1));
+    if (on) call("cvShadows", 2, J(cv), Z(true));
+    shade_calls(cv, alpha, cut, radius);
+    call("cvFree", 1, J(cv));
+}
+
+/* How much darker than white the point is, in one colour (0 blue, 1 green, 2 red). */
+static int darker(i64 bm, int x, int y, int color) { return 255 - (int)(word(bm, x, y) >> 8 * color & 255); }
+
+static double shade_cover(double t) { return t <= 0 ? 0 : t >= 1 ? 1 - 0.018 : exp(-4 * (1 - t) * (1 - t)) - 0.018; }
+
+/* Android's: how dark it is `out` pixels outside an edge at `edge`, its outside the way `way` (1 or -1) along the axis on which the light stands at `foot`. */
+static double shade_wanted(double z, double edge, int way, double foot, double out)
+{
+    const double L = g_shade_light[2], blur = g_shade_light[3] * (z / (L - z) < 0.95 ? z / (L - z) : 0.95), scale = L / (L - z) < 1.95 ? L / (L - z) : 1.95;
+    const double grown = foot + (edge - foot) * scale, w = z / 2 < 150 ? z / 2 : 150;
+    const double ambient = shade_cover((w - out) / (w * (1 + z / 128))), spot = shade_cover((blur - (edge + way * out - grown) * way) / (2 * blur));
+    return 255 * (1 - (1 - ambient * 9 / 255) * (1 - spot * 48 / 255));
+}
+
+/* Every pixel of the ground that is not white, the card's own left out. */
+static int shaded(i64 bm)
+{
+    int x, y, n = 0;
+    for (y = 0; y < 160; y++)
+        for (x = 0; x < 240; x++)
+            if (!(x >= 70 && x < 170 && y >= 40 && y < 100)) n += word(bm, x, y) != 0xFFFFFFFFu;
+    return n;
+}
+
+/* A frame as walk_frame has one, on white, with the card and its shadow unless `alone`. */
+static bool shade_frame(i64 screen_cv, i64 screen, i64 whole, bool compare, bool alone, const float *cut, i32 *out)
+{
+    static const i32 none[4] = { 0, 0, 0, 0 };
+    mg_jobj *box = ints(none, 4);
+    i64 rc = call("cvRecord", 2, I(240), I(160)).j, wc = call("cvNew", 1, J(whole)).j;
+    bool any;
+    call("cvShadows", 2, J(wc), Z(true));
+    if (!compare) call("cvDrawColor", 3, J(rc), I(0), I(0));
+    call("cvDrawColor", 3, J(rc), I(-1), I(3));
+    if (alone) call("cvDrawNode", 2, J(rc), J(g_shade_card));
+    else shade_calls(rc, 1, cut, 0);
+    any = call("damage", 5, J(rc), I(240), I(160), L(box), Z(compare)).z;
+    memcpy(out, ints_of(box), sizeof(i32) * 4);
+    if (!compare || any) {
+        call("frame", 7, J(screen_cv), J(screen), J(rc), I(compare ? out[0] : 0), I(compare ? out[1] : 0), I(compare ? out[2] : 0), I(compare ? out[3] : 0));
+        call("frameWait", 0);
+    }
+    call("cvFree", 1, J(rc));
+    call("cvDrawColor", 3, J(wc), I(-1), I(3));
+    if (alone) call("cvDrawNode", 2, J(wc), J(g_shade_card));
+    else shade_calls(wc, 1, cut, 0);
+    call("cvFree", 1, J(wc));
+    if (compare) say("    damaged: %s %d,%d-%d,%d", any ? "yes" : "nothing", out[0], out[1], out[2], out[3]);
+    return any;
+}
+
+/* The card's outline a path (Path.ops: move, line, line, line, close): a diamond over its box. */
+static void shade_diamond(void)
+{
+    static const float path[13] = { 0, 50, 0, 1, 100, 30, 1, 50, 60, 1, 0, 30, 4 };
+    float f[20];
+    i32 k[5] = { RN_IDENTITY, 2, 255, 0, 13 };
+    memset(f, 0, sizeof(f));
+    f[0] = 70;
+    f[1] = 40;
+    f[2] = 170;
+    f[3] = 100;
+    f[10] = 1;
+    call("rnSet", 5, J(g_shade_card), L(floats(f, 20)), L(ints(k, 5)), L(floats(path, 13)), L(NULL));
+}
+
+/*
+ * As dark as Android's, at three heights, under the card, over it and beside it; the card drawn as it is. `shift`: how far off its
+ * place a pixel of the shadow's picture may stand (the stand-in draws the nearest one, a real shell between them).
+ */
+static void shade_compare(i64 bm, double shift)
+{
+    static const float zs[3] = { 2, 6, 16 };
+    double worst = 0;
+    int i, d, e, off = 0, looked = 0;
+    for (i = 0; i < 3; i++) {
+        call("rnShadow", 5, J(g_shade_card), F(zs[i]), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u));
+        shade_draw(bm, true, 1, NULL, 0);
+        for (d = 0; d < 24; d++) {
+            const struct { int x, y, way; double edge, foot; } at[4] = { { 120, 100 + d, 1, 100, 0 }, { 120, 39 - d, -1, 40, 0 }, { 69 - d, 70, -1, 70, 120 }, { 170 + d, 70, 1, 170, 120 } };
+            for (e = 0; e < 4; e++) {
+                const double want = shade_wanted(zs[i], at[e].edge, at[e].way, at[e].foot, d + 0.5);
+                const double least = shade_wanted(zs[i], at[e].edge, at[e].way, at[e].foot, d + 0.5 + shift), most = shade_wanted(zs[i], at[e].edge, at[e].way, at[e].foot, d + 0.5 - shift);
+                const int got = darker(bm, at[e].x, at[e].y, 1);
+                looked++;
+                if (got < least - 1.5 || got > most + 1.5 || abs(darker(bm, at[e].x, at[e].y, 0) - got) > 1 || abs(darker(bm, at[e].x, at[e].y, 2) - got) > 1) {
+                    if (off++ < 6) say("    %g high, %d,%d: %d darker, Android's %.1f", zs[i], at[e].x, at[e].y, got, want);
+                }
+                if (fabs(got - want) > worst) worst = fabs(got - want);
+            }
+        }
+        CHECK_HEX(word(bm, 70, 40), 0xFF2060C0u);
+        CHECK_HEX(word(bm, 169, 99), 0xFF2060C0u);
+    }
+    say("    at %d places at most %.1f of 255 from Android's", looked, worst);
+    CHECK_INT(looked, 288);
+    CHECK_INT(off, 0);
+}
+
+/* Frames drawn in part, by what the walk finds of the shadows, which have to be the frames drawn whole. */
+static void shade_parts(i64 screen, i64 whole)
+{
+    static const float left_half[4] = { 0, 0, 50, 60 };
+    i32 out[4], was[4];
+    i64 sc;
+    int i, d;
+    shade_light(120, 0, 600, 800);
+    shade_card(0xFF2060C0u, 1, 4, NULL, 1);
+    call("rnShadow", 5, J(g_shade_card), F(4), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u));
+    sc = call("cvNew", 1, J(screen)).j;
+    call("cvShadows", 2, J(sc), Z(true));
+    shade_frame(sc, screen, whole, false, false, NULL, out);
+    CHECK_INT(differ(screen, whole), 0);
+    CHECK(shaded(screen) > 400);
+    CHECK(!shade_frame(sc, screen, whole, true, false, NULL, out));
+    for (i = 0; i < 8; i++) {
+        bool found, alone = false, want = true;
+        const float *cut = NULL;
+        switch (i) {
+        case 0: /* raised */ call("rnShadow", 5, J(g_shade_card), F(16), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u)); break;
+        case 1: /* another colour */ call("rnShadow", 5, J(g_shade_card), F(16), F(1), I((i32)0xFF000000u), I((i32)0xFF0000FFu)); break;
+        case 2: /* the light elsewhere */ shade_light(20, 0, 600, 800); break;
+        case 3: /* moved */ node_set(g_shade_card, 80, 50, 180, 110, NULL, 1, 0, 255, NULL, 1, (const float[4]){ 0, 0, 100, 60 }, 4); break;
+        case 4: /* cut */ cut = left_half; break;
+        case 5: /* the same again */ cut = left_half; want = false; break;
+        case 6: /* on the ground */ call("rnShadow", 5, J(g_shade_card), F(0), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u)); break;
+        default: /* raised, and the shadow's call gone from the list */ call("rnShadow", 5, J(g_shade_card), F(16), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u)); alone = true; want = false; break;
+        }
+        found = shade_frame(sc, screen, whole, true, alone, cut, out);
+        if (found != want) say("    step %d: %s", i, found ? "found a change" : "found none");
+        CHECK(found == want);
+        d = differ(screen, whole);
+        if (d) say("    step %d: %d pixels are not those of the whole frame", i, d);
+        CHECK_INT(d, 0);
+    }
+    /* Raised and drawn, then let go without a word: its shadow goes from the screen. */
+    shade_frame(sc, screen, whole, true, false, NULL, was);
+    CHECK_INT(differ(screen, whole), 0);
+    CHECK(shaded(screen) > 400);
+    CHECK(shade_frame(sc, screen, whole, true, true, NULL, out) && out[0] <= was[0] + 1 && out[3] >= was[3] - 1);
+    CHECK_INT(differ(screen, whole), 0);
+    call("cvFree", 1, J(sc));
+}
+
+static void test_shadows(void)
+{
+    static const float left_half[4] = { 0, 0, 50, 60 };
+    i64 bm = call("bmNew", 2, I(240), I(160)).j, whole = call("bmNew", 2, I(240), I(160)).j, screen = call("bmNew", 2, I(240), I(160)).j;
+    int square, round, plain;
+    say("  the shadows under what is raised");
+    g_shade_card = call("rnNew", 0).j;
+    shade_card(0xFF2060C0u, 1, 0, NULL, 1);
+    /* No light said yet, no height, a canvas that has no shadows: the card alone. */
+    call("rnShadow", 5, J(g_shade_card), F(0), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u));
+    shade_light(120, 0, 600, 800);
+    shade_draw(bm, true, 1, NULL, 0);
+    CHECK_INT(shaded(bm), 0);
+    call("rnShadow", 5, J(g_shade_card), F(6), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u));
+    shade_draw(bm, false, 1, NULL, 0);
+    CHECK_INT(shaded(bm), 0);
+    shade_compare(bm, 0.6);
+    /* (16 high: the light is over it, so it is darker below than above, and wider.) */
+    CHECK(darker(bm, 120, 104, 1) > darker(bm, 120, 35, 1) + 2 && darker(bm, 120, 35, 1) > 0);
+    CHECK_INT(darker(bm, 120, 140, 1), 0);
+    square = darker(bm, 171, 101, 1);
+    /* Half as opaque, by the caller, by the outline, by the node, which then shows it through itself as well. */
+    plain = darker(bm, 120, 104, 1);
+    shade_draw(bm, true, 0.5f, NULL, 0);
+    CHECK(abs(darker(bm, 120, 104, 1) * 2 - plain) <= 3);
+    call("rnShadow", 5, J(g_shade_card), F(16), F(0.5f), I((i32)0xFF000000u), I((i32)0xFF000000u));
+    shade_draw(bm, true, 1, NULL, 0);
+    CHECK(abs(darker(bm, 120, 104, 1) * 2 - plain) <= 3);
+    call("rnShadow", 5, J(g_shade_card), F(16), F(0), I((i32)0xFF000000u), I((i32)0xFF000000u));
+    shade_draw(bm, true, 1, NULL, 0);
+    CHECK_INT(shaded(bm), 0);
+    call("rnShadow", 5, J(g_shade_card), F(16), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u));
+    shade_draw(bm, true, 0, NULL, 0);
+    CHECK_INT(shaded(bm), 0);
+    shade_card(0, 1, 0, NULL, 0.5f);
+    shade_draw(bm, true, 1, NULL, 0);
+    CHECK(abs(darker(bm, 120, 104, 1) * 2 - plain) <= 3);
+    CHECK(darker(bm, 120, 70, 1) > darker(bm, 120, 104, 1));
+    /* No outline, none; one with round corners, less of it at them; the node cut by the caller, none at the side cut away. */
+    shade_card(0xFF2060C0u, 0, 0, NULL, 1);
+    shade_draw(bm, true, 1, NULL, 0);
+    CHECK_INT(shaded(bm), 0);
+    shade_card(0xFF2060C0u, 1, 24, NULL, 1);
+    shade_draw(bm, true, 1, NULL, 0);
+    round = darker(bm, 171, 101, 1);
+    say("    at the corner %d darker with a square one, %d with a round one; in the middle of the side %d and %d", square, round, plain, darker(bm, 120, 104, 1));
+    CHECK(round < square - 2 && round > 0);
+    CHECK(abs(darker(bm, 120, 104, 1) - plain) <= 4);
+    shade_card(0xFF2060C0u, 1, 0, NULL, 1);
+    shade_draw(bm, true, 1, left_half, 0);
+    CHECK_INT(darker(bm, 173, 70, 1), 0);
+    CHECK(abs(darker(bm, 66, 70, 1) - (int)(shade_wanted(16, 70, -1, 120, 3.5) + 0.5)) <= 3);
+    /* The spot shadow's own colour. */
+    call("rnShadow", 5, J(g_shade_card), F(16), F(1), I((i32)0xFF000000u), I((i32)0xFFFF0000u));
+    shade_draw(bm, true, 1, NULL, 0);
+    CHECK(darker(bm, 120, 104, 2) < darker(bm, 120, 104, 1) / 2 && darker(bm, 120, 104, 1) == darker(bm, 120, 104, 0));
+    call("rnShadow", 5, J(g_shade_card), F(16), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u));
+    /* A diamond's: under its lower sides, and next to nothing at the box's corners, where a square's is. */
+    shade_diamond();
+    shade_draw(bm, true, 1, NULL, 0);
+    say("    a diamond's: %d under its foot, %d at the box's corner", darker(bm, 120, 103, 1), darker(bm, 169, 101, 1));
+    CHECK(darker(bm, 120, 103, 1) > 4 && darker(bm, 169, 101, 1) * 3 < square);
+    /* Turned by half a right angle about its middle: four pixels from the middle of the side away from the light, and of the one towards it. */
+    {
+        const float c = 0.70710678f, turn[6] = { c, -c, 50 - 50 * c + 30 * c, c, c, 30 - 50 * c - 30 * c };
+        shade_card(0xFF2060C0u, 1, 0, turn, 1);
+        shade_draw(bm, true, 1, NULL, 0);
+        say("    turned: %d beside its lower left side, %d beside its upper right one, %d far off", darker(bm, 95, 93, 1), darker(bm, 143, 45, 1), darker(bm, 10, 150, 1));
+        CHECK(darker(bm, 95, 93, 1) > darker(bm, 143, 45, 1) + 1 && darker(bm, 143, 45, 1) > 4 && darker(bm, 10, 150, 1) == 0);
+    }
+    shade_parts(screen, whole);
+    shade_light(0, 0, 0, 0);
+    call("rnFree", 1, J(g_shade_card));
+    call("bmFree", 1, J(bm));
+    call("bmFree", 1, J(whole));
+    call("bmFree", 1, J(screen));
     CHECK(thrown()[0] == 0);
 }
 
@@ -2421,11 +3260,20 @@ static void test_lists(void)
         CHECK_INT(differ(a, b), 0);
         CHECK_HEX(word(a, 5, 5), 0x80800000u);
         CHECK(exactly(a, 4, 4, 14, 14));
-        /* A colour filter on the layer's paint: drawn through a bitmap of the node with that paint, as before, and the bitmap gone afterwards. */
-        {
-            mg_jobj *lp = paint(0xFF000000u), *f = floats(NULL, 20), *k = ints(NULL, 5);
-            ints_of(lp)[P_CFCOLOR] = (i32)0xFF00FF00u;
-            ints_of(lp)[P_CFMODE] = 5;
+        /*
+         * A colour filter on the layer's paint, a mode's and a matrix's: put on by a layer of the shell's (save_layer_paint), and
+         * for a shell that has none drawn through a bitmap of the node, which is gone afterwards.
+         */
+        for (i = 0; i < 4; i++) {
+            const bool matrix = (i & 1) != 0;
+            megler_gfx_host plain = *mg_gfx_standin();
+            mg_jobj *lp = matrix ? matrix_paint(0xFF000000u, k_grey) : paint(0xFF000000u), *f = floats(NULL, 20), *k = ints(NULL, 5);
+            if (!matrix) {
+                ints_of(lp)[P_CFCOLOR] = (i32)0xFF00FF00u;
+                ints_of(lp)[P_CFMODE] = 5;
+            }
+            plain.save_layer_paint = NULL;
+            if (i & 2) mg_java_gfx_set_host(&plain);
             floats_of(f)[0] = floats_of(f)[1] = 4;
             floats_of(f)[2] = floats_of(f)[3] = 14;
             floats_of(f)[10] = 1;
@@ -2442,7 +3290,9 @@ static void test_lists(void)
             call("cvDrawBitmap", 11, J(cb), J(e), F(0), F(0), F(10), F(10), F(4), F(4), F(14), F(14), L(lp));
             CHECK_INT(differ(a, b), 0);
             CHECK(exactly(a, 4, 4, 14, 14));
-            CHECK((word(a, 5, 5) & 0x00FFFF00u) != 0 && (word(a, 5, 5) & 0x00FF0000u) == 0);
+            if (matrix) CHECK(near_word(word(a, 5, 5), 0xC82A2A2Au, 1));
+            else CHECK((word(a, 5, 5) & 0x00FFFF00u) != 0 && (word(a, 5, 5) & 0x00FF0000u) == 0);
+            mg_java_gfx_set_host(mg_gfx_standin());
         }
         /* Its clip rectangle, and then its outline. */
         node_set(child, 4, 4, 14, 14, NULL, 1, RN_CLIP_BOUNDS | RN_CLIP_RECT, 255, clip, 0, NULL, 0);
@@ -2767,6 +3617,61 @@ static void shell_line(const char *text, void *user)
  * dark on the white disc all three ways. (On the phone that glyph was missing; what this shows is that neither a list nor
  * a node loses it.)
  */
+/* The shadows by it: as dark as Android's, in frames drawn in part as in whole ones; and a picture of several, for whoever wants to look. */
+static void shadows_on_shell(void)
+{
+    static const float box[4] = { 0, 0, 100, 60 };
+    i64 bm = call("bmNew", 2, I(240), I(160)).j, screen = call("bmNew", 2, I(240), I(160)).j, sheet = call("bmNew", 2, I(480), I(640)).j, cv;
+    char path[600];
+    FILE *f;
+    int x, y, i;
+    say("  the shadows on the shell's own drawing");
+    g_shade_card = call("rnNew", 0).j;
+    shade_card(0xFF2060C0u, 1, 0, NULL, 1);
+    shade_light(120, 0, 600, 800);
+    shade_compare(bm, 0);
+    shade_card(0xFF2060C0u, 1, 24, NULL, 1);
+    shade_compare(bm, 0);
+    shade_parts(screen, bm);
+    call("rnFree", 1, J(g_shade_card));
+    call("bmErase", 2, J(sheet), I((i32)0xFFF4F4F4u));
+    cv = call("cvNew", 1, J(sheet)).j;
+    call("cvShadows", 2, J(cv), Z(true));
+    shade_light(240, 0, 600, 800);
+    for (i = 0; i < 8; i++) {
+        static const float heights[8] = { 2, 6, 12, 24, 8, 8, 16, 16 }, rounds[8] = { 2, 4, 8, 30, 0, 12, 4, 0 };
+        const float c = cosf(0.3f), n = sinf(0.3f), turn[6] = { c, -n, 0, n, c, 0 };
+        g_shade_card = call("rnNew", 0).j;
+        if (i == 7) shade_diamond();
+        else shade_card(i == 4 ? 0 : 0xFFFFFFFFu, 1, rounds[i], i == 6 ? turn : NULL, i == 5 ? 0.5f : 1);
+        if (i != 7) node_set(g_shade_card, 60 + 240 * (float)(i & 1), 40 + 150 * (float)(i >> 1), 160 + 240 * (float)(i & 1), 100 + 150 * (float)(i >> 1),
+                             i == 6 ? turn : NULL, i == 5 ? 0.5f : 1, i == 5 ? RN_LAYER : 0, i == 5 ? 128 : 255, NULL, 1, box, rounds[i]);
+        call("rnShadow", 5, J(g_shade_card), F(heights[i]), F(1), I((i32)0xFF000000u), I((i32)0xFF000000u));
+        if (i == 7) move_by(cv, 1, 1, 230, 450);
+        shade_calls(cv, 1, NULL, 0);
+        call("rnFree", 1, J(g_shade_card));
+    }
+    call("cvFree", 1, J(cv));
+    snprintf(path, sizeof(path), "%s/shadows.ppm", t_scratch ? t_scratch : ".");
+    if (t_scratch && (f = fopen(path, "wb")) != NULL) {
+        fprintf(f, "P6 480 640 255\n");
+        for (y = 0; y < 640; y++)
+            for (x = 0; x < 480; x++) {
+                const u32 c = word(sheet, x, y);
+                fputc((int)(c >> 16 & 255), f);
+                fputc((int)(c >> 8 & 255), f);
+                fputc((int)(c & 255), f);
+            }
+        fclose(f);
+        say("    (several of them in %s)", path);
+    }
+    shade_light(0, 0, 0, 0);
+    call("bmFree", 1, J(bm));
+    call("bmFree", 1, J(screen));
+    call("bmFree", 1, J(sheet));
+    CHECK(thrown()[0] == 0);
+}
+
 static void test_lists_on_shell(void)
 {
     static const char *const fonts[] = { "C:/Windows/Fonts/segoeui.ttf", "C:/Windows/Fonts/arial.ttf" };
@@ -2788,6 +3693,15 @@ static void test_lists_on_shell(void)
     CHECK_INT(player_button_differ(face, &ink), 0);
     say("    the button's glyph: %d dark pixels, the least of the three ways", ink);
     CHECK(ink > 400);
+    {
+        /* What Paint.hasGlyph asks: letters of three scripts are there, some in fonts the shell falls back to; the numbers no character has are
+           in none; and a letter with an accent of its own character is no wider than without. */
+        mg_jobj *p = paint(0xFF000000u);
+        CHECK_INT(call("txMissing", 5, L(mg_dvm_new_string("A\xD0\x96\xE4\xB8\xAD")), I(0), I(3), L(p), J(0)).i, 0);
+        CHECK_INT(call("txMissing", 5, L(mg_dvm_new_string("A\xCD\xB8\xCD\xB9")), I(0), I(3), L(p), J(0)).i, 2);
+        CHECK_FLOAT(call("txMeasure", 5, L(mg_dvm_new_string("e\xCC\x81")), I(0), I(2), L(p), J(0)).f, call("txMeasure", 5, L(mg_dvm_new_string("e")), I(0), I(1), L(p), J(0)).f);
+    }
+    shadows_on_shell();
     /* And the inverse fill rules, as the phone's Direct2D draws them: VK mp3 mod's scanner frame over its camera's picture. */
     test_inverse("on the shell's own drawing (Direct2D)");
     mg_java_gfx_set_host(mg_gfx_standin());
@@ -2810,21 +3724,25 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     say("megler.Gfx's native methods, over the stand-in");
     /* One entry for each native method megler/Gfx.java declares. */
     for (e = mg_java_gfx_natives(); e->cls; e++) n += strcmp(e->cls, "megler/Gfx") == 0 && e->sig && e->fn;
-    CHECK_INT(n, 89);
+    CHECK_INT(n, 96);
     mg_java_gfx_set_host(mg_gfx_standin());
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
     test_webp();
+    test_native_pictures();
+    test_picture_parts();
     test_canvas();
     test_canvas_raster();
     test_drawing();
     test_paint();
+    test_matrices();
     test_text();
     test_font_files();
     test_shaders();
     test_paths();
     test_lists();
     test_walk();
+    test_shadows();
     test_handover();
     test_inverse("over the stand-in");
 #ifdef MG_GFX_WINDOWS

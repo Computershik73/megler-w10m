@@ -11,6 +11,7 @@ import android.util.Log;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
 import android.view.SurfaceView;
+import android.view.TextureView;
 import android.view.ViewGroup;
 import android.widget.FrameLayout;
 import android.widget.LinearLayout;
@@ -33,9 +34,10 @@ import javax.microedition.khronos.opengles.GL10;
  * right corner; the bottom half a SurfaceView that a thread of the app's own clears to green with EGL10 and GL10, in a
  * configuration of 565 found by exact match as apps' choosers find one. And an EGL14 pbuffer on another thread, as an app
  * asks the GPU's name. After thirty frames drawn continuously the renderer goes to RENDERMODE_WHEN_DIRTY: none while not
- * asked, one when asked; an event queued to the GL thread; the surface given a fixed size of half the view's. Each step is a
- * line of the log; the test (core/tests/mg_java_tests.c, run_gl) reads them and looks at the picture, and pauses and resumes
- * the app.
+ * asked, one when asked; an event queued to the GL thread; the surface given a fixed size of half the view's. And over the
+ * GL view's top right corner a small TextureView, drawn with EGL10 by a thread of its own in a configuration of several
+ * samples, as Telegram draws its first page's picture, then wider, its surface with it. Each step is a line of the log; the
+ * test (core/tests/mg_java_tests.c, run_gl) reads them and looks at the picture, and pauses and resumes the app.
  */
 public class Main extends Activity {
     private static final String T = "GlTest";
@@ -43,6 +45,8 @@ public class Main extends Activity {
     private GLSurfaceView glView;
     private SurfaceView eglView;
     private TextView label;
+    private TextureView textureView;
+    private TextureThread textureThread;
     private EglThread eglThread;
     private volatile int frames, created;
     private int resumes;
@@ -69,6 +73,14 @@ public class Main extends Activity {
         label.setBackgroundColor(0xFFFF00FF);
         label.setPadding(8, 8, 8, 8);
         top.addView(label, new FrameLayout.LayoutParams(ViewGroup.LayoutParams.WRAP_CONTENT, ViewGroup.LayoutParams.WRAP_CONTENT, Gravity.BOTTOM | Gravity.RIGHT));
+        textureView = new TextureView(this);
+        textureView.setSurfaceTextureListener(new TextureView.SurfaceTextureListener() {
+            public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture t, int w, int h) { textureThread = new TextureThread(t); textureThread.start(); }
+            public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture t, int w, int h) { TextureThread d = textureThread; if (d != null) d.draw(); }
+            public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture t) { TextureThread d = textureThread; textureThread = null; if (d != null) d.finish(); return true; }
+            public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture t) {}
+        });
+        top.addView(textureView, new FrameLayout.LayoutParams(48, 32, Gravity.TOP | Gravity.RIGHT));
         root.addView(top, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 0, 1));
         eglView = new SurfaceView(this);
         eglView.getHolder().addCallback(new SurfaceHolder.Callback() {
@@ -107,12 +119,14 @@ public class Main extends Activity {
     public void onWindowFocusChanged(boolean focus) {
         super.onWindowFocusChanged(focus);
         if (!focus) return;
-        int[] g = new int[2], l = new int[2], e = new int[2];
+        int[] g = new int[2], l = new int[2], e = new int[2], t = new int[2];
         glView.getLocationOnScreen(g);
         label.getLocationOnScreen(l);
         eglView.getLocationOnScreen(e);
+        textureView.getLocationOnScreen(t);
         Log.i(T, "layout gl=" + g[0] + "," + g[1] + "," + glView.getWidth() + "x" + glView.getHeight() + " label=" + l[0] + "," + l[1] + "," + label.getWidth() + "x"
-                + label.getHeight() + " egl=" + e[0] + "," + e[1] + "," + eglView.getWidth() + "x" + eglView.getHeight());
+                + label.getHeight() + " egl=" + e[0] + "," + e[1] + "," + eglView.getWidth() + "x" + eglView.getHeight() + " texture=" + t[0] + "," + t[1] + ","
+                + textureView.getWidth() + "x" + textureView.getHeight());
     }
 
     /* ------------------------------------------------------- the renderer */
@@ -291,6 +305,10 @@ public class Main extends Activity {
         int w = glView.getWidth() / 2, h = glView.getHeight() / 2;
         glView.getHolder().setFixedSize(w, h);
         Log.i(T, "fixed size asked " + w + "x" + h);
+        /* And the texture's view wider: its surface's next frame is of that size. */
+        ViewGroup.LayoutParams p = textureView.getLayoutParams();
+        p.width = 64;
+        textureView.setLayoutParams(p);
         main.postDelayed(() -> Log.i(T, "ready frames=" + frames), 1500);
     }
 
@@ -332,6 +350,117 @@ public class Main extends Activity {
             Log.i(T, "egl14 strings vendor=" + vendor + " renderer=" + renderer + " version=" + version + " extensions=" + (ext == null ? -1 : ext.trim().split(" ").length));
         } catch (Throwable t) {
             Log.i(T, "egl14 FAILED: " + t);
+        }
+    }
+
+    /* ------------------------------------------------ EGL10 on a TextureView */
+
+    /**
+     * What Telegram does for its first page's picture: EGL10 on a TextureView's texture, from a thread of its own, in the
+     * first configuration of those with two samples a pixel or more -- where there is none it draws nothing. Frames of an
+     * orange upper half and a violet lower one; two more each time the texture's size has changed.
+     */
+    private static final class TextureThread extends Thread {
+        private final android.graphics.SurfaceTexture texture;
+        private int asked = 1;                       /* rounds of frames asked for; under this */
+        private boolean stop;
+
+        TextureThread(android.graphics.SurfaceTexture t) {
+            super("texture");
+            texture = t;
+        }
+
+        synchronized void draw() {
+            asked++;
+            notifyAll();
+        }
+
+        void finish() {
+            synchronized (this) {
+                stop = true;
+                notifyAll();
+            }
+            try {
+                join(5000);
+            } catch (InterruptedException e) {
+                // on
+            }
+        }
+
+        private static int shader(int type, String source) {
+            int s = GLES20.glCreateShader(type);
+            GLES20.glShaderSource(s, source);
+            GLES20.glCompileShader(s);
+            return s;
+        }
+
+        private static String size(EGL10 egl, EGLDisplay d, EGLSurface s) {
+            int[] w = new int[1], h = new int[1];
+            egl.eglQuerySurface(d, s, EGL10.EGL_WIDTH, w);
+            egl.eglQuerySurface(d, s, EGL10.EGL_HEIGHT, h);
+            return w[0] + "x" + h[0];
+        }
+
+        @Override
+        public void run() {
+            EGL10 egl = (EGL10) EGLContext.getEGL();
+            EGLDisplay d = egl.eglGetDisplay(EGL10.EGL_DEFAULT_DISPLAY);
+            egl.eglInitialize(d, new int[2]);
+            int[] want = { EGL10.EGL_RENDERABLE_TYPE, 4, EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8, EGL10.EGL_DEPTH_SIZE, 24,
+                    EGL10.EGL_STENCIL_SIZE, 0, EGL10.EGL_SAMPLE_BUFFERS, 1, EGL10.EGL_SAMPLES, 2, EGL10.EGL_NONE };
+            int[] unasked = { EGL10.EGL_RED_SIZE, 8, EGL10.EGL_GREEN_SIZE, 8, EGL10.EGL_BLUE_SIZE, 8, EGL10.EGL_ALPHA_SIZE, 8, EGL10.EGL_NONE };
+            int[] n = new int[1], all = new int[1];
+            EGLConfig[] c = new EGLConfig[1], plain = new EGLConfig[1];
+            egl.eglChooseConfig(d, want, c, 1, n);
+            egl.eglChooseConfig(d, unasked, plain, 1, all);
+            Log.i(T, "texture configs=" + n[0] + (n[0] > 0 ? " samples=" + attrib(egl, d, c[0], EGL10.EGL_SAMPLES) + "/" + attrib(egl, d, c[0], EGL10.EGL_SAMPLE_BUFFERS) : "")
+                    + " unasked=" + attrib(egl, d, plain[0], EGL10.EGL_SAMPLES) + "/" + attrib(egl, d, plain[0], EGL10.EGL_SAMPLE_BUFFERS));
+            if (n[0] <= 0) return;
+            EGLContext ctx = egl.eglCreateContext(d, c[0], EGL10.EGL_NO_CONTEXT, new int[] { 0x3098 /* EGL_CONTEXT_CLIENT_VERSION */, 2, EGL10.EGL_NONE });
+            EGLSurface s = egl.eglCreateWindowSurface(d, c[0], texture, null);
+            boolean made = egl.eglMakeCurrent(d, s, s, ctx);
+            int program = GLES20.glCreateProgram();
+            GLES20.glAttachShader(program, shader(GLES20.GL_VERTEX_SHADER, "attribute vec4 aPosition;\nvoid main() { gl_Position = aPosition; }\n"));
+            GLES20.glAttachShader(program, shader(GLES20.GL_FRAGMENT_SHADER, "precision mediump float;\nuniform vec4 uColor;\nvoid main() { gl_FragColor = uColor; }\n"));
+            GLES20.glLinkProgram(program);
+            int position = GLES20.glGetAttribLocation(program, "aPosition"), color = GLES20.glGetUniformLocation(program, "uColor");
+            /* (A triangle that covers the upper half of the frame whole, its corners past the edges.) */
+            float[] upper = { -4f, 0f, 4f, 0f, 0f, 8f };
+            FloatBuffer vertices = ByteBuffer.allocateDirect(upper.length * 4).order(ByteOrder.nativeOrder()).asFloatBuffer();
+            vertices.put(upper).position(0);
+            for (int round = 1;; round++) {
+                synchronized (this) {
+                    while (!stop && asked < round) {
+                        try {
+                            wait();
+                        } catch (InterruptedException e) {
+                            stop = true;
+                        }
+                    }
+                    if (stop) break;
+                }
+                boolean swapped = true;
+                String was = size(egl, d, s);
+                for (int i = 0; i < 2; i++) {
+                    int[] w = new int[1], h = new int[1];
+                    egl.eglQuerySurface(d, s, EGL10.EGL_WIDTH, w);
+                    egl.eglQuerySurface(d, s, EGL10.EGL_HEIGHT, h);
+                    GLES20.glViewport(0, 0, w[0], h[0]);
+                    GLES20.glClearColor(0.5f, 0f, 1f, 1f);
+                    GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+                    GLES20.glUseProgram(program);
+                    GLES20.glUniform4f(color, 1f, 0.5f, 0f, 1f);
+                    GLES20.glVertexAttribPointer(position, 2, GLES20.GL_FLOAT, false, 0, vertices);
+                    GLES20.glEnableVertexAttribArray(position);
+                    GLES20.glDrawArrays(GLES20.GL_TRIANGLES, 0, 3);
+                    swapped &= egl.eglSwapBuffers(d, s);
+                }
+                Log.i(T, "texture round " + round + " made=" + made + " swapped=" + swapped + " size=" + was + " then " + size(egl, d, s) + " error=" + egl.eglGetError());
+            }
+            egl.eglMakeCurrent(d, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_SURFACE, EGL10.EGL_NO_CONTEXT);
+            egl.eglDestroySurface(d, s);
+            egl.eglDestroyContext(d, ctx);
+            Log.i(T, "texture ended");
         }
     }
 

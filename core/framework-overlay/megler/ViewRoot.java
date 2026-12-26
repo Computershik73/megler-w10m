@@ -69,16 +69,35 @@
 // And in WindowManager.updateViewLayout called from the window's own layout with the parameters the window has
 // (setLayoutParams): it asks for no other layout. See the note there.
 //
+// And in the shadows: the light they are thrown by is said to the core (light), the frame's canvas has them, and a window that
+// stands higher -- a dialog, a popup -- has its own, for which it may draw outside its bounds (surfaceInset, drawWindows).
+//
+// And in the focus and the touch mode, as Android 14's ViewRootImpl has them (the section "the focus and the touch mode"):
+//  - every window is in the touch mode from a finger's or a mouse's touch on, and out of it from a key's that moves the focus or
+//    types; only what is focusable in touch mode keeps the focus in it, and the views' listeners hear of the change (Compose
+//    goes by it);
+//  - a window of an app for Android 8.1 or earlier, or one that opens out of the touch mode, gives its first view that can have
+//    it the focus as it is first laid out, and to a view that comes to be able to have it while nothing has;
+//  - a key no view took is offered to the listeners for such keys, with Ctrl, Alt or Meta held as a shortcut, and then moves the
+//    focus: the arrows, Tab and Shift+Tab, Ctrl+Tab from group to group; the first one, in the touch mode, shows where it is;
+//  - and the input method is told of the focus once a change of it has ended, with what became of it.
+// The original did none of it: no key moved the focus in an app (Tab and the arrows of a computer's or a Bluetooth keyboard, a
+// controller's directions), and what had the focus as a window opened depended on the app's asking for it alone.
+//
 // Why. Where a frame's time goes -- in Java and in which part of the frame, in the shell's drawing, in handing the picture
 // over -- is measured from the core's side (core/src/drivers/mg_java.c, "the frame meter", a line in the log every five
 // seconds while the app draws), and only the frame itself knows where its phases begin. Nothing else changes: the calls
 // are native and take no time to speak of. Everything else is the original's, unchanged.
 package megler;
 
+import android.content.Context;
 import android.graphics.*;
 import android.os.Handler;
 import android.os.Looper;
 import android.view.*;
+import android.view.animation.Animation;
+import android.view.animation.AnimationUtils;
+import android.view.animation.Transformation;
 import java.util.ArrayList;
 
 /**
@@ -106,6 +125,13 @@ public final class ViewRoot implements ViewParent {
     private int mAdjust = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE;
     private boolean mDumpTimer;
     private boolean mLayoutRequested = true, mFirst = true, mRemoved, mHasFocus = true, mInLayout, mInsetsDirty = true;
+    /* Whether its views have been told that it has the focus: that waits for its first layout. */
+    private boolean mFocusSaid;
+    /* Opened by going on, not by coming back (SOFT_INPUT_IS_FORWARD_NAVIGATION): the keyboard may come with it. And asked for by its insets
+       controller before it had the focus. */
+    private boolean mForward, mImeAwaited;
+    /* Whether the app's windows are in front of the phone's others (hostFocused). */
+    private static boolean sHostFocus = true;
     /* A window of an activity's other than its own (a dialog, a popup) while that activity is stopped: hidden, as Android's
        window manager hides the windows of a token that is not visible (ownerStopped). */
     private boolean mOwnerStopped;
@@ -161,6 +187,8 @@ public final class ViewRoot implements ViewParent {
         // A dialog of an activity that is stopped comes up hidden, and shows when the activity is on the screen again.
         android.app.Activity of = r.ofToken() ? activityOf(v.getContext()) : null;
         if (of != null && of.meglerWindowsHidden()) { r.mOwnerStopped = true; r.mHasFocus = false; }
+        if (!sHostFocus || !r.focusable()) r.mHasFocus = false;
+        r.mForward = owner != null ? !owner.meglerMadeAgain() : (r.mLp.softInputMode & WindowManager.LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION) != 0;
         sRoots.add(at, r);
         if (under) for (int i = at + 1; i < sRoots.size(); i++) if (sRoots.get(i).focusable() && !sRoots.get(i).mOwnerStopped) { r.mHasFocus = false; break; }
         if (v.getLayoutParams() == null) v.setLayoutParams(r.mLp);
@@ -182,7 +210,7 @@ public final class ViewRoot implements ViewParent {
          * window (what DAVA's DavaActivity does in onWindowFocusChanged changes the windows), and a walk of the list itself
          * ended in a ConcurrentModificationException out of Dialog.show (World of Tanks Blitz's consent banner, OneTrust's).
          */
-        if (r.mHasFocus) for (ViewRoot o : new ArrayList<>(sRoots)) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.mView.dispatchWindowFocusChanged(false); o.mObserver.meglerWindowFocus(false); }
+        if (r.mHasFocus) for (ViewRoot o : new ArrayList<>(sRoots)) if (o != r && o.mHasFocus && r.focusable()) { o.mHasFocus = false; o.tellFocus(); }
         scheduleFrame();
         return r;
     }
@@ -235,8 +263,9 @@ public final class ViewRoot implements ViewParent {
 
     /**
      * adjustPan: how far the window is moved up so that the focused view is above the keyboard -- as far as brings its bottom
-     * edge to the keyboard's top, no further than brings its top edge to the screen's top -- or 0. Asked at every frame, since
-     * the focus can move without a layout.
+     * edge to the keyboard's top, no further than brings its top edge to the screen's top -- or 0; and in a field that is higher
+     * than what is left of the screen, as far as its cursor asks (View.getFocusedRect). Asked at every frame, since the focus
+     * can move without a layout.
      */
     private void updatePan() {
         int pan = 0;
@@ -244,7 +273,14 @@ public final class ViewRoot implements ViewParent {
             int[] at = new int[2];
             mFocused.getLocationInWindow(at);
             int top = mLaidY + at[1], bottom = top + mFocused.getHeight(), visible = screenH() - sImeBottom;
-            if (bottom > visible) pan = Math.max(0, Math.min(bottom - visible, top));
+            if (bottom > visible) {
+                pan = Math.max(0, Math.min(bottom - visible, top));
+                Rect r = new Rect();
+                mFocused.getFocusedRect(r);
+                r.offset(-mFocused.getScrollX(), top - mFocused.getScrollY());
+                if (r.bottom - pan > visible) pan = r.bottom - visible;
+                if (r.top - pan < 0) pan = Math.max(0, r.top);
+            }
         }
         if (pan != mPan) {
             mPan = pan;
@@ -263,6 +299,7 @@ public final class ViewRoot implements ViewParent {
     }
     public void remove() {
         if (mRemoved) return;
+        final Leaving going = mAttachPending ? null : leaving();
         mRemoved = true;
         fullRedraw("a window removed: " + windowName());
         boolean hadFocus = mHasFocus;
@@ -272,20 +309,20 @@ public final class ViewRoot implements ViewParent {
         // (one removed before its first frame was never attached, and is not detached)
         if (!mAttachPending) {
             sRemoving.add(mView);
+            final ArrayList<View> kept = View.sMeglerKept;
+            View.sMeglerKept = going != null ? going.views : null;
             try {
                 mView.meglerDetach();
                 mObserver.meglerAttached(false);
             } finally {
+                View.sMeglerKept = kept;
                 sRemoving.remove(mView);
             }
+            if (going != null) sLeaving.add(going);
         }
         mAttachPending = false;
-        if (hadFocus) {
-            for (int i = sRoots.size() - 1; i >= 0; i--) {
-                ViewRoot o = sRoots.get(i);
-                if (o.focusable() && !o.mOwnerStopped) { if (!o.mHasFocus) { o.mHasFocus = true; o.mView.dispatchWindowFocusChanged(true); o.mObserver.meglerWindowFocus(true); } break; }
-            }
-        }
+        InputMethods.windowGone(this);
+        if (hadFocus) refocus();
         scheduleFrame();
     }
     /*
@@ -311,7 +348,10 @@ public final class ViewRoot implements ViewParent {
         if (mWatchAsks) asked("its window's parameters given" + (same(mLp, lp) ? " as they were" : ""));
         boolean looks = lp.type != mLp.type || lp.flags != mLp.flags || lp.format != mLp.format || lp.alpha != mLp.alpha || lp.dimAmount != mLp.dimAmount;
         if (((lp.flags ^ mLp.flags) & WindowManager.LayoutParams.FLAG_KEEP_SCREEN_ON) != 0) PhoneSettings.windowsChanged();
+        /* (One that is shown not to be focused and made focusable then has the focus, as full-screen games open their dialogs.) */
+        boolean could = focusable();
         mLp.copyFrom(lp);
+        if (could != focusable()) refocus();
         mView.setLayoutParams(mLp);
         mLayoutRequested = true;
         if (looks) fullRedraw("a window's parameters changed: " + windowName());
@@ -384,18 +424,73 @@ public final class ViewRoot implements ViewParent {
     /* The window focus where Android's window manager puts it: the top window that can take it and is not hidden. */
     private static void refocus() {
         ViewRoot top = null;
-        for (int i = sRoots.size() - 1; i >= 0 && top == null; i--) {
+        for (int i = sRoots.size() - 1; i >= 0 && top == null && sHostFocus; i--) {
             ViewRoot r = sRoots.get(i);
             if (!r.mRemoved && !r.mOwnerStopped && r.focusable()) top = r;
         }
         /* (A copy of the list, as in add: a window told of its focus may add or remove one.) */
         for (ViewRoot r : new ArrayList<>(sRoots)) {
-            boolean want = r == top;
-            if (r.mHasFocus == want) continue;
-            r.mHasFocus = want;
-            r.mView.dispatchWindowFocusChanged(want);
-            r.mObserver.meglerWindowFocus(want);
+            if (r == top) continue;
+            r.mHasFocus = false;
+            r.tellFocus();
         }
+        if (top == null || top.mRemoved) return;
+        top.mHasFocus = true;
+        top.tellFocus();
+    }
+    /**
+     * The app's windows in front of the phone's others, or behind them: another app's window has the focus then, and they hear of it, as on Android, once
+     * the activity has paused or resumed. (They were not told: a game that rests while its window has no focus went on, and one that waits for it as it
+     * comes back had none coming.)
+     */
+    static void hostFocused(boolean has) {
+        if (sHostFocus == has) return;
+        sHostFocus = has;
+        refocus();
+        if (!has) InputMethods.windowGone(null);
+    }
+    /*
+     * What the window's focus is now, told to its views and listeners, once it has been laid out. What is typed goes to the view that has its own focus
+     * from then on, or to the window, unless it leaves that to the one below (FLAG_ALT_FOCUSABLE_IM: a dialog that takes no text).
+     */
+    private void tellFocus() {
+        boolean has = mHasFocus && !mRemoved;
+        if (mFirst || has == mFocusSaid) return;
+        mFocusSaid = has;
+        boolean typed = has && (mLp.flags & WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM) == 0, another = false;
+        if (typed) {
+            View v = mView.findFocus();
+            another = InputMethods.window(this, v != null ? v : mView);
+        }
+        mView.dispatchWindowFocusChanged(has);
+        mObserver.meglerWindowFocus(has);
+        if (!typed || !mFocusSaid || mRemoved) return;
+        View v = mView.findFocus();
+        boolean editor = v != null && v.onCheckIsTextEditor(), forward = mForward, asked = mImeAwaited;
+        mForward = mImeAwaited = false;
+        /* (It comes of its own only where the window makes room for it, or the screen is large.) */
+        boolean room = adjustMode() == WindowManager.LayoutParams.SOFT_INPUT_ADJUST_RESIZE
+                || mView.getResources().getConfiguration().isLayoutSizeAtLeast(android.content.res.Configuration.SCREENLAYOUT_SIZE_LARGE);
+        InputMethods.windowWants(asked ? 1 : keyboardFor(mLp.softInputMode & WindowManager.LayoutParams.SOFT_INPUT_MASK_STATE, editor, room, another, forward));
+    }
+    /*
+     * Whether the keyboard comes (1), goes (-1) or stays as it is as a window gets the focus: Android's input method service, by the state its softInputMode
+     * names -- whether a field of it has its focus, whether another window had the focus before, whether it was opened by going on.
+     */
+    private static int keyboardFor(int state, boolean editor, boolean room, boolean another, boolean forward) {
+        if (!another && editor) return 0;
+        boolean may = editor || Manifest.targetSdk < 28;
+        switch (state) {
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_UNSPECIFIED:
+            if (another && (!editor || !room)) return -1;
+            if (editor && forward) return 1;
+            break;
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_HIDDEN: if (forward) return -1; break;
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_HIDDEN: if (another) return -1; break;
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_VISIBLE: if (forward && may) return 1; break;
+        case WindowManager.LayoutParams.SOFT_INPUT_STATE_ALWAYS_VISIBLE: if (another && may) return 1; break;
+        }
+        return editor ? 0 : -1;
     }
     public WindowManager.LayoutParams layoutParams() { return mLp; }
     private boolean focusable() { return (mLp.flags & WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE) == 0; }
@@ -415,10 +510,71 @@ public final class ViewRoot implements ViewParent {
         return mWindowId;
     }
     public View focused() { return mFocused; }
-    public void setFocused(View v) {
-        View old = mFocused;
-        mFocused = v;
-        if (old != v) InputMethods.focusChanged(old, v);
+
+    // ---- the focus and the touch mode
+    /*
+     * The focus is moving: a change of it begins (true) or has ended, one within another perhaps (a field gone, its focus sent
+     * on). Who has it is looked at when the outermost has ended, and the input method is told then: on Android it hears when the
+     * app's turn is over (ImeFocusController), of a field that lost the focus and has it back again nothing.
+     */
+    private int mFocusMoving;
+    public void meglerFocusMoves(boolean begins) {
+        if (begins) mFocusMoving++;
+        else if (--mFocusMoving == 0) checkFocus();
+    }
+    private void checkFocus() {
+        if (mFocusMoving != 0 || mRemoved || !mView.isAttachedToWindow()) return;
+        View old = mFocused, now = mView.findFocus();
+        if (old == now) return;
+        mFocused = now;
+        if (mFocusSaid) InputMethods.focusChanged(this, now);
+    }
+    /** A view detached from the window: it has no focus here any more, whatever it says itself. */
+    public void meglerFocusGone(View v) {
+        if (v == mFocused) mFocused = null;
+        InputMethods.gone(v);
+    }
+    /* (True as a phone starts: config_defaultInTouchMode.) */
+    private static boolean sTouchMode = true;
+    public static boolean inTouchMode() { return sTouchMode; }
+    /** The touch mode on or off, for every window; whether this window's focus moved for it. */
+    public boolean ensureTouchMode(boolean in) {
+        if (sTouchMode == in) return false;
+        sTouchMode = in;
+        boolean moved = false;
+        for (ViewRoot r : new ArrayList<>(sRoots)) {
+            if (r.mRemoved || r.mAttachPending) continue;
+            r.mObserver.meglerTouchMode(in);
+            boolean m = in ? r.enterTouchMode() : r.leaveTouchMode();
+            if (r == this) moved = m;
+        }
+        return moved;
+    }
+    /* What cannot have the focus in the touch mode gives it to the group round it that can and is asked after what is in it (a list), or up. */
+    private boolean enterTouchMode() {
+        View f = mView.findFocus();
+        if (f == null || f.isFocusableInTouchMode()) return false;
+        for (ViewParent p = f.getParent(); p instanceof ViewGroup; p = p.getParent()) {
+            ViewGroup g = (ViewGroup) p;
+            if (g.getDescendantFocusability() == ViewGroup.FOCUS_AFTER_DESCENDANTS && g.isFocusableInTouchMode()) return g.requestFocus();
+            if (g.isRootNamespace()) break;
+        }
+        f.clearFocusInternal(null, true, false);
+        return true;
+    }
+    private boolean leaveTouchMode() {
+        View f = mView.findFocus();
+        if (f != null && !(f instanceof ViewGroup && ((ViewGroup) f).getDescendantFocusability() == ViewGroup.FOCUS_AFTER_DESCENDANTS)) return false;
+        return mView.restoreDefaultFocus();
+    }
+    /* Something in a window has the focus whenever something can: out of the touch mode, and in an app for Android 8.1 or earlier always. */
+    private static boolean assignsFocus() { return !sTouchMode || Manifest.targetSdk < 28; }
+    /* The window's first layout is done: the focus where nothing took it before; or on into a group that had it before its children had a size. */
+    private void firstFocus() {
+        View f = mView.findFocus();
+        if (assignsFocus()) { if (!mView.hasFocus()) mView.restoreDefaultFocus(); }
+        else if (f instanceof ViewGroup && ((ViewGroup) f).getDescendantFocusability() == ViewGroup.FOCUS_AFTER_DESCENDANTS) f.restoreDefaultFocus();
+        checkFocus();
     }
     public boolean hasWindowFocus() { return mHasFocus; }
     public boolean isInLayout() { return mInLayout; }
@@ -604,11 +760,14 @@ public final class ViewRoot implements ViewParent {
         if (mInsetsController == null) mInsetsController = new WindowInsetsController() {
             int appearance, behavior;
             public void show(int types) {
-                if ((types & WindowInsets.Type.ime()) != 0 && mFocused != null) InputMethods.show(mFocused);
+                if ((types & WindowInsets.Type.ime()) != 0) {
+                    if (mFocusSaid) InputMethods.show(mFocused != null ? mFocused : mView);
+                    else mImeAwaited = true;
+                }
                 if (mView instanceof DecorView) ((DecorView) mView).meglerHideBars(types, false);
             }
             public void hide(int types) {
-                if ((types & WindowInsets.Type.ime()) != 0) InputMethods.hide();
+                if ((types & WindowInsets.Type.ime()) != 0) { mImeAwaited = false; InputMethods.hide(mToken, 0); }
                 if (mView instanceof DecorView) ((DecorView) mView).meglerHideBars(types, true);
             }
             public void setSystemBarsAppearance(int a, int mask) {
@@ -827,6 +986,128 @@ public final class ViewRoot implements ViewParent {
         for (ViewRoot r : roots) if (!r.mRemoved) r.mObserver.dispatchOnDraw();
         Native.frameMark(3, sRedrawn);
     }
+
+    // ---- a window's coming and going
+    /*
+     * As Android's window manager has it: by the animations of the window's style (LayoutParams.windowAnimations -- a dialog's theme gives one, a
+     * popup's setAnimationStyle, a toast has one), each a view's animation run on the window as a whole; what it dims is dimmed as far as it has come.
+     * One that is gone, its views detached and its place in the list given up, is seen as it was drawn last until its animation has run. (Every window
+     * was there at once and gone at once, a sheet that slides up from the screen's bottom too.)
+     *
+     * Not an activity's own window; nor one with a picture that is not in its views' lists (a SurfaceView, a TextureView, a WebView) as it goes; nor
+     * anything where the user has turned the animations off (Settings' developer options), or with the flag no-window-animations.
+     */
+    private Animation mMoves;       // its coming, while it runs
+    private Transformation mMoved;  // where it is in it in the frame being drawn; null: in its place
+    private float mCome = 1;        // how much of it: of its dimming
+    private boolean mCame;          // it has been seen
+    private static final class Leaving {
+        final ViewRoot window;
+        final Animation moves;
+        final RenderNode picture;
+        final int at, out;
+        final ArrayList<View> views = new ArrayList<>();
+        Transformation moved;
+        float left = 1;
+        Leaving(ViewRoot w, Animation m, RenderNode p, int at, int out) { window = w; moves = m; picture = p; this.at = at; this.out = out; }
+    }
+    private static final ArrayList<Leaving> sLeaving = new ArrayList<>();
+    private static int sNoMoves = -1;
+    private Animation moves(int which) {
+        if (mLp.windowAnimations == 0 || mLp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) return null;
+        if (sNoMoves < 0) sNoMoves = Native.flag("no-window-animations") ? 1 : 0;
+        final float scale = sNoMoves > 0 ? 0 : Look.animationScale(0);
+        if (scale <= 0) return null;
+        try {
+            final Context c = mView.getContext();
+            final android.content.res.TypedArray a = c.obtainStyledAttributes(mLp.windowAnimations, new int[] { which });
+            final int id = a.getResourceId(0, 0);
+            a.recycle();
+            if (id == 0) return null;
+            final Animation m = AnimationUtils.loadAnimation(c, id);
+            m.initialize(mW, mH, screenW(), screenH());
+            m.restrictDuration(10000);
+            m.scaleCurrentDuration(scale);
+            m.setStartTime(Animation.START_ON_FIRST_FRAME);
+            return m;
+        } catch (RuntimeException e) {
+            android.util.Log.w("ViewRoot", "a window's animation could not be read", e);
+            return null;
+        }
+    }
+    private static float part(Animation m, long now) {
+        final long whole = Math.max(1, m.computeDurationHint());
+        return Math.max(0, Math.min(1, (now - m.getStartTime()) / (float) whole));
+    }
+    /* Each window where it is in the frame that is drawn now; whether any goes on. */
+    private static boolean moveWindows(ArrayList<ViewRoot> roots) {
+        final long now = android.os.SystemClock.uptimeMillis();
+        boolean more = false;
+        for (ViewRoot r : roots) {
+            r.mMoved = null;
+            r.mCome = 1;
+            if (!r.drawn()) continue;
+            if (!r.mCame) { r.mCame = true; r.mMoves = r.moves(android.R.attr.windowEnterAnimation); }
+            if (r.mMoves == null) continue;
+            final Transformation t = new Transformation();
+            if (!r.mMoves.getTransformation(now, t)) { r.mMoves = null; continue; }
+            r.mMoved = t;
+            r.mCome = part(r.mMoves, now);
+            more = true;
+        }
+        for (int i = sLeaving.size() - 1; i >= 0; i--) {
+            final Leaving l = sLeaving.get(i);
+            l.moved = new Transformation();
+            if (l.moves.getTransformation(now, l.moved)) { l.left = 1 - part(l.moves, now); more = true; continue; }
+            sLeaving.remove(i);
+            l.picture.discardDisplayList();
+            for (View v : l.views) v.meglerLetGo();
+        }
+        return more;
+    }
+    /* The window as it is, before its views are detached, if it is to be seen going. */
+    private Leaving leaving() {
+        if (!mCame || !drawn() || mW <= 0 || mH <= 0 || sHostHidden || sCanvas == null || hasOwnPicture(mView)) return null;
+        final android.app.Activity of = activityOf(mView.getContext());
+        if (of != null && (of.isFinishing() || of.isDestroyed())) return null;
+        final Animation m = moves(android.R.attr.windowExitAnimation);
+        if (m == null) return null;
+        final int out = surfaceInset();
+        final RenderNode n = new RenderNode("a window that goes");
+        n.setPosition(-out, -out, mW + out, mH + out);
+        final RecordingCanvas c = n.beginRecording(mW + 2 * out, mH + 2 * out);
+        try {
+            c.translate(out, out);
+            mView.meglerWindowShadow(c, 1);
+            mView.meglerDrawScrolled(c);
+        } catch (RuntimeException e) {
+            android.util.Log.w("ViewRoot", "drawing the window that goes threw", e);
+            return null;
+        } finally {
+            n.endRecording();
+        }
+        return new Leaving(this, m, n, sRoots.indexOf(this), out);
+    }
+    private static boolean hasOwnPicture(View v) {
+        if (v instanceof android.view.SurfaceView || v instanceof android.view.TextureView || v instanceof android.webkit.WebView) return true;
+        if (v instanceof ViewGroup) for (int i = ((ViewGroup) v).getChildCount() - 1; i >= 0; i--) if (hasOwnPicture(((ViewGroup) v).getChildAt(i))) return true;
+        return false;
+    }
+    private static boolean dims(ViewRoot r) { return (r.mLp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && r.mLp.dimAmount > 0; }
+    /* What is behind it is dimmed by that part of what it asks for. */
+    private static void dim(Canvas c, ViewRoot r, float part) {
+        if (part > 0) c.drawColor(Color.argb(Math.round(Math.min(1, r.mLp.dimAmount) * part * 255), 0, 0, 0));
+    }
+    private static void drawLeaving(Canvas c, Leaving l) {
+        final ViewRoot r = l.window;
+        final int save = c.save(), out = l.out;
+        c.translate(r.mX, r.mY);
+        if (l.moved != null) c.concat(l.moved.getMatrix());
+        final float alpha = r.mLp.alpha * (l.moved != null ? l.moved.getAlpha() : 1);
+        if (alpha < 1f) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, alpha) * 255));
+        c.drawRenderNode(l.picture);
+        c.restoreToCount(save);
+    }
     /**
      * The phone's bars the top activity window wants hidden, and whether its status bar is light, told to the shell when
      * that changes (Native.systemBars: 1 the status bar, 2 the navigation bar, 4 light): the window's FLAG_FULLSCREEN, the
@@ -906,7 +1187,7 @@ public final class ViewRoot implements ViewParent {
             Canvas c = new Canvas(b);
             // (Its first picture with every view said as its parent draws it: View.meglerTraceDraw.)
             View.sMeglerTraceDraw = mWindowShots == 1;
-            try { mView.draw(c); } finally { View.sMeglerTraceDraw = false; }
+            try { mView.meglerDrawScrolled(c); } finally { View.sMeglerTraceDraw = false; }
             b.compress(Bitmap.CompressFormat.PNG, 100, out);
             b.recycle();
             android.util.Log.d("ViewDump", "window as its views draw it: " + f);
@@ -1121,11 +1402,22 @@ public final class ViewRoot implements ViewParent {
         }
         if (mFirst) {
             mFirst = false;
-            if (mHasFocus) { mView.dispatchWindowFocusChanged(true); mObserver.meglerWindowFocus(true); }
-            if (mView.findFocus() == null && mView instanceof ViewGroup) { /* the first focusable view takes focus when it asks; nothing forced */ }
+            firstFocus();
+            tellFocus();
         }
     }
+    /** The number of the frame being drawn (drawAll), in which each view's list is recorded once (View.meglerRecordNow); 0 outside of one. */
+    public static int meglerFrameNumber() { return sFrameNow; }
+    private static int sFrameNow, sFrames;
     private static void drawAll(ArrayList<ViewRoot> roots) {
+        int outer = sFrameNow;
+        if (++sFrames == 0) sFrames = 1;
+        sFrameNow = sFrames;
+        final boolean more = moveWindows(roots);
+        try { drawFrame(roots); } finally { sFrameNow = outer; }
+        if (more) { fullRedraw("a window comes or goes"); scheduleFrame(); }
+    }
+    private static void drawFrame(ArrayList<ViewRoot> roots) {
         int sw = screenW(), sh = screenH();
         boolean whole = sFullRedraw;
         if (sScreen == null || sScreen.getWidth() != sw || sScreen.getHeight() != sh) {
@@ -1134,8 +1426,10 @@ public final class ViewRoot implements ViewParent {
             if (sCanvas != null) sCanvas.meglerRelease();
             sScreen = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
             sCanvas = new Canvas(sScreen);
+            if (meglerNodeDamage()) Gfx.cvShadows(sCanvas.meglerNative(), true);
             whole = true;
         }
+        light(sw, sh);
         if (sFrame == null) sFrame = new ScreenCanvas();
         // What the windows asked for, on the screen
         Rect part = sPart;
@@ -1213,6 +1507,23 @@ public final class ViewRoot implements ViewParent {
         if (!any && sPresentedAny) Gfx.present(0);
         sPresentedAny = any;
     }
+    /*
+     * The light that raised views throw their shadows by (Gfx.light), as Android has it for a window (ThreadedRenderer.setLightCenter,
+     * its light_y, light_z and light_radius): above the middle of the display's top edge, 600 dp in front of it, further from a
+     * display larger than a phone's, and 800 dp wide. The windows are all drawn on one picture here, the display's, so one light is
+     * all of theirs. Said when the display's size or density is another. (The frame walk, Gfx.damage, finds what changes in a
+     * shadow, so there are none where the flags no-view-lists or no-node-damage turn it off.)
+     */
+    private static int sLightW, sLightH;
+    private static float sLightDensity;
+    private static void light(int sw, int sh) {
+        float d = Native.density();
+        if (sw == sLightW && sh == sLightH && d == sLightDensity) return;
+        sLightW = sw;
+        sLightH = sh;
+        sLightDensity = d;
+        Gfx.light(sw / 2f, 0, 600 * d * (Math.min(sw, sh) / (450 * d) + 2) / 3, 800 * d);
+    }
     /* The canvas each frame is recorded on, for the render thread. */
     private static ScreenCanvas sFrame;
     private static final int[] sDamage = new int[4];
@@ -1249,6 +1560,7 @@ public final class ViewRoot implements ViewParent {
             if (sWholeCanvas != null) sWholeCanvas.meglerRelease();
             sWhole = Bitmap.createBitmap(sw, sh, Bitmap.Config.ARGB_8888);
             sWholeCanvas = new ScreenCanvas(sWhole);
+            if (meglerNodeDamage()) Gfx.cvShadows(sWholeCanvas.meglerNative(), true);
         }
         sWhole.eraseColor(0);
         drawWindows(sWholeCanvas, roots, sw, sh);
@@ -1299,6 +1611,8 @@ public final class ViewRoot implements ViewParent {
         }
 
         @Override public boolean isHardwareAccelerated() { return mFrames && !mSoftware && View.meglerViewLists(); }
+        /** (The one checkPart draws the windows on whole has them too, or it would not be the screen's picture.) */
+        @Override public boolean meglerShadows() { return !mSoftware && meglerNodeDamage(); }
 
         /** Whether the canvas says it is not hardware accelerated from now on; what it said before (RecordingCanvas's). */
         public boolean meglerSoftware(boolean on) {
@@ -1324,26 +1638,46 @@ public final class ViewRoot implements ViewParent {
         }
     }
 
+    /** How far outside its bounds the window may draw (LayoutParams.setSurfaceInsets): what the shadow of a dialog or a popup needs. */
+    private int surfaceInset() {
+        Rect s = mLp.surfaceInsets;
+        return Math.max((int) Math.ceil(mView.getZ() * 2), Math.max(Math.max(s.left, s.top), Math.max(s.right, s.bottom)));
+    }
+    private boolean drawn() { return !mRemoved && !mOwnerStopped && mView.getVisibility() == View.VISIBLE; }
+    private static int at(Leaving l, int windows) { return Math.min(l.at, windows); }
     /** Every window, bottom first, into a canvas of the screen as it is clipped; whether any was drawn. */
     private static boolean drawWindows(Canvas c, ArrayList<ViewRoot> roots, int sw, int sh) {
-        Paint dim = null;
+        /* What is dimmed is so once, under the highest window that wants it and by as much as that one says, as Android has one
+           layer for it (com.android.server.wm.Dimmer): a dialog over a dialog does not darken what is under both a second time. */
         boolean drew = false;
-        for (ViewRoot r : roots) {
-            if (r.mRemoved || r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
-            if ((r.mLp.flags & WindowManager.LayoutParams.FLAG_DIM_BEHIND) != 0 && r.mLp.dimAmount > 0) {
-                if (dim == null) dim = new Paint();
-                dim.setColor(Color.argb(Math.round(Math.min(1, r.mLp.dimAmount) * 0.6f * 255), 0, 0, 0));
-                c.drawRect(0, 0, sw, sh, dim);
-            }
-            int save = c.save();
+        /* (One that comes or goes has a part of it, and the highest of the others the rest. From the top down: how much is left to each.) */
+        float rest = 1;
+        final int n = roots.size();
+        final float[] dims = new float[n];
+        for (int i = n; i >= 0; i--) {
+            for (int j = sLeaving.size() - 1; j >= 0; j--) if (at(sLeaving.get(j), n) == i && dims(sLeaving.get(j).window)) rest -= sLeaving.get(j).left * rest;
+            if (i == n || !roots.get(i).drawn() || !dims(roots.get(i))) continue;
+            dims[i] = roots.get(i).mCome * rest;
+            rest -= dims[i];
+        }
+        for (int i = 0; i <= n; i++) {
+            for (Leaving l : sLeaving) if (at(l, n) == i) { if (dims(l.window)) dim(c, l.window, l.left); drawLeaving(c, l); drew = true; }
+            if (i == n) break;
+            final ViewRoot r = roots.get(i);
+            if (!r.drawn()) continue;
+            if (dims[i] > 0) dim(c, r, dims[i]);
+            int save = c.save(), out = r.surfaceInset();
             c.translate(r.mX, r.mY);
-            c.clipRect(0, 0, r.mW, r.mH);
-            if (r.mLp.alpha < 1f) c.saveLayerAlpha(0, 0, r.mW, r.mH, Math.round(r.mLp.alpha * 255));
+            if (r.mMoved != null) c.concat(r.mMoved.getMatrix());
+            c.clipRect(-out, -out, r.mW + out, r.mH + out);
+            final float alpha = r.mLp.alpha * (r.mMoved != null ? r.mMoved.getAlpha() : 1);
+            if (alpha < 1f) c.saveLayerAlpha(-out, -out, r.mW + out, r.mH + out, Math.round(Math.max(0, alpha) * 255));
+            r.mView.meglerWindowShadow(c, 1);
             drew = true;
             ScreenCanvas screen = c instanceof ScreenCanvas ? (ScreenCanvas) c : null;
             long was = screen != null ? screen.meglerViewSize(r.mW, r.mH) : 0;
             try {
-                r.mView.draw(c);
+                r.mView.meglerDrawScrolled(c);
             } catch (RuntimeException e) {
                 android.util.Log.e("ViewRoot", "drawing the window threw", e);
             } finally {
@@ -1496,9 +1830,18 @@ public final class ViewRoot implements ViewParent {
     }
 
     // ---- input
+    /*
+     * A window whose input native code took (Window.takeInputQueue, NativeActivity's) has the window's touches, keys and
+     * other events put into its queue here, where they arrive, as ViewRootImpl's native input stages put them -- a key
+     * before the views' pre-IME pass, the rest before the views. An event the app hands its views itself
+     * (getDecorView().dispatchTouchEvent) goes to them, not into the queue: Unity on NativeActivity hands back so every
+     * touch its native code read (megler.DecorView says more).
+     */
+    private boolean queueInput(android.view.InputEvent e) { return mView instanceof DecorView && ((DecorView) mView).meglerQueueInput(e); }
     /** A touch in screen coordinates, to the window it is for. */
     public static boolean dispatchTouch(MotionEvent e) {
         int am = e.getActionMasked();
+        if (am == MotionEvent.ACTION_DOWN) View.meglerTooltipGoes(null);
         if (am == MotionEvent.ACTION_DOWN || sTouchTarget == null || sTouchTarget.mRemoved) {
             sTouchTarget = null;
             float x = e.getRawX(), y = e.getRawY();
@@ -1526,22 +1869,144 @@ public final class ViewRoot implements ViewParent {
         }
         ViewRoot r = sTouchTarget;
         if (r == null) return false;
+        if (am == MotionEvent.ACTION_DOWN) r.ensureTouchMode(true);
         MotionEvent l = MotionEvent.obtain(e);
         l.offsetLocation(-r.mX, -r.mY);
-        boolean h = r.mView.dispatchTouchEvent(l);
+        boolean h = r.queueInput(l) || r.mView.dispatchTouchEvent(l);
         if (touchLog() && am != MotionEvent.ACTION_MOVE)
             android.util.Log.d("Touch", MotionEvent.actionToString(am) + " " + l.getX() + "," + l.getY() + " -> window " + r.mView.getClass().getName() + " at " + r.mX + "," + r.mY + " " + r.mW + "x" + r.mH + ": " + (h ? "handled" : "not handled") + ", under it " + deepest(r.mView, l.getX(), l.getY()));
         if (am == MotionEvent.ACTION_UP || am == MotionEvent.ACTION_CANCEL) sTouchTarget = null;
         return h;
     }
     public static boolean dispatchKey(KeyEvent e) {
+        View.meglerTooltipGoes(e);
         for (int i = sRoots.size() - 1; i >= 0; i--) {
             ViewRoot r = sRoots.get(i);
             if (!r.focusable() || r.mOwnerStopped || r.mView.getVisibility() != View.VISIBLE) continue;
+            if (r.queueInput(e)) return true;
+            r.unhandledKeyBegins(e);
             if (r.mView.dispatchKeyEventPreIme(e)) return true;
-            return r.mView.dispatchKeyEvent(e);
+            return r.key(e);
         }
         return false;
+    }
+    /** A key the keyboard sends (an InputConnection's, an editor action's Enter), after what the app's thread has to do now. */
+    public void keyFromIme(final KeyEvent e) {
+        sImeKeys.add(() -> {
+            if (mRemoved) return;
+            unhandledKeyBegins(e);
+            key((e.getFlags() & KeyEvent.FLAG_FROM_SYSTEM) != 0 ? KeyEvent.changeFlags(e, e.getFlags() & ~KeyEvent.FLAG_FROM_SYSTEM) : e);
+        });
+        android.os.Message m = android.os.Message.obtain(mainHandler(), ViewRoot::imeKeysNow);
+        m.setAsynchronous(true);
+        mainHandler().sendMessage(m);
+    }
+    private static final java.util.concurrent.ConcurrentLinkedQueue<Runnable> sImeKeys = new java.util.concurrent.ConcurrentLinkedQueue<>();
+    /** Those sent so far, in a turn of their own; before what the user does next (AppRunner.deliver), whatever is waiting for the thread. */
+    static void imeKeysNow() { for (Runnable r; (r = sImeKeys.poll()) != null; ) r.run(); }
+    /*
+     * A key after the input method, as ViewRootImpl's stages take it on: out of the touch mode with the first that moves the focus
+     * (which is all it does if the focus is shown for it) or types; to the views; to the listeners for keys no view took; as a
+     * shortcut; and on to move the focus.
+     */
+    private boolean key(KeyEvent e) {
+        final int code = e.getKeyCode();
+        final boolean down = e.getAction() == KeyEvent.ACTION_DOWN;
+        if (sTouchMode && (down || e.getAction() == KeyEvent.ACTION_MULTIPLE) && (e.getFlags() & KeyEvent.FLAG_KEEP_TOUCH_MODE) == 0) {
+            if (e.hasNoModifiers() && movesFocus(code)) { if (ensureTouchMode(false)) return true; }
+            else if (e.getUnicodeChar() > 0) ensureTouchMode(false);
+        }
+        if (unhandledKeyHeld(e)) return true;
+        if (mView.dispatchKeyEvent(e)) return true;
+        if (mRemoved) return false;
+        if (dispatchUnhandledKeyEvent(e)) return true;
+        if (!down) return false;
+        int group = 0;
+        if (code == KeyEvent.KEYCODE_TAB) {
+            if (e.hasModifiers(KeyEvent.META_CTRL_ON)) group = View.FOCUS_FORWARD;
+            else if (e.hasModifiers(KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON)) group = View.FOCUS_BACKWARD;
+        }
+        if (group == 0 && !e.hasNoModifiers() && e.getRepeatCount() == 0 && !KeyEvent.isModifierKey(code)) {
+            if (mView.dispatchKeyShortcutEvent(e)) return true;
+            if (mRemoved) return false;
+        }
+        return group != 0 ? toGroup(group) : moveFocus(e);
+    }
+    private static boolean movesFocus(int code) {
+        switch (code) {
+        case KeyEvent.KEYCODE_DPAD_LEFT: case KeyEvent.KEYCODE_DPAD_RIGHT: case KeyEvent.KEYCODE_DPAD_UP: case KeyEvent.KEYCODE_DPAD_DOWN:
+        case KeyEvent.KEYCODE_DPAD_CENTER: case KeyEvent.KEYCODE_PAGE_UP: case KeyEvent.KEYCODE_PAGE_DOWN: case KeyEvent.KEYCODE_MOVE_HOME:
+        case KeyEvent.KEYCODE_MOVE_END: case KeyEvent.KEYCODE_TAB: case KeyEvent.KEYCODE_SPACE: case KeyEvent.KEYCODE_ENTER: return true;
+        default: return false;
+        }
+    }
+    private boolean moveFocus(KeyEvent e) {
+        int dir = 0;
+        if (e.hasNoModifiers()) switch (e.getKeyCode()) {
+            case KeyEvent.KEYCODE_DPAD_LEFT: dir = View.FOCUS_LEFT; break;
+            case KeyEvent.KEYCODE_DPAD_RIGHT: dir = View.FOCUS_RIGHT; break;
+            case KeyEvent.KEYCODE_DPAD_UP: dir = View.FOCUS_UP; break;
+            case KeyEvent.KEYCODE_DPAD_DOWN: dir = View.FOCUS_DOWN; break;
+            case KeyEvent.KEYCODE_TAB: dir = View.FOCUS_FORWARD; break;
+            default: break;
+        } else if (e.getKeyCode() == KeyEvent.KEYCODE_TAB && e.hasModifiers(KeyEvent.META_SHIFT_ON)) dir = View.FOCUS_BACKWARD;
+        if (dir == 0) return false;
+        final View f = mView.findFocus();
+        if (f == null) return mView.restoreDefaultFocus();
+        final View next = f.focusSearch(dir);
+        if (next != null && next != f) {
+            /* (Where it comes from, in the next one's coordinates: a group gives it to its child nearest to there.) */
+            Rect from = new Rect();
+            f.getFocusedRect(from);
+            if (mView instanceof ViewGroup) {
+                ((ViewGroup) mView).offsetDescendantRectToMyCoords(f, from);
+                ((ViewGroup) mView).offsetRectIntoDescendantCoords(next, from);
+            }
+            if (next.requestFocus(dir, from)) return true;
+        }
+        /* (Nowhere to go: the views may do something with it yet -- a pager turns its page.) */
+        return mView.dispatchUnhandledMove(f, dir);
+    }
+    /* Ctrl+Tab: the next group for the keyboard gets the focus, the views that are in none of them as one more. */
+    private boolean toGroup(int dir) {
+        final View f = mView.findFocus();
+        if (f == null && mView.restoreDefaultFocus()) return true;
+        View group = f != null ? f.keyboardNavigationClusterSearch(null, dir) : keyboardNavigationClusterSearch(null, dir);
+        if (group != null && group.isRootNamespace()) {
+            if (group.restoreFocusNotInCluster()) return true;
+            group = keyboardNavigationClusterSearch(null, dir);
+        }
+        return group != null && group.restoreFocusInCluster(View.FOCUS_DOWN);
+    }
+    /*
+     * The listeners for keys no view took (View.addOnUnhandledKeyEventListener), as ViewRootImpl's UnhandledKeyManager keeps them:
+     * asked once for each key, before the activity's onKeyDown (DecorView.superDispatchKeyEvent) or, in a window without one, here;
+     * the view that took a key down has its repeats and its end before all others.
+     */
+    private boolean mUnhandledAsked = true;
+    private final android.util.SparseArray<java.lang.ref.WeakReference<View>> mUnhandledHeld = new android.util.SparseArray<>();
+    private java.lang.ref.WeakReference<View> mUnhandledTo;
+    private void unhandledKeyBegins(KeyEvent e) {
+        mUnhandledTo = null;
+        if (e.getAction() != KeyEvent.ACTION_UP) return;
+        int i = mUnhandledHeld.indexOfKey(e.getKeyCode());
+        if (i >= 0) { mUnhandledTo = mUnhandledHeld.valueAt(i); mUnhandledHeld.removeAt(i); }
+    }
+    private boolean unhandledKeyHeld(KeyEvent e) {
+        mUnhandledAsked = false;
+        if (mUnhandledTo == null) mUnhandledTo = mUnhandledHeld.get(e.getKeyCode());
+        if (mUnhandledTo == null) return false;
+        View v = mUnhandledTo.get();
+        if (e.getAction() == KeyEvent.ACTION_UP) mUnhandledTo = null;
+        if (v != null && v.isAttachedToWindow()) v.meglerUnhandledKeyHere(e);
+        return true;
+    }
+    public boolean dispatchUnhandledKeyEvent(KeyEvent e) {
+        if (mUnhandledAsked) return false;
+        mUnhandledAsked = true;
+        View took = mView.meglerUnhandledKey(e);
+        if (took != null && e.getAction() == KeyEvent.ACTION_DOWN && !KeyEvent.isModifierKey(e.getKeyCode())) mUnhandledHeld.put(e.getKeyCode(), new java.lang.ref.WeakReference<>(took));
+        return took != null;
     }
     /*
      * An event that is not a touch: a pointer's (a mouse hovering, its wheel, its buttons) to the window under it that takes
@@ -1560,9 +2025,10 @@ public final class ViewRoot implements ViewParent {
                 boolean modal = (r.mLp.flags & (WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL | WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE)) == 0;
                 if (!inside && !modal) continue;
             } else if (!r.focusable()) continue;
+            if (pointer && e.getActionMasked() == MotionEvent.ACTION_SCROLL) r.ensureTouchMode(true);
             MotionEvent l = MotionEvent.obtain(e);
             l.offsetLocation(-r.mX, -r.mY);
-            return r.mView.dispatchGenericMotionEvent(l);
+            return r.queueInput(l) || r.mView.dispatchGenericMotionEvent(l);
         }
         return false;
     }
@@ -1619,20 +2085,22 @@ public final class ViewRoot implements ViewParent {
     public void invalidateChild(View child, Rect r) { scheduleFrame(); }
     public ViewParent invalidateChildInParent(int[] loc, Rect r) { scheduleFrame(); return null; }
     public ViewParent getParent() { return null; }
-    public void requestChildFocus(View child, View focused) { setFocused(focused); }
+    public void requestChildFocus(View child, View focused) { checkFocus(); }
     public void recomputeViewAttributes(View child) {}
-    public void clearChildFocus(View child) { setFocused(null); }
+    public void clearChildFocus(View child) { checkFocus(); }
     public boolean getChildVisibleRect(View child, Rect r, Point offset) { return r.intersect(0, 0, mW, mH); }
-    public View focusSearch(View v, int dir) {
-        ArrayList<View> all = new ArrayList<>();
-        mView.addFocusables(all, dir);
-        if (all.isEmpty()) return null;
-        int i = all.indexOf(v);
-        if (dir == View.FOCUS_FORWARD || dir == View.FOCUS_DOWN || dir == View.FOCUS_RIGHT) return i + 1 < all.size() ? all.get(i + 1) : null;
-        return i > 0 ? all.get(i - 1) : null;
-    }
+    public View focusSearch(View v, int dir) { return mView instanceof ViewGroup ? android.view.FocusFinder.getInstance().findNextFocus((ViewGroup) mView, v, dir) : null; }
+    public View keyboardNavigationClusterSearch(View cluster, int dir) { return android.view.FocusFinder.getInstance().findNextKeyboardNavigationCluster(mView, cluster, dir); }
     public void bringChildToFront(View child) {}
-    public void focusableViewAvailable(View v) {}
+    public void focusableViewAvailable(View v) {
+        if (!mView.hasFocus()) { if (assignsFocus()) v.requestFocus(); return; }
+        /* (A group that has it until something in it can: that one.) */
+        View f = mView.findFocus();
+        if (!(f instanceof ViewGroup) || ((ViewGroup) f).getDescendantFocusability() != ViewGroup.FOCUS_AFTER_DESCENDANTS) return;
+        boolean in = v == f;
+        for (ViewParent p = v.getParent(); p != null && !in; p = p.getParent()) in = p == f;
+        if (in) v.requestFocus();
+    }
     public boolean showContextMenuForChild(View original) { return false; }
     public void createContextMenu(ContextMenu menu) {}
     public ActionMode startActionModeForChild(View original, ActionMode.Callback cb) { return null; }

@@ -48,11 +48,38 @@
 // (TabsContainer) ended the mount of its React Native screen with "ColorSchemeCoordinator's setup method must not be called
 // again without calling teardown() first" (issue #22).
 //
+// And a row taken out of its parent and put back in one layout (RecyclerView's scrap, bound anew meanwhile) is drawn as it is
+// then: what changed in it while it was out was noted up to the row alone (View.meglerListInvalid), and the frame's walk, which
+// goes by those notes from the window down, never came there again. A text two groups deep in such a row stayed what it was,
+// for as long as the row did, whatever it was set to later.
+//
 // And the order a pointer finds the children in (touches, hovering, a mouse's other events): by Z where a child is raised
 // (elevation, translationZ), children of one Z in their drawing order, getChildDrawingOrder's where the group has one -- as
 // Android's buildTouchDispatchChildList and buildOrderedChildList, and as dispatchDraw already drew them. The original went
 // by the children's index alone (and hovering and the mouse's events by it even where a drawing order was given): a child
 // raised over a later sibling was drawn over it but its touches went to the sibling underneath.
+//
+// And a child taken out while its animation runs (View.startAnimation) leaves the group's children at once but not the
+// screen: it is drawn, attached to the window still, until the animation is at its end, whose listener is told then, and only
+// then detached (Android's mDisappearingChildren). The original detached it there and then: what an app fades or slides out
+// so -- startAnimation, then removeView -- was gone in one frame, and an onAnimationEnd that has something to do was never
+// heard. One in a view transition is out at its animation's end too, not drawn whole until endViewTransition comes.
+//
+// And getChildVisibleRect puts a child's rectangle into the window's coordinates and cuts it to what each view on the way
+// shows, as Android's: it said "all of it" of any rectangle and left it as it was, for whoever asks a parent itself
+// (View.getGlobalVisibleRect has a way of its own). And an action mode a view in the group asks for goes up to the window's
+// decor (startActionModeForChild), by the method without a type first where a group of the app's own has that alone.
+//
+// And children are drawn by their height above the group (getZ), each one's shadow before it but, where several stand close
+// together, before the first of them, so that no shadow lies on a neighbour as high: Android's order (dispatchDraw).
+//
+// And the focus goes through a group as on Android 14 (see the overlay's View): the next view is looked for by where it lies
+// (FocusFinder), from the window's root; what can take the focus is gathered in reading order; a group asked for it backwards,
+// up or left begins with its last child; a child taken out with the focus leaves it to the window's first view that can have
+// it; the default child (focusedByDefault), the groups for the keyboard and those a touch screen shuts to it
+// (touchscreenBlocksFocus) are known. And a key goes to the view with the focus alone, not to the groups round it after: a
+// group has it when it has the focus itself. The original asked each group on the way up too. And a rectangle is taken from a
+// view to a group round it by the views' own scrolling (offsetDescendantRectToMyCoords), not by the group's.
 //
 // Everything else is the original's, unchanged.
 package android.view;
@@ -149,6 +176,11 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     private boolean mClipChildren = true, mClipToPadding = true, mDisallowIntercept, mAddStatesFromChildren, mMotionSplit = true, mChildrenDrawingOrder;
     private int mDescendantFocusability = FOCUS_BEFORE_DESCENDANTS;
     private View mFocused;
+    /* The child the focus goes to first (or that has it in it): setFocusedByDefault. And the one that had it last in this group for
+       the keyboard, or on the way to it: Ctrl+Tab comes back there. */
+    private View mDefaultFocus;
+    View mFocusedInCluster;
+    private boolean mTouchscreenBlocksFocus;
     private OnHierarchyChangeListener mOnHierarchy;
     private LayoutAnimationController mLayoutAnimation;
     private android.animation.LayoutTransition mTransition;
@@ -172,6 +204,9 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         mAddStatesFromChildren = t.getBoolean(megler.S.ViewGroup_addStatesFromChildren, false);
         mMotionSplit = t.getBoolean(megler.S.ViewGroup_splitMotionEvents, true);
         if (t.getBoolean(megler.S.ViewGroup_animateLayoutChanges, false)) mTransition = new android.animation.LayoutTransition();
+        mTouchscreenBlocksFocus = t.getBoolean(megler.S.ViewGroup_touchscreenBlocksFocus, false);
+        final int animates = t.getResourceId(megler.S.ViewGroup_layoutAnimation, 0);
+        if (animates > 0) setLayoutAnimation(android.view.animation.AnimationUtils.loadLayoutAnimation(getContext(), animates));
         t.recycle();
     }
     /** Megler: this group's class has an onDescendantInvalidated of its own, which its descendants' invalidations call
@@ -206,6 +241,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected boolean addViewInLayout(View v, int index, LayoutParams p, boolean preventRequestLayout) { addViewInner(v, index, p, preventRequestLayout); return true; }
     private void addViewInner(View child, int index, LayoutParams p, boolean preventRequestLayout) {
         if (child.mParent != null) throw new IllegalStateException("The specified child already has a parent. You must call removeView() on the child's parent first.");
+        if (child.mMeglerLeaves != null) child.mMeglerLeaves.meglerLetGo(child);
         if (!checkLayoutParams(p)) p = generateLayoutParams(p);
         /* Android's: the child's own setLayoutParams, which a view may override (and which asks for its layout) */
         if (preventRequestLayout) child.mLayoutParams = p;
@@ -216,78 +252,161 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         mChildren[index] = child;
         mChildrenCount++;
         child.mParent = this;
-        meglerListInvalid();
-        if (child.hasFocus()) requestChildFocus(child, child.findFocus());
-        /* (Not while this group's own onAttachedToWindow runs: dispatchAttachedToWindow attaches the child after it.) */
-        if (mRoot != null && !mMeglerAttaching) {
-            child.dispatchAttachedToWindow(mRoot, getVisibility());
-            WindowInsets in = mRoot.insets();
-            if (in != null) child.dispatchApplyWindowInsets(in);
+        meglerJoined(child);
+        final megler.ViewRoot root = mRoot;
+        if (root != null) root.meglerFocusMoves(true);      /* (a child that brings the focus: the input method hears of it once it is attached) */
+        try {
+            if (child.hasFocus()) requestChildFocus(child, child.findFocus());
+            /* (Not while this group's own onAttachedToWindow runs: dispatchAttachedToWindow attaches the child after it.) */
+            if (mRoot != null && !mMeglerAttaching) {
+                child.dispatchAttachedToWindow(mRoot, getVisibility());
+                WindowInsets in = mRoot.insets();
+                if (in != null) child.dispatchApplyWindowInsets(in);
+            }
+        } finally {
+            if (root != null) root.meglerFocusMoves(false);
         }
         onViewAdded(child);
         if (mOnHierarchy != null) mOnHierarchy.onChildViewAdded(this, child);
+        if (child.hasDefaultFocus()) setDefaultFocus(child);
     }
     public void onViewAdded(View child) {}
     public void onViewRemoved(View child) {}
     protected void attachViewToParent(View child, int index, LayoutParams p) {
+        if (child.mMeglerLeaves != null) child.mMeglerLeaves.meglerLetGo(child);
         child.mLayoutParams = p;
         if (index < 0) index = mChildrenCount;
         if (mChildrenCount == mChildren.length) mChildren = java.util.Arrays.copyOf(mChildren, mChildrenCount * 2 + 4);
         System.arraycopy(mChildren, index, mChildren, index + 1, mChildrenCount - index);
         mChildren[index] = child; mChildrenCount++;
         child.mParent = this;
-        meglerListInvalid();
+        meglerJoined(child);
         /* a child detached from its parent stays attached to the window; one that never was joins it now, so the tree stays consistent */
         if (mRoot != null && !mMeglerAttaching && !child.isAttachedToWindow()) child.dispatchAttachedToWindow(mRoot, getVisibility());
+        if (child.hasFocus()) requestChildFocus(child, child.findFocus());
         /* Android's (7 and later): this group and its visible children told whether they are shown -- a row RecyclerView puts
            back after a layout hears it is shown, whatever it missed while it was out (see the top of the file) */
         dispatchVisibilityAggregated(isAttachedToWindow() && getWindowVisibility() == VISIBLE && isShown());
     }
     protected void detachViewFromParent(View child) { int i = indexOfChild(child); if (i >= 0) detachViewFromParent(i); }
     protected void detachViewFromParent(int index) { View c = mChildren[index]; removeFromArray(index); if (c != null) c.mParent = null; }
+    protected void detachViewsFromParent(int start, int count) { for (int i = start + count - 1; i >= start; i--) detachViewFromParent(i); }
     protected void detachAllViewsFromParent() { for (int i = mChildrenCount - 1; i >= 0; i--) detachViewFromParent(i); }
-    protected void removeDetachedView(View child, boolean animate) { if (child.isAttachedToWindow()) child.dispatchDetachedFromWindow(); onViewRemoved(child); }
+    protected void removeDetachedView(View child, boolean animate) {
+        if (child == mFocused) child.clearFocus();
+        if (child == mDefaultFocus) clearDefaultFocus(child);
+        if (child == mFocusedInCluster) clearFocusedInCluster(child);
+        meglerLeave(child, animate && child.getAnimation() != null);
+        onViewRemoved(child);
+    }
     private void removeFromArray(int index) {
         System.arraycopy(mChildren, index + 1, mChildren, index, mChildrenCount - index - 1);
         mChildren[--mChildrenCount] = null;
         meglerListInvalid();
     }
-    public void removeView(View v) { int i = indexOfChild(v); if (i >= 0) { removeViewInternal(i); requestLayout(); invalidate(true); } }
-    public void removeViewInLayout(View v) { int i = indexOfChild(v); if (i >= 0) removeViewInternal(i); }
-    public void removeViewsInLayout(int start, int count) { for (int i = start + count - 1; i >= start; i--) removeViewInternal(i); }
-    public void removeViewAt(int index) { removeViewInternal(index); requestLayout(); invalidate(true); }
-    public void removeViews(int start, int count) { for (int i = start + count - 1; i >= start; i--) removeViewInternal(i); requestLayout(); invalidate(true); }
+    public void removeView(View v) { int i = indexOfChild(v); if (i >= 0) { removeViewInternal(i, true); requestLayout(); invalidate(true); } }
+    public void removeViewInLayout(View v) { int i = indexOfChild(v); if (i >= 0) removeViewInternal(i, true); }
+    public void removeViewsInLayout(int start, int count) { removeViewsInternal(start, count); }
+    public void removeViewAt(int index) { removeViewInternal(index, true); requestLayout(); invalidate(true); }
+    public void removeViews(int start, int count) { removeViewsInternal(start, count); requestLayout(); invalidate(true); }
     public void removeAllViews() { removeAllViewsInLayout(); requestLayout(); invalidate(true); }
-    public void removeAllViewsInLayout() { for (int i = mChildrenCount - 1; i >= 0; i--) removeViewInternal(i); }
-    private void removeViewInternal(int index) {
+    public void removeAllViewsInLayout() { removeViewsInternal(0, mChildrenCount); }
+    /* (Several at once: the focus goes on from here when all of them are out, not to one that is about to go.) */
+    private void removeViewsInternal(int start, int count) {
+        final megler.ViewRoot root = mRoot;
+        final View focused = mFocused;
+        boolean had = false;
+        if (root != null) root.meglerFocusMoves(true);
+        try {
+            for (int i = start + count - 1; i >= start; i--) had |= removeViewInternal(i, false);
+            if (had) meglerFocusRemoved(focused);
+        } finally {
+            if (root != null) root.meglerFocusMoves(false);
+        }
+    }
+    /* A child out; whether the focus was in it (`alone`: and sent on from here). */
+    private boolean removeViewInternal(int index, boolean alone) {
         View v = mChildren[index];
-        if (v == null) return;
-        if (v == mFocused) { v.unFocus(null); clearChildFocus(v); }
-        for (int i = 0; i < mTouchTarget.length; i++) if (mTouchTarget[i] == v) { mTouchTarget[i] = null; mTouchTargetBits &= ~(1 << i); }
-        /* a child in a view transition (a fragment animating out) leaves the list but stays attached, parented and drawn until endViewTransition */
-        boolean transitioning = mTransitioningViews != null && mTransitioningViews.contains(v);
-        if (transitioning) { if (mDisappearingChildren == null) mDisappearingChildren = new java.util.ArrayList(); if (!mDisappearingChildren.contains(v)) mDisappearingChildren.add(v); }
-        else if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow();
-        removeFromArray(index);
-        if (!transitioning) v.mParent = null;
+        if (v == null) return false;
+        final megler.ViewRoot root = mRoot;
+        final boolean had = v == mFocused;
+        if (root != null) root.meglerFocusMoves(true);
+        try {
+            if (had) v.unFocus(null);
+            if (v == mFocusedInCluster) clearFocusedInCluster(v);
+            for (int i = 0; i < mTouchTarget.length; i++) if (mTouchTarget[i] == v) { mTouchTarget[i] = null; mTouchTargetBits &= ~(1 << i); }
+            meglerLeave(v, v.getAnimation() != null);
+            removeFromArray(index);
+            if (!meglerTransitioning(v)) v.mParent = null;
+            if (v == mDefaultFocus) clearDefaultFocus(v);
+            if (had && alone) meglerFocusRemoved(v);
+        } finally {
+            if (root != null) root.meglerFocusMoves(false);
+        }
         onViewRemoved(v);
         if (mOnHierarchy != null) mOnHierarchy.onChildViewRemoved(this, v);
+        return had;
+    }
+    /* The focus went with a child taken out: to the window's first view that can have it, in any mode, as on Android. */
+    private void meglerFocusRemoved(View child) {
+        clearChildFocus(child);
+        if (!rootViewRequestFocus()) notifyGlobalFocusCleared(child);
     }
     private java.util.ArrayList<View> mTransitioningViews;
+    private boolean meglerTransitioning(View v) { return mTransitioningViews != null && mTransitioningViews.contains(v); }
+    /*
+     * A child on its way out of the group: detached from the window, unless it is drawn on, attached -- in a view transition
+     * (a fragment animating out; it keeps its parent too) until endViewTransition, `animating` until its animation is at its
+     * end, whichever is first (meglerFinishAnimating).
+     */
+    private void meglerLeave(View v, boolean animating) {
+        if (!meglerTransitioning(v) && !(animating && v.isAttachedToWindow())) {
+            if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow();
+            return;
+        }
+        if (mDisappearingChildren == null) mDisappearingChildren = new java.util.ArrayList();
+        if (!mDisappearingChildren.contains(v)) mDisappearingChildren.add(v);
+        v.mMeglerLeaves = this;
+    }
+    /** ... and out now, if it was still drawn. */
+    private boolean meglerGone(View v) {
+        if (mDisappearingChildren == null || !mDisappearingChildren.remove(v)) return false;
+        v.mMeglerLeaves = null;
+        if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow();
+        return true;
+    }
+    /*
+     * As Android's finishAnimatingView, after the frame that found a child's animation at its end: one on its way out is gone;
+     * the view lets go of the animation, unless it is to stay as that left it, and is told.
+     */
+    final void meglerFinishAnimating(View v, android.view.animation.Animation a) {
+        if (meglerGone(v)) { v.clearAnimation(); invalidate(true); }
+        if (!a.getFillAfter()) v.clearAnimation();
+        if (v.mAnimationStarted) { v.onAnimationEnd(); v.mAnimationStarted = false; }
+    }
+    /*
+     * A view on its way out of this group added to one (or to this one again): it hears that it left and that it is there, as
+     * one with no animation does, and its animation goes on where it is now. (Android's group draws it on here as well, and
+     * detaches it at the end from the window where it is another's child by then.)
+     */
+    private void meglerLetGo(View v) {
+        android.view.animation.Animation a = v.getAnimation();
+        if (!meglerGone(v)) return;
+        v.meglerKeepAnimation(a);
+        invalidate(true);
+    }
     public void startViewTransition(View v) { if (v.mParent == this) { if (mTransitioningViews == null) mTransitioningViews = new java.util.ArrayList<>(); mTransitioningViews.add(v); } }
     public void endViewTransition(View v) {
         if (mTransitioningViews == null) return;
         mTransitioningViews.remove(v);
-        if (mDisappearingChildren != null && mDisappearingChildren.remove(v)) {
-            if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow();
-            if (v.mParent == this) v.mParent = null;
-            invalidate();
-        }
+        if (meglerGone(v)) invalidate();
+        /* (No child of this group's: gone now, or at its animation's end before.) */
+        if (v.mParent == this && indexOfChild(v) < 0) v.mParent = null;
     }
     public void clearDisappearingChildren() {
         if (mDisappearingChildren == null) return;
         java.util.ArrayList<?> l = new java.util.ArrayList<>(mDisappearingChildren); mDisappearingChildren.clear();
-        for (Object o : l) { View v = (View) o; if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow(); if (v.mParent == this) v.mParent = null; }
+        for (Object o : l) { View v = (View) o; v.mMeglerLeaves = null; if (v.isAttachedToWindow()) v.dispatchDetachedFromWindow(); if (v.mParent == this) v.mParent = null; }
         invalidate();
     }
     public void setOnHierarchyChangeListener(OnHierarchyChangeListener l) { mOnHierarchy = l; }
@@ -301,12 +420,43 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     private void addInArray(View child, int index) { if (mChildrenCount == mChildren.length) mChildren = java.util.Arrays.copyOf(mChildren, mChildrenCount * 2 + 4); System.arraycopy(mChildren, index, mChildren, index + 1, mChildrenCount - index); mChildren[index] = child; mChildrenCount++; meglerListInvalid(); }
     public void setLayoutTransition(android.animation.LayoutTransition t) { mTransition = t; }
     public android.animation.LayoutTransition getLayoutTransition() { return mTransition; }
-    public void setLayoutAnimation(LayoutAnimationController c) { mLayoutAnimation = c; }
+    /* The children's animation, each its own copy in its turn (LayoutAnimationController): given to them as the group is drawn next, whoever is there then. */
+    private boolean mLayoutAnimates, mLayoutAnimationRuns;
+    private android.view.animation.Animation.AnimationListener mLayoutAnimationListener;
+    public void setLayoutAnimation(LayoutAnimationController c) { mLayoutAnimation = c; if (c != null) mLayoutAnimates = true; }
     public LayoutAnimationController getLayoutAnimation() { return mLayoutAnimation; }
-    public void scheduleLayoutAnimation() {}
-    public void startLayoutAnimation() {}
+    public void scheduleLayoutAnimation() { mLayoutAnimates = true; }
+    public void startLayoutAnimation() { if (mLayoutAnimation != null) { mLayoutAnimates = true; requestLayout(); } }
+    private void meglerLayoutAnimates() {
+        if (!mLayoutAnimates || !canAnimate()) return;
+        for (int i = 0; i < mChildrenCount; i++) {
+            final View v = mChildren[i];
+            if (v.getVisibility() != VISIBLE) continue;
+            attachLayoutAnimationParameters(v, v.getLayoutParams(), i, mChildrenCount);
+            v.setAnimation(mLayoutAnimation.getAnimationForView(v));
+        }
+        mLayoutAnimation.start();
+        mLayoutAnimates = false;
+        mLayoutAnimationRuns = true;
+        if (mLayoutAnimationListener != null) mLayoutAnimationListener.onAnimationStart(mLayoutAnimation.getAnimation());
+    }
+    /* (Once no child has one any more, whoever listens hears it after the frame.) */
+    private void meglerLayoutAnimated() {
+        if (!mLayoutAnimationRuns || mLayoutAnimation == null) return;
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].getAnimation() != null && !mChildren[i].getAnimation().hasEnded()) return;
+        mLayoutAnimationRuns = false;
+        final android.view.animation.Animation a = mLayoutAnimation.getAnimation();
+        if (mLayoutAnimationListener != null) post(() -> { if (mLayoutAnimationListener != null) mLayoutAnimationListener.onAnimationEnd(a); });
+    }
+    protected void attachLayoutAnimationParameters(View child, ViewGroup.LayoutParams params, int index, int count) {
+        LayoutAnimationController.AnimationParameters p = params.layoutAnimationParameters;
+        if (p == null) params.layoutAnimationParameters = p = new LayoutAnimationController.AnimationParameters();
+        p.count = count;
+        p.index = index;
+    }
     protected boolean canAnimate() { return mLayoutAnimation != null; }
-    public void setLayoutAnimationListener(android.view.animation.Animation.AnimationListener l) {}
+    public void setLayoutAnimationListener(android.view.animation.Animation.AnimationListener l) { mLayoutAnimationListener = l; }
+    public android.view.animation.Animation.AnimationListener getLayoutAnimationListener() { return mLayoutAnimationListener; }
     public boolean isLayoutSuppressed() { return false; }
     public void suppressLayout(boolean s) {}
     public void setLayoutMode(int m) {}
@@ -321,12 +471,40 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public final int getChildDrawingOrder(int i) { return getChildDrawingOrder(mChildrenCount, i); }
     public void setMotionEventSplittingEnabled(boolean s) { mMotionSplit = s; }
     public boolean isMotionEventSplittingEnabled() { return mMotionSplit; }
-    public void setTouchscreenBlocksFocus(boolean b) {}
+    /*
+     * Shut to the focus where the device has a touch screen, but for what can have it in the touch mode: an app's toolbar, which is a
+     * group for the keyboard as well, and open while it has the focus (Ctrl+Tab).
+     */
+    public boolean getTouchscreenBlocksFocus() { return mTouchscreenBlocksFocus; }
+    public void setTouchscreenBlocksFocus(boolean b) {
+        mTouchscreenBlocksFocus = b;
+        if (!b || !hasFocus() || isKeyboardNavigationCluster()) return;
+        View v = findFocus();
+        if (v == null || v.isFocusableInTouchMode()) return;
+        View next = focusSearch(FOCUS_FORWARD);
+        if (next != null) next.requestFocus();
+    }
+    /** For FocusFinder: whether it is shut so here, on this device. */
+    final boolean meglerBlocksFocusHere() {
+        return getTouchscreenBlocksFocus() && getContext().getPackageManager().hasSystemFeature(android.content.pm.PackageManager.FEATURE_TOUCHSCREEN);
+    }
+    boolean shouldBlockFocusForTouchscreen() {
+        return meglerBlocksFocusHere() && !(isKeyboardNavigationCluster() && (hasFocus() || findKeyboardNavigationCluster() != this));
+    }
     public boolean shouldDelayChildPressedState() { return true; }
     public void setTransitionGroup(boolean g) {}
     public boolean isTransitionGroup() { return false; }
-    public void setStaticTransformationsEnabled(boolean e) {}
+    /* What a group makes of a child as it draws it, its place and strength changed (Gallery, and the coverflows made of it). */
+    private boolean mStaticTransformations;
+    private android.view.animation.Transformation mStaticTransformation;
+    protected void setStaticTransformationsEnabled(boolean e) { mStaticTransformations = e; }
     protected boolean getChildStaticTransformation(View child, android.view.animation.Transformation t) { return false; }
+    android.view.animation.Transformation meglerStaticTransformation(View child) {
+        if (!mStaticTransformations) return null;
+        if (mStaticTransformation == null) mStaticTransformation = new android.view.animation.Transformation();
+        mStaticTransformation.clear();
+        return getChildStaticTransformation(child, mStaticTransformation) ? mStaticTransformation : null;
+    }
 
     /*
      * Android's FLAG_PREVENT_DISPATCH_ATTACHED_TO_WINDOW: set while this group's own onAttachedToWindow (and its listeners)
@@ -413,10 +591,24 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowInsetsAnimationEnd(animation);
     }
     void onChildVisibilityChanged(View child, int old, int now) {}
+    /* (To what is in it and cannot be pressed itself, or has the group's state for its own: a row's ripple begins at the finger.) */
+    @Override public void dispatchDrawableHotspotChanged(float x, float y) {
+        for (int i = 0; i < mChildrenCount; i++) {
+            View c = mChildren[i];
+            if ((c.isClickable() || c.isLongClickable()) && !c.isDuplicateParentStateEnabled()) continue;
+            float[] at = { x, y };
+            transformPointToViewLocal(at, c);
+            c.drawableHotspotChanged(at[0], at[1]);
+        }
+    }
+    @Override protected void dispatchCancelPendingInputEvents() {
+        super.dispatchCancelPendingInputEvents();
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchCancelPendingInputEvents();
+    }
     @Override protected void dispatchSetPressed(boolean p) { for (int i = 0; i < mChildrenCount; i++) { View c = mChildren[i]; if (!p || (!c.isClickable() && !c.isLongClickable())) c.setPressed(p); } }
     @Override protected void dispatchSetSelected(boolean s) { for (int i = 0; i < mChildrenCount; i++) mChildren[i].setSelected(s); }
     @Override protected void dispatchSetActivated(boolean a) { for (int i = 0; i < mChildrenCount; i++) mChildren[i].setActivated(a); }
-    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); for (int i = 0; i < mChildrenCount; i++) mChildren[i].jumpDrawablesToCurrentState(); }
+    @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (!mMeglerAttaching) for (int i = 0; i < mChildrenCount; i++) mChildren[i].jumpDrawablesToCurrentState(); }
     @Override protected void drawableStateChanged() {
         super.drawableStateChanged();
         for (int i = 0; i < mChildrenCount; i++) { View c = mChildren[i]; if (c.isDuplicateParentStateEnabled()) c.refreshDrawableState(); }
@@ -484,11 +676,79 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void invalidateChild(View child, Rect r) { invalidate(true); }
     public ViewParent invalidateChildInParent(int[] loc, Rect r) { invalidate(true); return null; }
     public void recomputeViewAttributes(View child) {}
-    public boolean getChildVisibleRect(View child, Rect r, Point offset) { return true; }
-    public void focusableViewAvailable(View v) {}
-    public boolean showContextMenuForChild(View original) { return false; }
-    public boolean showContextMenuForChild(View original, float x, float y) { return false; }
-    public ActionMode startActionModeForChild(View original, ActionMode.Callback cb) { return null; }
+    /** Android's: a rectangle of a child's, in the child's coordinates, put into the window's and cut to what each view on the way shows. */
+    public boolean getChildVisibleRect(View child, Rect r, Point offset) { return getChildVisibleRect(child, r, offset, false); }
+    public boolean getChildVisibleRect(View child, Rect r, Point offset, boolean forceParentCheck) {
+        RectF f = new RectF(r);
+        int dx = child.mLeft - mScrollX, dy = child.mTop - mScrollY;
+        if (!child.hasIdentityMatrix()) {
+            child.getMatrix().mapRect(f);
+            if (offset != null) {
+                float[] at = { offset.x, offset.y };
+                child.getMatrix().mapPoints(at);
+                offset.set(Math.round(at[0]), Math.round(at[1]));
+            }
+        }
+        f.offset(dx, dy);
+        if (offset != null) offset.offset(dx, dy);
+        boolean seen = true;
+        if (mParent == null || mParent.getClipChildren()) seen = f.intersect(0, 0, getWidth(), getHeight());
+        if ((forceParentCheck || seen) && getClipToPadding()) seen = f.intersect(mPaddingLeft, mPaddingTop, getWidth() - mPaddingRight, getHeight() - mPaddingBottom);
+        Rect clip = getClipBounds();
+        if ((forceParentCheck || seen) && clip != null) seen = f.intersect(clip.left, clip.top, clip.right, clip.bottom);
+        r.set((int) Math.floor(f.left), (int) Math.floor(f.top), (int) Math.ceil(f.right), (int) Math.ceil(f.bottom));
+        if ((forceParentCheck || seen) && mParent != null) return mParent.getChildVisibleRect(this, r, offset, forceParentCheck);
+        if ((forceParentCheck || seen) && mRoot != null) seen = r.intersect(0, 0, mRoot.width(), mRoot.height());
+        return seen;
+    }
+    public void focusableViewAvailable(View v) {
+        ViewParent p = getParent();
+        if (p == null || getDescendantFocusability() == FOCUS_BLOCK_DESCENDANTS || getVisibility() != VISIBLE) return;
+        if (!isFocusableInTouchMode() && shouldBlockFocusForTouchscreen()) return;
+        // (One that has the focus itself, before what is in it, keeps it.)
+        if (isFocused() && getDescendantFocusability() != FOCUS_AFTER_DESCENDANTS) return;
+        p.focusableViewAvailable(v);
+    }
+    /* A context menu asked for by something in the group: on to what the group is in, up to the window. Older apps' groups override the one without
+       a place, so that is asked first, and says no if nobody did (Android's FLAG_SHOW_CONTEXT_MENU_WITH_COORDS). */
+    private boolean mMenuHasPlace;
+    public boolean isShowingContextMenuWithCoords() { return mMenuHasPlace; }
+    public boolean showContextMenuForChild(View original) { return !mMenuHasPlace && getParent() != null && getParent().showContextMenuForChild(original); }
+    public boolean showContextMenuForChild(View original, float x, float y) {
+        mMenuHasPlace = true;
+        try { if (showContextMenuForChild(original)) return true; } finally { mMenuHasPlace = false; }
+        return getParent() != null && getParent().showContextMenuForChild(original, x, y);
+    }
+    /*
+     * As Android's: a view group passes an action mode of a view in it up to the window's decor. The one without a type is what
+     * older apps' groups override (to take a selection's mode over), so a primary mode asked for with its type goes through it
+     * too: sPass tells that nobody overrode it.
+     */
+    private static final ActionMode sPass = new ActionMode() {
+        @Override public void setTitle(CharSequence t) {} @Override public void setTitle(int r) {} @Override public void setSubtitle(CharSequence s) {} @Override public void setSubtitle(int r) {}
+        @Override public void setCustomView(View v) {} @Override public void invalidate() {} @Override public void finish() {} @Override public Menu getMenu() { return null; }
+        @Override public CharSequence getTitle() { return null; } @Override public CharSequence getSubtitle() { return null; } @Override public View getCustomView() { return null; }
+        @Override public MenuInflater getMenuInflater() { return null; }
+    };
+    private boolean mModeTyped, mModeUntyped;
+    public ActionMode startActionModeForChild(View original, ActionMode.Callback cb) {
+        if (mModeTyped) return sPass;
+        boolean was = mModeUntyped;
+        mModeUntyped = true;
+        try { return startActionModeForChild(original, cb, ActionMode.TYPE_PRIMARY); } finally { mModeUntyped = was; }
+    }
+    public ActionMode startActionModeForChild(View original, ActionMode.Callback cb, int type) {
+        if (!mModeUntyped && type == ActionMode.TYPE_PRIMARY) {
+            ActionMode mode;
+            mModeTyped = true;
+            try { mode = startActionModeForChild(original, cb); } finally { mModeTyped = false; }
+            if (mode != sPass) return mode;
+        }
+        ViewParent parent = getParent();
+        if (parent == null) return null;
+        try { return parent.startActionModeForChild(original, cb, type); }
+        catch (AbstractMethodError old) { return parent.startActionModeForChild(original, cb); }
+    }
     public void requestDisallowInterceptTouchEvent(boolean d) { mDisallowIntercept = d; if (mParent != null) mParent.requestDisallowInterceptTouchEvent(d); }
     public boolean requestChildRectangleOnScreen(View child, Rect r, boolean immediate) { return false; }
     public boolean requestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { return false; }
@@ -507,7 +767,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean onNestedPrePerformAccessibilityAction(View target, int action, Bundle args) { return false; }
     public int getNestedScrollAxes() { return 0; }
     public void requestFitSystemWindows() {}
-    public void createContextMenu(ContextMenu m) {}
     public boolean onRequestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { return true; }
     public CharSequence getAccessibilityClassName() { return ViewGroup.class.getName(); }
     public void setClipChildren(boolean c) { mClipChildren = c; invalidate(true); }
@@ -531,76 +790,242 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void setClipToPadding(boolean c) { mClipToPadding = c; invalidate(true); }
     public boolean getClipToPadding() { return mClipToPadding; }
     public int getDescendantFocusability() { return mDescendantFocusability; }
-    public void setDescendantFocusability(int f) { mDescendantFocusability = f; }
+    public void setDescendantFocusability(int f) {
+        if (f != FOCUS_BEFORE_DESCENDANTS && f != FOCUS_AFTER_DESCENDANTS && f != FOCUS_BLOCK_DESCENDANTS)
+            throw new IllegalArgumentException("must be one of FOCUS_BEFORE_DESCENDANTS, FOCUS_AFTER_DESCENDANTS, FOCUS_BLOCK_DESCENDANTS");
+        mDescendantFocusability = f;
+    }
 
     // ---- focus
+    /* A child of this group has the focus now, or one below it: this group lets go of it, and the child that had it. */
     public void requestChildFocus(View child, View focused) {
-        if (mDescendantFocusability == FOCUS_BLOCK_DESCENDANTS) return;
-        if (mFocused != null && mFocused != child) mFocused.unFocus(focused);
-        mFocused = child;
-        if (mParent != null) mParent.requestChildFocus(this, focused);
+        if (getDescendantFocusability() == FOCUS_BLOCK_DESCENDANTS) return;
+        super.unFocus(focused);
+        if (mFocused != child) {
+            if (mFocused != null) mFocused.unFocus(focused);
+            mFocused = child;
+        }
+        ViewParent p = getParent();
+        if (p != null) p.requestChildFocus(this, focused);
     }
-    public void clearChildFocus(View child) { mFocused = null; if (mParent != null) mParent.clearChildFocus(this); }
+    public void clearChildFocus(View child) {
+        mFocused = null;
+        ViewParent p = getParent();
+        if (p != null) p.clearChildFocus(this);
+    }
     public View getFocusedChild() { return mFocused; }
     @Override public boolean hasFocus() { return isFocused() || mFocused != null; }
     @Override public View findFocus() { if (isFocused()) return this; return mFocused != null ? mFocused.findFocus() : null; }
-    @Override public boolean hasFocusable() { if (getVisibility() != VISIBLE) return false; if (isFocusable()) return true; for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].hasFocusable()) return true; return false; }
-    @Override void unFocus(View newFocus) { if (mFocused != null) { mFocused.unFocus(newFocus); mFocused = null; } super.unFocus(newFocus); }
-    @Override public void clearFocus() { if (mFocused != null) { View f = mFocused; f.clearFocus(); } super.clearFocus(); }
-    @Override public boolean requestFocus(int dir, Rect prev) {
-        switch (mDescendantFocusability) {
-        case FOCUS_BLOCK_DESCENDANTS: return super.requestFocus(dir, prev);
-        case FOCUS_BEFORE_DESCENDANTS: return super.requestFocus(dir, prev) || onRequestFocusInDescendants(dir, prev);
-        default: return onRequestFocusInDescendants(dir, prev) || super.requestFocus(dir, prev);
-        }
+    @Override boolean hasFocusable(boolean auto, boolean explicit) {
+        if (getVisibility() != VISIBLE) return false;
+        if ((auto || getFocusable() != FOCUSABLE_AUTO) && isFocusable()) return true;
+        return getDescendantFocusability() != FOCUS_BLOCK_DESCENDANTS && hasFocusableChild(explicit);
     }
-    protected boolean onRequestFocusInDescendants(int dir, Rect prev) {
-        for (int i = 0; i < mChildrenCount; i++) { View c = mChildren[i]; if (c.getVisibility() == VISIBLE && c.requestFocus(dir, prev)) return true; }
+    private boolean hasFocusableChild(boolean explicit) {
+        for (int i = 0; i < mChildrenCount; i++) if (explicit ? mChildren[i].hasExplicitFocusable() : mChildren[i].hasFocusable()) return true;
         return false;
     }
-    @Override public void addFocusables(ArrayList<View> views, int dir, int mode) {
-        if (mDescendantFocusability != FOCUS_AFTER_DESCENDANTS) super.addFocusables(views, dir, mode);
-        if (mDescendantFocusability != FOCUS_BLOCK_DESCENDANTS) for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].getVisibility() == VISIBLE) mChildren[i].addFocusables(views, dir, mode);
-        if (mDescendantFocusability == FOCUS_AFTER_DESCENDANTS) super.addFocusables(views, dir, mode);
+    @Override void handleFocusGainInternal(int dir, Rect prev) {
+        if (mFocused != null) { mFocused.unFocus(this); mFocused = null; mFocusedInCluster = null; }
+        super.handleFocusGainInternal(dir, prev);
     }
+    @Override void unFocus(View newFocus) {
+        if (mFocused == null) { super.unFocus(newFocus); return; }
+        mFocused.unFocus(newFocus);
+        mFocused = null;
+    }
+    @Override public void clearFocus() {
+        if (mFocused == null) { super.clearFocus(); return; }
+        View f = mFocused;
+        mFocused = null;
+        f.clearFocus();
+    }
+    @Override public boolean requestFocus(int dir, Rect prev) {
+        boolean took;
+        switch (getDescendantFocusability()) {
+        case FOCUS_BLOCK_DESCENDANTS: took = super.requestFocus(dir, prev); break;
+        case FOCUS_BEFORE_DESCENDANTS: took = super.requestFocus(dir, prev) || onRequestFocusInDescendants(dir, prev); break;
+        default: took = onRequestFocusInDescendants(dir, prev) || super.requestFocus(dir, prev); break;
+        }
+        if (took && !isLayoutValid()) mPrivateFlags |= PFLAG_WANTS_FOCUS;
+        return took;
+    }
+    /** From the first child on for a way forward, right or down, from the last on for one backward, left or up. */
+    protected boolean onRequestFocusInDescendants(int dir, Rect prev) {
+        final int n = mChildrenCount;
+        final boolean on = (dir & FOCUS_FORWARD) != 0;
+        final View[] children = mChildren;
+        for (int i = 0; i < n; i++) {
+            View c = children[on ? i : n - 1 - i];
+            if (c != null && c.getVisibility() == VISIBLE && c.requestFocus(dir, prev)) return true;
+        }
+        return false;
+    }
+    /** What in the group can have the focus, itself among it, in reading order (FocusFinder.sort). */
+    @Override public void addFocusables(ArrayList<View> views, int dir, int mode) {
+        final int before = views.size(), who = getDescendantFocusability();
+        final boolean shut = shouldBlockFocusForTouchscreen(), self = isFocusableInTouchMode() || !shut;
+        if (who == FOCUS_BLOCK_DESCENDANTS) { if (self) super.addFocusables(views, dir, mode); return; }
+        if (shut) mode |= FOCUSABLES_TOUCH_MODE;
+        if (who == FOCUS_BEFORE_DESCENDANTS && self) super.addFocusables(views, dir, mode);
+        for (View c : meglerReadingOrder()) c.addFocusables(views, dir, mode);
+        if (who == FOCUS_AFTER_DESCENDANTS && self && views.size() == before) super.addFocusables(views, dir, mode);
+    }
+    /* The visible children as they are read. */
+    private View[] meglerReadingOrder() {
+        View[] seen = new View[mChildrenCount];
+        int n = 0;
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].getVisibility() == VISIBLE) seen[n++] = mChildren[i];
+        FocusFinder.sort(seen, 0, n, this, isLayoutRtl());
+        return n == seen.length ? seen : java.util.Arrays.copyOf(seen, n);
+    }
+    /** The view the focus goes to from `focused`: looked for from the window's root down. */
     public View focusSearch(View focused, int dir) {
-        if (mParent != null) return mParent.focusSearch(focused, dir);
-        ArrayList<View> all = new ArrayList<>(); addFocusables(all, dir);
-        int i = all.indexOf(focused);
-        if (all.isEmpty()) return null;
-        if (dir == FOCUS_FORWARD || dir == FOCUS_DOWN || dir == FOCUS_RIGHT) return all.get(Math.min(all.size() - 1, i + 1));
-        return all.get(Math.max(0, i - 1));
+        if (isRootNamespace()) return FocusFinder.getInstance().findNextFocus(this, focused, dir);
+        ViewParent p = getParent();
+        return p != null ? p.focusSearch(focused, dir) : null;
+    }
+
+    // ---- the child the focus goes to first
+    @Override boolean hasDefaultFocus() { return mDefaultFocus != null || super.hasDefaultFocus(); }
+    void setDefaultFocus(View child) {
+        if (mDefaultFocus != null && mDefaultFocus.isFocusedByDefault()) return;
+        mDefaultFocus = child;
+        if (mParent != null) mParent.setDefaultFocus(this);
+    }
+    void clearDefaultFocus(View child) {
+        if (mDefaultFocus != child && mDefaultFocus != null && mDefaultFocus.isFocusedByDefault()) return;
+        mDefaultFocus = null;
+        for (int i = 0; i < mChildrenCount; i++) {
+            View c = mChildren[i];
+            if (c.isFocusedByDefault()) { mDefaultFocus = c; return; }
+            if (mDefaultFocus == null && c.hasDefaultFocus()) mDefaultFocus = c;
+        }
+        if (mParent != null) mParent.clearDefaultFocus(this);
+    }
+    @Override public boolean restoreDefaultFocus() {
+        if (mDefaultFocus != null && getDescendantFocusability() != FOCUS_BLOCK_DESCENDANTS && mDefaultFocus.getVisibility() == VISIBLE && mDefaultFocus.restoreDefaultFocus()) return true;
+        return super.restoreDefaultFocus();
+    }
+
+    // ---- the groups for the keyboard (View.isKeyboardNavigationCluster)
+    void clearFocusedInCluster(View child) { if (mFocusedInCluster == child) clearFocusedInCluster(); }
+    void clearFocusedInCluster() {
+        final View top = findKeyboardNavigationCluster();
+        for (ViewGroup g = this; g != null; g = g.mParent) { g.mFocusedInCluster = null; if (g == top) break; }
+    }
+    @Override public void addKeyboardNavigationClusters(java.util.Collection views, int dir) {
+        final int before = views.size();
+        if (isKeyboardNavigationCluster()) {
+            /* (Asked as if it were open: it opens when the focus goes there.) */
+            final boolean shut = mTouchscreenBlocksFocus;
+            mTouchscreenBlocksFocus = false;
+            try { super.addKeyboardNavigationClusters(views, dir); } finally { mTouchscreenBlocksFocus = shut; }
+        } else super.addKeyboardNavigationClusters(views, dir);
+        if (views.size() != before || getDescendantFocusability() == FOCUS_BLOCK_DESCENDANTS) return;
+        for (View c : meglerReadingOrder()) c.addKeyboardNavigationClusters(views, dir);
+    }
+    /** Back to what had the focus in the group last, else to its default child or first one that can have it. */
+    @Override public boolean restoreFocusInCluster(int dir) {
+        if (!isKeyboardNavigationCluster()) return meglerRestoreInCluster(dir);
+        final boolean shut = mTouchscreenBlocksFocus;
+        mTouchscreenBlocksFocus = false;
+        try { return meglerRestoreInCluster(dir); } finally { mTouchscreenBlocksFocus = shut; }
+    }
+    private boolean meglerRestoreInCluster(int dir) {
+        View c = mFocusedInCluster;
+        if (c != null && getDescendantFocusability() != FOCUS_BLOCK_DESCENDANTS && c.getVisibility() == VISIBLE && c.restoreFocusInCluster(dir)) return true;
+        return super.restoreFocusInCluster(dir);
+    }
+    /** To what is in no group: this one's child that had it last, else the first that can have it. */
+    @Override public boolean restoreFocusNotInCluster() {
+        if (mFocusedInCluster != null) return restoreFocusInCluster(FOCUS_DOWN);
+        if (isKeyboardNavigationCluster() || getVisibility() != VISIBLE) return false;
+        final int who = getDescendantFocusability();
+        if (who == FOCUS_BLOCK_DESCENDANTS) return super.requestFocus(FOCUS_DOWN, null);
+        if (who == FOCUS_BEFORE_DESCENDANTS && super.requestFocus(FOCUS_DOWN, null)) return true;
+        for (int i = 0; i < mChildrenCount; i++) {
+            View c = mChildren[i];
+            if (!c.isKeyboardNavigationCluster() && c.restoreFocusNotInCluster()) return true;
+        }
+        return who == FOCUS_AFTER_DESCENDANTS && !hasFocusableChild(false) && super.requestFocus(FOCUS_DOWN, null);
+    }
+    @SuppressWarnings("unchecked")
+    @Override protected <T extends View> T findViewByPredicateTraversal(java.util.function.Predicate p, View skip) {
+        if (p.test(this)) return (T) this;
+        for (int i = 0; i < mChildrenCount; i++) {
+            View c = mChildren[i];
+            if (c == skip || c.isRootNamespace()) continue;
+            View found = c.findViewByPredicate(p);
+            if (found != null) return (T) found;
+        }
+        return null;
     }
 
     // ---- drawing
     @Override protected void dispatchDraw(Canvas c) {
+        meglerLayoutAnimates();
         int save = c.save();
-        if (mClipToPadding) c.clipRect(mScrollX + mPaddingLeft, mScrollY + mPaddingTop, mScrollX + getWidth() - mPaddingRight, mScrollY + getHeight() - mPaddingBottom);
+        // (Where there is a padding, as Android's: a group without one lets what its children draw outside it be seen, their shadows
+        // among it, as far as its own parent does.)
+        if (mClipToPadding && (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0)
+            c.clipRect(mScrollX + mPaddingLeft, mScrollY + mPaddingTop, mScrollX + getWidth() - mPaddingRight, mScrollY + getHeight() - mPaddingBottom);
         int n = mChildrenCount;
         View[] kids = mChildren.clone();
         boolean order = mChildrenDrawingOrder;
-        // children with a higher Z draw later
+        // Children with a higher Z are drawn later, those of one height in their order; and those above 0 have shadows, as Android's
+        // renderer draws them (HWUI, between enableZ and disableZ): the shadow of a child just before it, and with it those of
+        // the children after it that stand less than 0.1 higher than the one before, so that no card's shadow lies on its neighbour.
         int[] idx = new int[n];
-        for (int i = 0; i < n; i++) idx[i] = order ? getChildDrawingOrder(n, i) : i;
-        boolean anyZ = false;
-        for (int i = 0; i < n; i++) if (kids[idx[i]] != null && kids[idx[i]].getZ() != 0) { anyZ = true; break; }
-        if (anyZ) {
-            Integer[] o = new Integer[n]; for (int i = 0; i < n; i++) o[i] = idx[i];
-            final View[] k = kids;
-            java.util.Arrays.sort(o, (a, b) -> Float.compare(k[a].getZ(), k[b].getZ()));
-            for (int i = 0; i < n; i++) idx[i] = o[i];
+        float[] z = null;
+        for (int i = 0; i < n; i++) {
+            int at = order ? getChildDrawingOrder(n, i) : i;
+            float up = kids[at] != null ? kids[at].getZ() : 0;
+            if (up != 0 && z == null) z = new float[n];
+            int k = i;
+            if (z != null) {
+                for (; k > 0 && z[k - 1] > up; k--) { z[k] = z[k - 1]; idx[k] = idx[k - 1]; }
+                z[k] = up;
+            }
+            idx[k] = at;
         }
+        mMeglerCasts = z != null && z[n - 1] > 0.001f && c.meglerShadows();
+        int cast = 0;
+        if (mMeglerCasts) while (z[cast] <= 0.001f) cast++;
+        float last = 0;
         for (int i = 0; i < n; i++) {
             View child = kids[idx[i]];
+            if (mMeglerCasts && z[i] > 0.001f)
+                for (; cast < n && (cast == i || z[cast] - last < 0.1f); cast++) {
+                    View high = kids[idx[cast]];
+                    last = z[cast];
+                    // (One that an animation moves draws its own, with this frame's step of it: View.drawFromParent.)
+                    if (high != null && high.getVisibility() == VISIBLE && high.getAnimation() == null) high.meglerDrawShadow(c, null, 1);
+                }
             if (child == null) continue;
             if (child.getVisibility() == VISIBLE || child.getAnimation() != null) drawChild(c, child, getDrawingTime());
         }
-        if (mDisappearingChildren != null && !mDisappearingChildren.isEmpty())
-            for (Object o : mDisappearingChildren.toArray()) drawChild(c, (View) o, getDrawingTime());
+        meglerLayoutAnimated();
+        if (mDisappearingChildren != null && !mDisappearingChildren.isEmpty()) {
+            /* (From the last to the first, as Android's: they go as their animations end.) */
+            Object[] leaving = mDisappearingChildren.toArray();
+            for (int i = leaving.length - 1; i >= 0; i--) {
+                View v = (View) leaving[i];
+                if (v.mMeglerLeaves != this) continue;                     // (gone meanwhile, by a listener)
+                if (v.getAnimation() == null && !meglerTransitioning(v)) { // (its animation cleared: nothing would end it)
+                    meglerGone(v);
+                    continue;
+                }
+                drawChild(c, v, getDrawingTime());
+            }
+        }
+        mMeglerCasts = false;
         c.restoreToCount(save);
         // Developer options' Show layout bounds (megler.PhoneSettings), as Android's ViewGroup.onDebugDraw draws them
         if (megler.PhoneSettings.debugLayout()) meglerDebugDraw(c, kids, n);
     }
+    /** The group draws its children now, and their shadows: one that is animated draws its own (View.drawFromParent). */
+    boolean mMeglerCasts;
     private static android.graphics.Paint sDebugBounds, sDebugCorners;
     /* Each child shown: its bounds in red, and its corners marked in blue, 8 dp long (Android's DEBUG_CORNERS_COLOR). */
     private void meglerDebugDraw(Canvas c, View[] kids, int n) {
@@ -630,7 +1055,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     protected boolean drawChild(Canvas c, View child, long time) { child.drawFromParent(c, this); return false; }
     public long getDrawingTime() { return android.os.SystemClock.uptimeMillis(); }
-    @Override public void draw(Canvas c) { computeScroll(); super.draw(c); }
     void computeScrollTree() { computeScroll(); for (int i = 0; i < mChildrenCount; i++) if (mChildren[i] instanceof ViewGroup) ((ViewGroup) mChildren[i]).computeScrollTree(); else mChildren[i].computeScroll(); }
 
     // ---- touch
@@ -824,12 +1248,32 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         for (int i = 0; i < 16; i++) { View c = mTouchTarget[i]; if (c != null && !done.contains(c)) { done.add(c); dispatchToChild(e, c, true, -1); } }
         clearTargets();
     }
+    /* A key is the focused view's, this group's when it has the focus itself, and nobody's else; nor one's that was not laid out yet. */
+    private View meglerKeyChild() { return mFocused != null && (mFocused.mPrivateFlags & PFLAG_HAS_BOUNDS) != 0 ? mFocused : null; }
+    private boolean meglerKeySelf() { return (mPrivateFlags & (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS)) == (PFLAG_FOCUSED | PFLAG_HAS_BOUNDS); }
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        if (isFocused()) return super.dispatchKeyEvent(e);
-        if (mFocused != null && mFocused.dispatchKeyEvent(e)) return true;
-        return super.dispatchKeyEvent(e);
+        if (meglerKeySelf()) return super.dispatchKeyEvent(e);
+        View c = meglerKeyChild();
+        return c != null && c.dispatchKeyEvent(e);
     }
-    @Override public boolean dispatchKeyEventPreIme(KeyEvent e) { return mFocused != null ? mFocused.dispatchKeyEventPreIme(e) : super.dispatchKeyEventPreIme(e); }
+    @Override public boolean dispatchKeyEventPreIme(KeyEvent e) {
+        if (meglerKeySelf()) return super.dispatchKeyEventPreIme(e);
+        View c = meglerKeyChild();
+        return c != null && c.dispatchKeyEventPreIme(e);
+    }
+    @Override public boolean dispatchKeyShortcutEvent(KeyEvent e) {
+        if (meglerKeySelf()) return super.dispatchKeyShortcutEvent(e);
+        View c = meglerKeyChild();
+        return c != null && c.dispatchKeyShortcutEvent(e);
+    }
+    @Override public View meglerUnhandledKey(KeyEvent e) {
+        View[] order = meglerTouchOrder();
+        for (int i = order.length - 1; i >= 0; i--) {
+            View took = order[i] != null ? order[i].meglerUnhandledKey(e) : null;
+            if (took != null) return took;
+        }
+        return super.meglerUnhandledKey(e);
+    }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         // (Hovering: through dispatchHoverEvent, below, as View's dispatchGenericMotionEvent sends it.)
         if (meglerIsHover(e)) return super.dispatchGenericMotionEvent(e);
@@ -854,14 +1298,18 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     @Override protected void dispatchRestoreInstanceState(SparseArray<Parcelable> c) { super.dispatchRestoreInstanceState(c); for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchRestoreInstanceState(c); }
     @Override protected void dispatchFreezeSelfOnly(SparseArray<Parcelable> c) { super.dispatchSaveInstanceState(c); }
     @Override protected void dispatchThawSelfOnly(SparseArray<Parcelable> c) { super.dispatchRestoreInstanceState(c); }
+    /*
+     * A rectangle of a descendant's, as this group has it, and the other way. Each view's coordinates are those of its content, scrolled or not, as
+     * Android's: a view's own scrolling counts on the way out of it, and this group's does not. (It did here, and the descendant's did not: a
+     * ScrollView that had been scrolled went to the wrong place for a field that got the focus.)
+     */
     public void offsetDescendantRectToMyCoords(View d, Rect r) { offsetRect(d, r, true); }
     public void offsetRectIntoDescendantCoords(View d, Rect r) { offsetRect(d, r, false); }
     private void offsetRect(View d, Rect r, boolean toMe) {
-        View v = d;
-        while (v != null && v != this) {
-            int dx = v.mLeft - (v.mParent != null ? v.mParent.mScrollX : 0), dy = v.mTop - (v.mParent != null ? v.mParent.mScrollY : 0);
+        for (View v = d; v != this; v = v.mParent) {
+            if (v == null) throw new IllegalArgumentException("parameter must be a descendant of this view");
+            int dx = v.mLeft - v.mScrollX, dy = v.mTop - v.mScrollY;
             if (toMe) r.offset(dx, dy); else r.offset(-dx, -dy);
-            v = v.mParent;
         }
     }
     public void transformMatrixToGlobalMegler(Matrix m) { transformMatrixToGlobal(m); }
@@ -884,9 +1332,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected int mPersistentDrawingCache;
     public void addChildrenForAccessibility(java.util.ArrayList p0) {}
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
-    public void addKeyboardNavigationClusters(java.util.Collection p0, int p1) {}
     public void addTransientView(android.view.View p0, int p1) {}
-    protected void attachLayoutAnimationParameters(android.view.View p0, android.view.ViewGroup.LayoutParams p1, int p2, int p3) {}
     public java.util.ArrayList buildTouchDispatchChildList() { return new java.util.ArrayList(); }
     public void captureTransitioningViews(java.util.List p0) {}
     protected void cleanupLayoutState(android.view.View child) {
@@ -910,15 +1356,14 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
     public void findAutofillableViewsByTraversal(java.util.List p0) {}
     public void findNamedViews(java.util.Map p0) {}
-    public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(android.view.View p0, android.view.View p1) { return null; }
+    public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(View child, View requester) {
+        final ViewParent parent = getParent();
+        return parent == null ? null : parent.findOnBackInvokedDispatcherForChild(this, requester);
+    }
     public android.view.View findViewByAccessibilityIdTraversal(int p0) { return null; }
     public android.view.View findViewByAutofillIdTraversal(int p0) { return null; }
-    protected android.view.View findViewByPredicateTraversal(java.util.function.Predicate p0, android.view.View p1) { return null; }
     public boolean getChildLocalHitRegion(android.view.View p0, android.graphics.Region p1, android.graphics.Matrix p2, boolean p3) { return false; }
-    public boolean getChildVisibleRect(android.view.View p0, android.graphics.Rect p1, android.graphics.Point p2, boolean p3) { return false; }
-    public android.view.animation.Animation.AnimationListener getLayoutAnimationListener() { return null; }
     public int getPersistentDrawingCache() { return 0; }
-    public boolean getTouchscreenBlocksFocus() { return false; }
     public android.view.View getTransientView(int p0) { return null; }
     public int getTransientViewCount() { return 0; }
     public int getTransientViewIndex(int p0) { return 0; }
@@ -927,7 +1372,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean isAlwaysDrawnWithCacheEnabled() { return false; }
     public boolean isAnimationCacheEnabled() { return false; }
     protected boolean isChildrenDrawnWithCacheEnabled() { return (megler.Fill.get(meglerFill, "ChildrenDrawnWithCacheEnabled") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ChildrenDrawnWithCacheEnabled") : false); }
-    public boolean isShowingContextMenuWithCoords() { return false; }
     public void makeFrameworkOptionalFitsSystemWindows() {}
     @Override public void makeOptionalFitsSystemWindows() { super.makeOptionalFitsSystemWindows(); for (int i = 0; i < mChildrenCount; i++) mChildren[i].makeOptionalFitsSystemWindows(); }
     public void notifySubtreeAccessibilityStateChangedIfNeeded() {}
@@ -949,15 +1393,16 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public boolean resolveLayoutDirection() { return false; }
     public void resolveLayoutParams() {}
     public void resolvePadding() {}
-    public boolean resolveRtlPropertiesIfNeeded() { return false; }
     public boolean resolveTextAlignment() { return false; }
     public boolean resolveTextDirection() { return false; }
-    public boolean restoreFocusInCluster(int p0) { return false; }
-    public boolean restoreFocusNotInCluster() { return false; }
     protected void setChildrenDrawnWithCacheEnabled(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "ChildrenDrawnWithCacheEnabled", Boolean.valueOf(p0)); }
     public void setRequestedFrameRate(float p0) {}
     public void subtractObscuredTouchableRegion(android.graphics.Region p0, android.view.View p1) {}
-    public void transformPointToViewLocal(float[] p0, android.view.View p1) {}
+    public void transformPointToViewLocal(float[] point, android.view.View child) {
+        point[0] += getScrollX() - child.getLeft();
+        point[1] += getScrollY() - child.getTop();
+        if (!child.hasIdentityMatrix()) child.inverseMatrix().mapPoints(point);
+    }
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public static final class InspectionCompanion implements android.view.inspector.InspectionCompanion {

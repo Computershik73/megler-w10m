@@ -15,7 +15,7 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     int mFirstPosition;
     int mItemCount, mOldItemCount;
     int mSelectedPosition = INVALID_POSITION, mNextSelectedPosition = INVALID_POSITION, mOldSelectedPosition = INVALID_POSITION;
-    long mSelectedRowId = INVALID_ROW_ID, mNextSelectedRowId = INVALID_ROW_ID;
+    long mSelectedRowId = INVALID_ROW_ID, mNextSelectedRowId = INVALID_ROW_ID, mOldSelectedRowId = INVALID_ROW_ID;
     boolean mDataChanged, mInLayout, mBlockLayoutRequests;
     private View mEmptyView;
     OnItemClickListener mOnItemClickListener;
@@ -24,7 +24,12 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     public AdapterView(Context c) { this(c, null); }
     public AdapterView(Context c, AttributeSet a) { this(c, a, 0); }
     public AdapterView(Context c, AttributeSet a, int s) { this(c, a, s, 0); }
-    public AdapterView(Context c, AttributeSet a, int s, int r) { super(c, a, s, r); }
+    public AdapterView(Context c, AttributeSet a, int s, int r) {
+        super(c, a, s, r);
+        mDesiredFocusableState = getFocusable();
+        mDesiredFocusableInTouchModeState = isFocusableInTouchMode();
+        if (mDesiredFocusableState == FOCUSABLE_AUTO) super.setFocusable(NOT_FOCUSABLE);
+    }
     public void setOnItemClickListener(OnItemClickListener l) { mOnItemClickListener = l; }
     public final OnItemClickListener getOnItemClickListener() { return mOnItemClickListener; }
     public boolean performItemClick(View view, int position, long id) {
@@ -62,8 +67,26 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     public void setEmptyView(View v) { mEmptyView = v; final T adapter = getAdapter(); updateEmptyStatus(adapter == null || adapter.isEmpty()); }
     public View getEmptyView() { return mEmptyView; }
     boolean isInFilterMode() { return false; }
-    @Override public void setFocusable(boolean f) { super.setFocusable(f); }
-    void checkFocus() { final T adapter = getAdapter(); final boolean empty = adapter == null || adapter.getCount() == 0; if (mEmptyView != null) updateEmptyStatus(empty); }
+    /* One with nothing in it does not take the focus, whatever it was told; what it was told holds as soon as there is something. */
+    private int mDesiredFocusableState = FOCUSABLE_AUTO;
+    private boolean mDesiredFocusableInTouchModeState;
+    private boolean empty() { final T adapter = getAdapter(); return adapter == null || adapter.getCount() == 0; }
+    @Override public void setFocusable(int f) {
+        mDesiredFocusableState = f;
+        if ((f & (FOCUSABLE_AUTO | FOCUSABLE)) == 0) mDesiredFocusableInTouchModeState = false;
+        super.setFocusable(empty() ? NOT_FOCUSABLE : f);
+    }
+    @Override public void setFocusableInTouchMode(boolean f) {
+        mDesiredFocusableInTouchModeState = f;
+        if (f) mDesiredFocusableState = FOCUSABLE;
+        super.setFocusableInTouchMode(f && !empty());
+    }
+    void checkFocus() {
+        final boolean empty = empty();
+        super.setFocusableInTouchMode(!empty && mDesiredFocusableInTouchModeState);
+        super.setFocusable(empty ? NOT_FOCUSABLE : mDesiredFocusableState);
+        if (mEmptyView != null) updateEmptyStatus(empty);
+    }
     private void updateEmptyStatus(boolean empty) {
         if (empty) { if (mEmptyView != null) { mEmptyView.setVisibility(View.VISIBLE); setVisibility(View.GONE); } else setVisibility(View.VISIBLE); if (mDataChanged) onLayout(false, mLeft, mTop, mRight, mBottom); }
         else { if (mEmptyView != null) mEmptyView.setVisibility(View.GONE); setVisibility(View.VISIBLE); }
@@ -73,16 +96,33 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     @Override public void setOnClickListener(OnClickListener l) { throw new RuntimeException("Don't call setOnClickListener for an AdapterView. You probably want setOnItemClickListener instead"); }
     @Override protected void dispatchSaveInstanceState(android.util.SparseArray<android.os.Parcelable> c) { dispatchFreezeSelfOnly(c); }
     @Override protected void dispatchRestoreInstanceState(android.util.SparseArray<android.os.Parcelable> c) { dispatchThawSelfOnly(c); }
+    /* The listener hears of a change that comes with a layout after it, as on Android: the row chosen is there then, and what it changes is no part of
+       that layout. (A spinner told it before the layout at times, with the row that had been chosen before.) */
+    private final Runnable mTellSelection = () -> { if (mDataChanged && isLayoutRequested() && getAdapter() != null) mTellPending = true; else tellSelection(); };
+    private boolean mTellPending;
     void selectionChanged() {
-        if (mOnItemSelectedListener != null) {
-            int selection = getSelectedItemPosition();
-            if (selection >= 0) { View v = getSelectedView(); mOnItemSelectedListener.onItemSelected(this, v, selection, getAdapter().getItemId(selection)); }
-            else mOnItemSelectedListener.onNothingSelected(this);
-        }
+        mTellPending = false;
+        if (mOnItemSelectedListener == null) return;
+        if (mInLayout || mBlockLayoutRequests) { removeCallbacks(mTellSelection); post(mTellSelection); }
+        else tellSelection();
+    }
+    private void tellSelection() {
+        mTellPending = false;
+        if (mOnItemSelectedListener == null) return;
+        int selection = getSelectedItemPosition();
+        if (selection >= 0) { View v = getSelectedView(); mOnItemSelectedListener.onItemSelected(this, v, selection, getAdapter().getItemId(selection)); }
+        else mOnItemSelectedListener.onNothingSelected(this);
     }
     void setSelectedPositionInt(int p) { mSelectedPosition = p; mSelectedRowId = getItemIdAtPosition(p); }
     void setNextSelectedPositionInt(int p) { mNextSelectedPosition = p; mNextSelectedRowId = getItemIdAtPosition(p); }
-    void checkSelectionChanged() { if (mSelectedPosition != mOldSelectedPosition) { selectionChanged(); mOldSelectedPosition = mSelectedPosition; } }
+    void checkSelectionChanged() {
+        if (mSelectedPosition != mOldSelectedPosition || mSelectedRowId != mOldSelectedRowId) {
+            mOldSelectedPosition = mSelectedPosition;
+            mOldSelectedRowId = mSelectedRowId;
+            selectionChanged();
+        }
+        if (mTellPending) mTellSelection.run();
+    }
     @Override protected boolean canAnimate() { return super.canAnimate() && mItemCount > 0; }
     class AdapterDataSetObserver extends DataSetObserver {
         @Override public void onChanged() { mDataChanged = true; mOldItemCount = mItemCount; mItemCount = getAdapter().getCount(); checkFocus(); requestLayout(); }

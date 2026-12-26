@@ -13,7 +13,7 @@ import java.util.Map;
  * Music and other long sounds: the file is decoded as it plays (megler.Audio's decoder: Ogg Vorbis, MP3, AAC, WAV...) into a stream
  * of Megler's mixer. Video is read through the same Media Foundation source and paced by presentation timestamps.
  */
-public class MediaPlayer implements AudioRouting {
+public class MediaPlayer implements AudioRouting, VolumeAutomation {
     public interface OnCompletionListener { void onCompletion(MediaPlayer mp); }
     public interface OnPreparedListener { void onPrepared(MediaPlayer mp); }
     public interface OnErrorListener { boolean onError(MediaPlayer mp, int what, int extra); }
@@ -176,6 +176,7 @@ public class MediaPlayer implements AudioRouting {
                 megler.Audio.trackVolume(mTrack, mL, mR);
                 // (in its stream, at that stream's volume, the phone's: AudioManager)
                 if (mTrack >= 0) { megler.Audio.trackStream(mTrack, mStream); AudioManager.meglerSounding(); }
+                if (mTrack >= 0 && (mSpeed != 1 || mPitch != 1)) megler.Audio.trackSpeed(mTrack, mRate, mSpeed, mPitch);
                 resetPosition(mPosBaseMs);
             }
             if (mRate > 0 && mChannels > 0 && mTrack < 0) { fail(MEDIA_ERROR_UNKNOWN, MEDIA_ERROR_IO); return; }
@@ -281,7 +282,7 @@ public class MediaPlayer implements AudioRouting {
         mPosBaseMs = ms; mClockNs = System.nanoTime(); mClockAudio = mTrack >= 0;
     }
     private int position() {
-        long elapsed = mClockAudio && mRate > 0 ? (megler.Audio.trackPosition(mTrack)-mPosBase)*1000/mRate : mState == STARTED ? (System.nanoTime()-mClockNs)/1000000 : 0;
+        long elapsed = mClockAudio && mRate > 0 ? (megler.Audio.trackPosition(mTrack)-mPosBase)*1000/mRate : mState == STARTED ? (long)((System.nanoTime()-mClockNs)/1000000*(double)mSpeed) : 0;
         return (int)Math.min(Integer.MAX_VALUE, mPosBaseMs + elapsed);
     }
     public void pause() {
@@ -303,7 +304,7 @@ public class MediaPlayer implements AudioRouting {
         }
     }
     public void reset() {
-        synchronized (mLock) { stop(); mBytes = null; mUrl = null; mHeaders = null; mFd = -1; closeOwnFd(mOwnFd); mOwnFd = null; mWidth = mHeight = 0; mState = IDLE; mSeekTo = -1; }
+        synchronized (mLock) { stop(); mSpeed = mPitch = 1; mBytes = null; mUrl = null; mHeaders = null; mFd = -1; closeOwnFd(mOwnFd); mOwnFd = null; mWidth = mHeight = 0; mState = IDLE; mSeekTo = -1; }
     }
     private static void closeOwnFd(FileDescriptor fd) {
         if (fd != null) try { Class.forName("android.system.Os").getMethod("close", FileDescriptor.class).invoke(null, fd); } catch (Throwable ignored) {}
@@ -352,9 +353,27 @@ public class MediaPlayer implements AudioRouting {
     public int getAudioSessionId() { return mSession; }
     public void setAuxEffectSendLevel(float l) {}
     public void attachAuxEffect(int id) {}
-    public void setPlaybackParams(PlaybackParams p) {}
-    public PlaybackParams getPlaybackParams() { return new PlaybackParams(); }
-    public MediaTimestamp getTimestamp() { return new MediaTimestamp(getCurrentPosition() * 1000L, System.nanoTime(), isPlaying() ? 1f : 0f); }
+    /*
+     * PlaybackParams' speed and pitch (AudioTrack's words on them). Once it is prepared, as Android has it: a speed of 0 pauses, and any other
+     * starts it; before that it is kept for the start. (Nothing was done with them until 2026-12-26.)
+     */
+    private float mSpeed = 1, mPitch = 1;
+    public void setPlaybackParams(PlaybackParams p) {
+        if (p == null) throw new IllegalArgumentException("params is null");
+        final float speed = p.getSpeed(), pitch = p.getPitch();
+        if (speed != 0 && !(speed >= 0.01f && speed <= 20f) || !(pitch >= 0.25f && pitch <= 4f)) throw new IllegalArgumentException("speed " + speed + ", pitch " + pitch);
+        synchronized (mLock) {
+            if (mState == IDLE || mState == ERROR || mState == END) throw new IllegalStateException("setPlaybackParams called in state " + mState);
+            final boolean prepared = mState == PREPARED || mState == STARTED || mState == PAUSED || mState == COMPLETED;
+            if (speed == 0) { if (prepared) pause(); return; }
+            if (mTrack < 0 || !mClockAudio) { final int now = position(); mSpeed = speed; mPitch = pitch; resetPosition(now); }
+            mSpeed = speed; mPitch = pitch;
+            if (mTrack >= 0) megler.Audio.trackSpeed(mTrack, mRate, speed, pitch);
+            if (prepared && mState != STARTED) start();
+        }
+    }
+    public PlaybackParams getPlaybackParams() { return new PlaybackParams().setSpeed(mSpeed).setPitch(mPitch); }
+    public MediaTimestamp getTimestamp() { return new MediaTimestamp(getCurrentPosition() * 1000L, System.nanoTime(), isPlaying() ? mSpeed : 0f); }
     public TrackInfo[] getTrackInfo() { return new TrackInfo[] { new TrackInfo() }; }
     public void selectTrack(int i) {} public void deselectTrack(int i) {}
     public void addTimedTextSource(String path, String mime) {}
@@ -372,7 +391,7 @@ public class MediaPlayer implements AudioRouting {
     public void addOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener l, android.os.Handler h) {}
     public void removeOnRoutingChangedListener(AudioRouting.OnRoutingChangedListener l) {}
     @Override protected void finalize() throws Throwable { try { if (mState != END) release(); } finally { super.finalize(); } }
-    public static class TrackInfo { public static final int MEDIA_TRACK_TYPE_UNKNOWN = 0, MEDIA_TRACK_TYPE_VIDEO = 1, MEDIA_TRACK_TYPE_AUDIO = 2, MEDIA_TRACK_TYPE_TIMEDTEXT = 3, MEDIA_TRACK_TYPE_SUBTITLE = 4; public int getTrackType() { return MEDIA_TRACK_TYPE_AUDIO; } public String getLanguage() { return "und"; } public MediaFormat getFormat() { return null; }
+    public static class TrackInfo implements android.os.Parcelable { public static final int MEDIA_TRACK_TYPE_UNKNOWN = 0, MEDIA_TRACK_TYPE_VIDEO = 1, MEDIA_TRACK_TYPE_AUDIO = 2, MEDIA_TRACK_TYPE_TIMEDTEXT = 3, MEDIA_TRACK_TYPE_SUBTITLE = 4; public int getTrackType() { return MEDIA_TRACK_TYPE_AUDIO; } public String getLanguage() { return "und"; } public MediaFormat getFormat() { return null; }
         // ---- generated by tools/compat/fillmembers.py (TrackInfo): the platform's members this class does not write (signatures only)
         public static final int MEDIA_TRACK_TYPE_METADATA = 5;
         public int describeContents() { return 0; }

@@ -14,6 +14,10 @@ public final class Audio {
     public static native int trackWriteFloat(int id, float[] data, int off, int n, boolean blocking);
     public static native void trackPlay(int id, boolean play);
     public static native void trackFlush(int id);
+    /** One that plays is heard to the end of what was written, and then rests; one paused drops it (AudioTrack.stop). Its position at that end. */
+    public static native long trackStop(int id);
+    /** Its frames `rate` to the second, `speed` times as fast and `pitch` times as high (AudioTrack's playback rate and PlaybackParams). */
+    public static native boolean trackSpeed(int id, int rate, float speed, float pitch);
     public static native void trackVolume(int id, float l, float r);
     /** Android's stream (AudioManager.STREAM_*) a track or a sound plays in, and a stream's volume as a gain for every voice of it. */
     public static native void trackStream(int id, int stream);

@@ -26,12 +26,20 @@ import java.util.Map;
  * (caps). They are those of a LEGACY camera, which is what this is to an app: one stream at a time, given to every surface
  * of a request, automatic exposure and white balance, the focus the camera has, no manual control. Each camera is opened
  * once for that, the first time it is asked of, and closed again.
+ *
+ * A camera Windows refuses this app is not opened again for its characteristics while the refusal stands
+ * (megler.CameraNative.refused): they are guessed, once, and kept, as Android gives an app its cameras' characteristics
+ * whether it may open them or not. A Google sign-in page in the Play Store's WebView enumerated the cameras at every page
+ * (Chromium's VideoCapture: four or five characteristics a camera), and each asked Windows again, 0.3 to 1.7 s, 32 times in
+ * seven minutes (0.1.0.957, the HP Elite x3).
  */
 public final class MeglerCameras {
     private MeglerCameras() {}
 
     static final String TAG = "MeglerCamera2";
     private static final Map<Integer, CameraCharacteristics> sCharacteristics = new HashMap<>();
+    /* Characteristics guessed for a camera Windows refused: kept while the refusal stands, made from what it says once opened. */
+    private static final Map<Integer, CameraCharacteristics> sGuessed = new HashMap<>();
     private static final Map<Integer, int[]> sCaps = new HashMap<>();
 
     public static String[] ids() {
@@ -68,6 +76,8 @@ public final class MeglerCameras {
     static synchronized int[] caps(int index) {
         int[] caps = sCaps.get(index);
         if (caps != null) return caps;
+        // (Refused by Windows a short while ago: not asked again for this.)
+        if (megler.CameraNative.refused(index)) return null;
         long h = megler.CameraNative.open(index);
         if (h == 0) return null;
         try {
@@ -121,6 +131,8 @@ public final class MeglerCameras {
     public static synchronized CameraCharacteristics characteristics(int index) {
         CameraCharacteristics c = sCharacteristics.get(index);
         if (c != null) return c;
+        c = sGuessed.get(index);
+        if (c != null && megler.CameraNative.refused(index)) return c;
         int[] info = info(index), caps = caps(index);
         Size[] sizes = sizes(caps);
         Size largest = sizes[0];
@@ -193,7 +205,12 @@ public final class MeglerCameras {
         Log.i(TAG, "camera " + index + ": " + (front ? "front" : "back") + ", turned " + info[1] + ", " + sizes.length + " sizes, the largest "
                    + largest + ", " + fps[0] + " fps" + (focus ? ", focuses" : ", fixed focus") + (torch ? ", a torch" : "")
                    + (caps == null ? " (it could not be opened: these are guesses)" : ""));
-        if (caps != null) sCharacteristics.put(index, c);
+        if (caps != null) {
+            sCharacteristics.put(index, c);
+            sGuessed.remove(index);
+        } else {
+            sGuessed.put(index, c);
+        }
         return c;
     }
 }

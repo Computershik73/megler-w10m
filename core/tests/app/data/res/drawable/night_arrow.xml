@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- As Android's own Settings has the arrow of "Advanced": black at 54 %, a light theme's icons, and no tint (night-icons). -->
+<vector xmlns:android="http://schemas.android.com/apk/res/android" android:width="24dp" android:height="24dp"
+    android:viewportWidth="24" android:viewportHeight="24">
+    <path android:fillColor="#8a000000" android:pathData="M4,4h16v16h-16z" />
+</vector>

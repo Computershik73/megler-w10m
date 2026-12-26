@@ -144,6 +144,14 @@ class App:
                 self.hot_samples += n
                 for share, name in re.findall(r", (\d+)% ([^\s,]+)", m.group(4)):
                     self.hot[name] += int(share) * n / 100.0
+        elif " hot: the main thread (ART), " in line and ", where it was:" in line:
+            # ART's sampler (patch-art.py "hotsampler"): each place's share, by the method at the thread's top.
+            m = re.search(r"hot: the main thread \(ART\), (\d+) samples, where it was:(.*)", line)
+            if m:
+                n = int(m.group(1))
+                self.hot_samples += n
+                for share, state, name in re.findall(r"(\d+)% (runnable|native|waiting|sleeping|blocked|suspended|the collector|other) in ([^\s;,]+)", m.group(2)):
+                    self.hot[name] += int(share) * n / 100.0
         elif " java: frames " in line and " java: frames in all" not in line:
             m = re.search(r"java: frames ([\d.]+) s: (\d+) drawn.*?bytecode ([\d.]+).*?in other native methods ([\d.]+)", line)
             if m:

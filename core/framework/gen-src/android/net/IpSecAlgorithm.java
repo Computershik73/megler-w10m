@@ -18,8 +18,8 @@ public final class IpSecAlgorithm implements android.os.Parcelable {
     public static final java.lang.String CRYPT_AES_CBC = "cbc(aes)";
     public static final java.lang.String CRYPT_AES_CTR = "rfc3686(ctr(aes))";
     public static final java.lang.String CRYPT_NULL = "ecb(cipher_null)";
-    public IpSecAlgorithm(java.lang.String p0, byte[] p1) {}
-    public IpSecAlgorithm(java.lang.String p0, byte[] p1, int p2) {}
+    public IpSecAlgorithm(java.lang.String p0, byte[] p1) { meglerProps.put("Key", p1); }
+    public IpSecAlgorithm(java.lang.String p0, byte[] p1, int p2) { meglerProps.put("Key", p1); }
     public static boolean equals(android.net.IpSecAlgorithm p0, android.net.IpSecAlgorithm p1) { return false; }
     public static java.util.Set getSupportedAlgorithms() { return new java.util.HashSet(); }
     public static java.util.Set loadAlgos(android.content.res.Resources p0) { return new java.util.HashSet(); }

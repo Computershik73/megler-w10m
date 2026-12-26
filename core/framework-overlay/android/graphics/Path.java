@@ -17,6 +17,11 @@
 // for Paint.getTextPath: the path made of the glyphs' outlines alone. And op's DIFFERENCE, REVERSE_DIFFERENCE, XOR and
 // INTERSECT of any two paths done exactly (PathOps: the even-odd sum, or the path left as it was, is only where that cannot
 // be): Lottie merges its shapes so, and VK's player's pause button came out as one bar and a piece of the other.
+// And in addPath: a path added with a matrix or an offset, or one that was transformed itself, goes in as a sub-path of
+// its own (SUB: its length and its stream, the matrix at its end), whose transforms are its own. A transform in the stream
+// maps all that was before it, and the added path's, put after this one's, moved this one's figures as well: Lottie puts
+// a group's shapes into one path with the group's matrix (FillContent), and the first shape was moved by it twice -- VK's
+// pause button, one bar where it belongs and the other below and to the right of it. The last point is the added path's.
 // Everything else is the original's, unchanged.
 package android.graphics;
 
@@ -26,13 +31,15 @@ public class Path {
     public enum Direction { CW, CCW }
     public enum Op { DIFFERENCE, INTERSECT, UNION, XOR, REVERSE_DIFFERENCE }
     static final int MOVE = 0, LINE = 1, QUAD = 2, CUBIC = 3, CLOSE = 4, ARC = 5, RECT = 6, OVAL = 7, RRECT = 8, TRANSFORM = 9,
-        RMOVE = 10, RLINE = 11, RQUAD = 12, RCUBIC = 13, RRECT8 = 14;
+        RMOVE = 10, RLINE = 11, RQUAD = 12, RCUBIC = 13, RRECT8 = 14, SUB = 15;
 
     float[] ops = new float[32];
     int n;
     private FillType fill = FillType.WINDING;
     private float lastX, lastY;
     private boolean any;
+    /* A transform is in the stream (outside its sub-paths): appended to another path, it would map that one's figures too. */
+    private boolean transformed;
 
     public Path() {}
     public Path(Path src) { copyFrom(src); } // no set(): a subclass's is not called, as on Android
@@ -44,8 +51,8 @@ public class Path {
         any = true;
     }
     public void set(Path src) { copyFrom(src); }
-    private void copyFrom(Path src) { if (src == this) return; ops = src.ops.clone(); n = src.n; fill = src.fill; lastX = src.lastX; lastY = src.lastY; any = src.any; }
-    public void reset() { n = 0; any = false; lastX = lastY = 0; }
+    private void copyFrom(Path src) { if (src == this) return; ops = src.ops.clone(); n = src.n; fill = src.fill; lastX = src.lastX; lastY = src.lastY; any = src.any; transformed = src.transformed; }
+    public void reset() { n = 0; any = false; lastX = lastY = 0; transformed = false; }
     public void rewind() { reset(); }
     public boolean isEmpty() { return !any; }
     public boolean isConvex() { return false; }
@@ -93,9 +100,36 @@ public class Path {
     public void addRoundRect(float l, float t, float r, float b, float[] radii, Direction d) {
         put(RRECT8, l, t, r, b, radii[0], radii[1], radii[2], radii[3], radii[4], radii[5], radii[6], radii[7], d == Direction.CCW ? 1 : 0);
     }
-    public void addPath(Path src) { if (src.n == 0) return; float[] o = java.util.Arrays.copyOf(src.ops, src.n); appendRaw(o); }
-    public void addPath(Path src, float dx, float dy) { Path p = new Path(src); p.offset(dx, dy); addPath(p); }
-    public void addPath(Path src, Matrix m) { Path p = new Path(src); p.transform(m); addPath(p); }
+    public void addPath(Path src) {
+        if (src.n == 0) return;
+        if (src.transformed) { addSub(src, null); return; }
+        float[] o = java.util.Arrays.copyOf(src.ops, src.n);
+        appendRaw(o);
+        lastX = src.lastX; lastY = src.lastY;
+    }
+    public void addPath(Path src, float dx, float dy) {
+        if (dx == 0 && dy == 0) addPath(src); else if (src.n != 0) addSub(src, translate(dx, dy));
+    }
+    public void addPath(Path src, Matrix m) {
+        if (m == null || m.isIdentity()) addPath(src); else if (src.n != 0) addSub(src, m);
+    }
+    /* `src` as a sub-path of this one (SUB), `m` mapping it alone; the last point its, mapped. */
+    private void addSub(Path src, Matrix m) {
+        int len = src.n + (m != null ? 7 : 0);
+        if (n + 2 + len > ops.length) ops = java.util.Arrays.copyOf(ops, Math.max(ops.length * 2, n + 2 + len + 16));
+        ops[n++] = SUB;
+        ops[n++] = len;
+        System.arraycopy(src.ops, 0, ops, n, src.n);
+        n += src.n;
+        float[] p = { src.lastX, src.lastY };
+        if (m != null) {
+            ops[n++] = TRANSFORM;
+            for (int i = 0; i < 6; i++) ops[n++] = m.m[i];
+            m.mapPoints(p);
+        }
+        lastX = p[0]; lastY = p[1];
+        any = true;
+    }
     private void appendRaw(float[] o) {
         if (n + o.length > ops.length) ops = java.util.Arrays.copyOf(ops, n + o.length + 16);
         System.arraycopy(o, 0, ops, n, o.length); n += o.length; any = true;
@@ -119,7 +153,7 @@ public class Path {
     public void offset(float dx, float dy) { transform(translate(dx, dy)); }
     public void offset(float dx, float dy, Path dst) { if (dst != null) { dst.set(this); dst.offset(dx, dy); } else offset(dx, dy); }
     private static Matrix translate(float dx, float dy) { Matrix m = new Matrix(); m.setTranslate(dx, dy); return m; }
-    public void transform(Matrix m) { if (m == null || m.isIdentity() || n == 0) return; put(TRANSFORM, m.m[0], m.m[1], m.m[2], m.m[3], m.m[4], m.m[5]); float[] p = { lastX, lastY }; m.mapPoints(p); lastX = p[0]; lastY = p[1]; }
+    public void transform(Matrix m) { if (m == null || m.isIdentity() || n == 0) return; put(TRANSFORM, m.m[0], m.m[1], m.m[2], m.m[3], m.m[4], m.m[5]); transformed = true; float[] p = { lastX, lastY }; m.mapPoints(p); lastX = p[0]; lastY = p[1]; }
     public void transform(Matrix m, Path dst) { if (dst != null) { dst.set(this); dst.transform(m); } else transform(m); }
     public void setLastPoint(float x, float y) { lastX = x; lastY = y; }
     public void computeBounds(RectF bounds, boolean exact) {

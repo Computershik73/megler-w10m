@@ -50,3 +50,63 @@
         U had = map.putIfAbsent(key, value);
         if (had != null) throw new IllegalStateException("Duplicate key " + key + " (attempted merging values " + had + " and " + value + ")");
     }
+
+    // Megler: Java 9's filtering and flatMapping and Java 12's teeing, which Android has from Android 13 and 14 (API 33, 34).
+
+    public static <T, A, R> Collector<T, ?, R> filtering(Predicate<? super T> predicate, Collector<? super T, A, R> downstream) {
+        BiConsumer<A, ? super T> accumulator = downstream.accumulator();
+        return new CollectorImpl<>(downstream.supplier(), (r, t) -> {
+            if (predicate.test(t)) {
+                accumulator.accept(r, t);
+            }
+        }, downstream.combiner(), downstream.finisher(), downstream.characteristics());
+    }
+
+    public static <T, U, A, R> Collector<T, ?, R> flatMapping(Function<? super T, ? extends Stream<? extends U>> mapper,
+                                                              Collector<? super U, A, R> downstream) {
+        BiConsumer<A, ? super U> accumulator = downstream.accumulator();
+        return new CollectorImpl<>(downstream.supplier(), (r, t) -> {
+            try (Stream<? extends U> all = mapper.apply(t)) {
+                if (all != null) {
+                    all.sequential().forEach(u -> accumulator.accept(r, u));
+                }
+            }
+        }, downstream.combiner(), downstream.finisher(), downstream.characteristics());
+    }
+
+    public static <T, R1, R2, R> Collector<T, ?, R> teeing(Collector<? super T, ?, R1> downstream1, Collector<? super T, ?, R2> downstream2,
+                                                           java.util.function.BiFunction<? super R1, ? super R2, R> merger) {
+        return meglerTeeing(downstream1, downstream2, merger);
+    }
+
+    private static <T, A1, A2, R1, R2, R> Collector<T, ?, R> meglerTeeing(Collector<? super T, A1, R1> one, Collector<? super T, A2, R2> two,
+                                                                         java.util.function.BiFunction<? super R1, ? super R2, R> merger) {
+        Objects.requireNonNull(one, "downstream1");
+        Objects.requireNonNull(two, "downstream2");
+        Objects.requireNonNull(merger, "merger");
+        Supplier<A1> s1 = Objects.requireNonNull(one.supplier(), "downstream1 supplier");
+        Supplier<A2> s2 = Objects.requireNonNull(two.supplier(), "downstream2 supplier");
+        BiConsumer<A1, ? super T> a1 = one.accumulator();
+        BiConsumer<A2, ? super T> a2 = two.accumulator();
+        BinaryOperator<A1> c1 = one.combiner();
+        BinaryOperator<A2> c2 = two.combiner();
+        Function<A1, R1> f1 = one.finisher();
+        Function<A2, R2> f2 = two.finisher();
+        Set<Collector.Characteristics> all = java.util.EnumSet.noneOf(Collector.Characteristics.class);
+        all.addAll(one.characteristics());
+        all.retainAll(two.characteristics());
+        all.remove(Collector.Characteristics.IDENTITY_FINISH);
+        return new CollectorImpl<>(() -> new Object[] { s1.get(), s2.get() }, (r, t) -> {
+            a1.accept(Collectors.<A1>meglerAs(r[0]), t);
+            a2.accept(Collectors.<A2>meglerAs(r[1]), t);
+        }, (l, r) -> {
+            l[0] = c1.apply(Collectors.<A1>meglerAs(l[0]), Collectors.<A1>meglerAs(r[0]));
+            l[1] = c2.apply(Collectors.<A2>meglerAs(l[1]), Collectors.<A2>meglerAs(r[1]));
+            return l;
+        }, r -> merger.apply(f1.apply(Collectors.<A1>meglerAs(r[0])), f2.apply(Collectors.<A2>meglerAs(r[1]))), all);
+    }
+
+    @SuppressWarnings("unchecked")
+    private static <A> A meglerAs(Object o) {
+        return (A) o;
+    }

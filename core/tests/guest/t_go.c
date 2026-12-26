@@ -215,6 +215,34 @@ __asm__(".text\n"
         "  pop {r4, r7, pc}\n"
         ".size t_go_arm_on_stack, .-t_go_arm_on_stack\n"
 
+        /* Go's clock (runtime.nanotime1 of sys_linux_arm.s): the vDSO's function where it has one, the call by number where not, and
+           the two meet at the instruction after the svc, which a branch goes to. */
+        ".globl t_go_arm_clock\n.type t_go_arm_clock, %function\n"
+        "t_go_arm_clock:\n"
+        "  push {r3, r4, r7, lr}\n"
+        "  cmp r0, #0\n"
+        "  beq 1f\n"
+        "  blx r0\n"
+        "  b 2f\n"
+        "1: mov r7, #20\n"
+        "  svc #0\n"
+        "2: add r0, r0, #1000\n"
+        "  pop {r3, r4, r7, pc}\n"
+        ".size t_go_arm_clock, .-t_go_arm_clock\n"
+
+        /* An svc a branch goes to, before an instruction another goes to: neither can be the second word of a jump. */
+        ".globl t_go_arm_retry\n.type t_go_arm_retry, %function\n"
+        "t_go_arm_retry:\n"
+        "  push {r4, r7, r8, lr}\n"
+        "  subs r4, r0, #0\n"
+        "  mov r7, #20\n"
+        "  beq 2f\n"
+        "1: svc #0\n"
+        "2: subs r4, r4, #1\n"
+        "  bgt 1b\n"
+        "  pop {r4, r7, r8, pc}\n"
+        ".size t_go_arm_retry, .-t_go_arm_retry\n"
+
         /* Reads of the thread pointer in ARM state, as Go's load_g makes them: one followed by an add, one by a load of a
            literal by pc (the guest's thread pointer plus 12). */
         ".globl t_go_arm_tp_add\n.type t_go_arm_tp_add, %function\n"
@@ -277,6 +305,8 @@ long t_go_arm_getpid(void);
 void t_go_arm_keep(unsigned *out);
 long t_go_arm_sc6(long nr, long a, long b, long c, long d, long e, long f);
 long t_go_arm_on_stack(void *top);
+long t_go_arm_clock(long (*vdso)(void));
+long t_go_arm_retry(long times);
 /* (Go's runtime's own way, ARM's svc 0 led out to the core, for the calls of six arguments.) */
 #define t_go_syscall6 t_go_arm_sc6
 #else

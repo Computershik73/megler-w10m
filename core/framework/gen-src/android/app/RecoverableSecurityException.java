@@ -6,7 +6,7 @@ public final class RecoverableSecurityException extends java.lang.SecurityExcept
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.app.RecoverableSecurityException.class);
     public RecoverableSecurityException(android.os.Parcel p0) { super(); }
-    public RecoverableSecurityException(java.lang.Throwable p0, java.lang.CharSequence p1, android.app.RemoteAction p2) { super(); }
+    public RecoverableSecurityException(java.lang.Throwable p0, java.lang.CharSequence p1, android.app.RemoteAction p2) { super(p0); meglerProps.put("UserMessage", p1); meglerProps.put("UserAction", p2); }
     public int describeContents() { return 0; }
     public android.app.RemoteAction getUserAction() { return (android.app.RemoteAction) meglerProps.get("UserAction"); }
     public java.lang.CharSequence getUserMessage() { return (java.lang.CharSequence) meglerProps.get("UserMessage"); }

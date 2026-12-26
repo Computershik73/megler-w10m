@@ -20,9 +20,10 @@ import android.widget.TextView;
  * the other as each is closed:
  *  - "top": its field at its top, and it asks to be resized (SOFT_INPUT_ADJUST_RESIZE);
  *  - "bottom": its field at the bottom of a tall dialog, and it asks to be panned (SOFT_INPUT_ADJUST_PAN);
- *  - "scroll": its field in a ScrollView, and it says SOFT_INPUT_ADJUST_UNSPECIFIED, which Android decides as resize because
- *    of the ScrollView;
- *  - "theme": the same, and it says nothing itself: a dialog's theme (Theme.Material.Dialog) says adjustPan.
+ *  - "scroll": its field in a ScrollView, and its window's parameters say SOFT_INPUT_ADJUST_UNSPECIFIED, which Android
+ *    decides as resize because of the ScrollView;
+ *  - "theme": the same, and it says nothing itself (setSoftInputMode(SOFT_INPUT_ADJUST_UNSPECIFIED) is no more than that on
+ *    Android): a dialog's theme (Theme.Material.Dialog) says adjustPan.
  * Each says in the log where its field and its window are on the screen whenever that changes, before every frame, and
  * the softInputMode its window has.
  */
@@ -86,7 +87,14 @@ public class KeyboardDialogs extends Activity {
             box.addView(field, new LinearLayout.LayoutParams(ViewGroup.LayoutParams.MATCH_PARENT, 60));
             d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_PAN);
         } else {
-            if (which == 2) d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
+            if (which == 2) {
+                d.getWindow().getDecorView();
+                WindowManager.LayoutParams p = d.getWindow().getAttributes();
+                p.softInputMode = WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED;
+                d.getWindow().setAttributes(p);
+            } else {
+                d.getWindow().setSoftInputMode(WindowManager.LayoutParams.SOFT_INPUT_ADJUST_UNSPECIFIED);
+            }
             ScrollView scroll = new ScrollView(this);
             LinearLayout inner = new LinearLayout(this);
             inner.setOrientation(LinearLayout.VERTICAL);

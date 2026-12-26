@@ -28,6 +28,7 @@
 #include "impd_parametric_drc_dec.h"
 #include "impd_drc_filter_bank.h"
 #include "impd_drc_rom.h"
+#include "impd_drc_error_codes.h" /* Megler: IA_DRC_DEC_API_FATAL_MEM_ALLOC */
 
 #define PI 3.14159265f
 
@@ -206,7 +207,8 @@ WORD32 impd_init_parametric_drc_feed_fwd(
   return 0;
 }
 
-VOID impd_init_parametric_drc_lim(
+/* Megler: a WORD32, IA_DRC_DEC_API_FATAL_MEM_ALLOC where its buffer does not fit in the memory (IMPD_MG_MEM_FITS). */
+WORD32 impd_init_parametric_drc_lim(
     ia_drc_config* pstr_drc_config, WORD32 instance_idx,
     WORD32 ch_count_from_dwnmix_id,
     ia_parametric_drc_params_struct* p_parametricdrc_params, pVOID* mem_ptr) {
@@ -260,6 +262,10 @@ VOID impd_init_parametric_drc_lim(
       (attack + 1))
     pstr_parametric_lim_type_drc_params->num_max_buf_sec++;
 
+  if (!IMPD_MG_MEM_FITS(mem_ptr,
+                        pstr_parametric_lim_type_drc_params->num_max_buf_sec *
+                            sec_len * sizeof(FLOAT32)))
+    return IA_DRC_DEC_API_FATAL_MEM_ALLOC;
   pstr_parametric_lim_type_drc_params->max_buf = (FLOAT32*)(*mem_ptr);
   *mem_ptr = (pVOID)((SIZE_T)(*mem_ptr) +
                      pstr_parametric_lim_type_drc_params->num_max_buf_sec *
@@ -290,6 +296,7 @@ VOID impd_init_parametric_drc_lim(
        j++) {
     pstr_parametric_lim_type_drc_params->max_buf[j] = 0.f;
   }
+  return 0;
 }
 
 WORD32 impd_init_parametric_drcInstance(
@@ -328,9 +335,10 @@ WORD32 impd_init_parametric_drcInstance(
       p_parametricdrc_params->str_parametric_drc_instance_params[instance_idx]
           .str_spline_nodes.num_nodes = p_parametricdrc_params->drc_frame_size;
 
-      impd_init_parametric_drc_lim(pstr_drc_config, instance_idx,
-                                   ch_count_from_dwnmix_id,
-                                   p_parametricdrc_params, mem_ptr);
+      err = impd_init_parametric_drc_lim(pstr_drc_config, instance_idx,
+                                         ch_count_from_dwnmix_id,
+                                         p_parametricdrc_params, mem_ptr);
+      if (err) return (err);
 
     } else {
       return (UNEXPECTED_ERROR);

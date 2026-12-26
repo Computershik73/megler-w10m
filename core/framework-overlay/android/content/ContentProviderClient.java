@@ -20,7 +20,7 @@ public class ContentProviderClient implements AutoCloseable {
     public int update(Uri u, ContentValues v, String sel, String[] args) { return p.update(u, v, sel, args); }
     public int delete(Uri u, String sel, String[] args) { return p.delete(u, sel, args); }
     public String getType(Uri u) { return p.getType(u); }
-    public android.os.Bundle call(String method, String arg, android.os.Bundle extras) { return p.call(method, arg, extras); }
+    public android.os.Bundle call(String method, String arg, android.os.Bundle extras) { return megler.Processes.answerFor(p.call(method, arg, extras), p); }
     public ContentProvider getLocalContentProvider() { return p; }
     public ContentProviderResult[] applyBatch(java.util.ArrayList<ContentProviderOperation> ops) throws OperationApplicationException { return p.applyBatch(ops); }
     public ContentProviderResult[] applyBatch(String authority, java.util.ArrayList<ContentProviderOperation> ops) throws OperationApplicationException { return p.applyBatch(authority, ops); }
@@ -30,7 +30,7 @@ public class ContentProviderClient implements AutoCloseable {
     public static void closeQuietly(android.content.ContentProviderClient p0) {}
     public static void releaseQuietly(android.content.ContentProviderClient p0) {}
     public int bulkInsert(android.net.Uri p0, android.content.ContentValues[] p1) { return p.bulkInsert(p0, p1); }
-    public android.os.Bundle call(java.lang.String p0, java.lang.String p1, java.lang.String p2, android.os.Bundle p3) { return p.call(p0, p1, p2, p3); }
+    public android.os.Bundle call(java.lang.String p0, java.lang.String p1, java.lang.String p2, android.os.Bundle p3) { return megler.Processes.answerFor(p.call(p0, p1, p2, p3), p); }
     public android.net.Uri canonicalize(android.net.Uri p0) { return p.canonicalize(p0); }
     public int checkUriPermission(android.net.Uri p0, int p1, int p2) { return 0; }
     public int delete(android.net.Uri p0, android.os.Bundle p1) { return p.delete(p0, p1); }

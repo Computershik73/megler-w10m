@@ -11,14 +11,24 @@ public final class Looper {
     private Looper() {}
     private static InputSink sInput;
 
-    /** Where touches and keys go: set by the driver's activity. */
-    public interface InputSink { void deliver(int[] events); }
+    /** Where touches and keys go: set by the driver's activity. deliver says whether there was more than moves in them. */
+    public interface InputSink { boolean deliver(int[] events); }
     public static void setInputSink(InputSink s) { sInput = s; }
+    /**
+     * What has come, and what comes while that is handled, before anything else that is due: Android's receiver reads the
+     * window's channel until it is empty (NativeInputEventReceiver::consumeEvents). Looked at once, a finger's release that
+     * came while its press was still being handled waited behind the long press, which fell due meanwhile: a short tap was a
+     * long press wherever the press took half a second, as a WebView's first touch may, whose code is only then loaded.
+     * Moves alone are no reason to look again (Android keeps them for the frame), and four looks are all: keys held down in
+     * an app slow to handle them leave its frames their turn.
+     */
     static void deliverInput() {
         InputSink s = sInput;
         if (s == null) return;
-        int[] ev = megler.Native.pollInput();
-        if (ev != null) s.deliver(ev);
+        for (int look = 0; look < 4; look++) {
+            int[] ev = megler.Native.pollInput();
+            if (ev == null || !s.deliver(ev)) return;
+        }
     }
 
     public static void prepare() { if (sThreadLocal.get() == null) { sThreadLocal.set(new Looper()); megler.Native.nativeLooperPrepare(); } }
@@ -34,6 +44,7 @@ public final class Looper {
     public static void loop() {
         Looper me = myLooper();
         boolean main = me == sMain;
+        if (main) megler.AppRunner.loops();
         for (;;) {
             Message m = me.mQueue.next(main);
             if (m == null) return;
@@ -51,6 +62,9 @@ public final class Looper {
                 // (Code of the app's own that called into an ended process's native code, which the call refused: the work of
                 // that process, dropped as above; mg_dvm_interp.c, invoke_native.)
                 if (main && megler.Processes.endedCodeRefused(t)) continue;
+                // (Code of another of the app's processes, one of services alone: that process ends, the rest go on, as on Android
+                // its own main thread's exception ends it alone; megler.Processes.endForMainThread.)
+                if (main && megler.Processes.endForMainThread(t)) continue;
                 android.util.Log.e("Looper", "uncaught exception on " + Thread.currentThread().getName(), t);
                 if (main) throw t;
             }

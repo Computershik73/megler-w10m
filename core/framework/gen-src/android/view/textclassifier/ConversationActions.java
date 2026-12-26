@@ -5,7 +5,7 @@ package android.view.textclassifier;
 public final class ConversationActions implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.textclassifier.ConversationActions.class);
-    public ConversationActions(java.util.List p0, java.lang.String p1) {}
+    public ConversationActions(java.util.List p0, java.lang.String p1) { meglerProps.put("ConversationActions", p0); meglerProps.put("Id", p1); }
     public int describeContents() { return 0; }
     public java.util.List getConversationActions() { return (meglerProps.get("ConversationActions") != null ? (java.util.List) meglerProps.get("ConversationActions") : new java.util.ArrayList()); }
     public java.lang.String getId() { return (java.lang.String) meglerProps.get("Id"); }
@@ -25,7 +25,7 @@ public final class ConversationActions implements android.os.Parcelable {
         protected Message() {}
         public static final class Builder {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public Builder(android.app.Person p0) {}
+            public Builder(android.app.Person p0) { meglerProps.put("Author", p0); }
             public android.view.textclassifier.ConversationActions.Message build() { android.view.textclassifier.ConversationActions.Message x = new android.view.textclassifier.ConversationActions.Message(); x.meglerProps.putAll(meglerProps); return x; }
             public android.view.textclassifier.ConversationActions.Message.Builder setExtras(android.os.Bundle p0) { meglerProps.put("Extras", p0); return this; }
             public android.view.textclassifier.ConversationActions.Message.Builder setReferenceTime(java.time.ZonedDateTime p0) { meglerProps.put("ReferenceTime", p0); return this; }
@@ -50,7 +50,7 @@ public final class ConversationActions implements android.os.Parcelable {
         protected Request() {}
         public static final class Builder {
             private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-            public Builder(java.util.List p0) {}
+            public Builder(java.util.List p0) { meglerProps.put("Conversation", p0); }
             public android.view.textclassifier.ConversationActions.Request build() { android.view.textclassifier.ConversationActions.Request x = new android.view.textclassifier.ConversationActions.Request(); x.meglerProps.putAll(meglerProps); return x; }
             public android.view.textclassifier.ConversationActions.Request.Builder setExtras(android.os.Bundle p0) { meglerProps.put("Extras", p0); return this; }
             public android.view.textclassifier.ConversationActions.Request.Builder setHints(java.util.List p0) { meglerProps.put("Hints", p0); return this; }

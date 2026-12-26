@@ -1,6 +1,11 @@
 // Overlay of core/framework/src/android/content/Intent.java (tools/build-framework.sh). It differs in one member that was a
 // generated signature answering null: parseIntent, the intent an XML resource writes (<intent android:targetClass=...>),
-// now does what Android's does. And in normalizeMimeType, toURI and getParcelableArrayExtra of a class, which answered null.
+// now does what Android's does. And in normalizeMimeType, toURI and getParcelableArrayExtra of a class, which answered null,
+// in FilterComparison, which was equal to nothing, and in fillIn, which put the other's extras over the intent's own and took
+// neither type, categories, package, flags nor clip data. And in toUri, which wrote the data or else the action alone, and
+// parseUri, which read some of the parts of "intent:" and none of "android-app:": an app keeps its shortcuts so, a page opens
+// an app by such a link, and Google Play services refused the address of each app they were to index (seen 2026-12-24). And
+// in the copy, which had neither the selector nor the source bounds.
 //
 // Why. AndroidX's PreferenceInflater makes a preference's <intent> child with parseIntent, and the preference starts it
 // when tapped. With null, no such preference did anything: microG's "Add Google account" (an <intent> naming its
@@ -76,32 +81,134 @@ public class Intent implements Cloneable, android.os.Parcelable {
     public Intent(Intent o) {
         action = o.action; data = o.data; type = o.type; pkg = o.pkg; extras = o.extras == null ? null : new Bundle(o.extras); flags = o.flags; component = o.component;
         categories = o.categories == null ? null : new java.util.LinkedHashSet<>(o.categories); clip = o.clip; identifier = o.identifier;
+        selector = o.selector == null ? null : new Intent(o.selector); sourceBounds = o.sourceBounds == null ? null : new android.graphics.Rect(o.sourceBounds);
     }
     @Override public Object clone() { return new Intent(this); }
+    /** What a parcel has of an intent, in place of all this one had. */
+    public void readFromParcel(android.os.Parcel in) {
+        Intent o = CREATOR.createFromParcel(in);
+        if (o == null) o = new Intent();
+        action = o.action; data = o.data; type = o.type; pkg = o.pkg; identifier = o.identifier; extras = o.extras; flags = o.flags; component = o.component;
+        categories = o.categories; clip = o.clip; selector = o.selector; sourceBounds = o.sourceBounds;
+    }
     public Intent cloneFilter() { Intent i = new Intent(action, data); i.type = type; i.component = component; i.pkg = pkg; i.categories = categories; return i; }
     public static Intent createChooser(Intent target, CharSequence title) { Intent i = new Intent(ACTION_CHOOSER); i.putExtra(EXTRA_INTENT, target); if (title != null) i.putExtra(EXTRA_TITLE, title); return i; }
     public static Intent createChooser(Intent target, CharSequence title, IntentSender s) { return createChooser(target, title); }
     public static Intent makeMainActivity(ComponentName c) { Intent i = new Intent(ACTION_MAIN); i.setComponent(c); i.addCategory(CATEGORY_LAUNCHER); return i; }
     public static Intent makeMainSelectorActivity(String action, String category) { Intent i = new Intent(action); i.addCategory(category); return i; }
     public static Intent makeRestartActivityTask(ComponentName c) { Intent i = makeMainActivity(c); i.addFlags(FLAG_ACTIVITY_NEW_TASK | FLAG_ACTIVITY_CLEAR_TASK); return i; }
+    /**
+     * The intent a URI writes, as Android's: "intent:<data without its scheme>#Intent;<what toUri writes>;end";
+     * "android-app://<package>/<scheme>/<host>/<path>#Intent;...;end"; and any other address as one to view, its fragment its own.
+     * Grants among the launchFlags are taken with URI_ALLOW_UNSAFE alone: a page may have written the link. (The form of Android
+     * 1.0, "#action(...)", is not read.)
+     */
     public static Intent parseUri(String uri, int flags) throws java.net.URISyntaxException {
-        if (uri.startsWith("intent:") || uri.startsWith("#Intent;")) {
-            Intent i = new Intent(ACTION_VIEW);
-            int h = uri.indexOf("#Intent;");
-            if (h > 7) i.setData(Uri.parse(uri.substring(0, h).replaceFirst("^intent:", "")));
-            if (h >= 0) for (String part : uri.substring(h + 8).split(";")) {
-                int eq = part.indexOf('='); if (eq < 0) continue; String k = part.substring(0, eq), v = Uri.decode(part.substring(eq + 1));
-                if (k.equals("action")) i.setAction(v); else if (k.equals("category")) i.addCategory(v); else if (k.equals("type")) i.type = v; else if (k.equals("package")) i.pkg = v;
-                else if (k.equals("component")) i.setComponent(ComponentName.unflattenFromString(v)); else if (k.equals("scheme") && i.data != null) i.data = Uri.parse(v + ":" + i.data);
-                else if (k.startsWith("S.")) i.putExtra(k.substring(2), v); else if (k.startsWith("i.")) i.putExtra(k.substring(2), Integer.parseInt(v)); else if (k.startsWith("B.")) i.putExtra(k.substring(2), Boolean.parseBoolean(v));
+        boolean app = uri.startsWith("android-app:");
+        int at = uri.lastIndexOf('#');
+        if (at >= 0 && !uri.startsWith("#Intent;", at)) at = -1;
+        if (!app && (at < 0 || ((flags & (URI_INTENT_SCHEME | URI_ANDROID_APP_SCHEME)) != 0 && !uri.startsWith("intent:")))) return new Intent(ACTION_VIEW, Uri.parse(uri));
+        Intent whole = new Intent(ACTION_VIEW), i = whole;
+        String text = at < 0 ? uri : uri.substring(0, at), scheme = null;
+        boolean itsAction = false;
+        if (at >= 0) for (at += 8; !uri.startsWith("end", at); at = uri.indexOf(';', at) + 1) {
+            int semi = uri.indexOf(';', at), eq = uri.indexOf('=', at);
+            if (semi < 0) throw new java.net.URISyntaxException(uri, "illegal Intent URI format", at);
+            String name = uri.substring(at, eq < 0 || eq > semi ? semi : eq), v = eq < 0 || eq > semi ? "" : Uri.decode(uri.substring(eq + 1, semi));
+            switch (name) {
+                case "action": i.action = v; if (i == whole) itsAction = true; break;
+                case "category": i.addCategory(v); break;
+                case "type": i.type = v; break;
+                case "identifier": i.identifier = v; break;
+                case "launchFlags": i.flags = Long.decode(v).intValue(); if ((flags & URI_ALLOW_UNSAFE) == 0) i.flags &= ~GRANTS; break;
+                case "package": i.pkg = v; break;
+                case "component": i.component = ComponentName.unflattenFromString(v); break;
+                case "scheme": if (i == whole) scheme = v; else i.data = Uri.parse(v + ":"); break;
+                case "sourceBounds": i.sourceBounds = android.graphics.Rect.unflattenFromString(v); break;
+                case "SEL": i = new Intent(); break;
+                default:
+                    if (name.length() < 2 || name.charAt(1) != '.') throw new java.net.URISyntaxException(uri, "unknown EXTRA type", at);
+                    String k = Uri.decode(name.substring(2));
+                    switch (name.charAt(0)) {
+                        case 'S': i.putExtra(k, v); break;
+                        case 'B': i.putExtra(k, Boolean.parseBoolean(v)); break;
+                        case 'b': i.putExtra(k, Byte.parseByte(v)); break;
+                        case 'c': if (v.isEmpty()) throw new java.net.URISyntaxException(uri, "illegal Intent URI format", at); i.putExtra(k, v.charAt(0)); break;
+                        case 'd': i.putExtra(k, Double.parseDouble(v)); break;
+                        case 'f': i.putExtra(k, Float.parseFloat(v)); break;
+                        case 'i': i.putExtra(k, Integer.parseInt(v)); break;
+                        case 'l': i.putExtra(k, Long.parseLong(v)); break;
+                        case 's': i.putExtra(k, Short.parseShort(v)); break;
+                        default: throw new java.net.URISyntaxException(uri, "unknown EXTRA type", at);
+                    }
             }
-            return i;
         }
-        return new Intent(ACTION_VIEW, Uri.parse(uri));
+        if (i != whole && whole.pkg == null) whole.selector = i;
+        if (text.startsWith("intent:")) text = (scheme != null ? scheme + ":" : "") + text.substring(7);
+        else if (app) {
+            String[] part = text.startsWith("android-app://") ? text.substring(14).split("/", 4) : null;    // package, scheme, host, the path without its '/'
+            text = "";
+            if (part != null) {
+                whole.pkg = part[0];
+                if (part.length > 1 && !part[1].isEmpty()) text = part[1] + (part.length > 2 && !part[2].isEmpty() ? "://" + part[2] + (part.length > 3 ? "/" + part[3] : "") : ":");
+                else if (!itsAction) whole.action = ACTION_MAIN;
+            }
+        }
+        if (!text.isEmpty()) whole.data = Uri.parse(text);
+        return whole;
     }
+    private static final int GRANTS = FLAG_GRANT_READ_URI_PERMISSION | FLAG_GRANT_WRITE_URI_PERMISSION | FLAG_GRANT_PERSISTABLE_URI_PERMISSION | FLAG_GRANT_PREFIX_URI_PERMISSION;
     public static Intent getIntent(String uri) throws java.net.URISyntaxException { return parseUri(uri, 0); }
     public static Intent getIntentOld(String uri) throws java.net.URISyntaxException { return parseUri(uri, 0); }
-    public String toUri(int flags) { return data != null ? data.toString() : "#Intent;" + (action != null ? "action=" + action + ";" : "") + "end"; }
+    /** This intent as a URI that parseUri reads back, as Android's: all but its clip data and the extras that are no plain value. */
+    public String toUri(int flags) {
+        StringBuilder b = new StringBuilder(128);
+        if ((flags & URI_ANDROID_APP_SCHEME) != 0) {
+            if (pkg == null) throw new IllegalArgumentException("Intent must include an explicit package name to build an android-app: " + this);
+            String scheme = data == null ? null : data.getScheme(), s;
+            b.append("android-app://").append(pkg);
+            if (scheme != null) b.append('/').append(scheme);
+            if (scheme != null && (s = data.getEncodedAuthority()) != null) {
+                b.append('/').append(s);
+                if ((s = data.getEncodedPath()) != null) b.append(s);
+                if ((s = data.getEncodedQuery()) != null) b.append('?').append(s);
+                if ((s = data.getEncodedFragment()) != null) b.append('#').append(s);
+            }
+            return uriOf(b, null, scheme == null ? ACTION_MAIN : ACTION_VIEW, pkg);
+        }
+        String scheme = null, text = data == null ? "" : data.toString();
+        if ((flags & URI_INTENT_SCHEME) != 0) {
+            int colon = 0;
+            while (colon < text.length() && (Character.digit(text.charAt(colon), 36) >= 0 && text.charAt(colon) < 128 || ".+-".indexOf(text.charAt(colon)) >= 0)) colon++;
+            if (colon > 0 && colon < text.length() && text.charAt(colon) == ':') { scheme = text.substring(0, colon); text = text.substring(colon + 1); }
+            if (scheme != null || data == null) b.append("intent:");
+        }
+        return uriOf(b.append(text), scheme, ACTION_VIEW, null);
+    }
+    private String uriOf(StringBuilder b, String scheme, String usualAction, String usualPackage) {
+        int none = b.length(), from = b.append("#Intent;").length();
+        partsTo(b, scheme, usualAction, usualPackage);
+        if (selector != null) { b.append("SEL;"); selector.partsTo(b, selector.getScheme(), null, null); }
+        if (b.length() == from) b.setLength(none); else b.append("end");
+        return b.toString();
+    }
+    private void partsTo(StringBuilder b, String scheme, String usualAction, String usualPackage) {
+        if (scheme != null) b.append("scheme=").append(scheme).append(';');
+        if (action != null && !action.equals(usualAction)) b.append("action=").append(Uri.encode(action)).append(';');
+        if (categories != null) for (String c : categories) b.append("category=").append(Uri.encode(c)).append(';');
+        if (type != null) b.append("type=").append(Uri.encode(type, "/")).append(';');
+        if (identifier != null) b.append("identifier=").append(Uri.encode(identifier, "/")).append(';');
+        if (flags != 0) b.append("launchFlags=0x").append(Integer.toHexString(flags)).append(';');
+        if (pkg != null && !pkg.equals(usualPackage)) b.append("package=").append(Uri.encode(pkg)).append(';');
+        if (component != null) b.append("component=").append(Uri.encode(component.flattenToShortString(), "/")).append(';');
+        if (sourceBounds != null) b.append("sourceBounds=").append(Uri.encode(sourceBounds.flattenToString())).append(';');
+        if (extras != null) for (String k : extras.keySet()) {
+            Object v = extras.get(k);
+            char t = v instanceof String ? 'S' : v instanceof Boolean ? 'B' : v instanceof Byte ? 'b' : v instanceof Character ? 'c' : v instanceof Double ? 'd'
+                   : v instanceof Float ? 'f' : v instanceof Integer ? 'i' : v instanceof Long ? 'l' : v instanceof Short ? 's' : 0;
+            if (t != 0) b.append(t).append('.').append(Uri.encode(k)).append('=').append(Uri.encode(v.toString())).append(';');
+        }
+    }
     public String getAction() { return action; }
     public Intent setAction(String a) { action = a; return this; }
     public Uri getData() { return data; }
@@ -211,12 +318,41 @@ public class Intent implements Cloneable, android.os.Parcelable {
     public String[] getStringArrayExtra(String k) { return extras == null ? null : extras.getStringArray(k); }
     public CharSequence[] getCharSequenceArrayExtra(String k) { return extras == null ? null : extras.getCharSequenceArray(k); }
     public Bundle getBundleExtra(String k) { return extras == null ? null : extras.getBundle(k); }
-    public int fillIn(Intent o, int flags) { if (o.action != null && action == null) action = o.action; if (o.data != null && data == null) data = o.data; if (o.extras != null) ex().putAll(o.extras); return 0; }
+    /** What this intent has not is taken from the other, and what it has where `how` says so (FILL_IN_...), as Android's: its
+     *  own extras stay over the other's of the same names, and a component is taken only where it is asked for. */
+    public int fillIn(Intent o, int how) {
+        int changed = 0;
+        if (o.action != null && (action == null || (how & FILL_IN_ACTION) != 0)) { action = o.action; changed |= FILL_IN_ACTION; }
+        if ((o.data != null || o.type != null) && ((data == null && type == null) || (how & FILL_IN_DATA) != 0)) { data = o.data; type = o.type; changed |= FILL_IN_DATA; }
+        if (o.identifier != null && (identifier == null || (how & FILL_IN_IDENTIFIER) != 0)) { identifier = o.identifier; changed |= FILL_IN_IDENTIFIER; }
+        if (o.categories != null && (categories == null || (how & FILL_IN_CATEGORIES) != 0)) { categories = new java.util.LinkedHashSet<>(o.categories); changed |= FILL_IN_CATEGORIES; }
+        if (o.pkg != null && (pkg == null || (how & FILL_IN_PACKAGE) != 0) && selector == null) { pkg = o.pkg; changed |= FILL_IN_PACKAGE; }
+        if (o.selector != null && (how & FILL_IN_SELECTOR) != 0 && pkg == null) { selector = new Intent(o.selector); changed |= FILL_IN_SELECTOR; }
+        if (o.clip != null && (clip == null || (how & FILL_IN_CLIP_DATA) != 0)) { clip = o.clip; changed |= FILL_IN_CLIP_DATA; }
+        if (o.component != null && (how & FILL_IN_COMPONENT) != 0) { component = o.component; changed |= FILL_IN_COMPONENT; }
+        flags |= o.flags;
+        if (o.sourceBounds != null && (sourceBounds == null || (how & FILL_IN_SOURCE_BOUNDS) != 0)) { sourceBounds = new android.graphics.Rect(o.sourceBounds); changed |= FILL_IN_SOURCE_BOUNDS; }
+        if (o.extras != null) {
+            Bundle all = new Bundle(o.extras);
+            if (extras != null) all.putAll(extras);
+            extras = all;
+        }
+        return changed;
+    }
     public boolean filterEquals(Intent o) { return o != null && java.util.Objects.equals(action, o.action) && java.util.Objects.equals(data, o.data) && java.util.Objects.equals(type, o.type) && java.util.Objects.equals(identifier, o.identifier) && java.util.Objects.equals(pkg, o.pkg) && java.util.Objects.equals(component, o.component) && java.util.Objects.equals(categories, o.categories); }
     public int filterHashCode() { return java.util.Objects.hash(action, data, type, identifier, pkg, component, categories); }
     public int describeContents() { return 0; }
     public void writeToParcel(android.os.Parcel p, int f) { p.writeValue(this); }
     @Override public String toString() { return "Intent { " + (action != null ? "act=" + action + " " : "") + (categories != null ? "cat=" + categories + " " : "") + (data != null ? "dat=" + data + " " : "") + (type != null ? "typ=" + type + " " : "") + (getFlags() != 0 ? "flg=0x" + Integer.toHexString(getFlags()) + " " : "") + (component != null ? "cmp=" + component.flattenToShortString() + " " : "") + (extras != null ? "(has extras) " : "") + "}"; }
+    /** An intent as a key: the same as another that filterEquals it. */
+    public static final class FilterComparison {
+        private final Intent intent;
+        private final int hash;
+        public FilterComparison(Intent intent) { this.intent = intent; hash = intent.filterHashCode(); }
+        public Intent getIntent() { return intent; }
+        @Override public boolean equals(Object o) { return o instanceof FilterComparison && intent.filterEquals(((FilterComparison) o).intent); }
+        @Override public int hashCode() { return hash; }
+    }
     /* A MIME type in its normal form, lower case and without parameters, as Android's; toURI, the old name of toUri(0); and the
        typed array extra of Android 13 (AndroidX's IntentCompat on 33 and later). They answered null (stubaudit, 2026-11-23). */
     public static String normalizeMimeType(String type) {
@@ -723,12 +859,6 @@ public class Intent implements Cloneable, android.os.Parcelable {
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write
     public interface CommandOptionHandler {
         boolean handleOption(java.lang.String p0, android.os.ShellCommand p1);
-    }
-    public static final class FilterComparison {
-        private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public FilterComparison(android.content.Intent p0) {}
-        public android.content.Intent getIntent() { return (android.content.Intent) meglerProps.get("Intent"); }
-        FilterComparison() { this((android.content.Intent) null); }
     }
     public static class NestedIntentKey {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();

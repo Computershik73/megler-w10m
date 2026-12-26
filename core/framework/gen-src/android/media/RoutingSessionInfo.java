@@ -38,7 +38,7 @@ public final class RoutingSessionInfo implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public Builder(android.media.RoutingSessionInfo p0) {}
         public Builder(android.media.RoutingSessionInfo p0, java.lang.String p1) {}
-        public Builder(java.lang.String p0, java.lang.String p1) {}
+        public Builder(java.lang.String p0, java.lang.String p1) { meglerProps.put("Id", p0); meglerProps.put("ClientPackageName", p1); }
         public android.media.RoutingSessionInfo.Builder addDeselectableRoute(java.lang.String p0) { return this; }
         public android.media.RoutingSessionInfo.Builder addSelectableRoute(java.lang.String p0) { return this; }
         public android.media.RoutingSessionInfo.Builder addSelectedRoute(java.lang.String p0) { return this; }

@@ -5,7 +5,8 @@
  * parameter" for anything that is not one of its objects.
  *
  * libjnigraphics: AndroidBitmap_getInfo, AndroidBitmap_lockPixels,
- * AndroidBitmap_unlockPixels on an android.graphics.Bitmap. The Bitmap's
+ * AndroidBitmap_unlockPixels on an android.graphics.Bitmap (its picture
+ * decoder is mg_java_picture.c). The Bitmap's
  * pixels are the core's own memory (mg_java_gfx.c), kept as B, G, R, A,
  * premultiplied; native code is promised ANDROID_BITMAP_FORMAT_RGBA_8888, so
  * a lock turns the memory to that order where it lies and the unlock turns
@@ -30,6 +31,7 @@
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
 #include "../ndk/mg_egl.h"
+#include "../ndk/mg_image_reader.h"
 #include "../ndk/mg_ndk.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
@@ -38,13 +40,14 @@
 #include "mg_java_gl.h"
 
 enum { G_BITMAP_OK = 0, G_BITMAP_BAD_PARAMETER = -1, G_BITMAP_JNI_EXCEPTION = -2 };
-enum { G_BITMAP_FORMAT_RGBA_8888 = 1 };
+enum { G_BITMAP_FORMAT_RGBA_8888 = 1, G_BITMAP_FORMAT_RGB_565 = 4, G_BITMAP_FORMAT_A_8 = 8 };
+enum { G_BITMAP_ALPHA_OPAQUE = 1 };
 
 /* AndroidBitmapInfo. */
 typedef struct g_bitmap_info {
     u32 width, height, stride;
     i32 format;
-    u32 flags;                         /* 0: premultiplied alpha, no hardware buffer */
+    u32 flags;                         /* 0: premultiplied alpha, G_BITMAP_ALPHA_OPAQUE: none; no hardware buffer */
 } g_bitmap_info;
 
 /* The core's bitmap of an android.graphics.Bitmap: its field mNative; 0 for anything else, and for a recycled one. */
@@ -57,18 +60,39 @@ static i64 bitmap_of(mg_jobj *bitmap)
     return v.j;
 }
 
+/*
+ * How many bytes a pixel of it takes to the app's native code, by its config: two for RGB_565, one for ALPHA_8, else four (the
+ * core keeps every config in four). A library that has made its bitmap RGB_565 writes two bytes a pixel, or refuses it for the
+ * format it is told ("Bitmap format is not RGB_565"): every bitmap was said to be RGBA_8888.
+ */
+static int bitmap_bytes(mg_jobj *bitmap)
+{
+    mg_jvalue config, number;
+    config.l = NULL;
+    number.i = 0;
+    if (!mg_dvm_get_field(bitmap, "mConfig", &config) || !config.l || !mg_dvm_get_field(config.l, "nativeInt", &number)) {
+        mg_dvm_clear_pending();
+        return 4;
+    }
+    return number.i == 3 ? 2 : number.i == 1 ? 1 : 4;
+}
+
 static int g_bitmap_get_info(void *env, mg_jobj *bitmap, g_bitmap_info *info)
 {
     mg_java_gfx_bitmap b;
+    mg_jvalue alpha;
     i64 bm = bitmap_of(bitmap);
     (void)env;
     if (!bm || !mg_java_gfx_bitmap_info(bm, &b)) return G_BITMAP_BAD_PARAMETER;
     if (info) {
         info->width = (u32)b.width;
         info->height = (u32)b.height;
-        info->stride = (u32)b.stride;
-        info->format = G_BITMAP_FORMAT_RGBA_8888;
-        info->flags = 0;
+        const int bytes = bitmap_bytes(bitmap);
+        alpha.z = 1;
+        if (!mg_dvm_get_field(bitmap, "mHasAlpha", &alpha)) mg_dvm_clear_pending();
+        info->stride = bytes == 4 ? (u32)b.stride : (u32)(b.width * bytes);
+        info->format = bytes == 2 ? G_BITMAP_FORMAT_RGB_565 : bytes == 1 ? G_BITMAP_FORMAT_A_8 : G_BITMAP_FORMAT_RGBA_8888;
+        info->flags = bytes == 2 || !alpha.z ? G_BITMAP_ALPHA_OPAQUE : 0;
     }
     return G_BITMAP_OK;
 }
@@ -77,10 +101,12 @@ static int g_bitmap_lock(void *env, mg_jobj *bitmap, void **address)
 {
     mg_java_gfx_bitmap b;
     i64 bm = bitmap_of(bitmap);
+    int bytes;
     (void)env;
     if (address) *address = NULL;
     if (!bm) return G_BITMAP_BAD_PARAMETER;
-    if (!mg_java_gfx_lock_rgba(bm, &b)) return G_BITMAP_JNI_EXCEPTION;
+    bytes = bitmap_bytes(bitmap);
+    if (!(bytes == 4 ? mg_java_gfx_lock_rgba(bm, &b) : mg_java_gfx_lock_form(bm, bytes, &b))) return G_BITMAP_JNI_EXCEPTION;
     if (address) *address = b.pixels;
     return G_BITMAP_OK;
 }
@@ -90,7 +116,7 @@ static int g_bitmap_unlock(void *env, mg_jobj *bitmap)
     i64 bm = bitmap_of(bitmap);
     (void)env;
     if (!bm) return G_BITMAP_BAD_PARAMETER;
-    mg_java_gfx_unlock_rgba(bm);
+    if (!mg_java_gfx_unlock_form(bm)) mg_java_gfx_unlock_rgba(bm);
     return G_BITMAP_OK;
 }
 
@@ -118,7 +144,7 @@ static int g_bitmap_unlock(void *env, mg_jobj *bitmap)
  * is read back at each swap, R, G, B, A, and handed over the right way up; a software buffer is handed over as R, G, B, A.
  */
 
-#define MAX_WINDOWS 16
+#define MAX_WINDOWS 64
 #define NW_GONE (-19)                  /* status_t NO_INIT */
 #define NW_BAD_VALUE (-22)
 #define NW_INVALID_OPERATION (-38)
@@ -343,6 +369,7 @@ static void *vw_egl_create(mg_nwindow *b, void *const *configs, int count)
 
 static void *vw_egl_handle(void *p, int *width, int *height) { return mg_java_gl_window_handle(((view_surface *)p)->gl, width, height); }
 
+#if MG_MOBILE_GRAPHICS
 static bool vw_egl_swap(void *p)
 {
     view_surface *s = (view_surface *)p;
@@ -351,6 +378,17 @@ static bool vw_egl_swap(void *p)
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
         return false;
+#else
+static i32 vw_egl_swap(void *p)
+{
+    enum { EGL_BAD_NATIVE_WINDOW = 0x300B, EGL_BAD_SURFACE = 0x300D };
+    view_surface *s = (view_surface *)p;
+    int width, height;
+    if (!vw_valid(&s->w->base)) {
+        mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
+                     "EGL_BAD_NATIVE_WINDOW, as on Android");
+        return EGL_BAD_NATIVE_WINDOW;
+#endif
     }
     egl_size(&s->w->base, &width, &height);
     if (s->w->texture) {
@@ -360,6 +398,7 @@ static bool vw_egl_swap(void *p)
          * and the texture is told (meglerGpuFrame). Else, or where the shell refuses, the frame is read back for it as before.
          */
         mg_jvalue ret;
+#if MG_MOBILE_GRAPHICS
         int id = 0, fw, fh;
         const void *rgba;
         memset(&ret, 0, sizeof(ret));
@@ -381,6 +420,29 @@ static bool vw_egl_swap(void *p)
         rgba = mg_java_gl_window_pixels(s->gl, &fw, &fh);
         if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, NULL);
         return true;
+#else
+        int id = 0;
+        i32 error;
+        mg_java_gl_window_frame frame;
+        memset(&ret, 0, sizeof(ret));
+        if (mg_java_gfx_textures()) {
+            if (mg_dvm_call_virtual(s->w->texture, "meglerGpuId", "()I", NULL, &ret)) id = ret.i;
+            else mg_dvm_clear_pending();
+        }
+        error = mg_java_gl_window_swap(s->gl, width, height, id, &frame);
+        if (error) return error;
+        if (frame.on_gpu) {
+            mg_jvalue args[3];
+            args[0].i = id;
+            args[1].i = frame.width;
+            args[2].i = frame.height;
+            if (mg_dvm_call_virtual(s->w->texture, "meglerGpuFrame", "(III)V", args, NULL)) return 0;
+            mg_dvm_clear_pending();
+        } else if (frame.pixels && post_rgba(s->w->texture, frame.pixels, frame.width, frame.height, true, NULL)) {
+            return 0;
+        }
+        return vw_valid(&s->w->base) ? EGL_BAD_SURFACE : EGL_BAD_NATIVE_WINDOW;
+#endif
     }
     {
         /* The shell shows the part the app asked to draw in (ANativeWindow_setBuffersGeometry), scaled to the view. */
@@ -388,8 +450,12 @@ static bool vw_egl_swap(void *p)
         mg_nwindow_buffer_size(&s->w->base, &bw, &bh);
         mg_java_gl_window_content(s->gl, egl_view_size() ? bw : 0, egl_view_size() ? bh : 0);
     }
+#if MG_MOBILE_GRAPHICS
     mg_java_gl_window_swap(s->gl, width, height);
     return true;
+#else
+    return mg_java_gl_window_swap(s->gl, width, height, 0, NULL);
+#endif
 }
 
 static void vw_egl_destroy(void *p)
@@ -699,6 +765,12 @@ static bool vw_compose(mg_nwindow *b, const mg_nwindow_layer *layers, int n, int
     h.width = width;
     h.height = height;
     ok = h.id > 0 && mg_egl_ahb_compose(&w->gpu, width, height, layers, n, vw_hand, &h) && h.taken;
+#if !MG_MOBILE_GRAPHICS
+    if (w->gpu_share.mutex_failed) {
+        mg_egl_ahb_compose_end(&w->gpu);
+        memset(&w->gpu_share, 0, sizeof(w->gpu_share));
+    }
+#endif
     if (ok) {
         memset(args, 0, sizeof(args));
         args[0].i = width;
@@ -859,6 +931,48 @@ static mg_nwindow *g_window_from_surface(void *env, mg_jobj *surface)
 
 struct mg_nwindow *mg_java_ndk_window_from_surface(mg_jobj *surface) { return g_window_from_surface(NULL, surface); }
 
+/*
+ * An image reader's window (ndk/mg_image_reader.c): that of a texture of the framework's which hands each picture drawn on it
+ * to the reader (megler.media.ReaderTexture). The texture holds a reference of the reader's until it goes.
+ */
+struct mg_nwindow *mg_java_image_window(mg_image_reader *r)
+{
+    mg_jvalue args[3], ret;
+    i32 width, height;
+    char why[300];
+    if (!mg_dvm_running()) return NULL;
+    mg_image_reader_size(r, &width, &height);
+    memset(args, 0, sizeof(args));
+    args[0].j = (i64)(mg_addr)r;
+    args[1].i = width;
+    args[2].i = height;
+    ret.j = 0;
+    mg_image_reader_hold(r);
+    if (mg_dvm_call_static("megler/media/ReaderTexture", "meglerOf", "(JII)Lmegler/media/ReaderTexture;", args, &ret) && ret.l) return window_of(NULL, ret.l);
+    mg_warn("java: no surface for an image reader: %s", mg_dvm_describe_pending(why, sizeof(why)));
+    mg_dvm_clear_pending();
+    mg_image_reader_let_go(r);
+    return NULL;
+}
+
+void mg_java_image_window_gone(struct mg_nwindow *w) { mg_atomic_xchg(&((view_window *)w)->valid, 0); }
+
+/*
+ * ANativeWindow_toSurface: the Surface of a window that is of a view or of a texture, as ANativeWindow_fromSurface gives them
+ * (the way back gives the same window). NULL for the app's whole window, which no Surface of Java's is.
+ */
+static mg_jobj *surface_of(mg_nwindow *b)
+{
+    const view_window *w = b && b->ops == &k_view_window ? (const view_window *)b : NULL;
+    mg_jvalue arg, ret;
+    ret.j = 0;
+    if (!w || !w->valid) return NULL;
+    arg.l = owner_of(w);
+    if (mg_dvm_call_static("android/view/Surface", "meglerOf", "(Ljava/lang/Object;)Landroid/view/Surface;", &arg, &ret)) return ret.l;
+    mg_dvm_clear_pending();
+    return NULL;
+}
+
 /* --------------------------------------------- the asset manager of an AssetManager
  *
  * AAssetManager_fromJava. The framework's AssetManager is one of three kinds (android/content/res/AssetManager.java): the
@@ -979,6 +1093,8 @@ static mg_jobj *hb_object(void *buffer, bool acquire)
     return ret.l;
 }
 
+mg_jobj *mg_java_hardware_buffer(void *buffer) { return hb_object(buffer, true); }
+
 static void *g_hb_from_java(void *env, mg_jobj *hb)
 {
     mg_jvalue v;
@@ -1071,13 +1187,20 @@ static int g_bitmap_get_info_app(void *env, void *b, g_bitmap_info *info) { retu
 static int g_bitmap_lock_app(void *env, void *b, void **address) { return g_bitmap_lock(env, mg_artvm_in(b), address); }
 static int g_bitmap_unlock_app(void *env, void *b) { return g_bitmap_unlock(env, mg_artvm_in(b)); }
 static mg_nwindow *g_window_from_surface_app(void *env, void *surface) { return g_window_from_surface(env, mg_artvm_in(surface)); }
+static void *g_window_to_surface_app(void *env, mg_nwindow *w)
+{
+    mg_jobj *o = surface_of(w);
+    (void)env;
+    if (!o) mg_note_once("java: ANativeWindow_toSurface of a window that is of no view and no texture, or is gone: NULL");
+    return o ? mg_artvm_out(o) : NULL;
+}
 static void *g_am_from_java_app(void *env, void *am) { return g_am_from_java(env, mg_artvm_in(am)); }
 
 static const mg_sym k_java_ndk[] = {
     MG_WRAP("AHardwareBuffer_toHardwareBuffer", g_hb_to_java_app), MG_WRAP("AHardwareBuffer_fromHardwareBuffer", g_hb_from_java_app),
     MG_WRAP("AndroidBitmap_getInfo", g_bitmap_get_info_app), MG_WRAP("AndroidBitmap_lockPixels", g_bitmap_lock_app),
     MG_WRAP("AndroidBitmap_unlockPixels", g_bitmap_unlock_app),
-    MG_WRAP("ANativeWindow_fromSurface", g_window_from_surface_app),
+    MG_WRAP("ANativeWindow_fromSurface", g_window_from_surface_app), MG_WRAP("ANativeWindow_toSurface", g_window_to_surface_app),
     MG_WRAP("AAssetManager_fromJava", g_am_from_java_app),
     MG_END
 };

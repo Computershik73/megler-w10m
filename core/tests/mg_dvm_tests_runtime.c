@@ -262,6 +262,9 @@ static void test_threads(void)
     bool same = true;
     u64 executed_before, executed_after;
     say("two threads");
+    /* (The object they share is in these two slots alone while they run: named to the collector, which looks at stacks and not at a program's data. It was freed under them in one run of many.) */
+    mg_dvm_add_root(&w[0].sync);
+    mg_dvm_add_root(&w[1].sync);
     w[0].sync = w[1].sync = mg_dvm_new("t/Sync", "()V", NULL);
     executed_before = mg_dvm_executed_all();
     for (k = 0; k < 2; k++) {

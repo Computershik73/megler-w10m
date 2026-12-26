@@ -20,6 +20,8 @@
 // Android's does. setRequiredNetwork's request was dropped for NETWORK_TYPE_ANY: an unmetered network asked for that way was
 // any network. The scheduler runs a job once the phone's network satisfies it (JobScheduler, megler.Connectivity).
 //
+// And it goes into a parcel and comes out of one, as any of Android's (megler.Parcels): it had no CREATOR and wrote nothing.
+//
 // Everything else is the original's, unchanged.
 package android.app.job;
 public class JobInfo implements android.os.Parcelable {
@@ -41,6 +43,25 @@ public class JobInfo implements android.os.Parcelable {
         mTriggerContentUpdateDelay = b.triggerUpdateDelay; mTriggerContentMaxDelay = b.triggerMaxDelay;
     }
     /** The content URIs a change of which the job waits for, or null when it waits for none. */
+    private static boolean same(android.os.BaseBundle a, android.os.BaseBundle b) {
+        if (a == b) return true;
+        if (a == null || b == null || !a.keySet().equals(b.keySet())) return false;
+        for (String k : a.keySet()) if (!java.util.Objects.deepEquals(a.get(k), b.get(k))) return false;
+        return true;
+    }
+    @Override public boolean equals(Object x) {
+        if (this == x) return true;
+        if (!(x instanceof JobInfo)) return false;
+        final JobInfo o = (JobInfo) x;
+        return mId == o.mId && same(mExtras, o.mExtras) && java.util.Objects.equals(mRequiredNetwork, o.mRequiredNetwork) && java.util.Objects.equals(mService, o.mService)
+            && same(mTransientExtras, o.mTransientExtras) && mNetworkType == o.mNetworkType && mBackoffPolicy == o.mBackoffPolicy && mPriority == o.mPriority
+            && mMinLatency == o.mMinLatency && mMaxDelay == o.mMaxDelay && mInterval == o.mInterval && mFlex == o.mFlex
+            && mInitialBackoff == o.mInitialBackoff && mPeriodic == o.mPeriodic && mPersisted == o.mPersisted && mCharging == o.mCharging
+            && mIdle == o.mIdle && mBatteryNotLow == o.mBatteryNotLow && mStorageNotLow == o.mStorageNotLow && mExpedited == o.mExpedited
+            && mImportantWhileForeground == o.mImportantWhileForeground && mPrefetch == o.mPrefetch && mUserInitiated == o.mUserInitiated && java.util.Arrays.equals(mTriggerContentUris, o.mTriggerContentUris)
+            && mTriggerContentUpdateDelay == o.mTriggerContentUpdateDelay && mTriggerContentMaxDelay == o.mTriggerContentMaxDelay;
+    }
+    @Override public int hashCode() { return java.util.Objects.hash(mId, mService, mNetworkType, mMinLatency, mMaxDelay, mInterval, mPeriodic, mPersisted, mPriority); }
     public TriggerContentUri[] getTriggerContentUris() { return mTriggerContentUris; }
     /** How long after the last change told the job runs, or -1 when the Builder was not told (the scheduler's 10 s then). */
     public long getTriggerContentUpdateDelay() { return mTriggerContentUpdateDelay; }
@@ -82,6 +103,8 @@ public class JobInfo implements android.os.Parcelable {
     @Override public String toString() { return "(job:" + mId + "/" + (mService != null ? mService.flattenToShortString() : "?") + ")"; }
     public static long getMinPeriodMillis() { return 900000; } public static long getMinFlexMillis() { return 300000; }
     public int describeContents() { return 0; }
+    public static final android.os.Parcelable.Creator<JobInfo> CREATOR = megler.Parcels.kept(JobInfo.class);
+    public void writeToParcel(android.os.Parcel p, int flags) { megler.Parcels.write(p, this); }
     public static final class Builder {
         private final int id; private final android.content.ComponentName service;
         private android.os.PersistableBundle extras = new android.os.PersistableBundle(); private android.os.Bundle transientExtras = android.os.Bundle.EMPTY;

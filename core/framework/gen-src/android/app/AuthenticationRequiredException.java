@@ -6,7 +6,7 @@ public final class AuthenticationRequiredException extends java.lang.SecurityExc
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.app.AuthenticationRequiredException.class);
     public AuthenticationRequiredException(android.os.Parcel p0) { super(); }
-    public AuthenticationRequiredException(java.lang.Throwable p0, android.app.PendingIntent p1) { super(); }
+    public AuthenticationRequiredException(java.lang.Throwable p0, android.app.PendingIntent p1) { super(p0); meglerProps.put("UserAction", p1); }
     public int describeContents() { return 0; }
     public android.app.PendingIntent getUserAction() { return (android.app.PendingIntent) meglerProps.get("UserAction"); }
     public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }

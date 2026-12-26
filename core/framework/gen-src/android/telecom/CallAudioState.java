@@ -14,7 +14,7 @@ public final class CallAudioState implements android.os.Parcelable {
     public static final int ROUTE_WIRED_OR_EARPIECE = 5;
     public CallAudioState(android.telecom.AudioState p0) {}
     public CallAudioState(android.telecom.CallAudioState p0) {}
-    public CallAudioState(boolean p0, int p1, int p2) {}
+    public CallAudioState(boolean p0, int p1, int p2) { meglerProps.put("Muted", Boolean.valueOf(p0)); meglerProps.put("Route", Integer.valueOf(p1)); meglerProps.put("SupportedRouteMask", Integer.valueOf(p2)); }
     public CallAudioState(boolean p0, int p1, int p2, android.bluetooth.BluetoothDevice p3, java.util.Collection p4) {}
     public static java.lang.String audioRouteToString(int p0) { return null; }
     public int describeContents() { return 0; }

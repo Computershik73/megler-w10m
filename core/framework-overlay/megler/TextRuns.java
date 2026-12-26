@@ -41,6 +41,14 @@ public final class TextRuns {
         }
         return w;
     }
+    /** How wide the ellipsis is that stands for the text from `at` on: in that text's style. */
+    public static float ellipsis(CharSequence text, int at, TextPaint paint) {
+        if (!(text instanceof Spanned)) return paint.measureText("\u2026");
+        TextPaint wp = sWork.get();
+        wp.set(paint);
+        for (MetricAffectingSpan m : ((Spanned) text).getSpans(at, Math.min(at + 1, text.length()), MetricAffectingSpan.class)) if (!(m instanceof ReplacementSpan)) m.updateMeasureState(wp);
+        return wp.measureText("\u2026");
+    }
     public static void draw(Canvas c, CharSequence text, int start, int end, float x, float baseline, int top, int bottom, TextPaint paint) {
         if (end <= start) return;
         String s = text.toString();

@@ -53,6 +53,8 @@ typedef int64_t i64;
  * processor on another. Android's ABI of each: armeabi-v7a, arm64-v8a, x86_64,
  * x86.
  */
+#include "../include/megler_graphics_config.h"
+
 #if defined(_M_ARM) || defined(__arm__)
 #define MG_ARCH_ARM32 1
 #elif defined(_M_ARM64) || defined(__aarch64__)
@@ -79,12 +81,21 @@ typedef int64_t i64;
 #define MG_GUEST_LP64 (MG_ARCH_ARM64 || MG_ARCH_X86_64)
 #if MG_ARCH_ARM32
 #define MG_GUEST_ABI "armeabi-v7a"
+#define MG_GUEST_ISA "arm"
 #elif MG_ARCH_ARM64
 #define MG_GUEST_ABI "arm64-v8a"
+#define MG_GUEST_ISA "arm64"
 #elif MG_ARCH_X86_64
 #define MG_GUEST_ABI "x86_64"
+#define MG_GUEST_ISA "x86_64"
 #else
 #define MG_GUEST_ABI "x86"
+#define MG_GUEST_ISA "x86"
+#endif
+#if MG_GUEST_LP64
+#define MG_SYSTEM_LIB_DIR "/system/lib64"
+#else
+#define MG_SYSTEM_LIB_DIR "/system/lib"
 #endif
 /* The machine uname() says, which libcore makes os.arch of. */
 #define MG_GUEST_MACHINE (MG_ARCH_ARM32 ? "armv7l" : MG_ARCH_ARM64 ? "aarch64" : MG_ARCH_X86_64 ? "x86_64" : "i686")
@@ -244,6 +255,12 @@ typedef void (*mg_log_sink)(int level, const char *line, void *user);
 void mg_log_set_sink(mg_log_sink sink, void *user);
 /* The sink now (the tests', which put one of their own in its place for a while). */
 void mg_log_get_sink(mg_log_sink *sink, void **user);
+/* Whether lines go to the host's own output too (a debugger's, standard error): not in a fork's child on Windows. */
+void mg_log_set_host_print(bool on);
+/* This file's locks a fork's child must not find held (bionic/mg_proc.c): put in `out`, how many. */
+struct mg_lock;
+int mg_base_fork_locks(struct mg_lock **out, int max);
+int mg_api_fork_locks(struct mg_lock **out, int max);      /* the flags' (mg_api.c) */
 void mg_log_set_level(int min_level);
 /*
  * Every line, of every level -- those below the level too, which then go nowhere else -- handed to `tap` as well, on the
@@ -327,6 +344,72 @@ const char *mg_big_whose(const void *base);
 void mg_big_set_high(int on);
 /* The big blocks at the top now, and their bytes. */
 u32 mg_big_count(u64 *bytes);
+/*
+ * A bitmap's pixels: one of 1 MB or more in the bitmaps' region (mg_base.c, "the bitmaps' region"), where it fits, else as
+ * mg_big_alloc's; given back with mg_big_free. mg_big_set_region: the region's size in MB (the flag bitmap-region-<MB>; 64 by
+ * default, 0 none) and the live pixels in such blocks from which it is reserved (bitmap-region-from-<MB>; 16 by default, 0
+ * at the first block), before the first such block. mg_big_region_stats: false where there is no region (yet); else its bytes
+ * in use, its size, its blocks, the blocks that went past it so far, and its largest free run.
+ */
+void *mg_big_alloc_pixels(size_t n, const char *whose);
+void mg_big_set_region(u32 mb, u32 from_mb);
+bool mg_big_region_stats(u64 *used, u64 *size, u32 *blocks, u32 *past, u64 *largest_free);
+/*
+ * The bitmaps' region given back to the system where nothing is in it, for an allocation of `bytes` (0: any) or as the
+ * addresses run short; not made again in this run. True where it was.
+ */
+bool mg_big_region_give_up(u64 bytes, const char *why);
+/*
+ * Room for an allocation of `bytes` that found none, `why` naming it for the log ("an app's mapping that found no room"):
+ * true where it is worth asking once more -- the bitmaps' region given for it where nothing is in it, or a reserve of
+ * addresses (mg_host.h), or room given to another thread since this one last asked (mg_base.c). mg_room_given: how many
+ * times room was given so far; mg_room_note: room was made some other way (the heap's tail, artvm/mg_artvm.c).
+ */
+bool mg_make_room(u64 bytes, const char *why);
+void mg_room_note(void);
+u32 mg_room_given(void);
+/*
+ * A thread that faulted at a page another thread made ready meanwhile goes on and tries again; one that faults there
+ * MG_PAGE_TRIES times more, running, met no such race -- its access is one the page does not allow -- and the fault is its
+ * own (for hosts that do not say a page's access). Whether `thread` is to try `page` again, counted in `tries`: a word a
+ * thread, by its number modulo MG_PAGE_TRY_SLOTS -- the page, and in the bits below a page's the rest of the thread's number
+ * and the count -- read whole and written whole.
+ * (The number and the page were two words. Two threads of one slot at one page at once: the one read its own number there,
+ * from its fault before, and then the page the other had just written, so that its first try was taken for its second. A
+ * dex2oat under qemu, whose threads 666285 and 666349 were such two, ended at a read of its own code.) A slot two threads
+ * share costs them a few tries more.
+ */
+enum { MG_PAGE_TRY_SLOTS = 64, MG_PAGE_TRIES = 3 };
+bool mg_page_try_again(volatile mg_addr tries[MG_PAGE_TRY_SLOTS], u32 thread, mg_addr page);
+/* For the tests: the region given back (none of its blocks left: else false) and made again of `mb` MB at the next block, on any host; 0: as by default. */
+bool mg_big_region_for_tests(u32 mb, u32 from_mb);
+/*
+ * A guest thread's stack from the threads' stacks' region (mg_base.c, "the threads' stacks' region"): [*lo, *hi), `size`
+ * rounded up to 64 KB, its lowest page reserved, the next the page that ends it (mg_mem_stack_end), the rest committed
+ * read-write; false where the region has no room for it (or there is none). mg_stack_region_give takes it back (by its
+ * lo) once no thread runs on it. mg_stack_region_set: the most the region may hold, in MB (the flag stack-region-<MB>;
+ * 256 under the flag stack-region; 0, none, by default), and
+ * mg_stack_region_size says it. mg_stack_region_has: whether `p` is in one of its pieces. mg_stack_region_stats: false where there is none to want and none was made; else its pieces'
+ * bytes, the bytes of the stacks in it now and the most there have been, its largest free run, its pieces, its stacks now,
+ * the stacks given out and those that went past it (no room, or more than 8 MB) so far, the pieces released, the times a
+ * piece was looked for and none had (mg_stack_region_set_keep), its most in MB, and what it keeps free.
+ * mg_stack_region_set_keep: a piece is made only where the largest free stretch keeps that many MB free besides it (the
+ * flag stack-region-keep-<MB>; 48 by default; Windows alone looks).
+ */
+typedef struct mg_stack_region_info {
+    u64 reserved, used, most, largest_free;
+    u32 pieces, stacks, given, past, released, declined, size_mb, keep_mb;
+} mg_stack_region_info;
+bool mg_stack_region_take(size_t size, void **lo, void **hi);
+void mg_stack_region_give(void *lo);
+void mg_stack_region_set(u32 mb);
+u32 mg_stack_region_size(void);
+void mg_stack_region_set_keep(u32 mb);
+u32 mg_stack_region_keep(void);
+bool mg_stack_region_has(const void *p);
+bool mg_stack_region_stats(mg_stack_region_info *out);
+/* For the tests: every piece released (no stack left in it: else false), the region `mb` MB at most (0: as the build has it), on any host where `any_host`. */
+bool mg_stack_region_for_tests(u32 mb, bool any_host);
 void *mg_realloc(void *p, size_t n);
 char *mg_strdup(const char *s);
 char *mg_sprintf(const char *fmt, ...) MG_PRINTF(1, 2); /* malloc'd */

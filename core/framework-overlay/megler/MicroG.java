@@ -247,7 +247,25 @@ public final class MicroG {
     public static Context context(String pkg) {
         if (!GooglePackages.GMS.equals(pkg)) return null;
         MicroG g = get();
-        return g != null ? g.context : null;
+        if (g == null) return null;
+        boolean byApp = !calledByHosted();
+        asked("package context", "", byApp);
+        return byApp && remote() ? g.lent() : g.context;
+    }
+    /*
+     * Their package's context as the app's code gets it (createPackageContext) where their services run in a process of their
+     * own: the same package's resources, files and code, and what that code asks of them through it is the app's to ask, as
+     * on a phone, where it runs in the app's process under the app's uid (their client library's modules do).
+     */
+    private PackageContext lent;
+    private synchronized Context lent() { if (lent == null) lent = context.lent(); return lent; }
+    /** Whether their own code asks through this context, here in an app's process: their screens' (activityBase), and none the app was lent. */
+    private static boolean own(Context from) {
+        for (int i = 0; from instanceof ContextWrapper && i < 32; i++) {
+            if (from instanceof PackageContext) return !((PackageContext) from).isLent;
+            from = ((ContextWrapper) from).getBaseContext();
+        }
+        return false;
     }
     /** Whether the Google Play services hosted here are microG's (its classes are org.microg's), not Google's own. */
     public static boolean isMicroG() {
@@ -271,11 +289,19 @@ public final class MicroG {
         return authority != null && (loaded() != null || authority.startsWith("com.google.") || "subscribedfeeds".equals(authority) ||
                                      (other != null && authority.startsWith(other)));
     }
-    public static ContentProvider provider(String authority) {
+    /** `from`: the context of the resolver that asks (ContentResolver); null for the app's. */
+    public static ContentProvider provider(String authority, Context from) {
         // (Every authority but the app's own and Android's few asks here: ContentResolver.)
         if (!mayBeGmsAuthority(authority)) return null;
         MicroG g = get();
         if (g == null) return null;
+        // (only theirs is an ask of theirs: once they were read, every authority the app has not asks here)
+        boolean theirs = false;
+        for (ProviderInfo info : g.providers)
+            if (info.exported && info.authority != null && Arrays.asList(info.authority.split(";")).contains(authority)) theirs = true;
+        if (!theirs) return null;
+        asked("provider", authority, !calledByHosted());
+        if (remote()) return Ipc.provider(GooglePackages.GMS, authority, own(from));
         g.attachOnMain();
         synchronized (g.runningProviders) {
             for (ProviderInfo info : g.providers) {
@@ -438,10 +464,11 @@ public final class MicroG {
          * name of their manifest. microG's are left as they were. This process is the app's own scope's (megler.Processes.own):
          * the package's, or the Google app's ":googleapp" when it was started at its launcher's activity there.
          */
-        if (!microg()) {
-            a.processName = Processes.own();
-            android.util.Log.i("MicroG", "Google Play services' application runs in this process, " + a.processName + ", as its main one");
-        }
+        if (remote()) {
+            // (Their own process runs them, gms-process: here their manifest alone is read, to tell what is theirs.)
+            android.util.Log.i("MicroG", "Google Play services run in a process of their own (the flag gms-process): " + Native.packageName()
+                + " reaches them over a channel (megler.Ipc)");
+        } else runsHere();
         context = new PackageContext(resources);
         android.util.Log.i("MicroG", "GmsCore " + info.versionName + ": " + services.size() + " services, " + receivers.size() + " receivers, " + providers.size() + " providers");
     }
@@ -613,6 +640,10 @@ public final class MicroG {
         final MicroG g = get();
         final Entry e = g == null ? null : g.find(intent, true);
         if (e == null) return null;
+        if (remote()) {
+            IBinder there = Ipc.bindNow(GooglePackages.GMS, theirs(intent), timeoutMs);
+            if (there != null || remote()) return there;
+        }
         final Intent copy = new Intent(intent);
         java.util.concurrent.Callable<IBinder> bind = () -> {
             Running r = g.create(e);
@@ -658,6 +689,11 @@ public final class MicroG {
     static ClassLoader gmsLoader() {
         MicroG g = get();
         try { return g != null ? g.loader() : null; } catch (RuntimeException e) { return null; }
+    }
+    /** Whether an intent is for one of their components in an app's process: a screen of theirs runs there. */
+    static boolean runsHere(Intent i) {
+        return !GooglePackages.GMS.equals(Native.packageName())
+            && GooglePackages.GMS.equals(i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage());
     }
     /**
      * Whether `l` is GmsCore's class loader or one under it (a module of its own), GmsCore as read and loaded already: never
@@ -880,7 +916,8 @@ public final class MicroG {
         if (application == null) {
             Application a = attached();
             a.onCreate(); application = a;
-            Thread.setDefaultUncaughtExceptionHandler(new ServiceCrashes(Thread.getDefaultUncaughtExceptionHandler()));
+            // (Over the app's own process's, which GmsCore's Application has set, whichever process of the app's asked first.)
+            Processes.defaultHandler(0, new ServiceCrashes(Processes.defaultHandler(0)));
             boot();
         }
         return application;
@@ -898,6 +935,8 @@ public final class MicroG {
         if (!GooglePackages.GMS.equals(pkg)) return false;
         MicroG g = get();
         if (g == null) return false;
+        asked("broadcasts", String.valueOf(intent.getAction()), byApp(from));
+        if (remote()) { Ipc.broadcast(GooglePackages.GMS, intent); return true; }
         g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
         return true;
     }
@@ -908,6 +947,7 @@ public final class MicroG {
     public static boolean sendAsSystem(Intent intent) {
         MicroG g = get();
         if (g == null || intent == null) return false;
+        if (remote()) { Ipc.broadcast(GooglePackages.GMS, new Intent(intent).setPackage(GooglePackages.GMS)); return true; }
         g.deliver(new Intent(intent).setPackage(GooglePackages.GMS), true);
         return true;
     }
@@ -921,11 +961,15 @@ public final class MicroG {
         "com.google.android.checkin.CHECKIN_COMPLETE", "com.google.gservices.intent.action.GSERVICES_CHANGED",
         "com.google.gservices.intent.action.GSERVICES_OVERRIDE", "com.google.android.c2dm.intent.RECEIVE",
         "com.google.android.onetimeinitializer.ONE_TIME_INITIALIZED"));
+    static boolean implicit(String action) { return IMPLICIT.contains(action); }
     /** One of those broadcasts, naming no package nor component, to microG's receivers too: from microG, to all that take it; from the app, to the exported ones. */
     public static void sendImplicit(Context from, Intent intent) {
         if (intent == null || intent.getComponent() != null || intent.getPackage() != null || !IMPLICIT.contains(intent.getAction())) return;
         MicroG g = get();
-        if (g != null) g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
+        if (g == null) return;
+        asked("broadcasts", intent.getAction(), byApp(from));
+        if (remote()) { Ipc.broadcast(GooglePackages.GMS, new Intent(intent).setPackage(GooglePackages.GMS)); return; }
+        g.deliver(intent, from != null && GooglePackages.GMS.equals(from.getPackageName()));
     }
     private void deliver(Intent intent, boolean internal) {
         for (Receiver r : receivers) {
@@ -998,6 +1042,109 @@ public final class MicroG {
         }
     }
 
+    /*
+     * What is asked of Google Play services hosted here, and by whom: the app's own code, or their own (their boot work,
+     * their modules, their services binding each other). Which of their services, providers and broadcasts an app needs of
+     * them is what a process of their own would have to serve it across processes; the rest is their own work, which would
+     * stay in their process. Each new pair is a line ("asked of Google Play services by the app: binds ..."), and a summary
+     * of all of them is said a minute after the first ask and five minutes after it.
+     */
+    private static final LinkedHashMap<String, Boolean> sAsked = new LinkedHashMap<>();
+    private static boolean sAskedSummary;
+    static void asked(String kind, String what, boolean byApp) {
+        String key = kind + " " + what;
+        synchronized (sAsked) {
+            Boolean was = sAsked.get(key);
+            if (was != null && (was == byApp || !byApp)) return;
+            // (one asked by both is the app's: the app needs it of them wherever they run)
+            sAsked.put(key, byApp);
+            if (!sAskedSummary) {
+                sAskedSummary = true;
+                Handler h = new Handler(Looper.getMainLooper());
+                h.postDelayed(MicroG::sayAsked, 60000);
+                h.postDelayed(MicroG::sayAsked, 300000);
+            }
+        }
+        android.util.Log.i("MicroG", "asked of Google Play services by " + (byApp ? "the app" : "their own code") + ": " + key);
+    }
+    private static void sayAsked() {
+        StringBuilder app = new StringBuilder(), own = new StringBuilder();
+        int na = 0, no = 0;
+        synchronized (sAsked) {
+            for (Map.Entry<String, Boolean> e : sAsked.entrySet()) {
+                StringBuilder b = e.getValue() ? app : own;
+                b.append(b.length() > 0 ? "; " : "").append(e.getKey().replace("com.google.android.gms.", "~."));
+                if (e.getValue()) na++; else no++;
+            }
+        }
+        android.util.Log.i("MicroG", "Google Play services hosted in " + android.app.ActivityThread.currentPackageName() + ": " + na
+            + " things asked of them by the app (" + app + "), " + no + " by their own code (" + own + ")");
+    }
+    /* Whether the app's code asks through `from`: not Google Play services' own context, and not their code up the stack (their
+       code sends many a broadcast through the app's context, which their package context wraps). */
+    private static boolean byApp(Context from) {
+        return (from == null || !GooglePackages.GMS.equals(from.getPackageName())) && !calledByHosted();
+    }
+    /* The service an intent is bound or started for, as the summary says it: its action or data, and the service. */
+    private static String askedName(Intent i, String service) {
+        String what = i.getData() != null && "chimera-action".equals(i.getData().getScheme()) ? i.getData().getSchemeSpecificPart()
+            : i.getAction() != null ? i.getAction() : "(by its name)";
+        return what + " -> " + service.substring(service.lastIndexOf('.') + 1);
+    }
+
+    /*
+     * Google Play services in a process of their own (the flag gms-process, docs/MICROG.md "A process of their own"): their
+     * package's own process, started out of sight, runs them as the app it is, and an app's bindings, starts, broadcasts and
+     * provider calls go there over a channel (megler.Ipc); none of their code runs in the app (but for their activities,
+     * which do as before, and their code that the app's own asks for, a remote context's class loader). Their manifest is
+     * still read here, to tell what is theirs -- not their code.
+     */
+    static boolean remote() {
+        Boolean settled = sRemote;
+        return settled != null ? settled : settleRemote();
+    }
+    /*
+     * Settled at the first ask and once for the process -- some of their services here and some there would be two of them for one
+     * app: there, where their package's process has said that it takes channels (Ipc.hostLevel); else here, and that process is
+     * asked later, for the apps that start after this one.
+     */
+    private static volatile Boolean sRemote;
+    private static synchronized boolean settleRemote() {
+        if (sRemote != null) return sRemote;
+        if (!Native.flag("gms-process") || GooglePackages.GMS.equals(Native.packageName())) return sRemote = false;
+        if (!installed()) return false;     // (they may be installed while this app runs)
+        int level = Ipc.hostLevel(GooglePackages.GMS);
+        if (level == 0) {
+            android.util.Log.i("MicroG", "Google Play services run in this app's process: that of their own has not said that it takes channels"
+                + " (its package is of an older Megler's, or has not run since it was installed)");
+            Ipc.askLater(GooglePackages.GMS);
+        }
+        return sRemote = level > 0;
+    }
+    /**
+     * Their own process was asked for and did not come: they run in this app's from here on, as without the flag, and what waited
+     * for that process is asked here (Ipc.hostedHere). What it said of itself is taken back, and it is asked again later.
+     */
+    static void hostHere() {
+        synchronized (MicroG.class) {
+            if (sRemote == null || !sRemote) return;
+            sRemote = false;
+            if (instance != null) instance.runsHere();
+        }
+        android.util.Log.w("MicroG", "Google Play services' own process is not to be had: they run in this app's process from here on");
+        Ipc.hostGone(GooglePackages.GMS);
+    }
+    private void runsHere() {
+        if (microg()) return;
+        info.applicationInfo.processName = Processes.own();
+        android.util.Log.i("MicroG", "Google Play services' application runs in this process, " + info.applicationInfo.processName + ", as its main one");
+    }
+    private static Intent theirs(Intent i) {
+        Intent copy = new Intent(i);
+        if (copy.getComponent() == null && copy.getPackage() == null) copy.setPackage(GooglePackages.GMS);
+        return copy;
+    }
+
     public static boolean bind(Context from, Intent intent, ServiceConnection conn) {
         if (!mayBeGms(intent)) return false;
         // (The app's own binding of Google Play services' location API settles Google Location Accuracy: megler.LocationAccuracy.)
@@ -1014,6 +1161,8 @@ public final class MicroG {
         }
         // (Google's on-device search index is not started in an app's process: icingRefused.)
         if (icingRefused(intent, e.info.name)) return false;
+        asked("binds", askedName(intent, e.info.name), byApp(from));
+        if (remote()) return Ipc.bind(from, theirs(intent), conn, own(from));
         Intent copy = new Intent(intent);
         Binding pending = new Binding(null, copy);
         // which service an action is bound to, once each: what a client's "Unexpected service id" (a broker that does not
@@ -1078,6 +1227,7 @@ public final class MicroG {
         try { return (String) Intent.class.getMethod("getIdentifier").invoke(i); } catch (Throwable t) { return null; }
     }
     public static boolean unbind(ServiceConnection conn) {
+        if (Ipc.unbind(conn)) return true;   // (bound in their own process, as bind does where they run there)
         // (Nothing is bound to GmsCore before it was read: Android System WebView's unbinding of its own service had Aurora
         // Store read it whole, 4.5 s on a Lumia 650.)
         MicroG g = loaded(); if (g == null) return false;
@@ -1124,6 +1274,11 @@ public final class MicroG {
         MicroG g = get(); Entry e = g == null ? null : g.find(intent, GooglePackages.GMS.equals(from.getPackageName()));
         if (e == null || icingRefused(intent, e.info.name)) return null;
         countStart(intent, e.info.name);
+        asked("starts", askedName(intent, e.info.name), byApp(from));
+        if (remote()) {
+            Ipc.start(GooglePackages.GMS, theirs(intent));
+            return new ComponentName(GooglePackages.GMS, e.info.name);
+        }
         Intent copy = new Intent(intent);
         Services.postStart(g.startIds, e.info.name, id -> {
             try { Running r = g.create(e); r.started = true; r.starts++; r.service.onStartCommand(copy, 0, id); }
@@ -1140,6 +1295,7 @@ public final class MicroG {
     public static boolean stop(Intent intent) {
         MicroG g = loaded(); Entry e = g == null ? null : g.find(intent, true);
         if (e == null) return false;
+        if (remote()) { Ipc.stop(GooglePackages.GMS, theirs(intent)); return true; }
         synchronized (g.running) { if (g.running.get(e.info.name) == null) return false; }
         onMain(() -> {
             Running r;
@@ -1181,18 +1337,31 @@ public final class MicroG {
         @Override public android.content.AttributionSource getAttributionSource() { return ContextImpl.attributionOf(this); }
         @Override public Context createAttributionContext(String other) { return getBaseContext().createAttributionContext(other); }
     }
+    private static final java.util.concurrent.atomic.AtomicBoolean classLoaderSaid = new java.util.concurrent.atomic.AtomicBoolean();
+    /* Its preferences by name, those of the device-protected storage and the others: one object a file, whichever of its contexts asks (android.content.MeglerSharedPreferences.of). */
+    private final HashMap<String, SharedPreferences> prefs = new HashMap<>(), devicePrefs = new HashMap<>();
+    private volatile File credentialData, deviceData;
     private final class PackageContext extends ContextWrapper {
         private final Resources resources;
         private final boolean deviceProtected;
-        private final HashMap<String, SharedPreferences> prefs;
-        PackageContext(Resources r) { this(r, false); }
-        PackageContext(Resources r, boolean deviceProtected) { this(r, deviceProtected, new HashMap<>()); }
-        /* (A configuration context keeps its preferences' objects: one file, one object, whichever context asks.) */
-        private PackageContext(Resources r, boolean deviceProtected, HashMap<String, SharedPreferences> prefs) {
+        final boolean isLent;   /* the app's code has it (MicroG.lent) */
+        PackageContext(Resources r) { this(r, false, false); }
+        private PackageContext(Resources r, boolean deviceProtected, boolean isLent) {
             super(ContextImpl.app());
             resources = r;
             this.deviceProtected = deviceProtected;
-            this.prefs = prefs;
+            this.isLent = isLent;
+        }
+        PackageContext lent() { return new PackageContext(resources, deviceProtected, true); }
+        /*
+         * A resolver of its own where their services run in a process of their own: what their screens ask of their providers
+         * they ask as themselves (own). Else the app's, as ever.
+         */
+        private android.content.ContentResolver resolver;
+        @Override public synchronized android.content.ContentResolver getContentResolver() {
+            if (isLent || !remote()) return super.getContentResolver();
+            if (resolver == null) resolver = new android.content.ContentResolver(this);
+            return resolver;
         }
         /*
          * A context of another configuration -- AppCompat's attachBaseContext2 wraps an activity's base in one where the app's
@@ -1204,7 +1373,7 @@ public final class MicroG {
         @Override public Context createConfigurationContext(Configuration c) {
             Configuration config = new Configuration(resources.getConfiguration());
             if (c != null) config.updateFrom(c);
-            return new PackageContext(new Resources(resources.getAssets(), resources.getDisplayMetrics(), config), deviceProtected, prefs);
+            return new PackageContext(new Resources(resources.getAssets(), resources.getDisplayMetrics(), config), deviceProtected, isLent);
         }
         /*
          * A theme of their own, as Android's ContextImpl has: of their resources, the platform's default for their target
@@ -1225,7 +1394,9 @@ public final class MicroG {
             return theme;
         }
         @Override public String getPackageName() { return GooglePackages.GMS; }
-        @Override public String getOpPackageName() { return getPackageName(); }
+        /* (Lent to the app's code, it is their package opened by the app, whose operations are named by the app's: AppOpsManager.checkPackage.) */
+        @Override public String getOpPackageName() { return isLent ? Native.packageName() : getPackageName(); }
+        @Override public String getBasePackageName() { return getOpPackageName(); }
         /* Google Play services' own, as their context on a phone has it: their package and this context's tag. */
         @Override public android.content.AttributionSource getAttributionSource() { return ContextImpl.attributionOf(this); }
         /*
@@ -1242,6 +1413,7 @@ public final class MicroG {
          * a thread of its own; this one is told null meanwhile). An attribution context keeps its own tag (Attributed).
          */
         @Override public String getAttributionTag() {
+            if (isLent) return null;    // (the app's, another uid's than theirs in their process)
             int s = Permissions.gmsLocation();
             if (s == Permissions.ALLOWED) return DEFAULT_ATTRIBUTION_TAG;
             if (s == Permissions.UNDECIDED && forIdentity()) Permissions.askGmsLocation();
@@ -1250,32 +1422,51 @@ public final class MicroG {
         @Override public ApplicationInfo getApplicationInfo() { return info.applicationInfo; }
         @Override public String getPackageCodePath() { return APK; }
         @Override public String getPackageResourcePath() { return APK; }
-        @Override public ClassLoader getClassLoader() { return loader(); }
-        @Override public Context getApplicationContext() { Application a = application != null ? application : attached; return a == null ? this : a; }
+        /* (Their code in the app's own process: the app's code that asks for it -- a remote context's code, as ProviderInstaller's
+           fallback and the dynamite loader's first version take it -- would need it there even with their services elsewhere.) */
+        @Override public ClassLoader getClassLoader() {
+            if (!calledByHosted() && classLoaderSaid.compareAndSet(false, true))
+                android.util.Log.i("MicroG", "Google Play services' class loader asked for by the app's code", new Throwable("asked by"));
+            return loader();
+        }
+        @Override public Context getApplicationContext() {
+            if (isLent) return this;   // (their Application is theirs: none of it is in the app's process on a phone)
+            Application a = application != null ? application : attached; return a == null ? this : a;
+        }
         @Override public Resources getResources() { return resources; }
         @Override public AssetManager getAssets() { return resources.getAssets(); }
+        /* (Its folder is looked for once, not at every question of one in it.) */
         @Override public File getDataDir() {
-            File data = new File(info.applicationInfo.dataDir);
+            File data = deviceProtected ? deviceData : credentialData;
+            if (data != null) return data;
+            data = new File(info.applicationInfo.dataDir);
             if (deviceProtected) data = new File(data, "device_protected");
             data.mkdirs();
+            if (deviceProtected) deviceData = data;
+            else credentialData = data;
             return data;
         }
         private File dir(String name) { File f = new File(getDataDir(), name); f.mkdirs(); return f; }
         @Override public File getDatabasePath(String name) { return name.startsWith("/") ? new File(name) : new File(dir("databases"), name); }
         @Override public boolean isDeviceProtectedStorage() { return deviceProtected; }
         @Override public boolean isCredentialProtectedStorage() { return !deviceProtected; }
-        @Override public Context createDeviceProtectedStorageContext() { return deviceProtected ? this : new PackageContext(resources, true); }
-        @Override public Context createCredentialProtectedStorageContext() { return deviceProtected ? new PackageContext(resources) : this; }
+        @Override public Context createDeviceProtectedStorageContext() { return deviceProtected ? this : new PackageContext(resources, true, isLent); }
+        @Override public Context createCredentialProtectedStorageContext() { return deviceProtected ? new PackageContext(resources, false, isLent) : this; }
         @Override public File getFilesDir() { return dir("files"); }
         @Override public File getCacheDir() { return dir("cache"); }
         @Override public File getDir(String name, int mode) { return dir("app_" + name); }
+        @Override public File getSharedPreferencesPath(String name) { return new File(dir("shared_prefs"), name + ".xml"); }
         @Override public SharedPreferences getSharedPreferences(String name, int mode) {
-            synchronized (prefs) {
-                SharedPreferences p = prefs.get(name);
-                if (p == null) { p = new android.content.MeglerSharedPreferences(new File(dir("shared_prefs"), name + ".xml")); prefs.put(name, p); }
-                return p;
-            }
+            return android.content.MeglerSharedPreferences.named(deviceProtected ? devicePrefs : prefs, this, name);
         }
+        @Override public void meglerForgetPreferences(String name) {
+            final HashMap<String, SharedPreferences> known = deviceProtected ? devicePrefs : prefs;
+            synchronized (known) { known.remove(name); }
+        }
+        /* (Of its own files: the wrapper's would ask the app's context.) */
+        @Override public boolean deleteSharedPreferences(String name) { return android.content.MeglerSharedPreferences.delete(this, name); }
+        @Override public boolean moveSharedPreferencesFrom(Context from, String name) { return android.content.MeglerSharedPreferences.move(from, this, name); }
+        @Override public boolean moveDatabaseFrom(Context from, String name) { return android.content.MeglerSharedPreferences.moveFiles(from.getDatabasePath(name), getDatabasePath(name)) != -1; }
         @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException {
             return getPackageName().equals(pkg) ? this : super.createPackageContext(pkg, flags);
         }
@@ -1286,7 +1477,7 @@ public final class MicroG {
         // refused, "internal location usage has a forbidden attribution tag \"null\"" (Weather Channel, package 505).
         @Override public Context createAttributionContext(String tag) { return tag == null ? this : new Attributed(this, tag); }
         @Override public Context createContextForSplit(String split) { return this; }
-        @Override public boolean bindService(Intent i, ServiceConnection c, int flags) { return Services.bind(this, i, c); }
+        @Override public boolean bindService(Intent i, ServiceConnection c, int flags) { return Services.bind(this, i, c, flags); }
         @Override public ComponentName startService(Intent i) { return Services.start(this, i); }
         @Override public boolean stopService(Intent i) { return Services.stop(i); }
         @Override public ComponentName startForegroundService(Intent i) { return Services.start(this, i); }

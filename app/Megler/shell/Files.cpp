@@ -5,12 +5,15 @@
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 
+// Left out of the app partition by the SDK's headers, in every Windows's kernelbase all the same (shell/AppPackage.cpp).
+extern "C" __declspec(dllimport) HMODULE WINAPI GetModuleHandleW(LPCWSTR moduleName);
+
 namespace megler::app::files {
 namespace {
 
-std::atomic<bool> gSaidRefused{false}, gSaidStreamCopy{false}, gSaidEncrypted{false}, gSaidUncached{false};
+std::atomic<bool> gSaidRefused{false}, gSaidStreamCopy{false}, gSaidEncrypted{false}, gSaidUncached{false}, gSaidNoLink{false};
 // The tests' refusals (testing::), 0 for none.
-std::atomic<uint32_t> gRefuseCopyFile2{0}, gRefuseUncached{0};
+std::atomic<uint32_t> gRefuseCopyFile2{0}, gRefuseUncached{0}, gRefuseLinks{0};
 
 /// `line` in the log the first time only: a way round the file system said once a run, not once a file.
 void sayOnce(std::atomic<bool>& said, const std::string& line) {
@@ -81,6 +84,11 @@ bool exists(const std::wstring& path) {
     return usable(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) != 0;
 }
 
+bool isFolder(const std::wstring& path) {
+    WIN32_FILE_ATTRIBUTE_DATA data = {};
+    return usable(path) && GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data) != 0 && (data.dwFileAttributes & FILE_ATTRIBUTE_DIRECTORY) != 0;
+}
+
 uint64_t size(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data = {};
     if (!usable(path) || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;
@@ -145,6 +153,25 @@ uint64_t lastWrite(const std::wstring& path) {
     WIN32_FILE_ATTRIBUTE_DATA data = {};
     if (!usable(path) || !GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) return 0;
     return (uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
+}
+
+bool touch(const std::wstring& path) {
+    if (!usable(path)) return false;
+    CREATEFILE2_EXTENDED_PARAMETERS params = {};
+    params.dwSize = sizeof(params);
+    params.dwFileAttributes = FILE_ATTRIBUTE_NORMAL;
+    params.dwFileFlags = FILE_FLAG_BACKUP_SEMANTICS;  // (what opens a folder)
+    HANDLE h = CreateFile2(path.c_str(), FILE_WRITE_ATTRIBUTES, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, &params);
+    if (h == INVALID_HANDLE_VALUE) return false;
+    FILETIME now;
+    GetSystemTimeAsFileTime(&now);
+    FILE_BASIC_INFO times = {};  // (Its other times and its attributes 0: left as they are.)
+    times.LastWriteTime.LowPart = now.dwLowDateTime;
+    times.LastWriteTime.HighPart = LONG(now.dwHighDateTime);
+    const DWORD error = SetFileInformationByHandle(h, FileBasicInfo, &times, sizeof(times)) ? 0 : GetLastError();
+    CloseHandle(h);
+    if (error) SetLastError(error);
+    return !error;
 }
 
 bool write(const std::wstring& path, std::string_view data) {
@@ -468,9 +495,49 @@ bool copyFile(const std::wstring& from, const std::wstring& to, DWORD flags, con
 
 bool copy(const std::wstring& from, const std::wstring& to) { return copyFile(from, to, 0, nullptr); }
 
+/*
+ * CreateHardLinkW, which the SDK's headers leave out for an app, though an app container may call it (tried on Windows 11, in one
+ * without capabilities): found by name, so that a Windows without it is one that makes no links. It asks for the right to write
+ * the file's attributes, which Megler has of what its packages keep in the shared folder.
+ */
+bool link(const std::wstring& from, const std::wstring& to) {
+    if (!usable(from) || !usable(to)) return false;
+    using HardLink = BOOL(WINAPI*)(LPCWSTR, LPCWSTR, LPSECURITY_ATTRIBUTES);
+    static const HardLink make = [] {
+        HMODULE kernel = GetModuleHandleW(L"kernelbase.dll");
+        if (!kernel) kernel = GetModuleHandleW(L"kernel32.dll");
+        return kernel ? reinterpret_cast<HardLink>(reinterpret_cast<void*>(GetProcAddress(kernel, "CreateHardLinkW"))) : nullptr;
+    }();
+    DWORD error = gRefuseLinks ? DWORD(gRefuseLinks) : !make ? DWORD(ERROR_PROC_NOT_FOUND) : 0;
+    if (!error) {
+        if (make(to.c_str(), from.c_str(), nullptr)) return true;
+        error = GetLastError();
+    }
+    // (What is the caller's own -- a file that is not there, a name taken -- is no word about this Windows.)
+    if (error != ERROR_FILE_NOT_FOUND && error != ERROR_PATH_NOT_FOUND && error != ERROR_ALREADY_EXISTS && error != ERROR_FILE_EXISTS)
+        sayOnce(gSaidNoLink, format("files: Windows makes no second name (hard link) of %s (error %lu): such files are copied",
+                                    narrow(from).c_str(), error));
+    SetLastError(error);
+    return false;
+}
+
+std::string identity(const std::wstring& path) {
+    HANDLE h = open(path, FILE_READ_ATTRIBUTES, OPEN_EXISTING);
+    if (h == INVALID_HANDLE_VALUE) return std::string();
+    // (Refused by a file system that has none, a memory card's: there no file has a second name either.)
+    FILE_ID_INFO id = {};
+    const bool known = GetFileInformationByHandleEx(h, FileIdInfo, &id, sizeof(id)) != 0;
+    CloseHandle(h);
+    if (!known) return std::string();
+    std::string text = format("%016llx:", (unsigned long long)id.VolumeSerialNumber);
+    for (const BYTE b : id.FileId.Identifier) text += format("%02x", unsigned(b));
+    return text;
+}
+
 namespace testing {
 void refuseCopyFile2(uint32_t error) { gRefuseCopyFile2 = error; }
 void refuseUncachedReads(uint32_t error) { gRefuseUncached = error; }
+void refuseLinks(uint32_t error) { gRefuseLinks = error; }
 } // namespace testing
 
 bool copyWhole(const std::wstring& from, const std::wstring& to, uint64_t& mended, const Progress& progress) {
@@ -490,7 +557,7 @@ bool copyWhole(const std::wstring& from, const std::wstring& to, uint64_t& mende
     return mend(from, to, mended, nullptr, progress);
 }
 
-bool copyFilesWhole(const std::wstring& fromDir, const std::wstring& toDir, const std::wstring& extension, int& copied) {
+bool copyFilesWhole(const std::wstring& fromDir, const std::wstring& toDir, const std::wstring& extension, int& copied, bool links) {
     copied = 0;
     std::vector<std::wstring> names;
     for (const auto& name : list(fromDir, L"*" + extension))
@@ -501,7 +568,14 @@ bool copyFilesWhole(const std::wstring& fromDir, const std::wstring& toDir, cons
         const std::wstring from = fromDir + L"\\" + name, to = toDir + L"\\" + name;
         if (exists(to) && size(to) == size(from)) continue;
         uint64_t mended = 0;
-        if (!copyWhole(from, to + L".part", mended) || !move(to + L".part", to)) {
+        if (links) remove(to + L".part");
+        if (!(links && link(from, to + L".part")) && !copyWhole(from, to + L".part", mended)) {
+            const DWORD error = GetLastError();
+            remove(to + L".part");
+            SetLastError(error);
+            return false;
+        }
+        if (!move(to + L".part", to)) {
             const DWORD error = GetLastError();
             remove(to + L".part");
             SetLastError(error);

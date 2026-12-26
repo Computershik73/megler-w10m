@@ -5,7 +5,7 @@ package android.app;
  * AndroidX's RemoteActionCompat (a notification's or picture-in-picture's actions) and Compose's text toolbar read them back:
  * 75 of 205 apps (stubaudit, 2026-11-23).
  */
-public final class RemoteAction {
+public final class RemoteAction implements android.os.Parcelable {
     private final android.graphics.drawable.Icon mIcon;
     private final CharSequence mTitle, mContentDescription;
     private final PendingIntent mActionIntent;
@@ -22,6 +22,13 @@ public final class RemoteAction {
     public void setEnabled(boolean p0) { mEnabled = p0; }
     public void setShouldShowIcon(boolean p0) { mShouldShowIcon = p0; }
     public boolean shouldShowIcon() { return mShouldShowIcon; }
+    @Override public boolean equals(Object x) {
+        if (this == x) return true;
+        if (!(x instanceof RemoteAction)) return false;
+        final RemoteAction o = (RemoteAction) x;
+        return mEnabled == o.mEnabled && mShouldShowIcon == o.mShouldShowIcon && mIcon.equals(o.mIcon) && mTitle.equals(o.mTitle) && mContentDescription.equals(o.mContentDescription) && mActionIntent.equals(o.mActionIntent);
+    }
+    @Override public int hashCode() { return java.util.Objects.hash(mIcon, mTitle, mContentDescription, mActionIntent, mEnabled, mShouldShowIcon); }
     @Override public RemoteAction clone() {
         RemoteAction a = new RemoteAction(mIcon, mTitle, mContentDescription, mActionIntent);
         a.mEnabled = mEnabled; a.mShouldShowIcon = mShouldShowIcon;

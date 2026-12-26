@@ -23,6 +23,7 @@
 #   libt_basic_packed.so  the other ABIs: the same source with GNU hash only, packed (APS2) and RELR relocations and
 #                      global-dynamic TLS -- the loader's paths libt_basic_arm.so takes on ARM, here on RELA (and x86's REL)
 #   libt_dep.so        needs libt_basic.so: its calls go through a PLT
+#   libt_exec.so       a program (its entry _start, bionic's way) that exec's test runs in a fork's child (t_exec.c)
 #   libt_jni.so        native methods of a class the Dalvik runtime's tests have in DEX
 #   libt_art.so        a protector's view of libart.so, as AppGuard (Ark ReCode's) has it: ART 9's entry points found in
 #                      the file maps names, art::DexFileLoader::OpenCommon hooked inline, enciphered DEX files deciphered
@@ -129,6 +130,8 @@ else
 fi
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both \
   -Wl,-soname,libt_dep.so -o "$(w "$OUT/libt_dep.so")" "$(w "$SRC/t_dep.c")" "-L$(w "$OUT")" -lt_basic "${SYS[@]}"
+# A program for exec's test (t_exec.c): position-independent, its entry _start, as bionic builds an executable.
+"$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both -Wl,-e,_start   -Wl,-soname,libt_exec.so -o "$(w "$OUT/libt_exec.so")" "$(w "$SRC/t_exec.c")" "${SYS[@]}"
 # Native methods for the Dalvik runtime's tests: softfp on armeabi-v7a, as an app's library is.
 "$CLANG" "${COMMON[@]}" ${THUMB[@]+"${THUMB[@]}"} -Wl,--hash-style=both   -Wl,-soname,libt_jni.so -o "$(w "$OUT/libt_jni.so")" "$(w "$SRC/t_jni.c")" "${SYS[@]}"
 # And one that stands in for Aliucord's libaliuhook.so: loaded without its JNI_OnLoad, its natives the runtime's own.

@@ -1,6 +1,12 @@
 // Overlay of core/framework/src/android/graphics/Bitmap.java (tools/build-framework.sh).
 // It differs in meglerTraceRead, the flag trace-readbacks: the methods that bring a bitmap's pixels into the memory
 // (createBitmap of a bitmap, getPixel, getPixels, copyPixelsToBuffer, compress) say who called them for a large one.
+// And in copying its pixels, where they take four bytes each, as they are into a buffer of the Java heap and out of one, as
+// into a direct one: there they went one by one through colours not premultiplied, each time cut to a whole number, so that a
+// picture copied out and in again was darker wherever it is half clear, and a large one took its time.
+// And in keeping the nine-patch a decoded picture is (getNinePatchChunk, getNinePatchInsets) and in the sizes at a density.
+// And in the bitmaps made of others (createBitmap of one, createScaledBitmap, copy, extractAlpha): what they keep of the one they
+// are made of, whether they can be drawn into, and what is refused, in Android's words.
 // Everything else is the original's.
 package android.graphics;
 
@@ -37,6 +43,9 @@ public final class Bitmap implements android.os.Parcelable {
     private boolean mMutable, mRecycled, mHasAlpha = true, mPremultiplied = true;
     private int mDensity = android.util.DisplayMetrics.DENSITY_DEVICE_STABLE;
     private int mGeneration;
+    /* A compiled nine-patch's chunk, as it lies in memory, and what the picture says of its edges (NinePatch.Parts): a decoded picture's own. */
+    private byte[] mNinePatchChunk;
+    private NinePatch.InsetStruct mNinePatchInsets;
     /* The bytes the bitmap was made with, in its config's form: what reconfigure and a decode into it (inBitmap) may use. */
     private long mAllocation;
 
@@ -49,18 +58,10 @@ public final class Bitmap implements android.os.Parcelable {
     /** Changes each time it is drawn into, for caches. */
     public int getGenerationId() { return mGeneration; }
     void meglerTouched() { mGeneration++; }
+    /** Nothing more is drawn into it, as into a picture that was decoded and scaled. */
+    Bitmap meglerFixed() { mMutable = false; return this; }
 
-    public static Bitmap createBitmap(int w, int h, Config c) {
-        if (w <= 0 || h <= 0) throw new IllegalArgumentException("width and height must be > 0");
-        // Megler: Chromium's bitmap of a WebView's software frame, one of the WebView's used again (WebView.meglerAuxBitmap).
-        if (android.webkit.WebView.sMeglerAuxThread == Thread.currentThread()) {
-            Bitmap aux = android.webkit.WebView.meglerAuxBitmap(w, h, c);
-            if (aux != null) return aux;
-        }
-        long n = megler.Gfx.bmNew(w, h);
-        if (n == 0) throw new OutOfMemoryError("Bitmap " + w + "x" + h);
-        return new Bitmap(n, w, h, c, true);
-    }
+    public static Bitmap createBitmap(int w, int h, Config c) { return createBitmap(w, h, c, true); }
     /**
      * A bitmap of what a hardware buffer holds now (android.hardware.HardwareBuffer.meglerCopyTo): immutable, as Android's of a
      * buffer is; null for a buffer closed, or one whose pixels cannot be read. Android's shares the buffer; this one is a copy,
@@ -74,72 +75,216 @@ public final class Bitmap implements android.os.Parcelable {
         b.mMutable = false;
         return b;
     }
-    public static Bitmap createBitmap(int w, int h, Config c, boolean hasAlpha) { Bitmap b = createBitmap(w, h, c); b.mHasAlpha = hasAlpha; return b; }
-    public static Bitmap createBitmap(android.util.DisplayMetrics d, int w, int h, Config c) { return createBitmap(w, h, c); }
-    public static Bitmap createBitmap(int w, int h, Config c, boolean hasAlpha, ColorSpace cs) { return createBitmap(w, h, c, hasAlpha); }
-    public static Bitmap createBitmap(int[] colors, int offset, int stride, int w, int h, Config c) {
-        Bitmap b = createBitmap(w, h, c);
+    public static Bitmap createBitmap(int w, int h, Config c, boolean hasAlpha) { return createBitmap(null, w, h, c, hasAlpha); }
+    public static Bitmap createBitmap(android.util.DisplayMetrics d, int w, int h, Config c) { return createBitmap(d, w, h, c, true); }
+    public static Bitmap createBitmap(int w, int h, Config c, boolean hasAlpha, ColorSpace cs) { return createBitmap(null, w, h, c, hasAlpha, cs); }
+    /**
+     * A new one, to be drawn into. Clear, but black where it can hold no alpha (RGB_565) or is said to have none; of the metrics'
+     * density where they are given; and ARGB_4444, which nothing has been made in since Android 4.4, is ARGB_8888.
+     */
+    public static Bitmap createBitmap(android.util.DisplayMetrics d, int w, int h, Config c, boolean hasAlpha) {
+        if (w <= 0 || h <= 0) throw new IllegalArgumentException("width and height must be > 0");
+        if (c == Config.HARDWARE) throw new IllegalArgumentException("can't create mutable bitmap with Config.HARDWARE");
+        // Megler: Chromium's bitmap of a WebView's software frame, one of the WebView's used again (WebView.meglerAuxBitmap).
+        if (android.webkit.WebView.sMeglerAuxThread == Thread.currentThread() && d == null && hasAlpha) {
+            Bitmap aux = android.webkit.WebView.meglerAuxBitmap(w, h, c);
+            if (aux != null) return aux;
+        }
+        long n = megler.Gfx.bmNew(w, h);
+        if (n == 0) throw new OutOfMemoryError("Bitmap " + w + "x" + h);
+        Bitmap b = new Bitmap(n, w, h, c == Config.ARGB_4444 ? Config.ARGB_8888 : c, true);
+        if (d != null) b.mDensity = d.densityDpi;
+        b.mHasAlpha = hasAlpha;
+        if (b.mConfig == Config.RGB_565 || (!hasAlpha && b.mConfig != Config.ALPHA_8)) megler.Gfx.bmErase(n, 0xFF000000);
+        return b;
+    }
+    public static Bitmap createBitmap(android.util.DisplayMetrics d, int w, int h, Config c, boolean hasAlpha, ColorSpace cs) {
+        if (w > 0 && h > 0 && c != Config.HARDWARE && c != Config.ALPHA_8 && cs == null) throw new IllegalArgumentException("can't create bitmap without a color space");
+        return createBitmap(d, w, h, c, hasAlpha);
+    }
+    public static Bitmap createBitmap(int[] colors, int offset, int stride, int w, int h, Config c) { return createBitmap(null, colors, offset, stride, w, h, c); }
+    public static Bitmap createBitmap(int[] colors, int w, int h, Config c) { return createBitmap(null, colors, 0, w, w, h, c); }
+    public static Bitmap createBitmap(android.util.DisplayMetrics d, int[] colors, int w, int h, Config c) { return createBitmap(d, colors, 0, w, w, h, c); }
+    public static Bitmap createBitmap(android.util.DisplayMetrics d, int[] colors, int offset, int stride, int w, int h, Config c) {
+        checkWidthHeight(w, h);
+        checkArray(offset, stride, w, h, colors);
+        Bitmap b = createBitmap(d, w, h, c == Config.HARDWARE ? Config.ARGB_8888 : c, true);
         b.setPixels(colors, offset, stride, 0, 0, w, h);
+        b.mConfig = c == Config.HARDWARE ? c : b.mConfig;
         b.mMutable = false;
         return b;
     }
-    public static Bitmap createBitmap(int[] colors, int w, int h, Config c) { return createBitmap(colors, 0, w, w, h, c); }
-    public static Bitmap createBitmap(android.util.DisplayMetrics d, int w, int h, Config c, boolean hasAlpha) { return createBitmap(w, h, c, hasAlpha); }
-    public static Bitmap createBitmap(android.util.DisplayMetrics d, int w, int h, Config c, boolean hasAlpha, ColorSpace cs) { return createBitmap(w, h, c, hasAlpha); }
-    public static Bitmap createBitmap(android.util.DisplayMetrics d, int[] colors, int offset, int stride, int w, int h, Config c) { return createBitmap(colors, offset, stride, w, h, c); }
-    public static Bitmap createBitmap(Picture p) { return createBitmap(p, p.getWidth(), p.getHeight(), Config.ARGB_8888); }
+    public static Bitmap createBitmap(Picture p) { return createBitmap(p, p.getWidth(), p.getHeight(), Config.HARDWARE); }
+    /** A picture's drawing in a bitmap nothing more is drawn into, fitted to its size. */
     public static Bitmap createBitmap(Picture p, int w, int h, Config c) {
-        Bitmap b = createBitmap(Math.max(1, w), Math.max(1, h), c == null ? Config.ARGB_8888 : c);
+        if (w <= 0 || h <= 0) throw new IllegalArgumentException("width & height must be > 0");
+        if (c == null) throw new IllegalArgumentException("Config must not be null");
+        p.endRecording();
+        Bitmap b = createBitmap(w, h, c == Config.HARDWARE ? Config.ARGB_8888 : c);
         Canvas cv = new Canvas(b);
         if (p.getWidth() > 0 && p.getHeight() > 0 && (w != p.getWidth() || h != p.getHeight())) cv.scale(w / (float) p.getWidth(), h / (float) p.getHeight());
         p.draw(cv);
         cv.meglerRelease();
+        if (c == Config.HARDWARE) b.mConfig = c;
+        b.mMutable = false;
         return b;
     }
-    public static Bitmap createBitmap(android.util.DisplayMetrics d, int[] colors, int w, int h, Config c) { return createBitmap(colors, w, h, c); }
-    public static Bitmap createBitmap(Bitmap src) { return createBitmap(src, 0, 0, src.mWidth, src.mHeight); }
+
+    // ------------------------------------------------------------------------------------------------------------ made of others
+
+    public static Bitmap createBitmap(Bitmap src) { return createBitmap(src, 0, 0, src.getWidth(), src.getHeight()); }
     public static Bitmap createBitmap(Bitmap src, int x, int y, int w, int h) { return createBitmap(src, x, y, w, h, null, false); }
+    /**
+     * A part of another, through a matrix: one that can be drawn into, of the source's density and alpha -- but the source itself
+     * where nothing is changed of one that cannot be drawn into. A copy that is turned by other than a right angle is ARGB_8888 with
+     * smooth edges; round one of a source without alpha its corners are black, not clear.
+     *
+     * Every copy was one that said it could not be drawn into, had the screen's density and alpha: an app copied it once more to draw
+     * on it, a BitmapDrawable of it had another size than of the source, and Glide kept every photograph it had scaled in its cache
+     * as a PNG (BitmapEncoder asks hasAlpha), several times a JPEG's size and work.
+     */
     public static Bitmap createBitmap(Bitmap src, int x, int y, int w, int h, Matrix m, boolean filter) {
-        if (x < 0 || y < 0 || x + w > src.mWidth || y + h > src.mHeight || w <= 0 || h <= 0) throw new IllegalArgumentException("x + width must be <= bitmap.width()");
+        checkXYSign(x, y);
+        checkWidthHeight(w, h);
+        if (x + w > src.mWidth) throw new IllegalArgumentException("x + width must be <= bitmap.width()");
+        if (y + h > src.mHeight) throw new IllegalArgumentException("y + height must be <= bitmap.height()");
+        if (src.mRecycled) throw new IllegalArgumentException("cannot use a recycled source in createBitmap");
+        boolean plain = m == null || m.isIdentity(), turned = !plain && !m.rectStaysRect();
+        if (plain && !src.mMutable && x == 0 && y == 0 && w == src.mWidth && h == src.mHeight) return src;
         meglerTraceRead(src, "createBitmap");
-        long n = megler.Gfx.bmCopy(src.mNative, x, y, w, h, m == null || m.isIdentity() ? null : m.meglerAffine(), filter);
-        if (n == 0) throw new OutOfMemoryError();
-        float[] wh = { w, h };
+        Config c = src.mConfig;
+        if (c != Config.RGBA_F16 && (turned || (c != Config.RGB_565 && c != Config.ALPHA_8))) c = Config.ARGB_8888;
         int nw = w, nh = h;
-        if (m != null && !m.isIdentity()) { RectF r = new RectF(0, 0, w, h); m.mapRect(r); nw = Math.max(1, Math.round(r.width())); nh = Math.max(1, Math.round(r.height())); }
-        return new Bitmap(n, nw, nh, src.mConfig, false);
-    }
-    public static Bitmap createScaledBitmap(Bitmap src, int dw, int dh, boolean filter) {
-        if (dw == src.mWidth && dh == src.mHeight) return src;
-        Matrix m = new Matrix();
-        m.setScale(dw / (float) src.mWidth, dh / (float) src.mHeight);
-        return createBitmap(src, 0, 0, src.mWidth, src.mHeight, m, filter);
-    }
-    public Bitmap copy(Config c, boolean mutable) {
-        Bitmap b = createBitmap(this, 0, 0, mWidth, mHeight);
-        b.mMutable = mutable; b.mConfig = c == null ? mConfig : c;
+        if (!plain) {
+            RectF r = new RectF(0, 0, w, h);
+            m.mapRect(r);
+            // (At least a pixel, where Android refuses.)
+            nw = Math.max(1, Math.round(r.width()));
+            nh = Math.max(1, Math.round(r.height()));
+        }
+        long n = megler.Gfx.bmCopy(src.mNative, x, y, w, h, plain ? null : m.meglerAffine(), filter);
+        if (n == 0) throw new OutOfMemoryError("Bitmap " + nw + "x" + nh);
+        Bitmap b = new Bitmap(n, nw, nh, c, true);
+        b.mDensity = src.mDensity;
+        b.mHasAlpha = src.hasAlpha();
+        b.mPremultiplied = src.mPremultiplied;
+        if (turned && !b.mHasAlpha) megler.Gfx.bmOpaque(n);
+        // (A copy of one that only the graphics processor holds is one too, on Android.)
+        if (src.mConfig == Config.HARDWARE) { b.mConfig = Config.HARDWARE; b.mMutable = false; }
         return b;
     }
-    public Bitmap extractAlpha() { return copy(Config.ALPHA_8, true); }
-    public Bitmap extractAlpha(Paint p, int[] offset) { if (offset != null) { offset[0] = offset[1] = 0; } return extractAlpha(); }
+    /** Another size: the source itself only where that is its own size and it cannot be drawn into (createBitmap). */
+    public static Bitmap createScaledBitmap(Bitmap src, int dw, int dh, boolean filter) {
+        Matrix m = new Matrix();
+        int w = src.getWidth(), h = src.getHeight();
+        if (w != dw || h != dh) m.setScale(dw / (float) w, dh / (float) h);
+        return createBitmap(src, 0, 0, w, h, m, filter);
+    }
+    /** The same pixels in another bitmap of this config, of this one's density; over black where the config holds no alpha. */
+    public Bitmap copy(Config c, boolean mutable) {
+        if (mRecycled) throw new IllegalStateException("Can't copy a recycled bitmap");
+        if (c == Config.HARDWARE && mutable) throw new IllegalArgumentException("Hardware bitmaps are always immutable");
+        if (c == null) c = mConfig;
+        meglerTraceRead(this, "copy");
+        long n = megler.Gfx.bmCopy(mNative, 0, 0, mWidth, mHeight, null, false);
+        if (n == 0) throw new OutOfMemoryError("Bitmap " + mWidth + "x" + mHeight);
+        Bitmap b = new Bitmap(n, mWidth, mHeight, c, mutable);
+        b.mDensity = mDensity;
+        b.mHasAlpha = hasAlpha();
+        b.mPremultiplied = mPremultiplied;
+        if (c == Config.RGB_565 && hasAlpha()) megler.Gfx.bmOpaque(n);
+        return b;
+    }
+    public Bitmap extractAlpha() { return extractAlpha(null, null); }
+    /**
+     * The alpha alone, in an ALPHA_8 bitmap of this one's density, blurred by the paint's BlurMaskFilter where it has one: larger
+     * then by what the blur spreads to each side, and `offset` says where its corner lies from this one's (a shadow or a glow is
+     * drawn so: launchers' icons, stickers).
+     */
+    public Bitmap extractAlpha(Paint p, int[] offset) {
+        if (mRecycled) throw new IllegalStateException("Can't extractAlpha on a recycled bitmap");
+        MaskFilter by = p == null ? null : p.getMaskFilter();
+        MeglerMaskBlur blur = by instanceof BlurMaskFilter ? MeglerMaskBlur.of((BlurMaskFilter) by) : null;
+        int[] px = new int[mWidth * mHeight];
+        megler.Gfx.bmPixels(mNative, px, 0, mWidth, 0, 0, mWidth, mHeight, false);
+        boolean opaque = !hasAlpha();
+        int w = mWidth, h = mHeight, grown = 0;
+        if (blur != null) {
+            byte[] alpha = new byte[px.length];
+            for (int i = 0; i < px.length; i++) alpha[i] = (byte) (opaque ? 255 : px[i] >>> 24);
+            alpha = blur.blur(alpha, w, h);
+            grown = blur.border;
+            w += 2 * grown;
+            h += 2 * grown;
+            px = new int[alpha.length];
+            for (int i = 0; i < px.length; i++) px[i] = alpha[i] << 24;
+        } else {
+            for (int i = 0; i < px.length; i++) px[i] = opaque ? 0xFF000000 : px[i] & 0xFF000000;
+        }
+        Bitmap b = createBitmap(w, h, Config.ALPHA_8);
+        megler.Gfx.bmPixels(b.mNative, px, 0, w, 0, 0, w, h, true);
+        b.mDensity = mDensity;
+        if (offset != null) offset[0] = offset[1] = -grown;
+        return b;
+    }
+
+    // ------------------------------------------------------------------------------------------------------------ what is refused, in Android's words
+
+    private static void checkXYSign(int x, int y) {
+        if (x < 0) throw new IllegalArgumentException("x must be >= 0");
+        if (y < 0) throw new IllegalArgumentException("y must be >= 0");
+    }
+    private static void checkWidthHeight(int w, int h) {
+        if (w <= 0) throw new IllegalArgumentException("width must be > 0");
+        if (h <= 0) throw new IllegalArgumentException("height must be > 0");
+    }
+    private static void checkArray(int offset, int stride, int w, int h, int[] px) {
+        if (Math.abs(stride) < w) throw new IllegalArgumentException("abs(stride) must be >= width");
+        int last = offset + (h - 1) * stride;
+        if (offset < 0 || offset + w > px.length || last < 0 || last + w > px.length) throw new ArrayIndexOutOfBoundsException();
+    }
+    /* A call that reads or writes single pixels: not of a recycled bitmap, nor of one the graphics processor alone holds. */
+    private void checkPixels(String call) {
+        if (mRecycled) throw new IllegalStateException("Can't call " + call + "() on a recycled bitmap");
+        if (mConfig == Config.HARDWARE) throw new IllegalStateException("unable to " + call + "(), pixel access is not supported on Config#HARDWARE bitmaps");
+    }
+    private void checkPixel(int x, int y) {
+        checkXYSign(x, y);
+        if (x >= mWidth) throw new IllegalArgumentException("x must be < bitmap.width()");
+        if (y >= mHeight) throw new IllegalArgumentException("y must be < bitmap.height()");
+    }
+    private void checkPart(int x, int y, int w, int h, int offset, int stride, int[] px) {
+        checkXYSign(x, y);
+        if (w < 0) throw new IllegalArgumentException("width must be >= 0");
+        if (h < 0) throw new IllegalArgumentException("height must be >= 0");
+        if (x + w > mWidth) throw new IllegalArgumentException("x + width must be <= bitmap.width()");
+        if (y + h > mHeight) throw new IllegalArgumentException("y + height must be <= bitmap.height()");
+        checkArray(offset, stride, w, h, px);
+    }
 
     public final int getWidth() { return mWidth; }
     public final int getHeight() { return mHeight; }
     public final Config getConfig() { return mConfig; }
     public final boolean isMutable() { return mMutable; }
     public final boolean isRecycled() { return mRecycled; }
-    public final boolean hasAlpha() { return mHasAlpha; }
+    public final boolean hasAlpha() { return mHasAlpha && mConfig != Config.RGB_565; }
     public void setHasAlpha(boolean b) { mHasAlpha = b; }
-    public final boolean hasMipMap() { return false; }
-    public final void setHasMipMap(boolean b) {}
-    public final boolean isPremultiplied() { return mPremultiplied; }
+    /* (What was asked for; pictures are drawn smaller without smaller copies of them here.) */
+    private boolean mHasMipMap;
+    public final boolean hasMipMap() { return mHasMipMap; }
+    public final void setHasMipMap(boolean b) {
+        if (mRecycled) throw new IllegalStateException("setHasMipMap called on a recycled bitmap");
+        mHasMipMap = b;
+    }
+    public final boolean isPremultiplied() { return mPremultiplied && hasAlpha(); }
     public final void setPremultiplied(boolean b) { mPremultiplied = b; }
     public int getDensity() { return mDensity; }
     public void setDensity(int d) { mDensity = d; }
-    public int getScaledWidth(int density) { return mDensity == 0 || density == 0 ? mWidth : (mWidth * density + mDensity / 2) / mDensity; }
-    public int getScaledHeight(int density) { return mDensity == 0 || density == 0 ? mHeight : (mHeight * density + mDensity / 2) / mDensity; }
-    public int getScaledWidth(Canvas c) { return mWidth; }
-    public int getScaledHeight(Canvas c) { return mHeight; }
+    public static int scaleFromDensity(int size, int from, int to) { return from == 0 || to == 0 || from == to ? size : (size * to + (from >> 1)) / from; }
+    public int getScaledWidth(int density) { return scaleFromDensity(mWidth, mDensity, density); }
+    public int getScaledHeight(int density) { return scaleFromDensity(mHeight, mDensity, density); }
+    public int getScaledWidth(Canvas c) { return getScaledWidth(c.getDensity()); }
+    public int getScaledHeight(Canvas c) { return getScaledHeight(c.getDensity()); }
     public int getScaledWidth(android.util.DisplayMetrics m) { return getScaledWidth(m.densityDpi); }
     public int getScaledHeight(android.util.DisplayMetrics m) { return getScaledHeight(m.densityDpi); }
     /** Bytes a pixel in the config's form. */
@@ -163,6 +308,7 @@ public final class Bitmap implements android.os.Parcelable {
         if (w <= 0 || h <= 0) throw new IllegalArgumentException("width and height must be > 0");
         if (!mMutable) throw new IllegalStateException("only mutable bitmaps may be reconfigured");
         if (c == null) c = mConfig;
+        if (c == Config.ARGB_4444) c = Config.ARGB_8888;
         if ((long) w * h * pixelBytes(c) > getAllocationByteCount()) throw new IllegalArgumentException("Bitmap not large enough to support new configuration");
         if (w != mWidth || h != mHeight) {
             long n = megler.Gfx.bmNew(w, h);
@@ -195,24 +341,98 @@ public final class Bitmap implements android.os.Parcelable {
         meglerReplace(n, from.mWidth, from.mHeight, from.mConfig);
         mHasAlpha = from.mHasAlpha;
         mDensity = from.mDensity;
+        meglerNinePatch(from.mNinePatchChunk, from.mNinePatchInsets);
     }
     public void setConfig(Config c) { reconfigure(mWidth, mHeight, c); }
     public void setWidth(int w) { reconfigure(w, mHeight, mConfig); }
     public void setHeight(int h) { reconfigure(mWidth, h, mConfig); }
     public void prepareToDraw() {}
-    public boolean sameAs(Bitmap o) { if (o == null || o.mWidth != mWidth || o.mHeight != mHeight) return false; int[] a = new int[mWidth * mHeight], b = new int[a.length]; getPixels(a, 0, mWidth, 0, 0, mWidth, mHeight); o.getPixels(b, 0, mWidth, 0, 0, mWidth, mHeight); return java.util.Arrays.equals(a, b); }
+    /** The same size, config and pixels, as far as the config holds them. Rows are compared a few at a time. */
+    public boolean sameAs(Bitmap o) {
+        if (mRecycled) throw new IllegalStateException("Can't call sameAs on a recycled bitmap!");
+        if (this == o) return true;
+        if (o == null) return false;
+        if (o.mRecycled) throw new IllegalArgumentException("Can't compare to a recycled bitmap!");
+        if (o.mWidth != mWidth || o.mHeight != mHeight || o.mConfig != mConfig) return false;
+        final int held = mConfig == Config.ALPHA_8 ? 0xFF000000 : mConfig == Config.RGB_565 ? 0x00F8FCF8 : mConfig == Config.ARGB_4444 ? 0xF0F0F0F0 : 0xFFFFFFFF;
+        final int rows = Math.max(1, Math.min(mHeight, 16384 / mWidth));
+        int[] a = new int[mWidth * rows], b = new int[a.length];
+        for (int y = 0; y < mHeight; y += rows) {
+            int h = Math.min(rows, mHeight - y);
+            megler.Gfx.bmPixels(mNative, a, 0, mWidth, 0, y, mWidth, h, false);
+            megler.Gfx.bmPixels(o.mNative, b, 0, mWidth, 0, y, mWidth, h, false);
+            for (int i = 0; i < h * mWidth; i++) if (((a[i] ^ b[i]) & held) != 0) return false;
+        }
+        return true;
+    }
 
-    public void recycle() { if (!mRecycled && mNative != 0) { megler.Gfx.bmFree(mNative); mNative = 0; mRecycled = true; } }
+    public void recycle() { if (!mRecycled && mNative != 0) { megler.Gfx.bmFree(mNative); mNative = 0; mRecycled = true; mNinePatchChunk = null; } }
     @Override protected void finalize() throws Throwable { recycle(); super.finalize(); }
 
-    public void eraseColor(int c) { megler.Gfx.bmErase(mNative, c); mGeneration++; }
+    public void eraseColor(int c) {
+        if (mRecycled) throw new IllegalStateException("Can't erase a recycled bitmap");
+        if (!mMutable) throw new IllegalStateException("cannot erase immutable bitmaps");
+        if (mConfig == Config.RGB_565) c = overBlack(c);
+        megler.Gfx.bmErase(mNative, c);
+        mGeneration++;
+    }
     public void eraseColor(long c) { eraseColor(Color.toArgb(c)); }
-    public int getPixel(int x, int y) { meglerTraceRead(this, "getPixel"); return megler.Gfx.bmGetPixel(mNative, x, y); }
-    public void setPixel(int x, int y, int c) { megler.Gfx.bmSetPixel(mNative, x, y, c); mGeneration++; }
-    public void getPixels(int[] px, int offset, int stride, int x, int y, int w, int h) { meglerTraceRead(this, "getPixels"); if (w > 0 && h > 0) megler.Gfx.bmPixels(mNative, px, offset, stride, x, y, w, h, false); }
-    public void setPixels(int[] px, int offset, int stride, int x, int y, int w, int h) { if (w > 0 && h > 0) megler.Gfx.bmPixels(mNative, px, offset, stride, x, y, w, h, true); mGeneration++; }
+    /* A colour as RGB_565 takes it to be erased with: put over black. */
+    private static int overBlack(int c) {
+        int a = c >>> 24;
+        return a == 255 ? c : 0xFF000000 | ((c >> 16 & 255) * a + 127) / 255 << 16 | ((c >> 8 & 255) * a + 127) / 255 << 8 | ((c & 255) * a + 127) / 255;
+    }
+    public int getPixel(int x, int y) {
+        checkPixels("getPixel");
+        checkPixel(x, y);
+        meglerTraceRead(this, "getPixel");
+        final int c = megler.Gfx.bmGetPixel(mNative, x, y);
+        return mConfig == Config.ALPHA_8 ? c & 0xFF000000 : c;       // (of alpha alone: black)
+    }
+    public Color getColor(int x, int y) { return Color.valueOf(getPixel(x, y)); }
+    public void setPixel(int x, int y, int c) {
+        if (mRecycled) throw new IllegalStateException("Can't call setPixel() on a recycled bitmap");
+        if (!mMutable) throw new IllegalStateException();
+        checkPixel(x, y);
+        megler.Gfx.bmSetPixel(mNative, x, y, mConfig == Config.RGB_565 ? c | 0xFF000000 : c);
+        mGeneration++;
+    }
+    public void getPixels(int[] px, int offset, int stride, int x, int y, int w, int h) {
+        checkPixels("getPixels");
+        if (w == 0 || h == 0) return;
+        checkPart(x, y, w, h, offset, stride, px);
+        meglerPixels(px, offset, stride, x, y, w, h);
+        if (mConfig == Config.ALPHA_8) for (int r = 0; r < h; r++) for (int k = offset + r * stride, end = k + w; k < end; k++) px[k] &= 0xFF000000;
+    }
+    /** Megler: the pixels of a bitmap of any config, one the graphics processor alone holds on Android too. */
+    public void meglerPixels(int[] px, int offset, int stride, int x, int y, int w, int h) {
+        meglerTraceRead(this, "getPixels");
+        megler.Gfx.bmPixels(mNative, px, offset, stride, x, y, w, h, false);
+    }
+    public void setPixels(int[] px, int offset, int stride, int x, int y, int w, int h) {
+        if (mRecycled) throw new IllegalStateException("Can't call setPixels() on a recycled bitmap");
+        if (!mMutable) throw new IllegalStateException();
+        if (w == 0 || h == 0) return;
+        checkPart(x, y, w, h, offset, stride, px);
+        if (mConfig == Config.RGB_565 && !opaque(px, offset, stride, w, h)) {
+            // (No alpha is kept, and the colours are, as they are given.)
+            int[] own = new int[w * h];
+            for (int r = 0; r < h; r++) for (int k = 0; k < w; k++) own[r * w + k] = px[offset + r * stride + k] | 0xFF000000;
+            px = own;
+            offset = 0;
+            stride = w;
+        }
+        megler.Gfx.bmPixels(mNative, px, offset, stride, x, y, w, h, true);
+        mGeneration++;
+    }
+    private static boolean opaque(int[] px, int offset, int stride, int w, int h) {
+        for (int r = 0; r < h; r++) for (int k = offset + r * stride, end = k + w; k < end; k++) if (px[k] >>> 24 != 255) return false;
+        return true;
+    }
     private static java.lang.reflect.Field sAddress;
     /** A direct buffer's memory, for copying pixels straight into it (0 when it is not a direct one). */
+    /** Where a direct buffer's memory is, 0 of another: for the framework's own natives (android.renderscript's cells). */
+    public static long meglerBufferAddress(java.nio.Buffer b) { return meglerAddress(b); }
     static long meglerAddress(java.nio.Buffer b) {
         if (!b.isDirect()) return 0;
         try { if (sAddress == null) { sAddress = java.nio.Buffer.class.getDeclaredField("address"); sAddress.setAccessible(true); } return sAddress.getLong(b); } catch (Exception e) { return 0; }
@@ -222,6 +442,11 @@ public final class Bitmap implements android.os.Parcelable {
     /** The pixels from R, G, B, A at addr; `opaque`: as if each alpha were 255 (an opaque TextureView's producer). */
     public void meglerSetRgba(long addr, boolean opaque) {
         if (addr != 0) { megler.Gfx.bmRaw(mNative, addr, true); if (opaque) megler.Gfx.bmOpaque(mNative); mGeneration++; }
+    }
+    /** The pixels from a direct buffer at its position, as meglerCopyRgba gives them. */
+    public void meglerSetRgba(java.nio.ByteBuffer src) {
+        if (!src.isDirect() || src.remaining() < mWidth * mHeight * 4) throw new IllegalArgumentException("not the pixels of a " + mWidth + "x" + mHeight + " bitmap");
+        meglerSetRgba(meglerAddress(src) + src.position());
     }
     /** Megler: the raw (premultiplied RGBA, top row first) pixels into a buffer at its position. */
     public void meglerCopyRgba(java.nio.ByteBuffer dst) {
@@ -255,9 +480,16 @@ public final class Bitmap implements android.os.Parcelable {
     }
     /** The pixels in the config's form, as copyPixelsToBuffer gives them: premultiplied RGBA, alpha alone, or 565 / 4444 in the machine's order. */
     private byte[] meglerBytes() {
+        int k = meglerPixelBytes();
+        if (k == 4) {
+            java.nio.ByteBuffer raw = java.nio.ByteBuffer.allocateDirect(mWidth * mHeight * 4);
+            megler.Gfx.bmRaw(mNative, meglerAddress(raw), false);
+            byte[] out = new byte[raw.capacity()];
+            raw.get(out);
+            return out;
+        }
         int[] px = new int[mWidth * mHeight];
         getPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
-        int k = meglerPixelBytes();
         byte[] out = new byte[px.length * k];
         Config c = getConfig();
         boolean little = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN;
@@ -269,11 +501,6 @@ public final class Bitmap implements android.os.Parcelable {
                 int v = c == Config.RGB_565 ? (r >> 3) << 11 | (g >> 2) << 5 | b >> 3 : (r >> 4) << 12 | (g >> 4) << 8 | (b >> 4) << 4 | a >> 4;
                 out[2 * i] = (byte) (little ? v : v >> 8);
                 out[2 * i + 1] = (byte) (little ? v >> 8 : v);
-            } else {
-                out[4 * i] = (byte) r;
-                out[4 * i + 1] = (byte) g;
-                out[4 * i + 2] = (byte) b;
-                out[4 * i + 3] = (byte) a;
             }
         }
         return out;
@@ -301,22 +528,30 @@ public final class Bitmap implements android.os.Parcelable {
             java.nio.ByteBuffer.wrap(in).order(java.nio.ByteOrder.nativeOrder()).asIntBuffer().put(v);
         } else return;
         int k = meglerPixelBytes();
+        if (k == 4) {
+            java.nio.ByteBuffer raw = java.nio.ByteBuffer.allocateDirect(n);
+            raw.put(in);
+            megler.Gfx.bmRaw(mNative, meglerAddress(raw), true);
+            mGeneration++;
+            return;
+        }
         Config c = getConfig();
         boolean little = java.nio.ByteOrder.nativeOrder() == java.nio.ByteOrder.LITTLE_ENDIAN;
         int[] px = new int[mWidth * mHeight];
         for (int i = 0; i < px.length; i++) {
             int r, g, b, a;
             if (k == 1) { a = in[i] & 255; r = g = b = 0; }
-            else if (k == 2) {
+            else {
                 int lo = in[2 * i] & 255, hi = in[2 * i + 1] & 255, v = little ? hi << 8 | lo : lo << 8 | hi;
                 if (c == Config.RGB_565) { r = (v >> 11) * 255 / 31; g = ((v >> 5) & 63) * 255 / 63; b = (v & 31) * 255 / 31; a = 255; }
                 else { r = (v >> 12) * 17; g = ((v >> 8) & 15) * 17; b = ((v >> 4) & 15) * 17; a = (v & 15) * 17; }
-            } else { r = in[4 * i] & 255; g = in[4 * i + 1] & 255; b = in[4 * i + 2] & 255; a = in[4 * i + 3] & 255; }
+            }
             // (premultiplied in the buffer; a pixel here is not)
             if (a != 0 && a != 255) { r = Math.min(255, r * 255 / a); g = Math.min(255, g * 255 / a); b = Math.min(255, b * 255 / a); }
             px[i] = a << 24 | r << 16 | g << 8 | b;
         }
-        setPixels(px, 0, mWidth, 0, 0, mWidth, mHeight);
+        megler.Gfx.bmPixels(mNative, px, 0, mWidth, 0, 0, mWidth, mHeight, true);
+        mGeneration++;
     }
     public boolean compress(CompressFormat fmt, int quality, java.io.OutputStream out) {
         meglerTraceRead(this, "compress");
@@ -324,7 +559,15 @@ public final class Bitmap implements android.os.Parcelable {
         if (d == null) return false;
         try { out.write(d); return true; } catch (java.io.IOException e) { return false; }
     }
-    public byte[] getNinePatchChunk() { return null; }
+    /*
+     * The nine-patch a decoded picture is (BitmapFactory), as Android's: apps make a NinePatchDrawable of a downloaded or an own picture with it, and
+     * Chrome gives its native code the parts of its toolbar's and shadows' pictures by it. It was null for every picture.
+     */
+    public byte[] getNinePatchChunk() { return mNinePatchChunk; }
+    public void setNinePatchChunk(byte[] chunk) { mNinePatchChunk = chunk; }
+    public NinePatch.InsetStruct getNinePatchInsets() { return mNinePatchInsets; }
+    public void getOpticalInsets(Rect out) { if (mNinePatchInsets == null) out.setEmpty(); else out.set(mNinePatchInsets.opticalRect); }
+    void meglerNinePatch(byte[] chunk, NinePatch.InsetStruct insets) { mNinePatchChunk = chunk; mNinePatchInsets = insets; }
     public Bitmap asShared() { return this; }
     public int describeContents() { return 0; }
     /*
@@ -355,15 +598,11 @@ public final class Bitmap implements android.os.Parcelable {
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     public static void dumpAll(android.util.proto.ProtoOutputStream p0, java.lang.String p1) {}
     public static void dumpAll(java.lang.String p0) {}
-    public static int scaleFromDensity(int p0, int p1, int p2) { return 0; }
     public static void setDefaultDensity(int p0) {}
     public android.graphics.Bitmap createAshmemBitmap() { return this; }
-    public android.graphics.Color getColor(int p0, int p1) { return null; }
     public android.graphics.Gainmap getGainmap() { return (android.graphics.Gainmap) megler.Fill.get(meglerFill, "Gainmap"); }
     public android.hardware.HardwareBuffer getHardwareBuffer() { return null; }
     public long getNativeInstance() { return 0L; }
-    public android.graphics.NinePatch.InsetStruct getNinePatchInsets() { return null; }
-    public void getOpticalInsets(android.graphics.Rect p0) {}
     public android.os.SharedMemory getSharedMemory() { return null; }
     public boolean hasGainmap() { return false; }
     public void setColorSpace(android.graphics.ColorSpace p0) {}

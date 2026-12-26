@@ -3,12 +3,11 @@
 // Android's): a PropertyValuesHolder with a converter sets its property by a setter of the target type.
 package android.animation;
 
-@SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
-public abstract class TypeConverter {
-    private final java.lang.Class mFromClass, mToClass;
-    public TypeConverter(java.lang.Class p0, java.lang.Class p1) { mFromClass = p0; mToClass = p1; }
-    public abstract java.lang.Object convert(java.lang.Object p0);
-    java.lang.Class getSourceType() { return mFromClass; }
-    java.lang.Class getTargetType() { return mToClass; }
-    TypeConverter() { this((java.lang.Class) null, (java.lang.Class) null); }
+public abstract class TypeConverter<T, V> {
+    private final Class<T> mFromClass;
+    private final Class<V> mToClass;
+    public TypeConverter(Class<T> from, Class<V> to) { mFromClass = from; mToClass = to; }
+    public abstract V convert(T value);
+    Class<T> getSourceType() { return mFromClass; }
+    Class<V> getTargetType() { return mToClass; }
 }

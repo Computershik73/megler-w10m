@@ -3,6 +3,7 @@
 #
 #   tools/build-desktop.sh x64|arm64|x86 tests [--no-run] [-- arguments for mg_tests]
 #   tools/build-desktop.sh x64|arm64|x86 app
+#   tools/build-desktop.sh x64|arm64|x86 core
 #
 #   tests   the core's ELF with the tests in it (build/desktop-<arch>/megler-core.so) and the test program that loads it
 #           (build/desktop-<arch>/mg_tests.exe); then, on a machine of that processor, runs it as tools/build-tests.sh
@@ -12,6 +13,7 @@
 #   app     what tools/build-appx.sh links Megler.exe of for that processor: the core's ELF as the package carries it
 #           (build/desktop-<arch>/app/megler-core.so: the tests the Self-test runs, no test program's main) and Megler.exe's
 #           half of the core compiled for an app container (build/desktop-<arch>/app/coff/*.obj).
+#   core    the same packaged ELF as app, for building the ARM64 guest without a Windows shell.
 #
 # The core is compiled by clang for Android's ABI of the processor (--target=x86_64-linux-android29 and so on) against
 # the bionic headers of the NDK's sysroot, into an ELF shared object with ld.lld; Megler.exe's half -- the host layer, the
@@ -23,6 +25,8 @@
 #   MEGLER_LLVM   LLVM's bin: clang, clang-cl, ld.lld, lld-link, llvm-nm (C:\Program Files\LLVM\bin)
 #   MEGLER_VC     the MSVC toolset whose libraries Megler.exe links (the newest under VS 2022)
 #   MEGLER_JOBS   compilers at once (12)
+#   MEGLER_INTEGRITY_TOOLS  1: the core with the integrity tools' half (megler_set_integrity_profile), as tools/build-appx.sh
+#                 builds the shell that calls it with the flag; unset (or 0): without
 set -euo pipefail
 
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
@@ -43,9 +47,9 @@ case "$ARCH" in
   x64) TRIPLE=x86_64-linux-android29; RT=x86_64; WIN=x86_64-pc-windows-msvc; VCARCH=x64; MACHINE=X64 ;;
   arm64) TRIPLE=aarch64-linux-android29; RT=aarch64; WIN=aarch64-pc-windows-msvc; VCARCH=arm64; MACHINE=ARM64 ;;
   x86) TRIPLE=i686-linux-android29; RT=i686; WIN=i686-pc-windows-msvc; VCARCH=x86; MACHINE=X86 ;;
-  *) echo "usage: tools/build-desktop.sh x64|arm64|x86 tests [--no-run]" >&2; exit 2 ;;
+  *) echo "usage: tools/build-desktop.sh x64|arm64|x86 tests|app|core" >&2; exit 2 ;;
 esac
-case "$WHAT" in tests|app) ;; *) echo "tests or app, not $WHAT" >&2; exit 2 ;; esac
+case "$WHAT" in tests|app|core) ;; *) echo "tests, app or core, not $WHAT" >&2; exit 2 ;; esac
 
 NDK="${MEGLER_NDK:-/c/Users/User/Documents/android-ndk-r21e}"
 LLVM="${MEGLER_LLVM:-/c/Program Files/LLVM/bin}"
@@ -57,6 +61,11 @@ BUILTINS="$(ls "$NDK"/toolchains/llvm/prebuilt/windows-x86_64/lib64/clang/*/lib/
 [ -x "$LLVM/clang.exe" ] || { echo "no clang in $LLVM (set MEGLER_LLVM)" >&2; exit 1; }
 
 OUT="$ROOT/build/desktop-$ARCH"
+# (The Xbox's package, MEGLER_APPX_XBOX=1 from tools/build-appx.sh --xbox: a core of its own, the Xbox's presentation
+# compiled in (MG_APPX_XBOX, core/include/megler_graphics_config.h), in a folder of its own, so that the desktop's
+# packages never take it nor the Xbox's theirs.)
+XBOX_BUILD="${MEGLER_APPX_XBOX:-0}"
+[ "$XBOX_BUILD" = 1 ] && OUT="$ROOT/build/desktop-xbox-$ARCH"
 mkdir -p "$OUT/elf" "$OUT/coff" "$OUT/app/coff"
 cd "$ROOT"
 # (clang.exe is handed the ELF's paths as msys writes them, /c/...: tools/build-appx.sh, which calls this, has turned
@@ -71,11 +80,18 @@ OPT=()
 [ -f build/webp/src/dec/webp_dec.c ] && OPT+=(-DMG_HAVE_WEBP=1 -Ibuild/webp)
 ELF_FLAGS=(--target=$TRIPLE "--sysroot=$SYSROOT" -std=gnu11 -O2 -g -fPIC -fvisibility=hidden -femulated-tls
   -fno-stack-protector -fstack-clash-protection -fno-omit-frame-pointer -ffunction-sections -fdata-sections
-  -D_GNU_SOURCE -DMG_CORE_ELF=1 -Icore/third_party/zlib -Icore/third_party/libxaac "${OPT[@]}"
+  -D_GNU_SOURCE -DMG_CORE_ELF=1 -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx "${OPT[@]}"
   -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Werror=incompatible-function-pointer-types
   -Werror=implicit-function-declaration -Werror=int-conversion)
 # (ARM64: x18 is Windows' own, the thread's TEB, and the core's code must never touch it; Android's code does not either.)
 [ "$ARCH" = arm64 ] && ELF_FLAGS+=(-ffixed-x18)
+[ "$XBOX_BUILD" = 1 ] && ELF_FLAGS+=(-DMG_APPX_XBOX=1)
+# (The integrity tools, docs/DROIDGUARD-PROGRESS.md: only when asked for. A change of the flags compiles the ELF again.)
+case "${MEGLER_INTEGRITY_TOOLS:-}" in
+  0|"") ;;
+  1) ELF_FLAGS+=(-DMEGLER_INTEGRITY_TOOLS=1) ;;
+  *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
+esac
 # (x86: Windows' callers leave the stack at 4 bytes; what Windows calls realigns it (MG_HOSTCB, MEGLER_API).)
 mapfile -t SRCS < <(find core/src core/tests -maxdepth 3 -name '*.c' ! -path 'core/tests/guest/*' ! -path 'core/src/host/*' ! -path 'core/src/appx/*' | sort)
 mapfile -t ZSRCS < <(find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)
@@ -112,7 +128,7 @@ done
 CORE="$OUT/megler-core.so"
 GLUE="$OUT/coff/core_glue.c"
 ELF_OBJS=("$OUT/elf/"*.o)
-if [ "$WHAT" = app ]; then
+if [ "$WHAT" != tests ]; then
   CORE="$OUT/app/megler-core.so"
   GLUE="$OUT/app/coff/core_glue.c"
   ELF_OBJS=()
@@ -125,6 +141,8 @@ for o in "${ELF_OBJS[@]}"; do printf '"%s"\n' "$(cygpath -m "$o")"; done > "$COR
   --hash-style=both -z max-page-size=4096 -z separate-loadable-segments --pack-dyn-relocs=none -z now -z relro \
   --exclude-libs=ALL --gc-sections --build-id=sha1
 echo "built $CORE ($(stat -c %s "$CORE") bytes)"
+
+[ "$WHAT" != core ] || exit 0
 
 # MARK: Megler.exe's half
 
@@ -145,32 +163,31 @@ export MSYS2_ARG_CONV_EXCL="*"
 # (mg_kmt_trace.c: the graphics kernel's trace is the phone's alone; on a desktop it is the stub that says so, which
 # mg_egl.c's flag kmt-trace calls: without it the desktop packages did not link once that flag came, 989b31c0. And
 # mg_kmt_probe.c, the flag mesa-probe's, which Windows 10 Mobile's ARM64 package runs on the phone's Adreno; and
-# mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls.)
-HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_common.c core/src/host/win32/mg_core_loader.c
+# mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls; and mg_host_fork_win32.c, fork's copy of the process.)
+HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_fork_win32.c core/src/host/mg_host_common.c core/src/host/mg_host_frame.c core/src/host/win32/mg_core_loader.c
            core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c
-           core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "$GLUE")
+           core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "${GLUE#"$ROOT/"}")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)
 for s in core/src/appx/*.c; do HOST_SRCS+=("$s"); done
 COFF_FLAGS=(--target=$WIN /nologo /c /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_ELF_HOST=1
             /Icore/src /Icore/third_party/zlib -Wno-microsoft-anon-tag -Wno-unused-parameter)
 COFF_OUT="$OUT/coff"
+COFF_EDGE=0
 if [ "$WHAT" = app ]; then
   # As the phone's package compiles the core: for an app container, whose headers show what an app may call.
   COFF_FLAGS+=(/DWINAPI_FAMILY=WINAPI_FAMILY_APP /DWIN32 /D_WIN32 /DUNICODE /D_UNICODE /DNOMINMAX /DWIN32_LEAN_AND_MEAN /DNDEBUG /Z7)
   COFF_OUT="$OUT/app/coff"
+  if [ "$XBOX_BUILD" = 1 ]; then COFF_FLAGS+=(/DMG_APPX_XBOX=1); fi
+  # (Microsoft Edge's identity for the apps' own packages made on the console, core/src/appx/mg_appx_manifest.c: only
+  # when asked for, tools/build-appx.sh's MEGLER_XBOX_EDGE_IDENTITY=1, docs/XBOX.md.)
+  if [ "$XBOX_BUILD" = 1 ] && [ "${MEGLER_XBOX_EDGE_IDENTITY:-0}" = 1 ]; then COFF_EDGE=1; fi
 fi
-rm -f "$COFF_OUT/"*.obj
+coff_win="$(w "$COFF_OUT")"
+python tools/build-coff.py "$(w "$LLVM/clang-cl.exe")" "$coff_win" "${MEGLER_COFF_CLEAN:-0}" "$COFF_EDGE" \
+  "${COFF_FLAGS[@]}" -- "${HOST_SRCS[@]}" "${ZSRCS[@]}"
+if [ "$WHAT" = app ]; then exit 0; fi
 objs=()
-for s in "${HOST_SRCS[@]}" "${ZSRCS[@]}"; do
-  case "$s" in /*) src="$s" ;; *) src="$ROOT/$s" ;; esac
-  obj="$COFF_OUT/$(basename "$(dirname "$s")")_$(basename "${s%.c}").obj"
-  "$LLVM/clang-cl.exe" "${COFF_FLAGS[@]}" "/Fo$(w "$obj")" "$(w "$src")" || { echo "FAILED: $s" >&2; exit 1; }
-  objs+=("$(w "$obj")")
-done
-if [ "$WHAT" = app ]; then
-  echo "built ${#objs[@]} objects of Megler.exe's half of the core in $COFF_OUT"
-  exit 0
-fi
+while IFS= read -r name; do objs+=("$coff_win\\$name"); done < "$COFF_OUT/objects.list"
 "$LLVM/lld-link.exe" /nologo /machine:$MACHINE /subsystem:console "/out:$(w "$OUT/mg_tests.exe")" "${objs[@]}" \
   bcrypt.lib synchronization.lib ws2_32.lib iphlpapi.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib
 echo "built $OUT/mg_tests.exe"

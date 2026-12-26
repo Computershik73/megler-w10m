@@ -1,13 +1,35 @@
 package android.text;
 
-/** A layout of text that changes: laid out again (as a StaticLayout) when the text has. */
+/**
+ * A layout of text that changes: laid out again (as a StaticLayout) when it is asked for something after the text has, or the spans that say how it
+ * is laid out. A text that tells of its changes (Spannable) is listened to, as Android's is: it was laid out again at every call, each line's top a
+ * whole layout.
+ */
 public class DynamicLayout extends Layout {
     private final CharSequence mBase; private final boolean mIncludePad; private final TextUtils.TruncateAt mEllipsize; private final int mEllipsizedWidth;
-    private StaticLayout mLayout; private String mLast;
+    private StaticLayout mLayout;
+    private String mLast;                   /* the text laid out, where it does not tell of its changes */
+    private boolean mListens;
+    private static final class Watcher implements TextWatcher, SpanWatcher {
+        private final java.lang.ref.WeakReference<DynamicLayout> mOf;
+        Watcher(DynamicLayout of) { mOf = new java.lang.ref.WeakReference<>(of); }
+        private void changed(Spannable text) { DynamicLayout l = mOf.get(); if (l != null) l.mLayout = null; else if (text != null) text.removeSpan(this); }
+        @Override public void beforeTextChanged(CharSequence s, int start, int count, int after) {}
+        @Override public void onTextChanged(CharSequence s, int start, int before, int count) { changed(s instanceof Spannable ? (Spannable) s : null); }
+        @Override public void afterTextChanged(Editable s) {}
+        private static boolean lays(Object what) { return what instanceof android.text.style.UpdateLayout || what instanceof android.text.style.ParagraphStyle; }
+        @Override public void onSpanAdded(Spannable text, Object what, int start, int end) { if (lays(what)) changed(text); }
+        @Override public void onSpanRemoved(Spannable text, Object what, int start, int end) { if (lays(what)) changed(text); }
+        @Override public void onSpanChanged(Spannable text, Object what, int ostart, int oend, int nstart, int nend) { if (lays(what)) changed(text); }
+    }
     public DynamicLayout(CharSequence base, TextPaint paint, int width, Alignment align, float mult, float add, boolean includePad) { this(base, base, paint, width, align, mult, add, includePad); }
     public DynamicLayout(CharSequence base, CharSequence display, TextPaint paint, int width, Alignment align, float mult, float add, boolean includePad) { this(base, display, paint, width, align, mult, add, includePad, null, 0); }
     public DynamicLayout(CharSequence base, CharSequence display, TextPaint paint, int width, Alignment align, float mult, float add, boolean includePad, TextUtils.TruncateAt ellipsize, int ellipsizedWidth) {
         super(display, paint, width, align, mult, add); mBase = display; mIncludePad = includePad; mEllipsize = ellipsize; mEllipsizedWidth = ellipsizedWidth;
+        if (base instanceof Spannable) {
+            ((Spannable) base).setSpan(new Watcher(this), 0, base.length(), Spannable.SPAN_INCLUSIVE_INCLUSIVE);
+            mListens = true;
+        }
     }
     public static final class Builder {
         private final CharSequence b; private final TextPaint p; private final int w; private Alignment a = Alignment.ALIGN_NORMAL; private float m = 1, ad; private boolean pad = true; private TextUtils.TruncateAt e; private int ew; private CharSequence d;
@@ -26,9 +48,12 @@ public class DynamicLayout extends Layout {
         // ---- end of generated members (Builder)
     }
     private StaticLayout layout() {
-        String now = mBase.toString();
-        if (mLayout == null || !now.equals(mLast) || mBase instanceof Spanned) {
+        if (!mListens && !(mBase instanceof String)) {
+            String now = mBase.toString();
+            if (!now.equals(mLast)) mLayout = null;
             mLast = now;
+        }
+        if (mLayout == null) {
             mLayout = new StaticLayout(mBase, 0, mBase.length(), getPaint(), getWidth(), getAlignment(), getSpacingMultiplier(), getSpacingAdd(), mIncludePad, mEllipsize, mEllipsizedWidth > 0 ? mEllipsizedWidth : getWidth());
         }
         return mLayout;
@@ -37,6 +62,9 @@ public class DynamicLayout extends Layout {
     public int getLineTop(int l) { return layout().getLineTop(l); }
     public int getLineDescent(int l) { return layout().getLineDescent(l); }
     public int getLineStart(int l) { return layout().getLineStart(l); }
+    @Override public int getLineExtra(int l) { return layout().getLineExtra(l); }
+    @Override public boolean isFontPaddingIncluded() { return mIncludePad; }
+    @Override public TextUtils.TruncateAt getEllipsize() { return mEllipsize; }
     public int getParagraphDirection(int l) { return DIR_LEFT_TO_RIGHT; }
     public boolean getLineContainsTab(int l) { return false; }
     public Directions getLineDirections(int l) { return DIRS_ALL_LEFT_TO_RIGHT; }
@@ -56,7 +84,6 @@ public class DynamicLayout extends Layout {
     public int getEndHyphenEdit(int p0) { return 0; }
     public int getIndexFirstChangedBlock() { return (megler.Fill.get(meglerFill, "IndexFirstChangedBlock") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "IndexFirstChangedBlock") : 0); }
     public android.graphics.text.LineBreakConfig getLineBreakConfig() { return null; }
-    public int getLineExtra(int p0) { return 0; }
     public int getNumberOfBlocks() { return 0; }
     public int getStartHyphenEdit(int p0) { return 0; }
     public void reflow(java.lang.CharSequence p0, int p1, int p2, int p3) {}

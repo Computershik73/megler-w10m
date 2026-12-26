@@ -54,7 +54,9 @@ public:
 
     /// Where what was learnt of the cameras is kept, where the flag files are, and whether the device is upright by nature
     /// (a phone). Before the first call. Left alone (the tests' program): nothing kept, no flags, a device held sideways.
-    void configure(const std::wstring& stateFile, const std::wstring& flagFolder, bool portraitNative);
+    /// With a `foundFile` (a phone's, whose cameras are built in) the cameras found are kept in it for the next start, until
+    /// Windows is another than `system`.
+    void configure(const std::wstring& stateFile, const std::wstring& flagFolder, bool portraitNative, const std::wstring& foundFile = {}, const std::string& system = {});
     /// The callbacks for megler_run_config.camera, with this as their user.
     megler_camera_host callbacks();
     /// The cameras found, one line ("2 cameras: 0 Back camera (back, turned 90; panel back, mounted at 0); ...").

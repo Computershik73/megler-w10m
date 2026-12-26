@@ -57,7 +57,12 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
         mDecor = mWindow.getDecorView();
         WindowManager.LayoutParams l = mWindow.getAttributes();
         if (l.type == 0 || l.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION) l.type = WindowManager.LayoutParams.TYPE_APPLICATION;
-        try { mWindowManager.addView(mDecor, l); } catch (RuntimeException e) { android.util.Log.w("Dialog", "could not show", e); return; }
+        /* (Opened by going on, for its keyboard: megler.ViewRoot.) */
+        int mode = l.softInputMode;
+        l.softInputMode |= WindowManager.LayoutParams.SOFT_INPUT_IS_FORWARD_NAVIGATION;
+        try { mWindowManager.addView(mDecor, l); }
+        catch (RuntimeException e) { android.util.Log.w("Dialog", "could not show", e); return; }
+        finally { l.softInputMode = mode; }
         mShowing = true;
         if (mOnShow != null) mOnShow.onShow(this);
     }
@@ -76,8 +81,20 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     protected void onCreate(Bundle s) {}
     protected void onStart() { if (mActionBar != null) mActionBar.setShowHideAnimationEnabled(true); }
     protected void onStop() {}
-    public Bundle onSaveInstanceState() { return new Bundle(); }
-    public void onRestoreInstanceState(Bundle s) {}
+    /** What its views keep, and whether it is shown: for the activity that makes it again (a fragment's, or one an activity manages). */
+    public Bundle onSaveInstanceState() {
+        final Bundle b = new Bundle();
+        b.putBoolean("android:dialogShowing", mShowing);
+        if (mCreated) b.putBundle("android:dialogHierarchy", mWindow.saveHierarchyState());
+        return b;
+    }
+    public void onRestoreInstanceState(Bundle s) {
+        final Bundle views = s.getBundle("android:dialogHierarchy");
+        if (views == null) return;
+        dispatchOnCreate(s);
+        mWindow.restoreHierarchyState(views);
+        if (s.getBoolean("android:dialogShowing")) show();
+    }
     public Window getWindow() { return mWindow; }
     public View getCurrentFocus() { return mWindow.getCurrentFocus(); }
     public <T extends View> T findViewById(int id) { return mWindow.findViewById(id); }
@@ -90,9 +107,9 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     public void setTitle(int r) { setTitle(mContext.getText(r)); }
     public boolean onKeyDown(int keyCode, KeyEvent e) { if (keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) { e.startTracking(); return true; } return false; }
     public boolean onKeyLongPress(int k, KeyEvent e) { return false; }
-    public boolean onKeyUp(int keyCode, KeyEvent e) { if ((keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) && e.isTracking() && !e.isCanceled()) { onBackPressed(); return true; } return false; }
+    public boolean onKeyUp(int keyCode, KeyEvent e) { if ((keyCode == KeyEvent.KEYCODE_BACK || keyCode == KeyEvent.KEYCODE_ESCAPE) && e.isTracking() && !e.isCanceled()) { if (!mWindow.meglerDispatchBack()) onBackPressed(); return true; } return false; }
     public boolean onKeyMultiple(int k, int n, KeyEvent e) { return false; }
-    public void onBackPressed() { if (mWindow.meglerDispatchBack()) return; if (mCancelable) cancel(); }
+    public void onBackPressed() { if (mCancelable) cancel(); }
     public boolean onKeyShortcut(int k, KeyEvent e) { return false; }
     public boolean onTouchEvent(MotionEvent e) {
         if (mCancelable && mShowing && mCanceledOnTouchOutside && e.getAction() == MotionEvent.ACTION_DOWN && isOutOfBounds(e)) { cancel(); return true; }
@@ -112,7 +129,7 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
         if (mWindow.superDispatchKeyEvent(e)) return true;
         return e.dispatch(this, mDecor != null ? mDecor.getKeyDispatcherState() : null, this);
     }
-    public boolean dispatchKeyShortcutEvent(KeyEvent e) { return onKeyShortcut(e.getKeyCode(), e); }
+    public boolean dispatchKeyShortcutEvent(KeyEvent e) { return mWindow.superDispatchKeyShortcutEvent(e) || onKeyShortcut(e.getKeyCode(), e); }
     public boolean dispatchTouchEvent(MotionEvent e) { if (mWindow.superDispatchTouchEvent(e)) return true; return onTouchEvent(e); }
     public boolean dispatchTrackballEvent(MotionEvent e) { return onTrackballEvent(e); }
     public boolean dispatchGenericMotionEvent(MotionEvent e) { if (mWindow.superDispatchGenericMotionEvent(e)) return true; return onGenericMotionEvent(e); }
@@ -138,7 +155,7 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     public boolean onSearchRequested() { return false; }
     public final SearchEvent getSearchEvent() { return null; }
     public ActionMode onWindowStartingActionMode(ActionMode.Callback cb) { return null; }
-    public ActionMode onWindowStartingActionMode(ActionMode.Callback cb, int type) { return null; }
+    public ActionMode onWindowStartingActionMode(ActionMode.Callback cb, int type) { return onWindowStartingActionMode(cb); }
     public void onActionModeStarted(ActionMode m) {}
     public void onActionModeFinished(ActionMode m) {}
     public void takeKeyEvents(boolean get) { mWindow.takeKeyEvents(get); }

@@ -15,8 +15,8 @@ public class VideoProfile implements android.os.Parcelable {
     public static final int STATE_PAUSED = 4;
     public static final int STATE_RX_ENABLED = 2;
     public static final int STATE_TX_ENABLED = 1;
-    public VideoProfile(int p0) {}
-    public VideoProfile(int p0, int p1) {}
+    public VideoProfile(int p0) { meglerProps.put("VideoState", Integer.valueOf(p0)); }
+    public VideoProfile(int p0, int p1) { meglerProps.put("VideoState", Integer.valueOf(p0)); meglerProps.put("Quality", Integer.valueOf(p1)); }
     public static boolean isAudioOnly(int p0) { return false; }
     public static boolean isBidirectional(int p0) { return false; }
     public static boolean isPaused(int p0) { return false; }
@@ -32,8 +32,8 @@ public class VideoProfile implements android.os.Parcelable {
     public static final class CameraCapabilities implements android.os.Parcelable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telecom.VideoProfile.CameraCapabilities.class);
-        public CameraCapabilities(int p0, int p1) {}
-        public CameraCapabilities(int p0, int p1, boolean p2, float p3) {}
+        public CameraCapabilities(int p0, int p1) { meglerProps.put("Width", Integer.valueOf(p0)); meglerProps.put("Height", Integer.valueOf(p1)); }
+        public CameraCapabilities(int p0, int p1, boolean p2, float p3) { meglerProps.put("Width", Integer.valueOf(p0)); meglerProps.put("Height", Integer.valueOf(p1)); meglerProps.put("ZoomSupported", Boolean.valueOf(p2)); meglerProps.put("MaxZoom", Float.valueOf(p3)); }
         public int describeContents() { return 0; }
         public int getHeight() { return (meglerProps.get("Height") instanceof Integer ? (Integer) meglerProps.get("Height") : 0); }
         public float getMaxZoom() { return (meglerProps.get("MaxZoom") instanceof Float ? (Float) meglerProps.get("MaxZoom") : 0f); }

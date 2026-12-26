@@ -429,6 +429,20 @@ public final class Resolver {
         return l;
     }
 
+    /**
+     * VIEW and nothing more: no data, type, category, package or component. Android's Settings asks whether some activity takes it
+     * before it offers an app's Clear storage (AppStorageSettings.initDataButtons: where the app has no screen of its own for
+     * its space, the intent it looks up is the bare Intent.ACTION_DEFAULT), and on a phone some app or other does. Here none did,
+     * and the button was grey for every app; Windows' browser answers it (browserInfo). Nothing is opened with it.
+     */
+    public static boolean bareView(Intent i) {
+        return Intent.ACTION_VIEW.equals(i.getAction()) && i.getData() == null && i.getType() == null && i.getComponent() == null && i.getPackage() == null
+            && (i.getCategories() == null || i.getCategories().isEmpty());
+    }
+
+    /** Windows' browser as PackageManager tells of it. */
+    public static ResolveInfo browserInfo(Intent i, int flags) { return WINDOWS.resolveInfo(i, flags); }
+
     private static void add(List<ResolveInfo> l, List<Target> seen, Target t, Intent i, int flags) {
         for (Target x : seen) if (x.id().equals(t.id())) return;
         seen.add(t);

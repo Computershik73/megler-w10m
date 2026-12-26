@@ -42,7 +42,10 @@ public abstract class Layout {
         for (int i = start; i <= end; ) {
             int next = TextUtils.indexOf(source, '\n', i, end);
             if (next < 0) next = end;
-            need = Math.max(need, megler.TextRuns.measure(source, i, next, paint));
+            /* (With what its paragraph keeps clear before it: a list's bullet.) */
+            float clear = 0;
+            if (source instanceof Spanned) for (LeadingMarginSpan m : paragraphSpans((Spanned) source, i, next, LeadingMarginSpan.class)) clear += m.getLeadingMargin(true);
+            need = Math.max(need, clear + megler.TextRuns.measure(source, i, next, paint));
             i = next + 1;
         }
         return need;
@@ -78,14 +81,16 @@ public abstract class Layout {
     public boolean isRtlCharAt(int off) { return false; }
     public long getRunRange(int off) { return TextUtils.packRangeInLong(0, mText.length()); }
     public final int getLineEnd(int line) { return getLineStart(line + 1); }
+    /* A space, which hangs over at a line's end and is not counted in its width (Android's TextLine.isLineEndSpace). */
+    static boolean isLineEndSpace(char c) { return c == ' ' || c == '\t' || c == 0x1680 || c >= 0x2000 && c <= 0x200A && c != 0x2007 || c == 0x205F || c == 0x3000; }
     public int getLineVisibleEnd(int line) {
         int s = getLineStart(line), e = getLineStart(line + 1);
         if (line == getLineCount() - 1) return e;
-        while (e > s) { char c = mText.charAt(e - 1); if (c == '\n') { e--; continue; } if (c != ' ' && c != '\t') break; e--; }
+        for (; e > s; e--) { char c = mText.charAt(e - 1); if (c == '\n') return e - 1; if (!isLineEndSpace(c)) break; }
         return e;
     }
     public int getLineBottom(int line) { return getLineTop(line + 1); }
-    public int getLineBottom(int line, boolean includeSpacing) { return getLineTop(line + 1); }
+    public int getLineBottom(int line, boolean includeSpacing) { return getLineTop(line + 1) - (includeSpacing ? 0 : getLineExtra(line)); }
     public final int getLineBaseline(int line) { return getLineTop(line + 1) - getLineDescent(line); }
     public final int getLineAscent(int line) { return getLineTop(line) - (getLineTop(line + 1) - getLineDescent(line)); }
     public int getLineForVertical(int v) {
@@ -98,62 +103,154 @@ public abstract class Layout {
         while (high - low > 1) { guess = (high + low) / 2; if (getLineStart(guess) > off) high = guess; else low = guess; }
         return low < 0 ? 0 : low;
     }
-    public float getLineWidth(int line) { return megler.TextRuns.measure(mText, getLineStart(line), getLineVisibleEnd(line), mPaint); }
-    public float getLineMax(int line) { return getLineWidth(line); }
-    public float getLineLeft(int line) { return lineX(line, getLineWidth(line)); }
-    public float getLineRight(int line) { return getLineLeft(line) + getLineWidth(line); }
-    public int getParagraphLeft(int line) { return 0; }
+    /** How wide the line is with the margin before it (getParagraphLeft) and the spaces it ends in; getLineMax: without those. */
+    public float getLineWidth(int line) {
+        int e = getLineEnd(line);
+        if (e > getLineStart(line) && mText.charAt(e - 1) == '\n') e--;
+        return getParagraphLeadingMargin(line) + upTo(line, e);
+    }
+    public float getLineMax(int line) { return getParagraphLeadingMargin(line) + upTo(line, getLineVisibleEnd(line)); }
+    /** Where what a line takes begins and ends: 0 for one that begins at the left, its margin with it. */
+    public float getLineLeft(int line) {
+        Alignment a = getParagraphAlignment(line);
+        if (a == Alignment.ALIGN_OPPOSITE || a == Alignment.ALIGN_RIGHT) return mWidth - getLineMax(line);
+        return a == Alignment.ALIGN_CENTER ? (float) Math.floor(getParagraphLeft(line) + (mWidth - getLineMax(line)) / 2) : 0;
+    }
+    public float getLineRight(int line) {
+        Alignment a = getParagraphAlignment(line);
+        if (a == Alignment.ALIGN_OPPOSITE || a == Alignment.ALIGN_RIGHT) return mWidth;
+        return a == Alignment.ALIGN_CENTER ? (float) Math.ceil(getParagraphRight(line) - (mWidth - getLineMax(line)) / 2) : getLineMax(line);
+    }
+    /* The text of a line up to a place, with the ellipsis for what it stands for. */
+    private float upTo(int line, int off) {
+        int s = getLineStart(line), n = getEllipsisCount(line);
+        if (n == 0) return megler.TextRuns.measure(mText, s, off, mPaint);
+        int from = s + getEllipsisStart(line), to = from + n;
+        float w = megler.TextRuns.measure(mText, s, Math.min(off, from), mPaint);
+        if (off > from) w += megler.TextRuns.ellipsis(mText, from, mPaint);
+        return off > to ? w + megler.TextRuns.measure(mText, to, off, mPaint) : w;
+    }
+    /* (Android's getParagraphSpans: an empty paragraph after others has none, whatever ends or begins there.) */
+    @SuppressWarnings("unchecked") private static <T> T[] paragraphSpans(Spanned text, int start, int end, Class<T> type) {
+        return start == end && start > 0 ? (T[]) java.lang.reflect.Array.newInstance(type, 0) : text.getSpans(start, end, type);
+    }
+    /** What the LeadingMarginSpans of the line's paragraph keep clear before it: a list's, a quotation's. */
+    private int getParagraphLeadingMargin(int line) {
+        if (!mSpannedText) return 0;
+        Spanned t = (Spanned) mText;
+        int s = getLineStart(line);
+        LeadingMarginSpan[] spans = paragraphSpans(t, s, t.nextSpanTransition(s, getLineEnd(line), LeadingMarginSpan.class), LeadingMarginSpan.class);
+        if (spans.length == 0) return 0;
+        boolean first = firstMargin(line, spans);
+        int m = 0;
+        for (LeadingMarginSpan l : spans) m += l.getLeadingMargin(first);
+        return m;
+    }
+    /* Whether a line has the margins of a paragraph's first line: it is one, or a LeadingMarginSpan2 (a picture the text goes round) says so of it. */
+    private boolean firstMargin(int line, ParagraphStyle[] spans) {
+        int s = getLineStart(line);
+        if (s == 0 || mText.charAt(s - 1) == '\n') return true;
+        for (ParagraphStyle p : spans)
+            if (p instanceof LeadingMarginSpan.LeadingMarginSpan2
+                && line < getLineForOffset(((Spanned) mText).getSpanStart(p)) + ((LeadingMarginSpan.LeadingMarginSpan2) p).getLeadingMarginLineCount()) return true;
+        return false;
+    }
+    public int getParagraphLeft(int line) { return getParagraphLeadingMargin(line); }
     public int getParagraphRight(int line) { return mWidth; }
     public final Alignment getParagraphAlignment(int line) {
-        if (mSpannedText) { AlignmentSpan[] a = ((Spanned) mText).getSpans(getLineStart(line), getLineEnd(line), AlignmentSpan.class); if (a.length > 0) return a[a.length - 1].getAlignment(); }
+        if (mSpannedText) { AlignmentSpan[] a = paragraphSpans((Spanned) mText, getLineStart(line), getLineEnd(line), AlignmentSpan.class); if (a.length > 0) return a[a.length - 1].getAlignment(); }
         return mAlignment;
     }
-    float lineX(int line, float w) {
+    /* Where the text of a line begins, as it is drawn and as the cursor goes by it: at a whole pixel. */
+    private int textLeft(int line) {
         Alignment a = getParagraphAlignment(line);
-        int room = getEllipsizedWidth();
-        if (a == Alignment.ALIGN_CENTER) return (room - w) / 2f;
-        if (a == Alignment.ALIGN_OPPOSITE || a == Alignment.ALIGN_RIGHT) return room - w;
-        return 0;
+        int left = getParagraphLeft(line), right = getParagraphRight(line);
+        if (a != Alignment.ALIGN_CENTER && a != Alignment.ALIGN_OPPOSITE && a != Alignment.ALIGN_RIGHT) return left;
+        int w = (int) upTo(line, getLineVisibleEnd(line));
+        return a == Alignment.ALIGN_CENTER ? (left + right - (w & ~1)) >> 1 : right - w;
     }
-    public float getPrimaryHorizontal(int off) { return getHorizontal(off); }
-    public float getPrimaryHorizontal(int off, boolean clamped) { return getHorizontal(off); }
-    public float getSecondaryHorizontal(int off) { return getHorizontal(off); }
-    private float getHorizontal(int off) {
-        int line = getLineForOffset(off), s = getLineStart(line);
-        return getLineLeft(line) + megler.TextRuns.measure(mText, s, Math.min(off, getLineVisibleEnd(line)), mPaint);
+    public float getPrimaryHorizontal(int off) { return getHorizontal(off, false); }
+    public float getPrimaryHorizontal(int off, boolean clamped) { return getHorizontal(off, clamped); }
+    public float getSecondaryHorizontal(int off) { return getHorizontal(off, false); }
+    /* Clamped: no farther from the line's start than the layout is wide (a line that ends in spaces is wider). */
+    private float getHorizontal(int off, boolean clamped) { return getHorizontal(getLineForOffset(off), off, clamped); }
+    private float getHorizontal(int line, int off, boolean clamped) {
+        float w = upTo(line, off);
+        return textLeft(line) + (clamped ? Math.min(w, mWidth) : w);
     }
+    /**
+     * The place for a cursor in the line that is nearest to h, as Android's: between two characters as a reader sees them, never within one; and
+     * in every line but the last no farther than before its last char, the end of the line being the start of the next. (It went by chars and up to
+     * the line's end: a tap at the end of a line broken in a word put the cursor at the start of the next.)
+     */
     public int getOffsetForHorizontal(int line, float h) {
-        int s = getLineStart(line), e = getLineVisibleEnd(line);
-        float x = h - getLineLeft(line);
-        if (x <= 0) return s;
-        int best = e; float prev = 0;
-        for (int i = s + 1; i <= e; i++) {
-            float w = megler.TextRuns.measure(mText, s, i, mPaint);
-            if (w >= x) { best = (x - prev) < (w - x) ? i - 1 : i; break; }
-            prev = w;
+        int start = getLineStart(line), end = getLineEnd(line);
+        int last = line == getLineCount() - 1 ? end : step(line, end, false);
+        int low = start, high = last;   // by halves: the last character that begins left of h ...
+        while (high - low > 1) {
+            int mid = (low + high) >>> 1;
+            if (getHorizontal(begin(line, mid), false) < h) low = mid; else high = mid;
         }
-        return best;
+        int best = start, at = begin(line, low);
+        float off = Math.abs(getHorizontal(start, false) - h);
+        for (int i = 0; i < 2 && at < last; i++, at = step(line, at, true)) {   // ... or the one after it
+            float d = Math.abs(getHorizontal(at, false) - h);
+            if (d < off) { off = d; best = at; }
+        }
+        return Math.abs(getHorizontal(last, false) - h) <= off ? last : best;
     }
+    /* Where the character begins that the char at off is of. */
+    private int begin(int line, int off) { return off == getLineStart(line) ? off : step(line, step(line, off, true), false); }
     public int getOffsetForHorizontal(int line, float h, boolean primary) { return getOffsetForHorizontal(line, h); }
-    public int getOffsetToLeftOf(int off) { return Math.max(0, off - 1); }
-    public int getOffsetToRightOf(int off) { return Math.min(mText.length(), off + 1); }
+    /** The place for a cursor one character to the left, or to the right: past an emoji, a letter with its accents or a ReplacementSpan whole. */
+    public int getOffsetToLeftOf(int off) {
+        int line = getLineForOffset(off);
+        return off > getLineStart(line) ? step(line, off, false) : line > 0 ? step(line - 1, off, false) : off;
+    }
+    public int getOffsetToRightOf(int off) {
+        int line = getLineForOffset(off);
+        return off < getLineEnd(line) ? step(line, off, true) : off;
+    }
+    /* One such step from a place in the line. The letters are asked for together as far as they are drawn alike. */
+    private int step(int line, int off, boolean on) {
+        int from = getLineStart(line), to = getLineEnd(line);
+        if (off == (on ? to : from)) return off;
+        if (mSpannedText) {
+            Spanned text = (Spanned) mText;
+            int next;
+            while ((next = text.nextSpanTransition(from, to, MetricAffectingSpan.class)) < (on ? off + 1 : off)) from = next;
+            to = next;
+            for (ReplacementSpan r : text.getSpans(from, to, ReplacementSpan.class)) if (text.getSpanStart(r) < text.getSpanEnd(r)) return on ? to : from;
+        }
+        return mPaint.getTextRunCursor(mText, from, to, false, off, on ? Paint.CURSOR_AFTER : Paint.CURSOR_BEFORE);
+    }
     public void getCursorPath(int point, Path dest, CharSequence editingBuffer) {
         dest.reset();
         int line = getLineForOffset(point);
-        float h = getPrimaryHorizontal(point) - 0.5f;
-        dest.moveTo(h, getLineTop(line)); dest.lineTo(h, getLineBottom(line));
+        float h = Math.max(0.5f, getPrimaryHorizontal(point) - 0.5f);
+        dest.moveTo(h, getLineTop(line)); dest.lineTo(h, getLineBottom(line, false));
     }
-    public void getSelectionPath(int start, int end, Path dest) {
+    public void getSelectionPath(int start, int end, final Path dest) {
         dest.reset();
+        getSelection(start, end, new SelectionRectangleConsumer() {
+            @Override public void accept(float l, float t, float r, float b, int how) { dest.addRect(l, t, r, b, Path.Direction.CW); }
+        });
+    }
+    /** The rectangles of a selection: its text, and in one of several lines what lies between a line's end and the next one's beginning. */
+    public void getSelection(int start, int end, SelectionRectangleConsumer to) {
         if (start == end) return;
         if (end < start) { int t = end; end = start; start = t; }
-        int sl = getLineForOffset(start), el = getLineForOffset(end);
-        for (int l = sl; l <= el; l++) {
-            float x0 = l == sl ? getPrimaryHorizontal(start) : getLineLeft(l), x1 = l == el ? getPrimaryHorizontal(end) : getLineRight(l);
-            dest.addRect(x0, getLineTop(l), Math.max(x1, x0 + 1), getLineBottom(l), Path.Direction.CW);
+        final int first = getLineForOffset(start), last = getLineForOffset(end);
+        for (int l = first; l <= last; l++) {
+            int top = getLineTop(l), bottom = getLineBottom(l, l != last), e = getLineEnd(l);
+            if (l != first && l != last) { to.accept(0, top, mWidth, bottom, TEXT_SELECTION_LAYOUT_LEFT_TO_RIGHT); continue; }
+            if (e > getLineStart(l) && mText.charAt(e - 1) == '\n') e--;
+            int from = l == first ? start : getLineStart(l), until = l == last ? Math.min(end, e) : e;
+            if (l == last && l != first) to.accept(0, top, getLineLeft(l), bottom, TEXT_SELECTION_LAYOUT_LEFT_TO_RIGHT);
+            if (from < until) to.accept(getHorizontal(l, from, false), top, getHorizontal(l, until, false), bottom, TEXT_SELECTION_LAYOUT_LEFT_TO_RIGHT);
+            if (l == first && l != last) to.accept(getLineRight(l), top, mWidth, bottom, TEXT_SELECTION_LAYOUT_LEFT_TO_RIGHT);
         }
     }
-    public void getSelection(int start, int end, SelectionRectangleConsumer consumer) {}
     public void draw(Canvas c) { draw(c, null, null, 0); }
     public void draw(Canvas c, Path highlight, Paint highlightPaint, int cursorOffsetVertical) {
         drawBackground(c, highlight, highlightPaint, cursorOffsetVertical, 0, getLineCount());
@@ -161,6 +258,14 @@ public abstract class Layout {
     }
     public void draw(Canvas c, java.util.List<Path> highlights, java.util.List<Paint> paints, Path sel, Paint selPaint, int off) { draw(c, sel, selPaint, off); }
     public void drawBackground(Canvas c, Path highlight, Paint hp, int cursorOffsetVertical, int first, int last) {
+        /* The lines' own backgrounds (LineBackgroundSpan), under the selection. */
+        if (mSpannedText) {
+            Spanned t = (Spanned) mText;
+            if (t.getSpans(0, t.length(), LineBackgroundSpan.class).length > 0) for (int line = first; line < last; line++) {
+                int s = getLineStart(line), e = getLineEnd(line);
+                for (LineBackgroundSpan b : paragraphSpans(t, s, e, LineBackgroundSpan.class)) b.drawBackground(c, mPaint, 0, mWidth, getLineTop(line), getLineBaseline(line), getLineTop(line + 1), mText, s, e, line);
+            }
+        }
         if (highlight != null && hp != null) { if (cursorOffsetVertical != 0) c.translate(0, cursorOffsetVertical); c.drawPath(highlight, hp); if (cursorOffsetVertical != 0) c.translate(0, -cursorOffsetVertical); }
     }
     public void drawText(Canvas c, int first, int last) {
@@ -178,13 +283,17 @@ public abstract class Layout {
                 if (rs >= 0 && rs <= b.length()) { b.replace(rs, Math.min(re, b.length()), "…"); }
                 text = b; e = b.length(); s = 0;
             }
-            float w = megler.TextRuns.measure(text, s, e, mPaint);
-            float x = lineX(line, w);
             if (mSpannedText) {
-                LeadingMarginSpan[] lm = ((Spanned) mText).getSpans(getLineStart(line), getLineEnd(line), LeadingMarginSpan.class);
-                for (LeadingMarginSpan m : lm) { m.drawLeadingMargin(c, mPaint, (int) x, 1, top, getLineBaseline(line), bottom, mText, getLineStart(line), getLineEnd(line), getLineStart(line) == ((Spanned) mText).getSpanStart(m), this); x += m.getLeadingMargin(getLineStart(line) == ((Spanned) mText).getSpanStart(m)); }
+                Spanned t = (Spanned) mText;
+                int from = getLineStart(line), to = getLineEnd(line), left = 0;
+                LeadingMarginSpan[] margins = paragraphSpans(t, from, t.nextSpanTransition(from, to, LeadingMarginSpan.class), LeadingMarginSpan.class);
+                boolean firsts = margins.length > 0 && firstMargin(line, margins), begins = from == 0 || mText.charAt(from - 1) == '\n';
+                for (LeadingMarginSpan m : margins) {
+                    m.drawLeadingMargin(c, mPaint, left, 1, top, getLineBaseline(line), bottom, mText, from, to, begins, this);
+                    left += m.getLeadingMargin(firsts);
+                }
             }
-            megler.TextRuns.draw(c, text, s, e, x, getLineBaseline(line), top, bottom, mPaint);
+            megler.TextRuns.draw(c, text, s, e, textLeft(line), getLineBaseline(line), top, bottom - getLineExtra(line), mPaint);
         }
     }
     public boolean isSpanned() { return mSpannedText; }

@@ -34,7 +34,7 @@ public final class AudioPresentation implements android.os.Parcelable {
     protected AudioPresentation() {}
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(int p0) {}
+        public Builder(int p0) { meglerProps.put("PresentationId", Integer.valueOf(p0)); }
         public android.media.AudioPresentation build() { android.media.AudioPresentation x = new android.media.AudioPresentation(); x.meglerProps.putAll(meglerProps); return x; }
         public android.media.AudioPresentation.Builder setHasAudioDescription(boolean p0) { meglerProps.put("HasAudioDescription", Boolean.valueOf(p0)); return this; }
         public android.media.AudioPresentation.Builder setHasDialogueEnhancement(boolean p0) { meglerProps.put("HasDialogueEnhancement", Boolean.valueOf(p0)); return this; }

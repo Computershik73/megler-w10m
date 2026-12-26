@@ -14,6 +14,10 @@
  *
  * Everything in a bundle is untrusted: names are checked before they become paths, and nothing is written outside the
  * three places the caller and the layer name (the base's path, the folder of splits, the app's own storage).
+ *
+ * And a folder with the APKs of one app, an installer session's (megler_system_host.install_folder), is one more kind of
+ * bundle: its APKs stand for an archive's entries, each read where it is and moved to where it goes -- an app from Google
+ * Play is hundreds of megabytes, and is on the disk already, once.
  */
 #include "mg_bundle.h"
 
@@ -21,6 +25,7 @@
 
 #include "../../include/megler.h"
 #include "../host/mg_host.h"
+#include "../mg_core.h"
 #include "../run/mg_run.h"
 #include "../zip/mg_zip.h"
 #include "mg_apk.h"
@@ -48,7 +53,8 @@ typedef struct item {
 } item;
 
 typedef struct ctx {
-    mg_zip zip;
+    mg_zip zip;                /* of a folder: its APKs as an archive's entries, with no file behind them (folder_open) */
+    char *folder;              /* the bundle, when it is a folder of APKs; else NULL */
     item *items;
     int nitems;
     mg_apk_info *base, *part;
@@ -67,7 +73,7 @@ typedef struct ctx {
     /* the rule for what is kept (policy) */
     char langs[16][16];
     int nlangs, above, below;
-    bool v7;
+    bool native_abi_split, translate_arm64;
     /* where the splits are written before they take the place of the folder's old ones */
     char *work;
 } ctx;
@@ -204,17 +210,56 @@ static void piece_written(void *user, u64 written)
     if (c->progress) c->progress(c->user, c->piece_from + written, c->total);
 }
 
-/* An entry out to a file: progress told, the file remembered to take away again on failure. */
+/*
+ * An entry out to a file: progress told, the file remembered to take away again on failure. One of a folder's is moved there;
+ * copied only where Windows will not move it (another volume's, or someone has it open).
+ */
 static bool extract(ctx *c, const mg_zip_entry *e, const char *path)
 {
     char err[160];
     c->piece_from = c->done;
-    if (!mg_zip_extract(&c->zip, e, path, piece_written, c, err, sizeof(err))) {
+    if (c->folder) {
+        char *from = mg_sprintf("%s/%s", c->folder, e->name);
+        bool ok = mg_path_rename(from, path, NULL) || mg_file_copy(from, path);
+        free(from);
+        if (!ok) {
+            snprintf(c->error, sizeof(c->error), "%s could not be taken out of its folder", e->name);
+            return false;
+        }
+        piece_written(c, e->usize);
+    } else if (!mg_zip_extract(&c->zip, e, path, piece_written, c, err, sizeof(err))) {
         snprintf(c->error, sizeof(c->error), "%s could not be unpacked: %s", e->name, err);
         return false;
     }
     c->done += e->usize;
     if (c->nwritten < (int)MG_COUNT(c->written)) c->written[c->nwritten++] = mg_strdup(path);
+    return true;
+}
+
+/* An APK of a folder, as an archive's entry is told of. */
+static MG_HOSTCB void folder_entry(const char *name, const mg_stat *st, void *user)
+{
+    ctx *c = (ctx *)user;
+    mg_zip_entry *e;
+    if (st->is_dir || !ends_with_ci(name, ".apk") || c->zip.count >= MAX_ITEMS) return;
+    e = &c->zip.entries[c->zip.count++];
+    e->name = mg_strdup(name);
+    e->csize = e->usize = st->size;
+}
+
+static int by_name(const void *a, const void *b) { return strcmp(((const mg_zip_entry *)a)->name, ((const mg_zip_entry *)b)->name); }
+
+/* A folder in an archive's place: its APKs are the entries, sorted by name as an archive's are. */
+static bool folder_open(ctx *c, const char *path)
+{
+    int err = 0;
+    c->folder = mg_strdup(path);
+    c->zip.entries = (mg_zip_entry *)mg_alloc(sizeof(mg_zip_entry) * MAX_ITEMS);
+    if (!mg_path_list_stat(path, folder_entry, c, &err)) {
+        snprintf(c->error, sizeof(c->error), "the folder of the app's APKs cannot be read (error %d)", err);
+        return false;
+    }
+    qsort(c->zip.entries, c->zip.count, sizeof(mg_zip_entry), by_name);
     return true;
 }
 
@@ -319,8 +364,8 @@ static int languages_of(const char *list, char out[][16], int max)
 }
 
 /*
- * What is kept of the splits whose names say what they are for. A processor's: 32-bit ARM's alone (armeabi-v7a; armeabi,
- * the older ARMv5, only where there is no v7a), never another's. A density's: the nearest at or above the screen's and
+ * What is kept of the splits whose names say what they are for. A processor's: the native ABI first, followed by
+ * armeabi on ARM32 or arm64-v8a on x64 with translation. A density's: the nearest at or above the screen's and
  * the nearest below it, so that a picture is there at the density Android would choose and at the one it falls back to
  * (a bundle with one density keeps that one, whatever it is). A language's: those named. Anything else -- feature splits,
  * asset packs, a split for a texture format -- is kept. The rule is made once, from all the names (policy), and put to
@@ -330,12 +375,14 @@ static void policy(ctx *c, int density_dpi, const char *languages)
 {
     int i;
     c->nlangs = languages_of(languages, c->langs, 16);
-    c->v7 = false;
+    c->native_abi_split = false;
+    c->translate_arm64 = mg_arm64_translation_available();
     c->above = c->below = 0;
     if (density_dpi <= 0) density_dpi = 160;
     for (i = 0; i < c->nitems; i++) {
         const item *it = &c->items[i];
-        if (it->kind == K_ABI && !strcmp(it->abi, MG_APK_ABI_ARM ? "armeabi-v7a" : MG_GUEST_ABI)) c->v7 = true;
+        if (it->kind == K_ABI && !strcmp(it->abi, MG_APK_ABI_ARM ? "armeabi-v7a" : MG_GUEST_ABI))
+            c->native_abi_split = true;
         if (it->kind == K_DENSITY) {
             if (it->density >= density_dpi && (!c->above || it->density < c->above)) c->above = it->density;
             if (it->density < density_dpi && it->density > c->below) c->below = it->density;
@@ -353,12 +400,13 @@ static void decide(const ctx *c, item *it)
         mg_strlcpy(it->why, "a standalone APK, for Android versions without splits", sizeof(it->why));
     } else if (it->kind == K_ABI) {
 #if MG_APK_ABI_ARM
-        it->keep = !strcmp(it->abi, "armeabi-v7a") || (!c->v7 && !strcmp(it->abi, "armeabi"));
+        it->keep = !strcmp(it->abi, "armeabi-v7a") || (!c->native_abi_split && !strcmp(it->abi, "armeabi"));
         if (!it->keep)
             snprintf(it->why, sizeof(it->why), strcmp(it->abi, "armeabi") ? "native code for %s, which " MG_SYSTEM_NAME " cannot run" : "native code for %s, which the armeabi-v7a split stands in for", it->abi);
 #else
-        /* (The processor's own alone: MG_APK_ABI_ARM.) */
-        it->keep = !strcmp(it->abi, MG_GUEST_ABI);
+        it->keep = !strcmp(it->abi, MG_GUEST_ABI) ||
+                   (c->translate_arm64 && !c->native_abi_split && strcmp(c->base->abi, MG_GUEST_ABI) &&
+                    !strcmp(it->abi, "arm64-v8a"));
         if (!it->keep) snprintf(it->why, sizeof(it->why), "native code for %s, which this processor does not run", it->abi);
 #endif
     } else if (it->kind == K_DENSITY) {
@@ -403,13 +451,17 @@ static int standalone_score(const item *it)
         && (MG_ARCH_X86_64 || !strstr(it->e->name, "x86_64"));
 #endif
     if (it->kind != K_STANDALONE) return 0;
-    return 1 + (ours ? 2 : 0) + (strstr(it->e->name, "universal") ? 1 : 0);
+    /* (Ours before a universal one, a universal one of ours first, as ever; then, with the ARM64 translator in the package,
+     * an arm64-v8a one before the rest.) */
+    return 1 + (ours ? 4 : 0) + (strstr(it->e->name, "universal") ? 2 : 0) +
+           (mg_arm64_translation_available() && (strstr(it->e->name, "arm64-v8a") || strstr(it->e->name, "arm64_v8a")) ? 1 : 0);
 }
 
 /*
  * The base: unpacked to the base's path (under .part until all is done) and its manifest read. Those that are surely it by
  * their names are tried first, then the biggest of those that may be; a standalone APK (bundletool's standalones/, a
- * universal.apk) is the whole app in a bundle that has no base.
+ * universal.apk) is the whole app in a bundle that has no base. A folder's APKs are read where they are, and the base alone
+ * is taken out: one that is a split after all is still there for take_split.
  */
 static item *find_base(ctx *c, const char *part_path)
 {
@@ -418,6 +470,8 @@ static item *find_base(ctx *c, const char *part_path)
     for (pass = 0; pass < 3 && !found; pass++) {
         for (;;) {
             item *best = NULL;
+            char *here;
+            bool is;
             for (i = 0; i < c->nitems; i++) {
                 item *it = &c->items[i];
                 if (it->tried) continue;
@@ -426,13 +480,18 @@ static item *find_base(ctx *c, const char *part_path)
             }
             if (!best) break;
             best->tried = true;
-            if (!extract(c, best->e, part_path)) return NULL;
-            if (mg_apk_read_info(part_path, c->base) && !c->base->split[0] && c->base->package[0]) {
+            here = c->folder ? mg_sprintf("%s/%s", c->folder, best->e->name) : NULL;
+            if (!here && !extract(c, best->e, part_path)) return NULL;
+            is = mg_apk_read_info(here ? here : part_path, c->base) && !c->base->split[0] && c->base->package[0];
+            free(here);
+            if (is) {
+                if (c->folder && !extract(c, best->e, part_path)) return NULL;
                 best->is_base = true;
                 found = best;
                 break;
             }
             /* A split after all, or no APK: it is read again with the others. */
+            if (c->folder) continue;
             c->done -= best->e->usize;
             mg_path_remove(part_path, NULL);
             forget_written(c, part_path);
@@ -616,7 +675,7 @@ static int relearn(ctx *c, int density_dpi, const char *languages, int kept)
     for (i = 0; i < c->nitems; i++) {
         item *it = &c->items[i];
         char *path;
-        if (!it->learned || !it->keep || !it->file[0]) continue;
+        if ((!it->learned && !(c->translate_arm64 && it->kind == K_ABI)) || !it->keep || !it->file[0]) continue;
         decide(c, it);
         if (it->keep) continue;
         path = mg_sprintf("%s/%s", c->work, it->file);
@@ -722,6 +781,7 @@ char *megler_bundle_unpack(const char *bundle_path, const char *apk_path, const 
     item *base = NULL;
     const mg_zip_entry *icon_entry = NULL;
     mg_jbuf x;
+    mg_stat st;
     bool ok = false, icon = false;
     memset(&x, 0, sizeof(x));
     c->progress = progress;
@@ -733,14 +793,16 @@ char *megler_bundle_unpack(const char *bundle_path, const char *apk_path, const 
         mg_strlcpy(c->error, "no bundle was given, or nowhere to unpack it", sizeof(c->error));
         goto end;
     }
-    if (!mg_zip_open(&c->zip, bundle_path, c->error, sizeof(c->error))) {
+    if (mg_path_stat(bundle_path, &st, NULL) && st.is_dir) {
+        if (!folder_open(c, bundle_path)) goto end;
+    } else if (!mg_zip_open(&c->zip, bundle_path, c->error, sizeof(c->error))) {
         char why[200];
         mg_strlcpy(why, c->error, sizeof(why));
         snprintf(c->error, sizeof(c->error), "the bundle cannot be read: %s", why);
         goto end;
     }
     {
-        const mg_zip_entry *m = mg_zip_find(&c->zip, "manifest.json");
+        const mg_zip_entry *m = mg_zip_find(&c->zip, "manifest.json"); /* (none in a folder: its APKs alone are entries) */
         if (m) c->mjson = (char *)mg_zip_read(&c->zip, m, 4u << 20, &c->mjson_size);
         if (c->mjson) {
             const char *v = mg_json_member(c->mjson, c->mjson + c->mjson_size, "package_name");
@@ -772,6 +834,9 @@ char *megler_bundle_unpack(const char *bundle_path, const char *apk_path, const 
     base_part = mg_sprintf("%s.part", apk_path);
     if (!(base = find_base(c, base_part))) goto end;
     mg_strlcpy(c->package, c->base->package, sizeof(c->package));
+    if (c->translate_arm64) {
+        for (i = 0; i < c->nitems; i++) decide(c, &c->items[i]);
+    }
     c->total = c->done;
     for (i = 0; i < c->nitems; i++)
         if (!c->items[i].is_base && c->items[i].keep) c->total += c->items[i].e->usize;
@@ -890,7 +955,8 @@ end:
         out = f.s;
     }
     for (i = 0; i < c->nwritten; i++) free(c->written[i]);
-    if (c->zip.file) mg_zip_close(&c->zip);
+    if (c->zip.file || c->folder) mg_zip_close(&c->zip);
+    free(c->folder);
     free(base_part);
     free(x.s);
     free(c->work);

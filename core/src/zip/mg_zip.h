@@ -29,12 +29,16 @@ typedef struct mg_zip {
     u64 size;
     mg_lock lock;          /* one read of the file at a time */
     char *path;
-    mg_zip_entry *entries; /* sorted by name */
+    mg_zip_entry *entries; /* sorted by name; `dir`'s, or this one's own with a malloc'd name each (core/src/apk/mg_bundle.c) */
     u32 count;
+    struct mg_zip_dir *dir; /* the file's directory as it was read, one for every archive open on that file */
 } mg_zip;
 
 bool mg_zip_open(mg_zip *z, const char *path, char *err, size_t errlen);
 void mg_zip_close(mg_zip *z);
+/* How many files' directories are held for the archives open on them, and the lock of their list, which a fork is to hold. */
+int mg_zip_directories(void);
+mg_lock *mg_zip_fork_lock(void);
 const mg_zip_entry *mg_zip_find(const mg_zip *z, const char *name);
 /* The entry's bytes, malloc'd and followed by a NUL; NULL when it is damaged or larger than `limit`. */
 u8 *mg_zip_read(const mg_zip *z, const mg_zip_entry *e, size_t limit, size_t *size);

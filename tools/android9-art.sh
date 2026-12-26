@@ -13,7 +13,9 @@
 #   libart.so      art/runtime (libart_defaults), with these linked in whole as Soong links them or as archives:
 #                    libartbase   art/libartbase
 #                    sigchain     tools/android9-art/sigchain.cc: libsigchain's three functions for a library (Android's
-#                                 interposes sigaction in the main executable); ART's handlers kept and installed
+#                                 interposes sigaction in the main executable); ART's handlers kept, and run by
+#                                 MeglerHandleFault for a fault Megler's layer hands on (linked as its object, not as an
+#                                 archive, which --exclude-libs would hide that export of)
 #                    libziparchive, libutils (FileMap), libcutils (what ART calls of it), liblz4, libbase
 #                    art-stubs    tools/android9-art/stubs.cc: libnativeloader and libnativebridge (dlopen alone, no
 #                                 bridge), libmetricslogger and libtombstoned_client (nothing); backtrace.cc with
@@ -46,6 +48,42 @@ STRIP="$TC/bin/llvm-strip$EXE"
 READELF="$TC/bin/llvm-readelf$EXE"
 PY="${MEGLER_PYTHON:-python}"
 
+# MEGLER_ART_PROFILE: "use" (the default) has the compiler lay ART's code out and inline by what was seen to run when apps
+# were compiled and run (tools/android9-art/art.profdata, made by tools/android9-art-profile.sh); "generate" builds, into
+# folders of its own (obj-art-gen, lib-art-gen), the libraries that count that; "none" is neither.
+PROFILE_DATA=$HERE/art.profdata
+PROFILE=()
+PROFILE_LINK=()
+case "${MEGLER_ART_PROFILE:-use}" in
+  use)  # (its sum among the flags: another profile compiles everything again)
+    [ ! -f "$PROFILE_DATA" ] || PROFILE=("-fprofile-use=$PROFILE_DATA" "-DMEGLER_ART_PROFILE_SUM=0x$(sha256sum "$PROFILE_DATA" | cut -c1-8)") ;;
+  generate)
+    OBJ=$OBJ-gen; LIB=$LIB-gen; UNSTRIPPED=$OBJ/unstripped
+    PROFILE=(-fprofile-generate -DMEGLER_ART_PROFILE_GENERATE); PROFILE_LINK=(-fprofile-generate) ;;
+  none) ;;
+  *) echo "android9-art: MEGLER_ART_PROFILE is use, generate or none" >&2; exit 1 ;;
+esac
+# Link-time optimization (thin), as Android itself builds these libraries (lto: { thin: true } of art/runtime's, art/compiler's,
+# art/dexlayout's and art/dex2oat's Android.bp): what a function calls in another source file is laid inside it as well, and by
+# the profile. An app's compile takes 11 to 12% fewer instructions for it (docs/ART-PLAN.md). MEGLER_ART_LTO=0 leaves it out,
+# for a quicker build while something is tried.
+LTO=()
+LTO_LINK=()
+if [ "${MEGLER_ART_LTO:-1}" != 0 ]; then
+  LTO=(-flto=thin)
+  # (Machine code is made as the library is linked: with the flags that tell how, and out of a cache where nothing changed.)
+  LTO_LINK=(-O2 -flto=thin -ffunction-sections -fdata-sections "-Wl,--thinlto-jobs=$JOBS" -Wl,--lto-O2
+            "-Wl,--thinlto-cache-dir=$OBJ/thinlto-cache" -Wl,--thinlto-cache-policy=cache_size_bytes=200m)
+fi
+# profiled LIBRARY [FLAG...]: a library that counts writes its counts with profile.cc, compiled for it.
+profiled() {
+  [ "${MEGLER_ART_PROFILE:-use}" = generate ] || return 0
+  local library="$1"; shift
+  mkdir -p "$OBJ/gen/profile"
+  printf '%s\n' "#define MEGLER_PROFILE_LIBRARY $library" "$@" '#include "profile.cc"' > "$OBJ/gen/profile/$library.cc"
+  SRCS+=("$OBJ/gen/profile/$library.cc")
+}
+
 ARCH=(--target=armv7a-linux-androideabi28 -march=armv7-a -mfpu=vfpv3-d16 -mfloat-abi=softfp -mthumb)
 COMPILER_RT=(-lunwind -lcompiler_rt-extras -lgcc_real)
 
@@ -57,7 +95,7 @@ die() { echo "android9-art: $*" >&2; exit 1; }
 
 if [ "${1:-}" = clean ]; then rm -rf "$OBJ" "$LIB"; echo "removed $OBJ and $LIB"; exit 0; fi
 mkdir -p "$OBJ/bp" "$OBJ/gen" "$LIB" "$UNSTRIPPED"
-# Megler's changes to ART's sources (each made once; tools/android9-art/patch-art.py says what they are).
+# Megler's changes to ART's sources, made on what was fetched (tools/android9-art/patch-art.py says what they are).
 "${MEGLER_PYTHON:-python3}" -I "$HERE/patch-art.py" "$(cygpath -m "$A/art" 2>/dev/null || echo "$A/art")" || die "patching ART's sources failed"
 
 # bp FILE MODULE PROPERTY: art/build/Android.bp is read with every ART file, for art_defaults.
@@ -70,7 +108,8 @@ bp() {
 # ------------------------------------------------------------------ flags
 
 GLOBAL=(-DANDROID -D_USING_LIBCXX -DNDEBUG -UDEBUG -O2 -fPIC -fno-exceptions -fno-strict-aliasing -ffunction-sections -fdata-sections
-        -fno-short-enums -funwind-tables -fstack-protector-strong -fomit-frame-pointer -D_FORTIFY_SOURCE=2 -Wa,--noexecstack)
+        -fno-short-enums -funwind-tables -fstack-protector-strong -fomit-frame-pointer -D_FORTIFY_SOURCE=2 -Wa,--noexecstack
+        "${LTO[@]}")
 GLOBAL_C=(-std=gnu99)
 GLOBAL_CXX=(-std=gnu++17 -fvisibility-inlines-hidden)
 MOD_AS_EXTRA=()
@@ -83,7 +122,7 @@ QUIET=(-Wno-everything -Werror=implicit-function-declaration -Werror=int-convers
 # its forwarding address); CMS is also cheaper for the interpreter, with no barrier on each load. Android 7's default.
 ART_DEFS=(-DART_TARGET -DART_TARGET_ANDROID -DART_DEFAULT_GC_TYPE_IS_CMS -DIMT_SIZE=43
           -DART_DEFAULT_COMPACT_DEX_LEVEL=fast
-          -DART_STACK_OVERFLOW_GAP_arm=8192 -DART_STACK_OVERFLOW_GAP_arm64=8192 -DART_STACK_OVERFLOW_GAP_mips=16384
+          -DART_STACK_OVERFLOW_GAP_arm=16384 -DART_STACK_OVERFLOW_GAP_arm64=8192 -DART_STACK_OVERFLOW_GAP_mips=16384
           -DART_STACK_OVERFLOW_GAP_mips64=16384 -DART_STACK_OVERFLOW_GAP_x86=8192 -DART_STACK_OVERFLOW_GAP_x86_64=8192
           -DUSE_D8_DESUGAR=1 -DART_FRAME_SIZE_LIMIT=1736 -DART_BASE_ADDRESS=0x70000000
           -DART_BASE_ADDRESS_MIN_DELTA=-0x1000000 -DART_BASE_ADDRESS_MAX_DELTA=0x1000000
@@ -183,15 +222,20 @@ MOD_FLAGS=("${ART_DEFS[@]}"); objects art-stubs; archive art-stubs
 SRCS=($HERE/sigchain.cc)
 MOD_FLAGS=("${ART_DEFS[@]}"); objects sigchain; archive sigchain
 
+# (Every library's divisions, by the processor's own instruction where it has one: divide.S says why.)
+SRCS=($HERE/divide.S $HERE/divides.cc)
+MOD_FLAGS=(); objects divide
+
 echo "=== libartbase ==="
 mapfile -t SRCS < <(bp art/libartbase/Android.bp libartbase_defaults srcs | sed "s|^|$A/art/libartbase/|")
 mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/libartbase/Android.bp art_libartbase_operator_srcs art/libartbase)
-MOD_FLAGS=("${ART_DEFS[@]}"); objects artbase; archive artbase
+MOD_FLAGS=("${ART_DEFS[@]}" "${PROFILE[@]}"); objects artbase; archive artbase
 
 echo "=== libdexfile ==="
 mapfile -t SRCS < <(bp art/libdexfile/Android.bp libdexfile_defaults srcs | sed "s|^|$A/art/libdexfile/|")
 mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/libdexfile/Android.bp dexfile_operator_srcs art/libdexfile)
-MOD_FLAGS=("${ART_DEFS[@]}"); objects dexfile; archive dexfile
+profiled dexfile
+MOD_FLAGS=("${ART_DEFS[@]}" "${PROFILE[@]}" "-I$HERE"); objects dexfile; archive dexfile
 
 echo "=== libopenjdkjvm ==="
 SRCS=($A/art/openjdkjvm/OpenjdkJvm.cc)
@@ -202,13 +246,15 @@ mapfile -t SRCS < <(bp art/runtime/Android.bp libart_defaults srcs | sed "s|^|$A
 mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/runtime/Android.bp art_operator_srcs art/runtime)
 # Android 9 assembles ART's ARM assembly with GNU as (libart_defaults: arch.arm.clang_asflags), for adrl and the like.
 MOD_AS_EXTRA=(-no-integrated-as)
-MOD_FLAGS=("${ART_DEFS[@]}" -DBUILDING_LIBART=1); objects art; MOD_AS_EXTRA=()
+profiled art '#define MEGLER_PROFILE_WHILE_RUNNING'
+MOD_FLAGS=("${ART_DEFS[@]}" "${PROFILE[@]}" "-I$HERE" -DBUILDING_LIBART=1); objects art; MOD_AS_EXTRA=()
 
 # ------------------------------------------------------------------ linking
 
 LDFLAGS=(-shared -fuse-ld=lld -nodefaultlibs -Wl,--no-undefined -Wl,--gc-sections -Wl,-z,relro -Wl,-z,now
          -Wl,-z,noexecstack -Wl,-z,max-page-size=4096 -Wl,--hash-style=both -Wl,--pack-dyn-relocs=none
-         -Wl,--build-id=sha1 -Wl,--exclude-libs,ALL)
+         -Wl,--build-id=sha1 -Wl,--exclude-libs,ALL
+         -Wl,--wrap=__aeabi_uidiv -Wl,--wrap=__aeabi_idiv -Wl,--wrap=__aeabi_uidivmod -Wl,--wrap=__aeabi_idivmod)
 # liblog and libdl: what ART links against is a stub of the NDK's names and the platform's few (tools/android9-natives/stub.py).
 STUBS=$OBJ/stubs
 mkdir -p "$STUBS"
@@ -224,7 +270,7 @@ link_so() {
   local so="$1" module="$2" out="$UNSTRIPPED/$1"
   shift 2
   echo "=== linking $so ==="
-  "$CXX" "${ARCH[@]}" "${LDFLAGS[@]}" "-Wl,-soname,$so" -o "$out" "@$OBJ/$module/objects.rsp" "$@" \
+  "$CXX" "${ARCH[@]}" "${LDFLAGS[@]}" "${LTO_LINK[@]}" "${PROFILE_LINK[@]}" "-Wl,-soname,$so" -o "$out" "@$OBJ/$module/objects.rsp" "@$OBJ/divide/objects.rsp" "$@" \
       -lc++_static -lc++abi "${COMPILER_RT[@]}" -L"$STUBS" -L"$LIB" -L"$NATIVES" -llog -lz -lc -lm -ldl \
       > "$OBJ/link-$so.log" 2>&1 || {
     echo "android9-art: $so did not link (all of it: $OBJ/link-$so.log):" >&2
@@ -243,7 +289,7 @@ link_so libdexfile.so dexfile "$OBJ/ziparchive/libziparchive.a" "$OBJ/utils/libu
 # (libdex2oat.so below) calls libartbase through libart.so, as Android 9's own libart.so exports it.
 link_so libart.so art "@$OBJ/artbase/objects.rsp" \
     "$OBJ/ziparchive/libziparchive.a" "$OBJ/utils/libutils.a" "$OBJ/cutils/libcutils.a" "$OBJ/lz4/liblz4.a" \
-    "$OBJ/sigchain/libsigchain.a" "$OBJ/art-stubs/libart-stubs.a" build/android9/obj/base/libbase.a \
+    "@$OBJ/sigchain/objects.rsp" "$OBJ/art-stubs/libart-stubs.a" build/android9/obj/base/libbase.a \
     -ldexfile -lnativehelper
 # libopenjdkjvm.so: the JVM_* functions libcore's libopenjdk.so imports, ART's own (art/openjdkjvm), on libart.so.
 link_so libopenjdkjvm.so openjdkjvm build/android9/obj/base/libbase.a -lart -lnativehelper
@@ -253,7 +299,8 @@ link_so libopenjdkjvm.so openjdkjvm build/android9/obj/base/libbase.a -lart -lna
 # libdex2oat.so: ART's ahead-of-time compiler, dex2oat, as a library Megler's loader loads (mg_tests --dex2oat,
 # core/tests/mg_art_mode.c; tools/android9-art-image.sh makes the boot image with it): Android 9's dex2oat binary,
 # libart-compiler, libart-dexlayout, libart-dex2oat and libvixl-arm in one, on libart.so and libdexfile.so. Its main is
-# MeglerDex2oat (patch-art.py, "dex2oatmain"); it compiles ARM code with explicit null and stack checks ("explicitchecks");
+# MeglerDex2oat (patch-art.py, "dex2oatmain"); it compiles ARM code with ART's implicit null and stack checks, faults its
+# fault manager turns into exceptions (Megler's layer hands them on: sigchain.cc, MeglerHandleFault);
 # no liblzma ("xzheaders": mini debug info is not made) and no libcrypto (tools/android9-art/sha1.cc: the build ID's SHA-1).
 # MEGLER_NO_DEX2OAT=1 skips it.
 if [ "${MEGLER_NO_DEX2OAT:-}" != 1 ]; then
@@ -263,7 +310,7 @@ if [ "${MEGLER_NO_DEX2OAT:-}" != 1 ]; then
 
   echo "=== vixl (arm) ==="
   SRCS=($A/external/vixl/src/*.cc $A/external/vixl/src/aarch32/*.cc)
-  MOD_FLAGS=(-DVIXL_GENERATE_SIMULATOR_INSTRUCTIONS_VALUE=0 -DVIXL_CODE_BUFFER_MALLOC -DVIXL_INCLUDE_TARGET_T32 -O3)
+  MOD_FLAGS=(-DVIXL_GENERATE_SIMULATOR_INSTRUCTIONS_VALUE=0 -DVIXL_CODE_BUFFER_MALLOC -DVIXL_INCLUDE_TARGET_T32 -O3 "${PROFILE[@]}")
   objects vixl
 
   echo "=== libart-compiler ==="
@@ -273,11 +320,11 @@ if [ "${MEGLER_NO_DEX2OAT:-}" != 1 ]; then
       "$PY" -I -c "import ast,sys; [print(f) for l in sys.stdin if l.strip() for f in ast.literal_eval(l).get('arm', {}).get('srcs', [])]" | tr -d '\r' |
       sed "s|^|$A/art/compiler/|")
   mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/compiler/Android.bp art_compiler_operator_srcs art/compiler)
-  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}"); objects compiler
+  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}" "${PROFILE[@]}"); objects compiler
 
   echo "=== libart-dexlayout ==="
   mapfile -t SRCS < <(bp art/dexlayout/Android.bp libart-dexlayout-defaults srcs | sed "s|^|$A/art/dexlayout/|")
-  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}"); objects dexlayout
+  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}" "${PROFILE[@]}"); objects dexlayout
 
   echo "=== dex2oat ==="
   # (art/dex2oat/Android.bp names art_static_dependencies, a variable of art/build/Android.bp's static binaries that
@@ -287,7 +334,8 @@ if [ "${MEGLER_NO_DEX2OAT:-}" != 1 ]; then
   [ "${#SRCS[@]}" -ge 5 ] || die "dex2oat: its sources were not read from art/dex2oat/Android.bp"
   mapfile -t -O "${#SRCS[@]}" SRCS < <(operator_srcs art/dex2oat/Android.bp art_dex2oat_operator_srcs art/dex2oat)
   SRCS+=($A/art/dex2oat/dex2oat_options.cc $A/art/dex2oat/dex2oat.cc $HERE/sha1.cc)   # dex2oat-defaults srcs
-  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}"); objects dex2oat
+  profiled dex2oat
+  MOD_FLAGS=("${ART_DEFS[@]}" "${CODEGEN[@]}" "${PROFILE[@]}" "-I$HERE"); objects dex2oat
 
   mkdir -p "$OBJ/dex2oat-all"
   cat "$OBJ/vixl/objects.rsp" "$OBJ/compiler/objects.rsp" "$OBJ/dexlayout/objects.rsp" "$OBJ/dex2oat/objects.rsp" \

@@ -27,7 +27,11 @@ public class StateSet {
     public static final int VIEW_STATE_PRESSED = 16;
     public static final int VIEW_STATE_SELECTED = 2;
     public static final int VIEW_STATE_WINDOW_FOCUSED = 1;
-    public static boolean containsAttribute(int[][] p0, int p1) { return false; }
+    /** Whether a set names the state, as one that is to be or one that is not to be. */
+    public static boolean containsAttribute(int[][] sets, int state) {
+        if (sets != null) for (int[] set : sets) if (set != null) for (int s : set) if (s == state || -s == state) return true;
+        return false;
+    }
     public static int[] get(int p0) { return null; }
     // ---- end of generated members
 }

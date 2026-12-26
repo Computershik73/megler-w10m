@@ -14,7 +14,7 @@ public final class TextClassificationContext implements android.os.Parcelable {
     protected TextClassificationContext() {}
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(java.lang.String p0, java.lang.String p1) {}
+        public Builder(java.lang.String p0, java.lang.String p1) { meglerProps.put("PackageName", p0); meglerProps.put("WidgetType", p1); }
         public android.view.textclassifier.TextClassificationContext build() { android.view.textclassifier.TextClassificationContext x = new android.view.textclassifier.TextClassificationContext(); x.meglerProps.putAll(meglerProps); return x; }
         public android.view.textclassifier.TextClassificationContext.Builder setWidgetVersion(java.lang.String p0) { meglerProps.put("WidgetVersion", p0); return this; }
         Builder() { this((java.lang.String) null, (java.lang.String) null); }

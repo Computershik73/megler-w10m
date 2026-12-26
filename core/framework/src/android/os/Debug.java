@@ -13,7 +13,7 @@ public final class Debug {
      * for them: Google's performance library (Primes) in Play Store and 29 other apps' logs of 2026-11-23 asked for
      * "summary.java-heap" and the like, and had null; the measure gave nothing at all.
      */
-    public static class MemoryInfo { public int dalvikPss, nativePss, otherPss;
+    public static class MemoryInfo implements android.os.Parcelable { public int dalvikPss, nativePss, otherPss;
         public int getTotalPss() { return dalvikPss + nativePss + otherPss; }
         public int getTotalPrivateDirty() { return dalvikPrivateDirty + nativePrivateDirty + otherPrivateDirty; }
         public int getTotalPrivateClean() { return dalvikPrivateClean + nativePrivateClean + otherPrivateClean; }

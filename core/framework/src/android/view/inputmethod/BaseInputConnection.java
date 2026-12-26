@@ -57,10 +57,28 @@ public class BaseInputConnection implements InputConnection {
     public boolean beginBatchEdit() { mBatch++; return true; }
     public boolean endBatchEdit() { if (mBatch > 0) mBatch--; return mBatch > 0; }
     public void closeConnection() { finishComposingText(); }
-    public boolean clearMetaKeyStates(int s) { return false; }
+    /** The Shift, Alt or Sym that the text says is held or locked is over (MetaKeyKeyListener). */
+    public boolean clearMetaKeyStates(int s) {
+        Editable c = getEditable();
+        if (c == null) return false;
+        android.text.method.MetaKeyKeyListener.clearMetaKeyState(c, s);
+        return true;
+    }
     public boolean commitCompletion(CompletionInfo t) { return false; }
     public boolean commitCorrection(CorrectionInfo i) { return false; }
-    public boolean commitText(CharSequence text, int pos) { replace(text, pos, false); return true; }
+    public boolean commitText(CharSequence text, int pos) { replace(text, pos, false); sendAsKeys(); return true; }
+    /*
+     * What is typed to a view that takes no text (`fullEditor` false) comes to its window as keys: those that type it, or one that has the characters.
+     */
+    private void sendAsKeys() {
+        Editable c = mFallbackMode ? getEditable() : null;
+        if (c == null || c.length() == 0) return;
+        String text = c.toString();
+        c.clear();
+        KeyEvent[] keys = text.length() == 1 ? android.view.KeyCharacterMap.load(android.view.KeyCharacterMap.VIRTUAL_KEYBOARD).getEvents(text.toCharArray()) : null;
+        if (keys == null) keys = new KeyEvent[] { new KeyEvent(android.os.SystemClock.uptimeMillis(), text, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0) };
+        for (KeyEvent k : keys) sendKeyEvent(k);
+    }
     /* As Android's: before the selection and the composing text, then after them, the composing text left alone. */
     public boolean deleteSurroundingText(int before, int after) {
         Editable c = getEditable(); if (c == null) return false;
@@ -83,8 +101,30 @@ public class BaseInputConnection implements InputConnection {
         endBatchEdit();
         return true;
     }
-    public boolean deleteSurroundingTextInCodePoints(int before, int after) { return deleteSurroundingText(before, after); }
-    public boolean finishComposingText() { Editable c = getEditable(); if (c != null) removeComposingSpans(c); return true; }
+    /** So many characters by code points; nothing where half of a pair is on the way. */
+    public boolean deleteSurroundingTextInCodePoints(int before, int after) {
+        final Editable c = getEditable();
+        if (c == null) return false;
+        int a = Math.min(Selection.getSelectionStart(c), Selection.getSelectionEnd(c)), b = Math.max(Selection.getSelectionStart(c), Selection.getSelectionEnd(c));
+        final int ca = getComposingSpanStart(c), cb = getComposingSpanEnd(c);
+        if (ca != -1 && cb != -1) { a = Math.min(a, Math.min(ca, cb)); b = Math.max(b, Math.max(ca, cb)); }
+        if (a < 0) return true;
+        int from = a, to = b;
+        for (int i = 0; i < before && from > 0; i++) {
+            if (Character.isHighSurrogate(c.charAt(from - 1)) || Character.isLowSurrogate(c.charAt(from - 1)) && (from < 2 || !Character.isHighSurrogate(c.charAt(from - 2)))) return true;
+            from -= Character.charCount(Character.codePointBefore(c, from));
+        }
+        for (int i = 0; i < after && to < c.length(); i++) {
+            if (Character.isLowSurrogate(c.charAt(to)) || Character.isHighSurrogate(c.charAt(to)) && (to + 1 >= c.length() || !Character.isLowSurrogate(c.charAt(to + 1)))) return true;
+            to += Character.charCount(Character.codePointAt(c, to));
+        }
+        beginBatchEdit();
+        if (to > b) c.delete(b, to);
+        if (from < a) c.delete(from, a);
+        endBatchEdit();
+        return true;
+    }
+    public boolean finishComposingText() { Editable c = getEditable(); if (c != null) { removeComposingSpans(c); sendAsKeys(); } return true; }
     public int getCursorCapsMode(int req) { Editable c = getEditable(); if (c == null) return 0; int a = Selection.getSelectionStart(c); return android.text.TextUtils.getCapsMode(c, Math.max(0, a), req); }
     public ExtractedText getExtractedText(ExtractedTextRequest r, int f) { return null; }
     /* These three as Android's: with the text's spans where GET_TEXT_WITH_STYLES asks for them. */
@@ -113,8 +153,9 @@ public class BaseInputConnection implements InputConnection {
     }
     public boolean performEditorAction(int action) {
         long t = android.os.SystemClock.uptimeMillis();
-        sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0));
-        sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0));
+        int device = android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE | KeyEvent.FLAG_EDITOR_ACTION;
+        sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0, device, 0, flags));
+        sendKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0, device, 0, flags));
         return true;
     }
     public boolean performContextMenuAction(int id) { return false; }
@@ -134,7 +175,14 @@ public class BaseInputConnection implements InputConnection {
         return true;
     }
     public boolean setSelection(int s, int e) { Editable c = getEditable(); if (c == null) return false; int len = c.length(); if (s > len || e > len || s < 0 || e < 0) return true; Selection.setSelection(c, s, e); return true; }
-    public boolean sendKeyEvent(KeyEvent e) { mTargetView.dispatchKeyEvent(e); return false; }
+    /** A key of the keyboard's goes the way a hardware key does from there on: to the view's window, in its turn (Android's dispatchKeyFromIme). */
+    public boolean sendKeyEvent(KeyEvent e) {
+        View v = mTargetView;
+        megler.ViewRoot window = v != null ? megler.ViewRoot.of(v.getRootView()) : null;
+        if (window == null && (v = megler.InputMethods.focused()) != null) window = megler.ViewRoot.of(v.getRootView());
+        if (window != null) window.keyFromIme(e);
+        return false;
+    }
     public boolean reportFullscreenMode(boolean e) { return true; }
     public boolean commitContent(InputContentInfo i, int f, Bundle o) { return false; }
     /*

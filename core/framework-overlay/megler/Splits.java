@@ -80,6 +80,27 @@ public final class Splits {
         }
     }
 
+    /**
+     * A class of one of the app's isolated splits loaded so far, by that split's loader; null when none has it (or the app
+     * does not load its splits in isolation). Android inflates a drawable or a view named in a split's resources with the
+     * class loader of that split's context, whose Resources are the split's own; here the app's Resources are one for every
+     * split, so what names a split's class is looked for in each split's loader (megler.ResInflate). Chrome 159's tab
+     * switcher names org.chromium...UnsharableRippleDrawable, a class of its split "chrome", in a drawable: it was not found
+     * and the browser ended (report #252).
+     */
+    public static Class<?> findClass(String name) {
+        ClassLoader[] loaders;
+        synchronized (sLoaders) { loaders = sLoaders.values().toArray(new ClassLoader[0]); }
+        for (ClassLoader l : loaders) {
+            try {
+                return Class.forName(name, false, l);
+            } catch (ClassNotFoundException | LinkageError e) {
+                // (not this split's)
+            }
+        }
+        return null;
+    }
+
     /** The class loader a component of the app's manifest is made by: its split's (classLoader), never a NameNotFoundException. */
     public static ClassLoader loaderOf(Manifest.Component c) {
         try {

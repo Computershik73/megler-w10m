@@ -67,6 +67,22 @@ void sayOnce(const std::string& line) {
     shellLog::write(line);
 }
 
+/// `from` moved to `to`, tried again for a second where something in it is open (an antivirus reads what was just written); on
+/// failure GetLastError() says why.
+bool moveSoon(const std::wstring& from, const std::wstring& to) {
+    for (int i = 0;; i++) {
+        if (files::move(from, to)) return true;
+        const DWORD error = GetLastError();
+        if ((error != ERROR_ACCESS_DENIED && error != ERROR_SHARING_VIOLATION) || i == 10) return false;
+        Sleep(100);
+    }
+}
+
+bool endsWith(const std::wstring& name, const wchar_t* end) {
+    const size_t n = wcslen(end);
+    return name.size() > n && _wcsicmp(name.c_str() + name.size() - n, end) == 0;
+}
+
 /// Written beside and moved into place: whoever reads it finds the whole of it, or what was there before.
 bool writeWhole(const std::wstring& path, const std::string& text) {
     if (files::write(path + L".part", text) && files::move(path + L".part", path)) return true;
@@ -346,6 +362,141 @@ bool recordWaiting(const std::wstring& appx, const std::wstring& apkFolder, cons
 void removeWaiting(const std::wstring& appx) {
     files::remove(appx);
     if (!files::exists(appx)) files::remove(appx + L".txt");
+}
+
+std::wstring newFolder(const std::wstring& shared, const std::wstring& identity) {
+    if (shared.empty()) return {};
+    const std::wstring parent = identity.empty() ? std::wstring(L"received\\") : L"apks\\" + identity + L"\\";
+    FILETIME time;
+    GetSystemTimeAsFileTime(&time);
+    uint64_t now = (uint64_t(time.dwHighDateTime) << 32) | time.dwLowDateTime;
+    // (Two begun within one tick of that clock, 15 ms, are two folders.)
+    static std::mutex mutex;
+    static uint64_t last = 0;
+    {
+        std::lock_guard<std::mutex> lock(mutex);
+        if (now <= last) now = last + 1;
+        last = now;
+    }
+    return parent + widen(format("%08lx%08lx-%08lx", static_cast<unsigned long>(now >> 32), static_cast<unsigned long>(now), GetCurrentProcessId()));
+}
+
+std::wstring receive(const std::wstring& shared) {
+    const std::wstring folder = newFolder(shared, std::wstring());
+    if (folder.empty()) return {};
+    if (files::makeDirectories(shared + L"\\" + folder)) return folder;
+    shellLog::write(format("app package: the shared folder's %s could not be made (error %lu)", narrow(folder).c_str(), GetLastError()));
+    return {};
+}
+
+std::wstring receivedFolder(const std::wstring& shared, const std::wstring& path) {
+    const std::wstring all = shared + L"\\received\\";
+    if (shared.empty() || path.size() <= all.size() || _wcsnicmp(path.c_str(), all.c_str(), all.size()) != 0) return {};
+    const size_t slash = path.find(L'\\', all.size());
+    if (slash == std::wstring::npos || slash == all.size()) return {};
+    return path.substr(shared.size() + 1, slash - shared.size() - 1);
+}
+
+std::wstring keep(const std::wstring& shared, const std::wstring& received, const std::wstring& identity) {
+    const std::wstring folder = newFolder(shared, identity);
+    if (folder.empty() || received.empty() || identity.empty()) return {};
+    if (!files::makeDirectories(shared + L"\\apks\\" + identity)) return {};
+    const std::wstring apk = shared + L"\\" + received + L"\\app.apk", splits = apk + L".splits";
+    bool onDisk = files::flush(apk);
+    for (const auto& name : files::list(splits, L"*")) onDisk = files::flush(splits + L"\\" + name) && onDisk;
+    if (!onDisk) sayOnce(format("app package: not all of %s could be put on the disk before its package is made (error %lu)", narrow(received).c_str(), GetLastError()));
+    if (moveSoon(shared + L"\\" + received, shared + L"\\" + folder)) return folder;
+    shellLog::write(format("app package: %s could not be made %s (error %lu)", narrow(received).c_str(), narrow(folder).c_str(), GetLastError()));
+    return {};
+}
+
+void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& named, uint64_t now) {
+    if (shared.empty()) return;
+    for (const auto& name : files::listFolders(shared + L"\\received", L"*")) {
+        const std::wstring folder = L"received\\" + name;
+        const uint64_t begun = begunAt(name);
+        if (std::any_of(named.begin(), named.end(), [&](const std::wstring& n) { return sameName(n, folder); }) ||
+            (begun && (begun > now || now - begun < kHour)))
+            continue;
+        const uint64_t size = files::treeSize(shared + L"\\" + folder);
+        if (files::removeTree(shared + L"\\" + folder))
+            shellLog::write("app package: " + narrow(folder) + " removed (" + formattedByteCount(size) + "): no entry of the library reads it");
+        else
+            sayOnce(format("app package: %s could not all be removed (error %lu): left for the next start", narrow(folder).c_str(), GetLastError()));
+    }
+}
+
+std::wstring handedName(const std::wstring& name) {
+    std::wstring out = name.empty() ? std::wstring(L"app.apk") : name;
+    for (size_t i = 0; i < out.size(); i++) {
+        if (out[i] < 32 || wcschr(L"\\/:*?\"<>|", out[i])) out[i] = L'_';
+        if (out[i] == L'.' && i + 1 < out.size() && out[i + 1] == L'.') out[i] = out[i + 1] = L'_';
+    }
+    return out;
+}
+
+bool handCopy(const std::wstring& shared, const std::wstring& path, const std::wstring& name) {
+    if (shared.empty() || !files::makeDirectories(shared + L"\\incoming")) return false;
+    const std::wstring to = shared + L"\\incoming\\" + name;
+    return files::copy(path, to) && files::touch(to);
+}
+
+bool handFolder(const std::wstring& shared, const std::wstring& folder, const std::wstring& name) {
+    std::wstring from = folder;
+    std::replace(from.begin(), from.end(), L'/', L'\\');
+    while (!from.empty() && from.back() == L'\\') from.pop_back();
+    if (shared.empty() || name != handedName(name) || from.size() < shared.size() + 2 || _wcsnicmp(from.c_str(), (shared + L"\\").c_str(), shared.size() + 1) != 0)
+        return false;
+    std::vector<std::wstring> apks;
+    for (const auto& file : files::list(from, L"*"))
+        if (endsWith(file, L".apk") || endsWith(file, L".apks") || endsWith(file, L".xapk") || endsWith(file, L".apkm")) apks.push_back(file);
+    if (apks.empty() || (apks.size() > 1 && !endsWith(name, L".apks"))) return false;
+    if (apks.size() == 1) from += L"\\" + apks[0];
+    const std::wstring to = shared + L"\\incoming\\" + name;
+    if (!files::makeDirectories(shared + L"\\incoming")) return false;
+    // (A folder is in the way of a rename whatever is in it, and so is anything of a folder's.)
+    if (files::exists(to)) dropHanded(to);
+    files::touch(from);
+    if (moveSoon(from, to)) return true;
+    shellLog::write(format("import: %s could not be handed over as it is (error %lu): copied", narrow(name).c_str(), GetLastError()));
+    return false;
+}
+
+bool isHanded(const std::wstring& shared, const std::wstring& path) {
+    const std::wstring all = shared + L"\\incoming\\";
+    return !shared.empty() && path.size() > all.size() && _wcsnicmp(path.c_str(), all.c_str(), all.size()) == 0 &&
+           path.find(L'\\', all.size()) == std::wstring::npos;
+}
+
+void dropHanded(const std::wstring& path) {
+    if (files::isFolder(path)) files::removeTree(path);
+    else files::remove(path);
+}
+
+void sweepHanded(const std::wstring& shared, uint64_t now) {
+    if (shared.empty()) return;
+    const std::wstring all = shared + L"\\incoming\\";
+    uint64_t freed = 0;
+    int removed = 0;
+    // (A fresh one may still wait for its request's answer.)
+    const auto old = [&](const std::wstring& name) {
+        const uint64_t handed = files::lastWrite(all + name);
+        return handed && handed + kHour <= now;
+    };
+    for (const auto& name : files::list(shared + L"\\incoming", L"*")) {
+        const uint64_t size = files::size(all + name);
+        if (!old(name) || !files::remove(all + name)) continue;
+        freed += size;
+        removed++;
+    }
+    for (const auto& name : files::listFolders(shared + L"\\incoming", L"*")) {
+        const uint64_t size = files::treeSize(all + name);
+        if (!old(name) || !files::removeTree(all + name)) continue;
+        freed += size;
+        removed++;
+    }
+    if (removed)
+        shellLog::write(format("import: %d APKs apps had handed over removed from the shared folder's incoming (%s)", removed, formattedByteCount(freed).c_str()));
 }
 
 } // namespace megler::app::sharedApks

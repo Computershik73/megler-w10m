@@ -24,6 +24,12 @@ const char *mg_run_last_error(void);
 void mg_run_set_error(const char *fmt, ...) MG_PRINTF(1, 2);
 void mg_run_touch(int phase, int pointer_id, float x, float y);
 void mg_run_key(int android_keycode, bool down);
+void mg_run_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt);
+bool mg_run_gamepad_connected(void);
+bool mg_run_gamepad_feature(void);
+void mg_run_gamepad_request(void);
+/* Android's axis IDs for the eight values passed to the drivers. */
+extern const int mg_gamepad_axis_ids[8];
 void mg_run_key_meta(int android_keycode, bool down, int meta_state);
 void mg_run_mouse(int what, float x, float y, float amount);
 /* megler_input_device, megler_device_key, megler_gamepad_axes: the shell's keyboards, mice and game controllers (megler.h). */
@@ -37,6 +43,8 @@ bool mg_run_gamepad_axes_now(int device_id, float *axes);
 int mg_run_back(unsigned quiet_ms, unsigned max_ms);
 void mg_run_set_paused(bool paused);
 void mg_run_set_focused(bool focused);
+/* How many times the app's window has had the focus again (mg_run_set_focused true): a refusal of Windows' kept until then (the camera's) is asked again. */
+u32 mg_run_focus_gained(void);
 void mg_run_stop(void);
 /*
  * mg_run_stop for a reason of Megler's own (a graphics device lost for good: ndk/mg_egl.c): the reason is megler_last_error's,
@@ -80,6 +88,11 @@ bool mg_run_clear_data_asked(const char *storage_dir, const char *package);
  */
 bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, const char *package);
 bool mg_run_clear_cache_asked(const char *storage_dir, const char *package);
+/* Whether a package is one of Google Play services' (or a microG of another name): its private files are in the shared folder's
+   services, every app's to read. */
+bool mg_run_service_package(const char *package);
+/* The host folder of an app's private files (/data/data/<package>), malloc'd: <data_dir>/apps/<package>/data, or a service package's. */
+char *mg_run_internal_dir(const char *data_dir, const char *storage_dir, const char *package);
 /*
  * The host folder that holds an app's own part of the shared storage (its Android/data/<package> and Android/obb/<package>
  * are under it, as under /storage/emulated/0): <data_dir>/apps/<package>/sdcard, malloc'd. Where mg_run_files mounts it,
@@ -142,6 +155,30 @@ void mg_audio_output_read(mg_audio_output *out);
 bool mg_audio_output_set(int type, const char *name);
 u32 mg_audio_output_changes(void);
 
+/*
+ * Windows' volume, Android's media volume, as megler_set_media_volume says it (megler.h): whether it is followed at all,
+ * where it stands (0 to 1, Windows' slider), muted, and whether an app may set it. Until it is said, not followed.
+ * mg_media_volume_changes counts the times it became another; the Java driver tells the app of each
+ * (android.media.AudioManager.meglerWindowsVolume).
+ */
+typedef struct mg_media_volume {
+    bool followed;
+    float level;
+    bool muted;
+    bool settable;
+} mg_media_volume;
+void mg_media_volume_read(mg_media_volume *out);
+/* False when it is what it was already. A level below 0: not followed (the rest is then nothing). */
+bool mg_media_volume_set(float level, bool muted, bool settable);
+/*
+ * The app sets it: Windows is asked by `ask` (megler_audio_host.volume), whether it took it. It is so here before Windows is
+ * asked, as what Windows says of it, or of a change after it, comes later and stands. A change the app is still to be told of
+ * is then the one it has made itself: two changes of Windows' at once, a move and a mute, were told as a mute each, the
+ * second after the app had set the volume because of the first -- one that turns it up when it is muted did so twice.
+ */
+bool mg_media_volume_by_app(float level, int mute, bool (MEGLER_CB *ask)(void *user, float level, int mute), void *user);
+u32 mg_media_volume_changes(void);
+
 /* The phone's cellular side, as megler_set_cellular says it (megler.h). Until it is said: no SIM. */
 typedef struct mg_cellular {
     bool sim_ready;
@@ -195,6 +232,9 @@ void mg_run_orientation_requested(int requested);
 void mg_run_count_frame(void);
 /* The app has ended; tells the shell once. */
 void mg_run_ended(int status, const char *reason);
+/* Nothing caught an exception on the main thread, and the app's handler of such has it: should that end the process, this is what it ends for, not an exit of the
+   app's own; NULL: it goes on. */
+void mg_run_dying(const char *reason);
 /*
  * The app's own process is ending with activities still to come (megler.Restarts, from the Java exit): the shell is to start
  * the app again for them (megler_restart_asked), `activity` the first, for the log. Before the exit's mg_run_ended.

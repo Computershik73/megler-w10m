@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  A stand-in for Google Services Framework, which every process of Megler's has beside Google Play services (megler.Gsf): of its
+  providers the one of Google's settings, GServices. For tools/gms-process-apps.sh, whose two processes have one each.
+-->
+<manifest xmlns:android="http://schemas.android.com/apk/res/android" package="com.google.android.gsf"
+    android:versionCode="28" android:versionName="9 (a stand-in)">
+    <uses-sdk android:minSdkVersion="21" android:targetSdkVersion="28" />
+    <application android:label="@string/app_name">
+        <provider android:name=".gservices.GservicesProvider" android:authorities="com.google.android.gsf.gservices"
+            android:process="com.google.process.gservices" android:exported="true" />
+    </application>
+</manifest>

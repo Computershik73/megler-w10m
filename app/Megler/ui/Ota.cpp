@@ -3,6 +3,8 @@
 #include "ui/Ota.h"
 
 #include "shell/AppPackage.h"
+#include "shell/Clipboard.h"
+#include "shell/ExtendedExecution.h"
 #include "shell/Files.h"
 #include "shell/HttpRange.h"
 #include "shell/OwnDelta.h"
@@ -14,7 +16,6 @@
 #include "shell/Text.h"
 #include "ui/AppShell.h"
 
-#include <winrt/Windows.ApplicationModel.DataTransfer.h>
 #include <winrt/Windows.Networking.Connectivity.h>
 #include <winrt/Windows.Security.Cryptography.Core.h>
 #include <winrt/Windows.Security.Cryptography.h>
@@ -831,10 +832,7 @@ void showBrowser(AppShell& shell, std::string did = {}) {
             }
         } else {
             try {
-                using namespace winrt::Windows::ApplicationModel::DataTransfer;
-                DataPackage data;
-                data.SetText(hs(f.url));
-                Clipboard::SetContent(data);
+                clipboard::put(widen(f.url));
                 did = [] { return t("ota.browser.copied"); };
             } catch (hresult_error const& e) {
                 const std::string why = format("0x%08x %s", unsigned(e.code()), said(e).c_str());
@@ -1010,7 +1008,21 @@ void startDownload(AppShell& shell, const Found& f) {
         gSpeed.reset();
     }
     shellLog::write("ota: Megler " + f.version + " taken: downloading " + f.url);
-    shell.runInBackground([f] { downloadAndInstall(f); });
+    /*
+     * Megler's own work from the tap on Update to the end of its download and install (shell/ExtendedExecution.h): an extended
+     * execution session asked for now, while Megler is shown, so that minimized it downloads on -- suspended, it stopped, and
+     * the dialog's download went on from its .part only at the next start --, and let go of at the end, with a line that says
+     * how much of it Megler was out of sight and suspended.
+     */
+    auto work = std::make_shared<extendedExecution::Work>("Megler " + f.version + "'s download from GitHub", [] {
+        const Progress now = progress();
+        return now.kind == Progress::Kind::installing ? std::string("being installed")
+                                                      : formattedByteCount(now.got) + " of " + formattedByteCount(now.total) + " downloaded";
+    });
+    shell.runInBackground([f, work] {
+        downloadAndInstall(f);
+        work->end();
+    });
     showProgress(shell);
 }
 

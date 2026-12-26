@@ -2,7 +2,9 @@
 #include "../include/megler.h"
 
 #include <stdio.h>
+#include <stdlib.h>
 
+#include "artvm/mg_aot.h"
 #include "bionic/mg_bionic.h"
 #include "mg_core.h"
 #include "host/mg_host.h"
@@ -10,6 +12,7 @@
 #include "dvm/mg_dvm.h"
 #include "ndk/mg_egl.h"
 #include "run/mg_run.h"
+#include "run/mg_storage_use.h"
 #include "sqlite/mg_sqlite.h"
 #include "webp/mg_webp.h"
 #include "ndk/mg_egl.h"
@@ -26,7 +29,28 @@ static void log_sink(int level, const char *line, void *user)
 
 void mg_mmap_hold_for_art(void *base);
 bool mg_artvm_presumed(void);
+void mg_artvm_compile_left(void);
 const char *megler_data_dir(void) { return g_data_dir; }
+
+bool mg_arm64_translation_available(void)
+{
+#if MG_ARCH_X86_64
+    static const char *const files[] = {
+        "megler-arm64-runtime.dll", "megler-core-arm64.so", "libEGL.dll", "libGLESv2.dll"
+    };
+    char path[700];
+    mg_stat st;
+    size_t i;
+    if (!g_package_dir[0]) return false;
+    for (i = 0; i < MG_COUNT(files); i++) {
+        snprintf(path, sizeof(path), "%s/%s", g_package_dir, files[i]);
+        if (!mg_path_stat(path, &st, NULL) || st.is_dir) return false;
+    }
+    return true;
+#else
+    return false;
+#endif
+}
 
 /*
  * A switch for trying something on a device without building for it: on when
@@ -42,21 +66,87 @@ const char *megler_data_dir(void) { return g_data_dir; }
 static mg_lock g_flags_lock = MG_LOCK_INIT;
 static char g_flags_made_for[700];
 
+/* The lock of this file a fork's child must not find held (bionic/mg_proc.c). */
+int mg_api_fork_locks(mg_lock **out, int max)
+{
+    if (max < 1) return 0;
+    out[0] = &g_flags_lock;
+    return 1;
+}
+
+/*
+ * What is in that folder, listed and kept a tenth of a second, or until this process makes, renames or removes a file
+ * anywhere (mg_path_changes): 165 flags were asked before an app's first frame, each by a question to the file system of its
+ * own -- one in five of all the start's -- about a folder that is empty on nearly every phone. One put there by another
+ * process counts a tenth of a second later at most; by this one, at once, as the tests need.
+ */
+#define FLAGS_LISTED 48
+static struct {
+    struct { char name[96]; bool is_dir; } one[FLAGS_LISTED];
+    int n;
+    bool whole;                        /* every name of it is in the list */
+    u32 changes;
+    u64 at_ns;                         /* 0: not listed yet */
+} g_flags_list;
+
+static MG_HOSTCB void flags_list_one(const char *name, bool is_dir, void *user)
+{
+    (void)user;
+    if (g_flags_list.n == FLAGS_LISTED || strlen(name) >= sizeof(g_flags_list.one[0].name)) {
+        g_flags_list.whole = false;
+        return;
+    }
+    mg_strlcpy(g_flags_list.one[g_flags_list.n].name, name, sizeof(g_flags_list.one[0].name));
+    g_flags_list.one[g_flags_list.n++].is_dir = is_dir;
+}
+
+/* The list as it is to be now, the folder made the first time (g_flags_lock held); false where it cannot be told whole. */
+static bool flags_listed(void)
+{
+    const u64 now = mg_time_monotonic_ns();
+    const u32 changes = mg_path_changes();
+    char path[700];
+    int err = 0;
+    snprintf(path, sizeof(path), "%s/flags", g_data_dir);
+    if (strcmp(g_flags_made_for, path)) {
+        mg_path_mkdirs(path);
+        mg_strlcpy(g_flags_made_for, path, sizeof(g_flags_made_for));
+        g_flags_list.at_ns = 0;
+    }
+    if (g_flags_list.at_ns && changes == g_flags_list.changes && now - g_flags_list.at_ns < 100000000ull) return g_flags_list.whole;
+    g_flags_list.n = 0;
+    g_flags_list.whole = true;
+    g_flags_list.changes = changes;
+    g_flags_list.at_ns = now ? now : 1;
+    if (!mg_path_list(path, flags_list_one, NULL, &err) && err != MG_E_NOENT) g_flags_list.whole = false;
+    return g_flags_list.whole;
+}
+
+/* (As Windows tells names apart: without regard to the case of A to Z.) */
+static bool same_flag(const char *a, const char *b)
+{
+    for (; *a && *b; a++, b++) {
+        const char x = *a >= 'A' && *a <= 'Z' ? (char)(*a + 32) : *a, y = *b >= 'A' && *b <= 'Z' ? (char)(*b + 32) : *b;
+        if (x != y) return false;
+    }
+    return *a == *b;
+}
+
 bool mg_flag(const char *name)
 {
     char path[700];
     mg_stat st;
-    bool on;
+    bool on = false, told;
+    int i;
     if (!g_data_dir[0]) return false;
-    snprintf(path, sizeof(path), "%s/flags", g_data_dir);
     mg_lock_acquire(&g_flags_lock);
-    if (strcmp(g_flags_made_for, path)) {
-        mg_path_mkdirs(path);
-        mg_strlcpy(g_flags_made_for, path, sizeof(g_flags_made_for));
-    }
+    told = flags_listed();
+    for (i = 0; told && i < g_flags_list.n && !on; i++) on = same_flag(g_flags_list.one[i].name, name);
     mg_lock_release(&g_flags_lock);
-    snprintf(path, sizeof(path), "%s/flags/%s", g_data_dir, name);
-    on = mg_path_stat(path, &st, NULL);
+    if (!told) {
+        snprintf(path, sizeof(path), "%s/flags/%s", g_data_dir, name);
+        on = mg_path_stat(path, &st, NULL);
+    }
     if (on) mg_warn("flag: %s is on (a file of that name is in the data folder's flags)", name);
     return on;
 }
@@ -119,13 +209,27 @@ static MG_HOSTCB void flags_each_one(const char *name, bool is_dir, void *user)
 /* Flags whose names carry what they are about (trace-calls-<class name prefix>): every one that starts with `prefix`. */
 void mg_flags_each(const char *prefix, void (*fn)(const char *rest, void *user), void *user)
 {
-    char path[700];
+    char path[700], (*names)[96] = NULL;
     struct flags_each e;
-    int err = 0;
+    int err = 0, i, n = 0;
+    bool told;
     if (!g_data_dir[0]) return;
     e.prefix = prefix;
     e.fn = fn;
     e.user = user;
+    mg_lock_acquire(&g_flags_lock);
+    told = flags_listed();
+    if (told && g_flags_list.n) {
+        names = (char (*)[96])mg_alloc((size_t)g_flags_list.n * sizeof(*names));
+        for (i = 0; i < g_flags_list.n; i++)
+            if (!g_flags_list.one[i].is_dir) mg_strlcpy(names[n++], g_flags_list.one[i].name, sizeof(*names));
+    }
+    mg_lock_release(&g_flags_lock);
+    if (told) {
+        for (i = 0; i < n; i++) flags_each_one(names[i], false, &e);
+        free(names);
+        return;
+    }
     snprintf(path, sizeof(path), "%s/flags", g_data_dir);
     mg_path_list(path, flags_each_one, &e, &err);
 }
@@ -211,6 +315,57 @@ static void copy_dir(char *out, size_t cap, const char *in)
 
 void megler_set_gl_provider(void *(*resolve)(const char *name)) { mg_egl_set_provider(resolve); }
 
+/*
+ * The flag fork-probe: what the system lets this process do about a copy of itself (mg_host_probe_fork), at the core's
+ * start, in the log line by line and in fork-probe.txt in the data folder.
+ */
+static void probe_fork(void)
+{
+    enum { CAP = 96 * 1024 };
+    char *out = (char *)malloc(CAP), *line, *next, path[700];
+    bool made;
+    if (!out) return;
+    made = mg_host_probe_fork(g_data_dir, g_storage_dir[0] ? g_storage_dir : NULL, out, CAP);
+    snprintf(path, sizeof(path), "%s/fork-probe.txt", g_data_dir);
+    mg_file_write_all(path, out, strlen(out));
+    for (line = out; line && *line; line = next) {
+        next = strchr(line, '\n');
+        if (next) *next++ = 0;
+        mg_warn("fork-probe: %s", line);
+    }
+    mg_warn("fork-probe: %s", made ? "a copy of the process was made" : "no copy of the process was made");
+    /*
+     * The flag fork-probe-big: the same with 256 MB more of private memory, committed and written, as a big app has it:
+     * what a copy of such a process costs in time and in commit, against the app's limit (fork-probe-big.txt).
+     */
+    if (mg_flag("fork-probe-big")) {
+        const size_t big = 256u << 20;
+        u8 *ballast = (u8 *)mg_mem_reserve(big);
+        size_t i;
+        if (ballast && mg_mem_commit(ballast, big, MG_PROT_RW)) {
+            for (i = 0; i < big; i += MG_PAGE) ballast[i] = (u8)i;
+            made = mg_host_probe_fork(g_data_dir, g_storage_dir[0] ? g_storage_dir : NULL, out, CAP);
+            snprintf(path, sizeof(path), "%s/fork-probe-big.txt", g_data_dir);
+            mg_file_write_all(path, out, strlen(out));
+            for (line = out; line && *line; line = next) {
+                next = strchr(line, '\n');
+                if (next) *next++ = 0;
+                mg_warn("fork-probe (256 MB more): %s", line);
+            }
+        } else {
+            mg_warn("fork-probe (256 MB more): the 256 MB were not to be had");
+        }
+        if (ballast) mg_mem_release(ballast, big);
+    }
+    free(out);
+}
+
+static void MG_HOSTCB probe_fork_thread(void *arg)
+{
+    (void)arg;
+    probe_fork();
+}
+
 bool megler_init(const megler_config *config)
 {
     copy_dir(g_data_dir, sizeof(g_data_dir), config->data_dir);
@@ -227,6 +382,11 @@ bool megler_init(const megler_config *config)
     /* (Where a file still open is put as it is deleted: the app's data's disk, and the shared storage's, mg_path_remove.) */
     mg_path_add_trash(g_data_dir);
     if (g_storage_dir[0]) mg_path_add_trash(g_storage_dir);
+    /* (And what lies in them asked about from there: the flag whole-paths leaves that out, to compare.) */
+    if (!mg_flag("whole-paths")) {
+        mg_path_add_root(g_data_dir);
+        if (g_storage_dir[0]) mg_path_add_root(g_storage_dir);
+    }
     if (!mg_core_init()) return false;
     /* ART's boot image's addresses, held before anything else takes them (mg_mmap_hold_for_art; its base, --base in
      * tools/android9-art-image.sh). */
@@ -245,6 +405,15 @@ bool megler_init(const megler_config *config)
                         (mg_flag("mesa-sysmem") ? (unsigned)MG_KMT_PROBE_SYSMEM : 0u) |
                         (mg_flag("mesa-gmem") ? (unsigned)MG_KMT_PROBE_GMEM : 0u);
         if (!mg_host_kmt_probe(g_package_dir, g_data_dir, what)) mg_warn("mesa-probe: not started");
+    }
+    /*
+     * The flag fork-probe, on a thread of its own: in Megler's packaged process the probe's copies took the core's start past
+     * the time Windows gives an app's first window, and Windows ended the app as hung (0.1.0.828 on this PC). Its report
+     * comes when it is done.
+     */
+    if (mg_flag("fork-probe")) {
+        mg_thread *t = mg_thread_start(probe_fork_thread, NULL, 256 * 1024, "fork probe");
+        if (t) mg_thread_detach(t);
     }
     return true;
 }
@@ -266,6 +435,10 @@ const char *megler_last_error(void) { return mg_run_last_error(); }
 const char *megler_gles(void) { return mg_egl_gles(); }
 void megler_touch(int phase, int pointer_id, float x, float y) { mg_run_touch(phase, pointer_id, x, y); }
 void megler_key(int android_keycode, bool down) { mg_run_key(android_keycode, down); }
+void megler_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt)
+{
+    mg_run_gamepad(buttons, lx, ly, rx, ry, lt, rt);
+}
 void megler_key_meta(int android_keycode, bool down, int meta_state) { mg_run_key_meta(android_keycode, down, meta_state); }
 void megler_mouse(int what, float x, float y, float amount) { mg_run_mouse(what, x, y, amount); }
 void megler_input_device(int id, int kind, bool present, const char *name, int vendor, int product) { mg_run_input_device(id, kind, present, name, vendor, product); }
@@ -278,6 +451,7 @@ void megler_text_key(int key) { mg_java_text_key(key); }
 void megler_keyboard_closed(void) { mg_java_keyboard_closed(); }
 void megler_keyboard_height(int pixels) { mg_java_keyboard_height(pixels); }
 void megler_set_insets(int left, int top, int right, int bottom) { mg_java_set_insets(left, top, right, bottom); }
+void megler_redraw(void) { mg_java_redraw(); }
 void megler_set_surface(int width, int height, int density_dpi, int rotation) { mg_run_set_surface(width, height, density_dpi, rotation); }
 void megler_set_paused(bool paused) { mg_run_set_paused(paused); }
 
@@ -302,7 +476,51 @@ void megler_settle_files(void)
 void megler_set_focused(bool focused) { mg_run_set_focused(focused); }
 void megler_stop(void) { mg_run_stop(); }
 void megler_start_activity(const char *activity_class) { mg_java_start_activity(activity_class); }
+
+/*
+ * The app's code compiled ahead of time alone (megler.h): the shell's to be told how it went, once, from the thread that
+ * starts ART (artvm/mg_artvm.c, compile_app), which never goes on to start the app's runtime.
+ */
+static megler_compiled_fn g_compiled;
+static void *g_compiled_user;
+static volatile i32 g_compile_only, g_compile_said;
+
+void megler_compile_ahead_only(megler_compiled_fn done, void *user)
+{
+    g_compiled = done;
+    g_compiled_user = user;
+    g_compile_only = 1;
+    mg_info("art: this process compiles the app's code ahead of time and runs nothing of the app (the shell's request)");
+}
+
+/* (The flag art-compile-only: so with no shell to tell -- a test's run of an app (tools/android9-art-app.sh): the process
+   ends once the compile is over, with 0, or 1 where it failed.) */
+static volatile i32 g_compile_flag = -1;
+
+bool mg_compile_only(void)
+{
+    if (g_compile_only) return true;
+    if (g_compile_flag < 0) g_compile_flag = mg_flag("art-compile-only") ? 1 : 0;
+    return g_compile_flag > 0;
+}
+
+void mg_compile_only_done(int result, const char *said)
+{
+    if (mg_atomic_xchg(&g_compile_said, 1)) return;
+    /* What the app takes now, its compiled code with it, for Android's Storage page: also of an app never started. */
+    mg_storage_use_now();
+    if (!g_compiled) {
+        mg_info("art: compiled ahead of time alone (the flag art-compile-only): %s (%d); the process ends", said ? said : "", result);
+        exit(result == MEGLER_COMPILE_FAILED ? 1 : 0);
+    }
+    mg_info("art: compiled ahead of time alone: %s (%d); the process waits for its end", said ? said : "", result);
+    g_compiled(g_compiled_user, result, said ? said : "");
+    for (;;) mg_sleep_ns(1000000000ull);
+}
+int megler_compile_progress(void) { return mg_aot_progress(); }
+void megler_compile_left(void) { mg_artvm_compile_left(); }
 bool megler_restart_asked(void) { return mg_run_restart_wanted(); }
+bool megler_notification_answer(const char *key, int what, const char *reply) { return mg_java_notified(key, what, reply); }
 void megler_sms_received(const char *from, const char *body, int64_t time_ms) { mg_java_phone_sms(from, body, time_ms); }
 void megler_call_logged(const char *number, int64_t time_ms, int type, int duration_s) { mg_java_phone_call(number, time_ms, type, duration_s); }
 void megler_pick_done(unsigned id, int status, int count, const char *const *names) { mg_java_picked(id, status, count, names); }
@@ -332,6 +550,24 @@ static bool ask_at_start(const char *folder, const char *package, const char *wh
 
 bool megler_ask_clear_data(const char *package) { return ask_at_start("clear-data", package, "data"); }
 bool megler_ask_clear_cache(const char *package) { return ask_at_start("clear-cache", package, "cache"); }
+
+bool megler_storage_used(const char *package, const char *apk_path, megler_storage_use *use)
+{
+    mg_storage_use u;
+    bool known = g_data_dir[0] && mg_storage_use_read(g_data_dir, megler_storage_dir(), package, apk_path, &u);
+    memset(use, 0, sizeof(*use));
+    if (!known) return false;
+    use->code = u.code;
+    use->data = u.data;
+    use->cache = u.cache;
+    use->measured_ms = u.measured_ms;
+    return true;
+}
+
+bool megler_settle_storage(const char *package, const char *apk_path)
+{
+    return g_data_dir[0] && mg_storage_use_settle(g_data_dir, megler_storage_dir(), package, apk_path, megler_running());
+}
 uint32_t megler_frames(void) { return mg_run_frames(); }
 
 /* The phone, for an app. The time zone is kept where Android's own code looks for it (bionic/mg_bionic.h). */
@@ -423,6 +659,21 @@ void megler_set_audio_output(int type, const char *name)
     mg_audio_output_read(&now);
     mg_info("audio: the sound goes to %s%s%s%s (Android's device type %d, id %d)", said, now.name[0] ? ", \"" : "", now.name, now.name[0] ? "\"" : "",
             now.type, now.id);
+}
+
+void megler_set_media_volume(float level, bool muted, bool settable)
+{
+    /* (The first forty changes are said: a volume key held down is a change every few hundred milliseconds.) */
+    static volatile i32 said;
+    mg_media_volume now;
+    if (!mg_media_volume_set(level, muted, settable)) return;
+    mg_media_volume_read(&now);
+    if (mg_atomic_add(&said, 1) > 40) return;
+    if (!now.followed)
+        mg_info("audio: Windows' volume is not followed here: Android's media volume is each app's own");
+    else
+        mg_info("audio: Windows' volume, Android's media volume: %.3f%s, %s by an app", (double)now.level, now.muted ? ", muted" : "",
+                now.settable ? "may be set" : "not to be set");
 }
 
 void megler_set_battery(const megler_battery *now)

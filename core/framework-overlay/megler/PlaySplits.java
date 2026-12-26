@@ -941,8 +941,6 @@ public final class PlaySplits {
             if (!over && (lost || kept || quiet > (taken ? QUIET_TICKS : background ? READY_TICKS : TAKEN_TICKS))) {
                 // (events kept from an earlier run end the request, or they would not be given)
                 why = taken ? "it said nothing more of request " + id : "it did not take request " + id;
-                for (IBinder callback : callbacks)
-                    error(callback, SERVICE_DIED, taken ? "the Play Store said nothing more of request " + id : "the Play Store did not take request " + id);
                 over = true;
             }
             if (over) {
@@ -961,6 +959,11 @@ public final class PlaySplits {
                         if (error != 0) failed(dir, asked, error, "it answered request " + id + " with error " + error);
                     }
                 } else if (asked != null && end != null && wentWell(end)) succeeded(events.getParentFile(), asked);
+                // (Told last: an app that asks again at once, on the thread its callback is called on, is answered by what holds
+                // its requests back by then, and not by the Play Store started once more.)
+                if (why != null)
+                    for (IBinder callback : callbacks)
+                        error(callback, SERVICE_DIED, taken ? "the Play Store said nothing more of request " + id : "the Play Store did not take request " + id);
                 return;
             }
             main().postDelayed(this, TICK_MS);

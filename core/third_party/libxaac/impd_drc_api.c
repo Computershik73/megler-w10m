@@ -84,7 +84,11 @@ IA_ERRORCODE impd_process_time_domain(ia_drc_api_struct *p_obj_drc);
    MAX_DRC_CONFG_BUF_SIZE + /*DRC Config Bitstream*/                         \
    MAX_LOUD_INFO_BUF_SIZE + /*DRC loudness info Bitstream*/                  \
    MAX_INTERFACE_BUF_SIZE + /*DRC interface Bitstream*/                      \
-   NUM_GAIN_DEC_INSTANCES *                                                  \
+   PERSIST_STREAM_MEM_SIZE)
+
+/* Megler: the part of it INIT_PROCESS sets up for the stream (IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_MEM). */
+#define PERSIST_STREAM_MEM_SIZE                                              \
+  (NUM_GAIN_DEC_INSTANCES *                                                  \
        (SEL_DRC_COUNT * sizeof(ia_interp_buf_struct) * MAX_GAIN_ELE_COUNT +  \
         sizeof(ia_eq_set_struct) + /*non_interleaved_audio*/                 \
         MAX_CHANNEL_COUNT * sizeof(FLOAT32 *) +                              \
@@ -264,6 +268,10 @@ IA_ERRORCODE ia_drc_dec_api(pVOID p_ia_drc_dec_obj, WORD32 i_cmd, WORD32 i_idx,
           *ps_value = (SIZE_T)p_obj_drc->str_payload.pstr_drc_sel_proc_output;
           break;
         }
+        case IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_USED: { /* Megler */
+          *pui_value = p_obj_drc->str_config.mg_stream_used;
+          break;
+        }
         case IA_DRC_DEC_CONFIG_DRC_TARGET_LOUDNESS: {
           *pi_value = (WORD32)p_obj_drc->str_payload.pstr_loudness_info->loudness_info
                           ->loudness_measure->method_val;
@@ -359,6 +367,10 @@ IA_ERRORCODE ia_drc_dec_api(pVOID p_ia_drc_dec_obj, WORD32 i_cmd, WORD32 i_idx,
         case IA_DRC_DEC_CONFIG_DRC_COMPRESS: {
           p_obj_drc->str_config.compress = (*pf_value);
           p_obj_drc->str_config.compress_set = 1;
+          break;
+        }
+        case IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_MEM: { /* Megler */
+          p_obj_drc->str_config.mg_stream_mem = *pui_value;
           break;
         }
         default: { return -1; }
@@ -513,6 +525,10 @@ IA_ERRORCODE impd_drc_fill_mem_tables(ia_drc_api_struct *p_obj_drc) {
     p_mem_info = &p_obj_drc->p_mem_info[IA_DRC_PERSIST_IDX];
     memset(p_mem_info, 0, sizeof(*p_mem_info));
     p_mem_info->ui_size = PERSIST_MEM_SIZE;
+    /* Megler: the stream's part as the app asks (IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_MEM). */
+    if (p_obj_drc->str_config.mg_stream_mem)
+      p_mem_info->ui_size = PERSIST_MEM_SIZE - PERSIST_STREAM_MEM_SIZE +
+                            p_obj_drc->str_config.mg_stream_mem;
     p_mem_info->ui_alignment = 8;
     p_mem_info->ui_type = IA_MEMTYPE_PERSIST;
     p_mem_info->ui_placement[0] = 0;

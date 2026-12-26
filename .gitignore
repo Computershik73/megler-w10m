@@ -7,3 +7,4 @@
 .claude/
 __pycache__/
 /packages/
+/.vs

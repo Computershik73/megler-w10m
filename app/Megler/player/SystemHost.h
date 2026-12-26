@@ -5,6 +5,8 @@
 //   install_apk  Megler's installer (ui/AppShell.h, installApkPath), which asks the user. An app's own package hands the
 //                APK to Megler: copied into the shared folder's incoming\, then Megler opened with megler:install
 //                (App.cpp, OnActivated).
+//   install_folder  The same of a folder with one app's APKs, an installer session's of Google Play: moved there itself, when it
+//                is in the shared folder (shell/SharedApks.h, handFolder), whether Megler or the app's own package runs it.
 //   launch_app   The app's own package, if it is installed (megler:run, with that package as the target); else Megler with
 //                megler:run, which plays it when nothing has run yet in its process.
 //   uninstall_app  Megler's uninstaller (ui/AppShell.h, uninstallApp), which asks the user; an app's own package opens
@@ -33,6 +35,9 @@ struct Hooks {
     /// UI thread: a question for the user, Material's dialog with these buttons (the confirming one last), shown once no
     /// other is up; `done` gets the button pressed, -1 when it was put away unanswered (Back).
     std::function<void(const std::string& title, const std::string& message, const std::vector<std::string>& buttons, std::function<void(int)> done)> ask;
+    /// UI thread: Megler's page Free Up Space, for an app that runs in Megler itself (from an app's own package, Megler is
+    /// opened on it: the link megler:storage).
+    std::function<void()> freeSpace;
 };
 
 /// UI thread, once: where the app's requests go from now on.

@@ -8,10 +8,10 @@
  * alone, and goes on doing those (core/src/drivers/mg_java_media.c chooses).
  *
  * libxaac's own files are in core/third_party/libxaac, as they are in AOSP but for the folders, which are one there
- * (its README.md says which tag, and what was taken). Each of its C files is compiled by one mg_xaac_lib_*.c of this
- * folder, with its warnings off (mg_xaac_config.h), in plain C on every processor: its generic C paths, none of its
- * ARM or x86 assembly. The build scripts name core/third_party/libxaac as an include path: three of its files include
- * their own headers with <>.
+ * (its README.md says which tag, and what was taken), and for a few changes of Megler's to its DRC decoder's memory,
+ * which the README lists. Each of its C files is compiled by one mg_xaac_lib_*.c of this folder, with its warnings off
+ * (mg_xaac_config.h), in plain C on every processor: its generic C paths, none of its ARM or x86 assembly. The build
+ * scripts name core/third_party/libxaac as an include path: three of its files include their own headers with <>.
  *
  * As Android's c2.android.xaac.decoder does it: the stream's AudioSpecificConfig (csd-0) starts the decoder; each access
  * unit gives a frame of 16-bit PCM, interleaved; MPEG-D DRC (USAC's loudness and dynamic range metadata) is applied by
@@ -60,6 +60,8 @@ const i16 *mg_xaac_decode(mg_xaac *x, const u8 *unit, size_t n, i32 *frames);
 
 /* The rate and channels of the PCM it gives (0 until it knows them). */
 i32 mg_xaac_rate(const mg_xaac *x);
+/* Whether the decoder could not be made again at a flush (mg_xaac_flush): nothing of it is left, decode gives nothing. */
+bool mg_xaac_dead(const mg_xaac *x);
 i32 mg_xaac_channels(const mg_xaac *x);
 
 /* A seek: nothing of the stream before is used again. */
@@ -68,6 +70,20 @@ void mg_xaac_close(mg_xaac *x);
 
 /* Tests: the n-th of libxaac's allocations from now (1 the next) fails, as one does when the process is out of addresses. */
 void mg_xaac_test_fail_alloc(int n);
+/* For the tests: how many blocks of memory the decoders have allocated so far (a flush makes its decoder again in its own). */
+int mg_xaac_test_new_blocks(void);
+/* The memory a decoder holds now, its DRC decoder's with it, in KB; and its DRC decoder's alone (0 where it has none). */
+u32 mg_xaac_memory_kb(const mg_xaac *x);
+u32 mg_xaac_drc_memory_kb(const mg_xaac *x);
+/* For the tests: a decoder with room for 2 channels made again with the default's, as for a stream with more (false: none to widen, or dead). */
+bool mg_xaac_test_widen(mg_xaac *x);
+/*
+ * For the tests: `on` false has the decoders opened or flushed from now on give the DRC decoder libxaac's estimate of the
+ * memory a stream could need, as before it was fitted to the stream (mg_xaac.c, config_drc); true, as by default, fit it,
+ * trying `first` bytes for the stream first where its own decoder has not been fitted yet, and libxaac's estimate where
+ * that is short (0: as by default, what the newest DRC decoder was fitted to, then 512 KB, then the estimate).
+ */
+void mg_xaac_test_drc_fit(bool on, u32 first);
 
 #ifdef __cplusplus
 }

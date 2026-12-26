@@ -28,6 +28,8 @@ public final class Native {
     /** The NDK looper of this thread: made with the Java one, and its callbacks run between messages. */
     public static native void nativeLooperPrepare();
     public static native boolean nativeLooperPoll();
+    /** Where the main thread's loop waits (android.os.MessageQueue.nativeInit's): what the shell has for it wakes it there. */
+    public static native void mainLoopWaits(long ptr);
     /** Class.getClassLoader for the app's own classes. */
     public static native void setAppClassLoader(ClassLoader loader);
     public static native String dataDir();
@@ -42,6 +44,8 @@ public final class Native {
     public static native void startGL(Object view, Object renderer, int esVersion);
     public static native void requestRender();
     public static native void setContentView(Object view);
+    public static native boolean gamepadConnected();
+    public static native boolean requestGamepad();
     public static native int[] pollInput();                  // packed touch events, or null
     public static native String[] pollText();                // typed text, deletes and actions from the keyboard
     public static native void showKeyboard(boolean show, int inputType, int imeOptions);
@@ -58,5 +62,7 @@ public final class Native {
     public static native void exit();
     /** The class scope of the service (Google Play services hosted here) whose thread threw it, else 0 (core: mg_java.c). */
     public static native int thrownInService(Throwable t);
+    /** The guest's memfd_create: the descriptor, or -errno (libcore's android.system.Os.memfd_create, core/libcore-overlay; core: mg_java.c). */
+    public static native int memfdCreate(String name, int flags);
     public static native long uptimeNanos();
 }

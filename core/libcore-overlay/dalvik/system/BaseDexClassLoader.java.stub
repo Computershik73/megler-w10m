@@ -1,0 +1,8 @@
+package dalvik.system;
+
+/** A stand-in for javac (the platform's own class runs): the constructor and the method InMemoryDexClassLoader calls, which android.jar hides. */
+public class BaseDexClassLoader extends ClassLoader {
+    public BaseDexClassLoader(String dexPath, java.io.File optimizedDirectory, String librarySearchPath, ClassLoader parent) { super(parent); }
+    public BaseDexClassLoader(java.nio.ByteBuffer[] dexFiles, ClassLoader parent) { super(parent); }
+    public void addNativePath(java.util.Collection<String> libPaths) {}
+}

@@ -80,6 +80,8 @@
 // too) -- where Android 9's resources have it light alone. Android's own Settings (AOSP 9), which Megler carries, is of that
 // theme (its Theme.SettingsBase): the night mode chosen in it (Developer options > Night mode, Display > Device theme) turned
 // every app of Megler's dark but Settings itself. Megler tells apps it is Android 14, whose Settings theme follows the night.
+// Its dialogs' themes are dark with it (nightDialog), and its icons that are black and have no tint of their own, drawn for a
+// light screen alone, take the theme's colour of icons, as its one black line takes the theme's lines' (nightIcon).
 //
 // And the tables (tableOf): a resources.arsc that its APK stores rather than deflates -- as an app built for Android 11 or
 // later must -- is read where it lies in the APK, through a buffer over the file (megler.Native.mapApkFile), not copied into
@@ -341,6 +343,11 @@ public class Resources {
             android.content.res.loader.ResourcesProvider p = loaderOf(id);
             if (p != null) return p.meglerTable();
         }
+        return tableBeneath(id);
+    }
+    /* The table of an id where no loader comes before it. */
+    private ResTable tableBeneath(int id) {
+        ResourcesImpl i = mResourcesImpl;
         int p = id >>> 24;
         if (p == 0x7f && i.mPackageTable != null) return i.mPackageTable;
         if (p == 1) return sFramework;
@@ -349,18 +356,32 @@ public class Resources {
     }
 
     // ---- Megler: resources loaders (see the top of the file); they are the implementation's (ResourcesImpl.mLoaders)
-    /** The provider of a loader whose table has this id, the last loader and provider added first; null when none has. */
+    /**
+     * The provider of a loader whose resource of this id is taken, null for the one beneath the loaders: as Android's AssetManager2
+     * chooses, the one whose configuration suits the device best, and of two as good the later one's -- a colour of an app's that it
+     * has for the night, or for the newer levels alone, stays over a loader's plain one.
+     */
     private android.content.res.loader.ResourcesProvider loaderOf(int id) {
         ResourcesImpl impl = mResourcesImpl;
-        android.content.res.loader.ResourcesLoader[] loaders = impl.mLoaders;
-        for (int i = loaders.length - 1; i >= 0; i--) {
-            android.content.res.loader.ResourcesProvider[] ps = loaders[i].meglerProviders();
-            for (int k = ps.length - 1; k >= 0; k--) {
-                ResTable t = ps[k].meglerTable();
-                if (t != null && t.find(id, impl.mCfg) != null) return ps[k];
+        android.content.res.loader.ResourcesProvider taken = null;
+        ResTable.Entry best = null;
+        boolean looked = false;
+        for (android.content.res.loader.ResourcesLoader l : impl.mLoaders) {
+            for (android.content.res.loader.ResourcesProvider p : l.meglerProviders()) {
+                ResTable t = p.meglerTable();
+                ResTable.Entry there = t != null ? t.find(id, impl.mCfg) : null;
+                if (there == null) continue;
+                if (!looked) {
+                    ResTable own = tableBeneath(id);
+                    best = own != null ? own.find(id, impl.mCfg) : null;
+                    looked = true;
+                }
+                if (best != null && impl.mCfg.isBetter(best.cfg, there.cfg)) continue;
+                best = there;
+                taken = p;
             }
         }
-        return null;
+        return taken;
     }
     /** The id of a resource of a loader's by its name, in the package named (null: any), the last added first; 0 for none. */
     private int loaderIdentifier(String pkg, String type, String name) {
@@ -593,10 +614,18 @@ public class Resources {
         if (e == null || !e.complex()) return null;
         Bag b = new Bag();
         // (The platform's Theme.DeviceDefault.Settings by night, as Android 10 and later have it: see the top.)
-        if (t == sFramework && id == megler.IR.style.Theme_DeviceDefault_Settings && mResourcesImpl.mCfg.night()) {
-            nightSettings(b);
-            cache.put(id, b);
-            return b;
+        if (t == sFramework && mResourcesImpl.mCfg.night()) {
+            int dark = nightDialog(id);
+            if (dark != 0) {
+                b = meglerBag(dark);
+                cache.put(id, b);
+                return b;
+            }
+            if (id == megler.IR.style.Theme_DeviceDefault_Settings) {
+                nightSettings(b);
+                cache.put(id, b);
+                return b;
+            }
         }
         int parent = t.bagParent(e);
         if (parent != 0 && parent != id) {
@@ -640,6 +669,24 @@ public class Resources {
         b.put(android.R.attr.colorBackground, ref, dark, null, 0);
         // (edge_effect_device_default_dark, Android 10's, is white)
         b.put(android.R.attr.colorEdgeEffect, ref, android.R.color.white, null, 0);
+    }
+    /*
+     * The dark theme that a dialog theme of the platform's Settings is by night, 0 for any other style. (In Android 14 the Settings'
+     * plain dialog is dark by night, and its alert is an AppCompat one that follows it; Android 9's Settings asks the platform for both, and
+     * the platform has them light alone. A list in such a dialog, whose rows Settings makes in the screen's own theme, was white on white:
+     * Display > Sleep.)
+     */
+    private static int nightDialog(int id) {
+        switch (id) {
+        case megler.IR.style.Theme_DeviceDefault_Settings_BaseDialog:
+        case megler.IR.style.Theme_DeviceDefault_Settings_Dialog: return megler.IR.style.Theme_DeviceDefault_Dialog;
+        case megler.IR.style.Theme_DeviceDefault_Settings_Dialog_Alert: return megler.IR.style.Theme_DeviceDefault_Dialog_Alert;
+        case megler.IR.style.Theme_DeviceDefault_Settings_Dialog_NoActionBar: return megler.IR.style.Theme_DeviceDefault_Dialog_NoActionBar;
+        case megler.IR.style.Theme_DeviceDefault_Settings_Dialog_Presentation: return megler.IR.style.Theme_DeviceDefault_Dialog_Presentation;
+        case megler.IR.style.Theme_DeviceDefault_Settings_DialogWhenLarge: return megler.IR.style.Theme_DeviceDefault_DialogWhenLarge;
+        case megler.IR.style.Theme_DeviceDefault_Settings_DialogWhenLarge_NoActionBar: return megler.IR.style.Theme_DeviceDefault_DialogWhenLarge_NoActionBar;
+        default: return 0;
+        }
     }
     /** The implementation's bags by id (ResourcesImpl.mBags: Resources that share it share them, as an AssetManager's). */
     private HashMap<Integer, Bag> bagCache() { ResourcesImpl i = mResourcesImpl; HashMap<Integer, Bag> b = i.mBags; if (b == null) i.mBags = b = new HashMap<>(); return b; }
@@ -841,8 +888,21 @@ public class Resources {
         getValue(id, v, true);
         return loadDrawable(v, id, theme);
     }
-    /** A drawable value: a colour, an image file, or a drawable XML file. */
+    /** A drawable value: a colour, an image file, or a drawable XML file; all that come from one resource have one constant state (Drawable.Same). */
     public Drawable loadDrawable(TypedValue v, int id, Theme theme) {
+        final Drawable d = meglerLoadDrawable(v, id, theme);
+        final int from = v.resourceId != 0 ? v.resourceId : id;
+        if (d == null || from == 0) return d;
+        final android.util.SparseArray<java.lang.ref.WeakReference<Drawable.Same>> all = mResourcesImpl.mMeglerSame;
+        synchronized (all) {
+            final java.lang.ref.WeakReference<Drawable.Same> was = all.get(from);
+            Drawable.Same same = was == null ? null : was.get();
+            if (same == null) all.put(from, new java.lang.ref.WeakReference<>(same = new Drawable.Same()));
+            d.meglerSame(same);
+        }
+        return d;
+    }
+    private Drawable meglerLoadDrawable(TypedValue v, int id, Theme theme) {
         if (v.type >= TypedValue.TYPE_FIRST_COLOR_INT && v.type <= TypedValue.TYPE_LAST_COLOR_INT) {
             Drawable p = meglerPreloaded(ResourcesImpl.sPreloadedColorDrawables, v.data, theme);
             return p != null ? p : new android.graphics.drawable.ColorDrawable(v.data);
@@ -865,7 +925,10 @@ public class Resources {
         String file = v.string.toString();
         Drawable d;
         try {
-            if (file.endsWith(".xml")) d = megler.ResInflate.drawable(this, meglerXml(file, rid), theme);
+            if (file.endsWith(".xml")) {
+                d = megler.ResInflate.drawable(this, meglerXml(file, rid), theme);
+                if (theme != null && rid >>> 24 == 0x7f && mResourcesImpl.mCfg.night() && "com.android.settings".equals(mResourcesImpl.mAssets.meglerPackageName())) nightIcon(d, theme);
+            }
             else d = megler.ResInflate.image(this, meglerFile(file, rid), file, v.density);
         } catch (NotFoundException e) { throw e; }
         catch (Exception e) {
@@ -875,6 +938,27 @@ public class Resources {
         }
         if (d != null && !file.endsWith(".xml")) { Drawable.ConstantState s = d.getConstantState(); if (s != null) cache.put(rid, s); }
         return d;
+    }
+    /* Android's own Settings by night: see the top. (The arrow of a screen's "Advanced" is one, of black at 54 %, a light theme's icons: a tint only
+       weakens a path, so its is stronger by what the path is weaker. An icon the app gives a tint of its own keeps that.
+       The line is the upright one before a row's switch, a shape of black at 39 %: the text's colour at 12 % by night, as the theme's own dividers.) */
+    private static void nightIcon(Drawable d, Theme theme) {
+        if (d instanceof android.graphics.drawable.GradientDrawable) {
+            ColorStateList solid = ((android.graphics.drawable.GradientDrawable) d).getColor();
+            int line = solid == null || solid.isStateful() ? 0 : solid.getDefaultColor();
+            if (line >>> 24 == 0 || (line & 0xffffff) != 0) return;
+            TypedArray a = theme.obtainStyledAttributes(new int[] { android.R.attr.colorForeground });
+            int text = a.getColor(0, 0);
+            a.recycle();
+            if (text != 0) ((android.graphics.drawable.GradientDrawable) d).setColor(text & 0xffffff | 0x1f000000);
+            return;
+        }
+        int black = d instanceof android.graphics.drawable.VectorDrawable ? ((android.graphics.drawable.VectorDrawable) d).meglerBlack() : 0;
+        if (black == 0) return;
+        TypedArray a = theme.obtainStyledAttributes(new int[] { android.R.attr.colorControlNormal });
+        ColorStateList icons = a.getColorStateList(0);
+        a.recycle();
+        if (icons != null) d.setTintList(black == 255 ? icons : icons.withAlpha(Math.min(255, (icons.getDefaultColor() >>> 24) * 255 / black)));
     }
     /** A preloaded drawable of that key, made for these resources and given the theme, as ResourcesImpl.loadDrawable does; null when there is none. */
     private Drawable meglerPreloaded(android.util.LongSparseArray<Drawable.ConstantState> preloaded, long key, Theme theme) {
@@ -950,8 +1034,6 @@ public class Resources {
         try { java.lang.reflect.Field f = java.io.FileDescriptor.class.getDeclaredField("descriptor"); f.setAccessible(true); f.setInt(fd, (int) (fdoff >>> 40)); } catch (Exception e) {}
         return new AssetFileDescriptor(path, fd, fdoff & 0xFFFFFFFFFFL, megler.Native.apkFileLength(apk, path));
     }
-    /** The density a drawable resource's image was made for. */
-    public int meglerDrawableDensity(int id) { TypedValue v = new TypedValue(); return meglerValue(id, v, true) ? (v.density == 0 ? 160 : v.density == 0xffff ? mResourcesImpl.mMetrics.densityDpi : v.density) : 160; }
     public Typeface getFont(int id) {
         HashMap<Integer, Typeface> cache = mResourcesImpl.mFontCache;
         Typeface t = cache.get(id);
@@ -967,8 +1049,6 @@ public class Resources {
 
     // ---- animations (megler.ResInflate)
     public android.view.animation.Animation meglerLoadAnimation(int id) { return megler.ResInflate.animation(this, getAnimation(id)); }
-    public android.view.animation.Interpolator meglerLoadInterpolator(int id) { return megler.ResInflate.interpolator(this, getAnimation(id)); }
-    public android.animation.Animator meglerLoadAnimator(int id) { return megler.ResInflate.animator(this, getAnimation(id)); }
 
     // ---- themes and attributes
     public final Theme newTheme() {
@@ -995,6 +1075,18 @@ public class Resources {
         private final java.util.ArrayList<int[]> mApplied = new java.util.ArrayList<>();
         Theme() {}
         public Resources getResources() { return Resources.this; }
+        /* (The same styles put on the same resources in the same order.) */
+        @Override public boolean equals(Object o) {
+            if (this == o) return true;
+            if (!(o instanceof Theme) || ((Theme) o).getResources() != getResources() || ((Theme) o).mKey != mKey) return false;
+            final java.util.ArrayList<int[]> a, b;
+            synchronized (this) { a = new java.util.ArrayList<>(mApplied); }
+            synchronized (o) { b = new java.util.ArrayList<>(((Theme) o).mApplied); }
+            if (a.size() != b.size()) return false;
+            for (int i = 0; i < a.size(); i++) if (!java.util.Arrays.equals(a.get(i), b.get(i))) return false;
+            return true;
+        }
+        @Override public int hashCode() { return mKey; }
         public void applyStyle(int resId, boolean force) {
             if (resId == 0) return;
             Bag b = meglerBag(resId);

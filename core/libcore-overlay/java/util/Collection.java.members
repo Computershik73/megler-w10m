@@ -1,0 +1,6 @@
+
+    // Megler: Java 11's toArray(IntFunction), which Android has from Android 13 (API 33).
+
+    default <T> T[] toArray(java.util.function.IntFunction<T[]> generator) {
+        return toArray(generator.apply(0));
+    }

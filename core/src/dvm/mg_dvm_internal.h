@@ -886,6 +886,11 @@ mg_dvm_dex *mg_dvm_dex_twin(const mg_dvm_dex *d);
  * (mg_dvm_dex_names), which the file takes when it is added; else the names are read from the file.
  */
 bool mg_dvm_add_dex_lazy(const void *data, size_t size, const char *label, int scope, const char *map_path, u64 map_at, char *names, size_t names_size);
+/* A file of the data folder's dex (the APK's deflated DEX inflated, mg_dvm_apk.c) found damaged, and let go of by its views:
+   inflated again from its APK in its place; false where its source is not known or it cannot be made. */
+bool mg_dvm_apk_dex_again(const char *cache, u64 size);
+/* Whether a file is such a copy (made or found by this process's registration of its APK). */
+bool mg_dvm_apk_dex_is_copy(const char *path);
 /* mg_dvm_apk.c: bytes of DEX files viewed now, for the memory line. */
 void mg_dvm_dex_viewed(u64 bytes);
 /*
@@ -969,6 +974,8 @@ bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *
 bool mg_dvm_waits_for(mg_dvm_thread *waiter, u32 holder);
 /* A thread as a report names it: its java.lang.Thread's name in quotes (ASCII; another character a ?), or "thread N". */
 void mg_dvm_thread_label(const mg_dvm_thread *t, char *out, size_t n);
+/* The name of its java.lang.Thread alone, empty for none (the caller holds the VM lock, or the thread is its own). */
+void mg_dvm_thread_name(const mg_dvm_thread *t, char *out, size_t cap);
 void mg_dvm_call_trace_add(const char *prefix);
 void mg_dvm_call_trace_within_add(const char *prefix);
 /* mg_dvm_class.c: whether a framework method is one of the signatures alone of megler-stubs.txt (mg_dvm_stubs_load). */
@@ -1316,6 +1323,11 @@ void mg_dvm_monitor_enter(mg_jobj *o);
 /* False when the calling thread does not hold it. */
 bool mg_dvm_monitor_exit(mg_jobj *o);
 bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms);
+/*
+ * The calling thread waits in native code for its message queue `on` (android.os.MessageQueue.nativePollOnce), noted as a wait() on
+ * it is, for the lines that say where the main thread waits; NULL: no longer.
+ */
+void mg_dvm_wait_noted(mg_jobj *on);
 bool mg_dvm_monitor_notify(mg_jobj *o, bool all);
 void mg_dvm_monitor_interrupt(mg_dvm_thread *t);
 
@@ -1438,6 +1450,8 @@ void mg_dvm_gc_has_fields(mg_jobj *o);
 void mg_dvm_gc_fields_gone(mg_jobj *o);
 bool mg_dvm_heap_watched(void);
 void mg_dvm_heap_watch_restart(void);
+/* The watch let go until it is next started again, every page taken for written: before a sweep (mg_mem_watch_open). With the heap's lock held. */
+void mg_dvm_heap_watch_open(void);
 u32 mg_dvm_heap_each_written(void (*fn)(void *o));
 /* The same an arena at a time, for the collector's threads to share (mg_dvm_heap.c); how many pages. */
 u32 mg_dvm_heap_arenas(void);

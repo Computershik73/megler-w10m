@@ -2,6 +2,7 @@ package megler.test.gc;
 
 import android.app.Activity;
 import android.graphics.Bitmap;
+import android.graphics.Paint;
 import android.os.Bundle;
 import android.util.Log;
 
@@ -224,11 +225,96 @@ public class Main extends Activity {
             detail = good.get() + " rounds right, " + bad.get() + " wrong";
             return bad.get() == 0 && good.get() == 48;
         });
+        step("pressure", () -> {
+            /*
+             * Bitmaps nobody keeps and nobody collects by hand: 512 of 8 MB, 4 GB of pixels, more addresses than a 32-bit
+             * process has. The runtime collects as their pixels grow (VMRuntime.registerNativeAllocation) and when one finds
+             * no room (core/src/drivers/mg_java_gfx.c) -- under ART too: Facebook on 0.1.0.937 ended out of memory, its 113
+             * bitmaps never collected, Megler's own collector asked and not ART's.
+             */
+            for (int i = 0; i < 512; i++) Bitmap.createBitmap(2048, 1024, Bitmap.Config.ARGB_8888);
+            return true;
+        });
+        step("handles", () -> {
+            /*
+             * 60000 strings, each measured once by Megler's text (a native handed the string) and all kept alive. Under ART
+             * each one a native is handed gets a handle holding a weak global reference, of which ART allows 51200: Spotify
+             * on 0.1.0.937 ended so. The handles of those not used again are let go of (core/src/artvm/mg_artvm.c, sweep).
+             */
+            Paint p = new Paint();
+            ArrayList<String> kept = new ArrayList<>();
+            float sum = 0;
+            for (int i = 0; i < 60000; i++) {
+                String s = "megler-handle-" + i;
+                kept.add(s);
+                sum += p.measureText(s);
+            }
+            detail = kept.size() + " strings kept, measured " + (int) sum;
+            return sum > 0;
+        });
         step("bitmaps", () -> {
             /* Bitmaps nobody keeps: their pixels go when they are finalized (Bitmap.finalize recycles). */
             for (int i = 0; i < 40; i++) Bitmap.createBitmap(256, 256, Bitmap.Config.ARGB_8888).eraseColor(0xFF00FF00);
             collect();
             return true;
+        });
+        step("lowered", () -> {
+            /*
+             * The addresses are few, says the test at this line (mg_artvm_heap_low), and then out (mg_artvm_heap_out): under ART
+             * the heap's growth limit goes down to twice what the heap holds, 128 MB at the least and then 96, and what was kept
+             * past it is the system's (core/src/artvm/mg_artvm.c, heap_lower).
+             * The heap is the same under it: what was there is as it was, it fills up to the new limit and no further, and once
+             * that is let go of there is room again. Four threads allocate while the limit goes down.
+             */
+            Runtime r = Runtime.getRuntime();
+            long before = r.maxMemory();
+            byte[][] kept = new byte[2000][];
+            for (int i = 0; i < kept.length; i++) {
+                kept[i] = new byte[4000];
+                java.util.Arrays.fill(kept[i], (byte) i);
+            }
+            final boolean[] over = new boolean[1];
+            Thread[] busy = new Thread[4];
+            final AtomicInteger wrong = new AtomicInteger();
+            for (int t = 0; t < busy.length; t++) {
+                busy[t] = new Thread(() -> {
+                    while (!over[0]) {
+                        int[] next = { 0 };
+                        Node root = tree(9, next);
+                        if (sum(root) != (long) next[0] * (next[0] - 1) / 2) wrong.incrementAndGet();
+                    }
+                }, "gc-busy-" + t);
+                busy[t].start();
+            }
+            Log.i(T, "lowered ready");
+            for (int i = 0; i < 200 && r.maxMemory() > 96L << 20; i++) Thread.sleep(50);
+            long now = r.maxMemory();
+            over[0] = true;
+            for (Thread t : busy) t.join();
+            if (now == before) {
+                detail = "it stays " + (now >> 20) + " MB";
+                return wrong.get() == 0;
+            }
+            int filled = 0;
+            boolean out = false;
+            byte[][] blocks = new byte[(int) (now / 8000) + 1000][];
+            try {
+                for (; filled < blocks.length; filled++) {
+                    blocks[filled] = new byte[8000];
+                    blocks[filled][7999] = (byte) filled;
+                }
+            } catch (OutOfMemoryError e) {
+                out = true;
+            }
+            for (int i = 0; i < filled; i++) if (blocks[i][7999] != (byte) i) wrong.incrementAndGet();
+            blocks = null;
+            collect();
+            byte[][] again = new byte[2000][];
+            for (int i = 0; i < again.length; i++) again[i] = new byte[8000];
+            for (int i = 0; i < kept.length; i++) if (kept[i][0] != (byte) i || kept[i][3999] != (byte) i) wrong.incrementAndGet();
+            detail = "from " + (before >> 20) + " MB to " + (now >> 20) + ", filled " + (filled * 8000L >> 20) + " MB, " + (out ? "then out of memory" : "no end")
+                    + ", and " + (again.length * 8000L >> 20) + " MB more after it; " + wrong.get() + " wrong";
+            return out && wrong.get() == 0 && filled * 8000L > now / 2 && filled * 8000L < now;
         });
         Log.i(T, "done ok=" + ok + " failed=" + failed);
         runOnUiThread(this::finish);

@@ -244,7 +244,7 @@ static bool add_arena(bool fixed)
     if (!a && (a = arena_fitted(false)) != NULL) fitted = true;
     if (!a) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
     /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
-    if (!a && mg_host_reserve_free_for(ARENA_SIZE, "an arena of the Java heap that found no room")) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
+    if (!a && mg_make_room(ARENA_SIZE, "an arena of the Java heap that found no room")) a = (u8 *)mg_mem_alloc(ARENA_SIZE);
     if (!a) return false;
     marks = (u32 *)calloc(ARENA_BLOCKS, MARK_BYTES);
     if (!marks) {
@@ -715,6 +715,21 @@ void mg_dvm_heap_watch_restart(void)
     for (i = 0; i < n; i++)
         if (!((block *)(void *)arenas[i])->unwatched) mg_mem_written_pages(arenas[i], ARENA_SIZE, pages, (int)MG_COUNT(pages), true);
     free(arenas);
+}
+
+/*
+ * Every arena's watch let go, every page taken for written until mg_dvm_heap_watch_restart: after the second stop, before
+ * the sweep, which writes nearly every page of the heap (the marks cleared, the free cells linked), and before the app's
+ * own writes between collections -- where the watch is made of page protection each was a fault into the host. Nobody asks
+ * what was written from here to the next first stop. With the heap's lock held (the arenas stay as they are).
+ */
+void mg_dvm_heap_watch_open(void)
+{
+    u32 i;
+    if (!g_watch) return;
+    g_all_written = true;
+    for (i = 0; i < g_narenas; i++)
+        if (!((block *)(void *)g_arenas[i])->unwatched) mg_mem_watch_open(g_arenas[i], ARENA_SIZE);
 }
 
 /* The marked objects of block `b` any of whose bytes lie in [lo, hi). */

@@ -50,23 +50,35 @@ public final class Preload {
      * them, whose first check of accounts.google.com's certificate took 10-16 s on the BlackBerry Leap, the TLS handshake
      * stood that long, and Google's server closed it: Google's sign-in page never loaded. The flag no-preload-trust leaves
      * this out.
+     *
+     * On ART one certificate is read, not all of them: Conscrypt's trust manager over the AndroidCAStore finds an anchor by its
+     * file's name as a chain asks for it, and its getAcceptedIssuers makes the list anew each time and keeps none of it (the
+     * store's aliases read every file as well). Reading the 118, twice, took 0.5 to 2.5 s of every app's start on users'
+     * phones, 0.8 in the middle of fifty of them, on one of the two fast cores while the app itself was starting. What is
+     * worth having early there is the code: the classes, the providers, one certificate parsed.
      */
     private static void trust() {
         if (Native.flag("no-preload-trust")) return;
         long t0 = android.os.SystemClock.uptimeMillis();
+        final boolean all = !Native.art();
         int n = 0;
         try {
             javax.net.ssl.TrustManagerFactory f = javax.net.ssl.TrustManagerFactory.getInstance(javax.net.ssl.TrustManagerFactory.getDefaultAlgorithm());
             f.init((java.security.KeyStore) null);
             for (javax.net.ssl.TrustManager m : f.getTrustManagers())
-                if (m instanceof javax.net.ssl.X509TrustManager) n += ((javax.net.ssl.X509TrustManager) m).getAcceptedIssuers().length;
+                if (all && m instanceof javax.net.ssl.X509TrustManager) n += ((javax.net.ssl.X509TrustManager) m).getAcceptedIssuers().length;
             java.security.KeyStore ca = java.security.KeyStore.getInstance("AndroidCAStore");
             ca.load(null);
+            if (!all) {
+                String[] names = new java.io.File(System.getenv("ANDROID_ROOT") + "/etc/security/cacerts").list();
+                if (names != null && names.length > 0 && ca.getCertificate("system:" + names[0]) != null) n = 1;
+            }
             java.security.cert.CertificateFactory.getInstance("X.509");
         } catch (Throwable e) {
             android.util.Log.w("Megler", "preload: the system's trusted certificates could not be read: " + e);
             return;
         }
-        android.util.Log.i("Megler", "preload: the system's trusted certificates read (" + n + ") in " + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
+        android.util.Log.i("Megler", "preload: the system's " + (all ? "trusted certificates read (" + n + ")" : "trust manager made and " + n + " certificate read") + " in "
+            + (android.os.SystemClock.uptimeMillis() - t0) + " ms");
     }
 }

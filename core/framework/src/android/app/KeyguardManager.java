@@ -2,6 +2,15 @@ package android.app;
 public class KeyguardManager {
     public boolean isKeyguardLocked() { return false; } public boolean isKeyguardSecure() { return false; } public boolean isDeviceSecure() { return true; } public boolean isDeviceLocked() { return false; }
     public void requestDismissKeyguard(Activity a, KeyguardDismissCallback cb) { if (cb != null) cb.onDismissSucceeded(); } public android.content.Intent createConfirmDeviceCredentialIntent(CharSequence t, CharSequence d) { return null; }
+    /*
+     * A keyguard lock, as Android hands every app that asks (with DISABLE_KEYGUARD, a normal permission): the phone's lock
+     * screen is Windows', which an app cannot put aside, so disableKeyguard and reenableKeyguard change nothing -- as on an
+     * Android phone with a secure lock screen. It was null (the generated stub): iVMS-4500 asks for one as its live view
+     * of a camera opens and ended on a NullPointerException at disableKeyguard() (report #226).
+     */
+    public KeyguardLock newKeyguardLock(String tag) { return new KeyguardLock() {}; }
+    /* (The keyguard is not locked here, isKeyguardLocked: the exit "succeeds" at once, as Android answers then.) */
+    public void exitKeyguardSecurely(OnKeyguardExitResult cb) { if (cb != null) cb.onKeyguardExitResult(true); }
     // ---- platform API stubs (tools/compat/genstubs.py)
     public static abstract class KeyguardDismissCallback {
         public KeyguardDismissCallback() {}
@@ -37,7 +46,6 @@ public class KeyguardManager {
     public android.content.Intent createConfirmDeviceCredentialIntent(java.lang.CharSequence p0, java.lang.CharSequence p1, int p2) { return null; }
     public android.content.Intent createConfirmDeviceCredentialIntent(java.lang.CharSequence p0, java.lang.CharSequence p1, int p2, boolean p3) { return null; }
     public android.content.Intent createConfirmFactoryResetCredentialIntent(java.lang.CharSequence p0, java.lang.CharSequence p1, java.lang.CharSequence p2) { return null; }
-    public void exitKeyguardSecurely(android.app.KeyguardManager.OnKeyguardExitResult p0) {}
     public int getMinLockLength(boolean p0, int p1) { return 0; }
     public boolean getPrivateNotificationsAllowed() { return (megler.Fill.get(meglerFill, "PrivateNotificationsAllowed") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "PrivateNotificationsAllowed") : false); }
     public boolean inKeyguardRestrictedInputMode() { return false; }
@@ -48,7 +56,6 @@ public class KeyguardManager {
     public boolean isValidLockPasswordComplexity(int p0, byte[] p1, int p2) { return false; }
     public boolean isWeakEscrowTokenActive(long p0, android.os.UserHandle p1) { return false; }
     public boolean isWeakEscrowTokenValid(long p0, byte[] p1, android.os.UserHandle p2) { return false; }
-    public android.app.KeyguardManager.KeyguardLock newKeyguardLock(java.lang.String p0) { return null; }
     public boolean registerWeakEscrowTokenRemovedListener(java.util.concurrent.Executor p0, android.app.KeyguardManager.WeakEscrowTokenRemovedListener p1) { return false; }
     public void removeDeviceLockedStateListener(android.app.KeyguardManager.DeviceLockedStateListener p0) {}
     public void removeKeyguardLockedStateListener(android.app.KeyguardManager.KeyguardLockedStateListener p0) {}

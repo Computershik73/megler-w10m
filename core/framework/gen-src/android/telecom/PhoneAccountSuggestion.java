@@ -10,7 +10,7 @@ public final class PhoneAccountSuggestion implements android.os.Parcelable {
     public static final int REASON_NONE = 0;
     public static final int REASON_OTHER = 4;
     public static final int REASON_USER_SET = 3;
-    public PhoneAccountSuggestion(android.telecom.PhoneAccountHandle p0, int p1, boolean p2) {}
+    public PhoneAccountSuggestion(android.telecom.PhoneAccountHandle p0, int p1, boolean p2) { meglerProps.put("Reason", Integer.valueOf(p1)); }
     public int describeContents() { return 0; }
     public android.telecom.PhoneAccountHandle getPhoneAccountHandle() { return (android.telecom.PhoneAccountHandle) meglerProps.get("PhoneAccountHandle"); }
     public int getReason() { return (meglerProps.get("Reason") instanceof Integer ? (Integer) meglerProps.get("Reason") : 0); }

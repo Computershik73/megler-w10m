@@ -16,10 +16,14 @@
     public static native String audioOutputName();
     /** The calling thread's Android priority (Process.setThreadPriority), -20 to 19: the host thread's after it (core/src/drivers/mg_java.c). */
     public static native void threadNice(int nice);
-    /** The same for another thread of the app's (Process.setThreadPriority(tid, priority)): false where it does not run. */
-    public static native boolean threadNiceOf(Thread t, int nice);
+    /** The app's handler has had an exception nothing caught on the main thread (megler.AppRunner.uncaughtOnMain): the app ends for it now, or goes on. */
+    public static native void dyingOver(boolean ends);
+    /** The calling thread's id as gettid() gives it, the main thread's the process's (Process.myTid). */
+    public static native int threadId();
+    /** Another thread's of the app by that id (Process.setThreadPriority(tid, priority)): false where there is none. */
+    public static native boolean threadNiceOf(int tid, int nice);
     /** That thread's Android priority as last set (Process.getThreadPriority), 0 where none was. */
-    public static native int threadNiceGet(Thread t);
+    public static native int threadNiceGet(int tid);
     /** The SIM as the shell said it (megler_set_cellular): ready (1/0), operator name, MCC+MNC, network type, roaming (1/0),
      *  separated by tabs (core/src/drivers/mg_java.c). */
     public static native String cellular();
@@ -55,6 +59,12 @@
     /** Where the app's sound is to go, as its AudioManager has it: 0 as ever, 1 the earpiece, 2 the loudspeaker, for a
      *  call (megler_audio_host.route, core/src/drivers/mg_java.c). */
     public static native void audioRoute(int route);
+    /** Windows' volume, which is Android's media volume, as the shell said it (megler_set_media_volume, mg_media_volume_read):
+     *  {followed 1 or 0, where it stands 0 to 1, muted 1 or 0, settable 1 or 0} (android.media.AudioManager). */
+    public static native float[] mediaVolume();
+    /** An app set the media volume: Windows' volume to `level` (0 to 1), `mute` 1 muted, 0 unmuted, -1 as it is
+     *  (megler_audio_host.volume); whether Windows took it. */
+    public static native boolean setMediaVolume(float level, int mute);
     /** The battery's kind as Android names it, "Li-ion". */
     public static native String batteryTechnology();
     /**
@@ -67,6 +77,14 @@
      * on, where its time goes and what it waits on (core/src/drivers/mg_java.c, hot_main), not only from its first frame.
      */
     public static native void mainStarted();
+    /**
+     * The app is bound (megler.AppRunner.run, once its manifest is read): under ART, the heap of an app without largeHeap is
+     * clamped to its growth limit, as Android clamps it (core/src/artvm/mg_artvm.c, "the heap's tail"); one with largeHeap
+     * keeps the rest of its capacity in reserve until it needs it or the addresses run short.
+     */
+    public static native void heapBound(boolean largeHeap);
+    /** The heap's growth limit in MB (Android's dalvik.vm.heapgrowthlimit, ActivityManager.getMemoryClass), 0 where none is set. */
+    public static native int heapLimitMb();
     /**
      * A step of the app's start, for the processor's profile's startup line (core/src/run/mg_cpu.c): 1 the Application begins
      * to be made (and attached, its providers installed), 2 its onCreate begins, 3 it has returned, 4 the first activity is
@@ -132,13 +150,28 @@
      * is released or made inactive (megler.h, megler_media_session_host). android.media.session.MediaSession says it.
      */
     public static native void mediaSessionState(int state, long actions);
+    /** The app's notifications (megler_notification_host, core/src/drivers/mg_java.c), for megler.Notifications: whether the phone
+     *  shows them (true where the shell has none to ask); one shown, or in the place of the one with its key -- its words, its
+     *  buttons a line each ("number<tab>kind<tab>title<tab>hint"), how (megler.h, MEGLER_NOTIFICATION_*), when it came and when it goes
+     *  in ms since 1970 (0 for neither), its two pictures (ARGB) or null --; one taken away; and what the user did, "key\nwhat\nreply". */
+    public static native boolean notificationsAllowed();
+    public static native void notificationShow(String key, String title, String text, String sub, String buttons, int how, long when, long until,
+        int[] icon, int iconWidth, int iconHeight, int[] picture, int pictureWidth, int pictureHeight);
+    public static native void notificationHide(String key);
+    public static native String[] pollNotified();
     /** The phone's accent colour, ARGB, or 0 when the shell told none (megler_set_theme): the platform's accent, Material You's seed. */
     public static native int accentColor();
     /**
-     * An APK the app wants installed (or a folder of one app's APKs: a PackageInstaller session's), by its path among the app's
-     * own files: Megler's installer has it (megler_system_host.install_apk). True when the shell took it.
+     * An APK or a bundle of APKs the app wants installed, by its path among the app's own files: Megler's installer has it
+     * (megler_system_host.install_apk), and the file stays. True when the shell took it.
      */
     public static native boolean installApk(String path, String name);
+    /**
+     * The folder of a PackageInstaller session's APKs, in the app's part of the shared storage, for Megler to take as it is
+     * (megler_system_host.install_folder): true when it has, and the folder or its file is gone from there; false when it took
+     * nothing, and installApk is to be asked.
+     */
+    public static native boolean installFolder(String path, String name);
     /** Another app the phone has, started: its package, and its activity's class or null for its launcher activity. */
     public static native boolean launchApp(String packageName, String activity);
     /**
@@ -146,6 +179,32 @@
      * MEGLER_BACKGROUND_START (1), _STATE (2) or _END (0) answers -- for STATE, -1 failed, 0 none, 1 opening, 2 open.
      */
     public static native int backgroundApp(String packageName, String request, int what);
+    // The channel to another app's process (core/src/run/mg_ipc.c, megler.Ipc): a file in the services' shared folder, made by
+    // the client (ipcCreate) and attached to by the server (ipcAttach), each with its uid and what it can read (megler.Ipc's
+    // LEVEL); 0 where there is none. ipcVersion: the version of the file's layout this core makes, and takes. ipcReady:
+    // whether the server attached in time. ipcSlotTake: a slot for a call of this side's, or the one kept for its streams'
+    // messages, waited for (-1: the channel is dead); ipcSend and ipcReceive take turns on a slot (null: dead); ipcWatch returns when the other side has ended;
+    // ipcPeer: its pid (0), uid (1) or level (2), or the word it said last (3; 0 before the first); ipcSay: this side's word, which
+    // the other side reads as it is then, no message sent (megler.Importance); ipcClose: this side's end; ipcSweep: a file no
+    // client has any more taken away.
+    public static native int ipcVersion();
+    public static native long ipcCreate(String path, int uid, int level);
+    public static native long ipcAttach(String path, int uid, int level);
+    public static native boolean ipcReady(long channel, int timeoutMs);
+    public static native int ipcSlotTake(long channel, boolean stream);
+    public static native void ipcSlotGive(long channel, int slot);
+    public static native boolean ipcSend(long channel, int slot, byte[] message, int length);
+    public static native byte[] ipcReceive(long channel, int slot);
+    public static native void ipcWatch(long channel);
+    public static native int ipcPeer(long channel, int what);
+    public static native void ipcSay(long channel, int word);
+    public static native void ipcClose(long channel);
+    public static native boolean ipcSweep(String path);
+    /**
+     * A file's path in the services' folder, which every app's process has at the same place (/data/megler-services), whatever
+     * name of it this process has -- Google Play services' own private files are there; null for a file elsewhere.
+     */
+    public static native String sharedPath(String path);
     /**
      * The activity another app asked this one for (megler_start_activity) that the app has not been handed yet, taken: what
      * megler.AppRunner.startRequested would get next; null when there is none. megler.AppRunner.run asks as the app starts.
@@ -156,12 +215,16 @@
      * start the app again, a new process, for them (megler_restart_asked). `activity` is the first of them, for the log.
      */
     public static native void restartAsked(String activity);
+    /** The app's process is about to be killed (android.os.Process.killProcess, which then halts): it ends with the exit handlers
+     *  of its native code not run, as SIGKILL ends it on Android (mg_guest_exit_now). */
+    public static native void killing();
     /** The Android process the app runs as (megler.Processes.own: its first activity's), for /proc/self's cmdline and status to
      *  say it (core/src/drivers/mg_java.c). */
     public static native void setProcessName(String process);
     /** One of the app's other processes has the class scope `scope` (megler.ServiceClassLoader.scope): getpid in its native
-     *  code answers `pid`, and its exit or _exit ends it alone, which megler.Processes.exited is told; pid 0 forgets it. */
-    public static native void processScope(int scope, int pid);
+     *  code answers `pid`, /proc/<pid> is that process's, named `process`, and its exit or _exit ends it alone, which
+     *  megler.Processes.exited is told; pid 0 forgets it. */
+    public static native void processScope(int scope, int pid, String process);
     /** The isolated process of class scope `scope` has ended (megler.Processes.end): the core stops its threads and gives back
      *  its own copies of the native libraries and what they mapped, as Android's kernel does (mg_bionic_end_process). */
     public static native void processEnded(int scope);
@@ -265,6 +328,16 @@
      *  Settings, an app's App info). False when it could not be asked. */
     public static native boolean askClearDataOf(String packageName);
     public static native boolean askClearCacheOf(String packageName);
+    /** What a package takes of the storage (megler.StorageUse): { its APK, code, data, cache, when its private files were
+     *  measured in milliseconds since 1970 (0: never), its part of the shared storage, and of code, data and cache what is in
+     *  its private files, 1 where those are on another volume }; null when nothing is known of it. Walks folders. */
+    public static native long[] storageUse(String packageName);
+    /** Whether an ask to clear a package waits still: 1 its cache's, 2 its data's, 3 both. */
+    public static native int storageAsked(String packageName);
+    /** This app's cache cleared now where that is asked, from under it, and the app measured. False: an ask still waits. */
+    public static native boolean settleStorage();
+    /** Whether a folder of the shared storage is known to be on another volume than it (the pictures on a memory card). */
+    public static native boolean onOtherVolume(String path);
     /** Whether a window of the app's keeps the screen on itself, apart from Sleep's timeout and Stay awake (megler.h,
      *  megler_display_host.window_awake: the shell's screen saver does not come over it; megler.PhoneSettings.awakeNow). */
     public static native void windowKeepsScreenOn(boolean on);
@@ -273,3 +346,6 @@
     public static native String inputDevices();
     /** A game controller's sticks, triggers and hat as last said (megler_gamepad_axes, megler.h's MEGLER_AXIS_* order), or null. */
     public static native float[] gamepadAxes(int device);
+    /** The core's inotify (android.os.FileObserver): what 0, one made; 1, a path watched, `arg` the events; 2, the watch `arg` ended.
+     *  A descriptor, a watch's number, 0; or -errno. */
+    public static native int inotify(int what, int fd, String path, int arg);

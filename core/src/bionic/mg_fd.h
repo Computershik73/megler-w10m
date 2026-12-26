@@ -73,6 +73,14 @@ char *mg_fd_file_path(int fd, u32 *ino);
  * mg_fd_shm_map gives: NULL with GE_NODEV for anything else, or where the range is past the file's end.
  */
 void *mg_fd_file_map(int fd, u64 offset, size_t len, void **base, size_t *mapped);
+/* A private copy-on-write view of a regular file's bytes (mg_file_map_cow), opened for reading; NULL with errno ENODEV for any other. */
+void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *mapped);
+/*
+ * A readable and writable shared view of a regular file opened for reading and writing (mg_file_map_shared): what is
+ * written into it is the file's at once. NULL with errno ENODEV for any other descriptor, or where the range is past the
+ * file's end.
+ */
+void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped);
 /*
  * The same view for a mapping that is private and read-only, where the descriptor is of a file of the host's own
  * (mg_fs_mount_host_file) opened read-only and the range is within it; NULL for anything else, errno left as it was.
@@ -101,6 +109,15 @@ int mg_fd_shm_set_prot(int fd, int prot);
 int mg_fd_shm_prot(int fd);
 /* Its size, or -1. */
 i64 mg_fd_shm_size(int fd);
+/*
+ * Whether it is shared memory never written nor mapped shared and writable since it was made: all zero, as it was made.
+ * A private mapping of it (mmap) is then fresh memory, with nothing to copy into it.
+ */
+bool mg_fd_shm_zero(int fd);
+/* Whether it is shared memory named `name` (ashmem's name, ASHMEM_SET_NAME or ashmem_create_region's). */
+bool mg_fd_shm_named(int fd, const char *name);
+/* Its name, malloc'd; NULL for a descriptor that is not shared memory, or one of no name. */
+char *mg_fd_shm_name(int fd);
 
 /* A descriptor whose object another module implements. Each call may be NULL. */
 typedef struct mg_fd_ops {
@@ -116,8 +133,10 @@ typedef struct mg_fd_ops {
     int (*ioctl)(void *obj, unsigned request, void *arg);
     /* What fstat says it is: its S_IF* bits (S_IFSOCK); 0 a character device. */
     u32 file_type;
-    /* Every change of what `poll` says is followed by mg_fd_notify, so a poll need not look again by itself every few milliseconds. */
+    /* Every change of what `poll` says is followed by mg_fd_notify (or mg_fd_notify_key), so a poll need not look again every few ms. */
     bool announces;
+    /* Optional opaque key matching what mg_fd_notify_key passes for this object (e.g. a host mg_sock *); NULL uses the descriptor object. */
+    const void *(*wake_key)(void *obj);
 } mg_fd_ops;
 
 int mg_fd_register(const mg_fd_ops *ops, void *obj);
@@ -133,6 +152,8 @@ void *mg_fd_ext(int fd, const mg_fd_ops *ops);
 void *mg_fd_ext_hold(int fd, const mg_fd_ops *ops, void **held, int *flags);
 /* Wake every wait that looks at an object whose ops announce (a socket): something such an object reports has changed. */
 MG_HOSTCB void mg_fd_notify(void);
+/* Wake only waits watching `key` (or every announcing wait when `key` is NULL). */
+MG_HOSTCB void mg_fd_notify_key(const void *key);
 
 /*
  * Waiting as the layer's own descriptors wait: under the descriptor table's lock, each thread on a condition of its own, woken by an
@@ -140,8 +161,19 @@ MG_HOSTCB void mg_fd_notify(void);
  * that looks at its object's state under the lock and then waits misses no announcement made after it looked.
  */
 void mg_fd_lock(void);
+/* Mark inherited guest-only descriptors whose open descriptions cannot be shared yet. */
+void mg_fd_fork_child(void);
+/* The host handles of the descriptors handed down to a fork's child (on) or not (off): bionic/mg_proc.c. */
+void mg_fd_fork_inherit(bool on);
+/* Before a fork, the pipes open here made the child's too (`child`, its slot in bionic/mg_proc.c's table); the ends that
+   process `slot` had open taken off, it having ended or its fork not made. */
+void mg_fd_fork_pipes(int child);
+void mg_fd_pipes_forget(int slot);
+/* At an exec: the descriptors marked close-on-exec closed. */
+void mg_fd_close_cloexec(void);
 void mg_fd_unlock(void);
 void mg_fd_notify_locked(void);
+void mg_fd_notify_key_locked(const void *key);
 /*
  * How many times the descriptors' lock was taken by a thread that held the mappings' lock (mg_libc_mem.c), which is never to
  * be: a fault on a page given back, met under the descriptors' lock, waits for the mappings' lock (mg_libc_io.c, io_lock_wanted).
@@ -151,6 +183,8 @@ u32 mg_fd_lock_taken_under_mappings(void);
 enum { MG_FD_WOKEN = 0, MG_FD_TIMED_OUT, MG_FD_HANDLER_RAN, MG_FD_INTERRUPTED };
 /* With the lock held: until something is announced, `timeout_ns` (0: no limit) has passed, or a signal for the thread has been handled (the lock let go of meanwhile). It may end sooner, as a time run out (a look again at most every 200 ms): callers keep their own limits. */
 int mg_fd_wait_locked(u64 timeout_ns);
+/* Like mg_fd_wait_locked, but woken by mg_fd_notify_key(key) (or untargeted mg_fd_notify) rather than changes on other sockets. */
+int mg_fd_wait_for_locked(const void *key, u64 timeout_ns);
 
 /* Where a prefix of Android's file system is on the host. */
 void mg_fs_mount(const char *guest_prefix, const char *host_dir);

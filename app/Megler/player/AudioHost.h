@@ -80,7 +80,14 @@
 // headphones (894, 895), and a core of the processor spent for nothing. So the
 // player's pace is watched too: one that takes far more than it plays, two
 // seconds after two seconds, is made again, and the app's sound goes to XAudio2
-// after the third time in a minute.
+// after the third time in a minute. Windows' word that the default output
+// changed, with the default output the one it was, is no change: routing a
+// call's sound to the earpiece or the loudspeaker makes Windows say it each
+// time, and the engine, made again and routed again for it, never played a
+// call (Viber on 957, report #295).
+//
+// Windows' volume, which is Android's media volume (player/WindowsVolume.h), is followed from the owner thread's start
+// on, again on the new default output when it changes, and set where an app sets it (megler_audio_host.volume).
 //
 // Like the WindowHost, one AudioHost lives from Play to the end of the
 // process.
@@ -165,6 +172,7 @@ private:
     static bool openThunk(void* user, int rate);
     static void writeThunk(void* user, const int16_t* samples, int frames);
     static void routeThunk(void* user, int route);
+    static bool volumeThunk(void* user, float level, int mute);
 
     // The core's side: open on the thread that first played a sound, write
     // on the mixer's.

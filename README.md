@@ -250,6 +250,7 @@ bash tools/build-appx.sh arm --java          # → app/Megler/AppPackages/Megler
 bash tools/build-appx.sh arm --rt --java     # → Megler_<ver>_RT_ARM.appx (Windows RT)
 bash tools/build-desktop.sh x64 app && bash tools/build-appx.sh x64 --java   # a PC; also arm64, x86
 bash tools/build-appx.sh x64 --xbox --java   # → Megler_<ver>_Xbox_x64.appx
+MEGLER_INTEGRITY_TOOLS=1 bash tools/build-appx.sh arm --java   # one's own, with the integrity tools (docs/DROIDGUARD-PROGRESS.md)
 ```
 
 [docs/DESKTOP.md](docs/DESKTOP.md) says what the desktop builds need besides (the core as an ELF of Android's ABI, the
@@ -327,7 +328,18 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
   developer packages doesn't stop them.
 - **a7ex-turcan**: TikTok Lite on a Lumia 830 -- video an app decodes itself handed over in one NEON pass, and its
   crash reporter's thread no longer spins ([#116](https://github.com/Computershik73/megler-w10m/pull/116),
-  [#117](https://github.com/Computershik73/megler-w10m/pull/117)).
+  [#117](https://github.com/Computershik73/megler-w10m/pull/117)); then faster sound, clocks and pictures drawn into pictures,
+  and less memory on phones with 1 GB ([#130](https://github.com/Computershik73/megler-w10m/pull/130) to
+  [#136](https://github.com/Computershik73/megler-w10m/pull/136)); then films and games shown with one copy less, threads
+  no longer woken for another's socket, newer apps' shaders, and sound that goes on while an app records
+  ([#142](https://github.com/Computershik73/megler-w10m/pull/142), [#143](https://github.com/Computershik73/megler-w10m/pull/143),
+  [#145](https://github.com/Computershik73/megler-w10m/pull/145), [#148](https://github.com/Computershik73/megler-w10m/pull/148),
+  [#149](https://github.com/Computershik73/megler-w10m/pull/149)).
+- **Pedro1234-code**: Megler on Xbox ([docs/XBOX.md](docs/XBOX.md)) -- its picture, sign-in to the Device Portal, recovery
+  after the graphics device is lost -- a better translation of ARM64 code for x64, and the sound of games that wait for a
+  buffer's end without gaps ([#124](https://github.com/Computershik73/megler-w10m/pull/124),
+  [#128](https://github.com/Computershik73/megler-w10m/pull/128),
+  [#140](https://github.com/Computershik73/megler-w10m/pull/140)).
 - **airisu-dev**: Megler on ARM64 PCs with pointer authentication, where a C++ exception ended it
   ([#120](https://github.com/Computershik73/megler-w10m/pull/120)).
 - **Starkka15** ([Anuwp](https://github.com/Starkka15/anuwp)): Android 9's own runtime, ART, under Megler in place of
@@ -341,4 +353,5 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
 Megler is licensed under the GNU General Public License version 3 (LICENSE). The vendored zlib is under the zlib license; ANGLE is
 BSD; Android's libcore and framework are under the Apache License 2.0, and so is Ittiam's libxaac, Android's xHE-AAC
 decoder, with which the core decodes the AAC that Windows' decoder does not
-([core/third_party/libxaac](core/third_party/libxaac): its LICENSE and NOTICE).
+([core/third_party/libxaac](core/third_party/libxaac): its LICENSE and NOTICE). libvpx, which decodes VP9 and VP8, is the
+WebM project's, under a BSD licence ([core/third_party/libvpx](core/third_party/libvpx): its LICENSE and PATENTS).

@@ -13,6 +13,7 @@
 #include <algorithm>
 #include <atomic>
 #include <cmath>
+#include <condition_variable>
 #include <memory>
 #include <mutex>
 #include <thread>
@@ -74,6 +75,7 @@ struct Pad {
 std::mutex gMutex;                    // everything below
 std::vector<Pad> gPads;
 bool gRunning = false;
+std::condition_variable gChanged;     // a controller came, or the reading thread is to end
 std::thread gThread;
 event_token gGamepadAdded{}, gGamepadRemoved{}, gRawAdded{}, gRawRemoved{};
 bool gKeyboardSaid = false, gMouseSaid = false;
@@ -109,7 +111,13 @@ void addLocked(Gamepad const& gamepad, RawGameController const& raw)
     }
     try {
         if (info) {
-            pad.name = text(info.DisplayName());
+            /*
+             * Its name is IRawGameController2's (Windows 10 1709), which Windows 10 Mobile 15254 does not have: C++/WinRT
+             * calls such an interface through what QueryInterface gave, null there, so DisplayName() was an access violation,
+             * not an hresult_error -- every app ended at its start on a phone with a game controller (report #285, 903:
+             * Megler.exe+0x403520, addLocked, called from Windows.Gaming.Input.dll). Asked only where it is there.
+             */
+            if (const auto named = info.try_as<IRawGameController2>()) pad.name = text(named.DisplayName());
             pad.vendor = info.HardwareVendorId();
             pad.product = info.HardwareProductId();
         }
@@ -142,6 +150,7 @@ void addLocked(Gamepad const& gamepad, RawGameController const& raw)
                            pad.product & 0xffff, layout.c_str(), counts.c_str()));
     megler_input_device(pad.id, MEGLER_DEVICE_GAMEPAD, true, pad.name.c_str(), pad.vendor, pad.product);
     gPads.push_back(std::move(pad));
+    gChanged.notify_all();
 }
 
 /// A raw controller that is also a Gamepad (an Xbox controller is both) is read as the Gamepad.
@@ -281,23 +290,31 @@ void sayKeyboardAndMouse()
     if (mouse && !gMouseSaid) megler_input_device(MEGLER_DEVICE_ID_MOUSE, MEGLER_DEVICE_MOUSE, true, "Mouse", 0, 0), gMouseSaid = true;
 }
 
-/// The reading thread: the controllers ~120 times a second, the keyboard and the mouse every two seconds.
+/// The reading thread: the controllers ~120 times a second while there are any, the keyboard and the mouse every two seconds.
 void loop()
 {
-    unsigned ticks = 0;
+    using clock = std::chrono::steady_clock;
+    auto look = clock::now() + std::chrono::seconds(2);
     for (;;) {
+        bool any = false;
         {
-            std::lock_guard<std::mutex> lock(gMutex);
+            std::unique_lock<std::mutex> lock(gMutex);
+            // (Without a controller there is nothing to read: the thread woke 125 times a second all the same, in every app.)
+            gChanged.wait_until(lock, look, [] { return !gRunning || !gPads.empty(); });
             if (!gRunning) return;
             for (auto& pad : gPads) {
+                any = true;
                 try {
                     read(pad);
                 } catch (const hresult_error&) {
                 }
             }
         }
-        if (++ticks % 250 == 0) sayKeyboardAndMouse();
-        std::this_thread::sleep_for(std::chrono::milliseconds(8));
+        if (clock::now() >= look) {
+            sayKeyboardAndMouse();
+            look = clock::now() + std::chrono::seconds(2);
+        }
+        if (any) std::this_thread::sleep_for(std::chrono::milliseconds(8));
     }
 }
 
@@ -344,6 +361,7 @@ void stop()
         std::lock_guard<std::mutex> lock(gMutex);
         if (!gRunning) return;
         gRunning = false;
+        gChanged.notify_all();
         try {
             Gamepad::GamepadAdded(gGamepadAdded);
             Gamepad::GamepadRemoved(gGamepadRemoved);

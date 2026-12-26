@@ -315,7 +315,8 @@ public class PackageManager {
         if (name == null) return false;
         if (name.startsWith("android.hardware.touchscreen") || name.equals(FEATURE_FAKETOUCH) || name.equals(FEATURE_SCREEN_PORTRAIT) || name.equals(FEATURE_SCREEN_LANDSCAPE)) return true;
         if (name.equals(FEATURE_WIFI) || name.equals(FEATURE_AUDIO_OUTPUT) || name.equals(FEATURE_OPENGLES_EXTENSION_PACK) || name.equals(FEATURE_SENSOR_ACCELEROMETER)) return true;
-        if (name.equals(FEATURE_INPUT_METHODS) || name.equals(FEATURE_GAMEPAD)) return true;
+        if (name.equals(FEATURE_GAMEPAD)) return megler.Native.requestGamepad();
+        if (name.equals(FEATURE_INPUT_METHODS)) return true;
         // A phone, with or without its SIM (TelephonyManager says which); and its microphone (AudioRecord, the shell's).
         if (name.equals(FEATURE_TELEPHONY) || name.equals("android.hardware.telephony.gsm") || name.equals(FEATURE_MICROPHONE)) return true;
         // The phone's cameras, as the shell finds them (megler.CameraNative, core/src/drivers/mg_java_camera.c).
@@ -359,7 +360,8 @@ public class PackageManager {
             if (!f.getName().startsWith("FEATURE_") || f.getType() != String.class || !java.lang.reflect.Modifier.isStatic(f.getModifiers())) continue;
             try {
                 String name = (String) f.get(null);
-                if (name == null || !seen.add(name) || !hasSystemFeature(name)) continue;
+                if (name == null || !seen.add(name)) continue;
+                if (!(name.equals(FEATURE_GAMEPAD) ? megler.Native.gamepadConnected() : hasSystemFeature(name))) continue;
                 FeatureInfo info = new FeatureInfo();
                 info.name = name;
                 l.add(info);
@@ -372,20 +374,56 @@ public class PackageManager {
     }
     public String[] getSystemSharedLibraryNames() { return new String[] { "android.test.base", "org.apache.http.legacy" }; }
     /* The app's own as megler.Permissions has them; Google's packages hold theirs, as a phone's system apps; another app's are
-       not known here, and are granted as before. */
-    public int checkPermission(String perm, String pkg) { return mine(pkg) ? megler.Permissions.check(perm) : PERMISSION_GRANTED; }
+       those it says it holds, once its process is connected with this one (megler.Peers), and else not known here: granted. */
+    public int checkPermission(String perm, String pkg) {
+        if (mine(pkg)) return megler.Permissions.check(perm);
+        Integer theirs = megler.Peers.permission(pkg, perm);
+        return theirs != null ? theirs : PERMISSION_GRANTED;
+    }
     public boolean isPermissionRevokedByPolicy(String perm, String pkg) { return false; }
     /* A dangerous permission of Android's says so, with its group (megler.Permissions), as Android's does: an app that asks
        which of its permissions it must request reads protectionLevel. */
+    /*
+     * A permission's info with the package that defines it, as Android has it: "android" for the platform's, Google Play
+     * services' and the Play Store's for theirs, the app's own for its own (its package's name before it, as its
+     * C2D_MESSAGE); a permission none of those defines is NameNotFoundException, as on a phone without the app that defines
+     * it. Its packageName was null: Aurora Store's permission screen goes by it (a switch on the name) and ended on a
+     * NullPointerException in String.hashCode at its first start (report #266).
+     */
     public PermissionInfo getPermissionInfo(String name, int flags) throws NameNotFoundException {
+        String definer = permissionDefiner(name);
+        if (definer == null) throw new NameNotFoundException(name);
         PermissionInfo p = new PermissionInfo();
         p.name = name;
+        p.packageName = definer;
         String group = megler.Permissions.groupOf(name);
         if (group != null) {
             p.protectionLevel = PermissionInfo.PROTECTION_DANGEROUS;
             p.group = "android.permission-group." + group.toUpperCase(java.util.Locale.ROOT);
         }
         return p;
+    }
+    private static String permissionDefiner(String name) {
+        if (name == null) return null;
+        if (name.startsWith("android.permission.")) return "android";
+        if (name.startsWith("com.google.android.c2dm.permission.") || name.startsWith("com.google.android.gms.")
+                || name.startsWith("com.google.android.providers.gsf.permission.")) return megler.GooglePackages.GMS;
+        if (name.startsWith("com.android.vending.")) return megler.GooglePackages.VENDING;
+        String own = megler.Native.packageName();
+        return name.startsWith(own + ".") ? own : null;
+    }
+    /* The platform's group of dangerous permissions by its name (as getPermissionInfo gives it), "android"'s; any other is
+       NameNotFoundException. It was null, which apps that show permissions by their groups read on (Aurora Store, report #266). */
+    public PermissionGroupInfo getPermissionGroupInfo(String name, int flags) throws NameNotFoundException {
+        String prefix = "android.permission-group.";
+        if (name == null || !name.startsWith(prefix) || !megler.Permissions.isGroup(name.substring(prefix.length()).toLowerCase(java.util.Locale.ROOT)))
+            throw new NameNotFoundException(name);
+        PermissionGroupInfo g = new PermissionGroupInfo();
+        g.name = name;
+        g.packageName = "android";
+        String word = name.substring(prefix.length()).replace('_', ' ').toLowerCase(java.util.Locale.ROOT);
+        g.nonLocalizedLabel = Character.toUpperCase(word.charAt(0)) + word.substring(1);
+        return g;
     }
     /*
      * Whether two packages are signed alike. Any two the phone has are said to be (their certificates are not compared here);
@@ -502,6 +540,8 @@ public class PackageManager {
     public List<ResolveInfo> queryIntentActivities(Intent i, int flags) {
         ArrayList<ResolveInfo> l = new ArrayList<>();
         String target = i.getComponent() != null ? i.getComponent().getPackageName() : i.getPackage();
+        // (VIEW and nothing more, asked by the platform's own Settings: megler.Resolver.bareView.)
+        if (megler.Resolver.bareView(i) && megler.Native.platformApp()) { l.add(megler.Resolver.browserInfo(i, flags)); return l; }
         boolean other = target != null && !mine(target);
         megler.Manifest.Component c = other ? null : megler.Manifest.resolve(i);
         // The system's documents UI, photo picker and camera app (megler.Pickers: Windows' picker and camera), first: what
@@ -510,6 +550,8 @@ public class PackageManager {
         ResolveInfo system = megler.Pickers.resolveInfo(i);
         // (or the text-to-speech engine's check for voices and the like: megler.Speech, which an app asks for before it starts one)
         if (system == null) system = megler.Speech.activityResolveInfo(i);
+        // (or Android's Settings' screens of the phone's lock, SET_NEW_PASSWORD and the like: Windows' sign-in options open)
+        if (system == null) system = megler.AppRunner.lockScreenResolveInfo(i);
         if (system != null) {
             if (c != null) { ResolveInfo r = new ResolveInfo(); r.activityInfo = activity(c); l.add(r); }
             l.add(system);
@@ -666,9 +708,12 @@ public class PackageManager {
         if (uid == megler.GooglePackages.SHARED_UID && uid != android.os.Process.myUid()) return "com.google.uid.shared:" + uid;   /* a shared uid's name, as Android's */
         String other = otherOfUid(uid); return other != null ? other : megler.Native.packageName();
     }
-    /* Another app the phone has by its uid (megler.PhoneApps gives each one of its own), else null: the running app's. */
+    /* Another app the phone has by its uid (megler.PhoneApps gives each one of its own; one connected with this process,
+       megler.Peers, may not be in its list yet), else null: the running app's. */
     private static String otherOfUid(int uid) {
         if (uid == android.os.Process.myUid()) return null;
+        String peer = megler.Peers.packageOfUid(uid);
+        if (peer != null) return peer;
         for (megler.PhoneApps.App a : megler.PhoneApps.all()) if (a.uid == uid) return a.packageName;
         return null;
     }
@@ -1367,7 +1412,6 @@ public class PackageManager {
     public java.lang.String getPageSizeCompatWarningMessage(java.lang.String p0) { return null; }
     public java.lang.String getPermissionControllerPackageName() { return null; }
     public int getPermissionFlags(java.lang.String p0, java.lang.String p1, android.os.UserHandle p2) { return 0; }
-    public android.content.pm.PermissionGroupInfo getPermissionGroupInfo(java.lang.String p0, int p1) { return null; }
     public void getPlatformPermissionsForGroup(java.lang.String p0, java.util.concurrent.Executor p1, java.util.function.Consumer p2) {}
     public int getPreferredActivities(java.util.List p0, java.util.List p1, java.lang.String p2) {
         java.util.List<ComponentName> l = megler.Resolver.alwaysOf(p2);

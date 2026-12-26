@@ -98,6 +98,12 @@ void *mg_mem_reserve(size_t size)
  * fits, as any other.)
  */
 void *mg_mem_reserve_high(size_t size) { return mg_mem_reserve(size); }
+/* (No stretch looked at here: placed as mg_mem_reserve places it.) */
+void *mg_mem_reserve_largest(size_t size, size_t keep)
+{
+    (void)keep;
+    return mg_mem_reserve(size);
+}
 
 /* Sections: a Mach memory entry, each view a vm_map of it. */
 struct mg_section {
@@ -252,6 +258,31 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
     return v;
 }
 
+/* (A file's section for views at exact addresses: none here -- such mappings stay copies, bionic/mg_libc_mem.c's oat views.) */
+mg_section *mg_section_of_file(const char *path, bool exec)
+{
+    (void)path;
+    (void)exec;
+    return NULL;
+}
+
+int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail)
+{
+    (void)s;
+    (void)offset;
+    (void)size;
+    (void)at;
+    (void)whole;
+    *head = *tail = true;
+    return 0;
+}
+
+void *mg_section_unmap_reserve(void *base, size_t size)
+{
+    mg_section_unmap(base, size);
+    return mg_mem_reserve_at(base, size) == base ? base : NULL;
+}
+
 /*
  * Whether such views may be run: the entry was made of memory that may be run where the jailbreak lets it
  * (mg_sys_mem_entry), and a view of it then may be too. Asked once of a page's view, and said.
@@ -307,6 +338,13 @@ void mg_section_close(mg_section *s)
     free(s);
 }
 
+/* (No library is placed in parts here: ld/mg_ld_text.c has no views to put there.) */
+void mg_mem_hold_places(bool on) { (void)on; }
+u64 mg_mem_places_waited(void) { return 0; }
+void mg_host_pages_said(const char *when) { (void)when; }
+void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]) { memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS); }
+void mg_host_page_costs(const char *file, void (*line)(const char *text, void *user), void *user) { (void)file; line("not measured on this host", user); }
+
 void *mg_mem_reserve_at(void *p, size_t size)
 {
     /* A hint, which the kernel follows when the range is free; anything else is given back. */
@@ -339,6 +377,10 @@ bool mg_mem_protect(void *p, size_t size, int prot)
     return mprotect(p, size, prot_of(prot)) == 0;
 }
 
+bool mg_mem_protect_copies(void *p, size_t size) { return mg_mem_protect(p, size, MG_PROT_RW); }
+
+bool mg_mem_stack_end(void *p, size_t size) { return mprotect(p, size, PROT_NONE) == 0; }
+
 bool mg_mem_decommit(void *p, size_t size)
 {
     void *q;
@@ -353,6 +395,13 @@ i64 mg_mem_committed(const void *p, size_t size)
 {
     (void)p;
     (void)size;
+    return -1;
+}
+
+i64 mg_mem_touched_from(const void *lo, const void *hi)
+{
+    (void)lo;
+    (void)hi;
     return -1;
 }
 
@@ -544,6 +593,12 @@ bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
     return false;
 }
 
+bool mg_mem_commit_peak(u64 *peak_bytes)
+{
+    (void)peak_bytes;
+    return false;
+}
+
 u64 mg_mem_page_faults(void)
 {
     struct rusage u;
@@ -674,6 +729,18 @@ void mg_thread_wait_say(const char *what)
     if (t_current) t_current->wait_say = what;
 }
 
+bool mg_thread_interrupt_live(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
+{
+    mg_thread *x;
+    bool done = false;
+    if (!t) return false;
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (x = g_list; x && x != t; x = x->list_next) {}
+    if (x) done = mg_thread_interrupt_on(t, stack_lo, stack_hi);
+    pthread_rwlock_unlock(&g_list_lock);
+    return done;
+}
+
 bool mg_thread_name_if_live(const mg_thread *t, char *out, size_t cap)
 {
     mg_thread *x;
@@ -743,6 +810,8 @@ void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
 void mg_thread_set_app(mg_thread *t) { (void)t; }
 /* (No priorities are set here: nothing to turn off.) */
 void mg_thread_priorities_off(void) { }
+int mg_thread_lift_begin(void) { return -1; }
+void mg_thread_lift_end(int was) { (void)was; }
 int mg_thread_priority(mg_thread *t, u32 *lifts)
 {
     (void)t;
@@ -771,6 +840,21 @@ bool mg_thread_prefer_fast_cores(mg_thread *t, bool on)
 
 bool mg_host_has_fast_cores(void) { return false; }
 bool mg_host_fast_cores_hard(void) { return false; }
+bool mg_host_fast_cores_now(char *why, size_t size)
+{
+    if (why && size) why[0] = 0;
+    return true;
+}
+bool mg_host_power_state(char *out, size_t size)
+{
+    if (size) out[0] = 0;
+    return false;
+}
+bool mg_host_core_busy(char *out, size_t size)
+{
+    if (size) out[0] = 0;
+    return false;
+}
 
 int mg_host_unwind(const mg_thread_regs *regs, const void *stack, mg_addr at, size_t len, mg_addr *out, int max)
 {
@@ -906,6 +990,8 @@ static bool stop_and_read(mach_port_t port, mg_thread_regs *out)
     regs_of(&st, out);
     return true;
 }
+
+bool mg_thread_there(mg_thread *t) { return t != NULL; }
 
 bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out)
 {
@@ -1220,6 +1306,14 @@ static void fault_stack_take(void)
 
 /* A thread's stack is all there from the start here (and the first thread's grows wherever it is touched); its faults get a stack of their own. */
 void mg_thread_whole_stack(void) { fault_stack_take(); }
+/* (Linux and Darwin commit a stack's pages as they are touched: nothing to lay out.) */
+void mg_thread_stack_lazy(size_t top) { (void)top; }
+bool mg_thread_stack_rest(mg_stack_rest *r) { (void)r; return false; }
+void mg_thread_stack_back(const mg_stack_rest *r) { (void)r; }
+void mg_thread_stacks_rest_set(bool on) { (void)on; }
+bool mg_thread_stacks_rest_on(void) { return false; }
+void mg_thread_stacks_resting(u32 *now, u32 *kb, u32 *times, u32 *failed) { *now = *kb = *times = *failed = 0; }
+void mg_thread_stacks_lazy(u32 *laid, u32 *grown) { *laid = *grown = 0; }
 
 /* Nothing of the host's own goes by a thread's stack limits here. */
 void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
@@ -1229,6 +1323,17 @@ void mg_thread_stack_limits(void *lo, void *hi, void **was_lo, void **was_hi)
     if (was_lo) *was_lo = NULL;
     if (was_hi) *was_hi = NULL;
 }
+
+/* No stack of the core's is told here (mg_host.h): a thread runs on its own. */
+bool mg_thread_stack_can_tell(void) { return false; }
+void mg_thread_stack_tell(void *lo, void *limit, void *hi, mg_stack_told *was)
+{
+    (void)lo;
+    (void)limit;
+    (void)hi;
+    if (was) was->lo = was->limit = was->hi = NULL;
+}
+void mg_thread_stack_untell(const mg_stack_told *was) { (void)was; }
 
 void mg_thread_stack_bounds(void **lo, void **hi)
 {
@@ -1588,6 +1693,34 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     return (u8 *)v + delta;
 }
 
+void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    u64 aligned = offset & ~(u64)(MG_PAGE - 1);
+    size_t delta = (size_t)(offset - aligned);
+    void *v;
+    if (!f || !size) return NULL;
+    v = mm(NULL, size + delta, PROT_READ, MAP_PRIVATE, f->fd, aligned);
+    if (v == MAP_FAILED) return NULL;
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return (u8 *)v + delta;
+}
+
+void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
+{
+    u64 aligned = offset & ~(u64)(MG_PAGE - 1);
+    size_t delta = (size_t)(offset - aligned);
+    void *v;
+    if (!f || !size) return NULL;
+    v = mm(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, aligned);
+    if (v == MAP_FAILED) return NULL;
+    views_count(size + delta, 1);
+    *base = v;
+    *mapped = size + delta;
+    return (u8 *)v + delta;
+}
+
 /* (The whole range reserved, the two views put in it, and the stretch between them given back: nothing else can come between.) */
 void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2])
 {
@@ -1669,7 +1802,7 @@ bool mg_file_by_handle(const char *path, void *(*open)(void *user), void *user)
     return false;
 }
 
-mg_file *mg_file_open(const char *path, int flags, int *err)
+mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 {
     int o = 0, fd;
     mg_file *f;
@@ -1759,7 +1892,7 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
     return true;
 }
 
-bool mg_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
+bool mg_raw_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
 
 /*
  * Locks of a range of a file, each a handle's own, as Linux's locks of an open file description are (F_OFD_SETLK) and
@@ -1933,6 +2066,23 @@ bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
     return l.l_type != F_UNLCK;
 }
 
+/* A channel's file between two processes (mg_host.h): none on Darwin, whose locks are the process's (no OFD kind). */
+mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
+{
+    (void)path;
+    (void)size;
+    if (err) *err = MG_E_INVAL;
+    return NULL;
+}
+void mg_xfile_close(mg_xfile *f) { (void)f; }
+bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms) { (void)f; (void)at; (void)timeout_ms; return false; }
+void mg_xfile_give(mg_xfile *f, u64 at) { (void)f; (void)at; }
+void mg_xfile_cancel(mg_xfile *f) { (void)f; }
+void *mg_xfile_map(mg_xfile *f, size_t size) { (void)f; (void)size; return NULL; }
+void mg_xfile_unmap(void *at, size_t size) { (void)at; (void)size; }
+
+u32 mg_process_self_id(void) { return (u32)getpid(); }
+
 /* A handle closed: its ranges gone, and the other handles' of the file taken again (the close let all of them go). */
 static void ranges_closing(mg_file *f)
 {
@@ -1981,7 +2131,7 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
     return true;
 }
 
-bool mg_path_stat(const char *path, mg_stat *st, int *err)
+bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
 {
     mg_sys_stat s;
     if (mg_path_is_foreign(path)) {
@@ -2051,7 +2201,7 @@ bool mg_path_mkdir(const char *path, int *err)
     return true;
 }
 
-bool mg_path_remove(const char *path, int *err)
+bool mg_raw_path_remove(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_remove(path, false, err);
     if (unlink(path) != 0) {
@@ -2067,6 +2217,8 @@ bool mg_path_remove(const char *path, int *err)
 
 /* (unlink takes a name away at once here, whoever has the file open.) */
 void mg_path_add_trash(const char *dir) { (void)dir; }
+void mg_path_add_root(const char *dir) { (void)dir; }
+u32 mg_path_from_roots(void) { return 0; }
 
 bool mg_path_rmdir(const char *path, int *err)
 {
@@ -2075,7 +2227,7 @@ bool mg_path_rmdir(const char *path, int *err)
     return true;
 }
 
-bool mg_path_rename(const char *from, const char *to, int *err)
+bool mg_raw_path_rename(const char *from, const char *to, int *err)
 {
     if (mg_path_is_foreign(from) || mg_path_is_foreign(to)) return mg_foreign_rename(from, to, err);
     if (rename(from, to) != 0) { SET_ERR(); return false; }
@@ -2237,6 +2389,13 @@ bool mg_path_space(const char *path, u64 *total, u64 *available)
     return mg_sys_space(path, total, available) == 0;
 }
 
+/* (Not told here: everything of an app's is on the device's one volume.) */
+u64 mg_path_volume(const char *path)
+{
+    (void)path;
+    return 0;
+}
+
 void mg_map_close(mg_map *m)
 {
     if (m->data) munmap((void *)m->data, (size_t)m->size);
@@ -2269,7 +2428,9 @@ struct mg_sock {
 static int g_watch_fd = -1;
 static pthread_once_t g_watch_once = PTHREAD_ONCE_INIT;
 static void (*volatile g_sock_notify)(void);
+static void (*volatile g_sock_notify_one)(const mg_sock *);
 void mg_sock_set_notify(void (*changed)(void)) { g_sock_notify = changed; }
+void mg_sock_set_notify_one(void (*changed)(const mg_sock *s)) { g_sock_notify_one = changed; }
 
 static void watch_body(void *arg)
 {
@@ -2285,7 +2446,10 @@ static void watch_body(void *arg)
             mg_err("host: the wait on the sockets failed (errno %d): nobody waiting on a socket is told of a change any more", errno);
             return;
         }
-        if (n > 0 && g_sock_notify) g_sock_notify();
+        if (n > 0) {
+            if (g_sock_notify_one) g_sock_notify_one(NULL);
+            else if (g_sock_notify) g_sock_notify();
+        }
     }
 }
 
@@ -3523,6 +3687,12 @@ u64 mg_host_reserved_in(const void *base, size_t size)
     return 0;
 }
 
+u64 mg_host_combined_bytes(u32 *count)
+{
+    if (count) *count = 0;
+    return 0;
+}
+
 bool mg_host_gpu_memory(void *device, u32 *budget_mb, u32 *used_mb)
 {
     (void)device; (void)budget_mb; (void)used_mb;
@@ -3541,6 +3711,13 @@ bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms)
     (void)mutex; (void)acquire; (void)ms;
     return false;
 }
+void *mg_host_d3d11_shared_texture(void *device, int width, int height, void **handle, void **mutex)
+{
+    (void)device; (void)width; (void)height;
+    *handle = *mutex = NULL;
+    return NULL;
+}
+void mg_host_d3d11_texture_free(void *texture, void *mutex) { (void)texture; (void)mutex; }
 
 /*
  * The regions of the address space one by one (vm_region_recurse_64 at depth 0: the shared cache of the system's libraries

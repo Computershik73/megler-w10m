@@ -24,6 +24,7 @@
 #include "mg_bluetooth.h"
 #include "mg_cpu.h"
 #include "mg_nfc.h"
+#include "mg_storage_use.h"
 
 static megler_run_config g_config;
 static char *g_apk_path;
@@ -35,6 +36,12 @@ static volatile i32 g_active, g_ended, g_frames;
 /* What mg_run_set_paused was last told (mg_run_paused). */
 static volatile i32 g_paused;
 static const mg_driver *g_driver;
+static unsigned g_gamepad_buttons;
+static volatile i32 g_gamepad_connected;
+static volatile i32 g_gamepad_requested;
+static megler_gamepad_request_fn g_gamepad_request_host;
+static float g_gamepad_axes[8];
+const int mg_gamepad_axis_ids[8] = { 0, 1, 11, 14, 17, 18, 15, 16 }; /* X/Y, Z/RZ, triggers, hat */
 static bool g_started_once;
 
 void mg_run_set_error(const char *fmt, ...)
@@ -137,6 +144,8 @@ void mg_run_ended(int status, const char *reason)
     /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
     if (status == 0 && !reason) mg_core_app_ended_cleanly();
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
+    /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
+    if (status) mg_ld_records_doubted();
 }
 
 /* ------------------------------------------------------ the battery (mg_run.h) */
@@ -210,6 +219,67 @@ bool mg_audio_output_set(int type, const char *name)
 }
 
 u32 mg_audio_output_changes(void) { return (u32)g_audio_output_changes; }
+
+/* ------------------------------------------------- Windows' volume (mg_run.h) */
+
+static mg_media_volume g_media_volume;
+static volatile i32 g_media_volume_changes;
+static mg_lock g_media_volume_lock = MG_LOCK_INIT;
+
+void mg_media_volume_read(mg_media_volume *out)
+{
+    mg_lock_acquire(&g_media_volume_lock);
+    *out = g_media_volume;
+    mg_lock_release(&g_media_volume_lock);
+}
+
+bool mg_media_volume_set(float level, bool muted, bool settable)
+{
+    mg_media_volume now;
+    bool changed;
+    memset(&now, 0, sizeof(now));
+    /* (NaN is no level either: not followed.) */
+    now.followed = level >= 0;
+    if (now.followed) {
+        now.level = level > 1 ? 1 : level;
+        now.muted = muted;
+        now.settable = settable;
+    }
+    mg_lock_acquire(&g_media_volume_lock);
+    changed = now.followed != g_media_volume.followed || now.level != g_media_volume.level || now.muted != g_media_volume.muted ||
+              now.settable != g_media_volume.settable;
+    if (changed) {
+        g_media_volume = now;
+        mg_atomic_add(&g_media_volume_changes, 1);
+    }
+    mg_lock_release(&g_media_volume_lock);
+    return changed;
+}
+
+bool mg_media_volume_by_app(float level, int mute, bool (MEGLER_CB *ask)(void *user, float level, int mute), void *user)
+{
+    mg_media_volume was, mine;
+    bool took;
+    mg_lock_acquire(&g_media_volume_lock);
+    was = g_media_volume;
+    if (was.followed) {
+        g_media_volume.level = level;
+        if (mute >= 0) g_media_volume.muted = mute != 0;
+    }
+    mine = g_media_volume;
+    mg_lock_release(&g_media_volume_lock);
+    took = ask(user, level, mute);
+    if (!took) {
+        mg_lock_acquire(&g_media_volume_lock);
+        if (g_media_volume.followed == mine.followed && g_media_volume.level == mine.level && g_media_volume.muted == mine.muted &&
+            g_media_volume.settable == mine.settable)
+            g_media_volume = was;
+        mg_lock_release(&g_media_volume_lock);
+    }
+    return took;
+}
+
+u32 mg_media_volume_changes(void) { return (u32)g_media_volume_changes; }
 
 /* ----------------------------------------------------- the SIM (mg_run.h) */
 
@@ -291,7 +361,20 @@ void mg_run_restart_asked(const char *activity)
 
 bool mg_run_restart_wanted(void) { return g_restart != 0; }
 
-static void on_guest_exit(int status) { mg_run_ended(status, NULL); }
+static char g_dying[1600];
+void mg_run_dying(const char *reason) { mg_strlcpy(g_dying, reason ? reason : "", sizeof(g_dying)); }
+static void on_guest_exit(int status)
+{
+    if (g_dying[0]) mg_run_set_error("%s", g_dying);
+    mg_run_ended(g_dying[0] ? -1 : status, g_dying[0] ? g_dying : NULL);
+}
+/* What a page costs here (the flag probe-pages, mg_host_page_costs), into the log. */
+static void MG_HOSTCB probe_pages_line(const char *text, void *user)
+{
+    (void)user;
+    mg_info("pages: %s", text);
+}
+
 static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);
@@ -602,7 +685,9 @@ static void other_apps_find(void *user)
  * whichever Google Play services it is run with -- the app may be on microG and the Play Store is not.
  */
 #define PLAY_SPLITS_GUEST "/data/megler-play-splits"
-static bool service_package(const char *package)
+/* Google Play services' modules, in their data folder: what an app's own process loads of theirs (Dynamite: Maps, Firebase's measurement). */
+#define GMS_MODULES "com.google.android.gms/device_protected/app_chimera"
+bool mg_run_service_package(const char *package)
 {
     return !strcmp(package, "com.google.android.gms") || !strcmp(package, "com.google.android.gsf") ||
            (g_config.gms_package && !strcmp(package, g_config.gms_package));
@@ -618,9 +703,9 @@ static bool g_services_microg;
 static const char *services_folder(void) { return g_services_microg ? "data-microg" : "data"; }
 
 /* The host folder of an app's private files (/data/data/<package>), malloc'd: its own, or the services' shared one's part. */
-static char *internal_dir(const char *data_dir, const char *storage_dir, const char *package)
+char *mg_run_internal_dir(const char *data_dir, const char *storage_dir, const char *package)
 {
-    return service_package(package) ? mg_sprintf("%s/services/%s/%s", storage_dir, services_folder(), package) : mg_sprintf("%s/apps/%s/data", data_dir, package);
+    return mg_run_service_package(package) ? mg_sprintf("%s/services/%s/%s", storage_dir, services_folder(), package) : mg_sprintf("%s/apps/%s/data", data_dir, package);
 }
 
 /* A folder and everything in it. */
@@ -730,7 +815,7 @@ bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, c
         free(ask);
         return false;
     }
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
     own = mg_run_own_storage(storage_dir, package);
     external = mg_sprintf("%s/Android/data/%s", own, package);
     memset(&t, 0, sizeof(t));
@@ -755,7 +840,7 @@ bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, c
  */
 bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, const char *package)
 {
-    char *ask = mg_sprintf("%s/clear-cache/%s", storage_dir, package), *internal, *own, *dirs[4];
+    char *ask = mg_sprintf("%s/clear-cache/%s", storage_dir, package), *internal, *own, *dirs[5];
     struct tree t;
     mg_stat st;
     size_t i;
@@ -763,13 +848,15 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
         free(ask);
         return false;
     }
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
     own = mg_run_own_storage(storage_dir, package);
     dirs[0] = mg_sprintf("%s/cache", internal);
     dirs[1] = mg_sprintf("%s/code_cache", internal);
     dirs[2] = mg_sprintf("%s/Android/data/%s/cache", own, package);
     /* And the code the JIT kept of its last runs (dvm/mg_dvm_jit_cache.c): Android's Clear cache takes its compiled code too. */
     dirs[3] = mg_sprintf("%s/apps/%s/jit-cache", data_dir, package);
+    /* And what the loader kept of its libraries' patches (ld/mg_ld_text.c). */
+    dirs[4] = mg_sprintf("%s/apps/%s/ld-cache", data_dir, package);
     memset(&t, 0, sizeof(t));
     for (i = 0; i < MG_COUNT(dirs); i++) {
         if (mg_path_stat(dirs[i], &st, NULL) && st.is_dir) {
@@ -780,7 +867,7 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     }
     mg_path_remove(ask, NULL);
     if (t.failed) mg_warn("run: the app's cache was cleared, as asked, but for %d file(s) or folder(s) that could not be removed (%d files removed)", t.failed, t.files);
-    else mg_info("run: the app's cache was cleared, as asked: %d files removed from %s, %s, %s and %s", t.files, dirs[0], dirs[1], dirs[2], dirs[3]);
+    else mg_info("run: the app's cache was cleared, as asked: %d files removed from %s, %s, %s, %s and %s", t.files, dirs[0], dirs[1], dirs[2], dirs[3], dirs[4]);
     free(ask);
     free(internal);
     free(own);
@@ -788,12 +875,15 @@ bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, 
     return true;
 }
 
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
 /*
  * The Integrity device profile (megler.IntegrityProfile): opt-in, per app or a global default, chosen in Megler's Settings.
  * The choice is a file named after the package (or ".default" for the global one) in the shared storage's folder "integrity",
  * whose text is the name of a profile carried in the package under profiles/pif, or "off". At the app's start the chosen
  * template is copied into its data as ".pif-selected.json", which IntegrityProfile reads (a pif.json the user put there wins).
- * It is identity only -- Build fields and properties, for BASIC -- not the key attestation.
+ * It is identity only -- Build fields and properties, for BASIC -- not the key attestation. Only in a build made with
+ * MEGLER_INTEGRITY_TOOLS=1, whose framework has IntegrityProfile (tools/build-framework.sh); every other build, a release's
+ * among them, has neither this nor the Settings' choice.
  */
 static char *read_small(const char *path)
 {
@@ -871,6 +961,7 @@ void megler_set_integrity_profile(const char *package, const char *name)
     free(dir);
     free(path);
 }
+#endif
 
 void mg_run_files(const char *data_dir, const char *storage_dir, const char *package, const megler_storage_host *storage)
 {
@@ -882,11 +973,24 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
     mg_run_clear_data_if_asked(data_dir, storage_dir, package);
     mg_run_clear_cache_if_asked(data_dir, storage_dir, package);
     mg_run_services_key_store(storage_dir);
-    internal = internal_dir(data_dir, storage_dir, package);
+    internal = mg_run_internal_dir(data_dir, storage_dir, package);
+#if defined(MEGLER_INTEGRITY_TOOLS) && MEGLER_INTEGRITY_TOOLS
     integrity_apply(storage_dir, package, internal);
+#endif
     mg_fs_configure(package, internal, own);
     mg_path_mkdirs(services);
     mg_fs_mount(SERVICES_GUEST, services);
+    /*
+     * And their modules' folder by the name it has in the process of Google Play services' own package, whose private files these are
+     * (mg_run_internal_dir): that process says to an app where a module's APK is by that name, and writes it so into their own list of
+     * them, which the services hosted in an app read too. Android has every app read this folder, and nothing else of their data: nor is
+     * anything else of it there by that name.
+     */
+    if (!mg_run_service_package(package)) {
+        char *modules = mg_sprintf("%s/" GMS_MODULES, services);
+        mg_fs_mount("/data/data/" GMS_MODULES, modules);
+        free(modules);
+    }
     free(services);
     services = mg_sprintf("%s/services/play-splits", storage_dir);
     mg_path_mkdirs(services);
@@ -949,6 +1053,22 @@ static void reserve_size_flag(const char *rest, void *user)
 {
     long n = strtol(rest, NULL, 10);
     if (n > 0 && n <= 512) *(int *)user = (int)n;
+}
+
+/* The flag bitmap-region-<MB>: the bitmaps' region that many megabytes (0 to 512; 0: none). */
+static void region_size_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 0 && n <= 512) *(int *)user = (int)n;
+}
+
+/* The flag stack-cap-kb-<N>: native threads' stacks of at most N KB where they asked for up to 1 MB (64 to 1024). */
+static void stack_cap_flag(const char *rest, void *user)
+{
+    char *end = NULL;
+    long n = strtol(rest, &end, 10);
+    if (end != rest && n >= 64 && n <= 1024) *(int *)user = (int)n;
 }
 
 static void reserve_count_flag(const char *rest, void *user)
@@ -1052,6 +1172,12 @@ bool mg_run_start(const megler_run_config *config)
     }
     g_nsplits = g_config.split_count;
 
+    /* What the loader finds in its libraries' code is kept beside the app's other caches (ld/mg_ld_text.c). */
+    {
+        char *records = mg_sprintf("%s/apps/%s/ld-cache", megler_data_dir(), info.package);
+        mg_ld_set_record_dir(records);
+        free(records);
+    }
     if (!mg_ld_add_apk(config->apk_path)) {
         mg_run_set_error("the APK cannot be opened");
         mg_apk_info_free(&info);
@@ -1074,6 +1200,8 @@ bool mg_run_start(const megler_run_config *config)
     mg_nfc_set_host(&g_config.nfc);
     /* Each app gets its own Android data directories under ours, and all of them one shared storage. */
     mg_run_files(megler_data_dir(), megler_storage_dir(), info.package, &g_config.storage);
+    /* What the app takes of the storage, measured by itself for Android's Storage page (run/mg_storage_use.h). */
+    mg_storage_use_watch(info.package, config->apk_path);
     /* adb's daemon (docs/ADB.md), which listens while USB debugging is on: the app's files are in place, its code not started yet. */
     mg_adbd_start_for_app(info.package, g_config.apps_dir, ask_adb_key, NULL, install_for_adb, NULL);
 
@@ -1081,10 +1209,13 @@ bool mg_run_start(const megler_run_config *config)
     mg_core_set_crash_hook(on_crash);
     /* The surface the drivers read from now on: the config's until megler_set_surface says otherwise. */
     mg_run_surface_start(config->width, config->height, config->density_dpi, config->rotation);
+    g_gamepad_buttons = g_gamepad_connected ? MEGLER_PAD_CONNECTED : 0;
+    memset(g_gamepad_axes, 0, sizeof(g_gamepad_axes));
     mg_atomic_xchg(&g_active, 1);
     mg_info("run: %s (%s) with the %s driver, %dx%d at %d dpi, turned %d degrees", info.package, info.label[0] ? info.label : "no label", g_driver->name,
             config->width, config->height, config->density_dpi, (config->rotation & 3) * 90);
     mg_bionic_hang_watch_start();
+    if (mg_flag("probe-pages")) mg_host_page_costs(config->apk_path, probe_pages_line, NULL);
     /* Where the process's time goes, every thread of it, always (run/mg_cpu.c; the flag no-cpu leaves it off). */
     mg_cpu_start();
     if (mg_flag("trace-cpu")) mg_bionic_cpu_trace_start();
@@ -1096,9 +1227,9 @@ bool mg_run_start(const megler_run_config *config)
     /*
      * An app's thread that waits 100 ms for a core, every one taken by threads above it, is lifted until it has run: Windows
      * runs only the highest ready threads, where Linux gives each a share (mg_host.h, mg_thread_watch_starved; Windows only;
-     * the flag no-starved-watch keeps it off).
+     * the flag no-starved-watch keeps it off). Not a compile's, which is to wait while another app is busy.
      */
-    if (mg_app_threads_give_way() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
+    if (mg_app_threads_give_way() && !mg_compile_only() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
     /* (The flag no-thread-priorities: every thread at the process's priority, where the host's are strict -- QNX.) */
     if (mg_flag("no-thread-priorities")) mg_thread_priorities_off();
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
@@ -1116,6 +1247,54 @@ bool mg_run_start(const megler_run_config *config)
      */
     /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
     mg_big_set_high(!mg_flag("big-blocks-low"));
+    /*
+     * And their region for bitmaps' pixels of 1 MB or more (mg_base.c, "the bitmaps' region"): bitmap-region-<MB>, 0 for
+     * none; bitmap-region-from-<MB>, the live pixels in such blocks from which it is reserved (0: at the first block).
+     */
+    {
+        int mb = 64, from = 16;
+        mg_flags_each("bitmap-region-", region_size_flag, &mb);
+        mg_flags_each("bitmap-region-from-", region_size_flag, &from);
+        mg_big_set_region((u32)mb, (u32)from);
+    }
+    /*
+     * And the threads' stacks' region (mg_base.c, "the threads' stacks' region"; bionic/mg_pthread.c, region_main): a guest
+     * thread's stack from pieces of 16 MB at the top of the free addresses, not Windows' own at the bottom among the heap's
+     * blocks. Off (0.1.0.943: Facebook's largest free stretches came out smaller with it): stack-region turns
+     * it on, 256 MB; stack-region-<MB>, the most it holds (0 to 512); no-stack-region or 0, none;
+     * stack-region-keep-<MB>, what of the largest free stretch a piece of it must leave free (0 to 512; 48).
+     */
+    {
+        int mb = (int)mg_stack_region_size(), keep = (int)mg_stack_region_keep();
+        if (!mb && mg_flag("stack-region")) mb = 256;
+        mg_flags_each("stack-region-", region_size_flag, &mb);
+        mg_flags_each("stack-region-keep-", region_size_flag, &keep);
+        if (mg_flag("no-stack-region")) mb = 0;
+        mg_stack_region_set((u32)mb);
+        mg_stack_region_set_keep((u32)keep);
+    }
+    /*
+     * And the cap on a native thread's stack (bionic/mg_pthread.c, stack_capped): stack-cap-kb-<N>, N KB (64 to 1024; 384 in a
+     * 32-bit process), no-stack-cap none.
+     */
+    {
+        int kb = (int)mg_pthread_stack_cap();
+        mg_flags_each("stack-cap-kb-", stack_cap_flag, &kb);
+        if (mg_flag("no-stack-cap")) kb = 0;
+        mg_pthread_set_stack_cap((u32)kb);
+    }
+    /*
+     * And ART's threads' stacks committed as they grow (bionic/mg_pthread.c, stack_lazy_kb): stack-commit-kb-<N>, their top N
+     * KB committed at first (64 to 1024; 256 on Windows), stack-commit-whole every stack committed whole as before.
+     */
+    {
+        int kb = (int)mg_pthread_stack_lazy();
+        mg_flags_each("stack-commit-kb-", stack_cap_flag, &kb);
+        if (mg_flag("stack-commit-whole")) kb = 0;
+        mg_pthread_set_stack_lazy((u32)kb);
+    }
+    /* And what a thread that waits for long gives back of its stack (host/mg_host_win32.c, mg_thread_stack_rest): stack-no-rest, nothing. */
+    if (mg_flag("stack-no-rest")) mg_thread_stacks_rest_set(false);
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
 #if defined(__APPLE__)
         int mb = 32, count = 0;
@@ -1147,6 +1326,51 @@ void mg_run_touch(int phase, int pointer_id, float x, float y)
 void mg_run_key(int android_keycode, bool down)
 {
     if (g_active && g_driver && g_driver->key) g_driver->key(android_keycode, down);
+}
+
+/* The host sends snapshots on its input thread. Report edges and changed axes in order. */
+void mg_run_gamepad(unsigned buttons, float lx, float ly, float rx, float ry, float lt, float rt)
+{
+    static const int keycodes[] = { 108, 109, 96, 97, 99, 100, 19, 20, 21, 22, 102, 103, 106, 107 };
+    const float axes[] = { lx, ly, rx, ry, lt, rt,
+        (float)(!!(buttons & MEGLER_PAD_RIGHT) - !!(buttons & MEGLER_PAD_LEFT)),
+        (float)(!!(buttons & MEGLER_PAD_DOWN) - !!(buttons & MEGLER_PAD_UP)) };
+    const int id = MEGLER_DEVICE_ID_GAMEPADS;
+    const unsigned changed = buttons ^ g_gamepad_buttons;
+    const bool connected = (buttons & MEGLER_PAD_CONNECTED) != 0;
+    if (connected && !g_gamepad_connected)
+        mg_run_input_device(id, MEGLER_DEVICE_GAMEPAD, true, "Xbox Controller", 0, 0);
+    for (unsigned i = 0; i < MG_COUNT(keycodes); ++i) {
+        const unsigned bit = 1u << i;
+        if (changed & bit) mg_run_device_key(id, keycodes[i], (buttons & bit) != 0, 0);
+    }
+    if (memcmp(axes, g_gamepad_axes, sizeof(axes))) {
+        mg_run_gamepad_axes(id, axes);
+        memcpy(g_gamepad_axes, axes, sizeof(axes));
+    }
+    if (!connected && g_gamepad_connected)
+        mg_run_input_device(id, MEGLER_DEVICE_GAMEPAD, false, "", 0, 0);
+    mg_atomic_xchg(&g_gamepad_connected, connected);
+    g_gamepad_buttons = buttons;
+}
+
+bool mg_run_gamepad_connected(void) { return g_gamepad_connected != 0; }
+
+/* Whether the app is told it has android.hardware.gamepad (PackageManager.hasSystemFeature): where the shell follows a
+ * controller itself and asks to be told of an app that wants one (megler_set_gamepad_request_host: the Xbox's), whether
+ * one is connected; anywhere else always, as before PR #124. */
+bool mg_run_gamepad_feature(void) { return !g_gamepad_request_host || g_gamepad_connected; }
+
+void megler_set_gamepad_request_host(megler_gamepad_request_fn notify)
+{
+    g_gamepad_request_host = notify;
+    mg_atomic_xchg(&g_gamepad_requested, 0);
+}
+
+void mg_run_gamepad_request(void)
+{
+    if (g_gamepad_request_host && !mg_atomic_xchg(&g_gamepad_requested, 1))
+        g_gamepad_request_host();
 }
 
 /* A keyboard's key with its meta state: to a driver that takes one; any other has the key alone. */
@@ -1307,12 +1531,17 @@ void mg_run_set_paused(bool paused)
     /* Android hands an app in the background no sensor events: the phone's are stopped meanwhile. */
     mg_sensors_set_paused(paused);
     mg_atomic_xchg(&g_paused, paused ? 1 : 0);
+    if (paused) mg_storage_use_paused();
     mg_run_timer_check();
     if (g_active && g_driver && g_driver->set_paused) g_driver->set_paused(paused);
 }
 
+static volatile i32 g_focus_gained;
+u32 mg_run_focus_gained(void) { return (u32)mg_atomic_add(&g_focus_gained, 0); }
+
 void mg_run_set_focused(bool focused)
 {
+    if (focused) mg_atomic_add(&g_focus_gained, 1);
     if (g_active && g_driver && g_driver->set_focused) g_driver->set_focused(focused);
 }
 

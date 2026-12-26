@@ -5,8 +5,8 @@ package android.app.appsearch.exceptions;
 public class AppSearchException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public AppSearchException(int p0) { super(); }
-    public AppSearchException(int p0, java.lang.String p1) { super(); }
-    public AppSearchException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(); }
+    public AppSearchException(int p0, java.lang.String p1) { super(p1); }
+    public AppSearchException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(p1, p2); }
     public int getResultCode() { return (meglerProps.get("ResultCode") instanceof Integer ? (Integer) meglerProps.get("ResultCode") : 0); }
     public android.app.appsearch.AppSearchResult toAppSearchResult() { return null; }
     AppSearchException() { this((int) 0); }

@@ -15,7 +15,7 @@ import android.view.inputmethod.EditorInfo;
  * Extended's settings did (getIdentifier("android:id/search_src_text"), then getImeOptions), and their screen stopped on the
  * null it found.
  */
-public class SearchView extends LinearLayout {
+public class SearchView extends LinearLayout implements android.view.CollapsibleActionView {
     public interface OnQueryTextListener { boolean onQueryTextSubmit(String query); boolean onQueryTextChange(String newText); }
     public interface OnCloseListener { boolean onClose(); }
     public interface OnSuggestionListener { boolean onSuggestionSelect(int position); boolean onSuggestionClick(int position); }

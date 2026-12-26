@@ -14,7 +14,13 @@
 #include <winrt/Windows.System.Power.h>
 #include <winrt/Windows.System.UserProfile.h>
 
+#include <chrono>
 #include <climits>
+#include <future>
+#include <memory>
+#include <mutex>
+#include <system_error>
+#include <thread>
 
 namespace megler::app::phoneState {
 namespace {
@@ -28,7 +34,6 @@ constexpr int statusUnknown = 1, statusCharging = 2, statusDischarging = 3, stat
 constexpr int pluggedNone = 0, pluggedMains = 1, pluggedUsb = 2;
 
 std::mutex gMutex;
-bool gTold = false;
 std::string gLast; // the battery as the core was last told, in the log's words
 std::string gLastCellular; // and the SIM
 
@@ -212,14 +217,13 @@ void tellTheme() {
     shellLog::write(format("phone: the accent colour is #%06X and apps are told the theme is %s", unsigned(a & 0xFFFFFF), night ? "dark" : "light"));
 }
 
-void tell() {
-    tellLocale();
-    tellTheme();
-    {
-        std::lock_guard<std::mutex> lock(gMutex);
-        if (gTold) return;
-        gTold = true;
-    }
+namespace {
+
+std::once_flag gAsked;
+std::shared_future<void> gAnswered;
+
+void askWindows() {
+    const auto began = std::chrono::steady_clock::now();
     try {
         const std::string zone = narrow(std::wstring(winrt::Windows::Globalization::Calendar().GetTimeZone()));
         megler_set_timezone(zone.c_str());
@@ -244,6 +248,44 @@ void tell() {
     } catch (const winrt::hresult_error& e) {
         shellLog::write(format("phone: no word of the battery's changes (0x%08X): an app is told how it was at its start", unsigned(e.code())));
     }
+    shellLog::write(format("phone: asked of Windows in %.0f ms", std::chrono::duration<double, std::milli>(std::chrono::steady_clock::now() - began).count()));
+}
+
+} // namespace
+
+void prepare() {
+    std::call_once(gAsked, [] {
+        const auto answered = std::make_shared<std::promise<void>>();
+        gAnswered = answered->get_future().share();
+        const auto ask = [answered] {
+            try {
+                askWindows();
+            } catch (const std::exception& e) {
+                shellLog::write(std::string("phone: what it is could not all be asked: ") + e.what());
+            } catch (...) {
+                shellLog::write("phone: what it is could not all be asked");
+            }
+            answered->set_value();
+        };
+        try {
+            std::thread([ask] {
+                try {
+                    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                } catch (...) {
+                }
+                ask();
+            }).detach();
+        } catch (const std::system_error&) {
+            ask(); // (no thread to be had: here)
+        }
+    });
+}
+
+void tell() {
+    tellLocale();
+    tellTheme();
+    prepare();
+    gAnswered.wait();
 }
 
 } // namespace megler::app::phoneState

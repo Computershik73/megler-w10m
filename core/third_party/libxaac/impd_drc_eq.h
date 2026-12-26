@@ -23,7 +23,12 @@
 #ifndef COMPILE_FOR_DRC_ENCODER
 #endif
 
+/* Megler: as MAX_CHANNEL_COUNT (impd_drc_common.h), which bounds an EQ set's channels. */
+#ifdef MG_XAAC_DRC_CHANNELS
+#define EQ_CHANNEL_COUNT_MAX (MG_XAAC_DRC_CHANNELS)
+#else
 #define EQ_CHANNEL_COUNT_MAX 8
+#endif
 #define EQ_FIR_FILTER_SIZE_MAX 128
 #define EQ_SUBBAND_COUNT_MAX 256
 #define EQ_INTERMEDIATE_2ND_ORDER_PARAMS_COUNT_MAX 32

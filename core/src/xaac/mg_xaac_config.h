@@ -12,6 +12,15 @@
 #ifndef MG_XAAC_CONFIG_H
 #define MG_XAAC_CONFIG_H
 
+/*
+ * The channels libxaac's MPEG-D DRC decoder is built for (its MAX_CHANNEL_COUNT and EQ_CHANNEL_COUNT_MAX, 8 in libxaac;
+ * the README in its folder lists Megler's changes): 2. Its memory is sized by them -- 17.9 MB a decoder for 8 on ARM,
+ * 11.1 MB for 2 -- and DRC is only ever applied to USAC (xHE-AAC), the one stream whose configuration carries it, which
+ * libxaac decodes with 2 channels at most (MAX_NUM_CHANNELS_USAC_LVL2). The DRC decoder refuses more channels than it is
+ * built for (IA_DRC_DEC_CONFIG_PARAM_NUM_CHANNELS) before it has memory, and mg_xaac.c goes on without DRC then.
+ */
+#define MG_XAAC_DRC_CHANNELS 2
+
 /* Somebody else's code, with warnings of its own at the levels this core is built at. */
 #if defined(_MSC_VER) && !defined(__clang__)
 #pragma warning(push, 0)

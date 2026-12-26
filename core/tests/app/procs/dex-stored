@@ -1,0 +1,2 @@
+Its classes.dex stored, its data on a 4 KB boundary, as Google Play's apps have their DEX files (tools/build-test-app.sh):
+under ART each of its processes' loaders maps it from the APK, and they share one view of it (issue #296).

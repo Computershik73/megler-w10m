@@ -9,6 +9,10 @@
     <style name="SharedElement">
         <item name="android:transitionName">by-style</item>
     </style>
+    <!-- Animations.java: the theme that res/animator/parts.xml asks for its colour. -->
+    <style name="AccentTheme">
+        <item name="android:colorAccent">#FF123456</item>
+    </style>
     <!-- Main's step "theme-switch": the style a context is switched to after its theme was made. -->
     <style name="SwitchedTheme">
         <item name="android:colorForeground">#FF333333</item>
@@ -19,6 +23,16 @@
     <style name="InputTextAppearance">
         <item name="android:textSize">16sp</item>
         <item name="android:textAllCaps">false</item>
+    </style>
+    <!-- Dims.java: a dialog that fills the screen, for which the platform's theme asks no dimming; and a sheet from the bottom, as
+         Material's BottomSheetDialog has it: one for which AppCompat's dialog theme does. -->
+    <style name="FullTheme" parent="@android:style/Theme.Material.Light.Dialog">
+        <item name="android:windowIsFloating">false</item>
+        <item name="android:windowBackground">@android:color/transparent</item>
+        <item name="android:windowNoTitle">true</item>
+    </style>
+    <style name="SheetTheme" parent="FullTheme">
+        <item name="android:backgroundDimEnabled">true</item>
     </style>
     <style name="CapsTextAppearance">
         <item name="android:textAllCaps">true</item>

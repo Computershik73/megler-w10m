@@ -285,6 +285,12 @@ public class Main extends Activity {
      * shared storage itself; the folder deleted with it; a document outside the tree refused; the grant let go.
      */
     private boolean tree(Intent data) throws Exception {
+        android.os.storage.StorageManager storage = getSystemService(android.os.storage.StorageManager.class);
+        Intent pick = storage.getPrimaryStorageVolume().createOpenDocumentTreeIntent();
+        Uri initial = pick.getParcelableExtra(DocumentsContract.EXTRA_INITIAL_URI);
+        if (!Intent.ACTION_OPEN_DOCUMENT_TREE.equals(pick.getAction())
+                || !DocumentsContract.buildRootUri("com.android.externalstorage.documents", "primary").equals(initial)
+                || !pick.getBooleanExtra("android.provider.extra.SHOW_ADVANCED", false)) return fail("volume picker " + initial);
         ContentResolver r = getContentResolver();
         Uri tree = data.getData();
         int grants = Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION
@@ -303,6 +309,22 @@ public class Main extends Activity {
             if (c == null || !c.moveToFirst()) return fail("no row of the tree's folder");
             if (!DocumentsContract.Document.MIME_TYPE_DIR.equals(c.getString(c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_MIME_TYPE)))
                 || !"Picked".equals(c.getString(c.getColumnIndexOrThrow(DocumentsContract.Document.COLUMN_DISPLAY_NAME)))) return fail("the tree's folder's row");
+        }
+        // PPSSPP names generic binary streams itself and reopens them by the original document ID.
+        Uri testDir = DocumentsContract.createDocument(r, folder, DocumentsContract.Document.MIME_TYPE_DIR, "PSP test-1");
+        if (testDir == null) return fail("no test directory");
+        try {
+            Uri nested = DocumentsContract.createDocument(r, testDir, DocumentsContract.Document.MIME_TYPE_DIR, "SYSTEM");
+            if (nested == null) return fail("no nested directory");
+            for (String name : new String[] { ".nomedia", "ppsspp.ini", "trigwars_main.mod", "save" }) {
+                Uri file = DocumentsContract.createDocument(r, nested, "application/octet-stream", name);
+                Uri expected = DocumentsContract.buildDocumentUriUsingTree(tree, DocumentsContract.getDocumentId(nested) + "/" + name);
+                if (!expected.equals(file)) return fail("binary file " + file + " expected " + expected);
+                try (java.io.OutputStream o = r.openOutputStream(file)) { o.write(42); }
+                try (java.io.InputStream in = r.openInputStream(expected)) { if (in.read() != 42) return fail("read " + expected); }
+            }
+        } finally {
+            DocumentsContract.deleteDocument(r, testDir);
         }
         Uri note = DocumentsContract.createDocument(r, folder, "text/plain", "note");
         if (note == null || !note.toString().endsWith("/document/primary%3ADocuments%2FPicked%2Fnote.txt")) return fail("made " + note);

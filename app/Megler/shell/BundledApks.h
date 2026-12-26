@@ -1,8 +1,8 @@
-// The Google APKs Megler's package brings (its bitgapps folder: Google Play services, Google Play Store, Google Services
-// Framework, microG's Google Play services), and Megler's copies of them: in the library (LocalState\apks), for the apps'
-// own packages (<shared>\apks\<identity>\<token>\app.apk) and for the services apps host (<shared>\services). Each copy is
-// compared byte for byte with the package's and mended where it differs (docs/PER-APP-PACKAGES.md, "The Google APKs
-// Megler brings").
+// The APKs Megler's package brings -- in its bitgapps folder Google Play services, Google Play Store, Google Services
+// Framework and microG's Google Play services, in platform-apps Android's own Settings -- and Megler's copies of them: for the
+// apps' own packages (<shared>\apks\<identity>\<token>\app.apk) and for the services apps host (<shared>\services). Each copy
+// is compared byte for byte with the package's and mended where it differs. The library has no copy of them: it lists them
+// where the package has them (docs/PER-APP-PACKAGES.md, "The Google APKs Megler brings").
 #pragma once
 
 #include "shell/Files.h"
@@ -19,28 +19,35 @@ struct ApkEntry;
 namespace megler::app::bundledApks {
 
 /// A copy of one of the package's APKs that Megler makes after its window is shown (Library::load plans them, start
-/// makes them). A first start's are hundreds of megabytes -- the better part of a minute on a slow phone -- and Windows
-/// ends an app whose window it has not been shown in time, with no word to the app: a Lumia 630's Megler 0.1.0.671 made
-/// them on its UI thread before its window was shown, was ended at every start, and began them again at the next.
+/// makes them): Google Services Framework's and microG's Google Play services', for the apps, in <shared>\services. A first
+/// start's are a hundred megabytes, and Windows ends an app whose window it has not been shown in time, with no word to the
+/// app: a Lumia 630's Megler 0.1.0.671 made them (and the library's then, 462 MB in all) on its UI thread before its window
+/// was shown, was ended at every start, and began them again at the next.
 struct Task {
-    enum class Kind {
-        service, // Google Services Framework or microG's Google Play services, for the apps: <shared>\services
-        offer,   // Google Play services or Google Play Store offered in the library, once (LocalState\apks\bitgapps.added)
-        again,   // the library's copy, which is not the package's (a copy that never finished, an older one)
-        recover, // the library's entry of an app whose package Windows took away: its APK put back from the package's
-    };
-    Kind kind = Kind::service;
     std::wstring source, target;
-    std::string id;   // the library's entry (bitgapps-*.apk), for offer, again and recover
-    std::string what; // in words: "Google Play services"
+    std::string what; // in words: "microG's Google Play services"
 };
 
-/// What of the package's Google APKs (its bitgapps folder) the library (`library`, LocalState\apks) and the shared folder
-/// (`shared`) lack, or have wrong: the copies to make, in their order, decided by names, sizes and the last 64 KB of two
-/// files, nothing read whole -- Library::load's, on the UI thread before the window is shown. `installedGone` says of the
-/// text of an entry's .installed marker whether the APK it names is gone. Where the library's offers need no copy, their
-/// stamp (bitgapps.added) is written here.
-std::vector<Task> plan(const std::wstring& library, const std::wstring& shared, const std::function<bool(const std::string& marker)>& installedGone);
+/// What Megler has to copy of its package's APKs now, given the shared folder `shared`: names and sizes, nothing read --
+/// Library::load's, on the UI thread before the window is shown.
+std::vector<Task> plan(const std::wstring& shared);
+
+/// The package's APK that the library's entry `id` is (bitgapps-Phonesky.apk: bitgapps\Phonesky.apk; platform-AndroidSettings.apk),
+/// by its path in the package's folder; empty when it is none of them, or this package has it not.
+std::wstring packagedFile(const std::string& id);
+
+/// The library's entry `id` (packagedFile) made the package's APK where it is: `library`\<id>.at says so ("package=<path in
+/// Megler's own folder>"), and what the library had of that id -- a copy of its own, an installed package's marker -- goes. The
+/// report and icon the library has of it are left when `sameApk`, else they go too. False when the package has it not, or the
+/// marker could not be written.
+bool listPackaged(const std::wstring& library, const std::string& id, bool sameApk = false);
+
+/// The library's entries of the package's APKs as they are to be at a start, nothing copied: Google Play services and Google
+/// Play Store offered once (`library`\bitgapps.added); a copy an earlier Megler made there of either, or of Android's
+/// Settings, let go of for the package's own; an entry of an app whose package Windows took away the package's again.
+/// `installedGone` says of the text of an entry's .installed marker whether the APK it names is gone. The last 64 KB of two
+/// files at most are read: Library::load's, before the window is shown.
+void settleLibrary(const std::wstring& library, const std::function<bool(const std::string& marker)>& installedGone);
 
 /// The copy being made, for the library's card: what, which of how many (start's; 0 for another's), and how far.
 struct Progress {
@@ -51,16 +58,16 @@ struct Progress {
     uint64_t done = 0, total = 0;
 };
 Progress progress();
-/// Whether start()'s copies are being made: Google Play's install waits for them (ui/GooglePlay.cpp).
+/// Whether start()'s copies are being made.
 bool copying();
 
 /// `tasks` made in turn on a thread of their own at background priority, each with copy() (said in the log before it
 /// begins, with its times after); `done` told of each on that thread, with whether it was made. Then checkLater().
 void start(std::vector<Task> tasks, std::function<void(const Task& task, bool copied)> done);
 
-/// The package's APK that `path` is a copy of, damaged or not, else empty: one of its size whose last 64 KB, the ZIP's
-/// central directory (every entry's name, size and CRC), differ from the copy's in 64 bytes at most. Another APK's
-/// directory differs in thousands.
+/// The package's Google APK that `path` is a copy of, damaged or not (or is itself), else empty: one of its size whose last
+/// 64 KB, the ZIP's central directory (every entry's name, size and CRC), differ from the copy's in 64 bytes at most. Another
+/// APK's directory differs in thousands.
 std::wstring originalOf(const std::wstring& path);
 
 /// The package's APK of Google's app that `entry` is -- Google Play services (Google's own, not microG's) or Google Play

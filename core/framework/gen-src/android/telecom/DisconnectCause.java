@@ -22,11 +22,11 @@ public final class DisconnectCause implements android.os.Parcelable {
     public static final int REMOTE = 3;
     public static final int RESTRICTED = 8;
     public static int UNKNOWN;
-    public DisconnectCause(int p0) {}
-    public DisconnectCause(int p0, java.lang.CharSequence p1, java.lang.CharSequence p2, java.lang.String p3) {}
-    public DisconnectCause(int p0, java.lang.CharSequence p1, java.lang.CharSequence p2, java.lang.String p3, int p4) {}
+    public DisconnectCause(int p0) { meglerProps.put("Code", Integer.valueOf(p0)); }
+    public DisconnectCause(int p0, java.lang.CharSequence p1, java.lang.CharSequence p2, java.lang.String p3) { meglerProps.put("Code", Integer.valueOf(p0)); meglerProps.put("Label", p1); meglerProps.put("Description", p2); meglerProps.put("Reason", p3); }
+    public DisconnectCause(int p0, java.lang.CharSequence p1, java.lang.CharSequence p2, java.lang.String p3, int p4) { meglerProps.put("Code", Integer.valueOf(p0)); meglerProps.put("Label", p1); meglerProps.put("Description", p2); meglerProps.put("Reason", p3); }
     public DisconnectCause(int p0, java.lang.CharSequence p1, java.lang.CharSequence p2, java.lang.String p3, int p4, int p5, int p6, android.telephony.ims.ImsReasonInfo p7) {}
-    public DisconnectCause(int p0, java.lang.String p1) {}
+    public DisconnectCause(int p0, java.lang.String p1) { meglerProps.put("Code", Integer.valueOf(p0)); meglerProps.put("Reason", p1); }
     public int describeContents() { return 0; }
     public int getCode() { return (meglerProps.get("Code") instanceof Integer ? (Integer) meglerProps.get("Code") : 0); }
     public java.lang.CharSequence getDescription() { return (java.lang.CharSequence) meglerProps.get("Description"); }

@@ -653,6 +653,7 @@ public final class HostedApps {
             }
             @Override public String getPackageName() { return pkg; }
             @Override public String getOpPackageName() { return pkg; }
+            @Override public String getBasePackageName() { return pkg; }
             @Override public ApplicationInfo getApplicationInfo() { return info; }
             @Override public String getPackageCodePath() { return apk; }
             @Override public String getPackageResourcePath() { return apk; }
@@ -672,18 +673,19 @@ public final class HostedApps {
                 return f;
             }
             @Override public SharedPreferences getSharedPreferences(String name, int mode) {
-                synchronized (prefs) {
-                    SharedPreferences p = prefs.get(name);
-                    if (p == null) { p = new android.content.MeglerSharedPreferences(new File(dir("shared_prefs"), name + ".xml")); prefs.put(name, p); }
-                    return p;
-                }
+                return android.content.MeglerSharedPreferences.named(prefs, this, name);
             }
+            @Override public File getSharedPreferencesPath(String name) { return new File(dir("shared_prefs"), name + ".xml"); }
+            @Override public void meglerForgetPreferences(String name) { synchronized (prefs) { prefs.remove(name); } }
+            @Override public boolean deleteSharedPreferences(String name) { return android.content.MeglerSharedPreferences.delete(this, name); }
+            @Override public boolean moveSharedPreferencesFrom(Context from, String name) { return android.content.MeglerSharedPreferences.move(from, this, name); }
+            @Override public boolean moveDatabaseFrom(Context from, String name) { return android.content.MeglerSharedPreferences.moveFiles(from.getDatabasePath(name), getDatabasePath(name)) != -1; }
             @Override public Context createPackageContext(String other, int flags) throws PackageManager.NameNotFoundException {
                 return pkg.equals(other) ? this : super.createPackageContext(other, flags);
             }
             @Override public Context createContextForSplit(String split) { return this; }
             // Its services are asked for as this package, not as the asking app: ContextWrapper asks its base, the app's own.
-            @Override public boolean bindService(Intent i, ServiceConnection c, int flags) { return Services.bind(this, i, c); }
+            @Override public boolean bindService(Intent i, ServiceConnection c, int flags) { return Services.bind(this, i, c, flags); }
             @Override public ComponentName startService(Intent i) { return Services.start(this, i); }
             @Override public ComponentName startForegroundService(Intent i) { return Services.start(this, i); }
             @Override public boolean stopService(Intent i) { return Services.stop(i); }

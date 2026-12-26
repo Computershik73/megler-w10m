@@ -6,7 +6,11 @@ public class Binder implements IBinder {
     private String mDescriptor;
     public Binder() {}
     public Binder(String descriptor) { mDescriptor = descriptor; }
-    public static final int getCallingPid() { return android.os.Process.myPid(); }
+    /* The app's own process, or that of the app whose call from another process runs here (megler.Ipc). */
+    public static final int getCallingPid() {
+        int[] relayed = sMeglerRelayed.isEmpty() ? null : sMeglerRelayed.get(Thread.currentThread());
+        return relayed != null && relayed[1] == 0 ? relayed[2] : android.os.Process.myPid();
+    }
     /*
      * The app's uid, the one process's -- or, for the length of a call made as another's: Google Play services', for a call
      * their hosted code makes into a provider of the app's (megler.Callers: Files by Google's shared folder); another app's,
@@ -23,7 +27,7 @@ public class Binder implements IBinder {
     }
     /*
      * Megler: the calls passed on from other apps' processes, each on the thread that makes it, until meglerCallingUid(-1)
-     * there: by thread, the caller's uid and whether the callee cleared it. Each thread its own, as each binder thread is on
+     * there: by thread, the caller's uid, whether the callee cleared it, and its pid. Each thread its own, as each binder thread is on
      * Android: a split install request is passed on the Play Store's main thread while a licence check is passed on a thread
      * of its own (the Play Store's licensing service blocks its caller while its libraries load), and each is the call of
      * the app that made it -- with one slot for both, one could be told the other's caller, or its own process.
@@ -33,7 +37,14 @@ public class Binder implements IBinder {
     /** @hide */
     public static void meglerCallingUid(int uid) {
         if (uid < 0) sMeglerRelayed.remove(Thread.currentThread());
-        else sMeglerRelayed.put(Thread.currentThread(), new int[] { uid, 0 });
+        else sMeglerRelayed.put(Thread.currentThread(), new int[] { uid, 0, android.os.Process.myPid() });
+    }
+    /** The caller of what this thread runs from here on: another process's (megler.Ipc). What it was is given back by meglerCallerWas. @hide */
+    public static Object meglerCaller(int uid, int pid) { return sMeglerRelayed.put(Thread.currentThread(), new int[] { uid, 0, pid }); }
+    /** @hide */
+    public static void meglerCallerWas(Object was) {
+        if (was == null) sMeglerRelayed.remove(Thread.currentThread());
+        else sMeglerRelayed.put(Thread.currentThread(), (int[]) was);
     }
     public static final int getCallingUidOrThrow() { return getCallingUid(); }
     public static final UserHandle getCallingUserHandle() { return UserHandle.getUserHandleForUid(getCallingUid()); }
@@ -71,9 +82,28 @@ public class Binder implements IBinder {
     public void dump(java.io.FileDescriptor fd, String[] args) {}
     public void dumpAsync(java.io.FileDescriptor fd, String[] args) {}
     protected void dump(java.io.FileDescriptor fd, java.io.PrintWriter fout, String[] args) {}
+    /*
+     * The call made at once, onTransact on the caller's thread. Into a binder of another of the app's processes (megler.Processes:
+     * a class scope of its own) a RuntimeException the callee throws ends as Android's Binder.execTransact ends it there: one of
+     * the kinds a reply carries (Parcel.getExceptionCode) goes on to the caller, as readException throws it again; any other,
+     * and any at all in a one-way call, is the callee's process's to log ("Uncaught remote exception") and the call fails, false
+     * and an empty reply, which the caller's proxy reads as no exception and nothing. WeChat's web pages (its ":tools" process)
+     * ask the main process's WebViewStubService for the account through its proxy; before sign-in the stub throws WeChat's own
+     * NoResetUinStack, which reached the web page's main thread here and ended the app halfway through signing in (reports
+     * #200, #202). In one process, as on Android, the exception reaches the caller.
+     */
     public final boolean transact(int code, Parcel data, Parcel reply, int flags) throws RemoteException {
         if (data != null) data.setDataPosition(0);
-        boolean r = onTransact(code, data, reply, flags);
+        boolean r;
+        try {
+            r = onTransact(code, data, reply, flags);
+        } catch (RuntimeException e) {
+            boolean oneway = (flags & FLAG_ONEWAY) != 0;
+            if (!oneway && Parcel.getExceptionCode(e) != 0 || !megler.Processes.otherProcess(this)) throw e;
+            android.util.Log.w("Binder", "*** Uncaught remote exception!  (Exceptions are not yet supported across processes.)", e);
+            if (reply != null) reply.setDataSize(0);
+            r = false;
+        }
         if (reply != null) reply.setDataPosition(0);
         return r;
     }

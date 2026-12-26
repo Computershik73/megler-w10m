@@ -21,10 +21,12 @@
 #include "mg_gl_standin.h"
 #include "mg_gfx_tests.h"
 #include "mg_net_tests.h"
+#include "mg_libc_more_tests.h"
 #include "mg_adbd_tests.h"
 #include "mg_sensor_tests.h"
 #include "mg_bluetooth_tests.h"
 #include "mg_wifi_tests.h"
+#include "mg_stack_tests.h"
 #include "mg_storage_tests.h"
 #include "mg_tests.h"
 
@@ -37,21 +39,25 @@
 #endif
 
 #include "../src/arm/mg_kuser.h"
+#include "../src/artvm/mg_aot.h"
 #include "../src/arm/mg_stubs.h"
 #include "../src/bionic/mg_bionic.h"
 #include "../src/bionic/mg_fd.h"
 #include "../src/drivers/mg_agsl.h"
 #include "../src/drivers/mg_java.h"
+#include "../src/dvm/mg_dvm.h"
 #include "../src/mg_core.h"
 #include "../src/host/mg_host.h"
 #include "../include/megler.h"
 #include "../src/jni/mg_jni.h"
 #include "../src/jni/mg_jni_loop.h"
+#include "../src/jni/mg_jni_android.h"
 #include "../src/ld/mg_ld.h"
 #include "../src/ld/mg_ld_internal.h"
 #include "../src/ndk/mg_egl.h"
 #include "../src/ndk/mg_gpuname.h"
 #include "../src/ndk/mg_audio.h"
+#include "../src/ndk/mg_audio_stretch.h"
 #include "../src/ndk/mg_media.h"
 #include "../src/sqlite/mg_sqlite.h"
 #if defined(MG_HAVE_SQLITE) && MG_HAVE_SQLITE
@@ -59,6 +65,7 @@
 #endif
 #include "../src/ndk/mg_ndk.h"
 #include "../src/run/mg_run.h"
+#include "../src/run/mg_ipc.h"
 #include "../src/appx/mg_appx.h"
 #include "../src/apk/mg_arsc.h"
 #include "zlib.h"
@@ -67,6 +74,8 @@
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
+/* Whether this is a package's Self-test (megler_selftest hands mg_tests_run a sink for its lines; the suites do not). */
+static bool g_package_selftest;
 static void *g_sink_user;
 
 static void say(const char *fmt, ...)
@@ -158,6 +167,83 @@ static MG_HOSTCB void pread_racer(void *arg)
  * protection: none written once the watch is started again; then the pages stored into and
  * the page a read of a file filled (the system's write, opened first), and nothing else. Elsewhere nothing to watch.
  */
+/*
+ * A thread stopped by the collector while it holds the write watch's lock: one that writes a watched page and starts the
+ * watch again, over and over, is stopped and let go many times, and each time another thread asks for the written pages
+ * while it is stopped. 32-bit bionic's sigset_t held back none of the real-time signals, the stop's among them: stopped
+ * holding the lock, it kept the asker waiting until it was let go (VK's second stops on the Xperia given up after 5 s).
+ */
+typedef struct ww_toucher {
+    u8 *p;
+    volatile i32 stop;
+    volatile u32 rounds;
+} ww_toucher;
+
+static MG_HOSTCB void ww_touch_main(void *arg)
+{
+    ww_toucher *w = (ww_toucher *)arg;
+    u32 pages[16], i = 0;
+    while (!w->stop) {
+        w->p[(i % 16) * MG_PAGE + 1] = (u8)i;
+        mg_mem_written_pages(w->p, 16 * MG_PAGE, pages, 16, true);
+        i++;
+        w->rounds = i;
+    }
+}
+
+typedef struct ww_asker {
+    u8 *p;
+    volatile i32 done;
+} ww_asker;
+
+static MG_HOSTCB void ww_ask_main(void *arg)
+{
+    ww_asker *a = (ww_asker *)arg;
+    u32 pages[16];
+    mg_mem_written_pages(a->p, 16 * MG_PAGE, pages, 16, false);
+    mg_atomic_xchg(&a->done, 1);
+}
+
+static void test_write_watch_stopped(void)
+{
+    const size_t size = 16 * MG_PAGE;
+    ww_toucher w;
+    mg_thread *th;
+    int k, waited = 0, stuck = 0;
+    memset(&w, 0, sizeof(w));
+    w.p = (u8 *)mg_mem_alloc_watched(size);
+    if (!w.p) return;
+    say("memory: the write watch asked while a thread stopped in the middle of its writes and watches");
+    th = mg_thread_start(ww_touch_main, &w, (size_t)64 << 10, "watch toucher");
+    CHECK(th != NULL);
+    if (!th) {
+        mg_mem_release(w.p, size);
+        return;
+    }
+    while (w.rounds < 100 && waited++ < 2000) mg_sleep_ns(1000000);
+    for (k = 0; k < 200 && !stuck; k++) {
+        mg_thread_regs regs;
+        ww_asker a;
+        mg_thread *ask;
+        u64 until;
+        if (!mg_thread_suspend(th, &regs)) continue;
+        memset(&a, 0, sizeof(a));
+        a.p = w.p;
+        ask = mg_thread_start(ww_ask_main, &a, (size_t)64 << 10, "watch asker");
+        until = mg_time_monotonic_ns() + 2000000000ull;
+        while (ask && !a.done && mg_time_monotonic_ns() < until) mg_sleep_ns(200000);
+        if (ask && !a.done) stuck = k + 1;
+        mg_thread_resume(th);
+        if (ask) mg_thread_join(ask);
+    }
+    if (stuck) say("  the asker waited 2 s for the lock of a stopped thread, at stop %d", stuck);
+    CHECK(!stuck);
+    say("  %d stops, the writer %u rounds", k, (unsigned)w.rounds);
+    w.stop = 1;
+    mg_thread_join(th);
+    mg_mem_release(w.p, size);
+}
+
 static void test_write_watch(const char *scratch)
 {
     const size_t size = 16 * MG_PAGE;
@@ -194,6 +280,27 @@ static void test_write_watch(const char *scratch)
     p[15 * MG_PAGE + MG_PAGE - 1] = 4;
     n = mg_mem_written_pages(p, size, pages, 16, false);
     CHECK(n == 1 && pages[0] == 15);
+    /*
+     * The watch let go (mg_mem_watch_open): where it is made of page protection every page but a decommitted one is writable
+     * and written now; where stores cost nothing (Windows) it is as it was. Started again, it notes the next store.
+     */
+    say("memory: the write watch let go until it is started again, a decommitted page left so");
+    CHECK(mg_mem_decommit(p + 7 * MG_PAGE, MG_PAGE));
+    mg_mem_watch_open(p, size);
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 1 || n == 15);
+    if (n == 15) {
+        int k;
+        for (k = 0; k < 15; k++) CHECK(pages[k] == (u32)(k < 7 ? k : k + 1));
+    }
+    p[5 * MG_PAGE] = 5;
+    CHECK(p[3 * MG_PAGE + 17] == 1 && p[15 * MG_PAGE + MG_PAGE - 1] == 4);
+    mg_mem_written_pages(p, size, pages, 16, true);
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 0);
+    p[2 * MG_PAGE + 1] = 6;
+    n = mg_mem_written_pages(p, size, pages, 16, false);
+    CHECK(n == 1 && pages[0] == 2);
     mg_mem_release(p, size);
     free(path);
 }
@@ -804,8 +911,11 @@ static void test_starved_watch(void)
         n, (double)v.lowered / 1e6, v.worked > from ? (double)(v.worked - from) / 1e6 : -1.0, (unsigned)v.lifts,
         v.level, (double)(ran1[3] - ran0[3]) / 1e6, (double)(ran1[6] - ran0[6]) / 1e6);
     CHECK(v.worked > from && v.worked - from < 1500000000ull);
-    /* (Lifted, unless it was not starved at all this time: a core came free within the watch's 100 ms.) */
-    CHECK(v.level == -1 && (v.lifts >= 1 || v.worked - from < 100000000ull));
+    /*
+     * (Lifted, unless a core came free before the watch could tell: it lifts a thread that has not run for 100 ms, and looks every
+     * 25 ms, or every 250 while the app is neither seen nor heard, as here. On a busy PC a core came free after 122 ms, 2026-12-22.)
+     */
+    CHECK(v.level == -1 && (v.lifts >= 1 || v.worked - from < 350000000ull));
     CHECK(ran1[3] > ran0[3]);
 #endif
 }
@@ -841,39 +951,49 @@ static MG_HOSTCB void inherit_holder(void *arg)
 static void test_lock_holder_lifted(void)
 {
 #if MG_HOST_WINDOWS
-    enum { MOST = 72 };
+    enum { MOST = 72, TRIES = 12 };
     mg_thread *busy[MOST], *t;
     u64 from, took;
     u32 lifts0 = mg_thread_lock_lifts();
-    int i, n = mg_cpu_count() + 2;
+    int i, n = mg_cpu_count() + 2, tries = 0;
+    bool was_free;
     say("a thread at the lowest priority holding a lock is lifted to its waiter's level until it lets go (priority inheritance)");
     if (n > MOST) n = MOST;
-    g_inherit_held = g_inherit_go = 0;
-    g_starve_done = g_starve_spinning = 0;
-    g_starve_deadline = mg_time_monotonic_ns() + 3000000000ull;
-    mg_thread_set_priority(NULL, 2);
-    t = mg_thread_start(inherit_holder, NULL, 64u * 1024u, "inherit-holder");
-    CHECK(t != NULL);
-    while (t && !mg_atomic_cas(&g_inherit_held, 1, 1)) mg_sleep_ns(1000000ull);
-    for (i = 0; i < n; i++) busy[i] = mg_thread_start(starve_busy, NULL, 64u * 1024u, "starve-busy");
-    for (i = 0; i < 200 && mg_atomic_add(&g_starve_spinning, 0) < n; i++) mg_sleep_ns(5000000ull);
-    mg_atomic_xchg(&g_inherit_go, 1);
-    /* (Time for the holder to lower itself and lose its core to the busy threads.) */
-    mg_sleep_ns(20000000ull);
-    from = mg_time_monotonic_ns();
-    mg_lock_acquire(&g_inherit_lock);
-    took = mg_time_monotonic_ns() - from;
-    mg_lock_release(&g_inherit_lock);
-    mg_atomic_xchg(&g_starve_done, 1);
-    if (t) mg_thread_join(t);
-    for (i = 0; i < n; i++)
-        if (busy[i]) mg_thread_join(busy[i]);
-    mg_thread_set_priority(NULL, 0);
-    say("  %d busy threads above normal: the lock had after %.1f ms; %u lifts of a holder; the holder at level %d after it let go",
-        n, (double)took / 1e6, (unsigned)(mg_thread_lock_lifts() - lifts0), (int)(i64)g_inherit_level);
-    CHECK(took < 500000000ull);
+    (void)mg_thread_current();                     /* (this thread known to the layer, which lifts for no other: the groups before this one see to it where they run) */
+    do {
+        g_inherit_held = g_inherit_go = 0;
+        g_starve_done = g_starve_spinning = 0;
+        g_starve_deadline = mg_time_monotonic_ns() + 3000000000ull;
+        mg_thread_set_priority(NULL, 2);
+        t = mg_thread_start(inherit_holder, NULL, 64u * 1024u, "inherit-holder");
+        CHECK(t != NULL);
+        while (t && !mg_atomic_cas(&g_inherit_held, 1, 1)) mg_sleep_ns(1000000ull);
+        for (i = 0; i < n; i++) busy[i] = mg_thread_start(starve_busy, NULL, 64u * 1024u, "starve-busy");
+        for (i = 0; i < 200 && mg_atomic_add(&g_starve_spinning, 0) < n; i++) mg_sleep_ns(5000000ull);
+        mg_atomic_xchg(&g_inherit_go, 1);
+        /* (Time for the holder to lower itself and lose its core to the busy threads.) */
+        mg_sleep_ns(20000000ull);
+        from = mg_time_monotonic_ns();
+        was_free = mg_lock_try(&g_inherit_lock);
+        if (!was_free) mg_lock_acquire(&g_inherit_lock);
+        took = mg_time_monotonic_ns() - from;
+        mg_lock_release(&g_inherit_lock);
+        mg_atomic_xchg(&g_starve_done, 1);
+        if (t) mg_thread_join(t);
+        for (i = 0; i < n; i++)
+            if (busy[i]) mg_thread_join(busy[i]);
+        mg_thread_set_priority(NULL, 0);
+        say("  %d busy threads above normal: the lock had after %.1f ms%s; %u lifts of a holder; the holder at level %d after it let go",
+            n, (double)took / 1e6, was_free ? ", free already" : "", (unsigned)(mg_thread_lock_lifts() - lifts0), (int)(i64)g_inherit_level);
+        CHECK(took < 500000000ull);
+        CHECK_INT((int)(i64)g_inherit_level, -2);
+        /*
+         * (A holder that kept its core to the end of its 1 ms has let go before anybody waited, and nobody was to be lifted: the
+         * case has not come about, and is tried again. So it was on a PC with much else to do, 2026-12-25.)
+         */
+    } while (was_free && ++tries < TRIES);
+    CHECK(!was_free);
     CHECK(mg_thread_lock_lifts() > lifts0);
-    CHECK_INT((int)(i64)g_inherit_level, -2);
 #endif
 }
 
@@ -1436,8 +1556,165 @@ static void test_agsl(void)
     mg_agsl_free(s);
     mg_agsl_free(child);
 
+    /* structs: nested structs, arrays of structs, in/out/inout/return, equality, ternary, COUI-style surface shader */
+    {
+        static const char *AGSL_STRUCT =
+            "#version 300\n"
+            "struct Inner { float2 sz; int tag; };\n"
+            "struct CommonDataRect { Inner box; float4 col; float radii[2]; };\n"
+            "uniform float4 uSurfaceColor;\n"
+            "uniform float uEffectAlpha;\n"
+            "uniform float u_commonArray[8];\n"
+            "CommonDataRect makeRect(float2 sz, float4 col) {\n"
+            "    return CommonDataRect(Inner(sz, 7), col, float[2](u_commonArray[0], u_commonArray[1]));\n"
+            "}\n"
+            "void tint(inout CommonDataRect r, out float gain) {\n"
+            "    r.col.r += 0.25;\n"
+            "    gain = r.radii[1];\n"
+            "}\n"
+            "half4 main(float2 p) {\n"
+            "    CommonDataRect a = makeRect(float2(u_commonArray[2], u_commonArray[3]), uSurfaceColor);\n"
+            "    CommonDataRect b = a;\n"
+            "    float g;\n"
+            "    tint(b, g);\n"
+            "    bool sameBefore = (a == makeRect(float2(u_commonArray[2], u_commonArray[3]), uSurfaceColor));\n"
+            "    bool diffAfter = (a != b);\n"
+            "    CommonDataRect arr[2] = CommonDataRect[2](a, b);\n"
+            "    int idx = p.x < 1.0 ? 0 : 1;\n"
+            "    arr[idx].col.b = sameBefore && diffAfter ? g : 0.0;\n"
+            "    CommonDataRect pick = p.x < 1.0 ? arr[0] : arr[1];\n"
+            "    return half4(pick.col.rgb * uEffectAlpha, uEffectAlpha);\n"
+            "}\n";
+        mg_agsl *st = mg_agsl_new(AGSL_STRUCT, err, sizeof(err));
+        CHECK(st != NULL);
+        if (st) {
+            float surf[4] = { 0.25f, 0.5f, 0.0f, 1.0f }, alpha = 1.0f;
+            float carr[8] = { 0.1f, 0.75f, 10.0f, 20.0f, 0, 0, 0, 0 };
+            u32 two[2];
+            CHECK(mg_agsl_set_floats(st, "uSurfaceColor", surf, 4));
+            CHECK(mg_agsl_set_floats(st, "uEffectAlpha", &alpha, 1));
+            CHECK(mg_agsl_set_floats(st, "u_commonArray", carr, 8));
+            CHECK(mg_agsl_render(st, two, 2, 1, 8, ident));
+            /* pixel 0: a -> (0.25, 0.50, 0.75, 1.0); pixel 1: b -> (0.50, 0.50, 0.75, 1.0) */
+            CHECK(agsl_px_near(two[0], 0xFF4080BFu, 1) && agsl_px_near(two[1], 0xFF8080BFu, 1));
+            mg_agsl_free(st);
+        }
+    }
+
+    /* a function of seventeen parameters, structs, an array and inouts among them, as COUI's surfaces blend their shapes (issue #129) */
+    {
+        static const char *AGSL_MANY =
+            "#version 300\n"
+            "struct RectCorner { float tl; float br; };\n struct ShapeCtx { float2 c; float r; };\n"
+            "uniform float pre[24];\n"
+            "void blendPair(float2 p, float2 point1, float2 point2, RectCorner rc1, RectCorner rc2, ShapeCtx shapeCtx1, ShapeCtx shapeCtx2, inout float raw1,\n"
+            "    inout float raw2, inout float sdf1, inout float sdf2, float2 invScale1, float2 invScale2, inout float minDist, float pre[24], inout float colorRangeC, inout float aaFactor) {\n"
+            "    raw1 += rc1.tl + shapeCtx1.r;\n    raw2 += rc2.br * invScale2.x;\n    sdf1 = point1.x + p.x;\n    sdf2 = point2.y + shapeCtx2.c.y;\n"
+            "    minDist = min(sdf1, sdf2);\n    colorRangeC = pre[23] + pre[int(p.x)];\n    aaFactor *= invScale1.y;\n}\n"
+            "half4 main(float2 position) {\n"
+            "    float a = 0.1, b = 0.2, c, d, e, f = 0.0, g = 0.5;\n"
+            "    blendPair(position, float2(1, 2), float2(3, 4), RectCorner(0.1, 0.2), RectCorner(0.3, 0.4), ShapeCtx(float2(5, 6), 0.3), ShapeCtx(float2(7, 8), 0.6), a, b, c, d, float2(1, 2), float2(0.5, 1), e, pre, f, g);\n"
+            "    return half4(a, b, f, e == c && d == 12.0 && g == 1.0 ? 1.0 : 0.0);\n}\n";
+        mg_agsl *mt = mg_agsl_new(AGSL_MANY, err, sizeof(err));
+        CHECK(mt != NULL);
+        if (mt) {
+            float pre[24] = { 0.125f, 0.25f };
+            u32 two[2];
+            pre[23] = 0.5f;
+            CHECK(mg_agsl_set_floats(mt, "pre", pre, 24));
+            CHECK(mg_agsl_render(mt, two, 2, 1, 8, ident));
+            /* 0.1 + 0.1 + 0.3; 0.2 + 0.4 x 0.5; 0.5 and the pixel's own */
+            CHECK(agsl_px_near(two[0], 0xFF8066A0u, 1) && agsl_px_near(two[1], 0xFF8066BFu, 1));
+            mg_agsl_free(mt);
+        }
+    }
+
+    /* 32-bit int/uint, uvec, and floatBitsToUint/floatBitsToInt/uintBitsToFloat/intBitsToFloat */
+    {
+        static const char *AGSL_BITS =
+            "uniform uint uSeed;\n"
+            "half4 main(float2 p) {\n"
+            "    uint u1 = floatBitsToUint(1.0);\n"
+            "    float back = uintBitsToFloat(0x3F000000u);\n"
+            "    uvec2 uv = floatBitsToUint(float2(0.25, 0.75));\n"
+            "    float2 fv = uintBitsToFloat(uv);\n"
+            "    uint h = floatBitsToUint(p.x) ^ uSeed;\n"
+            "    h ^= h >> 16u;\n"
+            "    h *= 0x7feb352du;\n"
+            "    h ^= h >> 15u;\n"
+            "    float hash = float(h & 0xFFu) / 255.0;\n"
+            "    bool ok = (u1 == 0x3F800000u) && ((0x80000000u >> 16u) == 0x00008000u)\n"
+            "           && (0xFFFFFFFFu > 1u) && (intBitsToFloat(floatBitsToInt(-0.5)) == -0.5);\n"
+            "    return half4(ok ? back : 0.0, fv.x + fv.y == 1.0 ? 0.75 : 0.0, hash, 1.0);\n"
+            "}\n";
+        mg_agsl *bt = mg_agsl_new(AGSL_BITS, err, sizeof(err));
+        CHECK(bt != NULL);
+        if (bt) {
+            i32 seed = (i32)0x9E3779B9u;
+            u32 row[2];
+            u32 x0_bits = 0x3F000000u; /* 0.5f */
+            u32 h0 = x0_bits ^ 0x9E3779B9u;
+            h0 ^= h0 >> 16; h0 *= 0x7feb352du; h0 ^= h0 >> 15;
+            CHECK(mg_agsl_kind(bt, "uSeed") == MG_AGSL_INT);
+            CHECK(mg_agsl_set_ints(bt, "uSeed", &seed, 1));
+            CHECK(mg_agsl_render(bt, row, 2, 1, 8, ident));
+            CHECK(agsl_px_near(row[0], 0xFF80BF00u | (h0 & 0xFFu), 1));
+            mg_agsl_free(bt);
+        }
+    }
+
+    /* screen-space derivatives: dFdx, dFdy, fwidth (including scaled canvas, 1x1 edge, and multithreaded) */
+    {
+        static const char *AGSL_DERIV =
+            "half4 main(float2 p) {\n"
+            "    float v = 0.25 * p.x + 0.5 * p.y;\n"
+            "    float2 dv = fwidth(float2(0.25 * p.x, 0.5 * p.y));\n"
+            "    return half4(dFdx(v), dFdy(v), dv.x + dv.y, 1.0);\n"
+            "}\n";
+        mg_agsl *dv = mg_agsl_new(AGSL_DERIV, err, sizeof(err));
+        CHECK(dv != NULL);
+        if (dv) {
+            u32 one[1], odd[3 * 3];
+            float scaled[6] = { 0.5f, 0, 0, 0, 0.5f, 0 };
+            /* identity: dFdx=0.25 (0x40), dFdy=0.50 (0x80), fwidth=0.75 (0xBF) */
+            CHECK(mg_agsl_render(dv, one, 1, 1, 4, ident));
+            CHECK(agsl_px_near(one[0], 0xFF4080BFu, 1));
+            CHECK(mg_agsl_render(dv, odd, 3, 3, 12, ident));
+            for (i = 0; i < 9; i++) CHECK(agsl_px_near(odd[i], 0xFF4080BFu, 1));
+            /* scaled by 0.5: dFdx=0.125 (0x20), dFdy=0.25 (0x40), fwidth=0.375 (0x60) */
+            CHECK(mg_agsl_render(dv, one, 1, 1, 4, scaled));
+            CHECK(agsl_px_near(one[0], 0xFF204060u, 1));
+            /* multithreaded >= 64K pixels with quad layout */
+            {
+                u32 *big = (u32 *)malloc(300 * 240 * 4);
+                int ok_all = 1;
+                CHECK(big && mg_agsl_render(dv, big, 300, 240, 1200, ident));
+                for (i = 0; big && i < 300 * 240; i += 997)
+                    if (!agsl_px_near(big[i], 0xFF4080BFu, 1)) ok_all = 0;
+                CHECK(ok_all);
+                free(big);
+            }
+            mg_agsl_free(dv);
+        }
+        /* child shader using fwidth propagates quad layout */
+        child = mg_agsl_new("half4 main(float2 p) { return half4(fwidth(0.25 * p.x + 0.5 * p.y), 0, 0, 1); }", err, sizeof(err));
+        s = mg_agsl_new("uniform shader c; half4 main(float2 p) { return c.eval(p); }", err, sizeof(err));
+        CHECK(child && s);
+        if (child && s) {
+            u32 one[1];
+            CHECK(mg_agsl_child_shader(s, "c", child, NULL));
+            CHECK(mg_agsl_render(s, one, 1, 1, 4, ident));
+            CHECK(agsl_px_near(one[0], 0xFFBF0000u, 1));
+        }
+        mg_agsl_free(s);
+        mg_agsl_free(child);
+    }
+
     /* refused, with why; and one that runs away is not drawn */
-    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL && strstr(err, "struct") != NULL);
+    CHECK(mg_agsl_new("struct Empty {}; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL && strstr(err, "empty struct") != NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; uniform S u; half4 main(float2 p) { return half4(1); }", err, sizeof(err)) == NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { S a = S(1); return half4(a.y); }", err, sizeof(err)) == NULL && strstr(err, "no field") != NULL);
+    CHECK(mg_agsl_new("struct S { float x; }; half4 main(float2 p) { S a = S(1); S b = a + a; return half4(b.x); }", err, sizeof(err)) == NULL && strstr(err, "struct") != NULL);
     CHECK(mg_agsl_new("half4 main(float2 p) { discard; }", err, sizeof(err)) == NULL && strstr(err, "discard") != NULL);
     CHECK(mg_agsl_new("uniform float u; half4 main(float2 p) { u = 1; return half4(0); }", err, sizeof(err)) == NULL && strstr(err, "written") != NULL);
     CHECK(mg_agsl_new("half4 f(float2 p) { return f(p); } half4 main(float2 p) { return f(p); }", err, sizeof(err)) == NULL);
@@ -1519,12 +1796,10 @@ static void test_gpu_names(void)
     /* The flag gpu-host-name: the host's strings as before. */
     if (data && *data) {
         char flags[600], flag[600];
-        FILE *f;
         snprintf(flags, sizeof(flags), "%s/flags", data);
         snprintf(flag, sizeof(flag), "%s/flags/gpu-host-name", data);
         mg_path_mkdirs(flags);
-        f = fopen(flag, "w");
-        if (f) fclose(f);
+        mg_file_write_all(flag, "", 0);
         mg_gpu_forget();
         g_gpu_renderer = k_x3_angle;
         g_gpu_vendor = "Google Inc. (Qualcomm)";
@@ -1538,13 +1813,15 @@ static void test_gpu_names(void)
         say("  (no data folder for the flag gpu-host-name: not tried)");
     }
 
-    /* Whose code: everyone's but Chromium's. */
+    /* Whose code: everyone's but Chromium's and Flutter's engine's (whose Skia picks its driver's ways by ANGLE's own name). */
     CHECK(mg_gpu_told_to_library(NULL) && mg_gpu_told_to_library("libunity.so") && mg_gpu_told_to_library("libgame.so"));
     CHECK(mg_gpu_told_to_library("/data/app/com.gameloft.android.ANMP.GloftA9HM/lib/arm/libAsphalt9.so"));
     CHECK(mg_gpu_told_to_library("libchromaprint.so") && mg_gpu_told_to_library("libchrome_crashpad.so"));
     CHECK(!mg_gpu_told_to_library("libwebviewchromium.so"));
     CHECK(!mg_gpu_told_to_library("/system/app/webview/webview.apk!/lib/armeabi-v7a/libwebviewchromium.so"));
     CHECK(!mg_gpu_told_to_library("libchrome.so") && !mg_gpu_told_to_library("libmonochrome.so") && !mg_gpu_told_to_library("libmonochrome_64.so"));
+    CHECK(!mg_gpu_told_to_library("libflutter.so") && !mg_gpu_told_to_library("/data/app/org.lichess.mobileV2/base.apk!/lib/armeabi-v7a/libflutter.so"));
+    CHECK(mg_gpu_told_to_library("libflutter_soloud_plugin.so") && mg_gpu_told_to_library("libapp.so"));
     g_gpu_renderer = k_x3_angle;
     g_gpu_vendor = "Google Inc. (Qualcomm)";
 }
@@ -1581,6 +1858,47 @@ static void test_unlink_open(const char *scratch)
     }
     CHECK(mg_path_stat(done, &st, NULL) && st.is_dir);
     CHECK(mg_path_rmdir(done, &err));                               /* empty: nothing of the file left in it */
+#if MG_HOST_WINDOWS
+    /* A file a view shows is written anew all the same, and the view keeps what it was. (Linux cuts the file under the view.) */
+    {
+        char *shown = mg_sprintf("%s/shown.bin", trash);
+        u8 *was = (u8 *)mg_alloc(3 * MG_PAGE);
+        void *base = NULL;
+        size_t mapped = 0, i, kept = 0;
+        const u8 *v;
+        memset(was, 'a', 3 * MG_PAGE);
+        CHECK(mg_file_write_all(shown, was, 3 * MG_PAGE));
+        f = mg_file_open(shown, MG_O_READ, &err);
+        v = f ? (const u8 *)mg_file_map(f, 0, 3 * MG_PAGE, &base, &mapped) : NULL;
+        if (f) mg_file_close(f);
+        CHECK(v != NULL);
+        CHECK(mg_file_write_all(shown, "anew", 4));
+        CHECK(mg_path_stat(shown, &st, NULL) && st.size == 4);
+        for (i = 0; v && i < 3 * MG_PAGE; i++) kept += v[i] == 'a';
+        CHECK_INT((int)kept, 3 * MG_PAGE);
+        if (v) mg_section_unmap(base, mapped);
+        /* And one opened to be written is cut under a view (ftruncate): what is left of it is in the file of its name, and written on through the same handle. */
+        CHECK(mg_file_write_all(shown, was, 3 * MG_PAGE));
+        f = mg_file_open(shown, MG_O_READ | MG_O_WRITE, &err);
+        v = f ? (const u8 *)mg_file_map(f, 0, 3 * MG_PAGE, &base, &mapped) : NULL;
+        CHECK(v != NULL && mg_file_truncate(f, 5000, &err));
+        if (f) {
+            char two[8] = { 0 };
+            CHECK(mg_path_stat(shown, &st, NULL) && st.size == 5000);
+            CHECK_INT(mg_file_pwrite(f, "bb", 2, 4999, &err), 2);
+            CHECK_INT(mg_file_pread(f, two, 4, 4998, &err), 3);
+            CHECK(!strcmp(two, "abb"));
+            mg_file_close(f);
+            CHECK(mg_path_stat(shown, &st, NULL) && st.size == 5001);
+        }
+        for (i = kept = 0; v && i < 3 * MG_PAGE; i++) kept += v[i] == 'a';
+        CHECK_INT((int)kept, 3 * MG_PAGE);
+        if (v) mg_section_unmap(base, mapped);
+        CHECK(mg_path_remove(shown, &err));
+        free(was);
+        free(shown);
+    }
+#endif
     free(dir);
     free(done);
     free(path);
@@ -1594,10 +1912,12 @@ static void test_host(const char *scratch)
     mg_file *f;
     mg_stat st;
     mg_thread *t;
-    int err = 0;
+    int err = 0, k;
     u64 t0;
+    mg_call_cost was[MG_MEMORY_CALLS], is[MG_MEMORY_CALLS];
     say("host (%s)", mg_host_name());
 
+    mg_host_memory_costs(was);
     p = (u8 *)mg_mem_reserve(1 << 20);
     CHECK(p != NULL);
     if (p) {
@@ -1628,6 +1948,13 @@ static void test_host(const char *scratch)
             CHECK(b[7] == 0x5A);
             mg_section_unmap(base_b, 2 * 65536 + (size_t)(b - (u8 *)base_b));
         }
+    }
+    /* What was asked of Windows for it, counted (what the log says of an app's start); of another host nothing is said. */
+    mg_host_memory_costs(is);
+    for (k = 0; k < MG_MEMORY_CALLS; k++) {
+        const u32 n = is[k].n - was[k].n, least = !MG_HOST_WINDOWS || k == MG_MEMORY_ASKED ? 0 : k == MG_MEMORY_VIEWED ? 4 : k == MG_MEMORY_PROTECTED ? 1 : 2;
+        CHECK(n >= least && is[k].ns >= was[k].ns && (MG_HOST_WINDOWS || is[k].n == 0));
+        if (n < least) say("  the memory's calls of kind %d: %u, no fewer than %u", k, (unsigned)n, (unsigned)least);
     }
     /*
      * A library's code as the loader lays it (ld/mg_ld_text.c): a copy-on-write view of a section, read-execute, and the
@@ -1828,6 +2155,26 @@ __declspec(dllimport) void *__stdcall CreateFileA(const char *name, unsigned lon
 static void *open_by_path(void *user) { return CreateFileA((const char *)user, 0x80000000ul, 1ul | 4ul, NULL, 3ul, 0x80ul, NULL); }
 #endif
 
+typedef struct zip_opener { const char *path; int wrong; } zip_opener;
+
+/* One of the threads that open and close one archive over and over: each finds what is in it, however the others come and go. */
+static void MG_HOSTCB opens_archives(void *user)
+{
+    zip_opener *o = (zip_opener *)user;
+    int i;
+    for (i = 0; i < 300; i++) {
+        mg_zip z;
+        char err[80];
+        size_t size = 0;
+        u8 *data = NULL;
+        if (!mg_zip_open(&z, o->path, err, sizeof(err))) { o->wrong++; continue; }
+        if (z.count == 2 && mg_zip_find(&z, "lib/armeabi-v7a/libone.so")) data = mg_zip_read(&z, mg_zip_find(&z, "assets/a.txt"), 1000, &size);
+        if (!data || size != 20) o->wrong++;
+        free(data);
+        mg_zip_close(&z);
+    }
+}
+
 static void test_zip(const char *scratch)
 {
     static const u8 stored[] = "stored entry";
@@ -1887,6 +2234,51 @@ static void test_zip(const char *scratch)
             CHECK(!mg_zip_read(&z, a, 10, &size));          /* over the caller's limit */
         }
         mg_zip_close(&z);
+    }
+    /* The archives open on one file have its directory between them, and it goes with the last of them; a file written again
+       meanwhile has another. */
+    {
+        mg_zip one, two, again;
+        int before = mg_zip_directories();
+        size_t size = 0;
+        u8 *data;
+        CHECK(mg_zip_open(&one, path, err, sizeof(err)) && mg_zip_open(&two, path, err, sizeof(err)));
+        CHECK(one.count == 2 && one.entries == two.entries && mg_zip_directories() == before + 1);
+        mg_zip_close(&one);
+        CHECK(mg_zip_directories() == before + 1);
+        data = mg_zip_read(&two, mg_zip_find(&two, "assets/a.txt"), 1000, &size);
+        CHECK(data && size == 20 && data[19] == 'a');
+        free(data);
+        mg_sleep_ns(60000000ull);               /* (a file's time has grains) */
+        memcpy(zip + 30 + 16, "libtwo.so", 9);
+        memcpy(zip + cd + 46 + 16, "libtwo.so", 9);
+        CHECK(mg_file_write_all(path, zip, n));
+        CHECK(mg_zip_open(&again, path, err, sizeof(err)));
+        CHECK(mg_zip_find(&again, "lib/armeabi-v7a/libtwo.so") && !mg_zip_find(&again, "lib/armeabi-v7a/libone.so"));
+        CHECK(mg_zip_find(&two, "lib/armeabi-v7a/libone.so") && mg_zip_directories() == before + 2);
+        mg_zip_close(&two);
+        mg_zip_close(&again);
+        CHECK(mg_zip_directories() == before);
+        memcpy(zip + 30 + 16, "libone.so", 9);
+        memcpy(zip + cd + 46 + 16, "libone.so", 9);
+        mg_sleep_ns(60000000ull);
+        CHECK(mg_file_write_all(path, zip, n));
+    }
+    {
+        zip_opener openers[4];
+        mg_thread *threads[4];
+        int before = mg_zip_directories();
+        for (i = 0; i < 4; i++) {
+            openers[i].path = path;
+            openers[i].wrong = 0;
+            threads[i] = mg_thread_start(opens_archives, &openers[i], 256u * 1024u, "opens archives");
+            CHECK(threads[i] != NULL);
+        }
+        for (i = 0; i < 4; i++) {
+            if (threads[i]) mg_thread_join(threads[i]);
+            CHECK_INT(openers[i].wrong, 0);
+        }
+        CHECK(mg_zip_directories() == before);
     }
 #ifdef _WIN32
     /* The same archive as a file by handle (mg_host.h), as the shell gives the core one the user picked: under a path
@@ -1963,6 +2355,42 @@ static bool stored_apk(const char *path, const char *const *names, const u8 *con
     ok = mg_file_write_all(path, z, at);
     free(z);
     return ok;
+}
+
+/*
+ * An APK of one stored entry whose bytes begin `pages` pages into it, as zipalign leaves an uncompressed library (its local
+ * header's extra field is the padding; at most 16, 64 KB).
+ */
+static bool aligned_apk(const char *path, const char *name, const u8 *data, u32 size, u32 pages)
+{
+    const u16 nl = (u16)strlen(name);
+    const u32 begin = pages * MG_PAGE, crc = (u32)crc32(crc32(0L, Z_NULL, 0), data, (uInt)size);
+    size_t at = 0, cd;
+    u8 *z = (u8 *)mg_alloc((size_t)begin + size + 46 + nl + 22);
+    bool ok;
+    mg_wr32(z, 0x04034b50u); mg_wr16(z + 4, 20);
+    mg_wr32(z + 14, crc); mg_wr32(z + 18, size); mg_wr32(z + 22, size);
+    mg_wr16(z + 26, nl); mg_wr16(z + 28, (u16)(begin - 30 - nl));
+    memcpy(z + 30, name, nl);
+    memcpy(z + begin, data, size);
+    at = cd = (size_t)begin + size;
+    mg_wr32(z + at, 0x02014b50u); mg_wr16(z + at + 4, 20); mg_wr16(z + at + 6, 20);
+    mg_wr32(z + at + 16, crc); mg_wr32(z + at + 20, size); mg_wr32(z + at + 24, size); mg_wr16(z + at + 28, nl);
+    memcpy(z + at + 46, name, nl);
+    at += 46 + nl;
+    mg_wr32(z + at, 0x06054b50u); mg_wr16(z + at + 8, 1); mg_wr16(z + at + 10, 1); mg_wr32(z + at + 12, (u32)(at - cd)); mg_wr32(z + at + 16, (u32)cd);
+    at += 22;
+    ok = mg_file_write_all(path, z, at);
+    free(z);
+    return ok;
+}
+
+/* Whether the host shows the file so that it may be run (mg_section_of_file). */
+static bool file_runs(const char *path)
+{
+    mg_section *s = mg_section_of_file(path, true);
+    mg_section_close(s);
+    return s != NULL;
 }
 
 /* Whether a file holds exactly these bytes. */
@@ -3130,7 +3558,6 @@ static void test_astc_decode_flag(void)
     bind_fn bind;
     string_fn get_string;
     integerv_fn get_integerv;
-    FILE *f;
     say("textures: the flag astc-decode, where the OpenGL has ASTC itself");
     if (!data || !*data) {
         say("  (no data folder for the flag: not tried)");
@@ -3141,8 +3568,7 @@ static void test_astc_decode_flag(void)
     snprintf(flags, sizeof(flags), "%s/flags", data);
     snprintf(flag, sizeof(flag), "%s/flags/astc-decode", data);
     mg_path_mkdirs(flags);
-    f = fopen(flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(flag, "", 0);
     mg_gltex_reset();
     g_tex_ext = "GL_EXT_texture_compression_s3tc GL_KHR_texture_compression_astc_ldr GL_OES_compressed_ETC1_RGB8_texture";
     mg_gltex_set_host(f_astc_resolve);
@@ -3748,6 +4174,223 @@ static void test_mmap_pieces(void)
 }
 
 /*
+ * ART's main space is pieces too where its heap has a growth limit below its capacity (bionic/mg_libc_mem.c,
+ * mg_mmap_set_heap_pieces): an ashmem region named "dalvik-main space", mapped private and writable, its end made no-access
+ * past the heap's starting size (RosAllocSpace) and opened again as the heap grows (MallocSpace::MoreCore), and the part
+ * past the growth limit unmapped as Heap::ClampGrowthLimit unmaps it -- those pieces are the system's again, and what the
+ * heap wrote below the limit is still there. A region of another name stays one reservation, as before.
+ */
+static void test_mmap_heap_pieces(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*close_fn)(int);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, MB = 1 << 20, CAPACITY = 40 * MB, LIMIT = 24 * MB, START = 4 * MB };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    u64 given = mg_mmap_pieces_given();
+    u8 *p, *q;
+    int fd;
+    say("mmap: ART's main space is pieces where its heap has a growth limit, and its end goes back as the limit is clamped");
+    CHECK(mmap_ && mprotect_ && munmap_ && close_);
+    if (!mmap_ || !mprotect_ || !munmap_ || !close_) return;
+    fd = mg_fd_shm_create("dalvik-main space", CAPACITY);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    mg_mmap_set_pieces(1);
+    mg_mmap_set_heap_pieces(1);
+    p = (u8 *)mmap_(NULL, CAPACITY, RW, PRIVATE, fd, 0);
+    mg_mmap_set_heap_pieces(0);
+    mg_mmap_set_pieces(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    /* The heap's start, its end no-access, and the heap grown over three pieces and more. */
+    CHECK(mprotect_(p + START, CAPACITY - START, NONE) == 0);
+    p[0] = 1;
+    p[START - 1] = 2;
+    CHECK(p[MB] == 0);
+    CHECK(mprotect_(p + START, 8 * MB, RW) == 0);
+    p[START + 6 * MB + 5] = 3;
+    /* Clamped at the growth limit: the pieces past it go back, the heap's bytes stay. */
+    CHECK(munmap_(p + LIMIT, CAPACITY - LIMIT) == 0);
+    CHECK(mg_mmap_pieces_given() - given == CAPACITY - LIMIT);
+    q = (u8 *)mg_mem_reserve_at(p + LIMIT, CAPACITY - LIMIT);
+    CHECK(q == p + LIMIT);
+    if (q) mg_mem_release(q, CAPACITY - LIMIT);
+    CHECK(p[0] == 1 && p[START - 1] == 2 && p[START + 6 * MB + 5] == 3);
+    say("  a main space of 40 MB clamped at 24: %u MB given back", (unsigned)((mg_mmap_pieces_given() - given) >> 20));
+    CHECK(munmap_(p, LIMIT) == 0);
+    given = mg_mmap_pieces_given();
+    /* Another of ART's spaces: one reservation, its end's addresses kept until the rest goes. */
+    fd = mg_fd_shm_create("dalvik-non moving space", CAPACITY);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    mg_mmap_set_pieces(1);
+    mg_mmap_set_heap_pieces(1);
+    p = (u8 *)mmap_(NULL, CAPACITY, RW, PRIVATE, fd, 0);
+    mg_mmap_set_heap_pieces(0);
+    mg_mmap_set_pieces(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    CHECK(munmap_(p + LIMIT, CAPACITY - LIMIT) == 0);
+    CHECK(mg_mmap_pieces_given() == given);
+    CHECK(munmap_(p, LIMIT) == 0);
+}
+
+/*
+ * The census of the app's mappings (mg_mmap_census) says a private mapping of shared memory by its name -- each of ART's
+ * spaces is one, "dalvik-main space" and the rest, all "libart.so (anonymous)" before -- with what of it is no-access and
+ * what is not committed (given back by madvise).
+ */
+static void test_mmap_census_names(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*madvise_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, DONTNEED = 4, MB = 1 << 20, SIZE = 32 * MB, OPEN = 8 * MB };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    madvise_fn madvise_ = (madvise_fn)mg_bionic_find("madvise");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char line[1400];
+    const char *at;
+    u8 *p;
+    int fd;
+    say("mmap: the census of the app's mappings names ART's spaces, with what of them is no-access and not committed");
+    CHECK(mmap_ && mprotect_ && munmap_ && madvise_ && close_);
+    if (!mmap_ || !mprotect_ || !munmap_ || !madvise_ || !close_) return;
+    fd = mg_fd_shm_create("dalvik-census space", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    p = (u8 *)mmap_(NULL, SIZE, RW, PRIVATE, fd, 0);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    CHECK(mprotect_(p + OPEN, SIZE - OPEN, NONE) == 0);
+    p[0] = 1;
+    p[OPEN - 1] = 2;
+    CHECK(madvise_(p + 2 * MB, 2 * MB, DONTNEED) == 0);
+    mg_mmap_census(line, sizeof(line));
+    at = strstr(line, "dalvik-census space ");
+    CHECK(at != NULL);
+    if (at) {
+        CHECK(!strncmp(at, "dalvik-census space 8 MB (anonymous, ", 37));
+        CHECK(strstr(at, "; 24 MB no access") != NULL && strstr(at, "; 24 MB no access") < strchr(at, ')'));
+        /* (Where the host says what is reserved and not committed: Windows; POSIX's says nothing.) */
+#if MG_HOST_WINDOWS
+        CHECK(strstr(at, " MB not committed") != NULL && strstr(at, " MB not committed") < strchr(at, ')'));
+#endif
+    }
+    say("  %.*s", at ? (int)(strchr(at, ')') ? strchr(at, ')') - at + 1 : 80) : 0, at ? at : "");
+    CHECK(munmap_(p, SIZE) == 0);
+}
+
+/*
+ * A block read after it was freed: on Android its page stays, and Windows' heap gives it back (bionic/mg_libc_mem.c,
+ * g_freed_mb). Discord 233.12 closes a database twice so. Runs of freed blocks between blocks that stay -- the heap keeps
+ * the range, and gives pages of it back -- are read, one written after, and the heap goes on with them: its new blocks
+ * there hold what is put into them, calloc's zeros. Whether it gives any back is the heap's to decide (after the rest of
+ * the core's tests it gave none): a page in the middle of a freed block, where the heap keeps nothing of its own, is then taken
+ * out by the test as the heap takes one.
+ *
+ * And a read through null is no such block's, whatever was freed: nothing is made for it, and it is left to who looks for it
+ * (ART's compiled code reads through null references on purpose). On 994 a page was made anywhere for each, a read after the
+ * other, until the addresses were gone.
+ */
+bool mg_mmap_fix_fault(mg_addr address, bool write, bool exec, mg_addr pc);
+
+static void test_malloc_freed_read(void)
+{
+    typedef void *(*malloc_fn)(size_t);
+    typedef void *(*calloc_fn)(size_t, size_t);
+    typedef void (*free_fn)(void *);
+    enum { N = 900, SIZE = 20000 };
+    malloc_fn malloc_ = (malloc_fn)mg_bionic_find("malloc");
+    calloc_fn calloc_ = (calloc_fn)mg_bionic_find("calloc");
+    free_fn free_ = (free_fn)mg_bionic_find("free");
+    static u8 *p[N];
+    const u32 was = mg_g_malloc_freed_reads();
+    u32 i, k, other = 0, gone = 0;
+    say("malloc: blocks read after they were freed, as on Android, where their pages stay");
+    CHECK(malloc_ && calloc_ && free_);
+    if (!malloc_ || !calloc_ || !free_) return;
+    {
+        static const mg_addr nulls[] = { 0, 4, 0x10, 0xFFC, 0x1000, 0xFFFC };
+        for (i = 0; i < (u32)MG_COUNT(nulls); i++) {
+            for (k = 0; k < 50 && !mg_mmap_fix_fault(nulls[i], false, false, 0); k++) {}
+            if (k < 50) say("  a read at %x was taken as a freed block's", (unsigned)nulls[i]);
+            CHECK(k == 50);
+        }
+        CHECK(mg_g_malloc_freed_reads() == was);
+        CHECK(!mg_mem_commit(NULL, 4096, MG_PROT_RW));
+    }
+    for (i = 0; i < N; i++) {
+        p[i] = (u8 *)malloc_(SIZE);
+        CHECK(p[i] != NULL);
+        if (!p[i]) return;
+        memset(p[i], 0x76, SIZE);
+    }
+    for (i = 0; i < N; i++)
+        if (i % 9) free_(p[i]);
+#if MG_HOST_WINDOWS
+    {
+        u8 *inside = NULL;
+        for (i = 0; i < N; i++)
+            if (i % 9) {
+                u8 *page = (u8 *)(((mg_addr)p[i] + 2 * 4096 - 1) & ~(mg_addr)4095);
+                for (; page + 2 * 4096 <= p[i] + SIZE; page += 4096) {
+                    bool there = false;
+                    int prot = 0;
+                    if (!mg_mem_page_state(page, &there, &prot)) continue;
+                    if (there) inside = page;
+                    else gone++;
+                }
+            }
+        say("  %u pages inside the freed blocks were given back by the heap%s", gone, gone ? "" : ": one is taken out as it would");
+        if (!gone && inside) {
+            mg_mem_decommit(inside, 4096);
+            gone = 1;
+        }
+        CHECK(gone > 0);
+    }
+#endif
+    /* (Every page of them: what it held, the heap's own notes, or zero -- it is there.) */
+    for (i = 0; i < N; i++)
+        if (i % 9)
+            for (k = 0; k < SIZE; k += 4096) {
+                const u8 v = ((volatile u8 *)p[i])[k + 0x61 < SIZE ? k + 0x61 : k];
+                if (v != 0x76 && v) other++;
+            }
+    say("  %u of the pages read were there again, %u held something of the heap's", mg_g_malloc_freed_reads() - was, other);
+#if MG_HOST_WINDOWS
+    CHECK(mg_g_malloc_freed_reads() - was >= gone);
+#endif
+    (void)gone;
+    for (i = 0; i < N; i++)
+        if (i % 9) {
+            p[i] = (u8 *)calloc_(1, SIZE);
+            CHECK(p[i] != NULL);
+            if (!p[i]) return;
+            for (k = 0; k < SIZE && !p[i][k]; k++) {}
+            CHECK(k == SIZE);
+            memset(p[i], 0x33, SIZE);
+        }
+    for (i = 0; i < N; i++) {
+        for (k = 0; k < SIZE && p[i][k] == (i % 9 ? 0x33 : 0x76); k++) {}
+        CHECK(k == SIZE);
+        free_(p[i]);
+    }
+}
+
+/*
  * What is big and lasts is reserved at the top of what is free on a 32-bit host (bionic/mg_libc_mem.c, "where what is big and
  * lasts goes"), tried here on any host (mg_mmap_set_high, mg_mmap_set_pieces): a big reservation of pieces, as Chrome's
  * linker makes one for each process's libchrome.so, lies above the small reservations made after it, and given back whole --
@@ -3897,6 +4540,24 @@ static void test_trim_level(void)
     CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)1300 << 20, (u64)1536 << 20, &back), 5);
     CHECK_INT(mg_java_trim_level(true, 301, 131, (u64)1400 << 20, (u64)1536 << 20, &back), 10);
     CHECK_INT(mg_java_trim_level(false, 0, 0, 0, 0, &back), 0);
+    /* And when the addresses are walked again for it: a walk of 100 ms, then one of 0.7 s. */
+    {
+        static const struct { u32 since_ms, took_ms, free_mb, grown_mb; bool due; } walks[] = {
+            { 1900, 100, 300, 0, false }, { 2000, 100, 300, 0, true }, { 9900, 100, 1500, 0, false }, { 10000, 100, 1500, 0, true },
+            { 13900, 700, 400, 0, false }, { 14000, 700, 400, 0, true },
+            { 59900, 700, 520, 0, false }, { 60000, 700, 520, 0, true }, { 69900, 700, 1500, 0, false }, { 70000, 700, 1500, 0, true },
+            { 119900, 3000, 1500, 0, false }, { 120000, 3000, 1500, 0, true },
+            { 13900, 700, 1500, 48, false }, { 14000, 700, 1500, 48, true }, { 14000, 700, 1500, 47, false },
+            { 19900, 3000, 300, 0, false }, { 20000, 3000, 300, 0, true },
+        };
+        int k;
+        for (k = 0; k < (int)MG_COUNT(walks); k++) {
+            const bool due = mg_java_walk_due((u64)walks[k].since_ms * 1000000u, (u64)walks[k].took_ms * 1000000u, walks[k].free_mb, (u64)walks[k].grown_mb << 20);
+            if (due != walks[k].due) say("  %u ms after a walk of %u ms that found %u MB, %u MB more held: %s", walks[k].since_ms, walks[k].took_ms, walks[k].free_mb,
+                                         walks[k].grown_mb, due ? "walked again" : "not walked");
+            CHECK(due == walks[k].due);
+        }
+    }
     CHECK(back);
 }
 
@@ -3993,9 +4654,1266 @@ static void test_mmap_file(const char *scratch)
             CHECK(q[0] == data[3 * CHUNK] && q[99] == data[3 * CHUNK + 99] && q[100] == 0 && q[CHUNK - 1] == 0);
             CHECK(munmap_(q, CHUNK) == 0);
         }
+        /* Its end in whole pages, as ART's MemMap asks for a file (mg_libc_io.c, view_bytes): a view still, zero past the end. */
+        {
+            u64 files0 = 0, files1 = 0;
+            mg_mmap_usage(NULL, &files0);
+            q = (u8 *)mmap_(NULL, 4096, READ, SHARED, fd, 3 * CHUNK);
+            mg_mmap_usage(NULL, &files1);
+            CHECK(q && q != (u8 *)(mg_addr)-1 && files1 == files0);
+            if (q && q != (u8 *)(mg_addr)-1) {
+                CHECK(q[0] == data[3 * CHUNK] && q[99] == data[3 * CHUNK + 99] && q[100] == 0 && q[4095] == 0);
+                CHECK(munmap_(q, 4096) == 0);
+            }
+        }
         close_(fd);
     }
     free(data);
+    free(path);
+}
+
+/*
+ * A copy-on-write view written page after page, as dex2oat writes an app's DEX files: its first faults give a page each,
+ * those after them the 64 KB and then the 256 KB around the page (cow_run), so that 600 pages take 16 + 32 + a few faults;
+ * every byte is as written or as in the file, a page the app closed (PROT_NONE) stays closed and one it unmapped is left
+ * alone, and the file is as it was.
+ */
+static void test_mmap_cow_runs(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    enum { NONE = 0, READ = 1, WRITE = 2, PRIVATE = 0x02, PAGE = 4096, PAGES = 600, CLOSED = 300, GONE = 420 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char *path = mg_sprintf("%s/cow-runs.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(PAGES * PAGE), *back = NULL, *p;
+    mg_file *f;
+    size_t back_size = 0;
+    int err = 0, fd, i;
+    u32 lazy0 = 0, lazy1 = 0, wrong = 0;
+    say("mmap: a copy-on-write view written throughout gets its pages in growing runs");
+    for (i = 0; i < PAGES * PAGE; i++) data[i] = (u8)(i * 7 + (i >> 11));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, PAGES * PAGE, &err) == PAGES * PAGE);
+    if (f) mg_file_close(f);
+    fd = mg_fd_open_host(path, MG_O_READ);
+    CHECK(mmap_ && munmap_ && mprotect_ && close_ && fd >= 0);
+    if (!mmap_ || !munmap_ || !mprotect_ || !close_ || fd < 0) goto out;
+    mg_mmap_set_cow_any(1);
+    p = (u8 *)mmap_(NULL, PAGES * PAGE, READ | WRITE, PRIVATE, fd, 0);
+    mg_mmap_set_cow_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        bool committed = true;
+        int prot = -2;
+        CHECK(mprotect_(p + CLOSED * PAGE, PAGE, NONE) == 0);
+        /* (Closed and the rest open again: cow_write is the view's, said by the last mprotect.) */
+        CHECK(mprotect_(p, PAGE, READ | WRITE) == 0);
+        CHECK(munmap_(p + GONE * PAGE, PAGE) == 0);
+        mg_mmap_fault_kinds(NULL, NULL, NULL, NULL, &lazy0);
+        /* 37 is prime to 600: every page once, the first sixteen far from one another. */
+        for (i = 0; i < PAGES; i++) {
+            const int k = i * 37 % PAGES;
+            if (k == CLOSED || k == GONE) continue;
+            p[k * PAGE + k] ^= 0x5A;
+        }
+        mg_mmap_fault_kinds(NULL, NULL, NULL, NULL, &lazy1);
+        for (i = 0; i < PAGES * PAGE; i++) {
+            const int k = i / PAGE;
+            if (k == CLOSED || k == GONE) continue;
+            if (p[i] != (u8)(data[i] ^ (i == k * PAGE + k ? 0x5A : 0))) wrong++;
+        }
+        CHECK(wrong == 0);
+        CHECK(lazy1 - lazy0 >= 16 && lazy1 - lazy0 <= 16 + 32 + 12);
+        /* The closed page is closed yet, where the host says a page's access (Windows). */
+        if (mg_mem_page_state(p + CLOSED * PAGE, &committed, &prot)) CHECK(prot == MG_PROT_NONE);
+        say("  %d pages written after %u faults; %u bytes not as they should be", PAGES - 2, (unsigned)(lazy1 - lazy0), (unsigned)wrong);
+        CHECK(mprotect_(p + CLOSED * PAGE, PAGE, READ) == 0 && p[CLOSED * PAGE + 9] == data[CLOSED * PAGE + 9]);
+        CHECK(munmap_(p, GONE * PAGE) == 0 && munmap_(p + (GONE + 1) * PAGE, (PAGES - GONE - 1) * PAGE) == 0);
+    }
+    close_(fd);
+    back = (u8 *)mg_file_read_all(path, &back_size);
+    CHECK(back && back_size == PAGES * PAGE && !memcmp(back, data, PAGES * PAGE));
+out:
+    free(back);
+    free(data);
+    free(path);
+}
+
+/*
+ * A private mapping of a file the Java runtime's code makes is a copy-on-write view of it (bionic/mg_libc_mem.c,
+ * region.cow; the tests' mg_mmap_set_cow_any for any code): mapped read-write, its bytes are the file's and none of it the
+ * process's memory (on Windows, where that is said); a page written becomes a copy of its own and keeps what was written,
+ * the file and the other pages as they were, through mprotect read-only and read-write again; another such mapping of the
+ * file sees the file's bytes, not what the first wrote; unmapped like any other.
+ */
+static void test_mmap_cow(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    enum { READ = 1, WRITE = 2, PRIVATE = 0x02, PAGE = 4096, LEN = 5 * 4096 + 77 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char *path = mg_sprintf("%s/cow.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *back = NULL, *p, *q;
+    mg_file *f;
+    size_t back_size = 0;
+    int err = 0, fd, i;
+    bool same = true, rest = true;
+    i64 c;
+    say("mmap: a private mapping of a file the runtime makes is a copy-on-write view of it");
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 11 + (i >> 9));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    fd = mg_fd_open_host(path, MG_O_READ);
+    CHECK(mmap_ && munmap_ && mprotect_ && close_ && fd >= 0);
+    if (!mmap_ || !munmap_ || !mprotect_ || !close_ || fd < 0) goto out;
+    mg_mmap_set_cow_any(1);
+    p = (u8 *)mmap_(NULL, 4 * PAGE, READ | WRITE, PRIVATE, fd, PAGE);
+    q = (u8 *)mmap_(NULL, 4 * PAGE, READ | WRITE, PRIVATE, fd, PAGE);
+    mg_mmap_set_cow_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1) {
+        for (i = 0; i < 4 * PAGE; i++)
+            if (p[i] != data[PAGE + i]) same = false;
+        CHECK(same);
+        c = mg_mem_committed(p, 4 * PAGE);
+        CHECK(c == -1 || c == 0);
+        say("  16 KB of it from 4 KB on: %s; %lld bytes of the process's own (-1: the host does not say)", same ? "its bytes" : "NOT its bytes",
+            (long long)c);
+        /* A page written: a copy of its own, the write kept; the page before and after it the file's. */
+        p[PAGE + 10] = 0xAB;
+        p[PAGE + 11] = 0xCD;
+        CHECK(p[PAGE + 10] == 0xAB && p[PAGE + 11] == 0xCD);
+        CHECK(p[0] == data[PAGE] && p[2 * PAGE] == data[3 * PAGE] && p[PAGE + 12] == data[2 * PAGE + 12]);
+        /* Read-only now: the written bytes stay, and so do the file's. */
+        CHECK(mprotect_(p, 4 * PAGE, READ) == 0);
+        CHECK(p[PAGE + 10] == 0xAB && p[PAGE + 11] == 0xCD && p[3 * PAGE + 5] == data[4 * PAGE + 5]);
+        /* Writable again, a second page written; read-only again, both kept. */
+        CHECK(mprotect_(p + 3 * PAGE, PAGE, READ | WRITE) == 0);
+        p[3 * PAGE + 7] = 0x5A;
+        CHECK(mprotect_(p, 4 * PAGE, READ) == 0);
+        CHECK(p[3 * PAGE + 7] == 0x5A && p[PAGE + 10] == 0xAB && p[3 * PAGE + 8] == data[4 * PAGE + 8]);
+        /* The other mapping: the file's bytes, not the first's writes. */
+        CHECK(q[PAGE + 10] == data[2 * PAGE + 10] && q[3 * PAGE + 7] == data[4 * PAGE + 7]);
+        say("  written pages copies of their own: %s; the other mapping the file's: %s", p[PAGE + 10] == 0xAB && p[3 * PAGE + 7] == 0x5A ? "yes" : "NO",
+            q[PAGE + 10] == data[2 * PAGE + 10] ? "yes" : "NO");
+        CHECK(munmap_(p, 4 * PAGE) == 0);
+        CHECK(munmap_(q, 4 * PAGE) == 0);
+    }
+    /* The whole file in whole pages, as ART's MemMap maps a DEX file (mg_libc_io.c, view_bytes): a view still, zero past its end. */
+    {
+        u64 files0 = 0, files1 = 0;
+        mg_mmap_usage(NULL, &files0);
+        mg_mmap_set_cow_any(1);
+        p = (u8 *)mmap_(NULL, MG_ALIGN_UP(LEN, PAGE), READ | WRITE, PRIVATE, fd, 0);
+        mg_mmap_set_cow_any(0);
+        mg_mmap_usage(NULL, &files1);
+        CHECK(p && p != (u8 *)(mg_addr)-1 && files1 == files0);
+        if (p && p != (u8 *)(mg_addr)-1) {
+            CHECK(p[0] == data[0] && p[LEN - 1] == data[LEN - 1] && p[LEN] == 0 && p[MG_ALIGN_UP(LEN, PAGE) - 1] == 0);
+            CHECK(munmap_(p, MG_ALIGN_UP(LEN, PAGE)) == 0);
+        }
+    }
+    close_(fd);
+    /* The file as it was. */
+    back = (u8 *)mg_file_read_all(path, &back_size);
+    CHECK(back && back_size == LEN);
+    for (i = 0; back && i < LEN && i < (int)back_size; i++)
+        if (back[i] != data[i]) rest = false;
+    CHECK(rest);
+out:
+    free(back);
+    free(data);
+    free(path);
+}
+
+/*
+ * The same bytes of a file mapped privately by the runtime again, as ART maps each stored DEX file of an APK for every class
+ * loader over it (bionic/mg_libc_mem.c, cow_again; issue #296: Instagram's ":fbns" process mapped its 196 MB of DEX again):
+ * while the view there is has none of its pages written and no mapping of it may be written, the new mapping is that view
+ * -- its address, the file's bytes, the views' addresses counted once -- and the view stays while any of them has it. Not
+ * shared: other bytes of the file; a view some mapping may still write (read-write, not yet made read-only); a view with a
+ * page written; and none under mg_mmap_set_cow_own (the flag mmap-cow-own-views).
+ */
+static void test_mmap_cow_shared(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef int (*open_fn)(const char *, int, ...);
+    enum { READ = 1, WRITE = 2, PRIVATE = 0x02, PAGE = 4096, LEN = 40 * 4096 };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    char *dir = mg_sprintf("%s/cow-shared", scratch), *path = mg_sprintf("%s/cow-shared/base.apk", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *a, *b, *c, *d, *e, *f2;
+#define MAPPED(x) ((x) && (x) != (u8 *)(mg_addr)-1)
+    mg_file *f;
+    u64 files0 = 0, files1 = 0, files2 = 0;
+    u32 again0;
+    int err = 0, fd = -1, fd2 = -1, i;
+    bool same = true;
+    say("mmap: the same bytes of a file mapped privately by the runtime again share its copy-on-write view while none of it is written");
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 7 + (i >> 10));
+    CHECK(mg_path_mkdirs(dir));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    /* (Opened by its path as the app's code opens its APK: a mapping knows its file by it.) */
+    mg_fs_mount("/data/app/megler.cowshared.test-1", dir);
+    if (open_) fd = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
+    if (open_) fd2 = open_("/data/app/megler.cowshared.test-1/base.apk", 0, 0);
+    CHECK(open_ && mmap_ && munmap_ && mprotect_ && close_ && fd >= 0 && fd2 >= 0);
+    if (!open_ || !mmap_ || !munmap_ || !mprotect_ || !close_ || fd < 0 || fd2 < 0) goto out;
+    mg_mmap_set_cow_any(1);
+    mg_mmap_set_cow_own(0);
+    mg_mmap_view_usage(NULL, &files0);
+    again0 = mg_mmap_cow_again();
+    /* The first, as ART's DexFile: read-write, then read-only once opened. */
+    a = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(a) && mprotect_(a, 16 * PAGE, READ) == 0);
+    mg_mmap_view_usage(NULL, &files1);
+    /* The same bytes through another descriptor of the file, as another class loader's: the same view. */
+    b = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd2, 4 * PAGE);
+    CHECK(MAPPED(a) && b == a && mg_mmap_cow_again() == again0 + 1);
+    for (i = 0; MAPPED(b) && i < 16 * PAGE; i++)
+        if (b[i] != data[4 * PAGE + i]) same = false;
+    CHECK(same);
+    mg_mmap_view_usage(NULL, &files2);
+    CHECK(files2 == files1);
+    say("  the second mapping %s the first's view; its bytes the file's: %s; views of files %u KB with one, %u KB with both (%u KB before)",
+        b == a ? "is" : "is NOT", same ? "yes" : "NO", (unsigned)(files1 >> 10), (unsigned)(files2 >> 10), (unsigned)(files0 >> 10));
+    /* Other bytes of the file: a view of their own. */
+    c = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 8 * PAGE);
+    CHECK(MAPPED(c) && c != a && c[0] == data[8 * PAGE]);
+    /* A view one of its mappings may still write (b read-write till it is made read-only): not shared. */
+    d = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(d) && d != a);
+    if (MAPPED(b)) CHECK(mprotect_(b, 16 * PAGE, READ) == 0);
+    /* The first unmapped: the second keeps the view, the file's bytes in it. */
+    if (MAPPED(a)) CHECK(munmap_(a, 16 * PAGE) == 0);
+    CHECK(MAPPED(b) && b[0] == data[4 * PAGE] && b[16 * PAGE - 1] == data[20 * PAGE - 1]);
+    /* d written (a page a copy of its own): a mapping of its bytes again, once d is read-only, is not given d's view. */
+    if (MAPPED(d)) {
+        d[5 * PAGE + 3] = 0xEE;
+        CHECK(d[5 * PAGE + 3] == 0xEE && mprotect_(d, 16 * PAGE, READ) == 0);
+    }
+    if (MAPPED(b)) CHECK(munmap_(b, 16 * PAGE) == 0);
+    e = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    CHECK(MAPPED(e) && e != d && e[5 * PAGE + 3] == data[9 * PAGE + 3]);
+    /* And under the flag mmap-cow-own-views: a view of its own, the one there is read-only and not written. */
+    if (MAPPED(e)) CHECK(mprotect_(e, 16 * PAGE, READ) == 0);
+    mg_mmap_set_cow_own(1);
+    f2 = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+    mg_mmap_set_cow_own(-1);
+    CHECK(MAPPED(f2) && f2 != e);
+    /* And not on a thread that runs dex2oat (mg_mmap_cow_writer), which writes what it maps: its own view. */
+    {
+        u8 *g;
+        mg_mmap_cow_writer(true);
+        g = (u8 *)mmap_(NULL, 16 * PAGE, READ | WRITE, PRIVATE, fd, 4 * PAGE);
+        mg_mmap_cow_writer(false);
+        CHECK(MAPPED(g) && g != e);
+        say("  not shared: other bytes %s, a view still writable %s, a view written %s, under the flag %s, dex2oat's %s", c != a ? "yes" : "NO",
+            d != a ? "yes" : "NO", e != d ? "yes" : "NO", f2 != e ? "yes" : "NO", g != e ? "yes" : "NO");
+        if (MAPPED(g)) CHECK(munmap_(g, 16 * PAGE) == 0);
+    }
+    mg_mmap_set_cow_any(0);
+    if (MAPPED(c)) CHECK(munmap_(c, 16 * PAGE) == 0);
+    if (MAPPED(d)) CHECK(munmap_(d, 16 * PAGE) == 0);
+    if (MAPPED(e)) CHECK(munmap_(e, 16 * PAGE) == 0);
+    if (MAPPED(f2)) CHECK(munmap_(f2, 16 * PAGE) == 0);
+    /* All of them gone: the views' addresses as before. */
+    mg_mmap_view_usage(NULL, &files2);
+    CHECK(files2 == files0);
+#undef MAPPED
+out:
+    if (fd >= 0 && close_) close_(fd);
+    if (fd2 >= 0 && close_) close_(fd2);
+    free(data);
+    free(path);
+    free(dir);
+}
+
+/*
+ * An oat file loaded as ART's ElfFile loads one -- a reservation of no access (an ashmem region mapped privately), then its
+ * segments over it with MAP_PRIVATE | MAP_FIXED at their offsets, .rodata read-only and .text read and run, the .bss
+ * anonymous and the dynamic sections past them -- is a view of the file as far as its segments lie in it as in memory
+ * (bionic/mg_libc_mem.c, "oat views"; the tests' mg_mmap_set_oat_any for any code's): its bytes are the file's, none of it a
+ * copy among the app's mappings nor, where the host says it, the process's commit; .rodata read-only and .text read and
+ * run where the host can say a page's access; /proc/self/maps says the two by their access and the census the view by the
+ * file's name; mprotect over the view's end and past it; a page made writable and written is a copy of its own, the file
+ * and another load of it as they were; unmapped whole and loaded again at the same place, the file's bytes again; another
+ * mapping over the view makes it a copy first, what was written kept. With the views off (the flag oat-copies) a copy, and
+ * the commit grows by the file's size, as before.
+ */
+enum {
+    OT_RODATA = 0x101000, OT_TEXT = 0x300123, OT_BSS_AT = 0x402000, OT_BSS = 0x3000, OT_DYN_AT = 0x408000, OT_DYN_OFF = 0x402000, OT_DYN = 0x200,
+    OT_FILE = OT_DYN_OFF + OT_DYN, OT_LOADED = OT_DYN_AT + OT_DYN
+};
+typedef void *(*oat_mmap_fn)(void *, size_t, int, int, int, goff);
+typedef int (*oat_close_fn)(int);
+
+static void oat_put16(u8 *p, u32 v) { p[0] = (u8)v; p[1] = (u8)(v >> 8); }
+static void oat_put32(u8 *p, u32 v) { oat_put16(p, v); oat_put16(p + 2, v >> 16); }
+
+/* The oat file's loadable segments loaded as ElfFileImpl::Load loads them, from `fd`, at `at` if it is free: its base, NULL where a step failed. */
+static u8 *oat_test_load(oat_mmap_fn mmap_, oat_close_fn close_, int fd, void *at)
+{
+    enum { READ = 1, WRITE = 2, EXEC = 4, PRIVATE = 0x02, FIXED = 0x10, ANON = 0x20 };
+    const int shm = mg_fd_shm_create("dalvik-ElfFile reservation for oat-test.odex", OT_LOADED);
+    u8 *res;
+    if (shm < 0) return NULL;
+    res = (u8 *)mmap_(at, OT_LOADED, 0, PRIVATE, shm, 0);
+    close_(shm);
+    if (!res || res == (u8 *)(mg_addr)-1) return NULL;
+    if (mmap_(res, OT_RODATA, READ, PRIVATE | FIXED, fd, 0) != res ||
+        mmap_(res + OT_RODATA, OT_TEXT, READ | EXEC, PRIVATE | FIXED, fd, OT_RODATA) != res + OT_RODATA ||
+        mmap_(res + OT_BSS_AT, OT_BSS, READ | WRITE, PRIVATE | FIXED | ANON, -1, 0) != res + OT_BSS_AT ||
+        mmap_(res + OT_DYN_AT, OT_DYN, READ, PRIVATE | FIXED, fd, OT_DYN_OFF) != res + OT_DYN_AT)
+        return NULL;
+    return res;
+}
+
+static bool oat_test_bytes(const u8 *res, const u8 *data)
+{
+    u32 i;
+    for (i = 0; i < OT_RODATA + OT_TEXT; i++)
+        if (res[i] != data[i]) return false;
+    for (i = 0; i < OT_DYN; i++)
+        if (res[OT_DYN_AT + i] != data[OT_DYN_OFF + i]) return false;
+    return res[OT_RODATA + OT_TEXT] == 0 && res[OT_BSS_AT] == 0 && res[OT_BSS_AT + OT_BSS - 1] == 0;
+}
+
+static void test_mmap_oat_views(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    enum { READ = 1, WRITE = 2, EXEC = 4, PRIVATE = 0x02, FIXED = 0x10, ANON = 0x20, PAGE = 4096, MB = 1 << 20 };
+    oat_mmap_fn mmap_ = (oat_mmap_fn)mg_bionic_find("mmap");
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    oat_close_fn close_ = (oat_close_fn)mg_bionic_find("close");
+    char *path = mg_sprintf("%s/oat-test.odex", scratch);
+    u8 *data = (u8 *)mg_alloc(OT_FILE), *res = NULL, *again, *other;
+    u64 files0 = 0, files1 = 0, bytes0 = 0, bytes1 = 0, private0 = 0, private1 = 0, shared = 0, views0 = 0, views1 = 0;
+    u32 count0 = 0, count1 = 0, made0 = 0, made1 = 0, i, n = 0;
+    bool charge, committed, rodata_said = false, text_said = false;
+    int fd = -1, err = 0, prot = 0;
+    mg_mmap_file *maps;
+    mg_file *f;
+    char line[4096];
+    u8 back = 0;
+    say("mmap: an oat file loaded as ART loads one is a view of the file, not a copy");
+    /* An ELF file of ART's layout: .rodata from the start, .text after it, a .bss, the dynamic sections at an address of their own. */
+    for (i = 0; i < OT_FILE; i++) data[i] = (u8)(i * 29 + (i >> 11) + 1);
+    memset(data, 0, 52 + 4 * 32);
+    memcpy(data, "\177ELF\1\1\1", 7);
+    oat_put16(data + 16, 3);
+    oat_put16(data + 18, 40);
+    oat_put32(data + 20, 1);
+    oat_put32(data + 28, 52);
+    oat_put16(data + 40, 52);
+    oat_put16(data + 42, 32);
+    oat_put16(data + 44, 4);
+    {
+        static const u32 ph[4][8] = {
+            { 1, 0, 0, 0, OT_RODATA, OT_RODATA, 4, PAGE },
+            { 1, OT_RODATA, OT_RODATA, OT_RODATA, OT_TEXT, OT_TEXT, 5, PAGE },
+            { 1, 0, OT_BSS_AT, OT_BSS_AT, 0, OT_BSS, 6, PAGE },
+            { 1, OT_DYN_OFF, OT_DYN_AT, OT_DYN_AT, OT_DYN, OT_DYN, 4, PAGE },
+        };
+        int k, j;
+        for (k = 0; k < 4; k++)
+            for (j = 0; j < 8; j++) oat_put32(data + 52 + k * 32 + j * 4, ph[k][j]);
+    }
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, OT_FILE, &err) == OT_FILE);
+    if (f) mg_file_close(f);
+    mg_fs_mount("/oat-files", scratch);
+    CHECK(mmap_ && open_ && munmap_ && mprotect_ && close_);
+    if (!mmap_ || !open_ || !munmap_ || !mprotect_ || !close_) goto out;
+    fd = open_("/oat-files/oat-test.odex", 0, 0);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    charge = mg_mem_commit_charge(&private0, &shared);
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_view_usage(NULL, &views0);
+    mg_mmap_oat_views(&count0, &bytes0, &made0);
+    mg_mmap_set_oat_any(1);
+    res = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    CHECK(res != NULL);
+    if (!res) goto out;
+    mg_mmap_oat_views(&count1, &bytes1, &made1);
+    mg_mmap_usage(NULL, &files1);
+    CHECK(count1 == count0 + 1 && made1 == made0 + 1 && bytes1 - bytes0 >= OT_RODATA + OT_TEXT - 0x10000);
+    CHECK(oat_test_bytes(res, data));
+    /* None of it the app's copy but a segment's last part past the view, the .bss and the dynamic sections. */
+    CHECK(files1 - files0 < 256 * 1024);
+    if (charge && mg_mem_commit_charge(&private1, &shared)) CHECK(private1 < private0 + MB);
+    say("  %u KB of the file a view, the app's copies of files %+lld KB, its commit %+lld KB (the host says: %s)", (unsigned)((bytes1 - bytes0) >> 10),
+        ((long long)files1 - (long long)files0) / 1024, charge ? ((long long)private1 - (long long)private0) / 1024 : 0LL, charge ? "yes" : "no");
+    /* Each segment's access, where the host says a page's. */
+    if (mg_mem_page_state(res, &committed, &prot)) {
+        CHECK(prot == MG_PROT_R && !mg_mmap_writable(res + 100, 1));
+        CHECK(mg_mem_page_state(res + OT_RODATA + PAGE, &committed, &prot) && prot == MG_PROT_RX && !mg_mmap_writable(res + OT_RODATA + 100, 1));
+        CHECK(mg_mem_page_state(res + OT_RODATA + OT_TEXT - 1, &committed, &prot) && prot == MG_PROT_RX);
+    }
+    CHECK(mg_mmap_writable(res + OT_BSS_AT, 1));
+    res[OT_BSS_AT + 5] = 9;
+    /* /proc/self/maps: .rodata read-only, .text read and run; the census: the view by its file's name. */
+    maps = mg_mmap_files(&n);
+    for (i = 0; i < n; i++) {
+        if (maps[i].lo == (mg_addr)res) rodata_said = maps[i].hi == (mg_addr)(res + OT_RODATA) && maps[i].prot == READ && maps[i].offset == 0;
+        if (maps[i].lo == (mg_addr)(res + OT_RODATA))
+            text_said = maps[i].hi > maps[i].lo && maps[i].hi <= (mg_addr)(res + OT_BSS_AT) && maps[i].prot == (READ | EXEC) && maps[i].offset == OT_RODATA;
+    }
+    mg_mmap_files_free(maps, n);
+    CHECK(rodata_said && text_said);
+    mg_mmap_census(line, sizeof(line));
+    CHECK(!strstr(line, "oat-test.odex") || strstr(line, "oat-test.odex 4 MB (a view"));
+    mg_mmap_view_usage(NULL, &views1);
+    CHECK(views1 >= views0 + OT_RODATA + OT_TEXT - 0x10000);
+    /* mprotect over the view's end and past it, into the rest of the reservation. */
+    CHECK(mprotect_(res + 0x3F0000, 0x12000, READ | EXEC) == 0);
+    CHECK(res[0x3F0000] == data[0x3F0000] && res[0x401000] == data[0x401000]);
+    /* A page made writable and written: a copy of its own. */
+    CHECK(mprotect_(res + 0x10000, PAGE, READ | WRITE) == 0);
+    res[0x10005] = (u8)(data[0x10005] + 1);
+    CHECK(res[0x10005] == (u8)(data[0x10005] + 1) && res[0x10006] == data[0x10006] && res[0x11000] == data[0x11000]);
+    CHECK(mprotect_(res + 0x10000, PAGE, READ) == 0 && res[0x10005] == (u8)(data[0x10005] + 1));
+    /* Another load of the file meanwhile: the file's bytes, not the first's write. */
+    mg_mmap_set_oat_any(1);
+    other = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    CHECK(other && other != res && other[0x10005] == data[0x10005] && oat_test_bytes(other, data));
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0 + 2);
+    if (other) CHECK(munmap_(other, OT_LOADED) == 0);
+    /* The file as it was. */
+    f = mg_file_open(path, MG_O_READ, &err);
+    CHECK(f && mg_file_pread(f, &back, 1, 0x10005, &err) == 1 && back == data[0x10005]);
+    if (f) mg_file_close(f);
+    /* Unmapped whole: no view left; loaded again at the same place, the file's bytes again. */
+    CHECK(munmap_(res, OT_LOADED) == 0);
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0);
+    mg_mmap_set_oat_any(1);
+    again = oat_test_load(mmap_, close_, fd, res);
+    mg_mmap_set_oat_any(0);
+    CHECK(again == res);
+    res = again;
+    if (!res) goto out;
+    CHECK(res[0x10005] == data[0x10005] && oat_test_bytes(res, data));
+    /* Another mapping over the view: all of it a copy again first, what was written kept, the rest the file's. */
+    CHECK(mprotect_(res + 0x11000, PAGE, READ | WRITE) == 0);
+    res[0x11003] = (u8)(data[0x11003] + 2);
+    CHECK(mmap_(res + 0x20000, PAGE, READ | WRITE, PRIVATE | FIXED | ANON, -1, 0) == res + 0x20000);
+    mg_mmap_oat_views(&count1, NULL, NULL);
+    CHECK(count1 == count0);
+    CHECK(res[0x20000] == 0 && res[0x20FFF] == 0 && res[0x21000] == data[0x21000] && res[0x11003] == (u8)(data[0x11003] + 2));
+    CHECK(res[0x11004] == data[0x11004] && res[OT_RODATA + 10] == data[OT_RODATA + 10] && res[OT_RODATA + OT_TEXT - 1] == data[OT_RODATA + OT_TEXT - 1]);
+    if (mg_mem_page_state(res + OT_RODATA + PAGE, &committed, &prot)) CHECK(prot == MG_PROT_RX);
+    if (mg_mem_page_state(res + 0x30000, &committed, &prot)) CHECK(prot == MG_PROT_R);
+    CHECK(munmap_(res, OT_LOADED) == 0);
+    res = NULL;
+    /* The views off (the flag oat-copies): a copy, as before, the commit grown by the file's size where the host says it. */
+    charge = mg_mem_commit_charge(&private0, &shared);
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_set_oat_views(0);
+    mg_mmap_set_oat_any(1);
+    res = oat_test_load(mmap_, close_, fd, NULL);
+    mg_mmap_set_oat_any(0);
+    mg_mmap_set_oat_views(-1);
+    mg_mmap_oat_views(&count1, NULL, &made1);
+    mg_mmap_usage(NULL, &files1);
+    CHECK(res && count1 == count0 && made1 == made0 + 3 && oat_test_bytes(res, data));
+    CHECK(files1 - files0 >= OT_RODATA + OT_TEXT);
+    if (charge && mg_mem_commit_charge(&private1, &shared)) CHECK(private1 >= private0 + 4 * MB);
+    say("  the views off: the app's copies of files %+lld KB, its commit %+lld KB", ((long long)files1 - (long long)files0) / 1024,
+        charge ? ((long long)private1 - (long long)private0) / 1024 : 0LL);
+    if (res) CHECK(munmap_(res, OT_LOADED) == 0);
+    res = NULL;
+    /*
+     * The host's own: on Windows a view that cannot be had there (past the file's end) leaves the reservation whole again;
+     * a view put over a reservation, the rest of it still reserved, one allocation of its own; the view unmapped and its
+     * place reserved again.
+     */
+    {
+        enum { G = MG_VIEW_GRANULE, WHOLE = 0x500000 };
+        mg_section *sec = mg_section_of_file(path, true);
+        u8 *at = (u8 *)mg_mem_reserve(WHOLE);
+        bool head = false, tail = false;
+        CHECK(sec && at);
+        if (sec && at) {
+            if (MG_VIEW_GRANULE == 65536u) {
+                CHECK(mg_section_map_over(sec, 0, 0x410000, at, WHOLE, &head, &tail) == 0 && head && tail);
+                CHECK(!mg_mem_reserve_at(at + 0x480000, G) && mg_mem_commit(at + 0x480000, G, MG_PROT_RW));
+                at[0x480000] = 6;
+            }
+            CHECK(mg_section_map_over(sec, 0, 0x400000, at, WHOLE, &head, &tail) == 1 && head && tail);
+            CHECK(mg_mem_protect(at, 0x400000, MG_PROT_R) && at[0x10005] == data[0x10005] && at[0x3FFFFF] == data[0x3FFFFF]);
+            /* (The rest still the app's, one reservation: committed, written, given back.) */
+            CHECK(mg_mem_commit(at + 0x400000, G, MG_PROT_RW));
+            at[0x400000] = 5;
+            mg_mem_release(at + 0x400000, WHOLE - 0x400000);
+            CHECK(mg_section_unmap_reserve(at, 0x400000) == at && mg_mem_commit(at, 0x20000, MG_PROT_RW) && at[0x10005] == 0);
+            mg_mem_release(at, 0x400000);
+        }
+        mg_section_close(sec);
+    }
+out:
+    if (fd >= 0 && close_) close_(fd);
+    free(data);
+    free(path);
+}
+
+/*
+ * A writable shared mapping of a file the Java runtime's code makes -- dex2oat's of the app's DEX in its vdex, and of its swap
+ * file -- is a view of the file (bionic/mg_libc_mem.c; the tests' mg_mmap_set_shared_views_any for any code): none of it a
+ * copy among the app's mappings (mg_mmap_usage) or, where the host says it, the process's own memory; what is written into
+ * it is in the file at once, read through the descriptor and after the descriptor is closed; what is written through the
+ * descriptor is in it; mprotect read-only and back; unmapped like any other. Any code's otherwise is a copy, as before.
+ */
+static bool file_has(const char *path, u64 at, const char *text);
+
+static void test_mmap_shared_view(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef gssize (*pread_fn)(int, void *, size_t, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    enum { READ = 1, WRITE = 2, SHARED = 0x01, PAGE = 4096, CHUNK = 65536, LEN = 3 * 65536 + 300 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    pread_fn pread_ = (pread_fn)mg_bionic_find("pread");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    char *path = mg_sprintf("%s/shared-view.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *p;
+    char back[8];
+    mg_file *f;
+    u32 views = mg_mmap_shared_views();
+    u64 files0 = 0, files1 = 0;
+    int err = 0, fd, i;
+    bool same = true;
+    i64 c;
+    say("mmap: a writable shared mapping of a file the runtime makes is a view of the file, not a copy");
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 13 + (i >> 10));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    fd = mg_fd_open_host(path, MG_O_READ | MG_O_WRITE);
+    CHECK(mmap_ && munmap_ && mprotect_ && close_ && pread_ && pwrite_ && fd >= 0);
+    if (!mmap_ || !munmap_ || !mprotect_ || !close_ || !pread_ || !pwrite_ || fd < 0) goto out;
+    mg_mmap_usage(NULL, &files0);
+    mg_mmap_set_shared_views_any(1);
+    p = (u8 *)mmap_(NULL, 2 * CHUNK, READ | WRITE, SHARED, fd, CHUNK);
+    mg_mmap_set_shared_views_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        mg_mmap_usage(NULL, &files1);
+        CHECK(mg_mmap_shared_views() == views + 1);
+        CHECK(files1 == files0);
+        for (i = 0; i < 2 * CHUNK; i++)
+            if (p[i] != data[CHUNK + i]) same = false;
+        CHECK(same);
+        c = mg_mem_committed(p, 2 * CHUNK);
+        CHECK(c == -1 || c == 0);
+        /* Written into: the file's at once, through the descriptor. */
+        memcpy(p + 10, "viewed", 6);
+        CHECK(pread_(fd, back, 6, CHUNK + 10) == 6 && !memcmp(back, "viewed", 6));
+        /* Written through the descriptor: in the view. */
+        CHECK(pwrite_(fd, "fd-way", 6, CHUNK + PAGE + 3) == 6 && !memcmp(p + PAGE + 3, "fd-way", 6));
+        /* Read-only and writable again, as dex2oat makes its DEX's view. */
+        CHECK(mprotect_(p, 2 * CHUNK, READ) == 0 && p[10] == 'v');
+        CHECK(mprotect_(p, 2 * CHUNK, READ | WRITE) == 0);
+        p[2 * CHUNK - 1] = 0x5C;
+        say("  128 KB of it from 64 KB on: %s; %lld bytes of the process's own (-1: the host does not say); the app's copies of files %+lld KB",
+            same ? "its bytes" : "NOT its bytes", (long long)c, (long long)(files1 - files0) / 1024);
+        CHECK(munmap_(p, 2 * CHUNK) == 0);
+    }
+    /* Its end in whole pages, as ART's MemMap asks: a view still, the file's bytes to its end and zero past it. */
+    mg_mmap_set_shared_views_any(1);
+    p = (u8 *)mmap_(NULL, MG_ALIGN_UP(LEN - 2 * CHUNK, PAGE), READ | WRITE, SHARED, fd, 2 * CHUNK);
+    mg_mmap_set_shared_views_any(0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        CHECK(p[0] == data[2 * CHUNK] && p[LEN - 2 * CHUNK - 1] == data[LEN - 1] && p[LEN - 2 * CHUNK] == 0);
+        p[CHUNK + 5] = 0x3E;
+        CHECK(munmap_(p, MG_ALIGN_UP(LEN - 2 * CHUNK, PAGE)) == 0);
+    }
+    close_(fd);
+    CHECK(file_has(path, CHUNK + 10, "viewed") && file_has(path, CHUNK + PAGE + 3, "fd-way") && file_has(path, 3 * CHUNK + 5, ">"));
+    {
+        u8 last = 0;
+        f = mg_file_open(path, MG_O_READ, &err);
+        CHECK(f && mg_file_pread(f, &last, 1, 3 * CHUNK - 1, &err) == 1 && last == 0x5C);
+        if (f) mg_file_close(f);
+    }
+    /* Any code's, without the switch: a copy, as before (the tests' code is no runtime library). */
+    fd = mg_fd_open_host(path, MG_O_READ | MG_O_WRITE);
+    CHECK(fd >= 0);
+    if (fd >= 0) {
+        p = (u8 *)mmap_(NULL, CHUNK, READ | WRITE, SHARED, fd, 0);
+        CHECK(p && p != (u8 *)(mg_addr)-1 && mg_mmap_shared_views() == views + 2);
+        if (p && p != (u8 *)(mg_addr)-1) {
+            mg_mmap_usage(NULL, &files1);
+            CHECK(files1 >= files0 + CHUNK && p[5] == data[5]);
+            CHECK(munmap_(p, CHUNK) == 0);
+        }
+        close_(fd);
+    }
+out:
+    free(data);
+    free(path);
+}
+
+static void test_time_monotonic_and_clocks(void)
+{
+    typedef int (*clock_gettime_fn)(int, void *);
+    typedef int (*gettimeofday_fn)(void *, void *);
+    typedef long (*time_fn)(long *);
+    clock_gettime_fn clock_gettime_ = (clock_gettime_fn)mg_bionic_find("clock_gettime");
+    gettimeofday_fn gettimeofday_ = (gettimeofday_fn)mg_bionic_find("gettimeofday");
+    time_fn time_ = (time_fn)mg_bionic_find("time");
+    u64 t0, t1, prev, ticks0, ticks1, dt_ns, dt_ticks;
+    int i;
+    bool mono = true;
+    say("host/time: monotonic clock, mg_ticks_ns and bionic time calls are monotonic and consistent");
+    prev = mg_time_monotonic_ns();
+    for (i = 0; i < 50000; i++) {
+        u64 cur = mg_time_monotonic_ns();
+        if (cur < prev) { mono = false; break; }
+        prev = cur;
+    }
+    CHECK(mono);
+    ticks0 = mg_time_ticks();
+    t0 = mg_time_monotonic_ns();
+    mg_sleep_ns(20000000ull);
+    t1 = mg_time_monotonic_ns();
+    ticks1 = mg_time_ticks();
+    dt_ns = t1 - t0;
+    dt_ticks = mg_ticks_ns(ticks1 - ticks0);
+    CHECK(dt_ns >= 15000000ull && dt_ns < 500000000ull);
+    CHECK(dt_ticks >= 15000000ull && dt_ticks < 500000000ull);
+    CHECK((dt_ticks > dt_ns ? dt_ticks - dt_ns : dt_ns - dt_ticks) < 5000000ull);
+    CHECK(clock_gettime_ && gettimeofday_ && time_);
+    if (clock_gettime_ && gettimeofday_ && time_) {
+        g_timespec ts_m, ts_r;
+        struct { long tv_sec; long tv_usec; } tv;
+        u64 rt0 = mg_time_realtime_ns();
+        long s = time_(NULL);
+        CHECK(clock_gettime_(1 /* CLOCK_MONOTONIC */, &ts_m) == 0);
+        CHECK(clock_gettime_(0 /* CLOCK_REALTIME */, &ts_r) == 0);
+        CHECK(gettimeofday_(&tv, NULL) == 0);
+        CHECK(ts_m.tv_nsec >= 0 && ts_m.tv_nsec < 1000000000L);
+        CHECK(ts_r.tv_nsec >= 0 && ts_r.tv_nsec < 1000000000L);
+        CHECK(tv.tv_usec >= 0 && tv.tv_usec < 1000000L);
+        CHECK((u64)ts_r.tv_sec >= rt0 / 1000000000ull && (u64)ts_r.tv_sec <= rt0 / 1000000000ull + 2);
+        CHECK(tv.tv_sec >= ts_r.tv_sec - 1 && tv.tv_sec <= ts_r.tv_sec + 1);
+        CHECK(s >= ts_r.tv_sec - 1 && s <= ts_r.tv_sec + 1);
+    }
+}
+
+/*
+ * Shared memory's section is made only once its pages are needed (bionic/mg_libc_io.c, shm_section): made, read and grown
+ * with nothing written, it holds none -- on Windows the commit of the sections the process made does not grow by its size,
+ * where the host says it -- and reads as zero; written through the descriptor, what was written is there; mapped shared,
+ * the mapping has it and the descriptor sees what the mapping writes; a region mapped shared twice before anything was
+ * written is one memory.
+ */
+static void test_shm_lazy(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*close_fn)(int);
+    typedef gssize (*pread_fn)(int, void *, size_t, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    typedef int (*ftruncate_fn)(int, goff);
+    enum { MB = 1 << 20, SIZE = 64 * MB, RW = 3, SHARED = 1 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    pread_fn pread_ = (pread_fn)mg_bionic_find("pread");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    u64 private0 = 0, shared0 = (u64)-1, private1 = 0, shared1 = (u64)-1;
+    bool charge;
+    char back[4] = { 1, 1, 1, 1 };
+    u8 *p, *q;
+    int fd;
+    say("shared memory: its section made only once its pages are needed");
+    CHECK(mmap_ && munmap_ && close_ && pread_ && pwrite_ && ftruncate_);
+    if (!mmap_ || !munmap_ || !close_ || !pread_ || !pwrite_ || !ftruncate_) return;
+    charge = mg_mem_commit_charge(&private0, &shared0);
+    fd = mg_fd_shm_create("lazy", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    CHECK(pread_(fd, back, 4, SIZE - 4) == 4 && !memcmp(back, "\0\0\0\0", 4));
+    CHECK(ftruncate_(fd, SIZE + MB) == 0 && mg_fd_shm_zero(fd));
+    if (charge && mg_mem_commit_charge(&private1, &shared1) && shared0 != (u64)-1 && shared1 != (u64)-1) {
+        CHECK(shared1 < shared0 + 8 * MB);
+        say("  65 MB of it made, read and grown: the sections' commit %+lld MB", ((long long)shared1 - (long long)shared0) >> 20);
+    }
+    CHECK(pwrite_(fd, "xyz", 3, 5) == 3 && !mg_fd_shm_zero(fd));
+    memset(back, 0, sizeof(back));
+    CHECK(pread_(fd, back, 3, 5) == 3 && !memcmp(back, "xyz", 3));
+    p = (u8 *)mmap_(NULL, SIZE + MB, RW, SHARED, fd, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        CHECK(p[5] == 'x' && p[7] == 'z' && p[SIZE] == 0);
+        p[SIZE + 9] = 7;
+        CHECK(pread_(fd, back, 1, SIZE + 9) == 1 && back[0] == 7);
+        CHECK(munmap_(p, SIZE + MB) == 0);
+    }
+    close_(fd);
+    /* Mapped shared twice before anything was written: one section, one memory. */
+    fd = mg_fd_shm_create("lazy-twice", MB);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    p = (u8 *)mmap_(NULL, MB, RW, SHARED, fd, 0);
+    q = (u8 *)mmap_(NULL, MB, RW, SHARED, fd, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1 && p != q);
+    if (p && p != (u8 *)(mg_addr)-1 && q && q != (u8 *)(mg_addr)-1) {
+        p[100] = 42;
+        CHECK(q[100] == 42 && q[101] == 0);
+    }
+    if (p && p != (u8 *)(mg_addr)-1) munmap_(p, MB);
+    if (q && q != (u8 *)(mg_addr)-1) munmap_(q, MB);
+    close_(fd);
+}
+
+/*
+ * The reservation ART's ElfFile makes for an oat file -- shared memory never written, mapped privately with no access
+ * (pull request #135) -- is reserved alone: nothing of it is committed until a page is given access or mapped over, and
+ * such a page is zero then. Shared memory that was written is what it holds, as before.
+ */
+static void test_mmap_none_shm(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*madvise_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    enum { NONE = 0, READ = 1, RW = 3, PRIVATE = 0x02, SHARED = 0x01, FIXED = 0x10, ANON = 0x20, DONTNEED = 4, PAGE = 4096, MB = 1 << 20,
+           SIZE = 16 * MB };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    madvise_fn madvise_ = (madvise_fn)mg_bionic_find("madvise");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    u8 *p, *w;
+    u64 private0 = 0, private1 = 0, shared = 0, anon0 = 0, anon1 = 0;
+    bool charge;
+    i64 c0, c1;
+    int fd, i;
+    bool zero = true;
+    say("mmap: ART's reservation for an oat file, shared memory mapped with no access, is reserved alone");
+    CHECK(mmap_ && munmap_ && mprotect_ && madvise_ && close_);
+    if (!mmap_ || !munmap_ || !mprotect_ || !madvise_ || !close_) return;
+    fd = mg_fd_shm_create("dalvik-ElfFile reservation for a test", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) return;
+    mg_mmap_usage(&anon0, NULL);
+    charge = mg_mem_commit_charge(&private0, &shared);
+    p = (u8 *)mmap_(NULL, SIZE, NONE, PRIVATE, fd, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) {
+        close_(fd);
+        return;
+    }
+    c0 = mg_mem_committed(p, SIZE);
+    CHECK(c0 == -1 || c0 == 0);
+    if (charge && mg_mem_commit_charge(&private1, &shared)) CHECK(private1 < private0 + 4 * MB);
+    mg_mmap_usage(&anon1, NULL);
+    CHECK(anon1 < anon0 + MB);
+    /* Given access: committed then, those pages alone, and zero. */
+    CHECK(mprotect_(p + 2 * MB, 3 * PAGE, RW) == 0);
+    for (i = 0; i < 3 * PAGE; i++)
+        if (p[2 * MB + i]) zero = false;
+    CHECK(zero);
+    p[2 * MB + 5] = 7;
+    c1 = mg_mem_committed(p, SIZE);
+    CHECK(c1 == -1 || c1 == 3 * PAGE);
+    say("  16 MB with no access: %lld bytes committed (-1: the host does not say); three pages given access: %lld", (long long)c0, (long long)c1);
+    /* Mapped over, as an oat file's .bss is. */
+    CHECK(mmap_(p + 4 * MB, 2 * PAGE, RW, PRIVATE | FIXED | ANON, -1, 0) == p + 4 * MB);
+    p[4 * MB + PAGE] = 9;
+    CHECK(p[4 * MB] == 0 && p[4 * MB + PAGE] == 9 && p[2 * MB + 5] == 7);
+    /* No access again, and access again: what was written is there still. No access over what never had any is nothing to do. */
+    CHECK(mprotect_(p + 2 * MB, 3 * PAGE, NONE) == 0 && mprotect_(p + 2 * MB, 3 * PAGE, READ) == 0 && p[2 * MB + 5] == 7);
+    CHECK(mprotect_(p + 8 * MB, MB, NONE) == 0 && mprotect_(p + 8 * MB, MB, READ) == 0 && p[8 * MB] == 0 && p[9 * MB - 1] == 0);
+    CHECK(madvise_(p, SIZE, DONTNEED) == 0 && p[8 * MB + 1] == 0);
+    CHECK(munmap_(p, SIZE) == 0);
+    /* Written through a mapping of its own first: no longer all zero, and a private mapping with no access holds it. */
+    w = (u8 *)mmap_(NULL, SIZE, RW, SHARED, fd, 0);
+    CHECK(w && w != (u8 *)(mg_addr)-1);
+    if (w && w != (u8 *)(mg_addr)-1) {
+        w[MB + 3] = 42;
+        p = (u8 *)mmap_(NULL, SIZE, NONE, PRIVATE, fd, 0);
+        CHECK(p && p != (u8 *)(mg_addr)-1);
+        if (p && p != (u8 *)(mg_addr)-1) {
+            CHECK(mprotect_(p + MB, PAGE, READ) == 0 && p[MB + 3] == 42 && p[MB + 4] == 0);
+            CHECK(munmap_(p, SIZE) == 0);
+        }
+        CHECK(munmap_(w, SIZE) == 0);
+    }
+    close_(fd);
+}
+
+/*
+ * A private mapping of shared memory never written, readable and writable -- each of ART's spaces -- is committed as it is
+ * touched (bionic/mg_libc_mem.c, zero_lazy_wanted): mapped, none of it among the app's mappings (mg_mmap_usage) or the
+ * process's own memory, where the host says it; a page touched and the rest of its 64 KB are, zero, and counted as touched
+ * first, not "touched again" (mg_mmap_given_back); read() into an untouched part (the system's write commits it first)
+ * gives the file's bytes; no access and back, and madvise, as for any anonymous memory. With the tests' switch off (the
+ * flag mmap-zero-committed), committed whole as it is mapped, as before.
+ */
+static void test_mmap_zero_lazy(const char *scratch)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    typedef int (*madvise_fn)(void *, size_t, int);
+    typedef int (*close_fn)(int);
+    typedef gssize (*read_fn)(int, void *, size_t);
+    enum { NONE = 0, RW = 3, PRIVATE = 0x02, DONTNEED = 4, KB64 = 65536, MB = 1 << 20, SIZE = 16 * MB, LEN = 10000 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    madvise_fn madvise_ = (madvise_fn)mg_bionic_find("madvise");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    read_fn read_ = (read_fn)mg_bionic_find("read");
+    char *path = mg_sprintf("%s/zero-lazy.bin", scratch);
+    u8 *data = (u8 *)mg_alloc(LEN), *p;
+    u64 anon0 = 0, anon1 = 0, anon2 = 0, mapped0 = 0, mapped1 = 0, touched0 = 0, touched1 = 0, given0 = 0, again0 = 0, given1 = 0, again1 = 0;
+    mg_file *f;
+    int err = 0, fd, i;
+    bool same = true;
+    i64 c0, c1;
+    say("mmap: a private mapping of shared memory never written is committed as it is touched");
+    CHECK(mmap_ && munmap_ && mprotect_ && madvise_ && close_ && read_);
+    if (!mmap_ || !munmap_ || !mprotect_ || !madvise_ || !close_ || !read_) goto out;
+    for (i = 0; i < LEN; i++) data[i] = (u8)(i * 3 + 1);
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f && mg_file_write(f, data, LEN, &err) == LEN);
+    if (f) mg_file_close(f);
+    mg_mmap_usage(&anon0, NULL);
+    mg_mmap_zero_lazy(&mapped0, &touched0);
+    mg_mmap_given_back(&given0, &again0);
+    fd = mg_fd_shm_create("dalvik-lazy space", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    mg_mmap_set_zero_lazy(1);
+    p = (u8 *)mmap_(NULL, SIZE, RW, PRIVATE, fd, 0);
+    mg_mmap_set_zero_lazy(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) goto out;
+    mg_mmap_usage(&anon1, NULL);
+    mg_mmap_zero_lazy(&mapped1, NULL);
+    c0 = mg_mem_committed(p, SIZE);
+    CHECK(anon1 < anon0 + KB64 && mapped1 == mapped0 + SIZE);
+    CHECK(c0 == -1 || c0 == 0);
+    /* Touched: that page and the rest of its 64 KB, zero. */
+    p[3 * MB + 5] = 7;
+    CHECK(p[3 * MB + 5] == 7 && p[3 * MB + 6] == 0 && p[3 * MB + KB64 - 1] == 0 && p[MB] == 0);
+    mg_mmap_usage(&anon2, NULL);
+    mg_mmap_zero_lazy(NULL, &touched1);
+    mg_mmap_given_back(&given1, &again1);
+    c1 = mg_mem_committed(p, SIZE);
+    CHECK(anon2 == anon1 + 2 * KB64 && touched1 == touched0 + 2 * KB64 && again1 == again0);
+    CHECK(c1 == -1 || c1 == 2 * KB64);
+    say("  16 MB mapped: %+lld KB of the app's mappings, %lld bytes committed (-1: the host does not say); two pages touched: %+lld KB, %lld bytes",
+        (long long)(anon1 - anon0) / 1024, (long long)c0, (long long)(anon2 - anon0) / 1024, (long long)c1);
+    /* read() into a part never touched: the system's write commits it first. */
+    fd = mg_fd_open_host(path, MG_O_READ);
+    CHECK(fd >= 0 && read_(fd, p + 8 * MB + 100, LEN) == LEN);
+    if (fd >= 0) close_(fd);
+    for (i = 0; i < LEN; i++)
+        if (p[8 * MB + 100 + i] != data[i]) same = false;
+    CHECK(same && p[8 * MB + 99] == 0);
+    /* No access and back: zero; madvise: given back, zero when touched again. */
+    CHECK(mprotect_(p + 12 * MB, 4 * MB, NONE) == 0 && mprotect_(p + 12 * MB, 4 * MB, RW) == 0 && p[15 * MB] == 0);
+    p[15 * MB] = 9;
+    CHECK(madvise_(p + 3 * MB, KB64, DONTNEED) == 0 && p[3 * MB + 5] == 0 && p[15 * MB] == 9);
+    CHECK(munmap_(p, SIZE) == 0);
+    /* The switch off: committed whole as it is mapped. */
+    fd = mg_fd_shm_create("dalvik-committed space", SIZE);
+    CHECK(fd >= 0);
+    if (fd < 0) goto out;
+    mg_mmap_usage(&anon0, NULL);
+    mg_mmap_set_zero_lazy(0);
+    p = (u8 *)mmap_(NULL, SIZE, RW, PRIVATE, fd, 0);
+    mg_mmap_set_zero_lazy(-1);
+    close_(fd);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        mg_mmap_usage(&anon1, NULL);
+        CHECK(anon1 >= anon0 + SIZE);
+        CHECK(munmap_(p, SIZE) == 0);
+    }
+out:
+    free(data);
+    free(path);
+}
+
+/*
+ * The compile process's census (artvm/mg_aot.c): its line for Spotify's compile at its peak, with the host's commit -- as
+ * Windows says it, the sections' part and not -- and without (the layer's own count), and as it is here.
+ */
+static void test_aot_census(void)
+{
+    const u64 mb = (u64)1 << 20;
+    char line[1400];
+    mg_aot_census c;
+    say("aot: the compile's census and its line");
+    memset(&c, 0, sizeof(c));
+    c.seconds = 12.34;
+    c.commit_said = true;
+    c.commit_private = 300 * mb;
+    c.commit_shared = 2 * mb;
+    c.peak_said = true;
+    c.commit_peak = 574 * mb;
+    c.limit = 70 * mb;
+    c.anon = 200 * mb;
+    c.copies = 88 * mb;
+    c.zero_mapped = 560 * mb;
+    c.zero_touched = 90 * mb;
+    c.views_files = 120 * mb;
+    c.views_shm = 1 * mb;
+    c.shared_views = 3;
+    c.malloc_bytes = 40 * mb;
+    snprintf(c.largest, sizeof(c.largest), "dalvik-main space 66 MB (anonymous, libart.so, 1)");
+    mg_aot_census_say(line, sizeof(line), "of com.spotify.music at its peak", &c);
+    CHECK(strstr(line, "the compile's memory of com.spotify.music at its peak, 12.3 s in: committed 300 MB of the process's own and 2 MB of the "
+                       "sections it made (at most 574 MB of its own so far), of the 70 MB Windows allows the app now; ") == line);
+    CHECK(strstr(line, "; the app's mappings 200 MB anonymous and 88 MB copies of files, malloc 40 MB; ART's spaces mapped as zero so far 560 MB, 90 MB "
+                       "of them touched; ") != NULL);
+    CHECK(strstr(line, "; views, not committed: of files 120 MB (3 writable ones made so far), of shared memory 1 MB; the largest mappings: "
+                       "dalvik-main space 66 MB (anonymous, libart.so, 1)") != NULL);
+    CHECK(mg_aot_census_figure(&c) == 302 * mb);
+    c.commit_shared = (u64)-1;
+    CHECK(mg_aot_census_figure(&c) == 300 * mb);
+    mg_aot_census_say(line, sizeof(line), "of x at its end", &c);
+    CHECK(strstr(line, ", 12.3 s in: committed 300 MB of the process's own (at most 574 MB of its own so far), of the 70 MB") != NULL);
+    c.commit_said = c.peak_said = false;
+    c.limit = 0;
+    c.largest[0] = 0;
+    CHECK(mg_aot_census_figure(&c) == 328 * mb);
+    mg_aot_census_say(line, sizeof(line), "of x at its start", &c);
+    CHECK(strstr(line, "the compile's memory of x at its start, 12.3 s in: 328 MB as the layer counts it (the host says no commit); the app's mappings") == line);
+    CHECK(strstr(line, "the largest") == NULL && strstr(line, "Windows allows") == NULL);
+    /* And as it is here. */
+    mg_aot_census_take(&c, true);
+    mg_aot_census_say(line, sizeof(line), "of the tests now", &c);
+    CHECK(strstr(line, "the compile's memory of the tests now, 0.0 s in: ") == line && strstr(line, "; the app's mappings ") != NULL);
+    say("  %s", line);
+}
+
+/*
+ * dex2oat's plan by the phone's memory (artvm/mg_aot.c): the HP Elite x3's 3.20 GB, the Lumia 950 XL's 2.86, the Lumia
+ * 930's 1.88, the Lumia 650's 927 MB, 1.5 GB on either side, one not known; one, two and eight cores.
+ */
+static void test_aot_plan(void)
+{
+    const u64 mb = (u64)1 << 20;
+    mg_aot_plan p;
+    say("aot: dex2oat's plan by the phone's memory");
+    /* The plan: a thread for each core, eight at most, on a phone of 2.5 GB or more, four at most on one of less, two on a weak
+       phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
+    mg_aot_plan_for(3277 * mb, 4, &p);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak && p.together);
+    mg_aot_plan_for(2929 * mb, 8, &p);
+    CHECK(p.threads == 8 && p.heap_start_mb == 64 && !p.weak && p.together);
+    mg_aot_plan_for(2929 * mb, 6, &p);
+    CHECK(p.threads == 6);
+    mg_aot_plan_for(6000 * mb, 12, &p);
+    CHECK(p.threads == 8);
+    mg_aot_plan_for(2560 * mb - 1, 8, &p);
+    CHECK(p.threads == 4 && !p.together);
+    mg_aot_plan_for(1925 * mb, 4, &p);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
+    mg_aot_plan_for(927 * mb, 4, &p);
+    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && p.weak);
+    say("  927 MB, 4 cores: %u threads, its heap %u MB to start and %u at most, %s", (unsigned)p.threads, (unsigned)p.heap_start_mb,
+        (unsigned)p.heap_max_mb, p.swap ? "a swap file" : "no swap file");
+    mg_aot_plan_for(1536 * mb, 4, &p);
+    CHECK(p.weak && p.threads == 2);
+    mg_aot_plan_for(1536 * mb + 1, 4, &p);
+    CHECK(!p.weak && p.threads == 4);
+    mg_aot_plan_for(0, 4, &p);
+    CHECK(!p.weak && p.threads == 4 && p.heap_start_mb == 64 && !p.together);
+    mg_aot_plan_for(927 * mb, 1, &p);
+    CHECK(p.threads == 1);
+    mg_aot_plan_for(3277 * mb, 2, &p);
+    CHECK(p.threads == 2);
+    mg_aot_plan_for(3277 * mb, 0, &p);
+    CHECK(p.threads == 4);
+}
+
+/*
+ * How far a compile is (artvm/mg_aot.c), as its runs of dex2oat go: nothing said before and after; each run its share of the
+ * whole by its work; never back, never past the end, whatever a run's count or the guess of the whole says.
+ */
+static void test_aot_progress(void)
+{
+    const u64 mb = (u64)1 << 20;
+    volatile u32 permille = 0;
+    u64 base, split;
+    say("aot: how far a compile is");
+    CHECK(mg_aot_progress() == -1);
+    /* A run's work: whole more than by a profile, by a profile more than verified and quickened; never none. */
+    base = mg_aot_work(40 * mb, "--compiler-filter=speed-profile");
+    split = mg_aot_work(8 * mb, "--compiler-filter=speed");
+    CHECK(mg_aot_work(40 * mb, "--compiler-filter=speed") > base && base > mg_aot_work(40 * mb, "--compiler-filter=quicken"));
+    CHECK(mg_aot_work(40 * mb, "--compiler-filter=verify") == mg_aot_work(40 * mb, "--compiler-filter=quicken"));
+    CHECK(mg_aot_work(0, NULL) > 0);
+    mg_aot_progress_plan(base + split);
+    CHECK(mg_aot_progress() == 0);
+    mg_aot_progress_one(&permille, base);
+    CHECK(mg_aot_progress() == 0);
+    permille = 500;
+    CHECK(mg_aot_progress() == (int)(base * 500 / (base + split)));
+    /* A count that went back is not told; one past its end is its end. */
+    permille = 100;
+    CHECK(mg_aot_progress() == (int)(base * 500 / (base + split)));
+    permille = 5000;
+    CHECK(mg_aot_progress() == (int)(base * 1000 / (base + split)));
+    /* The next run goes on from the end of the one before, whether or not that said it was over. */
+    permille = 0;
+    mg_aot_progress_one(&permille, split);
+    CHECK(mg_aot_progress() == (int)(base * 1000 / (base + split)));
+    permille = 1000;
+    CHECK(mg_aot_progress() == 999);
+    /* A run nobody had counted on: not past the end. */
+    permille = 0;
+    mg_aot_progress_one(&permille, base);
+    permille = 900;
+    CHECK(mg_aot_progress() == 999);
+    mg_aot_progress_one_done();
+    CHECK(mg_aot_progress() == 999);
+    mg_aot_progress_end();
+    CHECK(mg_aot_progress() == -1);
+    /* A dex2oat that lets no count out: the run's share comes at its end. */
+    mg_aot_progress_plan(2 * split);
+    mg_aot_progress_one(NULL, split);
+    CHECK(mg_aot_progress() == 0);
+    mg_aot_progress_one(NULL, split);
+    CHECK(mg_aot_progress() == 500);
+    mg_aot_progress_end();
+}
+
+/*
+ * What the last compile's verifier found, taken by the next (artvm/mg_aot.c): of the same APK, by the same rules and as it
+ * was written, as the stamps say; and a vdex with the verifier's notes alone told from one with the APK's DEX files in it.
+ */
+static void test_aot_verified(const char *scratch)
+{
+    static const char next[] = "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 9 filter speed-profile profile 8";
+    static const struct {
+        const char *was;
+        u64 base, splits;
+    } k[] = {
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s, 10 KB; 2 of 2 splits; verifier ab12 00000000000000c1 fedcba9876543210\n", 0xc1, 0xfedcba9876543210ull },
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed: compiled in 3.0 s; verifier ab12 c1 d2\n", 0xc1, 0 },            /* other splits */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 4 image 4 filter speed; verifier ab12 c1 d2: started out of sight", 0xc1, 0xd2 },       /* cut off, those put aside */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab12 c1 0000000000000000\n", 0xc1, 0 }, /* the splits' not all there */
+        { "apk 5 dex 1e splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab12 c1 d2\n", 0, 0 },              /* another APK */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab13 c1 d2\n", 0, 0 },              /* other rules */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s\n", 0, 0 },                                   /* none said */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab12 c1", 0, 0 },                   /* cut short */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s; verifier ab1", 0, 0 },
+        { "apk 5 dex 1f", 0, 0 },
+    };
+    u8 notes[40] = { 'v', 'd', 'e', 'x', '0', '1', '9', 0, '0', '0', '0', 0, 2, 0, 0, 0, 4 };
+    char *path = mg_sprintf("%s/aot.vdex", scratch), *kept = mg_sprintf("%s/aot.kept", scratch);
+    u64 sum = 1, other;
+    size_t i;
+    say("aot: what the last compile's verifier found, for the next");
+    for (i = 0; i < MG_COUNT(k); i++) {
+        CHECK(mg_aot_verifier_same(k[i].was, strlen(k[i].was), next, "ab12", false, &sum) == (k[i].base != 0) && sum == k[i].base);
+        CHECK(mg_aot_verifier_same(k[i].was, strlen(k[i].was), next, "ab12", true, &sum) == (k[i].splits != 0) && sum == k[i].splits);
+    }
+    CHECK(mg_aot_stamp_cut(k[2].was, strlen(k[2].was)) && !mg_aot_stamp_cut(k[0].was, strlen(k[0].was)));
+    /* No stamp, no rules said, and a stamp by sizes and times (no boot.id): none. */
+    CHECK(!mg_aot_verifier_same(NULL, 0, next, "ab12", false, &sum) && !mg_aot_verifier_same(k[0].was, strlen(k[0].was), next, "", false, &sum));
+    CHECK(!mg_aot_verifier_same("apk 5 6 boot 7 8 filter speed dex; verifier ab12 c1 d2", 54, "apk 5 6 boot 7 8 filter speed dex", "ab12", false, &sum) && !sum);
+    /* The sum of the notes: what every byte of them makes; none without a file, of one cut short or one with DEX files in it. */
+    mg_path_remove(path, NULL);
+    CHECK(!mg_aot_vdex_sum(path) && !mg_aot_vdex_sum(NULL) && !mg_aot_vdex_keep(path, kept) && !mg_aot_vdex_kept(kept));
+    CHECK(mg_file_write_all(path, notes, sizeof(notes)) && (sum = mg_aot_vdex_sum(path)) != 0 && sum == mg_aot_vdex_sum(path));
+    /* One kept with its sum behind it, and found damaged: a byte changed, one gone, the sum's own. */
+    CHECK(mg_aot_vdex_keep(path, kept) && mg_aot_vdex_kept(kept) && !mg_aot_vdex_kept(path));
+    {
+        size_t n = 0;
+        u8 *d = mg_file_read_all(kept, &n);
+        CHECK(d && n == sizeof(notes) + 8 && !memcmp(d, notes, sizeof(notes)));
+        if (d) {
+            CHECK(mg_file_write_all(kept, d, n - 1) && !mg_aot_vdex_kept(kept));
+            d[n - 1] ^= 1;
+            CHECK(mg_file_write_all(kept, d, n) && !mg_aot_vdex_kept(kept));
+            d[n - 1] ^= 1;
+            d[30] ^= 1;
+            CHECK(mg_file_write_all(kept, d, n) && !mg_aot_vdex_kept(kept));
+            d[30] ^= 1;
+            CHECK(mg_file_write_all(kept, d, n) && mg_aot_vdex_kept(kept));
+        }
+        free(d);
+    }
+    notes[39] ^= 0x10;
+    CHECK(mg_file_write_all(path, notes, sizeof(notes)) && (other = mg_aot_vdex_sum(path)) != 0 && other != sum);
+    CHECK(mg_file_write_all(path, notes, 11) && !mg_aot_vdex_sum(path));
+    notes[10] = '2';
+    CHECK(mg_file_write_all(path, notes, sizeof(notes)) && !mg_aot_vdex_sum(path) && !mg_aot_vdex_keep(path, kept));
+    mg_path_remove(path, NULL);
+    mg_path_remove(kept, NULL);
+    free(path);
+    free(kept);
+}
+
+/*
+ * What an app's next compile needs to take this one's code (artvm/mg_aot.c): whether the stamps speak of the same DEX files,
+ * which framework notes and facts are of, and the frameworks' facts kept in the folder of all apps for as long as one names
+ * them.
+ */
+static void test_aot_facts(const char *scratch)
+{
+    static const char next[] = "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 9 filter speed-profile profile 8";
+    static const struct {
+        const char *was;
+        bool base, splits;
+    } k[] = {
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s\n", true, true },
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 9 filter speed-profile profile 8: started out of sight", true, true },
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s\n", true, false },
+        { "apk 5 dex 1e splits 2 7 ctx2 libraries 3 image 4 filter speed: compiled in 3.0 s\n", false, false },
+        { "apk 5 dex 1f", false, false },
+        { "apk 5 6 boot 7 8 filter speed dex: compiled in 3.0 s", false, false },
+    };
+    u8 file[24] = { 'M', 'G', 'F', 'R', 'A', 'M', 'E', '1', 0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, 7 };
+    const u64 first = 0x0123456789abcdefull, second = 0x0123456789abcdeeull;
+    char *aot = mg_sprintf("%s/aot-facts", scratch), *a = mg_sprintf("%s/a.facts", scratch), *b = mg_sprintf("%s/b.facts", scratch);
+    char *in_a = mg_aot_facts_path(aot, first), *in_b = mg_aot_facts_path(aot, second), *other = mg_sprintf("%s/framework-notes.facts", aot);
+    char *names[3];
+    mg_stat st;
+    size_t i, n = 0;
+    u8 *d;
+    say("aot: the frameworks' facts, for the next compiles");
+    for (i = 0; i < MG_COUNT(k); i++) {
+        CHECK(mg_aot_same_dex(k[i].was, strlen(k[i].was), next, false) == k[i].base);
+        CHECK(mg_aot_same_dex(k[i].was, strlen(k[i].was), next, true) == k[i].splits);
+    }
+    CHECK(!mg_aot_same_dex(NULL, 0, next, false) && !mg_aot_same_dex(next, strlen(next), NULL, false));
+    /* A stamp by sizes and times says nothing of the DEX files, though the two are alike. */
+    CHECK(!mg_aot_same_dex(k[5].was, strlen(k[5].was), "apk 5 6 boot 7 8 filter speed dex", false));
+    /* Whose they are: the facts' own id, the notes'; no one's of another file, one too short or none. */
+    CHECK(mg_file_write_all(a, file, sizeof(file)) && mg_aot_framework_of(a) == first);
+    CHECK(mg_file_write_all(b, "MGNOTES1", 8) && !mg_aot_framework_of(b) && !mg_aot_framework_of(NULL) && !mg_aot_framework_of(aot));
+    memcpy(file, "MGNOTES1", 8);
+    CHECK(mg_file_write_all(b, file, sizeof(file)) && mg_aot_framework_of(b) == first);
+    memcpy(file, "MGFRAME2", 8);
+    CHECK(mg_file_write_all(b, file, sizeof(file)) && !mg_aot_framework_of(b) && !mg_aot_facts_keep(b, aot, "com.one"));
+    memcpy(file, "MGFRAME1", 8);
+    file[8] = 0xee;
+    CHECK(mg_file_write_all(b, file, sizeof(file)) && mg_aot_framework_of(b) == second);
+    /* Two apps compiled against the first framework, then one of them against the second, then the other too. */
+    CHECK(mg_aot_facts_keep(a, aot, "com.one") && mg_aot_facts_keep(a, aot, "com.two") && mg_aot_framework_of(in_a) == first);
+    CHECK(mg_file_write_all(other, "x", 1));
+    CHECK(mg_aot_facts_keep(b, aot, "com.one") && mg_aot_framework_of(in_a) == first && mg_aot_framework_of(in_b) == second);
+    CHECK(mg_aot_facts_keep(b, aot, "com.two") && !mg_path_stat(in_a, &st, NULL) && mg_aot_framework_of(in_b) == second);
+    /* Damaged there, they are left anew. */
+    d = mg_file_read_all(in_b, &n);
+    CHECK(d && n == sizeof(file) && !memcmp(d, file, n));
+    if (d) {
+        d[20] ^= 1;
+        CHECK(mg_file_write_all(in_b, d, n) && mg_aot_facts_keep(b, aot, "com.one"));
+        free(d);
+        d = mg_file_read_all(in_b, &n);
+        CHECK(d && n == sizeof(file) && !memcmp(d, file, n));
+        free(d);
+    }
+    /* They go with the last app that needs them, and nothing else does. */
+    mg_aot_facts_drop(aot, "com.three");
+    mg_aot_facts_drop(aot, "com.one");
+    CHECK(mg_aot_framework_of(in_b) == second);
+    mg_aot_facts_drop(aot, "com.two");
+    CHECK(!mg_path_stat(in_b, &st, NULL) && mg_path_stat(other, &st, NULL));
+    names[0] = mg_sprintf("%s/com.one.framework", aot);
+    names[1] = mg_sprintf("%s/com.two.framework", aot);
+    names[2] = other;
+    CHECK(!mg_path_stat(names[0], &st, NULL) && !mg_path_stat(names[1], &st, NULL));
+    for (i = 0; i < 3; i++) {
+        mg_path_remove(names[i], NULL);
+        free(names[i]);
+    }
+    CHECK(mg_path_rmdir(aot, NULL)); /* (nothing else was left there) */
+    mg_path_remove(a, NULL);
+    mg_path_remove(b, NULL);
+    free(in_a); free(in_b); free(a); free(b); free(aot);
+}
+
+/*
+ * The compiles cut off by their process's end (artvm/mg_aot.c): the stamp's word of one, the level by how many were and
+ * the flags, and the count kept in its file beside the app's code, with the APK it was for.
+ */
+static void test_aot_cutoffs(const char *scratch)
+{
+    static const char *const cut[] = { "apk 5 dex 1 filter speed: started", "apk 5 dex 1 filter speed-profile profile 2: started out of sight\n",
+                                       "apk 5 dex 1 filter speed: started out of sight again", "apk 5 filter speed: compiled in 3.0 s, 10 KB; splits started" };
+    static const char *const ended[] = { "apk 5 dex 1 filter speed: compiled in 57.5 s\n", "apk 5 filter quicken: dex2oat failed in 2.0 s, run interpreted and by the JIT\n",
+                                         "apk 5 filter quicken: ended unfinished, run interpreted and by the JIT\n",
+                                         "apk 5 filter speed: compiled in 3.0 s, 10 KB; the splits' compile ended unfinished\n" };
+    char *path = mg_sprintf("%s/aot.megler-cuts", scratch);
+    const char *why = NULL;
+    size_t i;
+    say("aot: the compiles cut off by their process's end, counted");
+    /* The stamp: begun and never ended, or ended one way or another. */
+    for (i = 0; i < MG_COUNT(cut); i++) CHECK(mg_aot_stamp_cut(cut[i], strlen(cut[i])));
+    for (i = 0; i < MG_COUNT(ended); i++) CHECK(!mg_aot_stamp_cut(ended[i], strlen(ended[i])));
+    CHECK(!mg_aot_stamp_cut(NULL, 0) && !mg_aot_stamp_cut("", 0));
+    /* The level: whole, light after two cut off, none after four; the flags either way, art-aot-full first. */
+    CHECK(mg_aot_level_for(0, false, false, &why) == MG_AOT_FULL && why && !why[0]);
+    CHECK(mg_aot_level_for(1, false, false, &why) == MG_AOT_FULL && strstr(why, "once"));
+    CHECK(mg_aot_level_for(2, false, false, &why) == MG_AOT_LIGHT && strstr(why, "twice"));
+    CHECK(mg_aot_level_for(3, false, false, &why) == MG_AOT_LIGHT);
+    CHECK(mg_aot_level_for(4, false, false, &why) == MG_AOT_NONE && strstr(why, "four times"));
+    CHECK(mg_aot_level_for(9, false, false, &why) == MG_AOT_NONE);
+    CHECK(mg_aot_level_for(9, true, false, &why) == MG_AOT_FULL && !strcmp(why, "the flag art-aot-full"));
+    CHECK(mg_aot_level_for(0, false, true, &why) == MG_AOT_LIGHT && !strcmp(why, "the flag art-aot-light"));
+    CHECK(mg_aot_level_for(3, true, true, &why) == MG_AOT_FULL);
+    /* The count, in its file beside the app's code: none, one, two of an APK, none again (the file gone). */
+    mg_path_remove(path, NULL);
+    CHECK(mg_aot_cutoffs_read(path) == 0 && !mg_aot_cutoffs_of_apk(path, 153798178));
+    CHECK(mg_aot_cutoffs_write(path, 1, "apk 153798178 dex 1f filter speed-profile profile 7: started out of sight"));
+    CHECK(mg_aot_cutoffs_read(path) == 1 && mg_aot_cutoffs_of_apk(path, 153798178) && !mg_aot_cutoffs_of_apk(path, 153798177));
+    CHECK(mg_aot_cutoffs_write(path, 2, "apk 153798178 dex 1f filter speed-profile profile 7: started out of sight again"));
+    CHECK(mg_aot_cutoffs_read(path) == 2);
+    CHECK(mg_aot_cutoffs_write(path, 0, NULL) && mg_aot_cutoffs_read(path) == 0);
+    {
+        mg_stat st;
+        CHECK(!mg_path_stat(path, &st, NULL));
+    }
     free(path);
 }
 
@@ -5504,6 +7422,67 @@ static void test_libc_gaps(const char *scratch)
             CHECK(tmpnam_(own) == own && !strncmp(own, "/data/local/tmp/tmp.", 20) && strcmp(own, first) != 0);
         }
     }
+    say("sbrk and brk, ftime, wcslcat, nexttowardf: bionic's, which apps call (Amap's crash reporter, iVMS-4500, ibisPaint)");
+    {
+        typedef void *(*sbrk_fn)(gssize);
+        typedef int (*brk_fn)(void *);
+        typedef int (*ftime_fn)(void *);
+        typedef size_t (*wcslcat_fn)(u32 *, const u32 *, size_t);
+        typedef gfloat (*fl_fn)(gfloat, gldouble);
+        typedef int *(*errno_fn)(void);
+        sbrk_fn sbrk_ = (sbrk_fn)mg_bionic_find("sbrk");
+        brk_fn brk_ = (brk_fn)mg_bionic_find("brk");
+        ftime_fn ftime_ = (ftime_fn)mg_bionic_find("ftime");
+        wcslcat_fn wcslcat_ = (wcslcat_fn)mg_bionic_find("wcslcat");
+        fl_fn nexttowardf_ = (fl_fn)mg_bionic_find("nexttowardf");
+        errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+        CHECK(sbrk_ && brk_ && ftime_ && wcslcat_ && nexttowardf_ && errno_);
+        if (sbrk_ && brk_ && errno_) {
+            /* The break where it is, moved up by a block that can be written and is zero, moved back, and up again: zero again
+               where it was written; past its span, ENOMEM and (void *)-1, the break where it was. */
+            u8 *start = (u8 *)sbrk_(0), *block, *again;
+            CHECK(start != (u8 *)(mg_addr)-1 && start != NULL);
+            block = (u8 *)sbrk_(10000);
+            CHECK(block == start && (u8 *)sbrk_(0) == start + 10000);
+            if (block == start) {
+                CHECK(block[0] == 0 && block[9999] == 0);
+                memset(block, 0x5a, 10000);
+                CHECK((u8 *)sbrk_(-6000) == start + 10000 && (u8 *)sbrk_(0) == start + 4000);
+                again = (u8 *)sbrk_(6000);
+                CHECK(again == start + 4000 && block[3999] == 0x5a && block[4000] == 0 && block[9999] == 0);
+                *errno_() = 0;
+                CHECK(sbrk_((gssize)1 << 30) == (void *)(mg_addr)-1 && *errno_() == GE_NOMEM && (u8 *)sbrk_(0) == start + 10000);
+                CHECK(brk_(start + 20000) == 0 && (u8 *)sbrk_(0) == start + 20000 && start[19999] == 0);
+                *errno_() = 0;
+                CHECK(brk_(start - 1) == -1 && *errno_() == GE_NOMEM && (u8 *)sbrk_(0) == start + 20000);
+                CHECK(brk_(start) == 0 && (u8 *)sbrk_(0) == start);
+            }
+        }
+        if (ftime_) {
+            /* struct timeb: time_t, then the milliseconds, the zone and daylight saving, as bionic's. */
+            struct { gtime time; u16 millitm; i16 zone, dst; } tb;
+            u64 now = mg_time_realtime_ns() / 1000000000ull;
+            memset(&tb, 0xff, sizeof(tb));
+            CHECK(ftime_(&tb) == 0 && tb.millitm < 1000 && tb.zone == 0 && tb.dst == 0);
+            CHECK((u64)tb.time + 2 >= now && (u64)tb.time <= now + 2);
+        }
+        if (wcslcat_) {
+            u32 buf[8] = { 'a', 'b', 0 };
+            static const u32 cde[] = { 'c', 'd', 'e', 0 }, long_one[] = { '1', '2', '3', '4', '5', '6', '7', '8', '9', 0 };
+            CHECK(wcslcat_(buf, cde, 8) == 5 && buf[4] == 'e' && buf[5] == 0);
+            CHECK(wcslcat_(buf, long_one, 8) == 14 && buf[6] == '2' && buf[7] == 0);
+            CHECK(wcslcat_(buf, cde, 3) == 3 + 3);      /* (no end within the size: the size and the source's length) */
+        }
+        if (nexttowardf_) {
+            /* Toward a value between two floats: the next float that way, not the float nearest it. */
+            CHECK(mg_gf(nexttowardf_(mg_gfb(1.0f), mg_gldb(1.0000000001))) == nextafterf(1.0f, 2.0f));
+            CHECK(mg_gf(nexttowardf_(mg_gfb(1.0f), mg_gldb(0.9999999999))) == nextafterf(1.0f, 0.0f));
+            CHECK(mg_gf(nexttowardf_(mg_gfb(2.0f), mg_gldb(2.0))) == 2.0f);
+        }
+        /* And the NDK's historical motion values (Artflow's libmain.so imports them): bound. */
+        CHECK(mg_bionic_find("AMotionEvent_getHistoricalPressure") && mg_bionic_find("AMotionEvent_getHistoricalSize") &&
+              mg_bionic_find("AMotionEvent_getHistoricalAxisValue") && mg_bionic_find("AMotionEvent_getHistoricalRawX"));
+    }
 }
 
 /*
@@ -6375,6 +8354,79 @@ static MG_HOSTCB const char *census_whose(const void *base, size_t size)
 }
 
 /* The largest free stretches of address space, which the crash report names (mg_host_free_stretches): largest first. */
+/* A thread of an ended process that runs its code still, until it is told; and one in a wait of its own that nobody ends. */
+static volatile i32 g_end_stay, g_end_began, g_end_never;
+static void *end_stays_thread(void *arg)
+{
+    (void)arg;
+    mg_atomic_add(&g_end_began, 1);
+    while (!g_end_stay) mg_sleep_ns(1000000ull);
+    return NULL;
+}
+static void *end_waits_thread(void *arg)
+{
+    (void)arg;
+    mg_atomic_add(&g_end_began, 1);
+    for (;;) mg_gwait(&g_end_never, 0, 0);
+    return NULL;                                   /* (never) */
+}
+static MG_HOSTCB void end_told_main(void *arg)
+{
+    (void)arg;
+    mg_sleep_ns(200000000ull);
+    mg_atomic_xchg(&g_end_stay, 1);
+}
+static void end_left_one(mg_gthread *t, void *user)
+{
+    if (t->ld_scope == 47 && !t->exited && !t->parked) ++*(int *)user;
+}
+
+/*
+ * What an ended process held comes back once its threads have stopped, and who finds no room meanwhile waits for that, not longer than a second and a half in all, and
+ * not at all where no process has ended (mg_ends_again). Then a process of more threads than the signals' pump has room for at a time: each hears that it is to stop.
+ */
+static void test_process_ends(void)
+{
+    typedef int (*create_fn)(void **, const void *, void *(*)(void *), void *);
+    create_fn create_ = (create_fn)mg_bionic_find("pthread_create");
+    mg_ends e = mg_ends_seen();
+    u64 t0 = mg_time_monotonic_ns();
+    int previous, i, left;
+    void *t[80];
+    mg_thread *h;
+    say("the end of one of the app's processes: its room is waited for, its threads all stop");
+    CHECK(create_ != NULL && !mg_ends_again(&e) && mg_time_monotonic_ns() - t0 < 500000000ull);
+    mg_bionic_set_process(46, 30046);
+    mg_bionic_set_process(47, 30047);
+    previous = mg_ld_set_scope(46);
+    CHECK_INT(create_(&t[0], NULL, end_stays_thread, NULL), 0);
+    mg_ld_set_scope(47);
+    for (i = 0; i < 80; i++) CHECK_INT(create_(&t[i], NULL, end_waits_thread, NULL), 0);
+    mg_ld_set_scope(previous);
+    for (i = 0; i < 1000 && g_end_began < 81; i++) mg_sleep_ns(5000000ull);
+    CHECK_INT(g_end_began, 81);
+    e = mg_ends_seen();
+    mg_bionic_end_process(46);
+    h = mg_thread_start(end_told_main, NULL, 64 * 1024, "tells the end");
+    t0 = mg_time_monotonic_ns();
+    CHECK(mg_ends_again(&e));
+    t0 = mg_time_monotonic_ns() - t0;
+    CHECK(t0 >= 150000000ull && t0 < 1500000000ull);
+    CHECK(!mg_ends_again(&e));
+    if (h) mg_thread_join(h);
+    mg_sleep_ns(100000000ull);                     /* (the last of them surely in its wait) */
+    e = mg_ends_seen();
+    mg_bionic_end_process(47);
+    for (i = 0; i < 10 && !mg_ends_again(&e); i++) e.left_ns = 1000000000ull;
+    for (i = 0; i < 100; i++) {
+        left = 0;
+        mg_gthreads_each(end_left_one, &left);
+        if (!left) break;
+        mg_sleep_ns(20000000ull);
+    }
+    CHECK_INT(left, 0);
+}
+
 static void test_free_stretches(void)
 {
     u32 s[4] = { 0, 0, 0, 0 }, free_mb = 0, largest = 0, reserved = 0, committed = 0;
@@ -6410,6 +8462,12 @@ static void test_free_stretches(void)
         say("addresses by kind: images %u MB, views %u MB, private %u MB committed and %u reserved; threads the core started %u",
             (unsigned)k.images_mb, (unsigned)k.views_mb, (unsigned)k.private_mb, (unsigned)k.private_reserved_mb, (unsigned)mg_thread_live_count());
         CHECK(k.images_mb > 0 && k.private_mb >= 3 && k.nsizes > 0);
+        /* (This thread's own stack is one of the size the program's header gives, where the host is Windows.) */
+        say("  stacks of the program's %u KB that the core did not make: %u, %u KB used of them all, %u KB of the deepest", (unsigned)k.program_stack_kb,
+            (unsigned)k.program_stacks, (unsigned)k.program_stacks_committed_kb, (unsigned)k.program_stacks_most_kb);
+        if (MG_HOST_WINDOWS)
+            CHECK(k.program_stack_kb >= 64 && k.program_stacks >= 1 && k.program_stacks_most_kb > 0 && k.program_stacks_most_kb < k.program_stack_kb &&
+                  k.program_stacks_committed_kb >= k.program_stacks_most_kb);
         /* (A 3 MB allocation is among the four sizes holding the most only where little else is; it is said, not checked.) */
         if (!seen) say("  (the 3 MB allocation is not among the four sizes that hold the most here)");
         else CHECK(named);
@@ -6440,11 +8498,25 @@ static void test_free_stretches(void)
  * of their size or less, the smallest first, none to one bigger than every reserve; an allocation bigger than them makes the
  * reserves taken after it its size and 8 MB, in 8 MB steps; and refilled to what is wanted. Not where an app runs: these
  * are the test's own, given back before the apps' runs take theirs.
+ *
+ * And room made for one thread's allocation is worth another thread's asking once more (mg_base.c, mg_make_room): the first
+ * takes the last reserve, and the second, whose block fits what is left of it, is told to try again -- once, and no more
+ * until room is made again. Arknights ended for a block of 17 KB so (0.1.0.974, HP Elite x3).
  */
+static MG_HOSTCB void room_other_thread(void *arg)
+{
+    bool *asked = (bool *)arg;
+    asked[0] = mg_make_room((u64)1 << 20, "the test's other thread, first");
+    asked[1] = mg_make_room((u64)1 << 20, "the test's other thread, again");
+    asked[2] = mg_g_malloc_no_room(17 << 10);
+}
+
 static void test_address_reserve(void)
 {
     u32 count = 9;
     while (mg_host_reserve_free_for(0, "the test's start")) { }
+    (void)mg_make_room((u64)1 << 40, "the test's start: what was given before it");
+    CHECK(!mg_make_room((u64)1 << 40, "more than there is"));
     mg_host_reserve_want(2, 8);
     CHECK_INT(mg_host_reserve_refill(), 2);
     CHECK_INT(mg_host_reserve_held(&count), 16);
@@ -6473,6 +8545,19 @@ static void test_address_reserve(void)
     CHECK(mg_g_malloc_no_room((size_t)1 << 20));
     CHECK_INT(mg_host_reserve_held(&count), 0);
     CHECK(!mg_g_malloc_no_room(4096));
+    {
+        bool asked[3] = { false, true, true };
+        mg_thread *t = mg_thread_start(room_other_thread, asked, 0, "room");
+        CHECK(t != NULL);
+        if (t) mg_thread_join(t);
+        CHECK(asked[0] && !asked[1] && !asked[2]);
+        /* (And room made some other way, the heap's tail: every thread may ask once more, this one too.) */
+        count = mg_room_given();
+        mg_room_note();
+        CHECK_INT(mg_room_given(), count + 1);
+        CHECK(mg_g_malloc_no_room(4096));
+        CHECK(!mg_g_malloc_no_room(4096));
+    }
     mg_host_reserve_take(8);
     CHECK_INT(mg_host_reserve_held(&count), 8);
     CHECK(mg_host_reserve_free_for(0, "the test's end"));
@@ -6539,6 +8624,112 @@ static void test_big_blocks(void)
     if (r) mg_mem_release(r, (size_t)4 << 20);
     CHECK(mg_host_reserve_carve(4096, "a block with no reserve") == NULL);
     mg_host_reserve_want(0, 0);
+}
+
+/*
+ * The bitmaps' region (mg_base.c): pixels of 1 MB or more in a region of their own, best fit in grains of 64 KB, each block
+ * at the top of the free run it goes in. In a region of 8 MB, blocks of 3, 1 and 2 MB go from its top down; the 1 MB one
+ * given back, the next of 1 MB takes its place (the smallest run that holds it, not the 2 MB left at the bottom), with its
+ * memory zero, and one of 2 MB the bottom; the region full, a block of 1 MB goes past it, counted, and one under 1 MB never
+ * goes in. The address map names the region at its base, a block by its owner. Given up for an allocation that finds no
+ * room (mg_big_region_give_up) only where nothing is in it and it holds the allocation, and not made again after.
+ */
+static void test_bitmap_region(void)
+{
+    static const char whose[] = "the test's pixels";
+    const size_t mb = (size_t)1 << 20;
+    u8 *a, *b, *c, *d, *e, *f, *small, *base = NULL;
+    u64 used = 0, size = 0, largest = 0;
+    u32 blocks = 0, past = 0;
+    bool zero = true;
+    size_t i;
+    say("the bitmaps' region: pixels of 1 MB or more, best fit in a region of their own");
+    if (!mg_big_region_for_tests(8, 0)) {
+        CHECK(!"the bitmaps' region has no blocks left in it before the test");
+        return;
+    }
+    CHECK(!mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    a = (u8 *)mg_big_alloc_pixels(3 * mb, whose);
+    CHECK(a != NULL && mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK_INT((u32)(size >> 20), 8);
+    if (a) base = a - 5 * mb;
+    b = (u8 *)mg_big_alloc_pixels(mb, whose);
+    c = (u8 *)mg_big_alloc_pixels(2 * mb, whose);
+    CHECK(base && b == base + 4 * mb && c == base + 2 * mb);
+    (void)mg_big_region_stats(&used, &size, &blocks, &past, &largest);
+    CHECK_INT((u32)(used >> 20), 6);
+    CHECK_INT(blocks, 3);
+    CHECK_INT((u32)(largest >> 20), 2);
+    CHECK(mg_big_whose(a) == whose && mg_big_whose(base) != NULL && strcmp(mg_big_whose(base), "the bitmaps' region") == 0);
+    if (b) memset(b, 0x77, mb);
+    mg_big_free(b);
+    d = (u8 *)mg_big_alloc_pixels(mb, whose);
+    CHECK(base && d == base + 4 * mb);
+    for (i = 0; d && i < mb; i += 4096) zero = zero && d[i] == 0 && d[i + 4095] == 0;
+    CHECK(zero);
+    e = (u8 *)mg_big_alloc_pixels(2 * mb, whose);
+    CHECK(base && e == base);
+    f = (u8 *)mg_big_alloc_pixels(mb, whose);
+    small = (u8 *)mg_big_alloc_pixels((size_t)512 << 10, whose);
+    CHECK(f != NULL && small != NULL);
+    CHECK(base && (f < base || f >= base + 8 * mb) && (small < base || small >= base + 8 * mb));
+    (void)mg_big_region_stats(&used, &size, &blocks, &past, &largest);
+    CHECK_INT((u32)(used >> 20), 8);
+    CHECK_INT(blocks, 4);
+    CHECK_INT(past, 1);
+    CHECK_INT((u32)largest, 0);
+    say("  an 8 MB region: blocks of 3, 1, 2 MB from its top, a freed 1 MB taken again in place, the last 2 MB, then %u past it", (unsigned)past);
+    mg_big_free(a);
+    mg_big_free(c);
+    mg_big_free(d);
+    mg_big_free(e);
+    mg_big_free(f);
+    mg_big_free(small);
+    (void)mg_big_region_stats(&used, &size, &blocks, &past, &largest);
+    CHECK_INT((u32)used, 0);
+    CHECK_INT(blocks, 0);
+    CHECK_INT((u32)(largest >> 20), 8);
+
+    a = (u8 *)mg_big_alloc_pixels(mb, whose);
+    CHECK(base && a == base + 7 * mb);
+    CHECK(!mg_big_region_give_up(0, "the test, with a block in it"));
+    mg_big_free(a);
+    CHECK(!mg_big_region_give_up(9 * mb, "the test, more than it holds"));
+    CHECK(mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    {
+        const u32 given = mg_room_given();
+        CHECK(mg_make_room(3 * mb, "the test's allocation"));
+        CHECK_INT(mg_room_given(), given + 1);
+    }
+    CHECK(!mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK(!mg_big_region_give_up(0, "the test, once more"));
+    a = (u8 *)mg_big_alloc_pixels(3 * mb, whose);
+    CHECK(a != NULL && !mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    mg_big_free(a);
+    say("  given up for an allocation once nothing is in it, not made again");
+
+    /*
+     * Reserved only once the live pixels in such blocks come to its threshold (here 4 MB): a block of 3 MB goes where big
+     * blocks go and no region is made; the next, of 2 MB, makes 5 MB live and the region, and is its first block, at its
+     * top. Given back, the first counts out of the live pixels: a block of 3 MB then fits the 3 MB below it.
+     */
+    CHECK(mg_big_region_for_tests(0, 0));
+    CHECK(mg_big_region_for_tests(8, 4));
+    a = (u8 *)mg_big_alloc_pixels(3 * mb, whose);
+    CHECK(a != NULL && !mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    b = (u8 *)mg_big_alloc_pixels(2 * mb, whose);
+    CHECK(b != NULL && mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK_INT((u32)(used >> 20), 2);
+    CHECK_INT(blocks, 1);
+    base = b ? b - 6 * mb : NULL;
+    CHECK(base && (a < base || a >= base + 8 * mb));
+    mg_big_free(a);
+    c = (u8 *)mg_big_alloc_pixels(3 * mb, whose);
+    CHECK(base && c == base + 3 * mb);
+    say("  from 4 MB live: a block of 3 MB outside, then the region at the next of 2 MB, its first block at its top");
+    mg_big_free(b);
+    mg_big_free(c);
+    CHECK(mg_big_region_for_tests(0, 0));
 }
 
 /*
@@ -6666,7 +8857,8 @@ static void test_appx_manifest(void)
         "    <uap:Capability Name=\"removableStorage\" />\r\n    <uap:Capability Name=\"voipCall\" />\r\n    <uap:Capability Name=\"chat\" />\r\n"
         "    <uap2:Capability Name=\"phoneCallHistoryPublic\" />\r\n    <uap3:Capability Name=\"backgroundMediaPlayback\" />\r\n"
         "    <rescap:Capability Name=\"codeGeneration\" />\r\n    <rescap:Capability Name=\"packageManagement\" />\r\n"
-        "    <rescap:Capability Name=\"packageQuery\" />\r\n    <!-- The devices. -->\r\n    <DeviceCapability Name=\"webcam\" />\r\n"
+        "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedExecutionUnconstrained\" />\r\n"
+        "    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <!-- The devices. -->\r\n    <DeviceCapability Name=\"webcam\" />\r\n"
         "    <DeviceCapability Name=\"location\" />\r\n    <DeviceCapability Name=\"microphone\" />\r\n"
         "    <DeviceCapability Name=\"bluetooth\" />\r\n    <DeviceCapability Name=\"wiFiControl\" />\r\n"
         "    <DeviceCapability Name=\"proximity\" />\r\n"
@@ -6789,26 +8981,26 @@ static void test_appx_manifest(void)
                     "    <Capability Name=\"privateNetworkClientServer\" />\r\n    <uap:Capability Name=\"picturesLibrary\" />\r\n"
                     "    <uap:Capability Name=\"musicLibrary\" />\r\n    <uap3:Capability Name=\"backgroundMediaPlayback\" />\r\n"
                     "    <rescap:Capability Name=\"codeGeneration\" />\r\n    <rescap:Capability Name=\"packageQuery\" />\r\n"
-                    "    <DeviceCapability Name=\"webcam\" />\r\n"
+                    "    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"webcam\" />\r\n"
                     "    <DeviceCapability Name=\"bluetooth.rfcomm\">\r\n      <Device Id=\"any\"><Function Type=\"name:serialPort\" /></Device>\r\n"
                     "    </DeviceCapability>\r\n  </Capabilities>\r\n  <Extensions><Extension Category=\"windows.publisherCacheFolders\" />") != NULL);
     /* Nothing it did not ask for, and none of Megler's that no app's package has. */
     CHECK(!strstr(m, "videosLibrary") && !strstr(m, "documentsLibrary") && !strstr(m, "removableStorage") && !strstr(m, "\"chat\"") && !strstr(m, "voipCall") &&
           !strstr(m, "phoneCallHistoryPublic") && !strstr(m, "packageManagement") && !strstr(m, "\"location\"") && !strstr(m, "\"microphone\"") &&
-          !strstr(m, "Name=\"bluetooth\"") && !strstr(m, "wiFiControl") && !strstr(m, "proximity") &&
+          !strstr(m, "Name=\"bluetooth\"") && !strstr(m, "wiFiControl") && !strstr(m, "proximity") && !strstr(m, "extendedExecutionUnconstrained") &&
           !strstr(m, "The network:") && !strstr(m, "The libraries.") && !strstr(m, "The devices."));
     CHECK(strstr(m, "Name=\"MeglerApp.com.example.camera.") != NULL && strstr(m, "<DisplayName>Camera</DisplayName>") != NULL);
     free(m);
     /* An app of Bluetooth LE (MeshCore's): the bluetooth device capability, in Megler's place for it. */
     m = mg_appx_app_manifest(megler, "com.meshcore.mcoadvanced", "MCO A", NULL, NULL, (int)mg_appx_capabilities(bluetooth, (int)MG_COUNT(bluetooth), false), err,
                              sizeof(err));
-    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <DeviceCapability Name=\"bluetooth\" />\r\n"
+    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"bluetooth\" />\r\n"
                          "    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL && !strstr(m, "DeviceCapability Name=\"webcam\""));
     free(m);
     /* An app that asks Google Play services for the location (Transit's): the location, and wiFiControl in Megler's place for it. */
     m = mg_appx_app_manifest(megler, "com.thetransitapp.droid", "Transit", NULL, NULL, (int)mg_appx_capabilities(transit, (int)MG_COUNT(transit), false), err,
                              sizeof(err));
-    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <DeviceCapability Name=\"location\" />\r\n"
+    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"location\" />\r\n"
                          "    <DeviceCapability Name=\"wiFiControl\" />\r\n    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL &&
           !strstr(m, "Name=\"bluetooth\""));
     free(m);
@@ -6817,11 +9009,11 @@ static void test_appx_manifest(void)
                              sizeof(err));
     CHECK(m && strstr(m, "    <uap:Capability Name=\"picturesLibrary\" />\r\n    <uap:Capability Name=\"voipCall\" />\r\n"
                          "    <uap3:Capability Name=\"backgroundMediaPlayback\" />\r\n") != NULL &&
-          strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <DeviceCapability Name=\"microphone\" />\r\n") != NULL);
+          strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"microphone\" />\r\n") != NULL);
     free(m);
     /* A payment app (Mir Pay's): proximity in Megler's place for it, none of the radios'. */
     m = mg_appx_app_manifest(megler, "ru.nspk.mirpay", "Mir Pay", NULL, NULL, (int)mg_appx_capabilities(nfc, (int)MG_COUNT(nfc), false), err, sizeof(err));
-    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <DeviceCapability Name=\"proximity\" />\r\n"
+    CHECK(m && strstr(m, "    <rescap:Capability Name=\"packageQuery\" />\r\n    <rescap:Capability Name=\"extendedBackgroundTaskTime\" />\r\n    <DeviceCapability Name=\"proximity\" />\r\n"
                          "    <DeviceCapability Name=\"bluetooth.rfcomm\">") != NULL &&
           !strstr(m, "wiFiControl") && !strstr(m, "Name=\"bluetooth\""));
     free(m);
@@ -6860,6 +9052,41 @@ static void check_tone(uint32_t seed, int palette, int tone, uint32_t want)
     for (shift = 0; shift < 32; shift += 8) near = near && abs((int)((got >> shift) & 0xFF) - (int)((want >> shift) & 0xFF)) <= 1;
     if (!near) say("  palette %d at tone %d of #%08X is #%08X, not #%08X", palette, tone, (unsigned)seed, (unsigned)got, (unsigned)want);
     CHECK(near);
+}
+
+/*
+ * A certificate authority of Android's /system/etc/security/cacerts as native code's TrustManagerFactory gives it
+ * (X509TrustManager.getAcceptedIssuers, getEncoded): the DER of the file's PEM, its text around it left out. Unity's TLS
+ * verifies servers against these alone (report #298: none were given, and every HTTPS request failed).
+ */
+/* Android's cacerts file of Amazon Root CA 3 (7a7c655d.0), cut short: its text, the PEM, a line after. */
+static const char k_ca_pem[] =
+    "Certificate:\n    Subject: C=US, O=Amazon, CN=Amazon Root CA 3\n"
+    "-----BEGIN CERTIFICATE-----\n"
+    "MIIBtjCCAVugAwIBAgITBmyf1XSXNmY/Owua2eiedgPySjAKBggqhkjOPQQDAjA5\n"
+    "MQswCQYDVQQGEwJVUzEPMA0GA1UEChMGQW1hem9uMRkwFwYDVQQDExBBbWF6b24g\n"
+    "Um9vdCBDQSAzMB4XDTE1MDUyNjAwMDAwMFoXDTQwMDUyNjAwMDAwMFowOTELMAkG\n"
+    "A1UEBhMCVVMxDzANBgNVBAoTBkFtYXpvbjEZMBcGA1UEAxMQQW1hem9uIFJvb3Qg\n"
+    "Q0EgMzBZMBMGByqGSM49AgEGCCqGSM49AwEHA0IABCmXp8ZBf8ANm+gBG1bG8lKl\n"
+    "ui2yEujSLtf6ycXYqm0fc4E7O5hrOXwzpcVOho6AF2hiRVd9RFgdszflZwjrZt6j\n"
+    "QjBAMA8GA1UdEwEB/wQFMAMBAf8wDgYDVR0PAQH/BAQDAgGGMB0GA1UdDgQWBBSr\n"
+    "ttvXBp43rDCGB5Fwx5zEGbF4wDAKBggqhkjOPQQDAgNJADBGAiEA4IWSoxe3jfkr\n"
+    "BqWTrBqYaGFy+uGh0PsceGCmQ5nFuMQCIQCcAu/xlJyzlvnrxir4tiz+OpAUFteM\n"
+    "YyRIHN8wfdVoOw==\n"
+    "-----END CERTIFICATE-----\n"
+    "SHA1-Fingerprint: 0D:44:DD:8C\n";
+
+static void test_pem(void)
+{
+    u32 len = 0;
+    u8 *der;
+    say("a certificate authority's PEM file as DER, for native code's TrustManagerFactory");
+    der = mg_jni_pem_certificate(k_ca_pem, sizeof(k_ca_pem) - 1, &len);
+    CHECK(der && len == 442);
+    CHECK(der && der[0] == 0x30 && der[1] == 0x82 && der[2] == 0x01 && der[3] == 0xb6);
+    CHECK(der && der[len - 4] == 0x7d && der[len - 3] == 0xd5 && der[len - 2] == 0x68 && der[len - 1] == 0x3b);
+    free(der);
+    CHECK(mg_jni_pem_certificate("no certificate here", 19, &len) == NULL && len == 0);
 }
 
 static void test_palette(void)
@@ -6971,6 +9198,70 @@ static void key_freed(void *key)
 {
     (void)key;
     g_keys_freed++;
+}
+
+/*
+ * strlen and strcmp as the app's code has them (bionic/mg_libc_str.c: sixteen bytes at a time on 32-bit ARM): at every
+ * alignment, of lengths up to and past four times sixteen, with bytes above 127, and at the very end of a page whose next
+ * may not be read.
+ */
+static void test_guest_strings(void)
+{
+    typedef size_t (*len_fn)(const char *);
+    typedef int (*cmp_fn)(const char *, const char *);
+    len_fn len_ = (len_fn)mg_bionic_find("strlen");
+    cmp_fn cmp_ = (cmp_fn)mg_bionic_find("strcmp");
+    enum { PAGE = MG_PAGE, MOST = 70 };
+    u8 *pages, *a, *b;
+    int off, n, k, wrong = 0;
+    say("strings: strlen and strcmp at every alignment, to a page's end");
+    CHECK(len_ && cmp_);
+    pages = (u8 *)mg_mem_reserve(16 * PAGE);
+    CHECK(pages != NULL);
+    if (!len_ || !cmp_ || !pages) return;
+    /* Two pages to use, each with one after it that may not be read. */
+    CHECK(mg_mem_commit(pages, PAGE, MG_PROT_RW) && mg_mem_commit(pages + 8 * PAGE, PAGE, MG_PROT_RW));
+    a = pages;
+    b = pages + 8 * PAGE;
+    memset(a, 'x', PAGE);
+    memset(b, 'x', PAGE);
+    /* In the middle of a page, at each alignment; and ending with the page. */
+    for (off = 0; off < 33; off++) {
+        for (n = 0; n <= MOST; n++) {
+            char *s = (char *)a + 512 + off, *t = (char *)b + 512 + (off * 7) % 32, *e = (char *)a + PAGE - 1 - n, *g = (char *)b + PAGE - 1 - n;
+            for (k = 0; k < n; k++) s[k] = t[k] = (char)(1 + (k * 37 + off) % 255);
+            s[n] = t[n] = 0;
+            if (len_(s) != (size_t)n || cmp_(s, t) != 0) wrong++;
+            /* A byte of one other than the other's: the first such says which is the greater, as unsigned. */
+            for (k = 0; k < n; k += 1 + n / 9) {
+                const char was = t[k];
+                t[k] = (char)(was ^ 0x80);
+                if (!t[k]) t[k] = 1;
+                if (t[k] != was && ((cmp_(s, t) < 0) != ((u8)s[k] < (u8)t[k]) || (cmp_(t, s) < 0) != ((u8)t[k] < (u8)s[k]) || !cmp_(s, t))) wrong++;
+                t[k] = was;
+            }
+            /* One the beginning of the other. */
+            if (n) {
+                t[n - 1] = 0;
+                if (cmp_(s, t) <= 0 || cmp_(t, s) >= 0) wrong++;
+                t[n - 1] = s[n - 1];
+            }
+            memset(s, 'x', (size_t)n + 1);
+            memset(t, 'x', (size_t)n + 1);
+            /* The last byte of the page its end: nothing of the next page read. */
+            for (k = 0; k < n; k++) e[k] = g[k] = (char)('a' + k % 26);
+            e[n] = g[n] = 0;
+            if (len_(e) != (size_t)n || cmp_(e, g) != 0 || cmp_(g, e) != 0) wrong++;
+            memcpy(s, e, (size_t)n + 1);
+            if (cmp_(s, g) != 0 || cmp_(g, s) != 0) wrong++;
+            memset(s, 'x', (size_t)n + 1);
+            memset(e, 'x', (size_t)n + 1);
+            memset(g, 'x', (size_t)n + 1);
+        }
+    }
+    say("  33 alignments of 0 to %d bytes: %d wrong", (int)MOST, wrong);
+    CHECK(wrong == 0);
+    mg_mem_release(pages, 16 * PAGE);
 }
 
 static void test_libc_odds(void)
@@ -7126,29 +9417,57 @@ static void test_libc_odds(void)
         CHECK(storage && !strcmp(storage, "/storage") && assets && !strcmp(assets, "/system/app") && data && !strcmp(data, "/data"));
         CHECK(env && env("ASEC_MOUNTPOINT") && env("ANDROID_BOOTLOGO") && env("ANDROID_ROOT") && env("EXTERNAL_STORAGE") && !env("BOOTCLASSPATH"));
     }
-    /* bionic's exec family, all of it there and failing with ENOSYS, no program being started here: WhatsApp's libessential.so
-       imports execle, which was not provided (0.1.0.734). */
+    /*
+     * bionic's exec family, all of it there (WhatsApp's libessential.so imports execle, which was not provided in 0.1.0.734),
+     * and what each says of a program that is not here -- /system/bin/sh, as there is no /system/bin -- ENOENT, the caller
+     * going on; fexecve of no descriptor EBADF. (A program that is there is exec'd: t_fork_exec, in a fork's child.)
+     */
     {
-        static const char *const execs[] = { "execl", "execle", "execlp", "execv", "execve", "execvp", "execvpe", "fexecve" };
+        typedef int (*execl_fn)(const char *, const char *, ...);
+        typedef int (*execv_fn)(const char *, char *const *);
+        typedef int (*execve_fn)(const char *, char *const *, char *const *);
+        typedef int (*fexecve_fn)(int, char *const *, char *const *);
+        char *argv[] = { (char *)"sh", (char *)"-c", (char *)"true", NULL }, *envp[] = { (char *)"A=1", NULL };
+        execl_fn l;
+        execv_fn v;
+        execve_fn ve;
+        fexecve_fn fe;
         size_t k;
-        for (k = 0; k < MG_COUNT(execs); k++) {
-            typedef int (*exec_fn)(void);
-            exec_fn f = (exec_fn)mg_bionic_find(execs[k]);
-            CHECK(f != NULL);
-            if (!f) continue;
+        static const char *const lists[] = { "execl", "execlp" }, *const vecs[] = { "execv", "execvp" }, *const vecenvs[] = { "execve", "execvpe" };
+        for (k = 0; k < 2; k++) {
+            const char *path = k ? "sh" : "/system/bin/sh";
+            l = (execl_fn)mg_bionic_find(lists[k]);
+            v = (execv_fn)mg_bionic_find(vecs[k]);
+            ve = (execve_fn)mg_bionic_find(vecenvs[k]);
+            CHECK(l && v && ve);
+            if (!l || !v || !ve) continue;
             *mg_errno_ptr() = 0;
-            CHECK(f() == -1 && *mg_errno_ptr() == GE_NOSYS);
+            CHECK(l(path, "sh", "-c", "true", (char *)NULL) == -1 && *mg_errno_ptr() == GE_NOENT);
+            *mg_errno_ptr() = 0;
+            CHECK(v(path, argv) == -1 && *mg_errno_ptr() == GE_NOENT);
+            *mg_errno_ptr() = 0;
+            CHECK(ve(path, argv, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
         }
-        /* posix_spawn and posix_spawnp answer the error rather than set errno, and write no child's pid: Chrome's crashpad imports them. */
+        l = (execl_fn)mg_bionic_find("execle");
+        CHECK(l != NULL);
+        *mg_errno_ptr() = 0;
+        if (l) CHECK(l("/system/bin/sh", "sh", "-c", "true", (char *)NULL, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
+        fe = (fexecve_fn)mg_bionic_find("fexecve");
+        CHECK(fe != NULL);
+        *mg_errno_ptr() = 0;
+        if (fe) CHECK(fe(-1, argv, envp) == -1 && *mg_errno_ptr() == GE_BADF);
+        /*
+         * posix_spawn and posix_spawnp answer the error rather than set errno, and write no child's pid (Chrome's crashpad
+         * imports them): a program that is not here is ENOENT, said before any fork.
+         */
         for (k = 0; k < 2; k++) {
             typedef int (*spawn_fn)(int *, const char *, const void *, const void *, char *const *, char *const *);
             spawn_fn f = (spawn_fn)mg_bionic_find(k ? "posix_spawnp" : "posix_spawn");
-            char *argv[] = { (char *)"sh", NULL };
             int pid = 12345;
             CHECK(f != NULL);
             if (!f) continue;
             *mg_errno_ptr() = 0;
-            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, argv + 1) == GE_NOSYS && pid == 12345 && *mg_errno_ptr() == 0);
+            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, envp) == GE_NOENT && pid == 12345 && *mg_errno_ptr() == 0);
         }
     }
     /*
@@ -7696,6 +10015,18 @@ static MG_HOSTCB void malloc_consumer(void *arg)
     }
 }
 
+/* A thread with no cache of its own that frees one block. */
+typedef struct malloc_freer {
+    const malloc_fns *fn;
+    void *p;
+} malloc_freer;
+
+static MG_HOSTCB void malloc_freer_main(void *arg)
+{
+    malloc_freer *fr = (malloc_freer *)arg;
+    fr->fn->f(fr->p);
+}
+
 /* A thread that allocates fast enough to keep a cache, leaves blocks in it, and says what it saw before it ends. */
 typedef struct malloc_leaver {
     const malloc_fns *fn;
@@ -7788,6 +10119,154 @@ static void test_malloc_map_from(void)
 }
 
 /*
+ * Blocks out of the gaps (mg_libc_mem.c, gap_block), the host's heap having room for none (mg_g_malloc_host_out): of every
+ * size and alignment as malloc's own are, calloc's zero where a block lay before, grown and shrunk with what they held, from
+ * the host's heap into the gaps and back; blocks of one size share a piece; one freed twice is left undone; four threads
+ * that pass blocks between them; and every piece goes back with its last block. And a block of the host's heap that is
+ * shrunk, and cannot be, is as it was (its header lies where its contents were moved to). On a thread with no cache of
+ * freed blocks, which would give some of its own.
+ */
+static MG_HOSTCB void malloc_gaps_main(void *unused)
+{
+    static const u32 k_sizes[] = { 4, 8, 24, 25, 56, 100, 247, 248, 249, 255, 256, 257, 300, 504, 505, 1000, 4088, 4096, 4097, 5000, 8192,
+                                   16384, 17408, 20000, 28656, 28665, 30000, 40000, 65472, 65536, 100000, 700000 };
+    malloc_fns fn;
+    u32 blocks = 9, pieces, i, k, bad = 0;
+    u64 bytes0;
+    u8 *p[MG_COUNT(k_sizes)], *a, *b, *many[2100];
+    fn.m = (void *(*)(size_t))mg_bionic_find("malloc");
+    fn.c = (void *(*)(size_t, size_t))mg_bionic_find("calloc");
+    fn.r = (void *(*)(void *, size_t))mg_bionic_find("realloc");
+    fn.a = (void *(*)(size_t, size_t))mg_bionic_find("memalign");
+    fn.f = (void (*)(void *))mg_bionic_find("free");
+    fn.usable = (size_t (*)(const void *))mg_bionic_find("malloc_usable_size");
+    (void)unused;
+    if (!fn.m || !fn.c || !fn.r || !fn.a || !fn.f || !fn.usable || mg_flag("malloc-guard")) return;
+    CHECK_INT(mg_g_malloc_gaps(&blocks), 0);
+    CHECK_INT(blocks, 0);
+    bytes0 = mg_g_malloc_bytes();
+    /* Of the host's heap before it is out of room, for realloc below: one shrunk to where the quantum is all it needs, one grown. */
+    a = (u8 *)fn.m(5000);
+    b = (u8 *)fn.m(3000);
+    CHECK(a && b);
+    if (!a || !b) return;
+    share_fill(a, 5000);
+    share_fill(b, 3000);
+    mg_g_malloc_host_out(true);
+    for (k = 0; k < 4; k++) {
+        static const u32 k_aligns[] = { 0, 0, 128, 4096 };
+        for (i = 0; i < MG_COUNT(k_sizes); i++) {
+            size_t z;
+            p[i] = (u8 *)(k == 1 ? fn.c(1, k_sizes[i]) : k_aligns[k] ? fn.a(k_aligns[k], k_sizes[i]) : fn.m(k_sizes[i]));
+            CHECK(p[i] != NULL);
+            if (!p[i]) continue;
+            for (z = 0; k == 1 && z < share_usable(k_sizes[i]); z++) bad += p[i][z] != 0;
+            share_fill(p[i], k_sizes[i]);
+        }
+        for (i = 0; i < MG_COUNT(k_sizes); i++)
+            if (p[i]) bad += !share_check(&fn, p[i], k_sizes[i], k_aligns[k]);
+        CHECK_INT(bad, 0);
+        pieces = mg_g_malloc_gaps(&blocks);
+        if (k < 2) CHECK(pieces >= 1 && pieces <= 25 && blocks == 25);     /* (to 28656 bytes: what is bigger has a mapping of its own) */
+        else CHECK(pieces == 0 && blocks == 0);
+        for (i = 0; i < MG_COUNT(k_sizes); i++) fn.f(p[i]);
+        CHECK_INT(mg_g_malloc_gaps(&blocks), 0);
+        CHECK_INT(blocks, 0);
+    }
+    /* Shrunk and grown, out of the host's heap into the gaps and among them; and an alignment of 64 for a small one. */
+    a = (u8 *)fn.r(a, 100);
+    CHECK(a && share_size(a) == 5000 && a[99] == (u8)(5000u * 7u + 99u) && fn.usable(a) == share_usable(100));
+    b = (u8 *)fn.r(b, 40000);
+    CHECK(b && share_size(b) == 3000 && b[2999] == (u8)(3000u * 7u + 2999u) && fn.usable(b) == share_usable(40000));
+    b = (u8 *)fn.r(b, 6000);
+    CHECK(b && share_size(b) == 3000 && b[2999] == (u8)(3000u * 7u + 2999u) && fn.usable(b) == share_usable(6000));
+    b = (u8 *)fn.r(b, 300);
+    CHECK(b && share_size(b) == 3000 && b[299] == (u8)(3000u * 7u + 299u) && ((mg_addr)b & 63) == 0);
+    p[0] = (u8 *)fn.a(64, 40);
+    p[1] = (u8 *)fn.a(64, 40);
+    CHECK(p[0] && p[1] && (((mg_addr)p[0] | (mg_addr)p[1]) & 63) == 0);
+    fn.f(p[0]);
+    fn.f(p[1]);
+    /* Two thousand small ones in two pieces (2046 in the first), and one freed again while its piece lives. */
+    CHECK_INT(mg_g_malloc_gaps(&blocks), 2);
+    CHECK_INT(blocks, 2);
+    fn.f(a);
+    fn.f(b);
+    for (i = 0; i < MG_COUNT(many); i++) many[i] = (u8 *)fn.m(16);
+    CHECK_INT(mg_g_malloc_gaps(&blocks), 2);
+    CHECK_INT(blocks, MG_COUNT(many));
+    fn.f(many[7]);
+    fn.f(many[7]);
+    a = (u8 *)fn.m(16);
+    b = (u8 *)fn.m(16);
+    CHECK(a && b && a != b && mg_g_malloc_gaps(&blocks) == 2 && blocks == MG_COUNT(many) + 1);
+    many[7] = a;
+    fn.f(b);
+    /* The host's heap has room again: what lives in the gaps stays there until it is grown or freed. */
+    mg_g_malloc_host_out(false);
+    share_fill(many[9], 16);
+    many[9] = (u8 *)fn.r(many[9], 9000);
+    CHECK(many[9] && share_size(many[9]) == 16 && many[9][15] == (u8)(16u * 7u + 15u) && fn.usable(many[9]) == share_usable(9000));
+    (void)mg_g_malloc_gaps(&blocks);
+    CHECK_INT(blocks, MG_COUNT(many) - 1);
+    for (i = 0; i < MG_COUNT(many); i++) fn.f(many[i]);
+    CHECK_INT(mg_g_malloc_gaps(&blocks), 0);
+    CHECK_INT(blocks, 0);
+    CHECK(mg_g_malloc_bytes() - bytes0 < 65536 || bytes0 - mg_g_malloc_bytes() < 65536);
+    {
+        /* Four threads, with caches and without, the host's heap out of room and back while they run. */
+        static void *volatile slots[512];
+        malloc_share sh[4];
+        mg_thread *t[4];
+        for (i = 0; i < 4; i++) {
+            memset(&sh[i], 0, sizeof(sh[i]));
+            sh[i].fn = &fn;
+            sh[i].slots = slots;
+            sh[i].nslots = 512;
+            sh[i].rounds = 12000;
+            sh[i].seed = 0x9E3779B9u * (u32)(i + 5);
+        }
+        mg_g_malloc_host_out(true);
+        for (i = 0; i < 4; i++) {
+            mg_g_malloc_caches_allow(i & 1);
+            t[i] = mg_thread_start(malloc_sharer, &sh[i], 256u * 1024u, "malloc-sharer");
+            mg_sleep_ns(20000000ull);
+        }
+        for (i = 0; i < 40; i++) {
+            mg_g_malloc_host_out((i & 1) == 1);
+            mg_sleep_ns(5000000ull);
+        }
+        mg_g_malloc_host_out(true);
+        for (i = 0; i < 4; i++)
+            if (t[i]) mg_thread_join(t[i]);
+        pieces = mg_g_malloc_gaps(&blocks);
+        say("blocks out of the gaps: %u of them in %u pieces of 64 KB, left by four threads", (unsigned)blocks, (unsigned)pieces);
+        for (k = 0; k < 512; k++) {
+            u8 *q = (u8 *)slots[k];
+            slots[k] = NULL;
+            if (q && !share_check(&fn, q, share_size(q), 0)) sh[0].bad++;
+            fn.f(q);
+        }
+        mg_g_malloc_host_out(false);
+        CHECK(t[0] && t[1] && t[2] && t[3]);
+        CHECK(sh[0].bad + sh[1].bad + sh[2].bad + sh[3].bad == 0);
+        CHECK(blocks > 0);
+        CHECK_INT(mg_g_malloc_gaps(&blocks), 0);
+        CHECK_INT(blocks, 0);
+    }
+}
+
+static void test_malloc_gaps(void)
+{
+    mg_thread *t;
+    mg_g_malloc_caches_allow(0);
+    t = mg_thread_start(malloc_gaps_main, NULL, 256u * 1024u, "malloc-gaps");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    mg_g_malloc_caches_allow(-1);
+}
+
+/*
  * The threads by name, as the census says them (mg_java_threads_by_name): this thread named "mg-tests-77" by
  * pthread_setname_np is among the app's native threads as "mg-tests-#". (Not by prctl: its arguments are unsigned long,
  * 32 bits where the host is 64-bit Windows, and a pointer passed so would be cut.)
@@ -7804,6 +10283,139 @@ static void test_threads_by_name(void)
     CHECK(strstr(out, "the runtime's ") && strstr(out, " mg-tests-#"));
     setname(self(), "");
 }
+
+#if defined(_WIN32)
+/* (Declared by hand: this file has no windows.h.) */
+__declspec(dllimport) void *__stdcall GetCurrentProcess(void);
+__declspec(dllimport) void *__stdcall GetCurrentThread(void);
+__declspec(dllimport) unsigned long __stdcall GetCurrentThreadId(void);
+__declspec(dllimport) void *__stdcall OpenThread(unsigned long access, int inherit, unsigned long id);
+__declspec(dllimport) int __stdcall CloseHandle(void *handle);
+__declspec(dllimport) unsigned long __stdcall SuspendThread(void *thread);
+__declspec(dllimport) unsigned long __stdcall ResumeThread(void *thread);
+__declspec(dllimport) void *__stdcall GetModuleHandleW(const unsigned short *name);
+__declspec(dllimport) void *__stdcall GetProcAddress(void *module, const char *name);
+__declspec(dllimport) int __stdcall GetThreadPriority(void *thread);
+__declspec(dllimport) int __stdcall SetThreadPriority(void *thread, int level);
+__declspec(dllimport) int __stdcall ReadProcessMemory(void *process, const void *from, void *to, size_t n, size_t *got);
+
+/*
+ * A detached thread that has ended before pthread_create comes back to its maker: the thread's record went with it, and the
+ * maker writes nothing there any more (it put the host's handle there, by then into another block's memory or into a page
+ * given back: one of fourteen starts of Instagram Lite on an HP Elite x3). Each thread's work is sem_post itself. A third
+ * thread wakes by it, holds the maker where it is, inside pthread_create, until the new one has ended, and notes what the
+ * record's memory holds then (its address is the thread's id, given before the thread runs); the maker finds the same there
+ * as pthread_create comes back. All on one processor, the maker at the lowest level, or it would mostly be back before the
+ * third thread has its turn: such rounds do not count, and enough others are wanted. (The two functions of the process's
+ * processors are looked for as it runs: an app's import library, the self-check's, has them not.)
+ */
+enum { QUICK_MOST = 400, QUICK_WANTED = 40, QUICK_HEAP = 64 /* bytes at a freed block's start, the heap's own */ };
+typedef struct quick_watch {
+    int (*wait)(void *);
+    void *sem;
+    void *maker;                          /* its thread, to hold */
+    void *volatile id;                    /* of the thread just made */
+    volatile int inside;                  /* the round whose pthread_create the maker is in, 0 outside */
+    volatile int seen;                    /* the round whose record `was` holds */
+    volatile int over;
+    u8 was[sizeof(mg_gthread)];
+} quick_watch;
+
+/* (Memory that may be the heap's again, or no one's: read as another process's is.) */
+static bool quick_record(const void *id, u8 *out)
+{
+    size_t got = 0;
+    return id && ReadProcessMemory(GetCurrentProcess(), id, out, sizeof(mg_gthread), &got) && got == sizeof(mg_gthread);
+}
+
+static MG_HOSTCB void quick_watch_main(void *p)
+{
+    quick_watch *q = (quick_watch *)p;
+    int i;
+    SetThreadPriority(GetCurrentThread(), 2);                         /* (above the threads made) */
+    for (;;) {
+        q->wait(q->sem);
+        if (q->over) return;
+        SuspendThread(q->maker);
+        /* (`detached` is 2 from where a thread lets go of its record, just before it is freed: thread_finish.) */
+        for (i = 0; q->inside && i < 50; i++) {
+            const bool gone = quick_record(q->id, q->was) && ((const mg_gthread *)(const void *)q->was)->detached == 2;
+            mg_sleep_ns(1000000);
+            if (!gone) continue;
+            if (quick_record(q->id, q->was)) q->seen = q->inside;
+            break;
+        }
+        ResumeThread(q->maker);
+    }
+}
+
+static void test_thread_record(void)
+{
+    int (*init)(void *, int, unsigned) = (int (*)(void *, int, unsigned))mg_bionic_find("sem_init");
+    int (*post)(void *) = (int (*)(void *))mg_bionic_find("sem_post");
+    int (*attr_init)(void *) = (int (*)(void *))mg_bionic_find("pthread_attr_init");
+    int (*attr_detached)(void *, int) = (int (*)(void *, int))mg_bionic_find("pthread_attr_setdetachstate");
+    int (*create)(void **, const void *, mg_addr, void *) = (int (*)(void **, const void *, mg_addr, void *))mg_bionic_find("pthread_create");
+    static quick_watch q;
+    static u8 now[sizeof(mg_gthread)];
+    static u64 sem[8], attr[16];
+    void *kernel = GetModuleHandleW(L"kernel32.dll");
+    int (__stdcall *get_processors)(void *, size_t *, size_t *) = NULL;
+    int (__stdcall *set_processors)(void *, size_t) = NULL;
+    size_t process = 0, system = 0, k, at = 0;
+    const int level = GetThreadPriority(GetCurrentThread());
+    int i, made = 0, looked = 0, changed = 0;
+    mg_thread *watch;
+    if (kernel) {
+        get_processors = (int (__stdcall *)(void *, size_t *, size_t *))GetProcAddress(kernel, "GetProcessAffinityMask");
+        set_processors = (int (__stdcall *)(void *, size_t))GetProcAddress(kernel, "SetProcessAffinityMask");
+    }
+    if (!get_processors || !set_processors) {
+        say("threads that end before their maker goes on: not looked at, nothing keeps the process on one processor here");
+        return;
+    }
+    memset(&q, 0, sizeof(q));
+    q.wait = (int (*)(void *))mg_bionic_find("sem_wait");
+    q.sem = sem;
+    CHECK(init && post && attr_init && attr_detached && create && q.wait);
+    if (!init || !post || !attr_init || !attr_detached || !create || !q.wait) return;
+    init(sem, 0, 0);
+    attr_init(attr);
+    attr_detached(attr, 1);
+    q.maker = OpenThread(2u /* THREAD_SUSPEND_RESUME */, 0, GetCurrentThreadId());
+    CHECK(q.maker && get_processors(GetCurrentProcess(), &process, &system));
+    CHECK(set_processors(GetCurrentProcess(), process & (0 - process)));
+    watch = mg_thread_start(quick_watch_main, &q, 256u * 1024u, "quick-watch");
+    CHECK(watch != NULL);
+    SetThreadPriority(GetCurrentThread(), -2);                        /* (the lowest) */
+    for (i = 1; watch && i <= QUICK_MOST && looked < QUICK_WANTED; i++) {
+        q.id = NULL;
+        q.inside = i;
+        made += create((void **)&q.id, attr, mg_bionic_find("sem_post"), sem) == 0;
+        q.inside = 0;
+        if (q.seen != i || !quick_record(q.id, now)) continue;
+        looked++;
+        for (k = QUICK_HEAP; k < sizeof(mg_gthread) && now[k] == q.was[k]; k++) {}
+        if (k < sizeof(mg_gthread)) {
+            changed++;
+            at = k;
+        }
+    }
+    SetThreadPriority(GetCurrentThread(), level);
+    set_processors(GetCurrentProcess(), process);
+    q.over = 1;
+    post(sem);
+    if (watch) mg_thread_join(watch);
+    CloseHandle(q.maker);
+    say("threads that end before their maker goes on: %d made, the records of %d looked at once they had ended, %d changed after that (at byte "
+        "%u; the host's handle is at %u of a record's %u)", made, looked, changed, (unsigned)at, (unsigned)offsetof(mg_gthread, host),
+        (unsigned)sizeof(mg_gthread));
+    CHECK_INT(looked, QUICK_WANTED);
+    CHECK_INT(changed, 0);
+}
+#else
+static void test_thread_record(void) {}
+#endif
 
 static void test_malloc_threads(void)
 {
@@ -7844,6 +10456,34 @@ static void test_malloc_threads(void)
         a = (u8 *)fn.m(316);
         CHECK(a == b && fn.usable(a) == share_usable(316));
         fn.f(a);
+    }
+    {
+        /* A block freed again while it lies in a cache, with another freed since, and by a thread that has no cache: left
+           undone each time. Two mallocs to come would have had it each, and the cache's list would have led round. */
+        u8 *a = (u8 *)fn.m(200), *b = (u8 *)fn.m(200), *got[4];
+        u32 n, i, k, same = 0;
+        u64 before = 0, after = 0;
+        CHECK(a && b && a != b);
+        mg_g_malloc_caches(&n, &before);
+        fn.f(a);
+        mg_g_malloc_caches(&n, &after);
+        CHECK(after > before);
+        fn.f(b);
+        if (after > before) {              /* (in the host's heap a second free would be the heap's damage) */
+            malloc_freer fr;
+            mg_thread *t;
+            fn.f(a);
+            fr.fn = &fn;
+            fr.p = b;
+            t = mg_thread_start(malloc_freer_main, &fr, 256u * 1024u, "malloc-freer");
+            CHECK(t != NULL);
+            if (t) mg_thread_join(t);
+            for (i = 0; i < 4; i++) got[i] = (u8 *)fn.m(200);
+            for (i = 0; i < 4; i++)
+                for (k = i + 1; k < 4; k++) same += got[i] == got[k];
+            CHECK(got[0] && got[1] && got[2] && got[3] && same == 0);
+            for (i = 0; i < 4 && !same; i++) fn.f(got[i]);
+        }
     }
     {
         malloc_leaver lv;
@@ -8214,6 +10854,63 @@ static void test_codec_sound(void)
     CHECK_INT(after.opened - before.opened, after.closed - before.closed);
 }
 
+/*
+ * NV12 to the bitmaps' colours pixel for pixel as the formula gives them -- clamp(floor((ky (Y - y0) + 128 + term) / 256)),
+ * the chroma's term from the pair's U and V -- for random pictures, at both matrices and both ranges, of widths that leave
+ * the 16-pixel NEON path (mg_java_media.c, where the build has NEON) a tail and an odd last row: whatever path converts,
+ * the same pixels as the tables'.
+ */
+static void test_codec_nv12_exact(void)
+{
+    static const int widths[] = { 2, 16, 18, 34, 64, 70 };
+    u8 y[70 * 5], uv[70 * 3], out[70 * 5 * 4];
+    megler_codec_picture p;
+    u32 seed = 12345;
+    int wi, mode, i, bad = 0;
+    for (i = 0; i < (int)sizeof(y); i++) y[i] = (u8)((seed = seed * 1103515245u + 12345u) >> 16);
+    for (i = 0; i < (int)sizeof(uv); i++) uv[i] = (u8)((seed = seed * 1103515245u + 12345u) >> 16);
+    /* (The ends of the ranges too, where the sums clamp.) */
+    y[0] = 0, y[1] = 255, uv[0] = 0, uv[1] = 255, uv[2] = 255, uv[3] = 0;
+    for (wi = 0; wi < (int)MG_COUNT(widths); wi++)
+        for (mode = 0; mode < 4; mode++) {
+            const int w = widths[wi], h = 5;
+            const bool b709 = (mode & 1) != 0, full = (mode & 2) != 0;
+            const int ky = full ? 256 : 298, y0 = full ? 0 : 16;
+            const int rv = full ? (b709 ? 403 : 359) : (b709 ? 459 : 409), gu = full ? (b709 ? 48 : 88) : (b709 ? 55 : 100);
+            const int gv = full ? (b709 ? 120 : 183) : (b709 ? 136 : 208), bu = full ? (b709 ? 475 : 454) : (b709 ? 541 : 516);
+            int px, py;
+            memset(&p, 0, sizeof(p));
+            p.format = MEGLER_CODEC_NV12;
+            p.width = w;
+            p.height = h;
+            p.data = y;
+            p.chroma = uv;
+            p.stride = p.chroma_stride = 70;
+            p.matrix = b709 ? MEGLER_CODEC_BT709 : MEGLER_CODEC_BT601;
+            p.full_range = full;
+            memset(out, 0, sizeof(out));
+            if (!mg_mcodec_render(&p, out, w, h, w * 4)) {
+                bad++;
+                continue;
+            }
+            for (py = 0; py < h; py++)
+                for (px = 0; px < w; px++) {
+                    const int Y = y[py * 70 + px], U = uv[(py / 2) * 70 + (px & ~1)], V = uv[(py / 2) * 70 + (px & ~1) + 1];
+                    const int l = ky * (Y - y0) + 128, terms[3] = { bu * (U - 128), -(gu * (U - 128) + gv * (V - 128)), rv * (V - 128) };
+                    const u8 *got = out + (py * w + px) * 4;
+                    int ch;
+                    for (ch = 0; ch < 3; ch++) {
+                        int sum = l + terms[ch], want;
+                        want = sum < 0 ? -((-sum + 255) >> 8) : sum >> 8;
+                        want = want < 0 ? 0 : want > 255 ? 255 : want;
+                        if (got[ch] != want) bad++;
+                    }
+                    if (got[3] != 255) bad++;
+                }
+        }
+    CHECK_INT(bad, 0);
+}
+
 /* NV12 to the bitmaps' colours: red in BT.601 and BT.709 at video range, and at full range; and RGBA as it is. */
 static void test_codec_colours(void)
 {
@@ -8253,7 +10950,9 @@ static void test_codecs(void)
     CHECK(!mg_mcodec_supported("video/avc") && !mg_mcodec_create("video/avc"));
     mg_java_media_set_host(mg_codec_standin());
     CHECK(mg_mcodec_supported("video/avc") && mg_mcodec_supported("VIDEO/AVC") && mg_mcodec_supported("audio/mp4a-latm") && mg_mcodec_supported("audio/mpeg"));
-    CHECK(!mg_mcodec_supported("video/hevc") && !mg_mcodec_supported("video/x-vnd.on2.vp8") && !mg_mcodec_supported(NULL));
+    CHECK(!mg_mcodec_supported("video/hevc") && !mg_mcodec_supported("video/av01") && !mg_mcodec_supported(NULL));
+    /* (The stand-in has neither: libvpx's in the core.) */
+    CHECK(mg_mcodec_supported("video/x-vnd.on2.vp9") && mg_mcodec_supported("video/x-vnd.on2.vp8"));
     {
         /* The device's limits as the shell says them, the longer side first however it said them; 1920 x 1088 at 30 where it cannot say. */
         megler_codec_limits l;
@@ -8274,7 +10973,140 @@ static void test_codecs(void)
     test_codec_pictures();
     test_codec_sound();
     test_codec_colours();
+    test_codec_nv12_exact();
     mg_java_media_set_host(NULL);
+}
+
+/* A stand-in's limits that say whether H.265 is decoded on the graphics processor (compat_hevc_gpu), and H.264 is. */
+static bool g_compat_hevc_gpu;
+static MEGLER_CB bool compat_limits(void *user, int kind, megler_codec_limits *out)
+{
+    (void)user;
+    out->max_width = 1920;
+    out->max_height = 1088;
+    out->max_rate = 30;
+    out->hardware = kind == MEGLER_CODEC_H264 || g_compat_hevc_gpu;
+    return kind == MEGLER_CODEC_H264 || kind == MEGLER_CODEC_H265;
+}
+
+static void compat_prop(const char *name, const char *value, void *user)
+{
+    char *model = (char *)user;
+    if (!strcmp(name, "ro.product.model")) mg_strlcpy(model, value, 64);
+}
+
+/* Compatibility profiles (drivers/mg_java_compat.c): TikTok Lite's, only where the phone decodes no H.265 on its graphics processor. */
+static void test_compat_profiles(void)
+{
+    const char *data = megler_data_dir();
+    static megler_codec_host host;
+    char model[64];
+    const char *from, *to, *why;
+    int i;
+    bool swapped = false;
+    say("compatibility profiles: TikTok Lite's where the phone decodes no H.265 on its graphics processor, and nowhere else");
+    host = *mg_codec_standin();
+    host.limits = compat_limits;
+    mg_java_media_set_host(&host);
+    g_compat_hevc_gpu = false;
+    CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 0 && mg_mcodec_gpu_decodes(MEGLER_CODEC_H264) == 1);
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
+    model[0] = 0;
+    mg_java_compat_props_each(compat_prop, model);
+    CHECK(mg_java_compat_sdk() == 31 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "TikTok Lite"));
+    CHECK(!strcmp(model, "Redmi Note 7S"));
+    for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
+        if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
+    CHECK(swapped);
+    /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
+    mg_java_compat_decide("com.zhiliaoapp.musically", false, 21);
+    CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+    g_compat_hevc_gpu = true;
+    CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 1);
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
+    model[0] = 0;
+    mg_java_compat_props_each(compat_prop, model);
+    CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name() && !model[0]);
+    host.limits = NULL;
+    mg_java_media_set_host(&host);
+    CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == -1);
+    mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
+    CHECK(mg_java_compat_sdk() == 0);
+    /* The flag no-compat-profile keeps it off where it would be on. */
+    host.limits = compat_limits;
+    g_compat_hevc_gpu = false;
+    mg_java_media_set_host(&host);
+    if (data && *data) {
+        char flags[600], flag[600];
+        snprintf(flags, sizeof(flags), "%s/flags", data);
+        snprintf(flag, sizeof(flag), "%s/flags/no-compat-profile", data);
+        mg_path_mkdirs(flags);
+        mg_file_write_all(flag, "", 0);
+        mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        mg_path_remove(flag, NULL);
+        mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);
+        CHECK(mg_java_compat_sdk() == 31);
+    } else {
+        say("  (no data folder for the flag no-compat-profile: not tried)");
+    }
+    mg_java_compat_decide(NULL, false, 0);
+    CHECK(mg_java_compat_sdk() == 0);
+    mg_java_media_set_host(NULL);
+    /*
+     * An app built with Flutter where ANGLE draws at feature level 9_x (the flag egl-level-9_3 holds it there) is told API 28,
+     * where Flutter's engine draws with Skia, not with Impeller, whose shaders 9_x refuses -- one whose minSdkVersion is above
+     * 28 too, its Java alone (mg_java_native_level, below); not an app without Flutter, not where ANGLE draws at this
+     * machine's own level (no flag: under qemu no Direct3D at all, on a PC its graphics processor's 10_0 or above), not with
+     * the flag no-compat-profile.
+     */
+    say("compatibility profiles: an app built with Flutter is told API 28 where ANGLE draws at feature level 9_x");
+    if (mg_egl_angle_level_ahead() >= 0x9300 && mg_egl_angle_level_ahead() < 0xa000) {
+        say("  (this machine's graphics processor is of feature level 9_x: the case without the flag is not tried)");
+    } else {
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+    }
+    if (data && *data) {
+        char flags[600], flag[600], off[600];
+        snprintf(flags, sizeof(flags), "%s/flags", data);
+        snprintf(flag, sizeof(flag), "%s/flags/egl-level-9_3", data);
+        snprintf(off, sizeof(off), "%s/flags/no-compat-profile", data);
+        mg_path_mkdirs(flags);
+        mg_file_write_all(flag, "", 0);
+        CHECK(mg_egl_angle_level_ahead() == 0x9300);
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 28 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "Flutter"));
+        model[0] = 0;
+        mg_java_compat_props_each(compat_prop, model);
+        CHECK(!model[0]);
+        mg_java_compat_decide("megler.test.flutter", true, 0);
+        CHECK(mg_java_compat_sdk() == 28);
+        mg_java_compat_decide("megler.test.flutter", true, 28);
+        CHECK(mg_java_compat_sdk() == 28);
+        mg_java_compat_decide("megler.test.flutter", true, 29);
+        CHECK(mg_java_compat_sdk() == 28 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "Flutter"));
+        mg_java_compat_decide("megler.test.flutter", true, 34);
+        CHECK(mg_java_compat_sdk() == 28);
+        mg_java_compat_decide("megler.test.other", false, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        mg_file_write_all(off, "", 0);
+        mg_java_compat_decide("megler.test.flutter", true, 21);
+        CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+        mg_path_remove(off, NULL);
+        mg_path_remove(flag, NULL);
+        mg_java_compat_decide(NULL, false, 0);
+    } else {
+        say("  (no data folder for the flag egl-level-9_3: not tried)");
+    }
+    /* What the app's native code is told then: Java's level; ART 9's under ART where the app runs on it; never one below the app's minimum. */
+    CHECK(mg_java_native_level(34, 34, 21, false) == 34 && mg_java_native_level(34, 34, 21, true) == 28);
+    CHECK(mg_java_native_level(34, 34, 28, true) == 28 && mg_java_native_level(34, 34, 29, true) == 34);
+    CHECK(mg_java_native_level(31, 34, 21, true) == 28 && mg_java_native_level(31, 34, 21, false) == 31);
+    CHECK(mg_java_native_level(28, 34, 0, true) == 28 && mg_java_native_level(28, 34, 28, false) == 28);
+    CHECK(mg_java_native_level(28, 34, 29, true) == 34 && mg_java_native_level(28, 34, 29, false) == 34);
+    CHECK(mg_java_native_level(28, 34, 36, true) == 34 && mg_java_native_level(34, 34, 36, true) == 34);
+    CHECK(mg_java_native_level(31, 34, 30, true) == 31 && mg_java_native_level(31, 34, 33, true) == 34);
 }
 
 /* ---------------------------------------------------------------- cameras */
@@ -8512,6 +11344,19 @@ static void test_camera(void)
     mg_camera_standin_refuse(true);
     CHECK(!mg_jcamera_open(0, &err) && err == MEGLER_CAMERA_DENIED);
     mg_camera_standin_refuse(false);
+    /*
+     * And refused again at once, Windows not asked, as Android refuses an app without the permission: a web page's
+     * enumeration of the cameras asked Windows at each page (0.1.0.957). Asked again once the app has the focus again (the
+     * user back from Settings, Privacy, Camera).
+     */
+    mg_camera_standin_counts_get(&k0);
+    err = MEGLER_CAMERA_OK;
+    CHECK(!mg_jcamera_open(0, &err) && err == MEGLER_CAMERA_DENIED && mg_jcamera_refused(0) && !mg_jcamera_refused(1));
+    mg_camera_standin_counts_get(&k1);
+    CHECK_INT(k1.asked, k0.asked);
+    mg_run_set_focused(false);
+    mg_run_set_focused(true);
+    CHECK(!mg_jcamera_refused(0));
     /* What the app leaves open is closed when it ends. */
     mg_camera_standin_counts_get(&k0);
     c = mg_jcamera_open(0, &err);
@@ -8828,6 +11673,49 @@ static void test_audio_queue_max(void)
 }
 
 /*
+ * The mixer's limiter (mg_audio_limit): a mix within full scale passes as it is -- a song mastered near full scale had its
+ * peaks over 0.9 bent and the gain stepping at every 10 ms chunk (Spotify on 0.1.0.952: a buzz, "as if too loud") -- and a
+ * mix past it (voices summed) is brought under full scale with no step between neighbouring frames, a chunk's edge included.
+ */
+static void test_audio_limit(void)
+{
+    static float mix[2 * MG_AUDIO_CHUNK];
+    static i16 out[3][2 * MG_AUDIO_CHUNK];
+    float gain = 1.0f;
+    int i, k, worst = 0, step = 0, prev = 0, top = 0;
+    say("the mixer's limiter: a mix within full scale as it is, one past it brought down without steps");
+    for (i = 0; i < MG_AUDIO_CHUNK; i++)
+        mix[2 * i] = mix[2 * i + 1] = 0.97f * sinf(2.0f * 3.14159265f * 1000.0f * (float)i / (float)MG_AUDIO_RATE);
+    for (k = 0; k < 3; k++) {
+        mg_audio_limit(mix, out[k], MG_AUDIO_CHUNK, &gain);
+        for (i = 0; i < 2 * MG_AUDIO_CHUNK; i++) {
+            int d = out[k][i] - (i32)(mix[i] * 32767.0f);
+            if (d < 0) d = -d;
+            if (d > worst) worst = d;
+        }
+    }
+    say("  a song's peak at 0.97: at most %d off, the gain %.3f", worst, (double)gain);
+    CHECK(worst <= 1);
+    CHECK(gain == 1.0f);
+    gain = 1.0f;
+    for (i = 0; i < 2 * MG_AUDIO_CHUNK; i++) mix[i] = 1.6f;
+    for (k = 0; k < 3; k++) {
+        mg_audio_limit(mix, out[k], MG_AUDIO_CHUNK, &gain);
+        for (i = 0; i < MG_AUDIO_CHUNK; i++) {
+            const int v = out[k][2 * i], d = v > prev ? v - prev : prev - v;
+            if ((k || i) && d > step) step = d;
+            if (v > top) top = v;
+            prev = v;
+        }
+    }
+    say("  two voices summed to 1.6: the largest step between frames %d, the top %d, the gain %.3f", step, top, (double)gain);
+    CHECK(step <= 64);
+    CHECK(top <= 32767 && top >= 32000);
+    CHECK(gain > 0.62f && gain < 0.63f);
+}
+
+
+/*
  * Whether the app is heard (mg_audio_heard_within): the mixer says of each chunk whether a sample of it is not zero in the
  * output's 16 bits. A voice that plays silence is not heard, one that plays a tone is, and no more a moment after its last
  * buffer. The Java driver's sampler rests by it while an app in the background is silent, and the shell stops its output
@@ -8971,6 +11859,158 @@ static void test_audio_continuity(void)
 }
 
 /*
+ * A track played faster or slower at its own pitch, or higher at its own speed, and one stopped as soon as its last frame is written
+ * (mg_pcm_speed, mg_pcm_stop: AudioTrack's PlaybackParams and stop). What the mixer gives is heard whole: as long as the speed says, the
+ * sine in it as high as the pitch says and as loud as it was written, without a break; the track's head has gone by every frame.
+ */
+enum { SP_HEARD = 5 * MG_AUDIO_RATE };
+static struct {
+    float *heard;
+    volatile i32 frames, quiet;        /* frames of the mix from its first sound on, and how many of the last are silence */
+} g_sp;
+
+static void sp_tap(void *user, const float *mix, int frames)
+{
+    int k, n = g_sp.frames, quiet = g_sp.quiet;
+    (void)user;
+    for (k = 0; k < frames && n < SP_HEARD; k++)
+        if (n || mix[2 * k] != 0.0f) {
+            quiet = mix[2 * k] == 0.0f ? quiet + 1 : 0;
+            g_sp.heard[n++] = mix[2 * k];
+        }
+    mg_atomic_xchg(&g_sp.quiet, quiet);
+    mg_atomic_xchg(&g_sp.frames, n);
+}
+
+/* `tenths` of a second of a 440 Hz sine at `rate`; `own`: AudioTrack.setPlaybackRate's rate; what is heard of it lasts `ms`, at `hz`. Not `before` it plays: a while after. */
+static void speed_case(int rate, int own, int tenths, float speed, float pitch, int ms, double hz, bool before)
+{
+    enum { AT_ONCE = 1 << 14 };
+    const int all = rate / 10 * tenths;
+    i16 *pcm = (i16 *)mg_alloc((size_t)all * 4);
+    int k, written = 0, waited, n, first = -1, last = -1, crossings = 0, lull = 0, longest = 0;
+    float most = 0;
+    double seconds, heard_hz;
+    u64 end;
+    mg_pcm *p = mg_pcm_open(rate, 2, 1, 100);
+    CHECK(p != NULL);
+    if (!p) return;
+    for (k = 0; k < all; k++) pcm[k * 2] = pcm[k * 2 + 1] = (i16)(12000.0 * sin(0.7 + 2.0 * 3.14159265358979323846 * 440.0 * k / rate));
+    memset(g_sp.heard, 0, SP_HEARD * sizeof(float));
+    g_sp.frames = g_sp.quiet = 0;
+    mg_audio_tap(sp_tap, NULL);
+    mg_pcm_buffer(p, rate / 2);
+    if (before) CHECK(mg_pcm_speed(p, own, speed, pitch));
+    mg_pcm_play(p, true);
+    while (written < all) {
+        n = mg_pcm_write(p, pcm + (size_t)written * 2, all - written < AT_ONCE ? all - written : AT_ONCE, true);
+        if (n <= 0) break;
+        written += n;
+        if (!before) {
+            u64 at;
+            for (waited = 0; waited < 500 && mg_pcm_position(p) < (u64)rate / 4; waited++) mg_sleep_ns(2000000ull);
+            at = mg_pcm_position(p);
+            CHECK(mg_pcm_speed(p, own, speed, pitch));
+            ms = (int)((double)at * 1000 / rate + (double)((u64)all - at) * 1000 / own / speed);
+            before = true;
+        }
+    }
+    CHECK_INT(written, all);
+    CHECK(mg_pcm_pending(p) > 0);
+    end = mg_pcm_stop(p);
+    CHECK_INT((int)end, all);
+    for (waited = 0; waited < 800 && (g_sp.quiet < MG_AUDIO_RATE / 5 || mg_pcm_pending(p)); waited++) mg_sleep_ns(10000000ull);
+    mg_audio_tap(NULL, NULL);
+    CHECK_INT(mg_pcm_pending(p), 0);
+    CHECK_INT((int)mg_pcm_position(p), all);
+    mg_pcm_close(p);
+    mg_sleep_ns(30000000ull);
+    for (k = 0; k < g_sp.frames; k++) {
+        const float a = g_sp.heard[k] < 0 ? -g_sp.heard[k] : g_sp.heard[k];
+        if (a > most) most = a;
+        /* (Loud again within a wave's length: a break in the sound is a longer lull.) */
+        if (a > 0.15f) {
+            if (first < 0) first = k;
+            else if (k - last > longest) longest = k - last;
+            last = k;
+        }
+    }
+    for (k = first + 1; first >= 0 && k <= last; k++) crossings += (g_sp.heard[k - 1] < 0) != (g_sp.heard[k] < 0);
+    seconds = first >= 0 ? (double)(last - first) / MG_AUDIO_RATE : 0;
+    heard_hz = seconds > 0 ? crossings / seconds / 2 : 0;
+    lull = longest * 1000 / MG_AUDIO_RATE;
+    say("  %d Hz%s at %.2f, pitch %.2f: %.0f ms heard of %d ms (%d due), %.1f Hz, the loudest %.3f, the longest lull %d ms", rate, own != rate ? " told another rate" : "", (double)speed,
+        (double)pitch, seconds * 1000, tenths * 100, ms, heard_hz, (double)most, lull);
+    /* (A slow voice's last 24 ms are not drawn out.) */
+    CHECK(seconds * 1000 > ms - 40 && seconds * 1000 < ms + 45);
+    CHECK(heard_hz > hz * 0.985 && heard_hz < hz * 1.015);
+    CHECK(most > 0.33f && most < 0.40f);
+    CHECK(lull < 4);
+    free(pcm);
+}
+
+/*
+ * The end of a sound at speeds past those speed_case hears: `frames` of it at `tempo`, given as the mixer gives them, and drawn out to the last. What comes is as long as it
+ * is due; at a tempo of 8 up to 5631 frames came where 704 were due, which is more than there was room for.
+ */
+static void stretch_case(float tempo, int frames, int *worst)
+{
+    enum { AT_ONCE = 441 };
+    static float in[AT_ONCE * 2], mix[AT_ONCE * 2];
+    mg_stretch *t = mg_stretch_new();
+    int given = 0, came = 0, n, k, off;
+    CHECK(t != NULL);
+    if (!t) return;
+    mg_stretch_tempo(t, tempo);
+    for (k = 0; k < AT_ONCE * 2; k++) in[k] = 0.25f;
+    for (;;) {
+        while (given < frames && (n = mg_stretch_wants(t)) > 0) {
+            if (n > AT_ONCE) n = AT_ONCE;
+            if (n > frames - given) n = frames - given;
+            mg_stretch_put(t, in, n, n);
+            given += n;
+        }
+        memset(mix, 0, sizeof(mix));
+        n = mg_stretch_mix(t, mix, AT_ONCE, 1, 1, given >= frames);
+        for (k = 0; k < n * 2; k++)
+            if (mix[k] < 0.2f || mix[k] > 0.3f) *worst = 0x7fffffff;
+        came += n;
+        if (n < AT_ONCE && given >= frames) break;
+        if (came > frames * 12 + 100000) break;
+    }
+    off = came - (int)((double)frames / tempo);
+    if (off < 0) off = -off;
+    if (off > *worst) *worst = off;
+    free(t);
+}
+
+static void test_audio_speed(void)
+{
+    static const float k_tempos[] = { 0.5f, 1.0f, 1.5f, 2.0f, 3.0f, 5.0f, 6.5f, 8.0f };
+    int i, frames, worst;
+    say("a track's speed and pitch, each apart from the other, and its last frames after it is stopped");
+    for (i = 0; i < (int)(sizeof(k_tempos) / sizeof(k_tempos[0])); i++) {
+        worst = 0;
+        for (frames = 1; frames < 40000; frames += 331) stretch_case(k_tempos[i], frames, &worst);
+        say("  ends of every length at a tempo of %.1f: %d frames (%d ms) longer or shorter than due at the most", (double)k_tempos[i], worst, worst * 1000 / MG_AUDIO_RATE);
+        /* (The fade of the last piece, 8 ms; and a slow voice's last milliseconds are not drawn out.) */
+        CHECK(worst <= (k_tempos[i] < 1 ? 1500 : 400));
+    }
+    g_sp.heard = (float *)mg_alloc(SP_HEARD * sizeof(float));
+    speed_case(44100, 44100, 10, 1.0f, 1.0f, 1000, 440, true);
+    speed_case(48000, 48000, 20, 1.5f, 1.0f, 1333, 440, true);
+    speed_case(44100, 44100, 20, 2.0f, 1.0f, 1000, 440, true);
+    speed_case(22050, 22050, 10, 0.5f, 1.0f, 2000, 440, true);
+    speed_case(48000, 48000, 10, 1.0f, 1.5f, 1000, 660, true);
+    speed_case(44100, 44100, 10, 1.25f, 1.25f, 800, 550, true);
+    speed_case(24000, 48000, 10, 1.0f, 1.0f, 500, 880, true);
+    speed_case(48000, 48000, 20, 2.0f, 1.0f, 0, 440, false);
+    speed_case(44100, 44100, 10, 0.75f, 1.0f, 0, 440, false);
+    free(g_sp.heard);
+    g_sp.heard = NULL;
+}
+
+/*
  * libxaac's decoder that could not have all its memory (a 32-bit process short of addresses) is let go of without a call
  * into it: mg_xaac_close told it its input was over, and libxaac wrote through null there (Instagram, 0.1.0.880 and 885).
  * Each of the decoder's allocations fails once in turn; the open says no, or makes a decoder that decodes.
@@ -8993,6 +12033,125 @@ static void test_xaac_short_of_memory(void)
         }
     }
     CHECK(refused >= 3 && made >= 1);
+}
+
+/* A codec host whose decoders are never had (a Windows without one): AAC is libxaac's then (mg_java_media.c, audio_open). */
+static MEGLER_CB bool no_codec_supports(void *user, int kind)
+{
+    (void)user;
+    (void)kind;
+    return true;
+}
+
+static MEGLER_CB void *no_codec_open(void *user, int kind, const megler_codec_format *format)
+{
+    (void)user;
+    (void)kind;
+    (void)format;
+    return NULL;
+}
+
+/*
+ * libxaac's decoder that could not be made again at a flush (memory short): dead, nothing of it kept, and every later call
+ * safe. Until 0.1.0.941 the flush kept `made` from the decoder before, the close told the half-made one its input was over,
+ * and libxaac wrote through null (Facebook on 940: "could not be made again at a flush", then a fault in mg_xaac_close
+ * under mg_mcodec_destroy). Each of the new decoder's allocations fails once in turn; the codec behind MediaCodec says it
+ * has failed (mg_mcodec_failed: the app's MediaCodec goes to its error state) and is destroyed without a fault.
+ */
+static void test_xaac_flush_short_of_memory(void)
+{
+    static const u8 asc[] = { 0x12, 0x10 }; /* AAC LC, 44100 Hz, two channels */
+    static const u8 unit[] = { 0x21, 0x10, 0x04, 0x60, 0x8C, 0x1C }; /* any bytes: a dead decoder must not look at them */
+    const u8 *csd[3] = { asc, NULL, NULL };
+    const size_t csd_size[3] = { sizeof(asc), 0, 0 };
+    megler_codec_host host;
+    mg_mcodec *c;
+    i64 info[3];
+    size_t bytes = 0;
+    int k, dead = 0, again = 0;
+    say("libxaac's decoder made again at a flush, its memory refused at each of its allocations in turn");
+    for (k = 1; k <= 16; k++) {
+        mg_xaac *x = mg_xaac_open(asc, sizeof(asc), NULL);
+        i32 frames = -1;
+        CHECK(x != NULL);
+        if (!x) return;
+        CHECK(!mg_xaac_dead(x));
+        mg_xaac_test_fail_alloc(k);
+        mg_xaac_flush(x);
+        mg_xaac_test_fail_alloc(0);
+        if (mg_xaac_dead(x)) {
+            dead++;
+            CHECK(mg_xaac_decode(x, unit, sizeof(unit), &frames) == NULL && frames == 0);
+            mg_xaac_flush(x);
+            CHECK(mg_xaac_dead(x));
+            CHECK(mg_xaac_decode(x, unit, sizeof(unit), &frames) == NULL && frames == 0);
+        } else {
+            again++;
+        }
+        mg_xaac_close(x);
+    }
+    say("  %d flushes left the decoder dead, %d made it again", dead, again);
+    CHECK(dead >= 3 && again >= 1);
+    {
+        /* And with its memory not refused, a flush makes the decoder again in the memory it had: no block allocated anew. */
+        mg_xaac *x = mg_xaac_open(asc, sizeof(asc), NULL);
+        int before = mg_xaac_test_new_blocks();
+        CHECK(x != NULL);
+        if (x) {
+            mg_xaac_flush(x);
+            mg_xaac_flush(x);
+            CHECK(!mg_xaac_dead(x));
+            CHECK_INT(mg_xaac_test_new_blocks() - before, 0);
+            mg_xaac_close(x);
+        }
+    }
+
+    say("the codec behind MediaCodec whose AAC decoder could not be made again at a flush");
+    memset(&host, 0, sizeof(host));
+    host.supports = no_codec_supports;
+    host.open = no_codec_open;
+    mg_java_media_set_host(&host);
+    c = mg_mcodec_create("audio/mp4a-latm");
+    CHECK(c != NULL);
+    if (c) {
+        CHECK(mg_mcodec_configure(c, 0, 0, 44100, 2, csd, csd_size));
+        CHECK(!mg_mcodec_failed(c));
+        mg_xaac_test_fail_alloc(2);
+        mg_mcodec_flush(c);
+        mg_xaac_test_fail_alloc(0);
+        CHECK(mg_mcodec_failed(c));
+        mg_mcodec_decode(c, unit, sizeof(unit), 0, 0);
+        CHECK(mg_mcodec_next_pcm(c, info, &bytes) == NULL);
+        mg_mcodec_flush(c);
+        CHECK(mg_mcodec_failed(c));
+        mg_mcodec_destroy(c);
+    }
+    mg_java_media_set_host(NULL);
+}
+
+/*
+ * libxaac's decoder with the room its stream needs (xaac/mg_xaac.c, stream_room): AAC whose configuration says two channels
+ * has room for two, 5.1 libxaac's default room for six. The stereo one widened, as for a stream with more channels after
+ * all, holds at least what the 5.1 one does, and goes on: flushed and closed. Widened once, there is nothing to widen.
+ */
+static void test_xaac_room(void)
+{
+    static const u8 stereo[] = { 0x12, 0x10 }, surround[] = { 0x12, 0x30 }; /* AAC LC, 44100 Hz, channelConfiguration 2 and 6 */
+    mg_xaac *a = mg_xaac_open(stereo, sizeof(stereo), NULL), *b = mg_xaac_open(surround, sizeof(surround), NULL);
+    const u32 narrow = mg_xaac_memory_kb(a), wide = mg_xaac_memory_kb(b);
+    say("libxaac's decoder with room for its stream's channels: AAC stereo %u KB, 5.1 %u KB", (unsigned)narrow, (unsigned)wide);
+    CHECK(a != NULL && b != NULL);
+    /* (On 0.1.0.941's ARM: 12797 KB against 20571.) */
+    CHECK(narrow > 0 && narrow + 4096 < wide);
+    CHECK(mg_xaac_test_widen(a));
+    CHECK(a && !mg_xaac_dead(a));
+    say("  the stereo one widened: %u KB", (unsigned)mg_xaac_memory_kb(a));
+    CHECK(mg_xaac_memory_kb(a) >= wide);
+    CHECK(!mg_xaac_test_widen(a));
+    mg_xaac_flush(a);
+    CHECK(a && !mg_xaac_dead(a));
+    mg_xaac_close(a);
+    mg_xaac_close(b);
 }
 
 static void test_input(void)
@@ -9080,9 +12239,52 @@ static MG_HOSTCB void looper_waiter(void *arg)
     close_(b[1]);
 }
 
+/* A Java message loop's look at its native looper: what is ready is called once a turn, one closed and forgotten is let go of, and one without a callback is nobody's. */
+static struct { volatile i32 calls, over; int refused, ready_calls, closed_calls; } G_LOOPER_JAVA;
+static int looper_java_called(int fd, int events, void *data)
+{
+    (void)fd;
+    (void)events;
+    (void)data;
+    mg_atomic_add(&G_LOOPER_JAVA.calls, 1);
+    return 1;
+}
+static MG_HOSTCB void looper_java_main(void *arg)
+{
+    void *(*prepare)(int) = (void *(*)(int))mg_bionic_find("ALooper_prepare");
+    int (*add_fd)(void *, int, int, int, void *, void *) = (int (*)(void *, int, int, int, void *, void *))mg_bionic_find("ALooper_addFd");
+    int (*pipe_)(int *) = (int (*)(int *))mg_bionic_find("pipe");
+    int a[2] = { -1, -1 }, b[2] = { -1, -1 };
+    const bool java_first = arg != NULL;
+    void *looper;
+    if (java_first) mg_looper_java_thread();
+    looper = prepare(1 /* ALOOPER_PREPARE_ALLOW_NON_CALLBACKS */);
+    if (pipe_(a) || pipe_(b)) return;
+    mg_fd_write(a[1], "x", 1);
+    mg_fd_write(b[1], "x", 1);
+    if (java_first) {
+        G_LOOPER_JAVA.refused = add_fd(looper, a[0], 1, 1, NULL, NULL);
+    } else {
+        add_fd(looper, a[0], 1, 1, NULL, NULL);    /* (ready for good: nobody reads it) */
+        mg_looper_java_thread();
+        add_fd(looper, b[0], -2, 1, (void *)(mg_addr)looper_java_called, NULL);
+        mg_looper_poll_thread();
+        mg_looper_poll_thread();
+        G_LOOPER_JAVA.ready_calls = G_LOOPER_JAVA.calls;
+        mg_fd_close(b[0]);
+        mg_looper_poll_thread();
+        mg_looper_poll_thread();
+        G_LOOPER_JAVA.closed_calls = G_LOOPER_JAVA.calls;
+        mg_fd_close(b[1]);
+        b[0] = -1;
+    }
+    mg_atomic_add(&G_LOOPER_JAVA.over, 1);
+}
+
 static void test_looper_wake(void)
 {
     mg_thread *t;
+    int k, i;
     say("ALooper: a descriptor added or removed wakes no poll; ALooper_wake does");
     if (!mg_bionic_find("ALooper_wake") || !mg_bionic_find("pipe")) {
         CHECK(!"the NDK's functions are registered");
@@ -9099,6 +12301,17 @@ static void test_looper_wake(void)
     CHECK_INT(G_LOOPER.waited_fd, 1);
     CHECK_INT(G_LOOPER.removed_poll, -3);
     CHECK_INT(G_LOOPER.woken_poll, -1);       /* ALOOPER_POLL_WAKE */
+    memset(&G_LOOPER_JAVA, 0, sizeof(G_LOOPER_JAVA));
+    for (k = 0; k < 2; k++) {
+        t = mg_thread_start(looper_java_main, k ? &G_LOOPER_JAVA : NULL, 256 * 1024, "test-looper-java");
+        for (i = 0; t && i < 300 && G_LOOPER_JAVA.over <= k; i++) mg_sleep_ns(10000000ull);
+        CHECK_INT(G_LOOPER_JAVA.over, k + 1);  /* (the look comes back whatever is ready) */
+        if (t && G_LOOPER_JAVA.over > k) mg_thread_join(t);
+        else break;
+    }
+    CHECK_INT(G_LOOPER_JAVA.refused, -1);
+    CHECK_INT(G_LOOPER_JAVA.ready_calls, 2);
+    CHECK_INT(G_LOOPER_JAVA.closed_calls, 2);
 }
 
 /*
@@ -9245,6 +12458,30 @@ static void test_thermal(void)
     CHECK_INT(remove(other, thermal_told, &tag), 22);
     release(m);
     release(other);
+}
+
+/*
+ * A thread's tries at a page another made ready (mg_page_try_again): three, then the fault is its own, and three anew; a
+ * page of another's between them starts them again, as does another thread of the slot -- whose number and page never
+ * stand there beside the first's (threads 666285 and 666349, both slot 45, of a dex2oat that ended for it).
+ */
+static void test_page_try_again(void)
+{
+    volatile mg_addr tries[MG_PAGE_TRY_SLOTS];
+    const u32 a = 666285, b = 666349, c = 666350;
+    const mg_addr p = (mg_addr)0x40FAE000, q = (mg_addr)0x40FAF000;
+    int i, k;
+    memset((void *)tries, 0, sizeof(tries));
+    CHECK_INT(a % MG_PAGE_TRY_SLOTS, b % MG_PAGE_TRY_SLOTS);
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < MG_PAGE_TRIES; i++) CHECK(mg_page_try_again(tries, a, p));
+        CHECK(!mg_page_try_again(tries, a, p));
+    }
+    for (i = 0; i < 100; i++) CHECK(mg_page_try_again(tries, a, i & 1 ? p : q));
+    for (i = 0; i < 100; i++) CHECK(mg_page_try_again(tries, i & 1 ? a : b, q));
+    /* (Another slot's thread counts for itself.) */
+    for (i = 0; i < MG_PAGE_TRIES; i++) CHECK(mg_page_try_again(tries, a, p) && mg_page_try_again(tries, c, p));
+    CHECK(!mg_page_try_again(tries, a, p) && !mg_page_try_again(tries, c, p));
 }
 
 #if MG_GUEST_CODE
@@ -9525,6 +12762,123 @@ static void *guest_fn(mg_lib *lib, const char *name)
 #define FN(lib, type, name) MG_GFN(type, guest_fn(lib, name))
 
 /*
+ * Called by guest code on a thread of its own (t_stack_threads) with its stack as pthread_getattr_np says it and a local's
+ * address: the same stack as the host says it (mg_thread_stack_bounds: on Windows the TEB's, what the system goes by) and
+ * as the thread's record says it (what the collectors scan and the census counts), the local within it -- and, where the
+ * threads' stacks' region is (bionic/mg_pthread.c, region_main: 32-bit ARM), one of the region's.
+ */
+static int host_stack_seen(void *lo, size_t size, void *sp)
+{
+    void *blo = NULL, *bhi = NULL;
+    mg_gthread *g = mg_gthread_self();
+    mg_thread_stack_bounds(&blo, &bhi);
+    if (blo != lo || bhi != (void *)((u8 *)lo + size)) return 0;
+    if (g->stack_lo != lo || g->stack_hi != (void *)((u8 *)lo + size)) return 0;
+    if ((u8 *)sp < (u8 *)lo || (u8 *)sp >= (u8 *)lo + size) return 0;
+    if (MG_ARCH_ARM32 && mg_stack_region_size() && (!mg_stack_region_has(lo) || g->region == NULL)) return 0;
+    return 1;
+}
+
+/* The region's stacks back to `stacks` at most: a thread gives its stack back as it leaves it, after a join has returned. */
+static bool stack_region_settled(u32 stacks)
+{
+    mg_stack_region_info r;
+    int i;
+    for (i = 0; i < 500; i++) {
+        if (!mg_stack_region_stats(&r) || r.stacks <= stacks) return true;
+        mg_sleep_ns(10000000ull);
+    }
+    return false;
+}
+
+/*
+ * Guest threads on the threads' stacks' region (bionic/mg_pthread.c, region_main; 32-bit ARM's, where the region is: on
+ * the others the same threads on the host's own stacks, which every check but the region's holds for too). Sixteen
+ * threads of the default stack find it as pthread_getattr_np, the host and the thread's record say it, each a stack of
+ * the region of 1 MB and no two the same; four of 512 KB go 450 KB deep, a kilobyte a frame; pthread_exit 200 frames down
+ * gives the thread's value; a thread of 832 KB that has ended leaves its stack to the next of its size, in its place; and
+ * 20 rounds of 16 threads of 640 KB to 1 MB, with 64 detached ones, all run and give every stack back.
+ */
+/* The stack a native thread that asked for `asked` bytes gets: the cap's where it asked for more and up to 1 MB (mg_pthread.c, stack_capped). */
+static size_t stack_expected(size_t asked)
+{
+    const size_t cap = (size_t)mg_pthread_stack_cap() << 10;
+    return cap && asked > cap && asked <= ((size_t)(1024 + 64) << 10) ? cap : asked;
+}
+
+static void test_stack_region_guest(mg_lib *lib)
+{
+    typedef int (*seen_fn)(void *, size_t, void *);
+    typedef int (*threads_fn)(int, size_t, size_t, int, seen_fn, void **, size_t *);
+    threads_fn threads = (threads_fn)SYM(lib, "t_stack_threads");
+    /* (The region turned on for this test where it can be had -- 32-bit ARM's -- and put back as it was after.) */
+    const u32 region_was = mg_stack_region_size();
+    const bool region = MG_ARCH_ARM32 && (mg_stack_region_set(256), mg_stack_region_size() > 0);
+    const size_t kb = 1024, dflt = stack_expected(1024 * kb), small = stack_expected(832 * kb);
+    mg_stack_region_info before, after;
+    void *los[16], *lo1 = NULL, *lo2 = NULL, *lo3 = NULL;
+    size_t sizes[16], size1 = 0, size2 = 0, size3 = 0;
+    int i, k, distinct = 1, in_region = 0;
+    char capped[300];
+    CHECK(threads != NULL);
+    if (!threads) {
+        mg_stack_region_set(region_was);
+        return;
+    }
+    threads = MG_GFN(threads_fn, threads);
+    memset(&before, 0, sizeof(before));
+    (void)mg_stack_region_stats(&before);
+    /* (Bionic's 1 MB where none was asked; a 32-bit process's cap of it, 384 KB.) */
+    CHECK_INT(threads(16, 0, dflt, 0, host_stack_seen, los, sizes), 0);
+    for (i = 0; i < 16; i++) {
+        for (k = 0; k < i; k++) distinct = distinct && los[k] != los[i];
+        in_region += mg_stack_region_has(los[i]) && sizes[i] == dflt;
+    }
+    CHECK(distinct);
+    if (region) CHECK_INT(in_region, 16);
+    /* (More than 1 MB asked: kept, capped or not.) */
+    CHECK_INT(threads(4, 1280 * kb, 1280 * kb, 450, host_stack_seen, NULL, NULL), 0);
+    CHECK_INT(FN(lib, int (*)(void), "t_stack_exit")(), 42);
+    CHECK(stack_region_settled(before.stacks));
+    CHECK_INT(threads(1, 832 * kb, small, 0, NULL, &lo1, &size1), 0);
+    CHECK(stack_region_settled(before.stacks));
+    CHECK_INT(threads(1, 832 * kb, small, 0, NULL, &lo2, NULL), 0);
+    if (region) CHECK(lo1 && lo2 == lo1 && size1 == small && mg_stack_region_has(lo1));
+    /* A stack of the region had again holds nothing of the thread before it (it is decommitted between them). */
+    {
+        void *two[2] = { NULL, NULL };
+        long dirty = FN(lib, long (*)(size_t, void **), "t_stack_reused")(1280 * kb, two);
+        if (region) {
+            CHECK(two[0] && two[1] == two[0]);
+            CHECK_INT(dirty, 0);
+        } else {
+            CHECK(dirty >= 0);
+        }
+    }
+    /* The cap: 640 KB asked, the cap's given (a 32-bit process); 320 KB asked, 320 KB given. */
+    CHECK_INT(threads(1, 640 * kb, stack_expected(640 * kb), 0, NULL, &lo3, &size2), 0);
+    CHECK_INT(threads(1, 320 * kb, 320 * kb, 0, NULL, &lo3, &size3), 0);
+    if (mg_pthread_stack_cap() && sizeof(void *) == 4) {
+        CHECK(size2 < 640 * kb && size2 >= (size_t)mg_pthread_stack_cap() * kb && size2 <= ((size_t)mg_pthread_stack_cap() + 64) * kb);
+        CHECK(mg_pthread_stack_cap_said(capped, sizeof(capped)) > 0 && strstr(capped, "libt_basic.so") != NULL);
+    }
+    CHECK(size3 >= 320 * kb && size3 < 640 * kb);
+    CHECK_INT(FN(lib, int (*)(int, int), "t_stack_churn")(20, 64), 20 * 16 + 64);
+    CHECK(stack_region_settled(before.stacks));
+    memset(&after, 0, sizeof(after));
+    (void)mg_stack_region_stats(&after);
+    if (region) CHECK(after.given - before.given >= 16 + 4 + 1 + 2 + 2 + 20 * 16 + 64 && after.past == before.past);
+    mg_stack_region_set(region_was);
+    capped[0] = 0;
+    (void)mg_pthread_stack_cap_said(capped, sizeof(capped));
+    say("  threads' stacks %s: 16 of the default (%u KB) as each finds its own, 4 of 1280 KB 450 KB deep, pthread_exit 200 frames "
+        "down, an ended thread's %u KB had by the next in its place, 640 KB asked given %u KB, %u threads started and joined or "
+        "ended (the region: %u stacks given out, %u in %u pieces now, %u MB at the most); %s", region ? "in the region" : "of the host's own",
+        (unsigned)(dflt >> 10), (unsigned)(small >> 10), (unsigned)(size2 >> 10), 20 * 16 + 64, (unsigned)(after.given - before.given),
+        (unsigned)after.stacks, (unsigned)after.pieces, (unsigned)(after.most >> 20), capped[0] ? capped : "no cap");
+}
+
+/*
  * A thread stopped as the collector stops one (mg_thread_suspend: dvm/mg_dvm_gc.c takes the registers it reads for the
  * thread's own, and keeps what they point at) while it keeps coming back from signals: t_gcr_spin (guest/t_basic.c) holds
  * a mark in each register in a loop that changes none of them, and another thread of the library's sends it a signal as
@@ -9682,6 +13036,26 @@ static i64 round_sum_expected(int n)
     return sum;
 }
 
+/* The fork tests' watchdog: 1 once they are done; 2 when it had to end the children they were waiting for. */
+static volatile i32 g_fork_watch;
+/* The guest test libraries' folder, for the program exec's test runs (mg_tests_run). */
+static const char *g_tests_libdir = "";
+
+/* An app at 1.99 GB of the 2 it may use. */
+static MG_HOSTCB u64 fork_limit(void) { return 2048ull << 20; }
+static MG_HOSTCB u64 fork_usage(void) { return 2040ull << 20; }
+
+static MG_HOSTCB void fork_watchdog(void *arg)
+{
+    int pid;
+    u64 end = mg_time_monotonic_ns() + 120000000000ull;
+    (void)arg;
+    while (!g_fork_watch && mg_time_monotonic_ns() < end) mg_futex_wait(&g_fork_watch, 0, 1000000000ull);
+    if (mg_atomic_cas(&g_fork_watch, 0, 2) != 0) return;
+    say("  FAIL the fork tests did not end in 120 s: their children are killed");
+    for (pid = 20000; pid < 20200; pid++) mg_proc_kill(pid, 9);
+}
+
 static void test_library(mg_lib *lib, const char *what, const char *scratch)
 {
     char buf[128], word[16];
@@ -9760,6 +13134,21 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(int, int), "t_threads")(8, 2000), 16000);
     /* (bionic's keys: the top bit set; 0 or the bare index is no key, refused, and touches no key's value) */
     CHECK_INT(FN(lib, int (*)(void), "t_key_flag")(), 0);
+    /* (Each process its own keys, as each of Android's has bionic's table: two of the app's processes -- linker scopes 18 and
+       19 -- take all they are given, 160 each, where the one table of 160 ran out at Firefox's fourth libxul, report #267) */
+    {
+        static int first[200], second[200];
+        int (*fill)(int *, int) = FN(lib, int (*)(int *, int), "t_keys_fill"), (*unfill)(int *, int) = FN(lib, int (*)(int *, int), "t_keys_free");
+        int previous = mg_ld_set_scope(18), n1 = fill(first, 200), n2;
+        mg_ld_set_scope(19);
+        n2 = fill(second, 200);
+        CHECK_INT(n1, 160);
+        CHECK_INT(n2, 160);
+        CHECK_INT(unfill(second, n2 > 0 ? n2 : 0), 160);
+        mg_ld_set_scope(18);
+        CHECK_INT(unfill(first, n1 > 0 ? n1 : 0), 160);
+        mg_ld_set_scope(previous);
+    }
     /* (fdsan, Android 10's: QQ Music's libfd_scan_setter.so calls android_fdsan_set_error_level from dlsym unchecked) */
     CHECK_INT(FN(lib, int (*)(void), "t_fdsan")(), 0);
     CHECK_INT(FN(lib, int (*)(void), "t_initstate")(), 0);
@@ -9778,12 +13167,22 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(int), "t_map_pieces")(4096), 0);
     /* A 300 KB frame written bottom first, on this thread and on a new one. */
     CHECK_INT(FN(lib, int (*)(int), "t_big_frame")(10), 56);
+    /* Threads' stacks as the threads, the host and the collectors find them: on 32-bit ARM the threads' stacks' region's. */
+    test_stack_region_guest(lib);
     /* Signals between threads: a thread stopped and let go twenty times, wherever it was found. */
     CHECK_INT(FN(lib, int (*)(int), "t_signals")(20), 0);
     /* pause: a thread waits in it past a signal it has blocked, until a handler has run on it. */
     CHECK_INT(FN(lib, int (*)(void), "t_pause")(), 0);
     /* tkill and tgkill by a thread's id (Mono's collector stops threads so): the handler runs on the thread named. */
     CHECK_INT(FN(lib, int (*)(void), "t_tkill")(), 0);
+    /* A wait on a condition ends when it is signalled or broadcast: not when another waiter of it is sent a signal, nor
+       after a handler ran on the waiting thread -- such a return waits again (TikTok Lite's libavmdlv2.so waits once, with
+       no predicate, for its task's run to end, and released what the running task read). */
+    {
+        int before = mg_pthread_cond_rewaits();
+        CHECK_INT(FN(lib, int (*)(void), "t_cond_waits_kept")(), 0);
+        CHECK(mg_pthread_cond_rewaits() > before);
+    }
     /* A thread stopped as the collector stops one, 20000 times while signals keep sending it back: its registers its own. */
     test_stop_signalled(lib);
 #if MG_ARCH_X86_64 || (MG_ARCH_X86 && MG_HOST_WINDOWS)
@@ -9833,6 +13232,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(const char *), "t_files")(buf), 1);
     /* mmap(MAP_FIXED) over the library's own image, anonymous and from a file (bionic/mg_libc_mem.c, over_image: issue #35). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_mmap_over_image")(buf), 2);
+    /* And over two of the app's mappings side by side, one range to Linux, as mprotect takes them. */
+    CHECK_INT(FN(lib, int (*)(const char *), "t_mmap_over_two")(buf), 7);
     CHECK_INT(FN(lib, int (*)(void), "t_proc")(), 1);
 #if MG_ARCH_ARM32
     /* AT_HWCAP says SDIV (idiva, idivt) and VFPv4 where the processor has SDIV, and neither where it has not -- a Surface
@@ -9858,10 +13259,29 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_proc_statm")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_pid")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_proc_dir")(), 1);
+    CHECK_INT(FN(lib, int (*)(void), "t_proc_folders")(), 1);
+    CHECK_INT(FN(lib, int (*)(void), "t_progname")(), 3);
     CHECK_INT(FN(lib, int (*)(void), "t_smaps")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_props")(), 28);
     CHECK_INT(FN(lib, int (*)(void), "t_dl")(), 4);
     CHECK_INT(FN(lib, int (*)(void), "t_dl_absent")(), 0);
+    CHECK_INT(FN(lib, int (*)(void), "t_dl_record")(), 0);
+#if MG_ARCH_ARM32
+    /* The kernel's user helpers, by their addresses in words beside the code: the core's own there, but for the word that is
+       data (arm/mg_patch.c, patch_kuser_word). */
+    CHECK_INT(FN(lib, int (*)(void), "t_kuser")(), 0);
+#if MG_HOST_ARM32
+    {
+        static const int own[4] = { MG_STUB_KUSER_BARRIER, MG_STUB_KUSER_CMPXCHG, MG_STUB_KUSER_CMPXCHG64, MG_STUB_KUSER_VERSION };
+        mg_ld_stats st;
+        int i;
+        for (i = 0; i < 4; i++) CHECK(mg_stub(own[i]) && FN(lib, u32 (*)(int), "t_kuser_named")(i) == (u32)(mg_addr)mg_stub(own[i]));
+        CHECK(FN(lib, u32 (*)(int), "t_kuser_named")(4) == 0xffff0fc0u);
+        mg_ld_get_stats(lib, &st);
+        CHECK_INT(st.kuser_words, 9);
+    }
+#endif
+#endif
     CHECK_INT(FN(lib, int (*)(void), "t_loader_dl")(), 5);
 #if MG_ARCH_ARM32
     /* (Thumb's hooks on libc's hookable entries, and a Thumb or ARM udf as an app's trap: 32-bit ARM's alone.) */
@@ -9913,6 +13333,7 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_shm")(), 9);
     CHECK_INT(FN(lib, int (*)(void), "t_ashmem")(), 10);
     CHECK_INT(FN(lib, int (*)(void), "t_shm_views")(), 6);
+    CHECK_INT(FN(lib, int (*)(void), "t_memfd_file")(), 7);
     CHECK_INT(FN(lib, int (*)(void), "t_mremap")(), 5);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_hint")(), 3);
     CHECK_INT(FN(lib, int (*)(void), "t_mmap_refused")(), 5);
@@ -9989,6 +13410,95 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     CHECK_INT(FN(lib, int (*)(void), "t_aaudio")(), 2);
     CHECK_INT(FN(lib, int (*)(void), "t_cpuclock")(), 6);
     CHECK_INT(FN(lib, int (*)(const char *), "t_ffcalls")(buf), 7);
+    /*
+     * The app's processes (bionic/mg_proc.c): a real fork -- the host's copy of this very process (RtlCloneUserProcess on
+     * Windows, fork(2) under qemu) -- its pid and parent, its memory a copy, the waits, a child killed, exit_group by
+     * number, clone(0)'s __WCLONE child, pthread_atfork's order; then what PairIP does as an app starts, a child tracing its
+     * parent with PTRACE_ATTACH, PEEKDATA and POKEDATA, and the same refused when the parent is not dumpable. Once (the first
+     * build of the library); not in a package's Self-test, where a copy of the package's process would be made.
+     */
+    {
+        static bool forked_once;
+        if (g_package_selftest) {
+            say("  (fork is not tried in a package's Self-test)");
+        } else if (!forked_once) {
+            int r;
+            mg_thread *dog;
+            forked_once = true;
+            /* (A child that never ends would hold the suite for good: after 120 s every child is killed, and the waits end.) */
+            g_fork_watch = 0;
+            dog = mg_thread_start(fork_watchdog, NULL, 64 * 1024, "fork watchdog");
+            /* A copy that would not fit into what the app may use is refused with ENOMEM (12), and one that does is made. */
+            CHECK(mg_proc_copy_fits(0, 0, 0, 900ull << 20));
+            CHECK(mg_proc_copy_fits(2048ull << 20, 4096ull << 20, 900ull << 20, 900ull << 20));
+            CHECK(!mg_proc_copy_fits(2048ull << 20, 4096ull << 20, 1100ull << 20, 900ull << 20));
+            CHECK(!mg_proc_copy_fits(1024ull << 20, 4096ull << 20, 600ull << 20, 500ull << 20));
+            CHECK(mg_proc_copy_fits(390ull << 20, 927ull << 20, 400ull << 20, 380ull << 20));
+            CHECK(!mg_proc_copy_fits(390ull << 20, 927ull << 20, 500ull << 20, 480ull << 20));
+            mg_mem_set_probe(fork_limit, fork_usage);
+            r = FN(lib, int (*)(void), "t_fork_refused")();
+            mg_mem_set_probe(NULL, NULL);
+            say("  a fork the app's memory has no room for: errno %d", r);
+            CHECK_INT(r, 12);
+            r = FN(lib, int (*)(void), "t_fork")();
+            say("  fork, the waits, kill, exit_group, clone(0), pthread_atfork: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_ptrace")();
+            say("  a child that traces its parent (PairIP's way): %d", r);
+            CHECK_INT(r, 0);
+            {
+                int had[2] = { 0, 0 };
+                r = FN(lib, int (*)(int *), "t_fork_ptrace_signals")(had);
+                say("  a child that attaches to its parent twelve times, each with two signals on their way to it: %d; the parent had "
+                    "them %d and %d times", r, had[0], had[1]);
+                CHECK_INT(r, 0);
+            }
+            r = FN(lib, int (*)(void), "t_fork_stop")();
+            say("  a child stopped and gone on (SIGSTOP, SIGCONT), its memory read with process_vm_readv: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_traceme")();
+            say("  a child traced by its parent (PTRACE_TRACEME) stopped by its own signal, its siginfo and registers: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_pipe")();
+            say("  pipes made before the fork are the child's too, both ways, their end at the child's: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_eventfd")();
+            say("  an eventfd made before the fork is one counter for both, and polls wake for the other's writes: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(void), "t_fork_killpg")();
+            say("  signals to a process group: kill(0), killpg of a child's own group, ESRCH for none: %d", r);
+            CHECK_INT(r, 0);
+            /* exec: the test program copied into the scratch folder, which the guest knows as /scratch. */
+            {
+                char *from = mg_sprintf("%s/libt_exec.so", g_tests_libdir), *to = mg_sprintf("%s/t_exec", scratch);
+                size_t n = 0;
+                u8 *bytes = mg_file_read_all(from, &n);
+                CHECK(bytes && mg_file_write_all(to, bytes, n));
+                free(bytes);
+                free(from);
+                free(to);
+                r = FN(lib, int (*)(const char *), "t_fork_exec")("/scratch/t_exec");
+                say("  exec in a fork's child of a program of the app's (its argv, environment, descriptors), ENOENT, ENOEXEC, posix_spawn: %d", r);
+                CHECK_INT(r, 0);
+            }
+            r = FN(lib, int (*)(void), "t_popen")();
+            say("  popen and pclose with no shell to run, as bionic's: %d", r);
+            CHECK_INT(r, 0);
+            r = FN(lib, int (*)(int), "t_fork_mend")(0);
+            say("  a child that mends its parent's fault (SIGILL stop, its pc moved with the register sets): %d", r);
+            CHECK_INT(r, 0);
+            {
+                int k;
+                for (k = 0, r = 0; k < 6 && !r; k++) r = FN(lib, int (*)(int), "t_fork_mend")(1);
+                say("  the same with another signal sent as it goes to its fault, %d times: %d", k, r);
+                CHECK_INT(r, 0);
+            }
+            mg_atomic_cas(&g_fork_watch, 0, 1);
+            mg_futex_wake(&g_fork_watch, true);
+            if (dog) mg_thread_join(dog);
+            CHECK_INT(g_fork_watch, 1);
+        }
+    }
     /* Go's runtime, as a library: its init function finds the auxiliary vector past envp, and its calls by number go. */
     CHECK_INT(FN(lib, int (*)(void), "t_init_auxv")(), 1);
     CHECK_INT(FN(lib, int (*)(void), "t_vdso")(), 0);
@@ -10184,6 +13694,18 @@ static void test_guest_kinds(const char *libdir)
 }
 
 #if !MG_ARCH_X86
+#if MG_ARCH_ARM32
+/* Go's clock with no vDSO and with one (t_go_arm_getpid stands for its function), and a call made again and again. */
+static void go_clock(mg_lib *go)
+{
+    long (*pid)(void) = FN(go, long (*)(void), "t_go_arm_getpid");
+    CHECK_INT(FN(go, long (*)(void *), "t_go_arm_clock")(NULL), pid() + 1000);
+    CHECK_INT(FN(go, long (*)(void *), "t_go_arm_clock")((void *)pid), pid() + 1000);
+    CHECK_INT(FN(go, long (*)(long), "t_go_arm_retry")(3), pid());
+    CHECK_INT(FN(go, long (*)(long), "t_go_arm_retry")(0), 0);
+}
+#endif
+
 /*
  * A goroutine's stack in Go's heap, given back with madvise and run on again (core/tests/guest/t_go.c: a library of Go's
  * by its build ID note). Given back as Go's runtime gives its heap's pages back, by number from its own code: committed
@@ -10206,9 +13728,10 @@ static void test_go_stack(void)
     CHECK(mg_ld_lib_is_go(go));
     mg_ld_get_stats(go, &st);
 #if MG_ARCH_ARM32
-    /* Its Thumb svc a trap; its four ARM ones, Go's runtime's way, led out to the core (arm/mg_patch.c). */
-    CHECK_INT(st.svc_sites, 5);
-    CHECK_INT(st.svc_led_out, 4);
+    /* Its Thumb svc a trap; its six ARM ones, Go's runtime's way, led out to the core (arm/mg_patch.c). */
+    CHECK_INT(st.svc_sites, 7);
+    CHECK_INT(st.svc_led_out, 6);
+    go_clock(go);
     {
         /*
          * Made so, on the thread's own stack and on a goroutine's of two kilobytes with no memory below it, here and on four
@@ -10289,8 +13812,11 @@ static void test_go_stack(void)
  * its three reads of the thread pointer 43 MB in, which were left as they were, and the app ended writing to address 8 as
  * Go's runtime started (issue #42). The far form (arm/mg_patch.c) without a library of 64 MB: libt_go.so again, as
  * libt_go_far.so, with no island taken to be in reach. Its two ARM reads -- one followed by an add, one by a load of a
- * literal -- read the guest's thread pointer; of its four ARM system calls the two followed by an instruction that can
- * be moved are led out so (getpid's, whose result is the layer's), the two followed by a push or a pop of several are traps.
+ * literal -- read the guest's thread pointer. Of its six ARM system calls two are led out with the instruction after them,
+ * two that a push or a pop of several follows with the one before, and Go's clock (t_go_arm_clock) with the one before
+ * too, for a branch goes to the instruction after it: from where the vDSO's function was called, and it ran the jump's
+ * address as an instruction there, which ended Haven (report #361). The sixth (t_go_arm_retry), with a branch to it and one
+ * to the instruction after it, is a trap.
  */
 static void test_go_far(void)
 {
@@ -10303,15 +13829,18 @@ static void test_go_far(void)
     CHECK(go && mg_ld_init(go));
     if (!go) return;
     mg_ld_get_stats(go, &st);
-    CHECK_INT(st.far_sites, 4);
+    CHECK_INT(st.far_sites, 7);
     CHECK_INT(st.tp_reads, 2);
     CHECK_INT(st.tp_reads_failed, 0);
-    CHECK_INT(st.svc_sites, 5);
-    CHECK_INT(st.svc_led_out, 2);
+    CHECK_INT(st.svc_sites, 7);
+    CHECK_INT(st.svc_led_out, 5);
     CHECK(FN(go, mg_addr (*)(mg_addr), "t_go_arm_tp_add")(8) == (mg_addr)mg_guest_tp_get() + 8);
     CHECK(FN(go, mg_addr (*)(void), "t_go_arm_tp_lit")() == (mg_addr)mg_guest_tp_get() + 12);
     CHECK_INT(FN(go, long (*)(void), "t_go_arm_getpid")(), FN(go, long (*)(long, long, long, long), "t_go_syscall3")(20, 0, 0, 0));
     CHECK(FN(go, long (*)(void), "t_go_arm_getpid")() > 0);
+    go_clock(go);
+    /* (Registers, flags and arguments through both forms, on goroutines' stacks and on threads: as in libt_go.so.) */
+    CHECK_INT(FN(go, long (*)(void), "t_go_arm_svc")(), 0);
 }
 
 /*
@@ -11312,6 +14841,37 @@ static MG_HOSTCB void text_race(void *arg)
 }
 
 /*
+ * Threads whose faults at such pages the loader counts in one place (ld/mg_ld_text.c's retries: by the thread's number
+ * modulo 64): the first says which, the others of it stay, whoever else is made ends at once. Each runs the copy of the
+ * round with the others, page after page from its first touch.
+ */
+enum { SLOT_RACERS = 6, SLOT_ROUNDS = 100 };
+typedef struct slot_race {
+    mg_lib *volatile lib;
+    volatile i32 slot, in, made, round, done, bad;
+} slot_race;
+
+static MG_HOSTCB void slot_racer(void *arg)
+{
+    slot_race *r = (slot_race *)arg;
+    const i32 slot = (i32)(mg_thread_self_id() & 63);
+    i32 round = 0;
+    bool stays;
+    mg_atomic_cas(&r->slot, -1, slot);
+    stays = r->slot == slot;
+    if (stays) mg_atomic_add(&r->in, 1);
+    mg_atomic_add(&r->made, 1);
+    while (stays) {
+        while (mg_atomic_add(&r->round, 0) == round) mg_thread_yield();
+        round = mg_atomic_add(&r->round, 0);
+        if (round < 0) break;
+        if (FN(r->lib, int (*)(int), "tx_walk")(round) != text_walk_expected(round)) mg_atomic_add(&r->bad, 1);
+        if (FN(r->lib, unsigned (*)(void), "tx_table_sum")() != text_table_expected()) mg_atomic_add(&r->bad, 1);
+        mg_atomic_add(&r->done, 1);
+    }
+}
+
+/*
  * A library's code shared between its copies in two scopes (ld/mg_ld_text.c): the first copy makes a text of its code and
  * read-only data, filled as touched where the host allows it (not x86_64 Windows: the red zone); the second, loaded before
  * the first has run, maps the text's views, its own committed memory only what is not in them, and runs first (calls
@@ -11319,8 +14879,11 @@ static MG_HOSTCB void text_race(void *arg)
  * first copy's), filling the pages at its own addresses; the first runs on what it filled; each copy's end gives back its
  * views, and the text goes with the last. Then a third copy, of a text of its own again, run by eight threads at once from
  * its first touch.
+ *
+ * `from_file`: the library lies in its APK as zipalign leaves one, and its text is views of the APK itself ("straight from the
+ * file"), each copy's own only the pages the patch writes into; else it lies off a page's edge there, and its text is a section's.
  */
-static void test_shared_text(const char *libdir, const char *scratch)
+static void shared_text(const char *libdir, const char *scratch, bool from_file)
 {
     static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
     char *apk = mg_sprintf("%s/text.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
@@ -11338,7 +14901,7 @@ static void test_shared_text(const char *libdir, const char *scratch)
     u64 commit[3][2] = { { 0, 0 }, { 0, 0 }, { 0, 0 } };
     bool charged = mg_mem_commit_charge(&commit[0][0], &commit[0][1]);
     mg_ld_text_totals(&bytes0, &filled0, &shared0);
-    say("guest library: libt_text.so's code shared by its copies in two scopes");
+    say("guest library: libt_text.so's code shared by its copies in two scopes%s", from_file ? ", views of its APK" : "");
     if (!mg_section_code_views()) {
         /* (iOS: a view of vm_map's copy is the section as it was when made, and a text is filled after its views are.) */
         say("  (not here: the host has no copy-on-write views of a section that show what is written to it later)");
@@ -11355,14 +14918,20 @@ static void test_shared_text(const char *libdir, const char *scratch)
     }
     data[0] = file;
     sizes[0] = (u32)size;
-    CHECK(stored_apk(apk, names, data, sizes, 1));
+    CHECK(from_file ? aligned_apk(apk, names[0], file, (u32)size, 3) : stored_apk(apk, names, data, sizes, 1));
+    if (from_file && !file_runs(apk)) {
+        say("  (not here: the host shows no file so that it may be run)");
+        goto out;
+    }
     CHECK(mg_ld_add_service_apk(apk, 60) && mg_ld_add_service_apk(apk, 61));
     previous = mg_ld_set_scope(60);
     a = mg_ld_load("libt_text.so");
     mg_ld_set_scope(previous);
     CHECK(a && mg_ld_init(a));
     if (!a) goto out;
-    CHECK(mg_ld_text_info_of(a, &ia) && !ia.shared && ia.users == 1 && ia.first_scope == 60 && ia.demand == demand);
+    /* (Views of the APK have nothing to be filled as touched: the patched pages are made as each copy is mapped.) */
+    CHECK(mg_ld_text_info_of(a, &ia) && !ia.shared && ia.users == 1 && ia.first_scope == 60 && ia.demand == (demand && !from_file));
+    CHECK(from_file ? ia.shown == ia.bytes && ia.edited && ia.edited < ia.bytes / 8 && ia.filled == ia.edited : !ia.shown);
     /* Loaded and its constructors run: of its pages only what relocation and the symbol tables touched is filled. */
     loaded = ia.filled;
     CHECK(!demand || loaded < ia.bytes / 4);
@@ -11388,6 +14957,8 @@ static void test_shared_text(const char *libdir, const char *scratch)
             (int)((i64)(commit[2][0] - commit[1][0]) / 1024), (int)((i64)(commit[2][1] - commit[1][1]) / 1024));
         CHECK((i64)(commit[2][0] - commit[1][0]) < (i64)(ib.bytes / 4));
         CHECK(commit[1][1] == (u64)-1 || (i64)(commit[2][1] - commit[1][1]) < (i64)(ib.bytes / 4));
+        /* (Views of the APK are charged to nobody.) */
+        CHECK(!from_file || commit[1][1] == (u64)-1 || (i64)(commit[1][1] - commit[0][1]) < (i64)(ib.bytes / 4));
     }
     /* The second copy's code is views of the first's text: as much address space as views, none of it its own memory. */
     say("  the text %u KB, the second copy's own %u KB of it; views %u KB more, the copy's private memory %u KB", (unsigned)(ib.bytes >> 10),
@@ -11402,7 +14973,7 @@ static void test_shared_text(const char *libdir, const char *scratch)
      * listed before its base was known), and Edge's renderer ended at its first touch of a page the browser had not filled
      * (0.1.0.819). And what the report says of a page of it.
      */
-    if (demand) {
+    if (demand && !from_file) {
         char why[600];
         const u8 *at = (const u8 *)FN(b, void *(*)(void), "tx_ctr");
         CHECK(mg_ld_text_explain((mg_addr)at, (mg_addr)at, false, true, why, sizeof(why)) > 0);
@@ -11414,10 +14985,18 @@ static void test_shared_text(const char *libdir, const char *scratch)
     CHECK_INT(text_calls(b), 0);
     CHECK(mg_ld_text_info_of(b, &ib));
     say("  the second copy run first: %u KB of the text filled once loaded, %u KB once it ran", (unsigned)(loaded >> 10), (unsigned)(ib.filled >> 10));
-    CHECK(!demand || ib.filled >= loaded + 96 * MG_PAGE);
-    /* The first runs on what the second filled: nothing more read. */
+    CHECK(from_file ? ib.filled == 2 * ib.edited : !demand || ib.filled >= loaded + 96 * MG_PAGE);
+    /* The first runs on what the second filled: nothing more read. (Of the APK's views each has the patched pages of its own.) */
     CHECK_INT(text_calls(a), 0);
     CHECK(mg_ld_text_info_of(a, &ia) && ia.filled == ib.filled);
+    /* And every page of both is the file's with the patch in it. */
+    {
+        int seen = 0, wrong = mg_ld_text_test_differs(a, &seen), seen_b = 0, wrong_b = mg_ld_text_test_differs(b, &seen_b);
+        say("  every page of the two compared with the library's file and its patch: %d and %d, %d and %d differ", seen, seen_b, wrong, wrong_b);
+        CHECK_INT(wrong, 0);
+        CHECK_INT(wrong_b, 0);
+        CHECK(seen >= 100 && seen_b == seen);
+    }
     /*
      * The second copy's end: its views and reservations given back, the text kept for the first. (Its views to the kilobyte:
      * the text's writable view that fills go through is a granule, or less at the span's end, wherever the last fill was.)
@@ -11426,7 +15005,7 @@ static void test_shared_text(const char *libdir, const char *scratch)
     n = mg_ld_unload_scope(61, libs, 8);
     CHECK_INT(n, 1);
     mg_ld_release_unloaded(libs, n);
-    CHECK_INT((int)(views1 - mg_views_kb()), (int)((ib.bytes - ib.own) >> 10));
+    CHECK_INT((int)(views1 - mg_views_kb()), (int)((ib.bytes - (ib.own - ib.edited)) >> 10));      /* (its patched pages are in views too) */
     CHECK(mg_ld_text_info_of(a, &ia) && ia.users == 1);
     CHECK_INT(text_calls(a), 0);
 unload:
@@ -11481,10 +15060,54 @@ unload:
         CHECK(bytes == bytes0 && filled == filled0);
     }
     /*
+     * And six threads the loader counts the retries of in one place, over copy after copy, each run by them at once from its
+     * first touch: a dex2oat's threads 666285 and 666349 were such two, and the second's first try again at a page the first
+     * had just been at was taken for its second, by the page the first wrote beside the second's number: the compile ended
+     * at a read of its own code (one of some 500, under qemu; a host that says a page's access, as Windows does, counts none).
+     */
+    if (demand) {
+        slot_race r;
+        mg_thread *stay[SLOT_RACERS + 1];
+        int made = 0, in = 0, i, rounds = 0;
+        memset(&r, 0, sizeof(r));
+        r.slot = -1;
+        while (in < SLOT_RACERS && made < 4096) {
+            mg_thread *th = mg_thread_start(slot_racer, &r, 256u * 1024u, "slot-racer");
+            if (!th) break;
+            made++;
+            while (mg_atomic_add(&r.made, 0) < made) mg_thread_yield();
+            if (mg_atomic_add(&r.in, 0) > in) stay[in++] = th;
+            else mg_thread_join(th);
+        }
+        CHECK_INT(in, SLOT_RACERS);
+        for (i = 1; i <= SLOT_ROUNDS; i++) {
+            if (!mg_ld_add_service_apk(apk, 64)) break;
+            previous = mg_ld_set_scope(64);
+            r.lib = mg_ld_load("libt_text.so");
+            mg_ld_set_scope(previous);
+            if (!r.lib || !mg_ld_init(r.lib)) break;
+            mg_atomic_xchg(&r.done, 0);
+            mg_atomic_xchg(&r.round, i);
+            while (mg_atomic_add(&r.done, 0) < in) mg_thread_yield();
+            rounds++;
+            n = mg_ld_unload_scope(64, libs, 8);
+            if (n != 1) break;
+            mg_ld_release_unloaded(libs, n);
+        }
+        mg_atomic_xchg(&r.round, -1);
+        for (i = 0; i < in; i++) mg_thread_join(stay[i]);
+        say("  %d copies, each run by %d threads of one slot (of %d made) at once from its first touch: %d wrong results", rounds, in, made, (int)r.bad);
+        CHECK_INT(rounds, SLOT_ROUNDS);
+        CHECK_INT(r.bad, 0);
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        CHECK(bytes == bytes0 && filled == filled0);
+    }
+    /*
      * A library that is a file of the app's, loaded by its path (System.load, as Facebook's SoLoader loads libcoldstart.so,
      * 35 MB, from lib-compressed): read where it is, not into a buffer of its size, and its code filled as touched from the
      * file, not a private copy of all of it (0.1.0.877) -- even once the file is deleted, as SoLoader may delete what it
-     * unpacked: the loader's handle keeps it.
+     * unpacked: the loader's handle keeps it. (A file begins on a page's edge: views of it, or, told not to, a section.)
      */
     {
         char *dir = mg_sprintf("%s/by-path", scratch), *own = mg_sprintf("%s/by-path/libt_text.so", scratch);
@@ -11499,8 +15122,9 @@ unload:
         /* (Where nothing is filled as touched, x86_64 Windows, a private copy as before: no text.) */
         memset(&ia, 0, sizeof(ia));
         memset(&ib, 0, sizeof(ib));
-        CHECK(!c || mg_ld_text_info_of(c, &ia) == demand);
-        CHECK(!demand || (!ia.shared && ia.users == 1 && ia.demand));
+        CHECK(!c || mg_ld_text_info_of(c, &ia) == (demand || from_file));
+        CHECK(!demand || (!ia.shared && ia.users == 1 && ia.demand == !from_file));
+        CHECK(!!ia.shown == from_file);
         if (c) {
             say("  a copy loaded by its path: %u KB of its text filled once loaded, its private memory %u KB", (unsigned)(ia.filled >> 10),
                 (unsigned)((mg_ld_image_bytes() - images1) >> 10));
@@ -11509,7 +15133,7 @@ unload:
             CHECK_INT(text_calls(c), 0);
             CHECK(!demand || mg_ld_text_info_of(c, &ib));
             say("  and %u KB once it ran, its file deleted meanwhile", (unsigned)(ib.filled >> 10));
-            CHECK(!demand || ib.filled >= ia.filled + 96 * MG_PAGE);
+            CHECK(!demand || (from_file ? ib.filled == ib.edited : ib.filled >= ia.filled + 96 * MG_PAGE));
             n = mg_ld_unload_scope(63, libs, 8);
             CHECK_INT(n, 1);
             mg_ld_release_unloaded(libs, n);
@@ -11526,6 +15150,450 @@ out:
     mg_path_remove(apk, NULL);
     free(file);
     free(apk);
+    free(path);
+}
+
+static void test_shared_text(const char *libdir, const char *scratch)
+{
+    int k;
+    for (k = 0; k < 2; k++) {
+        mg_ld_text_test_straight(k);
+        shared_text(libdir, scratch, k == 1);
+    }
+    mg_ld_text_test_straight(-1);
+}
+
+#if MG_ARCH_ARM32
+static MG_HOSTCB void record_file(const char *name, bool is_dir, void *user)
+{
+    char **last = (char **)user;
+    if (is_dir) return;
+    free(*last);
+    *last = mg_strdup(name);
+}
+
+/* libt_text.so loaded in `scope` from its APK, its code run: the library, what is said of its text in *info; NULL where it could not be. */
+static mg_lib *text_in(int scope, const char *apk, mg_ld_text_info *info)
+{
+    int previous;
+    mg_lib *lib;
+    memset(info, 0, sizeof(*info));
+    if (!mg_ld_add_service_apk(apk, scope)) return NULL;
+    previous = mg_ld_set_scope(scope);
+    lib = mg_ld_load("libt_text.so");
+    mg_ld_set_scope(previous);
+    if (!lib || !mg_ld_init(lib) || !mg_ld_text_info_of(lib, info)) return NULL;
+    CHECK_INT(text_calls(lib), 0);
+    return lib;
+}
+
+static void text_out(int scope)
+{
+    mg_lib *libs[8];
+    int n = mg_ld_unload_scope(scope, libs, 8);
+    CHECK_INT(n, 1);
+    mg_ld_release_unloaded(libs, n);
+}
+
+/*
+ * What a library's patch found, kept for the app's next start (ld/mg_ld_text.c, "a text's record on disk"): the first load patches it
+ * and leaves its record; loaded again once it is gone, as the next start does, at other addresses, it is made of the record --
+ * nothing counted, nothing patched -- and runs the same, its thread-pointer reads, system call and PLT with it, as does
+ * another scope's copy beside it; patched anew all the same, it is found to be what the record says. A record with a byte
+ * wrong, or cut short, is not taken and is made again; and so for a library that is a file of its own, by its size and
+ * times: written anew, its record is made anew. (Tens of kilobytes: libt_text.so is smaller than what a record is kept of otherwise.)
+ * `from_file`: its text views of the APK, where it lies as zipalign leaves it; else a section's.
+ */
+static void text_records(const char *libdir, const char *scratch, bool from_file)
+{
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+    char *apk = mg_sprintf("%s/records.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/ld-cache%s", scratch, from_file ? "-file" : ""),
+         *last = NULL, *record;
+    size_t size = 0, n = 0;
+    u8 *file = mg_file_read_all(path, &size), *b;
+    const u8 *data[1];
+    u32 sizes[1], views0 = mg_views_kb();
+    u64 bytes0 = 0, filled0 = 0, shared0 = 0, bytes, filled, shared;
+    mg_ld_text_info info, other;
+    mg_lib *lib, *second;
+    u8 *hold = NULL, *at;
+    int agreed0 = 0, differed0 = 0, agreed = 0, differed = 0, k;
+    say("guest library: libt_text.so's patch kept on disk for the next start%s", from_file ? ", its code views of its APK" : "");
+    mg_ld_text_test_records_counted(&agreed0, &differed0);
+    if (!mg_section_code_views() || !file) {
+        say("  (left out: no views of a section run code here, or no libt_text.so)");
+        goto out;
+    }
+    mg_ld_text_totals(&bytes0, &filled0, &shared0);
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(from_file ? aligned_apk(apk, names[0], file, (u32)size, 7) : stored_apk(apk, names, data, sizes, 1));
+    mg_ld_set_record_dir(dir);
+    mg_ld_text_test_record_from(1);
+    lib = text_in(70, apk, &info);
+    CHECK(lib && !info.recorded && !info.shared && info.demand == !from_file);
+    CHECK(from_file ? info.shown == info.bytes : !info.shown);
+    if (!lib) goto out;
+    at = lib->base;
+    text_out(70);
+    mg_path_list(dir, record_file, &last, NULL);
+    CHECK(last && strstr(last, "libt_text.so.text"));
+    if (!last) goto out;
+    record = mg_sprintf("%s/%s", dir, last);
+    b = mg_file_read_all(record, &n);
+    say("  its record: %s, %u bytes", last, (unsigned)n);
+    CHECK(b && n > 200 && n < 65536);
+    /* (Where the first was, something else: the words of its own addresses are another's now.) */
+    hold = (u8 *)mg_mem_reserve_at((u8 *)MG_ALIGN_DOWN((mg_addr)at, (mg_addr)65536), 65536);
+    lib = text_in(71, apk, &info);
+    CHECK(lib && info.recorded && !info.shared && info.users == 1 && info.demand == !from_file);
+    CHECK(lib && (!hold || lib->base != at));
+    CHECK(from_file ? info.shown == info.bytes : !info.shown);
+    if (lib) {
+        int seen = 0;
+        CHECK_INT(mg_ld_text_test_differs(lib, &seen), 0);
+        CHECK(seen > 100);
+    }
+    second = text_in(72, apk, &other);
+    CHECK(second && other.shared && other.users == 2);
+    if (second) text_out(72);
+    if (lib) {
+        CHECK_INT(text_calls(lib), 0);
+        text_out(71);
+    }
+    if (hold) mg_mem_release(hold, 65536);
+    /* Patched anew, and compared. */
+    mg_ld_text_test_records_checked(true);
+    lib = text_in(73, apk, &info);
+    CHECK(lib && !info.recorded);
+    if (lib) text_out(73);
+    mg_ld_text_test_records_checked(false);
+    mg_ld_text_test_records_counted(&agreed, &differed);
+    CHECK_INT(agreed - agreed0, 1);
+    CHECK_INT(differed - differed0, 0);
+    /* Loaded where the app says (android_dlopen_ext), its code a private copy: nothing is kept of the text its record could make. */
+    {
+        enum { RANGE = 1 << 20 };
+        u8 *range = (u8 *)mg_mem_reserve(RANGE);
+        char why[200] = "";
+        int previous;
+        CHECK(range && mg_mem_commit(range, RANGE, MG_PROT_RW) && mg_mem_protect(range, RANGE, MG_PROT_NONE));
+        CHECK(!mg_ld_scope_open(83) && mg_ld_add_service_apk(apk, 83) && mg_ld_scope_open(83));
+        previous = mg_ld_set_scope(83);
+        lib = range ? mg_ld_load_placed("libt_text.so", range, RANGE, false, false, why, sizeof(why)) : NULL;
+        mg_ld_set_scope(previous);
+        CHECK(lib && lib->placed && !lib->text && mg_ld_init(lib));
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        CHECK(bytes == bytes0 && filled == filled0);
+        if (lib) {
+            CHECK_INT(text_calls(lib), 0);
+            text_out(83);
+        }
+        CHECK(!mg_ld_scope_open(83));
+        if (range) mg_mem_release(range, RANGE);
+    }
+    /* A record of an earlier Megler's: the library is looked through for this one out of the app's sight (mg_ld_records_ahead), and the app's next load takes the record. */
+    {
+        char *before = mg_sprintf("%s/00000001%s", dir, last + 8), *path_of;
+        const char *named = NULL;
+        bool keyed = false;
+        const u64 images = mg_ld_image_bytes();
+        mg_stat st;
+        int previous;
+        CHECK(mg_path_rename(record, before, NULL));
+        mg_ld_records_note_before();
+        CHECK(mg_ld_record_before(0, &named, &keyed) && !strcmp(named, "libt_text.so") && keyed && !mg_ld_record_before(1, &named, &keyed));
+        CHECK(mg_ld_add_service_apk(apk, 84));
+        previous = mg_ld_set_scope(84);
+        CHECK_INT(mg_ld_records_ahead(), 1);
+        CHECK_INT(mg_ld_scope(), 84);
+        CHECK_INT(mg_ld_records_ahead(), 0);            /* (There now.) */
+        mg_ld_set_scope(previous);
+        CHECK(mg_path_stat(record, &st, NULL) && st.size == n);
+        CHECK(mg_ld_image_bytes() == images);
+        mg_ld_text_totals(&bytes, &filled, &shared);
+        CHECK(bytes == bytes0 && filled == filled0);
+        path_of = mg_sprintf("%s/00000001-file-libother.so.text", dir);
+        CHECK(mg_file_write_all(path_of, "x", 1));
+        mg_ld_records_note_before();
+        CHECK(mg_ld_record_before(1, &named, &keyed) && !mg_ld_record_before(2, &named, &keyed));
+        CHECK_INT(mg_ld_records_ahead(), 0);
+        mg_path_remove(path_of, NULL);
+        mg_path_remove(before, NULL);
+        mg_ld_records_note_before();
+        CHECK(!mg_ld_record_before(0, &named, &keyed));
+        free(path_of);
+        free(before);
+        lib = text_in(85, apk, &info);
+        CHECK(lib && info.recorded);
+        if (lib) text_out(85);
+    }
+    /* A byte of it wrong, then half of it gone: patched, and its record there again. */
+    for (k = 0; b && k < 2; k++) {
+        if (!k) b[n / 2] ^= 0x40;
+        CHECK(mg_file_write_all(record, b, k ? n / 2 : n));
+        if (!k) b[n / 2] ^= 0x40;
+        lib = text_in(74 + 2 * k, apk, &info);
+        CHECK(lib && !info.recorded);
+        if (lib) text_out(74 + 2 * k);
+        lib = text_in(75 + 2 * k, apk, &info);
+        CHECK(lib && info.recorded);
+        if (lib) text_out(75 + 2 * k);
+    }
+    /* The app's end on a fault: the records go where this start took one, and stay where it took none. */
+    for (k = 0; k < 2; k++) {
+        size_t left = 0;
+        u8 *is;
+        mg_ld_records_doubted();
+        is = mg_file_read_all(record, &left);
+        CHECK(k ? is && left == n : !is);
+        free(is);
+        lib = text_in(78 + k, apk, &info);
+        CHECK(lib && info.recorded == (k == 1));
+        if (lib) text_out(78 + k);
+    }
+    /* A file of its own: taken while it is the same file, not once it is written anew. */
+    {
+        char *own = mg_sprintf("%s/libt_text.so", scratch);
+        for (k = 0; k < 3; k++) {
+            int previous;
+            mg_lib *libs[8];
+            if (k != 1) {
+                mg_sleep_ns(20000000);
+                CHECK(mg_file_write_all(own, file, size));
+            }
+            previous = mg_ld_set_scope(80 + k);
+            lib = mg_ld_load_file_at(own, "/data/data/megler.test/lib-compressed/libt_text.so");
+            mg_ld_set_scope(previous);
+            memset(&info, 0, sizeof(info));
+            CHECK(lib && mg_ld_init(lib) && mg_ld_text_info_of(lib, &info) && info.recorded == (k == 1));
+            CHECK(!!info.shown == from_file);
+            if (lib) CHECK_INT(text_calls(lib), 0);
+            if (lib) {
+                int gone = mg_ld_unload_scope(80 + k, libs, 8);
+                CHECK_INT(gone, 1);
+                mg_ld_release_unloaded(libs, gone);
+            }
+        }
+        mg_path_remove(own, NULL);
+        free(own);
+    }
+    CHECK_INT((int)mg_views_kb(), (int)views0);
+    mg_ld_text_totals(&bytes, &filled, &shared);
+    CHECK(bytes == bytes0 && filled == filled0 && shared == shared0);
+    free(b);
+    free(record);
+out:
+    mg_ld_set_record_dir(NULL);
+    mg_ld_text_test_record_from(0);
+    mg_path_remove(apk, NULL);
+    free(last);
+    free(file);
+    free(apk);
+    free(path);
+    free(dir);
+}
+
+static void test_text_records(const char *libdir, const char *scratch)
+{
+    int k;
+    for (k = 0; k < 2; k++) {
+        mg_ld_text_test_straight(k);
+        text_records(libdir, scratch, k == 1);
+    }
+    mg_ld_text_test_straight(-1);
+}
+#endif
+
+static bool deflated_apk(const char *path, const char *name, const u8 *data, u32 size);
+
+/*
+ * A library the APK has deflated, written out to the app's library folder (mg_ld_place_libs): read from its file there and its code filled as it
+ * is touched, as Android runs it, and two copies share it; it was inflated whole at every load and its code kept whole in
+ * memory. With no file of its bytes noted, it is inflated as before.
+ */
+static void test_placed_library(const char *libdir, const char *scratch)
+{
+    char *apk = mg_sprintf("%s/placed.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/placed/lib", scratch),
+         *index = mg_sprintf("%s/placed/index", scratch), err[160];
+    const bool demand = !(MG_ARCH_X86_64 && MG_HOST_WINDOWS);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    mg_zip z;
+    const mg_zip *apks[1];
+    mg_ld_placed p;
+    int k;
+    memset(&z, 0, sizeof(z));
+    apks[0] = &z;
+    say("guest library: a deflated library read from the file it was written out to");
+    if (!mg_section_code_views() || !file) {
+        say("  (left out: no views of a section run code here, or no libt_text.so)");
+        goto out;
+    }
+    CHECK(deflated_apk(apk, "lib/" MG_GUEST_ABI "/libt_text.so", file, (u32)size));
+    if (!mg_zip_open(&z, apk, err, sizeof(err))) {
+        CHECK(false);
+        goto out;
+    }
+    mg_path_remove(index, NULL);
+    CHECK(mg_ld_place_libs(apks, 1, MG_GUEST_ABI, dir, index, &p) && p.libs == 1 && p.failed == 0);
+    CHECK(mg_ld_place_libs(apks, 1, MG_GUEST_ABI, dir, index, &p) && p.written == 0 && p.summed == 0);
+    /* From its file, twice (the second copy the first's text's); then inflated, no file of its bytes being noted. */
+    for (k = 0; k < 2; k++) {
+        mg_ld_text_info a, b;
+        mg_lib *one, *two, *libs[8];
+        int previous, n;
+        memset(&a, 0, sizeof(a));
+        memset(&b, 0, sizeof(b));
+        if (k) mg_ld_note_placed("libt_text.so", path, 1, size);        /* (a file of other bytes, its CRC-32 says) */
+        if (k) mg_ld_note_placed(NULL, NULL, 0, 0);
+        CHECK(mg_ld_add_service_apk(apk, 86 + 2 * k) && mg_ld_add_service_apk(apk, 87 + 2 * k));
+        previous = mg_ld_set_scope(86 + 2 * k);
+        one = mg_ld_load("libt_text.so");
+        mg_ld_set_scope(87 + 2 * k);
+        two = mg_ld_load("libt_text.so");
+        mg_ld_set_scope(previous);
+        CHECK(one && two && mg_ld_init(one) && mg_ld_init(two) && mg_ld_text_info_of(one, &a) && mg_ld_text_info_of(two, &b));
+        say("  %s: %u KB of its %u KB of code and data filled once loaded", k ? "inflated" : "from its file", (unsigned)(a.filled >> 10), (unsigned)(a.bytes >> 10));
+        CHECK((a.shown ? !k && !a.demand : a.demand == (demand && !k)) && (!a.demand || a.filled < a.bytes / 3) && b.shared && b.users == 2);
+        if (one) CHECK_INT(text_calls(one), 0);
+        if (two) CHECK_INT(text_calls(two), 0);
+        for (previous = 0; previous < 2; previous++) {
+            n = mg_ld_unload_scope(86 + 2 * k + previous, libs, 8);
+            CHECK_INT(n, 1);
+            mg_ld_release_unloaded(libs, n);
+        }
+    }
+    mg_zip_close(&z);
+out:
+    mg_ld_note_placed(NULL, NULL, 0, 0);
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(apk);
+    free(path);
+    free(dir);
+    free(index);
+}
+
+/*
+ * A library by its path into an archive, "<apk>!/<entry>", an entry outside lib/<abi>/, as LSPatch's loader in a patched app
+ * loads its own (System.load("<base.apk>!/assets/lspatch/so/armeabi-v7a/liblspatch.so"); report #297, Spotify on 957: "not
+ * found"): a stored entry loads and runs, as Android's linker maps it from the archive; a deflated one, or none of that name,
+ * is not found, as there.
+ */
+static void test_dlopen_zip_entry(const char *libdir, const char *scratch)
+{
+    void *(*dl_open)(const char *, int) = (void *(*)(const char *, int))mg_bionic_find("dlopen");
+    const char *(*dl_error)(void) = (const char *(*)(void))mg_bionic_find("dlerror");
+    static const char *const names[] = { "assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so" };
+    const char *guest = "/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so";
+    char *path = mg_sprintf("%s/libt_text.so", libdir), *dir = mg_sprintf("%s/zipentry", scratch), *apk = mg_sprintf("%s/zipentry/base.apk", scratch);
+    char *home = mg_fs_host_path(mg_fs_internal_dir()), *cache = home ? mg_sprintf("%s/code_cache/megler-zip-libs", home) : NULL;
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    const u8 *data[1];
+    u32 sizes[1];
+    mg_lib *lib, *libs[4];
+    int previous, n;
+    const char *e;
+    say("dlopen: a library by its path into an archive (<apk>!/<entry>), stored there, as LSPatch loads its own");
+    CHECK(dl_open != NULL && dl_error != NULL);
+    if (!file || !home || !dl_open || !dl_error) {
+        say("  (left out: %s)", !file ? "no libt_text.so -- tools/build-guest.sh makes it" : !home ? "the app's data folder has no place here" : "no dlopen");
+        goto out;
+    }
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(mg_path_mkdirs(dir) && stored_apk(apk, names, data, sizes, 1));
+    mg_fs_mount("/data/app/megler.zipentry.test-1", dir);
+    previous = mg_ld_set_scope(69);
+    lib = (mg_lib *)dl_open(guest, 0);
+    e = lib ? NULL : dl_error();
+    say("  stored: %s%s", lib ? "loaded" : "not loaded: ", e ? e : "");
+    CHECK(lib != NULL);
+    if (lib) {
+        CHECK_INT(text_calls(lib), 0);
+        CHECK(!strcmp(mg_ld_lib_name(lib), "libt_zipentry.so"));
+    }
+    /* None of that name in it: not found, as before. */
+    CHECK(dl_open("/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_none.so", 0) == NULL);
+    e = dl_error();
+    CHECK(e != NULL && strstr(e, "not found") != NULL);
+    /*
+     * A library that needs one the app has nowhere (libt_dep.so with its DT_NEEDED libt_basic.so renamed libt_bxsic.so): not
+     * loaded, as Android's linker loads none such -- React Native's loader tries libjscexecutor.so so and goes on to Hermes
+     * when it does not load; loaded with its imports unbound, Discord 233 called a null pointer (report #260).
+     */
+    {
+        char *dep_path = mg_sprintf("%s/libt_dep.so", libdir), *apk2 = mg_sprintf("%s/zipentry/absent.apk", scratch);
+        static const char *const names2[] = { "assets/x/libt_dep_absent.so" };
+        size_t dep_size = 0, k;
+        u8 *dep = mg_file_read_all(dep_path, &dep_size);
+        bool renamed = false;
+        for (k = 0; dep && k + 14 <= dep_size && !renamed; k++)
+            if (!memcmp(dep + k, "libt_basic.so", 14)) {
+                memcpy(dep + k, "libt_bxsic.so", 14);
+                renamed = true;
+            }
+        CHECK(renamed);
+        if (renamed) {
+            const u8 *data2[1];
+            u32 sizes2[1];
+            data2[0] = dep;
+            sizes2[0] = (u32)dep_size;
+            CHECK(stored_apk(apk2, names2, data2, sizes2, 1));
+            mg_fs_mount("/data/app/megler.zipentry.test-2", dir);
+            CHECK(dl_open("/data/app/megler.zipentry.test-2/absent.apk!/assets/x/libt_dep_absent.so", 0) == NULL);
+            e = dl_error();
+            say("  needing a library the app has nowhere: %s", e ? e : "(loaded)");
+            CHECK(e != NULL && strstr(e, "\"libt_bxsic.so\" not found") != NULL);
+            mg_path_remove(apk2, NULL);
+        }
+        if (dep) {
+            /* (What was written out of it, gone.) */
+            char *one = mg_sprintf("%s/%08x/libt_dep_absent.so", cache, (unsigned)crc32(crc32(0L, Z_NULL, 0), dep, (uInt)dep_size));
+            char *onedir = mg_sprintf("%s/%08x", cache, (unsigned)crc32(crc32(0L, Z_NULL, 0), dep, (uInt)dep_size));
+            mg_path_remove(one, NULL);
+            mg_path_rmdir(onedir, NULL);
+            free(one);
+            free(onedir);
+        }
+        free(dep);
+        free(dep_path);
+        free(apk2);
+    }
+    mg_ld_set_scope(previous);
+    n = mg_ld_unload_scope(69, libs, 4);
+    /* (It, and the one refused for what it needs: loaded, not handed out.) */
+    CHECK(n >= (lib ? 1 : 0) && n <= 2);
+    mg_ld_release_unloaded(libs, n);
+    /* Deflated in its archive: refused, as Android's linker refuses it, and why said. */
+    CHECK(deflated_apk(apk, names[0], file, (u32)size));
+    previous = mg_ld_set_scope(69);
+    CHECK(dl_open("/data/app/megler.zipentry.test-1/base.apk!/assets/lspatch/so/" MG_GUEST_ABI "/libt_zipentry.so", 0) == NULL);
+    e = dl_error();
+    say("  deflated: %s", e ? e : "(no error)");
+    CHECK(e != NULL && strstr(e, "compressed") != NULL);
+    mg_ld_set_scope(previous);
+    n = mg_ld_unload_scope(69, libs, 4);
+    mg_ld_release_unloaded(libs, n);
+    mg_path_remove(apk, NULL);
+    mg_path_rmdir(dir, NULL);
+out:
+    /* (What was written out, gone: the folder of this test's own entries.) */
+    if (cache) {
+        char *one = mg_sprintf("%s/%08x/libt_zipentry.so", cache, (unsigned)(file ? crc32(crc32(0L, Z_NULL, 0), file, (uInt)size) : 0));
+        char *onedir = mg_sprintf("%s/%08x", cache, (unsigned)(file ? crc32(crc32(0L, Z_NULL, 0), file, (uInt)size) : 0));
+        mg_path_remove(one, NULL);
+        mg_path_rmdir(onedir, NULL);
+        free(one);
+        free(onedir);
+    }
+    free(cache);
+    free(home);
+    free(file);
+    free(apk);
+    free(dir);
     free(path);
 }
 
@@ -11686,6 +15754,87 @@ static void test_text_gap(const char *libdir, const char *scratch)
     }
 out:
     free(file);
+    free(path);
+}
+
+/*
+ * A library's span taken by another allocation in the moment the loader gives it back for its text's views
+ * (ld/mg_ld_text.c, mg_ld_text_make): on Windows 10 Mobile a view goes only where nothing is -- no placeholders, nothing
+ * that takes a place over a reservation as bionic's MAP_FIXED does -- and any thread's mapping may land there meanwhile.
+ * Discord on a Lumia 950 XL (0.1.0.957): libreact_codegen_RNCSlider.so lost its span so and was not loaded, libappmodules.so
+ * was linked without it, and Fabric read its import of RNCSliderProps's VTT, bound to 0, at address 8. Here the tests'
+ * own reservation takes the span (once, then twice in a row): the library is mapped again, at other addresses, and runs,
+ * its code a text of its own. Taken more times than the loader tries, the load fails, and nothing of it is left.
+ */
+static void test_text_span_taken(const char *libdir, const char *scratch)
+{
+    static const char *const names[] = { "lib/" MG_GUEST_ABI "/libt_text.so" };
+    char *apk = mg_sprintf("%s/text-taken.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    const u8 *data[1];
+    u32 sizes[1];
+    u32 views0 = mg_views_kb();
+    u64 images0 = mg_ld_image_bytes(), bytes0 = 0, filled0 = 0, shared0 = 0, bytes = 0, filled = 0, shared = 0;
+    int k;
+    say("guest library: libt_text.so's span taken by another allocation as its text's views were to go there");
+    if (!mg_section_code_views()) {
+        say("  (not here: the host's copies of a library are copies of its code, nothing is given back for views)");
+        goto out;
+    }
+    if (!file) {
+        say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
+        CHECK(file != NULL);
+        goto out;
+    }
+    data[0] = file;
+    sizes[0] = (u32)size;
+    CHECK(stored_apk(apk, names, data, sizes, 1));
+    mg_ld_text_totals(&bytes0, &filled0, &shared0);
+    for (k = 0; k < 3; k++) {
+        /* Taken once, twice, and four times: as often as the loader maps a library at most. */
+        const int times = k == 2 ? 4 : k + 1, before = mg_ld_text_test_spans_taken();
+        mg_lib *lib, *libs[4];
+        mg_ld_text_info info;
+        int previous, n, taken;
+        CHECK(mg_ld_add_service_apk(apk, 65));
+        previous = mg_ld_set_scope(65);
+        mg_ld_text_test_take_spans(times);
+        lib = mg_ld_load("libt_text.so");
+        mg_ld_text_test_take_spans(0);
+        mg_ld_set_scope(previous);
+        taken = mg_ld_text_test_spans_taken() - before;
+        if (k < 2) {
+            say("  its span taken %d time%s: %s", taken, taken == 1 ? "" : "s",
+                lib ? "loaded, mapped again at other addresses" : "not loaded");
+            CHECK_INT(taken, times);
+            CHECK(lib && mg_ld_init(lib));
+            if (lib) {
+                CHECK(mg_ld_text_info_of(lib, &info) && !info.shared && info.users == 1);
+                CHECK_INT(text_calls(lib), 0);
+                n = mg_ld_unload_scope(65, libs, 4);
+                CHECK_INT(n, 1);
+                mg_ld_release_unloaded(libs, n);
+            }
+        } else {
+            say("  its span taken each of the %d times it was mapped: %s", taken, lib ? "loaded" : "not loaded, nothing of it left");
+            CHECK_INT(taken, times);
+            CHECK(lib == NULL);
+            if (lib) {
+                n = mg_ld_unload_scope(65, libs, 4);
+                mg_ld_release_unloaded(libs, n);
+            }
+        }
+        mg_ld_text_test_spans_free();
+    }
+    CHECK_INT((int)mg_views_kb(), (int)views0);
+    CHECK(mg_ld_image_bytes() == images0);
+    mg_ld_text_totals(&bytes, &filled, &shared);
+    CHECK(bytes == bytes0 && filled == filled0 && shared == shared0);
+    mg_path_remove(apk, NULL);
+out:
+    free(file);
+    free(apk);
     free(path);
 }
 
@@ -11860,10 +16009,14 @@ static size_t answer_42(mg_addr *fn, u8 bytes[8])
  * all of it and one back, its 128 KB table is rewritten (each word XORed) and tx_ctr made to answer 42. Both calls answer
  * 0, the code runs as rewritten, and the log's account of what changed looks the library's symbols up for what it says
  * alone: it looked them up for every halfword that changed, and on the phone the 25 million of libil2cpp.so's took minutes
- * past the unpacking (0.1.0.844; under qemu the program stood in it).
+ * past the unpacking (0.1.0.844; under qemu the program stood in it). `placed`: the same with the library read from the file it was
+ * written out to (mg_ld_note_placed), its text filled as it is touched until the first mprotect asks for all of it.
  */
-static void test_unpack_in_place(const char *libdir, const char *scratch)
+static void test_unpack_in_place(const char *libdir, const char *scratch, bool placed)
 {
+    const int scope = placed ? 69 : 67;
+    u32 crc = 0;
+    u64 crc_of = 0;
     typedef int (*mprotect_fn)(void *, size_t, int);
     char *apk = mg_sprintf("%s/unpack.apk", scratch), *path = mg_sprintf("%s/libt_text.so", libdir);
     size_t size = 0, n42 = 0;
@@ -11874,7 +16027,8 @@ static void test_unpack_in_place(const char *libdir, const char *scratch)
     unsigned *table = NULL, expected = 0, i;
     u32 lookups = 0;
     int previous, n, rwx = -1, rx = -1;
-    say("guest library: its code and read-only data rewritten in place between two mprotects over all of it, as a packer's init function unpacks them");
+    say("guest library: its code and read-only data rewritten in place between two mprotects over all of it, as a packer's init function unpacks them%s",
+        placed ? ", its pages filled as they are touched" : "");
     if (!file) {
         say("  (no libt_text.so in %s: tools/build-guest.sh makes it)", libdir);
         CHECK(file != NULL);
@@ -11882,8 +16036,12 @@ static void test_unpack_in_place(const char *libdir, const char *scratch)
     }
     CHECK(mprotect_ != NULL);
     CHECK(deflated_apk(apk, "lib/" MG_GUEST_ABI "/libt_text.so", file, (u32)size));
-    CHECK(mg_ld_add_service_apk(apk, 67));
-    previous = mg_ld_set_scope(67);
+    if (placed) {
+        CHECK(mg_zip_file_crc(path, &crc, &crc_of) && crc_of == size);
+        mg_ld_note_placed("libt_text.so", path, crc, size);
+    }
+    CHECK(mg_ld_add_service_apk(apk, scope));
+    previous = mg_ld_set_scope(scope);
     lib = mg_ld_load("libt_text.so");
     mg_ld_set_scope(previous);
     CHECK(lib && mg_ld_init(lib));
@@ -11920,11 +16078,12 @@ static void test_unpack_in_place(const char *libdir, const char *scratch)
     }
 unload:
     if (lib) {
-        n = mg_ld_unload_scope(67, libs, 4);
+        n = mg_ld_unload_scope(scope, libs, 4);
         CHECK_INT(n, 1);
         mg_ld_release_unloaded(libs, n);
     }
 out:
+    mg_ld_note_placed(NULL, NULL, 0, 0);
     mg_path_remove(apk, NULL);
     free(file);
     free(apk);
@@ -12444,6 +16603,97 @@ static void test_gpu_name_guest(const char *libdir)
     mg_egl_set_provider(NULL);
 }
 
+/*
+ * OpenSL ES as Oboe 1.9 drives it from API 28 on (core/tests/guest/t_opensl_oboe_run says what each result is): the stream's
+ * open, which needs the performance mode told back after Realize -- Spotify under ART, told API 28, gave its stream up there
+ * and played nothing (0.1.0.934) -- and then a float player fed one buffer at a time from its callback, which the mix must
+ * hear: its frames of 0.25 are counted as the mixer gives them out. And its Destroy in the middle of a callback, which waits
+ * for it as Android's does.
+ */
+static volatile i32 g_sl_heard;
+static void sl_heard_tap(void *user, const float *mix, int frames)
+{
+    int k, n = 0;
+    (void)user;
+    for (k = 0; k < frames; k++) n += mix[2 * k] > 0.24f && mix[2 * k] < 0.26f && mix[2 * k + 1] > 0.24f && mix[2 * k + 1] < 0.26f;
+    mg_atomic_add(&g_sl_heard, n);
+}
+
+static void test_opensl_oboe(mg_lib *aa)
+{
+    int r[16];
+    say("guest library: an OpenSL ES float player driven as Oboe drives it");
+    mg_atomic_xchg(&g_sl_heard, 0);
+    mg_audio_tap(sl_heard_tap, NULL);
+    CHECK_INT(FN(aa, int (*)(int *), "t_opensl_oboe_run")(r), 1);
+    mg_audio_tap(NULL, NULL);
+    say("  %d callbacks of 192 frames in 300 ms, %d after the stop; %d frames of it heard", r[9], r[12], (int)g_sl_heard);
+    CHECK_INT(r[0], 1);
+    CHECK_INT(r[1], 0);
+    CHECK_INT(r[2], 4);
+    CHECK_INT(r[3], 3);
+    CHECK_INT(r[4], 7);
+    CHECK_INT(r[5], 2);
+    CHECK_INT(r[6], 2);
+    CHECK_INT(r[7], 0);
+    CHECK_INT(r[8], 0);
+    CHECK(r[9] >= 10);
+    CHECK_INT(r[10], 0);
+    CHECK_INT(r[11], 1);
+    CHECK(r[12] <= 1);
+    CHECK_INT(r[13], 0);
+    /* Destroyed in the middle of its callback: it returns once the callback has (libwilhelm's wait), and none begins after. */
+    CHECK_INT(r[14], 0);
+    CHECK_INT(r[15], 0);
+    /* (Most of 300 ms at 44.1 kHz, 13230 frames; the first chunk and the last may have some of it.) */
+    CHECK(g_sl_heard >= 4410);
+}
+
+/*
+ * And as SoLoud drives it (t_opensl_soloud_run): each buffer given once the end of the last has been told, by a loop that
+ * looks every millisecond. What the mix has of it from its first frame to its last is counted, and the silence in between:
+ * without the mixer's wait for the next buffer (mg_opensles.c, voice_done) each of the 23 was one, of 299 frames. (The
+ * first still is: the wait begins once an end was followed soon. And a loop held up on a busy machine is late: so up to
+ * three tries.)
+ */
+static volatile i32 g_sl_silent, g_sl_gaps, g_sl_gap_frames;
+static void sl_gaps_tap(void *user, const float *mix, int frames)
+{
+    int k;
+    (void)user;
+    for (k = 0; k < frames; k++) {
+        if (mix[2 * k] > 0.24f && mix[2 * k] < 0.26f) {
+            if (g_sl_heard && g_sl_silent) g_sl_gaps++, g_sl_gap_frames += g_sl_silent;
+            g_sl_silent = 0;
+            g_sl_heard++;
+        } else {
+            g_sl_silent++;
+        }
+    }
+}
+
+static void test_opensl_soloud(mg_lib *aa)
+{
+    enum { BUFFERS = 24 };
+    int r[4], tries = 0;
+    say("guest library: an OpenSL ES player fed as SoLoud feeds it, by its queue's end");
+    do {
+        memset(r, 0, sizeof(r));
+        g_sl_heard = g_sl_silent = g_sl_gaps = g_sl_gap_frames = 0;
+        mg_audio_tap(sl_gaps_tap, NULL);
+        CHECK_INT(FN(aa, int (*)(int *, int), "t_opensl_soloud_run")(r, BUFFERS), 1);
+        mg_audio_tap(NULL, NULL);
+        say("  %d buffers of 1024 frames, %d ends told; %d frames heard, %d gaps in them of %d frames in all", BUFFERS, r[1],
+            (int)g_sl_heard, (int)g_sl_gaps, (int)g_sl_gap_frames);
+        CHECK_INT(r[0], 0);
+        CHECK_INT(r[1], BUFFERS);
+        CHECK_INT(r[2], 0);
+        CHECK_INT(r[3], 0);
+        CHECK(g_sl_heard >= BUFFERS * 1024 - 64);
+    } while (++tries < 3 && g_sl_gaps >= BUFFERS / 2);
+    CHECK(g_sl_gaps < BUFFERS / 2);
+}
+
 static void test_guest(const char *libdir, const char *scratch)
 {
     mg_lib *basic, *dep;
@@ -12505,9 +16755,15 @@ static void test_guest(const char *libdir, const char *scratch)
 #endif
         test_process_copies(libdir, scratch, dep);
         test_shared_text(libdir, scratch);
+#if MG_ARCH_ARM32
+        test_text_records(libdir, scratch);
+#endif
+        test_placed_library(libdir, scratch);
         test_text_gap(libdir, scratch);
+        test_text_span_taken(libdir, scratch);
         test_linking_patch(libdir, scratch);
-        test_unpack_in_place(libdir, scratch);
+        test_unpack_in_place(libdir, scratch, false);
+        test_unpack_in_place(libdir, scratch, true);
 #if MG_ARCH_ARM32
         test_packed_by_init(libdir, scratch);
 #endif
@@ -12521,6 +16777,7 @@ static void test_guest(const char *libdir, const char *scratch)
     test_unresolved_imports();
     test_weak_imports();
     test_dlopen_system_libs();
+    test_dlopen_zip_entry(libdir, scratch);
 #if !MG_ARCH_ARM32
     test_cxx_exceptions(libdir);
 #endif
@@ -12804,6 +17061,8 @@ static void test_guest(const char *libdir, const char *scratch)
             CHECK_INT(r[17], 3);
             CHECK_INT(r[18], 0);
             CHECK_INT(r[19], 1);
+            test_opensl_oboe(aa);
+            test_opensl_soloud(aa);
         }
     }
 #if !MG_ARCH_X86
@@ -14101,6 +18360,31 @@ static void test_kuser(void)
         CHECK(mg_kuser_swp(code, r, 0) && r[3] == 2 && cells[0] == 1 && cells[1] == 0xff && cells[2] == 3 && cells[3] == 4);
     }
     /*
+     * The CP15 barriers ARMv6 code makes, which Windows refuses (mg_kuser_cp15_barrier; Opera Mini, reports #245 #250):
+     * mcr p15, 0, r0, c7, c10, 5 (DMB, as libmini.so has it), c7, c10, 4 (DSB) with r3, c7, c5, 4 (ISB) taken, the registers
+     * untouched; one whose condition fails taken too (gone past); c7, c10, 1 (a cache clean, no barrier), mrc (a read) and
+     * the bits with no condition not taken.
+     */
+    {
+        u32 before[16];
+        memset(r, 0x5a, sizeof(r));
+        memcpy(before, r, sizeof(r));
+        code[0] = 0xba; code[1] = 0x0f; code[2] = 0x07; code[3] = 0xee;
+        CHECK(mg_kuser_cp15_barrier(code, 0) && !memcmp(r, before, sizeof(r)));
+        code[0] = 0x9a; code[1] = 0x3f;
+        CHECK(mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0x95; code[1] = 0x0f;
+        CHECK(mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0xba; code[3] = 0x1e;                /* mcrne with Z set */
+        CHECK(mg_kuser_cp15_barrier(code, 0x40000000u));
+        code[0] = 0x3a; code[3] = 0xee;                /* c7, c10, 1 */
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+        code[0] = 0xba; code[2] = 0x17;                /* mrc */
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+        code[2] = 0x07; code[3] = 0xfe;
+        CHECK(!mg_kuser_cp15_barrier(code, 0));
+    }
+    /*
      * Loads and stores of several words at an address not aligned to four, done as Linux's kernel does them where Windows
      * refuses them (mg_kuser_align; monobank, issue #107): Thumb's LDRD, STRD with its base written back, PUSH and POP with
      * pc (where the thread goes on), LDMIA.W written back; ARM's LDRD with a negative offset, STMDB written back, and one
@@ -14213,6 +18497,440 @@ static void test_arsc(const char *libdir)
 }
 
 /*
+ * The channel between two processes (run/mg_ipc.c): both of its ends in this process first -- the server's ends of the
+ * slots served by threads of its own -- then the server in another process, which is ended as it serves: a call's turns,
+ * messages of every size (the long ones in pieces), a call back on the slot a call waits on, the server's own calls to the
+ * client, many threads at once, and each side's end seen by the other.
+ */
+typedef struct {
+    mg_ipc *c;
+    int slot;
+    volatile i32 served;
+} ipc_server_t;
+
+/* A slot served: each message answered with its bytes reversed; "N..." first calls back ("CB") on the same slot and takes
+   the client's answer; "end" ends the loop. */
+static void MG_HOSTCB ipc_serve(void *arg)
+{
+    ipc_server_t *v = (ipc_server_t *)arg;
+    for (;;) {
+        size_t n = 0, i;
+        u8 *m = mg_ipc_receive(v->c, v->slot, &n), *r;
+        if (!m) return;
+        if (n == 3 && !memcmp(m, "end", 3)) {
+            mg_ipc_send(v->c, v->slot, "ended", 5);
+            free(m);
+            return;
+        }
+        if (n >= 1 && m[0] == 'N') {
+            size_t an = 0;
+            u8 *answer;
+            mg_ipc_send(v->c, v->slot, "CB", 2);
+            answer = mg_ipc_receive(v->c, v->slot, &an);
+            if (!answer || an != 5 || memcmp(answer, "CB-OK", 5)) {
+                free(answer);
+                free(m);
+                return;
+            }
+            free(answer);
+        }
+        r = (u8 *)malloc(n ? n : 1);
+        for (i = 0; i < n; i++) r[i] = m[n - 1 - i];
+        mg_ipc_send(v->c, v->slot, r, n);
+        free(r);
+        free(m);
+        mg_atomic_add(&v->served, 1);
+    }
+}
+
+/* A call on a slot of the caller's: `n` bytes out, the reversed bytes back. */
+static bool ipc_call(mg_ipc *c, int slot, const u8 *data, size_t n)
+{
+    size_t got = 0, i;
+    u8 *r;
+    bool ok;
+    if (!mg_ipc_send(c, slot, data, n) || !(r = mg_ipc_receive(c, slot, &got))) return false;
+    ok = got == n;
+    for (i = 0; ok && i < n; i++) ok = r[i] == data[n - 1 - i];
+    free(r);
+    return ok;
+}
+
+typedef struct {
+    mg_ipc *c;
+    int calls, failed;
+} ipc_caller_t;
+
+static void MG_HOSTCB ipc_calls(void *arg)
+{
+    ipc_caller_t *k = (ipc_caller_t *)arg;
+    u8 b[100];
+    int i, slot;
+    for (i = 0; i < k->calls; i++) {
+        /* (never 'N' first: the server takes that for a call back) */
+        memset(b, i & 255, sizeof(b));
+        b[0] = 'c';
+        b[1] = (u8)i;
+        slot = mg_ipc_slot_take(k->c, false);
+        if (slot < 0 || !ipc_call(k->c, slot, b, sizeof(b))) k->failed++;
+        if (slot >= 0) mg_ipc_slot_give(k->c, slot);
+    }
+}
+
+static void MG_HOSTCB ipc_watching(void *arg) { mg_ipc_watch((mg_ipc *)arg); }
+
+#if !defined(_WIN32) && !defined(MG_CORE_ELF)
+#include <signal.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#endif
+#ifdef _WIN32
+/* (Declared by hand: this file has no windows.h.) */
+__declspec(dllimport) int __stdcall TerminateProcess(void *process, unsigned exit_code);
+#endif
+
+/* The server's end in a process of its own (mg_tests --ipc-serve <file>): every client slot served until it is ended. */
+int mg_tests_ipc_serve(const char *path)
+{
+    ipc_server_t v[MG_IPC_UP];
+    mg_thread *t[MG_IPC_UP];
+    int err = 0, s;
+    mg_ipc *c = mg_ipc_attach(path, 10050, 2, &err);
+    if (!c) return 2;
+    for (s = 0; s < MG_IPC_UP; s++) {
+        v[s].c = c;
+        v[s].slot = s;
+        v[s].served = 0;
+        t[s] = mg_thread_start(ipc_serve, &v[s], 0, "ipc-serve");
+    }
+    for (s = 0; s < MG_IPC_UP; s++) mg_thread_join(t[s]);
+    mg_ipc_close(c);
+    return 0;
+}
+
+/* A client in a process of its own (mg_tests --ipc-ask <file>), which is ended with its channel open. */
+int mg_tests_ipc_ask(const char *path)
+{
+    int err = 0;
+    mg_ipc *c = mg_ipc_create(path, 10100, 3, &err);
+    if (!c) return 2;
+    mg_sleep_ns(60000000000ull);
+    mg_ipc_close(c);
+    return 0;
+}
+
+static void test_ipc(const char *scratch)
+{
+    char *path = mg_sprintf("%s/ipc-test.chan", scratch), *path2 = mg_sprintf("%s/ipc-other.chan", scratch);
+    int err = 0, s, i;
+    mg_ipc *client = mg_ipc_create(path, 10100, 3, &err), *server;
+    say("a channel between two processes: a shared file and its locks");
+    if (!client && err == MG_E_INVAL) {
+        say("  (this host has no locks of a handle of its own: no channel)");
+        CHECK(true);
+        free(path);
+        free(path2);
+        return;
+    }
+    CHECK(client != NULL);
+    if (!client) return;
+    /* Not ready until a server attaches; a second client of the same file is refused while this one lives. */
+    CHECK(!mg_ipc_ready(client, 50));
+    {
+        int e2 = 0;
+        mg_ipc *again = mg_ipc_create(path, 10101, 3, &e2);
+        CHECK(again == NULL);
+        if (again) mg_ipc_close(again);
+    }
+    server = mg_ipc_attach(path, 10050, 2, &err);
+    CHECK(server != NULL && mg_ipc_ready(client, 1000));
+    if (!server) {
+        mg_ipc_close(client);
+        return;
+    }
+    CHECK(mg_ipc_peer_uid(server) == 10100 && mg_ipc_peer_uid(client) == 10050 && mg_ipc_peer_pid(client) == mg_process_self_id());
+    CHECK(mg_ipc_peer_level(server) == 3 && mg_ipc_peer_level(client) == 2);
+    /* A word of each side's, which the other reads as it is, no message sent; and nothing of a side that is closed. */
+    CHECK(mg_ipc_said(server) == 0 && mg_ipc_said(client) == 0);
+    mg_ipc_say(client, 400);
+    mg_ipc_say(server, 125);
+    CHECK(mg_ipc_said(server) == 400 && mg_ipc_said(client) == 125);
+    mg_ipc_say(client, 100);
+    CHECK(mg_ipc_said(server) == 100 && mg_ipc_said(client) == 125);
+    CHECK(mg_ipc_is_server(server) && !mg_ipc_is_server(client));
+    {
+        ipc_server_t v[MG_IPC_UP];
+        mg_thread *t[MG_IPC_UP], *down, *watch;
+        ipc_server_t back;
+        u8 *big = (u8 *)malloc(300000);
+        u64 t0;
+        for (s = 0; s < MG_IPC_UP; s++) {
+            v[s].c = server;
+            v[s].slot = s;
+            v[s].served = 0;
+            t[s] = mg_thread_start(ipc_serve, &v[s], 0, "ipc-serve");
+        }
+        s = mg_ipc_slot_take(client, false);
+        CHECK(s >= 0 && s < MG_IPC_UP - 1);
+        CHECK(ipc_call(client, s, (const u8 *)"hello", 5));
+        /* Nothing at all, and a message of many pieces each way (300 KB). */
+        CHECK(ipc_call(client, s, (const u8 *)"", 0));
+        for (i = 0; i < 300000; i++) big[i] = (u8)(i * 7 + (i >> 9));
+        CHECK(ipc_call(client, s, big, 300000));
+        /* A call back on the slot the call waits on: answered there, then the call's own answer. */
+        {
+            size_t n = 0;
+            u8 *m;
+            CHECK(mg_ipc_send(client, s, "Nested", 6));
+            m = mg_ipc_receive(client, s, &n);
+            CHECK(m && n == 2 && !memcmp(m, "CB", 2));
+            free(m);
+            CHECK(mg_ipc_send(client, s, "CB-OK", 5));
+            m = mg_ipc_receive(client, s, &n);
+            CHECK(m && n == 6 && !memcmp(m, "detseN", 6));
+            free(m);
+        }
+        /* Round trips of 64 bytes, timed. */
+        memset(big, 1, 64);
+        t0 = mg_time_monotonic_ns();
+        for (i = 0; i < 2000; i++)
+            if (!ipc_call(client, s, big, 64)) break;
+        CHECK(i == 2000);
+        say("  2000 calls of 64 bytes each way: %.1f us each", (double)(mg_time_monotonic_ns() - t0) / 2000.0 / 1000.0);
+        mg_ipc_slot_give(client, s);
+        /* Ten threads at once, more of them than the slots, 300 calls each. */
+        {
+            ipc_caller_t k[10];
+            mg_thread *kt[10];
+            int failed = 0;
+            for (i = 0; i < 10; i++) {
+                k[i].c = client;
+                k[i].calls = 300;
+                k[i].failed = 0;
+                kt[i] = mg_thread_start(ipc_calls, &k[i], 0, "ipc-call");
+            }
+            for (i = 0; i < 10; i++) {
+                mg_thread_join(kt[i]);
+                failed += k[i].failed;
+            }
+            CHECK_INT(failed, 0);
+            say("  ten threads, 300 calls each, on the 8 slots: done");
+        }
+        /* Every slot for calls taken: the one kept for the streams' messages is still there, for them alone. */
+        {
+            int taken[MG_IPC_UP], stream;
+            for (i = 0; i < MG_IPC_UP - 1; i++) {
+                taken[i] = mg_ipc_slot_take(client, false);
+                CHECK(taken[i] >= 0 && taken[i] < MG_IPC_UP - 1);
+            }
+            stream = mg_ipc_slot_take(client, true);
+            CHECK_INT(stream, MG_IPC_UP - 1);
+            CHECK(ipc_call(client, stream, (const u8 *)"stream", 6));
+            mg_ipc_slot_give(client, stream);
+            for (i = 0; i < MG_IPC_UP - 1; i++) mg_ipc_slot_give(client, taken[i]);
+        }
+        /* The server's own call: on one of its slots, which a thread of the client's serves. */
+        back.c = client;
+        back.slot = mg_ipc_slot_take(server, false);
+        back.served = 0;
+        CHECK(back.slot >= MG_IPC_UP && back.slot < MG_IPC_SLOTS - 1);
+        {
+            int stream = mg_ipc_slot_take(server, true);
+            CHECK_INT(stream, MG_IPC_SLOTS - 1);
+            mg_ipc_slot_give(server, stream);
+        }
+        down = mg_thread_start(ipc_serve, &back, 0, "ipc-serve-down");
+        CHECK(ipc_call(server, back.slot, (const u8 *)"callback", 8));
+        say("  the server's own call: answered");
+        /* The server's end: the client's watch returns, its thread on the server's slot wakes with nothing, a call fails. */
+        watch = mg_thread_start(ipc_watching, client, 0, "ipc-watch");
+        mg_sleep_ns(50000000ull);
+        mg_ipc_close(server);
+        mg_thread_join(watch);
+        CHECK(mg_ipc_dead(client));
+        say("  the server's end: seen by the client's watch");
+        mg_ipc_say(server, 7);
+        CHECK(mg_ipc_said(server) == 0 && mg_ipc_said(client) == 125);
+        mg_thread_join(down);
+        CHECK(mg_ipc_slot_take(client, false) == -1 && mg_ipc_slot_take(client, true) == -1);
+        CHECK(!ipc_call(client, 0, (const u8 *)"late", 4));
+        /* The client's end in turn, as its watch makes it: the server's threads, waiting on the client's bytes, end. */
+        mg_ipc_close(client);
+        for (s = 0; s < MG_IPC_UP; s++) mg_thread_join(t[s]);
+        free(big);
+    }
+    /* The server in another process, ended as it serves: the client learns it from the locks the system let go of. */
+    {
+        mg_ipc *c2 = mg_ipc_create(path2, 10100, 3, &err);
+        bool started = false;
+        u64 t0;
+        mg_thread *watch = NULL;
+#ifdef _WIN32
+        char *exe = NULL, *qexe = NULL, *qpath = NULL;
+        intptr_t child = -1;
+        if (!getenv("MG_TESTS_SQLITE_CHILD")) _get_pgmptr(&exe);
+        if (exe) {
+            qexe = mg_sprintf("\"%s\"", exe);
+            qpath = mg_sprintf("\"%s\"", path2);
+            _putenv("MG_TESTS_SQLITE_CHILD=1");
+            child = _spawnl(_P_NOWAIT, exe, qexe, "--ipc-serve", qpath, NULL);
+            _putenv("MG_TESTS_SQLITE_CHILD=");
+            started = child != -1;
+        }
+#elif !defined(MG_CORE_ELF)
+        pid_t child;
+        fflush(stdout);
+        child = fork();
+        if (child == 0) _exit(mg_tests_ipc_serve(path2));
+        started = child > 0;
+#endif
+        CHECK(c2 != NULL);
+        if (c2 && started) {
+            CHECK(mg_ipc_ready(c2, 20000));
+            CHECK(mg_ipc_peer_pid(c2) != mg_process_self_id());
+            s = mg_ipc_slot_take(c2, false);
+            CHECK(ipc_call(c2, s, (const u8 *)"across", 6));
+            t0 = mg_time_monotonic_ns();
+            for (i = 0; i < 1000; i++)
+                if (!ipc_call(c2, s, (const u8 *)"0123456789abcdef0123456789abcdef0123456789abcdef0123456789abcdef", 64)) break;
+            CHECK(i == 1000);
+            say("  another process: 1000 calls of 64 bytes each way, %.1f us each", (double)(mg_time_monotonic_ns() - t0) / 1000.0 / 1000.0);
+            watch = mg_thread_start(ipc_watching, c2, 0, "ipc-watch");
+            mg_sleep_ns(50000000ull);
+            t0 = mg_time_monotonic_ns();
+#ifdef _WIN32
+            TerminateProcess((void *)child, 9);
+#elif !defined(MG_CORE_ELF)
+            kill(child, SIGKILL);
+#endif
+            mg_thread_join(watch);
+            say("  the other process ended: seen in %.1f ms", (double)(mg_time_monotonic_ns() - t0) / 1e6);
+            CHECK(mg_ipc_dead(c2) && !ipc_call(c2, s, (const u8 *)"late", 4));
+            mg_ipc_slot_give(c2, s);
+        } else if (!started) {
+            say("  (no other process could be started here)");
+        }
+#ifdef _WIN32
+        if (child != -1) {
+            int status;
+            _cwait(&status, child, 0);
+        }
+        free(qexe);
+        free(qpath);
+#elif !defined(MG_CORE_ELF)
+        if (started) waitpid(child, NULL, 0);
+#endif
+        if (c2) mg_ipc_close(c2);
+    }
+    /* A client's end while the other side holds its bytes and does nothing, as a process does that Windows has suspended: the
+       client's own waits, a call's answer and its watch, end at once. */
+    {
+        mg_ipc *c4 = mg_ipc_create(path2, 10100, 3, &err), *still = c4 ? mg_ipc_attach(path2, 10050, 2, &err) : NULL;
+        ipc_caller_t k;
+        mg_thread *call, *watch;
+        u64 t0;
+        CHECK(c4 != NULL && still != NULL);
+        if (still) {
+            memset(&k, 0, sizeof(k));
+            k.c = c4;
+            k.calls = 1;
+            call = mg_thread_start(ipc_calls, &k, 0, "ipc-call");
+            watch = mg_thread_start(ipc_watching, c4, 0, "ipc-watch");
+            mg_sleep_ns(100000000ull);
+            CHECK(!mg_ipc_dead(c4));
+            t0 = mg_time_monotonic_ns();
+            mg_ipc_close(c4);
+            mg_thread_join(call);
+            mg_thread_join(watch);
+            CHECK_INT(k.failed, 1);
+            say("  a client's end, the other side holding still: its own waits ended in %.1f ms", (double)(mg_time_monotonic_ns() - t0) / 1e6);
+            mg_ipc_close(still);
+        } else if (c4) {
+            mg_ipc_close(c4);
+        }
+    }
+    /* A client's file is swept up once nobody has it, and not before. */
+    {
+        mg_stat st;
+        mg_ipc *c3 = mg_ipc_create(path2, 10100, 3, &err);
+        mg_xfile *x;
+        CHECK(c3 != NULL && !mg_ipc_sweep(path2) && mg_path_stat(path2, &st, NULL));
+        if (c3) mg_ipc_close(c3);
+        CHECK(!mg_path_stat(path2, &st, NULL));
+        x = mg_xfile_open(path2, 4096, &err);   /* (one left behind: a file that nobody holds a byte of) */
+        CHECK(x != NULL);
+        mg_xfile_close(x);
+        CHECK(mg_path_stat(path2, &st, NULL) && mg_ipc_sweep(path2) && !mg_path_stat(path2, &st, NULL));
+    }
+    /* The client in another process, ended with its channel open: its server takes its file away, and the name is free again. */
+    {
+        mg_ipc *of = NULL, *next;
+        mg_stat st;
+        bool started = false;
+        mg_thread *watch;
+#ifdef _WIN32
+        char *exe = NULL, *qexe = NULL, *qpath = NULL;
+        intptr_t child = -1;
+        if (!getenv("MG_TESTS_SQLITE_CHILD")) _get_pgmptr(&exe);
+        if (exe) {
+            qexe = mg_sprintf("\"%s\"", exe);
+            qpath = mg_sprintf("\"%s\"", path2);
+            _putenv("MG_TESTS_SQLITE_CHILD=1");
+            child = _spawnl(_P_NOWAIT, exe, qexe, "--ipc-ask", qpath, NULL);
+            _putenv("MG_TESTS_SQLITE_CHILD=");
+            started = child != -1;
+        }
+#elif !defined(MG_CORE_ELF)
+        pid_t child;
+        fflush(stdout);
+        child = fork();
+        if (child == 0) _exit(mg_tests_ipc_ask(path2));
+        started = child > 0;
+#endif
+        for (i = 0; started && !of && i < 2000; i++) {
+            /* (attached only once its client has made it: the look at a file that is not there would make one) */
+            if (mg_path_stat(path2, &st, NULL)) of = mg_ipc_attach(path2, 10050, 2, &err);
+            if (!of) mg_sleep_ns(10000000ull);
+        }
+        if (started) {
+            CHECK(of != NULL);
+            if (of) {
+                watch = mg_thread_start(ipc_watching, of, 0, "ipc-watch");
+                mg_sleep_ns(50000000ull);
+            }
+#ifdef _WIN32
+            TerminateProcess((void *)child, 9);
+#elif !defined(MG_CORE_ELF)
+            kill(child, SIGKILL);
+#endif
+            if (of) {
+                mg_thread_join(watch);
+                CHECK(mg_ipc_dead(of));
+                mg_ipc_close(of);
+                CHECK(!mg_path_stat(path2, &st, NULL));
+                next = mg_ipc_create(path2, 10100, 3, &err);
+                CHECK(next != NULL);
+                if (next) mg_ipc_close(next);
+                CHECK(!mg_path_stat(path2, &st, NULL));
+                say("  a client ended with its channel open: its file taken away by the server, the name taken again");
+            }
+        }
+#ifdef _WIN32
+        if (child != -1) {
+            int status;
+            _cwait(&status, child, 0);
+        }
+        free(qexe);
+        free(qpath);
+#elif !defined(MG_CORE_ELF)
+        if (started) waitpid(child, NULL, 0);
+#endif
+    }
+    free(path);
+    free(path2);
+}
+
+/*
  * The groups of mg_tests_run, each named as its function is without test_ (or as its file's run is: storage, net, adbd,
  * sensor, bluetooth, wifi, gfx):
  *   MG_TESTS_ONLY=name,name...  only those groups (tools/build-tests.sh --groups): what a change touched, quickly. A group
@@ -14249,16 +18967,629 @@ static void group_end(const char *name)
 
 #define GROUP(name, call)                do {                                     if (group_begin(name)) {                 call;                                group_end(name);                 }                                } while (0)
 
+/*
+ * The host's copy of the process (mg_host_fork, bionic/mg_proc.c's fork): RtlCloneUserProcess on Windows -- the win suite's
+ * own check of it, where no guest code runs -- fork(2) on POSIX. The copy finds its private memory a copy of the parent's,
+ * writes into memory both share (mg_shared_alloc), reads the parent's memory through the handle it was handed (Windows),
+ * and ends with a status the parent's look at its handle gives back; its write to its own copy is not the parent's. Not in
+ * a package's Self-test, which would copy the package's process.
+ */
+static volatile i32 g_fork_private;
+
+/* What a question about `rel` below `dir` answers, and opening it to be read, in one number to compare. */
+static u64 path_answer(const char *dir, const char *rel)
+{
+    char *path = mg_sprintf("%s/%s", dir, rel), first = 0;
+    mg_stat st;
+    mg_file *f;
+    int err = 0, ferr = 0;
+    u64 said = 0;
+    memset(&st, 0, sizeof(st));
+    if (mg_path_stat(path, &st, &err)) said = 1 | (st.is_dir ? 2 : 0) | (st.is_dir ? 0 : (st.size & 0xFFFF) << 8);
+    else said = (u64)(unsigned)err << 32;
+    f = mg_file_open(path, MG_O_READ, &ferr);
+    if (f) {
+        if (!(said & 2) && mg_file_read(f, &first, 1, &ferr) == 1) said |= (u64)(u8)first << 24;
+        mg_file_close(f);
+        said |= 4;
+    } else {
+        said |= (u64)(unsigned)ferr << 48;
+    }
+    free(path);
+    return said;
+}
+
+/*
+ * A folder kept open (mg_path_add_root): what lies below it is asked about, and opened to be read, from there. Each answer is
+ * to be the whole path's -- the same question asked of a copy of the same files below a folder that is not kept open -- and
+ * what changes below it is seen at once.
+ */
+static void test_path_roots(const char *scratch)
+{
+    static const char *const made[] = {
+        "a.txt", "sub/b.txt", "sub/deeper/c.bin", "\xD0\xB8\xD0\xBC\xD1\x8F/\xD1\x84.txt", "sub/with space.txt", "sub/.hidden", "sub/Upper.txt",
+        "sub/what?.txt", "sub/aux",
+    };
+    static const char *const asked[] = {
+        "a.txt", "sub", "sub/b.txt", "sub/deeper", "sub/deeper/c.bin", "\xD0\xB8\xD0\xBC\xD1\x8F", "\xD0\xB8\xD0\xBC\xD1\x8F/\xD1\x84.txt",
+        "sub/with space.txt", "sub/.hidden", "sub/uPPER.TXT", "sub/what?.txt", "sub/aux", "none", "sub/none", "sub/NUL", "none/none", "a.txt/none",
+        "sub/./b.txt", "sub/../a.txt", "sub//b.txt", "sub/b.txt.", "sub/b.txt ", "sub/deeper/", "sub/../none", ".", "sub/.", "a.txt/",
+    };
+    char *plain = mg_sprintf("%s/roots-plain", scratch), *rooted = mg_sprintf("%s/roots-kept", scratch);
+    char *deep[2] = { mg_strdup(plain), mg_strdup(rooted) }, *path, *other;
+    mg_call_cost was[MG_CALLS], is[MG_CALLS];
+    mg_stat st;
+    size_t i;
+    u32 kept_open;
+    int k, err = 0;
+    say("what lies below a folder that is kept open: the same answers as by the whole path");
+    for (k = 0; k < 2; k++) {
+        for (i = 0; i < MG_COUNT(made); i++) {
+            char *slash;
+            path = mg_sprintf("%s/%s", k ? rooted : plain, made[i]);
+            slash = strrchr(path, '/');
+            *slash = 0;
+            CHECK(mg_path_mkdirs(path));
+            *slash = '/';
+            CHECK(mg_file_write_all(path, made[i], strlen(made[i])));
+            free(path);
+        }
+        /* (And one whose whole name is longer than Win32 takes.) */
+        for (i = 0; i < 6; i++) {
+            path = mg_sprintf("%s/%s", deep[k], "a folder with a name of some sixty letters, six of them deep, nested");
+            free(deep[k]);
+            deep[k] = path;
+        }
+        CHECK(mg_path_mkdirs(deep[k]));
+        path = mg_sprintf("%s/last.txt", deep[k]);
+        CHECK(mg_file_write_all(path, "last", 4));
+        free(path);
+    }
+    mg_path_add_root(rooted);
+    mg_path_add_root(rooted);                                       /* (twice is once) */
+    /* (The copy lies below the tests' data folder, which may be kept open itself: its drive's letter in the other case is no such
+       folder's name.) */
+    for (k = 0; k < 2; k++) {
+        char *copy = k ? deep[0] : plain;
+        if (copy[0] && copy[1] == ':') copy[0] ^= 0x20;
+    }
+    kept_open = mg_path_from_roots();
+    for (i = 0; i < MG_COUNT(asked); i++) path_answer(plain, asked[i]);
+    CHECK(mg_path_from_roots() == kept_open);
+    for (i = 0; i < 12; i++) path_answer(rooted, asked[i]);
+    if (MG_HOST_WINDOWS) CHECK(mg_path_from_roots() - kept_open >= 12 + 9);      /* (a folder is not opened from there) */
+    mg_host_call_costs(was);
+    for (i = 0; i < MG_COUNT(asked); i++) {
+        const u64 want = path_answer(plain, asked[i]), got = path_answer(rooted, asked[i]);
+        CHECK(want == got);
+        if (want != got) say("  \"%s\": %llx by the whole path, %llx from the folder", asked[i], (unsigned long long)want, (unsigned long long)got);
+    }
+    CHECK(path_answer(deep[0], "last.txt") == path_answer(deep[1], "last.txt") && (path_answer(deep[1], "last.txt") & 1));
+    CHECK(path_answer(deep[0], "first.txt") == path_answer(deep[1], "first.txt"));
+    mg_host_call_costs(is);
+    CHECK(is[MG_CALL_STAT].n + is[MG_CALL_STAT_NONE].n - was[MG_CALL_STAT].n - was[MG_CALL_STAT_NONE].n >= 2 * MG_COUNT(asked));
+    CHECK(is[MG_CALL_OPEN].n - was[MG_CALL_OPEN].n >= 2 * MG_COUNT(asked) && is[MG_CALL_STAT].ns > was[MG_CALL_STAT].ns);
+    /* What changes there is seen at once: a file made, written on, renamed over, removed; its folder renamed away and made again. */
+    path = mg_sprintf("%s/sub/new.txt", rooted);
+    other = mg_sprintf("%s/sub/other.txt", rooted);
+    CHECK(!mg_path_stat(path, &st, &err) && err == MG_E_NOENT);
+    CHECK(mg_file_write_all(path, "one", 3) && mg_path_stat(path, &st, &err) && st.size == 3);
+    CHECK(mg_file_write_all(other, "seven77", 7) && mg_path_rename(other, path, &err) && mg_path_stat(path, &st, &err) && st.size == 7);
+    CHECK(!mg_path_stat(other, &st, &err) && err == MG_E_NOENT && mg_path_changes() != 0);
+    CHECK(mg_path_remove(path, &err) && !mg_path_stat(path, &st, &err) && err == MG_E_NOENT && !mg_file_open(path, MG_O_READ, &err) && err == MG_E_NOENT);
+    free(other);
+    free(path);
+    path = mg_sprintf("%s/sub", rooted);
+    other = mg_sprintf("%s/gone", rooted);
+    CHECK(mg_path_rename(path, other, &err) && !mg_path_stat(path, &st, &err) && err == MG_E_NOENT && mg_path_stat(other, &st, &err) && st.is_dir);
+    CHECK((path_answer(rooted, "sub/b.txt") >> 32 & 0xFFFF) == MG_E_NOENT && (path_answer(rooted, "gone/b.txt") & 1));
+    CHECK(mg_path_rename(other, path, &err) && (path_answer(rooted, "sub/b.txt") & 1));
+    /* And a copy of the process, to which the folder's handle is not handed down, answers as well. */
+    if (!g_package_selftest) {
+        mg_hproc child = 0;
+        u32 host_id = 0;
+        char why[200];
+        int status = -1;
+        const int r = mg_host_fork(&child, &host_id, why, sizeof(why));
+        if (r == 0) mg_host_exit_now((mg_path_stat(path, &st, &err) && st.is_dir && !mg_path_stat(other, &st, &err) && err == MG_E_NOENT ? 7 : 9) << 8);
+        CHECK_INT(r, 1);
+        if (r == 1) {
+            CHECK(mg_hproc_ended(child, 20000000000ull, &status));
+            CHECK_INT(status, 7 << 8);
+            mg_hproc_close(child);
+        }
+    }
+    free(other);
+    free(path);
+    for (k = 0; k < 2; k++) free(deep[k]);
+    free(plain);
+    free(rooted);
+}
+
+static void test_host_fork(void)
+{
+    volatile i32 *shared;
+    mg_hproc child = 0;
+    u32 host_id = 0;
+    char why[200];
+    int r, st = -1;
+    if (g_package_selftest) {
+        say("(the host's copy of the process is not tried in a package's Self-test)");
+        return;
+    }
+    say("the host's copy of the process: its private memory a copy, memory shared, the parent's memory, its exit status");
+    shared = (volatile i32 *)mg_shared_alloc(4096);
+    CHECK(shared != NULL);
+    if (!shared) return;
+    g_fork_private = 5;
+    r = mg_host_fork(&child, &host_id, why, sizeof(why));
+    if (r == 0) {
+        i32 seen = 0;
+        int code = g_fork_private == 5 ? 7 : 9;
+        g_fork_private = 6;
+        shared[0] = (i32)mg_host_pid();
+        if (mg_host_parent() && mg_hproc_read(mg_host_parent(), (mg_addr)&g_fork_private, &seen, sizeof(seen))) shared[1] = seen;
+        mg_host_exit_now(code << 8);
+    }
+    CHECK_INT(r, 1);
+    if (r != 1) {
+        say("  not made: %s", why);
+        return;
+    }
+    CHECK(mg_hproc_ended(child, 20000000000ull, &st));
+    CHECK_INT(st, 7 << 8);
+    CHECK_INT(g_fork_private, 5);
+    CHECK(shared[0] == (i32)host_id && host_id != mg_host_pid());
+    if (MG_HOST_WINDOWS) CHECK_INT(shared[1], 5);
+    mg_hproc_close(child);
+}
+
+/*
+ * A library shown straight from its APK wherever zipalign may have put it there (ld/mg_ld_text.c, "straight from the file"): a view begins on
+ * 64 KB in a file as in memory on Windows, so the image begins as far past a granule's edge as its bytes do in the APK -- each
+ * of the sixteen pages such a distance can be, and libt_text16k.so too, whose code lies 12 KB further on than its read-only
+ * data has it: what of it the file does not show is a section's. It runs, every page of it holds the file's bytes and the
+ * patch's, and nothing of it is left once it goes. Then with the section's pages filled as they are touched, on a host that
+ * does not let the app's code fault so (x86_64 Windows): only looked at, by the core's own code, in a copy of the process too.
+ * A build that runs no guest code (MSVC's) looks at all of them so: Windows' own views, faults and copies are what it is there for.
+ */
+static void test_text_from_file(const char *libdir, const char *scratch)
+{
+    static const char *const k_libs[] = { "libt_text.so", "libt_text16k.so" };
+    const u32 views0 = mg_views_kb();
+    const u64 images0 = mg_ld_image_bytes();
+    int which, k;
+    say("guest library: shown straight from its APK, wherever it lies there");
+    if (!mg_section_code_views()) {
+        say("  (not here: the host's copies of a library are copies of its code)");
+        return;
+    }
+    mg_ld_text_test_straight(1);
+    for (which = 0; which < 2; which++) {
+        char *path = mg_sprintf("%s/%s", libdir, k_libs[which]), *name = mg_sprintf("lib/" MG_APK_ABI "/%s", k_libs[which]);
+        size_t size = 0;
+        u8 *file = mg_file_read_all(path, &size);
+        u64 shown = 0, bytes = 0, most = 0;
+        int ran = 0;
+        CHECK(file != NULL);
+        for (k = 1; file && k <= 19; k += MG_VIEW_GRANULE == MG_PAGE && k < 16 ? 5 : 1) {
+            /* (The seventeenth: a place again, what the section has of it filled as touched whatever the host. Then the views refused their
+               access, as on a host that lets no file's code run after all, and the library mapped again as it was before. The last: no memory for the
+               pages the patch writes into, the first time, and the library mapped again as it was to be, from its file.) */
+            const bool touched = k == 17, refused = k == 18, short_of = k == 19;
+            const u32 pages = touched || refused || short_of ? 9 : (u32)k;       /* (There the span holds the patched pages on every processor.) */
+            char *apk = mg_sprintf("%s/from-file-%d-%d.apk", scratch, which, k);
+            mg_lib *lib, *libs[4];
+            mg_ld_text_info info;
+            int previous, n, seen = 0, wrong;
+            CHECK(aligned_apk(apk, name, file, (u32)size, pages));
+            if (!file_runs(apk)) {
+                say("  (not here: the host shows no file so that it may be run)");
+                mg_path_remove(apk, NULL);
+                free(apk);
+                break;
+            }
+            CHECK(mg_ld_add_service_apk(apk, 89));
+            previous = mg_ld_set_scope(89);
+            if (touched) mg_ld_text_test_demand(true);
+            mg_ld_text_test_refuse(refused);
+            mg_ld_text_test_no_memory(short_of ? 1 : 0);
+            lib = mg_ld_load(k_libs[which]);
+            mg_ld_text_test_refuse(false);
+            mg_ld_text_test_no_memory(0);
+            mg_ld_text_test_straight(1);
+            mg_ld_set_scope(previous);
+            CHECK(lib != NULL);
+            if (lib && refused) {
+                CHECK(mg_ld_text_info_of(lib, &info) && !info.shown);
+                CHECK_INT(mg_ld_text_test_differs(lib, &seen), 0);
+#if MG_GUEST_CODE
+                CHECK(mg_ld_init(lib));
+                CHECK_INT(text_calls(lib), 0);
+#endif
+                n = mg_ld_unload_scope(89, libs, 4);
+                CHECK_INT(n, 1);
+                mg_ld_release_unloaded(libs, n);
+            } else if (lib) {
+#if MG_GUEST_CODE
+                if (!touched) CHECK(mg_ld_init(lib));
+#endif
+                CHECK(mg_ld_text_info_of(lib, &info) && info.shown > 0 && info.shown <= info.bytes);
+                CHECK(!touched || (info.demand == (info.shown < info.bytes) && info.edited > 0));
+                /* libt_text.so's one read-only segment is all shown; and the other's code or data, whichever is more. */
+                CHECK(which ? info.shown * 2 >= info.bytes : info.shown == info.bytes);
+                CHECK_INT((int)(((mg_addr)lib->base + lib->vmin) % MG_VIEW_GRANULE), (int)lib->lead);
+                CHECK_INT((int)(((mg_addr)lib->base + lib->tlo) % MG_VIEW_GRANULE), 0);
+                CHECK(lib->tlo - lib->vmin < MG_VIEW_GRANULE && lib->thi > lib->tlo);
+                /* In a copy of the process its views are the parent's, the patched pages with them, and what is not filled yet is filled there. */
+                if (touched && !g_package_selftest) {
+                    mg_hproc child = 0;
+                    u32 host_id = 0;
+                    char why[200];
+                    int st = -1, r;
+                    mg_ld_text_fork(true, false);
+                    r = mg_host_fork(&child, &host_id, why, sizeof(why));
+                    if (r == 0) {
+                        int here = 0;
+                        mg_ld_text_fork(false, true);
+                        st = mg_ld_text_test_differs(lib, &here);
+                        mg_host_exit_now((st == 0 && here >= 100 ? 7 : 9) << 8);
+                    }
+                    mg_ld_text_fork(false, false);
+                    CHECK_INT(r, 1);
+                    if (r == 1) {
+                        CHECK(mg_hproc_ended(child, 20000000000ull, &st));
+                        CHECK_INT(st, 7 << 8);
+                        mg_hproc_close(child);
+                    } else {
+                        say("  no copy of the process: %s", why);
+                    }
+                    CHECK(mg_ld_text_info_of(lib, &info) && info.filled - info.edited <= (info.bytes - info.shown) / 2);
+                }
+                wrong = mg_ld_text_test_differs(lib, &seen);
+                if (wrong) say("  %s %u pages into its APK: %d of its %d pages are not what they are to be", k_libs[which], (unsigned)pages, wrong, seen);
+                CHECK_INT(wrong, 0);
+#if MG_GUEST_CODE
+                if (!touched) CHECK_INT(text_calls(lib), 0);
+#endif
+                CHECK(!touched || (mg_ld_text_info_of(lib, &info) && info.filled >= info.edited));
+                shown += info.shown;
+                bytes += info.bytes;
+                if (info.edited > most) most = info.edited;
+                ran++;
+                n = mg_ld_unload_scope(89, libs, 4);
+                CHECK_INT(n, 1);
+                mg_ld_release_unloaded(libs, n);
+            }
+            mg_ld_text_test_demand(false);
+            CHECK_INT((int)mg_views_kb(), (int)views0);
+            CHECK(mg_ld_image_bytes() == images0);
+            mg_path_remove(apk, NULL);
+            free(apk);
+        }
+        if (ran)
+            say("  %s at %d places: %u KB of its code and read-only data each time, %u of them the APK's pages, at most %u KB made its own for the patch",
+                k_libs[which], ran, (unsigned)(bytes / ran >> 10), (unsigned)(shown / ran >> 10), (unsigned)(most >> 10));
+        free(file);
+        free(path);
+        free(name);
+    }
+    mg_ld_text_test_straight(-1);
+}
+
+/*
+ * What another thread of the app's does in the moment a placed library's addresses have been given back and are taken again
+ * (mg_ld_text_test_gap): it maps 64 KB three hundred times, which on every host goes to the highest addresses that are free, and those are there.
+ */
+enum { GRABS = 300, GRAB = 65536 };
+static struct {
+    volatile i32 go, done;
+    u32 *at[GRABS];
+} g_grab;
+
+static MG_HOSTCB void grab_main(void *arg)
+{
+    void *(*mmap_)(void *, size_t, int, int, int, i32) = (void *(*)(void *, size_t, int, int, int, i32))mg_bionic_find("mmap");
+    int i;
+    (void)arg;
+    while (!mg_atomic_add(&g_grab.go, 0)) mg_futex_wait(&g_grab.go, 0, 0);
+    for (i = 0; i < GRABS; i++) {
+        g_grab.at[i] = (u32 *)mmap_(NULL, GRAB, 3, 0x22, -1, 0);           /* (readable and writable; MAP_PRIVATE and MAP_ANONYMOUS) */
+        if (g_grab.at[i] == (u32 *)(mg_addr)-1) g_grab.at[i] = NULL;
+        if (g_grab.at[i]) g_grab.at[i][0] = g_grab.at[i][GRAB / 4 - 1] = (u32)i + 1;
+    }
+    mg_atomic_xchg(&g_grab.done, 1);
+    mg_futex_wake(&g_grab.done, true);
+}
+
+static void grab_now(void)
+{
+    mg_atomic_xchg(&g_grab.go, 1);
+    mg_futex_wake(&g_grab.go, true);
+    /* (On Windows it waits for the places itself.) */
+    mg_futex_wait(&g_grab.done, 0, 50000000ull);
+}
+
+#if MG_HOST_WINDOWS && !defined(MG_CORE_ELF)
+/* What Windows itself may do in that moment, which waits for nobody: the first 64 KB of the library's place are somebody else's. */
+__declspec(dllimport) void *__stdcall VirtualAlloc(void *, size_t, unsigned long, unsigned long);
+__declspec(dllimport) int __stdcall VirtualFree(void *, size_t, unsigned long);
+static u32 *g_stolen;
+static void steal_now(void)
+{
+    u32 *p = (u32 *)VirtualAlloc(g_stolen, GRAB, 0x3000, 4);        /* (MEM_RESERVE and MEM_COMMIT; PAGE_READWRITE) */
+    if (p) p[0] = p[GRAB / 4 - 1] = 0x57A15E;
+    if (p != g_stolen) g_stolen = NULL;
+}
+
+/* Whether they are there still, as they were left. (Read as another process's memory is, which does not fault where there is none.) */
+static bool stolen_whole(void)
+{
+    u32 first = 0, last = 0;
+    size_t got = 0;
+    return g_stolen && ReadProcessMemory(GetCurrentProcess(), g_stolen, &first, 4, &got) && got == 4 && first == 0x57A15E &&
+           ReadProcessMemory(GetCurrentProcess(), g_stolen + GRAB / 4 - 1, &last, 4, &got) && got == 4 && last == 0x57A15E;
+}
+#endif
+
+/*
+ * A library put where the app says in a reservation of its own, as Chromium's linker has the browser's library put (android_dlopen_ext;
+ * ld/mg_ld_text.c, mg_ld_text_place): in a reservation held in pieces that begins as far past 64 KB as the library's bytes do in the APK, it is
+ * views of the APK there too, a second copy in another range another copy of the same text, and what the app unmaps of its range
+ * afterwards leaves the library as it is. In one that begins elsewhere, or is held whole, it is a private copy, as it was. Once the
+ * library has gone and the app has unmapped its range, nothing is left of either. A large library's island below it goes into the room before the range,
+ * and without room there it is a private copy, its island wherever it finds some. (Pieces of 64 KB, for the test's library is half a megabyte.)
+ * And while another thread maps memory in the very moment the addresses change hands, as an app's do: it has none of them (mg_mem_hold_places),
+ * and loses nothing of its own.
+ */
+static void test_text_placed(const char *libdir, const char *scratch)
+{
+    enum { RANGE = 32 << 20, PAGES = 5, ROOM = 256 << 10 };
+    void *(*mmap_)(void *, size_t, int, int, int, i32) = (void *(*)(void *, size_t, int, int, int, i32))mg_bionic_find("mmap");
+    int (*munmap_)(void *, size_t) = (int (*)(void *, size_t))mg_bionic_find("munmap");
+    char *path = mg_sprintf("%s/libt_text.so", libdir), *apk = mg_sprintf("%s/placed-text.apk", scratch);
+    const u32 views0 = mg_views_kb(), distance = MG_VIEW_GRANULE == MG_PAGE ? 0 : PAGES * MG_PAGE;
+    const u64 images0 = mg_ld_image_bytes();
+    size_t size = 0;
+    u8 *file = mg_file_read_all(path, &size);
+    int way;
+    say("guest library: placed in a reservation of the app's (android_dlopen_ext), shown there from its APK");
+    CHECK(file && mmap_ && munmap_ && aligned_apk(apk, "lib/" MG_APK_ABI "/libt_text.so", file, (u32)size, PAGES));
+    if (!file || !mmap_ || !munmap_) goto out;
+    if (!mg_section_code_views() || !file_runs(apk)) {
+        say("  (not here: the host shows no file so that it may be run)");
+        goto out;
+    }
+    mg_ld_text_test_straight(1);
+    for (way = 0; way < 5; way++) {
+        static const char *const ways[] = { "beginning as the APK has it", "beginning elsewhere", "held whole", "with room before it for the island below",
+                                            "with no such room" };
+        mg_lib *lib[2] = { NULL, NULL }, *libs[4];
+        u8 *range[2] = { NULL, NULL }, *at[2] = { NULL, NULL };
+        mg_ld_text_info info;
+        int k, n, seen = 0, previous;
+        const u32 before = way == 1 || way == 2 ? 0 : way == 3 ? ROOM + distance : distance;
+        const bool shown = way == 0 || way == 3 || (way == 1 && MG_VIEW_GRANULE == MG_PAGE);
+        char why[200] = "";
+        mg_mmap_set_piece_size(65536);
+        mg_ld_test_below_from(way >= 3 ? 65536 : 0);
+        for (k = 0; k < 2; k++) {
+            CHECK(mg_ld_add_service_apk(apk, 90 + k));
+            mg_mmap_set_pieces(way != 2);
+            mg_ld_test_placed_before((i32)before);
+            range[k] = (u8 *)mmap_(NULL, RANGE, 0, 0x22, -1, 0);       /* (PROT_NONE; MAP_PRIVATE and MAP_ANONYMOUS) */
+            mg_ld_test_placed_before(-1);
+            mg_mmap_set_pieces(-1);
+            CHECK(range[k] && range[k] != (u8 *)(mg_addr)-1);
+            if (!range[k] || range[k] == (u8 *)(mg_addr)-1) {
+                range[k] = NULL;
+                break;
+            }
+            CHECK(((mg_addr)range[k] & (MG_VIEW_GRANULE - 1)) == (before & (MG_VIEW_GRANULE - 1)));
+            at[k] = range[k] + (way == 1 ? MG_PAGE : 0);
+            if (at[k] > range[k]) CHECK_INT(munmap_(range[k], (size_t)(at[k] - range[k])), 0);
+            previous = mg_ld_set_scope(90 + k);
+            lib[k] = mg_ld_load_placed("libt_text.so", at[k], RANGE - (size_t)(at[k] - range[k]), false, false, why, sizeof(why));
+            mg_ld_set_scope(previous);
+            CHECK(lib[k] && lib[k]->placed && lib[k]->map == at[k] && (u8 *)mg_ld_lib_base(lib[k]) + lib[k]->vmin == at[k]);
+            CHECK(!lib[k] || way == 4 || !!lib[k]->island[0] == (way == 3));
+            CHECK(!lib[k] || way != 3 || (lib[k]->island[0] + lib[k]->island_size[0] == at[k] && !lib[k]->island_host));
+            if (!lib[k]) {
+                say("  not loaded: %s", why);
+                break;
+            }
+#if MG_GUEST_CODE
+            CHECK(mg_ld_init(lib[k]));
+#endif
+            memset(&info, 0, sizeof(info));
+            CHECK(mg_ld_text_info_of(lib[k], &info) == shown);
+            CHECK(!shown || (info.shown == info.bytes && info.users == k + 1 && info.shared == (k == 1)));
+            if (shown) CHECK_INT(mg_ld_text_test_differs(lib[k], &seen), 0);
+            /* The rest of the range given back, as Chromium's linker gives it back: the whole of it named, the library's part stays. */
+            CHECK_INT(munmap_(at[k], RANGE - (size_t)(at[k] - range[k])), 0);
+            if (shown) CHECK_INT(mg_ld_text_test_differs(lib[k], &seen), 0);
+        }
+        say("  in a range %s: %u KB of its code and read-only data, %u of them the APK's pages, for %d copies", ways[way], (unsigned)(info.bytes >> 10),
+            (unsigned)(info.shown >> 10), info.users);
+#if MG_GUEST_CODE
+        for (k = 1; k >= 0; k--)
+            if (lib[k]) CHECK_INT(text_calls(lib[k]), 0);
+#endif
+        for (k = 0; k < 2; k++) {
+            if (!lib[k]) continue;
+            n = mg_ld_unload_scope(90 + k, libs, 4);
+            CHECK_INT(n, 1);
+            mg_mem_unmap_made_by(libs, n);
+            mg_ld_release_unloaded(libs, n);
+            /* (Nothing of the library is named any more, so what is left of its range goes as the app unmaps it.) */
+            CHECK_INT(munmap_(at[k], RANGE - (size_t)(at[k] - range[k])), 0);
+        }
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+        CHECK(mg_ld_image_bytes() == images0);
+        for (k = 0; k < 2; k++) {
+            /* All of its addresses are free again, and those before it. */
+            const size_t whole = RANGE + MG_ALIGN_UP(before, 65536);
+            u8 *again = range[k] ? (u8 *)mg_mem_reserve_at(range[k] - before, whole) : NULL;
+            CHECK(!range[k] || again == range[k] - before);
+            if (again) mg_mem_release(again, whole);
+        }
+        mg_mmap_set_piece_size(0);
+        mg_ld_test_below_from(0);
+    }
+    /* Another thread maps memory in the moment the addresses change hands: it has none of them, and the library is there. */
+    {
+        int (*munmap_all)(void *, size_t) = munmap_;
+        mg_ld_text_info info;
+        mg_lib *lib = NULL, *libs[4];
+        mg_thread *t;
+        char why[200] = "";
+        int previous, n, k, had = 0, kept = 0;
+        u8 *at;
+        memset(&g_grab, 0, sizeof(g_grab));
+        memset(&info, 0, sizeof(info));
+        mg_mmap_set_piece_size(65536);
+        /* (The app's mappings at the top of what is free, as on every 32-bit host: only those wait.) */
+        mg_mmap_set_app_high(1);
+        mg_mmap_set_high(1);
+        CHECK(mg_ld_add_service_apk(apk, 92));
+        mg_mmap_set_pieces(1);
+        mg_ld_test_placed_before((i32)distance);
+        at = (u8 *)mmap_(NULL, RANGE, 0, 0x22, -1, 0);
+        mg_ld_test_placed_before(-1);
+        mg_mmap_set_pieces(-1);
+        CHECK(at && at != (u8 *)(mg_addr)-1);
+        t = mg_thread_start(grab_main, NULL, 256 * 1024, "grab");
+        CHECK(t != NULL);
+        if (t && at && at != (u8 *)(mg_addr)-1) {
+            mg_ld_text_test_gap(grab_now);
+            previous = mg_ld_set_scope(92);
+            lib = mg_ld_load_placed("libt_text.so", at, RANGE, false, false, why, sizeof(why));
+            mg_ld_set_scope(previous);
+            mg_ld_text_test_gap(NULL);
+            CHECK_INT((int)g_grab.go, 1);
+            mg_thread_join(t);
+            for (k = 0; k < GRABS; k++) {
+                had += g_grab.at[k] != NULL;
+                kept += g_grab.at[k] && g_grab.at[k][0] == (u32)k + 1 && g_grab.at[k][GRAB / 4 - 1] == (u32)k + 1;
+            }
+            CHECK(lib && lib->map == at && mg_ld_text_info_of(lib, &info) && info.shown == info.bytes);
+            CHECK_INT(had, GRABS);
+            CHECK_INT(kept, GRABS);
+            say("  while another thread maps %d MB in the moment its addresses change hands: %s, %d of the %d mappings as they were written",
+                (int)((u32)GRABS * GRAB >> 20), lib ? "loaded" : why, kept, had);
+            if (lib) {
+                n = mg_ld_unload_scope(92, libs, 4);
+                mg_mem_unmap_made_by(libs, n);
+                mg_ld_release_unloaded(libs, n);
+            }
+            munmap_all(at, RANGE);
+            for (k = 0; k < GRABS; k++)
+                if (g_grab.at[k]) munmap_all(g_grab.at[k], GRAB);
+        }
+        mg_mmap_set_high(-1);
+        mg_mmap_set_app_high(-1);
+        mg_mmap_set_piece_size(0);
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+    }
+    /* One that does not load once its addresses are taken out of the range: the range is the app's again, whole, until it unmaps it. */
+    {
+        char why[200] = "";
+        int previous;
+        const size_t whole = RANGE + MG_ALIGN_UP(distance, 65536);
+        u8 *at, *again;
+        mg_mmap_set_piece_size(65536);
+        CHECK(mg_ld_add_service_apk(apk, 93));
+        mg_mmap_set_pieces(1);
+        mg_ld_test_placed_before((i32)distance);
+        at = (u8 *)mmap_(NULL, RANGE, 0, 0x22, -1, 0);
+        mg_ld_test_placed_before(-1);
+        mg_mmap_set_pieces(-1);
+        CHECK(at && at != (u8 *)(mg_addr)-1);
+        if (at && at != (u8 *)(mg_addr)-1) {
+            u32 k;
+            int taken = 0;
+            mg_ld_test_fail_placed(true);
+            previous = mg_ld_set_scope(93);
+            CHECK(!mg_ld_load_placed("libt_text.so", at, RANGE, false, false, why, sizeof(why)));
+            mg_ld_set_scope(previous);
+            mg_ld_test_fail_placed(false);
+            for (k = 0; k < whole; k += 65536) {
+                u8 *p = (u8 *)mg_mem_reserve_at(at - distance + k, 65536);
+                if (p) {
+                    taken++;
+                    mg_mem_release(p, 65536);
+                }
+            }
+            CHECK_INT(taken, 0);
+            CHECK_INT(munmap_(at, RANGE), 0);
+            again = (u8 *)mg_mem_reserve_at(at - distance, whole);
+            CHECK(again == at - distance);
+            if (again) mg_mem_release(again, whole);
+            say("  one that fails to load (%s): %d of its range's 64 KB free for others before the app unmaps it", why, taken);
+        }
+        mg_mmap_set_piece_size(0);
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+    }
+#if MG_HOST_WINDOWS && !defined(MG_CORE_ELF)
+    /* Some of the place taken by the system in that moment: the library does not load, and what has been taken stays whose it is. */
+    {
+        char why[200] = "";
+        int previous;
+        const size_t whole = RANGE + MG_ALIGN_UP(distance, 65536);
+        u8 *at, *again;
+        mg_mmap_set_piece_size(65536);
+        CHECK(mg_ld_add_service_apk(apk, 94));
+        mg_mmap_set_pieces(1);
+        mg_ld_test_placed_before((i32)distance);
+        at = (u8 *)mmap_(NULL, RANGE, 0, 0x22, -1, 0);
+        mg_ld_test_placed_before(-1);
+        mg_mmap_set_pieces(-1);
+        CHECK(at && at != (u8 *)(mg_addr)-1);
+        if (at && at != (u8 *)(mg_addr)-1) {
+            g_stolen = (u32 *)MG_ALIGN_DOWN((mg_addr)at, (mg_addr)GRAB);
+            mg_ld_text_test_gap(steal_now);
+            previous = mg_ld_set_scope(94);
+            CHECK(!mg_ld_load_placed("libt_text.so", at, RANGE, false, false, why, sizeof(why)));
+            mg_ld_set_scope(previous);
+            mg_ld_text_test_gap(NULL);
+            CHECK(g_stolen != NULL);
+            CHECK(stolen_whole());
+            CHECK_INT(munmap_(at, RANGE), 0);
+            CHECK(stolen_whole());
+            if (g_stolen) VirtualFree(g_stolen, 0, 0x8000);              /* (MEM_RELEASE) */
+            again = (u8 *)mg_mem_reserve_at(at - distance, whole);
+            CHECK(again == at - distance);
+            if (again) mg_mem_release(again, whole);
+            say("  one whose place the system took some of in that moment: not loaded (%s), the system's 64 KB as they were", why);
+        }
+        mg_mmap_set_piece_size(0);
+        CHECK_INT((int)mg_views_kb(), (int)views0);
+    }
+#endif
+    mg_ld_text_test_straight(-1);
+out:
+    mg_path_remove(apk, NULL);
+    free(file);
+    free(path);
+    free(apk);
+}
+
 int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, void *user)
 {
     bool can_run;
     g_checks = g_failed = 0;
+    g_package_selftest = sink != NULL;
+#if MG_GUEST_CODE
+    g_tests_libdir = libdir;
+#endif
     g_sink = sink;
     g_sink_user = user;
     can_run = mg_core_init();
     mg_path_mkdirs(scratch);
     if (getenv("MG_TESTS_ONLY") && getenv("MG_TESTS_ONLY")[0]) say("(only the groups %s: MG_TESTS_ONLY)", getenv("MG_TESTS_ONLY"));
     GROUP("host", test_host(scratch));
+    GROUP("host_fork", test_host_fork());
+    GROUP("path_roots", test_path_roots(scratch));
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());
@@ -14286,32 +19617,56 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("zip", test_zip(scratch));
     GROUP("place_libs", test_place_libs(scratch));
     GROUP("sqlite", test_sqlite(scratch));
+    GROUP("ipc", test_ipc(scratch));
     GROUP("textures", test_textures());
     GROUP("media", test_media(scratch));
     GROUP("codecs", test_codecs());
+    GROUP("compat_profiles", test_compat_profiles());
     GROUP("camera", test_camera());
     GROUP("camera_ndk", test_camera_ndk());
     GROUP("battery", test_battery());
     GROUP("network", test_network());
+    GROUP("guest_strings", test_guest_strings());
     GROUP("libc_odds", test_libc_odds());
+    GROUP("libc_more", g_failed += mg_libc_more_tests_run(scratch, g_sink, g_sink_user, &g_checks));
     GROUP("malloc_threads", test_malloc_threads());
     GROUP("malloc_made", test_malloc_made());
     GROUP("malloc_map_from", test_malloc_map_from());
+    GROUP("malloc_gaps", test_malloc_gaps());
     GROUP("threads_by_name", test_threads_by_name());
+    GROUP("thread_record", test_thread_record());
     GROUP("appx_manifest", test_appx_manifest());
     GROUP("appx_pri", test_appx_pri());
     GROUP("arsc", test_arsc(libdir));
     GROUP("kuser", test_kuser());
     GROUP("palette", test_palette());
+    GROUP("pem", test_pem());
     GROUP("syscall_fds", test_syscall_fds(scratch));
     GROUP("mmap_commit", test_mmap_commit());
     GROUP("mmap_pieces", test_mmap_pieces());
+    GROUP("mmap_heap_pieces", test_mmap_heap_pieces());
+    GROUP("mmap_census_names", test_mmap_census_names());
     GROUP("mmap_lasting", test_mmap_lasting());
+    GROUP("malloc_freed_read", test_malloc_freed_read());
     GROUP("mmap_two_ends", test_mmap_two_ends());
     GROUP("mmap_hint_near", test_mmap_hint_near());
     GROUP("trim_level", test_trim_level());
     GROUP("stack_said", test_stack_said());
     GROUP("mmap_file", test_mmap_file(scratch));
+    GROUP("mmap_cow", test_mmap_cow(scratch));
+    GROUP("mmap_cow_runs", test_mmap_cow_runs(scratch));
+    GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
+    GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
+    GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
+    GROUP("time_clocks", test_time_monotonic_and_clocks());
+    GROUP("mmap_none_shm", test_mmap_none_shm());
+    GROUP("mmap_zero_lazy", test_mmap_zero_lazy(scratch));
+    GROUP("aot_census", test_aot_census());
+    GROUP("aot_plan", test_aot_plan());
+    GROUP("aot_progress", test_aot_progress());
+    GROUP("aot_verified", test_aot_verified(scratch));
+    GROUP("aot_facts", test_aot_facts(scratch));
+    GROUP("aot_cutoffs", test_aot_cutoffs(scratch));
     GROUP("host_fonts", test_host_fonts(scratch));
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));
@@ -14325,15 +19680,19 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("fault_races_apart", test_fault_races_apart());
 #endif
     GROUP("pread_threads", test_pread_threads(scratch));
-    GROUP("write_watch", test_write_watch(scratch));
+    GROUP("write_watch", test_write_watch(scratch); test_write_watch_stopped());
     GROUP("rename_in_use", test_rename_in_use(scratch));
     GROUP("rename_over_view", test_rename_over_view(scratch));
     GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));
     GROUP("chromium_oom_report", test_chromium_oom_report());
     GROUP("shm_views", test_shm_views());
+    GROUP("shm_lazy", test_shm_lazy());
     GROUP("free_stretches", test_free_stretches());
+    GROUP("process_ends", test_process_ends());
     GROUP("address_reserve", test_address_reserve());
     GROUP("big_blocks", test_big_blocks());
+    GROUP("bitmap_region", test_bitmap_region());
+    GROUP("stack_region", g_failed += mg_stack_tests_run(g_sink, g_sink_user, &g_checks));
     GROUP("alloc_fit", test_alloc_fit());
     GROUP("input", test_input());
     GROUP("looper_wake", test_looper_wake());
@@ -14341,9 +19700,14 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("thermal", test_thermal());
     GROUP("audio_callback_stack", test_audio_callback_stack());
     GROUP("audio_queue_max", test_audio_queue_max());
+    GROUP("audio_limit", test_audio_limit());
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
+    GROUP("audio_speed", test_audio_speed());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
+    GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
+    GROUP("xaac_room", test_xaac_room());
+    GROUP("page_try_again", test_page_try_again());
     if (group_begin("gfx")) {
         /* The stand-in for the shell's drawing under a Java app: it is what the Java driver's tests see pictures through. */
         int checks = 0;
@@ -14365,6 +19729,8 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 #endif
         if (libdir) {
             GROUP("guest", test_guest(libdir, scratch));
+            GROUP("text_from_file", test_text_from_file(libdir, scratch));
+            GROUP("text_placed", test_text_placed(libdir, scratch));
             GROUP("guest_sqlite", test_guest_sqlite(libdir, scratch));
             GROUP("app", test_app(libdir));
             GROUP("dvm", test_dvm(libdir, scratch, true));
@@ -14384,6 +19750,11 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 #else
     (void)can_run;
     say("(this build runs no guest code -- MSVC's x64 build, Windows' convention: the guest-code tests are skipped)");
+    /* (But a library is mapped, patched and looked at, where its folder is named: tools/build-tests.sh.) */
+    if (getenv("MG_TESTS_GUEST_LIBS") && getenv("MG_TESTS_GUEST_LIBS")[0]) {
+        GROUP("text_from_file", test_text_from_file(getenv("MG_TESTS_GUEST_LIBS"), scratch));
+        GROUP("text_placed", test_text_placed(getenv("MG_TESTS_GUEST_LIBS"), scratch));
+    }
     GROUP("dvm", test_dvm(libdir, scratch, false));
 #endif
     /* What the libraries still loaded (Android's libcore's among them, with --dvm-android) have filled of their code (ld/mg_ld_text.c). */

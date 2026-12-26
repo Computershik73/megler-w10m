@@ -41,8 +41,8 @@ public final class SaveInfo implements android.os.Parcelable {
     protected SaveInfo() {}
     public static final class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(int p0) {}
-        public Builder(int p0, android.view.autofill.AutofillId[] p1) {}
+        public Builder(int p0) { meglerProps.put("Type", Integer.valueOf(p0)); }
+        public Builder(int p0, android.view.autofill.AutofillId[] p1) { meglerProps.put("Type", Integer.valueOf(p0)); meglerProps.put("RequiredIds", p1); }
         public android.service.autofill.SaveInfo.Builder addSanitizer(android.service.autofill.Sanitizer p0, android.view.autofill.AutofillId[] p1) { return this; }
         public android.service.autofill.SaveInfo build() { android.service.autofill.SaveInfo x = new android.service.autofill.SaveInfo(); x.meglerProps.putAll(meglerProps); return x; }
         public android.service.autofill.SaveInfo.Builder setCustomDescription(android.service.autofill.CustomDescription p0) { meglerProps.put("CustomDescription", p0); return this; }

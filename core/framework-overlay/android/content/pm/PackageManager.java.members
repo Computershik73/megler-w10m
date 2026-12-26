@@ -1,8 +1,9 @@
     // Megler: members added to android.content.pm.PackageManager (tools/build-framework.sh, "X.java.members").
-    // Another app's cache cleared, as Android's own Settings (AOSP 9) asks from an app's storage: when that app next starts
-    // (megler.Native.askClearCacheOf), its observer told at once. They did nothing.
+    // Another app's cache cleared, as Android's own Settings (AOSP 9) asks from an app's storage: at once, by the app's own
+    // package started for it, or when that app next starts (megler.StorageUse.clear), and the observer told which. They did
+    // nothing.
     public void deleteApplicationCacheFiles(java.lang.String p0, android.content.pm.IPackageDataObserver p1) {
-        megler.PlatformInterfaces.tellRemoved(p1, p0, megler.Native.askClearCacheOf(p0));
+        megler.StorageUse.clear(p0, false, p1);
     }
     public void deleteApplicationCacheFilesAsUser(java.lang.String p0, int p1, android.content.pm.IPackageDataObserver p2) {
         deleteApplicationCacheFiles(p0, p2);

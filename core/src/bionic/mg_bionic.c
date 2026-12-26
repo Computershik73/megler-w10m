@@ -136,7 +136,15 @@ int mg_errno_of(int host_err)
 static mg_lock g_thread_lock = MG_LOCK_NAMED("the guest threads' lock");
 static u8 g_tid_used[4096];             /* a bit per thread id; ids are reused, as the kernel's are */
 static mg_gthread *g_tid_thread[32761];  /* the live thread of each id in use */
-static i32 g_tid_next = 1;
+static i32 g_tid_next = MG_APP_PID + 1;    /* (the process's own is the UI thread's: mg_gthread_set_ui) */
+static mg_gthread *volatile g_ui_thread;
+
+/* An id the app was told (mg_gthread_told_tid) as the table has it. */
+static i32 tid_of_told(i32 tid)
+{
+    mg_gthread *ui = g_ui_thread;
+    return ui && !ui->exited && tid == mg_guest_getpid() ? ui->tid : tid;
+}
 /* Who holds g_thread_lock, since when and where (the hang report): taken and let go only through these two. */
 static mg_holder g_thread_hold = MG_HOLDER_INIT;
 
@@ -178,6 +186,99 @@ i32 mg_gthread_take_tid(mg_gthread *thread)
     mg_fatal("bionic: out of thread ids");
 }
 
+/*
+ * The threads' stacks by how deep each has been used (mg_mem_touched_from: the pages touched of a stack committed whole and
+ * touched only as it grows), the deepest first, said in `out`. ART gives each of its threads a stack of its own size and 1
+ * MB more for native code (Thread::FixStackSize): Facebook's 243 threads held 213 MB of addresses under ART on 0.1.0.938,
+ * 110 MB under Megler's own runtime; what they use says how much of that they need.
+ */
+typedef struct { char name[32]; i32 tid; void *lo, *hi; } stack_seen;
+typedef struct { stack_seen *v; int n, cap; } stacks_seen;
+
+static void stack_note(mg_gthread *t, void *user)
+{
+    stacks_seen *s = (stacks_seen *)user;
+    if (!t->stack_lo || !t->stack_hi || s->n == s->cap) return;
+    memcpy(s->v[s->n].name, t->name, sizeof(s->v[s->n].name));
+    s->v[s->n].name[sizeof(s->v[s->n].name) - 1] = 0;
+    s->v[s->n].tid = t->tid;
+    s->v[s->n].lo = t->stack_lo;
+    s->v[s->n].hi = t->stack_hi;
+    s->n++;
+}
+
+void mg_stacks_census(char *out, size_t cap)
+{
+    enum { MOST = 1024, SAY = 6 };
+    stacks_seen s;
+    u32 *used;
+    u64 reserved = 0;
+    u32 buckets[6] = { 0 }, deepest_kb = 0;
+    int i, j, said, unknown = 0;
+    size_t at = 0;
+    static const u32 limits_kb[] = { 32, 64, 128, 256, 512 };
+    out[0] = 0;
+    s.cap = MOST;
+    s.n = 0;
+    s.v = (stack_seen *)malloc(sizeof(*s.v) * MOST);
+    used = (u32 *)malloc(sizeof(*used) * MOST);
+    if (!s.v || !used) { free(s.v); free(used); return; }
+    mg_gthreads_each(stack_note, &s);
+    for (i = 0; i < s.n; i++) {
+        const i64 u = mg_mem_touched_from(s.v[i].lo, s.v[i].hi);
+        reserved += (u64)((u8 *)s.v[i].hi - (u8 *)s.v[i].lo);
+        if (u < 0) { unknown++; used[i] = 0; continue; }
+        used[i] = (u32)((u64)u >> 10);
+        if (used[i] > deepest_kb) deepest_kb = used[i];
+        for (j = 0; j < 5 && used[i] > limits_kb[j]; j++) {}
+        buckets[j]++;
+    }
+    at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "%d threads' stacks, %u MB of addresses; by the most each has used: 32 KB or less %u, "
+                           "64 %u, 128 %u, 256 %u, 512 %u, more %u%s; the deepest", s.n, (unsigned)(reserved >> 20), buckets[0], buckets[1], buckets[2],
+                           buckets[3], buckets[4], buckets[5], unknown ? " (some the host could not say)" : "");
+    for (said = 0; said < SAY && said < s.n && at < cap; said++) {
+        int best = said;
+        stack_seen t;
+        u32 tu;
+        for (j = said + 1; j < s.n; j++) if (used[j] > used[best]) best = j;
+        t = s.v[said]; s.v[said] = s.v[best]; s.v[best] = t;
+        tu = used[said]; used[said] = used[best]; used[best] = tu;
+        at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "%s %s (%d) %u KB of %u", said ? "," : "", s.v[said].name[0] ? s.v[said].name : "?",
+                               (int)s.v[said].tid, (unsigned)used[said], (unsigned)(((u8 *)s.v[said].hi - (u8 *)s.v[said].lo) >> 10));
+    }
+    /* (And the main thread's and the render thread's, wherever they stand.) */
+    for (i = 0; i < s.n && at < cap; i++)
+        if (i >= SAY && (s.v[i].tid == mg_proc_pid() || !strcmp(s.v[i].name, "RenderThread")))
+            at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "; %s (%d) %u KB of %u", s.v[i].name[0] ? s.v[i].name : "?", (int)s.v[i].tid,
+                                   (unsigned)used[i], (unsigned)(((u8 *)s.v[i].hi - (u8 *)s.v[i].lo) >> 10));
+    /* (And the stacks of native code's threads made smaller than they asked for: mg_pthread.c, stack_capped.) */
+    if (at + 3 < cap) {
+        char capped[300];
+        if (mg_pthread_stack_cap_said(capped, sizeof(capped))) at += (size_t)snprintf(out + at, cap - at, "; %s", capped);
+    }
+    /* (And ART's threads' stacks committed as they grow: mg_pthread.c, stack_lazy_kb.) */
+    if (at + 3 < cap) {
+        u32 laid = 0, grown = 0;
+        mg_thread_stacks_lazy(&laid, &grown);
+        if (laid)
+            at += (size_t)snprintf(out + at, cap - at, "; ART's threads' stacks committed as they grow, %u so far, their top %u KB first (grown past a guard %u "
+                                   "times; the flags stack-commit-kb-<N>, stack-commit-whole)", (unsigned)laid, (unsigned)mg_pthread_stack_lazy(), (unsigned)grown);
+    }
+    /* (And what those that wait have given back meanwhile: mg_thread_stack_rest.) */
+    if (at + 3 < cap) {
+        u32 now = 0, kb = 0, times = 0, failed = 0;
+        mg_thread_stacks_resting(&now, &kb, &times, &failed);
+        if (times) {
+            at += (size_t)snprintf(out + at, cap - at, "; %u threads that wait have given back %u MB of theirs for now (%u times so far; the flag stack-no-rest)",
+                                   (unsigned)now, (unsigned)(kb >> 10), (unsigned)times);
+            if (failed && at + 3 < cap) at += (size_t)snprintf(out + at, cap - at, "; %u could not be had again whole", (unsigned)failed);
+        }
+    }
+    (void)deepest_kb;
+    free(s.v);
+    free(used);
+}
+
 void mg_gthreads_each(void (*fn)(mg_gthread *t, void *user), void *user)
 {
     int i;
@@ -195,12 +296,67 @@ int mg_gthread_signal_tid(i32 tid, int sig)
 {
     mg_gthread *t, *self = mg_gthread_self();   /* (first: a thread's first call makes its record, under the lock) */
     int r;
+    tid = tid_of_told(tid);
     if (tid <= 0 || tid >= (i32)MG_COUNT(g_tid_thread)) return 3;      /* ESRCH */
     thread_lock("mg_gthread_signal_tid");
     t = g_tid_thread[tid];
     r = !t ? 3 : t == self ? GE_INVAL : mg_signal_send(t, sig);
     thread_unlock();
     return r;
+}
+
+/* The live guest thread of id `tid`, else the first live one there is (the agent of mg_proc.c's excepted by the caller). */
+mg_gthread *mg_gthread_of_tid_or_first(i32 tid)
+{
+    mg_gthread *t = NULL;
+    int i;
+    thread_lock("mg_gthread_of_tid_or_first");
+    if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid] && !g_tid_thread[tid]->exited) t = g_tid_thread[tid];
+    for (i = 1; !t && i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && !g_tid_thread[i]->exited && g_tid_thread[i]->sig_thread && mg_thread_there(g_tid_thread[i]->sig_thread) &&
+            strcmp(g_tid_thread[i]->name, "proc agent"))
+            t = g_tid_thread[i];
+    thread_unlock();
+    return t;
+}
+
+/*
+ * In a fork's child, on its one thread: the parent's other threads are not here. Their records stay (nothing joins them
+ * here), each said to have ended and with no host thread, so that nothing sends to, stops or waits for one. The calling
+ * thread's id becomes the child's pid, as a process's first thread's is on Linux, where that id is free.
+ */
+/* `self`'s id is the process's from now on, where that id is free; the threads' lock held. */
+static void take_process_id(mg_gthread *self, int pid)
+{
+    if (pid <= 0 || pid >= (int)MG_COUNT(g_tid_thread) || g_tid_thread[pid] || self->tid == pid) return;
+    if (self->tid > 0 && self->tid < (i32)MG_COUNT(g_tid_thread)) {
+        g_tid_used[self->tid >> 3] &= (u8)~(1 << (self->tid & 7));
+        g_tid_thread[self->tid] = NULL;
+    }
+    self->tid = pid;
+    g_tid_used[pid >> 3] |= (u8)(1 << (pid & 7));
+    g_tid_thread[pid] = self;
+}
+
+i32 mg_gthread_told_tid(const mg_gthread *t) { return t == g_ui_thread ? mg_guest_getpid() : t->tid; }
+
+void mg_bionic_after_fork_child(int pid)
+{
+    mg_gthread *self = mg_gthread_self();
+    int i;
+    thread_lock("mg_bionic_after_fork_child");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++) {
+        mg_gthread *t = g_tid_thread[i];
+        if (!t || t == self) continue;
+        t->sig_thread = NULL;
+        t->host = NULL;
+        t->exited = 1;
+    }
+    take_process_id(self, pid);
+    mg_lock_init(&self->sig_cond_lock);        /* (another thread of the parent's may have held it, to tell this one of a signal) */
+    if (g_ui_thread != self) g_ui_thread = NULL;
+    thread_unlock();
+    mg_signals_after_fork_child();
 }
 
 void mg_gthread_release_tid(i32 tid)
@@ -335,6 +491,12 @@ static mg_thread *volatile g_ui_host;
 void mg_gthread_set_ui(mg_gthread *t)
 {
     g_ui_host = t ? t->sig_thread : NULL;
+    if (t) {
+        thread_lock("mg_gthread_set_ui");
+        take_process_id(t, mg_proc_pid());
+        thread_unlock();
+    }
+    g_ui_thread = t;
 #if defined(__QNXNTO__)
     if (t && t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(g_ui_host, t->nice));
 #endif
@@ -422,10 +584,54 @@ bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid
     return found;
 }
 
+/*
+ * What pthread_getname_np, prctl(PR_GET_NAME) and /proc/self/task/<tid>/comm say of a Java thread. ART names its threads so
+ * (libartbase's SetThreadName) as they start and at each Thread.setName; the kernel keeps fifteen bytes, and a longer name
+ * gives its last ones where it has a dot and no '@' (a class's, a package's), else its first. Megler's own runtime told its
+ * threads' names only to its log: every one of them had the process's here.
+ */
+void mg_gthread_name_java(const mg_thread *h, const char *name)
+{
+    const size_t n = strlen(name);
+    int i;
+    if (n >= 15 && strchr(name, '.') && !strchr(name, '@')) name += n - 15;
+    if (!h) {
+        mg_strlcpy(mg_gthread_self()->name, name, 16);
+        return;
+    }
+    thread_lock("mg_gthread_name_java");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            mg_strlcpy(g_tid_thread[i]->name, name, 16);
+            break;
+        }
+    thread_unlock();
+}
+
+bool mg_gthread_set_nice_of_tid(i32 tid, int nice)
+{
+    mg_gthread *t;
+    tid = tid_of_told(tid);
+    thread_lock("mg_gthread_set_nice_of_tid");
+    t = tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) ? g_tid_thread[tid] : NULL;
+    if (t) mg_gthread_set_nice(t, nice);
+    thread_unlock();
+    return t != NULL;
+}
+int mg_gthread_nice_of_tid(i32 tid, int none)
+{
+    tid = tid_of_told(tid);
+    thread_lock("mg_gthread_nice_of_tid");
+    if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid]) none = g_tid_thread[tid]->nice;
+    thread_unlock();
+    return none;
+}
+
 mg_thread *mg_gthread_host_of_tid(i32 tid)
 {
     /* (A host thread's record lives as long as the process; the guest thread's goes at its join, hence the lock.) */
     mg_thread *h = NULL;
+    tid = tid_of_told(tid);
     thread_lock("mg_gthread_host_of_tid");
     if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid]) h = g_tid_thread[tid]->sig_thread;
     thread_unlock();
@@ -1283,7 +1489,41 @@ static struct {
     mg_thread *h;
     u64 cpu;
     int state;                         /* 0 as made, 1 on the fast cores, 2 a service's, let run lowest */
+    bool fast;                         /* in state 1, Windows asked to run it on the fastest cores (not while they are parked or held back) */
 } g_place[PLACE_MAX];
+
+/*
+ * Whether the fastest cores are chosen now: as Windows has them (mg_host_fast_cores_now), what two checks in a row found, two
+ * seconds apart. Parked by Windows at a low battery (the HP Elite x3 at 15-17 %, its Kryo cores "parked" from the start), or
+ * held under the others' clock (the Lumia 950 XL's Cortex-A57s at 959 of 1958 MHz, its A53s allowed 1555), they are not:
+ * the busiest threads are left where Windows puts them. The flag fast-cores-always chooses them whatever Windows says.
+ */
+static bool g_fast_now = true;
+static int g_fast_seen = -1;           /* the last check's answer */
+
+static void place_follow_windows(void)
+{
+    static int said, always = -1;
+    char why[200];
+    bool now;
+    if (always < 0) always = mg_flag("fast-cores-always") ? 1 : 0;
+    if (always) return;
+    now = mg_host_fast_cores_now(why, sizeof(why));
+    if (g_fast_seen < 0) {
+        g_fast_seen = now;
+        g_fast_now = now;
+        mg_info("cores: %s: %s", why[0] ? why : "the fastest cores", now ? "the busiest threads go there" : "the busiest threads are left where Windows puts them");
+        return;
+    }
+    if ((int)now != g_fast_seen) {
+        g_fast_seen = now;
+        return;
+    }
+    if (now == g_fast_now) return;
+    g_fast_now = now;
+    if (said++ < 30)
+        mg_info("cores: %s now: %s", why[0] ? why : "the fastest cores", now ? "the busiest threads go there again" : "the busiest threads are left where Windows puts them");
+}
 
 /* The host priority thread i asked for by its nice value (priority_of_nice), under g_thread_lock. */
 static int place_asked(int i)
@@ -1318,6 +1558,8 @@ static MG_HOSTCB void place_observer(void *unused)
 {
     static u64 used[MG_COUNT(g_tid_thread)];
     static place_look look[PLACE_LOOKS];
+    /* (A compile's two busiest go to the fastest cores too, and stay under other apps' threads: mg_app_threads_give_way.) */
+    const int normal = mg_compile_only() ? -1 : 0;
     int said = 0;
     (void)unused;
     /* (Above the threads it stops a moment to read their pc, as the processor's profile is: mg_cpu.c, sampler.) */
@@ -1327,6 +1569,7 @@ static MG_HOSTCB void place_observer(void *unused)
         mg_sleep_ns(2000000000ull);
         memset(used, 0, sizeof(used));
         if (mg_run_over()) return;
+        place_follow_windows();
         /*
          * The threads' times and what they asked are read under the threads' lock; each thread busy now or placed before is
          * held there (mg_thread_hold: it cannot end), and stopped, placed or put back with the lock let go. A stop lasts until
@@ -1347,6 +1590,7 @@ static MG_HOSTCB void place_observer(void *unused)
                 g_place[i].h = h;
                 g_place[i].cpu = mg_thread_cpu_ns(h);
                 g_place[i].state = 0;
+                g_place[i].fast = false;
                 continue;
             }
             now = mg_thread_cpu_ns(h);
@@ -1369,9 +1613,10 @@ static MG_HOSTCB void place_observer(void *unused)
             /* (Busy in the background the app put it in: left where it asked to be.) */
             if (used[i] < 400000000ull || look[k].background) {
                 if (g_place[i].state) {
-                    mg_thread_prefer_fast_cores(g_place[i].h, false);
+                    if (g_place[i].state != 1 || g_place[i].fast) mg_thread_prefer_fast_cores(g_place[i].h, false);
                     mg_thread_set_priority(g_place[i].h, look[k].asked);
                     g_place[i].state = 0;
+                    g_place[i].fast = false;
                 }
                 continue;
             }
@@ -1385,6 +1630,7 @@ static MG_HOSTCB void place_observer(void *unused)
             if (lib && service_code(lib)) {
                 if (g_place[i].state != 2) {
                     mg_thread_prefer_fast_cores(g_place[i].h, false);
+                    g_place[i].fast = false;
                     mg_thread_set_priority(g_place[i].h, -2);
                     g_place[i].state = 2;
                     if (said++ < 40) mg_info("cores: thread %d runs a service's %s, %.0f%% of a core: let run at the lowest priority", i,
@@ -1405,20 +1651,29 @@ static MG_HOSTCB void place_observer(void *unused)
             i = look[k].i;
             if (g_place[i].state == 2 || (!want && !g_place[i].state)) continue;
             if (want && g_place[i].state != 1) {
-                bool on = mg_thread_prefer_fast_cores(g_place[i].h, true);
-                const int level = look[k].asked > 0 ? look[k].asked : 0;
+                /* (Where Windows has the fastest cores parked or held back now, at normal priority all the same, on any core.) */
+                bool on = g_fast_now ? mg_thread_prefer_fast_cores(g_place[i].h, true) : false;
+                const int level = look[k].asked > 0 ? look[k].asked : normal;
                 mg_thread_set_priority(g_place[i].h, level);
                 g_place[i].state = 1;
+                g_place[i].fast = on;
                 if (said++ < 40) mg_info("cores: thread %d (\"%s\"), %.0f%% of a core: %s, at %s priority", i, look[k].name, (double)used[i] / 2e7,
-                                         on ? "on the fastest cores" : "the cores cannot be chosen here",
-                                         level > 0 ? "its own (above normal)" : "normal");
+                                         on ? "on the fastest cores" : !g_fast_now ? "on the cores Windows gives it (the fastest are parked or held back now)"
+                                                                               : "the cores cannot be chosen here",
+                                         level > 0 ? "its own (above normal)" : level < 0 ? "a compile's (below normal)" : "normal");
             } else if (want) {
                 /* (Still placed: at normal at least, whatever the app has set it to since; one of its own above that stays.) */
-                if (look[k].asked < 0) mg_thread_set_priority(g_place[i].h, 0);
+                if (look[k].asked < normal) mg_thread_set_priority(g_place[i].h, normal);
+                /* (On the fastest cores or off them again, as Windows has them now.) */
+                if (g_place[i].fast != g_fast_now) {
+                    bool on = mg_thread_prefer_fast_cores(g_place[i].h, g_fast_now);
+                    g_place[i].fast = g_fast_now && on;
+                }
             } else if (g_place[i].state == 1) {
-                mg_thread_prefer_fast_cores(g_place[i].h, false);
+                if (g_place[i].fast) mg_thread_prefer_fast_cores(g_place[i].h, false);
                 mg_thread_set_priority(g_place[i].h, look[k].asked);
                 g_place[i].state = 0;
+                g_place[i].fast = false;
             }
             if (g_place[i].state == 1) fast++;
         }
@@ -1812,11 +2067,14 @@ void mg_bionic_cpu_trace_start(void)
  * normal-priority, the same build and phone, 63 ms (0.1.0.889, the HP Elite x3). The
  * shell's UI thread runs above normal for it, so that input still goes first (App.cpp). The flag normal-priority, which
  * turned this on before, is the default now.
+ * A process that only compiles its app's code (megler_compile_ahead_only) gives way to every other: another app may be opened,
+ * or one installed, meanwhile -- as Android compiles in the background once the phone has started (installd's dexopt, at
+ * ANDROID_PRIORITY_BACKGROUND). With nothing else to do the phone's cores are all its own.
  */
 bool mg_app_threads_give_way(void)
 {
     static int give_way = -1;
-    if (give_way < 0) give_way = mg_flag("app-threads-below-normal") ? 1 : 0;
+    if (give_way < 0) give_way = mg_flag("app-threads-below-normal") || mg_compile_only() ? 1 : 0;
     return give_way != 0;
 }
 
@@ -1827,6 +2085,7 @@ mg_gthread *mg_gthread_self(void)
     if (t) return t;
     t = (mg_gthread *)mg_alloc(sizeof(*t));
     t->tp = tp;
+    mg_lock_init(&t->sig_cond_lock);
     t->scope_now = mg_ld_scope_ptr();
     t->tid = mg_gthread_take_tid(t);
     mg_thread_stack_bounds(&t->stack_lo, &t->stack_hi);
@@ -1847,10 +2106,22 @@ mg_gthread *mg_gthread_self(void)
 
 typedef struct prop {
     char *name, *value;
+    char *before;                      /* the value it had before, for who has just been given it (mg_sysprop); it goes with the next */
+    u32 serial;
     struct prop *next;
 } prop;
 static prop *g_props;
+static volatile i32 g_props_serial;    /* a futex word: goes up with every property set */
 static mg_lock g_prop_lock = MG_LOCK_NAMED("the system properties' lock");
+
+/* The locks of this file a fork's child must not find held (mg_proc.c). */
+int mg_bionic_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    if (n < max) out[n++] = &g_prop_lock;
+    if (n < max) out[n++] = &g_thread_lock;
+    return n;
+}
 
 void mg_sysprop_set(const char *name, const char *value)
 {
@@ -1858,19 +2129,55 @@ void mg_sysprop_set(const char *name, const char *value)
     mg_lock_acquire(&g_prop_lock);
     for (p = g_props; p; p = p->next) {
         if (!strcmp(p->name, name)) {
-            free(p->value);
+            free(p->before);
+            p->before = p->value;
             p->value = mg_strdup(value);
-            mg_lock_release(&g_prop_lock);
-            return;
+            p->serial++;
+            break;
         }
     }
-    p = (prop *)mg_alloc(sizeof(*p));
-    p->name = mg_strdup(name);
-    p->value = mg_strdup(value);
-    p->next = g_props;
-    g_props = p;
+    if (!p) {
+        p = (prop *)mg_alloc(sizeof(*p));
+        p->name = mg_strdup(name);
+        p->value = mg_strdup(value);
+        p->serial = 1;
+        p->next = g_props;
+        g_props = p;
+    }
+    mg_atomic_add(&g_props_serial, 1);
     mg_lock_release(&g_prop_lock);
+    mg_futex_wake(&g_props_serial, true);
 }
+
+static prop *prop_of(const char *name)
+{
+    prop *p;
+    for (p = g_props; p && strcmp(p->name, name); p = p->next) {}
+    return p;
+}
+
+const char *mg_sysprop_info(const char *name)
+{
+    prop *p;
+    mg_lock_acquire(&g_prop_lock);
+    p = prop_of(name);
+    mg_lock_release(&g_prop_lock);
+    return p ? p->name : NULL;
+}
+
+u32 mg_sysprop_serial(const char *name)
+{
+    prop *p;
+    u32 s;
+    if (!name) return (u32)g_props_serial;
+    mg_lock_acquire(&g_prop_lock);
+    p = prop_of(name);
+    s = p ? p->serial : 0;
+    mg_lock_release(&g_prop_lock);
+    return s;
+}
+
+void mg_sysprop_wait(u32 any, u64 timeout_ns) { mg_gwait_as(&g_props_serial, (i32)any, timeout_ns, "a system property's change"); }
 
 const char *mg_sysprop(const char *name)
 {
@@ -2038,6 +2345,10 @@ static void default_props(void)
     };
     size_t i;
     for (i = 0; i < MG_COUNT(d); i++) mg_sysprop_set(d[i][0], d[i][1]);
+    if (mg_arm64_translation_available()) {
+        mg_sysprop_set("ro.product.cpu.abilist", "x86_64,arm64-v8a");
+        mg_sysprop_set("ro.product.cpu.abilist64", "x86_64,arm64-v8a");
+    }
     if (mg_flag("device-midrange")) {
         /* The flag device-midrange: Motorola's Moto G5 Plus, as Build says then (framework-overlay/android/os/Build.java). */
         static const char *const m[][2] = {
@@ -2088,14 +2399,17 @@ void mg_bionic_init(void)
     mg_bionic_register(mg_tab_regex);
     /* (The unwinder of the ABIs with DWARF unwind tables: empty for armeabi-v7a, mg_unwind.c.) */
     mg_bionic_register(mg_tab_unwind);
+    mg_bionic_register(mg_tab_more);
     mg_bionic_register(mg_tab_ndk);
     mg_bionic_register(mg_tab_native_activity);
     mg_bionic_register(mg_opensles_table());
     mg_bionic_register(mg_media_table());
     mg_bionic_register(mg_aaudio_table());
     mg_bionic_register(mg_ahb_table());
+    mg_bionic_register(mg_image_reader_table());
     mg_bionic_register(mg_sensors_table());
     mg_bionic_register(mg_java_ndk_table());
+    mg_bionic_register(mg_java_picture_table());
     mg_bionic_register(mg_camera_ndk_table());
     make_hookable_exports();
 }

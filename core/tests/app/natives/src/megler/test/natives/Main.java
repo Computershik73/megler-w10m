@@ -56,6 +56,102 @@ public class Main extends Activity {
         }
     }
 
+    /*
+     * A step about what the collector lets go of, three times at most, each with arrays of its own. Among the words it scans
+     * are random numbers: under Linux the stack guard, one number for the whole process in every frame that has a buffer, and
+     * the stack pointer and return address of a setjmp, scrambled. Where one of them happens to be an address in one of the
+     * step's arrays it keeps that array for good, about once in a hundred runs (2026-12-24: 9 steps in 160 runs, all by words
+     * of the stack of the thread that collects). The next arrays lie elsewhere. What a thread left behind keeps them each time.
+     */
+    private boolean thrice(String name, Step s) throws Throwable {
+        for (int k = 1; !s.run(); k++) {
+            if (k == 3) return false;
+            Log.i("NativesTest", name + ": " + detail + "; once more, with others");
+        }
+        return true;
+    }
+
+    private boolean looseWords() throws Exception {
+        /*
+         * Java threads with a word into a big int[] on their C stacks -- one blocked in its native code's own wait (as a
+         * socket's read), one parked in Object.wait, one in LockSupport.park -- and nothing else holding the arrays: in
+         * Spotify (0.1.0.897) ExoPlayer's, OkHttp's and RxJava's threads kept Rive's 9.6 MB int[] so. Collected, none
+         * may stay: on Android nothing holds them.
+         */
+        final Object lock = new Object();
+        final boolean[] lasted = new boolean[3];
+        final java.util.ArrayList<java.lang.ref.WeakReference<int[]>> arrays = new java.util.ArrayList<>();
+        Thread[] blocked = new Thread[3];
+        for (int k = 0; k < 3; k++) {
+            // (Made and stashed on a thread of its own that ends: no frame of this thread's ever had it.)
+            Thread maker = new Thread(() -> {
+                int[] a = new int[1 << 20];
+                synchronized (arrays) { arrays.add(new java.lang.ref.WeakReference<>(a)); }
+                Lib.stashInside(a);
+            }, "loose-maker-" + k);
+            maker.start();
+            maker.join();
+            final int which = k;
+            blocked[k] = new Thread(() -> {
+                lasted[which] = which == 0 ? Lib.blockWithStash() : which == 1 ? Lib.waitWithStash(lock) : Lib.parkWithStash();
+            }, "loose-" + (k == 0 ? "native" : k == 1 ? "wait" : "park"));
+            blocked[k].start();
+            for (int tries = 0; tries < 500 && !Lib.stashTaken(); tries++) Thread.sleep(10);
+        }
+        Thread.sleep(200);
+        int alive = 0;
+        for (int round = 0; round < 10; round++) {
+            System.gc();
+            System.runFinalization();
+            alive = 0;
+            synchronized (arrays) {
+                for (java.lang.ref.WeakReference<int[]> w : arrays) if (w.get() != null) alive++;
+            }
+            if (alive == 0) break;
+            Thread.sleep(100);
+        }
+        Lib.unblock();
+        synchronized (lock) { lock.notifyAll(); }
+        java.util.concurrent.locks.LockSupport.unpark(blocked[2]);
+        for (Thread t : blocked) t.join(10000);
+        detail = "arrays " + arrays.size() + ", still alive after collections " + alive + ", the words lasted " + lasted[0] + " " + lasted[1] + " " + lasted[2];
+        return arrays.size() == 3 && alive == 0 && lasted[0] && lasted[1] && lasted[2];
+    }
+
+    private boolean attachedDecodes() throws Exception {
+        /*
+         * Rive's image decode as Spotify runs it (Lib.decodeToBitmap): threads of the library's own, attached for good and
+         * waiting for work between decodes as Rive's "Rive CmdServer" threads do, have Java decode a picture to an int[] and
+         * let go of it. Spotify's process kept them (the large objects' [I from 1 to 251 MB, made by decodeToBitmap) until a
+         * 14 MB new[] of Rive's found no room. Collected, none of them may stay: on Android nothing holds them.
+         */
+        Bitmap picture = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888);
+        picture.eraseColor(0xFF336699);
+        java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
+        if (!picture.compress(Bitmap.CompressFormat.PNG, 100, png)) { detail = "no PNG"; return false; }
+        picture.recycle();
+        byte[] encoded = png.toByteArray();
+        int threads = 3, times = 4;
+        synchronized (Lib.decoded) { Lib.decoded.clear(); }
+        int started = Lib.decodersStart(threads);
+        int done = started == threads ? Lib.decodersRun(encoded, times, 0xFF336699) : -1;
+        int made, alive = 0;
+        synchronized (Lib.decoded) { made = Lib.decoded.size(); }
+        for (int round = 0; round < 10; round++) {
+            System.gc();
+            System.runFinalization();
+            alive = 0;
+            synchronized (Lib.decoded) {
+                for (java.lang.ref.WeakReference<int[]> w : Lib.decoded) if (w.get() != null) alive++;
+            }
+            if (alive == 0) break;
+            Thread.sleep(100);
+        }
+        Lib.decodersStop();
+        detail = "threads " + started + " decoded " + done + " of " + threads * times + ", made " + made + ", still alive after collections " + alive;
+        return started == threads && done == threads * times && made == threads * times && alive == 0;
+    }
+
     /** The painted bitmap, 16 pixels in from the view's corner, on a dark field. */
     static class Picture extends View {
         Bitmap bitmap;
@@ -272,6 +368,18 @@ public class Main extends Activity {
             return "64x64 stride=256 format=1 rc=0".equals(told) && bm.getPixel(4, 4) == 0xFF00FF00 && bm.getPixel(20, 40) == 0xFFFF0000 && bm.getPixel(40, 4) == 0xFF0000FF
                     && bm.getPixel(15, 15) == 0xFF00FF00 && bm.getPixel(16, 16) == 0xFFFF0000 && bm.getPixel(63, 63) == 0x80FFFFFF;
         });
+        // One of two bytes a pixel and one of its alpha alone are so to native code; it writes one pixel, and the others keep what they had.
+        step("bitmap-forms", () -> {
+            Bitmap two = Bitmap.createBitmap(4, 2, Bitmap.Config.RGB_565), one = Bitmap.createBitmap(4, 2, Bitmap.Config.ALPHA_8), four = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            two.setPixels(new int[] { 0xFF123456, 0xFFFFFFFF, 0xFF000000, 0xFF0000FF, 0xFF00FF00, 0xFFFF0000, 0xFF808080, 0xFF00FFFF }, 0, 4, 0, 0, 4, 2);
+            one.setPixels(new int[] { 0x80000000, 0xFF000000, 0, 0x01000000, 0x02000000, 0x03000000, 0xFE000000, 0x40000000 }, 0, 4, 0, 0, 4, 2);
+            four.setHasAlpha(false);
+            detail = Lib.forms(two, 0xF81F) + ", " + Lib.forms(one, 0x41) + ", " + Lib.forms(four, 0) + "; " + Integer.toHexString(two.getPixel(0, 0) & 0xFFF8FCF8) + " "
+                    + Integer.toHexString(two.getPixel(1, 0)) + " " + Integer.toHexString(two.getPixel(3, 1)) + ", " + Integer.toHexString(one.getPixel(0, 0)) + " " + Integer.toHexString(one.getPixel(1, 0)) + " "
+                    + Integer.toHexString(one.getPixel(3, 1));
+            return ("4x2 stride=8 format=4 flags=1 rc=0,0 one: 11aa ffff 0 1f 7e0 f800 8410 7ff, 4x2 stride=4 format=8 flags=0 rc=0,0 one: 80 ff 0 1 2 3 fe 40, "
+                    + "1x1 stride=4 format=1 flags=1 rc=0,0 one: 0; ff103450 ffff00ff ff00ffff, 80000000 41000000 40000000").equals(detail);
+        });
         // A hardware buffer of native code's as a Java HardwareBuffer (AHardwareBuffer_toHardwareBuffer), and back
         // (_fromHardwareBuffer), and a Bitmap of what it holds (Bitmap.wrapHardwareBuffer), as Office's airspace.Image draws
         // its content (issue #75); closed, it is no buffer.
@@ -286,6 +394,14 @@ public class Main extends Activity {
                     && bm != null && bm.getWidth() == 4 && bm.getPixel(0, 0) == 0xFFFF0000 && bm.getPixel(3, 1) == 0xFF00FF00 && !bm.isMutable();
             hb.close();
             return ok && hb.isClosed() && Bitmap.wrapHardwareBuffer(hb, null) == null;
+        });
+        // Native code's image reader (libmediandk's AImageReader), as Chromium has one for each video of a page: drawn on by
+        // native code through its window and by Java through its Surface (ANativeWindow_toSurface), its pictures taken (jni/images.c).
+        step("image-reader", () -> {
+            detail = Images.reader();
+            return ("made=0 again=0 refused=-10004,-10004 about=8x4,23,2 window=1 none=-30001,1,-1"
+                    + "; drawn=0 told=1,1 taken=0,-1 6x2 0,0,6,2 format=23 planes=3 timed=1 buffer=6x2,1 ff0000ff ff00ff00 yuv=52,90,5a,f0"
+                    + "; surface=1 told=4 first=ffff0000 newest=ff604020 third=-30002; quiet=4; gone=1").equals(detail);
         });
         step("direct-buffer", () -> {
             ByteBuffer mine = ByteBuffer.allocateDirect(16);
@@ -353,6 +469,24 @@ public class Main extends Activity {
             System.load(libDir + "/libnatives.so");
             detail = "calls=" + Lib.onLoadCalls;
             return Lib.onLoadCalls == 1;
+        });
+        step("named-in-maps", () -> {
+            /* What maps calls a library's file opens, as on Android: the same bytes as in the library folder, not to be written (NetEase's libnesec.so reads its own so). */
+            String named = null;
+            try (java.io.BufferedReader maps = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"))) {
+                for (String line; (line = maps.readLine()) != null;) if (line.endsWith("/libnatives.so")) named = line.substring(line.indexOf('/'));
+            }
+            File there = new File(String.valueOf(named)), here = new File(libDir, "libnatives.so");
+            boolean same = true;
+            try (FileInputStream a = new FileInputStream(there); FileInputStream b = new FileInputStream(here)) {
+                byte[] x = new byte[65536], y = new byte[65536];
+                for (int n; (n = a.read(x)) == b.read(y) && n > 0;) same &= Arrays.equals(x, y);
+            }
+            String written = "written";
+            try (FileOutputStream out = new FileOutputStream(there, true)) { out.write(0); } catch (java.io.IOException e) { written = e.getMessage(); }
+            detail = named + " " + there.length() + " of " + here.length() + " same=" + same + " " + written + " " + Arrays.toString(there.getParentFile().list());
+            return named != null && named.startsWith("/data/app/megler.test.natives-1/lib/") && there.length() == here.length() && here.length() > 1000 && same && written.contains("Permission denied")
+                    && there.getParentFile().list().length == new File(libDir).list().length;
         });
         step("own-file", () -> {
             /* A library the app unpacks for itself and loads by its path: the bytes of the second one under a name no APK has. */
@@ -439,16 +573,61 @@ public class Main extends Activity {
             }
             return false;
         });
+        step("signal-idle", () -> {
+            /*
+             * A thread that waits for its next message, and has no native looper, hears a signal at once: Unity's collector stops the
+             * threads it knows with one, the app's main thread among them, and waits for each to answer.
+             */
+            final android.os.HandlerThread t = new android.os.HandlerThread("signalled");
+            t.start();
+            final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+            new android.os.Handler(t.getLooper()).post(() -> { Lib.signalMe(); ready.countDown(); });
+            boolean there = ready.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            Thread.sleep(100);
+            int most = there ? Lib.signalIt(10) : -9;
+            t.quitSafely();
+            t.join(10000);
+            detail = "the longest " + most + " us";
+            return most >= 0 && most < 500000;
+        });
         step("looper-watched", () -> {
             int r = Lib.watchLooper(new Lib.LooperReport());
             detail = "watchLooper=" + r;
             return r == 1;
         });
-        step("sensors", () -> {
-            /* The phone's sensors through the NDK (jni/natives.c, watchSensors): its events come later, on this thread's looper. */
-            int r = Lib.watchSensors(new Lib.SensorReport());
-            detail = "watchSensors=" + r;
-            return r == 1;
+        step("looper-woken", () -> {
+            /*
+             * A thread whose looper native code has asked for waits in it (android.os.MessageQueue.nativePollOnce), without an end when there is no
+             * message: one posted wakes it there, one of a later time comes at its time, and a quit ends it. It looked every 8 ms.
+             */
+            final android.os.HandlerThread t = new android.os.HandlerThread("native-looper");
+            t.start();
+            final android.os.Handler h = new android.os.Handler(t.getLooper());
+            final boolean[] has = { false };
+            h.post(() -> has[0] = Lib.hasLooper());
+            long most = 0;
+            for (int i = 0; i < 10; i++) {
+                Thread.sleep(30);
+                final java.util.concurrent.CountDownLatch come = new java.util.concurrent.CountDownLatch(1);
+                final long at = System.nanoTime();
+                h.post(come::countDown);
+                if (!come.await(10, java.util.concurrent.TimeUnit.SECONDS)) { detail = "message " + i + " never came, looper " + has[0]; return false; }
+                most = Math.max(most, System.nanoTime() - at);
+            }
+            Object queue = t.getLooper().getQueue();
+            java.lang.reflect.Method polling = android.os.MessageQueue.class.getMethod("isPolling");
+            boolean waits = false;
+            for (int i = 0; i < 100 && !waits; i++) { Thread.sleep(10); waits = (Boolean) polling.invoke(queue); }
+            final java.util.concurrent.CountDownLatch later = new java.util.concurrent.CountDownLatch(1);
+            final long at = System.nanoTime();
+            final long[] came = { 0 };
+            h.postDelayed(() -> { came[0] = System.nanoTime() - at; later.countDown(); }, 80);
+            boolean delayed = later.await(10, java.util.concurrent.TimeUnit.SECONDS) && came[0] >= 79000000L;
+            t.quitSafely();
+            t.join(10000);
+            detail = "looper " + has[0] + ", the longest " + most / 100000 / 10.0 + " ms, waits " + waits + ", later " + came[0] / 1000000 + " ms, ended " + !t.isAlive()
+                + ", polling then " + polling.invoke(queue);
+            return has[0] && most < 1000000000L && waits && delayed && !t.isAlive() && !(Boolean) polling.invoke(queue);
         });
         step("gc-held", () -> {
             /* Twice: the global reference made in the first call must hold across the second's collection too. */
@@ -456,89 +635,25 @@ public class Main extends Activity {
             detail = "first " + first + " second " + second;
             return first == 1 && second == 1;
         });
-        step("loose-words", () -> {
-            /*
-             * Java threads with a word into a big int[] on their C stacks -- one blocked in its native code's own wait (as a
-             * socket's read), one parked in Object.wait, one in LockSupport.park -- and nothing else holding the arrays: in
-             * Spotify (0.1.0.897) ExoPlayer's, OkHttp's and RxJava's threads kept Rive's 9.6 MB int[] so. Collected, none
-             * may stay: on Android nothing holds them.
-             */
-            final Object lock = new Object();
-            final boolean[] lasted = new boolean[3];
-            final java.util.ArrayList<java.lang.ref.WeakReference<int[]>> arrays = new java.util.ArrayList<>();
-            Thread[] blocked = new Thread[3];
-            for (int k = 0; k < 3; k++) {
-                // (Made and stashed on a thread of its own that ends: no frame of this thread's ever had it.)
-                Thread maker = new Thread(() -> {
-                    int[] a = new int[1 << 20];
-                    synchronized (arrays) { arrays.add(new java.lang.ref.WeakReference<>(a)); }
-                    Lib.stashInside(a);
-                }, "loose-maker-" + k);
-                maker.start();
-                maker.join();
-                final int which = k;
-                blocked[k] = new Thread(() -> {
-                    lasted[which] = which == 0 ? Lib.blockWithStash() : which == 1 ? Lib.waitWithStash(lock) : Lib.parkWithStash();
-                }, "loose-" + (k == 0 ? "native" : k == 1 ? "wait" : "park"));
-                blocked[k].start();
-                for (int tries = 0; tries < 500 && !Lib.stashTaken(); tries++) Thread.sleep(10);
-            }
-            Thread.sleep(200);
-            int alive = 0;
-            for (int round = 0; round < 10; round++) {
-                System.gc();
-                System.runFinalization();
-                alive = 0;
-                synchronized (arrays) {
-                    for (java.lang.ref.WeakReference<int[]> w : arrays) if (w.get() != null) alive++;
-                }
-                if (alive == 0) break;
-                Thread.sleep(100);
-            }
-            Lib.unblock();
-            synchronized (lock) { lock.notifyAll(); }
-            java.util.concurrent.locks.LockSupport.unpark(blocked[2]);
-            for (Thread t : blocked) t.join(10000);
-            detail = "arrays " + arrays.size() + ", still alive after collections " + alive + ", the words lasted " + lasted[0] + " " + lasted[1] + " " + lasted[2];
-            return arrays.size() == 3 && alive == 0 && lasted[0] && lasted[1] && lasted[2];
-        });
-        step("attached-decodes", () -> {
-            /*
-             * Rive's image decode as Spotify runs it (Lib.decodeToBitmap): threads of the library's own, attached for good and
-             * waiting for work between decodes as Rive's "Rive CmdServer" threads do, have Java decode a picture to an int[] and
-             * let go of it. Spotify's process kept them (the large objects' [I from 1 to 251 MB, made by decodeToBitmap) until a
-             * 14 MB new[] of Rive's found no room. Collected, none of them may stay: on Android nothing holds them.
-             */
-            Bitmap picture = Bitmap.createBitmap(640, 640, Bitmap.Config.ARGB_8888);
-            picture.eraseColor(0xFF336699);
-            java.io.ByteArrayOutputStream png = new java.io.ByteArrayOutputStream();
-            if (!picture.compress(Bitmap.CompressFormat.PNG, 100, png)) { detail = "no PNG"; return false; }
-            picture.recycle();
-            byte[] encoded = png.toByteArray();
-            int threads = 3, times = 4;
-            int started = Lib.decodersStart(threads);
-            int done = started == threads ? Lib.decodersRun(encoded, times, 0xFF336699) : -1;
-            int made, alive = 0;
-            synchronized (Lib.decoded) { made = Lib.decoded.size(); }
-            for (int round = 0; round < 10; round++) {
-                System.gc();
-                System.runFinalization();
-                alive = 0;
-                synchronized (Lib.decoded) {
-                    for (java.lang.ref.WeakReference<int[]> w : Lib.decoded) if (w.get() != null) alive++;
-                }
-                if (alive == 0) break;
-                Thread.sleep(100);
-            }
-            Lib.decodersStop();
-            detail = "threads " + started + " decoded " + done + " of " + threads * times + ", made " + made + ", still alive after collections " + alive;
-            return started == threads && done == threads * times && made == threads * times && alive == 0;
-        });
+        step("loose-words", () -> thrice("loose-words", this::looseWords));
+        step("attached-decodes", () -> thrice("attached-decodes", this::attachedDecodes));
         step("system-icu", () -> {
             /* Android 9's ICU is version 60; it is the Android root's, the one libcore uses. */
             int v = Lib.icuVersion();
             detail = "version=" + v;
             return v == 60;
+        });
+        step("system-sound", () -> {
+            /*
+             * The system's libraries opened by name from the app's code, a function found in each (libvulkan.so is said not to be
+             * there), and sound through AAudio and through OpenSL ES as Oboe opens it from API 28 on: alike on Megler's runtime
+             * and on ART, whose native code is told API 28 (Spotify's Oboe took OpenSL ES there and its stream's open failed).
+             */
+            int[] r = new int[5];
+            Lib.systemSound(r);
+            detail = "opened=0x" + Integer.toHexString(r[0]) + " found=0x" + Integer.toHexString(r[1]) + " aaudio-callbacks=" + r[2]
+                    + " opensl-failed-step=" + r[3] + " opensl-callbacks=" + r[4];
+            return r[0] == 0x7F && r[1] == 0x7F && r[2] >= 10 && r[3] == 0 && r[4] >= 10;
         });
         step("abi", () -> {
             /*
@@ -595,12 +710,20 @@ public class Main extends Activity {
                 try { got[0] = Lib.down(150); } catch (Throwable e) { failed[0] = e; }
             }, "deep-layout");
             t.start();
-            atBottom.await();
+            /* (Not waited for where the thread could not go so deep: what stopped it is said, and the step fails.) */
+            while (!atBottom.await(200, java.util.concurrent.TimeUnit.MILLISECONDS)) {
+                if (!t.isAlive()) {
+                    Lib.deepest = null;
+                    detail = "the thread ended at depth " + got[0] + ": " + failed[0];
+                    return false;
+                }
+            }
             System.gc();
             collected.countDown();
             t.join();
             Lib.deepest = null;
-            detail = "depth " + got[0] + (failed[0] != null ? " " + failed[0] : "");
+            detail = "depth " + got[0] + ", " + Lib.levelBytes() + " bytes of stack a level" + (failed[0] != null ? " " + failed[0] : "");
+            Log.i("NativesTest", "deep-callbacks: " + detail);
             return got[0] == 150 && failed[0] == null;
         });
         step("art-dexfile", () -> {
@@ -623,6 +746,59 @@ public class Main extends Activity {
             return cookie.length >= 2 && cookie[0] == 0 && cookie[1] > 0 && (cookie[1] & 3) == 0
                     && cookie == field(dexFile.getClass(), "mInternalCookie").get(dexFile);
         });
+        step("crash-handler", () -> {
+            /*
+             * The app's own SIGSEGV handler in place, as a crash reporter's is in nearly every app: a null object's field and
+             * a stack too deep in compiled code are still ART's (its implicit checks are faults, which its handler turns into
+             * exceptions, ahead of any of the app's, as libsigchain keeps it on Android), and the app's handler is never
+             * called for them. Compiled by the JIT first (or ahead of time).
+             */
+            Holder h = new Holder(3);
+            int s = 0;
+            for (int r = 0; r < 20; r++) {
+                for (int i = 0; i < 20000; i++) s += readX(h) + down(i & 15);
+                Thread.sleep(20);
+            }
+            Lib.segvHandler(true);
+            boolean npe = false, soe = false;
+            try {
+                try {
+                    readX(null);
+                } catch (NullPointerException e) {
+                    npe = true;
+                }
+                try {
+                    down(10000000);
+                } catch (StackOverflowError e) {
+                    soe = true;
+                }
+            } finally {
+                Lib.segvHandler(false);
+            }
+            int calls = Lib.segvHandlerCalls();
+            detail = "null " + npe + ", stack " + soe + ", the app's handler called " + calls + " times";
+            return npe && soe && calls == 0 && s > 0;
+        });
+        /* (The last: what comes is in a queue of 256 events, five seconds of them, and this thread is to take them soon.) */
+        step("sensors", () -> {
+            /* The phone's sensors through the NDK (jni/natives.c, watchSensors): its events come later, on this thread's looper. */
+            int r = Lib.watchSensors(new Lib.SensorReport());
+            detail = "watchSensors=" + r;
+            return r == 1;
+        });
+    }
+
+    static final class Holder {
+        int x;
+        Holder(int x) { this.x = x; }
+    }
+
+    static int readX(Holder h) {
+        return h.x + 1;
+    }
+
+    static int down(int n) {
+        return n <= 0 ? 0 : 1 + down(n - 1);
     }
 
     private static Field field(Class<?> c, String name) throws NoSuchFieldException {

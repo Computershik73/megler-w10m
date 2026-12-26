@@ -193,16 +193,32 @@ void mg_dvm_loader_roots(void (*fn)(mg_jobj *, void *), void *user) {
         if (d && d->loader) fn(d->loader, user);
     }
 }
-/* The scope of the service loader that opened this APK, or 0. */
+/* The scope of the service loader that opened this APK, or 0. (Not one whose process has ended: no library is loaded there again.) */
 static int service_apk_scope(const char *source)
 {
     int i;
-    for (i = 1; i < SERVICE_SCOPES; i++) if (g_service_apks[i] && !strcmp(g_service_apks[i], source)) return i;
+    for (i = 1; i < SERVICE_SCOPES; i++) if (g_service_apks[i] && mg_ld_scope_open(i) && !strcmp(g_service_apks[i], source)) return i;
     return 0;
 }
 
-/* The same, for others: the scope whose service loader opened the APK of this guest path, or 0 (bionic/mg_libdl.c). */
-int mg_dvm_service_apk_scope(const char *apk) { return apk ? service_apk_scope(apk) : 0; }
+/*
+ * The same, for others: the scope of the APK of this guest path to load a library of it in, or 0 for the one the linker is in
+ * (bionic/mg_libdl.c). Several loaders may have opened one APK: the app's WebView and each process of the WebView package's (its
+ * renderer's, its JavaScript sandbox's: megler.Processes.webView), and each of the app's own processes. The one the linker is in
+ * now is meant where it is one of them, and the app's own APK asked for in the app's process is the app's. The first of them was
+ * given whoever asked: under Android's runtime the sandbox's process ran in the app's copy of Chromium's library and started a
+ * thread pool of its own there, and the app's WebView, started later, waited in its start for good -- YouTube ReVanced Extended,
+ * which solves YouTube's challenges in that sandbox, stood so with its video playing on (report #329).
+ */
+int mg_dvm_service_apk_scope(const char *apk)
+{
+    const int now = mg_ld_scope();
+    int scope;
+    if (!apk) return 0;
+    if (now > 0 && now < SERVICE_SCOPES && g_service_apks[now] && !strcmp(g_service_apks[now], apk)) return now;
+    scope = service_apk_scope(apk);
+    return now == 0 && scope > 0 && mg_ld_scope_is_apps_own(scope) ? 0 : scope;
+}
 
 /* Whether a loader puts dex files of its own on the app's path: the app's, or a plug-in loader of the app's. */
 static bool loader_on_app_path(mg_jobj *l)
@@ -919,6 +935,11 @@ static MG_HOSTCB void thread_main(void *arg)
     }
     guest_done = mg_time_monotonic_ns();
     t->peer = peer;
+    {
+        char name[80];
+        mg_dvm_thread_name(t, name, sizeof(name));
+        mg_gthread_name_java(NULL, name);
+    }
     mg_atomic_add(&g_thread_count, 1);
     thread_set_peer_word(peer, (i64)(mg_addr)t);
     {
@@ -1053,6 +1074,21 @@ N(Thread_nativeHoldsLock)
 /* An index into Thread.State: NEW, RUNNABLE once started, and TERMINATED once it has ended (its nativePeer gone, end_peer). */
 N(Thread_nativeGetStatus) { c->ret.i = !c->args[0].z ? 0 : thread_of(c->self) ? 1 : 5; }
 N(Thread_nothing) { (void)c; }
+/* setName() on a thread that runs: its name for native code too (mg_gthread_name_java). */
+N(Thread_nativeSetName)
+{
+    mg_jobj *lock = thread_get(c->self, TF_LOCK).l;
+    mg_dvm_thread *t;
+    /* (Under its lock, as Thread_nativeInterrupt: the thread is there until the lock is let go.) */
+    if (lock) mg_dvm_monitor_enter(lock);
+    t = thread_of(c->self);
+    if ((mg_addr)t > 1) {              /* (else not begun, and takes its name as it does; or ended) */
+        char name[80];
+        mg_dvm_thread_name(t, name, sizeof(name));
+        mg_gthread_name_java(t == mg_dvm_self() ? NULL : t->host, name);
+    }
+    if (lock) mg_dvm_monitor_exit(lock);
+}
 N(Thread_yield)
 {
     (void)c;
@@ -1376,24 +1412,18 @@ N(VMStack_getClosestUserClassLoader)
  * the other processes, which here are in this one. And the list of security providers (sun.security.jca.Providers,
  * core/libcore-overlay/sun/security/jca/Providers.java.members): each of the app's processes has its own.
  */
-N(code_scope)
+static int code_scope_of(mg_dvm_thread *self)
 {
-    mg_dvm_thread *self = mg_dvm_self();
     mg_dvm_frame *f;
     for (f = self->top; f; f = f->prev) {
         mg_dvm_class *k = f->m ? f->m->cls : NULL;
         if (!k) continue;
-        if (k->scope > 0) {
-            c->ret.i = mg_dvm_scope_root(k->scope);
-            return;
-        }
-        if (mg_dvm_class_is_app(k)) {
-            c->ret.i = mg_dvm_dex_process_scope(k->dex);
-            return;
-        }
+        if (k->scope > 0) return mg_dvm_scope_root(k->scope);
+        if (mg_dvm_class_is_app(k)) return mg_dvm_dex_process_scope(k->dex);
     }
-    c->ret.i = self->owner_scope;
+    return self->owner_scope;
 }
+N(code_scope) { c->ret.i = code_scope_of(mg_dvm_self()); }
 
 N(VMStack_getThreadStackTrace)
 {
@@ -2163,9 +2193,13 @@ N(VMRuntime_instructionSet) { c->ret.l = mg_dvm_new_string("arm"); }
 N(VMRuntime_properties)
 {
     char locale[64];
-    mg_jobj *a = mg_dvm_new_array("[Ljava/lang/String;", 1);
+    bool arm64 = mg_arm64_translation_available();
+    mg_jobj *a = mg_dvm_new_array("[Ljava/lang/String;", arm64 ? 2 : 1);
     snprintf(locale, sizeof(locale), "user.locale=%s", mg_locale_tag());
-    if (a) a->u.oarr.v[0] = mg_dvm_new_string(locale);
+    if (a) {
+        a->u.oarr.v[0] = mg_dvm_new_string(locale);
+        if (arm64) a->u.oarr.v[1] = mg_dvm_new_string("megler.arm64Translation=true");
+    }
     c->ret.l = a;
 }
 N(VMRuntime_getTargetHeapUtilization) { c->ret.f = 0.75f; }
@@ -2348,23 +2382,114 @@ N(VMRuntime_registerNativeAllocation) { mg_dvm_gc_native(c->args[0].i); }
 N(VMRuntime_registerNativeFree) { mg_dvm_gc_native(-(i64)c->args[0].i); }
 
 /*
- * UNIXProcess.forkAndExec, which is Runtime.exec and ProcessBuilder.start. An app's process cannot start another here,
- * and there is no /system/bin to start anything from: no sh, no getprop, no su. The answer is the one Android gives for a
- * program that is not on the phone, ENOENT, which libcore turns into "IOException: Cannot run program "getprop": error=2,
- * No such file or directory" -- what an app that probes for su already expects and catches. (libcore's own native would try
- * to fork, and say "error=38, Function not implemented", which no Android phone ever says.)
+ * UNIXProcess.forkAndExec, which is Runtime.exec and ProcessBuilder.start. There is no /system/bin to start anything
+ * from -- no sh, no getprop, no su -- but fork and exec are real (bionic/mg_proc.c), and a program exec can run, an ELF
+ * executable of the app's own, is run as libcore's own native runs it: pipes for the standard streams the Java side asked
+ * for (fds[i] -1), a fork whose child takes them as 0, 1 and 2 (2 as 1 with redirectErrorStream, and then no pipe for it),
+ * goes to `dir` and execs the program with argv and the environment given (or the process's); the parent keeps the other
+ * ends in fds and returns the child's pid, which libcore's waitForProcessExit and destroyProcess then wait for and kill
+ * through bionic's waitpid and kill. Anything else gets the answer exec would give, said before any fork, as Android says
+ * it for a program that is not on the phone: "Cannot run program "getprop": error=2, No such file or directory" (8 for
+ * no program of this processor, 13 for no permission) -- what an app that probes for su already expects and catches.
  */
+static char *forkexec_bytes(mg_jobj *a)
+{
+    i32 n = a ? mg_dvm_array_length(a) : 0;
+    char *s = (char *)malloc((size_t)n + 1);
+    if (n) memcpy(s, a->u.arr.data, (size_t)n);
+    s[n] = 0;
+    return s;
+}
+
+/* A block of `count` NUL-ended strings (libcore's argBlock and envBlock) made an array, `first` put before them. */
+static char **forkexec_list(mg_jobj *block, int count, char *first)
+{
+    char **v = (char **)calloc((size_t)count + 2, sizeof(char *));
+    i32 n = block ? mg_dvm_array_length(block) : 0, at = 0;
+    int k = 0;
+    if (first) v[k++] = first;
+    while (block && k < count + (first ? 1 : 0) && at < n) {
+        const char *s = (const char *)block->u.arr.data + at;
+        size_t len = 0;
+        while (len < (size_t)(n - at) && s[len]) len++;
+        v[k] = (char *)malloc(len + 1);
+        memcpy(v[k], s, len);
+        v[k][len] = 0;
+        k++;
+        at += (i32)len + 1;
+    }
+    v[k] = NULL;
+    return v;
+}
+
 N(UNIXProcess_forkAndExec)
 {
-    mg_dvm_throw("java/io/IOException", "error=2, No such file or directory");
-    c->ret.i = -1;
+    typedef int (*pipe2_fn)(int *, int);
+    typedef int (*fd2_fn)(int, int);
+    typedef int (*fd_fn)(int);
+    typedef int (*chdir_fn)(const char *);
+    mg_jobj *fds = c->args[6].l;
+    char *prog = forkexec_bytes(c->args[0].l), *dir = c->args[5].l ? forkexec_bytes(c->args[5].l) : NULL;
+    char **argv, **envp;
+    int e = mg_proc_exec_check(prog, "Runtime.exec"), pipes[3][2], i, pid;
+    i32 *want = fds && mg_dvm_array_length(fds) >= 3 ? (i32 *)fds->u.arr.data : NULL;
+    if (e || !want) {
+        mg_dvm_throw("java/io/IOException", "error=%d, %s", e ? e : 22,
+                     e == 2 ? "No such file or directory" : e == 8 ? "Exec format error" : e == 13 ? "Permission denied" : "Invalid argument");
+        free(prog);
+        free(dir);
+        c->ret.i = -1;
+        return;
+    }
+    argv = forkexec_list(c->args[1].l, c->args[2].i, prog);
+    envp = c->args[3].l ? forkexec_list(c->args[3].l, c->args[4].i, NULL) : NULL;
+    for (i = 0; i < 3; i++) {
+        pipes[i][0] = pipes[i][1] = -1;
+        if (want[i] == -1 && !(i == 2 && c->args[7].z) &&
+            ((pipe2_fn)mg_bionic_find("pipe2"))(pipes[i], 02000000 /* O_CLOEXEC */) != 0)
+            pipes[i][0] = pipes[i][1] = -1;
+    }
+    pid = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "Runtime.exec");
+    if (pid == 0) {
+        /* The child: its ends of the pipes as 0, 1 and 2 (dup2 drops close-on-exec), the program in its place. */
+        int child_end[3];
+        child_end[0] = pipes[0][0] >= 0 ? pipes[0][0] : want[0];
+        child_end[1] = pipes[1][1] >= 0 ? pipes[1][1] : want[1];
+        child_end[2] = c->args[7].z ? child_end[1] : pipes[2][1] >= 0 ? pipes[2][1] : want[2];
+        for (i = 0; i < 3; i++)
+            if (child_end[i] >= 0) ((fd2_fn)mg_bionic_find("dup2"))(child_end[i], i);
+        if (dir) ((chdir_fn)mg_bionic_find("chdir"))(dir);
+        mg_proc_exec(prog, argv, envp ? envp : (char **)mg_bionic_find("environ") ? *(char ***)mg_bionic_find("environ") : NULL, "Runtime.exec");
+        ((void (*)(int))mg_bionic_find("_exit"))(127);
+    }
+    for (i = 0; i < 3; i++) {
+        /* The parent: the child's ends closed, its own handed to Java (stdin's writing end, the others' reading ends). */
+        int mine = i == 0 ? pipes[i][1] : pipes[i][0], theirs = i == 0 ? pipes[i][0] : pipes[i][1];
+        if (theirs >= 0) ((fd_fn)mg_bionic_find("close"))(theirs);
+        want[i] = pid > 0 ? mine : -1;
+        if (pid < 0 && mine >= 0) ((fd_fn)mg_bionic_find("close"))(mine);
+    }
+    for (i = 0; argv[i]; i++)
+        if (argv[i] != prog) free(argv[i]);
+    free(argv);
+    for (i = 0; envp && envp[i]; i++) free(envp[i]);
+    free(envp);
+    free(prog);
+    free(dir);
+    if (pid < 0) {
+        mg_dvm_throw("java/io/IOException", "error=%d, %s", *mg_errno_ptr(), "Resource temporarily unavailable");
+        c->ret.i = -1;
+        return;
+    }
+    c->ret.i = pid;
 }
 /*
  * And UNIXProcess.initIDs, which its class's initialiser calls before the first exec: libcore's sets SIGCHLD to its default
  * with sigaction and throws InternalError ("Can't set SIGCHLD handler") when that fails. Facebook's sigmux hooks sigaction,
  * and through the hook the call failed: the class could not be initialised, and the Error, which nobody catches where an
- * IOException is expected, ended the app at its first Runtime.exec. No child is ever started here, so there is no SIGCHLD
- * to be ready for, nor a PATH to search: nothing to do, and the exec then fails as above.
+ * IOException is expected, ended the app at its first Runtime.exec. Megler's waits never depend on SIGCHLD's disposition
+ * (a child is a zombie until it is waited for whatever SIGCHLD is set to), and forkAndExec above searches no PATH: nothing
+ * to do.
  */
 N(UNIXProcess_initIDs) { (void)c; }
 N(Package_getSystemPackages0) { c->ret.l = mg_dvm_new_array("[Ljava/lang/String;", 0); }
@@ -2665,18 +2790,55 @@ N(Runtime_nativeExit_art)
     ((void (*)(i32))mg_bionic_find("exit"))(status);  /* the layer's exit, as the app's own would be */
 }
 
+/*
+ * mg_code_process_hook (bionic/mg_bionic.h): the process whose Java code a native method of the platform's runs for. Under ART
+ * only while such a method runs on the thread (mg_artvm_in_platform_native) with nothing thrown: elsewhere the thread may be
+ * in no state to call Java -- ART's own code, native code of the app's in the middle of a JNI function, a thread ART does not
+ * know --, and the code is the app's own process's there, as its scope says.
+ */
+static int code_process_dvm(void)
+{
+    mg_dvm_thread *self = mg_dvm_self_existing();
+    return self && self->top ? mg_dvm_library_scope(code_scope_of(self)) : 0;
+}
+
+static int code_process_art(void)
+{
+    mg_jvalue r;
+    r.l = NULL;
+    if (!mg_artvm_in_platform_native() || mg_dvm_pending()) return 0;
+    if (!mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) {
+        mg_dvm_clear_pending();
+        return 0;
+    }
+    return mg_dvm_library_scope(mg_dvm_art_scope_of_loader(r.l));
+}
+
+/* libcore.io.Linux.getpid (android.system.Os.getpid): the pid of the process whose code asks, as Process.myPid says it. */
+N(Linux_getpid)
+{
+    const int scope = mg_bionic_code_process();
+    c->ret.i = scope ? mg_bionic_process_pid(scope) : ((int (*)(void))mg_bionic_find("getpid"))();
+}
+
 static const mg_jhle k_art_on_art[] = {
     { "megler/ServiceClassLoader", "openApk", NULL, ServiceClassLoader_openApk_art },
     { "megler/ServiceClassLoader", "addAppLibraries", NULL, ServiceClassLoader_addAppLibraries_art },
     { "sun/nio/ch/SharedFileLockTable", "scope", NULL, code_scope_art },
     { "sun/security/jca/Providers", "meglerScope", NULL, code_scope_art },
+    { "libcore/io/Linux", "getpid", NULL, Linux_getpid },
+    { "java/lang/Thread", "meglerScope", NULL, code_scope_art },
     { "java/lang/Runtime", "nativeExit", NULL, Runtime_nativeExit_art },
     { "java/lang/UNIXProcess", "forkAndExec", NULL, UNIXProcess_forkAndExec },
     { "java/lang/UNIXProcess", "initIDs", NULL, UNIXProcess_initIDs },
     { NULL, NULL, NULL, NULL },
 };
 
-void mg_dvm_art_register_on_art(void) { mg_dvm_register(k_art_on_art); }
+void mg_dvm_art_register_on_art(void)
+{
+    mg_dvm_register(k_art_on_art);
+    mg_code_process_hook = code_process_art;
+}
 
 static const mg_jhle k_art_nothing[] = {
     { "dalvik/system/VMRuntime", NULL, NULL, nothing },
@@ -2724,10 +2886,11 @@ static const mg_jhle k_art[] = {
     { "java/lang/Thread", "nativeInterrupt", NULL, Thread_nativeInterrupt },
     { "java/lang/Thread", "nativeHoldsLock", NULL, Thread_nativeHoldsLock },
     { "java/lang/Thread", "nativeGetStatus", NULL, Thread_nativeGetStatus },
-    { "java/lang/Thread", "nativeSetName", NULL, Thread_nothing },
+    { "java/lang/Thread", "nativeSetName", NULL, Thread_nativeSetName },
     { "java/lang/Thread", "nativeSetPriority", NULL, Thread_nothing },
     { "java/lang/Thread", "sleep", "(Ljava/lang/Object;JI)V", Thread_sleep },
     { "java/lang/Thread", "yield", NULL, Thread_yield },
+    { "java/lang/Thread", "meglerScope", NULL, code_scope },
 
     { "java/lang/Throwable", "nativeFillInStackTrace", NULL, Throwable_nativeFillInStackTrace },
     { "java/lang/Throwable", "nativeGetStackTrace", NULL, Throwable_nativeGetStackTrace },
@@ -2745,6 +2908,7 @@ static const mg_jhle k_art[] = {
     { "dalvik/system/VMStack", "getClosestUserClassLoader", NULL, VMStack_getClosestUserClassLoader },
     { "sun/nio/ch/SharedFileLockTable", "scope", NULL, code_scope },
     { "sun/security/jca/Providers", "meglerScope", NULL, code_scope },
+    { "libcore/io/Linux", "getpid", NULL, Linux_getpid },
     { "dalvik/system/VMStack", "fillStackTraceElements", NULL, nothing },
     { "dalvik/system/VMStack", "getAnnotatedThreadStackTrace", NULL, Class_null },
 
@@ -2848,6 +3012,7 @@ bool mg_dvm_art_start(void)
     g_dvm.before_init = before_init;
     mg_dvm_register(k_art_nothing);
     mg_dvm_register(k_art);
+    mg_code_process_hook = code_process_dvm;
     mg_dvm_art_reflect_start();
     mg_dvm_art_annot_start();
     mg_dvm_art_host_start();

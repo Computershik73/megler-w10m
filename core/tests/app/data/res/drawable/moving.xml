@@ -1,0 +1,13 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Vectors.java: a second in which a square goes to the right, a line is drawn in the second half (and is not there before), a
+     strip changes its colour, a square becomes a strip, a clip gets narrower and all of it fades to a half. The part that is not
+     in the picture is left out. -->
+<animated-vector xmlns:android="http://schemas.android.com/apk/res/android" android:drawable="@drawable/moving_vector">
+    <target android:name="mover" android:animation="@animator/move_right" />
+    <target android:name="line" android:animation="@animator/move_line" />
+    <target android:name="tone" android:animation="@animator/move_tone" />
+    <target android:name="shape" android:animation="@animator/move_shape" />
+    <target android:name="hole" android:animation="@animator/move_hole" />
+    <target android:name="whole" android:animation="@animator/move_whole" />
+    <target android:name="nobody" android:animation="@animator/move_right" />
+</animated-vector>

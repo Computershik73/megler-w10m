@@ -81,6 +81,17 @@ bool mg_dvm_stubs_load(const char *path);
 void mg_dvm_app_follows(void);
 void mg_dvm_set_app_loader(mg_jobj *loader);
 /*
+ * A string constant of the app's DEX files given to its code as another: `from_to` is "<old>=<new>", both of printable
+ * ASCII, `why` what asks for it in the log ("the flag string-swap-...", a compatibility profile). A constant that is `old`
+ * exactly, in a DEX file of the app's own (not the boot class path's or the framework's), is `new` from its first use on,
+ * in Megler's runtime (mg_dvm_const_string) and in ART's class linker (artvm/mg_artvm.c, patch-art.py "swaphelpers"); the
+ * APK and its DEX files are not touched. The first time each is given, the log says so. At most 4; false for one refused.
+ * Before the app's code first runs (under ART, before ART starts).
+ */
+bool mg_dvm_string_swap_add(const char *from_to, const char *why);
+/* The i-th swap so far (from 0): its old text, new text and why; false past the last. */
+bool mg_dvm_string_swap_at(int i, const char **from, const char **to, const char **why);
+/*
  * Says that a file whose classes are on the class path already is known to
  * the app under this (guest) path: when one of the app's class loaders opens
  * it (dalvik.system.DexFile), nothing is read again. A file the app opens
@@ -266,12 +277,13 @@ void mg_dvm_gc_set_marker_pace(u32 pace);
  * a round before it joins it, and one made by the collecting thread with the threads stopped (`stop`: 0 a collection that
  * stops the app while it marks, 1 and 2 the stops of one alongside the app) -- where a test takes a lock that a stopped
  * thread holds; after how many looks of the watch that find nothing moved a stop is given up (0: as built, 20 looks,
- * 5 s); and how many stops have been given up so far.
+ * 5 s); how many stops have been given up so far, and what the last of them was doing ("" when none was).
  */
 void mg_dvm_gc_set_helper_wakes(void (*fn)(void));
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop));
 void mg_dvm_gc_set_stop_watch(u32 ticks);
 u32 mg_dvm_gc_stops_given_up(void);
+const char *mg_dvm_gc_stop_given_up_step(void);
 /*
  * Windows suspends the app (frozen: true) or resumes it (false), as the shell tells the core (mg_api.c): a stop's clock goes
  * on meanwhile, and the collector says that time apart and does not count it as its own.

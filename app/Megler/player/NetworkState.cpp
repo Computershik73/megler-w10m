@@ -41,8 +41,11 @@ Profile profileOf(const ConnectionProfile& p) {
 /// tell() one at a time: two of Windows' events at once would tell the core in either order.
 std::mutex gTellMutex;
 std::string gSaid;
+megler_network gCurrent{};
+bool gHaveProfile = false;
 std::atomic<bool> gSaidRefusal{false};
 std::once_flag gWatch;
+std::atomic<void (*)()> gAlso{nullptr};
 
 } // namespace
 
@@ -90,10 +93,22 @@ bool now(megler_network& out) {
     }
 }
 
+bool current(megler_network& out) {
+    std::lock_guard<std::mutex> lock(gTellMutex);
+    if (!gHaveProfile) return false;
+    out = gCurrent;
+    return true;
+}
+
+void alsoTell(void (*changed)()) { gAlso = changed; }
+
 void tell() {
+    if (const auto also = gAlso.load()) also();
     std::lock_guard<std::mutex> lock(gTellMutex);
     megler_network n = {};
     if (!now(n)) return;
+    gCurrent = n;
+    gHaveProfile = true;
     const std::string said = line(n);
     if (said == gSaid) return;
     gSaid = said;

@@ -35,8 +35,9 @@
 
 /* ------------------------------------------------------------ the C roots */
 
-/* (A Java app's GL threads take 32, the window's layers 8, native code's windows of SurfaceViews 48: 64 was not enough.) */
-#define MAX_ROOTS 256
+/* (A Java app's GL threads take 32, the window's layers 8, native code's windows 256: 64 of them, of a view, a texture and two
+   bitmaps each.) */
+#define MAX_ROOTS 512
 static mg_jobj **g_roots[MAX_ROOTS];
 static volatile i32 g_nroots;
 
@@ -390,15 +391,17 @@ static void big_kept_note(const marker *k, void *o, mg_addr at, mg_addr w)
  * a word of "Rive CmdServer" (thread 7996): its frame stack above its frames, 48 bytes in". In a collection that stops the
  * app the exact roots and what they reach were marked before: the word alone keeps the object. In one alongside the app
  * every root is pushed before any is followed, and an object may be in a field too. Nothing when there were none.
+ * Collections that only let loose words go have 30 s of their own: they said so and nothing told of the array that a word
+ * kept a moment later (the natives app's loose-words step, 2026-12-24).
  */
-static u64 g_big_said_ns;
+static u64 g_big_said_ns[2];
 static void big_kept_say(u64 now)
 {
     char line[1400], name[64];
     size_t at;
     i32 n = g_nbig_kept, i, loose = g_loose_let_go;
-    if ((!n && !loose) || now - g_big_said_ns < 30000000000ull) return;
-    g_big_said_ns = now;
+    if ((!n && !loose) || now - g_big_said_ns[n > 0] < 30000000000ull) return;
+    g_big_said_ns[n > 0] = now;
     at = (size_t)snprintf(line, sizeof(line), "gc:");
     if (loose)
         at += (size_t)snprintf(line + at, sizeof(line) - at, " %d loose words of threads in native code or waits pointed into large primitive "
@@ -1119,6 +1122,7 @@ static void (*volatile g_in_stop)(int stop);        /* the tests': called by the
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop)) { g_in_stop = fn; }
 void mg_dvm_gc_set_stop_watch(u32 ticks) { mg_atomic_xchg(&g_watch_ticks, ticks ? (i32)ticks : WATCH_TICKS); }
 u32 mg_dvm_gc_stops_given_up(void) { return (u32)g_stops_given_up; }
+const char *mg_dvm_gc_stop_given_up_step(void) { return g_given_up_step; }
 
 static u32 stop_progress(void)
 {
@@ -1762,6 +1766,8 @@ static void count(volatile i32 *sum, u64 bytes)
 
 void mg_dvm_gc_native(i64 bytes)
 {
+    /* (ART's collector, when ART runs the app: mg_artvm_native_allocation.) */
+    MG_ART_ROUTE_VOID(mg_artvm_native_allocation(bytes));
     /* Only what grows counts toward the next collection; what is freed is freed. */
     if (bytes > 0) count(&g_native_since, (u64)bytes);
 }
@@ -2063,6 +2069,7 @@ static bool collect(const char *reason, bool sweep, mg_dvm_gc_result *out)
     mg_dvm_unlock();
     /* The others go on; the heap stays locked while what nothing reached is freed, so nothing is made meanwhile. */
     if (ok && sweep) {
+        mg_dvm_heap_watch_open();
         out->sweepers = mg_dvm_heap_sweep(mg_dvm_object_dying, g_poison, &out->freed_objects, &out->freed_bytes);
         t3 = mg_time_monotonic_ns();
         out->sweep_ns = t3 - t2;
@@ -3188,6 +3195,8 @@ static void collect_alongside(void)
     locks_give(false);
     /* The heap still locked: nothing is being made, and what is made from now on is made unmarked. */
     mg_dvm_heap_alloc_black(false);
+    /* The written pages were looked at: the watch let go until the next collection, before the sweep writes the heap over. */
+    mg_dvm_heap_watch_open();
     g_soft_kept = false;
     /* The phantom references, the threads running, before the sweep and while the marks stand (phantoms_cleared). */
     if (phantoms_after) phantoms_cleared(true);
@@ -3407,7 +3416,9 @@ static void reference_work(void)
 
 void mg_dvm_gc_run_finalization(void)
 {
-    u64 until = mg_time_monotonic_ns() + 10000000000ull;
+    u64 until;
+    MG_ART_ROUTE_VOID(mg_artvm_run_finalization());
+    until = mg_time_monotonic_ns() + 10000000000ull;
     mg_lock_acquire(&g_final_lock);
     while ((g_nto_finalize || g_finalizing) && mg_time_monotonic_ns() < until) mg_cond_wait_ns(&g_final_cond, &g_final_lock, 100000000ull);
     mg_lock_release(&g_final_lock);
@@ -3431,9 +3442,16 @@ static bool gc_here(const char *reason, mg_dvm_gc_result *out);
 bool mg_dvm_gc(const char *reason, mg_dvm_gc_result *out)
 {
     jmp_buf registers;
-    const mg_addr outer = t_own_from;
-    const u8 was = mg_dvm_doing_self(DVM_DOING_GC);
+    mg_addr outer;
+    u8 was;
     bool ok;
+    /* ART's collector, when ART runs the app (mg_artvm_gc): Megler's own does not run then. */
+    if (mg_artvm_routed()) {
+        if (out) memset(out, 0, sizeof(*out));
+        return mg_artvm_gc(reason);
+    }
+    outer = t_own_from;
+    was = mg_dvm_doing_self(DVM_DOING_GC);
     /* (Its callers' registers onto its frame: the collector's own stack is scanned from here up, t_own_from.) */
     if (setjmp(registers) == 0 && !outer) t_own_from = (mg_addr)&registers;
     ok = gc_here(reason, out);

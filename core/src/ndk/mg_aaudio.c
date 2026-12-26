@@ -402,16 +402,28 @@ static i32 AAudioStream_requestFlush(aa_stream *s)
     return AA_OK;
 }
 
+/*
+ * The stream stops, as AAudio's requestStop and AudioTrack.stop have it: what an app wrote into one that plays is heard to its end, and
+ * then it rests; one that is paused drops it. (Dropped at every stop until 2026-12-26: an app writes the last of a sound and stops the track at
+ * once, as ExoPlayer does at a film's or a message's end, and the last half second of it -- the track's buffer -- was never heard.)
+ */
+static void stop_stream(aa_stream *s)
+{
+    mg_lock_acquire(&s->lock);
+    if (!s->closed && !s->released) {
+        /* (An AudioTrack never started keeps what was written into it: its stop does nothing.) */
+        const bool never = s->java && s->state == ST_OPEN;
+        if (s->state == ST_STARTED) mg_voice_play_out(s->voice);
+        else if (s->state != ST_STOPPED && !never) drop_queued(s);
+        if (!never) set_state(s, ST_STOPPED);
+    }
+    mg_lock_release(&s->lock);
+}
+
 static i32 AAudioStream_requestStop(aa_stream *s)
 {
     if (!s) return AA_ERROR_NULL;
-    mg_voice_set_playing(s->voice, false);
-    mg_lock_acquire(&s->lock);
-    if (!s->closed && !s->released) {
-        drop_queued(s);
-        set_state(s, ST_STOPPED);
-    }
-    mg_lock_release(&s->lock);
+    stop_stream(s);
     return AA_OK;
 }
 
@@ -701,6 +713,27 @@ void mg_pcm_flush(mg_pcm *p)
     mg_lock_release(&p->lock);
 }
 
+u64 mg_pcm_stop(mg_pcm *p)
+{
+    u64 end = 0;
+    if (!p) return 0;
+    stop_stream(p);
+    mg_lock_acquire(&p->lock);
+    if (!p->closed && !p->released) end = mg_voice_end(p->voice);
+    mg_lock_release(&p->lock);
+    return end;
+}
+
+bool mg_pcm_speed(mg_pcm *p, int rate, float speed, float pitch)
+{
+    bool ok = false;
+    if (!p) return false;
+    mg_lock_acquire(&p->lock);
+    if (!p->closed && !p->released && (ok = mg_voice_set_speed(p->voice, speed, pitch))) mg_voice_set_rate(p->voice, rate);
+    mg_lock_release(&p->lock);
+    return ok;
+}
+
 void mg_pcm_volume(mg_pcm *p, float left, float right)
 {
     if (!p) return;
@@ -717,7 +750,7 @@ void mg_pcm_stream(mg_pcm *p, int stream)
 }
 
 u64 mg_pcm_position(mg_pcm *p) { return p && p->voice && !p->released ? mg_voice_position(p->voice) : 0; }
-int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill) : 0; }
+int mg_pcm_pending(mg_pcm *p) { return p && !p->released ? (int)(p->waiting_frames + p->fill + mg_voice_held(p->voice)) : 0; }
 
 void mg_pcm_close(mg_pcm *p)
 {

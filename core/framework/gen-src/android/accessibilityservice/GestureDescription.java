@@ -36,8 +36,8 @@ public final class GestureDescription {
     }
     public static class StrokeDescription {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public StrokeDescription(android.graphics.Path p0, long p1, long p2) {}
-        public StrokeDescription(android.graphics.Path p0, long p1, long p2, boolean p3) {}
+        public StrokeDescription(android.graphics.Path p0, long p1, long p2) { meglerProps.put("Path", p0); meglerProps.put("StartTime", Long.valueOf(p1)); meglerProps.put("Duration", Long.valueOf(p2)); }
+        public StrokeDescription(android.graphics.Path p0, long p1, long p2, boolean p3) { meglerProps.put("Path", p0); meglerProps.put("StartTime", Long.valueOf(p1)); meglerProps.put("Duration", Long.valueOf(p2)); }
         public android.accessibilityservice.GestureDescription.StrokeDescription continueStroke(android.graphics.Path p0, long p1, long p2, boolean p3) { return this; }
         public int getContinuedStrokeId() { return (meglerProps.get("ContinuedStrokeId") instanceof Integer ? (Integer) meglerProps.get("ContinuedStrokeId") : 0); }
         public long getDuration() { return (meglerProps.get("Duration") instanceof Long ? (Long) meglerProps.get("Duration") : 0L); }

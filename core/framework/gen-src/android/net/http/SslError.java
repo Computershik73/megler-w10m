@@ -11,10 +11,10 @@ public class SslError {
     public static final int SSL_MAX_ERROR = 6;
     public static final int SSL_NOTYETVALID = 0;
     public static final int SSL_UNTRUSTED = 3;
-    public SslError(int p0, android.net.http.SslCertificate p1) {}
-    public SslError(int p0, android.net.http.SslCertificate p1, java.lang.String p2) {}
+    public SslError(int p0, android.net.http.SslCertificate p1) { meglerProps.put("Certificate", p1); }
+    public SslError(int p0, android.net.http.SslCertificate p1, java.lang.String p2) { meglerProps.put("Certificate", p1); meglerProps.put("Url", p2); }
     public SslError(int p0, java.security.cert.X509Certificate p1) {}
-    public SslError(int p0, java.security.cert.X509Certificate p1, java.lang.String p2) {}
+    public SslError(int p0, java.security.cert.X509Certificate p1, java.lang.String p2) { meglerProps.put("Url", p2); }
     public static android.net.http.SslError SslErrorFromChromiumErrorCode(int p0, android.net.http.SslCertificate p1, java.lang.String p2) { return new SslError(); }
     public boolean addError(int p0) { return false; }
     public android.net.http.SslCertificate getCertificate() { return (android.net.http.SslCertificate) meglerProps.get("Certificate"); }

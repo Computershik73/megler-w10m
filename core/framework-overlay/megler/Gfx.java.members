@@ -14,6 +14,16 @@
     public static native long cvEndRecord(long cv);
     /** Canvas.drawRenderNode: drawn now, or on a recording canvas written to its list as the node itself. */
     public static native void cvDrawNode(long cv, long node);
+    /**
+     * The shadow of a node that stands higher than what is drawn here (rnShadow), before the node itself is drawn: `alpha` what the
+     * node is drawn with beside its own, and, where `radius` is not below 0, only what the rectangle leaves of it, with that
+     * radius at its corners. Drawn on the screen's canvas alone (cvShadows); a list keeps it for wherever the list is drawn.
+     */
+    public static native void cvDrawShadow(long cv, long node, float alpha, float l, float t, float r, float b, float radius);
+    /** Whether what is raised throws its shadow on this canvas: the screen's (megler.ViewRoot). */
+    public static native void cvShadows(long cv, boolean on);
+    /** The light the shadows are thrown by: over the screen's point (x, y), z in front of it, radius wide, in pixels. */
+    public static native void light(float x, float y, float z, float radius);
     /** A Picture's list drawn now, or on a recording canvas written to its list as it is. */
     public static native void cvDrawList(long cv, long list);
     public static native void dlFree(long list);
@@ -25,6 +35,8 @@
     public static native void rnDiscard(long node);
     /** The node's properties, packed as android.graphics.RenderNode packs them (mg_java_gfx.c, G_rnSet). */
     public static native void rnSet(long node, float[] f, int[] i, float[] outlinePath, int[] layerPaint);
+    /** What its shadow is made of beside its outline: how high it stands, how opaque the outline says it is, the two shadows' colours. */
+    public static native void rnShadow(long node, float z, float outlineAlpha, int ambient, int spot);
     /** The bytes the node's list takes. */
     public static native long rnBytes(long node);
     /**

@@ -4,6 +4,6 @@ package android.companion;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class DeviceNotAssociatedException extends java.lang.RuntimeException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public DeviceNotAssociatedException(java.lang.String p0) { super(); }
+    public DeviceNotAssociatedException(java.lang.String p0) { super(p0); }
     DeviceNotAssociatedException() { this((java.lang.String) null); }
 }

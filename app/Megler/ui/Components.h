@@ -16,6 +16,9 @@ winrt::Windows::UI::Xaml::FrameworkElement apkIcon(const ApkEntry& entry, double
 /// being made.
 winrt::Windows::UI::Xaml::Controls::TextBlock apkStatus(const ApkEntry& entry, double size);
 
+/// Dialog or warning text, including the local Xbox loopback guide when present.
+winrt::Windows::UI::Xaml::FrameworkElement noticeText(std::string_view message, Color color);
+
 /// An orange note in a card.
 winrt::Windows::UI::Xaml::Controls::Border warningCard(std::string_view message);
 

@@ -127,4 +127,52 @@ bool recordWaiting(const std::wstring& appx, const std::wstring& apkFolder, cons
 /// A package made, installed: its file goes, and its record once the file has gone.
 void removeWaiting(const std::wstring& appx);
 
+/*
+ * What comes in before its app is known -- a bundle unpacked, an APK an app's own package handed over -- is written once: into a
+ * folder of its own, `shared`\received\<token> (app.apk, its splits in app.apk.splits), which the library's entry reads
+ * (Library::addFromShared), and which becomes a folder of the app's, apks\<identity>\<token>, by its name alone when a package is
+ * made of it. Up to 0.1.0.971 it was written into LocalState\apks and copied from there, 14 s for 100 MB on an HP Elite x3.
+ * Folders are named here by their paths in `shared`.
+ */
+
+/// A new folder for the files of the app `identity` (its name; not made), or, with none, in received\, made: "received\<token>".
+/// Empty where there is no shared folder, or it could not be made.
+std::wstring newFolder(const std::wstring& shared, const std::wstring& identity);
+std::wstring receive(const std::wstring& shared);
+/// The folder of received\ that `path`, a file's, is in ("received\<token>"); empty for any other.
+std::wstring receivedFolder(const std::wstring& shared, const std::wstring& path);
+/// `received` ("received\<token>") made a folder of the app `identity`'s, by a rename: its new path; empty where Windows refuses it
+/// for a second (a file in it is open: an antivirus reads what was just written), and it is where it was. Its APKs are put on the
+/// disk first, as a copy's are (files::copyWhole): a phone that restarts then has the whole of what the app's package reads.
+std::wstring keep(const std::wstring& shared, const std::wstring& received, const std::wstring& identity);
+/// The folders of received\ begun over an hour before `now` (a FILETIME's 100 ns) that are none of `named` removed: what an
+/// install that never finished left. (A younger one may be coming in: to another Megler, the shared folder being its too.)
+void sweepReceived(const std::wstring& shared, const std::vector<std::wstring>& named, uint64_t now);
+
+/*
+ * What an app hands Megler to install (player/SystemHost.cpp): `shared`\incoming\<name>, a copy of its file, or a folder of the
+ * shared folder's itself -- an installer session's, whose APKs are then written once, by the store that downloads them. There until
+ * its request is answered (ui/AppShell.cpp: installApkPath, dropHanded) or, where Megler never came to it, for an hour (sweepHanded).
+ * The hour is the hand-over's: a copy keeps the time its file was written at, and up to 0.1.0.971 an APK written an hour before a
+ * file manager opened it was gone by the time the user had said yes -- the listing of the installed apps that a Megler just
+ * started waits for before it asks ends with this sweep.
+ */
+
+/// `name` as one a file there and the link to Megler can have (ui/AppShell.cpp, openLink): what Windows keeps out of a file's name
+/// is '_', and so is each of the dots of a "..".
+std::wstring handedName(const std::wstring& name);
+/// The file `path` copied there under `name` (handedName's); with GetLastError() when it could not be.
+bool handCopy(const std::wstring& shared, const std::wstring& path, const std::wstring& name);
+/// The APKs in `folder`, one of the shared folder's: the only one of them as incoming\<name>, or, of an app in several, the folder
+/// as it is, in the place of a bundle of them (megler_bundle_unpack), `name` a bundle's (".apks"). Moved, nothing written again; what
+/// a request before left under the name goes. False, with everything where it was, where there is none, the folder is not one of
+/// the shared folder's (what is made elsewhere keeps, moved, the access rights it was made with, and an app's own data is for that app
+/// alone), or Windows refuses the move for a second (one of them is open).
+bool handFolder(const std::wstring& shared, const std::wstring& folder, const std::wstring& name);
+/// Whether `path` is one handed so, and its removal once its request is answered.
+bool isHanded(const std::wstring& shared, const std::wstring& path);
+void dropHanded(const std::wstring& path);
+/// What was handed over an hour or more before `now` (a FILETIME's 100 ns) removed.
+void sweepHanded(const std::wstring& shared, uint64_t now);
+
 }  // namespace megler::app::sharedApks

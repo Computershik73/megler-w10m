@@ -4,7 +4,7 @@ package android.security.keystore;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class WrappedKeyEntry implements java.security.KeyStore.Entry {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public WrappedKeyEntry(byte[] p0, java.lang.String p1, java.lang.String p2, java.security.spec.AlgorithmParameterSpec p3) {}
+    public WrappedKeyEntry(byte[] p0, java.lang.String p1, java.lang.String p2, java.security.spec.AlgorithmParameterSpec p3) { meglerProps.put("WrappedKeyBytes", p0); meglerProps.put("WrappingKeyAlias", p1); meglerProps.put("Transformation", p2); meglerProps.put("AlgorithmParameterSpec", p3); }
     public java.security.spec.AlgorithmParameterSpec getAlgorithmParameterSpec() { return (java.security.spec.AlgorithmParameterSpec) meglerProps.get("AlgorithmParameterSpec"); }
     public java.lang.String getTransformation() { return (java.lang.String) meglerProps.get("Transformation"); }
     public byte[] getWrappedKeyBytes() { return (byte[]) meglerProps.get("WrappedKeyBytes"); }

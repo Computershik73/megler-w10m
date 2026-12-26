@@ -179,6 +179,13 @@ void add(winrt::Windows::UI::Xaml::Controls::Panel const& panel, winrt::Windows:
 
 void setVisible(winrt::Windows::UI::Xaml::UIElement const& element, bool visible);
 
+/// A bar without an end, or a ring, set going or stopped; nothing where it is so already. Whoever hides one stops it: XAML goes
+/// on with the animation of one whose parent is collapsed, on the UI thread and at every frame of the screen, as if it were
+/// seen (measured: to the cycle what it takes shown). The player's ring under the busy overlay did so as long as an app ran, and
+/// the Library's bar of an install after the install was over. (One taken out of the window, with its page, stops by itself.)
+void setRunning(winrt::Windows::UI::Xaml::Controls::ProgressBar const& bar, bool running);
+void setRunning(winrt::Windows::UI::Xaml::Controls::ProgressRing const& ring, bool running);
+
 /// A scrolling list of monospace lines that grows at its end and keeps the newest in view: the log, and the device checks'
 /// output. A ListView, so only the lines on screen cost anything, however many it holds.
 class LineList {

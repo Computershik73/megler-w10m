@@ -5,8 +5,11 @@
 // is installed for each signal they are for: it calls them in turn and, when none claims the signal, does what the
 // handler that was there before would have (or the default). EnsureFrontOfChain installs it again.
 //
-// Megler does not deliver a fault to a guest's handler yet (docs/ART-PLAN.md, part 2), so for now these handlers are
-// only installed; under the interpreter alone (-Xint) ART needs none of them.
+// A fault does not come through sigaction's handler under Megler: Megler's layer takes every fault first and repairs
+// what is its own (pages it flips, gives back, fills), and an app's own handler never sees one. What it does not repair
+// it hands to MeglerHandleFault below (core/src/bionic/mg_libc_misc.c, mg_signal_runtime_fault), which runs ART's special
+// handlers for the signal -- the fault manager's, whose implicit null and stack-overflow checks are faults -- and says
+// whether one claimed it.
 
 #include <errno.h>
 #include <pthread.h>
@@ -96,6 +99,20 @@ extern "C" void RemoveSpecialSignalHandlerFn(int signal, bool (*fn)(int, siginfo
     }
   }
   pthread_mutex_unlock(&lock);
+}
+
+// A fault Megler's layer did not repair, for ART's special handlers of `signal` (the fault manager's for SIGSEGV), with
+// the siginfo and the ucontext as Linux's kernel lays them out: nonzero when one claimed it, and the thread goes on with
+// the registers the ucontext holds then. Called on the faulting thread, inside the layer's fault handler; the masks the
+// handlers asked for are not set (no signal of the layer's is taken there). Exported from libart.so for the layer
+// (artvm/mg_artvm.c looks it up), as libsigchain's own handler is what calls them on Android.
+extern "C" __attribute__((visibility("default"))) int MeglerHandleFault(int signal, siginfo_t* info, void* context) {
+  if (signal <= 0 || signal >= kMaxSignal) return 0;
+  Chain& c = chains[signal];
+  for (int i = 0; i < c.count; i++) {
+    if (c.special[i].sc_sigaction(signal, info, context)) return 1;
+  }
+  return 0;
 }
 
 extern "C" void EnsureFrontOfChain(int signal) {

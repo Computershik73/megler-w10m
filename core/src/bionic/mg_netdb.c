@@ -700,6 +700,12 @@ static const mg_sockaddr *first_v4(const mg_gif *f)
     return NULL;
 }
 
+/*
+ * The kernel writes a struct ifreq and nothing after it. An IPv4 address was written with the zeros of an IPv6 one here, 12
+ * bytes past the end of the app's: with the structure last on its stack, where the compiler puts it before the guard, the
+ * app ended ("stack corruption detected"). Bilibili concept did, 13 seconds after its start, as its UPnP library
+ * (libnirvana.so, on Neptune's NPT_NetworkInterface::GetNetworkInterfaces) listed the interfaces (megler-w10m issue 141).
+ */
 int mg_net_if_ioctl(unsigned request, void *arg)
 {
     u8 *rq = (u8 *)arg;
@@ -709,8 +715,8 @@ int mg_net_if_ioctl(unsigned request, void *arg)
     mg_sockaddr x;
     int n, e = 0, i, k;
     switch (request) {
-    case 0x8912: case 0x8913: case 0x8915: case 0x8919: case 0x891b: case 0x8921: case 0x8927: case 0x8933: case 0x8910: break;
-    case 0x8914: case 0x8916: case 0x891a: case 0x891c: case 0x8922: case 0x8924:
+    case 0x8912: case 0x8913: case 0x8915: case 0x8917: case 0x8919: case 0x891b: case 0x8921: case 0x8927: case 0x8933: case 0x8910: break;
+    case 0x8914: case 0x8916: case 0x8918: case 0x891a: case 0x891c: case 0x8922: case 0x8924:
         /* SIOCSIF*: changing an interface is not an app's to do. */
         mg_set_errno(GE_PERM);
         return -1;
@@ -769,14 +775,16 @@ int mg_net_if_ioctl(unsigned request, void *arg)
         mg_wr16(rq + 16, f->host.kind == MG_IF_LOOPBACK ? 772 : 1);
         if (f->host.kind != MG_IF_LOOPBACK && f->host.hw_len > 0) memcpy(rq + 18, f->host.hw, f->host.hw_len < 14 ? (size_t)f->host.hw_len : 14);
         break;
-    default:                                                             /* SIOCGIFADDR, SIOCGIFBRDADDR, SIOCGIFNETMASK: of its first IPv4 address */
+    /* SIOCGIFADDR, SIOCGIFDSTADDR, SIOCGIFBRDADDR, SIOCGIFNETMASK: of its first IPv4 address. (The other end's is the interface's own,
+       as Linux says where the link has no two ends; the host does not say whose it is where it has.) */
+    default:
         a = first_v4(f);
         if (!a) {
             e = GE_ADDRNOTAVAIL;
             break;
         }
         x = *a;
-        if (request != 0x8915) {
+        if (request != 0x8915 && request != 0x8917) {
             int prefix = 0;
             for (k = 0; k < f->host.naddrs; k++)
                 if (&f->host.addrs[k].addr == a) prefix = f->host.addrs[k].prefix;

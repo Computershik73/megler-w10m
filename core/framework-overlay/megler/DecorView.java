@@ -34,7 +34,18 @@
 // And in a window whose input is taken (Window.takeInputQueue, NativeActivity's): its touches and keys go into the queue
 // native code reads (Window.meglerTakenInput) instead of to the callback and the views, and the queue is made when the
 // window is added and goes when it is removed (Window.meglerAttached, meglerDetached), as ViewRootImpl has it. An app on
-// top of NativeActivity, run by the Java driver since issue #23 (KOReader), reads all its input so.
+// top of NativeActivity, run by the Java driver since issue #23 (KOReader), reads all its input so. The input is put
+// there where the window's input arrives (megler.ViewRoot.dispatchTouch, dispatchKey, dispatchGeneric: ViewRootImpl's
+// input stages), not in this view's dispatchTouchEvent: an event the app itself hands the decor goes to the callback and
+// the views, as Android's DecorView does. Unity 4 and 5 on NativeActivity (ForwardNativeEventsToDalvik) hand every touch
+// its native code read back to getWindow().getDecorView().dispatchTouchEvent; put into the queue again, each came round
+// for ever, and CLARC (com.GoldenTricycle.ClarcPrem) froze after a few steps, its main thread and the engine's passing
+// thousands of touches a second.
+//
+// And the window's action modes (megler.ActionModes): started by a view of it, asked of its callback first; the contextual bar takes
+// the action bar's place, or lies above the content or over it (meglerActionModeBar); the back key ends that one first.
+//
+// And getBackground is the window's own background, as Android's decor has it: the outline a raised window's shadow is made of.
 //
 // Everything else is the original's, unchanged.
 package megler;
@@ -74,12 +85,17 @@ public final class DecorView extends FrameLayout {
         super(c);
         mWindow = w;
         setWillNotDraw(false);
+        /* As PhoneWindow sets its decor: the focus is for what is in it, and is looked for within it. */
+        setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
+        setIsRootNamespace(true);
         TypedArray a = c.obtainStyledAttributes(S.Window);
         mCloseOnTouchOutside = a.getBoolean(S.Window_windowCloseOnTouchOutside, false);
         mMinWidthMajor = copy(a.peekValue(S.Window_windowMinWidthMajor));
         mMinWidthMinor = copy(a.peekValue(S.Window_windowMinWidthMinor));
         a.recycle();
     }
+    @Override public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() { return mWindow.getOnBackInvokedDispatcher(); }
+    @Override public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(View child, View requester) { return mWindow.getOnBackInvokedDispatcher(); }
     public static WindowInsetsController fallbackInsetsController() {
         if (sFallback == null) sFallback = new WindowInsetsController() {
             public void show(int t) {} public void hide(int t) {} public void setSystemBarsAppearance(int a, int m) {} public int getSystemBarsAppearance() { return 0; }
@@ -139,6 +155,8 @@ public final class DecorView extends FrameLayout {
         invalidate();
         requestLayout();
     }
+    /** The window's, as Android's: a dialog's shadow is of this one's outline. */
+    @Override public Drawable getBackground() { return mBackground != null ? mBackground : super.getBackground(); }
     @Override protected boolean verifyDrawable(Drawable who) { return who == mBackground || super.verifyDrawable(who); }
     /*
      * The whole window asked to be drawn again: the 50th time, the 100th, 200th, 400th and 800th said with who asked, in the
@@ -207,6 +225,10 @@ public final class DecorView extends FrameLayout {
             mTitle.setTitleTextColor(Color.luminance(bg) > 0.5f ? 0xDE000000 : 0xFFFFFFFF);
             mTitle.setTitle(title != null ? title : "");
             mTitle.setBackgroundColor(bg);
+            /* As high as the theme's action bar stands, whose shadow lies on the content (Android's WindowDecorActionBar). */
+            android.content.res.TypedArray s = c.obtainStyledAttributes(null, new int[] { android.R.attr.elevation }, android.R.attr.actionBarStyle, 0);
+            mTitle.setElevation(s.getDimensionPixelSize(0, 0));
+            s.recycle();
             mActionBar = mTitle;
             mStack.addView(mTitle, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, h));
         }
@@ -253,7 +275,84 @@ public final class DecorView extends FrameLayout {
         mTabStrip = strip;
         if (strip != null) mStack.addView(strip, mActionBar != null ? mStack.indexOfChild(mActionBar) + 1 : 0, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, (int) (48 * Native.density())));
     }
-    public void showActionBar(boolean show) { if (mActionBar != null) mActionBar.setVisibility(show ? VISIBLE : GONE); }
+    private boolean mActionBarShown = true;
+    public void showActionBar(boolean show) { mActionBarShown = show; if (mActionBar != null && !mModeReplaces) mActionBar.setVisibility(show ? VISIBLE : GONE); }
+
+    // ---- action modes (megler.ActionModes)
+    private ActionModes mModes;
+    private View mModeBar;
+    private int mModeBarHeight;
+    private boolean mModeReplaces;                              /* (the contextual bar is where the action bar was) */
+    private ActionModes modes() { if (mModes == null) mModes = new ActionModes(this, mWindow); return mModes; }
+    @Override public ActionMode startActionMode(ActionMode.Callback cb) { return startActionMode(cb, ActionMode.TYPE_PRIMARY); }
+    @Override public ActionMode startActionMode(ActionMode.Callback cb, int type) { return modes().start(this, cb, type); }
+    @Override public ActionMode startActionModeForChild(View from, ActionMode.Callback cb) { return startActionModeForChild(from, cb, ActionMode.TYPE_PRIMARY); }
+    @Override public ActionMode startActionModeForChild(View from, ActionMode.Callback cb, int type) { return modes().start(from, cb, type); }
+    /* The window's one context menu (Android's DecorView, PhoneWindow): made by the view it is for and by those it is in, shown where that was
+       pressed; the window's callback hears what is picked, and then that the menu has gone. */
+    private Runnable mContextMenuAway;
+    @Override public boolean showContextMenuForChild(View from) { return !isShowingContextMenuWithCoords() && contextMenu(from, Float.NaN, Float.NaN); }
+    @Override public boolean showContextMenuForChild(View from, float x, float y) { return contextMenu(from, x, y); }
+    private boolean contextMenu(View from, float x, float y) {
+        closeContextMenu();
+        final MenuImpl menu = new MenuImpl(getContext());
+        from.createContextMenu(menu);
+        final Runnable[] mine = new Runnable[1];
+        mine[0] = android.widget.PopupMenu.showContextMenu(getContext(), from, menu, x, y,
+            item -> mWindow.getCallback() != null && mWindow.getCallback().onMenuItemSelected(Window.FEATURE_CONTEXT_MENU, item),
+            () -> {
+                if (mContextMenuAway == mine[0]) mContextMenuAway = null;
+                if (mWindow.getCallback() != null) mWindow.getCallback().onPanelClosed(Window.FEATURE_CONTEXT_MENU, menu);
+            });
+        mContextMenuAway = mine[0];
+        return mine[0] != null;
+    }
+    public void closeContextMenu() {
+        final Runnable away = mContextMenuAway;
+        mContextMenuAway = null;
+        if (away != null) away.run();
+    }
+    /**
+     * The contextual bar of an action mode, put where Android's window layouts have it: in the action bar's place; else above
+     * the content, or over it when the theme says so (windowActionModeOverlay) or the content reaches under the status bar.
+     * Null takes it away.
+     */
+    void meglerActionModeBar(View bar, int height) {
+        if (mModeBar != null) {
+            if (mModeBar.getParent() instanceof ViewGroup) ((ViewGroup) mModeBar.getParent()).removeView(mModeBar);
+            mModeBar = null;
+            if (mModeReplaces) { mModeReplaces = false; mActionBar.setVisibility(mActionBarShown ? VISIBLE : GONE); }
+        }
+        if (bar == null) return;
+        mModeBar = bar;
+        mModeBarHeight = height;
+        boolean stacked = stackParams() != null;
+        if (stacked && mActionBar != null && mActionBar.getParent() == mStack && mActionBar.getVisibility() == VISIBLE) {
+            mModeReplaces = true;
+            mStack.addView(bar, mStack.indexOfChild(mActionBar), new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, height));
+            mActionBar.setVisibility(GONE);
+            return;
+        }
+        TypedArray a = getContext().obtainStyledAttributes(new int[] { android.R.attr.windowActionModeOverlay });
+        boolean over = a.getBoolean(0, false) || mWindow.hasFeature(Window.FEATURE_ACTION_MODE_OVERLAY) || underStatusBar() > 0;
+        a.recycle();
+        if (stacked && !over) { mStack.addView(bar, 0, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, height)); return; }
+        addView(bar, new FrameLayout.LayoutParams(LayoutParams.MATCH_PARENT, height, Gravity.TOP));
+        placeModeBar();
+    }
+    /* How far the content reaches under the status bar: its height, where the decor does not keep the content off it. */
+    private int underStatusBar() { return mInsetTop > 0 || mWindow.meglerFullscreen() || mWindow.isFloating() ? 0 : ViewRoot.screenInsetsMegler()[1]; }
+    /* Over the content, below the status bar -- or up to the screen's top with its own background behind that. */
+    private void placeModeBar() {
+        if (mModeBar == null || mModeBar.getParent() != this) return;
+        FrameLayout.LayoutParams lp = (FrameLayout.LayoutParams) mModeBar.getLayoutParams();
+        int under = underStatusBar(), h = mModeBarHeight + under;
+        if (lp.topMargin == mInsetTop && lp.leftMargin == mInsetLeft && lp.rightMargin == mInsetRight && lp.height == h && mModeBar.getPaddingTop() == under) return;
+        lp.setMargins(mInsetLeft, mInsetTop, mInsetRight, 0);
+        lp.height = h;
+        mModeBar.setPadding(mModeBar.getPaddingLeft(), under, mModeBar.getPaddingRight(), mModeBar.getPaddingBottom());
+        mModeBar.setLayoutParams(lp);
+    }
 
     /** A floating window (a dialog) is at least the theme's minimum width: a fraction of the screen's, or a size. */
     @Override protected void onMeasure(int ws, int hs) {
@@ -274,6 +373,11 @@ public final class DecorView extends FrameLayout {
 
     // ---- insets: the decor keeps its content off the bars unless the app lays out under them
     @Override public WindowInsets dispatchApplyWindowInsets(WindowInsets in) {
+        WindowInsets rest = applyInsets(in);
+        placeModeBar();
+        return rest;
+    }
+    private WindowInsets applyInsets(WindowInsets in) {
         // Each bar by itself (Window.meglerFitsStatusBar, overlaid members): the navigation bar's side goes with it in landscape.
         ViewRoot root = ViewRoot.of(this);
         int sys = root != null ? root.systemUi() : 0;
@@ -375,7 +479,6 @@ public final class DecorView extends FrameLayout {
     // ---- events
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         Window.Callback cb = mWindow.getCallback();
-        if (e.getActionMasked() != MotionEvent.ACTION_OUTSIDE && mWindow.meglerTakenInput(e)) return true;
         if (e.getActionMasked() == MotionEvent.ACTION_OUTSIDE || (mCloseOnTouchOutside && e.getActionMasked() == MotionEvent.ACTION_DOWN && outside(e))) {
             if (cb != null && !mWindow.isDestroyed()) cb.dispatchTouchEvent(e);
             return true;
@@ -383,24 +486,32 @@ public final class DecorView extends FrameLayout {
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchTouchEvent(e) : super.dispatchTouchEvent(e);
     }
     private boolean outside(MotionEvent e) { return e.getX() < 0 || e.getY() < 0 || e.getX() >= getWidth() || e.getY() >= getHeight(); }
+    /** The window's own input (megler.ViewRoot), put into the queue of a window whose input is taken: true when it went there. */
+    boolean meglerQueueInput(android.view.InputEvent e) { return mWindow.meglerTakenInput(e); }
     @Override public boolean dispatchKeyEvent(KeyEvent e) {
-        if (mWindow.meglerTakenInput(e)) return true;
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e);
     }
+    /* (A key with Ctrl, Alt or Meta that no view took as a key: the focused view is asked for it as a shortcut, then the activity.) */
+    @Override public boolean dispatchKeyShortcutEvent(KeyEvent e) {
+        Window.Callback cb = mWindow.getCallback();
+        return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyShortcutEvent(e) : super.dispatchKeyShortcutEvent(e);
+    }
+    public boolean superDispatchKeyShortcutEvent(KeyEvent e) { return super.dispatchKeyShortcutEvent(e); }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
-        // (A mouse's and a game controller's events go into a taken input queue too, as Android's ViewRootImpl puts every one.)
-        if (mWindow.meglerTakenInput(e)) return true;
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchGenericMotionEvent(e) : super.dispatchGenericMotionEvent(e);
     }
     public boolean superDispatchTouchEvent(MotionEvent e) { return super.dispatchTouchEvent(e); }
     public boolean superDispatchKeyEvent(KeyEvent e) {
+        if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && mModes != null && mModes.back(e)) return true;
         if (super.dispatchKeyEvent(e)) return true;
-        return false;
+        /* (Before the activity's own onKeyDown: the listeners for keys that no view took, View.addOnUnhandledKeyEventListener.) */
+        ViewRoot r = ViewRoot.of(this);
+        return r != null && r.dispatchUnhandledKeyEvent(e);
     }
     public boolean superDispatchGenericMotionEvent(MotionEvent e) { return super.dispatchGenericMotionEvent(e); }
-    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); Window.Callback cb = mWindow.getCallback(); if (cb != null && !mWindow.isDestroyed()) cb.onWindowFocusChanged(f); }
+    @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); Window.Callback cb = mWindow.getCallback(); if (cb != null && !mWindow.isDestroyed()) cb.onWindowFocusChanged(f); if (mModes != null) mModes.windowFocus(f); }
     @Override protected void onAttachedToWindow() {
         super.onAttachedToWindow();
         mWindow.meglerAttached();
@@ -411,6 +522,7 @@ public final class DecorView extends FrameLayout {
         super.onDetachedFromWindow();
         Window.Callback cb = mWindow.getCallback();
         if (cb != null) cb.onDetachedFromWindow();
+        if (mModes != null) mModes.detached();
         mWindow.meglerDetached();
     }
     public Window getWindowMegler() { return mWindow; }

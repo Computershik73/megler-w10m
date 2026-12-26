@@ -29,7 +29,8 @@ final class WindowTest {
     private final SurfaceView eglView, lockView;
     private final TextureView textureView;
     private Surface textureSurface;
-    private int said, acted, fullWidth, fullHeight;
+    private int said, acted, fullWidth, fullHeight, textureUpdates;
+    private boolean texturePosted;
     private boolean ended;
     /** What the tap after the last step does (Main: StackTest's views added). */
     Runnable afterLast;
@@ -58,6 +59,18 @@ final class WindowTest {
                    is the view's. */
                 Surface child = new Surface(new android.view.SurfaceControl.Builder().setParent(lockView.getSurfaceControl()).setName("child").build());
                 Log.i(T, "child-window " + w + "x" + ht + " " + Windows.windowSize(child) + " valid=" + child.isValid());
+                /* The view's Surface, the child's and the view's control through a parcel, as an AIDL call hands them to another
+                   of the app's processes (Firefox's GPU process, reports #196 #267): what is read back is on the same view. */
+                android.os.Parcel parcel = android.os.Parcel.obtain();
+                h.getSurface().writeToParcel(parcel, 0);
+                child.writeToParcel(parcel, 0);
+                lockView.getSurfaceControl().writeToParcel(parcel, 0);
+                parcel.setDataPosition(0);
+                Surface own = Surface.CREATOR.createFromParcel(parcel), ofChild = Surface.CREATOR.createFromParcel(parcel);
+                Surface onControl = new Surface(android.view.SurfaceControl.CREATOR.createFromParcel(parcel));
+                parcel.recycle();
+                Log.i(T, "parcel-window " + w + "x" + ht + " own=" + Windows.windowSize(own) + " child=" + Windows.windowSize(ofChild) + " control="
+                         + Windows.windowSize(onControl) + " valid=" + own.isValid());
                 /* A control of no parent, a Surface on it handed out, and the control put under the view's afterwards, as
                    Facebook's full-screen video does (GrootControlSurfaceView): no window before the reparent is applied, the
                    view's once it is, none when the control is taken out again. */
@@ -90,7 +103,22 @@ final class WindowTest {
             }
             public void onSurfaceTextureSizeChanged(SurfaceTexture t, int w, int h) {}
             public boolean onSurfaceTextureDestroyed(SurfaceTexture t) { return true; }
-            public void onSurfaceTextureUpdated(SurfaceTexture t) {}
+            /*
+             * Told of each new frame the view draws, as Android's TextureView tells it at each draw that took one. After the
+             * first frame was drawn, three more are posted before the view draws again -- the texture's three bitmaps taking
+             * turns, the one in front then is the one it drew -- and the listener is to hear of them at that draw (Facebook's
+             * feed video, whose views drew at half its producer's rate, heard of none for seconds: 0.1.0.934).
+             */
+            public void onSurfaceTextureUpdated(SurfaceTexture t) {
+                textureUpdates++;
+                Log.i(T, "texture-updated " + textureUpdates + (texturePosted ? " after-posts" : "") + (acted > 0 ? " tapped" : ""));
+                if (textureUpdates == 1 && textureSurface != null)
+                    main.post(() -> {
+                        String posts = Windows.texturePost(textureSurface, 3);
+                        texturePosted = true;
+                        Log.i(T, "texture-posts " + posts);
+                    });
+            }
         });
         row.addView(eglView, weighted());
         row.addView(lockView, weighted());

@@ -236,6 +236,19 @@ setting, "own setting for this app", and a setting without it follows the global
 The flags the shell writes are listed in `flags/.profile`, so that a later profile takes them away and leaves the ones
 put there by hand.
 
+Under these, on every platform, the core has compatibility profiles of its own (`drivers/mg_java_compat.c`): what a known
+app is told where the phone needs it, said once in the log ("compat: ..."), the user's profile over it, the flag
+`no-compat-profile` keeping every one off. TikTok Lite (`com.zhiliaoapp.musically.go`) on a phone whose graphics
+processor decodes no H.265 (`mg_mcodec_gpu_decodes`: the shell's codec limits, on Windows a DXVA decoder profile; a Lumia
+650, not an HP Elite x3) is told of a Redmi Note 7S on API 31, and its request header `x-tt-lite-enable-h265` is given
+as `x-tt-lite-enable-h26x` -- the flag `string-swap-<old>=<new>`'s way, a string constant of the app's own DEX files
+given to its code as another, in Megler's runtime and in ART's class linker (`tools/android9-art/patch-art.py`,
+"swaphelpers", "stringbss"), the APK untouched: its server then sends H.264, which Megler's MediaCodec decodes on the
+graphics processor. Any app built with Flutter (`libflutter.so` of its ABI) where ANGLE draws at Direct3D feature level
+9_x (`mg_egl_angle_level_ahead`; the flag `egl-level-9_3`) is told API 28: Flutter's engine draws with Skia there, whose
+shaders a 9_x graphics processor runs, not with Impeller, 11 of whose pipelines it refuses; where the app's
+`minSdkVersion` is above 28, its Java alone is told so (docs/JAVA.md, "A Flutter app").
+
 ## Building
 
 ```bash
@@ -284,7 +297,13 @@ heap's pages for writes (Windows' write watch). A phone's kernel (3.4 on the Xpe
 userfaultfd, so the watch is made of page protection here, as QNX's (`core/src/host/mg_host_posix.c`,
 `MG_WATCH_BY_PROTECTION`): a page is read-only until it is written, the fault notes it and opens it. Without it each
 collection of VK's 155 MB stopped the app for 350 to 400 ms, about once a second as it ran. Should the kernel refuse a
-page (`vm.max_map_count`), the region is opened whole and taken for written: nothing is missed.
+page (`vm.max_map_count`), the region is opened whole and taken for written: nothing is missed. Each first store into a
+page is a fault here, so the collector lets go of the watch after its second stop (`mg_mem_watch_open`) and starts it
+again before the next first one: the sweep, with the heap locked, writes nearly every page, and was 0.5 s of faults on
+VK's heap (now 70 to 160 ms), every thread that made something waiting -- ExoPlayer's, whose track of 250 ms ran dry, a
+gap in the music at each collection. The lock of the watch holds every signal back while it is had, the collector's stop
+too; 32-bit bionic's `sigset_t` holds none of the real-time ones, so the kernel's own mask is set (a thread stopped
+holding it kept the second stop waiting until it was given up, 5 s, at every other start of VK).
 
 ## Proven
 
@@ -300,7 +319,7 @@ page (`vm.max_map_count`), the region is opened whole and taken for written: not
 | A Java app through it on that phone (the demo Hello): its views drawn by the phone's Skia, its SurfaceView, the window, a touch on its button | **runs**: its first frame 1.49 s after its start, the JIT at work. A fresh slot's process ended at once before: a native method called before the core was loaded (`PlayerActivity` loads it first now) |
 | Google Play Store 53.7 (`minSdk` 34) on that phone, with Google's own Google Play services 26.41 and Google Services Framework | **comes to its sign-in page**, in the phone's language; signing in not tried |
 | VK 10.3 (`minSdk` 28), added from its APK: its sign-in screen | **as on Android**: its frosted field (COLOR_DODGE), its buttons' light (a blurred layer), the field's hint and text, the network. It found five things: the resolver, the BlendModes, the blur, and two of the framework's own -- its layouts read their paddings through getters an app may override (`LinearLayout`, `FrameLayout`, `RelativeLayout`...: VK's field row hands its padding to its field, which was then squeezed to 48 px) and TextView clipped its text to the box inside its paddings, where Android clips from its top. Signing in not tried |
-| VK signed in, started again: its feed, its music | **plays**, through the phone's AAC decoder (`OMX.google.aac.decoder`). It found: `Parcel.marshall`'s bytes held their objects only as this process's (VK keeps its account's UserId so, in a file, and read null for it once started again: they carry them written out now, `megler.Flat`); `PathMeasure` measured lengths alone (Lottie moves its player's buttons along paths and trims them by it: the arrows were missing); `Path.op` intersected and subtracted only rectangles (Lottie merges shapes so: exact now, `PathOps`); Android 5's `Paint.reset()` keeps the letter spacing (titles were cut at both sides); the player was paused with the activity; a primitive's class was looked up under the runtime's lock (each `Field` of an int that reflection made: VK's main thread waited a quarter of its time); and the collector stopped the app for 400 ms each time (the write watch above). Left: the pause button's Lottie morph stops half way. VK pauses its music out of sight itself, without a subscription (`music_background_restriction_dates` in its preferences), and says so in a notification the shell does not show yet |
+| VK signed in, started again: its feed, its music | **plays**, through the phone's AAC decoder (`OMX.google.aac.decoder`). It found: `Parcel.marshall`'s bytes held their objects only as this process's (VK keeps its account's UserId so, in a file, and read null for it once started again: they carry them written out now, `megler.Flat`); `PathMeasure` measured lengths alone (Lottie moves its player's buttons along paths and trims them by it: the arrows were missing); `Path.op` intersected and subtracted only rectangles (Lottie merges shapes so: exact now, `PathOps`); Android 5's `Paint.reset()` keeps the letter spacing (titles were cut at both sides); the player was paused with the activity; a primitive's class was looked up under the runtime's lock (each `Field` of an int that reflection made: VK's main thread waited a quarter of its time); and the collector stopped the app for 400 ms each time (the write watch above). Then gaps in the music, 1 to 5 every 10 s, of 170 to 435 ms: the sweep with the watch on (above), VK's preferences of 112 KB written anew at each of its commits, most of which changed nothing (a commit that changes nothing writes nothing now, and the file is written without a string a line), and an array made at each of ExoPlayer's writes to its track; one gap of 7 ms in 3 minutes after. And its player's pause button was one bar and the other below and to the right of it, which looked like a morph stopped half way: Lottie fills a group's shapes as one path, each added with the group's matrix, and `Path.addPath` with a matrix put the matrix after the added path in the stream, where it moved the shapes already there too -- the first bar by the group's offset twice (an added path is a sub-path of its own now, `OP_SUB`). VK pauses its music out of sight itself, without a subscription (`music_background_restriction_dates` in its preferences), and says so in a notification the shell does not show yet |
 | The keyboard's own languages, OpenGL ES, other apps | **not tried yet** |
 
 ## What is left

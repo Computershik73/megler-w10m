@@ -6,15 +6,19 @@ import android.view.View;
 public final class InputMethodManager {
     public static final int SHOW_IMPLICIT = 1, SHOW_FORCED = 2, HIDE_IMPLICIT_ONLY = 1, HIDE_NOT_ALWAYS = 2, RESULT_UNCHANGED_SHOWN = 0, RESULT_UNCHANGED_HIDDEN = 1,
         RESULT_SHOWN = 2, RESULT_HIDDEN = 3;
-    public boolean showSoftInput(View v, int flags) { return megler.InputMethods.show(v); }
-    public boolean showSoftInput(View v, int flags, android.os.ResultReceiver r) { boolean s = megler.InputMethods.show(v); if (r != null) r.send(s ? RESULT_SHOWN : RESULT_UNCHANGED_SHOWN, null); return s; }
-    public boolean hideSoftInputFromWindow(android.os.IBinder token, int flags) { return megler.InputMethods.hide(); }
-    public boolean hideSoftInputFromWindow(android.os.IBinder token, int flags, android.os.ResultReceiver r) { boolean h = megler.InputMethods.hide(); if (r != null) r.send(h ? RESULT_HIDDEN : RESULT_UNCHANGED_HIDDEN, null); return h; }
-    public void toggleSoftInput(int show, int hide) { if (megler.InputMethods.shown()) megler.InputMethods.hide(); else megler.InputMethods.show(megler.InputMethods.focused()); }
-    public void toggleSoftInputFromWindow(android.os.IBinder token, int show, int hide) { toggleSoftInput(show, hide); }
+    public boolean showSoftInput(View v, int flags) { return megler.InputMethods.show(v, flags); }
+    public boolean showSoftInput(View v, int flags, android.os.ResultReceiver r) { boolean s = megler.InputMethods.show(v, flags); if (r != null) r.send(s ? RESULT_SHOWN : RESULT_UNCHANGED_SHOWN, null); return s; }
+    public boolean hideSoftInputFromWindow(android.os.IBinder token, int flags) { return megler.InputMethods.hide(token, flags); }
+    public boolean hideSoftInputFromView(View v, int flags) { return (v.hasWindowFocus() && v.isFocused() || megler.InputMethods.serves(v)) && megler.InputMethods.hide(flags); }
+    public boolean hideSoftInputFromWindow(android.os.IBinder token, int flags, android.os.ResultReceiver r) { boolean h = megler.InputMethods.hide(token, flags); if (r != null) r.send(h ? RESULT_HIDDEN : RESULT_UNCHANGED_HIDDEN, null); return h; }
+    public void toggleSoftInput(int show, int hide) { if (megler.InputMethods.shown()) megler.InputMethods.hide(hide); else megler.InputMethods.show(megler.InputMethods.focused(), show); }
+    public void toggleSoftInputFromWindow(android.os.IBinder token, int show, int hide) {
+        View v = megler.InputMethods.focused();
+        if (v != null && v.getWindowToken() == token) toggleSoftInput(show, hide);
+    }
     public boolean isActive() { return megler.InputMethods.focused() != null; }
-    public boolean isActive(View v) { return megler.InputMethods.focused() == v; }
-    public boolean isAcceptingText() { return megler.InputMethods.shown(); }
+    public boolean isActive(View v) { return megler.InputMethods.serves(v); }
+    public boolean isAcceptingText() { return megler.InputMethods.accepts(); }
     public boolean isFullscreenMode() { return false; }
     public void restartInput(View v) { megler.InputMethods.restart(v); }
     public void updateSelection(View v, int ss, int se, int cs, int ce) {}
@@ -64,10 +68,9 @@ public final class InputMethodManager {
     public int getInputMethodWindowVisibleHeight() { return 0; }
     public android.view.inputmethod.InputMethodSubtype getLastInputMethodSubtype() { return null; }
     public java.util.Map getShortcutInputMethodsAndSubtypes() { return new java.util.HashMap(); }
-    public boolean hasActiveInputConnection(android.view.View p0) { return false; }
+    public boolean hasActiveInputConnection(android.view.View p0) { return p0 != null && megler.InputMethods.focused() == p0 && megler.InputMethods.accepts(); }
     public void hideSoftInputFromInputMethod(android.os.IBinder p0, int p1) {}
     public void hideSoftInputFromServerForTest() {}
-    public boolean hideSoftInputFromView(android.view.View p0, int p1) { return false; }
     public void hideStatusIcon(android.os.IBinder p0) {}
     public void invalidateInput(android.view.View p0) {}
     public boolean isConnectionlessStylusHandwritingAvailable() { return false; }

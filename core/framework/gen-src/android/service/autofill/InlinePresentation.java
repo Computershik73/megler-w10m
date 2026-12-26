@@ -5,7 +5,7 @@ package android.service.autofill;
 public final class InlinePresentation implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.service.autofill.InlinePresentation.class);
-    public InlinePresentation(android.app.slice.Slice p0, android.widget.inline.InlinePresentationSpec p1, boolean p2) {}
+    public InlinePresentation(android.app.slice.Slice p0, android.widget.inline.InlinePresentationSpec p1, boolean p2) { meglerProps.put("Slice", p0); meglerProps.put("InlinePresentationSpec", p1); meglerProps.put("Pinned", Boolean.valueOf(p2)); }
     public static android.service.autofill.InlinePresentation createTooltipPresentation(android.app.slice.Slice p0, android.widget.inline.InlinePresentationSpec p1) { return new InlinePresentation(); }
     public int describeContents() { return 0; }
     public java.lang.String[] getAutofillHints() { return (java.lang.String[]) meglerProps.get("AutofillHints"); }

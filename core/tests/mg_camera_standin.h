@@ -37,6 +37,7 @@ void mg_camera_standin_refuse(bool refuse);
 
 typedef struct mg_camera_standin_counts {
     int opened, closed, started, stopped, frames, focused, cancelled;
+    int asked;                         /* opens asked of the stand-in, refused or not */
     bool torch;                        /* on, now */
     int width, height, fps;            /* as last started */
 } mg_camera_standin_counts;

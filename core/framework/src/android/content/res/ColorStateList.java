@@ -23,7 +23,7 @@ public class ColorStateList implements android.os.Parcelable {
     public ColorStateList withAlpha(int a) { int[] c = mColors.clone(); for (int i = 0; i < c.length; i++) c[i] = (c[i] & 0xFFFFFF) | (a << 24); return new ColorStateList(mStateSpecs, c); }
     public ColorStateList withLStar(float l) { return this; }
     public boolean isStateful() { return mStateful; }
-    public boolean hasFocusStateSpecified() { return false; }
+    public boolean hasFocusStateSpecified() { return android.util.StateSet.containsAttribute(mStateSpecs, android.R.attr.state_focused); }
     public boolean isOpaque() { for (int c : mColors) if ((c >>> 24) != 0xFF) return false; return true; }
     public int getColorForState(int[] state, int def) {
         for (int i = 0; i < mStateSpecs.length; i++) if (android.util.StateSet.stateSetMatches(mStateSpecs[i], state)) return mColors[i];
@@ -40,7 +40,7 @@ public class ColorStateList implements android.os.Parcelable {
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.content.res.ColorStateList.class);
     public void writeToParcel(android.os.Parcel p0, int p1) { megler.Parcels.write(p0, this); }
     public static android.content.res.ColorStateList createFromProto(android.util.proto.ProtoInputStream p0) { return null; }
-    public boolean hasState(int p0) { return false; }
+    public boolean hasState(int state) { return android.util.StateSet.containsAttribute(mStateSpecs, state); }
     public android.content.res.ColorStateList obtainForTheme(android.content.res.Resources.Theme p0) { return this; }
     public void writeToProto(android.util.proto.ProtoOutputStream p0) {}
     // ---- end of generated members

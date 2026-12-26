@@ -69,6 +69,8 @@
 // And its framework fragments are saved with its state and made again in the activity made in its place, as Android's
 // onSaveInstanceState and onCreate carry them (FragmentManager.meglerSaveAllState, meglerRestoreAllState): after a
 // configuration change such a screen came back empty.
+//
+// And startActionMode starts one, the window's (megler.ActionModes): it was null.
 package android.app;
 
 import android.content.*;
@@ -306,7 +308,36 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         if (mFragmentRequests == null) mFragmentRequests = new android.util.SparseArray<>();
         mFragmentRequests.put(request, f);
     }
+    /*
+     * A screen Megler itself starts from this activity for a result, as Android's system starts one from an activity of its
+     * own: Android 14's Credential Manager starts a credential provider's screen, the PendingIntent of the entry the user
+     * picked, from its selector (megler.Credentials, over the app's activity here). The result goes to the callback, never
+     * to the app's onActivityResult, under a request code of Megler's (MEGLER_REQUESTS and on) that the app's own -- 16 bits
+     * where AndroidX's FragmentActivity starts them -- are not. The activity started from the PendingIntent's intent with
+     * the fill-in's extras, as startIntentSenderForResult does it, but not through the app's overrides of that: the request
+     * is not the app's. Not an activity's PendingIntent: SendIntentException, and the callback is not kept. (Kept for the
+     * process, by its code, not by this object: the activity made again meanwhile -- the screen turned -- is handed the
+     * result, as Android hands a relaunched activity its pending results, and passes it on the same.)
+     */
+    public interface MeglerResult { void onResult(int resultCode, Intent data); }
+    private static final int MEGLER_REQUESTS = 0x6d670000;
+    private static int sMeglerNextRequest;
+    private static final android.util.SparseArray<MeglerResult> sMeglerRequests = new android.util.SparseArray<>();
+    public final void meglerStartIntentSenderForResult(IntentSender s, Intent fill, MeglerResult callback) throws IntentSender.SendIntentException {
+        PendingIntent p = s == null ? null : s.meglerPending();
+        if (p == null || !p.isActivity()) throw new IntentSender.SendIntentException("not an activity's PendingIntent: " + p);
+        int request = MEGLER_REQUESTS + (sMeglerNextRequest++ & 0xffff);
+        sMeglerRequests.put(request, callback);
+        Intent i = p.meglerFilled(fill);
+        megler.AppRunner.startActivity(this, i, request, null);
+    }
     public final void meglerActivityResult(int request, int result, Intent data) {
+        MeglerResult own = sMeglerRequests.get(request);
+        if (own != null) {
+            sMeglerRequests.remove(request);
+            own.onResult(result, data);
+            return;
+        }
         Fragment f = mFragmentRequests != null ? mFragmentRequests.get(request) : null;
         if (f != null) {
             mFragmentRequests.remove(request);
@@ -369,19 +400,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         Bundle views = state != null ? state.getBundle(WINDOW_HIERARCHY_TAG) : null;
         if (views != null) meglerRestoreViews(views);
     }
-    private static final String WINDOW_HIERARCHY_TAG = "android:viewHierarchyState", VIEWS_TAG = "android:views", FOCUSED_ID_TAG = "android:focusedViewId";
+    private static final String WINDOW_HIERARCHY_TAG = "android:viewHierarchyState";
     /* The window's views' state, as PhoneWindow.saveHierarchyState: each view with an id that saves something, and the focused one; null with no window. */
     private Bundle meglerSaveViews() {
         View decor = mWindow != null ? mWindow.peekDecorView() : null;
         if (decor == null) return null;
         try {
-            android.util.SparseArray<android.os.Parcelable> states = new android.util.SparseArray<>();
-            decor.saveHierarchyState(states);
-            Bundle b = new Bundle();
-            b.putSparseParcelableArray(VIEWS_TAG, states);
-            View focused = decor.findFocus();
-            if (focused != null && focused.getId() != View.NO_ID) b.putInt(FOCUSED_ID_TAG, focused.getId());
-            return b;
+            return mWindow.saveHierarchyState();
         } catch (RuntimeException e) {
             android.util.Log.w("Megler", "the views of " + getClass().getName() + " could not save their state", e);
             return null;
@@ -391,18 +416,16 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         View decor = mWindow != null ? mWindow.peekDecorView() : null;
         if (decor == null) return;
         try {
-            android.util.SparseArray<android.os.Parcelable> states = b.getSparseParcelableArray(VIEWS_TAG);
-            if (states != null) decor.restoreHierarchyState(states);
-            int id = b.getInt(FOCUSED_ID_TAG, View.NO_ID);
-            View focused = id != View.NO_ID ? decor.findViewById(id) : null;
-            if (focused != null) focused.requestFocus();
+            mWindow.restoreHierarchyState(b);
         } catch (RuntimeException e) {
             android.util.Log.w("Megler", "the views of " + getClass().getName() + " could not have their state back", e);
         }
     }
     protected void onNewIntent(Intent i) {}
-    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android, paused around onNewIntent when it is up. */
+    /** A new intent for this activity (singleTop, or brought back by CLEAR_TOP): as Android, paused around onNewIntent when it is up.
+     *  Objects among its extras of another process of the app's are made again by this one's classes (megler.Processes.forLoader). */
     public void meglerNewIntent(Intent i) {
+        i = megler.Processes.forLoader(i, getClass().getClassLoader());
         boolean up = isResumedMegler();
         if (up) meglerPause();
         // The new intent's referrer while it hears it, as Instrumentation.callActivityOnNewIntent has it: the app's, which sent it.
@@ -487,7 +510,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void meglerChanging(int changes) { mChangingConfigurations = true; mChangingConfigFlags = changes; }
     /* What it retains for the activity made again in its place (onRetainNonConfigurationInstance), and that one's having it. */
     public final Object meglerRetain() { return onRetainNonConfigurationInstance(); }
-    public final void meglerSetRetained(Object retained) { mLastNonConfig = retained; }
+    public final void meglerSetRetained(Object retained) { mLastNonConfig = retained; mMadeAgain = true; }
+    private boolean mMadeAgain;
+    /* Made in the place of one that was there already. */
+    public final boolean meglerMadeAgain() { return mMadeAgain; }
     /* The manifest's component it was started as (null for one an app made itself). */
     public final megler.Manifest.Component meglerInfo() { return mInfo; }
     /* The configuration it last met (megler.Screen); null before it is created. */
@@ -691,8 +717,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             if (s != null) s.sendIntent(this, 0, fill, null, null);
             return;
         }
-        Intent i = new Intent(p.meglerIntent());
-        if (fill != null) i.fillIn(fill, 0);
+        Intent i = p.meglerFilled(fill);
         i.setFlags((i.getFlags() & ~mask) | (values & mask));
         startActivityForResult(i, request, o);
     }
@@ -837,7 +862,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         View decor = w.peekDecorView();
         return e.dispatch(this, decor != null ? decor.getKeyDispatcherState() : null, this);
     }
-    public boolean dispatchKeyShortcutEvent(KeyEvent e) { return onKeyShortcut(e.getKeyCode(), e); }
+    public boolean dispatchKeyShortcutEvent(KeyEvent e) {
+        onUserInteraction();
+        return getWindow().superDispatchKeyShortcutEvent(e) || onKeyShortcut(e.getKeyCode(), e);
+    }
     public boolean dispatchTouchEvent(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) onUserInteraction();
         if (getWindow().superDispatchTouchEvent(e)) return true;
@@ -862,7 +890,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         return false;
     }
     public boolean onKeyMultiple(int code, int n, KeyEvent e) { return false; }
-    public boolean onKeyShortcut(int code, KeyEvent e) { return false; }
+    public boolean onKeyShortcut(int code, KeyEvent e) {
+        android.app.ActionBar bar = getActionBar();
+        return bar != null && bar.onKeyShortcut(code, e);
+    }
     public void onBackPressed() {
         if (mActionBar != null && mActionBar.collapseActionView()) return;
         if (mFragments != null && mFragments.popBackStackImmediate()) return;
@@ -895,10 +926,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public boolean onMenuOpened(int f, Menu m) { return true; }
     public boolean onMenuItemSelected(int f, MenuItem item) {
-        if (f != Window.FEATURE_OPTIONS_PANEL) return onContextItemSelected(item);
+        if (f == Window.FEATURE_CONTEXT_MENU) return onContextItemSelected(item) || mFragments != null && mFragments.meglerContextItemSelected(item);
+        if (f != Window.FEATURE_OPTIONS_PANEL) return false;
         return onOptionsItemSelected(item) || (mFragments != null && mFragments.meglerOptionsItemSelected(item));
     }
-    public void onPanelClosed(int f, Menu m) {}
+    public void onPanelClosed(int f, Menu m) { if (f == Window.FEATURE_CONTEXT_MENU) onContextMenuClosed(m); else if (f == Window.FEATURE_OPTIONS_PANEL) onOptionsMenuClosed(m); }
     public boolean onCreateOptionsMenu(Menu m) { return true; }
     public boolean onPrepareOptionsMenu(Menu m) { return true; }
     public boolean onOptionsItemSelected(MenuItem item) { if (item.getItemId() == android.R.id.home && mInfo != null && mInfo.parentActivity != null) return onNavigateUp(); return false; }
@@ -910,13 +942,15 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void registerForContextMenu(View v) { v.setOnCreateContextMenuListener(this); }
     public void unregisterForContextMenu(View v) { v.setOnCreateContextMenuListener(null); }
     public void openContextMenu(View v) { v.showContextMenu(); }
-    public void closeContextMenu() {}
+    public void closeContextMenu() { getWindow().closePanel(Window.FEATURE_CONTEXT_MENU); }
     public boolean onContextItemSelected(MenuItem item) { return false; }
     public void onContextMenuClosed(Menu m) {}
-    public ActionMode startActionMode(ActionMode.Callback cb) { return null; }
-    public ActionMode startActionMode(ActionMode.Callback cb, int type) { return null; }
+    /* The window's own (megler.ActionModes), which asks onWindowStartingActionMode first and puts the contextual bar where the
+       action bar is. */
+    public ActionMode startActionMode(ActionMode.Callback cb) { return getWindow().getDecorView().startActionMode(cb); }
+    public ActionMode startActionMode(ActionMode.Callback cb, int type) { return getWindow().getDecorView().startActionMode(cb, type); }
     public ActionMode onWindowStartingActionMode(ActionMode.Callback cb) { return null; }
-    public ActionMode onWindowStartingActionMode(ActionMode.Callback cb, int type) { return null; }
+    public ActionMode onWindowStartingActionMode(ActionMode.Callback cb, int type) { return onWindowStartingActionMode(cb); }
     public void onActionModeStarted(ActionMode m) {}
     public void onActionModeFinished(ActionMode m) {}
 

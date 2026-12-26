@@ -148,20 +148,21 @@ public class Main extends Activity {
                 && Arrays.asList(top).contains("pack");
         });
 
-        // The twelfth split's asset: an app is run with all of its splits, not the first ten (TikTok Lite from Google Play has ten
+        // The thirteenth split's asset: an app is run with all of its splits, not the first ten (TikTok Lite from Google Play has ten
         // before Play Store adds its feature module and that module's own splits).
         step("many-splits", () -> {
             String text = read(getAssets().open("pack5/hello.txt"));
             detail = text.trim() + ", " + ai.splitNames.length + " splits";
-            return "hello from the pack5 split\n".equals(text) && ai.splitNames.length == 12 && "pack5".equals(ai.splitNames[11]);
+            return "hello from the pack5 split\n".equals(text) && ai.splitNames.length == 13 && "pack5".equals(ai.splitNames[12]);
         });
 
-        // Code only the feature split has, through the app's own class loader.
+        // Code only the feature split has, through the app's own class loader; and that of the split after it, which uses it.
         step("feature", () -> {
-            Class<?> c = Class.forName("megler.test.splits.extra.Extra");
-            String said = (String) c.getMethod("hello").invoke(null);
-            detail = said;
-            return "hello from the extra split".equals(said) && c.getClassLoader() == getClassLoader();
+            Class<?> c = Class.forName("megler.test.splits.extra.Extra"), more = Class.forName("megler.test.splits.more.More");
+            String said = (String) c.getMethod("hello").invoke(null), says = (String) more.getMethod("hello").invoke(null);
+            detail = said + "; " + says;
+            return "hello from the extra split".equals(said) && c.getClassLoader() == getClassLoader()
+                && ("the more split says " + said).equals(says) && more.getClassLoader() == getClassLoader();
         });
 
         // The expansion file an .xapk brings, where Android puts it: the app's own Android/obb.

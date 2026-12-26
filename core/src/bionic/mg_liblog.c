@@ -68,7 +68,7 @@ static void g_log_assert(const char *cond, const char *tag, const char *fmt, ...
         vsnprintf(line, sizeof(line), fmt, ap);
         va_end(ap);
     }
-    mg_fatal("F/%s: assertion failed: %s %s", tag ? tag : "", cond ? cond : "", line);
+    mg_guest_fatal("F/%s: assertion failed: %s %s", tag ? tag : "", cond ? cond : "", line);
 }
 
 /*

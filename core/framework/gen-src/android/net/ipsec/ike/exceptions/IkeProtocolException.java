@@ -22,9 +22,9 @@ public abstract class IkeProtocolException extends android.net.ipsec.ike.excepti
     public static final int ERROR_TYPE_TS_UNACCEPTABLE = 38;
     public static final int ERROR_TYPE_UNSUPPORTED_CRITICAL_PAYLOAD = 1;
     protected IkeProtocolException(int p0) { super(); }
-    protected IkeProtocolException(int p0, java.lang.String p1) { super(); }
-    protected IkeProtocolException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(); }
-    protected IkeProtocolException(int p0, java.lang.Throwable p1) { super(); }
+    protected IkeProtocolException(int p0, java.lang.String p1) { super(p1); }
+    protected IkeProtocolException(int p0, java.lang.String p1, java.lang.Throwable p2) { super(p1, p2); }
+    protected IkeProtocolException(int p0, java.lang.Throwable p1) { super(p1); }
     protected IkeProtocolException(int p0, byte[] p1) { super(); }
     protected static int byteArrayToInteger(byte[] p0) { return 0; }
     protected static byte[] integerToByteArray(int p0, int p1) { return null; }

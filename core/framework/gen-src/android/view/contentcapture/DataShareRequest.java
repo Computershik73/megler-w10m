@@ -4,8 +4,10 @@ package android.view.contentcapture;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class DataShareRequest implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
+    public boolean equals(java.lang.Object p0) { return p0 instanceof DataShareRequest && meglerProps.equals(((DataShareRequest) p0).meglerProps); }
+    public int hashCode() { return meglerProps.hashCode(); }
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.contentcapture.DataShareRequest.class);
-    public DataShareRequest(android.content.LocusId p0, java.lang.String p1) {}
+    public DataShareRequest(android.content.LocusId p0, java.lang.String p1) { meglerProps.put("LocusId", p0); meglerProps.put("MimeType", p1); }
     public int describeContents() { return 0; }
     public android.content.LocusId getLocusId() { return (android.content.LocusId) meglerProps.get("LocusId"); }
     public java.lang.String getMimeType() { return (java.lang.String) meglerProps.get("MimeType"); }

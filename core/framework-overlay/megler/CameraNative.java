@@ -17,6 +17,11 @@ public final class CameraNative {
     /** out = { facing, orientation, focus, light }, the last two 1, 0, or -1 for not known before the camera was opened once. */
     public static native boolean info(int index, int[] out);
     public static native int features();
+    /**
+     * Whether Windows refused the camera a short while ago: an open is then refused at once, without asking Windows again, as
+     * Android refuses an app without the camera permission (core/src/drivers/mg_java_camera.c, mg_jcamera_refused).
+     */
+    public static native boolean refused(int index);
     /** 0 when it cannot be opened; the log says why. */
     public static native long open(int index);
     /** { focus, macro, torch, n, then width, height, min fps, max fps of each of the n sizes, the largest first }. */

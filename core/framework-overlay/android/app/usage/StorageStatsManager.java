@@ -1,10 +1,11 @@
 // Overlay of core/framework/gen-src/android/app/usage/StorageStatsManager.java (tools/build-framework.sh).
-// It differs in getTotalBytes and getFreeBytes, which were generated signatures that answered 0. And in the queryStatsFor*
-// methods, which answered null: they answer a StorageStats with nothing counted (0 bytes of each kind), what the platform
-// gives an app that measured nothing. Firefox 152 times queryStatsForUid for its telemetry, Kotlin checks the result is not
-// null, and the NullPointerException on its worker thread ended the app. queryExternalStatsForUser likewise answers an
-// ExternalStorageStats with nothing counted: Android's own Settings (AOSP 9) reads its total at once (settingslib's
-// StorageStatsSource), and Storage's loader thread ended on null.
+// It differs in getTotalBytes and getFreeBytes, which were generated signatures that answered 0. And in what apps, users
+// and the shared storage take, which was 0 as well (null at first: Firefox 152 times queryStatsForUid for its telemetry,
+// Kotlin checks the result is not null, and the exception on its worker thread ended the app; Android's own Settings read
+// queryExternalStatsForUser's total at once): Android's Storage page, an app's App info and any app that asked saw 0 bytes
+// of code, data, cache and media. megler.StorageUse has the figures -- each app measures its private files itself -- and
+// says how an app that never did is answered. A package that is not there is a NameNotFoundException, as on Android. The
+// cache's quota is never less than the cache: Android's Settings counts what is over it as the app's data.
 //
 // Why. Since Android 8 this is where an app asks how large the phone's storage is: getTotalBytes(StorageManager.UUID_DEFAULT),
 // with StatFs for the free space beside it. Device Info's storage card read "Internal Storage -2147483648%  Free: 4.0 GB,
@@ -19,9 +20,9 @@ package android.app.usage;
 public class StorageStatsManager {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public StorageStatsManager(android.content.Context p0, android.app.usage.IStorageStatsManager p1) {}
-    public long getCacheBytes(java.lang.String p0) { return 0L; }
-    public long getCacheBytes(java.util.UUID p0) { return 0L; }
-    public long getCacheQuotaBytes(java.lang.String p0, int p1) { return 0L; }
+    public long getCacheBytes(java.lang.String p0) { return megler.StorageUse.cacheBytes(); }
+    public long getCacheBytes(java.util.UUID p0) { return megler.StorageUse.cacheBytes(); }
+    public long getCacheQuotaBytes(java.lang.String p0, int p1) { return megler.StorageUse.cacheQuota(meglerPackages(p1)); }
     public long getFreeBytes(java.lang.String p0) { return android.os.Environment.getDataDirectory().getUsableSpace(); }
     public long getFreeBytes(java.util.UUID p0) { return android.os.Environment.getDataDirectory().getUsableSpace(); }
     public long getTotalBytes(java.lang.String p0) { return meglerRound(android.os.Environment.getDataDirectory().getTotalSpace()); }
@@ -38,19 +39,31 @@ public class StorageStatsManager {
         }
         return val * pow;
     }
+    private static android.content.pm.PackageManager meglerManager() {
+        return android.app.ActivityThread.currentApplication().getPackageManager();
+    }
+    private static String[] meglerPackages(int uid) { return meglerManager().getPackagesForUid(uid); }
+    private static android.app.usage.StorageStats meglerOf(String pkg) throws android.content.pm.PackageManager.NameNotFoundException {
+        int uid = meglerManager().getApplicationInfo(pkg, 0).uid;
+        android.app.usage.StorageStats s = megler.StorageUse.stats(pkg);
+        s.uid = uid;
+        return s;
+    }
     public boolean isQuotaSupported(java.lang.String p0) { return false; }
     public boolean isQuotaSupported(java.util.UUID p0) { return false; }
     public boolean isReservedSupported(java.util.UUID p0) { return false; }
     public java.util.Collection queryCratesForPackage(java.util.UUID p0, java.lang.String p1, android.os.UserHandle p2) { return new java.util.ArrayList(); }
     public java.util.Collection queryCratesForUid(java.util.UUID p0, int p1) { return new java.util.ArrayList(); }
     public java.util.Collection queryCratesForUser(java.util.UUID p0, android.os.UserHandle p1) { return new java.util.ArrayList(); }
-    public android.app.usage.ExternalStorageStats queryExternalStatsForUser(java.lang.String p0, android.os.UserHandle p1) { return new android.app.usage.ExternalStorageStats(); }
-    public android.app.usage.ExternalStorageStats queryExternalStatsForUser(java.util.UUID p0, android.os.UserHandle p1) { return new android.app.usage.ExternalStorageStats(); }
-    public android.app.usage.StorageStats queryStatsForPackage(java.lang.String p0, java.lang.String p1, android.os.UserHandle p2) { return new android.app.usage.StorageStats(); }
-    public android.app.usage.StorageStats queryStatsForPackage(java.util.UUID p0, java.lang.String p1, android.os.UserHandle p2) { return new android.app.usage.StorageStats(); }
-    public android.app.usage.StorageStats queryStatsForUid(java.lang.String p0, int p1) { return new android.app.usage.StorageStats(); }
-    public android.app.usage.StorageStats queryStatsForUid(java.util.UUID p0, int p1) { return new android.app.usage.StorageStats(); }
-    public android.app.usage.StorageStats queryStatsForUser(java.lang.String p0, android.os.UserHandle p1) { return new android.app.usage.StorageStats(); }
-    public android.app.usage.StorageStats queryStatsForUser(java.util.UUID p0, android.os.UserHandle p1) { return new android.app.usage.StorageStats(); }
+    public android.app.usage.ExternalStorageStats queryExternalStatsForUser(java.lang.String p0, android.os.UserHandle p1) { return megler.StorageUse.external(); }
+    public android.app.usage.ExternalStorageStats queryExternalStatsForUser(java.util.UUID p0, android.os.UserHandle p1) { return megler.StorageUse.external(); }
+    public android.app.usage.StorageStats queryStatsForPackage(java.lang.String p0, java.lang.String p1, android.os.UserHandle p2)
+            throws android.content.pm.PackageManager.NameNotFoundException { return meglerOf(p1); }
+    public android.app.usage.StorageStats queryStatsForPackage(java.util.UUID p0, java.lang.String p1, android.os.UserHandle p2)
+            throws android.content.pm.PackageManager.NameNotFoundException { return meglerOf(p1); }
+    public android.app.usage.StorageStats queryStatsForUid(java.lang.String p0, int p1) { return megler.StorageUse.statsOf(meglerPackages(p1), p1); }
+    public android.app.usage.StorageStats queryStatsForUid(java.util.UUID p0, int p1) { return megler.StorageUse.statsOf(meglerPackages(p1), p1); }
+    public android.app.usage.StorageStats queryStatsForUser(java.lang.String p0, android.os.UserHandle p1) { return megler.StorageUse.all(); }
+    public android.app.usage.StorageStats queryStatsForUser(java.util.UUID p0, android.os.UserHandle p1) { return megler.StorageUse.all(); }
     StorageStatsManager() { this((android.content.Context) null, (android.app.usage.IStorageStatsManager) null); }
 }

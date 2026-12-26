@@ -5,6 +5,6 @@ package android.security.keystore;
 public class UserNotAuthenticatedException extends java.security.InvalidKeyException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public UserNotAuthenticatedException() { super(); }
-    public UserNotAuthenticatedException(java.lang.String p0) { super(); }
-    public UserNotAuthenticatedException(java.lang.String p0, java.lang.Throwable p1) { super(); }
+    public UserNotAuthenticatedException(java.lang.String p0) { super(p0); }
+    public UserNotAuthenticatedException(java.lang.String p0, java.lang.Throwable p1) { super(p0, p1); }
 }

@@ -1,0 +1,10 @@
+
+    // Megler: Java 10's toString(Charset) and Java 11's writeBytes, which Android has from Android 13 (API 33).
+
+    public synchronized String toString(java.nio.charset.Charset charset) {
+        return new String(buf, 0, count, charset);
+    }
+
+    public void writeBytes(byte[] b) {
+        write(b, 0, b.length);
+    }

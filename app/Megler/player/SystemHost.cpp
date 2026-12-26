@@ -6,11 +6,13 @@
 #include "library/PhoneAppsList.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "player/Session.h"
 #include "player/StorageHost.h"
 
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
 #include "shell/Relaunch.h"
+#include "shell/SharedApks.h"
 #include "shell/ShellLog.h"
 #include "shell/Strings.h"
 #include "shell/Text.h"
@@ -56,6 +58,12 @@ fire_and_forget openUri(std::wstring uri) {
     }
 }
 
+/// The hooks as they are now, for calling outside the lock.
+Hooks hooks() {
+    std::lock_guard<std::mutex> lock(gMutex);
+    return gHooks;
+}
+
 /// A megler: link opened in the package of that family name; `then` gets whether Windows did.
 fire_and_forget openIn(std::wstring family, std::wstring uri, std::function<void(bool)> then) {
     bool ok = false;
@@ -72,8 +80,24 @@ fire_and_forget openIn(std::wstring family, std::wstring uri, std::function<void
 
 std::wstring escaped(const std::string& s) { return std::wstring(Uri::EscapeComponent(hs(s))); }
 
+/// Megler's page of what can go to make room (ui/FreeSpaceScreen.cpp), in Megler's own package; Windows' storage settings
+/// where that could not be opened.
+void openFreeSpace() {
+    if (!appPackage::isSingleApp()) {
+        if (auto h = hooks(); h.freeSpace) h.freeSpace();
+        return;
+    }
+    openIn(meglerFamilyName(), appPackage::linkScheme() + L":storage", [](bool opened) {
+        if (!opened) onUi([] { openUri(L"ms-settings:storagesense"); });
+    });
+}
+
 void openUrlThunk(void*, const char* uri) {
     const std::wstring u = widen(uri ? uri : "");
+    if (u == L"megler:storage") {
+        onUi([] { openFreeSpace(); });
+        return;
+    }
     onUi([u] { openUri(u); });
 }
 
@@ -109,60 +133,52 @@ void shareTextThunk(void*, const char* text, const char*) {
     });
 }
 
-/// The hooks as they are now, for calling outside the lock.
-Hooks hooks() {
-    std::lock_guard<std::mutex> lock(gMutex);
-    return gHooks;
-}
-
 void cannotLaunch(const std::string& why) {
     if (auto h = hooks(); h.cannotLaunch) h.cannotLaunch(why);
 }
 
+/// Megler's installer for the APK or the bundle at `path`, which the app that runs in Megler wants installed as `file`.
+void askInstall(const std::wstring& path, const std::string& file) {
+    onUi([path, file, from = runningLabel()] {
+        if (auto h = hooks(); h.install) h.install(path, file, from);
+    });
+}
+
+/// Megler opened on `file` of the shared folder's incoming\, which the app of this package has put there.
+void openInstall(const std::string& file) {
+    const std::wstring uri = appPackage::linkScheme() + L":install?name=" + escaped(file);
+    onUi([uri] { openIn(meglerFamilyName(), uri, nullptr); });
+}
+
+bool installFolderThunk(void*, const char* hostPath, const char* name) {
+    const std::wstring shared = appPackage::sharedFolder(), file = sharedApks::handedName(widen(name ? name : ""));
+    if (!hostPath || !sharedApks::handFolder(shared, widen(hostPath), file)) return false;
+    shellLog::write("system: " + narrow(file) + " is Megler's to install, as it was written: nothing copied");
+    if (appPackage::isSingleApp()) openInstall(narrow(file));
+    else askInstall(shared + L"\\incoming\\" + file, narrow(file));
+    return true;
+}
+
 bool installApkThunk(void*, const char* hostPath, const char* name) {
-    std::wstring path = widen(hostPath ? hostPath : "");
-    std::string file = name && name[0] ? name : "app.apk";
-    std::string from;
-    {
-        std::lock_guard<std::mutex> lock(gMutex);
-        from = gLabel;
-    }
-    const DWORD attributes = GetFileAttributesW(path.c_str());
-    if (attributes != INVALID_FILE_ATTRIBUTES && (attributes & FILE_ATTRIBUTE_DIRECTORY)) {
-        // A session of several files: one app's base and its splits. Megler's installer takes one APK or a bundle file.
-        const auto inside = files::list(path, L"*.apk");
-        if (inside.size() != 1) {
-            onUi([from, file] {
-                cannotLaunch(from + " wants to install " + file + " in several APKs at once, which Megler cannot take that way yet: "
-                                                                 "install its .apks, .xapk or .apkm, or the APK, from the file manager.");
-            });
-            return false;
-        }
-        file = narrow(inside[0]);
-        path += L"\\" + inside[0];
-    }
+    const std::wstring path = widen(hostPath ? hostPath : "");
+    const std::string file = name && name[0] ? name : "app.apk";
     if (!appPackage::isSingleApp()) {
-        onUi([path, file, from] {
-            if (auto h = hooks(); h.install) h.install(path, file, from);
-        });
+        askInstall(path, file);
         return true;
     }
     // An app's own package: the APK to the shared folder's incoming\, then Megler opened on it.
-    std::thread([path, file] {
+    std::thread([path, file = narrow(sharedApks::handedName(widen(file)))] {
         const std::wstring shared = appPackage::sharedFolder();
         if (shared.empty()) {
             shellLog::write("system: no shared folder to hand " + file + " to Megler through");
             return;
         }
-        const std::wstring incoming = shared + L"\\incoming";
-        files::makeDirectories(incoming);
-        if (!files::copy(path, incoming + L"\\" + widen(file))) {
-            shellLog::write("system: " + file + " could not be handed to Megler (the copy into the shared folder failed)");
+        if (!sharedApks::handCopy(shared, path, widen(file))) {
+            shellLog::write(format("system: %s could not be handed to Megler: the copy into the shared folder failed (error %lu)", file.c_str(), GetLastError()));
             phoneAppsList::installOutcome(file, "failed", "The APK could not be handed to Megler: the copy into the shared folder failed.");
             return;
         }
-        const std::wstring uri = appPackage::linkScheme() + L":install?name=" + escaped(file);
-        onUi([uri] { openIn(meglerFamilyName(), uri, nullptr); });
+        openInstall(file);
     }).detach();
     return true;
 }
@@ -218,6 +234,56 @@ bool launchAppThunk(void*, const char* package, const char* activity) {
     return true;
 }
 
+/*
+ * The user's "Restart now" (folderAdded): Windows ends this process as it restarts the package (RequestRestartAsync), and
+ * what the app wrote into its shared mappings of files would end with it (megler_settle_files: they hold it, not the files,
+ * until the app's end) -- so the app is stopped first and its databases and files settled, as PlayService's endProcess does
+ * before it asks the same; and where Windows waits for this process to end (RestartPending), it ends.
+ */
+void restartForAddedFolder(const std::string& package) {
+    session::stop();
+    for (int i = 0; i < 60; i++) {
+        const auto state = session::snapshot().state;
+        if (state != session::State::running && state != session::State::starting) break;
+        std::this_thread::sleep_for(std::chrono::milliseconds(50));
+    }
+    if (!megler_settle_databases(2000)) shellLog::write("picker: a database was still locked as Megler restarted");
+    megler_settle_files();
+    const auto why = startAgain(package);
+    if (!why.empty()) {
+        shellLog::write("picker: restart failed: " + why);
+        return;
+    }
+    shellLog::write("picker: Megler restarts for the folder added; this process ends");
+    shellLog::flush();
+    try {
+        winrt::Windows::ApplicationModel::Core::CoreApplication::Exit();
+    } catch (...) {
+    }
+}
+
+/*
+ * A folder picked for the running app was added for its next start (pickerHost::setFolderAdded; issue #118). Only links given
+ * to the running app can answer a tree request: the user is told before the request is answered as failed, so that the
+ * app's own error cannot hide the reason, and where Windows can restart the package (RequestRestartAsync, a PC's) may ask for
+ * that, made once the request is answered. Off the UI thread: askUser waits for it.
+ */
+void folderAdded(const std::function<void()>& answer) {
+    const auto package = runningPackage();
+    bool canRestart = false;
+    try {
+        canRestart = !package.empty() && winrt::Windows::Foundation::Metadata::ApiInformation::IsMethodPresent(
+            L"Windows.ApplicationModel.Core.CoreApplication", L"RequestRestartAsync");
+    } catch (const hresult_error&) {
+    }
+    std::vector<std::string> buttons{i18n::t("common.ok")};
+    if (canRestart) buttons.push_back(i18n::t("picker.folder.restart"));
+    const bool restart = askUser(i18n::t("picker.folder.added"), i18n::t("picker.folder.reopen"), buttons) == 1 && canRestart &&
+                         runningPackage() == package;
+    answer();
+    if (restart) restartForAddedFolder(package);
+}
+
 } // namespace
 
 void attach(Hooks hooks) {
@@ -251,6 +317,7 @@ void attach(Hooks hooks) {
             if (!why.empty()) shellLog::write("picker: the folder picked could not be added to Android's storage: " + why);
             return why.empty() ? name : std::string();
         });
+    pickerHost::setFolderAdded([](std::function<void()> answer) { folderAdded(answer); });
 }
 
 megler_system_host callbacks() {
@@ -258,6 +325,7 @@ megler_system_host callbacks() {
     host.open_url = &openUrlThunk;
     host.share_text = &shareTextThunk;
     host.install_apk = &installApkThunk;
+    host.install_folder = &installFolderThunk;
     host.launch_app = &launchAppThunk;
     host.uninstall_app = &uninstallAppThunk;
     host.permission = &permissionHost::thunk;

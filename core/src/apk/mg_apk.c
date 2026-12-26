@@ -450,6 +450,9 @@ static void start_element(manifest_ctx *c, const char *tag, const attr *attrs, i
                 info->split_required = true;
             }
         }
+    } else if (!c->in_application && !strcmp(tag, "uses-feature") && name &&
+               !strcmp(name->text, "android.hardware.gamepad")) {
+        info->declares_gamepad = true;
     } else if (!strcmp(tag, "uses-sdk")) {
         for (i = 0; i < nattrs; i++) {
             if (attrs[i].id == ATTR_MIN_SDK) info->min_sdk = (int)attrs[i].data;
@@ -1020,6 +1023,14 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
     else if (v5) strcpy(info->abi, "armeabi");
 #else
     if (v7) strcpy(info->abi, MG_GUEST_ABI);
+#if MG_ARCH_X86_64
+    /* (Only where this package has the ARM64 translator, MEGLER_ARM64_RUNTIME_DLL: elsewhere an app with ARM64 code alone
+     * is one with no x86_64 code, said as ever, not one waiting for a translator Megler's releases never carry.) */
+    if (!v7 && !info->split[0] && mg_arm64_translation_available()) {
+        for (i = 0; i < info->nabis; i++)
+            if (!strcmp(info->abis[i], "arm64-v8a")) info->arm64_fallback = true;
+    }
+#endif
     (void)v5;
 #endif
     for (i = 0; i < nbundle_abis; i++) abi_add(info, bundle_abis[i]);
@@ -1041,6 +1052,7 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
         w.prefix = prefix;
         for (k = 0; k < nzips; k++) mg_zip_each(zips[k], prefix, lib_seen, &w);
     }
+    info->flutter = w.has[L_FLUTTER];
 
     /*
      * A Unity game that carries Firebase's C++ SDK, with bytecode and an activity of its own, is a Java app's. Firebase's
@@ -1199,7 +1211,9 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
         info->runnable = false;
 #if !MG_APK_ABI_ARM
         (void)any64;
-        if (in_parts)
+        if (info->arm64_fallback && mg_arm64_translation_available())
+            mg_strlcpy(info->reason, "ARM64 package. Launch requires a supported translated Android runtime.", sizeof(info->reason));
+        else if (in_parts)
             snprintf(info->reason, sizeof(info->reason), "This app has no %s code: the bundle it came in has native code for %s only. This Megler runs its own processor's code and translates no other's; look for a version of the app built for %s.",
                      MG_GUEST_ABI, others[0] ? others : info->abis[0], MG_GUEST_ABI);
         else
@@ -1247,13 +1261,13 @@ static void classify(mg_apk_info *info, mg_zip *const *zips, int nzips, char (*b
         note(info, "Protected by DexProtector: most of the app's code is encrypted in the APK and decrypted while it starts by a packed native library made for Android's own runtime. Such an app may stop before its first screen.");
     /*
      * PairIP (libpairipcore.so, Google Play's protection): its VM's program forks a process (clone with no flags) that attaches
-     * to the app with ptrace and writes into its memory; with ENOSYS the VM ends the app in abort() (Earn to Die Rogue's
-     * startup program, libpairipcore.so+0x2e4b0, under qemu). In a Unity game its native protection is worse off still: the
+     * to the app with ptrace and writes into its memory; with ENOSYS the VM ended the app in abort() (Earn to Die Rogue's
+     * startup program, libpairipcore.so+0x2e4b0, under qemu), which fork-1129's real fork and ptrace answer. In a Unity game its native protection is worse off still: the
      * engine's protected functions are decrypted by that VM through the app's Java, which the Unity driver does not run, and
      * the game ended executing them encrypted (0.1.0.681).
      */
     if (w.has[L_PAIRIP])
-        note(info, "Protected by Google Play's PairIP, whose checks start a process that traces the app (fork and ptrace): Windows gives an app neither, and such an app may end as it starts.");
+        note(info, "Protected by Google Play's PairIP, whose checks start a process that traces the app (fork and ptrace), as Megler now lets an app do; such an app may still end as it starts.");
     if (!strcmp(info->engine, "native-activity") && info->has_code && strcmp(info->activity, "android.app.NativeActivity"))
         note(info, "Its activity (%s) is the app's own Java class on top of NativeActivity. That Java code is not run here: the app starts, and gets as far as it can without it.",
              info->activity);
@@ -1343,6 +1357,7 @@ bool mg_apk_read_app(const char *apk_path, const char *const *splits, int nsplit
             free(zips[nz]);
             continue;
         }
+        info->declares_gamepad |= part->declares_gamepad;
         info->split_feature[info->nsplits] = part->feature_split;
         mg_strlcpy(info->splits[info->nsplits++], part->split, sizeof(info->splits[0]));
         /*
@@ -1788,6 +1803,10 @@ static char *report(const char *apk_path, char *const *splits, int nsplits, cons
         mg_jkey(&j, "abi", false);
         mg_jstr(&j, info->abi);
     }
+    if (info->arm64_fallback) {
+        mg_jkey(&j, "arm64Fallback", false);
+        mg_jraw(&j, "true");
+    }
     mg_jkey(&j, "engine", false);
     mg_jstr(&j, info->engine);
     mg_jkey(&j, "supported", false);
@@ -1801,6 +1820,8 @@ static char *report(const char *apk_path, char *const *splits, int nsplits, cons
     }
     mg_jkey(&j, "activity", false);
     mg_jstr(&j, info->activity);
+    mg_jkey(&j, "gamepad", false);
+    mg_jraw(&j, info->declares_gamepad ? "true" : "false");
     mg_jkey(&j, "orientation", false);
     mg_jstr(&j, info->orientation == MG_APK_LANDSCAPE ? "landscape" : info->orientation == MG_APK_PORTRAIT ? "portrait" : "unspecified");
     if (info->native_library[0]) {
@@ -2055,6 +2076,8 @@ bool megler_apk_icon(const char *apk_path, uint8_t **data, size_t *size) { retur
 #define ATTR_SSP_ADVANCED 0x01010621u
 #define ATTR_PRIORITY 0x0101001cu
 #define ATTR_AUTO_VERIFY 0x010104eeu
+#define ATTR_IS_GAME 0x010103f4u
+#define ATTR_APP_CATEGORY 0x01010545u
 
 /* A <data> path or scheme-specific part of a filter, as Android's PatternMatcher has it: its kind and its text. */
 typedef struct acts_part {
@@ -2147,15 +2170,29 @@ static void acts_start(void *user, const char *tag, const attr *attrs, int nattr
     } else if (!strcmp(tag, "application") && c->began && !c->listed) {
         char label[200] = "";
         u32 icon = 0;
+        int category = -1;
+        bool game = false;
         c->in_application = true;
         for (i = 0; i < nattrs; i++) {
             if (attrs[i].id == ATTR_LABEL) acts_label(c, &attrs[i], label, sizeof(label));
             if (attrs[i].id == ATTR_ICON && attrs[i].type == 0x01) icon = attrs[i].data;
+            if (attrs[i].id == ATTR_IS_GAME && attrs[i].type == 0x12) game = attrs[i].data != 0;
+            if (attrs[i].id == ATTR_APP_CATEGORY && (attrs[i].type == 0x10 || attrs[i].type == 0x11)) category = (int)attrs[i].data;
         }
         mg_jkey(&c->out, "label", false);
         mg_jstr(&c->out, label);
         mg_jkey(&c->out, "icon", false);
         mg_jint(&c->out, (long long)icon);
+        /* (The kind of app it says it is, where it does -- android:appCategory, and the older isGame, which Unity's games say:
+           Android's Settings has the games' storage on a line of its own by them.) */
+        if (category >= 0) {
+            mg_jkey(&c->out, "category", false);
+            mg_jint(&c->out, category);
+        }
+        if (game) {
+            mg_jkey(&c->out, "game", false);
+            mg_jraw(&c->out, "true");
+        }
         mg_jkey(&c->out, "activities", false);
         mg_jraw(&c->out, "[");
         acts_icon(c, icon);

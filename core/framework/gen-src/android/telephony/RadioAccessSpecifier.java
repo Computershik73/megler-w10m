@@ -5,7 +5,7 @@ package android.telephony;
 public final class RadioAccessSpecifier implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.telephony.RadioAccessSpecifier.class);
-    public RadioAccessSpecifier(int p0, int[] p1, int[] p2) {}
+    public RadioAccessSpecifier(int p0, int[] p1, int[] p2) { meglerProps.put("Bands", p1); meglerProps.put("Channels", p2); }
     public int describeContents() { return 0; }
     public int[] getBands() { return (int[]) meglerProps.get("Bands"); }
     public int[] getChannels() { return (int[]) meglerProps.get("Channels"); }

@@ -5,5 +5,5 @@ package android.security;
 public class ConfirmationNotAvailableException extends java.lang.Exception {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public ConfirmationNotAvailableException() { super(); }
-    public ConfirmationNotAvailableException(java.lang.String p0) { super(); }
+    public ConfirmationNotAvailableException(java.lang.String p0) { super(p0); }
 }

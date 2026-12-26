@@ -1,0 +1,25 @@
+
+    // Megler: Java 9 to 11's isEmpty, ifPresentOrElse, stream and orElseThrow(), which Android has from Android 13 (API 33).
+
+    public boolean isEmpty() {
+        return !isPresent;
+    }
+
+    public void ifPresentOrElse(java.util.function.LongConsumer action, Runnable emptyAction) {
+        if (isPresent) {
+            action.accept(value);
+        } else {
+            emptyAction.run();
+        }
+    }
+
+    public java.util.stream.LongStream stream() {
+        return isPresent ? java.util.stream.LongStream.of(value) : java.util.stream.LongStream.empty();
+    }
+
+    public long orElseThrow() {
+        if (!isPresent) {
+            throw new NoSuchElementException("No value present");
+        }
+        return value;
+    }

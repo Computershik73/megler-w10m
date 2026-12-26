@@ -23,5 +23,7 @@ std::string timeOfDay();
 
 /// "YYYY-MM-DD HH:MM:SS", local time: a record that outlives the run it was made in.
 std::string localDateTime();
+/// That of a time in milliseconds since 1970 (UTC), empty for 0.
+std::string localDateTimeOf(int64_t ms);
 
 } // namespace megler::app

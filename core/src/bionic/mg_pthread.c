@@ -13,9 +13,13 @@
  * (ld/mg_tls.c) and an mg_gthread, which is also its pthread_t.
  */
 #include "mg_bionic.h"
+#include "../artvm/mg_artvm.h"
 #include "../dvm/mg_dvm_internal.h"
+#include "../arm/mg_stubs.h"
 
 #include "../ld/mg_ld_internal.h"
+
+#include <stdio.h>
 
 
 #define G_EBUSY 16
@@ -182,14 +186,43 @@ static int g_mutexattr_getpshared(const glong *a, int *shared) { *shared = (*a &
 #define C_MONOTONIC 2
 #define C_ONE 4
 
+static volatile i32 g_cond_unchanged;
+int mg_pthread_cond_rewaits(void) { return g_cond_unchanged; }
+
+/*
+ * A wait on a condition ends when it is signalled or broadcast (each changes its word, C_ONE) or its time runs out, as
+ * bionic's does: its futex wait returns for a wake of the word alone, and a signal's handler with SA_RESTART -- the usual
+ * kind -- restarts it. Here the wait also came back with the word as it was: when another thread waiting on the same
+ * word was sent a signal (sig_kick wakes every waiter of the address it waits on), after a handler ran on this thread,
+ * and where the host's WaitOnAddress returns for nothing. Code that waits once with no predicate around it then goes on
+ * as if told: TikTok Lite's media loader (libavmdlv2.so: MDLVcnDownloaderV2's destructor, through its thread pool's
+ * +0x97d10) waits once for its download task's run to end, then releases the task's HTTP context; a task still running
+ * then reads the context NULL -- the fault of 0.1.0.942 at libavmdlv2.so+0x2a114, address 0x20b8, is that read. Such a
+ * return now waits again, for the time left.
+ */
 static int cond_wait_as(volatile i32 *c, volatile i32 *m, u64 timeout_ns, bool timed, const char *what)
 {
     i32 seen = *c;
     bool ok = true;
+    u64 deadline = timed && timeout_ns ? mg_time_monotonic_ns() + timeout_ns : 0;
     g_mutex_unlock(m);
-    if (!timed) mg_gwait_as(c, seen, 0, what);
-    else if (timeout_ns) ok = mg_gwait_as(c, seen, timeout_ns, what);
-    else ok = false;
+    if (timed && !timeout_ns) {
+        ok = false;
+    } else {
+        for (;;) {
+            if (!timed) {
+                mg_gwait_as(c, seen, 0, what);
+            } else {
+                u64 now = mg_time_monotonic_ns();
+                if (now >= deadline || !mg_gwait_as(c, seen, deadline - now, what)) {
+                    ok = false;
+                    break;
+                }
+            }
+            if (*c != seen) break;
+            mg_atomic_add(&g_cond_unchanged, 1);
+        }
+    }
     g_mutex_lock(m);
     return ok ? 0 : G_ETIMEDOUT;
 }
@@ -472,14 +505,32 @@ static int key_slot_of(int key)
     return (key & KEY_VALID_FLAG) && i < MG_PTHREAD_KEYS ? i : -1;
 }
 
+/* The keys process `scope` holds now (a slot taken and not yet given its scope counts for no one). */
+static int keys_held(int scope)
+{
+    int i, n = 0;
+    for (i = 0; i < MG_PTHREAD_KEYS; i++)
+        if (g_keys[i].used && g_keys[i].scope == scope) n++;
+    return n;
+}
+
+/* A free slot of the app's table, as long as the calling thread's process holds fewer than its own MG_PTHREAD_KEYS_PROCESS
+   (mg_bionic.h): else EAGAIN, as bionic says when a process's table is full. The slot is taken first and counted with the
+   rest, so two threads of one process cannot both take the last. */
 static int g_key_create(int *key, mg_addr dtor)
 {
-    int i;
+    int i, scope = mg_ld_scope();
     for (i = 0; i < MG_PTHREAD_KEYS; i++) {
         if (mg_atomic_cas(&g_keys[i].used, 0, 1) == 0) {
+            g_keys[i].dtor = 0;
+            g_keys[i].scope = scope;
+            if (keys_held(scope) > MG_PTHREAD_KEYS_PROCESS) {
+                g_keys[i].scope = 0;
+                mg_atomic_xchg(&g_keys[i].used, 0);
+                return G_EAGAIN;
+            }
             g_keys[i].seq++;
             g_keys[i].dtor = dtor;
-            g_keys[i].scope = mg_ld_scope();
             *key = i | KEY_VALID_FLAG;
             return 0;
         }
@@ -568,6 +619,11 @@ static void thread_finish(mg_gthread *t)
     mg_signals_thread_gone(t);
     t->sig_thread = NULL;
     mg_tls_thread_exit();
+    /* (A stack of the region is given back as the thread leaves it, the next thread's: its bounds no one's from here on.) */
+    if (t->region) {
+        t->stack_lo = t->stack_hi = NULL;
+        t->region = NULL;
+    }
     mg_atomic_xchg(&t->exited, 1);
     mg_futex_wake(&t->exited, true);
     if (mg_atomic_xchg(&t->detached, 2) == 1) {
@@ -577,14 +633,38 @@ static void thread_finish(mg_gthread *t)
     }
 }
 
+#if MG_ARCH_ARM64 && defined(MG_CORE_ELF)
+/* A translated pthread entry can be a generated thunk which returns with
+ * its argument pair still on the stack. Recover the caller's SP from the
+ * callee-saved frame pointer before restoring FP/LR, as for a dynamic frame. */
+extern void *mg_translated_pthread_call(void *(*entry)(void *), void *arg);
+__asm__(".text\n"
+        ".p2align 2\n"
+        ".hidden mg_translated_pthread_call\n"
+        ".type mg_translated_pthread_call, %function\n"
+        "mg_translated_pthread_call:\n"
+        "stp x29, x30, [sp, #-16]!\n"
+        "mov x29, sp\n"
+        "mov x16, x0\n"
+        "mov x0, x1\n"
+        "blr x16\n"
+        "mov sp, x29\n"
+        "ldp x29, x30, [sp], #16\n"
+        "ret\n"
+        ".size mg_translated_pthread_call, .-mg_translated_pthread_call\n");
+#endif
+
 static MG_HOSTCB void thread_main(void *p)
 {
     mg_gthread *t = (mg_gthread *)p;
-    void **tp = mg_tls_thread_pointer();
+    void **tp;
+    /* (Before any Android code runs on it: its stack committed as it grows, ART's threads', see stack_lazy_kb.) */
+    if (t->stack_lazy_kb) mg_thread_stack_lazy((size_t)t->stack_lazy_kb << 10);
+    tp = mg_tls_thread_pointer();
     t->tp = tp;
     tp[1] = t;                                 /* (slot 2 is the app's: mg_gthread_self) */
     mg_thread_stack_bounds(&t->stack_lo, &t->stack_hi);
-    t->sig_thread = mg_thread_current();
+    t->host = t->sig_thread = mg_thread_current();
     /* The process's hardware breakpoints, if a library left as the file has it was loaded (arm/mg_patch.c). */
     mg_gthread_take_breakpoints(t);
     /* (An app's thread, which the watch of starved threads may lift: below normal from here where they give way.) */
@@ -597,8 +677,197 @@ static MG_HOSTCB void thread_main(void *p)
         t->park = 1;
         mg_signals_check();
     }
-    t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
+#if MG_ARCH_ARM64 && defined(MG_CORE_ELF)
+    if (!strcmp(mg_host_name(), "win32-x64-arm64-translated"))
+        t->retval = mg_translated_pthread_call(MG_GFN(void *(*)(void *), t->start), t->arg);
+    else
+#endif
+        t->retval = MG_GFN(void *(*)(void *), t->start)(t->arg);
     thread_finish(t);
+}
+
+#if MG_HOST_ARM32
+/*
+ * A guest thread on a stack of the threads' stacks' region (mg_base.c), on 32-bit ARM. Its host thread is made with a small
+ * stack of its own (REGION_HOST_STACK), which only starts and ends it: region_main tells the host the region's stack as the
+ * thread's (mg_thread_stack_tell: on Windows the TEB's StackBase, StackLimit and DeallocationStack, as a fiber's switch tells
+ * them) and runs the thread there from its start, through the stub that moves a call to another stack and back (on_stack,
+ * arm/mg_stubs.S) -- so that every look at the thread's stack goes by the region's: pthread_getattr_np's for ART and the
+ * collectors, mg_thread_whole_stack's (nothing left to do), the page ART protects at its bottom (mprotect, ART's implicit
+ * stack checks), and Windows' own (the guard page's STATUS_STACK_OVERFLOW, the exception dispatcher). The thread goes back
+ * to its own stack as it ends, its start returned or pthread_exit called wherever it is (region_leave: the stub longjmp to
+ * region_main's setjmp, the host told its own stack first) -- it never ends on the region's, which the system would free
+ * as the stack DeallocationStack says -- and there the region's stack is given back, nothing running on it any more.
+ * Where the stubs or the host cannot (another processor, Darwin), or the region has no room, a thread's stack is the
+ * host's own as before.
+ */
+#define REGION_HOST_STACK ((size_t)(MG_HOST_WINDOWS ? 64 : 128) << 10)
+
+typedef void (*region_on_stack_fn)(void *arg, void (*fn)(void *), void *top);
+/* (Called through a pointer, which no compiler is told returns twice: region_main reads what it needs after it through a volatile.) */
+typedef int (*region_setjmp_fn)(mg_addr *jb);
+typedef void (*region_longjmp_fn)(mg_addr *jb, int value);
+
+/* A thread's run on a stack of the region, in region_main's frame on its host thread's own stack. */
+typedef struct region_run {
+    u8 *lo, *hi;
+    mg_stack_told was;                 /* the host's own stack, as told before */
+    mg_addr jb[32];                    /* the stub setjmp's, for the way back from pthread_exit */
+} region_run;
+
+static bool region_can(void)
+{
+    return mg_stub(MG_STUB_ON_STACK) && mg_stub(MG_STUB_SETJMP) && mg_stub(MG_STUB_LONGJMP) && mg_thread_stack_can_tell();
+}
+
+/* Back on its own stack, by its start's return or from pthread_exit: the host told so, and the region's stack given back. */
+static MG_NOINLINE void region_back(region_run *r)
+{
+    mg_thread_stack_untell(&r->was);
+    mg_stack_region_give(r->lo);
+}
+
+/*
+ * Pages of the host's own stack below here committed (on Windows a frame of more than a page is probed a page at a time,
+ * which grows the stack), so that the calls made on it while the region's stack is told -- the TEB saying another, a fault
+ * at its guard page would not be taken for its growth -- find them there.
+ */
+static MG_NOINLINE void region_host_room(void)
+{
+    volatile u8 room[8192];
+    room[0] = 0;
+    room[sizeof(room) - 1] = 0;
+}
+
+static MG_HOSTCB void region_main(void *p)
+{
+    mg_gthread *t = (mg_gthread *)p;
+    region_run r;
+    region_run *volatile run = &r;
+    const region_setjmp_fn mark = MG_GFN(region_setjmp_fn, mg_stub(MG_STUB_SETJMP));
+    const region_on_stack_fn on = MG_GFN(region_on_stack_fn, mg_stub(MG_STUB_ON_STACK));
+    r.lo = (u8 *)t->region_lo;
+    r.hi = (u8 *)t->region_hi;
+    region_host_room();
+    /* (The region's pages are all committed, its lowest two apart.) */
+    mg_thread_stack_tell(r.lo, r.lo + 2 * MG_PAGE, r.hi, &r.was);
+    t->region = &r;
+    if (mark(r.jb) == 0) on(t, thread_main, r.hi);
+    /* (t may be freed by now: a detached thread's record goes as it ends.) */
+    region_back(run);
+}
+
+/* From wherever the thread is on the region's stack back to region_main on its own, for good: the host told its own stack first. */
+static MG_NORETURN void region_leave(region_run *r)
+{
+    mg_thread_stack_untell(&r->was);
+    MG_GFN(region_longjmp_fn, mg_stub(MG_STUB_LONGJMP))(r->jb, 1);
+    for (;;) mg_sleep_ns(3600ull * 1000000000ull);
+}
+#endif
+
+/*
+ * The stack a thread of native code gets of what it asked for (pthread_attr_setstacksize, or bionic's 1 MB): at most 384 KB
+ * where it asked for up to 1 MB, in a 32-bit process. Facebook under ART on 0.1.0.943 died of its addresses at 3.4 and 4.75
+ * minutes with some 240 threads holding 160-170 MB of them, 200 of the stacks 640 KB its native code asks for; the most
+ * any thread of Facebook's, TikTok Lite's or Spotify's ever used was 104 KB (the stacks' census, by the pages touched).
+ * The address maps of those runs replayed (Husk/build/w10m64-tools/stackregion/replay.py, threads ending and starting
+ * 3000 times): Windows' own placement of such stacks left no free stretch of 8 MB at the end and 60 MB free; the same
+ * stacks capped left one of 11.6 MB and 110 MB free, all stacks of up to 1 MB capped two of 8 MB and more and 152 MB --
+ * where a stack of the core's own placed best fit gained less than its thread's own 64 KB stack cost (the stacks'
+ * region, off). 384 KB: three and a half times the deepest seen, and room for the 300 KB frame Unity's texture decoder
+ * puts on its graphics thread (guest/t_basic.c, t_big_frame). A thread of ART's own libraries -- every Java thread, its
+ * thread pools' -- is ART's to size (artvm/mg_artvm.c: the flags art-stack-kb-<N>; GL and render threads, and Java
+ * threads that asked a size, keep 1 MB more); a thread that asked for more than 1 MB keeps it; and so does one of an engine
+ * that makes its threads with bionic's 1 MB and may go deep on them (no_cap: WebView's Chromium and Chrome's own, whose
+ * renderer runs in the process; Unity; Mono; Flutter; Go's runtime, which reads its threads' size from the attributes
+ * it made them with in its older versions). A thread that needs more
+ * than it got runs out of stack where it would have had room: ART's code throws StackOverflowError, native code's is
+ * reported as a thread out of stack (host/mg_host_win32.c) and the thread stops. The flags stack-cap-kb-<N> (64 to 1024)
+ * and no-stack-cap; the census of the stacks says how many were capped, and whose.
+ */
+#define CAP_MOST ((size_t)(1024 + 64) << 10)
+#define CAP_LIBS 6
+static volatile u32 g_stack_cap_kb = sizeof(void *) == 4 ? 384 : 0;
+static mg_lock g_cap_lock = MG_LOCK_INIT;
+static u32 g_capped;
+static u64 g_capped_bytes;
+static struct { char name[40]; u32 n; } g_cap_by[CAP_LIBS];     /* (by name: a library may be unloaded since) */
+
+void mg_pthread_set_stack_cap(u32 kb) { g_stack_cap_kb = kb; }
+u32 mg_pthread_stack_cap(void) { return g_stack_cap_kb; }
+
+/*
+ * ART's threads -- Java code's: its pool threads, its binder and HandlerThreads, the Play Store's and Google Play services'
+ * some 230 -- have stacks of 832 KB (ART's 768 KB for native code beside what the thread asked, artvm/mg_artvm.c), each
+ * committed whole on Windows (mg_thread_whole_stack), while "by the most each has used: 32 KB or less 153, 64 38, 128 2":
+ * about 190 MB of the Play Store's 1045 MB in Windows' count as it signed in to Google (0.1.0.957), where Android counts
+ * the pages touched. Theirs are committed as they grow (mg_thread_stack_lazy): their top 256 KB, then as Windows' guard
+ * page or the exception handler brings more. Other threads keep their stacks whole: an engine's (Unity's graphics thread
+ * had a frame of 300 KB) may move sp further than any guard.
+ */
+static volatile u32 g_stack_lazy_kb = MG_HOST_WINDOWS ? 256 : 0;
+void mg_pthread_set_stack_lazy(u32 kb) { g_stack_lazy_kb = kb; }
+u32 mg_pthread_stack_lazy(void) { return g_stack_lazy_kb; }
+
+static u32 stack_lazy_kb(const mg_lib *in)
+{
+    const char *name = in ? mg_ld_lib_name(in) : NULL;
+    return name && !strcmp(name, "libart.so") ? g_stack_lazy_kb : 0;
+}
+
+/* ART's own libraries, which size their threads themselves, and the engines whose threads keep what they asked for. */
+static bool no_cap(const mg_lib *in)
+{
+    static const char *const prefixes[] = { "libart", "libdex2oat", "libopenjdkjvm", "libwebviewchromium", "libmonochrome",
+                                            "libchrome", "libunity", "libil2cpp", "libmono", "libflutter", "libapp.so" };
+    const char *name = in ? mg_ld_lib_name(in) : NULL;
+    size_t i;
+    if (!name) return false;
+    for (i = 0; i < MG_COUNT(prefixes); i++)
+        if (!strncmp(name, prefixes[i], strlen(prefixes[i]))) return true;
+    return mg_ld_lib_is_go(in);
+}
+
+static size_t stack_capped(size_t asked, const mg_lib *in)
+{
+    const size_t cap = (size_t)g_stack_cap_kb << 10;
+    const char *name;
+    bool first = false;
+    int i;
+    if (!cap || asked <= cap || asked > CAP_MOST || no_cap(in)) return asked;
+    name = in ? mg_ld_lib_name(in) : "the host's code";
+    mg_lock_acquire(&g_cap_lock);
+    g_capped++;
+    g_capped_bytes += asked - cap;
+    for (i = 0; i < CAP_LIBS && g_cap_by[i].n && strcmp(g_cap_by[i].name, name) != 0; i++) {}
+    if (i < CAP_LIBS) {
+        first = !g_cap_by[i].n;
+        if (first) mg_strlcpy(g_cap_by[i].name, name, sizeof(g_cap_by[i].name));
+        g_cap_by[i].n++;
+    }
+    mg_lock_release(&g_cap_lock);
+    /* (Said for each library's first, of the first few libraries: an app's log says whose stacks were made smaller.) */
+    if (first)
+        mg_info("threads: %s's threads' stacks made %u KB where they ask for up to 1 MB (this one asked %u KB; the flags stack-cap-kb-<N>, "
+                "no-stack-cap)", name, (unsigned)g_stack_cap_kb, (unsigned)(asked >> 10));
+    return cap;
+}
+
+size_t mg_pthread_stack_cap_said(char *out, size_t cap)
+{
+    size_t at = 0;
+    int i;
+    out[0] = 0;
+    if (!g_stack_cap_kb) return 0;
+    mg_lock_acquire(&g_cap_lock);
+    at += (size_t)snprintf(out, cap, "%u threads' stacks made %u KB of the up to 1 MB they asked for, %u MB less in all",
+                           (unsigned)g_capped, (unsigned)g_stack_cap_kb, (unsigned)(g_capped_bytes >> 20));
+    for (i = 0; i < CAP_LIBS && g_cap_by[i].n && at < cap; i++)
+        at += (size_t)snprintf(out + at, cap - at, "%s %s %u", i ? "," : " (by", g_cap_by[i].name, (unsigned)g_cap_by[i].n);
+    if (i && at < cap) at += (size_t)snprintf(out + at, cap - at, ")");
+    mg_lock_release(&g_cap_lock);
+    return at < cap ? at : cap - 1;
 }
 
 /*
@@ -624,15 +893,24 @@ static size_t default_stack(void)
 static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *arg)
 {
     mg_gthread *t = (mg_gthread *)mg_alloc(sizeof(*t));
+    mg_thread *host = NULL;
     size_t stack = attr && attr->stack_size ? attr->stack_size : default_stack();
-    mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
+    mg_lock_init(&t->sig_cond_lock);
     t->start = start;
     t->arg = arg;
     /* (Its start's library's scope, else its creator's: Chrome's renderer makes its threads from libchrome.so's copy.) */
     {
         mg_lib *in = mg_ld_lib_of((const void *)start);
+        const size_t asked = stack;
         t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
+        /* (A Java thread, made by ART in Thread.nativeCreate: the process's whose Java code starts it, as Megler's own runtime has it. Its native
+           code's own threads are that by their scope.) */
+        if (in && mg_artvm_is_code(start)) t->java_home = mg_bionic_code_process();
+        stack = stack_capped(stack, in);
+        if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
+        t->stack_lazy_kb = stack_lazy_kb(in);
     }
+    mg_trace("pthread_create(start %p, stack %u)", (void *)start, (unsigned)stack);
     t->detached = attr && (attr->flags & 1) ? 1 : 0;
     /*
      * The creator's signal mask, as a new thread has it on Linux. ART blocks SIGQUIT and SIGUSR1 as it starts and leaves
@@ -647,11 +925,28 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
     t->tid = mg_gthread_take_tid(t);
     /* Before the thread runs: pthread_create's caller may use the id at once, and so may the new thread. */
     *out = t;
+    /*
+     * From here on the record is the new thread's, which notes its host thread there itself (thread_main): where it is
+     * detached and ends before this one runs on, the record is gone with it. The host's handle was put into it here, into
+     * another block's memory then, or into a page the heap had given back: one of fourteen starts of Instagram Lite on an
+     * HP Elite x3 ended on that (0.1.0.988). Under ART every Java thread is detached.
+     */
+#if MG_HOST_ARM32
+    /* (On a stack of the threads' stacks' region where it has room, region_main; its own of the host's where not.) */
+    if (region_can() && mg_stack_region_take(stack, &t->region_lo, &t->region_hi)) {
+        host = mg_thread_start(region_main, t, REGION_HOST_STACK, "guest");
+        if (!host) {
+            mg_stack_region_give(t->region_lo);
+            t->region_lo = t->region_hi = NULL;
+        }
+    }
+    if (!host)
+#endif
     /* (And on Windows ARM64 room below what the app asked for, for an exception's frame and the fault handler: mg_host.h.) */
-    t->host = mg_thread_start(thread_main, t, stack + MG_STACK_FAULT_ROOM, "guest");
+    host = mg_thread_start(thread_main, t, stack + MG_STACK_FAULT_ROOM, "guest");
     /* (An app's thread for the watch of starved threads from its start: mg_thread_set_app.) */
-    if (t->host && mg_app_threads_give_way()) mg_thread_set_app(t->host);
-    if (!t->host) {
+    if (host && mg_app_threads_give_way()) mg_thread_set_app(host);
+    if (!host) {
         mg_gthread_release_tid(t->tid);
         free(t);
         *out = NULL;
@@ -659,15 +954,37 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         mg_host_address_map("a thread's stack found no room", false);
         return G_EAGAIN;
     }
-    mg_thread_detach(t->host);
+    mg_thread_detach(host);
     return 0;
 }
 
 static void g_exit(void *retval)
 {
     mg_gthread *t = mg_gthread_self();
+#if MG_HOST_ARM32
+    region_run *r = (region_run *)t->region;
+#endif
     t->retval = retval;
+    /* (A detached thread's record is freed here.) */
     thread_finish(t);
+#if MG_HOST_ARM32
+    if (r) region_leave(r);
+#endif
+    mg_thread_exit();
+}
+
+void mg_gthread_exit(mg_gthread *t)
+{
+#if MG_HOST_ARM32
+    region_run *r = t ? (region_run *)t->region : NULL;
+    if (r) {
+        t->stack_lo = t->stack_hi = NULL;
+        t->region = NULL;
+        region_leave(r);
+    }
+#else
+    (void)t;
+#endif
     mg_thread_exit();
 }
 
@@ -701,8 +1018,8 @@ static int g_detach(mg_gthread *t)
 
 static mg_gthread *g_self(void) { return mg_gthread_self(); }
 static int g_equal(mg_gthread *a, mg_gthread *b) { return a == b; }
-static int g_gettid_np(mg_gthread *t) { return t ? t->tid : -1; }
-static int g_gettid(void) { return mg_gthread_self()->tid; }
+static int g_gettid_np(mg_gthread *t) { return t ? mg_gthread_told_tid(t) : -1; }
+static int g_gettid(void) { return mg_gthread_told_tid(mg_gthread_self()); }
 
 static int g_attr_init(g_attr *a)
 {
@@ -764,7 +1081,8 @@ static int g_setname_np(mg_gthread *t, const char *name)
 static int g_getname_np(mg_gthread *t, char *buf, size_t n)
 {
     if (!t) return G_ESRCH;
-    mg_strlcpy(buf, t->name, n);
+    if (n < 16) return GE_RANGE;
+    mg_gthread_told_name(t, buf, n);
     return 0;
 }
 static int g_kill(mg_gthread *t, int sig) { return mg_signal_send(t, sig); }

@@ -15,6 +15,16 @@ public class SurfaceTexture {
     private final Object mLock = new Object();
     private int mW, mH;
     private Bitmap mFront, mBack;
+    /*
+     * A native producer's frames (meglerPostRgba) take turns in three bitmaps, the oldest written: the one in front until the
+     * last post may still be drawn. A view's list draws the front bitmap by reference, and the render thread draws the list
+     * while the next frame comes: with two, the producer wrote its next frame into the bitmap a frame recorded a moment
+     * before was still to draw (Facebook's feed video, its own decoder's YV12 pictures at 30 a second on an HP Elite x3,
+     * 0.1.0.934: 18 frames in three minutes drawn so, said by the render thread's line). mThird is the oldest; null until it
+     * is needed, and for good where a bitmap for it could not be had (mThirdRefused): two then, as before.
+     */
+    private Bitmap mThird;
+    private boolean mThirdRefused;
     private Canvas mFrontCanvas, mBackCanvas;
     private boolean mLocked, mReleased;
     private long mTimestamp;
@@ -86,7 +96,7 @@ public class SurfaceTexture {
                 mBackCanvas = null;
                 mBack = null;
             }
-            mLocked = false; mTimestamp = System.nanoTime();
+            mLocked = false; mTimestamp = meglerStamp(); mMeglerWhen = mTimestamp;
             mLock.notifyAll();
         }
         android.view.View v = meglerView;
@@ -95,6 +105,8 @@ public class SurfaceTexture {
         if (l != null && h != null) h.post(() -> l.onFrameAvailable(this));
     }
     public boolean meglerValid() { return !mReleased; }
+    /** A new frame's stamp (under mLock): the time, and never one of a frame before, which a consumer tells frames apart by. */
+    private long meglerStamp() { long now = System.nanoTime(); return now > mTimestamp ? now : mTimestamp + 1; }
     private Bitmap mStage;
     /**
      * A native producer's frame (core/src/drivers/mg_java_ndk.c's TextureView windows, ANativeWindow_lock): w x h RGBA at addr,
@@ -111,11 +123,17 @@ public class SurfaceTexture {
         android.view.View v = meglerView;
         boolean opaque = v instanceof android.view.TextureView && ((android.view.TextureView) v).isOpaque();
         if (!flip) {
-            // Written into the back buffer as it is: nothing staged, nothing drawn.
+            // Written into the oldest of the three buffers as it is: nothing staged, nothing drawn.
             mStage = null;
             Bitmap b;
             synchronized (mLock) {
                 if (!lockBack(w, h, true)) return;
+                if (mThird != null && (mThird.getWidth() != w || mThird.getHeight() != h)) mThird = null;
+                if (mThird == null && mFront != null && !mThirdRefused) {
+                    try { mThird = Bitmap.createBitmap(w, h, Bitmap.Config.ARGB_8888); } catch (OutOfMemoryError e) { mThirdRefused = true; }
+                }
+                // (The back buffer was in front until the last post: it waits a post more, and the oldest is written.)
+                if (mThird != null) { Bitmap t = mThird; mThird = mBack; mBack = t; }
                 b = mBack;
             }
             try { b.meglerSetRgba(addr, opaque); } finally { meglerPost(null); }
@@ -139,6 +157,11 @@ public class SurfaceTexture {
     }
     /** The latest frame (null before the first). */
     public Bitmap meglerFront() { synchronized (mLock) { return mFront; } }
+    /**
+     * The same, and when it came (its stamp, as getTimestamp) in stamp[0], read together: a TextureView tells its listener of
+     * each new frame it draws by the stamp -- the bitmap alone does not say it, the buffers taking turns.
+     */
+    public Bitmap meglerFront(long[] stamp) { synchronized (mLock) { stamp[0] = mTimestamp; return mFront; } }
     /*
      * The GL side (core/src/drivers/mg_java_ndk.c): the texture of the layer's that the app's external texture is an EGL image
      * of, and when the frame last put there was posted. A frame from a canvas (Surface.lockCanvas), a decoder (MediaCodec), a
@@ -148,16 +171,17 @@ public class SurfaceTexture {
      * showed black where a frame was cleared to nothing -- KMPlayer's subtitles' texture over the whole video (issue #77).
      */
     private long mMeglerGl;
-    private long mLatched = -1;
+    private long mLatched = -1, mLatchedWhen;
     private static native long meglerTexImage(long state, int tex, Bitmap frame);
     private static native void meglerTexGone(long state, boolean gl);
     public void updateTexImage() {
         if (mReleased) throw new IllegalStateException("updateTexImage on a released SurfaceTexture");
         Bitmap f;
-        long t;
-        synchronized (mLock) { f = mFront; t = mTimestamp; }
+        long t, when;
+        synchronized (mLock) { f = mFront; t = mTimestamp; when = mMeglerWhen; }
         if (mTex == 0 || f == null || t == mLatched) return;
         mLatched = t;
+        mLatchedWhen = when;
         mMeglerGl = meglerTexImage(mMeglerGl, mTex, f);
     }
     public void releaseTexImage() {}
@@ -170,12 +194,27 @@ public class SurfaceTexture {
     }
     public void attachToGLContext(int tex) { mTex = tex; mLatched = -1; }
     /** As Android's for a whole buffer: texture coordinates turned upside down, the buffer's rows being top first. */
+    private boolean mMeglerTransformSaid;
     public void getTransformMatrix(float[] m) {
+        // (Said once a texture: an app that asks draws the texture's frames with OpenGL ES itself, with this matrix, which
+        // is the whole frame turned upside down -- no crop, the frame being its picture's size.)
+        if (!mMeglerTransformSaid) {
+            mMeglerTransformSaid = true;
+            int w, h;
+            synchronized (mLock) { w = mFront != null ? mFront.getWidth() : 0; h = mFront != null ? mFront.getHeight() : 0; }
+            android.util.Log.i("MeglerMedia", "SurfaceTexture@" + Integer.toHexString(System.identityHashCode(this)) + " (" + (meglerView != null ? "shown by a "
+                + meglerView.getClass().getName() : "shown by no view") + ", its frame " + w + "x" + h + "): the app asks for its transform matrix (the "
+                + "whole frame, upside down), and draws its frames itself");
+        }
         android.opengl.Matrix.setIdentityM(m, 0);
         m[5] = -1f;
         m[13] = 1f;
     }
-    public long getTimestamp() { return mTimestamp; }
+    /**
+     * The producer's time for the frame updateTexImage last took (a decoder's pictures have the time they were released for, or their own:
+     * players tell them apart by it), or when it came; without OpenGL ES, for a TextureView's, the newest frame's.
+     */
+    public long getTimestamp() { return mTex != 0 ? mLatchedWhen : mMeglerWhen; }
     public int getDataSpace() { return 0; }
     public boolean isSingleBuffered() { return false; }
     public void release() {

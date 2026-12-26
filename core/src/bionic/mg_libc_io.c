@@ -18,6 +18,7 @@
 
 #include "../elf/mg_elf.h"
 #include "../mg_core.h"
+#include "../ndk/mg_egl.h"
 #include "mg_fd.h"
 
 /* --------------------------------------------------------------- the paths
@@ -350,6 +351,7 @@ void mg_fs_configure(const char *package, const char *internal_dir, const char *
     char *p, *h;
     size_t i;
     mg_strlcpy(g_package, package, sizeof(g_package));
+    mg_bionic_set_argv0(g_process[0] ? g_process : g_package);
     snprintf(g_internal, sizeof(g_internal), "/data/data/%s", package);
     mg_path_mkdirs(internal_dir);
     mg_fs_mount(g_internal, internal_dir);
@@ -466,6 +468,8 @@ void mg_fs_other_apps(void (*find)(void *user), void *user)
     mg_atomic_xchg(&g_others_wanted, find ? 1 : 0);
     mg_lock_release(&g_others_lock);
 }
+
+bool mg_fs_other_apps_waiting(void) { return g_others_wanted != 0; }
 
 /*
  * What a normalized path is to the apps' own parts of the shared storage: 0 nothing, 1 the folder they are listed in
@@ -585,9 +589,35 @@ const char *mg_fs_package(void) { return g_package; }
 void mg_fs_set_process(const char *process)
 {
     mg_strlcpy(g_process, process && strcmp(process, g_package) ? process : "", sizeof(g_process));
+    mg_bionic_set_argv0(g_process[0] ? g_process : g_package);
 }
 
-static const char *process_name(void) { return g_process[0] ? g_process : g_package; }
+/*
+ * The names of the app's other processes, by the linker's scope of their code (mg_bionic_set_process), and the process the
+ * path under /proc the calling thread names last is of (proc_self): its scope, 0 the app's own process.
+ */
+static char g_scope_process[MG_LD_MAX_SCOPES][160];
+static MG_THREAD_LOCAL int t_proc_scope;
+
+void mg_fs_set_scope_process(int ld_scope, const char *process)
+{
+    if (ld_scope > 0 && ld_scope < MG_LD_MAX_SCOPES) mg_strlcpy(g_scope_process[ld_scope], process ? process : "", sizeof(g_scope_process[0]));
+}
+
+/* The name of the process asked about (t_proc_scope). */
+static const char *process_name(void)
+{
+    const int scope = t_proc_scope;
+    if (scope > 0 && scope < MG_LD_MAX_SCOPES && g_scope_process[scope][0]) return g_scope_process[scope];
+    return g_process[0] ? g_process : g_package;
+}
+
+/* /proc/self/cmdline's text: what the app's own process wrote over its argument area itself, else the process's name. */
+static const char *cmdline_text(void)
+{
+    const char *own = t_proc_scope ? NULL : mg_bionic_argv0_written();
+    return own ? own : process_name();
+}
 
 /*
  * The main thread's name, the kernel's comm of the process, as Android's runtime sets it from the process's name
@@ -600,6 +630,14 @@ static char *comm_name(void)
     size_t n = strlen(name);
     if (n >= 15 && strchr(name, '.') && !strchr(name, '@')) name += n - 15;
     return mg_sprintf("%.15s", name);
+}
+
+void mg_gthread_told_name(const mg_gthread *t, char *out, size_t cap)
+{
+    char *process = t->name[0] ? NULL : comm_name();
+    if (cap > 16) cap = 16;
+    mg_strlcpy(out, process ? process : t->name, cap);
+    free(process);
 }
 
 /* A path that begins with one of the shared storage's other names, said with its own; else the path as it is. Takes `g`. */
@@ -622,27 +660,40 @@ static char *without_alias(char *g)
  * (bionic/mg_libc_misc.c), and the files made up for /proc/self are the process's. Tuya Smart's libthing_security.so
  * reads /proc/<getpid()>/status, went on with fopen's NULL, and ended in fgets (0.1.0.673); Google Play services' safeboot
  * said "Unable to access /proc/pid/status: /proc/4242/status". Takes `g`.
+ *
+ * And /proc/<pid> of the app's other processes (megler.Processes), whichever thread asks: /proc/self of that process, whose
+ * scope t_proc_scope is until the thread's next path under /proc, for the files made of it. And /proc/self is the process's
+ * of the code that asks, Java's too (mg_bionic_code_process): Java opens a file in a native method of libcore's, of no
+ * process's scope, and there /proc/<Process.myPid()>/cmdline, by which Bugly's instructions and many an app's ProcessUtils
+ * find the process's name, was no file for any process but the app's own, and /proc/self the app's own's. Bilibili
+ * concept's ":pushservice" and ":ijkservice" had null for their names, and each ended as it started (megler-w10m issue 141).
  */
 static char *proc_self(char *g)
 {
-    /* (And /proc/<pid> of the app's other process whose code asks, which getpid answers there: megler.Processes.) */
-    char own[24];
-    const char *names[3] = { "/proc/4242", "/proc/thread-self", NULL };
-    int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
+    static const char *const files[] = { "", "/", "/cmdline", "/comm", "/stat", "/statm", "/status", "/task" };
+    const char *rest = g + 6;
+    int scope = 0, pid = 0;
     size_t i;
-    if (pid) {
-        snprintf(own, sizeof(own), "/proc/%d", pid);
-        names[2] = own;
+    char *out;
+    if (strncmp(g, "/proc/", 6)) return g;
+    if (!strncmp(rest, "self", 4) || !strncmp(rest, "thread-self", 11)) {
+        rest += *rest == 's' ? 4 : 11;
+        /* (Only the files that differ between the app's processes are worth a look at Java's stack: maps, fd and the rest are
+           the one process's here, and a runtime reads its maps itself, with locks of its own held.) */
+        for (i = 0; i < MG_COUNT(files) && strcmp(rest, files[i]); i++) {}
+        if (i < MG_COUNT(files) || !strncmp(rest, "/task/", 6)) scope = mg_bionic_code_process();
+    } else {
+        while (*rest >= '0' && *rest <= '9' && pid < 100000000) pid = pid * 10 + (*rest++ - '0');
+        /* (The process's own pid: 4242, or a fork's child's, whose parent's /proc/4242 is another process's, mg_proc.c.) */
+        if (!pid) return g;
+        if (pid != mg_proc_pid() && !(scope = mg_bionic_pid_scope(pid))) return g;
     }
-    for (i = 0; i < MG_COUNT(names) && names[i]; i++) {
-        size_t n = strlen(names[i]);
-        if (!strncmp(g, names[i], n) && (!g[n] || g[n] == '/')) {
-            char *out = mg_sprintf("/proc/self%s", g + n);
-            free(g);
-            return out;
-        }
-    }
-    return g;
+    if (*rest && *rest != '/') return g;
+    t_proc_scope = scope;
+    if (g[6] == 's') return g;
+    out = mg_sprintf("/proc/self%s", rest);
+    free(g);
+    return out;
 }
 
 /*
@@ -747,7 +798,9 @@ static bool leads_to_mount(const char *g)
     size_t len = strlen(g), i;
     i32 k, n;
     if (len == 1) return g_nmounts > 0;
-    if (apps_part_of(g)) others_mount();
+    /* (Below the folder the apps' parts are listed in, and below nothing in one of them: a missing folder of the app's own part,
+       Megler's for its install sessions, had every other app's looked for at each start, 0.05 to 0.3 s of the main thread.) */
+    if (apps_part_of(g) == 1) others_mount();
     n = g_nmounts;
     for (k = 0; k < n; k++) {
         const mount *m = MOUNT_AT(k);
@@ -801,7 +854,8 @@ static bool in_fixed_file(const char *g)
  *    deliberate simplification of sdcardfs's gid derivation; the app owns the files it makes here either way.
  *  - /proc/self/* (and the app's own pid, which normalize() rewrites to /proc/self): owned by the app, as /proc/<pid> is
  *    the process's. Other /proc, /sys, /dev entries and the structural root directories (/, /data, /storage, /mnt): root.
- * Other packages' data under /data/data or /data/user is not mounted at all and so is unreachable (ENOENT), as on Android.
+ * Other packages' data under /data/data or /data/user is not mounted at all and so is unreachable (ENOENT), as on Android,
+ * but for the folder of Google Play services' modules, which every app reads there (mg_run_files).
  */
 #define AID_ROOT 0u
 #define AID_SYSTEM 1000u
@@ -861,6 +915,32 @@ char *mg_fs_host_path(const char *guest_path)
     char *g = normalize(guest_path), *h = host_of_normal(g);
     free(g);
     return h;
+}
+
+/*
+ * Looked for from the root down: the first of the path's folders that the host has inside `at`'s own, and the rest of the path
+ * after it as the guest wrote it (the host's names of files are not always the guest's).
+ */
+char *mg_fs_shared_path(const char *guest_path, const char *at)
+{
+    char *g = guest_path && guest_path[0] == '/' ? normalize(guest_path) : NULL, *root = mg_fs_host_path(at), *found = NULL;
+    size_t n = root ? strlen(root) : 0, i, len = g ? strlen(g) : 0;
+    for (i = 1; g && n && i <= len && !found; i++) {
+        char was = g[i], *h, *p;
+        if (was != '/' && was != 0) continue;
+        g[i] = 0;
+        h = mg_fs_host_path(g);
+        g[i] = was;
+        if (h && !strncmp(h, root, n) && (h[n] == 0 || h[n] == '/' || h[n] == '\\')) {
+            for (p = h + n; *p; p++)
+                if (*p == '\\') *p = '/';
+            found = mg_sprintf("%s%s%s", at, h + n, g + i);
+        }
+        free(h);
+    }
+    free(root);
+    free(g);
+    return found;
 }
 
 char *mg_fs_app_path_host(const char *path)
@@ -953,22 +1033,6 @@ static void smaps_details(textbuf *t, u32 size, int prot)
            (unsigned)(size >> 10), (prot & PF_R) ? " rd" : "", (prot & PF_W) ? " wr" : "", (prot & PF_X) ? " ex" : "");
 }
 
-/* The folder of an APK's libraries for the ABI: lib/arm, lib/arm64, lib/x86, lib/x86_64; and the system's, lib or lib64. */
-#if MG_ARCH_ARM32
-#define G_LIB_ISA "arm"
-#elif MG_ARCH_ARM64
-#define G_LIB_ISA "arm64"
-#elif MG_ARCH_X86_64
-#define G_LIB_ISA "x86_64"
-#else
-#define G_LIB_ISA "x86"
-#endif
-#if MG_ARCH_ARM64 || MG_ARCH_X86_64
-#define G_SYSTEM_LIB "/system/lib64/"
-#else
-#define G_SYSTEM_LIB "/system/lib/"
-#endif
-
 /*
  * A loaded library's path, as Android has it: the app's own libraries are its APK's (/data/app/<package>-1/lib/<isa>/), and
  * Android's own, which the runtime loads from its root (libjavacore.so, libicuuc.so, libcrypto.so and the rest:
@@ -976,7 +1040,7 @@ static void smaps_details(textbuf *t, u32 size, int prot)
  */
 char *mg_fs_lib_path(const char *name, bool system)
 {
-    return system ? mg_sprintf(G_SYSTEM_LIB "%s", name) : mg_sprintf("/data/app/%s-1/lib/" G_LIB_ISA "/%s", g_package, name);
+    return system ? mg_sprintf(MG_SYSTEM_LIB_DIR "/%s", name) : mg_sprintf("/data/app/%s-1/lib/" MG_GUEST_ISA "/%s", g_package, name);
 }
 
 /*
@@ -1044,10 +1108,13 @@ static int g_open_said(const char *path, int flags, int mode);
  * 64 KB of it, mapped read-only and shared (a view of the file) the first time maps is read, and kept: a mapping of the
  * app's own (mg_mmap_files) from then on. Zona looks for the APK's path in such a line to check its signature, and with
  * none ("apkPath = ", "isGoodApk = 0") took itself for tampered.
+ *
+ * Tried again at the next read while there is no such file: ART reads maps as it starts, before the app's folder is there,
+ * and that one try was the only one -- no app on ART had its APK in maps.
  */
 static void maps_apk(void)
 {
-    static volatile i32 state;                     /* 0 not tried, 1 being mapped, 2 done */
+    static volatile i32 state;                     /* 0 not mapped yet, 1 being mapped, 2 done */
     if (mg_atomic_cas(&state, 0, 1) == 0) {
         char *path = mg_sprintf("/data/app/%s-1/base.apk", g_package);
         int fd = g_open(path, 0 /* O_RDONLY */, 0);
@@ -1056,7 +1123,7 @@ static void maps_apk(void)
             g_close(fd);
         }
         free(path);
-        mg_atomic_xchg(&state, 2);
+        mg_atomic_xchg(&state, fd >= 0 ? 2 : 0);
     }
 }
 
@@ -1270,8 +1337,14 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * samples for every path and canvas -- 128x128, 512x16, a canvas of 1472x608 and its stencil, each four times its pixels --
  * and Direct3D's memory grew by 150 MB in four minutes, in the addresses Chrome ran out of (HP Elite x3, 0.1.0.802). The flag
  * chrome-msaa leaves it to Chrome, as before 0.1.0.804.
+ *
+ * And where the graphics processor's Direct3D is below feature level 10_1 (OpenGL ES 2 at most: 9_3 on most Lumias), a browser
+ * offers no page textures of depth (--disable-gl-extensions): none can be read there, though the browser is told of
+ * GL_OES_depth_texture, without which it gives no page WebGL at all (ndk/mg_egl.c, chromium_extensions). The WebView has the
+ * same from megler.WebViewFlags.
  */
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
+#define NO_DEPTH_TEXTURES " --disable-gl-extensions=GL_ANGLE_depth_texture,GL_OES_depth_texture"
 
 static bool chrome_itself(void)
 {
@@ -1326,9 +1399,9 @@ static void kernel_uuid(textbuf *t, bool boot)
 static unsigned synthetic_mode(const char *g) { return !strcmp(g, EXE_PATH) || !strcmp(g, "/proc/self/exe") ? 0755u : 0444u; }
 
 /*
- * The process's threads as /proc/self/task lists them: each guest thread of the calling thread's process (the app's other
- * processes are theirs: mg_bionic_process_pid of its scope; the app's own is 4242) that has not ended, by the id gettid()
- * gives it, with its name.
+ * The process's threads as /proc/self/task lists them: each guest thread of the process asked about (t_proc_scope; the app's
+ * other processes are theirs: mg_bionic_process_pid of its scope; the app's own is 4242) that has not ended, by the id
+ * gettid() gives it, with its name.
  */
 typedef struct task_list {
     i32 pid;
@@ -1340,14 +1413,16 @@ typedef struct task_list {
 static i32 process_of_scope(int scope)
 {
     i32 pid = scope ? mg_bionic_process_pid(scope) : 0;
-    return pid ? pid : 4242;
+    return pid ? pid : mg_proc_pid();
 }
 
 static void task_one(mg_gthread *t, void *user)
 {
     task_list *l = (task_list *)user;
-    if (l->n >= (int)MG_COUNT(l->tids) || t->exited || process_of_scope(t->ld_scope) != l->pid) return;
-    l->tids[l->n] = t->tid;
+    /* (The UI thread is the main thread of each of the app's processes: mg_gthread_told_tid.) */
+    const bool main_one = mg_gthread_told_tid(t) == mg_guest_getpid();
+    if (l->n >= (int)MG_COUNT(l->tids) || t->exited || (!main_one && process_of_scope(t->ld_scope) != l->pid)) return;
+    l->tids[l->n] = main_one ? l->pid : t->tid;
     mg_strlcpy(l->names[l->n], t->name, sizeof(l->names[0]));
     l->n++;
 }
@@ -1356,7 +1431,7 @@ static task_list *process_tasks(void)
 {
     task_list *l = (task_list *)mg_alloc(sizeof(*l));
     memset(l, 0, sizeof(*l));
-    l->pid = process_of_scope(mg_ld_scope());
+    l->pid = process_of_scope(t_proc_scope);
     mg_gthreads_each(task_one, l);
     return l;
 }
@@ -1511,7 +1586,7 @@ static void cpu_mask(textbuf *t, int from, int to, int cpus)
  */
 static int process_sizes(u64 *resident, u64 *shared)
 {
-    const int scope = mg_ld_scope();
+    const int scope = t_proc_scope;
     const bool whole = mg_flag("statm-whole");
     u64 own, views, others = 0;
     int k;
@@ -1625,7 +1700,7 @@ static char *synthetic(const char *g, size_t *size)
         memcpy(t.s, words, n * sizeof(gulong));
         t.n = n * sizeof(gulong);
     } else if (!strcmp(g, "/proc/self/cmdline")) {
-        tb_add(&t, "%s", process_name());
+        tb_add(&t, "%s", cmdline_text());
         t.n++;                 /* the terminating NUL is part of the file */
     } else if (!strcmp(g, "/proc/self/status")) {
         /* The memory lines as the kernel writes them: what the process uses (Windows' count of it) is its resident and
@@ -1643,11 +1718,17 @@ static char *synthetic(const char *g, size_t *size)
            shared group), the namespaces' numbers, no capabilities, the system call filter every app has on Android 8 and
            later (Seccomp 2), and all processors allowed. Google Play's PairIP (libpairipcore.so) reads the file as it
            starts, with its maps and map_files. */
-        /* (The process's id: 4242, or that of the app's other process whose code asks, as getpid answers there.) */
-        const int me = process_of_scope(mg_ld_scope());
-        tb_add(&t, "Name:\t%s\nState:\tR (running)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t1\nTracerPid:\t0\nUid:\t10100\t10100\t10100\t10100\n"
+        /* (The process's ids as getpid and getppid say them -- 4242, that of the app's other process asked about, or a
+           fork's child's, mg_proc.c -- and its tracer's.) */
+        const int me = process_of_scope(t_proc_scope), ppid = ((int (*)(void))mg_bionic_find("getppid"))(), tracer = mg_proc_tracer(me);
+        /* (Its state: running as it reads, or stopped for its tracer while another of the app's processes asks.) */
+        char state = 'R';
+        int unused_ppid = 0, unused_tracer = 0;
+        if (!mg_proc_describe(me, &state, &unused_ppid, &unused_tracer, NULL, 0) || state == 'S') state = 'R';
+        tb_add(&t, "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\nUid:\t10100\t10100\t10100\t10100\n"
                    "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t%d\nNSpid:\t%d\nNSpgid:\t%d\n"
-                   "NSsid:\t%d\n", comm, me, task_tid ? (int)task_tid : me, me, task_tid ? (int)task_tid : me, me, me);
+                   "NSsid:\t%d\n", comm, state, state == 't' ? "tracing stop" : state == 'T' ? "stopped" : "running", me,
+                   task_tid ? (int)task_tid : me, ppid, tracer, me, task_tid ? (int)task_tid : me, me, me);
         free(comm);
         tb_add(&t, "VmPeak:\t%8u kB\nVmSize:\t%8u kB\nVmLck:\t%8u kB\nVmPin:\t%8u kB\nVmHWM:\t%8u kB\nVmRSS:\t%8u kB\n"
                    "RssAnon:\t%8u kB\nRssFile:\t%8u kB\nRssShmem:\t%8u kB\nVmData:\t%8u kB\nVmStk:\t%8u kB\nVmExe:\t%8u kB\n"
@@ -1691,10 +1772,10 @@ static char *synthetic(const char *g, size_t *size)
         u32 rss = process_rss_kb();
         char *comm = task_name[0] ? mg_strdup(task_name) : comm_name();
         mg_ld_exe_phdr(NULL, NULL, &code_lo, &code_hi);
-        const int me = process_of_scope(mg_ld_scope());
-        tb_add(&t, "%d (%s) R 1 %d %d 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 %d 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
+        const int me = process_of_scope(t_proc_scope), ppid = ((int (*)(void))mg_bionic_find("getppid"))();
+        tb_add(&t, "%d (%s) R %d %d %d 0 -1 4194368 0 0 0 0 %llu 0 0 0 20 0 %d 0 %llu %llu %u %llu %llu %llu %llu 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 "
                    "%llu %llu %llu %llu %llu %llu %llu 0\n",
-               task_tid ? (int)task_tid : me, comm, me, me, (unsigned long long)cpu, threads, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
+               task_tid ? (int)task_tid : me, comm, ppid, me, me, (unsigned long long)cpu, threads, (unsigned long long)start, (unsigned long long)rss * 1024ull, rss / 4u,
                (unsigned long long)(MG_GUEST_LP64 ? ~0ull : 0xFFFFFFFFull), (unsigned long long)code_lo, (unsigned long long)code_hi, (unsigned long long)stack,
                (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)code_hi, (unsigned long long)args_lo,
                (unsigned long long)args_hi, (unsigned long long)args_hi, (unsigned long long)args_hi);
@@ -1729,6 +1810,39 @@ static char *synthetic(const char *g, size_t *size)
 #else
         tb_add(&t, "Linux version 4.4.0-megler (megler@w10m) #1 SMP PREEMPT\n");
 #endif
+    } else if (!strncmp(g, "/proc/", 6) && g[6] >= '1' && g[6] <= '9') {
+        /*
+         * Another of the app's processes (bionic/mg_proc.c): a fork's child or its parent. Its maps, smaps, statm, auxv and
+         * environ as it says them of itself (its agent makes them); its status, stat and cmdline too, and when it cannot say
+         * them (no agent, ended), its state, parent and tracer from the processes' table.
+         */
+        char state = 'S', comm[16], *text;
+        int pid = atoi(g + 6), ppid = 0, tracer = 0;
+        size_t n = 0;
+        const char *leaf = strchr(g + 6, '/');
+        if (!leaf || !mg_proc_describe(pid, &state, &ppid, &tracer, comm, sizeof(comm))) return NULL;
+        leaf++;
+        if (state != 'Z' && (!strcmp(leaf, "maps") || !strcmp(leaf, "smaps") || !strcmp(leaf, "statm") || !strcmp(leaf, "status") ||
+                             !strcmp(leaf, "stat") || !strcmp(leaf, "cmdline") || !strcmp(leaf, "auxv")) &&
+            (text = mg_proc_file(pid, leaf, &n)) != NULL) {
+            free(t.s);
+            *size = n;
+            return text;
+        }
+        if (!strcmp(leaf, "status")) {
+            tb_add(&t, "Name:\t%s\nState:\t%c (%s)\nTgid:\t%d\nNgid:\t0\nPid:\t%d\nPPid:\t%d\nTracerPid:\t%d\nUid:\t10100\t10100\t10100\t10100\n"
+                       "Gid:\t10100\t10100\t10100\t10100\nFDSize:\t256\nGroups:\t3003 9997 20100 50100 \nNStgid:\t%d\nNSpid:\t%d\n",
+                   comm, state, state == 'Z' ? "zombie" : state == 't' ? "tracing stop" : state == 'T' ? "stopped" : state == 'R' ? "running" : "sleeping",
+                   pid, pid, ppid, tracer, pid, pid);
+        } else if (!strcmp(leaf, "stat")) {
+            tb_add(&t, "%d (%s) %c %d %d %d 0 -1 4194368 0 0 0 0 0 0 0 0 20 0 1 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 0 17 0 0 0 0 0 0 0 0 0 0 0 0 0\n",
+                   pid, comm, state, ppid, pid, pid);
+        } else if (!strcmp(leaf, "cmdline")) {
+            tb_add(&t, "%s", process_name());
+            t.n++;
+        } else {
+            return NULL;
+        }
     } else if (!strcmp(g, "/sys/devices/system/cpu/possible") || !strcmp(g, "/sys/devices/system/cpu/present") ||
                !strcmp(g, "/sys/devices/system/cpu/online")) {
         cpu_list(&t, cpus);
@@ -1764,16 +1878,79 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
+        const int level = mg_egl_angle_level_ahead();
+        const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
         if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode%s\n",
-                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0");
-        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials\n");
-        else tb_add(&t, "chrome --single-process --in-process-gpu\n");
+            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode%s%s\n",
+                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth);
+        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials%s\n", depth);
+        else tb_add(&t, "chrome --single-process --in-process-gpu%s\n", depth);
     } else {
         return NULL;
     }
     *size = t.n;
     return t.s;
+}
+
+/* /proc/self/<leaf> of this process, for another of the app's that asks (bionic/mg_proc.c, mg_proc_file). */
+char *mg_proc_self_file(const char *leaf, size_t *size)
+{
+    char g[64];
+    snprintf(g, sizeof(g), "/proc/self/%s", leaf);
+    t_proc_scope = 0;
+    return synthetic(g, size);
+}
+
+/*
+ * The folders that hold what synthetic() makes up, by their normalized paths, with the mode Linux has for each and what
+ * opendir lists in it: the names, with "/" after a folder's and "@" after a link's (NULL: listed by code of its own there).
+ */
+static const struct { const char *dir, *names; unsigned mode; } k_made_dirs[] = {
+    { "/proc", NULL, 0555 },
+    { "/proc/self", "task/ fd/ map_files/ auxv cmdline comm exe@ maps smaps stat statm status", 0555 },
+    { "/proc/self/task", NULL, 0555 }, { "/proc/self/fd", NULL, 0500 }, { MAP_FILES, NULL, 0500 },
+    { "/proc/sys", "kernel/", 0555 }, { "/proc/sys/kernel", "random/", 0555 }, { "/proc/sys/kernel/random", "boot_id uuid", 0555 },
+    { "/sys", "devices/", 0755 }, { "/sys/devices", "system/", 0755 }, { "/sys/devices/system", "cpu/", 0755 },
+    { "/sys/devices/system/cpu", NULL, 0755 },
+};
+
+/*
+ * The mode of such a folder, 0 for any other path; its names in *names, where that is not NULL. A thread's folder and that
+ * of another of the app's processes are there while those are, a processor's for each there is.
+ *
+ * Code looks for a file's folder before it opens the file: the FileStream of C# (Mono's, IL2CPP's) asks Directory.Exists of
+ * it, a stat. That said of /proc and /proc/self that they were not there, though opendir listed /proc, and so no .NET code
+ * could read /proc/meminfo or /proc/self/status: "Exception getting used memory from status file: Could not find a part of
+ * the path "/proc/self/status"" was Subway Surfers', which then did not look at its memory again.
+ */
+static unsigned synthetic_dir(const char *g, const char **names)
+{
+    char with[96], comm[16], state;
+    const char *rest = NULL;
+    int i, ppid, tracer;
+    if (names) *names = NULL;
+    if ((strncmp(g, "/proc", 5) || (g[5] && g[5] != '/')) && (strncmp(g, "/sys", 4) || (g[4] && g[4] != '/'))) return 0;
+    for (i = 0; i < (int)MG_COUNT(k_made_dirs); i++)
+        if (!strcmp(g, k_made_dirs[i].dir)) {
+            if (names) *names = k_made_dirs[i].names;
+            return k_made_dirs[i].mode;
+        }
+    if (!strncmp(g, "/proc/self/task/", 16)) {
+        task_list *l = process_tasks();
+        const bool there = task_of(l, g, &rest) >= 0 && !*rest;
+        free(l);
+        return there ? 0555 : 0;
+    }
+    if (!strncmp(g, "/proc/", 6) && g[6] >= '1' && g[6] <= '9') {
+        for (rest = g + 6; *rest >= '0' && *rest <= '9'; rest++) {}
+        if (*rest || !mg_proc_describe(atoi(g + 6), &state, &ppid, &tracer, comm, sizeof(comm))) return 0;
+        if (names) *names = "auxv cmdline maps smaps stat statm status";
+        return 0555;
+    }
+    if (strlen(g) + 2 > sizeof(with)) return 0;
+    snprintf(with, sizeof(with), "%s/", g);
+    rest = cpu_file(with, &i);
+    return rest && i < mg_cpu_count() && (!*rest || !strcmp(rest, "cpufreq/") || !strcmp(rest, "topology/")) ? 0755 : 0;
 }
 
 /* ----------------------------------------------------- open descriptions */
@@ -1792,6 +1969,15 @@ typedef struct pipe_buf {
        open waits for, and the node that names it while one does. */
     u32 r_opens, w_opens;
     struct fifo_node *node;
+    /*
+     * A pipe open in the app's other processes too, since a fork (pipe_share): it lives in memory they share, `lock` keeps
+     * its changes one at a time across them (inside g_io_lock), readers and writers count every process's open ends, and
+     * refs_r and refs_w each process's own (by its slot in the processes' table, bionic/mg_proc.c), which a process that
+     * ended without closing them is taken off by. A wait for it looks again every 2 ms: another process's change wakes
+     * nothing here.
+     */
+    volatile i32 shared, lock;
+    u8 refs_r[64], refs_w[64];
 } pipe_buf;
 
 /* A named pipe open now: its node's file on the host, and the pipe every descriptor opened by it shares. Among g_fifos, under
@@ -1807,6 +1993,37 @@ static fifo_node *g_fifos;
 #define FIFO_MARK_LEN (sizeof(FIFO_MARK) - 1)
 static void fifo_unlinked(const char *h);
 static void fifo_renamed(const char *a, const char *b);
+
+static void pipe_lock(pipe_buf *p)
+{
+    if (p->shared)
+        while (mg_atomic_cas(&p->lock, 0, 1) != 0) mg_thread_yield();
+}
+
+static void pipe_unlock(pipe_buf *p)
+{
+    if (p->shared) mg_atomic_xchg(&p->lock, 0);
+}
+
+#define PIPE_WAIT_NS(p) (pipe_elsewhere(p) ? 2000000ull : 0)
+
+/*
+ * An eventfd open at a fork, since then the counter of every process that has it (mg_fd_fork_pipes): in memory they share,
+ * `lock` keeping its changes one at a time across them, `writes` its writes (the edges EPOLLET reports), `open` which
+ * processes have it. A wait for it looks again every 2 ms while another process has it, as one for a shared pipe does.
+ */
+typedef struct event_cell {
+    volatile i32 lock, writes;
+    u64 counter;
+    volatile u8 open[64];          /* by slot (bionic/mg_proc.c): the processes that have it open */
+} event_cell;
+
+static void event_lock(event_cell *e)
+{
+    while (mg_atomic_cas(&e->lock, 0, 1) != 0) mg_thread_yield();
+}
+
+static void event_unlock(event_cell *e) { mg_atomic_xchg(&e->lock, 0); }
 
 typedef struct epoll_item {
     int fd;
@@ -1836,6 +2053,7 @@ typedef struct gobj {
        as Linux's does (fifo_open) */
     u32 fifo_seen;
     u64 counter;                   /* eventfd */
+    event_cell *ev;                /* eventfd: its counter shared with the app's other processes since a fork, or NULL */
     bool semaphore;
     /* timerfd: when it next expires, on the monotonic clock (0: disarmed); its interval; the expirations not read yet */
     u64 timer_next, timer_interval, timer_ticks;
@@ -1852,7 +2070,9 @@ typedef struct gobj {
     /* OBJ_MEM made as shared memory (mg_fd_shm_create): writable, resized by ftruncate, and the protection mmap allows. */
     bool shm;
     int shm_prot;
+    bool shm_file;                 /* memfd_create's: a file, which a write past its end makes longer; an ashmem region does not grow so */
     int shm_seals;                 /* memfd's F_ADD_SEALS */
+    bool shm_written;              /* written, or mapped shared and writable, since it was made: else all zero (mg_fd_shm_zero) */
     /*
      * Its pages: a section of the host's (mg_section), of which every mmap is a view (mg_fd_shm_map), all the same memory,
      * as Linux's mappings of an ashmem region or a memfd are. `capacity` is what the section holds; NULL while the size is
@@ -1860,6 +2080,11 @@ typedef struct gobj {
      * (shm_copy). A view of its own took the region's size in address space once more while the descriptor was open:
      * Chromium in a single process maps each image it decodes twice, so that made three stretches of its size, and
      * Spotify's WebView ended out of memory on one of 126 MB with 135 MB the largest stretch free.
+     *
+     * Made only once something needs its pages (shm_section): a shared mapping of it, or a write. Until then it is all zero,
+     * which a private mapping or a read needs no section for. Windows charges a section's whole size to the commit as it is
+     * made, and ART makes each of its spaces an ashmem region it maps privately and closes at once: its 512 MB main space
+     * in dex2oat was 512 MB more for an instant beside the private mapping's own (Spotify's compile, 0.1.0.952, 574 MB).
      */
     mg_section *section;
     size_t capacity;
@@ -1872,11 +2097,35 @@ typedef struct gobj {
     struct gobj *ino_next;
 } gobj;
 
+/*
+ * An object another of the app's processes changes too: a pipe or an eventfd shared since a fork, while a process other
+ * than this one still has it open. Nothing here tells of that process's changes, so the waits for it look again; once
+ * the others have closed it or ended (a fork's child that ran and ended), it is this process's alone again, and its
+ * waits wait as before -- the Loopers' eventfds of an app that forked once do not wake every 5 ms for ever.
+ */
+static bool shared_open_elsewhere(const volatile u8 *a, const volatile u8 *b)
+{
+    int i, me = mg_proc_slot();
+    for (i = 0; i < 64; i++)
+        if (i != me && (a[i] || (b && b[i]))) return true;
+    return false;
+}
+
+static bool pipe_elsewhere(const pipe_buf *p) { return p->shared && shared_open_elsewhere(p->refs_r, p->refs_w); }
+
+static bool changed_elsewhere(const gobj *o)
+{
+    if ((o->type == OBJ_PIPE_R || o->type == OBJ_PIPE_W) && o->pipe) return pipe_elsewhere(o->pipe);
+    return o->type == OBJ_EVENT && o->ev && shared_open_elsewhere(o->ev->open, NULL);
+}
+
 #define G_O_ACCMODE 3
 #define G_O_CREAT 0100
 #define G_O_EXCL 0200
 #define G_O_TRUNC 01000
 #define G_O_APPEND 02000
+/* fcntl's F_ADD_SEALS: a memfd's seals. */
+enum { G_SEAL_SEAL = 1, G_SEAL_SHRINK = 2, G_SEAL_GROW = 4, G_SEAL_WRITE = 8, G_SEAL_FUTURE_WRITE = 16 };
 #define G_O_NONBLOCK 04000
 /* (The one of these that is the processor's: ARM's and arm64's 040000, the x86s' 0200000, where 040000 is O_DIRECT.) */
 #define G_O_DIRECTORY (MG_ARCH_X86_64 || MG_ARCH_X86 ? 0200000 : 040000)
@@ -1921,6 +2170,7 @@ static gobj *g_fds[MAX_FDS];
 /* Each descriptor's fdsan owner tag (android_fdsan_exchange_owner_tag, below g_close), 0 for none. */
 static u64 g_fd_tags[MAX_FDS];
 static u8 g_cloexec[MAX_FDS];
+static u8 g_fork_fd_unavailable[MAX_FDS];
 /*
  * The process each descriptor is its own: the linker scope of one of the app's other processes whose code made it, or was
  * handed it (mg_fd_set_process: a ParcelFileDescriptor detached there), 0 for the app's own process. When such a process
@@ -1933,6 +2183,22 @@ static void fd_made(int fd);
 static mg_lock g_io_lock = MG_LOCK_NAMED("the descriptors' lock");
 static bool g_io_inited;
 static u32 file_ino(const char *host_path);
+
+void mg_fd_fork_child(void)
+{
+    for (int fd = 0; fd < MAX_FDS; ++fd) {
+        const gobj *o = g_fds[fd];
+        if (!o || o->type == OBJ_FILE || o->type == OBJ_LOG || o->type == OBJ_NULL || o->type == OBJ_RANDOM) continue;
+        /* Keep the descriptor number reserved. The child may close it or overwrite it. */
+        g_fds[fd] = NULL;
+        g_fork_fd_unavailable[fd] = 1;
+    }
+}
+
+static int fd_lookup_error(int fd)
+{
+    return fd >= 0 && fd < MAX_FDS && g_fork_fd_unavailable[fd] ? GE_OPNOTSUPP : GE_BADF;
+}
 
 /*
  * A file's execute bit, which Windows has nowhere to keep. Android makes an app's files without one (FileOutputStream's
@@ -2073,16 +2339,32 @@ u32 mg_fd_lock_taken_under_mappings(void) { return (u32)g_io_under_mappings; }
 /*
  * A wait that looks at an announcing object looks again after this at the latest: a change its module failed to announce
  * is seen within it, as the many other changes, which each woke every waiter, made it seen before. (Their callers work out
- * their own limits: a wait that ends so is one more look.)
+ * their own limits: a wait that ends so is one more look.) Of a thread that nothing has come for in two seconds, once a second:
+ * an app that stands still has a dozen such threads, each a connection kept open.
  */
-#define IO_ANNOUNCED_LOOK_NS 200000000ull
+static u64 io_announced_look_ns(void)
+{
+#if MG_ARCH_ARM64
+    /* The translated scheduler cannot enter guest code from Winsock's host callbacks. (Asked once: every wait of every
+     * ARM64 Megler comes here.) */
+    static volatile i32 translated = -1;
+    if (translated < 0) translated = !strcmp(mg_host_name(), "win32-x64-arm64-translated");
+    if (translated) return 8000000ull;
+#endif
+    {
+        const mg_gthread *t = mg_gthread_self();
+        if (t->io_spell && mg_time_monotonic_ns() - t->io_spell > 2000000000ull) return 1000000000ull;
+    }
+    return 200000000ull;
+}
 typedef struct io_waiter {
     struct io_waiter *prev, *next;     /* among g_waiters while it waits */
     mg_cond *cond;
-    const void *watch[IO_WATCH];       /* what it waits on: an object, or for either end of a pipe its buffer */
+    const void *watch[IO_WATCH];       /* what it waits on: an object, its ops' wake_key, or for either end of a pipe its buffer */
     int nwatch;
     bool all;                          /* more than IO_WATCH, or not said: woken by every change */
     bool announced;                    /* among them an object whose module announces its changes (mg_fd_notify) */
+    bool announced_any;                /* untargeted announcing wait (mg_fd_wait_locked): woken by any mg_fd_notify_key */
 } io_waiter;
 static io_waiter *g_waiters;           /* those waiting now */
 static io_waiter *g_looking;           /* the one whose look (wait_ready's check) is under way: ready_locked notes for it */
@@ -2093,6 +2375,10 @@ static const u8 g_signalfd_key = 0;
 static const void *wake_key(const gobj *o)
 {
     if (o->type == OBJ_SIGNAL) return &g_signalfd_key;
+    if (o->type == OBJ_EXT && o->ops && o->ops->wake_key) {
+        const void *k = o->ops->wake_key(o->ext);
+        if (k) return k;
+    }
     return o->pipe ? (const void *)o->pipe : (const void *)o;
 }
 static bool announces(const gobj *o) { return o->type == OBJ_EXT && o->ops && o->ops->announces; }
@@ -2129,6 +2415,22 @@ static void wake_announced(void)
         if (w->all || w->announced) mg_cond_signal(w->cond);
 }
 
+/* Wakes, with the lock held, only waiters watching `k` (or untargeted announcing waits); NULL falls back to wake_announced. */
+static void wake_for_key(const void *k)
+{
+    io_waiter *w;
+    int i;
+    if (!k) {
+        wake_announced();
+        return;
+    }
+    for (w = g_waiters; w; w = w->next) {
+        bool hit = w->all || w->announced_any;
+        for (i = 0; !hit && i < w->nwatch; i++) hit = w->watch[i] == k;
+        if (hit) mg_cond_signal(w->cond);
+    }
+}
+
 static void io_init(void)
 {
     gobj *o;
@@ -2155,7 +2457,7 @@ static int fd_alloc_locked(gobj *o, int at_least)
 {
     int fd;
     for (fd = at_least < 0 ? 0 : at_least; fd < MAX_FDS; fd++) {
-        if (!g_fds[fd]) {
+        if (!g_fds[fd] && !g_fork_fd_unavailable[fd]) {
             int scope = mg_ld_scope();
             g_fds[fd] = o;
             g_cloexec[fd] = 0;
@@ -2232,13 +2534,27 @@ static void fd_put(gobj *o)
     mg_lock_acquire(&g_io_lock);
     last = mg_atomic_add(&o->refs, -1) == 0;
     if (last && o->pipe) {
+        int slot = mg_proc_slot();
         p = o->pipe;
-        if (pipe_reads(o)) p->readers--;
-        if (pipe_writes(o)) p->writers--;
-        /* (A named pipe's bytes go with its last end, as Linux's: the next open finds it empty.) */
-        if (p->readers || p->writers) p = NULL;
+        pipe_lock(p);
+        if (pipe_reads(o)) {
+            p->readers--;
+            if (p->shared && slot >= 0 && slot < 64 && p->refs_r[slot]) p->refs_r[slot]--;
+        }
+        if (pipe_writes(o)) {
+            p->writers--;
+            if (p->shared && slot >= 0 && slot < 64 && p->refs_w[slot]) p->refs_w[slot]--;
+        }
+        /* (A named pipe's bytes go with its last end, as Linux's: the next open finds it empty. A shared pipe's memory is never
+           given back: another process may still look at it.) */
+        pipe_unlock(p);
+        if (p->readers || p->writers || p->shared) p = NULL;
         else if (p->node) fifo_node_drop(p->node);
         wake_for(o);
+    }
+    if (last && o->type == OBJ_EVENT && o->ev) {
+        int slot = mg_proc_slot();
+        if (slot >= 0 && slot < 64) o->ev->open[slot] = 0;
     }
     mg_lock_release(&g_io_lock);
     if (last) {
@@ -2296,6 +2612,13 @@ MG_HOSTCB void mg_fd_notify(void)
 {
     mg_lock_acquire(&g_io_lock);
     wake_announced();
+    mg_lock_release(&g_io_lock);
+}
+
+MG_HOSTCB void mg_fd_notify_key(const void *key)
+{
+    mg_lock_acquire(&g_io_lock);
+    wake_for_key(key);
     mg_lock_release(&g_io_lock);
 }
 
@@ -2500,6 +2823,14 @@ static int g_open(const char *path, int flags, int mode)
             return -1;
         }
         o->type = OBJ_DIRFD;
+    } else if (synthetic_dir(g, NULL)) {
+        /* A folder of what is made up: opened to be listed (getdents64) and for the paths in it (openat), never to be written. */
+        if (acc || (flags & G_O_CREAT)) {
+            obj_destroy(o);
+            mg_set_errno(GE_ISDIR);
+            return -1;
+        }
+        o->type = OBJ_DIRFD;
     } else if (is_synthetic(g)) {
         size_t n = 0;
         o->mem = (u8 *)synthetic(g, &n);
@@ -2657,6 +2988,7 @@ static void fd_made(int fd)
 static int g_close(int fd)
 {
     gobj *o;
+    bool unavailable;
     io_init();
     if (fd < 0 || fd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
@@ -2665,7 +2997,10 @@ static int g_close(int fd)
     mg_lock_acquire(&g_io_lock);
     o = g_fds[fd];
     g_fds[fd] = NULL;
+    unavailable = g_fork_fd_unavailable[fd] != 0;
+    g_fork_fd_unavailable[fd] = 0;
     mg_lock_release(&g_io_lock);
+    if (unavailable) return 0;
     if (!o) {
         if (mg_guest_tp_get() && mg_atomic_add(&g_fd_ebadf_said, 1) < 20) {
             int scope = mg_ld_scope();
@@ -2808,11 +3143,30 @@ static int io_wait_as(io_waiter *w, u64 ns)
     g_waiters = w;
     t->sig_wait_cond = w->cond;
     /* (A thread of a process that ends meanwhile goes back to none of its code: mg_gwait says how.) */
-    mg_atomic_xchg(&t->waiting, 1);
+    mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
     if (!mg_signals_ready(t)) {
+        /*
+         * A thread nothing has come for in a second gives the rest of its stack back while it goes on waiting (mg_thread_stack_rest). A
+         * wait longer than that is cut there, and ends as if woken, for its caller to look again: what changed meanwhile
+         * is seen by that look, as a condition's signal between two waits would not be.
+         */
+        const u64 now = mg_time_monotonic_ns();
+        mg_stack_rest rest;
+        bool rested = false;
+        u64 cut = 0;
+        if (!t->io_spell) t->io_spell = now;
+        if (mg_thread_stacks_rest_on()) {
+            const u64 been = now - t->io_spell;
+            if (been >= MG_STACK_REST_AFTER_NS) rested = (!ns || ns >= 100000000ull) && mg_thread_stack_rest(&rest);
+            else if (!ns || ns > MG_STACK_REST_AFTER_NS - been) cut = MG_STACK_REST_AFTER_NS - been;
+        }
         mg_thread_wait_say("the app's wait for descriptors (poll, epoll, a socket's read)");
-        if (ns) ok = mg_cond_wait_ns(w->cond, &g_io_lock, ns);
+        if (cut) ok = mg_cond_wait_ns(w->cond, &g_io_lock, cut);
+        else if (ns) ok = mg_cond_wait_ns(w->cond, &g_io_lock, ns);
         else mg_cond_wait(w->cond, &g_io_lock);
+        if (rested) mg_thread_stack_back(&rest);
+        if (ok) t->io_spell = 0;
+        else if (cut) ok = true;
     }
     mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_cond = NULL;
@@ -2836,6 +3190,7 @@ static int io_wait_for(const gobj *o, u64 ns)
     w.nwatch = 0;
     w.all = !o;
     w.announced = false;
+    w.announced_any = false;
     if (o) watch_note(&w, o);
     return io_wait_as(&w, ns);
 }
@@ -2845,20 +3200,171 @@ void mg_fd_lock(void)
     io_init();
     mg_lock_acquire(&g_io_lock);
 }
+
+/*
+ * The host's handles behind the descriptors handed down to a fork's child (on), or kept to this process (off): its open
+ * files and its shared memory's sections are the child's too, by the same handles, as Linux's fork gives the child the
+ * parent's open file descriptions. (On POSIX every descriptor is the child's anyway.) What else a descriptor is -- a pipe,
+ * an eventfd, a socket's object -- lives in the process's memory, and the child has a copy of it that the parent's does
+ * not share.
+ */
+void mg_fd_fork_inherit(bool on)
+{
+    int fd;
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    for (fd = 0; fd < MAX_FDS; fd++) {
+        gobj *o = g_fds[fd];
+        if (!o) continue;
+        if (o->file) mg_file_set_inherit(o->file, on);
+        if (o->section) mg_section_set_inherit(o->section, on);
+    }
+    mg_lock_release(&g_io_lock);
+}
+
+/* At an exec (bionic/mg_proc.c): the descriptors marked close-on-exec closed, the others kept, as the kernel does. */
+void mg_fd_close_cloexec(void)
+{
+    int fd;
+    io_init();
+    for (fd = 0; fd < MAX_FDS; fd++)
+        if (g_fds[fd] && g_cloexec[fd]) g_close(fd);
+}
+
+/* The distinct open descriptions of pipes the descriptors here name, `max` at most. With g_io_lock held. */
+static int pipe_descriptions(gobj **out, int max)
+{
+    int fd, i, n = 0;
+    for (fd = 0; fd < MAX_FDS && n < max; fd++) {
+        gobj *o = g_fds[fd];
+        if (!o || !o->pipe || (o->type != OBJ_PIPE_R && o->type != OBJ_PIPE_W)) continue;
+        for (i = 0; i < n && out[i] != o; i++) { }
+        if (i == n) out[n++] = o;
+    }
+    return n;
+}
+
+/*
+ * Before a fork, in the parent (bionic/mg_proc.c): the pipes open here made pipes the child shares, as Linux's fork gives
+ * the child the parent's open pipes -- what one writes the other reads, and a reader sees the end only when the writers of
+ * both have closed theirs. A pipe of this process's own moves into memory its copies are handed down (mg_shared_alloc),
+ * its bytes and its ends with it, and each end this process has open is counted once more, as the child's (`child`, its
+ * slot). The old pipe is not given back: a thread inside a call on it may still hold it.
+ */
+void mg_fd_fork_pipes(int child)
+{
+    gobj *seen[256];
+    int n, i, k, me = mg_proc_slot();
+    if (child < 0 || child >= 64 || me < 0 || me >= 64) return;
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    n = pipe_descriptions(seen, (int)MG_COUNT(seen));
+    for (i = 0; i < n; i++) {
+        pipe_buf *p = seen[i]->pipe, *np;
+        if (p->shared) continue;
+        np = (pipe_buf *)mg_shared_alloc(sizeof(pipe_buf));
+        if (!np) continue;
+        memcpy(np->data, p->data, PIPE_CAP);
+        np->head = p->head;
+        np->count = p->count;
+        np->readers = p->readers;
+        np->writers = p->writers;
+        np->writes = p->writes;
+        np->refs_r[me] = (u8)p->readers;
+        np->refs_w[me] = (u8)p->writers;
+        np->shared = 1;
+        for (k = 0; k < n; k++)
+            if (seen[k]->pipe == p) seen[k]->pipe = np;
+    }
+    for (i = 0; i < n; i++) {
+        pipe_buf *p = seen[i]->pipe;
+        if (!p->shared) continue;
+        pipe_lock(p);
+        if (seen[i]->type == OBJ_PIPE_R) {
+            p->readers++;
+            p->refs_r[child]++;
+        } else {
+            p->writers++;
+            p->refs_w[child]++;
+        }
+        pipe_unlock(p);
+    }
+    /* And each eventfd: its counter moved into memory the copies share (a parent and its child signal each other so). */
+    for (k = 0; k < MAX_FDS; k++) {
+        gobj *o = g_fds[k];
+        if (!o || o->type != OBJ_EVENT) continue;
+        if (!o->ev) {
+            o->ev = (event_cell *)mg_shared_alloc(sizeof(event_cell));
+            if (!o->ev) continue;
+            o->ev->counter = o->counter;
+            o->ev->writes = o->io_seq;
+        }
+        o->ev->open[me] = 1;
+        o->ev->open[child] = 1;
+    }
+    mg_lock_release(&g_io_lock);
+}
+
+/*
+ * The ends of shared pipes that process `slot` had open, taken off (bionic/mg_proc.c): it has ended -- by itself, closing
+ * nothing on its way out, or killed -- or its fork was not made. Of the pipes this process has open; again, nothing.
+ */
+void mg_fd_pipes_forget(int slot)
+{
+    gobj *seen[256];
+    int n, i;
+    if (slot < 0 || slot >= 64) return;
+    io_init();
+    mg_lock_acquire(&g_io_lock);
+    n = pipe_descriptions(seen, (int)MG_COUNT(seen));
+    for (i = 0; i < n; i++) {
+        pipe_buf *p = seen[i]->pipe;
+        if (!p->shared) continue;
+        pipe_lock(p);
+        p->readers -= p->refs_r[slot];
+        p->writers -= p->refs_w[slot];
+        p->refs_r[slot] = p->refs_w[slot] = 0;
+        pipe_unlock(p);
+        wake_for(seen[i]);
+    }
+    for (i = 0; i < MAX_FDS; i++)
+        if (g_fds[i] && g_fds[i]->type == OBJ_EVENT && g_fds[i]->ev) g_fds[i]->ev->open[slot] = 0;
+    mg_lock_release(&g_io_lock);
+}
+
+/* The locks of this file a fork's child must not find held (mg_proc.c). */
+int mg_libc_io_fork_locks(mg_lock **out, int max)
+{
+    int n = 0;
+    io_init();
+    if (n < max) out[n++] = &g_mount_lock;
+    if (n < max) out[n++] = &g_exec_lock;
+    if (n < max) out[n++] = &g_io_lock;
+    /* (A path the child opens may look for another app's parts or its APK under these.) */
+    if (n < max) out[n++] = &g_others_lock;
+    if (n < max) out[n++] = &g_apk_lock;
+    return n;
+}
 void mg_fd_unlock(void) { mg_lock_release(&g_io_lock); }
 void mg_fd_notify_locked(void) { wake_announced(); }
-/* A socket's call waits for a change of a socket (bionic/mg_net.c), which its module announces without saying which. */
-int mg_fd_wait_locked(u64 timeout_ns)
+void mg_fd_notify_key_locked(const void *key) { wake_for_key(key); }
+/* A socket's call waits for a change of `key` (bionic/mg_net.c, adb/mg_adbd.c), or of any socket when `key` is NULL. */
+int mg_fd_wait_for_locked(const void *key, u64 timeout_ns)
 {
     io_waiter w;
     w.nwatch = 0;
     w.all = false;
     w.announced = true;
-    if (!timeout_ns || timeout_ns > IO_ANNOUNCED_LOOK_NS) timeout_ns = IO_ANNOUNCED_LOOK_NS;
+    w.announced_any = !key;
+    if (key) w.watch[w.nwatch++] = key;
+    const u64 look = io_announced_look_ns();
+    if (!timeout_ns || timeout_ns > look) timeout_ns = look;
     return io_wait_as(&w, timeout_ns);
 }
+int mg_fd_wait_locked(u64 timeout_ns) { return mg_fd_wait_for_locked(NULL, timeout_ns); }
 
 static bool shm_copy(gobj *o, u64 at, void *buf, size_t n, bool write);
+static bool shm_grow(gobj *o, size_t size);
 static i32 ino_read(gobj *o, void *buf, u32 n);
 static i32 signalfd_read(gobj *o, void *buf, u32 n);
 
@@ -2913,23 +3419,29 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
         u32 got = 0;
         if (!pipe_reads(o)) break;     /* (a named pipe opened write-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
+        pipe_lock(p);
         while (!p->count) {
             if (!p->writers) {
+                pipe_unlock(p);
                 mg_lock_release(&g_io_lock);
                 return 0;
             }
             if (o->flags & G_O_NONBLOCK) {
+                pipe_unlock(p);
                 mg_lock_release(&g_io_lock);
                 mg_set_errno(GE_AGAIN);
                 return -1;
             }
-            io_wait_for(o, 0);
+            pipe_unlock(p);
+            io_wait_for(o, PIPE_WAIT_NS(p));
+            pipe_lock(p);
         }
         while (got < n && p->count) {
             ((u8 *)buf)[got++] = p->data[p->head];
             p->head = (p->head + 1) % PIPE_CAP;
             p->count--;
         }
+        pipe_unlock(p);
         wake_for(o);
         mg_lock_release(&g_io_lock);
         return (i32)got;
@@ -2941,6 +3453,29 @@ static i32 obj_read(gobj *o, void *buf, u32 n, bool positioned, u64 offset)
             return -1;
         }
         mg_lock_acquire(&g_io_lock);
+        if (o->ev) {
+            /* Shared since a fork: taken under its own lock, and waited for by looking again every 2 ms. */
+            for (;;) {
+                event_lock(o->ev);
+                v = o->ev->counter;
+                if (v) {
+                    v = o->semaphore ? 1 : v;
+                    o->ev->counter -= v;
+                }
+                event_unlock(o->ev);
+                if (v) break;
+                if (o->flags & G_O_NONBLOCK) {
+                    mg_lock_release(&g_io_lock);
+                    mg_set_errno(GE_AGAIN);
+                    return -1;
+                }
+                io_wait_for(o, changed_elsewhere(o) ? 2000000ull : 0);
+            }
+            wake_for(o);
+            mg_lock_release(&g_io_lock);
+            memcpy(buf, &v, 8);
+            return 8;
+        }
         while (!o->counter) {
             if (o->flags & G_O_NONBLOCK) {
                 mg_lock_release(&g_io_lock);
@@ -3006,12 +3541,24 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
     i64 r;
     switch (o->type) {
     case OBJ_MEM: {
-        /* Shared memory only, and inside its size: it grows by ftruncate, as memfd's does, not by writing past its end. */
+        /* Shared memory only: a memfd, a file, is as long as what is written to it, as its seals let it be; a region stays its size. */
         u64 at = positioned ? offset : o->pos;
         u32 left;
         if (!o->shm) {
             mg_set_errno(GE_BADF);
             return -1;
+        }
+        if (o->shm_file && n) {
+            const bool grows = at + n > o->mem_size;
+            if ((o->shm_seals & (G_SEAL_WRITE | G_SEAL_FUTURE_WRITE)) || (grows && (o->shm_seals & G_SEAL_GROW))) {
+                mg_set_errno(GE_PERM);
+                return -1;
+            }
+            if (grows && at + n > 0x40000000u) {
+                mg_set_errno(GE_FBIG);
+                return -1;
+            }
+            if (grows && !shm_grow(o, (size_t)(at + n))) return -1;
         }
         left = at < o->mem_size ? (u32)(o->mem_size - at) : 0;
         if (n > left) n = left;
@@ -3019,6 +3566,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
             mg_set_errno(GE_NOMEM);
             return -1;
         }
+        if (n) o->shm_written = true;
         if (!positioned) o->pos += n;
         return (i32)n;
     }
@@ -3069,27 +3617,33 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         u32 put = 0;
         if (!pipe_writes(o)) break;    /* (a named pipe opened read-only: EBADF) */
         mg_lock_acquire(&g_io_lock);
+        pipe_lock(p);
         while (put < n) {
             if (!p->readers) {
+                pipe_unlock(p);
                 mg_lock_release(&g_io_lock);
                 mg_set_errno(GE_PIPE);
                 return put ? (i32)put : -1;
             }
             if (p->count == PIPE_CAP) {
                 if (o->flags & G_O_NONBLOCK) {
+                    pipe_unlock(p);
                     mg_lock_release(&g_io_lock);
                     if (put) return (i32)put;
                     mg_set_errno(GE_AGAIN);
                     return -1;
                 }
+                pipe_unlock(p);
                 wake_for(o);
-                io_wait_for(o, 0);
+                io_wait_for(o, PIPE_WAIT_NS(p));
+                pipe_lock(p);
                 continue;
             }
             p->data[(p->head + p->count) % PIPE_CAP] = ((const u8 *)buf)[put++];
             p->count++;
         }
         if (put) p->writes++;
+        pipe_unlock(p);
         wake_for(o);
         mg_lock_release(&g_io_lock);
         return (i32)put;
@@ -3102,7 +3656,14 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
         }
         memcpy(&v, buf, 8);
         mg_lock_acquire(&g_io_lock);
-        o->counter += v;
+        if (o->ev) {
+            event_lock(o->ev);
+            o->ev->counter += v;
+            o->ev->writes++;
+            event_unlock(o->ev);
+        } else {
+            o->counter += v;
+        }
         o->io_seq++;
         wake_for(o);
         mg_lock_release(&g_io_lock);
@@ -3125,7 +3686,7 @@ static i32 obj_write(gobj *o, const void *buf, u32 n, bool positioned, u64 offse
 #define WITH_FD(fd, o, fail)        \
     gobj *o = fd_get(fd);           \
     if (!o) {                       \
-        mg_set_errno(GE_BADF);      \
+        mg_set_errno(fd_lookup_error(fd)); \
         return fail;                \
     }
 
@@ -3453,10 +4014,38 @@ static bool section_copy(mg_section *s, u64 at, void *buf, size_t n, bool write)
     return true;
 }
 
+/*
+ * The section of shared memory, made now where it is not yet (see the struct), for its size so far: false, errno ENOMEM,
+ * where it cannot be. Two threads making it at once keep the first one's.
+ */
+static bool shm_section(gobj *o)
+{
+    mg_section *s;
+    size_t capacity = MG_ALIGN_UP(o->mem_size, MG_PAGE);
+    if (o->section) return true;
+    if (!capacity || !(s = mg_section_create(capacity))) {
+        mg_set_errno(GE_NOMEM);
+        return false;
+    }
+    if (mg_atomic_cas_ptr((void *volatile *)(void *)&o->section, NULL, s) != NULL) {
+        mg_section_close(s);
+        return true;
+    }
+    o->capacity = capacity;
+    return true;
+}
+
 /* Shared memory's bytes for read and write (see the struct). */
 static bool shm_copy(gobj *o, u64 at, void *buf, size_t n, bool write)
 {
-    return !n || (o->section && section_copy(o->section, at, buf, n, write));
+    if (!n) return true;
+    /* (No section yet: all of it is zero -- read as zero, zeroed already; written, the section made first.) */
+    if (!o->section && !write) {
+        memset(buf, 0, n);
+        return true;
+    }
+    if (!o->section && !buf) return true;
+    return shm_section(o) && section_copy(o->section, at, buf, n, write);
 }
 
 /*
@@ -3480,6 +4069,11 @@ static bool shm_resize(gobj *o, size_t size)
     }
     if (!size) {
         o->mem_size = 0;
+        return true;
+    }
+    /* (No section yet and nothing written: a new size alone, all of it zero still. The section is made when needed.) */
+    if (!o->section && !o->shm_written) {
+        o->mem_size = size;
         return true;
     }
     s = mg_section_create(capacity);
@@ -3509,6 +4103,37 @@ static bool shm_resize(gobj *o, size_t size)
 }
 
 /*
+ * A memfd made longer by a write that goes past its end. The section it needs is made with room for the writes that follow --
+ * as much again, 64 KB at least and 4 MB at most -- so that a file written a buffer at a time is not copied whole at each.
+ */
+static bool shm_grow(gobj *o, size_t size)
+{
+    const size_t more = size < (64u << 10) ? 64u << 10 : size > (4u << 20) ? 4u << 20 : size;
+    const size_t was = o->mem_size;
+    if ((!o->section || size > o->capacity) && shm_resize(o, size + more)) {
+        if (shm_section(o)) {
+            o->mem_size = size;
+            return true;
+        }
+        o->mem_size = was;
+    }
+    return shm_resize(o, size);
+}
+
+/*
+ * The bytes of a regular file of `st` that a view of [offset, offset + len) maps: `len`, or what the file has from `offset`
+ * where `len` goes past its end within its last page, the view holding that page whole, zero past the end, as Linux's
+ * mapping does. ART's MemMap asks for whole pages, and a file ends where it ends: dex2oat's class loader context maps
+ * megler-framework.dex (7.7 MB) so, and it was a copy for that alone (Spotify's compile under qemu, 0.1.0.953). 0 where the
+ * range goes further.
+ */
+static size_t view_bytes(const mg_stat *st, u64 offset, size_t len)
+{
+    if (offset >= st->size || offset + len > MG_ALIGN_UP(st->size, (u64)MG_PAGE)) return 0;
+    return offset + len > st->size ? (size_t)(st->size - offset) : len;
+}
+
+/*
  * A view of a descriptor's shared memory for mmap(MAP_SHARED) (bionic/mg_libc_mem.c): the same pages as every other
  * mapping of it, writable when the region still allows writing. NULL, with errno, when the descriptor is no shared memory
  * (ENODEV: the caller makes a private copy as before) or the range is past its end.
@@ -3517,11 +4142,45 @@ void *mg_fd_file_map(int fd, u64 offset, size_t len, void **base, size_t *mapped
 {
     void *p = NULL;
     mg_stat st;
+    size_t n = 0;
     WITH_FD(fd, o, NULL)
-    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 0 || !mg_file_stat(o->file, &st) || offset + len > st.size) {
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 0 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
         mg_set_errno(GE_NODEV);
     } else {
-        p = mg_file_map(o->file, offset, len, base, mapped);
+        p = mg_file_map(o->file, offset, n, base, mapped);
+        if (!p) mg_set_errno(GE_NODEV);
+    }
+    fd_put(o);
+    return p;
+}
+
+void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *mapped)
+{
+    void *p = NULL;
+    mg_stat st;
+    size_t n = 0;
+    WITH_FD(fd, o, NULL)
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) == 1 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
+        mg_set_errno(GE_NODEV);
+    } else {
+        p = mg_file_map_cow(o->file, offset, n, base, mapped);
+        if (!p) mg_set_errno(GE_NODEV);
+    }
+    fd_put(o);
+    return p;
+}
+
+/* (To the file's end where the length goes past it within its last page, view_bytes: the DEX dex2oat copied into the vdex.) */
+void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped)
+{
+    void *p = NULL;
+    mg_stat st;
+    size_t n = 0;
+    WITH_FD(fd, o, NULL)
+    if (o->type != OBJ_FILE || (o->flags & G_O_ACCMODE) != 2 || !mg_file_stat(o->file, &st) || !(n = view_bytes(&st, offset, len))) {
+        mg_set_errno(GE_NODEV);
+    } else {
+        p = mg_file_map_shared(o->file, offset, n, base, mapped);
         if (!p) mg_set_errno(GE_NODEV);
     }
     fd_put(o);
@@ -3552,13 +4211,16 @@ void *mg_fd_shm_map(int fd, u64 offset, size_t len, bool code, bool *writable, v
     WITH_FD(fd, o, NULL)
     if (o->type != OBJ_MEM || !o->shm) {
         mg_set_errno(GE_NODEV);
-    } else if (!o->section || offset + len > MG_ALIGN_UP(o->mem_size, MG_PAGE) || (offset & (MG_PAGE - 1))) {
+    } else if (!o->mem_size || offset + len > MG_ALIGN_UP(o->mem_size, MG_PAGE) || (offset & (MG_PAGE - 1))) {
         mg_set_errno(GE_INVAL);
+    } else if (!shm_section(o)) {
+        /* (errno ENOMEM: the section could not be made.) */
     } else {
         *writable = (o->shm_prot & 2) != 0;
         p = code ? mg_section_map_code(o->section, offset, MG_ALIGN_UP(len, MG_PAGE), base) : NULL;
         if (p) *writable = false;
         else p = mg_section_map(o->section, offset, MG_ALIGN_UP(len, MG_PAGE), *writable, base);
+        if (p && *writable) o->shm_written = true;
         if (!p) mg_set_errno(GE_NOMEM);
         else *mapped = MG_ALIGN_UP(len, MG_PAGE) + (size_t)((u8 *)p - (u8 *)*base);
     }
@@ -3573,6 +4235,7 @@ static int g_ftruncate64(int fd, i64 size)
     if (o->type == OBJ_MEM && o->shm) {
         /* Shared memory: a new size, the bytes past the old end zero. */
         if (size < 0 || size > 0x40000000) mg_set_errno(GE_INVAL);
+        else if ((o->shm_seals & ((u64)size < o->mem_size ? G_SEAL_SHRINK : (u64)size > o->mem_size ? G_SEAL_GROW : 0)) != 0) mg_set_errno(GE_PERM);
         else if (shm_resize(o, (size_t)size)) r = 0;
         fd_put(o);
         return r;
@@ -3941,6 +4604,7 @@ static int g_stat_path_do(const char *path, g_stat *out)
     mg_stat st;
     int err = 0, mf;
     size_t n = 0;
+    unsigned made;
     char *text;
     if (!path || !*path) {
         mg_set_errno(GE_NOENT);
@@ -3962,6 +4626,12 @@ static int g_stat_path_do(const char *path, g_stat *out)
         }
         mg_set_errno(mf == 2 ? GE_PERM : GE_NOENT);
         return -1;
+    }
+    /* The other folders of what is made up. */
+    if ((made = synthetic_dir(g, NULL)) != 0) {
+        fill_special(out, G_S_IFDIR | made, 0, g);
+        free(g);
+        return 0;
     }
     if (!strncmp(g, "/dev/", 5) && (!strcmp(g, "/dev/null") || !strcmp(g, "/dev/zero") || !strcmp(g, "/dev/urandom") || !strcmp(g, "/dev/random"))) {
         fill_special(out, G_S_IFCHR | 0666, 0, g);
@@ -4047,6 +4717,11 @@ static int g_lstat_path(const char *path, g_stat *out)
         fill_special(out, G_S_IFLNK | 0777, 0, "/proc/self/exe");
         return 0;
     }
+    /* /proc/self and /proc/thread-self themselves: links to the process's folder by its number, and the thread's in it. */
+    if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self"))) {
+        fill_special(out, G_S_IFLNK | 0777, 0, path);
+        return 0;
+    }
     if (fd >= 0) {
         /* (a descriptor's link, of a descriptor that is open: Linux's are lrwx------, 64 bytes) */
         gobj *o = fd_get(fd);
@@ -4076,6 +4751,7 @@ static int g_lstat_path(const char *path, g_stat *out)
 static int g_fstat(int fd, g_stat *out)
 {
     mg_stat st;
+    unsigned made;
     int r = 0;
     WITH_FD(fd, o, -1)
     switch (o->type) {
@@ -4091,7 +4767,10 @@ static int g_fstat(int fd, g_stat *out)
         if (o->shm) fill_ashmem(out, o->mem_size, o->path);
         else fill_special(out, G_S_IFREG | (o->path ? synthetic_mode(o->path) : 0444), o->mem_size, o->path);
         break;
-    case OBJ_DIRFD: fill_special(out, G_S_IFDIR | (map_files_what(o->path, NULL) == 1 ? 0500 : 0771), 4096, o->path); break;
+    case OBJ_DIRFD:
+        made = synthetic_dir(o->path, NULL);
+        fill_special(out, G_S_IFDIR | (made ? made : 0771), made ? 0 : 4096, o->path);
+        break;
     case OBJ_PIPE_R: case OBJ_PIPE_W: fill_special(out, G_S_IFIFO | 0600, 0, "pipe"); break;
     case OBJ_FIFO:
         /* (A named pipe's: its node's inode number, as stat of the name says it while the name is there.) */
@@ -4155,7 +4834,7 @@ static int access_of(const char *path, int mode, int r, const g_stat *st)
            is not, so the mode bits alone would call them writable; fs_write_denied is what keeps access(W_OK) in step with
            open and the rest -- EROFS for /system, EACCES for the APK. */
         int denied = fs_write_denied(g);
-        bool no = denied || in_read_only(g) || (st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0222u));
+        bool no = denied || in_read_only(g) || synthetic_dir(g, NULL) || (st && (st->st_mode & 0170000u) != G_S_IFDIR && !(st->st_mode & 0222u));
         free(g);
         if (no) {
             mg_set_errno(denied ? denied : GE_ACCES);
@@ -4564,6 +5243,18 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
         memcpy(buf, exe, len);
         return (gssize)len;
     }
+    /* /proc/self: the process's number, as getpid says it; /proc/thread-self: the thread's folder in the process's. */
+    if (path && (!strcmp(path, "/proc/self") || !strcmp(path, "/proc/thread-self"))) {
+        const i32 pid = process_of_scope(mg_bionic_code_process());
+        char to[48];
+        size_t len;
+        if (path[6] == 's') snprintf(to, sizeof(to), "%d", (int)pid);
+        else snprintf(to, sizeof(to), "%d/task/%d", (int)pid, (int)mg_gthread_told_tid(mg_gthread_self()));
+        len = strlen(to);
+        if (len > n) len = n;
+        memcpy(buf, to, len);
+        return (gssize)len;
+    }
     /* A mapping's link in /proc/self/map_files: the file mapped there. */
     if ((mapped = map_files_readlink(path, buf, n)) != -2) return mapped;
     mg_set_errno(GE_INVAL);
@@ -4936,6 +5627,7 @@ static void map_files_dir_add(const char *name, void *user)
 static g_dir *g_opendir_listed(const char *path)
 {
     char *g, *h;
+    const char *names;
     g_dir *d;
     int err = 0, k;
     size_t glen, i;
@@ -5016,12 +5708,11 @@ static g_dir *g_opendir_listed(const char *path)
     if (!strcmp(g, "/proc")) {
         static const char *const files[] = { "cpuinfo", "meminfo", "stat", "version" };
         char name[16];
-        int scope = mg_ld_scope(), pid = scope ? mg_bionic_process_pid(scope) : 0;
         d = (g_dir *)mg_alloc(sizeof(*d));
         d->fd = -1;
         dir_add(".", true, d);
         dir_add("..", true, d);
-        snprintf(name, sizeof(name), "%d", pid ? pid : 4242);
+        snprintf(name, sizeof(name), "%d", (int)process_of_scope(mg_bionic_code_process()));
         dir_add(name, true, d);
         dir_add("self", false, d);
         d->types[d->count - 1] = 10;            /* DT_LNK, as Linux lists its links */
@@ -5029,6 +5720,24 @@ static g_dir *g_opendir_listed(const char *path)
         d->types[d->count - 1] = 10;
         dir_add("sys", true, d);
         for (k = 0; k < (int)MG_COUNT(files); k++) dir_add(files[k], false, d);
+        free(g);
+        return d;
+    }
+    /* The other folders of what is made up, by their names (k_made_dirs). */
+    if (synthetic_dir(g, &names) && names) {
+        d = (g_dir *)mg_alloc(sizeof(*d));
+        d->fd = -1;
+        dir_add(".", true, d);
+        dir_add("..", true, d);
+        while (*names) {
+            char name[24];
+            size_t len = strcspn(names, " ");
+            const char mark = names[len - 1];
+            snprintf(name, sizeof(name), "%.*s", (int)(mark == '/' || mark == '@' ? len - 1 : len), names);
+            dir_add(name, mark == '/', d);
+            if (mark == '@') d->types[d->count - 1] = 10;            /* DT_LNK */
+            names += names[len] ? len + 1 : len;
+        }
         free(g);
         return d;
     }
@@ -5114,7 +5823,7 @@ static g_dir *g_opendir_listed(const char *path)
     /* What is mounted below it is in it, whether or not the host's folder has an entry of that name. */
     glen = strlen(g);
     any_case = !strncmp(g, EXTERNAL, EXTERNAL_LEN) && (!g[EXTERNAL_LEN] || g[EXTERNAL_LEN] == '/');
-    if (apps_part_of(g)) others_mount();
+    if (apps_part_of(g) == 1) others_mount();
     for (k = 0; k < g_nmounts; k++) {
         const mount *m = MOUNT_AT(k);
         if (m->glen <= glen || (glen > 1 && m->guest[glen] != '/') || !mount_same(m, g, glen)) continue;
@@ -5694,7 +6403,7 @@ int mg_fd_shm_create(const char *name, u64 size)
     o->refs = 1;
     o->shm = true;
     o->shm_prot = 7;                                 /* PROT_READ | PROT_WRITE | PROT_EXEC */
-    /* (Its pages are a section's, made for its size: shm_resize. An app asking for too much is told so.) */
+    /* (Its pages are a section's, made for its size once they are needed: shm_resize, shm_section.) */
     if (!shm_resize(o, (size_t)size)) {
         free(o);
         return -1;
@@ -5729,6 +6438,30 @@ int mg_fd_shm_prot(int fd)
     return r;
 }
 
+bool mg_fd_shm_zero(int fd)
+{
+    gobj *o = fd_get(fd);
+    bool r = o && o->type == OBJ_MEM && o->shm && !o->shm_written;
+    if (o) fd_put(o);
+    return r;
+}
+
+bool mg_fd_shm_named(int fd, const char *name)
+{
+    gobj *o = fd_get(fd);
+    bool r = o && o->type == OBJ_MEM && o->shm && o->path && !strncmp(o->path, "/dev/ashmem/", 12) && !strcmp(o->path + 12, name);
+    if (o) fd_put(o);
+    return r;
+}
+
+char *mg_fd_shm_name(int fd)
+{
+    gobj *o = fd_get(fd);
+    char *name = o && o->type == OBJ_MEM && o->shm && o->path && !strncmp(o->path, "/dev/ashmem/", 12) && o->path[12] ? mg_strdup(o->path + 12) : NULL;
+    if (o) fd_put(o);
+    return name;
+}
+
 i64 mg_fd_shm_size(int fd)
 {
     gobj *o = fd_get(fd);
@@ -5756,6 +6489,14 @@ static int g_memfd_create(const char *name, unsigned flags)
         return -1;
     }
     fd = mg_fd_shm_create(name, 0);
+    if (fd >= 0) {
+        gobj *o = fd_get(fd);
+        if (o) {
+            o->shm_file = true;
+            if (!(flags & (0x2u | 0x8u))) o->shm_seals = G_SEAL_SEAL;       /* MFD_ALLOW_SEALING, MFD_NOEXEC_SEAL: seals may be added */
+            fd_put(o);
+        }
+    }
     if (fd >= 0 && (flags & 1)) g_cloexec[fd] = 1;   /* MFD_CLOEXEC */
     return fd;
 }
@@ -6424,6 +7165,7 @@ static int g_dup3(int fd, int nfd, int flags)
     mg_lock_acquire(&g_io_lock);
     old = g_fds[nfd];
     g_fds[nfd] = o;
+    g_fork_fd_unavailable[nfd] = 0;
     g_cloexec[nfd] = (flags & G_O_CLOEXEC) != 0;
     {
         int scope = mg_ld_scope();
@@ -6494,9 +7236,12 @@ static int g_fcntl(int fd, int cmd, uintptr_t parg)
         if (o->type != OBJ_MEM || !o->shm) {
             mg_set_errno(GE_INVAL);
             r = -1;
+        } else if (cmd == 1033 && (o->shm_seals & G_SEAL_SEAL)) {
+            mg_set_errno(GE_PERM);
+            r = -1;
         } else if (cmd == 1033) {
             o->shm_seals |= arg & 0x1F;
-            if (arg & (0x08 | 0x10)) o->shm_prot &= ~2;  /* F_SEAL_WRITE, F_SEAL_FUTURE_WRITE */
+            if (arg & (G_SEAL_WRITE | G_SEAL_FUTURE_WRITE)) o->shm_prot &= ~2;
         } else {
             r = o->shm_seals;
         }
@@ -6659,7 +7404,7 @@ static int ready_locked(gobj *o, int events)
         }
         break;
     case OBJ_EVENT:
-        if (o->counter) r |= G_POLLIN;
+        if (o->ev ? o->ev->counter : o->counter) r |= G_POLLIN;
         r |= G_POLLOUT;
         break;
     case OBJ_TIMER:
@@ -6709,21 +7454,24 @@ static int ready_locked(gobj *o, int events)
  * `interruptible`: a signal handled meanwhile ends the wait with EINTR, as
  * poll, select and epoll_wait do on Linux whatever the handler asked for.
  * The layer's own callers (the looper) go on waiting instead. `mask`: the
- * signal mask while waiting (ppoll, pselect, epoll_pwait), a sigset_t: an
- * unsigned long, whose signals 1 to 32 are what is kept of it here.
+ * signal mask while waiting (ppoll, pselect, epoll_pwait), of 64 signals. One
+ * that was held back and that it lets through ends the wait where nothing is
+ * ready, as Linux has it: the mask's change and the wait are one step.
  */
 typedef int (*ready_check)(void *ctx, bool *looks_itself);
 
-static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interruptible, const gulong *mask)
+static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interruptible, const u64 *mask)
 {
     u64 deadline = timeout_ms > 0 ? mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull : 0;
     mg_gthread *t = mask ? mg_gthread_self() : NULL;
-    u32 saved = 0;
+    u32 saved = 0, saved_rt = 0;
     int result;
     io_init();
     if (t) {
         saved = t->sig_blocked;
-        t->sig_blocked = (u32)*mask;
+        saved_rt = t->sig_blocked_rt;
+        t->sig_blocked = (u32)(*mask & ~(1ull << 8 | 1ull << 18));             /* (SIGKILL and SIGSTOP are never held back.) */
+        t->sig_blocked_rt = (u32)(*mask >> 32);
     }
     mg_lock_acquire(&g_io_lock);
     for (;;) {
@@ -6734,7 +7482,7 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
         g_timer_wake = 0;
         /* What the look looks at is what the wait is for (who waits for what, above). */
         me.nwatch = 0;
-        me.all = me.announced = false;
+        me.all = me.announced = me.announced_any = false;
         g_looking = &me;
         hits = check(ctx, &looks_itself);
         g_looking = NULL;
@@ -6757,8 +7505,19 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
             if (!left || until < left) left = until;
         }
         if (looks_itself && (!left || left > 5000000ull)) left = 5000000ull;
-        if (me.announced && (!left || left > IO_ANNOUNCED_LOOK_NS)) left = IO_ANNOUNCED_LOOK_NS;
-        w = io_wait_as(&me, left);
+        if (me.announced) {
+            const u64 look = io_announced_look_ns();
+            if (!left || left > look) left = look;
+        }
+        if (t && mg_signals_shared_open(t)) {
+            const i32 handled = t->sig_handled;
+            mg_lock_release(&g_io_lock);
+            mg_signals_check();
+            mg_lock_acquire(&g_io_lock);
+            w = t->sig_handled != handled ? MG_FD_HANDLER_RAN : MG_FD_WOKEN;
+        } else {
+            w = io_wait_as(&me, left);
+        }
         if (interruptible && w >= MG_FD_HANDLER_RAN) {
             result = -1;
             break;
@@ -6767,6 +7526,7 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
     mg_lock_release(&g_io_lock);
     if (t) {
         t->sig_blocked = saved;
+        t->sig_blocked_rt = saved_rt;
         if (mg_signals_ready(t)) mg_signals_check();
     }
     if (result < 0) mg_set_errno(GE_INTR);
@@ -6791,7 +7551,7 @@ static int poll_check(void *ctx, bool *looks_itself)
             p->revents = G_POLLNVAL;
         } else {
             p->revents = (i16)ready_locked(o, (u16)p->events);
-            if (o->type == OBJ_EXT && !o->ops->announces) *looks_itself = true;
+            if ((o->type == OBJ_EXT && !o->ops->announces) || changed_elsewhere(o)) *looks_itself = true;
         }
         if (p->revents) hits++;
     }
@@ -6825,7 +7585,17 @@ static int timeout_of(gtime sec, glong frac, i64 per_ms)
     return ms > 0x7FFFFFFF ? 0x7FFFFFFF : (int)ms;
 }
 
-static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const gulong *mask)
+/*
+ * The ones that take a mask, by its 64 signals (Android's ppoll64, pselect64 and epoll_pwait64, and the calls by number), and by a sigset_t: an unsigned long, whose
+ * real-time signals on 32-bit Android are let through, as bionic makes the kernel's set of it.
+ */
+static const u64 *mask_wide(const gulong *mask, u64 *wide)
+{
+    if (!mask) return NULL;
+    *wide = *mask;
+    return wide;
+}
+static int g_ppoll64(mg_pollfd *fds, unsigned count, const g_timespec *ts, const u64 *mask)
 {
     poll_ctx c;
     int ms = ts ? timeout_of(ts->tv_sec, ts->tv_nsec, 1000000) : -1;
@@ -6837,13 +7607,18 @@ static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const g
     c.count = (int)count;
     return wait_ready(poll_check, &c, ms, true, mask);
 }
+static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const gulong *mask)
+{
+    u64 wide;
+    return g_ppoll64(fds, count, ts, mask_wide(mask, &wide));
+}
 
 /*
  * select: bionic's fd_set is 1024 bits in longs, and on a little-endian processor descriptor n is bit n % 32 of the
  * 32-bit word n / 32 whatever a long's width, which is how they are read here; what is cleared of them is whole longs,
  * as Linux clears them. Readable, writable and exceptional are what Linux makes of poll's bits.
  */
-static int select_wait(int nfds, u32 *rd, u32 *wr, u32 *ex, int timeout_ms, const gulong *mask)
+static int select_wait(int nfds, u32 *rd, u32 *wr, u32 *ex, int timeout_ms, const u64 *mask)
 {
     mg_pollfd *p;
     poll_ctx c;
@@ -6907,9 +7682,14 @@ static int g_select(int nfds, u32 *rd, u32 *wr, u32 *ex, g_timeval *tv)
     return r;
 }
 
-static int g_pselect(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const gulong *mask)
+static int g_pselect64(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const u64 *mask)
 {
     return select_wait(nfds, rd, wr, ex, ts ? timeout_of(ts->tv_sec, ts->tv_nsec, 1000000) : -1, mask);
+}
+static int g_pselect(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const gulong *mask)
+{
+    u64 wide;
+    return g_pselect64(nfds, rd, wr, ex, ts, mask_wide(mask, &wide));
 }
 
 /*
@@ -7023,8 +7803,10 @@ typedef struct epoll_ctx {
 static i32 edge_seq(const gobj *o)
 {
     if (pipe_reads(o)) return o->pipe->writes;
+    if (o->type == OBJ_EVENT && o->ev) return o->ev->writes;
     return o->io_seq;
 }
+
 
 static int epoll_check(void *ctx, bool *looks_itself)
 {
@@ -7045,7 +7827,7 @@ static int epoll_check(void *ctx, bool *looks_itself)
         gobj *o = g_fds[it->fd];
         int now, fresh;
         if (it->disarmed) continue;
-        if (o->type == OBJ_EXT && !o->ops->announces) *looks_itself = true;
+        if ((o->type == OBJ_EXT && !o->ops->announces) || changed_elsewhere(o)) *looks_itself = true;
         now = ready_locked(o, (int)(it->events & G_EPOLL_EVENTS));
         /* Read or written since its report: it may have been emptied and filled again between two looks, a new edge on
            Linux. Reported again -- an edge-triggered app takes one report too many, never one too few. */
@@ -7064,7 +7846,7 @@ static int epoll_check(void *ctx, bool *looks_itself)
     return got;
 }
 
-static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, const gulong *mask)
+static int g_epoll_pwait64(int epfd, g_epoll_event *out, int max, int timeout_ms, const u64 *mask)
 {
     epoll_ctx c;
     int got;
@@ -7082,7 +7864,12 @@ static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, 
     return got;
 }
 
-static int g_epoll_wait(int epfd, g_epoll_event *out, int max, int timeout_ms) { return g_epoll_pwait(epfd, out, max, timeout_ms, NULL); }
+static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, const gulong *mask)
+{
+    u64 wide;
+    return g_epoll_pwait64(epfd, out, max, timeout_ms, mask_wide(mask, &wide));
+}
+static int g_epoll_wait(int epfd, g_epoll_event *out, int max, int timeout_ms) { return g_epoll_pwait64(epfd, out, max, timeout_ms, NULL); }
 
 /*
  * eventfd and eventfd2: flags other than EFD_SEMAPHORE, EFD_NONBLOCK and EFD_CLOEXEC are refused with EINVAL, as Linux
@@ -7397,7 +8184,7 @@ const mg_sym mg_tab_io[] = {
     IO("read", g_read), IO("write", g_write), IO("__read_chk", g_read), IO("__write_chk", g_write),
     IO("pread", g_pread), IO("pread64", g_pread64), IO("pwrite", g_pwrite), IO("pwrite64", g_pwrite64),
     IO("__pread_chk", g_pread_chk), IO("__pread64_chk", g_pread64_chk), IO("__umask_chk", g_umask_chk),
-    IO("__pwrite64_chk", g_pwrite64_chk), IO("__pwrite_chk", g_pwrite_chk), IO("__readlink_chk", g_readlink_chk),
+    IO("__pwrite64_chk", g_pwrite64_chk), IO("__pwrite_chk", g_pwrite_chk), IO("__readlink_chk", g_readlink_chk), IO("__readlinkat_chk", g_readlinkat_said), IO("__getcwd_chk", g_getcwd),
     IO("sendfile", g_sendfile), IO("sendfile64", g_sendfile64), IO("posix_fallocate64", g_posix_fallocate64), IO("splice", g_io_nosys),
     IO("mkfifo", g_mkfifo), IO("mkfifoat", g_mkfifoat), IO("mknod", g_mknod), IO("mknodat", g_mknodat),
     IO("pathconf", g_pathconf), IO("fpathconf", g_fpathconf),
@@ -7441,8 +8228,8 @@ const mg_sym mg_tab_io[] = {
     IO("eventfd_read", g_eventfd_read), IO("eventfd_write", g_eventfd_write), IO("fchmodat", g_fchmodat),
     IO("timerfd_create", g_timerfd_create), IO("timerfd_settime", g_timerfd_settime), IO("timerfd_gettime", g_timerfd_gettime), IO("dup", g_dup), IO("dup2", g_dup2), IO("dup3", g_dup3),
     IO("fcntl", g_fcntl), IO("__fcntl64", g_fcntl), IO("ioctl", g_ioctl), IO("isatty", g_isatty),
-    IO("poll", g_poll), IO("__poll_chk", g_poll), IO("ppoll", g_ppoll), IO("__ppoll_chk", g_ppoll), IO("select", g_select),
-    IO("pselect", g_pselect), IO("epoll_create", g_epoll_create), IO("epoll_create1", g_epoll_create1), IO("epoll_ctl", g_epoll_ctl),
-    IO("epoll_wait", g_epoll_wait), IO("epoll_pwait", g_epoll_pwait),
+    IO("poll", g_poll), IO("__poll_chk", g_poll), IO("ppoll", g_ppoll), IO("__ppoll_chk", g_ppoll), IO("ppoll64", g_ppoll64), IO("__ppoll64_chk", g_ppoll64), IO("select", g_select),
+    IO("pselect", g_pselect), IO("pselect64", g_pselect64), IO("epoll_create", g_epoll_create), IO("epoll_create1", g_epoll_create1), IO("epoll_ctl", g_epoll_ctl),
+    IO("epoll_wait", g_epoll_wait), IO("epoll_pwait", g_epoll_pwait), IO("epoll_pwait64", g_epoll_pwait64),
     MG_END
 };

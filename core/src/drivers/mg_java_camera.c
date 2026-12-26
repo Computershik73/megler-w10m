@@ -24,6 +24,7 @@
 
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
+#include "../run/mg_run.h"
 #include "mg_java_gfx.h"
 
 /* NEON where the compiler has it: the phone's ARM32 (MSVC) and the tests' ARM builds (gcc with -mfpu=neon, clang's AArch64). */
@@ -126,6 +127,51 @@ int mg_jcamera_features(void)
     return f;
 }
 
+/*
+ * A camera Windows refused this app (MEGLER_CAMERA_DENIED: the user's or the system's no, or a consent never given) is
+ * refused again at once for REFUSED_NS, without asking Windows, as Android answers an app without the camera permission at
+ * once ("Fail to connect to camera service" to android.hardware.Camera, ERROR_CAMERA_DISABLED to a CameraDevice). Every
+ * enumeration of a Google sign-in page in the Play Store's WebView (navigator.mediaDevices, Chromium's VideoCaptureFactory:
+ * a Camera.open of each camera, or its characteristics) asked MediaCapture again, 0.3 to 1.7 s each: "camera 1 could not be
+ * opened: ... 0x80070005 (the camera for this app: not yet asked)" 32 times in seven minutes, front and back by turns
+ * (0.1.0.957, the HP Elite x3). After REFUSED_NS, or once the app's window has had the focus again (the user may have let
+ * Megler use the camera in Settings, Privacy, Camera meanwhile: mg_run_focus_gained), Windows is asked again. A camera
+ * opened ends its refusal.
+ */
+#define REFUSED_NS (120ull * 1000000000ull)
+#define REFUSED_MAX 16
+static mg_lock g_refused_lock = MG_LOCK_INIT;
+static u64 g_refused_at[REFUSED_MAX];
+static u32 g_refused_again[REFUSED_MAX], g_refused_focus[REFUSED_MAX];
+
+/* Whether camera `index` is refused now (see above); how long ago Windows refused it, in seconds, into `ago`. */
+static bool refused_now(int index, double *ago)
+{
+    bool on = false;
+    if (index < 0 || index >= REFUSED_MAX) return false;
+    mg_lock_acquire(&g_refused_lock);
+    if (g_refused_at[index]) {
+        const u64 now = mg_time_monotonic_ns();
+        on = now - g_refused_at[index] < REFUSED_NS && g_refused_focus[index] == mg_run_focus_gained();
+        if (ago) *ago = (double)(now - g_refused_at[index]) / 1e9;
+        if (!on) g_refused_at[index] = 0;
+    }
+    mg_lock_release(&g_refused_lock);
+    return on;
+}
+
+bool mg_jcamera_refused(int index) { return refused_now(index, NULL); }
+
+static void refused_note(int index, bool refused)
+{
+    if (index < 0 || index >= REFUSED_MAX) return;
+    mg_lock_acquire(&g_refused_lock);
+    g_refused_at[index] = refused ? (mg_time_monotonic_ns() | 1) : 0;
+    g_refused_focus[index] = mg_run_focus_gained();
+    g_refused_again[index] = 0;
+    mg_lock_release(&g_refused_lock);
+}
+
 static void remember(mg_jcamera *c, bool on)
 {
     int i;
@@ -155,10 +201,26 @@ mg_jcamera *mg_jcamera_open(int index, int *error)
         mg_warn("camera: there is no camera %d (%d cameras)", index, mg_jcamera_count());
         return NULL;
     }
+    {
+        double ago = 0;
+        if (refused_now(index, &ago)) {
+            u32 again;
+            mg_lock_acquire(&g_refused_lock);
+            again = ++g_refused_again[index];
+            mg_lock_release(&g_refused_lock);
+            if (error) *error = MEGLER_CAMERA_DENIED;
+            if (again == 1 || again % 25 == 0)
+                mg_info("camera: camera %d refused at once, as Android refuses an app without the camera permission: Windows refused it %.0f s "
+                        "ago, and is asked again %.0f s after that or when the app has the focus again (%u times so far)", index, ago,
+                        (double)REFUSED_NS / 1e9, (unsigned)again);
+            return NULL;
+        }
+    }
     memset(&caps, 0, sizeof(caps));
     mg_info("camera: opening camera %d, at the %s, turned %d degrees: %s", index, facing_name(info.facing), info.orientation, info.name);
     cam = g_host.open(g_host.user, index, &caps, &err);
     caps.why[sizeof(caps.why) - 1] = 0;
+    refused_note(index, !cam && err == MEGLER_CAMERA_DENIED);
     if (!cam) {
         if (error) *error = err;
         mg_warn("camera: camera %d could not be opened: %s%s%s", index,
@@ -786,6 +848,9 @@ N(Camera_info)
 
 N(Camera_features) { c->ret.i = mg_jcamera_features(); }
 
+/* refused(int index): whether Windows refused the camera a short while ago, and an open would be refused at once (mg_jcamera_refused) */
+N(Camera_refused) { c->ret.i = mg_jcamera_refused(c->args[0].i) ? 1 : 0; }
+
 /* open(int index) -> a handle, 0 when the camera could not be opened (the log says why) */
 N(Camera_open) { c->ret.j = (i64)(mg_addr)mg_jcamera_open(c->args[0].i, NULL); }
 
@@ -904,6 +969,7 @@ static const mg_jhle k_camera[] = {
     { "megler/CameraNative", "count", NULL, Camera_count },
     { "megler/CameraNative", "info", NULL, Camera_info },
     { "megler/CameraNative", "features", NULL, Camera_features },
+    { "megler/CameraNative", "refused", NULL, Camera_refused },
     { "megler/CameraNative", "open", NULL, Camera_open },
     { "megler/CameraNative", "caps", NULL, Camera_caps },
     { "megler/CameraNative", "start", NULL, Camera_start },

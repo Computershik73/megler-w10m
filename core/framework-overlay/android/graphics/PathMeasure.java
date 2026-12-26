@@ -252,6 +252,26 @@ public class PathMeasure {
         return true;
     }
 
+    /* For DashPathEffect: whether this contour is one straight line, and then between which distances of it lies what is within the
+       rectangle (left, top, right, bottom), into range; both nothing where none of it does. */
+    boolean meglerSeen(float[] seen, float[] range) {
+        if (mCount != 1 || mPieces[0].kind != 1 || mClosed) return false;
+        float[] p = mPieces[0].p;
+        double t0 = 0, t1 = 1;
+        for (int axis = 0; axis < 2; axis++) {
+            double from = p[axis], by = (double) p[axis + 2] - from, a = seen[axis] - from, b = seen[axis + 2] - from;
+            if (by == 0) {
+                if (a > 0 || b < 0) t1 = -1;
+                continue;
+            }
+            t0 = Math.max(t0, Math.min(a / by, b / by));
+            t1 = Math.min(t1, Math.max(a / by, b / by));
+        }
+        range[0] = t1 > t0 ? (float) (t0 * mLength) : 0;
+        range[1] = t1 > t0 ? (float) (t1 * mLength) : 0;
+        return true;
+    }
+
     /* The piece between parameters t0 and t1 onto dst, from where dst is (its start point is not added). */
     private static void piece(Piece q, float t0, float t1, Path dst) {
         if (t1 <= t0) return;

@@ -25,6 +25,9 @@
 //     (meglerDefer, megler.Gfx.damage), which finds what changed in every other node itself.
 //   - A View's own node is clipped to the View's outline (meglerViewOutline), which the View works out as its list is
 //     recorded, the core told only of an outline that differs.
+//   - A node that stands higher than what it is drawn on has Android's shadows: its elevation, translationZ and shadow colours
+//     go to the core with its outline (megler.Gfx.rnShadow), which draws the shadow where it is told to (meglerDrawShadow:
+//     Canvas.enableZ, ViewGroup.dispatchDraw). hasShadow says whether it has one.
 // Everything else is the original's.
 package android.graphics;
 
@@ -61,6 +64,9 @@ public final class RenderNode {
     private final int[] mMeglerI = new int[5];
     private Matrix mMeglerMatrix;
     private float[] mMeglerValues;
+    /** Megler: what the core was last told for the shadow (megler.Gfx.rnShadow). */
+    private float mMeglerToldZ, mMeglerToldAlpha;
+    private int mMeglerToldAmbient = 0xff000000, mMeglerToldSpot = 0xff000000;
     /** Megler: the nodes whose properties changed, to be handed to the core before anything is drawn (meglerSync). */
     private static final java.util.ArrayList<RenderNode> sMeglerDirty = new java.util.ArrayList<>();
 
@@ -122,6 +128,21 @@ public final class RenderNode {
         megler.Gfx.cvDrawNode(cv, mMeglerNode);
         c.meglerDrawn();
     }
+
+    /**
+     * Megler: the node's shadow, where the node itself is to be drawn after it (megler.Gfx.cvDrawShadow): `alpha` what the node is
+     * drawn with beside its own, and, where `radius` is not below 0, only what the rectangle leaves of the outline.
+     */
+    public void meglerDrawShadow(Canvas c, float alpha, float l, float t, float r, float b, float radius) {
+        long cv = c.meglerNative();
+        if (cv == 0) return;
+        if (!c.meglerRecords()) meglerSync();
+        megler.Gfx.cvDrawShadow(cv, mMeglerNode, alpha, l, t, r, b, radius);
+    }
+    /** Megler: how high the node stands (Android's getZ, which its RenderNode keeps to itself). */
+    public float meglerZ() { return mElevation + mTz; }
+    /** Megler: whether this is a View's own node, whose shadow the View's parent draws. */
+    boolean meglerIsView() { return mMeglerView; }
 
     /**
      * Megler: this is a View's own node, its list the view's drawing (android.view.View, overlaid): what changes in its list
@@ -190,10 +211,11 @@ public final class RenderNode {
         f[10] = mAlpha;
         if (mClipToBounds) flags |= 2;
         if (mClipRect != null) { flags |= 4; f[11] = mClipRect.left; f[12] = mClipRect.top; f[13] = mClipRect.right; f[14] = mClipRect.bottom; }
-        if (mClipToOutline) flags |= 8;
-        if (mOutline != null && mOutline.mPath != null) {
+        // (An outline of nothing leaves nothing of the node, one not set all of it.)
+        if (mClipToOutline && mOutline != null) flags |= 8;
+        if (mOutline != null && mOutline.mMode == Outline.MODE_PATH) {
             kind = 2; path = mOutline.mPath.ops; count = mOutline.mPath.n; fill = mOutline.mPath.meglerFill();
-        } else if (mOutline != null && mOutline.mRect != null) {
+        } else if (mOutline != null && mOutline.mMode == Outline.MODE_ROUND_RECT) {
             kind = 1; f[15] = mOutline.mRect.left; f[16] = mOutline.mRect.top; f[17] = mOutline.mRect.right; f[18] = mOutline.mRect.bottom; f[19] = mOutline.mRadius;
         }
         boolean layer = mCompositing || mLayerType != 0 || mAlpha < 1f;
@@ -207,6 +229,12 @@ public final class RenderNode {
         k[3] = fill;
         k[4] = count;
         megler.Gfx.rnSet(mMeglerNode, f, k, path, paint);
+        float z = meglerZ(), a = mOutline != null ? mOutline.mAlpha : 0;
+        // (Only of a node that has a shadow, or had one: most never do.)
+        if ((z > 0 || mMeglerToldZ > 0) && (z != mMeglerToldZ || a != mMeglerToldAlpha || mAmbient != mMeglerToldAmbient || mSpot != mMeglerToldSpot)) {
+            mMeglerToldZ = z; mMeglerToldAlpha = a; mMeglerToldAmbient = mAmbient; mMeglerToldSpot = mSpot;
+            megler.Gfx.rnShadow(mMeglerNode, z, a, mAmbient, mSpot);
+        }
     }
 
     // ---- position
@@ -259,7 +287,7 @@ public final class RenderNode {
     public boolean setStaticMatrix(Matrix m) { mStatic = m == null ? null : new Matrix(m); meglerChanged(); return true; }
     public boolean setTranslationX(float v) { boolean c = v != mTx; mTx = v; if (c) meglerChanged(); return c; }
     public boolean setTranslationY(float v) { boolean c = v != mTy; mTy = v; if (c) meglerChanged(); return c; }
-    public boolean setTranslationZ(float v) { boolean c = v != mTz; mTz = v; return c; }
+    public boolean setTranslationZ(float v) { boolean c = v != mTz; mTz = v; if (c) meglerChanged(); return c; }
     public float getTranslationX() { return mTx; }
     public float getTranslationY() { return mTy; }
     public float getTranslationZ() { return mTz; }
@@ -287,48 +315,44 @@ public final class RenderNode {
     public float getAlpha() { return mAlpha; }
     public boolean setHasOverlappingRendering(boolean b) { mOverlapping = b; return true; }
     public boolean hasOverlappingRendering() { return mOverlapping; }
-    public boolean setElevation(float e) { mElevation = e; return true; }
+    public boolean setElevation(float e) { boolean c = e != mElevation; mElevation = e; if (c) meglerChanged(); return c; }
     public float getElevation() { return mElevation; }
-    public boolean setAmbientShadowColor(int c) { mAmbient = c; return true; }
+    public boolean setAmbientShadowColor(int c) { boolean o = c != mAmbient; mAmbient = c; if (o) meglerChanged(); return o; }
     public int getAmbientShadowColor() { return mAmbient; }
-    public boolean setSpotShadowColor(int c) { mSpot = c; return true; }
+    public boolean setSpotShadowColor(int c) { boolean o = c != mSpot; mSpot = c; if (o) meglerChanged(); return o; }
     public int getSpotShadowColor() { return mSpot; }
-    public boolean hasShadow() { return false; }
+    public boolean hasShadow() { return meglerZ() > 0 && mOutline != null && mOutline.mMode != Outline.MODE_EMPTY && mOutline.mAlpha != 0; }
     public boolean setClipToBounds(boolean b) { boolean c = b != mClipToBounds; mClipToBounds = b; if (c) meglerChanged(); return true; }
     public boolean getClipToBounds() { return mClipToBounds; }
     public boolean setClipToOutline(boolean b) { boolean c = b != mClipToOutline; mClipToOutline = b; if (c) meglerChanged(); return true; }
     public boolean getClipToOutline() { return mClipToOutline; }
     /** The outline is copied, its path with it, as Android copies it: the app reuses its Outline for the next node. */
     public boolean setOutline(Outline o) {
-        if (o == null) {
-            mOutline = null;
-        } else {
-            Outline copy = new Outline(o);
-            if (o.mPath != null) copy.mPath = new Path(o.mPath);
-            mOutline = copy;
-        }
+        if (o == null) mOutline = null;
+        else if (mOutline == null) mOutline = new Outline(o);
+        else mOutline.set(o);
         meglerChanged();
         return true;
     }
     /**
-     * Megler: the outline a View's own node is clipped to (android.view.View, overlaid, works it out as the view's list is
-     * recorded), or none: the node not clipped to one. The core is told only where that differs from what the node has: an
-     * outline set again as it was is no change, which the frame walk (megler.Gfx.damage) would take for one and have the
-     * whole view drawn again.
+     * Megler: a View's outline for its own node (android.view.View, overlaid, works it out as the view's list is recorded): what
+     * its shadow is made of, and, with `clip`, what the node is clipped to; or none, with nothing clipped to. The core is told
+     * only where that differs from what the node has: an outline set again as it was is no change, which the frame walk
+     * (megler.Gfx.damage) would take for one and have the whole view drawn again.
      */
-    public void meglerViewOutline(Outline o) {
-        setClipToOutline(o != null);
+    public void meglerViewOutline(Outline o, boolean clip) {
+        setClipToOutline(clip && o != null);
         if (o != null && !meglerSameOutline(o)) setOutline(o);
     }
 
-    /** Whether the node's outline is `o` in what the core takes of it (rnSet): the rectangle and its corners, or the path. */
+    /** Whether the node's outline is `o` in what the core takes of it (rnSet): the rectangle and its corners, or the path; and its alpha. */
     private boolean meglerSameOutline(Outline o) {
         Outline was = mOutline;
         if (was == null) return false;
-        if (was.mRect == null ? o.mRect != null : !was.mRect.equals(o.mRect)) return false;
-        if (was.mRect != null && was.mRadius != o.mRadius) return false;
+        if (was.mMode != o.mMode || was.mAlpha != o.mAlpha) return false;
+        if (was.mMode == Outline.MODE_ROUND_RECT) return was.mRect.equals(o.mRect) && was.mRadius == o.mRadius;
+        if (was.mMode != Outline.MODE_PATH) return true;
         Path a = was.mPath, b = o.mPath;
-        if (a == null || b == null) return a == b;
         if (a.n != b.n || a.meglerFill() != b.meglerFill()) return false;
         for (int i = 0; i < a.n; i++)
             if (Float.floatToIntBits(a.ops[i]) != Float.floatToIntBits(b.ops[i])) return false;

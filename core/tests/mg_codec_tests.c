@@ -10,6 +10,10 @@
 #include "../src/drivers/mg_java.h"
 #include "../src/mg_base.h"
 #include "../src/host/mg_host.h"
+#include "../src/vpx/mg_vpx.h"
+#include "../src/xaac/mg_xaac.h"
+#include "mg_d3d_second.h"
+#include "zlib.h"
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
@@ -415,6 +419,31 @@ static size_t put_adts(u8 *out, const u8 *frame, size_t n)
 }
 
 /*
+ * The tone of the first channel's middle half (a decoder's start and end are its own business): its pitch from the first
+ * and the last of its rising crossings of zero, each placed between its two samples, and its level from its squares.
+ */
+static void tone_of(const i16 *pcm, i64 frames, i64 channels, i64 rate, double *hz, double *rms)
+{
+    i64 from = frames / 4, to = frames * 3 / 4, f, crossings = 0;
+    double sum = 0, first = -1, last = -1;
+    *hz = *rms = 0;
+    if (channels <= 0) return;
+    for (f = from; f < to && f > 0; f++) {
+        double a = pcm[(size_t)(f - 1) * (size_t)channels], b = pcm[(size_t)f * (size_t)channels];
+        if (a < 0 && b >= 0) {
+            last = (double)(f - 1) + a / (a - b);
+            if (first < 0) first = last;
+            crossings++;
+        }
+        sum += b * b;
+    }
+    if (crossings > 1 && rate > 0) {
+        *hz = (double)(crossings - 1) * (double)rate / (last - first);
+        *rms = sqrt(sum / (double)(to - from));
+    }
+}
+
+/*
  * `rms_low`..`rms_high`: how loud the tone's middle half is to come out. `flush_at`: that many packets first, then a flush
  * and the whole stream from its start (0: none), as a player that seeks back or loops does.
  */
@@ -485,30 +514,16 @@ static void test_sound_flushed(const char *dir, const char *file, const char *na
         }
     }
     {
-        /*
-         * The left channel's middle half (a decoder's start and end are its own business): the tone from the first and the
-         * last of its rising crossings of zero, each placed between its two samples, and the level from its squares.
-         */
-        i64 frames = channels > 0 ? (i64)(have / (size_t)channels) : 0, from = frames / 4, to = frames * 3 / 4, f, crossings = 0;
-        double sum = 0, rms = 0, hz = 0, first = -1, last = -1;
-        for (f = from; f < to && f > 0; f++) {
-            double a = pcm[(size_t)(f - 1) * (size_t)channels], b = pcm[(size_t)f * (size_t)channels];
-            if (a < 0 && b >= 0) {
-                last = (double)(f - 1) + a / (a - b);
-                if (first < 0) first = last;
-                crossings++;
-            }
-            sum += b * b;
-        }
-        if (crossings > 1 && rate > 0) {
-            hz = (double)(crossings - 1) * (double)rate / (last - first);
-            rms = sqrt(sum / (double)(to - from));
-        }
+        /* The left channel's tone. */
+        i64 frames = channels > 0 ? (i64)(have / (size_t)channels) : 0;
+        double rms = 0, hz = 0;
+        tone_of(pcm, frames, channels, rate, &hz, &rms);
         say("  %d blocks, %lld frames (%d packets of %d), %lld Hz in %lld channels; a tone of %.1f Hz at %.0f RMS", blocks, (long long)frames, s.nsamples, per_packet,
             (long long)rate, (long long)channels, hz, rms);
         CHECK(frames >= (i64)(s.nsamples - 3) * per_packet && frames <= (i64)s.nsamples * per_packet);
-        CHECK(rate == 44100 && channels == 2 && timed);
-        /* (The stream's tone is half of full scale, made stereo by ffmpeg at 3 dB less in each channel: 8192 RMS.) */
+        /* (In the stream's channels: a mono stream in one, as Android's decoders give it.) */
+        CHECK(rate == 44100 && channels == (s.channels > 2 ? 2 : s.channels) && timed);
+        /* (The stream's tone is half of full scale, made stereo by ffmpeg at 3 dB less in each channel: 8192 RMS; 11585 mono.) */
         CHECK(hz > 437 && hz < 443);
         CHECK(rms > rms_low && rms < rms_high);
     }
@@ -581,6 +596,333 @@ static void test_together(const char *dir)
     if (b) mg_thread_join(b);
     say("  %d and %d of 5 runs gave everything", video.good, sound.good);
     CHECK(video.good == 5 && sound.good == 5);
+}
+
+/* ----------------------------------------------------------------------------------- libxaac itself (xaac/mg_xaac.h) */
+
+/* What a decoder of mg_xaac's gave for a stream: its PCM whole, its memory, and the blocks it allocated after its open. */
+typedef struct xaac_run {
+    i16 *pcm;
+    size_t samples, cap;
+    i64 frames, frames_after_flush;
+    i32 rate, channels;
+    u32 kb, drc_kb, drc_kb_after_flush;
+    int blocks_opening, blocks_decoding, blocks_flushing;
+} xaac_run;
+
+static void xaac_keep(xaac_run *r, const i16 *pcm, size_t n)
+{
+    if (r->samples + n > r->cap) {
+        r->cap = (r->samples + n) * 2;
+        r->pcm = (i16 *)mg_realloc(r->pcm, r->cap * sizeof(i16));
+    }
+    memcpy(r->pcm + r->samples, pcm, n * sizeof(i16));
+    r->samples += n;
+}
+
+/*
+ * The stream's units through one decoder of mg_xaac's, its PCM kept; then, flushed (as a player seeks, or Facebook's
+ * loops), the second half again. The DRC decoder's memory fitted to the stream or not, and what is tried first, as
+ * mg_xaac_test_drc_fit says, from its open to its close.
+ */
+static bool xaac_decode(const stream *s, bool fit, u32 first, xaac_run *r)
+{
+    mg_xaac *x;
+    int k, blocks;
+    memset(r, 0, sizeof(*r));
+    if (s->ncsd < 1) return false;
+    mg_xaac_test_drc_fit(fit, first);
+    blocks = mg_xaac_test_new_blocks();
+    x = mg_xaac_open(s->csd[0].data, s->csd[0].size, NULL);
+    r->blocks_opening = mg_xaac_test_new_blocks() - blocks;
+    if (!x) {
+        mg_xaac_test_drc_fit(true, 0);
+        return false;
+    }
+    blocks = mg_xaac_test_new_blocks();
+    for (k = 0; k < s->nsamples; k++) {
+        i32 frames = 0;
+        const i16 *pcm = mg_xaac_decode(x, s->samples[k].data, s->samples[k].size, &frames);
+        if (pcm && frames > 0) {
+            xaac_keep(r, pcm, (size_t)frames * (size_t)mg_xaac_channels(x));
+            r->frames += frames;
+        }
+    }
+    r->blocks_decoding = mg_xaac_test_new_blocks() - blocks;
+    r->rate = mg_xaac_rate(x);
+    r->channels = mg_xaac_channels(x);
+    r->kb = mg_xaac_memory_kb(x);
+    r->drc_kb = mg_xaac_drc_memory_kb(x);
+    blocks = mg_xaac_test_new_blocks();
+    mg_xaac_flush(x);
+    for (k = s->nsamples / 2; k < s->nsamples; k++) {
+        i32 frames = 0;
+        const i16 *pcm = mg_xaac_decode(x, s->samples[k].data, s->samples[k].size, &frames);
+        if (pcm && frames > 0) {
+            xaac_keep(r, pcm, (size_t)frames * (size_t)mg_xaac_channels(x));
+            r->frames_after_flush += frames;
+        }
+    }
+    r->blocks_flushing = mg_xaac_test_new_blocks() - blocks;
+    r->drc_kb_after_flush = mg_xaac_drc_memory_kb(x);
+    mg_xaac_close(x);
+    mg_xaac_test_drc_fit(true, 0);
+    return true;
+}
+
+static bool xaac_same(const xaac_run *a, const xaac_run *b)
+{
+    return a->frames == b->frames && a->frames_after_flush == b->frames_after_flush && a->samples == b->samples &&
+           (!a->samples || !memcmp(a->pcm, b->pcm, a->samples * sizeof(i16)));
+}
+
+/*
+ * One stream through libxaac's decoder three times: its DRC decoder's memory fitted to the stream (mg_xaac.c,
+ * config_drc), libxaac's own estimate of the most a stream needs (as before the fitting), and fitted after a first try
+ * of 4 bytes, which is short (libxaac says so before it writes past it, and the estimate is taken, then fitted).
+ * (The fitted decoder of the first stream with DRC tries 512 KB first, and is made again at what it used; one after it
+ * tries what that one was fitted to, and fits at once.) The PCM
+ * the same to the bit each time, before a flush and after it. With DRC: the fitted memory 4 MB under the estimate, and
+ * a flush makes the DRC decoder again in the blocks it had. Without: no DRC decoder's memory, and none allocated at the
+ * start (it was 17.9 MB allocated and given back, until bea2b321b).
+ */
+static void test_xaac_stream(const char *dir, const char *file, const char *name, bool drc, i32 channels, int per_unit, double rms_low,
+                             double rms_high /* 0, 0: not a single tone */, bool narrowed /* made again once started (mg_xaac.c, narrow) */)
+{
+    stream s;
+    xaac_run fitted, estimate, short_first, hinted;
+    double hz = 0, rms = 0;
+    if (!stream_read(&s, dir, file)) {
+        say("%s: %s/%s could not be read", name, dir, file);
+        CHECK(false);
+        return;
+    }
+    say("%s (%s) through libxaac's decoder: its DRC decoder's memory fitted to the stream, as libxaac estimates the most, "
+        "and fitted after a first try too small",
+        name, file);
+    CHECK(xaac_decode(&s, true, 0, &fitted));
+    CHECK(xaac_decode(&s, false, 0, &estimate));
+    CHECK(xaac_decode(&s, true, 4, &short_first));
+    CHECK(xaac_decode(&s, true, 0, &hinted));
+    say("  %lld frames, %lld after a flush, %d Hz, %d channels; the decoder %u KB, its DRC decoder %u KB (%u KB as libxaac "
+        "estimates), %d blocks allocated decoding, %d at the flush",
+        (long long)fitted.frames, (long long)fitted.frames_after_flush, (int)fitted.rate, (int)fitted.channels, (unsigned)fitted.kb,
+        (unsigned)fitted.drc_kb, (unsigned)estimate.drc_kb, fitted.blocks_decoding, fitted.blocks_flushing);
+    /*
+     * A frame for each unit (libxaac's first is short; a stream whose PCE is in its frames starts at its second, and made
+     * again for it, at its third), in the stream's channels: mono one, more than two mixed down to two.
+     */
+    CHECK(fitted.rate == 44100 && fitted.channels == channels);
+    CHECK(fitted.frames >= (i64)(s.nsamples - 3) * per_unit && fitted.frames <= (i64)s.nsamples * per_unit);
+    CHECK(fitted.frames_after_flush >= (i64)(s.nsamples - s.nsamples / 2 - 3) * per_unit &&
+          fitted.frames_after_flush <= (i64)(s.nsamples - s.nsamples / 2) * per_unit);
+    if (rms_high > 0) {
+        /* (The tone of 440 Hz each stream has: in the first channel, before the flush.) */
+        tone_of(fitted.pcm, fitted.frames, fitted.channels, fitted.rate, &hz, &rms);
+        say("  a tone of %.1f Hz at %.0f RMS", hz, rms);
+        CHECK(hz > 437 && hz < 443 && rms > rms_low && rms < rms_high);
+    }
+    CHECK(xaac_same(&fitted, &estimate));
+    CHECK(xaac_same(&fitted, &short_first));
+    CHECK(xaac_same(&fitted, &hinted));
+    CHECK(fitted.drc_kb == short_first.drc_kb && fitted.drc_kb == fitted.drc_kb_after_flush);
+    /* (Made again once started, a decoder may need blocks its spare ones were too small for.) */
+    CHECK((narrowed || fitted.blocks_decoding == 0) && fitted.blocks_flushing == 0);
+    if (drc) {
+        /* (On ARM: the DRC decoder 4810 KB, 11379 as libxaac estimates; 17903 before 38ab9ea2c.) */
+        CHECK(fitted.drc_kb > 0 && fitted.drc_kb + 4096 < estimate.drc_kb && fitted.drc_kb < 6144);
+        /* A decoder after a fitted one tries what that was fitted to: it fits at once, its DRC decoder made once. */
+        say("  blocks allocated at the open: %d fitted (the process's first), %d after it", fitted.blocks_opening, hinted.blocks_opening);
+        CHECK(hinted.drc_kb == fitted.drc_kb && hinted.blocks_opening < fitted.blocks_opening);
+    } else {
+        CHECK(fitted.drc_kb == 0 && estimate.drc_kb == 0);
+    }
+    free(fitted.pcm);
+    free(estimate.pcm);
+    free(short_first.pcm);
+    free(hinted.pcm);
+    stream_free(&s);
+}
+
+int mg_codec_xaac_run(const char *streams, mg_test_sink sink, void *user, int *checks)
+{
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    say("libxaac's decoder in the core (xaac/mg_xaac.h) on the streams in %s", streams);
+    /*
+     * The tones: 8192 RMS in each channel of the stereo ones, 11585 in the mono one (the same tone, not made stereo at 3 dB
+     * less); xHE-AAC's as its MPEG-D DRC makes it, about 1960 (mg_codec_tests_run). Until 355198236 the mono stream came out
+     * as stereo of half its frames (libxaac asked to mix down to stereo): 11666 frames for 23332, a sample a channel.
+     */
+    test_xaac_stream(streams, "xhe.mgau", "xHE-AAC (USAC), stereo, with MPEG-D DRC", true, 2, 2048, 1500, 2600, false);
+    test_xaac_stream(streams, "aac.mgau", "AAC LC, stereo", false, 2, 1024, 6500, 10000, false);
+    test_xaac_stream(streams, "aac-mono.mgau", "AAC LC, mono", false, 1, 1024, 9500, 14000, false);
+    /* (And mono whose channels a PCE says: in its AudioSpecificConfig, as an MP4's, and in its frames, as ADTS's.) */
+    test_xaac_stream(streams, "aac-mono-pce.mgau", "AAC LC, mono, its PCE in its AudioSpecificConfig", false, 1, 1024, 9500, 14000, false);
+    test_xaac_stream(streams, "aac-mono-pce-adts.mgau", "AAC LC, mono, its PCE in its frames", false, 1, 1024, 9500, 14000, true);
+    test_xaac_stream(streams, "aac51.mgau", "AAC LC, 5.1, mixed down to stereo", false, 2, 1024, 0, 0, false);
+    *checks += g_checks;
+    return g_failed;
+}
+
+/* ------------------------------------------------------------------------------------- libvpx itself (vpx/mg_vpx.h) */
+
+/* A picture's CRC-32, its planes' rows one after another (I420), as ffmpeg says a frame's. */
+static u32 picture_crc(const mg_vpx_picture *p)
+{
+    const int cw = (p->width + 1) / 2, ch = (p->height + 1) / 2;
+    uLong c = crc32(0, NULL, 0);
+    int y;
+    for (y = 0; y < p->height; y++) c = crc32(c, p->y + (ptrdiff_t)y * p->y_stride, (uInt)p->width);
+    for (y = 0; y < ch; y++) c = crc32(c, p->u + (ptrdiff_t)y * p->uv_stride, (uInt)cw);
+    for (y = 0; y < ch; y++) c = crc32(c, p->v + (ptrdiff_t)y * p->uv_stride, (uInt)cw);
+    return (u32)c;
+}
+
+/* Whether mg_vpx_nv12 gives the picture's planes, in rows longer than the picture, with nothing written past them. */
+static bool nv12_right(const mg_vpx_picture *p)
+{
+    const i32 cw = (p->width + 1) / 2, ch = (p->height + 1) / 2, row = p->width + 37;
+    u8 *y = (u8 *)malloc((size_t)row * (size_t)p->height), *uv = (u8 *)malloc((size_t)row * (size_t)ch);
+    bool right = y && uv;
+    i32 i, x;
+    if (right) {
+        memset(y, 0xA5, (size_t)row * (size_t)p->height);
+        memset(uv, 0xA5, (size_t)row * (size_t)ch);
+        mg_vpx_nv12(p, y, row, uv, row);
+    }
+    for (i = 0; right && i < p->height; i++) {
+        right = !memcmp(y + (size_t)i * (size_t)row, p->y + (ptrdiff_t)i * p->y_stride, (size_t)p->width);
+        for (x = p->width; right && x < row; x++) right = y[(size_t)i * (size_t)row + (size_t)x] == 0xA5;
+    }
+    for (i = 0; right && i < ch; i++) {
+        const u8 *to = uv + (size_t)i * (size_t)row, *u = p->u + (ptrdiff_t)i * p->uv_stride, *v = p->v + (ptrdiff_t)i * p->uv_stride;
+        for (x = 0; right && x < cw; x++) right = to[2 * x] == u[x] && to[2 * x + 1] == v[x];
+        for (x = 2 * cw; right && x < row; x++) right = to[x] == 0xA5;
+    }
+    free(y);
+    free(uv);
+    return right;
+}
+
+/* Samples of `s` from `from` on through `v`: how many pictures were the wanted ones, to the bit. */
+static int vpx_right(mg_vpx *v, const stream *s, int from, const u32 *want, int count, bool *nv12)
+{
+    int i, right = 0;
+    for (i = from; i < s->nsamples && i < count; i++) {
+        mg_vpx_picture p;
+        bool shown = false;
+        if (!mg_vpx_decode(v, s->samples[i].data, s->samples[i].size, &p, &shown)) {
+            say("  sample %d: %s", i, mg_vpx_error(v));
+            continue;
+        }
+        if (!shown || p.width != s->width || p.height != s->height) {
+            say("  sample %d: %s %dx%d", i, shown ? "a picture of" : "no picture;", shown ? p.width : s->width, shown ? p.height : s->height);
+            continue;
+        }
+        if (picture_crc(&p) == want[i]) right++;
+        else if (right == i - from) say("  picture %d is not what ffmpeg's decoder has: %08x, not %08x", i, picture_crc(&p), want[i]);
+        if (nv12 && !nv12_right(&p)) *nv12 = false;
+    }
+    return right;
+}
+
+/* A stream of vpx-crc.txt: every picture right to the bit, on one thread and on four, and again after samples that are damaged. */
+static void test_vpx_stream(const char *dir, const char *file, const u32 *want, int count)
+{
+    stream s;
+    int threads;
+    if (!stream_read(&s, dir, file)) {
+        CHECK(!"a stream of vpx-crc.txt can be read");
+        return;
+    }
+    say("%s: %s, %dx%d, %d samples", file, s.mime, s.width, s.height, s.nsamples);
+    CHECK(s.nsamples == count);
+    for (threads = 1; threads <= 4; threads += 3) {
+        mg_vpx *v = mg_vpx_open(!strcmp(s.mime, "video/x-vnd.on2.vp9"), threads);
+        bool nv12 = true, shown = false;
+        mg_vpx_picture p;
+        int right;
+        u8 *bad;
+        CHECK(v != NULL);
+        if (!v) break;
+        right = vpx_right(v, &s, 0, want, count, &nv12);
+        say("  on %d thread%s: %d of %d pictures as ffmpeg's decoder has them", threads, threads > 1 ? "s" : "", right, count);
+        CHECK(right == count);
+        CHECK(nv12);
+        /* Nothing, a key frame cut short, and one with its middle changed: refused with a reason, or decoded to something; and all
+           of the stream right again from its key frame on. */
+        CHECK(!mg_vpx_decode(v, s.samples[0].data, 0, &p, &shown) && !shown && mg_vpx_error(v)[0]);
+        CHECK(!mg_vpx_decode(v, s.samples[0].data, 5, &p, &shown) && !shown && mg_vpx_error(v)[0]);
+        say("  a key frame of 5 bytes: %s", mg_vpx_error(v));
+        bad = (u8 *)mg_alloc(s.samples[0].size);
+        memcpy(bad, s.samples[0].data, s.samples[0].size);
+        memset(bad + s.samples[0].size / 2, 0xFF, s.samples[0].size / 4);
+        mg_vpx_decode(v, bad, s.samples[0].size, &p, &shown);
+        mg_vpx_decode(v, s.samples[1].data, s.samples[1].size / 2, &p, &shown);
+        free(bad);
+        right = vpx_right(v, &s, 0, want, count, NULL);
+        CHECK(right == count);
+        mg_vpx_close(v);
+    }
+    stream_free(&s);
+}
+
+static MEGLER_CB bool none_supported(void *user, int kind) { (void)user, (void)kind; return false; }
+static MEGLER_CB void *none_opened(void *user, int kind, const megler_codec_format *format) { (void)user, (void)kind, (void)format; return NULL; }
+
+int mg_codec_vpx_run(const char *streams, mg_test_sink sink, void *user, int *checks)
+{
+    megler_codec_host none;
+    char *path = mg_sprintf("%s/vpx-crc.txt", streams), *text, *line, *next;
+    size_t size = 0;
+    int files = 0;
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    say("libvpx's decoders in the core (vpx/mg_vpx.h, %s) on the streams in %s", mg_vpx_version(), streams);
+    text = (char *)mg_file_read_all(path, &size);
+    free(path);
+    CHECK(text != NULL);
+    for (line = text; text && line < text + size; line = next) {
+        u32 want[64];
+        int count = 0;
+        char *word, *end = (char *)memchr(line, '\n', (size_t)(text + size - line));
+        if (!end) break;
+        *end = 0;
+        next = end + 1;
+        word = strchr(line, ' ');
+        if (!word) continue;
+        *word++ = 0;
+        while (*word && count < (int)MG_COUNT(want)) {
+            want[count++] = (u32)strtoul(word, &word, 16);
+            while (*word == ' ' || *word == '\r') word++;
+        }
+        test_vpx_stream(streams, line, want, count);
+        files++;
+    }
+    free(text);
+    CHECK(files == 3);
+    /*
+     * And through the core's MediaCodec where the shell has no decoder of them: their pictures from libvpx, in memory. They are
+     * listed all the same, as AAC is, and H.264 is not; the size said is what every phone Megler runs on decodes.
+     */
+    memset(&none, 0, sizeof(none));
+    none.supports = none_supported;
+    none.open = none_opened;
+    mg_java_media_set_host(&none);
+    {
+        megler_codec_limits l;
+        CHECK(mg_mcodec_supported("video/x-vnd.on2.vp9") && mg_mcodec_supported("video/x-vnd.on2.vp8") && !mg_mcodec_supported("video/avc"));
+        mg_mcodec_limits("video/x-vnd.on2.vp9", &l);
+        CHECK(l.max_width == 1920 && l.max_height == 1088 && l.max_rate == 30 && !l.hardware);
+    }
+    test_pictures(streams, "vp9.mgau", "VP9, by libvpx in the core");
+    test_pictures(streams, "vp8.mgau", "VP8, by libvpx in the core");
+    mg_java_media_set_host(NULL);
+    *checks += g_checks;
+    return g_failed;
 }
 
 /* ---------------------------------------------------------------------------------------------------------- speed */
@@ -691,6 +1033,8 @@ int mg_codec_speed_run(const char *streams, const struct megler_codec_host *host
     speed_of(streams, "speed-avc-720p.mgau");
     speed_of(streams, "speed-avc-1080p.mgau");
     speed_of(streams, "speed-hevc-1080p.mgau");
+    speed_of(streams, "speed-vp9-720p.mgau");
+    speed_of(streams, "speed-vp9-1080p.mgau");
     mg_java_media_set_host(NULL);
     *checks += g_checks;
     return g_failed;
@@ -713,33 +1057,28 @@ int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host 
 }
 
 /*
- * Pictures decoded on the graphics processor: avc.mgau through a host whose pictures stay there (MEGLER_CODEC_GPU), each
+ * Pictures decoded on the graphics processor: `file` through a host whose pictures stay there (MEGLER_CODEC_GPU), each
  * shown as the newest frame of a texture of the gfx host's (show_picture) and drawn by a canvas on the graphics processor
- * (draw_texture), as a TextureView draws a video's, and read into memory too (read_picture): the middle is the grey the
- * picture's number says both ways. 24 pictures, in order, every one of them on the graphics processor.
+ * (draw_texture), as a TextureView draws a video's, copied there into a texture of another device's (copy_picture), as an
+ * image reader's app has it, and read into memory too (read_picture): the middle is the grey the picture's number says all
+ * three ways. 24 pictures, in order, every one of them on the graphics processor.
  */
-int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, mg_test_sink sink, void *user,
-                     int *checks)
+static void gpu_pictures(const char *streams, const char *file, const struct megler_gfx_host *gfx)
 {
     enum { SIDE = 64, ID = 7 };
     stream s;
     mg_mcodec *c;
     u32 *px = (u32 *)mg_alloc(SIDE * SIDE * 4);
     void *cv;
-    int i, shown = 0, read = 0, gpu = 0, total = 0, last = -1;
+    int i, shown = 0, read = 0, gpu = 0, total = 0, last = -1, copied = 0;
     bool ordered = true;
+    mg_d3d_second *second = NULL;
     i64 info[3];
-    g_checks = g_failed = 0;
-    g_sink = sink;
-    g_sink_user = user;
-    mg_java_media_set_host(host);
-    say("pictures decoded on the graphics processor, shown from there and read back (avc.mgau)");
-    if (!stream_read(&s, streams, "avc.mgau")) {
-        CHECK(!"avc.mgau can be read");
-        mg_java_media_set_host(NULL);
+    say("pictures on the graphics processor, shown from there and read back (%s)", file);
+    if (!stream_read(&s, streams, file)) {
+        CHECK(!"the stream can be read");
         free(px);
-        *checks += g_checks;
-        return g_failed;
+        return;
     }
     cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4);
     c = open_pictures(&s, CSD);
@@ -754,7 +1093,12 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
             if (number <= last) ordered = false;
             last = number;
             if (mg_mcodec_frame_on_gpu(f)) {
-                gpu++;
+                if (!gpu++) CHECK((second = mg_d3d_second_open((int)info[1], (int)info[2])) != NULL);
+                if (second && mg_mcodec_frame_copy(f, mg_d3d_second_handle(second))) {
+                    const u32 mid = mg_d3d_second_middle(second);
+                    if (abs((int)(mid & 255) - want) <= 8 && abs((int)(mid >> 8 & 255) - want) <= 8 && abs((int)(mid >> 16 & 255) - want) <= 8) copied++;
+                    else say("  picture %d copied for another device: %08x, not %d", number, mid, want);
+                }
                 if (mg_mcodec_frame_show(f, ID)) {
                     u32 mid;
                     int r, g, b;
@@ -783,8 +1127,8 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
             mg_mcodec_free_frame(f);
         }
     }
-    say("  %d pictures, %d of them on the graphics processor, %d shown from there as they should be, %d read back as they should be", total, gpu, shown,
-        read);
+    say("  %d pictures, %d of them on the graphics processor, %d shown from there as they should be, %d read back as they should be, %d copied for another device so", total, gpu,
+        shown, read, copied);
     if (!gpu) {
         say("  (this host's pictures are not on the graphics processor: nothing more to check)");
     } else {
@@ -792,10 +1136,129 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
         CHECK(gpu == total);
         CHECK(shown == total);
         CHECK(read == total);
+        CHECK(copied == total);
     }
+    mg_d3d_second_close(second);
     if (c) mg_mcodec_destroy(c);
     if (cv) gfx->canvas_free(gfx->user, cv);
     gfx->texture_frame(gfx->user, ID, NULL, 0, 0);
+    stream_free(&s);
+    free(px);
+}
+
+/* H.264's, which the graphics processor decodes, and VP9's and VP8's, which libvpx does and the shell carries there. */
+int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, mg_test_sink sink, void *user,
+                     int *checks)
+{
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    mg_java_media_set_host(host);
+    gpu_pictures(streams, "avc.mgau", gfx);
+    gpu_pictures(streams, "vp9.mgau", gfx);
+    gpu_pictures(streams, "vp8.mgau", gfx);
+    mg_java_media_set_host(NULL);
+    *checks += g_checks;
+    return g_failed;
+}
+
+/* avc.mgau decoded whole by `c` (end of stream at its last unit), each picture shown as texture ID by `cv` and read back: how
+   many came, were on the graphics processor, were shown and read back as they should be, and whether they came in order. */
+static void gpu_decode(const stream *s, mg_mcodec *c, const struct megler_gfx_host *gfx, void *cv, int side, u32 *px, int counts[4], bool *ordered)
+{
+    enum { ID = 7 };
+    int i, last = -1;
+    i64 info[3];
+    memset(counts, 0, 4 * sizeof(int));
+    *ordered = true;
+    for (i = 0; c && cv && i < s->nsamples; i++) {
+        mg_mframe *f;
+        mg_mcodec_decode(c, s->samples[i].data, s->samples[i].size, s->samples[i].time_us, i == s->nsamples - 1 ? 4 : 0);
+        while ((f = mg_mcodec_next_frame(c, info)) != NULL) {
+            int number = picture_number(info[0]), want = (298 * (16 + 8 * number - 16) + 128) >> 8;
+            const megler_codec_picture *p;
+            counts[0]++;
+            if (number <= last) *ordered = false;
+            last = number;
+            if (mg_mcodec_frame_on_gpu(f)) {
+                counts[1]++;
+                if (mg_mcodec_frame_show(f, ID)) {
+                    u32 mid;
+                    gfx->draw_color(gfx->user, cv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+                    gfx->draw_texture(gfx->user, cv, ID, 0, 0, (float)side, (float)side, 255);
+                    gfx->flush(gfx->user, cv);
+                    mid = px[(side / 2) * side + side / 2];
+                    if (abs((int)(mid >> 16 & 255) - want) <= 8 && abs((int)(mid >> 8 & 255) - want) <= 8 && abs((int)(mid & 255) - want) <= 8) counts[2]++;
+                }
+            }
+            p = mg_mcodec_frame_picture(f);
+            if (p && p->format != MEGLER_CODEC_NV12) {
+                u32 mid;
+                memcpy(&mid, p->data + (size_t)(p->height / 2) * (size_t)p->stride + (size_t)(p->width / 2) * 4, 4);
+                if (abs((int)(mid & 255) - want) <= 8 && abs((int)(mid >> 8 & 255) - want) <= 8 && abs((int)(mid >> 16 & 255) - want) <= 8) counts[3]++;
+            }
+            mg_mcodec_free_frame(f);
+        }
+    }
+    gfx->texture_frame(gfx->user, ID, NULL, 0, 0);
+}
+
+int mg_codec_gpu_lost_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, void (*lose)(void), mg_test_sink sink,
+                          void *user, int *checks)
+{
+    enum { SIDE = 64 };
+    static const char *const ways[4] = { "before the loss", "the device lost after a flush: moved at its next sample",
+                                         "the device lost before a flush: moved at the flush", "a decoder opened after the losses" };
+    stream s;
+    mg_mcodec *c, *d = NULL;
+    u32 *px = (u32 *)mg_alloc(SIDE * SIDE * 4);
+    void *cv;
+    int way, counts[4];
+    bool ordered;
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    mg_java_media_set_host(host);
+    say("pictures decoded on the graphics processor, its device lost and made again between the decodes (avc.mgau)");
+    if (!stream_read(&s, streams, "avc.mgau")) {
+        CHECK(!"avc.mgau can be read");
+        mg_java_media_set_host(NULL);
+        free(px);
+        *checks += g_checks;
+        return g_failed;
+    }
+    cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4);
+    c = open_pictures(&s, CSD);
+    CHECK(c != NULL && cv != NULL);
+    for (way = 0; c && cv && way < 4; way++) {
+        if (way == 1) {
+            mg_mcodec_flush(c);
+            lose();
+            /* (The next call of a canvas makes the new device.) */
+            gfx->draw_color(gfx->user, cv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+        } else if (way == 2) {
+            lose();
+            gfx->draw_color(gfx->user, cv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            mg_mcodec_flush(c);
+        } else if (way == 3) {
+            d = open_pictures(&s, CSD);
+            CHECK(d != NULL);
+        }
+        gpu_decode(&s, way == 3 ? d : c, gfx, cv, SIDE, px, counts, &ordered);
+        say("  %s: %d pictures, %d on the graphics processor, %d shown from there and %d read back as they should be%s", ways[way], counts[0], counts[1],
+            counts[2], counts[3], ordered ? "" : ", NOT in order");
+        if (!way && !counts[1]) {
+            say("  (this host's pictures are not on the graphics processor: nothing more to check)");
+            break;
+        }
+        CHECK(counts[0] == s.nsamples && ordered);
+        CHECK(counts[1] == counts[0]);
+        CHECK(counts[2] == counts[0]);
+        CHECK(counts[3] == counts[0]);
+    }
+    if (d) mg_mcodec_destroy(d);
+    if (c) mg_mcodec_destroy(c);
+    if (cv) gfx->canvas_free(gfx->user, cv);
     stream_free(&s);
     free(px);
     mg_java_media_set_host(NULL);
@@ -815,8 +1278,11 @@ int mg_codec_tests_run(const char *streams, const struct megler_codec_host *host
     test_size_change(streams);
     test_pictures(streams, "hevc.mgau", "H.265");
     test_pictures(streams, "hevc10.mgau", "H.265 Main 10");
+    test_pictures(streams, "vp9.mgau", "VP9");
+    test_pictures(streams, "vp8.mgau", "VP8");
     test_sound(streams, "aac.mgau", "AAC with its AudioSpecificConfig", false, 1024, 6500, 10000);
     test_sound(streams, "aac.mgau", "AAC with ADTS headers and nothing else", true, 1024, 6500, 10000);
+    test_sound(streams, "aac-mono.mgau", "AAC, mono", false, 1024, 9500, 14000);
     test_sound(streams, "mp3.mgau", "MP3, configured without its rate or channels", false, 1152, 6500, 10000);
     /*
      * xHE-AAC, which Windows' decoder does not decode: libxaac's in the core (xaac/mg_xaac.h), whatever the host. Frames of

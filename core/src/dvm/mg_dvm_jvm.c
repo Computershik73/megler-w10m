@@ -168,8 +168,16 @@ static mg_jobj *JVM_NativeLoad(void *env, mg_jobj *path, mg_jobj *loader)
     if (!name) return NULL;
     /* (A library an isolated split's loader loads is the app's to the linker, and its JNI_OnLoad finds the split's classes.) */
     int scope = mg_dvm_loader_scope(loader), previous = mg_ld_set_scope(mg_dvm_library_scope(scope)), was_loading = g_loading_for_scope;
+    const int process = mg_bionic_process_pid(mg_dvm_library_scope(scope)) ? mg_dvm_library_scope(scope) : 0;
     g_loading_for_scope = scope;
-    bool loaded = load_native(name, loader == NULL, why, sizeof(why));
+    /* (Counted in its process, whose end waits for it, and not stopped for good in it: Runtime's monitor is held. mg_process_may_stop.) */
+    mg_bionic_process_code(process, 1);
+    mg_bionic_process_loading(process, 1);
+    bool loaded = false;
+    if (mg_bionic_load_refused()) snprintf(why, sizeof(why), "dlopen failed: library \"%s\": the process of its code (pid %d) has ended", name, mg_bionic_process_pid(process));
+    else loaded = load_native(name, loader == NULL, why, sizeof(why));
+    mg_bionic_process_loading(process, -1);
+    mg_bionic_process_code(process, -1);
     g_loading_for_scope = was_loading;
     mg_ld_set_scope(previous);
     if (loaded) return NULL;
@@ -288,22 +296,23 @@ static void set_java_loaded(mg_lib *lib)
  * Lite's System.load of libmetasec_ov.so stood 4.2 s in Runtime.nativeLoad on a Lumia 930 (0.1.0.758), holding the
  * Runtime's lock (as ART's load0 holds it), with the WebView's loadLibrary and then the main thread behind it.
  */
-static void say_slow_load(const char *name, u64 began, u64 inited, u64 ended, const u32 was[3])
+static void say_slow_load(const char *name, u64 began, u64 linked, u64 inited, u64 ended, const u32 was[3])
 {
     u32 now[3];
     if (ended - began < 1000000000ull) return;
     mg_core_trap_counts(&now[0], &now[1], &now[2]);
-    mg_info("dvm: %s took %u ms to load: %u ms of it until its constructors had run, %u ms its JNI_OnLoad; meanwhile, in all threads, %u system "
+    mg_info("dvm: %s took %u ms to load: %u ms finding and linking it, %u ms initializing it, %u ms in JNI_OnLoad; meanwhile, in all threads, %u system "
             "calls at a trap or a breakpoint, %u thread-pointer reads at a breakpoint and %u at their value's first use",
-            name, (unsigned)((ended - began) / 1000000u), (unsigned)((inited - began) / 1000000u), (unsigned)((ended - inited) / 1000000u),
+            name, (unsigned)((ended - began) / 1000000u), (unsigned)((linked - began) / 1000000u),
+            (unsigned)((inited - linked) / 1000000u), (unsigned)((ended - inited) / 1000000u),
             (unsigned)(now[0] - was[0]), (unsigned)(now[1] - was[1]), (unsigned)(now[2] - was[2]));
 }
 #endif
 
-static bool load_native(const char *name_or_path, bool runtime, char *why, size_t why_size)
+static bool load_native_lifted(const char *name_or_path, bool runtime, char *why, size_t why_size)
 {
 #if MG_GUEST_CODE
-    u64 began = mg_time_monotonic_ns(), inited;
+    u64 began = mg_time_monotonic_ns(), linked, inited;
     u32 traps[3];
     const char *slash = strrchr(name_or_path, '/'), *base = slash ? slash + 1 : name_or_path;
     mg_dvm_thread *t = g_dvm.running ? mg_dvm_self() : NULL;
@@ -331,16 +340,32 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     } else if (mg_ld_has_lib(base)) {
         lib = mg_ld_load(base);
     } else {
-        char *host = slash ? mg_fs_host_path(name_or_path) : NULL;
+        char *host = slash ? mg_fs_host_path(name_or_path) : NULL, *entry;
         mg_stat st;
         if (host && mg_path_stat(host, &st, NULL) && !st.is_dir && st.size > 0) {
             lib = mg_ld_load_file_at(host, name_or_path);
+        } else if ((entry = mg_dl_zip_entry_library(name_or_path, why, why_size)) != NULL) {
+            /* A stored entry of an archive, by its path into it (mg_dl_zip_entry_library): LSPatch's liblspatch.so. */
+            lib = mg_ld_load_file_at(entry, name_or_path);
+            free(entry);
+        } else if (why[0]) {
+            free(host);
+            return false;
         } else {
             snprintf(why, why_size, "dlopen failed: library \"%s\" not found", name_or_path);
             free(host);
             return false;
         }
         free(host);
+    }
+    linked = mg_time_monotonic_ns();
+    /* A library of the app's it needs that the app has nowhere: not loaded, as on Android (mg_ld_absent_needed). */
+    if (lib && !runtime) {
+        const char *absent = mg_ld_absent_needed(lib);
+        if (absent) {
+            snprintf(why, why_size, "dlopen failed: library \"%s\" not found: needed by %s", absent, name_or_path);
+            return false;
+        }
     }
     if (!lib || !mg_ld_init(lib)) {
         snprintf(why, why_size, "dlopen failed: \"%s\" could not be loaded (the layer's log says what its linker made of it)", name_or_path);
@@ -351,7 +376,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     /* Its own, or that of a library it needs (see above). */
     onload = mg_ld_sym_deep(lib, "JNI_OnLoad", &in);
     if (!onload || !in || mg_ld_lib_of(onload) != in) {
-        say_slow_load(name_or_path, began, inited, inited, traps);
+        say_slow_load(name_or_path, began, linked, inited, inited, traps);
         return true;    /* a library need not have one */
     }
     if (!runtime) {
@@ -380,7 +405,7 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
         t->onload_app = was_app;
         t->onload_scope = was_scope;
     }
-    say_slow_load(name_or_path, began, inited, mg_time_monotonic_ns(), traps);
+    say_slow_load(name_or_path, began, linked, inited, mg_time_monotonic_ns(), traps);
     if (version == -1) {
         snprintf(why, why_size, "JNI_ERR returned from JNI_OnLoad in \"%s\"", name_or_path);
         return false;
@@ -396,6 +421,19 @@ static bool load_native(const char *name_or_path, bool runtime, char *why, size_
     mg_note_once("dvm: %s cannot be loaded on this host, which does not run ARM code", name_or_path);
     return false;
 #endif
+}
+
+/*
+ * System.loadLibrary's thread lifted above the app's others (mg_thread_lift_begin) while the library loads, its
+ * constructors run and its JNI_OnLoad: on QNX each call of theirs that blocked waited for 150-200 threads' turns.
+ * libcronet's JNI_OnLoad took 2.6-3.2 s in Play Store's process on the BlackBerry Leap, on the way to its first request.
+ */
+static bool load_native(const char *name_or_path, bool runtime, char *why, size_t why_size)
+{
+    int lift = mg_thread_lift_begin();
+    bool ok = load_native_lifted(name_or_path, runtime, why, why_size);
+    mg_thread_lift_end(lift);
+    return ok;
 }
 
 bool mg_dvm_load_app_library(const char *name_or_path, char *why, size_t why_size)

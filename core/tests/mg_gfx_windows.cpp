@@ -15,10 +15,12 @@
 
 #include "player/GfxHost.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -30,10 +32,17 @@ struct TestWindow {
     ID3D11Texture2D* texture = nullptr;
     int width = 0, height = 0;
     int shown = 0;
+    unsigned generation = 0; // which of GfxHost's devices the texture is on (GfxHost::deviceGeneration)
 } g_window;
 
+#if MG_MOBILE_GRAPHICS
 ID3D11Texture2D* windowTarget(void*, int width, int height) {
-    if (g_window.texture && (g_window.width != width || g_window.height != height)) {
+#else
+ID3D11Texture2D* testWindowTexture(int width, int height) {
+#endif
+    // (Made again on GfxHost's device once a lost one is replaced, as WindowHost makes its swap chain again.)
+    const unsigned generation = megler::app::GfxHost::shared().deviceGeneration();
+    if (g_window.texture && (g_window.width != width || g_window.height != height || g_window.generation != generation)) {
         g_window.texture->Release();
         g_window.texture = nullptr;
     }
@@ -52,10 +61,12 @@ ID3D11Texture2D* windowTarget(void*, int width, int height) {
         if (FAILED(device->CreateTexture2D(&td, nullptr, &g_window.texture))) return nullptr;
         g_window.width = width;
         g_window.height = height;
+        g_window.generation = generation;
     }
     return g_window.texture;
 }
 
+#if MG_MOBILE_GRAPHICS
 void windowShow(void*) { g_window.shown++; }
 
 /// The swap chain's back buffer, as WindowHost hands it for a picture to be drawn straight into (GfxHost::Window::back):
@@ -63,6 +74,23 @@ void windowShow(void*) { g_window.shown++; }
 ID3D11Texture2D* windowBack(void* user, int width, int height, int* age) {
     *age = 0;
     return windowTarget(user, width, height);
+#else
+ID3D11Texture2D* windowTarget(void*, int width, int height) {
+    ID3D11Texture2D* texture = testWindowTexture(width, height);
+    if (texture) texture->AddRef();
+    return texture;
+}
+
+void windowShow(void*, ID3D11Texture2D* texture) {
+    if (texture && texture == g_window.texture) g_window.shown++;
+}
+
+/// The swap chain's back buffer, as WindowHost hands it for a picture to be drawn straight into (GfxHost::Window::back):
+/// here the window's own texture, said to have no picture of its own yet, so that each is drawn whole.
+ID3D11Texture2D* windowBack(void*, int width, int height, int* age) {
+    *age = 0;
+    return testWindowTexture(width, height);
+#endif
 }
 
 /// What the window shows, top row first, read through a staging copy under
@@ -122,6 +150,8 @@ const megler_gfx_host* mg_gfx_windows_host(void (*line)(const char* text, void* 
         for (const char* at = fonts; *at; at++) folder += wchar_t(static_cast<unsigned char>(*at));
         gfx.setFontFolder(folder.c_str());
     }
+    // (Its device made on another thread, as a session has it made while the app starts: the tests' first drawing finds it, or waits for it.)
+    std::thread([&gfx] { gfx.warm(); }).detach();
     host = gfx.callbacks();
     return &host;
 }
@@ -152,6 +182,15 @@ int mg_gfx_windows_on_gpu(void) {
 
 /// The graphics processor's device taken as lost, for the test of what a canvas does then.
 void mg_gfx_windows_lose_device(void) { megler::app::GfxHost::shared().loseDevice(); }
+
+/// The waits between tries at a new device after losses in a row, in units of this many milliseconds (GfxHost::setRecoveryDelays).
+void mg_gfx_windows_recovery_delays(unsigned unit_ms) { megler::app::GfxHost::shared().setRecoveryDelays(unit_ms); }
+
+/// Which of the graphics processor's devices canvases are drawn with (GfxHost::deviceGeneration); 0 for none.
+unsigned mg_gfx_windows_generation(void) { return megler::app::GfxHost::shared().deviceGeneration(); }
+
+/// Whether the host has given up on the graphics processor after losses in a row: drawn in memory for good.
+int mg_gfx_windows_gave_up(void) { return megler::app::GfxHost::shared().counts().gaveUp; }
 
 /// The window composed of an OpenGL ES view's frames and the views
 /// (megler_gfx_host.gl_frame, gl_place): a second Direct3D device stands for
@@ -481,6 +520,113 @@ int mg_gfx_windows_check_canvas(const megler_gfx_host* h, void (*line)(const cha
     const auto memory = source;
     h->canvas_discard(h->user, sc);
     check(source == memory && gfx.counts().readBacks == before.readBacks, "  FAIL discarding a temporary read it back");
+    // Deferred draw_canvas flush: mutating or discarding the source before the destination is flushed must preserve
+    // what was drawn into the destination (copy-on-write and deferred pool return of pinned GPU targets).
+    {
+        std::vector<uint32_t> s1(16 * 16, 0), s2(16 * 16, 0), dstPx(32 * 32, 0);
+        void* cs1 = h->canvas_new(h->user, s1.data(), 16, 16, 64);
+        void* cs2 = h->canvas_new(h->user, s2.data(), 16, 16, 64);
+        void* cd = h->canvas_new(h->user, dstPx.data(), 32, 32, 128);
+        check(cs1 && cs2 && cd, "  FAIL deferred draw_canvas fixture could not be created");
+        if (cs1 && cs2 && cd) {
+            paint.color = 0xFFFFFFFFu; paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1;
+            const float left[] = {0, 0, 16, 16}, right[] = {16, 0, 32, 16};
+            h->draw_color(h->user, cd, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            h->draw_color(h->user, cs1, 0xFF2040E0u, MEGLER_GFX_BLEND_SRC);
+            h->draw_color(h->user, cs2, 0xFFE08020u, MEGLER_GFX_BLEND_SRC);
+            check(h->draw_canvas(h->user, cd, cs1, src, left, &paint), "  FAIL deferred draw_canvas (mutate) rejected");
+            check(h->draw_canvas(h->user, cd, cs2, src, right, &paint), "  FAIL deferred draw_canvas (discard) rejected");
+            // Mutate cs1 and discard cs2 BEFORE flushing cd.
+            h->draw_color(h->user, cs1, 0xFF10FF10u, MEGLER_GFX_BLEND_SRC);
+            h->canvas_discard(h->user, cs2);
+            h->flush(h->user, cd);
+            h->flush(h->user, cs1);
+            check(dstPx[8 * 32 + 8] == 0xFF2040E0u, "  FAIL mutating a pinned draw_canvas source corrupted the unflushed destination");
+            check(dstPx[8 * 32 + 24] == 0xFFE08020u, "  FAIL discarding a pinned draw_canvas source corrupted the unflushed destination");
+            check(s1[8 * 16 + 8] == 0xFF10FF10u, "  FAIL mutating a pinned draw_canvas source did not update the source itself");
+            h->canvas_free(h->user, cs1);
+            h->canvas_free(h->user, cd);
+        }
+    }
+    // An unfiltered canvas over the picture goes by DrawBitmap, any other through an image brush: the same pixels by both,
+    // turned, scaled, smoothed at its edges and between its pixels, at an alpha (a filter that keeps the colours takes the brush).
+    {
+        const float turned[] = {0.94f, 0.34f, -0.34f, 0.94f, 9.0f, -2.0f}, scaled[] = {0.83f, 0, 0, 1.37f, 2.3f, -3.6f}, plain[] = {1, 0, 0, 1, 0, 0};
+        const float* matrices[] = {plain, scaled, turned};
+        std::vector<uint32_t> s(16 * 16, 0);
+        for (int y = 0; y < 16; y++)
+            for (int x = 0; x < 16; x++) {
+                const uint32_t a = x < 5 ? 255u : 90u + unsigned(y) * 10u, c = ((x ^ y) & 1) ? a : a / 3;
+                s[size_t(y * 16 + x)] = a << 24 | c << 16 | (a - c) << 8 | (x > 10 ? a : 0u);
+            }
+        void* cs = h->canvas_new(h->user, s.data(), 16, 16, 64);
+        int worst = 0, cases = 0;
+        check(cs != nullptr, "  FAIL no source for the two ways of laying a canvas");
+        for (int m = 0; cs && m < 3; m++)
+            for (unsigned flags : {0u, unsigned(MEGLER_GFX_FILTER_BITMAP), unsigned(MEGLER_GFX_ANTI_ALIAS), unsigned(MEGLER_GFX_FILTER_BITMAP | MEGLER_GFX_ANTI_ALIAS)})
+                for (uint32_t alpha : {255u, 120u}) {
+                    megler_gfx_paint p = paint;
+                    p.blend = MEGLER_GFX_BLEND_SRC_OVER; p.color = alpha << 24 | 0xFFFFFFu; p.flags = int(flags);
+                    for (int way = 0; way < 2; way++) {
+                        void* c = way ? ec : ac;
+                        h->draw_color(h->user, c, 0xFF305070u, MEGLER_GFX_BLEND_SRC);
+                        h->save(h->user, c);
+                        h->set_matrix(h->user, c, matrices[m]);
+                        p.filter_mode = way ? int(MEGLER_GFX_BLEND_DST) : -1; p.filter_color = 0;
+                        check(h->draw_canvas(h->user, c, cs, src, dst, &p), "  FAIL a canvas was not laid by one of the two ways");
+                        h->restore(h->user, c);
+                        h->flush(h->user, c);
+                    }
+                    int most = 0;
+                    for (size_t i = 0; i < actual.size(); ++i)
+                        for (int shift = 0; shift < 32; shift += 8)
+                            most = std::max(most, std::abs(int((actual[i] >> shift) & 255) - int((expected[i] >> shift) & 255)));
+                    cases++;
+                    worst = std::max(worst, most);
+                    if (most > 3) {
+                        char text[140]; snprintf(text, sizeof(text), "  FAIL DrawBitmap and the brush differ by %d: matrix %d, flags 0x%x, alpha %u", most, m, flags, alpha);
+                        check(false, text);
+                    } else check(true, "");
+                }
+        char text[120]; snprintf(text, sizeof(text), "  DrawBitmap and the image brush: %d cases, by %d of 255 apart at most", cases, worst);
+        line(text, nullptr);
+        if (cs) h->canvas_free(h->user, cs);
+    }
+    // One picture made and laid again and again before the canvas it goes into is flushed: each time as it was then; and what
+    // such pictures take meanwhile is bounded (the batch handed over once they are more than the pool keeps).
+    {
+        enum { side = 1024, times = 12 };
+        std::vector<uint32_t> s(size_t(side) * side, 0), d(size_t(times) * 8 * 8, 0);
+        void* cs = h->canvas_new(h->user, s.data(), side, side, side * 4);
+        void* cd = h->canvas_new(h->user, d.data(), times * 8, 8, times * 8 * 4);
+        check(cs && cd, "  FAIL no canvases for a picture laid again and again");
+        if (cs && cd) {
+            const float whole[] = {0, 0, float(side), float(side)};
+            megler_gfx_paint p = paint;
+            p.color = 0xFFFFFFFFu; p.blend = MEGLER_GFX_BLEND_SRC_OVER; p.filter_mode = -1; p.flags = 0;
+            h->draw_color(h->user, cd, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+            const uint64_t sessions = gfx.counts().sessions;
+            for (int i = 0; i < times; i++) {
+                const float to[] = {float(i * 8), 0, float(i * 8 + 8), 8};
+                h->draw_color(h->user, cs, 0xFF000000u | unsigned(i + 1) * 0x0F1105u, MEGLER_GFX_BLEND_SRC);
+                check(h->draw_canvas(h->user, cd, cs, whole, to, &p), "  FAIL a picture laid again was rejected");
+                // (Twice, half of it again: one reader of it all the same.)
+                check(h->draw_canvas(h->user, cd, cs, whole, to, &p), "  FAIL a picture laid twice was rejected");
+            }
+            const uint64_t ended = gfx.counts().sessions - sessions;
+            h->flush(h->user, cd);
+            bool right = true;
+            for (int i = 0; i < times; i++)
+                if (d[size_t(4 * times * 8 + i * 8 + 4)] != (0xFF000000u | unsigned(i + 1) * 0x0F1105u)) right = false;
+            check(right, "  FAIL a picture laid before its canvas was drawn over is not as it was then");
+            // (Each of the source's drawings is a session of its own; the rest are the destination's, handed over for the pictures held.)
+            check(ended >= times + 1 && ended < 2 * times, "  FAIL the pictures held for one batch are not bounded, or each ended it");
+            char text[140]; snprintf(text, sizeof(text), "  a picture of 4 MB drawn over and laid %d times: %u sessions in all", int(times), unsigned(ended));
+            line(text, nullptr);
+        }
+        if (cs) h->canvas_free(h->user, cs);
+        if (cd) h->canvas_free(h->user, cd);
+    }
     h->canvas_free(h->user, ac); h->canvas_free(h->user, ec);
     h->bitmap_gone(h->user, 0x7F000001u);
     // A changing upload must preserve earlier unflushed drawings, other
@@ -673,7 +819,11 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
         megler::app::GfxHost::Window frames = window;
         if (straight) {
             frames.back = windowBack;
+#if MG_MOBILE_GRAPHICS
             frames.showBack = windowShow;
+#else
+            frames.showBack = [](void* user) { windowShow(user, g_window.texture); };
+#endif
         }
         gfx.setWindow(frames);
         const int fw = 512, fh = 512;
@@ -717,6 +867,53 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
         h->canvas_free(h->user, pc);
     }
     gfx.setWindow(window);
+    // An animation of mattes, as Lottie draws one: a layer, cleared by a rectangle larger than it is, a shape in it, and a second layer put on by DST_IN, cleared
+    // the same way, whose shape says how much of the first stays. The clearing is Direct2D's own Clear; only the DST_IN takes an effect.
+    {
+        const int aw = 480, ah = 480;
+        std::vector<uint32_t> art(size_t(aw) * ah, 0);
+        void* ac = h->canvas_new(h->user, art.data(), aw, ah, aw * 4);
+        LARGE_INTEGER frequency, t0, t1;
+        QueryPerformanceFrequency(&frequency);
+        if (ac) {
+            const float bounds[] = {40, 40, 440, 440};
+            megler_gfx_paint clear = p, red = p, mask = p;
+            clear.blend = MEGLER_GFX_BLEND_CLEAR;
+            clear.color = 0xFF000000u;
+            red.color = 0xFFC02020u;
+            red.flags = mask.flags = MEGLER_GFX_ANTI_ALIAS;
+            mask.color = 0xFF000000u;
+            auto frame = [&] {
+                h->draw_color(h->user, ac, 0xFF204060u, MEGLER_GFX_BLEND_SRC);
+                for (int k = 0; k < 3; k++) {
+                    h->save_layer(h->user, ac, bounds, 255, MEGLER_GFX_BLEND_SRC_OVER);
+                    h->draw_rect(h->user, ac, 39, 39, 441, 441, &clear, nullptr);
+                    h->draw_oval(h->user, ac, 60, 60, 420, 420, &red, nullptr);
+                    h->save_layer(h->user, ac, bounds, 255, MEGLER_GFX_BLEND_DST_IN);
+                    h->draw_rect(h->user, ac, 39, 39, 441, 441, &clear, nullptr);
+                    h->draw_round_rect(h->user, ac, 100.0f + 60 * float(k), 100, 150.0f + 60 * float(k), 380, 20, 20, &mask, nullptr);
+                    h->restore(h->user, ac);
+                    h->restore(h->user, ac);
+                }
+                return h->present(h->user, ac, 0, 0, aw, ah);
+            };
+            bool all = frame();
+            const megler::app::GfxHost::Counts begun = gfx.counts();
+            QueryPerformanceCounter(&t0);
+            for (int i = 0; i < 100; i++) all = frame() && all;
+            readWindow(shown);
+            QueryPerformanceCounter(&t1);
+            const uint64_t effects = gfx.counts().byEffects - begun.byEffects;
+            check(all && shown.size() == art.size() && shown[240 * aw + 125] == 0xFFC02020u && shown[240 * aw + 245] == 0xFFC02020u && shown[240 * aw + 155] == 0xFF204060u &&
+                      shown[240 * aw + 90] == 0xFF204060u && shown[20 * aw + 20] == 0xFF204060u,
+                  "an animation of mattes is not drawn as it is to be (red in the three strips, the ground beside them)");
+            check(effects == 300, "clearing a layer by a rectangle took an effect");
+            snprintf(text, sizeof(text), "    100 frames of three mattes each: %llu calls put on by effects, %.0f us a frame", static_cast<unsigned long long>(effects),
+                     double(t1.QuadPart - t0.QuadPart) * 1e6 / double(frequency.QuadPart) / 100.0);
+            line(text, nullptr);
+            h->canvas_free(h->user, ac);
+        }
+    }
     // What it costs here: a frame of a 720x1280 window that redraws a strip of 720x64, shown so, against the same frame
     // flushed (read back) as before. The processor is waited for once, at the end of each hundred, by reading the window.
     {
@@ -755,6 +952,166 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
         }
     }
     gfx.setWindow(megler::app::GfxHost::Window());
+    if (g_window.texture) g_window.texture->Release();
+    g_window = TestWindow();
+    return failed;
+}
+
+/// The graphics processor's device lost under the window and made again (GfxHost.h, "A lost device"): while it is lost the
+/// window is not shown from the canvas (present says no; the core then shows the memory); the next call of a canvas makes a
+/// new device -- at once, the first loss of a run -- and the canvas comes back to it, its memory going up before its next
+/// drawing; the window is shown from there again, on a texture of the new device as the window host makes its swap chain
+/// again, composed with an OpenGL ES view's frame opened anew on the new device by the same handle; and a decoder's picture
+/// made on the lost device is not shown from there (read back instead), one made on the new device is, under the views.
+/// The device made again is a new one, the lost one never freed. Lines to `line`; checks that failed. Run before the test
+/// of losses in a row, which gives the device up.
+int mg_gfx_windows_check_recovery(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
+    megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
+    int failed = 0;
+    char text[300];
+    auto check = [&](bool ok, const char* what) {
+        ++*checks;
+        if (ok) return;
+        ++failed;
+        snprintf(text, sizeof(text), "  FAIL the device lost under the window and made again: %s", what);
+        line(text, nullptr);
+    };
+    line("  the graphics processor's device lost under the window and made again: the canvas, the window, an OpenGL ES view's frame and a "
+         "video's picture back on the new device", nullptr);
+    ID3D11Device* old = gfx.device();
+    check(old != nullptr, "no device");
+    if (!old) return failed;
+    old->AddRef();
+    // "ANGLE's" device on the adapter GfxHost's is on, and its surface's texture, shared: 32 x 24 of yellow.
+    ID3D11Device* angle = nullptr;
+    ID3D11DeviceContext* angleContext = nullptr;
+    IDXGIDevice* drawing = nullptr;
+    IDXGIAdapter* adapter = nullptr;
+    old->QueryInterface(__uuidof(IDXGIDevice), reinterpret_cast<void**>(&drawing));
+    if (drawing) drawing->GetAdapter(&adapter);
+    D3D11CreateDevice(adapter, adapter ? D3D_DRIVER_TYPE_UNKNOWN : D3D_DRIVER_TYPE_HARDWARE, nullptr, D3D11_CREATE_DEVICE_BGRA_SUPPORT, nullptr, 0,
+                      D3D11_SDK_VERSION, &angle, nullptr, &angleContext);
+    if (adapter) adapter->Release();
+    if (drawing) drawing->Release();
+    const int fw = 32, fh = 24;
+    std::vector<uint32_t> frame(size_t(fw) * fh, 0xFFFFFF00u);
+    D3D11_TEXTURE2D_DESC td = {};
+    td.Width = UINT(fw);
+    td.Height = UINT(fh);
+    td.MipLevels = td.ArraySize = 1;
+    td.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    td.SampleDesc.Count = 1;
+    td.Usage = D3D11_USAGE_DEFAULT;
+    td.BindFlags = D3D11_BIND_RENDER_TARGET | D3D11_BIND_SHADER_RESOURCE;
+    td.MiscFlags = D3D11_RESOURCE_MISC_SHARED;
+    D3D11_SUBRESOURCE_DATA frameData = {frame.data(), UINT(fw * 4), 0};
+    ID3D11Texture2D* surface = nullptr;
+    IDXGIResource* resource = nullptr;
+    HANDLE handle = nullptr;
+    const bool shared = angle && SUCCEEDED(angle->CreateTexture2D(&td, &frameData, &surface)) &&
+                        SUCCEEDED(surface->QueryInterface(__uuidof(IDXGIResource), reinterpret_cast<void**>(&resource))) &&
+                        SUCCEEDED(resource->GetSharedHandle(&handle));
+    if (shared) {
+        // (The frame finished on "ANGLE's" device before it is handed over, as glFinish leaves it.)
+        D3D11_QUERY_DESC qd = {D3D11_QUERY_EVENT, 0};
+        ID3D11Query* done = nullptr;
+        if (SUCCEEDED(angle->CreateQuery(&qd, &done))) {
+            angleContext->End(done);
+            angleContext->Flush();
+            while (angleContext->GetData(done, nullptr, 0, 0) == S_FALSE) SwitchToThread();
+            done->Release();
+        }
+    }
+    check(shared, "no shared texture on a second device");
+    // A decoder's picture, 16 x 16 of one colour, on a device.
+    auto picture = [&](ID3D11Device* on, uint32_t colour) {
+        std::vector<uint32_t> px(16 * 16, colour);
+        D3D11_TEXTURE2D_DESC pd = {};
+        pd.Width = pd.Height = 16;
+        pd.MipLevels = pd.ArraySize = 1;
+        pd.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+        pd.SampleDesc.Count = 1;
+        pd.Usage = D3D11_USAGE_DEFAULT;
+        pd.BindFlags = D3D11_BIND_RENDER_TARGET;
+        D3D11_SUBRESOURCE_DATA data = {px.data(), 16 * 4, 0};
+        ID3D11Texture2D* t = nullptr;
+        if (!on || FAILED(on->CreateTexture2D(&pd, &data, &t))) t = nullptr;
+        return t;
+    };
+    ID3D11Texture2D* oldPicture = picture(old, 0xFF00C000u);
+    megler::app::GfxHost::Window window;
+    window.target = windowTarget;
+    window.show = windowShow;
+    gfx.setWindow(window);
+    const int w = 64, hgt = 48, id = 13;
+    std::vector<uint32_t> memory(size_t(w) * hgt, 0), shown;
+    void* cv = h->canvas_new(h->user, memory.data(), w, hgt, w * 4);
+    check(cv != nullptr, "no canvas");
+    megler_gfx_paint p = {};
+    p.miter_limit = 4;
+    p.text_size = 12;
+    p.text_scale_x = 1;
+    p.blend = MEGLER_GFX_BLEND_SRC_OVER;
+    p.filter_mode = -1;
+    // The views: white, a hole for the GL view at 8,8 (32 x 24), a red square at 48,4.
+    const auto views = [&]() {
+        h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+        p.blend = MEGLER_GFX_BLEND_CLEAR;
+        h->draw_rect(h->user, cv, 8, 8, 40, 32, &p, nullptr);
+        p.blend = MEGLER_GFX_BLEND_SRC_OVER;
+        p.color = 0xFFFF0000u;
+        h->draw_rect(h->user, cv, 48, 4, 56, 12, &p, nullptr);
+    };
+    const unsigned before = gfx.deviceGeneration();
+    if (cv && shared) {
+        views();
+        h->gl_place(h->user, 0, 8, 8, fw, fh, 0);
+        check(h->gl_frame(h->user, 0, handle, fw, fh), "the frame was not taken before the loss");
+        check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && (shown[20 * w + 20] & 0x00FFFFFFu) == 0x00FFFF00u && shown[6 * w + 50] == 0xFFFF0000u,
+              "the window was not shown composed of the views and the frame before the loss");
+        gfx.loseDevice();
+        const megler::app::GfxHost::Counts lost = gfx.counts();
+        check(lost.gpuLost && !gfx.device(), "the device was not taken as lost");
+        check(!h->gl_frame(h->user, 1, nullptr, fw, fh), "a frame with no texture was taken");
+        check(h->gl_frame(h->user, 0, handle, fw, fh), "a frame while the device is lost was refused (the core would compose the window itself for good)");
+        // The next call of a canvas: a new device, and the canvas back on it.
+        views();
+        ID3D11Device* now = gfx.device();
+        const megler::app::GfxHost::Counts after = gfx.counts();
+        check(now && now != old && gfx.deviceGeneration() == before + 1 && !after.gpuLost && after.generation == before + 1,
+              "no new device was made at the canvas's next call");
+        snprintf(text, sizeof(text), "    devices %u then %u (%s), %s", before, gfx.deviceGeneration(), after.device, now != old ? "another device" : "the same device");
+        line(text, nullptr);
+        // The window shown from the canvas again, the views on the new device, the frame opened there again by its handle.
+        check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown), "the window was not shown from the canvas on the new device");
+        check(shown.size() == memory.size() && shown[6 * w + 50] == 0xFFFF0000u && shown[2 * w + 2] == 0xFFFFFFFFu,
+              "the views are not what the window shows on the new device (red at 50,6, white at 2,2)");
+        check(h->gl_frame(h->user, 0, handle, fw, fh) && readWindow(shown) && shown.size() == memory.size() && (shown[20 * w + 20] & 0x00FFFFFFu) == 0x00FFFF00u,
+              "the OpenGL ES view's frame is not under the views' hole on the new device (yellow at 20,20)");
+        // A decoder's picture on the lost device: not shown from there (0, read back); one on the new device: kept, and shown
+        // where its view draws it.
+        ID3D11Texture2D* newPicture = picture(now, 0xFF0000C0u);
+        check(oldPicture && gfx.showVideoFrame(id, oldPicture, 16, 16) == 0, "a picture made on the lost device was taken on the new one");
+        check(newPicture && gfx.showVideoFrame(id, newPicture, 16, 16) >= 1, "a picture made on the new device was not taken");
+        h->gl_place(h->user, 0, 0, 0, 0, 0, 0);
+        h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+        h->draw_texture(h->user, cv, id, 16, 8, 48, 40, 255);
+        check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown.size() == memory.size() && shown[20 * w + 30] == 0xFF0000C0u,
+              "the video's picture on the new device is not where its view drew it (blue at 30,20)");
+        // And the memory, brought up to date as the core does before it reads it, is the picture shown.
+        h->flush(h->user, cv);
+        check(memory[20 * w + 30] == 0 && memory[2 * w + 2] == 0xFFFFFFFFu,
+              "the memory after a flush is not the views' picture on the new device (the video's hole at 30,20, white at 2,2)");
+        h->texture_frame(h->user, id, nullptr, 0, 0);
+        if (newPicture) newPicture->Release();
+    }
+    if (cv) h->canvas_free(h->user, cv);
+    if (oldPicture) oldPicture->Release();
+    if (resource) resource->Release();
+    if (surface) surface->Release();
+    if (angleContext) angleContext->Release();
+    if (angle) angle->Release();
+    old->Release();
     if (g_window.texture) g_window.texture->Release();
     g_window = TestWindow();
     return failed;
@@ -888,6 +1245,83 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
             check(gfx.showVideoFrame(id, green, 16, 16) == 2 && readWindow(shown) && shown[6 * w + 40] == 0xFF00C000u,
                   "a video drawn on another canvas too was taken from under the window's views");
             h->canvas_free(h->user, snapshot);
+        }
+        // Composed straight into the swap chain's back buffer (Window::back / showBack), both partial and full-screen
+        // (covering the entire window so composeWindow skips the background view copy before drawing the video and UI over it).
+        {
+            static int directShown;
+            directShown = 0;
+            megler::app::GfxHost::Window directWindow = window;
+            directWindow.back = windowBack;
+            directWindow.showBack = [](void* user) {
+                ++directShown;
+#if MG_MOBILE_GRAPHICS
+                windowShow(user);
+#else
+                windowShow(user, g_window.texture);
+#endif
+            };
+            gfx.setWindow(directWindow);
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->draw_texture(h->user, cv, id, 0, 0, w, hgt, 255);
+            h->draw_rect(h->user, cv, 4, 4, 12, 12, &p, nullptr);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && directShown == 1 && readWindow(shown),
+                  "a full-screen video under the views was not composed straight into the back buffer");
+            check(shown.size() == size_t(w) * hgt && shown[8 * w + 8] == 0xFFFF0000u && shown[8 * w + 40] == 0xFF00C000u &&
+                      shown[40 * w + 40] == 0xFF00C0C0u,
+                  "a full-screen video composed straight into the back buffer did not show the video and views over it");
+            check(gfx.showVideoFrame(id, blue, 16, 16) == 2 && directShown == 2 && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u &&
+                      shown[8 * w + 40] == 0xFF0000C0u && shown[40 * w + 40] == 0xFFC0C000u,
+                  "a new full-screen video frame composed straight into the back buffer did not update under the views");
+            // Something drawn over all of the window first, and the view with the video over all of it after (YouTube's page in
+            // full screen: its picture of the video's colours, then the player): the views open for the video whatever lies
+            // under it. And a colour that replaces all of what was drawn, and is drawn over then, in the same drawing.
+            const uint64_t halves = gfx.wipedInHalves();
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            check(gfx.wipedInHalves() == halves, "the first colour of a window's picture was drawn in two halves, with nothing under it yet to be shown");
+            megler_gfx_paint under = p;
+            under.color = 0xFF808000u;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            under.color = 0x99000000u;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            h->draw_texture(h->user, cv, id, 0, 0, w, hgt, 255);
+            h->draw_rect(h->user, cv, 4, 4, 12, 12, &p, nullptr);
+            directShown = 2;
+            check(gfx.wipedInHalves() == halves + 1, "the opening for a video over all of the window was one Clear, with something drawn under it");
+            // (The two rows in the middle, where the halves of the opening meet, have the video's two colours smoothed into one another.)
+            auto between = [&](uint32_t c) {
+                const int r = int(c >> 16 & 255), g = int(c >> 8 & 255), b = int(c & 255);
+                return abs(r - g) <= 2 && abs(r + b - 0xC0) <= 3;
+            };
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u && shown[8 * w + 40] == 0xFF0000C0u &&
+                      between(shown[(hgt / 2 - 1) * w + 60]) && between(shown[(hgt / 2) * w + 60]) && shown[(hgt - 1) * w + 2] == 0xFFC0C000u,
+                  "a video over all of the window, with something drawn under it first, is not seen");
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            h->draw_color(h->user, cv, 0xFF204060u, MEGLER_GFX_BLEND_SRC);
+            h->draw_rect(h->user, cv, 4, 4, 12, 12, &p, nullptr);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u && shown[2 * w + 40] == 0xFF204060u &&
+                      shown[(hgt - 2) * w + 40] == 0xFF204060u && shown[(hgt / 2) * w] == 0xFF204060u && shown[(hgt / 2 - 1) * w] == 0xFF204060u,
+                  "a colour that replaces all of a drawing under way did not");
+            // The same with a drawing by an effect before the opening (a transfer mode that is not one of Direct2D's own): it ends
+            // Direct2D's drawing, and what was drawn has not been handed to the graphics processor for that.
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            under.color = 0xFF808000u;
+            under.blend = MEGLER_GFX_BLEND_MULTIPLY;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            const uint64_t afterEffect = gfx.wipedInHalves();
+            h->draw_texture(h->user, cv, id, 0, 0, w, hgt, 255);
+            check(gfx.wipedInHalves() == afterEffect + 1, "the opening for a video over all of the window was one Clear, after a drawing by an effect");
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 40] == 0xFF0000C0u && shown[(hgt - 1) * w + 2] == 0xFFC0C000u,
+                  "a video over all of the window, with an effect drawn under it first, is not seen");
+            directShown = 2;
+            // Partial video + partial view update straight into the back buffer.
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            h->draw_texture(h->user, cv, id, 16, 8, 48, 40, 255);
+            h->draw_rect(h->user, cv, 20, 10, 28, 18, &p, nullptr);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && directShown == 3 && gfx.showVideoFrame(id, green, 16, 16) == 2 && directShown == 4 &&
+                      readWindow(shown) && shown[14 * w + 40] == 0xFF00C000u && shown[14 * w + 24] == 0xFFFF0000u && shown[4 * w + 4] == 0xFFFFFFFFu,
+                  "a partial video composed straight into the back buffer did not keep the views around and over it");
+            gfx.setWindow(window);
         }
         h->texture_frame(h->user, id, nullptr, 0, 0);
         h->canvas_free(h->user, cv);

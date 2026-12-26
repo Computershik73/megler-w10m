@@ -5,7 +5,10 @@
 // is told by getClipBounds that nothing is left of the clip (meglerTraceNoClip); and in drawColor(long,
 // BlendMode), which draws, where the original's was a signature alone; and in drawMesh, which Android 14 has and the
 // original lacked (it draws nothing and says so); and in drawing an ALPHA_8 bitmap as a mask in the paint's colour
-// (meglerMaskPaint). Everything else is the original's.
+// (meglerMaskPaint); and in drawing what a paint's path effect makes of a shape (meglerEffect), clipRegion and drawRegion; and in
+// drawTextOnPath (TextOnPath), which drew the text straight; and in drawPatch, which draws; and in enableZ and disableZ, between
+// which nodes that stand higher are drawn above the others, with their shadows (Compose raises its layers so). Everything else is
+// the original's.
 package android.graphics;
 
 /** Drawing into a Bitmap through megler.Gfx. The view system draws the window through one of these each frame. */
@@ -50,8 +53,58 @@ public class Canvas {
     public void setScreenDensity(int d) {}
     public int getMaximumBitmapWidth() { return 16384; }
     public int getMaximumBitmapHeight() { return 16384; }
-    public void enableZ() {}
-    public void disableZ() {}
+    /*
+     * Megler: from enableZ to disableZ what is drawn is put in order by how high it stands, and has its shadow, as Android's
+     * renderer does it. A RenderNode raised above 0 waits for disableZ, where those that waited are drawn, the lower ones first,
+     * each where the canvas's matrix was as it was given; the shadows of all of like height lie under all of those
+     * (meglerZSection). Compose draws each layer with a shadowElevation so, one layer to a section. Children of a ViewGroup
+     * have their order and shadows from it (ViewGroup.dispatchDraw); one that an app draws in a section of its own with
+     * drawChild has its shadow just before it (View.drawFromParent).
+     */
+    private java.util.ArrayList<RenderNode> mMeglerRaised;
+    private java.util.ArrayList<Matrix> mMeglerRaisedAt;
+    private boolean mMeglerInZ;
+    public void enableZ() { if (meglerShadows()) mMeglerInZ = true; }
+    public void disableZ() {
+        mMeglerInZ = false;
+        if (mMeglerRaised != null && !mMeglerRaised.isEmpty()) meglerZSection();
+    }
+    /** Megler: whether the canvas is between enableZ and disableZ. */
+    public boolean meglerInZ() { return mMeglerInZ; }
+    /** Megler: whether what is raised has a shadow on this canvas: a view's list, a RenderNode's, the window's frame. A bitmap has none, as on Android. */
+    public boolean meglerShadows() { return isHardwareAccelerated(); }
+    private void meglerZSection() {
+        java.util.ArrayList<RenderNode> kept = mMeglerRaised;
+        java.util.ArrayList<Matrix> keptAt = mMeglerRaisedAt;
+        mMeglerRaised = null;                    // (one that draws a section of its own in here starts anew)
+        mMeglerRaisedAt = null;
+        int n = kept.size();
+        RenderNode[] node = new RenderNode[n];
+        Matrix[] at = new Matrix[n];
+        for (int i = 0; i < n; i++) {
+            RenderNode r = kept.get(i);
+            int k = i;
+            for (; k > 0 && node[k - 1].meglerZ() > r.meglerZ(); k--) { node[k] = node[k - 1]; at[k] = at[k - 1]; }
+            node[k] = r;
+            at[k] = keptAt.get(i);
+        }
+        Matrix now = getMatrix();
+        float last = 0;
+        for (int drawn = 0, cast = 0; drawn < n; ) {
+            boolean shadow = cast < n && (cast == drawn || node[cast].meglerZ() - last < 0.1f);
+            int i = shadow ? cast++ : drawn++;
+            boolean moved = !at[i].equals(now);
+            int save = moved ? save() : 0;
+            if (moved) setMatrix(at[i]);
+            if (shadow) {
+                last = node[i].meglerZ();
+                node[i].meglerDrawShadow(this, 1, 0, 0, 0, 0, -1);
+            } else {
+                node[i].meglerDraw(this);
+            }
+            if (moved) restoreToCount(save);
+        }
+    }
     public DrawFilter getDrawFilter() { return null; }
     public void setDrawFilter(DrawFilter f) {}
 
@@ -62,9 +115,10 @@ public class Canvas {
     public int save(int flags) { return save(); }
     public int saveLayer(RectF b, Paint p, int flags) { return saveLayer(b, p); }
     public int saveLayer(RectF b, Paint p) { return b == null ? saveLayer(0, 0, 0, 0, p) : saveLayer(b.left, b.top, b.right, b.bottom, p); }
-    /* the layer is composited with the paint's alpha and blend mode (Lottie's mattes and masks restore with DST_IN / DST_OUT) */
+    /* the layer is composited with the paint's alpha, blend mode (Lottie's mattes and masks restore with DST_IN / DST_OUT) and colour filter (a screen shown in grey) */
     public int saveLayer(float l, float t, float r, float b, Paint p, int flags) {
         if (mNative == 0) return 1;
+        if (p != null && p.getColorFilter() != null) return megler.Gfx.cvSaveLayerPaint(mNative, l, t, r, b, p.mP);
         return megler.Gfx.cvSaveLayerMode(mNative, l, t, r, b, p == null ? 255 : p.getAlpha(), p == null ? 3 : p.meglerXfer());
     }
     public int saveLayer(float l, float t, float r, float b, Paint p) { return saveLayer(l, t, r, b, p, ALL_SAVE_FLAG); }
@@ -85,7 +139,7 @@ public class Canvas {
     public void translate(float dx, float dy) { if (dx != 0 || dy != 0) concat6(1, 0, dx, 0, 1, dy); }
     public void scale(float sx, float sy) { if (sx != 1 || sy != 1) concat6(sx, 0, 0, 0, sy, 0); }
     public final void scale(float sx, float sy, float px, float py) { translate(px, py); scale(sx, sy); translate(-px, -py); }
-    public void rotate(float deg) { if (deg != 0) { double r = Math.toRadians(deg); float c = (float) Math.cos(r), s = (float) Math.sin(r); concat6(c, -s, 0, s, c, 0); } }
+    public void rotate(float deg) { if (deg != 0) { double r = Math.toRadians(deg); float c = Matrix.snap(Math.cos(r)), s = Matrix.snap(Math.sin(r)); concat6(c, -s, 0, s, c, 0); } }
     public final void rotate(float deg, float px, float py) { translate(px, py); rotate(deg); translate(-px, -py); }
     public void skew(float sx, float sy) { concat6(1, sx, 0, sy, 1, 0); }
     public void concat(Matrix m) { if (m != null && !m.isIdentity() && mNative != 0) megler.Gfx.cvMatrix(mNative, m.meglerAffine(), false); }
@@ -111,6 +165,13 @@ public class Canvas {
     public boolean clipOutRect(Rect r) { return clipOutRect((float) r.left, r.top, r.right, r.bottom); }
     public boolean clipPath(Path p) { return mNative == 0 || megler.Gfx.cvClipPath(mNative, p.ops, p.n, p.meglerFill(), 1); }
     public boolean clipPath(Path p, Region.Op op) { return op == Region.Op.DIFFERENCE ? clipOutPath(p) : clipPath(p); }
+    /** (A region is in the canvas's coordinates here; Android's old clipRegion took it in the screen's pixels.) */
+    public boolean clipRegion(Region region) { return clipPath(region.getBoundaryPath()); }
+    public boolean clipRegion(Region region, Region.Op op) { return clipPath(region.getBoundaryPath(), op); }
+    public void drawRegion(Region region, Paint p) {
+        Rect r = new Rect();
+        for (RegionIterator i = new RegionIterator(region); i.next(r); ) drawRect(r, p);
+    }
     public boolean clipOutPath(Path p) { return mNative == 0 || megler.Gfx.cvClipPath(mNative, p.ops, p.n, p.meglerFill(), 0); }
     public boolean getClipBounds(Rect r) {
         boolean ok = mNative != 0 && megler.Gfx.cvClipBounds(mNative, mClip);
@@ -182,10 +243,10 @@ public class Canvas {
         megler.Gfx.cvDrawRect(mNative, mClip[0], mClip[1], mClip[2], mClip[3], p.mP, p.meglerShader(this, mClip[0], mClip[1], mClip[2], mClip[3]));
         touched();
     }
-    public void drawRect(float l, float t, float r, float b, Paint p) { meglerTraceColor(p.getColor(), p, "drawRect"); if (mNative != 0) { megler.Gfx.cvDrawRect(mNative, l, t, r, b, p.mP, p.meglerShader(this, l, t, r, b)); touched(); } }
+    public void drawRect(float l, float t, float r, float b, Paint p) { meglerTraceColor(p.getColor(), p, "drawRect"); if (p.getPathEffect() != null && meglerEffect(meglerShape(0, l, t, r, b, 0, 0), p)) return; if (mNative != 0) { megler.Gfx.cvDrawRect(mNative, l, t, r, b, p.mP, p.meglerShader(this, l, t, r, b)); touched(); } }
     public void drawRect(RectF r, Paint p) { drawRect(r.left, r.top, r.right, r.bottom, p); }
     public void drawRect(Rect r, Paint p) { drawRect(r.left, r.top, r.right, r.bottom, p); }
-    public void drawRoundRect(float l, float t, float r, float b, float rx, float ry, Paint p) { meglerTraceColor(p.getColor(), p, "drawRoundRect"); if (mNative != 0) { megler.Gfx.cvDrawRRect(mNative, l, t, r, b, rx, ry, p.mP, p.meglerShader(this, l, t, r, b)); touched(); } }
+    public void drawRoundRect(float l, float t, float r, float b, float rx, float ry, Paint p) { meglerTraceColor(p.getColor(), p, "drawRoundRect"); if (p.getPathEffect() != null && meglerEffect(meglerShape(1, l, t, r, b, rx, ry), p)) return; if (mNative != 0) { megler.Gfx.cvDrawRRect(mNative, l, t, r, b, rx, ry, p.mP, p.meglerShader(this, l, t, r, b)); touched(); } }
     public void drawRoundRect(RectF r, float rx, float ry, Paint p) { drawRoundRect(r.left, r.top, r.right, r.bottom, rx, ry, p); }
     public void drawDoubleRoundRect(RectF outer, float orx, float ory, RectF inner, float irx, float iry, Paint p) {
         Path path = new Path();
@@ -194,14 +255,68 @@ public class Canvas {
         path.setFillType(Path.FillType.EVEN_ODD);
         drawPath(path, p);
     }
-    public void drawOval(float l, float t, float r, float b, Paint p) { meglerTraceColor(p.getColor(), p, "drawOval"); if (mNative != 0) { megler.Gfx.cvDrawOval(mNative, l, t, r, b, p.mP, p.meglerShader(this, l, t, r, b)); touched(); } }
+    public void drawOval(float l, float t, float r, float b, Paint p) { meglerTraceColor(p.getColor(), p, "drawOval"); if (p.getPathEffect() != null && meglerEffect(meglerShape(2, l, t, r, b, 0, 0), p)) return; if (mNative != 0) { megler.Gfx.cvDrawOval(mNative, l, t, r, b, p.mP, p.meglerShader(this, l, t, r, b)); touched(); } }
     public void drawOval(RectF r, Paint p) { drawOval(r.left, r.top, r.right, r.bottom, p); }
     public void drawCircle(float cx, float cy, float radius, Paint p) { drawOval(cx - radius, cy - radius, cx + radius, cy + radius, p); }
     public void drawArc(float l, float t, float r, float b, float start, float sweep, boolean useCenter, Paint p) {
+        if (p.getPathEffect() != null && meglerEffect(meglerArc(l, t, r, b, start, sweep, useCenter), p)) return;
         if (mNative != 0) { megler.Gfx.cvDrawArc(mNative, l, t, r, b, start, sweep, useCenter, p.mP, p.meglerShader(this, l, t, r, b)); touched(); }
     }
     public void drawArc(RectF o, float start, float sweep, boolean useCenter, Paint p) { drawArc(o.left, o.top, o.right, o.bottom, start, sweep, useCenter, p); }
-    public void drawPath(Path path, Paint p) { meglerTraceColor(p.getColor(), p, "drawPath"); if (mNative != 0 && path.n > 0) { megler.Gfx.cvDrawPath(mNative, path.ops, path.n, path.meglerFill(), p.mP, meglerShaderOver(p, path)); touched(); } }
+    public void drawPath(Path path, Paint p) { meglerTraceColor(p.getColor(), p, "drawPath"); if (p.getPathEffect() != null && meglerEffect(path, p)) return; if (mNative != 0 && path.n > 0) { megler.Gfx.cvDrawPath(mNative, path.ops, path.n, path.meglerFill(), p.mP, meglerShaderOver(p, path)); touched(); } }
+    /*
+     * A paint with a path effect draws what the effect makes of the shape -- dashes, a polygon with round corners, stamps along it
+     * (PathEffect) -- in place of it; false where the effect leaves the shape as it is. Only so much of a long line is dashed as can be
+     * seen: what is within the clip, and as much again round it, for a list that is drawn again elsewhere.
+     */
+    private boolean meglerEffect(Path shape, Paint p) {
+        if (mNative == 0) return true;
+        PathEffect.How how = new PathEffect.How(p);
+        if (megler.Gfx.cvClipBounds(mNative, mClip)) {
+            float w = mClip[2] - mClip[0] + 2 * p.getStrokeWidth(), h = mClip[3] - mClip[1] + 2 * p.getStrokeWidth();
+            how.seen = new float[] { mClip[0] - w, mClip[1] - h, mClip[2] + w, mClip[3] + h };
+        }
+        Path made = p.meglerEffect(shape, how);
+        if (made == null) return false;
+        if (made.n == 0) return true;
+        long shader = meglerShaderOver(p, made);
+        int[] packet = p.mP;        /* (read after the shader is asked: it says in it whether it can be drawn) */
+        if (how.style != p.getStyle()) {
+            packet = packet.clone();
+            packet[Paint.P_STYLE] = how.style.ordinal();
+        }
+        megler.Gfx.cvDrawPath(mNative, made.ops, made.n, made.meglerFill(), packet, shader);
+        touched();
+        return true;
+    }
+    private static Path meglerShape(int kind, float l, float t, float r, float b, float rx, float ry) {
+        Path s = new Path();
+        if (kind == 0) s.addRect(l, t, r, b, Path.Direction.CW);
+        else if (kind == 1) s.addRoundRect(l, t, r, b, rx, ry, Path.Direction.CW);
+        else s.addOval(l, t, r, b, Path.Direction.CW);
+        return s;
+    }
+    private static Path meglerArc(float l, float t, float r, float b, float start, float sweep, boolean center) {
+        Path s = new Path();
+        if (Math.abs(sweep) >= 360) {
+            s.addOval(l, t, r, b, sweep < 0 ? Path.Direction.CCW : Path.Direction.CW);
+        } else if (center) {
+            s.moveTo((l + r) / 2, (t + b) / 2);
+            s.arcTo(l, t, r, b, start, sweep, false);
+            s.close();
+        } else {
+            s.addArc(l, t, r, b, start, sweep);
+        }
+        return s;
+    }
+    private static Path meglerLines(float[] pts, int offset, int count) {
+        Path s = new Path();
+        for (int i = offset; i + 3 < offset + count && i + 3 < pts.length; i += 4) {
+            s.moveTo(pts[i], pts[i + 1]);
+            s.lineTo(pts[i + 2], pts[i + 3]);
+        }
+        return s;
+    }
     /* The paint's shader for a path or for lines: a RuntimeShader is run over their bounds (Paint.meglerShader). */
     private long meglerShaderOver(Paint p, Path path) {
         if (!p.meglerShaderWantsBounds()) return p.meglerShader();
@@ -221,7 +336,7 @@ public class Canvas {
     boolean meglerClipBounds(int[] out) { return mNative != 0 && megler.Gfx.cvClipBounds(mNative, out); }
     boolean meglerMatrix(float[] out) { if (mNative == 0) return false; megler.Gfx.cvGetMatrix(mNative, out); return true; }
     public void drawLine(float x0, float y0, float x1, float y1, Paint p) { drawLines(new float[] { x0, y0, x1, y1 }, 0, 4, p); }
-    public void drawLines(float[] pts, int offset, int count, Paint p) { if (mNative != 0) { megler.Gfx.cvDrawLines(mNative, pts, offset, count, p.mP, meglerShaderOver(p, pts, offset, count), false); touched(); } }
+    public void drawLines(float[] pts, int offset, int count, Paint p) { if (p.getPathEffect() != null && meglerEffect(meglerLines(pts, offset, count), p)) return; if (mNative != 0) { megler.Gfx.cvDrawLines(mNative, pts, offset, count, p.mP, meglerShaderOver(p, pts, offset, count), false); touched(); } }
     public void drawLines(float[] pts, Paint p) { drawLines(pts, 0, pts.length, p); }
     public void drawPoint(float x, float y, Paint p) { drawPoints(new float[] { x, y }, 0, 2, p); }
     public void drawPoints(float[] pts, int offset, int count, Paint p) { if (mNative != 0) { megler.Gfx.cvDrawLines(mNative, pts, offset, count, p.mP, meglerShaderOver(p, pts, offset, count), true); touched(); } }
@@ -241,9 +356,9 @@ public class Canvas {
     private static final Paint sMaskDefault = new Paint(Paint.ANTI_ALIAS_FLAG | Paint.FILTER_BITMAP_FLAG);
     private int[] meglerMaskPaint(Bitmap b, Paint p) {
         if (b.getConfig() != Bitmap.Config.ALPHA_8) return paintOf(p);
-        int[] m = mMaskPaint;
-        if (m == null) mMaskPaint = m = new int[Paint.P_COUNT];
-        System.arraycopy((p == null ? sMaskDefault : p).mP, 0, m, 0, Paint.P_COUNT);
+        int[] m = mMaskPaint, of = (p == null ? sMaskDefault : p).mP;
+        if (m == null || m.length < of.length) mMaskPaint = m = new int[of.length];
+        System.arraycopy(of, 0, m, 0, of.length);
         m[Paint.P_FLAGS] |= Paint.PF_ALPHA_MASK;
         return m;
     }
@@ -278,25 +393,61 @@ public class Canvas {
     }
     public void drawBitmap(int[] colors, int offset, int stride, int x, int y, int w, int h, boolean alpha, Paint p) { drawBitmap(colors, offset, stride, (float) x, (float) y, w, h, alpha, p); }
     public void drawBitmapMesh(Bitmap b, int mw, int mh, float[] verts, int vo, int[] colors, int co, Paint p) { drawBitmap(b, 0, 0, p); }
+    public void drawPatch(NinePatch patch, Rect dst, Paint p) { patch.meglerDraw(this, dst.left, dst.top, dst.right, dst.bottom, p); }
+    public void drawPatch(NinePatch patch, RectF dst, Paint p) { patch.meglerDraw(this, dst.left, dst.top, dst.right, dst.bottom, p); }
     public void drawPicture(Picture pic) { if (pic != null) pic.draw(this); }
     public void drawPicture(Picture pic, RectF dst) { save(); translate(dst.left, dst.top); if (pic.getWidth() > 0 && pic.getHeight() > 0) scale(dst.width() / pic.getWidth(), dst.height() / pic.getHeight()); drawPicture(pic); restore(); }
     public void drawPicture(Picture pic, Rect dst) { drawPicture(pic, new RectF(dst)); }
     public void drawVertices(VertexMode mode, int vc, float[] verts, int vo, float[] tex, int to, int[] colors, int co, short[] idx, int io, int ic, Paint p) {}
-    public void drawRenderNode(android.graphics.RenderNode n) { if (n != null) n.meglerDraw(this); }
+    public void drawRenderNode(android.graphics.RenderNode n) {
+        if (n == null) return;
+        if (mMeglerInZ && !n.meglerIsView() && n.meglerZ() > 0.001f) {
+            if (mMeglerRaised == null) { mMeglerRaised = new java.util.ArrayList<>(2); mMeglerRaisedAt = new java.util.ArrayList<>(2); }
+            mMeglerRaised.add(n);
+            mMeglerRaisedAt.add(getMatrix());
+            return;
+        }
+        n.meglerDraw(this);
+    }
 
     // ---- text
     public void drawText(String s, float x, float y, Paint p) { drawText(s, 0, s.length(), x, y, p); }
     public void drawText(String s, int start, int end, float x, float y, Paint p) {
         if (mNative == 0 || s == null || end <= start) return;
+        if (p.getPathEffect() != null && meglerTextEffect(s, start, end, x, y, p)) return;
         megler.Gfx.cvDrawText(mNative, s, start, end, x, y, p.mP, p.meglerFace(), p.meglerShader(this, Float.NaN, Float.NaN, Float.NaN, Float.NaN));
         touched();
+    }
+    /* Text with a path effect is its glyphs' outlines with it. */
+    private boolean meglerTextEffect(String s, int start, int end, float x, float y, Paint p) {
+        float[] outlines = megler.Gfx.txPath(s, start, end, x, y, p.mP, p.meglerFace());
+        if (outlines == null) return false;
+        Path glyphs = new Path();
+        glyphs.meglerSetOutlines(outlines);
+        return glyphs.n != 0 && meglerEffect(glyphs, p);
     }
     public void drawText(CharSequence s, int start, int end, float x, float y, Paint p) { drawText(s.toString(), start, end, x, y, p); }
     public void drawText(char[] t, int index, int count, float x, float y, Paint p) { drawText(new String(t, index, count), x, y, p); }
     public void drawTextRun(CharSequence s, int start, int end, int cs, int ce, float x, float y, boolean rtl, Paint p) { drawText(s.toString(), start, end, x, y, p); }
     public void drawTextRun(char[] t, int index, int count, int cs, int cc, float x, float y, boolean rtl, Paint p) { drawText(t, index, count, x, y, p); }
-    public void drawTextOnPath(String s, Path path, float h, float v, Paint p) { drawText(s, h, v, p); }
-    public void drawTextOnPath(char[] t, int index, int count, Path path, float h, float v, Paint p) { drawText(t, index, count, h, v, p); }
+    public void drawTextOnPath(String s, Path path, float h, float v, Paint p) { TextOnPath.draw(this, s, path, h, v, p); }
+    public void drawTextOnPath(char[] t, int index, int count, Path path, float h, float v, Paint p) {
+        if ((index | count) < 0 || index + count > t.length) throw new ArrayIndexOutOfBoundsException();
+        TextOnPath.draw(this, new String(t, index, count), path, h, v, p);
+    }
+    /* For TextOnPath: outlines of glyphs (megler.Gfx.txPath's stream) drawn with the paint, and text with a packet that is not the paint's own. */
+    void meglerDrawOutlines(float[] outlines, Paint p) {
+        Path glyphs = new Path();
+        glyphs.meglerSetOutlines(outlines);
+        if (glyphs.n == 0 || (p.getPathEffect() != null && meglerEffect(glyphs, p))) return;
+        long shader = meglerShaderOver(p, glyphs);
+        megler.Gfx.cvDrawPath(mNative, glyphs.ops, glyphs.n, glyphs.meglerFill(), p.mP, shader);
+        touched();
+    }
+    void meglerDrawText(String s, int start, int end, float x, float y, int[] packet, Paint p) {
+        megler.Gfx.cvDrawText(mNative, s, start, end, x, y, packet, p.meglerFace(), p.meglerShader(this, Float.NaN, Float.NaN, Float.NaN, Float.NaN));
+        touched();
+    }
     public void drawPosText(char[] t, int index, int count, float[] pos, Paint p) { for (int i = 0; i < count; i++) drawText(t, index + i, 1, pos[2 * i], pos[2 * i + 1], p); }
     public void drawPosText(String s, float[] pos, Paint p) { drawPosText(s.toCharArray(), 0, s.length(), pos, p); }
     public void drawGlyphs(int[] ids, int io, float[] pos, int po, int n, android.graphics.fonts.Font font, Paint p) {}
@@ -306,8 +457,6 @@ public class Canvas {
     public static void freeTextLayoutCaches() {}
     public void clipOutShader(android.graphics.Shader p0) {}
     public boolean clipRectUnion(android.graphics.Rect p0) { return false; }
-    public boolean clipRegion(android.graphics.Region p0) { return false; }
-    public boolean clipRegion(android.graphics.Region p0, android.graphics.Region.Op p1) { return false; }
     public void clipShader(android.graphics.Shader p0) {}
     public void concat(android.graphics.Matrix44 p0) {}
     public void drawDoubleRoundRect(android.graphics.RectF p0, float[] p1, android.graphics.RectF p2, float[] p3, android.graphics.Paint p4) {}
@@ -320,9 +469,6 @@ public class Canvas {
             android.util.Log.w("Canvas", "a android.graphics.Mesh is not drawn here (its AGSL program is not run): what it covers is left out (said once)");
         }
     }
-    public void drawPatch(android.graphics.NinePatch p0, android.graphics.Rect p1, android.graphics.Paint p2) {}
-    public void drawPatch(android.graphics.NinePatch p0, android.graphics.RectF p1, android.graphics.Paint p2) {}
-    public void drawRegion(android.graphics.Region p0, android.graphics.Paint p1) {}
     public void drawTextRun(android.graphics.text.MeasuredText p0, int p1, int p2, int p3, int p4, float p5, float p6, boolean p7, android.graphics.Paint p8) {}
     public long getNativeCanvasWrapper() { return 0L; }
     public boolean isHighContrastTextEnabled() { return false; }

@@ -410,16 +410,20 @@ package (its manifest names the package and a `split`) and the app is one of
 the phone's, the files are put beside the app's other splits --
 `<shared folder>\apks\<identity>\<token>\app.apk.splits\split_<name>.apk`
 (`megler.Native.addSplit`, `core/src/drivers/mg_java.c`) -- and the session's
-status is `STATUS_SUCCESS`. The app has the split from its next start: the
+status is `STATUS_SUCCESS`. They are moved there, not copied, since 0.1.0.972
+(the session's folder is in the shared storage, whose files the app's own
+package may read). The app has the split from its next start: the
 shell hands the splits folder to the core at each start, and
 `ApplicationInfo.splitNames`, `splitSourceDirs` and the class loader have it.
 Before this such a session was given to Megler's installer as if it were a
 whole app named `<package>.apk`.
 
 A session not committed **outlives the process** that made it, as Android's
-(the system's) do: its folder, in the installer's data folder
-(`.megler-sessions`, not its cache, which "Clear cache" empties), keeps a
-record of it (`.megler-session`: the package, the mode, the files written by
+(the system's) do: its folder, in the installer's part of the shared storage
+(`Android/data/<package>/.megler-sessions`; up to 0.1.0.971 in its data folder,
+where one left open is still found; not in its cache, which "Clear cache"
+empties), keeps a record of it (`.megler-session`: the package, the mode, the
+files written by
 the names they were written under), and the next run of the installer has it
 again --
 `getMySessions`, `getSessionInfo` and `openSession` find it -- until it is

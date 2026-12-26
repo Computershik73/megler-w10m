@@ -39,7 +39,12 @@ public final class GnssStatus implements android.os.Parcelable {
         public android.location.GnssStatus build() { android.location.GnssStatus x = new android.location.GnssStatus(); x.meglerProps.putAll(meglerProps); return x; }
         public android.location.GnssStatus.Builder clearSatellites() { return this; }
     }
+    // (Written by hand: the generator left out the members of a class with no constructor of its own.)
     public static abstract class Callback {
-        protected Callback() {}
+        public Callback() {}
+        public void onStarted() {}
+        public void onStopped() {}
+        public void onFirstFix(int ttffMillis) {}
+        public void onSatelliteStatusChanged(GnssStatus status) {}
     }
 }

@@ -1,0 +1,58 @@
+
+    // Megler: Java 9's dividedBy(Duration), toSeconds, the parts and truncatedTo, which Android has from Android 12 (API 31).
+
+    public long dividedBy(Duration divisor) {
+        Objects.requireNonNull(divisor, "divisor");
+        if (divisor.isZero()) {
+            throw new ArithmeticException("Cannot divide by zero");
+        }
+        return toBigDecimalSeconds().divideToIntegralValue(divisor.toBigDecimalSeconds()).longValueExact();
+    }
+
+    public long toSeconds() {
+        return seconds;
+    }
+
+    public long toDaysPart() {
+        return seconds / SECONDS_PER_DAY;
+    }
+
+    public int toHoursPart() {
+        return (int) (toHours() % 24);
+    }
+
+    public int toMinutesPart() {
+        return (int) (toMinutes() % 60);
+    }
+
+    public int toSecondsPart() {
+        return (int) (seconds % SECONDS_PER_MINUTE);
+    }
+
+    public int toMillisPart() {
+        return nanos / 1000_000;
+    }
+
+    public int toNanosPart() {
+        return nanos;
+    }
+
+    public Duration truncatedTo(TemporalUnit unit) {
+        Objects.requireNonNull(unit, "unit");
+        if (unit == ChronoUnit.SECONDS && (seconds >= 0 || nanos == 0)) {
+            return new Duration(seconds, 0);
+        } else if (unit == ChronoUnit.NANOS) {
+            return this;
+        }
+        Duration unitDur = unit.getDuration();
+        if (unitDur.getSeconds() > SECONDS_PER_DAY) {
+            throw new UnsupportedTemporalTypeException("Unit is too large to be used for truncation");
+        }
+        long dur = unitDur.toNanos();
+        if ((SECONDS_PER_DAY * NANOS_PER_SECOND % dur) != 0) {
+            throw new UnsupportedTemporalTypeException("Unit must divide into a standard day without remainder");
+        }
+        long nod = (seconds % SECONDS_PER_DAY) * NANOS_PER_SECOND + nanos;
+        long result = (nod / dur) * dur;
+        return plusNanos(result - nod);
+    }

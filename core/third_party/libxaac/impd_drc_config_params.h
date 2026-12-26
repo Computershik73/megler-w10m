@@ -46,4 +46,12 @@
 #define IA_DRC_DEC_CONFIG_DRC_COMPRESS 0x0016
 #define IA_DRC_DEC_CONFIG_PARAM_APPLY_CROSSFADE 0x0017
 #define IA_DRC_DEC_CONFIG_PARAM_CONFIG_CHANGED 0x0018
+/*
+ * Megler: the bytes of persistent memory for what INIT_PROCESS sets up for the stream (set before
+ * IA_CMD_TYPE_INIT_API_POST_CONFIG_PARAMS; 0, as by default, libxaac's estimate of the most a stream needs), and how
+ * many of them INIT_PROCESS used (got after it). A stream that needs more fails INIT_PROCESS with
+ * IA_DRC_DEC_API_FATAL_MEM_ALLOC (IMPD_MG_MEM_FITS).
+ */
+#define IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_MEM 0x0100
+#define IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_USED 0x0101
 #endif

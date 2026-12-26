@@ -26,6 +26,7 @@ static volatile i32 g_plt_rescues, g_wx_flips, g_svc_calls, g_svc_on_block;
 static volatile i32 g_trap_svc_calls, g_bp_tp_reads, g_tp_at_use;
 static bool g_inited, g_can_run;
 static void (*g_crash_hook)(const char *report);
+void (*volatile mg_main_loop_wake)(void);
 static void (*g_fault_detail)(char *out, size_t cap);
 /* The app has ended by its own exit, cleanly (mg_core_app_ended_cleanly). */
 static volatile i32 g_ended_cleanly;
@@ -407,18 +408,17 @@ static bool exit_contained(mg_fault *f, int status, const char *how)
 }
 #endif
 
+static bool fault_unrepaired(mg_fault *f, mg_addr pc);
+
 static MG_HOSTCB bool on_fault(mg_fault *f)
 {
-    const char *lib = NULL, *sym;
-    const void *sym_addr = NULL, *base = NULL;
-    char report[4000];
     mg_addr pc = f->regs ? MG_CODE_ADDR(f->regs[MG_REG_PC]) : 0;
     /*
      * A page of a library's code or read-only data not filled yet, or not given its access in this copy yet (ld/mg_ld_text.c):
      * filled and given it, and the access made again -- whoever made it, guest code, the core or Windows' code in the process.
      * First, before anything here that takes a lock or says something: the thread may hold anything.
      */
-    if (f->kind == MG_FAULT_ACCESS && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
+    if (f->kind == MG_FAULT_ACCESS && !f->unread && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
 #if MG_ARCH_X86_64 || MG_ARCH_X86
     /*
      * A read of a thread pointer's slot through the segment as the file has it, in the app's code that no walk saw: code
@@ -559,6 +559,15 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             mg_fault_resume_at(f, pc + 4);
             return true;
         }
+        /* A barrier by CP15 (mcr p15, 0, Rt, c7, c10, 5 and its kin) in ARM code, which Windows refuses: made here, as Linux
+           makes it (arm/mg_kuser.h), and the thread on after it. */
+        if (f->cpsr && !(*f->cpsr & 0x20u) && !(f->regs[15] & 3u) && mg_kuser_cp15_barrier((const u8 *)pc, *f->cpsr)) {
+            static volatile i32 said;
+            if (!said && !mg_atomic_xchg(&said, 1))
+                mg_info("a CP15 barrier in the app's ARM code (ARMv6's mcr p15, c7), which Windows refuses: each one is a fault, made a barrier in its place");
+            mg_fault_resume_at(f, pc + 4);
+            return true;
+        }
 #endif
         if (mg_ld_plt_target(pc, &target) || mg_stubs_once_target(pc, &target)) {
             mg_fault_resume_at(f, target);
@@ -610,6 +619,18 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     }
     /* An assertion of the system's own that is known to end the process for nothing (mg_host_win32.c). */
     if (mg_host_repair_known_fault(f)) return true;
+    /*
+     * A fault in the app's code of a process another of the app's traces (a fork's child that traces its parent): its signal
+     * is the tracer's to see first, as Linux stops a traced process at every signal before its handler (bionic/mg_proc.c);
+     * the tracer's PTRACE_CONT with the signal passes it on to the process's own handlers below -- ART's among them.
+     */
+    if (f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_proc_fault(f)) return true;
+    /*
+     * One of ART's implicit checks -- a null object's first access in its compiled code, or a probe of the stack's end --
+     * which ART's own fault handler turns into an exception (bionic/mg_libc_misc.c, mg_signal_runtime_fault). After every
+     * repair of the layer's: a fault the layer repairs is never one of ART's, and ART never sees it.
+     */
+    if (f->kind == MG_FAULT_ACCESS && mg_signal_runtime_fault(f)) return true;
 #if MG_ARCH_ARM32
     /*
      * An undefined instruction in the app's code, under its SIGILL handler of the plain kind: a probe of what the processor
@@ -618,14 +639,30 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
     if (f->kind == MG_FAULT_ILLEGAL && f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc)) && mg_signal_illegal(f))
         return true;
 #endif
-    /* Not one of ours to repair. Say where it was, in the guest's terms, before the process goes. */
+    return fault_unrepaired(f, pc);
+}
+
+/*
+ * Not one of ours to repair. Said where it was, in the guest's terms, before the process goes -- or the thread contained.
+ * A function of its own, never inlined: its report's 4 KB were on the stack of every fault on_fault repaired, and on Windows
+ * a fault is handled on the faulting thread's own stack, below its sp (mg_host.h, MG_STACK_FAULT_ROOM) -- where ART's probe
+ * of a stack nearly used up leaves 12 KB at least before the page that ends it (bionic/mg_libc_misc.c,
+ * mg_signal_runtime_fault).
+ */
+static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
+{
+    const char *lib = NULL, *sym;
+    const void *sym_addr = NULL, *base = NULL;
+    char report[4000];
     sym = pc ? mg_ld_symbol_at((const void *)pc, &lib, &sym_addr, &base) : NULL;
     /* (A pc of zero is a fault like any other: a call through a null pointer, and lr says whose.) */
     if (f->regs) {
         char regs[900];
         registers_line(f, regs, sizeof(regs));
         snprintf(report, sizeof(report), "fault: %s (code 0x%x)%s%s at pc %0*llx%s%s%s%s, address %0*llx%s",
-                 f->kind == MG_FAULT_ILLEGAL ? "illegal instruction" : f->kind == MG_FAULT_ACCESS ? "access violation" : fault_name(f->code), f->code,
+                 f->kind == MG_FAULT_ILLEGAL ? "illegal instruction"
+                 : f->kind == MG_FAULT_ACCESS ? (f->code == 0xC00000FDu ? "stack overflow (the page that ends the stack touched)" : "access violation")
+                 : fault_name(f->code), f->code,
                  f->write ? " writing" : "", f->exec ? " executing" : "", (int)(sizeof(mg_addr) * 2), (unsigned long long)pc, lib ? " in " : "",
                  lib ? lib : "", sym ? " " : "", sym ? sym : "", (int)(sizeof(mg_addr) * 2), (unsigned long long)f->address, regs);
         if (lib && base) {
@@ -649,6 +686,10 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
             }
         }
         if (mg_flag("ld-demand-audit")) mg_ld_text_audit();
+        if (f->unread) {
+            size_t n = strlen(report);
+            snprintf(report + n, sizeof(report) - n, "\n  (the page is a file's, and its bytes could not be read: a disk that fails, or a card taken out)");
+        }
         if (f->kind == MG_FAULT_ACCESS) {
             /* A fault in a library's code shared or filled as touched that the loader did not take: what it knows of the page. */
             size_t n = strlen(report);
@@ -665,6 +706,20 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 memcpy(&asked, (const void *)global, 4);
                 snprintf(report + n, sizeof(report) - n, "\n  Chromium ran out of memory asking for %u bytes (%u MB)", (unsigned)asked,
                          (unsigned)(asked >> 20));
+            }
+        }
+        /*
+         * A thread whose stack was made smaller than it asked for (bionic/mg_pthread.c, stack_capped), out of stack or faulting
+         * at its stack's end: said so, for the flag that gives such threads what they ask.
+         */
+        {
+            mg_gthread *g = mg_guest_tp_get() ? (mg_gthread *)((void **)mg_guest_tp_get())[1] : NULL;
+            if (g && g->stack_asked_kb && g->stack_lo &&
+                (f->code == 0xC00000FDu || (f->kind == MG_FAULT_ACCESS && f->address >= (mg_addr)g->stack_lo && f->address < (mg_addr)g->stack_lo + 64 * 1024))) {
+                size_t n = strlen(report);
+                snprintf(report + n, sizeof(report) - n, "\n  the thread's stack was made %u KB of the %u KB it asked for (the cap on native threads' "
+                         "stacks, bionic/mg_pthread.c): the flag no-stack-cap gives such threads what they ask for",
+                         (unsigned)(((u8 *)g->stack_hi - (u8 *)g->stack_lo) >> 10), (unsigned)g->stack_asked_kb);
             }
         }
         /*
@@ -839,6 +894,15 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                 }
                 gt->fault_guard = jb;
             }
+        }
+        /*
+         * A fork's copy (bionic/mg_proc.c): a fault in the app's code, which nothing else can take, ends it here, quietly, as
+         * its signal ends it on Linux; one in the system's code is left to the system's own handlers, and the copy's last
+         * chance ends it if none takes it. The shell's report is never made there: the shell is the app's process's.
+         */
+        if (mg_proc_slot() > 0) {
+            if (f->regs && pc && (mg_ld_is_guest_code(pc) || mg_mmap_holds((const void *)pc))) mg_proc_fault_end(f);
+            return false;
         }
         {
             /*
@@ -1108,3 +1172,104 @@ void mg_core_thread_detail(char *out, size_t cap)
     out[0] = 0;
     if (g_fault_detail) g_fault_detail(out, cap);
 }
+
+/* ------------------------------------------------- the image the core is (mg_core.h) */
+
+static u64 fnv64(u64 h, const void *data, size_t n)
+{
+    const u8 *p = (const u8 *)data;
+    while (n--) h = (h ^ *p++) * 1099511628211ull;
+    return h;
+}
+
+#if !defined(__APPLE__)
+static u32 word_at(const u8 *p)
+{
+    u32 v;
+    memcpy(&v, p, sizeof(v));
+    return v;
+}
+#endif
+#if !defined(_WIN32) && !defined(__APPLE__)
+static u32 half_at(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8; }
+#endif
+
+#if defined(_WIN32)
+/* (Megler.exe on a phone: its header's time stamp, size and checksum, the same in every copy of one build.) */
+extern const u8 __ImageBase[];
+u64 mg_core_image_identity(u64 h)
+{
+    const u8 *dos = __ImageBase, *pe;
+    u32 at = word_at(dos + 0x3C);
+    if (dos[0] != 'M' || dos[1] != 'Z' || at > 4096) return 0;
+    pe = dos + at;
+    if (pe[0] != 'P' || pe[1] != 'E' || pe[2] || pe[3]) return 0;
+    h = fnv64(h, pe + 4, 20);                          /* the file header: machine, sections, time stamp... */
+    h = fnv64(h, pe + 24 + 56, 4);                     /* SizeOfImage */
+    h = fnv64(h, pe + 24 + 64, 4);                     /* CheckSum */
+    return h;
+}
+#elif defined(__APPLE__)
+/* (Megler on iOS, a Mach-O image: its LC_UUID, which each build's link makes anew, mg_host_module_stamp.) */
+u64 mg_core_image_identity(u64 h)
+{
+    u32 stamp = 0;
+    return mg_host_module_stamp((mg_addr)mg_core_image_identity, &stamp) ? fnv64(h, &stamp, sizeof(stamp)) : 0;
+}
+#elif defined(__GNUC__)
+/*
+ * (An ELF, the tests' program and the desktop's megler-core.so: its GNU build ID, which the linker makes of its contents, through
+ * the header the linker places at __ehdr_start.)
+ */
+extern const char __ehdr_start[] __attribute__((weak, visibility("hidden")));
+u64 mg_core_image_identity(u64 h)
+{
+    const u8 *e = (const u8 *)__ehdr_start, *ph;
+    u32 i, phnum, phentsize;
+    size_t phoff;
+    if (!e || e[0] != 0x7F || e[1] != 'E' || e[2] != 'L' || e[3] != 'F') return 0;
+    if (e[4] == 2) {
+        phoff = (size_t)((u64)word_at(e + 32) | (u64)word_at(e + 36) << 32);
+        phentsize = half_at(e + 54);
+        phnum = half_at(e + 56);
+    } else {
+        phoff = word_at(e + 28);
+        phentsize = half_at(e + 42);
+        phnum = half_at(e + 44);
+    }
+    for (i = 0; i < phnum; i++) {
+        const u8 *n, *end;
+        size_t off, filesz;
+        u64 vaddr;
+        ph = e + phoff + (size_t)i * phentsize;
+        if (word_at(ph) != 4) continue;                                     /* PT_NOTE */
+        if (e[4] == 2) {
+            vaddr = (u64)word_at(ph + 16) | (u64)word_at(ph + 20) << 32;
+            filesz = (size_t)((u64)word_at(ph + 32) | (u64)word_at(ph + 36) << 32);
+            off = (size_t)((u64)word_at(ph + 8) | (u64)word_at(ph + 12) << 32);
+        } else {
+            vaddr = word_at(ph + 8);
+            filesz = word_at(ph + 16);
+            off = word_at(ph + 4);
+        }
+        /* (Where the note is in memory: as far from the header as in the file, for the segment that holds both.) */
+        (void)vaddr;
+        n = e + off;
+        end = n + filesz;
+        while (n + 12 <= end) {
+            u32 namesz = word_at(n), descsz = word_at(n + 4), type = word_at(n + 8);
+            const u8 *name = n + 12, *desc = name + ((namesz + 3) & ~3u);
+            if (desc + descsz > end) break;
+            if (type == 3 && namesz == 4 && !memcmp(name, "GNU", 4)) return fnv64(h, desc, descsz);
+            n = desc + ((descsz + 3) & ~3u);
+        }
+    }
+    return 0;
+}
+#else
+u64 mg_core_image_identity(u64 h)
+{
+    (void)h;
+    return 0;
+}
+#endif

@@ -6,6 +6,7 @@
  */
 #include "../mg_base.h"
 #include "mg_host.h"
+#include "mg_host_names.h"
 
 /* ------------------------------------------------------------------ files */
 
@@ -27,91 +28,95 @@ void mg_foreign_set(const mg_foreign *f)
 
 bool mg_path_is_foreign(const char *path) { return path && !strncmp(path, MG_FOREIGN_PREFIX, sizeof(MG_FOREIGN_PREFIX) - 1); }
 
+/* ------------------------------------------------ what the files' calls cost (mg_host.h) */
+
+static struct {
+    volatile i32 n, under[16];
+    volatile i64 ns;
+} g_calls[MG_CALLS];
+
+static volatile i32 g_changes;
+
+u32 mg_path_changes(void) { return (u32)mg_atomic_add(&g_changes, 0); }
+
+static void call_took(int kind, u64 began)
+{
+    const u64 took = mg_time_monotonic_ns() - began;
+    u64 was, top = 8000;
+    int i = 0;
+    while (i < 15 && took >= top) {
+        top *= 2;
+        i++;
+    }
+    mg_atomic_add(&g_calls[kind].n, 1);
+    mg_atomic_add(&g_calls[kind].under[i], 1);
+    do was = (u64)g_calls[kind].ns;
+    while ((u64)mg_atomic_cas64(&g_calls[kind].ns, (i64)was, (i64)(was + took)) != was);
+}
+
+void mg_host_call_costs(mg_call_cost out[MG_CALLS])
+{
+    int k, i;
+    for (k = 0; k < MG_CALLS; k++) {
+        out[k].n = (u32)g_calls[k].n;
+        for (i = 0; i < 16; i++) out[k].under[i] = (u32)g_calls[k].under[i];
+        out[k].ns = (u64)mg_atomic_cas64(&g_calls[k].ns, 0, 0);
+    }
+}
+
+bool mg_path_stat(const char *path, mg_stat *st, int *err)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const bool ok = mg_raw_path_stat(path, st, err);
+    call_took(ok ? MG_CALL_STAT : MG_CALL_STAT_NONE, began);
+    return ok;
+}
+
+mg_file *mg_file_open(const char *path, int flags, int *err)
+{
+    const u64 began = mg_time_monotonic_ns();
+    mg_file *f = mg_raw_file_open(path, flags, err);
+    if (flags & (MG_O_CREATE | MG_O_TRUNC)) mg_atomic_add(&g_changes, 1);
+    call_took(MG_CALL_OPEN, began);
+    return f;
+}
+
+bool mg_file_sync(mg_file *f)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const bool ok = mg_raw_file_sync(f);
+    call_took(MG_CALL_SYNC, began);
+    return ok;
+}
+
+bool mg_path_remove(const char *path, int *err)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const bool ok = mg_raw_path_remove(path, err);
+    mg_atomic_add(&g_changes, 1);
+    call_took(MG_CALL_MOVE, began);
+    return ok;
+}
+
+bool mg_path_rename(const char *from, const char *to, int *err)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const bool ok = mg_raw_path_rename(from, to, err);
+    mg_atomic_add(&g_changes, 1);
+    call_took(MG_CALL_MOVE, began);
+    return ok;
+}
+
 /* ------------------------------------------------ names Windows refuses (mg_host.h) */
-
-static bool same3(const char *s, const char *upper)
-{
-    int i;
-    for (i = 0; i < 3; i++)
-        if ((s[i] >= 'a' && s[i] <= 'z' ? s[i] - 32 : s[i]) != upper[i]) return false;
-    return true;
-}
-
-/* CON, PRN, AUX, NUL, COM0-9, LPT0-9: what comes before the first dot, without the spaces at its end, in any case. */
-static bool device_name(const char *s, size_t n)
-{
-    size_t stem = 0;
-    while (stem < n && s[stem] != '.') stem++;
-    while (stem > 0 && s[stem - 1] == ' ') stem--;
-    if (stem == 3) return same3(s, "CON") || same3(s, "PRN") || same3(s, "AUX") || same3(s, "NUL");
-    return stem == 4 && (same3(s, "COM") || same3(s, "LPT")) && s[3] >= '0' && s[3] <= '9';
-}
-
-static bool refused_char(unsigned char c, bool backslash)
-{
-    return (c >= 1 && c < 32) || c == '<' || c == '>' || c == ':' || c == '"' || c == '|' || c == '?' || c == '*' || (backslash && c == '\\');
-}
-
-static bool is_sep(char c, bool host) { return c == '/' || (host && c == '\\'); }
 
 char *mg_name_to_host(const char *path, int how)
 {
-    size_t n = strlen(path), i = 0, start, len, k;
-    bool host = how == MG_NAME_HOST;
-    /* At most three bytes for each one. */
-    char *out = (char *)mg_alloc(3 * n + 1), *o = out;
-    if (host) {
-        /* What names a place to Windows, not a file: \\?\ or \\.\, then a drive's letter and colon. */
-        if (n >= 4 && is_sep(path[0], true) && is_sep(path[1], true) && (path[2] == '?' || path[2] == '.') && is_sep(path[3], true)) i = 4;
-        if (n >= i + 2 && ((path[i] >= 'A' && path[i] <= 'Z') || (path[i] >= 'a' && path[i] <= 'z')) && path[i + 1] == ':' && (n == i + 2 || is_sep(path[i + 2], true)))
-            i += 2;
-        memcpy(o, path, i);
-        o += i;
-    }
-    while (i <= n) {
-        const char *s;
-        bool dots, device;
-        start = i;
-        while (i < n && !is_sep(path[i], host)) i++;
-        s = path + start;
-        len = i - start;
-        dots = (len == 1 && s[0] == '.') || (len == 2 && s[0] == '.' && s[1] == '.');
-        device = !dots && len && device_name(s, len);
-        for (k = 0; k < len; k++) {
-            unsigned char c = (unsigned char)s[k];
-            if (!dots && ((k == 0 && device) || refused_char(c, !host) || (k == len - 1 && (c == '.' || c == ' ')))) {
-                unsigned cp = 0xF000u + c;
-                *o++ = (char)0xEF;
-                *o++ = (char)(0x80 | ((cp >> 6) & 0x3F));
-                *o++ = (char)(0x80 | (cp & 0x3F));
-            } else {
-                *o++ = (char)c;
-            }
-        }
-        if (i < n) *o++ = path[i];
-        i++;
-    }
-    *o = 0;
-    return out;
+    char *mapped = (char *)mg_alloc(3 * strlen(path) + 1);
+    mg_encode_host_name(mapped, path, how == MG_NAME_HOST);
+    return mapped;
 }
 
-void mg_name_from_host(char *name)
-{
-    char *r = name, *w = name;
-    while (*r) {
-        unsigned char a = (unsigned char)r[0], b = (unsigned char)r[1], c = b ? (unsigned char)r[2] : 0;
-        if (a == 0xEF && (b == 0x80 || b == 0x81) && (c & 0xC0) == 0x80) {
-            unsigned v = ((unsigned)(b & 0x3F) << 6) | (c & 0x3Fu);
-            if (v >= 1 && v < 0x80) {
-                *w++ = (char)v;
-                r += 3;
-                continue;
-            }
-        }
-        *w++ = *r++;
-    }
-    *w = 0;
-}
+void mg_name_from_host(char *name) { mg_decode_host_name(name); }
 
 /* The root's number and what follows it ("" for the root itself); false for a path that is not a well-formed foreign one. */
 static bool foreign_split(const char *path, int *root, const char **rel)
@@ -278,6 +283,22 @@ u8 *mg_file_read_all(const char *path, size_t *size)
     buf[got] = 0;
     if (size) *size = got;
     return buf;
+}
+
+bool mg_file_copy(const char *from, const char *to)
+{
+    enum { chunk = 256 << 10 };
+    mg_file *in = mg_file_open(from, MG_O_READ, NULL), *out = in ? mg_file_open(to, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL) : NULL;
+    u8 *buf = (u8 *)mg_alloc(chunk);
+    bool ok = in && out;
+    i64 n = 0;
+    while (ok && (n = mg_file_read(in, buf, chunk, NULL)) > 0) ok = mg_file_write(out, buf, (size_t)n, NULL) == n;
+    if (n < 0) ok = false;
+    if (out) mg_file_close(out);
+    if (in) mg_file_close(in);
+    free(buf);
+    if (!ok && out) mg_path_remove(to, NULL);
+    return ok;
 }
 
 bool mg_file_write_all(const char *path, const void *data, size_t size)

@@ -1,0 +1,7 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Animations.java: shapes of other commands do not turn into one another: refused as it is read. -->
+<objectAnimator xmlns:android="http://schemas.android.com/apk/res/android"
+    android:propertyName="shape"
+    android:valueFrom="M0,0 L10,0"
+    android:valueTo="M0,0 H10"
+    android:valueType="pathType" />

@@ -1,15 +1,18 @@
 #include "pch.h"
 
 #include "shell/AppPackage.h"
+#include "shell/Arm64Runtime.h"
 
 #include "megler.h"
 #include "library/Library.h"
 #include "player/Session.h"
 #include "shell/BundledApks.h"
+#include "shell/ExtendedExecution.h"
 #if defined(MEGLER_XBOX)
 #include "shell/DevicePortal.h"
 #endif
 #include "shell/Files.h"
+#include "shell/FreeSpace.h"
 #include "shell/Graphics.h"
 #include "shell/OwnUpdate.h"
 #include "shell/PackageVersions.h"
@@ -119,12 +122,13 @@ bool plainName(const std::string& name) {
 /// libraries; the demos; the codec samples of the auto runs; the template its resources.pri is made from; Mesa's freedreno,
 /// some 20 MB, and its licences, but `withMesa`, for an app that goes by it: shell/Graphics.h).
 void collect(const std::wstring& root, const std::wstring& rel, std::vector<std::pair<std::string, std::wstring>>& out,
-             std::vector<std::string>& skipped, bool withMesa) {
+             std::vector<std::string>& skipped, bool withMesa, bool withArm64) {
     const std::wstring dir = rel.empty() ? root : root + L"\\" + rel;
     for (const auto& name : files::list(dir, L"*")) {
         if (rel.empty() && (sameName(name, L"AppxManifest.xml") || sameName(name, L"AppxBlockMap.xml") ||
                             sameName(name, L"[Content_Types].xml") || sameName(name, L"AppxSignature.p7x") || sameName(name, L"MeglerApp.ini") ||
-                            sameName(name, L"resources.pri") || (!withMesa && graphics::isMesaFile(name))))
+                            sameName(name, L"resources.pri") || (!withMesa && graphics::isMesaFile(name)) ||
+                            (!withArm64 && (sameName(name, L"megler-arm64-runtime.dll") || sameName(name, L"megler-core-arm64.so")))))
             continue;
         std::string zip = narrow(rel.empty() ? name : rel + L"\\" + name);
         for (char& c : zip)
@@ -136,14 +140,16 @@ void collect(const std::wstring& root, const std::wstring& rel, std::vector<std:
         out.emplace_back(zip, dir + L"\\" + name);
     }
     // (bitgapps, Google's APKs Megler offers in its library, some 100 MB: an app's own package has its app, and the services
-    // it hosts come from the shared folder's services\ -- each package of before carried them all the same.)
+    // it hosts come from the shared folder's services\ -- each package of before carried them all the same. So platform-apps,
+    // Android's Settings, which only Megler installs, from its own package (ui/AndroidSettings.cpp): 45 of the 63 MB of each
+    // app's package from 736 on, written twice at each of its updates.)
     for (const auto& name : files::listFolders(dir, L"*")) {
-        if (rel.empty() && (sameName(name, L"android") || sameName(name, L"selftest") || sameName(name, L"demo") ||
+        if (rel.empty() && (sameName(name, L"android") || sameName(name, L"android-arm64") || sameName(name, L"selftest") || sameName(name, L"demo") ||
                             sameName(name, L"codec") || sameName(name, L"app") || sameName(name, L"AppxMetadata") ||
-                            sameName(name, L"appx-template") || sameName(name, L"bitgapps") ||
+                            sameName(name, L"appx-template") || sameName(name, L"bitgapps") || sameName(name, L"platform-apps") ||
                             (!withMesa && graphics::isMesaFolder(name))))
             continue;
-        collect(root, rel.empty() ? name : rel + L"\\" + name, out, skipped, withMesa);
+        collect(root, rel.empty() ? name : rel + L"\\" + name, out, skipped, withMesa, withArm64);
     }
 }
 
@@ -294,6 +300,41 @@ std::vector<std::pair<std::string, std::string>> drawLogos(const std::string& ic
     return out;
 }
 
+/// Use a kept icon first. Recover it from the APK and its splits when the cache is missing or invalid.
+std::vector<std::pair<std::string, std::string>> logosForKeptApk(const std::wstring& apk, const std::wstring& libraryIcon) {
+    const std::wstring keptIcon = apk + L".icon";
+    std::string icon;
+    if (files::read(keptIcon, icon) && !icon.empty()) {
+        auto logos = drawLogos(icon);
+        if (!logos.empty()) return logos;
+    }
+    if (!libraryIcon.empty() && _wcsicmp(libraryIcon.c_str(), keptIcon.c_str()) != 0 &&
+        files::read(libraryIcon, icon) && !icon.empty()) {
+        auto logos = drawLogos(icon);
+        if (!logos.empty()) return logos;
+    }
+
+    const std::wstring splitsPath = Library::splitsDirFor(apk);
+    const std::string splits = files::exists(splitsPath) ? narrow(splitsPath) : std::string();
+    uint8_t* bytes = nullptr;
+    size_t size = 0;
+    const bool found = megler_apk_icon_splits(narrow(apk).c_str(), splits.empty() ? nullptr : splits.c_str(), &bytes, &size);
+    if (found && bytes && size > 0) icon.assign(reinterpret_cast<const char*>(bytes), size);
+    else icon.clear();
+    if (bytes) megler_free(bytes);
+    if (icon.empty()) return {};
+
+    auto logos = drawLogos(icon);
+    if (!logos.empty()) {
+        const std::wstring part = keptIcon + L".part";
+        if (!files::write(part, icon) || !files::move(part, keptIcon)) {
+            shellLog::write(format("app package: the recovered icon could not be kept beside the APK (error %lu)", GetLastError()));
+            files::remove(part);
+        }
+    }
+    return logos;
+}
+
 }  // namespace
 
 std::wstring sharedFolder() {
@@ -326,6 +367,8 @@ const SingleApp& single() {
         else
             s.apkFolder = install + L"\\" + widen(apk);
         if (!shared.empty() && !root.empty()) s.androidRoot = shared + L"\\" + widen(root);
+        const std::string arm64Root = iniValue(text, "arm64Root");
+        if (!shared.empty() && !arm64Root.empty()) s.arm64Root = shared + L"\\" + widen(arm64Root);
         s.megler = widen(iniValue(text, "megler"));
         s.gles = iniValue(text, "gles");
         shellLog::write("app package: this is " + s.package + "'s own package; " +
@@ -340,7 +383,8 @@ bool mesaChoosable() {
     // (A phone's alone: the ARM64 package, which Windows 10 Mobile's arm64 builds and ARM64 PCs share, carries Mesa for the
     // Lumia 950 and 950 XL, and Mesa's D3DKMT core knows no PC's Snapdragon: an app set to it there would get ANGLE.)
     static const bool choosable = isSingleApp() ? !single().gles.empty()
-                                                : graphics::hasMesaFiles(platform::installDirectory()) && platform::isMobile();
+                                                : graphics::hasMesaFiles(platform::installDirectory()) &&
+                                                  (platform::isMobile() || platform::isXbox());
     return choosable;
 }
 
@@ -477,7 +521,8 @@ std::wstring keptCopy(const std::wstring& apks, const std::vector<std::wstring>&
 }
 
 /// The folder of the shared folder `entry`'s files are kept in for its package (make), in `folder`: the entry's own when it is
-/// there already (an app whose package was made before: nothing is copied), else a new one, apks\<identity>\<token>, its APK
+/// there already (an app whose package was made before: nothing is copied), or came in there (received\<token>, which becomes
+/// apks\<identity>\<token> by its name: sharedApks::keep), else a new one, apks\<identity>\<token>, its APK
 /// and splits copied into it (`picked`: read where it was picked), byte for byte (files::mend), and put in place whole; then
 /// its report, its icon and the build its report is of, as the library has them now. Empty, or why not.
 std::string keepInShared(const ApkEntry& entry, const std::string& identity, const std::vector<std::wstring>& splits,
@@ -492,11 +537,17 @@ std::string keepInShared(const ApkEntry& entry, const std::string& identity, con
         // the shared folder: the package is made again from that one.
         shellLog::write("app package: " + identity + "'s APK is gone from the library (" + narrow(entry.path) +
                         "): its copy in the shared folder is used (" + narrow(folder) + ")");
+    } else if (const std::wstring received = picked ? std::wstring() : sharedApks::receivedFolder(sharedFolder(), entry.path),
+               kept = received.empty() ? std::wstring() : sharedApks::keep(sharedFolder(), received, widen(identity));
+               !kept.empty()) {
+        // What came in, a bundle unpacked or an APK handed over, is the app's folder now, and the library's entry reads it there.
+        folder = sharedFolder() + L"\\" + kept;
+        Library::instance().moved(entry.id, received, kept);
+        shellLog::write("app package: " + identity + "'s APK, which came in as " + narrow(received) + ", is " + narrow(kept) + " now: nothing copied, " +
+                        formattedByteCount(entry.size));
     } else {
         progress(i18n::t("make.copyingApk"));
-        FILETIME time;
-        GetSystemTimeAsFileTime(&time);
-        folder = apks + L"\\" + widen(format("%08lx%08lx-%08lx", time.dwHighDateTime, time.dwLowDateTime, GetCurrentProcessId()));
+        folder = sharedFolder() + L"\\" + sharedApks::newFolder(sharedFolder(), widen(identity));
         const std::wstring part = folder + L".part";
         files::removeTree(part);
         if (!files::makeDirectories(part)) return format("The APK's folder in the shared folder could not be made (error %lu).", GetLastError());
@@ -557,6 +608,7 @@ std::string keepInShared(const ApkEntry& entry, const std::string& identity, con
     for (const auto& [from, name] : besides) {
         const std::wstring to = folder + L"\\" + name;
         if (_wcsicmp(from.c_str(), to.c_str()) == 0 || !files::exists(from)) continue;
+        if (sameName(name, L"app.apk.icon") && files::exists(to)) continue;
         if (!files::copy(from, to + L".part") || !files::move(to + L".part", to))
             shellLog::write(format("app package: %s could not be put beside the APK in the shared folder (error %lu)", narrow(name).c_str(), GetLastError()));
     }
@@ -608,6 +660,10 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
         return failSaying(platform::isMobile() ? "make.noSharedFolder.phone" : "make.noSharedFolder.pc");
     const std::wstring install = platform::installDirectory(), local = platform::localStateDirectory();
     const std::string version = versionString();
+    // PickedFile can be opened by the core through the broker before keepInShared copies it.
+    // Its temporary alias does not have Windows file attributes, so use the APK report here.
+    const bool withArm64 = arm64Runtime::needsTranslation(entry);
+    if (withArm64 && !arm64Runtime::canPackage(entry)) return fail(arm64Runtime::packagingProblem(entry));
 
     // Android's libcore and framework, once for each build: every app's package of this build reads them there.
     const std::wstring root = shared + L"\\android\\" + widen(androidRootName());
@@ -635,6 +691,20 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
         }
         files::write(root + L"\\complete", version);
         shellLog::write("app package: Android's files copied to " + narrow(root) + ", " + formattedByteCount(copied));
+    }
+
+    std::string arm64Root;
+    if (withArm64 && r.engine == "java") {
+        arm64Root = "android\\" + version + "-arm64-translated";
+        const std::wstring target = shared + L"\\" + widen(arm64Root);
+        if (!files::exists(target + L"\\complete") || !arm64Runtime::hasAndroidRoot(target)) {
+            progress("Copying the ARM64 Android files to the shared folder (once for this build)…");
+            uint64_t copied = 0;
+            if (!copyTree(install + L"\\android-arm64", target, copied) || !arm64Runtime::hasAndroidRoot(target) ||
+                !files::write(target + L"\\complete", version))
+                return fail(format("The ARM64 Android files could not be copied to the shared folder (error %lu).", GetLastError()));
+            shellLog::write("app package: ARM64 Android files copied to " + narrow(target) + ", " + formattedByteCount(copied));
+        }
     }
 
     // The app's data in Megler, once for each app: the first package made of it takes it along, so that the app goes on
@@ -695,49 +765,12 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
         ~KeyCloser() { megler_appx_key_close(key); }
     } closer{key};
 
-    // The app's icon on its tiles and splash screen, the tiles in the phone's own colour round it; or, where the APK has no
-    // icon that can be drawn, Megler's logos as they are.
-    progress(i18n::t("make.drawingIcon"));
-    std::string icon;
-    std::vector<std::pair<std::string, std::string>> logos;
-    if (!entry.iconPath.empty() && files::read(entry.iconPath, icon)) logos = drawLogos(icon);
-    if (logos.empty()) {
-        // No icon kept for it (the library's cache gone, or never written for an APK installed where it was picked): the
-        // icon looked for in the APK itself, which is being packaged and so can be read. A reinstalled Telegram got
-        // Megler's logos this way.
-        uint8_t* bytes = nullptr;
-        size_t n = 0;
-        const std::string splitsDir = entry.splitsDir.empty() ? std::string() : narrow(entry.splitsDir);
-        if (megler_apk_icon_splits(narrow(entry.path).c_str(), splitsDir.empty() ? nullptr : splitsDir.c_str(), &bytes, &n) && bytes && n > 0) {
-            icon.assign(reinterpret_cast<const char*>(bytes), n);
-            logos = drawLogos(icon);
-        }
-        if (bytes) megler_free(bytes);
-    }
-    shellLog::write(logos.empty() ? std::string("app package: Megler's own logos, the app's icon is not drawn")
-                                  : "app package: the app's icon drawn on " + std::to_string(logos.size()) + " logos");
-
     std::string meglerManifest;
     if (!files::read(install + L"\\AppxManifest.xml", meglerManifest)) return fail("Megler's own manifest could not be read.");
-    const std::string label = oneLine(entry.title());
-    // What the package declares to Windows: what the app's permissions need and Megler's own, not everything Megler declares
-    // (megler_appx_capabilities). A report an older core made says nothing of the permissions: Megler's, as before.
-    const int capabilities = r.capabilities();
-    shellLog::write("app package: " + r.package + " declares " + i18n::english([&] { return describeCapabilities(capabilities); }) + " to Windows, from " +
-                    (r.permissionsKnown ? std::to_string(r.permissions.size()) + " permissions of its manifest" : std::string("a report that names no permissions")));
-    char* manifest = megler_appx_app_manifest(meglerManifest.c_str(), r.package.c_str(), label.c_str(), logos.empty() ? nullptr : "transparent",
-                                            nullptr, capabilities, err, sizeof(err));
-    if (!manifest) return fail(std::string("The manifest could not be made: ") + err);
-    // Megler's manifest carries Megler's version: the app's package has one of its own (appPackageVersion).
-    made.version = appPackageVersion(installedVersion);
-    const std::string manifestText = withIdentityVersion(manifest, made.version);
-    megler_free(manifest);
-    if (manifestText.empty()) return fail("Megler's manifest has no Identity Version to give the app's package a version of its own.");
-    if (!installedVersion.empty())
-        shellLog::write("app package: " + r.package + "'s package is " + made.version + ", the installed one " + installedVersion);
     char identity[64] = {};
     megler_appx_app_identity(r.package.c_str(), identity, sizeof(identity));
     made.identity = identity;
+    made.version = appPackageVersion(installedVersion);
     {
         // Its full name as Megler's is made: "<name>_<version>_<processor>__<publisher id>", the version the package's own.
         const auto id = Package::Current().Id();
@@ -770,11 +803,13 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     const bool mesaHere = graphics::hasMesaFiles(install);
     made.mesa = mesaHere && glesFor(r.package) == "mesa";
     if (mesaHere)
-        shellLog::write("app package: " + r.package + (made.mesa ? " goes by Mesa's freedreno: its DLLs are in the package"
+        shellLog::write("app package: " + r.package + (made.mesa ? " goes by Mesa: its DLLs are in the package"
                                                                  : " goes by ANGLE: Mesa's DLLs are left out of the package"));
     std::vector<std::pair<std::string, std::wstring>> parts;
     std::vector<std::string> skipped;
-    collect(install, L"", parts, skipped, made.mesa);
+    collect(install, L"", parts, skipped, made.mesa, withArm64);
+    if (withArm64) shellLog::write("app package: including the ARM64 translator for " + r.package +
+                                   (arm64Root.empty() ? "" : ", using " + arm64Root));
     for (const auto& s : skipped) shellLog::write("app package: left out, its name would need escaping: " + s);
 
     // The app's APK, its splits, its report and its icon in the shared folder, where the package's app reads them
@@ -785,6 +820,27 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
     std::wstring folder;
     if (const std::string error = keepInShared(entry, identity, splits, picked, progress, folder); !error.empty()) return fail(error);
     made.apkFolder = folder.substr(shared.size() + 1);
+    // For a migrated app this shared copy can be the only one left.
+    progress(i18n::t("make.drawingIcon"));
+    const auto logos = logosForKeptApk(folder + L"\\app.apk", entry.iconPath);
+    shellLog::write(logos.empty() ? std::string("app package: Megler's own logos, the app's icon is not drawn")
+                                  : "app package: the app's icon drawn on " + std::to_string(logos.size()) + " logos");
+
+    const std::string label = oneLine(entry.title());
+    // What the package declares to Windows: what the app's permissions need and Megler's own, not everything Megler declares
+    // (megler_appx_capabilities). A report an older core made says nothing of the permissions: Megler's, as before.
+    const int capabilities = r.capabilities();
+    shellLog::write("app package: " + r.package + " declares " + i18n::english([&] { return describeCapabilities(capabilities); }) + " to Windows, from " +
+                    (r.permissionsKnown ? std::to_string(r.permissions.size()) + " permissions of its manifest" : std::string("a report that names no permissions")));
+    char* manifest = megler_appx_app_manifest(meglerManifest.c_str(), r.package.c_str(), label.c_str(), logos.empty() ? nullptr : "transparent",
+                                            nullptr, capabilities, err, sizeof(err));
+    if (!manifest) return fail(std::string("The manifest could not be made: ") + err);
+    // Megler's manifest carries Megler's version: the app's package has one of its own (appPackageVersion).
+    const std::string manifestText = withIdentityVersion(manifest, made.version);
+    megler_free(manifest);
+    if (manifestText.empty()) return fail("Megler's manifest has no Identity Version to give the app's package a version of its own.");
+    if (!installedVersion.empty())
+        shellLog::write("app package: " + r.package + "'s package is " + made.version + ", the installed one " + installedVersion);
     // Which package is made with the folder, written down in it before the package exists (shell/SharedApks.h): a package
     // installed by another than Megler -- Windows's own installer (Open the Package), a file manager, Windows after Megler gave
     // up on it -- is known by its full name at the next listing, and its folder kept. Until this was written, such a folder was
@@ -820,6 +876,7 @@ Made make(const ApkEntry& entry, const std::function<void(const std::string&)>& 
         // (gles=: whether Mesa's DLLs are in it, where Megler has them -- its own Settings offer Graphics then.)
         const std::string ini = "package=" + r.package + "\r\nlabel=" + label + "\r\napk=shared:" + narrow(made.apkFolder) + "\r\nroot=android\\" +
                                 androidRootName() + "\r\nmegler=" + narrow(std::wstring(Package::Current().Id().FamilyName())) + "\r\n" +
+                                (arm64Root.empty() ? std::string() : "arm64Root=" + arm64Root + "\r\n") +
                                 (mesaHere ? std::string("gles=") + (made.mesa ? "mesa" : "angle") + "\r\n" : std::string());
         megler_appx_add_data(a, "MeglerApp.ini", ini.data(), ini.size());
         progress(i18n::t("make.signing"));
@@ -940,9 +997,10 @@ struct __declspec(novtable) IInstallOperation : ::IInspectable {
 bool waitInstallation(void* raw, bool removing, const std::function<void(const std::string&)>& progress, std::string& said) {
     const winrt::Windows::Foundation::IInspectable operation{raw, winrt::take_ownership_from_abi};
     const auto info = operation.as<winrt::Windows::Foundation::IAsyncInfo>();
-    const auto began = std::chrono::steady_clock::now();
+    // (Twenty minutes of Megler's running: Windows installs on while Megler is suspended, and its answer is there at the resume.)
+    const extendedExecution::Stopwatch began;
     while (info.Status() == winrt::Windows::Foundation::AsyncStatus::Started) {
-        if (std::chrono::steady_clock::now() - began > std::chrono::minutes(20)) {
+        if (began.awakeMs() > 20 * 60000) {
             said = "it did not finish in 20 minutes";
             return false;
         }
@@ -1759,7 +1817,7 @@ std::string portalHelp() {
     } catch (hresult_error const&) {
         family = "Megler_7p434m16tbgc6";
     }
-    return i18n::t("portal.xbox.help", {{"family", family}});
+    return i18n::t("portal.xbox.help", {{"family", family}, {"guide", loopbackGuide}});
 }
 #endif
 
@@ -1787,13 +1845,14 @@ namespace {
  * base and splits of the phone's density and languages) copied whole beside the shared copy of its APK, in <apk>.splits,
  * where the apps that host it find them (serviceSplits, megler_run_config.gms_splits_dir); those there already are kept.
  * Without them an app had the base's resources alone, and a resource whose every value is a density's was not there: the
- * Google logo of "Manage your Google Account", which ended Play Store (0.1.0.685). False when one could not be copied.
+ * Google logo of "Manage your Google Account", which ended Play Store (0.1.0.685). False when one could not be copied. (Those
+ * of the shared folder's own copy of the app are not copied on: files::link.)
  */
 bool copyServiceSplits(const ApkEntry& entry, const std::wstring& apk) {
     const std::wstring from = !entry.splitsDir.empty() ? entry.splitsDir : Library::splitsDirFor(entry.path);
     if (!files::exists(from)) return true;
     int copied = 0;
-    if (!files::copyFilesWhole(from, apk + L".splits", L".apk", copied)) {
+    if (!files::copyFilesWhole(from, apk + L".splits", L".apk", copied, inSharedApks(from))) {
         shellLog::write(format("microG: the splits of %s could not be copied beside its shared copy (error %lu): the apps have its base alone",
                                narrow(entry.path).c_str(), GetLastError()));
         return false;
@@ -1857,15 +1916,30 @@ bool registerServiceApk(const ApkEntry& entry, const std::string& installedFullN
     // And byte for byte: the next copy, made so, came out with a byte wrong in the middle of another DEX file of it (632); what
     // differs is written again from the APK (files::mend).
     // (From Megler's package's own APK where the entry is a copy of one: shell/BundledApks.h.)
-    const std::wstring bundled = bundledApks::originalOf(entry.path);
-    uint64_t mended = 0;
-    if (!files::copyWhole(bundled.empty() ? entry.path : bundled, apk + L".part", mended) || !files::move(apk + L".part", apk)) {
-        shellLog::write("microG: the shared copy of " + narrow(entry.path) + " could not be made whole");
-        files::remove(apk + L".part");
-        return false;
+    /*
+     * The app's own APK, which its package reads, is in the shared folder already, made whole and compared as it was put there
+     * (keepInShared): the services' is a second name of that file (files::link), and nothing is copied. Google Play services'
+     * 249 MB took 11.6 s more here on an HP Elite x3, the third copy of them a first start made, and lay on the phone twice.
+     * Each name is removed on its own -- the app's when a later APK of it is installed, this one when no record names it --, and
+     * the file goes with the last of them. Where Windows makes no link, a copy, as before.
+     */
+    const ULONGLONG began = GetTickCount64();
+    if (inSharedApks(entry.path) && files::link(entry.path, apk)) {
+        shellLog::write("microG: the services' copy of " + narrow(entry.path) + ", " + formattedByteCount(files::size(apk)) +
+                        ", is a second name of that file: nothing copied");
+    } else {
+        const std::wstring bundled = bundledApks::originalOf(entry.path);
+        uint64_t mended = 0;
+        if (!files::copyWhole(bundled.empty() ? entry.path : bundled, apk + L".part", mended) || !files::move(apk + L".part", apk)) {
+            shellLog::write("microG: the shared copy of " + narrow(entry.path) + " could not be made whole");
+            files::remove(apk + L".part");
+            return false;
+        }
+        if (mended) shellLog::write(format("microG: %llu bytes of the shared copy of Google Play services differed from its APK after the copy, and were written again",
+                                           (unsigned long long)mended));
+        shellLog::write(format("microG: the services' copy of %s, %s, made in %.1f s", narrow(entry.path).c_str(),
+                               formattedByteCount(files::size(apk)).c_str(), double(GetTickCount64() - began) / 1000.0));
     }
-    if (mended) shellLog::write(format("microG: %llu bytes of the shared copy of Google Play services differed from its APK after the copy, and were written again",
-                                       (unsigned long long)mended));
     // Its splits beside it, before the record names it (an app that starts then finds them there).
     copyServiceSplits(entry, apk);
     if (!files::write(record + L".part", "package=" + installedFullName + "\ncache=" + token + "\n") || !files::flush(record + L".part") ||
@@ -1900,6 +1974,8 @@ void verifyServiceApkLater(const std::string& name) {
     static std::atomic<bool> asked{false};
     if (asked.exchange(true)) return;
     std::thread([name] {
+        // (Not while the app starts, whose processor time this would share: each of the phone's hundred packages is asked for.)
+        std::this_thread::sleep_for(std::chrono::seconds(20));
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
         } catch (...) {
@@ -2029,31 +2105,46 @@ bool installedApps(std::vector<InstalledApp>& out, std::string& error, const std
     /*
      * On an Xbox, the console's Device Portal, which installs them: its list has every package of the console, whichever
      * user it was registered for (a package the portal installed may be the console's DefaultAccount's alone, which
-     * Windows's package manager would not list for Megler's user). Installs may begin once it has answered at all.
+     * Windows's package manager would not list for Megler's user).
+     * An answer from /api/os/info does not mean the package list is available.
      */
-    devicePortal::Client portal = consolePortal();
-    if (const devicePortal::Answer opened = portal.open(); !opened.ok) {
-        error = portalSaid(opened);
-        return false;
-    }
-    if (reachable) reachable();
     std::vector<devicePortal::Package> packages;
-    if (const devicePortal::Answer listed = portal.packages(packages); !listed.ok) {
-        error = portalSaid(listed);
+    for (int attempt = 0; ; ++attempt) {
+        auto portal = consolePortal();
+        auto answer = portal.open();
+        const bool opened = answer.ok;
+        if (opened) answer = portal.packages(packages);
+        if (answer.ok) break;
+        const std::string stage = opened ? "package list" : "connection";
+        shellLog::write("device portal: " + stage + " failed: " + answer.said);
+        // Only retry a read, once, on a transport error or a temporarily unavailable service.
+        if (attempt == 0 && (!answer.reached || answer.status == 502 || answer.status == 503 || answer.status == 504)) {
+            std::this_thread::sleep_for(std::chrono::milliseconds(750));
+            continue;
+        }
+        error = portalSaid(answer);
         return false;
     }
     gPortalWantsSignIn = false;
-    // Each package's full name is "<name>_<version>_<processor>_<resource>_<publisher id>": an app's own package's name is
-    // "MeglerApp." and more (mg_appx_manifest.c), its publisher Megler's.
+    // Megler's apps: MeglerApp.*, of our publisher. (A build with Microsoft Edge's identity, MEGLER_XBOX_EDGE_IDENTITY,
+    // docs/XBOX.md, names them Microsoft.MicrosoftEdge.* of the generated length, and takes the MeglerApp.* of before too.)
     const std::string publisherId = narrow(Package::Current().Id().PublisherId());
     for (const devicePortal::Package& p : packages) {
         const std::string& full = p.fullName;
         const size_t first = full.find('_'), second = first == std::string::npos ? std::string::npos : full.find('_', first + 1);
-        if (second == std::string::npos || full.compare(0, 10, "MeglerApp.") != 0) continue;
+        if (second == std::string::npos) continue;
+#if defined(MEGLER_XBOX_EDGE_IDENTITY)
+        if (full.rfind("MeglerApp.", 0) != 0 && !(first == 50 && full.rfind("Microsoft.MicrosoftEdge.", 0) == 0)) continue;
+#else
+        if (full.rfind("MeglerApp.", 0) != 0) continue;
+#endif
         if (full.size() < publisherId.size() || full.compare(full.size() - publisherId.size(), publisherId.size(), publisherId) != 0) continue;
         const std::string version = full.substr(first + 1, second - first - 1);
         out.push_back({full.substr(0, first), madeByVersion(version), full, version});
     }
+    shellLog::write(format("device portal: %u packages listed, %u matching Megler apps",
+                           unsigned(packages.size()), unsigned(out.size())));
+    if (reachable) reachable();
     return true;
 #else
     /*
@@ -2367,26 +2458,25 @@ bool windowsOnArm64() {
 std::string ownPackageSuffix() {
     static const std::string suffix = [] {
         using winrt::Windows::System::ProcessorArchitecture;
-        const std::string family = platform::deviceFamily();
         ProcessorArchitecture arch = ProcessorArchitecture::Unknown;
         try {
             arch = winrt::Windows::ApplicationModel::Package::Current().Id().Architecture();
         } catch (...) {
         }
-        // An Xbox's own (tools/build-appx.sh x64 --xbox: its manifest the console's, its installs its Device Portal's), the
-        // console being x64; taken by the desktop's x64 Megler too, should one have been put on a console.
-        if (family == "Windows.Xbox") return std::string(arch == ProcessorArchitecture::X64 ? "Xbox_x64" : "");
-        switch (arch) {
-        case ProcessorArchitecture::Arm:
-            // The phone's own; a 32-bit ARM Megler on desktop Windows takes that Windows's: an ARM64 computer's, which runs
-            // it, or Windows RT's tablets', build 15035 on 32-bit ARM (tools/build-appx.sh --rt).
-            if (family == "Windows.Mobile") return std::string("ARM");
-            return std::string(family != "Windows.Desktop" ? "" : windowsOnArm64() ? "ARM64" : "RT_ARM");
-        case ProcessorArchitecture::Arm64: return std::string("ARM64");
-        case ProcessorArchitecture::X64: return std::string("x64");
-        case ProcessorArchitecture::X86: return std::string("x86");
-        default: return std::string();
-        }
+        const char* name = arch == ProcessorArchitecture::Arm     ? "arm"
+                           : arch == ProcessorArchitecture::Arm64 ? "arm64"
+                           : arch == ProcessorArchitecture::X64   ? "x64"
+                           : arch == ProcessorArchitecture::X86   ? "x86"
+                                                                  : "";
+#if defined(MEGLER_XBOX_EDGE_IDENTITY)
+        const bool edge = true;
+#else
+        const bool edge = false;
+#endif
+        // (shell/OwnUpdate.h says which: an Xbox's own, tools/build-appx.sh x64 --xbox, also for the desktop's x64 Megler put
+        // on a console; the phone's, a computer's, Windows RT's.)
+        const std::string family = platform::deviceFamily();
+        return ownUpdate::packageSuffix(family, name, arch == ProcessorArchitecture::Arm && family == "Windows.Desktop" && windowsOnArm64(), edge);
     }();
     return suffix;
 }
@@ -2481,28 +2571,9 @@ void removeOldHandedApks() {
             shellLog::write("app package: a copy of a package left in the shared folder's install-copy removed (" + formattedByteCount(size) + ")");
         gDeployMutex.unlock();
     }
-    const std::wstring incoming = shared + L"\\incoming";
     FILETIME now;
     GetSystemTimeAsFileTime(&now);
-    const uint64_t nowTicks = (uint64_t(now.dwHighDateTime) << 32) | now.dwLowDateTime, hour = 36000000000ull;
-    uint64_t freed = 0;
-    int removed = 0;
-    for (const auto& name : files::list(incoming, L"*")) {
-        const std::wstring path = incoming + L"\\" + name;
-        WIN32_FILE_ATTRIBUTE_DATA data = {};
-        if (!GetFileAttributesExW(path.c_str(), GetFileExInfoStandard, &data)) continue;
-        const uint64_t written = (uint64_t(data.ftLastWriteTime.dwHighDateTime) << 32) | data.ftLastWriteTime.dwLowDateTime;
-        // A fresh one may still wait for its request's answer.
-        if (written + hour > nowTicks) continue;
-        const uint64_t size = (uint64_t(data.nFileSizeHigh) << 32) | data.nFileSizeLow;
-        if (files::remove(path)) {
-            freed += size;
-            removed++;
-        }
-    }
-    if (removed)
-        shellLog::write(format("import: %d APKs apps had handed over removed from the shared folder's incoming (%s)", removed,
-                               formattedByteCount(freed).c_str()));
+    sharedApks::sweepHanded(shared, (uint64_t(now.dwHighDateTime) << 32) | now.dwLowDateTime);
 }
 
 void logSharedSpace() {
@@ -2793,6 +2864,8 @@ InstallResult installOwnUpdate(const std::wstring& appx, const std::wstring& cer
         Updating() { gSelfUpdating = true; }
         ~Updating() { gSelfUpdating = false; }
     } updating;
+    // And Megler's own work meanwhile (shell/ExtendedExecution.h): kept running, minimized, until Windows closes it to replace it.
+    extendedExecution::Work work("Megler's own update to " + version + " " + from);
     /*
      * Windows's deployment engine reads the package where it lies (installWithPackageManager). The phone's Device Portal,
      * which was asked where the engine refused until 2026-11-07, was sent it from Megler's memory: a phone of 1 GB lets an
@@ -2907,6 +2980,35 @@ std::optional<Copied> copiedPackage(const std::string& version) {
 
 std::atomic<bool> gCopiedLooking{false};
 
+}
+
+MeglerPackages installedMeglerPackages(bool remove) {
+    MeglerPackages all;
+    if (isSingleApp()) return all;
+    try {
+        for (auto const& folder : updateFolders()) {
+            for (auto const& file : folder.GetFilesAsync().get()) {
+                const std::string name = narrow(std::wstring(file.Name()));
+                if (!freeSpace::oldPackage(name, versionString())) continue;
+                uint64_t size = 0;
+                try {
+                    size = file.GetBasicPropertiesAsync().get().Size();
+                    // (For good: a PC would keep it in the Recycle Bin, and nothing would be freed.)
+                    if (remove) file.DeleteAsync(StorageDeleteOption::PermanentDelete).get();
+                } catch (hresult_error const& e) {
+                    shellLog::write("app package: " + name + " in Pictures\\Megler could not be " + (remove ? "removed" : "read") + ": " + narrow(e.message()));
+                    all.failed++;
+                    continue;
+                }
+                if (remove) shellLog::write("app package: " + name + " in Pictures\\Megler, installed already, removed (" + formattedByteCount(size) + ")");
+                all.names.push_back(name);
+                all.bytes += size;
+            }
+        }
+    } catch (hresult_error const& e) {
+        shellLog::write("app package: Pictures\\Megler could not be looked in: " + narrow(e.message()));
+    }
+    return all;
 }
 
 bool installCopiedUpdate() {

@@ -4,6 +4,6 @@ package android.os;
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public class FileUriExposedException extends java.lang.RuntimeException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-    public FileUriExposedException(java.lang.String p0) { super(); }
+    public FileUriExposedException(java.lang.String p0) { super(p0); }
     FileUriExposedException() { this((java.lang.String) null); }
 }

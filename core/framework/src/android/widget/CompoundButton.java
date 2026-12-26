@@ -15,8 +15,7 @@ public abstract class CompoundButton extends Button implements Checkable {
     private static final int[] CHECKED_STATE_SET = { android.R.attr.state_checked };
     private boolean mChecked, mBroadcasting;
     private Drawable mButtonDrawable;
-    private ColorStateList mButtonTint;
-    private PorterDuff.Mode mButtonTintMode;
+    private megler.Tint mButtonTint;
     private OnCheckedChangeListener mOnChecked, mOnCheckedInternal;
     public CompoundButton(Context c) { this(c, null); }
     public CompoundButton(Context c, AttributeSet a) { this(c, a, 0); }
@@ -26,7 +25,7 @@ public abstract class CompoundButton extends Button implements Checkable {
         TypedArray a = c.obtainStyledAttributes(attrs, megler.S.CompoundButton, defStyleAttr, defStyleRes);
         Drawable d = a.getDrawable(megler.S.CompoundButton_button);
         if (d != null) setButtonDrawable(d);
-        if (a.hasValue(megler.S.CompoundButton_buttonTint)) mButtonTint = a.getColorStateList(megler.S.CompoundButton_buttonTint);
+        mButtonTint = megler.Tint.of(a, megler.S.CompoundButton_buttonTint, megler.S.CompoundButton_buttonTintMode);
         boolean checked = a.getBoolean(megler.S.CompoundButton_checked, false);
         a.recycle();
         setChecked(checked);
@@ -59,42 +58,62 @@ public abstract class CompoundButton extends Button implements Checkable {
     }
     public void setButtonIcon(android.graphics.drawable.Icon i) { setButtonDrawable(i == null ? null : i.loadDrawable(getContext())); }
     public Drawable getButtonDrawable() { return mButtonDrawable; }
-    public void setButtonTintList(ColorStateList t) { mButtonTint = t; applyButtonTint(); }
-    public ColorStateList getButtonTintList() { return mButtonTint; }
-    public void setButtonTintMode(PorterDuff.Mode m) { mButtonTintMode = m; applyButtonTint(); }
-    public PorterDuff.Mode getButtonTintMode() { return mButtonTintMode; }
-    private void applyButtonTint() {
-        if (mButtonDrawable != null && (mButtonTint != null || mButtonTintMode != null)) {
-            mButtonDrawable = mButtonDrawable.mutate();
-            if (mButtonTint != null) mButtonDrawable.setTintList(mButtonTint);
-            if (mButtonTintMode != null) mButtonDrawable.setTintMode(mButtonTintMode);
-            if (mButtonDrawable.isStateful()) mButtonDrawable.setState(getDrawableState());
-        }
-    }
+    private megler.Tint buttonTint() { if (mButtonTint == null) mButtonTint = new megler.Tint(); return mButtonTint; }
+    public void setButtonTintList(ColorStateList t) { buttonTint().colours(t); applyButtonTint(); }
+    public ColorStateList getButtonTintList() { return megler.Tint.colours(mButtonTint); }
+    public void setButtonTintMode(PorterDuff.Mode m) { setButtonTintBlendMode(megler.Tint.blend(m)); }
+    public PorterDuff.Mode getButtonTintMode() { return megler.Tint.porterDuff(mButtonTint); }
+    public void setButtonTintBlendMode(android.graphics.BlendMode m) { buttonTint().mode(m); applyButtonTint(); }
+    public android.graphics.BlendMode getButtonTintBlendMode() { return megler.Tint.mode(mButtonTint); }
+    private void applyButtonTint() { if (mButtonDrawable != null) mButtonDrawable = megler.Tint.apply(mButtonTint, mButtonDrawable, getDrawableState()); }
     @Override public int getCompoundPaddingLeft() { int p = super.getCompoundPaddingLeft(); Drawable d = mButtonDrawable; if (d != null) p += d.getIntrinsicWidth(); return p; }
     @Override protected void onDraw(Canvas c) {
         Drawable d = mButtonDrawable;
         if (d != null) {
             int vg = getGravity() & Gravity.VERTICAL_GRAVITY_MASK, h = d.getIntrinsicHeight(), w = d.getIntrinsicWidth();
             int top = vg == Gravity.BOTTOM ? getHeight() - h : vg == Gravity.CENTER_VERTICAL ? (getHeight() - h) / 2 : 0;
-            int left = getPaddingLeft();
-            d.setBounds(left, top, left + w, top + h);
-            if (getScrollX() == 0 && getScrollY() == 0) d.draw(c);
-            else { c.translate(getScrollX(), getScrollY()); d.draw(c); c.translate(-getScrollX(), -getScrollY()); }
+            /* (At the view's edge, as Android's: the padding is between it and the text, which apps set for that. It took the padding along, and
+               the text stood right beside it.) */
+            d.setBounds(0, top, w, top + h);
+            if (getBackground() != null) getBackground().setHotspotBounds(0, top, w, top + h);
         }
         super.onDraw(c);
+        if (d == null) return;
+        if (getScrollX() == 0 && getScrollY() == 0) d.draw(c);
+        else { c.translate(getScrollX(), getScrollY()); d.draw(c); c.translate(-getScrollX(), -getScrollY()); }
     }
     @Override protected int[] onCreateDrawableState(int extra) { int[] s = super.onCreateDrawableState(extra + 1); if (isChecked()) mergeDrawableStates(s, CHECKED_STATE_SET); return s; }
     @Override protected void drawableStateChanged() { super.drawableStateChanged(); if (mButtonDrawable != null && mButtonDrawable.isStateful() && mButtonDrawable.setState(getDrawableState())) invalidate(); }
     @Override protected boolean verifyDrawable(android.graphics.drawable.Drawable who) { return super.verifyDrawable(who) || who == mButtonDrawable; }
     @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mButtonDrawable != null) mButtonDrawable.jumpToCurrentState(); }
+    /* What it keeps with the page's state, for the page made again and for a fragment that is come back to. */
+    static class SavedState extends BaseSavedState {
+        boolean checked;
+        SavedState(android.os.Parcelable s) { super(s); }
+        private SavedState(android.os.Parcel in) { super(in); checked = in.readInt() != 0; }
+        @Override public void writeToParcel(android.os.Parcel out, int flags) { super.writeToParcel(out, flags); out.writeInt(checked ? 1 : 0); }
+        public static final android.os.Parcelable.Creator<SavedState> CREATOR = new android.os.Parcelable.Creator<SavedState>() {
+            @Override public SavedState createFromParcel(android.os.Parcel in) { return new SavedState(in); }
+            @Override public SavedState[] newArray(int n) { return new SavedState[n]; }
+        };
+    }
+    @Override public android.os.Parcelable onSaveInstanceState() {
+        final SavedState s = new SavedState(super.onSaveInstanceState());
+        s.checked = isChecked();
+        return s;
+    }
+    @Override public void onRestoreInstanceState(android.os.Parcelable state) {
+        if (!(state instanceof SavedState)) { super.onRestoreInstanceState(state); return; }
+        final SavedState s = (SavedState) state;
+        super.onRestoreInstanceState(s.getSuperState());
+        setChecked(s.checked);
+        requestLayout();
+    }
     @Override public CharSequence getAccessibilityClassName() { return CompoundButton.class.getName(); }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
-    private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     protected void encodeProperties(android.view.ViewHierarchyEncoder p0) {}
     public android.view.autofill.AutofillValue getAutofillValue() { return null; }
     protected java.lang.CharSequence getButtonStateDescription() { return null; }
-    public android.graphics.BlendMode getButtonTintBlendMode() { return (android.graphics.BlendMode) megler.Fill.get(meglerFill, "ButtonTintBlendMode"); }
     public int getHorizontalOffsetForDrawables() { return 0; }
     public void onInitializeAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}
@@ -102,7 +121,6 @@ public abstract class CompoundButton extends Button implements Checkable {
     public void onResolveDrawables(int p0) {}
     public java.lang.Runnable setButtonDrawableAsync(int p0) { return null; }
     public java.lang.Runnable setButtonIconAsync(android.graphics.drawable.Icon p0) { return null; }
-    public void setButtonTintBlendMode(android.graphics.BlendMode p0) { meglerFill = megler.Fill.put(meglerFill, "ButtonTintBlendMode", p0); }
     protected void setDefaultStateDescription() {}
     // ---- end of generated members
     // ---- generated by tools/compat/genstubs.py: the platform's nested classes this class does not write

@@ -10,6 +10,8 @@ public class RectShape extends Shape {
         final RectF r = rect();
         outline.setRect((int) Math.ceil(r.left), (int) Math.ceil(r.top), (int) Math.floor(r.right), (int) Math.floor(r.bottom));
     }
+    @Override public boolean equals(Object o) { return this == o || super.equals(o) && java.util.Objects.equals(mRect, ((RectShape) o).mRect); }
+    @Override public int hashCode() { return java.util.Objects.hash(super.hashCode(), mRect); }
     @Override public RectShape clone() throws CloneNotSupportedException {
         final RectShape shape = (RectShape) super.clone();
         shape.mRect = new RectF(mRect);

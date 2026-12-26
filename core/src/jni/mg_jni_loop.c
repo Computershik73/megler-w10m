@@ -443,7 +443,7 @@ static void dispatch(looper *l, ev *e)
  * ALooper for UI thread" where there was none) and runs its jobs for the UI thread through it. So each loop's thread says it
  * is one (mg_looper_java_thread: its native looper is made when native code first asks), and between its events runs the
  * callbacks of the descriptors native code watches on it (mg_looper_poll_thread, which never waits); while it has a native
- * looper it comes round every 8 ms for them, as the Java driver's message loops do.
+ * looper it comes round every 8 ms for them. (The Java driver's message loops wait in the native looper itself: mg_java_wait.)
  */
 static MG_HOSTCB void looper_thread(void *arg)
 {

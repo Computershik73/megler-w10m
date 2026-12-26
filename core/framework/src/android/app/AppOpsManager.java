@@ -5,7 +5,9 @@ public class AppOpsManager {
     public int checkOpNoThrow(String op, int uid, String pkg) { return MODE_ALLOWED; } public int unsafeCheckOpNoThrow(String op, int uid, String pkg) { return MODE_ALLOWED; }
     public int noteOpNoThrow(String op, int uid, String pkg) { return MODE_ALLOWED; } public int noteOpNoThrow(String op, int uid, String pkg, String tag, String msg) { return MODE_ALLOWED; }
     public int noteProxyOpNoThrow(String op, String pkg) { return MODE_ALLOWED; } public int checkOp(String op, int uid, String pkg) { return MODE_ALLOWED; }
-    public void checkPackage(int uid, String pkg) {} public static String permissionToOp(String p) { return null; }
+    /* (Refused for another app that is connected with this process and names a package not its own: megler.Peers.) */
+    public void checkPackage(int uid, String pkg) { if (!megler.Peers.isPackageOf(uid, pkg)) throw new SecurityException("Package " + pkg + " does not belong to " + uid); }
+    public static String permissionToOp(String p) { return null; }
     public void startWatchingMode(String op, String pkg, OnOpChangedListener cb) {} public void startWatchingMode(int op, String pkg, OnOpChangedListener cb) {} public void stopWatchingMode(OnOpChangedListener cb) {}
     // ---- platform API stubs (tools/compat/genstubs.py)
     public interface OnOpChangedListener {

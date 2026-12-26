@@ -19,6 +19,7 @@ bool mg_core_init(void);
 /* ", called from <where>; on the stack: <where>, ..." of the current thread from the caller's frame up, for abort() (mg_core.c). */
 void mg_core_stack_said(mg_addr caller, char *out, size_t size);
 bool mg_core_can_run(void);
+bool mg_arm64_translation_available(void);
 
 /* How often a thread was interrupted on a rewritten PLT entry and rescued (arm/mg_patch.c), and how often a write-and-execute page changed sides. */
 u32 mg_core_plt_rescues(void);
@@ -29,6 +30,12 @@ u32 mg_core_plt_rescues(void);
  */
 void mg_core_trap_counts(u32 *svc, u32 *tp_breakpoint, u32 *tp_at_use);
 u32 mg_core_wx_flips(void);
+/*
+ * The app's code compiled ahead of time and nothing more run (megler_compile_ahead_only, mg_api.c): whether this process is
+ * so, and its end -- the shell told how it went, and the calling thread held until the process ends.
+ */
+bool mg_compile_only(void);
+void mg_compile_only_done(int result, const char *said);
 /*
  * 32-bit ARM and ARM64: the system calls of svc led out of their libraries (mg_arm_svc_call, mg_arm64_syscall_call) so
  * far, and how many of them were made on a stack for them, not the thread's own. mg_core_count_svc counts one.
@@ -60,6 +67,19 @@ void mg_props_each(void (*fn)(const char *name, const char *value, void *user), 
    the process's limit; 0 where neither is known (mg_api.c). */
 u64 mg_mem_told(void);
 void mg_core_set_arm_state(int state);
+
+/*
+ * The build this program is, for what a build keeps on disk that is good for itself alone (the JIT's caches, the records of the
+ * loader's patches): the FNV-1a 64 `h` gone on over the image the core is -- its PE header's time stamp, size and checksum, its
+ * Mach-O's UUID, its ELF's build ID --, the same in each start of one build and another's at each link; 0 where the image has none.
+ */
+u64 mg_core_image_identity(u64 h);
+
+/*
+ * The app's main message loop made to come round at once, from any thread that waits for what it does between its messages (the
+ * Java driver's, drivers/mg_java.c); NULL where no such loop runs. It sleeps while there is nothing for it.
+ */
+extern void (*volatile mg_main_loop_wake)(void);
 
 /* Called with a description of a fault in guest code that nothing could repair, before the process ends. */
 void mg_core_set_crash_hook(void (*hook)(const char *report));

@@ -1,0 +1,19 @@
+
+    // Megler: Java 9's protocol negotiation, which Android has from Android 10 (API 29): Conscrypt's engine has the first two, and these declarations let
+    // calls through the public class find them.
+
+    public String getApplicationProtocol() {
+        throw new UnsupportedOperationException();
+    }
+
+    public String getHandshakeApplicationProtocol() {
+        throw new UnsupportedOperationException();
+    }
+
+    public void setHandshakeApplicationProtocolSelector(java.util.function.BiFunction<SSLEngine, java.util.List<String>, String> selector) {
+        throw new UnsupportedOperationException();
+    }
+
+    public java.util.function.BiFunction<SSLEngine, java.util.List<String>, String> getHandshakeApplicationProtocolSelector() {
+        throw new UnsupportedOperationException();
+    }

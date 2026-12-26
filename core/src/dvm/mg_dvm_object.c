@@ -7,6 +7,7 @@
  * collector's design, and everything here goes through alloc_raw.
  */
 #include "../artvm/mg_artvm.h"
+#include "../bionic/mg_bionic.h"
 #include "mg_dvm_internal.h"
 #include "../run/mg_cpu.h"
 #include "../mg_core.h"
@@ -822,6 +823,78 @@ void mg_dvm_interned_release(void)
     mg_dvm_unlock();
 }
 
+/*
+ * String constants given to the app's code as others (mg_dvm_string_swap_add: the flag string-swap-<old>=<new>, a
+ * compatibility profile's). TikTok Lite sends "x-tt-lite-enable-h265: 1" with every request, a constant of its own code, and
+ * its server then sends H.265 to the phones it lists for hardware decoding; a phone whose graphics processor decodes none
+ * gets H.264 without that header. Exactly the old text, in the app's own DEX files only: the boot class path and the
+ * framework keep theirs.
+ */
+static struct {
+    char from[96], to[96], why[128];
+    volatile i32 said;
+} g_swaps[4];
+static volatile i32 g_nswaps;
+
+static bool swap_text_ok(const char *s, size_t n)
+{
+    size_t i;
+    if (!n || n >= sizeof(g_swaps[0].from)) return false;
+    for (i = 0; i < n; i++)
+        if ((u8)s[i] < 0x20 || (u8)s[i] > 0x7E) return false;
+    return true;
+}
+
+bool mg_dvm_string_swap_add(const char *from_to, const char *why)
+{
+    const char *eq = from_to ? strchr(from_to, '=') : NULL;
+    size_t n, i;
+    int k = g_nswaps;
+    if (!eq || !swap_text_ok(from_to, (size_t)(eq - from_to)) || !swap_text_ok(eq + 1, strlen(eq + 1))) {
+        mg_warn("strings: \"%s\" (%s) is not <old>=<new> of printable ASCII, each under 96 characters: no string is given as another", from_to ? from_to : "",
+                why ? why : "");
+        return false;
+    }
+    n = (size_t)(eq - from_to);
+    for (i = 0; i < (size_t)k; i++)
+        if (strlen(g_swaps[i].from) == n && !memcmp(g_swaps[i].from, from_to, n)) return !strcmp(g_swaps[i].to, eq + 1);
+    if (k == (int)MG_COUNT(g_swaps)) {
+        mg_warn("strings: %s: no more than %d strings are given as others", why ? why : from_to, (int)MG_COUNT(g_swaps));
+        return false;
+    }
+    memcpy(g_swaps[k].from, from_to, n);
+    g_swaps[k].from[n] = 0;
+    mg_strlcpy(g_swaps[k].to, eq + 1, sizeof(g_swaps[k].to));
+    mg_strlcpy(g_swaps[k].why, why ? why : "", sizeof(g_swaps[k].why));
+    mg_atomic_xchg(&g_nswaps, k + 1);
+    mg_info("strings: the app's string constant \"%s\" is to be given to its code as \"%s\" (%s)", g_swaps[k].from, g_swaps[k].to, g_swaps[k].why);
+    return true;
+}
+
+bool mg_dvm_string_swap_at(int i, const char **from, const char **to, const char **why)
+{
+    if (i < 0 || i >= g_nswaps) return false;
+    if (from) *from = g_swaps[i].from;
+    if (to) *to = g_swaps[i].to;
+    if (why) *why = g_swaps[i].why;
+    return true;
+}
+
+/* The text the app's code is given for a constant of `d` that is `p` (modified UTF-8, `len16` units), its length in *len16. */
+static const u8 *swapped_string(const mg_dvm_dex *d, const u8 *p, u32 *len16)
+{
+    int i;
+    if (!d->app) return p;
+    for (i = 0; i < g_nswaps; i++)
+        if (*len16 == (u32)strlen(g_swaps[i].from) && !strcmp((const char *)p, g_swaps[i].from)) {
+            if (!mg_atomic_xchg(&g_swaps[i].said, 1))
+                mg_info("strings: a string %s names was given as \"%s\": \"%s\" of %s (said once)", g_swaps[i].why, g_swaps[i].to, g_swaps[i].from, d->name);
+            *len16 = (u32)strlen(g_swaps[i].to);
+            return (const u8 *)g_swaps[i].to;
+        }
+    return p;
+}
+
 mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
 {
     mg_jobj *s;
@@ -835,6 +908,7 @@ mg_jobj *mg_dvm_const_string(mg_dvm_dex *d, u32 idx)
     s = mg_dvm_cached_string(d, idx);
     if (s) return s;
     p = (const u8 *)mg_dvm_dex_string(d, idx, &len16);
+    if (g_nswaps) p = swapped_string(d, p, &len16);
     /* (Made where what never moves is: it is interned, and the JIT's code may hold its address.) */
     s = alloc_string_in(NULL, (i32)len16, true);
     if (!s) return NULL;
@@ -1348,6 +1422,8 @@ void mg_dvm_stacks_say(void)
     free(s);
 }
 
+void mg_dvm_thread_name(const mg_dvm_thread *t, char *out, size_t cap) { thread_name_copy(t, out, cap); }
+
 bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap)
 {
     mg_dvm_thread *t;
@@ -1409,8 +1485,8 @@ static void stuck_frames(const monitor_sample *s, int most)
 }
 
 /*
- * Whether a sample's wait is its looper's: the first frame that is not Object.wait is MessageQueue.next, where Megler's queue
- * waits for its next message -- a main thread with nothing to do, not one that stands in a wait. The data app's main thread was
+ * Whether a sample's wait is its looper's: the first frame that is not the wait itself (Object.wait, the queue's nativePollOnce) is
+ * MessageQueue.next, where a queue waits for its next message -- a main thread with nothing to do, not one that stands in a wait. The data app's main thread was
  * said so at its start, idle.
  */
 static bool looper_idle(const monitor_sample *s);
@@ -1437,6 +1513,7 @@ static bool looper_idle(const monitor_sample *s)
     for (j = 0; j < s->frames; ++j) {
         const mg_dvm_method *m = s->methods[j];
         if (!strcmp(m->cls->name, "java/lang/Object") && !strcmp(m->name, "wait")) continue;
+        if (!strcmp(m->cls->name, "android/os/MessageQueue") && !strcmp(m->name, "nativePollOnce")) continue;
         return !strcmp(m->cls->name, "android/os/MessageQueue") && !strcmp(m->name, "next");
     }
     return false;
@@ -1633,6 +1710,7 @@ static bool wait_machinery(const mg_dvm_method *m)
 {
     const char *c = m->cls->name;
     if (!strcmp(c, "java/lang/Object")) return !strcmp(m->name, "wait");
+    if (!strcmp(c, "android/os/MessageQueue")) return !strcmp(m->name, "nativePollOnce");
     if (!strcmp(c, "java/lang/Thread")) return !strncmp(m->name, "park", 4) || !strcmp(m->name, "sleep");
     return !strcmp(c, "sun/misc/Unsafe") || !strncmp(c, "java/util/concurrent/", 21);
 }
@@ -1721,15 +1799,19 @@ static void park_leave(mg_dvm_thread *self, monitor *m)
  * thread marked parked (1) before it waits; out of it (park_leave) before anything else. Nothing here holds an object:
  * the caller's (the object waited on) is in its frame or its registers, which setjmp has put in park_regs. A function of
  * its own, never inlined, so that its caller's frame is above `park_sp`.
+ *
+ * It ends when notified, interrupted, at the deadline, or for a signal sent to the thread (`t`), as the layer's other waits do.
  */
-static MG_NOINLINE void park_wait(mg_dvm_thread *self, monitor *m, u32 seen, u64 deadline)
+static MG_NOINLINE void park_wait(mg_dvm_thread *self, mg_gthread *t, monitor *m, u32 seen, u64 deadline)
 {
     volatile mg_addr here = 0;
     if (setjmp(self->park_regs) == 0) {
         self->park_sp = (mg_addr)&here;
         mg_atomic_xchg(&self->parked, 1);
     }
-    while (m->notified == seen && !self->interrupted) {
+    mg_signal_wait_on(t, &m->cv);
+    mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
+    while (m->notified == seen && !self->interrupted && !mg_signals_ready(t)) {
         u64 now;
         if (!deadline) {
             mg_cond_wait(&m->cv, &m->mu);
@@ -1739,6 +1821,8 @@ static MG_NOINLINE void park_wait(mg_dvm_thread *self, monitor *m, u32 seen, u64
         if (now >= deadline) break;
         mg_cond_wait_ns(&m->cv, &m->mu, deadline - now);
     }
+    mg_atomic_xchg(&t->waiting, 0);
+    mg_signal_wait_on(t, NULL);
     park_leave(self, m);
     (void)here;
 }
@@ -1769,6 +1853,7 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
         u32 seen = m->notified;
         u64 started = mg_time_monotonic_ns(), deadline = ms > 0 ? started + (u64)ms * 1000000ull : 0;
         mg_dvm_thread *self = mg_dvm_self();
+        mg_gthread *t = mg_gthread_self();
         /*
          * Or until the thread is interrupted (Thread.interrupt), which Object.wait and Thread.sleep then throw for: at once
          * when it already was, as Java's do. The object is told before the flag is looked at, and Thread.interrupt sets the
@@ -1779,7 +1864,19 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
         self->waiting_caller = wait_caller(self);
         self->waiting_on = o;
         mg_atomic_xchg(&self->wait_sync, 1);
-        park_wait(self, m, seen, deadline);
+        for (;;) {
+            park_wait(self, t, m, seen, deadline);
+            if (!mg_signals_ready(t)) break;
+            /*
+             * A signal's handler runs here, the monitor free meanwhile, and the wait goes on: Unity's and Mono's collectors stop
+             * each thread they know with one and wait for it to say so, Java's threads that have called into C# among them.
+             * It ran when the thread was next notified.
+             */
+            mg_lock_release(&m->mu);
+            mg_signals_check();
+            mg_lock_acquire(&m->mu);
+            if (m->notified != seen || self->interrupted || (deadline && mg_time_monotonic_ns() >= deadline)) break;
+        }
         self->waiting_on = NULL;
         self->woken_by = m->notified != seen ? m->notifier : 0;
         self->waited_ns += mg_time_monotonic_ns() - started;
@@ -1787,6 +1884,17 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
     m->owner = me;
     m->count = held;
     return true;
+}
+
+void mg_dvm_wait_noted(mg_jobj *on)
+{
+    mg_dvm_thread *self = mg_dvm_self();
+    if (on) {
+        self->waiting_cls = wait_class(on);
+        self->waiting_caller = wait_caller(self);
+    }
+    self->waiting_on = on;
+    if (!on) self->woken_by = 0;
 }
 
 /*
@@ -2080,7 +2188,7 @@ int mg_dvm_pending_stack(char *buf, size_t n)
 
 size_t mg_dvm_pending_stacks(char *buf, size_t n)
 {
-    MG_ART_ROUTE(strlen(mg_artvm_describe_pending(buf, n)));
+    MG_ART_ROUTE(mg_artvm_pending_stacks(buf, n));
     mg_jobj *e = mg_dvm_self()->pending;
     const i64 *v;
     i32 frames, depth;

@@ -8,7 +8,7 @@ public final class WallpaperColors implements android.os.Parcelable {
     public static final int HINT_FROM_BITMAP = 4;
     public static final int HINT_SUPPORTS_DARK_TEXT = 1;
     public static final int HINT_SUPPORTS_DARK_THEME = 2;
-    public WallpaperColors(android.graphics.Color p0, android.graphics.Color p1, android.graphics.Color p2) {}
+    public WallpaperColors(android.graphics.Color p0, android.graphics.Color p1, android.graphics.Color p2) { meglerProps.put("PrimaryColor", p0); meglerProps.put("SecondaryColor", p1); meglerProps.put("TertiaryColor", p2); }
     public WallpaperColors(android.graphics.Color p0, android.graphics.Color p1, android.graphics.Color p2, int p3) {}
     public WallpaperColors(android.os.Parcel p0) {}
     public WallpaperColors(java.util.Map p0, int p1) {}

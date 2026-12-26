@@ -2,8 +2,10 @@
 // It differs in providing resources: the generated stub's providers held nothing. One made from an APK (loadFromApk, the
 // descriptor's file; loadFromSplit, the app's split of that name) is that APK opened beside the app's (megler.Native.addApk)
 // and its resources.arsc read as a package of its own (Resources.meglerLoaderTable): a ResourcesLoader that holds it puts
-// its resources over those of a Resources it is added to (Resources.addLoaders). A provider of a directory or of a table
-// alone is empty, as one of empty() is: those are not done here, and the log says so.
+// its resources over those of a Resources it is added to (Resources.addLoaders). One made from a table alone (loadFromTable) is
+// that resources.arsc, read from the descriptor: Material Components writes its harmonized and content-based colours so
+// (ColorResourcesTableCreator, a table of colours in a memfd), and Nova, Aurora Store and Messenger had the plain ones, the
+// provider being empty. A provider of a directory is empty, as one of empty() is: that is not done here, and the log says so.
 //
 // Why. Google Play services' DynamiteLoader makes a module's resources so on Android 11 and later (its ChimeraFileApk):
 // PackageManager.getResourcesForApplication("android") with a ResourcesLoader of the module's APK added. The Google Maps
@@ -66,9 +68,21 @@ public class ResourcesProvider implements java.lang.AutoCloseable, java.io.Close
         }
         throw new IllegalArgumentException("Split '" + p1 + "' not found");
     }
+    /** (Read at the offset given, wherever the descriptor stands: its writer has left a memfd at its end.) */
     public static ResourcesProvider loadFromTable(android.os.ParcelFileDescriptor p0, long p1, long p2, AssetsProvider p3) throws java.io.IOException {
-        android.util.Log.w("ResourcesProvider", "loadFromTable: a resources.arsc alone is not read here; the provider is empty");
-        return new ResourcesProvider();
+        if (p0 == null) throw new NullPointerException("fileDescriptor");
+        java.nio.channels.FileChannel file = new java.io.FileInputStream(p0.getFileDescriptor()).getChannel();   // (not closed: the descriptor is the caller's)
+        long size = p2 >= 0 ? p2 : file.size() - p1;
+        if (size < 12 || size > Integer.MAX_VALUE) throw new java.io.IOException("Failed to load table from file descriptor: " + size + " bytes");
+        java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate((int) size);
+        while (b.hasRemaining() && file.read(b, p1 + b.position()) > 0) { }
+        if (b.hasRemaining()) throw new java.io.IOException("Failed to load table from file descriptor: " + b.position() + " of " + size + " bytes there");
+        ResourcesProvider p = new ResourcesProvider("a table of " + size + " bytes");
+        p.mOpened = true;
+        try { p.mTable = new android.content.res.ResTable(b.array()); }
+        catch (RuntimeException e) { throw new java.io.IOException("Failed to load table from file descriptor", e); }
+        android.util.Log.i("ResourcesProvider", "resources of " + p.mPath + ": " + android.content.res.Resources.meglerDescribeTable(p.mTable));
+        return p;
     }
     public static ResourcesProvider loadFromTable(android.os.ParcelFileDescriptor p0, AssetsProvider p1) throws java.io.IOException { return loadFromTable(p0, 0, -1, p1); }
     public static ResourcesProvider loadOverlay(android.content.om.OverlayInfo p0) throws java.io.IOException { return new ResourcesProvider(); }

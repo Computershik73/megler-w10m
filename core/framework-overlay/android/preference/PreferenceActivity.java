@@ -45,7 +45,7 @@ public abstract class PreferenceActivity extends ListActivity implements Prefere
     /** android.R.styleable.PreferenceHeader's attributes, in the order of their numbers: icon, id, title, summary, fragment. */
     private static final int[] HEADER_ATTRS = { 0x01010002, 0x010100d0, 0x010101e1, 0x010101e9, 0x010102e3 };
 
-    public static final class Header {
+    public static final class Header implements android.os.Parcelable {
         public long id = HEADER_ID_UNDEFINED;
         public int titleRes, summaryRes, breadCrumbTitleRes, breadCrumbShortTitleRes, iconRes;
         public CharSequence title, summary, breadCrumbTitle, breadCrumbShortTitle;

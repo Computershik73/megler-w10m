@@ -7,7 +7,7 @@ import android.database.DataSetObserver;
 import android.view.View;
 import android.view.ViewGroup;
 
-public abstract class CursorAdapter extends BaseAdapter implements Filterable, ThemedSpinnerAdapter {
+public abstract class CursorAdapter extends BaseAdapter implements Filterable, CursorFilter.CursorFilterClient, ThemedSpinnerAdapter {
     public static final int FLAG_AUTO_REQUERY = 1, FLAG_REGISTER_CONTENT_OBSERVER = 2;
     protected boolean mDataValid, mAutoRequery;
     protected Cursor mCursor;
@@ -27,8 +27,10 @@ public abstract class CursorAdapter extends BaseAdapter implements Filterable, T
         if ((flags & FLAG_REGISTER_CONTENT_OBSERVER) == FLAG_REGISTER_CONTENT_OBSERVER) { mChangeObserver = new ChangeObserver(); mDataSetObserver = new MyDataSetObserver(); } else { mChangeObserver = null; mDataSetObserver = null; }
         if (cursorPresent) { if (mChangeObserver != null) cursor.registerContentObserver(mChangeObserver); if (mDataSetObserver != null) cursor.registerDataSetObserver(mDataSetObserver); }
     }
-    public void setDropDownViewTheme(android.content.res.Resources.Theme t) {}
-    public android.content.res.Resources.Theme getDropDownViewTheme() { return null; }
+    @Override public void setDropDownViewTheme(android.content.res.Resources.Theme t) {
+        mDropDownContext = t == null ? null : t == mContext.getTheme() ? mContext : new android.view.ContextThemeWrapper(mContext, t);
+    }
+    @Override public android.content.res.Resources.Theme getDropDownViewTheme() { return mDropDownContext == null ? null : mDropDownContext.getTheme(); }
     public Cursor getCursor() { return mCursor; }
     public int getCount() { return mDataValid && mCursor != null ? mCursor.getCount() : 0; }
     public Object getItem(int position) { if (mDataValid && mCursor != null) { mCursor.moveToPosition(position); return mCursor; } return null; }
@@ -42,8 +44,12 @@ public abstract class CursorAdapter extends BaseAdapter implements Filterable, T
         return v;
     }
     @Override public View getDropDownView(int position, View convertView, ViewGroup parent) {
-        if (mDataValid) { mCursor.moveToPosition(position); View v = convertView == null ? newDropDownView(mContext, mCursor, parent) : convertView; bindView(v, mContext, mCursor); return v; }
-        return null;
+        if (!mDataValid) return null;
+        final Context c = mDropDownContext == null ? mContext : mDropDownContext;
+        mCursor.moveToPosition(position);
+        View v = convertView == null ? newDropDownView(c, mCursor, parent) : convertView;
+        bindView(v, c, mCursor);
+        return v;
     }
     public abstract View newView(Context c, Cursor cursor, ViewGroup parent);
     public View newDropDownView(Context c, Cursor cursor, ViewGroup parent) { return newView(c, cursor, parent); }
@@ -59,16 +65,18 @@ public abstract class CursorAdapter extends BaseAdapter implements Filterable, T
         return oldCursor;
     }
     public CharSequence convertToString(Cursor c) { return c == null ? "" : c.toString(); }
-    public Cursor runQueryOnBackgroundThread(CharSequence constraint) { return mCursor; }
-    public Filter getFilter() { return new Filter() { protected FilterResults performFiltering(CharSequence c) { Cursor cur = runQueryOnBackgroundThread(c); FilterResults r = new FilterResults(); if (cur != null) { r.count = cur.getCount(); r.values = cur; } return r; } protected void publishResults(CharSequence c, FilterResults r) { Cursor old = mCursor; if (r.values != null && r.values != old) changeCursor((Cursor) r.values); } @Override public CharSequence convertResultToString(Object o) { return convertToString((Cursor) o); } }; }
-    public FilterQueryProvider getFilterQueryProvider() { return null; }
-    public void setFilterQueryProvider(FilterQueryProvider p) {}
+    /* What the app asks its rows again by as something is typed (setFilterQueryProvider), off the main thread: without one the rows stay as they are. */
+    public Cursor runQueryOnBackgroundThread(CharSequence constraint) { return mFilterQueryProvider != null ? mFilterQueryProvider.runQuery(constraint) : mCursor; }
+    public Filter getFilter() {
+        if (mCursorFilter == null) mCursorFilter = new CursorFilter(this);
+        return mCursorFilter;
+    }
+    public FilterQueryProvider getFilterQueryProvider() { return mFilterQueryProvider; }
+    public void setFilterQueryProvider(FilterQueryProvider p) { mFilterQueryProvider = p; }
+    protected CursorFilter mCursorFilter;
+    protected Context mDropDownContext;
+    protected FilterQueryProvider mFilterQueryProvider;
     protected void onContentChanged() { if (mAutoRequery && mCursor != null && !mCursor.isClosed()) mDataValid = mCursor.requery(); }
     private class ChangeObserver extends ContentObserver { ChangeObserver() { super(new android.os.Handler(android.os.Looper.getMainLooper())); } @Override public boolean deliverSelfNotifications() { return true; } @Override public void onChange(boolean selfChange) { onContentChanged(); } }
     private class MyDataSetObserver extends DataSetObserver { @Override public void onChanged() { mDataValid = true; notifyDataSetChanged(); } @Override public void onInvalidated() { mDataValid = false; notifyDataSetInvalidated(); } }
-    // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
-    protected android.widget.CursorFilter mCursorFilter;
-    protected android.content.Context mDropDownContext;
-    protected android.widget.FilterQueryProvider mFilterQueryProvider;
-    // ---- end of generated members
 }

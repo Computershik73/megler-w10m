@@ -5,5 +5,5 @@ package android.os;
 public class ParcelFormatException extends java.lang.RuntimeException {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public ParcelFormatException() { super(); }
-    public ParcelFormatException(java.lang.String p0) { super(); }
+    public ParcelFormatException(java.lang.String p0) { super(p0); }
 }

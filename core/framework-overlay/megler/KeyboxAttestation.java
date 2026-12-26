@@ -1,4 +1,6 @@
 // Opt-in keybox-backed Android attestation. The keys still live in software in this process.
+// In the framework only of a build made with MEGLER_INTEGRITY_TOOLS=1 (tools/build-framework.sh); KeyStoreProvider reaches it
+// through IntegrityTools, which every build has.
 package megler;
 
 import android.content.Context;
@@ -21,6 +23,18 @@ import static megler.KeyStoreProvider.der;
 final class KeyboxAttestation {
     private static final byte[] ATTESTATION_OID = { 6, 10, 0x2b, 6, 1, 4, 1, (byte) 0xd6, 0x79, 2, 1, 0x11 };
     private KeyboxAttestation() {}
+
+    /** What IntegrityTools finds by name in a build that has this class. */
+    static final class Hook implements IntegrityTools.Keybox {
+        @Override public boolean enabled() { return KeyboxAttestation.enabled(); }
+        @Override public Object issuer(KeyGenParameterSpec spec, String algorithm) throws GeneralSecurityException {
+            return KeyboxAttestation.issuer(spec, algorithm);
+        }
+        @Override public byte[][] chain(PublicKey key, KeyGenParameterSpec spec, Object issuer) throws GeneralSecurityException {
+            return KeyboxAttestation.chain(key, spec, (Issuer) issuer);
+        }
+    }
+
     private static File folder() { return new File(Native.dataDir(), "attestation"); }
     static boolean enabled() { return new File(folder(), "enabled").isFile(); }
 

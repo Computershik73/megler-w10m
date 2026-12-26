@@ -6,7 +6,7 @@ public final class SpellCheckerSubtype implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.view.textservice.SpellCheckerSubtype.class);
     public static final int SUBTYPE_ID_NONE = 0;
-    public SpellCheckerSubtype(int p0, java.lang.String p1, java.lang.String p2) {}
+    public SpellCheckerSubtype(int p0, java.lang.String p1, java.lang.String p2) { meglerProps.put("Locale", p1); meglerProps.put("ExtraValue", p2); }
     public SpellCheckerSubtype(int p0, java.lang.String p1, java.lang.String p2, java.lang.String p3, int p4) {}
     public static java.util.List sort(android.content.Context p0, int p1, android.view.textservice.SpellCheckerInfo p2, java.util.List p3) { return new java.util.ArrayList(); }
     public boolean containsExtraValueKey(java.lang.String p0) { return false; }

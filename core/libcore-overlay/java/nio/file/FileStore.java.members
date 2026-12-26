@@ -1,0 +1,9 @@
+
+    // Megler: Java 10's getBlockSize, which Android has from Android 13 (API 33): a page, the block of Android's file systems.
+
+    public long getBlockSize() throws IOException {
+        if (getClass().getName().startsWith("sun.nio.fs.")) {
+            return 4096;
+        }
+        throw new UnsupportedOperationException();
+    }

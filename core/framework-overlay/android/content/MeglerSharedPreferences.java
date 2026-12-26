@@ -4,7 +4,13 @@
 // wrote the file itself: opening it emptied it and the lines went in only when it was closed, so an app that ended in
 // between -- a crash, the phone restarting, an update of the package -- found its preferences empty the next time
 // (Asphalt 9's A9HM.xml was found 0 bytes after the game had ended in a race).
-// A ".new" file left by a write cut short is deleted when the preferences are read.
+// A ".new" file left by a write cut short is what the next write goes into.
+//
+// And there is one object a file for the whole process (of), whichever context asks for it, as Android's ContextImpl has
+// them; and the file is read at the first question, by who asks it, not as the object is made: that was done under the
+// lock every other getSharedPreferences waits for, an app's main thread behind Google Play services' slowest (5% of its
+// time in WhatsApp's first ten seconds on the HP Elite x3). A thread other than the main one reads it at once: what it
+// asked for the main thread finds there. Reading it asks the disk once, for the file; it was five times.
 //
 // And preferences in the services' shared folder (/data/megler-services: microG's, which every app that hosts microG and
 // microG's own app use at once) are kept for several processes. microG keeps its settings in SharedPreferences behind its
@@ -16,7 +22,13 @@
 //
 // And a null key is kept, as Android keeps it: writing the file ended in a NullPointerException with one in the map, at every
 // write from then on, so nothing the app saved afterwards reached the file (Lemana PRO: the InAppStory SDK puts a value under
-// a null key). And the file is written outside the lock the getters take (save). Everything else is the original's.
+// a null key). And the file is written outside the lock the getters take (save).
+//
+// And a commit that changes nothing writes nothing, as Android's (changesMade), and the file is written through a buffer of
+// its own, its escapes made as it goes: every line was a few strings joined and replaced, VK's 112 KB file a megabyte of
+// garbage at each of its commits, some twenty a second while its music played -- a collection every few seconds, and
+// ExoPlayer's track ran dry in each. How often a file is written is said every 10 s it was written often ("preferences:").
+// Everything else is the original's.
 package android.content;
 
 import java.io.*;
@@ -38,7 +50,89 @@ public final class MeglerSharedPreferences implements SharedPreferences {
     private final HashSet<String> unwrittenRemoves = new HashSet<>();
     private boolean unwrittenClear;
 
-    public MeglerSharedPreferences(File f) { file = f; shared = sharedFile(f); load(); }
+    private boolean loaded;
+
+    public MeglerSharedPreferences(File f) { file = f; shared = sharedFile(f); }
+
+    private static final HashMap<String, MeglerSharedPreferences> sAll = new HashMap<>();
+    private static final HashSet<String> sFolders = new HashSet<>();
+    /**
+     * The preferences of a file: the same for all who ask. (Google Play services' package context had a map of its own for each device-protected context it made: each read its
+     * files anew, and wrote its own copy of them over what another had written.)
+     */
+    public static MeglerSharedPreferences of(File file) {
+        final String key = file.getAbsolutePath();
+        MeglerSharedPreferences p;
+        synchronized (sAll) {
+            p = sAll.get(key);
+            if (p != null) return p;
+            sAll.put(key, p = new MeglerSharedPreferences(file));
+        }
+        final File folder = file.getParentFile();
+        boolean first;
+        synchronized (sFolders) { first = folder != null && sFolders.add(folder.getPath()); }
+        if (first) folder.mkdirs();
+        if (android.os.Looper.myLooper() != android.os.Looper.getMainLooper()) p.refresh();
+        return p;
+    }
+    /**
+     * Those `known` under a name (the ones of `c`'s package and storage), else its file's, known from then on -- unless they were deleted or moved meanwhile (forget): there would be
+     * two objects for one file, each writing its values over the other's.
+     */
+    public static SharedPreferences named(HashMap<String, SharedPreferences> known, Context c, String name) {
+        final SharedPreferences p;
+        synchronized (known) { p = known.get(name); }
+        if (p != null) return p;
+        final File file = c.getSharedPreferencesPath(name);
+        final MeglerSharedPreferences found = of(file);
+        synchronized (sAll) {
+            if (sAll.get(file.getAbsolutePath()) == found) synchronized (known) { known.put(name, found); }
+        }
+        return found;
+    }
+    private static void forget(Context c, String name, File file) {
+        synchronized (sAll) {
+            c.meglerForgetPreferences(name);
+            sAll.remove(file.getAbsolutePath());
+        }
+    }
+    /**
+     * Context.deleteSharedPreferences, as Android's: the file is gone and the object kept for it, which who has it still has; who asks from now on is given an empty one. (The file
+     * alone went, and its values came back with the next write.)
+     */
+    public static boolean delete(Context c, String name) {
+        final File file = c.getSharedPreferencesPath(name), next = new File(file.getPath() + ".new");
+        forget(c, name, file);
+        file.delete();
+        next.delete();
+        return !file.exists() && !next.exists();
+    }
+    /**
+     * Context.moveSharedPreferencesFrom, as Android's: an app that keeps some of its data where a phone has it before it is unlocked (createDeviceProtectedStorageContext) moves what it
+     * had there once, and reads it from there. It was told yes, and nothing was moved: its settings were gone.
+     */
+    public static boolean move(Context from, Context to, String name) {
+        final File source = from.getSharedPreferencesPath(name), target = to.getSharedPreferencesPath(name);
+        final int moved = moveFiles(source, target);
+        if (moved > 0) {
+            forget(from, name, source);
+            forget(to, name, target);
+        }
+        return moved != -1;
+    }
+    /** The files whose names begin with `from`'s, into the folder of `to`: how many were moved, -1 if one could not be. (Preferences', and with moveDatabaseFrom a database's.) */
+    public static int moveFiles(File from, File to) {
+        if (from.getParentFile().equals(to.getParentFile())) return 0;
+        final File[] all = from.getParentFile().listFiles((folder, name) -> name.startsWith(from.getName()));
+        int moved = 0;
+        for (File f : all != null ? all : new File[0]) {
+            final File target = new File(to.getParentFile(), f.getName());
+            android.util.Log.d("ContextImpl", "Migrating " + f + " to " + target);
+            if (f.renameTo(target)) { if (moved != -1) moved++; }
+            else { android.util.Log.w("ContextImpl", "Failed to migrate " + f); moved = -1; }
+        }
+        return moved;
+    }
 
     /** Whether the file is in the services' shared folder, as an app hosting microG or microG's own app (whose files are there) names it. */
     private static boolean sharedFile(File f) {
@@ -47,13 +141,23 @@ public final class MeglerSharedPreferences implements SharedPreferences {
         String gms = megler.GooglePackages.GMS;
         return (path.startsWith("/data/data/" + gms + "/") || path.startsWith("/data/user/0/" + gms + "/")) && gms.equals(megler.Native.packageName());
     }
-    private void see() { seenTime = file.lastModified(); seenLength = file.length(); }
-    /** A shared file another process wrote since: read again, with this process's unwritten changes on top. */
+    private void see() {
+        if (!shared) return;
+        seenTime = file.lastModified();
+        seenLength = file.length();
+    }
+    /** Read, the first time; and a shared file another process wrote since: read again, with this process's unwritten changes on top. */
     private synchronized void refresh() {
+        if (!loaded) {
+            loaded = true;
+            see();
+            read(map);
+            return;
+        }
         if (!shared || (file.lastModified() == seenTime && file.length() == seenLength)) return;
         map.clear();
-        read(map);
         see();
+        read(map);
         overlayUnwritten(map);
     }
     private void overlayUnwritten(HashMap<String, Object> into) {
@@ -72,12 +176,6 @@ public final class MeglerSharedPreferences implements SharedPreferences {
        which no written key is -- esc doubles a key's own backslashes. */
     private static final String NULL_KEY = "\\0";
     private File written() { return new File(file.getPath() + ".new"); }
-    private void load() {
-        // (Not in a shared file: there it may be another process's write in progress.)
-        if (!shared) written().delete();
-        read(map);
-        see();
-    }
     /* The space after a line's key: one the writer escaped ("\ ") is the key's own. GmsCore keys some by an account
        ("Account {name=..., type=com.google}"), and the number of such a line was read from the key's middle. */
     private static int keyEnd(String line) {
@@ -89,7 +187,6 @@ public final class MeglerSharedPreferences implements SharedPreferences {
         return -1;
     }
     private void read(HashMap<String, Object> map) {
-        if (!file.exists()) return;
         try (BufferedReader r = new BufferedReader(new InputStreamReader(new FileInputStream(file), "UTF-8"))) {
             String line;
             while ((line = r.readLine()) != null) {
@@ -160,21 +257,65 @@ public final class MeglerSharedPreferences implements SharedPreferences {
             return true;
         }
     }
+    /* The lines as they go, through a buffer of chars of its own: what esc() and the key's "\\ " make, without a string a line. */
+    private static final class Lines {
+        private final Writer w;
+        private final char[] buf = new char[8192];
+        private int at;
+        private long chars;
+        Lines(Writer w) { this.w = w; }
+        void put(char c) throws IOException { if (at == buf.length) flush(); buf[at++] = c; }
+        void put(String s) throws IOException { for (int i = 0, n = s.length(); i < n; i++) put(s.charAt(i)); }
+        /* As esc(s), and a space as "\\ " too for a key. */
+        void esc(String s, boolean key) throws IOException {
+            for (int i = 0, n = s.length(); i < n; i++) {
+                char c = s.charAt(i);
+                if (c == '\\') { put('\\'); put('\\'); }
+                else if (c == '\n') { put('\\'); put('n'); }
+                else if (c == ' ' && key) { put('\\'); put(' '); }
+                else put(c);
+            }
+        }
+        void flush() throws IOException { chars += at; w.write(buf, 0, at); at = 0; }
+    }
     private boolean write(File to, HashMap<String, Object> map) {
         try (FileOutputStream out = new FileOutputStream(to); Writer w = new OutputStreamWriter(out, "UTF-8")) {
+            Lines l = new Lines(w);
             for (Map.Entry<String, Object> e : map.entrySet()) {
-                Object v = e.getValue(); String k = e.getKey() == null ? NULL_KEY : esc(e.getKey()).replace(" ", "\\ ");
-                if (v instanceof String) w.write("s " + k + " " + esc((String) v) + "\n");
-                else if (v instanceof Integer) w.write("i " + k + " " + v + "\n");
-                else if (v instanceof Long) w.write("l " + k + " " + v + "\n");
-                else if (v instanceof Float) w.write("f " + k + " " + v + "\n");
-                else if (v instanceof Boolean) w.write("b " + k + " " + v + "\n");
-                else if (v instanceof Set) { StringBuilder b = new StringBuilder(); for (Object o : (Set<?>) v) b.append(esc(String.valueOf(o))).append('\u0001'); w.write("S " + k + " " + b + "\n"); }
+                Object v = e.getValue();
+                char t = v instanceof String ? 's' : v instanceof Integer ? 'i' : v instanceof Long ? 'l' : v instanceof Float ? 'f' : v instanceof Boolean ? 'b' : v instanceof Set ? 'S' : 0;
+                if (t == 0) continue;
+                l.put(t);
+                l.put(' ');
+                if (e.getKey() == null) l.put(NULL_KEY); else l.esc(e.getKey(), true);
+                l.put(' ');
+                if (t == 's') l.esc((String) v, false);
+                else if (t == 'S') { for (Object o : (Set<?>) v) { l.esc(String.valueOf(o), false); l.put('\u0001'); } }
+                else l.put(String.valueOf(v));
+                l.put('\n');
             }
+            l.flush();
             w.flush();
             out.getFD().sync();
+            said(l.chars);
             return true;
         } catch (IOException e) { return false; }
+    }
+    /* How often the file is written: said every 10 s in which it was written 20 times or more. */
+    private long saidAt, saidChars;
+    private int saidWrites, saidUnchanged;
+    private synchronized void said(long chars) {
+        long now = android.os.SystemClock.uptimeMillis();
+        if (saidAt == 0) saidAt = now;
+        saidWrites++;
+        saidChars += chars;
+        if (now - saidAt < 10000) return;
+        if (saidWrites >= 20)
+            android.util.Log.i("Megler", "preferences: " + file.getName() + " written " + saidWrites + " times in " + (now - saidAt) / 1000 + " s, "
+                + saidChars / saidWrites / 1024 + " KB each; " + saidUnchanged + " commits changed nothing and wrote nothing");
+        saidAt = now;
+        saidWrites = saidUnchanged = 0;
+        saidChars = 0;
     }
     public synchronized Map<String, ?> getAll() { refresh(); return new HashMap<>(map); }
     public synchronized String getString(String k, String d) { refresh(); Object v = map.get(k); return v instanceof String ? (String) v : d; }
@@ -196,14 +337,17 @@ public final class MeglerSharedPreferences implements SharedPreferences {
     private List<String> toMemory(boolean clear, Set<String> removes, Map<String, Object> puts) {
         ArrayList<String> changed = new ArrayList<>();
         synchronized (this) {
-            changes++;
             refresh();
-            if (clear && !map.isEmpty()) map.clear();
+            boolean made = clear && !map.isEmpty();
+            if (made) map.clear();
             for (String k : removes) if (map.remove(k) != null) changed.add(k);
             for (Map.Entry<String, Object> e : puts.entrySet()) {
                 Object old = e.getValue() == null ? map.remove(e.getKey()) : map.put(e.getKey(), e.getValue());
                 if (!Objects.equals(old, e.getValue())) changed.add(e.getKey());
             }
+            /* (Changed nothing: the file has it already, and a write of it is left out -- save -- as Android's changesMade.) */
+            if (made || !changed.isEmpty()) changes++;
+            else saidUnchanged++;
             if (shared) {
                 if (clear) { unwrittenClear = true; unwrittenPuts.clear(); unwrittenRemoves.clear(); }
                 for (String k : removes) { unwrittenPuts.remove(k); unwrittenRemoves.add(k); }

@@ -8,7 +8,9 @@
  * Formats: R8G8B8A8, R8G8B8X8, R8G8B8 and R5G6B5, of one layer, which OpenGL ES 2.0 has textures of; BLOB (memory for the
  * CPU, `width` bytes, height 1). Others, and protected content, cube maps and buffers of data for the graphics processor,
  * are refused with BAD_VALUE, as a gralloc that cannot make them refuses them; AHardwareBuffer_isSupported says which.
- * Several layers, or planes (AHardwareBuffer_lockPlanes), are not there.
+ * Several layers are not there; AHardwareBuffer_lockPlanes gives the one plane each of these formats has. (YouTube 21.44
+ * locks its buffers with that one alone, through a weak import, and native code is told API 28 here, whose libandroid has
+ * none: drivers/mg_java_picture.c.)
  *
  * A buffer's memory for the CPU is made at its first lock, and its texture at the first EGL image of it (ndk/mg_egl.c,
  * mg_egl_ahb_*): a lock for reading reads the texture back first when the graphics processor may have drawn into it, an
@@ -130,7 +132,7 @@ static void g_release(void *buffer)
             break;
         }
     mg_lock_release(&g_list_lock);
-    if (b->texture) mg_egl_ahb_forget(b);
+    if (b->texture || b->shared) mg_egl_ahb_forget(b);
     b->magic = 0;
     free(b->pixels);
     free(b);
@@ -207,6 +209,50 @@ static int g_allocate(const g_desc *d, void **out)
     return 0;
 }
 
+mg_ahb *mg_ahb_new(u32 width, u32 height, u64 usage)
+{
+    g_desc d;
+    void *b = NULL;
+    memset(&d, 0, sizeof(d));
+    d.width = width;
+    d.height = height;
+    d.layers = 1;
+    d.format = F_R8G8B8A8;
+    d.usage = usage & ~(u64)(U_PROTECTED | U_GPU_CUBE_MAP | U_GPU_DATA_BUFFER);
+    return g_allocate(&d, &b) == 0 ? (mg_ahb *)b : NULL;
+}
+
+u8 *mg_ahb_pixels(mg_ahb *b)
+{
+    u8 *p;
+    mg_lock_acquire(&b->lock);
+    if (!b->pixels) b->pixels = (u8 *)calloc((size_t)b->width * b->height, b->bpp);
+    p = b->pixels;
+    mg_lock_release(&b->lock);
+    return p;
+}
+
+void mg_ahb_written(mg_ahb *b)
+{
+    mg_lock_acquire(&b->lock);
+    b->cpu_newer = true;
+    b->shared_newest = false;
+    if (b->texture && mg_egl_ahb_upload(b)) b->cpu_newer = false;
+    mg_lock_release(&b->lock);
+}
+
+/* With b->lock: whether the graphics processor may have what `pixels` have not. */
+static bool newer_there(const mg_ahb *b) { return !b->cpu_newer && (b->shared_newest || (b->texture && (b->usage & U_GPU_FRAMEBUFFER))); }
+
+u8 *mg_ahb_read(mg_ahb *b)
+{
+    u8 *p = mg_ahb_pixels(b);
+    mg_lock_acquire(&b->lock);
+    if (p && newer_there(b) && !mg_egl_ahb_read(b)) p = NULL;
+    mg_lock_release(&b->lock);
+    return p;
+}
+
 static int g_is_supported(const g_desc *d) { return supported(d) ? 1 : 0; }
 
 static void g_describe(const void *buffer, g_desc *out)
@@ -240,7 +286,7 @@ static int lock_common(void *buffer, u64 usage, i32 fence, void **out)
         }
     }
     /* What the graphics processor may have drawn: a buffer it can draw into is read back for every lock that reads. */
-    if ((usage & U_CPU_READ_MASK) && b->texture && (b->usage & U_GPU_FRAMEBUFFER) && !b->cpu_newer) mg_egl_ahb_read(b);
+    if ((usage & U_CPU_READ_MASK) && newer_there(b)) mg_egl_ahb_read(b);
     b->locked_usage |= usage;
     b->locks++;
     *out = b->pixels;
@@ -267,6 +313,29 @@ static int g_lock_and_get_info(void *buffer, u64 usage, i32 fence, const void *r
     return r;
 }
 
+/* AHardwareBuffer_Planes: one plane of whole pixels, as no format of several is made here. */
+typedef struct g_planes {
+    u32 count;
+    struct { void *data; u32 pixel_stride, row_stride; } plane[4];
+} g_planes;
+
+static int g_lock_planes(void *buffer, u64 usage, i32 fence, const void *rect, g_planes *out)
+{
+    mg_ahb *b = find(buffer);
+    void *at = NULL;
+    int r;
+    (void)rect;
+    if (out) memset(out, 0, sizeof(*out));
+    r = lock_common(buffer, usage, fence, out ? &at : NULL);
+    if (r == 0 && b) {
+        out->count = 1;
+        out->plane[0].data = at;
+        out->plane[0].pixel_stride = b->bpp;
+        out->plane[0].row_stride = b->width * b->bpp;
+    }
+    return r;
+}
+
 /* What was written goes to the texture, if there is one yet; else the texture is made with it. */
 static int g_unlock(void *buffer, i32 *fence)
 {
@@ -281,6 +350,7 @@ static int g_unlock(void *buffer, i32 *fence)
     if (--b->locks == 0) {
         if (b->locked_usage & U_CPU_WRITE_MASK) {
             b->cpu_newer = true;
+            b->shared_newest = false;
             if (b->texture && mg_egl_ahb_upload(b)) b->cpu_newer = false;
         }
         b->locked_usage = 0;
@@ -337,6 +407,7 @@ static const mg_sym g_tab[] = {
     MG_WRAP("AHardwareBuffer_isSupported", g_is_supported),
     MG_WRAP("AHardwareBuffer_lock", g_lock),
     MG_WRAP("AHardwareBuffer_lockAndGetInfo", g_lock_and_get_info),
+    MG_WRAP("AHardwareBuffer_lockPlanes", g_lock_planes),
     MG_WRAP("AHardwareBuffer_unlock", g_unlock),
     MG_WRAP("AHardwareBuffer_getId", g_get_id),
     MG_WRAP("AHardwareBuffer_sendHandleToUnixSocket", g_send_handle),

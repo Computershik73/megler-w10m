@@ -133,7 +133,8 @@
 #       the package volume every package Megler installs goes to, the one
 #       Megler itself is on (Placement.cpp: a memory card's or the phone's),
 #       and which folders of the apps' APKs in the shared folder an installed
-#       package reads and which go (SharedApks.cpp), and the phone's network
+#       package reads and which go (SharedApks.cpp), what can be taken away
+#       to make room and what never is (FreeSpace.cpp), and the phone's network
 #       as an app's ConnectivityManager is told of it (player/
 #       NetworkState.cpp: Windows' profiles, and this PC's own network).
 #       And, in another (mg_report_tests.exe, tools/report-test.sh), the
@@ -147,6 +148,14 @@
 # real bundles that are in build/bundles, which are not in the repository
 # (BiP, MangaDex and Magnit: copied there from where they were downloaded;
 # those missing are said and left out).
+#
+# The arm, arm64 and win builds run libxaac's decoder in the core on its own
+# (mg_tests --xaac, core/tests/mg_codec_tests.c): xHE-AAC with MPEG-D DRC and
+# AAC stereo, mono (in one channel) and 5.1 from core/tests/app/data/assets,
+# the PCM the same to the bit with the DRC decoder's memory fitted to the
+# stream and as libxaac estimates it, and that memory. And libvpx's decoders
+# of VP9 and VP8 likewise (mg_tests --vpx), each picture held against
+# ffmpeg's own decoder's.
 #
 # The arm and arm64 builds run a Unity "game" through the Unity driver in a
 # process of its own (mg_tests --unity, unity-test.apk of
@@ -201,7 +210,9 @@
 # `pickers`, the intents of Android's documents UI, photo picker and camera app
 # answered by a stand-in for the shell's picker and camera (mg_java_tests.c,
 # system_pick): the results, the picked files' provider and the package
-# manager's answers. And `playclient` and `playstore`, Play Feature Delivery
+# manager's answers. And `actions`, the toolbars of what is selected (action
+# modes), a list that chooses several rows and menus that change. And
+# `playclient` and `playstore`, Play Feature Delivery
 # (docs/PLAY-FEATURE-DELIVERY.md): an app that asks the Play Store for a
 # feature module as Play Core does, and a stand-in for the Play Store, run in
 # turn over one data folder as a phone's two processes have a folder in common
@@ -246,6 +257,14 @@
 # in WSL, as WSL's own shell reads it (quoted here, so that this shell leaves
 # the ~ alone: MEGLER_WSL_BUILD='~/megler-build-two'): two checkouts
 # building at once must not share one.
+#
+# MEGLER_INTEGRITY_TOOLS=1 builds and tests what tools/build-appx.sh builds
+# with it (docs/DROIDGUARD-PROGRESS.md): the core with the integrity tools'
+# define, the framework with them, and the data app's steps integrity-profile
+# and keybox-attestation run in full -- mg_java_tests.c checks which way they
+# ran. Without it, as a release is built, those steps find the tools not there
+# and check that the framework does without them. (A WSL folder of its own for
+# it, MEGLER_WSL_BUILD, keeps both builds incremental.)
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 WB="${MEGLER_WSL_BUILD:-}"
@@ -417,6 +436,18 @@ if [ -f "$ROOT/build/webp/src/dec/webp_dec.c" ] && [ -f "$ROOT/build/webp/src/we
 else
   echo "(no build/webp/src: the core is built without its WebP decoder, and the tests that need it are left out)"
 fi
+# The integrity tools (docs/DROIDGUARD-PROGRESS.md), only with MEGLER_INTEGRITY_TOOLS=1 as in tools/build-appx.sh: the core
+# compiled with the define (megler_set_integrity_profile; mg_java_tests.c then wants the data app's steps of them run in
+# full), and the framework with them (tools/build-framework.sh reads the variable too). Without it, as a release is built,
+# those steps find the tools not there and check that the framework does without them.
+INTEGRITY_GCC=""
+INTEGRITY_CL=()
+case "${MEGLER_INTEGRITY_TOOLS:-}" in
+  0|"") ;;
+  1) INTEGRITY_GCC="-DMEGLER_INTEGRITY_TOOLS=1"; INTEGRITY_CL=(/DMEGLER_INTEGRITY_TOOLS=1)
+     echo "(MEGLER_INTEGRITY_TOOLS=1: the core, the tests and the framework with the integrity tools)" ;;
+  *) echo "MEGLER_INTEGRITY_TOOLS is 1 or nothing, not \"$MEGLER_INTEGRITY_TOOLS\"" >&2; exit 2 ;;
+esac
 AGAIN="the tests again, the Dalvik runtime on Android's libcore (build/android9/root)"
 mapfile -t SRCS < <(cd "$ROOT" && find core/src core/tests -maxdepth 3 -name '*.c' ! -path 'core/tests/guest/*' | sort)
 mapfile -t ZSRCS < <(cd "$ROOT" && find core/third_party/zlib -maxdepth 1 -name '*.c' ! -name 'gz*.c' | sort)
@@ -450,7 +481,7 @@ if [ "$MODE" = arm ]; then
     SIDE_GUEST=$!
     BUILT=1
     wsl_build "$ROOT/build/tests-arm" "$WB" arm-linux-gnueabihf-gcc \
-      "-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC -fdebug-prefix-map=$WROOT=." \
+      "-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC -fdebug-prefix-map=$WROOT=." \
       "-mthumb"
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash "$WROOT/build/tests-arm.sh" || BUILT=0
     GUEST_OK=1
@@ -477,6 +508,12 @@ if [ "$MODE" = arm ]; then
     # Bundles of split APKs, unpacked as the shell unpacks them.
     job bundles "" "bundles of split APKs unpacked"
     step "rm -rf $WB/scratch-bundles && $Q --bundles '$WROOT/build/guest/java' $WB/scratch-bundles '$WROOT/build/bundles'; s=\$?; rm -rf $WB/scratch-bundles; exit \$s"
+    # libxaac's decoder on its own: the streams of the data app (xHE-AAC with DRC, AAC stereo, mono, 5.1).
+    job xaac "" "libxaac's decoder on the data app's streams"
+    step "$Q --xaac '$WROOT/core/tests/app/data/assets'"
+    # libvpx's decoders of VP9 and VP8 on their own, their pictures held against ffmpeg's decoder's.
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "$Q --vpx '$WROOT/core/tests/app/data/assets'"
     # The Unity "game" through the Unity driver (an app runs once in a process: a process of its own).
     job unity "" "the Unity test game"
     note "the Unity test game (build/guest/armeabi-v7a/unity-test.apk), through megler_run"
@@ -491,7 +528,7 @@ if [ "$MODE" = arm ]; then
         step "$Q --java $app $WB/$app.apk $WB/java-data-$data $WB/android-root $*"
       }
       PICS="'$WROOT/build/java-pictures'"
-      for app in hello demos natives crash gc gl screen bluetooth nfc wifi pickers; do
+      for app in hello demos natives crash gc gl screen bluetooth nfc wifi pickers actions; do
         if [ ! -f "$ROOT/build/guest/java/$app.apk" ]; then
           echo "(the Java test app $app is not run: build/guest/java/$app.apk was not built -- its native library needs the NDK, see tools/build-test-app.sh)"
           continue
@@ -506,6 +543,13 @@ if [ "$MODE" = arm ]; then
           # caches in this process (dvm/mg_dvm_jit_cache.c), and the checks pass with it.
           note "the Java test app hello again, on an upright surface (720 x 1280 at 320 dpi), on the JIT's caches of its first run"
           java_run hello hello "'$WROOT/build/java-pictures-upright'" 0 720x1280@320 again
+        fi
+        if [ "$app" = crash ]; then
+          for how in early handled reported; do
+            note "the Java test app crash again, its Application throwing as it starts: $how"
+            step "rm -rf $WB/java-data-crash"
+            java_run crash crash - 0 480x800@160 $how
+          done
         fi
       done
       # Two apps that work together, as Total Commander and its plug-ins do: `crossapp`, the app that asks, with `plugin` among
@@ -551,6 +595,13 @@ if [ "$MODE" = arm ]; then
         note "the Java test app isoproc (build/guest/java/isoproc.apk), through megler_run: isolated processes"
         step "rm -rf $WB/java-data-isoproc"
         java_run isoproc isoproc - 0 480x800@160
+      fi
+      # Copies of an app's process made by its native code while its Java side runs (mg_java_tests.c: run_forks).
+      if [ -f "$ROOT/build/guest/java/forks.apk" ]; then
+        job forks "java" "an app that forks"
+        note "the Java test app forks (build/guest/java/forks.apk), through megler_run: copies of its process, made by its native code"
+        step "rm -rf $WB/java-data-forks"
+        java_run forks forks - 0 480x800@160
       fi
       # Optional real microG integration, including a conflicting client GMS class.
       # Fetch the pinned upstream APK with tools/microg-fetch.sh first.
@@ -657,6 +708,10 @@ if [ "$MODE" = arm ]; then
         step "rm -rf $WB/java-data-webview"
         java_run webview webview - 0 480x800@160 multiprocess
         step "rm -rf $WB/java-data-webview"
+        # And once more after the WebView package's JavaScript sandbox, a process of its own (androidx.javascriptengine; run_webview).
+        note "the Java test app webview (build/guest/java/webview.apk), through megler_run: after a JavaScript sandbox"
+        java_run webview webview - 0 480x800@160 sandbox
+        step "rm -rf $WB/java-data-webview"
       else
         echo "(the Java test app webview is not run: no WebView in the Android root -- tools/webview-fetch.sh fetches it)"
       fi
@@ -731,7 +786,7 @@ elif [ "$MODE" = linux64 ]; then
     { [ -f "$ROOT/build/guest/x86_64/libt_basic.so" ] \
       && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/x86_64/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" x86_64 > /dev/null
     wsl_build "$ROOT/build/tests-linux64" "$WB" gcc \
-      "-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC -fdebug-prefix-map=$WROOT=." ""
+      "-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC -fdebug-prefix-map=$WROOT=." ""
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash "$WROOT/build/tests-linux64.sh"
   fi
   if [ "$RUN" = 1 ]; then
@@ -739,6 +794,8 @@ elif [ "$MODE" = linux64 ]; then
     DVM="--dvm '$WROOT/build/guest/armeabi-v7a/dvm'"
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
     step "rm -rf $WB/scratch && $WB/mg_tests '$WROOT/build/guest/x86_64' $WB/scratch $DVM ${EXTRA[*]:-}"
+    job unity "" "Unity native library paths"
+    step "rm -rf $WB/scratch-unity && $WB/mg_tests --unity '$WROOT/build/guest/x86_64/unity-test.apk' $WB/scratch-unity"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore with x86_64's natives"
       note "$AGAIN, with x86_64's natives (build/android9/root-x86_64)"
@@ -769,7 +826,7 @@ elif [ "$MODE" = arm64 ]; then
     # The linux64 build's flags, for Android's ABI; atomics inline (NDK r21e's compiler-rt has no __aarch64_ldadd4_acq_rel
     # and its kin, which clang's outline atomics call).
     FLAGS=(--target=aarch64-linux-android29 "--sysroot=$SYSROOT" -std=gnu11 -O1 -g -mno-outline-atomics -Wall -Wextra -Wno-unused-parameter
-           -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC)
+           -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC)
     [ "$(cat "$OUT/obj/flags" 2>/dev/null)" = "${FLAGS[*]}" ] || rm -f "$OUT/obj/"*.o
     echo "${FLAGS[*]}" > "$OUT/obj/flags"
     newest_header="$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) | xargs ls -t | head -1)"
@@ -813,6 +870,10 @@ elif [ "$MODE" = arm64 ]; then
     job unity "" "the Unity test game"
     note "the Unity test game (build/guest/arm64-v8a/unity-test.apk), through megler_run"
     step "rm -rf $WB/scratch-unity && qemu-aarch64 $WB/mg_tests --unity '$WROOT/build/guest/arm64-v8a/unity-test.apk' $WB/scratch-unity; s=\$?; rm -rf $WB/scratch-unity; exit \$s"
+    job xaac "" "libxaac's decoder on the data app's streams"
+    step "qemu-aarch64 $WB/mg_tests --xaac '$WROOT/core/tests/app/data/assets'"
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "qemu-aarch64 $WB/mg_tests --vpx '$WROOT/core/tests/app/data/assets'"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore with arm64-v8a's natives"
       note "$AGAIN, with arm64-v8a's natives (build/android9/root-arm64-v8a)"
@@ -848,6 +909,14 @@ elif [ "$MODE" = win ]; then
   # turns itself off with all sixteen of its busy.)
   MP="/MP${MEGLER_JOBS:-}"
   OUT="${MEGLER_TESTS_OUT:-$ROOT/build/tests-win}"
+  # (MEGLER_TESTS_XBOX_GRAPHICS=1: the Xbox's presentation compiled in, MG_TEST_XBOX_GRAPHICS (core/include/
+  # megler_graphics_config.h), in a folder of its own, build/tests-win-xbox unless MEGLER_TESTS_OUT says another: what only
+  # the Xbox's package has, tried on a PC.)
+  XBOX_GFX=()
+  if [ "${MEGLER_TESTS_XBOX_GRAPHICS:-0}" = 1 ]; then
+    XBOX_GFX=(/DMG_TEST_XBOX_GRAPHICS=1)
+    OUT="${MEGLER_TESTS_OUT:-$ROOT/build/tests-win-xbox}"
+  fi
   if [ "$LIST" = 0 ]; then
   mkdir -p "$OUT"
   CL="$VC/bin/Hostx64/x64/cl.exe"
@@ -899,14 +968,14 @@ elif [ "$MODE" = win ]; then
   # Xbox build's Device Portal client and the shell's window in it, and loads ANGLE itself; mg_tests_main.c's --gfx-windows,
   # --storage-windows, --codec-windows, --camera-windows, --sensors-windows, --bluetooth-windows, --wifi-windows,
   # --speech-windows, --portal-windows, --window-windows and --angle-windows modes.)
-  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" \
-    "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" -- "${CORE_W[@]}"
+  cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${INTEGRITY_CL[@]+"${INTEGRITY_CL[@]}"} ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
+    "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" "/I$(w "$ROOT/core/third_party/libvpx")" -- "${CORE_W[@]}"
   cl_group "$OUT/zobj" /nologo /c /O1 /MT /w "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS -- "${ZALL[@]}"
   # The shell's drawing itself, the very file the phone's package is built from (it is plain COM, no WinRT), and the few
   # lines that hand it to the tests: C++, with the shell's own flags.
   GFX_SRC=("$(w "$ROOT/app/Megler/player/GfxHost.cpp")" "$(w "$ROOT/core/tests/mg_gfx_windows.cpp")")
   GFX_FLAGS=(/nologo /c /MT /W3 /EHsc /GR /permissive- /std:c++20 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX /D_CRT_SECURE_NO_WARNINGS
-             "/I$(w "$ROOT/app/Megler")" "/I$(w "$ROOT/core/include")")
+             "/I$(w "$ROOT/app/Megler")" "/I$(w "$ROOT/core/include")" ${XBOX_GFX[@]+"${XBOX_GFX[@]}"})
   cl_group "$OUT/gfxobj" "${GFX_FLAGS[@]}" /O2 "$MP" -- "${GFX_SRC[@]}"
   for obj in GfxHost mg_gfx_windows; do
     [ -f "$OUT/gfxobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
@@ -953,7 +1022,8 @@ elif [ "$MODE" = win ]; then
   for obj in StorageHost Strings mg_storage_windows CodecHost mg_codec_windows MediaHost CameraHost mg_camera_windows SensorHost mg_sensors_windows BluetoothHost mg_bluetooth_windows WifiHost mg_wifi_windows SpeechHost mg_speech_windows DevicePortal mg_portal_windows WindowHost mg_window_windows; do
     [ -f "$OUT/storageobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
-  # The shell's start and its copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp and Strings.cpp), the
+  # The shell's start and its copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp and Strings.cpp), its
+  # library of APKs (library/Library.cpp) and the files it is given (shell/PickedFile.cpp), the
   # Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp: no Windows Hello key without its flag), the
   # package volume Megler installs onto (shell/Placement.cpp), the apps' APKs in the shared folder (shell/SharedApks.cpp),
   # the phone's picker and camera for an app without a user (player/PickerHost.cpp: its filters, its flags, its copies), and
@@ -965,9 +1035,10 @@ elif [ "$MODE" = win ]; then
   SHELL_SRC=("$(w "$ROOT/app/Megler/shell/Files.cpp")" "$(w "$ROOT/app/Megler/shell/Strings.cpp")" "$(w "$ROOT/app/Megler/shell/ShellLog.cpp")"
              "$(w "$ROOT/app/Megler/shell/Startup.cpp")" "$(w "$ROOT/app/Megler/shell/BundledApks.cpp")" "$(w "$ROOT/app/Megler/shell/Placement.cpp")"
              "$(w "$ROOT/app/Megler/shell/SharedApks.cpp")" "$(w "$ROOT/app/Megler/shell/Settings.cpp")" "$(w "$ROOT/app/Megler/player/PermissionRules.cpp")"
-             "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")"
+             "$(w "$ROOT/app/Megler/shell/Graphics.cpp")" "$(w "$ROOT/app/Megler/shell/Relaunch.cpp")" "$(w "$ROOT/app/Megler/shell/FreeSpace.cpp")"
              "$(w "$ROOT/app/Megler/player/PickerHost.cpp")" "$(w "$ROOT/app/Megler/player/NetworkState.cpp")" "$(w "$ROOT/app/Megler/shell/TpmHello.cpp")"
              "$(w "$ROOT/app/Megler/shell/Text.cpp")" "$(w "$ROOT/app/Megler/shell/HttpRange.cpp")" "$(w "$ROOT/app/Megler/shell/OwnDelta.cpp")"
+             "$(w "$ROOT/app/Megler/player/WindowsVolume.cpp")" "$(w "$ROOT/app/Megler/library/Library.cpp")" "$(w "$ROOT/app/Megler/shell/PickedFile.cpp")"
              "$(w "$ROOT/core/tests/mg_shell_windows.cpp")")
   mkdir -p "$OUT/shellobj" "$OUT/shelltext"
   # (Megler's texts, which these files say theirs through: tools/strings-gen.py, docs/I18N.md. It writes the header only
@@ -975,7 +1046,7 @@ elif [ "$MODE" = win ]; then
   python -I "$(w "$ROOT/tools/strings-gen.py")" "$(w "$OUT/shelltext/TextData.h")" > /dev/null || exit 1
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     cl_group "$OUT/shellobj" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" "/I$(w "$OUT/shelltext")" -- "${SHELL_SRC[@]}"
-  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta mg_shell_windows; do
+  for obj in Files Strings ShellLog Startup BundledApks Placement SharedApks FreeSpace Settings PermissionRules PickerHost Graphics Relaunch NetworkState TpmHello Text HttpRange OwnDelta WindowsVolume Library PickedFile mg_shell_windows; do
     [ -f "$OUT/shellobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   echo "compiled $COMPILED files (the others' objects were up to date)"
@@ -1009,7 +1080,7 @@ elif [ "$MODE" = win ]; then
       [ -f "$OUT/mg-dl-$src.dll" ] || { echo "mg-dl-$src.dll was not made" >&2; exit 1; }
     done
   fi
-  link_if "$OUT/mg_shell_tests.exe" "$(w "$OUT/shellobj")\*.obj" "$(w "$OUT/zobj")\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib || exit 1
+  link_if "$OUT/mg_shell_tests.exe" "$(w "$OUT/shellobj")\*.obj" "$(w "$OUT/zobj")\*.obj" bcrypt.lib ole32.lib oleaut32.lib onecore.lib mmdevapi.lib || exit 1
   echo "built $OUT/mg_shell_tests.exe"
   fi
   if [ "$RUN" = 1 ]; then
@@ -1019,6 +1090,8 @@ elif [ "$MODE" = win ]; then
     APK="${MEGLER_TEST_APK:-$USERPROFILE/Downloads/Hollow_Knight_22.10.2022_LQ.apk}"
     DVM=(--dvm "$(w "$ROOT/build/guest/armeabi-v7a/dvm")")
     [ -f "$APK" ] && DVM+=(--dvm-apk "$APK")
+    # (Guest libraries of this processor's, which this build maps and looks at and does not run: core/tests/mg_tests.c, text_from_file.)
+    [ -f "$ROOT/build/guest/x86_64/libt_text16k.so" ] && export MG_TESTS_GUEST_LIBS="$(w "$ROOT/build/guest/x86_64")"
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
     step "rm -rf $(q "$OUT/scratch") && $(q "$T" - "$(w "$OUT/scratch")" "${DVM[@]}" ${EXTRA[@]+"${EXTRA[@]}"})"
     if [ "$LIBCORE" = 1 ]; then
@@ -1145,6 +1218,11 @@ PY
     fi
     job codec "" "the shell's decoders over Media Foundation"
     step "rm -rf $(q "$OUT/scratch-codec") && $(q "$T" --codec-windows "$(w "$ROOT/core/tests/app/data/assets")" "$(w "$OUT/scratch-codec")" ${SPEED[@]+"${SPEED[@]}"})"
+    # libxaac's decoder on its own, as on ARM.
+    job xaac "" "libxaac's decoder on the data app's streams"
+    step "$(q "$T" --xaac "$(w "$ROOT/core/tests/app/data/assets")")"
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "$(q "$T" --vpx "$(w "$ROOT/core/tests/app/data/assets")")"
     # Bundles of split APKs, unpacked as the shell unpacks them: the test app's and the real ones in build/bundles.
     job bundles "" "bundles of split APKs unpacked"
     step "rm -rf $(q "$OUT/scratch-bundles") && $(q "$T" --bundles "$(w "$ROOT/build/guest/java")" "$(w "$OUT/scratch-bundles")" "$(w "$ROOT/build/bundles")"); s=\$?; rm -rf $(q "$OUT/scratch-bundles"); exit \$s"

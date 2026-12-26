@@ -15,7 +15,7 @@ public final class TemperatureControlTemplate extends android.service.controls.t
     public static final int MODE_HEAT_COOL = 4;
     public static final int MODE_OFF = 1;
     public static final int MODE_UNKNOWN = 0;
-    public TemperatureControlTemplate(java.lang.String p0, android.service.controls.templates.ControlTemplate p1, int p2, int p3, int p4) { super(); }
+    public TemperatureControlTemplate(java.lang.String p0, android.service.controls.templates.ControlTemplate p1, int p2, int p3, int p4) { super(); meglerProps.put("CurrentMode", Integer.valueOf(p2)); meglerProps.put("CurrentActiveMode", Integer.valueOf(p3)); }
     public int getCurrentActiveMode() { return (meglerProps.get("CurrentActiveMode") instanceof Integer ? (Integer) meglerProps.get("CurrentActiveMode") : 0); }
     public int getCurrentMode() { return (meglerProps.get("CurrentMode") instanceof Integer ? (Integer) meglerProps.get("CurrentMode") : 0); }
     public int getModes() { return (meglerProps.get("Modes") instanceof Integer ? (Integer) meglerProps.get("Modes") : 0); }

@@ -191,7 +191,7 @@ public final class ImsReasonInfo implements android.os.Parcelable {
     public java.lang.String mExtraMessage;
     public ImsReasonInfo() {}
     public ImsReasonInfo(int p0, int p1) {}
-    public ImsReasonInfo(int p0, int p1, java.lang.String p2) {}
+    public ImsReasonInfo(int p0, int p1, java.lang.String p2) { meglerProps.put("Code", Integer.valueOf(p0)); meglerProps.put("ExtraCode", Integer.valueOf(p1)); meglerProps.put("ExtraMessage", p2); }
     public int describeContents() { return 0; }
     public int getCode() { return (meglerProps.get("Code") instanceof Integer ? (Integer) meglerProps.get("Code") : 0); }
     public int getExtraCode() { return (meglerProps.get("ExtraCode") instanceof Integer ? (Integer) meglerProps.get("ExtraCode") : 0); }

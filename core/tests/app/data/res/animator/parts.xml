@@ -1,0 +1,12 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Animations.java: a set in a set, one after another: 50 + 3 x 100 ms, then 200 ms. A colour that the theme has, a size,
+     and a property that is only told where to go. -->
+<set xmlns:android="http://schemas.android.com/apk/res/android" android:ordering="sequentially">
+    <animator android:duration="100" android:startOffset="50" android:repeatCount="2" android:repeatMode="reverse"
+        android:valueFrom="0" android:valueTo="4" android:valueType="floatType" />
+    <set>
+        <objectAnimator android:duration="200" android:propertyName="tint" android:valueFrom="#ff000000" android:valueTo="?android:attr/colorAccent" />
+        <objectAnimator android:duration="100" android:propertyName="y" android:valueTo="30dp" />
+        <objectAnimator android:duration="100" android:propertyName="count" android:valueTo="30dp" android:valueType="intType" />
+    </set>
+</set>

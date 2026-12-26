@@ -18,17 +18,22 @@ public class FarService extends Service {
         Thread t = new Thread(() -> Log.i("ProcsTest", "far-service context loader: " + bound + ", its thread's "
             + (Thread.currentThread().getContextClassLoader() == own ? "own" : "other")), "FarContext");
         t.start();
+        // Its process's loader looked into by name (Lookups): a loader the runtime walks itself, as ART does a PathClassLoader.
+        Log.i("ProcsTest", "far-service lookups loader=" + own.getClass().getSimpleName() + " " + Lookups.probe(own));
         return new Binder();
     }
 
-    /* Started with "throw": a thread of its process's throws to its end, which ends that process, as on Android (Shown). */
+    /* Started with "throw": a thread of its process's throws to its end, which ends that process, as on Android (Shown). With
+       "show": an activity of the other process, given an object of the app's own class (Seen). */
     @Override
     public int onStartCommand(Intent i, int flags, int id) {
         if (i != null && i.getBooleanExtra("throw", false)) {
             final String process = android.app.Application.getProcessName();
+            App.kept("far-service");
             Log.i("ProcsTest", "far-service throws on a thread in " + process);
             new Thread(() -> { throw new IllegalStateException("procs: a thread of " + process + " throws on purpose"); }, "Thrower").start();
         }
+        if (i != null && i.getBooleanExtra("show", false)) Seen.show(this, Seen.Near.class);
         return START_NOT_STICKY;
     }
 }

@@ -5,7 +5,7 @@ package android.service.controls.templates;
 public final class ControlButton implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.service.controls.templates.ControlButton.class);
-    public ControlButton(boolean p0, java.lang.CharSequence p1) {}
+    public ControlButton(boolean p0, java.lang.CharSequence p1) { meglerProps.put("Checked", Boolean.valueOf(p0)); meglerProps.put("ActionDescription", p1); }
     public int describeContents() { return 0; }
     public java.lang.CharSequence getActionDescription() { return (java.lang.CharSequence) meglerProps.get("ActionDescription"); }
     public boolean isChecked() { return (meglerProps.get("Checked") instanceof Boolean ? (Boolean) meglerProps.get("Checked") : false); }

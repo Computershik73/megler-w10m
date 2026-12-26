@@ -10,6 +10,7 @@
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
+#include <string.h>
 #include <sys/mman.h>
 #include <time.h>
 #include <unistd.h>
@@ -115,6 +116,51 @@ static void *spinner(void *arg)
     return NULL;
 }
 
+/*
+ * Four more, none of them stopped where it would hold up the others: a thread that asks Java of its classes all the time, as a renderer does in its
+ * JNI_OnLoad, is nearly always in the middle of the machine's own code, which a collection waits for (mg_process_may_stop).
+ */
+static JavaVM *g_vm;
+static volatile unsigned g_asked;
+
+static void *asker(void *arg)
+{
+    JNIEnv *env = NULL;
+    (void)arg;
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != 0) return NULL;
+    for (;;) {
+        jclass c = (*env)->FindClass(env, "java/util/HashMap");
+        if (!c || !(*env)->GetMethodID(env, c, "containsKey", "(Ljava/lang/Object;)Z")) return NULL;
+        (*env)->DeleteLocalRef(env, c);
+        g_asked++;
+    }
+    return NULL;
+}
+
+/* A native method that does not come back, as the one Chrome's renderer runs its main thread in. */
+JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_stay(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    forever(NULL);
+}
+
+/* How often they have asked so far. */
+JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_ask(JNIEnv *env, jclass cls)
+{
+    int i;
+    (void)cls;
+    if (!g_vm) {
+        (*env)->GetJavaVM(env, &g_vm);
+        for (i = 0; i < 4; i++) {
+            pthread_t t;
+            if (pthread_create(&t, NULL, asker, NULL) != 0) return -1;
+            pthread_detach(t);
+        }
+    }
+    return (jint)g_asked;
+}
+
 JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_hold(JNIEnv *env, jclass cls)
 {
     void *(*fns[4])(void *) = { forever, sleeper, timed, spinner };
@@ -148,6 +194,32 @@ JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_statmKb(JNIEnv *env, jclass 
     if (fscanf(f, "%lu %lu", &size, &resident) != 2) resident = 0;
     fclose(f);
     return (jint)(resident * 4);
+}
+
+/* Whether the first string of the process's arguments in the file `path` is `name`. */
+static int says(const char *path, const char *name)
+{
+    char text[256];
+    size_t n;
+    FILE *f = fopen(path, "r");
+    if (!f) return 0;
+    n = fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    text[n] = 0;
+    return n > strlen(name) && !strcmp(text, name);
+}
+
+/* What the kernel's files say this process is called: 1 where /proc/self/cmdline says `name`, 2 where that of its getpid does. */
+JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_named(JNIEnv *env, jclass cls, jstring name)
+{
+    const char *want = (*env)->GetStringUTFChars(env, name, NULL);
+    char path[32];
+    int r;
+    (void)cls;
+    snprintf(path, sizeof(path), "/proc/%d/cmdline", (int)getpid());
+    r = (says("/proc/self/cmdline", want) ? 1 : 0) | (says(path, want) ? 2 : 0);
+    (*env)->ReleaseStringUTFChars(env, name, want);
+    return r;
 }
 
 JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_exitSoon(JNIEnv *env, jclass cls, jint status)

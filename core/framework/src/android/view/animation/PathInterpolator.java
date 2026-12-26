@@ -6,14 +6,30 @@ public class PathInterpolator extends BaseInterpolator {
     public PathInterpolator(float x1, float y1, float x2, float y2) { initCubic(x1, y1, x2, y2); }
     /* The path's own curve, from (0,0) to (1,1), as Android's samples it (Path.approximate): it was a standard curve whatever
        the path (Material's emphasized easing is such a path, PathInterpolatorCompat). */
-    public PathInterpolator(android.graphics.Path p) {
+    public PathInterpolator(android.graphics.Path p) { init(p); }
+    private void init(android.graphics.Path p) {
         float[] a = p.approximate(0.002f);
         int n = a.length / 3;
         mX = new float[n]; mY = new float[n];
         for (int i = 0; i < n; i++) { mX[i] = a[3 * i + 1]; mY[i] = a[3 * i + 2]; }
         if (n < 2 || mX[0] != 0 || mY[0] != 0 || mX[n - 1] != 1 || mY[n - 1] != 1) throw new IllegalArgumentException("The Path must start at (0,0) and end at (1,1)");
     }
-    public PathInterpolator(android.content.Context c, android.util.AttributeSet a) { initCubic(0.4f, 0, 0.2f, 1); }
+    public PathInterpolator(android.content.Context c, android.util.AttributeSet a) { this(c.getResources(), c.getTheme(), a); }
+    /* By its path data, or by one control point or two. */
+    public PathInterpolator(android.content.res.Resources r, android.content.res.Resources.Theme t, android.util.AttributeSet set) {
+        android.content.res.TypedArray a = t != null ? t.obtainStyledAttributes(set, megler.S.PathInterpolator, 0, 0) : r.obtainAttributes(set, megler.S.PathInterpolator);
+        try {
+            String d = a.getString(megler.S.PathInterpolator_pathData);
+            if (d != null) { init(megler.PathData.parse(d)); return; }
+            if (!a.hasValue(megler.S.PathInterpolator_controlX1)) throw new android.view.InflateException("pathInterpolator requires the controlX1 attribute");
+            if (!a.hasValue(megler.S.PathInterpolator_controlY1)) throw new android.view.InflateException("pathInterpolator requires the controlY1 attribute");
+            float x1 = a.getFloat(megler.S.PathInterpolator_controlX1, 0), y1 = a.getFloat(megler.S.PathInterpolator_controlY1, 0);
+            boolean second = a.hasValue(megler.S.PathInterpolator_controlX2);
+            if (second != a.hasValue(megler.S.PathInterpolator_controlY2)) throw new android.view.InflateException("pathInterpolator requires both controlX2 and controlY2 for cubic Beziers.");
+            if (second) initCubic(x1, y1, a.getFloat(megler.S.PathInterpolator_controlX2, 0), a.getFloat(megler.S.PathInterpolator_controlY2, 0));
+            else initQuad(x1, y1);
+        } finally { a.recycle(); }
+    }
     private void initQuad(float cx, float cy) { initCubic(cx * 2 / 3f, cy * 2 / 3f, 1 + (cx - 1) * 2 / 3f, 1 + (cy - 1) * 2 / 3f); }
     private void initCubic(float x1, float y1, float x2, float y2) {
         int n = 200; mX = new float[n + 1]; mY = new float[n + 1];

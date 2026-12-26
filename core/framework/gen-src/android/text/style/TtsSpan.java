@@ -87,7 +87,7 @@ public class TtsSpan implements android.text.ParcelableSpan {
     public static final int WEEKDAY_TUESDAY = 3;
     public static final int WEEKDAY_WEDNESDAY = 4;
     public TtsSpan(android.os.Parcel p0) {}
-    public TtsSpan(java.lang.String p0, android.os.PersistableBundle p1) {}
+    public TtsSpan(java.lang.String p0, android.os.PersistableBundle p1) { meglerProps.put("Type", p0); meglerProps.put("Args", p1); }
     public int describeContents() { return 0; }
     public android.os.PersistableBundle getArgs() { return (android.os.PersistableBundle) meglerProps.get("Args"); }
     public int getSpanTypeId() { return (meglerProps.get("SpanTypeId") instanceof Integer ? (Integer) meglerProps.get("SpanTypeId") : 0); }
@@ -98,7 +98,7 @@ public class TtsSpan implements android.text.ParcelableSpan {
     TtsSpan() { this((android.os.Parcel) null); }
     public static class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(java.lang.String p0) {}
+        public Builder(java.lang.String p0) { meglerProps.put("Type", p0); }
         public android.text.style.TtsSpan build() { android.text.style.TtsSpan x = new android.text.style.TtsSpan(); x.meglerProps.putAll(meglerProps); return x; }
         public android.text.style.TtsSpan.Builder setIntArgument(java.lang.String p0, int p1) { return this; }
         public android.text.style.TtsSpan.Builder setLongArgument(java.lang.String p0, long p1) { return this; }

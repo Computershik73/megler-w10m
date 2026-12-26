@@ -77,6 +77,9 @@ public final class Permissions {
         group("activity_recognition", "ACTIVITY_RECOGNITION");
     }
 
+    /** Whether `group` (in small letters, as groupOf says it) is one of Android's groups of dangerous permissions. */
+    public static boolean isGroup(String group) { return group != null && GROUPS.containsValue(group); }
+
     /** The dangerous group a permission of Android's is in, or null for one that is not dangerous. ACCESS_MEDIA_LOCATION goes
      *  with the storage where the app asks for that (an app of Android 10 to 12), as it did there. */
     public static String groupOf(String permission) {
@@ -111,11 +114,21 @@ public final class Permissions {
         return s;
     }
 
+    private static volatile Boolean sNotifications;
+    /** Whether Windows shows the app's notifications, asked once until forget() (NotificationManager.areNotificationsEnabled). */
+    public static boolean notifications() {
+        Boolean b = sNotifications;
+        if (b == null) sNotifications = b = Native.notificationsAllowed();
+        return b;
+    }
+
     /** What the shell said is forgotten: the app is in front again, and the user may have changed Windows' settings or the
      *  app's App Permissions meanwhile. */
     public static void forget() {
+        sNotifications = null;
         synchronized (sStates) { sStates.clear(); }
         sGmsLocation = -1;
+        Peers.permissionsChanged(false);
     }
 
     /** Context.checkPermission, checkSelfPermission and their kind, and PackageManager.checkPermission of the app's own package. */
@@ -210,6 +223,7 @@ public final class Permissions {
             // (Paused around it only where an answer changed: a question put away unanswered, or one Windows could not put,
             // leaves the app as it was, and an app that asks again in onResume does not ask for ever.)
             final boolean answered = changed;
+            if (changed) Peers.permissionsChanged(true);
             main().post(() -> activity.meglerPermissionsResult(code, permissions, results, fragment, answered));
         }, "megler-permissions");
         t.setDaemon(true);

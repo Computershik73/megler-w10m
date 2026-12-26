@@ -63,6 +63,7 @@ typedef struct ia_drc_config_struct {
   WORD32 apply_crossfade;
   WORD32 is_config_changed;
   WORD32 ln_dbgain_prev;
+  UWORD32 mg_stream_mem, mg_stream_used; /* Megler: IA_DRC_DEC_CONFIG_PARAM_MG_STREAM_MEM, _USED */
 } ia_drc_config_struct;
 
 /* DRC bitsteam handler */

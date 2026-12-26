@@ -1,6 +1,6 @@
 // Overlay of core/framework/src/android/graphics/drawable/GradientDrawable.java (tools/build-framework.sh).
 // It differs in two statements of draw(): a shape with neither a solid colour nor a gradient is filled all the same when it
-// has a tint or a colour filter, as Android fills it.
+// has a tint or a colour filter, as Android fills it. And in its outline, which is the shape's as Android's gives it.
 //
 // Why. Android's GradientDrawable.draw says: "if (colorFilter != null && st.mSolidColors == null) mFillPaint.setColor(mAlpha
 // << 24)" -- with a filter and no colour of its own the shape is filled with opaque black, which the filter (a tint is
@@ -80,15 +80,43 @@ public class GradientDrawable extends Drawable {
     @Override public void setAlpha(int a) { mAlpha = a; invalidateSelf(); }
     @Override public int getAlpha() { return mAlpha; }
     @Override public boolean isStateful() { return (mSolid != null && mSolid.isStateful()) || (mStrokeColor != null && mStrokeColor.isStateful()) || super.isStateful(); }
+    @Override public boolean hasFocusStateSpecified() {
+        return mSolid != null && mSolid.hasFocusStateSpecified() || mStrokeColor != null && mStrokeColor.hasFocusStateSpecified() || super.hasFocusStateSpecified();
+    }
     @Override protected boolean onStateChange(int[] s) { invalidateSelf(); return true; }
     @Override protected void onBoundsChange(Rect b) { mShaderDirty = true; }
     @Override protected boolean onLevelChange(int l) { if (mUseLevel) { mShaderDirty = true; invalidateSelf(); return true; } return false; }
     @Override public int getOpacity() { return PixelFormat.TRANSLUCENT; }
     @Override public void getOutline(Outline o) {
+        // Nothing under the shape is seen through it: an alpha other than nothing, for a shadow, only where the whole of it has one
         Rect b = getBounds();
-        if (mShape == OVAL) o.setOval(b);
-        else o.setRoundRect(b, mRadius);
-        o.setAlpha(mAlpha / 255f);
+        int[] st = getState();
+        int fill = mColors != null || mSolid == null ? 255 : mSolid.getColorForState(st, mSolid.getDefaultColor()) >>> 24;
+        boolean one = mColors != null || mSolid != null;
+        if (mColors != null) for (int c : mColors) one &= c >>> 24 == 255;
+        if (mStrokeWidth > 0) one &= (mStrokeColor == null ? 0 : mStrokeColor.getColorForState(st, mStrokeColor.getDefaultColor()) >>> 24) == fill;
+        o.setAlpha(one ? (fill * (mAlpha + (mAlpha >> 7)) >> 8) / 255f : 0f);
+        switch (mShape) {
+        case RECTANGLE:
+            if (mRadii != null) {
+                float in = mStrokeWidth > 0 ? mStrokeWidth / 2 : 0;
+                Path p = new Path();
+                p.addRoundRect(new RectF(b.left + in, b.top + in, b.right - in, b.bottom - in), mRadii, Path.Direction.CW);
+                o.setPath(p);
+                return;
+            }
+            o.setRoundRect(b, mRadius > 0 ? Math.min(mRadius, Math.min(b.width(), b.height()) * 0.5f) : 0);
+            return;
+        case OVAL:
+            o.setOval(b);
+            return;
+        case LINE:
+            float half = mStrokeWidth > 0 ? mStrokeWidth / 2 : 0.0001f, y = b.centerY();
+            o.setRect(b.left, (int) Math.floor(y - half), b.right, (int) Math.ceil(y + half));
+            return;
+        default:
+            // (a ring has none)
+        }
     }
     private static int alpha(int c, int a) { return (c & 0xFFFFFF) | ((c >>> 24) * a / 255) << 24; }
 
@@ -168,8 +196,7 @@ public class GradientDrawable extends Drawable {
             else c.drawRect(mRect, p);
         }
     }
-    @Override public Drawable mutate() { return this; }
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         final GradientDrawable src = this;
         return new ConstantState() { public Drawable newDrawable() { GradientDrawable g = new GradientDrawable(); g.copyFrom(src); return g; } };
     }

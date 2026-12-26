@@ -5,7 +5,7 @@ package android.bluetooth;
 public final class BluetoothHidDeviceAppSdpSettings implements android.os.Parcelable {
     private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
     public static final android.os.Parcelable.Creator CREATOR = megler.Parcels.kept(android.bluetooth.BluetoothHidDeviceAppSdpSettings.class);
-    public BluetoothHidDeviceAppSdpSettings(java.lang.String p0, java.lang.String p1, java.lang.String p2, byte p3, byte[] p4) {}
+    public BluetoothHidDeviceAppSdpSettings(java.lang.String p0, java.lang.String p1, java.lang.String p2, byte p3, byte[] p4) { meglerProps.put("Name", p0); meglerProps.put("Description", p1); meglerProps.put("Provider", p2); meglerProps.put("Subclass", Byte.valueOf(p3)); meglerProps.put("Descriptors", p4); }
     public int describeContents() { return 0; }
     public java.lang.String getDescription() { return (java.lang.String) meglerProps.get("Description"); }
     public byte[] getDescriptors() { return (byte[]) meglerProps.get("Descriptors"); }

@@ -1,0 +1,5 @@
+<?xml version="1.0" encoding="utf-8"?>
+<resources>
+    <!-- A state of the app's own, by a name that says nothing of it (States.java). -->
+    <attr name="ready" format="boolean" />
+</resources>

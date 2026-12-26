@@ -1,5 +1,5 @@
 package android.content.pm;
-public class FeatureInfo { public String name; public int reqGlEsVersion, flags, version;
+public class FeatureInfo implements android.os.Parcelable { public String name; public int reqGlEsVersion, flags, version;
     /* A copy has the other's values, and the OpenGL ES version is "major.minor" of reqGlEsVersion, as Android's (they were an
        empty feature and null). */
     public FeatureInfo(FeatureInfo o) { name = o.name; reqGlEsVersion = o.reqGlEsVersion; flags = o.flags; version = o.version; }

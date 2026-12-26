@@ -403,6 +403,39 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureLock(JNIEnv *e
     return (*env)->NewStringUTF(env, text);
 }
 
+/* `frames` more frames on that surface, drawn and posted as textureLock draws and posts its one: what each lock and post gave. */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_texturePost(JNIEnv *env, jclass cls, jobject surface, jint frames)
+{
+    static const uint8_t colours[4][3] = { { 255, 0, 0 }, { 0, 255, 0 }, { 0, 0, 255 }, { 255, 255, 255 } };
+    ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
+    ANativeWindow_Buffer buffer;
+    char text[200];
+    size_t at = 0;
+    int i, x, y;
+    (void)cls;
+    if (!win) return (*env)->NewStringUTF(env, "no window");
+    ANativeWindow_setBuffersGeometry(win, ANativeWindow_getWidth(win) / 2, ANativeWindow_getHeight(win) / 2, WINDOW_FORMAT_RGBX_8888);
+    text[0] = 0;
+    for (i = 0; i < frames && at + 32 < sizeof(text); i++) {
+        int rc, post = -99;
+        memset(&buffer, 0, sizeof(buffer));
+        rc = ANativeWindow_lock(win, &buffer, NULL);
+        if (rc == 0) {
+            for (y = 0; y < buffer.height; y++) {
+                uint8_t *row = (uint8_t *)buffer.bits + (size_t)y * (size_t)buffer.stride * 4;
+                for (x = 0; x < buffer.width; x++) {
+                    memcpy(row + x * 4, colours[quarter_of(x, y, buffer.width, buffer.height)], 3);
+                    row[x * 4 + 3] = 0;
+                }
+            }
+            post = ANativeWindow_unlockAndPost(win);
+        }
+        at += (size_t)snprintf(text + at, sizeof(text) - at, "%src=%d post=%d", i ? " " : "", rc, post);
+    }
+    ANativeWindow_release(win);
+    return (*env)->NewStringUTF(env, text);
+}
+
 /*
  * The same TextureView's surface destroyed by the calling thread while a thread of the library's has it current -- HERE
  * WeGo's way: its UI thread makes its map's surface anew while its render thread is still drawing a frame in the old one. The

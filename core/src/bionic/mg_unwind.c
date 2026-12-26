@@ -687,7 +687,7 @@ UNW_IMPL void mg_unw_resume(g_unwind_exception *ex, gulong a1, gulong a2, const 
     ctx_init(&c, regs);
     r = ex->private_1 ? phase2_forced(ex, &c) : phase2(ex, &c);
     /* (It never returns on Android either: libunwind aborts.) */
-    mg_fatal("guest: _Unwind_Resume() can't return (%d), pc %p", r, (void *)regs[PC_SLOT]);
+    mg_guest_fatal("guest: _Unwind_Resume() can't return (%d), pc %p", r, (void *)regs[PC_SLOT]);
 }
 
 UNW_IMPL int mg_unw_rethrow(g_unwind_exception *ex, gulong a1, gulong a2, const gulong *regs)

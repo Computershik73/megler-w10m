@@ -122,6 +122,10 @@ public class AdaptiveIconDrawable extends Drawable implements Drawable.Callback 
         if (mBackground != null) mBackground.setColorFilter(f);
         if (mForeground != null) mForeground.setColorFilter(f);
     }
+    @Override public void setTintBlendMode(android.graphics.BlendMode m) {
+        if (mBackground != null) mBackground.setTintBlendMode(m);
+        if (mForeground != null) mForeground.setTintBlendMode(m);
+    }
     @Override public void setTintList(android.content.res.ColorStateList t) {
         if (mBackground != null) mBackground.setTintList(t);
         if (mForeground != null) mForeground.setTintList(t);
@@ -141,13 +145,13 @@ public class AdaptiveIconDrawable extends Drawable implements Drawable.Callback 
     @Override public Drawable mutate() {
         if (mBackground != null) mBackground.mutate();
         if (mForeground != null) mForeground.mutate();
-        return this;
+        return super.mutate();
     }
     public void clearMutated() {}
     /* The constant state, which Android's has: a copy is an icon of each layer's own copy -- or of the layer itself where it
        has no constant state, as LayerDrawable's copy -- at this one's alpha (launchers copy the icons they keep). */
     private ConstantState mMeglerState;
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         if (mMeglerState == null) mMeglerState = new ConstantState() {
             @Override public Drawable newDrawable() { return newDrawable(null); }
             @Override public Drawable newDrawable(android.content.res.Resources res) {

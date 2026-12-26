@@ -16,10 +16,17 @@
 // acquireLatestImage then throw IllegalStateException, as Android's do); a picture that comes while every buffer is taken
 // takes the oldest queued one's place, as a camera that keeps streaming does. Closed images' buffers are used again.
 //
-// Not done: formats other than YUV_420_888 and NV21 (an image of another format has no planes), hardware buffers, images
-// detached or attached, and multi-resolution readers' parents.
+// And its surface can be drawn on by whoever draws on a SurfaceTexture's -- MediaCodec, lockCanvas and lockHardwareCanvas, native
+// code's window, the camera's preview (megler.media.ReaderTexture) --: each picture is an image with a hardware buffer
+// (Image.getHardwareBuffer), of the picture's own size, and with the planes its format has: none for PRIVATE, one of R, G,
+// B, A, three of YUV_420_888. Flutter shows a plug-in's video, map or web page so on Android 10 and later, from a reader of
+// PRIVATE pictures (its engine's ImageReaderSurfaceProducer; reads each image's hardware buffer with OpenGL ES): the surface
+// had no way to be drawn on, and they stayed empty.
+//
+// Not done: a camera's JPEG and RAW pictures, images detached or attached, and multi-resolution readers' parents.
 package android.media;
 
+import android.graphics.ImageFormat;
 import android.graphics.Rect;
 import android.os.Handler;
 import android.os.Looper;
@@ -35,6 +42,8 @@ public class ImageReader implements java.lang.AutoCloseable {
     private final int mWidth, mHeight, mFormat, mMaxImages;
     private final long mUsage;
     private final Surface mSurface;
+    /* What is drawn on the surface (the camera's YUV pictures come by meglerQueue). */
+    private final megler.media.ReaderTexture mDrawn;
     private final Object mLock = new Object();
     private final ArrayDeque<MeglerImage> mQueued = new ArrayDeque<>();
     private final ArrayList<ByteBuffer> mFree = new ArrayList<>();
@@ -59,7 +68,8 @@ public class ImageReader implements java.lang.AutoCloseable {
         mFormat = format;
         mMaxImages = maxImages;
         mUsage = usage;
-        mSurface = new Surface();
+        mDrawn = megler.media.ReaderTexture.of(width, height, format, usage, maxImages, this::came);
+        mSurface = new Surface(mDrawn);
         mSurface.meglerImageReader = this;
     }
 
@@ -91,7 +101,7 @@ public class ImageReader implements java.lang.AutoCloseable {
     public android.media.Image acquireNextImage() {
         synchronized (mLock) {
             MeglerImage image = mQueued.poll();
-            if (image == null) return null;
+            if (image == null) return drawn(false);
             if (mAcquired >= mMaxImages) {
                 mQueued.addFirst(image);
                 throw new IllegalStateException(String.format("maxImages (%d) has already been acquired, call #close before acquiring more.", mMaxImages));
@@ -113,10 +123,35 @@ public class ImageReader implements java.lang.AutoCloseable {
     /** The newest image, the older queued ones dropped (their buffers used again). */
     public android.media.Image acquireLatestImage() {
         synchronized (mLock) {
+            if (mQueued.isEmpty()) return drawn(true);
             while (mQueued.size() > 1) mFree.add(mQueued.poll().mData);
         }
         return acquireNextImage();
     }
+
+    /* A picture drawn on the surface; null where none waits. */
+    private Image drawn(boolean latest) {
+        if (mClosed) return null;
+        long[] about = new long[3];
+        long image = mDrawn.take(latest, about);
+        if (image == -1) throw new IllegalStateException(String.format("maxImages (%d) has already been acquired, call #close before acquiring more.", mMaxImages));
+        return image != 0 ? new DrawnImage(mFormat, image, about) : null;
+    }
+
+    /* A picture has come: the listener is told, on its handler or executor. */
+    private void came() {
+        OnImageAvailableListener l;
+        Executor e;
+        synchronized (mLock) {
+            if (mClosed) return;
+            l = mListener;
+            e = mListenerExecutor;
+        }
+        if (l != null && e != null) e.execute(() -> l.onImageAvailable(this));
+    }
+
+    /** Whether its pictures are for the graphics processor or in colours: a camera draws its preview on its surface then, and gives it no luma and chroma. */
+    public boolean meglerInColour() { return mFormat == ImageFormat.PRIVATE || mFormat == 1 || mFormat == 2 || mFormat == 3 || mFormat == ImageFormat.RGB_565 || mFormat == 22; }
 
     public void close() {
         synchronized (mLock) {
@@ -127,6 +162,7 @@ public class ImageReader implements java.lang.AutoCloseable {
             mFree.clear();
         }
         mSurface.release();
+        mDrawn.close();
     }
 
     public void detachImage(android.media.Image p0) { throw new UnsupportedOperationException("detaching images is not supported here"); }
@@ -169,16 +205,12 @@ public class ImageReader implements java.lang.AutoCloseable {
 
     /** A buffer from meglerDequeue filled with a picture taken at `timestamp`: queued, and the listener told. */
     public void meglerQueue(ByteBuffer data, long timestamp) {
-        OnImageAvailableListener l;
-        Executor e;
         synchronized (mLock) {
             mDequeued--;
             if (mClosed) return;
             mQueued.add(new MeglerImage(this, data, timestamp));
-            l = mListener;
-            e = mListenerExecutor;
         }
-        if (l != null && e != null) e.execute(() -> l.onImageAvailable(this));
+        came();
     }
 
     private void released(MeglerImage image) {
@@ -212,6 +244,7 @@ public class ImageReader implements java.lang.AutoCloseable {
         @Override public int getTransform() { return 0; }
         @Override public int getScalingMode() { return 0; }
         @Override public int getPlaneCount() { return 3; }
+        @Override public android.hardware.SyncFence getFence() { return android.hardware.SyncFence.createEmpty(); }
 
         @Override public Plane[] getPlanes() {
             valid();
@@ -241,6 +274,67 @@ public class ImageReader implements java.lang.AutoCloseable {
             mIsImageValid = false;
             mReader.released(this);
         }
+    }
+
+    /** One picture drawn on the surface: an image of the core's (megler.media.ReaderTexture), given back as it is closed. */
+    private static final class DrawnImage extends Image {
+        private final int mFormat, mWidth, mHeight;
+        private final long mTimestamp;
+        private long mImage;
+        private Plane[] mPlanes;
+
+        DrawnImage(int format, long image, long[] about) {
+            mFormat = format;
+            mImage = image;
+            mWidth = (int) about[0];
+            mHeight = (int) about[1];
+            mTimestamp = about[2];
+            mIsImageValid = true;
+            setCropRect(new Rect(0, 0, mWidth, mHeight));
+        }
+
+        private long valid() {
+            if (mImage == 0) throw new IllegalStateException("Image is already closed");
+            return mImage;
+        }
+
+        @Override public synchronized int getFormat() { valid(); return mFormat; }
+        @Override public synchronized int getWidth() { valid(); return mWidth; }
+        @Override public synchronized int getHeight() { valid(); return mHeight; }
+        @Override public synchronized long getTimestamp() { valid(); return mTimestamp; }
+        @Override public int getTransform() { return 0; }
+        @Override public int getScalingMode() { return 0; }
+        @Override public int getPlaneCount() { return mFormat == ImageFormat.PRIVATE ? 0 : mFormat == ImageFormat.YUV_420_888 ? 3 : 1; }
+        /** The picture's hardware buffer, one more reference of it: the app closes what it is given. */
+        @Override public synchronized android.hardware.HardwareBuffer getHardwareBuffer() { return megler.media.ReaderTexture.buffer(valid()); }
+        /** (The picture is there when the image is.) */
+        @Override public android.hardware.SyncFence getFence() { return android.hardware.SyncFence.createEmpty(); }
+
+        /** None for a PRIVATE picture, which has no memory to read. */
+        @Override public synchronized Plane[] getPlanes() {
+            valid();
+            if (mPlanes == null) {
+                Plane[] p = new Plane[getPlaneCount()];
+                int[] strides = new int[2];
+                for (int i = 0; i < p.length; i++) {
+                    ByteBuffer b = megler.media.ReaderTexture.plane(mImage, i, strides);
+                    if (b == null) throw new IllegalStateException("the image's pixels are not to be had");
+                    p[i] = new MeglerPlane(b, strides[0], strides[1]);
+                }
+                mPlanes = p;
+            }
+            return mPlanes.clone();
+        }
+
+        @Override public synchronized void close() {
+            if (mImage == 0) return;
+            long image = mImage;
+            mImage = 0;
+            mPlanes = null;
+            mIsImageValid = false;
+            megler.media.ReaderTexture.giveBack(image);
+        }
+        @Override protected void finalize() throws Throwable { try { close(); } finally { super.finalize(); } }
     }
 
     private static final class MeglerPlane extends Image.Plane {

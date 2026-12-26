@@ -7,6 +7,7 @@
 #include "../bionic/mg_fd.h"
 #include "../jni/mg_jni.h"
 #include "../mg_core.h"
+#include "../run/mg_run.h"
 #include "../zip/mg_zip.h"
 
 /* =========================================================== ANativeWindow */
@@ -115,7 +116,53 @@ static int g_nw_lock(mg_nwindow *w, void *buffer, void *dirty)
     mg_note_once("ANativeWindow_lock: the app's whole window is drawn with OpenGL ES alone here; a software buffer is refused");
     return -1;
 }
-static int g_nw_unlock(mg_nwindow *w) { return w && w->ops && w->ops->unlock ? w->ops->unlock(w) : -1; }
+/*
+ * Pictures posted to native windows (ANativeWindow_unlockAndPost) over 10 s, said for each window while they come: a video
+ * player that converts its frames itself and posts them into a TextureView's window (TikTok Lite's own) shows its frame
+ * rate on the screen here. At most 6 windows a time.
+ */
+static mg_lock g_posts_lock = MG_LOCK_INIT;
+static struct { const mg_nwindow *window; int w, h; i32 n; } g_posts[6];
+static u64 g_posts_since_ns;
+
+static void posts_count(const mg_nwindow *win)
+{
+    u64 now = mg_time_monotonic_ns();
+    int i, free_at = -1;
+    mg_lock_acquire(&g_posts_lock);
+    for (i = 0; i < 6; i++) {
+        if (g_posts[i].window == win) break;
+        if (!g_posts[i].window && free_at < 0) free_at = i;
+    }
+    if (i == 6 && free_at >= 0) i = free_at, g_posts[i].window = win, g_posts[i].n = 0;
+    if (i < 6) g_posts[i].n++, g_posts[i].w = win->width, g_posts[i].h = win->height;
+    if (!g_posts_since_ns) g_posts_since_ns = now;
+    if (now - g_posts_since_ns >= 10000000000ull) {
+        char line[400];
+        size_t k = 0;
+        double secs = (double)(now - g_posts_since_ns) / 1e9;
+        for (i = 0; i < 6; i++) {
+            if (!g_posts[i].window) continue;
+            if (g_posts[i].n && k < sizeof(line) - 60)
+                k += (size_t)snprintf(line + k, sizeof(line) - k, "%s%dx%d %.1f a second", k ? ", " : "", g_posts[i].w, g_posts[i].h, g_posts[i].n / secs);
+            if (!g_posts[i].n) g_posts[i].window = NULL;
+            g_posts[i].n = 0;
+        }
+        line[k] = 0;
+        g_posts_since_ns = now;
+        mg_lock_release(&g_posts_lock);
+        if (k) mg_info("ndk: window posts 10 s: %s", line);
+        return;
+    }
+    mg_lock_release(&g_posts_lock);
+}
+
+static int g_nw_unlock(mg_nwindow *w)
+{
+    if (!w || !w->ops || !w->ops->unlock) return -1;
+    posts_count(w);
+    return w->ops->unlock(w);
+}
 static int g_nw_ok(mg_nwindow *w) { (void)w; return 0; }
 /*
  * The buffers' dataspace (Android 9: ANativeWindow_setBuffersDataSpace, getBuffersDataSpace; 14: getBuffersDefaultDataSpace),
@@ -152,6 +199,7 @@ typedef struct mg_looper {
     volatile i32 refs;
     int wake_fd;
     volatile i32 woken;                /* ALooper_wake asked for since the poll last looked (the descriptor is a kick as well) */
+    bool callbacks_only;               /* a Java message loop's, which has nobody to tell of a descriptor without a callback */
     mg_lock lock;
     looper_fd *fds;
     int nfds, cap;
@@ -164,10 +212,11 @@ static MG_THREAD_LOCAL bool t_java_looper;     /* the thread runs a Java message
 
 static mg_looper *g_looper_prepare(int opts)
 {
-    (void)opts;
     if (!t_looper) {
         mg_looper *l = (mg_looper *)mg_alloc(sizeof(*l));
         l->refs = 1;
+        (void)opts;                                /* (ALOOPER_PREPARE_ALLOW_NON_CALLBACKS counts for nothing on such a thread: its looper is Java's there.) */
+        l->callbacks_only = t_java_looper;
         mg_lock_init(&l->lock);
         l->wake_fd = mg_fd_eventfd(0, 04000);      /* non-blocking */
         t_looper = l;
@@ -227,7 +276,10 @@ static int g_looper_add_fd(mg_looper *l, int fd, int ident, int events, mg_addr 
     int i;
     if (!l || fd < 0) return -1;
     if (callback) ident = POLL_CALLBACK;
-    else if (ident < 0) return -1;
+    else if (l->callbacks_only) {
+        mg_note_once("ndk: ALooper_addFd without a callback on the looper of a Java message loop: refused, as on Android (\"Invalid attempt to set NULL callback but not allowed for this looper.\")");
+        return -1;
+    } else if (ident < 0) return -1;
     mg_lock_acquire(&l->lock);
     for (i = 0; i < l->nfds && l->fds[i].fd != fd; i++) { }
     if (i == l->nfds) {
@@ -284,6 +336,11 @@ static int looper_poll_once(mg_looper *l, int timeout_ms, int *out_fd, int *out_
         for (i = 0; i < n; i++) {
             int re = pfds[i + 1].revents, events;
             if (!re) continue;
+            /* (One closed and not taken off: Android's epoll set lets go of it by itself, and calls nobody.) */
+            if (re & 0x20) {
+                g_looper_remove_fd(l, snapshot[i].fd);
+                continue;
+            }
             events = ((re & MG_POLLIN) ? 1 : 0) | ((re & MG_POLLOUT) ? 2 : 0) | ((re & MG_POLLERR) ? 4 : 0) | ((re & MG_POLLHUP) ? 8 : 0) | ((re & 0x20) ? 16 : 0);
             if (snapshot[i].callback) {
                 called = true;
@@ -302,10 +359,23 @@ static int looper_poll_once(mg_looper *l, int timeout_ms, int *out_fd, int *out_
     }
 }
 
+/* A game can render and poll with timeout zero for an entire guest CPU slice.
+ * Give the translated scheduler an input turn before checking for ready events. */
+static void looper_yield_if_nonblocking(int timeout_ms)
+{
+#if MG_ARCH_ARM64
+    if (timeout_ms == 0 && !strcmp(mg_host_name(), "win32-x64-arm64-translated"))
+        mg_thread_yield();
+#else
+    (void)timeout_ms;
+#endif
+}
+
 static int g_looper_poll_once(int timeout_ms, int *out_fd, int *out_events, void **out_data)
 {
     mg_looper *l = t_looper;
     if (!l) return POLL_ERROR;
+    looper_yield_if_nonblocking(timeout_ms);
     return looper_poll_once(l, timeout_ms, out_fd, out_events, out_data);
 }
 
@@ -314,6 +384,7 @@ static int g_looper_poll_all(int timeout_ms, int *out_fd, int *out_events, void 
     mg_looper *l = t_looper;
     int r;
     if (!l) return POLL_ERROR;
+    looper_yield_if_nonblocking(timeout_ms);
     r = looper_poll_once(l, timeout_ms, out_fd, out_events, out_data);
     while (r == POLL_CALLBACK) r = looper_poll_once(l, 0, out_fd, out_events, out_data);
     return r;
@@ -329,9 +400,109 @@ int mg_looper_remove_fd(void *looper, int fd) { return g_looper_remove_fd((mg_lo
 bool mg_looper_poll_thread(void)
 {
     if (!t_looper) return false;
-    /* Callbacks of what is ready, and no waiting. A descriptor added without a callback has nobody to be reported to on such a thread. */
-    while (g_looper_poll_all(0, NULL, NULL, NULL) >= 0) { }
+    /*
+     * Callbacks of what is ready, once each, and no waiting, as Android's MessageQueue has it: what is ready still is called again at the loop's next turn. A
+     * descriptor added without a callback, before there was a Java loop here, has nobody to be reported to: it was reported over and over, the main thread in here for good.
+     */
+    looper_poll_once(t_looper, 0, NULL, NULL, NULL);
+    t_looper->npending = 0;
     return true;
+}
+
+/* ---------------------------------------------- a Java message loop's wait (mg_ndk.h) */
+
+struct mg_java_wait {
+    mg_lock lock;
+    mg_cond cond;
+    bool woken, waiting;
+    mg_looper *in;                     /* the native looper the thread waits in, while it waits in one */
+};
+
+mg_java_wait *mg_java_wait_new(void)
+{
+    mg_java_wait *w = (mg_java_wait *)mg_alloc(sizeof(*w));
+    mg_lock_init(&w->lock);
+    mg_cond_init(&w->cond);
+    return w;
+}
+
+void mg_java_wait_free(mg_java_wait *w) { free(w); }
+
+/*
+ * A signal sent to the thread ends the wait, and its handler runs before this returns, as in the layer's other waits (mg_gwait,
+ * io_wait_as, which a native looper's is): Unity's and Mono's collectors stop every thread they know with one and wait for each
+ * to say it has, the app's main thread among them once C# has run there. A thread waiting here counts as stopped for a tracer too.
+ */
+void mg_java_wait_poll(mg_java_wait *w, int timeout_ms)
+{
+    mg_looper *l = t_looper;
+    const u64 until = timeout_ms > 0 ? mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull : 0;
+    bool signalled = false;
+    if (!w) return;
+    mg_lock_acquire(&w->lock);
+    if (!w->woken && timeout_ms) {
+        w->waiting = true;
+        if (l) {
+            w->in = l;
+            mg_lock_release(&w->lock);
+            /* (One callback's turn, or a wake's: the loop looks at its queue again after each.) */
+            looper_poll_once(l, timeout_ms, NULL, NULL, NULL);
+            mg_lock_acquire(&w->lock);
+            w->in = NULL;
+        } else {
+            mg_gthread *t = mg_gthread_self();
+            const u64 began = mg_time_monotonic_ns();
+            mg_stack_rest rest;
+            bool rested = false, tried = !mg_thread_stacks_rest_on();
+            mg_signal_wait_on(t, &w->cond);
+            mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
+            while (!w->woken && !mg_signals_ready(t)) {
+                const u64 now = mg_time_monotonic_ns();
+                u64 left = until ? until - now : 0;
+                if (until && now >= until) break;
+                /* (After its first second, the rest of the stack given back: mg_thread_stack_rest.) */
+                if (!tried && now - began >= MG_STACK_REST_AFTER_NS) {
+                    tried = true;
+                    rested = mg_thread_stack_rest(&rest);
+                }
+                if (!tried && (!left || left > MG_STACK_REST_AFTER_NS - (now - began))) left = MG_STACK_REST_AFTER_NS - (now - began);
+                mg_thread_wait_say("its next message (MessageQueue.nativePollOnce)");
+                if (!left) mg_cond_wait(&w->cond, &w->lock);
+                else mg_cond_wait_ns(&w->cond, &w->lock, left);
+            }
+            if (rested) mg_thread_stack_back(&rest);
+            mg_atomic_xchg(&t->waiting, 0);
+            mg_signal_wait_on(t, NULL);
+            signalled = mg_signals_ready(t);
+        }
+        w->waiting = false;
+    }
+    w->woken = false;
+    mg_lock_release(&w->lock);
+    if (signalled) mg_signals_check();
+}
+
+void mg_java_wait_wake(mg_java_wait *w)
+{
+    mg_looper *l;
+    if (!w) return;
+    mg_lock_acquire(&w->lock);
+    w->woken = true;
+    l = w->in;
+    if (w->waiting && !l) mg_cond_signal(&w->cond);
+    mg_lock_release(&w->lock);
+    /* (Loopers are never freed.) */
+    if (l) g_looper_wake(l);
+}
+
+bool mg_java_wait_polling(mg_java_wait *w)
+{
+    bool waiting;
+    if (!w) return false;
+    mg_lock_acquire(&w->lock);
+    waiting = w->waiting;
+    mg_lock_release(&w->lock);
+    return waiting;
 }
 
 /* ========================================================== AChoreographer */
@@ -795,6 +966,16 @@ static size_t g_mo_hist_size(const g_input_event *e) { (void)e; return 0; }
 static gfloat g_mo_hist_f(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_x(e, i); }
 static gfloat g_mo_hist_fy(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_y(e, i); }
 static i64 g_mo_hist_time(const g_input_event *e, size_t h) { (void)h; return e->event_time; }
+/* The other historical values, as the X and Y above: no history is kept (getHistorySize 0), so a sample asked for anyway is
+   the event's own. They were not there, and a native activity that imports them (Artflow's libmain.so) had them unbound. */
+static gfloat g_mo_hist_pressure(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_pressure(e, i); }
+static gfloat g_mo_hist_sz(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_size(e, i); }
+static gfloat g_mo_hist_touch_major(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_touch_major(e, i); }
+static gfloat g_mo_hist_touch_minor(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_touch_minor(e, i); }
+static gfloat g_mo_hist_tool_major(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_tool_major(e, i); }
+static gfloat g_mo_hist_tool_minor(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_tool_minor(e, i); }
+static gfloat g_mo_hist_orientation(const g_input_event *e, size_t i, size_t h) { (void)h; return g_mo_orientation(e, i); }
+static gfloat g_mo_hist_axis(const g_input_event *e, int axis, size_t i, size_t h) { (void)h; return g_mo_axis(e, axis, i); }
 static int g_mo_tool(const g_input_event *e, size_t i) { return e->full && i < (size_t)e->pointer_count ? e->tools[i] : 1; }   /* TOOL_TYPE_FINGER */
 static int g_key_action(const g_input_event *e) { return e->action; }
 static int g_key_code(const g_input_event *e) { return e->keycode; }
@@ -1952,6 +2133,11 @@ const mg_sym mg_tab_ndk[] = {
     N("AMotionEvent_getXPrecision", g_mo_fone0), N("AMotionEvent_getYPrecision", g_mo_fone0), N("AMotionEvent_getHistorySize", g_mo_hist_size),
     N("AMotionEvent_getHistoricalX", g_mo_hist_f), N("AMotionEvent_getHistoricalY", g_mo_hist_fy),
     N("AMotionEvent_getHistoricalEventTime", g_mo_hist_time),
+    N("AMotionEvent_getHistoricalRawX", g_mo_hist_f), N("AMotionEvent_getHistoricalRawY", g_mo_hist_fy),
+    N("AMotionEvent_getHistoricalPressure", g_mo_hist_pressure), N("AMotionEvent_getHistoricalSize", g_mo_hist_sz),
+    N("AMotionEvent_getHistoricalTouchMajor", g_mo_hist_touch_major), N("AMotionEvent_getHistoricalTouchMinor", g_mo_hist_touch_minor),
+    N("AMotionEvent_getHistoricalToolMajor", g_mo_hist_tool_major), N("AMotionEvent_getHistoricalToolMinor", g_mo_hist_tool_minor),
+    N("AMotionEvent_getHistoricalOrientation", g_mo_hist_orientation), N("AMotionEvent_getHistoricalAxisValue", g_mo_hist_axis),
     N("AKeyEvent_getAction", g_key_action), N("AKeyEvent_getKeyCode", g_key_code), N("AKeyEvent_getRepeatCount", g_key_repeat),
     N("AKeyEvent_getFlags", g_mo_flags), N("AKeyEvent_getMetaState", g_mo_meta), N("AKeyEvent_getScanCode", g_key_scan),
     N("AKeyEvent_getDownTime", g_mo_down_time), N("AKeyEvent_getEventTime", g_mo_event_time),

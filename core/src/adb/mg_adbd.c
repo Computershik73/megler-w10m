@@ -96,10 +96,12 @@ int mg_adbd_port(void) { return (int)D.port; }
 /* ------------------------------------------------------------------------------------------------------ sockets */
 
 /* Waits until the socket says one of `what` (or an error, or its end), or `ns` passed. */
+static MG_HOSTCB void adbd_notify_one(const mg_sock *s) { mg_fd_notify_key(s); }
+
 static void sock_wait(mg_sock *s, int what, u64 ns)
 {
     mg_fd_lock();
-    if (!(mg_sock_ready(s) & (what | MG_SOCK_ERR | MG_SOCK_HUP))) mg_fd_wait_locked(ns);
+    if (!(mg_sock_ready(s) & (what | MG_SOCK_ERR | MG_SOCK_HUP))) mg_fd_wait_for_locked(s, ns);
     mg_fd_unlock();
 }
 
@@ -732,6 +734,7 @@ static void end_connections(void)
  * Whether USB debugging is on: adb_enabled=1 in the shared switches' file (Settings.Global, android/provider/Settings.java),
  * read again when its size or time changed, or when this process wrote it (mg_adbd_setting_changed). Always on without one.
  */
+#define OFF_LOOK_MS 3000
 static volatile i32 g_setting_changed;
 static bool debugging_on(void)
 {
@@ -766,7 +769,13 @@ static bool debugging_on(void)
     return on;
 }
 
-void mg_adbd_setting_changed(void) { mg_atomic_xchg(&g_setting_changed, 1); }
+void mg_adbd_setting_changed(void)
+{
+    mg_atomic_xchg(&g_setting_changed, 1);
+    mg_lock_acquire(&D.lock);
+    mg_cond_broadcast(&D.cond);
+    mg_lock_release(&D.lock);
+}
 
 void mg_adbd_clear_keys(void)
 {
@@ -776,10 +785,17 @@ void mg_adbd_clear_keys(void)
     end_connections();
 }
 
-/* Waits up to `ms` milliseconds, in steps, while the daemon is not stopping. */
+/* Waits up to `ms` milliseconds, unless the daemon is told to stop or the setting was written in this process. */
 static void pause_ms(int ms)
 {
-    for (; ms > 0 && !D.stopping && !g_setting_changed; ms -= 100) mg_sleep_ns(100000000ull);
+    const u64 until = mg_time_monotonic_ns() + (u64)ms * 1000000ull;
+    mg_lock_acquire(&D.lock);
+    while (!D.stopping && !g_setting_changed) {
+        const u64 now = mg_time_monotonic_ns();
+        if (now >= until) break;
+        mg_cond_wait_ns(&D.cond, &D.lock, until - now);
+    }
+    mg_lock_release(&D.lock);
 }
 
 static void accept_one(mg_sock *s, const mg_sockaddr *peer)
@@ -825,7 +841,9 @@ static void MG_HOSTCB listener_main(void *arg)
                 mg_info("adb: USB debugging is off (Developer options): nothing listens");
                 said_off = true;
             }
-            pause_ms(500);
+            /* (Seldom, as this thread is in every app's process and the switch off nearly everywhere: it woke ten times a second. One
+               turned on in Settings, another process of Megler's, is found within OFF_LOOK_MS.) */
+            pause_ms(OFF_LOOK_MS);
             continue;
         }
         said_off = false;
@@ -900,6 +918,7 @@ bool mg_adbd_start(const mg_adbd_options *o)
     mg_lock_release(&D.lock);
     /* The host's notice of a socket's change, which the waits here go by (the layer's sockets start it with their first). */
     mg_sock_set_notify(mg_fd_notify);
+    mg_sock_set_notify_one(adbd_notify_one);
     D.listener = mg_thread_start(listener_main, NULL, 128 * 1024, "adb listener");
     if (!D.listener) {
         mg_lock_acquire(&D.lock);
@@ -918,6 +937,7 @@ void mg_adbd_stop(void)
         return;
     }
     D.stopping = true;
+    mg_cond_broadcast(&D.cond);
     mg_lock_release(&D.lock);
     end_connections();
     mg_thread_join(D.listener);

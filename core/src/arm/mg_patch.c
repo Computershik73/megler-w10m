@@ -81,10 +81,44 @@ static bool a32_b(u8 *at, mg_addr from, mg_addr to)
  *         .word <a piece of the island>
  *
  * and the piece, wherever it is, does what the site did, then that instruction, then jumps back past the two. Only where
- * the instruction after the site can be moved (a32_moved), and only in Go's libraries: a branch to that instruction would
- * land on the address, and Go's assembly has these sites where none does (save_g, load_g and _initcgo read the thread
- * pointer first thing; its system calls are followed by the store of their result or a compare).
+ * the instruction after the site can be moved (a32_moved), and no branch goes to it (branched_to): it would land on the
+ * address. Go's clocks (runtime.nanotime1, walltime) are such a site: their system call is what they do with no vDSO, and
+ * where the vDSO's function has been called they go on at the instruction after it. Megler gives Go a vDSO, so Haven, up to
+ * 0.1.0.989, ended at the first time its runtime looked at the clock, the address run as an instruction (report #361).
+ * There the two words are the instruction before the site and the site itself, which the piece does in that order, unless a
+ * branch goes to the site; and where neither is to be had, the site is a trap. Only in Go's libraries.
  */
+
+static bool in_code(const mg_lib *lib, const u8 *at, size_t n);
+
+/*
+ * Whether an ARM branch near goes to the word at `to`: within 32 KB either way, in its own section of code. The sites are in
+ * functions of Go's assembly, of some hundred bytes each. (Data among the code may read as such a branch: then the site has
+ * the other form, or is a trap.)
+ */
+static bool branched_to(const mg_lib *lib, const u8 *to)
+{
+    const u32 v = (u32)(to - lib->base), reach = 32768;
+    u32 lo = 0, hi = 0, at;
+    int k;
+    for (k = 0; k < lib->ncode && !hi; k++)
+        if (v >= lib->code[k][0] && v < lib->code[k][1]) {
+            lo = lib->code[k][0];
+            hi = lib->code[k][1];
+        }
+    for (k = 0; k < lib->phnum && !hi; k++)
+        if (lib->phdr[k].p_type == PT_LOAD && v >= lib->phdr[k].p_vaddr && v < lib->phdr[k].p_vaddr + lib->phdr[k].p_filesz) {
+            lo = (u32)lib->phdr[k].p_vaddr;
+            hi = lo + (u32)lib->phdr[k].p_filesz;
+        }
+    if (lo + reach < v) lo = v - reach;
+    if (hi > v + reach) hi = v + reach;
+    for (at = lo + ((v - lo) & 3); at + 4 <= hi; at += 4) {
+        const u32 w = mg_rd32(lib->base + at);
+        if ((w & 0x0E000000u) == 0x0A000000u && (w >> 28) != 15 && at + 8 + (u32)((i32)(w << 8) >> 6) == v) return true;
+    }
+    return false;
+}
 
 /*
  * The ARM instruction `w`, which was at `from`, written at `out` to do the same there: as it is, one that neither reads nor
@@ -132,6 +166,20 @@ static u32 a32_moved(u8 *out, u32 w, mg_addr from, u8 *lit)
     }
     mg_wr32(out, w);
     return 4;
+}
+
+/*
+ * Which two words of a site no island is in reach of become the jump: 1 the site and the instruction after it, -1 the one
+ * before and the site, 0 neither. (The one before may be the second word of the jump of a site right before.)
+ */
+static int far_words(const mg_lib *lib, const u8 *site)
+{
+    u8 tmp[24];
+    if (in_code(lib, site, 8) && a32_moved(tmp, mg_rd32(site + 4), (mg_addr)site + 4, tmp + 16) && !branched_to(lib, site + 4)) return 1;
+    if (site - lib->base >= 8 && in_code(lib, site - 8, 12) && mg_rd32(site - 8) != 0xE51FF004u && a32_moved(tmp, mg_rd32(site - 4), (mg_addr)site - 4, tmp + 16) &&
+        !branched_to(lib, site))
+        return -1;
+    return 0;
 }
 
 /* The site's two words made the jump to `piece` (the second the piece's address): the site last, the piece being whole. */
@@ -293,24 +341,33 @@ static bool patch_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
 /*
  * An ARM read no island is in reach of, in a library of Go's (see "Far from every island"): the piece
  *
+ *         <the instruction before the site, where that is the other word>
  *         mrc   p15, 0, reg, c13, c0, opc2   ; the host's register
  *         ldr   reg, [reg, #offset]           ; the guest's thread pointer
- *         <the instruction after the site>
+ *         <the instruction after the site, where that is>
  *         ldr   pc, [pc, #-4]
- *         .word <the site + 8>
+ *         .word <past the two words>
  *         .word <a literal of the moved instruction's, if it has one>
  *
- * True when made; the caller then skips the instruction after the site as well.
+ * True when made; `*after`: the instruction after the site is one of the two words, which the caller then skips.
  */
-static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg)
+static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg, bool *after)
 {
-    u32 opc2 = 0, offset = 0, n;
-    u8 *piece;
-    if (!lib->go || !in_code(lib, site, 8) || !mg_guest_tp_where(&opc2, &offset)) return false;
-    u8 *body;
-    piece = mg_island_alloc(lib, 0, TP_MASKED ? 32 : 28, 0);
+    u32 opc2 = 0, offset = 0, n = 0;
+    u8 *piece, *body, *lit;
+    int words;
+    *after = false;
+    if (!lib->go || !mg_guest_tp_where(&opc2, &offset) || !(words = far_words(lib, site))) return false;
+    piece = mg_island_alloc(lib, 0, 36, 0);
     if (!piece) return false;
     body = piece;
+    lit = piece + 32;
+    /* (A piece not used stays in the island: a few bytes nothing jumps to.) */
+    if (words < 0) {
+        n = a32_moved(body, mg_rd32(site - 4), (mg_addr)site - 4, lit);
+        if (!n) return false;
+        body += n;
+    }
     mg_wr32(body, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
     body += 4;
     if (TP_MASKED) {
@@ -319,17 +376,22 @@ static bool patch_tp_read_far(mg_lib *lib, u8 *site, int reg)
     }
     mg_wr32(body, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
     body += 4;
-    n = a32_moved(body, mg_rd32(site + 4), (mg_addr)site + 4, body + 16);
-    /* (A piece not used stays in the island: a few bytes nothing jumps to.) */
-    if (!n) return false;
-    mg_wr32(body + n, 0xE51FF004u);             /* ldr pc, [pc, #-4] */
-    mg_wr32(body + 4 + n, (u32)(mg_addr)site + 8);
+    if (words > 0) {
+        n = a32_moved(body, mg_rd32(site + 4), (mg_addr)site + 4, lit);
+        if (!n) return false;
+        body += n;
+    } else {
+        site -= 4;
+    }
+    mg_wr32(body, 0xE51FF004u);                 /* ldr pc, [pc, #-4] */
+    mg_wr32(body + 4, (u32)(mg_addr)site + 8);
     a32_far_jump(site, piece);
     /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c.) */
-    mg_patch_abs(lib, body + 4 + n);
-    if (n == 8) mg_patch_abs(lib, body + 16);
+    mg_patch_abs(lib, body + 4);
+    if (n == 8) mg_patch_abs(lib, lit);
     mg_patch_abs(lib, site + 4);
     lib->stats.far_sites++;
+    *after = words > 0;
     return true;
 }
 
@@ -373,9 +435,10 @@ static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
         if (!thumb && ((i & 3) || !is_a32_tp_read(site, &reg))) continue;
         if (!in_code(lib, site, 4)) continue;
         if (!patch_tp_read(lib, site, thumb, reg)) {
-            if (!thumb && patch_tp_read_far(lib, site, reg)) {
+            bool after = false;
+            if (!thumb && patch_tp_read_far(lib, site, reg, &after)) {
                 lib->stats.tp_reads++;
-                i += 6;
+                i += after ? 6 : 2;
                 continue;
             }
             if (trap_tp_read(lib, site, thumb, reg)) {
@@ -572,45 +635,60 @@ static void patch_svc_site(mg_lib *lib, u8 *at, bool thumb, bool trap)
  * (mg_ld_lib_is_go), whose code is all ARM: elsewhere an svc runs on the thread's own stack, and stays the trap it was.
  * With no island within a branch's reach of the site, the far form (see "Far from every island"): the site and the
  * instruction after it the jump to the piece, which after its pop has that instruction and the jump back past the two,
- * its words at the end; `*far` says so, and the caller skips that instruction. False where it cannot be done (no entry;
- * no island in reach and the instruction after not one to be moved): the site is then made a trap.
+ * its words at the end (`*after`: the caller skips that instruction); or the instruction before the site and the site, the
+ * piece beginning with that one. False where it cannot be done (no entry; no island in reach, and neither instruction one to
+ * be moved, or a branch to the second word of each): the site is then made a trap.
  */
-static bool lead_out_svc_far(mg_lib *lib, u8 *at, void *entry)
+static bool lead_out_svc_far(mg_lib *lib, u8 *at, void *entry, bool *after)
 {
-    u8 *piece;
-    u32 n;
-    if (!in_code(lib, at, 8) || !(piece = mg_island_alloc(lib, 0, 52, 0))) return false;
-    mg_wr32(piece + 0, 0xE92D5000u);            /* push {r12, lr} */
-    mg_wr32(piece + 4, 0xE59FC000u | (44 - 12));   /* ldr r12, [pc, #32]: the word at 44 */
-    mg_wr32(piece + 8, 0xE12FFF3Cu);            /* blx r12 */
-    mg_wr32(piece + 12, 0xEA000000u);           /* b piece + 20 */
-    mg_wr32(piece + 16, 0xE7F00AF6u);           /* the registered trap */
-    mg_wr32(piece + 20, 0xE8BD5000u);           /* pop {r12, lr} */
-    n = a32_moved(piece + 24, mg_rd32(at + 4), (mg_addr)at + 4, piece + 48);
-    if (!n) return false;
-    mg_wr32(piece + 24 + n, 0xE51FF004u);       /* ldr pc, [pc, #-4] */
-    mg_wr32(piece + 28 + n, (u32)(mg_addr)at + 8);
-    mg_wr32(piece + 44, (u32)(mg_addr)entry);
-    if (!record_svc_site(lib, piece + 16, false)) return false;
+    const int words = far_words(lib, at);
+    u8 *piece, *p, *back;
+    u32 n = 0;
+    if (!words || !(piece = mg_island_alloc(lib, 0, 60, 0))) return false;
+    p = piece;
+    if (words < 0) {
+        n = a32_moved(p, mg_rd32(at - 4), (mg_addr)at - 4, piece + 56);
+        if (!n) return false;
+        p += n;
+    }
+    mg_wr32(p + 0, 0xE92D5000u);                /* push {r12, lr} */
+    mg_wr32(p + 4, 0xE59FC000u | (u32)(piece + 52 - (p + 12)));   /* ldr r12, [pc, #...]: the word at 52 */
+    mg_wr32(p + 8, 0xE12FFF3Cu);                /* blx r12 */
+    mg_wr32(p + 12, 0xEA000000u);               /* b p + 20 */
+    mg_wr32(p + 16, 0xE7F00AF6u);               /* the registered trap */
+    mg_wr32(p + 20, 0xE8BD5000u);               /* pop {r12, lr} */
+    back = p + 24;
+    if (words > 0) {
+        n = a32_moved(back, mg_rd32(at + 4), (mg_addr)at + 4, piece + 56);
+        if (!n) return false;
+        back += n;
+    } else {
+        at -= 4;
+    }
+    mg_wr32(back, 0xE51FF004u);                 /* ldr pc, [pc, #-4] */
+    mg_wr32(back + 4, (u32)(mg_addr)at + 8);
+    mg_wr32(piece + 52, (u32)(mg_addr)entry);
+    if (!record_svc_site(lib, p + 16, false)) return false;
     a32_far_jump(at, piece);
     /* (Addresses of this copy's own, which another copy's differ in: ld/mg_ld_text.c. The entry is the core's, one for all.) */
-    mg_patch_abs(lib, piece + 28 + n);
-    if (n == 8) mg_patch_abs(lib, piece + 48);
+    mg_patch_abs(lib, back + 4);
+    if (n == 8) mg_patch_abs(lib, piece + 56);
     mg_patch_abs(lib, at + 4);
+    *after = words > 0;
     lib->stats.svc_sites++;
     lib->stats.svc_led_out++;
     lib->stats.far_sites++;
     return true;
 }
 
-static bool lead_out_svc(mg_lib *lib, u8 *at, bool *far)
+static bool lead_out_svc(mg_lib *lib, u8 *at, bool *after)
 {
     void *entry = mg_stub(MG_STUB_SVC_ENTRY);
     u8 *piece;
-    *far = false;
+    *after = false;
     if (!entry) return false;
     piece = g_far_only ? NULL : mg_island_alloc(lib, (mg_addr)at, 32, (1u << 25) - 64);
-    if (!piece) return (*far = lead_out_svc_far(lib, at, entry));
+    if (!piece) return lead_out_svc_far(lib, at, entry, after);
     mg_wr32(piece + 0, 0xE92D5000u);           /* push {r12, lr} */
     mg_wr32(piece + 4, 0xE59FC010u);           /* ldr r12, [pc, #16] */
     mg_wr32(piece + 8, 0xE12FFF3Cu);           /* blx r12 */
@@ -690,6 +768,47 @@ static bool t_svc_numbered(const u8 *seg, size_t i)
     return false;
 }
 
+/*
+ * The kernel's user helpers (mg_kuser.h) as a library's code names them: by their addresses in words beside it, as GCC's
+ * linux-atomic.c does, which is in every library built for ARMv5 (armeabi) -- five words for the barrier, 43 for the
+ * exchange. Such a call is a fault on Windows, done in the kernel's place (mg_core.c): WeChat 6.6.7 made 3000 a second.
+ * A word that a load relative to pc reads is given the address of the core's own helper as the library loads (mg_stubs.S),
+ * so that the call is a call. Any other word of such a value stays, data as it may be; and a helper's address got otherwise
+ * (put together by instructions, or kept among a library's data) is the fault it was.
+ */
+static bool loaded_by_code(const u8 *seg, size_t size, size_t at)
+{
+    const mg_addr word = (mg_addr)(seg + at);
+    size_t i = at > 4104 ? at - 4104 : 0;
+    for (i += ((mg_addr)seg + i) & 1; i + 4 <= size && i <= at + 4104; i += 2) {
+        const mg_addr here = (mg_addr)(seg + i), pc = (here + 4) & ~(mg_addr)3;
+        const u16 h = mg_rd16(seg + i);
+        if ((h & 0xF800) == 0x4800 && pc + (h & 0xFFu) * 4 == word) return true;               /* LDR Rt, [pc, #imm8 * 4] */
+        if (h == 0xF8DF && pc + (mg_rd16(seg + i + 2) & 0xFFFu) == word) return true;            /* LDR.W Rt, [pc, #imm12] */
+        if (h == 0xF85F && pc - (mg_rd16(seg + i + 2) & 0xFFFu) == word) return true;            /* LDR.W Rt, [pc, #-imm12] */
+        if (!(here & 3)) {                                                                      /* ARM: LDR Rt, [pc, #+/-imm12] */
+            const u32 w = mg_rd32(seg + i);
+            if ((w & 0x0F7F0000u) != 0x051F0000u) continue;
+            if (((w & 0x00800000u) ? here + 8 + (w & 0xFFFu) : here + 8 - (w & 0xFFFu)) == word) return true;
+        }
+    }
+    return false;
+}
+
+static void patch_kuser_word(mg_lib *lib, u8 *seg, size_t size, size_t at)
+{
+    const u32 w = mg_rd32(seg + at);
+    const int which = w == 0xFFFF0FA0u   ? MG_STUB_KUSER_BARRIER
+                      : w == 0xFFFF0FC0u ? MG_STUB_KUSER_CMPXCHG
+                      : w == 0xFFFF0F60u ? MG_STUB_KUSER_CMPXCHG64
+                      : w == 0xFFFF0FFCu ? MG_STUB_KUSER_VERSION
+                                         : 0;
+    void *own = which ? mg_stub(which) : NULL;
+    if (!own || !in_code(lib, seg + at, 4) || !loaded_by_code(seg, size, at)) return;
+    mg_wr32(seg + at, (u32)(mg_addr)own);
+    lib->stats.kuser_words++;
+}
+
 static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
@@ -700,10 +819,13 @@ static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
     for (i = 2; i + 2 <= size; i += 2)
         if (mg_rd16(seg + i) == 0xDF00 && t_svc_numbered(seg, i) && in_code(lib, seg + i, 2)) patch_svc_site(lib, seg + i, true, trap);
     for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
-        bool far = false;
-        if (mg_rd32(seg + i) != 0xEF000000u || !in_code(lib, seg + i, 4)) continue;
-        if (!trap && lib->go && lead_out_svc(lib, seg + i, &far)) {
-            if (far) i += 4;
+        const u32 w = mg_rd32(seg + i);
+        bool after = false;
+        /* (In the same walk, one compare more for each word.) */
+        if (w >> 8 == 0xFFFF0Fu) patch_kuser_word(lib, seg, size, i);
+        if (w != 0xEF000000u || !in_code(lib, seg + i, 4)) continue;
+        if (!trap && lib->go && lead_out_svc(lib, seg + i, &after)) {
+            if (after) i += 4;
             continue;
         }
         patch_svc_site(lib, seg + i, false, trap);
@@ -1479,6 +1601,9 @@ static void patch_cond_swp(mg_lib *lib, u8 *seg, size_t size)
     if (done) mg_info("ld: %s: %u SWP under a condition made a branch under it (QNX runs SWP whatever its condition)", lib->name, (unsigned)done);
 }
 #endif
+/* When this file was compiled: what a patch's record on disk is good for (ld/mg_ld_text.c, record_build). */
+const char *mg_patch_build(void) { return __DATE__ " " __TIME__; }
+
 /* What the patch of a library depends on beside its bytes (ld/mg_ld_text.c: copies share it only where it is the same). */
 u32 mg_patch_env(const mg_lib *lib)
 {

@@ -61,6 +61,9 @@ public:
     virtual bool showsAppWindow() { return false; }
     /// Every poll while visible, and right after being shown.
     virtual void refresh() {}
+    /// Asked right after the page is shown and then every few hundredths of a second for as long as it says true
+    /// (AppShell::lookQuickly): the page waits for something that a start waits for (the player, for its window's shape).
+    virtual bool starting() { return false; }
     virtual void appeared() {}
     virtual void disappeared() {}
 
@@ -214,8 +217,16 @@ private:
     bool windowVisible_ = true, windowActive_ = true;   // Megler's window seen, and in front (the screen saver's)
     bool saverOverApp_ = false;                         // the page under the saver last polled was an app's window
     bool covered_ = false;                              // the app was last told the saver covers it (updateCovered)
+    int backShown_ = -1;                                // the window's own Back button: shown (1) or not (0), as Windows was last told
     winrt::Windows::Foundation::Point pointerAt_{-1, -1}; // where the mouse last moved to: one that stays put is no input
     bool singleAppOpened_ = false;  // an app's own package: its app has been opened (shell/AppPackage.h)
+    /// Opens it as soon as the library has it read and the phone's folders are known. False: there is nothing to wait for.
+    bool openSingleApp();
+    /// The quick timer, 40 times a second, while an app's start waits for something: its opening, the page's starting().
+    void lookQuickly();
+    void quickLook();
+    winrt::Windows::UI::Xaml::DispatcherTimer quickTimer_{nullptr};
+    unsigned long long quickUntil_ = 0;
     bool foldersPublished_ = false; // Megler: its added folders listed for the separate apps (ui/SharedFolders.h)
     bool storageShared_ = false;    // Megler: the copy of its storage to the shared folder has been started (shell/AppPackage.h)
     bool placementSaid_ = false;    // Megler: whether it is on a memory card (appPackage::meglerOnCard) has been said, once a run
@@ -287,9 +298,16 @@ std::shared_ptr<Page> makeAppSettingsScreen(AppShell& shell, std::string package
 std::shared_ptr<SettingsView> makePermissionsView(AppShell& shell, SettingsScope scope);
 std::shared_ptr<Page> makePermissionsScreen(AppShell& shell, std::string package, std::string label);
 std::string permissionsSummary(const std::string& package, bool own);
-/// What an app's files take, as its own package last measured them (its Settings, Storage: Megler cannot read that package's
-/// files), kept in <shared>\apps\<package>\storage.txt for its page in Megler: its data and its cache, in bytes, and when
-/// (local time). `at` empty: never measured.
+/// Free Up Space: what Megler can take away to make room, chosen by the user (ui/FreeSpaceScreen.cpp). Megler's alone.
+std::shared_ptr<Page> makeFreeSpaceScreen(AppShell& shell);
+/// An app's cache asked to be cleared when it next starts (megler_ask_clear_cache); and then at once, in its own package,
+/// started out of sight for it (playService::settleStorage), or here for one that runs in Megler itself. False from the
+/// second: it still waits for the app's next start. The second on a worker thread.
+bool askClearCacheOf(const std::string& package);
+bool clearCacheNow(const std::string& package);
+/// What an app's files take, as it last measured itself (Megler cannot read its package's files), kept in
+/// <shared>\apps\<package>\storage.txt (core/src/run/mg_storage_use.h): its data and its cache, in bytes, and when (local
+/// time). `at` empty: never measured.
 struct AppStorageSizes {
     uint64_t data = 0, cache = 0;
     std::string at;

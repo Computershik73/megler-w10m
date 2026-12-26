@@ -50,15 +50,25 @@ typedef struct fstate {
     /* funopen: the guest's own read/write/seek/close */
     void *cookie;
     mg_addr fn_read, fn_write, fn_seek, fn_close;
+    bool seek64;                       /* fn_seek's places are 64 bits wide: funopen64's */
     bool has_cookie;
     /* open_memstream */
     char **mem_ptr;
     size_t *mem_size;
     char *mem;
     size_t mem_len, mem_cap;
-    bool is_memstream;
+    bool is_memstream, wide;       /* (wide: open_wmemstream's, of 32-bit characters: mem_len counts them, half_n bytes of the next are in half) */
+    u8 half[4], half_n;
+    /* fmemopen: the memory, how long it is, where the stream is and where what is in it ends */
+    u8 *fm;
+    size_t fm_size, fm_pos, fm_len;
+    bool is_fmem, fm_own, fm_update;
+    u8 *line;                      /* fgetln's last */
+    size_t line_cap;
     volatile i32 lock;             /* flockfile: owner thread id, recursion below */
     i32 lock_depth;
+    /* popen: the shell's pid, -1 for one that never ran (its status 127), 0 for a stream popen did not make */
+    int popen_pid;
 } fstate;
 
 #define BUF_SIZE 4096
@@ -116,12 +126,57 @@ static i32 raw_read(fstate *f, void *buf, u32 n)
 {
     if (f->has_cookie) return f->fn_read ? MG_GFN(int (*)(void *, char *, int), f->fn_read)(f->cookie, (char *)buf, (int)n) : 0;
     if (f->is_memstream) return 0;
+    if (f->is_fmem) {
+        const size_t left = f->fm_pos < f->fm_len ? f->fm_len - f->fm_pos : 0;
+        if (n > left) n = (u32)left;
+        memcpy(buf, f->fm + f->fm_pos, n);
+        f->fm_pos += n;
+        return (i32)n;
+    }
     return mg_fd_read(f->fd, buf, n);
 }
 
 static i32 raw_write(fstate *f, const void *buf, u32 n)
 {
     if (f->has_cookie) return f->fn_write ? MG_GFN(int (*)(void *, const char *, int), f->fn_write)(f->cookie, (const char *)buf, (int)n) : (i32)n;
+    if (f->is_fmem) {
+        const size_t left = f->fm_size - f->fm_pos;
+        if (n > left) n = (u32)left;
+        memcpy(f->fm + f->fm_pos, buf, n);
+        f->fm_pos += n;
+        if (f->fm_pos >= f->fm_len) {
+            /* (A zero after what was written, where there is room; at the memory's very end only of a stream for writing alone.) */
+            f->fm_len = f->fm_pos;
+            if (f->fm_len < f->fm_size) f->fm[f->fm_len] = 0;
+            else if (!f->fm_update) f->fm[f->fm_size - 1] = 0;
+        }
+        return (i32)n;
+    }
+    if (f->is_memstream && f->wide) {
+        const u8 *p = (const u8 *)buf;
+        u32 i;
+        for (i = 0; i < n; i++) {
+            u32 c = 0, *w;
+            int k, len;
+            f->half[f->half_n++] = p[i];
+            len = f->half[0] < 0x80 ? 1 : f->half[0] < 0xE0 ? 2 : f->half[0] < 0xF0 ? 3 : 4;
+            if (f->half_n < len) continue;
+            c = len == 1 ? f->half[0] : f->half[0] & (0x7Fu >> len);
+            for (k = 1; k < len; k++) c = c << 6 | (f->half[k] & 0x3Fu);
+            f->half_n = 0;
+            if (f->mem_len + 2 > f->mem_cap) {
+                f->mem_cap = (f->mem_len + 2) * 2;
+                f->mem = (char *)mg_g_realloc(f->mem, f->mem_cap * 4);
+                if (!f->mem) return -1;
+            }
+            w = (u32 *)(void *)f->mem;
+            w[f->mem_len++] = c;
+            w[f->mem_len] = 0;
+        }
+        *f->mem_ptr = f->mem;
+        *f->mem_size = f->mem_len;
+        return (i32)n;
+    }
     if (f->is_memstream) {
         if (f->mem_len + n + 1 > f->mem_cap) {
             f->mem_cap = (f->mem_len + n + 1) * 2;
@@ -155,12 +210,21 @@ static int flush_write(void *fp, fstate *f)
     return 0;
 }
 
+/* The place of a stream of the app's own functions: funopen's seek takes and gives an off_t, a long, funopen64's 64 bits. */
+static i64 cookie_seek(const fstate *f, i64 at, int whence)
+{
+    if (!f->fn_seek) return -1;
+    if (f->seek64) return MG_GFN(i64 (*)(void *, i64, int), f->fn_seek)(f->cookie, at, whence);
+    return MG_GFN(goff (*)(void *, goff, int), f->fn_seek)(f->cookie, (goff)at, whence);
+}
+
 /* Bytes buffered for reading are ahead of where the descriptor thinks it is: step back before writing or seeking. */
 static void drop_read(fstate *f)
 {
     i32 ahead = (i32)(f->rlen - f->rpos) + (f->unget >= 0 ? 1 : 0);
-    if (ahead > 0 && !f->has_cookie && !f->is_memstream) mg_fd_seek(f->fd, -(i64)ahead, 1);
-    else if (ahead > 0 && f->has_cookie && f->fn_seek) MG_GFN(goff (*)(void *, goff, int), f->fn_seek)(f->cookie, -ahead, 1);
+    if (ahead > 0 && f->is_fmem) f->fm_pos -= (size_t)ahead;
+    else if (ahead > 0 && !f->has_cookie && !f->is_memstream) mg_fd_seek(f->fd, -(i64)ahead, 1);
+    else if (ahead > 0 && f->has_cookie) cookie_seek(f, -(i64)ahead, 1);
     f->rpos = f->rlen = 0;
     f->unget = -1;
 }
@@ -330,11 +394,14 @@ static int g_fclose(void *fp)
     if (f->wlen) r = flush_write(fp, f);
     if (f->has_cookie) {
         if (f->fn_close) MG_GFN(int (*)(void *), f->fn_close)(f->cookie);
+    } else if (f->is_fmem) {
+        if (f->fm_own) mg_g_free(f->fm);
     } else if (!f->is_memstream) {
         mg_guest_close(f->fd);
     }
     free(f->rbuf);
     free(f->wbuf);
+    free(f->line);
     if (f < g_std || f >= g_std + 3) free(fp);
     return r;
 }
@@ -373,6 +440,13 @@ static void *g_funopen(void *cookie, mg_addr readfn, mg_addr writefn, mg_addr se
     return fp;
 }
 
+static void *g_funopen64(void *cookie, mg_addr readfn, mg_addr writefn, mg_addr seekfn, mg_addr closefn)
+{
+    void *fp = g_funopen(cookie, readfn, writefn, seekfn, closefn);
+    fs_of(fp)->seek64 = true;
+    return fp;
+}
+
 static void *g_open_memstream(char **ptr, size_t *size)
 {
     void *fp = file_new(-1, false, true);
@@ -389,6 +463,55 @@ static void *g_open_memstream(char **ptr, size_t *size)
     return fp;
 }
 
+static void *g_open_wmemstream(u32 **ptr, size_t *size)
+{
+    void *fp = g_open_memstream((char **)ptr, size);
+    fs_of(fp)->wide = true;
+    fs_of(fp)->mem_cap = 16;                       /* (characters: the 64 bytes it was given) */
+    *(u32 *)(void *)fs_of(fp)->mem = 0;
+    return fp;
+}
+
+/* fmemopen: a stream over the caller's memory, or over some of its own. */
+static void *g_fmemopen(void *buf, size_t size, const char *mode)
+{
+    int flags = 0;
+    bool r = false, w = false;
+    void *fp;
+    fstate *f;
+    if (!size || !mode || !parse_mode(mode, &flags, &r, &w)) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
+    fp = file_new(-1, r, w);
+    f = fs_of(fp);
+    f->is_fmem = true;
+    f->unbuffered = w;                             /* (what is written is in the memory at once) */
+    f->fm_size = size;
+    f->fm_update = r && w;
+    f->fm_len = mode[0] == 'r' ? size : 0;
+    if (!buf) {
+        f->fm_own = true;
+        buf = mg_g_malloc(size);
+        if (!buf) {
+            free(fp);
+            mg_set_errno(GE_NOMEM);
+            return NULL;
+        }
+        memset(buf, 0, size);
+    }
+    f->fm = (u8 *)buf;
+    if (flags & 01000) {                           /* O_TRUNC */
+        f->fm[0] = 0;
+        f->fm_len = 0;
+    }
+    if (mode[0] == 'a') {
+        const u8 *end = (const u8 *)memchr(buf, 0, size);
+        f->fm_pos = f->fm_len = end ? (size_t)(end - f->fm) : size;
+    }
+    return fp;
+}
+
 static void *g_tmpfile(void)
 {
     static volatile i32 serial;
@@ -397,13 +520,75 @@ static void *g_tmpfile(void)
     return g_fopen(path, "w+");
 }
 
+/*
+ * popen and pclose as bionic's: a pipe, a child that takes its end as stdout ("r") or stdin ("w") and execs
+ * "/system/bin/sh -c cmd", the other end the stream; pclose closes it and waits for the child, its status pclose's
+ * result. The Android root here has no /system/bin, so the shell is no program (mg_proc_exec_check): as on an Android
+ * without sh, where the vfork's child fails its exec and ends with 127, the stream is there, reads nothing (or its writes
+ * meet a pipe no one reads), and pclose says 127 << 8 -- without a fork for a child that could only end at once. A
+ * stream popen did not make: pclose -1, ECHILD.
+ */
 static void *g_popen(const char *cmd, const char *mode)
 {
-    (void)cmd; (void)mode;
-    mg_set_errno(GE_NOSYS);
-    return NULL;
+    typedef int (*pipe2_fn)(int *, int);
+    typedef int (*fd2_fn)(int, int);
+    bool r = mode && mode[0] == 'r', w = mode && mode[0] == 'w', cloexec = mode && strchr(mode, 'e');
+    int fds[2], mine, theirs, pid = -1;
+    void *fp;
+    if (!cmd || (!r && !w) || (mode[1] && strcmp(mode + 1, "e"))) {
+        mg_set_errno(GE_INVAL);
+        return NULL;
+    }
+    if (((pipe2_fn)mg_bionic_find("pipe2"))(fds, 02000000 /* O_CLOEXEC */) != 0) return NULL;
+    mine = r ? fds[0] : fds[1];
+    theirs = r ? fds[1] : fds[0];
+    if (mg_proc_exec_check("/system/bin/sh", "popen") == 0) {
+        pid = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "popen");
+        if (pid == 0) {
+            char *argv[4];
+            argv[0] = (char *)"sh";
+            argv[1] = (char *)"-c";
+            argv[2] = (char *)cmd;
+            argv[3] = NULL;
+            ((fd2_fn)mg_bionic_find("dup2"))(theirs, r ? 1 : 0);
+            mg_proc_exec("/system/bin/sh", argv, *(char ***)mg_bionic_find("environ"), "popen");
+            ((void (*)(int))mg_bionic_find("_exit"))(127);
+        }
+        if (pid < 0) {
+            mg_fd_close(mine);
+            mg_fd_close(theirs);
+            return NULL;
+        }
+    } else {
+        mg_note_once("popen: there is no /system/bin/sh to run a command: its stream reads nothing, and pclose says 127 as "
+                     "Android's does when the shell cannot be run");
+    }
+    mg_fd_close(theirs);
+    if (!cloexec) ((int (*)(int, int, uintptr_t))mg_bionic_find("fcntl"))(mine, 2 /* F_SETFD */, 0);
+    fp = file_new(mine, r, w);
+    if (!fp) {
+        mg_fd_close(mine);
+        return NULL;
+    }
+    mg_info("popen(\"%s\", \"%s\"): %s", cmd, mode, pid > 0 ? "the shell started" : "no shell here");
+    fs_of(fp)->popen_pid = pid > 0 ? pid : -1;
+    return fp;
 }
-static int g_pclose(void *fp) { (void)fp; return -1; }
+static int g_pclose(void *fp)
+{
+    typedef int (*waitpid_fn)(int, int *, int);
+    int pid, status = 0;
+    if (!fp || !fs_of(fp)->popen_pid) {
+        mg_set_errno(GE_CHILD);
+        return -1;
+    }
+    pid = fs_of(fp)->popen_pid;
+    g_fclose(fp);
+    if (pid < 0) return 127 << 8;
+    while (((waitpid_fn)mg_bionic_find("waitpid"))(pid, &status, 0) < 0)
+        if (*mg_errno_ptr() != GE_INTR) return -1;
+    return status;
+}
 
 /* ---------------------------------------------------------- reading, writing */
 
@@ -489,6 +674,28 @@ static u32 g_fgetwc(void *fp)
     return w;
 }
 
+static u32 g_getwchar(void) { return g_fgetwc(g_stdin_ptr); }
+static u32 g_putwchar(u32 c) { return g_fputwc(c, g_stdout_ptr); }
+static u32 *g_fgetws(u32 *buf, int n, void *fp)
+{
+    int i = 0;
+    u32 c = 0;
+    if (n <= 0) return NULL;
+    while (i < n - 1 && (c = g_fgetwc(fp)) != G_WEOF) {
+        buf[i++] = c;
+        if (c == '\n') break;
+    }
+    if (!i && n > 1) return NULL;
+    buf[i] = 0;
+    return buf;
+}
+static int g_fputws(const u32 *s, void *fp)
+{
+    for (; *s; s++) if (g_fputwc(*s, fp) == G_WEOF) return -1;
+    return 0;
+}
+static int g_fwide(void *fp, int mode) { (void)fp; return mode > 0 ? 1 : mode < 0 ? -1 : 0; }
+
 static u32 g_ungetwc(u32 c, void *fp)
 {
     fstate *f = fs_of(fp);
@@ -558,6 +765,42 @@ static gssize g_getdelim(char **line, size_t *cap, int delim, void *fp)
 }
 static gssize g_getline(char **line, size_t *cap, void *fp) { return g_getdelim(line, cap, '\n', fp); }
 
+/* gets, as long as the line is: 32-bit Android kept it. */
+static char *g_gets(char *buf)
+{
+    int c, i = 0;
+    while ((c = file_getc(g_stdin_ptr)) >= 0 && c != '\n') buf[i++] = (char)c;
+    buf[i] = 0;
+    return c < 0 && !i ? NULL : buf;
+}
+static int g_putw(int w, void *fp) { return file_write(fp, &w, sizeof(w)) == sizeof(w) ? 0 : -1; }
+/* fgetln: the next line where it is, with no zero after it, until the stream is next used. */
+static char *g_fgetln(void *fp, size_t *len)
+{
+    fstate *f = fs_of(fp);
+    size_t n = 0;
+    int c;
+    while ((c = file_getc(fp)) >= 0) {
+        if (n == f->line_cap) f->line = (u8 *)mg_realloc(f->line, f->line_cap = f->line_cap ? f->line_cap * 2 : 128);
+        f->line[n++] = (u8)c;
+        if (c == '\n') break;
+    }
+    *len = n;
+    return n ? (char *)f->line : NULL;
+}
+/* <stdio_ext.h>: what a stream is and has. */
+static size_t g_fbufsize(void *fp) { (void)fp; return BUF_SIZE; }
+static int g_flbf(void *fp) { return fs_of(fp)->line_buffered; }
+static size_t g_fpending(void *fp) { return fs_of(fp)->wlen; }
+static size_t g_freadahead(void *fp) { const fstate *f = fs_of(fp); return f->rlen - f->rpos + (f->unget >= 0 ? 1 : 0); }
+static int g_freadable(void *fp) { return fs_of(fp)->readable; }
+static int g_fwritable(void *fp) { return fs_of(fp)->writable; }
+static int g_freading(void *fp) { const fstate *f = fs_of(fp); return f->rlen > 0 || (f->readable && !f->writable); }
+static int g_fwriting(void *fp) { const fstate *f = fs_of(fp); return f->wlen > 0 || (f->writable && !f->readable); }
+static void g_fseterr(void *fp) { fs_of(fp)->err = true; sync_head(fp, fs_of(fp)); }
+static int g_fsetlocking(void *fp, int type) { (void)fp; (void)type; return 1; }   /* FSETLOCKING_INTERNAL */
+static void g_flushlbf(void) { g_fflush(g_stdout_ptr); }
+
 /* What old headers' getc and putc macros fall into. */
 static int g_srget(void *fp) { return file_getc(fp); }
 static int g_swbuf(int c, void *fp) { return g_fputc(c, fp); }
@@ -568,9 +811,9 @@ static i64 file_tell(void *fp)
 {
     fstate *f = fs_of(fp);
     i64 at;
-    /* (funopen's seek is fpos_t's: an off_t, a long.) */
-    if (f->has_cookie) at = f->fn_seek ? MG_GFN(goff (*)(void *, goff, int), f->fn_seek)(f->cookie, 0, 1) : -1;
+    if (f->has_cookie) at = cookie_seek(f, 0, 1);
     else if (f->is_memstream) return (i64)f->mem_len;
+    else if (f->is_fmem) at = (i64)f->fm_pos;
     else at = mg_fd_seek(f->fd, 0, 1);
     if (at < 0) return -1;
     return at - (i64)(f->rlen - f->rpos) - (f->unget >= 0 ? 1 : 0) + (i64)f->wlen;
@@ -587,9 +830,17 @@ static int file_seek(void *fp, i64 offset, int whence)
     }
     f->rpos = f->rlen = 0;
     f->unget = -1;
-    if (f->has_cookie) r = f->fn_seek ? MG_GFN(goff (*)(void *, goff, int), f->fn_seek)(f->cookie, (goff)offset, whence) : -1;
+    if (f->has_cookie) r = cookie_seek(f, offset, whence);
     else if (f->is_memstream) r = -1;
-    else r = mg_fd_seek(f->fd, offset, whence);
+    else if (f->is_fmem) {
+        r = (whence == 1 ? (i64)f->fm_pos : whence == 2 ? (i64)f->fm_len : 0) + offset;
+        if (r < 0 || r > (i64)f->fm_size) {
+            mg_set_errno(GE_OVERFLOW);
+            r = -1;
+        } else {
+            f->fm_pos = (size_t)r;
+        }
+    } else r = mg_fd_seek(f->fd, offset, whence);
     if (r < 0) return -1;
     f->eof = false;
     sync_head(fp, f);
@@ -870,6 +1121,35 @@ static int g_dprintf(int fd, const char *fmt, ...)
     return r;
 }
 
+/* The wide ones: the text made wide (mg_libc_wchar.c), and written as UTF-8. */
+static int g_vfwprintf(void *fp, const u32 *fmt, va_list ap)
+{
+    u32 *text = NULL;
+    int n = mg_wformat(&text, fmt, ap);
+    if (n >= 0 && g_fputws(text, fp)) n = -1;
+    free(text);
+    return n;
+}
+static int g_vwprintf(const u32 *fmt, va_list ap) { return g_vfwprintf(g_stdout_ptr, fmt, ap); }
+static int g_fwprintf(void *fp, const u32 *fmt, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, fmt);
+    r = g_vfwprintf(fp, fmt, ap);
+    va_end(ap);
+    return r;
+}
+static int g_wprintf(const u32 *fmt, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, fmt);
+    r = g_vfwprintf(g_stdout_ptr, fmt, ap);
+    va_end(ap);
+    return r;
+}
+
 static void g_perror(const char *s)
 {
     typedef char *(*strerror_fn)(int);
@@ -973,13 +1253,57 @@ static int g_fscanf(void *fp, const char *fmt, ...)
     return r;
 }
 
-static int g_scanf(const char *fmt, ...) { (void)fmt; return -1; }
+static int g_vscanf(const char *fmt, va_list ap) { return g_vfscanf(g_stdin_ptr, fmt, ap); }
+static int g_scanf(const char *fmt, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, fmt);
+    r = g_vscanf(fmt, ap);
+    va_end(ap);
+    return r;
+}
+
+/* wscanf from a stream: some of it read ahead, and the stream put back to just after what was taken. */
+static int g_vfwscanf(void *fp, const u32 *fmt, va_list ap)
+{
+    const i64 start = file_tell(fp);
+    u32 *text = (u32 *)mg_alloc((BUF_SIZE + 1) * sizeof(u32)), c;
+    size_t n = 0, used = 0, i, bytes = 0;
+    int r;
+    while (n < BUF_SIZE && (c = g_fgetwc(fp)) != G_WEOF) text[n++] = c;
+    text[n] = 0;
+    r = mg_wscan(text, fmt, ap, &used);
+    for (i = 0; i < used; i++) bytes += text[i] < 0x80 ? 1 : text[i] < 0x800 ? 2 : text[i] < 0x10000 ? 3 : 4;
+    if (start >= 0 && used < n) file_seek(fp, start + (i64)bytes, 0);
+    free(text);
+    return r;
+}
+static int g_vwscanf(const u32 *fmt, va_list ap) { return g_vfwscanf(g_stdin_ptr, fmt, ap); }
+static int g_fwscanf(void *fp, const u32 *fmt, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, fmt);
+    r = g_vfwscanf(fp, fmt, ap);
+    va_end(ap);
+    return r;
+}
+static int g_wscanf(const u32 *fmt, ...)
+{
+    va_list ap;
+    int r;
+    va_start(ap, fmt);
+    r = g_vfwscanf(g_stdin_ptr, fmt, ap);
+    va_end(ap);
+    return r;
+}
 
 #define ST(n, f) MG_WRAP(n, f)
 
 const mg_sym mg_tab_stdio[] = {
     ST("fopen", g_fopen), ST("fopen64", g_fopen), ST("fdopen", g_fdopen), ST("freopen", g_freopen), ST("freopen64", g_freopen),
-    ST("fclose", g_fclose), ST("fflush", g_fflush), ST("funopen", g_funopen), ST("open_memstream", g_open_memstream),
+    ST("fclose", g_fclose), ST("fflush", g_fflush), ST("funopen", g_funopen), ST("funopen64", g_funopen64), ST("open_memstream", g_open_memstream),
     ST("tmpfile", g_tmpfile), ST("tmpfile64", g_tmpfile), ST("popen", g_popen), ST("pclose", g_pclose),
     ST("fread", g_fread), ST("fwrite", g_fwrite), ST("fread_unlocked", g_fread), ST("fwrite_unlocked", g_fwrite),
     ST("__fread_chk", g_fread), ST("__fwrite_chk", g_fwrite),
@@ -1004,6 +1328,13 @@ const mg_sym mg_tab_stdio[] = {
     ST("vasprintf", g_vasprintf), ST("asprintf", g_asprintf), ST("vdprintf", g_vdprintf), ST("dprintf", g_dprintf),
     ST("perror", g_perror),
     ST("vsscanf", g_vsscanf), ST("sscanf", g_sscanf), ST("vfscanf", g_vfscanf), ST("fscanf", g_fscanf), ST("scanf", g_scanf),
+    ST("vscanf", g_vscanf), ST("gets", g_gets), ST("putw", g_putw), ST("fgetln", g_fgetln), ST("fmemopen", g_fmemopen), ST("open_wmemstream", g_open_wmemstream),
+    ST("fdprintf", g_dprintf), ST("vfdprintf", g_vdprintf), ST("getchar_unlocked", g_getchar), ST("putchar_unlocked", g_putchar), ST("fgetc_unlocked", g_fgetc),
+    ST("fputc_unlocked", g_fputc), ST("fputs_unlocked", g_fputs), ST("fflush_unlocked", g_fflush), ST("clearerr_unlocked", g_clearerr),
+    ST("__fbufsize", g_fbufsize), ST("__flbf", g_flbf), ST("__fpending", g_fpending), ST("__freadahead", g_freadahead), ST("__freadable", g_freadable), ST("__fwritable", g_fwritable),
+    ST("__freading", g_freading), ST("__fwriting", g_fwriting), ST("__fseterr", g_fseterr), ST("__fsetlocking", g_fsetlocking), ST("_flushlbf", g_flushlbf),
+    ST("getwchar", g_getwchar), ST("putwchar", g_putwchar), ST("fgetws", g_fgetws), ST("fputws", g_fputws), ST("fwide", g_fwide), ST("vfwprintf", g_vfwprintf), ST("vwprintf", g_vwprintf),
+    ST("fwprintf", g_fwprintf), ST("wprintf", g_wprintf), ST("vfwscanf", g_vfwscanf), ST("vwscanf", g_vwscanf), ST("fwscanf", g_fwscanf), ST("wscanf", g_wscanf),
     MG_DATA("__sF", g_sF), MG_DATA("stdin", &g_stdin_ptr), MG_DATA("stdout", &g_stdout_ptr), MG_DATA("stderr", &g_stderr_ptr),
     MG_END
 };

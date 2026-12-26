@@ -46,4 +46,5 @@ public class LruCache<K, V> {
     public synchronized final int putCount() { return putCount; }
     public synchronized final int evictionCount() { return evictionCount; }
     public synchronized final java.util.Map<K, V> snapshot() { return new java.util.LinkedHashMap<>(map); }
+    @Override public synchronized final String toString() { final int asked = hitCount + missCount; return String.format("LruCache[maxSize=%d,hits=%d,misses=%d,hitRate=%d%%]", maxSize, hitCount, missCount, asked != 0 ? 100 * hitCount / asked : 0); }
 }

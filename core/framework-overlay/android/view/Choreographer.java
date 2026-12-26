@@ -1,12 +1,15 @@
 // Overlay of core/framework/src/android/view/Choreographer.java (tools/build-framework.sh).
 // It differs in postVsyncCallback and removeVsyncCallback, which were signatures alone, the frame data they give,
-// getLooper and the frame times (getLastFrameTimeNanos and the like), which were nulls and zeros.
+// getLooper and the frame times (getLastFrameTimeNanos and the like), which were nulls and zeros, the last frame's
+// time in a field of Android's name (mLastFrameTimeNanos), which apps read by reflection, the animations' clock, which
+// stands at the frame's time during a frame (AnimationUtils.lockAnimationClock), the time the commit callbacks see
+// after a long frame, and when a frame comes for a callback of later: then, and not at every interval until then (schedule).
 // Everything else is the original's.
 package android.view;
 
 import android.os.Handler;
 import android.os.Looper;
-import android.os.SystemClock;
+import android.view.animation.AnimationUtils;
 import java.util.ArrayList;
 
 /** Frames at 60 Hz on the main looper: input is already in, then animations, then the window's traversal (ViewRoot). */
@@ -21,7 +24,13 @@ public final class Choreographer {
     private final ArrayList<Object[]>[] mQueues = new ArrayList[5];   /* {callback (Runnable or FrameCallback), token, dueNanos} */
     private final ArrayList<Object[]> mReady = new ArrayList<>();
     private boolean mScheduled, mInFrame;
-    private long mLastFrame;
+    private long mScheduledFor;                                       /* when mDoFrame is to come, while mScheduled */
+    /*
+     * The last frame's time, in the field Android has kept it in since 4.1: Sentry's frame metrics read it by reflection
+     * (SentryFrameMetricsCollector, getDeclaredField), and Discord's log said "Unable to get the frame timestamp from the
+     * choreographer: NoSuchFieldException: No field mLastFrameTimeNanos" at every start (0.1.0.957).
+     */
+    private long mLastFrameTimeNanos;
     private final Runnable mDoFrame = this::doFrame;
 
     private Choreographer(Looper l) { mHandler = new Handler(l); for (int i = 0; i < 5; i++) mQueues[i] = new ArrayList<>(); }
@@ -38,19 +47,31 @@ public final class Choreographer {
     public static Choreographer getMainThreadInstance() { if (sMain == null) sMain = new Choreographer(Looper.getMainLooper()); return sMain; }
     public static long getFrameDelay() { return 16; }
     public static void setFrameDelay(long d) {}
-    public long getFrameTime() { return mLastFrame / 1_000_000L; }
-    public long getFrameTimeNanos() { return mLastFrame; }
+    public long getFrameTime() { return mLastFrameTimeNanos / 1_000_000L; }
+    public long getFrameTimeNanos() { return mLastFrameTimeNanos; }
     public long getFrameIntervalNanos() { return FRAME_NS; }
 
     private synchronized void add(int type, Object cb, Object token, long delayMs) {
-        mQueues[type].add(new Object[] { cb, token, System.nanoTime() + delayMs * 1_000_000L });
-        schedule();
+        final long due = System.nanoTime() + delayMs * 1_000_000L;
+        mQueues[type].add(new Object[] { cb, token, due });
+        schedule(due);
     }
-    private void schedule() {
-        if (mScheduled || mInFrame) return;
+    /*
+     * A frame for a callback that is due then: an interval after the last one at the soonest, and not before anybody is. (One that
+     * was put off -- by a second, for the pause of a text that runs through its line -- had a frame come at every interval until then,
+     * with nothing to do in any.)
+     */
+    private void schedule(long due) {
+        if (mInFrame) return;                                         /* (its end looks at what waits: doFrame) */
+        final long now = System.nanoTime(), next = Math.max(due, Math.max(now, mLastFrameTimeNanos + FRAME_NS));
+        if (mScheduled) {
+            if (next >= mScheduledFor) return;
+            mHandler.removeCallbacks(mDoFrame);
+        }
         mScheduled = true;
-        long now = System.nanoTime(), next = Math.max(now, mLastFrame + FRAME_NS);
-        mHandler.postDelayed(mDoFrame, Math.max(0, (next - now) / 1_000_000L));
+        mScheduledFor = next;
+        /* (Whole milliseconds: a frame's interval cut short to them, one that is waited for rounded up, or it would come before anybody is due.) */
+        mHandler.postDelayed(mDoFrame, Math.max(0, (next - now + (next == due ? 999_999L : 0)) / 1_000_000L));
     }
     /* Android's own, which apps reach by reflection (TikTok Lite posts a commit callback through it). */
     private void postCallbackDelayedInternal(int type, Object action, Object token, long delayMs) { add(type, action, token, delayMs); }
@@ -70,8 +91,9 @@ public final class Choreographer {
         synchronized (this) {
             mScheduled = false;
             mInFrame = true;
-            mLastFrame = now;
+            mLastFrameTimeNanos = now;
         }
+        AnimationUtils.lockAnimationClock(now / 1_000_000L, now + FRAME_NS);
         try {
             for (int type = 0; type < mQueues.length; type++) {
                 synchronized (this) {
@@ -79,6 +101,9 @@ public final class Choreographer {
                     int keep = 0;
                     int count = queue.size();
                     long due = System.nanoTime();
+                    // As on Android: once a frame has taken two intervals or more, what is done at its end sees a time near
+                    // that end (one interval before it at least, as the next frame may begin at once).
+                    if (type == CALLBACK_COMMIT && due - now >= 2 * FRAME_NS) mLastFrameTimeNanos = now = due - ((due - now) % FRAME_NS + FRAME_NS);
                     for (int i = 0; i < count; i++) {
                         Object[] entry = queue.get(i);
                         if ((Long) entry[2] <= due) mReady.add(entry);
@@ -96,14 +121,12 @@ public final class Choreographer {
             }
         } finally {
             mReady.clear();
+            AnimationUtils.unlockAnimationClock();
             synchronized (this) {
                 mInFrame = false;
-                for (ArrayList<Object[]> queue : mQueues) {
-                    if (!queue.isEmpty()) {
-                        schedule();
-                        break;
-                    }
-                }
+                long first = Long.MAX_VALUE;
+                for (ArrayList<Object[]> queue : mQueues) for (int i = 0; i < queue.size(); i++) first = Math.min(first, (Long) queue.get(i)[2]);
+                if (first != Long.MAX_VALUE) schedule(first);
             }
         }
     }
@@ -112,10 +135,10 @@ public final class Choreographer {
     public static void releaseInstance() {}
     public static long subtractFrameDelay(long p0) { return 0L; }
     /* The frame's times as Android's has them: the frame shown one interval after it began, its deadline then too. */
-    public long getExpectedPresentationTimeMillis() { return (mLastFrame + FRAME_NS) / 1_000_000L; }
-    public long getFrameDeadline() { return mLastFrame + FRAME_NS; }
-    public long getLastFrameTimeNanos() { return mLastFrame; }
-    public long getLatestExpectedPresentTimeNanos() { return mLastFrame + FRAME_NS; }
+    public long getExpectedPresentationTimeMillis() { return (mLastFrameTimeNanos + FRAME_NS) / 1_000_000L; }
+    public long getFrameDeadline() { return mLastFrameTimeNanos + FRAME_NS; }
+    public long getLastFrameTimeNanos() { return mLastFrameTimeNanos; }
+    public long getLatestExpectedPresentTimeNanos() { return mLastFrameTimeNanos + FRAME_NS; }
     public android.os.Looper getLooper() { return mHandler.getLooper(); }
     public void onWaitForBufferRelease(long p0) {}
     /*
@@ -137,7 +160,7 @@ public final class Choreographer {
         StringBuilder b = new StringBuilder();
         b.append("frame scheduled ").append(mScheduled).append(", in a frame ").append(mInFrame)
          .append(", its frame's message queued ").append(mHandler.hasCallbacks(mDoFrame))
-         .append(", the last frame ").append(mLastFrame == 0 ? "never" : (now - mLastFrame) / 1_000_000L + " ms ago");
+         .append(", the last frame ").append(mLastFrameTimeNanos == 0 ? "never" : (now - mLastFrameTimeNanos) / 1_000_000L + " ms ago");
         final String[] names = { "input", "animation", "insets animation", "traversal", "commit" };
         for (int t = 0; t < mQueues.length; t++) {
             ArrayList<Object[]> q = mQueues[t];

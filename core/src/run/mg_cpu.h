@@ -41,6 +41,7 @@ enum {
     MG_CPU_STEPS
 };
 void mg_cpu_mark(int step);
+bool mg_cpu_marked(int step);
 /* The run has ended (mg_run_ended, not for a crash): the last window and the whole run said, on the calling thread. */
 void mg_cpu_end(void);
 

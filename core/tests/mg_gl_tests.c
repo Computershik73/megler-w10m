@@ -359,7 +359,6 @@ static void test_display_choice(void)
     const int own = mg_host_d3d11_hardware_level();
     const bool own_below = own > 0 && own < 0x9300;
     int asked = 0, warp = 0;
-    FILE *f;
     say("the app's display on a graphics processor below 9_3 (this machine's own: %d_%d%s)", own >> 12, (own >> 8) & 15,
         own ? "" : ", no Direct3D");
     mg_gl_standin_reset(true, false);
@@ -377,8 +376,7 @@ static void test_display_choice(void)
         snprintf(flags, sizeof(flags), "%s/flags", data);
         snprintf(flag, sizeof(flag), "%s/flags/egl-level-9_1", data);
         mg_path_mkdirs(flags);
-        f = fopen(flag, "w");
-        if (f) fclose(f);
+        mg_file_write_all(flag, "", 0);
         CHECK(mg_egl_display_try(how, sizeof(how)) && !strcmp(how, "Direct3D 11 on WARP, in software"));
         mg_gl_standin_displays(&asked, &warp);
         CHECK(asked == 3 && warp == 1);
@@ -523,14 +521,18 @@ static void test_error_last_call(void)
     int (*get_error)(void) = (int (*)(void))mg_egl_resolve("eglGetError");
     static const int es32[] = { 0x3098, 3, 0x30FB, 2, 0x3038 };
     static const int want[] = { 0x3033, 0x0004, 0x3040, 0x0004, 0x3038 };     /* a window, OpenGL ES 2 */
-    void *d, *ctx, *config = NULL;
-    int n = 0, visual = -1, after_refusal, after_answer, after_choose;
+    /* WebRTC's EglBase.CONFIG_RECORDABLE: 888, OpenGL ES 2, one that can be recorded. */
+    static const int recorded[] = { 0x3024, 8, 0x3023, 8, 0x3022, 8, 0x3040, 0x0004, 0x3142, 1, 0x3038 };
+    void *d, *ctx, *config = NULL, *recordable = NULL;
+    int n = 0, visual = -1, after_refusal, after_answer, after_choose, records = -1;
     unsigned answered;
     say("EGL: an error is the app's until its next call -- a refused context's EGL_BAD_MATCH, then eglGetConfigAttrib's EGL_SUCCESS");
     CHECK(get_display && create && destroy && choose && attrib && get_error);
     if (!get_display || !create || !destroy || !choose || !attrib || !get_error) return;
     d = get_display(NULL);
     CHECK(choose(d, want, &config, 1, &n) && n >= 1 && config);
+    n = 0;
+    CHECK(choose(d, recorded, &recordable, 1, &n) && n >= 1 && recordable && attrib(d, recordable, 0x3142, &records) && records == 1);
     ctx = create(d, NULL, NULL, es32);
     if (ctx) destroy(d, ctx);
     after_refusal = get_error();
@@ -892,6 +894,11 @@ static void test_angle_device_removed(void)
     before = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
     (void)EGL("error", "()I", 0);
     mg_egl_set_device_removed(0x887A0006u);
+#if !MG_MOBILE_GRAPHICS
+    mg_egl_readback_surface saved;
+    CHECK_HEX((u32)mg_egl_readback_surface_begin(NULL, NULL, &saved), 0x300E);
+    CHECK_HEX((u32)mg_egl_readback_surface_end(NULL, NULL, &saved), 0x300E);
+#endif
     lost = EGL("swap", "(JJIIII)Z", 6, J(jsurf), J(jctx), I(0), I(0), I(0), I(0)).z;
     e_lost = EGL("error", "()I", 0).i;
     mg_egl_set_device_removed(0);
@@ -1116,6 +1123,20 @@ static void test_hardware_buffers(void)
         px[i * 4 + 3] = 255;
     }
     CHECK(unlock(b, &fence) == 0 && fence == -1);
+    /* By planes (API 29): the one there is, the same memory. */
+    {
+        typedef struct planes_t { u32 count; struct { void *data; u32 pixel_stride, row_stride; } plane[4]; } planes_t;
+        int (*lock_planes)(void *, u64, i32, const void *, planes_t *) = (int (*)(void *, u64, i32, const void *, planes_t *))mg_bionic_find("AHardwareBuffer_lockPlanes");
+        planes_t planes;
+        memset(&planes, 0xEE, sizeof(planes));
+        CHECK(lock_planes != NULL);
+        if (lock_planes) {
+            CHECK(lock_planes(b, 0x3, -1, NULL, &planes) == 0);
+            CHECK(planes.count == 1 && planes.plane[0].data == (void *)px && planes.plane[0].pixel_stride == 4 && planes.plane[0].row_stride == 16 && !planes.plane[1].data);
+            CHECK(unlock(b, NULL) == 0);
+            CHECK(lock_planes(b, 0x3, -1, NULL, NULL) == -22 && lock_planes(NULL, 0x3, -1, NULL, &planes) == -22 && planes.count == 0);
+        }
+    }
     client = client_of(b);
     CHECK(client == (void *)anwb);
     image = create_image(d, NULL, 0x3140, client, preserved);
@@ -2036,7 +2057,6 @@ static void test_trace_textures(void)
     param_fn tex_param, sampler_param;
     void *d, *ctx;
     int major = 0, minor = 0, i;
-    FILE *f;
     say("textures: the flag trace-textures: a line for each texture made and each attachment, what it is and how it goes, and for "
         "a sampler's parameters and a texture's own");
     CHECK(get_display && initialize && create && make && destroy_ctx && gen && del && bind && image && compressed && gen_fbos && del_fbos && bind_fbo &&
@@ -2058,8 +2078,7 @@ static void test_trace_textures(void)
     snprintf(flags, sizeof(flags), "%s/flags", data);
     snprintf(flag, sizeof(flag), "%s/flags/trace-textures", data);
     mg_path_mkdirs(flags);
-    f = fopen(flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(flag, "", 0);
     mg_gltex_trace_flag_again();
     mg_egl_dump_shaders_again();
     tex_param = (param_fn)mg_egl_resolve("glTexParameteri");
@@ -2156,7 +2175,6 @@ static void test_dump_shaders(void)
     void *d, *ctx, *got;
     size_t n, size = 0;
     int major = 0, minor = 0, i;
-    FILE *f;
     say("gl: the flag dump-shaders: each shader's source written into the data folder, and which program has which shader");
     CHECK(get_display && initialize && create && make && destroy_ctx && create_shader && create_program && delete_shader && delete_program);
     if (!get_display || !initialize || !create || !make || !destroy_ctx || !create_shader || !create_program || !delete_shader || !delete_program) return;
@@ -2170,8 +2188,7 @@ static void test_dump_shaders(void)
     snprintf(flags, sizeof(flags), "%s/flags", data);
     snprintf(flag, sizeof(flag), "%s/flags/dump-shaders", data);
     mg_path_mkdirs(flags);
-    f = fopen(flag, "w");
-    if (f) fclose(f);
+    mg_file_write_all(flag, "", 0);
     mg_egl_dump_shaders_again();
     source = (source_fn)mg_egl_resolve("glShaderSource");
     attach = (attach_fn)mg_egl_resolve("glAttachShader");
@@ -2930,10 +2947,16 @@ static void *dv_egl_create(mg_nwindow *w, void *const *configs, int count) { (vo
 static void *dv_egl_handle(void *p, int *width, int *height) { return mg_java_gl_window_handle(p, width, height); }
 
 /* As mg_java_ndk.c's swap of a window on a view: the frame to the view's layer, the surface made again where the window's size changed. */
+#if MG_MOBILE_GRAPHICS
 static bool dv_egl_swap(void *p)
 {
     mg_java_gl_window_swap(p, DV.width, DV.height);
     return true;
+#else
+static i32 dv_egl_swap(void *p)
+{
+    return mg_java_gl_window_swap(p, DV.width, DV.height, 0, NULL);
+#endif
 }
 
 static void dv_egl_destroy(void *p) { mg_java_gl_window_destroy(p); }
@@ -3091,7 +3114,11 @@ static int dava_host_run(void *window, int *out)
 }
 #endif
 
+#if MG_MOBILE_GRAPHICS
 static void dava_window(bool mesa)
+#else
+static void dava_window(bool mesa, bool timeout)
+#endif
 {
     static megler_gfx_host host;
     const megler_gfx_host *was = mg_java_gl_shell();
@@ -3106,6 +3133,9 @@ static void dava_window(bool mesa)
     host.present = dv_present;
     mg_gl_standin_reset(true, false);
     mg_gl_standin_set_mesa_sharing(mesa);
+#if !MG_MOBILE_GRAPHICS
+    if (timeout) mg_gl_standin_timeout_fence_at(2);
+#endif
     mg_java_gl_reset();
     mg_java_gl_set_shell(&host);
     mg_java_gl_start(64, 48, shown);
@@ -3146,6 +3176,15 @@ static void dava_window(bool mesa)
     CHECK_HEX((u32)out[2], 0);
     CHECK(out[3] && out[4]);
     CHECK(DV.out_of_order == 0);
+#if !MG_MOBILE_GRAPHICS
+    if (timeout) {
+        /* Wait one delivered frame 1. Wait two failed: frame 2 must never reach the shared-texture consumer. */
+        CHECK(DV.frames == 1 && last == 1);
+        CHECK(DV.nshares == 1);
+        CHECK(after.reads > before.reads);
+        goto end;
+    }
+#endif
     CHECK(DV.last_w == 32 && DV.last_h == 24);
     if (mesa) {
         /* A frame later (the last still in its pbuffer), the one swapped as the window was resized dropped with its pbuffers. */
@@ -3165,8 +3204,15 @@ end:
 static void test_dava_window(void)
 {
     say("OpenGL ES on a SurfaceView's window from native code: a render thread that makes its surface current once and swaps on and on (DAVA's, World of Tanks Blitz)");
+#if MG_MOBILE_GRAPHICS
     dava_window(true);
     dava_window(false);
+#else
+    dava_window(true, false);
+    dava_window(false, false);
+    say("  a timed-out producer fence must switch the surface to readback");
+    dava_window(true, true);
+#endif
 }
 
 /*

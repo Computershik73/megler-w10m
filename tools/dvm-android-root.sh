@@ -51,6 +51,7 @@
 #                           the Java framework an app with an Activity runs
 #                           on, where tools/build-framework.sh has built it
 #   framework/megler-stubs.txt
+#   framework/megler-stubs.bits
 #                           its methods that are signatures alone, whose
 #                           first calls the runtime says (tools/list-stubs.py)
 #   framework/framework-res.apk
@@ -241,6 +242,11 @@ if [ "$ABI" = armeabi-v7a ] && [ -f "$A9/lib-art/libart.so" ] && [ -f "$A9/root-
   if [ -f "$A9/image/arm/boot.oat" ]; then
     mkdir -p "$OUT/framework/arm"
     for f in "$A9/image/arm/"boot.*; do cmp -s "$f" "$OUT/framework/arm/$(basename "$f")" || cp "$f" "$OUT/framework/arm/"; done
+    # One made from another libcore overlay (tools/android9-art-image.sh notes which in image/arm/.libcore) is not this
+    # root's: its boot class path's checksums are not the files', and ART takes no such image.
+    if [ -f "$A9/image/arm/.libcore" ] && [ -f "$OUT/framework/megler-libcore.dex" ] && [ "$(cat "$A9/image/arm/.libcore")" != "$(sha256sum < "$OUT/framework/megler-libcore.dex" | cut -c1-64)" ]; then
+      echo "WARNING: ART's boot image (build/android9/image/arm) was made from another megler-libcore.dex than this root's: tools/android9-art-image.sh makes this one's" >&2
+    fi
   fi
   # And Megler's framework compiled against it, beside its DEX files: framework/oat/arm/<name>.{odex,vdex}, which ART takes
   # with each (mg_artvm_add_path). One made for another build of the framework ART does not take: the vdex holds the
@@ -250,6 +256,9 @@ if [ "$ABI" = armeabi-v7a ] && [ -f "$A9/lib-art/libart.so" ] && [ -f "$A9/root-
     mkdir -p "$OUT/framework/oat/arm"
     cp "$A9/image/oat/arm/"* "$OUT/framework/oat/arm/"
   fi
+  # And the WebView's and Apache's legacy HTTP client's odex beside them (tools/android9-art-image.sh, image/extra).
+  rm -rf "$OUT/app/webview/oat"
+  for d in app framework; do [ -d "$A9/image/extra/$d" ] && mkdir -p "$OUT/$d" && cp -r "$A9/image/extra/$d/." "$OUT/$d/"; done
   echo "  ART: lib-art ($(ls "$OUT/lib-art" | wc -l) libraries), framework/art ($(ls "$OUT/framework/art" | wc -l) jars)$([ -f "$OUT/framework/arm/boot.oat" ] && echo ", its boot image")$(ls "$OUT/framework/oat/arm/"*.odex 2>/dev/null | wc -l | sed 's/^0$//; s/^[1-9].*/, & framework odex/')"
 fi
 # The system's libraries whose functions the core answers itself, each named in lib by a file that says so, as Android has
@@ -278,6 +287,7 @@ if [ -f "$ROOT/build/framework/megler-framework.dex" ]; then
   done
   # And the list of its methods that are signatures alone (tools/list-stubs.py), whose first calls the runtime says.
   [ ! -f "$ROOT/build/framework/megler-stubs.txt" ] || cp -u "$ROOT/build/framework/megler-stubs.txt" "$OUT/framework/"
+  [ ! -f "$ROOT/build/framework/megler-stubs.bits" ] || cp -u "$ROOT/build/framework/megler-stubs.bits" "$OUT/framework/"
   FW="the Java framework"
 fi
 echo "${OUT#$ROOT/}: $(size "$OUT") KB in all: framework $(size "$OUT/framework") KB ($FW, $RES_SAID), lib $(size "$OUT/lib") KB ($LIBS libraries and $SYSLIBS of the system's named), $CERTS certificates, $FONTS fonts, usr $(size "$OUT/usr") KB, $WEBVIEW"
