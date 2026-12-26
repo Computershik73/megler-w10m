@@ -122,6 +122,8 @@ public class Allocation extends BaseObj {
             ByteBuffer tight = ByteBuffer.allocateDirect(mType.mDimX * mType.mElement.mSize * mType.mDimY).order(ByteOrder.nativeOrder());
             b.copyPixelsToBuffer(tight);
             megler.Rs.copy(Bitmap.meglerBufferAddress(tight), mType.mDimX * mType.mElement.mSize, mAt, mStride, mType.mDimX * mType.mElement.mSize, mType.mDimY);
+            // (Here and below: touched after it, so that what an address alone was handed down of is there until the copying is done.)
+            tight.clear();
         }
         mMemory.clear();
         if (b == mBitmap) mBitmapSeen = b.getGenerationId();
@@ -244,6 +246,7 @@ public class Allocation extends BaseObj {
             ByteBuffer tight = ByteBuffer.allocateDirect(row * t.mDimY).order(ByteOrder.nativeOrder());
             face[i].copyPixelsToBuffer(tight);
             megler.Rs.copy(Bitmap.meglerBufferAddress(tight), row, a.mAt + (long) i * a.mSlice, a.mStride, row, t.mDimY);
+            tight.clear();
         }
         return a;
     }
@@ -431,6 +434,7 @@ public class Allocation extends BaseObj {
         final int row = mType.mDimX * mType.mElement.mSize;
         for (int z = 0; z < Math.max(mType.mDimZ, 1); z++)
             megler.Rs.copy(a.mAt + (long) z * a.mSlice, a.mStride, mAt + (long) z * mSlice, mStride, row, Math.max(mType.mDimY, 1));
+        a.valid();
         wrote();
     }
 
@@ -471,6 +475,7 @@ public class Allocation extends BaseObj {
         ByteBuffer tight = ByteBuffer.allocateDirect(Math.max(row * h, data.getByteCount())).order(ByteOrder.nativeOrder());
         data.copyPixelsToBuffer(tight);
         megler.Rs.copy(Bitmap.meglerBufferAddress(tight), row, mAt + (long) yoff * mStride + (long) xoff * mType.mElement.mSize, mStride, row, h);
+        tight.clear();
         wrote();
     }
     public void copy2DRangeTo(int xoff, int yoff, int w, int h, Object array) { toRead(); box(xoff, yoff, 0, w, h, 1, array, checked(array).mSize, false); }
@@ -493,6 +498,7 @@ public class Allocation extends BaseObj {
         for (int k = 0; k < d; k++)
             megler.Rs.copy(data.mAt + (long) (dataZoff + k) * data.mSlice + (long) dataYoff * data.mStride + (long) dataXoff * cell, data.mStride,
                     mAt + (long) (zoff + k) * mSlice + (long) yoff * mStride + (long) xoff * cell, mStride, w * cell, h);
+        data.valid();
         wrote();
     }
 
@@ -546,6 +552,7 @@ public class Allocation extends BaseObj {
         mType = new Type.Builder(mRS, mType.mElement).setX(dimX).create();
         lay();
         megler.Rs.copy(Bitmap.meglerBufferAddress(was), keep, mAt, keep, keep, 1);
+        was.clear();
     }
 
     /** (A camera's or a film's pictures given to an allocation, and one's shown in a surface: neither is had here.) */

@@ -39,6 +39,7 @@ public final class ScriptIntrinsicConvolve3x3 extends ScriptIntrinsic {
             from.copyFrom(mInput);
         }
         megler.Rs.fold(from.mAt, from.mStride, out.mAt, out.mStride, w, h, e.mVectorSize, floats(e), 3, mValues, r[0], Math.min(r[1], w), r[2], Math.min(r[3], h));
+        from.valid();   // (see ScriptIntrinsicBlur)
         out.wrote();
     }
     @Override void field(int slot, Allocation a) { setInput(a); }

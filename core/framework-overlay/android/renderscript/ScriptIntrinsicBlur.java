@@ -47,6 +47,8 @@ public final class ScriptIntrinsicBlur extends ScriptIntrinsic {
         }
         if (r[1] > r[0] && r[3] > r[2])
             megler.Rs.blur(from.mAt, from.mStride, out.mAt, out.mStride, a.mType.mDimX, a.mType.mDimY, a.getElement().mSize, mRadius, r[0], r[1], r[2], r[3]);
+        // (Asked once more: its address alone went down, and with nobody looking at the copy any more ART may collect it, and what it holds, in the middle of the work.)
+        from.valid();
         out.wrote();
     }
     @Override void field(int slot, Allocation a) { setInput(a); }
