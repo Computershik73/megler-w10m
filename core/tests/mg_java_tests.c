@@ -9431,6 +9431,20 @@ static int run_webview(void)
             say("  (none of Windows' fonts found to give the app: the page's writing is the root's own)");
         }
     }
+    /*
+     * What the page draws with WebGL, every step's pixels read back by it (assets/webgl.js): with ANGLE itself only, for the
+     * stand-in draws nothing. At Direct3D's feature level 9_3 as well, where no page is offered textures of depth.
+     */
+    {
+        const int webgl = find_line("I/WebViewTest: webgl ", 0);
+        CHECK(webgl >= 0);
+        if (webgl >= 0) say("  %.600s", strstr(line_at(webgl), "webgl "));
+        if (webgl >= 0 && g_angle_on) {
+            CHECK(strstr(line_at(webgl), "webgl ok "));
+            CHECK((strstr(line_at(webgl), "WEBGL_depth_texture") == NULL) == mg_flag("egl-level-9_3"));
+            if (!mg_flag("egl-level-9_3")) CHECK(strstr(line_at(webgl), " points=drawn "));
+        }
+    }
     /* androidx.webkit's way to the WebView's support-library glue: found, and its features asked. */
     line = find_line("I/WebViewTest: glue ", 0);
     if (line >= 0) say("  %s", strstr(line_at(line), "glue "));
@@ -9458,7 +9472,9 @@ static int run_webview(void)
         /* Its library holds its own size of address space, not the 130 MB the WebView asks to reserve (drivers/mg_java_webview.c). */
         unsigned mb = 0;
         line = find_line("webview: libwebviewchromium.so loaded at ", 0);
-        CHECK(line >= 0 && sscanf(strstr(line_at(line), ", ") + 2, "%u MB of address space", &mb) == 1 && mb > 60 && mb < 100);
+        CHECK(line >= 0 && sscanf(strstr(line_at(line), ", ") + 2, "%u MB of address space", &mb) == 1 && mb > 60);
+        /* (The 32-bit ones: the library for x86_64 is itself 133 MB.) */
+        if (sizeof(void *) == 4) CHECK(mb < 100);
         say("  the WebView's library: %u MB of address space", mb);
     }
     /* The text field: where it is, as the page says, once the page with it is loaded again after the redirect. */
@@ -9568,6 +9584,50 @@ static int run_webview(void)
     }
     megler_key(142, true);     /* KEYCODE_F12: the app goes on */
     megler_key(142, false);
+    /*
+     * A page's video (Main.video): Chromium's MediaCodec draws its pictures on the surface of an image reader of native code's
+     * (AImageReader, ndk/mg_image_reader.c), whose hardware buffers it draws in the page. The stand-in's decoder makes each one
+     * flat grey: with ANGLE itself (MG_JAVA_ANGLE) the video's place in the window is that grey, and the page round it is there.
+     * (With such readers missing it was black, or the whole page was gone: "Unable to initialize GrPromiseImageTexture".)
+     */
+    line = wait_line("I/WebViewTest: video ", 0, 300);
+    CHECK(line >= 0 && strstr(line_at(line), "video ok "));
+    if (line >= 0) {
+        int v[4] = { 0, 0, 0, 0 }, ox = 0, oy = 0, px, py, grey = 0, blue[4];
+        const char *at = strstr(line_at(line), " at="), *window = strstr(line_at(line), " window=");
+        say("  %s", strstr(line_at(line), "video "));
+        CHECK(at && sscanf(at + 4, "%d,%d,%d,%d", &v[0], &v[1], &v[2], &v[3]) == 4 && window && sscanf(window + 8, "%d,%d", &ox, &oy) == 2 && v[2] > 60 && v[3] > 40);
+        settle();
+        write_picture("webview-video");
+        for (py = oy + v[1] + 4; py < oy + v[1] + v[3] - 4; py++)
+            for (px = ox + v[0] + 4; px < ox + v[0] + v[2] - 4; px++) {
+                const u32 c = pixel(px, py);
+                if ((c & 255) > 8 && (c & 255) == (c >> 8 & 255) && (c & 255) == (c >> 16 & 255)) grey++;
+            }
+        blue[0] = ox;
+        blue[1] = oy + v[1] + v[3] + 8;
+        blue[2] = v[2];
+        blue[3] = 40;
+        say("  the page's video: %d of its %d pixels grey, %d of %d under it the page's blue%s", grey, (v[2] - 8) * (v[3] - 8), count_colour(blue, 0x1E78C8), blue[2] * blue[3],
+            g_angle_on ? "" : " (OpenGL ES is a stand-in that draws nothing: not looked at)");
+        if (g_angle_on) {
+            CHECK(grey * 100 >= (v[2] - 8) * (v[3] - 8) * 98);
+            CHECK(count_colour(blue, 0x1E78C8) == blue[2] * blue[3]);
+        }
+        /* And the page takes the picture itself, on a canvas and as a texture of WebGL's: the same grey (Main.videoTaken). */
+        line = find_line("I/WebViewTest: video-taken ", 0);
+        CHECK(line >= 0);
+        if (line >= 0) say("  %s", strstr(line_at(line), "video-taken "));
+        if (line >= 0 && g_angle_on) {
+            const char *canvas = strstr(line_at(line), " canvas="), *webgl = strstr(line_at(line), " webgl=");
+            int c[4] = { 0, 0, 0, 0 }, g[4] = { 0, 0, 0, 0 };
+            CHECK(canvas && sscanf(canvas + 8, "%d.%d.%d.%d", &c[0], &c[1], &c[2], &c[3]) == 4 && c[0] > 8 && c[0] == c[1] && c[1] == c[2] && c[3] == 255);
+            CHECK(webgl && sscanf(webgl + 7, "%d.%d.%d.%d", &g[0], &g[1], &g[2], &g[3]) == 4 && g[0] > 8 && g[0] == g[1] && g[1] == g[2] && g[3] == 255);
+            CHECK(strstr(line_at(line), " error=0"));
+        }
+        megler_key(142, true);
+        megler_key(142, false);
+    }
     /* A second WebView, a banner, drawn through a RenderNode, dismissed and destroyed between its draws: the app goes on. */
     CHECK(wait_line("I/WebViewTest: dismiss ok", 0, 300) >= 0);
     /*

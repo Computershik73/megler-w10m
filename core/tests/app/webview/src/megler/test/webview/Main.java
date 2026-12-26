@@ -184,6 +184,9 @@ public class Main extends Activity {
             } else if (stage == 9 && url.endsWith("/layers")) {
                 stage = 10;
                 main.postDelayed(Main.this::layersAt, 800);
+            } else if (stage == 12 && url.endsWith("/video")) {
+                stage = 13;
+                watchVideo(0);
             }
         }
 
@@ -253,8 +256,32 @@ public class Main extends Activity {
             String v = value == null ? "" : value.replace("\"", "");
             boolean ok = v.startsWith("200.30.90.255 ");
             Log.i(T, "canvas " + (ok ? "ok" : "FAILED") + " rgba=" + v);
+            webgl();
+        });
+    }
+
+    /**
+     * What a page draws with WebGL, where it has it, each step's pixels read back (assets/webgl.js): textures, a cube, blending,
+     * a stencil, pictures drawn into textures, the extensions it is offered. "none" where the page has no WebGL (the tests'
+     * stand-in for a graphics processor).
+     */
+    private void webgl() {
+        web.evaluateJavascript(text("webgl.js"), value -> {
+            Log.i(T, "webgl " + (value == null || value.equals("null") ? "FAILED" : value.replace("\"", "")));
             writings();
         });
+    }
+
+    private String text(String asset) {
+        java.io.ByteArrayOutputStream out = new java.io.ByteArrayOutputStream();
+        try (java.io.InputStream in = getAssets().open(asset)) {
+            byte[] b = new byte[8192];
+            for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            return out.toString("UTF-8");
+        } catch (java.io.IOException e) {
+            Log.w(T, asset + ": " + e);
+            return "";
+        }
     }
 
     /**
@@ -405,11 +432,69 @@ public class Main extends Activity {
         });
     }
 
+    /**
+     * A page's video (VIDEO): a clip of 64x48 pictures (assets/clip.mp4, H.264), played without its sound over the page's upper
+     * part. Once it has played for half a second it is stopped, and its place told ("video"), for the test to look at in the
+     * picture; then the app waits for the test's key again. Chromium shows it through an image reader of native code's.
+     */
+    private void video() {
+        stage = 12;
+        web.getSettings().setMediaPlaybackRequiresUserGesture(false);
+        web.loadUrl(base + "/video");
+    }
+
+    private void watchVideo(final int tries) {
+        web.evaluateJavascript("(function(){ var v = document.getElementById('v'), r = v.getBoundingClientRect(), d = window.devicePixelRatio;"
+                + " if (v.currentTime > 0.5) v.pause();"
+                + " return v.currentTime.toFixed(2) + ' ' + v.videoWidth + 'x' + v.videoHeight + ' ready=' + v.readyState + ' error=' + (v.error ? v.error.code + ':' + v.error.message : 'none')"
+                + " + ' at=' + [r.left, r.top, r.width, r.height].map(function(n) { return Math.round(n * d); }).join(','); })()", value -> {
+            final String v = value == null ? "" : value.replace("\"", "");
+            final boolean played = !v.startsWith("0.0") && !v.startsWith("0.1") && !v.startsWith("0.2") && !v.startsWith("0.3") && !v.startsWith("0.4") && v.contains(" error=none");
+            if (!played && tries < 240 && v.contains(" error=none")) {
+                main.postDelayed(() -> watchVideo(tries + 1), 250);
+                return;
+            }
+            // (A moment for the stopped picture to be drawn.)
+            main.postDelayed(() -> {
+                int[] at = new int[2];
+                web.getLocationOnScreen(at);
+                videoTaken(() -> {
+                    Log.i(T, "video " + (played && v.contains(" 64x48 ") ? "ok " : "FAILED ") + v + " window=" + at[0] + "," + at[1]);
+                    stage = 14;
+                });
+            }, 600);
+        });
+    }
+
+    /**
+     * The video's picture taken by the page, as one that shows a preview of it or an effect takes it: drawn on a canvas, and made
+     * a texture of WebGL's; a pixel of each ("video-taken").
+     */
+    private void videoTaken(final Runnable then) {
+        web.evaluateJavascript("(function(){ var v = document.getElementById('v'), c = document.createElement('canvas'), x = c.getContext('2d'), said;"
+                + " c.width = 64; c.height = 48; x.drawImage(v, 0, 0, 64, 48); said = 'canvas=' + Array.from(x.getImageData(20, 20, 1, 1).data).join('.');"
+                + " var g = document.createElement('canvas').getContext('webgl'), q = new Uint8Array(4); if (!g) return said + ' webgl=none';"
+                + " g.bindTexture(g.TEXTURE_2D, g.createTexture()); g.texImage2D(g.TEXTURE_2D, 0, g.RGBA, g.RGBA, g.UNSIGNED_BYTE, v);"
+                + " g.bindFramebuffer(g.FRAMEBUFFER, g.createFramebuffer());"
+                + " g.framebufferTexture2D(g.FRAMEBUFFER, g.COLOR_ATTACHMENT0, g.TEXTURE_2D, g.getParameter(g.TEXTURE_BINDING_2D), 0);"
+                + " g.readPixels(20, 20, 1, 1, g.RGBA, g.UNSIGNED_BYTE, q); return said + ' webgl=' + Array.from(q).join('.') + ' error=' + g.getError(); })()", value -> {
+            Log.i(T, "video-taken " + (value == null ? "" : value.replace("\"", "")));
+            then.run();
+        });
+    }
+
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         if (stage == 10 && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F12) {
             if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
                 stage = 11;
+                video();
+            }
+            return true;
+        }
+        if (stage == 14 && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F12) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
+                stage = 15;
                 dismiss();
             }
             return true;
@@ -846,8 +931,16 @@ public class Main extends Activity {
         under.setOnClickListener(v -> Log.i(T, "popup-under FAILED: the flat view under the raised message took the tap"));
         popupUnder = under;
         root.addView(under, new android.widget.FrameLayout.LayoutParams(android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
-        String data = android.util.Base64.encodeToString(POPUP.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
-        popupWeb.loadData(data, "text/html; charset=utf-8", "base64");
+        // (Once the message has its size: the page says where its button is as it has loaded, and only once.)
+        final String data = android.util.Base64.encodeToString(POPUP.getBytes(StandardCharsets.UTF_8), android.util.Base64.NO_WRAP);
+        whenLaidOut(popupWeb, () -> popupWeb.loadData(data, "text/html; charset=utf-8", "base64"));
+    }
+
+    private void whenLaidOut(final android.view.View v, final Runnable then) {
+        main.postDelayed(() -> {
+            if (v.isLaidOut() && !v.isLayoutRequested() && v.getWidth() > 0) then.run();
+            else whenLaidOut(v, then);
+        }, 20);
     }
 
     private WebView form;
@@ -997,10 +1090,11 @@ public class Main extends Activity {
                 BufferedReader in = new BufferedReader(new InputStreamReader(s.getInputStream(), StandardCharsets.ISO_8859_1));
                 String line = in.readLine();
                 if (line == null) { s.close(); return; }
-                String cookie = "";
+                String cookie = "", range = "";
                 String h;
                 while ((h = in.readLine()) != null && !h.isEmpty()) {
                     if (h.regionMatches(true, 0, "Cookie:", 0, 7)) cookie = h.substring(7).trim();
+                    if (h.regionMatches(true, 0, "Range:", 0, 6)) range = h.substring(6).trim();
                 }
                 String[] parts = line.split(" ");
                 String path = parts.length > 1 ? parts[1] : "/";
@@ -1016,6 +1110,10 @@ public class Main extends Activity {
                     send(out, "200 OK", "text/html; charset=utf-8", MOUSE, "");
                 } else if (path.equals("/long")) {
                     send(out, "200 OK", "text/html; charset=utf-8", LONG, "");
+                } else if (path.equals("/video")) {
+                    send(out, "200 OK", "text/html; charset=utf-8", VIDEO, "");
+                } else if (path.equals("/clip.mp4")) {
+                    clip(out, range);
                 } else if (path.equals("/layers")) {
                     send(out, "200 OK", "text/html; charset=utf-8", LAYERS, "");
                 } else if (path.equals("/login")) {
@@ -1027,6 +1125,28 @@ public class Main extends Activity {
             } catch (Exception e) {
                 Log.w(T, "serve: " + e);
             }
+        }
+
+        /** The clip, or the part of it asked for ("bytes=<from>-<to>"). */
+        private void clip(OutputStream out, String range) throws java.io.IOException {
+            java.io.ByteArrayOutputStream all = new java.io.ByteArrayOutputStream();
+            byte[] part = new byte[4096];
+            try (java.io.InputStream in = getAssets().open("clip.mp4")) {
+                for (int n; (n = in.read(part)) > 0; ) all.write(part, 0, n);
+            }
+            byte[] b = all.toByteArray();
+            int from = 0, to = b.length - 1;
+            boolean some = range.startsWith("bytes=") && range.indexOf('-') > 6;
+            if (some) {
+                from = Integer.parseInt(range.substring(6, range.indexOf('-')));
+                String last = range.substring(range.indexOf('-') + 1);
+                if (!last.isEmpty()) to = Math.min(to, Integer.parseInt(last));
+            }
+            String head = "HTTP/1.1 " + (some ? "206 Partial Content" : "200 OK") + "\r\nContent-Type: video/mp4\r\nAccept-Ranges: bytes\r\nContent-Length: " + (to - from + 1) + "\r\n"
+                    + (some ? "Content-Range: bytes " + from + "-" + to + "/" + b.length + "\r\n" : "") + "Connection: close\r\n\r\n";
+            out.write(head.getBytes(StandardCharsets.ISO_8859_1));
+            out.write(b, from, to - from + 1);
+            out.flush();
         }
 
         private void send(OutputStream out, String status, String type, String body, String extra) throws java.io.IOException {
@@ -1056,6 +1176,12 @@ public class Main extends Activity {
             + " #full { position: absolute; left: 240px; top: 120px; width: 100px; height: 100px; will-change: transform; background: #1fd07a; }</style>"
             + "</head><body><div id=\"check\"><input type=\"checkbox\"><div id=\"box\"></div></div>"
             + "<div id=\"plain\"><div id=\"inner\"></div></div><div id=\"full\"></div></body></html>";
+
+    private static final String VIDEO = "<!DOCTYPE html><html><head>"
+            + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>video</title>"
+            + "<style>html, body { margin: 0; height: 100%; background: #1e78c8; }"
+            + " #v { position: absolute; left: 40px; top: 40px; width: 240px; height: 180px; object-fit: fill; }</style></head>"
+            + "<body><video id=\"v\" src=\"/clip.mp4\" muted loop playsinline autoplay></video></body></html>";
 
     /**
      * A page no taller than its WebView (as a README sized to its content): a button that tells the app each pointer and mouse

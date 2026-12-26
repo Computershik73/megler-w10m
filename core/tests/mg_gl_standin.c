@@ -1412,10 +1412,13 @@ void mg_gl_standin_set_reset_status(u32 status) { g_reset_status = status; }
 /*
  * GL_OES_EGL_image as ANGLE names it (glEGLImageTargetTexture2DOES, above): with it and EGL's images and fence syncs the
  * WebView's Chromium takes its GPU to share textures across threads, and draws a page straight into a canvas's pixels
- * through the platform's software table (drivers/mg_java_webview.c), as on the phone.
+ * through the platform's software table (drivers/mg_java_webview.c), as on the phone. In the complete mode, a WebView's,
+ * GL_OES_EGL_image_external as well, which every Android graphics processor has: Chromium binds a video's picture as a texture
+ * of that kind without looking whether there are such, and ended on its own check where its ANGLE knew of none.
  */
 static const char *extensions(void)
 {
+    if (g_complete) return "GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_EGL_image GL_OES_EGL_image_external GL_ANGLE_get_tex_level_parameter";
     return S.bgra ? "GL_EXT_read_format_bgra GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_EGL_image GL_ANGLE_get_tex_level_parameter"
                   : "GL_OES_rgb8_rgba8 GL_OES_depth24 GL_OES_EGL_image GL_ANGLE_get_tex_level_parameter";
 }
