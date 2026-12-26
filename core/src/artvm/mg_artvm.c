@@ -3147,6 +3147,16 @@ static void image_gone(const char *host_oat)
     free(image);
 }
 
+/* An app's image and its code brought into memory where they are not (BlackBerry 10): beside its start, or (`wait`) as its compile ends, for its first start after it. */
+static void app_code_bring(const char *host_oat, bool wait)
+{
+    char *image = beside_oat(host_oat, "art");
+    mg_stat st;
+    if (mg_path_stat(image, &st, NULL)) mg_file_bring(image, wait);
+    mg_file_bring(host_oat, wait);
+    free(image);
+}
+
 /* dex2oat's swap file beside the app's code (compile_app): one a compile left, cut off, can be hundreds of megabytes. */
 static void remove_swap(const char *host_oat)
 {
@@ -3487,7 +3497,10 @@ stamped:
             goto out;
         } else if (!cut) {
             mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
-            if (!only) mg_mmap_art_app(host_oat, oat);
+            if (!only) {
+                mg_mmap_art_app(host_oat, oat);
+                app_code_bring(host_oat, false);
+            }
             snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
             result = MEGLER_COMPILED_ALREADY;
             goto out;
@@ -3775,6 +3788,7 @@ stamped:
                            vdex_kb, level == MG_AOT_LIGHT ? ", light (quickened only)" : "");
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
+        if (made && only) app_code_bring(host_oat, true);
         /* (The flag art-keep-verified: of any app, for tools/android9-art-ready.sh.) */
         if (made && (gms_own_package(pkg) || mg_flag("art-keep-verified"))) {
             char *found = verified_file(host_oat);

@@ -4114,24 +4114,38 @@ static void ram_check(bool all)
  * processor beside the app's own, and were each app's own memory. A few of them are looked at, and the time each took says which it is.
  */
 #define CODE_LOOKS 24
-bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at)
+static bool view_there(const void *at, size_t size)
 {
     const u64 slow_after = SYSPAGE_ENTRY(qtime)->cycles_per_sec / 11000;     /* 90 us */
     const size_t pages = size / MG_PAGE;
     volatile u8 sum = 0;
-    int fd, k, slow = 0;
-    void *v;
-    if (pages < CODE_LOOKS || (offset & (MG_PAGE - 1))) return false;
-    fd = open(path, O_RDONLY | O_CLOEXEC);
-    if (fd < 0) return false;
-    v = mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, (off_t)offset);
-    close(fd);
-    for (k = 0; v == at && k < CODE_LOOKS && slow <= CODE_LOOKS / 6; k++) {
+    int k, slow = 0;
+    for (k = 0; pages && k < CODE_LOOKS && slow <= CODE_LOOKS / 6; k++) {
         const u64 t0 = ClockCycles();
         sum += ((const volatile u8 *)at)[(pages * (size_t)k / CODE_LOOKS + (size_t)k % 7) % pages * MG_PAGE];
         if (ClockCycles() - t0 > slow_after) slow++;
     }
-    if (v == at && slow <= CODE_LOOKS / 6) return true;
+    return slow <= CODE_LOOKS / 6;
+}
+
+/* Every page of a view looked at in turn. */
+static void view_bring(const void *at, size_t size)
+{
+    volatile u8 sum = 0;
+    size_t i;
+    for (i = 0; i < size; i += MG_PAGE) sum += ((const volatile u8 *)at)[i];
+}
+
+bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at)
+{
+    int fd;
+    void *v;
+    if (size / MG_PAGE < CODE_LOOKS || (offset & (MG_PAGE - 1))) return false;
+    fd = open(path, O_RDONLY | O_CLOEXEC);
+    if (fd < 0) return false;
+    v = mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, (off_t)offset);
+    close(fd);
+    if (v == at && view_there(at, size)) return true;
     /* (The few pages just read go with it: they are not many. A view that could not be made may have taken what was there away.) */
     mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_RESERVE_EXTRA | MAP_FIXED, -1, 0);
     return false;
@@ -4161,8 +4175,6 @@ static void code_bring(void)
     size_t all = 0;
     int i;
     for (i = 0; i < g_ncode; i++) {
-        volatile u8 sum = 0;
-        size_t at;
         void *v;
         int fd;
         if (!g_code[i].path || ram_free() < (u64)g_code[i].size + (300ull << 20)) continue;
@@ -4171,12 +4183,63 @@ static void code_bring(void)
         v = mmap(NULL, g_code[i].size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, (off_t)g_code[i].offset);
         close(fd);
         if (v == MAP_FAILED) continue;
-        for (at = 0; at < g_code[i].size; at += MG_PAGE) sum += ((const volatile u8 *)v)[at];
+        view_bring(v, g_code[i].size);
         all += g_code[i].size;
         free(g_code[i].path);
         g_code[i].path = NULL;
     }
     if (all) mg_info("host: %u KB of the Android root's code brought into memory for the next apps' starts, in %u ms", (unsigned)(all >> 10), (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
+}
+
+/*
+ * A file that is not in memory yet, brought there in turn: through a view, a page after the other, 36 MB come in 0.85 s (43 MB a second; read(2) gives 25); met here and there, as
+ * code and classes are, each page is 0.56 ms (probe/coldfile.c). The first start of an app after its compile, its code and its image in nobody's memory, was so 5.7 s
+ * to Play Store's first frame, not 2.4. The view stays until what is to use the file has one of its own, for the pages go with the last.
+ */
+#define BRING_MOST 4
+static struct { char *path; void *view; size_t size; } g_bring[BRING_MOST];
+static volatile i32 g_nbring, g_bringing;
+
+static void bring_one(int i)
+{
+    const u64 start = mg_time_monotonic_ns();
+    struct stat s;
+    const int fd = open(g_bring[i].path, O_RDONLY | O_CLOEXEC);
+    void *v = fd >= 0 && fstat(fd, &s) == 0 && s.st_size >= (off_t)(CODE_LOOKS * MG_PAGE) ? mmap(NULL, (size_t)s.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    if (fd >= 0) close(fd);
+    if (v == MAP_FAILED) return;
+    g_bring[i].view = v;
+    g_bring[i].size = (size_t)s.st_size;
+    if (view_there(v, (size_t)s.st_size)) return;
+    view_bring(v, (size_t)s.st_size);
+    mg_info("host: %s, %u KB, was not in memory: brought there in %u ms", strrchr(g_bring[i].path, '/') + 1, (unsigned)(s.st_size >> 10), (unsigned)((mg_time_monotonic_ns() - start) / 1000000u));
+}
+
+static MG_HOSTCB void bring_main(void *arg)
+{
+    int i;
+    (void)arg;
+    for (i = 0; i < g_nbring; i++) bring_one(i);
+    mg_sleep_ns(15000000000ull);
+    for (i = 0; i < g_nbring; i++) if (g_bring[i].view) munmap(g_bring[i].view, g_bring[i].size);
+}
+
+void mg_file_bring(const char *path, bool wait)
+{
+    mg_thread *t;
+    int i;
+    if (mg_flag("no-files-ahead")) return;
+    pthread_mutex_lock(&g_ram_lock);
+    i = g_nbring;
+    if (i < BRING_MOST) {
+        g_bring[i].path = mg_strdup(path);
+        __sync_synchronize();
+        g_nbring++;
+    }
+    pthread_mutex_unlock(&g_ram_lock);
+    if (i >= BRING_MOST) return;
+    if (wait) bring_one(i);
+    else if (!mg_atomic_xchg(&g_bringing, 1) && (t = mg_thread_start(bring_main, NULL, 64 * 1024, "files ahead")) != NULL) mg_thread_detach(t);
 }
 
 static MG_HOSTCB void ram_main(void *arg)
