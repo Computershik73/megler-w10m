@@ -989,8 +989,10 @@ static void test_waiting(void)
     poke_and_poll(p, 2, efd, true, "the eventfd");
     CHECK(N.read(efd, &drained, 8) == 8 && drained == 1);
 
-    /* select: the same three, the socket readable; the timeout says what was left. */
+    /* select: the same three, the socket readable; the timeout says what was left. (There by then: BlackBerry 10's loopback takes a moment, and the pipe to be
+       written to would end the select before.) */
     CHECK(N.send(a, "s", 1, 0) == 1);
+    CHECK(N.poll(p, 1, 2000) == 1);
     top = b > fds[0] ? b : fds[0];
     top = top > efd ? top : efd;
     memset(rd, 0, sizeof(rd));

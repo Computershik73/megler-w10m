@@ -239,6 +239,26 @@ static mg_jobj *bytes_of(const u8 *data, size_t size)
     return a;
 }
 
+/* A file, whole, read into the array itself; null where it cannot be, or does not begin with those bytes. */
+static mg_jobj *bytes_of_file(const char *path, const u8 *begins, size_t nbegins)
+{
+    mg_file *f = mg_file_open(path, MG_O_READ, NULL);
+    mg_stat st;
+    mg_jobj *a = NULL;
+    size_t got = 0;
+    if (!f) return NULL;
+    if (mg_file_stat(f, &st) && st.size >= nbegins && st.size <= 0x7FFFFFFFu && (a = mg_dvm_new_array("[B", (i32)st.size)) != NULL && a->u.arr.data) {
+        while (got < (size_t)st.size) {
+            const i64 r = mg_file_read(f, (u8 *)a->u.arr.data + got, (size_t)st.size - got, NULL);
+            if (r <= 0) break;
+            got += (size_t)r;
+        }
+        if (got != (size_t)st.size || memcmp(a->u.arr.data, begins, nbegins) != 0) a = NULL;
+    }
+    mg_file_close(f);
+    return a;
+}
+
 /* A file of one of the APKs, whole; null when it is not there. */
 /*
  * Files of the APKs read lately, kept inflated (at most KEPT_BYTES in all, each at most KEPT_ONE): a list inflates the
@@ -557,18 +577,16 @@ N(Native_readApkResourceTable)
      * same 9 MB each time. The APK is in the services' shared folder, which all of Megler's packages can write to.
      */
     if (e->usize >= (1u << 20) && n) {
-        size_t have = 0;
-        u8 *bytes;
+        static const u8 table[] = { 2, 0, 12, 0 };        /* RES_TABLE_TYPE, its header's size */
+        mg_jobj *have;
         kept = mg_sprintf("%s.%08x%s.arsc", J.apk_path[apk], (unsigned)e->crc, joined);
-        bytes = mg_file_read_all(kept, &have);
-        if (bytes && have >= 12 && bytes[0] == 2 && bytes[1] == 0) {
-            c->ret.l = bytes_of(bytes, have);
-            mg_info("java: %s's resource table: %u KB with the languages the app has (%s), as cut before", file, (unsigned)(have >> 10), joined + 1);
-            free(bytes);
+        have = bytes_of_file(kept, table, sizeof(table));
+        if (have) {
+            c->ret.l = have;
+            mg_info("java: %s's resource table: %u KB with the languages the app has (%s), as cut before", file, (unsigned)(have->u.arr.len >> 10), joined + 1);
             free(kept);
             return;
         }
-        free(bytes);
     }
     if (!(data = mg_zip_read(&J.apk[apk], e, 256u << 20, &size))) {
         free(kept);

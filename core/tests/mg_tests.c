@@ -2185,6 +2185,93 @@ static MG_HOSTCB void small_reads_on(void *arg)
 }
 
 /*
+ * Two handles of one file, each open to be read and written, by lot: read and written where each stands, moved, asked where they stand and where the
+ * file ends, the file cut; what each reads is what is in it. BlackBerry 10's host keeps such a handle's place itself and reads ahead for
+ * it (host/mg_host_posix.c, placed). Then the process is copied: the place is the parent's and the copy's together, as Linux has it.
+ */
+static void both_ways(const char *scratch)
+{
+    enum { MOST = 60000, STEPS = 6000 };
+    char *path = mg_sprintf("%s/both-ways.bin", scratch);
+    u8 *is = (u8 *)calloc(MOST, 1), *got = (u8 *)malloc(10000), put[64];
+    u32 lot = 362436069u, size = 9000, at[2] = { 0, 0 }, i, k, wrong = 0, reads = 0, writes = 0;
+    mg_file *f[2], *end;
+    const u64 t0 = mg_time_monotonic_ns();
+    say("a file read and written by two handles, each where it stands, %d steps by lot", (int)STEPS);
+    for (i = 0; i < size; i++) is[i] = (u8)(i * 13 + (i >> 8));
+    CHECK(mg_file_write_all(path, is, size));
+    for (i = 0; i < 2; i++) f[i] = mg_file_open(path, MG_O_READ | MG_O_WRITE, NULL);
+    CHECK(f[0] && f[1]);
+    for (i = 0; f[0] && f[1] && i < STEPS; i++) {
+        u32 h, m;
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        h = lot >> 31;
+        k = lot % 32u;
+        if (k < 18) {
+            const u32 n = k < 15 ? 1 + ((lot >> 8) & 15) : k < 17 ? 1 + ((lot >> 8) & 4095) : 8193 + ((lot >> 8) & 1023), left = at[h] < size ? size - at[h] : 0, want = n < left ? n : left;
+            const i64 g = mg_file_read(f[h], got, n, NULL);
+            if (g != (i64)want || memcmp(got, is + at[h], want)) {
+                if (wrong++ < 8) say("  step %u: handle %u, %u bytes at %u of %u: %d read, %u there%s", i, h, n, at[h], size, (int)g, want, g == (i64)want ? ", others" : "");
+            }
+            at[h] += want;
+            reads++;
+        } else if (k < 24) {
+            u32 n = 1 + ((lot >> 8) & 63);
+            if (at[h] + n > MOST) continue;
+            for (m = 0; m < n; m++) put[m] = (u8)(lot >> (m & 15));
+            if (mg_file_write(f[h], put, n, NULL) != (i64)n) wrong++;
+            memcpy(is + at[h], put, n);
+            at[h] += n;
+            if (at[h] > size) size = at[h];
+            writes++;
+        } else if (k < 29) {
+            const u32 to = (lot >> 8) % (size < MOST - 200 ? size + 100 : size);
+            if ((k < 26 ? mg_file_seek(f[h], to, 0, NULL) : k < 28 ? mg_file_seek(f[h], (i64)to - (i64)size, 2, NULL) : mg_file_seek(f[h], (i64)to - (i64)at[h], 1, NULL)) != (i64)to) wrong++;
+            at[h] = to;
+        } else if (k == 29) {
+            if (mg_file_seek(f[h], 0, 1, NULL) != (i64)at[h] || mg_file_seek(f[h], -1 - (i64)at[h], 1, NULL) >= 0 || mg_file_seek(f[h], 0, 1, NULL) != (i64)at[h]) wrong++;
+        } else if (k == 30) {
+            /* (Where the other stands, by an offset: neither moves.) */
+            if (at[1 - h] + 8 > MOST) continue;
+            memset(put, (int)i, 8);
+            if (mg_file_pwrite(f[h], put, 8, at[1 - h], NULL) != 8) wrong++;
+            memcpy(is + at[1 - h], put, 8);
+            if (at[1 - h] + 8 > size) size = at[1 - h] + 8;
+        } else if (size > 6000) {
+            const u32 cut = (lot >> 8) % 3000;
+            memset(is + size - cut, 0, cut);
+            size -= cut;
+            if (!mg_file_truncate(f[h], size, NULL)) wrong++;
+        }
+    }
+    say("  %u reads, %u writes in %.2f s: %u wrong", reads, writes, (double)(mg_time_monotonic_ns() - t0) / 1e9, wrong);
+    CHECK_INT((int)wrong, 0);
+    /* One that adds at the end, wherever the others left it. */
+    end = mg_file_open(path, MG_O_WRITE | MG_O_APPEND, NULL);
+    CHECK(end && f[0] && mg_file_write(end, "abcd", 4, NULL) == 4 && mg_file_seek(f[0], 0, 2, NULL) == (i64)size + 4 && mg_file_write(f[0], "ef", 2, NULL) == 2 &&
+          mg_file_write(end, "gh", 2, NULL) == 2 && mg_file_pread(f[1], got, 100, size, NULL) == 8 && !memcmp(got, "abcdefgh", 8));
+    if (end) mg_file_close(end);
+    if (f[0] && f[1] && !g_package_selftest && !MG_HOST_WINDOWS) {
+        mg_hproc child = 0;
+        u32 id = 0;
+        char why[200];
+        int code = -1, made;
+        CHECK(mg_file_seek(f[0], 1000, 0, NULL) == 1000);
+        made = mg_host_fork(&child, &id, why, sizeof(why));
+        if (made == 0) mg_host_exit_now((mg_file_write(f[0], "the copy's", 10, NULL) == 10 && mg_file_seek(f[0], 0, 1, NULL) == 1010 ? 7 : 9) << 8);
+        CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+        if (made == 1) mg_hproc_close(child);
+        CHECK(mg_file_seek(f[0], 0, 1, NULL) == 1010 && mg_file_write(f[0], " and more", 9, NULL) == 9);
+        CHECK(mg_file_pread(f[1], got, 19, 1000, NULL) == 19 && !memcmp(got, "the copy's and more", 19));
+    }
+    for (i = 0; i < 2; i++) if (f[i]) mg_file_close(f[i]);
+    mg_path_remove(path, NULL);
+    free(path);
+    free(is);
+    free(got);
+}
+
+/*
  * A file read in small pieces while it is written, cut and made longer by another handle, by lot: each read gives what is in it
  * then, from where the last one ended or where a seek put it. BlackBerry 10's host reads such a file ahead and gives the
  * pieces out of what it has (host/mg_host_posix.c, ahead_read), and keeps its place itself. Then by a copy of the process.
@@ -2193,7 +2280,7 @@ static void small_reads(const char *scratch)
 {
     enum { MOST = 40000, STEPS = 6000 };
     char *path = mg_sprintf("%s/small-reads.bin", scratch);
-    u8 *is = (u8 *)malloc(MOST), got[2048];
+    u8 *is = (u8 *)malloc(MOST), *got = (u8 *)malloc(10000);
     u32 lot = 88675123u, size = 20000, at = 0, i, k, wrong = 0, reads = 0, writes = 0;
     mg_file *r, *w;
     const u64 t0 = mg_time_monotonic_ns();
@@ -2207,7 +2294,7 @@ static void small_reads(const char *scratch)
         lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
         k = lot % 32u;
         if (k < 24) {                                 /* read: 1 to 8 bytes mostly, now and then more than is read ahead for */
-            const u32 n = k < 20 ? 1 + ((lot >> 8) & 7) : k < 23 ? 1 + ((lot >> 8) & 1023) : 1025 + ((lot >> 8) & 1023), left = at < size ? size - at : 0, want = n < left ? n : left;
+            const u32 n = k < 20 ? 1 + ((lot >> 8) & 7) : k < 22 ? 1 + ((lot >> 8) & 1023) : k == 22 ? 1025 + ((lot >> 8) & 7167) : 8193 + ((lot >> 8) & 1023), left = at < size ? size - at : 0, want = n < left ? n : left;
             const i64 g = k & 1 ? mg_file_read(r, got, n, NULL) : mg_file_pread(r, got, n, at, NULL);
             if (g != (i64)want || memcmp(got, is + at, want)) {
                 if (wrong++ < 8) say("  step %u: %u bytes at %u of %u: %d read, %u there%s", i, n, at, size, (int)g, want, g == (i64)want ? ", others" : "");
@@ -2286,16 +2373,113 @@ static void small_reads(const char *scratch)
     CHECK(mg_path_remove(path, NULL));
     free(path);
     free(is);
+    free(got);
 }
+/*
+ * Reads of more than a file has, by a place and by an offset, into memory in use and into memory nothing touched yet: what the file has, and past it nothing changed.
+ * (BlackBerry 10's host writes a byte of each page it is to read into first: touch_first.)
+ */
+static void test_long_reads(const char *scratch)
+{
+    static const u32 sizes[] = { 1, 4096, 10000, 65536, 70001, 200000 }, asked[] = { 5000, 8192, 20000, 65536, 100000, 300000 };
+    char *path = mg_sprintf("%s/long-reads.bin", scratch);
+    u8 *is = (u8 *)malloc(200000), *in = (u8 *)malloc(300000 + 64);
+    u32 i, k, n, wrong = 0, runs = 0;
+    say("reads of more than a file has");
+    for (i = 0; i < 200000; i++) is[i] = (u8)(i * 7 + (i >> 9));
+    for (i = 0; i < MG_COUNT(sizes); i++) {
+        mg_file *f;
+        CHECK(mg_file_write_all(path, is, sizes[i]));
+        f = mg_file_open(path, MG_O_READ, NULL);
+        CHECK(f != NULL);
+        for (k = 0; f && k < MG_COUNT(asked) * 4; k++) {
+            const u32 want = asked[k / 4], from = k & 1 ? sizes[i] / 3 : 0, left = sizes[i] - from, gets = want < left ? want : left, off = k & 2 ? 13 : 0;
+            i64 g;
+            for (n = 0; n < want + 64; n++) in[n] = (u8)(n ^ 0x5a);
+            g = k & 1 ? mg_file_pread(f, in + off, want, from, NULL) : mg_file_seek(f, 0, 0, NULL) == 0 ? mg_file_read(f, in + off, want, NULL) : -1;
+            if (g != (i64)gets || memcmp(in + off, is + from, gets)) wrong++;
+            for (n = 0; n < want + 64; n++) if ((n < off || n >= off + gets) && in[n] != (u8)(n ^ 0x5a)) { wrong++; break; }
+            runs++;
+        }
+        {
+            u8 *fresh = (u8 *)mg_mem_alloc(300000);
+            CHECK(f && fresh && mg_file_pread(f, fresh, 300000, 0, NULL) == (i64)sizes[i] && !memcmp(fresh, is, sizes[i]) && !fresh[sizes[i]] && !fresh[299999]);
+            if (fresh) mg_mem_release(fresh, 300000);
+        }
+        if (f) mg_file_close(f);
+    }
+    say("  %u reads: %u wrong", runs, wrong);
+    CHECK_INT((int)wrong, 0);
+    mg_path_remove(path, NULL);
+    free(path);
+    free(is);
+    free(in);
+}
+
+/*
+ * Random numbers: on BlackBerry 10 the core's own generator run by the system's key (host/mg_host_posix.c, own_random). Its block is RFC
+ * 8439's (2.3.2), what it gives is not what it gave, and a copy of the process gives others than its parent.
+ */
+#if defined(__QNXNTO__)
+extern void mg_chacha20_block(const u32 in[16], u8 out[64]);
+#endif
+static void test_random(const char *scratch)
+{
+    u8 a[600], b[600];
+    u32 i, ones = 0;
+    say("random numbers");
+#if defined(__QNXNTO__)
+    {
+        static const u8 is[64] = { 0x10, 0xf1, 0xe7, 0xe4, 0xd1, 0x3b, 0x59, 0x15, 0x50, 0x0f, 0xdd, 0x1f, 0xa3, 0x20, 0x71, 0xc4, 0xc7, 0xd1, 0xf4, 0xc7, 0x33, 0xc0,
+                                   0x68, 0x03, 0x04, 0x22, 0xaa, 0x9a, 0xc3, 0xd4, 0x6c, 0x4e, 0xd2, 0x82, 0x64, 0x46, 0x07, 0x9f, 0xaa, 0x09, 0x14, 0xc2, 0xd7, 0x05,
+                                   0xd9, 0x8b, 0x02, 0xa2, 0xb5, 0x12, 0x9c, 0xd1, 0xde, 0x16, 0x4e, 0xb9, 0xcb, 0xd0, 0x83, 0xe8, 0xa2, 0x50, 0x3c, 0x4e };
+        u32 in[16] = { 0x61707865, 0x3320646e, 0x79622d32, 0x6b206574, 0, 0, 0, 0, 0, 0, 0, 0, 1, 0x09000000, 0x4a000000, 0 };
+        u8 out[64];
+        for (i = 0; i < 32; i++) in[4 + i / 4] |= i << (8 * (i % 4));
+        mg_chacha20_block(in, out);
+        CHECK(!memcmp(out, is, 64));
+    }
+#endif
+    mg_random(a, sizeof(a));
+    mg_random(b, sizeof(b));
+    CHECK(memcmp(a, b, sizeof(a)) != 0);
+    for (i = 0; i < 8 * sizeof(a); i++) ones += (a[i / 8] >> (i % 8) & 1) + (b[i / 8] >> (i % 8) & 1);
+    /* (9600 bits: 4800 of them, give or take six times 49.) */
+    CHECK(ones > 4500 && ones < 5100);
+    if (!g_package_selftest && !MG_HOST_WINDOWS) {
+        char *path = mg_sprintf("%s/random.bin", scratch);
+        mg_hproc child = 0;
+        u32 id = 0;
+        char why[200];
+        int code = -1, made = mg_host_fork(&child, &id, why, sizeof(why));
+        size_t n = 0;
+        u8 *its;
+        if (made == 0) {
+            mg_random(b, 32);
+            mg_host_exit_now((mg_file_write_all(path, b, 32) ? 7 : 9) << 8);
+        }
+        mg_random(a, 32);
+        CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+        if (made == 1) mg_hproc_close(child);
+        its = (u8 *)mg_file_read_all(path, &n);
+        CHECK(its && n == 32 && memcmp(its, a, 32) != 0);
+        free(its);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+}
+
 static void test_small_reads(const char *scratch)
 {
     char *known = mg_sprintf("%s/small-reads", scratch);
     small_reads(scratch);
+    both_ways(scratch);
     /* (And in a folder that is known by heart, which is when BlackBerry 10's host knows of what other processes write. One of its own: the
        storage's tests write into the scratch folder past the layer.) */
     CHECK(mg_path_mkdirs(known));
     mg_path_known(known, 60000);
     small_reads(known);
+    both_ways(known);
     free(known);
 }
 
@@ -20892,6 +21076,8 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("small_reads", test_small_reads(scratch));
+    GROUP("random", test_random(scratch));
+    GROUP("long_reads", test_long_reads(scratch));
     GROUP("apps_read", test_apps_read(scratch));
     GROUP("file_views", test_file_views(scratch));
     GROUP("lock_holders", test_lock_holders());

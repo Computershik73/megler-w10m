@@ -26,6 +26,9 @@ void mg_mmap_hold_for_art_again(void);
 void mg_mmap_hold_for_art_drop(void);
 /* The boot image's code of ART's files at `root` copied to its place now, on another thread, where the host is one for which that saves the main thread the time (bionic/mg_libc_mem.c). */
 void mg_mmap_art_ahead(const char *root);
+/* The places the app's own image (beside its compiled code) was made for, its own and the code's, held for ART from now on; and what of them it has not asked for given back. */
+void mg_mmap_art_app(const char *host_code, const char *code);
+void mg_mmap_art_app_opened(void);
 
 #if MG_ARCH_ARM32
 
@@ -117,6 +120,7 @@ typedef struct art_obj {
     struct art_obj *next;          /* in its bucket */
     char etype;                    /* an array's element type ('L' for objects), 0 otherwise */
     bool dirty;                    /* in the thread's list of arrays to write back */
+    bool in_place;                 /* an array of numbers whose `data` is the Java heap's own (array_at) */
     volatile i32 pins;             /* native calls running that used it (each thread's outermost call, once) */
 } art_obj;
 
@@ -376,6 +380,29 @@ static void array_copy_failed(art_obj *a, u32 len, int esz)
     }
 }
 
+/*
+ * Where an array's elements are in the Java heap: nothing moves there under the collector ART is run with (CMS, for the foreground and the background), and
+ * GetPrimitiveArrayCritical gives the place itself. NULL where it gave a copy. A native then reads and writes the array itself, as an app's own natives do through
+ * that call: each array that came to one of Megler's natives, or was made by one, was copied out of the heap and back again however little of it was used. A resource
+ * table of 9.6 MB read from its file for Java was so in memory four times, 38 MB of pages touched on the way to Play Store's first frame. The flag art-array-copies: as before.
+ */
+static void *array_at(void *env, jref ref)
+{
+    static int wanted = -1;
+    u8 copy = 0;
+    void *at;
+    if (wanted < 0) wanted = mg_flag("art-array-copies") ? 0 : 1;
+    if (!wanted) return NULL;
+    at = MG_GFN(f_p_erp, FN(env, J_GetPrimitiveArrayCritical))(env, ref, &copy);
+    if (!at) {
+        if (exc(env)) exc_clear(env);
+        return NULL;
+    }
+    /* (JNI_ABORT: a copy, had ART made one, dropped.) */
+    MG_GFN(f_v_erpw, FN(env, J_ReleasePrimitiveArrayCritical))(env, ref, at, copy ? 2 : 0);
+    return copy ? NULL : at;
+}
+
 static void array_read(void *env, art_obj *a)
 {
     u32 len = MG_GFN(f_w_err0, FN(env, J_GetArrayLength))(env, a->ref, NULL), i;
@@ -411,7 +438,14 @@ static void array_read(void *env, art_obj *a)
         mg_lock_release(&A.lock);
     } else {
         int esz = prim_size(a->etype);
-        if (a->o.u.arr.len != len || !a->o.u.arr.data) {
+        void *at = array_at(env, a->ref);
+        if (at || a->in_place) {
+            if (!a->in_place) free(a->o.u.arr.data);
+            a->o.u.arr.data = at;
+            a->o.u.arr.len = len;
+            a->in_place = at != NULL;
+        }
+        if (!a->in_place && (a->o.u.arr.len != len || !a->o.u.arr.data)) {
             void *data = calloc(len ? len : 1, (size_t)esz);
             if (!data) {
                 array_copy_failed(a, len, esz);
@@ -423,7 +457,7 @@ static void array_read(void *env, art_obj *a)
         }
         a->o.u.arr.esz = (u8)esz;
         a->o.u.arr.etype = a->etype;
-        if (len) MG_GFN(f_v_erwwp, FN(env, J_GetPrimArrayRegion0 + prim_index(a->etype)))(env, a->ref, 0, len, a->o.u.arr.data);
+        if (len && !a->in_place) MG_GFN(f_v_erwwp, FN(env, J_GetPrimArrayRegion0 + prim_index(a->etype)))(env, a->ref, 0, len, a->o.u.arr.data);
     }
     dirty(a);
 }
@@ -434,7 +468,7 @@ static void array_write(void *env, art_obj *a)
     if (a->etype == 'L') {
         for (i = 0; i < a->o.u.oarr.len; i++)
             MG_GFN(f_v_erwr, FN(env, J_SetObjectArrayElement))(env, a->ref, i, a->o.u.oarr.v[i] ? ((art_obj *)a->o.u.oarr.v[i])->ref : NULL);
-    } else if (a->o.u.arr.len) {
+    } else if (a->o.u.arr.len && !a->in_place) {
         MG_GFN(f_v_erwwp, FN(env, J_SetPrimArrayRegion0 + prim_index(a->etype)))(env, a->ref, 0, a->o.u.arr.len, a->o.u.arr.data);
     }
 }
@@ -580,7 +614,7 @@ static void free_handle(art_obj *a)
 {
     if (a->o.kind == MG_J_STRING) { free(a->o.u.str.utf8); free(a->o.u.str.u16); }
     else if (a->etype == 'L') free(a->o.u.oarr.v);
-    else if (a->etype) free(a->o.u.arr.data);
+    else if (a->etype && !a->in_place) free(a->o.u.arr.data);
     free(a);
 }
 
@@ -1794,6 +1828,7 @@ void mg_artvm_set_app_loader(mg_jobj *loader)
         del_local(env, c);
     }
     A.app_loader = loader ? new_global(env, mg_artvm_ref(loader)) : NULL;
+    if (loader) mg_mmap_art_app_opened();
     if (old) MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, old);
     /* Class.forName from the framework finds the app's classes too, as in Megler's runtime (patch-art.py, "forname"). */
     if (A.set_app_loader) MG_GFN(f_v_er, A.set_app_loader)(env, A.app_loader);
@@ -2782,6 +2817,7 @@ typedef struct aot_files {
     char *code, *code_notes, *code_facts;    /* its code, the notes of that, and the facts of the framework they are of */
     char *notes;                             /* where this one's notes go */
     bool more;                               /* another of the app's splits follows, with this one's context and this one */
+    bool image;                              /* an image of its classes is to lie beside it ("....art") */
 } aot_files;
 
 static void aot_files_free(aot_files *f)
@@ -2802,6 +2838,22 @@ static void aot_files_free(aot_files *f)
  * `plan` says (mg_aot.h, by the phone's memory) and the swap file open as `swap_fd` (-1: none); of the last compile what
  * `files` says, and what it says left for the next. Its status.
  */
+/*
+ * An app's image beside its code (Android's app image, "....art"): the classes its profile names, loaded and linked by the compile, which ART maps as it opens the code
+ * (oat_file_assistant.cc, OpenImageSpace) and else makes one after another as the app comes to them: 22,000 in Play Store's first 14 s, 8,000 with it. Only of an app that is
+ * compiled by its own profile, and of its base alone. On BlackBerry 10 always, but under the flag art-no-app-image; elsewhere under the flag art-app-image: there it is not
+ * mapped at the place it was made for, and costs what it saves.
+ *
+ * Where it is made for, the app's code right after it: below the boot image, above what an app's process has mapped by the time ART starts. dex2oat's own choice, 64 MB
+ * past the boot image's code, is in the midst of the Java heap here.
+ */
+#if defined(__QNXNTO__)
+#define APP_IMAGE_WANTED() (!mg_flag("art-no-app-image"))
+#else
+#define APP_IMAGE_WANTED() (mg_flag("art-app-image"))
+#endif
+#define APP_IMAGE_AT 0x40000000u
+
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
                        const mg_aot_plan *plan, int swap_fd, const aot_files *files)
@@ -2818,6 +2870,8 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *code_notes_arg = files->code ? mg_sprintf("--megler-notes-before=%s", files->code_notes) : NULL;
     char *code_facts_arg = files->code ? mg_sprintf("--megler-framework-before=%s", files->code_facts) : NULL;
     char *notes_arg = files->notes ? mg_sprintf("--megler-notes=%s", files->notes) : NULL;
+    char *image_arg = profile && files->image ? mg_sprintf("--app-image-file=%.*s.art", (int)(strrchr(oat, '.') - oat), oat) : NULL;
+    char *image_at_arg = image_arg ? mg_sprintf("--base=0x%x", APP_IMAGE_AT) : NULL;
     char *argv[48];
     int argc = 0;
     i32 rc;
@@ -2879,6 +2933,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
         if (mg_flag("art-aot-check-taken")) argv[argc++] = (char *)"--megler-check-taken";
     }
     if (notes_arg) argv[argc++] = notes_arg;
+    if (image_arg) argv[argc++] = image_arg, argv[argc++] = image_at_arg;
     if (code_arg || notes_arg) argv[argc++] = (char *)"--megler-framework=" FACTS_GUEST;
     if (files->more) argv[argc++] = (char *)"--megler-keep-context";
     argv[argc] = NULL;
@@ -2888,7 +2943,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     mg_mmap_cow_writer(false);
     free(apk_arg); free(loc_arg); free(oat_arg); free(dir_arg); free(profile_arg); free(large_arg);
     free(threads_arg); free(xms_arg); free(xmx_arg); free(swap_arg); free(verified_arg); free(checks_arg);
-    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg);
+    free(code_arg); free(code_notes_arg); free(code_facts_arg); free(notes_arg); free(image_arg); free(image_at_arg);
     return rc;
 }
 
@@ -3084,6 +3139,24 @@ static void remove_split_oats(const char *pkg)
     }
 }
 
+/* The image of the app's classes beside its code, which is of that code alone. */
+static void image_gone(const char *host_oat)
+{
+    char *image = beside_oat(host_oat, "art");
+    mg_path_remove(image, NULL);
+    free(image);
+}
+
+/* An app's image and its code brought into memory where they are not (BlackBerry 10): beside its start, or (`wait`) as its compile ends, for its first start after it. */
+static void app_code_bring(const char *host_oat, bool wait)
+{
+    char *image = beside_oat(host_oat, "art");
+    mg_stat st;
+    if (mg_path_stat(image, &st, NULL)) mg_file_bring(image, wait);
+    mg_file_bring(host_oat, wait);
+    free(image);
+}
+
 /* dex2oat's swap file beside the app's code (compile_app): one a compile left, cut off, can be hundreds of megabytes. */
 static void remove_swap(const char *host_oat)
 {
@@ -3140,6 +3213,7 @@ static u64 ready_code(const char *pkg, const char *stamp, const char *host_oat, 
     if (ok) {
         mg_path_remove(stamp_path, NULL);
         remove_swap(host_oat);
+        image_gone(host_oat);
         checks_gone(host_oat);
         verified_done(host_oat);
         code_done(host_oat);
@@ -3337,11 +3411,12 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                  * app verified only, a large one compiled whole. (A compile by it that its process's end cut off is counted
                  * above: the light compile after two.)
                  */
-                char *with = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx%s filter %s profile %016llx",
+                char *with = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx%s filter %s profile %016llx%s",
                                         (unsigned long long)apk_st.size, (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
                                         P.nsplits ? " ctx2" : "", (unsigned long long)app_libraries_id(),
                                         (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), compact ? " cdex" : "", speed_profile + 18,
-                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size));
+                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size), APP_IMAGE_WANTED() ? " classes" : "");
+                /* ("classes": with an image of them beside it; an app compiled without is compiled again, most of its code taken as it is.) */
                 size_t was_size = 0;
                 char *was = (char *)mg_file_read_all(stamp_path, &was_size);
                 bool fell = was && was_size > strlen(with) && !memcmp(was, with, strlen(with)) && has_text(was, was_size, ": dex2oat failed");
@@ -3413,6 +3488,7 @@ stamped:
             mg_path_remove(host_oat, NULL);
             mg_path_remove(vdex, NULL);
             remove_swap(host_oat);
+            image_gone(host_oat);
             free(vdex);
             aot_wanted(pkg);
             mg_warn("art: the app's code was being compiled when that process ended, before it was over: it runs by the JIT; Megler "
@@ -3421,6 +3497,10 @@ stamped:
             goto out;
         } else if (!cut) {
             mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
+            if (!only) {
+                mg_mmap_art_app(host_oat, oat);
+                app_code_bring(host_oat, false);
+            }
             snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
             result = MEGLER_COMPILED_ALREADY;
             goto out;
@@ -3455,6 +3535,7 @@ stamped:
             mg_path_remove(vdex, NULL);
             mg_path_remove(notes, NULL);
             remove_swap(host_oat);
+            image_gone(host_oat);
             /* (And what the compiles that were cut off had put aside of the one before them; its splits' code, which is of
                that one's framework.) */
             checks_gone(host_oat);
@@ -3667,6 +3748,8 @@ stamped:
         /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
         mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
+        image_gone(host_oat);
+        files.image = profile_guest && APP_IMAGE_WANTED();
         rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd, &files);
         verified_done(host_oat);
         code_done(host_oat);
@@ -3705,6 +3788,7 @@ stamped:
                            vdex_kb, level == MG_AOT_LIGHT ? ", light (quickened only)" : "");
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
+        if (made && only) app_code_bring(host_oat, true);
         /* (The flag art-keep-verified: of any app, for tools/android9-art-ready.sh.) */
         if (made && (gms_own_package(pkg) || mg_flag("art-keep-verified"))) {
             char *found = verified_file(host_oat);

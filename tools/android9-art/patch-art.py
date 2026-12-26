@@ -6946,6 +6946,61 @@ static bool g_megler_keep_context = false;
 ''', 'replace'),
 ])
 
+# An app image (--app-image-file): the classes an app's profile names, loaded and linked, for ART to map as the app starts. Its writer takes the app's
+# class loader for the only one with classes; Megler's framework has a loader of its own, the app's parent, and the libraries of an
+# older Android another. Their classes are none of the image's (PruneAppImageClassInternal), and neither are their tables.
+patch('dex2oat/linker/image_writer.h', [
+    ('apploaderfield', '''  std::unordered_set<mirror::ClassLoader*> class_loaders_;
+''', '''
+  // MEGLER: apploaderfield -- the loader of the DEX files that are compiled; those with a class table beside it are its parents.
+  mirror::ClassLoader* megler_app_loader_ = nullptr;
+''', 'after'),
+])
+patch('dex2oat/linker/image_writer.cc', [
+    ('apploaderchild', '''      DCHECK(class_loader_ == nullptr);
+      class_loader_ = class_loader;
+''', '''      // MEGLER: apploaderchild -- the one that is no other's parent.
+      bool megler_parent = false;
+      for (ObjPtr<mirror::ClassLoader> child = class_loader_; child != nullptr; child = child->GetParent()) {
+        megler_parent |= child == class_loader;
+      }
+      if (!megler_parent) {
+        class_loader_ = class_loader;
+      }
+''', 'replace'),
+    ('apploaderkept', '''    DCHECK_EQ(class_loader != nullptr, compile_app_image_);
+''', '''    megler_app_loader_ = class_loader.Ptr();  // MEGLER: apploaderkept
+''', 'after'),
+    ('apploadercaches', '''    // Pass the class loader associated with the DexCache. This can either be
+''', '''    if (!IsInBootImage(dex_cache.Ptr()) &&  // MEGLER: apploadercaches -- (the framework's go with its classes)
+        dex_file_oat_index_map_.find(dex_cache->GetDexFile()) == dex_file_oat_index_map_.end()) {
+      continue;
+    }
+''', 'before'),
+    ('apploadertable', '''      if (class_loader->GetClassTable() != nullptr) {
+''', '''      if (class_loader->GetClassTable() != nullptr && class_loader == megler_app_loader_) {  // MEGLER: apploadertable
+''', 'replace'),
+])
+
+# And one such image in a process: another of the app's processes that is hosted in this one opens the app's code for a loader of its own (megler.Processes). ART
+# put the image in a second time, at another place, every address in it written anew, and then found the loader none it knows: 0.4 s for nothing. That
+# loader's classes are made as they are asked for.
+patch('runtime/oat_file_assistant.cc', [
+    ('apploaderonce', '''  std::string error_msg;
+  ScopedObjectAccess soa(Thread::Current());
+  std::unique_ptr<gc::space::ImageSpace> ret =
+''', '''  std::string error_msg;
+  ScopedObjectAccess soa(Thread::Current());
+  // MEGLER: apploaderonce
+  for (gc::space::ContinuousSpace* space : Runtime::Current()->GetHeap()->GetContinuousSpaces()) {
+    if (space->IsImageSpace() && art_file == space->GetName()) {
+      return nullptr;
+    }
+  }
+  std::unique_ptr<gc::space::ImageSpace> ret =
+''', 'replace'),
+])
+
 
 write_patched()
 write_rules()
