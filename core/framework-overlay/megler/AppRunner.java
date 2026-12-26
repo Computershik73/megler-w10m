@@ -465,6 +465,12 @@ public final class AppRunner {
         } else {
             launch(activityClass, main, null, -1, launcher, null, SHELL_REFERRER);
         }
+        /* (For the tests: megler.Monkey, which no package has.) */
+        if (Native.flag("monkey")) try {
+            java.lang.reflect.Method m = Class.forName("megler.Monkey").getDeclaredMethod("start");
+            m.setAccessible(true);
+            m.invoke(null);
+        } catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "the flag monkey is on, and megler.Monkey is not in this build"); }
         Looper.loop();
     }
     public static Application application() { return sApp; }
