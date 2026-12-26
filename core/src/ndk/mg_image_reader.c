@@ -319,6 +319,8 @@ void mg_image_reader_let_go(mg_image_reader *r)
 
 bool mg_image_reader_open(const mg_image_reader *r) { return r && !r->closed; }
 
+void mg_image_reader_on_display(mg_image_reader *r, int which) { r->display = which; }
+
 void mg_image_reader_size(const mg_image_reader *r, i32 *width, i32 *height)
 {
     *width = r->width;

@@ -3954,9 +3954,8 @@ scaled to its size.
 `attachToGLContext`: WebRTC's `SurfaceTextureHelper`, Flutter's `Texture`
 widgets, a player's own shader) gets its newest frame on its external texture
 at `updateTexImage`, on the consumer's thread with its context current:
-whatever the producer was -- a canvas through the `Surface`, `MediaCodec`
-(its picture read back into a bitmap: such a texture has no id of the
-shell's), a native producer's buffer, the camera -- the frame is the
+whatever the producer was -- a canvas through the `Surface`, a native
+producer's buffer, the camera -- the frame is the
 texture's front bitmap, which is turned from B, G, R, A to R, G, B, A
 (premultiplied, as Android's buffers are) and put on a texture of the
 layer's that the app's external texture is an EGL image of
@@ -3970,6 +3969,24 @@ frame keeps the last). `updateTexImage` did nothing before: WebRTC's decoded
 pictures were drawn from an empty texture, opaque black (XStreaming, issue
 #88), and Flutter drew KMPlayer's subtitles' texture -- cleared to nothing by
 the app, over the whole video -- opaque black over its picture (issue #77).
+
+A decoder's pictures that are on the graphics processor stay there. They were
+read back into a bitmap, turned round, and sent up again, four passes over 3.7
+MB for a picture of 1280x720, half of them on the app's drawing thread. Once the
+first frame has shown on which display the app draws the texture, the
+`SurfaceTexture` has an image reader of its own (`megler.media.ReaderTexture`,
+"A page's video", above): `MediaCodec` puts each picture into one of its hardware
+buffers, copied there by the shell's Direct3D device, and `updateTexImage`
+makes the app's external texture an EGL image of the newest one's
+(`mg_egl_external_picture`), which is kept until the next is taken. A canvas's
+frame on the same texture goes the old way, and the next picture this one
+again; the last picture is on the texture still after `release()`. Not on Mesa,
+nor where ANGLE shares no textures with the shell. The log says "java: a
+SurfaceTexture's picture of ... is on its OpenGL ES texture ... as its decoder's
+hardware buffer"; the flag `no-texture-pictures` brings the old way back, and
+`texture-pictures` takes this one where nothing can be shared (the tests: the
+data app's "codec-gl"). On ANGLE itself `mg_angle_windows.c` draws such pictures
+at this PC's level and at 9_3. Not seen on a phone yet.
 
 On the phone (package 270) Asphalt 9 had its window and swapped 28 frames a
 second, every one handed to the shell, and showed nothing: ANGLE's pbuffers

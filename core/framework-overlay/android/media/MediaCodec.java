@@ -671,6 +671,8 @@ public final class MediaCodec {
         }
     }
     private static final boolean TRACE = System.getenv("TL_MEDIA_TRACE") != null;
+    /** The flag texture-pictures: a decoder's pictures in the memory go through a SurfaceTexture's reader as well, for the tests. */
+    private static final boolean PICTURES = megler.Native.flag("texture-pictures");
     private int mDrawn, mSkipped;
     private long mDrawNs;
     /** Whether the surface has it. */
@@ -721,6 +723,11 @@ public final class MediaCodec {
         // Where the shell lays the video under the views, it has shown the window already: the view is not drawn again.
         int id = t.meglerGpuId(), shown = id != 0 ? megler.MediaCodecNative.showFrame(o.frame, id) : 0;
         if (shown != 0) { t.meglerGpuFrame(id, o.w, o.h, shown == 2, o.when); return true; }
+        // And for an app that draws the texture with OpenGL ES itself it stays there too, once it has drawn a first one.
+        if ((PICTURES || megler.media.ReaderTexture.onGraphicsProcessor(o.frame)) && t.meglerPicture(o.frame, o.w, o.h, o.when)) {
+            for (int k = 0; k < mTextureFrames.length; k++) mTextureFrames[k] = null;
+            return true;
+        }
         int i = mTextureNext;
         Bitmap b = mTextureFrames[i];
         if (b == null || b.getWidth() != o.w || b.getHeight() != o.h) mTextureFrames[i] = b = Bitmap.createBitmap(o.w, o.h, Bitmap.Config.ARGB_8888);

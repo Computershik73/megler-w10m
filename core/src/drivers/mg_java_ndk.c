@@ -30,6 +30,7 @@
 #include "../bionic/mg_bionic.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
+#include "../ndk/mg_ahb.h"
 #include "../ndk/mg_egl.h"
 #include "../ndk/mg_image_reader.h"
 #include "../ndk/mg_ndk.h"
@@ -1552,9 +1553,18 @@ static void IQ_nativeKey(mg_jcall *c) { mg_input_queue_key((mg_input_queue *)(in
  * cleared to nothing is a texture of nothing, as on Android, where a texture with no buffer latched reads opaque black. The
  * state is the texture's (its long), made at its first frame; detachFromGLContext lets go of the OpenGL objects with the
  * context current, release of the memory alone.
+ *
+ * A decoder's pictures that are on the graphics processor go another way once a first frame has shown on which display the
+ * app draws the texture: into the hardware buffers of a reader of the texture's own (megler.media.ReaderTexture), copied there
+ * by the shell's device, and the app's external texture is made an image of the newest's, nothing of it in the memory. Turned
+ * into colour, read back, turned round and sent up again, a picture of 1280x720 was four passes over 3.7 MB, half of them on the
+ * app's drawing thread: Flutter's videos, Unity's, WebRTC's calls and the players that draw with OpenGL ES themselves. The
+ * flag no-texture-pictures has them go through the memory as before; texture-pictures has them go through a reader where
+ * nothing can be shared, for the tests.
  */
 typedef struct st_gl {
     u32 tex;                           /* the app's external texture it was made for */
+    int which;                         /* the display its context is of (mg_egl_current_which) */
     u32 helper;
     void *image;
     int helper_w, helper_h;
@@ -1578,6 +1588,7 @@ static void ST_meglerTexImage(mg_jcall *c)
         g = (st_gl *)mg_alloc(sizeof(*g));
         c->ret.j = (i64)(mg_addr)g;
     }
+    g->which = mg_egl_current_which();
     if (g->tex != tex) {
         /* (Another texture, of a context that may not be this one: its objects are left to it.) */
         g->tex = tex;
@@ -1605,6 +1616,40 @@ static void ST_meglerTexImage(mg_jcall *c)
     if (mg_atomic_add(&said, 1) <= 3)
         mg_info("java: a SurfaceTexture's frame of %dx%d %s its OpenGL ES texture %u (updateTexImage)", (int)b.width, (int)b.height,
                 ok ? "is on" : "could NOT be put on", (unsigned)tex);
+}
+
+/* meglerTexDisplay(long state): the display a texture is drawn on, for a reader of its pictures; -1 where they are to go through the memory, or before its first frame. */
+static void ST_meglerTexDisplay(mg_jcall *c)
+{
+    static volatile i32 way = -1;
+    const st_gl *g = (const st_gl *)(mg_addr)c->args[0].j;
+    if (way < 0) way = mg_flag("no-texture-pictures") ? 0 : mg_flag("texture-pictures") ? 2 : 1;
+    c->ret.i = g && way && (way == 2 || mg_egl_pictures_shared()) ? g->which : -1;
+}
+
+/* meglerTexPicture(long state, int tex, long image): a picture of the texture's reader is what the app's external texture shows. */
+static void ST_meglerTexPicture(mg_jcall *c)
+{
+    static volatile i32 said;
+    st_gl *g = (st_gl *)(mg_addr)c->args[0].j;
+    const u32 tex = (u32)c->args[1].i;
+    mg_image *i = (mg_image *)(mg_addr)c->args[2].j;
+    mg_ahb *b = mg_ahb_of(mg_image_buffer(i));
+    i32 w = 0, h = 0;
+    c->ret.z = b && mg_egl_external_picture(tex, b);
+    if (c->ret.z && g && g->helper) {
+        /* What the frames before went into: the app's texture is not of it any more, and one that comes so again has it made anew. */
+        mg_egl_external_forget(&g->helper, &g->image);
+        g->helper_w = g->helper_h = 0;
+        free(g->rgba);
+        g->rgba = NULL;
+        g->rgba_size = 0;
+    }
+    if (mg_atomic_add(&said, 1) <= 3) {
+        mg_image_about(i, &w, &h, NULL);
+        mg_info("java: a SurfaceTexture's picture of %dx%d %s its OpenGL ES texture %u as its decoder's hardware buffer, not copied (updateTexImage)", (int)w, (int)h,
+                c->ret.z ? "is on" : "could NOT be put on", (unsigned)tex);
+    }
 }
 
 static void ST_meglerTexGone(mg_jcall *c)
@@ -1690,6 +1735,8 @@ static const mg_jhle k_natives[] = {
     { "android/hardware/HardwareBuffer", "nCopy", "(JLandroid/graphics/Bitmap;)Z", HB_nCopy },
     { "android/graphics/SurfaceTexture", "meglerTexImage", "(JILandroid/graphics/Bitmap;)J", ST_meglerTexImage },
     { "android/graphics/SurfaceTexture", "meglerTexGone", "(JZ)V", ST_meglerTexGone },
+    { "android/graphics/SurfaceTexture", "meglerTexDisplay", "(J)I", ST_meglerTexDisplay },
+    { "android/graphics/SurfaceTexture", "meglerTexPicture", "(JIJ)Z", ST_meglerTexPicture },
     { NULL, NULL, NULL, NULL },
 };
 

@@ -6341,7 +6341,7 @@ static int run_data(void)
                                             headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
                                             the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
                                             by libxaac; VP9 and VP8, which the stand-in has no decoder of, by libvpx. */
-                                         "codec-avc", "image-readers", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
+                                         "codec-avc", "image-readers", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
                                          "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-texture-time", "codec-at-its-time", "codec-forgotten", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
@@ -7039,6 +7039,10 @@ static int run_data(void)
         if (t) mg_thread_join(t);
         CHECK(counted);
     }
+    /* "codec-gl": the first picture and a canvas' frame through the memory, the others as their hardware buffers (SurfaceTexture.updateTexImage). */
+    CHECK(find_line("java: a SurfaceTexture's frame of ", 0) >= 0);
+    CHECK(count_lines(" as its decoder's hardware buffer, not copied (updateTexImage)") >= 2);
+    CHECK(count_lines("could NOT be put on its OpenGL ES texture") == 0);
     /* "codec-at-its-time": a picture released with a time is on the SurfaceView then, not as it was released. */
     CHECK(wait_line("I/DataTest: codec-at-its-time-done ", 0, 90) >= 0 && find_line("I/DataTest: codec-at-its-time-done ok", 0) >= 0);
     CHECK(wait_line("I/DataTest: codec-forgotten-done ", 0, 90) >= 0 && find_line("I/DataTest: codec-forgotten-done ok", 0) >= 0);
@@ -9812,6 +9816,14 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flags);
         free(flag);
         natives_older_libraries(apk);
+    }
+    /* data runs with the flag texture-pictures on: a decoder's pictures go through a SurfaceTexture's reader though the stand-in shares no textures ("codec-gl"). */
+    if (!strcmp(which, "data")) {
+        char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/texture-pictures", megler_data_dir());
+        mg_path_mkdirs(flags);
+        mg_file_write_all(flag, "", 0);
+        free(flags);
+        free(flag);
     }
     /* webview's other runs: with the flag webview-multiprocess, its renderer in a process of its own; and with the WebView
        package's JavaScript sandbox before the first WebView (run_webview; the app asks for the flag test-js-sandbox). */

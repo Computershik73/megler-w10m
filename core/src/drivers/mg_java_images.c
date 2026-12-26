@@ -18,6 +18,9 @@ N(RT_nNew) { c->ret.j = (i64)(mg_addr)mg_image_reader_new(c->args[0].i, c->args[
 N(RT_nOpen) { c->ret.z = mg_image_reader_open(READER); }
 N(RT_nClose) { if (READER) mg_image_reader_close(READER); }
 N(RT_nLetGo) { mg_image_reader_let_go(READER); }
+/* nDisplay(long reader, int which): where its pictures are drawn is known before the first (SurfaceTexture's reader). */
+N(RT_nDisplay) { mg_image_reader_on_display(READER, c->args[1].i); }
+N(RT_nOnGraphicsProcessor) { c->ret.z = mg_mcodec_frame_on_gpu((const mg_mframe *)(mg_addr)c->args[0].j); }
 
 /* The core's bitmap of an android.graphics.Bitmap: its field mNative. */
 static i64 bitmap_of(mg_jobj *bitmap)
@@ -153,6 +156,8 @@ static const mg_jhle k_images[] = {
     RT("nOpen", "(J)Z", RT_nOpen),
     RT("nClose", "(J)V", RT_nClose),
     RT("nLetGo", "(J)V", RT_nLetGo),
+    RT("nDisplay", "(JI)V", RT_nDisplay),
+    RT("nOnGraphicsProcessor", "(J)Z", RT_nOnGraphicsProcessor),
     RT("nBitmap", "(JLandroid/graphics/Bitmap;J)Z", RT_nBitmap),
     RT("nRgba", "(JJIIZJ)Z", RT_nRgba),
     RT("nFrame", "(JJIIJ)Z", RT_nFrame),

@@ -9004,6 +9004,107 @@ public class Main extends Activity {
         }
     }
 
+    /**
+     * "codec-gl": an app that draws a SurfaceTexture's frames with OpenGL ES itself, as Flutter, Unity and WebRTC do, on this
+     * thread with a context of its own. A frame's pixel is read through a framebuffer the external texture is the colour of
+     * (the stand-in's leave: OpenGL ES samples an external texture, it draws into none).
+     */
+    private static final class GlTexture {
+        final android.opengl.EGLDisplay display = android.opengl.EGL14.eglGetDisplay(android.opengl.EGL14.EGL_DEFAULT_DISPLAY);
+        final android.opengl.EGLContext context;
+        final android.opengl.EGLSurface pbuffer;
+        final int[] name = new int[1], framebuffer = new int[1];
+        final android.os.HandlerThread thread = new android.os.HandlerThread("gl-texture");
+        final android.graphics.SurfaceTexture texture;
+        final android.view.Surface surface;
+        final StringBuilder said = new StringBuilder();
+        private int came, taken;
+
+        GlTexture() {
+            int[] version = new int[2], n = new int[1];
+            android.opengl.EGLConfig[] config = new android.opengl.EGLConfig[1];
+            android.opengl.EGL14.eglInitialize(display, version, 0, version, 1);
+            android.opengl.EGL14.eglChooseConfig(display, new int[] { android.opengl.EGL14.EGL_RENDERABLE_TYPE, android.opengl.EGL14.EGL_OPENGL_ES2_BIT,
+                    android.opengl.EGL14.EGL_SURFACE_TYPE, android.opengl.EGL14.EGL_PBUFFER_BIT, android.opengl.EGL14.EGL_NONE }, 0, config, 0, 1, n, 0);
+            context = android.opengl.EGL14.eglCreateContext(display, config[0], android.opengl.EGL14.EGL_NO_CONTEXT,
+                    new int[] { android.opengl.EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, android.opengl.EGL14.EGL_NONE }, 0);
+            pbuffer = android.opengl.EGL14.eglCreatePbufferSurface(display, config[0], new int[] { android.opengl.EGL14.EGL_WIDTH, 1, android.opengl.EGL14.EGL_HEIGHT, 1,
+                    android.opengl.EGL14.EGL_NONE }, 0);
+            android.opengl.EGL14.eglMakeCurrent(display, pbuffer, pbuffer, context);
+            android.opengl.GLES20.glGenTextures(1, name, 0);
+            android.opengl.GLES20.glGenFramebuffers(1, framebuffer, 0);
+            thread.start();
+            texture = new android.graphics.SurfaceTexture(name[0]);
+            texture.setDefaultBufferSize(8, 8);
+            texture.setOnFrameAvailableListener(t -> { synchronized (this) { came++; notifyAll(); } }, new android.os.Handler(thread.getLooper()));
+            surface = new android.view.Surface(texture);
+        }
+
+        int pixel(int x, int y) {
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.allocateDirect(4);
+            android.opengl.GLES20.glBindFramebuffer(android.opengl.GLES20.GL_FRAMEBUFFER, framebuffer[0]);
+            android.opengl.GLES20.glFramebufferTexture2D(android.opengl.GLES20.GL_FRAMEBUFFER, android.opengl.GLES20.GL_COLOR_ATTACHMENT0, android.opengl.GLES20.GL_TEXTURE_2D, name[0], 0);
+            android.opengl.GLES20.glReadPixels(x, y, 1, 1, android.opengl.GLES20.GL_RGBA, android.opengl.GLES20.GL_UNSIGNED_BYTE, b);
+            android.opengl.GLES20.glBindFramebuffer(android.opengl.GLES20.GL_FRAMEBUFFER, 0);
+            return (b.get(3) & 255) << 24 | (b.get(0) & 255) << 16 | (b.get(1) & 255) << 8 | b.get(2) & 255;
+        }
+
+        /** The next frame waited for, taken, and a pixel of it. */
+        int newest(int x, int y) throws InterruptedException {
+            synchronized (this) {
+                for (long give = System.nanoTime() + 5000000000L; came == taken && System.nanoTime() < give;) wait(100);
+                if (came == taken) return 0;
+                taken++;
+            }
+            texture.updateTexImage();
+            return pixel(x, y);
+        }
+
+        /** The stream's first pictures, each shown and taken before the next: whether each was there, in its grey and at its time. */
+        boolean play(Stream s, int pictures) throws Exception {
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+            codec.configure(s.format(true), surface, null, 0);
+            codec.start();
+            android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+            int queued = 0, right = 0, seen = 0;
+            for (long give = System.nanoTime() + 20000000000L; seen < pictures && System.nanoTime() < give;) {
+                int i = queued < s.samples.size() ? codec.dequeueInputBuffer(0) : -1;
+                if (i >= 0) {
+                    byte[] data = s.samples.get(queued);
+                    codec.getInputBuffer(i).put(data);
+                    codec.queueInputBuffer(i, 0, data.length, s.times.get(queued++), queued == s.samples.size() ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                }
+                i = codec.dequeueOutputBuffer(info, 10000);
+                if (i < 0) continue;
+                if (info.size == 0) {
+                    codec.releaseOutputBuffer(i, false);
+                    break;
+                }
+                int n = (int) ((info.presentationTimeUs * 30 + 500000) / 1000000), grey = Math.min(255, (298 * 8 * n + 128) >> 8);
+                codec.releaseOutputBuffer(i, true);
+                int is = newest(s.width / 2, s.height / 2);
+                boolean good = is == (0xFF000000 | grey << 16 | grey << 8 | grey) && texture.getTimestamp() == info.presentationTimeUs * 1000;
+                if (good) right++;
+                else said.append(" picture ").append(n).append(" is ").append(Integer.toHexString(is)).append(" at ").append(texture.getTimestamp());
+                seen++;
+            }
+            codec.release();
+            said.append(right).append(" of ").append(pictures).append(" right; ");
+            return right == pictures;
+        }
+
+        void close() {
+            surface.release();
+            texture.release();
+            thread.quit();
+            android.opengl.GLES20.glDeleteFramebuffers(1, framebuffer, 0);
+            android.opengl.GLES20.glDeleteTextures(1, name, 0);
+            android.opengl.EGL14.eglMakeCurrent(display, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_CONTEXT);
+            android.opengl.EGL14.eglDestroySurface(display, pbuffer);
+            android.opengl.EGL14.eglDestroyContext(display, context);
+        }
+    }
+
     /** The stream's samples from..to (in decode order) through a started decoder, the last with the end of the stream when `end`. */
     /** "codec-forgotten": filled, left for longer than its thread waits, then taken from. */
     private static boolean forgotten(Stream s, StringBuilder said) throws Exception {
@@ -9156,6 +9257,9 @@ public class Main extends Activity {
      *   the SurfaceTexture, in the grey the stand-in made for its time;
      * - "image-readers": the pictures drawn on an ImageReader's surface, by the decoder and by a canvas, are its images: with
      *   a hardware buffer (PRIVATE, as Flutter asks for a plug-in's video), with luma and chroma (YUV_420_888), in colours;
+     * - "codec-gl": each picture on an external texture of the app's own OpenGL ES (SurfaceTexture.updateTexImage), at its own
+     *   time: the first as a bitmap's pixels, the others as their hardware buffers; then a canvas' frame on the same texture,
+     *   a decoder's again, and the last one still there once the SurfaceTexture is released;
      * - "codec-avc-flush": seven units, a flush, then from the IDR at 12 to the end: pictures 12 to 23 come out, none from
      *   before the flush;
      * - "codec-avc-inband": no csd; the parameter sets in a buffer flagged as codec-specific data first, as some apps send
@@ -9285,6 +9389,25 @@ public class Main extends Activity {
             thread.quit();
             detail = said.toString();
             return good && detail.endsWith("; canvas: 5x3 16,32,48,255; canvas: 5x3 112,128,144,255 third=refused");
+        });
+        step("codec-gl", () -> {
+            Stream s = Stream.read(getAssets(), "avc.mgau");
+            GlTexture g = new GlTexture();
+            try {
+                boolean first = g.play(s, 24);
+                android.graphics.Canvas c = g.surface.lockCanvas(null);
+                c.drawColor(0xFF20C040);
+                g.surface.unlockCanvasAndPost(c);
+                int canvas = g.newest(0, 0);
+                boolean second = g.play(s, 5);
+                int last = g.pixel(s.width / 2, s.height / 2);
+                g.texture.release();
+                int after = g.pixel(s.width / 2, s.height / 2);
+                detail = g.said + " canvas=" + Integer.toHexString(canvas) + " last=" + Integer.toHexString(last) + " after=" + Integer.toHexString(after) + " error=" + android.opengl.GLES20.glGetError();
+                return first && second && canvas == 0xFF20C040 && last != 0 && after == last && detail.endsWith(" error=0");
+            } finally {
+                g.close();
+            }
         });
         for (final String kind : new String[] { "vp9", "vp8" }) step("codec-" + kind, () -> {
             Stream s = Stream.read(getAssets(), kind + ".mgau");

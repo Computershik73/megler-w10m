@@ -4797,6 +4797,56 @@ static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *sce
         mg_egl_external_forget(&helper, &image);
         f->DeleteTextures(1, &mine);
     }
+    /*
+     * A decoder's pictures of a SurfaceTexture: each in a hardware buffer of the texture's own reader from the first, none through
+     * the memory, the app's texture made of the newest's (mg_egl_external_picture). Five, more than the reader has buffers; and
+     * the last is on the texture still once the reader and its buffers are gone, as after SurfaceTexture.release.
+     */
+    {
+        mg_image_reader *own = mg_image_reader_new(1, 1, MG_IMAGE_PRIVATE, 0x100, 2);
+        mg_image *shown = NULL;
+        u32 mine = 0, seen[8 * 4];
+        mg_image_reader_on_display(own, 0);
+        f->GenTextures(1, &mine);
+        o.refuse = false;
+        for (k = 8; k < 14; k++) {
+            int wrong = 0;
+            if (k < 13) {
+                mg_image *i = mg_image_reader_begin(own, 8, 4), *taken = NULL;
+                bool there;
+                o.seed = (u32)k;
+                there = i && mg_image_picture(i, other_copy, &o);
+                if (there) mg_image_reader_post(i, k);
+                there = there && mg_image_reader_take(own, true, &taken) == MG_IMAGE_OK && mg_egl_external_picture(mine, mg_ahb_of(mg_image_buffer(taken)));
+                snprintf(what, sizeof(what), "a SurfaceTexture's picture %d was not put on the texture as its buffer", k);
+                gl1_check(r, there, what);
+                if (!there) break;
+                if (shown) mg_image_give_back(shown);
+                shown = taken;
+            } else {
+                mg_image_reader_close(own);
+                mg_image_give_back(shown);
+                shown = NULL;
+            }
+            make_current(d, NULL, NULL, NULL);
+            make_current(d, NULL, NULL, ctx);
+            f->BindTexture(GL_TEXTURE_EXTERNAL_OES_, mine);
+            f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2801, GL_NEAREST_);
+            f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2800, GL_NEAREST_);
+            f->ClearColor(0, 0, 0, 1);
+            f->Clear(0x4000);
+            f->DrawArrays(5, 0, 4);
+            memset(seen, 0, sizeof(seen));
+            f->ReadPixels(0, 0, 8, 4, GL_RGBA_, GL_UNSIGNED_BYTE_, seen);
+            for (y = 0; y < 32; y++) wrong += seen[y] != other_pixel(o.seed, y % 8, y / 8);
+            snprintf(what, sizeof(what), "a SurfaceTexture's picture %d%s: %d of its 32 pixels are another's: %08x for %08x", (int)o.seed, k < 13 ? "" : ", its buffers gone", wrong,
+                     seen[0], other_pixel(o.seed, 0, 0));
+            gl1_check(r, wrong == 0, what);
+        }
+        if (shown) mg_image_give_back(shown);
+        mg_image_reader_let_go(own);
+        f->DeleteTextures(1, &mine);
+    }
 done:
     mg_image_reader_close(reader);
     mg_image_reader_let_go(reader);

@@ -259,13 +259,23 @@ bool mg_egl_external_upload(u32 external, u32 *helper, void **image, int *helper
  */
 bool mg_egl_external_upload_flushed(u32 external, u32 *helper, void **image, int *helper_w, int *helper_h, const u8 *rgba, int w, int h);
 void mg_egl_external_forget(u32 *helper, void **image);
+/*
+ * The same with a picture that is in a hardware buffer (an image reader's: ndk/mg_image_reader.h), on the graphics processor or
+ * in the memory: the app's external texture is made an EGL image of the buffer's, nothing copied. The buffer is the caller's to
+ * keep until the texture shows another picture. False where there can be no image of it on the display the context is of.
+ */
+struct mg_ahb;
+bool mg_egl_external_picture(u32 external, struct mg_ahb *b);
+/* The display the calling thread's context is of (0 the app's, 1 the WebView's: mg_egl_ahb_picture's `which`), 0 with none current. */
+int mg_egl_current_which(void);
+/* Whether the shell's pictures can be copied into textures ANGLE shares with it: not on Mesa, with a test's stand-in, or once refused. */
+bool mg_egl_pictures_shared(void);
 
 /*
  * Hardware buffers' textures (ndk/mg_ahb.c): an EGL image of a buffer's texture, made with the buffer's pixels the first
  * time (NULL when none can be); the texture read back into the buffer's pixels; the pixels uploaded to it; the texture
  * deleted. Each on a thread of this layer's that keeps a context of its own current.
  */
-struct mg_ahb;
 void *mg_egl_ahb_image(struct mg_ahb *b, void *display);
 bool mg_egl_ahb_read(struct mg_ahb *b);
 bool mg_egl_ahb_upload(struct mg_ahb *b);

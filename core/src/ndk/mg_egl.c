@@ -5738,7 +5738,8 @@ static bool buffer_texture(mg_ahb *b)
 
 static void shared_gone(mg_ahb *b)
 {
-    if (b->shared_held) mg_host_keyed_mutex(b->shared_mutex, false, 0);
+    /* (Held by ANGLE's device to its end: a texture of the app's that is an image of it -- a SurfaceTexture's, released with its last
+       picture on the screen -- goes on showing it, as on Android. No one else writes into it any more.) */
     if (b->shared) mg_host_d3d11_texture_free(b->shared, b->shared_mutex);
     b->shared = b->shared_handle = b->shared_mutex = NULL;
     b->shared_held = b->shared_newest = false;
@@ -8784,6 +8785,52 @@ bool mg_egl_external_upload_flushed(u32 external, u32 *helper, void **image, int
     if (flush) flush();
     turn_end();
     return ok;
+}
+
+int mg_egl_current_which(void)
+{
+    typedef EGLDisplay (*fn_current_display)(void);
+    fn_current_display current_display = A(fn_current_display, "eglGetCurrentDisplay");
+    return which_display(current_display ? current_display() : NULL);
+}
+
+bool mg_egl_pictures_shared(void) { return !g_no_shared_pictures && !g_provider && !mg_egl_is_mesa(); }
+
+bool mg_egl_external_picture(u32 external, mg_ahb *b)
+{
+    enum { TEXTURE_EXTERNAL = 0x8D65, BINDING_EXTERNAL = 0x8D67 };
+    typedef void (*fn_get_integerv)(u32, i32 *);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_target)(u32, void *);
+    typedef EGLDisplay (*fn_current_display)(void);
+    typedef u32 (*fn_error)(void);
+    fn_current_display current_display = A(fn_current_display, "eglGetCurrentDisplay");
+    fn_get_integerv get = A(fn_get_integerv, "glGetIntegerv");
+    fn_bind bind = A(fn_bind, "glBindTexture");
+    fn_target target = A(fn_target, "glEGLImageTargetTexture2DOES");
+    fn_error error = A(fn_error, "glGetError");
+    fn_gl_void flush = A(fn_gl_void, "glFlush");
+    EGLDisplay d;
+    void *image;
+    i32 was = 0;
+    u32 e = 0;
+    if (!external || !b || !get || !bind || !target) return false;
+    turn_begin();
+    d = current_display && current_display() ? current_display() : g_display;
+    image = mg_egl_ahb_image(b, d);
+    if (image) {
+        get(BINDING_EXTERNAL, &was);
+        bind(TEXTURE_EXTERNAL, external);
+        target(TEXTURE_EXTERNAL, image);
+        e = error ? error() : 0;
+        bind(TEXTURE_EXTERNAL, (u32)was);
+        /* (The texture has what the image is of, and holds it: the image itself has been of use.) */
+        g_eglDestroyImageKHR(d, image);
+        if (flush) flush();
+        if (e) mg_note_once("egl: putting a picture's buffer on an external texture gave OpenGL error 0x%x", (unsigned)e);
+    }
+    turn_end();
+    return image && !e;
 }
 
 void mg_egl_external_forget(u32 *helper, void **image)

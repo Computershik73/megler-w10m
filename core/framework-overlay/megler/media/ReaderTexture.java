@@ -33,6 +33,13 @@ public final class ReaderTexture extends android.graphics.SurfaceTexture {
         return t;
     }
 
+    /** A SurfaceTexture's own, for a decoder's pictures that stay on the graphics processor: its app draws them with OpenGL ES on `display`. */
+    public static ReaderTexture forTexture(int display) {
+        ReaderTexture t = new ReaderTexture(nNew(1, 1, 0x22 /* PRIVATE */, 0x100 /* the graphics processor samples them */, 2), 1, 1);
+        nDisplay(t.mReader, display);
+        return t;
+    }
+
     // ---- who draws
 
     @Override public int meglerGpuId() { return 0; }
@@ -60,25 +67,50 @@ public final class ReaderTexture extends android.graphics.SurfaceTexture {
     /** The oldest picture that waits, or the newest, as a number of the core's; about = { width, height, time }. 0: none waits; -1: the app has as many as it may. */
     public long take(boolean latest, long[] about) { return nTake(mReader, latest, about); }
     public static void giveBack(long image) { nGiveBack(image); }
+    /*
+     * The picture an app's external texture shows (SurfaceTexture.updateTexImage): it is kept until the texture shows the next one, or
+     * the reader is closed or goes.
+     */
+    private long mShown;
+    /** The newest picture, or the one shown now when none has come since; 0 for none. To be told of by shown, or not to be had. */
+    public synchronized long newest(long[] about) {
+        long i = nTake(mReader, true, about);
+        return i > 0 ? i : mShown;
+    }
+    public synchronized void shown(long image, boolean there) {
+        if (image == mShown) return;
+        long gone = there ? mShown : image;
+        if (there) mShown = image;
+        if (gone != 0) nGiveBack(gone);
+    }
+    /** Whether a decoder's picture is on the graphics processor. */
+    public static boolean onGraphicsProcessor(long frame) { return nOnGraphicsProcessor(frame); }
+
     /** A HardwareBuffer of the picture's, which holds a reference of its own; null where there is no memory. */
     public static android.hardware.HardwareBuffer buffer(long image) { return nBuffer(image); }
     /** The plane `index` of the picture by its reader's format, strides = { row, pixel }; null where there is none. */
     public static java.nio.ByteBuffer plane(long image, int index, int[] strides) { return nPlane(image, index, strides); }
     /** No more pictures: those that wait are gone, and who draws finds no surface. */
-    public void close() {
+    public synchronized void close() {
         mTold = null;
         nClose(mReader);
+        shown(0, true);
         release();
     }
 
     @Override protected void finalize() throws Throwable {
-        try { nLetGo(mReader); } finally { super.finalize(); }
+        try {
+            shown(0, true);
+            nLetGo(mReader);
+        } finally { super.finalize(); }
     }
 
     private static native long nNew(int width, int height, int format, long usage, int maxImages);
     private static native boolean nOpen(long reader);
     private static native void nClose(long reader);
     private static native void nLetGo(long reader);
+    private static native void nDisplay(long reader, int which);
+    private static native boolean nOnGraphicsProcessor(long frame);
     private static native boolean nBitmap(long reader, Bitmap b, long when);
     private static native boolean nRgba(long reader, long addr, int w, int h, boolean flip, long when);
     private static native boolean nFrame(long reader, long frame, int w, int h, long when);

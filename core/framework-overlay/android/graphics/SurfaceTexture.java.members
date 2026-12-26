@@ -19,6 +19,7 @@
             mThird = null;
             mTimestamp = meglerStamp();
             mMeglerWhen = timed ? when : mTimestamp;
+            mPictureNewest = false;
         }
         android.view.View v = meglerView;
         if (v != null) v.postInvalidate();
