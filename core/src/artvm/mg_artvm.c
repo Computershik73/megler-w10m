@@ -15,6 +15,7 @@
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ld/mg_ld.h"
+#include "../ld/mg_ld_internal.h"
 #include "../zip/mg_zip.h"
 #include "../apk/mg_apk.h"
 #include "mg_aot.h"
@@ -197,11 +198,18 @@ bool mg_artvm_on(void) { return A.on; }
  * TikTok Lite's native thread pools do just that; a t_env kept past it wrote into freed memory
  * (IndirectReferenceTable::Add). ART's GetEnv is a read of the thread's slot, cheap enough to ask
  * each time.
+ *
+ * Of a thread that has run Android code, that is: the slot is one of bionic's, behind the thread
+ * pointer, and a thread of Megler's own or the shell's has none. Megler's render thread, which
+ * makes a bitmap now and then and counts its pixels toward ART's next collection, read the slot
+ * of address 0 when the count was full at that moment: Google's app ended so, 41 s after it was
+ * opened, and YouTube's (HP Elite x3, 0.1.0.994 and 995; the fault at 0x1c in libart.so).
  */
 static void *live_env(void)
 {
     void *env = NULL;
     if (!A.vm) return t_env;
+    if (!mg_guest_tp_get()) return t_env = NULL;
     if (MG_GFN(f_w_vpw, VMFN(A.vm, V_GetEnv))(A.vm, &env, 0x00010006) != 0) env = NULL;
     t_env = env;
     return env;
@@ -214,6 +222,7 @@ void *mg_artvm_env(void)
     if (!A.vm && P.routed && !P.starting && !P.failed) create_vm();
     if (live_env()) return t_env;
     if (!A.vm) return NULL;
+    mg_tls_thread_pointer(); /* (this thread's first step towards Android code, if it had taken none) */
     if (MG_GFN(f_w_vpw, VMFN(A.vm, V_GetEnv))(A.vm, &env, 0x00010006) != 0 || !env) {
         env = NULL;
         if (MG_GFN(f_w_vpp, VMFN(A.vm, V_AttachCurrentThread))(A.vm, &env, NULL) != 0) return NULL;
@@ -902,6 +911,7 @@ bool mg_artvm_attach(const char *name, bool daemon)
     args.version = 0x00010006;
     args.name = name;
     args.group = NULL;
+    mg_tls_thread_pointer();
     if (MG_GFN(f_w_vpp, VMFN(A.vm, daemon ? V_AttachCurrentThreadAsDaemon : V_AttachCurrentThread))(A.vm, &env, &args) != 0 || !env) return false;
     t_env = env;
     return true;

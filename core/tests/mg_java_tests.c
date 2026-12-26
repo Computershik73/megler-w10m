@@ -392,6 +392,14 @@ static struct {
     volatile i32 probe_turns, probes, probes_free;
 } GL = { MG_LOCK_INIT };
 
+/* The data run's: 4 MB counted toward the collector in pieces of a picture's size, on a thread that has never run Android code. */
+static MG_HOSTCB void count_native_memory(void *arg)
+{
+    int i;
+    for (i = 0; i < 8; i++) mg_dvm_gc_native((i64)512 << 10);
+    *(bool *)arg = true;
+}
+
 /*
  * Whether a call of OpenGL ES's on another thread goes on while a frame is being handed over: it does where the swapping
  * thread holds no turn of the display for it (mg_egl_turn_pause). A thread of the test's own makes the call; the swap's
@@ -7010,6 +7018,14 @@ static int run_data(void)
     /* "textureview-kept": a texture the listener kept and the app gave back is shown again without onSurfaceTextureAvailable,
        one not given back is replaced by a new one, said available (as Android's TextureView; TikTok Lite at a swipe, 0.1.0.917). */
     CHECK(wait_line("I/DataTest: textureview-kept-done ", 0, 90) >= 0 && find_line("I/DataTest: textureview-kept-done ok", 0) >= 0);
+    {
+        /* A thread that has never run Android code, as Megler's render thread, counts a picture's memory toward the next collection: more than the megabyte ART is told of
+           at once, several times over. Under ART it asked for its JNIEnv, and the app ended (Google's, 0.1.0.995). */
+        bool counted = false;
+        mg_thread *t = mg_thread_start(count_native_memory, &counted, 0, "host-counts");
+        if (t) mg_thread_join(t);
+        CHECK(counted);
+    }
     /* "codec-at-its-time": a picture released with a time is on the SurfaceView then, not as it was released. */
     CHECK(wait_line("I/DataTest: codec-at-its-time-done ", 0, 90) >= 0 && find_line("I/DataTest: codec-at-its-time-done ok", 0) >= 0);
     /* The window's insets, when its views are first laid out, say the frame they are relative to: the screen, which the window fills. */
