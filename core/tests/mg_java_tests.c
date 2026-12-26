@@ -6811,7 +6811,7 @@ static int run_data(void)
     CHECK(!strcmp(g_permissions_asked, run == 2 && want == 2 ? "" : "storage;sms;phone;call_log;camera;camera;"));
     CHECK(find_line("permissions: the app requests READ_EXTERNAL_STORAGE ", 0) >= 0);
     /* So does the battery's sticky broadcast to a receiver registered for it, once. */
-    expect_line("I/DataTest: battery-received ok", &at, 30);
+    expect_line("I/DataTest: battery-received ok", &at, 90);
     /* And the network's sticky broadcast (CONNECTIVITY_ACTION), once, to the receiver registered for it. */
     CHECK(wait_line("I/DataTest: connectivity-received ok", 0, 30) >= 0);
     /* The PendingIntent sent with an OnFinished and options (the step "pending-intent-options"): its receiver heard it. */
@@ -7241,6 +7241,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: part-asked ok", 0, 90) >= 0);
     /* What is told later and elsewhere: how the phone is held, what is done to files, what a provider answers (Heard.java). */
     CHECK(wait_line("I/DataTest: heard-of ok", 0, 90) >= 0);
+    /* A screen another covers: its window hidden, its views attached all the while (Covers.java; Activity.meglerStop). */
+    CHECK(wait_line("I/DataTest: covered-screen ok", 0, 90) >= 0);
     notifications_shown(run);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
     CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"

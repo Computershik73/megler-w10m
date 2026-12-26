@@ -84,6 +84,9 @@
         <!-- Asked for by another app (megler_start_activity, from the test's C side) and finished with a result for it: the result
              of an activity one app starts in another for one (Main's "app-results"). -->
         <activity android:name=".Main$Answer" android:exported="true" />
+        <!-- One screen over another (Covers.java). -->
+        <activity android:name=".Covers$Below" android:exported="false" />
+        <activity android:name=".Covers$Above" android:exported="false" />
         <!-- How important the app is to the system, seen, out of sight and with a service (started so by the test's C side too). -->
         <activity android:name=".Main$Sight" android:exported="true" />
         <service android:name=".Main$Plays" android:exported="false" />

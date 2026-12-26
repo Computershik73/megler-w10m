@@ -646,9 +646,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         }
         onAttachedToWindow();
         if (mOnAttach != null) for (OnAttachStateChangeListener l : new ArrayList<>(mOnAttach)) l.onViewAttachedToWindow(this);
-        onWindowVisibilityChanged(VISIBLE);
-        // (Each view of the subtree hears it at its own attach, as on Android.)
-        if (isShown()) onVisibilityAggregated(true);
+        // (Each view of the subtree hears it at its own attach, as on Android; one that comes into a hidden window when that is shown.)
+        if (!root.hidden()) {
+            onWindowVisibilityChanged(VISIBLE);
+            if (isShown()) onVisibilityAggregated(true);
+        }
         if (mPrivateFlags != 0 && (mPrivateFlags & PFLAG_DRAWABLE_STATE_DIRTY) != 0) refreshDrawableState();
         if (mKeepScreenOn) root.keepScreenOn(true);
         if (mOverlay != null) mOverlay.meglerAttached(root);
@@ -665,8 +667,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mOverlay != null) mOverlay.meglerDetached();
         if (mTooltip != null) mTooltip.hide();
         // (Its View.animate() animation runs on, as on Android: see the top of this file.)
-        onWindowVisibilityChanged(GONE);
-        if (isShown()) onVisibilityAggregated(false);
+        if (!mRoot.hidden()) {              /* (in a hidden window it has heard so already) */
+            onWindowVisibilityChanged(GONE);
+            if (isShown()) onVisibilityAggregated(false);
+        }
         onDetachedFromWindow();
         onDetachedFromWindowInternal();
         if (mOnAttach != null) for (OnAttachStateChangeListener l : new ArrayList<>(mOnAttach)) l.onViewDetachedFromWindow(this);
@@ -688,7 +692,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     }
     /* (The scroll bars show for a moment as the view comes, longer than after a scroll.) */
     protected void onWindowVisibilityChanged(int v) { if (v == VISIBLE && mEdges != null) awakenScrollBars(mEdges.delay * 4, true); }
-    public int getWindowVisibility() { return mRoot != null ? VISIBLE : GONE; }
+    public int getWindowVisibility() { return mRoot != null && !mRoot.hidden() ? VISIBLE : GONE; }
     private boolean mRevealOnFocusHint = true;
     public final void setRevealOnFocusHint(boolean h) { mRevealOnFocusHint = h; }
     public final boolean getRevealOnFocusHint() { return mRevealOnFocusHint; }
@@ -716,6 +720,17 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         final boolean thisVisible = getVisibility() == VISIBLE;
         if (thisVisible || !isVisible) onVisibilityAggregated(isVisible);
         return thisVisible && isVisible;
+    }
+    /** For megler.ViewRoot: the window is seen no more, or again, its views attached all the while; hidden, it keeps nothing it was drawn with. */
+    public final void meglerWindowShown(boolean shown) {
+        dispatchWindowVisibilityChanged(shown ? VISIBLE : GONE);
+        dispatchVisibilityAggregated(shown);
+        if (!shown) destroyHardwareResources();
+    }
+    /* Android's: what the view was drawn with is let go, its display list among it; recorded again once it is drawn again. */
+    protected void destroyHardwareResources() {
+        if (mMeglerNode != null) mMeglerNode.discardDisplayList();
+        mMeglerListValid = false;
     }
     protected void onVisibilityChanged(View changed, int v) {}
     public void dispatchVisibilityChanged(View changed, int v) { onVisibilityChanged(changed, v); }

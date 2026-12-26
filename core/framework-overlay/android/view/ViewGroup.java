@@ -988,6 +988,10 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         View[] children = java.util.Arrays.copyOf(mChildren, mChildrenCount);
         for (View c : children) if (c.mParent == this) c.dispatchAttachedToWindow(root, visibility);
     }
+    @Override protected void destroyHardwareResources() {
+        super.destroyHardwareResources();
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].destroyHardwareResources();
+    }
     /* Android's: the visible children told too (those not visible know already they are not shown). */
     @Override boolean dispatchVisibilityAggregated(boolean isVisible) {
         isVisible = super.dispatchVisibilityAggregated(isVisible);
@@ -1840,7 +1844,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     public android.graphics.Bitmap createSnapshot(android.view.ViewDebug.CanvasProvider p0, boolean p1) { return null; }
     protected void debug(int p0) {}
-    protected void destroyHardwareResources() {}
     public boolean dispatchActivityResult(java.lang.String who, int request, int result, android.content.Intent data) {
         if (super.dispatchActivityResult(who, request, result, data)) return true;
         for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].dispatchActivityResult(who, request, result, data)) return true;
