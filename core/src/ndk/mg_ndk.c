@@ -215,7 +215,8 @@ static mg_looper *g_looper_prepare(int opts)
     if (!t_looper) {
         mg_looper *l = (mg_looper *)mg_alloc(sizeof(*l));
         l->refs = 1;
-        l->callbacks_only = t_java_looper && !(opts & 1);      /* ALOOPER_PREPARE_ALLOW_NON_CALLBACKS */
+        (void)opts;                                /* (ALOOPER_PREPARE_ALLOW_NON_CALLBACKS counts for nothing on such a thread: its looper is Java's there.) */
+        l->callbacks_only = t_java_looper;
         mg_lock_init(&l->lock);
         l->wake_fd = mg_fd_eventfd(0, 04000);      /* non-blocking */
         t_looper = l;
@@ -335,6 +336,11 @@ static int looper_poll_once(mg_looper *l, int timeout_ms, int *out_fd, int *out_
         for (i = 0; i < n; i++) {
             int re = pfds[i + 1].revents, events;
             if (!re) continue;
+            /* (One closed and not taken off: Android's epoll set lets go of it by itself, and calls nobody.) */
+            if (re & 0x20) {
+                g_looper_remove_fd(l, snapshot[i].fd);
+                continue;
+            }
             events = ((re & MG_POLLIN) ? 1 : 0) | ((re & MG_POLLOUT) ? 2 : 0) | ((re & MG_POLLERR) ? 4 : 0) | ((re & MG_POLLHUP) ? 8 : 0) | ((re & 0x20) ? 16 : 0);
             if (snapshot[i].callback) {
                 called = true;
@@ -394,8 +400,12 @@ int mg_looper_remove_fd(void *looper, int fd) { return g_looper_remove_fd((mg_lo
 bool mg_looper_poll_thread(void)
 {
     if (!t_looper) return false;
-    /* Callbacks of what is ready, and no waiting. A descriptor added without a callback has nobody to be reported to on such a thread. */
-    while (g_looper_poll_all(0, NULL, NULL, NULL) >= 0) { }
+    /*
+     * Callbacks of what is ready, once each, and no waiting, as Android's MessageQueue has it: what is ready still is called again at the loop's next turn. A
+     * descriptor added without a callback, before there was a Java loop here, has nobody to be reported to: it was reported over and over, the main thread in here for good.
+     */
+    looper_poll_once(t_looper, 0, NULL, NULL, NULL);
+    t_looper->npending = 0;
     return true;
 }
 

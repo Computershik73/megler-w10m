@@ -12230,9 +12230,52 @@ static MG_HOSTCB void looper_waiter(void *arg)
     close_(b[1]);
 }
 
+/* A Java message loop's look at its native looper: what is ready is called once a turn, one closed and forgotten is let go of, and one without a callback is nobody's. */
+static struct { volatile i32 calls, over; int refused, ready_calls, closed_calls; } G_LOOPER_JAVA;
+static int looper_java_called(int fd, int events, void *data)
+{
+    (void)fd;
+    (void)events;
+    (void)data;
+    mg_atomic_add(&G_LOOPER_JAVA.calls, 1);
+    return 1;
+}
+static MG_HOSTCB void looper_java_main(void *arg)
+{
+    void *(*prepare)(int) = (void *(*)(int))mg_bionic_find("ALooper_prepare");
+    int (*add_fd)(void *, int, int, int, void *, void *) = (int (*)(void *, int, int, int, void *, void *))mg_bionic_find("ALooper_addFd");
+    int (*pipe_)(int *) = (int (*)(int *))mg_bionic_find("pipe");
+    int a[2] = { -1, -1 }, b[2] = { -1, -1 };
+    const bool java_first = arg != NULL;
+    void *looper;
+    if (java_first) mg_looper_java_thread();
+    looper = prepare(1 /* ALOOPER_PREPARE_ALLOW_NON_CALLBACKS */);
+    if (pipe_(a) || pipe_(b)) return;
+    mg_fd_write(a[1], "x", 1);
+    mg_fd_write(b[1], "x", 1);
+    if (java_first) {
+        G_LOOPER_JAVA.refused = add_fd(looper, a[0], 1, 1, NULL, NULL);
+    } else {
+        add_fd(looper, a[0], 1, 1, NULL, NULL);    /* (ready for good: nobody reads it) */
+        mg_looper_java_thread();
+        add_fd(looper, b[0], -2, 1, (void *)(mg_addr)looper_java_called, NULL);
+        mg_looper_poll_thread();
+        mg_looper_poll_thread();
+        G_LOOPER_JAVA.ready_calls = G_LOOPER_JAVA.calls;
+        mg_fd_close(b[0]);
+        mg_looper_poll_thread();
+        mg_looper_poll_thread();
+        G_LOOPER_JAVA.closed_calls = G_LOOPER_JAVA.calls;
+        mg_fd_close(b[1]);
+        b[0] = -1;
+    }
+    mg_atomic_add(&G_LOOPER_JAVA.over, 1);
+}
+
 static void test_looper_wake(void)
 {
     mg_thread *t;
+    int k, i;
     say("ALooper: a descriptor added or removed wakes no poll; ALooper_wake does");
     if (!mg_bionic_find("ALooper_wake") || !mg_bionic_find("pipe")) {
         CHECK(!"the NDK's functions are registered");
@@ -12249,6 +12292,17 @@ static void test_looper_wake(void)
     CHECK_INT(G_LOOPER.waited_fd, 1);
     CHECK_INT(G_LOOPER.removed_poll, -3);
     CHECK_INT(G_LOOPER.woken_poll, -1);       /* ALOOPER_POLL_WAKE */
+    memset(&G_LOOPER_JAVA, 0, sizeof(G_LOOPER_JAVA));
+    for (k = 0; k < 2; k++) {
+        t = mg_thread_start(looper_java_main, k ? &G_LOOPER_JAVA : NULL, 256 * 1024, "test-looper-java");
+        for (i = 0; t && i < 300 && G_LOOPER_JAVA.over <= k; i++) mg_sleep_ns(10000000ull);
+        CHECK_INT(G_LOOPER_JAVA.over, k + 1);  /* (the look comes back whatever is ready) */
+        if (t && G_LOOPER_JAVA.over > k) mg_thread_join(t);
+        else break;
+    }
+    CHECK_INT(G_LOOPER_JAVA.refused, -1);
+    CHECK_INT(G_LOOPER_JAVA.ready_calls, 2);
+    CHECK_INT(G_LOOPER_JAVA.closed_calls, 2);
 }
 
 /*
