@@ -2695,6 +2695,12 @@ typedef struct megler_run_config {
  */
 MEGLER_API bool megler_run(const megler_run_config *config);
 /*
+ * What an app that runs from this Android root (megler_run_config.android_root, the same path) needs of it begun at once: to be called
+ * after megler_init by a shell that knows a Java app is what it will run and has its window still to make. On BlackBerry 10 ART's code
+ * is copied to its place meanwhile, on the other core. Without the call megler_run begins with it.
+ */
+MEGLER_API void megler_android_root_ahead(const char *android_root);
+/*
  * Whether the app runs. When it ends this turns false first and on_exit is
  * called second, in that order always: inside on_exit and after it, this is
  * false. So a shell that is told by on_exit may act on "no app runs" at once

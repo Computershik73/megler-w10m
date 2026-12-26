@@ -1061,6 +1061,34 @@ MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *
 MG_HOSTAPI void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
 /*
+ * The Android root's files, those that apps' starts read, kept in memory between the runs of apps, for a host whose file system
+ * gives a file's pages slowly (QNX: BlackBerry 10; host/mg_host_posix.c says how and why): `root` as the paths that will be
+ * opened begin, at most `most_mb` MB of them. Asked once, before the first of them is opened. Nothing elsewhere.
+ * mg_ram_files_counts: how many files of it this run was given from memory, and their bytes.
+ */
+/*
+ * mg_file_in_memory: whether an open file is one of them. mg_file_map_over: a view of such a file's [offset, offset + size) put at
+ * `at`, over whatever the process has mapped there (both on a page's edge): read-only, private -- a page made writable later is a
+ * copy of its own --, and not to be run. False, nothing done, for any other file or elsewhere.
+ */
+#if defined(__QNXNTO__)
+void mg_ram_files_root(const char *root, u32 most_mb);
+void mg_ram_files_counts(u32 *files, u64 *bytes);
+bool mg_file_in_memory(const mg_file *f);
+bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
+#else
+#define mg_ram_files_root(root, most_mb) ((void)(root), (void)(most_mb))
+#define mg_file_in_memory(f) ((void)(f), false)
+#define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
+#endif
+/* Whether part of a reservation can be given back (mg_mem_release), the rest staying: Windows' is given back whole. (Said of the
+   hosts where the difference is felt: BlackBerry 10 takes 0.2 ms for each mapping made.) */
+#if defined(__QNXNTO__)
+#define MG_RESERVATION_PARTS 1
+#else
+#define MG_RESERVATION_PARTS 0
+#endif
+/*
  * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
  * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
  * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the
