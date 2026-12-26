@@ -5481,6 +5481,85 @@ typedef struct buffer_job {
     turn_thread *lender;               /* the thread that asked, which waits for it */
 } buffer_job;
 
+/*
+ * The images of buffers the app has, an entry for each it was given, which holds the buffer. ANGLE makes no second image of a
+ * texture that is one's already (EGL_BAD_ACCESS, as EGL_KHR_image_base has it for a sibling), where Android's EGL makes as many
+ * of a hardware buffer as are asked for: so a buffer whose texture has an image gives that one to whoever asks next, and it is
+ * destroyed with the last that has it. Chromium has an image of a video's picture where it draws the page and makes another
+ * where the page takes the picture itself -- drawn on a canvas, or as a texture of WebGL's -- which was black, with an error.
+ */
+typedef struct buffer_image {
+    EGLDisplay d;
+    void *image;
+    mg_ahb *b;
+    u32 made;                          /* which of the buffer's textures it is of (mg_ahb.made); 0: of the one the shell shares, an image of its own each time */
+} buffer_image;
+static buffer_image *g_buffer_images;
+static u32 g_nbuffer_images, g_buffer_images_cap;
+static mg_lock g_buffer_images_lock = MG_LOCK_INIT;
+
+/* With the lock. */
+static void buffer_image_put(EGLDisplay d, void *image, mg_ahb *b, u32 made)
+{
+    if (g_nbuffer_images == g_buffer_images_cap) {
+        g_buffer_images_cap = g_buffer_images_cap ? g_buffer_images_cap * 2 : 32;
+        g_buffer_images = (buffer_image *)mg_realloc(g_buffer_images, sizeof(*g_buffer_images) * g_buffer_images_cap);
+    }
+    g_buffer_images[g_nbuffer_images].d = d;
+    g_buffer_images[g_nbuffer_images].image = image;
+    g_buffer_images[g_nbuffer_images].b = b;
+    g_buffer_images[g_nbuffer_images].made = made;
+    g_nbuffer_images++;
+    mg_atomic_add(&b->images, 1);
+}
+
+static void buffer_image_add(EGLDisplay d, void *image, mg_ahb *b, u32 made)
+{
+    mg_ahb_hold(b);
+    mg_lock_acquire(&g_buffer_images_lock);
+    buffer_image_put(d, image, b, made);
+    mg_lock_release(&g_buffer_images_lock);
+}
+
+/* The image there is of the texture a buffer has now, given once more; NULL when it has none. */
+static void *buffer_image_again(EGLDisplay d, mg_ahb *b)
+{
+    void *image = NULL;
+    u32 i;
+    mg_lock_acquire(&g_buffer_images_lock);
+    for (i = 0; i < g_nbuffer_images && !image; i++)
+        if (g_buffer_images[i].b == b && g_buffer_images[i].d == d && g_buffer_images[i].made && g_buffer_images[i].made == b->made) image = g_buffer_images[i].image;
+    if (image) {
+        mg_ahb_hold(b);
+        buffer_image_put(d, image, b, b->made);
+    }
+    mg_lock_release(&g_buffer_images_lock);
+    return image;
+}
+
+/* The entry of an image the app destroys taken out: the buffer it held, and whether another has the image still; NULL for an image of anything else. */
+static mg_ahb *buffer_image_take(EGLDisplay d, void *image, u32 *made, bool *others)
+{
+    mg_ahb *b = NULL;
+    u32 i;
+    *others = false;
+    if (!g_nbuffer_images) return NULL;
+    mg_lock_acquire(&g_buffer_images_lock);
+    for (i = 0; i < g_nbuffer_images; i++)
+        if (g_buffer_images[i].image == image && g_buffer_images[i].d == d) {
+            if (b) {
+                *others = true;
+                break;
+            }
+            b = g_buffer_images[i].b;
+            *made = g_buffer_images[i].made;
+            g_buffer_images[i--] = g_buffer_images[--g_nbuffer_images];
+            mg_atomic_add(&b->images, -1);
+        }
+    mg_lock_release(&g_buffer_images_lock);
+    return b;
+}
+
 static void buffer_job_work(buffer_job *j);
 
 /* A job in its display's turn: the turn of the thread that asked, when that one holds it (turn_begin). */
@@ -5564,6 +5643,7 @@ static bool shared_texture(mg_ahb *b)
     if (!image) return false;
     texture_gone(b);
     gen(1, &b->texture);
+    b->made++;
     bind(TEXTURE_2D, b->texture);
     param(TEXTURE_2D, MIN_FILTER, LINEAR);
     param(TEXTURE_2D, MAG_FILTER, LINEAR);
@@ -5622,6 +5702,7 @@ static bool buffer_texture(mg_ahb *b)
     if (b->texture_of_shared) texture_gone(b);
     if (!b->texture) {
         gen(1, &b->texture);
+        b->made++;
         bind(TEXTURE_2D, b->texture);
         param(TEXTURE_2D, MIN_FILTER, LINEAR);
         param(TEXTURE_2D, MAG_FILTER, LINEAR);
@@ -5660,6 +5741,7 @@ static void buffer_job_work(buffer_job *j)
     typedef void (*fn_fbo_texture)(u32, u32, u32, u32, i32);
     static const EGLint preserved[] = { EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE };
     mg_ahb *b = j->b;
+    EGLDisplay d = b->display ? g_webview_display : g_display;
     buffers *own = &g_buffers[b->display];
     fn_gen del = A(fn_gen, "glDeleteTextures"), gen_fbo = A(fn_gen, "glGenFramebuffers");
     fn_bind bind = A(fn_bind, "glBindTexture"), bind_fbo = A(fn_bind, "glBindFramebuffer");
@@ -5675,11 +5757,22 @@ static void buffer_job_work(buffer_job *j)
     case J_IMAGE:
         if (b->shared_newest) {
             j->image = shared_image(b);
+            if (j->image) buffer_image_add(d, j->image, b, 0);
             j->ok = j->image != NULL;
             break;
         }
         if (!create_image || !buffer_texture(b)) return;
-        j->image = create_image(b->display ? g_webview_display : g_display, own->ctx, EGL_GL_TEXTURE_2D_KHR, (void *)(mg_addr)b->texture, preserved);
+        j->image = buffer_image_again(d, b);
+        if (!j->image) {
+            j->image = create_image(d, own->ctx, EGL_GL_TEXTURE_2D_KHR, (void *)(mg_addr)b->texture, preserved);
+            if (j->image) buffer_image_add(d, j->image, b, b->made);
+        }
+        if (!j->image) {
+            typedef EGLint (*fn_error_)(void);
+            fn_error_ err = A(fn_error_, "eglGetError"), gl_err = A(fn_error_, "glGetError");
+            mg_note_once("egl: no image of a hardware buffer of %ux%u, format %u (EGL error 0x%x, OpenGL ES error 0x%x, %d images of it now)", w, h, b->format,
+                         err ? (unsigned)err() : 0u, gl_err ? (unsigned)gl_err() : 0u, (int)b->images);
+        }
         flush();
         j->ok = j->image != NULL;
         break;
@@ -5808,50 +5901,6 @@ bool mg_egl_ahb_picture(mg_ahb *b, int which, bool (*copy)(void *, void *), void
 bool mg_egl_ahb_read(mg_ahb *b) { return buffer_job_do(b, J_READ, NULL); }
 bool mg_egl_ahb_upload(mg_ahb *b) { return buffer_job_do(b, J_UPLOAD, NULL); }
 void mg_egl_ahb_forget(mg_ahb *b) { buffer_job_do(b, J_FORGET, NULL); }
-
-/* The images of buffers the app has (above): each with the buffer it holds. */
-typedef struct buffer_image {
-    EGLDisplay d;
-    void *image;
-    mg_ahb *b;
-} buffer_image;
-static buffer_image *g_buffer_images;
-static u32 g_nbuffer_images, g_buffer_images_cap;
-static mg_lock g_buffer_images_lock = MG_LOCK_INIT;
-
-static void buffer_image_add(EGLDisplay d, void *image, mg_ahb *b)
-{
-    mg_ahb_hold(b);
-    mg_atomic_add(&b->images, 1);
-    mg_lock_acquire(&g_buffer_images_lock);
-    if (g_nbuffer_images == g_buffer_images_cap) {
-        g_buffer_images_cap = g_buffer_images_cap ? g_buffer_images_cap * 2 : 32;
-        g_buffer_images = (buffer_image *)mg_realloc(g_buffer_images, sizeof(*g_buffer_images) * g_buffer_images_cap);
-    }
-    g_buffer_images[g_nbuffer_images].d = d;
-    g_buffer_images[g_nbuffer_images].image = image;
-    g_buffer_images[g_nbuffer_images].b = b;
-    g_nbuffer_images++;
-    mg_lock_release(&g_buffer_images_lock);
-}
-
-/* The buffer an image of the app's held, its entry gone; NULL for an image of anything else. */
-static mg_ahb *buffer_image_take(EGLDisplay d, void *image)
-{
-    mg_ahb *b = NULL;
-    u32 i;
-    if (!g_nbuffer_images) return NULL;
-    mg_lock_acquire(&g_buffer_images_lock);
-    for (i = 0; i < g_nbuffer_images; i++)
-        if (g_buffer_images[i].image == image && g_buffer_images[i].d == d) {
-            b = g_buffer_images[i].b;
-            g_buffer_images[i] = g_buffer_images[--g_nbuffer_images];
-            mg_atomic_add(&b->images, -1);
-            break;
-        }
-    mg_lock_release(&g_buffer_images_lock);
-    return b;
-}
 
 int mg_egl_buffer_images(void) { return (int)g_nbuffer_images; }
 
@@ -6622,13 +6671,17 @@ typedef EGLBoolean (*fn_destroy_image)(EGLDisplay, void *);
 static EGLBoolean g_eglDestroyImageKHR(EGLDisplay d, void *image)
 {
     fn_destroy_image real = A(fn_destroy_image, "eglDestroyImageKHR");
-    EGLBoolean ok = real ? real(d, image) : 0;
-    if (ok && g_nkept) {
+    u32 made = 0;
+    bool others;
+    mg_ahb *b = buffer_image_take(d, image, &made, &others);
+    EGLBoolean ok = others ? 1 : real ? real(d, image) : 0;
+    if (ok && !others && g_nkept) {
         kept_image_gone(d, image);
         kept_sweep();
     }
-    /* (An image of a hardware buffer lets go of the buffer once ANGLE has destroyed it: its texture may go now.) */
-    if (ok) mg_ahb_let_go(buffer_image_take(d, image));
+    /* (An image of a hardware buffer lets go of the buffer once ANGLE has destroyed it: its texture may go now. One not destroyed is the app's still.) */
+    if (b && !ok) buffer_image_add(d, image, b, made);
+    if (b) mg_ahb_let_go(b);
     return ok;
 }
 
@@ -6699,7 +6752,6 @@ static void *g_eglCreateImageKHR(EGLDisplay d, EGLContext ctx, EGLenum target, v
         }
         image = mg_egl_ahb_image(b, d);
         if (!image) g_error = EGL_BAD_ALLOC;
-        else buffer_image_add(d, image, b);
         return image;
     }
     image = real ? real(d, ctx, target, buffer, attribs) : NULL;

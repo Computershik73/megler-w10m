@@ -49,6 +49,7 @@ typedef struct mg_ahb {
     u64 locked_usage;                  /* what the lock that is held asked for */
     int locks;
     u32 texture;                       /* ANGLE's texture in the layer's own context; 0 until an EGL image is asked for */
+    u32 made;                          /* how many it has had: which one it is, for the images of it (a deleted one's name comes again) */
     u8 display;                        /* the display that context is on: 0 the app's, 1 the WebView's (ndk/mg_egl.c) */
     bool cpu_newer;                    /* `pixels` were written since the texture last had them */
     bool used;                         /* the graphics processor has read it there: an EGL image was made of it, or it was a window's layer */

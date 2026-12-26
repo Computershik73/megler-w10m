@@ -4582,7 +4582,7 @@ static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *sce
     f->GenTextures(1, &external);
     for (k = 0; k < PICTURES; k++) {
         mg_image *i = mg_image_reader_begin(reader, 8, 4), *taken = NULL;
-        void *buffer, *image;
+        void *buffer, *image, *second;
         u32 seen[8 * 4];
         const u8 *cpu;
         bool there;
@@ -4606,6 +4606,8 @@ static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *sce
         buffer = mg_image_buffer(taken);
         image = buffer ? create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(buffer), NULL) : NULL;
         gl1_check(r, image != NULL, "no EGL image of the picture's hardware buffer");
+        second = image ? create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(buffer), NULL) : NULL;
+        gl1_check(r, second != NULL, "no second EGL image of the picture's hardware buffer while the first lives");
         /* (The layer's own context was current on the display meanwhile, on its thread: this one's is made so again, as an app's is in its turn, mg_egl.c.) */
         make_current(d, NULL, NULL, NULL);
         make_current(d, NULL, NULL, ctx);
@@ -4648,6 +4650,22 @@ static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *sce
             mg_egl_ahb_compose_end(&g_scg.target);
         }
         if (image) destroy_image(d, image);
+        /* The second image of the buffer, as Chromium makes one where a page takes the video's picture itself, outlives the first. */
+        if (second) {
+            make_current(d, NULL, NULL, NULL);
+            make_current(d, NULL, NULL, ctx);
+            f->BindTexture(GL_TEXTURE_EXTERNAL_OES_, external);
+            target(GL_TEXTURE_EXTERNAL_OES_, second);
+            f->ClearColor(0, 0, 0, 1);
+            f->Clear(0x4000);
+            f->DrawArrays(5, 0, 4);
+            memset(seen, 0, sizeof(seen));
+            f->ReadPixels(0, 0, 8, 4, GL_RGBA_, GL_UNSIGNED_BYTE_, seen);
+            for (y = wrong = 0; y < 32; y++) wrong += seen[y] != other_pixel(o.seed, y % 8, y / 8);
+            snprintf(what, sizeof(what), "picture %d by its buffer's second image: %d of its 32 pixels are another's: %08x for %08x", k, wrong, seen[0], other_pixel(o.seed, 0, 0));
+            gl1_check(r, wrong == 0, what);
+            gl1_check(r, destroy_image(d, second), "the buffer's second image was not destroyed");
+        }
         mg_image_give_back(taken);
     }
     gl1_say(r, "  an image reader at %s: %d pictures, %d of them copied from device to device", r->level, k, straight);
