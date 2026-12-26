@@ -1246,6 +1246,49 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
                   "a video drawn on another canvas too was taken from under the window's views");
             h->canvas_free(h->user, snapshot);
         }
+        // Turned by quarters, as a view shows a film recorded with the phone upright: under the views all the same, whole and in its
+        // place, and a new picture is composed turned.
+        {
+            const uint32_t colours[2][4] = {{0xFFC00000u, 0xFF00C000u, 0xFF0000C0u, 0xFFC0C000u}, {0xFF800000u, 0xFF008000u, 0xFF000080u, 0xFF808000u}};
+            ID3D11Texture2D* four[2] = {};
+            for (int k = 0; k < 2; k++) {
+                std::vector<uint32_t> px(16 * 16);
+                for (int y = 0; y < 16; y++)
+                    for (int x = 0; x < 16; x++) px[size_t(y) * 16 + x] = colours[k][(y >= 8 ? 2 : 0) + (x >= 8 ? 1 : 0)];
+                D3D11_TEXTURE2D_DESC td = {};
+                green->GetDesc(&td);
+                D3D11_SUBRESOURCE_DATA data = {px.data(), 16 * 4, 0};
+                if (FAILED(device->CreateTexture2D(&td, &data, &four[k]))) four[k] = nullptr;
+            }
+            check(four[0] && four[1], "no pictures of four colours");
+            const float at[4][6] = {{1, 0, 16, 0, 1, 8}, {0, -1, 48, 1, 0, 8}, {-1, 0, 48, 0, -1, 40}, {0, 1, 16, -1, 0, 40}}, straight[6] = {1, 0, 0, 0, 1, 0};
+            // Which quarter of the picture is seen above on the left, above on the right, and below them.
+            const int seen[4][4] = {{0, 1, 2, 3}, {2, 0, 3, 1}, {3, 2, 1, 0}, {1, 3, 0, 2}};
+            auto lies = [&](int q, int k) {
+                bool ok = readWindow(shown) && shown[4 * w + 4] == 0xFFFFFFFFu && shown[24 * w + 56] == 0xFFFFFFFFu;
+                for (int i = 0; ok && i < 4; i++) ok = shown[size_t(16 + 16 * (i >> 1)) * w + size_t(24 + 16 * (i & 1))] == colours[k][seen[q][i]];
+                return ok;
+            };
+            for (int q = 0; four[0] && four[1] && q < 4; q++) {
+                char what[160];
+                h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+                h->set_matrix(h->user, cv, at[q]);
+                h->draw_texture(h->user, cv, id, 0, 0, 32, 32, 255);
+                h->set_matrix(h->user, cv, straight);
+                h->present(h->user, cv, 0, 0, w, hgt);
+                snprintf(what, sizeof(what), "a picture turned by %d quarters was not shown composed (2), or lies otherwise under the views", q);
+                check(gfx.showVideoFrame(id, four[0], 16, 16) == 2 && lies(q, 0), what);
+                snprintf(what, sizeof(what), "the next picture turned by %d quarters was not shown composed (2), or lies otherwise", q);
+                check(gfx.showVideoFrame(id, four[1], 16, 16) == 2 && lies(q, 1), what);
+                // (Drawn again whole, by a drawing of the views alone.)
+                h->draw_rect(h->user, cv, 0, 0, 2, 2, &p, nullptr);
+                snprintf(what, sizeof(what), "the views shown again have a picture turned by %d quarters lie otherwise", q);
+                check(h->present(h->user, cv, 0, 0, 2, 2) && lies(q, 1), what);
+            }
+            for (ID3D11Texture2D* t : four)
+                if (t) t->Release();
+            gfx.showVideoFrame(id, green, 16, 16);
+        }
         // Composed straight into the swap chain's back buffer (Window::back / showBack), both partial and full-screen
         // (covering the entire window so composeWindow skips the background view copy before drawing the video and UI over it).
         {

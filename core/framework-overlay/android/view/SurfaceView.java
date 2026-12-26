@@ -63,7 +63,7 @@ public class SurfaceView extends View {
        (0: the newest frame is a bitmap, or none), its size, and the codec's scaling mode. */
     private int mGpuId;
     private volatile long mGpuAt;
-    private volatile int mGpuW, mGpuH, mGpuScaling;
+    private volatile int mGpuW, mGpuH, mGpuScaling, mGpuTurn;
     private final Paint mClear = new Paint(), mBlit = new Paint(Paint.FILTER_BITMAP_FLAG);
     private final SurfaceHolder mHolder = new SurfaceHolder() {
         public void addCallback(Callback c) { synchronized (mCallbacks) { if (!mCallbacks.contains(c)) mCallbacks.add(c); } }
@@ -245,18 +245,23 @@ public class SurfaceView extends View {
      * VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING). `shown`: the shell has composed the window with it already, the video
      * lying under the views, and the view is not drawn again for it.
      */
-    public void meglerGpuFrame(int w, int h, int scaling, boolean shown) {
+    public void meglerGpuFrame(int w, int h, int scaling, boolean shown) { meglerGpuFrame(w, h, scaling, shown, 0); }
+    /** And one that is to be turned as it is shown (megler.media.Turn). */
+    public void meglerGpuFrame(int w, int h, int scaling, boolean shown, int turn) {
+        // (Shown as the view last drew it: turned otherwise than that, it is to be drawn again.)
+        if (mGpuTurn != turn) shown = false;
+        mGpuTurn = turn;
         mGpuW = w;
         mGpuH = h;
         mGpuScaling = scaling;
         mGpuAt = System.nanoTime();
         if (!shown) postInvalidate();
     }
-    /** For PixelCopy: the newest frame where it is a bitmap; or null, and into gpu the id and the size of one on the graphics processor. */
+    /** For PixelCopy: the newest frame where it is a bitmap; or null, and into gpu the id, the size and the turn of one on the graphics processor. */
     Bitmap meglerFrame(int[] gpu) {
         synchronized (mLock) {
             if (!mCreated || mGL) return null;
-            if (mGpuId != 0 && mGpuAt != 0) { gpu[0] = mGpuId; gpu[1] = mGpuW; gpu[2] = mGpuH; return null; }
+            if (mGpuId != 0 && mGpuAt != 0) { gpu[0] = mGpuId; gpu[1] = mGpuW; gpu[2] = mGpuH; gpu[3] = mGpuTurn; return null; }
             return mHasFrame ? mFront : null;
         }
     }
@@ -268,7 +273,11 @@ public class SurfaceView extends View {
     @Override protected void onDraw(Canvas c) {
         int gpu = mGpuId;
         if (gpu != 0 && mGpuAt != 0 && !mGLHole) {
-            int w = getWidth(), h = getHeight(), vw = mGpuW, vh = mGpuH;
+            int turn = mGpuTurn, all = c.save(), w = getWidth(), h = getHeight(), vw = mGpuW, vh = mGpuH;
+            if (turn != 0) {
+                megler.media.Turn.canvas(c, turn, w, h);
+                if (megler.media.Turn.aside(turn)) { int side = w; w = h; h = side; }
+            }
             if (mGpuScaling == android.media.MediaCodec.VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING && vw > 0 && vh > 0) {
                 float sc = Math.max((float) w / vw, (float) h / vh), sw = vw * sc, sh = vh * sc;
                 int save = c.save();
@@ -278,6 +287,7 @@ public class SurfaceView extends View {
             } else {
                 c.meglerDrawTexture(gpu, 0, 0, w, h, 255);
             }
+            c.restoreToCount(all);
             synchronized (mLock) { mDrawn = true; }
             return;
         }

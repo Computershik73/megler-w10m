@@ -209,7 +209,10 @@ public class TextureView extends View {
             int save = c.save();
             c.concat(mMatrix);
             Paint p = mLayerPaint != null ? mLayerPaint : mPaint;
-            c.meglerDrawTexture(t.meglerGpuIdGiven(), 0, 0, getWidth(), getHeight(), p != null ? p.getAlpha() : 255);
+            int turn = t.meglerTurn(), w = getWidth(), h = getHeight();
+            megler.media.Turn.canvas(c, turn, w, h);
+            boolean aside = megler.media.Turn.aside(turn);
+            c.meglerDrawTexture(t.meglerGpuIdGiven(), 0, 0, aside ? h : w, aside ? w : h, p != null ? p.getAlpha() : 255);
             c.restoreToCount(save);
             return;
         }
@@ -223,7 +226,10 @@ public class TextureView extends View {
             int save = c.save();
             c.concat(mMatrix);
             Paint p = mLayerPaint != null ? mLayerPaint : mPaint;
-            c.drawBitmap(f, null, new Rect(0, 0, getWidth(), getHeight()), p);
+            int turn = t.meglerTurn(), w = getWidth(), h = getHeight();
+            megler.media.Turn.canvas(c, turn, w, h);
+            boolean aside = megler.media.Turn.aside(turn);
+            c.drawBitmap(f, null, new Rect(0, 0, aside ? h : w, aside ? w : h), p);
             c.restoreToCount(save);
         }
     }
@@ -257,11 +263,20 @@ public class TextureView extends View {
             // shown four times a second (0.1.0.704, HP Elite x3).
             Canvas c = new Canvas(b);
             c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
-            c.meglerDrawTexture(t.meglerGpuIdGiven(), 0, 0, b.getWidth(), b.getHeight(), 255);
+            int turn = t.meglerTurn(), w = b.getWidth(), h = b.getHeight();
+            megler.media.Turn.canvas(c, turn, w, h);
+            boolean aside = megler.media.Turn.aside(turn);
+            c.meglerDrawTexture(t.meglerGpuIdGiven(), 0, 0, aside ? h : w, aside ? w : h, 255);
             return b;
         }
         Bitmap f = t != null ? t.meglerFront() : null;
-        if (b != null && f != null) { Canvas c = new Canvas(b); c.drawBitmap(f, null, new Rect(0, 0, b.getWidth(), b.getHeight()), mPaint); }
+        if (b != null && f != null) {
+            Canvas c = new Canvas(b);
+            int turn = t.meglerTurn(), w = b.getWidth(), h = b.getHeight();
+            megler.media.Turn.canvas(c, turn, w, h);
+            boolean aside = megler.media.Turn.aside(turn);
+            c.drawBitmap(f, null, new Rect(0, 0, aside ? h : w, aside ? w : h), mPaint);
+        }
         return b;
     }
     public Canvas lockCanvas() { return lockCanvas(null); }

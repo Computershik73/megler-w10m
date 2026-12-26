@@ -9480,6 +9480,11 @@ public class Main extends Activity {
             detail = said + "sound: " + blocks + " blocks, " + bytes + " bytes" + (ended ? ", ended" : "");
             return good && ended && blocks == a.samples.size() && bytes == blocks * 1024 * 2 * a.channels;
         });
+        step("film-upright", () -> {
+            detail = Upright.run(this);
+            return ("64x32 turned 90; as it says: 12 view=gWgg matrix=gWgg copied=0,gWgg; 0: 12 view=Wggg matrix=Wggg copied=0,Wggg; 180: 12 view=gggW matrix=gggW copied=0,gggW"
+                    + "; 270: 12 view=ggWg matrix=ggWg copied=0,ggWg").equals(detail);
+        });
         step("codec-gl", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
             GlTexture g = new GlTexture();

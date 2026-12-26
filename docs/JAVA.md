@@ -12642,6 +12642,17 @@ Android's codec does in a process of its own:
   their frames.
 - **A codec used again.** After `stop()` the codec is configured for its next
   stream and started, as Android's can be; it refused (`IllegalStateException`).
+- **Turned.** A phone's camera chip lies across the phone, so a film recorded
+  upright has its pictures on their side, and its file says by how much
+  they are to be turned (the format's `rotation-degrees`; Android's decoder hands it on with
+  each picture). `megler.media.Turn` does it wherever one is shown: a
+  TextureView, a SurfaceView, `getBitmap`, `PixelCopy`, and by
+  `SurfaceTexture.getTransformMatrix` for an app that draws with OpenGL ES (the
+  numbers are those of `GLConsumer::computeTransformMatrix`). Under the views too: the shell
+  composes a video turned by quarters as it does an upright one. Nothing did up to
+  0.1.0.989: such films, most of what is recorded with phones, lay on their side, drawn out to
+  the upright view the player had made for them. An app that reads the pictures itself turns them
+  itself, as on Android. (Data app "film-upright"; `mg_gfx_windows.cpp`.)
 - **No surface.** An app that configures a picture decoder with none reads the
   pictures itself: `getOutputBuffer` is a picture's luma and then its U and V
   in turn (`COLOR_FormatYUV420SemiPlanar`, as the output format says, rows and

@@ -96,7 +96,7 @@ public class SurfaceTexture {
                 mBackCanvas = null;
                 mBack = null;
             }
-            mLocked = false; mTimestamp = meglerStamp(); mMeglerWhen = mTimestamp; mPictureNewest = false;
+            mLocked = false; mTimestamp = meglerStamp(); mMeglerWhen = mTimestamp; mPictureNewest = false; mMeglerTurn = 0;
             mLock.notifyAll();
         }
         android.view.View v = meglerView;
@@ -172,6 +172,9 @@ public class SurfaceTexture {
      */
     private long mMeglerGl;
     private long mLatched = -1, mLatchedWhen;
+    /* By how much the newest frame is to be turned as it is shown (megler.media.Turn: a film recorded upright), and that of the one updateTexImage took. */
+    private volatile int mMeglerTurn, mLatchedTurn;
+    public int meglerTurn() { return mMeglerTurn; }
     private static native long meglerTexImage(long state, int tex, Bitmap frame);
     private static native void meglerTexGone(long state, boolean gl);
     /*
@@ -185,7 +188,7 @@ public class SurfaceTexture {
     private static native int meglerTexDisplay(long state);
     private static native boolean meglerTexPicture(long state, int tex, long image);
     /** MediaCodec's picture, w x h, with the time it was released for: false where it is to come as a bitmap (meglerPostBitmap). */
-    public boolean meglerPicture(long frame, int w, int h, long when) {
+    public boolean meglerPicture(long frame, int w, int h, long when, int turn) {
         megler.media.ReaderTexture r;
         synchronized (mLock) {
             if (mReleased || mLocked || mPicturesOff || meglerView != null) return false;
@@ -203,6 +206,7 @@ public class SurfaceTexture {
             mPictureNewest = true;
             mTimestamp = meglerStamp();
             mMeglerWhen = when;
+            mMeglerTurn = turn;
             // (The bitmaps of the frames before: no one shows them any more.)
             if (!mLocked) {
                 releaseCanvases();
@@ -219,8 +223,10 @@ public class SurfaceTexture {
         Bitmap f;
         long t, when;
         megler.media.ReaderTexture r;
-        synchronized (mLock) { f = mFront; t = mTimestamp; when = mMeglerWhen; r = mPictureNewest ? mPictures : null; }
+        int turn;
+        synchronized (mLock) { f = mFront; t = mTimestamp; when = mMeglerWhen; r = mPictureNewest ? mPictures : null; turn = mMeglerTurn; }
         if (mTex == 0 || t == mLatched) return;
+        if (r != null || f != null) mLatchedTurn = turn;
         if (r != null) {
             boolean there;
             // (With the reader held: release, on another thread, waits before it lets go of the picture shown.)
@@ -258,22 +264,21 @@ public class SurfaceTexture {
         mTex = 0;
     }
     public void attachToGLContext(int tex) { mTex = tex; mLatched = -1; }
-    /** As Android's for a whole buffer: texture coordinates turned upside down, the buffer's rows being top first. */
+    /** As Android's for a whole buffer: texture coordinates turned upside down, the buffer's rows being top first, and by as much as the film says. */
     private boolean mMeglerTransformSaid;
     public void getTransformMatrix(float[] m) {
         // (Said once a texture: an app that asks draws the texture's frames with OpenGL ES itself, with this matrix, which
         // is the whole frame turned upside down -- no crop, the frame being its picture's size.)
+        int turn = mTex != 0 ? mLatchedTurn : mMeglerTurn;
         if (!mMeglerTransformSaid) {
             mMeglerTransformSaid = true;
             int w, h;
             synchronized (mLock) { w = mFront != null ? mFront.getWidth() : 0; h = mFront != null ? mFront.getHeight() : 0; }
             android.util.Log.i("MeglerMedia", "SurfaceTexture@" + Integer.toHexString(System.identityHashCode(this)) + " (" + (meglerView != null ? "shown by a "
                 + meglerView.getClass().getName() : "shown by no view") + ", its frame " + w + "x" + h + "): the app asks for its transform matrix (the "
-                + "whole frame, upside down), and draws its frames itself");
+                + "whole frame, upside down" + (turn != 0 ? ", turned by " + turn : "") + "), and draws its frames itself");
         }
-        android.opengl.Matrix.setIdentityM(m, 0);
-        m[5] = -1f;
-        m[13] = 1f;
+        megler.media.Turn.matrix(m, turn);
     }
     /**
      * The producer's time for the frame updateTexImage last took (a decoder's pictures have the time they were released for, or their own:

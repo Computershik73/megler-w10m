@@ -4398,6 +4398,29 @@ struct Composition {
         int id = 0;
         Box rect, clip;              // in the window's (the views') pixels
         uint64_t order = 0;          // later ones over earlier ones: the order the views last drew them in
+        int quarters = 0;            // how many quarters clockwise the picture is turned in `rect`: a film recorded with the phone upright
+
+        /// What the picture is drawn into, and by which matrix, so that it lies turned in `rect`.
+        D2D1_RECT_F from() const {
+            const float w = float(rect.r - rect.l), h = float(rect.b - rect.t);
+            return quarters & 1 ? D2D1::RectF(0.0f, 0.0f, h, w) : D2D1::RectF(0.0f, 0.0f, w, h);
+        }
+        Matrix3x2F lay() const {
+            const float l = float(rect.l), t = float(rect.t), r = float(rect.r), b = float(rect.b);
+            switch (quarters) {
+            case 1: return Matrix3x2F(0.0f, 1.0f, -1.0f, 0.0f, r, t);
+            case 2: return Matrix3x2F(-1.0f, 0.0f, 0.0f, -1.0f, r, b);
+            case 3: return Matrix3x2F(0.0f, -1.0f, 1.0f, 0.0f, l, b);
+            default: return Matrix3x2F(1.0f, 0.0f, 0.0f, 1.0f, l, t);
+            }
+        }
+        /// The quarters clockwise a canvas's matrix turns by; -1 for one that does anything but turn by quarters, move and scale.
+        static int quartersOf(const Matrix3x2F& m) {
+            const float straight = std::fabs(m._11) + std::fabs(m._22), aside = std::fabs(m._12) + std::fabs(m._21);
+            if (aside <= straight * 1e-5f) return m._11 > 0.0f && m._22 > 0.0f ? 0 : m._11 < 0.0f && m._22 < 0.0f ? 2 : -1;
+            if (straight <= aside * 1e-5f) return m._12 > 0.0f && m._21 < 0.0f ? 1 : m._12 < 0.0f && m._21 > 0.0f ? 3 : -1;
+            return -1;
+        }
     };
     std::mutex mutex;
     bool layered = false;            // frames or places have come: present keeps the views and composes the window here
@@ -4753,8 +4776,10 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
         dc->SetTransform(turned);
         const D2D1_RECT_F open = D2D1::RectF(float(b.l), float(b.t), float(b.r), float(b.b));
         dc->PushAxisAlignedClip(open, D2D1_ANTIALIAS_MODE_ALIASED);
-        const D2D1_RECT_F at = D2D1::RectF(float(vd.v.rect.l), float(vd.v.rect.t), float(vd.v.rect.r), float(vd.v.rect.b));
-        dc->DrawBitmap(vd.frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+        const D2D1_RECT_F from = vd.v.from();
+        dc->SetTransform(vd.v.lay() * turned);
+        dc->DrawBitmap(vd.frame.get(), &from, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+        dc->SetTransform(turned);
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         dc->DrawBitmap(c.views.get(), &open, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &open, nullptr);
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
@@ -5831,20 +5856,22 @@ void drawTexture(void*, void* canvas, int id, float l, float t, float r, float b
             std::lock_guard<std::mutex> lock(s.windowMutex);
             windowCanvas = s.windowCanvas == cv->serial && s.window.target;
         }
-        // A video's picture drawn upright and whole onto the window's own canvas (not into a layer of it, no shape of a clip,
-        // no turn): the window is composed of the picture and the views over it, as of an OpenGL ES view's frames, and here
+        // A video's picture drawn whole onto the window's own canvas (not into a layer of it, no shape of a clip, turned by
+        // quarters at most, as a film recorded with the phone upright is): the window is composed of the picture and the views over it, as of an OpenGL ES view's frames, and here
         // the views get a hole where it shows. A new picture then needs the views neither drawn again nor shown from them,
         // only the composition (GfxHost::showVideoFrame), as a SurfaceView's surface on Android or a video's layer in
         // Chromium. Its place is taken as the list is drawn, so it follows the view through a scroll that only moves it; it is
         // the window's once this drawing of the views is shown (present), whose hole it is.
-        const bool straight = m._12 == 0.0f && m._21 == 0.0f && m._11 > 0.0f && m._22 > 0.0f;
-        if (topFirst && alpha >= 255 && s.videoUnder && windowCanvas && target == &cv->base && !cv->clip().g && straight) {
+        const int quarters = Composition::Video::quartersOf(m);
+        if (topFirst && alpha >= 255 && s.videoUnder && windowCanvas && target == &cv->base && !cv->clip().g && quarters >= 0) {
             Composition::Video v;
             v.id = id;
-            v.rect.l = int(std::lround(l * m._11 + m._31));
-            v.rect.t = int(std::lround(t * m._22 + m._32));
-            v.rect.r = int(std::lround(r * m._11 + m._31));
-            v.rect.b = int(std::lround(b * m._22 + m._32));
+            v.quarters = quarters;
+            const D2D1_POINT_2F one = m.TransformPoint(D2D1::Point2F(l, t)), other = m.TransformPoint(D2D1::Point2F(r, b));
+            v.rect.l = int(std::lround(std::min(one.x, other.x)));
+            v.rect.t = int(std::lround(std::min(one.y, other.y)));
+            v.rect.r = int(std::lround(std::max(one.x, other.x)));
+            v.rect.b = int(std::lround(std::max(one.y, other.y)));
             v.clip = v.rect;
             v.clip.intersect(cv->clip().box);
             v.clip.intersect(target->bounds());

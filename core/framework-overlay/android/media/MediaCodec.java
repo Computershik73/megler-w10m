@@ -226,6 +226,7 @@ public final class MediaCodec {
             MediaFormat f = format != null ? new MediaFormat(format) : new MediaFormat();
             mInputFormat = f; mSurface = surface;
             mOutputArray = null;
+            mTurn = mVideo ? megler.media.Turn.of(f) : 0;
             mNoSurface = mVideo && surface == null && (flags & CONFIGURE_FLAG_DETACHED_SURFACE) == 0;
             int w = f.getInteger(MediaFormat.KEY_WIDTH, 0), h = f.getInteger(MediaFormat.KEY_HEIGHT, 0);
             int rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE, 0), ch = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 0);
@@ -281,6 +282,8 @@ public final class MediaCodec {
      */
     private boolean mNoSurface;
     private final ArrayDeque<ByteBuffer> mPictureBytes = new ArrayDeque<>();
+    /** By how much its pictures are turned as a surface shows them (the format's rotation-degrees); an app that reads them itself turns them itself. */
+    private int mTurn;
     /** What the output holds for the app to read: its sound, or the bytes of its picture; null for none. */
     private ByteBuffer bytesOf(Out o) {
         if (o.data != null || o.frame == 0 || !mNoSurface) return o.data;
@@ -739,7 +742,7 @@ public final class MediaCodec {
         if (s.meglerView instanceof android.view.SurfaceView) {
             android.view.SurfaceView sv = (android.view.SurfaceView) s.meglerView;
             int id = sv.meglerGpuId(), shown = id != 0 ? megler.MediaCodecNative.showFrame(o.frame, id) : 0;
-            if (shown != 0) { sv.meglerGpuFrame(width, height, mScaling, shown == 2); return true; }
+            if (shown != 0) { sv.meglerGpuFrame(width, height, mScaling, shown == 2, mTurn); return true; }
         }
         if (mFrame == null || mFrame.getWidth() != width || mFrame.getHeight() != height) mFrame = Bitmap.createBitmap(width, height, Bitmap.Config.ARGB_8888);
         if (!megler.MediaCodecNative.renderFrame(o.frame, mFrame)) return false;
@@ -747,15 +750,20 @@ public final class MediaCodec {
         try { c = s.lockCanvas(null); } catch (RuntimeException e) { return false; }
         if (c == null) return false;
         try {
-            int cw = c.getWidth(), ch = c.getHeight();
+            int cw = c.getWidth(), ch = c.getHeight(), save = c.save();
+            c.drawColor(0xFF000000);
+            if (mTurn != 0) {
+                megler.media.Turn.canvas(c, mTurn, cw, ch);
+                if (megler.media.Turn.aside(mTurn)) { int side = cw; cw = ch; ch = side; }
+            }
             Rect dst = new Rect(0, 0, cw, ch);
             if (mScaling == VIDEO_SCALING_MODE_SCALE_TO_FIT_WITH_CROPPING) {
                 float sc = Math.max((float) cw / width, (float) ch / height);
                 int w = Math.round(width * sc), h = Math.round(height * sc);
                 dst.set((cw - w) / 2, (ch - h) / 2, (cw + w) / 2, (ch + h) / 2);
             }
-            c.drawColor(0xFF000000);
             c.drawBitmap(mFrame, null, dst, mPaint);
+            c.restoreToCount(save);
         } finally { s.unlockCanvasAndPost(c); }
         return true;
     }
@@ -774,9 +782,9 @@ public final class MediaCodec {
         // from there (as an OpenGL ES frame), nothing read back into a bitmap and sent up again.
         // Where the shell lays the video under the views, it has shown the window already: the view is not drawn again.
         int id = t.meglerGpuId(), shown = id != 0 ? megler.MediaCodecNative.showFrame(o.frame, id) : 0;
-        if (shown != 0) { t.meglerGpuFrame(id, o.w, o.h, shown == 2, o.when); return true; }
+        if (shown != 0) { t.meglerGpuFrame(id, o.w, o.h, shown == 2, o.when, mTurn); return true; }
         // And for an app that draws the texture with OpenGL ES itself it stays there too, once it has drawn a first one.
-        if ((PICTURES || megler.media.ReaderTexture.onGraphicsProcessor(o.frame)) && t.meglerPicture(o.frame, o.w, o.h, o.when)) {
+        if ((PICTURES || megler.media.ReaderTexture.onGraphicsProcessor(o.frame)) && t.meglerPicture(o.frame, o.w, o.h, o.when, mTurn)) {
             for (int k = 0; k < mTextureFrames.length; k++) mTextureFrames[k] = null;
             return true;
         }
@@ -785,7 +793,7 @@ public final class MediaCodec {
         if (b == null || b.getWidth() != o.w || b.getHeight() != o.h) mTextureFrames[i] = b = Bitmap.createBitmap(o.w, o.h, Bitmap.Config.ARGB_8888);
         if (!megler.MediaCodecNative.renderFrame(o.frame, b)) return false;
         mTextureNext = (i + 1) % mTextureFrames.length;
-        return t.meglerPostBitmap(b, o.when);
+        return t.meglerPostBitmap(b, o.when, mTurn);
     }
     private void rendered(Out o) {
         synchronized (mLock) { mMeglerRendered++; }

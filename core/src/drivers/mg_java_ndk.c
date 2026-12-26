@@ -1275,12 +1275,19 @@ static i64 g_surface_texture_timestamp(held_texture *t)
     mg_jvalue ret;
     return texture_call(t, "getTimestamp", "()J", NULL, &ret) ? 0 : ret.j;
 }
-/* As SurfaceTexture.getTransformMatrix: a buffer's rows are top first, the whole of it is the picture. */
+/* SurfaceTexture.getTransformMatrix: a buffer's rows are top first, the whole of it is the picture, and a film recorded upright is turned. */
 static void g_surface_texture_matrix(held_texture *t, float m[16])
 {
     static const float upside_down[16] = { 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1 };
-    (void)t;
-    if (m) memcpy(m, upside_down, sizeof(upside_down));
+    mg_artvm_call scope;
+    mg_jvalue arg;
+    if (!m) return;
+    mg_artvm_call_begin(&scope);
+    arg.j = 0;
+    arg.l = mg_dvm_new_array("[F", 16);
+    if (arg.l && !texture_call(t, "getTransformMatrix", "([F)V", &arg, NULL)) memcpy(m, arg.l->u.arr.data, 16 * sizeof(float));
+    else memcpy(m, upside_down, sizeof(upside_down));
+    mg_artvm_call_end(&scope);
 }
 
 static const mg_sym k_java_ndk[] = {
