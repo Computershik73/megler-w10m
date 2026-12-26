@@ -5967,6 +5967,35 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
     return (i64)now.QuadPart;
 }
 
+/*
+ * One that a view shows, cut shorter (ftruncate, RandomAccessFile.setLength), which Windows refuses as it does O_TRUNC: what it keeps goes into a new file of its
+ * name, the old one moved out of the way for the view (mapped_anew), and the handle is the new one's from now on. (The old handle is left open: another thread may be
+ * in a call with it.)
+ */
+static bool mapped_cut(mg_file *f, u64 size)
+{
+    wchar_t *w = (wchar_t *)mg_alloc(32768 * sizeof(wchar_t));
+    u8 *block = (u8 *)mg_alloc(65536);
+    const DWORD n = GetFinalPathNameByHandleW(f->h, w, 32768, FILE_NAME_NORMALIZED | VOLUME_NAME_DOS);
+    HANDLE old = INVALID_HANDLE_VALUE, h = INVALID_HANDLE_VALUE;
+    u64 at = 0;
+    bool ok = n && n < 32768;
+    if (ok) old = CreateFile2(w, GENERIC_READ, FILE_SHARE_READ | FILE_SHARE_WRITE | FILE_SHARE_DELETE, OPEN_EXISTING, NULL);
+    if (old != INVALID_HANDLE_VALUE) h = mapped_anew(w, GENERIC_READ | GENERIC_WRITE);
+    ok = h != INVALID_HANDLE_VALUE;
+    while (ok && at < size) {
+        DWORD got = 0, put = 0;
+        ok = ReadFile(old, block, size - at < 65536 ? (DWORD)(size - at) : 65536, &got, NULL) && got && WriteFile(h, block, got, &put, NULL) && put == got;
+        at += got;
+    }
+    if (old != INVALID_HANDLE_VALUE) CloseHandle(old);
+    if (h != INVALID_HANDLE_VALUE) f->h = h;
+    if (!ok) SetLastError(ERROR_USER_MAPPED_FILE);
+    free(block);
+    free(w);
+    return ok;
+}
+
 bool mg_file_truncate(mg_file *f, u64 size, int *err)
 {
     LARGE_INTEGER saved, at;
@@ -5974,6 +6003,7 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
     if (!tell(f, &saved)) { SET_ERR(); return false; }
     at.QuadPart = (LONGLONG)size;
     ok = SetFilePointerEx(f->h, at, NULL, FILE_BEGIN) && SetEndOfFile(f->h);
+    if (!ok && GetLastError() == ERROR_USER_MAPPED_FILE) ok = mapped_cut(f, size);
     if (!ok) SET_ERR();
     SetFilePointerEx(f->h, saved, NULL, FILE_BEGIN);
     return ok != 0;

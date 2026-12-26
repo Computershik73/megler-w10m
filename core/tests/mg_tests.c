@@ -1877,6 +1877,23 @@ static void test_unlink_open(const char *scratch)
         for (i = 0; v && i < 3 * MG_PAGE; i++) kept += v[i] == 'a';
         CHECK_INT((int)kept, 3 * MG_PAGE);
         if (v) mg_section_unmap(base, mapped);
+        /* And one opened to be written is cut under a view (ftruncate): what is left of it is in the file of its name, and written on through the same handle. */
+        CHECK(mg_file_write_all(shown, was, 3 * MG_PAGE));
+        f = mg_file_open(shown, MG_O_READ | MG_O_WRITE, &err);
+        v = f ? (const u8 *)mg_file_map(f, 0, 3 * MG_PAGE, &base, &mapped) : NULL;
+        CHECK(v != NULL && mg_file_truncate(f, 5000, &err));
+        if (f) {
+            char two[8] = { 0 };
+            CHECK(mg_path_stat(shown, &st, NULL) && st.size == 5000);
+            CHECK_INT(mg_file_pwrite(f, "bb", 2, 4999, &err), 2);
+            CHECK_INT(mg_file_pread(f, two, 4, 4998, &err), 3);
+            CHECK(!strcmp(two, "abb"));
+            mg_file_close(f);
+            CHECK(mg_path_stat(shown, &st, NULL) && st.size == 5001);
+        }
+        for (i = kept = 0; v && i < 3 * MG_PAGE; i++) kept += v[i] == 'a';
+        CHECK_INT((int)kept, 3 * MG_PAGE);
+        if (v) mg_section_unmap(base, mapped);
         CHECK(mg_path_remove(shown, &err));
         free(was);
         free(shown);
