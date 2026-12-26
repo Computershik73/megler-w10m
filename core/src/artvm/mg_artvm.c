@@ -3401,11 +3401,12 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                  * app verified only, a large one compiled whole. (A compile by it that its process's end cut off is counted
                  * above: the light compile after two.)
                  */
-                char *with = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx%s filter %s profile %016llx",
+                char *with = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx%s filter %s profile %016llx%s",
                                         (unsigned long long)apk_st.size, (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
                                         P.nsplits ? " ctx2" : "", (unsigned long long)app_libraries_id(),
                                         (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), compact ? " cdex" : "", speed_profile + 18,
-                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size));
+                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size), APP_IMAGE_WANTED() ? " classes" : "");
+                /* ("classes": with an image of them beside it; an app compiled without is compiled again, most of its code taken as it is.) */
                 size_t was_size = 0;
                 char *was = (char *)mg_file_read_all(stamp_path, &was_size);
                 bool fell = was && was_size > strlen(with) && !memcmp(was, with, strlen(with)) && has_text(was, was_size, ": dex2oat failed");
