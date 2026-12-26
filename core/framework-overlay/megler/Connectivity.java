@@ -54,6 +54,11 @@ public final class Connectivity {
     private static final String TAG = "MeglerNet";
     private static final int MAX_SAID = 20;
     private static int sSaid;
+    /* The properties last looked up, of which network, and when (State.linkProperties). */
+    private static final Object sLinksLock = new Object();
+    private static LinkProperties sLinks;
+    private static State sLinksOf;
+    private static long sLinksAt;
 
     private Connectivity() {}
 
@@ -108,10 +113,25 @@ public final class Connectivity {
          * Megler's names, those java.net.NetworkInterface and the netlink answers give (wlan0, eth0, rmnet0: mg_netdb.c) --, else
          * the first other one up with an IPv4 address; its addresses with their prefixes, a route to each one's subnet and the
          * default routes; its MTU; the phone's name servers (Native.dnsServers). WebRTC binds only the addresses these give, and
-         * matches the interface by name against the netlink's list (issue #86).
+         * matches the interface by name against the netlink's list (issue #86). As they were at most five seconds ago, unless the
+         * network changed since: listing the interfaces and asking Windows for the name servers takes some 30 ms on a phone, and
+         * Chrome registers six callbacks on its main thread before its first picture, Google Play services twenty as they start.
          */
         public LinkProperties linkProperties() {
             if (!connected()) return null;
+            final long now = android.os.SystemClock.uptimeMillis();
+            synchronized (sLinksLock) {
+                if (sLinks != null && now - sLinksAt < 5000 && sameAs(sLinksOf)) return new LinkProperties(sLinks);
+            }
+            final LinkProperties p = linkPropertiesNow();
+            synchronized (sLinksLock) {
+                sLinks = new LinkProperties(p);
+                sLinksOf = this;
+                sLinksAt = now;
+            }
+            return p;
+        }
+        private LinkProperties linkPropertiesNow() {
             LinkProperties p = new LinkProperties();
             String kind = transport == CELLULAR ? "rmnet" : transport == ETHERNET ? "eth" : "wlan";
             java.net.NetworkInterface chosen = null, other = null;
@@ -283,6 +303,7 @@ public final class Connectivity {
         if (callback == null) throw new IllegalArgumentException("null NetworkCallback");
         final Registration g = new Registration(callback, request, kind, handler != null ? handler : connectivityThread());
         State now = now();
+        final LinkProperties links = satisfies(g, now) ? now.linkProperties() : null;     /* (before the lock, which every other registration waits for) */
         String said;
         synchronized (sRegistrations) {
             /* Registered again: the registration before is given up (Android refuses the second, "NetworkCallback was already registered"). */
@@ -295,7 +316,7 @@ public final class Connectivity {
             if (satisfies(g, now)) {
                 sRegistrations.add(g);
                 g.told = now;
-                postAvailable(g, now);
+                postAvailable(g, now, links);
                 said = "told it is available";
             } else if (kind == REQUEST && now.connected()) {
                 /* The network there is does not satisfy it, and Megler brings up no other: unavailable, as before. */
@@ -339,10 +360,10 @@ public final class Connectivity {
     }
 
     /* Each under sRegistrations' lock, so that what one callback is told comes in the order it was decided. */
-    private static void postAvailable(final Registration g, State s) {
+    private static void postAvailable(final Registration g, State s, LinkProperties links) {
         final Network n = s.network();
         final NetworkCapabilities c = s.capabilities();
-        final LinkProperties p = s.linkProperties();
+        final LinkProperties p = new LinkProperties(links);
         g.handler.post(() -> {
             if (!registered(g)) return;
             g.callback.onAvailable(n);
@@ -371,6 +392,8 @@ public final class Connectivity {
     public static void changed(int[] before) {
         State was = new State(before), now = now();
         int available = 0, lost = 0, capabilities = 0;
+        synchronized (sLinksLock) { sLinks = null; }
+        final LinkProperties links = now.linkProperties();
         synchronized (sRegistrations) {
             for (Registration g : new ArrayList<>(sRegistrations)) {
                 State told = g.told;
@@ -384,7 +407,7 @@ public final class Connectivity {
                     if (told != null && g.kind == LISTEN) { postLost(g, told); lost++; }
                     g.told = now;
                     if (g.timeout != null) { g.handler.removeCallbacks(g.timeout); g.timeout = null; }
-                    postAvailable(g, now);
+                    postAvailable(g, now, links);
                     available++;
                 } else if (!told.sameAs(now)) {
                     g.told = now;
