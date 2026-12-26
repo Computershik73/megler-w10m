@@ -124,7 +124,7 @@ public class SlidingDrawer extends ViewGroup {
         final long time = getDrawingTime();
         drawChild(c, mHandle, time);
         if (mTracking || mAnimating) {
-            final Bitmap cache = mContent.getDrawingCache();
+            final Bitmap cache = mContent.meglerSnapshot();
             if (cache != null) {
                 c.drawBitmap(cache, mVertical ? 0 : mHandle.getRight(), mVertical ? mHandle.getBottom() : 0, null);
             } else {

@@ -128,6 +128,10 @@ final class LaidOut {
         said.append(row.getLeft()).append(' ').append(first.getLeft()).append(' ').append(second.getLeft());
         said.append("; ").append(pads(row)).append(' ').append(row.getPaddingStart()).append(' ').append(row.getPaddingEnd());
         said.append("; ").append(first.getLayoutDirection()).append(second.getLayoutDirection()).append(' ').append(first.getTextAlignment()).append(first.getTextDirection());
+        // (The alignment of a text is its parent's only where it says so, unlike the direction.)
+        row.setTextAlignment(View.TEXT_ALIGNMENT_INHERIT);
+        second.setTextAlignment(View.TEXT_ALIGNMENT_INHERIT);
+        said.append(' ').append(second.getTextAlignment());
         final RelativeLayout r = new RelativeLayout(a);
         final View at = new View(a), beside = new View(a);
         at.setId(7);

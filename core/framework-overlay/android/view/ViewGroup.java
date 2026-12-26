@@ -123,60 +123,445 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         public void onDebugDraw(android.view.View p0, android.graphics.Canvas p1, android.graphics.Paint p2) {}
         // ---- end of generated members (LayoutParams)
     }
-    public static class MarginLayoutParams extends LayoutParams {
-        public int leftMargin, topMargin, rightMargin, bottomMargin;
-        private int mStart = Integer.MIN_VALUE, mEnd = Integer.MIN_VALUE;
+    /* (Android 14's; less what draws and tells it to tools.) */
+    public static class MarginLayoutParams extends ViewGroup.LayoutParams {
+        /**
+         * The left margin in pixels of the child. Margin values should be positive.
+         * Call {@link ViewGroup#setLayoutParams(LayoutParams)} after reassigning a new value
+         * to this field.
+         */
+        public int leftMargin;
+
+        /**
+         * The top margin in pixels of the child. Margin values should be positive.
+         * Call {@link ViewGroup#setLayoutParams(LayoutParams)} after reassigning a new value
+         * to this field.
+         */
+        public int topMargin;
+
+        /**
+         * The right margin in pixels of the child. Margin values should be positive.
+         * Call {@link ViewGroup#setLayoutParams(LayoutParams)} after reassigning a new value
+         * to this field.
+         */
+        public int rightMargin;
+
+        /**
+         * The bottom margin in pixels of the child. Margin values should be positive.
+         * Call {@link ViewGroup#setLayoutParams(LayoutParams)} after reassigning a new value
+         * to this field.
+         */
+        public int bottomMargin;
+
+        /**
+         * The start margin in pixels of the child. Margin values should be positive.
+         * Call {@link ViewGroup#setLayoutParams(LayoutParams)} after reassigning a new value
+         * to this field.
+         */
+        private int startMargin = DEFAULT_MARGIN_RELATIVE;
+
+        /**
+         * The end margin in pixels of the child. Margin values should be positive.
+         * Call {@link ViewGroup#setLayoutParams(LayoutParams)} after reassigning a new value
+         * to this field.
+         */
+        private int endMargin = DEFAULT_MARGIN_RELATIVE;
+
+        /**
+         * The default start and end margin.
+         * @hide
+         */
+        public static final int DEFAULT_MARGIN_RELATIVE = Integer.MIN_VALUE;
+
+        /**
+         * Bit  0: layout direction
+         * Bit  1: layout direction
+         * Bit  2: left margin undefined
+         * Bit  3: right margin undefined
+         * Bit  4: is RTL compatibility mode
+         * Bit  5: need resolution
+         *
+         * Bit 6 to 7 not used
+         *
+         * @hide
+         */
+        byte mMarginFlags;
+
+        private static final int LAYOUT_DIRECTION_MASK = 0x00000003;
+        private static final int LEFT_MARGIN_UNDEFINED_MASK = 0x00000004;
+        private static final int RIGHT_MARGIN_UNDEFINED_MASK = 0x00000008;
+        private static final int RTL_COMPATIBILITY_MODE_MASK = 0x00000010;
+        private static final int NEED_RESOLUTION_MASK = 0x00000020;
+
+        private static final int DEFAULT_MARGIN_RESOLVED = 0;
+        private static final int UNDEFINED_MARGIN = DEFAULT_MARGIN_RELATIVE;
+
+        /**
+         * Creates a new set of layout parameters. The values are extracted from
+         * the supplied attributes set and context.
+         *
+         * @param c the application environment
+         * @param attrs the set of attributes from which to extract the layout
+         *              parameters' values
+         */
         public MarginLayoutParams(Context c, AttributeSet attrs) {
-            TypedArray a = c.obtainStyledAttributes(attrs, megler.S.ViewGroup_MarginLayout);
-            setBaseAttributes(a, megler.S.ViewGroup_MarginLayout_layout_width, megler.S.ViewGroup_MarginLayout_layout_height);
-            int m = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_margin, -1);
-            if (m >= 0) leftMargin = topMargin = rightMargin = bottomMargin = m;
-            else {
-                int h = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_marginHorizontal, -1), v = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_marginVertical, -1);
-                if (h >= 0) leftMargin = rightMargin = h;
-                if (v >= 0) topMargin = bottomMargin = v;
-                if (h < 0) { leftMargin = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_marginLeft, 0); rightMargin = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_marginRight, 0); }
-                if (v < 0) { topMargin = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_marginTop, 0); bottomMargin = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_marginBottom, 0); }
-                mStart = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_marginStart, Integer.MIN_VALUE);
-                mEnd = a.getDimensionPixelSize(megler.S.ViewGroup_MarginLayout_layout_marginEnd, Integer.MIN_VALUE);
-                if (mStart != Integer.MIN_VALUE) leftMargin = mStart;
-                if (mEnd != Integer.MIN_VALUE) rightMargin = mEnd;
+            super();
+
+            TypedArray a = c.obtainStyledAttributes(attrs, com.android.internal.R.styleable.ViewGroup_MarginLayout);
+            setBaseAttributes(a,
+                    com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_width,
+                    com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_height);
+
+            int margin = a.getDimensionPixelSize(
+                    com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_margin, -1);
+            if (margin >= 0) {
+                leftMargin = margin;
+                topMargin = margin;
+                rightMargin= margin;
+                bottomMargin = margin;
+            } else {
+                int horizontalMargin = a.getDimensionPixelSize(
+                        com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginHorizontal, -1);
+                int verticalMargin = a.getDimensionPixelSize(
+                        com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginVertical, -1);
+
+                if (horizontalMargin >= 0) {
+                    leftMargin = horizontalMargin;
+                    rightMargin = horizontalMargin;
+                } else {
+                    leftMargin = a.getDimensionPixelSize(
+                            com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginLeft,
+                            UNDEFINED_MARGIN);
+                    if (leftMargin == UNDEFINED_MARGIN) {
+                        mMarginFlags |= LEFT_MARGIN_UNDEFINED_MASK;
+                        leftMargin = DEFAULT_MARGIN_RESOLVED;
+                    }
+                    rightMargin = a.getDimensionPixelSize(
+                            com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginRight,
+                            UNDEFINED_MARGIN);
+                    if (rightMargin == UNDEFINED_MARGIN) {
+                        mMarginFlags |= RIGHT_MARGIN_UNDEFINED_MASK;
+                        rightMargin = DEFAULT_MARGIN_RESOLVED;
+                    }
+                }
+
+                startMargin = a.getDimensionPixelSize(
+                        com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginStart,
+                        DEFAULT_MARGIN_RELATIVE);
+                endMargin = a.getDimensionPixelSize(
+                        com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginEnd,
+                        DEFAULT_MARGIN_RELATIVE);
+
+                if (verticalMargin >= 0) {
+                    topMargin = verticalMargin;
+                    bottomMargin = verticalMargin;
+                } else {
+                    topMargin = a.getDimensionPixelSize(
+                            com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginTop,
+                            DEFAULT_MARGIN_RESOLVED);
+                    bottomMargin = a.getDimensionPixelSize(
+                            com.android.internal.R.styleable.ViewGroup_MarginLayout_layout_marginBottom,
+                            DEFAULT_MARGIN_RESOLVED);
+                }
+
+                if (isMarginRelative()) {
+                   mMarginFlags |= NEED_RESOLUTION_MASK;
+                }
             }
+
+            if (View.isRtlCompatibilityMode()) {
+                mMarginFlags |= RTL_COMPATIBILITY_MODE_MASK;
+            }
+
+            // Layout direction is LTR by default
+            mMarginFlags |= LAYOUT_DIRECTION_LTR;
+
             a.recycle();
         }
-        public MarginLayoutParams(int w, int h) { super(w, h); }
-        public MarginLayoutParams(MarginLayoutParams o) { super(o); leftMargin = o.leftMargin; topMargin = o.topMargin; rightMargin = o.rightMargin; bottomMargin = o.bottomMargin; mStart = o.mStart; mEnd = o.mEnd; }
-        public MarginLayoutParams(LayoutParams o) { super(o); }
-        public void setMargins(int l, int t, int r, int b) { leftMargin = l; topMargin = t; rightMargin = r; bottomMargin = b; mStart = mEnd = Integer.MIN_VALUE; }
-        public void setMarginsRelative(int s, int t, int e, int b) { setMargins(s, t, e, b); mStart = s; mEnd = e; }
-        public void setMarginStart(int s) { mStart = s; leftMargin = s; }
-        public void setMarginEnd(int e) { mEnd = e; rightMargin = e; }
-        public int getMarginStart() { return mStart != Integer.MIN_VALUE ? mStart : leftMargin; }
-        public int getMarginEnd() { return mEnd != Integer.MIN_VALUE ? mEnd : rightMargin; }
-        public boolean isMarginRelative() { return mStart != Integer.MIN_VALUE || mEnd != Integer.MIN_VALUE; }
-        private int mLayoutDirection = View.LAYOUT_DIRECTION_LTR;
-        public void setLayoutDirection(int d) { mLayoutDirection = d == View.LAYOUT_DIRECTION_RTL ? d : View.LAYOUT_DIRECTION_LTR; }
-        public int getLayoutDirection() { return mLayoutDirection; }
-        public boolean isLayoutRtl() { return mLayoutDirection == View.LAYOUT_DIRECTION_RTL; }
-        /** Start and end margins to left and right, for the direction the view lays out in. */
-        @Override public void resolveLayoutDirection(int d) {
-            setLayoutDirection(d);
-            boolean rtl = isLayoutRtl();
-            if (mStart != Integer.MIN_VALUE) { if (rtl) rightMargin = mStart; else leftMargin = mStart; }
-            if (mEnd != Integer.MIN_VALUE) { if (rtl) leftMargin = mEnd; else rightMargin = mEnd; }
+
+        public MarginLayoutParams(int width, int height) {
+            super(width, height);
+
+            mMarginFlags |= LEFT_MARGIN_UNDEFINED_MASK;
+            mMarginFlags |= RIGHT_MARGIN_UNDEFINED_MASK;
+
+            mMarginFlags &= ~NEED_RESOLUTION_MASK;
+            mMarginFlags &= ~RTL_COMPATIBILITY_MODE_MASK;
         }
-        // ---- generated by tools/compat/fillmembers.py (MarginLayoutParams): the platform's members this class does not write (signatures only)
-        public static final int DEFAULT_MARGIN_RELATIVE = -2147483648;
-        public void copyMarginsFrom(android.view.ViewGroup.MarginLayoutParams p0) {}
-        public void onDebugDraw(android.view.View p0, android.graphics.Canvas p1, android.graphics.Paint p2) {}
-        // ---- end of generated members (MarginLayoutParams)
+
+        /**
+         * Copy constructor. Clones the width, height and margin values of the source.
+         *
+         * @param source The layout params to copy from.
+         */
+        public MarginLayoutParams(MarginLayoutParams source) {
+            this.width = source.width;
+            this.height = source.height;
+
+            this.leftMargin = source.leftMargin;
+            this.topMargin = source.topMargin;
+            this.rightMargin = source.rightMargin;
+            this.bottomMargin = source.bottomMargin;
+            this.startMargin = source.startMargin;
+            this.endMargin = source.endMargin;
+
+            this.mMarginFlags = source.mMarginFlags;
+        }
+
+        public MarginLayoutParams(LayoutParams source) {
+            super(source);
+
+            mMarginFlags |= LEFT_MARGIN_UNDEFINED_MASK;
+            mMarginFlags |= RIGHT_MARGIN_UNDEFINED_MASK;
+
+            mMarginFlags &= ~NEED_RESOLUTION_MASK;
+            mMarginFlags &= ~RTL_COMPATIBILITY_MODE_MASK;
+        }
+
+        /**
+         * @hide Used internally.
+         */
+        public final void copyMarginsFrom(MarginLayoutParams source) {
+            this.leftMargin = source.leftMargin;
+            this.topMargin = source.topMargin;
+            this.rightMargin = source.rightMargin;
+            this.bottomMargin = source.bottomMargin;
+            this.startMargin = source.startMargin;
+            this.endMargin = source.endMargin;
+
+            this.mMarginFlags = source.mMarginFlags;
+        }
+
+        /**
+         * Sets the margins, in pixels. A call to {@link android.view.View#requestLayout()} needs
+         * to be done so that the new margins are taken into account. Left and right margins may be
+         * overridden by {@link android.view.View#requestLayout()} depending on layout direction.
+         * Margin values should be positive.
+         *
+         * @param left the left margin size
+         * @param top the top margin size
+         * @param right the right margin size
+         * @param bottom the bottom margin size
+         *
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginLeft
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginTop
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginRight
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginBottom
+         */
+        public void setMargins(int left, int top, int right, int bottom) {
+            leftMargin = left;
+            topMargin = top;
+            rightMargin = right;
+            bottomMargin = bottom;
+            mMarginFlags &= ~LEFT_MARGIN_UNDEFINED_MASK;
+            mMarginFlags &= ~RIGHT_MARGIN_UNDEFINED_MASK;
+            if (isMarginRelative()) {
+                mMarginFlags |= NEED_RESOLUTION_MASK;
+            } else {
+                mMarginFlags &= ~NEED_RESOLUTION_MASK;
+            }
+        }
+
+        /**
+         * Sets the relative margins, in pixels. A call to {@link android.view.View#requestLayout()}
+         * needs to be done so that the new relative margins are taken into account. Left and right
+         * margins may be overridden by {@link android.view.View#requestLayout()} depending on
+         * layout direction. Margin values should be positive.
+         *
+         * @param start the start margin size
+         * @param top the top margin size
+         * @param end the right margin size
+         * @param bottom the bottom margin size
+         *
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginStart
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginTop
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginEnd
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginBottom
+         *
+         * @hide
+         */
+        public void setMarginsRelative(int start, int top, int end, int bottom) {
+            startMargin = start;
+            topMargin = top;
+            endMargin = end;
+            bottomMargin = bottom;
+            mMarginFlags |= NEED_RESOLUTION_MASK;
+        }
+
+        /**
+         * Sets the relative start margin. Margin values should be positive.
+         *
+         * @param start the start margin size
+         *
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginStart
+         */
+        public void setMarginStart(int start) {
+            startMargin = start;
+            mMarginFlags |= NEED_RESOLUTION_MASK;
+        }
+
+        /**
+         * Returns the start margin in pixels.
+         *
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginStart
+         *
+         * @return the start margin in pixels.
+         */
+        public int getMarginStart() {
+            if (startMargin != DEFAULT_MARGIN_RELATIVE) return startMargin;
+            if ((mMarginFlags & NEED_RESOLUTION_MASK) == NEED_RESOLUTION_MASK) {
+                doResolveMargins();
+            }
+            switch(mMarginFlags & LAYOUT_DIRECTION_MASK) {
+                case View.LAYOUT_DIRECTION_RTL:
+                    return rightMargin;
+                case View.LAYOUT_DIRECTION_LTR:
+                default:
+                    return leftMargin;
+            }
+        }
+
+        /**
+         * Sets the relative end margin. Margin values should be positive.
+         *
+         * @param end the end margin size
+         *
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginEnd
+         */
+        public void setMarginEnd(int end) {
+            endMargin = end;
+            mMarginFlags |= NEED_RESOLUTION_MASK;
+        }
+
+        /**
+         * Returns the end margin in pixels.
+         *
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginEnd
+         *
+         * @return the end margin in pixels.
+         */
+        public int getMarginEnd() {
+            if (endMargin != DEFAULT_MARGIN_RELATIVE) return endMargin;
+            if ((mMarginFlags & NEED_RESOLUTION_MASK) == NEED_RESOLUTION_MASK) {
+                doResolveMargins();
+            }
+            switch(mMarginFlags & LAYOUT_DIRECTION_MASK) {
+                case View.LAYOUT_DIRECTION_RTL:
+                    return leftMargin;
+                case View.LAYOUT_DIRECTION_LTR:
+                default:
+                    return rightMargin;
+            }
+        }
+
+        /**
+         * Check if margins are relative.
+         *
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginStart
+         * @attr ref android.R.styleable#ViewGroup_MarginLayout_layout_marginEnd
+         *
+         * @return true if either marginStart or marginEnd has been set.
+         */
+        public boolean isMarginRelative() {
+            return (startMargin != DEFAULT_MARGIN_RELATIVE || endMargin != DEFAULT_MARGIN_RELATIVE);
+        }
+
+        /**
+         * Set the layout direction
+         * @param layoutDirection the layout direction.
+         *        Should be either {@link View#LAYOUT_DIRECTION_LTR}
+         *                     or {@link View#LAYOUT_DIRECTION_RTL}.
+         */
+        public void setLayoutDirection(int layoutDirection) {
+            if (layoutDirection != View.LAYOUT_DIRECTION_LTR &&
+                    layoutDirection != View.LAYOUT_DIRECTION_RTL) return;
+            if (layoutDirection != (mMarginFlags & LAYOUT_DIRECTION_MASK)) {
+                mMarginFlags &= ~LAYOUT_DIRECTION_MASK;
+                mMarginFlags |= (layoutDirection & LAYOUT_DIRECTION_MASK);
+                if (isMarginRelative()) {
+                    mMarginFlags |= NEED_RESOLUTION_MASK;
+                } else {
+                    mMarginFlags &= ~NEED_RESOLUTION_MASK;
+                }
+            }
+        }
+
+        /**
+         * Retuns the layout direction. Can be either {@link View#LAYOUT_DIRECTION_LTR} or
+         * {@link View#LAYOUT_DIRECTION_RTL}.
+         *
+         * @return the layout direction.
+         */
+        public int getLayoutDirection() {
+            return (mMarginFlags & LAYOUT_DIRECTION_MASK);
+        }
+
+        /**
+         * This will be called by {@link android.view.View#requestLayout()}. Left and Right margins
+         * may be overridden depending on layout direction.
+         */
+        @Override
+        public void resolveLayoutDirection(int layoutDirection) {
+            setLayoutDirection(layoutDirection);
+
+            // No relative margin or pre JB-MR1 case or no need to resolve, just dont do anything
+            // Will use the left and right margins if no relative margin is defined.
+            if (!isMarginRelative() ||
+                    (mMarginFlags & NEED_RESOLUTION_MASK) != NEED_RESOLUTION_MASK) return;
+
+            // Proceed with resolution
+            doResolveMargins();
+        }
+
+        private void doResolveMargins() {
+            if ((mMarginFlags & RTL_COMPATIBILITY_MODE_MASK) == RTL_COMPATIBILITY_MODE_MASK) {
+                // if left or right margins are not defined and if we have some start or end margin
+                // defined then use those start and end margins.
+                if ((mMarginFlags & LEFT_MARGIN_UNDEFINED_MASK) == LEFT_MARGIN_UNDEFINED_MASK
+                        && startMargin > DEFAULT_MARGIN_RELATIVE) {
+                    leftMargin = startMargin;
+                }
+                if ((mMarginFlags & RIGHT_MARGIN_UNDEFINED_MASK) == RIGHT_MARGIN_UNDEFINED_MASK
+                        && endMargin > DEFAULT_MARGIN_RELATIVE) {
+                    rightMargin = endMargin;
+                }
+            } else {
+                // We have some relative margins (either the start one or the end one or both). So use
+                // them and override what has been defined for left and right margins. If either start
+                // or end margin is not defined, just set it to default "0".
+                switch(mMarginFlags & LAYOUT_DIRECTION_MASK) {
+                    case View.LAYOUT_DIRECTION_RTL:
+                        leftMargin = (endMargin > DEFAULT_MARGIN_RELATIVE) ?
+                                endMargin : DEFAULT_MARGIN_RESOLVED;
+                        rightMargin = (startMargin > DEFAULT_MARGIN_RELATIVE) ?
+                                startMargin : DEFAULT_MARGIN_RESOLVED;
+                        break;
+                    case View.LAYOUT_DIRECTION_LTR:
+                    default:
+                        leftMargin = (startMargin > DEFAULT_MARGIN_RELATIVE) ?
+                                startMargin : DEFAULT_MARGIN_RESOLVED;
+                        rightMargin = (endMargin > DEFAULT_MARGIN_RELATIVE) ?
+                                endMargin : DEFAULT_MARGIN_RESOLVED;
+                        break;
+                }
+            }
+            mMarginFlags &= ~NEED_RESOLUTION_MASK;
+        }
+
+        /**
+         * @hide
+         */
+        public boolean isLayoutRtl() {
+            return ((mMarginFlags & LAYOUT_DIRECTION_MASK) == View.LAYOUT_DIRECTION_RTL);
+        }
+
     }
 
     private View[] mChildren = new View[12];
     private int mChildrenCount;
-    private static final int FLAG_CLIP_CHILDREN = 1, FLAG_CLIP_TO_PADDING = 2, FLAG_PADDING_NOT_NULL = 0x20;
+    private static final int FLAG_CLIP_CHILDREN = 1, FLAG_CLIP_TO_PADDING = 2, FLAG_PADDING_NOT_NULL = 0x20, FLAG_ANIMATION_CACHE = 0x40, FLAG_ALWAYS_DRAWN_WITH_CACHE = 0x4000;
     /* What a group is set to, where Android's keep it: the platform's own groups and old apps' read and write it. */
-    protected int mGroupFlags = FLAG_CLIP_CHILDREN | FLAG_CLIP_TO_PADDING;
+    protected int mGroupFlags = FLAG_CLIP_CHILDREN | FLAG_CLIP_TO_PADDING | FLAG_ANIMATION_CACHE | FLAG_ALWAYS_DRAWN_WITH_CACHE;
     private boolean groupFlag(int flag) { return (mGroupFlags & flag) != 0; }
     private void groupFlag(int flag, boolean on) { if (on) mGroupFlags |= flag; else mGroupFlags &= ~flag; }
     @Override void meglerPaddingSet() { groupFlag(FLAG_PADDING_NOT_NULL, (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0); }
@@ -484,9 +869,12 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void setLayoutMode(int m) {}
     public int getLayoutMode() { return LAYOUT_MODE_CLIP_BOUNDS; }
     public void setPersistentDrawingCache(int c) { mPersistentDrawingCache = c & PERSISTENT_ALL_CACHES; }
-    public void setAlwaysDrawnWithCacheEnabled(boolean e) {}
-    public void setAnimationCacheEnabled(boolean e) {}
-    public void setChildrenDrawingCacheEnabled(boolean e) {}
+    /* (Kept where Android's keeps them, and asked: no child is drawn from a picture of it here but the ones that say so themselves.) */
+    public void setAlwaysDrawnWithCacheEnabled(boolean e) { groupFlag(FLAG_ALWAYS_DRAWN_WITH_CACHE, e); }
+    public void setAnimationCacheEnabled(boolean e) { groupFlag(FLAG_ANIMATION_CACHE, e); }
+    public void setChildrenDrawingCacheEnabled(boolean e) {
+        if (e || (mPersistentDrawingCache & PERSISTENT_ALL_CACHES) != PERSISTENT_ALL_CACHES) for (int i = 0; i < mChildrenCount; i++) mChildren[i].setDrawingCacheEnabled(e);
+    }
     protected void setChildrenDrawingOrderEnabled(boolean e) { groupFlag(FLAG_USE_CHILD_DRAWING_ORDER, e); }
     protected boolean isChildrenDrawingOrderEnabled() { return groupFlag(FLAG_USE_CHILD_DRAWING_ORDER); }
     protected int getChildDrawingOrder(int count, int i) { return i; }
@@ -560,7 +948,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         super.resetResolvedTextAlignment();
         for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isTextAlignmentInherited()) mChildren[i].resetResolvedTextAlignment();
     }
-    @Override void resetResolvedPadding() {
+    @Override public void resetResolvedPadding() {
         super.resetResolvedPadding();
         for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited()) mChildren[i].resetResolvedPadding();
     }
@@ -750,7 +1138,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     @Override protected abstract void onLayout(boolean changed, int l, int t, int r, int b);
     @Override public void requestLayout() { super.requestLayout(); }
-    public void requestTransparentRegion(View child) {}
+    public void requestTransparentRegion(View child) { if (child != null && mParent != null) mParent.requestTransparentRegion(this); }
     public void invalidateChild(View child, Rect r) { invalidate(true); }
     public ViewParent invalidateChildInParent(int[] loc, Rect r) { invalidate(true); return null; }
     public void recomputeViewAttributes(View child) {}
@@ -1188,7 +1576,16 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         }
         if (was != null)
             for (View c : was)
-                if (!now.contains(c)) meglerHoverChild(c, e, MotionEvent.ACTION_HOVER_EXIT);
+                if (!now.contains(c)) {
+                    /* (The move that takes it away is told it too, as Android's, before the exit.) */
+                    if (action == MotionEvent.ACTION_HOVER_MOVE) {
+                        final boolean pending = e.isHoverExitPending();
+                        e.setHoverExitPending(true);
+                        meglerHoverChild(c, e, action);
+                        e.setHoverExitPending(pending);
+                    }
+                    meglerHoverChild(c, e, MotionEvent.ACTION_HOVER_EXIT);
+                }
         mMeglerHoverTargets = now.isEmpty() ? null : now;
         boolean self = !handled && action != MotionEvent.ACTION_HOVER_EXIT;
         if (self == mMeglerHoveredSelf) {
@@ -1471,8 +1868,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public int getTransientViewCount() { return 0; }
     public int getTransientViewIndex(int p0) { return 0; }
     protected boolean hasHoveredChild() { return false; }
-    public boolean isAlwaysDrawnWithCacheEnabled() { return false; }
-    public boolean isAnimationCacheEnabled() { return false; }
+    public boolean isAlwaysDrawnWithCacheEnabled() { return groupFlag(FLAG_ALWAYS_DRAWN_WITH_CACHE); }
+    public boolean isAnimationCacheEnabled() { return groupFlag(FLAG_ANIMATION_CACHE); }
     protected boolean isChildrenDrawnWithCacheEnabled() { return (megler.Fill.get(meglerFill, "ChildrenDrawnWithCacheEnabled") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ChildrenDrawnWithCacheEnabled") : false); }
     public void makeFrameworkOptionalFitsSystemWindows() {}
     @Override public void makeOptionalFitsSystemWindows() { super.makeOptionalFitsSystemWindows(); for (int i = 0; i < mChildrenCount; i++) mChildren[i].makeOptionalFitsSystemWindows(); }

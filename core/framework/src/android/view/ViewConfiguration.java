@@ -3,6 +3,8 @@ package android.view;
 public class ViewConfiguration {
     private final float d;
     private ViewConfiguration(float density) { d = density; }
+    /** @deprecated of no screen: get(Context). */
+    @Deprecated public ViewConfiguration() { this(1); }
     /* (One for all, as Android keeps one for each density: it is asked for at every turn.) */
     private static ViewConfiguration sLast;
     public static ViewConfiguration get(android.content.Context c) {
@@ -48,7 +50,8 @@ public class ViewConfiguration {
     public int getScaledOverscrollDistance() { return 0; }
     public int getScaledOverflingDistance() { return (int) (6 * d + 0.5f); }
     public static int getMaximumDrawingCacheSize() { return 480 * 800 * 4; }
-    public int getScaledMaximumDrawingCacheSize() { return getMaximumDrawingCacheSize(); }
+    /* As much as the screen is, four bytes a pixel. */
+    public int getScaledMaximumDrawingCacheSize() { return 4 * megler.Native.screenWidth() * megler.Native.screenHeight(); }
     public boolean hasPermanentMenuKey() { return false; }
     public boolean shouldShowMenuShortcutsWhenKeyboardPresent() { return false; }
     public static long getDefaultActionModeHideDuration() { return 2000; }

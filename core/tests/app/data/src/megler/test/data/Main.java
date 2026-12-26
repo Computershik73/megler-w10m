@@ -9442,7 +9442,7 @@ public class Main extends Activity {
         });
         step("from-the-right", () -> {
             detail = LaidOut.right(this);
-            return "100 160 120; 20,0,10,0 10 20; 10 41; 80 60; 0 10 45 0 20".equals(detail);
+            return "100 160 120; 20,0,10,0 10 20; 10 11 4; 80 60; 0 10 45 0 20".equals(detail);
         });
         step("platform-names", () -> {
             detail = LaidOut.names(this);
