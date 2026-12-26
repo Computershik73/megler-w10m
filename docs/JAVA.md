@@ -4483,6 +4483,55 @@ Written after Android 14's own classes, since the version after 0.1.0.989. The c
   position and check marks, what a spinner and a rating bar showed, and the dialogs it had open.
 - **Shadows** have a section of their own, and so has the keyboard.
 
+### Android's own classes in the framework
+
+Since the version after 0.1.0.989 most of the widgets, the text classes and the dialogs are not written after Android's
+but are Android's: AOSP 14's sources (`android14-qpr3-release`), with as little changed as lets them stand here. An app
+asks more of a widget than what is seen of it -- what it says to its listeners and in which order, what it keeps for an
+activity made again, which protected method it calls, which field a library takes by reflection --, and a class written
+anew answers each of these questions only once somebody has met it.
+
+What is Android's own:
+
+- `android.widget`: the containers (`FrameLayout`, `LinearLayout`, `RelativeLayout`, `GridLayout`, `TableLayout`,
+  `AbsoluteLayout`, `RadioGroup`), the scrollers (`ScrollView`, `HorizontalScrollView`, `Scroller`, `OverScroller`,
+  `EdgeEffect`), the lists (`AbsListView`, `ListView`, `GridView`, `ExpandableListView`, `Gallery`, `Spinner`, `FastScroller`,
+  the lists of popups) and their adapters and filters, the animators and switchers of pages, tabs, the picture and check
+  views, `SeekBar` and `RatingBar`, the pickers (calendar, clock, wheels) and `CalendarView`, `SearchView` and the
+  completing fields, `MediaController`, `VideoView`, `TextClock`, `Chronometer`, `DialerFilter`, `StackView`.
+- `com.android.internal.widget` and `.app`: what those are made of, and `AlertController`.
+- `android.app`: `AlertDialog`, `DatePickerDialog`, `TimePickerDialog`, `ProgressDialog`, `ListActivity`, `ExpandableListActivity`.
+- `android.text`, `.style`, `.util`, `.format`: the texts, their spans, `Html` with TagSoup, `Linkify`, `Rfc822*`.
+
+What is the layer's own on purpose: `TextView`, `Editor` and the layouts of text (they stand on Windows' text and on the
+phone's keyboard), `ProgressBar`, `Switch`, `Toolbar`, `ActionMenuView`, `PopupWindow`, `PopupMenu`, `Toast` (they stand on the
+layer's windows and frames), `RemoteViews`, `Magnifier`, `SlidingDrawer`, `AnalogClock`.
+
+**Taking one in.** The source goes to `core/framework-overlay` under its own name; the layer's class of that name goes, with
+its `.members`. Annotations for tools are dropped; whatever else is changed or cut has a comment that begins with
+"Megler:" and says why. Resources are asked for as in the source, by `com.android.internal.R`
+(`core/framework/src/com/android/internal/R.java`, made by `tools/gen-ir.py` from the numbers of Android 9's framework-res and
+the private fields of Android 9's `R`); `megler.IR` is the same class under the layer's name. What framework-res 9 has not is
+what the class did in Android 9. Not taken over, each marked where it was: a list fed by `RemoteViewsAdapter`, the accessibility
+focus inside a list, stretching at the end of a list (the edge glows, as up to Android 11: a glow is nothing that a finger
+catches or pushes back, so `EdgeEffect.getDistance` is 0), subtitles in `VideoView`, the watch's dialogs.
+
+**The view under them** (`android/view/View.java`, the layer's own) does what those classes take for granted:
+
+- *What was measured is known.* A view keeps the sizes it was measured for since it last asked for a layout, up to
+  sixteen, and answers a question it has answered before from there; `onMeasure` is called for a size once. A container that
+  measures its children twice (weights, a wrapping width) otherwise doubles the work at every level: a leaf under six rows
+  with weights was measured 64 times for each layout, now once. The rules for apps of older Androids are kept
+  (`View.compatibility`).
+- *A new background asks for a layout only if it may change the size*, and the same resource set again is nothing.
+- *Directions.* The layout's, the text's direction and its alignment are inherited and resolved as on Android, with the start
+  and end paddings, for an app whose manifest says `android:supportsRtl`. Lines of right-to-left text are not laid out
+  from the right yet, so `TextUtils.getLayoutDirectionFromLocale` still answers left to right for every language.
+- *States.* The drawable states are Android's shared arrays (`StateSet`), and all of `View`'s `..._STATE_SET` are there.
+
+**The checks.** Android's own tests of these classes (CTS, Android 10's) are run by hand with a small stand-in for its test
+runner; the data app has checks for what no test of Android's sees (`LaidOut`, `Nested`, `Olds`, `Alerts`).
+
 ### The phone's bars
 
 A Java app's status bar and navigation bar are the phone's own, as on
