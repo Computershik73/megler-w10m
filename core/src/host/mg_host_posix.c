@@ -3324,11 +3324,15 @@ struct mg_file {
     int fd;
     char *written;                     /* QNX: the path of a file opened for writing, whose kept stat its writes forget */
     bool dirty;                        /* ... and it was written */
+    bool ided;                         /* its device and number are known, for its locks (file_of) */
+    dev_t dev;
+    ino_t ino;
 #if defined(__QNXNTO__)
     const struct ram_file *ram;        /* read from its copy in memory (ram_look), or open once for all (lasting_look): whose descriptor `fd` is; else NULL */
     u64 ram_at;                        /* where the next read begins, of one read by offsets (placed) */
     mg_file *next, **at;               /* among those open for writing (g_written) */
     bool soft;                         /* a file of the app's or Megler's open to be read alone: its place is kept here, and small reads are read ahead (ahead_read) */
+    volatile bool own;                 /* one open to be written, whose place is kept here too -- until the process is copied (places_give) */
     u64 id;                            /* the file's number */
     pthread_mutex_t place_lock;        /* its place's (place_take) */
     u32 copy;                          /* ... in which copy of the process (g_copies) */
@@ -4209,15 +4213,26 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         }
     }
     u32 ticket = 0;
-    bool regular = false;
+    bool regular = false, heard = false, ided = false;
     u64 id = 0;
+    dev_t dev = 0;
+    ino_t ino = 0;
+    /* (What the file is, of a folder known by heart: the open need not ask it again. An empty one may be a pipe.) */
+    if (!mg_path_is_foreign(path) && !(flags & (MG_O_CREATE | MG_O_TRUNC)) && mg_known_root(path)) {
+        mg_stat st;
+        int why = MG_E_OK;
+        u32 asked = 0;
+        const u32 before = mg_known_ticket(path);
+        heard = mg_known_stat(path, &st, &why, &asked) == 1 && !st.is_dir && st.size && st.id;
+        if (heard) id = st.id, ino = (ino_t)st.id, ticket = before;
+    }
     if (!mg_path_is_foreign(path)) {
         const int known = (flags & MG_O_WRITE) && !(flags & MG_O_CREATE) ? mg_known_open(path) : MG_E_OK;      /* (to be read: asked above) */
         if (known != MG_E_OK) {
             if (err) *err = known;
             return NULL;
         }
-        ticket = mg_known_ticket(path);
+        if (!heard) ticket = mg_known_ticket(path);
     }
 #endif
     if (mg_path_is_foreign(path)) {
@@ -4240,6 +4255,11 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
             return NULL;
         }
     }
+#if defined(__QNXNTO__)
+    if (heard && mg_known_ticket(path) != ticket) heard = false;       /* (changed meanwhile: asked after all) */
+    if (heard) regular = true;
+    else
+#endif
     {
         struct stat st;
         const bool said = fstat(fd, &st) == 0;
@@ -4252,6 +4272,9 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         if (said) {
             regular = S_ISREG(st.st_mode);
             id = (u64)st.st_ino;
+            dev = st.st_dev;
+            ino = st.st_ino;
+            ided = true;
         }
         if (said && !mg_path_is_foreign(path)) {
             mg_stat now;
@@ -4269,6 +4292,10 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     f->copy = g_copies;
     f->id = id;
     f->soft = regular && !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !strncmp(path, "/accounts/", 10);
+    f->own = regular && (flags & MG_O_WRITE) && !(flags & MG_O_APPEND) && !strncmp(path, "/accounts/", 10);
+    f->dev = dev;
+    f->ino = ino;
+    f->ided = ided;
     if (flags & MG_O_TRUNC) mg_known_written(id);
     if (flags & (MG_O_CREATE | MG_O_TRUNC)) stat_changed(path);
     if (flags & MG_O_WRITE) {
@@ -4703,6 +4730,18 @@ static bool file_id(int fd, dev_t *dev, ino_t *ino)
     return true;
 }
 
+/* A file's, asked once: it is the same for as long as it is open. */
+static bool file_of(mg_file *f, dev_t *dev, ino_t *ino)
+{
+    if (!f->ided) {
+        if (!file_id(f->fd, &f->dev, &f->ino)) return false;
+        f->ided = true;
+    }
+    *dev = f->dev;
+    *ino = f->ino;
+    return true;
+}
+
 static bool lock_failed(int *err)
 {
     if (errno == EAGAIN || errno == EACCES) {
@@ -4727,7 +4766,7 @@ bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
         if (errno != EINVAL) return lock_failed(err);
         g_ofd = 0;
     }
-    if (!file_id(f->fd, &dev, &ino)) {
+    if (!file_of(f, &dev, &ino)) {
         if (err) *err = MG_E_IO;
         return false;
     }
@@ -4768,7 +4807,7 @@ void mg_file_unlock(mg_file *f, u64 offset, u64 length)
         if (kernel_lock(f->fd, F_OFD_SETLK, F_UNLCK, offset, end) == 0 || errno != EINVAL) return;
         g_ofd = 0;
     }
-    if (!file_id(f->fd, &dev, &ino)) return;
+    if (!file_of(f, &dev, &ino)) return;
     pthread_mutex_lock(&g_held_lock);
     held_cut(f, dev, ino, offset, end);
     kernel_unlock_free_parts(f->fd, f, dev, ino, offset, end);
@@ -4795,7 +4834,7 @@ bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
         l.l_pid = 0;
     }
     /* Another holder of this process, by the book; another process, by the kernel (which leaves this one's out). */
-    if (file_id(f->fd, &dev, &ino)) {
+    if (file_of(f, &dev, &ino)) {
         pthread_mutex_lock(&g_held_lock);
         held = held_by_other(f, dev, ino, offset, end, true);
         pthread_mutex_unlock(&g_held_lock);
@@ -4939,22 +4978,39 @@ u32 mg_process_self_id(void) { return (u32)getpid(); }
 
 /*
  * A file's close, where the locks are the process's: the kernel lets go of all of them on the file, so the other holders'
- * are given to it again (through a descriptor of theirs that stays open).
+ * are given to it again (through a descriptor of theirs that stays open). While nobody has a lock at all, nobody waits for the
+ * close: one taken on the file meanwhile is given to the kernel again after it.
  */
 static void locks_close(mg_file *f)
 {
-    dev_t dev;
-    ino_t ino;
+    dev_t dev = 0;
+    ino_t ino = 0;
     const held_lock *h;
-    if (g_ofd || !file_id(f->fd, &dev, &ino)) {
+    bool any, device = true;
+    if (g_ofd) {
         close(f->fd);
         return;
     }
     pthread_mutex_lock(&g_held_lock);
-    held_cut(f, dev, ino, 0, UINT64_MAX);
-    close(f->fd);
+    any = g_held != NULL;
+    if (!any) {
+        pthread_mutex_unlock(&g_held_lock);
+        close(f->fd);
+        pthread_mutex_lock(&g_held_lock);
+        /* (Its device may not have been asked: the number alone, then. A lock given again that nobody took from it does no harm.) */
+        device = f->ided;
+        dev = f->dev;
+        ino = f->ino;
+    } else if (!file_of(f, &dev, &ino)) {
+        close(f->fd);
+        pthread_mutex_unlock(&g_held_lock);
+        return;
+    } else {
+        held_cut(f, dev, ino, 0, UINT64_MAX);
+        close(f->fd);
+    }
     for (h = g_held; h; h = h->next) {
-        if (h->dev == dev && h->ino == ino) kernel_lock(h->owner->fd, MG_F_SETLK, h->exclusive ? F_WRLCK : F_RDLCK, h->start, h->end);
+        if ((h->dev == dev || !device) && h->ino == ino) kernel_lock(h->owner->fd, MG_F_SETLK, h->exclusive ? F_WRLCK : F_RDLCK, h->start, h->end);
     }
     pthread_mutex_unlock(&g_held_lock);
 }
