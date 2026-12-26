@@ -5693,6 +5693,48 @@ out:
 }
 
 /*
+ * A write into a page the app made read-only is the app's: the fault is not repaired (mg_mmap_fix_fault), so that its handler hears of
+ * it, as on Linux. A host that cannot say a page's access (every one but Windows) gave the page its access and let the
+ * write go on. The pages beside it are repaired as before; and so is it once the app may write it, or has mapped it anew.
+ */
+extern bool mg_mmap_fix_fault(mg_addr address, bool write, bool exec, mg_addr pc);
+static void test_mmap_read_only(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
+    typedef int (*munmap_fn)(void *, size_t);
+    typedef int (*mprotect_fn)(void *, size_t, int);
+    enum { READ = 1, WRITE = 2, PRIVATE = 0x02, FIXED = 0x10, ANON = 0x20, PAGE = 4096, PAGES = 48 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    mprotect_fn mprotect_ = (mprotect_fn)mg_bionic_find("mprotect");
+    u8 *p;
+    int i;
+    say("mmap: a write into a page the app made read-only is the app's to hear of");
+    CHECK(mmap_ && munmap_ && mprotect_);
+    if (!mmap_ || !munmap_ || !mprotect_) return;
+    p = (u8 *)mmap_(NULL, PAGES * PAGE, READ | WRITE, PRIVATE | ANON, -1, 0);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (!p || p == (u8 *)(mg_addr)-1) return;
+    for (i = 0; i < PAGES; i++) p[i * PAGE] = (u8)(i + 1);
+#define REPAIRED(k) mg_mmap_fix_fault((mg_addr)p + (k) * PAGE + 8, true, false, 0)
+    CHECK(REPAIRED(3));
+    /* Pages 10 to 29 read-only, 15 to 19 of them written again. */
+    CHECK(mprotect_(p + 10 * PAGE, 20 * PAGE, READ) == 0 && mprotect_(p + 15 * PAGE, 5 * PAGE, READ | WRITE) == 0);
+    CHECK(REPAIRED(9) && !REPAIRED(10) && !REPAIRED(14) && REPAIRED(15) && REPAIRED(19) && !REPAIRED(20) && !REPAIRED(29) && REPAIRED(30));
+    for (i = 0; i < PAGES; i++) CHECK(p[i * PAGE] == (u8)(i + 1));
+    p[17 * PAGE] = 99;
+    CHECK(p[17 * PAGE] == 99);
+    /* One of them mapped anew, to be written; one mapped anew to be read; the rest writable again. */
+    CHECK(mmap_(p + 25 * PAGE, PAGE, READ | WRITE, PRIVATE | ANON | FIXED, -1, 0) == p + 25 * PAGE && REPAIRED(25) && !REPAIRED(24) && !REPAIRED(26) && p[25 * PAGE] == 0);
+    CHECK(mmap_(p + 40 * PAGE, PAGE, READ, PRIVATE | ANON | FIXED, -1, 0) == p + 40 * PAGE && !REPAIRED(40) && REPAIRED(41) && p[40 * PAGE] == 0);
+    CHECK(mprotect_(p, PAGES * PAGE, READ | WRITE) == 0);
+    for (i = 0; i < PAGES; i++) if (!REPAIRED(i)) break;
+    CHECK_INT(i, PAGES);
+#undef REPAIRED
+    CHECK(munmap_(p, PAGES * PAGE) == 0);
+}
+
+/*
  * A writable shared mapping of a file the Java runtime's code makes -- dex2oat's of the app's DEX in its vdex, and of its swap
  * file -- is a view of the file (bionic/mg_libc_mem.c; the tests' mg_mmap_set_shared_views_any for any code): none of it a
  * copy among the app's mappings (mg_mmap_usage) or, where the host says it, the process's own memory; what is written into
@@ -20268,6 +20310,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_cow_runs", test_mmap_cow_runs(scratch));
     GROUP("mmap_cow_shared", test_mmap_cow_shared(scratch));
     GROUP("mmap_oat_views", test_mmap_oat_views(scratch));
+    GROUP("mmap_read_only", test_mmap_read_only());
     GROUP("mmap_shared_view", test_mmap_shared_view(scratch));
     GROUP("time_clocks", test_time_monotonic_and_clocks());
     GROUP("mmap_none_shm", test_mmap_none_shm());
