@@ -278,7 +278,9 @@ u8 *mg_file_read_all(const char *path, size_t *size)
         mg_file_close(f);
         return NULL;
     }
-    buf = (u8 *)mg_alloc((size_t)st.size + 1);
+    /* (Not made zero first: it is all written now.) */
+    buf = (u8 *)malloc((size_t)st.size + 1);
+    if (!buf) buf = (u8 *)mg_alloc((size_t)st.size + 1);
     while (got < (size_t)st.size) {
         i64 r = mg_file_read(f, buf + got, (size_t)st.size - got, NULL);
         if (r <= 0) break;
