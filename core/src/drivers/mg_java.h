@@ -151,6 +151,8 @@ bool mg_mcodec_frame_on_gpu(const mg_mframe *f);
 int mg_mcodec_frame_show(mg_mframe *f, i32 texture_id);
 /* A picture into memory of the core's bitmaps (B, G, R, A, top row first), as much of it as fits. */
 bool mg_mcodec_render(const megler_codec_picture *p, void *bgra, i32 width, i32 height, i32 stride);
+/* A picture on the graphics processor copied there into a texture another Direct3D device shares (megler_codec_host.copy_picture). */
+bool mg_mcodec_frame_copy(mg_mframe *f, void *shared);
 /* The same in Android's order, R, G, B, A. */
 bool mg_mcodec_render_rgba(const megler_codec_picture *p, void *rgba, i32 width, i32 height, i32 stride);
 void mg_mcodec_free_frame(mg_mframe *f);

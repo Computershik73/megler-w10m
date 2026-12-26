@@ -5849,6 +5849,13 @@ bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms)
     (void)mutex; (void)acquire; (void)ms;
     return false;
 }
+void *mg_host_d3d11_shared_texture(void *device, int width, int height, void **handle, void **mutex)
+{
+    (void)device; (void)width; (void)height;
+    *handle = *mutex = NULL;
+    return NULL;
+}
+void mg_host_d3d11_texture_free(void *texture, void *mutex) { (void)texture; (void)mutex; }
 
 bool mg_host_free_stretches(u32 *mb, int n)
 {

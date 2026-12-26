@@ -46,7 +46,7 @@ public final class ReaderTexture extends android.graphics.SurfaceTexture {
         if (b != null) bitmap(b, System.nanoTime());
     }
     /** MediaCodec's picture (a frame of megler.MediaCodecNative's), with the time it was released for: false when there was no room for it, or no one reads it any more. */
-    public boolean meglerFrame(long frame, long when) { return came(nFrame(mReader, frame, when)); }
+    public boolean meglerFrame(long frame, int w, int h, long when) { return came(nFrame(mReader, frame, w, h, when)); }
 
     private boolean bitmap(Bitmap b, long when) { return b != null && came(nBitmap(mReader, b, when)); }
     private boolean came(boolean it) {
@@ -81,7 +81,7 @@ public final class ReaderTexture extends android.graphics.SurfaceTexture {
     private static native void nLetGo(long reader);
     private static native boolean nBitmap(long reader, Bitmap b, long when);
     private static native boolean nRgba(long reader, long addr, int w, int h, boolean flip, long when);
-    private static native boolean nFrame(long reader, long frame, long when);
+    private static native boolean nFrame(long reader, long frame, int w, int h, long when);
     private static native long nTake(long reader, boolean latest, long[] about);
     private static native void nGiveBack(long image);
     private static native android.hardware.HardwareBuffer nBuffer(long image);

@@ -572,6 +572,14 @@ typedef struct megler_media_host {
  *                 the window it composes, and the view need not be drawn
  *                 again. 0 when it cannot be: the layer then reads it and
  *                 draws it as a picture in memory.
+ *   copy_picture  optional: a MEGLER_CODEC_GPU picture copied, on the
+ *                 graphics processor, into a texture of another Direct3D
+ *                 device's: `shared` is the shared handle of one of the
+ *                 picture's size, B8G8R8A8, with a keyed mutex (key 0) that
+ *                 is free, acquired for the copy and let go of again. For an
+ *                 app that draws a video with OpenGL ES itself, as a page's
+ *                 is by Chromium. False when it cannot be: the layer then
+ *                 reads it.
  *   pull_sound    the next block of 16-bit sound into *sound, true; false when
  *                 none is ready. Its samples stay until the next call for that
  *                 decoder.
@@ -678,6 +686,7 @@ typedef struct megler_codec_host {
     bool (MEGLER_CB *read_picture)(void *user, void *picture, megler_codec_picture *out);
     int (MEGLER_CB *show_picture)(void *user, void *picture, int texture_id);
     bool (MEGLER_CB *limits)(void *user, int kind, megler_codec_limits *limits);
+    bool (MEGLER_CB *copy_picture)(void *user, void *picture, void *shared);
 } megler_codec_host;
 
 /*

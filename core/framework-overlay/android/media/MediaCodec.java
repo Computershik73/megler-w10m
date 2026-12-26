@@ -715,7 +715,7 @@ public final class MediaCodec {
      */
     private boolean drawSurfaceTexture(Out o, android.graphics.SurfaceTexture t) {
         // An image reader's surface: the picture goes into one of its images.
-        if (t instanceof megler.media.ReaderTexture) return ((megler.media.ReaderTexture) t).meglerFrame(o.frame, o.when);
+        if (t instanceof megler.media.ReaderTexture) return ((megler.media.ReaderTexture) t).meglerFrame(o.frame, o.w, o.h, o.when);
         // A picture decoded on the graphics processor stays there: the texture's newest frame, which its TextureView draws
         // from there (as an OpenGL ES frame), nothing read back into a bitmap and sent up again.
         // Where the shell lays the video under the views, it has shown the window already: the view is not drawn again.

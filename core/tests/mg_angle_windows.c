@@ -44,12 +44,16 @@
 #include "../src/ndk/mg_ahb.h"
 #include "../src/ndk/mg_egl.h"
 #include "../src/ndk/mg_gpuname.h"
+#include "../src/ndk/mg_image_reader.h"
 #include "../src/ndk/mg_ndk.h"
 #include "../src/run/mg_run.h"
 #include "mg_tests.h"
 
 #ifdef MG_ANGLE_WINDOWS
 #include <windows.h>
+#define COBJMACROS
+#include <d3d11.h>
+#include <dxgi.h>
 
 #include "zlib.h"
 
@@ -4428,6 +4432,266 @@ done:
     make_current(d, scenes_pb, scenes_pb, scenes_ctx);
 }
 
+/*
+ * Pictures of another Direct3D device's in an image reader, as Chromium shows a page's video (ndk/mg_image_reader.c, mg_egl.c's
+ * mg_egl_ahb_picture): a second device of this PC's stands for the shell's, on which MediaCodec's pictures are decoded and
+ * turned into colour. Of a reader of YUV_420_888 for the graphics processor the first picture comes through the memory, as
+ * no one has shown on which display it is drawn; the later ones are copied from device to device. Each is taken, an EGL
+ * image made of its hardware buffer, and drawn as Chromium draws it, through an external texture and samplerExternalOES: it must
+ * be that picture, its first row on top. The same buffer's next picture must be the new one, not what ANGLE had bound; the CPU
+ * reads what was never in the memory; a window's layer is composed of it; and one that cannot be copied goes through the memory.
+ */
+typedef struct other_device {
+    ID3D11Device *device;
+    ID3D11DeviceContext *context;
+    u32 seed;                          /* the picture: other_pixel */
+    int copies;
+    bool refuse;
+} other_device;
+
+/* Picture `seed`'s pixel (x, y), as R, G, B, A bytes in memory. */
+static u32 other_pixel(u32 seed, int x, int y) { return 0xFF000000u | (u32)(seed * 40 + (u32)y * 16) << 16 | (u32)(x * 20) << 8 | (u32)(seed * 25 + 5); }
+
+static bool other_copy(void *handle, void *user)
+{
+    static const GUID iid_texture = { 0x6f15aaf2, 0xd208, 0x4e89, { 0x9a, 0xb4, 0x48, 0x95, 0x35, 0xd3, 0x4f, 0x9c } };
+    static const GUID iid_mutex = { 0x9d8e1289, 0xd7b3, 0x465f, { 0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d } };
+    other_device *o = (other_device *)user;
+    ID3D11Texture2D *to = NULL, *from = NULL;
+    IDXGIKeyedMutex *mutex = NULL;
+    D3D11_TEXTURE2D_DESC desc;
+    D3D11_SUBRESOURCE_DATA data;
+    u32 bgra[8 * 4];
+    bool ok = false;
+    int x, y;
+    if (o->refuse || FAILED(ID3D11Device_OpenSharedResource(o->device, (HANDLE)handle, &iid_texture, (void **)&to))) return false;
+    ID3D11Texture2D_GetDesc(to, &desc);
+    for (y = 0; y < 4; y++)
+        for (x = 0; x < 8; x++) {
+            const u32 p = other_pixel(o->seed, x, y);
+            bgra[y * 8 + x] = (p & 0xFF00FF00u) | (p & 0xFF) << 16 | (p >> 16 & 0xFF);
+        }
+    memset(&data, 0, sizeof(data));
+    data.pSysMem = bgra;
+    data.SysMemPitch = 32;
+    if (desc.Width == 8 && desc.Height == 4 && desc.Format == DXGI_FORMAT_B8G8R8A8_UNORM && SUCCEEDED(ID3D11Texture2D_QueryInterface(to, &iid_mutex, (void **)&mutex))) {
+        desc.MiscFlags = 0;
+        if (SUCCEEDED(ID3D11Device_CreateTexture2D(o->device, &desc, &data, &from)) && IDXGIKeyedMutex_AcquireSync(mutex, 0, 1000) == S_OK) {
+            ID3D11DeviceContext_CopyResource(o->context, (ID3D11Resource *)to, (ID3D11Resource *)from);
+            ok = IDXGIKeyedMutex_ReleaseSync(mutex, 0) == S_OK;
+        }
+    }
+    if (from) ID3D11Texture2D_Release(from);
+    if (mutex) IDXGIKeyedMutex_Release(mutex);
+    ID3D11Texture2D_Release(to);
+    o->copies += ok;
+    return ok;
+}
+
+static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_NATIVE_BUFFER_ANDROID_ = 0x3140, GL_FRAMEBUFFER_ = 0x8D40, GL_COLOR_ATTACHMENT0_ = 0x8CE0,
+           GL_TEXTURE_EXTERNAL_OES_ = 0x8D65, GL_VERTEX_SHADER_ = 0x8B31, GL_FRAGMENT_SHADER_ = 0x8B30, GL_LINK_STATUS_ = 0x8B82, GL_NEAREST_ = 0x2600, GL_LINEAR_ = 0x2601,
+           GL_CLAMP_ = 0x812F, PICTURES = 5 };
+    typedef void *(*fn_client)(const void *);
+    typedef void *(*fn_create_image)(void *, void *, unsigned, void *, const int *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef void (*fn_target)(u32, void *);
+    typedef void (*fn_gen)(i32, u32 *);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_fbo_texture)(u32, u32, u32, u32, i32);
+    typedef u32 (*fn_new)(u32);
+    typedef u32 (*fn_program)(void);
+    typedef void (*fn_source)(u32, i32, const char *const *, const i32 *);
+    typedef void (*fn_one)(u32);
+    typedef void (*fn_two)(u32, u32);
+    typedef void (*fn_name)(u32, u32, const char *);
+    typedef void (*fn_iv)(u32, u32, i32 *);
+    typedef void (*fn_pointer)(u32, i32, u32, u8, i32, const void *);
+    static const int es2[] = { EGL_CONTEXT_CLIENT_VERSION_, 2, EGL_NONE_ };
+    static const char *const vertex = "attribute vec2 p;\nvarying vec2 t;\nvoid main() { t = p; gl_Position = vec4(p * 2.0 - 1.0, 0.0, 1.0); }\n";
+    static const char *const fragment = "#extension GL_OES_EGL_image_external : require\nprecision mediump float;\nuniform samplerExternalOES s;\nvarying vec2 t;\n"
+                                        "void main() { gl_FragColor = texture2D(s, t); }\n";
+    static const float corners[] = { 0, 0, 1, 0, 0, 1, 1, 1 };
+    fn_client client = (fn_client)mg_egl_host("eglGetNativeClientBufferANDROID");
+    fn_create_image create_image = (fn_create_image)mg_egl_host("eglCreateImageKHR");
+    fn_destroy destroy_image = (fn_destroy)mg_egl_host("eglDestroyImageKHR"), destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_target target = (fn_target)mg_egl_host("glEGLImageTargetTexture2DOES");
+    fn_gen gen_fbo = (fn_gen)mg_egl_host("glGenFramebuffers"), del_fbo = (fn_gen)mg_egl_host("glDeleteFramebuffers");
+    fn_bind bind_fbo = (fn_bind)mg_egl_host("glBindFramebuffer");
+    fn_fbo_texture fbo_texture = (fn_fbo_texture)mg_egl_host("glFramebufferTexture2D");
+    fn_new new_shader = (fn_new)mg_egl_host("glCreateShader");
+    fn_program new_program = (fn_program)mg_egl_host("glCreateProgram");
+    fn_source source = (fn_source)mg_egl_host("glShaderSource");
+    fn_one compile = (fn_one)mg_egl_host("glCompileShader"), link = (fn_one)mg_egl_host("glLinkProgram"), use = (fn_one)mg_egl_host("glUseProgram"),
+           enable = (fn_one)mg_egl_host("glEnableVertexAttribArray"), del_program = (fn_one)mg_egl_host("glDeleteProgram");
+    fn_two attach = (fn_two)mg_egl_host("glAttachShader");
+    fn_name name_attribute = (fn_name)mg_egl_host("glBindAttribLocation");
+    fn_iv program_iv = (fn_iv)mg_egl_host("glGetProgramiv");
+    fn_pointer pointer = (fn_pointer)mg_egl_host("glVertexAttribPointer");
+    const gl1 *f = r->f;
+    other_device o;
+    mg_image_reader *reader = mg_image_reader_new(8, 4, MG_IMAGE_YUV_420_888, 0x100, 1);
+    void *ctx = NULL;
+    u32 program = 0, external = 0, screen = 0, fbo = 0, shaders[2] = { 0, 0 };
+    i32 ok = 0;
+    int k, x, y, straight = 0;
+    char what[260];
+    snprintf(r->scene, sizeof(r->scene), "an image reader's pictures");
+    memset(&o, 0, sizeof(o));
+    if (!(client && create_image && destroy_image && destroy_context && create && make_current && target && gen_fbo && del_fbo && bind_fbo && fbo_texture && new_shader && new_program &&
+          source && compile && link && use && enable && del_program && attach && name_attribute && program_iv && pointer && reader)) {
+        gl1_check(r, false, "a function of EGL's or OpenGL ES's is missing");
+        if (reader) mg_image_reader_let_go(reader);
+        return;
+    }
+    gl1_check(r, SUCCEEDED(D3D11CreateDevice(NULL, D3D_DRIVER_TYPE_HARDWARE, NULL, D3D11_CREATE_DEVICE_BGRA_SUPPORT, NULL, 0, D3D11_SDK_VERSION, &o.device, NULL, &o.context)),
+              "no second Direct3D device");
+    if (!o.device) goto done;
+    ctx = create(d, NULL, NULL, es2);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 2 with no surface made current");
+    if (!ctx) goto done;
+    program = new_program();
+    for (k = 0; k < 2; k++) {
+        shaders[k] = new_shader(k ? GL_FRAGMENT_SHADER_ : GL_VERTEX_SHADER_);
+        source(shaders[k], 1, k ? &fragment : &vertex, NULL);
+        compile(shaders[k]);
+        attach(program, shaders[k]);
+    }
+    name_attribute(program, 0, "p");
+    link(program);
+    program_iv(program, GL_LINK_STATUS_, &ok);
+    gl1_check(r, ok != 0, "the program with a samplerExternalOES did not link");
+    if (!ok) goto done;
+    use(program);
+    f->GenTextures(1, &screen);
+    f->BindTexture(GL_TEXTURE_2D_, screen);
+    f->TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA_, 8, 4, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, NULL);
+    f->TexParameteri(GL_TEXTURE_2D_, 0x2801, GL_NEAREST_);
+    gen_fbo(1, &fbo);
+    bind_fbo(GL_FRAMEBUFFER_, fbo);
+    fbo_texture(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D_, screen, 0);
+    f->Viewport(0, 0, 8, 4);
+    enable(0);
+    f->BindBuffer(0x8892, 0);
+    pointer(0, 2, 0x1406, 0, 0, corners);
+    f->GenTextures(1, &external);
+    for (k = 0; k < PICTURES; k++) {
+        mg_image *i = mg_image_reader_begin(reader, 8, 4), *taken = NULL;
+        void *buffer, *image;
+        u32 seen[8 * 4];
+        const u8 *cpu;
+        bool there;
+        int wrong = 0, wrong_cpu = 0;
+        if (!i) {
+            gl1_check(r, false, "no image to draw into");
+            break;
+        }
+        o.seed = (u32)k;
+        o.refuse = k == 3;
+        there = mg_image_picture(i, other_copy, &o);
+        straight += there;
+        if (!there) {
+            u32 *px = (u32 *)(void *)mg_image_pixels(i);
+            for (y = 0; px && y < 4; y++)
+                for (x = 0; x < 8; x++) px[y * 8 + x] = other_pixel(o.seed, x, y);
+        }
+        mg_image_reader_post(i, k + 1);
+        gl1_check(r, mg_image_reader_take(reader, true, &taken) == MG_IMAGE_OK && taken == i, "the picture was not to be taken");
+        if (!taken) break;
+        buffer = mg_image_buffer(taken);
+        image = buffer ? create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(buffer), NULL) : NULL;
+        gl1_check(r, image != NULL, "no EGL image of the picture's hardware buffer");
+        /* (The layer's own context was current on the display meanwhile, on its thread: this one's is made so again, as an app's is in its turn, mg_egl.c.) */
+        make_current(d, NULL, NULL, NULL);
+        make_current(d, NULL, NULL, ctx);
+        if (image) {
+            f->BindTexture(GL_TEXTURE_EXTERNAL_OES_, external);
+            target(GL_TEXTURE_EXTERNAL_OES_, image);
+            f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2801, GL_NEAREST_);
+            f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2800, GL_NEAREST_);
+            f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2802, GL_CLAMP_);
+            f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2803, GL_CLAMP_);
+            f->DrawArrays(5, 0, 4);
+            memset(seen, 0, sizeof(seen));
+            f->ReadPixels(0, 0, 8, 4, GL_RGBA_, GL_UNSIGNED_BYTE_, seen);
+            for (y = 0; y < 4; y++)
+                for (x = 0; x < 8; x++) wrong += seen[y * 8 + x] != other_pixel(o.seed, x, y);
+            snprintf(what, sizeof(what), "picture %d (%s): %d of its 32 pixels drawn are another's: %08x for %08x", k, there ? "copied from device to device" : "through the memory",
+                     wrong, seen[0], other_pixel(o.seed, 0, 0));
+            gl1_check(r, wrong == 0, what);
+        }
+        /* The CPU's reading of it: nothing has been in the memory of those copied. */
+        cpu = buffer ? mg_ahb_read(mg_ahb_of(buffer)) : NULL;
+        for (y = 0; cpu && y < 32; y++) wrong_cpu += ((const u32 *)(const void *)cpu)[y] != other_pixel(o.seed, y % 8, y / 8);
+        snprintf(what, sizeof(what), "picture %d: read by the CPU, %d of its 32 pixels are another's", k, wrong_cpu);
+        gl1_check(r, cpu && wrong_cpu == 0, what);
+        /* And as a window's layer. */
+        if (buffer && k >= 2) {
+            mg_nwindow_layer l;
+            memset(&l, 0, sizeof(l));
+            memset(&g_scg, 0, sizeof(g_scg));
+            l.buffer = buffer;
+            l.src[2] = l.dst[2] = 8;
+            l.src[3] = l.dst[3] = 4;
+            gl1_check(r, mg_egl_ahb_compose(&g_scg.target, 8, 4, &l, 1, scg_hand, &g_scg), "the picture was not composed as a window's layer");
+            for (y = wrong = 0; y < 32; y++) {
+                const u32 p = other_pixel(o.seed, y % 8, y / 8);
+                wrong += g_scg.picture[y] != ((p & 0xFF) << 24 | (p >> 8 & 0xFF) << 16 | (p >> 16 & 0xFF) << 8 | p >> 24);
+            }
+            snprintf(what, sizeof(what), "picture %d: composed as a window's layer, %d of its 32 pixels are another's", k, wrong);
+            gl1_check(r, wrong == 0, what);
+            mg_egl_ahb_compose_end(&g_scg.target);
+        }
+        if (image) destroy_image(d, image);
+        mg_image_give_back(taken);
+    }
+    gl1_say(r, "  an image reader at %s: %d pictures, %d of them copied from device to device", r->level, k, straight);
+    snprintf(what, sizeof(what), "%d of the pictures went from device to device, %d were copied: three were to", straight, o.copies);
+    gl1_check(r, straight == 3 && o.copies == 3, what);
+    /* A SurfaceTexture's frames (updateTexImage) reach an app's external texture the same way, two of them one after the other. */
+    {
+        u32 mine = 0, helper = 0, rgba[8 * 4], seen[8 * 4];
+        void *image = NULL;
+        int hw = 0, hh = 0, wrong = 0;
+        f->GenTextures(1, &mine);
+        for (k = 6; k < 8; k++) {
+            for (y = 0; y < 32; y++) rgba[y] = other_pixel((u32)k, y % 8, y / 8);
+            gl1_check(r, mg_egl_external_upload(mine, &helper, &image, &hw, &hh, (const u8 *)rgba, 8, 4), "a SurfaceTexture's frame was not put on the external texture");
+            f->BindTexture(GL_TEXTURE_EXTERNAL_OES_, mine);
+            f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2801, GL_NEAREST_);
+            f->TexParameteri(GL_TEXTURE_EXTERNAL_OES_, 0x2800, GL_NEAREST_);
+            f->DrawArrays(5, 0, 4);
+            memset(seen, 0, sizeof(seen));
+            f->ReadPixels(0, 0, 8, 4, GL_RGBA_, GL_UNSIGNED_BYTE_, seen);
+            for (y = 0; y < 32; y++) wrong += seen[y] != rgba[y];
+        }
+        snprintf(what, sizeof(what), "a SurfaceTexture's frames on an external texture: %d of their 64 pixels are another's: %08x for %08x", wrong, seen[0], rgba[0]);
+        gl1_check(r, wrong == 0, what);
+        mg_egl_external_forget(&helper, &image);
+        f->DeleteTextures(1, &mine);
+    }
+done:
+    mg_image_reader_close(reader);
+    mg_image_reader_let_go(reader);
+    if (fbo) del_fbo(1, &fbo);
+    if (screen) f->DeleteTextures(1, &screen);
+    if (external) f->DeleteTextures(1, &external);
+    if (program) del_program(program);
+    while (ctx && f->GetError()) {}
+    if (ctx) {
+        make_current(d, NULL, NULL, NULL);
+        destroy_context(d, ctx);
+    }
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+    if (o.context) ID3D11DeviceContext_Release(o.context);
+    if (o.device) ID3D11Device_Release(o.device);
+}
+
 /* The core's line of a fallback from Mesa (mg_egl.c, angle), caught as it is said. */
 static char g_mesa_line[600];
 static mg_log_sink g_mesa_was;
@@ -4684,6 +4948,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_uniform_ring(&r, d, ctx, pb, level_9_3);
     gl3_shared_textures(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
+    gl1_reader_pictures(&r, d, ctx, pb);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
                 r.compared ? "" : " (there were none: run it without 9_3 first, into the same folder)");

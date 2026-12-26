@@ -136,6 +136,7 @@ private:
     static void closeThunk(void* user, void* codec);
     static bool readPictureThunk(void* user, void* picture, megler_codec_picture* out);
     static int showPictureThunk(void* user, void* picture, int textureId);
+    static bool copyPictureThunk(void* user, void* picture, void* shared);
 };
 
 } // namespace megler::app

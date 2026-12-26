@@ -1818,6 +1818,7 @@ megler_codec_host CodecHost::callbacks() {
     host.close = &closeThunk;
     host.read_picture = &readPictureThunk;
     host.show_picture = &showPictureThunk;
+    host.copy_picture = &copyPictureThunk;
     host.limits = &limitsThunk;
     return host;
 }
@@ -2197,6 +2198,48 @@ int CodecHost::showPictureThunk(void*, void* picture, int textureId) {
     auto* p = static_cast<Picture*>(picture);
     if (p->info.format != MEGLER_CODEC_GPU || !p->slot.texture) return 0;
     return GfxHost::shared().showVideoFrame(textureId, p->slot.texture.get(), p->info.width, p->info.height);
+}
+
+/// A picture for a texture of ANGLE's device's, which has its keyed mutex free for this: opened on the picture's device, and the
+/// copy between the mutex's acquiring and its release, which is what puts the two devices' work in order.
+bool CodecHost::copyPictureThunk(void*, void* picture, void* shared) {
+    auto* p = static_cast<Picture*>(picture);
+    if (p->info.format != MEGLER_CODEC_GPU || !p->slot.texture || !p->video || !p->video->ok || !shared) return false;
+    GpuVideo& g = *p->video;
+    static std::atomic<int> said{0};
+    const uint64_t from = nowNs();
+    const char* step = "OpenSharedResource";
+    HRESULT hr;
+    {
+        DeviceLock lock(true);
+        winrt::com_ptr<ID3D11Texture2D> to;
+        winrt::com_ptr<IDXGIKeyedMutex> mutex;
+        hr = g.device->OpenSharedResource(shared, __uuidof(ID3D11Texture2D), to.put_void());
+        if (SUCCEEDED(hr)) {
+            D3D11_TEXTURE2D_DESC desc = {};
+            to->GetDesc(&desc);
+            mutex = to.try_as<IDXGIKeyedMutex>();
+            step = "the shared texture";
+            if (!mutex || int(desc.Width) != p->info.width || int(desc.Height) != p->info.height || desc.Format != DXGI_FORMAT_B8G8R8A8_UNORM) hr = E_INVALIDARG;
+        }
+        if (SUCCEEDED(hr)) {
+            step = "AcquireSync";
+            hr = mutex->AcquireSync(0, 200);
+        }
+        if (hr == S_OK) {
+            g.immediate->CopyResource(to.get(), p->slot.texture.get());
+            step = "ReleaseSync";
+            hr = mutex->ReleaseSync(0);
+        }
+    }
+    if (hr != S_OK) {
+        if (said++ < 4) shellLog::write(format("codec: a picture of %dx%d for the app's own OpenGL ES is read back: %s 0x%08X", p->info.width, p->info.height, step, unsigned(hr)));
+        return false;
+    }
+    if (said++ < 1)
+        shellLog::write(format("codec: pictures for the app's own OpenGL ES stay on the graphics processor (the first, %dx%d, copied in %.2f ms)", p->info.width, p->info.height,
+                               double(nowNs() - from) / 1e6));
+    return true;
 }
 
 bool CodecHost::pullSoundThunk(void*, void* codec, megler_codec_sound* sound) {

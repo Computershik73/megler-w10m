@@ -1638,6 +1638,13 @@ MG_HOSTAPI bool mg_host_gpu_adapter(char *name, size_t size, u32 *vendor);
  */
 MG_HOSTAPI bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms);
 /*
+ * A texture of a Direct3D 11 device's (an ID3D11Device *) for another device to write into: B, G, R, A, to be sampled and drawn
+ * into, shared with a keyed mutex, which no device holds yet. The ID3D11Texture2D *; its shared handle, the texture's for as
+ * long as it is there, in *handle, and its IDXGIKeyedMutex * in *mutex. NULL where there is none to be had, or no Direct3D.
+ */
+MG_HOSTAPI void *mg_host_d3d11_shared_texture(void *device, int width, int height, void **handle, void **mutex);
+MG_HOSTAPI void mg_host_d3d11_texture_free(void *texture, void *mutex);
+/*
  * The process's address space, in megabytes: how much is free, the largest
  * free stretch, and how much is reserved without being committed. A 32-bit
  * process has two gigabytes, and it is the largest free stretch, not the

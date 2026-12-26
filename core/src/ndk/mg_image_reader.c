@@ -34,6 +34,7 @@
 #include "../host/mg_host.h"
 #include "../ld/mg_ld.h"
 #include "mg_ahb.h"
+#include "mg_egl.h"
 #include "mg_image_reader.h"
 #include "mg_ndk.h"
 
@@ -68,6 +69,7 @@ struct mg_image {
     u8 *yuv;                           /* the luma, then U and V in turn (yuv_stride) */
     u8 *packed;                        /* RGB_888 or RGB_565 */
     bool rgba_there, yuv_there, packed_there;      /* which of them have the picture */
+    bool there_already;                /* the buffer has it, on the graphics processor (mg_image_picture) */
     bool taken;                        /* the app has it */
 };
 
@@ -83,7 +85,8 @@ struct mg_image_reader {
     g_image_listener listener;
     g_removed_listener removed;
     mg_nwindow *window;                /* what native code draws on (AImageReader_getWindow): a reference of the reader's */
-    u32 posted, unread;
+    int display;                       /* the display its app draws its pictures on (mg_egl_ahb_picture's `which`), once one was; -1 before */
+    u32 posted, unread, direct;
     volatile i32 telling;              /* listeners being called now */
 };
 static MG_THREAD_LOCAL mg_image_reader *t_telling;    /* the reader this thread is calling the listeners of */
@@ -138,6 +141,17 @@ u8 *mg_image_pixels(mg_image *i)
     return p;
 }
 
+bool mg_image_picture(mg_image *i, bool (*copy)(void *, void *), void *user)
+{
+    mg_image_reader *r = i->reader;
+    if (r->display < 0 || mg_image_reader_wants_yuv(r)) return false;
+    if (!i->buffer) i->buffer = mg_ahb_new((u32)i->width, (u32)i->height, r->usage & ~(u64)U_PROTECTED);
+    if (!i->buffer || !mg_egl_ahb_picture(i->buffer, r->display, copy, user)) return false;
+    i->rgba_there = i->there_already = true;
+    r->direct++;
+    return true;
+}
+
 u8 *mg_image_yuv(mg_image *i, i32 *stride, u8 **chroma)
 {
     if (!i->yuv) i->yuv = (u8 *)malloc(yuv_bytes(i->width, i->height));
@@ -157,7 +171,7 @@ static bool make_yuv(mg_image *i)
     const bool b709 = i->height >= 720;
     const i32 yr = b709 ? 47 : 66, yg = b709 ? 157 : 129, yb = b709 ? 16 : 25;
     const i32 ur = b709 ? -26 : -38, ug = b709 ? -87 : -74, ub = b709 ? 113 : 112, vr = 112, vg = b709 ? -102 : -94, vb = b709 ? -10 : -18;
-    const u8 *rgba = i->rgba_there && i->buffer ? mg_ahb_pixels(i->buffer) : NULL;
+    const u8 *rgba = i->rgba_there && i->buffer ? mg_ahb_read(i->buffer) : NULL;
     const size_t row = (size_t)i->width * 4;
     i32 stride, x, y;
     u8 *luma, *chroma;
@@ -211,7 +225,7 @@ void *mg_image_buffer(mg_image *i)
 
 static bool make_packed(mg_image *i, int bpp)
 {
-    const u8 *s = i->rgba_there || make_rgba(i) ? mg_ahb_pixels(i->buffer) : NULL;
+    const u8 *s = i->rgba_there || make_rgba(i) ? mg_ahb_read(i->buffer) : NULL;
     size_t n = (size_t)i->width * (size_t)i->height, k;
     u8 *d;
     if (!s || (!i->packed && !(i->packed = (u8 *)malloc(n * (size_t)bpp)))) return false;
@@ -250,7 +264,8 @@ int mg_image_planes(mg_image *i, mg_image_plane out[3])
         break;
     case MG_IMAGE_RGBA_8888: case MG_IMAGE_RGBX_8888: case MG_IMAGE_RGB_888: case MG_IMAGE_RGB_565:
         if (bpp == 4 ? i->rgba_there || make_rgba(i) : i->packed_there || make_packed(i, bpp)) {
-            out[0].data = bpp == 4 ? mg_ahb_pixels(i->buffer) : i->packed;
+            out[0].data = bpp == 4 ? mg_ahb_read(i->buffer) : i->packed;
+            if (!out[0].data) break;
             out[0].row_stride = w * bpp;
             out[0].pixel_stride = bpp;
             out[0].size = w * h * bpp;
@@ -285,6 +300,7 @@ mg_image_reader *mg_image_reader_new(i32 width, i32 height, i32 format, u64 usag
     r->format = format;
     r->usage = usage;
     r->max_images = max_images < 1 ? 1 : max_images > MOST_IMAGES ? MOST_IMAGES : max_images;
+    r->display = -1;
     return r;
 }
 
@@ -338,7 +354,8 @@ void mg_image_reader_close(mg_image_reader *r)
     if (first && r->posted) {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) <= 32)
-            mg_info("image reader: one of %d images at most closed: %u pictures came, %u of them never taken", (int)r->max_images, (unsigned)r->posted, (unsigned)r->unread);
+            mg_info("image reader: one of %d images at most closed: %u pictures came, %u of them on the graphics processor alone, %u never taken", (int)r->max_images,
+                    (unsigned)r->posted, (unsigned)r->direct, (unsigned)r->unread);
     }
 }
 
@@ -377,7 +394,7 @@ mg_image *mg_image_reader_begin(mg_image_reader *r, i32 width, i32 height)
         i->width = width;
         i->height = height;
     }
-    i->rgba_there = i->yuv_there = i->packed_there = false;
+    i->rgba_there = i->yuv_there = i->packed_there = i->there_already = false;
     return i;
 }
 
@@ -403,7 +420,7 @@ void mg_image_reader_post(mg_image *i, i64 time_ns)
         mg_image_reader_give_up(i);
         return;
     }
-    if (i->rgba_there) mg_ahb_written(i->buffer);
+    if (i->rgba_there && !i->there_already) mg_ahb_written(i->buffer);
     i->time_ns = time_ns;
     mg_lock_acquire(&r->lock);
     if (r->closed) {
@@ -461,6 +478,7 @@ void mg_image_give_back(mg_image *i)
     }
     i->taken = false;
     r->taken--;
+    if (i->buffer && i->buffer->used) r->display = i->buffer->display;
     if (!r->closed) {
         i->next = r->free;
         r->free = i;

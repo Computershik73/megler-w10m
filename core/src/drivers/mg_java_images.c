@@ -72,14 +72,30 @@ N(RT_nRgba)
     c->ret.z = 1;
 }
 
-/* nFrame(long reader, long frame, long when): a decoder's picture. One in memory as luma and chroma goes as it is where the reader is to have it so. */
+static bool copy_frame(void *handle, void *frame) { return mg_mcodec_frame_copy((mg_mframe *)frame, handle); }
+
+/*
+ * nFrame(long reader, long frame, int w, int h, long when): a decoder's picture. One on the graphics processor stays there
+ * where it can; else it comes into memory. One there as luma and chroma goes as it is where the reader is to have it so.
+ */
 N(RT_nFrame)
 {
-    const megler_codec_picture *p = mg_mcodec_frame_picture((mg_mframe *)(mg_addr)c->args[1].j);
+    mg_mframe *f = (mg_mframe *)(mg_addr)c->args[1].j;
+    const megler_codec_picture *p;
     mg_image *i;
     bool there;
     c->ret.z = 0;
-    if (!p || !(i = mg_image_reader_begin(READER, p->width, p->height))) return;
+    if (!f || !(i = mg_image_reader_begin(READER, c->args[2].i, c->args[3].i))) return;
+    if (mg_mcodec_frame_on_gpu(f) && mg_image_picture(i, copy_frame, f)) {
+        mg_image_reader_post(i, c->args[4].j);
+        c->ret.z = 1;
+        return;
+    }
+    p = mg_mcodec_frame_picture(f);
+    if (!p || p->width != c->args[2].i || p->height != c->args[3].i) {
+        mg_image_reader_give_up(i);
+        return;
+    }
     if (p->format == MEGLER_CODEC_NV12 && mg_image_reader_wants_yuv(READER)) {
         i32 stride = 0, y;
         u8 *chroma = NULL, *luma = mg_image_yuv(i, &stride, &chroma);
@@ -95,7 +111,7 @@ N(RT_nFrame)
         mg_image_reader_give_up(i);
         return;
     }
-    mg_image_reader_post(i, c->args[2].j);
+    mg_image_reader_post(i, c->args[4].j);
     c->ret.z = 1;
 }
 
@@ -139,7 +155,7 @@ static const mg_jhle k_images[] = {
     RT("nLetGo", "(J)V", RT_nLetGo),
     RT("nBitmap", "(JLandroid/graphics/Bitmap;J)Z", RT_nBitmap),
     RT("nRgba", "(JJIIZJ)Z", RT_nRgba),
-    RT("nFrame", "(JJJ)Z", RT_nFrame),
+    RT("nFrame", "(JJIIJ)Z", RT_nFrame),
     RT("nTake", "(JZ[J)J", RT_nTake),
     RT("nGiveBack", "(J)V", RT_nGiveBack),
     RT("nBuffer", "(J)Landroid/hardware/HardwareBuffer;", RT_nBuffer),

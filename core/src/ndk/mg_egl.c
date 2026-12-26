@@ -5472,7 +5472,7 @@ static bool buffer_context(int which)
     return true;
 }
 
-enum { J_IMAGE, J_READ, J_UPLOAD, J_FORGET };
+enum { J_IMAGE, J_READ, J_UPLOAD, J_FORGET, J_SHARE, J_SHARED, J_UNSHARE };
 typedef struct buffer_job {
     mg_ahb *b;
     int what;
@@ -5497,6 +5497,82 @@ static void buffer_job_run(void *p)
     turn_end();
     t->lent = NULL;
     t->lender = NULL;
+}
+
+/*
+ * A picture from the shell's Direct3D device (mg_egl_ahb_picture), as Chromium shows a page's video: MediaCodec's is decoded
+ * and turned into colour there, and what Chromium asks for is an EGL image of a hardware buffer, on ANGLE's device. Read
+ * back, turned round and sent up again a picture of 1280x720 is 11 MB moved by the processor, sixty times a second for
+ * some videos. So the buffer has a texture of ANGLE's device's that both share, with a keyed mutex: ANGLE's holds it but while
+ * the shell copies a picture into it, which the graphics processor then does in the order the mutex went; and the buffer's
+ * EGL images are of that texture itself (EGL_ANGLE_image_d3d11_texture). Not where ANGLE has no such images, on Mesa, or
+ * once one was refused.
+ */
+#define EGL_D3D11_TEXTURE_ANGLE 0x3484
+static volatile i32 g_no_shared_pictures;
+
+static void *display_device(EGLDisplay d)
+{
+    fn_query_display_attrib qd = A(fn_query_display_attrib, "eglQueryDisplayAttribEXT");
+    fn_query_device_attrib qv = A(fn_query_device_attrib, "eglQueryDeviceAttribEXT");
+    fn_query_string qs = A(fn_query_string, "eglQueryString");
+    intptr_t device = 0, d3d = 0;
+    if (!d || !qs || !has_ext(qs(d, EGL_EXTENSIONS), "EGL_ANGLE_image_d3d11_texture")) return NULL;
+    return qd && qv && qd(d, EGL_DEVICE_EXT, &device) && device && qv((void *)device, EGL_D3D11_DEVICE_ANGLE, &d3d) ? (void *)d3d : NULL;
+}
+
+/* A new EGL image of a buffer's shared texture. */
+static void *shared_image(mg_ahb *b)
+{
+    static const EGLint none[] = { EGL_NONE };
+    fn_create_image create_image = A(fn_create_image, "eglCreateImageKHR");
+    void *image = create_image ? create_image(b->display ? g_webview_display : g_display, NULL, EGL_D3D11_TEXTURE_ANGLE, b->shared, none) : NULL;
+    if (!image && !mg_atomic_xchg(&g_no_shared_pictures, 1)) {
+        typedef EGLint (*fn_error_)(void);
+        fn_error_ err = A(fn_error_, "eglGetError");
+        mg_warn("egl: no image of a texture the shell shares (EGL error 0x%x): pictures for hardware buffers go through the memory from now on", err ? (unsigned)err() : 0u);
+    }
+    return image;
+}
+
+/* The layer's own texture of a buffer let go of: a picture's of before, or its pixels'. */
+static void texture_gone(mg_ahb *b)
+{
+    typedef void (*fn_delete)(i32, const u32 *);
+    fn_delete del = A(fn_delete, "glDeleteTextures");
+    if (b->texture && del) del(1, &b->texture);
+    b->texture = 0;
+    b->texture_of_shared = false;
+}
+
+/* The layer's own texture of the picture in a buffer's shared one, made anew for each picture: Direct3D takes the shared one off ANGLE's device as its mutex is let go of, and
+   ANGLE, which would take a texture it had bound before to be bound still, binds this one. */
+static bool shared_texture(mg_ahb *b)
+{
+    enum { TEXTURE_2D = 0x0DE1, LINEAR = 0x2601, CLAMP_TO_EDGE = 0x812F, MIN_FILTER = 0x2801, MAG_FILTER = 0x2800, WRAP_S = 0x2802, WRAP_T = 0x2803 };
+    typedef void (*fn_gen)(i32, u32 *);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_param)(u32, u32, i32);
+    typedef void (*fn_target)(u32, void *);
+    typedef EGLBoolean (*fn_destroy_image)(EGLDisplay, void *);
+    fn_gen gen = A(fn_gen, "glGenTextures");
+    fn_bind bind = A(fn_bind, "glBindTexture");
+    fn_param param = A(fn_param, "glTexParameteri");
+    fn_target target = A(fn_target, "glEGLImageTargetTexture2DOES");
+    fn_destroy_image destroy = A(fn_destroy_image, "eglDestroyImageKHR");
+    void *image = gen && bind && param && target && destroy ? shared_image(b) : NULL;
+    if (!image) return false;
+    texture_gone(b);
+    gen(1, &b->texture);
+    bind(TEXTURE_2D, b->texture);
+    param(TEXTURE_2D, MIN_FILTER, LINEAR);
+    param(TEXTURE_2D, MAG_FILTER, LINEAR);
+    param(TEXTURE_2D, WRAP_S, CLAMP_TO_EDGE);
+    param(TEXTURE_2D, WRAP_T, CLAMP_TO_EDGE);
+    target(TEXTURE_2D, image);
+    destroy(b->display ? g_webview_display : g_display, image);
+    b->texture_of_shared = true;
+    return true;
 }
 
 /*
@@ -5542,6 +5618,8 @@ static bool buffer_texture(mg_ahb *b)
     fn_sub_image sub_image = A(fn_sub_image, "glTexSubImage2D");
     u32 format, type;
     if (!gen || !bind || !param || !storei || !sub_image || !mg_ahb_gl_format(b, &format, &type)) return false;
+    if (b->shared_newest) return b->texture_of_shared || shared_texture(b);
+    if (b->texture_of_shared) texture_gone(b);
     if (!b->texture) {
         gen(1, &b->texture);
         bind(TEXTURE_2D, b->texture);
@@ -5558,6 +5636,14 @@ static bool buffer_texture(mg_ahb *b)
     }
     b->cpu_newer = false;
     return b->texture != 0;
+}
+
+static void shared_gone(mg_ahb *b)
+{
+    if (b->shared_held) mg_host_keyed_mutex(b->shared_mutex, false, 0);
+    if (b->shared) mg_host_d3d11_texture_free(b->shared, b->shared_mutex);
+    b->shared = b->shared_handle = b->shared_mutex = NULL;
+    b->shared_held = b->shared_newest = false;
 }
 
 static void buffer_job_work(buffer_job *j)
@@ -5587,12 +5673,18 @@ static void buffer_job_work(buffer_job *j)
     if (!bind || !storei || !sub_image || !flush || !buffer_context(b->display) || !mg_ahb_gl_format(b, &format, &type)) return;
     switch (j->what) {
     case J_IMAGE:
+        if (b->shared_newest) {
+            j->image = shared_image(b);
+            j->ok = j->image != NULL;
+            break;
+        }
         if (!create_image || !buffer_texture(b)) return;
         j->image = create_image(b->display ? g_webview_display : g_display, own->ctx, EGL_GL_TEXTURE_2D_KHR, (void *)(mg_addr)b->texture, preserved);
         flush();
         j->ok = j->image != NULL;
         break;
     case J_READ:
+        if (b->shared_newest && !buffer_texture(b)) return;
         if (!b->texture || !b->pixels || !read || !bind_fbo || !fbo_texture || (!own->fbo && !gen_fbo)) return;
         if (!own->fbo) gen_fbo(1, &own->fbo);
         bind_fbo(FRAMEBUFFER, own->fbo);
@@ -5625,9 +5717,12 @@ static void buffer_job_work(buffer_job *j)
         break;
     case J_UPLOAD:
         if (!b->texture || !b->pixels) return;
-        bind(TEXTURE_2D, b->texture);
-        storei(UNPACK_ALIGNMENT, 1);
-        sub_image(TEXTURE_2D, 0, 0, 0, (i32)w, (i32)h, format, type, b->pixels);
+        if (b->texture_of_shared) texture_gone(b);      /* (made of its pixels when it is next asked for) */
+        else {
+            bind(TEXTURE_2D, b->texture);
+            storei(UNPACK_ALIGNMENT, 1);
+            sub_image(TEXTURE_2D, 0, 0, 0, (i32)w, (i32)h, format, type, b->pixels);
+        }
         flush();
         j->ok = true;
         break;
@@ -5636,6 +5731,26 @@ static void buffer_job_work(buffer_job *j)
         if (b->texture && del) del(1, &b->texture);
         b->texture = 0;
         flush();
+        shared_gone(b);
+        j->ok = true;
+        break;
+    case J_SHARE:
+        if (!b->shared) b->shared = mg_host_d3d11_shared_texture(display_device(b->display ? webview_display() : display()), (int)w, (int)h, &b->shared_handle, &b->shared_mutex);
+        else if (b->shared_held && mg_host_keyed_mutex(b->shared_mutex, false, 0)) b->shared_held = false;
+        j->ok = b->shared && !b->shared_held;
+        break;
+    case J_SHARED:
+        b->shared_held = mg_host_keyed_mutex(b->shared_mutex, true, 1000);
+        b->shared_newest = j->ok = b->shared_held;
+        if (j->ok) {
+            b->cpu_newer = false;
+            /* (What the texture had is the picture before's: let go of but where an image of the app's is still of it.) */
+            if (b->texture_of_shared || !b->images) texture_gone(b);
+        }
+        break;
+    case J_UNSHARE:
+        if (b->texture_of_shared) texture_gone(b);
+        shared_gone(b);
         j->ok = true;
         break;
     }
@@ -5659,14 +5774,36 @@ void *mg_egl_ahb_image(mg_ahb *b, void *d)
     void *image = NULL;
     int which = which_display(d);
     mg_lock_acquire(&b->lock);
-    if (b->texture && b->display != which) {
+    if ((b->texture || b->shared) && b->display != which) {
         mg_note_once("egl: an image of a hardware buffer was asked for on one of the layer's displays while its texture is on the other: refused");
     } else {
         b->display = (u8)which;
         buffer_job_do(b, J_IMAGE, &image);
+        if (image) b->used = true;
     }
     mg_lock_release(&b->lock);
     return image;
+}
+
+bool mg_egl_ahb_picture(mg_ahb *b, int which, bool (*copy)(void *, void *), void *user)
+{
+    static volatile i32 said;
+    bool ok = false;
+    if (g_no_shared_pictures || mg_egl_is_mesa() || g_provider) return false;
+    mg_lock_acquire(&b->lock);
+    if ((!b->texture && !b->shared) || b->display == which) {
+        b->display = (u8)which;
+        ok = buffer_job_do(b, J_SHARE, NULL) && copy(b->shared_handle, user) && buffer_job_do(b, J_SHARED, NULL);
+        if (!ok) {
+            const bool had = b->shared != NULL;
+            buffer_job_do(b, J_UNSHARE, NULL);
+            if (!had && !mg_atomic_xchg(&g_no_shared_pictures, 1)) mg_info("egl: ANGLE shares no textures with the shell's device: pictures for hardware buffers go through the memory");
+        }
+    }
+    mg_lock_release(&b->lock);
+    if (ok && mg_atomic_add(&said, 1) == 1)
+        mg_info("egl: a picture of %ux%u copied into a hardware buffer on the graphics processor, nothing of it in the memory", b->width, b->height);
+    return ok;
 }
 bool mg_egl_ahb_read(mg_ahb *b) { return buffer_job_do(b, J_READ, NULL); }
 bool mg_egl_ahb_upload(mg_ahb *b) { return buffer_job_do(b, J_UPLOAD, NULL); }
@@ -5685,6 +5822,7 @@ static mg_lock g_buffer_images_lock = MG_LOCK_INIT;
 static void buffer_image_add(EGLDisplay d, void *image, mg_ahb *b)
 {
     mg_ahb_hold(b);
+    mg_atomic_add(&b->images, 1);
     mg_lock_acquire(&g_buffer_images_lock);
     if (g_nbuffer_images == g_buffer_images_cap) {
         g_buffer_images_cap = g_buffer_images_cap ? g_buffer_images_cap * 2 : 32;
@@ -5708,6 +5846,7 @@ static mg_ahb *buffer_image_take(EGLDisplay d, void *image)
         if (g_buffer_images[i].image == image && g_buffer_images[i].d == d) {
             b = g_buffer_images[i].b;
             g_buffer_images[i] = g_buffer_images[--g_nbuffer_images];
+            mg_atomic_add(&b->images, -1);
             break;
         }
     mg_lock_release(&g_buffer_images_lock);
@@ -5860,9 +5999,10 @@ static void compose_work(compose_job *j)
      */
     for (i = 0; i < j->n; i++) {
         mg_ahb *b = mg_ahb_of(j->layers[i].buffer);
-        if (!b || (b->texture && b->display != 0) || (!b->texture && !b->pixels)) return;
-        if (!b->texture) b->display = 0;
-        if ((!b->texture || b->cpu_newer) && !buffer_texture(b)) return;
+        if (!b || ((b->texture || b->shared) && b->display != 0) || (!b->texture && !b->pixels && !b->shared_newest)) return;
+        if (!b->texture && !b->shared) b->display = 0;
+        if ((!b->texture || b->cpu_newer || b->shared_newest) && !buffer_texture(b)) return;
+        b->used = true;
     }
     if (t->pbuffer && (t->width != j->width || t->height != j->height)) {
         destroy(d, t->pbuffer);

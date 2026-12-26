@@ -47,6 +47,12 @@ bool mg_image_reader_wants_yuv(const mg_image_reader *r);
 u8 *mg_image_yuv(mg_image *i, i32 *stride, u8 **chroma);
 void mg_image_reader_post(mg_image *i, i64 time_ns);
 void mg_image_reader_give_up(mg_image *i);
+/*
+ * Or the picture goes into it on the graphics processor (mg_egl_ahb_picture, ndk/mg_egl.h, has `copy`): false where it is to
+ * be written into its pixels after all -- the first pictures of a reader, whose app has not yet shown on which display it
+ * draws them, and those of one that reads them itself.
+ */
+bool mg_image_picture(mg_image *i, bool (*copy)(void *handle, void *user), void *user);
 
 /* The app's: the oldest picture that waits, or the newest (`latest`: the others go), into *out; MG_IMAGE_OK, _NONE or _TOO_MANY. */
 int mg_image_reader_take(mg_image_reader *r, bool latest, mg_image **out);

@@ -270,6 +270,13 @@ void *mg_egl_ahb_image(struct mg_ahb *b, void *display);
 bool mg_egl_ahb_read(struct mg_ahb *b);
 bool mg_egl_ahb_upload(struct mg_ahb *b);
 void mg_egl_ahb_forget(struct mg_ahb *b);
+/*
+ * A picture for a buffer that no one has now, from the shell's Direct3D device to ANGLE's of a display (`which`: 0 the app's,
+ * 1 the WebView's), nothing of it in the memory between: `copy` is called with the shared handle of a texture of the buffer's
+ * size on that device, whose keyed mutex no one holds, and has the picture copied into it. True: the buffer has it. False,
+ * where `copy` says so or no such texture is to be had: the picture is to be written into the buffer's pixels.
+ */
+bool mg_egl_ahb_picture(struct mg_ahb *b, int which, bool (*copy)(void *handle, void *user), void *user);
 /* For the tests: the EGL images of buffers the app has made and not destroyed, each holding its buffer (mg_ahb_hold). */
 int mg_egl_buffer_images(void);
 

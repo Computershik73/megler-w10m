@@ -12,6 +12,7 @@
 #include "../src/host/mg_host.h"
 #include "../src/vpx/mg_vpx.h"
 #include "../src/xaac/mg_xaac.h"
+#include "mg_d3d_second.h"
 #include "zlib.h"
 
 static int g_checks, g_failed;
@@ -1058,8 +1059,9 @@ int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host 
 /*
  * Pictures decoded on the graphics processor: `file` through a host whose pictures stay there (MEGLER_CODEC_GPU), each
  * shown as the newest frame of a texture of the gfx host's (show_picture) and drawn by a canvas on the graphics processor
- * (draw_texture), as a TextureView draws a video's, and read into memory too (read_picture): the middle is the grey the
- * picture's number says both ways. 24 pictures, in order, every one of them on the graphics processor.
+ * (draw_texture), as a TextureView draws a video's, copied there into a texture of another device's (copy_picture), as an
+ * image reader's app has it, and read into memory too (read_picture): the middle is the grey the picture's number says all
+ * three ways. 24 pictures, in order, every one of them on the graphics processor.
  */
 static void gpu_pictures(const char *streams, const char *file, const struct megler_gfx_host *gfx)
 {
@@ -1068,8 +1070,9 @@ static void gpu_pictures(const char *streams, const char *file, const struct meg
     mg_mcodec *c;
     u32 *px = (u32 *)mg_alloc(SIDE * SIDE * 4);
     void *cv;
-    int i, shown = 0, read = 0, gpu = 0, total = 0, last = -1;
+    int i, shown = 0, read = 0, gpu = 0, total = 0, last = -1, copied = 0;
     bool ordered = true;
+    mg_d3d_second *second = NULL;
     i64 info[3];
     say("pictures on the graphics processor, shown from there and read back (%s)", file);
     if (!stream_read(&s, streams, file)) {
@@ -1090,7 +1093,12 @@ static void gpu_pictures(const char *streams, const char *file, const struct meg
             if (number <= last) ordered = false;
             last = number;
             if (mg_mcodec_frame_on_gpu(f)) {
-                gpu++;
+                if (!gpu++) CHECK((second = mg_d3d_second_open((int)info[1], (int)info[2])) != NULL);
+                if (second && mg_mcodec_frame_copy(f, mg_d3d_second_handle(second))) {
+                    const u32 mid = mg_d3d_second_middle(second);
+                    if (abs((int)(mid & 255) - want) <= 8 && abs((int)(mid >> 8 & 255) - want) <= 8 && abs((int)(mid >> 16 & 255) - want) <= 8) copied++;
+                    else say("  picture %d copied for another device: %08x, not %d", number, mid, want);
+                }
                 if (mg_mcodec_frame_show(f, ID)) {
                     u32 mid;
                     int r, g, b;
@@ -1119,8 +1127,8 @@ static void gpu_pictures(const char *streams, const char *file, const struct meg
             mg_mcodec_free_frame(f);
         }
     }
-    say("  %d pictures, %d of them on the graphics processor, %d shown from there as they should be, %d read back as they should be", total, gpu, shown,
-        read);
+    say("  %d pictures, %d of them on the graphics processor, %d shown from there as they should be, %d read back as they should be, %d copied for another device so", total, gpu,
+        shown, read, copied);
     if (!gpu) {
         say("  (this host's pictures are not on the graphics processor: nothing more to check)");
     } else {
@@ -1128,7 +1136,9 @@ static void gpu_pictures(const char *streams, const char *file, const struct meg
         CHECK(gpu == total);
         CHECK(shown == total);
         CHECK(read == total);
+        CHECK(copied == total);
     }
+    mg_d3d_second_close(second);
     if (c) mg_mcodec_destroy(c);
     if (cv) gfx->canvas_free(gfx->user, cv);
     gfx->texture_frame(gfx->user, ID, NULL, 0, 0);

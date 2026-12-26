@@ -10107,6 +10107,50 @@ bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms)
     return hr == S_OK;
 }
 
+static const GUID g_iid_keyed_mutex = { 0x9d8e1289, 0xd7b3, 0x465f, { 0x81, 0x26, 0x25, 0x0e, 0x34, 0x9a, 0xf8, 0x5d } };
+static const GUID g_iid_dxgi_resource = { 0x035f3ab4, 0x482e, 0x4e50, { 0xb4, 0x1f, 0x8a, 0x7f, 0x8b, 0xd8, 0x96, 0x0b } };
+
+void *mg_host_d3d11_shared_texture(void *device, int width, int height, void **handle, void **mutex)
+{
+    D3D11_TEXTURE2D_DESC desc;
+    ID3D11Texture2D *texture = NULL;
+    IDXGIResource *resource = NULL;
+    IDXGIKeyedMutex *km = NULL;
+    HANDLE shared = NULL;
+    HRESULT hr;
+    *handle = *mutex = NULL;
+    if (!device || width <= 0 || height <= 0) return NULL;
+    memset(&desc, 0, sizeof(desc));
+    desc.Width = (UINT)width;
+    desc.Height = (UINT)height;
+    desc.MipLevels = desc.ArraySize = 1;
+    desc.Format = DXGI_FORMAT_B8G8R8A8_UNORM;
+    desc.SampleDesc.Count = 1;
+    desc.Usage = D3D11_USAGE_DEFAULT;
+    desc.BindFlags = D3D11_BIND_SHADER_RESOURCE | D3D11_BIND_RENDER_TARGET;
+    desc.MiscFlags = D3D11_RESOURCE_MISC_SHARED_KEYEDMUTEX;
+    hr = ID3D11Device_CreateTexture2D((ID3D11Device *)device, &desc, NULL, &texture);
+    if (SUCCEEDED(hr)) hr = ID3D11Texture2D_QueryInterface(texture, &g_iid_keyed_mutex, (void **)&km);
+    if (SUCCEEDED(hr)) hr = ID3D11Texture2D_QueryInterface(texture, &g_iid_dxgi_resource, (void **)&resource);
+    if (SUCCEEDED(hr)) hr = IDXGIResource_GetSharedHandle(resource, &shared);
+    if (resource) IDXGIResource_Release(resource);
+    if (FAILED(hr) || !shared) {
+        static volatile LONG said;
+        if (!InterlockedExchange(&said, 1)) mg_info("host: Direct3D made no texture of %dx%d for two devices (0x%08lx)", width, height, (unsigned long)hr);
+        mg_host_d3d11_texture_free(texture, km);
+        return NULL;
+    }
+    *handle = shared;
+    *mutex = km;
+    return texture;
+}
+
+void mg_host_d3d11_texture_free(void *texture, void *mutex)
+{
+    if (mutex) IDXGIKeyedMutex_Release((IDXGIKeyedMutex *)mutex);
+    if (texture) ID3D11Texture2D_Release((ID3D11Texture2D *)texture);
+}
+
 void mg_random(void *buf, size_t n)
 {
     if (BCryptGenRandom(NULL, (PUCHAR)buf, (ULONG)n, BCRYPT_USE_SYSTEM_PREFERRED_RNG) != 0) {
