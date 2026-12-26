@@ -979,6 +979,13 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
 #endif
     mg_fs_configure(package, internal, own);
     mg_path_mkdirs(services);
+    /* The app's own files, which its process alone changes, and the services' data, which Megler's processes do (mg_path_known; the flag no-known-folders). */
+    if (!mg_flag("no-known-folders")) {
+        char *shared = mg_sprintf("%s/services", storage_dir);
+        mg_path_known(internal, 60000);
+        mg_path_known(shared, 60000);
+        free(shared);
+    }
     mg_fs_mount(SERVICES_GUEST, services);
     /*
      * And their modules' folder by the name it has in the process of Google Play services' own package, whose private files these are
@@ -1215,6 +1222,17 @@ bool mg_run_start(const megler_run_config *config)
     }
     mg_path_lasting(config->apk_path);
     if (config->splits_dir) mg_path_lasting(config->splits_dir);
+    if (!mg_flag("no-known-folders")) {
+        /* (The APKs' folder, where ART looks for code beside each: Megler puts an app there while it runs, but not this one.) */
+        const char *slash = config->apk_path ? strrchr(config->apk_path, '/') : NULL;
+        if (slash && slash > config->apk_path) {
+            char *folder = mg_sprintf("%.*s", (int)(slash - config->apk_path), config->apk_path);
+            mg_path_known(folder, 30000);
+            free(folder);
+        }
+        if (config->code_dir) mg_path_known(config->code_dir, 60000);
+        if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
+    }
     if (!mg_ld_add_apk(config->apk_path)) {
         mg_run_set_error("the APK cannot be opened");
         mg_apk_info_free(&info);

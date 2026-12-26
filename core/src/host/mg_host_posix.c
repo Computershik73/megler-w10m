@@ -12,6 +12,7 @@
 #endif
 #define _FILE_OFFSET_BITS 64
 #include "mg_host.h"
+#include "mg_host_known.h"
 
 #include <arpa/inet.h>
 #include <dirent.h>
@@ -3102,9 +3103,11 @@ i32 mg_time_utc_offset(i64 unix_seconds, bool *dst)
 struct mg_file {
     int fd;
     char *written;                     /* QNX: the path of a file opened for writing, whose kept stat its writes forget */
+    bool dirty;                        /* ... and it was written */
 #if defined(__QNXNTO__)
     const struct ram_file *ram;        /* read from its copy in memory (ram_look), whose descriptor `fd` is; else NULL */
     u64 ram_at;                        /* where the next read begins */
+    mg_file *next, **at;               /* among those open for writing (g_written) */
 #endif
 };
 
@@ -3138,6 +3141,10 @@ static stat_kept g_stat_kept[STAT_KEPT];
 static pthread_mutex_t g_stat_kept_lock = PTHREAD_MUTEX_INITIALIZER;
 static volatile u32 g_stat_gen = 1, g_stat_changes;
 static char g_lasting[4][400];                                    /* the folders and files nobody changes, NULs past the last */
+
+/* The files open for writing, each by the path it has. */
+static mg_file *g_written;
+static pthread_mutex_t g_written_lock = PTHREAD_MUTEX_INITIALIZER;
 
 static u32 path_hash(const char *p)
 {
@@ -3182,6 +3189,16 @@ static void stat_forget(const char *path)
     e = &g_stat_kept[h % STAT_KEPT];
     pthread_mutex_lock(&g_stat_kept_lock);
     if (e->hash == h && !strcmp(e->path, path)) e->at_ns = 0;
+    pthread_mutex_unlock(&g_stat_kept_lock);
+}
+
+/* There is something by that path: an answer that nothing is does not hold. */
+static void stat_there(const char *path)
+{
+    const u32 h = path_hash(path);
+    stat_kept *e = &g_stat_kept[h % STAT_KEPT];
+    pthread_mutex_lock(&g_stat_kept_lock);
+    if (e->hash == h && !e->ok && !strcmp(e->path, path)) e->at_ns = 0;
     pthread_mutex_unlock(&g_stat_kept_lock);
 }
 
@@ -3245,6 +3262,7 @@ static void stat_keep(const char *path, u32 h, u32 changes, u64 at, bool ok, con
 }
 #else
 static void stat_forget_all(void) {}
+static void stat_there(const char *path) { (void)path; }
 static void stat_forget(const char *path) { (void)path; }
 static void stat_changed(const char *path) { (void)path; }
 #endif
@@ -3866,6 +3884,15 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
             return f;
         }
     }
+    u32 ticket = 0;
+    if (!mg_path_is_foreign(path)) {
+        const int known = flags & MG_O_CREATE ? MG_E_OK : mg_known_open(path);
+        if (known != MG_E_OK) {
+            if (err) *err = known;
+            return NULL;
+        }
+        ticket = mg_known_ticket(path);
+    }
 #endif
     if (mg_path_is_foreign(path)) {
         fd = foreign_fd(path, flags, MG_FOREIGN_FILE, err);
@@ -3879,15 +3906,30 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         if (flags & MG_O_APPEND) o |= O_APPEND;
         if (flags & MG_O_EXCL) o |= O_EXCL;
         fd = AGAIN(open(path, o | O_CLOEXEC, 0666));
-        if (fd < 0) { SET_ERR(); return NULL; }
+        if (fd < 0) {
+            SET_ERR();
+#if defined(__QNXNTO__)
+            mg_known_refused(path, err_of(errno));
+#endif
+            return NULL;
+        }
     }
     {
         struct stat st;
-        if (fstat(fd, &st) == 0 && S_ISDIR(st.st_mode)) {
+        const bool said = fstat(fd, &st) == 0;
+        if (said && S_ISDIR(st.st_mode)) {
             close(fd);
             if (err) *err = MG_E_ISDIR;
             return NULL;
         }
+#if defined(__QNXNTO__)
+        if (said && !mg_path_is_foreign(path)) {
+            mg_stat now;
+            memset(&now, 0, sizeof(now));
+            fill_stat(&st, &now);
+            mg_known_is(path, &now, flags, ticket);
+        }
+#endif
     }
     f = (mg_file *)mg_alloc(sizeof(*f));
     memset(f, 0, sizeof(*f));
@@ -3896,6 +3938,12 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     if (flags & (MG_O_CREATE | MG_O_TRUNC)) stat_changed(path);
     if (flags & MG_O_WRITE) {
         f->written = strdup(path);
+        pthread_mutex_lock(&g_written_lock);
+        f->next = g_written;
+        f->at = &g_written;
+        if (f->next) f->next->at = &f->next;
+        g_written = f;
+        pthread_mutex_unlock(&g_written_lock);
         stat_forget(path);
     }
 #endif
@@ -3904,6 +3952,39 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 }
 
 static void locks_close(mg_file *f);
+
+/* A file's bytes or its length were changed through this handle: what was kept of its path is of before. */
+static void written(mg_file *f)
+{
+#if defined(__QNXNTO__)
+    pthread_mutex_lock(&g_written_lock);           /* (its path may change under a rename: written_moved) */
+    f->dirty = true;
+    stat_forget(f->written);
+    mg_known_ask(f->written);
+    pthread_mutex_unlock(&g_written_lock);
+#else
+    (void)f;
+#endif
+}
+
+#if defined(__QNXNTO__)
+/* A path is another now: so is that of each file open for writing by it, or in it. */
+static void written_moved(const char *from, const char *to)
+{
+    const size_t n = strlen(from);
+    mg_file *f;
+    pthread_mutex_lock(&g_written_lock);
+    for (f = g_written; f; f = f->next) {
+        if (strncmp(f->written, from, n) != 0 || (f->written[n] && f->written[n] != '/')) continue;
+        {
+            char *now = mg_sprintf("%s%s", to, f->written + n);
+            free(f->written);
+            f->written = now;
+        }
+    }
+    pthread_mutex_unlock(&g_written_lock);
+}
+#endif
 
 void mg_file_close(mg_file *f)
 {
@@ -3914,10 +3995,30 @@ void mg_file_close(mg_file *f)
         return;
     }
 #endif
+#if defined(__QNXNTO__)
+    /* (What the file is now that it is written: its descriptor says it in a tenth of what its path takes.) */
+    mg_stat now;
+    u32 ticket = 0;
+    bool said = false;
+    memset(&now, 0, sizeof(now));
+    if (f->written) {
+        pthread_mutex_lock(&g_written_lock);
+        *f->at = f->next;
+        if (f->next) f->next->at = f->at;
+        pthread_mutex_unlock(&g_written_lock);
+    }
+    if (f->written && f->dirty && mg_known_root(f->written)) {
+        struct stat st;
+        ticket = mg_known_ticket(f->written);
+        said = fstat(f->fd, &st) == 0;
+        if (said) fill_stat(&st, &now);
+    }
+#endif
     locks_close(f);
 #if defined(__QNXNTO__)
     if (f->written) {
         stat_forget(f->written);
+        if (said) mg_known_closed(f->written, &now, ticket);
         free(f->written);
     }
 #endif
@@ -3973,7 +4074,7 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
     BEFORE_SYSTEM_READ(buf, n);
     do r = write(f->fd, buf, n); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
-    if (f->written) stat_forget(f->written);
+    if (f->written) written(f);
     return r;
 }
 
@@ -4008,7 +4109,7 @@ i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
     BEFORE_SYSTEM_READ(buf, n);
     do r = pwrite(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
-    if (f->written) stat_forget(f->written);
+    if (f->written) written(f);
     return r;
 }
 
@@ -4036,7 +4137,7 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
 {
     bool ok = ftruncate(f->fd, (off_t)size) == 0;
     if (!ok) SET_ERR();
-    if (f->written) stat_forget(f->written);
+    if (f->written) written(f);
     else stat_forget_all();
     return ok;
 }
@@ -4477,11 +4578,16 @@ bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
 {
     struct stat s;
 #if defined(__QNXNTO__)
-    u32 h = 0, gen = 0;
+    u32 h = 0, gen = 0, ticket = 0;
     u64 at = 0;
     bool kept_ok = false;
     if (g_ram_trusted && path && ram_stat(path, st)) return true;
-    const bool keep = path && strlen(path) < sizeof(g_stat_kept[0].path) && !mg_path_is_foreign(path);
+    const bool ours = path && !mg_path_is_foreign(path);
+    if (ours) {
+        const int known = mg_known_stat(path, st, err, &ticket);
+        if (known >= 0) return known == 1;
+    }
+    const bool keep = ours && strlen(path) < sizeof(g_stat_kept[0].path);
     if (keep) {
         int kerr = 0;
         h = path_hash(path);
@@ -4501,10 +4607,12 @@ bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
         if (r != 0) {
             if (err) *err = e;
             stat_keep(path, h, gen, at, false, NULL, e);
+            mg_known_told(path, ticket, false, NULL, e);
             return false;
         }
         fill_stat(&s, st);
         stat_keep(path, h, gen, at, true, st, 0);
+        mg_known_told(path, ticket, true, st, 0);
         return true;
     }
 #endif
@@ -4607,10 +4715,18 @@ static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int
 #endif
 }
 
+/* (What the folders known by heart are told: host/mg_host_known.c, BlackBerry 10's alone.) */
+#if defined(__QNXNTO__)
+#define KNOWN(call) ((void)(mg_path_is_foreign(path) ? (void)0 : (void)(call)))
+#else
+#define KNOWN(call) ((void)0)
+#endif
+
 bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
     bool ok = path_set_times_now(path, atime_ns, mtime_ns, err);
     stat_changed(path);
+    KNOWN(mg_known_ask(path));
     return ok;
 }
 
@@ -4623,8 +4739,12 @@ static bool path_mkdir_now(const char *path, int *err)
 
 bool mg_path_mkdir(const char *path, int *err)
 {
-    bool ok = path_mkdir_now(path, err);
+    int why = MG_E_OK;
+    bool ok = path_mkdir_now(path, &why);
     if (ok) stat_changed(path);
+    else if (err) *err = why;
+    if (why == MG_E_EXIST) stat_there(path);
+    KNOWN(ok ? mg_known_made_dir(path) : mg_known_refused(path, why));
     return ok;
 }
 
@@ -4650,8 +4770,11 @@ static bool path_remove_now(const char *path, int *err)
 
 bool mg_raw_path_remove(const char *path, int *err)
 {
-    bool ok = path_remove_now(path, err);
+    int why = MG_E_OK;
+    bool ok = path_remove_now(path, &why);
+    if (!ok && err) *err = why;
     stat_changed(path);
+    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why));
     return ok;
 }
 
@@ -4669,8 +4792,11 @@ static bool path_rmdir_now(const char *path, int *err)
 
 bool mg_path_rmdir(const char *path, int *err)
 {
-    bool ok = path_rmdir_now(path, err);
+    int why = MG_E_OK;
+    bool ok = path_rmdir_now(path, &why);
+    if (!ok && err) *err = why;
     stat_changed(path);
+    KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why));
     return ok;
 }
 
@@ -4705,11 +4831,20 @@ static bool path_rename_now(const char *from, const char *to, int *err)
 
 bool mg_raw_path_rename(const char *from, const char *to, int *err)
 {
-    bool ok = path_rename_now(from, to, err);
+    int why = MG_E_OK;
+    bool ok = path_rename_now(from, to, &why);
+    if (!ok && err) *err = why;
 #if defined(__QNXNTO__)
     mg_stat st;
     stat_changed(from);
     stat_changed(to);
+    if (ok) {
+        written_moved(from, to);
+        mg_known_moved(from, to);
+    } else {
+        mg_known_refused(from, why);
+        mg_known_refused(to, why);
+    }
     /* (A folder: all that is in it has another path now.) */
     if (ok && (!mg_raw_path_stat(to, &st, NULL) || st.is_dir)) stat_forget_all();
 #endif
@@ -4734,6 +4869,7 @@ bool mg_path_set_writable(const char *path, bool writable, int *err)
 {
     bool ok = path_set_writable_now(path, writable, err);
     stat_changed(path);
+    KNOWN(mg_known_ask(path));
     return ok;
 }
 
@@ -4742,7 +4878,7 @@ bool mg_path_set_writable(const char *path, bool writable, int *err)
  * A directory's descriptor, a foreign one's from its owner: MG_E_NOTDIR when what is there is no directory (an open of a
  * file succeeds here, where opendir would have refused it).
  */
-static int qnx_dir_open(const char *path, bool foreign, int *err)
+int mg_qnx_dir_open(const char *path, bool foreign, int *err)
 {
     struct stat s;
     int dfd = foreign ? foreign_fd(path, MG_O_READ, MG_FOREIGN_DIR, err) : open(path, O_RDONLY | O_CLOEXEC);
@@ -4758,16 +4894,14 @@ static int qnx_dir_open(const char *path, bool foreign, int *err)
     return dfd;
 }
 
-typedef void (*qnx_entry_fn)(const char *name, const mg_stat *st, void *ctx);
-
 /*
  * Each entry of a directory but . and .., with its stat (NULL for one gone meanwhile): QNX 6.6 has no fstatat, but a read
  * of a directory's descriptor with _readx(_IO_XFLAG_DIR_EXTRA_HINT) brings each entry's stat along after its name
  * (struct dirent_extra_stat; the QNX6 file system gives _DTYPE_LSTAT for every entry, measured: probe/dirextra.c). An
  * entry without one, or a link (an lstat, where the entry's target is wanted), is asked by its path: through its owner
- * for a foreign folder. A foreign name is given back as the app named it (mg_name_from_host).
+ * for a foreign folder. A foreign name is given back as the app named it (mg_name_from_host). `fn` ends it by saying false.
  */
-static void qnx_dir_each(int dfd, const char *path, bool foreign, qnx_entry_fn fn, void *ctx)
+void mg_qnx_dir_each(int dfd, const char *path, bool foreign, mg_qnx_entry_fn fn, void *ctx)
 {
     u64 buf[1024];
     ssize_t n;
@@ -4816,29 +4950,47 @@ static void qnx_dir_each(int dfd, const char *path, bool foreign, qnx_entry_fn f
             }
             name = mg_strdup(d->d_name);
             if (foreign) mg_name_from_host(name);
-            fn(name, have ? &st : NULL, ctx);
+            have = fn(name, have ? &st : NULL, ctx);
             free(name);
+            if (!have) return;
         }
     }
 }
 
 typedef struct { mg_dir_cb cb; void *user; } list_ctx;
-static void list_entry(const char *name, const mg_stat *st, void *ctx)
+static bool list_entry(const char *name, const mg_stat *st, void *ctx)
 {
     list_ctx *c = (list_ctx *)ctx;
     c->cb(name, st && st->is_dir, c->user);
+    return true;
 }
+static void list_known(const char *name, const mg_stat *st, void *ctx) { list_entry(name, st, ctx); }
 
 typedef struct { mg_dir_stat_cb cb; void *user; } list_stat_ctx;
 /* (An entry gone between the read and its stat is left out, as Linux's fstatat leaves it.) */
-static void list_stat_entry(const char *name, const mg_stat *st, void *ctx)
+static bool list_stat_entry(const char *name, const mg_stat *st, void *ctx)
 {
     list_stat_ctx *c = (list_stat_ctx *)ctx;
     mg_stat copy;
-    if (!st) return;
+    if (!st) return true;
     copy = *st;
     if (copy.is_dir) copy.size = 0;
     c->cb(name, &copy, c->user);
+    return true;
+}
+/* (Of a folder known by heart: all of those lie on the one file system, whose number the folder's own id has in it.) */
+static u64 g_known_dev;
+static void list_stat_known(const char *name, const mg_stat *st, void *ctx)
+{
+    mg_stat own;
+    if (strcmp(name, ".") != 0) {
+        list_stat_entry(name, st, ctx);
+        return;
+    }
+    own = *st;
+    own.id ^= g_known_dev;
+    if (!own.id) own.id = 1;
+    list_stat_entry(name, &own, ctx);
 }
 #endif
 
@@ -4849,13 +5001,18 @@ bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
     bool foreign = mg_path_is_foreign(path);
 #if defined(__QNXNTO__)
     {
-        /* QNX 6.6 has no fdopendir and no fstatat: the directory's descriptor read whole (qnx_dir_each). */
+        /* QNX 6.6 has no fdopendir and no fstatat: the directory's descriptor read whole (mg_qnx_dir_each). */
         list_ctx c;
-        int dfd = qnx_dir_open(path, foreign, err);
-        if (dfd < 0) return false;
+        int dfd;
         c.cb = cb;
         c.user = user;
-        qnx_dir_each(dfd, path, foreign, list_entry, &c);
+        if (!foreign) {
+            const int known = mg_known_list(path, false, list_known, &c, err);
+            if (known >= 0) return known == 1;
+        }
+        dfd = mg_qnx_dir_open(path, foreign, err);
+        if (dfd < 0) return false;
+        mg_qnx_dir_each(dfd, path, foreign, list_entry, &c);
         close(dfd);
         return true;
     }
@@ -4918,13 +5075,20 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
 #if defined(__QNXNTO__)
     {
         /*
-         * QNX: the directory itself by its descriptor, the entries' stats from one read of it (qnx_dir_each) -- a foreign
+         * QNX: the directory itself by its descriptor, the entries' stats from one read of it (mg_qnx_dir_each) -- a foreign
          * folder's owner is asked once, for the descriptor, as fdopendir and fstatat let Linux do it.
          */
         struct stat s;
         mg_stat st;
         list_stat_ctx c;
-        int dfd = qnx_dir_open(path, foreign, err);
+        int dfd;
+        c.cb = cb;
+        c.user = user;
+        if (!foreign && (g_known_dev || (mg_known_root(path) && stat(path, &s) == 0 && (g_known_dev = (u64)s.st_dev << 40) != 0))) {
+            const int known = mg_known_list(path, true, list_stat_known, &c, err);
+            if (known >= 0) return known == 1;
+        }
+        dfd = mg_qnx_dir_open(path, foreign, err);
         if (dfd < 0) return false;
         if (fstat(dfd, &s) == 0) {
             memset(&st, 0, sizeof(st));
@@ -4934,9 +5098,7 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
             if (!st.id) st.id = 1;
             cb(".", &st, user);
         }
-        c.cb = cb;
-        c.user = user;
-        qnx_dir_each(dfd, path, foreign, list_stat_entry, &c);
+        mg_qnx_dir_each(dfd, path, foreign, list_stat_entry, &c);
         close(dfd);
         return true;
     }
@@ -6815,9 +6977,10 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
 static pthread_mutex_t *host_lock_at(int i)
 {
     static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
-                                            &g_sleepers_lock };
+                                            &g_sleepers_lock, &g_written_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
+    if (!i--) return mg_known_forking();
     return i < FUTEX_LINES ? &g_futex[i].m : NULL;
 }
 
@@ -6874,6 +7037,7 @@ static pid_t fork_host(bool *locks)
     if (pid == 0) {
         g_is_copy = true;
         host_locks_anew();
+        mg_known_copied(*locks);
     } else if (*locks) {
         host_locks_give();
     }

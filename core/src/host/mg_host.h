@@ -1165,10 +1165,19 @@ MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);
  */
 #if defined(__QNXNTO__)
 void mg_path_lasting(const char *path);
+/*
+ * All that is in the folder `path` is changed by this core's processes alone (an app's own files, the services' shared data), or
+ * by nobody (the Android root): it is known by heart once it was asked about first (host/mg_host_known.c), for `keep_ms` until it is
+ * read anew, 0 for as long as the process runs. Nothing on other hosts. mg_path_known_counts: how many questions were answered so, and how
+ * many folders read for them.
+ */
+void mg_path_known(const char *path, u32 keep_ms);
+void mg_path_known_counts(u32 *answered, u32 *listed);
 /* (The core's test: `change` is called once, between the system's next answer to a mg_path_stat and its keeping.) */
 void mg_path_stat_test_meanwhile(void (*change)(void *user), void *user);
 #else
 #define mg_path_lasting(path) ((void)(path))
+#define mg_path_known(path, keep_ms) ((void)(path), (void)(keep_ms))
 #endif
 /* Moves on each time this process has made or emptied a file, renamed or removed one, in a folder of flags (a path with "flags" in
    it): the list of them the core keeps (mg_api.c) has not changed since by it. */

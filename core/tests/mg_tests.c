@@ -1922,8 +1922,23 @@ static void file_time_passes(void)
  * each step and held against what was done. BlackBerry 10's host keeps a stat for a while (host/mg_host_posix.c, stat_look), and
  * must forget what this process changes. Then a file written by another between the system's answer and its keeping, as a second
  * thread may: that answer is of before the write, and must not be kept as one of after it.
+ *
+ * And all of it again in a folder known by heart (host/mg_host_known.c), whose lists are held against what was done too: there
+ * each answer but the first of a folder is the core's own.
  */
 enum { FOLLOW_DIRS = 3, FOLLOW_FILES = 4 };
+/* A list of a folder: how many files and folders, and what the files hold in all. */
+typedef struct follow_list { int files, dirs; u64 bytes; int wrong; } follow_list;
+static MG_HOSTCB void follow_listed(const char *name, const mg_stat *st, void *user)
+{
+    follow_list *l = (follow_list *)user;
+    if (!strcmp(name, ".")) return;
+    if (st->is_dir) l->dirs++;
+    else l->files++;
+    l->bytes += st->is_dir ? 0 : st->size;
+    if (st->is_dir != (name[0] == 'd')) l->wrong++;
+}
+
 static char *follow_path(const char *scratch, int d, int f)
 {
     return f < 0 ? mg_sprintf("%s/follow/d%d", scratch, d) : mg_sprintf("%s/follow/d%d/f%d.bin", scratch, d, f);
@@ -1934,9 +1949,13 @@ static MG_HOSTCB void follow_meanwhile(void *user)
 {
     CHECK(mg_file_write_all((const char *)user, "written meanwhile", 17));
 }
+static MG_HOSTCB void follow_timed(void *user)
+{
+    CHECK(mg_path_set_times((const char *)user, MG_TIME_KEEP, 1400000000ll * 1000000000ll, NULL));
+}
 #endif
 
-static void test_stat_follows(const char *scratch)
+static void stat_follows(const char *scratch, bool known)
 {
     enum { STEPS = 240, MOST = 3000 };
     bool there[FOLLOW_DIRS] = { false };
@@ -1946,9 +1965,10 @@ static void test_stat_follows(const char *scratch)
     u32 lot = 2463534242u, wrong = 0, refused = 0, kinds[8] = { 0 };
     int step, d, f;
     const u64 t0 = mg_time_monotonic_ns();
-    say("a path's stat right after each change of it, %d changes by lot", (int)STEPS);
+    say("a path's stat right after each change of it, %d changes by lot%s", (int)STEPS, known ? ", in a folder known by heart" : "");
     memset(size, 0xff, sizeof(size));
     CHECK(mg_path_mkdirs(top));
+    if (known) mg_path_known(top, 0);
     for (step = 0; step < STEPS; step++) {
         int kind, d2, f2, n;
         bool ok = false, may = false;
@@ -2035,6 +2055,37 @@ static void test_stat_follows(const char *scratch)
                 free(path);
             }
         }
+        /* The lists of one of the folders and of the one they are in. */
+        {
+            char *path = follow_path(scratch, step % FOLLOW_DIRS, -1);
+            follow_list l, all;
+            int files = 0, dirs = 0, why = 0;
+            u64 bytes = 0;
+            mg_stat st;
+            memset(&l, 0, sizeof(l));
+            memset(&all, 0, sizeof(all));
+            d = step % FOLLOW_DIRS;
+            for (f = 0; f < FOLLOW_FILES; f++) {
+                if (there[d] && size[d][f] >= 0) files++, bytes += (u64)size[d][f];
+                dirs += f < FOLLOW_DIRS && there[f];
+            }
+            if (mg_path_list_stat(path, follow_listed, &l, &why) != there[d] || (!there[d] && why != MG_E_NOENT) || l.files != files || l.bytes != bytes || l.dirs || l.wrong ||
+                !mg_path_list_stat(top, follow_listed, &all, NULL) || all.dirs != dirs || all.files || all.wrong) {
+                if (wrong++ < 8) say("  step %d (kind %d): %s lists %d files of %llu bytes, was made %d of %llu; the folder above %d, was %d", step, kind, path, l.files, (unsigned long long)l.bytes,
+                                     files, (unsigned long long)bytes, all.dirs, dirs);
+            }
+            free(path);
+            /* And what is not there is not opened, nor a folder as a file. */
+            path = follow_path(scratch, step % FOLLOW_DIRS, step % FOLLOW_FILES);
+            {
+                mg_file *o = mg_file_open(path, MG_O_READ, &why);
+                const i32 has = there[d] ? size[d][step % FOLLOW_FILES] : -1;
+                if ((o != NULL) != (has >= 0) || (!o && why != MG_E_NOENT) || (o && (!mg_file_stat(o, &st) || st.size != (u64)has))) wrong++;
+                if (o) mg_file_close(o);
+            }
+            free(path);
+            if (mg_file_open(top, MG_O_READ, &why) || why != MG_E_ISDIR) wrong++;
+        }
     }
     say("  %.2f s: %u wrong answers, %u changes that went another way", (double)(mg_time_monotonic_ns() - t0) / 1e9, (unsigned)wrong, (unsigned)refused);
     CHECK_INT((int)wrong, 0);
@@ -2046,9 +2097,69 @@ static void test_stat_follows(const char *scratch)
         mg_stat st;
         CHECK(mg_file_write_all(one, "before", 6));
         mg_path_stat_test_meanwhile(follow_meanwhile, one);
+        if (known) {
+            /* (Known as the write left it; asked anew once its times are set.) */
+            CHECK(mg_path_set_times(one, MG_TIME_KEEP, 1500000000ll * 1000000000ll, NULL));
+        }
         CHECK(mg_path_stat(one, &st, NULL) && st.size == 6);
         CHECK(mg_path_stat(one, &st, NULL) && st.size == 17);
+        CHECK(mg_path_set_times(one, MG_TIME_KEEP, 1500000000ll * 1000000000ll, NULL));
+        mg_path_stat_test_meanwhile(follow_timed, one);
+        CHECK(mg_path_stat(one, &st, NULL) && st.mtime_ns == 1500000000ll * 1000000000ll);
+        CHECK(mg_path_stat(one, &st, NULL) && st.mtime_ns == 1400000000ll * 1000000000ll);
         CHECK(mg_path_remove(one, NULL) && !mg_path_stat(one, &st, NULL));
+        if (known) {
+            /* A file open as it is renamed, and one as it is removed and another made by its name: each close is of the file, not of the name. */
+            char *two = mg_sprintf("%s/two.bin", top);
+            mg_file *a = mg_file_open(one, MG_O_WRITE | MG_O_CREATE, NULL), *b;
+            u32 before = 0, after = 0, read = 0;
+            CHECK(a && mg_file_write(a, "12345", 5, NULL) == 5 && mg_path_rename(one, two, NULL) && mg_file_write(a, "678", 3, NULL) == 3);
+            CHECK(!mg_path_stat(one, &st, NULL));
+            mg_file_close(a);
+            CHECK(!mg_path_stat(one, &st, NULL) && mg_path_stat(two, &st, NULL) && st.size == 8);
+            a = mg_file_open(two, MG_O_WRITE | MG_O_APPEND, NULL);
+            CHECK(a && mg_file_write(a, "9", 1, NULL) == 1 && mg_path_remove(two, NULL));
+            b = mg_file_open(two, MG_O_WRITE | MG_O_CREATE | MG_O_EXCL, NULL);
+            CHECK(b && mg_file_write(b, "ab", 2, NULL) == 2);
+            mg_file_close(b);
+            mg_file_close(a);
+            CHECK(mg_path_stat(two, &st, NULL) && st.size == 2);
+            /* Asked again and again, the system is not asked. */
+            mg_path_known_counts(&before, &read);
+            for (d = 0; d < 100; d++) CHECK(mg_path_stat(two, &st, NULL) && st.size == 2 && !mg_path_stat(one, &st, NULL));
+            mg_path_known_counts(&after, &read);
+            CHECK(after - before == 200);
+            /* What nobody of Megler's made is found where it stands in the way. */
+            {
+                char *other = mg_sprintf("%s/other", top), *in = mg_sprintf("%s/other/x", top);
+                CHECK(!mg_path_stat(other, &st, NULL) && !mg_path_stat(in, &st, NULL));
+                CHECK(mkdir(other, 0777) == 0);
+                CHECK(!mg_path_mkdir(other, &d) && d == MG_E_EXIST && mg_path_stat(other, &st, NULL) && st.is_dir);
+                CHECK(mg_path_rmdir(other, NULL) && !mg_path_stat(other, &st, NULL));
+                free(other);
+                free(in);
+            }
+            /* And a copy of the process: it finds what there is, and what it does is known here once it did it. */
+            {
+                char *made = mg_sprintf("%s/made.bin", top), why[200];
+                mg_hproc child = 0;
+                u32 id = 0;
+                int code = -1;
+                CHECK(!mg_path_stat(made, &st, NULL) && mg_path_stat(two, &st, NULL) && st.size == 2);
+                d = mg_host_fork(&child, &id, why, sizeof(why));
+                if (d == 0) {
+                    const bool ok = mg_path_stat(two, &st, NULL) && st.size == 2 && !mg_path_stat(made, &st, NULL) && mg_file_write_all(made, "by the copy", 11) &&
+                                    mg_path_remove(two, NULL) && !mg_path_stat(two, &st, NULL) && mg_path_stat(made, &st, NULL) && st.size == 11;
+                    mg_host_exit_now((ok ? 7 : 9) << 8);
+                }
+                CHECK(d == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+                if (d == 1) mg_hproc_close(child);
+                CHECK(!mg_path_stat(two, &st, NULL));
+                CHECK(mg_path_stat(made, &st, NULL) && st.size == 11 && mg_path_remove(made, NULL));
+                free(made);
+            }
+            free(two);
+        }
         free(one);
     }
 #endif
@@ -2063,6 +2174,20 @@ static void test_stat_follows(const char *scratch)
     CHECK(mg_path_rmdir(top, NULL));
     free(top);
     free(data);
+}
+
+static void test_stat_follows(const char *scratch)
+{
+    stat_follows(scratch, false);
+#if defined(__QNXNTO__)
+    {
+        char *in = mg_sprintf("%s/known", scratch);
+        mg_path_mkdirs(in);
+        stat_follows(in, true);
+        mg_path_rmdir(in, NULL);
+        free(in);
+    }
+#endif
 }
 
 static void test_host(const char *scratch)
