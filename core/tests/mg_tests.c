@@ -13694,6 +13694,18 @@ static void test_guest_kinds(const char *libdir)
 }
 
 #if !MG_ARCH_X86
+#if MG_ARCH_ARM32
+/* Go's clock with no vDSO and with one (t_go_arm_getpid stands for its function), and a call made again and again. */
+static void go_clock(mg_lib *go)
+{
+    long (*pid)(void) = FN(go, long (*)(void), "t_go_arm_getpid");
+    CHECK_INT(FN(go, long (*)(void *), "t_go_arm_clock")(NULL), pid() + 1000);
+    CHECK_INT(FN(go, long (*)(void *), "t_go_arm_clock")((void *)pid), pid() + 1000);
+    CHECK_INT(FN(go, long (*)(long), "t_go_arm_retry")(3), pid());
+    CHECK_INT(FN(go, long (*)(long), "t_go_arm_retry")(0), 0);
+}
+#endif
+
 /*
  * A goroutine's stack in Go's heap, given back with madvise and run on again (core/tests/guest/t_go.c: a library of Go's
  * by its build ID note). Given back as Go's runtime gives its heap's pages back, by number from its own code: committed
@@ -13716,9 +13728,10 @@ static void test_go_stack(void)
     CHECK(mg_ld_lib_is_go(go));
     mg_ld_get_stats(go, &st);
 #if MG_ARCH_ARM32
-    /* Its Thumb svc a trap; its four ARM ones, Go's runtime's way, led out to the core (arm/mg_patch.c). */
-    CHECK_INT(st.svc_sites, 5);
-    CHECK_INT(st.svc_led_out, 4);
+    /* Its Thumb svc a trap; its six ARM ones, Go's runtime's way, led out to the core (arm/mg_patch.c). */
+    CHECK_INT(st.svc_sites, 7);
+    CHECK_INT(st.svc_led_out, 6);
+    go_clock(go);
     {
         /*
          * Made so, on the thread's own stack and on a goroutine's of two kilobytes with no memory below it, here and on four
@@ -13799,8 +13812,11 @@ static void test_go_stack(void)
  * its three reads of the thread pointer 43 MB in, which were left as they were, and the app ended writing to address 8 as
  * Go's runtime started (issue #42). The far form (arm/mg_patch.c) without a library of 64 MB: libt_go.so again, as
  * libt_go_far.so, with no island taken to be in reach. Its two ARM reads -- one followed by an add, one by a load of a
- * literal -- read the guest's thread pointer; of its four ARM system calls the two followed by an instruction that can
- * be moved are led out so (getpid's, whose result is the layer's), the two followed by a push or a pop of several are traps.
+ * literal -- read the guest's thread pointer. Of its six ARM system calls two are led out with the instruction after them,
+ * two that a push or a pop of several follows with the one before, and Go's clock (t_go_arm_clock) with the one before
+ * too, for a branch goes to the instruction after it: from where the vDSO's function was called, and it ran the jump's
+ * address as an instruction there, which ended Haven (report #361). The sixth (t_go_arm_retry), with a branch to it and one
+ * to the instruction after it, is a trap.
  */
 static void test_go_far(void)
 {
@@ -13813,15 +13829,18 @@ static void test_go_far(void)
     CHECK(go && mg_ld_init(go));
     if (!go) return;
     mg_ld_get_stats(go, &st);
-    CHECK_INT(st.far_sites, 4);
+    CHECK_INT(st.far_sites, 7);
     CHECK_INT(st.tp_reads, 2);
     CHECK_INT(st.tp_reads_failed, 0);
-    CHECK_INT(st.svc_sites, 5);
-    CHECK_INT(st.svc_led_out, 2);
+    CHECK_INT(st.svc_sites, 7);
+    CHECK_INT(st.svc_led_out, 5);
     CHECK(FN(go, mg_addr (*)(mg_addr), "t_go_arm_tp_add")(8) == (mg_addr)mg_guest_tp_get() + 8);
     CHECK(FN(go, mg_addr (*)(void), "t_go_arm_tp_lit")() == (mg_addr)mg_guest_tp_get() + 12);
     CHECK_INT(FN(go, long (*)(void), "t_go_arm_getpid")(), FN(go, long (*)(long, long, long, long), "t_go_syscall3")(20, 0, 0, 0));
     CHECK(FN(go, long (*)(void), "t_go_arm_getpid")() > 0);
+    go_clock(go);
+    /* (Registers, flags and arguments through both forms, on goroutines' stacks and on threads: as in libt_go.so.) */
+    CHECK_INT(FN(go, long (*)(void), "t_go_arm_svc")(), 0);
 }
 
 /*
