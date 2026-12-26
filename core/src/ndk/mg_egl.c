@@ -4317,8 +4317,10 @@ static const void *guest_return(const void *pc)
 }
 
 /*
- * What the WebView's Chromium is told of OpenGL ES's extensions on a display of OpenGL ES 2 at most (Direct3D below feature
- * level 10_1; 9_3 on a Lumia's Adreno 3xx): no instanced arrays. Its ANGLE draws over this EGL (its OpenGL ES back end) and
+ * What Chromium (the WebView's; a browser's) is told of OpenGL ES's extensions on a display of OpenGL ES 2 at most (Direct3D
+ * below feature level 10_1; 9_3 on a Lumia's Adreno 3xx).
+ *
+ * No instanced arrays. Its ANGLE draws over this EGL (its OpenGL ES back end) and
  * takes GL_EXT_instanced_arrays, which ANGLE over Direct3D 11 names there, for instanced draws -- but loads the functions that
  * draw so only with OpenGL ES 3 or GL_EXT_draw_instanced (DispatchTableGL), neither of which such a display has: Skia's
  * first instanced draw went through a null pointer, and the app ended (a desktop build of the tests at 9_3, the WebView test
@@ -4326,25 +4328,34 @@ static const void *guest_return(const void *pc)
  * vertex shaders take some 466 instruction slots where vs_4_0_level_9_3 has 256, and which D3DCompile takes seconds on a
  * Lumia 650's processor to refuse (venetium-w10m, the owner's Chromium for these phones, turns them off there). Without
  * instanced arrays Skia has neither (TessellationPathRenderer::IsSupported, AtlasPathRenderer, FillRRectOp: drawInstancedSupport)
- * and draws paths and round rectangles as it does on any OpenGL ES 2 phone. Anyone else's code is told what ANGLE says.
+ * and draws paths and round rectangles as it does on any OpenGL ES 2 phone.
+ *
+ * And GL_OES_depth_texture, which ANGLE over Direct3D does not name (it names its own, GL_ANGLE_depth_texture, whose textures
+ * take no pixels of the app's). Chromium's ANGLE has depth and stencil in one (GL_DEPTH24_STENCIL8) on OpenGL ES 2 only with
+ * both GL_OES_packed_depth_stencil and GL_OES_depth_texture (formatutilsgl.cpp), and without it Chromium gives no page
+ * WebGL ("OES_packed_depth_stencil support is required"). It draws into such renderbuffers there; no texture of depth can be
+ * read at level 9_3, and Chromium's switch disable-gl-extensions keeps those from the pages (megler.WebViewFlags for the
+ * WebView, bionic/mg_libc_io.c for a browser).
+ *
+ * Anyone else's code is told what ANGLE says.
  */
-static bool webview_code(const void *pc)
+static bool chromium_code(const void *pc)
 {
     mg_lib *lib = pc ? mg_ld_lib_of(pc) : NULL;
-    const char *name = lib ? mg_ld_lib_name(lib) : NULL;
-    return name && strstr(name, "libwebviewchromium") != NULL;
+    return lib && mg_gpu_chromium_library(mg_ld_lib_name(lib));
 }
 
-static const u8 *webview_extensions(const u8 *all)
+static const u8 *chromium_extensions(const u8 *all)
 {
+    static const char k_depth[] = "GL_OES_depth_texture";
     static const char *const k_left_out[] = { "GL_ANGLE_instanced_arrays", "GL_EXT_instanced_arrays", "GL_EXT_draw_instanced", "GL_NV_draw_instanced" };
     static char *kept[8];
     static mg_lock lock = MG_LOCK_INIT;
     static volatile i32 said;
     const char *s = (const char *)all, *end;
-    char *out = (char *)malloc(strlen(s) + 1), *o = out, *found = NULL;
+    char *out = (char *)malloc(strlen(s) + sizeof(k_depth) + 1), *o = out, *found = NULL;
     size_t i, n;
-    bool left = false;
+    bool left = false, depth = has_ext(s, "GL_ANGLE_depth_texture") && !has_ext(s, k_depth);
     if (!out) return all;
     while (*s) {
         while (*s == ' ') s++;
@@ -4361,8 +4372,13 @@ static const u8 *webview_extensions(const u8 *all)
         }
         s = end;
     }
+    if (depth) {
+        if (o != out) *o++ = ' ';
+        memcpy(o, k_depth, sizeof(k_depth) - 1);
+        o += sizeof(k_depth) - 1;
+    }
     *o = 0;
-    if (!left) {
+    if (!left && !depth) {
         free(out);
         return all;
     }
@@ -4375,9 +4391,10 @@ static const u8 *webview_extensions(const u8 *all)
     if (found != out) free(out);
     if (!found) return all;
     if (!mg_atomic_xchg(&said, 1))
-        mg_info("egl: the WebView's Chromium is not told of instanced arrays at Direct3D feature level %d_%d (OpenGL ES 2 at most): its ANGLE would "
-                "draw them through no function, and at 9_3 Skia's tessellating path renderers, which draw with them, do not fit",
-                g_d3d_level >> 12, (g_d3d_level >> 8) & 15);
+        mg_info("egl: Chromium is not told of instanced arrays at Direct3D feature level %d_%d (OpenGL ES 2 at most): its ANGLE would "
+                "draw them through no function, and at 9_3 Skia's tessellating path renderers, which draw with them, do not fit%s",
+                g_d3d_level >> 12, (g_d3d_level >> 8) & 15,
+                depth ? "; and is told of GL_OES_depth_texture, without which it has no depth with a stencil, nor pages WebGL" : "");
     return (const u8 *)found;
 }
 
@@ -4409,7 +4426,7 @@ static const u8 *w_get_string(u32 name)
     if ((name == GL_RENDERER || name == GL_VENDOR) && s && gpu_named_for(guest_return(CALLER()))) return mg_gpu_told(name, s, h_get_string);
     /* (ASTC, decoded where this OpenGL has none: mg_gltex.c.) */
     if (name == GL_EXTENSIONS && s) s = mg_gltex_extensions(s);
-    if (name == GL_EXTENSIONS && s && g_d3d_level && display_es_version() < 30 && webview_code(guest_return(CALLER()))) return webview_extensions(s);
+    if (name == GL_EXTENSIONS && s && g_d3d_level && display_es_version() < 30 && chromium_code(guest_return(CALLER()))) return chromium_extensions(s);
     return s;
 }
 

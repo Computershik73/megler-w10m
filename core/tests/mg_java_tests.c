@@ -9490,8 +9490,10 @@ static int run_webview(void)
      */
     if (sizeof(void *) == 4)
         CHECK(find_line("I/Megler: the WebView's command line has --force-gpu-mem-available-mb=64 --force-gpu-mem-discardable-limit-mb=32", 0) >= 0);
-    else
+    else if (!mg_flag("egl-level-9_3"))
         CHECK(find_line("I/Megler: the WebView's command line has", 0) < 0);
+    /* (And at Direct3D's level 9_3 no page is offered textures of depth, which nothing reads there.) */
+    if (mg_flag("egl-level-9_3")) CHECK(find_line(" --disable-gl-extensions=GL_ANGLE_depth_texture,GL_OES_depth_texture", 0) >= 0);
     /*
      * A WebView made for its user agent alone (as Gameloft's games make one) has the default agent; in a 32-bit process its
      * provider waits (megler.LazyWebView), so Chromium's library is loaded only after it, for the WebView the app shows,

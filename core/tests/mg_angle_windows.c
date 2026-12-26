@@ -4488,6 +4488,110 @@ static bool other_copy(void *handle, void *user)
     return ok;
 }
 
+/*
+ * Points of OpenGL ES 2 as a page's WebGL and a game's particles have them: one, two and three of 16 pixels, coloured by
+ * gl_PointCoord, from a buffer and from the app's memory. Said alone at feature level 9_3: ANGLE makes a wide point in a geometry
+ * shader, which that level has not, so a phone there draws each one pixel wide (and says so, GL_ALIASED_POINT_SIZE_RANGE) and a PC none.
+ */
+static void gl2_points(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb, bool level_9_3)
+{
+    enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, GL_FRAMEBUFFER_ = 0x8D40, GL_COLOR_ATTACHMENT0_ = 0x8CE0, GL_VERTEX_SHADER_ = 0x8B31, GL_FRAGMENT_SHADER_ = 0x8B30,
+           GL_LINK_STATUS_ = 0x8B82, GL_ARRAY_BUFFER_ = 0x8892, GL_STATIC_DRAW_ = 0x88E4 };
+    typedef void *(*fn_create)(void *, void *, void *, const int *);
+    typedef unsigned (*fn_destroy)(void *, void *);
+    typedef unsigned (*fn_make_current)(void *, void *, void *, void *);
+    typedef void (*fn_gen)(i32, u32 *);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_fbo_texture)(u32, u32, u32, u32, i32);
+    typedef u32 (*fn_new)(u32);
+    typedef u32 (*fn_program)(void);
+    typedef void (*fn_source)(u32, i32, const char *const *, const i32 *);
+    typedef void (*fn_one)(u32);
+    typedef void (*fn_two)(u32, u32);
+    typedef void (*fn_name)(u32, u32, const char *);
+    typedef void (*fn_iv)(u32, u32, i32 *);
+    typedef void (*fn_pointer)(u32, i32, u32, u8, i32, const void *);
+    static const int es2[] = { EGL_CONTEXT_CLIENT_VERSION_, 2, EGL_NONE_ };
+    static const char *const vertex = "attribute vec2 a;\nvoid main() { gl_Position = vec4(a, 0.0, 1.0); gl_PointSize = 16.0; }\n";
+    static const char *const fragment = "precision mediump float;\nvoid main() { gl_FragColor = vec4(gl_PointCoord.x > 0.5 ? 1.0 : 0.0, 1.0, 0.0, 1.0); }\n";
+    static const float at[] = { 0, 0, -0.5f, 0, 0.5f, 0.5f };
+    fn_create create = (fn_create)mg_egl_host("eglCreateContext");
+    fn_destroy destroy_context = (fn_destroy)mg_egl_host("eglDestroyContext");
+    fn_make_current make_current = (fn_make_current)mg_egl_host("eglMakeCurrent");
+    fn_gen gen_fbo = (fn_gen)mg_egl_host("glGenFramebuffers"), del_fbo = (fn_gen)mg_egl_host("glDeleteFramebuffers");
+    fn_bind bind_fbo = (fn_bind)mg_egl_host("glBindFramebuffer");
+    fn_fbo_texture fbo_texture = (fn_fbo_texture)mg_egl_host("glFramebufferTexture2D");
+    fn_new new_shader = (fn_new)mg_egl_host("glCreateShader");
+    fn_program new_program = (fn_program)mg_egl_host("glCreateProgram");
+    fn_source source = (fn_source)mg_egl_host("glShaderSource");
+    fn_one compile = (fn_one)mg_egl_host("glCompileShader"), link = (fn_one)mg_egl_host("glLinkProgram"), use = (fn_one)mg_egl_host("glUseProgram"),
+           enable = (fn_one)mg_egl_host("glEnableVertexAttribArray");
+    fn_two attach = (fn_two)mg_egl_host("glAttachShader");
+    fn_name name_attribute = (fn_name)mg_egl_host("glBindAttribLocation");
+    fn_iv program_iv = (fn_iv)mg_egl_host("glGetProgramiv");
+    fn_pointer pointer = (fn_pointer)mg_egl_host("glVertexAttribPointer");
+    const gl1 *f = r->f;
+    void *ctx;
+    u32 program, screen = 0, fbo = 0, buffer = 0, shaders[2], seen[64 * 64];
+    i32 ok = 0;
+    int k, n;
+    char what[200];
+    snprintf(r->scene, sizeof(r->scene), "points of OpenGL ES 2");
+    ctx = create(d, NULL, NULL, es2);
+    gl1_check(r, ctx && make_current(d, NULL, NULL, ctx), "no context of OpenGL ES 2 with no surface made current");
+    if (!ctx) return;
+    program = new_program();
+    for (k = 0; k < 2; k++) {
+        shaders[k] = new_shader(k ? GL_FRAGMENT_SHADER_ : GL_VERTEX_SHADER_);
+        source(shaders[k], 1, k ? &fragment : &vertex, NULL);
+        compile(shaders[k]);
+        attach(program, shaders[k]);
+    }
+    name_attribute(program, 0, "a");
+    link(program);
+    program_iv(program, GL_LINK_STATUS_, &ok);
+    gl1_check(r, ok != 0, "the program of points did not link");
+    use(program);
+    f->GenTextures(1, &screen);
+    f->BindTexture(GL_TEXTURE_2D_, screen);
+    f->TexImage2D(GL_TEXTURE_2D_, 0, GL_RGBA_, 64, 64, 0, GL_RGBA_, GL_UNSIGNED_BYTE_, NULL);
+    f->TexParameteri(GL_TEXTURE_2D_, 0x2801, 0x2600);
+    gen_fbo(1, &fbo);
+    bind_fbo(GL_FRAMEBUFFER_, fbo);
+    fbo_texture(GL_FRAMEBUFFER_, GL_COLOR_ATTACHMENT0_, GL_TEXTURE_2D_, screen, 0);
+    f->BindTexture(GL_TEXTURE_2D_, 0);
+    f->Viewport(0, 0, 64, 64);
+    enable(0);
+    f->GenBuffers(1, &buffer);
+    for (k = 0; k < 2; k++)
+        for (n = 1; n <= 3; n++) {
+            int i, wrong = 0;
+            f->BindBuffer(GL_ARRAY_BUFFER_, k ? 0 : buffer);
+            if (!k) f->BufferData(GL_ARRAY_BUFFER_, (intptr_t)(n * 8), at, GL_STATIC_DRAW_);
+            pointer(0, 2, 0x1406, 0, 0, k ? (const void *)at : NULL);
+            f->ClearColor(0, 0, 0, 1);
+            f->Clear(0x4000);
+            f->DrawArrays(GL_POINTS_, 0, n);
+            memset(seen, 0, sizeof(seen));
+            f->ReadPixels(0, 0, 64, 64, GL_RGBA_, GL_UNSIGNED_BYTE_, seen);
+            for (i = 0; i < 3; i++) {
+                const int x = 32 + (int)(at[i * 2] * 32), y = 32 + (int)(at[i * 2 + 1] * 32);
+                wrong += seen[y * 64 + x + 4] != (i < n ? 0xFF00FFFFu : 0xFF000000u);
+                wrong += seen[y * 64 + x - 4] != (i < n ? 0xFF00FF00u : 0xFF000000u);
+            }
+            snprintf(what, sizeof(what), "%d point%s from %s: %d of 6 pixels are another's (the middle's %08x)", n, n > 1 ? "s" : "", k ? "the app's memory" : "a buffer", wrong,
+                     seen[32 * 64 + 36]);
+            if (level_9_3) gl1_say(r, "  points at 9_3: %s", what);
+            else gl1_check(r, wrong == 0, what);
+        }
+    f->DeleteBuffers(1, &buffer);
+    del_fbo(1, &fbo);
+    f->DeleteTextures(1, &screen);
+    make_current(d, NULL, NULL, NULL);
+    destroy_context(d, ctx);
+    make_current(d, scenes_pb, scenes_pb, scenes_ctx);
+}
+
 static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb)
 {
     enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_NATIVE_BUFFER_ANDROID_ = 0x3140, GL_FRAMEBUFFER_ = 0x8D40, GL_COLOR_ATTACHMENT0_ = 0x8CE0,
@@ -4967,6 +5071,7 @@ int mg_angle_windows_run(const char *dir, const char *scratch, bool level_9_3, c
     gl3_shared_textures(&r, d, ctx, pb, level_9_3);
     gl1_surface_control(&r, d, ctx, pb);
     gl1_reader_pictures(&r, d, ctx, pb);
+    gl2_points(&r, d, ctx, pb, level_9_3);
     if (level_9_3)
         gl1_say(&r, "  %d of its pictures compared with the PC's own level's%s", r.compared,
                 r.compared ? "" : " (there were none: run it without 9_3 first, into the same folder)");

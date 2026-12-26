@@ -18,6 +18,7 @@
 
 #include "../elf/mg_elf.h"
 #include "../mg_core.h"
+#include "../ndk/mg_egl.h"
 #include "mg_fd.h"
 
 /* --------------------------------------------------------------- the paths
@@ -1336,8 +1337,14 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * samples for every path and canvas -- 128x128, 512x16, a canvas of 1472x608 and its stencil, each four times its pixels --
  * and Direct3D's memory grew by 150 MB in four minutes, in the addresses Chrome ran out of (HP Elite x3, 0.1.0.802). The flag
  * chrome-msaa leaves it to Chrome, as before 0.1.0.804.
+ *
+ * And where the graphics processor's Direct3D is below feature level 10_1 (OpenGL ES 2 at most: 9_3 on most Lumias), a browser
+ * offers no page textures of depth (--disable-gl-extensions): none can be read there, though the browser is told of
+ * GL_OES_depth_texture, without which it gives no page WebGL at all (ndk/mg_egl.c, chromium_extensions). The WebView has the
+ * same from megler.WebViewFlags.
  */
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
+#define NO_DEPTH_TEXTURES " --disable-gl-extensions=GL_ANGLE_depth_texture,GL_OES_depth_texture"
 
 static bool chrome_itself(void)
 {
@@ -1871,11 +1878,13 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
+        const int level = mg_egl_angle_level_ahead();
+        const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
         if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode%s\n",
-                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0");
-        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials\n");
-        else tb_add(&t, "chrome --single-process --in-process-gpu\n");
+            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode%s%s\n",
+                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth);
+        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials%s\n", depth);
+        else tb_add(&t, "chrome --single-process --in-process-gpu%s\n", depth);
     } else {
         return NULL;
     }

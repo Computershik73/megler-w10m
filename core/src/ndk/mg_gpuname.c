@@ -265,17 +265,23 @@ const char *mg_gpu_told_egl_vendor(const char *host)
     return !host || host_names() ? host : "Android";
 }
 
-bool mg_gpu_told_to_library(const char *name)
+static const char *base_of(const char *name)
 {
-    static const char *const k_told_the_host[] = { "libwebviewchromium", "libmonochrome", "libchrome.so", "libflutter.so" };
     const char *base, *p;
-    size_t i;
-    if (!name) return true;
     for (base = p = name; *p; p++)
         if (*p == '/' || *p == '\\' || *p == '!') base = p + 1;
-    for (i = 0; i < MG_COUNT(k_told_the_host); i++)
-        if (starts(base, k_told_the_host[i])) return false;
-    return true;
+    return base;
+}
+
+bool mg_gpu_chromium_library(const char *name)
+{
+    const char *base = name ? base_of(name) : "";
+    return starts(base, "libwebviewchromium") || starts(base, "libmonochrome") || starts(base, "libchrome.so");
+}
+
+bool mg_gpu_told_to_library(const char *name)
+{
+    return !name || (!mg_gpu_chromium_library(name) && !starts(base_of(name), "libflutter.so"));
 }
 
 void mg_gpu_forget(void) { g_host_names = -1; }
