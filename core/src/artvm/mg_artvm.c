@@ -2817,6 +2817,7 @@ typedef struct aot_files {
     char *code, *code_notes, *code_facts;    /* its code, the notes of that, and the facts of the framework they are of */
     char *notes;                             /* where this one's notes go */
     bool more;                               /* another of the app's splits follows, with this one's context and this one */
+    bool image;                              /* an image of its classes is to lie beside it ("....art") */
 } aot_files;
 
 static void aot_files_free(aot_files *f)
@@ -2838,9 +2839,19 @@ static void aot_files_free(aot_files *f)
  * `files` says, and what it says left for the next. Its status.
  */
 /*
- * Where an app's image is made for, its code right after it: below the boot image, above what an app's process has mapped by the time ART starts. dex2oat's own choice, 64 MB
+ * An app's image beside its code (Android's app image, "....art"): the classes its profile names, loaded and linked by the compile, which ART maps as it opens the code
+ * (oat_file_assistant.cc, OpenImageSpace) and else makes one after another as the app comes to them: 22,000 in Play Store's first 14 s, 8,000 with it. Only of an app that is
+ * compiled by its own profile, and of its base alone. On BlackBerry 10 always, but under the flag art-no-app-image; elsewhere under the flag art-app-image: there it is not
+ * mapped at the place it was made for, and costs what it saves.
+ *
+ * Where it is made for, the app's code right after it: below the boot image, above what an app's process has mapped by the time ART starts. dex2oat's own choice, 64 MB
  * past the boot image's code, is in the midst of the Java heap here.
  */
+#if defined(__QNXNTO__)
+#define APP_IMAGE_WANTED() (!mg_flag("art-no-app-image"))
+#else
+#define APP_IMAGE_WANTED() (mg_flag("art-app-image"))
+#endif
 #define APP_IMAGE_AT 0x40000000u
 
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
@@ -2859,9 +2870,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *code_notes_arg = files->code ? mg_sprintf("--megler-notes-before=%s", files->code_notes) : NULL;
     char *code_facts_arg = files->code ? mg_sprintf("--megler-framework-before=%s", files->code_facts) : NULL;
     char *notes_arg = files->notes ? mg_sprintf("--megler-notes=%s", files->notes) : NULL;
-    /* An app image beside the code: the classes the profile names, loaded and linked, for ART to map as the app starts (oat_file_assistant.cc,
-       OpenImageSpace). */
-    char *image_arg = profile && mg_flag("art-app-image") ? mg_sprintf("--app-image-file=%.*s.art", (int)(strrchr(oat, '.') - oat), oat) : NULL;
+    char *image_arg = profile && files->image ? mg_sprintf("--app-image-file=%.*s.art", (int)(strrchr(oat, '.') - oat), oat) : NULL;
     char *image_at_arg = image_arg ? mg_sprintf("--base=0x%x", APP_IMAGE_AT) : NULL;
     char *argv[48];
     int argc = 0;
@@ -3130,6 +3139,14 @@ static void remove_split_oats(const char *pkg)
     }
 }
 
+/* The image of the app's classes beside its code, which is of that code alone. */
+static void image_gone(const char *host_oat)
+{
+    char *image = beside_oat(host_oat, "art");
+    mg_path_remove(image, NULL);
+    free(image);
+}
+
 /* dex2oat's swap file beside the app's code (compile_app): one a compile left, cut off, can be hundreds of megabytes. */
 static void remove_swap(const char *host_oat)
 {
@@ -3186,6 +3203,7 @@ static u64 ready_code(const char *pkg, const char *stamp, const char *host_oat, 
     if (ok) {
         mg_path_remove(stamp_path, NULL);
         remove_swap(host_oat);
+        image_gone(host_oat);
         checks_gone(host_oat);
         verified_done(host_oat);
         code_done(host_oat);
@@ -3459,6 +3477,7 @@ stamped:
             mg_path_remove(host_oat, NULL);
             mg_path_remove(vdex, NULL);
             remove_swap(host_oat);
+            image_gone(host_oat);
             free(vdex);
             aot_wanted(pkg);
             mg_warn("art: the app's code was being compiled when that process ended, before it was over: it runs by the JIT; Megler "
@@ -3502,6 +3521,7 @@ stamped:
             mg_path_remove(vdex, NULL);
             mg_path_remove(notes, NULL);
             remove_swap(host_oat);
+            image_gone(host_oat);
             /* (And what the compiles that were cut off had put aside of the one before them; its splits' code, which is of
                that one's framework.) */
             checks_gone(host_oat);
@@ -3714,6 +3734,8 @@ stamped:
         /* And the compile process's memory said at its start, its peak and its end (mg_aot.c, the watch). */
         mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
+        image_gone(host_oat);
+        files.image = profile_guest && APP_IMAGE_WANTED();
         rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd, &files);
         verified_done(host_oat);
         code_done(host_oat);
