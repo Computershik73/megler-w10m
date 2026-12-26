@@ -130,7 +130,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private Layout mLayout, mHintLayout;
     private int mMaxLines = Integer.MAX_VALUE, mMinLines = 0, mMaxMode = LINES, mMinMode = LINES, mMaxWidth = Integer.MAX_VALUE, mMinWidth = 0, mMaxWidthMode = 2, mMinWidthMode = 2, mMaximum = Integer.MAX_VALUE, mMinimum;
     private static final int LINES = 1, EMS = LINES, PIXELS = 2;
-    private boolean mSingleLine, mIncludePad = true, mAllCaps, mHorizontallyScrolling, mCursorVisible = true, mSelectAllOnFocus, mTextIsSelectable, mFreezesText, mLinksClickable = true;
+    private boolean mSingleLine, mIncludePad = true, mHorizontallyScrolling, mCursorVisible = true, mSelectAllOnFocus, mTextIsSelectable, mFreezesText, mLinksClickable = true;
     private TextUtils.TruncateAt mEllipsize;
     private float mSpacingMult = 1, mSpacingAdd;
     private Drawable[] mDrawables = new Drawable[4];   /* left top right bottom */
@@ -190,13 +190,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         mTextPaint.density = getResources().getDisplayMetrics().density;
         mTextPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, getResources().getDisplayMetrics()));
         // text appearance from the theme, then the style's own, then the attributes in the XML
-        TypedArray ta = c.obtainStyledAttributes(attrs, megler.S.TextView, defStyleAttr, defStyleRes);
-        int appearance = ta.getResourceId(megler.S.TextView_textAppearance, -1);
+        TypedArray ta = c.obtainStyledAttributes(attrs, com.android.internal.R.styleable.TextView, defStyleAttr, defStyleRes);
+        int appearance = ta.getResourceId(com.android.internal.R.styleable.TextView_textAppearance, -1);
         if (appearance == -1) { TypedValue v = new TypedValue(); if (c.getTheme().resolveAttribute(android.R.attr.textAppearance, v, true) && v.resourceId != 0) appearance = v.resourceId; }
         if (appearance != -1 && appearance != 0) applyTextAppearance(getContext(), appearance);   // not the overridable setter: a subclass is not constructed yet
         CharSequence text = "", hint = null;
         int inputType = EditorInfo.TYPE_NULL, ellipsize = -1, lines = -1, maxLines = -1, minLines = -1, ems = -1, maxEms = -1, minEms = -1, maxLength = -1, firstToTop = -1, lastToBottom = -1, lineHeight = -1;
-        boolean singleLine = false, password = false, editable = false, phone = false, hasNumeric = false, ownFont = false;
+        boolean singleLine = false, password = false, editable = false, phone = false, hasNumeric = false, ownFont = false, autotext = false, allCaps = mTransformation instanceof AllCapsTransformationMethod;
+        int capitalize = -1, buffer = 0, extras = 0;
         int numeric = 0;
         String digits = null, family = null;
         int typefaceIndex = -1, styleIndex = -1, weight = -1;
@@ -204,73 +205,81 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         for (int i = 0, n = ta.getIndexCount(); i < n; i++) {
             int at = ta.getIndex(i);
             switch (at) {
-            case megler.S.TextView_text: text = ta.getText(at); break;
-            case megler.S.TextView_hint: hint = ta.getText(at); break;
-            case megler.S.TextView_textSize: setRawTextSize(ta.getDimensionPixelSize(at, (int) mTextPaint.getTextSize())); break;
-            case megler.S.TextView_textColor: mTextColor = ta.getColorStateList(at); break;
-            case megler.S.TextView_textColorHint: mHintTextColor = ta.getColorStateList(at); break;
-            case megler.S.TextView_textColorLink: mLinkTextColor = ta.getColorStateList(at); break;
-            case megler.S.TextView_textStyle: styleIndex = ta.getInt(at, -1); break;
-            case megler.S.TextView_typeface: typefaceIndex = ta.getInt(at, -1); break;
-            case megler.S.TextView_fontFamily: { Typeface tf = null; try { tf = ta.getFont(at); } catch (Exception e) {} if (tf != null) mTextPaint.setTypeface(tf); else family = ta.getString(at); ownFont = true; break; }
-            case megler.S.TextView_textFontWeight: weight = ta.getInt(at, -1); break;
-            case megler.S.TextView_gravity: mGravity = ta.getInt(at, mGravity); break;
-            case megler.S.TextView_singleLine: singleLine = ta.getBoolean(at, false); break;
-            case megler.S.TextView_maxLines: maxLines = ta.getInt(at, -1); break;
-            case megler.S.TextView_minLines: minLines = ta.getInt(at, -1); break;
-            case megler.S.TextView_lines: lines = ta.getInt(at, -1); break;
-            case megler.S.TextView_ellipsize: ellipsize = ta.getInt(at, -1); break;
-            case megler.S.TextView_inputType: inputType = ta.getInt(at, EditorInfo.TYPE_NULL); break;
-            case megler.S.TextView_imeOptions: mImeOptions = ta.getInt(at, mImeOptions); mInputContent = true; break;
-            case megler.S.TextView_imeActionLabel: mImeActionLabel = ta.getText(at); mInputContent = true; break;
-            case megler.S.TextView_imeActionId: mImeActionId = ta.getInt(at, 0); mInputContent = true; break;
-            case megler.S.TextView_privateImeOptions: setPrivateImeOptions(ta.getString(at)); break;
-            case megler.S.TextView_drawableLeft: dl = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableTop: dt = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableRight: dr = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableBottom: db = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableStart: ds = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableEnd: de = ta.getDrawable(at); break;
-            case megler.S.TextView_drawablePadding: mDrawablePadding = ta.getDimensionPixelSize(at, 0); break;
-            case megler.S.TextView_drawableTint: drawableTint().colours(ta.getColorStateList(at)); break;
-            case megler.S.TextView_drawableTintMode: drawableTint().mode(Drawable.parseBlendMode(ta.getInt(at, -1), null)); break;
-            case megler.S.TextView_lineSpacingExtra: mSpacingAdd = ta.getDimensionPixelSize(at, 0); break;
-            case megler.S.TextView_lineSpacingMultiplier: mSpacingMult = ta.getFloat(at, 1); break;
-            case megler.S.TextView_lineHeight: lineHeight = ta.getDimensionPixelSize(at, -1); break;
-            case megler.S.TextView_firstBaselineToTopHeight: firstToTop = ta.getDimensionPixelSize(at, -1); break;
-            case megler.S.TextView_lastBaselineToBottomHeight: lastToBottom = ta.getDimensionPixelSize(at, -1); break;
-            case megler.S.TextView_includeFontPadding: mIncludePad = ta.getBoolean(at, true); break;
-            case megler.S.TextView_textAllCaps: mAllCaps = ta.getBoolean(at, false); break;
-            case megler.S.TextView_letterSpacing: setLetterSpacing(ta.getFloat(at, 0)); break;
-            case megler.S.TextView_shadowColor: mShadowColor = ta.getInt(at, 0); break;
-            case megler.S.TextView_shadowDx: mShadowDx = ta.getFloat(at, 0); break;
-            case megler.S.TextView_shadowDy: mShadowDy = ta.getFloat(at, 0); break;
-            case megler.S.TextView_shadowRadius: mShadowRadius = ta.getFloat(at, 0); break;
-            case megler.S.TextView_marqueeRepeatLimit: mMarqueeRepeatLimit = ta.getInt(at, mMarqueeRepeatLimit); break;
-            case megler.S.TextView_maxWidth: mMaxWidth = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxWidthMode = PIXELS; break;
-            case megler.S.TextView_minWidth: mMinWidth = ta.getDimensionPixelSize(at, 0); mMinWidthMode = PIXELS; break;
-            case megler.S.TextView_maxHeight: mMaximum = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxMode = PIXELS; break;
-            case megler.S.TextView_minHeight: mMinimum = ta.getDimensionPixelSize(at, 0); mMinMode = PIXELS; break;
-            case megler.S.TextView_ems: ems = ta.getInt(at, -1); break;
-            case megler.S.TextView_maxEms: maxEms = ta.getInt(at, -1); break;
-            case megler.S.TextView_minEms: minEms = ta.getInt(at, -1); break;
-            case megler.S.TextView_editable: editable = ta.getBoolean(at, false); break;
-            case megler.S.TextView_password: password = ta.getBoolean(at, false); break;
-            case megler.S.TextView_digits: digits = ta.getString(at); break;
-            case megler.S.TextView_numeric: numeric = ta.getInt(at, 0); hasNumeric = true; break;
-            case megler.S.TextView_phoneNumber: phone = ta.getBoolean(at, false); break;
-            case megler.S.TextView_autoLink: mAutoLinkMask = ta.getInt(at, 0); break;
-            case megler.S.TextView_linksClickable: mLinksClickable = ta.getBoolean(at, true); break;
-            case megler.S.TextView_textIsSelectable: mTextIsSelectable = ta.getBoolean(at, false); break;
-            case megler.S.TextView_cursorVisible: mCursorVisible = ta.getBoolean(at, true); break;
-            case megler.S.TextView_selectAllOnFocus: mSelectAllOnFocus = ta.getBoolean(at, false); break;
-            case megler.S.TextView_scrollHorizontally: mHorizontallyScrolling = ta.getBoolean(at, false); break;
-            case megler.S.TextView_maxLength: maxLength = ta.getInt(at, -1); break;
-            case megler.S.TextView_breakStrategy: mBreakStrategy = ta.getInt(at, 0); break;
-            case megler.S.TextView_autoSizeTextType: mAutoSizeType = ta.getInt(at, 0); break;
-            case megler.S.TextView_textScaleX: mTextPaint.setTextScaleX(ta.getFloat(at, 1)); break;
-            case megler.S.TextView_freezesText: mFreezesText = ta.getBoolean(at, false); break;
-            case megler.S.TextView_textCursorDrawable: try { mCursorDrawable = ta.getDrawable(at); } catch (Exception e) {} break;
+            case com.android.internal.R.styleable.TextView_text: text = ta.getText(at); break;
+            case com.android.internal.R.styleable.TextView_hint: hint = ta.getText(at); break;
+            case com.android.internal.R.styleable.TextView_textSize: setRawTextSize(ta.getDimensionPixelSize(at, (int) mTextPaint.getTextSize())); break;
+            case com.android.internal.R.styleable.TextView_textColor: mTextColor = ta.getColorStateList(at); break;
+            case com.android.internal.R.styleable.TextView_textColorHint: mHintTextColor = ta.getColorStateList(at); break;
+            case com.android.internal.R.styleable.TextView_textColorLink: mLinkTextColor = ta.getColorStateList(at); break;
+            case com.android.internal.R.styleable.TextView_textStyle: styleIndex = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_typeface: typefaceIndex = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_fontFamily: { Typeface tf = null; try { tf = ta.getFont(at); } catch (Exception e) {} if (tf != null) mTextPaint.setTypeface(tf); else family = ta.getString(at); ownFont = true; break; }
+            case com.android.internal.R.styleable.TextView_textFontWeight: weight = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_gravity: setGravity(ta.getInt(at, -1)); break;
+            case com.android.internal.R.styleable.TextView_singleLine: singleLine = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_maxLines: maxLines = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_minLines: minLines = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_lines: lines = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_ellipsize: ellipsize = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_inputType: inputType = ta.getInt(at, EditorInfo.TYPE_NULL); break;
+            case com.android.internal.R.styleable.TextView_imeOptions: mImeOptions = ta.getInt(at, mImeOptions); mInputContent = true; break;
+            case com.android.internal.R.styleable.TextView_imeActionLabel: mImeActionLabel = ta.getText(at); mInputContent = true; break;
+            case com.android.internal.R.styleable.TextView_imeActionId: mImeActionId = ta.getInt(at, 0); mInputContent = true; break;
+            case com.android.internal.R.styleable.TextView_privateImeOptions: setPrivateImeOptions(ta.getString(at)); break;
+            case com.android.internal.R.styleable.TextView_drawableLeft: dl = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableTop: dt = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableRight: dr = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableBottom: db = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableStart: ds = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableEnd: de = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawablePadding: mDrawablePadding = ta.getDimensionPixelSize(at, 0); break;
+            case com.android.internal.R.styleable.TextView_drawableTint: drawableTint().colours(ta.getColorStateList(at)); break;
+            case com.android.internal.R.styleable.TextView_drawableTintMode: drawableTint().mode(Drawable.parseBlendMode(ta.getInt(at, -1), null)); break;
+            case com.android.internal.R.styleable.TextView_lineSpacingExtra: mSpacingAdd = ta.getDimensionPixelSize(at, 0); break;
+            case com.android.internal.R.styleable.TextView_lineSpacingMultiplier: mSpacingMult = ta.getFloat(at, 1); break;
+            case com.android.internal.R.styleable.TextView_lineHeight: lineHeight = ta.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.TextView_firstBaselineToTopHeight: firstToTop = ta.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.TextView_lastBaselineToBottomHeight: lastToBottom = ta.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.TextView_includeFontPadding: mIncludePad = ta.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.TextView_textAllCaps: allCaps = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_letterSpacing: setLetterSpacing(ta.getFloat(at, 0)); break;
+            case com.android.internal.R.styleable.TextView_shadowColor: mShadowColor = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_shadowDx: mShadowDx = ta.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.TextView_shadowDy: mShadowDy = ta.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.TextView_shadowRadius: mShadowRadius = ta.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.TextView_marqueeRepeatLimit: mMarqueeRepeatLimit = ta.getInt(at, mMarqueeRepeatLimit); break;
+            case com.android.internal.R.styleable.TextView_maxWidth: mMaxWidth = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxWidthMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_minWidth: mMinWidth = ta.getDimensionPixelSize(at, 0); mMinWidthMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_maxHeight: mMaximum = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_minHeight: mMinimum = ta.getDimensionPixelSize(at, 0); mMinMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_ems: ems = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_maxEms: maxEms = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_minEms: minEms = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_editable: editable = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_password: password = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_digits: digits = ta.getString(at); break;
+            case com.android.internal.R.styleable.TextView_numeric: numeric = ta.getInt(at, 0); hasNumeric = true; break;
+            case com.android.internal.R.styleable.TextView_phoneNumber: phone = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_autoLink: mAutoLinkMask = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_linksClickable: mLinksClickable = ta.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.TextView_textIsSelectable: mTextIsSelectable = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_cursorVisible: mCursorVisible = ta.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.TextView_selectAllOnFocus: mSelectAllOnFocus = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_scrollHorizontally: mHorizontallyScrolling = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_maxLength: maxLength = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_breakStrategy: mBreakStrategy = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_hyphenationFrequency: mHyphenation = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_justificationMode: mJustification = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_width: mMaxWidth = mMinWidth = ta.getDimensionPixelSize(at, -1); mMaxWidthMode = mMinWidthMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_height: mMaximum = mMinimum = ta.getDimensionPixelSize(at, -1); mMaxMode = mMinMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_autoText: autotext = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_capitalize: capitalize = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_bufferType: buffer = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_editorExtras: extras = ta.getResourceId(at, 0); break;
+            case com.android.internal.R.styleable.TextView_autoSizeTextType: if (supportsAutoSizeText()) mAutoSizeType = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_textScaleX: mTextPaint.setTextScaleX(ta.getFloat(at, 1)); break;
+            case com.android.internal.R.styleable.TextView_freezesText: mFreezesText = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_textCursorDrawable: try { mCursorDrawable = ta.getDrawable(at); } catch (Exception e) {} break;
             }
         }
         ta.recycle();
@@ -301,9 +310,13 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         else if (digits != null) inputType = EditorInfo.TYPE_CLASS_TEXT;
         else if (phone) inputType = EditorInfo.TYPE_CLASS_PHONE;
         else if (hasNumeric) inputType = EditorInfo.TYPE_CLASS_NUMBER | ((numeric & 2) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_SIGNED : 0) | ((numeric & 4) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_DECIMAL : 0);
-        else if (password || editable || getDefaultEditable()) inputType = EditorInfo.TYPE_CLASS_TEXT;
+        else if (autotext || capitalize != -1) {
+            inputType = EditorInfo.TYPE_CLASS_TEXT | (autotext ? EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT : 0) | (capitalize == 1 ? EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES
+                : capitalize == 2 ? EditorInfo.TYPE_TEXT_FLAG_CAP_WORDS : capitalize == 3 ? EditorInfo.TYPE_TEXT_FLAG_CAP_CHARACTERS : 0);
+        } else if (password || editable || getDefaultEditable()) inputType = EditorInfo.TYPE_CLASS_TEXT;
         if (password && (inputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT) inputType = inputType & ~EditorInfo.TYPE_MASK_VARIATION | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD;
-        BufferType bt = BufferType.NORMAL;
+        BufferType bt = buffer == 1 ? BufferType.SPANNABLE : buffer == 2 ? BufferType.EDITABLE : BufferType.NORMAL;
+        if (extras != 0) try { setInputExtras(extras); } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) { android.util.Log.w("TextView", "Failure reading input extras", e); }
         if (inputType != EditorInfo.TYPE_NULL) {
             mInputType = inputType;
             mKeyListener = digits != null ? DigitsKeyListener.getInstance(digits) : listenerFor(inputType);
@@ -316,7 +329,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         } else if (mTextIsSelectable) { bt = BufferType.SPANNABLE; mMovement = ArrowKeyMovementMethod.getInstance(); }
         if (mAutoLinkMask != 0) bt = bt == BufferType.EDITABLE ? bt : BufferType.SPANNABLE;
         // textAllCaps from the layout or style: as Android, an all-caps transformation unless one is set already (password)
-        if (mAllCaps && mTransformation == null) mTransformation = new AllCapsTransformation();
+        if (allCaps && mTransformation == null) mTransformation = new AllCapsTransformationMethod(c);
         if (lines >= 0) setLines(lines);
         else { if (maxLines >= 0) setMaxLines(maxLines); if (minLines >= 0) setMinLines(minLines); }
         if (singleLine) applySingleLine(true, mTransformation == null);
@@ -368,26 +381,30 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setTextAppearance(int resId) { setTextAppearance(getContext(), resId); }
     @Deprecated public void setTextAppearance(Context c, int resId) { applyTextAppearance(c, resId); }
     private void applyTextAppearance(Context c, int resId) {
-        TypedArray a = c.obtainStyledAttributes(resId, megler.S.TextAppearance);
-        ColorStateList col = a.getColorStateList(megler.S.TextAppearance_textColor);
+        TypedArray a = c.obtainStyledAttributes(resId, com.android.internal.R.styleable.TextAppearance);
+        ColorStateList col = a.getColorStateList(com.android.internal.R.styleable.TextAppearance_textColor);
         if (col != null) mTextColor = col;
-        ColorStateList hint = a.getColorStateList(megler.S.TextAppearance_textColorHint);
+        ColorStateList hint = a.getColorStateList(com.android.internal.R.styleable.TextAppearance_textColorHint);
         if (hint != null) mHintTextColor = hint;
-        ColorStateList link = a.getColorStateList(megler.S.TextAppearance_textColorLink);
+        ColorStateList link = a.getColorStateList(com.android.internal.R.styleable.TextAppearance_textColorLink);
         if (link != null) mLinkTextColor = link;
-        int size = a.getDimensionPixelSize(megler.S.TextAppearance_textSize, 0);
-        if (size != 0) setRawTextSize(size);
-        String family = a.getString(megler.S.TextAppearance_fontFamily);
+        int size = a.getDimensionPixelSize(com.android.internal.R.styleable.TextAppearance_textSize, -1);
+        if (size != -1) setRawTextSize(size);       /* (0 is a size: a text not seen) */
+        String features = a.getString(com.android.internal.R.styleable.TextAppearance_fontFeatureSettings);
+        if (features != null) setFontFeatureSettings(features);
+        if (a.hasValue(com.android.internal.R.styleable.TextAppearance_elegantTextHeight)) setElegantTextHeight(a.getBoolean(com.android.internal.R.styleable.TextAppearance_elegantTextHeight, false));
+        if (a.hasValue(com.android.internal.R.styleable.TextAppearance_fallbackLineSpacing)) setFallbackLineSpacing(a.getBoolean(com.android.internal.R.styleable.TextAppearance_fallbackLineSpacing, false));
+        String family = a.getString(com.android.internal.R.styleable.TextAppearance_fontFamily);
         Typeface font = null;
-        try { if (a.peekValue(megler.S.TextAppearance_fontFamily) != null && a.peekValue(megler.S.TextAppearance_fontFamily).resourceId != 0) font = a.getFont(megler.S.TextAppearance_fontFamily); } catch (Exception e) {}
-        int tfi = a.getInt(megler.S.TextAppearance_typeface, -1), st = a.getInt(megler.S.TextAppearance_textStyle, -1), w = a.getInt(megler.S.TextAppearance_textFontWeight, -1);
+        try { if (a.peekValue(com.android.internal.R.styleable.TextAppearance_fontFamily) != null && a.peekValue(com.android.internal.R.styleable.TextAppearance_fontFamily).resourceId != 0) font = a.getFont(com.android.internal.R.styleable.TextAppearance_fontFamily); } catch (Exception e) {}
+        int tfi = a.getInt(com.android.internal.R.styleable.TextAppearance_typeface, -1), st = a.getInt(com.android.internal.R.styleable.TextAppearance_textStyle, -1), w = a.getInt(com.android.internal.R.styleable.TextAppearance_textFontWeight, -1);
         if (font != null) mTextPaint.setTypeface(font);
         else if (family != null || tfi >= 0 || st >= 0 || w >= 0) setTypefaceFromAttrs(font == null ? family : null, tfi, st >= 0 ? st : 0, w);
         // As Android's applyTextAppearance: an appearance turns all caps on, and its textAllCaps="false" changes nothing.
-        if (a.getBoolean(megler.S.TextAppearance_textAllCaps, false)) setAllCaps(true);
-        if (a.hasValue(megler.S.TextAppearance_letterSpacing)) setLetterSpacing(a.getFloat(megler.S.TextAppearance_letterSpacing, 0));
-        if (a.hasValue(megler.S.TextAppearance_shadowColor)) { mShadowColor = a.getInt(megler.S.TextAppearance_shadowColor, 0); mShadowRadius = a.getFloat(megler.S.TextAppearance_shadowRadius, 0); mShadowDx = a.getFloat(megler.S.TextAppearance_shadowDx, 0); mShadowDy = a.getFloat(megler.S.TextAppearance_shadowDy, 0); if (mShadowRadius > 0) mTextPaint.setShadowLayer(mShadowRadius, mShadowDx, mShadowDy, mShadowColor); }
-        int hl = a.getColor(megler.S.TextAppearance_textColorHighlight, 0);
+        if (a.getBoolean(com.android.internal.R.styleable.TextAppearance_textAllCaps, false)) setAllCaps(true);
+        if (a.hasValue(com.android.internal.R.styleable.TextAppearance_letterSpacing)) setLetterSpacing(a.getFloat(com.android.internal.R.styleable.TextAppearance_letterSpacing, 0));
+        if (a.hasValue(com.android.internal.R.styleable.TextAppearance_shadowColor)) { mShadowColor = a.getInt(com.android.internal.R.styleable.TextAppearance_shadowColor, 0); mShadowRadius = a.getFloat(com.android.internal.R.styleable.TextAppearance_shadowRadius, 0); mShadowDx = a.getFloat(com.android.internal.R.styleable.TextAppearance_shadowDx, 0); mShadowDy = a.getFloat(com.android.internal.R.styleable.TextAppearance_shadowDy, 0); if (mShadowRadius > 0) mTextPaint.setShadowLayer(mShadowRadius, mShadowDx, mShadowDy, mShadowColor); }
+        int hl = a.getColor(com.android.internal.R.styleable.TextAppearance_textColorHighlight, 0);
         if (hl != 0) mHighlightColor = hl;
         a.recycle();
         updateTextColors();
@@ -418,8 +435,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean setFontVariationSettings(String s) { return mTextPaint.setFontVariationSettings(s); }
     public void setElegantTextHeight(boolean b) { mTextPaint.setElegantTextHeight(b); }
     public boolean isElegantTextHeight() { return mTextPaint.isElegantTextHeight(); }
-    public void setFallbackLineSpacing(boolean b) {}
-    public boolean isFallbackLineSpacing() { return false; }
+    /* (Kept: a line is as high as the text's own font here, whatever font a letter comes from.) */
+    private boolean mFallbackSpacing = megler.Manifest.targetSdk >= 28;
+    public void setFallbackLineSpacing(boolean b) { mFallbackSpacing = b; }
+    public boolean isFallbackLineSpacing() { return mFallbackSpacing; }
     public void setTextColor(int c) { mTextColor = ColorStateList.valueOf(c); updateTextColors(); }
     public void setTextColor(ColorStateList c) { if (c == null) throw new NullPointerException(); mTextColor = c; updateTextColors(); }
     public final ColorStateList getTextColors() { return mTextColor; }
@@ -465,17 +484,12 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
      * (17.6.63) sets its text appearance after every character typed, so the next character went in before the others.
      */
     public void setAllCaps(boolean caps) {
-        mAllCaps = caps;
         TransformationMethod m = mTransformation;
-        if (caps && m == null) m = new AllCapsTransformation();
-        else if (!caps && m instanceof AllCapsTransformation) m = null;
+        if (caps && !(m instanceof AllCapsTransformationMethod)) m = new AllCapsTransformationMethod(getContext());
+        else if (!caps && m instanceof AllCapsTransformationMethod) m = null;
         setTransformationMethod(m);
     }
-    public boolean isAllCaps() { return mAllCaps; }
-    private static final class AllCapsTransformation implements TransformationMethod {
-        public CharSequence getTransformation(CharSequence s, View v) { if (s == null) return null; String up = s.toString().toUpperCase(Locale.getDefault()); if (s instanceof Spanned && up.length() == s.length()) { SpannableString ss = new SpannableString(up); TextUtils.copySpansFrom((Spanned) s, 0, s.length(), null, ss, 0); return ss; } return up; }
-        public void onFocusChanged(View v, CharSequence s, boolean f, int d, Rect p) {}
-    }
+    public boolean isAllCaps() { return mTransformation instanceof AllCapsTransformationMethod; }
     @Override protected void drawableStateChanged() { super.drawableStateChanged(); updateTextColors(); for (Drawable d : mDrawables) if (d != null && d.isStateful()) d.setState(getDrawableState()); }
     private void updateTextColors() {
         boolean inval = false;
@@ -530,8 +544,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         } else if (type == BufferType.SPANNABLE || mMovement != null) {
             text = mSpannableFactory.newSpannable(text);
             type = BufferType.SPANNABLE;
-        } else if (!(text instanceof Spanned)) {
-            text = text.toString();
+        } else if (!(text instanceof android.text.PrecomputedText)) {
+            /* (A copy, as Android's: what the app does to its own afterwards is not seen here, and nothing of this view's is put on it.) */
+            text = TextUtils.stringOrSpannedString(text);
         }
         if (mAutoLinkMask != 0 && text instanceof Spannable && android.text.util.Linkify.addLinks((Spannable) text, mAutoLinkMask)) { if (mLinksClickable && mMovement == null) mMovement = LinkMovementMethod.getInstance(); }
         mBufferType = type;
@@ -546,8 +561,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             if (mMovement != null) { mMovement.initialize(this, sp); if (type == BufferType.EDITABLE && Selection.getSelectionStart(sp) < 0) Selection.setSelection(sp, text.length()); }
             mSelectionMoved = false;   // (the movement method's own beginning is no selection the app made)
         }
-        mTransformed = mTransformation == null ? text : mTransformation.getTransformation(text, this);
-        if (mTransformed == null) mTransformed = text;
+        mTransformed = transformed(text);
         relayoutText();
         sendOnTextChanged(text, 0, oldLen, text.length());
         onTextChanged(text, 0, oldLen, text.length());
@@ -563,13 +577,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         public void beforeTextChanged(CharSequence s, int st, int c, int a) { sendBeforeTextChanged(s, st, c, a); }
         public void onTextChanged(CharSequence s, int st, int b, int c) {
             if (s == mText) {
-                mTransformed = mTransformation == null ? mText : mTransformation.getTransformation(mText, TextView.this);
+                mTransformed = transformed(mText);
                 relayoutText();
                 mBlinkStart = android.os.SystemClock.uptimeMillis();
                 int cursor = getSelectionStart();
                 if (cursor >= 0 || (mGravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM) registerForPreDraw();
                 if (cursor >= 0) bringPointIntoView(cursor);
             }
+            resetErrorChangedFlag();        /* (An error goes with the next change of the text, unless that change brings it: not with a key that changes nothing.) */
             sendOnTextChanged(s, st, b, c);
             TextView.this.onTextChanged(s, st, b, c);
         }
@@ -705,6 +720,13 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
     public final void setTransformationMethod(TransformationMethod m) { if (m == mTransformation) return; mTransformation = m; setText(mText, mBufferType); }
     public final TransformationMethod getTransformationMethod() { return mTransformation; }
+    /* One that may make the text longer (capitals: a sharp s) is told whether it can, as Android's: not where the text is edited or selected in. */
+    private CharSequence transformed(CharSequence text) {
+        if (mTransformation == null) return text;
+        if (mTransformation instanceof TransformationMethod2) ((TransformationMethod2) mTransformation).setLengthChangesAllowed(!mTextIsSelectable && !(text instanceof Editable));
+        final CharSequence t = mTransformation.getTransformation(text, this);
+        return t == null ? text : t;
+    }
     public final void setMovementMethod(MovementMethod m) {
         if (mMovement != m) {
             mMovement = m;
@@ -737,7 +759,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         megler.InputMethods.restart(this);
     }
     public final KeyListener getKeyListener() { return mKeyListener; }
-    public void setFilters(InputFilter[] f) { mFilters = f == null ? new InputFilter[0] : f; if (mText instanceof Editable) filter((Editable) mText); }
+    public void setFilters(InputFilter[] f) { if (f == null) throw new IllegalArgumentException(); mFilters = f; if (mText instanceof Editable) filter((Editable) mText); }
     private static final Spanned NOTHING = new SpannedString("");
     /* What edits of the text go through: the view's filters, and who types into it -- a field of digits takes nothing else, pasted neither. */
     private void filter(Editable t) {
@@ -969,17 +991,27 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setTextLocales(android.os.LocaleList l) { mTextPaint.setTextLocales(l); }
     public android.os.LocaleList getTextLocales() { return mTextPaint.getTextLocales(); }
     public void setAutoSizeTextTypeWithDefaults(int t) {
+        if (!supportsAutoSizeText()) return;
+        if (t != AUTO_SIZE_TEXT_TYPE_NONE && t != AUTO_SIZE_TEXT_TYPE_UNIFORM) throw new IllegalArgumentException("Unknown auto-size text type: " + t);
         mAutoSizeType = t;
         if (t == AUTO_SIZE_TEXT_TYPE_UNIFORM) setAutoSizeRangePx(-1, -1, -1); else { mAutoSizes = null; mAutoMin = mAutoMax = mAutoStep = -1; }
         relayout();
     }
     public void setAutoSizeTextTypeUniformWithConfiguration(int min, int max, int step, int unit) {
+        if (!supportsAutoSizeText()) return;
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         float mn = TypedValue.applyDimension(unit, min, dm), mx = TypedValue.applyDimension(unit, max, dm), st = TypedValue.applyDimension(unit, step, dm);
         if (mn <= 0 || mx <= mn || st <= 0) throw new IllegalArgumentException("invalid autosize configuration: " + min + ".." + max + " step " + step);
         mAutoSizeType = AUTO_SIZE_TEXT_TYPE_UNIFORM; setAutoSizeRangePx(mn, mx, st); relayout();
     }
     public void setAutoSizeTextTypeUniformWithPresetSizes(int[] sizes, int unit) {
+        if (!supportsAutoSizeText()) return;
+        if (sizes.length == 0) {        /* (none: from the range it has) */
+            mAutoSizeType = AUTO_SIZE_TEXT_TYPE_UNIFORM;
+            setAutoSizeRangePx(mAutoMin, mAutoMax, mAutoStep);
+            relayout();
+            return;
+        }
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int[] px = new int[sizes.length];
         for (int i = 0; i < sizes.length; i++) px[i] = Math.round(TypedValue.applyDimension(unit, sizes[i], dm));
@@ -1007,11 +1039,12 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private void autoSizeText(int availW, int availH) {
         if (mAutoSizeType != AUTO_SIZE_TEXT_TYPE_UNIFORM || mAutoSizes == null || mAutoSizes.length == 0 || availW <= 0 || availH <= 0 || mTransformed == null) return;
         float orig = mTextPaint.getTextSize();
+        final int room = mHorizontallyScrolling ? 1024 * 1024 : availW;     /* (one that scrolls sideways has room for any line) */
         int lo = 0, hi = mAutoSizes.length - 1, best = 0;
         while (lo <= hi) {
             int mid = (lo + hi) >>> 1;
             mTextPaint.setTextSize(mAutoSizes[mid]);
-            if (fits(availW, availH)) { best = mid; lo = mid + 1; } else hi = mid - 1;
+            if (fits(room, availH)) { best = mid; lo = mid + 1; } else hi = mid - 1;
         }
         float size = mAutoSizes[best];
         mTextPaint.setTextSize(size);
@@ -1215,6 +1248,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
     /** Before a frame, once after what may have moved the text or its cursor: that is brought into the view, or the text's beginning. */
     public boolean onPreDraw() {
+        if (mLayout == null) makeTextLayout(Math.max(0, textWidth()));
         if (currentLayout() != null) {
             if (mMovement == null) bringTextIntoView();
             else {
@@ -1319,8 +1353,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean moveCursorToVisibleOffset() {
         Layout l = currentLayout();
         int at = getSelectionStart();
-        if (!(mText instanceof Spannable) || l == null || at < 0 || at != getSelectionEnd()) return false;
-        int line = l.getLineForOffset(at), top = l.getLineTop(line), bottom = l.getLineTop(line + 1), vspace = textHeight(), room = Math.min((bottom - top) / 2, vspace / 4);
+        if (!(mText instanceof Spannable) || l == null || at != getSelectionEnd()) return false;
+        int line = l.getLineForOffset(Math.max(0, at)), top = l.getLineTop(line), bottom = l.getLineTop(line + 1), vspace = textHeight(), room = Math.min((bottom - top) / 2, vspace / 4);
         int vs = getScrollY(), hs = getScrollX();
         if (top < vs + room) line = l.getLineForVertical(vs + room + (bottom - top));
         else if (bottom > vspace + vs - room) line = l.getLineForVertical(vspace + vs - room - (bottom - top));
@@ -1573,7 +1607,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             case EditorInfo.TYPE_DATETIME_VARIATION_TIME: return android.text.method.TimeKeyListener.getInstance();
             default: return android.text.method.DateTimeKeyListener.getInstance();
             }
-        default: return TextKeyListener.getInstance();
+        default: return TextKeyListener.getInstance((type & EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT) != 0, (type & EditorInfo.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0 ? TextKeyListener.Capitalize.CHARACTERS
+            : (type & EditorInfo.TYPE_TEXT_FLAG_CAP_WORDS) != 0 ? TextKeyListener.Capitalize.WORDS : (type & EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0 ? TextKeyListener.Capitalize.SENTENCES : TextKeyListener.Capitalize.NONE);
         }
     }
     public void setRawInputType(int type) { mInputType = type; }
@@ -1595,6 +1630,13 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getImeActionId() { return mImeActionId; }
     public void setPrivateImeOptions(String t) { mPrivateImeOptions = t; mInputContent = true; }
     public String getPrivateImeOptions() { return mPrivateImeOptions; }
+    /** What the input method is told besides, from a resource of <extra> tags. */
+    public void setInputExtras(int xml) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {
+        final android.content.res.XmlResourceParser p = getResources().getXml(xml);
+        mInputExtras = new Bundle();
+        mInputContent = true;
+        getResources().parseBundleExtras(p, mInputExtras);
+    }
     public Bundle getInputExtras(boolean create) { if (mInputExtras == null && create) { mInputExtras = new Bundle(); mInputContent = true; } return mInputExtras; }
     /* The languages the keyboard is asked to be in; and whether it comes for the field at all: not over a calculator's own keys. */
     private android.os.LocaleList mHintLocales;
@@ -1621,6 +1663,16 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private android.content.ClipboardManager clipboard() {
         return (android.content.ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
     }
+    /* As it comes out of a parcel: with those of its styles that can be sent, and nothing of this view's. */
+    private static CharSequence sent(CharSequence t) {
+        if (!(t instanceof Spanned)) return t.toString();
+        final android.os.Parcel p = android.os.Parcel.obtain();
+        try {
+            TextUtils.writeToParcel(t, p, 0);
+            p.setDataPosition(0);
+            return TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(p);
+        } finally { p.recycle(); }
+    }
     public boolean canCopy() {
         return isEnabled() && hasSelection() && getSelectionEnd() >= 0
                 && !(mTransformation instanceof PasswordTransformationMethod) && !isPasswordInputType(mInputType);
@@ -1638,18 +1690,19 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (id == android.R.id.selectAll && canSelectText()) {
             selectAll();
         } else if (id == android.R.id.copy && canCopy() || id == android.R.id.cut && canCut()) {
-            clipboard().setPrimaryClip(android.content.ClipData.newPlainText(null, mText.subSequence(s, e).toString()));
+            clipboard().setPrimaryClip(android.content.ClipData.newPlainText(null, sent(mTransformed.subSequence(s, e))));
             if (id == android.R.id.cut) ((Editable) mText).delete(s, e); else stopTextActionMode();
         } else if (id == android.R.id.shareText && canShare()) {
             getContext().startActivity(android.content.Intent.createChooser(new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(android.content.Intent.EXTRA_TEXT, mText.subSequence(s, e).toString()), null));
             Selection.setSelection((Spannable) mText, e);
         } else if ((id == android.R.id.paste || id == android.R.id.pasteAsPlainText) && isTextEditable()) {
-            CharSequence t = clipboard().getText();
+            final android.content.ClipData clip = clipboard().getPrimaryClip();
+            final CharSequence had = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).coerceToStyledText(getContext()), t = id == android.R.id.paste || had == null ? had : had.toString();
             if (t == null || t.length() == 0) return false;
             // Collapse at the end first so the cursor follows the replacement.
             Selection.setSelection((Editable) mText, e);
-            ((Editable) mText).replace(s, e, t.toString());
+            ((Editable) mText).replace(s, e, t);
         } else return false;
         invalidate();
         return true;
@@ -1709,7 +1762,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         }
         if (mKeyListener != null && mText instanceof Editable) {
             Editable t = (Editable) mText;
-            resetErrorChangedFlag();
             beginBatchEdit();
             boolean typed;
             try { typed = many != null ? mKeyListener.onKeyOther(this, t, many) : mKeyListener.onKeyDown(this, t, code, e); }
@@ -2157,7 +2209,12 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public static int getTextColor(Context c, TypedArray a, int def) { return def; }
     public void setRawTextSizeMegler(float s) { setRawTextSize(s); }
     public void clearComposingText() { if (mText instanceof Spannable) android.view.inputmethod.BaseInputConnection.removeComposingSpans((Spannable) mText); }
-    public boolean isSuggestionsEnabled() { return false; }
+    public boolean isSuggestionsEnabled() {
+        if ((mInputType & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT || (mInputType & EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) return false;
+        final int v = mInputType & EditorInfo.TYPE_MASK_VARIATION;
+        return v == EditorInfo.TYPE_TEXT_VARIATION_NORMAL || v == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_SUBJECT || v == EditorInfo.TYPE_TEXT_VARIATION_LONG_MESSAGE
+            || v == EditorInfo.TYPE_TEXT_VARIATION_SHORT_MESSAGE || v == EditorInfo.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+    }
     private android.view.textclassifier.TextClassifier mTextClassifier;
     public void setTextClassifier(android.view.textclassifier.TextClassifier c) { mTextClassifier = c; }
     public android.view.textclassifier.TextClassifier getTextClassifier() { return mTextClassifier != null ? mTextClassifier : android.view.textclassifier.TextClassifier.NO_OP; }
@@ -2290,7 +2347,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setUseBoundsForWidth(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "UseBoundsForWidth", Boolean.valueOf(p0)); }
     public boolean shouldTrackHandwritingArea() { return false; }
     public boolean showUIForTouchScreen() { return false; }
-    protected boolean supportsAutoSizeText() { return false; }
+    protected boolean supportsAutoSizeText() { return true; }
     public int transformedToOriginal(int p0, int p1) { return 0; }
     public boolean useDynamicLayout() { return false; }
     // ---- end of generated members

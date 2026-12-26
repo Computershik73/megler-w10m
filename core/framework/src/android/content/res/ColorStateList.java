@@ -17,7 +17,22 @@ public class ColorStateList implements android.os.Parcelable {
         for (int[] s : states) if (s.length > 0) sf = true;
         mStateful = sf;
     }
-    public static ColorStateList valueOf(int color) { return new ColorStateList(EMPTY, new int[] { color }); }
+    /* (One for each colour while somebody has it, as Android's: apps ask by == whether it is the one they set.) */
+    private static final android.util.SparseArray<java.lang.ref.WeakReference<ColorStateList>> sOne = new android.util.SparseArray<>();
+    public static ColorStateList valueOf(int color) {
+        synchronized (sOne) {
+            final int at = sOne.indexOfKey(color);
+            if (at >= 0) {
+                final ColorStateList had = sOne.valueAt(at).get();
+                if (had != null) return had;
+                sOne.removeAt(at);
+            }
+            for (int i = sOne.size() - 1; i >= 0; i--) if (sOne.valueAt(i).get() == null) sOne.removeAt(i);
+            final ColorStateList made = new ColorStateList(EMPTY, new int[] { color });
+            sOne.put(color, new java.lang.ref.WeakReference<>(made));
+            return made;
+        }
+    }
     public static ColorStateList createFromXml(Resources r, org.xmlpull.v1.XmlPullParser p) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException { return megler.ResInflate.colorStateList(r, p, null); }
     public static ColorStateList createFromXml(Resources r, org.xmlpull.v1.XmlPullParser p, Resources.Theme t) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException { return megler.ResInflate.colorStateList(r, p, t); }
     public ColorStateList withAlpha(int a) { int[] c = mColors.clone(); for (int i = 0; i < c.length; i++) c[i] = (c[i] & 0xFFFFFF) | (a << 24); return new ColorStateList(mStateSpecs, c); }
