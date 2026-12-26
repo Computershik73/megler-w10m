@@ -3463,6 +3463,31 @@ static void stat_forget(const char *path) { (void)path; }
 static void stat_changed(const char *path) { (void)path; }
 #endif
 
+#if defined(__QNXNTO__)
+/*
+ * A file that is viewed has a page of it mapped for as long as the process runs. QNX lets go of all it has of a file in memory as the last view of
+ * it is closed (munmap; not as a process ends with views open, so that the next has them): Play Store's name and icon looked for in a view
+ * of its APK, closed again, had its code read from the flash anew, and its first frame came after 5.4 s in place of 3.0.
+ */
+#define KEPT_FILES 256
+#define KEPT_LEAST (512u << 10)
+static bool view_kept_file(const mg_file *f, u64 *size);
+static void view_keep(const mg_file *f)
+{
+    static u64 kept[KEPT_FILES];
+    static int n;
+    u64 size = 0;
+    int i;
+    if (!f->id || !view_kept_file(f, &size) || size < KEPT_LEAST) return;
+    pthread_mutex_lock(&g_views_lock);
+    for (i = 0; i < n && kept[i] != f->id; i++) {}
+    if (i == n && n < KEPT_FILES && mmap(NULL, 4096, PROT_READ, MAP_SHARED, f->fd, 0) != MAP_FAILED) kept[n++] = f->id;
+    pthread_mutex_unlock(&g_views_lock);
+}
+#else
+#define view_keep(f) ((void)(f))
+#endif
+
 void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
 {
     u64 aligned = offset & ~(u64)(sysconf(_SC_PAGESIZE) - 1);
@@ -3471,6 +3496,7 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     if (!f || !size) return NULL;
     v = mmap(NULL, size + delta, PROT_READ, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
+    view_keep(f);
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;
@@ -3500,6 +3526,7 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     if (!f || !size) return NULL;
     v = mmap(NULL, size + delta, PROT_READ, MAP_PRIVATE, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
+    view_keep(f);
     views_count(size + delta, 1);
     *base = v;
     *mapped = size + delta;
@@ -3739,6 +3766,16 @@ typedef struct ram_file {
     char *path;                            /* ... and its path */
 } ram_file;
 static bool in_memory(const mg_file *f) { return f->ram && f->ram->base; }
+/* Whether a view of a file leaves a page of it mapped (view_keep), and its size: one that is only read -- an APK, compiled code, a font --, not one in memory. */
+static bool view_kept_file(const mg_file *f, u64 *size)
+{
+    struct stat s;
+    if (in_memory(f) || !(f->ram || f->soft)) return false;
+    if (f->ram) *size = f->ram->st.size;
+    else if (fstat(f->fd, &s) == 0) *size = (u64)s.st_size;
+    else return false;
+    return true;
+}
 static void fill_stat(const struct stat *s, mg_stat *st);
 static ram_index *volatile g_ram;
 static char g_ram_root[512];
