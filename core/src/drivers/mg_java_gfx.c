@@ -895,7 +895,7 @@ enum {
     P_COLOR, P_STYLE, P_STROKE, P_FLAGS, P_CAP, P_JOIN, P_TEXTSIZE, P_ALIGN, P_MITER, P_SHRAD, P_SHDX, P_SHDY, P_SHCOL,
     P_SCALEX, P_SKEWX, P_LSPACE, P_XFER, P_CFCOLOR, P_CFMODE, P_ALPHA, P_BLUR, P_BLURSTYLE, P_COUNT
 };
-enum { PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64 };
+enum { PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64, PF_RTL = 128 };
 /* A P_CFMODE of its own for a colour matrix, whose 20 numbers then follow the packet (Paint.setColorFilter): P_COUNT_MATRIX ints in all. */
 enum { CF_MATRIX = 100, CF_NUMBERS = 20, P_COUNT_MATRIX = P_COUNT + CF_NUMBERS };
 
@@ -947,7 +947,7 @@ static void paint_unpack(const i32 *a, u32 ints, gpaint *out)
     /* (Filled and stroked by a line of no width is filled, as Skia has it: it had a hair round it, a shape a pixel too large.) */
     if (p->style == MEGLER_GFX_FILL_AND_STROKE && p->stroke_width == 0) p->style = MEGLER_GFX_FILL;
     p->flags = (a[P_FLAGS] & PF_AA ? MEGLER_GFX_ANTI_ALIAS : 0) | (a[P_FLAGS] & PF_FILTER ? MEGLER_GFX_FILTER_BITMAP : 0) |
-               (a[P_FLAGS] & PF_FAKEBOLD ? MEGLER_GFX_FAKE_BOLD : 0);
+               (a[P_FLAGS] & PF_FAKEBOLD ? MEGLER_GFX_FAKE_BOLD : 0) | (a[P_FLAGS] & PF_RTL ? MEGLER_GFX_TEXT_RTL : 0);
     out->underline = (a[P_FLAGS] & PF_UNDERLINE) != 0;
     out->strike = (a[P_FLAGS] & PF_STRIKE) != 0;
     out->undrawable = (a[P_FLAGS] & PF_UNDRAWABLE) != 0;
@@ -3542,12 +3542,43 @@ static const u16 *text_of(mg_jobj *s, i32 start, i32 end, i32 *count)
     return u + start;
 }
 
+/*
+ * How far a character goes on, in 64ths of a pixel, as Android's fonts have it (FreeType's 26.6). A shell's are any numbers, and their sum is one thing or
+ * another by a hair as it is made from the left, from the right or by pieces: a text as wide as its line was taken for wider, and what is laid out from
+ * the right began a hair off the edge. In 64ths they add up the same whatever way.
+ */
+static float in_64ths(float w)
+{
+    w = number(w, 0);
+    return (float)(floor((double)w * 64.0 + 0.5) / 64.0);
+}
+
+/* Each unit's advance; false where the shell does not say. */
+static bool text_advances(const u16 *text, i32 count, const gpaint *p, void *face, float *out)
+{
+    i32 i;
+    if (!HAS(text_widths)) return false;
+    memset(out, 0, (size_t)count * sizeof(*out));
+    GFX(G.text_widths(G.user, text, count, &p->p, face, out));
+    for (i = 0; i < count; i++) out[i] = in_64ths(out[i]);
+    return true;
+}
+
+/* A text is as wide as its characters together. */
 static float text_width(const u16 *text, i32 count, const gpaint *p, void *face)
 {
-    float width = 0;
-    if (count <= 0 || !HAS(text_measure)) return 0;
-    GFX(width = G.text_measure(G.user, text, count, &p->p, face));
-    return number(width, 0);
+    float some[128], *each = some, width = 0;
+    i32 i;
+    if (count <= 0) return 0;
+    if (count > (i32)MG_COUNT(some)) each = (float *)malloc((size_t)count * sizeof(*each));
+    if (each && text_advances(text, count, p, face, each)) {
+        for (i = 0; i < count; i++) width += each[i];
+    } else if (HAS(text_measure)) {
+        GFX(width = G.text_measure(G.user, text, count, &p->p, face));
+        width = number(width, 0);
+    }
+    if (each != some) free(each);
+    return width;
 }
 
 /*
@@ -5809,7 +5840,7 @@ N(G_txWidths)
     paint_of(c->args[3].l, &p);
     if (!text || count <= 0) return;
     out = (float *)elements(c->args[5].l, 'F', (u32)count);
-    if (out && HAS(text_widths)) GFX(G.text_widths(G.user, text, count, &p.p, tf_host(c->args[4].j), out));
+    if (out) text_advances(text, count, &p, tf_host(c->args[4].j), out);
 }
 
 /* Whether the shell's outlines are draw_path's stream as megler.h has it: verbs 0 to 4, each with all its numbers, every number one. */

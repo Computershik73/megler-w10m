@@ -8074,8 +8074,8 @@ void appendColoured(Shaped& shaped, const TextRun& run) {
     }
 }
 
-/// Lays a run out. Null when DirectWrite will not.
-std::shared_ptr<Shaped> shape(const Typeface& face, float size, float spacing, const uint16_t* text, int count) {
+/// Lays a run out, `leftward` one that goes from right to left. Null when DirectWrite will not.
+std::shared_ptr<Shaped> shape(const Typeface& face, float size, float spacing, bool leftward, const uint16_t* text, int count) {
     State& s = G();
     auto shaped = std::make_shared<Shaped>();
     shaped->widths.assign(size_t(count), 0.0f);
@@ -8096,6 +8096,8 @@ std::shared_ptr<Shaped> shape(const Typeface& face, float size, float spacing, c
     }
     const DWRITE_TEXT_RANGE all = {0, UINT32(count)};
     layout->SetFontSize(size, all);
+    // The direction of the whole (its letters go their own way all the same): where a space or a mark at its ends goes, and between words of both.
+    if (leftward) layout->SetReadingDirection(DWRITE_READING_DIRECTION_RIGHT_TO_LEFT);
     if (spacing != 0) {
         // Half before each cluster and half after, as Android has it: a run starts half a spacing in.
         if (Ref<IDWriteTextLayout1> layout1 = layout.as<IDWriteTextLayout1>()) layout1->SetCharacterSpacing(spacing / 2, spacing / 2, 0.0f, all);
@@ -8131,14 +8133,21 @@ std::shared_ptr<Shaped> shape(const Typeface& face, float size, float spacing, c
         return nullptr;
     }
     const float baseline = shaped->plain.empty() ? 0.0f : shaped->plain[0].y;
-    for (TextRun& run : shaped->plain) run.y -= baseline;
+    // (A layout that reads leftward has its text to the left of where the layout begins: the run begins at its left end here, whichever way it goes.)
+    float left = 0.0f;
+    DWRITE_TEXT_METRICS placed = {};
+    if (leftward && SUCCEEDED(layout->GetMetrics(&placed)) && std::isfinite(placed.left)) left = placed.left;
+    for (TextRun& run : shaped->plain) {
+        run.x -= left;
+        run.y -= baseline;
+    }
     for (const TextRun& run : shaped->plain) appendColoured(*shaped, run);
     DWRITE_OVERHANG_METRICS over = {};
     if (!shaped->plain.empty() && SUCCEEDED(layout->GetOverhangMetrics(&over)) && over.right > -over.left && over.bottom > -over.top) {
         shaped->inked = true;
-        shaped->inkL = -over.left;
+        shaped->inkL = -over.left - left;
         shaped->inkT = -over.top - baseline;
-        shaped->inkR = over.right;
+        shaped->inkR = over.right - left;
         shaped->inkB = over.bottom - baseline;
     }
     return shaped;
@@ -8153,14 +8162,16 @@ struct TextCache {
     struct Key {
         const Typeface* face;
         uint32_t size, spacing;
+        bool leftward;
         std::u16string text;
-        bool operator==(const Key& o) const { return face == o.face && size == o.size && spacing == o.spacing && text == o.text; }
+        bool operator==(const Key& o) const { return face == o.face && size == o.size && spacing == o.spacing && leftward == o.leftward && text == o.text; }
     };
     struct Hash {
         size_t operator()(const Key& k) const {
             uint64_t h = 1469598103934665603ull ^ uint64_t(reinterpret_cast<uintptr_t>(k.face));
             h = (h ^ k.size) * 1099511628211ull;
             h = (h ^ k.spacing) * 1099511628211ull;
+            h = (h ^ uint64_t(k.leftward)) * 1099511628211ull;
             for (char16_t c : k.text) h = (h ^ c) * 1099511628211ull;
             return size_t(h ^ (h >> 32));
         }
@@ -8187,6 +8198,7 @@ std::shared_ptr<Shaped> shapedRun(void* typeface, const megler_gfx_paint& paint,
     TextCache& cache = textCache();
     TextCache::Key key;
     key.face = face;
+    key.leftward = (paint.flags & MEGLER_GFX_TEXT_RTL) != 0;
     memcpy(&key.size, &size, 4);
     memcpy(&key.spacing, &spacing, 4);
     key.text.assign(reinterpret_cast<const char16_t*>(text), size_t(count));
@@ -8207,7 +8219,7 @@ std::shared_ptr<Shaped> shapedRun(void* typeface, const megler_gfx_paint& paint,
         }
     }
     // (Outside the lock: two threads may lay the same run out at once, and one of the two is kept.)
-    std::shared_ptr<Shaped> made = shape(*face, size, spacing, text, count);
+    std::shared_ptr<Shaped> made = shape(*face, size, spacing, key.leftward, text, count);
     if (!made) return nullptr;
     ++G().runsShaped;
     std::lock_guard<std::mutex> lock(cache.mutex);

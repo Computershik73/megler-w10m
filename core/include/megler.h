@@ -1363,6 +1363,15 @@ typedef struct megler_storage_host {
  *   bitmap may be scaled or blended afterwards. Underlines and strike-through
  *   are drawn by the layer as rectangles.
  *
+ *   MEGLER_GFX_TEXT_RTL in the paint's flags: the run is one that goes from
+ *   right to left. What has no direction of its own -- a space or a mark at
+ *   its ends or between its words, a bracket, which is mirrored -- is placed
+ *   as Unicode's algorithm places it in a paragraph of that direction; its
+ *   letters go their way with or without. x is the run's left end all the
+ *   same (or what text_align says), and text_widths gives the advances in the
+ *   text's order. A shell that knows nothing of it draws the run as it would
+ *   without.
+ *
  *   What has no glyph: a tab advances as a space does and draws nothing (the
  *   framework's own line layout places what follows a tab; a tab only comes
  *   here inside a run that is measured or drawn as it stands). Every other
@@ -1538,7 +1547,7 @@ enum { MEGLER_GFX_FILL = 0, MEGLER_GFX_STROKE = 1, MEGLER_GFX_FILL_AND_STROKE = 
 enum { MEGLER_GFX_CAP_BUTT = 0, MEGLER_GFX_CAP_ROUND = 1, MEGLER_GFX_CAP_SQUARE = 2 };
 enum { MEGLER_GFX_JOIN_MITER = 0, MEGLER_GFX_JOIN_ROUND = 1, MEGLER_GFX_JOIN_BEVEL = 2 };
 enum { MEGLER_GFX_ALIGN_LEFT = 0, MEGLER_GFX_ALIGN_CENTER = 1, MEGLER_GFX_ALIGN_RIGHT = 2 };
-enum { MEGLER_GFX_ANTI_ALIAS = 1, MEGLER_GFX_FILTER_BITMAP = 2, MEGLER_GFX_FAKE_BOLD = 4 };
+enum { MEGLER_GFX_ANTI_ALIAS = 1, MEGLER_GFX_FILTER_BITMAP = 2, MEGLER_GFX_FAKE_BOLD = 4, MEGLER_GFX_TEXT_RTL = 8 };
 /* gl_place's flags: where an OpenGL ES view's frames go among the window's views, and how (see gl_frame above). */
 enum { MEGLER_GL_ABOVE = 1, MEGLER_GL_TRANSLUCENT = 2, MEGLER_GL_OVERLAY = 4 };
 enum {
@@ -1561,7 +1570,7 @@ typedef struct megler_gfx_paint {
     uint32_t color;                    /* 0xAARRGGBB, not premultiplied; its alpha is the paint's alpha */
     int style;                         /* MEGLER_GFX_FILL, _STROKE, _FILL_AND_STROKE */
     float stroke_width;                /* 0: a hairline */
-    int flags;                         /* MEGLER_GFX_ANTI_ALIAS | MEGLER_GFX_FILTER_BITMAP | MEGLER_GFX_FAKE_BOLD */
+    int flags;                         /* MEGLER_GFX_ANTI_ALIAS | MEGLER_GFX_FILTER_BITMAP | MEGLER_GFX_FAKE_BOLD | MEGLER_GFX_TEXT_RTL */
     int cap, join;                     /* MEGLER_GFX_CAP_*, MEGLER_GFX_JOIN_* */
     float miter_limit;                 /* 4 unless the app says otherwise */
     float text_size;                   /* the em's height, in the drawing's coordinates */

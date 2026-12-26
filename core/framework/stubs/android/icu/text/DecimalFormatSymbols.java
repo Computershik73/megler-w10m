@@ -10,5 +10,8 @@ public class DecimalFormatSymbols implements Cloneable, java.io.Serializable {
     public String[] getDigitStrings() { return null; }
     public String getPercentString() { return null; }
     public String getPerMillString() { return null; }
+    public String getMinusSignString() { return null; }
+    public String getPlusSignString() { return null; }
+    public String getDecimalSeparatorString() { return null; }
     public Object clone() { return null; }
 }

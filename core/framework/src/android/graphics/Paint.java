@@ -19,8 +19,9 @@ public class Paint {
         P_BLUR = 20, P_BLURSTYLE = 21, P_COUNT = 22;
     /* PF_UNDRAWABLE: the shader is one nothing here can draw (Shader.meglerUndrawable): what the paint fills is left out.
        PF_ALPHA_MASK: never a paint's own; Canvas sets it in a copy of the packet for an ALPHA_8 bitmap, which is drawn as a mask in
-       the paint's colour (Canvas.meglerMaskPaint). */
-    static final int PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64;
+       the paint's colour (Canvas.meglerMaskPaint).
+       PF_RTL: never a paint's own either; the text that is measured or drawn goes from right to left (meglerPacket). */
+    static final int PF_AA = 1, PF_FILTER = 2, PF_FAKEBOLD = 4, PF_UNDERLINE = 8, PF_STRIKE = 16, PF_UNDRAWABLE = 32, PF_ALPHA_MASK = 64, PF_RTL = 128;
 
     /** The packet; behind it, once the paint has had a colour filter that is a matrix, room for its numbers (setColorFilter). */
     public int[] mP = new int[P_COUNT];
@@ -239,7 +240,7 @@ public class Paint {
     public void setTextSkewX(float s) { pf(P_SKEWX, s); }
     public float getLetterSpacing() { return f(mP[P_LSPACE]); }
     public void setLetterSpacing(float s) { pf(P_LSPACE, s); }
-    /** Kept only, as the features, the variation and the hyphens below: nothing here draws by them. */
+    /** What is added to the width of each space: a justified line's. (The features and the variation below are kept only: nothing here draws by them.) */
     public float getWordSpacing() { return mWordSpacing; }
     public void setWordSpacing(float s) { mWordSpacing = s; }
     public String getFontFeatureSettings() { return mFontFeatures; }
@@ -319,17 +320,94 @@ public class Paint {
     public void getFontMetricsIntForLocale(FontMetricsInt m) { getFontMetricsInt(m); }
     public float getFontSpacing() { return getFontMetrics(null); }
 
-    public float measureText(String s) { return s == null ? 0 : megler.Gfx.txMeasure(s, 0, s.length(), mP, meglerFace()); }
-    public float measureText(String s, int start, int end) { return megler.Gfx.txMeasure(s, start, end, mP, meglerFace()); }
+    /** How wide the text is, in whole pixels, as Android's says it (it was the exact width here); Layout.getDesiredWidth has the parts of one. */
+    public float measureText(String s) { return s == null ? 0 : measureText(s, 0, s.length()); }
+    public float measureText(String s, int start, int end) { return (float) Math.ceil(meglerWidth(s, start, end)); }
     public float measureText(CharSequence s, int start, int end) { return measureText(s.toString(), start, end); }
     public float measureText(char[] t, int index, int count) { return measureText(new String(t, index, count)); }
+    /** Exactly how wide it is. */
+    public float meglerWidth(String s, int start, int end) {
+        if (end <= start) return 0;
+        if (!meglerEdited()) return megler.Gfx.txMeasure(s, start, end, mP, meglerFace());
+        float all = 0;
+        for (float x : widths(s.substring(start, end))) all += x;
+        return all;
+    }
+
+    /** The packet for a text that goes that way. */
+    public int[] meglerPacket(boolean rtl) {
+        if (!rtl) return mP;
+        final int[] p = mP.clone();
+        p[P_FLAGS] |= PF_RTL;
+        return p;
+    }
+    /**
+     * Whether a text that is drawn or measured as a whole goes from right to left -- not where its letters go, but what stands at its ends and between words of
+     * both directions: by its first letter that has a direction, unless the paint says (its BIDI_* flags).
+     */
+    public boolean meglerRtl(String s, int start, int end) {
+        if (mBidiFlags != 2 && mBidiFlags != 3) return (mBidiFlags & 1) != 0;       /* BIDI_LTR, BIDI_RTL, BIDI_FORCE_LTR, BIDI_FORCE_RTL */
+        for (int i = start; i < end; ) {
+            final int c = s.charAt(i);
+            if (c < 0x590) {
+                if (c >= 'a' && c <= 'z' || c >= 'A' && c <= 'Z' || c >= 0xC0 && c != 0xD7 && c != 0xF7) return false;
+                i++;
+                continue;
+            }
+            final int whole = s.codePointAt(i), way = Character.getDirectionality(whole);
+            if (way == Character.DIRECTIONALITY_LEFT_TO_RIGHT) return false;
+            if (way == Character.DIRECTIONALITY_RIGHT_TO_LEFT || way == Character.DIRECTIONALITY_RIGHT_TO_LEFT_ARABIC) return true;
+            i += Character.charCount(whole);
+        }
+        return mBidiFlags == 3;
+    }
+
+    /* What a line broken within a word has before its text and after it (setStartHyphenEdit, setEndHyphenEdit), as minikin has it; a hyphen is the one every font has. */
+    private String startHyphen() { return mStartHyphen == START_HYPHEN_EDIT_INSERT_HYPHEN ? "-" : mStartHyphen == START_HYPHEN_EDIT_INSERT_ZWJ ? "\u200D" : ""; }
+    private String endHyphen() {
+        switch (mEndHyphen) {
+            case END_HYPHEN_EDIT_REPLACE_WITH_HYPHEN: case END_HYPHEN_EDIT_INSERT_HYPHEN: return "-";
+            case END_HYPHEN_EDIT_INSERT_ARMENIAN_HYPHEN: return "\u058A";
+            case END_HYPHEN_EDIT_INSERT_MAQAF: return "\u05BE";
+            case END_HYPHEN_EDIT_INSERT_UCAS_HYPHEN: return "\u1400";
+            case END_HYPHEN_EDIT_INSERT_ZWJ_AND_HYPHEN: return "\u200D-";
+            default: return "";
+        }
+    }
+    /** Whether a text is measured or drawn with more than it has: a line's hyphens, wider spaces. */
+    public boolean meglerEdited() { return mStartHyphen != 0 || mEndHyphen != 0 || mWordSpacing != 0; }
+    /** A piece of a text with its line's hyphens. */
+    public String meglerHyphenated(String s, int start, int end) {
+        return mStartHyphen == 0 && mEndHyphen == 0 ? s.substring(start, end)
+            : startHyphen() + s.substring(start, mEndHyphen == END_HYPHEN_EDIT_REPLACE_WITH_HYPHEN && end > start ? end - 1 : end) + endHyphen();
+    }
 
     /*
      * The text by its chars. Each has a width, 0 where it belongs to the glyph before it, and megler.Graphemes knows where among them a cursor may
      * stand. The context an app names (contextStart, contextEnd: what of the text round the run its letters' shapes may depend on) is checked, and
-     * not used: a run is measured by itself, as Canvas.drawTextRun draws it.
+     * not used: a run is measured by itself, as Canvas.drawTextRun draws it. How far a character goes on does not depend on the run's direction.
      */
-    private float[] widths(String run) { float[] w = new float[run.length()]; megler.Gfx.txWidths(run, 0, w.length, mP, meglerFace(), w); return w; }
+    private float[] widths(String run) {
+        final int n = run.length();
+        final float[] w = new float[n];
+        if (n == 0) return w;
+        megler.Gfx.txWidths(run, 0, n, mP, meglerFace(), w);
+        /* (A shell may give each half of a pair its half.) */
+        for (int i = 1; i < n; i++)
+            if (w[i] != 0 && Character.isLowSurrogate(run.charAt(i)) && Character.isHighSurrogate(run.charAt(i - 1))) { w[i - 1] += w[i]; w[i] = 0; }
+        if (meglerEdited()) {
+            if (mWordSpacing != 0) for (int i = 0; i < n; i++) if (run.charAt(i) == ' ' || run.charAt(i) == 0xA0) w[i] += mWordSpacing;
+            final String before = startHyphen(), after = endHyphen();
+            if (!before.isEmpty()) w[0] += megler.Gfx.txMeasure(before, 0, before.length(), mP, meglerFace());
+            if (!after.isEmpty()) {
+                int last = n - 1;
+                while (last > 0 && w[last] == 0) last--;
+                if (mEndHyphen == END_HYPHEN_EDIT_REPLACE_WITH_HYPHEN) w[last] = 0;
+                w[last] += megler.Gfx.txMeasure(after, 0, after.length(), mP, meglerFace());
+            }
+        }
+        return w;
+    }
     private megler.Graphemes graphemes(String run) { return new megler.Graphemes(run, widths(run)); }
     private static void asked(Object text) { if (text == null) throw new IllegalArgumentException("text cannot be null"); }
 
@@ -376,6 +454,14 @@ public class Paint {
         asked(t);
         checkRun(t.length(), start, end, cs, ce, offset, advances, advancesIndex);
         return end == start ? 0 : characterAdvance(android.text.TextUtils.substring(t, start, end), offset - start, advances, advancesIndex, bounds, info);
+    }
+    public float getRunCharacterAdvance(CharSequence t, int start, int end, int cs, int ce, boolean rtl, int offset, float[] advances, int advancesIndex,
+            RectF bounds) {
+        return getRunCharacterAdvance(t, start, end, cs, ce, rtl, offset, advances, advancesIndex, bounds, null);
+    }
+    public float getRunCharacterAdvance(char[] t, int start, int end, int cs, int ce, boolean rtl, int offset, float[] advances, int advancesIndex,
+            RectF bounds) {
+        return getRunCharacterAdvance(t, start, end, cs, ce, rtl, offset, advances, advancesIndex, bounds, null);
     }
     public float getRunCharacterAdvance(char[] t, int start, int end, int cs, int ce, boolean rtl, int offset, float[] advances, int advancesIndex) {
         return getRunCharacterAdvance(t, start, end, cs, ce, rtl, offset, advances, advancesIndex, null, null);
@@ -433,9 +519,18 @@ public class Paint {
         if (start == end) return 0;
         String str = s.toString();
         if (!forwards) return breakFromEnd(widths(str.substring(start, end)), maxWidth, measured);
-        int n = megler.Gfx.txBreak(str, start, end, maxWidth, mP, meglerFace(), false);
-        if (n > end - start) n = end - start;
-        if (measured != null && measured.length > 0) measured[0] = measureText(str, start, start + n);
+        /* (No further than shows that it does not fit: the text may be long, and is asked again for each of its lines.) */
+        float all = 0;
+        int n = 0;
+        for (int from = start, to; from < end && n == from - start; from = to) {
+            to = Math.min(end, from + 256);
+            while (to < end && (Character.isLowSurrogate(str.charAt(to)) || str.charAt(to) >= 0x300 && Character.getType(str.charAt(to)) == Character.NON_SPACING_MARK)) to++;
+            final float[] w = widths(str.substring(from, to));
+            int i = 0;
+            while (i < w.length && !(all + w[i] > maxWidth)) all += w[i++];
+            n += i;
+        }
+        if (measured != null && measured.length > 0) measured[0] = all;
         return n;
     }
     private static int breakFromEnd(float[] w, float maxWidth, float[] measured) {
@@ -461,7 +556,7 @@ public class Paint {
     public int getTextWidths(char[] t, int index, int count, float[] widths) { return getTextWidths(new String(t, index, count), widths); }
     public void getTextBounds(String s, int start, int end, Rect bounds) {
         int[] o = new int[4];
-        megler.Gfx.txBounds(s, start, end, mP, meglerFace(), o);
+        megler.Gfx.txBounds(s, start, end, meglerPacket(meglerRtl(s, start, end)), meglerFace(), o);
         bounds.set(o[0], o[1], o[2], o[3]);
     }
     public void getTextBounds(CharSequence s, int start, int end, Rect bounds) { getTextBounds(s.toString(), start, end, bounds); }
@@ -474,7 +569,7 @@ public class Paint {
      */
     public void getTextPath(String s, int start, int end, float x, float y, Path path) {
         if ((start | end | (end - start) | (s.length() - end)) < 0) throw new IndexOutOfBoundsException();
-        float[] outlines = megler.Gfx.txPath(s, start, end, x, y, mP, meglerFace());
+        float[] outlines = megler.Gfx.txPath(s, start, end, x, y, meglerPacket(meglerRtl(s, start, end)), meglerFace());
         if (outlines != null) { path.meglerSetOutlines(outlines); return; }
         float w = measureText(s, start, end), l = mAlign == Align.CENTER ? x - w / 2 : mAlign == Align.RIGHT ? x - w : x;
         path.meglerSetOutlines(new float[0]);

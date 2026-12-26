@@ -414,9 +414,42 @@ public class Canvas {
     public void drawText(String s, float x, float y, Paint p) { drawText(s, 0, s.length(), x, y, p); }
     public void drawText(String s, int start, int end, float x, float y, Paint p) {
         if (mNative == 0 || s == null || end <= start) return;
+        meglerRun(s, start, end, x, y, p.meglerRtl(s, start, end), p);
+    }
+    /* A text whose direction is known, from x on (its left end, whichever way it goes, or what the paint's alignment says). */
+    private void meglerRun(String s, int start, int end, float x, float y, boolean rtl, Paint p) {
+        if (mNative == 0 || end <= start) return;
+        if (p.meglerEdited()) {
+            if (p.getWordSpacing() != 0) { meglerSpacedRun(s, start, end, x, y, rtl, p); return; }
+            s = p.meglerHyphenated(s, start, end);
+            start = 0;
+            end = s.length();
+        }
         if (p.getPathEffect() != null && meglerTextEffect(s, start, end, x, y, p)) return;
-        megler.Gfx.cvDrawText(mNative, s, start, end, x, y, p.mP, p.meglerFace(), p.meglerShader(this, Float.NaN, Float.NaN, Float.NaN, Float.NaN));
+        megler.Gfx.cvDrawText(mNative, s, start, end, x, y, p.meglerPacket(rtl), p.meglerFace(), p.meglerShader(this, Float.NaN, Float.NaN, Float.NaN, Float.NaN));
         touched();
+    }
+    /* A justified line's: word by word, each space as much wider as the paint says. */
+    private void meglerSpacedRun(String s, int start, int end, float x, float y, boolean rtl, Paint p) {
+        final Paint plain = new Paint(p);
+        plain.setWordSpacing(0);
+        plain.setStartHyphenEdit(Paint.START_HYPHEN_EDIT_NO_EDIT);
+        plain.setEndHyphenEdit(Paint.END_HYPHEN_EDIT_NO_EDIT);
+        plain.setTextAlign(Paint.Align.LEFT);
+        final float all = p.meglerWidth(s, start, end);
+        if (p.getTextAlign() == Paint.Align.CENTER) x -= all / 2; else if (p.getTextAlign() == Paint.Align.RIGHT) x -= all;
+        float at = rtl ? x + all : x;
+        for (int from = start, to; from < end; from = to) {
+            for (to = from; to < end && s.charAt(to) != ' ' && s.charAt(to) != 0xA0; ) to++;
+            int spaces = 0;
+            for (; to < end && (s.charAt(to) == ' ' || s.charAt(to) == 0xA0); to++) spaces++;
+            plain.setStartHyphenEdit(from == start ? p.getStartHyphenEdit() : Paint.START_HYPHEN_EDIT_NO_EDIT);
+            plain.setEndHyphenEdit(to == end ? p.getEndHyphenEdit() : Paint.END_HYPHEN_EDIT_NO_EDIT);
+            final float wide = plain.meglerWidth(s, from, to), more = spaces * p.getWordSpacing();
+            if (rtl) at -= wide + more;
+            meglerRun(s, from, to, rtl ? at + more : at, y, rtl, plain);
+            if (!rtl) at += wide + more;
+        }
     }
     /* Text with a path effect is its glyphs' outlines with it. */
     private boolean meglerTextEffect(String s, int start, int end, float x, float y, Paint p) {
@@ -428,8 +461,22 @@ public class Canvas {
     }
     public void drawText(CharSequence s, int start, int end, float x, float y, Paint p) { drawText(s.toString(), start, end, x, y, p); }
     public void drawText(char[] t, int index, int count, float x, float y, Paint p) { drawText(new String(t, index, count), x, y, p); }
-    public void drawTextRun(CharSequence s, int start, int end, int cs, int ce, float x, float y, boolean rtl, Paint p) { drawText(s.toString(), start, end, x, y, p); }
-    public void drawTextRun(char[] t, int index, int count, int cs, int cc, float x, float y, boolean rtl, Paint p) { drawText(t, index, count, x, y, p); }
+    /** A run of text of one direction. What of the text round it its letters' shapes may depend on (cs, ce) is checked, and not used. */
+    public void drawTextRun(CharSequence s, int start, int end, int cs, int ce, float x, float y, boolean rtl, Paint p) {
+        if (s == null) throw new NullPointerException("text is null");
+        if (p == null) throw new NullPointerException("paint is null");
+        if ((start | end | cs | ce | start - cs | end - start | ce - end | s.length() - ce) < 0) throw new IndexOutOfBoundsException();
+        meglerRun(s.toString(), start, end, x, y, rtl, p);
+    }
+    public void drawTextRun(char[] t, int index, int count, int cs, int cc, float x, float y, boolean rtl, Paint p) {
+        if (t == null) throw new NullPointerException("text is null");
+        if (p == null) throw new NullPointerException("paint is null");
+        if ((index | count | cs | cc | index - cs | (cs + cc) - (index + count) | t.length - (cs + cc)) < 0) throw new IndexOutOfBoundsException();
+        meglerRun(new String(t, index, count), 0, count, x, y, rtl, p);
+    }
+    public void drawTextRun(android.graphics.text.MeasuredText t, int start, int end, int cs, int ce, float x, float y, boolean rtl, Paint p) {
+        drawTextRun(t.getChars(), start, end - start, cs, ce - cs, x, y, rtl, p);
+    }
     public void drawTextOnPath(String s, Path path, float h, float v, Paint p) { TextOnPath.draw(this, s, path, h, v, p); }
     public void drawTextOnPath(char[] t, int index, int count, Path path, float h, float v, Paint p) {
         if ((index | count) < 0 || index + count > t.length) throw new ArrayIndexOutOfBoundsException();
@@ -469,7 +516,6 @@ public class Canvas {
             android.util.Log.w("Canvas", "a android.graphics.Mesh is not drawn here (its AGSL program is not run): what it covers is left out (said once)");
         }
     }
-    public void drawTextRun(android.graphics.text.MeasuredText p0, int p1, int p2, int p3, int p4, float p5, float p6, boolean p7, android.graphics.Paint p8) {}
     public long getNativeCanvasWrapper() { return 0L; }
     public boolean isHighContrastTextEnabled() { return false; }
     public void release() {}

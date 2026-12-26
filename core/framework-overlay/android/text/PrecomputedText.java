@@ -1,231 +1,831 @@
-// Overlay of core/framework/gen-src/android/text/PrecomputedText.java (tools/build-framework.sh).
-// The generated one was signatures alone: create() gave a text of no characters whose getSpans was null, and its
-// parameters kept nothing of what a Builder was told. androidx's PrecomputedTextCompat hands the platform's object on
-// from Android 10, so an app that made a SpannableString of one ended in a NullPointerException (Ozon's chat).
-// This one is the text: a copy of the characters and the spans, cut into paragraphs at line feeds, with the parameters it
-// was made for. Nothing is measured ahead -- a layout measures this text as it does any other -- so a paragraph has no
-// MeasuredParagraph, and getWidth, getBounds and getCharWidthAt measure with the parameters' paint when they are asked
-// (the spans that change a run's metrics are not counted there).
+/*
+ * Copyright (C) 2017 The Android Open Source Project
+ *
+ * Licensed under the Apache License, Version 2.0 (the "License");
+ * you may not use this file except in compliance with the License.
+ * You may obtain a copy of the License at
+ *
+ *      http://www.apache.org/licenses/LICENSE-2.0
+ *
+ * Unless required by applicable law or agreed to in writing, software
+ * distributed under the License is distributed on an "AS IS" BASIS,
+ * WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+ * See the License for the specific language governing permissions and
+ * limitations under the License.
+ */
+
 package android.text;
 
 import android.graphics.Paint;
 import android.graphics.Rect;
 import android.graphics.text.LineBreakConfig;
+import android.graphics.text.MeasuredText;
 import android.text.style.MetricAffectingSpan;
-import java.util.ArrayList;
 
+import com.android.internal.util.Preconditions;
+
+import java.util.ArrayList;
+import java.util.Objects;
+
+/**
+ * A text which has the character metrics data.
+ *
+ * A text object that contains the character metrics data and can be used to improve the performance
+ * of text layout operations. When a PrecomputedText is created with a given {@link CharSequence},
+ * it will measure the text metrics during the creation. This PrecomputedText instance can be set on
+ * {@link android.widget.TextView} or {@link StaticLayout}. Since the text layout information will
+ * be included in this instance, {@link android.widget.TextView} or {@link StaticLayout} will not
+ * have to recalculate this information.
+ *
+ * Note that the {@link PrecomputedText} created from different parameters of the target {@link
+ * android.widget.TextView} will be rejected internally and compute the text layout again with the
+ * current {@link android.widget.TextView} parameters.
+ *
+ * <pre>
+ * An example usage is:
+ * <code>
+ *  static void asyncSetText(TextView textView, final String longString, Executor bgExecutor) {
+ *      // construct precompute related parameters using the TextView that we will set the text on.
+ *      final PrecomputedText.Params params = textView.getTextMetricsParams();
+ *      final Reference textViewRef = new WeakReference<>(textView);
+ *      bgExecutor.submit(() -> {
+ *          TextView textView = textViewRef.get();
+ *          if (textView == null) return;
+ *          final PrecomputedText precomputedText = PrecomputedText.create(longString, params);
+ *          textView.post(() -> {
+ *              TextView textView = textViewRef.get();
+ *              if (textView == null) return;
+ *              textView.setText(precomputedText);
+ *          });
+ *      });
+ *  }
+ * </code>
+ * </pre>
+ *
+ * Note that the {@link PrecomputedText} created from different parameters of the target
+ * {@link android.widget.TextView} will be rejected.
+ *
+ * Note that any {@link android.text.NoCopySpan} attached to the original text won't be passed to
+ * PrecomputedText.
+ */
 public class PrecomputedText implements Spannable {
     private static final char LINE_FEED = '\n';
 
-    /** The parameters a text is measured with: the paint, the direction and how its lines are broken. */
+    /**
+     * The information required for building {@link PrecomputedText}.
+     *
+     * Contains information required for precomputing text measurement metadata, so it can be done
+     * in isolation of a {@link android.widget.TextView} or {@link StaticLayout}, when final layout
+     * constraints are not known.
+     */
     public static final class Params {
-        public static final int UNUSABLE = 0, NEED_RECOMPUTE = 1, USABLE = 2;
-        private static LineBreakConfig sNoConfig;
+        // The TextPaint used for measurement.
         private final TextPaint mPaint;
+
+        // The requested text direction.
         private final TextDirectionHeuristic mTextDir;
-        private final int mBreakStrategy, mHyphenationFrequency;
+
+        // The break strategy for this measured text.
+        private final int mBreakStrategy;
+
+        // The hyphenation frequency for this measured text.
+        private final int mHyphenationFrequency;
+
+        // The line break configuration for calculating text wrapping.
         private final LineBreakConfig mLineBreakConfig;
 
-        /** The configuration of one who gave none: no style of either kind. */
-        static synchronized LineBreakConfig noConfig() {
-            if (LineBreakConfig.NONE != null) return LineBreakConfig.NONE;
-            if (sNoConfig == null) sNoConfig = new LineBreakConfig.Builder().build();
-            return sNoConfig;
-        }
-        private static boolean sameConfig(LineBreakConfig a, LineBreakConfig b) {
-            if (a == null) a = noConfig();
-            if (b == null) b = noConfig();
-            return a == b || (a.getLineBreakStyle() == b.getLineBreakStyle() && a.getLineBreakWordStyle() == b.getLineBreakWordStyle());
-        }
-
+        /**
+         * A builder for creating {@link Params}.
+         */
         public static class Builder {
+            // The TextPaint used for measurement.
             private final TextPaint mPaint;
+
+            // The requested text direction.
             private TextDirectionHeuristic mTextDir = TextDirectionHeuristics.FIRSTSTRONG_LTR;
-            private int mBreakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY, mHyphenationFrequency = Layout.HYPHENATION_FREQUENCY_NORMAL;
-            private LineBreakConfig mLineBreakConfig = noConfig();
-            public Builder(TextPaint paint) { mPaint = paint; }
-            public Builder(Params params) {
-                mPaint = params.mPaint; mTextDir = params.mTextDir; mBreakStrategy = params.mBreakStrategy;
-                mHyphenationFrequency = params.mHyphenationFrequency; mLineBreakConfig = params.mLineBreakConfig;
+
+            // The break strategy for this measured text.
+            private int mBreakStrategy = Layout.BREAK_STRATEGY_HIGH_QUALITY;
+
+            // The hyphenation frequency for this measured text.
+            private int mHyphenationFrequency =
+                    Layout.HYPHENATION_FREQUENCY_NORMAL;
+
+            // The line break configuration for calculating text wrapping.
+            private LineBreakConfig mLineBreakConfig = LineBreakConfig.NONE;
+
+            /**
+             * Builder constructor.
+             *
+             * @param paint the paint to be used for drawing
+             */
+            public Builder(TextPaint paint) {
+                mPaint = paint;
             }
-            public Builder setBreakStrategy(int strategy) { mBreakStrategy = strategy; return this; }
-            public Builder setHyphenationFrequency(int frequency) { mHyphenationFrequency = frequency; return this; }
-            public Builder setTextDirection(TextDirectionHeuristic textDir) { mTextDir = textDir; return this; }
-            public Builder setLineBreakConfig(LineBreakConfig lineBreakConfig) { mLineBreakConfig = lineBreakConfig == null ? noConfig() : lineBreakConfig; return this; }
-            public Params build() { return new Params(mPaint, mLineBreakConfig, mTextDir, mBreakStrategy, mHyphenationFrequency); }
+
+            /**
+             * Builder constructor from existing params.
+             */
+            public Builder(Params params) {
+                mPaint = params.mPaint;
+                mTextDir = params.mTextDir;
+                mBreakStrategy = params.mBreakStrategy;
+                mHyphenationFrequency = params.mHyphenationFrequency;
+                mLineBreakConfig = params.mLineBreakConfig;
+            }
+
+            /**
+             * Set the line break strategy.
+             *
+             * The default value is {@link Layout#BREAK_STRATEGY_HIGH_QUALITY}.
+             *
+             * @param strategy the break strategy
+             * @return this builder, useful for chaining
+             * @see StaticLayout.Builder#setBreakStrategy
+             * @see android.widget.TextView#setBreakStrategy
+             */
+            public Builder setBreakStrategy(int strategy) {
+                mBreakStrategy = strategy;
+                return this;
+            }
+
+            /**
+             * Set the hyphenation frequency.
+             *
+             * The default value is {@link Layout#HYPHENATION_FREQUENCY_NORMAL}.
+             *
+             * @param frequency the hyphenation frequency
+             * @return this builder, useful for chaining
+             * @see StaticLayout.Builder#setHyphenationFrequency
+             * @see android.widget.TextView#setHyphenationFrequency
+             */
+            public Builder setHyphenationFrequency(int frequency) {
+                mHyphenationFrequency = frequency;
+                return this;
+            }
+
+            /**
+             * Set the text direction heuristic.
+             *
+             * The default value is {@link TextDirectionHeuristics#FIRSTSTRONG_LTR}.
+             *
+             * @param textDir the text direction heuristic for resolving bidi behavior
+             * @return this builder, useful for chaining
+             * @see StaticLayout.Builder#setTextDirection
+             */
+            public Builder setTextDirection(TextDirectionHeuristic textDir) {
+                mTextDir = textDir;
+                return this;
+            }
+
+            /**
+             * Set the line break config for the text wrapping.
+             *
+             * @param lineBreakConfig the newly line break configuration.
+             * @return this builder, useful for chaining.
+             * @see StaticLayout.Builder#setLineBreakConfig
+             */
+            public Builder setLineBreakConfig(LineBreakConfig lineBreakConfig) {
+                mLineBreakConfig = lineBreakConfig;
+                return this;
+            }
+
+            /**
+             * Build the {@link Params}.
+             *
+             * @return the layout parameter
+             */
+            public Params build() {
+                return new Params(mPaint, mLineBreakConfig, mTextDir, mBreakStrategy,
+                        mHyphenationFrequency);
+            }
         }
 
-        public Params(TextPaint paint, LineBreakConfig lineBreakConfig, TextDirectionHeuristic textDir, int strategy, int frequency) {
-            mPaint = paint; mTextDir = textDir; mBreakStrategy = strategy; mHyphenationFrequency = frequency;
-            mLineBreakConfig = lineBreakConfig == null ? noConfig() : lineBreakConfig;
+        // This is public hidden for internal use.
+        // For the external developers, use Builder instead.
+        /** @hide */
+        public Params(TextPaint paint,
+                LineBreakConfig lineBreakConfig,
+                TextDirectionHeuristic textDir,
+                int strategy,
+                int frequency) {
+            mPaint = paint;
+            mTextDir = textDir;
+            mBreakStrategy = strategy;
+            mHyphenationFrequency = frequency;
+            mLineBreakConfig = lineBreakConfig;
         }
-        public TextPaint getTextPaint() { return mPaint; }
-        public TextDirectionHeuristic getTextDirection() { return mTextDir; }
-        public int getBreakStrategy() { return mBreakStrategy; }
-        public int getHyphenationFrequency() { return mHyphenationFrequency; }
-        public LineBreakConfig getLineBreakConfig() { return mLineBreakConfig; }
 
-        /** Whether a text measured with these parameters serves one who has the given: USABLE, NEED_RECOMPUTE where the
-         *  direction alone differs, or UNUSABLE. */
-        public int checkResultUsable(TextPaint paint, TextDirectionHeuristic textDir, int strategy, int frequency, LineBreakConfig lbConfig) {
-            if (mBreakStrategy == strategy && mHyphenationFrequency == frequency && sameConfig(mLineBreakConfig, lbConfig)
-                    && paint != null && (mPaint == paint || mPaint.equalsForTextMeasurement(paint)))
+        /**
+         * Returns the {@link TextPaint} for this text.
+         *
+         * @return A {@link TextPaint}
+         */
+        public TextPaint getTextPaint() {
+            return mPaint;
+        }
+
+        /**
+         * Returns the {@link TextDirectionHeuristic} for this text.
+         *
+         * @return A {@link TextDirectionHeuristic}
+         */
+        public TextDirectionHeuristic getTextDirection() {
+            return mTextDir;
+        }
+
+        /**
+         * Returns the break strategy for this text.
+         *
+         * @return A line break strategy
+         */
+        public int getBreakStrategy() {
+            return mBreakStrategy;
+        }
+
+        /**
+         * Returns the hyphenation frequency for this text.
+         *
+         * @return A hyphenation frequency
+         */
+        public int getHyphenationFrequency() {
+            return mHyphenationFrequency;
+        }
+
+        /**
+         * Returns the {@link LineBreakConfig} for this text.
+         *
+         * @return the current line break configuration. The {@link LineBreakConfig} with default
+         * values will be returned if no line break configuration is set.
+         */
+        public LineBreakConfig getLineBreakConfig() {
+            return mLineBreakConfig;
+        }
+
+        /**
+         * Constant for returning value of checkResultUsable indicating that given parameter is not
+         * compatible.
+         * @hide
+         */
+        public static final int UNUSABLE = 0;
+
+        /**
+         * Constant for returning value of checkResultUsable indicating that given parameter is not
+         * compatible but partially usable for creating new PrecomputedText.
+         * @hide
+         */
+        public static final int NEED_RECOMPUTE = 1;
+
+        /**
+         * Constant for returning value of checkResultUsable indicating that given parameter is
+         * compatible.
+         * @hide
+         */
+        public static final int USABLE = 2;
+
+        /** @hide */
+        public int checkResultUsable(TextPaint paint,
+                TextDirectionHeuristic textDir, int strategy,
+                int frequency, LineBreakConfig lbConfig) {
+            if (mBreakStrategy == strategy && mHyphenationFrequency == frequency
+                    && mLineBreakConfig.equals(lbConfig)
+                    && mPaint.equalsForTextMeasurement(paint)) {
                 return mTextDir == textDir ? USABLE : NEED_RECOMPUTE;
-            return UNUSABLE;
+            } else {
+                return UNUSABLE;
+            }
         }
-        @Override public boolean equals(Object o) {
-            if (o == this) return true;
-            if (!(o instanceof Params)) return false;
-            Params p = (Params) o;
-            return checkResultUsable(p.mPaint, p.mTextDir, p.mBreakStrategy, p.mHyphenationFrequency, p.mLineBreakConfig) == USABLE;
-        }
-        @Override public int hashCode() {
-            return java.util.Objects.hash(mPaint.getTextSize(), mPaint.getTextScaleX(), mPaint.getTextSkewX(), mPaint.getLetterSpacing(), mPaint.getTypeface(),
-                mTextDir, mBreakStrategy, mHyphenationFrequency, mLineBreakConfig.getLineBreakStyle(), mLineBreakConfig.getLineBreakWordStyle());
-        }
-        @Override public String toString() {
-            return "{textSize=" + mPaint.getTextSize() + ", textScaleX=" + mPaint.getTextScaleX() + ", textSkewX=" + mPaint.getTextSkewX()
-                + ", letterSpacing=" + mPaint.getLetterSpacing() + ", textLocale=" + mPaint.getTextLocales() + ", typeface=" + mPaint.getTypeface()
-                + ", variationSettings=" + mPaint.getFontVariationSettings() + ", elegantTextHeight=" + mPaint.isElegantTextHeight()
-                + ", textDir=" + mTextDir + ", breakStrategy=" + mBreakStrategy + ", hyphenationFrequency=" + mHyphenationFrequency
-                + ", lineBreakStyle=" + mLineBreakConfig.getLineBreakStyle() + ", lineBreakWordStyle=" + mLineBreakConfig.getLineBreakWordStyle() + "}";
-        }
-    }
 
-    /** A paragraph of the text: where it ends, its line feed counted in. `measured` is null here: nothing is measured ahead. */
+        /**
+         * Check if the same text layout.
+         *
+         * @return true if this and the given param result in the same text layout
+         */
+        @Override
+        public boolean equals(Object o) {
+            if (o == this) {
+                return true;
+            }
+            if (o == null || !(o instanceof Params)) {
+                return false;
+            }
+            Params param = (Params) o;
+            return checkResultUsable(param.mPaint, param.mTextDir, param.mBreakStrategy,
+                    param.mHyphenationFrequency, param.mLineBreakConfig) == Params.USABLE;
+        }
+
+        @Override
+        public int hashCode() {
+            // TODO: implement MinikinPaint::hashCode and use it to keep consistency with equals.
+            return Objects.hash(mPaint.getTextSize(), mPaint.getTextScaleX(), mPaint.getTextSkewX(),
+                    mPaint.getLetterSpacing(), mPaint.getWordSpacing(), mPaint.getFlags(),
+                    mPaint.getTextLocales(), mPaint.getTypeface(),
+                    mPaint.getFontVariationSettings(), mPaint.isElegantTextHeight(), mTextDir,
+                    mBreakStrategy, mHyphenationFrequency,
+                    LineBreakConfig.getResolvedLineBreakStyle(mLineBreakConfig),
+                    LineBreakConfig.getResolvedLineBreakWordStyle(mLineBreakConfig));
+        }
+
+        @Override
+        public String toString() {
+            return "{"
+                + "textSize=" + mPaint.getTextSize()
+                + ", textScaleX=" + mPaint.getTextScaleX()
+                + ", textSkewX=" + mPaint.getTextSkewX()
+                + ", letterSpacing=" + mPaint.getLetterSpacing()
+                + ", textLocale=" + mPaint.getTextLocales()
+                + ", typeface=" + mPaint.getTypeface()
+                + ", variationSettings=" + mPaint.getFontVariationSettings()
+                + ", elegantTextHeight=" + mPaint.isElegantTextHeight()
+                + ", textDir=" + mTextDir
+                + ", breakStrategy=" + mBreakStrategy
+                + ", hyphenationFrequency=" + mHyphenationFrequency
+                + ", lineBreakStyle=" + LineBreakConfig.getResolvedLineBreakStyle(mLineBreakConfig)
+                + ", lineBreakWordStyle="
+                    + LineBreakConfig.getResolvedLineBreakWordStyle(mLineBreakConfig)
+                + "}";
+        }
+    };
+
+    /** @hide */
     public static class ParagraphInfo {
         public final int paragraphEnd;
         public final MeasuredParagraph measured;
-        public ParagraphInfo(int paraEnd, MeasuredParagraph measured) { this.paragraphEnd = paraEnd; this.measured = measured; }
-    }
 
+        /**
+         * @param paraEnd the end offset of this paragraph
+         * @param measured a measured paragraph
+         */
+        public ParagraphInfo(int paraEnd, MeasuredParagraph measured) {
+            this.paragraphEnd = paraEnd;
+            this.measured = measured;
+        }
+    };
+
+    // The original text.
     private final SpannableString mText;
-    private final int mStart, mEnd;
+
+    // The inclusive start offset of the measuring target.
+    private final int mStart;
+
+    // The exclusive end offset of the measuring target.
+    private final int mEnd;
+
     private final Params mParams;
+
+    // The list of measured paragraph info.
     private final ParagraphInfo[] mParagraphInfo;
 
-    /** The text with the parameters it will be laid out with. One that is such a text of the same parameters already is
-     *  given back as it is. */
+    /**
+     * Create a new {@link PrecomputedText} which will pre-compute text measurement and glyph
+     * positioning information.
+     * <p>
+     * This can be expensive, so computing this on a background thread before your text will be
+     * presented can save work on the UI thread.
+     * </p>
+     *
+     * Note that any {@link android.text.NoCopySpan} attached to the text won't be passed to the
+     * created PrecomputedText.
+     *
+     * @param text the text to be measured
+     * @param params parameters that define how text will be precomputed
+     * @return A {@link PrecomputedText}
+     */
     public static PrecomputedText create(CharSequence text, Params params) {
-        if (text == null) throw new NullPointerException("text");
-        if (params == null) throw new NullPointerException("params");
+        ParagraphInfo[] paraInfo = null;
         if (text instanceof PrecomputedText) {
-            PrecomputedText made = (PrecomputedText) text;
-            if (made.mParams.checkResultUsable(params.mPaint, params.mTextDir, params.mBreakStrategy, params.mHyphenationFrequency, params.mLineBreakConfig) == Params.USABLE)
-                return made;
+            final PrecomputedText hintPct = (PrecomputedText) text;
+            final PrecomputedText.Params hintParams = hintPct.getParams();
+            final int checkResult =
+                    hintParams.checkResultUsable(params.mPaint, params.mTextDir,
+                            params.mBreakStrategy, params.mHyphenationFrequency,
+                            params.mLineBreakConfig);
+            switch (checkResult) {
+                case Params.USABLE:
+                    return hintPct;
+                case Params.NEED_RECOMPUTE:
+                    // To be able to use PrecomputedText for new params, at least break strategy and
+                    // hyphenation frequency must be the same.
+                    if (params.getBreakStrategy() == hintParams.getBreakStrategy()
+                            && params.getHyphenationFrequency()
+                                == hintParams.getHyphenationFrequency()) {
+                        paraInfo = createMeasuredParagraphsFromPrecomputedText(
+                                hintPct, params, true /* compute layout */);
+                    }
+                    break;
+                case Params.UNUSABLE:
+                    // Unable to use anything in PrecomputedText. Create PrecomputedText as the
+                    // normal text input.
+            }
+
         }
-        return new PrecomputedText(text, 0, text.length(), params, createMeasuredParagraphs(text, params, 0, text.length(), true, true));
+        if (paraInfo == null) {
+            paraInfo = createMeasuredParagraphs(
+                    text, params, 0, text.length(), true /* computeLayout */,
+                    true /* computeBounds */);
+        }
+        return new PrecomputedText(text, 0, text.length(), params, paraInfo);
     }
 
-    /** The paragraphs of a text between two places: each ends after its line feed, the last at `end`. */
-    public static ParagraphInfo[] createMeasuredParagraphs(CharSequence text, Params params, int start, int end, boolean computeHyphenation, boolean computeLayout) {
-        if (text == null) throw new NullPointerException("text");
-        if (params == null) throw new NullPointerException("params");
-        ArrayList<ParagraphInfo> out = new ArrayList<>();
-        int paraEnd;
+    private static boolean isFastHyphenation(int frequency) {
+        return frequency == Layout.HYPHENATION_FREQUENCY_FULL_FAST
+                || frequency == Layout.HYPHENATION_FREQUENCY_NORMAL_FAST;
+    }
+
+    private static ParagraphInfo[] createMeasuredParagraphsFromPrecomputedText(
+            PrecomputedText pct, Params params, boolean computeLayout) {
+        final boolean needHyphenation = params.getBreakStrategy() != Layout.BREAK_STRATEGY_SIMPLE
+                && params.getHyphenationFrequency() != Layout.HYPHENATION_FREQUENCY_NONE;
+        final int hyphenationMode;
+        if (needHyphenation) {
+            hyphenationMode = isFastHyphenation(params.getHyphenationFrequency())
+                    ? MeasuredText.Builder.HYPHENATION_MODE_FAST :
+                    MeasuredText.Builder.HYPHENATION_MODE_NORMAL;
+        } else {
+            hyphenationMode = MeasuredText.Builder.HYPHENATION_MODE_NONE;
+        }
+        LineBreakConfig config = params.getLineBreakConfig();
+        if (config.getLineBreakWordStyle() == LineBreakConfig.LINE_BREAK_WORD_STYLE_AUTO
+                && pct.getParagraphCount() != 1) {
+            // If the text has multiple paragraph, resolve line break word style auto to none.
+            config = new LineBreakConfig.Builder()
+                    .merge(config)
+                    .setLineBreakWordStyle(LineBreakConfig.LINE_BREAK_WORD_STYLE_NONE)
+                    .build();
+        }
+        ArrayList<ParagraphInfo> result = new ArrayList<>();
+        for (int i = 0; i < pct.getParagraphCount(); ++i) {
+            final int paraStart = pct.getParagraphStart(i);
+            final int paraEnd = pct.getParagraphEnd(i);
+            result.add(new ParagraphInfo(paraEnd, MeasuredParagraph.buildForStaticLayout(
+                    params.getTextPaint(), config, pct, paraStart, paraEnd,
+                    params.getTextDirection(), hyphenationMode, computeLayout, true,
+                    pct.getMeasuredParagraph(i), null /* no recycle */)));
+        }
+        return result.toArray(new ParagraphInfo[result.size()]);
+    }
+
+    /** @hide */
+    public static ParagraphInfo[] createMeasuredParagraphs(
+            CharSequence text, Params params,
+            int start, int end, boolean computeLayout,
+            boolean computeBounds) {
+        ArrayList<ParagraphInfo> result = new ArrayList<>();
+
+        Preconditions.checkNotNull(text);
+        Preconditions.checkNotNull(params);
+        final boolean needHyphenation = params.getBreakStrategy() != Layout.BREAK_STRATEGY_SIMPLE
+                && params.getHyphenationFrequency() != Layout.HYPHENATION_FREQUENCY_NONE;
+        final int hyphenationMode;
+        if (needHyphenation) {
+            hyphenationMode = isFastHyphenation(params.getHyphenationFrequency())
+                    ? MeasuredText.Builder.HYPHENATION_MODE_FAST :
+                    MeasuredText.Builder.HYPHENATION_MODE_NORMAL;
+        } else {
+            hyphenationMode = MeasuredText.Builder.HYPHENATION_MODE_NONE;
+        }
+
+        LineBreakConfig config = null;
+        int paraEnd = 0;
         for (int paraStart = start; paraStart < end; paraStart = paraEnd) {
             paraEnd = TextUtils.indexOf(text, LINE_FEED, paraStart, end);
-            paraEnd = paraEnd < 0 ? end : paraEnd + 1;
-            out.add(new ParagraphInfo(paraEnd, null));
+            if (paraEnd < 0) {
+                // No LINE_FEED(U+000A) character found. Use end of the text as the paragraph
+                // end.
+                paraEnd = end;
+            } else {
+                paraEnd++;  // Includes LINE_FEED(U+000A) to the prev paragraph.
+            }
+
+            if (config == null) {
+                config = params.getLineBreakConfig();
+                if (config.getLineBreakWordStyle() == LineBreakConfig.LINE_BREAK_WORD_STYLE_AUTO
+                        && !(paraStart == start && paraEnd == end)) {
+                    // If the text has multiple paragraph, resolve line break word style auto to
+                    // none.
+                    config = new LineBreakConfig.Builder()
+                            .merge(config)
+                            .setLineBreakWordStyle(LineBreakConfig.LINE_BREAK_WORD_STYLE_NONE)
+                            .build();
+                }
+            }
+
+            result.add(new ParagraphInfo(paraEnd, MeasuredParagraph.buildForStaticLayout(
+                    params.getTextPaint(), config, text, paraStart, paraEnd,
+                    params.getTextDirection(), hyphenationMode, computeLayout, computeBounds,
+                    null /* no hint */,
+                    null /* no recycle */)));
         }
-        return out.toArray(new ParagraphInfo[0]);
+        return result.toArray(new ParagraphInfo[result.size()]);
     }
 
-    private PrecomputedText(CharSequence text, int start, int end, Params params, ParagraphInfo[] paraInfo) {
-        // Each span of the text, those a copy leaves out (NoCopySpan) too, as Android's keeps them.
-        mText = new SpannableString(text.toString());
-        if (text instanceof Spanned) {
-            Spanned from = (Spanned) text;
-            Object[] spans = from.getSpans(0, from.length(), Object.class);
-            if (spans != null) for (Object o : spans) mText.setSpan(o, from.getSpanStart(o), from.getSpanEnd(o), from.getSpanFlags(o));
-        }
+    // Use PrecomputedText.create instead.
+    private PrecomputedText(CharSequence text, int start,
+            int end, Params params,
+            ParagraphInfo[] paraInfo) {
+        mText = new SpannableString(text, true /* ignoreNoCopySpan */);
         mStart = start;
         mEnd = end;
         mParams = params;
         mParagraphInfo = paraInfo;
     }
 
-    public CharSequence getText() { return mText; }
-    public int getStart() { return mStart; }
-    public int getEnd() { return mEnd; }
-    public Params getParams() { return mParams; }
-    public int getParagraphCount() { return mParagraphInfo.length; }
-    public int getParagraphStart(int paraIndex) {
-        if (paraIndex < 0 || paraIndex >= mParagraphInfo.length) throw new IllegalArgumentException("paraIndex " + paraIndex + " of " + mParagraphInfo.length);
-        return paraIndex == 0 ? mStart : mParagraphInfo[paraIndex - 1].paragraphEnd;
+    /**
+     * Return the underlying text.
+     * @hide
+     */
+    public CharSequence getText() {
+        return mText;
     }
+
+    /**
+     * Returns the inclusive start offset of measured region.
+     * @hide
+     */
+    public int getStart() {
+        return mStart;
+    }
+
+    /**
+     * Returns the exclusive end offset of measured region.
+     * @hide
+     */
+    public int getEnd() {
+        return mEnd;
+    }
+
+    /**
+     * Returns the layout parameters used to measure this text.
+     */
+    public Params getParams() {
+        return mParams;
+    }
+
+    /**
+     * Returns the count of paragraphs.
+     */
+    public int getParagraphCount() {
+        return mParagraphInfo.length;
+    }
+
+    /**
+     * Returns the paragraph start offset of the text.
+     */
+    public int getParagraphStart(int paraIndex) {
+        Preconditions.checkArgumentInRange(paraIndex, 0, getParagraphCount(), "paraIndex");
+        return paraIndex == 0 ? mStart : getParagraphEnd(paraIndex - 1);
+    }
+
+    /**
+     * Returns the paragraph end offset of the text.
+     */
     public int getParagraphEnd(int paraIndex) {
-        if (paraIndex < 0 || paraIndex >= mParagraphInfo.length) throw new IllegalArgumentException("paraIndex " + paraIndex + " of " + mParagraphInfo.length);
+        Preconditions.checkArgumentInRange(paraIndex, 0, getParagraphCount(), "paraIndex");
         return mParagraphInfo[paraIndex].paragraphEnd;
     }
-    public MeasuredParagraph getMeasuredParagraph(int paraIndex) { return mParagraphInfo[paraIndex].measured; }
-    public ParagraphInfo[] getParagraphInfo() { return mParagraphInfo; }
 
-    public int checkResultUsable(int start, int end, TextDirectionHeuristic textDir, TextPaint paint, int strategy, int frequency, LineBreakConfig lbConfig) {
-        if (mStart != start || mEnd != end) return Params.UNUSABLE;
-        return mParams.checkResultUsable(paint, textDir, strategy, frequency, lbConfig);
+    /** @hide */
+    public MeasuredParagraph getMeasuredParagraph(int paraIndex) {
+        return mParagraphInfo[paraIndex].measured;
     }
 
-    /** The paragraph a place of the text is in. */
+    /** @hide */
+    public ParagraphInfo[] getParagraphInfo() {
+        return mParagraphInfo;
+    }
+
+    /**
+     * Returns true if the given TextPaint gives the same result of text layout for this text.
+     * @hide
+     */
+    public int checkResultUsable(int start,
+            int end, TextDirectionHeuristic textDir,
+            TextPaint paint, int strategy,
+            int frequency, LineBreakConfig lbConfig) {
+        if (mStart != start || mEnd != end) {
+            return Params.UNUSABLE;
+        } else {
+            return mParams.checkResultUsable(paint, textDir, strategy, frequency, lbConfig);
+        }
+    }
+
+    /** @hide */
     public int findParaIndex(int pos) {
-        for (int i = 0; i < mParagraphInfo.length; i++) if (pos < mParagraphInfo[i].paragraphEnd) return i;
-        throw new IndexOutOfBoundsException("pos must be less than " + (mParagraphInfo.length == 0 ? mEnd : mParagraphInfo[mParagraphInfo.length - 1].paragraphEnd) + ", gave " + pos);
+        // TODO: Maybe good to remove paragraph concept from PrecomputedText and add substring
+        //       layout support to StaticLayout.
+        for (int i = 0; i < mParagraphInfo.length; ++i) {
+            if (pos < mParagraphInfo[i].paragraphEnd) {
+                return i;
+            }
+        }
+        throw new IndexOutOfBoundsException(
+            "pos must be less than " + mParagraphInfo[mParagraphInfo.length - 1].paragraphEnd
+            + ", gave " + pos);
     }
 
-    /** That a range is one of the text and, where it is not empty, of one paragraph. */
-    private void checkRange(int start, int end) {
-        if (start < 0 || start > mText.length()) throw new IllegalArgumentException("invalid start offset " + start);
-        if (end < 0 || end > mText.length()) throw new IllegalArgumentException("invalid end offset " + end);
-        if (start > end) throw new IllegalArgumentException("start offset can not be larger than end offset");
-        if (start == end) return;
-        int para = findParaIndex(start), paraStart = getParagraphStart(para), paraEnd = getParagraphEnd(para);
-        if (start < paraStart || paraEnd < end)
-            throw new IllegalArgumentException("Cannot measured across the paragraph:para: (" + paraStart + ", " + paraEnd + "), request: (" + start + ", " + end + ")");
+    /**
+     * Returns text width for the given range.
+     * Both {@code start} and {@code end} offset need to be in the same paragraph, otherwise
+     * IllegalArgumentException will be thrown.
+     *
+     * @param start the inclusive start offset in the text
+     * @param end the exclusive end offset in the text
+     * @return the text width
+     * @throws IllegalArgumentException if start and end offset are in the different paragraph.
+     */
+    public float getWidth(int start,
+            int end) {
+        Preconditions.checkArgument(0 <= start && start <= mText.length(), "invalid start offset");
+        Preconditions.checkArgument(0 <= end && end <= mText.length(), "invalid end offset");
+        Preconditions.checkArgument(start <= end, "start offset can not be larger than end offset");
+
+        if (start == end) {
+            return 0;
+        }
+        final int paraIndex = findParaIndex(start);
+        final int paraStart = getParagraphStart(paraIndex);
+        final int paraEnd = getParagraphEnd(paraIndex);
+        if (start < paraStart || paraEnd < end) {
+            throw new IllegalArgumentException("Cannot measured across the paragraph:"
+                + "para: (" + paraStart + ", " + paraEnd + "), "
+                + "request: (" + start + ", " + end + ")");
+        }
+        return getMeasuredParagraph(paraIndex).getWidth(start - paraStart, end - paraStart);
     }
 
-    public float getWidth(int start, int end) {
-        checkRange(start, end);
-        return start == end ? 0 : mParams.getTextPaint().measureText(mText.toString(), start, end);
+    /**
+     * Retrieves the text bounding box for the given range.
+     * Both {@code start} and {@code end} offset need to be in the same paragraph, otherwise
+     * IllegalArgumentException will be thrown.
+     *
+     * @param start the inclusive start offset in the text
+     * @param end the exclusive end offset in the text
+     * @param bounds the output rectangle
+     * @throws IllegalArgumentException if start and end offset are in the different paragraph.
+     */
+    public void getBounds(int start, int end,
+            Rect bounds) {
+        Preconditions.checkArgument(0 <= start && start <= mText.length(), "invalid start offset");
+        Preconditions.checkArgument(0 <= end && end <= mText.length(), "invalid end offset");
+        Preconditions.checkArgument(start <= end, "start offset can not be larger than end offset");
+        Preconditions.checkNotNull(bounds);
+        if (start == end) {
+            bounds.set(0, 0, 0, 0);
+            return;
+        }
+        final int paraIndex = findParaIndex(start);
+        final int paraStart = getParagraphStart(paraIndex);
+        final int paraEnd = getParagraphEnd(paraIndex);
+        if (start < paraStart || paraEnd < end) {
+            throw new IllegalArgumentException("Cannot measured across the paragraph:"
+                + "para: (" + paraStart + ", " + paraEnd + "), "
+                + "request: (" + start + ", " + end + ")");
+        }
+        getMeasuredParagraph(paraIndex).getBounds(start - paraStart, end - paraStart, bounds);
     }
-    public void getBounds(int start, int end, Rect bounds) {
-        if (bounds == null) throw new NullPointerException("bounds");
-        checkRange(start, end);
-        if (start == end) bounds.set(0, 0, 0, 0);
-        else mParams.getTextPaint().getTextBounds(mText.toString(), start, end, bounds);
+
+    /**
+     * Retrieves the text font metrics for the given range.
+     * Both {@code start} and {@code end} offset need to be in the same paragraph, otherwise
+     * IllegalArgumentException will be thrown.
+     *
+     * @param start the inclusive start offset in the text
+     * @param end the exclusive end offset in the text
+     * @param outMetrics the output font metrics
+     * @throws IllegalArgumentException if start and end offset are in the different paragraph.
+     */
+    public void getFontMetricsInt(int start, int end,
+            Paint.FontMetricsInt outMetrics) {
+        Preconditions.checkArgument(0 <= start && start <= mText.length(), "invalid start offset");
+        Preconditions.checkArgument(0 <= end && end <= mText.length(), "invalid end offset");
+        Preconditions.checkArgument(start <= end, "start offset can not be larger than end offset");
+        Objects.requireNonNull(outMetrics);
+        if (start == end) {
+            mParams.getTextPaint().getFontMetricsInt(outMetrics);
+            return;
+        }
+        final int paraIndex = findParaIndex(start);
+        final int paraStart = getParagraphStart(paraIndex);
+        final int paraEnd = getParagraphEnd(paraIndex);
+        if (start < paraStart || paraEnd < end) {
+            throw new IllegalArgumentException("Cannot measured across the paragraph:"
+                    + "para: (" + paraStart + ", " + paraEnd + "), "
+                    + "request: (" + start + ", " + end + ")");
+        }
+        getMeasuredParagraph(paraIndex).getFontMetricsInt(start - paraStart,
+                end - paraStart, outMetrics);
     }
-    public void getFontMetricsInt(int start, int end, Paint.FontMetricsInt outMetrics) {
-        if (outMetrics == null) throw new NullPointerException("outMetrics");
-        checkRange(start, end);
-        mParams.getTextPaint().getFontMetricsInt(outMetrics);
-    }
-    /** The width of the character at a place; of the two halves of a character written as a pair the first has it all. */
+
+    /**
+     * Returns a width of a character at offset
+     *
+     * @param offset an offset of the text.
+     * @return a width of the character.
+     * @hide
+     */
     public float getCharWidthAt(int offset) {
-        if (offset < 0 || offset >= mText.length()) throw new IllegalArgumentException("invalid offset " + offset);
-        char c = mText.charAt(offset);
-        if (Character.isLowSurrogate(c) && offset > 0 && Character.isHighSurrogate(mText.charAt(offset - 1))) return 0;
-        int end = Character.isHighSurrogate(c) && offset + 1 < mText.length() && Character.isLowSurrogate(mText.charAt(offset + 1)) ? offset + 2 : offset + 1;
-        return mParams.getTextPaint().measureText(mText.toString(), offset, end);
+        Preconditions.checkArgument(0 <= offset && offset < mText.length(), "invalid offset");
+        final int paraIndex = findParaIndex(offset);
+        final int paraStart = getParagraphStart(paraIndex);
+        final int paraEnd = getParagraphEnd(paraIndex);
+        return getMeasuredParagraph(paraIndex).getCharWidthAt(offset - paraStart);
     }
-    /** The bytes this text holds: its characters. */
-    public int getMemoryUsage() { return mText.length() * 2; }
 
-    // Spannable: the copy's, but for a span that changes the metrics -- the text was measured without it, and Android
-    // refuses it so.
-    @Override public void setSpan(Object what, int start, int end, int flags) {
-        if (what instanceof MetricAffectingSpan) throw new IllegalArgumentException("MetricAffectingSpan can not be set to PrecomputedText.");
+    /**
+     * Returns the size of native PrecomputedText memory usage.
+     *
+     * Note that this is not guaranteed to be accurate. Must be used only for testing purposes.
+     * @hide
+     */
+    public int getMemoryUsage() {
+        int r = 0;
+        for (int i = 0; i < getParagraphCount(); ++i) {
+            r += getMeasuredParagraph(i).getMemoryUsage();
+        }
+        return r;
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////////////////////
+    // Spannable overrides
+    //
+    // Do not allow to modify MetricAffectingSpan
+
+    /**
+     * @throws IllegalArgumentException if {@link MetricAffectingSpan} is specified.
+     */
+    @Override
+    public void setSpan(Object what, int start, int end, int flags) {
+        if (what instanceof MetricAffectingSpan) {
+            throw new IllegalArgumentException(
+                    "MetricAffectingSpan can not be set to PrecomputedText.");
+        }
         mText.setSpan(what, start, end, flags);
     }
-    @Override public void removeSpan(Object what) {
-        if (what instanceof MetricAffectingSpan) throw new IllegalArgumentException("MetricAffectingSpan can not be removed from PrecomputedText.");
+
+    /**
+     * @throws IllegalArgumentException if {@link MetricAffectingSpan} is specified.
+     */
+    @Override
+    public void removeSpan(Object what) {
+        if (what instanceof MetricAffectingSpan) {
+            throw new IllegalArgumentException(
+                    "MetricAffectingSpan can not be removed from PrecomputedText.");
+        }
         mText.removeSpan(what);
     }
-    @Override public <T> T[] getSpans(int start, int end, Class<T> type) { return mText.getSpans(start, end, type); }
-    @Override public int getSpanStart(Object tag) { return mText.getSpanStart(tag); }
-    @Override public int getSpanEnd(Object tag) { return mText.getSpanEnd(tag); }
-    @Override public int getSpanFlags(Object tag) { return mText.getSpanFlags(tag); }
-    @Override public int nextSpanTransition(int start, int limit, Class type) { return mText.nextSpanTransition(start, limit, type); }
-    @Override public int length() { return mText.length(); }
-    @Override public char charAt(int index) { return mText.charAt(index); }
-    @Override public CharSequence subSequence(int start, int end) { return PrecomputedText.create(mText.subSequence(start, end), mParams); }
-    @Override public String toString() { return mText.toString(); }
+
+    ///////////////////////////////////////////////////////////////////////////////////////////////
+    // Spanned overrides
+    //
+    // Just proxy for underlying mText if appropriate.
+
+    @Override
+    public <T> T[] getSpans(int start, int end, Class<T> type) {
+        return mText.getSpans(start, end, type);
+    }
+
+    @Override
+    public int getSpanStart(Object tag) {
+        return mText.getSpanStart(tag);
+    }
+
+    @Override
+    public int getSpanEnd(Object tag) {
+        return mText.getSpanEnd(tag);
+    }
+
+    @Override
+    public int getSpanFlags(Object tag) {
+        return mText.getSpanFlags(tag);
+    }
+
+    @Override
+    public int nextSpanTransition(int start, int limit, Class type) {
+        return mText.nextSpanTransition(start, limit, type);
+    }
+
+    ///////////////////////////////////////////////////////////////////////////////////////////////
+    // CharSequence overrides.
+    //
+    // Just proxy for underlying mText.
+
+    @Override
+    public int length() {
+        return mText.length();
+    }
+
+    @Override
+    public char charAt(int index) {
+        return mText.charAt(index);
+    }
+
+    @Override
+    public CharSequence subSequence(int start, int end) {
+        return PrecomputedText.create(mText.subSequence(start, end), mParams);
+    }
+
+    @Override
+    public String toString() {
+        return mText.toString();
+    }
 }
