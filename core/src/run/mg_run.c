@@ -780,6 +780,33 @@ static void sign_google_accounts_out(const char *storage_dir)
     free(mark);
 }
 
+/* Whether a file of the services' has this text in it. */
+static bool said_in(const char *path, const char *text)
+{
+    const size_t len = strlen(text);
+    size_t n = 0, i;
+    u8 *all = mg_file_read_all(path, &n);
+    bool is = false;
+    for (i = 0; all && !is && i + len <= n; i++) is = all[i] == (u8)text[0] && !memcmp(all + i, text, len);
+    free(all);
+    return is;
+}
+
+/*
+ * Whether Google's own Play services have registered this device already (their check-in's answer, the Android ID, is in their
+ * Checkin preferences) and a Google account is signed in: then nothing at an app's start waits for their boot work (mg_java.c,
+ * gms_boot_hold). A first sign-in waits for the check-in.
+ */
+bool mg_run_services_settled(const char *storage_dir)
+{
+    char *checkin = mg_sprintf("%s/services/data/com.google.android.gms/shared_prefs/Checkin.xml", storage_dir);
+    char *accounts = mg_sprintf("%s/services/data/accounts/accounts.json", storage_dir);
+    const bool is = !g_services_microg && said_in(checkin, "android_id") && said_in(accounts, "\"com.google\"");
+    free(checkin);
+    free(accounts);
+    return is;
+}
+
 /*
  * The keys Google Play services make in Android's key store (megler.KeyStoreProvider) are kept with the services' data, in
  * their folder of the services' shared one: one store for the services in every app's process, as their data is one. They

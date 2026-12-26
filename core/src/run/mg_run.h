@@ -72,6 +72,8 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
  * google-signed-out, which megler.Accounts acts on.
  */
 bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, const char *package);
+/* Whether Google's own Play services have this device registered and a Google account is signed in. */
+bool mg_run_services_settled(const char *storage_dir);
 /*
  * What mg_run_files does next: where Google Play services have no data yet (no <storage_dir>/services/<data or
  * data-microg>/com.google.android.gms: a first start, or Clear Data just done), the mark .megler-keystore-shared is left
