@@ -4,9 +4,10 @@
     // TextureView showing the texture draws it and the listener hears of it on its handler. Drawn into a canvas of the
     // texture's first, it would be drawn twice and, on the graphics processor, read back once a picture.
     /** A frame that is a whole bitmap: the front buffer from now on. The producer does not write into it while it is. False when released or locked. */
-    public boolean meglerPostBitmap(Bitmap b) { return meglerPostBitmap(b, 0); }
-    /** The same with the producer's own time for it (MediaCodec.releaseOutputBuffer's), which getTimestamp tells; 0: none, the time it came. */
-    public boolean meglerPostBitmap(Bitmap b, long when) {
+    public boolean meglerPostBitmap(Bitmap b) { return meglerPostBitmap(b, false, 0); }
+    /** The same with the producer's own time for it (MediaCodec.releaseOutputBuffer's), which getTimestamp tells. */
+    public boolean meglerPostBitmap(Bitmap b, long when) { return meglerPostBitmap(b, true, when); }
+    private boolean meglerPostBitmap(Bitmap b, boolean timed, long when) {
         synchronized (mLock) {
             if (mReleased || mLocked || b == null) return false;
             if (mFrontCanvas != null) mFrontCanvas.meglerRelease();
@@ -17,7 +18,7 @@
             mBackCanvas = null;
             mThird = null;
             mTimestamp = meglerStamp();
-            mMeglerWhen = when;
+            mMeglerWhen = timed ? when : mTimestamp;
         }
         android.view.View v = meglerView;
         if (v != null) v.postInvalidate();
@@ -53,8 +54,8 @@
      * window it composes (MediaCodec's pictures decoded on the graphics processor): the view is not drawn again for it, its
      * listener only told, as Android tells it of each frame.
      */
-    public void meglerGpuFrame(int id, int w, int h, boolean shown) { meglerGpuFrame(id, w, h, shown, 0); }
-    /** The producer's own time for the newest frame, where it gave one (0: none). */
+    public void meglerGpuFrame(int id, int w, int h, boolean shown) { meglerGpuFrame(id, w, h, shown, System.nanoTime()); }
+    /** The producer's own time for the newest frame, or when it came. */
     private volatile long mMeglerWhen;
     public void meglerGpuFrame(int id, int w, int h, boolean shown, long when) {
         mMeglerWhen = when;

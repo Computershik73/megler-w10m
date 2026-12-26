@@ -96,7 +96,7 @@ public class SurfaceTexture {
                 mBackCanvas = null;
                 mBack = null;
             }
-            mLocked = false; mTimestamp = meglerStamp(); mMeglerWhen = 0;
+            mLocked = false; mTimestamp = meglerStamp(); mMeglerWhen = mTimestamp;
             mLock.notifyAll();
         }
         android.view.View v = meglerView;
@@ -171,16 +171,17 @@ public class SurfaceTexture {
      * showed black where a frame was cleared to nothing -- KMPlayer's subtitles' texture over the whole video (issue #77).
      */
     private long mMeglerGl;
-    private long mLatched = -1;
+    private long mLatched = -1, mLatchedWhen;
     private static native long meglerTexImage(long state, int tex, Bitmap frame);
     private static native void meglerTexGone(long state, boolean gl);
     public void updateTexImage() {
         if (mReleased) throw new IllegalStateException("updateTexImage on a released SurfaceTexture");
         Bitmap f;
-        long t;
-        synchronized (mLock) { f = mFront; t = mTimestamp; }
+        long t, when;
+        synchronized (mLock) { f = mFront; t = mTimestamp; when = mMeglerWhen; }
         if (mTex == 0 || f == null || t == mLatched) return;
         mLatched = t;
+        mLatchedWhen = when;
         mMeglerGl = meglerTexImage(mMeglerGl, mTex, f);
     }
     public void releaseTexImage() {}
@@ -209,8 +210,11 @@ public class SurfaceTexture {
         m[5] = -1f;
         m[13] = 1f;
     }
-    /** The producer's time for the frame (a decoder's pictures have the time they were released for, or their own: players tell them apart by it), or when it came. */
-    public long getTimestamp() { long when = mMeglerWhen; return when != 0 ? when : mTimestamp; }
+    /**
+     * The producer's time for the frame updateTexImage last took (a decoder's pictures have the time they were released for, or their own:
+     * players tell them apart by it), or when it came; without OpenGL ES, for a TextureView's, the newest frame's.
+     */
+    public long getTimestamp() { return mTex != 0 ? mLatchedWhen : mMeglerWhen; }
     public int getDataSpace() { return 0; }
     public boolean isSingleBuffered() { return false; }
     public void release() {

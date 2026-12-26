@@ -9004,12 +9004,46 @@ public class Main extends Activity {
     }
 
     /** The stream's samples from..to (in decode order) through a started decoder, the last with the end of the stream when `end`. */
+    /** "codec-forgotten": filled, left for longer than its thread waits, then taken from. */
+    private static boolean forgotten(Stream s, StringBuilder said) throws Exception {
+        android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+        codec.configure(s.format(true), null, null, 0);
+        codec.start();
+        int queued = 0;
+        for (int i; queued < s.samples.size() && (i = codec.dequeueInputBuffer(500000)) >= 0; queued++) {
+            byte[] data = s.samples.get(queued);
+            codec.getInputBuffer(i).put(data);
+            codec.queueInputBuffer(i, 0, data.length, s.times.get(queued), 0);
+        }
+        java.lang.reflect.Field decoder = android.media.MediaCodec.class.getDeclaredField("mDecoder");
+        decoder.setAccessible(true);
+        boolean there = decoder.get(codec) != null, gone = false;
+        for (long give = System.nanoTime() + 20000000000L; !gone && System.nanoTime() < give; Thread.sleep(100)) gone = decoder.get(codec) == null;
+        Decoded out = new Decoded();
+        while (queued < s.samples.size()) {
+            int i = codec.dequeueInputBuffer(10000);
+            if (i >= 0) {
+                byte[] data = s.samples.get(queued);
+                codec.getInputBuffer(i).put(data);
+                codec.queueInputBuffer(i, 0, data.length, s.times.get(queued), queued == s.samples.size() - 1 ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                queued++;
+            }
+            take(codec, out, false, false);
+        }
+        take(codec, out, false, true);
+        codec.release();
+        said.append("its thread there ").append(there).append(", gone ").append(gone).append("; then ").append(out);
+        return there && gone && out.inOrder(0, 24) && out.ended;
+    }
+
     /** "codec-at-its-time": seven pictures held, six of them released with a time ahead, then a flush before the last one's. */
     private static boolean atItsTime(Stream s, android.view.Surface surface, StringBuilder said) throws Exception {
         android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
         codec.configure(s.format(true), surface, null, 0);
         final java.util.List<long[]> seen = new java.util.ArrayList<>();
-        codec.setOnFrameRenderedListener((c, pts, at) -> { synchronized (seen) { seen.add(new long[] { pts, at }); } }, null);
+        android.os.HandlerThread tells = new android.os.HandlerThread("rendered");
+        tells.start();
+        codec.setOnFrameRenderedListener((c, pts, at) -> { synchronized (seen) { seen.add(new long[] { pts, at }); } }, new android.os.Handler(tells.getLooper()));
         codec.start();
         java.util.List<Integer> held = new java.util.ArrayList<>();
         java.util.List<Long> pts = new java.util.ArrayList<>();
@@ -9036,17 +9070,49 @@ public class Main extends Activity {
         Thread.sleep(700);
         codec.flush();
         Thread.sleep(500);
+        /* From the stream's second key frame on: one released for later, then another surface; the next one is on that. */
+        int before, after = 0;
+        synchronized (seen) { before = seen.size(); }
+        android.graphics.SurfaceTexture texture = new android.graphics.SurfaceTexture(false);
+        texture.setDefaultBufferSize(s.width, s.height);
+        android.view.Surface other = new android.view.Surface(texture);
+        int idr = -1, taken = 0;
+        for (int k = 0; k < s.times.size(); k++) if ((s.times.get(k) * 30 + 500000) / 1000000 == 12) idr = k;
+        for (long give = System.nanoTime() + 10000000000L; taken < 2 && System.nanoTime() < give;) {
+            int i = idr < s.samples.size() ? codec.dequeueInputBuffer(0) : -1;
+            if (i >= 0) {
+                byte[] data = s.samples.get(idr);
+                codec.getInputBuffer(i).put(data);
+                codec.queueInputBuffer(i, 0, data.length, s.times.get(idr++), 0);
+            }
+            i = codec.dequeueOutputBuffer(info, 10000);
+            if (i < 0) continue;
+            if (taken++ == 0) {
+                codec.releaseOutputBuffer(i, System.nanoTime() + 300000000L);
+                codec.setOutputSurface(other);
+                Thread.sleep(450);
+                synchronized (seen) { after = seen.size(); }
+            } else {
+                codec.releaseOutputBuffer(i, true);
+                Thread.sleep(50);
+            }
+        }
         codec.release();
-        int[] want = { 0, 1, 2, 3, 5 };
-        boolean good = took < 100;
-        said.append("six released in ").append(took).append(" ms; shown");
+        tells.quitSafely();
+        android.graphics.Bitmap there = (android.graphics.Bitmap) texture.getClass().getMethod("meglerFront").invoke(texture);
+        other.release();
+        texture.release();
+        int[] want = { 0, 1, 2, 3, 5, -1 };
+        boolean good = took < 100 && before == 5 && after == 5 && there != null;
+        said.append("six released in ").append(took).append(" ms; with another surface ").append(after - before).append(" of the old one's, a picture on it ").append(there != null)
+            .append("; shown");
         synchronized (seen) {
             good &= seen.size() == want.length;
             for (int k = 0; k < seen.size(); k++) {
                 long at = (seen.get(k)[1] - from) / 1000000;
                 int which = pts.indexOf(seen.get(k)[0]);
                 said.append(' ').append(which).append(" at ").append(at).append(" ms");
-                if (k < want.length) good &= which == want[k] && (k == 0 || at >= due[which] - 2);
+                if (k < want.length) good &= which == want[k] && (k == 0 || which < 0 || at >= due[which] - 2);
             }
         }
         return good;
@@ -9118,8 +9184,11 @@ public class Main extends Activity {
      * - "codec-texture-time": a picture's time in a SurfaceTexture an app reads itself is the one it was released with, or
      *   its own (Media3 and others tell the frames apart by it);
      * - "codec-at-its-time": pictures released with a time for a SurfaceView's surface: the call returns at once, each is
-     *   shown at its time and not before, of two that are due together the later one; and none after a flush (said by
-     *   "codec-at-its-time-done", from the thread that does it once the surface is there).
+     *   shown at its time and not before, of two that are due together the later one; and none after a flush, nor one that
+     *   waited as the codec was given another surface (said by "codec-at-its-time-done", from the thread that does it once
+     *   the surface is there);
+     * - "codec-forgotten": a codec with eight pictures not taken and samples waiting, left alone: its thread goes, so that it can
+     *   be collected, and comes back with the first picture released (said by "codec-forgotten-done").
      */
     private void mediaCodec() {
         step("codec-avc", () -> {
@@ -9585,6 +9654,20 @@ public class Main extends Activity {
                 @Override public void surfaceDestroyed(android.view.SurfaceHolder h) {}
             });
             parent.addView(view, new android.widget.LinearLayout.LayoutParams(s.width, s.height));
+            return true;
+        });
+        step("codec-forgotten", () -> {
+            final Stream s = Stream.read(getAssets(), "avc.mgau");
+            new Thread(() -> {
+                String said;
+                boolean good = false;
+                try {
+                    StringBuilder b = new StringBuilder();
+                    good = forgotten(s, b);
+                    said = b.toString();
+                } catch (Throwable t) { said = t.toString(); }
+                Log.i("DataTest", "codec-forgotten-done " + (good ? "ok" : "FAILED") + " " + said);
+            }).start();
             return true;
         });
         step("codec-mp3", () -> {

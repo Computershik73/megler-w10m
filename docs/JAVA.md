@@ -12511,8 +12511,9 @@ Android's codec does in a process of its own:
 
 - **A thread of the codec's own.** `queueInputBuffer` of a picture decoder
   returns at once; the sample is decoded on the codec's thread
-  ("MediaCodec_loop", `meglerDecodes`), which comes with the first sample and
-  goes when none came for five seconds. It was decoded where it was queued: on
+  ("MediaCodec_loop", `meglerDecodes`), which comes with a sample and goes
+  when it had nothing to do for five seconds, no sample or no room, so that a
+  codec its app has forgotten can be collected. It was decoded where it was queued: on
   an HP Elite x3 a 1080p picture at 60 a second held YouTube's player up for
   14.8 ms of each 16.7, eight of them in a row when the player filled its
   buffers, and pictures already decoded waited past their time meanwhile (11
@@ -12529,12 +12530,14 @@ Android's codec does in a process of its own:
   a SurfaceView's or a TextureView's surface is shown at that time, on a thread
   of its own ("MediaCodec_show", `meglerShows`), and of several that are due
   the newest, as Android's surface does it; a time that has passed, or is more
-  than a second away, is none. Players release up to 50 ms ahead, as their loop
+  than a second away, is none. A flush, a stop and another surface take back
+  those that wait. Players release up to 50 ms ahead, as their loop
   comes round: shown at once, two pictures met in one turn of the screen and
   the next had none. Whoever else reads a surface (an `ImageReader`, an app's
   own OpenGL ES) gets each picture as it is released, and
   `SurfaceTexture.getTimestamp` tells the time given with it, or the picture's
-  own, by which Media3's effects know their frames.
+  own, for the frame `updateTexImage` took last, by which Media3's effects know
+  their frames.
 - **A codec used again.** After `stop()` the codec is configured for its next
   stream and started, as Android's can be; it refused (`IllegalStateException`).
 
@@ -12724,8 +12727,11 @@ The tests:
   - "codec-at-its-time" (its result "codec-at-its-time-done", which the runner
     waits for): six pictures released with times ahead for a SurfaceView's
     surface: the calls return at once, each picture is shown at its time and
-    not before, of two that are due together the later one, and none after a
-    flush.
+    not before, of two that are due together the later one, none after a flush,
+    nor one that waited as the codec was given another surface;
+  - "codec-forgotten" ("codec-forgotten-done"): a codec left full for longer
+    than its thread waits: the thread goes, and comes back with the first
+    picture released; all 24 come out.
 - the shell's own decoders on a PC (`tools/build-tests.sh win`, as
   `mg_tests --codec-windows`: `core/tests/mg_codec_tests.c` over
   `player/CodecHost.cpp`, built into the test program with
