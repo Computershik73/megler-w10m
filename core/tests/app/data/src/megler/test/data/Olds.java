@@ -51,25 +51,26 @@ final class Olds {
         final int[] at = new int[2];
         of.getLocationOnScreen(at);
         final long down = SystemClock.uptimeMillis();
-        touch(MotionEvent.ACTION_DOWN, down, at[0] + x, at[1] + y);
-        move(bad, down, at[0] + x, at[1] + y, dx / Math.max(1, steps), dy / Math.max(1, steps), steps, rest, between, then);
+        touch(MotionEvent.ACTION_DOWN, down, down, at[0] + x, at[1] + y);
+        move(bad, down, down, at[0] + x, at[1] + y, dx / Math.max(1, steps), dy / Math.max(1, steps), steps, rest, between, then);
     }
-    private static void move(StringBuilder bad, long down, float x, float y, float dx, float dy, int left, int rest, Checks between, Checks then) throws ReflectiveOperationException {
+    /* (Its times are the finger's own, 16 ms from one move to the next, however late the machine comes to them: how fast it went is read from them.) */
+    private static void move(StringBuilder bad, long down, long when, float x, float y, float dx, float dy, int left, int rest, Checks between, Checks then) throws ReflectiveOperationException {
         if (left > 0) {
             later(bad, 16, () -> {
-                touch(MotionEvent.ACTION_MOVE, down, x + dx, y + dy);
-                move(bad, down, x + dx, y + dy, dx, dy, left - 1, rest, between, then);
+                touch(MotionEvent.ACTION_MOVE, down, when + 16, x + dx, y + dy);
+                move(bad, down, when + 16, x + dx, y + dy, dx, dy, left - 1, rest, between, then);
             });
             return;
         }
         if (between != null) between.run();
         later(bad, rest, () -> {
-            touch(MotionEvent.ACTION_UP, down, x, y);
+            touch(MotionEvent.ACTION_UP, down, when + rest, x, y);
             then.run();
         });
     }
-    private static void touch(int action, long down, float x, float y) throws ReflectiveOperationException {
-        Class.forName("megler.ViewRoot").getMethod("dispatchTouch", MotionEvent.class).invoke(null, MotionEvent.obtain(down, SystemClock.uptimeMillis(), action, x, y, 0));
+    private static void touch(int action, long down, long when, float x, float y) throws ReflectiveOperationException {
+        Class.forName("megler.ViewRoot").getMethod("dispatchTouch", MotionEvent.class).invoke(null, MotionEvent.obtain(down, when, action, x, y, 0));
     }
     private static Bitmap picture(View v) {
         final Bitmap b = Bitmap.createBitmap(v.getWidth(), v.getHeight(), Bitmap.Config.ARGB_8888);
