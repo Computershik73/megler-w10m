@@ -83,6 +83,13 @@ final class Presses {
         return r;
     }
 
+    /* Whether each circle there is goes already. */
+    private static String going(RippleDrawable r) throws Exception {
+        final List<Boolean> all = new ArrayList<>();
+        for (Object o : circles(r)) { final Field f = o.getClass().getDeclaredField("goes"); f.setAccessible(true); all.add(f.getBoolean(o)); }
+        return all.toString();
+    }
+
     static String drawn(Context c) {
         StringBuilder bad = new StringBuilder();
         try {
@@ -109,6 +116,23 @@ final class Presses {
             r.setState(new int[] { PRESSED });
             Seen.of(r);
             is(bad, "one that is not enabled", 0, circles(r).size());
+
+            /* A list takes its selector out of the pressed state and back as it puts it round the row, before anything is drawn. */
+            r = ripple(null, new ColorDrawable(white));
+            r.setState(new int[] { ENABLED, PRESSED });
+            r.setState(new int[0]);
+            r.setState(new int[] { ENABLED, PRESSED });
+            Seen.of(r);
+            is(bad, "pressed again before it is drawn, it stays", "[false]", going(r));
+            r.setState(new int[0]);
+            r.setState(new int[] { ENABLED, PRESSED });
+            Seen.of(r);
+            is(bad, "the next one stays, that one goes", "[true, false]", going(r));
+            r = ripple(null, new ColorDrawable(white));
+            r.setState(new int[] { ENABLED, PRESSED });
+            r.setState(new int[0]);
+            Seen.of(r);
+            is(bad, "pressed and let go of before it is drawn", "[true]", going(r));
 
             GradientDrawable round = new GradientDrawable();
             round.setColor(white);

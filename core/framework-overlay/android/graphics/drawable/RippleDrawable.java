@@ -218,15 +218,21 @@ public class RippleDrawable extends LayerDrawable {
         final int save = c.save();
         if (bounded) c.clipRect(b);
         content(c);
-        if (mBegins) {
-            mBegins = false;
-            if (mCircles == null) mCircles = new ArrayList<>();
-            if (mCircles.size() < MOST) mCircles.add(new Circle(mTouched ? mX : mHotspot.exactCenterX(), mTouched ? mY : mHotspot.exactCenterY()));
-            mTouched = false;
-        }
+        /* (An end is that of the circles there are, whatever came after it: a list that puts its selector round the row that is pressed takes it out of
+           the pressed state and back before anything is drawn, and the new circle went as if the finger were up. One that began and ended since goes too.) */
         if (mEnds) {
             mEnds = false;
             if (mCircles != null) for (Circle o : new ArrayList<>(mCircles)) o.go();
+        }
+        if (mBegins) {
+            mBegins = false;
+            if (mCircles == null) mCircles = new ArrayList<>();
+            if (mCircles.size() < MOST) {
+                final Circle o = new Circle(mTouched ? mX : mHotspot.exactCenterX(), mTouched ? mY : mHotspot.exactCenterY());
+                mCircles.add(o);
+                if (!mActive) o.go();
+            }
+            mTouched = false;
         }
         if (mShade > 0 || mCircles != null && !mCircles.isEmpty()) {
             final Drawable mask = mask();
