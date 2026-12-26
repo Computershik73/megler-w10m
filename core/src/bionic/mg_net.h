@@ -12,6 +12,9 @@
 extern "C" {
 #endif
 
+/* What went over the app's sockets since the process started: bytes and calls received, bytes and calls sent (mg_net.c). */
+void mg_net_traffic(i64 out[4]);
+
 #define G_AF_UNSPEC 0
 #define G_AF_UNIX 1
 #define G_AF_INET 2

@@ -29,6 +29,7 @@
 
 #include "../artvm/mg_artvm.h"
 #include "../bionic/mg_bionic.h"
+#include "../bionic/mg_net.h"
 #include "../bionic/mg_fd.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../host/mg_host.h"
@@ -459,6 +460,16 @@ static void list_one(const mg_zip_entry *e, void *user)
     l->names[l->n] = (char *)mg_alloc(len + 1);
     memcpy(l->names[l->n], rest, len);
     l->names[l->n++][len] = 0;
+}
+
+/* megler.Native.traffic: what went over the app's sockets since its process started (mg_net_traffic), for android.net.TrafficStats. */
+N(Native_traffic)
+{
+    i64 count[4];
+    mg_jobj *a = mg_dvm_new_array("[J", 4);
+    mg_net_traffic(count);
+    if (a) memcpy(a->u.arr.data, count, sizeof(count));
+    c->ret.l = a;
 }
 
 /* megler.Native.dnsServers: the phone's name servers (mg_net_dns_servers), for LinkProperties.getDnsServers. */
@@ -2937,6 +2948,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "accentColor", NULL, Native_accentColor },
     { "megler/Native", "paletteTone", NULL, Native_paletteTone },
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
+    { "megler/Native", "traffic", NULL, Native_traffic },
     { "megler/Vibration", "nativeVibrate", "(I)I", Vibration_nativeVibrate },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
     { "megler/Native", "exit", NULL, Native_exit },

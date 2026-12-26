@@ -133,6 +133,8 @@
     public static native String[] gmsSplitPaths();
     /** The phone's name servers now, as text, the network's in use first (core: mg_net_dns_servers): android.net.LinkProperties.getDnsServers. */
     public static native String[] dnsServers();
+    /** What went over the app's sockets since its process started: bytes and calls received, bytes and calls sent (android.net.TrafficStats). */
+    public static native long[] traffic();
     /**
      * The phone's bars the app's top window wants hidden -- 1 the status bar, 2 the navigation bar -- and 4 when its status
      * bar is light, so that the bar's icons are to be dark (megler.h, megler_system_bars_host). megler.ViewRoot says it at its
