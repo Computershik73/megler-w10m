@@ -4288,6 +4288,7 @@ static MG_HOSTCB void hot_main(void *arg)
         now = mg_time_monotonic_ns();
         if (!started && mg_cpu_marked(MG_CPU_FIRST_FRAME)) {
             started = true;
+            if (mg_flag("probe-pages")) mg_host_pages_said("at the app's first frame");
             mg_info("hot: the app's first frame has come: what its main thread did until then%s", said_at ? " (since the lines before)" : "");
             mg_artvm_hot_say();
             mg_artvm_stubs_say();

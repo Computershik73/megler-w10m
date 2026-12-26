@@ -9665,6 +9665,106 @@ static const char *map_label(DWORD type, void *base, u64 size, bool guarded, boo
     return guarded ? "thread stacks" : combined ? k_combined : "others";
 }
 
+/*
+ * Whose the pages in use are (mg_host.h, the flag probe-pages): every page of the address space that is in the working set, by the file it is a view of, or by who
+ * has the memory (map_label). Each was brought in by a fault of its own at least.
+ */
+typedef struct page_owner {
+    char name[64];
+    u32 pages, of, allocations;        /* in use, committed, and in how many allocations */
+} page_owner;
+
+static void page_owner_name(char *out, size_t size, const MEMORY_BASIC_INFORMATION *first, u64 whole)
+{
+    struct { USHORT length, most; PWSTR text; WCHAR room[520]; } named;
+    memset(&named, 0, sizeof(named));
+    if ((first->Type == MEM_MAPPED || first->Type == MEM_IMAGE) && g_query_vm &&
+        g_query_vm(GetCurrentProcess(), first->AllocationBase, 2 /* MemoryMappedFilenameInformation */, &named, sizeof(named), NULL) >= 0 && named.text && named.length) {
+        const WCHAR *end = named.text + named.length / 2, *at = end;
+        size_t n = 0;
+        while (at > named.text && at[-1] != L'\\') at--;
+        for (; at < end && n + 1 < size; at++) out[n++] = *at < 128 ? (char)*at : '?';
+        out[n] = 0;
+        return;
+    }
+    snprintf(out, size, "%s", map_label(first->Type, first->AllocationBase, whole, (first->Protect & PAGE_GUARD) != 0, false));
+}
+
+void mg_host_pages_said(const char *when)
+{
+    enum { MOST = 400 };
+    page_owner *o = (page_owner *)calloc(MOST, sizeof(*o)), *own = NULL;
+    MEMORY_BASIC_INFORMATION info;
+    SYSTEM_INFO si;
+    mg_addr at, end;
+    void *base = NULL;
+    u32 all = 0, committed = 0;
+    int n = 0, i, k;
+    char line[1000];
+    size_t used = 0;
+    const u64 began = mg_time_monotonic_ns();
+    if (!o) return;
+    mg_mem_touched_from(&si, &si);     /* (it looks the system's call up) */
+    if (!g_query_vm) {
+        free(o);
+        return;
+    }
+    GetNativeSystemInfo(&si);
+    at = (mg_addr)si.lpMinimumApplicationAddress;
+    end = (mg_addr)si.lpMaximumApplicationAddress;
+    while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
+        const mg_addr next = (mg_addr)info.BaseAddress + (mg_addr)info.RegionSize;
+        if (info.State == MEM_COMMIT) {
+            struct { PVOID address; ULONG_PTR flags; } e[256];
+            mg_addr a;
+            if (info.AllocationBase != base || !own) {
+                char name[64];
+                base = info.AllocationBase;
+                page_owner_name(name, sizeof(name), &info, info.RegionSize);
+                for (i = 0; i < n && strcmp(o[i].name, name); i++) {}
+                if (i == n && n < MOST) memcpy(o[n++].name, name, sizeof(name));
+                own = i < MOST ? &o[i] : &o[MOST - 1];
+                own->allocations++;
+            }
+            for (a = (mg_addr)info.BaseAddress; a < next;) {
+                size_t m = (size_t)((next - a) / 4096), j;
+                if (m > MG_COUNT(e)) m = MG_COUNT(e);
+                for (j = 0; j < m; j++) e[j].address = (PVOID)(a + j * 4096);
+                if (g_query_vm(GetCurrentProcess(), NULL, 4, e, m * sizeof(e[0]), NULL) >= 0)
+                    for (j = 0; j < m; j++) own->pages += (u32)(e[j].flags & 1);
+                own->of += (u32)m;
+                a += m * 4096;
+            }
+        }
+        at = next;
+    }
+    for (i = 0; i < n; i++) {
+        all += o[i].pages;
+        committed += o[i].of;
+    }
+    mg_info("pages: %s %u are in use of %u committed, whose (in use, of how many there, allocations; counted in %u ms):", when, (unsigned)all, (unsigned)committed,
+            (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
+    for (k = 0; k < 40; k++) {
+        page_owner *most = NULL;
+        char item[140];
+        size_t len;
+        for (i = 0; i < n; i++)
+            if (o[i].pages && (!most || o[i].pages > most->pages)) most = &o[i];
+        if (!most) break;
+        len = (size_t)snprintf(item, sizeof(item), "%s%s %u of %u in %u", used ? "; " : "", most->name, (unsigned)most->pages, (unsigned)most->of, (unsigned)most->allocations);
+        most->pages = 0;
+        if (used + len >= 900) {
+            mg_info("pages:   %s", line);
+            used = 0;
+            len = (size_t)snprintf(item, sizeof(item), "%s", item + 2);
+        }
+        memcpy(line + used, item, len + 1);
+        used += len;
+    }
+    if (used) mg_info("pages:   %s", line);
+    free(o);
+}
+
 void mg_host_address_map(const char *why, bool always)
 {
     MEMORY_BASIC_INFORMATION info;
