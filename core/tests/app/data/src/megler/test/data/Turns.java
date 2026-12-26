@@ -139,7 +139,8 @@ final class Turns {
             list.smoothScrollToPosition(12);
             new Handler(Looper.getMainLooper()).postDelayed(() -> {
                 /* (A row just gone above may still be there, its bottom at the list's top, as on Android.) */
-                is(bad, "a row two screens on: seen whole, at the bottom", "100", String.valueOf(list.getChildAt(12 - list.getFirstVisiblePosition()).getBottom()));
+                /* (And a little of the next one, a fading edge's length.) */
+                is(bad, "a row two screens on: seen whole, at the bottom", "88", String.valueOf(list.getChildAt(12 - list.getFirstVisiblePosition()).getBottom()));
                 final Integer between = been.higher(0);
                 is(bad, "by way of others", "true", between != null && between < 7 ? "true" : String.valueOf(been));
                 been.clear();
@@ -149,7 +150,7 @@ final class Turns {
                     is(bad, "not by way of all", "true", String.valueOf(been.size() > 3 && been.size() < 60));
                     list.smoothScrollToPosition(170, 152);
                     new Handler(Looper.getMainLooper()).postDelayed(() -> {
-                        is(bad, "no further than another stays in sight", "0", String.valueOf(list.getChildAt(152 - list.getFirstVisiblePosition()).getTop()));
+                        is(bad, "no further than another stays in sight", "12", String.valueOf(list.getChildAt(152 - list.getFirstVisiblePosition()).getTop()));
                         is(bad, "the children's turns heard", "start end ", heard);
                         is(bad, "to the end of the last", "true", String.valueOf(at[1] - at[0] >= 390));
                         d.dismiss();

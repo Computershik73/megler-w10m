@@ -44,6 +44,7 @@ import android.view.accessibility.AccessibilityNodeInfo;
 import android.widget.PopupWindow.OnDismissListener;
 
 import com.android.internal.R;
+import com.android.internal.view.menu.ShowableListMenu;
 
 /**
  * A view that displays one child at a time and lets the user pick among them.
@@ -86,6 +87,9 @@ public class Spinner extends AbsSpinner implements OnClickListener {
 
     /** Context used to inflate the popup window or dialog. */
     private final Context mPopupContext;
+
+    /** Forwarding listener used to implement drag-to-open. */
+    private ForwardingListener mForwardingListener;
 
     /** Temporary holder for setAdapter() calls from the super constructor. */
     private SpinnerAdapter mTempAdapter;
@@ -276,6 +280,20 @@ public class Spinner extends AbsSpinner implements OnClickListener {
                 pa.recycle();
 
                 mPopup = popup;
+                mForwardingListener = new ForwardingListener(this) {
+                    @Override
+                    public ShowableListMenu getPopup() {
+                        return popup;
+                    }
+
+                    @Override
+                    public boolean onForwardingStarted() {
+                        if (!mPopup.isShowing()) {
+                            mPopup.show(getTextDirection(), getTextAlignment());
+                        }
+                        return true;
+                    }
+                };
                 break;
             }
         }
@@ -569,6 +587,10 @@ public class Spinner extends AbsSpinner implements OnClickListener {
 
     @Override
     public boolean onTouchEvent(MotionEvent event) {
+        if (mForwardingListener != null && mForwardingListener.onTouch(this, event)) {
+            return true;
+        }
+
         return super.onTouchEvent(event);
     }
 

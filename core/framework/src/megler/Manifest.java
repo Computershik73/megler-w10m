@@ -39,6 +39,8 @@ public final class Manifest {
     }
     public static String packageName, applicationClass, versionName, appComponentFactory, appTaskAffinity;
     public static int versionCode, minSdk = 21, targetSdk = 34, appTheme, appLabel, appIcon, appFlags;
+    /** android:supportsRtl, false where it does not say: without it an app has no layout from the right to the left. */
+    public static boolean supportsRtl;
     public static boolean debuggable, largeHeap, hardwareAccelerated = true, extractNativeLibs = true, isGame;
     /** android:enableOnBackInvokedCallback of <application> (megler.BackDispatcher); an activity's own is Component.backCallbacks. */
     public static boolean backCallbacks;
@@ -158,6 +160,7 @@ public final class Manifest {
                     appIcon = p.getAttributeResourceValue(NS, "icon", 0);
                     debuggable = p.getAttributeBooleanValue(NS, "debuggable", false);
                     largeHeap = p.getAttributeBooleanValue(NS, "largeHeap", false);
+                    supportsRtl = p.getAttributeBooleanValue(NS, "supportsRtl", false);
                     isGame = p.getAttributeBooleanValue(NS, "isGame", false);
                     appCategory = p.getAttributeIntValue(NS, "appCategory", -1);
                     extractNativeLibs = p.getAttributeBooleanValue(NS, "extractNativeLibs", true);

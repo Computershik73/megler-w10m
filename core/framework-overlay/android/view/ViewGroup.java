@@ -174,7 +174,13 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
 
     private View[] mChildren = new View[12];
     private int mChildrenCount;
-    private boolean mClipChildren = true, mClipToPadding = true, mDisallowIntercept, mAddStatesFromChildren, mMotionSplit = true, mChildrenDrawingOrder;
+    private static final int FLAG_CLIP_CHILDREN = 1, FLAG_CLIP_TO_PADDING = 2, FLAG_PADDING_NOT_NULL = 0x20;
+    /* What a group is set to, where Android's keep it: the platform's own groups and old apps' read and write it. */
+    protected int mGroupFlags = FLAG_CLIP_CHILDREN | FLAG_CLIP_TO_PADDING;
+    private boolean groupFlag(int flag) { return (mGroupFlags & flag) != 0; }
+    private void groupFlag(int flag, boolean on) { if (on) mGroupFlags |= flag; else mGroupFlags &= ~flag; }
+    @Override void meglerPaddingSet() { groupFlag(FLAG_PADDING_NOT_NULL, (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0); }
+    private boolean mAddStatesFromChildren, mMotionSplit = true;
     private int mDescendantFocusability = FOCUS_BEFORE_DESCENDANTS;
     private View mFocused;
     /* The child the focus goes to first (or that has it in it): setFocusedByDefault. And the one that had it last in this group for
@@ -196,10 +202,11 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public ViewGroup(Context c, AttributeSet a, int defStyleAttr, int defStyleRes) {
         super(c, a, defStyleAttr, defStyleRes);
         init();
+        meglerPaddingSet();
         if (a == null && defStyleAttr == 0 && defStyleRes == 0) return;
         TypedArray t = c.obtainStyledAttributes(a, megler.S.ViewGroup, defStyleAttr, defStyleRes);
-        mClipChildren = t.getBoolean(megler.S.ViewGroup_clipChildren, true);
-        mClipToPadding = t.getBoolean(megler.S.ViewGroup_clipToPadding, true);
+        groupFlag(FLAG_CLIP_CHILDREN, t.getBoolean(megler.S.ViewGroup_clipChildren, true));
+        groupFlag(FLAG_CLIP_TO_PADDING, t.getBoolean(megler.S.ViewGroup_clipToPadding, true));
         int df = t.getInt(megler.S.ViewGroup_descendantFocusability, 0);
         mDescendantFocusability = df == 1 ? FOCUS_AFTER_DESCENDANTS : df == 2 ? FOCUS_BLOCK_DESCENDANTS : FOCUS_BEFORE_DESCENDANTS;
         mAddStatesFromChildren = t.getBoolean(megler.S.ViewGroup_addStatesFromChildren, false);
@@ -267,6 +274,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         } finally {
             if (root != null) root.meglerFocusMoves(false);
         }
+        if (child.isLayoutDirectionInherited()) child.resetRtlProperties();     /* (it had them of another parent, or for want of one: resolved anew as it is measured) */
         onViewAdded(child);
         if (mOnHierarchy != null) mOnHierarchy.onChildViewAdded(this, child);
         if (child.hasDefaultFocus()) setDefaultFocus(child);
@@ -290,6 +298,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
            back after a layout hears it is shown, whatever it missed while it was out (see the top of the file) */
         dispatchVisibilityAggregated(isAttachedToWindow() && getWindowVisibility() == VISIBLE && isShown());
     }
+    @Override public void dispatchStartTemporaryDetach() { super.dispatchStartTemporaryDetach(); for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchStartTemporaryDetach(); }
+    @Override public void dispatchFinishTemporaryDetach() { super.dispatchFinishTemporaryDetach(); for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchFinishTemporaryDetach(); }
     protected void detachViewFromParent(View child) { int i = indexOfChild(child); if (i >= 0) detachViewFromParent(i); }
     protected void detachViewFromParent(int index) { View c = mChildren[index]; removeFromArray(index); if (c != null) c.mParent = null; }
     protected void detachViewsFromParent(int start, int count) { for (int i = start + count - 1; i >= start; i--) detachViewFromParent(i); }
@@ -477,8 +487,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void setAlwaysDrawnWithCacheEnabled(boolean e) {}
     public void setAnimationCacheEnabled(boolean e) {}
     public void setChildrenDrawingCacheEnabled(boolean e) {}
-    protected void setChildrenDrawingOrderEnabled(boolean e) { mChildrenDrawingOrder = e; }
-    protected boolean isChildrenDrawingOrderEnabled() { return mChildrenDrawingOrder; }
+    protected void setChildrenDrawingOrderEnabled(boolean e) { groupFlag(FLAG_USE_CHILD_DRAWING_ORDER, e); }
+    protected boolean isChildrenDrawingOrderEnabled() { return groupFlag(FLAG_USE_CHILD_DRAWING_ORDER); }
     protected int getChildDrawingOrder(int count, int i) { return i; }
     public final int getChildDrawingOrder(int i) { return getChildDrawingOrder(mChildrenCount, i); }
     public void setMotionEventSplittingEnabled(boolean s) { mMotionSplit = s; }
@@ -504,15 +514,69 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         return meglerBlocksFocusHere() && !(isKeyboardNavigationCluster() && (hasFocus() || findKeyboardNavigationCluster() != this));
     }
     public boolean shouldDelayChildPressedState() { return true; }
+
+    // ---- the directions, on their way down to the children that have theirs from here
+    @Override public boolean resolveRtlPropertiesIfNeeded() {
+        if (!super.resolveRtlPropertiesIfNeeded()) return false;
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited()) mChildren[i].resolveRtlPropertiesIfNeeded();
+        return true;
+    }
+    @Override public boolean resolveLayoutDirection() {
+        if (!super.resolveLayoutDirection()) return false;
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited()) mChildren[i].resolveLayoutDirection();
+        return true;
+    }
+    @Override public boolean resolveTextDirection() {
+        if (!super.resolveTextDirection()) return false;
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isTextDirectionInherited()) mChildren[i].resolveTextDirection();
+        return true;
+    }
+    @Override public boolean resolveTextAlignment() {
+        if (!super.resolveTextAlignment()) return false;
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isTextAlignmentInherited()) mChildren[i].resolveTextAlignment();
+        return true;
+    }
+    @Override public void resolvePadding() {
+        super.resolvePadding();
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited() && !mChildren[i].isPaddingResolved()) mChildren[i].resolvePadding();
+    }
+    @Override protected void resolveDrawables() {
+        super.resolveDrawables();
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited() && !mChildren[i].areDrawablesResolved()) mChildren[i].resolveDrawables();
+    }
+    @Override public void resolveLayoutParams() {
+        super.resolveLayoutParams();
+        for (int i = 0; i < mChildrenCount; i++) mChildren[i].resolveLayoutParams();
+    }
+    @Override public void resetResolvedLayoutDirection() {
+        super.resetResolvedLayoutDirection();
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited()) mChildren[i].resetResolvedLayoutDirection();
+    }
+    @Override public void resetResolvedTextDirection() {
+        super.resetResolvedTextDirection();
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isTextDirectionInherited()) mChildren[i].resetResolvedTextDirection();
+    }
+    @Override public void resetResolvedTextAlignment() {
+        super.resetResolvedTextAlignment();
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isTextAlignmentInherited()) mChildren[i].resetResolvedTextAlignment();
+    }
+    @Override void resetResolvedPadding() {
+        super.resetResolvedPadding();
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited()) mChildren[i].resetResolvedPadding();
+    }
+    @Override protected void resetResolvedDrawables() {
+        super.resetResolvedDrawables();
+        for (int i = 0; i < mChildrenCount; i++) if (mChildren[i].isLayoutDirectionInherited()) mChildren[i].resetResolvedDrawables();
+    }
+
     public void setTransitionGroup(boolean g) {}
     public boolean isTransitionGroup() { return false; }
     /* What a group makes of a child as it draws it, its place and strength changed (Gallery, and the coverflows made of it). */
-    private boolean mStaticTransformations;
     private android.view.animation.Transformation mStaticTransformation;
-    protected void setStaticTransformationsEnabled(boolean e) { mStaticTransformations = e; }
+    protected void setStaticTransformationsEnabled(boolean e) { groupFlag(FLAG_SUPPORT_STATIC_TRANSFORMATIONS, e); }
     protected boolean getChildStaticTransformation(View child, android.view.animation.Transformation t) { return false; }
     android.view.animation.Transformation meglerStaticTransformation(View child) {
-        if (!mStaticTransformations) return null;
+        if (!groupFlag(FLAG_SUPPORT_STATIC_TRANSFORMATIONS)) return null;
         if (mStaticTransformation == null) mStaticTransformation = new android.view.animation.Transformation();
         mStaticTransformation.clear();
         return getChildStaticTransformation(child, mStaticTransformation) ? mStaticTransformation : null;
@@ -603,6 +667,8 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchWindowInsetsAnimationEnd(animation);
     }
     protected void onChildVisibilityChanged(View child, int old, int now) {}
+    /** Its children so much further down, as a list scrolls. */
+    public void offsetChildrenTopAndBottom(int offset) { for (int i = 0, n = getChildCount(); i < n; i++) getChildAt(i).offsetTopAndBottom(offset); }
     /* (To what is in it and cannot be pressed itself, or has the group's state for its own: a row's ripple begins at the finger.) */
     @Override public void dispatchDrawableHotspotChanged(float x, float y) {
         for (int i = 0; i < mChildrenCount; i++) {
@@ -678,7 +744,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             break;
         default:
             if (childDimension >= 0) { rs = childDimension; rm = MeasureSpec.EXACTLY; }
-            else { rs = 0; rm = MeasureSpec.UNSPECIFIED; }
+            else { rs = View.sUseZeroUnspecifiedMeasureSpec ? 0 : size; rm = MeasureSpec.UNSPECIFIED; }
         }
         return MeasureSpec.makeMeasureSpec(rs, rm);
     }
@@ -761,7 +827,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         try { return parent.startActionModeForChild(original, cb, type); }
         catch (AbstractMethodError old) { return parent.startActionModeForChild(original, cb); }
     }
-    public void requestDisallowInterceptTouchEvent(boolean d) { mDisallowIntercept = d; if (mParent != null) mParent.requestDisallowInterceptTouchEvent(d); }
+    public void requestDisallowInterceptTouchEvent(boolean d) { groupFlag(FLAG_DISALLOW_INTERCEPT, d); if (mParent != null) mParent.requestDisallowInterceptTouchEvent(d); }
     public boolean requestChildRectangleOnScreen(View child, Rect r, boolean immediate) { return false; }
     public boolean requestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { return false; }
     public void childHasTransientStateChanged(View child, boolean has) {
@@ -773,8 +839,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     @Override public boolean hasTransientState() { return mTransientChildren > 0 || super.hasTransientState(); }
     public ViewParent getParentForAccessibility() { return getParent(); }
     public void notifySubtreeAccessibilityStateChanged(View child, View source, int type) {}
-    public boolean isTextDirectionResolved() { return true; }
-    public boolean isTextAlignmentResolved() { return true; }
     public boolean onStartNestedScroll(View child, View target, int axes) { return false; }
     /* What a child tells of its scrolling goes on up the tree, to the parent that takes part in this group's own. */
     private int mNestedAxes;
@@ -795,7 +859,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         return false;
     }
     public CharSequence getAccessibilityClassName() { return ViewGroup.class.getName(); }
-    public void setClipChildren(boolean c) { mClipChildren = c; invalidate(true); }
+    public void setClipChildren(boolean c) { groupFlag(FLAG_CLIP_CHILDREN, c); invalidate(true); }
     /*
      * A descendant's drawing changed though it invalidated nothing: Compose's graphics layers change their properties -- an
      * alpha, a translation, a scale -- and tell the view's parent so (RenderNodeLayer.triggerRepaint). A layer drawn as a
@@ -812,9 +876,9 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         // (And on up, as Android's: a parent above with one of its own -- Compose's AndroidViewHolder -- is told; View.meglerDirty.)
         View.meglerTellParents(this, v);
     }
-    public boolean getClipChildren() { return mClipChildren; }
-    public void setClipToPadding(boolean c) { mClipToPadding = c; invalidate(true); }
-    public boolean getClipToPadding() { return mClipToPadding; }
+    public boolean getClipChildren() { return groupFlag(FLAG_CLIP_CHILDREN); }
+    public void setClipToPadding(boolean c) { groupFlag(FLAG_CLIP_TO_PADDING, c); invalidate(true); }
+    public boolean getClipToPadding() { return groupFlag(FLAG_CLIP_TO_PADDING); }
     public int getDescendantFocusability() { return mDescendantFocusability; }
     public void setDescendantFocusability(int f) {
         if (f != FOCUS_BEFORE_DESCENDANTS && f != FOCUS_AFTER_DESCENDANTS && f != FOCUS_BLOCK_DESCENDANTS)
@@ -977,7 +1041,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         return who == FOCUS_AFTER_DESCENDANTS && !hasFocusableChild(false) && super.requestFocus(FOCUS_DOWN, null);
     }
     @SuppressWarnings("unchecked")
-    @Override protected <T extends View> T findViewByPredicateTraversal(java.util.function.Predicate p, View skip) {
+    @Override protected <T extends View> T findViewByPredicateTraversal(java.util.function.Predicate<View> p, View skip) {
         if (p.test(this)) return (T) this;
         for (int i = 0; i < mChildrenCount; i++) {
             View c = mChildren[i];
@@ -994,11 +1058,11 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         int save = c.save();
         // (Where there is a padding, as Android's: a group without one lets what its children draw outside it be seen, their shadows
         // among it, as far as its own parent does.)
-        if (mClipToPadding && (mPaddingLeft | mPaddingTop | mPaddingRight | mPaddingBottom) != 0)
+        if ((mGroupFlags & CLIP_TO_PADDING_MASK) == CLIP_TO_PADDING_MASK)
             c.clipRect(mScrollX + mPaddingLeft, mScrollY + mPaddingTop, mScrollX + getWidth() - mPaddingRight, mScrollY + getHeight() - mPaddingBottom);
         int n = mChildrenCount;
         View[] kids = mChildren.clone();
-        boolean order = mChildrenDrawingOrder;
+        boolean order = groupFlag(FLAG_USE_CHILD_DRAWING_ORDER);
         // Children with a higher Z are drawn later, those of one height in their order; and those above 0 have shadows, as Android's
         // renderer draws them (HWUI, between enableZ and disableZ): the shadow of a child just before it, and with it those of
         // the children after it that stand less than 0.1 higher than the one before, so that no card's shadow lies on its neighbour.
@@ -1210,14 +1274,14 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     }
     @Override public boolean dispatchTouchEvent(MotionEvent e) {
         int am = e.getActionMasked();
-        if (am == MotionEvent.ACTION_DOWN) { cancelAllTargets(e); mDisallowIntercept = false; mInterceptedAll = false; }
+        if (am == MotionEvent.ACTION_DOWN) { cancelAllTargets(e); groupFlag(FLAG_DISALLOW_INTERCEPT, false); mInterceptedAll = false; }
         if (mInterceptedAll) {
             boolean h = super.dispatchTouchEvent(e);
             if (am == MotionEvent.ACTION_UP || am == MotionEvent.ACTION_CANCEL) mInterceptedAll = false;
             return h;
         }
         boolean intercept = false;
-        if (am == MotionEvent.ACTION_DOWN || mTouchTargetBits != 0) intercept = !mDisallowIntercept && onInterceptTouchEvent(e);
+        if (am == MotionEvent.ACTION_DOWN || mTouchTargetBits != 0) intercept = !groupFlag(FLAG_DISALLOW_INTERCEPT) && onInterceptTouchEvent(e);
         else intercept = true;   /* nothing below took the stream: this group handles it */
         if (intercept) {
             cancelAllTargets(e);
@@ -1367,7 +1431,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected static final int FLAG_DISALLOW_INTERCEPT = 524288;
     public static int LAYOUT_MODE_DEFAULT;
     protected java.util.ArrayList mDisappearingChildren;
-    protected int mGroupFlags;
     protected android.view.ViewGroup.OnHierarchyChangeListener mOnHierarchyChangeListener;
     protected int mPersistentDrawingCache = PERSISTENT_SCROLLING_CACHE;
     public void addChildrenForAccessibility(java.util.ArrayList p0) {}
@@ -1383,7 +1446,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected void destroyHardwareResources() {}
     public boolean dispatchActivityResult(java.lang.String p0, int p1, int p2, android.content.Intent p3) { return false; }
     public void dispatchCreateViewTranslationRequest(java.util.Map p0, int[] p1, android.view.translation.TranslationCapability p2, java.util.List p3) {}
-    public void dispatchDisplayHint(int p0) {}
+    public void dispatchDisplayHint(int hint) { super.dispatchDisplayHint(hint); for (int i = 0; i < mChildrenCount; i++) mChildren[i].dispatchDisplayHint(hint); }
     protected boolean dispatchGenericFocusedEvent(android.view.MotionEvent p0) { return false; }
     protected boolean dispatchGenericPointerEvent(android.view.MotionEvent p0) { return false; }
     protected void dispatchGetDisplayList() {}
@@ -1408,7 +1471,6 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public int getTransientViewCount() { return 0; }
     public int getTransientViewIndex(int p0) { return 0; }
     protected boolean hasHoveredChild() { return false; }
-    protected void internalSetPadding(int p0, int p1, int p2, int p3) {}
     public boolean isAlwaysDrawnWithCacheEnabled() { return false; }
     public boolean isAnimationCacheEnabled() { return false; }
     protected boolean isChildrenDrawnWithCacheEnabled() { return (megler.Fill.get(meglerFill, "ChildrenDrawnWithCacheEnabled") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ChildrenDrawnWithCacheEnabled") : false); }
@@ -1422,18 +1484,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void propagateRequestedFrameRate(float p0, boolean p1) {}
     public void removeTransientView(android.view.View p0) {}
     public void requestTransitionStart(android.animation.LayoutTransition p0) {}
-    protected void resetResolvedDrawables() {}
-    public void resetResolvedLayoutDirection() {}
-    public void resetResolvedPadding() {}
-    public void resetResolvedTextAlignment() {}
-    public void resetResolvedTextDirection() {}
     public void resetSubtreeAutofillIds() {}
-    protected void resolveDrawables() {}
-    public boolean resolveLayoutDirection() { return false; }
-    public void resolveLayoutParams() {}
-    public void resolvePadding() {}
-    public boolean resolveTextAlignment() { return false; }
-    public boolean resolveTextDirection() { return false; }
     protected void setChildrenDrawnWithCacheEnabled(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "ChildrenDrawnWithCacheEnabled", Boolean.valueOf(p0)); }
     public void setRequestedFrameRate(float p0) {}
     public void subtractObscuredTouchableRegion(android.graphics.Region p0, android.view.View p1) {}

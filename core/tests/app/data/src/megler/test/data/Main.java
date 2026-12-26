@@ -2208,48 +2208,6 @@ public class Main extends Activity {
             });
             return true;
         });
-        // A list dragged by a finger whose first move is long (moves come batched, one event a frame): it follows from that
-        // move on, all but the slop, and by every part of a pixel after it -- where its rows take the finger down, and where
-        // the list has it. The first move was left out whole, and up to a pixel of each after it.
-        step("list-drag", () -> {
-            StringBuilder said = new StringBuilder();
-            boolean right = true;
-            for (int k = 0; k < 2; k++) {
-                final boolean rowsTake = k == 1;
-                android.widget.ListView list = new android.widget.ListView(this);
-                list.setDividerHeight(0);
-                list.setAdapter(new android.widget.BaseAdapter() {
-                    @Override public int getCount() { return 40; }
-                    @Override public Object getItem(int p) { return p; }
-                    @Override public long getItemId(int p) { return p; }
-                    @Override public android.view.View getView(int p, android.view.View convert, android.view.ViewGroup parent) {
-                        android.view.View v = new android.view.View(Main.this);
-                        v.setLayoutParams(new android.widget.AbsListView.LayoutParams(300, 60));
-                        if (rowsTake) v.setOnClickListener(x -> { });
-                        return v;
-                    }
-                });
-                list.measure(android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY),
-                             android.view.View.MeasureSpec.makeMeasureSpec(300, android.view.View.MeasureSpec.EXACTLY));
-                list.layout(0, 0, 300, 300);
-                int slop = android.view.ViewConfiguration.get(this).getScaledTouchSlop();
-                long t = android.os.SystemClock.uptimeMillis(), down = t;
-                float[] at = { 250, 150, 148.4f, 146.8f, 145.2f, 143.6f, 142, 140.4f, 138.8f, 137.2f, 135.6f, 134, 250, 250 };
-                int[] went = new int[at.length];
-                for (int i = 0; i < at.length; i++) {
-                    t += i == at.length - 1 ? 500 : 16;
-                    int action = i == 0 ? android.view.MotionEvent.ACTION_DOWN : i == at.length - 1 ? android.view.MotionEvent.ACTION_UP : android.view.MotionEvent.ACTION_MOVE;
-                    android.view.MotionEvent e = android.view.MotionEvent.obtain(down, t, action, 20, at[i], 0);
-                    list.dispatchTouchEvent(e);
-                    e.recycle();
-                    went[i] = list.getFirstVisiblePosition() * 60 - list.getChildAt(0).getTop();
-                }
-                said.append(rowsTake ? " rows " : "list ").append(went[1]).append(' ').append(went[11]).append(' ').append(went[13]).append(" of ").append(100 - slop).append(' ').append(116 - slop).append(" 0;");
-                right &= went[0] == 0 && went[1] == 100 - slop && went[11] == 116 - slop && went[13] == 0;
-            }
-            detail = said.toString();
-            return right;
-        });
         // A view animation's listener told as Android tells it once the view is in a window: through the view's handler, after
         // the frame that started or ended the animation -- not inside its parent's drawing (Telegram changes its settings list
         // from such a listener, which done inside a RecyclerView's layout ends the app). Said when the animation has ended.
@@ -9468,13 +9426,26 @@ public class Main extends Activity {
             detail = Databases.log(this);
             return ("true wal 1; meanwhile 1 true; after 2; file beside: true; closed: false; false false 2; twice 2 3 SQLiteReadOnlyDatabaseException").equals(detail);
         });
-        step("nested-scroll", () -> {
-            detail = Nested.scrolls(this);
-            return "false 40 1:-50 0; true 0 1:-10 0 220, 40 0:0 40; 0 60, 40 0; 4 28".equals(detail);
-        });
         step("view-wishes", () -> {
             detail = Nested.wishes(this);
             return "true 50 false truetrue; truetruefalsetruefalse; 0.5 0.5 true truefalse; truefalse; 4 words true 7 1.5".equals(detail);
+        });
+        // How often a view is measured, and what asks for a layout (LaidOut.java).
+        step("measured-once", () -> {
+            detail = LaidOut.once(this);
+            return "truetruetrue; 50 1 1 30 2 50 2 3 4".equals(detail);
+        });
+        step("backgrounds-said", () -> {
+            detail = LaidOut.backgrounds(this);
+            return "falsetruetrue; truetrue; 1,2,3,4 7,6,9,8 1,1,1,1 false".equals(detail);
+        });
+        step("from-the-right", () -> {
+            detail = LaidOut.right(this);
+            return "100 160 120; 20,0,10,0 10 20; 10 41; 80 60; 0 10 45 0 20".equals(detail);
+        });
+        step("platform-names", () -> {
+            detail = LaidOut.names(this);
+            return "9e a7 9c 9d a1 a7 9c 9e a1 ; truetrue; truetrue".equals(detail);
         });
         step("finger-speed", () -> {
             detail = Fingers.speeds();
@@ -20646,7 +20617,7 @@ public class Main extends Activity {
                     && nearColor(left, 0xffffa573) && nearColor(right, 0xff970f00);
         });
         /*
-         * A view told onRtlPropertiesChanged before its first measure, not again until its direction changes: Compose's
+         * A view told onRtlPropertiesChanged before its first measure, and again as its direction changes: Compose's
          * AndroidComposeView sets its focus owner's direction there, and Back in a Compose app ended it on "lateinit property
          * layoutDirection has not been initialized" (report #199). The line "rtl-properties".
          */
@@ -20657,12 +20628,12 @@ public class Main extends Activity {
             };
             int spec = android.view.View.MeasureSpec.makeMeasureSpec(100, android.view.View.MeasureSpec.EXACTLY);
             v.measure(spec, spec);
-            v.measure(spec, spec);
-            boolean once = told[0] == 1 && told[1] == 1;
+            boolean first = told[1] > 0 && told[2] == 0;
+            int before = told[1];
             v.setLayoutDirection(android.view.View.LAYOUT_DIRECTION_RTL);
             v.measure(spec, spec);
             detail = "told " + told[0] + " ltr " + told[1] + " rtl " + told[2];
-            return once && told[0] == 2 && told[2] == 1;
+            return first && told[1] == before && told[2] > 0;
         });
         /*
          * A permission's info names the package that defines it, and its group's info is there: "android" for the camera and

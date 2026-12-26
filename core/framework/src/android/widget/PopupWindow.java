@@ -42,6 +42,7 @@ public class PopupWindow {
         /* (How it comes and goes: its style's animation; the platform's, by the side it is on, where that is the old default, and in the place of the
            transitions of Material's styles, which are not run.) */
         final int moves = a.getResourceId(megler.S.PopupWindow_popupAnimationStyle, 0);
+        mInPlace = moves == 0 && a.getResourceId(megler.S.PopupWindow_popupEnterTransition, 0) != 0;
         mAnimationStyle = moves == megler.IR.style.Animation_PopupWindow || moves == 0 && (a.getResourceId(megler.S.PopupWindow_popupEnterTransition, 0) != 0 || !a.hasValueOrEmpty(megler.S.PopupWindow_popupAnimationStyle)) ? -1 : moves;
         mOverlapAnchor = a.getBoolean(megler.S.PopupWindow_overlapAnchor, false);
         a.recycle();
@@ -67,8 +68,10 @@ public class PopupWindow {
     private static final int[] ABOVE = { android.R.attr.state_above_anchor };
     public float getElevation() { return mElevation; }
     public void setElevation(float e) { mElevation = e; }
-    public int getAnimationStyle() { return mAnimationStyle; }
-    public void setAnimationStyle(int s) { mAnimationStyle = s; }
+    /* (0, and the platform's own is run, for a style that has transitions: Material's.) */
+    private boolean mInPlace;
+    public int getAnimationStyle() { return mInPlace ? 0 : mAnimationStyle; }
+    public void setAnimationStyle(int s) { mAnimationStyle = s; mInPlace = false; }
     public void setEnterTransition(android.transition.Transition t) {} public void setExitTransition(android.transition.Transition t) {}
     public View getContentView() { return mContentView; }
     public void setContentView(View v) {
@@ -97,6 +100,9 @@ public class PopupWindow {
     public boolean isClipToScreenEnabled() { return mClipToScreen; }
     public boolean isSplitTouchEnabled() { return mSplitTouchEnabled; }
     public void setSplitTouchEnabled(boolean e) { mSplitTouchEnabled = e; }
+    private boolean mIgnoresCheeks;
+    /** Touches as wide as a cheek are not for it (FLAG_IGNORE_CHEEK_PRESSES). */
+    public void setIgnoreCheekPress() { mIgnoresCheeks = true; }
     public boolean isAttachedInDecor() { return mAttachedInDecor; }
     public void setAttachedInDecor(boolean e) { mAttachedInDecor = e; }
     public void setOverlapAnchor(boolean o) { mOverlapAnchor = o; }
@@ -111,7 +117,12 @@ public class PopupWindow {
     public void setLayoutInScreenEnabled(boolean l) { mLaidOutInScreen = l; }
     protected boolean isLayoutInsetDecor() { return mInsetDecor; }
     public void setLayoutInsetDecor(boolean l) { mInsetDecor = l; }
-    public void setEpicenterBounds(Rect r) {}
+    private Rect mEpicenter;
+    public void setEpicenterBounds(Rect r) { mEpicenter = r != null ? new Rect(r) : null; }
+    public Rect getEpicenterBounds() { return mEpicenter != null ? new Rect(mEpicenter) : null; }
+    private boolean mScrollsAnchor = true;
+    void setAllowScrollingAnchorParent(boolean s) { mScrollsAnchor = s; }
+    protected final boolean getAllowScrollingAnchorParent() { return mScrollsAnchor; }
     public int getHeight() { return mHeight; } public void setHeight(int h) { mHeight = h; }
     public int getWidth() { return mWidth; } public void setWidth(int w) { mWidth = w; }
     public void setWindowLayoutMode(int w, int h) { mWidth = w; mHeight = h; }
@@ -161,8 +172,9 @@ public class PopupWindow {
        not leaves them to what is below, and hears of them where it is told to (setOutsideTouchable). */
     private int flags(int now) {
         final int ours = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_WATCH_OUTSIDE_TOUCH | WindowManager.LayoutParams.FLAG_LAYOUT_NO_LIMITS
-            | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH;
+            | WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM | WindowManager.LayoutParams.FLAG_SPLIT_TOUCH | WindowManager.LayoutParams.FLAG_IGNORE_CHEEK_PRESSES;
         int f = now & ~ours;
+        if (mIgnoresCheeks) f |= WindowManager.LayoutParams.FLAG_IGNORE_CHEEK_PRESSES;
         if (!mFocusable) f |= WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE;
         if (mInputMethodMode == (mFocusable ? INPUT_METHOD_NOT_NEEDED : INPUT_METHOD_NEEDED)) f |= WindowManager.LayoutParams.FLAG_ALT_FOCUSABLE_IM;
         if (!mTouchable) f |= WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE;
@@ -229,7 +241,7 @@ public class PopupWindow {
          * for there, which it does after showAsDropDown returns ("ViewTreeLifecycleOwner not found from
          * android.widget.PopupWindow$PopupDecor"); the app ended as the menu was opened.
          */
-        above(place(anchor, p, xoff, yoff, mWidth, mHeight, gravity, false));
+        above(place(anchor, p, xoff, yoff, mWidth, mHeight, gravity, false, mScrollsAnchor && mWidth >= 0 && mHeight >= 0));
         p.windowAnimations = animations();
         mWindowManager.addView(mDecorView, p);
         if (mWidth < 0 || mHeight < 0) {
@@ -242,7 +254,7 @@ public class PopupWindow {
                     if (!isShowing() || mDecorView != decor || mAnchor != anchor) return true;
                     WindowManager.LayoutParams lp = (WindowManager.LayoutParams) decor.getLayoutParams();
                     int x = lp.x, y = lp.y, w = lp.width, h = lp.height;
-                    above(place(anchor, lp, mAnchorXoff, mAnchorYoff, mWidth, mHeight, mAnchorGravity, true));
+                    above(place(anchor, lp, mAnchorXoff, mAnchorYoff, mWidth, mHeight, mAnchorGravity, true, mScrollsAnchor));
                     lp.windowAnimations = animations();
                     if (lp.x == x && lp.y == y && lp.width == w && lp.height == h) return true;
                     mWindowManager.updateViewLayout(decor, lp);
@@ -263,15 +275,18 @@ public class PopupWindow {
      * `measure`: a size the content decides is measured (the popup is in its window); otherwise it is taken as none. The answer: whether its top is
      * above the anchor's.
      */
-    private boolean place(View anchor, WindowManager.LayoutParams p, int xoff, int yoff, int w, int h, int gravity, boolean measure) {
+    private boolean place(View anchor, WindowManager.LayoutParams p, int xoff, int yoff, int w, int h, int gravity, boolean measure) { return place(anchor, p, xoff, yoff, w, h, gravity, measure, false); }
+    private boolean place(View anchor, WindowManager.LayoutParams p, int xoff, int yoff, int w, int h, int gravity, boolean measure, boolean scroll) {
         anchor.getLocationOnScreen(mTmp);
-        final int ax = mTmp[0], ay = mTmp[1], aw = anchor.getWidth(), ah = anchor.getHeight();
+        final int ax = mTmp[0], aw = anchor.getWidth(), ah = anchor.getHeight();
+        int ay = mTmp[1];
         if (mOverlapAnchor) yoff -= ah;
         Rect frame = new Rect();
         anchor.getWindowVisibleDisplayFrame(frame);
         if (w == ViewGroup.LayoutParams.MATCH_PARENT) w = frame.width();
         if (h == ViewGroup.LayoutParams.MATCH_PARENT) h = frame.height();
         p.width = w; p.height = h;
+        final boolean fits = h < 0;
         // a size the content decides: measured, to flip it above when it does not fit under the anchor and to keep it on the screen
         if ((w < 0 || h < 0) && measure) {
             int sw = megler.Native.screenWidth(), sh = megler.Native.screenHeight();
@@ -284,10 +299,23 @@ public class PopupWindow {
         if (h < 0) h = 0;
         int x = ax + xoff, y = ay + ah + yoff;
         if ((Gravity.getAbsoluteGravity(gravity, anchor.getLayoutDirection()) & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.RIGHT) x -= w - aw;
+        // where it does not fit, what the anchor is in is asked to scroll so far as shows it and the popup under it, and then it is seen again
+        if (scroll && !(y >= frame.top && h <= Math.max(frame.bottom - y, y - ah - frame.top) && x >= frame.left && w <= frame.right - x)
+            && anchor.requestRectangleOnScreen(new Rect(anchor.getScrollX(), anchor.getScrollY(), anchor.getScrollX() + w + xoff, anchor.getScrollY() + h + ah + yoff), true)) {
+            anchor.getLocationOnScreen(mTmp);
+            x += mTmp[0] - ax;
+            y += mTmp[1] - ay;
+            ay = mTmp[1];
+        }
         // vertically: under the anchor where it fits; above it where it fits there; else moved into the frame (cut where clipped)
         if (!(y >= frame.top && h <= frame.bottom - y)) {
             if (h <= y - ah - frame.top) y = ay - h + yoff + (mOverlapAnchor ? ah : 0);
-            else {
+            /* (One that is as high as what is in it, and higher than there is room on either side, has the greater of the two, and what is in it that. A size it
+               was given is kept, over the anchor.) */
+            else if (fits) {
+                if (frame.bottom - y >= y - ah - frame.top) p.height = Math.max(1, frame.bottom - y);
+                else { p.height = Math.max(1, y - ah - frame.top); y = frame.top; }
+            } else {
                 if (y + h > frame.bottom) y = frame.bottom - h;
                 if (y < frame.top) { y = frame.top; if (mClipToScreen && h > frame.height()) p.height = frame.height(); }
             }
@@ -303,7 +331,7 @@ public class PopupWindow {
         p.x -= insetLeft(); p.y -= insetTop();
         return y < ay;
     }
-    protected boolean findDropDownPosition(View anchor, WindowManager.LayoutParams p, int xoff, int yoff, int width, int height, int gravity, boolean allowScroll) { return place(anchor, p, xoff, yoff, width, height, gravity, true); }
+    protected boolean findDropDownPosition(View anchor, WindowManager.LayoutParams p, int xoff, int yoff, int width, int height, int gravity, boolean allowScroll) { return place(anchor, p, xoff, yoff, width, height, gravity, true, allowScroll); }
     private void above(boolean above) {
         if (above == mIsAbove) return;
         mIsAbove = above;
@@ -384,7 +412,7 @@ public class PopupWindow {
         if (width >= 0) mWidth = width;
         if (height >= 0) mHeight = height;
         final WindowManager.LayoutParams p = (WindowManager.LayoutParams) mDecorView.getLayoutParams();
-        above(place(anchor, p, xoff, yoff, mWidth, mHeight, mAnchorGravity, true));
+        above(place(anchor, p, xoff, yoff, mWidth, mHeight, mAnchorGravity, true, mScrollsAnchor));
         settled(p);
         mWindowManager.updateViewLayout(mDecorView, p);
     }
@@ -411,17 +439,14 @@ public class PopupWindow {
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
     protected android.view.WindowManager.LayoutParams createPopupLayoutParams(android.os.IBinder p0) { return null; }
-    protected boolean getAllowScrollingAnchorParent() { return false; }
     protected android.view.WindowManager.LayoutParams getDecorViewLayoutParams() { return null; }
     public android.transition.Transition getEnterTransition() { return null; }
-    public android.graphics.Rect getEpicenterBounds() { return null; }
     public android.transition.Transition getExitTransition() { return null; }
     protected android.graphics.Rect getTransitionEpicenter() { return null; }
     protected boolean hasContentView() { return false; }
     protected boolean hasDecorView() { return false; }
     protected boolean isTransitioningToDismiss() { return (megler.Fill.get(meglerFill, "TransitioningToDismiss") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "TransitioningToDismiss") : false); }
     protected void setDropDown(boolean p0) {}
-    public void setIgnoreCheekPress() {}
     protected void setShowing(boolean p0) {}
     protected void setTransitioningToDismiss(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "TransitioningToDismiss", Boolean.valueOf(p0)); }
     protected void update(android.view.View p0, android.view.WindowManager.LayoutParams p1) {}

@@ -21,6 +21,14 @@ final class Nested {
     private static final int EXACTLY = View.MeasureSpec.EXACTLY;
     private Nested() {}
 
+    /** In the activity's window, for a list takes no touch outside of one. */
+    private static void show(Activity a, View v, int wide, int high) {
+        ((ViewGroup) a.findViewById(android.R.id.content)).addView(v, wide, high);
+        v.measure(View.MeasureSpec.makeMeasureSpec(wide, EXACTLY), View.MeasureSpec.makeMeasureSpec(high, EXACTLY));
+        v.layout(0, 0, wide, high);
+    }
+    private static void gone(View... views) { for (View v : views) ((ViewGroup) v.getParent()).removeView(v); }
+
     /** A parent with a bar over what scrolls in it, that goes first as that is scrolled up, and comes back with what is left over at its top: AppBarLayout's way. */
     private static final class Bar extends FrameLayout {
         final View scrolls;
@@ -31,8 +39,7 @@ final class Nested {
             final LayoutParams p = new LayoutParams(WIDE, HIGH - BAR);
             p.topMargin = BAR;
             addView(scrolls, p);
-            measure(MeasureSpec.makeMeasureSpec(WIDE, EXACTLY), MeasureSpec.makeMeasureSpec(HIGH, EXACTLY));
-            layout(0, 0, WIDE, HIGH);
+            show(a, this, WIDE, HIGH);
         }
         private int takes(int by) { left -= by; scrolls.offsetTopAndBottom(-by); return by; }
         @Override public boolean onStartNestedScroll(View child, View target, int axes) { return child == scrolls && target == scrolls && axes == SCROLL_AXIS_VERTICAL; }
@@ -41,7 +48,7 @@ final class Nested {
         @Override public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) { if (dy > 0) consumed[1] = takes(Math.min(dy, left)); }
         @Override public void onNestedScroll(View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) { if (dyUnconsumed < 0) takes(Math.max(dyUnconsumed, left - BAR)); }
     }
-    private static final class Rows extends BaseAdapter {
+    private static class Rows extends BaseAdapter {
         final int count;
         Rows(int count) { this.count = count; }
         @Override public int getCount() { return count; }
@@ -74,6 +81,46 @@ final class Nested {
         e.recycle();
     }
     private static String where(ListView l) { return l.getTop() + " " + l.getFirstVisiblePosition() + ":" + l.getChildAt(0).getTop(); }
+
+    /** Once the activity's window is there: a list takes no touch outside of one. */
+    static void start(Activity a) {
+        final int slop = android.view.ViewConfiguration.get(a).getScaledTouchSlop(), first = 100 - slop, all = 116 - slop;
+        ended("list-drag", dragged(a), "list 0 " + first + ' ' + all + " 0; rows 0 " + first + ' ' + all + " 0; ");
+        ended("nested-scroll", scrolls(a), "false 40 1:-50 0; true 0 1:-10 0 220, 40 0:0 40; 0 60, 40 0; 4 28");
+        Posted.start(a);
+    }
+    private static void ended(String name, String said, String wanted) { android.util.Log.i("DataTest", name + (said.equals(wanted) ? " ok" : " FAILED: " + said + ", not " + wanted)); }
+
+    /**
+     * A list dragged by a finger whose first move is long (moves come batched, one event a frame): it follows from that move on, all but the slop -- where
+     * its rows take the finger down, and where the list has it. The first move was left out whole.
+     */
+    private static String dragged(Activity a) {
+        final StringBuilder said = new StringBuilder();
+        final int[] at = { 250, 150, 148, 146, 145, 143, 142, 140, 138, 137, 135, 134, 250, 250 };
+        for (int k = 0; k < 2; k++) {
+            final boolean rowsTake = k == 1;
+            final ListView list = new ListView(a);
+            list.setDividerHeight(0);
+            list.setAdapter(new Rows(40) {
+                @Override public View getView(int i, View was, ViewGroup parent) {
+                    final View v = super.getView(i, was, parent);
+                    if (rowsTake) v.setOnClickListener(x -> { });
+                    return v;
+                }
+            });
+            show(a, list, HIGH, HIGH);
+            final long down = android.os.SystemClock.uptimeMillis();
+            said.append(rowsTake ? "rows" : "list");
+            for (int i = 0; i < at.length; i++) {
+                send(list, down, down + i * 16 + (i == at.length - 1 ? 500 : 0), i == 0 ? MotionEvent.ACTION_DOWN : i == at.length - 1 ? MotionEvent.ACTION_UP : MotionEvent.ACTION_MOVE, at[i]);
+                if (i == 0 || i == 1 || i == 11 || i == 13) said.append(' ').append(list.getFirstVisiblePosition() * ROW - list.getChildAt(0).getTop());
+            }
+            said.append("; ");
+            gone(list);
+        }
+        return said.toString();
+    }
 
     static String scrolls(Activity a) {
         final StringBuilder said = new StringBuilder();
@@ -111,10 +158,10 @@ final class Nested {
         page.addView(new View(a), WIDE, 400);
         final ScrollView whole = new ScrollView(a);
         whole.addView(page);
-        whole.measure(View.MeasureSpec.makeMeasureSpec(WIDE, EXACTLY), View.MeasureSpec.makeMeasureSpec(200, EXACTLY));
-        whole.layout(0, 0, WIDE, 200);
+        show(a, whole, WIDE, 200);
         drag(whole, 140, 140 - 130 - slop);
         said.append("; ").append(in.getLastVisiblePosition()).append(' ').append(whole.getScrollY());
+        gone(still, bar, over, whole);
         return said.toString();
     }
 
