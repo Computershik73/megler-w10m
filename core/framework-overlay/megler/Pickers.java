@@ -12,6 +12,8 @@
 //    documents UI's, the camera's, Google Play services' photo picker), is the system's, as on a phone where those are system
 //    apps. The same intents wrapped in ACTION_CHOOSER come here once AppRunner has unwrapped them (EXTRA_INITIAL_INTENTS
 //    left out: a camera an app adds to its chooser of a gallery is the user's to open from the app's own button).
+//  - For implicit document requests the user can opt into DocumentPicker in App info. It returns shared storage URIs
+//    directly or explicitly hands off to Windows.
 //  - The shell is asked (Native.pick, megler_system_host.pick) for Windows' FileOpenPicker -- filtered by the intent's types,
 //    one file or several, opening in the pictures, videos or music library for an app that takes those -- or its
 //    CameraCaptureUI. It puts a copy of what the user picked or took into a folder of the app's data made for the request
@@ -296,6 +298,27 @@ public final class Pickers {
     public static boolean start(Activity caller, Intent i, int request) {
         int kind = request(i);
         if (kind == NONE) return false;
+        if (DocumentPicker.accepts(i) && DocumentPicker.enabled()) {
+            Intent intent = new Intent(i);
+            handler().post(() -> {
+                String screen = DocumentPicker.class.getName();
+                try { AppRunner.launch(screen, intent, caller, request, SystemScreens.component(screen)); }
+                catch (Exception e) {
+                    // Only the user's explicit Windows button should switch browsers.
+                    Log.w(TAG, "Could not open document browser", e);
+                    if (caller != null && request >= 0 && !caller.isFinishing() && !caller.isDestroyed())
+                        caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null);
+                }
+            });
+            return true;
+        }
+        return windows(caller, i, request);
+    }
+
+    // Called directly from DocumentPicker to avoid routing back to it.
+    static boolean windows(Activity caller, Intent i, int request) {
+        int kind = kind(i);
+        if (kind == NONE) return false;
         if (kind == CAMERA_APP) {
             // The phone's camera app itself (no result but the user's Back), as the location settings are opened: Windows' own.
             Log.i(TAG, "startActivity " + i.getAction() + " -> Windows' camera app (microsoft.windows.camera:)");
@@ -450,9 +473,7 @@ public final class Pickers {
             // folder's path in the shared storage; the request's own folder is not needed.
             removeTree(p.folder);
             String rel = p.names[0].equals(".") ? "" : p.names[0];
-            Uri tree = android.provider.DocumentsContract.buildTreeDocumentUri(ExternalStorage.AUTHORITY, ExternalStorage.idOf(rel));
-            Intent data = new Intent().setData(tree).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
-                | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+            Intent data = treeResult(rel);
             result(p, Activity.RESULT_OK, data, "a folder of the phone's storage, as a tree of " + ExternalStorage.AUTHORITY);
             return;
         }
@@ -466,17 +487,7 @@ public final class Pickers {
             ArrayList<Uri> uris = uris(p);
             // As Android's documents UI answers (PickActivity.onTaskFinished): one file as the data, several as the ClipData;
             // read access granted, and with OPEN_DOCUMENT a lasting one (an app takes it with takePersistableUriPermission).
-            Intent data = new Intent();
-            if (uris.size() == 1) {
-                data.setData(uris.get(0));
-            } else {
-                String[] mimes = new String[uris.size()];
-                for (int k = 0; k < mimes.length; k++) mimes[k] = mimeOf(p.names[k]);
-                ClipData clip = new ClipData(null, mimes, new ClipData.Item(uris.get(0)));
-                for (int k = 1; k < uris.size(); k++) clip.addItem(new ClipData.Item(uris.get(k)));
-                data.setClipData(clip);
-            }
-            data.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | (Intent.ACTION_OPEN_DOCUMENT.equals(p.action) ? Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION : 0));
+            Intent data = fileResult(p.action, uris, p.names);
             result(p, Activity.RESULT_OK, data, uris.size() + " file" + (uris.size() == 1 ? "" : "s") + " (" + extensions(p.names) + ")" + (uris.size() > 1 ? " in the ClipData" : ""));
             return;
         }
@@ -514,6 +525,27 @@ public final class Pickers {
         }
         ArrayList<Uri> uris = uris(p);
         result(p, Activity.RESULT_OK, new Intent().setData(uris.get(0)).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION), "the video (" + extensions(p.names) + ") as its data");
+    }
+
+    static Intent treeResult(String rel) {
+        Uri tree = android.provider.DocumentsContract.buildTreeDocumentUri(ExternalStorage.AUTHORITY, ExternalStorage.idOf(rel));
+        return new Intent().setData(tree).addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION | Intent.FLAG_GRANT_WRITE_URI_PERMISSION
+            | Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION | Intent.FLAG_GRANT_PREFIX_URI_PERMISSION);
+    }
+
+    static Intent fileResult(String action, List<Uri> uris, String[] names) {
+        Intent data = new Intent();
+        if (uris.size() == 1) {
+            data.setData(uris.get(0));
+        } else {
+            String[] mimes = new String[uris.size()];
+            for (int k = 0; k < mimes.length; k++) mimes[k] = mimeOf(names[k]);
+            ClipData clip = new ClipData(null, mimes, new ClipData.Item(uris.get(0)));
+            for (int k = 1; k < uris.size(); k++) clip.addItem(new ClipData.Item(uris.get(k)));
+            data.setClipData(clip);
+        }
+        return data.addFlags(Intent.FLAG_GRANT_READ_URI_PERMISSION
+            | (Intent.ACTION_OPEN_DOCUMENT.equals(action) ? Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION : 0));
     }
 
     private static void result(Pending p, int code, Intent data, String what) {

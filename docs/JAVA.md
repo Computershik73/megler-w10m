@@ -6939,6 +6939,32 @@ volume (a folder of one linked into `/sdcard` is part of it), the system's
 photo picker (`PICK_IMAGES`, another provider's: the system intents, branch
 `system-pickers`).
 
+### Browsing shared storage in the document picker
+
+Windows handles file and folder requests by default. In the app's Android
+**App info** screen, turn on **Android file picker** to browse its shared
+storage, including linked folders. For an app without a link to App info,
+the file `flags/android-picker` in its data folder supplies the default
+until the switch has been set for that app.
+
+The browser handles implicit `GET_CONTENT`, `OPEN_DOCUMENT` and
+`OPEN_DOCUMENT_TREE` requests. It filters files by MIME type and keeps
+multiple selections across folders. Back moves up, then cancels at the
+root. **Browse with Windows** opens the system picker with the original
+request. Cancelling there returns to the Android browser with its selections
+intact. If the Android browser fails to start, the request is cancelled.
+
+For Windows file picker diagnostics, create `flags/trace-picker` under
+Megler's LocalState. This enables synchronous log entries for dispatch,
+picker creation, the async call and its completion or HRESULT. Remove
+the flag to turn tracing off.
+
+The browser returns ExternalStorage document or tree URIs. Changes made
+through a writable document affect the original file. Windows file picks
+still return read-only copies. Explicit requests, photo and camera actions
+and the default WebView file input keep their existing handlers. Other
+apps' document providers are not enumerated.
+
 ### The contacts provider: ContactsContract
 
 `megler.ContactsProvider` is Android's contacts provider (`content://com.android.contacts`,

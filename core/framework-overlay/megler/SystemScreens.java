@@ -96,6 +96,7 @@ public final class SystemScreens {
     }
 
     static boolean isScreen(String cls) {
+        if (DocumentPicker.class.getName().equals(cls)) return true;
         return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls)
             || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls);
     }
@@ -288,6 +289,11 @@ public final class SystemScreens {
                     .setNegativeButton("Cancel", null)
                     .show()), 8);
             add(this, column, button(this, "Clear cache", v -> clearCache()), 8);
+            android.widget.Switch picker = new android.widget.Switch(this);
+            picker.setText(DocumentPicker.label("Android file picker", "Android 文件选择器"));
+            picker.setChecked(DocumentPicker.enabled());
+            picker.setOnCheckedChangeListener((v, checked) -> DocumentPicker.setEnabled(checked));
+            add(this, column, picker, 16);
             add(this, column, button(this, "Open by default", v -> startActivity(new Intent("android.settings.APP_OPEN_BY_DEFAULT_SETTINGS",
                     android.net.Uri.fromParts("package", getPackageName(), null)))), 8);
             add(this, column, text(this, "Clear storage deletes the app's private files and its Android/data folder; "
