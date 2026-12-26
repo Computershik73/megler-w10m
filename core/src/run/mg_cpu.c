@@ -112,6 +112,7 @@ static struct {
     u64 proc_began, w_proc;            /* the process's time then */
     u64 mark_at[MG_CPU_STEPS], mark_cpu[MG_CPU_STEPS];
     volatile i32 marked[MG_CPU_STEPS];
+    volatile i32 census;               /* the addresses are to be said, at the first frame */
     volatile i32 ended;
     int lines;
     u32 stretch;                       /* the rounds this many times further apart (own_share) */
@@ -1361,8 +1362,11 @@ void mg_cpu_mark(int step)
     }
     files_say(" up to the first frame", &C.files_began);
     faults_say(" up to the first frame", &C.faults_began, C.mark_at[step]);
-    /* And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line). */
-    mg_mmap_census_line("at the app's first frame");
+    /*
+     * And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line), by the sampler's thread at its
+     * next round: they are gone through a region at a time, 30 to 70 ms on the HP Elite x3, which every app's first picture waited for.
+     */
+    mg_atomic_xchg(&C.census, 1);
 }
 
 /* ------------------------------------------------------------------ the sampler */
@@ -1445,6 +1449,7 @@ static MG_HOSTCB void sampler(void *arg)
             next = now + (rests || C.still ? REST_NS : C.window_ns);
         }
         mg_lock_release(&g_work);
+        if (C.census && mg_atomic_xchg(&C.census, 0)) mg_mmap_census_line("at the app's first frame");
     }
 }
 
