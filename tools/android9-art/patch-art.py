@@ -7019,6 +7019,57 @@ patch('dex2oat/linker/oat_writer.cc', [
 ''', 'replace'),
 ])
 
+# What an app runs on this phone, noted as it runs by ART's profile saver (core/src/artvm/mg_artvm.c, own_profile_ready) into a file that begins as the profile the
+# app's APK brings. The DEX files that profile names are made the opened files' own first, each known by its checksum, as for a compile ("profilekeys"): else what is
+# noted would stand beside them, and a compile take one of the two. And what the start came to is written as soon as it is known: ART waits for the JIT to have
+# compiled something more, which in an app compiled ahead of time comes late or never.
+patch('runtime/jit/profile_compilation_info.h', [
+    ('ownprofilenames', '''  bool UpdateProfileKeys(const std::vector<std::unique_ptr<const DexFile>>& dex_files);
+''', '''
+  // MEGLER: ownprofilenames -- the DEX files that both have, by their checksums, named as `other` names them.
+  void MeglerNamesOf(const ProfileCompilationInfo& other);
+''', 'after'),
+])
+patch('runtime/jit/profile_compilation_info.cc', [
+    ('ownprofilenamesbody', '''bool ProfileCompilationInfo::UpdateProfileKeys(
+''', '''// MEGLER: ownprofilenamesbody
+void ProfileCompilationInfo::MeglerNamesOf(const ProfileCompilationInfo& other) {
+  for (const DexFileData* dex_data : other.info_) {
+    MeglerNameDexFile(dex_data->profile_key, dex_data->checksum);
+  }
+}
+
+''', 'before'),
+])
+patch('runtime/jit/profile_saver.cc', [
+    ('ownprofilejust', '''void ProfileSaver::Run() {
+''', '''// MEGLER: ownprofilejust -- the start's classes and methods have just been looked through: not again for the save that follows (the saver's thread alone).
+static bool g_megler_just_fetched = false;
+
+''', 'before'),
+    ('ownprofileatonce', '''  FetchAndCacheResolvedClassesAndMethods(/*startup*/ true);
+''', '''  if (!ShuttingDown(self)) {  // MEGLER: ownprofileatonce
+    g_megler_just_fetched = true;
+    ProcessProfilingInfo(/*force_save*/false, /*number_of_new_methods*/nullptr);
+  }
+''', 'after'),
+    ('ownprofilefetched', '''  FetchAndCacheResolvedClassesAndMethods(/*startup*/ false);
+''', '''  if (g_megler_just_fetched) {  // MEGLER: ownprofilefetched
+    g_megler_just_fetched = false;
+  } else {
+    FetchAndCacheResolvedClassesAndMethods(/*startup*/ false);
+  }
+''', 'replace'),
+    ('ownprofilekeys', '''      uint64_t last_save_number_of_methods = info.GetNumberOfMethods();
+''', '''      {  // MEGLER: ownprofilekeys
+        auto megler_noted = profile_cache_.find(filename);
+        if (megler_noted != profile_cache_.end()) {
+          info.MeglerNamesOf(*megler_noted->second);
+        }
+      }
+''', 'before'),
+])
+
 
 write_patched()
 write_rules()

@@ -969,6 +969,14 @@ store step takes 60 ms under qemu for 110. The boot image being another, everyth
 What a start makes then: of Play Store's 2,318 classes 1,218 are its own (1,034 in no profile of its APK's: see the next paragraph) and 855
 the framework's, which the idea above is about.
 
+**What an app runs here, noted (2026-12-27, branch bb10-1226; the flag `art-own-profile`, with `art-app-image`; by itself on BlackBerry 10).**
+ART's profile saver, as Android has it: twelve seconds after an app starts, the classes it has made and the methods it interpreted or had
+compiled by the JIT, added to the profile its APK brings, in `....own` beside its code (`mg_artvm.c`, `own_profile_ready`; patch-art.py,
+"ownprofile": saved at once, and under the names the opened files have). Once there is one the app is said wanted, and its next compile goes
+by it. An app whose APK brings no profile has all its code compiled as before and an image of classes now. Play Store's 1,217 classes of its
+own up to the first frame become 203, Settings' 758 in all 93; all of the first frame's, with the boot image's above, 3,428 become 1,295.
+Not measured on a phone yet.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
