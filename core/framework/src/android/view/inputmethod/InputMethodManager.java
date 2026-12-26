@@ -54,7 +54,13 @@ public final class InputMethodManager {
     public void addVirtualStylusIdForTestSession() {}
     public void checkFocus() {}
     public int dispatchInputEvent(android.view.InputEvent p0, java.lang.Object p1, android.view.inputmethod.InputMethodManager.FinishedInputEventCallback p2, android.os.Handler p3) { return 0; }
-    public void dispatchKeyEventFromInputMethod(android.view.View p0, android.view.KeyEvent p1) {}
+    /** A key an input method makes, by itself or for an app: to the window of the view, or to the one that takes what is typed, as one of a keyboard's from there on. */
+    public void dispatchKeyEventFromInputMethod(android.view.View v, android.view.KeyEvent e) {
+        megler.ViewRoot window = v != null ? megler.ViewRoot.of(v.getRootView()) : null;
+        if (window == null && (v = megler.InputMethods.focused()) != null) window = megler.ViewRoot.of(v.getRootView());
+        if (window == null && (v = megler.ViewRoot.keyFocus()) != null) window = megler.ViewRoot.of(v.getRootView());
+        if (window != null) window.keyFromIme(e);
+    }
     public void dumpDebug(android.util.proto.ProtoOutputStream p0, byte[] p1) {}
     public void finishTrackingPendingRequests() {}
     public android.view.inputmethod.InputMethodInfo getCurrentInputMethodInfo() { return null; }

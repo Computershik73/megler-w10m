@@ -181,6 +181,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private int mDeferScroll = -1;
     private boolean mPreDrawRegistered, mPreDrawDetached;
 
+    private static final int[] sAsked = { android.R.attr.enabled, android.R.attr.focusable, android.R.attr.clickable, android.R.attr.longClickable };
     public TextView(Context c) { this(c, null); }
     public TextView(Context c, AttributeSet a) { this(c, a, android.R.attr.textViewStyle); }
     public TextView(Context c, AttributeSet a, int defStyleAttr) { this(c, a, defStyleAttr, 0); }
@@ -339,12 +340,13 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
            list or a calendar) takes none, and brings no keyboard. It did here. */
         boolean moves = mMovement != null || mKeyListener != null, click = moves || isClickable(), longClick = moves || isLongClickable();
         int focusable = getFocusable();
-        TypedArray own = c.obtainStyledAttributes(attrs, megler.S.View, defStyleAttr, defStyleRes);
+        TypedArray own = c.obtainStyledAttributes(attrs, sAsked, defStyleAttr, defStyleRes);
         for (int i = 0, n = own.getIndexCount(); i < n; i++) {
             int at = own.getIndex(i);
-            if (at == megler.S.View_clickable) click = own.getBoolean(at, click);
-            else if (at == megler.S.View_longClickable) longClick = own.getBoolean(at, longClick);
-            else if (at == megler.S.View_focusable) {
+            if (at == 0) setEnabled(own.getBoolean(at, isEnabled()));      /* (a text's alone: no other view reads it) */
+            else if (at == 2) click = own.getBoolean(at, click);
+            else if (at == 3) longClick = own.getBoolean(at, longClick);
+            else {
                 android.util.TypedValue v = own.peekValue(at);
                 if (v != null) focusable = v.type != android.util.TypedValue.TYPE_INT_BOOLEAN ? v.data : v.data != 0 ? FOCUSABLE : NOT_FOCUSABLE;
             }

@@ -51,18 +51,18 @@ final class MeglerEdges implements Runnable {
         size = c.getScaledScrollBarSize();
         fadeLength = c.getScaledFadingEdgeLength();
         if (a == null) return;
-        fadeLength = a.getDimensionPixelSize(megler.S.View_fadingEdgeLength, fadeLength);
-        fades = a.getBoolean(megler.S.View_fadeScrollbars, true);
+        fadeLength = a.getDimensionPixelSize(com.android.internal.R.styleable.View_fadingEdgeLength, fadeLength);
+        fades = a.getBoolean(com.android.internal.R.styleable.View_fadeScrollbars, true);
         if (!fades) mState = ON;
-        fadeTime = a.getInt(megler.S.View_scrollbarFadeDuration, fadeTime);
-        delay = a.getInt(megler.S.View_scrollbarDefaultDelayBeforeFade, delay);
-        size = a.getDimensionPixelSize(megler.S.View_scrollbarSize, size);
-        take(a, megler.S.View_scrollbarThumbHorizontal, mThumb, mThumbRes, 0);
-        take(a, megler.S.View_scrollbarThumbVertical, mThumb, mThumbRes, 1);
-        take(a, megler.S.View_scrollbarTrackHorizontal, mTrack, mTrackRes, 0);
-        take(a, megler.S.View_scrollbarTrackVertical, mTrack, mTrackRes, 1);
-        mTrackAlways[0] = a.getBoolean(megler.S.View_scrollbarAlwaysDrawHorizontalTrack, false);
-        mTrackAlways[1] = a.getBoolean(megler.S.View_scrollbarAlwaysDrawVerticalTrack, false);
+        fadeTime = a.getInt(com.android.internal.R.styleable.View_scrollbarFadeDuration, fadeTime);
+        delay = a.getInt(com.android.internal.R.styleable.View_scrollbarDefaultDelayBeforeFade, delay);
+        size = a.getDimensionPixelSize(com.android.internal.R.styleable.View_scrollbarSize, size);
+        take(a, com.android.internal.R.styleable.View_scrollbarThumbHorizontal, mThumb, mThumbRes, 0);
+        take(a, com.android.internal.R.styleable.View_scrollbarThumbVertical, mThumb, mThumbRes, 1);
+        take(a, com.android.internal.R.styleable.View_scrollbarTrackHorizontal, mTrack, mTrackRes, 0);
+        take(a, com.android.internal.R.styleable.View_scrollbarTrackVertical, mTrack, mTrackRes, 1);
+        mTrackAlways[0] = a.getBoolean(com.android.internal.R.styleable.View_scrollbarAlwaysDrawHorizontalTrack, false);
+        mTrackAlways[1] = a.getBoolean(com.android.internal.R.styleable.View_scrollbarAlwaysDrawVerticalTrack, false);
     }
     private static void take(TypedArray a, int at, Drawable[] d, int[] res, int i) {
         TypedValue v = a.peekValue(at);

@@ -391,103 +391,105 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         TypedArray a = c.obtainStyledAttributes(attrs, sViewAttrs, defStyleAttr, defStyleRes);
         try { readViewAttributes(a); } finally { a.recycle(); }
     }
-    /* The attributes a view reads: megler.S.View, and after them android:transitionName, which that table has not. */
-    private static final int[] sViewAttrs = java.util.Arrays.copyOf(megler.S.View, megler.S.View.length + 1);
-    private static final int sTransitionNameAt = megler.S.View.length;
-    static { sViewAttrs[sTransitionNameAt] = android.R.attr.transitionName; }
+    /* The attributes a view reads: the platform's own table of them, with those that are not public. (android:enabled is none of them: a text's alone, TextView.) */
+    private static final int[] sViewAttrs = com.android.internal.R.styleable.View;
     private void readViewAttributes(TypedArray a) {
         int pad = -1, pl = -1, pt = -1, pr = -1, pb = -1, ph = -1, pv = -1, ps = Integer.MIN_VALUE, pe = Integer.MIN_VALUE;
         float tx = 0, ty = 0, tz = 0, rot = 0, rx = 0, ry = 0, sx = 1, sy = 1;
         boolean edges = false;
         for (int i = 0, n = a.getIndexCount(); i < n; i++) {
             int at = a.getIndex(i);
-            if (at == sTransitionNameAt) { mTransitionName = a.getString(at); continue; }
             switch (at) {
-            case megler.S.View_id: mID = a.getResourceId(at, NO_ID); break;
-            case megler.S.View_tag: mTag = a.getText(at); break;
-            case megler.S.View_background: mBackground = a.getDrawable(at); break;
-            case megler.S.View_padding: pad = a.getDimensionPixelSize(at, -1); break;
-            case megler.S.View_paddingLeft: pl = a.getDimensionPixelSize(at, -1); break;
-            case megler.S.View_paddingTop: pt = a.getDimensionPixelSize(at, -1); break;
-            case megler.S.View_paddingRight: pr = a.getDimensionPixelSize(at, -1); break;
-            case megler.S.View_paddingBottom: pb = a.getDimensionPixelSize(at, -1); break;
-            case megler.S.View_paddingStart: ps = a.getDimensionPixelSize(at, Integer.MIN_VALUE); break;
-            case megler.S.View_paddingEnd: pe = a.getDimensionPixelSize(at, Integer.MIN_VALUE); break;
-            case megler.S.View_paddingHorizontal: ph = a.getDimensionPixelSize(at, -1); break;
-            case megler.S.View_paddingVertical: pv = a.getDimensionPixelSize(at, -1); break;
-            case megler.S.View_visibility: { int v = a.getInt(at, 0); mVisibility = v == 1 ? INVISIBLE : v == 2 ? GONE : VISIBLE; break; }
-            case megler.S.View_alpha: mAlpha = a.getFloat(at, 1); break;
-            case megler.S.View_nestedScrollingEnabled: setNestedScrollingEnabled(a.getBoolean(at, false)); break;
-            case megler.S.View_clickable: mClickable = a.getBoolean(at, false); break;
-            case megler.S.View_longClickable: mLongClickable = a.getBoolean(at, false); break;
-            case megler.S.View_contextClickable: mContextClickable = a.getBoolean(at, false); break;
-            case megler.S.View_focusable: {
+            case com.android.internal.R.styleable.View_id: mID = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_tag: mTag = a.getText(at); break;
+            case com.android.internal.R.styleable.View_background: mBackground = a.getDrawable(at); break;
+            case com.android.internal.R.styleable.View_padding: pad = a.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.View_paddingLeft: pl = a.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.View_paddingTop: pt = a.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.View_paddingRight: pr = a.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.View_paddingBottom: pb = a.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.View_paddingStart: ps = a.getDimensionPixelSize(at, Integer.MIN_VALUE); break;
+            case com.android.internal.R.styleable.View_paddingEnd: pe = a.getDimensionPixelSize(at, Integer.MIN_VALUE); break;
+            case com.android.internal.R.styleable.View_paddingHorizontal: ph = a.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.View_paddingVertical: pv = a.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.View_visibility: { int v = a.getInt(at, 0); mVisibility = v == 1 ? INVISIBLE : v == 2 ? GONE : VISIBLE; break; }
+            case com.android.internal.R.styleable.View_alpha: mAlpha = a.getFloat(at, 1); break;
+            case com.android.internal.R.styleable.View_nestedScrollingEnabled: setNestedScrollingEnabled(a.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.View_clickable: mClickable = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_longClickable: mLongClickable = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_contextClickable: mContextClickable = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_focusable: {
                 android.util.TypedValue v = a.peekValue(at);
                 int f = v == null ? FOCUSABLE_AUTO : v.type == android.util.TypedValue.TYPE_INT_BOOLEAN ? v.data != 0 ? FOCUSABLE : NOT_FOCUSABLE : v.data;
                 mFocusableAuto = (f & FOCUSABLE_AUTO) != 0;
                 mFocusable = (f & FOCUSABLE) != 0;
                 break;
             }
-            case megler.S.View_focusableInTouchMode: if (a.getBoolean(at, false)) { mFocusableAuto = false; mFocusable = mFocusableInTouchMode = true; } break;
-            case megler.S.View_focusedByDefault: mFocusedByDefault = a.getBoolean(at, false); break;
-            case megler.S.View_defaultFocusHighlightEnabled: mHighlightEnabled = a.getBoolean(at, true); break;
-            case megler.S.View_keyboardNavigationCluster: mKeyboardCluster = a.getBoolean(at, false); break;
-            case megler.S.View_nextClusterForward: mNextClusterForward = a.getResourceId(at, NO_ID); break;
-            case megler.S.View_nextFocusForward: mNextFocusForward = a.getResourceId(at, NO_ID); break;
-            case megler.S.View_enabled: mEnabled = a.getBoolean(at, true); break;
-            case megler.S.View_minWidth: mMinWidth = a.getDimensionPixelSize(at, 0); break;
-            case megler.S.View_minHeight: mMinHeight = a.getDimensionPixelSize(at, 0); break;
-            case megler.S.View_translationX: tx = a.getDimension(at, 0); break;
-            case megler.S.View_translationY: ty = a.getDimension(at, 0); break;
-            case megler.S.View_translationZ: tz = a.getDimension(at, 0); break;
-            case megler.S.View_elevation: mElevation = a.getDimension(at, 0); break;
-            case megler.S.View_outlineAmbientShadowColor: setOutlineAmbientShadowColor(a.getColor(at, 0xFF000000)); break;
-            case megler.S.View_outlineSpotShadowColor: setOutlineSpotShadowColor(a.getColor(at, 0xFF000000)); break;
-            case megler.S.View_rotation: rot = a.getFloat(at, 0); break;
-            case megler.S.View_rotationX: rx = a.getFloat(at, 0); break;
-            case megler.S.View_rotationY: ry = a.getFloat(at, 0); break;
-            case megler.S.View_scaleX: sx = a.getFloat(at, 1); break;
-            case megler.S.View_scaleY: sy = a.getFloat(at, 1); break;
-            case megler.S.View_transformPivotX: setPivotX(a.getDimension(at, 0)); break;
-            case megler.S.View_transformPivotY: setPivotY(a.getDimension(at, 0)); break;
-            case megler.S.View_contentDescription: mContentDescription = a.getText(at); break;
-            case megler.S.View_tooltipText: setTooltipText(a.getText(at)); break;
-            case megler.S.View_foreground: mForeground = a.getDrawable(at); break;
-            case megler.S.View_stateListAnimator: { int r = a.getResourceId(at, 0); if (r != 0) setStateListAnimator(android.animation.AnimatorInflater.loadStateListAnimator(mContext, r)); break; }
-            case megler.S.View_foregroundGravity: mForegroundGravity = a.getInt(at, Gravity.FILL); break;
-            case megler.S.View_foregroundTint: foregroundTint().colours(a.getColorStateList(at)); break;
-            case megler.S.View_foregroundTintMode: foregroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
-            case megler.S.View_backgroundTint: backgroundTint().colours(a.getColorStateList(at)); break;
-            case megler.S.View_backgroundTintMode: backgroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
-            case megler.S.View_fitsSystemWindows: mFitsSystemWindows = a.getBoolean(at, false); break;
-            case megler.S.View_clipToOutline: if (a.getBoolean(at, false)) mPrivateFlags |= PFLAG_CLIP_TO_OUTLINE; break;
-            case megler.S.View_keepScreenOn: mKeepScreenOn = a.getBoolean(at, false); break;
-            case megler.S.View_soundEffectsEnabled: mSoundEnabled = a.getBoolean(at, true); break;
-            case megler.S.View_hapticFeedbackEnabled: mHapticEnabled = a.getBoolean(at, true); break;
-            case megler.S.View_saveEnabled: if (!a.getBoolean(at, true)) mPrivateFlags |= PFLAG_SAVE_DISABLED; break;
-            case megler.S.View_duplicateParentState: if (a.getBoolean(at, false)) mPrivateFlags |= PFLAG_DUPLICATE_PARENT_STATE; break;
-            case megler.S.View_textAlignment: mTextAlignment = a.getInt(at, TEXT_ALIGNMENT_INHERIT); break;
-            case megler.S.View_textDirection: mTextDirection = a.getInt(at, 0); break;
-            case megler.S.View_overScrollMode: mOverScrollMode = a.getInt(at, OVER_SCROLL_IF_CONTENT_SCROLLS); break;
-            case megler.S.View_importantForAccessibility: mImportantForAccessibility = a.getInt(at, 0); break;
-            case megler.S.View_scrollX: mScrollX = a.getDimensionPixelOffset(at, 0); break;
-            case megler.S.View_scrollY: mScrollY = a.getDimensionPixelOffset(at, 0); break;
-            case megler.S.View_scrollbars: { int s = a.getInt(at, 0); mHorizontalScrollBar = (s & 0x100) != 0; mVerticalScrollBar = (s & 0x200) != 0; edges |= s != 0; break; }
-            case megler.S.View_scrollbarStyle: mScrollBarStyle = a.getInt(at, SCROLLBARS_INSIDE_OVERLAY); break;
-            case megler.S.View_verticalScrollbarPosition: mScrollBarPosition = a.getInt(at, SCROLLBAR_POSITION_DEFAULT); break;
-            case megler.S.View_scrollIndicators: mScrollIndicators = a.getInt(at, 0); break;
-            case megler.S.View_fadingEdge: if (megler.Manifest.targetSdk >= android.os.Build.VERSION_CODES.ICE_CREAM_SANDWICH) break;    /* (and for an older app as the next) */
-            case megler.S.View_requiresFadingEdge: { int f = a.getInt(at, 0); mHorizontalFades = (f & 0x1000) != 0; mVerticalFades = (f & 0x2000) != 0; edges |= f != 0; break; }
-            case megler.S.View_nextFocusDown: mNextFocusDown = a.getResourceId(at, NO_ID); break;
-            case megler.S.View_nextFocusUp: mNextFocusUp = a.getResourceId(at, NO_ID); break;
-            case megler.S.View_nextFocusLeft: mNextFocusLeft = a.getResourceId(at, NO_ID); break;
-            case megler.S.View_nextFocusRight: mNextFocusRight = a.getResourceId(at, NO_ID); break;
-            case megler.S.View_onClick: {
+            case com.android.internal.R.styleable.View_focusableInTouchMode: if (a.getBoolean(at, false)) { mFocusableAuto = false; mFocusable = mFocusableInTouchMode = true; } break;
+            case com.android.internal.R.styleable.View_focusedByDefault: mFocusedByDefault = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_defaultFocusHighlightEnabled: mHighlightEnabled = a.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.View_keyboardNavigationCluster: mKeyboardCluster = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_nextClusterForward: mNextClusterForward = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_nextFocusForward: mNextFocusForward = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_minWidth: mMinWidth = a.getDimensionPixelSize(at, 0); break;
+            case com.android.internal.R.styleable.View_minHeight: mMinHeight = a.getDimensionPixelSize(at, 0); break;
+            case com.android.internal.R.styleable.View_translationX: tx = a.getDimension(at, 0); break;
+            case com.android.internal.R.styleable.View_translationY: ty = a.getDimension(at, 0); break;
+            case com.android.internal.R.styleable.View_translationZ: tz = a.getDimension(at, 0); break;
+            case com.android.internal.R.styleable.View_elevation: mElevation = a.getDimension(at, 0); break;
+            case com.android.internal.R.styleable.View_outlineAmbientShadowColor: setOutlineAmbientShadowColor(a.getColor(at, 0xFF000000)); break;
+            case com.android.internal.R.styleable.View_outlineSpotShadowColor: setOutlineSpotShadowColor(a.getColor(at, 0xFF000000)); break;
+            case com.android.internal.R.styleable.View_rotation: rot = a.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.View_rotationX: rx = a.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.View_rotationY: ry = a.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.View_scaleX: sx = a.getFloat(at, 1); break;
+            case com.android.internal.R.styleable.View_scaleY: sy = a.getFloat(at, 1); break;
+            case com.android.internal.R.styleable.View_transformPivotX: setPivotX(a.getDimension(at, 0)); break;
+            case com.android.internal.R.styleable.View_transformPivotY: setPivotY(a.getDimension(at, 0)); break;
+            case com.android.internal.R.styleable.View_contentDescription: mContentDescription = a.getText(at); break;
+            case com.android.internal.R.styleable.View_tooltipText: setTooltipText(a.getText(at)); break;
+            case com.android.internal.R.styleable.View_foreground: mForeground = a.getDrawable(at); break;
+            case com.android.internal.R.styleable.View_stateListAnimator: { int r = a.getResourceId(at, 0); if (r != 0) setStateListAnimator(android.animation.AnimatorInflater.loadStateListAnimator(mContext, r)); break; }
+            case com.android.internal.R.styleable.View_foregroundGravity: mForegroundGravity = a.getInt(at, Gravity.FILL); break;
+            case com.android.internal.R.styleable.View_foregroundTint: foregroundTint().colours(a.getColorStateList(at)); break;
+            case com.android.internal.R.styleable.View_foregroundTintMode: foregroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
+            case com.android.internal.R.styleable.View_backgroundTint: backgroundTint().colours(a.getColorStateList(at)); break;
+            case com.android.internal.R.styleable.View_backgroundTintMode: backgroundTint().mode(Drawable.parseBlendMode(a.getInt(at, -1), null)); break;
+            case com.android.internal.R.styleable.View_fitsSystemWindows: mFitsSystemWindows = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_clipToOutline: if (a.getBoolean(at, false)) mPrivateFlags |= PFLAG_CLIP_TO_OUTLINE; break;
+            case com.android.internal.R.styleable.View_keepScreenOn: mKeepScreenOn = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_soundEffectsEnabled: mSoundEnabled = a.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.View_hapticFeedbackEnabled: mHapticEnabled = a.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.View_saveEnabled: if (!a.getBoolean(at, true)) mPrivateFlags |= PFLAG_SAVE_DISABLED; break;
+            case com.android.internal.R.styleable.View_duplicateParentState: if (a.getBoolean(at, false)) mPrivateFlags |= PFLAG_DUPLICATE_PARENT_STATE; break;
+            case com.android.internal.R.styleable.View_textAlignment: mTextAlignment = a.getInt(at, TEXT_ALIGNMENT_INHERIT); break;
+            case com.android.internal.R.styleable.View_transitionName: mTransitionName = a.getString(at); break;
+            case com.android.internal.R.styleable.View_layerType: setLayerType(a.getInt(at, LAYER_TYPE_NONE), null); break;
+            case com.android.internal.R.styleable.View_isScrollContainer: mMeglerScrollContainer = a.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.View_labelFor: mLabelFor = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_filterTouchesWhenObscured: setFilterTouchesWhenObscured(a.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.View_layoutDirection: mLayoutDirection = a.getInt(at, LAYOUT_DIRECTION_INHERIT); break;
+            case com.android.internal.R.styleable.View_textDirection: mTextDirection = a.getInt(at, 0); break;
+            case com.android.internal.R.styleable.View_overScrollMode: mOverScrollMode = a.getInt(at, OVER_SCROLL_IF_CONTENT_SCROLLS); break;
+            case com.android.internal.R.styleable.View_importantForAccessibility: mImportantForAccessibility = a.getInt(at, 0); break;
+            case com.android.internal.R.styleable.View_scrollX: mScrollX = a.getDimensionPixelOffset(at, 0); break;
+            case com.android.internal.R.styleable.View_scrollY: mScrollY = a.getDimensionPixelOffset(at, 0); break;
+            case com.android.internal.R.styleable.View_scrollbars: { int s = a.getInt(at, 0); mHorizontalScrollBar = (s & 0x100) != 0; mVerticalScrollBar = (s & 0x200) != 0; edges |= s != 0; break; }
+            case com.android.internal.R.styleable.View_scrollbarStyle: mScrollBarStyle = a.getInt(at, SCROLLBARS_INSIDE_OVERLAY); break;
+            case com.android.internal.R.styleable.View_verticalScrollbarPosition: mScrollBarPosition = a.getInt(at, SCROLLBAR_POSITION_DEFAULT); break;
+            case com.android.internal.R.styleable.View_scrollIndicators: mScrollIndicators = a.getInt(at, 0); break;
+            case com.android.internal.R.styleable.View_fadingEdge: if (megler.Manifest.targetSdk >= android.os.Build.VERSION_CODES.ICE_CREAM_SANDWICH) break;    /* (and for an older app as the next) */
+            case com.android.internal.R.styleable.View_requiresFadingEdge: { int f = a.getInt(at, 0); mHorizontalFades = (f & 0x1000) != 0; mVerticalFades = (f & 0x2000) != 0; edges |= f != 0; break; }
+            case com.android.internal.R.styleable.View_nextFocusDown: mNextFocusDown = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_nextFocusUp: mNextFocusUp = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_nextFocusLeft: mNextFocusLeft = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_nextFocusRight: mNextFocusRight = a.getResourceId(at, NO_ID); break;
+            case com.android.internal.R.styleable.View_onClick: {
                 final String handler = a.getString(at);
                 if (handler != null) setOnClickListener(new DeclaredOnClickListener(this, handler));
                 break;
             }
-            case megler.S.View_outlineProvider: { int o = a.getInt(at, 0); mOutlineProvider = o == 1 ? null : o == 2 ? ViewOutlineProvider.BOUNDS : o == 3 ? ViewOutlineProvider.PADDED_BOUNDS : ViewOutlineProvider.BACKGROUND; break; }
+            case com.android.internal.R.styleable.View_outlineProvider: { int o = a.getInt(at, 0); mOutlineProvider = o == 1 ? null : o == 2 ? ViewOutlineProvider.BOUNDS : o == 3 ? ViewOutlineProvider.PADDED_BOUNDS : ViewOutlineProvider.BACKGROUND; break; }
             }
         }
         if (edges) mEdges = new MeglerEdges(this, a);
