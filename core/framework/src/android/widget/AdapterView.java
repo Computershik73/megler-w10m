@@ -66,7 +66,7 @@ public abstract class AdapterView<T extends Adapter> extends ViewGroup {
     public abstract void setSelection(int position);
     public void setEmptyView(View v) { mEmptyView = v; final T adapter = getAdapter(); updateEmptyStatus(adapter == null || adapter.isEmpty()); }
     public View getEmptyView() { return mEmptyView; }
-    boolean isInFilterMode() { return false; }
+    protected boolean isInFilterMode() { return false; }
     /* One with nothing in it does not take the focus, whatever it was told; what it was told holds as soon as there is something. */
     private int mDesiredFocusableState = FOCUSABLE_AUTO;
     private boolean mDesiredFocusableInTouchModeState;

@@ -8,6 +8,10 @@ public class KeyboardView extends android.view.View implements android.view.View
     public KeyboardView(android.content.Context p0, android.util.AttributeSet p1, int p2) { super(p0, p1, p2); }
     public KeyboardView(android.content.Context p0, android.util.AttributeSet p1, int p2, int p3) { super(p0, p1, p2, p3); }
     public void closing() {}
+    @Override public void onMeasure(int w, int h) { super.onMeasure(w, h); }
+    @Override public void onSizeChanged(int w, int h, int oldw, int oldh) { super.onSizeChanged(w, h, oldw, oldh); }
+    @Override public void onDraw(android.graphics.Canvas c) { super.onDraw(c); }
+    @Override public void onDetachedFromWindow() { super.onDetachedFromWindow(); }
     public android.inputmethodservice.Keyboard getKeyboard() { return (android.inputmethodservice.Keyboard) meglerProps.get("Keyboard"); }
     protected android.inputmethodservice.KeyboardView.OnKeyboardActionListener getOnKeyboardActionListener() { return (android.inputmethodservice.KeyboardView.OnKeyboardActionListener) meglerProps.get("OnKeyboardActionListener"); }
     public boolean handleBack() { return false; }

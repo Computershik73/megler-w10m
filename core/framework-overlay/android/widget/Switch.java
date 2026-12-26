@@ -174,7 +174,7 @@ public class Switch extends CompoundButton {
         final int w = (int) Math.ceil(Layout.getDesiredWidth(t, mTextPaint));
         return StaticLayout.Builder.obtain(t, 0, t.length(), mTextPaint, w).build();
     }
-    @Override protected void onMeasure(int ws, int hs) {
+    @Override public void onMeasure(int ws, int hs) {
         int text = 0;
         if (mShowText) {
             if (mOn == null) mOn = words(mTextOn);

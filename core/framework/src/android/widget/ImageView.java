@@ -156,7 +156,7 @@ public class ImageView extends View {
     public void setBaseline(int b) { if (mBaseline != b) { mBaseline = b; requestLayout(); } }
     public void setBaselineAlignBottom(boolean a) { if (mBaselineAlignBottom != a) { mBaselineAlignBottom = a; requestLayout(); } }
     public boolean getBaselineAlignBottom() { return mBaselineAlignBottom; }
-    @Override protected int[] onCreateDrawableState(int extra) {
+    @Override public int[] onCreateDrawableState(int extra) {
         if (mState == null) return super.onCreateDrawableState(extra);
         if (!mMergeState) return mState;
         return mergeDrawableStates(super.onCreateDrawableState(extra + mState.length), mState);

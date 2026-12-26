@@ -5,6 +5,6 @@ package android.service.voice;
 public abstract class AlwaysOnHotwordDetector extends android.service.voice.AbstractDetector {
     protected AlwaysOnHotwordDetector() { super(); }
     public static abstract class Callback implements android.service.voice.HotwordDetector.Callback {
-        protected Callback() {}
+        public Callback() {}
     }
 }

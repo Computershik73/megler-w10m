@@ -17,6 +17,7 @@ public class TabWidget extends LinearLayout implements View.OnFocusChangeListene
     public TabWidget(Context c, AttributeSet a, int s, int r) { super(c, a, s, r); setOrientation(HORIZONTAL); }
 
     void meglerSetHost(TabHost h) { mHost = h; }
+    @Override public void dispatchDraw(android.graphics.Canvas c) { super.dispatchDraw(c); }
     void meglerAddTab(View indicator) {
         final int index = getChildCount();
         LayoutParams lp = new LayoutParams(0, LayoutParams.MATCH_PARENT, 1f);

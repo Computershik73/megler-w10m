@@ -2127,14 +2127,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
 
     // ---- state
-    @Override protected android.os.Parcelable onSaveInstanceState() {
+    @Override public android.os.Parcelable onSaveInstanceState() {
         android.os.Parcelable s = super.onSaveInstanceState();
         if (!mFreezesText && !(mText instanceof Editable)) return s;
         SavedState ss = new SavedState(s);
         ss.text = mText.toString(); ss.selStart = getSelectionStart(); ss.selEnd = getSelectionEnd();
         return ss;
     }
-    @Override protected void onRestoreInstanceState(android.os.Parcelable s) {
+    @Override public void onRestoreInstanceState(android.os.Parcelable s) {
         if (!(s instanceof SavedState)) { super.onRestoreInstanceState(s); return; }
         SavedState ss = (SavedState) s;
         super.onRestoreInstanceState(ss.getSuperState());

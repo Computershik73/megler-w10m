@@ -22,6 +22,7 @@ import java.util.HashMap;
 import java.util.List;
 
 public abstract class MediaBrowserService extends Service {
+    @Override public void dump(java.io.FileDescriptor fd, java.io.PrintWriter w, String[] args) {}
     private static final String TAG = "MediaBrowserService";
     public static final String SERVICE_INTERFACE = "android.media.browse.MediaBrowserService";
     public static final String KEY_MEDIA_ITEM = "media_item";

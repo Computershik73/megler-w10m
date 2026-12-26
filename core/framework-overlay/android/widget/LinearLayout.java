@@ -121,7 +121,7 @@ public class LinearLayout extends ViewGroup {
         if (mOrientation == VERTICAL) return new LayoutParams(LayoutParams.MATCH_PARENT, LayoutParams.WRAP_CONTENT);
         return null;
     }
-    @Override protected ViewGroup.LayoutParams generateLayoutParams(ViewGroup.LayoutParams p) {
+    @Override protected LayoutParams generateLayoutParams(ViewGroup.LayoutParams p) {
         if (p instanceof LayoutParams) return new LayoutParams((LayoutParams) p);
         if (p instanceof MarginLayoutParams) return new LayoutParams((MarginLayoutParams) p);
         return new LayoutParams(p);

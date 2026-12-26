@@ -520,7 +520,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         /* (The row as far down as it was, if there is as much room as there was.) */
         if (s.selectedId < 0 || s.height == getHeight()) setSelectionFromTopMegler(at, s.viewTop - mListPadding.top); else setSelectionFromTopMegler(at, 0);
     }
-    void handleDataChanged() {
+    protected void handleDataChanged() {
         int count = mItemCount;
         if (count > 0) {
             if (mPending != null) giveBack();
@@ -916,7 +916,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         final int below = getChildAt(count - 1).getBottom() - (getHeight() - mPaddingBottom);
         return below > 0 ? below / (float) getVerticalFadingEdgeLength() : super.getBottomFadingEdgeStrength();
     }
-    @Override protected boolean verifyDrawable(Drawable dr) { return mSelector == dr || super.verifyDrawable(dr); }
+    @Override public boolean verifyDrawable(Drawable dr) { return mSelector == dr || super.verifyDrawable(dr); }
     @Override public void jumpDrawablesToCurrentState() { super.jumpDrawablesToCurrentState(); if (mSelector != null) mSelector.jumpToCurrentState(); }
     @Override public void invalidateDrawable(Drawable d) { if (d == mSelector) { android.graphics.Rect b = d.getBounds(); invalidate(b.left, b.top, b.right, b.bottom); } else super.invalidateDrawable(d); }
     @Override protected void onAttachedToWindow() { super.onAttachedToWindow(); getViewTreeObserver().addOnTouchModeChangeListener(this); if (mAdapter != null && mDataSetObserver == null) { mDataSetObserver = new AdapterDataSetObserver(); mAdapter.registerDataSetObserver(mDataSetObserver); mDataChanged = true; mOldItemCount = mItemCount; mItemCount = mAdapter.getCount();

@@ -9401,6 +9401,10 @@ public class Main extends Activity {
             detail = Posted.queue();
             return ("[message 7, task, message 0]; [b, a, c]; barrier: true [passes] [behind] IllegalStateException; told=1,1").equals(detail);
         });
+        step("api-access", () -> {
+            detail = Small.access(this);
+            return "kept true true true 345 true".equals(detail);
+        });
         step("codec-no-surface", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau"), a = Stream.read(getAssets(), "aac.mgau");
             StringBuilder said = new StringBuilder();
