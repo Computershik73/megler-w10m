@@ -7247,15 +7247,18 @@ static int run_data(void)
      */
     mg_sleep_ns(1500000000ull);
     megler_say_stacks();
-    {
+    if (mg_artvm_routed()) {
+        /* (ART says its threads' stacks itself, for a SIGQUIT, once the native round is said.) */
+        int first = wait_line("stacks: native round now", 0, 30), head = wait_line("stacks: ART's threads now (SIGQUIT)", first < 0 ? 0 : first, 30);
+        CHECK(first >= 0 && head > first);
+        CHECK(wait_line("at megler.test.data.Main.stuckHolder(", head < 0 ? 0 : head, 30) >= 0);
+    } else {
         int head = wait_line("stacks: every Java thread now (asked for while the app runs)", 0, 30), m;
         CHECK(head >= 0);
         CHECK(wait_line("stacks: native round now", head, 30) >= 0); /* (After the last of them: each is a line of its own, and they take a while.) */
-        if (!mg_artvm_routed()) {
-            for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
-            CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
-            CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
-        }
+        for (m = find_line(" to enter the monitor of a java/lang/Object (", head); m >= 0 && !strstr(line_at(m), "stacks: thread "); m = find_line(" to enter the monitor of a java/lang/Object (", m + 1)) {}
+        CHECK(m >= 0 && strstr(line_at(m), "\"main\", waiting ") != NULL);
+        CHECK(find_line("stacks:   megler/test/data/Main.stuckHolder line ", head) >= 0);
     }
     /*
      * The main thread's profile says what its waits were on, every 10 s (mg_java.c, hot_waits_say): the looper's, and the 8 s
