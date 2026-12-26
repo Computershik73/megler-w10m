@@ -2382,6 +2382,10 @@ Spotify's native core does (`core/tests/guest/t_aaudio.c`):
 
 ### Films
 
+This is a game's that runs without Java; in a Java app `libmediandk.so`'s
+extractor and decoders are the framework's (docs/JAVA.md, "Decoders for
+MediaCodec").
+
 The core decodes nothing. An app that plays a film asks Android for an extractor
 (the film's tracks and samples) and a decoder for each track; `ndk/mg_media.c` is
 both, as `libmediandk.so`, and passes the work through. The extractor copies the

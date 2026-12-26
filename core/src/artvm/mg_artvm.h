@@ -146,6 +146,16 @@ void *mg_artvm_direct_buffer(mg_jobj *o, i64 *capacity);
 void *mg_artvm_array_address(mg_jobj *o);
 /* A host thread as one of the app's (mg_dvm_thread_attach) and its end (mg_dvm_thread_detach); an object thrown. */
 bool mg_artvm_attach(const char *name, bool daemon);
+/*
+ * Native code's own call that C answers with Java's code (a function of libmediandk's: drivers/mg_java_nmedia.c), a scope as a native
+ * method is: the arrays C makes or is given in it are its own copies, written back and forgotten as it ends, and the handles let go of.
+ * Outside a native method there is no such end, and each array would be written back and read again by every later call of the thread's.
+ */
+typedef struct mg_artvm_call { void *arrays; int n, cap; } mg_artvm_call;
+void mg_artvm_call_begin(mg_artvm_call *c);
+void mg_artvm_call_end(mg_artvm_call *c);
+/* A thread of the app's ends: one that only the layer had made known to ART is made unknown to it. */
+void mg_artvm_thread_ends(void);
 void mg_artvm_detach(void);
 void mg_artvm_throw_object(mg_jobj *e);
 /* A shared library of the app's on its own class loader (megler.Native.appLibraryPaths), and those so far ("a:b"), or NULL. */

@@ -879,8 +879,9 @@ Android's fails one that cannot go on: its dequeues answer `AMEDIA_ERROR_UNKNOWN
 until it is stopped, and the engine gives the film up. These pictures are RGB32
 from the software decoder because what takes them -- a `SurfaceTexture`'s upload,
 an app's output buffers -- takes RGBA; the decoders on the graphics processor
-(DXVA, since 0.1.0.635) are `android.media.MediaCodec`'s, the Java one's, and not
-this library's yet.
+(DXVA, since 0.1.0.635) are `android.media.MediaCodec`'s, the Java one's; after
+0.1.0.989 this library's in a Java app are those too (docs/JAVA.md, "Decoders for
+MediaCodec"), and what is said here is a game's that runs without Java.
 Pictures go where Android puts them: the engine makes a `SurfaceTexture` on an
 external texture of its own, and `updateTexImage` uploads the newest picture to an
 ordinary texture and makes the external one an EGLImage of it (ANGLE has

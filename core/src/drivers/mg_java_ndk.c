@@ -974,6 +974,8 @@ static mg_jobj *surface_of(mg_nwindow *b)
     return NULL;
 }
 
+mg_jobj *mg_java_window_surface(mg_nwindow *w) { return surface_of(w); }
+
 /* --------------------------------------------- the asset manager of an AssetManager
  *
  * AAssetManager_fromJava. The framework's AssetManager is one of three kinds (android/content/res/AssetManager.java): the

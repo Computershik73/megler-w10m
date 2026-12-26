@@ -215,6 +215,21 @@ static void *live_env(void)
     return env;
 }
 
+/*
+ * Whether this thread is known to ART only because the layer called Java on it: native code's own call that is Java's here
+ * (AMediaCodec's, drivers/mg_java_nmedia.c), on a thread of the app's that never asked for a JNIEnv. ART ends the app for a
+ * thread that goes and has not been made unknown to it ("Native thread exited without calling DetachCurrentThread"), and
+ * that thread's code knows nothing of it: the layer does it (mg_artvm_thread_ends, as the thread's keys are let go of).
+ */
+static MG_THREAD_LOCAL bool t_lent;
+
+void mg_artvm_thread_ends(void)
+{
+    if (!t_lent) return;
+    t_lent = false;
+    mg_artvm_detach();
+}
+
 void *mg_artvm_env(void)
 {
     void *env = NULL;
@@ -226,6 +241,7 @@ void *mg_artvm_env(void)
     if (MG_GFN(f_w_vpw, VMFN(A.vm, V_GetEnv))(A.vm, &env, 0x00010006) != 0 || !env) {
         env = NULL;
         if (MG_GFN(f_w_vpp, VMFN(A.vm, V_AttachCurrentThread))(A.vm, &env, NULL) != 0) return NULL;
+        t_lent = true;
     }
     t_env = env;
     return env;
@@ -535,6 +551,27 @@ static void unpin_all(void *env)
     }
     mg_lock_release(&A.lock);
     t_npins = 0;
+}
+
+void mg_artvm_call_begin(mg_artvm_call *c)
+{
+    c->arrays = t_dirty;
+    c->n = t_ndirty;
+    c->cap = t_dirty_cap;
+    t_dirty = NULL;
+    t_ndirty = t_dirty_cap = 0;
+    t_depth++;
+}
+
+void mg_artvm_call_end(mg_artvm_call *c)
+{
+    void *env = live_env();
+    if (env) flush_and_forget(env);
+    free(t_dirty);
+    t_dirty = (art_obj **)c->arrays;
+    t_ndirty = c->n;
+    t_dirty_cap = c->cap;
+    if (--t_depth == 0 && env) unpin_all(env);
 }
 
 static void free_handle(art_obj *a)
@@ -4745,6 +4782,9 @@ int mg_artvm_thread_state(const mg_gthread *t) { (void)t; return 0; }
 bool mg_artvm_is_code(mg_addr a) { (void)a; return false; }
 bool mg_artvm_monitor_exit(mg_jobj *o) { (void)o; return false; }
 bool mg_artvm_leave(const mg_gthread *t) { (void)t; return true; }
+void mg_artvm_thread_ends(void) {}
+void mg_artvm_call_begin(mg_artvm_call *c) { (void)c; }
+void mg_artvm_call_end(mg_artvm_call *c) { (void)c; }
 bool mg_artvm_presumed(void) { return false; }
 void mg_artvm_set_root(const char *root)
 {

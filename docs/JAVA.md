@@ -12658,6 +12658,31 @@ Android's codec does in a process of its own:
   Android 5 found nothing in the one it kept: no sound, or a
   `BufferUnderflowException`.
 
+**Native code's decoders and media files** (`libmediandk.so`'s `AMediaCodec` and
+`AMediaExtractor`) are, in a Java app, the framework's own `MediaCodec` and
+`MediaExtractor` (`megler.media.NativeMedia`, `drivers/mg_java_nmedia.c`), as on
+Android they are one thing under two names: the same decoders, on the graphics
+processor where Java's are, onto the same surfaces, with an
+`AMediaDataSource` of the app's own, and with `AMediaCodec_setAsyncNotifyCallback`.
+A handle holds the object's number; a format passes as bytes, all its keys with
+it; what Java throws is the function's answer (`media_status_t`), said in the
+log. All of Android 14's names of keys are there (`ndk/mg_media_keys.inc`), and
+its functions but the encoder's, which answer `AMEDIA_ERROR_UNSUPPORTED`, and
+protected media's, which say there is none. Before, `ndk/mg_media.c` was all
+there was: a game's films, decoded whole by the shell for an engine that runs
+without Java (docs/ARCHITECTURE.md, "Films"), whose codec takes nothing but its
+own extractor's tickets and whose pictures reach only its own `SurfaceTexture`.
+In a Java app VLC, which decodes through `AMediaCodec`, had no hardware decoder,
+and a Unity game's `VideoPlayer` decoded its film and showed nothing. The
+natives app's "native-media" plays a film so into buffers, onto a surface and from
+the callbacks, and a sound, on both Java machines.
+
+A thread of the app's that never asked for a `JNIEnv` is made known to the Java
+machine by the first such call. ART ends the app for one that goes so ("Native
+thread exited without calling DetachCurrentThread"), so the layer makes it
+unknown again as its keys are let go of (`mg_artvm_thread_ends`), after the
+app's own destructors.
+
 What the core does between an app's buffers and that call:
 
 - **Pictures.** An app may hand H.264 and H.265 over with start codes or

@@ -85,6 +85,10 @@ const mg_jhle *mg_java_sqlite_natives(void);
 const mg_jhle *mg_java_ndk_natives(void);
 /* megler.media.ReaderTexture: the pictures of image readers, native code's and Java's (mg_java_images.c). */
 const mg_jhle *mg_java_images_natives(void);
+const mg_jhle *mg_java_nmedia_natives(void);   /* drivers/mg_java_nmedia.c: native code's decoders and media files */
+/* The Surface of a native window that is a view's or a texture's, as ANativeWindow_toSurface gives it; NULL for one that is neither. */
+struct mg_nwindow;
+struct mg_jobj *mg_java_window_surface(struct mg_nwindow *w);
 /* The android.hardware.HardwareBuffer of an AHardwareBuffer, which takes a reference of its own (mg_java_ndk.c); NULL for none. */
 mg_jobj *mg_java_hardware_buffer(void *buffer);
 /* megler.Audio: AudioTrack, MediaPlayer and SoundPool (mg_java_audio.c). */

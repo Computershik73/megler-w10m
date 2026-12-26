@@ -403,6 +403,14 @@ public class Main extends Activity {
                     + "; drawn=0 told=1,1 taken=0,-1 6x2 0,0,6,2 format=23 planes=3 timed=1 buffer=6x2,1 ff0000ff ff00ff00 yuv=52,90,5a,f0"
                     + "; surface=1 told=4 first=ffff0000 newest=ff604020 third=-30002; quiet=4; gone=1").equals(detail);
         });
+        // Native code's decoders and media files (libmediandk's AMediaCodec and AMediaExtractor), as VLC, Unity's films and FFmpeg have
+        // them: a film's pictures as bytes, on a surface and from callbacks, a sound, a file through a reader of its own (jni/nmedia.c).
+        step("native-media", () -> {
+            detail = Media.run(getAssets(), getCacheDir());
+            return detail.startsWith("open=0 tracks=1 video/avc 64x48 ") && detail.contains(" csd=1 rate=23.5 sample=0,1,1; c2.megler.avc.decoder encoder=0 buffers=0: 90 of 90, ended=1 formats=1 colour=21 64x48 64x48")
+                    && detail.contains("; surface=0: 90, ended=1 colour=7f000789; called back=0: 90 of 90, ended=1 formats=1 errors=0; own reader=0: 90 samples, read=1, after=-1; written=0: 90; sound=0: audio/mp4a-latm ")
+                    && detail.contains(", bytes, ended=1; threads=3, read 90 of 64x48 turned 90; shown ") && detail.endsWith(", the last 64x48 grey");
+        });
         step("direct-buffer", () -> {
             ByteBuffer mine = ByteBuffer.allocateDirect(16);
             mine.put(0, (byte) 5);

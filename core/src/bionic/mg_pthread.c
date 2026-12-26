@@ -577,12 +577,18 @@ static void run_key_destructors(mg_gthread *t)
             void *v = t->keys[i];
             mg_addr dtor = g_keys[i].dtor;
             if (!v || !g_keys[i].used || t->key_seq[i] != g_keys[i].seq) continue;
+            if (!round && dtor && mg_artvm_is_code(dtor)) {
+                /* (ART's own, which ends the app for a thread it still knows, comes after the app's: one of those may be to make it unknown.) */
+                any = true;
+                continue;
+            }
             t->keys[i] = NULL;
             if (dtor) {
                 MG_GFN(void (*)(void *), dtor)(v);
                 any = true;
             }
         }
+        if (!round) mg_artvm_thread_ends();
         if (!any) break;
     }
 }
