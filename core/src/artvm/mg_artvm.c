@@ -1422,6 +1422,12 @@ static void heap_limit_flag(const char *rest, void *user)
     if (end != rest && n >= 0 && n <= (long)HEAP_CAPACITY_MB) *(u32 *)user = (u32)n;
 }
 
+static void heap_start_flag(const char *rest, void *user)
+{
+    const int mb = atoi(rest);
+    if (mb >= 4 && mb <= 192) *(u32 *)user = (u32)mb;
+}
+
 /* The growth limit the heap is made with (the flags art-heap-limit-<MB>, 0 or the capacity for none), its main space in pieces then. */
 static u32 heap_limit_choose(void)
 {
@@ -4618,7 +4624,15 @@ static bool create_vm(void)
     options[n++].option = "-Xgc:CMS";
     options[n++].option = "-XX:BackgroundGC=CMS";
     options[n++].option = "-XX:DisableHSpaceCompactForOOM";
-    options[n++].option = weak_phone ? "-Xms8m" : "-Xms16m";
+    /* What may be allocated before the first collection (the flag art-heap-start-<MB>: Telegram's comes before its first frame, 97 ms on another core of the HP Elite x3). */
+    {
+        static char start[24];
+        u32 mb = 0;
+        mg_flags_each("art-heap-start-", heap_start_flag, &mb);
+        snprintf(start, sizeof(start), "-Xms%um", (unsigned)(mb ? mb : weak_phone ? 8u : 16u));
+        options[n++].option = start;
+        if (mb) mg_info("art: the heap starts with %u MB (the flag art-heap-start-<MB>)", (unsigned)mb);
+    }
     options[n++].option = "-Xmx256m";
     /* The heap's growth limit below its capacity, its main space in pieces (see "the heap's tail"). */
     {
