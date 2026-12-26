@@ -316,6 +316,14 @@ static void out_add(void *base, size_t size, u64 id)
     pthread_mutex_unlock(&g_views_lock);
 }
 
+/* Whether a file has such a view: what is written into it is in the file unsaid. */
+static bool out_has(u64 id)
+{
+    size_t i;
+    for (i = 0; i < MG_COUNT(g_out) && !(g_out[i].base && g_out[i].id == id); i++) {}
+    return i < MG_COUNT(g_out);
+}
+
 static void out_write(const void *p, size_t size, bool goes)
 {
     size_t i;
@@ -3338,7 +3346,7 @@ struct mg_file {
     u32 copy;                          /* ... in which copy of the process (g_copies) */
     u8 *ahead;                         /* what was read ahead: ahead_n bytes from ahead_at on */
     u64 ahead_at, ahead_ns;
-    u32 ahead_n, ahead_writes;
+    u32 ahead_n, ahead_cap, ahead_writes;
 #endif
 };
 
@@ -4408,8 +4416,12 @@ static bool read_again(void *buf, size_t n, int *tries)
 #endif
 
 #if defined(__QNXNTO__)
-/* Whether a file's place is kept here, and it is read by offsets: an lseek asks nobody, and one descriptor may be several's. */
-static bool placed(const mg_file *f) { return f->ram || f->soft; }
+/*
+ * Whether a file's place is kept here, and it is read and written by offsets: an lseek asks nobody, and one descriptor may be several's.
+ * (Of those open to be written too: Java's RandomAccessFile asks where it is and where the file ends around each of its reads of a few bytes,
+ * each a message to the file system, which an app's start has twenty threads wait for. Not of one that adds at the end, wherever that is.)
+ */
+static bool placed(const mg_file *f) { return f->ram || f->soft || f->own; }
 
 /* The place's lock. A thread of the parent's may have held it as the process was copied (mg_host_fork): the copy has it anew. */
 static void place_take(mg_file *f)
@@ -4426,14 +4438,16 @@ static void place_take(mg_file *f)
 }
 
 /*
- * A small read of a file that is only read, out of 8 KB read at once. What a read costs Linux a microsecond is a message to
+ * A small read of a file, out of 8 KB read at once, and of 32 and 64 where one such piece was read to its end after another: a file read whole is
+ * so few messages, its end known without one more. What a read costs Linux a microsecond is a message to
  * the file system here, a fifth of a millisecond when nobody else asks it and five when an app starts, whatever its
  * size; and Java's RandomAccessFile reads an int a byte at a time, DataInputStream a short: Google Play services read a table of
  * theirs two bytes a message for as long as Play Store was looked at. What was read ahead is good while nobody of
  * Megler's has written into the file (mg_known_writes), and for half a second, for others. -1: read as any other.
  */
-#define AHEAD_SMALL 1024
+#define AHEAD_SMALL 8192
 #define AHEAD_SIZE 8192
+#define AHEAD_MOST 65536
 #define AHEAD_LOCKS 16
 static pthread_mutex_t g_ahead_lock[AHEAD_LOCKS] = { [0 ... AHEAD_LOCKS - 1] = PTHREAD_MUTEX_INITIALIZER };
 static i64 ahead_read(mg_file *f, void *buf, size_t n, u64 offset)
@@ -4442,15 +4456,22 @@ static i64 ahead_read(mg_file *f, void *buf, size_t n, u64 offset)
     const u64 now = mg_time_monotonic_ns();
     u32 writes;
     i64 got = -1;
-    if (!mg_known_writes(f->id, &writes)) return -1;
+    /* (Not of a file this process writes by a view: that is in it unsaid.) */
+    if (!mg_known_writes(f->id, &writes) || out_has(f->id)) return -1;
     pthread_mutex_lock(m);
     /* (Short of its size, it ends with the file.) */
-    if (!f->ahead || offset < f->ahead_at || offset + n > f->ahead_at + (f->ahead_n < AHEAD_SIZE ? ~0ull - f->ahead_at : f->ahead_n) || f->ahead_writes != writes ||
+    if (!f->ahead || offset < f->ahead_at || offset + n > f->ahead_at + (f->ahead_n < f->ahead_cap ? ~0ull - f->ahead_at : f->ahead_n) || f->ahead_writes != writes ||
         now - f->ahead_ns > 500000000ull) {
         ssize_t r;
-        if (!f->ahead) f->ahead = (u8 *)malloc(AHEAD_SIZE);
+        u32 cap = f->ahead_cap ? f->ahead_cap : AHEAD_SIZE;
+        /* (On from inside the last piece or right behind it: the rest of the piece again with the next, a longer one.) */
+        if (f->ahead && f->ahead_n == f->ahead_cap && offset > f->ahead_at && offset <= f->ahead_at + f->ahead_n && cap < AHEAD_MOST) cap = cap < 32768 ? 32768 : AHEAD_MOST;
+        if (cap != f->ahead_cap) {
+            u8 *more = (u8 *)realloc(f->ahead, cap);
+            if (more) f->ahead = more, f->ahead_cap = cap;
+        }
         if (f->ahead) {
-            do r = pread(f->fd, f->ahead, AHEAD_SIZE, (off_t)offset); while (r < 0 && errno == EINTR);
+            do r = pread(f->fd, f->ahead, f->ahead_cap, (off_t)offset); while (r < 0 && errno == EINTR);
             f->ahead_at = offset;
             f->ahead_n = r > 0 ? (u32)r : 0;
             f->ahead_writes = writes;
@@ -4480,10 +4501,13 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
     if (placed(f)) {
         i64 got;
         place_take(f);
-        got = mg_file_pread(f, buf, n, f->ram_at, err);
-        if (got > 0) f->ram_at += (u64)got;
+        if (placed(f)) {
+            got = mg_file_pread(f, buf, n, f->ram_at, err);
+            if (got > 0) f->ram_at += (u64)got;
+            pthread_mutex_unlock(&f->place_lock);
+            return got;
+        }
         pthread_mutex_unlock(&f->place_lock);
-        return got;
     }
     at = g_nwatched && watch_overlaps(buf, n) ? lseek(f->fd, 0, SEEK_CUR) : (off_t)-1;
 #endif
@@ -4503,6 +4527,20 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
     ssize_t r;
     BEFORE_SYSTEM_READ(buf, n);
+#if defined(__QNXNTO__)
+    if (f->own) {
+        place_take(f);
+        if (f->own) {
+            do r = pwrite(f->fd, buf, n, (off_t)f->ram_at); while (r < 0 && errno == EINTR);
+            if (r > 0) f->ram_at += (u64)r;
+            else if (r < 0) SET_ERR();
+            pthread_mutex_unlock(&f->place_lock);
+            if (f->written) written(f);
+            return r;
+        }
+        pthread_mutex_unlock(&f->place_lock);
+    }
+#endif
     do r = write(f->fd, buf, n); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
     if (f->written) written(f);
@@ -4554,7 +4592,6 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
 #if defined(__QNXNTO__)
     if (placed(f)) {
         i64 to = offset;
-        if (whence == 1) to += (i64)f->ram_at;
         if (whence == 2) {
             struct stat s;
             if (f->ram) to += (i64)f->ram->st.size;
@@ -4564,13 +4601,19 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
                 return -1;
             }
         }
-        if (to < 0) {
-            errno = EINVAL;
-            SET_ERR();
-            return -1;
+        place_take(f);
+        if (placed(f)) {
+            if (whence == 1) to += (i64)f->ram_at;
+            if (to >= 0) f->ram_at = (u64)to;
+            pthread_mutex_unlock(&f->place_lock);
+            if (to < 0) {
+                errno = EINVAL;
+                SET_ERR();
+                return -1;
+            }
+            return to;
         }
-        f->ram_at = (u64)to;
-        return to;
+        pthread_mutex_unlock(&f->place_lock);
     }
 #endif
     r = lseek(f->fd, (off_t)offset, whence == 0 ? SEEK_SET : whence == 1 ? SEEK_CUR : SEEK_END);
@@ -7517,6 +7560,23 @@ static void host_locks_anew(void)
     g_sleepers_free = NULL;
 }
 
+/* The places of the files open to be written, the kernel's again before the process is copied: they are the copy's and the parent's together, as Linux has them. */
+static void places_give(void)
+{
+    mg_file *f;
+    pthread_mutex_lock(&g_written_lock);
+    for (f = g_written; f; f = f->next) {
+        if (!f->own) continue;
+        place_take(f);
+        if (f->own) {
+            lseek(f->fd, (off_t)f->ram_at, SEEK_SET);
+            f->own = false;
+        }
+        pthread_mutex_unlock(&f->place_lock);
+    }
+    pthread_mutex_unlock(&g_written_lock);
+}
+
 /*
  * fork(2) of QNX: the child has the calling thread alone, whatever the parent has, and what MAP_SHARED maps stays shared; its
  * private memory is a copy. A process needs the ability PROCMGR_AID_FORK for it, which it may give itself.
@@ -7529,6 +7589,7 @@ static pid_t fork_host(bool *locks)
     procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_FORK, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_FORK,
                     PROCMGR_AID_EOL);
     sigfillset(&all);
+    places_give();
     pthread_sigmask(SIG_BLOCK, &all, &old);
     *locks = host_locks_take();
     pid = fork();
