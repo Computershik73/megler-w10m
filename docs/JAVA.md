@@ -7284,7 +7284,9 @@ What the user does goes back (`megler_notification_answer`): a toast pressed
 brings the app's window to the front and sends its content intent once the app
 is back, and takes it away where it is `setAutoCancel`; a button sends its
 intent, through a background task in the app's own process where it opens no
-page; a reply comes in the intent's `RemoteInput` results; one put away while
+page (held for twenty seconds, since a suspended process runs again for as long
+as the task lasts, and the app's receiver and a reply on its way over the network
+come after its beginning); a reply comes in the intent's `RemoteInput` results; one put away while
 it is a banner sends its delete intent. Where the app has ended meanwhile, a toast
 it left behind starts it and opens the page the notification was for: that
 intent is kept beside it in the app's data folder (`.megler_notifications`, a

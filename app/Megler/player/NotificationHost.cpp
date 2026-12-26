@@ -15,6 +15,8 @@
 #include <winrt/Windows.System.Threading.h>
 #include <winrt/Windows.UI.Notifications.h>
 
+#include <atomic>
+#include <chrono>
 #include <deque>
 #include <map>
 #include <set>
@@ -50,6 +52,24 @@ std::mutex gMutex; // the two below
 std::deque<std::function<void()>> gQueue;
 bool gDraining = false;
 
+/// What was thrown, said (in a catch): a refusal of Windows', or, as C++/WinRT throws its E_OUTOFMEMORY too, no memory. One notification less, and no more
+/// than that: the next is shown, and the app, whose call it may be, goes on.
+void sayThrown() noexcept {
+    try {
+        throw;
+    } catch (const hresult_error& e) {
+        try {
+            shellLog::write(format("notifications: refused by Windows (0x%08X %s)", unsigned(e.code().value), narrow(e.message()).c_str()));
+        } catch (...) {
+        }
+    } catch (...) {
+        try {
+            shellLog::write("notifications: no memory for one");
+        } catch (...) {
+        }
+    }
+}
+
 void drain() {
     for (;;) {
         std::function<void()> next;
@@ -64,8 +84,8 @@ void drain() {
         }
         try {
             next();
-        } catch (const hresult_error& e) {
-            shellLog::write(format("notifications: refused by Windows (0x%08X %s)", unsigned(e.code().value), narrow(e.message()).c_str()));
+        } catch (...) {
+            sayThrown();
         }
     }
 }
@@ -79,7 +99,7 @@ void post(std::function<void()> work) {
     }
     try {
         winrt::Windows::System::Threading::ThreadPool::RunAsync([](auto&&) { drain(); });
-    } catch (const hresult_error&) {
+    } catch (...) {
         std::lock_guard<std::mutex> lock(gMutex);
         gDraining = false; // (with the next one)
     }
@@ -216,7 +236,7 @@ void hideNow(const std::string& key, const std::string& package) {
 bool MEGLER_CB allowedThunk(void*) {
     try {
         return ToastNotificationManager::CreateToastNotifier().Setting() == NotificationSetting::Enabled;
-    } catch (const hresult_error&) {
+    } catch (...) {
         return true; // (a package Windows has not seen a toast of yet has no setting either)
     }
 }
@@ -230,7 +250,7 @@ Picture pictureOf(const uint32_t* pixels, int width, int height) {
     return p;
 }
 
-void MEGLER_CB showThunk(void*, const megler_notification* n) {
+void MEGLER_CB showThunk(void*, const megler_notification* n) try {
     auto s = std::make_shared<Shown>();
     toastXml::Words& w = s->words;
     w.package = systemHost::runningPackage();
@@ -247,23 +267,30 @@ void MEGLER_CB showThunk(void*, const megler_notification* n) {
     s->icon = pictureOf(n->icon, n->icon_w, n->icon_h);
     s->picture = pictureOf(n->picture, n->picture_w, n->picture_h);
     post([s] { showNow(*s); });
+} catch (...) {
+    sayThrown();
 }
 
-void MEGLER_CB hideThunk(void*, const char* key) {
+void MEGLER_CB hideThunk(void*, const char* key) try {
     post([key = std::string(key), package = systemHost::runningPackage()] { hideNow(key, package); });
+} catch (...) {
+    sayThrown();
 }
 
-/// What a toast's arguments say was pressed, to the app where it runs here; the Android package they name, empty for none of ours.
-std::string answered(const std::string& argument, ValueSet const& input) {
+/// What a toast's arguments say was pressed, to the app where it runs here (`told`: it was, and works on it now); the Android package they name, empty
+/// for none of ours.
+std::string answered(const std::string& argument, ValueSet const& input, bool* told = nullptr) {
     const auto pressed = toastXml::pressed(argument);
     if (!pressed) return {};
     // An app that does not run, or only begins to: it opens the page once it does, where its framework kept it (megler.Notifications).
     const auto openLater = [&pressed] {
         if (pressed->what == MEGLER_NOTIFICATION_PRESSED) megler_start_activity((MEGLER_NOTIFICATION_PREFIX + pressed->key).c_str());
     };
-    if (pressed->package != systemHost::runningPackage()) {
+    const std::string running = systemHost::runningPackage();
+    if (pressed->package != running) {
         shellLog::write("notifications: one of " + pressed->package + " was pressed, which does not run here yet");
-        openLater();
+        // (Not where another app does: the page would be opened in that one, whose own notifications have the same keys.)
+        if (running.empty()) openLater();
         return pressed->package;
     }
     std::string reply;
@@ -275,10 +302,23 @@ std::string answered(const std::string& argument, ValueSet const& input) {
         }
     }
     shellLog::write(format("notifications: %s%s", pressed->what == MEGLER_NOTIFICATION_PRESSED ? "one was pressed" : "a button of one was pressed", typed ? ", with a reply" : ""));
-    if (!megler_notification_answer(pressed->key.c_str(), pressed->what, typed ? reply.c_str() : nullptr)) openLater();
+    const bool taken = megler_notification_answer(pressed->key.c_str(), pressed->what, typed ? reply.c_str() : nullptr);
+    if (!taken) openLater();
+    if (told) *told = taken;
     return pressed->package;
 }
 
+} // namespace
+
+namespace {
+/// A background task that goes on after its beginning, until it is let go of, once.
+struct Held {
+    winrt::Windows::ApplicationModel::Background::BackgroundTaskDeferral deferral{nullptr};
+    std::atomic<bool> gone{false};
+    void letGo() {
+        if (!gone.exchange(true)) deferral.Complete();
+    }
+};
 } // namespace
 
 megler_notification_host callbacks() {
@@ -297,7 +337,21 @@ std::string activated(winrt::Windows::ApplicationModel::Activation::IActivatedEv
 bool backgroundActivated(winrt::Windows::ApplicationModel::Background::IBackgroundTaskInstance const& task) {
     const auto pressed = task.TriggerDetails().try_as<ToastNotificationActionTriggerDetail>();
     if (!pressed) return false;
-    answered(narrow(pressed.Argument()), pressed.UserInput());
+    // The process may have been a suspended one's, which runs again for this task and for as long as it lasts. What the app does with an answer -- its
+    // receiver on its main thread, a reply on its way over the network -- comes after this has returned: the task is held for it, twenty of the thirty
+    // seconds Windows gives one.
+    auto held = std::make_shared<Held>();
+    held->deferral = task.GetDeferral();
+    task.Canceled([held](auto&&, auto&&) { held->letGo(); });
+    bool told = false;
+    try {
+        answered(narrow(pressed.Argument()), pressed.UserInput(), &told);
+        if (told) winrt::Windows::System::Threading::ThreadPoolTimer::CreateTimer([held](auto&&) { held->letGo(); }, std::chrono::seconds(20));
+    } catch (...) {
+        sayThrown();
+        told = false;
+    }
+    if (!told) held->letGo();
     return true;
 }
 
