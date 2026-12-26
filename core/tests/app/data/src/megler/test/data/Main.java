@@ -9407,6 +9407,10 @@ public class Main extends Activity {
             detail = Small.tables();
             return "true true true null null".equals(detail);
         });
+        step("managers-there", () -> {
+            detail = Small.managers(this);
+            return "[FAILURE(14)]: Megler has no search index; [FAILURE(14)]: Megler has no search index; false false".equals(detail);
+        });
         step("db-windows", () -> {
             detail = Databases.windows(this);
             return ("rows=6000 windowed=true right=true; too big: SQLiteBlobTooBigException: Row too big to fit into CursorWindow requiredPos=0, totalRows=1; "
