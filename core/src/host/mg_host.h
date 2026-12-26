@@ -1153,7 +1153,8 @@ enum {
     MG_MEMORY_CALLS
 };
 MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);
-/* Moves on each time this process has made or emptied a file, renamed or removed one: a folder listed since has not changed by it. */
+/* Moves on each time this process has made or emptied a file, renamed or removed one, in a folder of flags (a path with "flags" in
+   it): the list of them the core keeps (mg_api.c) has not changed since by it. */
 MG_HOSTAPI u32 mg_path_changes(void);
 MG_HOSTAPI bool mg_raw_path_stat(const char *path, mg_stat *st, int *err);
 MG_HOSTAPI mg_file *mg_raw_file_open(const char *path, int flags, int *err);

@@ -19075,7 +19075,18 @@ static void test_path_roots(const char *scratch)
     CHECK(!mg_path_stat(path, &st, &err) && err == MG_E_NOENT);
     CHECK(mg_file_write_all(path, "one", 3) && mg_path_stat(path, &st, &err) && st.size == 3);
     CHECK(mg_file_write_all(other, "seven77", 7) && mg_path_rename(other, path, &err) && mg_path_stat(path, &st, &err) && st.size == 7);
-    CHECK(!mg_path_stat(other, &st, &err) && err == MG_E_NOENT && mg_path_changes() != 0);
+    CHECK(!mg_path_stat(other, &st, &err) && err == MG_E_NOENT);
+    {
+        /* (What is made or removed in a folder of flags moves mg_path_changes, and nothing else does.) */
+        const u32 changes = mg_path_changes();
+        char *flags = mg_sprintf("%s/flags", rooted), *flag = mg_sprintf("%s/flags/a-test-of-one", rooted);
+        CHECK(mg_file_write_all(other, "x", 1) && mg_path_remove(other, &err) && mg_path_changes() == changes);
+        CHECK(mg_path_mkdirs(flags) && mg_file_write_all(flag, "x", 1) && mg_path_changes() != changes);
+        CHECK(mg_path_remove(flag, &err) && mg_path_changes() - changes >= 2);
+        mg_path_rmdir(flags, &err);
+        free(flags);
+        free(flag);
+    }
     CHECK(mg_path_remove(path, &err) && !mg_path_stat(path, &st, &err) && err == MG_E_NOENT && !mg_file_open(path, MG_O_READ, &err) && err == MG_E_NOENT);
     free(other);
     free(path);

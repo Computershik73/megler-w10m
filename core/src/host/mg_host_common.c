@@ -38,6 +38,7 @@ static struct {
 static volatile i32 g_changes;
 
 u32 mg_path_changes(void) { return (u32)mg_atomic_add(&g_changes, 0); }
+static void changed(const char *path) { if (path && strstr(path, "flags")) mg_atomic_add(&g_changes, 1); }
 
 static void call_took(int kind, u64 began)
 {
@@ -76,7 +77,7 @@ mg_file *mg_file_open(const char *path, int flags, int *err)
 {
     const u64 began = mg_time_monotonic_ns();
     mg_file *f = mg_raw_file_open(path, flags, err);
-    if (flags & (MG_O_CREATE | MG_O_TRUNC)) mg_atomic_add(&g_changes, 1);
+    if (flags & (MG_O_CREATE | MG_O_TRUNC)) changed(path);
     call_took(MG_CALL_OPEN, began);
     return f;
 }
@@ -93,7 +94,7 @@ bool mg_path_remove(const char *path, int *err)
 {
     const u64 began = mg_time_monotonic_ns();
     const bool ok = mg_raw_path_remove(path, err);
-    mg_atomic_add(&g_changes, 1);
+    changed(path);
     call_took(MG_CALL_MOVE, began);
     return ok;
 }
@@ -102,7 +103,8 @@ bool mg_path_rename(const char *from, const char *to, int *err)
 {
     const u64 began = mg_time_monotonic_ns();
     const bool ok = mg_raw_path_rename(from, to, err);
-    mg_atomic_add(&g_changes, 1);
+    changed(from);
+    changed(to);
     call_took(MG_CALL_MOVE, began);
     return ok;
 }
