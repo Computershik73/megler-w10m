@@ -1601,7 +1601,7 @@ static void *thread_main(void *p)
     t->fn(t->arg);
     if (g_end_hook) g_end_hook();
     list_leave(t);
-    while (mg_atomic_cas(&t->users, 0, 0) != 0) sched_yield();
+    while (mg_atomic_cas(&t->users, 0, 0) != 0) mg_thread_yield();
     return NULL;
 }
 
@@ -2214,7 +2214,28 @@ int mg_thread_snapshot_id(u32 id, mg_thread_regs *regs, mg_addr *words, int max_
     memset(regs, 0, sizeof(*regs));
     return -1;
 }
-void mg_thread_yield(void) { sched_yield(); }
+/*
+ * QNX runs the highest of the ready threads and no other, and sched_yield lets those of this one's priority run alone: a loop
+ * that yields until a thread of a lower one has done its part (a FILE's lock, a guest's spin lock, a stop) keeps a core from it
+ * for good, and two such loops both of a phone's -- a tool of this repository's that waited so left a BlackBerry Leap with no
+ * processor for anything below it. So one that yields again and again sleeps a moment after some turns.
+ */
+void mg_thread_yield(void)
+{
+#if defined(__QNXNTO__)
+    static __thread u32 turns;
+    static __thread u64 last;
+    const u64 now = mg_time_monotonic_ns();
+    turns = now - last > 1000000ull ? 1 : turns + 1;
+    last = now;
+    if (turns > 64) {
+        struct timespec ts = { 0, 100000 };
+        nanosleep(&ts, NULL);
+        return;
+    }
+#endif
+    sched_yield();
+}
 
 void mg_host_timer_fine(bool want) { (void)want; }
 
