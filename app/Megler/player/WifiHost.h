@@ -14,11 +14,14 @@
 //   connection the network adapter's connected profile (GetConnectedProfileAsync) where it is a Wi-Fi one: its SSID
 //              (WlanConnectionProfileDetails.GetConnectedSsid); its BSSID, signal, channel and security those of the
 //              strongest access point of that SSID in the last scan (Windows says not which one the phone is associated
-//              with), else the signal from the profile's bars. Kept ten seconds: the core asks for it from an app's
-//              getConnectionInfo, which some apps call over and over.
+//              with), else the signal from the profile's bars. The core asks for it from an app's getConnectionInfo, which
+//              some apps call over and over, many on their main thread: what is known is given at once, and asked for again
+//              behind it when it is ten seconds old. Waited for: the first time, after the network changed, and after a minute.
+//   known      the networks Windows knows, its Wi-Fi profiles: the same way, half a minute and an hour.
 //
 // The core's calls come on the framework's own thread for the Wi-Fi ("megler-wifi") and on the app's threads for the
-// connection; what needs WinRT runs on this host's own thread of the multithreaded apartment while the caller waits. The log
+// connection; what needs WinRT runs on this host's own threads of the multithreaded apartment while the caller waits: one for
+// the questions, one for what takes seconds (a scan, joining a network, the radio), which no question waits for. The log
 // says what Windows answers of the access, the adapter and the radio as it changes, and a scan or a connection that fails;
 // the core says what scans find (core/src/drivers/mg_java_wifi.c).
 //
@@ -39,6 +42,8 @@ public:
 
     /// The callbacks for megler_run_config.wifi, with this as their user.
     megler_wifi_host callbacks();
+    /// The phone's network may be another now (Windows said so): what is known of the connection counts no more.
+    void networkChanged();
     /// What Windows says of the Wi-Fi, in a line (Windows asked for access first if it has not been).
     std::string summary();
 

@@ -579,6 +579,7 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
             // Its WifiManager's scans and connection: Windows.Devices.WiFi (player/WifiHost.h), which Google Play services in the app
             // finds the phone's location from.
             config.wifi = WifiHost::shared().callbacks();
+            networkState::alsoTell([] { WifiHost::shared().networkChanged(); });
             // Its android.nfc: tags read and card emulation over Windows.Networking.Proximity and Windows.Devices.SmartCards
             // (player/NfcHost.h, docs/NFC.md); a reader's APDUs reach this session while it runs.
             config.nfc = NfcHost::shared().callbacks();
