@@ -2773,8 +2773,13 @@ bool OatWriter::WriteDexFile(OutputStream* out,
     std::vector<std::string> megler_errors(oat_dex_files_.size());
     megler::ParallelFor(oat_dex_files_.size(), megler_threads_, [&](size_t i) {
       const OatDexFile& oat_dex_file = oat_dex_files_[i];
-      maps[i].reset(oat_dex_file.source_.GetZipEntry()->MapDirectlyOrExtract(
-          oat_dex_file.dex_file_location_data_, "zipped dex", &megler_errors[i]));
+      // (A DEX file that is in no APK too: Android 9's own framework for the platform's own apps, tools/android9-art-image.sh. Android leaves none of those out of the vdex.)
+      maps[i].reset(oat_dex_file.source_.IsRawFile()
+          ? MemMap::MapFile(oat_dex_file.source_.GetRawFile()->GetLength(), PROT_READ | PROT_WRITE, MAP_PRIVATE,
+                            oat_dex_file.source_.GetRawFile()->Fd(), /* start */ 0, /* low_4gb */ false,
+                            oat_dex_file.GetLocation(), &megler_errors[i])
+          : oat_dex_file.source_.GetZipEntry()->MapDirectlyOrExtract(
+                oat_dex_file.dex_file_location_data_, "zipped dex", &megler_errors[i]));
       if (maps[i] != nullptr) {
         const ArtDexFileLoader dex_file_loader;
         megler_opened[i] = dex_file_loader.Open(maps[i]->Begin(),

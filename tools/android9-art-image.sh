@@ -141,7 +141,7 @@ fi
 # which an app's code is taken from its last compile after an update of Megler's (core/src/artvm/mg_aot.h). The framework's
 # odex are where ART looks for them meanwhile, as they are for an app's compile on the phone: they say which of its classes verified.
 # Made again only when they, the boot image or the framework changed (image/extra/.inputs).
-EXTRA_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex "$A9/root/app/webview/webview.apk" "$A9/root/framework/org.apache.http.legacy.dex" 2>/dev/null; echo "$FRAMEWORK_INPUTS facts") | sha256sum | cut -c1-64)
+EXTRA_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex "$A9/root/app/webview/webview.apk" "$A9/root/framework/org.apache.http.legacy.dex" "$A9/root/framework/"platform-*.dex 2>/dev/null; echo "$FRAMEWORK_INPUTS facts platform") | sha256sum | cut -c1-64)
 if [ "$(cat "$A9/image/extra/.inputs" 2>/dev/null)" != "$EXTRA_INPUTS" ]; then
   rm -rf "$A9/image/extra"
   mkdir -p "$A9/image/extra/framework/arm"
@@ -177,6 +177,29 @@ if [ "$(cat "$A9/image/extra/.inputs" 2>/dev/null)" != "$EXTRA_INPUTS" ]; then
       2>&1 | tee -a "$A9/art-image.log"
     [ -f "$A9/image/extra/$folder/oat/arm/$name.odex" ] || EXTRA_MADE=0
   done
+  # And Android 9's own framework, which an app of the platform's own (Android's Settings) has on its class path after Megler's
+  # (drivers/mg_java.c, add_platform_framework): what the verifier finds of its classes alone, its code left in the DEX files,
+  # which would be 60 MB compiled. Without, ART went over all 24 MB of them at each start of Settings, a tenth of its time (996).
+  PLATFORM=""
+  for f in "$A9/root/framework/"platform-*.dex; do [ -f "$f" ] && PLATFORM="$PLATFORM $(basename "$f" .dex)"; done
+  if [ -n "$PLATFORM" ]; then
+    MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
+      mkdir -p $WB/android-root/megler-art $OUT/oat/arm
+      cp -u '$R/$A9/root/framework/'platform-*.dex $WB/android-root/megler-art/"
+    for f in $PLATFORM; do
+      SIGHT="$FWCP"
+      for g in $PLATFORM; do [ "$g" = "$f" ] || SIGHT="$SIGHT:/system/megler-art/$g.dex"; done
+      MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
+        echo '=== $f, verified ==='
+        cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
+            $WB/android-root $OUT --dex-file=/system/megler-art/$f.dex --dex-location=/system/megler-art/$f.dex \
+            --oat-file=/data/oat/arm/$f.odex '--class-loader-context=PCL[$SIGHT]' ${FARGS/--compiler-filter=$FILTER/--compiler-filter=verify} --compact-dex-level=none --copy-dex-files=false --megler-fill-standins
+        cp $OUT/oat/arm/$f.odex $OUT/oat/arm/$f.vdex '$R/$A9/image/extra/framework/oat/arm/'" \
+        2>&1 | tee -a "$A9/art-image.log"
+      [ -f "$A9/image/extra/framework/oat/arm/$f.odex" ] || EXTRA_MADE=0
+    done
+    MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "rm -f $WB/android-root/megler-art/platform-*.dex"
+  fi
   [ -f "$A9/image/extra/framework/arm/framework.facts" ] || EXTRA_MADE=0
   [ "$EXTRA_MADE" = 1 ] && echo "$EXTRA_INPUTS" > "$A9/image/extra/.inputs"
 else
