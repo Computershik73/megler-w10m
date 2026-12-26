@@ -2288,6 +2288,117 @@ static void test_small_reads(const char *scratch)
     small_reads(scratch);
 }
 
+/*
+ * Views of files as an app has them: read by eight threads at once from places by lot, each byte the file's; its last page's
+ * rest zero; given no access and access again, in parts; a page of a private one written, the file and the rest as they were;
+ * read by the system, a write out of it, and by a copy of the process.
+ */
+typedef struct view_reader { const u8 *v, *is; u32 size, lot; volatile i32 wrong; } view_reader;
+static MG_HOSTCB void view_reads(void *user)
+{
+    view_reader *r = (view_reader *)user;
+    u32 lot = r->lot, i, k, wrong = 0;
+    for (i = 0; i < 4000; i++) {
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        for (k = 0; k < 40; k += 13) wrong += r->v[(lot + k * 100) % r->size] != r->is[(lot + k * 100) % r->size];
+    }
+    r->wrong = (i32)wrong;
+}
+
+static void test_file_views(const char *scratch)
+{
+    enum { SIZE = 3 * 1024 * 1024 + 5000, THREADS = 8 };
+    char *path = mg_sprintf("%s/views.bin", scratch), *out = mg_sprintf("%s/views-out.bin", scratch);
+    u8 *is = (u8 *)malloc(SIZE), *back;
+    int kind, i;
+    u32 k;
+    const u32 views0 = mg_views_kb();
+    say("views of a file, shared and private, read by %d threads at once", (int)THREADS);
+    for (k = 0; k < SIZE; k++) is[k] = (u8)(k * 31 + (k >> 9) + (k >> 17));
+    CHECK(mg_file_write_all(path, is, SIZE));
+    for (kind = 0; kind < 4; kind++) {
+        /* (At the file's start, and 8 KB and some bytes into it.) */
+        const u32 from = kind & 2 ? 8192 + 100 : 0, size = SIZE - from, page = 4096;
+        mg_file *f = mg_file_open(path, MG_O_READ, NULL), *o;
+        void *base = NULL;
+        size_t mapped = 0, n;
+        u8 *v = f ? (u8 *)(kind & 1 ? mg_file_map_cow(f, from, size, &base, &mapped) : mg_file_map(f, from, size, &base, &mapped)) : NULL, *edge;
+        view_reader r[THREADS];
+        mg_thread *t[THREADS];
+        const u64 t0 = mg_time_monotonic_ns();
+        CHECK(v != NULL);
+        if (f) mg_file_close(f);
+        if (!v) continue;
+        /* Written out of by the system, before anything of it was touched: 200 KB across pieces. */
+        o = mg_file_open(out, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, NULL);
+        CHECK(o && mg_file_write(o, v + 1000000, 200000, NULL) == 200000);
+        if (o) mg_file_close(o);
+        back = mg_file_read_all(out, &n);
+        CHECK(back && n == 200000 && !memcmp(back, is + from + 1000000, n));
+        free(back);
+        for (i = 0; i < THREADS; i++) {
+            memset(&r[i], 0, sizeof(r[i]));
+            r[i].v = v;
+            r[i].is = is + from;
+            r[i].size = size;
+            r[i].lot = 123459876u + (u32)i * 7919u + (u32)kind;
+            t[i] = mg_thread_start(view_reads, &r[i], 64u * 1024u, "view-reads");
+        }
+        for (i = 0; i < THREADS; i++) {
+            if (t[i]) mg_thread_join(t[i]);
+            CHECK_INT(r[i].wrong, 0);
+        }
+        CHECK(!memcmp(v, is + from, size));
+        for (k = size; (from + k) % page; k++) if (v[k]) break;
+        CHECK((from + k) % page == 0);
+        say("  %s from %u: %.0f ms", kind & 1 ? "private," : "shared,", from, (double)(mg_time_monotonic_ns() - t0) / 1e6);
+        /* No access to part of it, and access again; to be read as before. */
+        edge = (u8 *)MG_ALIGN_UP((mg_addr)v + 700000, (mg_addr)page);
+        CHECK(mg_mem_protect(edge, 40 * page, MG_PROT_NONE) && mg_mem_protect(edge, 40 * page, MG_PROT_R) && !memcmp(v, is + from, size));
+        if (kind & 1) {
+            CHECK(mg_mem_protect(edge, 2 * page, MG_PROT_RW));
+            edge[5] ^= 0xFF;
+            edge[page + 7] ^= 0xFF;
+            CHECK(edge[5] == (u8)(is[from + (u32)(edge - v) + 5] ^ 0xFF) && edge[6] == is[from + (u32)(edge - v) + 6]);
+            back = mg_file_read_all(path, &n);
+            CHECK(back && n == SIZE && !memcmp(back, is, SIZE));
+            free(back);
+        }
+        mg_section_unmap(base, mapped);
+    }
+    /* One that is given no access before anything of it was touched, then access to its middle alone; and read by a copy of the process first. */
+    {
+        mg_file *f = mg_file_open(path, MG_O_READ, NULL);
+        void *base = NULL;
+        size_t mapped = 0;
+        u8 *v = f ? (u8 *)mg_file_map_cow(f, 0, SIZE, &base, &mapped) : NULL;
+        CHECK(v != NULL);
+        if (f) mg_file_close(f);
+        if (v) {
+            CHECK(mg_mem_protect(v, mapped, MG_PROT_NONE) && mg_mem_protect(v + 12288, 1024 * 1024, MG_PROT_R));
+            CHECK(!memcmp(v + 12288, is + 12288, 1024 * 1024));
+            CHECK(mg_mem_protect(v, mapped, MG_PROT_R));
+            if (!g_package_selftest && !MG_HOST_WINDOWS) {
+                mg_hproc child = 0;
+                u32 id = 0;
+                char why[200];
+                int code = -1;
+                const int made = mg_host_fork(&child, &id, why, sizeof(why));
+                if (made == 0) mg_host_exit_now((!memcmp(v, is, SIZE) ? 7 : 9) << 8);
+                CHECK(made == 1 && mg_hproc_ended(child, 20000000000ull, &code) && code == 7 << 8);
+                if (made == 1) mg_hproc_close(child);
+            }
+            CHECK(!memcmp(v, is, SIZE));
+            mg_section_unmap(base, mapped);
+        }
+    }
+    CHECK_INT((int)mg_views_kb(), (int)views0);
+    CHECK(mg_path_remove(path, NULL) && mg_path_remove(out, NULL));
+    free(path);
+    free(out);
+    free(is);
+}
+
 static void test_stat_follows(const char *scratch)
 {
     stat_follows(scratch, false);
@@ -20088,6 +20199,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("small_reads", test_small_reads(scratch));
+    GROUP("file_views", test_file_views(scratch));
     GROUP("lock_holders", test_lock_holders());
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());
