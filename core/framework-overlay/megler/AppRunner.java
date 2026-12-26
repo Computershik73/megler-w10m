@@ -1269,6 +1269,31 @@ public final class AppRunner {
                         break;
                     }
                 }
+                /*
+                 * FLAG_ACTIVITY_REORDER_TO_FRONT: one of it that is there comes over the others, which stay under it, and is
+                 * given the intent, as Android has it (ActivityStarter; Task.moveActivityToFront). Until 0.1.0.1005 a second
+                 * one of it was made.
+                 */
+                if ((intent.getFlags() & (Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_CLEAR_TOP)) == Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) {
+                    Activity there = null;
+                    for (int k = sStack.size() - 1; k >= 0 && there == null; k--)
+                        if (!sStack.get(k).isFinishing() && sStack.get(k).getClass().getName().equals(real)) there = sStack.get(k);
+                    if (there != null) {
+                        final Activity was = top();
+                        if (was == there) { there.meglerNewIntent(intent); return; }
+                        if (was.isResumedMegler()) was.meglerPause();
+                        sStack.remove(there);
+                        sStack.add(there);
+                        there = ensureConfiguration(there, TO_STARTED);
+                        if (!there.meglerVisible()) { there.meglerRestart(); there.meglerStart(); }
+                        there.meglerNewIntent(intent);
+                        there.meglerResume();
+                        // (the one that was in front stops once this one covers it, as in launch)
+                        if (!there.getWindow().isFloating() && !there.getWindow().meglerIsTranslucent()) was.meglerStop();
+                        updateOrientation();
+                        return;
+                    }
+                }
                 if ((intent.getFlags() & 0x20000000 /* SINGLE_TOP */) != 0 || mode == 1) {
                     Activity t = top();
                     if (t != null && !t.isFinishing() && startedAs(t).equals(intent.getComponent().getClassName())) { t.meglerNewIntent(intent); return; }
