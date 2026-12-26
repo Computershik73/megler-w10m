@@ -9468,6 +9468,14 @@ public class Main extends Activity {
             detail = Databases.log(this);
             return ("true wal 1; meanwhile 1 true; after 2; file beside: true; closed: false; false false 2; twice 2 3 SQLiteReadOnlyDatabaseException").equals(detail);
         });
+        step("nested-scroll", () -> {
+            detail = Nested.scrolls(this);
+            return "false 40 1:-50 0; true 0 1:-10 0 220, 40 0:0 40; 0 60, 40 0; 4 28".equals(detail);
+        });
+        step("view-wishes", () -> {
+            detail = Nested.wishes(this);
+            return "true 50 false truetrue; truetruefalsetruefalse; 0.5 0.5 true truefalse; truefalse; 4 words true 7 1.5".equals(detail);
+        });
         step("codec-no-surface", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau"), a = Stream.read(getAssets(), "aac.mgau");
             StringBuilder said = new StringBuilder();

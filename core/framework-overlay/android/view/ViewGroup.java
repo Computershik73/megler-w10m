@@ -269,6 +269,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         onViewAdded(child);
         if (mOnHierarchy != null) mOnHierarchy.onChildViewAdded(this, child);
         if (child.hasDefaultFocus()) setDefaultFocus(child);
+        if (child.hasTransientState()) childHasTransientStateChanged(child, true);
     }
     public void onViewAdded(View child) {}
     public void onViewRemoved(View child) {}
@@ -296,6 +297,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         if (child == mFocused) child.clearFocus();
         if (child == mDefaultFocus) clearDefaultFocus(child);
         if (child == mFocusedInCluster) clearFocusedInCluster(child);
+        if (child.hasTransientState()) childHasTransientStateChanged(child, false);
         meglerLeave(child, animate && child.getAnimation() != null);
         onViewRemoved(child);
     }
@@ -337,6 +339,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             for (int i = 0; i < mTouchTarget.length; i++) if (mTouchTarget[i] == v) { mTouchTarget[i] = null; mTouchTargetBits &= ~(1 << i); }
             meglerLeave(v, v.getAnimation() != null);
             removeFromArray(index);
+            if (v.hasTransientState()) childHasTransientStateChanged(v, false);
             if (!meglerTransitioning(v)) v.mParent = null;
             if (v == mDefaultFocus) clearDefaultFocus(v);
             if (had && alone) meglerFocusRemoved(v);
@@ -457,8 +460,14 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     protected boolean canAnimate() { return mLayoutAnimation != null; }
     public void setLayoutAnimationListener(android.view.animation.Animation.AnimationListener l) { mLayoutAnimationListener = l; }
     public android.view.animation.Animation.AnimationListener getLayoutAnimationListener() { return mLayoutAnimationListener; }
-    public boolean isLayoutSuppressed() { return false; }
-    public void suppressLayout(boolean s) {}
+    /* Not laid out while a transition moves its children by hand, or while the app says so; once for all that was asked for meanwhile, then. */
+    private boolean mSuppressLayout, mLayoutCalledWhileSuppressed;
+    public boolean isLayoutSuppressed() { return mSuppressLayout; }
+    public void suppressLayout(boolean s) {
+        mSuppressLayout = s;
+        if (!s && mLayoutCalledWhileSuppressed) { requestLayout(); mLayoutCalledWhileSuppressed = false; }
+    }
+    @Override public final void layout(int l, int t, int r, int b) { if (mSuppressLayout) mLayoutCalledWhileSuppressed = true; else super.layout(l, t, r, b); }
     public void setLayoutMode(int m) {}
     public int getLayoutMode() { return LAYOUT_MODE_CLIP_BOUNDS; }
     public void setPersistentDrawingCache(int c) {}
@@ -752,20 +761,28 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void requestDisallowInterceptTouchEvent(boolean d) { mDisallowIntercept = d; if (mParent != null) mParent.requestDisallowInterceptTouchEvent(d); }
     public boolean requestChildRectangleOnScreen(View child, Rect r, boolean immediate) { return false; }
     public boolean requestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { return false; }
-    public void childHasTransientStateChanged(View child, boolean has) {}
+    public void childHasTransientStateChanged(View child, boolean has) {
+        final boolean had = hasTransientState();
+        mTransientChildren += has ? 1 : -1;
+        if (mParent != null && hasTransientState() != had) mParent.childHasTransientStateChanged(this, !had);
+    }
+    private int mTransientChildren;
+    @Override public boolean hasTransientState() { return mTransientChildren > 0 || super.hasTransientState(); }
     public ViewParent getParentForAccessibility() { return getParent(); }
     public void notifySubtreeAccessibilityStateChanged(View child, View source, int type) {}
     public boolean isTextDirectionResolved() { return true; }
     public boolean isTextAlignmentResolved() { return true; }
     public boolean onStartNestedScroll(View child, View target, int axes) { return false; }
-    public void onNestedScrollAccepted(View child, View target, int axes) {}
-    public void onStopNestedScroll(View target) {}
-    public void onNestedScroll(View target, int dxc, int dyc, int dxu, int dyu) {}
-    public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) {}
-    public boolean onNestedFling(View target, float vx, float vy, boolean consumed) { return false; }
-    public boolean onNestedPreFling(View target, float vx, float vy) { return false; }
+    /* What a child tells of its scrolling goes on up the tree, to the parent that takes part in this group's own. */
+    private int mNestedAxes;
+    public void onNestedScrollAccepted(View child, View target, int axes) { mNestedAxes = axes; }
+    public void onStopNestedScroll(View target) { stopNestedScroll(); mNestedAxes = 0; }
+    public void onNestedScroll(View target, int dxc, int dyc, int dxu, int dyu) { dispatchNestedScroll(dxc, dyc, dxu, dyu, null); }
+    public void onNestedPreScroll(View target, int dx, int dy, int[] consumed) { dispatchNestedPreScroll(dx, dy, consumed, null); }
+    public boolean onNestedFling(View target, float vx, float vy, boolean consumed) { return dispatchNestedFling(vx, vy, consumed); }
+    public boolean onNestedPreFling(View target, float vx, float vy) { return dispatchNestedPreFling(vx, vy); }
     public boolean onNestedPrePerformAccessibilityAction(View target, int action, Bundle args) { return false; }
-    public int getNestedScrollAxes() { return 0; }
+    public int getNestedScrollAxes() { return mNestedAxes; }
     public void requestFitSystemWindows() {}
     public boolean onRequestSendAccessibilityEvent(View child, android.view.accessibility.AccessibilityEvent e) { return true; }
     public CharSequence getAccessibilityClassName() { return ViewGroup.class.getName(); }

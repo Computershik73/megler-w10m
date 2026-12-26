@@ -372,6 +372,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case megler.S.View_paddingVertical: pv = a.getDimensionPixelSize(at, -1); break;
             case megler.S.View_visibility: { int v = a.getInt(at, 0); mVisibility = v == 1 ? INVISIBLE : v == 2 ? GONE : VISIBLE; break; }
             case megler.S.View_alpha: mAlpha = a.getFloat(at, 1); break;
+            case megler.S.View_nestedScrollingEnabled: setNestedScrollingEnabled(a.getBoolean(at, false)); break;
             case megler.S.View_clickable: mClickable = a.getBoolean(at, false); break;
             case megler.S.View_longClickable: mLongClickable = a.getBoolean(at, false); break;
             case megler.S.View_contextClickable: mContextClickable = a.getBoolean(at, false); break;
@@ -613,6 +614,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         // Megler: its display list let go; recorded again if it is drawn again
         if (mMeglerNode != null) { if (sMeglerKept != null) sMeglerKept.add(this); else mMeglerNode.discardDisplayList(); }
         mMeglerListValid = false;
+        stopNestedScroll();
         if (mOverlay != null) mOverlay.meglerDetached();
         if (mTooltip != null) mTooltip.hide();
         // (Its View.animate() animation runs on, as on Android: see the top of this file.)
@@ -681,6 +683,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         // Android's setFlags). Not a view out of its parent for a while (RecyclerView's scrap): it hears it once it is back.
         if (mRoot != null && (mParent != null ? mParent.isShown() : mRoot.getView() == this)) dispatchVisibilityAggregated(v == VISIBLE);
     }
+    /** Shown or not and nothing else of it: a view that is on its way out is drawn to the end of its transition, though it is gone already. */
+    public void setTransitionVisibility(int v) { if (v != mVisibility) { mVisibility = v; invalidateParent(); } }
     /* Android's: visible up to the window's root. A view without a parent is shown only as the root of its window: one taken
        out of its parent for a while (detachViewFromParent) is not, though it is still attached. */
     public boolean isShown() {
@@ -750,11 +754,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setSaveEnabled(boolean e) { if (e) mPrivateFlags &= ~PFLAG_SAVE_DISABLED; else mPrivateFlags |= PFLAG_SAVE_DISABLED; }
     public void setSaveFromParentEnabled(boolean e) {}
     public boolean isSaveFromParentEnabled() { return true; }
-    public boolean isOpaque() { return mBackground != null && mBackground.getOpacity() == PixelFormat.OPAQUE && mAlpha >= 1; }
+    public boolean isOpaque() { return mBackground != null && mBackground.getOpacity() == PixelFormat.OPAQUE && mAlpha * mTransitionAlpha >= 1; }
     public boolean isDirty() { return (mPrivateFlags & PFLAG_DIRTY) != 0; }
     public boolean isLayoutRequested() { return (mPrivateFlags & PFLAG_FORCE_LAYOUT) != 0; }
     public boolean isInLayout() { return mRoot != null && mRoot.isInLayout(); }
-    public boolean isTemporarilyDetached() { return false; }
+    public final boolean isTemporarilyDetached() { return mTemporarilyDetached; }
     public boolean isAttachedToWindowMegler() { return mRoot != null; }
     public boolean isLayoutDirectionResolved() { return true; }
     public boolean isPaddingRelative() { return mUserPaddingStart != Integer.MIN_VALUE || mUserPaddingEnd != Integer.MIN_VALUE; }
@@ -820,15 +824,62 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected int getFadeHeight(boolean beyond) { return getHeight() - mPaddingBottom - getFadeTop(beyond); }
     public int getOverScrollMode() { return mOverScrollMode; }
     public void setOverScrollMode(int m) { mOverScrollMode = m; }
-    public void setNestedScrollingEnabled(boolean e) {}
-    public boolean isNestedScrollingEnabled() { return false; }
-    public boolean startNestedScroll(int axes) { return false; }
-    public void stopNestedScroll() {}
-    public boolean hasNestedScrollingParent() { return false; }
-    public boolean dispatchNestedScroll(int dxc, int dyc, int dxu, int dyu, int[] off) { return false; }
-    public boolean dispatchNestedPreScroll(int dx, int dy, int[] consumed, int[] off) { return false; }
-    public boolean dispatchNestedFling(float vx, float vy, boolean consumed) { return false; }
-    public boolean dispatchNestedPreFling(float vx, float vy) { return false; }
+    /*
+     * Nested scrolling, as Android's: a view that scrolls tells the parent that takes part what it is about to scroll, and what was left over. A list in
+     * a sheet from the bottom, or under a bar that goes as it scrolls (android:nestedScrollingEnabled), did not take part: the sheet took each drag of the
+     * list for its own, as it goes by isNestedScrollingEnabled, and the bar stayed.
+     */
+    private boolean mNestedScrolling;
+    private ViewParent mNestedParent;
+    public void setNestedScrollingEnabled(boolean e) { if (!e) stopNestedScroll(); mNestedScrolling = e; }
+    public boolean isNestedScrollingEnabled() { return mNestedScrolling; }
+    public boolean startNestedScroll(int axes) {
+        if (hasNestedScrollingParent()) return true;
+        if (!isNestedScrollingEnabled()) return false;
+        View child = this;
+        for (ViewParent p = getParent(); p != null; p = p.getParent()) {
+            try {
+                if (p.onStartNestedScroll(child, this, axes)) {
+                    mNestedParent = p;
+                    p.onNestedScrollAccepted(child, this, axes);
+                    return true;
+                }
+            } catch (AbstractMethodError e) { android.util.Log.e("View", "ViewParent " + p + " does not implement interface method onStartNestedScroll", e); }
+            if (p instanceof View) child = (View) p;
+        }
+        return false;
+    }
+    public void stopNestedScroll() {
+        if (mNestedParent == null) return;
+        mNestedParent.onStopNestedScroll(this);
+        mNestedParent = null;
+    }
+    public boolean hasNestedScrollingParent() { return mNestedParent != null; }
+    /* Whether there is anything to tell the parent; `off`, where this view is in the window, is taken before it is told and made how far it went after. */
+    private boolean nestedBegins(boolean moves, int[] off) {
+        if (!isNestedScrollingEnabled() || mNestedParent == null) return false;
+        if (off != null) { if (moves) getLocationInWindow(off); else off[0] = off[1] = 0; }
+        return moves;
+    }
+    private void nestedMoved(int[] off, int x, int y) { if (off != null) { getLocationInWindow(off); off[0] -= x; off[1] -= y; } }
+    public boolean dispatchNestedScroll(int dxc, int dyc, int dxu, int dyu, int[] off) {
+        if (!nestedBegins(dxc != 0 || dyc != 0 || dxu != 0 || dyu != 0, off)) return false;
+        final int x = off != null ? off[0] : 0, y = off != null ? off[1] : 0;
+        mNestedParent.onNestedScroll(this, dxc, dyc, dxu, dyu);
+        nestedMoved(off, x, y);
+        return true;
+    }
+    public boolean dispatchNestedPreScroll(int dx, int dy, int[] consumed, int[] off) {
+        if (!nestedBegins(dx != 0 || dy != 0, off)) return false;
+        final int x = off != null ? off[0] : 0, y = off != null ? off[1] : 0;
+        if (consumed == null) consumed = new int[2];
+        consumed[0] = consumed[1] = 0;
+        mNestedParent.onNestedPreScroll(this, dx, dy, consumed);
+        nestedMoved(off, x, y);
+        return consumed[0] != 0 || consumed[1] != 0;
+    }
+    public boolean dispatchNestedFling(float vx, float vy, boolean consumed) { return isNestedScrollingEnabled() && mNestedParent != null && mNestedParent.onNestedFling(this, vx, vy, consumed); }
+    public boolean dispatchNestedPreFling(float vx, float vy) { return isNestedScrollingEnabled() && mNestedParent != null && mNestedParent.onNestedPreFling(this, vx, vy); }
     public int getLayerType() { return mLayerType; }
     // (The layer, its paint, the clip bounds and the outline's clip are put on by drawFromParent: in the parent's list.)
     public void setLayerType(int t, Paint p) {
@@ -1277,8 +1328,10 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     // ---- transforms
     public float getAlpha() { return mAlpha; }
     public void setAlpha(float a) { if (a != mAlpha) { mAlpha = a; invalidateParent(); } }
-    public void setTransitionAlpha(float a) { setAlpha(a); }
-    public float getTransitionAlpha() { return 1; }
+    /** What a transition makes of its alpha, beside its own: androidx's Fade sets it, and leaves the view's own as it is. */
+    public void setTransitionAlpha(float a) { if (a != mTransitionAlpha) { mTransitionAlpha = a; invalidateParent(); } }
+    public float getTransitionAlpha() { return mTransitionAlpha; }
+    private float mTransitionAlpha = 1;
     public float getTranslationX() { return mTranslationX; }
     public void setTranslationX(float t) { if (t != mTranslationX) { invalidateParent(); mTranslationX = t; mMatrixDirty = true; invalidateParent(); } }
     public float getTranslationY() { return mTranslationY; }
@@ -1351,8 +1404,21 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     final void meglerKeepAnimation(Animation a) { mAnimation = a; }
     protected void onAnimationStart() { mAnimationStarted = true; }
     protected void onAnimationEnd() { mAnimationStarted = false; }
-    public boolean hasTransientState() { return false; }
-    public void setHasTransientState(boolean t) {}
+    /**
+     * What it shows is not all in its data: an animation of its own is under way (ViewPropertyAnimator), or an app says so. A list leaves such a view alone
+     * and does not give it to another row. Counted; its parents hear of the first and of the last.
+     */
+    public boolean hasTransientState() { return mTransientStateCount > 0; }
+    public void setHasTransientState(boolean t) {
+        final boolean had = hasTransientState();
+        mTransientStateCount += t ? 1 : -1;
+        if (mTransientStateCount < 0) {
+            mTransientStateCount = 0;
+            android.util.Log.e("View", "hasTransientState decremented below 0: unmatched pair of setHasTransientState calls");
+        }
+        if (mParent != null && hasTransientState() != had) mParent.childHasTransientStateChanged(this, !had);
+    }
+    private int mTransientStateCount;
 
     // ---- measure and layout
     public final int getMeasuredWidth() { return mMeasuredWidth & MEASURED_SIZE_MASK; }
@@ -1830,7 +1896,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         c.translate(mLeft, mTop);
         if (mMeglerAnimationMatrix != null) c.concat(mMeglerAnimationMatrix);
         if (!hasIdentityMatrix()) c.concat(getMatrix());
-        float alpha = mAlpha;
+        float alpha = mAlpha * mTransitionAlpha;
         if (animated != null) { if (!animated.getMatrix().isIdentity()) c.concat(animated.getMatrix()); alpha *= animated.getAlpha(); }
         if (alpha <= 0.002f) {
             if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, "not drawn: its alpha is " + alpha);
@@ -1988,7 +2054,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     final void meglerDrawShadow(Canvas c, Transformation animated, float alpha) {
         int w = getWidth(), h = getHeight();
-        alpha *= mAlpha;
+        alpha *= mAlpha * mTransitionAlpha;
         if (animated != null) alpha *= animated.getAlpha();
         if (w <= 0 || h <= 0 || mOutlineProvider == null || alpha <= 0.002f) return;
         android.graphics.RenderNode n = meglerNode();
@@ -2555,9 +2621,12 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean performContextClick(float x, float y) { return performContextClick(); }
 
     public boolean dispatchTouchEvent(MotionEvent e) {
-        if (!onFilterTouchEventForSecurity(e)) return false;
-        if (mOnTouch != null && mEnabled && mOnTouch.onTouch(this, e)) return true;
-        return onTouchEvent(e);
+        /* (A nested scroll begun in a gesture ends with it, whatever the view does; one left from before does not go on into this one.) */
+        final int action = e.getActionMasked();
+        if (action == MotionEvent.ACTION_DOWN) stopNestedScroll();
+        final boolean done = onFilterTouchEventForSecurity(e) && (mOnTouch != null && mEnabled && mOnTouch.onTouch(this, e) || onTouchEvent(e));
+        if (action == MotionEvent.ACTION_UP || action == MotionEvent.ACTION_CANCEL || action == MotionEvent.ACTION_DOWN && !done) stopNestedScroll();
+        return done;
     }
     public boolean onFilterTouchEventForSecurity(MotionEvent e) { return true; }
     /*
@@ -2795,8 +2864,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setTranslationXMegler(float x) { setTranslationX(x); }
     public void onStartTemporaryDetach() {}
     public void onFinishTemporaryDetach() {}
-    public void dispatchStartTemporaryDetach() {}
-    public void dispatchFinishTemporaryDetach() {}
+    public void dispatchStartTemporaryDetach() { mTemporarilyDetached = true; onStartTemporaryDetach(); }
+    public void dispatchFinishTemporaryDetach() { mTemporarilyDetached = false; onFinishTemporaryDetach(); }
+    private boolean mTemporarilyDetached;
     public boolean isShowingLayoutBounds() { return false; }
     private android.view.autofill.AutofillId mAutofillId;
     public void setAutofillId(android.view.autofill.AutofillId id) { mAutofillId = id; }
@@ -3260,7 +3330,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setShowingLayoutBounds(boolean p0) {}
     public void setSupplementalDescription(java.lang.CharSequence p0) { meglerFill = megler.Fill.put(meglerFill, "SupplementalDescription", p0); }
     public void setTagInternal(int p0, java.lang.Object p1) {}
-    public void setTransitionVisibility(int p0) {}
     public void setUnrestrictedPreferKeepClearRects(java.util.List p0) { meglerFill = megler.Fill.put(meglerFill, "UnrestrictedPreferKeepClearRects", p0); }
     public void setUsageHint(int p0) {}
     public void setViewTranslationCallback(android.view.translation.ViewTranslationCallback p0) { meglerFill = megler.Fill.put(meglerFill, "ViewTranslationCallback", p0); }

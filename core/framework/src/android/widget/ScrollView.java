@@ -111,8 +111,8 @@ public class ScrollView extends FrameLayout {
             if (pointerIndex == -1) break;
             final int y = (int) ev.getY(pointerIndex);
             final int yDiff = Math.abs(y - mLastMotionY);
-            if (yDiff > mTouchSlop) {
-                mIsBeingDragged = true; mLastMotionY = y;
+            if (yDiff > mTouchSlop && (getNestedScrollAxes() & SCROLL_AXIS_VERTICAL) == 0) {
+                mIsBeingDragged = true; mLastMotionY = y; mNestedYOffset = 0;
                 if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain();
                 mVelocityTracker.addMovement(ev);
                 final ViewParent parent = getParent();
@@ -127,11 +127,13 @@ public class ScrollView extends FrameLayout {
             initOrResetVelocityTracker(); mVelocityTracker.addMovement(ev);
             mScroller.computeScrollOffset();
             mIsBeingDragged = !mScroller.isFinished();
+            startNestedScroll(SCROLL_AXIS_VERTICAL);
             break;
         }
         case MotionEvent.ACTION_CANCEL: case MotionEvent.ACTION_UP:
             mIsBeingDragged = false; mActivePointerId = -1; recycleVelocityTracker();
             if (mScroller.springBack(mScrollX, mScrollY, 0, 0, 0, getScrollRange())) postInvalidateOnAnimation();
+            stopNestedScroll();
             break;
         case MotionEvent.ACTION_POINTER_UP: onSecondaryPointerUp(ev); break;
         }
@@ -152,12 +154,16 @@ public class ScrollView extends FrameLayout {
         if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain();
         MotionEvent vtev = MotionEvent.obtain(ev);
         final int action = ev.getActionMasked();
+        /* (How far the parent that takes part has moved this view in the gesture: the finger's speed is the one over the window.) */
+        if (action == MotionEvent.ACTION_DOWN) { mNestedYOffset = 0; mScrollOffset[0] = mScrollOffset[1] = 0; }
+        vtev.offsetLocation(0, mNestedYOffset);
         switch (action) {
         case MotionEvent.ACTION_DOWN: {
             if (getChildCount() == 0) return false;
             if (mIsBeingDragged = !mScroller.isFinished()) { final ViewParent parent = getParent(); if (parent != null) parent.requestDisallowInterceptTouchEvent(true); }
             if (!mScroller.isFinished()) mScroller.abortAnimation();
             mLastMotionY = (int) ev.getY(); mActivePointerId = ev.getPointerId(0);
+            startNestedScroll(SCROLL_AXIS_VERTICAL);
             break;
         }
         case MotionEvent.ACTION_MOVE: {
@@ -165,6 +171,7 @@ public class ScrollView extends FrameLayout {
             if (activePointerIndex == -1) break;
             final int y = (int) ev.getY(activePointerIndex);
             int deltaY = mLastMotionY - y;
+            if (dispatchNestedPreScroll(0, deltaY, mScrollConsumed, mScrollOffset)) { deltaY -= mScrollConsumed[1]; nestedMoved(vtev); }
             if (!mIsBeingDragged && Math.abs(deltaY) > mTouchSlop) {
                 final ViewParent parent = getParent();
                 if (parent != null) parent.requestDisallowInterceptTouchEvent(true);
@@ -172,11 +179,12 @@ public class ScrollView extends FrameLayout {
                 if (deltaY > 0) deltaY -= mTouchSlop; else deltaY += mTouchSlop;
             }
             if (mIsBeingDragged) {
-                mLastMotionY = y;
+                mLastMotionY = y - mScrollOffset[1];
                 final int oldX = mScrollX, oldY = mScrollY, range = getScrollRange();
-                if (overScrollBy(0, deltaY, 0, mScrollY, 0, range, 0, mOverscrollDistance, true)) mVelocityTracker.clear();
-                final int pulledToY = oldY + deltaY;
-                if (range > 0) {
+                if (overScrollBy(0, deltaY, 0, mScrollY, 0, range, 0, mOverscrollDistance, true) && !hasNestedScrollingParent()) mVelocityTracker.clear();
+                final int pulledToY = oldY + deltaY, scrolled = mScrollY - oldY;
+                if (dispatchNestedScroll(0, scrolled, 0, deltaY - scrolled, mScrollOffset)) { mLastMotionY -= mScrollOffset[1]; nestedMoved(vtev); }
+                else if (range > 0) {
                     if (pulledToY < 0) { mEdgeGlowTop.onPull((float) deltaY / getHeight(), ev.getX(activePointerIndex) / getWidth()); if (!mEdgeGlowBottom.isFinished()) mEdgeGlowBottom.onRelease(); }
                     else if (pulledToY > range) { mEdgeGlowBottom.onPull((float) deltaY / getHeight(), 1.f - ev.getX(activePointerIndex) / getWidth()); if (!mEdgeGlowTop.isFinished()) mEdgeGlowTop.onRelease(); }
                     if (!mEdgeGlowTop.isFinished() || !mEdgeGlowBottom.isFinished()) postInvalidateOnAnimation();
@@ -206,6 +214,20 @@ public class ScrollView extends FrameLayout {
         vtev.recycle();
         return true;
     }
+    /* What it told the parent and heard of it (startNestedScroll...): how much of a move the parent took, and how far that moved this view. */
+    private final int[] mScrollOffset = new int[2], mScrollConsumed = new int[2];
+    private int mNestedYOffset;
+    private void nestedMoved(MotionEvent vtev) { vtev.offsetLocation(0, mScrollOffset[1]); mNestedYOffset += mScrollOffset[1]; }
+    /* And the parent's part itself, for what scrolls in it: what a list in it leaves over, this scrolls. */
+    @Override public boolean onStartNestedScroll(View child, View target, int axes) { return (axes & SCROLL_AXIS_VERTICAL) != 0; }
+    @Override public void onNestedScrollAccepted(View child, View target, int axes) { super.onNestedScrollAccepted(child, target, axes); startNestedScroll(SCROLL_AXIS_VERTICAL); }
+    @Override public void onNestedScroll(View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {
+        final int was = mScrollY;
+        scrollBy(0, dyUnconsumed);
+        final int mine = mScrollY - was;
+        dispatchNestedScroll(0, mine, 0, dyUnconsumed - mine, null);
+    }
+    @Override public boolean onNestedFling(View target, float vx, float vy, boolean consumed) { if (consumed) return false; flingWithNestedDispatch((int) vy); return true; }
     private void onSecondaryPointerUp(MotionEvent ev) {
         final int pointerIndex = ev.getActionIndex(), pointerId = ev.getPointerId(pointerIndex);
         if (pointerId == mActivePointerId) { final int newPointerIndex = pointerIndex == 0 ? 1 : 0; mLastMotionY = (int) ev.getY(newPointerIndex); mActivePointerId = ev.getPointerId(newPointerIndex); if (mVelocityTracker != null) mVelocityTracker.clear(); }
@@ -400,7 +422,7 @@ public class ScrollView extends FrameLayout {
             postInvalidateOnAnimation();
         }
     }
-    private void flingWithNestedDispatch(int velocityY) { final boolean canFling = (mScrollY > 0 || velocityY > 0) && (mScrollY < getScrollRange() || velocityY < 0); if (canFling) fling(velocityY); }
+    private void flingWithNestedDispatch(int velocityY) { final boolean canFling = (mScrollY > 0 || velocityY > 0) && (mScrollY < getScrollRange() || velocityY < 0); if (dispatchNestedPreFling(0, velocityY)) return; dispatchNestedFling(0, velocityY, canFling); if (canFling) fling(velocityY); }
     private void endDrag() { mIsBeingDragged = false; recycleVelocityTracker(); mEdgeGlowTop.onRelease(); mEdgeGlowBottom.onRelease(); }
     @Override public void scrollTo(int x, int y) {
         if (getChildCount() > 0) {

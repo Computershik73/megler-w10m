@@ -217,7 +217,6 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     public void setEdgeEffectColor(int c) { mEdgeGlowTop.setColor(c); mEdgeGlowBottom.setColor(c); }
     public void setBottomEdgeEffectColor(int c) { mEdgeGlowBottom.setColor(c); }
     public void setTopEdgeEffectColor(int c) { mEdgeGlowTop.setColor(c); }
-    public void setNestedScrollingEnabled(boolean e) {}
     public void setRemoteViewsAdapter(android.content.Intent i) {}
     public void deferNotifyDataSetChanged() {}
     public void reclaimViews(List<View> views) { int n = getChildCount(); for (int i = 0; i < n; i++) views.add(getChildAt(i)); mRecycler.reclaimScrapViews(views); removeAllViewsInLayout(); }
@@ -717,6 +716,8 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             mMotionX = ev.getX(); mMotionY = mLastY = ev.getY(); mActivePointerId = ev.getPointerId(0);
             if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain(); else mVelocityTracker.clear();
             mVelocityTracker.addMovement(ev);
+            mNestedYOffset = 0;
+            startNestedScroll(SCROLL_AXIS_VERTICAL);
             if (touchMode == TOUCH_MODE_FLING) { endFling(); mTouchMode = TOUCH_MODE_SCROLL; return true; }
             int motionPosition = findMotionRow((int) mMotionY);
             if (motionPosition >= 0) { mMotionPosition = motionPosition; mTouchMode = TOUCH_MODE_DOWN; }
@@ -733,14 +734,14 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
         case MotionEvent.ACTION_CANCEL: case MotionEvent.ACTION_UP:
             // The row under the pointer keeps its pressed state: a row of its own that is clickable (one with an OnClickListener)
             // has this event after this, and clicks only if still pressed. Android's list does not touch it here either.
-            mTouchMode = TOUCH_MODE_REST; mActivePointerId = -1; recycleVelocityTracker(); break;
+            mTouchMode = TOUCH_MODE_REST; mActivePointerId = -1; recycleVelocityTracker(); stopNestedScroll(); break;
         }
         return false;
     }
     private void recycleVelocityTracker() { if (mVelocityTracker != null) { mVelocityTracker.recycle(); mVelocityTracker = null; } }
     private boolean startScrollIfNeeded(float y) {
         final float deltaY = y - mMotionY;
-        if (Math.abs(deltaY) > mTouchSlop) {
+        if (Math.abs(deltaY) > mTouchSlop && (getNestedScrollAxes() & SCROLL_AXIS_VERTICAL) == 0) {
             clearPressed();
             mTouchMode = TOUCH_MODE_SCROLL;
             /*
@@ -759,13 +760,45 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     }
     /** The rows after the finger at `y`, by whole pixels: the rest of one stays for the next move (it was lost, up to a pixel a move). */
     private void dragTo(float y) {
-        final int incremental = (int) (y - mLastY);
-        if (incremental == 0) return;
-        if (trackMotionScroll((int) (y - mMotionY), incremental)) {
-            if (incremental > 0) mEdgeGlowTop.onPull(incremental / (float) getHeight()); else mEdgeGlowBottom.onPull(-incremental / (float) getHeight());
-            invalidate();
+        final int whole = (int) (y - mLastY);
+        if (whole == 0) return;
+        /* The parent that takes part has its share first, and at the list's end what is left (nested scrolling): both may move the list itself in the window. */
+        int incremental = whole, moved = 0;
+        if (dispatchNestedPreScroll(0, -whole, mScrollConsumed, mScrollOffset)) { incremental += mScrollConsumed[1]; moved = mScrollOffset[1]; }
+        if (incremental != 0 && trackMotionScroll((int) (y - mMotionY), incremental)) {
+            if (dispatchNestedScroll(0, 0, 0, -incremental, mScrollOffset)) moved += mScrollOffset[1];
+            else {
+                if (incremental > 0) mEdgeGlowTop.onPull(incremental / (float) getHeight()); else mEdgeGlowBottom.onPull(-incremental / (float) getHeight());
+                invalidate();
+            }
         }
-        mLastY += incremental;
+        mLastY += whole - moved;
+        mMotionY -= moved;
+        mNestedYOffset += moved;
+    }
+    private final int[] mScrollOffset = new int[2], mScrollConsumed = new int[2];
+    private int mNestedYOffset;                /* how far the parent has moved the list in this gesture: the finger's speed is the one over the window */
+    private void addMovement(MotionEvent ev) {
+        if (mNestedYOffset == 0) { mVelocityTracker.addMovement(ev); return; }
+        final MotionEvent over = MotionEvent.obtain(ev);
+        over.offsetLocation(0, mNestedYOffset);
+        mVelocityTracker.addMovement(over);
+        over.recycle();
+    }
+    /* The parent's part for what scrolls in it, as Android's: what is left over scrolls the list. */
+    @Override public boolean onStartNestedScroll(View child, View target, int axes) { return (axes & SCROLL_AXIS_VERTICAL) != 0; }
+    @Override public void onNestedScrollAccepted(View child, View target, int axes) { super.onNestedScrollAccepted(child, target, axes); startNestedScroll(SCROLL_AXIS_VERTICAL); }
+    @Override public void onNestedScroll(View target, int dxConsumed, int dyConsumed, int dxUnconsumed, int dyUnconsumed) {
+        final View row = getChildAt(getChildCount() / 2);
+        final int was = row != null ? row.getTop() : 0;
+        if (row != null && !trackMotionScroll(-dyUnconsumed, -dyUnconsumed)) return;
+        final int mine = row != null && row.getParent() == this ? was - row.getTop() : 0;
+        dispatchNestedScroll(0, mine, 0, dyUnconsumed - mine, null);
+    }
+    @Override public boolean onNestedFling(View target, float vx, float vy, boolean consumed) {
+        if (consumed || getChildCount() == 0 || !canScrollList((int) vy) || Math.abs(vy) <= mMinVelocity) return dispatchNestedFling(vx, vy, consumed);
+        fling((int) vy);
+        return true;
     }
     private void clearPressed() {
         removeCallbacks(mPendingCheckForTap); removeCallbacks(mPendingCheckForLongPress);
@@ -789,8 +822,10 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
     @Override public boolean onTouchEvent(MotionEvent ev) {
         if (!isEnabled()) return isClickable() || isLongClickable();
         if (mVelocityTracker == null) mVelocityTracker = VelocityTracker.obtain();
-        mVelocityTracker.addMovement(ev);
         final int action = ev.getActionMasked();
+        startNestedScroll(SCROLL_AXIS_VERTICAL);
+        if (action == MotionEvent.ACTION_DOWN) mNestedYOffset = 0;
+        if (action != MotionEvent.ACTION_MOVE) addMovement(ev);
         switch (action) {
         case MotionEvent.ACTION_DOWN: {
             mActivePointerId = ev.getPointerId(0);
@@ -812,6 +847,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
             case TOUCH_MODE_DOWN: case TOUCH_MODE_TAP: case TOUCH_MODE_DONE_WAITING: startScrollIfNeeded(y); break;
             case TOUCH_MODE_SCROLL: dragTo(y); break;
             }
+            addMovement(ev);
             break;
         }
         case MotionEvent.ACTION_UP: {
@@ -832,8 +868,16 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Fi
                 final VelocityTracker vt = mVelocityTracker;
                 vt.computeCurrentVelocity(1000, mMaxVelocity);
                 final int initialVelocity = (int) vt.getYVelocity(mActivePointerId);
-                if (Math.abs(initialVelocity) > mMinVelocity && getChildCount() > 0 && canScrollList(initialVelocity < 0 ? 1 : -1)) fling((int) (-initialVelocity * mVelocityScale));
-                else { mTouchMode = TOUCH_MODE_REST; reportScrollStateChange(OnScrollListener.SCROLL_STATE_IDLE); }
+                final boolean flings = Math.abs(initialVelocity) > mMinVelocity && getChildCount() > 0;
+                final boolean taken = flings && dispatchNestedPreFling(0, -initialVelocity);
+                if (flings && !taken && canScrollList(initialVelocity < 0 ? 1 : -1)) {
+                    fling((int) (-initialVelocity * mVelocityScale));
+                    dispatchNestedFling(0, -initialVelocity, true);
+                } else {
+                    if (flings && !taken) dispatchNestedFling(0, -initialVelocity, false);
+                    mTouchMode = TOUCH_MODE_REST;
+                    reportScrollStateChange(OnScrollListener.SCROLL_STATE_IDLE);
+                }
                 break;
             }
             default: mTouchMode = TOUCH_MODE_REST;

@@ -1281,8 +1281,29 @@ public class Resources {
     }
     public boolean hasOverrideDisplayAdjustments() { return false; }
     public android.content.res.XmlResourceParser loadXmlResourceParser(java.lang.String p0, int p1, int p2, java.lang.String p3, boolean p4) { return null; }
-    public void parseBundleExtra(java.lang.String p0, android.util.AttributeSet p1, android.os.Bundle p2) {}
-    public void parseBundleExtras(android.content.res.XmlResourceParser p0, android.os.Bundle p1) {}
+    /** An <extra android:name android:value> into the bundle: a preference's arguments for its fragment, which androidx reads so too. */
+    public void parseBundleExtra(String tagName, android.util.AttributeSet attrs, android.os.Bundle out) throws org.xmlpull.v1.XmlPullParserException {
+        final TypedArray a = obtainAttributes(attrs, new int[] { android.R.attr.name, android.R.attr.value });
+        try {
+            final String name = a.getString(0);
+            if (name == null) throw new org.xmlpull.v1.XmlPullParserException("<" + tagName + "> requires an android:name attribute at " + attrs.getPositionDescription());
+            final TypedValue v = a.peekValue(1);
+            if (v == null) throw new org.xmlpull.v1.XmlPullParserException("<" + tagName + "> requires an android:value or android:resource attribute at " + attrs.getPositionDescription());
+            if (v.type == TypedValue.TYPE_STRING) out.putCharSequence(name, v.coerceToString());
+            else if (v.type == TypedValue.TYPE_INT_BOOLEAN) out.putBoolean(name, v.data != 0);
+            else if (v.type >= TypedValue.TYPE_FIRST_INT && v.type <= TypedValue.TYPE_LAST_INT) out.putInt(name, v.data);
+            else if (v.type == TypedValue.TYPE_FLOAT) out.putFloat(name, v.getFloat());
+            else throw new org.xmlpull.v1.XmlPullParserException("<" + tagName + "> only supports string, integer, float, color, and boolean at " + attrs.getPositionDescription());
+        } finally { a.recycle(); }
+    }
+    public void parseBundleExtras(XmlResourceParser parser, android.os.Bundle out) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {
+        final int outer = parser.getDepth();
+        for (int type; (type = parser.next()) != XmlResourceParser.END_DOCUMENT && (type != XmlResourceParser.END_TAG || parser.getDepth() > outer); ) {
+            if (type != XmlResourceParser.START_TAG) continue;
+            if ("extra".equals(parser.getName())) parseBundleExtra("extra", parser, out);
+            for (final int in = parser.getDepth(); (type = parser.next()) != XmlResourceParser.END_DOCUMENT && (type != XmlResourceParser.END_TAG || parser.getDepth() > in); ) { }
+        }
+    }
     public void preloadFonts(int p0) {}
     public void setCallbacks(android.content.res.Resources.UpdateCallbacks p0) {}
     public void setLocaleConfig(android.app.LocaleConfig p0) {}
