@@ -442,7 +442,7 @@ static meth_count *g_meth_all;         /* cpu-profile: DENSE_METHODS of them */
 #define DENSE_PCS 16384
 static struct dense_pc {
     mg_addr pc;
-    u32 n;
+    u32 n, main;                       /* all threads'; of them the app's main thread's */
 } *g_pcs;
 static u32 g_pcs_lost;
 
@@ -460,13 +460,14 @@ static void meth_add(meth_count *t, u32 slots, mg_dvm_method *m, bool compiled, 
     }
 }
 
-static void pc_add(mg_addr pc)
+static void pc_add(mg_addr pc, bool main)
 {
     u32 i = (u32)((u64)(pc >> 1) * 2654435761u) & (DENSE_PCS - 1), k;
     for (k = 0; k < 64; k++, i = (i + 1) & (DENSE_PCS - 1)) {
         if (!g_pcs[i].pc) g_pcs[i].pc = pc;
         if (g_pcs[i].pc == pc) {
             g_pcs[i].n++;
+            if (main) g_pcs[i].main++;
             return;
         }
     }
@@ -729,7 +730,7 @@ static void sample_round(void)
                     rec_mod(p->r, mod);
                     if (!mg_ld_is_guest_code(p->pc)) place_add(p->pc);
                 }
-                if (g_pcs) pc_add(p->pc);
+                if (g_pcs) pc_add(p->pc, p->main);
             }
             if (p->cat != CAT_KERNEL && p->cat != CAT_WINDOWS) g_round_lost_ns += p->stopped_ns;
             if (p->main) main_note(p->pc, p->kernel, p->kernel > 0 || mg_dvm_jit_holds(p->pc) ? -1 : mod_of(p->pc));
@@ -1156,16 +1157,21 @@ static void say_main(void)
     memset(&g_main, 0, sizeof(g_main));
 }
 
-/* cpu-profile: LocalState\cpu-profile.txt, every method and every native pc sampled since the start. */
-static void dense_file(double seconds)
+/* cpu-profile: LocalState\cpu-profile.txt, every method and every native pc sampled since the start, the main thread's once more by themselves; and as they were at the app's
+   first frame, in cpu-profile-start.txt: what the start was. */
+static void dense_file(const char *name, double seconds)
 {
-    size_t cap = 4096 + (size_t)DENSE_METHODS * 160 + (size_t)DENSE_PCS * 64, at = 0;
+    size_t cap = 4096 + (size_t)DENSE_METHODS * 160 + (size_t)DENSE_PCS * 128, at = 0;
     char *file, path[700];
-    u32 i, pcs = 0;
+    u32 i, pcs = 0, mains = 0;
+    int of_main;
     if (!g_meth_all || !g_pcs) return;
     file = (char *)malloc(cap);
     if (!file) return;
-    for (i = 0; i < DENSE_PCS; i++) pcs += g_pcs[i].n;
+    for (i = 0; i < DENSE_PCS; i++) {
+        pcs += g_pcs[i].n;
+        mains += g_pcs[i].main;
+    }
     at += (size_t)snprintf(file + at, cap - at, "# Megler cpu-profile, %.0f s after it began: bytecode sampled by method (\"method interpreted "
                                                 "interpreted-with-its-code compiled class.name signature\"), native code by address (module, offset in it, count) as tools/profile-names.py "
                                                 "reads them\n", seconds);
@@ -1173,17 +1179,19 @@ static void dense_file(double seconds)
         if (g_meth_all[i].m)
             at += (size_t)snprintf(file + at, cap - at, "method %u %u %u %s.%s %s\n", (unsigned)g_meth_all[i].interp, (unsigned)g_meth_all[i].interp_coded,
                                    (unsigned)g_meth_all[i].compiled, g_meth_all[i].m->cls->name, g_meth_all[i].m->name, g_meth_all[i].m->sig);
-    at += (size_t)snprintf(file + at, cap - at, "thread 0 \"all threads\" samples %u waits 0 unknown 0\n", (unsigned)(pcs + g_pcs_lost));
-    for (i = 0; i < DENSE_PCS && at + 128 < cap; i++) {
-        int mod;
-        if (!g_pcs[i].pc) continue;
-        mod = mod_of(g_pcs[i].pc);
-        if (mod < 0) at += (size_t)snprintf(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)g_pcs[i].n);
-        else
-            at += (size_t)snprintf(file + at, cap - at, "run %s 0x%x %u\n", g_mods[mod].name, (unsigned)(g_pcs[i].pc - g_mods[mod].base),
-                                   (unsigned)g_pcs[i].n);
+    for (of_main = 0; of_main < 2; of_main++) {
+        if (of_main) at += (size_t)snprintf(file + at, cap - at, "thread 1 \"the main thread\" samples %u waits 0 unknown 0\n", (unsigned)mains);
+        else at += (size_t)snprintf(file + at, cap - at, "thread 0 \"all threads\" samples %u waits 0 unknown 0\n", (unsigned)(pcs + g_pcs_lost));
+        for (i = 0; i < DENSE_PCS && at + 128 < cap; i++) {
+            const u32 n = of_main ? g_pcs[i].main : g_pcs[i].n;
+            int mod;
+            if (!g_pcs[i].pc || !n) continue;
+            mod = mod_of(g_pcs[i].pc);
+            if (mod < 0) at += (size_t)snprintf(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)n);
+            else at += (size_t)snprintf(file + at, cap - at, "run %s 0x%x %u\n", g_mods[mod].name, (unsigned)(g_pcs[i].pc - g_mods[mod].base), (unsigned)n);
+        }
     }
-    snprintf(path, sizeof(path), "%s/cpu-profile.txt", megler_data_dir());
+    snprintf(path, sizeof(path), "%s/%s", megler_data_dir(), name);
     if (!mg_file_write_all(path, file, at)) mg_info("cpu: %s could not be written", path);
     free(file);
 }
@@ -1305,7 +1313,7 @@ static void close_window(void)
     } else {
         memset(g_place, 0, sizeof(g_place));
     }
-    if (C.dense) dense_file((double)(now - C.began) / 1e9);
+    if (C.dense) dense_file("cpu-profile.txt", (double)(now - C.began) / 1e9);
     C.w_began = now;
     C.w_proc = proc;
     /* (Addresses that were in no module are looked at again: a library may have been loaded there since.) */
@@ -1449,7 +1457,10 @@ static MG_HOSTCB void sampler(void *arg)
             next = now + (rests || C.still ? REST_NS : C.window_ns);
         }
         mg_lock_release(&g_work);
-        if (C.census && mg_atomic_xchg(&C.census, 0)) mg_mmap_census_line("at the app's first frame");
+        if (C.census && mg_atomic_xchg(&C.census, 0)) {
+            mg_mmap_census_line("at the app's first frame");
+            if (C.dense) dense_file("cpu-profile-start.txt", (double)C.mark_at[MG_CPU_FIRST_FRAME] / 1e9);
+        }
     }
 }
 
