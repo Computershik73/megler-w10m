@@ -5499,55 +5499,73 @@ static void buffer_job_run(void *p)
     t->lender = NULL;
 }
 
-static void buffer_job_work(buffer_job *j)
+/*
+ * A buffer's texture made with what its pixels are, or given them where they were written since: with its display's context
+ * of the layer's current. False where the buffer has a format no texture is made of.
+ */
+static bool buffer_texture(mg_ahb *b)
 {
-    enum {
-        TEXTURE_2D = 0x0DE1, LINEAR = 0x2601, CLAMP_TO_EDGE = 0x812F, MIN_FILTER = 0x2801, MAG_FILTER = 0x2800, WRAP_S = 0x2802,
-        WRAP_T = 0x2803, UNPACK_ALIGNMENT = 0x0CF5, PACK_ALIGNMENT = 0x0D05, FRAMEBUFFER = 0x8D40, COLOR_ATTACHMENT0 = 0x8CE0,
-        RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, UNSIGNED_SHORT_5_6_5 = 0x8363
-    };
+    enum { TEXTURE_2D = 0x0DE1, LINEAR = 0x2601, CLAMP_TO_EDGE = 0x812F, MIN_FILTER = 0x2801, MAG_FILTER = 0x2800, WRAP_S = 0x2802, WRAP_T = 0x2803, UNPACK_ALIGNMENT = 0x0CF5 };
     typedef void (*fn_gen)(i32, u32 *);
     typedef void (*fn_bind)(u32, u32);
     typedef void (*fn_param)(u32, u32, i32);
     typedef void (*fn_storei)(u32, i32);
     typedef void (*fn_image)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
     typedef void (*fn_sub_image)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    fn_gen gen = A(fn_gen, "glGenTextures");
+    fn_bind bind = A(fn_bind, "glBindTexture");
+    fn_param param = A(fn_param, "glTexParameteri");
+    fn_storei storei = A(fn_storei, "glPixelStorei");
+    fn_image tex_image = A(fn_image, "glTexImage2D");
+    fn_sub_image sub_image = A(fn_sub_image, "glTexSubImage2D");
+    u32 format, type;
+    if (!gen || !bind || !param || !storei || !tex_image || !sub_image || !mg_ahb_gl_format(b, &format, &type)) return false;
+    if (!b->texture) {
+        gen(1, &b->texture);
+        bind(TEXTURE_2D, b->texture);
+        param(TEXTURE_2D, MIN_FILTER, LINEAR);
+        param(TEXTURE_2D, MAG_FILTER, LINEAR);
+        param(TEXTURE_2D, WRAP_S, CLAMP_TO_EDGE);
+        param(TEXTURE_2D, WRAP_T, CLAMP_TO_EDGE);
+        storei(UNPACK_ALIGNMENT, 1);
+        tex_image(TEXTURE_2D, 0, (i32)format, (i32)b->width, (i32)b->height, 0, format, type, b->pixels);
+    } else if (b->cpu_newer && b->pixels) {
+        bind(TEXTURE_2D, b->texture);
+        storei(UNPACK_ALIGNMENT, 1);
+        sub_image(TEXTURE_2D, 0, 0, 0, (i32)b->width, (i32)b->height, format, type, b->pixels);
+    }
+    b->cpu_newer = false;
+    return b->texture != 0;
+}
+
+static void buffer_job_work(buffer_job *j)
+{
+    enum {
+        TEXTURE_2D = 0x0DE1, UNPACK_ALIGNMENT = 0x0CF5, PACK_ALIGNMENT = 0x0D05, FRAMEBUFFER = 0x8D40, COLOR_ATTACHMENT0 = 0x8CE0,
+        RGBA = 0x1908, UNSIGNED_BYTE = 0x1401, UNSIGNED_SHORT_5_6_5 = 0x8363
+    };
+    typedef void (*fn_gen)(i32, u32 *);
+    typedef void (*fn_bind)(u32, u32);
+    typedef void (*fn_storei)(u32, i32);
+    typedef void (*fn_sub_image)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
     typedef void (*fn_read)(i32, i32, i32, i32, u32, u32, void *);
     typedef void (*fn_fbo_texture)(u32, u32, u32, u32, i32);
     static const EGLint preserved[] = { EGL_IMAGE_PRESERVED_KHR, 1, EGL_NONE };
     mg_ahb *b = j->b;
     buffers *own = &g_buffers[b->display];
-    fn_gen gen = A(fn_gen, "glGenTextures"), del = A(fn_gen, "glDeleteTextures"), gen_fbo = A(fn_gen, "glGenFramebuffers");
+    fn_gen del = A(fn_gen, "glDeleteTextures"), gen_fbo = A(fn_gen, "glGenFramebuffers");
     fn_bind bind = A(fn_bind, "glBindTexture"), bind_fbo = A(fn_bind, "glBindFramebuffer");
-    fn_param param = A(fn_param, "glTexParameteri");
     fn_storei storei = A(fn_storei, "glPixelStorei");
-    fn_image tex_image = A(fn_image, "glTexImage2D");
     fn_sub_image sub_image = A(fn_sub_image, "glTexSubImage2D");
     fn_read read = A(fn_read, "glReadPixels");
     fn_fbo_texture fbo_texture = A(fn_fbo_texture, "glFramebufferTexture2D");
     fn_gl_void flush = A(fn_gl_void, "glFlush");
     fn_create_image create_image = A(fn_create_image, "eglCreateImageKHR");
     u32 format, type, w = b->width, h = b->height;
-    if (!gen || !bind || !param || !storei || !tex_image || !sub_image || !flush || !buffer_context(b->display) || !mg_ahb_gl_format(b, &format, &type)) return;
+    if (!bind || !storei || !sub_image || !flush || !buffer_context(b->display) || !mg_ahb_gl_format(b, &format, &type)) return;
     switch (j->what) {
     case J_IMAGE:
-        if (!create_image) return;
-        if (!b->texture) {
-            gen(1, &b->texture);
-            bind(TEXTURE_2D, b->texture);
-            param(TEXTURE_2D, MIN_FILTER, LINEAR);
-            param(TEXTURE_2D, MAG_FILTER, LINEAR);
-            param(TEXTURE_2D, WRAP_S, CLAMP_TO_EDGE);
-            param(TEXTURE_2D, WRAP_T, CLAMP_TO_EDGE);
-            storei(UNPACK_ALIGNMENT, 1);
-            tex_image(TEXTURE_2D, 0, (i32)format, (i32)w, (i32)h, 0, format, type, b->pixels);
-            b->cpu_newer = false;
-        } else if (b->cpu_newer && b->pixels) {
-            bind(TEXTURE_2D, b->texture);
-            storei(UNPACK_ALIGNMENT, 1);
-            sub_image(TEXTURE_2D, 0, 0, 0, (i32)w, (i32)h, format, type, b->pixels);
-            b->cpu_newer = false;
-        }
+        if (!create_image || !buffer_texture(b)) return;
         j->image = create_image(b->display ? g_webview_display : g_display, own->ctx, EGL_GL_TEXTURE_2D_KHR, (void *)(mg_addr)b->texture, preserved);
         flush();
         j->ok = j->image != NULL;
@@ -5813,10 +5831,16 @@ static void compose_work(compose_job *j)
     if (!d || !make || !destroy || !choose || !bind || !bind_buffer || !viewport || !clear_color || !clear || !enable_array || !attrib_pointer ||
         !draw || !use || !buffer_context(0))
         return;
-    /* Every buffer's texture made here, on the app's display, and as new as its pixels: else the frame is copied in memory. */
+    /*
+     * Every buffer's texture there, on the app's display, and as new as its pixels: else the frame is copied in memory. One
+     * that has none yet is given one here: an image reader's picture, a page's video that Chromium hands on as a layer of
+     * its own, never an EGL image of it.
+     */
     for (i = 0; i < j->n; i++) {
-        const mg_ahb *b = mg_ahb_of(j->layers[i].buffer);
-        if (!b || !b->texture || b->display != 0 || b->cpu_newer) return;
+        mg_ahb *b = mg_ahb_of(j->layers[i].buffer);
+        if (!b || (b->texture && b->display != 0) || (!b->texture && !b->pixels)) return;
+        if (!b->texture) b->display = 0;
+        if ((!b->texture || b->cpu_newer) && !buffer_texture(b)) return;
     }
     if (t->pbuffer && (t->width != j->width || t->height != j->height)) {
         destroy(d, t->pbuffer);

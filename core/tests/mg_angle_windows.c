@@ -4315,7 +4315,7 @@ static void gl1_surface_control(gl1_run *r, void *d, void *scenes_ctx, void *sce
     const desc_t corner_desc = { 4, 2, 1, 1, 0x333, 0, 0, 0 };
     const rect_t whole = { 0, 0, 8, 4 }, drawn_src = { 0, 0, 2, 1 }, drawn_dst = { 2, 1, 6, 3 };
     const gl1 *f = r->f;
-    void *page = NULL, *drawn = NULL, *corner = NULL, *images[3] = { NULL, NULL, NULL }, *ctx = NULL, *root, *under, *mid, *over, *t;
+    void *page = NULL, *drawn = NULL, *corner = NULL, *images[2] = { NULL, NULL }, *ctx = NULL, *root, *under, *mid, *over, *t;
     u32 *px, tex = 0, fbo = 0;
     mg_nwindow *w;
     const mg_ahb *drawn_b;
@@ -4332,12 +4332,12 @@ static void gl1_surface_control(gl1_run *r, void *d, void *scenes_ctx, void *sce
     gl1_check(r, allocate(&page_desc, &page) == 0 && allocate(&drawn_desc, &drawn) == 0 && allocate(&corner_desc, &corner) == 0,
               "no hardware buffers");
     if (!page || !drawn || !corner) goto done;
-    /* Each buffer an EGL image, as Chromium makes of every buffer it draws into or reads: its texture made (mg_egl_ahb_image). */
+    /* An EGL image of the buffers Chromium draws into or reads: their textures made (mg_egl_ahb_image). None of the corner's: a video's picture
+       out of an image reader is handed on as it is, and gets its texture as the layers are composed. */
     images[0] = create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(page), NULL);
     images[1] = create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(drawn), NULL);
-    images[2] = create_image(d, NULL, EGL_NATIVE_BUFFER_ANDROID_, client(corner), NULL);
-    gl1_check(r, images[0] && images[1] && images[2], "no EGL image of a hardware buffer");
-    if (!images[0] || !images[1] || !images[2]) goto done;
+    gl1_check(r, images[0] && images[1], "no EGL image of a hardware buffer");
+    if (!images[0] || !images[1]) goto done;
     /* The CPU's: red over green; yellow. Their textures have them at the unlock. */
     if (lock(page, 0x30, -1, NULL, (void **)&px) == 0) {
         for (i = 0; i < 32; i++) px[i] = i < 16 ? 0xFF0000FFu : 0xFF00FF00u;   /* R, G, B, A bytes in memory */
@@ -4416,7 +4416,7 @@ done:
     if (fbo) del_fbo(1, &fbo);
     if (tex) f->DeleteTextures(1, &tex);
     while (ctx && f->GetError()) {}
-    for (i = 0; i < 3; i++)
+    for (i = 0; i < 2; i++)
         if (images[i]) destroy_image(d, images[i]);
     if (ctx) {
         make_current(d, NULL, NULL, NULL);
