@@ -506,6 +506,8 @@ size_t mg_bionic_hang_heading(char *out, size_t cap, size_t at);
 void mg_bionic_native_stacks_start(void);
 /* Every Java thread's stack and a native round of every guest thread, now, once, on a thread of their own (megler_say_stacks). */
 void mg_bionic_stacks_now(void);
+/* A signal for the app's thread that waits for it (sigwait). */
+void mg_signal_waited(int sig);
 /* The flag trace-profile: the busiest threads sampled sixty times a second, by module and address (LocalState\profile.txt). */
 void mg_bionic_profile_start(void);
 /* The flag fast-cores: the app's busiest threads on the fastest cores, a service's busy ones at the lowest priority. */
