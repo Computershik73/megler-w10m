@@ -5500,6 +5500,30 @@ static void buffer_job_run(void *p)
 }
 
 /*
+ * The texture bound to TEXTURE_2D made w x h with one level and no more (glTexStorage2DEXT), what `pixels` are in it. By
+ * glTexImage2D ANGLE makes room for the smaller levels as well, a third more memory: 4 MB for a page's buffer of 1440x2308.
+ * And at feature level 9_3 one whose sides are powers of two is two textures there, one with the levels and one without, and an
+ * EGL image of it was of the one that had no pixels: nothing was drawn from it (a Lumia 640's and 650's graphics; found in
+ * our own test).
+ */
+static void one_level(u32 format, u32 type, int w, int h, const void *pixels)
+{
+    enum { TEXTURE_2D = 0x0DE1, RGBA = 0x1908, RGBA8 = 0x8058, RGB8 = 0x8051, RGB565 = 0x8D62, UNSIGNED_BYTE = 0x1401 };
+    typedef void (*fn_storage)(u32, i32, u32, i32, i32);
+    typedef void (*fn_image)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    typedef void (*fn_sub_image)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    fn_storage storage = A(fn_storage, "glTexStorage2DEXT");
+    fn_image tex_image = A(fn_image, "glTexImage2D");
+    fn_sub_image sub_image = A(fn_sub_image, "glTexSubImage2D");
+    if (storage && sub_image) {
+        storage(TEXTURE_2D, 1, format == RGBA ? RGBA8 : type == UNSIGNED_BYTE ? RGB8 : RGB565, w, h);
+        if (pixels) sub_image(TEXTURE_2D, 0, 0, 0, w, h, format, type, pixels);
+    } else if (tex_image) {
+        tex_image(TEXTURE_2D, 0, (i32)format, w, h, 0, format, type, pixels);
+    }
+}
+
+/*
  * A buffer's texture made with what its pixels are, or given them where they were written since: with its display's context
  * of the layer's current. False where the buffer has a format no texture is made of.
  */
@@ -5510,16 +5534,14 @@ static bool buffer_texture(mg_ahb *b)
     typedef void (*fn_bind)(u32, u32);
     typedef void (*fn_param)(u32, u32, i32);
     typedef void (*fn_storei)(u32, i32);
-    typedef void (*fn_image)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
     typedef void (*fn_sub_image)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
     fn_gen gen = A(fn_gen, "glGenTextures");
     fn_bind bind = A(fn_bind, "glBindTexture");
     fn_param param = A(fn_param, "glTexParameteri");
     fn_storei storei = A(fn_storei, "glPixelStorei");
-    fn_image tex_image = A(fn_image, "glTexImage2D");
     fn_sub_image sub_image = A(fn_sub_image, "glTexSubImage2D");
     u32 format, type;
-    if (!gen || !bind || !param || !storei || !tex_image || !sub_image || !mg_ahb_gl_format(b, &format, &type)) return false;
+    if (!gen || !bind || !param || !storei || !sub_image || !mg_ahb_gl_format(b, &format, &type)) return false;
     if (!b->texture) {
         gen(1, &b->texture);
         bind(TEXTURE_2D, b->texture);
@@ -5528,7 +5550,7 @@ static bool buffer_texture(mg_ahb *b)
         param(TEXTURE_2D, WRAP_S, CLAMP_TO_EDGE);
         param(TEXTURE_2D, WRAP_T, CLAMP_TO_EDGE);
         storei(UNPACK_ALIGNMENT, 1);
-        tex_image(TEXTURE_2D, 0, (i32)format, (i32)b->width, (i32)b->height, 0, format, type, b->pixels);
+        one_level(format, type, (int)b->width, (int)b->height, b->pixels);
     } else if (b->cpu_newer && b->pixels) {
         bind(TEXTURE_2D, b->texture);
         storei(UNPACK_ALIGNMENT, 1);
@@ -8500,7 +8522,7 @@ static bool external_upload(u32 external, u32 *helper, void **image, int *helper
         param(TEXTURE_2D, MAG_FILTER, LINEAR);
         param(TEXTURE_2D, WRAP_S, CLAMP_TO_EDGE);
         param(TEXTURE_2D, WRAP_T, CLAMP_TO_EDGE);
-        tex_image(TEXTURE_2D, 0, RGBA, w, h, 0, RGBA, UNSIGNED_BYTE, rgba);
+        one_level(RGBA, UNSIGNED_BYTE, w, h, rgba);
         *helper_w = w;
         *helper_h = h;
         *image = create_image(d, current(), GL_TEXTURE_2D_KHR, (void *)(mg_addr)*helper, none);
