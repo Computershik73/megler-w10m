@@ -365,8 +365,19 @@ static void before_writable(void *p, size_t size, int prot)
 
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
+    vm_address_t at = (vm_address_t)p;
     before_writable(p, size, prot);
-    return mprotect(p, size, prot_of(prot)) == 0;
+    if (mprotect(p, size, prot_of(prot)) == 0) return true;
+    /*
+     * Nothing mapped there at all: iOS's own malloc gives a large block's pages (over 15 KB on a device of less than 1 GB)
+     * back to the system whole as it frees it (vm_deallocate), where Windows' heap keeps the range reserved and Android's
+     * keeps the pages. Fresh pages are put there only where the whole range is free -- VM_FLAGS_FIXED never takes another's
+     * place -- for what the core asks to have committed there: a freed block's page read again (bionic/mg_libc_mem.c,
+     * freed_near), zero.
+     */
+    if (errno != ENOMEM || vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED | VM_MAKE_TAG(CORE_TAG)) != KERN_SUCCESS) return false;
+    if (prot_of(prot) != (PROT_READ | PROT_WRITE)) mprotect(p, size, prot_of(prot));
+    return true;
 }
 
 bool mg_mem_rwx(void) { return true; }
@@ -426,23 +437,29 @@ static void (*g_before_system_write)(void *p, size_t size);
 void mg_mem_set_before_system_write(void (*fn)(void *p, size_t size)) { g_before_system_write = fn; }
 
 /*
- * A page's state by Mach (vm_region): a page here has its access or none, and one with none is what this host's decommit
- * leaves (mg_mem_decommit: an anonymous mapping with no access), so it is said not committed. The core heals such a page
- * where it knows the app did not make it so -- a block of the heap's read after it was freed, its page given back (the
- * core's test "malloc: blocks read after they were freed", which ended the iPad 2's run where this said nothing). False
- * where no region holds the page.
+ * A page's state by Mach (vm_region_recurse_64's short facts, which walk no pages), as Windows' VirtualQuery says it: a page
+ * with any access is committed; one with none is committed -- with no access, the app's mprotect -- where its region has an
+ * object, which a page touched once gives it, and not committed where it has none: reserved (mg_mem_reserve) or given back
+ * (mg_mem_decommit: an anonymous mapping of no access put in its place), as a page no region holds is not -- where iOS's
+ * malloc gave a large block's pages back whole. (A page made no-access before it was ever touched is said not committed:
+ * Mach does not tell it apart, and nothing is in it.) The core heals pages not committed where it knows the app did not make
+ * them so: a block of the heap's read after it was freed -- the core's test "malloc: blocks read after they were freed",
+ * which ended the iPad 2's run where this said nothing; mg_mem_commit puts fresh pages where nothing is.
  */
 bool mg_mem_page_state(const void *p, bool *committed, int *prot)
 {
     vm_address_t at = (vm_address_t)p & ~(vm_address_t)(MG_PAGE - 1);
     const vm_address_t want = at;
     vm_size_t size = 0;
-    vm_region_basic_info_data_t info;
-    mach_msg_type_number_t count = VM_REGION_BASIC_INFO_COUNT;
-    mach_port_t object = MACH_PORT_NULL;
-    if (vm_region(mach_task_self(), &at, &size, VM_REGION_BASIC_INFO, (vm_region_info_t)&info, &count, &object) != KERN_SUCCESS || at > want)
-        return false;
-    *committed = info.protection != VM_PROT_NONE;
+    natural_t depth = 0;
+    vm_region_submap_short_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+    if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS || at > want) {
+        *committed = false;
+        *prot = -1;
+        return true;
+    }
+    *committed = info.protection != VM_PROT_NONE || info.is_submap || info.share_mode != SM_EMPTY;
     switch (info.protection & (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) {
     case VM_PROT_NONE: *prot = MG_PROT_NONE; break;
     case VM_PROT_READ: *prot = MG_PROT_R; break;
