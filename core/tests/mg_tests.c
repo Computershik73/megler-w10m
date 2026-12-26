@@ -2264,7 +2264,14 @@ static void small_reads(const char *scratch)
             char why[200];
             int code = -1;
             const int made = mg_host_fork(&child, &id, why, sizeof(why));
-            if (made == 0) mg_host_exit_now((mg_file_seek(r, 50, 0, NULL) == 50 && mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, is + 50, 4) ? 7 : 9) << 8);
+            if (made == 0) {
+                bool ok = mg_file_pread(r, got, 4, 50, NULL) == 4 && !memcmp(got, is + 50, 4);
+#if defined(__QNXNTO__)
+                /* (Its place is each process' own there; on Linux the other's thread moves it.) */
+                ok = ok && mg_file_seek(r, 50, 0, NULL) == 50 && mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, is + 50, 4);
+#endif
+                mg_host_exit_now((ok ? 7 : 9) << 8);
+            }
             if (made != 1) break;
             if (mg_hproc_ended(child, 10000000000ull, &code) && code == 7 << 8) copies++;
             mg_hproc_close(child);
