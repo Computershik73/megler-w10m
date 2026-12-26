@@ -4777,7 +4777,7 @@ static void *g_mremap(void *old, size_t old_size, size_t new_size, int flags)
 
 /*
  * Pages of the app's libraries (not mmap'd memory, so no region's) asked to be writable and executable at once: an inline
- * hook patching the app's own code. Few, and never given back: a hook stays as long as the library. Under g_region_lock.
+ * hook patching the app's own code. Few, and kept as long as the library (mg_mmap_code_gone). Under g_region_lock.
  *
  * What the pages held when asked for so is kept (before) until they are made not writable again, and what the app changed
  * in them is said then, by library, function and offset: the patch of each hook, in the log.
@@ -4799,15 +4799,43 @@ static bool wx_code_add(u8 *p, size_t size)
     for (i = 0; i < g_wx_code_count; i++)
         if (p >= g_wx_code[i].lo && p + size <= g_wx_code[i].hi) break;
     if (i == g_wx_code_count) {
-        if (g_wx_code_count == MG_COUNT(g_wx_code)) return false;
+        for (i = 0; i < g_wx_code_count && g_wx_code[i].lo; i++) {}
+        if (i == MG_COUNT(g_wx_code)) return false;
         g_wx_code[i].lo = p;
         g_wx_code[i].hi = p + size;
         g_wx_code[i].before = NULL;
-        g_wx_code_count++;
+        if (i == g_wx_code_count) g_wx_code_count++;
     }
     if (!g_wx_code[i].before && (g_wx_code[i].before = malloc((size_t)(g_wx_code[i].hi - g_wx_code[i].lo))) != NULL)
         memcpy(g_wx_code[i].before, g_wx_code[i].lo, (size_t)(g_wx_code[i].hi - g_wx_code[i].lo));
     return true;
+}
+
+/*
+ * A library's addresses given back: what the app patched in it is no more, and what comes to lie there next is another's. Kept
+ * past the library, the range of its hook was taken for the next one's there, and copied whole as a page of that was made
+ * writable: 548 KB of which three pages were still mapped (the core's tests on a BlackBerry Leap, once in two runs).
+ */
+void mg_mmap_code_gone(const void *at, size_t size)
+{
+    const u8 *lo = (const u8 *)at, *hi = lo + size;
+    u32 i;
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < g_wx_code_count; i++) {
+        if (!g_wx_code[i].lo || g_wx_code[i].lo >= hi || g_wx_code[i].hi <= lo) continue;
+        free(g_wx_code[i].before);
+        g_wx_code[i].lo = g_wx_code[i].hi = g_wx_code[i].before = NULL;
+    }
+    mg_lock_release(&g_region_lock);
+}
+
+u32 mg_mmap_code_kept(void)
+{
+    u32 i, n = 0;
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < g_wx_code_count; i++) n += g_wx_code[i].lo != NULL;
+    mg_lock_release(&g_region_lock);
+    return n;
 }
 
 static void hex_of(char *out, const u8 *b, size_t n)

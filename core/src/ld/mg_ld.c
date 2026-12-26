@@ -2742,6 +2742,7 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
     mg_lock_release(&g_lock);
     for (i = 0; i < n; i++) {
         mg_lib *l = libs[i];
+        mg_mmap_code_gone(l->map, l->map_size);
         if (l->placed) {
             if (l->island_host) {
                 mg_mem_release(l->island_host, l->island_size[0]);

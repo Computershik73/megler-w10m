@@ -16295,6 +16295,7 @@ static void test_packed_by_init(const char *libdir, const char *scratch)
     mg_lib *lib = NULL, *libs[4];
     mg_addr fn = 0;
     const u8 *svc = NULL;
+    const u32 kept = mg_mmap_code_kept();
     int previous, n, i;
     say("guest library: a packer's init function in a segment of its own past the data; the code it unpacks walked once unpacked");
     /* Ark ReCode's libil2cpp.so: its DT_INIT 0x42db56c, in the stub's segment; the code before the data is the packer's bytes. */
@@ -16344,6 +16345,7 @@ static void test_packed_by_init(const char *libdir, const char *scratch)
         u8 *page = (u8 *)MG_ALIGN_DOWN((mg_addr)svc, (mg_addr)MG_PAGE);
         u16 was = mg_rd16(page);
         CHECK_INT(mprotect_(page, MG_PAGE, 7), 0);
+        CHECK(mg_mmap_code_kept() == kept + 1);
         *(volatile u16 *)page = was;
         CHECK_INT(mprotect_(page, MG_PAGE, 5), 0);
     }
@@ -16358,6 +16360,8 @@ unload:
         n = mg_ld_unload_scope(68, libs, 4);
         CHECK_INT(n, 1);
         mg_ld_release_unloaded(libs, n);
+        /* (What it was asked for its code goes with it: the next library at its addresses is another.) */
+        CHECK_INT((int)mg_mmap_code_kept(), (int)kept);
     }
 out:
     mg_path_remove(apk, NULL);

@@ -720,6 +720,9 @@ void mg_mmap_fault_kinds(u32 *back, u32 *race, u32 *heal, u32 *wx, u32 *lazy);
 u32 mg_g_malloc_freed_reads(void);
 /* For the tests: how many places of the app's changed code were looked up among its library's symbols for the log so far. */
 u32 mg_mmap_code_change_lookups(void);
+/* A library's addresses are given back: what mprotect kept of the app's patches in it is forgotten (ld/mg_ld.c). */
+void mg_mmap_code_gone(const void *at, size_t size);
+u32 mg_mmap_code_kept(void);           /* how many ranges of the app's code are kept so (the tests) */
 /* What the app's mappings hold now, as far as they are its own (mapped, not made no-access, not given back): anonymous
    memory, and the copies of files mapped privately. Views of shared memory are not in it. */
 void mg_mmap_usage(u64 *anon, u64 *files);
