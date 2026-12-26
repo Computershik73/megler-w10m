@@ -4332,6 +4332,10 @@ static void natives_windows(const int tap_at[2])
     line = find_line("I/NativesWindow: egl14 ", 0);
     CHECK(line >= 0 && strstr(line_at(line), "egl14 ok "));
     if (line >= 0) say("  %s", strstr(line_at(line), "egl14 "));
+    /* Java's SurfaceTexture in native code's hands, on that context (<android/surface_texture.h>: Images.texture, jni/images.c). */
+    line = find_line("I/NativesWindow: native-texture ", 0);
+    if (line >= 0) say("  %s", strstr(line_at(line), "native-texture "));
+    CHECK(line >= 0 && strstr(line_at(line), "native-texture held=1,1 none=1 window=1 posted=2 updated=2 timed=1 matrix=1,-1,1 detached=0 attached=0 again=0 pixel=17,34,51,255"));
     /*
      * Its EGL surface destroyed by the main thread while a thread of the library's had it current (HERE WeGo's map): the destroy
      * taken, the surface still that thread's to query, draw on and swap, and ended only when it let it go.

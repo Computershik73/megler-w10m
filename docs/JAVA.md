@@ -3988,6 +3988,10 @@ hardware buffer"; the flag `no-texture-pictures` brings the old way back, and
 data app's "codec-gl"). On ANGLE itself `mg_angle_windows.c` draws such pictures
 at this PC's level and at 9_3. Not seen on a phone yet.
 
+Native code has the same texture through `<android/surface_texture.h>`
+(`ASurfaceTexture_fromSurfaceTexture` and the rest, `drivers/mg_java_ndk.c`):
+each function is the object's own method.
+
 On the phone (package 270) Asphalt 9 had its window and swapped 28 frames a
 second, every one handed to the shell, and showed nothing: ANGLE's pbuffers
 are shared with keyed mutexes nobody held, so Direct3D dropped the game's

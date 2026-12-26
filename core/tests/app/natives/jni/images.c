@@ -43,8 +43,19 @@ typedef struct ahb_desc { uint32_t width, height, layers, format; uint64_t usage
     X(a, int, AHardwareBuffer_lock, (void *, uint64_t, int32_t, const void *, void **))                                                \
     X(a, int, AHardwareBuffer_unlock, (void *, int32_t *))
 
+#define TEXTURE_FUNCTIONS(X)                                                                                                            \
+    X(a, void *, ASurfaceTexture_fromSurfaceTexture, (JNIEnv *, jobject))                                                              \
+    X(a, void, ASurfaceTexture_release, (void *))                                                                                      \
+    X(a, ANativeWindow *, ASurfaceTexture_acquireANativeWindow, (void *))                                                              \
+    X(a, int, ASurfaceTexture_attachToGLContext, (void *, uint32_t))                                                                   \
+    X(a, int, ASurfaceTexture_detachFromGLContext, (void *))                                                                           \
+    X(a, int, ASurfaceTexture_updateTexImage, (void *))                                                                                \
+    X(a, void, ASurfaceTexture_getTransformMatrix, (void *, float *))                                                                  \
+    X(a, int64_t, ASurfaceTexture_getTimestamp, (void *))
+
 #define DECLARE(lib, ret, name, args) static ret (*p_##name) args;
 FUNCTIONS(DECLARE)
+TEXTURE_FUNCTIONS(DECLARE)
 
 static int g_told;
 static void *g_told_of;
@@ -68,6 +79,56 @@ static uint32_t pixel(void *image, int last, ahb_desc *d)
     return value;
 }
 
+#define SAY(...) at += (size_t)snprintf(text + at, sizeof(text) - at, __VA_ARGS__)
+#define LOOK_UP(lib, ret, name, args)                                                                           \
+    p_##name = (ret (*) args)dlsym(lib, #name);                                                                 \
+    if (!p_##name) {                                                                                            \
+        SAY("no %s", #name);                                                                                    \
+        return (*env)->NewStringUTF(env, text);                                                                 \
+    }
+
+/*
+ * A SurfaceTexture of Java's, on an external texture of the context current on this thread, in native code's hands
+ * (<android/surface_texture.h>): two frames drawn on its window, each put on the texture; its time and its matrix; off that
+ * texture and onto another; let go of, which leaves the texture as it is. `null_too`: what is no SurfaceTexture is none here.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Images_texture(JNIEnv *env, jclass cls, jobject surface_texture, jobject null_too, jint second)
+{
+    void *a = dlopen("libandroid.so", RTLD_NOW), *t, *u;
+    ANativeWindow *win;
+    ANativeWindow_Buffer b;
+    float m[16];
+    int64_t when = 0, later = 0;
+    int i, k, posted = 0, updated = 0;
+    char text[500];
+    size_t at = 0;
+    TEXTURE_FUNCTIONS(LOOK_UP)
+    memset(m, 0, sizeof(m));
+    t = p_ASurfaceTexture_fromSurfaceTexture(env, surface_texture);
+    u = p_ASurfaceTexture_fromSurfaceTexture(env, surface_texture);
+    SAY("held=%d,%d none=%d", t != NULL, u != NULL && u != t, p_ASurfaceTexture_fromSurfaceTexture(env, null_too) == NULL);
+    if (!t || !u) return (*env)->NewStringUTF(env, text);
+    p_ASurfaceTexture_release(u);
+    win = p_ASurfaceTexture_acquireANativeWindow(t);
+    SAY(" window=%d", win != NULL);
+    for (k = 0; win && k < 2; k++) {
+        ANativeWindow_setBuffersGeometry(win, 4, 4, WINDOW_FORMAT_RGBA_8888);
+        if (ANativeWindow_lock(win, &b, NULL) != 0) break;
+        for (i = 0; i < 16; i++) ((uint32_t *)b.bits)[i / 4 * b.stride + i % 4] = k ? 0xFF332211u : 0xFF0000FFu;
+        posted += ANativeWindow_unlockAndPost(win) == 0;
+        updated += p_ASurfaceTexture_updateTexImage(t) == 0;
+        if (k) later = p_ASurfaceTexture_getTimestamp(t);
+        else when = p_ASurfaceTexture_getTimestamp(t);
+    }
+    if (win) ANativeWindow_release(win);
+    p_ASurfaceTexture_getTransformMatrix(t, m);
+    SAY(" posted=%d updated=%d timed=%d matrix=%d,%d,%d", posted, updated, when > 0 && later > when, (int)m[0], (int)m[5], (int)m[13]);
+    SAY(" detached=%d", p_ASurfaceTexture_detachFromGLContext(t));
+    SAY(" attached=%d again=%d", p_ASurfaceTexture_attachToGLContext(t, (uint32_t)second), p_ASurfaceTexture_updateTexImage(t));
+    p_ASurfaceTexture_release(t);
+    return (*env)->NewStringUTF(env, text);
+}
+
 JNIEXPORT jstring JNICALL Java_megler_test_natives_Images_reader(JNIEnv *env, jclass cls)
 {
     void *m = dlopen("libmediandk.so", RTLD_NOW), *a = dlopen("libandroid.so", RTLD_NOW);
@@ -85,13 +146,6 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Images_reader(JNIEnv *env, jc
     jmethodID draw = (*env)->GetStaticMethodID(env, cls, "draw", "(Landroid/view/Surface;I)Z"), valid = (*env)->GetStaticMethodID(env, cls, "valid", "(Landroid/view/Surface;)Z");
     char text[900];
     size_t at = 0;
-#define SAY(...) at += (size_t)snprintf(text + at, sizeof(text) - at, __VA_ARGS__)
-#define LOOK_UP(lib, ret, name, args)                                                                           \
-    p_##name = (ret (*) args)dlsym(lib, #name);                                                                 \
-    if (!p_##name) {                                                                                            \
-        SAY("no %s", #name);                                                                                    \
-        return (*env)->NewStringUTF(env, text);                                                                 \
-    }
     FUNCTIONS(LOOK_UP)
     g_told = 0;
     rc = p_AImageReader_newWithUsage(8, 4, 0x23, 0x100, 2, &r);

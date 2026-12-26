@@ -1197,12 +1197,100 @@ static void *g_window_to_surface_app(void *env, mg_nwindow *w)
 }
 static void *g_am_from_java_app(void *env, void *am) { return g_am_from_java(env, mg_artvm_in(am)); }
 
+/* ------------------------------------------------------------ ASurfaceTexture
+ *
+ * A SurfaceTexture in native code's hands (libandroid's <android/surface_texture.h>, Android 9's): the object itself, whose
+ * methods do the work, so that native code and Java have one texture -- its frames, the context it is attached to, its
+ * window. Each asked for is one of its own and is let go of by ASurfaceTexture_release, which releases the hold on the
+ * object, not the texture. What Java would throw is what the function answers: -EINVAL.
+ */
+#define MAX_HELD_TEXTURES 32
+typedef struct held_texture {
+    mg_jobj *object;
+} held_texture;
+static held_texture g_held_textures[MAX_HELD_TEXTURES];
+static bool g_held_textures_rooted;
+static mg_lock g_held_textures_lock = MG_LOCK_INIT;
+
+static held_texture *g_surface_texture_from(void *env, void *surface_texture)
+{
+    mg_jobj *o = mg_artvm_in(surface_texture);
+    held_texture *t = NULL;
+    int i;
+    (void)env;
+    if (!MG_RUNTIME_OBJ(o) || !mg_dvm_instance_of(o, "android/graphics/SurfaceTexture")) return NULL;
+    mg_lock_acquire(&g_held_textures_lock);
+    if (!g_held_textures_rooted) {
+        for (i = 0; i < MAX_HELD_TEXTURES; i++) mg_dvm_add_root(&g_held_textures[i].object);
+        g_held_textures_rooted = true;
+    }
+    for (i = 0; i < MAX_HELD_TEXTURES && !t; i++)
+        if (!g_held_textures[i].object) {
+            t = &g_held_textures[i];
+            t->object = o;
+        }
+    mg_lock_release(&g_held_textures_lock);
+    if (!t) mg_warn("java: ASurfaceTexture_fromSurfaceTexture: native code holds %d of them already: NULL", MAX_HELD_TEXTURES);
+    return t;
+}
+
+static bool texture_held(const held_texture *t) { return t >= g_held_textures && t < g_held_textures + MAX_HELD_TEXTURES && t->object; }
+
+static void g_surface_texture_release(held_texture *t)
+{
+    if (!texture_held(t)) return;
+    mg_lock_acquire(&g_held_textures_lock);
+    t->object = NULL;
+    mg_lock_release(&g_held_textures_lock);
+}
+
+static mg_nwindow *g_surface_texture_window(held_texture *t) { return texture_held(t) ? window_of(NULL, t->object) : NULL; }
+
+static int texture_call(held_texture *t, const char *method, const char *sig, const mg_jvalue *arg, mg_jvalue *ret)
+{
+    char why[300];
+    mg_jvalue none;
+    if (!texture_held(t)) return -22;
+    if (!ret) ret = &none;
+    ret->j = 0;
+    if (mg_dvm_call_virtual(t->object, method, sig, arg, ret)) return 0;
+    mg_note_once("java: ASurfaceTexture: %s: %s", method, mg_dvm_describe_pending(why, sizeof(why)));
+    mg_dvm_clear_pending();
+    return -22;
+}
+
+static int g_surface_texture_attach(held_texture *t, u32 name)
+{
+    mg_jvalue arg;
+    arg.j = 0;
+    arg.i = (i32)name;
+    return texture_call(t, "attachToGLContext", "(I)V", &arg, NULL);
+}
+static int g_surface_texture_detach(held_texture *t) { return texture_call(t, "detachFromGLContext", "()V", NULL, NULL); }
+static int g_surface_texture_update(held_texture *t) { return texture_call(t, "updateTexImage", "()V", NULL, NULL); }
+static i64 g_surface_texture_timestamp(held_texture *t)
+{
+    mg_jvalue ret;
+    return texture_call(t, "getTimestamp", "()J", NULL, &ret) ? 0 : ret.j;
+}
+/* As SurfaceTexture.getTransformMatrix: a buffer's rows are top first, the whole of it is the picture. */
+static void g_surface_texture_matrix(held_texture *t, float m[16])
+{
+    static const float upside_down[16] = { 1, 0, 0, 0, 0, -1, 0, 0, 0, 0, 1, 0, 0, 1, 0, 1 };
+    (void)t;
+    if (m) memcpy(m, upside_down, sizeof(upside_down));
+}
+
 static const mg_sym k_java_ndk[] = {
     MG_WRAP("AHardwareBuffer_toHardwareBuffer", g_hb_to_java_app), MG_WRAP("AHardwareBuffer_fromHardwareBuffer", g_hb_from_java_app),
     MG_WRAP("AndroidBitmap_getInfo", g_bitmap_get_info_app), MG_WRAP("AndroidBitmap_lockPixels", g_bitmap_lock_app),
     MG_WRAP("AndroidBitmap_unlockPixels", g_bitmap_unlock_app),
     MG_WRAP("ANativeWindow_fromSurface", g_window_from_surface_app), MG_WRAP("ANativeWindow_toSurface", g_window_to_surface_app),
     MG_WRAP("AAssetManager_fromJava", g_am_from_java_app),
+    MG_WRAP("ASurfaceTexture_fromSurfaceTexture", g_surface_texture_from), MG_WRAP("ASurfaceTexture_release", g_surface_texture_release),
+    MG_WRAP("ASurfaceTexture_acquireANativeWindow", g_surface_texture_window), MG_WRAP("ASurfaceTexture_attachToGLContext", g_surface_texture_attach),
+    MG_WRAP("ASurfaceTexture_detachFromGLContext", g_surface_texture_detach), MG_WRAP("ASurfaceTexture_updateTexImage", g_surface_texture_update),
+    MG_WRAP("ASurfaceTexture_getTimestamp", g_surface_texture_timestamp), MG_WRAP("ASurfaceTexture_getTransformMatrix", g_surface_texture_matrix),
     MG_END
 };
 
