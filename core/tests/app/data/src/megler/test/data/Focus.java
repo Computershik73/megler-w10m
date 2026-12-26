@@ -429,12 +429,15 @@ final class Focus {
         new Handler(Looper.getMainLooper()).postDelayed(() -> {
             View decor = p.getWindow().getDecorView();
             if (!decor.hasWindowFocus() || decor.getHeight() == 0 || decor.isLayoutRequested()) { laid(name, p, bad, then); return; }
-            try {
-                then.run();
-            } catch (Exception | LinkageError e) {
-                Throwable t = e.getCause() != null ? e.getCause() : e;
-                Log.i("DataTest", name + " FAILED " + bad + t + " at " + (t.getStackTrace().length > 0 ? t.getStackTrace()[0] : "?"), t);
-            }
+            // (After what the layout itself posted: a list tells of the row it chose so, and on a busy PC the frame may have come only now.)
+            new Handler(Looper.getMainLooper()).post(() -> {
+                try {
+                    then.run();
+                } catch (Exception | LinkageError e) {
+                    Throwable t = e.getCause() != null ? e.getCause() : e;
+                    Log.i("DataTest", name + " FAILED " + bad + t + " at " + (t.getStackTrace().length > 0 ? t.getStackTrace()[0] : "?"), t);
+                }
+            });
         }, 60);
     }
 

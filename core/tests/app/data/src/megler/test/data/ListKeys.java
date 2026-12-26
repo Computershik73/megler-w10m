@@ -68,7 +68,11 @@ final class ListKeys {
         if (rows.buttons) return v;
         v.setOnItemClickListener((p, row, i, id) -> heard.add(name + " click " + i));
         v.setOnItemSelectedListener(new AdapterView.OnItemSelectedListener() {
-            @Override public void onItemSelected(AdapterView<?> p, View row, int i, long id) { heard.add(name + " selected " + i); }
+            @Override public void onItemSelected(AdapterView<?> p, View row, int i, long id) {
+                /* (Told twice of one row where the second choice came once the layout was over and before the first was told: so on a quick PC, and on Android.) */
+                String what = name + " selected " + i;
+                if (heard.isEmpty() || !heard.get(heard.size() - 1).equals(what)) heard.add(what);
+            }
             @Override public void onNothingSelected(AdapterView<?> p) { heard.add(name + " nothing"); }
         });
         return v;

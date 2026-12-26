@@ -14931,7 +14931,8 @@ static void shared_text(const char *libdir, const char *scratch, bool from_file)
     if (!a) goto out;
     /* (Views of the APK have nothing to be filled as touched: the patched pages are made as each copy is mapped.) */
     CHECK(mg_ld_text_info_of(a, &ia) && !ia.shared && ia.users == 1 && ia.first_scope == 60 && ia.demand == (demand && !from_file));
-    CHECK(from_file ? ia.shown == ia.bytes && ia.edited && ia.edited < ia.bytes / 8 && ia.filled == ia.edited : !ia.shown);
+    /* (An x86_64 library has one place to mend, its system call, and that is past the text's last whole 64 KB: none of the views' pages.) */
+    CHECK(from_file ? ia.shown == ia.bytes && (ia.edited || MG_ARCH_X86_64) && ia.edited < ia.bytes / 8 && ia.filled == ia.edited : !ia.shown);
     /* Loaded and its constructors run: of its pages only what relocation and the symbol tables touched is filled. */
     loaded = ia.filled;
     CHECK(!demand || loaded < ia.bytes / 4);
