@@ -2854,6 +2854,31 @@ bool mg_guest_scratch_where(u32 *opc2, u32 *offset) { return slot_where(&g_guest
 
 static mg_fault_handler g_fault_handler;
 
+#if defined(__QNXNTO__)
+/*
+ * Whether an address can be read, asked in a signal handler: a byte of it written to /dev/null, which QNX's kernel copies out of
+ * the process for (EFAULT where it cannot). 7 us on the Leap; a pipe made for it and closed again, as it was asked before, 430
+ * (probe/faultbench.c), at each of the thousand faults of a start.
+ */
+static int g_null_fd = -1;
+static bool can_be_read(mg_addr at)
+{
+    int fds[2];
+    bool r = false;
+    if (g_null_fd >= 0) {
+        ssize_t w;
+        do w = write(g_null_fd, (const void *)at, 1); while (w < 0 && errno == EINTR);
+        return w == 1;
+    }
+    if (pipe(fds) == 0) {
+        r = write(fds[1], (const void *)at, 1) == 1;
+        close(fds[0]);
+        close(fds[1]);
+    }
+    return r;
+}
+#endif
+
 VFP_KEPT_HANDLER(on_signal)
 static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
 {
@@ -2883,18 +2908,10 @@ static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
          * QNX's mcontext has no fault status register to say a write. A fault that is no fetch at an address that can be
          * read is a write (write_unknown: the page could be read, so it was not for want of reading); where it cannot be
          * read, a read -- what a text filled as touched is repaired for first; should it have been a write, the access
-         * faults again, the page readable then, and is taken for one. Readable is as the kernel finds it for write(2) out
-         * of it (async-signal-safe).
+         * faults again, the page readable then, and is taken for one.
          */
         f.write = false;
-        if (sig == SIGSEGV && !f.exec) {
-            int fds[2];
-            if (pipe(fds) == 0) {
-                f.write_unknown = write(fds[1], (const void *)f.address, 1) == 1;
-                close(fds[0]);
-                close(fds[1]);
-            }
-        }
+        if (sig == SIGSEGV && !f.exec) f.write_unknown = can_be_read(f.address);
     }
     if (g_fault_handler && g_fault_handler(&f)) return;
 #elif defined(__arm__)
@@ -3007,6 +3024,9 @@ void mg_fault_resume_at(mg_fault *f, mg_addr target)
 void mg_fault_set_handler(mg_fault_handler h)
 {
     struct sigaction sa;
+#if defined(__QNXNTO__)
+    if (g_null_fd < 0) g_null_fd = open("/dev/null", O_WRONLY | O_CLOEXEC);
+#endif
     g_fault_handler = h;
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_signal;
