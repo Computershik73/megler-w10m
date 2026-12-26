@@ -49,7 +49,8 @@
  * library, at every start that showed a page --, and then a signal, a read, a write and two changes of access for what was touched.
  * A library is shown straight from its file, or copied whole with its patch, all of its granules the copy's own: where it does not lie
  * in its file as in memory, and where the host keeps the file in memory (the Android root's, mg_ram_files_root: 20 ms for the 4.7 MB
- * of libart.so), up to WHOLE_MOST of it.
+ * of libart.so), up to WHOLE_MOST of it. And such a copy, the same at each start of each app, is made once and then shown from a file of
+ * its own (span_show, below).
  */
 #include "mg_ld_internal.h"
 
@@ -116,6 +117,7 @@ struct mg_ld_text {
     int users, first_scope;
     bool keyed;                 /* known by its file and CRC-32: another copy may find it */
     bool recorded;              /* made of its record on disk: no copy in this process was patched */
+    u64 sum;                    /* that record's, or the one made of it here (record_save); 0: there is none */
     /*
      * Filled as touched: the file its pages are read from again (its own handle, from where the library's bytes begin in
      * it), which of them the section holds, the lock a fill and a copy's page given its access are made under (never one
@@ -1302,14 +1304,199 @@ static void pages_drop(mg_lib *lib)
     lib->text_seen = lib->text_app = NULL;
 }
 
+/* ------------------------------------------------------------------ patched code in a file (BlackBerry 10) */
+
+/*
+ * A library copied whole with its patch (whole_copy) is the same bytes in each app and at each of its starts, but for the words that hold addresses of the copy's
+ * own, a page or two of its PLT's. Yet libart.so's 4.7 MB, ICU's, BoringSSL's and dex2oat's, 12 MB in all, were read and patched again each time, 0.1 s of the main
+ * thread's, and were memory of each process's own. So the span as the patch leaves it is kept in a file beside its record, <build>-<the record's sum>-<library>.span:
+ * written once, by a thread beside the first start that has it, and shown from then on where its pages are in memory (mg_file_code_shown). Where they are not --
+ * the first start after the phone's -- it is copied as before, and they are brought in for the next.
+ *
+ * The flag ld-no-spans: no such files are made or shown.
+ */
+#if MG_ARCH_ARM32 && defined(__QNXNTO__)
+static char *g_record_dir;
+static u32 record_build(void);
+static bool records_on(void);
+static bool records_checked(void);
+
+static bool spans_on(void)
+{
+    static int on = -1;
+    if (on < 0) on = mg_flag("ld-no-spans") ? 0 : 1;
+    return on > 0 && records_on() && !records_checked();
+}
+
+static char *span_path(const mg_ld_text *t) { return mg_sprintf("%s/%08x-%016llx-%s.span", g_record_dir, (unsigned)record_build(), (unsigned long long)t->sum, t->name); }
+
+typedef struct span_job {
+    struct span_job *next;
+    char *path;
+    u8 *bytes;
+    size_t size;
+} span_job;
+static mg_lock g_spans_lock = MG_LOCK_INIT;
+static span_job *g_spans;
+static bool g_spans_written_now;
+
+/* A span's file made: under another name until it is whole. Another app's process may be at it: whoever made that name first. */
+static void span_file_write(const span_job *j)
+{
+    char *part = mg_sprintf("%s.part", j->path);
+    mg_stat st;
+    mg_file *f;
+    size_t at = 0;
+    int err = 0;
+    f = mg_file_open(part, MG_O_WRITE | MG_O_CREATE | MG_O_EXCL, &err);
+    if (!f && mg_path_stat(part, &st, NULL) && mg_time_realtime_ns() - st.mtime_ns > 120000000000ll) {
+        /* (One that a process left unfinished.) */
+        mg_path_remove(part, NULL);
+        f = mg_file_open(part, MG_O_WRITE | MG_O_CREATE | MG_O_EXCL, &err);
+    }
+    while (f && at < j->size) {
+        const size_t n = j->size - at < (256u << 10) ? j->size - at : 256u << 10;
+        const i64 done = mg_file_write(f, j->bytes + at, n, &err);
+        if (done <= 0) break;
+        at += (size_t)done;
+    }
+    if (f) {
+        mg_file_close(f);
+        if (at == j->size && mg_path_rename(part, j->path, &err)) {
+            mg_info("ld: %s, %u KB: a library's code as its patch leaves it, shown from this file at the next starts", strrchr(j->path, '/') + 1, (unsigned)(j->size >> 10));
+            mg_file_code_keep(j->path, 0, j->size);
+        } else {
+            mg_path_remove(part, NULL);
+        }
+    }
+    free(part);
+}
+
+static MG_HOSTCB void spans_main(void *arg)
+{
+    (void)arg;
+    mg_sleep_ns(6000000000ull);             /* (the start has the flash first) */
+    for (;;) {
+        span_job *j;
+        mg_lock_acquire(&g_spans_lock);
+        if ((j = g_spans) != NULL) g_spans = j->next;
+        else g_spans_written_now = false;
+        mg_lock_release(&g_spans_lock);
+        if (!j) return;
+        span_file_write(j);
+        free(j->path);
+        free(j->bytes);
+        free(j);
+    }
+}
+
+/* The span at `at`, as the patch left it, kept for a file of its own (a copy: an app may write into its own). */
+static void span_later(const mg_ld_text *t, const u8 *at)
+{
+    span_job *j;
+    size_t i, e;
+    bool begin;
+    if (!t->sum || !spans_on()) return;
+    j = (span_job *)mg_alloc(sizeof(*j));
+    j->size = (size_t)(t->thi - t->tlo);
+    j->bytes = (u8 *)calloc(1, j->size);
+    if (!j->bytes) {
+        free(j);
+        return;
+    }
+    for (i = 0; i < t->pages; i = e) {
+        e = i + 1;
+        if (!t->prot[i]) continue;          /* (a page of no segment's is not committed) */
+        while (e < t->pages && t->prot[e]) e++;
+        memcpy(j->bytes + i * MG_PAGE, at + i * MG_PAGE, (e - i) * MG_PAGE);
+    }
+    j->path = span_path(t);
+    mg_lock_acquire(&g_spans_lock);
+    j->next = g_spans;
+    g_spans = j;
+    begin = !g_spans_written_now;
+    g_spans_written_now = true;
+    mg_lock_release(&g_spans_lock);
+    if (begin) {
+        mg_thread *th = mg_thread_start(spans_main, NULL, 64 * 1024, "libraries' code kept");
+        if (th) mg_thread_detach(th);
+    }
+}
+
+enum { SPAN_NONE, SPAN_COLD, SPAN_SHOWN };
+
+/* The span of a copy that is to be whole shown from its file, its words of its own addresses put in and its pages given their access; else `at` is as it was. */
+static int span_show(mg_lib *lib, const mg_ld_text *t)
+{
+    const mg_addr delta = (mg_addr)lib->base - t->base0;
+    const size_t size = (size_t)(t->thi - t->tlo);
+    u8 *const at = lib->base + t->tlo;
+    char *path;
+    mg_stat st;
+    size_t i, e;
+    u32 k;
+    if (!t->sum || !spans_on()) return SPAN_NONE;
+    path = span_path(t);
+    if (!mg_path_stat(path, &st, NULL) || st.size != size) {
+        free(path);
+        return SPAN_NONE;
+    }
+    if (!mg_file_code_shown(path, 0, size, at)) {
+        mg_file_code_keep(path, 0, size);
+        free(path);
+        return mg_mem_commit(at, size, MG_PROT_RW) ? SPAN_COLD : SPAN_NONE;
+    }
+    free(path);
+    /* (All of it is there to be read and run. Pages of data, and those of no segment's, are given what they are to have.) */
+    for (i = 0; i < t->pages; i = e) {
+        const u8 prot = t->prot[i];
+        for (e = i + 1; e < t->pages && t->prot[e] == prot; e++) { }
+        if (prot != MG_PROT_RX) mg_mem_protect(at + i * MG_PAGE, (e - i) * MG_PAGE, prot);
+    }
+    for (k = 0; k < t->nabs; ) {
+        const mg_addr first = MG_ALIGN_DOWN(t->abs[k], (mg_addr)MG_PAGE);
+        mg_addr last = first + MG_PAGE;
+        if (t->abs[k] < t->tlo || t->abs[k] >= t->thi) {
+            k++;
+            continue;
+        }
+        /* (Ascending: the pages that touch each other together, and a word over two pages has both.) */
+        for (; k < t->nabs && t->abs[k] < last; k++)
+            if (t->abs[k] + sizeof(mg_addr) > last) last += MG_PAGE;
+        if (last > t->thi) last = t->thi;
+        mg_mem_protect_copies(lib->base + first, (size_t)(last - first));
+        apply_edits(t, first, lib->base + first, (size_t)(last - first), delta);
+        mg_icache_flush(lib->base + first, (size_t)(last - first));
+        for (i = (size_t)((first - t->tlo) / MG_PAGE); i < (size_t)((last - t->tlo) / MG_PAGE); i++) mg_mem_protect(at + i * MG_PAGE, MG_PAGE, t->prot[i]);
+    }
+    if (lib->text_seen) memset(lib->text_seen, 0xFF, t->pages / 8 + 1);
+    lib->text_spanned = true;
+    return SPAN_SHOWN;
+}
+
+/* Whether every granule of the span is a copy's own: such a copy is a whole one (own_all). */
+static bool whole(const mg_ld_text *t)
+{
+    size_t g;
+    for (g = 0; g < t->granules && bit(t->own, g); g++) { }
+    return g == t->granules;
+}
+#endif
+
 bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src)
 {
     mg_ld_text *t = lib->text;
     mg_addr delta = (mg_addr)lib->base - t->base0, end = 0;
+    bool shown = false;
     size_t g;
     int i;
+#if MG_ARCH_ARM32 && defined(__QNXNTO__)
+    const bool all = whole(t);
+    const int how = all ? span_show(lib, t) : SPAN_NONE;
+    shown = how == SPAN_SHOWN;
+#endif
     /* Its granules of its own in the span: the file's bytes, the patch's, its own addresses. */
-    for (g = 0; g < t->granules; g++) {
+    for (g = 0; !shown && g < t->granules; g++) {
         mg_addr va = t->tlo + g * G;
         if (!bit(t->own, g)) continue;
         if (!read_span(t, src, va, lib->base + va, G)) return false;
@@ -1322,7 +1509,10 @@ bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src)
         if (p->p_type == PT_LOAD && (p->p_flags & PF_X) && p->p_vaddr + p->p_filesz > end) end = p->p_vaddr + p->p_filesz;
     }
     if (end > t->thi) apply_edits(t, t->thi, lib->base + t->thi, (size_t)(end - t->thi), delta);
-    return span_protected(lib, t, false);
+#if MG_ARCH_ARM32 && defined(__QNXNTO__)
+    if (all && how == SPAN_NONE) span_later(t, lib->base + t->tlo);
+#endif
+    return shown || span_protected(lib, t, false);
 }
 
 u64 mg_ld_text_span_committed(const mg_lib *lib)
@@ -1331,6 +1521,7 @@ u64 mg_ld_text_span_committed(const mg_lib *lib)
     u64 n = 0;
     size_t g;
     if (!t) return 0;
+    if (lib->text_spanned) return (u64)t->nabs * sizeof(mg_addr);      /* (a page or two: its words of its own addresses) */
     for (g = 0; g < t->granules; g++)
         if (bit(t->own, g)) n += G;
     return n + (u64)t->nedited * MG_PAGE;      /* (and the pages of the file's views that the patch writes into) */
@@ -1655,7 +1846,7 @@ static void hook_reads(void)
 }
 
 #if MG_ARCH_ARM32
-static void record_made(const mg_ld_text *t, mg_lib *lib, const lib_source *src);
+static void record_made(mg_ld_text *t, mg_lib *lib, const lib_source *src);
 #endif
 
 bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl)
@@ -1702,6 +1893,9 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
         t->kept = true;
 #if MG_ARCH_ARM32
         record_made(t, lib, src);
+#if defined(__QNXNTO__)
+        span_later(t, lib->base + t->tlo);
+#endif
 #endif
         text_free(t);
         return true;
@@ -1895,7 +2089,10 @@ void mg_ld_text_clone(mg_lib *lib)
     if (t->recorded && t->users == 1) {
         lib->text_made = true;
         mg_atomic_add(&g_records_taken, 1);
-        if (!t->shown && !t->demand)
+        if (lib->text_spanned)
+            mg_info("ld: %s: %u KB of its code and read-only data shown from the file an earlier start made of them, patched (%u words of the app's own; %u KB of islands)",
+                    lib->name, (unsigned)((t->thi - t->tlo) >> 10), (unsigned)t->nabs, (unsigned)((t->island_len[0] + t->island_len[1]) >> 10));
+        else if (!t->shown && !t->demand)
             mg_info("ld: %s: %u KB of its code and read-only data copied whole, its patch as an earlier start of the app's found it (%u places, %u KB of islands)",
                     lib->name, (unsigned)((t->thi - t->tlo) >> 10), (unsigned)t->nedits, (unsigned)((t->island_len[0] + t->island_len[1]) >> 10));
         else if (t->shown)
@@ -2116,7 +2313,7 @@ bool mg_ld_record_there(const char *name, const lib_source *src)
     return there;
 }
 
-static void record_save(const mg_ld_text *t)
+static void record_save(mg_ld_text *t)
 {
     static volatile i32 cleaned;
     record_head h;
@@ -2166,6 +2363,7 @@ static void record_save(const mg_ld_text *t)
     memcpy(b, &h, sizeof(h));
     h.sum = fnv(FNV, b + offsetof(record_head, build), h.size - offsetof(record_head, build));
     memcpy(b, &h, sizeof(h));
+    t->sum = h.sum;
     mg_path_mkdirs(g_record_dir);
     if (!mg_atomic_xchg(&cleaned, 1)) {
         static bool all = true;
@@ -2179,6 +2377,7 @@ static void record_save(const mg_ld_text *t)
     if (!mg_file_write_all(part, b, h.size) || !mg_path_rename(part, path, &err)) {
         mg_warn("ld: %s: the record of its patch could not be written (%s)", t->name, path);
         mg_path_remove(part, NULL);
+        t->sum = 0;
     } else {
         mg_info("ld: %s: what its patch found is kept for the app's next start (%u KB)", t->name, (unsigned)((h.size + 1023) >> 10));
     }
@@ -2248,6 +2447,7 @@ static mg_ld_text *record_load(const mg_lib *lib, const lib_source *src)
     for (i = 0; i < t->nabs; i++)
         if (t->abs[i] >= t->tlo && t->abs[i] < t->thi) bit_set(t->own, (size_t)((t->abs[i] - t->tlo) / G));
     t->recorded = true;
+    t->sum = h.sum;
 out:
     free(b);
     return t;
@@ -2308,7 +2508,7 @@ static volatile i32 g_records_agreed, g_records_differed;
 void mg_ld_text_test_records_counted(int *agreed, int *differed) { *agreed = g_records_agreed; *differed = g_records_differed; }
 
 /* A text was made of a copy patched here: kept for the next start; or, to check, compared with the record there is. */
-static void record_made(const mg_ld_text *t, mg_lib *lib, const lib_source *src)
+static void record_made(mg_ld_text *t, mg_lib *lib, const lib_source *src)
 {
     if (!records_on()) return;
     if (records_checked()) {
