@@ -780,6 +780,11 @@ void mg_mmap_files_free(mg_mmap_file *files, u32 count);
 int mg_sysprop_foreach(void (*visit)(const void *, void *), void *cookie);
 const void *mg_sysprop_find_nth(unsigned index);
 const char *mg_sysprop(const char *name);
+/* The name of the property as it is kept, for good: the app's prop_info; NULL for none. */
+const char *mg_sysprop_info(const char *name);
+/* A number that is another each time the property (NULL: any) is set; and a wait until that of any is not `any`, or the time (0: none) is over. */
+u32 mg_sysprop_serial(const char *name);
+void mg_sysprop_wait(u32 any, u64 timeout_ns);
 void mg_sysprop_set(const char *name, const char *value);
 
 /*

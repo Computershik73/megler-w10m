@@ -597,8 +597,8 @@ static int g_property_get(const char *name, char *value)
     return (int)strlen(value);
 }
 
-/* A "prop_info" is just the name here. */
-static const void *g_property_find(const char *name) { return mg_sysprop(name) ? mg_strdup(name) : NULL; }
+/* A "prop_info" is the property's name here, as it is kept: one for each, for good. */
+static const void *g_property_find(const char *name) { return mg_sysprop_info(name); }
 static int g_property_read(const void *pi, char *name, char *value)
 {
     if (name) mg_strlcpy(name, (const char *)pi, 32);
@@ -606,8 +606,35 @@ static int g_property_read(const void *pi, char *name, char *value)
 }
 static void g_property_read_callback(const void *pi, mg_addr cb, void *cookie)
 {
+    const u32 serial = mg_sysprop_serial((const char *)pi);
     const char *v = mg_sysprop((const char *)pi);
-    MG_GFN(void (*)(void *, const char *, const char *, u32), cb)(cookie, (const char *)pi, v ? v : "", 0);
+    MG_GFN(void (*)(void *, const char *, const char *, u32), cb)(cookie, (const char *)pi, v ? v : "", serial);
+}
+/*
+ * How often a property, or any (NULL), has been set, as a number that is another after each time, and waiting for that: until it is not `old`, or `rel` is over
+ * (false). (These were stubs: a wait that said at once that nothing had changed, in a loop on it.)
+ */
+static u32 g_property_serial(const void *pi) { return mg_sysprop_serial((const char *)pi); }
+static u32 g_property_area_serial(void) { return mg_sysprop_serial(NULL); }
+static u32 g_property_wait(const void *pi, u32 old, u32 *now, const g_timespec *rel)
+{
+    const u64 end = rel ? mg_time_monotonic_ns() + (u64)rel->tv_sec * 1000000000ull + (u64)rel->tv_nsec : 0;
+    for (;;) {
+        const u32 any = mg_sysprop_serial(NULL), s = pi ? mg_sysprop_serial((const char *)pi) : any;
+        const u64 at = rel ? mg_time_monotonic_ns() : 0;
+        if (s != old) {
+            if (now) *now = s;
+            return 1;
+        }
+        if (rel && at >= end) return 0;
+        mg_sysprop_wait(any, rel ? end - at : 0);
+    }
+}
+static u32 g_property_wait_any(u32 old)
+{
+    u32 now = old;
+    g_property_wait(NULL, old, &now, NULL);
+    return now;
 }
 static int g_property_foreach(mg_addr callback, void *cookie)
 {
@@ -3858,25 +3885,34 @@ static char *g_dirname(const char *path)
     return buf;
 }
 
-static int g_mkstemp(char *tmpl)
+/*
+ * A file that did not exist, named by a template whose six X's before its last `suffix` characters are replaced, opened to read and write, with O_APPEND, O_CLOEXEC
+ * and O_SYNC's bits where asked: mkstemp and its kin. (mkostemp, mkstemps and mkostemps were stubs that answered 0, a descriptor that is somebody's.)
+ */
+static int mkstemp_of(char *tmpl, int suffix, int flags)
 {
     static const char chars[] = "abcdefghijklmnopqrstuvwxyz0123456789";
     size_t n = strlen(tmpl);
     int tries, i, fd;
-    if (n < 6 || strcmp(tmpl + n - 6, "XXXXXX")) {
+    if (suffix < 0 || (size_t)suffix > n || n - (size_t)suffix < 6 || strncmp(tmpl + n - (size_t)suffix - 6, "XXXXXX", 6) || (flags & ~(02000 | 02000000 | 04010000))) {
         mg_set_errno(GE_INVAL);
         return -1;
     }
+    n -= (size_t)suffix;
     for (tries = 0; tries < 100; tries++) {
         u8 r[6];
         mg_random(r, 6);
         for (i = 0; i < 6; i++) tmpl[n - 6 + i] = chars[r[i] % 36];
-        fd = mg_guest_open(tmpl, 2 | 0100 | 0200, 0600);           /* (bionic's mkstemp opens through open: mg_guest_open) */
+        fd = mg_guest_open(tmpl, 2 | 0100 | 0200 | flags, 0600);   /* (bionic's mkstemp opens through open: mg_guest_open) */
         if (fd >= 0) return fd;
         if (*mg_errno_ptr() != GE_EXIST) return -1;
     }
     return -1;
 }
+static int g_mkstemp(char *tmpl) { return mkstemp_of(tmpl, 0, 0); }
+static int g_mkostemp(char *tmpl, int flags) { return mkstemp_of(tmpl, 0, flags); }
+static int g_mkstemps(char *tmpl, int suffix) { return mkstemp_of(tmpl, suffix, 0); }
+static int g_mkostemps(char *tmpl, int suffix, int flags) { return mkstemp_of(tmpl, suffix, flags); }
 
 static char *g_mktemp(char *tmpl)
 {
@@ -4004,6 +4040,7 @@ static char g_argv_area[256] = "app_process";
 static char g_argv_said[256] = "app_process";
 static const char *g_progname = g_argv_area;
 static const char *g_getprogname(void) { return g_progname; }
+static void g_setprogname(const char *name) { g_progname = name; }
 
 void mg_bionic_set_argv0(const char *name)
 {
@@ -4661,7 +4698,8 @@ const mg_sym mg_tab_misc[] = {
     M("__system_property_get", g_property_get), M("__system_property_find", g_property_find),
     M("__system_property_read", g_property_read), M("__system_property_read_callback", g_property_read_callback),
     M("__system_property_set", g_property_set),
-    M("__system_property_foreach", g_property_foreach), M("__system_property_find_nth", mg_sysprop_find_nth),
+    M("__system_property_serial", g_property_serial), M("__system_property_area_serial", g_property_area_serial), M("__system_property_wait", g_property_wait),
+    M("__system_property_wait_any", g_property_wait_any), M("__system_property_foreach", g_property_foreach), M("__system_property_find_nth", mg_sysprop_find_nth),
     M("getauxval", g_getauxval), M("prctl", g_prctl), M("unshare", g_unshare), M("cacheflush", g_cacheflush), M("syscall", g_syscall),
     M("openlog", g_openlog), M("closelog", g_closelog), M("setlogmask", g_setlogmask), M("syslog", g_syslog), M("vsyslog", g_vsyslog),
     M("getrlimit", g_getrlimit), M("getrlimit64", g_getrlimit64), M("setrlimit", g_setrlimit), M("setrlimit64", g_setrlimit64),
@@ -4685,9 +4723,10 @@ const mg_sym mg_tab_misc[] = {
     M("freelocale", g_freelocale), M("duplocale", g_duplocale), M("nl_langinfo", g_nl_langinfo), M("nl_langinfo_l", g_nl_langinfo),
     M("__ctype_get_mb_cur_max", g_mb_cur_max),
     M("basename", g_basename), M("__gnu_basename", g_basename), M("dirname", g_dirname), M("mkstemp", g_mkstemp),
-    M("mkstemp64", g_mkstemp), M("mktemp", g_mktemp), M("mkdtemp", g_mkdtemp), M("tmpnam", g_tmpnam), M("tempnam", g_tempnam),
+    M("mkstemp64", g_mkstemp), M("mkostemp", g_mkostemp), M("mkostemp64", g_mkostemp), M("mkstemps", g_mkstemps), M("mkstemps64", g_mkstemps), M("mkostemps", g_mkostemps),
+    M("mkostemps64", g_mkostemps), M("mktemp", g_mktemp), M("mkdtemp", g_mkdtemp), M("tmpnam", g_tmpnam), M("tempnam", g_tempnam),
     M("getpwuid", g_getpwuid), M("getpwnam", g_getpwnam), M("getlogin", g_getlogin),
-    M("getpwuid_r", g_getpwuid_r), M("getpwnam_r", g_getpwnam_r), M("getprogname", g_getprogname), MG_DATA("__progname", &g_progname),
+    M("getpwuid_r", g_getpwuid_r), M("getpwnam_r", g_getpwnam_r), M("getprogname", g_getprogname), M("setprogname", g_setprogname), MG_DATA("__progname", &g_progname),
     M("getgrgid_r", g_getgrgid_r), M("getgrnam_r", g_getgrnam_r), M("getgrgid", g_getgrgid), M("getgrnam", g_getgrnam), M("initgroups", g_initgroups),
     M("seteuid", g_set_one_id), M("setegid", g_set_one_id), M("setreuid", g_set_two_ids), M("setregid", g_set_two_ids),
     M("getpgid", g_getpgid), M("setpgid", g_setpgid), M("capget", g_capget), M("capset", g_capset),

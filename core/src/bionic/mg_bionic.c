@@ -2106,9 +2106,12 @@ mg_gthread *mg_gthread_self(void)
 
 typedef struct prop {
     char *name, *value;
+    char *before;                      /* the value it had before, for who has just been given it (mg_sysprop); it goes with the next */
+    u32 serial;
     struct prop *next;
 } prop;
 static prop *g_props;
+static volatile i32 g_props_serial;    /* a futex word: goes up with every property set */
 static mg_lock g_prop_lock = MG_LOCK_NAMED("the system properties' lock");
 
 /* The locks of this file a fork's child must not find held (mg_proc.c). */
@@ -2126,19 +2129,55 @@ void mg_sysprop_set(const char *name, const char *value)
     mg_lock_acquire(&g_prop_lock);
     for (p = g_props; p; p = p->next) {
         if (!strcmp(p->name, name)) {
-            free(p->value);
+            free(p->before);
+            p->before = p->value;
             p->value = mg_strdup(value);
-            mg_lock_release(&g_prop_lock);
-            return;
+            p->serial++;
+            break;
         }
     }
-    p = (prop *)mg_alloc(sizeof(*p));
-    p->name = mg_strdup(name);
-    p->value = mg_strdup(value);
-    p->next = g_props;
-    g_props = p;
+    if (!p) {
+        p = (prop *)mg_alloc(sizeof(*p));
+        p->name = mg_strdup(name);
+        p->value = mg_strdup(value);
+        p->serial = 1;
+        p->next = g_props;
+        g_props = p;
+    }
+    mg_atomic_add(&g_props_serial, 1);
     mg_lock_release(&g_prop_lock);
+    mg_futex_wake(&g_props_serial, true);
 }
+
+static prop *prop_of(const char *name)
+{
+    prop *p;
+    for (p = g_props; p && strcmp(p->name, name); p = p->next) {}
+    return p;
+}
+
+const char *mg_sysprop_info(const char *name)
+{
+    prop *p;
+    mg_lock_acquire(&g_prop_lock);
+    p = prop_of(name);
+    mg_lock_release(&g_prop_lock);
+    return p ? p->name : NULL;
+}
+
+u32 mg_sysprop_serial(const char *name)
+{
+    prop *p;
+    u32 s;
+    if (!name) return (u32)g_props_serial;
+    mg_lock_acquire(&g_prop_lock);
+    p = prop_of(name);
+    s = p ? p->serial : 0;
+    mg_lock_release(&g_prop_lock);
+    return s;
+}
+
+void mg_sysprop_wait(u32 any, u64 timeout_ns) { mg_gwait_as(&g_props_serial, (i32)any, timeout_ns, "a system property's change"); }
 
 const char *mg_sysprop(const char *name)
 {

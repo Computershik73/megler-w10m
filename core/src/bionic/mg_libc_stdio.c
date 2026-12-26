@@ -50,6 +50,7 @@ typedef struct fstate {
     /* funopen: the guest's own read/write/seek/close */
     void *cookie;
     mg_addr fn_read, fn_write, fn_seek, fn_close;
+    bool seek64;                       /* fn_seek's places are 64 bits wide: funopen64's */
     bool has_cookie;
     /* open_memstream */
     char **mem_ptr;
@@ -209,13 +210,21 @@ static int flush_write(void *fp, fstate *f)
     return 0;
 }
 
+/* The place of a stream of the app's own functions: funopen's seek takes and gives an off_t, a long, funopen64's 64 bits. */
+static i64 cookie_seek(const fstate *f, i64 at, int whence)
+{
+    if (!f->fn_seek) return -1;
+    if (f->seek64) return MG_GFN(i64 (*)(void *, i64, int), f->fn_seek)(f->cookie, at, whence);
+    return MG_GFN(goff (*)(void *, goff, int), f->fn_seek)(f->cookie, (goff)at, whence);
+}
+
 /* Bytes buffered for reading are ahead of where the descriptor thinks it is: step back before writing or seeking. */
 static void drop_read(fstate *f)
 {
     i32 ahead = (i32)(f->rlen - f->rpos) + (f->unget >= 0 ? 1 : 0);
     if (ahead > 0 && f->is_fmem) f->fm_pos -= (size_t)ahead;
     else if (ahead > 0 && !f->has_cookie && !f->is_memstream) mg_fd_seek(f->fd, -(i64)ahead, 1);
-    else if (ahead > 0 && f->has_cookie && f->fn_seek) MG_GFN(goff (*)(void *, goff, int), f->fn_seek)(f->cookie, -ahead, 1);
+    else if (ahead > 0 && f->has_cookie) cookie_seek(f, -(i64)ahead, 1);
     f->rpos = f->rlen = 0;
     f->unget = -1;
 }
@@ -428,6 +437,13 @@ static void *g_funopen(void *cookie, mg_addr readfn, mg_addr writefn, mg_addr se
     f->fn_write = writefn;
     f->fn_seek = seekfn;
     f->fn_close = closefn;
+    return fp;
+}
+
+static void *g_funopen64(void *cookie, mg_addr readfn, mg_addr writefn, mg_addr seekfn, mg_addr closefn)
+{
+    void *fp = g_funopen(cookie, readfn, writefn, seekfn, closefn);
+    fs_of(fp)->seek64 = true;
     return fp;
 }
 
@@ -795,8 +811,7 @@ static i64 file_tell(void *fp)
 {
     fstate *f = fs_of(fp);
     i64 at;
-    /* (funopen's seek is fpos_t's: an off_t, a long.) */
-    if (f->has_cookie) at = f->fn_seek ? MG_GFN(goff (*)(void *, goff, int), f->fn_seek)(f->cookie, 0, 1) : -1;
+    if (f->has_cookie) at = cookie_seek(f, 0, 1);
     else if (f->is_memstream) return (i64)f->mem_len;
     else if (f->is_fmem) at = (i64)f->fm_pos;
     else at = mg_fd_seek(f->fd, 0, 1);
@@ -815,7 +830,7 @@ static int file_seek(void *fp, i64 offset, int whence)
     }
     f->rpos = f->rlen = 0;
     f->unget = -1;
-    if (f->has_cookie) r = f->fn_seek ? MG_GFN(goff (*)(void *, goff, int), f->fn_seek)(f->cookie, (goff)offset, whence) : -1;
+    if (f->has_cookie) r = cookie_seek(f, offset, whence);
     else if (f->is_memstream) r = -1;
     else if (f->is_fmem) {
         r = (whence == 1 ? (i64)f->fm_pos : whence == 2 ? (i64)f->fm_len : 0) + offset;
@@ -1288,7 +1303,7 @@ static int g_wscanf(const u32 *fmt, ...)
 
 const mg_sym mg_tab_stdio[] = {
     ST("fopen", g_fopen), ST("fopen64", g_fopen), ST("fdopen", g_fdopen), ST("freopen", g_freopen), ST("freopen64", g_freopen),
-    ST("fclose", g_fclose), ST("fflush", g_fflush), ST("funopen", g_funopen), ST("open_memstream", g_open_memstream),
+    ST("fclose", g_fclose), ST("fflush", g_fflush), ST("funopen", g_funopen), ST("funopen64", g_funopen64), ST("open_memstream", g_open_memstream),
     ST("tmpfile", g_tmpfile), ST("tmpfile64", g_tmpfile), ST("popen", g_popen), ST("pclose", g_pclose),
     ST("fread", g_fread), ST("fwrite", g_fwrite), ST("fread_unlocked", g_fread), ST("fwrite_unlocked", g_fwrite),
     ST("__fread_chk", g_fread), ST("__fwrite_chk", g_fwrite),

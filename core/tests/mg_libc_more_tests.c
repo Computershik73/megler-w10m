@@ -288,6 +288,10 @@ static void test_iconv(void)
 typedef struct t_glob { size_t pathc, matchc, offs; int flags; char **pathv; void *fns[6]; } t_glob;
 typedef struct t_entry { char *key; void *data; } t_entry;
 
+static i64 g_sought;
+static i64 seek_far_fn(void *c, i64 at, int whence) { (void)c; (void)whence; g_sought = at; return at; }
+static int read_none_fn(void *c, char *b, int n) { (void)c; (void)b; (void)n; return 0; }
+
 static void test_streams(const char *scratch)
 {
     FN(void *, fmemopen, (void *, size_t, const char *));
@@ -423,6 +427,24 @@ static void test_streams(const char *scratch)
             if (g.pathc == 1) CHECK_STR(g.pathv[0], "/more/d/z*");
             globfree_(&g);
         }
+        {
+            /* A new file's name made of a template, with an end of its own and with flags. */
+            FN(int, mkostemp, (char *, int));
+            FN(int, mkstemps, (char *, int));
+            FN(int, mkostemps64, (char *, int, int));
+            FN(int, fcntl, (int, int, ...));
+            char a[] = "/more/d/aXXXXXX", b[] = "/more/d/bXXXXXX.txt", c[] = "/more/d/cXXXXXX.x", d[] = "/more/d/dXXXX";
+            if (mkostemp_ && mkstemps_ && mkostemps64_ && fcntl_) {
+                const int fa = mkostemp_(a, 02000000), fb = mkstemps_(b, 4), fc = mkostemps64_(c, 2, 02000);
+                CHECK(fa > 0 && strcmp(a, "/more/d/aXXXXXX") && fcntl_(fa, 1) == 1);
+                CHECK(fb > 0 && fb != fa && strcmp(b, "/more/d/bXXXXXX.txt") && !strcmp(b + strlen(b) - 4, ".txt") && fcntl_(fb, 1) == 0);
+                CHECK(fc > 0 && fc != fb && !strcmp(c + strlen(c) - 2, ".x") && (fcntl_(fc, 3) & 02000));
+                CHECK(mkostemp_(d, 0) == -1 && *mg_errno_ptr() == 22);
+                if (fa > 0) mg_fd_close(fa);
+                if (fb > 0) mg_fd_close(fb);
+                if (fc > 0) mg_fd_close(fc);
+            }
+        }
         free(host);
     }
     {
@@ -443,10 +465,61 @@ static void test_streams(const char *scratch)
             hdestroy_();
         }
     }
+    {
+        /* bionic's struct hsearch_data is one pointer: what the app keeps behind it is the app's. */
+        FN(void, hdestroy_r, (void *));
+        int (*const hcreate_r_)(size_t, void *) = (int (*)(size_t, void *))find("hcreate_r", __LINE__);
+        int (*const hsearch_r_)(t_entry, int, t_entry **, void *) = (int (*)(t_entry, int, t_entry **, void *))find("hsearch_r", __LINE__);
+        struct { void *table; glong behind[4]; } h = { NULL, { 11, 12, 13, 14 } };
+        if (hcreate_r_ && hdestroy_r_ && hsearch_r_) {
+            t_entry e, *at = NULL;
+            e.key = (char *)"key";
+            e.data = &h;
+            CHECK(hcreate_r_(10, &h) && hsearch_r_(e, 1, &at, &h) && h.behind[0] == 11 && h.behind[1] == 12 && h.behind[2] == 13 && h.behind[3] == 14);
+            h.behind[0] = 0;
+            h.behind[1] = -1;
+            CHECK(hsearch_r_(e, 0, &at, &h) && at && at->data == &h);
+            hdestroy_r_(&h);
+            CHECK(!h.table);
+        }
+    }
+    {
+        /* A stream of the app's own functions, whose places are 64 bits wide. */
+        void *(*const funopen64_)(void *, void *, void *, i64 (*)(void *, i64, int), void *) = (void *(*)(void *, void *, void *, i64 (*)(void *, i64, int), void *))find("funopen64", __LINE__);
+        FN(int, fseeko64, (void *, i64, int));
+        FN(int, fclose, (void *));
+        if (funopen64_ && fseeko64_ && fclose_) {
+            void *f = funopen64_(NULL, (void *)(mg_addr)read_none_fn, NULL, seek_far_fn, NULL);
+            CHECK(f && fseeko64_(f, 5ll << 30, 0) == 0 && g_sought == 5ll << 30);
+            if (f) fclose_(f);
+        }
+    }
 }
 
 /* --------------------------------------------------------------------------------------- threads, signals, timers, the rest */
 
+static bool wait_for(volatile i32 *p, i32 least)
+{
+    int i;
+    for (i = 0; i < 500 && *p < least; i++) mg_sleep_ns(10000000ull);
+    return *p >= least;
+}
+
+static volatile i32 g_gone_barriers[300][8];
+static int (*g_gone_wait)(volatile i32 *), (*g_gone_destroy)(volatile i32 *);
+static volatile i32 g_gone_through, g_gone_destroyed;
+static void *gone_barrier_thread(void *arg)
+{
+    int i;
+    for (i = 0; i < 300; i++) {
+        g_gone_wait(g_gone_barriers[i]);
+        if (!arg) continue;
+        if (!g_gone_destroy(g_gone_barriers[i])) mg_atomic_add(&g_gone_destroyed, 1);
+        memset((void *)g_gone_barriers[i], 0, sizeof(g_gone_barriers[i]));
+    }
+    mg_atomic_add(&g_gone_through, 1);
+    return NULL;
+}
 static volatile i32 g_barrier_words[8], g_serial, g_through, g_spin_word[2], g_count;
 static int (*g_wait_fn)(volatile i32 *), (*g_lock_fn)(volatile i32 *), (*g_unlock_fn)(volatile i32 *);
 static void *barrier_thread(void *arg)
@@ -465,15 +538,8 @@ static void *barrier_thread(void *arg)
     return NULL;
 }
 
-static volatile i32 g_fired, g_fired_value, g_signalled;
+static volatile i32 g_fired, g_fired_value;
 static void timer_fn(void *value) { g_fired_value = (i32)(mg_addr)value; mg_atomic_add(&g_fired, 1); }
-static void signal_fn(int sig) { mg_atomic_xchg(&g_signalled, sig); }
-static bool wait_for(volatile i32 *p, i32 least)
-{
-    int i;
-    for (i = 0; i < 500 && *p < least; i++) mg_sleep_ns(10000000ull);
-    return *p >= least;
-}
 
 typedef struct t_itimerspec { g_timespec interval, value; } t_itimerspec;
 typedef struct t_sigevent { void *value; i32 signo, notify; void (*function)(void *); void *attribute; glong pad[8]; } t_sigevent;
@@ -502,6 +568,14 @@ static void test_threads(void)
         /* One of each round is told it was the last. */
         CHECK(g_serial == 50 && g_through == 4 && g_count == 200 && pthread_barrier_destroy_(g_barrier_words) == 0);
         CHECK(pthread_spin_trylock_(g_spin_word) == 0 && pthread_spin_trylock_(g_spin_word) == 16 && pthread_spin_unlock_(g_spin_word) == 0);
+        /* A barrier's memory is its owner's again once pthread_barrier_destroy is back, though the others were only just woken. */
+        g_gone_wait = pthread_barrier_wait_;
+        g_gone_destroy = pthread_barrier_destroy_;
+        g_gone_through = g_gone_destroyed = 0;
+        for (i = 0; i < 300; i++) pthread_barrier_init_(g_gone_barriers[i], NULL, 4);
+        for (i = 0; i < 4; i++) CHECK(pthread_create_(&t[i], NULL, gone_barrier_thread, i ? NULL : &t) == 0);
+        CHECK(wait_for(&g_gone_through, 4) && g_gone_destroyed == 300);
+        if (g_gone_through == 4) for (i = 0; i < 4; i++) pthread_join_(t[i], NULL);
     }
     {
         FN(int, thrd_create, (void **, int (*)(void *), void *));
@@ -510,6 +584,20 @@ static void test_threads(void)
         FN(int, mtx_trylock, (volatile i32 *));
         FN(int, mtx_unlock, (volatile i32 *));
         volatile i32 m[10] = { 0 };
+        {
+            FN(int, tss_create, (int *, void *));
+            FN(int, tss_set, (int, void *));
+            FN(void *, tss_get, (int));
+            FN(void, tss_delete, (int));
+            FN(void *, thrd_current, (void));
+            FN(void *, pthread_self, (void));
+            int key = -1;
+            if (tss_create_ && tss_set_ && tss_get_ && tss_delete_) {
+                CHECK(tss_create_(&key, NULL) == 0 && !tss_get_(key) && tss_set_(key, &key) == 0 && tss_get_(key) == &key);
+                tss_delete_(key);
+            }
+            if (thrd_current_ && pthread_self_) CHECK(thrd_current_() && thrd_current_() == pthread_self_());
+        }
         if (mtx_init_ && mtx_trylock_ && mtx_unlock_) CHECK(mtx_init_(m, 1) == 0 && mtx_trylock_(m) == 0 && mtx_trylock_(m) == 1 && mtx_unlock_(m) == 0);
         (void)thrd_create_; (void)thrd_join_;
     }
@@ -563,7 +651,6 @@ static void test_threads(void)
         }
     }
     {
-        FN(int, sigaction64, (int, const void *, void *));
         FN(int, sigaddset64, (u64 *, int));
         FN(int, sigismember64, (const u64 *, int));
         FN(int, sigemptyset64, (u64 *));
@@ -579,10 +666,215 @@ static void test_threads(void)
             sigrelse_(12);
             CHECK(sigprocmask64_(0, NULL, &now) == 0 && (now >> 11 & 1) == 0);
         }
-        (void)sigaction64_;
         (void)siginterrupt_;
-        (void)signal_fn;
     }
+}
+
+/* What the handler of a signal saw: the signal, how often, and the mask it ran with. */
+static volatile i32 g_seen, g_seen_times;
+static u64 g_seen_mask;
+static int (*g_mask_fn)(int, const u64 *, u64 *);
+static void seen_fn(int sig)
+{
+    g_mask_fn(0, NULL, &g_seen_mask);
+    mg_atomic_xchg(&g_seen, sig);
+    mg_atomic_add(&g_seen_times, 1);
+}
+typedef struct t_waiter { int (*wait)(const u64 *, int *); u64 set; volatile i32 began, got; } t_waiter;
+static void *sigwait_thread(void *arg)
+{
+    t_waiter *w = (t_waiter *)arg;
+    int sig = 0;
+    mg_atomic_xchg(&w->began, 1);
+    if (w->wait(&w->set, &sig)) sig = 1000;
+    mg_atomic_xchg(&w->got, sig);
+    return NULL;
+}
+/* Whether a wait ended at once with EINTR, signal `sig`'s handler having run once more in it. */
+static bool cut_short(int r, u64 began, i32 times, int sig)
+{
+    return r == -1 && *mg_errno_ptr() == 4 && g_seen_times == times + 1 && g_seen == sig && mg_time_monotonic_ns() - began < 1500000000ull;
+}
+
+/* Signal 40 held back, or let through, by every other thread there is: the groups before this one leave some, which the process's signal would go to. */
+static void others_hold(mg_gthread *t, void *user)
+{
+    const u32 bit = 1u << (40 - 33);
+    if (t == mg_gthread_self()) return;
+    if (user) t->sig_blocked_rt |= bit;
+    else t->sig_blocked_rt &= ~bit;
+}
+
+/* The real-time signals beside the first 32, in masks, in the waits that take one, and what the process's own signals wake. */
+static void test_signals(void)
+{
+    FN(int, sigaction64, (int, const void *, void *));
+    FN(int, sigprocmask64, (int, const u64 *, u64 *));
+    FN(int, sigpending64, (u64 *));
+    FN(int, sigtimedwait64, (const u64 *, i32 *, const g_timespec *));
+    FN(int, sigwait64, (const u64 *, int *));
+    FN(int, ppoll64, (void *, unsigned, const g_timespec *, const u64 *));
+    FN(int, pselect64, (int, void *, void *, void *, const g_timespec *, const u64 *));
+    FN(int, epoll_create1, (int));
+    FN(int, epoll_pwait64, (int, void *, int, int, const u64 *));
+    FN(int, signalfd64, (int, const u64 *, int));
+    FN(int, pthread_kill, (void *, int));
+    FN(void *, pthread_self, (void));
+    FN(int, pthread_create, (void **, const void *, void *(*)(void *), void *));
+    FN(int, pthread_join, (void *, void **));
+    FN(int, kill, (int, int));
+    FN(int, getpid, (void));
+    FN(void *, signal, (int, void (*)(int)));
+    FN(int, timer_create, (int, const t_sigevent *, void **));
+    FN(int, timer_settime, (void *, int, const t_itimerspec *, t_itimerspec *));
+    FN(int, timer_delete, (void *));
+    const u64 usr = 1ull << (12 - 1), rt = 1ull << (40 - 1), other = 1ull << (10 - 1), both = usr | rt, none = 0;
+    u64 was = 0, now = 0, t0;
+    g_timespec two, soon;
+    i32 info[32], times;
+    int fd, i;
+#if MG_GUEST_LP64
+    struct { i32 flags; mg_addr handler; u64 mask; mg_addr restorer; glong behind[2]; } a, old;
+#else
+    struct { mg_addr handler; i32 flags; mg_addr restorer; u32 mask[2]; glong behind[2]; } a, old;
+#endif
+    if (!sigaction64_ || !sigprocmask64_ || !sigpending64_ || !sigtimedwait64_ || !sigwait64_ || !ppoll64_ || !pselect64_ || !epoll_create1_ || !epoll_pwait64_ || !signalfd64_ || !pthread_kill_ ||
+        !pthread_self_ || !pthread_create_ || !pthread_join_ || !kill_ || !getpid_ || !signal_ || !timer_create_ || !timer_settime_ || !timer_delete_) return;
+    two.tv_sec = 2;
+    two.tv_nsec = 0;
+    soon.tv_sec = 0;
+    soon.tv_nsec = 30000000;
+    g_mask_fn = sigprocmask64_;
+    CHECK(sigprocmask64_(0, NULL, &was) == 0);
+    /* The struct is bionic's to the byte, and the handler runs with the whole mask that came in it. */
+    memset(&a, 0, sizeof(a));
+    a.handler = (mg_addr)seen_fn;
+#if MG_GUEST_LP64
+    a.mask = other | rt;
+#else
+    a.mask[0] = (u32)other;
+    a.mask[1] = (u32)(rt >> 32);
+#endif
+    memset(&old, 0x5A, sizeof(old));
+    CHECK(sigaction64_(12, &a, NULL) == 0 && sigaction64_(12, NULL, &old) == 0 && old.handler == a.handler && !memcmp(&old.mask, &a.mask, 8));
+    CHECK(!memcmp(&old.behind[0], &old.behind[1], sizeof(old.behind[0])) && (u8)old.behind[0] == 0x5A);
+    times = g_seen_times;
+    /* (The upper half of a sigset_t of 64 bits is not kept by Microsoft's x64 build of the tests, whose long has 32: it runs no guest code.) */
+    CHECK(pthread_kill_(pthread_self_(), 12) == 0 && g_seen_times == times + 1 && g_seen == 12 &&
+          (g_seen_mask & (other | both)) == (MG_GUEST_LP64 && sizeof(gulong) == 4 ? other | usr : other | both));
+    CHECK(sigprocmask64_(0, NULL, &now) == 0 && now == was);
+    CHECK(sigaction64_(40, &a, NULL) == 0);
+    /* Held back, and let through by the mask of a wait, which that ends: the change of the mask and the wait are one step. */
+    CHECK(sigprocmask64_(0, &both, NULL) == 0 && sigprocmask64_(0, NULL, &now) == 0 && (now & both) == both);
+    times = g_seen_times;
+    CHECK(pthread_kill_(pthread_self_(), 40) == 0 && g_seen_times == times && sigpending64_(&now) == 0 && (now & both) == rt);
+    t0 = mg_time_monotonic_ns();
+    CHECK(cut_short(ppoll64_(NULL, 0, &two, &none), t0, times, 40));
+    CHECK(sigprocmask64_(0, NULL, &now) == 0 && (now & both) == both && sigpending64_(&now) == 0 && !(now & both));
+    times = g_seen_times;
+    pthread_kill_(pthread_self_(), 12);
+    t0 = mg_time_monotonic_ns();
+    CHECK(cut_short(pselect64_(0, NULL, NULL, NULL, &two, &rt), t0, times, 12));
+    times = g_seen_times;
+    pthread_kill_(pthread_self_(), 40);
+    fd = epoll_create1_(0);
+    t0 = mg_time_monotonic_ns();
+    CHECK(fd >= 0 && cut_short(epoll_pwait64_(fd, info, 1, 2000, &usr), t0, times, 40));
+    if (fd >= 0) mg_fd_close(fd);
+    /* (With what waits still held back the wait lasts its time.) */
+    pthread_kill_(pthread_self_(), 40);
+    t0 = mg_time_monotonic_ns();
+    CHECK(ppoll64_(NULL, 0, &soon, &both) == 0 && mg_time_monotonic_ns() - t0 >= 25000000ull);
+    CHECK(sigtimedwait64_(&rt, info, &soon) == 40 && info[0] == 40);
+    fd = signalfd64_(-1, &rt, 04000);
+    pthread_kill_(pthread_self_(), 40);
+    CHECK(fd >= 0 && mg_fd_read(fd, info, sizeof(info)) == 128 && info[0] == 40);
+    if (fd >= 0) mg_fd_close(fd);
+    /* One that every thread holds back is the process's: whoever waits for it has it, a timer's as well as kill's, and one that comes to wait only then. */
+    (void)mg_gthread_self();
+    mg_gthreads_each(others_hold, &two);
+    for (i = 0; i < 2; i++) {
+        static t_waiter ws[2];                     /* (a thread that never has its signal stays, and so does this) */
+        t_waiter *const w = &ws[i];
+        t_sigevent e;
+        t_itimerspec s;
+        void *t = NULL, *id = NULL;
+        memset(w, 0, sizeof(*w));
+        memset(&e, 0, sizeof(e));
+        memset(&s, 0, sizeof(s));
+        w->wait = sigwait64_;
+        w->set = rt;
+        CHECK(pthread_create_(&t, NULL, sigwait_thread, w) == 0 && wait_for(&w->began, 1));
+        mg_sleep_ns(20000000ull);
+        times = g_seen_times;
+        if (i) {
+            CHECK(kill_(getpid_(), 40) == 0);
+        } else {
+            e.signo = 40;
+            s.value.tv_nsec = 10000000;
+            CHECK(timer_create_(1, &e, &id) == 0 && timer_settime_(id, 0, &s, NULL) == 0);
+        }
+        CHECK(wait_for(&w->got, 1) && w->got == 40 && g_seen_times == times);
+        if (t && w->got) pthread_join_(t, NULL);
+        if (id) timer_delete_(id);
+    }
+    CHECK(kill_(getpid_(), 40) == 0 && sigtimedwait64_(&rt, info, &soon) == 40);
+    /* And one the main thread lets through again is its handler's then. */
+    times = g_seen_times;
+    CHECK(kill_(getpid_(), 40) == 0 && g_seen_times == times && sigprocmask64_(1, &rt, NULL) == 0 && g_seen_times == times + 1 && g_seen == 40);
+    mg_gthreads_each(others_hold, NULL);
+    /* signal's handler has nothing more held back, and what it cuts short begins again. */
+    signal_(12, seen_fn);
+    memset(&old, 0, sizeof(old));
+    CHECK(sigaction64_(12, NULL, &old) == 0 && (old.flags & 0x10000000));
+#if !MG_GUEST_LP64
+    CHECK(!old.mask[0] && !old.mask[1]);
+#endif
+    signal_(12, NULL);
+    signal_(40, NULL);
+    CHECK(sigprocmask64_(2, &was, NULL) == 0);
+}
+
+static void *property_thread(void *arg)
+{
+    mg_sleep_ns(60000000ull);
+    mg_sysprop_set("debug.more.waited", (const char *)arg);
+    return NULL;
+}
+/* A property's number changes with each time it is set, and a wait for that ends then, or with its time. */
+static void test_properties(void)
+{
+    FN(const void *, __system_property_find, (const char *));
+    FN(u32, __system_property_serial, (const void *));
+    FN(u32, __system_property_area_serial, (void));
+    FN(u32, __system_property_wait, (const void *, u32, u32 *, const g_timespec *));
+    FN(int, __system_property_get, (const char *, char *));
+    FN(int, pthread_create, (void **, const void *, void *(*)(void *), void *));
+    FN(int, pthread_join, (void *, void **));
+    const void *pi;
+    char v[92];
+    void *t = NULL;
+    u32 s, any, next = 0;
+    u64 t0;
+    g_timespec rel;
+    if (!__system_property_find_ || !__system_property_serial_ || !__system_property_area_serial_ || !__system_property_wait_ || !__system_property_get_ || !pthread_create_ || !pthread_join_) return;
+    mg_sysprop_set("debug.more.waited", "one");
+    pi = __system_property_find_("debug.more.waited");
+    CHECK(pi && pi == __system_property_find_("debug.more.waited") && !__system_property_find_("debug.more.nobodys"));
+    if (!pi) return;
+    s = __system_property_serial_(pi);
+    any = __system_property_area_serial_();
+    rel.tv_sec = 0;
+    rel.tv_nsec = 40000000;
+    t0 = mg_time_monotonic_ns();
+    CHECK(!(__system_property_wait_(pi, s, &next, &rel) & 0xFF) && mg_time_monotonic_ns() - t0 >= 35000000ull);
+    rel.tv_sec = 5;
+    CHECK(pthread_create_(&t, NULL, property_thread, (void *)"two") == 0);
+    t0 = mg_time_monotonic_ns();
+    CHECK((__system_property_wait_(pi, s, &next, &rel) & 0xFF) == 1 && next != s && next == __system_property_serial_(pi) && any != __system_property_area_serial_() &&
+          mg_time_monotonic_ns() - t0 < 4000000000ull);
+    if (t) pthread_join_(t, NULL);
+    CHECK(__system_property_get_("debug.more.waited", v) == 3 && !strcmp(v, "two"));
 }
 
 static void test_told(void)
@@ -633,6 +925,24 @@ static void test_told(void)
         CHECK_STR(words[6], "Aborted");
     }
     if (warnx_) warnx_("a warning of the test's: %d", 5);
+    {
+        FN(const char *, getprogname, (void));
+        FN(void, setprogname, (const char *));
+        FN(char *, __stpncpy_chk, (char *, const char *, size_t, size_t));
+        FN(char *, __stpncpy_chk2, (char *, const char *, size_t, size_t, size_t));
+        FN(void *, __mempcpy_chk, (void *, const void *, size_t, size_t));
+        FN(char *, __getcwd_chk, (char *, size_t, size_t));
+        const char *was = getprogname_ ? getprogname_() : NULL;
+        char d[64];
+        if (getprogname_ && setprogname_) {
+            setprogname_("another");
+            CHECK_STR(getprogname_(), "another");
+            setprogname_(was);
+        }
+        if (__stpncpy_chk_ && __stpncpy_chk2_ && __mempcpy_chk_ && __getcwd_chk_)
+            CHECK(__stpncpy_chk_(d, "ab", 8, sizeof(d)) == d + 2 && !strcmp(d, "ab") && __stpncpy_chk2_(d, "xyz", 2, sizeof(d), 4) == d + 2 && !strncmp(d, "xy", 2) &&
+                  (char *)__mempcpy_chk_(d, "mno", 4, sizeof(d)) == d + 4 && !strcmp(d, "mno") && __getcwd_chk_(d, sizeof(d), sizeof(d)) == d && d[0] == '/');
+    }
 }
 
 /* ------------------------------------------------------------------------------------------------------------ mathematics */
@@ -712,6 +1022,8 @@ int mg_libc_more_tests_run(const char *scratch, mg_test_sink sink, void *user, i
     test_iconv();
     test_streams(scratch);
     test_threads();
+    test_signals();
+    test_properties();
     test_told();
     test_math();
     if (checks) *checks += t_checks;

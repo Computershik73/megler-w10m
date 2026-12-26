@@ -1467,6 +1467,8 @@ static void g_thrd_yield(void) { mg_thread_yield(); }
 static int g_tss_create(void *k, mg_addr end) { return thrd_of(LIBC(int, "pthread_key_create", (void *, mg_addr))(k, end)); }
 static void g_tss_delete(int k) { LIBC(int, "pthread_key_delete", (int))(k); }
 static int g_tss_set(int k, void *v) { return thrd_of(LIBC(int, "pthread_setspecific", (int, void *))(k, v)); }
+static void *g_tss_get(int k) { return LIBC(void *, "pthread_getspecific", (int))(k); }
+static void *g_thrd_current(void) { return LIBC(void *, "pthread_self", (void))(); }
 
 /* ----------------------------------------------------------------------------------------------- time: timers, C11's clock */
 
@@ -1775,7 +1777,7 @@ const mg_sym mg_tab_more[] = {
     X("call_once", g_call_once), X("cnd_init", g_cnd_init), X("cnd_destroy", g_cnd_destroy), X("cnd_signal", g_cnd_signal), X("cnd_broadcast", g_cnd_broadcast), X("cnd_wait", g_cnd_wait),
     X("cnd_timedwait", g_cnd_timedwait), X("mtx_init", g_mtx_init), X("mtx_destroy", g_mtx_destroy), X("mtx_lock", g_mtx_lock), X("mtx_trylock", g_mtx_trylock), X("mtx_unlock", g_mtx_unlock),
     X("mtx_timedlock", g_mtx_timedlock), X("thrd_create", g_thrd_create), X("thrd_join", g_thrd_join), X("thrd_detach", g_thrd_detach), X("thrd_equal", g_thrd_equal), X("thrd_exit", g_thrd_exit),
-    X("thrd_sleep", g_thrd_sleep), X("thrd_yield", g_thrd_yield), X("tss_create", g_tss_create), X("tss_delete", g_tss_delete), X("tss_set", g_tss_set),
+    X("thrd_sleep", g_thrd_sleep), X("thrd_yield", g_thrd_yield), X("tss_create", g_tss_create), X("tss_delete", g_tss_delete), X("tss_set", g_tss_set), X("tss_get", g_tss_get), X("thrd_current", g_thrd_current),
     X("timespec_get", g_timespec_get), X("timer_create", g_timer_create), X("timer_settime", g_timer_settime), X("timer_gettime", g_timer_gettime), X("timer_getoverrun", g_timer_getoverrun),
     X("timer_delete", g_timer_delete), X("getitimer", g_getitimer), X("setitimer", g_setitimer), X("alarm", g_alarm),
     MG_END
