@@ -6503,6 +6503,7 @@ static int run_data(void)
                                          /* And a context's attribution source and its preferences by file (Google's libraries,
                                             Chrome, Play Store). */
                                          "attribution-source",
+                                         "preferences-kept",
                                          /* And icons of bytes, files and content URIs (AndroidX's IconCompat). */
                                          "icon-kinds",
                                          /* And a keyboard's committed content's URI and description (InputContentInfoCompat). */

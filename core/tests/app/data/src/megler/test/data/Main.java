@@ -3378,6 +3378,7 @@ public class Main extends Activity {
         notificationExtras();
         runOnUiThreadBeforeAttach();
         attributionSource();
+        preferencesKept();
         iconKinds();
         inputContentInfo();
         remoteActionInput();
@@ -19188,6 +19189,44 @@ public class Main extends Activity {
             detail = "source " + src + ", resolver's " + resolver + ", built uid " + builtUid + ", path " + path + ", same preferences " + (byFile == byName);
             return src != null && getPackageName().equals(pkg) && uid == android.os.Process.myUid() && src.equals(resolver) && builtUid == 1234 &&
                    path != null && path.getName().equals("attribution.xml") && byFile == byName;
+        });
+    }
+
+    /*
+     * Preferences as Android's ContextImpl keeps them: one object a file, whichever of an app's contexts asks, those of the
+     * storage that is there before the phone is unlocked too; deleted, they are empty for who asks next, and what was deleted
+     * does not come back with a write; moved to that storage once (moveSharedPreferencesFrom), they are there and here no
+     * more, and so is a database with what stands beside it (moveDatabaseFrom). Both moves said yes and moved nothing.
+     */
+    private void preferencesKept() {
+        step("preferences-kept", () -> {
+            final StringBuilder bad = new StringBuilder();
+            final Context early = createDeviceProtectedStorageContext(), again = getApplicationContext().createDeviceProtectedStorageContext();
+            Animations.is(bad, "one object a file", "true true false", (getSharedPreferences("kept", 0) == getApplicationContext().getSharedPreferences("kept", 0)) + " "
+                + (early.getSharedPreferences("kept", 0) == again.getSharedPreferences("kept", 0)) + " " + (early.getSharedPreferences("kept", 0) == getSharedPreferences("kept", 0)));
+            final android.content.SharedPreferences first = getSharedPreferences("kept", 0);
+            Animations.is(bad, "written", "true", first.edit().putString("a word", "one\ntwo").putInt("n", 7).commit());
+            Animations.is(bad, "none of the other storage's", "{}", early.getSharedPreferences("kept", 0).getAll());
+            Animations.is(bad, "moved", "true", early.moveSharedPreferencesFrom(this, "kept"));
+            Animations.is(bad, "there", "one\ntwo 7", early.getSharedPreferences("kept", 0).getString("a word", "") + " " + again.getSharedPreferences("kept", 0).getInt("n", 0));
+            Animations.is(bad, "and here no more", "{} false", getSharedPreferences("kept", 0).getAll() + " " + new File(getDataDir(), "shared_prefs/kept.xml").exists());
+            Animations.is(bad, "nothing left to move is no failure", "true 7", early.moveSharedPreferencesFrom(this, "none-such") + " " + early.getSharedPreferences("kept", 0).getInt("n", 0));
+            final android.content.SharedPreferences old = early.getSharedPreferences("kept", 0);
+            Animations.is(bad, "deleted", "true {} 7", early.deleteSharedPreferences("kept") + " " + again.getSharedPreferences("kept", 0).getAll() + " " + old.getInt("n", 0));
+            early.getSharedPreferences("kept", 0).edit().putBoolean("new", true).commit();
+            Animations.is(bad, "what was deleted does not come back", "{new=true} false", again.getSharedPreferences("kept", 0).getAll() + " " + (old == again.getSharedPreferences("kept", 0)));
+            early.deleteSharedPreferences("kept");
+            final android.database.sqlite.SQLiteDatabase db = openOrCreateDatabase("moved.db", MODE_PRIVATE, null);
+            db.execSQL("CREATE TABLE IF NOT EXISTS t (n INTEGER)");
+            db.execSQL("INSERT INTO t VALUES (5)");
+            db.close();
+            Animations.is(bad, "a database moved", "true false", early.moveDatabaseFrom(this, "moved.db") + " " + getDatabasePath("moved.db").exists());
+            try (android.database.sqlite.SQLiteDatabase there = early.openOrCreateDatabase("moved.db", MODE_PRIVATE, null); android.database.Cursor c = there.rawQuery("SELECT n FROM t", null)) {
+                Animations.is(bad, "with what is in it", "true 5", c.moveToFirst() + " " + (c.getCount() > 0 ? c.getInt(0) : -1));
+            }
+            early.deleteDatabase("moved.db");
+            detail = bad.toString();
+            return bad.length() == 0;
         });
     }
 
