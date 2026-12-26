@@ -2217,7 +2217,20 @@ bool mg_lock_try(mg_lock *l)
     l->owner = t_current;
     return true;
 }
+#if defined(__QNXNTO__)
+/*
+ * In a copy of the process (mg_host_fork) the one thread there is has another number than in its parent, and QNX opens a mutex
+ * for its owner alone: one this thread held across the copy is made anew, as QNX's own fork makes the lock of its list of
+ * handlers anew in the child (libc.so.3, _fork).
+ */
+static bool g_is_copy;
+void mg_lock_release(mg_lock *l)
+{
+    if (pthread_mutex_unlock(&l->m) != 0 && g_is_copy && l->owner == t_current) pthread_mutex_init(&l->m, NULL);
+}
+#else
 void mg_lock_release(mg_lock *l) { pthread_mutex_unlock(&l->m); }
+#endif
 
 void mg_cond_init(mg_cond *c)
 {
@@ -5976,6 +5989,178 @@ void *mg_shared_alloc(size_t size)
     return p == MAP_FAILED ? NULL : p;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * QNX has no futex: each counter has a mutex and a condition beside it, of the kind processes share, in memory the copies
+ * have in common. A process killed with the mutex in its hand never lets go of it: it is asked for for 20 ms at most, the
+ * counter is raised before, and who waits looks at it again every 100 ms, so that no wake is lost for longer.
+ */
+typedef struct proc_event {
+    volatile i32 seq;
+    pthread_mutex_t m;
+    pthread_cond_t c;
+} proc_event;
+static proc_event *g_proc_events;
+static int g_proc_nevents;
+
+static struct timespec monotonic_in(u64 ns)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_MONOTONIC, &ts);
+    ts.tv_sec += (time_t)(ns / 1000000000ull);
+    ts.tv_nsec += (long)(ns % 1000000000ull);
+    if (ts.tv_nsec >= 1000000000l) {
+        ts.tv_nsec -= 1000000000l;
+        ts.tv_sec++;
+    }
+    return ts;
+}
+
+bool mg_proc_events_make(int n)
+{
+    pthread_mutexattr_t ma;
+    pthread_condattr_t ca;
+    proc_event *e;
+    int i;
+    if (g_proc_events) return n <= g_proc_nevents;
+    e = (proc_event *)mg_shared_alloc((size_t)n * sizeof(*e));
+    if (!e) return false;
+    pthread_mutexattr_init(&ma);
+    pthread_mutexattr_setpshared(&ma, PTHREAD_PROCESS_SHARED);
+    pthread_condattr_init(&ca);
+    pthread_condattr_setpshared(&ca, PTHREAD_PROCESS_SHARED);
+    pthread_condattr_setclock(&ca, CLOCK_MONOTONIC);
+    for (i = 0; i < n; i++)
+        if (pthread_mutex_init(&e[i].m, &ma) != 0 || pthread_cond_init(&e[i].c, &ca) != 0) break;
+    pthread_mutexattr_destroy(&ma);
+    pthread_condattr_destroy(&ca);
+    if (i < n) {
+        munmap(e, (size_t)n * sizeof(*e));
+        return false;
+    }
+    g_proc_nevents = n;
+    g_proc_events = e;
+    return true;
+}
+
+u32 mg_proc_event_seq(int i) { return g_proc_events && i >= 0 && i < g_proc_nevents ? (u32)g_proc_events[i].seq : 0; }
+
+void mg_proc_event_set(int i)
+{
+    struct timespec until;
+    proc_event *e;
+    bool held;
+    if (!g_proc_events || i < 0 || i >= g_proc_nevents) return;
+    e = &g_proc_events[i];
+    __atomic_add_fetch(&e->seq, 1, __ATOMIC_SEQ_CST);
+    until = monotonic_in(20000000ull);
+    held = pthread_mutex_timedlock_monotonic(&e->m, &until) == 0;
+    pthread_cond_broadcast(&e->c);
+    if (held) pthread_mutex_unlock(&e->m);
+}
+
+bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
+{
+    u64 end;
+    proc_event *e;
+    if (!g_proc_events || i < 0 || i >= g_proc_nevents) {
+        mg_sleep_ns(timeout_ns);
+        return false;
+    }
+    e = &g_proc_events[i];
+    if ((u32)e->seq != seq) return true;
+    end = mg_time_monotonic_ns() + timeout_ns;
+    {
+        WAIT_BEGIN_ON(MG_WAIT_FUTEX, NULL, (const void *)&e->seq, NULL);
+        while ((u32)e->seq == seq) {
+            u64 now = mg_time_monotonic_ns(), left = now < end ? end - now : 0;
+            struct timespec until;
+            if (!left) break;
+            if (left > 100000000ull) left = 100000000ull;
+            until = monotonic_in(left);
+            if (pthread_mutex_timedlock_monotonic(&e->m, &until) != 0) continue;
+            if ((u32)e->seq == seq) pthread_cond_timedwait(&e->c, &e->m, &until);
+            pthread_mutex_unlock(&e->m);
+        }
+        WAIT_END();
+    }
+    return (u32)e->seq != seq;
+}
+
+/*
+ * This file's own locks across a copy. In the child any that another thread held would stay shut for good, and none is this
+ * thread's to open (mg_lock_release, above): all are taken first -- by trying, all or none and again a moment later, so
+ * that no order among them has to be known; every signal held back meanwhile, for the write watch's lock -- and made anew in
+ * the child. The futexes' stand-ins too: a hundred threads and more take and let go of them all the time.
+ */
+static pthread_mutex_t *host_lock_at(int i)
+{
+    static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock };
+    if (i < (int)MG_COUNT(own)) return own[i];
+    i -= (int)MG_COUNT(own);
+    return i < FUTEX_BUCKETS ? &g_futex[i].m : NULL;
+}
+
+static bool host_locks_take(void)
+{
+    const u64 start = mg_time_monotonic_ns();
+    pthread_mutex_t *m;
+    int i;
+    pthread_once(&g_futex_once, futex_setup);
+    for (;;) {
+        for (i = 0; (m = host_lock_at(i)) != NULL; i++)
+            if (pthread_mutex_trylock(m) != 0) break;
+        if (!m) return true;
+        while (i-- > 0) pthread_mutex_unlock(host_lock_at(i));
+        if (mg_time_monotonic_ns() - start > 1000000000ull) return false;
+        sched_yield();
+    }
+}
+
+static void host_locks_give(void)
+{
+    pthread_mutex_t *m;
+    int i;
+    for (i = 0; (m = host_lock_at(i)) != NULL; i++) pthread_mutex_unlock(m);
+}
+
+static void host_locks_anew(void)
+{
+    pthread_mutex_t *m;
+    int i;
+    for (i = 0; (m = host_lock_at(i)) != NULL; i++) pthread_mutex_init(m, NULL);
+    futex_setup();
+}
+
+/*
+ * fork(2) of QNX: the child has the calling thread alone, whatever the parent has, and what MAP_SHARED maps stays shared; its
+ * private memory is a copy. A process needs the ability PROCMGR_AID_FORK for it, which it may give itself.
+ */
+static pid_t fork_host(bool *locks)
+{
+    sigset_t all, old;
+    pid_t pid;
+    int err;
+    procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_FORK, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_FORK,
+                    PROCMGR_AID_EOL);
+    sigfillset(&all);
+    pthread_sigmask(SIG_BLOCK, &all, &old);
+    *locks = host_locks_take();
+    pid = fork();
+    err = errno;
+    if (pid == 0) {
+        g_is_copy = true;
+        host_locks_anew();
+    } else if (*locks) {
+        host_locks_give();
+    }
+    pthread_sigmask(SIG_SETMASK, &old, NULL);
+    errno = err;
+    return pid;
+}
+#define WAIT_ALL 0
+#else
+#define WAIT_ALL __WALL
 static volatile i32 *g_proc_words;
 static int g_proc_nwords;
 
@@ -6007,16 +6192,24 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
     mg_futex_wait(&g_proc_words[i], (i32)seq, timeout_ns ? timeout_ns : 1);
     return (u32)g_proc_words[i] != seq;
 }
+static pid_t fork_host(bool *locks)
+{
+    *locks = true;
+    return fork();
+}
+#endif
 
 void mg_host_fork_started(void) {}
 
 int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
 {
-    pid_t parent = getpid(), pid = fork();
+    bool locks = false;
+    pid_t parent = getpid(), pid = fork_host(&locks);
     if (pid < 0) {
         snprintf(why, size, "fork: %s", strerror(errno));
         return -1;
     }
+    if (!locks && pid > 0) mg_warn("fork: the host's own locks were not all to be had in 1 s: the copy has them anew all the same");
     if (pid == 0) {
         mg_thread *t = t_current, *o;
         g_parent_pid = parent;
@@ -6059,7 +6252,7 @@ bool mg_hproc_ended(mg_hproc p, u64 timeout_ns, int *status)
     u64 end = mg_time_monotonic_ns() + timeout_ns;
     for (;;) {
         int st = 0;
-        pid_t r = waitpid((pid_t)p, &st, WNOHANG | __WALL);
+        pid_t r = waitpid((pid_t)p, &st, WNOHANG | WAIT_ALL);
         if (r == (pid_t)p) {
             *status = st;
             return true;
@@ -6085,7 +6278,7 @@ void mg_hproc_close(mg_hproc p)
 {
     int i;
     for (i = 0; p && i < 200; i++) {
-        pid_t r = waitpid((pid_t)p, NULL, WNOHANG | __WALL);
+        pid_t r = waitpid((pid_t)p, NULL, WNOHANG | WAIT_ALL);
         if (r != 0) break;
         mg_sleep_ns(5000000ull);
     }
