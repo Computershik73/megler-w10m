@@ -2013,6 +2013,18 @@ int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const c
         mg_set_errno(e);
         return -1;
     }
+    /*
+     * Android's linker run as a program, what it is to load its argument: Chrome's crash handler, which lies in the APK. The file of that name here stands for the
+     * system's library alone (ld/mg_ld.c) and has no program's entry. It was jumped to all the same: an illegal instruction, and a report of a crash that was none.
+     */
+    {
+        const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+        if (!strncmp(path, "/system/bin/", 12) && (!strcmp(name, "linker") || !strcmp(name, "linker64"))) {
+            mg_info("%s(\"%s\"): no program is started by Android's linker here (%s): the process ends with 127", how, path, argv && argv[0] && argv[1] ? argv[1] : "none named");
+            mg_proc_exit(127 << 8);
+            mg_host_exit_now(127 << 8);
+        }
+    }
     entry = is64 ? (mg_addr)exec_rd64(eh + 24) : (mg_addr)mg_rd32(eh + 24);
     phoff = is64 ? exec_rd64(eh + 32) : mg_rd32(eh + 28);
     phent = mg_rd16(eh + (is64 ? 54 : 42));
