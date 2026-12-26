@@ -13084,6 +13084,77 @@ static void test_page_try_again(void)
     CHECK(!mg_page_try_again(tries, a, p) && !mg_page_try_again(tries, c, p));
 }
 
+/*
+ * A thread stopped by several at once -- the collector, the main thread's sampler, a tracer's stop that reads its registers: it
+ * stands until the last has let it go, and none of them waits for good. On POSIX one's word to go on was taken for the
+ * other's: the thread ran on under the second's hands, or left that one's stop before it was seen and was waited for for
+ * ever, the collector for its five seconds and the tracer without end (the test app forks, one run of some three hundred).
+ */
+static volatile u32 g_stopped_counts;
+static volatile i32 g_stopped_runs;
+typedef struct stopper {
+    mg_thread *target;
+    int stops, moved;
+    volatile i32 done;
+} stopper;
+
+static MG_HOSTCB void stopped_runs(void *unused)
+{
+    (void)unused;
+    while (g_stopped_runs) g_stopped_counts++;
+}
+
+static MG_HOSTCB void stopper_runs(void *arg)
+{
+    stopper *s = (stopper *)arg;
+    mg_thread_regs regs;
+    int i, k;
+    for (i = 0; i < 40000; i++) {
+        u32 was;
+        if (!mg_thread_suspend(s->target, &regs)) continue;
+        s->stops++;
+        was = g_stopped_counts;
+        for (k = 0; k < (i & 7) * 40 && g_stopped_counts == was; k++) { }
+        if (g_stopped_counts != was) s->moved++;
+        mg_thread_resume(s->target);
+    }
+    mg_atomic_xchg(&s->done, 1);
+}
+
+static void test_stop_by_several(void)
+{
+    static stopper s[3];
+    mg_thread *target, *t[3];
+    u64 began = mg_time_monotonic_ns();
+    int i, done = 0;
+    u32 was;
+    g_stopped_runs = 1;
+    target = mg_thread_start(stopped_runs, NULL, 64 * 1024, "stopped");
+    CHECK(target != NULL);
+    if (!target) return;
+    memset(s, 0, sizeof(s));
+    for (i = 0; i < 3; i++) {
+        s[i].target = target;
+        t[i] = mg_thread_start(stopper_runs, &s[i], 64 * 1024, "stopper");
+    }
+    while (done < 3 && mg_time_monotonic_ns() - began < 60000000000ull) {
+        mg_sleep_ns(20000000ull);
+        for (i = 0, done = 0; i < 3; i++) done += s[i].done;
+    }
+    say("  a thread stopped by three at once: %d of them done in %u ms, %d, %d and %d stops, it ran on during %d, %d and %d", done,
+        (unsigned)((mg_time_monotonic_ns() - began) / 1000000u), s[0].stops, s[1].stops, s[2].stops, s[0].moved, s[1].moved, s[2].moved);
+    CHECK_INT(done, 3);
+    if (done < 3) return;                          /* (They and the thread stay as they are.) */
+    CHECK_INT(s[0].stops + s[1].stops + s[2].stops, 120000);
+    CHECK_INT(s[0].moved + s[1].moved + s[2].moved, 0);
+    was = g_stopped_counts;
+    mg_sleep_ns(50000000ull);
+    CHECK(g_stopped_counts != was);
+    g_stopped_runs = 0;
+    mg_thread_join(target);
+    for (i = 0; i < 3; i++) mg_thread_join(t[i]);
+}
+
 #if MG_GUEST_CODE
 
 /*
@@ -13546,77 +13617,6 @@ static void test_stop_signalled(mg_lib *lib)
     CHECK(in_loop > 100);
     CHECK_INT(wrong, 0);
     CHECK(handled > 100);
-}
-
-/*
- * A thread stopped by several at once -- the collector, the main thread's sampler, a tracer's stop that reads its registers: it
- * stands until the last has let it go, and none of them waits for good. On POSIX one's word to go on was taken for the
- * other's: the thread ran on under the second's hands, or left that one's stop before it was seen and was waited for for
- * ever, the collector for its five seconds and the tracer without end (the test app forks, one run of some three hundred).
- */
-static volatile u32 g_stopped_counts;
-static volatile i32 g_stopped_runs;
-typedef struct stopper {
-    mg_thread *target;
-    int stops, moved;
-    volatile i32 done;
-} stopper;
-
-static MG_HOSTCB void stopped_runs(void *unused)
-{
-    (void)unused;
-    while (g_stopped_runs) g_stopped_counts++;
-}
-
-static MG_HOSTCB void stopper_runs(void *arg)
-{
-    stopper *s = (stopper *)arg;
-    mg_thread_regs regs;
-    int i, k;
-    for (i = 0; i < 40000; i++) {
-        u32 was;
-        if (!mg_thread_suspend(s->target, &regs)) continue;
-        s->stops++;
-        was = g_stopped_counts;
-        for (k = 0; k < (i & 7) * 40 && g_stopped_counts == was; k++) { }
-        if (g_stopped_counts != was) s->moved++;
-        mg_thread_resume(s->target);
-    }
-    mg_atomic_xchg(&s->done, 1);
-}
-
-static void test_stop_by_several(void)
-{
-    static stopper s[3];
-    mg_thread *target, *t[3];
-    u64 began = mg_time_monotonic_ns();
-    int i, done = 0;
-    u32 was;
-    g_stopped_runs = 1;
-    target = mg_thread_start(stopped_runs, NULL, 64 * 1024, "stopped");
-    CHECK(target != NULL);
-    if (!target) return;
-    memset(s, 0, sizeof(s));
-    for (i = 0; i < 3; i++) {
-        s[i].target = target;
-        t[i] = mg_thread_start(stopper_runs, &s[i], 64 * 1024, "stopper");
-    }
-    while (done < 3 && mg_time_monotonic_ns() - began < 60000000000ull) {
-        mg_sleep_ns(20000000ull);
-        for (i = 0, done = 0; i < 3; i++) done += s[i].done;
-    }
-    say("  a thread stopped by three at once: %d of them done in %u ms, %d, %d and %d stops, it ran on during %d, %d and %d", done,
-        (unsigned)((mg_time_monotonic_ns() - began) / 1000000u), s[0].stops, s[1].stops, s[2].stops, s[0].moved, s[1].moved, s[2].moved);
-    CHECK_INT(done, 3);
-    if (done < 3) return;                          /* (They and the thread stay as they are.) */
-    CHECK_INT(s[0].stops + s[1].stops + s[2].stops, 120000);
-    CHECK_INT(s[0].moved + s[1].moved + s[2].moved, 0);
-    was = g_stopped_counts;
-    mg_sleep_ns(50000000ull);
-    CHECK(g_stopped_counts != was);
-    g_stopped_runs = 0;
-    mg_thread_join(target);
-    for (i = 0; i < 3; i++) mg_thread_join(t[i]);
 }
 
 #if MG_ARCH_X86_64 || (MG_ARCH_X86 && MG_HOST_WINDOWS)
@@ -20796,6 +20796,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 #endif
     GROUP("pread_threads", test_pread_threads(scratch));
     GROUP("write_watch", test_write_watch(scratch); test_write_watch_stopped());
+    GROUP("stop_by_several", test_stop_by_several());
     GROUP("rename_in_use", test_rename_in_use(scratch));
     GROUP("rename_over_view", test_rename_over_view(scratch));
     GROUP("rename_dir_in_use", test_rename_dir_in_use(scratch));
@@ -20841,7 +20842,6 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
 #endif
         GROUP("mechanisms", test_mechanisms());
         GROUP("suspend_arm", test_suspend_arm());
-        GROUP("stop_by_several", test_stop_by_several());
 #endif
         if (libdir) {
             GROUP("guest", test_guest(libdir, scratch));
