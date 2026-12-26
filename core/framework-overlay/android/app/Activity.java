@@ -27,10 +27,11 @@
 // And the managed dialogs, showDialog, dismissDialog and removeDialog, which did nothing: WhatsApp asks whether the phone
 // number is right through showDialog(21), and nothing came of tapping Next. onDestroy dismisses them, as Android's does.
 //
-// And the activity's other windows, its dialogs and popups: hidden while it is stopped and shown again when it is on the
-// screen (meglerStop, makeVisible; megler.ViewRoot.ownerStopped), and removed once it is destroyed (ViewRoot.closeAll), as
-// Android's window manager does with a token's windows. A dialog stayed in the list of windows after its activity had
-// gone: WhatsApp's progress dialog of its phone number screen showed through the code screen.
+// And the activity's windows, its own, its dialogs and its popups: hidden while it is stopped and shown again when it is on
+// the screen (meglerStop, makeVisible; megler.ViewRoot.ownerStopped), their views attached all the while, and removed once
+// it is destroyed (ViewRoot.closeAll), as Android's window manager does with a token's windows. A dialog stayed in the list
+// of windows after its activity had gone: WhatsApp's progress dialog of its phone number screen showed through the code
+// screen. The activity's own was taken away as it stopped, and its views detached.
 //
 // And getComponentName: the component the activity was started as (the manifest's), not its class, which an app's component
 // factory chooses; AppRunner.recreate makes that component again, with the state the activity saved, as Android does.
@@ -259,14 +260,21 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             each(c -> c.onActivityPostStopped(this));
         }
         if (keepWindows) return;
-        if (mParent == null && mWindow != null && mWindow.peekDecorView() != null) { megler.ViewRoot r = megler.ViewRoot.of(mWindow.peekDecorView()); if (r != null) r.remove(); }
-        /* its dialogs and popups hidden with it, as Android hides the windows of a token not visible (makeVisible shows them) */
+        /*
+         * Its window is hidden, and its dialogs and popups with it, as Android hides the windows of a token that is not visible;
+         * its views stay attached to it (makeVisible shows them again). To 0.1.0.1005 the window was taken away and put back,
+         * and all its views detached and attached with it, which Android never does to a screen another covers: what was posted
+         * to them waited for its return, a Compose screen was thrown away and made anew, and Chrome, asking its covered
+         * window's decor for the insets, was given none and ended.
+         */
         if (!mWindowsHidden) { mWindowsHidden = true; megler.ViewRoot.ownerStopped(this, true); }
     }
     public final void meglerDestroy() {
         instrumentation().callActivityOnDestroy(this);
         if (mWindow != null) mWindow.meglerDestroy();
-        /* the windows it left open go with it, as ActivityThread.handleDestroyActivity has WindowManagerGlobal.closeAll remove them */
+        /* its window goes after its onDestroy, and those it left open with it, as ActivityThread.handleDestroyActivity removes them (WindowManagerGlobal.closeAll) */
+        final megler.ViewRoot own = mParent == null && mWindow != null && mWindow.peekDecorView() != null ? megler.ViewRoot.of(mWindow.peekDecorView()) : null;
+        if (own != null) own.remove();
         megler.ViewRoot.closeAll(this);
     }
     final void meglerPerformDestroy() {
@@ -285,7 +293,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void meglerBack() { onBackPressedMegler(); }
     /* Whether it was started and not stopped since (AppRunner starts the activity below again when not); its window may be waiting (mStartedActivity). */
     public final boolean meglerVisible() { return mStarted || windowShown(); }
-    private boolean windowShown() { return mWindow != null && mWindow.peekDecorView() != null && megler.ViewRoot.of(mWindow.peekDecorView()) != null; }
+    private boolean windowShown() {
+        final megler.ViewRoot r = mWindow != null && mWindow.peekDecorView() != null ? megler.ViewRoot.of(mWindow.peekDecorView()) : null;
+        return r != null && !r.hidden();
+    }
     public final Activity meglerCaller() { return mCaller; }
     public final int meglerRequestCode() { return mRequestCode; }
     /** The package that started it (getReferrer); set by AppRunner where that is not the app. */

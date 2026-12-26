@@ -132,8 +132,8 @@ public final class ViewRoot implements ViewParent {
     private boolean mForward, mImeAwaited;
     /* Whether the app's windows are in front of the phone's others (hostFocused). */
     private static boolean sHostFocus = true;
-    /* A window of an activity's other than its own (a dialog, a popup) while that activity is stopped: hidden, as Android's
-       window manager hides the windows of a token that is not visible (ownerStopped). */
+    /* A window of an activity that is stopped, its own or a dialog's or a popup's: hidden, as Android's window manager hides
+       the windows of a token that is not visible (ownerStopped). */
     private boolean mOwnerStopped;
     /** What of this window is to be drawn again, in its own coordinates; or all of it. */
     private final Rect mDirty = new Rect();
@@ -169,6 +169,8 @@ public final class ViewRoot implements ViewParent {
     public static boolean removing(View v) { return sRemoving.contains(v); }
     public static ArrayList<ViewRoot> roots() { return sRoots; }
     public View getView() { return mView; }
+    /** Whether it is hidden with its activity, which another covers (ownerStopped): attached, and not seen. */
+    public boolean hidden() { return mOwnerStopped; }
 
     /** A new window on top of the others. */
     public static ViewRoot add(View v, WindowManager.LayoutParams lp) {
@@ -361,25 +363,60 @@ public final class ViewRoot implements ViewParent {
     }
 
     /*
-     * The windows an activity opened besides its own -- its dialogs and popups -- hidden while it is stopped and shown again
-     * when it is on the screen (Activity.meglerStop, makeVisible), as Android hides a token's windows: they are not drawn and
-     * take no touches, keys or focus, and stay attached. They were drawn all the while: WhatsApp's progress dialog of its
-     * phone number screen showed through the screens after it.
+     * An activity's windows -- its own, its dialogs and its popups -- hidden while it is stopped and shown again when it is on
+     * the screen (Activity.meglerStop, makeVisible), as Android hides a token's windows: they are not laid out or drawn and
+     * take no touches, keys or focus, and stay attached. (Its dialogs were drawn all the while to begin with: WhatsApp's
+     * progress dialog of its phone number screen showed through the screens after it. Its own window was taken away.)
      */
     public static void ownerStopped(android.app.Activity a, boolean stopped) {
-        boolean any = false;
-        for (ViewRoot r : sRoots) {
-            if (r.mRemoved || r.mOwnerStopped == stopped || !r.ofToken() || activityOf(r.mView.getContext()) != a) continue;
-            r.mOwnerStopped = stopped;
-            r.mView.dispatchWindowVisibilityChanged(stopped ? View.GONE : View.VISIBLE);
-            any = true;
-        }
-        if (!any) return;
+        final ArrayList<ViewRoot> its = new ArrayList<>();
+        for (ViewRoot r : sRoots)
+            if (!r.mRemoved && r.mOwnerStopped != stopped && (r.ofToken() || r.ownWindow()) && activityOf(r.mView.getContext()) == a) its.add(r);
+        if (its.isEmpty()) return;
+        if (!stopped) inPlace(a);
+        for (ViewRoot r : its) r.hide(stopped);
         if (sTouchTarget != null && sTouchTarget.mOwnerStopped) sTouchTarget = null;
+        PhoneSettings.windowsChanged();
         refocus();
         fullRedraw("an activity's windows hidden or shown again");
         scheduleFrame();
+        if (!stopped) layoutComes();
     }
+    private void hide(boolean hidden) {
+        mOwnerStopped = hidden;
+        if (hidden) {
+            if (mImeAnimation != null) mImeAnimation.end();
+            InputMethods.windowGone(this);
+        } else {
+            mForward = false;                   /* (come back to, not gone on to: a field of it that has the focus opens no keyboard) */
+            if (mConfigured != null) {
+                final android.content.res.Configuration c = mConfigured;
+                mConfigured = null;
+                configured(c);
+            }
+            mInsetsDirty = true;
+            mLayoutRequested = true;
+            mDirtyAll = true;
+            mPan = 0;
+        }
+        mView.meglerWindowShown(!hidden);
+    }
+    /* The windows of an activity that is shown again, over those of the ones below it in the stack and under those of the ones above: it may have been brought to the front. */
+    private static void inPlace(android.app.Activity a) {
+        final ArrayList<ViewRoot> its = new ArrayList<>();
+        for (ViewRoot r : sRoots) if (activityOf(r.mView.getContext()) == a && r.mLp.type < WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW) its.add(r);
+        final ArrayList<ViewRoot> others = new ArrayList<>(sRoots);
+        others.removeAll(its);
+        int at = others.size();
+        for (int i = 0; i < others.size(); i++) {
+            final android.app.Activity o = activityOf(others.get(i).mView.getContext());
+            if (others.get(i).mLp.type >= WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW || o != null && AppRunner.isAbove(o, a)) { at = i; break; }
+        }
+        others.addAll(at, its);
+        sRoots.clear();
+        sRoots.addAll(others);
+    }
+    private boolean ownWindow() { return mLp.type == WindowManager.LayoutParams.TYPE_BASE_APPLICATION; }
 
     /*
      * The windows of an activity that finished and has not stopped yet (AppRunner.finishNow), its own among them, hidden as
@@ -388,10 +425,9 @@ public final class ViewRoot implements ViewParent {
      */
     public static void finishedHidden(android.app.Activity a) {
         boolean any = false;
-        for (ViewRoot r : sRoots) {
+        for (ViewRoot r : new ArrayList<>(sRoots)) {
             if (r.mRemoved || r.mOwnerStopped || r.mLp.type >= WindowManager.LayoutParams.FIRST_SYSTEM_WINDOW || activityOf(r.mView.getContext()) != a) continue;
-            r.mOwnerStopped = true;
-            r.mView.dispatchWindowVisibilityChanged(View.GONE);
+            r.hide(true);
             any = true;
         }
         if (!any) return;
@@ -610,13 +646,14 @@ public final class ViewRoot implements ViewParent {
         }
         return false;
     }
-    /** All of the window is to be drawn again. */
-    public void invalidate() { mDirtyAll = true; noteDirtier("the window", Float.MAX_VALUE); scheduleFrame(); }
+    /** All of the window is to be drawn again. (A hidden one is, whole, once it is shown: no frame is made for it.) */
+    public void invalidate() { mDirtyAll = true; if (mOwnerStopped) return; noteDirtier("the window", Float.MAX_VALUE); scheduleFrame(); }
     /** The whole window, for a view of it (one with an animation running: View.meglerDirty). */
-    public void invalidate(View cause) { mDirtyAll = true; noteDirtier(cause.getClass().getName(), Float.MAX_VALUE); scheduleFrame(); }
+    public void invalidate(View cause) { mDirtyAll = true; if (mOwnerStopped) return; noteDirtier(cause.getClass().getName(), Float.MAX_VALUE); scheduleFrame(); }
     public void invalidateFromAnyThread() { if (Looper.myLooper() == Looper.getMainLooper()) invalidate(); else mainHandler().post(this::invalidate); }
     /** A rectangle of the window, in its own coordinates (View.meglerDirty), is to be drawn again; nothing when none of it is in the window. */
     public void meglerDirty(RectF box, View cause) {
+        if (mOwnerStopped) return;
         if (!mDirtyAll) {
             int l = Math.max(0, (int) Math.floor(box.left)), t = Math.max(0, (int) Math.floor(box.top));
             int r = Math.min(mW, (int) Math.ceil(box.right)), b = Math.min(mH, (int) Math.ceil(box.bottom));
@@ -677,6 +714,7 @@ public final class ViewRoot implements ViewParent {
         if (mHandlingLayoutInLayoutRequest) return;
         if (mWatchAsks) asked("a view's requestLayout, first asked by " + View.meglerRequestingLayout());
         mLayoutRequested = true;
+        if (mOwnerStopped) return;      /* (laid out once it is shown, as Android lays no stopped activity's window out) */
         scheduleFrame();
         layoutComes();
     }
@@ -769,6 +807,7 @@ public final class ViewRoot implements ViewParent {
         if (mWatchAsks) asked("its insets asked for (system UI flags " + Integer.toHexString(mSystemUi) + ")");
         mInsetsDirty = true;
         mLayoutRequested = true;
+        if (mOwnerStopped) return;
         scheduleFrame();
         layoutComes();
     }
@@ -822,7 +861,7 @@ public final class ViewRoot implements ViewParent {
         if (h == sImeBottom) return;
         int from = sImeBottom;
         sImeBottom = h;
-        for (ViewRoot v : new ArrayList<>(sRoots)) v.imeChanged(from, h);
+        for (ViewRoot v : new ArrayList<>(sRoots)) if (!v.mOwnerStopped) v.imeChanged(from, h);
     }
     /*
      * The keyboard's coming and going as an inset animation of WindowInsets.Type.ime(), through the views' callbacks
@@ -891,12 +930,18 @@ public final class ViewRoot implements ViewParent {
      * there before it (`before`: those of an activity made again for it are gone, its new ones made for it) are told of the
      * new configuration when there is one (`configChanged`).
      */
+    private android.content.res.Configuration mConfigured;      /* a configuration its views have not heard of: it changed while the window was hidden */
+    private void configured(android.content.res.Configuration c) {
+        try { mView.dispatchConfigurationChanged(new android.content.res.Configuration(c)); }
+        catch (RuntimeException e) { android.util.Log.e("ViewRoot", "a view's onConfigurationChanged threw", e); throw e; }
+    }
     public static void screenChanged(android.content.res.Configuration c, boolean configChanged, java.util.List<ViewRoot> before) {
         for (ViewRoot r : new ArrayList<>(sRoots)) {
             if (r.mRemoved) continue;
             if (configChanged && before.contains(r)) {
-                try { r.mView.dispatchConfigurationChanged(new android.content.res.Configuration(c)); }
-                catch (RuntimeException e) { android.util.Log.e("ViewRoot", "a view's onConfigurationChanged threw", e); throw e; }
+                /* (The views of a covered screen hear it as it comes back, after its activity, or never: it may be made again for it.) */
+                if (r.mOwnerStopped) r.mConfigured = c;
+                else r.configured(c);
             }
             r.mInsetsDirty = true;
             r.mLayoutRequested = true;
@@ -1004,7 +1049,7 @@ public final class ViewRoot implements ViewParent {
         if (sNoDefer == null) sNoDefer = Native.flag("no-frame-defer");
         if (!sNoDefer && sDeferred < 8 && Gfx.frameDrawing()) {
             sDeferred++;
-            if (awaited) for (ViewRoot r : new ArrayList<>(sRoots)) if (!r.mRemoved) r.performLayout();
+            if (awaited) for (ViewRoot r : new ArrayList<>(sRoots)) if (!r.mRemoved && !r.mOwnerStopped) r.performLayout();
             scheduleFrame();
             sFrameRequests--;
             return;
@@ -1012,14 +1057,15 @@ public final class ViewRoot implements ViewParent {
         sDeferred = 0;
         Native.frameMark(1, 0);
         ArrayList<ViewRoot> roots = new ArrayList<>(sRoots);
-        for (ViewRoot r : roots) if (!r.mRemoved) r.performLayout();
+        for (int i = roots.size() - 1; i >= 0; i--) if (roots.get(i).mOwnerStopped) roots.remove(i);      /* (hidden: neither laid out nor drawn) */
+        for (ViewRoot r : roots) if (!r.mRemoved && !r.mOwnerStopped) r.performLayout();
         updateBars(roots);
         updateBrightness(roots);
         final long now = android.os.SystemClock.uptimeMillis();
         boolean any = roots.isEmpty();
         ArrayList<ViewRoot> shown = roots;
         for (ViewRoot r : roots) {
-            if (r.mRemoved) continue;
+            if (r.mRemoved || r.mOwnerStopped) continue;
             final boolean waits = r.mObserver.dispatchOnPreDraw();
             if (waits) scheduleFrame(); else r.mHeldSince = 0;
             if (!waits || !r.heldBack(now)) { any = true; continue; }
@@ -2129,7 +2175,10 @@ public final class ViewRoot implements ViewParent {
         for (int i = sRoots.size() - 1; i >= 0; i--) if ((sRoots.get(i).mLp.flags & WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE) == 0 && !sRoots.get(i).mOwnerStopped) return sRoots.get(i);
         return null;
     }
-    public static ViewRoot top() { return sRoots.isEmpty() ? null : sRoots.get(sRoots.size() - 1); }
+    public static ViewRoot top() {
+        for (int i = sRoots.size() - 1; i >= 0; i--) if (!sRoots.get(i).mOwnerStopped) return sRoots.get(i);
+        return null;
+    }
     /** The focused view of the window keys go to (dispatchKey's), or null: what megler.InputMethods names in the log. */
     public static View keyFocus() {
         for (int i = sRoots.size() - 1; i >= 0; i--) {

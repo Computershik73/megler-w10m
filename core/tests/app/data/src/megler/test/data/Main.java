@@ -5798,7 +5798,7 @@ public class Main extends Activity {
      * below one whose window was not floating, and took its window away: the screen behind the consent showed black, and
      * stayed black once the consent's own view had gone (package 619).
      */
-    static volatile Main sMain;
+    static volatile Main sMain, sResumed;
     static volatile boolean sWatchStop, sStoppedUnderClear;
     @Override protected void onStop() {
         super.onStop();
@@ -10206,7 +10206,8 @@ public class Main extends Activity {
      * How important this app's process is to the system, as it asks itself (ActivityManager's getMyMemoryState, its running
      * processes, and the system's own getUidImportance and getPackageImportance), and as a listener of its uid's hears it: in
      * front; out of sight, where the test's C side puts it once the app says so; there with a service started, in the
-     * foreground, out of it, and stopped; and in front again.
+     * foreground, out of it, and stopped; and in front again. And what the screen under this one, stopped, says of its
+     * window's insets meanwhile: Chrome asks as its settings come over it.
      */
     public static class Sight extends Activity {
         private final java.util.List<Integer> heard = new java.util.ArrayList<>();
@@ -10248,6 +10249,14 @@ public class Main extends Activity {
             boolean twice = true, gone = true;
             try { add.invoke(am, l, 200); } catch (java.lang.reflect.InvocationTargetException e) { twice = !(e.getCause() instanceof IllegalArgumentException); }
             boolean ok = is(am, 100);
+            final java.util.concurrent.SynchronousQueue<Boolean> under = new java.util.concurrent.SynchronousQueue<>();
+            runOnUiThread(() -> {
+                final android.view.View v = sResumed.getWindow().getDecorView().findViewById(android.R.id.content);
+                final boolean known = v.getRootWindowInsets() != null;
+                new Thread(() -> { try { under.put(known); } catch (InterruptedException e) { } }).start();
+            });
+            final boolean insets = under.take();
+            ok &= insets;
             Log.i("DataTest", "importance out of sight now");
             ok &= is(am, 400) & heard(1);
             android.content.Intent plays = new android.content.Intent(this, Plays.class);
@@ -10268,7 +10277,7 @@ public class Main extends Activity {
             remove.invoke(am, l);
             try { remove.invoke(am, l); } catch (java.lang.reflect.InvocationTargetException e) { gone = !(e.getCause() instanceof IllegalArgumentException); }
             ok &= "[400, 125, 300, 100]".equals(heard.toString()) && !twice && !gone && kind == 20;
-            Log.i("DataTest", "importance " + (ok ? "ok" : "FAILED") + ":" + said + "; heard " + heard + ", added twice " + twice + ", removed twice " + gone + ", types " + kind);
+            Log.i("DataTest", "importance " + (ok ? "ok" : "FAILED") + ":" + said + "; heard " + heard + ", added twice " + twice + ", removed twice " + gone + ", types " + kind + ", the insets of the screen under it " + insets);
         }
         private boolean heard(int n) throws InterruptedException {
             for (int i = 0; i < 2000; i++) {
@@ -10298,6 +10307,7 @@ public class Main extends Activity {
     protected void onResume() {
         super.onResume();
         resumedNow = true;
+        sResumed = this;
         /* Resumed after the permissions' answer it was paused around (onRequestPermissionsResult). */
         if (resumeAwaited) {
             resumeAwaited = false;

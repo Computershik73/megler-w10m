@@ -10070,11 +10070,7 @@ on a looper thread of its own and takes it back with `next()`.
   is set a touch finds no row; only laying the list out clears it. On Android
   the layout follows by itself (a window's first traversal announces the
   touch mode, and the list lays itself out on hearing it); this framework
-  has no such announcement. And it meets the case far more often than
-  Android does: it takes a stopped activity's window away and puts it back
-  on resume, where Android leaves a stopped activity's views attached. So
-  every list was deaf to touches once its activity had been covered by
-  another and come back. And one field, `mIsChildViewEnabled`: Android's own,
+  has no such announcement. And one field, `mIsChildViewEnabled`: Android's own,
   not public, which AppCompat's `DropDownListView` (every popup menu and
   spinner of an AppCompat app) takes by reflection; without it each such list
   logged a `NoSuchFieldException` with its stack. And the rows a layout puts
@@ -10807,18 +10803,31 @@ on a looper thread of its own and takes it back with `next()`.
   (package 479). The data app's "managed-dialog" step makes, shows again,
   dismisses, removes and makes again. `onDestroy` dismisses them, as
   Android's does.
-  And the activity's other windows, its dialogs and popups (application
-  windows and sub-windows; not system windows such as a toast, which outlive
-  it): hidden while it is stopped and shown again when its own window is
-  (`megler.ViewRoot.ownerStopped`, from `meglerStop` and `makeVisible`) --
-  not drawn, no touches, keys or focus, still attached, told
-  `onWindowVisibilityChanged` -- and removed once it is destroyed, with a
-  line in the log (`ViewRoot.closeAll`, as `WindowManagerGlobal.closeAll`
-  removes a destroyed activity's "leaked" windows). They were drawn all the
-  while: WhatsApp's progress dialog of its phone number screen stayed in the
-  list of windows after that screen had gone, and showed through the screens
-  after it (package 481). The data app's "dialog-of-stopped" step hides a dialog,
-  shows it again and removes it.
+  And the windows of an activity another one covers, its own, its dialogs and
+  its popups (application windows and sub-windows; not system windows such as
+  a toast, which outlive it): hidden while it is stopped and shown again when
+  it is on the screen (`megler.ViewRoot.ownerStopped`, from `meglerStop` and
+  `makeVisible`) -- neither laid out nor drawn, no touches, keys or focus,
+  what they were drawn with let go (`View.destroyHardwareResources`) -- and
+  their views stay attached, as Android leaves them: they are told
+  `onWindowVisibilityChanged(GONE)` and `onVisibilityAggregated(false)`, once,
+  and what is posted to them runs; a `SurfaceView`'s surface goes and comes
+  again, a `TextureView`'s texture stays; a layout asked for meanwhile, the
+  insets and a new configuration come to them as the window is shown again.
+  An activity's own window goes after its `onDestroy`
+  (`ActivityThread.handleDestroyActivity`), and the others it left open with
+  it, with a line in the log (`ViewRoot.closeAll`, as
+  `WindowManagerGlobal.closeAll` removes "leaked" windows). The dialogs were
+  drawn all the while to begin with: WhatsApp's progress dialog of its phone
+  number screen showed through the screens after it (package 481). And the
+  activity's own window was taken away and put back until 0.1.0.1005, every
+  view of it detached and attached again, which no app expects of a screen
+  another has covered: a Compose screen was thrown away and made anew, a
+  list's rows bound again, `View.post` waited for the screen's return, and
+  Chrome, whose animation of a page's kept picture ended as its settings came
+  over it, asked its covered window for the insets, was given null and ended
+  (HP Elite x3, 0.1.0.1003). The data app's steps "dialog-of-stopped" and
+  "covered-screen" (`Covers.java`) follow both.
 - `megler/AppRunner.java`, `startActivity` with `FLAG_ACTIVITY_CLEAR_TOP` for
   an activity already in the stack, as Android does it. The activities above
   it go. Then, when its launch mode is standard and the intent has no
