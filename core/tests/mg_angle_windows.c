@@ -4168,6 +4168,10 @@ back:
  * locked and the GPU-drawn buffer never read back for the CPU (its memory for the CPU never made) -- where the copy in memory
  * read every buffer back at each frame (Megler 778). The same layers copied in memory give the same picture. A second frame
  * goes into the same pbuffer; mg_egl_ahb_compose_end lets go of it.
+ *
+ * Then as Chrome shows a page's video: a page with a transparent hole over the blue, which lies under it, a pixel of the page
+ * half there; with half of the page showing; and with a flat colour in a crop, a buffer turned, and a layer in its parent's
+ * scale and bounds: each the same drawn and copied (scg_same), and the blue seen through the hole.
  */
 typedef struct sc_gpu {
     mg_egl_compose_target target;
@@ -4249,6 +4253,32 @@ static bool scg_compose(mg_nwindow *w, const mg_nwindow_layer *layers, int n, in
 }
 static const mg_nwindow_ops k_scg_window = { scg_size, scg_valid, scg_lock, scg_unlock, NULL, NULL, NULL, NULL, NULL, scg_compose };
 
+/*
+ * How many of the window's pixels differ by more than 2 of 255 in a colour, drawn on the graphics processor and copied in memory:
+ * what the transaction `t` changes applied, then `layer`, there already, shown once more, for the window to be drawn again.
+ */
+static int scg_same(void (*apply)(void *), void *t, void (*show)(void *, void *, i32), void *layer)
+{
+    int i, k, wrong = 0;
+    g_scg.refuse = false;
+    memset(g_scg.picture, 0x55, sizeof(g_scg.picture));
+    memset(g_scg.software, 0xAA, sizeof(g_scg.software));
+    apply(t);
+    g_scg.refuse = true;
+    show(t, layer, 1);
+    apply(t);
+    g_scg.refuse = false;
+    for (i = 0; i < 32; i++) {
+        const u8 *p = (const u8 *)&g_scg.software[i];
+        for (k = 0; k < 3; k++) {
+            const int d = (int)(g_scg.picture[i] >> (24 - 8 * k) & 255) - (int)p[k];
+            if (d > 2 || d < -2) break;
+        }
+        wrong += k < 3;
+    }
+    return wrong;
+}
+
 static void gl1_surface_control(gl1_run *r, void *d, void *scenes_ctx, void *scenes_pb)
 {
     enum { EGL_NONE_ = 0x3038, EGL_CONTEXT_CLIENT_VERSION_ = 0x3098, EGL_NATIVE_BUFFER_ANDROID_ = 0x3140, GL_FRAMEBUFFER_ = 0x8D40,
@@ -4267,6 +4297,10 @@ static void gl1_surface_control(gl1_run *r, void *d, void *scenes_ctx, void *sce
     typedef void (*geometry_fn)(void *, void *, const rect_t *, const rect_t *, i32);
     typedef void (*pos_fn)(void *, void *, i32, i32);
     typedef void (*int_fn)(void *, void *, i32);
+    typedef void (*float_fn)(void *, void *, gfloat);
+    typedef void (*float2_fn)(void *, void *, gfloat, gfloat);
+    typedef void (*colour_fn)(void *, void *, gfloat, gfloat, gfloat, gfloat, i32);
+    typedef void (*rect_fn)(void *, void *, const rect_t *);
     typedef void *(*fn_client)(const void *);
     typedef void *(*fn_create_image)(void *, void *, unsigned, void *, const int *);
     typedef unsigned (*fn_destroy)(void *, void *);
@@ -4278,6 +4312,12 @@ static void gl1_surface_control(gl1_run *r, void *d, void *scenes_ctx, void *sce
     typedef void (*fn_fbo_texture)(u32, u32, u32, u32, i32);
     typedef u32 (*fn_status)(u32);
     typedef void (*fn_finish)(void);
+    int_fn set_transparency = (int_fn)mg_bionic_find("ASurfaceTransaction_setBufferTransparency"), set_turn = (int_fn)mg_bionic_find("ASurfaceTransaction_setBufferTransform");
+    int_fn set_visible = (int_fn)mg_bionic_find("ASurfaceTransaction_setVisibility");
+    float_fn set_alpha = (float_fn)mg_bionic_find("ASurfaceTransaction_setBufferAlpha");
+    float2_fn set_scale = (float2_fn)mg_bionic_find("ASurfaceTransaction_setScale");
+    colour_fn set_colour = (colour_fn)mg_bionic_find("ASurfaceTransaction_setColor");
+    rect_fn set_crop = (rect_fn)mg_bionic_find("ASurfaceTransaction_setCrop");
     alloc_fn allocate = (alloc_fn)mg_bionic_find("AHardwareBuffer_allocate");
     ref_fn release = (ref_fn)mg_bionic_find("AHardwareBuffer_release");
     lock_fn lock = (lock_fn)mg_bionic_find("AHardwareBuffer_lock");
@@ -4329,7 +4369,7 @@ static void gl1_surface_control(gl1_run *r, void *d, void *scenes_ctx, void *sce
     memset(&g_scg, 0, sizeof(g_scg));
     if (!(allocate && release && lock && unlock && from_window && sc_create && sc_release && tcreate && apply && tdelete && set_buffer &&
           set_geometry && set_position && set_z && client && create_image && destroy_image && create && make_current && destroy_context && target &&
-          gen_fbo && del_fbo && bind_fbo && fbo_texture && status && finish)) {
+          gen_fbo && del_fbo && bind_fbo && fbo_texture && status && finish && set_transparency && set_visible && set_turn && set_alpha && set_scale && set_colour && set_crop)) {
         gl1_check(r, false, "a function of libandroid's, EGL's or OpenGL ES's is missing");
         return;
     }
@@ -4408,6 +4448,57 @@ static void gl1_surface_control(gl1_run *r, void *d, void *scenes_ctx, void *sce
     }
     snprintf(what, sizeof(what), "copied in memory, %d of the window's 32 pixels differ from the composition on the graphics processor", wrong_cpu);
     gl1_check(r, g_scg.locks == 1 && g_scg.posts == 1 && wrong_cpu == 0, what);
+    /* The page with a hole over the blue, now under it; a pixel of a red half there in the hole. */
+    if (lock(page, 0x30, -1, NULL, (void **)&px) == 0) {
+        for (i = 0; i < 32; i++) px[i] = i % 8 >= 2 && i % 8 < 6 && i >= 8 && i < 24 ? 0 : 0xFFFFFFFFu;
+        px[8 + 3] = 0x80000080u;
+        unlock(page, NULL);
+    }
+    if (lock(corner, 0x30, -1, NULL, (void **)&px) == 0) {
+        for (i = 0; i < 8; i++) px[i] = 0xFF000000u | (u32)(i * 30) << 8 | (u32)(255 - i * 20);
+        unlock(corner, NULL);
+    }
+    set_z(t, mid, -1);
+    set_transparency(t, mid, 2);
+    set_z(t, over, 0);
+    set_position(t, over, 100, 100);
+    wrong = scg_same(apply, t, set_visible, under);
+    gl1_say(r, "  a page with a hole over its video at %s: %08x in the hole, %08x where the page is half there, %08x beside it; %d of 32 pixels are others than copied in memory", r->level,
+            g_scg.picture[8 + 2], g_scg.picture[8 + 3], g_scg.picture[8 + 1], wrong);
+    gl1_check(r, g_scg.picture[8 + 2] == 0x0000FFFFu && g_scg.picture[16 + 5] == 0x0000FFFFu && g_scg.picture[8 + 1] == 0xFFFFFFFFu,
+              "the video under the page is not seen through its hole");
+    gl1_check(r, g_scg.picture[8 + 3] >> 24 >= 0x7E && g_scg.picture[8 + 3] >> 24 <= 0x82 && (g_scg.picture[8 + 3] >> 8 & 255) >= 0x7D && (g_scg.picture[8 + 3] >> 8 & 255) <= 0x82,
+              "a pixel of the page half there is not half of it and half of the video");
+    gl1_check(r, wrong == 0, "a page with a hole: drawn by the graphics processor and copied in memory it differs");
+    set_transparency(t, under, 2);
+    gl1_check(r, scg_same(apply, t, set_visible, under) == 0 && g_scg.picture[8 + 2] == 0x000000FFu, "a page said to be opaque lets what is under it through");
+    set_transparency(t, under, 1);
+    set_alpha(t, under, mg_gfb(0.5f));
+    gl1_check(r, scg_same(apply, t, set_visible, under) == 0 && g_scg.picture[0] >> 24 >= 0x7D && g_scg.picture[0] >> 24 <= 0x82, "half of a page showing is not half of it");
+    /* The four by two pixels turned a quarter, at their own size; and as a child of a flat colour's layer, twice the size and cut by its crop. */
+    set_position(t, over, 1, 0);
+    set_turn(t, over, 4);
+    gl1_check(r, scg_same(apply, t, set_visible, under) == 0 && g_scg.picture[2] == 0xFF0000FFu && g_scg.picture[24 + 2] == 0xC35A00FFu, "a buffer turned a quarter is not");
+    set_turn(t, over, 3);
+    gl1_check(r, scg_same(apply, t, set_visible, under) == 0 && g_scg.picture[8 + 4] == 0xFF0000FFu, "a buffer turned over is not");
+    set_turn(t, over, 0);
+    {
+        const rect_t part = { 0, 0, 3, 1 };
+        void *box = sc_create(root, "box"), *in_box = sc_create(box, "in the box");
+        set_position(t, over, 100, 100);
+        set_position(t, box, 1, 1);
+        set_scale(t, box, mg_gfb(2.0f), mg_gfb(2.0f));
+        set_crop(t, box, &part);
+        set_colour(t, box, mg_gfb(1.0f), mg_gfb(0.0f), mg_gfb(1.0f), mg_gfb(0.5f), 0);
+        set_z(t, box, 5);
+        set_buffer(t, in_box, drawn, -1);
+        set_position(t, in_box, 2, 0);
+        wrong = scg_same(apply, t, set_visible, under);
+        gl1_check(r, wrong == 0 && g_scg.picture[8 + 5] == 0x0000FFFFu && g_scg.picture[16 + 6] == 0x0000FFFFu && g_scg.picture[8 + 7] != 0x0000FFFFu,
+                  "a layer in its parent's place, scale and bounds is not there, or not within them");
+        sc_release(in_box);
+        sc_release(box);
+    }
     tdelete(t);
     sc_release(over);
     sc_release(mid);
@@ -4744,6 +4835,7 @@ static void gl1_reader_pictures(gl1_run *r, void *d, void *scenes_ctx, void *sce
             l.buffer = buffer;
             l.src[2] = l.dst[2] = 8;
             l.src[3] = l.dst[3] = 4;
+            l.alpha = 1.0f;
             gl1_check(r, mg_egl_ahb_compose(&g_scg.target, 8, 4, &l, 1, scg_hand, &g_scg), "the picture was not composed as a window's layer");
             for (y = wrong = 0; y < 32; y++) {
                 const u32 p = other_pixel(o.seed, y % 8, y / 8);

@@ -7347,6 +7347,152 @@ static void sc_told(void *ctx, void *stats, bool complete)
 static void sc_committed(void *ctx, void *stats) { sc_told(ctx, stats, false); }
 static void sc_completed(void *ctx, void *stats) { sc_told(ctx, stats, true); }
 
+/*
+ * Layers over one another by their alpha (ndk/mg_ndk.c), copied in memory: Chrome's way of showing a page's video
+ * (viz::OverlayStrategyUnderlay) -- the video a layer under the page's, and the page, not opaque, with a transparent hole
+ * over it: to 0.1.0.1003 the hole was drawn as it is, black, and hid the video. Then the page said to be opaque, half of it
+ * showing, a flat colour within a crop, a buffer turned and flipped, and a layer in its parent's place, scale and bounds.
+ */
+static void test_surface_control_alpha(void)
+{
+    typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
+    typedef struct { i32 left, top, right, bottom; } rect_t;
+    typedef int (*alloc_fn)(const desc_t *, void **);
+    typedef int (*lock_fn)(void *, u64, int, const void *, void **);
+    typedef int (*unlock_fn)(void *, int *);
+    typedef void *(*create_fn)(void *, const char *);
+    typedef void *(*tcreate_fn)(void);
+    typedef void (*t1_fn)(void *);
+    typedef void (*buffer_fn)(void *, void *, void *, int);
+    typedef void (*geometry_fn)(void *, void *, const rect_t *, const rect_t *, i32);
+    typedef void (*pos_fn)(void *, void *, i32, i32);
+    typedef void (*int_fn)(void *, void *, i32);
+    typedef void (*float_fn)(void *, void *, gfloat);
+    typedef void (*float2_fn)(void *, void *, gfloat, gfloat);
+    typedef void (*colour_fn)(void *, void *, gfloat, gfloat, gfloat, gfloat, i32);
+    typedef void (*rect_fn)(void *, void *, const rect_t *);
+    alloc_fn allocate = (alloc_fn)mg_bionic_find("AHardwareBuffer_allocate");
+    t1_fn release = (t1_fn)mg_bionic_find("AHardwareBuffer_release");
+    lock_fn lock = (lock_fn)mg_bionic_find("AHardwareBuffer_lock");
+    unlock_fn unlock = (unlock_fn)mg_bionic_find("AHardwareBuffer_unlock");
+    create_fn from_window = (create_fn)mg_bionic_find("ASurfaceControl_createFromWindow"), create = (create_fn)mg_bionic_find("ASurfaceControl_create");
+    t1_fn sc_release = (t1_fn)mg_bionic_find("ASurfaceControl_release");
+    tcreate_fn tcreate = (tcreate_fn)mg_bionic_find("ASurfaceTransaction_create");
+    t1_fn apply = (t1_fn)mg_bionic_find("ASurfaceTransaction_apply"), tdelete = (t1_fn)mg_bionic_find("ASurfaceTransaction_delete");
+    buffer_fn set_buffer = (buffer_fn)mg_bionic_find("ASurfaceTransaction_setBuffer");
+    geometry_fn set_geometry = (geometry_fn)mg_bionic_find("ASurfaceTransaction_setGeometry");
+    pos_fn set_position = (pos_fn)mg_bionic_find("ASurfaceTransaction_setPosition");
+    int_fn set_z = (int_fn)mg_bionic_find("ASurfaceTransaction_setZOrder"), set_visible = (int_fn)mg_bionic_find("ASurfaceTransaction_setVisibility");
+    int_fn set_transparency = (int_fn)mg_bionic_find("ASurfaceTransaction_setBufferTransparency"), set_turn = (int_fn)mg_bionic_find("ASurfaceTransaction_setBufferTransform");
+    float_fn set_alpha = (float_fn)mg_bionic_find("ASurfaceTransaction_setBufferAlpha");
+    float2_fn set_scale = (float2_fn)mg_bionic_find("ASurfaceTransaction_setScale");
+    colour_fn set_colour = (colour_fn)mg_bionic_find("ASurfaceTransaction_setColor");
+    rect_fn set_crop = (rect_fn)mg_bionic_find("ASurfaceTransaction_setCrop");
+    const desc_t page_is = { 8, 4, 1, 1, 0x33, 0, 0, 0 }, small_is = { 4, 2, 1, 1, 0x33, 0, 0, 0 };
+    const rect_t whole = { 0, 0, 8, 4 }, all_of_it = { 0, 0, 4, 2 }, hole = { 2, 1, 6, 3 }, corner = { 0, 0, 2, 2 }, half_of_it = { 0, 0, 2, 1 };
+    void *page = NULL, *video = NULL, *root, *over, *under, *box, *in_box, *t;
+    mg_nwindow *w;
+    u32 *px;
+    int i, x, y;
+    say("surface control: a page with a hole over its video; a layer's alpha, colour, crop and turn, and its parent's place");
+    CHECK(allocate && release && lock && unlock && from_window && create && sc_release && tcreate && apply && tdelete && set_buffer && set_geometry && set_position &&
+          set_z && set_visible && set_transparency && set_turn && set_alpha && set_scale && set_colour && set_crop);
+    if (!allocate || !release || !lock || !unlock || !from_window || !create || !sc_release || !tcreate || !apply || !tdelete || !set_buffer || !set_geometry ||
+        !set_position || !set_z || !set_visible || !set_transparency || !set_turn || !set_alpha || !set_scale || !set_colour || !set_crop)
+        return;
+    CHECK(allocate(&page_is, &page) == 0 && allocate(&small_is, &video) == 0);
+    if (!page || !video) return;
+    /* (R, G, B, A in memory.) White, a hole of four by two in it, and one pixel of a red half there, its colour premultiplied. */
+    CHECK(lock(page, 0x30, -1, NULL, (void **)&px) == 0);
+    for (y = 0; y < 4; y++)
+        for (x = 0; x < 8; x++) px[y * 8 + x] = x >= 2 && x < 6 && y >= 1 && y < 3 ? 0 : 0xFFFFFFFFu;
+    px[1 * 8 + 3] = 0x80000080u;
+    unlock(page, NULL);
+    CHECK(lock(video, 0x30, -1, NULL, (void **)&px) == 0);
+    for (i = 0; i < 8; i++) px[i] = 0xFF00FF00u - ((u32)i << 8);        /* green, each a little less than the one before */
+    unlock(video, NULL);
+    w = mg_nwindow_create(8, 4);
+    w->ops = &k_sc_window;
+    memset(g_sc_pixels, 0x55, sizeof(g_sc_pixels));
+    root = from_window(w, "root");
+    over = create(root, "page");
+    under = create(root, "video");
+    t = tcreate();
+    set_buffer(t, over, page, -1);
+    set_geometry(t, over, &whole, &whole, 0);
+    set_buffer(t, under, video, -1);
+    set_geometry(t, under, &all_of_it, &hole, 0);
+    set_transparency(t, under, 2);
+    set_z(t, under, -1);
+    apply(t);
+    CHECK(g_sc_pixels[1 * 8 + 2] == 0xFF00FF00u && g_sc_pixels[2 * 8 + 5] == 0xFF00F800u && g_sc_pixels[1 * 8 + 1] == 0xFFFFFFFFu && g_sc_pixels[3 * 8 + 3] == 0xFFFFFFFFu);
+    /* Half red over (0, 0xFE, 0): half of each. */
+    CHECK((g_sc_pixels[1 * 8 + 3] & 0xFF) == 0x80 && g_sc_pixels[1 * 8 + 3] >> 24 == 0xFF && (g_sc_pixels[1 * 8 + 3] >> 8 & 0xFF) >= 0x7D && (g_sc_pixels[1 * 8 + 3] >> 8 & 0xFF) <= 0x80);
+    /* The page opaque, as the app says: its hole is what it holds, black, and hides the video. */
+    set_transparency(t, over, 2);
+    apply(t);
+    CHECK(g_sc_pixels[1 * 8 + 2] == 0xFF000000u && g_sc_pixels[1 * 8 + 3] == 0xFF000080u && g_sc_pixels[0] == 0xFFFFFFFFu);
+    /* Half of the page: over nothing, and over the video. */
+    set_transparency(t, over, 1);
+    set_alpha(t, over, mg_gfb(0.5f));
+    apply(t);
+    CHECK((g_sc_pixels[0] & 0xFF) >= 0x7F && (g_sc_pixels[0] & 0xFF) <= 0x80 && g_sc_pixels[0] >> 24 >= 0x7F && g_sc_pixels[0] >> 24 <= 0x80 && g_sc_pixels[1 * 8 + 2] == 0xFF00FF00u);
+    set_alpha(t, over, mg_gfb(0.0f));
+    apply(t);
+    CHECK(g_sc_pixels[0] == 0 && g_sc_pixels[1 * 8 + 2] == 0xFF00FF00u);
+    set_alpha(t, over, mg_gfb(1.0f));
+    set_visible(t, over, 0);
+    set_visible(t, under, 0);
+    /* A flat colour in a layer without a buffer, as big as its crop, where its position puts it: half of a blue one. */
+    box = create(root, "box");
+    set_position(t, box, 6, 2);
+    set_crop(t, box, &corner);
+    set_colour(t, box, mg_gfb(0.0f), mg_gfb(0.0f), mg_gfb(1.0f), mg_gfb(1.0f), 0);
+    apply(t);
+    CHECK(g_sc_pixels[2 * 8 + 6] == 0xFFFF0000u && g_sc_pixels[3 * 8 + 7] == 0xFFFF0000u && g_sc_pixels[2 * 8 + 5] == 0 && g_sc_pixels[1 * 8 + 6] == 0);
+    /* A layer in it: at (1, 0) of it, twice as small in its scale, cut by its crop, over its colour. Then the box half there, and hidden. */
+    in_box = create(box, "in the box");
+    set_buffer(t, in_box, video, -1);
+    set_position(t, in_box, 1, 0);
+    apply(t);
+    CHECK(g_sc_pixels[2 * 8 + 6] == 0xFFFF0000u && g_sc_pixels[2 * 8 + 7] == 0xFF00FF00u && g_sc_pixels[3 * 8 + 7] == 0xFF00FB00u);
+    set_position(t, box, 0, 0);
+    set_scale(t, box, mg_gfb(2.0f), mg_gfb(2.0f));
+    apply(t);
+    CHECK(g_sc_pixels[0] == 0xFFFF0000u && g_sc_pixels[2] == 0xFF00FF00u && g_sc_pixels[3] == 0xFF00FF00u && g_sc_pixels[4] == 0 && g_sc_pixels[3 * 8 + 3] == 0xFF00FB00u);
+    set_alpha(t, box, mg_gfb(0.5f));
+    apply(t);
+    CHECK(g_sc_pixels[0] >> 24 >= 0x7F && g_sc_pixels[0] >> 24 <= 0x80 && (g_sc_pixels[2] >> 8 & 0xFF) >= 0x7E && (g_sc_pixels[2] >> 8 & 0xFF) <= 0x80);
+    set_visible(t, box, 0);
+    apply(t);
+    CHECK(g_sc_pixels[0] == 0 && g_sc_pixels[2] == 0);
+    /* Turned: a quarter clockwise its first row is the last column, from the top; flipped, the row runs the other way. */
+    set_visible(t, under, 1);
+    set_position(t, under, 0, 0);
+    set_turn(t, under, 4);
+    apply(t);
+    CHECK(g_sc_pixels[1] == 0xFF00FF00u && g_sc_pixels[3 * 8 + 1] == 0xFF00FC00u && g_sc_pixels[0] == 0xFF00FB00u && g_sc_pixels[3 * 8] == 0xFF00F800u && g_sc_pixels[2] == 0);
+    set_turn(t, under, 1);
+    apply(t);
+    CHECK(g_sc_pixels[3] == 0xFF00FF00u && g_sc_pixels[0] == 0xFF00FC00u && g_sc_pixels[1 * 8] == 0xFF00F800u && g_sc_pixels[4] == 0);
+    set_turn(t, under, 7);
+    apply(t);
+    CHECK(g_sc_pixels[3 * 8] == 0xFF00FF00u && g_sc_pixels[0] == 0xFF00FC00u && g_sc_pixels[1] == 0xFF00F800u);
+    /* A part of it, by its geometry: the first two pixels of its first row over the whole window. */
+    set_geometry(t, under, &half_of_it, &whole, 0);
+    apply(t);
+    CHECK(g_sc_pixels[0] == 0xFF00FF00u && g_sc_pixels[7] == 0xFF00FE00u && g_sc_pixels[3 * 8 + 3] == 0xFF00FF00u && g_sc_pixels[3 * 8 + 4] == 0xFF00FE00u);
+    tdelete(t);
+    sc_release(in_box);
+    sc_release(box);
+    sc_release(under);
+    sc_release(over);
+    sc_release(root);
+    mg_nwindow_release(w);
+    release(page);
+    release(video);
+}
+
 static void test_surface_control(void)
 {
     typedef struct { u32 width, height, layers, format; u64 usage; u32 stride, rfu0; u64 rfu1; } desc_t;
@@ -7668,6 +7814,7 @@ static void test_libc_gaps(const char *scratch)
             "ASurfaceTransactionStats_getPresentFenceFd", "ASurfaceTransactionStats_getLatchTime",
             "ASurfaceTransactionStats_getASurfaceControls", "ASurfaceTransactionStats_releaseASurfaceControls",
             "ASurfaceTransactionStats_getPreviousReleaseFenceFd", "ASurfaceTransaction_setEnableBackPressure",
+            "ASurfaceTransaction_setBufferAlpha", "ASurfaceTransaction_setBufferTransform", "ASurfaceTransaction_setColor",
         };
         size_t i;
         for (i = 0; i < MG_COUNT(names); i++) {
@@ -7681,6 +7828,7 @@ static void test_libc_gaps(const char *scratch)
         }
     }
     test_surface_control();
+    test_surface_control_alpha();
 
     say("getgrgid, getgrnam and initgroups: the app's one group, none other (Jetpack Joyride's libmortargame.so imports them)");
     {
