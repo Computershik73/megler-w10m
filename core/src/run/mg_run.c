@@ -12,6 +12,7 @@
 
 #include "../adb/mg_adbd.h"
 #include "../apk/mg_apk.h"
+#include "../apk/mg_bundle.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../drivers/mg_driver.h"
@@ -1168,6 +1169,81 @@ static void files_begin(const megler_run_config *config)
     if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
 }
 
+/*
+ * What the app's APKs say of it (mg_apk_read_app: their manifests, and for its label and icon all their resources), kept for the next start with the same files and the same
+ * core: 40 ms of Play Store's start on a BlackBerry Leap, an app in seven APKs. In the data folder (app-read.bin): a head -- what it was made of, by the files' paths, sizes
+ * and times, the core and the flags the reading asks for -- and the structure as it is. The flag no-app-read-kept: read anew each time.
+ */
+typedef struct app_read_head {
+    char magic[8];
+    u64 of;
+} app_read_head;
+
+static u64 mixed(u64 h, const void *p, size_t n)
+{
+    const u8 *b = (const u8 *)p;
+    while (n--) h = (h ^ *b++) * 1099511628211ull;
+    return h;
+}
+
+static bool app_read_of(const megler_run_config *config, u64 *of)
+{
+    static const char when[] = __DATE__ " " __TIME__;
+    const u32 size = (u32)sizeof(mg_apk_info), flags = (mg_flag("java-driver") ? 1u : 0) | (mg_flag("unity-driver") ? 2u : 0);
+    char *record = config->splits_dir ? mg_sprintf("%s/%s", config->splits_dir, MG_BUNDLE_RECORD) : NULL;
+    u64 h = mg_core_image_identity(mixed(14695981039346656037ull, when, sizeof(when)));
+    bool ok = true;
+    int i;
+    h = mixed(mixed(h, &size, sizeof(size)), &flags, sizeof(flags));
+    for (i = -2; i < g_nsplits; i++) {
+        const char *path = i == -2 ? config->apk_path : i == -1 ? record : g_splits[i];
+        mg_stat st;
+        if (!path) continue;
+        if (!mg_path_stat(path, &st, NULL)) {
+            if (i != -1) ok = false;       /* (an app installed as it is has no bundle's record) */
+            continue;
+        }
+        h = mixed(h, path, strlen(path) + 1);
+        h = mixed(mixed(h, &st.size, sizeof(st.size)), &st.mtime_ns, sizeof(st.mtime_ns));
+    }
+    free(record);
+    *of = h;
+    return ok;
+}
+
+static bool app_read(const megler_run_config *config, mg_apk_info *info)
+{
+    app_read_head head;
+    char *path = NULL;
+    u64 of = 0;
+    bool ok;
+    if (!mg_flag("no-app-read-kept") && app_read_of(config, &of)) {
+        size_t n = 0;
+        u8 *was;
+        path = mg_sprintf("%s/app-read.bin", megler_data_dir());
+        was = mg_file_read_all(path, &n);
+        if (was && n == sizeof(head) + sizeof(*info) && !memcmp(was, "MGAPP01", 8) && !memcmp(was + 8, &of, sizeof(of))) {
+            memcpy(info, was + sizeof(head), sizeof(*info));
+            free(was);
+            free(path);
+            return true;
+        }
+        free(was);
+    }
+    ok = mg_apk_read_app(config->apk_path, (const char *const *)g_splits, g_nsplits, config->splits_dir, info);
+    if (ok && path && info->runnable && !info->error[0]) {
+        u8 *now = (u8 *)mg_alloc(sizeof(head) + sizeof(*info));
+        memcpy(head.magic, "MGAPP01", 8);
+        head.of = of;
+        memcpy(now, &head, sizeof(head));
+        memcpy(now + sizeof(head), info, sizeof(*info));
+        mg_file_write_all(path, now, sizeof(head) + sizeof(*info));
+        free(now);
+    }
+    free(path);
+    return ok;
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -1188,7 +1264,7 @@ bool mg_run_start(const megler_run_config *config)
     files_begin(config);
     mg_apk_free_list(g_splits, g_nsplits);
     gather_splits(config);
-    if (!mg_apk_read_app(config->apk_path, (const char *const *)g_splits, g_nsplits, config->splits_dir, &info)) {
+    if (!app_read(config, &info)) {
         mg_run_set_error("%s", info.error[0] ? info.error : "the APK cannot be read");
         return false;
     }
@@ -1251,16 +1327,20 @@ bool mg_run_start(const megler_run_config *config)
      */
     g_config.split_apks = (const char *const *)g_splits;
     g_config.split_count = 0;
-    for (i = 0; i < g_nsplits; i++) {
-        mg_apk_info *part = (mg_apk_info *)mg_alloc(sizeof(*part));
-        if (g_config.split_count >= MG_APK_MAX_SPLITS) {
-            /* (said: an app that misses a feature module it has asks the Play Store for it at every start, issue #76) */
-            mg_warn("run: the app has more than %d splits, as many as it is run with: %s is left out", MG_APK_MAX_SPLITS, g_splits[i]);
-            free(g_splits[i]);
-        } else if (mg_apk_read_info(g_splits[i], part) && !strcmp(part->package, info.package) && part->split[0])
-            g_splits[g_config.split_count++] = g_splits[i];
-        else free(g_splits[i]);
-        free(part);
+    {
+        int taken = 0;
+        for (i = 0; i < g_nsplits; i++) {
+            char *split = g_splits[i];
+            if (taken < info.nsplits && info.split_given[taken] == i) {
+                taken++;
+                g_splits[g_config.split_count++] = split;
+            } else {
+                /* (said: an app that misses a feature module it has asks the Play Store for it at every start, issue #76) */
+                if (info.nsplits == MG_APK_MAX_SPLITS && taken == info.nsplits)
+                    mg_warn("run: the app has more than %d splits, as many as it is run with: %s is left out", MG_APK_MAX_SPLITS, split);
+                free(split);
+            }
+        }
     }
     g_nsplits = g_config.split_count;
 

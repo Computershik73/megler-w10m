@@ -1393,6 +1393,7 @@ bool mg_apk_read_app(const char *apk_path, const char *const *splits, int nsplit
         }
         info->declares_gamepad |= part->declares_gamepad;
         info->split_feature[info->nsplits] = part->feature_split;
+        info->split_given[info->nsplits] = k;
         mg_strlcpy(info->splits[info->nsplits++], part->split, sizeof(info->splits[0]));
         /*
          * A feature split declares components of its own, which Android's package parser adds to the app's: Chrome 158
