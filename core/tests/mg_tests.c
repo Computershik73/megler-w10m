@@ -13233,7 +13233,16 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
     /* mmap(MAP_FIXED) over the library's own image, anonymous and from a file (bionic/mg_libc_mem.c, over_image: issue #35). */
     CHECK_INT(FN(lib, int (*)(const char *), "t_mmap_over_image")(buf), 2);
     /* And over two of the app's mappings side by side, one range to Linux, as mprotect takes them. */
-    CHECK_INT(FN(lib, int (*)(const char *), "t_mmap_over_two")(buf), 7);
+    {
+        const int two = FN(lib, int (*)(const char *), "t_mmap_over_two")(buf);
+        /* (0: none of the 32 it maps lay side by side -- QNX puts each at an address drawn by lot.) */
+#if defined(__QNXNTO__)
+        if (!two) say("  (no two mappings side by side this time: mmap over two of them not tried)");
+        CHECK(two == 7 || two == 0);
+#else
+        CHECK_INT(two, 7);
+#endif
+    }
     CHECK_INT(FN(lib, int (*)(void), "t_proc")(), 1);
 #if MG_ARCH_ARM32
     /* AT_HWCAP says SDIV (idiva, idivt) and VFPv4 where the processor has SDIV, and neither where it has not -- a Surface
