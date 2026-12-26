@@ -925,6 +925,38 @@ Parcelable since 0.1.0.968: two branches that give one or the other meet in a Pa
 is not noted was not needed for the verdict. Per-stage times are in the log, "dex2oat's stages, in seconds: ...", under qemu and
 on the phone. A change that makes the verifier note other things must be asked itself with an altered framework.
 
+**What was left to each start to verify (2026-12-26, branches next-1226).** The flag `cpu-profile` on the HP Elite x3 (0.1.0.996): of the
+processor time of Via's start the class verifier had 16%, of Settings' 8% and ART's DEX file verifier 10%; of Telegram's first ten seconds,
+Google Play services' beside it in the process, the interpreter had 10% and the JIT's compiler 4%. Compiled apps should have none of the first
+two.
+
+* *The framework, each half without the other.* Megler's framework is two DEX files since it outgrew one (`tools/build-framework.sh`), and
+  `tools/android9-art-image.sh` compiled each by itself. A class that names what the compiler was not given is not verified there but on
+  the phone, as the app runs (state 9 in the OAT file): 1551 of the 7600 were left so, View,
+  Context, Activity, Resources, Handler and Drawable among them, and 359 of the second file could not be looked at, for their superclass is
+  in the first (TextView, FrameLayout). (An app's own classes that extend them were not: its compile has both files in sight, and
+  verifies again what it needs of them. Google Play services' in 997 say so.) The calls and fields across the two files went by
+  name each time. dex2oat gets the other files in the class loader's context now; what
+  is kept in the odex is still "&", a context ART holds nothing to (`--stored-class-loader-context=&`: patch-art.py, `storedspecial`).
+  7636 classes verify and three do not, which name what Megler leaves out; `tools/android9-art/states.py` counts them at every
+  build and ends it where more than twenty are left. Under qemu, the same but for this: Files by Google's first frame after 3.80 s in
+  place of 4.25, Telegram's 5.38 for 5.73, their main threads 8 to 10% less busy.
+* *An app's code.* A method of a class that is not verified is compiled into no caller, so the framework's facts, by which an app's
+  code is taken from its last compile, say of each class whether it verified (`framework_facts.h`). (Each app is compiled whole
+  once after the next release in any case: the compiler is another since 994.)
+* *Google Play services by their own profile.* GmsCore's code for every app was quickened, 108 MB of DEX being too much to compile whole, and
+  for a DEX file that stays in its APK that is no more than verified: all of it ran in the interpreter, with a call into the runtime
+  for each field, and the JIT compiled what ran most at each start. Its APK has a profile, as apps' do (15021 methods of
+  950,000): compiled so with Megler's package (GmsCore.odex 3.5 MB before, 10.6 now), and on the phone for a GmsCore that has updated
+  itself, where the memory allows (`gms_one`). Under qemu an app with them takes 12% less of the processor in its second start's
+  first 20 s.
+* *Android 9's own framework*, 24 MB on the class path of the platform's own apps, has an odex each now with what the verifier found
+  (0.6 MB in all; `platform-framework*.dex`): Settings' first frame 1.52 s for 2.18.
+
+An idea left: the framework's classes made, not only verified, as Android's zygote has them -- an app image beside its odex --, for the class
+linker had 8% of Via's start. It would need both DEX files in one OAT file, and would cost each app the memory of the classes it never
+asks for, unless a profile names those most apps do.
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
