@@ -126,11 +126,13 @@ public abstract class Bytes implements Closeable {
         }
         @Override public void close() throws IOException { mIn.close(); if (mOwn != null) mOwn.close(); }
     }
-    public static Bytes of(final MediaDataSource s) {
+    public static Bytes of(final MediaDataSource s) { return of(s, true); }
+    /** `closes`: it is closed with these. */
+    public static Bytes of(final MediaDataSource s, final boolean closes) {
         return new Bytes() {
             @Override public long size() { try { return s.getSize(); } catch (IOException e) { return -1; } }
             @Override protected int readAt(long at, byte[] b, int off, int n) throws IOException { return s.readAt(at, b, off, n); }
-            @Override public void close() throws IOException { s.close(); }
+            @Override public void close() throws IOException { if (closes) s.close(); }
         };
     }
     public static Bytes of(byte[] all) {
@@ -175,35 +177,64 @@ public abstract class Bytes implements Closeable {
         private long mNext, mSize = -1;
         Web(URL url, Map<String, String> headers) throws IOException { mUrl = url; mHeaders = headers; open(0); }
         private void open(long at) throws IOException {
-            close();
-            final HttpURLConnection c = (HttpURLConnection) mUrl.openConnection();
-            if (mHeaders != null) for (Map.Entry<String, String> h : mHeaders.entrySet()) c.setRequestProperty(h.getKey(), h.getValue());
-            c.setRequestProperty("Range", "bytes=" + at + "-");
-            c.setRequestProperty("Accept-Encoding", "identity");
-            c.setConnectTimeout(15000);
-            c.setReadTimeout(30000);
-            final int code = c.getResponseCode();
+            shut();
+            URL url = mUrl;
+            HttpURLConnection c;
+            int code;
+            /* (Sent elsewhere, from http to https too, which HttpURLConnection leaves to its app: a radio station's or a podcast's address often is.) */
+            for (int hops = 0;; hops++) {
+                c = (HttpURLConnection) url.openConnection();
+                if (mHeaders != null) for (Map.Entry<String, String> h : mHeaders.entrySet()) c.setRequestProperty(h.getKey(), h.getValue());
+                c.setRequestProperty("Range", "bytes=" + at + "-");
+                c.setRequestProperty("Accept-Encoding", "identity");
+                c.setConnectTimeout(15000);
+                c.setReadTimeout(30000);
+                code = c.getResponseCode();
+                final String to = code == 301 || code == 302 || code == 303 || code == 307 || code == 308 ? c.getHeaderField("Location") : null;
+                if (to == null || hops == 10) break;
+                c.disconnect();
+                url = new URL(url, to);
+                if (!url.getProtocol().equals("http") && !url.getProtocol().equals("https")) throw new IOException("the address sends to " + url.getProtocol());
+            }
             if (code != 200 && code != 206) { c.disconnect(); throw new IOException("the address answers " + code); }
-            mOpen = c;
+            synchronized (this) {
+                if (mClosed) { c.disconnect(); throw new IOException("closed"); }
+                mOpen = c;
+            }
             mIn = c.getInputStream();
-            mNext = code == 206 ? at : 0;
             final long left = c.getContentLengthLong();
+            /* (A stream without an end goes on from now, wherever it was: it has no places to go back to.) */
+            mNext = code == 206 ? at : left < 0 && mSize < 0 ? at : 0;
             if (left >= 0) mSize = mNext + left;
         }
         @Override public long size() { return mSize; }
         @Override protected int readAt(long at, byte[] b, int off, int n) throws IOException {
             if (mSize >= 0 && at >= mSize) return -1;
-            /* (What is a little further on is read past.) */
-            if (mIn == null || at < mNext || at - mNext > 256 << 10) open(at);
-            while (mNext < at) { final long k = mIn.skip(at - mNext); if (k > 0) mNext += k; else if (mIn.read() < 0) return -1; else mNext++; }
-            final int k = mIn.read(b, off, n);
-            if (k > 0) mNext += k;
-            return k;
+            for (int tries = 0;; tries++) {
+                try {
+                    /* (What is a little further on is read past.) */
+                    if (mIn == null || at < mNext || at - mNext > 256 << 10) open(at);
+                    while (mNext < at) { final long k = mIn.skip(at - mNext); if (k > 0) mNext += k; else if (mIn.read() < 0) return -1; else mNext++; }
+                    final int k = mIn.read(b, off, n);
+                    if (k > 0) { mNext += k; return k; }
+                    /* (An end before the one it said, as when the network was changed, is none.) */
+                    if (k == 0 || mSize < 0 || mNext >= mSize) return k;
+                    throw new EOFException("the address broke off at " + mNext + " of " + mSize);
+                } catch (IOException e) {
+                    /* Asked again from there on, a while later each time: a phone loses its network for a moment often enough. */
+                    if (mClosed || tries == 5 || mNext == 0 && mSize < 0) throw e;
+                    shut();
+                    try { Thread.sleep(200L << tries); } catch (InterruptedException x) { throw e; }
+                }
+            }
         }
-        @Override public void close() {
-            if (mOpen != null) mOpen.disconnect();
-            mOpen = null;
-            mIn = null;
+        private volatile boolean mClosed;
+        private void shut() {
+            final HttpURLConnection c;
+            synchronized (this) { c = mOpen; mOpen = null; mIn = null; }
+            if (c != null) c.disconnect();
         }
+        /** (On any thread: a read under way on another ends with an error.) */
+        @Override public void close() { mClosed = true; shut(); }
     }
 }

@@ -26,6 +26,21 @@ final class Frames extends Container {
         throw new IOException("a file of no kind that is known");
     }
 
+    /**
+     * Where a file over the network is read on for a time that is far from what is known of it: as far into it as the time is into its length, at the
+     * next place from which four frames follow each other. Read on to there, a recording of an hour would be fetched whole for its last minutes.
+     */
+    private static long near(Bytes in, long start, long all, long timeUs, long durationUs, boolean aac) throws IOException {
+        final long from = start + (long) ((double) (all - start) * timeUs / durationUs);
+        for (long at = from; at < Math.min(all - 8, from + 65536); at++) {
+            long p = at;
+            int n = 0;
+            while (n < 4) { final int size = aac ? adts(in, p, all) : mpeg(in, p, all, null); if (size <= 0) break; p += size; n++; if (p >= all - 8) { n = 4; break; } }
+            if (n == 4) return at;
+        }
+        return -1;
+    }
+
     // ---- MP3
     private static final int[] RATES1 = { 0, 32, 40, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320 }, RATES2 = { 0, 8, 16, 24, 32, 40, 48, 56, 64, 80, 96, 112, 128, 144, 160 },
         RATES1_2 = { 0, 32, 48, 56, 64, 80, 96, 112, 128, 160, 192, 224, 256, 320, 384 }, RATES1_1 = { 0, 32, 64, 96, 128, 160, 192, 224, 256, 288, 320, 352, 384, 416, 448 }, RATES2_1 = { 0, 32, 48, 56, 64, 80, 96, 112, 128, 144, 160, 176, 192, 224, 256 };
@@ -45,9 +60,18 @@ final class Frames extends Container {
         private final Bytes mIn;
         private final long mAll;
         private final int[] mHow = new int[4];
-        private long mNext;
+        private long mNext, mStart;
+        @Override public void seek(long timeUs, int mode) throws IOException {
+            final long length = format.getLong(MediaFormat.KEY_DURATION, -1);
+            if (mIn.far() && !endless && length > 0 && (timeUs > lastUs() + 5000000 || timeUs < firstUs())) {
+                final long at = timeUs <= 0 ? mStart : near(mIn, mStart, mAll, Math.min(timeUs, length), length, false);
+                if (at >= 0) { mNext = at; from(at == mStart ? 0 : timeUs * mHow[0] / 1000000 / mHow[2]); }
+            }
+            super.seek(timeUs, mode);
+        }
         Mpeg(Bytes in, long at, long all) throws IOException {
             mIn = in;
+            endless = in.size() < 0;
             mAll = all;
             final int first = mpeg(in, at, all, mHow);
             format.setString(MediaFormat.KEY_MIME, "audio/mpeg");
@@ -69,7 +93,7 @@ final class Frames extends Container {
                 if ((has & 8) != 0) p += 4;
                 if (p + 24 < all && in.is(p, "L")) { final int v = in.u24(p + 21); if (v >> 12 > 0) { format.setInteger("encoder-delay", v >> 12); format.setInteger("encoder-padding", v & 0xFFF); } }
             } else if (in.is(at + 36, "VBRI")) { silent = true; bytes = in.u32(at + 46); frames = in.u32(at + 50); }
-            mNext = silent ? at + first : at;
+            mNext = mStart = silent ? at + first : at;
             if (frames > 0) {
                 final long us = Mp4.us(frames * mHow[2], mHow[0]);
                 format.setLong(MediaFormat.KEY_DURATION, us);
@@ -84,7 +108,7 @@ final class Frames extends Container {
                 final int size = mpeg(mIn, mNext, mAll, null);
                 if (size <= 0) continue;
                 if (mNext + size > mAll) return false;
-                add(mNext, size, Mp4.us((long) count * mHow[2], mHow[0]), true);
+                add(mNext, size, Mp4.us(number() * mHow[2], mHow[0]), true);
                 mNext += size;
                 return true;
             }
@@ -102,11 +126,20 @@ final class Frames extends Container {
         private final Bytes mIn;
         private final long mAll;
         private final int mRate;
-        private long mNext;
+        private long mNext, mStart;
+        @Override public void seek(long timeUs, int mode) throws IOException {
+            final long length = format.getLong(MediaFormat.KEY_DURATION, -1);
+            if (mIn.far() && !endless && length > 0 && (timeUs > lastUs() + 5000000 || timeUs < firstUs())) {
+                final long at = timeUs <= 0 ? mStart : near(mIn, mStart, mAll, Math.min(timeUs, length), length, true);
+                if (at >= 0) { mNext = at; from(at == mStart ? 0 : timeUs * mRate / 1000000 / 1024); }
+            }
+            super.seek(timeUs, mode);
+        }
         Adts(Bytes in, long at, long all) throws IOException {
             mIn = in;
+            endless = in.size() < 0;
             mAll = all;
-            mNext = at;
+            mNext = mStart = at;
             final int b = in.u8(at + 2), channels = (b & 1) << 2 | in.u8(at + 3) >> 6;
             mRate = Units.rate(b >> 2 & 15);
             format.setString(MediaFormat.KEY_MIME, "audio/mp4a-latm");
@@ -115,18 +148,19 @@ final class Frames extends Container {
             csd(0, Units.aac((b >> 6) + 1, b >> 2 & 15, channels));
             format.setInteger(MediaFormat.KEY_AAC_PROFILE, (b >> 6) + 1);
             format.setInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 8192);
-            /* (Its length: every frame is counted, as Android does, in a file that is not large; else by the first thousand.) */
+            /* (Its length: every frame is counted, as Android does, in a file that is not large; else by the first thousands, or, over the network, some.) */
+            final int most = in.size() < 0 ? 0 : in.far() ? 128 : 4096;
             long p = at;
             int n = 0;
-            while (p < all && n < 4096) { final int size = adts(in, p, all); if (size <= 0) break; p += size; n++; }
+            while (p < all && n < most) { final int size = adts(in, p, all); if (size <= 0) break; p += size; n++; }
             final long us = Mp4.us(n * 1024L, mRate);
-            if (n > 0 && in.size() > 0) format.setLong(MediaFormat.KEY_DURATION, n < 4096 ? us : (long) ((double) us * (all - at) / (p - at)));
+            if (n > 0 && in.size() > 0) format.setLong(MediaFormat.KEY_DURATION, n < most ? us : (long) ((double) us * (all - at) / (p - at)));
         }
         @Override protected boolean more() throws IOException {
             final int size = adts(mIn, mNext, mAll);
             if (size <= 0 || mNext + size > mAll) return false;
             final int head = (mIn.u8(mNext + 1) & 1) != 0 ? 7 : 9;
-            add(mNext + head, size - head, Mp4.us(count * 1024L, mRate), true);
+            add(mNext + head, size - head, Mp4.us(number() * 1024L, mRate), true);
             mNext += size;
             return true;
         }

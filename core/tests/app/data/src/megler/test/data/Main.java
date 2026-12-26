@@ -9485,6 +9485,20 @@ public class Main extends Activity {
             return ("64x32 turned 90; as it says: 12 view=gWgg matrix=gWgg copied=0,gWgg; 0: 12 view=Wggg matrix=Wggg copied=0,Wggg; 180: 12 view=gggW matrix=gggW copied=0,gggW"
                     + "; 270: 12 view=ggWg matrix=ggWg copied=0,ggWg").equals(detail);
         });
+        step("player-film", () -> {
+            detail = PlayerSteps.film(this);
+            return ("64x48 2000 tracks=12; sought=true picture=2 at=1000 before: true,2 at=1000; played=in time pictures=seen last=3 at=2000 plays=false; again=on its way stands=true"
+                    + "; twice as fast=in time; round=true,true,ended 2; without a surface plays=true; told=1,1").equals(detail);
+        });
+        step("player-large", () -> {
+            detail = PlayerSteps.large(this);
+            return "prepared=at once shown=true length=2000".equals(detail);
+        });
+        step("player-stream", () -> {
+            detail = PlayerSteps.stream(this);
+            return ("film: prepared=true 64x48 2000 ended=true last=3 read=100 asked=anew where it broke off"
+                    + "; radio: prepared=true length=-1 0x0 plays=true,true sought=true goes on=true").equals(detail);
+        });
         step("codec-gl", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");
             GlTexture g = new GlTexture();

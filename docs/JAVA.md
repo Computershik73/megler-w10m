@@ -12548,17 +12548,14 @@ network security configuration for it).
     `tone.mp3` and `tone.m4a`: half a second of 440 Hz each, as sound alone.
   A decoder gives 16-bit samples, at most two channels.
 - the shell's decoder gives a file's pictures as well (`decVideo`: the next one
-  into a bitmap, with its time; `decInfo` its width and height). `MediaPlayer`
-  (the overlay's, `core/framework-overlay/android/media/MediaPlayer.java`)
-  draws each on the Surface given by `setSurface` or `setDisplay`, fitted or
-  cropped (`setVideoScalingMode`), once its clock reaches the picture's time:
-  the track's position while there is sound, a monotonic clock after it or
-  without it. One worker decodes and writes, and stop, reset and release wait
-  for it; a generation number keeps an old worker or a cancelled
-  `prepareAsync` from reporting. A source is read whole into memory (256 MiB
-  at most), an HTTP one while preparing, with the headers given. `VideoView`
-  plays through it, and puts off `start` and `seekTo` until it is prepared.
-  (mayconus's work, docs/LUMIA-950XL.md.)
+  into a bitmap, with its time; `decInfo` its width and height), and
+  `MediaPlayer` (the overlay's, `core/framework-overlay/android/media/MediaPlayer.java`)
+  draws each on its Surface as its clock reaches the picture's time
+  (mayconus's work, docs/LUMIA-950XL.md). A film is played so only where
+  `megler.media`'s readers do not know its kind or have no decoder for a part of
+  it; it is read whole into memory then (256 MiB at most). All others are the next
+  section's. `VideoView` plays through `MediaPlayer`, and puts off `start` and
+  `seekTo` until it is prepared.
 
 The mixer gained per-channel volumes and a rate that can change
 (`mg_voice_set_gains`, `mg_voice_set_rate`) for these.
@@ -12582,6 +12579,52 @@ The data app's steps:
 - "media-player-ogg": the Ogg asset `tone.ogg` (440 Hz, half a second, made
   with ffmpeg's libvorbis), through its descriptor, plays to its end likewise;
 - "sound-pool": the same asset, loaded and then played.
+
+### MediaPlayer's films and streams
+
+A film, whatever comes from the network, and a recording of more than 8 MB
+are played by `megler.media.Player`, with what the framework has for apps that
+do it themselves: the readers behind `MediaExtractor` (`megler.media.Container`)
+and `MediaCodec`. The pictures are decoded and shown on the graphics processor
+where the phone's decoder is there, as ExoPlayer's are, each at its time.
+
+It was one reading of the whole source into the memory, up to 256 MB, before
+anything was played, and a decoder on the processor whose pictures were
+turned from NV12 to colours, copied into a bitmap, drawn into the surface's
+canvas and read back: on an HP Elite x3 some 5 of a film's 30 pictures a second
+reached the screen at 1440x2560. A film of a few hundred megabytes ended its app,
+a stream began when its last byte had come, and a radio station's, which has no
+last byte, never did.
+
+- One thread reads ("MediaPlayer_read"), a second and a half ahead of a file
+  and thirty of an address (8 MB of each track at most), the track that is behind or, of two
+  about as far, the one that is first in the file. The other plays ("MediaPlayer_play"):
+  it alone has the decoders and the mixer's track. What the app asks is
+  written down under a lock and taken by that thread, so `getCurrentPosition` on the main thread
+  waits neither for the network nor for a decode.
+- The clock is Windows' and is kept to the mixer's position, a sixteenth of what
+  they are apart each time: the mixer counts in steps of ten milliseconds and more, and
+  pictures timed by that come unevenly. A picture is handed to the codec 45 ms
+  ahead with its time; one that is 90 ms late is left out. A hole in the sound, or a
+  sound that begins later than the pictures, is heard as silence.
+- `seekTo(long, int)` has Android's four modes, `seekTo(int)` begins with the
+  picture to begin with before the place, and a film that stands shows the picture it was
+  sent to. The sound is read from a tenth of a second before and heard from the place on.
+- A surface that goes (an app in the background) takes the pictures' decoder with
+  it; the sound plays on, and the pictures come back with the next surface.
+- An address may send elsewhere, from http to https too, and one that breaks
+  off is asked again from there on. Where its reader is behind,
+  `MEDIA_INFO_BUFFERING_START` and `_END` are told, and `OnBufferingUpdateListener`
+  how much has been read. A stream without a length has the duration -1, no place to
+  be sought, and forgets what it has played. In an MP3 or AAC file on the network a far
+  place is looked for by its share of the length and not read up to.
+- A player its app has forgotten is released as it is collected, but not
+  while it plays.
+
+HLS and DASH are not read: `MediaPlayer` says it cannot (apps have ExoPlayer for them).
+The data app's "player-film", "player-large" and "player-stream" play a film so from
+its file, one with 300 MB behind it, one from an address that breaks off every
+5000 bytes, and a radio station.
 
 ### Decoders for MediaCodec
 

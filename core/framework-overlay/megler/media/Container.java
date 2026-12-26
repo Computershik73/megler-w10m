@@ -99,6 +99,27 @@ public abstract class Container implements Closeable {
         protected int[] size = new int[64];
         private boolean[] sync; // null: all
         protected int count, now, lengths;
+        /** A stream without an end: no one goes back in it, and what has been given out is forgotten, a few thousand at a time. */
+        protected boolean endless;
+        private long mForgotten;
+        /** How many there have been so far, those forgotten too. */
+        protected final long number() { return mForgotten + count; }
+        /** What was found is forgotten, and the next found is this one: the file is read on from elsewhere. */
+        protected final void from(long number) {
+            mForgotten = number;
+            count = now = 0;
+        }
+        /** The times of the first and the last that are known; -1 where none is. */
+        protected final long firstUs() { return count > 0 ? time[0] : -1; }
+        protected final long lastUs() { return count > 0 ? time[count - 1] : -1; }
+        private void forget() {
+            for (long[] a : new long[][] { at, time }) System.arraycopy(a, now, a, 0, count - now);
+            System.arraycopy(size, now, size, 0, count - now);
+            if (sync != null) System.arraycopy(sync, now, sync, 0, count - now);
+            mForgotten += now;
+            count -= now;
+            now = 0;
+        }
         protected final void add(long at, int size, long timeUs, boolean sync) {
             if (count == this.at.length) {
                 final int n = count + (count >> 1);
@@ -119,6 +140,7 @@ public abstract class Container implements Closeable {
         protected final boolean has(int i) throws IOException { while (i >= count) if (!more()) return false; return true; }
         protected final boolean begins(int i) { return sync == null || sync[i]; }
         @Override public Sample next() throws IOException {
+            if (endless && now >= 4096) forget();
             if (!has(now)) return null;
             final Sample s = new Sample();
             s.at = at[now];

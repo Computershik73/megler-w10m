@@ -46,7 +46,7 @@ final class Id3 {
     /** The one of the first kind, the file's last 128 bytes. */
     static void last(Bytes in, Tags to) throws IOException {
         final long at = in.size() - 128;
-        if (at < 0 || !in.is(at, "TAG")) return;
+        if (at < 0 || in.far() || !in.is(at, "TAG")) return;
         final byte[] b = in.take(at, 128);
         to.put(Tags.TITLE, plain(b, 3, 33));
         to.put(Tags.ARTIST, plain(b, 33, 63));
