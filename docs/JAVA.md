@@ -8467,6 +8467,19 @@ pictures decoded, none shown). In every browser and every app's WebView.
   log says "egl: a picture ... copied into a hardware buffer on the graphics
   processor", the codec how long the first copy took, and the reader as it
   closes how many of its pictures went so.
+- **Under its page.** Chrome 158 shows its page through surface control (Android
+  10's functions of the system's compositor, `ndk/mg_ndk.c`), and a video in it
+  as a layer of its own, under the page's (`viz::OverlayStrategyUnderlay`):
+  the page has a transparent hole over it. Layers are laid over one another by
+  their alpha, then, unless the app says that one is opaque
+  (`ASurfaceTransaction_setBufferTransparency`): drawn as they are, as they
+  were here to begin with, the page's hole was black and the video under it.
+  Each has its parent's place, scale, bounds and alpha as well, its crop, its
+  turn, and a flat colour if it is given one, both where the graphics
+  processor composes them (`mg_egl_ahb_compose`) and where they are copied in
+  memory. The first frame of more than one layer is said in the log, the
+  lowest first: "surface control: the first frame of ... of more than one
+  layer".
 - **As many images as are asked for.** Chromium makes a second EGL image of a
   buffer where the page takes the video's picture itself, on a canvas or as a
   texture of WebGL's. ANGLE makes no second one of a texture (`EGL_BAD_ACCESS`),
