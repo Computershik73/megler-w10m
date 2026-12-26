@@ -3757,10 +3757,15 @@ static void *oat_fixed(u8 *addr, size_t size, size_t len, int prot, int flags, i
     st.size = 0;
     view = host && mg_path_stat(host, &st, NULL) && !st.is_dir ? oat_extent(fd, st.size, &exec, &plain) : 0;
     if (view >= OAT_MIN && exec && !(s = mg_section_of_file(host, true))) {
-        /* (Not to be run from the file here: a view of what is only read.) */
+        /* (Not to be run from the file here: a view of what is only read. QNX runs no code out of an app's file.) */
         static volatile i32 said;
-        if (!mg_atomic_xchg(&said, 1))
+        if (!mg_atomic_xchg(&said, 1)) {
+#if defined(__QNX__)
+            mg_info("mmap: ART's code runs out of a copy in memory, its oat files' other parts are views (%s the first)", path);
+#else
             mg_warn("mmap: ART's oat file %s could not be opened to be run here: its views are read-only, its .text a copy", path);
+#endif
+        }
         view = MG_ALIGN_DOWN(plain, (size_t)MG_VIEW_GRANULE);
         exec = false;
     }
