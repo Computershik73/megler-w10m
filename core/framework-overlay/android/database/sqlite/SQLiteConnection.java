@@ -537,6 +537,7 @@ public final class SQLiteConnection implements CancellationSignal.OnCancelListen
                 execute("INSERT INTO android_metadata (locale) VALUES(?)",
                         new Object[] { newLocale }, null);
                 execute("REINDEX LOCALIZED", null, null);
+                if (oldLocale == null) meglerReindexOlder();
                 success = true;
             } finally {
                 execute(success ? "COMMIT" : "ROLLBACK", null, null);
@@ -547,6 +548,18 @@ public final class SQLiteConnection implements CancellationSignal.OnCancelListen
             throw new SQLiteException("Failed to change locale for db '" + mConfiguration.label
                     + "' to '" + newLocale + "'.", ex);
         }
+    }
+
+    /**
+     * Megler: a database without android_metadata is one of an app's own making, or of a version of Megler's before these classes were Android's, whose
+     * comparisons were simpler: UNICODE by bytes, and lower(), upper() and LIKE with the letters of ASCII alone. What is ordered by those is put in the order
+     * they give now: once, as Android does for LOCALIZED.
+     */
+    private void meglerReindexOlder() {
+        execute("REINDEX UNICODE", null, null);
+        final String names = executeForString("SELECT group_concat(printf('\"%w\"', name), char(1)) FROM sqlite_master WHERE type = 'index'"
+                + " AND (sql LIKE '%lower(%' OR sql LIKE '%upper(%' OR sql LIKE '% like %')", null, null);
+        if (names != null) for (String name : names.split("\\u0001")) execute("REINDEX " + name, null, null);
     }
 
     private void setCustomFunctionsFromConfiguration() {

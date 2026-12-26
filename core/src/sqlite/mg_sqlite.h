@@ -55,6 +55,21 @@ void mg_sqlite_resume(void);
 /* How many threads wait to begin reading a database now, between the two. */
 int mg_sqlite_waiting(void);
 /*
+ * Text in SQL as Android's SQLite has it (mg_sqlite_text.c). _init: LIKE, lower(), upper(), REGEXP and the full-text tokenizer "icu", on every connection by
+ * itself. _android: what Android's database classes add, the collation UNICODE and the comparisons of phone numbers; _localized: LOCALIZED and PHONEBOOK
+ * for a language. Each SQLite's result.
+ */
+struct sqlite3;
+int mg_sqlite_text_init(struct sqlite3 *db);
+/* A tokenizer for FTS3 and FTS4 by its module (a sqlite3_tokenizer_module), without a look at the database (mg_sqlite3.c). */
+int mg_sqlite3_tokenizer(struct sqlite3 *db, const char *name, const void *module);
+int mg_sqlite_text_android(struct sqlite3 *db);
+int mg_sqlite_text_localized(struct sqlite3 *db, const char *locale);
+/* The two ways Android compares phone numbers, and a number's digits from its end (mg_sqlite_phone.c). */
+bool mg_phone_compare_strict(const char *a, const char *b);
+bool mg_phone_compare_loose(const char *a, const char *b, int min_match);
+void mg_phone_stripped_reversed(const char *in, char *out, const int len, int *outlen);
+/*
  * A connection (an sqlite3 *) just opened only to read a database in the write-ahead log's format, made able to read it
  * without memory shared between connections: exclusive locking mode, the log's index in its own memory, no lock taken
  * and no checkpoint at its close (mg_sqlite.c says why). Before any statement on it; false where that could not be done.

@@ -9459,6 +9459,11 @@ public class Main extends Activity {
                 + "SQLiteException: unknown error (code 0 SQLITE_OK): Queries can be performed using SQLiteDatabase query or rawQuery methods only.; "
                 + "locale=true; renamed: nothing, but 0; called off: OperationCanceledException true; blob -1 123-1").equals(detail);
         });
+        step("db-text", () -> {
+            detail = Databases.text(this);
+            return ("\u042f\u0431\u043b\u043e\u043a\u043e,\u0430\u043f\u0435\u043b\u044c\u0441\u0438\u043d,\u0401\u043b\u043a\u0430,\u0435\u043b\u044c; \u0401\u043b\u043a\u0430 \u00c9clair 50%; \u0401\u041b\u041a\u0410 STRASSE\u0436\u0443\u043a \u00e9 \u0416\u0443\u043a; \u042f\u0431\u043b\u043e\u043a\u043e,\u0416\u0443\u043a SQLiteException: ICU error: uregex_open(): U_REGEX_MISMATCHED_PAREN; "
+                + "\u0430\u043f\u0435\u043b\u044c\u0441\u0438\u043d,\u0401\u043b\u043a\u0430,\u0435\u043b\u044c,\u0416\u0443\u043a,\u042f\u0431\u043b\u043e\u043a\u043e,apple,\u00c9clair,eclipse,Stra\u00dfe,Zebra; 10; 2 0 0 14 6; cat bird,cat and mouse cat and mouse 2; 110").equals(detail);
+        });
         step("db-log", () -> {
             detail = Databases.log(this);
             return ("true wal 1; meanwhile 1 true; after 2; file beside: true; closed: false; false false 2; twice 2 3 SQLiteReadOnlyDatabaseException").equals(detail);

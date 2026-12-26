@@ -12,8 +12,8 @@
  * a call of Java's to C for each column of each row, and every row of every query made into objects: a list of a messenger's
  * whole history was in memory for its first screen.
  *
- * The two collations Android registers on every connection, LOCALIZED and UNICODE, are registered here too, since apps name
- * them in their schemas: LOCALIZED compares without regard to ASCII case, UNICODE byte by byte (Android's own use ICU).
+ * The collations and the functions Android registers on every connection -- LOCALIZED, PHONEBOOK, UNICODE, PHONE_NUMBERS_EQUAL -- are
+ * Android's own ICU's and its own rules (sqlite/mg_sqlite_text.c).
  *
  * A path is the app's, as Android names it (/data/data/<package>/databases/x.db); SQLite is given the host's path for it.
  * ":memory:" and the empty name stay what they are to SQLite.
@@ -581,22 +581,6 @@ static void error_thrown(int code, const char *said, const char *more)
 
 static void db_error(sqlite3 *db, const char *more) { error_thrown(sqlite3_extended_errcode(db), sqlite3_errmsg(db), more); }
 
-/* ---- the collations */
-
-static int collate_nocase(void *user, int na, const void *a, int nb, const void *b)
-{
-    int n = na < nb ? na : nb, r = sqlite3_strnicmp((const char *)a, (const char *)b, n);
-    (void)user;
-    return r ? r : na - nb;
-}
-
-static int collate_binary(void *user, int na, const void *a, int nb, const void *b)
-{
-    int n = na < nb ? na : nb, r = memcmp(a, b, (size_t)n);
-    (void)user;
-    return r ? r : na - nb;
-}
-
 /* ---- opening */
 
 /* Whether the file is a database in the write-ahead log's format: bytes 18 and 19 of its header 2. */
@@ -691,7 +675,12 @@ N(sq_nativeOpen)
         return;
     }
     sqlite3_busy_timeout(db, BUSY_MS);
-    sqlite3_create_collation(db, "UNICODE", SQLITE_UTF8, NULL, collate_binary);
+    rc = mg_sqlite_text_android(db);
+    if (rc != SQLITE_OK) {
+        db_error(db, "Could not register Android SQL functions.");
+        sqlite3_close(db);
+        return;
+    }
     conn = (sq_conn *)mg_alloc(sizeof(*conn));
     conn->db = db;
     c->ret.j = (i64)(mg_addr)conn;
@@ -711,7 +700,7 @@ N(sq_nativeClose)
 
 N(sq_nativeRegisterLocalizedCollators)
 {
-    if (sqlite3_create_collation(CONN->db, "LOCALIZED", SQLITE_UTF8, NULL, collate_nocase) != SQLITE_OK) db_error(CONN->db, NULL);
+    if (mg_sqlite_text_localized(CONN->db, mg_dvm_string_utf8(c->args[1].l)) != SQLITE_OK) db_error(CONN->db, NULL);
 }
 
 /* ---- functions of the app's in SQL: Java keeps them by number (SQLiteConnection.meglerFunction) */

@@ -172,4 +172,43 @@ final class Databases {
         context.deleteDatabase("log.db");
         return said.toString();
     }
+
+    private static String all(SQLiteDatabase db, String sql, String... args) {
+        final StringBuilder said = new StringBuilder();
+        try (Cursor c = db.rawQuery(sql, args)) { while (c.moveToNext()) said.append(said.length() > 0 ? "," : "").append(c.getString(0)); }
+        return said.toString();
+    }
+
+    /** Words in every script: found without regard to case, put in their language's order, told by an expression, and searched for in full text. */
+    static String text(Context context) throws Exception {
+        context.deleteDatabase("text.db");
+        final StringBuilder said = new StringBuilder();
+        // (Its indexes are made while the words are in, as an older version's database has them; android_metadata is not there yet.)
+        try (SQLiteDatabase db = SQLiteDatabase.openDatabase(context.getDatabasePath("text.db").getPath(), null, SQLiteDatabase.CREATE_IF_NECESSARY | SQLiteDatabase.NO_LOCALIZED_COLLATORS)) {
+            db.execSQL("CREATE TABLE w(t TEXT)");
+            for (String t : new String[] { "\u042f\u0431\u043b\u043e\u043a\u043e", "\u0430\u043f\u0435\u043b\u044c\u0441\u0438\u043d", "\u0401\u043b\u043a\u0430", "\u0435\u043b\u044c", "\u0416\u0443\u043a", "Zebra", "apple", "\u00c9clair", "eclipse", "Stra\u00dfe", "50%" })
+                db.execSQL("INSERT INTO w VALUES(?)", new Object[] { t });
+            db.execSQL("CREATE INDEX lowered ON w(lower(t))");
+        }
+        try (SQLiteDatabase db = context.openOrCreateDatabase("text.db", 0, null)) {
+            db.setLocale(new java.util.Locale("ru", "RU"));
+            said.append(all(db, "SELECT t FROM w WHERE t LIKE '%\u041b%' ORDER BY rowid")).append("; ").append(all(db, "SELECT t FROM w WHERE t LIKE ?", "\u0451\u041b\u041a_"))
+                .append(' ').append(all(db, "SELECT t FROM w WHERE t LIKE '\u00e9CLAIR'")).append(' ').append(all(db, "SELECT t FROM w WHERE t LIKE '%!%' ESCAPE '!'"));
+            said.append("; ").append(text(db, "SELECT upper('\u0451\u043b\u043a\u0430 stra\u00dfe') || lower('\u0416\u0423\u041a \u00c9')")).append(' ').append(all(db, "SELECT t FROM w WHERE lower(t) = '\u0436\u0443\u043a'"));
+            said.append("; ").append(all(db, "SELECT t FROM w WHERE t REGEXP '[\u0410-\u042f]\\p{Ll}+'")).append(' ').append(thrown(() -> number(db, "SELECT 'a' REGEXP '('")).replaceAll(" \\(.*", ""));
+            said.append("; ").append(all(db, "SELECT t FROM w WHERE t NOT LIKE '50%' ORDER BY t COLLATE LOCALIZED")).append("; ").append(number(db, "SELECT 'E' = '\u00e9' COLLATE LOCALIZED")).append(number(db, "SELECT 'E' = '\u00e9' COLLATE UNICODE"));
+            db.execSQL("CREATE VIRTUAL TABLE f USING fts4(body, tokenize=icu ru_RU)");
+            db.execSQL("INSERT INTO f VALUES('\u041f\u0440\u0438\u0432\u0435\u0442, \u043c\u0438\u0440!')");
+            db.execSQL("INSERT INTO f VALUES('\u041c\u0438\u0440 \u0431\u0435\u0437 \u043f\u0440\u0438\u0432\u0435\u0442\u043e\u0432')");
+            said.append("; ").append(number(db, "SELECT count(*) FROM f WHERE f MATCH '\u043c\u0438\u0440'"))
+                .append(' ').append(text(db, "SELECT offsets(f) FROM f WHERE f MATCH '\u043c\u0438\u0440'"));
+            // (The query's own words are Android's build's: a dash before a word for "without it", and "and" is a word.)
+            db.execSQL("CREATE VIRTUAL TABLE g USING fts4(body)");
+            for (String t : new String[] { "cat dog", "cat bird", "cat and mouse" }) db.execSQL("INSERT INTO g VALUES(?)", new Object[] { t });
+            said.append("; ").append(all(db, "SELECT body FROM g WHERE g MATCH 'cat -dog'")).append(' ').append(all(db, "SELECT body FROM g WHERE g MATCH 'cat AND mouse'")).append(' ').append(number(db, "SELECT count(*) FROM g WHERE g MATCH 'dog OR bird'"));
+            said.append("; ").append(number(db, "SELECT PHONE_NUMBERS_EQUAL('+7 916 123-45-67', '89161234567')")).append(number(db, "SELECT PHONE_NUMBERS_EQUAL('+79161234567', '9161234567', 1)")).append(number(db, "SELECT PHONE_NUMBERS_EQUAL('112', '9112')"));
+        }
+        context.deleteDatabase("text.db");
+        return said.toString();
+    }
 }

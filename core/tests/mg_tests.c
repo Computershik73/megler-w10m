@@ -17815,6 +17815,48 @@ static void test_sqlite_log(const char *scratch)
     free(path);
 }
 
+/*
+ * SQL's text (mg_sqlite_text.c), without ICU here: LIKE that has no regard to the case of Latin, Cyrillic and Greek letters, its pieces between % and its
+ * escape, lower() and upper(), Android's comparisons of phone numbers, and what a full-text query's dash and AND say in Android's build. With ICU: the data
+ * app's step "db-text".
+ */
+static void test_sqlite_text(void)
+{
+    static const struct { const char *sql, *want; } k[] = {
+        { "SELECT '\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82, \xD0\x9C\xD0\xB8\xD1\x80' LIKE '%\xD0\xBC\xD0\xB8\xD1\x80'", "1" },
+        { "SELECT '\xD0\x81\xD0\x9B\xD0\x9A\xD0\x90' LIKE '\xD1\x91\xD0\xBB\xD0\xBA_'", "1" },
+        { "SELECT 'abcabd' LIKE '%ABD'", "1" },
+        { "SELECT 'mississippi' LIKE 'm%iss%ip%i'", "1" },
+        { "SELECT 'mississippi' LIKE 'm%iss%ipx%'", "0" },
+        { "SELECT '50%' LIKE '5!0!%' ESCAPE '!'", "1" },
+        { "SELECT '50x' LIKE '50!%' ESCAPE '!'", "0" },
+        { "SELECT 'a_c' LIKE 'a__'", "1" },
+        { "SELECT '' LIKE '%'", "1" },
+        { "SELECT '' LIKE '_'", "0" },
+        { "SELECT coalesce(NULL LIKE 'a', 'none')", "none" },
+        { "SELECT '\xC3\xA9' LIKE '\xC3\x89'", "1" },
+        { "SELECT lower('\xD0\x9F\xD1\x80\xD0\x98\xD0\xB2\xD0\x95\xD1\x82 \xD0\x81\xD0\xB6 ABC')", "\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xD1\x91\xD0\xB6 abc" },
+        { "SELECT upper('\xD0\xBF\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xD1\x91\xD0\xB6 abc')", "\xD0\x9F\xD0\xA0\xD0\x98\xD0\x92\xD0\x95\xD0\xA2 \xD0\x81\xD0\x96 ABC" },
+        { "SELECT PHONE_NUMBERS_EQUAL('+7 916 123-45-67', '89161234567')", "1" },
+        { "SELECT PHONE_NUMBERS_EQUAL('123-4567', '+1 (650) 123-4567')", "1" },
+        { "SELECT PHONE_NUMBERS_EQUAL('123-4567', '+1 (650) 123-4568')", "0" },
+        { "SELECT PHONE_NUMBERS_EQUAL('+79161234567', '+380161234567', 1)", "0" },
+        { "SELECT _PHONE_NUMBER_STRIPPED_REVERSED('+7 (916) 12')", "216197+" },
+        { "SELECT group_concat(body) FROM g WHERE g MATCH 'cat -dog'", "cat bird,cat and mouse" },
+        { "SELECT group_concat(body) FROM g WHERE g MATCH 'cat AND mouse'", "cat and mouse" },
+    };
+    sqlite3 *db = NULL;
+    int i;
+    say("SQLite: text");
+    CHECK_INT(sqlite3_open(":memory:", &db), SQLITE_OK);
+    CHECK_INT(mg_sqlite_text_android(db), SQLITE_OK);
+    CHECK_INT(mg_sqlite_text_localized(db, "ru_RU"), SQLITE_OK);
+    CHECK_INT(sqlite3_exec(db, "CREATE VIRTUAL TABLE g USING fts4(body); INSERT INTO g VALUES('cat dog'); INSERT INTO g VALUES('cat bird'); INSERT INTO g VALUES('cat and mouse')", NULL, NULL, NULL), SQLITE_OK);
+    for (i = 0; i < (int)MG_COUNT(k); i++) CHECK(sq_says(db, k[i].sql, k[i].want));
+    CHECK_INT(sqlite3_exec(db, "SELECT 'a' LIKE 'b' ESCAPE 'xy'", NULL, NULL, NULL), SQLITE_ERROR);
+    sqlite3_close(db);
+}
+
 static void test_sqlite(const char *scratch)
 {
     char *path = mg_sprintf("%s/sqlite-test.db", scratch), *journal = mg_sprintf("%s/sqlite-test.db-journal", scratch);
@@ -17862,6 +17904,14 @@ static void test_sqlite(const char *scratch)
     CHECK_INT(sqlite3_exec(a, "INSERT INTO t(name, v) VALUES('four', 4.5); COMMIT", NULL, NULL, NULL), SQLITE_OK);
     CHECK_INT(sqlite3_exec(b, "INSERT INTO t(name) VALUES('five')", NULL, NULL, NULL), SQLITE_OK);
     CHECK_INT(sq_int(a, "SELECT count(*) FROM t"), 5);
+    /* A third is opened while a writer has the file for itself: nothing is read for that (mg_sqlite_text_init), and it reads once the other is done. */
+    CHECK_INT(sqlite3_exec(a, "BEGIN EXCLUSIVE", NULL, NULL, NULL), SQLITE_OK);
+    CHECK_INT(sqlite3_open_v2(path, &m, SQLITE_OPEN_READWRITE, NULL), SQLITE_OK);
+    CHECK_INT(sq_int(m, "SELECT count(*) FROM t"), -999);
+    CHECK_INT(sqlite3_exec(a, "COMMIT", NULL, NULL, NULL), SQLITE_OK);
+    CHECK_INT(sq_int(m, "SELECT count(*) FROM t"), 5);
+    CHECK_INT(sqlite3_close(m), SQLITE_OK);
+    m = NULL;
     /* A reader in the middle of its rows keeps a writer from committing, and lets it once it is done. */
     CHECK_INT(sqlite3_prepare_v2(b, "SELECT id FROM t", -1, &st, NULL), SQLITE_OK);
     CHECK_INT(sqlite3_step(st), SQLITE_ROW);
@@ -18066,6 +18116,7 @@ static void test_sqlite(const char *scratch)
     free(path);
     free(journal);
     test_sqlite_log(scratch);
+    test_sqlite_text();
 }
 #else
 int mg_tests_sqlite_log(const char *db, const char *flag)
