@@ -151,7 +151,9 @@ public class PopupMenu {
         }
         final Rows rows = new Rows(c, menu, null, false);
         if (rows.items.isEmpty()) return null;
-        final boolean[] on = { false };
+        /* (Closed, it is said within the call that closes it, or as an item is picked; put away by the user, as the dialog says so: a message later.) */
+        final boolean[] on = { false }, told = { false };
+        final Runnable gone = () -> { if (onDismiss != null && !on[0] && !told[0]) { told[0] = true; onDismiss.run(); } };
         final android.app.AlertDialog.Builder b = new android.app.AlertDialog.Builder(c);
         if (menu.meglerHeaderView() != null) b.setCustomTitle(menu.meglerHeaderView());
         else b.setIcon(menu.meglerHeaderIcon()).setTitle(menu.meglerHeaderTitle());
@@ -160,11 +162,12 @@ public class PopupMenu {
             if (!it.isEnabled()) return;
             on[0] = it.hasSubMenu();
             ((megler.MenuImpl.Item) it).meglerInvoke(onClick);
-            if (on[0] && showContextMenu(c, of, (megler.MenuImpl) it.getSubMenu(), x, y, onClick, onDismiss) == null && onDismiss != null) onDismiss.run();
+            if (!on[0]) gone.run();
+            else if (showContextMenu(c, of, (megler.MenuImpl) it.getSubMenu(), x, y, onClick, onDismiss) == null && onDismiss != null) onDismiss.run();
         }).create();
-        d.setOnDismissListener(dialog -> { if (onDismiss != null && !on[0]) onDismiss.run(); });
+        d.setOnDismissListener(dialog -> gone.run());
         d.show();
-        return d::dismiss;
+        return () -> { d.dismiss(); gone.run(); };
     }
     /**
      * Megler: an item picked, as Android's MenuBuilder.performItemAction: those who listen for it are asked in turn, and an item

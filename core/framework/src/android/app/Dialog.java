@@ -20,9 +20,27 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     private ActionBar mActionBar;
     protected boolean mCancelable = true;
     private boolean mCreated, mShowing, mCanceled, mCanceledOnTouchOutside = true;
-    private OnShowListener mOnShow;
-    private OnDismissListener mOnDismiss;
-    private OnCancelListener mOnCancel;
+    /*
+     * Who hears that it is shown, dismissed or cancelled hears it by a message of the main loop's, as on Android -- once what called dismiss() is through, and
+     * has forgotten the dialog, as code after a dismissal does -- and not within the call.
+     */
+    private static final int DISMISS = 0x43, CANCEL = 0x44, SHOW = 0x45;
+    private android.os.Message mShowMessage, mDismissMessage, mCancelMessage;
+    private final Handler mListenersHandler = new ListenersHandler(this);
+    private String mCancelAndDismissTaken;
+    private static final class ListenersHandler extends Handler {
+        private final java.lang.ref.WeakReference<DialogInterface> mDialog;
+        ListenersHandler(Dialog d) { super(Looper.getMainLooper()); mDialog = new java.lang.ref.WeakReference<>(d); }
+        @Override public void handleMessage(android.os.Message m) {
+            switch (m.what) {
+            case DISMISS: ((OnDismissListener) m.obj).onDismiss(mDialog.get()); break;
+            case CANCEL: ((OnCancelListener) m.obj).onCancel(mDialog.get()); break;
+            case SHOW: ((OnShowListener) m.obj).onShow(mDialog.get()); break;
+            }
+        }
+    }
+    /* (Another message each time: the dialog may be shown again.) */
+    private static void tell(android.os.Message m) { if (m != null) android.os.Message.obtain(m).sendToTarget(); }
     private OnKeyListener mOnKeyListener;
     private final Handler mHandler = new Handler(Looper.getMainLooper());
     private final Runnable mDismissAction = this::dismissDialog;
@@ -64,7 +82,7 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
         catch (RuntimeException e) { android.util.Log.w("Dialog", "could not show", e); return; }
         finally { l.softInputMode = mode; }
         mShowing = true;
-        if (mOnShow != null) mOnShow.onShow(this);
+        tell(mShowMessage);
     }
     public void hide() { if (mDecor != null) mDecor.setVisibility(View.GONE); }
     public void dismiss() { if (Looper.myLooper() == Looper.getMainLooper()) dismissDialog(); else mHandler.post(mDismissAction); }
@@ -73,9 +91,9 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
         if (mWindow.isDestroyed()) return;
         try { mWindowManager.removeViewImmediate(mDecor); } catch (RuntimeException e) {}
         mDecor = null;
-        mShowing = false;
         onStop();
-        if (mOnDismiss != null) mOnDismiss.onDismiss(this);
+        mShowing = false;
+        tell(mDismissMessage);
     }
     void dispatchOnCreate(Bundle s) { if (!mCreated) { onCreate(s); mCreated = true; } }
     protected void onCreate(Bundle s) {}
@@ -164,12 +182,27 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     public LayoutInflater getLayoutInflater() { return mWindow.getLayoutInflater(); }
     public void setCancelable(boolean c) { mCancelable = c; }
     public void setCanceledOnTouchOutside(boolean c) { if (c && !mCancelable) mCancelable = true; mCanceledOnTouchOutside = c; }
-    public void cancel() { if (!mCanceled && mOnCancel != null) { mCanceled = true; mOnCancel.onCancel(this); } dismiss(); }
-    public void setOnCancelListener(OnCancelListener l) { mOnCancel = l; }
-    public void setCancelMessage(android.os.Message m) {}
-    public void setOnDismissListener(OnDismissListener l) { mOnDismiss = l; }
-    public void setOnShowListener(OnShowListener l) { mOnShow = l; }
-    public void setDismissMessage(android.os.Message m) {}
+    public void cancel() { if (!mCanceled && mCancelMessage != null) { mCanceled = true; tell(mCancelMessage); } dismiss(); }
+    public void setOnCancelListener(OnCancelListener l) {
+        if (mCancelAndDismissTaken != null) throw new IllegalStateException("OnCancelListener is already taken by " + mCancelAndDismissTaken + " and can not be replaced.");
+        mCancelMessage = l != null ? mListenersHandler.obtainMessage(CANCEL, l) : null;
+    }
+    public void setCancelMessage(android.os.Message m) { mCancelMessage = m; }
+    public void setOnDismissListener(OnDismissListener l) {
+        if (mCancelAndDismissTaken != null) throw new IllegalStateException("OnDismissListener is already taken by " + mCancelAndDismissTaken + " and can not be replaced.");
+        mDismissMessage = l != null ? mListenersHandler.obtainMessage(DISMISS, l) : null;
+    }
+    public void setOnShowListener(OnShowListener l) { mShowMessage = l != null ? mListenersHandler.obtainMessage(SHOW, l) : null; }
+    public void setDismissMessage(android.os.Message m) { mDismissMessage = m; }
+    /** For a fragment that manages the dialog: the two listeners are its own from now on. */
+    public boolean takeCancelAndDismissListeners(String who, OnCancelListener cancel, OnDismissListener dismiss) {
+        if (mCancelAndDismissTaken != null) mCancelAndDismissTaken = null;
+        else if (mCancelMessage != null || mDismissMessage != null) return false;
+        setOnCancelListener(cancel);
+        setOnDismissListener(dismiss);
+        mCancelAndDismissTaken = who;
+        return true;
+    }
     public final void setVolumeControlStream(int s) {}
     public final int getVolumeControlStream() { return 3; }
     public void setOnKeyListener(OnKeyListener l) { mOnKeyListener = l; }
@@ -179,6 +212,5 @@ public class Dialog implements DialogInterface, Window.Callback, KeyEvent.Callba
     protected boolean allowsRegisterDefaultOnBackInvokedCallback() { return false; }
     public void onWindowDismissed(boolean p0, boolean p1) {}
     public void setDismissOverride(java.lang.Runnable p0) {}
-    public boolean takeCancelAndDismissListeners(java.lang.String p0, android.content.DialogInterface.OnCancelListener p1, android.content.DialogInterface.OnDismissListener p2) { return false; }
     // ---- end of generated members
 }

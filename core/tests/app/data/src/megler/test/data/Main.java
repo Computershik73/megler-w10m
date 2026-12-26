@@ -18598,6 +18598,7 @@ public class Main extends Activity {
                 String first = String.valueOf(list.getAdapter().getItem(0)), second = String.valueOf(list.getAdapter().getItem(1));
                 if (k < 2) d.getButton(android.content.DialogInterface.BUTTON_POSITIVE).performClick();
                 else d.cancel();
+                Posted.ended(d, k == 2);
                 said.append(" picker ").append(k).append(": ").append(n).append(" choices, ").append(first).append(" / ").append(second).append(", checked ").append(checked)
                     .append(" -> result ").append(sPickedResult).append(" ").append(sPicked);
                 held &= n >= 2 && "Default notification sound".equals(first) && "None".equals(second) && f.get(null) == null;
@@ -19456,7 +19457,7 @@ public class Main extends Activity {
             android.app.Fragment.class.getMethod("startActivityForResultAsUser", android.content.Intent.class, int.class, Bundle.class, android.os.UserHandle.class)
                 .invoke(f, pick, 93, null, android.os.Process.myUserHandle());
             android.app.AlertDialog d = (android.app.AlertDialog) shown.get(null);
-            if (d != null) d.cancel();
+            if (d != null) { d.cancel(); Posted.ended(d, true); }
             fm.beginTransaction().remove(f).commit();
             fm.executePendingTransactions();
             detail = "picker " + (d != null) + ", the fragment heard " + f.heard + " (" + f.code + "), the activity " + sActivityHeard;

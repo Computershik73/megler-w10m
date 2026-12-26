@@ -93,6 +93,15 @@ final class Posted {
         return s;
     }
 
+    /** What a dialog says of its end by a message (Dialog.mCancelMessage, mDismissMessage), said within this call, for a step that waits for it. */
+    static void ended(Dialog d, boolean cancelled) throws ReflectiveOperationException {
+        for (String name : cancelled ? new String[] { "mCancelMessage", "mDismissMessage" } : new String[] { "mDismissMessage" }) {
+            final java.lang.reflect.Field f = Dialog.class.getDeclaredField(name);
+            f.setAccessible(true);
+            final Message m = (Message) f.get(d);
+            if (m != null) m.getTarget().dispatchMessage(m);
+        }
+    }
     static void start(Activity a) {
         final StringBuilder bad = new StringBuilder();
         final List<String> heard = new ArrayList<>();
@@ -140,9 +149,16 @@ final class Posted {
         main.postDelayed(() -> {
             try {
                 Animations.is(bad, "with a layout asked for", "[asked before true, the view's true 3, a handler's true, a new view's 120]", heard);
+                // Who listens to the dialog hears of its end once what ended it is through.
+                heard.clear();
+                d.setOnDismissListener(gone -> heard.add("told " + (gone == d)));
                 d.dismiss();
-                Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
-                Edges.start(sActivity);
+                heard.add("dismissed");
+                main.post(() -> {
+                    Animations.is(bad, "a dialog's end", "[dismissed, told true]", heard);
+                    Log.i("DataTest", NAME + " " + (bad.length() == 0 ? "ok" : "FAILED " + bad));
+                    Edges.start(sActivity);
+                });
             } catch (RuntimeException e) {
                 Log.i("DataTest", NAME + " FAILED " + bad + e, e);
             }
