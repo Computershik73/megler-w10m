@@ -1078,6 +1078,39 @@ static void reserve_count_flag(const char *rest, void *user)
     if (end != rest && n >= 0 && n <= 4) *(int *)user = (int)n;
 }
 
+/*
+ * Whether the Google Play services an app is given are microG's (mg_apk_is_microg), kept in the data folder with the file it
+ * was found of: the APK's folder has thousands of entries, read through at every start of every app -- 60 ms on a BlackBerry.
+ */
+static bool services_are_microg(const char *apk)
+{
+    char *path = mg_sprintf("%s/services-kind.txt", megler_data_dir()), *is = NULL, *was;
+    mg_stat st;
+    size_t n = 0;
+    bool microg;
+    if (mg_path_stat(apk, &st, NULL)) {
+        is = mg_sprintf("%llu %lld %s\n", (unsigned long long)st.size, (long long)st.mtime_ns, apk);
+        was = (char *)mg_file_read_all(path, &n);
+        if (was && n == strlen(is) + 1 && !memcmp(was, is, n - 1) && (was[n - 1] == '0' || was[n - 1] == '1')) {
+            microg = was[n - 1] == '1';
+            free(was);
+            free(is);
+            free(path);
+            return microg;
+        }
+        free(was);
+    }
+    microg = mg_apk_is_microg(apk);
+    if (is) {
+        char *text = mg_sprintf("%s%d", is, microg ? 1 : 0);
+        mg_file_write_all(path, text, strlen(text));
+        free(text);
+    }
+    free(is);
+    free(path);
+    return microg;
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -1127,7 +1160,7 @@ bool mg_run_start(const megler_run_config *config)
      */
     {
         const bool variant = g_config.gms_package && strcmp(g_config.gms_package, "com.google.android.gms") != 0;
-        g_services_microg = (config->gms_apk_path && (variant || mg_apk_is_microg(config->gms_apk_path))) ||
+        g_services_microg = (config->gms_apk_path && (variant || services_are_microg(config->gms_apk_path))) ||
                             ((!strcmp(info.package, "com.google.android.gms") || (g_config.gms_package && !strcmp(info.package, g_config.gms_package))) &&
                              (info.microg_components || mg_apk_is_microg(config->apk_path)));
     }

@@ -244,10 +244,13 @@ bool mg_foreign_rename(const char *from, const char *to, int *err)
 
 bool mg_path_mkdirs(const char *path)
 {
-    char *t = mg_strdup(path);
-    char *p;
+    char *t, *p;
     mg_stat st;
     bool ok;
+    /* (There already, as most are at every start but an app's first: one question, not one for each folder on the way, each a
+       millisecond and more on a BlackBerry.) */
+    if (mg_path_stat(path, &st, NULL) && st.is_dir) return true;
+    t = mg_strdup(path);
     for (p = t + 1; *p; p++) {
         if (*p != '/' && *p != '\\') continue;
         /* "C:/" is not something to create. */
