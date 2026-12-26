@@ -83,16 +83,80 @@ static fn_plain_protect plain_protect(void)
     return fn;
 }
 
+/*
+ * The memory's calls, counted and timed (mg_host_memory_costs): a third to a half of an app's processor time as it starts on a weak phone is the kernel's (users' reports of 980
+ * and 989), and of the calls that take it there only the files' were known. The files' views and VirtualQuery, VirtualFree go through these from here on by their own names.
+ */
+static struct { volatile LONG n; volatile LONG64 ticks; } g_memory_calls[MG_MEMORY_CALLS];
+static LONG64 memory_ticks(void)
+{
+    LARGE_INTEGER t;
+    QueryPerformanceCounter(&t);
+    return t.QuadPart;
+}
+static void memory_called(int kind, LONG64 since)
+{
+    InterlockedIncrement(&g_memory_calls[kind].n);
+    InterlockedExchangeAdd64(&g_memory_calls[kind].ticks, memory_ticks() - since);
+}
+void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS])
+{
+    LARGE_INTEGER f;
+    int i;
+    QueryPerformanceFrequency(&f);
+    memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS);
+    for (i = 0; i < MG_MEMORY_CALLS; i++) {
+        out[i].n = (u32)g_memory_calls[i].n;
+        out[i].ns = (u64)((double)InterlockedCompareExchange64(&g_memory_calls[i].ticks, 0, 0) * 1e9 / (double)f.QuadPart);
+    }
+}
+static SIZE_T timed_query(LPCVOID p, PMEMORY_BASIC_INFORMATION info, SIZE_T size)
+{
+    const LONG64 t = memory_ticks();
+    const SIZE_T n = VirtualQuery(p, info, size);
+    memory_called(MG_MEMORY_ASKED, t);
+    return n;
+}
+static BOOL timed_free(LPVOID p, SIZE_T size, DWORD type)
+{
+    const LONG64 t = memory_ticks();
+    const BOOL ok = VirtualFree(p, size, type);
+    const DWORD e = ok ? 0 : GetLastError();
+    memory_called(MG_MEMORY_GIVEN, t);
+    if (!ok) SetLastError(e);
+    return ok;
+}
+static BOOL timed_unmap(LPCVOID p)
+{
+    const LONG64 t = memory_ticks();
+    const BOOL ok = UnmapViewOfFile(p);
+    const DWORD e = ok ? 0 : GetLastError();
+    memory_called(MG_MEMORY_VIEWED, t);
+    if (!ok) SetLastError(e);
+    return ok;
+}
+#define VirtualQuery timed_query
+#define VirtualFree timed_free
+#undef UnmapViewOfFile
+#define UnmapViewOfFile timed_unmap
+
 static void *valloc(void *p, size_t size, DWORD type, DWORD prot)
 {
+    const LONG64 t = memory_ticks();
+    void *at;
+    DWORD e;
 #if MG_UWP
-    return VirtualAllocFromApp(p, size, type, prot);
+    at = VirtualAllocFromApp(p, size, type, prot);
 #else
-    return VirtualAlloc(p, size, type, prot);
+    at = VirtualAlloc(p, size, type, prot);
 #endif
+    e = at ? 0 : GetLastError();
+    memory_called(MG_MEMORY_TAKEN, t);
+    if (!at) SetLastError(e);
+    return at;
 }
 
-static BOOL vprotect(void *p, size_t size, DWORD prot)
+static BOOL vprotect_now(void *p, size_t size, DWORD prot)
 {
     DWORD old = 0;
     if (prot == PAGE_EXECUTE_READWRITE || prot == PAGE_EXECUTE_WRITECOPY) {
@@ -104,6 +168,16 @@ static BOOL vprotect(void *p, size_t size, DWORD prot)
 #else
     return VirtualProtect(p, size, prot, &old);
 #endif
+}
+
+static BOOL vprotect(void *p, size_t size, DWORD prot)
+{
+    const LONG64 t = memory_ticks();
+    const BOOL ok = vprotect_now(p, size, prot);
+    const DWORD e = ok ? 0 : GetLastError();
+    memory_called(MG_MEMORY_PROTECTED, t);
+    if (!ok) SetLastError(e);
+    return ok;
 }
 
 /*
@@ -444,7 +518,15 @@ mg_section *mg_section_create(u64 size)
  * under it does (MEM_TOP_DOWN). NULL where it is not wished for or not had: the view is then made as before.
  */
 typedef LONG(NTAPI *nt_map_view_fn)(HANDLE, HANDLE, PVOID *, ULONG_PTR, SIZE_T, PLARGE_INTEGER, PSIZE_T, DWORD, ULONG, ULONG);
-static nt_map_view_fn g_nt_map_view;
+static nt_map_view_fn g_nt_map_view, g_nt_map_view_itself;
+static LONG NTAPI timed_nt_map_view(HANDLE section, HANDLE process, PVOID *base, ULONG_PTR zero_bits, SIZE_T commit, PLARGE_INTEGER offset, PSIZE_T size, DWORD inherit, ULONG type,
+                                    ULONG prot)
+{
+    const LONG64 t = memory_ticks();
+    const LONG status = g_nt_map_view_itself(section, process, base, zero_bits, commit, offset, size, inherit, type, prot);
+    memory_called(MG_MEMORY_VIEWED, t);
+    return status;
+}
 static volatile LONG g_nt_map_view_looked;
 static volatile i32 g_views_high = -1;   /* -1: as the host is (at the top on a 32-bit one); 0 or 1: as the core or the tests set it */
 static volatile i32 g_views_high_made;
@@ -457,7 +539,8 @@ static nt_map_view_fn nt_map_view(void)
 {
     if (!g_nt_map_view_looked) {
         HMODULE ntdll = GetModuleHandleW(L"ntdll.dll");
-        g_nt_map_view = ntdll ? (nt_map_view_fn)(void *)GetProcAddress(ntdll, "NtMapViewOfSection") : NULL;
+        g_nt_map_view_itself = ntdll ? (nt_map_view_fn)(void *)GetProcAddress(ntdll, "NtMapViewOfSection") : NULL;
+        g_nt_map_view = g_nt_map_view_itself ? timed_nt_map_view : NULL;
         InterlockedExchange(&g_nt_map_view_looked, 1);
     }
     return g_nt_map_view;
@@ -486,12 +569,20 @@ static void *view_high(HANDLE h, bool writable, u64 aligned, size_t size)
 /* A view where Windows puts one: from the bottom up. */
 static void *view_low(HANDLE m, DWORD access, u64 aligned, size_t size)
 {
+    LONG64 t;
+    void *at;
+    DWORD e;
     places_await();
+    t = memory_ticks();
 #if MG_UWP
-    return MapViewOfFileFromApp(m, access, aligned, size);
+    at = MapViewOfFileFromApp(m, access, aligned, size);
 #else
-    return MapViewOfFile(m, access, (DWORD)(aligned >> 32), (DWORD)aligned, size);
+    at = MapViewOfFile(m, access, (DWORD)(aligned >> 32), (DWORD)aligned, size);
 #endif
+    e = at ? 0 : GetLastError();
+    memory_called(MG_MEMORY_VIEWED, t);
+    if (!at) SetLastError(e);
+    return at;
 }
 
 void *mg_section_map(mg_section *s, u64 offset, size_t size, bool writable, void **base)

@@ -1912,10 +1912,12 @@ static void test_host(const char *scratch)
     mg_file *f;
     mg_stat st;
     mg_thread *t;
-    int err = 0;
+    int err = 0, k;
     u64 t0;
+    mg_call_cost was[MG_MEMORY_CALLS], is[MG_MEMORY_CALLS];
     say("host (%s)", mg_host_name());
 
+    mg_host_memory_costs(was);
     p = (u8 *)mg_mem_reserve(1 << 20);
     CHECK(p != NULL);
     if (p) {
@@ -1946,6 +1948,13 @@ static void test_host(const char *scratch)
             CHECK(b[7] == 0x5A);
             mg_section_unmap(base_b, 2 * 65536 + (size_t)(b - (u8 *)base_b));
         }
+    }
+    /* What was asked of Windows for it, counted (what the log says of an app's start); of another host nothing is said. */
+    mg_host_memory_costs(is);
+    for (k = 0; k < MG_MEMORY_CALLS; k++) {
+        const u32 n = is[k].n - was[k].n, least = !MG_HOST_WINDOWS || k == MG_MEMORY_ASKED ? 0 : k == MG_MEMORY_VIEWED ? 4 : k == MG_MEMORY_PROTECTED ? 1 : 2;
+        CHECK(n >= least && is[k].ns >= was[k].ns && (MG_HOST_WINDOWS || is[k].n == 0));
+        if (n < least) say("  the memory's calls of kind %d: %u, no fewer than %u", k, (unsigned)n, (unsigned)least);
     }
     /*
      * A library's code as the loader lays it (ld/mg_ld_text.c): a copy-on-write view of a section, read-execute, and the

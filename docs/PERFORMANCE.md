@@ -666,6 +666,11 @@ The line "the files' calls", at the first frame and with each window, says how m
 opened, renamed or removed and written out to the disk, in how much time in all, and the time half of them took less than: a
 thread may lose its core inside a call, so that the sum says more than the calls cost.
 
+The line "the memory's calls" beside it says the same of what is asked of Windows about memory: what is at an address, memory
+taken, given back and protected otherwise, views of files and sections made and unmade. On users' weak phones a third to a
+half of a start's processor time is the kernel's (Viber on a Lumia 735: 11.5 s of 25), and what is neither of the two lines
+nor the page faults' is something else's: threads waited for and woken, sockets, the graphics.
+
 **What an app asks of Windows as it starts** (2026-12-26). The lines "hot: ... where it was" of 996's starts on the HP Elite x3 name the
 calls an app's main thread stood in while Windows made up its mind. Android answers each from what it knows already:
 

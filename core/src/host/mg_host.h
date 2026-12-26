@@ -1115,6 +1115,16 @@ typedef struct mg_call_cost {
     u64 ns;
 } mg_call_cost;
 MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
+/* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
+enum {
+    MG_MEMORY_ASKED,       /* what is at an address (VirtualQuery) */
+    MG_MEMORY_TAKEN,       /* reserved, committed */
+    MG_MEMORY_GIVEN,       /* given back */
+    MG_MEMORY_PROTECTED,   /* another protection */
+    MG_MEMORY_VIEWED,      /* a section or a file mapped, or no more */
+    MG_MEMORY_CALLS
+};
+MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);
 /* Moves on each time this process has made or emptied a file, renamed or removed one: a folder listed since has not changed by it. */
 MG_HOSTAPI u32 mg_path_changes(void);
 MG_HOSTAPI bool mg_raw_path_stat(const char *path, mg_stat *st, int *err);

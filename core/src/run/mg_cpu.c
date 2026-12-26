@@ -120,6 +120,7 @@ static struct {
     u64 clocks_at;                     /* when the cores' clocks were last measured */
     struct files_seen { mg_call_cost call[MG_CALLS]; u32 from_roots; } files, files_began;   /* the files' calls as last said (files_say), and as the profile began */
     u64 faults, faults_began;          /* the page faults, the same */
+    mg_call_cost memory[MG_MEMORY_CALLS], memory_began[MG_MEMORY_CALLS];     /* and the memory's calls */
 } C;
 
 /* ------------------------------------------------------------------ records */
@@ -1010,6 +1011,29 @@ static void say_exceptions(u64 wall)
     was_plt = plt;
 }
 
+/* What the memory's calls took since `last` (mg_host_memory_costs); nothing where the host does not say, or they were few and short. */
+static void memory_calls_say(const char *what, mg_call_cost last[MG_MEMORY_CALLS])
+{
+    static const char *const kinds[MG_MEMORY_CALLS] = { "addresses asked about", "taken", "given back", "protected otherwise", "views made and unmade" };
+    mg_call_cost now[MG_MEMORY_CALLS];
+    char line[400];
+    size_t at = 0;
+    u64 ns = 0;
+    u32 n = 0;
+    int k;
+    mg_host_memory_costs(now);
+    for (k = 0; k < MG_MEMORY_CALLS; k++) {
+        n += now[k].n - last[k].n;
+        ns += now[k].ns - last[k].ns;
+    }
+    if (n < 200 && ns < 50000000ull) return;
+    line[0] = 0;
+    for (k = 0; k < MG_MEMORY_CALLS && at + 70 < sizeof(line); k++)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%u %s in %.3f s", at ? "; " : "", (unsigned)(now[k].n - last[k].n), kinds[k], (double)(now[k].ns - last[k].ns) / 1e9);
+    mg_info("cpu: the memory's calls%s: %s", what, line);
+    memcpy(last, now, sizeof(now));
+}
+
 /*
  * The pages touched that were not in the process's working set, whatever brought them there: the first touch of memory, a page
  * of a file, one Windows had taken away or compressed. On a phone of 1 GB half of the main thread's time as an app starts is the
@@ -1286,6 +1310,7 @@ static void close_window(void)
         say_threads(now - C.w_began);
         say_exceptions(now - C.w_began);
         faults_say("", &C.faults, now - C.w_began);
+        memory_calls_say("", C.memory);
         files_say("", &C.files);
         {
             /*
@@ -1370,6 +1395,7 @@ void mg_cpu_mark(int step)
     }
     files_say(" up to the first frame", &C.files_began);
     faults_say(" up to the first frame", &C.faults_began, C.mark_at[step]);
+    memory_calls_say(" up to the first frame", C.memory_began);
     /*
      * And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line), by the sampler's thread at its
      * next round: they are gone through a region at a time, 30 to 70 ms on the HP Elite x3, which every app's first picture waited for.
@@ -1486,6 +1512,8 @@ void mg_cpu_start(void)
     files_seen(&C.files_began);
     C.files = C.files_began;
     C.faults = C.faults_began = mg_mem_page_faults();
+    mg_host_memory_costs(C.memory_began);
+    memcpy(C.memory, C.memory_began, sizeof(C.memory));
     mg_atomic_xchg(&C.state, 1);
     t = mg_thread_start(sampler, NULL, (size_t)128 << 10, "cpu");
     if (!t) {

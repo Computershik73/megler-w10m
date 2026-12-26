@@ -1062,6 +1062,11 @@ void CoreBridge::bindHost(GuestImports& imports) {
             throw std::runtime_error("invalid file call costs output");
         return 0;
     });
+    imports.bind("mg_host_memory_costs", [this](const auto& a) {
+        if (!memory.write(a[0], std::array<mg_call_cost, MG_MEMORY_CALLS>{}))
+            throw std::runtime_error("invalid memory call costs output");
+        return 0;
+    });
     imports.bind("mg_host_exception_counts", [this](const auto& a) {
         if (!memory.write(a[0], std::array<std::uint32_t, MG_EXC_KINDS>{}))
             throw std::runtime_error("invalid exception counts output");
