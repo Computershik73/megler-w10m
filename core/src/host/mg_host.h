@@ -1153,6 +1153,15 @@ enum {
     MG_MEMORY_CALLS
 };
 MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);
+/*
+ * What is at `path`, a file or all of a folder, is not changed by anybody while this process runs: the app's APKs, the Android root. A host
+ * that keeps the answers of mg_path_stat for a while keeps those long (QNX: host/mg_host_posix.c).
+ */
+#if defined(__QNXNTO__)
+void mg_path_lasting(const char *path);
+#else
+#define mg_path_lasting(path) ((void)(path))
+#endif
 /* Moves on each time this process has made or emptied a file, renamed or removed one, in a folder of flags (a path with "flags" in
    it): the list of them the core keeps (mg_api.c) has not changed since by it. */
 MG_HOSTAPI u32 mg_path_changes(void);

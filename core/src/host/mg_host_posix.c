@@ -3114,22 +3114,30 @@ struct mg_file {
  * /accounts costs 0.55 to 0.75 ms (6 ms in /var/rootdata; probe/statbench.c), and an app asks the same ones again and
  * again -- Play Store's start, its own folders' and the services' current_config.fb hundreds of times in a minute. What
  * this process changes is forgotten at once: a write, a truncation or the close of a file opened for writing forgets its
- * path; making, removing, renaming a path, its times or its mode, or opening a file to create or truncate it, forget
- * everything. What another process changes (the services' shared folder) is seen half a second later at most.
+ * path; making, removing or renaming a file, its times or its mode, or opening it to create or truncate it, its path and its
+ * folder's, whose times change with it; renaming a folder forgets everything. What another process changes (the services' shared
+ * folder) is seen half a second later at most.
+ *
+ * And what lies where nobody changes anything while an app runs, its APKs and the Android root (mg_path_lasting), is kept half a
+ * minute: each class an app asks for and has not costs its class loader a question about every one of its APKs -- libcore's
+ * DexPathList names them in the exception, and asks of each whether it is a folder --, two thousand times in TikTok Lite's start,
+ * which has fifteen.
  */
-#define STAT_KEPT 512
+#define STAT_KEPT 1024
 #define STAT_KEPT_NS 500000000ull
+#define STAT_LASTING_NS 30000000000ull
 typedef struct stat_kept {
     u32 hash, gen;
     u64 at_ns;
-    bool ok;
+    bool ok, lasting;
     int err;
     mg_stat st;
     char path[180];
 } stat_kept;
 static stat_kept g_stat_kept[STAT_KEPT];
 static pthread_mutex_t g_stat_kept_lock = PTHREAD_MUTEX_INITIALIZER;
-static volatile u32 g_stat_gen = 1;
+static volatile u32 g_stat_gen = 1, g_stat_changes;
+static char g_lasting[4][400];                                    /* the folders and files nobody changes, NULs past the last */
 
 static u32 path_hash(const char *p)
 {
@@ -3138,18 +3146,55 @@ static u32 path_hash(const char *p)
     return h;
 }
 
-static void stat_forget_all(void) { __sync_fetch_and_add(&g_stat_gen, 1); }
+static void stat_forget_all(void)
+{
+    __sync_fetch_and_add(&g_stat_changes, 1);
+    __sync_fetch_and_add(&g_stat_gen, 1);
+}
+
+void mg_path_lasting(const char *path)
+{
+    size_t i;
+    if (!path || !path[0] || strlen(path) >= sizeof(g_lasting[0])) return;
+    pthread_mutex_lock(&g_stat_kept_lock);
+    for (i = 0; i < MG_COUNT(g_lasting) && g_lasting[i][0] && strcmp(g_lasting[i], path); i++) {}
+    if (i < MG_COUNT(g_lasting)) strcpy(g_lasting[i], path);
+    pthread_mutex_unlock(&g_stat_kept_lock);
+}
+
+static bool stat_lasts(const char *path)
+{
+    size_t i, n;
+    for (i = 0; i < MG_COUNT(g_lasting) && g_lasting[i][0]; i++) {
+        n = strlen(g_lasting[i]);
+        if (!strncmp(path, g_lasting[i], n) && (!path[n] || path[n] == '/')) return true;
+    }
+    return false;
+}
 
 static void stat_forget(const char *path)
 {
     stat_kept *e;
     u32 h;
     if (!path) return;
+    __sync_fetch_and_add(&g_stat_changes, 1);
     h = path_hash(path);
     e = &g_stat_kept[h % STAT_KEPT];
     pthread_mutex_lock(&g_stat_kept_lock);
     if (e->hash == h && !strcmp(e->path, path)) e->at_ns = 0;
     pthread_mutex_unlock(&g_stat_kept_lock);
+}
+
+/* A file made, emptied, removed, or given other times or another mode; an empty folder made or removed. */
+static void stat_changed(const char *path)
+{
+    const char *slash = path ? strrchr(path, '/') : NULL;
+    stat_forget(path);
+    if (slash && slash > path) {
+        char *folder = mg_sprintf("%.*s", (int)(slash - path), path);
+        stat_forget(folder);
+        free(folder);
+    }
 }
 
 /* 1: kept and copied out (its answer in *ok); 0: not kept. */
@@ -3158,7 +3203,8 @@ static int stat_look(const char *path, u32 h, mg_stat *st, int *err, bool *ok)
     stat_kept *e = &g_stat_kept[h % STAT_KEPT];
     int r = 0;
     pthread_mutex_lock(&g_stat_kept_lock);
-    if (e->at_ns && e->hash == h && e->gen == g_stat_gen && mg_time_monotonic_ns() - e->at_ns < STAT_KEPT_NS && !strcmp(e->path, path)) {
+    if (e->at_ns && e->hash == h && (e->lasting || e->gen == g_stat_gen) && mg_time_monotonic_ns() - e->at_ns < (e->lasting ? STAT_LASTING_NS : STAT_KEPT_NS) &&
+        !strcmp(e->path, path)) {
         *ok = e->ok;
         if (e->ok && st) *st = e->st;
         if (!e->ok && err) *err = e->err;
@@ -3168,12 +3214,18 @@ static int stat_look(const char *path, u32 h, mg_stat *st, int *err, bool *ok)
     return r;
 }
 
-static void stat_keep(const char *path, u32 h, u32 gen, u64 at, bool ok, const mg_stat *st, int err)
+static void stat_keep(const char *path, u32 h, u32 changes, u64 at, bool ok, const mg_stat *st, int err)
 {
     stat_kept *e = &g_stat_kept[h % STAT_KEPT];
     pthread_mutex_lock(&g_stat_kept_lock);
+    if (changes != g_stat_changes) {
+        /* (Something was changed while it was asked: this answer may be of before.) */
+        pthread_mutex_unlock(&g_stat_kept_lock);
+        return;
+    }
     e->hash = h;
-    e->gen = gen;
+    e->gen = g_stat_gen;
+    e->lasting = stat_lasts(path);
     e->at_ns = at;
     e->ok = ok;
     e->err = err;
@@ -3184,6 +3236,7 @@ static void stat_keep(const char *path, u32 h, u32 gen, u64 at, bool ok, const m
 #else
 static void stat_forget_all(void) {}
 static void stat_forget(const char *path) { (void)path; }
+static void stat_changed(const char *path) { (void)path; }
 #endif
 
 void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped)
@@ -3829,7 +3882,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     memset(f, 0, sizeof(*f));
     f->fd = fd;
 #if defined(__QNXNTO__)
-    if (flags & (MG_O_CREATE | MG_O_TRUNC)) stat_forget_all();
+    if (flags & (MG_O_CREATE | MG_O_TRUNC)) stat_changed(path);
     if (flags & MG_O_WRITE) {
         f->written = strdup(path);
         stat_forget(path);
@@ -4425,8 +4478,8 @@ bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
             if (!kept_ok && err) *err = kerr;
             return kept_ok;
         }
-        /* (The generation and time before the stat: a change made meanwhile leaves this answer already old.) */
-        gen = g_stat_gen;
+        /* (What was changed so far, and the time, before the stat: a change made meanwhile leaves this answer old already.) */
+        gen = g_stat_changes;
         at = mg_time_monotonic_ns();
         if (AGAIN(stat(path, &s)) != 0) {
             int e = err_of(errno);
@@ -4541,7 +4594,7 @@ static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int
 bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
     bool ok = path_set_times_now(path, atime_ns, mtime_ns, err);
-    stat_forget_all();
+    stat_changed(path);
     return ok;
 }
 
@@ -4555,7 +4608,7 @@ static bool path_mkdir_now(const char *path, int *err)
 bool mg_path_mkdir(const char *path, int *err)
 {
     bool ok = path_mkdir_now(path, err);
-    stat_forget_all();
+    if (ok) stat_changed(path);
     return ok;
 }
 
@@ -4582,7 +4635,7 @@ static bool path_remove_now(const char *path, int *err)
 bool mg_raw_path_remove(const char *path, int *err)
 {
     bool ok = path_remove_now(path, err);
-    stat_forget_all();
+    stat_changed(path);
     return ok;
 }
 
@@ -4601,7 +4654,7 @@ static bool path_rmdir_now(const char *path, int *err)
 bool mg_path_rmdir(const char *path, int *err)
 {
     bool ok = path_rmdir_now(path, err);
-    stat_forget_all();
+    stat_changed(path);
     return ok;
 }
 
@@ -4637,7 +4690,13 @@ static bool path_rename_now(const char *from, const char *to, int *err)
 bool mg_raw_path_rename(const char *from, const char *to, int *err)
 {
     bool ok = path_rename_now(from, to, err);
-    stat_forget_all();
+#if defined(__QNXNTO__)
+    mg_stat st;
+    stat_changed(from);
+    stat_changed(to);
+    /* (A folder: all that is in it has another path now.) */
+    if (ok && (!mg_raw_path_stat(to, &st, NULL) || st.is_dir)) stat_forget_all();
+#endif
     return ok;
 }
 
@@ -4658,7 +4717,7 @@ static bool path_set_writable_now(const char *path, bool writable, int *err)
 bool mg_path_set_writable(const char *path, bool writable, int *err)
 {
     bool ok = path_set_writable_now(path, writable, err);
-    stat_forget_all();
+    stat_changed(path);
     return ok;
 }
 

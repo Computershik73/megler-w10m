@@ -5368,6 +5368,7 @@ static void root_begin(const char *root)
     free(begun);
     begun = mg_strdup(root);
     if (!mg_flag("whole-paths")) mg_path_add_root(root);
+    mg_path_lasting(root);
     mg_flags_each("ram-files-", ram_files_flag, &mb);
     mg_ram_files_root(root, (u32)mb);
     mg_artvm_set_root(root);
