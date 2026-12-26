@@ -725,7 +725,7 @@ MG_HOSTAPI void mg_thread_stacks_lazy(u32 *laid, u32 *grown);
  * MG_STACK_REST_AFTER_NS; mg_futex_wait does it by itself.
  */
 typedef struct mg_stack_rest {
-    void *from, *limit;
+    void *from, *limit, *high;         /* what was given back begins at, the limit there was, and the stack's top, which says which stack it is */
     u32 kb;
     bool lazy;
 } mg_stack_rest;

@@ -1342,6 +1342,7 @@ struct mg_thread {
     volatile LONG users;
     /* An interruption under way (mg_thread_interrupt): what the thread was doing, to go back to. */
     volatile LONG interrupted;
+    bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
 #if defined(_M_ARM64)
     /* Its TEB, taken as it started: what x18 is in every function of its (x18_check). 0 for one the layer did not see start. */
@@ -2914,7 +2915,12 @@ bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
 {
     mg_thread *t = t_current;
     const CONTEXT *c;
-    if (!t || !t->interrupted) return false;
+    /*
+     * (Not by `interrupted`, which another thread sets before it stops this one, and takes back where it found it elsewhere: a thread that began a wait
+     * just then was told registers of nothing or of an old interruption, took it that it may not stop for good there -- its process had ended -- and
+     * slept on in a wait nobody ends, its process's libraries kept for good.)
+     */
+    if (!t || !t->landed) return false;
     c = &t->was;
 #if defined(_M_ARM)
     memcpy(regs, &c->R0, 16 * sizeof(mg_addr));
@@ -2942,7 +2948,9 @@ static void interrupt_landing(mg_thread *t)
        of island that keeps one there, and what it runs here may use the word too. */
     void *scratch = scratch_word();
     InterlockedIncrement(&g_int_landed);
+    t->landed = true;
     g_interrupt_fn();
+    t->landed = false;
     scratch_word_set(scratch);
     RaiseException(EXCEPTION_MEGLER_RESUME, 0, 1, &arg);
     for (;;) Sleep(INFINITE);
@@ -4094,6 +4102,7 @@ bool mg_thread_stack_rest(mg_stack_rest *r)
         return false;
     }
     tib->StackLimit = keep;
+    r->high = tib->StackBase;
     r->from = from;
     r->limit = limit;
     r->lazy = t_stack_lazy;
@@ -4112,6 +4121,8 @@ static bool stack_had_again(const mg_stack_rest *r)
     const size_t page = 4096;
     u8 *const now = (u8 *)tib->StackLimit;      /* (as the wait left it, or lower: the guard page may have been touched meanwhile) */
     u8 *const want = r->lazy ? (u8 *)r->limit : (u8 *)r->from;
+    /* (While the thread runs on another, a handler's: owed still.) */
+    if ((u8 *)tib->StackBase != (u8 *)r->high) return false;
     if (want < now) {
         if (g_rest_refuse > 0 && InterlockedDecrement(&g_rest_refuse) >= 0) {
             SetLastError(ERROR_NOT_ENOUGH_MEMORY);
@@ -9834,6 +9845,7 @@ void mg_host_threads_after_fork(void)
     t->h = NULL;
     t->users = 0;
     t->interrupted = 0;
+    t->landed = false;
 #if defined(_M_ARM64)
     t->teb = (DWORD64)(DWORD_PTR)NtCurrentTeb();
 #endif
