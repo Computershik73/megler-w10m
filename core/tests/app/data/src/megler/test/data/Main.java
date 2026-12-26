@@ -8972,6 +8972,8 @@ public class Main extends Activity {
     /** Whatever the decoder has ready, taken as an app takes it (pictures shown when `render`); until the end when `untilEnd`. */
     private static void take(android.media.MediaCodec codec, Decoded out, boolean render, boolean untilEnd) {
         android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+        // (A codec with no surface has its pictures' bytes for the app: "codec-no-surface" looks at them.)
+        boolean pictures = codec.getOutputFormat().getString(android.media.MediaFormat.KEY_MIME).startsWith("video/");
         long give = System.nanoTime() + 2000000000L;
         while (!out.ended && System.nanoTime() < give) {
             int i = codec.dequeueOutputBuffer(info, untilEnd ? 10000 : 0);
@@ -8981,7 +8983,7 @@ public class Main extends Activity {
             } else if (i >= 0) {
                 if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0) out.ended = true;
                 if (info.size > 0) {
-                    java.nio.ByteBuffer b = codec.getOutputBuffer(i);
+                    java.nio.ByteBuffer b = pictures ? null : codec.getOutputBuffer(i);
                     if (b != null) {
                         out.pcm += b.remaining();
                         out.blocks++;
@@ -9257,6 +9259,8 @@ public class Main extends Activity {
      *   the SurfaceTexture, in the grey the stand-in made for its time;
      * - "image-readers": the pictures drawn on an ImageReader's surface, by the decoder and by a canvas, are its images: with
      *   a hardware buffer (PRIVATE, as Flutter asks for a plug-in's video), with luma and chroma (YUV_420_888), in colours;
+     * - "codec-no-surface": an app that reads the pictures itself: their bytes (NV12, as the format says) and their planes; and
+     *   outputs taken from the one array getOutputBuffers gives as the codec has started, pictures and AAC's sound;
      * - "codec-gl": each picture on an external texture of the app's own OpenGL ES (SurfaceTexture.updateTexImage), at its own
      *   time: the first as a bitmap's pixels, the others as their hardware buffers; then a canvas' frame on the same texture,
      *   a decoder's again, and the last one still there once the SurfaceTexture is released;
@@ -9389,6 +9393,92 @@ public class Main extends Activity {
             thread.quit();
             detail = said.toString();
             return good && detail.endsWith("; canvas: 5x3 16,32,48,255; canvas: 5x3 112,128,144,255 third=refused");
+        });
+        step("codec-no-surface", () -> {
+            Stream s = Stream.read(getAssets(), "avc.mgau"), a = Stream.read(getAssets(), "aac.mgau");
+            StringBuilder said = new StringBuilder();
+            boolean good = true;
+            for (int way = 0; way < 2; way++) {
+                android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+                codec.configure(s.format(true), null, null, 0);
+                codec.start();
+                java.nio.ByteBuffer[] once = way == 1 ? codec.getOutputBuffers() : null;
+                android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+                int queued = 0, right = 0, seen = 0, stride = 0, rows = 0, colour = 0;
+                boolean ended = false;
+                for (long give = System.nanoTime() + 20000000000L; !ended && System.nanoTime() < give;) {
+                    int i = queued < s.samples.size() ? codec.dequeueInputBuffer(0) : -1;
+                    if (i >= 0) {
+                        byte[] data = s.samples.get(queued);
+                        codec.getInputBuffer(i).put(data);
+                        codec.queueInputBuffer(i, 0, data.length, s.times.get(queued++), queued == s.samples.size() ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                    }
+                    i = codec.dequeueOutputBuffer(info, 10000);
+                    if (i == android.media.MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED && once != null) once = codec.getOutputBuffers();
+                    if (i == android.media.MediaCodec.INFO_OUTPUT_FORMAT_CHANGED) {
+                        android.media.MediaFormat f = codec.getOutputFormat();
+                        stride = f.getInteger("stride");
+                        rows = f.getInteger("slice-height");
+                        colour = f.getInteger(android.media.MediaFormat.KEY_COLOR_FORMAT);
+                    }
+                    if (i < 0) continue;
+                    java.nio.ByteBuffer b = once != null ? once[i] : codec.getOutputBuffer(i);
+                    b.position(info.offset);
+                    b.limit(info.offset + info.size);
+                    if ((info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0 && info.size == 0) {
+                        ended = true;
+                    } else {
+                        byte[] all = new byte[info.size];
+                        b.get(all);
+                        int n = (int) ((info.presentationTimeUs * 30 + 500000) / 1000000), chroma = stride * rows, wrong = info.size == stride * rows * 3 / 2 ? 0 : 1;
+                        for (int y = 0; y < s.height; y++) for (int x = 0; x < s.width; x++) if ((all[y * stride + x] & 255) != 16 + 8 * n) wrong++;
+                        for (int k = chroma; k < chroma + stride * ((s.height + 1) / 2); k++) if ((all[k] & 255) != 128) wrong++;
+                        android.media.Image image = codec.getOutputImage(i);
+                        android.media.Image.Plane[] p = image.getPlanes();
+                        java.nio.ByteBuffer y = p[0].getBuffer(), u = p[1].getBuffer(), v = p[2].getBuffer();
+                        if (image.getFormat() != android.graphics.ImageFormat.YUV_420_888 || image.getWidth() != s.width || image.getHeight() != s.height || p.length != 3
+                                || p[0].getPixelStride() != 1 || p[1].getPixelStride() != 2 || p[0].getRowStride() != stride || !y.isDirect()
+                                || (y.get(y.remaining() - 1) & 255) != 16 + 8 * n || (u.get(u.remaining() - 1) & 255) != 128 || (v.get(v.remaining() - 1) & 255) != 128
+                                || image.getTimestamp() != info.presentationTimeUs * 1000) wrong++;
+                        image.close();
+                        seen++;
+                        if (wrong == 0) right++;
+                    }
+                    codec.releaseOutputBuffer(i, false);
+                }
+                codec.release();
+                said.append(right).append(" of ").append(seen).append(" right, colour ").append(colour).append(", ").append(stride).append("x").append(rows).append(ended ? ", ended; " : "; ");
+                good &= right == 24 && seen == 24 && ended && colour == android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatYUV420SemiPlanar;
+            }
+            /* The sound the old way: the array asked for once, every block of PCM found in its place. */
+            android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("audio/mp4a-latm");
+            codec.configure(a.format(true), null, null, 0);
+            codec.start();
+            java.nio.ByteBuffer[] in = codec.getInputBuffers(), out = codec.getOutputBuffers();
+            android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+            int queued = 0, blocks = 0, bytes = 0;
+            boolean ended = false;
+            for (long give = System.nanoTime() + 20000000000L; !ended && System.nanoTime() < give;) {
+                int i = queued < a.samples.size() ? codec.dequeueInputBuffer(0) : -1;
+                if (i >= 0) {
+                    byte[] data = a.samples.get(queued);
+                    in[i].put(data);
+                    codec.queueInputBuffer(i, 0, data.length, a.times.get(queued++), queued == a.samples.size() ? android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM : 0);
+                }
+                i = codec.dequeueOutputBuffer(info, 10000);
+                if (i == android.media.MediaCodec.INFO_OUTPUT_BUFFERS_CHANGED) out = codec.getOutputBuffers();
+                if (i < 0) continue;
+                byte[] pcm = new byte[info.size];
+                out[i].position(info.offset);
+                out[i].get(pcm);
+                if (info.size > 0) blocks++;
+                bytes += info.size;
+                ended = (info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+                codec.releaseOutputBuffer(i, false);
+            }
+            codec.release();
+            detail = said + "sound: " + blocks + " blocks, " + bytes + " bytes" + (ended ? ", ended" : "");
+            return good && ended && blocks == a.samples.size() && bytes == blocks * 1024 * 2 * a.channels;
         });
         step("codec-gl", () -> {
             Stream s = Stream.read(getAssets(), "avc.mgau");

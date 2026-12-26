@@ -41,6 +41,7 @@
 #include "../dvm/mg_dvm.h"
 #include "../host/mg_host.h"
 #include "../mg_core.h"
+#include "../ndk/mg_image_reader.h"
 #include "../vpx/mg_vpx.h"
 #include "../xaac/mg_xaac.h"
 #include "mg_java_gfx.h"
@@ -1304,6 +1305,38 @@ N(Media_showFrame)
     if (c->ret.i) shown_count();
 }
 
+/*
+ * yuvFrame(long frame, ByteBuffer dst, int stride, int rows): a picture's bytes for an app that gave its codec no surface, as a phone's
+ * decoders give them (COLOR_FormatYUV420SemiPlanar): `rows` rows of `stride` bytes of luma, then U and V in turn, half as many.
+ */
+N(Media_yuvFrame)
+{
+    const megler_codec_picture *p = mg_mcodec_frame_picture((mg_mframe *)(mg_addr)c->args[0].j);
+    mg_jobj *b = c->args[1].l;
+    const i32 stride = c->args[2].i, rows = c->args[3].i;
+    mg_jvalue address, capacity;
+    u8 *luma, *chroma;
+    i32 y;
+    c->ret.z = 0;
+    address.j = 0;
+    capacity.i = 0;
+    if (!p || !b || !mg_dvm_get_field(b, "address", &address) || !mg_dvm_get_field(b, "capacity", &capacity)) {
+        mg_dvm_clear_pending();
+        return;
+    }
+    if (!address.j || stride < p->width || rows < p->height || (stride & 1) || (rows & 1) || (i64)capacity.i < (i64)stride * rows * 3 / 2) return;
+    luma = (u8 *)(mg_addr)address.j;
+    chroma = luma + (size_t)stride * (size_t)rows;
+    if (p->format == MEGLER_CODEC_NV12) {
+        const size_t pairs = (size_t)((p->width + 1) / 2) * 2;
+        for (y = 0; y < p->height; y++) memcpy(luma + (size_t)y * (size_t)stride, p->data + (size_t)y * (size_t)p->stride, (size_t)p->width);
+        for (y = 0; y < (p->height + 1) / 2; y++) memcpy(chroma + (size_t)y * (size_t)stride, p->chroma + (size_t)y * (size_t)p->chroma_stride, pairs);
+    } else {
+        mg_image_nv12(p->data, p->format == MEGLER_CODEC_BGRA, p->width, p->height, (size_t)p->stride, luma, chroma, stride);
+    }
+    c->ret.z = 1;
+}
+
 N(Media_freeFrame) { mg_mcodec_free_frame((mg_mframe *)(mg_addr)c->args[0].j); }
 N(Media_flush) { mg_mcodec_flush(CODEC); }
 N(Media_destroy) { mg_mcodec_destroy(CODEC); }
@@ -1320,6 +1353,7 @@ static const mg_jhle k_media[] = {
     { "megler/MediaCodecNative", "nextPcm", NULL, Media_nextPcm },
     { "megler/MediaCodecNative", "renderFrame", NULL, Media_renderFrame },
     { "megler/MediaCodecNative", "showFrame", NULL, Media_showFrame },
+    { "megler/MediaCodecNative", "yuvFrame", NULL, Media_yuvFrame },
     { "megler/MediaCodecNative", "freeFrame", NULL, Media_freeFrame },
     { "megler/MediaCodecNative", "flush", NULL, Media_flush },
     { "megler/MediaCodecNative", "destroy", NULL, Media_destroy },

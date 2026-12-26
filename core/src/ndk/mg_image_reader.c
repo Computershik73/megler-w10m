@@ -166,32 +166,38 @@ u8 *mg_image_yuv(mg_image *i, i32 *stride, u8 **chroma)
  * The colours' luma and chroma, in 256ths: BT.601 under 720 lines and BT.709 from there, video range, which is what Android's
  * decoders and who reads them take a stream that does not say to be (drivers/mg_java_media.c turns pictures into colour so).
  */
-static bool make_yuv(mg_image *i)
+void mg_image_nv12(const u8 *colours, bool bgra, i32 width, i32 height, size_t row, u8 *luma, u8 *chroma, i32 stride)
 {
-    const bool b709 = i->height >= 720;
+    const bool b709 = height >= 720;
     const i32 yr = b709 ? 47 : 66, yg = b709 ? 157 : 129, yb = b709 ? 16 : 25;
     const i32 ur = b709 ? -26 : -38, ug = b709 ? -87 : -74, ub = b709 ? 113 : 112, vr = 112, vg = b709 ? -102 : -94, vb = b709 ? -10 : -18;
-    const u8 *rgba = i->rgba_there && i->buffer ? mg_ahb_read(i->buffer) : NULL;
-    const size_t row = (size_t)i->width * 4;
-    i32 stride, x, y;
-    u8 *luma, *chroma;
-    if (!rgba || !(luma = mg_image_yuv(i, &stride, &chroma))) return false;
-    for (y = 0; y < i->height; y++) {
-        const u8 *s = rgba + (size_t)y * row;
+    const int R = bgra ? 2 : 0, B = 2 - R;
+    i32 x, y;
+    for (y = 0; y < height; y++) {
+        const u8 *s = colours + (size_t)y * row;
         u8 *d = luma + (size_t)y * (size_t)stride;
-        for (x = 0; x < i->width; x++, s += 4) d[x] = (u8)(((yr * s[0] + yg * s[1] + yb * s[2] + 128) >> 8) + 16);
-        if (stride > i->width) d[i->width] = d[i->width - 1];
+        for (x = 0; x < width; x++, s += 4) d[x] = (u8)(((yr * s[R] + yg * s[1] + yb * s[B] + 128) >> 8) + 16);
+        if (stride > width) d[width] = d[width - 1];
     }
-    for (y = 0; y < i->height; y += 2) {
-        const u8 *s0 = rgba + (size_t)y * row, *s1 = y + 1 < i->height ? s0 + row : s0;
+    for (y = 0; y < height; y += 2) {
+        const u8 *s0 = colours + (size_t)y * row, *s1 = y + 1 < height ? s0 + row : s0;
         u8 *d = chroma + (size_t)(y / 2) * (size_t)stride;
-        for (x = 0; x < i->width; x += 2, d += 2) {
-            const i32 a = x * 4, b = x + 1 < i->width ? a + 4 : a;
-            const i32 r = s0[a] + s0[b] + s1[a] + s1[b], g = s0[a + 1] + s0[b + 1] + s1[a + 1] + s1[b + 1], bl = s0[a + 2] + s0[b + 2] + s1[a + 2] + s1[b + 2];
+        for (x = 0; x < width; x += 2, d += 2) {
+            const i32 a = x * 4, b = x + 1 < width ? a + 4 : a;
+            const i32 r = s0[a + R] + s0[b + R] + s1[a + R] + s1[b + R], g = s0[a + 1] + s0[b + 1] + s1[a + 1] + s1[b + 1], bl = s0[a + B] + s0[b + B] + s1[a + B] + s1[b + B];
             d[0] = (u8)(((ur * r + ug * g + ub * bl + 512) >> 10) + 128);
             d[1] = (u8)(((vr * r + vg * g + vb * bl + 512) >> 10) + 128);
         }
     }
+}
+
+static bool make_yuv(mg_image *i)
+{
+    const u8 *rgba = i->rgba_there && i->buffer ? mg_ahb_read(i->buffer) : NULL;
+    i32 stride;
+    u8 *luma, *chroma;
+    if (!rgba || !(luma = mg_image_yuv(i, &stride, &chroma))) return false;
+    mg_image_nv12(rgba, false, i->width, i->height, (size_t)i->width * 4, luma, chroma, stride);
     return true;
 }
 

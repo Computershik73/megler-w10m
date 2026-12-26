@@ -68,6 +68,12 @@ typedef struct mg_image_plane {
     i32 size, row_stride, pixel_stride;
 } mg_image_plane;
 int mg_image_planes(mg_image *i, mg_image_plane out[3]);
+/*
+ * A picture of colours -- R, G, B, A, or B, G, R, A where `bgra`; rows of `row` bytes -- as luma, and as U and V in turn at half the
+ * size both ways, both in rows of `stride` bytes (the width rounded up to a multiple of 2 at least): BT.601 under 720 lines
+ * and BT.709 from there, video range.
+ */
+void mg_image_nv12(const u8 *colours, bool bgra, i32 width, i32 height, size_t row, u8 *luma, u8 *chroma, i32 stride);
 
 /*
  * What native code draws on (AImageReader_getWindow): the window of a texture of the framework's whose pictures come here

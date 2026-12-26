@@ -12642,6 +12642,21 @@ Android's codec does in a process of its own:
   their frames.
 - **A codec used again.** After `stop()` the codec is configured for its next
   stream and started, as Android's can be; it refused (`IllegalStateException`).
+- **No surface.** An app that configures a picture decoder with none reads the
+  pictures itself: `getOutputBuffer` is a picture's luma and then its U and V
+  in turn (`COLOR_FormatYUV420SemiPlanar`, as the output format says, rows and
+  their number rounded up to even), and `getOutputImage` the same bytes as
+  YUV_420_888's planes (`megler.media.CodecImage`). They are made as they are
+  first asked for, from the decoder's own luma and chroma or, of a picture on
+  the graphics processor, from its colours (BT.601 under 720 lines, BT.709 from
+  there). There were none up to 0.1.0.989, though `CodecCapabilities` named both
+  colour formats.
+- **The old arrays.** `getOutputBuffers()`, asked for once as the codec has
+  started, is the one array for as long as `INFO_OUTPUT_BUFFERS_CHANGED` does
+  not come, and an output's bytes are in its place as it is handed out. It was
+  a new array of what was there at that moment, so that an app written before
+  Android 5 found nothing in the one it kept: no sound, or a
+  `BufferUnderflowException`.
 
 What the core does between an app's buffers and that call:
 
