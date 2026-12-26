@@ -341,6 +341,7 @@ void *mg_mem_reserve_high(size_t size)
 }
 
 static MG_THREAD_LOCAL int t_places_how;
+static MG_THREAD_LOCAL u64 t_places_waited;
 
 void mg_mem_hold_places(bool on)
 {
@@ -1746,10 +1747,16 @@ static int places_take(bool alone)
         prio_apply(me, GetCurrentThread());
         how = PLACES_LIFTED;
     }
-    if (alone) AcquireSRWLockExclusive(&g_place_lock);
-    else AcquireSRWLockShared(&g_place_lock);
+    if (!(alone ? TryAcquireSRWLockExclusive(&g_place_lock) : TryAcquireSRWLockShared(&g_place_lock))) {
+        const u64 began = mg_time_monotonic_ns();
+        if (alone) AcquireSRWLockExclusive(&g_place_lock);
+        else AcquireSRWLockShared(&g_place_lock);
+        t_places_waited += mg_time_monotonic_ns() - began;
+    }
     return how;
 }
+
+u64 mg_mem_places_waited(void) { return t_places_waited; }
 
 static void places_give(bool alone, int how)
 {

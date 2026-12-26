@@ -652,6 +652,8 @@ void mg_section_close(mg_section *s)
 }
 
 void mg_mem_hold_places(bool on) { t_holds_places = on; }
+u64 mg_mem_places_waited(void) { return 0; }
+void mg_host_page_costs(const char *file, void (*line)(const char *text, void *user), void *user) { (void)file; line("not measured on this host", user); }
 
 void *mg_mem_reserve_at(void *p, size_t size)
 {

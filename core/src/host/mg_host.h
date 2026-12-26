@@ -64,6 +64,8 @@ MG_HOSTAPI void *mg_mem_reserve_at(void *p, size_t size);
  * take some, where nothing below has room. No other of the host's functions that give addresses may be called meanwhile, nor anything logged.
  */
 MG_HOSTAPI void mg_mem_hold_places(bool on);
+/* How long the calling thread has waited in all for others to let go of the places: for the log. */
+MG_HOSTAPI u64 mg_mem_places_waited(void);
 /*
  * The same at the highest free range that holds it: Windows otherwise takes the lowest (MEM_TOP_DOWN); POSIX's mmap places
  * downward from the top as it is, and this is mg_mem_reserve there. For what is big and lasts, kept apart from the many small

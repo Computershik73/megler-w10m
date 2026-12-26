@@ -1480,7 +1480,7 @@ static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
     return n;
 }
 
-static MG_THREAD_LOCAL u64 t_map_steps[6];
+static MG_THREAD_LOCAL u64 t_map_steps[6];     /* (the last: how long the thread had waited for the places before, mg_mem_places_waited) */
 
 /* When this file was compiled: what a patch's record on disk is good for (mg_ld_text.c, record_build). */
 const char *mg_ld_build(void) { return __DATE__ " " __TIME__; }
@@ -1562,6 +1562,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     lib->phnum = (int)phnum;
     lib->phdr = ph;
     t_map_steps[0] = mg_time_monotonic_ns();
+    t_map_steps[5] = mg_mem_places_waited();
     read_code_sections(lib, src, eh);
     t_map_steps[1] = mg_time_monotonic_ns();
 
@@ -1930,10 +1931,11 @@ static void say_slow_steps(const char *name, const u64 *t, int n)
     if (t[n - 1] - t[0] < 500000000ull) return;
     for (i = 1; i < n && at < sizeof(line); i++)
         at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
-    mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u",
+    mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u; "
+            "waited for others' places %u",
             name, (unsigned)((t[n - 1] - t[0]) / 1000000u), line, (unsigned)((t_map_steps[1] - t_map_steps[0]) / 1000000u),
             (unsigned)((t_map_steps[2] - t_map_steps[1]) / 1000000u), (unsigned)((t_map_steps[3] - t_map_steps[2]) / 1000000u),
-            (unsigned)((t_map_steps[4] - t_map_steps[3]) / 1000000u));
+            (unsigned)((t_map_steps[4] - t_map_steps[3]) / 1000000u), (unsigned)((mg_mem_places_waited() - t_map_steps[5]) / 1000000u));
 }
 
 /*

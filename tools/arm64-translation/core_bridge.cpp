@@ -1039,6 +1039,8 @@ void CoreBridge::bindHost(GuestImports& imports) {
     });
     // Guest threads are scheduled cooperatively: nobody takes an address between its release and the next call.
     imports.bind("mg_mem_hold_places", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_mem_places_waited", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_host_page_costs", [](const auto&) -> Address { return 0; });
     // A guest thread's stack is the probe's own memory, all of it there: none is given back over a long wait.
     // And none grows by a guard page of Windows' own; the outputs of the count are zeroed by who asks. An interruption's registers are nobody's: none is made.
     for (const auto name : {"mg_thread_stack_rest", "mg_thread_stack_back", "mg_thread_stacks_rest_set", "mg_thread_stacks_rest_on", "mg_thread_stack_lazy", "mg_thread_stacks_lazy",
