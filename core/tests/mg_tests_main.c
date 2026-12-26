@@ -804,6 +804,7 @@ MG_HOSTAPI int mg_gfx_windows_check_present(const megler_gfx_host *h, void (MEGL
 MG_HOSTAPI int mg_gfx_windows_check_gl(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_canvas(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_big_text(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
+MG_HOSTAPI int mg_gfx_windows_check_direction(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_video(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_texture_9_3(const megler_gfx_host *h, void (MEGLER_CB *line)(const char *text, void *user), int *checks);
 MG_HOSTAPI int mg_gfx_windows_check_host_fonts(void (MEGLER_CB *line)(const char *text, void *user), int *checks);
@@ -957,6 +958,7 @@ static int gfx_windows_mode(int argc, char **argv)
     failed = mg_gfx_scenes_run(&config, NULL, NULL, &checks);
     /* Windows' fonts for Android's font list, which the shell finds through DirectWrite whichever way it draws. */
     failed += mg_gfx_windows_check_host_fonts(print_line, &checks);
+    failed += mg_gfx_windows_check_direction(config.host, print_line, &checks);
     if ((way == 0 || way == 3) && mg_gfx_windows_on_gpu()) {
         failed += mg_gfx_windows_check_present(config.host, print_line, &checks);
         failed += mg_gfx_windows_check_canvas(config.host, print_line, &checks);

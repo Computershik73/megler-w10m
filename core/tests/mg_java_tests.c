@@ -799,6 +799,73 @@ static MEGLER_CB void angle_draw_texture(void *user, void *canvas, int id, float
     mg_lock_release(&AT.lock);
 }
 
+/*
+ * A shell's own drawing in place of the stand-in's: the PC's test program gives its shell's (app/Megler/player/GfxHost.cpp, Direct2D and DirectWrite,
+ * where MEGLER_TESTS_SHELL=1 tools/build-desktop.sh put it in) as the environment's MG_TEST_DRAWN_BY=shell asks, with Android's own fonts from the folder
+ * MEGLER_GFX_FONTS names: text as a phone has it, its widths and its lines, where the stand-in has a box for each letter. Of each canvas the memory it draws
+ * for is kept here, for the pictures.
+ */
+static const megler_gfx_host *g_shell_gfx;
+static struct {
+    mg_lock lock;
+    struct { void *canvas; const void *pixels; int w, h, stride; } of[512];
+} g_shell_canvases = { MG_LOCK_INIT, { { 0, 0, 0, 0, 0 } } };
+
+MEGLER_API void mg_tests_drawn_by(const megler_gfx_host *shell) { g_shell_gfx = shell; }
+
+static MEGLER_CB void *shell_canvas_new(void *user, void *pixels, int width, int height, int stride)
+{
+    void *canvas = g_shell_gfx->canvas_new(user, pixels, width, height, stride);
+    int i;
+    mg_lock_acquire(&g_shell_canvases.lock);
+    for (i = 0; canvas && i < (int)MG_COUNT(g_shell_canvases.of) && g_shell_canvases.of[i].canvas; i++) { }
+    if (canvas && i < (int)MG_COUNT(g_shell_canvases.of)) {
+        g_shell_canvases.of[i].canvas = canvas;
+        g_shell_canvases.of[i].pixels = pixels;
+        g_shell_canvases.of[i].w = width;
+        g_shell_canvases.of[i].h = height;
+        g_shell_canvases.of[i].stride = stride;
+    }
+    mg_lock_release(&g_shell_canvases.lock);
+    return canvas;
+}
+
+static void shell_canvas_gone(void *canvas)
+{
+    int i;
+    mg_lock_acquire(&g_shell_canvases.lock);
+    for (i = 0; i < (int)MG_COUNT(g_shell_canvases.of); i++)
+        if (g_shell_canvases.of[i].canvas == canvas) g_shell_canvases.of[i].canvas = NULL;
+    mg_lock_release(&g_shell_canvases.lock);
+}
+static MEGLER_CB void shell_canvas_free(void *user, void *canvas)
+{
+    shell_canvas_gone(canvas);
+    g_shell_gfx->canvas_free(user, canvas);
+}
+static MEGLER_CB void shell_canvas_discard(void *user, void *canvas)
+{
+    shell_canvas_gone(canvas);
+    g_shell_gfx->canvas_discard(user, canvas);
+}
+
+static bool canvas_pixels(void *canvas, const void **pixels, int *width, int *height, int *stride)
+{
+    int i;
+    if (!g_shell_gfx) return mg_gfx_standin_pixels(canvas, pixels, width, height, stride);
+    g_shell_gfx->flush(g_shell_gfx->user, canvas);
+    mg_lock_acquire(&g_shell_canvases.lock);
+    for (i = 0; i < (int)MG_COUNT(g_shell_canvases.of) && g_shell_canvases.of[i].canvas != canvas; i++) { }
+    if (i < (int)MG_COUNT(g_shell_canvases.of)) {
+        *pixels = g_shell_canvases.of[i].pixels;
+        *width = g_shell_canvases.of[i].w;
+        *height = g_shell_canvases.of[i].h;
+        *stride = g_shell_canvases.of[i].stride;
+    }
+    mg_lock_release(&g_shell_canvases.lock);
+    return i < (int)MG_COUNT(g_shell_canvases.of);
+}
+
 /* With MG_GFX_RECORD: the app's drawing written to that file (mg_gfx_record.c), the window's canvas last shown, which each
    picture written puts into the record, for `tools/build-tests.sh win`'s --gfx-replay to draw again with Direct2D. */
 static bool g_recording;
@@ -808,7 +875,7 @@ static MEGLER_CB bool present_canvas(void *user, void *canvas, int x, int y, int
 {
     const void *pixels;
     int w, h, stride, r;
-    if (!mg_gfx_standin_pixels(canvas, &pixels, &w, &h, &stride)) return false;
+    if (!canvas_pixels(canvas, &pixels, &w, &h, &stride) || !pixels) return false;
     g_shown_canvas = canvas;
     mg_atomic_xchg(&g_canvas_showing, 1);
     mg_lock_acquire(&GL.lock);
@@ -2329,7 +2396,12 @@ static bool start(const char *apk, const char *android_root)
     cfg.on_exit = on_exit_cb;
     cfg.window.present_pixels = present_pixels;
     cfg.window.present_pixels_part = present_pixels_part;
-    cfg.gfx = *mg_gfx_standin();
+    cfg.gfx = g_shell_gfx ? *g_shell_gfx : *mg_gfx_standin();
+    if (g_shell_gfx) {
+        cfg.gfx.canvas_new = shell_canvas_new;
+        cfg.gfx.canvas_free = shell_canvas_free;
+        if (cfg.gfx.canvas_discard) cfg.gfx.canvas_discard = shell_canvas_discard;
+    }
     cfg.gfx.present = present_canvas;
     cfg.gfx.gl_frame = gl_frame;
     cfg.gfx.gl_place = gl_place;

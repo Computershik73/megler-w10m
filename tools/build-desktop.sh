@@ -168,9 +168,14 @@ HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_fork_win32.c core
            core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c
            core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "${GLUE#"$ROOT/"}")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)
+# (MEGLER_TESTS_SHELL=1: the shell's own drawing in the test program, Direct2D and DirectWrite, which MG_TEST_DRAWN_BY=shell has a Java app of
+# the tests drawn by: core/tests/mg_java_tests.c.)
+TESTS_SHELL=0
+[ "$WHAT" = tests ] && [ "${MEGLER_TESTS_SHELL:-0}" = 1 ] && TESTS_SHELL=1
 for s in core/src/appx/*.c; do HOST_SRCS+=("$s"); done
 COFF_FLAGS=(--target=$WIN /nologo /c /O2 /MT /W3 /utf-8 /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_ELF_HOST=1
             /Icore/src /Icore/third_party/zlib -Wno-microsoft-anon-tag -Wno-unused-parameter)
+[ "$TESTS_SHELL" = 1 ] && COFF_FLAGS+=(/DMG_TESTS_SHELL=1)
 COFF_OUT="$OUT/coff"
 COFF_EDGE=0
 if [ "$WHAT" = app ]; then
@@ -188,8 +193,21 @@ python tools/build-coff.py "$(w "$LLVM/clang-cl.exe")" "$coff_win" "${MEGLER_COF
 if [ "$WHAT" = app ]; then exit 0; fi
 objs=()
 while IFS= read -r name; do objs+=("$coff_win\\$name"); done < "$COFF_OUT/objects.list"
+SHELL_LIBS=()
+if [ "$TESTS_SHELL" = 1 ]; then
+  mkdir -p "$OUT/shell"
+  for s in app/Megler/player/GfxHost.cpp core/tests/mg_gfx_windows.cpp; do
+    o="$OUT/shell/$(basename "$s" .cpp).obj"
+    if [ ! -f "$o" ] || [ "$s" -nt "$o" ] || [ app/Megler/player/GfxHost.h -nt "$o" ] || [ core/include/megler.h -nt "$o" ]; then
+      "$MEGLER_VC/bin/Hostx64/$VCARCH/cl.exe" /nologo /c /O2 /MT /W3 /EHsc /GR /permissive- /std:c++20 /utf-8 /DUNICODE /D_UNICODE /DNOMINMAX \
+        /D_CRT_SECURE_NO_WARNINGS "/I$(w "$ROOT/app/Megler")" "/I$(w "$ROOT/core/include")" "/Fo$(w "$o")" "$(w "$ROOT/$s")" || exit 1
+    fi
+    objs+=("$(w "$o")")
+  done
+  SHELL_LIBS=(d2d1.lib dwrite.lib windowscodecs.lib dxguid.lib user32.lib gdi32.lib)
+fi
 "$LLVM/lld-link.exe" /nologo /machine:$MACHINE /subsystem:console "/out:$(w "$OUT/mg_tests.exe")" "${objs[@]}" \
-  bcrypt.lib synchronization.lib ws2_32.lib iphlpapi.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib
+  bcrypt.lib synchronization.lib ws2_32.lib iphlpapi.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib ${SHELL_LIBS[@]+"${SHELL_LIBS[@]}"}
 echo "built $OUT/mg_tests.exe"
 
 if [ "$RUN" = 1 ]; then

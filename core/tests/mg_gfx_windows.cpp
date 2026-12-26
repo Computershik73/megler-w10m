@@ -737,6 +737,69 @@ int mg_gfx_windows_check_big_text(const megler_gfx_host* h, void (*line)(const c
     return failed;
 }
 
+/// A run that goes from right to left (MEGLER_GFX_TEXT_RTL): the mark after its last letter stands to the left of it, a bracket is the other one, the run
+/// begins at its left end all the same and is as wide as without, and its advances come in the text's order. Lines to `line`; how many checks failed.
+int mg_gfx_windows_check_direction(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
+    int failed = 0;
+    auto check = [&](bool ok, const char* what) {
+        ++*checks;
+        if (!ok) {
+            ++failed;
+            line(what, nullptr);
+        }
+    };
+    line("  runs of text from right to left", nullptr);
+    constexpr int w = 240, h2 = 80;
+    megler_gfx_paint paint = {};
+    paint.color = 0xFF000000u; paint.miter_limit = 4; paint.text_size = 40; paint.text_scale_x = 1;
+    paint.blend = MEGLER_GFX_BLEND_SRC_OVER; paint.filter_mode = -1; paint.flags = MEGLER_GFX_ANTI_ALIAS;
+    megler_gfx_paint leftward = paint;
+    leftward.flags |= MEGLER_GFX_TEXT_RTL;
+    struct Piece { const uint16_t* text; int count; float x; const megler_gfx_paint* paint; };
+    auto picture = [&](std::vector<Piece> pieces) {
+        std::vector<uint32_t> px(size_t(w) * h2, 0);
+        void* cv = h->canvas_new(h->user, px.data(), w, h2, w * 4);
+        if (!cv) return std::vector<uint32_t>();
+        h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+        for (const Piece& p : pieces) h->draw_text(h->user, cv, p.text, p.count, p.x, 56, p.paint, nullptr, nullptr);
+        h->flush(h->user, cv);
+        h->canvas_free(h->user, cv);
+        return px;
+    };
+    // (How many pixels of two pictures are far apart, and how many of the first are dark.)
+    auto apart = [&](const std::vector<uint32_t>& a, const std::vector<uint32_t>& b, int* dark) {
+        int n = 0;
+        *dark = 0;
+        for (size_t i = 0; i < a.size() && i < b.size(); i++) {
+            *dark += (a[i] & 255) < 128;
+            n += std::abs(int(a[i] & 255) - int(b[i] & 255)) > 100;
+        }
+        return n;
+    };
+    static const uint16_t word[] = {0x05D0, 0x05D1, '!'}, letters[] = {0x05D0, 0x05D1}, mark[] = {'!'}, open[] = {'('}, close[] = {')'};
+    const float whole = h->text_measure(h->user, word, 3, &paint, nullptr), whole2 = h->text_measure(h->user, word, 3, &leftward, nullptr);
+    const float markWide = h->text_measure(h->user, mark, 1, &paint, nullptr), lettersWide = h->text_measure(h->user, letters, 2, &paint, nullptr);
+    float each[3] = {0, 0, 0}, box[4] = {0, 0, 0, 0};
+    char text[240];
+    h->text_widths(h->user, word, 3, &leftward, nullptr, each);
+    snprintf(text, sizeof(text), "  FAIL a run from right to left is %.2f wide and %.2f without it, its letters and mark %.2f and %.2f, its advances %.2f %.2f %.2f",
+             whole2, whole, lettersWide, markWide, each[0], each[1], each[2]);
+    check(whole > 20 && std::abs(whole - whole2) < 0.1f && std::abs(each[2] - markWide) < 0.1f && std::abs(each[0] + each[1] - lettersWide) < 0.1f, text);
+    h->text_bounds(h->user, word, 3, &leftward, nullptr, box);
+    snprintf(text, sizeof(text), "  FAIL its ink is from %.2f to %.2f of its %.2f", box[0], box[2], whole);
+    check(box[0] > -4 && box[2] < whole + 4 && box[2] - box[0] > whole / 2, text);
+    int dark = 0, far = apart(picture({{word, 3, 40, &leftward}}), picture({{mark, 1, 40, &paint}, {letters, 2, 40 + markWide, &paint}}), &dark);
+    snprintf(text, sizeof(text), "  FAIL the mark at the end of a run from right to left is not at its left end: %d of %d dark pixels far apart", far, dark);
+    check(dark > 100 && far < dark / 8, text);
+    far = apart(picture({{word, 3, 40, &paint}}), picture({{letters, 2, 40, &paint}, {mark, 1, 40 + lettersWide, &paint}}), &dark);
+    snprintf(text, sizeof(text), "  FAIL the mark at the end of a run of a text from left to right is not at its right end: %d of %d dark pixels far apart", far, dark);
+    check(dark > 100 && far < dark / 8, text);
+    far = apart(picture({{open, 1, 40, &leftward}}), picture({{close, 1, 40, &paint}}), &dark);
+    snprintf(text, sizeof(text), "  FAIL a bracket in a run from right to left is not the other one: %d of %d dark pixels far apart", far, dark);
+    check(dark > 30 && far < dark / 8, text);
+    return failed;
+}
+
 int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const char* text, void* user), int* checks) {
     megler::app::GfxHost& gfx = megler::app::GfxHost::shared();
     int failed = 0;
