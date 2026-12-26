@@ -9154,6 +9154,8 @@ public class Main extends Activity {
      * - "codec-avc": the parameter sets as csd-0 and csd-1, every picture shown on a Surface over a SurfaceTexture: the
      *   output format first, then all 24 pictures in display order, then the end of the stream; the last one shown is in
      *   the SurfaceTexture, in the grey the stand-in made for its time;
+     * - "image-readers": the pictures drawn on an ImageReader's surface, by the decoder and by a canvas, are its images: with
+     *   a hardware buffer (PRIVATE, as Flutter asks for a plug-in's video), with luma and chroma (YUV_420_888), in colours;
      * - "codec-avc-flush": seven units, a flush, then from the IDR at 12 to the end: pictures 12 to 23 come out, none from
      *   before the flush;
      * - "codec-avc-inband": no csd; the parameter sets in a buffer flagged as codec-specific data first, as some apps send
@@ -9212,6 +9214,77 @@ public class Main extends Activity {
             detail = out + " shown=" + Integer.toHexString(pixel) + " grey=" + grey;
             return out.inOrder(0, 24) && out.ended && out.formats == 1 && out.format.getInteger(android.media.MediaFormat.KEY_WIDTH) == s.width
                     && out.format.getInteger(android.media.MediaFormat.KEY_HEIGHT) == s.height && pixel == (0xFF000000 | grey << 16 | grey << 8 | grey);
+        });
+        step("image-readers", () -> {
+            Stream s = Stream.read(getAssets(), "avc.mgau");
+            StringBuilder said = new StringBuilder();
+            final int[] told = new int[1];
+            android.os.HandlerThread thread = new android.os.HandlerThread("image-reader");
+            thread.start();
+            final int luma = 16 + 8 * 23, grey = Math.min(255, (298 * (luma - 16) + 128) >> 8);
+            boolean good = true;
+            /* The decoder's: 24 pictures on each, none taken meanwhile: the newest is there, at its own time, and each was told of. */
+            for (int format : new int[] { android.graphics.ImageFormat.PRIVATE, android.graphics.ImageFormat.YUV_420_888 }) {
+                boolean yuv = format == android.graphics.ImageFormat.YUV_420_888;
+                android.media.ImageReader r = android.media.ImageReader.newInstance(16, 16, format, 2,
+                        yuv ? android.hardware.HardwareBuffer.USAGE_CPU_READ_OFTEN : android.hardware.HardwareBuffer.USAGE_GPU_SAMPLED_IMAGE);
+                told[0] = 0;
+                r.setOnImageAvailableListener(x -> { synchronized (told) { told[0]++; told.notifyAll(); } }, new android.os.Handler(thread.getLooper()));
+                boolean empty = r.acquireLatestImage() == null && r.getSurface().isValid();
+                android.media.MediaCodec codec = android.media.MediaCodec.createDecoderByType("video/avc");
+                codec.configure(s.format(true), r.getSurface(), null, 0);
+                codec.start();
+                Decoded out = new Decoded();
+                feed(codec, s, 0, s.samples.size(), true, out, true);
+                codec.release();
+                synchronized (told) { for (int k = 0; k < 50 && told[0] < 24; k++) told.wait(100); }
+                android.media.Image i = r.acquireLatestImage();
+                android.media.Image.Plane[] p = i.getPlanes();
+                int seen;
+                if (yuv) {
+                    java.nio.ByteBuffer y = p[0].getBuffer(), u = p[1].getBuffer(), v = p[2].getBuffer();
+                    int at = (s.height - 1) * p[0].getRowStride() + s.width - 1;
+                    seen = y.get(0) == (byte) luma && y.get(at) == (byte) luma && y.remaining() == at + 1 && u.get(0) == (byte) 128 && v.get(v.remaining() - 1) == (byte) 128
+                            && p[1].getPixelStride() == 2 && p[0].getPixelStride() == 1 ? grey : -1;
+                } else {
+                    android.hardware.HardwareBuffer b = i.getHardwareBuffer();
+                    android.graphics.Bitmap shown = android.graphics.Bitmap.wrapHardwareBuffer(b, null);
+                    seen = b.getWidth() == s.width && b.getFormat() == 1 && shown.getPixel(0, 0) == shown.getPixel(s.width - 1, s.height - 1) ? shown.getPixel(s.width / 2, s.height / 2) & 255 : -1;
+                    b.close();
+                }
+                said.append(yuv ? "; yuv: " : "private: ").append(out).append(" told=").append(told[0]).append(" ").append(i.getWidth()).append("x").append(i.getHeight()).append(" planes=")
+                        .append(p.length).append(" at=").append(i.getTimestamp()).append(" seen=").append(seen).append("/").append(grey);
+                good &= empty && out.inOrder(0, 24) && told[0] == 24 && i.getWidth() == s.width && i.getHeight() == s.height && p.length == (yuv ? 3 : 0) && seen == grey
+                        && Math.abs(i.getTimestamp() - 23 * 1000000000L / 30) < 1000000 && r.acquireLatestImage() == null;
+                i.close();
+                i.close();
+                boolean closed = false;
+                try { i.getWidth(); } catch (IllegalStateException e) { closed = true; }
+                r.close();
+                good &= closed && !r.getSurface().isValid();
+            }
+            /* A canvas', as Flutter draws a plug-in's view: three pictures on a reader of two images; the oldest first, then the newest, and no third. */
+            android.media.ImageReader r = android.media.ImageReader.newInstance(5, 3, android.graphics.PixelFormat.RGBA_8888, 2);
+            for (int colour : new int[] { 0xFF102030, 0xFF405060, 0xFF708090 }) {
+                android.graphics.Canvas c = colour == 0xFF405060 ? r.getSurface().lockCanvas(null) : r.getSurface().lockHardwareCanvas();
+                c.drawColor(colour);
+                r.getSurface().unlockCanvasAndPost(c);
+            }
+            android.media.Image first = r.acquireNextImage(), last = r.acquireLatestImage();
+            String third = "none";
+            try { if (r.acquireNextImage() != null) third = "a third"; } catch (IllegalStateException e) { third = "refused"; }
+            for (android.media.Image i : new android.media.Image[] { first, last }) {
+                java.nio.ByteBuffer b = i.getPlanes()[0].getBuffer();
+                int at = 2 * i.getPlanes()[0].getRowStride() + 4 * i.getPlanes()[0].getPixelStride();
+                said.append("; canvas: ").append(i.getWidth()).append("x").append(i.getHeight()).append(" ").append(b.get(at) & 255).append(",").append(b.get(at + 1) & 255).append(",")
+                        .append(b.get(at + 2) & 255).append(",").append(b.get(at + 3) & 255);
+                i.close();
+            }
+            said.append(" third=").append(third);
+            r.close();
+            thread.quit();
+            detail = said.toString();
+            return good && detail.endsWith("; canvas: 5x3 16,32,48,255; canvas: 5x3 112,128,144,255 third=refused");
         });
         for (final String kind : new String[] { "vp9", "vp8" }) step("codec-" + kind, () -> {
             Stream s = Stream.read(getAssets(), kind + ".mgau");
