@@ -2318,51 +2318,137 @@ i64 mg_atomic_cas64(volatile i64 *p, i64 expect, i64 value) { return __sync_val_
  */
 #if defined(__QNXNTO__)
 /*
- * QNX has no futex syscall. A fixed table of 64 buckets, each a mutex and a monotonic-clock condition, stands in: the
- * address is hashed to a bucket, the wait checks *addr under the bucket lock and sleeps on its condition, and the wake
- * broadcasts the bucket. Several addresses share a bucket, so a wake can touch unrelated waiters -- a spurious wake, which
- * the contract allows (the caller rechecks *addr). Correct, if not as sharp as a per-address kernel futex.
+ * QNX has no futex: this stands in. A word's address is hashed to one of 256 lines of sleepers. Who waits looks at the word
+ * under the line's mutex, stands at its end and sleeps on a condition of its own; who wakes takes the first that sleeps on
+ * that word, or all of them, out of the line, lets go of the mutex and signals theirs. A wake wakes whom it is for and nobody
+ * else; where nobody sleeps in the line it is a look at its count.
+ *
+ * It was 64 buckets of a mutex and a condition each, which every wake broadcast. The guest's mutexes, conditions, semaphores and
+ * loops all stand on this, so each signal of an app's woke every thread asleep in the bucket, some of the hundred and more an
+ * app has in its pools, each to take the bucket's mutex, look at its own word and sleep again. On the BlackBerry Leap two
+ * threads that wake each other in turn did it 1,700 to 3,500 times a second beside 150 that sleep, and do 40,000 to 50,000
+ * (probe/futexbench.c, 2026-12-26; a semaphore for each instead of the condition: 16,000).
+ *
+ * A sleeper's memory is a thread's while it lives, then another's, and is never given back: a signal comes after the line's
+ * mutex is let go of, and may find that its thread has gone on, or has ended -- a wake for no reason, after which it looks at
+ * `woken` and sleeps again.
  */
-#define FUTEX_BUCKETS 64
+#define FUTEX_LINES 256
+typedef struct sleeper {
+    struct sleeper *next, *prev;       /* in its line; `next` among the free ones */
+    volatile i32 *on;
+    bool woken;                        /* under the line's mutex */
+    pthread_cond_t c;
+} sleeper;
 static struct {
     pthread_mutex_t m;
-    pthread_cond_t c;
-} g_futex[FUTEX_BUCKETS];
+    sleeper *first, *last;
+    volatile i32 n;                    /* who stands in it or is about to */
+} g_futex[FUTEX_LINES];
 static pthread_once_t g_futex_once = PTHREAD_ONCE_INIT;
+static pthread_key_t g_sleeper_key;
+static pthread_mutex_t g_sleepers_lock = PTHREAD_MUTEX_INITIALIZER;
+static sleeper *g_sleepers_free;
+static MG_THREAD_LOCAL sleeper *t_sleeper;
+
+/* As its thread ends (one that waits again after that, in a later destructor, takes another). */
+static void sleeper_give(void *w)
+{
+    t_sleeper = NULL;
+    pthread_mutex_lock(&g_sleepers_lock);
+    ((sleeper *)w)->next = g_sleepers_free;
+    g_sleepers_free = (sleeper *)w;
+    pthread_mutex_unlock(&g_sleepers_lock);
+}
 
 static void futex_setup(void)
 {
-    pthread_condattr_t a;
+    static bool keyed;
     int i;
-    pthread_condattr_init(&a);
-    pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
-    for (i = 0; i < FUTEX_BUCKETS; i++) {
+    for (i = 0; i < FUTEX_LINES; i++) {
         pthread_mutex_init(&g_futex[i].m, NULL);
-        pthread_cond_init(&g_futex[i].c, &a);
+        g_futex[i].first = g_futex[i].last = NULL;
+        g_futex[i].n = 0;
     }
-    pthread_condattr_destroy(&a);
+    if (!keyed) keyed = pthread_key_create(&g_sleeper_key, sleeper_give) == 0;
+}
+
+static sleeper *sleeper_mine(void)
+{
+    sleeper *w = t_sleeper;
+    if (w) return w;
+    pthread_mutex_lock(&g_sleepers_lock);
+    if ((w = g_sleepers_free) != NULL) g_sleepers_free = w->next;
+    pthread_mutex_unlock(&g_sleepers_lock);
+    if (!w) {
+        pthread_condattr_t a;
+        w = (sleeper *)calloc(1, sizeof(*w));
+        if (!w) return NULL;
+        pthread_condattr_init(&a);
+        pthread_condattr_setclock(&a, CLOCK_MONOTONIC);
+        pthread_cond_init(&w->c, &a);
+        pthread_condattr_destroy(&a);
+    }
+    pthread_setspecific(g_sleeper_key, w);
+    return t_sleeper = w;
+}
+
+static unsigned futex_line(volatile i32 *addr) { return ((u32)((uintptr_t)addr >> 2) * 2654435761u) >> 24; }
+
+/* Out of its line, under the line's mutex. */
+static void sleeper_leave(unsigned b, sleeper *w)
+{
+    if (w->prev) w->prev->next = w->next;
+    else g_futex[b].first = w->next;
+    if (w->next) w->next->prev = w->prev;
+    else g_futex[b].last = w->prev;
+    __atomic_sub_fetch(&g_futex[b].n, 1, __ATOMIC_SEQ_CST);
 }
 
 bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
-    unsigned b;
+    const bool forever = timeout_ns == 0 || timeout_ns == (u64)-1;
+    struct timespec until;
     bool timed_out = false;
+    unsigned b;
+    sleeper *w;
+    /* Contract (mg_host.h): false only when the timeout ran out; true on a word that is another, on a wake, or for no reason. */
+    if (*addr != expect) return true;
     pthread_once(&g_futex_once, futex_setup);
-    b = (unsigned)(((uintptr_t)addr >> 2) & (FUTEX_BUCKETS - 1));
+    w = sleeper_mine();
+    if (!w) {
+        sched_yield();
+        return true;
+    }
+    if (!forever) {
+        clock_gettime(CLOCK_MONOTONIC, &until);
+        until.tv_sec += (time_t)(timeout_ns / 1000000000ull);
+        until.tv_nsec += (long)(timeout_ns % 1000000000ull);
+        if (until.tv_nsec >= 1000000000l) { until.tv_nsec -= 1000000000l; until.tv_sec++; }
+    }
+    b = futex_line(addr);
+    /* (Counted before the word is looked at: who wakes changes the word and then looks at the count.) */
+    __atomic_add_fetch(&g_futex[b].n, 1, __ATOMIC_SEQ_CST);
     pthread_mutex_lock(&g_futex[b].m);
-    /* Contract (mg_host.h): return false ONLY when the timeout ran out; true on
-     * a value mismatch (no wait), a wake, or spuriously. */
-    if (*addr == expect) {
-        if (timeout_ns == 0 || timeout_ns == (u64)-1) {
-            pthread_cond_wait(&g_futex[b].c, &g_futex[b].m);
-        } else {
-            struct timespec ts;
-            clock_gettime(CLOCK_MONOTONIC, &ts);
-            ts.tv_sec += (time_t)(timeout_ns / 1000000000ull);
-            ts.tv_nsec += (long)(timeout_ns % 1000000000ull);
-            if (ts.tv_nsec >= 1000000000l) { ts.tv_nsec -= 1000000000l; ts.tv_sec++; }
-            timed_out = (pthread_cond_timedwait(&g_futex[b].c, &g_futex[b].m, &ts) == ETIMEDOUT);
+    if (*addr != expect) {
+        __atomic_sub_fetch(&g_futex[b].n, 1, __ATOMIC_SEQ_CST);
+    } else {
+        w->on = addr;
+        w->woken = false;
+        w->next = NULL;
+        w->prev = g_futex[b].last;
+        if (w->prev) w->prev->next = w;
+        else g_futex[b].first = w;
+        g_futex[b].last = w;
+        {
+            WAIT_BEGIN_ON(MG_WAIT_FUTEX, NULL, (const void *)addr, NULL);
+            while (!w->woken && !timed_out) {
+                if (forever) pthread_cond_wait(&w->c, &g_futex[b].m);
+                else timed_out = pthread_cond_timedwait(&w->c, &g_futex[b].m, &until) == ETIMEDOUT && !w->woken;
+            }
+            WAIT_END();
         }
+        if (timed_out) sleeper_leave(b, w);
     }
     pthread_mutex_unlock(&g_futex[b].m);
     return !timed_out;
@@ -2370,13 +2456,25 @@ bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 
 void mg_futex_wake(volatile i32 *addr, bool all)
 {
+    sleeper *w, *next, *some[32];
+    int n = 0;
     unsigned b;
-    (void)all; /* the bucket is broadcast either way; a shared bucket cannot wake exactly one address */
     pthread_once(&g_futex_once, futex_setup);
-    b = (unsigned)(((uintptr_t)addr >> 2) & (FUTEX_BUCKETS - 1));
+    b = futex_line(addr);
+    __atomic_thread_fence(__ATOMIC_SEQ_CST);
+    if (!g_futex[b].n) return;
     pthread_mutex_lock(&g_futex[b].m);
-    pthread_cond_broadcast(&g_futex[b].c);
+    for (w = g_futex[b].first; w; w = next) {
+        next = w->next;
+        if (w->on != addr) continue;
+        sleeper_leave(b, w);
+        w->woken = true;
+        if (n < (int)MG_COUNT(some)) some[n++] = w;
+        else pthread_cond_signal(&w->c);
+        if (!all) break;
+    }
     pthread_mutex_unlock(&g_futex[b].m);
+    while (n > 0) pthread_cond_signal(&some[--n]->c);
 }
 #else
 bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
@@ -6122,10 +6220,11 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
  */
 static pthread_mutex_t *host_lock_at(int i)
 {
-    static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock };
+    static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
+                                            &g_sleepers_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
-    return i < FUTEX_BUCKETS ? &g_futex[i].m : NULL;
+    return i < FUTEX_LINES ? &g_futex[i].m : NULL;
 }
 
 static bool host_locks_take(void)
@@ -6156,7 +6255,10 @@ static void host_locks_anew(void)
     pthread_mutex_t *m;
     int i;
     for (i = 0; (m = host_lock_at(i)) != NULL; i++) pthread_mutex_init(m, NULL);
+    /* (The sleepers' lines are the parent's threads', and so are the kernel's halves of their conditions: the child's are new.) */
     futex_setup();
+    t_sleeper = NULL;
+    g_sleepers_free = NULL;
 }
 
 /*
