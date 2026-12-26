@@ -3274,6 +3274,14 @@ bool mg_breakpoint_add(mg_addr at)
 static char g_bp_why[200];
 const char *mg_breakpoints_why(void) { return g_bp_why; }
 
+/* A thread's own priority again after a moment above it: as the layer has it by now, or, of a thread the layer did not start, what it was. */
+static void level_again(mg_thread *t, HANDLE h, int level)
+{
+    if (level >= THREAD_PRIORITY_HIGHEST) return;
+    if (t->listed) prio_apply(t, h);
+    else SetThreadPriority(h, level);
+}
+
 bool mg_breakpoints_arm(mg_thread *t)
 {
     CONTEXT ctx;
@@ -3281,6 +3289,7 @@ bool mg_breakpoints_arm(mg_thread *t)
     LONG n = g_bp_n, i;
     bool ok;
     DWORD err = 0;
+    int level;
     if (!n) return true;
     if (!t || t->id == GetCurrentThreadId()) {
         RaiseException(EXCEPTION_MEGLER_ARM_BREAKPOINTS, 0, 0, NULL);
@@ -3291,8 +3300,18 @@ bool mg_breakpoints_arm(mg_thread *t)
         snprintf(g_bp_why, sizeof(g_bp_why), "thread %lu has ended", (unsigned long)t->id);
         return false;
     }
+    /*
+     * A stopped thread's registers are given and read by the thread itself, in the kernel, as it next has a core. One of an app's pool, below
+     * normal, had none for as long as the others kept them busy, up to four seconds, and the next one after it: Google Play services'
+     * DroidGuard, which every app with them loads as it starts, took 0.5 to 12.5 s so for the breakpoint of its one system call to be with the
+     * app's 80 to 140 threads (HP Elite x3, 0.1.0.995, 996), the loader's lock held, so that nothing else was loaded meanwhile. At the highest
+     * level it has a core at once; its own comes back after.
+     */
+    level = GetThreadPriority(h);
+    if (level < THREAD_PRIORITY_HIGHEST) SetThreadPriority(h, THREAD_PRIORITY_HIGHEST);
     if (SuspendThread(h) == (DWORD)-1) {
         snprintf(g_bp_why, sizeof(g_bp_why), "thread %lu: SuspendThread failed (%lu)", (unsigned long)t->id, (unsigned long)GetLastError());
+        level_again(t, h, level);
         self_give(t);
         return false;
     }
@@ -3317,6 +3336,7 @@ bool mg_breakpoints_arm(mg_thread *t)
         }
     }
     ResumeThread(h);
+    level_again(t, h, level);
     self_give(t);
     return ok;
 }
