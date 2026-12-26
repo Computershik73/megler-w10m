@@ -1118,6 +1118,27 @@ static bool services_are_microg(const char *apk)
     return microg;
 }
 
+/*
+ * Before anything of the app is read: its APKs stay what they are while it runs (mg_path_lasting), and what lies in their folder, among
+ * the code compiled of it and in the loader's records is Megler's alone to change (mg_path_known; the flag no-known-folders).
+ */
+static void files_begin(const megler_run_config *config)
+{
+    const char *slash = config->apk_path ? strrchr(config->apk_path, '/') : NULL;
+    if (!slash) return;
+    mg_path_lasting(config->apk_path);
+    if (config->splits_dir) mg_path_lasting(config->splits_dir);
+    if (mg_flag("no-known-folders")) return;
+    if (slash > config->apk_path) {
+        /* (ART looks for code beside each APK. Megler puts another app there while this one runs.) */
+        char *folder = mg_sprintf("%.*s", (int)(slash - config->apk_path), config->apk_path);
+        mg_path_known(folder, 30000);
+        free(folder);
+    }
+    if (config->code_dir) mg_path_known(config->code_dir, 60000);
+    if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -1135,6 +1156,7 @@ bool mg_run_start(const megler_run_config *config)
         mg_run_set_error("no APK given");
         return false;
     }
+    files_begin(config);
     mg_apk_free_list(g_splits, g_nsplits);
     gather_splits(config);
     if (!mg_apk_read_app(config->apk_path, (const char *const *)g_splits, g_nsplits, config->splits_dir, &info)) {
@@ -1219,19 +1241,6 @@ bool mg_run_start(const megler_run_config *config)
                                                                             : mg_sprintf("%s/apps/%s/ld-cache", megler_data_dir(), info.package);
         mg_ld_set_record_dir(records);
         free(records);
-    }
-    mg_path_lasting(config->apk_path);
-    if (config->splits_dir) mg_path_lasting(config->splits_dir);
-    if (!mg_flag("no-known-folders")) {
-        /* (The APKs' folder, where ART looks for code beside each: Megler puts an app there while it runs, but not this one.) */
-        const char *slash = config->apk_path ? strrchr(config->apk_path, '/') : NULL;
-        if (slash && slash > config->apk_path) {
-            char *folder = mg_sprintf("%.*s", (int)(slash - config->apk_path), config->apk_path);
-            mg_path_known(folder, 30000);
-            free(folder);
-        }
-        if (config->code_dir) mg_path_known(config->code_dir, 60000);
-        if (config->ld_records_dir) mg_path_known(config->ld_records_dir, 60000);
     }
     if (!mg_ld_add_apk(config->apk_path)) {
         mg_run_set_error("the APK cannot be opened");

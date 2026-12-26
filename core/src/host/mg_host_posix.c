@@ -3126,7 +3126,7 @@ struct mg_file {
     char *written;                     /* QNX: the path of a file opened for writing, whose kept stat its writes forget */
     bool dirty;                        /* ... and it was written */
 #if defined(__QNXNTO__)
-    const struct ram_file *ram;        /* read from its copy in memory (ram_look), whose descriptor `fd` is; else NULL */
+    const struct ram_file *ram;        /* read from its copy in memory (ram_look), or open once for all (lasting_look): whose descriptor `fd` is; else NULL */
     u64 ram_at;                        /* where the next read begins */
     mg_file *next, **at;               /* among those open for writing (g_written) */
 #endif
@@ -3303,11 +3303,13 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
 }
 
 #if defined(__QNXNTO__)
-bool mg_file_in_memory(const mg_file *f) { return f && f->ram; }
+/* (Of its struct, further down: ram_file.) */
+static bool in_memory(const mg_file *f);
+bool mg_file_in_memory(const mg_file *f) { return f && in_memory(f); }
 
 bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at)
 {
-    if (!f || !f->ram || !size || (offset & (MG_PAGE - 1)) || ((mg_addr)at & (MG_PAGE - 1))) return false;
+    if (!f || !in_memory(f) || !size || (offset & (MG_PAGE - 1)) || ((mg_addr)at & (MG_PAGE - 1))) return false;
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(at, size)) return false;
 #endif
@@ -3394,7 +3396,7 @@ void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t
     const size_t delta = (size_t)(offset - aligned);
     u8 *v;
     if (!f || !size) return NULL;
-    if (f->ram) return mg_file_map(f, offset, size, base, mapped);       /* (its pages are there: nothing to read) */
+    if (in_memory(f)) return mg_file_map(f, offset, size, base, mapped);       /* (its pages are there: nothing to read) */
     v = (u8 *)mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
     if (v == (u8 *)MAP_FAILED) return NULL;
     if (!read_into(f, aligned, v, size + delta)) {
@@ -3416,7 +3418,7 @@ void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_
     size_t head, tail_at;
     u8 *r;
     if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
-    if (f->ram) return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
+    if (in_memory(f)) return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
     head = (delta + *hole_lo + page - 1) & ~(page - 1);
     tail_at = (delta + *hole_hi) & ~(page - 1);
     if (tail_at <= head || tail_at >= whole) return NULL;
@@ -3554,9 +3556,11 @@ typedef struct ram_file {
     struct ram_file *next;
     u32 made;
     int fd;
-    const u8 *base;
+    const u8 *base;                        /* NULL: no copy, the file itself, open (lasting_look) */
     mg_stat st;                            /* the file's own */
+    char *path;                            /* ... and its path */
 } ram_file;
+static bool in_memory(const mg_file *f) { return f->ram && f->ram->base; }
 static void fill_stat(const struct stat *s, mg_stat *st);
 static ram_index *volatile g_ram;
 static char g_ram_root[512];
@@ -3656,6 +3660,48 @@ static const ram_file *ram_look(const char *path)
         if (fd >= 0) close(fd);
     }
     if (r) g_ram_hits++, g_ram_hit_bytes += r->st.size;
+    pthread_mutex_unlock(&g_ram_lock);
+    return r;
+}
+
+/*
+ * A file nobody changes while an app runs (mg_path_lasting: its APKs, the Android root) is open once for all who open it to be read:
+ * each has a place of its own in it (ram_at) and reads by offsets. An open is 3 ms to an app on BlackBerry 10, and TikTok
+ * Lite's start opened its fifteen APKs eight times each. NULL: opened as any other.
+ */
+#define LASTING_MOST 96
+static const ram_file *lasting_look(const char *path, int *err)
+{
+    static ram_file *all;
+    static int n;
+    ram_file *r;
+    struct stat s;
+    int fd;
+    *err = MG_E_OK;
+    if (!stat_lasts(path)) return NULL;
+    pthread_mutex_lock(&g_ram_lock);
+    for (r = all; r && strcmp(r->path, path) != 0; r = r->next) {}
+    pthread_mutex_unlock(&g_ram_lock);
+    if (r || n >= LASTING_MOST) return r;
+    fd = AGAIN(open(path, O_RDONLY | O_CLOEXEC));
+    if (fd < 0) {
+        *err = err_of(errno);
+        return NULL;
+    }
+    if (fstat(fd, &s) != 0 || S_ISDIR(s.st_mode)) {
+        close(fd);
+        *err = MG_E_ISDIR;
+        return NULL;
+    }
+    /* (Another thread's open of it meanwhile: one of the two is kept twice, to no harm.) */
+    r = (ram_file *)calloc(1, sizeof(*r));
+    r->fd = fd;
+    r->path = strdup(path);
+    fill_stat(&s, &r->st);
+    pthread_mutex_lock(&g_ram_lock);
+    r->next = all;
+    all = r;
+    n++;
     pthread_mutex_unlock(&g_ram_lock);
     return r;
 }
@@ -3893,8 +3939,16 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     int o = 0, fd;
     mg_file *f;
 #if defined(__QNXNTO__)
-    if (g_ram && !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !mg_path_is_foreign(path)) {
-        const ram_file *r = ram_look(path);
+    if (!(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !mg_path_is_foreign(path)) {
+        const ram_file *r = g_ram ? ram_look(path) : NULL;
+        if (!r) {
+            int why = mg_known_open(path);
+            if (why == MG_E_OK) r = lasting_look(path, &why);
+            if (why != MG_E_OK) {
+                if (err) *err = why;
+                return NULL;
+            }
+        }
         if (r) {
             /* (The copy's descriptor is every open one's of it: mg_file_close leaves it.) */
             f = (mg_file *)mg_alloc(sizeof(*f));
@@ -3907,7 +3961,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     }
     u32 ticket = 0;
     if (!mg_path_is_foreign(path)) {
-        const int known = flags & MG_O_CREATE ? MG_E_OK : mg_known_open(path);
+        const int known = (flags & MG_O_WRITE) && !(flags & MG_O_CREATE) ? mg_known_open(path) : MG_E_OK;      /* (to be read: asked above) */
         if (known != MG_E_OK) {
             if (err) *err = known;
             return NULL;
@@ -4104,7 +4158,7 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
     ssize_t r;
 #if defined(__QNXNTO__)
     int tries = 0;
-    if (f->ram) {
+    if (in_memory(f)) {
         if (offset >= f->ram->st.size) return 0;
         if (n > f->ram->st.size - offset) n = (size_t)(f->ram->st.size - offset);
         BEFORE_SYSTEM_WRITE(buf, n);
@@ -6998,7 +7052,7 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
 static pthread_mutex_t *host_lock_at(int i)
 {
     static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
-                                            &g_sleepers_lock, &g_written_lock };
+                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
     if (!i--) return mg_known_forking();

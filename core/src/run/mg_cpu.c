@@ -1396,6 +1396,13 @@ void mg_cpu_mark(int step)
     files_say(" up to the first frame", &C.files_began);
     faults_say(" up to the first frame", &C.faults_began, C.mark_at[step]);
     memory_calls_say(" up to the first frame", C.memory_began);
+#if defined(__QNXNTO__)
+    {
+        u32 answered = 0, listed = 0;
+        mg_path_known_counts(&answered, &listed);
+        mg_info("cpu: %u questions about paths answered by heart up to the first frame, for %u folders read", (unsigned)answered, (unsigned)listed);
+    }
+#endif
     /*
      * And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line), by the sampler's thread at its
      * next round: they are gone through a region at a time, 30 to 70 ms on the HP Elite x3, which every app's first picture waited for.
