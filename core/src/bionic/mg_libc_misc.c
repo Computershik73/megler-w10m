@@ -1,5 +1,6 @@
 /* The rest of libc: process, environment, sorting, random numbers, signals, locales, system configuration. */
 #include "mg_bionic.h"
+#include "../adb/mg_sh.h"
 
 #include "../mg_core.h"
 #include "../elf/mg_elf.h"
@@ -1166,7 +1167,6 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     typedef int (*ppoll_fn)(void *, unsigned, const void *, const void *);
     typedef int (*rlimit_fn)(int, void *);
     typedef int (*prlimit_fn)(int, int, const void *, void *);
-#if MG_GUEST_CODE && !MG_ARCH_ARM32
     typedef int (*path_ids_fn)(const char *, int, int);
     typedef int (*path_len_fn)(const char *, i64);
     typedef int (*three_fn)(int, int, int);
@@ -1183,6 +1183,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     typedef int (*linkat_fn)(int, const char *, int, const char *, int);
     typedef int (*symlinkat_fn)(const char *, int, const char *);
     typedef int (*clock_nanosleep_fn)(int, int, const void *, void *);
+#if MG_GUEST_CODE && !MG_ARCH_ARM32
     {
         /* Another ABI's number and arguments, made 32-bit ARM's, which the calls below are written in (mg_syscall_abi.c). */
         long args[6], arm;
@@ -1209,8 +1210,8 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 186: return ((sigaltstack_fn)mg_bionic_find("sigaltstack"))((const void *)(mg_addr)a, (void *)(mg_addr)b);  /* sigaltstack */
     case 385: return ((memfd_fn)mg_bionic_find("memfd_create"))((const char *)(mg_addr)a, (unsigned)b);           /* memfd_create */
     case 20: return g_getpid();                                            /* getpid */
-    case 224: {                                                           /* gettid */
     case 256:                                                             /* set_tid_address: gettid's answer (the word is not cleared at the thread's end) */
+    case 224: {                                                           /* gettid */
         const i64 child = g_virtual_process ? g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) : 0;
         return child > 0 ? (long)child : mg_gthread_told_tid(mg_gthread_self());
     }
@@ -1506,7 +1507,6 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 185:                                                                                                            /* capset */
         mg_set_errno(GE_PERM);
         return -1;
-    /* prctl as libc's: Go's runtime names its mappings by number (see g_prctl). */
     /*
      * And what else the C library here has, for code that is not C -- Go's and Rust's, static programs' --, which asks for it by
      * number: each as the call of that name does it. Go's net.Buffers writes a connection's pieces with writev, os.Chdir is
@@ -1574,6 +1574,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 331: return ((symlinkat_fn)mg_bionic_find("symlinkat"))((const char *)(mg_addr)a, (int)b, (const char *)(mg_addr)c);  /* symlinkat */
     case 361: return ((iov_at_fn)mg_bionic_find("preadv64"))((int)a, (const void *)(mg_addr)b, (int)c, (i64)(((u64)(u32)e << 32) | (u32)d));   /* preadv */
     case 362: return ((iov_at_fn)mg_bionic_find("pwritev64"))((int)a, (const void *)(mg_addr)b, (int)c, (i64)(((u64)(u32)e << 32) | (u32)d));  /* pwritev */
+    /* prctl as libc's: Go's runtime names its mappings by number (see g_prctl). */
     case 172: return g_prctl((int)a, (unsigned long)b, (unsigned long)c, (unsigned long)d, (unsigned long)e);          /* prctl */
     default:
         syscall_unanswered(nr, a, b, c, d, t_syscall_site ? (const void *)t_syscall_site : SYSCALL_CALLER());
@@ -4483,13 +4484,28 @@ static void *g_getmntent_r(void *file, void *entry, char *buf, int n)
 static int g_endmntent(void *file) { (void)file; return 1; }
 static char *g_getlogin(void) { return (char *)"u0_a100"; }
 
-/* system: bionic's spawns /system/bin/sh, which is no program here: -1 with posix_spawn's answer in errno; none for NULL. */
+/*
+ * system: bionic's spawns /system/bin/sh and waits for it: Megler's own shell, with the app's standard streams (adb/mg_sh.h). For NULL,
+ * whether there is one, as bionic says it: 1. With the flag no-shell there is none: -1 with posix_spawn's answer in errno.
+ */
 static int g_system(const char *cmd)
 {
-    if (!cmd) return 0;
-    mg_info("system(\"%.200s\"): no shell to run it (/system/bin/sh is no program here): -1 ENOENT", cmd);
-    mg_set_errno(GE_NOENT);
-    return -1;
+    int (*const dup_)(int) = (int (*)(int))mg_bionic_find("dup");
+    char *argv[4];
+    int pid, status = -1;
+    if (!cmd) return mg_sh_has("/system/bin/sh");
+    if (!mg_sh_has("/system/bin/sh")) {
+        mg_info("system(\"%.200s\"): no shell to run it (/system/bin/sh is no program here): -1 ENOENT", cmd);
+        mg_set_errno(GE_NOENT);
+        return -1;
+    }
+    argv[0] = (char *)"sh";
+    argv[1] = (char *)"-c";
+    argv[2] = (char *)cmd;
+    argv[3] = NULL;
+    pid = mg_sh_start(argv, dup_(0), dup_(1), dup_(2), NULL, "system");
+    if (pid > 0) mg_sh_wait(pid, false, &status);
+    return status;
 }
 
 /*

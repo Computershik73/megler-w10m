@@ -14845,8 +14845,8 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
                 say("  exec in a fork's child of a program of the app's (its argv, environment, descriptors), ENOENT, ENOEXEC, posix_spawn: %d", r);
                 CHECK_INT(r, 0);
             }
-            r = FN(lib, int (*)(void), "t_popen")();
-            say("  popen and pclose with no shell to run, as bionic's: %d", r);
+            r = FN(lib, int (*)(const char *), "t_popen")("/scratch");
+            say("  popen, pclose, system and an exec of sh, with Megler's own shell: %d", r);
             CHECK_INT(r, 0);
             r = FN(lib, int (*)(int), "t_fork_mend")(0);
             say("  a child that mends its parent's fault (SIGILL stop, its pc moved with the register sets): %d", r);

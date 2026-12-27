@@ -7544,22 +7544,62 @@ int t_fork_pipe(void)
 }
 
 /*
- * t_popen: popen and pclose as bionic's where /system/bin/sh cannot be run (none here): the stream is there and reads
- * nothing, pclose says the shell's 127; a write stream likewise; pclose of a stream popen did not make is -1 ECHILD.
+ * t_popen: popen and pclose as bionic's, their shell Megler's own (adb/mg_sh.h): what a command says is read and pclose gives its
+ * status -- a property, words through a pipe, commands in a line and in lines, a variable, quotes, 127 for a command that is
+ * not there, as su is not --; what is written goes to the command; pclose of a stream popen did not make is -1 ECHILD. And
+ * system, and a fork's child that execs /system/bin/sh by itself. `dir`: a folder to write in. 100 and more: the case.
  */
 void *popen(const char *, const char *);
 int pclose(void *);
+int system(const char *);
+int setenv(const char *, const char *, int);
+int fputs(const char *, void *);
+int fork(void);
+int execl(const char *, const char *, ...);
 
-int t_popen(void)
+int t_popen(const char *dir)
 {
-    char buf[16];
-    void *fp = popen("getprop ro.build.fingerprint", "r"), *other;
-    if (!fp) return 1;
-    if (fread(buf, 1, sizeof(buf), fp) != 0) return 2;
-    if (pclose(fp) != 127 << 8) return 3;
-    fp = popen("cat > /dev/null", "we");
-    if (!fp) return 4;
-    if (pclose(fp) != 127 << 8) return 5;
+    static const struct { const char *cmd, *says; int status; } c[] = {
+        { "echo a b  c | wc -l", "1\n", 0 },
+        { "echo one; echo two\necho 'three  4' # five\n\n", "one\ntwo\nthree  4\n", 0 },
+        { "echo \"$T_POPEN-${T_POPEN}\" '$T_POPEN' \\$T_POPEN $T_POPEN_NONE.", "yes-yes $T_POPEN $T_POPEN .\n", 0 },
+        { "false", "", 1 << 8 },
+        { "true && echo and || echo or; exit 3; echo after", "and\n", 3 << 8 },
+        { "no-such-thing 2>/dev/null", "", 127 << 8 },
+        { "su -c id 2>&1", "/system/bin/sh: su: inaccessible or not found\n", 127 << 8 },
+        { "/system/bin/toybox echo toy", "toy\n", 0 },
+        { "which sh su", "/system/bin/sh\n", 1 << 8 },
+    };
+    char buf[256], path[256];
+    unsigned i, n;
+    int status, pid;
+    void *fp, *other;
+    setenv("T_POPEN", "yes", 1);
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        fp = popen(c[i].cmd, "r");
+        if (!fp) return 100 + (int)i;
+        n = (unsigned)fread(buf, 1, sizeof(buf) - 1, fp);
+        buf[n] = 0;
+        if (strcmp(buf, c[i].says)) return 120 + (int)i;
+        if (pclose(fp) != c[i].status) return 140 + (int)i;
+    }
+    /* What is written goes to the command; its file is there once pclose has waited for it. */
+    snprintf(path, sizeof(path), "cat > %s/popen.txt", dir);
+    fp = popen(path, "we");
+    if (!fp || fputs("written\n", fp) < 0) return 2;
+    if (pclose(fp) != 0) return 3;
+    snprintf(path, sizeof(path), "%s/popen.txt", dir);
+    fp = fopen(path, "r");
+    if (!fp || !fgets(buf, sizeof(buf), fp) || strcmp(buf, "written\n")) return 4;
+    fclose(fp);
+    unlink(path);
+    if (system(0) != 1 || system("exit 7") != 7 << 8 || system("true") != 0) return 5;
+    pid = fork();
+    if (pid == 0) {
+        execl("/system/bin/sh", "sh", "-c", "exit 5", (char *)0);
+        _exit(9);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 5 << 8) return 9;
     if (popen("true", "x") || *__errno() != 22) return 6;
     other = fopen("/proc/self/status", "r");
     if (!other) return 7;

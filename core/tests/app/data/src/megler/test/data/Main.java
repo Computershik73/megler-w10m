@@ -1495,20 +1495,36 @@ public class Main extends Activity {
             return based && found && theme;
         });
         // Runtime.exec of a program the phone does not have: an IOException each time, as Android says it of a missing program,
-        // and never an Error from the process class's initialisation (Facebook ended so at its first exec).
+        // and never an Error from the process class's initialisation (Facebook ended so at its first exec). And of Android's
+        // own commands, which Megler's shell does: a property, a file of /proc, lines given to sh one after another with their
+        // errors among what it says, its exit status, a folder to start in, and one that is destroyed while it waits.
         step("exec", () -> {
             int refused = 0;
             String said = null;
             for (int i = 0; i < 2; i++) {
                 try {
-                    Runtime.getRuntime().exec(new String[] { "getprop", "ro.build.version.sdk" });
+                    Runtime.getRuntime().exec(new String[] { "su", "-c", "id" });
                 } catch (java.io.IOException e) {
                     refused++;
                     said = e.getMessage();
                 }
             }
-            detail = "refused=" + refused + " said=" + said;
-            return refused == 2 && said != null && said.contains("error=2");
+            Process p = Runtime.getRuntime().exec(new String[] { "getprop", "ro.build.version.sdk" });
+            String sdk = readAll(p.getInputStream()).trim(), real = (String) Class.forName("android.os.SystemProperties").getMethod("get", String.class).invoke(null, "ro.build.version.sdk");
+            int first = p.waitFor();
+            p = Runtime.getRuntime().exec("/system/bin/cat /proc/version");
+            String version = readAll(p.getInputStream());
+            int second = p.waitFor();
+            p = new ProcessBuilder("sh").redirectErrorStream(true).directory(getFilesDir()).start();
+            try (java.io.OutputStream o = p.getOutputStream()) { o.write("pwd\nno-such-program\necho last | cat\nexit 4\necho never\n".getBytes("US-ASCII")); }
+            String lines = readAll(p.getInputStream()), want = getFilesDir() + "\n/system/bin/sh: no-such-program: inaccessible or not found\nlast\n";
+            int third = p.waitFor();
+            p = Runtime.getRuntime().exec("cat");
+            p.destroy();
+            int fourth = p.waitFor();
+            detail = "refused=" + refused + " said=" + said + " sdk=" + sdk + "/" + real + " version=" + version.trim() + " sh=" + lines.replace('\n', '|') + " ends=" + first + "," + second + "," + third + "," + fourth;
+            return refused == 2 && said != null && said.contains("error=2") && sdk.length() > 0 && sdk.equals(real) && version.startsWith("Linux version")
+                    && lines.equals(want) && first == 0 && second == 0 && third == 4 && (fourth == 143 || fourth == 0);
         });
         // CRC-32C, which Android 14 has (java.util.zip.CRC32C; Yandex Maps checks its saved routes with it): the standard check
         // value of "123456789", the same through Checksum.update(byte[]) and update(ByteBuffer), the interface's defaults, and

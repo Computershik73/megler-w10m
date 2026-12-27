@@ -18,6 +18,7 @@
 #include "../mg_core.h"
 #include "mg_bionic.h"
 #include "mg_fd.h"
+#include "../adb/mg_sh.h"
 #include "../dvm/mg_dvm.h"
 #include "../ld/mg_ld.h"
 
@@ -728,6 +729,16 @@ static void kids_look(void)
  */
 int mg_proc_wait(int sel, int options, int *status, int *si_code)
 {
+    /* (A command of Megler's own shell, which runs in this process under a pid of its own: mg_sh.h.) */
+    if (sel > 0 && (options & W_EXITED)) {
+        int st = 0;
+        const int pid = mg_sh_wait(sel, (options & W_NOHANG) != 0, &st);
+        if (pid >= 0) {
+            if (pid && status) *status = st;
+            if (pid && si_code) *si_code = (st & 0x7f) ? 2 : 1;
+            return pid;
+        }
+    }
     for (;;) {
         u32 seq;
         int i, any = 0, result = 0, st = 0, code = 0;
@@ -819,6 +830,7 @@ int mg_proc_kill(int pid, int sig)
 {
     int s;
     proc *p;
+    if (sig >= 0 && sig <= 64 && mg_sh_kill(pid, sig)) return 1;
     if (!T || pid == g_pid) return 0;
     if (sig < 0 || sig > 64) {
         mg_set_errno(GE_INVAL);
@@ -2000,6 +2012,7 @@ static int exec_check(const char *path, const char *how, u8 *eh)
 int mg_proc_exec_check(const char *path, const char *how)
 {
     u8 eh[64];
+    if (mg_sh_has(path)) return 0;
     return exec_check(path, how, eh);
 }
 
@@ -2014,6 +2027,17 @@ int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const c
     u32 phnum, phent;
     u64 phoff;
     bool is64 = sizeof(mg_addr) == 8;
+    /* Android's shell, or a command of it: Megler's own, done by this process and its end (mg_sh.h). */
+    if (mg_sh_has(path)) {
+        int status;
+        mg_fd_close_cloexec();
+        mg_signals_reset_for_exec();
+        mg_bionic_exit_fns_clear();
+        mg_bionic_env_replace(envp);
+        status = mg_sh_main(argv, 0, 1, 2, NULL) << 8;
+        mg_proc_exit(status);
+        mg_host_exit_now(status);
+    }
     e = exec_check(path, how, eh);
     if (e) {
         mg_set_errno(e);

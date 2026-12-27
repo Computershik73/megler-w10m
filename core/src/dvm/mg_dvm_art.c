@@ -26,6 +26,7 @@
 #include <math.h>
 #include <stdio.h>
 
+#include "../adb/mg_sh.h"
 #include "../bionic/mg_bionic.h"
 #include "../mg_core.h"
 
@@ -2405,8 +2406,9 @@ N(VMRuntime_registerNativeAllocation) { mg_dvm_gc_native(c->args[0].i); }
 N(VMRuntime_registerNativeFree) { mg_dvm_gc_native(-(i64)c->args[0].i); }
 
 /*
- * UNIXProcess.forkAndExec, which is Runtime.exec and ProcessBuilder.start. There is no /system/bin to start anything
- * from -- no sh, no getprop, no su -- but fork and exec are real (bionic/mg_proc.c), and a program exec can run, an ELF
+ * UNIXProcess.forkAndExec, which is Runtime.exec and ProcessBuilder.start. Android's shell and its commands -- sh, getprop,
+ * cat, ping -- are Megler's own, on a thread of this process under a pid of its own (adb/mg_sh.h). There is no other program
+ * below /system/bin, no su, but fork and exec are real (bionic/mg_proc.c), and a program exec can run, an ELF
  * executable of the app's own, is run as libcore's own native runs it: pipes for the standard streams the Java side asked
  * for (fds[i] -1), a fork whose child takes them as 0, 1 and 2 (2 as 1 with redirectErrorStream, and then no pipe for it),
  * goes to `dir` and execs the program with argv and the environment given (or the process's); the parent keeps the other
@@ -2472,7 +2474,17 @@ N(UNIXProcess_forkAndExec)
             ((pipe2_fn)mg_bionic_find("pipe2"))(pipes[i], 02000000 /* O_CLOEXEC */) != 0)
             pipes[i][0] = pipes[i][1] = -1;
     }
-    pid = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "Runtime.exec");
+    if (mg_sh_has(prog)) {
+        /* The shell's: the ends a child would have are its own from here on; those the app gave it, copies of them. */
+        int end[3];
+        fd_fn dup_ = (fd_fn)mg_bionic_find("dup");
+        end[0] = pipes[0][0] >= 0 ? pipes[0][0] : want[0] >= 0 ? dup_(want[0]) : -1;
+        end[1] = pipes[1][1] >= 0 ? pipes[1][1] : want[1] >= 0 ? dup_(want[1]) : -1;
+        end[2] = c->args[7].z ? end[1] : pipes[2][1] >= 0 ? pipes[2][1] : want[2] >= 0 ? dup_(want[2]) : -1;
+        pid = mg_sh_start(argv, end[0], end[1], end[2], dir, "Runtime.exec");
+        pipes[0][0] = pipes[1][1] = pipes[2][1] = -1;
+    } else
+        pid = mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "Runtime.exec");
     if (pid == 0) {
         /* The child: its ends of the pipes as 0, 1 and 2 (dup2 drops close-on-exec), the program in its place. */
         int child_end[3];
