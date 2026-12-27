@@ -580,6 +580,14 @@ typedef struct megler_media_host {
  *                 app that draws a video with OpenGL ES itself, as a page's
  *                 is by Chromium. False when it cannot be: the layer then
  *                 reads it.
+ *   put_planes    optional: a picture an app's own decoder drew in memory (a
+ *                 YV12 buffer of a view's window, ANativeWindow_lock's), made
+ *                 the newest of the texture `texture_id` as show_picture makes
+ *                 a decoder's, and with what that returns: 0 not here (the
+ *                 layer then draws it as a picture in memory), 1 for the view
+ *                 to draw, 2 shown already. It is copied before the call
+ *                 returns. `*keep` is the shell's, NULL at first, for the
+ *                 pictures of one window; `planes` NULL: there are no more.
  *   pull_sound    the next block of 16-bit sound into *sound, true; false when
  *                 none is ready. Its samples stay until the next call for that
  *                 decoder.
@@ -659,6 +667,14 @@ typedef struct megler_codec_picture {
     int64_t time_us MEGLER_ALIGN8;
 } megler_codec_picture;
 
+/* A picture in memory with each chroma by itself, at half the size both ways (I420, YV12): what an app's own decoder writes. */
+typedef struct megler_codec_planes {
+    int width, height;
+    const uint8_t *y, *u, *v;
+    int y_stride, uv_stride;
+    int matrix;                        /* as a megler_codec_picture's */
+} megler_codec_planes;
+
 typedef struct megler_codec_sound {
     const int16_t *samples;
     int frames, sample_rate, channels;
@@ -687,6 +703,7 @@ typedef struct megler_codec_host {
     int (MEGLER_CB *show_picture)(void *user, void *picture, int texture_id);
     bool (MEGLER_CB *limits)(void *user, int kind, megler_codec_limits *limits);
     bool (MEGLER_CB *copy_picture)(void *user, void *picture, void *shared);
+    int (MEGLER_CB *put_planes)(void *user, void **keep, const megler_codec_planes *planes, int texture_id);
 } megler_codec_host;
 
 /*

@@ -957,6 +957,14 @@ int mg_mcodec_frame_show(mg_mframe *f, i32 texture_id)
     return shown >= 0 && shown <= 2 ? shown : 0;
 }
 
+int mg_mcodec_planes_show(void **keep, const megler_codec_planes *planes, i32 texture_id)
+{
+    int shown;
+    if (!g_host.put_planes || (planes ? texture_id <= 0 : !*keep)) return 0;
+    shown = g_host.put_planes(g_host.user, keep, planes, (int)texture_id);
+    return shown >= 0 && shown <= 2 ? shown : 0;
+}
+
 bool mg_mcodec_frame_copy(mg_mframe *f, void *shared)
 {
     return f && shared && f->p.format == MEGLER_CODEC_GPU && g_host.copy_picture && g_host.copy_picture(g_host.user, f->picture, shared);
