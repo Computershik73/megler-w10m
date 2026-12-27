@@ -132,8 +132,21 @@ public final class SystemScreens {
                 try { name = f.getResult().getString(AccountManager.KEY_ACCOUNT_NAME); }
                 catch (Exception e) { android.util.Log.i("Megler", "the account was not added: " + e); }
                 setResult(name != null ? RESULT_OK : RESULT_CANCELED);
-                finish();
+                mDone = true;
+                if (mInFront) finish();
             }, null);
+        }
+        /* The account is there before the authenticator's last screens are (Google's services, a backup's): this one, under them,
+           goes once they have gone, and the app that asked comes back then, not over them. */
+        private boolean mDone, mInFront;
+        @Override protected void onResume() {
+            super.onResume();
+            mInFront = true;
+            if (mDone) finish();
+        }
+        @Override protected void onPause() {
+            mInFront = false;
+            super.onPause();
         }
     }
 
