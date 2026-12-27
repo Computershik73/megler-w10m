@@ -5427,11 +5427,12 @@ static bool create_vm(void)
        phones' values (halved on a weak phone), with more free room at the top, which costs little at Megler's heap sizes.
        Twice that on BlackBerry 10: with two processors a collection takes a second or three beside what the app does, and
        stops every thread for 0.1 to 0.2 s of it, which is heard (TikTok Lite's first 75 s: twelve of them). */
-    options[n++].option = "-XX:HeapTargetUtilization=0.75";
 #if defined(__QNXNTO__)
+    options[n++].option = weak_phone ? "-XX:HeapTargetUtilization=0.75" : "-XX:HeapTargetUtilization=0.6";
     options[n++].option = weak_phone ? "-XX:HeapMinFree=2m" : "-XX:HeapMinFree=8m";
     options[n++].option = weak_phone ? "-XX:HeapMaxFree=8m" : "-XX:HeapMaxFree=32m";
 #else
+    options[n++].option = "-XX:HeapTargetUtilization=0.75";
     options[n++].option = "-XX:HeapMinFree=2m";
     options[n++].option = weak_phone ? "-XX:HeapMaxFree=8m" : "-XX:HeapMaxFree=16m";
 #endif
