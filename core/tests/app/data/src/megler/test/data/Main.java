@@ -3708,6 +3708,48 @@ public class Main extends Activity {
             boolean ok = seen[0] && seen[1] && seen[2] && !seen[3];
             Log.i("DataTest", "panel-root " + (ok ? "ok" : "FAILED") + " root=" + seen[0] + "/" + seen[1] + " surface=" + seen[2] + "/" + seen[3]);
             getWindowManager().removeView(root);
+            surfaceOwnDraw();
+        }, 500);
+    }
+
+    /**
+     * A SurfaceView whose onDraw is the app's own and asks nothing of SurfaceView's, as Cool Reader's page is: the frame posted
+     * on its surface is seen all the same, and what the view draws itself lies over it, as on Android, where the surface is
+     * shown by the system and onDraw only draws over its hole. Read from the root drawn into a bitmap: green where the surface
+     * alone is, blue where the view drew, the root's red past it.
+     */
+    private void surfaceOwnDraw() {
+        final android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        root.setBackgroundColor(0xFFFF0000);
+        final android.view.SurfaceView surface = new android.view.SurfaceView(this) {
+            @Override protected void onDraw(android.graphics.Canvas c) {
+                android.graphics.Paint p = new android.graphics.Paint();
+                p.setColor(0xFF0000FF);
+                c.drawRect(0, 0, 10, 10, p);
+            }
+        };
+        surface.getHolder().addCallback(new android.view.SurfaceHolder.Callback() {
+            @Override public void surfaceCreated(android.view.SurfaceHolder h) {}
+            @Override public void surfaceChanged(android.view.SurfaceHolder h, int format, int w, int hh) {
+                android.graphics.Canvas c = h.lockCanvas();
+                c.drawColor(0xFF00FF00);
+                h.unlockCanvasAndPost(c);
+            }
+            @Override public void surfaceDestroyed(android.view.SurfaceHolder h) {}
+        });
+        root.addView(surface, new android.widget.FrameLayout.LayoutParams(40, 40));
+        android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(60, 60,
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL, 0, android.graphics.PixelFormat.TRANSLUCENT);
+        lp.token = getWindow().getDecorView().getWindowToken();
+        getWindowManager().addView(root, lp);
+        new android.os.Handler().postDelayed(() -> {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(60, 60, android.graphics.Bitmap.Config.ARGB_8888);
+            root.draw(new android.graphics.Canvas(b));
+            int own = b.getPixel(5, 5), frame = b.getPixel(25, 25), past = b.getPixel(50, 50);
+            boolean ok = own == 0xFF0000FF && frame == 0xFF00FF00 && past == 0xFFFF0000;
+            Log.i("DataTest", "surface-own-draw " + (ok ? "ok" : "FAILED") + " own=" + Integer.toHexString(own) + " frame=" + Integer.toHexString(frame)
+                    + " past=" + Integer.toHexString(past));
+            getWindowManager().removeView(root);
             quietPopup();
         }, 500);
     }

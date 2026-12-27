@@ -242,7 +242,7 @@ static CGImageRef shown_picture(CGImageRef pic)
 /* Twice a second on the main thread, for a Java app: its shots are of the newest picture, whether or not one came since. */
 static void shoot_picture(void)
 {
-    static const int at[] = { 3, 6, 10, 15, 20, 30, 45, 60, 90, 120 };
+    static const int at[] = { 3, 6, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180, 240, 300 };
     double t;
     CGImageRef img;
     NSString *asked;
@@ -398,6 +398,7 @@ static void w_present_pixels(void *user, const void *pixels, int width, int heig
 /*
  * Flags for a run nobody touches, the ones Megler for Windows 10 Mobile reads (only their names count):
  *   px-S-X-Y     a finger down at second S at X,Y of the app's surface, in its pixels, and up a moment later
+ *   swipe-S-X-Y-TO  a finger down at second S at X,Y, drawn up or down to the height TO in 0.3 s, and up: a list thrown
  *   key-S-C      the key with Android's code C (66 Enter, 4 Back, 82 Menu) pressed at second S, let go a moment later
  *   text-S-WORD  WORD typed at second S, as the keyboard gives a word ("_" for a space)
  *   turn-S-R     the device turned at second S to UIInterfaceOrientation R (1 upright, 2 upside down, 3 and 4 on its side
@@ -446,7 +447,7 @@ static void schedule_script(void)
     NSArray *names = [[NSFileManager defaultManager] contentsOfDirectoryAtPath:folder error:NULL];
     BOOL any = NO;
     for (NSString *name in names) {
-        int s = 0, x = 0, y = 0, code = 0, used = 0;
+        int s = 0, x = 0, y = 0, code = 0, used = 0, to = 0;
         const char *n = [name UTF8String];
         double wait;
         if (sscanf(n, "px-%d-%d-%d", &s, &x, &y) == 3) {
@@ -456,6 +457,23 @@ static void schedule_script(void)
                 MGCALL4(megler_touch, 0, 0, MGFloatBits((float)x), MGFloatBits((float)y));
                 after(0.08, ^{ MGCALL4(megler_touch, 2, 0, MGFloatBits((float)x), MGFloatBits((float)y)); });
                 after(2, ^{ ask_shot([NSString stringWithFormat:@"shot-tap-%02d.png", s]); });
+            });
+        } else if (sscanf(n, "swipe-%d-%d-%d-%d", &s, &x, &y, &to) == 4) {
+            wait = s - (CFAbsoluteTimeGetCurrent() - g_started);
+            after(wait, ^{
+                enum { STEPS = 18 };
+                int i;
+                MGLog(@"script: %d s, a finger drawn from %d,%d to %d,%d", s, x, y, x, to);
+                MGCALL4(megler_touch, 0, 0, MGFloatBits((float)x), MGFloatBits((float)y));
+                for (i = 1; i <= STEPS; i++) {
+                    const float at = y + (to - y) * (float)i / STEPS;
+                    const int last = i == STEPS;
+                    after(i / 60.0, ^{
+                        MGCALL4(megler_touch, 1, 0, MGFloatBits((float)x), MGFloatBits(at));
+                        if (last) MGCALL4(megler_touch, 2, 0, MGFloatBits((float)x), MGFloatBits(at));
+                    });
+                }
+                after(2, ^{ ask_shot([NSString stringWithFormat:@"shot-swipe-%02d.png", s]); });
             });
         } else if (sscanf(n, "key-%d-%d", &s, &code) == 2) {
             wait = s - (CFAbsoluteTimeGetCurrent() - g_started);

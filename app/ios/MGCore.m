@@ -4,9 +4,14 @@
 #import "MGSeparateApps.h"
 #import "MGSettings.h"
 
+#include <errno.h>
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <pthread.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
+#include <time.h>
 
 static BOOL g_ready;
 static FILE *g_log;
@@ -29,9 +34,21 @@ NSString *MGLogPath(void)
     return [MGDataFolder() stringByAppendingPathComponent:@"megler.log"];
 }
 
+/*
+ * (With a line of the clock's before the first line of each second: how long a step took is asked of a log more than anything
+ * else -- Google's page gave up on an account that came "some fifty seconds" later, which only the lines between them told.)
+ */
 static void write_line(const char *line)
 {
+    static time_t said;
+    const time_t now = time(NULL);
     pthread_mutex_lock(&g_log_lock);
+    if (g_log && now != said) {
+        struct tm t;
+        said = now;
+        localtime_r(&now, &t);
+        fprintf(g_log, "time: %02d:%02d:%02d\n", t.tm_hour, t.tm_min, t.tm_sec);
+    }
     if (g_log) {
         fputs(line, g_log);
         fputc('\n', g_log);
@@ -69,12 +86,135 @@ static uint64_t memory_limit(void)
     return mem / 2;
 }
 
+/*
+ * The memory the process keeps, as iOS would have to find it elsewhere: the resident pages of its own memory, without those
+ * of the files it has mapped, which iOS takes back whenever it needs one and reads from the file again. By Mach's word for
+ * each region's object (VM_REGION_TOP_INFO: how many pages it has, said at once), which is one short question a region. An
+ * object that several regions side by side have parts of, their access set apart, is counted once.
+ */
+static uint64_t kept_bytes(void)
+{
+    vm_address_t at = 0x1000;
+    uint64_t pages = 0;
+    uint32_t object = 0, span = 0, has = 0;       /* the object being added up: its regions' pages, and its own that are resident */
+    for (;;) {
+        vm_size_t size = 0;
+        natural_t depth = 0;
+        vm_region_submap_short_info_data_64_t brief;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&brief, &count) != KERN_SUCCESS) break;
+        if (!brief.is_submap && brief.share_mode != SM_EMPTY) {
+            vm_address_t same = at;
+            vm_size_t whole = 0;
+            vm_region_top_info_data_t top;
+            mach_port_t name = MACH_PORT_NULL;
+            count = VM_REGION_TOP_INFO_COUNT;
+            if (vm_region(mach_task_self(), &same, &whole, VM_REGION_TOP_INFO, (vm_region_info_t)&top, &count, &name) == KERN_SUCCESS && same == at) {
+                /* (Of a file's region what was written into it alone: the copies are the process's own.) */
+                const uint32_t in = (uint32_t)(size / vm_page_size);
+                uint32_t own = top.private_pages_resident;
+                if (!brief.external_pager) own += top.shared_pages_resident;
+                else if (top.share_mode != SM_COW) own = 0;
+                if (top.obj_id != object) {
+                    pages += has < span ? has : span;
+                    object = top.obj_id;
+                    span = has = 0;
+                }
+                span += in;
+                /* (Said no larger than the region: a region it fills says nothing of the rest of the object.) */
+                if (own < in) has = own > has ? own : has;
+                else has += in;
+            }
+        }
+        if (at + size <= at) break;
+        at += size;
+    }
+    pages += has < span ? has : span;
+    return pages * vm_page_size;
+}
+
+static void count_descriptors(void);
+
+/*
+ * What the process uses. Its whole resident size had every app "running short" from its start: Android Settings with Google
+ * Play services has 107 MB of DEX files viewed in their APKs, and at 240 MB of 251 it was told onLowMemory, its free memory
+ * said 0 MB (AIDA64) and the collector pressed (dvm/mg_dvm_gc.c), half of it pages iOS may take. Counted anew after two
+ * seconds, and a hundred times what the counting took, at the least: the first way of it asked for every page of the files
+ * (vm_region_recurse_64's long facts), 0.8 s of it every two seconds in Google's sign-in on the iPad 2 -- two fifths of a
+ * core, while Google's page gave up waiting for the account.
+ */
 static uint64_t memory_usage(void)
 {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t kept, resident_then, counted_at, took, descriptors_at;
     struct task_basic_info info;
     mach_msg_type_number_t count = TASK_BASIC_INFO_COUNT;
+    uint64_t use;
     if (task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
-    return info.resident_size;
+    if (pthread_mutex_trylock(&lock) == 0) {
+        static mach_timebase_info_data_t base;
+        uint64_t now;
+        if (!base.denom) mach_timebase_info(&base);
+        now = mach_absolute_time() * base.numer / base.denom;
+        if (!counted_at || (now - counted_at > 2000000000ull && now - counted_at > took * 100)) {
+            kept = kept_bytes();
+            resident_then = info.resident_size;
+            counted_at = mach_absolute_time() * base.numer / base.denom;
+            took = counted_at - now;
+            if (counted_at - descriptors_at > 10000000000ull) {
+                descriptors_at = counted_at;
+                count_descriptors();
+            }
+        }
+        pthread_mutex_unlock(&lock);
+    }
+    /* (Since then: what came and went, as its own.) */
+    use = kept + info.resident_size > resident_then ? kept + info.resident_size - resident_then : kept;
+    return use < info.resident_size ? use : info.resident_size;
+}
+
+/*
+ * How many files, sockets and pipes the process may have open. iOS starts an app with 256, where Android's has 1024 and more:
+ * Play Store with Google Play services in it had them all after eight minutes, and from then on every database, file and
+ * connection it asked for was refused (EMFILE, "I/O error"), its services failing and starting anew without end.
+ */
+static void more_descriptors(void)
+{
+    static const rlim_t want[] = { 4096, 2048, 1024, 512 };
+    struct rlimit had, now;
+    unsigned i;
+    if (getrlimit(RLIMIT_NOFILE, &had) != 0) return;
+    for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        now = had;
+        now.rlim_cur = want[i];
+        if (had.rlim_cur >= want[i] || (had.rlim_max != RLIM_INFINITY && want[i] > had.rlim_max)) continue;
+        if (setrlimit(RLIMIT_NOFILE, &now) == 0) break;
+    }
+    getrlimit(RLIMIT_NOFILE, &now);
+    MGLog(@"descriptors: %llu may be open at once (%llu as iOS started the app)", (unsigned long long)now.rlim_cur, (unsigned long long)had.rlim_cur);
+}
+
+/* What is open, by kind, each time it is half as much again as when last said: a leak is seen before it ends anything. */
+static void count_descriptors(void)
+{
+    static unsigned said = 100;
+    unsigned files = 0, sockets = 0, pipes = 0, others = 0, all;
+    const int end = getdtablesize();
+    int fd;
+    for (fd = 0; fd < end; fd++) {
+        struct stat st;
+        if (fstat(fd, &st) != 0) {
+            /* (A kqueue has no stat on iOS 6.) */
+            if (errno != EBADF) others++;
+        } else if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) files++;
+        else if (S_ISSOCK(st.st_mode)) sockets++;
+        else if (S_ISFIFO(st.st_mode)) pipes++;
+        else others++;
+    }
+    all = files + sockets + pipes + others;
+    if (all < said + said / 2) return;
+    said = all;
+    MGLog(@"descriptors: %u open: %u files, %u sockets, %u pipes, %u others", all, files, sockets, pipes, others);
 }
 
 BOOL MGCoreInit(void)
@@ -108,6 +248,7 @@ BOOL MGCoreInit(void)
     [fm moveItemAtPath:MGLogPath() toPath:[[MGLogPath() stringByDeletingPathExtension] stringByAppendingPathExtension:@"prev.log"] error:NULL];
     g_log = fopen([MGLogPath() fileSystemRepresentation], "w");
     MGLog(@"Megler for iOS, %@ %@, %@", [UIDevice currentDevice].systemName, [UIDevice currentDevice].systemVersion, MGEGLDescribe());
+    more_descriptors();
     strlcpy(data, [MGDataFolder() fileSystemRepresentation], sizeof(data));
     strlcpy(package, [[[NSBundle mainBundle] bundlePath] fileSystemRepresentation], sizeof(package));
     config.data_dir = data;

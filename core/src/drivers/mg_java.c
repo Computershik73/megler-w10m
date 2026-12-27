@@ -4464,7 +4464,7 @@ bool mg_java_walk_due(u64 since, u64 took, u32 free_mb, u64 grown)
 
 static void memory_look(u64 now)
 {
-    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, refused = mg_mmap_refused();
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, refused = mg_mmap_refused(), each;
     bool addresses = false, recovered = false, low = false;
     u64 used = mg_mem_usage(), limit = mg_mem_limit();
     int level;
@@ -4523,7 +4523,13 @@ static void memory_look(u64 now)
         used = (u64)(u32)(P.test_used >= 0 ? P.test_used : 0) << 20;
         limit = (u64)(u32)P.test_limit << 20;
     }
-    level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
+    /*
+     * The levels are for the 2 GB of addresses a 32-bit process has on Windows. In one of 1 GB, a quarter of them the
+     * system's (iOS), a small app has fewer free than their first from its start -- 380 MB, on the iPad 2 -- and was told
+     * that memory runs low for as long as it ran: there a megabyte counts for two.
+     */
+    each = addresses && P.test_free < 0 && free_mb + reserved + committed <= 1100 ? 2 : 1;
+    level = mg_java_trim_level(addresses, free_mb * each, largest * each, used, limit, &recovered);
     /* (And where they are nearly gone, the address map: what holds them before something finds no room. On iOS that is often
        iOS's own -- CoreFoundation's malloc on the main thread -- which ends the process with no word of whose they were. Once
        each time they fall so low: a game may live there, and a run says six maps in all, which one that failed needs too.) */
@@ -4553,7 +4559,7 @@ static void memory_look(u64 now)
     P.short_seen = level > 0 || !recovered;
     if (addresses) {
         if (free_mb < 384 || free_mb >= 512) mg_artvm_stacks_short(free_mb < 384);
-        if (no_room || mg_java_trim_level(true, free_mb, largest, 0, 0, NULL) == 15) {
+        if (no_room || mg_java_trim_level(true, free_mb * each, largest * each, 0, 0, NULL) == 15) {
             if (free_mb < 160) mg_artvm_heap_low("fewer than 160 MB of addresses free");
             else mg_artvm_heap_short("the addresses run short");
             if (mg_big_region_give_up(0, "whatever needs them next: the addresses run short")) mg_room_note();

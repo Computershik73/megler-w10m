@@ -1729,6 +1729,12 @@ static u64 g_addresses_free, g_addresses_at;
 static u64 (*g_address_probe)(void);
 #define ADDR_KEEP (192ull << 20)       /* the addresses a budget leaves free at least: others' (stacks, textures, the shell's) */
 #define ADDR_SHORT (128ull << 20)      /* the free addresses below which collections stop the app while they mark */
+/*
+ * Both are for the 2 GB of a 32-bit process on Windows. In one of 1 GB, a quarter of them the system's (iOS), a large app has
+ * fewer than either free for as long as it runs -- Play Store with Google Play services in it, 191 to 35 MB on the iPad 2:
+ * there a quarter of each.
+ */
+static u32 g_addresses_part = 1;
 /* For the frame meter and the log: collections made, and the time the world stood still in them. */
 static volatile i32 g_collections;
 static u64 g_pause_ns;
@@ -1807,6 +1813,7 @@ void mg_dvm_gc_set_address_probe(u64 (*free_bytes)(void))
 {
     g_address_probe = free_bytes;
     g_addresses_at = 0;
+    g_addresses_part = 1;
     g_addresses_free = free_bytes ? free_bytes() : 0;
 }
 
@@ -1822,15 +1829,19 @@ static void addresses_measured(void)
     u64 now = mg_time_monotonic_ns();
     if (g_address_probe) {
         g_addresses_free = g_address_probe();
+        g_addresses_part = 1;
         return;
     }
     if (sizeof(void *) != 4 || (g_addresses_at && now - g_addresses_at < 1000000000ull)) return;
     g_addresses_at = now;
-    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed)) g_addresses_free = (u64)free_mb << 20;
+    if (mg_host_address_space(&free_mb, &largest, &reserved, &committed)) {
+        g_addresses_free = (u64)free_mb << 20;
+        g_addresses_part = free_mb + reserved + committed <= 1100 ? 4 : 1;
+    }
 }
 
 /* Short of addresses: collections due to allocation stop the app while they mark, which leaves nothing made meanwhile to keep. */
-static bool addresses_short(void) { return g_addresses_free && g_addresses_free < ADDR_SHORT; }
+static bool addresses_short(void) { return g_addresses_free && g_addresses_free < ADDR_SHORT / g_addresses_part; }
 
 /*
  * What may be made before the next collection, `live` having lived through this one as it traced it: half of it, at least
@@ -1850,7 +1861,8 @@ static u64 budget_after(u64 live)
         if (limit) room = used < limit ? (limit - used) / 3 : 0;
     }
     if (g_addresses_free) {
-        u64 addresses = g_addresses_free > ADDR_KEEP ? (g_addresses_free - ADDR_KEEP) / 4 : 0;
+        const u64 keep = ADDR_KEEP / g_addresses_part;
+        u64 addresses = g_addresses_free > keep ? (g_addresses_free - keep) / 4 : 0;
         if (addresses < room) room = addresses;
     }
     if (budget > room) budget = room > g_min_budget ? room : g_min_budget;
