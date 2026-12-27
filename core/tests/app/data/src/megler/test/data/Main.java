@@ -9691,6 +9691,8 @@ public class Main extends Activity {
             return ("true; ArrayIndexOutOfBoundsException; IllegalArgumentException IllegalArgumentException IllegalArgumentException; "
                 + "160 9223372036854775807 150; true true false").equals(detail);
         });
+        step("foreground-padding", () -> "10 8 90 102 false true false true".equals(detail = Small.foreground(this)));
+        step("phone-and-memory", () -> "1 1 1 1 1 1 true false true true".equals(detail = Small.phoneAndMemory(this)));
         step("clipboard", () -> (detail = Clips.all(this)).isEmpty());
         step("aac-encoder", () -> (detail = Recordings.encoder()).isEmpty());
         step("recorder", () -> (detail = Recordings.recorder(this)).isEmpty());

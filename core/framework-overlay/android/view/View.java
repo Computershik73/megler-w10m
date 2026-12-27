@@ -273,7 +273,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         /* A frame was set; laid out since it was attached; the focus was given before the layout that was asked for. */
         PFLAG_HAS_BOUNDS = 0x8000, PFLAG_IS_LAID_OUT = 0x10000, PFLAG_WANTS_FOCUS = 0x20000,
         /* Its size is one it had measured before (measure): what is in it is measured for that size as it is laid out. */
-        PFLAG_MEASURE_BEFORE_LAYOUT = 0x40000;
+        PFLAG_MEASURE_BEFORE_LAYOUT = 0x40000,
+        /* What an app says of it to a screen reader. */
+        PFLAG_ACCESSIBILITY_HEADING = 0x80000, PFLAG_SCREEN_READER_FOCUSABLE = 0x100000;
     /* An app for Android 8.1 or earlier: something in a window has the focus whenever something can, and what has no size can have it. */
     static boolean focusBeforeP() { return megler.Manifest.targetSdk < 28; }
     /* What the measure is for older apps, by the Android they were written for (see measure and MeasureSpec); read as the first view is made. */
@@ -1038,8 +1040,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean isImportantForAccessibility() { return mImportantForAccessibility != IMPORTANT_FOR_ACCESSIBILITY_NO; }
     public void setAccessibilityLiveRegion(int m) {}
     public int getAccessibilityLiveRegion() { return 0; }
-    public void setAccessibilityHeading(boolean h) {}
-    public void setScreenReaderFocusable(boolean f) {}
+    private void flag(int f, boolean on) { if (on) mPrivateFlags |= f; else mPrivateFlags &= ~f; }
+    public void setAccessibilityHeading(boolean h) { flag(PFLAG_ACCESSIBILITY_HEADING, h); }
+    public void setScreenReaderFocusable(boolean f) { flag(PFLAG_SCREEN_READER_FOCUSABLE, f); }
     public void setAccessibilityPaneTitle(CharSequence t) {}
     public void setAccessibilityTraversalBefore(int id) {}
     public void setAccessibilityTraversalAfter(int id) {}
@@ -1073,6 +1076,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         i.setFocusable(isFocusable());
         i.setFocused(isFocused());
         i.setSelected(isSelected());
+        i.setHeading(isAccessibilityHeading());
+        i.setScreenReaderFocusable(isScreenReaderFocusable());
     }
     public void onInitializeAccessibilityEvent(android.view.accessibility.AccessibilityEvent e) { if (mAccessibilityDelegate != null) mAccessibilityDelegate.onInitializeAccessibilityEvent(this, e); else onInitializeAccessibilityEventInternal(e); }
     public void onInitializeAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent e) {
@@ -3575,7 +3580,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     protected void invalidateParentIfNeeded() { invalidate(true); }
     protected void invalidateParentIfNeededAndWasQuickRejected() { invalidateParent(); }
     public boolean isAccessibilityDataSensitive() { return (megler.Fill.get(meglerFill, "AccessibilityDataSensitive") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "AccessibilityDataSensitive") : false); }
-    public boolean isAccessibilityHeading() { return false; }
+    public boolean isAccessibilityHeading() { return (mPrivateFlags & PFLAG_ACCESSIBILITY_HEADING) != 0; }
     public boolean isAccessibilitySelectionExtendable() { return false; }
     public boolean isActionableForAccessibility() { return isClickable() || isLongClickable() || isFocusable(); }
     public boolean isAssistBlocked() { return (megler.Fill.get(meglerFill, "AssistBlocked") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "AssistBlocked") : false); }
@@ -3584,14 +3589,15 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public boolean isContentSensitive() { return false; }
     public boolean isCredential() { return false; }
     public boolean isForceDarkAllowed() { return false; }
-    public boolean isForegroundInsidePadding() { return false; }
+    /* (Android's, but for a layout of the platform's own that says otherwise: a FrameLayout is padded by the larger of its own padding and the foreground's, not by both.) */
+    public boolean isForegroundInsidePadding() { return true; }
     public boolean isFrameworkOptionalFitsSystemWindows() { return false; }
     public boolean isHandwritingDelegate() { return false; }
     public boolean isImportantForAutofill() { return false; }
     public boolean isImportantForContentCapture() { return false; }
     protected boolean isPaddingOffsetRequired() { return false; }
     public boolean isPreferKeepClear() { return false; }
-    public boolean isScreenReaderFocusable() { return false; }
+    public boolean isScreenReaderFocusable() { return (mPrivateFlags & PFLAG_SCREEN_READER_FOCUSABLE) != 0; }
     public boolean isStylusHandwritingAvailable() { return false; }
     protected boolean isVerticalScrollBarHidden() { return false; }
     public boolean isVisibleToUser() { return isVisibleToUser(null); }
