@@ -2715,14 +2715,12 @@ static void test_small_writes(const char *scratch)
     {
         /* (And past the layer, as another process looks: a moment later they are there though nobody of this one asked.) */
         FILE *past;
-        long n = 0;
+        char there[256];
+        int n = 0, k;
         mg_sleep_ns(400000000ull);
         past = fopen(path, "rb");
-        if (past) {
-            fseek(past, 0, SEEK_END);
-            n = ftell(past);
-            fclose(past);
-        }
+        while (past && (k = (int)fread(there, 1, sizeof(there), past)) > 0) n += k;
+        if (past) fclose(past);
         CHECK_INT(n, 1080);
     }
 #endif
