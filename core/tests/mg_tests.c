@@ -5263,8 +5263,11 @@ static void test_trim_level(void)
     /* And when the addresses are walked again for it: a walk of 100 ms, then one of 0.7 s. */
     {
         static const struct { u32 since_ms, took_ms, free_mb, grown_mb; bool due; } walks[] = {
-            { 1900, 100, 300, 0, false }, { 2000, 100, 300, 0, true }, { 9900, 100, 1500, 0, false }, { 10000, 100, 1500, 0, true },
-            { 13900, 700, 400, 0, false }, { 14000, 700, 400, 0, true },
+            { 1900, 100, 300, 4, false }, { 2000, 100, 300, 4, true }, { 9900, 100, 1500, 0, false }, { 10000, 100, 1500, 0, true },
+            { 13900, 700, 400, 4, false }, { 14000, 700, 400, 4, true },
+            /* (An app that stands still, and one that does with next to none free.) */
+            { 9900, 100, 479, 3, false }, { 10000, 100, 479, 3, true }, { 19900, 700, 400, 0, false }, { 20000, 700, 400, 0, true },
+            { 1900, 100, 255, 0, false }, { 2000, 100, 255, 0, true },
             { 59900, 700, 520, 0, false }, { 60000, 700, 520, 0, true }, { 69900, 700, 1500, 0, false }, { 70000, 700, 1500, 0, true },
             { 119900, 3000, 1500, 0, false }, { 120000, 3000, 1500, 0, true },
             { 13900, 700, 1500, 48, false }, { 14000, 700, 1500, 48, true }, { 14000, 700, 1500, 47, false },

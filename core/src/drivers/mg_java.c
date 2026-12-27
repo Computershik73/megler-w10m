@@ -4293,12 +4293,16 @@ static u64 memory_held(u64 used) { return used + ((u64)mg_views_kb() << 10); }
  * for no more than a twentieth of a core, and a hundredth. (An app may spend them quickly: X's WebView went from 433 MB free to
  * 84 in seventy seconds. So as soon as it holds 48 MB more than at the last walk it is as if they were short, twenty seconds at the
  * most, and with less than 1 GB free a minute is the longest wait.)
+ *
+ * And an app that stands still spends none, with fewer than 512 MB free as well: while it holds what it did at the last walk, to
+ * 4 MB, and 256 are free, a hundredth of a core is enough, and twenty seconds the longest wait. (Facebook left alone on the HP Elite
+ * x3, 479 MB free: its walks took 5% of a core for as long as it was looked at, of the 25 it used in all; 0.1.0.1008.)
  */
 bool mg_java_walk_due(u64 since, u64 took, u32 free_mb, u64 grown)
 {
     u64 wait;
     if (free_mb < 512 || grown >= (u64)48 << 20) {
-        wait = cost_wait(took, 20, 2);
+        wait = cost_wait(took, free_mb >= 256 && grown < (u64)4 << 20 ? 100 : 20, 2);
         return since >= (wait > 20000000000ull ? 20000000000ull : wait);
     }
     wait = cost_wait(took, 100, 10);
