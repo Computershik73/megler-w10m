@@ -386,9 +386,12 @@ MG_HOSTAPI void mg_thread_before_all(bool begins);
 #if defined(__QNXNTO__)
 MG_HOSTAPI bool mg_thread_doing(u32 id, char *out, size_t size);
 MG_HOSTAPI u32 mg_thread_number(const mg_thread *t);        /* its mg_thread_self_id */
+/* The same of every thread whose name has what thread `id`'s has from its last '-' on ("AOutle2-V0": all the "-V0" there are), a line of the log each: the others of a player's. */
+MG_HOSTAPI void mg_threads_doing_beside(u32 id);
 #else
 #define mg_thread_doing(id, out, size) ((void)(id), (out)[0] = 0, false)
 #define mg_thread_number(t) ((void)(t), 0u)
+#define mg_threads_doing_beside(id) ((void)(id))
 #endif
 /* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */
 MG_HOSTAPI void mg_thread_told(mg_thread *t, const char *name);

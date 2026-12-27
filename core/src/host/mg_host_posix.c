@@ -2686,6 +2686,20 @@ bool mg_thread_doing(u32 id, char *out, size_t size)
     return true;
 }
 
+void mg_threads_doing_beside(u32 id)
+{
+    char name[32] = "", doing[340];
+    const char *end;
+    int i;
+    if (pthread_getname_np((pthread_t)id, name, sizeof(name)) != EOK || !(end = strrchr(name, '-')) || !end[1]) return;
+    for (i = 1; i < 1024; i++) {
+        char other[32] = "";
+        const char *at;
+        if (pthread_getname_np((pthread_t)i, other, sizeof(other)) != EOK || !(at = strrchr(other, '-')) || strcmp(at, end)) continue;
+        if (mg_thread_doing((u32)i, doing, sizeof(doing))) mg_info("  %s: %s", other, doing);
+    }
+}
+
 int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
 {
     procfs_status st;

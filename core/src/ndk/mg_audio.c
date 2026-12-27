@@ -97,12 +97,15 @@ static void gaps_said(void)
     g_gaps_said = now;
 }
 
+/* The flag trace-audio-chain: whose sound has just broken off, for what the other threads of that player do then (mg_threads_doing_beside, once g_lock is let go). */
+static u32 g_chain_of;
 /* A voice has just run dry: when it was last fed, and what its thread does. Under g_lock; a few hundredths of a millisecond, once a gap. */
 static void feeder_was(mg_voice *v)
 {
     char doing[340];
     v->was[0] = 0;
     if (!v->feeder || !mg_thread_doing(v->feeder, doing, sizeof(doing))) return;
+    if (mg_flag("trace-audio-chain")) g_chain_of = v->feeder;
     snprintf(v->was, sizeof(v->was), "last fed %u ms before it began, its thread %s", (unsigned)((mg_time_monotonic_ns() - v->fed_at) / 1000000u), doing);
 }
 
@@ -581,6 +584,11 @@ static MG_HOSTCB void mixer_thread(void *arg)
                     if (v->dry > 4 * MG_AUDIO_RATE) v->dry = 4 * MG_AUDIO_RATE;
                 }
             mg_lock_release(&g_lock);
+            if (g_chain_of) {
+                mg_info("audio: its sound breaks off; of its player's threads");
+                mg_threads_doing_beside(g_chain_of);
+                g_chain_of = 0;
+            }
             gaps_said();
         }
         if (g_tap) g_tap(g_tap_user, mix, MG_AUDIO_CHUNK);
