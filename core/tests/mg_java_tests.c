@@ -9525,7 +9525,7 @@ static int run_webview(void)
         if (webgl >= 0) say("  %.600s", strstr(line_at(webgl), "webgl "));
         if (webgl >= 0 && g_angle_on) {
             CHECK(strstr(line_at(webgl), "webgl ok "));
-            CHECK((strstr(line_at(webgl), "WEBGL_depth_texture") == NULL) == mg_flag("egl-level-9_3"));
+            CHECK(strstr(line_at(webgl), mg_flag("egl-level-9_3") ? " depth-textures=false " : " depth-textures=true "));
             if (!mg_flag("egl-level-9_3")) CHECK(strstr(line_at(webgl), " points=drawn "));
         }
     }
@@ -9711,6 +9711,66 @@ static int run_webview(void)
         }
         megler_key(142, true);
         megler_key(142, false);
+        /*
+         * And in full screen (Main.fullVideo), which a tap on it asks for: Chromium gives the app a view of its own for its window,
+         * no WebView, and draws the page in that: the video from side to side, black above and below it. (A page was drawn in a
+         * WebView's onDraw alone: every frame of that view threw, and the video was black in full screen in every app that shows
+         * web pages; Via on an HP Elite x3, 0.1.0.1013.) Then back: the page as it was.
+         */
+        line = wait_line("I/WebViewTest: full-at ", 0, 300);
+        CHECK(line >= 0 && sscanf(strstr(line_at(line), "full-at ") + 8, "%d,%d", &px, &py) == 2);
+        if (line >= 0) tap(px, py);
+        line = wait_line("I/WebViewTest: full ", 0, 300);
+        CHECK(line >= 0 && strstr(line_at(line), "full ok "));
+        if (line >= 0) {
+            int f[4] = { 0, 0, 0, 0 }, seen[4], above[4], tries;
+            at = strstr(line_at(line), " at=");
+            say("  %s", strstr(line_at(line), "full "));
+            CHECK(at && sscanf(at + 4, "%d,%d,%d,%d", &f[0], &f[1], &f[2], &f[3]) == 4 && f[2] >= 300 && f[3] > f[2]);
+            seen[0] = f[0] + 4;
+            seen[2] = f[2] - 8;
+            seen[3] = f[2] * 3 / 4 - 8;
+            seen[1] = f[1] + (f[3] - f[2] * 3 / 4) / 2 + 4;
+            above[0] = f[0];
+            above[1] = f[1];
+            above[2] = f[2];
+            above[3] = (f[3] - f[2] * 3 / 4) / 2 - 4;
+            /* (Its first frame there needs programs of the graphics library's own not made yet: each is compiled first.) */
+            for (tries = 0; tries < 80; tries++) {
+                settle();
+                for (grey = 0, py = seen[1]; py < seen[1] + seen[3]; py++)
+                    for (px = seen[0]; px < seen[0] + seen[2]; px++) {
+                        const u32 c = pixel(px, py);
+                        if ((c & 255) > 8 && (c & 255) == (c >> 8 & 255) && (c & 255) == (c >> 16 & 255)) grey++;
+                    }
+                if (!g_angle_on || grey * 100 >= seen[2] * seen[3] * 98) break;
+                mg_sleep_ns(250000000ull);
+            }
+            write_picture("webview-full");
+            say("  the page's video in full screen, after %d ms: %d of its %d pixels grey, %d of %d above it black", tries * 250, grey, seen[2] * seen[3], count_colour(above, 0), above[2] * above[3]);
+            if (g_angle_on) {
+                CHECK(grey * 100 >= seen[2] * seen[3] * 98);
+                /* (But for the picture of Chromium's button there, "play on another screen".) */
+                CHECK(count_colour(above, 0) * 100 >= above[2] * above[3] * 98);
+            }
+            megler_key(142, true);
+            megler_key(142, false);
+            CHECK(wait_line("I/WebViewTest: full-left ok", 0, 300) >= 0);
+            settle();
+            write_picture("webview-full-left");
+            for (grey = 0, py = oy + v[1] + 4; py < oy + v[1] + v[3] - 4; py++)
+                for (px = ox + v[0] + 4; px < ox + v[0] + v[2] - 4; px++) {
+                    const u32 c = pixel(px, py);
+                    if ((c & 255) > 8 && (c & 255) == (c >> 8 & 255) && (c & 255) == (c >> 16 & 255)) grey++;
+                }
+            say("  and back in the page: %d of its %d pixels grey, %d of %d under it the page's blue", grey, (v[2] - 8) * (v[3] - 8), count_colour(blue, 0x1E78C8), blue[2] * blue[3]);
+            if (g_angle_on) {
+                CHECK(grey * 100 >= (v[2] - 8) * (v[3] - 8) * 98);
+                CHECK(count_colour(blue, 0x1E78C8) == blue[2] * blue[3]);
+            }
+            megler_key(142, true);
+            megler_key(142, false);
+        }
     }
     /* A second WebView, a banner, drawn through a RenderNode, dismissed and destroyed between its draws: the app goes on. */
     CHECK(wait_line("I/WebViewTest: dismiss ok", 0, 300) >= 0);
