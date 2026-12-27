@@ -33,6 +33,7 @@
 #include "shell/LogMirror.h"
 #include "shell/PicturesDiag.h"
 #include "shell/Platform.h"
+#include "shell/WindowShape.h"
 #include "shell/Report.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
@@ -360,15 +361,22 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         }
     }
 
-    /// A PC's new window is made phone-shaped once, after it is shown: Windows does not resize it before, nor under 500 wide.
+    /// A PC's window is given its shape (settings::windowShape) once, and again once that setting changes; after it is
+    /// shown, as Windows does not resize it before.
     static void sizeNewWindow() {
         if (platform::isMobile() || platform::isXbox()) return;
-        // Not settings.ini: an app's package reads Megler's there too.
+        const bool wide = settings::get(settings::windowShape, "") == "landscape";
+        const winrt::hstring shape = wide ? L"landscape" : L"portrait";
+        // What was given is this package's own: settings.ini holds Megler's too.
         auto kept = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values();
-        if (kept.HasKey(L"windowSized")) return;
-        const bool sized = winrt::Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().TryResizeView({500, 760});
-        shellLog::write(sized ? "app: new window sized 500x760" : "app: Windows did not size the new window");
-        if (sized) kept.Insert(L"windowSized", winrt::box_value(true));
+        const auto last = kept.TryLookup(L"windowSized");
+        // (A value that is no text is an earlier Megler's, which made windows portrait.)
+        if (last && winrt::unbox_value_or<winrt::hstring>(last, L"portrait") == shape) return;
+        const auto size = wide ? windowShape::landscape() : windowShape::portrait();
+        const bool sized = winrt::Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().TryResizeView(size);
+        shellLog::write(format("app: the window is given its shape, %.0fx%.0f DIPs: %s", double(size.Width), double(size.Height),
+                               sized ? "done" : "Windows would not"));
+        if (sized) kept.Insert(L"windowSized", winrt::box_value(shape));
     }
 
     /// The window shown: Windows takes the splash screen away at the first frame after this. Then what the start leaves

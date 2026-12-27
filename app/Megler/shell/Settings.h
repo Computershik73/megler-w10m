@@ -70,6 +70,9 @@ constexpr const char* gles = "megler.gles";
 /// empty: as Windows' theme is.
 constexpr const char* appTheme = "megler.appTheme";
 
+/// The shape a PC's window is given (App.cpp, sizeNewWindow): "landscape", or "portrait" or empty.
+constexpr const char* windowShape = "megler.windowShape";
+
 /// Which Google Play services an app starts with (shell/AppPackage.h, serviceApk): "google", Google's own, or "microg",
 /// microG's, which takes far less memory and has fewer of Google's APIs. Empty: Google's own.
 constexpr const char* googleServices = "megler.googleServices";
