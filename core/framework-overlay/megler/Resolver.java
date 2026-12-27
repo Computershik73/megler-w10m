@@ -263,24 +263,12 @@ public final class Resolver {
         return l;
     }
 
-    /* The certificates the app's APK is signed with (each its DER), as the shell described them. */
+    /* The certificates the app is signed with, and was before its key was replaced (each its DER): a site may name any of them. */
     private static List<byte[]> certificates(Target t) {
         ArrayList<byte[]> l = new ArrayList<>();
-        android.content.pm.Signature[] s = null;
-        if (t.app != null) s = PhoneApps.signatures(t.app);
-        else {
-            byte[] json = Native.appActivities(Native.packageName());
-            if (json != null) {
-                try {
-                    org.json.JSONArray certs = new org.json.JSONObject(new String(json, java.nio.charset.StandardCharsets.UTF_8)).optJSONArray("certificates");
-                    if (certs != null) {
-                        s = new android.content.pm.Signature[certs.length()];
-                        for (int k = 0; k < certs.length(); k++) s[k] = new android.content.pm.Signature(certs.getString(k));
-                    }
-                } catch (org.json.JSONException e) {}
-            }
-        }
-        if (s != null) for (android.content.pm.Signature x : s) l.add(x.toByteArray());
+        android.content.pm.SigningInfo s = t.app != null ? PhoneApps.signing(t.app) : new android.content.pm.SigningInfo();
+        for (android.content.pm.Signature[] some : new android.content.pm.Signature[][] { s.getApkContentsSigners(), s.getSigningCertificateHistory() })
+            if (some != null) for (android.content.pm.Signature x : some) if (x.toByteArray().length > 0) l.add(x.toByteArray());
         return l;
     }
 

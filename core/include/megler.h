@@ -212,7 +212,8 @@ MEGLER_API bool megler_apk_icon_splits(const char *apk_path, const char *splits_
  *                       "categories": ["android.intent.category.LAUNCHER"], "schemes": [], "hosts": [], "types": [],
  *                       "ports": [], "paths": [], "ssps": [] } ] },
  *                     { "name": "org.example.Light", "target": "org.example.Main", ... } ],
- *     "certificates": [ "3082..." ] }
+ *     "certificates": [ "3082..." ], "signature_scheme": 3,
+ *     "certificate_history": [ { "certificate": "3082...", "flags": 23 }, ... ] }
  *
  * -- an activity-alias with the activity it stands for ("target"), a label in the phone's language (a resource's, through
  * the splits' tables too), "enabled" only when the manifest says, "exported" as the manifest says or else whether it has an
@@ -220,9 +221,12 @@ MEGLER_API bool megler_apk_icon_splits(const char *apk_path, const char *splits_
  * paths and scheme-specific parts as { "kind": "literal" | "prefix" | "glob" (pathPattern) | "advanced" | "suffix",
  * "value" }, its priority where it has one and "autoVerify": true where it asks for its web links to be verified, every
  * text a string resource names read -- and a picture of each icon the app and its activities name, <id as 8 hex
- * digits>.png: a PNG, a WebP made one, an XML one (adaptive, vector) drawn. "certificates" are those the APK is signed with, each its DER in hex digits: the
- * APK Signing Block's v3 signer's, else its v2 one's, else the v1 PKCS#7 file's under META-INF (megler.PhoneApps gives them
- * as the app's signatures; Google Play compares them with its own record). `splits_dir` as megler_apk_report_splits has it.
+ * digits>.png: a PNG, a WebP made one, an XML one (adaptive, vector) drawn. "certificates" are whom the APK is signed by, one
+ * for each signer, its DER in hex digits: the APK Signing Block's v3.1 or v3 signer for the framework's Android, else its v2
+ * ones, else the v1 PKCS#7 files' under META-INF ("signature_scheme" says which: 3, 2 or 1; an unsigned APK has neither).
+ * "certificate_history" is there only where the app's key was replaced: every certificate it has had, the oldest first, the
+ * one in use last, each with what it may still do (megler.PhoneApps gives all this as the app's signatures and SigningInfo;
+ * Google Play compares them with its own record). `splits_dir` as megler_apk_report_splits has it.
  *
  * An app with services another app may bind (exported: said so, or not said and with an intent filter) gets services.json
  * beside it, and one without has none --

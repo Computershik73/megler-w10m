@@ -10585,8 +10585,10 @@ public class Main extends Activity {
             return "Main+,Settings+,Hidden-,Second+,".equals(names.toString()) && entries == 2 && shortcuts && !link && "Other Settings".equals(label)
                 && icon != null && icon.getIntrinsicWidth() == 3;
         });
-        // Its signatures are its APK's certificates as the shell described them (the fixture's: 30 03 02 01 07), given when asked
-        // for and not otherwise; and it has a uid of its own, which names it.
+        // Its signatures are its APK's certificates as the shell described them, given when asked for and not otherwise. Its key
+        // was replaced (the fixture's: 30 03 02 01 05 before, ...07 now), so signatures has the one it had first, and SigningInfo
+        // the one in use and both, as on Android 14; and it is signed with each of the two, by its bytes and by its SHA-256, and
+        // with no other. And it has a uid of its own, which names it.
         step("phone-apps-signatures", () -> {
             android.content.pm.PackageManager pm = getPackageManager();
             android.content.pm.PackageInfo plain, sigs, signing;
@@ -10595,13 +10597,19 @@ public class Main extends Activity {
                 sigs = pm.getPackageInfo("com.example.other", android.content.pm.PackageManager.GET_SIGNATURES);
                 signing = pm.getPackageInfo("com.example.other", android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES);
             } catch (android.content.pm.PackageManager.NameNotFoundException e) { detail = String.valueOf(e); return false; }
-            byte[] want = { 0x30, 0x03, 0x02, 0x01, 0x07 };
-            boolean got = sigs.signatures != null && sigs.signatures.length == 1 && java.util.Arrays.equals(sigs.signatures[0].toByteArray(), want);
-            boolean signed = signing.signingInfo != null && signing.signingInfo.getApkContentsSigners().length == 1
-                    && java.util.Arrays.equals(signing.signingInfo.getApkContentsSigners()[0].toByteArray(), want);
-            int uid = plain.applicationInfo.uid;
-            detail = "plain=" + java.util.Arrays.toString(plain.signatures) + " sigs=" + got + " signing=" + signed + " uid=" + uid + " named=" + pm.getNameForUid(uid);
-            return plain.signatures == null && got && signed && uid != android.os.Process.myUid() && "com.example.other".equals(pm.getNameForUid(uid));
+            byte[] first = { 0x30, 0x03, 0x02, 0x01, 0x05 }, now = { 0x30, 0x03, 0x02, 0x01, 0x07 }, none = { 0x30, 0x03, 0x02, 0x01, 0x09 };
+            String got = names(sigs.signatures), signed = said(signing.signingInfo);
+            int uid = plain.applicationInfo.uid, raw = android.content.pm.PackageManager.CERT_INPUT_RAW_X509, sha = android.content.pm.PackageManager.CERT_INPUT_SHA256;
+            java.security.MessageDigest d = java.security.MessageDigest.getInstance("SHA-256");
+            String has = "" + pm.hasSigningCertificate("com.example.other", first, raw) + pm.hasSigningCertificate("com.example.other", now, raw)
+                    + pm.hasSigningCertificate("com.example.other", d.digest(now), sha) + pm.hasSigningCertificate(uid, d.digest(first), sha)
+                    + " " + pm.hasSigningCertificate("com.example.other", none, raw) + pm.hasSigningCertificate("com.example.other", now, sha)
+                    + pm.hasSigningCertificate("megler.test.none", now, raw);
+            detail = "plain=" + java.util.Arrays.toString(plain.signatures) + plain.signingInfo + " sigs=" + got + " signing=" + signed + " has=" + has + " uid=" + uid + " named=" + pm.getNameForUid(uid);
+            return plain.signatures == null && plain.signingInfo == null && sigs.signingInfo == null && signing.signatures == null
+                    && got.equals("3003020105") && signed.equals("now 3003020107 history 3003020105:3 3003020107:31 several false replaced true")
+                    && has.equals("truetruetruetrue falsefalsefalse")
+                    && uid != android.os.Process.myUid() && "com.example.other".equals(pm.getNameForUid(uid));
         });
         // Packages compared by their signers: those the phone has match (the app's own, the platform's, another app's); one it does
         // not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers -- Google Play services took a match of a Pixel's system
@@ -10616,6 +10624,25 @@ public class Main extends Activity {
                     && pixel == android.content.pm.PackageManager.SIGNATURE_UNKNOWN_PACKAGE && none == android.content.pm.PackageManager.SIGNATURE_UNKNOWN_PACKAGE
                     && uids == android.content.pm.PackageManager.SIGNATURE_MATCH;
         });
+    }
+
+    /* Certificates by their digits, and what a SigningInfo says, for a line. */
+    private static String names(android.content.pm.Signature[] s) {
+        if (s == null) return "null";
+        StringBuilder b = new StringBuilder();
+        for (android.content.pm.Signature x : s) b.append(b.length() > 0 ? " " : "").append(x.toCharsString());
+        return b.toString();
+    }
+    private static String said(android.content.pm.SigningInfo i) {
+        if (i == null) return "null";
+        StringBuilder h = new StringBuilder();
+        android.content.pm.Signature[] all = i.getSigningCertificateHistory();
+        if (all == null) h.append(" null");
+        else for (android.content.pm.Signature x : all) try {
+            h.append(' ').append(x.toCharsString());
+            if (i.hasPastSigningCertificates()) h.append(':').append(x.getClass().getMethod("getFlags").invoke(x));
+        } catch (ReflectiveOperationException e) { h.append(e); }
+        return "now " + names(i.getApkContentsSigners()) + " history" + h + " several " + i.hasMultipleSigners() + " replaced " + i.hasPastSigningCertificates();
     }
 
     /**

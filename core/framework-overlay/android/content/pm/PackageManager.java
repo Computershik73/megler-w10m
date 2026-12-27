@@ -438,7 +438,22 @@ public class PackageManager {
         String[] pa = getPackagesForUid(a), pb = getPackagesForUid(b);
         return pa != null && pa.length > 0 && pb != null && pb.length > 0 ? SIGNATURE_MATCH : SIGNATURE_UNKNOWN_PACKAGE;
     }
-    public boolean hasSigningCertificate(String pkg, byte[] cert, int type) { return true; }
+    /*
+     * Whether a package is signed with that certificate (its DER, CERT_INPUT_RAW_X509, or its SHA-256, CERT_INPUT_SHA256), or
+     * was before its key was replaced, as Android answers: by what getPackageInfo gives of it. Until 0.1.0.1014 every package
+     * was signed with every certificate, those the phone does not have as well.
+     */
+    public boolean hasSigningCertificate(String pkg, byte[] cert, int type) {
+        if (type != CERT_INPUT_RAW_X509 && type != CERT_INPUT_SHA256) return false;
+        try {
+            SigningInfo s = getPackageInfo(pkg, GET_SIGNING_CERTIFICATES).signingInfo;
+            return s != null && s.meglerHas(cert, type == CERT_INPUT_SHA256);
+        } catch (NameNotFoundException e) { return false; }
+    }
+    public boolean hasSigningCertificate(int uid, byte[] cert, int type) {
+        String[] pkgs = getPackagesForUid(uid);
+        return pkgs != null && pkgs.length > 0 && hasSigningCertificate(pkgs[0], cert, type);
+    }
     public CharSequence getApplicationLabel(ApplicationInfo a) { return a.loadLabel(this); }
     public android.graphics.drawable.Drawable getApplicationIcon(ApplicationInfo a) { return a.loadIcon(this); }
     public android.graphics.drawable.Drawable getApplicationIcon(String pkg) throws NameNotFoundException { return getApplicationIcon(getApplicationInfo(pkg, 0)); }
@@ -1453,7 +1468,6 @@ public class PackageManager {
     public java.lang.String getWellbeingPackageName() { return null; }
     public java.util.Set getWhitelistedRestrictedPermissions(java.lang.String p0, int p1) { return new java.util.HashSet(); }
     public void grantRuntimePermission(java.lang.String p0, java.lang.String p1, android.os.UserHandle p2) {}
-    public boolean hasSigningCertificate(int p0, byte[] p1, int p2) { return false; }
     public void holdLock(android.os.IBinder p0, int p1) {}
     public int installExistingPackage(java.lang.String p0) { return 0; }
     public int installExistingPackage(java.lang.String p0, int p1) { return 0; }

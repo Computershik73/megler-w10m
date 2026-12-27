@@ -2035,7 +2035,7 @@ static void other_apks(const char *dir, FILE *list)
         report_value(report, "versionCode", code, sizeof(code));
         if (package[0] && mg_path_stat(apk, &st, NULL)) {
             char *own = mg_sprintf("%s/%s", dir, package), *path = mg_sprintf("%s/source.txt", own);
-            char *source = mg_sprintf("description 5\n%s\n%llu\n%s\n", apk, (unsigned long long)st.size, code[0] ? code : "0");
+            char *source = mg_sprintf("description 6\n%s\n%llu\n%s\n", apk, (unsigned long long)st.size, code[0] ? code : "0");
             const bool described = megler_apk_describe_activities(apk, NULL, own);
             fprintf(list, "%s\t%s\t%s\t%s\t%s\n", package, activity, label[0] ? label : package, version, code[0] ? code : "0");
             mg_file_write_all(path, source, strlen(source));
@@ -2137,7 +2137,9 @@ static const char *phone_apps_fixture(void)
             "{\"name\":\"com.example.other.Hidden\",\"exported\":false,\"filters\":[]},"
             "{\"name\":\"com.example.other.Second\",\"enabled\":true,\"target\":\"com.example.other.Main\",\"label\":\"Other Second\",\"exported\":true,"
             "\"filters\":[{\"id\":1,\"actions\":[\"android.intent.action.MAIN\"],\"categories\":[\"android.intent.category.LAUNCHER\"],\"schemes\":[],"
-            "\"hosts\":[],\"types\":[]}]}],\"certificates\":[\"3003020107\"]}";
+            "\"hosts\":[],\"types\":[]}]}],\"certificates\":[\"3003020107\"],\"signature_scheme\":3,"
+            /* (its key was replaced: the certificate it had before, and the one in use) */
+            "\"certificate_history\":[{\"certificate\":\"3003020105\",\"flags\":3},{\"certificate\":\"3003020107\",\"flags\":31}]}";
         char *own = mg_sprintf("%s/com.example.other", dir);
         mg_path_mkdirs(own);
         path = mg_sprintf("%s/activities.json", own);
@@ -2191,7 +2193,7 @@ static const char *phone_apps_fixture(void)
            app finds the other app's APK, /data/app/com.example.other-1/base.apk (phone-apps-source). */
         {
             static const char apk[] = "PK the other app's APK";
-            char *file = mg_sprintf("%s/other.apk", dir), *source = mg_sprintf("description 5\n%s\n%u\n3\n", file, (unsigned)(sizeof(apk) - 1));
+            char *file = mg_sprintf("%s/other.apk", dir), *source = mg_sprintf("description 6\n%s\n%u\n3\n", file, (unsigned)(sizeof(apk) - 1));
             mg_file_write_all(file, apk, sizeof(apk) - 1);
             path = mg_sprintf("%s/source.txt", own);
             mg_file_write_all(path, source, strlen(source));
