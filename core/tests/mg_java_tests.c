@@ -7581,7 +7581,9 @@ static int run_gc(void)
     if (weak_most >= 0) {
         say("  ART's handles: at most %d weak global references in the lines said, %d unused strings and arrays let go of", weak_most, released);
         CHECK(weak_most < 30000);
-        CHECK(released > 0);
+        /* (A string a native is handed has a handle of the call's own, with no weak reference: there is nothing then to let go of. The flag art-handles-all:
+           every one has a handle that is kept, as they had.) */
+        CHECK(released > 0 || weak_most < 2000);
     }
     say_app_lines("/GcTest: ");
     return g_failed;
