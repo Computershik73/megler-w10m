@@ -2276,10 +2276,33 @@ static u64 record_size(const record_head *h)
            h->island_len[0] + h->island_len[1] + ((u64)h->nisland_abs[0] + h->nisland_abs[1]) * sizeof(u32);
 }
 
+/*
+ * On BlackBerry 10 the records are one folder for every app (megler_run_config.ld_records_dir), and an app keeps the Megler it was made with until it is updated. With
+ * two Meglers on the phone each start of one took the other's records away, and the next start of the other looked through the WebView's 69 MB again, 15 s and more: so
+ * those of the other build used last stay beside this one's.
+ */
+static char g_record_other[12];
+#if defined(__QNXNTO__)
+static MG_HOSTCB void record_newest(const char *name, bool is_dir, void *newest)
+{
+    char ours[12], *path;
+    mg_stat st;
+    snprintf(ours, sizeof(ours), "%08x-", (unsigned)record_build());
+    if (is_dir || strlen(name) < 10 || name[8] != '-' || !strncmp(name, ours, 9)) return;
+    path = mg_sprintf("%s/%s", g_record_dir, name);
+    if (mg_path_stat(path, &st, NULL) && st.mtime_ns > *(i64 *)newest) {
+        *(i64 *)newest = st.mtime_ns;
+        snprintf(g_record_other, sizeof(g_record_other), "%.9s", name);
+    }
+    free(path);
+}
+#endif
+
 /* A file of the records' folder goes: of another build than this, or, with `all`, any. */
 static MG_HOSTCB void record_old(const char *name, bool is_dir, void *all)
 {
     char ours[12];
+    if (!all && g_record_other[0] && !strncmp(name, g_record_other, 9)) return;
     snprintf(ours, sizeof(ours), "%08x-", (unsigned)record_build());
     if (!is_dir && (all || strncmp(name, ours, strlen(ours)))) {
         char *path = mg_sprintf("%s/%s", g_record_dir, name);
@@ -2289,12 +2312,32 @@ static MG_HOSTCB void record_old(const char *name, bool is_dir, void *all)
 }
 
 /* (An app that unpacks a library under a new name at each start would leave a record each time that nothing reads again.) */
+#if defined(__QNXNTO__)
+enum { RECORDS_MOST = 1500 };       /* (of all the apps, and of two builds) */
+#else
 enum { RECORDS_MOST = 256 };
+#endif
 static MG_HOSTCB void record_count(const char *name, bool is_dir, void *n)
 {
     (void)name;
     if (!is_dir) ++*(int *)n;
 }
+
+/* Once a process, as it is to write its first: the records of other builds go, and all of them where they are too many. */
+static void records_clean(void)
+{
+    static bool all = true;
+    int kept = 0;
+#if defined(__QNXNTO__)
+    i64 newest = 0;
+    g_record_other[0] = 0;
+    mg_path_list(g_record_dir, record_newest, &newest, NULL);
+#endif
+    mg_path_list(g_record_dir, record_old, NULL, NULL);
+    mg_path_list(g_record_dir, record_count, &kept, NULL);
+    if (kept > RECORDS_MOST) mg_path_list(g_record_dir, record_old, &all, NULL);
+}
+void mg_ld_text_test_records_clean(void) { if (g_record_dir) records_clean(); }
 
 static u8 *put(u8 *to, const void *from, size_t n)
 {
@@ -2366,13 +2409,7 @@ static void record_save(mg_ld_text *t)
     memcpy(b, &h, sizeof(h));
     t->sum = h.sum;
     mg_path_mkdirs(g_record_dir);
-    if (!mg_atomic_xchg(&cleaned, 1)) {
-        static bool all = true;
-        int kept = 0;
-        mg_path_list(g_record_dir, record_old, NULL, NULL);
-        mg_path_list(g_record_dir, record_count, &kept, NULL);
-        if (kept > RECORDS_MOST) mg_path_list(g_record_dir, record_old, &all, NULL);
-    }
+    if (!mg_atomic_xchg(&cleaned, 1)) records_clean();
     path = record_path(t->name, t->keyed, t->crc);
     part = mg_sprintf("%s.part", path);
     if (!mg_file_write_all(part, b, h.size) || !mg_path_rename(part, path, &err)) {
@@ -2544,6 +2581,7 @@ void mg_ld_records_doubted(void) { }
 void mg_ld_text_test_record_from(size_t size) { (void)size; }
 void mg_ld_text_test_records_checked(bool on) { (void)on; }
 void mg_ld_text_test_records_counted(int *agreed, int *differed) { *agreed = *differed = 0; }
+void mg_ld_text_test_records_clean(void) { }
 #endif
 
 void mg_ld_text_let_go(mg_ld_text *t)

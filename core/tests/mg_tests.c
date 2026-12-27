@@ -16716,6 +16716,28 @@ static void text_records(const char *libdir, const char *scratch, bool from_file
         CHECK(lib && info.recorded);
         if (lib) text_out(85);
     }
+    /* The records of other builds go as this one writes; on BlackBerry 10, whose apps have one folder of them, but those of the other build that wrote last. */
+    {
+        static const char *const others[] = { "00000001-file-libother.so.text", "00000002-file-libother.so.text", "00000002-0000000000000001-libother.so.span" };
+        mg_stat st;
+        for (k = 0; k < 3; k++) {
+            char *path_of = mg_sprintf("%s/%s", dir, others[k]);
+            CHECK(mg_file_write_all(path_of, "x", 1) && mg_path_set_times(path_of, (1600000000 + 1000 * (i64)k) * 1000000000, (1600000000 + 1000 * (i64)k) * 1000000000, NULL));
+            free(path_of);
+        }
+        mg_ld_text_test_records_clean();
+        for (k = 0; k < 3; k++) {
+            char *path_of = mg_sprintf("%s/%s", dir, others[k]);
+#if defined(__QNXNTO__)
+            CHECK(mg_path_stat(path_of, &st, NULL) == (k > 0));
+#else
+            CHECK(!mg_path_stat(path_of, &st, NULL));
+#endif
+            mg_path_remove(path_of, NULL);
+            free(path_of);
+        }
+        CHECK(mg_path_stat(record, &st, NULL) && st.size == n);
+    }
     /* A byte of it wrong, then half of it gone: patched, and its record there again. */
     for (k = 0; b && k < 2; k++) {
         if (!k) b[n / 2] ^= 0x40;
