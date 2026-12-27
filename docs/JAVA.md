@@ -5147,10 +5147,19 @@ messages and calls to the app as it holds them. The location (`LocationService`)
 has Windows ask the user only for an app that holds a location permission:
 `isProviderEnabled` asked Windows in the background, and Google Play services in
 an app that never wanted the location asks it of every provider, so Windows
-asked such an app's user for the location. Nothing else is refused where an app
-did not request a permission it was not given: the camera, the microphone and
-the files are Windows' to refuse, as before (an app that opens the camera
-without requesting it has Windows ask, the first time).
+asked such an app's user for the location.
+
+The microphone and the camera are refused to an app that uses them without the
+permission, asked for or not, as Android's audio and camera services do it
+(`Permissions.use`): an `AudioRecord` that is not initialized (its `Builder`
+throws), `MediaRecorder.setAudioSource` "failed.", OpenSL ES's recorder refused
+as it is realized (`mg_mic_asks`), a `SecurityException` from
+`CameraManager.openCamera` and "Fail to connect to camera service" from
+`Camera.open`. An app whose permissions come with its install and whose user has
+taken this one away hears silence and has a camera that is disabled. Until
+0.1.0.1024 only Windows' own answer counted, so that an app whose user had said
+no in Megler's App Permissions alone could still record. Google Play services'
+code in the app's process has both. Files are Windows' to refuse, as before.
 
 The shell (`player/PermissionHost.h`) decides a group three ways: the camera,
 the microphone and the location by Windows' privacy settings of the app's own
@@ -11952,7 +11961,8 @@ its quanta, 32-bit float, is made 16-bit and pushed to the core
 `ByteBuffer`. A blocking read waits for what it asked for; after a second of
 nothing it is given silence, so that the app does not hang. `stop` and
 `release` let the microphone go (`micStop`). With no microphone, or after the
-user's no, a record is silence at the microphone's pace, as before. The ring
+user's no to Windows, a record is silence at the microphone's pace, as before
+(without RECORD_AUDIO there is no record: "Permissions"). The ring
 is the core's (`ndk/mg_mic.c`), shared with OpenSL ES's audio recorders
 (`ndk/mg_opensles.c`, ARCHITECTURE.md "Sound"), which native voice engines
 record through; one recording has the microphone at a time, and a later one

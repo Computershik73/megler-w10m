@@ -1025,6 +1025,40 @@ public class Main extends Activity {
             detail = "got=" + got + " first=" + (got > 0 ? s[0] : -1) + " last=" + (got > 0 ? s[got - 1] : -1);
             return ramp && s[got - 1] != 0;
         });
+        // The microphone and the camera without the user's leave, asked for all the same: as Android's services have it, a record that is not
+        // initialized, a recorder that takes no source, a camera that does not open (megler.Permissions.use). The harness reads the user's
+        // answers from the file each time (mg_java_tests.c, permission_kept).
+        step("recording-refused", () -> {
+            final java.lang.reflect.Method forget = Class.forName("megler.Permissions").getMethod("forget");
+            final File answers = new File(getApplicationInfo().dataDir, "test-permissions.txt");
+            final StringBuilder bad = new StringBuilder();
+            try (java.io.FileWriter w = new java.io.FileWriter(answers, true)) { w.write("microphone=3\n"); }
+            forget.invoke(null);
+            final android.media.AudioRecord r = new android.media.AudioRecord(android.media.MediaRecorder.AudioSource.MIC, 16000,
+                    android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, 6400);
+            Animations.is(bad, "may record", -1, checkSelfPermission(android.Manifest.permission.RECORD_AUDIO));
+            Animations.is(bad, "the record", android.media.AudioRecord.STATE_UNINITIALIZED, r.getState());
+            Animations.is(bad, "started", "IllegalStateException", refusedWith(r::startRecording));
+            Animations.is(bad, "built", "UnsupportedOperationException", refusedWith(() -> new android.media.AudioRecord.Builder().build()));
+            Animations.is(bad, "the recorder", "RuntimeException setAudioSource failed.", refusedWith(() -> new android.media.MediaRecorder().setAudioSource(1)));
+            Animations.is(bad, "the camera", "RuntimeException Fail to connect to camera service", refusedWith(() -> android.hardware.Camera.open(0)));
+            final android.hardware.camera2.CameraManager cm = getSystemService(android.hardware.camera2.CameraManager.class);
+            final String[] cameras = cm.getCameraIdList();
+            if (cameras.length > 0)
+                Animations.is(bad, "the camera, the newer way", "SecurityException", refusedWith(() -> cm.openCamera(cameras[0], new android.hardware.camera2.CameraDevice.StateCallback() {
+                    @Override public void onOpened(android.hardware.camera2.CameraDevice d) {}
+                    @Override public void onDisconnected(android.hardware.camera2.CameraDevice d) {}
+                    @Override public void onError(android.hardware.camera2.CameraDevice d, int e) {}
+                }, null)));
+            try (java.io.FileWriter w = new java.io.FileWriter(answers, true)) { w.write("microphone=1\n"); }
+            forget.invoke(null);
+            final android.media.AudioRecord again = new android.media.AudioRecord.Builder().build();
+            Animations.is(bad, "the record, let have again", android.media.AudioRecord.STATE_INITIALIZED, again.getState());
+            again.release();
+            Animations.is(bad, "released and started", "IllegalStateException", refusedWith(again::startRecording));
+            detail = cameras.length + " cameras; " + bad;
+            return bad.length() == 0;
+        });
         // The phone's check of its user (megler.Biometrics, the harness's bio_verify), as Play Store's fingerprint sign-in
         // asks it: BiometricManager and FingerprintManager say the phone has it; a prompt with a CryptoObject succeeds and
         // gives that object back; a prompt the user says no to calls its negative button's listener.
@@ -21521,6 +21555,12 @@ public class Main extends Activity {
      * denied with no one asked; the camera refused; VIBRATE, normal, granted; READ_CALENDAR, not in the manifest, denied;
      * READ_CONTACTS, refused for good in the app's App Permissions, denied with no one asked.
      */
+    private interface Refused { void go() throws Exception; }
+    /** What it throws: the class, and of a plain RuntimeException what it says. */
+    private static String refusedWith(Refused what) {
+        try { what.go(); } catch (Throwable t) { return t.getClass() == RuntimeException.class ? "RuntimeException " + t.getMessage() : t.getClass().getSimpleName(); }
+        return "nothing";
+    }
     private static final String[] PERMISSIONS = { android.Manifest.permission.READ_EXTERNAL_STORAGE, android.Manifest.permission.WRITE_EXTERNAL_STORAGE,
                                                   android.Manifest.permission.RECEIVE_SMS, android.Manifest.permission.READ_SMS, android.Manifest.permission.READ_PHONE_STATE,
                                                   android.Manifest.permission.READ_CALL_LOG, android.Manifest.permission.CAMERA, android.Manifest.permission.VIBRATE,

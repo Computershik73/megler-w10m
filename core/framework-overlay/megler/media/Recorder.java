@@ -60,6 +60,8 @@ public final class Recorder {
     public synchronized void setAudioSource(int source) {
         if (mState > INITIALIZED || mSource != 0 && mState != IDLE) throw wrong("setAudioSource");
         if (source < 0 || source > MediaRecorder.getAudioSourceMax() && !MediaRecorder.isSystemOnlyAudioSource(source)) throw new RuntimeException("setAudioSource failed.");
+        // (Android's audio service refuses the recorder of an app without the permission as it is told where the sound is to come from.)
+        if (megler.Permissions.use("android.permission.RECORD_AUDIO") == megler.Permissions.DENIED) throw new RuntimeException("setAudioSource failed.");
         mSource = source == 0 ? MediaRecorder.AudioSource.MIC : source;
         mState = INITIALIZED;
     }

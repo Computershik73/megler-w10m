@@ -160,6 +160,10 @@ public class Camera {
         // Every way a connection fails is EACCES to the app on Android 9 (its native_setup answers it whenever the service
         // gives no camera): a refused permission, a camera another app has, a number that is no camera. The log says which.
         int[] info = new int[4];
+        if (megler.Permissions.use("android.permission.CAMERA") != megler.Permissions.GRANTED) {
+            Log.e(TAG, "The app has no permission to open camera " + cameraId + " (CAMERA)");
+            return -EACCES;
+        }
         if (cameraId < 0 || !megler.CameraNative.info(cameraId, info)) {
             Log.e(TAG, "There is no camera " + cameraId + " (" + getNumberOfCameras() + " cameras)");
             return -EACCES;

@@ -49,6 +49,8 @@ void megler_microphone_push(const int16_t *samples, int frames)
     mg_lock_release(&MIC.lock);
 }
 
+int (*mg_mic_asks)(void);
+
 u32 mg_mic_start(const megler_microphone_host *h, int rate, int channels)
 {
     u32 token;

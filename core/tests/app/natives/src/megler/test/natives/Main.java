@@ -412,6 +412,8 @@ public class Main extends Activity {
                     && detail.contains("; surface=0: 90, ended=1 colour=7f000789; called back=0: 90 of 90, ended=1 formats=1 errors=0; own reader=0: 90 samples, read=1, after=-1; written=0: 90; sound=0: audio/mp4a-latm ")
                     && detail.contains(", bytes, ended=1; threads=3, read 90 of 64x48 turned 90; shown ") && detail.endsWith(", the last 64x48 grey");
         });
+        // OpenSL ES's recorder, for an app that may record and one that may not (jni/recorder.c): 9 is SL_RESULT_CONTENT_UNSUPPORTED.
+        step("recorder-permission", () -> "0 9 0".equals(detail = Recorder.asked()));
         step("direct-buffer", () -> {
             ByteBuffer mine = ByteBuffer.allocateDirect(16);
             mine.put(0, (byte) 5);

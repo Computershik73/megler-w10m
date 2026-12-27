@@ -1573,6 +1573,23 @@ N(Native_battery)
  */
 static volatile u32 g_mic;
 
+/* What the user lets native code's recorders hear (mg_mic_asks), as Java's: megler.Permissions.useMicrophone. */
+static int mic_use(void)
+{
+    mg_artvm_call scope;
+    mg_jvalue use;
+    use.j = 0;
+    mg_artvm_call_begin(&scope);
+    if (!mg_dvm_call_static("megler/Permissions", "useMicrophone", "()I", NULL, &use)) {
+        char why[300];
+        mg_note_once("java: whether the app may record could not be asked: %s", mg_dvm_describe_pending(why, sizeof(why)));
+        mg_dvm_clear_pending();
+        use.i = 0;
+    }
+    mg_artvm_call_end(&scope);
+    return use.i;
+}
+
 /* micStart(rate, channels): the microphone asked of the shell; true when it hears. */
 N(Native_micStart)
 {
@@ -5502,6 +5519,7 @@ static void register_natives(void)
     mg_dvm_register(mg_java_ndk_natives());
     mg_dvm_register(mg_java_images_natives());
     mg_dvm_register(mg_java_nmedia_natives());
+    mg_mic_asks = mic_use;
     /* OpenGL ES and EGL from Java, and the window they are shown in: composed by the shell where it can. (At the surface's
        size as the app starts; the composing follows the views' picture when the surface changes, mg_java_gl_views.) */
     {
