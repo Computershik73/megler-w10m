@@ -662,7 +662,7 @@ static int plain_refusal(void)
 }
 #elif MG_HOST_WINDOWS
 /* (The core of a desktop build is an ELF of its own, which has none of these: the test program beside it asks, in
-   host/win32/mg_desktop_tests.c. It said "told" here unasked until 2026-12-27, and the test failed in each such minute.) */
+   host/win32/mg_tests_ask.c. It said "told" here unasked until 2026-12-27, and the test failed in each such minute.) */
 MG_HOSTAPI int mg_test_plain_refusal(void);
 static int plain_refusal(void) { return mg_test_plain_refusal(); }
 #else
