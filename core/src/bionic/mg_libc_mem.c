@@ -15,6 +15,7 @@
 #include "mg_fd.h"
 
 #include "../mg_core.h"
+#include "../arm/mg_shadow.h"
 #include "../artvm/mg_artvm.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
@@ -5433,6 +5434,10 @@ static int g_mprotect(void *addr, size_t len, int prot)
          */
         owned = mg_ld_wait_linked(p);
         if (owned) mg_ld_text_settle(p, size);
+#if MG_ARCH_ARM32
+        /* (Of pages run from a translation of them, arm/mg_shadow.c, what was made of them so far.) */
+        if (owned && (prot & (G_PROT_WRITE | G_PROT_EXEC))) mg_shadow_drop(p, size, false);
+#endif
     }
     mg_trace("mprotect(%p, %u, prot %d)%s", addr, (unsigned)len, prot, owned ? "" : " -- not the app's memory, left alone");
     if (!owned) {
@@ -5574,6 +5579,9 @@ static int g_mprotect(void *addr, size_t len, int prot)
         return -1;
     }
     if (prot & G_PROT_EXEC) mg_icache_flush(p, size);
+#if MG_ARCH_ARM32
+    if (prot & G_PROT_EXEC) mg_shadow_protect(p, size);
+#endif
     return 0;
 }
 

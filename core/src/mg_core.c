@@ -4,6 +4,7 @@
 #include "ndk/mg_egl.h"
 
 #include "arm/mg_kuser.h"
+#include "arm/mg_shadow.h"
 #include "arm/mg_stubs.h"
 #include "bionic/mg_bionic.h"
 #include "host/mg_host.h"
@@ -419,6 +420,17 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
      * First, before anything here that takes a lock or says something: the thread may hold anything.
      */
     if (f->kind == MG_FAULT_ACCESS && !f->unread && mg_ld_text_fault(f->address, f->write, f->exec)) return true;
+#if MG_ARCH_ARM32
+    /*
+     * A page of a library that sums its own code, run from a translation of it (arm/mg_shadow.c): a thread that comes to
+     * the page goes on there. A fault of the library's own in the translation is told, from here on, where the library's
+     * instruction is.
+     */
+    if (f->regs) {
+        if (mg_shadow_fault(f)) return true;
+        pc = MG_CODE_ADDR(f->regs[MG_REG_PC]);
+    }
+#endif
 #if MG_ARCH_X86_64 || MG_ARCH_X86
     /*
      * A read of a thread pointer's slot through the segment as the file has it, in the app's code that no walk saw: code
@@ -496,6 +508,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         /* A patched svc's UDF, or an svc left as the file has it, stopped at its hardware breakpoint. */
         if (mg_patch_svc_target(pc, &target)) {
             u32 nr = f->regs[7], args[4];
+            pc = mg_shadow_pc(pc);                     /* (one in a translation: the library's place, in what is said) */
             if (nr == 248 && exit_contained(f, (int)f->regs[0], "exit_group")) return true;
             args[0] = f->regs[0];
             args[1] = f->regs[1];

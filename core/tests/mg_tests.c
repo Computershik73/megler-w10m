@@ -39,6 +39,7 @@
 #endif
 
 #include "../src/arm/mg_kuser.h"
+#include "../src/arm/mg_shadow.h"
 #include "../src/artvm/mg_aot.h"
 #include "../src/arm/mg_stubs.h"
 #include "../src/bionic/mg_bionic.h"
@@ -15381,14 +15382,16 @@ static void test_droidguard_syscall(const mg_lib *basic)
     CHECK(svc != 0 && (svc & 3) == 0);
     if (!svc || (svc & 3) != 0) return;
     svc += 8;                              /* push {r7,lr}; mov r7,#20; svc #0 */
-    CHECK_INT(mg_rd32((const void *)svc), watched ? 0xEF000000u : 0xE7F00AF6u);
+    /* (Where no breakpoint stops a thread its page is run from a translation, arm/mg_shadow.c, and stays as the file has it too.) */
+    CHECK_INT(mg_rd32((const void *)svc), watched || mg_shadow_can() ? 0xEF000000u : 0xE7F00AF6u);
     /* (Two system calls: t_pristine_pid's and t_pristine_syscall's, as many as the slots that stop a thread leave room for;
        its thread-pointer read is answered at its use.) */
     CHECK(mg_breakpoint_count() >= before + (watched ? 1 : 0) && mg_breakpoint_count() <= before + (watched ? 2 : 0));
-    CHECK(mg_patch_svc_target(svc, &target) && target == svc + 4);
+    /* (In a translation the trap is there, no site of the library's.) */
+    if (watched || !mg_shadow_can()) CHECK(mg_patch_svc_target(svc, &target) && target == svc + 4);
     mg_ld_get_stats(lib, &stats);
     /* (Its PLT the linker's on a host with breakpoints, whether or not they stop a thread there: no breakpoint is for it.) */
-    CHECK_INT(stats.plt_entries, mg_breakpoints_available() ? 0 : 3);
+    CHECK_INT(stats.plt_entries, mg_breakpoints_available() || mg_shadow_can() ? 0 : 3);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_pid")(), 4242);
     CHECK_INT(FN(lib, int (*)(void), "t_pristine_libc_pid")(), 4242);
     /*
