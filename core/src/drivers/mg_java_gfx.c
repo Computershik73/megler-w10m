@@ -6163,6 +6163,56 @@ typedef struct gstops {
 } gstops;
 
 /*
+ * Android premultiplies a gradient's colours before it goes from one to the next (Shader.cpp's kInterpolateColorsInPremul_Flag,
+ * for the linear, the radial and the sweep alike); the shells go between them as they stand and premultiply afterwards
+ * (megler.h). The two differ where the alpha changes and the colour with it: white to Color.TRANSPARENT, which is a black
+ * of alpha 0, went through grey -- Google Play's rows of apps had a grey bar at either end, over white, where Android shows
+ * nothing. The stops are made such that the shells' way comes to Android's: beside a stop of alpha 0 its neighbour's
+ * colour, the stop twice at its place where its two neighbours differ; between two others the colour at each eighth.
+ */
+#define STOPS_BETWEEN 7
+
+static void stops_as_android(gstops *s)
+{
+    u32 *colors;
+    float *positions;
+    i32 i, k, n = 0;
+    bool same = true;
+    for (i = 0; i + 1 < s->count; i++) {
+        const u32 a = s->colors[i], b = s->colors[i + 1];
+        if (a >> 24 != b >> 24 && ((a ^ b) & 0xFFFFFF)) same = false;
+    }
+    if (same) return;
+    colors = (u32 *)mg_alloc(sizeof(u32) * (size_t)s->count * (STOPS_BETWEEN + 3));
+    positions = (float *)mg_alloc(sizeof(float) * (size_t)s->count * (STOPS_BETWEEN + 3));
+    for (i = 0; i + 1 < s->count; i++) {
+        const u32 a = s->colors[i], b = s->colors[i + 1], aa = a >> 24, ba = b >> 24;
+        const float at = s->positions[i], to = s->positions[i + 1];
+        const u32 from = aa ? a : b & 0xFFFFFF, end = ba ? b : a & 0xFFFFFF;
+        if (!n || colors[n - 1] != from || positions[n - 1] != at) {
+            colors[n] = from;
+            positions[n++] = at;
+        }
+        for (k = 1; aa && ba && aa != ba && ((a ^ b) & 0xFFFFFF) && k <= STOPS_BETWEEN; k++) {
+            const float t = (float)k / (STOPS_BETWEEN + 1), wa = (1 - t) * (float)aa, wb = t * (float)ba, w = wa + wb;
+            u32 c = (u32)(w + 0.5f) << 24;
+            int shift;
+            for (shift = 0; shift < 24; shift += 8)
+                c |= (u32)(((float)((a >> shift) & 255) * wa + (float)((b >> shift) & 255) * wb) / w + 0.5f) << shift;
+            colors[n] = c;
+            positions[n++] = at + (to - at) * t;
+        }
+        colors[n] = end;
+        positions[n++] = to;
+    }
+    free(s->colors);
+    free(s->positions);
+    s->colors = colors;
+    s->positions = positions;
+    s->count = n;
+}
+
+/*
  * A gradient's stops as the shell is promised them: two or more, positions
  * in 0..1 that never go down. The Java passes colours, and positions or
  * null for "evenly"; the original takes positions fewer than the colours as
@@ -6188,6 +6238,7 @@ static void stops_of(mg_jobj *colors, mg_jobj *positions, gstops *out)
         out->colors[1] = out->colors[0];
         out->positions[1] = 1;
     }
+    stops_as_android(out);
 }
 
 static void stops_free(gstops *s)
