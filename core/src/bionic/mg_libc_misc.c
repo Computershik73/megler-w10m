@@ -2105,9 +2105,15 @@ static bool on_altstack(const mg_gthread *t, mg_addr a)
  * under the code. Go's runtime reads the pc, sp and lr there to stop a goroutine at once (async preemption): with a pc of 0
  * it never did, sent the signal again, and waited for the goroutine's next call. It pushes a call into the interrupted code
  * so: the return address on its stack, lr and pc in the ucontext.
+ *
+ * Of a thread that waited, or was in a call of the core's, there are no registers of the app's: its ucontext has a pc of 0,
+ * which no runtime takes for a place in its code, and the stack pointer it had (UC_SP). Mono's collector (Xamarin, .NET for
+ * Android) signals just such threads, and scans each one's stack from there; one without a stack pointer it takes for a
+ * thread with nothing to scan, and what only that stack held was freed or moved.
  */
 #if MG_ARCH_ARM32
 /* uc_mcontext from 0x14: trap_no, error_code, oldmask, r0..r12, sp, lr, pc, cpsr, fault_address. */
+enum { UC_SP = 13 };
 static void uc_put(void *uc, const mg_addr *regs, u32 flags)
 {
     u32 *w = (u32 *)uc;
@@ -2125,12 +2131,20 @@ static void uc_take(const void *uc, mg_addr *regs, u32 *flags)
     *flags = (*flags & ~0xFE0FFC20u) | (w[24] & 0xFE0FFC20u);
 }
 #elif MG_ARCH_ARM64
-/* uc_mcontext at 176: fault_address, x0..x30, sp, pc, pstate; then the records of its other registers, none of them here. */
+/*
+ * uc_mcontext at 176: fault_address, x0..x30, sp, pc, pstate; then, at 464, the records of its other registers, each with
+ * its magic and size, the last of zeros. The first is always the vector registers' (FPSIMD_MAGIC, 528 bytes: fpsr, fpcr,
+ * q0..q31), which Mono asserts; what it says here is not the interrupted code's, and nothing is taken back from it.
+ */
+enum { UC_SP = 31 };
 static void uc_put(void *uc, const mg_addr *regs, u32 flags)
 {
     u64 *w = (u64 *)uc + 23;
+    u32 *fpsimd = (u32 *)((u8 *)uc + 464);
     memcpy(w, regs, 33 * sizeof(u64));
     w[33] = flags;
+    fpsimd[0] = 0x46508001;
+    fpsimd[1] = 528;
 }
 static void uc_take(const void *uc, mg_addr *regs, u32 *flags)
 {
@@ -2150,6 +2164,7 @@ static const u8 k_uc_greg[MG_REG_COUNT] = { 11, 10, 9, 8, 7, 6, 5, 4, 14 };
 enum { UC_GREGS = 20, UC_FPREGS = UC_GREGS + 19 * 4, UC_FPSTATE = 116, UC_EFL = 16 };
 typedef u32 uc_greg;
 #endif
+enum { UC_SP = 4 };
 static void uc_put(void *uc, const mg_addr *regs, u32 flags)
 {
     uc_greg *g = (uc_greg *)((u8 *)uc + UC_GREGS);
@@ -2193,11 +2208,16 @@ static void handler_run(void *arg)
     const bool own_x18 = mg_x18_on();
     if (cut && own_x18) regs[18] = (mg_addr)x18;
 #endif
-    /* A siginfo that says which signal, and a context with the interrupted code's registers, or nothing in it. */
+    /* A siginfo that says which signal, and a context with the interrupted code's registers, or the stack pointer alone: this
+       record's place is on the stack the thread was on, wherever the handler runs (call_handler's frame). */
     memset(info, 0, sizeof(info));
     memset(uc, 0, sizeof(uc));
     *(i32 *)info = sig;
-    if (cut) uc_put(uc, regs, flags);
+    if (!cut) {
+        memset(regs, 0, sizeof(regs));
+        regs[UC_SP] = (mg_addr)c;
+    }
+    uc_put(uc, regs, flags);
 #if MG_ARCH_ARM32
     /*
      * Through the stub that keeps r4-r11, d8-d15 and FPSCR whatever the handler does (mg_stubs.S, signal_call): Linux puts
