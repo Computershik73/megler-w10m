@@ -6803,8 +6803,8 @@ public class Main extends Activity {
                 hevc = "IOException";
             }
             detail = "count=" + count + " " + names + "avc=" + found + " create=" + made + " hevc=" + hevc;
-            return count == 9 && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
-                    + "c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder c2.megler.flac.decoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
+            return count == 10 && ("c2.megler.avc.decoder c2.android.vp9.decoder c2.android.vp8.decoder c2.megler.aac.decoder c2.megler.mp3.decoder c2.megler.raw.decoder "
+                    + "c2.megler.g711.alaw.decoder c2.megler.g711.mlaw.decoder c2.megler.flac.decoder c2.android.aac.encoder ").equals(names.toString()) && "c2.megler.avc.decoder".equals(found)
                     && "made".equals(made) && "IOException".equals(hevc);
         });
         /*
@@ -9404,6 +9404,8 @@ public class Main extends Activity {
                 + "160 9223372036854775807 150; true true false").equals(detail);
         });
         step("clipboard", () -> (detail = Clips.all(this)).isEmpty());
+        step("aac-encoder", () -> (detail = Recordings.encoder()).isEmpty());
+        step("recorder", () -> (detail = Recordings.recorder(this)).isEmpty());
         step("table-viewed", () -> {
             detail = Small.tables();
             return "true true true null null".equals(detail);

@@ -11893,11 +11893,45 @@ is the core's (`ndk/mg_mic.c`), shared with OpenSL ES's audio recorders
 (`ndk/mg_opensles.c`, ARCHITECTURE.md "Sound"), which native voice engines
 record through; one recording has the microphone at a time, and a later one
 takes it over.
-`hasSystemFeature` has `android.hardware.microphone`. `MediaRecorder`, which
-encodes as it records (AAC, AMR), is not done yet. The data app's step
+`hasSystemFeature` has `android.hardware.microphone`. The data app's step
 `microphone` records from the harness's microphone, which hears a ramp, and
 reads it back; the harness checks it was asked for at 16000 Hz, mono, and let
 go.
+
+### Sound encoded and recorded
+
+Until the version after 0.1.0.989 there was no encoder: `MediaRecorder` was a
+class of signatures, and an app that records voice messages with it had an
+empty file. Now:
+
+- **`MediaCodec` encodes AAC LC** (`c2.android.aac.encoder`, also asked for as
+  `OMX.google.aac.encoder`), one channel or two, at AAC's rates from 8000 Hz
+  on. The encoder is VisualOn's, which was Android's own, in the core on every
+  host (`core/src/aacenc/mg_aacenc.h`, `core/third_party/vo-aacenc`), behind
+  `megler.media.AacEncoder`. As on Android, the output format comes first with
+  the stream's configuration as `csd-0`, then a buffer with it
+  (`BUFFER_FLAG_CODEC_CONFIG`), then a unit for each 1024 samples with the
+  time of its first. The sound comes out of a decoder 1600 samples late (the
+  encoder looks ahead), so at the end so much silence is encoded behind it
+  that nothing of its last word is lost. HE-AAC asked for is made as AAC LC,
+  and the stream says so.
+- **`MediaRecorder`** is Android 14's class; what is native there, the
+  recorder in the media server, is `megler.media.Recorder`: the microphone
+  through `AudioRecord`, AAC, into MP4 or 3GP (`Mp4Writer`) or as ADTS, on a
+  thread of its own; pause and resume, the loudest sample, the longest time
+  and the largest file with their messages, the next file. The states and the
+  errors in a wrong one are Android's.
+- **AMR** is not made. An app that asks for it, as most do that set little,
+  gets AAC in the same 3GP file, which every player plays. A file of AMR
+  alone, Ogg, WebM and transport streams are refused by `prepare`.
+- **Films** are not recorded: there is no encoder of pictures, and `prepare`
+  says so where `setVideoSource` was called.
+- Native code's `AMediaCodec` encoders are these too in a Java app
+  ("Native code's decoders and media files").
+
+Tested by the core's group `aac_encoder` (tones through the encoder and back
+through libxaac: 40 dB and more above what is not them) and the data app's
+steps `aac-encoder` and `recorder`.
 
 ### Biometrics: Windows Hello
 

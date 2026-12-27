@@ -24,4 +24,9 @@ public final class MediaCodecNative {
     public static native void flush(long h);
     public static native void destroy(long h);
     public static native int size(long h);
+    /** An encoder of AAC LC for 16-bit sound (core/src/aacenc/mg_aacenc.h): 0 where there is none for that rate and those channels; `asc` gets its AudioSpecificConfig, two bytes. */
+    public static native long encoderOpen(int rate, int channels, int bits, byte[] asc);
+    /** The access unit of the next 1024 samples a channel, in the processor's order, into `out` (1536 bytes at least): how many bytes, 0 when it failed. */
+    public static native int encoderUnit(long h, byte[] pcm, int offset, byte[] out);
+    public static native void encoderClose(long h);
 }

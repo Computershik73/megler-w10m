@@ -22,8 +22,8 @@
 // decoded and lets nothing queued before it reach the decoder or the app after it. Plain sound, the telephone's and FLAC,
 // which every phone decodes, are decoded in Java (megler.media.Sounds), and what a format says an encoder put before the
 // sound and behind it (encoder-delay, encoder-padding, as MediaExtractor tells them) is left out of what is given to the
-// app, as Android's MediaCodec leaves it out. Everything else is the original's,
-// unchanged.
+// app, as Android's MediaCodec leaves it out. And sound is encoded, as AAC LC alone (megler.media.AacEncoder): c2.android.aac.encoder.
+// Everything else is the original's, unchanged.
 package android.media;
 
 import android.graphics.Bitmap;
@@ -42,7 +42,7 @@ import java.util.ArrayDeque;
  * A decoder (megler.MediaCodecNative). Input is decoded as it is queued, on the queuing thread; outputs wait in order for
  * dequeueOutputBuffer, or go to the Callback on its handler (the async mode ExoPlayer uses). A video frame released with render
  * is drawn into the output Surface (a SurfaceView's software buffer), scaled to it; to a SurfaceTexture's Surface it goes at its
- * own size, as a decoder's buffers do on Android, for the consumer to scale (drawSurfaceTexture). No encoders, no DRM.
+ * own size, as a decoder's buffers do on Android, for the consumer to scale (drawSurfaceTexture). One encoder, AAC's; no DRM.
  */
 @SuppressWarnings({"unchecked", "rawtypes", "deprecation"})
 public final class MediaCodec {
@@ -131,6 +131,9 @@ public final class MediaCodec {
     private long mNative;
     /* Decoded here, not by the phone's decoders. */
     private megler.media.Sounds mSounds;
+    /* An encoder (AAC's alone), with what makes its units from configure on, and whether the stream's configuration has gone out. */
+    private boolean mEncodes, mConfigOut;
+    private megler.media.AacEncoder mEncoder;
     private int mState = ST_UNINITIALIZED, mGeneration, mScaling = VIDEO_SCALING_MODE_SCALE_TO_FIT;
     private final Object mLock = new Object();
     private Surface mSurface;
@@ -196,21 +199,25 @@ public final class MediaCodec {
         mNative = megler.MediaCodecNative.create(mime);
         if (mNative == 0) throw new IOException("Failed to initialize " + name + ", error 0xfffffff4");
     }
+    private MediaCodec(String name, String mime, boolean encoder) { mName = name; mMime = mime; mVideo = false; mEncodes = encoder; }
     protected MediaCodec() { mName = ""; mMime = ""; mVideo = false; }
     public static MediaCodec createByCodecName(String name) throws IOException {
         MediaCodecInfo i = MediaCodecList.getInfoFor(name);
         if (i == null) throw new IllegalArgumentException("Failed to initialize " + name + ", error 0xfffffffe");
-        if (i.isEncoder()) throw new IOException("Megler has no encoder " + name);
-        return new MediaCodec(name, i.getSupportedTypes()[0]);
+        return i.isEncoder() ? new MediaCodec(name, i.getSupportedTypes()[0], true) : new MediaCodec(name, i.getSupportedTypes()[0]);
     }
     public static MediaCodec createByCodecNameForClient(String name, int pid, int uid) throws IOException { return createByCodecName(name); }
     public static MediaCodec createDecoderByType(String type) throws IOException {
         if (type == null) throw new NullPointerException();
-        for (MediaCodecInfo i : MediaCodecList.infos()) for (String t : i.getSupportedTypes()) if (t.equalsIgnoreCase(type)) return new MediaCodec(i.getName(), t);
+        for (MediaCodecInfo i : MediaCodecList.infos()) if (!i.isEncoder()) for (String t : i.getSupportedTypes()) if (t.equalsIgnoreCase(type)) return new MediaCodec(i.getName(), t);
         throw new IOException("Failed to create a decoder for " + type + " (Megler decodes H.264, HEVC, AAC, MP3, FLAC, G.711 and plain sound)");
     }
-    public static MediaCodec createEncoderByType(String type) throws IOException { throw new IOException("Megler has no " + type + " encoder"); }
-    public static Surface createPersistentInputSurface() { throw new IllegalArgumentException("Megler has no encoders"); }
+    public static MediaCodec createEncoderByType(String type) throws IOException {
+        if (type == null) throw new NullPointerException();
+        for (MediaCodecInfo i : MediaCodecList.infos()) if (i.isEncoder()) for (String t : i.getSupportedTypes()) if (t.equalsIgnoreCase(type)) return new MediaCodec(i.getName(), t, true);
+        throw new IOException("Failed to create an encoder for " + type + " (Megler encodes AAC)");
+    }
+    public static Surface createPersistentInputSurface() { throw new IllegalArgumentException("Megler encodes no pictures"); }
     public static java.util.List getGloballyAvailableResources() { return new java.util.ArrayList(); }
     public static android.media.Image mapHardwareBuffer(android.hardware.HardwareBuffer b) { return null; }
 
@@ -222,8 +229,10 @@ public final class MediaCodec {
     public void configure(MediaFormat format, Surface surface, MediaCrypto crypto, int flags) {
         synchronized (mLock) {
             if (mState != ST_UNINITIALIZED) throw new IllegalStateException("configure in state " + mState);
-            if ((flags & CONFIGURE_FLAG_ENCODE) != 0) throw new IllegalStateException("Megler has no encoders");
+            if (((flags & CONFIGURE_FLAG_ENCODE) != 0) != mEncodes)
+                throw new CodecException(0xffffffea, mName + (mEncodes ? " is an encoder, and is configured without CONFIGURE_FLAG_ENCODE" : " is no encoder"));
             MediaFormat f = format != null ? new MediaFormat(format) : new MediaFormat();
+            if (mEncodes) { meglerEncodes(f); return; }
             mInputFormat = f; mSurface = surface;
             mOutputArray = null;
             mTurn = mVideo ? megler.media.Turn.of(f) : 0;
@@ -259,6 +268,55 @@ public final class MediaCodec {
         }
         meglerSay("configured, " + (mVideo ? mOutW + "x" + mOutH + ", its pictures to " + meglerSurface(surface) : mRate + " Hz, " + mChannels + " channels")
             + (mCallback != null ? ", its buffers through a callback on " + meglerLooperName(mCallbackHandler) : ""));
+    }
+    /*
+     * An encoder's configure, with mLock held: the rate, the channels and the bits a second, which Android wants of each. HE-AAC asked for
+     * (aac-profile) is made as AAC LC, and the stream says so of itself. An input buffer has room for 2048 samples of two channels, or
+     * for what the app says it will put into one.
+     */
+    private void meglerEncodes(MediaFormat f) {
+        final int rate = f.getInteger(MediaFormat.KEY_SAMPLE_RATE, 0), channels = f.getInteger(MediaFormat.KEY_CHANNEL_COUNT, 0), bits = f.getInteger(MediaFormat.KEY_BIT_RATE, 0);
+        if (bits <= 0) throw new CodecException(0xffffffea, "an encoder wants the bit rate: " + f);
+        try { mEncoder = new megler.media.AacEncoder(rate, channels, bits); }
+        catch (IOException e) { throw new CodecException(0xffffffea, "the codec refused the format " + f + ": " + e.getMessage()); }
+        mRate = rate; mChannels = channels; mConfigOut = false; mOutputArray = null; mSurface = null;
+        mInputFormat = MediaFormat.createAudioFormat("audio/raw", rate, channels);
+        mInputFormat.setInteger("pcm-encoding", AudioFormat.ENCODING_PCM_16BIT);
+        mInputFormat.setInteger(MediaFormat.KEY_BIT_RATE, bits);
+        final MediaFormat o = MediaFormat.createAudioFormat(MediaFormat.MIMETYPE_AUDIO_AAC, rate, channels);
+        o.setInteger(MediaFormat.KEY_BIT_RATE, bits);
+        o.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
+        o.setByteBuffer("csd-0", ByteBuffer.wrap(mEncoder.config()));
+        mOutputFormat = o;
+        final int max = Math.max(8192, f.getInteger(MediaFormat.KEY_MAX_INPUT_SIZE, 0));
+        mInputs = new ByteBuffer[INPUTS];
+        for (int i = 0; i < INPUTS; i++) mInputs[i] = ByteBuffer.allocateDirect(max).order(ByteOrder.nativeOrder());
+        mState = ST_CONFIGURED;
+        meglerSay("configured to encode, " + rate + " Hz, " + channels + " channels, " + bits + " bits a second");
+    }
+    /* Sound to the encoder, and the units it gives to the app; the stream's configuration goes before the first. With mDecodeLock held. */
+    private void encode(byte[] data, int size, long pts, int flags, int gen) {
+        final boolean end = (flags & BUFFER_FLAG_END_OF_STREAM) != 0;
+        if (!mConfigOut) {
+            mConfigOut = true;
+            final Out c = coded(mEncoder.config(), 2, 0, BUFFER_FLAG_CODEC_CONFIG);
+            mFormatPendingFirst = false;
+            emit(c, true, gen);
+        }
+        final megler.media.AacEncoder.Taker to = (unit, n, time) -> emit(coded(unit, n, time, BUFFER_FLAG_KEY_FRAME), false, gen);
+        try {
+            if (size > 0) mEncoder.put(data, 0, size, pts, to);
+            if (end) mEncoder.end(to);
+        } catch (IOException e) { android.util.Log.w("MediaCodec", mName + ": sound at " + pts + " could not be encoded", e); }
+        if (end) { final Out e = new Out(); e.pts = pts; e.flags = BUFFER_FLAG_END_OF_STREAM; emit(e, false, gen); }
+    }
+    private static Out coded(byte[] d, int n, long pts, int flags) {
+        final Out o = new Out();
+        o.data = ByteBuffer.allocateDirect(n).order(ByteOrder.nativeOrder());
+        o.data.put(d, 0, n);
+        o.data.flip();
+        o.size = n; o.pts = pts; o.flags = flags;
+        return o;
     }
     private static String meglerLooperName(Handler h) {
         Looper l = h != null ? h.getLooper() : null;
@@ -469,6 +527,7 @@ public final class MediaCodec {
     public void queueSecureInputBuffers(int index, ArrayDeque infos, ArrayDeque cryptos) { throw new CryptoException(CryptoException.ERROR_UNSUPPORTED_OPERATION, "Megler cannot decrypt protected media"); }
     /** With mDecodeLock held: the sample to the decoder, and what it gives out to the app (of generation `gen`). */
     private void decode(byte[] data, int size, long pts, int flags, int gen) {
+        if (mEncodes) { encode(data, size, pts, flags, gen); return; }
         if (mSounds != null) {
             byte[] p = null;
             try { p = mSounds.decode(data, size, (flags & BUFFER_FLAG_CODEC_CONFIG) != 0); } catch (IOException | RuntimeException e) { android.util.Log.w("MediaCodec", mName + ": a sample at " + pts + " could not be decoded", e); }
@@ -833,6 +892,7 @@ public final class MediaCodec {
             dropOutputs();
             mWaits = null;
             if (mNative != 0) megler.MediaCodecNative.flush(mNative);
+            if (mEncoder != null) try { mEncoder.flush(); } catch (IOException e) { throw new CodecException(0xfffffff4, e.getMessage()); }
         }
     }
     /**
@@ -852,7 +912,8 @@ public final class MediaCodec {
             mWaits = null;
             synchronized (mLock) {
                 if (mNative != 0) megler.MediaCodecNative.destroy(mNative);
-                if (mSounds != null) mSounds = new megler.media.Sounds(mMime); else mNative = megler.MediaCodecNative.create(mMime);
+                if (mEncodes) { if (mEncoder != null) mEncoder.close(); mEncoder = null; }
+                else if (mSounds != null) mSounds = new megler.media.Sounds(mMime); else mNative = megler.MediaCodecNative.create(mMime);
                 mState = ST_UNINITIALIZED; mCallback = null; mCallbackHandler = null; mToldFormat = null; mFormatPendingFirst = true;
                 mOutputArray = null;
             }
@@ -865,7 +926,7 @@ public final class MediaCodec {
         dropOutputs();
         // (Not under a sample being decoded on another thread: the decoder goes once it has given it back.)
         long n;
-        synchronized (mDecodeLock) { synchronized (mLock) { n = mNative; mNative = 0; } }
+        synchronized (mDecodeLock) { synchronized (mLock) { n = mNative; mNative = 0; } if (mEncoder != null) mEncoder.close(); mEncoder = null; }
         if (n != 0) megler.MediaCodecNative.destroy(n);
         mFrame = null;
     }
@@ -901,9 +962,9 @@ public final class MediaCodec {
     public void setVideoScalingMode(int mode) { mScaling = mode; }
     public void setParameters(android.os.Bundle b) {}
     public void setAudioPresentation(AudioPresentation p) {}
-    public void setInputSurface(Surface s) { throw new IllegalStateException("Megler has no encoders"); }
-    public Surface createInputSurface() { throw new IllegalStateException("Megler has no encoders"); }
-    public void signalEndOfInputStream() { throw new IllegalStateException("Megler has no encoders"); }
+    public void setInputSurface(Surface s) { throw new IllegalStateException("Megler encodes no pictures"); }
+    public Surface createInputSurface() { throw new IllegalStateException("Megler encodes no pictures"); }
+    public void signalEndOfInputStream() { throw new IllegalStateException("Megler encodes no pictures"); }
     public String getName() { return mName; }
     /** (getName() is the name it was made by: Android's own names are taken too.) */
     public String getCanonicalName() { final MediaCodecInfo i = MediaCodecList.getInfoFor(mName); return i != null ? i.getName() : mName; }
@@ -911,7 +972,7 @@ public final class MediaCodec {
     public android.os.PersistableBundle getMetrics() {
         android.os.PersistableBundle b = new android.os.PersistableBundle();
         b.putString(MetricsConstants.CODEC, mName); b.putString(MetricsConstants.MIME_TYPE, mMime); b.putString(MetricsConstants.MODE, mVideo ? MetricsConstants.MODE_VIDEO : MetricsConstants.MODE_AUDIO);
-        b.putInt(MetricsConstants.ENCODER, 0); b.putInt(MetricsConstants.WIDTH, mOutW); b.putInt(MetricsConstants.HEIGHT, mOutH);
+        b.putInt(MetricsConstants.ENCODER, mEncodes ? 1 : 0); b.putInt(MetricsConstants.WIDTH, mOutW); b.putInt(MetricsConstants.HEIGHT, mOutH);
         return b;
     }
     public OutputFrame getOutputFrame(int i) { return null; }

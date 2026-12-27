@@ -70,6 +70,7 @@
 #include "../src/apk/mg_arsc.h"
 #include "zlib.h"
 #include "../src/zip/mg_zip.h"
+#include "../src/aacenc/mg_aacenc.h"
 #include "../src/xaac/mg_xaac.h"
 
 /* (iOS, where the host's ways differ: no copy of the app's process, file times kept to the second.) */
@@ -13006,6 +13007,91 @@ static void test_audio_speed(void)
 }
 
 /*
+ * Sound through the core's AAC encoder and back through libxaac: the tones that went in, a second of them, MG_AACENC_DELAY frames later, what is
+ * not theirs far below them; its bytes about what was asked for; and two encoders at once, turn by turn, each with its own sound.
+ */
+static void aac_tone(i16 *pcm, i32 at, i32 rate, i32 channels, double hz)
+{
+    int k;
+    for (k = 0; k < MG_AACENC_FRAMES; k++) {
+        const double t = (double)(at + k) / rate, two = 2.0 * 3.14159265358979323846;
+        /* (Never the same twice, for its place to be found: the tone sways.) */
+        const double sway = 6.0 * sin(two * 0.8 * t);
+        pcm[k * channels] = (i16)(9000.0 * sin(two * hz * t + sway) + 5000.0 * sin(two * 2.5 * hz * t));
+        if (channels == 2) pcm[k * 2 + 1] = (i16)(7000.0 * sin(two * 1.5 * hz * t + sway));
+    }
+}
+
+static void test_aac_encoder(void)
+{
+    static const struct { i32 rate, channels, bits; } with[] = { { 44100, 2, 128000 }, { 48000, 1, 64000 }, { 16000, 1, 32000 }, { 8000, 1, 24000 }, { 44100, 1, 0 } };
+    enum { UNITS = 44, HEARD = UNITS * 1024 };
+    u8 asc[2], (*units)[MG_AACENC_UNIT] = (u8(*)[MG_AACENC_UNIT])mg_alloc((size_t)UNITS * MG_AACENC_UNIT);
+    i16 *in = (i16 *)mg_alloc((size_t)HEARD * 2 * sizeof(i16)), *out = (i16 *)mg_alloc((size_t)(HEARD + 4096) * 2 * sizeof(i16));
+    i32 sizes[UNITS];
+    u8 theirs[2];
+    int w, i, c;
+    CHECK(!mg_aacenc_open(44000, 1, 64000, asc) && !mg_aacenc_open(44100, 3, 64000, asc) && !mg_aacenc_open(44100, 0, 64000, asc));
+    CHECK(mg_aacenc_rate(11025) && !mg_aacenc_rate(7350));
+    for (w = 0; w < (int)MG_COUNT(with); w++) {
+        const i32 rate = with[w].rate, channels = with[w].channels;
+        mg_aacenc *a = mg_aacenc_open(rate, channels, with[w].bits, asc), *other = mg_aacenc_open(22050, 1, 48000, theirs);
+        mg_xaac *x;
+        i64 bytes = 0;
+        i32 got = 0;
+        CHECK(a && other);
+        if (!a || !other) break;
+        for (i = 0; i < UNITS; i++) {
+            i16 noise[MG_AACENC_FRAMES];
+            u8 its[MG_AACENC_UNIT];
+            aac_tone(in + (size_t)i * 1024 * (size_t)channels, i * 1024, rate, channels, 440.0);
+            aac_tone(noise, i * 1024, 22050, 1, 1300.0);
+            sizes[i] = mg_aacenc_encode(a, in + (size_t)i * 1024 * (size_t)channels, units[i]);
+            CHECK(sizes[i] > 0 && sizes[i] <= MG_AACENC_UNIT && mg_aacenc_encode(other, noise, its) > 0);
+            bytes += sizes[i];
+        }
+        mg_aacenc_close(a);
+        mg_aacenc_close(other);
+        x = mg_xaac_open(asc, sizeof(asc), NULL);
+        CHECK(x != NULL);
+        for (i = 0; x && i < UNITS; i++) {
+            i32 frames = 0, k;
+            const i16 *pcm = mg_xaac_decode(x, units[i], (size_t)sizes[i], &frames);
+            const i32 has = mg_xaac_channels(x);
+            for (k = 0; pcm && k < frames && got < HEARD; k++, got++) for (c = 0; c < 2; c++) out[got * 2 + c] = pcm[k * has + (has == 2 ? c : 0)];
+        }
+        mg_xaac_close(x);
+        {
+            /* (A second or less from the middle, wherever it is said again.) */
+            const i32 from = 8 * 1024, length = 16 * 1024;
+            i32 best = -1, d;
+            double least = 0, loud = 0;
+            for (d = 0; d < 3200 && from + d + length <= got; d++) {
+                double e = 0;
+                for (i = 0; i < 2048; i++) { const double v = (double)in[(from + i) * channels] - out[(from + i + d) * 2]; e += v * v; }
+                if (best < 0 || e < least) { least = e; best = d; }
+            }
+            for (c = 0; c < channels; c++) {
+                least = loud = 0;
+                for (i = 0; i < length; i++) {
+                    const double s = in[(from + i) * channels + c], v = s - out[(from + i + best) * 2 + c];
+                    loud += s * s;
+                    least += v * v;
+                }
+                say("  %d Hz, channel %d of %d, %d bits a second asked for and %d had: the sound %d frames late, what is not it %.1f dB below", rate, c + 1, channels, with[w].bits,
+                    (int)(bytes * 8 * rate / HEARD), best, 10.0 * log10(loud / (least > 1 ? least : 1)));
+                CHECK(least > 0 ? loud / least > 3000.0 : 1);
+            }
+            CHECK_INT(best, MG_AACENC_DELAY);
+            CHECK(!with[w].bits || (bytes * 8 * rate / HEARD > with[w].bits * 9 / 10 && bytes * 8 * rate / HEARD < with[w].bits * 11 / 10));
+        }
+    }
+    free(units);
+    free(in);
+    free(out);
+}
+
+/*
  * libxaac's decoder that could not have all its memory (a 32-bit process short of addresses) is let go of without a call
  * into it: mg_xaac_close told it its input was over, and libxaac wrote through null there (Instagram, 0.1.0.880 and 885).
  * Each of the decoder's allocations fails once in turn; the open says no, or makes a decoder that decodes.
@@ -21240,6 +21326,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("audio_speed", test_audio_speed());
+    GROUP("aac_encoder", test_aac_encoder());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
     GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
     GROUP("xaac_room", test_xaac_room());

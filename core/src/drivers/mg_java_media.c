@@ -35,6 +35,8 @@
  */
 #include "mg_java.h"
 
+#include "../aacenc/mg_aacenc.h"
+
 #include <stdlib.h>
 #include <string.h>
 
@@ -1342,6 +1344,38 @@ N(Media_flush) { mg_mcodec_flush(CODEC); }
 N(Media_destroy) { mg_mcodec_destroy(CODEC); }
 N(Media_size) { c->ret.i = mg_mcodec_size(CODEC); }
 
+/*
+ * Sound encoded (aacenc/mg_aacenc.h), for MediaCodec's encoder and MediaRecorder:
+ *   encoderOpen(int rate, int channels, int bits, byte[] asc) -> long     the encoder (0: none for that); asc gets two bytes
+ *   encoderUnit(long h, byte[] pcm, int offset, byte[] out) -> int        a frame of 1024 samples a channel, 16-bit in the processor's order: its access unit's bytes, 0 when it failed
+ *   encoderClose(long h)
+ */
+static u8 *array_room(mg_jobj *a, size_t *n) { return (u8 *)array_bytes(a, n); }
+
+N(Media_encoderOpen)
+{
+    size_t n = 0;
+    u8 *asc = array_room(c->args[3].l, &n);
+    c->ret.j = asc && n >= 2 ? (i64)(mg_addr)mg_aacenc_open(c->args[0].i, c->args[1].i, c->args[2].i, asc) : 0;
+}
+
+N(Media_encoderUnit)
+{
+    mg_aacenc *a = (mg_aacenc *)(mg_addr)c->args[0].j;
+    size_t have = 0, room = 0;
+    const u8 *pcm = array_bytes(c->args[1].l, &have);
+    u8 *out = array_room(c->args[3].l, &room);
+    const i32 at = c->args[2].i;
+    i16 frame[2 * MG_AACENC_FRAMES];
+    const size_t want = a ? (size_t)MG_AACENC_FRAMES * (size_t)mg_aacenc_channels(a) * sizeof(i16) : 0;
+    c->ret.i = 0;
+    if (!a || !pcm || !out || at < 0 || (size_t)at > have || have - (size_t)at < want || room < MG_AACENC_UNIT) return;
+    memcpy(frame, pcm + at, want);
+    c->ret.i = mg_aacenc_encode(a, frame, out);
+}
+
+N(Media_encoderClose) { mg_aacenc_close((mg_aacenc *)(mg_addr)c->args[0].j); }
+
 static const mg_jhle k_media[] = {
     { "megler/MediaCodecNative", "supported", NULL, Media_supported },
     { "megler/MediaCodecNative", "limits", NULL, Media_limits },
@@ -1358,6 +1392,9 @@ static const mg_jhle k_media[] = {
     { "megler/MediaCodecNative", "flush", NULL, Media_flush },
     { "megler/MediaCodecNative", "destroy", NULL, Media_destroy },
     { "megler/MediaCodecNative", "size", NULL, Media_size },
+    { "megler/MediaCodecNative", "encoderOpen", NULL, Media_encoderOpen },
+    { "megler/MediaCodecNative", "encoderUnit", NULL, Media_encoderUnit },
+    { "megler/MediaCodecNative", "encoderClose", NULL, Media_encoderClose },
     { NULL, NULL, NULL, NULL },
 };
 
