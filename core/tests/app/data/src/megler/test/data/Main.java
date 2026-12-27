@@ -19044,6 +19044,26 @@ public class Main extends Activity {
      * null; one closed, RESULT_CANCELED.
      */
     private void ringtonePicker() {
+        // An app's look through all the members of a class of the platform's, as Xiaomi's push client's through NotificationManager (issue #160): each
+        // class that a signature there names is there, be it an empty stand-in of the platform's own (core/framework/gen-src).
+        step("platform-members", () -> {
+            StringBuilder lost = new StringBuilder();
+            int members = 0;
+            for (Class<?> c : new Class<?>[] { android.app.NotificationManager.class, android.content.res.Resources.class, android.content.ContentResolver.class,
+                    android.content.IntentSender.class, android.os.storage.StorageManager.class, android.hardware.input.InputManager.class,
+                    android.hardware.usb.UsbManager.class, android.hardware.display.DisplayManager.class, Class.forName("android.webkit.WebViewFactory"),
+                    android.app.Activity.class, android.view.View.class, android.content.Context.class, android.content.pm.PackageManager.class }) {
+                try {
+                    for (java.lang.reflect.Method m : c.getDeclaredMethods()) if (m.getGenericReturnType() != null && m.getGenericParameterTypes() != null) members++;
+                    for (java.lang.reflect.Field f : c.getDeclaredFields()) if (f.getType() != null) members++;
+                    for (java.lang.reflect.Constructor<?> n : c.getDeclaredConstructors()) members += n.getParameterTypes().length;
+                } catch (NoClassDefFoundError e) {
+                    lost.append(' ').append(c.getSimpleName()).append(": ").append(e.getMessage()).append(';');
+                }
+            }
+            detail = members + " members;" + lost;
+            return lost.length() == 0 && members > 1000;
+        });
         // Android's account chooser (AccountManager.newChooseAccountIntent, megler.AccountPicker): the accounts of the type asked for and "Add account",
         // OK once one is checked; the one the app names checked at first; and closed with none.
         step("account-chooser", () -> {

@@ -40,5 +40,14 @@ for p in sorted(overlay.rglob('*.java.members')):
 paths = [p.as_posix() for _, p in sorted(sources.items())]
 (out/'sources.txt').write_text('\n'.join(paths)+'\n', encoding='utf-8')
 (out/'sources.arg').write_text('\n'.join('"'+p+'"' for p in paths)+'\n', encoding='utf-8')
+# The stubs are for javac alone: declarations of what the core libraries have at run time. A name of the platform's own there, which nobody has, let
+# the framework link and run, but an app that looked through the members of a class with that name in a signature got NoClassDefFoundError for all of
+# it: Xiaomi's push client lost its process to NotificationManager's ZenModeConfig (issue #160; fourteen such names in nine classes then). It belongs
+# into gen-src as an empty stand-in, an interface with no method or an abstract class with no field, which gives way to Android 9's own for an app of
+# the platform's (mg_dvm_fill_empty_interfaces).
+core = ('android/icu/', 'android/system/', 'com/android/org/conscrypt/', 'dalvik/', 'libcore/', 'org/xmlpull/')
+lost = [rel for rel in (p.relative_to(fw/'stubs').as_posix() for p in sorted((fw/'stubs').rglob('*.java'))) if not rel.startswith(core)]
+if lost:
+    raise SystemExit('core/framework/stubs has names that nobody has at run time: ' + ', '.join(lost))
 (out/'stubs.arg').write_text('\n'.join('"'+p.as_posix()+'"' for p in sorted((fw/'stubs').rglob('*.java')))+'\n', encoding='utf-8')
 print('framework: %d selected sources%s' % (len(paths), ' (left out: %s)' % ', '.join(leave_out) if leave_out else ''))
