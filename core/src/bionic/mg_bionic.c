@@ -468,7 +468,7 @@ static int priority_of_nice(int nice)
     if (nice <= -16) return 2;
     if (nice <= -4) return 1;
     if (nice < 0) return 0;
-    if (nice < 10) return mg_app_threads_give_way() ? -1 : 0;
+    if (nice < 10) return mg_app_threads_give_way() ? mg_app_threads_level() : 0;
     return -2;
 }
 
@@ -1625,7 +1625,7 @@ static MG_HOSTCB void place_observer(void *unused)
     static u64 used[MG_COUNT(g_tid_thread)];
     static place_look look[PLACE_LOOKS];
     /* (A compile's two busiest go to the fastest cores too, and stay under other apps' threads: mg_app_threads_give_way.) */
-    const int normal = mg_compile_only() ? -1 : 0;
+    const int normal = mg_compile_only() ? mg_app_threads_level() : 0;
     int said = 0;
     (void)unused;
     /* (Above the threads it stops a moment to read their pc, as the processor's profile is: mg_cpu.c, sampler.) */
@@ -2142,6 +2142,21 @@ bool mg_app_threads_give_way(void)
     static int give_way = -1;
     if (give_way < 0) give_way = mg_flag("app-threads-below-normal") || mg_compile_only() ? 1 : 0;
     return give_way != 0;
+}
+
+/*
+ * The level they run at then: below normal, but on Windows the lowest for a process that only compiles, where an app's own
+ * background threads are (nice 10 and up: priority_of_nice). One above those, a compile kept the background threads of the app
+ * in front from every core for as long as it went on -- Windows gives a ready thread of a lower level nothing --, and after an
+ * update of Megler's the apps are compiled one after another for minutes, while the user opens the first of them. Android's
+ * compiles have nice 10 too, and take turns with them. The flag compile-below-normal, on the app that is compiled, has its
+ * compile one level above again.
+ */
+int mg_app_threads_level(void)
+{
+    static int level;
+    if (!level) level = MG_HOST_WINDOWS && mg_compile_only() && !mg_flag("compile-below-normal") ? -2 : -1;
+    return level;
 }
 
 /*
