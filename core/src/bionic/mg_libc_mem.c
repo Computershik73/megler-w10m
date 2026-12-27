@@ -2898,7 +2898,7 @@ static volatile i32 g_art_hold_left;
  * ("dalvik-ElfFile reservation for <file>"). What the thread has not come to yet when ART wants it, ART's thread copies as before.
  */
 enum { AHEAD_NONE, AHEAD_LISTED, AHEAD_COPYING, AHEAD_THERE, AHEAD_PLACE /* (addresses alone, no code: the app's own, mg_mmap_art_app) */ };
-enum { AHEAD_FILES = 4, AHEAD_APP = 3 };
+enum { AHEAD_FILES = 5, AHEAD_APP = 3, AHEAD_GMS = 4 };
 typedef struct ahead_file {
     volatile i32 state;
     u8 *lo, *hi;                       /* its code's pages */
@@ -3087,10 +3087,11 @@ out:
 #endif
 
 /*
- * Images of classes that ART opens beside an oat file (Android's app images): two of the framework's, its DEX files' (tools/android9-art-image.sh, MEGLER_FRAMEWORK_CLASSES), and
- * the app's own (mg_mmap_art_app). Each was made for one place, its header says it and its code's, and both are held from before ART starts.
+ * Images of classes that ART opens beside an oat file (Android's app images): two of the framework's, its DEX files' (tools/android9-art-image.sh, MEGLER_FRAMEWORK_CLASSES),
+ * the app's own (mg_mmap_art_app) and that of Google Play services' code in every app (mg_mmap_art_gms). Each was made for one place, its header says it and its code's, and
+ * both are held from before ART starts.
  */
-enum { IMAGE_APP = 2, IMAGES = 3 };
+enum { IMAGE_APP = 2, IMAGE_GMS = 3, IMAGES = 4 };
 static struct { u8 *at; size_t size; } g_art_image[IMAGES];
 
 #if MG_RESERVATION_PARTS
@@ -3160,15 +3161,15 @@ void mg_mmap_art_ahead(const char *root)
  * ART has every address in the image to write anew as it opens it: the place it was made for otherwise lies in what is the Java heap's here, so all of it was read in,
  * 0.65 s before Play Store's first frame on the BlackBerry Leap, and all its pages written.
  */
-void mg_mmap_art_app(const char *host_code, const char *code)
-{
 #if MG_RESERVATION_PARTS
+static bool image_and_code_place(int which, int ahead, const char *host_code, const char *code, const char *whose)
+{
     char *image = mg_sprintf("%.*s.art", (int)(strrchr(host_code, '.') - host_code), host_code);
-    ahead_file *const a = &g_ahead[AHEAD_APP];
+    ahead_file *const a = &g_ahead[ahead];
     size_t size = 0;
-    u8 *const at = a->state == AHEAD_NONE ? image_place(IMAGE_APP, image, &size) : NULL;
+    u8 *const at = a->state == AHEAD_NONE ? image_place(which, image, &size) : NULL;
     free(image);
-    if (!at) return;
+    if (!at) return false;
     memset(a, 0, sizeof(*a));
     a->size = MG_ALIGN_UP(size, (size_t)65536);
     a->at = (u8 *)mg_mem_reserve_at(at, a->size);
@@ -3177,11 +3178,34 @@ void mg_mmap_art_app(const char *host_code, const char *code)
         a->state = AHEAD_PLACE;
         g_aheads++;
     }
-    mg_info("art: the app's image, %u KB, %s at the place it was made for (%p), and its code, %u KB, %s at %p", (unsigned)(g_art_image[IMAGE_APP].size >> 10),
-            g_art_image[IMAGE_APP].at ? "to be" : "not to be had", (void *)g_art_image[IMAGE_APP].at, (unsigned)(a->size >> 10), a->at ? "to be" : "not to be had", (void *)at);
+    mg_info("art: %s image, %u KB, %s at the place it was made for (%p), and its code, %u KB, %s at %p", whose, (unsigned)(g_art_image[which].size >> 10),
+            g_art_image[which].at ? "to be" : "not to be had", (void *)g_art_image[which].at, (unsigned)(a->size >> 10), a->at ? "to be" : "not to be had", (void *)at);
+    return g_art_image[which].at != NULL;
+}
+#endif
+
+void mg_mmap_art_app(const char *host_code, const char *code)
+{
+#if MG_RESERVATION_PARTS
+    image_and_code_place(IMAGE_APP, AHEAD_APP, host_code, code, "the app's");
 #else
     (void)host_code;
     (void)code;
+#endif
+}
+
+/*
+ * The same of Google Play services' code in every app and the image beside it. They are opened when the app first comes to them, so what is held here is held until then. False
+ * where the image cannot be where it was made for: anywhere else it is better not opened at all. (Where nothing is held, ART asks for the place itself.)
+ */
+bool mg_mmap_art_gms(const char *host_code, const char *code)
+{
+#if MG_RESERVATION_PARTS
+    return image_and_code_place(IMAGE_GMS, AHEAD_GMS, host_code, code, "Google Play services'");
+#else
+    (void)host_code;
+    (void)code;
+    return true;
 #endif
 }
 

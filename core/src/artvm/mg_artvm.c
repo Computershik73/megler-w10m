@@ -28,6 +28,7 @@ void mg_mmap_hold_for_art_drop(void);
 void mg_mmap_art_ahead(const char *root);
 /* The places the app's own image (beside its compiled code) was made for, its own and the code's, held for ART from now on; and what of them it has not asked for given back. */
 void mg_mmap_art_app(const char *host_code, const char *code);
+bool mg_mmap_art_gms(const char *host_code, const char *code);
 void mg_mmap_art_app_opened(void);
 /* What was held so for the framework's own images and not asked for by the time ART has started: anyone's again. */
 void mg_mmap_art_started(void);
@@ -2692,7 +2693,23 @@ static void dex_size_one(const mg_zip_entry *e, void *user)
  * frame came 10.7 s after its start on 934, 6.9 s on Megler's own runtime (926). Play Store 53.7: 61 MB of DEX, 50870 hot
  * methods; compiled whole, 187 MB of code. The profile's bytes (malloc'd), NULL where the app is not large or has no such
  * profile; `dex_bytes` the DEX's size either way.
+ *
+ * Or a profile Megler's package brings for these very DEX files, <root>/profiles/<apk_dex_id>.prof, which goes before the APK's
+ * (tools/android9-art/profiles: Google Play services', whose APK's names a third of the classes they run and as many again they do not).
  */
+static bool profile_is(const u8 *p, size_t n);
+
+static u8 *brought_profile(u64 dex_id, size_t *size)
+{
+    char *path = P.root ? mg_sprintf("%s/profiles/%016llx.prof", P.root, (unsigned long long)dex_id) : NULL;
+    u8 *data = path ? mg_file_read_all(path, size) : NULL;
+    free(path);
+    if (profile_is(data, data ? *size : 0)) return data;
+    free(data);
+    *size = 0;
+    return NULL;
+}
+
 static u8 *app_profile(const char *host_apk, size_t *size, u64 *dex_bytes, u64 *dex_id)
 {
     mg_zip z;
@@ -2707,7 +2724,8 @@ static u8 *app_profile(const char *host_apk, size_t *size, u64 *dex_bytes, u64 *
     *dex_id = 0xcbf29ce484222325ull;
     mg_zip_each(&z, "classes", dex_crc_one, dex_id);
     mg_zip_each(&z, "classes", dex_size_one, dex_bytes);
-    if (*dex_bytes >= LARGE_DEX && (e = mg_zip_find(&z, "assets/dexopt/baseline.prof")) != NULL && e->usize <= (4u << 20)) {
+    if (*dex_bytes >= LARGE_DEX) data = brought_profile(*dex_id, size);
+    if (!data && *dex_bytes >= LARGE_DEX && (e = mg_zip_find(&z, "assets/dexopt/baseline.prof")) != NULL && e->usize <= (4u << 20)) {
         data = mg_zip_read(&z, e, 4u << 20, size);
         if (data && (*size < 17 || memcmp(data, "pro\0" "010\0", 8) != 0)) {
             free(data);
@@ -2823,7 +2841,7 @@ typedef struct aot_files {
     char *code, *code_notes, *code_facts;    /* its code, the notes of that, and the facts of the framework they are of */
     char *notes;                             /* where this one's notes go */
     bool more;                               /* another of the app's splits follows, with this one's context and this one */
-    bool image;                              /* an image of its classes is to lie beside it ("....art") */
+    u32 image;                               /* an image of its classes is to lie beside it ("....art"), made for this place; 0: none */
 } aot_files;
 
 static void aot_files_free(aot_files *f)
@@ -2859,6 +2877,8 @@ static void aot_files_free(aot_files *f)
 #define APP_IMAGE_WANTED() (mg_flag("art-app-image"))
 #endif
 #define APP_IMAGE_AT 0x40000000u
+/* And that of Google Play services' code in every app, below the framework's images. */
+#define GMS_IMAGE_AT 0x49000000u
 
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
@@ -2877,7 +2897,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     char *code_facts_arg = files->code ? mg_sprintf("--megler-framework-before=%s", files->code_facts) : NULL;
     char *notes_arg = files->notes ? mg_sprintf("--megler-notes=%s", files->notes) : NULL;
     char *image_arg = profile && files->image ? mg_sprintf("--app-image-file=%.*s.art", (int)(strrchr(oat, '.') - oat), oat) : NULL;
-    char *image_at_arg = image_arg ? mg_sprintf("--base=0x%x", APP_IMAGE_AT) : NULL;
+    char *image_at_arg = image_arg ? mg_sprintf("--base=0x%x", (unsigned)files->image) : NULL;
     char *argv[48];
     int argc = 0;
     i32 rc;
@@ -3473,6 +3493,8 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
     u64 verified_sum = 0;
     bool keeps = false; /* the code and its notes, for the next compile */
     const char *pkg = mg_fs_package();
+    /* (Not of Google Play services' own package, whose process is hardly ever there: its code is Megler's package's as it is, ready_code. In the others' they have one: gms_one.) */
+    const bool images = APP_IMAGE_WANTED() && !gms_own_package(pkg);
     u8 *profile = NULL;
     size_t profile_size = 0;
     u64 dex_bytes = 0;
@@ -3576,7 +3598,7 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         if (id) profile = app_profile(host_apk, &profile_size, &dex_bytes, &dex);
         dex_id = dex;
         /* (Or by what it ran here, own_profile_ready. An app whose APK brings no profile is compiled whole all the same, unless it is very large.) */
-        if (id && dex && level == MG_AOT_FULL && APP_IMAGE_WANTED() && OWN_PROFILE_WANTED()) {
+        if (id && dex && level == MG_AOT_FULL && images && OWN_PROFILE_WANTED()) {
             char image_word[32];
             size_t n = 0;
             u8 *mine;
@@ -3619,7 +3641,7 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                                         (unsigned long long)apk_st.size, (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
                                         P.nsplits ? " ctx2" : "", (unsigned long long)app_libraries_id(),
                                         (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), compact ? " cdex" : "", (whole ? speed : speed_profile) + 18,
-                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size), APP_IMAGE_WANTED() ? " classes" : "");
+                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size), images ? " classes" : "");
                 /* ("classes": with an image of them beside it; an app compiled without is compiled again, most of its code taken as it is.) */
                 size_t was_size = 0;
                 char *was = (char *)mg_file_read_all(stamp_path, &was_size);
@@ -3705,7 +3727,7 @@ stamped:
                 mg_mmap_art_app(host_oat, oat);
                 app_code_bring(host_oat, false);
             }
-            if (!only && dex_id && level == MG_AOT_FULL && APP_IMAGE_WANTED() && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, true);
+            if (!only && dex_id && level == MG_AOT_FULL && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, true);
             snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
             result = MEGLER_COMPILED_ALREADY;
             goto out;
@@ -3771,7 +3793,7 @@ stamped:
         aot_wanted(pkg);
         mg_info("art: the app's code is not compiled ahead of time yet: it runs by the JIT; Megler compiles it out of sight "
                 "(the flag art-aot-at-start: now, before the app starts)");
-        if (dex_id && APP_IMAGE_WANTED() && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, false);
+        if (dex_id && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, false);
         snprintf(said, said_size, "not compiled yet: Megler compiles it out of sight");
         goto out;
     }
@@ -3958,7 +3980,7 @@ stamped:
         mg_aot_watch_begin(pkg);
         t0 = mg_time_monotonic_ns();
         image_gone(host_oat);
-        files.image = profile_guest && APP_IMAGE_WANTED();
+        files.image = profile_guest && images ? APP_IMAGE_AT : 0;
         rc = dex2oat_one(entry, apk_arg + 11, loc, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, compact, &plan, swap_fd, &files);
         verified_done(host_oat);
         code_done(host_oat);
@@ -4228,6 +4250,22 @@ void mg_artvm_gms_mount(void)
         char *oat = mg_sprintf("%s/oat", done), *gsf = mg_sprintf("%s/gsf/oat", done);
         mg_stat st;
         mg_fs_mount("/system/priv-app/GmsCore/oat", oat);
+        /*
+         * Their classes ready made too, in an image beside the code (as an app's own are, APP_IMAGE_WANTED): Play Store's, Telegram's and Spotify's processes make some 3,000
+         * of theirs up to their first frame and 20,000 in 45 s, their boot work's with them, some 0.18 ms each on the BlackBerry Leap; 100 and 1,500 with it. ART opens an
+         * image it finds beside the code; one that cannot be where it was made for, or is not wanted, is hidden from it.
+         */
+        {
+            char *code = mg_sprintf("%s/arm/GmsCore.odex", oat), *image = mg_sprintf("%s/arm/GmsCore.art", oat);
+            if (mg_path_stat(image, &st, NULL) &&
+                (!APP_IMAGE_WANTED() || mg_flag("art-no-gms-image") || !mg_mmap_art_gms(code, "/system/priv-app/GmsCore/oat/arm/GmsCore.odex"))) {
+                char *none = mg_sprintf("%s/none", done);
+                mg_fs_mount("/system/priv-app/GmsCore/oat/arm/GmsCore.art", none);
+                free(none);
+            }
+            free(image);
+            free(code);
+        }
         if (g_gsf_apk && mg_path_stat(gsf, &st, NULL)) mg_fs_mount("/system/priv-app/GoogleServicesFramework/oat", gsf);
         mg_info("art: Google Play services' code compiled ahead of time is taken from %s", oat);
         free(gsf);
@@ -4429,7 +4467,7 @@ static MG_HOSTCB void gms_verified_old_one(const char *name, bool is_dir, void *
  * DEX files together (mg_aot.h) and at the first try -- else none, as before.
  */
 static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char *dex_file, const char *location, const char *oat, const char *ctx,
-                   const char *filter, const char *boot_option, const char *locations_option, const mg_aot_plan *plan, bool take)
+                   const char *filter, const char *boot_option, const char *locations_option, const mg_aot_plan *plan, bool take, u32 image)
 {
     static int number;
     const char *rules = verifier_rules(lib);
@@ -4454,7 +4492,8 @@ static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char 
     }
     if (profile_guest) {
         filter = "--compiler-filter=speed-profile";
-        mg_info("art: %s is compiled by its own profile (%u bytes)", location, (unsigned)profile_size);
+        files.image = image;
+        mg_info("art: %s is compiled by its own profile (%u bytes)%s", location, (unsigned)profile_size, image ? ", its classes in an image" : "");
     }
     dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(host_apk), filter));
     rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, false, plan, -1, &files);
@@ -4553,7 +4592,8 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     /* (What the verifier found of these APKs before is taken at the first try alone: whatever ended it, the second goes without.) */
     tried++;
     made += gms_one(lib, entry, g_gms_apk, "/data/megler-aot/GmsCore.apk", "/system/priv-app/GmsCore/GmsCore.apk",
-                    "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx, filter, boot_option, locations_option, &plan, tries == 0);
+                    "/data/megler-aot-gms/oat/arm/GmsCore.odex", ctx, filter, boot_option, locations_option, &plan, tries == 0,
+                    APP_IMAGE_WANTED() && !mg_flag("art-no-gms-image") ? GMS_IMAGE_AT : 0);
     if ((keep[nkeep] = gms_verified_path(g_gms_apk, verifier_rules(lib))) != NULL) nkeep++;
     n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
     for (i = 0; i < n; i++) {
@@ -4565,7 +4605,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
         oat = mg_sprintf("/data/megler-aot-gms/oat/arm/split_%s.odex", name);
         mg_fs_mount(guest, paths[i]);
         tried++;
-        made += gms_one(lib, entry, paths[i], guest, location, oat, ctx, filter, boot_option, locations_option, &plan, tries == 0);
+        made += gms_one(lib, entry, paths[i], guest, location, oat, ctx, filter, boot_option, locations_option, &plan, tries == 0, 0);
         if (nkeep < (int)MG_COUNT(keep) - 1 && (keep[nkeep] = gms_verified_path(paths[i], verifier_rules(lib))) != NULL) nkeep++;
         free(guest);
         free(location);
@@ -4580,7 +4620,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
             tried++;
             made += gms_one(lib, entry, g_gsf_apk, "/data/megler-aot/GoogleServicesFramework.apk",
                             "/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk",
-                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, filter, boot_option, locations_option, &plan, tries == 0);
+                            "/data/megler-aot-gms/gsf/oat/arm/GoogleServicesFramework.odex", ctx, filter, boot_option, locations_option, &plan, tries == 0, 0);
             if ((keep[nkeep] = gms_verified_path(g_gsf_apk, verifier_rules(lib))) != NULL) nkeep++;
         }
         free(gsf);
