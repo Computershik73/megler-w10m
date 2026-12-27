@@ -7,7 +7,8 @@
 #   python -I class-profile.py --apk <classes> <out> <APK>
 #       of an APK that brings a profile (assets/dexopt/baseline.prof): its methods as they are there, and those classes in place of the ones it names.
 #       <classes> may be logs of ART's with the flag art-verbose-class too ("Loaded class L...; from <file>"), apart by commas; of <log>@<part of a path>
-#       those from such a file alone (another APK's obfuscated classes have the same names).
+#       those from such a file alone (another APK's obfuscated classes have the same names). And they may be profiles ART noted (*.prof; the flag art-note-gms,
+#       core/src/artvm/mg_artvm.c): of those the classes, and, beside the APK's, the methods that two of them have run, or the one there is.
 #       <out>: a file, or a folder: <apk_dex_id>.prof there, as the core looks for it (core/src/artvm/mg_artvm.c, brought_profile)
 #   python -I class-profile.py --places <below> <image.art>...
 #       the addresses of each image and of the code it belongs to; fails where two of them meet or one reaches <below> (hexadecimal)
@@ -69,6 +70,8 @@ def names(paths):
     want = set()
     for path in paths.split(','):
         path, _, whose = path.partition('@')
+        if path.endswith('.prof'):
+            continue
         for line in open(path, encoding='utf-8', errors='replace'):
             loaded = re.search(r'Loaded class (L\S+;) from (.*)', line)
             line = line.strip()
@@ -82,8 +85,53 @@ def names(paths):
     return want
 
 
+def noted(paths):
+    """{a DEX file's checksum: ({method: how many of the profiles have it hot}, {type indices of classes})} of the profiles among them, and how many those are."""
+    had, n = {}, 0
+    for path in paths.split(','):
+        if not path.endswith('.prof'):
+            continue
+        n += 1
+        b = open(path, 'rb').read()
+        count, size, packed = struct.unpack_from('<BII', b, 8)
+        d = zlib.decompress(b[17:17 + packed])
+        heads, p = [], 0
+        for _ in range(count):
+            key, ids, methods_size, checksum, methods = struct.unpack_from('<HHIII', d, p)
+            heads.append((ids, methods_size, checksum, methods))
+            p += 16 + key
+        for ids, methods_size, checksum, methods in heads:
+            hot, types = had.setdefault(checksum, ({}, set()))
+            for m, _ in methods_of(d[p:p + methods_size]):
+                hot[m] = hot.get(m, 0) + 1
+            p += methods_size
+            t = 0
+            for i in struct.unpack_from('<%dH' % ids, d, p):
+                t = t + i & 0xFFFF
+                types.add(t)
+            p += 2 * ids + (2 * methods + 7) // 8
+    return had, n
+
+
+def methods_of(b):
+    """(method, its inline caches as they are written) of a DEX file's hot methods in a profile."""
+    p = m = 0
+    while p < len(b):
+        step, caches = struct.unpack_from('<HH', b, p)
+        m = m + step & 0xFFFF
+        start = p = p + 4
+        for _ in range(caches):
+            kinds = b[p + 2]
+            p += 3
+            if kinds not in (6, 7):         # (kIsMissingTypesEncoding, kIsMegamorphicEncoding: nothing more)
+                for _ in range(kinds):
+                    p += 2 + 2 * b[p + 1]
+        yield m, (caches, b[start:p])
+
+
 def of_apk(classes, out, apk):
     want = names(classes)
+    ran, profiles = noted(classes)
     z = zipfile.ZipFile(apk)
     b = z.read('assets/dexopt/baseline.prof')
     if b[:8] != b'pro\x00010\x00':
@@ -96,7 +144,7 @@ def of_apk(classes, out, apk):
         heads.append((d[p + 16:p + 16 + key].decode(), ids, methods_size, checksum, methods))
         p += 16 + key
     head = body = b''
-    had = now = 0
+    had = now = methods_had = methods_now = 0
     for key, ids, methods_size, checksum, methods in heads:
         # (Of each its methods, its classes as differences, two bits a method.)
         hot = d[p:p + methods_size]
@@ -108,9 +156,24 @@ def of_apk(classes, out, apk):
         dex = z.read(name)
         if z.getinfo(name).CRC != checksum:
             sys.exit('%s: the profile is of another %s' % (apk, key))
-        types = sorted(t for c, t in class_types(dex) if c in want)
-        head += struct.pack('<HHIII', len(key), len(types), methods_size, checksum, methods) + key.encode()
-        body += hot
+        more, types_ran = ran.get(checksum, ({}, set()))
+        types = sorted({t for c, t in class_types(dex) if c in want or t in types_ran})
+        # (Its methods, and those that ran: with no inline caches, which name DEX files by their places in their own profile.)
+        hot = dict(methods_of(hot))
+        methods_had += len(hot)
+        ran_too = {m for m, times in more.items() if times >= min(2, profiles) and m not in hot}
+        hot.update((m, (0, b'')) for m in ran_too)
+        methods_now += len(hot)
+        packed_hot, last = b'', 0
+        for m in sorted(hot):
+            packed_hot += struct.pack('<HH', m - last, hot[m][0]) + hot[m][1]
+            last = m
+        bits = bytearray(bits)
+        for m in ran_too:
+            bits[m >> 3] |= 1 << (m & 7)    # (kFlagStartup's half of them)
+        bits = bytes(bits)
+        head += struct.pack('<HHIII', len(key), len(types), len(packed_hot), checksum, methods) + key.encode()
+        body += packed_hot
         last = 0
         for t in types:
             body += struct.pack('<H', t - last)
@@ -131,7 +194,7 @@ def of_apk(classes, out, apk):
                     h = (h ^ c) * 0x100000001B3 & 0xFFFFFFFFFFFFFFFF
         out = os.path.join(out, '%016x.prof' % h)
     open(out, 'wb').write(b'pro\x00010\x00' + struct.pack('<BII', count, len(d), len(packed)) + packed)
-    print('%s: %d classes named (%d by the APK), %d bytes' % (out, now, had, 17 + len(packed)))
+    print('%s: %d classes named (%d by the APK), %d methods (%d), %d bytes' % (out, now, had, methods_now, methods_had, 17 + len(packed)))
 
 
 def places(below, images):
