@@ -434,6 +434,10 @@ typedef struct megler_window_host {
  *           as Windows' own slider has it, and `mute` 1 muted, 0 unmuted, -1 left as it is. Asked only while
  *           megler_set_media_volume said Windows lets it be set. True when Windows took it; Windows' word of the change
  *           comes back through megler_set_media_volume as any other. Called on the app's threads. May be left NULL.
+ *   delay   how long from now the end of what write was given last is heard, in microseconds, as far as the shell knows: what
+ *           waits with it, what its player or engine has taken and not played yet, and the device's own. -1: not known now.
+ *           An app that shows a film keeps its pictures to the sound by it (AudioTrack.getTimestamp, getLatency). Called on
+ *           the mixer's thread, after a write. May be left NULL: what is mixed is then said to be heard at once.
  */
 enum { MEGLER_AUDIO_ROUTE_DEFAULT = 0, MEGLER_AUDIO_ROUTE_EARPIECE = 1, MEGLER_AUDIO_ROUTE_SPEAKER = 2 };
 typedef struct megler_audio_host {
@@ -442,6 +446,7 @@ typedef struct megler_audio_host {
     void (MEGLER_CB *write)(void *user, const int16_t *samples, int frames);
     void (MEGLER_CB *route)(void *user, int route);
     bool (MEGLER_CB *volume)(void *user, float level, int mute);
+    int (MEGLER_CB *delay)(void *user);
 } megler_audio_host;
 
 /*

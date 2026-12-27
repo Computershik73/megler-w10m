@@ -1173,6 +1173,20 @@ static MEGLER_CB void bars_wanted(void *user, int bars)
 static char g_volume_asked[256];
 static mg_lock g_volume_lock = MG_LOCK_INIT;
 
+/* The data app's sound output: a block is taken when there is room for it, as a phone's takes it, and heard 120 ms after it was given. */
+static MEGLER_CB bool sound_open(void *user, int rate) { (void)user; return rate > 0; }
+static MEGLER_CB void sound_write(void *user, const i16 *samples, int frames)
+{
+    static u64 next;
+    const u64 now = mg_time_monotonic_ns();
+    (void)user;
+    (void)samples;
+    if (!next || now > next + 200000000ull) next = now;
+    next += (u64)frames * 1000000000ull / 44100;
+    if (next > now) mg_sleep_ns(next - now);
+}
+static MEGLER_CB int sound_delay(void *user) { (void)user; return 120000; }
+
 static MEGLER_CB bool volume_asked(void *user, float level, int mute)
 {
     size_t n;
@@ -2417,6 +2431,12 @@ static bool start(const char *apk, const char *android_root)
     cfg.keyboard.read_clipboard = clipboard_read;
     cfg.bars.wanted = bars_wanted;
     cfg.audio.volume = volume_asked;
+    /* And the data app's sound goes to an output, which takes it as it is played and says it is heard 120 ms after (step "audio-track-heard"). */
+    if (g_data_app) {
+        cfg.audio.open = sound_open;
+        cfg.audio.write = sound_write;
+        cfg.audio.delay = sound_delay;
+    }
     g_bars_heard[0] = 0;
     cfg.display.orientation = display_orientation;
     g_orientations_heard[0] = 0;
@@ -6509,7 +6529,7 @@ static int run_data(void)
                                             the controller, a remote session's volume through its VolumeProvider, a Rating. */
                                          "session-token", "session-controller", "session-controller-callback", "session-controller-command",
                                          "session-remote-volume", "rating",
-                                         "audio-track", "audio-track-notifications", "audio-track-paused", "audio-track-stop", "playback-params", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool",
+                                         "audio-track", "audio-track-notifications", "audio-track-heard", "audio-track-paused", "audio-track-stop", "playback-params", "media-player", "media-player-ogg", "media-player-closed-fd", "sound-pool",
                                          /* And TextToSpeech with Megler's engine on the stand-in's voices (mg_speech_standin.c): its
                                             package and service listed, its voices' check; the rest says "tts-done" (below). */
                                          "text-to-speech",

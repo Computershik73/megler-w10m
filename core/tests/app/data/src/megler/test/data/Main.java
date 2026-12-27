@@ -8613,6 +8613,45 @@ public class Main extends Activity {
             return m == 1 && p >= 4 && p <= head / (rate / 10) + 1 && on;
         });
         /*
+         * When a track's sound is heard, which is after its head has gone by it: the mixer's sound waits in the output (the test's
+         * says 120 ms) and the device. getTimestamp says the frame heard now, none before there is one and none once stopped;
+         * getLatency how long after it is written a frame of a full track is heard. A player keeps its pictures to the sound by either
+         * (ExoPlayer; TikTok's, by getLatency), and they were ahead of it: the head was said to be heard, and the latency 0.
+         */
+        step("audio-track-heard", () -> {
+            final int rate = 22050;
+            android.media.AudioTrack t = new android.media.AudioTrack(android.media.AudioManager.STREAM_MUSIC, rate, android.media.AudioFormat.CHANNEL_OUT_MONO,
+                    android.media.AudioFormat.ENCODING_PCM_16BIT, rate, android.media.AudioTrack.MODE_STREAM);
+            android.media.AudioTimestamp ts = new android.media.AudioTimestamp();
+            boolean before = t.getTimestamp(ts);
+            Thread writer = new Thread(() -> t.write(new short[rate * 3 / 2], 0, rate * 3 / 2), "audio-heard-writer");
+            t.play();
+            writer.start();
+            Thread.sleep(500);
+            java.util.List<Integer> behind = new java.util.ArrayList<>();
+            long last = 0;
+            boolean on = true;
+            for (int i = 0; i < 25; i++) {
+                if (t.getTimestamp(ts)) {
+                    behind.add((int) ((t.getPlaybackHeadPosition() - ts.framePosition) * 1000 / rate));
+                    on &= ts.framePosition >= last && Math.abs(System.nanoTime() - ts.nanoTime) < 1000000000L;
+                    last = ts.framePosition;
+                }
+                Thread.sleep(12);
+            }
+            int latency = (Integer) android.media.AudioTrack.class.getMethod("getLatency").invoke(t); // (not in the SDK: players ask so)
+            Object output = android.media.AudioManager.class.getMethod("getOutputLatency", int.class).invoke(getSystemService(AUDIO_SERVICE), 3);
+            writer.join(4000);
+            t.stop();
+            boolean after = t.getTimestamp(ts);
+            t.release();
+            java.util.Collections.sort(behind);
+            int half = behind.isEmpty() ? -1 : behind.get(behind.size() / 2);
+            detail = "heard " + half + " ms after the head (" + behind.size() + " times said), latency " + latency + " ms, the output's " + output
+                + (before ? ", said before it played" : "") + (after ? ", said once stopped" : "") + (on ? "" : ", not onwards");
+            return !before && !after && on && behind.size() >= 20 && half >= 95 && half <= 160 && latency >= 500 + 100 && latency <= 500 + 150 && ((Integer) output) >= 100;
+        });
+        /*
          * A blocking write waits for room only while the track plays, as Android's does (AudioTrack::obtainBuffer is
          * non-blocking unless the track is active, and pause() interrupts a write that waits): a write that waits as another
          * thread pauses the track returns with what it took; one into a paused, full track returns at once; one before

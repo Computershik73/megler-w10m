@@ -229,7 +229,8 @@ public final class Player {
      */
     private void keepToSound() {
         if (!mBySound || mTrack < 0 || mStands || mRate <= 0) return;
-        final long bySound = mSoundUs + (megler.Audio.trackPosition(mTrack) - mSoundFrames) * 1000000 / mRate, now = positionLocked(), out = bySound - now;
+        // (What is heard, not what is mixed: the pictures are seen with their sound. Until the first of it is heard the clock is at its beginning.)
+        final long bySound = mSoundUs + Math.max(0, megler.Audio.trackHeard(mTrack) - mSoundFrames) * 1000000 / mRate, now = positionLocked(), out = bySound - now;
         rebase(Math.abs(out) > 70000 ? bySound : now + out / 16);
     }
 

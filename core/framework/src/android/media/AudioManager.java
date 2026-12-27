@@ -707,7 +707,7 @@ public class AudioManager {
     public int getMinVolumeIndexForAttributes(android.media.AudioAttributes p0) { return 0; }
     public android.media.AudioDeviceAttributes getMutingExpectedDevice() { return null; }
     public java.util.List getNonDefaultDevicesForStrategy(android.media.audiopolicy.AudioProductStrategy p0) { return new java.util.ArrayList(); }
-    public int getOutputLatency(int p0) { return 0; }
+    public int getOutputLatency(int p0) { return megler.Audio.outputDelay(); }
     public android.media.AudioDeviceAttributes getPreferredDeviceForStrategy(android.media.audiopolicy.AudioProductStrategy p0) { return null; }
     public java.util.List getPreferredDevicesForCapturePreset(int p0) { return new java.util.ArrayList(); }
     public java.util.List getPreferredDevicesForStrategy(android.media.audiopolicy.AudioProductStrategy p0) { return new java.util.ArrayList(); }

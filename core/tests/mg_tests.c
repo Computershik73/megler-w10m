@@ -13254,6 +13254,96 @@ static void test_audio_speed(void)
 }
 
 /*
+ * When a voice is heard (mg_voice_heard): with an output that says what it was given last is heard 120 ms on, its word 8 ms off
+ * to either side by turns, as its blocks end. What has been heard of a voice is behind what was mixed of it by that, goes on with the clock between
+ * two chunks and never back, and is all of it 120 ms after the last was mixed. An app's film goes by it; with an output that does not
+ * say, the two are one, as they were.
+ */
+#define OD_US 120000
+static u32 g_od_asked;
+static MEGLER_CB bool od_open(void *user, int rate) { return !user && rate == MG_AUDIO_RATE; }
+static MEGLER_CB bool od_open_mute(void *user, int rate) { return !user && rate == MG_AUDIO_RATE; }
+static MEGLER_CB void od_write(void *user, const i16 *samples, int frames)
+{
+    static u64 next;
+    const u64 now = mg_time_monotonic_ns();
+    (void)user, (void)samples;
+    if (!next || now > next + 200000000ull) next = now;
+    next += (u64)frames * 1000000000ull / MG_AUDIO_RATE;
+    if (next > now) mg_sleep_ns(next - now);
+}
+static MEGLER_CB int od_delay(void *user)
+{
+    static const int off[] = { 0, 8000, -8000, 4000, -4000 };
+    (void)user;
+    return OD_US + off[g_od_asked++ % MG_COUNT(off)];
+}
+
+static void test_audio_delay(void)
+{
+    megler_run_config *run = (megler_run_config *)(uintptr_t)mg_run_config();
+    const megler_audio_host was = run->audio;
+    const u32 bytes = MG_AUDIO_RATE * 2 * 2;
+    i16 *pcm = (i16 *)mg_alloc(bytes);
+    mg_voice *v;
+    int way;
+    for (way = 0; way < 2; way++) {
+        int n = 0, right = 0, backwards = 0, uneven = 0, waited;
+        u64 at = 0, t = 0, end, ended;
+        double furthest = 0;
+        say(way ? "an output that does not say when its sound is heard: what is mixed is heard" : "a voice is heard as long after it is mixed as the output says");
+        memset(&run->audio, 0, sizeof(run->audio));
+        run->audio.open = way ? od_open_mute : od_open;
+        run->audio.write = od_write;
+        if (!way) run->audio.delay = od_delay;
+        v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+        CHECK(v && mg_voice_heard(v) == 0);
+        if (!v) break;
+        CHECK(mg_voice_enqueue(v, pcm, bytes));
+        mg_voice_set_playing(v, true);
+        mg_sleep_ns(400000000ull);
+        while (n < 60) {
+            const u64 now = mg_time_monotonic_ns(), heard = mg_voice_heard(v), mixed = mg_voice_position(v);
+            const double behind = ((double)mixed - (double)heard) * 1000.0 / MG_AUDIO_RATE;
+            if (heard > mixed || (at && heard < at)) backwards++;
+            if (at) {
+                /* (By the clock: as many frames as the time since took, within some of the filter's steps.) */
+                const double off = (double)(heard - at) * 1000.0 / MG_AUDIO_RATE - (double)(now - t) / 1e6;
+                if (off > 3 || off < -3) uneven++;
+                if (fabs(off) > furthest) furthest = fabs(off);
+            }
+            if (way ? heard == mixed : behind > OD_US / 1000 - 25 && behind < OD_US / 1000 + 35) right++;
+            at = heard;
+            t = now;
+            n++;
+            mg_sleep_ns(5000000ull);
+        }
+        say("  %d of %d times as far behind as is said, %d times uneven (%.1f ms at the most), %d times backwards; the delay learned: %d ms", right, n, uneven, furthest,
+            backwards, mg_audio_delay_us() / 1000);
+        CHECK(right >= n * 9 / 10);
+        CHECK(backwards == 0);
+        if (!way) {
+            CHECK(uneven <= n / 10);
+            CHECK(mg_audio_delay_us() > OD_US - 15000 && mg_audio_delay_us() < OD_US + 15000);
+        }
+        /* The last of it: mixed, and heard after that. */
+        for (waited = 0; waited < 400 && mg_voice_queued(v); waited++) mg_sleep_ns(5000000ull);
+        end = mg_voice_position(v);
+        ended = mg_time_monotonic_ns();
+        CHECK_INT((int)end, MG_AUDIO_RATE);
+        if (!way) CHECK(mg_voice_heard(v) < end);
+        for (waited = 0; waited < 200 && mg_voice_heard(v) < end; waited++) mg_sleep_ns(5000000ull);
+        CHECK(mg_voice_heard(v) == end);
+        say("  its last was heard %d ms after it was mixed", (int)((mg_time_monotonic_ns() - ended) / 1000000));
+        mg_voice_destroy(v);
+    }
+    run->audio = was;
+    /* (The next voice made has the output there was.) */
+    if ((v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false)) != NULL) mg_voice_destroy(v);
+    free(pcm);
+}
+
+/*
  * Sound through the core's AAC encoder and back through libxaac: the tones that went in, a second of them, MG_AACENC_DELAY frames later, what is
  * not theirs far below them; its bytes about what was asked for; and two encoders at once, turn by turn, each with its own sound.
  */
@@ -21727,6 +21817,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_heard", test_audio_heard());
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("audio_speed", test_audio_speed());
+    GROUP("audio_delay", test_audio_delay());
     GROUP("aac_encoder", test_aac_encoder());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
     GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());
