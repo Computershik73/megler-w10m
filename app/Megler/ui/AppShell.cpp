@@ -177,7 +177,8 @@ UIElement AppShell::root() {
     buildTabBar();
     // (Not where the app's page is the first there is, openAtOnce: the start's picture has the phone's bars gone, and asked for again before the window
     // was shown they did not come -- Via on an HP Elite x3, 0.1.0.1019, told that nothing is covered.)
-    if (!opensAtOnce()) showTop();
+    leftToOpen_ = opensAtOnce();
+    if (!leftToOpen_) showTop();
     // The screen saver, over all of it, and the input that keeps it away.
     saver_ = std::make_unique<ScreenSaver>(root_, [this] {
         refreshChrome();
@@ -642,7 +643,11 @@ bool AppShell::opensAtOnce() {
 }
 
 void AppShell::openAtOnce() {
-    if (!opensAtOnce()) return;
+    const bool opens = opensAtOnce();
+    // (Meant to be opened as the screens were made, and not now: the start's page then, as ever.)
+    if (!opens && leftToOpen_) showTop();
+    leftToOpen_ = false;
+    if (!opens) return;
     const auto entry = Library::instance().find(appPackage::singleAppId());
     singleAppOpened_ = true;
     shellLog::write("app package: opening " + entry->report.package + " before the window is shown");

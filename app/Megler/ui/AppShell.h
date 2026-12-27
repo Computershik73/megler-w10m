@@ -239,6 +239,7 @@ public:
 private:
     /// Whether openAtOnce opens the app: known before any page is shown, so that the app's is the first.
     bool opensAtOnce();
+    bool leftToOpen_ = false;              // no page shown yet: openAtOnce shows the first
     bool barsCoverSomething_ = false;
     /// The quick timer, 40 times a second, while an app's start waits for something: its opening, the page's starting().
     void lookQuickly();
