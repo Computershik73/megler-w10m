@@ -4472,6 +4472,7 @@ stamped:
         mg_fs_mount(base_path, host_apk);
         free(base_path);
         if (!splits_kept) splits_forgotten(host_oat);
+        if (suspended) mg_path_remove(now_path, NULL);     /* (nor is that one's split counted) */
         /* (Said before they begin, as the base's compile is: one the process ended during is known at the next start.) */
         base_line = mg_sprintf("%s: %s; splits started", stamp, said);
         mg_file_write_all(stamp_path, base_line, strlen(base_line));
