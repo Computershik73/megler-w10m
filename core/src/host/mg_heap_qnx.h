@@ -9,7 +9,7 @@
 typedef struct mg_heap_state {
     u32 chunks;                        /* of 4 MB of addresses */
     u64 used, kept;                    /* bytes: in pages with blocks in them; in free pages not given back to the system */
-    u64 given_back;                    /* and given back so far */
+    u64 given_back, refused;           /* and given back so far; and what the system would not have back */
     u32 big;                           /* blocks of more than a megabyte, a mapping each */
     u64 big_bytes, big_kept_bytes;
     u32 twice, wild;                   /* blocks freed twice, and what was freed and is none */

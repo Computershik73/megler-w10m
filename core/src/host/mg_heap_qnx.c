@@ -46,17 +46,20 @@
 
 #include "mg_heap_qnx.h"
 
-#if defined(MG_HEAP_TEST)
-#define NAME(n) heap_##n
+#if defined(__QNXNTO__)
+#define MAP_EXTRA MAP_LAZY
+#define DISCARD(p, n) posix_madvise(p, n, POSIX_MADV_DISCARD_NP)
+#else
 #define MAP_EXTRA MAP_NORESERVE
 #define DISCARD(p, n) madvise(p, n, MADV_DONTNEED)
+#endif
+#if defined(MG_HEAP_TEST)
+#define NAME(n) heap_##n
 #define LIBC_MALLOC(n) malloc(n)
 #define LIBC_REALLOC(p, n) realloc(p, n)
 #define LIBC_FREE(p) free(p)
 #else
 #define NAME(n) __wrap_##n
-#define MAP_EXTRA MAP_LAZY
-#define DISCARD(p, n) posix_madvise(p, n, POSIX_MADV_DISCARD_NP)
 extern void *__real_malloc(size_t n);
 extern void *__real_realloc(void *p, size_t n);
 extern void __real_free(void *p);
@@ -130,9 +133,9 @@ static struct {
     u32 some[(BINS + 31) / 32];        /* which lists have any */
     chunk *spare;                      /* one chunk with nothing in it is kept */
     u32 chunks, used, dirty, dirty_low; /* pages in use; dirty ones that are not; and the fewest since mg_heap_tidy asked last */
-    u32 purges, purged;
+    u32 purges, purged, refused;        /* runs given back, their pages, and those the system would not have */
     u8 *next;                          /* where the next chunk is asked for: behind the last */
-} g_pages = { PTHREAD_MUTEX_INITIALIZER, { NULL }, { 0 }, NULL, 0, 0, 0, 0, 0, 0, NULL };
+} g_pages = { PTHREAD_MUTEX_INITIALIZER, { NULL }, { 0 }, NULL, 0, 0, 0, 0, 0, 0, 0, NULL };
 
 /* Blocks of more than RUN_MOST. */
 typedef struct big {
@@ -369,7 +372,7 @@ static void purge(u32 most, int turns)
     while (turns-- > 0) {
         page *r = NULL;
         chunk *c, *gone;
-        u32 i, n, k, dirty;
+        u32 i, n, k, dirty, kept;
         int b;
         take(&g_pages.lock);
         if (g_pages.dirty > most)
@@ -389,19 +392,23 @@ static void purge(u32 most, int turns)
         g_pages.purges++;
         g_pages.purged += dirty;
         GIVE(&g_pages.lock);
-        for (k = 0; k < n;) {
+        for (k = 0, kept = 0; k < n;) {
             u32 to;
             if (!c->pages[i + k].dirty) {
                 k++;
                 continue;
             }
-            for (to = k; to < n && to - k < 128 && c->pages[i + to].dirty; to++) c->pages[i + to].dirty = 0;
-            DISCARD(bytes_of(c, i + k), (size_t)(to - k) * PAGE);
-            k = to;
+            for (to = k; to < n && to - k < 128 && c->pages[i + to].dirty; to++) {}
+            /* (The system may say no: then they are as they were, and not zeros for a calloc.) */
+            if (DISCARD(bytes_of(c, i + k), (size_t)(to - k) * PAGE) != 0) {
+                kept += to - k;
+                k = to;
+            } else while (k < to) c->pages[i + k++].dirty = 0;
         }
         take(&g_pages.lock);
-        dirty_less(dirty);
-        gone = run_back(c, i, n, 0);
+        dirty_less(dirty - kept);
+        g_pages.refused += kept;
+        gone = run_back(c, i, n, kept);
         GIVE(&g_pages.lock);
         if (gone) munmap(gone, CHUNK);
     }
@@ -849,7 +856,8 @@ void mg_heap_counts(mg_heap_state *s)
     s->chunks = g_pages.chunks;
     s->used = (u64)g_pages.used * PAGE;
     s->kept = (u64)g_pages.dirty * PAGE;
-    s->given_back = (u64)g_pages.purged * PAGE;
+    s->given_back = (u64)(g_pages.purged - g_pages.refused) * PAGE;
+    s->refused = (u64)g_pages.refused * PAGE;
     GIVE(&g_pages.lock);
     take(&g_big.lock);
     s->big = g_big.nlive;

@@ -3270,7 +3270,8 @@ void mg_heap_look_after(bool all, char *out, size_t size)
     char wrong[80] = "";
     mg_heap_tidy(all);
     mg_heap_counts(&s);
-    if (s.twice || s.wild) snprintf(wrong, sizeof(wrong), "; %u blocks freed twice and %u that were none left alone", (unsigned)s.twice, (unsigned)s.wild);
+    if (s.twice || s.wild || s.refused)
+        snprintf(wrong, sizeof(wrong), "; %u blocks freed twice and %u that were none left alone; %u KB refused", (unsigned)s.twice, (unsigned)s.wild, (unsigned)(s.refused >> 10));
     if (s.libc) snprintf(out, size, "the C library's");
     else
         snprintf(out, size, "%u MB in pages in use, %u MB of free ones kept, %u MB given back so far, in %u chunks; %u blocks of more than 1 MB, %u MB, and %u MB kept%s",

@@ -44,6 +44,9 @@ static void say(const char *fmt, ...)
 #include "../src/host/mg_heap_qnx.c"
 
 #include <sys/wait.h>
+#if defined(__QNXNTO__)
+#include <sys/procmgr.h>
+#endif
 
 typedef struct held {
     u8 *p;
@@ -157,8 +160,13 @@ static void *tidier(void *arg)
 /* A copy of the process (fork) made while the others go on: it takes and gives blocks itself, and ends well. */
 static bool copied(void)
 {
-    int st = -1, i;
-    pid_t pid = fork();
+    int st = -1, i, tries;
+    pid_t pid;
+#if defined(__QNXNTO__)
+    procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_FORK, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_FORK, PROCMGR_AID_EOL);
+#endif
+    /* (QNX's says EBADF where another thread closes a file meanwhile, and EAGAIN: again, as mg_host_posix.c does.) */
+    for (tries = 0; (pid = fork()) < 0 && tries < 20; tries++) usleep(1000);
     if (pid == 0) {
         void *p[200];
         u32 s = 77;
