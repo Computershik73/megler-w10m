@@ -20560,6 +20560,22 @@ public class Main extends Activity {
             return java != null && Integer.parseInt(java) > 0 && total != null && Integer.parseInt(total) == m.getTotalPss() && m.getTotalPss() >= Integer.parseInt(java) &&
                    m.getMemoryStats().size() == 9 && m.getMemoryStat("summary.nonsense") == null;
         });
+        /* And the phone's (ActivityManager.getMemoryInfo): the same of /proc/meminfo, as near as two looks at it are, and never more than all. */
+        step("memory-free", () -> {
+            android.app.ActivityManager.MemoryInfo m = new android.app.ActivityManager.MemoryInfo();
+            ((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)).getMemoryInfo(m);
+            long total = 0, free = 0;
+            try (java.io.BufferedReader r = new java.io.BufferedReader(new java.io.FileReader("/proc/meminfo"))) {
+                for (String l; (l = r.readLine()) != null; ) {
+                    if (l.startsWith("MemTotal:")) total = Long.parseLong(l.replaceAll("\\D", "")) << 10;
+                    if (l.startsWith("MemAvailable:")) free = Long.parseLong(l.replaceAll("\\D", "")) << 10;
+                }
+            }
+            detail = "total " + (m.totalMem >> 20) + " MB, free " + (m.availMem >> 20) + ", short under " + (m.threshold >> 20) + (m.lowMemory ? ", short now" : "") + "; /proc/meminfo "
+                    + (total >> 20) + ", " + (free >> 20);
+            return m.totalMem > 0 && m.availMem >= 0 && m.availMem <= m.totalMem && m.lowMemory == m.availMem < m.threshold && Math.abs(m.totalMem - total) < 4096
+                    && Math.abs(m.availMem - free) < (128L << 20);
+        });
     }
 
     /* Small values that answered null: Rect.unflattenFromString, FeatureInfo.getGlEsVersion, BlendModeColorFilter.getMode. */

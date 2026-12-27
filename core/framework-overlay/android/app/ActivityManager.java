@@ -15,8 +15,9 @@
 // 6 GB, 2 GB of them free, and a heap of 512 MB, and apps sized their caches for that, where the process has 2 GB of
 // addresses in all (the shell's limit, megler.Native.memoryLimit, as sysconf's _SC_PHYS_PAGES has it), most of it
 // taken by the app's native code, its graphics and the runtime; Yandex Maps ended out of graphics memory with 171 MB of
-// addresses left (package 540). Now totalMem is that limit and availMem what of it is not in use, and the heap's class is
-// 256 MB, what Runtime.maxMemory says (core/src/dvm/mg_dvm_jvm.c). Everything else is the original's, unchanged.
+// addresses left (package 540). Now totalMem is that limit and availMem what of it is not in use -- on BlackBerry 10 no more
+// than the phone has before its home screen ends an app --, and the heap's class is 256 MB, what Runtime.maxMemory says
+// (core/src/dvm/mg_dvm_jvm.c). Everything else is the original's, unchanged.
 // And getService, the activity manager's hidden interface (megler.PlatformInterfaces'), which an app of the platform's own
 // (Android's Settings) asks for the current user; it was not there (NoSuchMethodError).
 // And the process running with this pid (getRunningAppProcesses, getMyMemoryState) is named as Application.getProcessName
@@ -215,7 +216,7 @@ public class ActivityManager {
         // ---- end of generated members (RunningServiceInfo)
     }
     public void getMemoryInfo(MemoryInfo m) {
-        long total = megler.Native.memoryLimit(), free = Math.max(0L, total - megler.Native.memoryInUse());
+        long total = megler.Native.memoryLimit(), free = megler.Native.memoryFree();
         m.totalMem = m.advertisedMem = total;
         m.availMem = free;
         m.threshold = Math.min(128L << 20, total / 8);

@@ -6796,7 +6796,7 @@ static int run_data(void)
                                          /* And the time zone data's version (Google's libraries as they start). */
                                          "tzdata-version",
                                          /* And the process's memory and getMemoryStat's summaries (Google's Primes). */
-                                         "memory-stats",
+                                         "memory-stats", "memory-free",
                                          /* And Rect.unflattenFromString, FeatureInfo.getGlEsVersion, BlendModeColorFilter.getMode. */
                                          "small-values",
                                          /* And FocusFinder's next focus by direction (RecyclerView's and NestedScrollView's keys). */
