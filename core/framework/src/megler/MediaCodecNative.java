@@ -29,4 +29,21 @@ public final class MediaCodecNative {
     /** The access unit of the next 1024 samples a channel, in the processor's order, into `out` (1536 bytes at least): how many bytes, 0 when it failed. */
     public static native int encoderUnit(long h, byte[] pcm, int offset, byte[] out);
     public static native void encoderClose(long h);
+    // Encoders of pictures (core/src/drivers/mg_java_encode.c, over the shell's), H.264 and H.265 by their MIME types; megler.media.PictureEncoder is what uses them.
+    /** Whether there is one, and out = { its largest picture's longer side, the shorter, pictures a second, 1 for the graphics chip's }. */
+    public static native boolean pictureEncoderLimits(String mime, int[] out);
+    /** One for pictures of width x height (both even), `rate` and `bits` a second, one in `keyEvery` at least standing alone (0: the first, and those asked for); 0 where there is none for that. */
+    public static native long pictureEncoderOpen(String mime, int width, int height, int rate, int bits, int keyEvery);
+    /** A picture of its size: luma in `rows` rows of `stride` bytes, then the colours by `order`: 0 U and V in turn, 1 V and U in turn, 2 U's rows and then V's. False when it failed. */
+    public static native boolean pictureEncoderPlanes(long h, byte[] data, int order, int stride, int rows, long timeUs, boolean key);
+    /** A picture drawn on its surface (megler.media.ReaderTexture.take's), of any size. */
+    public static native boolean pictureEncoderImage(long h, long image, long timeUs, boolean key);
+    /** No more pictures: what it holds back comes out. */
+    public static native void pictureEncoderEnd(long h);
+    /** The next unit, null when none is ready; about = { its time, 1 where it stands alone }. `sets`: one that stands alone has the stream's parameter sets in front. */
+    public static native byte[] pictureEncoderUnit(long h, long[] about, boolean sets);
+    /** The stream's parameter sets, each behind its mark (00 00 00 01), once its first unit has come out; null before. */
+    public static native byte[] pictureEncoderSets(long h);
+    public static native void pictureEncoderBits(long h, int bits);
+    public static native void pictureEncoderClose(long h);
 }

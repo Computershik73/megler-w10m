@@ -61,6 +61,8 @@ void mg_java_media_set_host(const megler_codec_host *host)
     else memset(&g_host, 0, sizeof(g_host));
 }
 
+const megler_codec_host *mg_java_media_host(void) { return &g_host; }
+
 static const char *kind_name(int kind)
 {
     return kind == MEGLER_CODEC_H264 ? "H.264" : kind == MEGLER_CODEC_H265 ? "H.265" : kind == MEGLER_CODEC_AAC ? "AAC" : kind == MEGLER_CODEC_MP3 ? "MP3"

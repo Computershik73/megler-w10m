@@ -171,7 +171,7 @@ public class MediaRecorder implements AudioRouting,
      * @deprecated Use {@link #getSurface} and the {@link android.hardware.camera2} API instead.
      */
     @Deprecated
-    public void setCamera(Camera c) {}      // Megler: of a film alone
+    public void setCamera(Camera c) { mRecorder.setCamera(c); }
 
     /**
      * Gets the surface to record from when using SURFACE video source.
@@ -183,7 +183,7 @@ public class MediaRecorder implements AudioRouting,
      * {@link #stop}, or is called when VideoSource is not set to SURFACE.
      * @see android.media.MediaRecorder.VideoSource
      */
-    public Surface getSurface() { throw new IllegalStateException("Megler records no films"); }
+    public Surface getSurface() { return mRecorder.surface(); }
 
     /**
      * Configures the recorder to use a persistent surface when using SURFACE video source.
@@ -200,9 +200,7 @@ public class MediaRecorder implements AudioRouting,
      * @see MediaCodec#createPersistentInputSurface
      * @see MediaRecorder.VideoSource
      */
-    public void setInputSurface(Surface surface) {
-        throw new IllegalStateException("Megler records no films");
-    }
+    public void setInputSurface(Surface surface) { mRecorder.setInputSurface(surface); }
 
 
     /**
@@ -835,7 +833,7 @@ public class MediaRecorder implements AudioRouting,
      * @throws IllegalStateException if it is called after
      * prepare() or before setOutputFormat()
      */
-    public void setVideoSize(int width, int height) throws IllegalStateException { mRecorder.ofAFilm("setVideoSize"); }
+    public void setVideoSize(int width, int height) throws IllegalStateException { mRecorder.setVideoSize(width, height); }
 
     /**
      * Sets the frame rate of the video to be captured.  Must be called
@@ -850,7 +848,7 @@ public class MediaRecorder implements AudioRouting,
      * @throws IllegalStateException if it is called after
      * prepare() or before setOutputFormat().
      */
-    public void setVideoFrameRate(int rate) throws IllegalStateException { mRecorder.ofAFilm("setVideoFrameRate"); }
+    public void setVideoFrameRate(int rate) throws IllegalStateException { mRecorder.setVideoFrameRate(rate); }
 
     /**
      * Sets the maximum duration (in ms) of the recording session.

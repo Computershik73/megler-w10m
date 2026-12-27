@@ -5327,6 +5327,7 @@ static void register_natives(void)
     mg_dvm_register(mg_java_audio_natives());
     mg_java_media_set_host(&J.config->codec);
     mg_dvm_register(mg_java_media_natives());
+    mg_dvm_register(mg_java_encode_natives());
     mg_java_camera_set_host(&J.config->camera);
     mg_dvm_register(mg_java_camera_natives());
     mg_java_location_set_host(&J.config->location);

@@ -294,17 +294,18 @@ static bool vw_valid(const mg_nwindow *b)
     return w->valid != 0 && (!w->texture || !field_at(fields_of(w->texture), ST.released, "mReleased").z);
 }
 
-/* A frame for a texture: w x h, R, G, B, A, rows bottom first when `flip` (as OpenGL reads them), handed to it. */
+/* A frame for a texture: w x h, R, G, B, A, rows bottom first when `flip` (as OpenGL reads them), handed to it, with the time its app gave it (0: none). */
 /* A frame posted to a texture: false when the texture's Java threw, which is said once for each `said` (nothing else would). */
-static bool post_rgba(mg_jobj *texture, const void *rgba, int width, int height, bool flip, bool *said)
+static bool post_rgba(mg_jobj *texture, const void *rgba, int width, int height, bool flip, i64 when, bool *said)
 {
-    mg_jvalue args[4];
+    mg_jvalue args[5];
     memset(args, 0, sizeof(args));
     args[0].j = (i64)(mg_addr)rgba;
     args[1].i = width;
     args[2].i = height;
     args[3].z = flip;
-    if (mg_dvm_call_virtual(texture, "meglerPostRgba", "(JIIZ)V", args, NULL)) return true;
+    args[4].j = when;
+    if (mg_dvm_call_virtual(texture, "meglerPostRgba", when ? "(JIIZJ)V" : "(JIIZ)V", args, NULL)) return true;
     if (said && !*said) {
         char why[300];
         *said = true;
@@ -375,6 +376,8 @@ static bool vw_egl_swap(void *p)
 {
     view_surface *s = (view_surface *)p;
     int width, height;
+    const i64 when = s->w->base.time_ns;
+    s->w->base.time_ns = 0;
     if (!vw_valid(&s->w->base)) {
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
@@ -385,6 +388,8 @@ static i32 vw_egl_swap(void *p)
     enum { EGL_BAD_NATIVE_WINDOW = 0x300B, EGL_BAD_SURFACE = 0x300D };
     view_surface *s = (view_surface *)p;
     int width, height;
+    const i64 when = s->w->base.time_ns;
+    s->w->base.time_ns = 0;
     if (!vw_valid(&s->w->base)) {
         mg_note_once("java: native code swapped an EGL surface whose window has gone (its SurfaceView's surface destroyed, or its SurfaceTexture released): "
                      "EGL_BAD_NATIVE_WINDOW, as on Android");
@@ -419,7 +424,7 @@ static i32 vw_egl_swap(void *p)
         }
         /* (The frame read back is kept apart from the surface, which the swap may have replaced by one of a new size.) */
         rgba = mg_java_gl_window_pixels(s->gl, &fw, &fh);
-        if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, NULL);
+        if (rgba) post_rgba(s->w->texture, rgba, fw, fh, true, when, NULL);
         return true;
 #else
         int id = 0;
@@ -439,7 +444,7 @@ static i32 vw_egl_swap(void *p)
             args[2].i = frame.height;
             if (mg_dvm_call_virtual(s->w->texture, "meglerGpuFrame", "(III)V", args, NULL)) return 0;
             mg_dvm_clear_pending();
-        } else if (frame.pixels && post_rgba(s->w->texture, frame.pixels, frame.width, frame.height, true, NULL)) {
+        } else if (frame.pixels && post_rgba(s->w->texture, frame.pixels, frame.width, frame.height, true, when, NULL)) {
             return 0;
         }
         return vw_valid(&s->w->base) ? EGL_BAD_SURFACE : EGL_BAD_NATIVE_WINDOW;
@@ -629,7 +634,7 @@ static void post_texture(view_window *w)
         rgba = w->rgba;
     }
     mg_java_gfx_raw_opaque(rgbx);
-    if (post_rgba(w->texture, rgba, w->bw, w->bh, false, &w->failed_said)) {
+    if (post_rgba(w->texture, rgba, w->bw, w->bh, false, 0, &w->failed_said)) {
         w->posts++;
         w->posted++;
     }

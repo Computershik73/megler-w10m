@@ -639,8 +639,8 @@ typedef struct megler_media_host {
  * a phone without them.
  *
  * And encoders of pictures, for an app that records or sends a film: its
- * MediaCodec's, and MediaRecorder's. All six may be left zero, and none is
- * listed then.
+ * MediaCodec's, and MediaRecorder's. All of them may be left zero, and none
+ * is listed then.
  *
  *   encode_limits what `limits` is for a decoder: whether there is an encoder
  *                 of this kind (H.264, H.265), how large its pictures may be
@@ -661,6 +661,8 @@ typedef struct megler_media_host {
  *                 was one. A unit that stands alone (`key`) has the parameter
  *                 sets in front of it. Its bytes stay until the next call for
  *                 that encoder.
+ *   encode_bits   optional: so many bits a second from the next picture on
+ *                 (a call on a bad line asks for fewer).
  *   encode_close  the encoder is done with.
  *
  * As with the decoders, the calls for one encoder come one at a time.
@@ -735,6 +737,7 @@ typedef struct megler_codec_host {
     void (MEGLER_CB *encode_end)(void *user, void *encoder);
     bool (MEGLER_CB *encode_pull)(void *user, void *encoder, megler_codec_unit *unit);
     void (MEGLER_CB *encode_close)(void *user, void *encoder);
+    void (MEGLER_CB *encode_bits)(void *user, void *encoder, int bits);
 } megler_codec_host;
 
 /*

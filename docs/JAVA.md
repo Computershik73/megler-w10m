@@ -11953,14 +11953,58 @@ empty file. Now:
 - **AMR** is not made. An app that asks for it, as most do that set little,
   gets AAC in the same 3GP file, which every player plays. A file of AMR
   alone, Ogg, WebM and transport streams are refused by `prepare`.
-- **Films** are not recorded: there is no encoder of pictures, and `prepare`
-  says so where `setVideoSource` was called.
 - Native code's `AMediaCodec` encoders are these too in a Java app
   ("Native code's decoders and media files").
 
 Tested by the core's group `aac_encoder` (tones through the encoder and back
 through libxaac: 40 dB and more above what is not them) and the data app's
 steps `aac-encoder` and `recorder`.
+
+### Films encoded and recorded
+
+An app that sends a video first makes it smaller with `MediaCodec`'s encoder
+of H.264, one that films a round message or a call has its pictures from it,
+and a camera app records with `MediaRecorder`. There was no such encoder, and
+all of them failed or were left out by their apps. Now:
+
+- **The encoders are Windows'** (`megler_codec_host.encode_open` and what goes
+  with it, megler.h; `player/PictureEncoder.cpp`): Media Foundation's encoder
+  transforms, the graphics chip's first and Microsoft's own in software where
+  there is none or it cannot be set up. A chip's works beside the program and
+  says by events when it takes a picture and has a unit. H.265 too where
+  Windows has an encoder of it. No B-frames: a unit for each picture, in their
+  order. The log says which encoder it is, and at its end how many pictures it
+  made and what each took (`encoder:`). The flag file `codec-soft-encoder`
+  takes Microsoft's.
+- **`MediaCodec`** lists them as `c2.megler.avc.encoder` and
+  `c2.megler.hevc.encoder` (`MediaCodecList`; also asked for as
+  `OMX.google.h264.encoder`), behind `megler.media.PictureEncoder` and
+  `drivers/mg_java_encode.c`. The pictures come from the app's own bytes
+  (`COLOR_FormatYUV420Flexible`, `SemiPlanar`, `Planar`, `getInputImage`; row
+  behind row, nothing between them) or from what is drawn on
+  `createInputSurface`'s surface, which is an image reader's
+  (`ReaderTexture`): OpenGL ES, a canvas, a camera session, a decoder. A
+  picture drawn with OpenGL ES has the time `eglPresentationTimeANDROID` gave
+  it. The colours are BT.601 under 720 lines and BT.709 from there. The units
+  are as Android's: the output format with `csd-0` and `csd-1` first, then a
+  buffer with both (`BUFFER_FLAG_CODEC_CONFIG`), then slices alone, unless
+  `prepend-sps-pps-to-idr-frames` was asked for. `setParameters` takes
+  `video-bitrate`, `request-sync` and `drop-input-frames`. A surface keeps no
+  more than a few pictures: one the encoder has no time for is dropped, where
+  Android's holds up who draws.
+- **`MediaRecorder`** records films into MP4 and 3GP, with the microphone's
+  sound or without, from its surface (`VideoSource.SURFACE`, what
+  `android.hardware.camera2` draws on) or from the app's `Camera`
+  (`setCamera`: the preview's pictures, as the sensor has them). H.263 and
+  MPEG-4's older pictures asked for are made as H.264. The orientation hint is
+  written into the file, and a pause is not in it. A film does not go on in
+  the next file (`setNextOutputFile`).
+
+Tested by `mg_tests --codec-windows` (`mg_codec_encode_run`: a film through
+Windows' encoder and decoder, how near each picture is to what went in) and
+the data app's steps `film-bytes`, `film-surface` and `film-recorder`, with the
+tests' stand-in encoder, which says in each unit what its picture was
+(`core/tests/mg_codec_standin.h`).
 
 ### Biometrics: Windows Hello
 

@@ -5,6 +5,8 @@
     // texture's first, it would be drawn twice and, on the graphics processor, read back once a picture.
     /** A frame that is a whole bitmap: the front buffer from now on. The producer does not write into it while it is. False when released or locked. */
     public boolean meglerPostBitmap(Bitmap b) { return meglerPostBitmap(b, false, 0, 0); }
+    /** A frame drawn with OpenGL ES that its app gave a time (eglPresentationTimeANDROID): for who reads the frames (megler.media.ReaderTexture). */
+    public void meglerPostRgba(long addr, int w, int h, boolean flip, long when) { meglerPostRgba(addr, w, h, flip); }
     /** The same with the producer's own time for it (MediaCodec.releaseOutputBuffer's), which getTimestamp tells. */
     public boolean meglerPostBitmap(Bitmap b, long when) { return meglerPostBitmap(b, true, when, 0); }
     /** And one that is to be turned as it is shown (megler.media.Turn). */

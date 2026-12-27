@@ -149,6 +149,15 @@ public final class MediaCodecInfo {
             c.mEncoder = new EncoderCapabilities();
             return c;
         }
+        /** An encoder of pictures: from a surface, or from the app's own bytes in the usual orders. */
+        static CodecCapabilities pictures(String mime, int[] profiles, VideoCapabilities video) {
+            final CodecCapabilities c = video(mime, profiles, video);
+            c.colorFormats = new int[] { COLOR_FormatSurface, COLOR_FormatYUV420Flexible, COLOR_FormatYUV420SemiPlanar, COLOR_FormatYUV420Planar };
+            c.mFeatures.clear();
+            c.mEncoder = new EncoderCapabilities();
+            c.mEncoder.mPictures = true;
+            return c;
+        }
         private EncoderCapabilities mEncoder;
         /** Sound that is taken at any rate up to one. */
         static CodecCapabilities sound(String mime, int maxChannels, int mostRate) { final CodecCapabilities c = audio(mime, maxChannels, new int[0]); c.mAudio.mMostRate = mostRate; return c; }
@@ -686,8 +695,9 @@ public final class MediaCodecInfo {
         protected EncoderCapabilities() {}
         public Range<Integer> getComplexityRange() { return new Range<>(0, 0); }
         public Range<Integer> getQualityRange() { return new Range<>(0, 0); }
-        /* (So many bits a second, some saved up for a harder moment.) */
-        public boolean isBitrateModeSupported(int m) { return m == BITRATE_MODE_CBR; }
+        boolean mPictures;
+        /* (Sound: so many bits a second, some saved up for a harder moment. Pictures: about so many over a while.) */
+        public boolean isBitrateModeSupported(int m) { return m == BITRATE_MODE_CBR || mPictures && m == BITRATE_MODE_VBR; }
         public void getDefaultFormat(MediaFormat f) {}
         public boolean supportsFormat(MediaFormat f) { final int m = f.getInteger(MediaFormat.KEY_BITRATE_MODE, BITRATE_MODE_CBR); return isBitrateModeSupported(m); }
     }

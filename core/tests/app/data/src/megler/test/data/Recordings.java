@@ -31,8 +31,8 @@ final class Recordings {
         is(bad, "asked for without a bit rate", "CodecException", thrown(() -> { MediaCodec c = MediaCodec.createEncoderByType("audio/mp4a-latm"); try { c.configure(asked, null, null, MediaCodec.CONFIGURE_FLAG_ENCODE); } finally { c.release(); } return c; }));
         asked.setInteger(MediaFormat.KEY_BIT_RATE, 96000);
         asked.setInteger(MediaFormat.KEY_AAC_PROFILE, MediaCodecInfo.CodecProfileLevel.AACObjectLC);
-        is(bad, "found", "c2.android.aac.encoder null", new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(asked) + " " + new MediaCodecList(0).findEncoderForFormat(MediaFormat.createVideoFormat("video/avc", 640, 480)));
-        is(bad, "a film's", "IOException", thrown(() -> MediaCodec.createEncoderByType("video/avc")));
+        is(bad, "found", "c2.android.aac.encoder null", new MediaCodecList(MediaCodecList.REGULAR_CODECS).findEncoderForFormat(asked) + " " + new MediaCodecList(0).findEncoderForFormat(MediaFormat.createVideoFormat("video/x-vnd.on2.vp9", 640, 480)));
+        is(bad, "a film's", "IOException", thrown(() -> MediaCodec.createEncoderByType("video/x-vnd.on2.vp9")));
         final MediaCodec c = MediaCodec.createByCodecName("OMX.google.aac.encoder");
         is(bad, "one", "OMX.google.aac.encoder c2.android.aac.encoder true true", c.getName() + " " + c.getCanonicalName() + " " + c.getCodecInfo().isEncoder() + " " + c.getCodecInfo().getCapabilitiesForType("audio/mp4a-latm").getEncoderCapabilities().isBitrateModeSupported(MediaCodecInfo.EncoderCapabilities.BITRATE_MODE_CBR));
         is(bad, "configured as a decoder", "CodecException", thrown(() -> { c.configure(asked, null, null, 0); return c; }));
@@ -83,7 +83,7 @@ final class Recordings {
         c.start();
         is(bad, "after a stop", "1 of 2", units(c, 2048) + " of 2");
         c.release();
-        return bad.length() == 0 ? "" : bad.substring(2);
+        return bad.toString();
     }
     /* A piece put in twice, one unit wanted for each 1024 samples: how many whole ones there are of the first. */
     private static int units(MediaCodec c, int samples) {
@@ -154,10 +154,10 @@ final class Recordings {
         Thread.sleep(400);
         r.stop();
         is(bad, "a 3GP", "1 audio/mp4a-latm 8000 1 1588 even", without(track(mobile), n));
-        /* Films are not made: said by prepare. */
+        /* (A film into a file of sound alone: Filming has those that are made.) */
         r.setAudioSource(MediaRecorder.AudioSource.CAMCORDER);
         r.setVideoSource(MediaRecorder.VideoSource.SURFACE);
-        r.setOutputFormat(MediaRecorder.OutputFormat.MPEG_4);
+        r.setOutputFormat(MediaRecorder.OutputFormat.AAC_ADTS);
         r.setAudioEncoder(MediaRecorder.AudioEncoder.AAC);
         r.setVideoEncoder(MediaRecorder.VideoEncoder.H264);
         r.setOutputFile(mobile);
@@ -192,7 +192,7 @@ final class Recordings {
         t.quit();
         for (File f : new File[] { mp4, mobile, adts, next }) f.delete();
         places(bad);
-        return bad.length() == 0 ? "" : bad.substring(2);
+        return bad.toString();
     }
     /* An AudioRecord's places, told by the clock to an app that reads nothing until it is told: every 1600 of 16000 frames a second, and the 2400th once. */
     private static void places(StringBuilder bad) throws Exception {

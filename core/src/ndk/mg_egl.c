@@ -1636,6 +1636,12 @@ static surface *window_surface(EGLSurface h)
     return s->native && s->handle == h ? s : NULL;
 }
 
+void mg_egl_presentation_time(void *handle, i64 ns)
+{
+    surface *s = window_surface((EGLSurface)handle);
+    if (s && s->window) s->window->time_ns = ns;
+}
+
 /* The surface of EGL's that a window's own stands for now, and its size. */
 static EGLSurface window_real(surface *s, int *width, int *height)
 {

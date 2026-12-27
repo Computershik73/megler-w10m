@@ -96,7 +96,7 @@ struct Encoder {
     int kind = 0;
     megler_codec_want want = {};
     std::string name;
-    bool chip = false, async = false, ownSamples = false, failed = false, said = false;
+    bool chip = false, async = false, ownSamples = false, failed = false, said = false, bitsRefused = false;
     winrt::com_ptr<IMFActivate> activate;
     winrt::com_ptr<IMFTransform> transform;
     winrt::com_ptr<IMFMediaEventGenerator> events;
@@ -436,6 +436,18 @@ bool pullThunk(void*, void* encoder, megler_codec_unit* unit) {
     return true;
 }
 
+void bitsThunk(void*, void* encoder, int bits) {
+    auto* e = static_cast<Encoder*>(encoder);
+    if (e->worker->stuck()) return;
+    e->worker->run([e, bits] {
+        e->want.bits = std::max(bits, 16000);
+        if (!e->set(CODECAPI_AVEncCommonMeanBitRate, VT_UI4, UINT32(e->want.bits)) && !e->bitsRefused) {
+            e->bitsRefused = true;
+            shellLog::write(format("encoder: %s (%s) keeps the bits it began with", kindName(e->kind), e->name.c_str()));
+        }
+    });
+}
+
 void closeThunk(void*, void* encoder) {
     auto* e = static_cast<Encoder*>(encoder);
     if (e->worker->stuck() || !e->worker->run([e] { e->close(); })) return; // (left to its worker's thread)
@@ -453,6 +465,7 @@ void PictureEncoder::add(megler_codec_host& host) {
     host.encode_end = &endThunk;
     host.encode_pull = &pullThunk;
     host.encode_close = &closeThunk;
+    host.encode_bits = &bitsThunk;
 }
 
 } // namespace megler::app
