@@ -30,6 +30,8 @@ int mg_sh_main(char *const *argv, int in, int out, int err, const char *cwd);
 /* waitpid's and kill's of such a pid. Wait: the pid with its wait status, 0 while it runs and `nohang`, -1 when it is none of these. */
 int mg_sh_wait(int pid, bool nohang, int *status);
 bool mg_sh_kill(int pid, int sig);
+/* The API level "getprop ro.build.version.sdk" answers: the one the app's Java is told, where its native code is told another (mg_java.c, native_level). */
+void mg_sh_set_sdk(int level);
 
 #ifdef __cplusplus
 }

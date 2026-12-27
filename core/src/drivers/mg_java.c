@@ -46,6 +46,7 @@
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
 #include "../adb/mg_adbd.h"
+#include "../adb/mg_sh.h"
 #include "../apk/mg_arsc.h"
 #include "mg_java.h"
 #include "mg_java_gfx.h"
@@ -5267,6 +5268,7 @@ static void apply_profile(void)
         if (mg_dvm_set_static("android/os/Build$VERSION", "SDK_INT", v)) {
             snprintf(level, sizeof(level), "%d", native_level(sdk));
             mg_sysprop_set("ro.build.version.sdk", level);
+            mg_sh_set_sdk(sdk);
             if (native_level(sdk) > sdk)
                 mg_info("java: the app is told it runs on API %d (%s), its native code API %d, the framework's: the app runs on Android API %d "
                         "and later (its minSdkVersion)", sdk, from, native_level(sdk), J.min_sdk);
@@ -5583,6 +5585,7 @@ static MG_HOSTCB void main_thread(void *arg)
             }
 #endif
             mg_sysprop_set("ro.build.version.sdk", level);
+            mg_sh_set_sdk((int)sdk.i);
         } else {
             mg_dvm_clear_pending();
         }

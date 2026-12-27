@@ -234,9 +234,15 @@ static int in_getc(adb_in *in)
 
 /* ------------------------------------------------------------------------------------------------------ helpers */
 
+/* The API level the app's Java is told (mg_sh_set_sdk): what the program getprop reads on a phone, whatever native code is told here. */
+static char g_sdk[12];
+void mg_sh_set_sdk(int level) { snprintf(g_sdk, sizeof(g_sdk), "%d", level); }
+
+static const char *prop(const char *name) { return g_sdk[0] && !strcmp(name, "ro.build.version.sdk") ? g_sdk : mg_sysprop(name); }
+
 static const char *prop_or(const char *name, const char *fallback)
 {
-    const char *v = mg_sysprop(name);
+    const char *v = prop(name);
     return v && v[0] ? v : fallback;
 }
 
@@ -364,14 +370,14 @@ static int c_getprop(sh *S, int argc, char **argv)
     names ns = { NULL, 0, 0 };
     int i;
     if (argc > 1) {
-        const char *v = mg_sysprop(argv[1]);
+        const char *v = prop(argv[1]);
         OUT("%s\n", v ? v : argc > 2 ? argv[2] : "");
         return 0;
     }
     mg_sysprop_foreach(prop_name, &ns);
     qsort(ns.v, (size_t)ns.n, sizeof(char *), cmp_str);
     for (i = 0; i < ns.n; i++) {
-        const char *v = mg_sysprop(ns.v[i]);
+        const char *v = prop(ns.v[i]);
         if (!OUT("[%s]: [%s]\n", ns.v[i], v ? v : "")) break;
     }
     names_free(&ns);
