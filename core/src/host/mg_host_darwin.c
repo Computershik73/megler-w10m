@@ -364,7 +364,209 @@ static void before_writable(void *p, size_t size, int prot)
     if (g_nprivate_views && (prot_of(prot) & PROT_WRITE)) private_views_cut((u8 *)p, size, true);
 }
 
+/*
+ * The write watch (mg_mem_alloc_watched), made of page protection as QNX's and Android's is (mg_host_posix.c): a watched page
+ * is read-only until it is written, the store faults, and the handler (fault_body) notes the page written, makes it writable
+ * and has the store done again. Without it every collection of the Java heap stopped the app while it marked: Play Store with
+ * Google Play services in it on the iPad 2 stood still 0.25 to 0.7 s some twenty times a minute, and its main thread waited
+ * 6.9 s of one 7.4 s message for room to allocate.
+ *
+ * Without a lock, unlike theirs: the collector stops threads by Mach here (thread_suspend), which no signal mask holds off, and
+ * one stopped with the lock would keep the collector, which asks for the written pages at its second stop, waiting for good.
+ * A page is in one state, changed by compare-and-swap, and whoever has one in a state "being" does the protection's change:
+ *
+ *   OPEN      writable, and written as far as anyone may know;
+ *   SHUTTING  being made read-only (the watch started again): a store that faults waits for the end of it -- only the
+ *             collector's threads do this, which it does not stop;
+ *   SHUT      read-only and not written since the watch was started again;
+ *   OPENING   being made writable by a store that faulted, or by several, their number with the state (OPENERS): written
+ *             already for who asks. A thread stopped here is waited for by nobody: another that needs the page counts itself
+ *             in and makes it writable too, and the last one out leaves it OPEN. (Not counted, a thread late with its change
+ *             made a page writable that had been shut anew meanwhile: 42 stores missed of 94,000 in a trial of this on Linux.)
+ *   HELD      being given back or had anew by the heap, which has nothing in it: waited for a while and then passed over, as
+ *             whoever does it may be stopped in the middle;
+ *   GONE      no access (given back, mg_mem_decommit).
+ *
+ * Never writable and SHUT, so no store is missed. A page found OPENING as the watch is started again stays as it is and counts
+ * as written the next time too. An entry's states are never freed, only had again: a fault may be reading them.
+ */
+#define WATCH_REGIONS 1024
+enum { PAGE_GONE, PAGE_OPEN, PAGE_SHUTTING, PAGE_SHUT, PAGE_OPENING, PAGE_HELD };
+#define PAGE_KIND(s) ((s) & 15)
+#define OPENER 16                      /* one thread making the page writable, in its state above its kind */
+typedef struct watch_region {
+    u8 *volatile base;                 /* NULL: nothing watched */
+    size_t size;
+    volatile i32 *state;               /* one a page, of `room` pages */
+    size_t room;
+    volatile i32 taken;                /* the entry is someone's */
+} watch_region;
+static watch_region g_watched[WATCH_REGIONS];
+static volatile i32 g_nwatched;        /* entries in use or once used */
+
+static watch_region *watch_find(const void *p)
+{
+    i32 i, n = g_nwatched;
+    for (i = 0; i < n; i++) {
+        u8 *b = g_watched[i].base;
+        if (b && (const u8 *)p >= b && (const u8 *)p < b + g_watched[i].size) return &g_watched[i];
+    }
+    return NULL;
+}
+
+/* The pages of `r` that [p, p + size) touches; false for none. */
+static bool watch_part(const watch_region *r, const void *p, size_t size, size_t *k0, size_t *k1)
+{
+    const u8 *a = (const u8 *)p, *e = a + size, *b = r->base;
+    if (!b || e <= b || a >= b + r->size) return false;
+    *k0 = (size_t)((a > b ? a : b) - b) / MG_PAGE;
+    *k1 = ((size_t)((e < b + r->size ? e : b + r->size) - b) + MG_PAGE - 1) / MG_PAGE;
+    return true;
+}
+
+static bool watch_overlaps(const void *p, size_t size)
+{
+    size_t k0, k1;
+    i32 i, n = g_nwatched;
+    for (i = 0; i < n; i++)
+        if (watch_part(&g_watched[i], p, size, &k0, &k1)) return true;
+    return false;
+}
+
+/* A thread's change of a page it counted itself in for is done (`ok`: the page is writable): the last one's leaves it OPEN. */
+static void watch_opened(watch_region *r, size_t k, bool ok)
+{
+    for (;;) {
+        const i32 was = r->state[k];
+        i32 now;
+        if (PAGE_KIND(was) != PAGE_OPENING) return;
+        now = was >= 2 * OPENER ? was - OPENER : ok ? PAGE_OPEN : PAGE_SHUT;
+        if (mg_atomic_cas(&r->state[k], was, now) == was) return;
+    }
+}
+
+/* Pages [k0, k1) made writable and written, each run of them one mprotect; those being shut waited for. False: one could not be. */
+static bool watch_open(watch_region *r, size_t k0, size_t k1)
+{
+    size_t k = k0, run;
+    int held = 0;
+    bool ok = true;
+    while (k < k1) {
+        i32 was = r->state[k];
+        if (was == PAGE_SHUTTING || (was == PAGE_HELD && ++held < 1000)) {
+            sched_yield();
+            continue;
+        }
+        if (was != PAGE_SHUT && PAGE_KIND(was) != PAGE_OPENING) {
+            if (was == PAGE_HELD) ok = false;
+            k++;
+            continue;
+        }
+        for (run = k; k < k1; k++) {
+            was = r->state[k];
+            if (was != PAGE_SHUT && PAGE_KIND(was) != PAGE_OPENING) break;
+            if (mg_atomic_cas(&r->state[k], was, was == PAGE_SHUT ? PAGE_OPENING + OPENER : was + OPENER) != was) break;
+        }
+        if (k > run) {
+            const bool done = mprotect(r->base + run * MG_PAGE, (k - run) * MG_PAGE, PROT_READ | PROT_WRITE) == 0;
+            for (; run < k; run++) watch_opened(r, run, done);
+            if (!done) ok = false;
+        }
+    }
+    return ok;
+}
+
+/* A store at `a` that faulted: into a watched page not written yet, which is written and writable now. */
+static bool watch_fault(mg_addr a)
+{
+    watch_region *r = g_nwatched ? watch_find((const void *)a) : NULL;
+    const int had = errno;
+    size_t k;
+    bool done;
+    if (!r) return false;
+    k = (size_t)((u8 *)a - r->base) / MG_PAGE;
+    done = r->state[k] != PAGE_GONE && watch_open(r, k, k + 1) && r->state[k] != PAGE_GONE;
+    errno = had;
+    return done;
+}
+
+/* What the system is about to write into: a store there would fault and be let through, the system's own fails (EFAULT). */
+static void watch_system_write(void *p, size_t size)
+{
+    size_t k0, k1;
+    i32 i, n = g_nwatched;
+    for (i = 0; i < n; i++)
+        if (watch_part(&g_watched[i], p, size, &k0, &k1)) watch_open(&g_watched[i], k0, k1);
+}
+
+/*
+ * The system's write into watched memory refused (EFAULT): the collector shut the pages anew between their opening and the
+ * write (a read that waited on the disk meanwhile). Opened again, for the caller to ask again, 8 times at most.
+ */
+static bool watch_again(void *p, size_t size, int *tries)
+{
+    if (errno != EFAULT || !g_nwatched || !watch_overlaps(p, size) || ++*tries > 8) return false;
+    watch_system_write(p, size);
+    return true;
+}
+
+/*
+ * The heap's own changes of pages it does not use meanwhile (given back, had again): held while `size` bytes at `p` change,
+ * then all `after`. A page a stopped thread left OPENING is not waited for beyond a while: it is changed as it is.
+ */
+static void watch_hold(void *p, size_t size)
+{
+    size_t k, k0, k1;
+    i32 i, n = g_nwatched;
+    for (i = 0; i < n; i++) {
+        watch_region *r = &g_watched[i];
+        if (!watch_part(r, p, size, &k0, &k1)) continue;
+        for (k = k0; k < k1; k++) {
+            int tries = 0;
+            while (tries < 1000) {
+                const i32 was = r->state[k];
+                if (was != PAGE_SHUTTING && PAGE_KIND(was) != PAGE_OPENING && was != PAGE_HELD && mg_atomic_cas(&r->state[k], was, PAGE_HELD) == was) break;
+                sched_yield();
+                tries++;
+            }
+        }
+    }
+}
+
+static void watch_let(void *p, size_t size, i32 after)
+{
+    size_t k, k0, k1;
+    i32 i, n = g_nwatched;
+    for (i = 0; i < n; i++)
+        if (watch_part(&g_watched[i], p, size, &k0, &k1))
+            for (k = k0; k < k1; k++) mg_atomic_xchg(&g_watched[i].state[k], after);
+}
+
+static void watch_forget(void *p)
+{
+    i32 i, n = g_nwatched;
+    for (i = 0; i < n; i++)
+        if (g_watched[i].base == (u8 *)p) {
+            g_watched[i].base = NULL;
+            __sync_synchronize();
+            mg_atomic_xchg(&g_watched[i].taken, 0);
+            return;
+        }
+}
+
+static bool mem_commit(void *p, size_t size, int prot);
+
 bool mg_mem_commit(void *p, size_t size, int prot)
+{
+    bool ok;
+    if (!g_nwatched || !watch_overlaps(p, size)) return mem_commit(p, size, prot);
+    watch_hold(p, size);
+    ok = mem_commit(p, size, prot);
+    watch_let(p, size, ok ? PAGE_OPEN : PAGE_GONE);
+    return ok;
+}
+
+static bool mem_commit(void *p, size_t size, int prot)
 {
     vm_address_t at = (vm_address_t)p;
     before_writable(p, size, prot);
@@ -396,8 +598,11 @@ bool mg_mem_stack_end(void *p, size_t size) { return mprotect(p, size, PROT_NONE
 bool mg_mem_decommit(void *p, size_t size)
 {
     void *q;
+    const bool watched = g_nwatched && watch_overlaps(p, size);
     private_views_cut((u8 *)p, size, false);
+    if (watched) watch_hold(p, size);
     q = mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0);
+    if (watched) watch_let(p, size, q != MAP_FAILED ? PAGE_GONE : PAGE_OPEN);
     return q != MAP_FAILED;
 }
 
@@ -480,7 +685,7 @@ int mg_mem_writable(const void *p)
     close(fds[1]);
     return w;
 }
-#define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
+#define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); if (g_nwatched && (n)) watch_system_write((p), (n)); } while (0)
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
 #define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
@@ -488,6 +693,7 @@ void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_b
 void mg_mem_release(void *p, size_t size)
 {
     private_views_cut((u8 *)p, size, false);
+    if (g_nwatched) watch_forget(p);
     munmap(p, size);
 }
 
@@ -499,11 +705,39 @@ void *mg_mem_alloc(size_t size)
     return p == MAP_FAILED ? NULL : p;
 }
 
-/* (No write watch here: a caller takes every page for written.) */
+/* (Written since it was made, every page, until the watch is first started again.) */
 void *mg_mem_alloc_watched(size_t size)
 {
-    (void)size;
-    return NULL;
+    const size_t pages = size / MG_PAGE;
+    watch_region *r = NULL;
+    size_t k;
+    void *p;
+    i32 i, n;
+    if (!size || size % MG_PAGE) return NULL;
+    for (i = 0; i < WATCH_REGIONS && !r; i++)
+        if (!g_watched[i].taken && mg_atomic_cas(&g_watched[i].taken, 0, 1) == 0) {
+            /* (One with fewer states than are wanted is left to a smaller region: they cannot be freed.) */
+            if (!g_watched[i].state || g_watched[i].room >= pages) r = &g_watched[i];
+            else mg_atomic_xchg(&g_watched[i].taken, 0);
+        }
+    if (!r) return NULL;
+    if (!r->state) {
+        r->state = (volatile i32 *)calloc(pages, sizeof(i32));
+        r->room = r->state ? pages : 0;
+    }
+    p = r->state ? mg_mem_alloc(size) : NULL;
+    if (!p) {
+        mg_atomic_xchg(&r->taken, 0);
+        return NULL;
+    }
+    for (k = 0; k < pages; k++) r->state[k] = PAGE_OPEN;
+    r->size = size;
+    __sync_synchronize();
+    r->base = (u8 *)p;
+    __sync_synchronize();
+    i = (i32)(r - g_watched) + 1;
+    for (n = g_nwatched; n < i; n = g_nwatched) mg_atomic_cas(&g_nwatched, n, i);
+    return p;
 }
 
 /* (The space is not walked here: the caller makes it as before, mg_host.h.) */
@@ -522,17 +756,46 @@ void mg_mem_fit_window(void *lo, void *hi)
 
 u32 mg_host_last_error(void) { return (u32)errno; }
 
+/* (Asked by the collector with the app's threads stopped as well: nothing here waits for one.) */
 int mg_mem_written_pages(void *p, size_t size, u32 *out, int max, bool reset)
 {
-    (void)p;
-    (void)size;
-    (void)out;
-    (void)max;
-    (void)reset;
-    return -1;
+    watch_region *r = g_nwatched ? watch_find(p) : NULL;
+    size_t k, k0, k1, run;
+    int n = 0;
+    if (!r || (u8 *)p + size > r->base + r->size) return -1;
+    k0 = (size_t)((u8 *)p - r->base) / MG_PAGE;
+    k1 = k0 + (size + MG_PAGE - 1) / MG_PAGE;
+    for (k = k0; k < k1;) {
+        const i32 is = r->state[k];
+        if (is == PAGE_SHUT || is == PAGE_GONE || is == PAGE_HELD) {
+            k++;
+            continue;
+        }
+        if (!reset || is != PAGE_OPEN) {
+            if (n < max) out[n] = (u32)(k - k0);
+            n++;
+            k++;
+            continue;
+        }
+        /* The watch started again: a run of written pages read-only (where that cannot be, they stay written). */
+        for (run = k; k < k1 && mg_atomic_cas(&r->state[k], PAGE_OPEN, PAGE_SHUTTING) == PAGE_OPEN; k++) {
+            if (n < max) out[n] = (u32)(k - k0);
+            n++;
+        }
+        if (k > run) {
+            const i32 after = mprotect(r->base + run * MG_PAGE, (k - run) * MG_PAGE, PROT_READ) == 0 ? PAGE_SHUT : PAGE_OPEN;
+            for (; run < k; run++) mg_atomic_xchg(&r->state[run], after);
+        }
+    }
+    return n > max ? -1 : n;
 }
 
-/* (Nothing is watched here: no store is ever to be found by a watch.) */
+void mg_mem_watch_open(void *p, size_t size)
+{
+    if (g_nwatched) watch_system_write(p, size);
+}
+
+/* (Not known to be had: the written pages are looked at in the collector's second stop alone.) */
 bool mg_mem_flush_writes(void) { return false; }
 
 static u64 (*g_limit)(void), (*g_usage)(void);
@@ -1683,6 +1946,8 @@ static void fault_body(void *p)
     int sig = a->sig;
     ucontext_t *uc = (ucontext_t *)a->ctx;
     mg_fault f;
+    /* A store into a watched page not written yet (the write watch above): noted, and done again. */
+    if ((sig == SIGBUS || sig == SIGSEGV) && (uc->uc_mcontext->__es.__fsr & (1u << 11)) && watch_fault((mg_addr)a->si->si_addr)) return;
     memset(&f, 0, sizeof(f));
     f.kind = sig == SIGILL ? MG_FAULT_ILLEGAL : (sig == SIGSEGV || sig == SIGBUS) ? MG_FAULT_ACCESS : MG_FAULT_OTHER;
     /* A trap (bkpt: a compiler's __builtin_trap) is given the number Windows gives a breakpoint, which the core's report names. */
@@ -1951,8 +2216,15 @@ void mg_file_close(mg_file *f)
 i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 {
     ssize_t r;
+    int tries = 0;
+    /* (A read refused has moved the file's place by what it had brought: put back before it is asked again.) */
+    const off_t at = g_nwatched && watch_overlaps(buf, n) ? lseek(f->fd, 0, SEEK_CUR) : (off_t)-1;
     BEFORE_SYSTEM_WRITE(buf, n);
-    do r = read(f->fd, buf, n); while (r < 0 && errno == EINTR);
+    for (;;) {
+        do r = read(f->fd, buf, n); while (r < 0 && errno == EINTR);
+        if (r >= 0 || !watch_again(buf, n, &tries)) break;
+        if (at >= 0) lseek(f->fd, at, SEEK_SET);
+    }
     if (r < 0) SET_ERR();
     return r;
 }
@@ -1969,8 +2241,9 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 {
     i32 r;
+    int tries = 0;
     BEFORE_SYSTEM_WRITE(buf, n);
-    do r = mg_sys_pread(f->fd, buf, (u32)n, (u32)offset, (u32)(offset >> 32)); while (r < 0 && errno == EINTR);
+    do r = mg_sys_pread(f->fd, buf, (u32)n, (u32)offset, (u32)(offset >> 32)); while (r < 0 && (errno == EINTR || watch_again(buf, n, &tries)));
     if (r < 0) SET_ERR();
     return r;
 }
@@ -2870,7 +3143,22 @@ i32 mg_sock_recv(mg_sock *k, void *buf, u32 n, int flags, mg_sockaddr *from, int
             return (i32)body;
         }
     }
-    r = recvmsg(k->fd, &m, native_flags(flags) | MSG_DONTWAIT);
+    /* (Into watched memory by way of a buffer of its own: what a socket had handed over to a write that failed is lost.) */
+    if (g_nwatched && n && watch_overlaps(buf, n)) {
+        u8 few[2048], *b = few;
+        if (n > sizeof(few) && !(b = (u8 *)malloc(n))) {
+            *err = net_err(ENOBUFS);
+            return -1;
+        }
+        iov.iov_base = b;
+        r = recvmsg(k->fd, &m, native_flags(flags) | MSG_DONTWAIT);
+        if (r > 0) memcpy(buf, b, (size_t)r);
+        if (b != few) {
+            const int why = errno;
+            free(b);
+            errno = why;
+        }
+    } else r = recvmsg(k->fd, &m, native_flags(flags) | MSG_DONTWAIT);
     if (r < 0) {
         *err = net_err(errno == EWOULDBLOCK ? EAGAIN : errno);
         return -1;
@@ -3611,7 +3899,7 @@ bool mg_host_module_dump(const char *name, const char *path, mg_addr *base, size
 /*
  * The app's processes as copies of this one (mg_host.h): not on iOS, where an app's processes stay scopes of this one, as
  * before fork came to the core -- mg_host_fork refuses, saying so, and the core keeps them here. Shared memory and the
- * processes' wake counters work within this process alone; the write watch is Windows' (nothing here).
+ * processes' wake counters work within this process alone.
  */
 bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
 {
@@ -3711,7 +3999,6 @@ void mg_host_exit_now(int status)
 
 void mg_file_set_inherit(mg_file *f, bool on) { (void)f; (void)on; }
 void mg_section_set_inherit(mg_section *s, bool on) { (void)s; (void)on; }
-void mg_mem_watch_open(void *p, size_t size) { (void)p; (void)size; }
 
 bool mg_host_probe_breakpoints(char *out, size_t size)
 {

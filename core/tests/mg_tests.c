@@ -261,6 +261,88 @@ static void test_write_watch_stopped(void)
     mg_mem_release(w.p, size);
 }
 
+/*
+ * No store missed: three threads write 64 watched pages without a pause while the watch is started again over and over, as
+ * the collector does it with the app running; then they are stopped, and every page that is not what it was just after the
+ * start must be among the written ones.
+ */
+#define WW_PAGES 64
+typedef struct ww_writer {
+    u8 *p;
+    u32 which;
+    volatile i32 stop;
+    volatile u32 rounds;
+} ww_writer;
+
+static MG_HOSTCB void ww_write_main(void *arg)
+{
+    ww_writer *w = (ww_writer *)arg;
+    u32 x = 12345u + w->which * 977u, n = 0;
+    while (!w->stop) {
+        x = x * 1103515245u + 12345u;
+        ((volatile u32 *)(void *)(w->p + ((x >> 12) % WW_PAGES) * MG_PAGE))[w->which] = ++n;
+        w->rounds = n;
+        /* (Some of the pages at a time: with none left unwritten there would be nothing to find.) */
+        if (!(n % 16)) mg_sleep_ns(200000);
+    }
+}
+
+static void test_write_watch_misses(void)
+{
+    const size_t size = WW_PAGES * MG_PAGE;
+    enum { WRITERS = 3 };
+    ww_writer w[WRITERS];
+    mg_thread *th[WRITERS];
+    u8 *p = (u8 *)mg_mem_alloc_watched(size);
+    u32 was[WW_PAGES][WRITERS], pages[WW_PAGES];
+    int i, k, round, missed = 0, changed = 0, rounds = 0;
+    if (!p) return;
+    say("memory: the write watch started again while three threads write: no store missed");
+    memset(w, 0, sizeof(w));
+    for (i = 0; i < WRITERS; i++) {
+        w[i].p = p;
+        w[i].which = (u32)i;
+        th[i] = mg_thread_start(ww_write_main, &w[i], (size_t)64 << 10, "watch writer");
+        CHECK(th[i] != NULL);
+    }
+    for (round = 0; round < 400; round++) {
+        bool seen[WW_PAGES], stopped = true;
+        mg_thread_regs regs;
+        int n;
+        mg_mem_written_pages(p, size, pages, WW_PAGES, true);
+        mg_mem_flush_writes();
+        for (k = 0; k < WW_PAGES; k++)
+            for (i = 0; i < WRITERS; i++) was[k][i] = ((volatile u32 *)(void *)(p + (size_t)k * MG_PAGE))[i];
+        mg_sleep_ns(500000);
+        for (i = 0; i < WRITERS; i++)
+            if (th[i] && !mg_thread_suspend(th[i], &regs)) {
+                stopped = false;
+                break;
+            }
+        if (stopped) {
+            memset(seen, 0, sizeof(seen));
+            n = mg_mem_written_pages(p, size, pages, WW_PAGES, false);
+            for (k = 0; k < n; k++) seen[pages[k]] = true;
+            for (k = 0; n >= 0 && k < WW_PAGES; k++)
+                if (memcmp(was[k], p + (size_t)k * MG_PAGE, sizeof(was[k]))) {
+                    changed++;
+                    if (!seen[k]) missed++;
+                }
+            rounds++;
+        }
+        while (--i >= 0)
+            if (th[i]) mg_thread_resume(th[i]);
+    }
+    for (i = 0; i < WRITERS; i++) {
+        w[i].stop = 1;
+        if (th[i]) mg_thread_join(th[i]);
+    }
+    say("  %d starts of the watch, %d pages changed after one, %d of them missed; %u stores", rounds, changed, missed,
+        (unsigned)(w[0].rounds + w[1].rounds + w[2].rounds));
+    CHECK(!missed && rounds > 0 && changed > 0);
+    mg_mem_release(p, size);
+}
+
 static void test_write_watch(const char *scratch)
 {
     const size_t size = 16 * MG_PAGE;
@@ -21213,7 +21295,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("fault_races_apart", test_fault_races_apart());
 #endif
     GROUP("pread_threads", test_pread_threads(scratch));
-    GROUP("write_watch", test_write_watch(scratch); test_write_watch_stopped());
+    GROUP("write_watch", test_write_watch(scratch); test_write_watch_stopped(); test_write_watch_misses());
     GROUP("stop_by_several", test_stop_by_several());
     GROUP("rename_in_use", test_rename_in_use(scratch));
     GROUP("rename_over_view", test_rename_over_view(scratch));
