@@ -481,7 +481,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     private ArrayList<Application.ActivityLifecycleCallbacks> callbacks() {
         ArrayList<Application.ActivityLifecycleCallbacks> r;
         synchronized (mLifecycleCallbacks) { r = new ArrayList<>(mLifecycleCallbacks); }
-        if (mApplication != null) {
+        // (A page of Megler's own, the picker of files or "App info", is on the app's Application here and another app's in
+        // another process on Android. Material Files ends every activity its callbacks hear of that is not of its own class.)
+        if (mApplication != null && !(mOtherProcess && mApplication == megler.AppRunner.application())) {
             ArrayList<Application.ActivityLifecycleCallbacks> a = mApplication.meglerLifecycleCallbacks();
             synchronized (a) { r.addAll(a); }
         }

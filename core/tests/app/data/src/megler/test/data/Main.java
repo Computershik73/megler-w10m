@@ -10385,6 +10385,7 @@ public class Main extends Activity {
         }
         if (sScreens == 1) {
             sScreens = 2;
+            getApplication().registerActivityLifecycleCallbacks(sPages);
             startActivity(new android.content.Intent("android.settings.APPLICATION_DETAILS_SETTINGS", android.net.Uri.parse("package:" + getPackageName())));
             return;
         }
@@ -10400,6 +10401,11 @@ public class Main extends Activity {
                 .setFlags(android.content.Intent.FLAG_ACTIVITY_CLEAR_TOP | android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
                 .putExtra("direction", 1).putExtra("android.btopp.intent.extra.SHOW_ALL", true));
             return;
+        }
+        if (sScreens == 4) {
+            sScreens = 5;
+            getApplication().unregisterActivityLifecycleCallbacks(sPages);
+            Log.i("DataTest", "pages the app's callbacks heard of: " + sHeard);
         }
         if (!sAnswered) return;
         sAnswered = false;
@@ -10446,6 +10452,19 @@ public class Main extends Activity {
         if (request == 77) sScreens = 1;
     }
     private static int sScreens;
+    /* And the app's Application hears nothing of those pages, another app's in another process on Android: Material Files ends
+       every activity it hears of that is not of its own class, and Megler's picker of files never opened there (0.1.0.1014). */
+    private static final StringBuilder sHeard = new StringBuilder();
+    private static final android.app.Application.ActivityLifecycleCallbacks sPages = new android.app.Application.ActivityLifecycleCallbacks() {
+        private void heard(Activity a, String of) { sHeard.append(a.getClass().getSimpleName()).append(' ').append(of).append("; "); }
+        @Override public void onActivityCreated(Activity a, Bundle state) { heard(a, "created"); }
+        @Override public void onActivityStarted(Activity a) { heard(a, "started"); }
+        @Override public void onActivityResumed(Activity a) { heard(a, "resumed"); }
+        @Override public void onActivityPaused(Activity a) { heard(a, "paused"); }
+        @Override public void onActivityStopped(Activity a) { heard(a, "stopped"); }
+        @Override public void onActivitySaveInstanceState(Activity a, Bundle out) { }
+        @Override public void onActivityDestroyed(Activity a) { heard(a, "destroyed"); }
+    };
 
     /**
      * The other apps the phone has, as a launcher sees them (the test's apps folder has one, com.example.other, "Other",

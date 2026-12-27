@@ -6014,6 +6014,9 @@ static void app_results(int *at)
     megler_key(4, true);
     megler_key(4, false);
     expect_line("D/Megler: finish megler.SystemScreens$BluetoothFiles", at, 30);
+    /* (Another app's on Android, all three: the app's own callbacks of activities hear of its activity alone, left and come back to.) */
+    expect_line("I/DataTest: pages the app's callbacks heard of: Main paused; Main stopped; Main started; Main resumed; Main paused; Main stopped; "
+                "Main started; Main resumed; Main paused; Main stopped; Main started; Main resumed; ", at, 30);
 }
 
 /*
