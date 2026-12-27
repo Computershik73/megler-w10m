@@ -6124,6 +6124,12 @@ An app reaches the same through Android's screens:
 button of App info) and `MANAGE_DEFAULT_APPS_SETTINGS` ("Default apps"),
 `megler.SystemScreens`.
 
+What these pages say, and "Open with", Android's way of picking a file, the
+passkeys' list and what is said in passing, is in the phone's language where it
+is one of the library's eight (`megler.Words`, one table with the English text
+as its key; the data app's step `own-words` looks through it). It was English
+for everybody up to 0.1.0.1014.
+
 The test app `data` checks it (`intent-filter-data`, `link-...`): its
 activity `Main$Linked` has a filter like Komi Store's (`https`,
 `github.example`, `/.*/.*`), a scheme of its own with a path prefix, `geo:`,

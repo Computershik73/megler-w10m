@@ -126,7 +126,7 @@ public final class PhoneSettings {
                 android.util.Log.i("Megler", "airplane mode on: the Wi-Fi radio " + (wifiOn ? wifiOff ? "turned off" : "NOT turned off" : "was off")
                         + ", Bluetooth's " + (btOn ? btOff ? "turned off" : "NOT turned off" : "was off") + "; the cellular radio is Windows' alone");
             }, "Megler airplane mode").start();
-            say(c, "Airplane mode: Wi-Fi and Bluetooth are off. Windows doesn't let an app turn off the phone's mobile network.");
+            say(c, Words.of("Airplane mode: Wi-Fi and Bluetooth are off. Windows doesn't let an app turn off the phone's mobile network."));
         } else if (!on && radios != null) {
             Defaults.set("airplane_radios", null);
             new Thread(() -> {
@@ -145,7 +145,7 @@ public final class PhoneSettings {
             if (sMediaVolumeSaid) return;
             sMediaVolumeSaid = true;
         }
-        say(ContextImpl.app(), "Windows keeps the phone's media volume: set it with the phone's volume keys.");
+        say(ContextImpl.app(), Words.of("Windows keeps the phone's media volume: set it with the phone's volume keys."));
     }
     private static boolean sMediaVolumeSaid;
 

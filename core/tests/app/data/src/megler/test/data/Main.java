@@ -10776,6 +10776,43 @@ public class Main extends Activity {
             return want.size() > 20 && missing.isEmpty() && extra.isEmpty() && plain.requestedPermissions == null && plain.activities == null && plain.services == null
                     && plain.receivers == null && plain.providers == null && i.activities[0].applicationInfo == i.applicationInfo;
         });
+        // Megler's own words in an app (megler.Words): each in every language it has, with the same places for values, and asked for in the phone's language; English where that is none
+        // of them.
+        step("own-words", () -> {
+            Class<?> words = Class.forName("megler.Words");
+            java.lang.reflect.Field all = words.getDeclaredField("ALL"), languages = words.getDeclaredField("LANGUAGES");
+            all.setAccessible(true);
+            languages.setAccessible(true);
+            String[][] table = (String[][]) all.get(null);
+            String[] l = (String[]) languages.get(null);
+            java.util.regex.Pattern place = java.util.regex.Pattern.compile("%(\\d\\$)?[sd]");
+            StringBuilder bad = new StringBuilder();
+            for (String[] w : table) {
+                java.util.TreeSet<String> want = null;
+                if (w.length != l.length + 1) bad.append(w[0]).append(": ").append(w.length).append("; ");
+                for (String t : w) {
+                    java.util.TreeSet<String> places = new java.util.TreeSet<>();
+                    for (java.util.regex.Matcher m = place.matcher(t); m.find(); ) places.add(m.group());
+                    if (want == null) want = places;
+                    if (t.isEmpty() || !want.equals(places)) bad.append(t).append("; ");
+                }
+            }
+            java.lang.reflect.Method of = words.getMethod("of", String.class), with = words.getMethod("of", String.class, Object[].class);
+            java.util.Locale was = java.util.Locale.getDefault();
+            String said;
+            try {
+                java.util.Locale.setDefault(new java.util.Locale("ru", "RU"));
+                said = of.invoke(null, "Always") + "|" + with.invoke(null, "Version %s", new Object[] { "1.2" });
+                java.util.Locale.setDefault(new java.util.Locale("pt", "BR"));
+                said += "|" + of.invoke(null, "Open");
+                java.util.Locale.setDefault(new java.util.Locale("fi", "FI"));
+                said += "|" + of.invoke(null, "Open with");
+            } finally {
+                java.util.Locale.setDefault(was);
+            }
+            detail = table.length + " texts, " + said + (bad.length() > 0 ? ", not right: " + bad : "");
+            return bad.length() == 0 && table.length > 90 && "\u0412\u0441\u0435\u0433\u0434\u0430|\u0412\u0435\u0440\u0441\u0438\u044f 1.2|Abrir|Open with".equals(said);
+        });
         // The name and the icon of an APK file, as a file manager lists it: its own resources', a text and a picture, a drawing in XML
         // drawn; none where the number is no picture's; and the file is not held open: it can be deleted at once.
         step("archive-label-icon", () -> {

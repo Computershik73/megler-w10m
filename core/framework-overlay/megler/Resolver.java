@@ -543,8 +543,8 @@ public final class Resolver {
     public static String kindInWords(String kind) {
         String[] f = kind.split("\\|", -1);
         String action = f[0], scheme = f.length > 1 ? f[1] : "", type = f.length > 2 ? f[2] : "", host = f.length > 3 ? f[3] : "";
-        String what = !host.isEmpty() ? "Links to " + host : !scheme.isEmpty() ? scheme + ": addresses" + (type.isEmpty() ? "" : " (" + type + ")")
-                    : !type.isEmpty() ? type + " files" : "Others";
+        String what = !host.isEmpty() ? Words.of("Links to %s", host) : !scheme.isEmpty() ? Words.of("%s: addresses", scheme) + (type.isEmpty() ? "" : " (" + type + ")")
+                    : !type.isEmpty() ? Words.of("%s files", type) : Words.of("Others");
         String a = action.startsWith("android.intent.action.") ? action.substring("android.intent.action.".length()) : action;
         return "VIEW".equals(a) ? what : what + ", " + a;
     }

@@ -1200,7 +1200,7 @@ public final class AppRunner {
     /* A screen of the system's that Android's Settings asked for and Megler has not got: the user is told so. */
     private static void notHere(Intent i, Activity over) {
         android.util.Log.w("Megler", "startActivity " + i + ": a screen of the system's that is not here");
-        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, "This screen is not in Megler", android.widget.Toast.LENGTH_LONG).show());
+        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, Words.of("This screen is not in Megler"), android.widget.Toast.LENGTH_LONG).show());
     }
     /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
     private static final String PHONE_PROCESS = "com.android.phone";
