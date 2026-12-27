@@ -145,6 +145,74 @@ static MG_HOSTCB void futex_waker(void *arg)
     mg_futex_wake(&g_futex_word, true);
 }
 
+/*
+ * Threads that wait on words of their own, and on one they share, counted as each wait ends: a wake is for who waits on that
+ * word, and one wake for one of them. (A host may let a wait end by itself now and then, so nothing here is held to none; iOS's
+ * woke everyone whose word was in the same of 64 parts, whichever was woken: Reddit's threads under ART woke each other for good.)
+ */
+#define FUTEX_WAITERS 6
+static volatile i32 g_futex_own[FUTEX_WAITERS], g_futex_shared, g_futex_ends[FUTEX_WAITERS], g_futex_shared_ends, g_futex_in, g_futex_over;
+static volatile i32 g_futex_others[1024];
+
+static MG_HOSTCB void futex_own_main(void *arg)
+{
+    const int i = (int)(mg_addr)arg;
+    mg_atomic_add(&g_futex_in, 1);
+    while (!g_futex_over) {
+        mg_futex_wait(&g_futex_own[i], 0, 0);
+        mg_atomic_add(&g_futex_ends[i], 1);
+        if (g_futex_own[i]) break;
+    }
+}
+
+static MG_HOSTCB void futex_shared_main(void *arg)
+{
+    (void)arg;
+    mg_atomic_add(&g_futex_in, 1);
+    while (!g_futex_over) {
+        mg_futex_wait(&g_futex_shared, 0, 0);
+        mg_atomic_add(&g_futex_shared_ends, 1);
+    }
+}
+
+static void test_futex_whom(void)
+{
+    mg_thread *own[FUTEX_WAITERS], *shared[FUTEX_WAITERS];
+    int i, k, ends = 0;
+    say("  a wake is for who waits on the word, and one wake for one of them");
+    g_futex_in = g_futex_over = g_futex_shared = g_futex_shared_ends = 0;
+    for (i = 0; i < FUTEX_WAITERS; i++) {
+        g_futex_own[i] = g_futex_ends[i] = 0;
+        own[i] = mg_thread_start(futex_own_main, (void *)(mg_addr)i, 0, "own word");
+        shared[i] = mg_thread_start(futex_shared_main, NULL, 0, "shared word");
+        CHECK(own[i] && shared[i]);
+        if (!own[i] || !shared[i]) return;
+    }
+    while (g_futex_in < 2 * FUTEX_WAITERS) mg_sleep_ns(1000000ull);
+    mg_sleep_ns(50000000ull);
+    for (k = 0; k < 20; k++)
+        for (i = 0; i < (int)MG_COUNT(g_futex_others); i++) mg_futex_wake(&g_futex_others[i], true);
+    mg_sleep_ns(20000000ull);
+    for (i = 0; i < FUTEX_WAITERS; i++) ends += g_futex_ends[i];
+    CHECK(ends + g_futex_shared_ends <= FUTEX_WAITERS);
+    ends = g_futex_shared_ends;
+    for (k = 0; k < 10; k++) {
+        mg_futex_wake(&g_futex_shared, false);
+        mg_sleep_ns(5000000ull);
+    }
+    ends = g_futex_shared_ends - ends;
+    CHECK(ends >= 5 && ends <= 10 + FUTEX_WAITERS);
+    g_futex_over = 1;
+    mg_atomic_xchg(&g_futex_shared, 1);
+    mg_futex_wake(&g_futex_shared, true);
+    for (i = 0; i < FUTEX_WAITERS; i++) {
+        mg_atomic_xchg(&g_futex_own[i], 1);
+        mg_futex_wake(&g_futex_own[i], false);
+        mg_thread_join(own[i]);
+        mg_thread_join(shared[i]);
+    }
+}
+
 typedef struct list_seen {
     int count, files;
     char last[64];
@@ -2915,6 +2983,7 @@ static void test_host(const char *scratch)
     if (t) mg_thread_join(t);
     CHECK(!mg_futex_wait(&g_futex_word, 1, 2000000ull));       /* nothing wakes it: the time runs out */
     CHECK(mg_futex_wait(&g_futex_word, 0, 2000000ull));        /* the value differs: returns at once */
+    test_futex_whom();
 
     sub = mg_sprintf("%s/host/a/b", scratch);
     CHECK(mg_path_mkdirs(sub));

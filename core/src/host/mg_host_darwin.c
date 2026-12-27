@@ -1713,48 +1713,101 @@ void *mg_atomic_cas_ptr(void *volatile *p, void *expect, void *value) { return _
 i64 mg_atomic_cas64(volatile i64 *p, i64 expect, i64 value) { return __sync_val_compare_and_swap(p, expect, value); }
 
 /*
- * Waiting on a word: iOS before 10 has no futex (__ulock_wait came with iOS 10), so waiters share 64 buckets, each a
- * mutex and a condition. A waiter checks the word under its bucket's mutex and sleeps on its condition, which releases
- * the mutex atomically; a waker takes the same mutex and wakes the whole bucket. Nothing is missed: the word is changed
- * before the wake, and either the waiter saw the change or it was asleep when the wake came. A waiter woken for another
- * word of its bucket sees its own unchanged and returns all the same, which callers take as the spurious wake a futex
- * may give too.
+ * Waiting on a word: iOS before 10 has no futex (__ulock_wait came with iOS 10). The words waited on share 256 buckets, each a
+ * mutex and a list of its waiters in the order they came, every waiter with a condition of its own. A waiter checks the word
+ * under its bucket's mutex and sleeps on its condition, which releases the mutex atomically; a waker takes the same mutex and
+ * wakes the first waiter on that word, or all on it. Nothing is missed: the word is changed before the wake, and either the
+ * waiter saw the change or it was on the list when the wake came.
+ *
+ * A bucket had one condition, and a wake woke whoever waited in it, for whichever word: spurious wakes, which a futex's user
+ * allows for. ART's users answer them with wakes of their own -- a mutex taken and let go of again, its next waiter woken -- and
+ * Reddit's 70 threads under ART woke one another 20,000 to 32,000 times a second on an iPad 2, for good: half of its two
+ * cores, and the thread that held what the main thread waited for among them.
  */
-#define FUTEX_BUCKETS 64
+#define FUTEX_BUCKETS 256
+typedef struct futex_waiter {
+    volatile i32 *addr;                /* NULL once it was woken: off the list */
+    struct futex_waiter *next, *prev;
+    pthread_cond_t c;
+    bool made, busy;                   /* its condition is made; its thread is in mg_futex_wait with it */
+} futex_waiter;
 static struct futex_bucket {
     pthread_mutex_t m;
-    pthread_cond_t c;
-} g_futex[FUTEX_BUCKETS] = { [0 ... FUTEX_BUCKETS - 1] = { MG_MUTEX_INIT, PTHREAD_COND_INITIALIZER } };
+    futex_waiter *first, *last;
+} g_futex[FUTEX_BUCKETS] = { [0 ... FUTEX_BUCKETS - 1] = { MG_MUTEX_INIT, NULL, NULL } };
 
-static struct futex_bucket *bucket_of(volatile i32 *addr) { return &g_futex[(((uintptr_t)addr >> 2) * 2654435761u) >> 26]; }
+/* (The thread's own: a thread waits on one word at a time, but for a signal's handler that waits meanwhile, which has one on its stack.) */
+static MG_THREAD_LOCAL futex_waiter t_futex;
+
+static struct futex_bucket *bucket_of(volatile i32 *addr) { return &g_futex[(((uintptr_t)addr >> 2) * 2654435761u) >> 24]; }
+
+static void futex_off(struct futex_bucket *b, futex_waiter *w)
+{
+    if (w->prev) w->prev->next = w->next;
+    else b->first = w->next;
+    if (w->next) w->next->prev = w->prev;
+    else b->last = w->prev;
+    w->next = w->prev = NULL;
+    w->addr = NULL;
+}
 
 bool mg_futex_wait(volatile i32 *addr, i32 expect, u64 timeout_ns)
 {
     struct futex_bucket *b = bucket_of(addr);
+    futex_waiter inner, *w = &t_futex;
     bool in_time = true;
+    if (w->busy) {
+        memset(&inner, 0, sizeof(inner));
+        w = &inner;
+    }
+    w->busy = true;
+    if (!w->made) {
+        pthread_cond_init(&w->c, NULL);
+        w->made = true;
+    }
     WAIT_BEGIN_ON(MG_WAIT_FUTEX, NULL, (const void *)addr, NULL);
     pthread_mutex_lock(&b->m);
     if (*addr == expect) {
+        int r;
+        w->addr = addr;
+        w->next = NULL;
+        w->prev = b->last;
+        if (b->last) b->last->next = w;
+        else b->first = w;
+        b->last = w;
         if (timeout_ns) {
             struct timespec ts;
             ts.tv_sec = (time_t)(timeout_ns / 1000000000ull);
             ts.tv_nsec = (long)(timeout_ns % 1000000000ull);
-            in_time = pthread_cond_timedwait_relative_np(&b->c, &b->m, &ts) != ETIMEDOUT;
+            r = pthread_cond_timedwait_relative_np(&w->c, &b->m, &ts);
         } else {
-            pthread_cond_wait(&b->c, &b->m);
+            r = pthread_cond_wait(&w->c, &b->m);
+        }
+        /* (On the list still: nobody woke it. Its time is up, or the condition came back by itself, which a futex may too.) */
+        if (w->addr) {
+            futex_off(b, w);
+            in_time = r != ETIMEDOUT;
         }
     }
     pthread_mutex_unlock(&b->m);
     WAIT_END();
+    w->busy = false;
+    if (w == &inner) pthread_cond_destroy(&inner.c);
     return in_time;
 }
 
 void mg_futex_wake(volatile i32 *addr, bool all)
 {
     struct futex_bucket *b = bucket_of(addr);
-    (void)all;
+    futex_waiter *w, *next;
     pthread_mutex_lock(&b->m);
-    pthread_cond_broadcast(&b->c);
+    for (w = b->first; w; w = next) {
+        next = w->next;
+        if (w->addr != addr) continue;
+        futex_off(b, w);
+        pthread_cond_signal(&w->c);
+        if (!all) break;
+    }
     pthread_mutex_unlock(&b->m);
 }
 
