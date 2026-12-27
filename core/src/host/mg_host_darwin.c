@@ -912,6 +912,7 @@ u64 mg_mem_page_faults(void)
 struct mg_thread {
     pthread_t t;
     mach_port_t port;
+    volatile int level;                 /* mg_thread_set_priority's, as last asked */
     mg_thread_fn fn;
     void *arg;
     /*
@@ -1081,11 +1082,15 @@ void mg_thread_held_up(mg_thread *t, u64 *waited_ns, u32 *stops, u64 *stopped_ns
     *stopped_ns = t ? t->stopped_ns : 0;
 }
 
+static bool prio_apply(mach_port_t port, int level);
+
 static void thread_body(void *p)
 {
     mg_thread *t = (mg_thread *)p;
     t_current = t;
     t->port = pthread_mach_thread_np(pthread_self());
+    __sync_synchronize();
+    if (t->level) prio_apply(t->port, t->level);
     if (t->name[0]) pthread_setname_np(t->name);
     list_join(t);
     t->fn(t->arg);
@@ -1102,23 +1107,42 @@ static void *thread_main(void *p)
 }
 
 void mg_thread_runs_app_code(void) { }
+/*
+ * A thread's level as Mach's precedence over the app's others (THREAD_PRECEDENCE_POLICY), added to the 31 an app in front runs
+ * at; UIKit's main thread is at 47, which none here goes above. Mach's time sharing lowers a thread as it uses the processor,
+ * so that one above the others does not keep them from it for good, nor a lock's holder. Nothing was set here before, and Play
+ * Store's main thread shared the iPad 2's two cores evenly with the hundred threads and more of Google Play services, which
+ * ask for Android's background priority: it had a third to a half of a core with work for all of one.
+ */
+static volatile i32 g_prio_off;
+
+static bool prio_apply(mach_port_t port, int level)
+{
+    static const signed char above[] = { -8, -4, 0, 6, 10, 15 };       /* -2 (lowest) to 3 (time-critical) */
+    thread_precedence_policy_data_t policy;
+    if (port == MACH_PORT_NULL || g_prio_off) return false;
+    policy.importance = above[(level < -2 ? -2 : level > 3 ? 3 : level) + 2];
+    return thread_policy_set(port, THREAD_PRECEDENCE_POLICY, (thread_policy_t)&policy, THREAD_PRECEDENCE_POLICY_COUNT) == KERN_SUCCESS;
+}
+
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
-    (void)t;
-    (void)level;
-    return false;
+    mg_thread *of = t ? t : t_current;
+    if (of) of->level = level;
+    /* (One started a moment ago that has not run yet has no port: it takes its level as it begins, thread_body.) */
+    if (t && t != t_current && t->port == MACH_PORT_NULL) return !g_prio_off;
+    return prio_apply(t && t != t_current ? t->port : pthread_mach_thread_np(pthread_self()), level);
 }
 void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
 void mg_thread_set_app(mg_thread *t) { (void)t; }
-/* (No priorities are set here: nothing to turn off.) */
-void mg_thread_priorities_off(void) { }
+void mg_thread_priorities_off(void) { mg_atomic_xchg(&g_prio_off, 1); }
 int mg_thread_lift_begin(void) { return -1; }
 void mg_thread_lift_end(int was) { (void)was; }
 int mg_thread_priority(mg_thread *t, u32 *lifts)
 {
-    (void)t;
+    const mg_thread *of = t ? t : t_current;
     if (lifts) *lifts = 0;
-    return 0;
+    return of ? of->level : 0;
 }
 bool mg_thread_ran_by_priority(u64 ran[MG_PRIO_RAN])
 {
