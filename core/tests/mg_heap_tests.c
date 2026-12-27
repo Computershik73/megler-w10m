@@ -229,8 +229,8 @@ static void heap_tests(void)
     for (i = 0; i < PLACES; i++) pthread_mutex_init(&g_places[i].lock, NULL);
     pthread_create(&tidy, NULL, tidier, NULL);
     for (i = 0; i < THREADS; i++) pthread_create(&t[i], NULL, worker, (void *)(mg_addr)(i + 1));
-    for (i = 0; i < 5; i++) {
-        usleep(100000);
+    for (i = 0; i < 20; i++) {
+        usleep(25000);
         copies += copied();
     }
     for (i = 0; i < THREADS; i++) pthread_join(t[i], NULL);
@@ -238,7 +238,7 @@ static void heap_tests(void)
     pthread_join(tidy, NULL);
     check = mg_heap_check();
     CHECK(!g_wrong && !check, "%d threads, 30000 blocks each, freeing each other's (%s, %s)", THREADS, g_wrong ? g_wrong : "right", check ? check : "right");
-    CHECK(copies == 5, "%d of 5 copies of the process made meanwhile took and gave blocks", copies);
+    CHECK(copies == 20, "%d of 20 copies of the process made meanwhile took and gave blocks", copies);
     for (i = 0; i < PLACES; i++) heap_free(g_places[i].h.p);
     mg_heap_tidy(true);
     check = mg_heap_check();

@@ -355,6 +355,10 @@ static page *run_new(u32 n, u8 kind, u8 cls, bool *zero)
     had = r->used;
     dirty = pages_in_use(c, i, n, i, kind, cls);
     r->n = (u16)n;
+    /* (A slab's facts under the lock too: a copy of the process made right after has all of it as it is to be.) */
+    r->used = r->made = 0;
+    r->freed = NULL;
+    r->clean = !dirty;
     if (all > n) bin_enter(c, i + n, all - n, had - dirty);
     g_pages.used += n;
     dirty_less(dirty);
@@ -466,9 +470,6 @@ static void *small_new(u32 c, bool *zero)
         GIVE(&k->lock);
         s = run_new(k_class[c].pages, P_SLAB, (u8)c, &clean);
         if (!s) return NULL;
-        s->used = s->made = 0;
-        s->freed = NULL;
-        s->clean = clean;
         take(&k->lock);
         open_enter(k, s);
     }
@@ -945,12 +946,34 @@ static void copy_made(void)
     pthread_mutex_unlock(&g_big.lock);
     for (i = CLASSES; i-- > 0;) pthread_mutex_unlock(&g_class[i].lock);
 }
+/* What another thread of the parent's had out of the lists as the process was copied, to give its pages back (purge): that thread is not here, and they are free again. */
+static void leaving_back(void)
+{
+    u32 m, k;
+    for (m = 0; m < MG_COUNT(g_mine); m++) {
+        chunk *const c = (chunk *)((mg_addr)m << CHUNK_BITS), *gone;
+        for (k = HEAD; g_mine[m] && k < PAGES;) {
+            page *const r = &c->pages[k];
+            const u32 n = r->n;
+            u32 j, dirty = 0;
+            k += n;
+            if (r->kind != P_LEAVING) continue;
+            for (j = 0; j < n; j++) dirty += c->pages[k - n + j].dirty;
+            dirty_less(r->used - dirty);
+            r->kind = c->pages[k - 1].kind = P_FREE;
+            gone = run_back(c, k - n, n, dirty);
+            if (gone) munmap(gone, CHUNK);
+        }
+    }
+}
+
 static void copy_is(void)
 {
     int i;
     pthread_mutex_init(&g_pages.lock, NULL);
     pthread_mutex_init(&g_big.lock, NULL);
     for (i = 0; i < CLASSES; i++) pthread_mutex_init(&g_class[i].lock, NULL);
+    leaving_back();
 }
 
 static void __attribute__((constructor)) heap_ready(void)
