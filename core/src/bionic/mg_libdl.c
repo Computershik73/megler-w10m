@@ -14,7 +14,7 @@
 #pragma intrinsic(_ReturnAddress)
 #define DL_CALLER() _ReturnAddress()
 #else
-#define DL_CALLER() __builtin_return_address(0)
+#define DL_CALLER() MG_HOST_CALLER()      /* (through iOS's entries: mg_host.h) */
 #endif
 
 /* What dlopen returns for a system library: its symbols are the shims'. An old app that reads the linker's record at a handle

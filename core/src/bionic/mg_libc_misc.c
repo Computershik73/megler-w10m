@@ -52,7 +52,7 @@ static int g_wait4(int pid, int *status, int flags, void *usage);
 /* (Said with the function whose frame was found torn: the caller of this, by its return address.) */
 static void g_stack_chk_fail(void)
 {
-    const void *lr = MG_RETURN_ADDRESS();
+    const void *lr = MG_HOST_CALLER();
     const char *lib = NULL, *sym;
     const void *sym_addr = NULL, *base = NULL;
     sym = mg_ld_symbol_at(lr, &lib, &sym_addr, &base);
