@@ -2861,6 +2861,9 @@ static volatile i32 g_art_chosen = -1;
 #if defined(__QNXNTO__)
 #define ART_WHERE_IT_IS 1
 #define ART_UNVERIFIED 1
+#elif defined(__APPLE__)
+#define ART_WHERE_IT_IS 0            /* (with the flag art alone, so far) */
+#define ART_UNVERIFIED 1             /* (Reddit's methods took 0.1 to 1.4 s each to verify on an iPad 2) */
 #else
 #define ART_WHERE_IT_IS MG_HOST_WINDOWS
 #define ART_UNVERIFIED 0
@@ -3172,6 +3175,26 @@ static void aot_files_free(aot_files *f)
 #define ART_VARIANT "cortex-a7"
 #endif
 
+/* (The flag art-cpu-<name>, an ARM variant's of ART's: an app's code made on a PC for another device's processor, cortex-a9 for an iPad 2.) */
+static void cpu_flag(const char *rest, void *user)
+{
+    const char *p;
+    for (p = rest; *p; p++)
+        if (!((*p >= 'a' && *p <= 'z') || (*p >= '0' && *p <= '9') || *p == '-')) return;
+    if (rest[0]) snprintf((char *)user, 60, "--instruction-set-variant=%.30s", rest);
+}
+
+static char *variant_arg(void)
+{
+    static char arg[60];
+    if (!arg[0]) {
+        char chosen[60] = "--instruction-set-variant=" ART_VARIANT;
+        mg_flags_each("art-cpu-", cpu_flag, chosen);
+        mg_strlcpy(arg, chosen, sizeof(arg));
+    }
+    return arg;
+}
+
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
                        const mg_aot_plan *plan, int swap_fd, const aot_files *files)
@@ -3200,7 +3223,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--boot-image=/system/framework/boot.art";
     argv[argc++] = (char *)ctx;
     argv[argc++] = (char *)"--instruction-set=arm";
-    argv[argc++] = (char *)"--instruction-set-variant=" ART_VARIANT;
+    argv[argc++] = variant_arg();
     argv[argc++] = (char *)"--instruction-set-features=default";
     argv[argc++] = (char *)filter;
     argv[argc++] = threads_arg;
