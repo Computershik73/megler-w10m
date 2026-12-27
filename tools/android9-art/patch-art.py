@@ -7070,6 +7070,32 @@ static bool g_megler_just_fetched = false;
 ''', 'before'),
 ])
 
+# A class of a parent's that the parent has made already. The system class loader has Megler's framework, and every app's loader is below it, so an app's first use of
+# each of the framework's classes comes this way. ART went on to define the class once more -- memory for it, its DEX file's cache looked up, its lock -- and found as it put it into
+# the loader's table that it was there. On Android the parent is the boot class path, whose classes it does look up first (FindClassInBootClassLoaderClassPath).
+PARENT_FOUND = '''      {  // MEGLER: parentfound
+        ObjPtr<mirror::Class> found = LookupClass(soa.Self(), descriptor, hash, class_loader.Get());
+        if (found != nullptr) {
+          ret = EnsureResolved(soa.Self(), descriptor, found);
+          if (ret == nullptr) {
+            CHECK(soa.Self()->IsExceptionPending()) << descriptor;
+            soa.Self()->ClearException();
+          }
+          return false;
+        }
+      }
+'''
+RUNNING_ONLY += [PARENT_FOUND]
+patch('runtime/class_linker.cc', [
+    ('parentfound', '''      ObjPtr<mirror::Class> klass = DefineClass(soa.Self(),
+                                                descriptor,
+                                                hash,
+                                                class_loader,
+                                                *cp_dex_file,
+                                                *dex_class_def);
+''', PARENT_FOUND, 'before'),
+])
+
 
 write_patched()
 write_rules()

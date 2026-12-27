@@ -20,6 +20,8 @@
 #   MEGLER_DEX2OAT_FILTER  its compiler filter (speed)
 #   MEGLER_BOOT_CLASSES the classes the boot image holds ready made, a file of names (tools/android9-art/boot-classes.txt, which says
 #                       what they are for); none: those the runtime itself is made of alone, as before 2026-12-27
+#   MEGLER_FRAMEWORK_CLASSES  the classes of Megler's framework that an image beside its odex holds ready made (Android's app image, oat/arm/<name>.art),
+#                       a file of names: tools/android9-art/framework-classes.txt. Not made unless it is given: for the root of BlackBerry 10 so far
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
@@ -78,7 +80,12 @@ FARGS="$FARGS --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xm
 # image made again from the same files is another file all the same (its times, its layout), and every app compiled
 # against the old one would be compiled again at the next update of Megler's (artvm/mg_artvm.c, boot.id).
 BOOT_INPUTS=$( (cat "$A9/lib-art/"*.so "$A9/root-art/framework/"*.jar "$A9/root/framework/megler-libcore.dex" "$CLASSES"; echo "$ARGS $CPU") | sha256sum | cut -c1-64)
-FRAMEWORK_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex; echo "$FARGS $FRAMEWORK") | sha256sum | cut -c1-64)
+# (Where the framework's images are to be, right below the boot image: an app's own is made for 0x40000000, its code after it -- artvm/mg_artvm.c, APP_IMAGE_AT --, and the
+# Java heap comes after the boot image. An image that is elsewhere has every address in it written anew as ART opens it.)
+FW_CLASSES="${MEGLER_FRAMEWORK_CLASSES:-}"
+[ -z "$FW_CLASSES" ] || [ -f "$FW_CLASSES" ] || die "no $FW_CLASSES (MEGLER_FRAMEWORK_CLASSES)"
+image_at() { case "$1" in megler-framework) echo 0x4f000000 ;; megler-framework-classes2) echo 0x4fb00000 ;; esac; }
+FRAMEWORK_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex; [ -z "$FW_CLASSES" ] || cat "$FW_CLASSES" "$ROOT/tools/android9-art/class-profile.py"; echo "$FARGS $FRAMEWORK") | sha256sum | cut -c1-64)
 BOOT_SAME=0
 if [ -f "$A9/image/arm/boot.oat" ] && [ "$(cat "$A9/image/arm/.inputs" 2>/dev/null)" = "$BOOT_INPUTS" ]; then
   BOOT_SAME=1
@@ -125,17 +132,32 @@ PARTS=$FRAMEWORK
 [ -z "$PARTS" ] || MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
   cp -u $WB/android-root/framework/megler-framework*.dex $WB/android-root/megler-art/
   rm -f $WB/android-root/megler-art/oat/arm/megler-framework*"
+[ -z "$PARTS" ] || rm -f "$A9/image/oat/arm/"*.art
 for f in $PARTS; do
-  SIGHT=""
+  SIGHT="" IMAGE="" IMAGE_IN=true IMAGE_OUT=true
   for g in $PARTS; do [ "$g" = "$f" ] || SIGHT="$SIGHT${SIGHT:+:}/system/megler-art/$g.dex"; done
+  if [ -n "$FW_CLASSES" ] && [ -n "$(image_at "$f")" ]; then
+    "${MEGLER_PYTHON:-python}" -I "$(cygpath -m "$ROOT/tools/android9-art/class-profile.py")" "$(cygpath -m "$FW_CLASSES")" "$(cygpath -m "$A9/image/$f.prof")" \
+      "$f.dex=$(cygpath -m "$A9/root/framework/$f.dex")"
+    IMAGE="--profile-file=/data/$f.prof --app-image-file=/data/oat/arm/$f.art --base=$(image_at "$f") --compact-dex-level=none"
+    IMAGE_IN="cp '$R/$A9/image/$f.prof' $OUT/$f.prof"
+    IMAGE_OUT="cp $OUT/oat/arm/$f.art '$R/$A9/image/oat/arm/'"
+  fi
   MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
+    $IMAGE_IN
     echo '=== $f, against the boot image ==='
     cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
         $WB/android-root $OUT --dex-file=/system/megler-art/$f.dex --dex-location=/system/megler-art/$f.dex \
-        --oat-file=/data/oat/arm/$f.odex '--class-loader-context=PCL[$SIGHT]' $FARGS
-    cp $OUT/oat/arm/$f.odex $OUT/oat/arm/$f.vdex '$R/$A9/image/oat/arm/'" \
+        --oat-file=/data/oat/arm/$f.odex '--class-loader-context=PCL[$SIGHT]' $FARGS $IMAGE
+    cp $OUT/oat/arm/$f.odex $OUT/oat/arm/$f.vdex '$R/$A9/image/oat/arm/'
+    $IMAGE_OUT" \
     2>&1 | tee -a "$A9/art-image.log"
+  rm -f "$A9/image/$f.prof"
 done
+if [ -n "$PARTS" ] && [ -n "$FW_CLASSES" ]; then
+  IMAGES=(); for f in "$A9/image/oat/arm/"*.art; do IMAGES+=("$(cygpath -m "$f")"); done
+  "${MEGLER_PYTHON:-python}" -I "$(cygpath -m "$ROOT/tools/android9-art/class-profile.py")" --places 50000000 "${IMAGES[@]}" || die "the framework's images do not fit where they are to be (image_at)"
+fi
 # (Every class of theirs verified, but a few that name what Megler leaves out on purpose.)
 if [ -n "$PARTS" ]; then
   FILES=()

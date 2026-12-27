@@ -977,6 +977,16 @@ by it. An app whose APK brings no profile has all its code compiled as before an
 own up to the first frame become 203, Settings' 758 in all 93; all of the first frame's, with the boot image's above, 3,428 become 1,295.
 Not measured on a phone yet.
 
+**The framework's classes ready made (2026-12-27, branch bb10-1226; the root of BlackBerry 10 alone so far).** The idea above: an app image beside each of the
+framework's two odex, of the 1,168 classes that two or more of six apps made in their first seconds (`tools/android9-art/framework-classes.txt`;
+`MEGLER_FRAMEWORK_CLASSES` for `tools/android9-art-image.sh`, which makes them, 2.4 and 0.5 MB). They need no common OAT file: a class of one
+file below a class of the other is left out, 38 of Play Store's. ART opens them by itself where they are mounted beside the odex (`mg_artvm.c`,
+`framework_images_mount`), in 1.5 ms under qemu; not for an app of the platform's own, some of whose classes are Android's under a stand-in's name. Of the
+855 framework classes of Play Store's start some 90 are made, and up to its first frame 729 classes in all of the 3,428. The flag
+`art-no-framework-image`. On Windows they would be put elsewhere than they were made for (0x4F000000), and their addresses written anew: not tried.
+
+And an app's first use of each class of the framework's no longer has ART define it once more before it finds that it is there (patch-art.py, "parentfound").
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
