@@ -247,7 +247,7 @@ static void sl_fill(SLQueueItf queue, void *context)
  * r[6]  a performance mode that is none (2)                            r[7]  buffers queued at the start (0)
  * r[8]  SetPlayState(PLAYING) (0)                                       r[9]  callbacks in 300 ms
  * r[10] Enqueues refused (0)                                            r[11] the position moved on (1)
- * r[12] callbacks after the stop, in 100 ms                             r[13] buffers queued after the stop and Clear (0)
+ * r[12] callbacks after the stop, in 100 ms                             r[13] buffers queued after the stop and Clear (as many)
  * r[14] destroyed while playing, inside a callback of 30 ms: still inside it when Destroy returned (0, as Android's waits)
  * r[15] callbacks begun after Destroy returned, in 100 ms (0)
  */
