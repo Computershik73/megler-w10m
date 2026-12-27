@@ -3738,11 +3738,14 @@ u64 mg_time_monotonic_ns(void)
 u64 mg_time_ticks(void) { return mg_time_monotonic_ns(); }
 u64 mg_ticks_ns(u64 ticks) { return ticks; }
 
+static i64 g_ahead_ns;                 /* mg_time_ahead */
+void mg_time_ahead(i64 ns) { g_ahead_ns = ns; }
+
 u64 mg_time_realtime_ns(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec + (u64)g_ahead_ns;
 }
 
 i32 mg_time_utc_offset(i64 unix_seconds, bool *dst)

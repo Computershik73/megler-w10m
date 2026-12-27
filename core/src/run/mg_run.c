@@ -36,6 +36,18 @@ static void budgets_flag(const char *rest, void *user)
         mg_thread_budgets(normal, below, above, period);
 }
 
+#if defined(__QNXNTO__)
+/* clock-ahead-<hours> (mg_time_ahead): the app sees a clock that many hours ahead, and does what it does once a day; the phone's own is left alone. For a diagnosis. */
+static void clock_flag(const char *rest, void *user)
+{
+    const long hours = strtol(rest, NULL, 10);
+    (void)user;
+    if (hours <= 0 || hours > 24 * 60) return;
+    mg_time_ahead((i64)hours * 3600 * 1000000000);
+    mg_info("run: the app's clock is %ld hours ahead of the phone's (the flag clock-ahead-%ld)", hours, hours);
+}
+#endif
+
 static megler_run_config g_config;
 static char *g_apk_path;
 /* The app's splits as one list, what megler_run_config gave in a folder and as paths (g_config.split_apks points here). */
@@ -1469,6 +1481,9 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_compile_only()) mg_thread_base_here();
     else if (mg_flag("no-thread-budgets")) mg_thread_budgets(0, 0, 0, 0);
     else mg_flags_each("thread-budgets-", budgets_flag, NULL);
+#if defined(__QNXNTO__)
+    mg_flags_each("clock-ahead-", clock_flag, NULL);
+#endif
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB

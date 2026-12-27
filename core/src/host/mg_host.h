@@ -1018,6 +1018,10 @@ MG_HOSTAPI u64 mg_time_monotonic_ns(void);
 MG_HOSTAPI u64 mg_time_ticks(void);
 MG_HOSTAPI u64 mg_ticks_ns(u64 ticks);
 MG_HOSTAPI u64 mg_time_realtime_ns(void);         /* since the Unix epoch */
+/* The wall clock that far ahead of the phone's for this process from now on: what an app does once a day is seen when it is wanted (the flag clock-ahead-<hours>; QNX). */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_time_ahead(i64 ns);
+#endif
 /* Offset of local time from UTC in seconds at `unix_seconds`, and whether DST is on. */
 MG_HOSTAPI i32 mg_time_utc_offset(i64 unix_seconds, bool *dst);
 
