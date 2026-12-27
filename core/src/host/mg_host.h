@@ -123,9 +123,10 @@ MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *
  */
 MG_HOSTAPI void mg_mem_set_before_system_write(void (MG_HOSTCB *fn)(void *p, size_t size));
 /*
- * And with memory the system is about to read from (a file's or a socket's bytes written from the app's buffer): the
- * loader fills pages of a library's code and read-only data not filled yet (ld/mg_ld_text.c), which the system would
- * otherwise find no-access -- the call failing -- where the app's own code faults and has them filled.
+ * And with memory the system could not read from (a file's or a socket's bytes written from the app's buffer): pages of it
+ * that nobody has touched since they were mapped, or that were given back, are made there, zero, as the app's own first
+ * touch makes them, and the call is made once more. Asked after the call has failed, not before each: it is rare, and it
+ * costs a walk of the mappings.
  */
 MG_HOSTAPI void mg_mem_set_before_system_read(void (MG_HOSTCB *fn)(const void *p, size_t size));
 /* Whether the page at `p` is committed, and its access (MG_PROT_*, -1 for any other): false where the host cannot say (POSIX). */

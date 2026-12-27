@@ -523,6 +523,52 @@ static void test_large(bool nonblocking_writer)
     free(buf);
 }
 
+/*
+ * What nobody has touched since it was mapped, sent: zeroes, as the app's own reading finds there (bionic/mg_libc_mem.c,
+ * before_system_read). Java's heap is mapped so, and an array is sent as it was made.
+ */
+static void test_send_untouched(void)
+{
+    typedef void *(*mmap_fn)(void *, size_t, int, int, int, u64);
+    typedef int (*munmap_fn)(void *, size_t);
+    enum { SIZE = 1 << 20, LEN = 50000 };
+    mmap_fn mmap_ = (mmap_fn)mg_bionic_find("mmap64");
+    munmap_fn munmap_ = (munmap_fn)mg_bionic_find("munmap");
+    u8 *p, *buf = (u8 *)mg_alloc(LEN);
+    u32 sent = 0, got = 0, i;
+    int a, b, fd = mg_fd_shm_create("dalvik-lazy send", SIZE);
+    bool zero = true;
+    say("network: what nobody has touched since it was mapped, sent");
+    CHECK(fd >= 0 && mmap_ && munmap_ && tcp_pair(&a, &b));
+    if (fd < 0 || !mmap_ || !munmap_ || b < 0) goto out;
+    mg_mmap_set_zero_lazy(1);
+    p = (u8 *)mmap_(NULL, SIZE, 3 /* PROT_READ, PROT_WRITE */, 2 /* MAP_PRIVATE */, fd, 0);
+    mg_mmap_set_zero_lazy(-1);
+    CHECK(p && p != (u8 *)(mg_addr)-1);
+    if (p && p != (u8 *)(mg_addr)-1) {
+        while (sent < LEN) {
+            const i32 n = N.send(a, p + 100000 + sent, LEN - sent, 0);
+            if (n <= 0) break;
+            sent += (u32)n;
+        }
+        N.shutdown(a, 1);
+        while (got < LEN) {
+            const i32 n = N.recv(b, buf + got, LEN - got, 0);
+            if (n <= 0) break;
+            got += (u32)n;
+        }
+        for (i = 0; i < got; i++) if (buf[i]) zero = false;
+        say("  %u bytes sent, %u came, %s", sent, got, zero ? "zeroes all" : "not all zeroes");
+        CHECK(sent == LEN && got == LEN && zero);
+        munmap_(p, SIZE);
+    }
+    N.close(a);
+    N.close(b);
+out:
+    if (fd >= 0) N.close(fd);
+    free(buf);
+}
+
 /* ------------------------------------------------------- shutdown and EOF */
 
 static void test_shutdown(void)
@@ -2480,6 +2526,7 @@ int mg_net_tests_run(mg_test_sink sink, void *user, int *checks)
     test_accept_timeout();
     test_large(false);
     test_large(true);
+    test_send_untouched();
     test_shutdown();
     test_udp();
     test_ping();

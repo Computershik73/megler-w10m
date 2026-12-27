@@ -6523,6 +6523,38 @@ static void test_mmap_zero_lazy(const char *scratch)
     for (i = 0; i < LEN; i++)
         if (p[8 * MB + 100 + i] != data[i]) same = false;
     CHECK(same && p[8 * MB + 99] == 0);
+    /* write() from a part never touched, and from one given back: zeroes, as the app's own reading finds there (EIO until 2026-12-27: an array of Java's written as it was made). */
+    {
+        typedef gssize (*write_fn)(int, const void *, size_t);
+        write_fn write_ = (write_fn)mg_bionic_find("write");
+        char *out_path = mg_sprintf("%s/zero-lazy-out.bin", scratch);
+        const u8 *from[2];
+        int part;
+        from[0] = p + 10 * MB + 50;
+        from[1] = p + 5 * MB + 50;
+        memset(p + 5 * MB, 1, 2 * KB64);
+        CHECK(madvise_(p + 5 * MB, 2 * KB64, DONTNEED) == 0);
+        fd = mg_fd_open_host(out_path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC);
+        CHECK(fd >= 0 && write_);
+        for (part = 0; part < 2 && fd >= 0 && write_; part++) {
+            size_t done = 0;
+            gssize r = 1;
+            /* (A kernel may write what it could read before the first page that is not there, and say so.) */
+            while (done < KB64 && (r = write_(fd, from[part] + done, KB64 - done)) > 0) done += (size_t)r;
+            say("  written from a part %s: %u bytes of %u", part ? "given back" : "never touched", (unsigned)done, KB64);
+            CHECK(done == KB64);
+        }
+        if (fd >= 0) close_(fd);
+        f = mg_file_open(out_path, MG_O_READ, &err);
+        CHECK(f && mg_file_seek(f, 0, 2, &err) == 2 * KB64 && mg_file_seek(f, 0, 0, &err) == 0);
+        for (part = 0, same = true; f && part < 2 * KB64 / LEN; part++) {
+            CHECK(mg_file_read(f, data, LEN, &err) == LEN);
+            for (i = 0; i < LEN; i++) if (data[i]) same = false;
+        }
+        CHECK(same);
+        if (f) mg_file_close(f);
+        free(out_path);
+    }
     /* No access and back: zero; madvise: given back, zero when touched again. */
     CHECK(mprotect_(p + 12 * MB, 4 * MB, NONE) == 0 && mprotect_(p + 12 * MB, 4 * MB, RW) == 0 && p[15 * MB] == 0);
     p[15 * MB] = 9;

@@ -1125,7 +1125,16 @@ int mg_mem_writable(const void *p)
 #endif
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
-#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
+/* Whether a call that was to read [p, p + n) and could not (EFAULT) is to be made again: once, its pages made there (mg_host.h). */
+static bool read_mended(const void *p, size_t n, bool *tried)
+{
+    if (errno != EFAULT || *tried || !g_before_system_read || !n) return false;
+    *tried = true;
+    g_before_system_read(p, n);
+    return true;
+}
+/* A call that reads the app's `buf`, made again where a signal broke into it and where its pages were not there. */
+#define READING(call) ({ __typeof__(call) reading_r_; bool reading_t_ = false; do reading_r_ = (call); while (reading_r_ < 0 && (errno == EINTR || read_mended(buf, n, &reading_t_))); reading_r_; })
 
 void mg_mem_release(void *p, size_t size)
 {
@@ -4830,12 +4839,11 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
     ssize_t r;
-    BEFORE_SYSTEM_READ(buf, n);
 #if defined(__QNXNTO__)
     if (f->own) {
         place_take(f);
         if (f->own) {
-            do r = pwrite(f->fd, buf, n, (off_t)f->ram_at); while (r < 0 && errno == EINTR);
+            r = READING(pwrite(f->fd, buf, n, (off_t)f->ram_at));
             if (r > 0) f->ram_at += (u64)r;
             else if (r < 0) SET_ERR();
             pthread_mutex_unlock(&f->place_lock);
@@ -4845,7 +4853,7 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
         pthread_mutex_unlock(&f->place_lock);
     }
 #endif
-    do r = write(f->fd, buf, n); while (r < 0 && errno == EINTR);
+    r = READING(write(f->fd, buf, n));
     if (r < 0) SET_ERR();
     if (f->written) written(f);
     return r;
@@ -4885,9 +4893,7 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 
 i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
 {
-    ssize_t r;
-    BEFORE_SYSTEM_READ(buf, n);
-    do r = pwrite(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
+    const ssize_t r = READING(pwrite(f->fd, buf, n, (off_t)offset));
     if (r < 0) SET_ERR();
     if (f->written) written(f);
     return r;
@@ -6659,12 +6665,13 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     struct sockaddr_storage ss;
     socklen_t len = 0;
     ssize_t r;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
         return -1;
     }
-    r = sendto(k->fd, buf, n, native_flags(flags) | MSG_NOSIGNAL | MSG_DONTWAIT, to ? (const struct sockaddr *)&ss : NULL, len);
+    do r = sendto(k->fd, buf, n, native_flags(flags) | MSG_NOSIGNAL | MSG_DONTWAIT, to ? (const struct sockaddr *)&ss : NULL, len);
+    while (r < 0 && read_mended(buf, n, &tried));
     if (r < 0) {
         *err = net_err(errno == EWOULDBLOCK ? EAGAIN : errno);
         return -1;

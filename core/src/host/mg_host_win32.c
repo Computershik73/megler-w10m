@@ -1098,7 +1098,14 @@ int mg_mem_writable(const void *p)
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
-#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
+/* Whether a call that was to read [p, p + n) and could not, by the error `e`, is to be made again: once, its pages made there (mg_host.h). */
+static bool read_mended(const void *p, size_t n, DWORD e, bool *tried)
+{
+    if ((e != ERROR_NOACCESS && e != ERROR_INVALID_USER_BUFFER && e != (DWORD)WSAEFAULT) || *tried || !g_before_system_read || !n) return false;
+    *tried = true;
+    g_before_system_read(p, n);
+    return true;
+}
 void mg_mem_release(void *p, size_t size) { (void)size; VirtualFree(p, 0, MEM_RELEASE); }
 void mg_icache_flush(void *p, size_t size) { FlushInstructionCache(GetCurrentProcess(), p, size); }
 void *mg_mem_alloc(size_t size)
@@ -6304,14 +6311,16 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
     DWORD put = 0;
-    BEFORE_SYSTEM_READ(buf, n);
-    if (f->append) {
-        LARGE_INTEGER zero;
-        zero.QuadPart = 0;
-        SetFilePointerEx(f->h, zero, NULL, FILE_END);
+    bool tried = false;
+    for (;;) {
+        if (f->append) {
+            LARGE_INTEGER zero;
+            zero.QuadPart = 0;
+            SetFilePointerEx(f->h, zero, NULL, FILE_END);
+        }
+        if (WriteFile(f->h, buf, (DWORD)n, &put, NULL)) return (i64)put;
+        if (!read_mended(buf, n, GetLastError(), &tried)) { SET_ERR(); return -1; }
     }
-    if (!WriteFile(f->h, buf, (DWORD)n, &put, NULL)) { SET_ERR(); return -1; }
-    return (i64)put;
 }
 
 static bool tell(mg_file *f, LARGE_INTEGER *pos)
@@ -6363,10 +6372,13 @@ i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
     DWORD put = 0;
     BOOL ok;
     DWORD e;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (!tell(f, &saved)) { SET_ERR(); return -1; }
-    ok = WriteFile(f->h, buf, (DWORD)n, &put, &ov);
-    e = GetLastError();
+    do {
+        ov = at_offset(offset);
+        ok = WriteFile(f->h, buf, (DWORD)n, &put, &ov);
+        e = GetLastError();
+    } while (!ok && read_mended(buf, n, e, &tried));
     SetFilePointerEx(f->h, saved, NULL, FILE_BEGIN);
     if (!ok) {
         if (err) *err = err_of(e);
@@ -8219,7 +8231,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     SOCKADDR_STORAGE ss;
     int len = 0, f = native_flags(flags);
     u32 done = 0;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (k->ping) return ping_send(k, buf, n, to, err);
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
@@ -8230,6 +8242,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
         r = to ? sendto(k->s, (const char *)buf + done, chunk, f, (const struct sockaddr *)&ss, len) : send(k->s, (const char *)buf + done, chunk, f);
         if (r == SOCKET_ERROR) {
             int e = WSAGetLastError();
+            if (read_mended((const char *)buf + done, (size_t)chunk, (DWORD)e, &tried)) continue;
             if (done) return (i32)done;
             *err = net_err(e);
             return -1;

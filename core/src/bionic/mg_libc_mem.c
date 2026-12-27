@@ -1983,6 +1983,19 @@ static MG_HOSTCB void before_system_write(void *p, size_t size)
     if (!held) mg_lock_release(&g_region_lock);
 }
 
+/*
+ * And memory the system was to read from, and could not (mg_mem_set_before_system_read): an array of Java's that nobody has
+ * touched since it was made, written to a file -- `out.write(new byte[8192])`, a file's length made of zeroes. The app's
+ * own reading would have found zeroes there; write and send said EIO.
+ */
+static MG_HOSTCB void before_system_read(const void *p, size_t size) { before_system_write((void *)p, size); }
+
+static void system_reads_and_writes(void)
+{
+    mg_mem_set_before_system_write(before_system_write);
+    mg_mem_set_before_system_read(before_system_read);
+}
+
 static volatile i32 g_file_copies;   /* regions holding a file: while there are none, a write to a file looks for none */
 
 /* Bytes copied into a region's pages, which the app may hold read-only: made writable for the copy, then given back the
@@ -4463,7 +4476,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             g_zero_lazy_bytes += size;
         }
         mg_lock_release(&g_region_lock);
-        if (zero_lazy) mg_mem_set_before_system_write(before_system_write);
+        if (zero_lazy) system_reads_and_writes();
     }
     if (lazy_path) {
         mg_stat st;
@@ -6274,7 +6287,7 @@ static int g_madvise(void *addr, size_t len, int advice)
         go_kept = g_kept;
     }
     mg_lock_release(&g_region_lock);
-    if (given) mg_mem_set_before_system_write(before_system_write);
+    if (given) system_reads_and_writes();
     if (failed) {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) <= 4)
