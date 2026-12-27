@@ -438,6 +438,10 @@ typedef struct megler_window_host {
  *           waits with it, what its player or engine has taken and not played yet, and the device's own. -1: not known now.
  *           An app that shows a film keeps its pictures to the sound by it (AudioTrack.getTimestamp, getLatency). Called on
  *           the mixer's thread, after a write. May be left NULL: what is mixed is then said to be heard at once.
+ *   rest    the app has played nothing for three seconds -- a video paused, a song over --, and nothing is written until it
+ *           plays again, when write is called as ever: the output can be let go of meanwhile, as Android's goes into standby.
+ *           What write was given last is silence and need not be heard. Called on the mixer's thread. May be left NULL: silence
+ *           is written then, for as long as the app runs.
  */
 enum { MEGLER_AUDIO_ROUTE_DEFAULT = 0, MEGLER_AUDIO_ROUTE_EARPIECE = 1, MEGLER_AUDIO_ROUTE_SPEAKER = 2 };
 typedef struct megler_audio_host {
@@ -447,6 +451,7 @@ typedef struct megler_audio_host {
     void (MEGLER_CB *route)(void *user, int route);
     bool (MEGLER_CB *volume)(void *user, float level, int mute);
     int (MEGLER_CB *delay)(void *user);
+    void (MEGLER_CB *rest)(void *user);
 } megler_audio_host;
 
 /*

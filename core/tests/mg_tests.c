@@ -14065,6 +14065,88 @@ static void test_audio_delay(void)
 }
 
 /*
+ * An app that plays nothing: after a while the mixer writes no more, having said so once (megler_audio_host.rest), and the silence is counted on
+ * meanwhile (mg_audio_heard_within). Voices made, fed and let go of without being played do not have it write; one that was paused is written at once
+ * as it plays again, from where it was.
+ */
+static volatile i32 g_or_writes, g_or_loud, g_or_rests;
+static MEGLER_CB bool or_open(void *user, int rate) { return g_or_writes >= 0 && !user && rate == MG_AUDIO_RATE; }
+static MEGLER_CB void or_write(void *user, const i16 *samples, int frames)
+{
+    int i;
+    mg_atomic_add(&g_or_writes, 1);
+    for (i = 0; i < frames * 2; i++)
+        if (samples[i] > 1000 || samples[i] < -1000) {
+            mg_atomic_add(&g_or_loud, 1);
+            break;
+        }
+    od_write(user, samples, frames);
+}
+static MEGLER_CB void or_rest(void *user) { mg_atomic_add(&g_or_rests, user ? 1000 : 1); }
+static bool or_comes(const volatile i32 *what, i32 to)
+{
+    int waited;
+    for (waited = 0; waited < 2000 && *what < to; waited++) mg_sleep_ns(5000000ull);
+    return *what >= to;
+}
+
+static void test_audio_rest(void)
+{
+    megler_run_config *run = (megler_run_config *)(uintptr_t)mg_run_config();
+    const megler_audio_host was = run->audio;
+    const u32 frames = MG_AUDIO_RATE, bytes = frames * 2 * 2;
+    i16 *pcm = (i16 *)mg_alloc(bytes);
+    mg_voice *v, *other;
+    u64 at, asked;
+    i32 writes, loud;
+    u32 i;
+    say("an app that plays nothing: the output rests, and what plays again is written at once");
+    for (i = 0; i < frames * 2; i++) pcm[i] = (i16)((i & 32) ? 8000 : -8000);
+    memset(&run->audio, 0, sizeof(run->audio));
+    run->audio.open = or_open;
+    run->audio.write = or_write;
+    run->audio.rest = or_rest;
+    mg_audio_rest_after(300);
+    v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+    CHECK(v && mg_voice_enqueue(v, pcm, bytes));
+    if (v) {
+        mg_voice_set_playing(v, true);
+        CHECK(or_comes(&g_or_loud, 10));
+        CHECK_INT(g_or_rests, 0);
+        mg_voice_set_playing(v, false);
+        CHECK(or_comes(&g_or_rests, 1));
+        writes = g_or_writes;
+        at = mg_voice_position(v);
+        CHECK(at > 0 && at < frames);
+        other = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+        CHECK(other && mg_voice_enqueue(other, pcm, bytes));
+        mg_sleep_ns(700000000ull);
+        if (other) mg_voice_destroy(other);
+        mg_sleep_ns(50000000ull);
+        CHECK_INT(g_or_writes, writes);
+        CHECK_INT(g_or_rests, 1);
+        CHECK(!mg_audio_heard_within(300) && mg_audio_heard_within(60000));
+        CHECK(mg_voice_position(v) == at);
+        loud = g_or_loud;
+        asked = mg_time_monotonic_ns();
+        mg_voice_set_playing(v, true);
+        CHECK(or_comes(&g_or_loud, loud + 1));
+        say("  written again %.1f ms after it was asked to play", (double)(mg_time_monotonic_ns() - asked) / 1e6);
+        CHECK(or_comes(&g_or_rests, 2));
+        CHECK(mg_voice_position(v) == frames);
+        /* (All of it, once: as many chunks with something in them as it has, but for the one it was paused in.) */
+        say("  %d chunks of sound written of %d", g_or_loud, (int)(frames / MG_AUDIO_CHUNK));
+        CHECK(g_or_loud >= (i32)(frames / MG_AUDIO_CHUNK) && g_or_loud <= (i32)(frames / MG_AUDIO_CHUNK) + 2);
+        mg_voice_destroy(v);
+    }
+    mg_audio_rest_after(3000);
+    run->audio = was;
+    /* (The next voice made has the output there was.) */
+    if ((v = mg_voice_create(MG_AUDIO_RATE, 2, 16, false)) != NULL) mg_voice_destroy(v);
+    free(pcm);
+}
+
+/*
  * Sound through the core's AAC encoder and back through libxaac: the tones that went in, a second of them, MG_AACENC_DELAY frames later, what is
  * not theirs far below them; its bytes about what was asked for; and two encoders at once, turn by turn, each with its own sound.
  */
@@ -22634,6 +22716,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("audio_speed", test_audio_speed());
     GROUP("audio_delay", test_audio_delay());
+    GROUP("audio_rest", test_audio_rest());
     GROUP("apart", test_apart(scratch));
     GROUP("aac_encoder", test_aac_encoder());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
