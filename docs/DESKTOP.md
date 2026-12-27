@@ -825,12 +825,12 @@ turned").
   (the render cap, 1280 by default), however large the window grows: the
   swap chain scales it up to the window. Its window is made again at the new
   size (docs/ARCHITECTURE.md, "Graphics").
-- **An app that asks for an orientation.** Its window is turned when it is
-  not of that shape -- as wide as it was tall and as tall as it was wide
-  (`ApplicationView::TryResizeView`), as Chrome OS opens and turns an Android
-  app's window -- once for each wish the app has, never a window in full
-  screen. A window that is not turned, or that the user makes the other shape
-  again, gives the app a surface of its shape in its middle -- the window's
+- **An app that asks for an orientation.** Its window is resized when it is
+  not of that shape (`ApplicationView::TryResizeView`), as Chrome OS does: to
+  the size it last had of that shape, else 1280 x 720 (less on a small screen)
+  for landscape and 500 x 760 for portrait; once for each wish the app has,
+  never a window in full screen. A window that is not resized, or that the user
+  makes the other shape again, gives the app a surface of its shape in its middle -- the window's
   proportions turned the other way, as tall as the window for an app that
   asks for portrait, as wide for one that asks for landscape -- letterboxed in
   black, as Android shows such an app on a large screen. A game, which asks

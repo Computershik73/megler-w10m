@@ -620,23 +620,37 @@ private:
         turnWindow();
     }
 
-    /// A window that does not turn by itself (a PC's) and is not of the shape the app asks for is turned: as wide as it was
-    /// tall and as tall as it was wide (ApplicationView::TryResizeView), as Chrome OS opens and turns an Android app's window
-    /// to the orientation it asks for. Once for each wish, and never a window in full-screen mode or an Xbox's, which has
-    /// the television; where Windows will not, the app's surface is a strip of its shape in the window (areaFor).
+    /// A landscape window's size where none was kept: 1280 x 720 DIPs, less on a screen that cannot hold it.
+    static winrt::Windows::Foundation::Size largeLandscape() {
+        const auto screen = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView();
+        const double scale = screen.RawPixelsPerViewPixel();
+        const double fit = std::min({1.0, 0.9 * screen.ScreenWidthInRawPixels() / scale / 1280, 0.85 * screen.ScreenHeightInRawPixels() / scale / 720});
+        return {float(1280 * fit), float(720 * fit)};
+    }
+
+    /// A window that does not turn by itself (a PC's) and is not of the shape the app asks for is resized to it
+    /// (ApplicationView::TryResizeView), as Chrome OS does: to the size it last had of that shape, else a large one lying
+    /// down and a phone's upright. Once for each wish, and never a window in full-screen mode or an
+    /// Xbox's; where Windows will not, the app's surface is a strip in it (areaFor).
     void turnWindow() {
         if (platform::isMobile() || platform::isXbox() || !host_ || turnedFor_ == wish_) return;
         const double width = host_.ActualWidth(), height = host_.ActualHeight();
         if (width <= 0 || height <= 0) return; // (not laid out yet: asked again at the next poll)
         turnedFor_ = wish_;
         if (shapeFits(width, height)) return;
+        const bool wide = landscapeOnly(orientations());
         try {
             auto view = winrt::Windows::UI::ViewManagement::ApplicationView::GetForCurrentView();
             if (view.IsFullScreenMode()) return;
             const auto bounds = view.VisibleBounds();
-            const bool turned = view.TryResizeView(winrt::Windows::Foundation::Size(bounds.Height, bounds.Width));
-            shellLog::write(format("player: the window, %.0fx%.0f DIPs, is turned for the app's wish (%d): %s", double(bounds.Width), double(bounds.Height), wish_,
-                                   turned ? "done" : "Windows would not; the app's surface is a strip of its shape in it"));
+            auto kept = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values();
+            kept.Insert(bounds.Width > bounds.Height ? L"windowWide" : L"windowTall",
+                        winrt::box_value(winrt::Windows::Foundation::Size(bounds.Width, bounds.Height)));
+            const auto size = winrt::unbox_value_or<winrt::Windows::Foundation::Size>(
+                kept.TryLookup(wide ? L"windowWide" : L"windowTall"), wide ? largeLandscape() : winrt::Windows::Foundation::Size(500, 760));
+            const bool turned = view.TryResizeView(size);
+            shellLog::write(format("player: the window, %.0fx%.0f DIPs, is made %.0fx%.0f for the app's wish (%d): %s", double(bounds.Width), double(bounds.Height),
+                                   double(size.Width), double(size.Height), wish_, turned ? "done" : "Windows would not; the app's surface is a strip of its shape in it"));
         } catch (const hresult_error& e) {
             shellLog::write("player: the window could not be turned: " + narrow(e.message()));
         }
