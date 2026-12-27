@@ -242,7 +242,7 @@ static CGImageRef shown_picture(CGImageRef pic)
 /* Twice a second on the main thread, for a Java app: its shots are of the newest picture, whether or not one came since. */
 static void shoot_picture(void)
 {
-    static const int at[] = { 3, 6, 10, 15, 20, 30, 45, 60, 90, 120 };
+    static const int at[] = { 3, 6, 10, 15, 20, 30, 45, 60, 90, 120, 150, 180, 240, 300 };
     double t;
     CGImageRef img;
     NSString *asked;
