@@ -7418,6 +7418,120 @@ static void test_mmap_write_back_unlocked(const char *scratch)
 }
 
 /*
+ * What a write-back leaves in the files is one moment's (bionic/mg_libc_mem.c, items_still): the pages of a mapping, and of two files' that
+ * belong together, as the app had them all at once, while it writes on. A thread puts the next number into the first word of each page in
+ * turn, of a file of 48 pages and then of a small one, and rests for a while: so at any moment each page's number is that of the page before
+ * it or one less, and the last is one less than the first at the most. The files were read after each write-back, and had pages of numbers
+ * further apart, a later page's above an earlier one's: a header of one moment and blocks of another (issue #160).
+ */
+enum { MO_PAGES = 48, MO_SMALL = 2 };
+static u8 *volatile g_mo_big, *volatile g_mo_small;
+static volatile i32 g_mo_stop;
+static volatile u32 g_mo_rounds;
+
+static MG_HOSTCB void mo_writer(void *arg)
+{
+    u32 v;
+    (void)arg;
+    for (v = 1; !g_mo_stop; v++) {
+        const u64 rest = mg_time_monotonic_ns() + 400000ull + (v % 7) * 90000ull;
+        int i;
+        for (i = 0; i < MO_PAGES; i++) mg_atomic_xchg((volatile i32 *)(void *)(g_mo_big + i * 4096), (i32)v);
+        for (i = 0; i < MO_SMALL; i++) mg_atomic_xchg((volatile i32 *)(void *)(g_mo_small + i * 4096), (i32)v);
+        g_mo_rounds = v;
+        while (mg_time_monotonic_ns() < rest) { }
+    }
+}
+
+/* The first words of the pages of the file at `path` into `v`. */
+static bool mo_read(const char *path, u32 *v, int pages)
+{
+    int err = 0, i;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    bool right = f != NULL;
+    for (i = 0; i < pages && right; i++) right = mg_file_pread(f, &v[i], 4, (u64)i * 4096, &err) == 4;
+    if (f) mg_file_close(f);
+    return right;
+}
+
+static void test_mmap_write_back_moment(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef int (*close_fn)(int);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*ftruncate_fn)(int, goff);
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    static const char *const k_name[2] = { "/write-back-moment/big.bin", "/write-back-moment/small.bin" };
+    char *host[2];
+    u8 *w[2] = { NULL, NULL };
+    const u32 unsteady = mg_mem_write_back_unsteady();
+    u32 v[MO_PAGES + MO_SMALL], first = 0, furthest = 0, moved = 0;
+    int i, k, torn = 0, read = 0;
+    mg_thread *t;
+    enum { PASSES = 150 };
+    say("mmap: what a write-back leaves in the files is one moment's, whatever is written meanwhile");
+    g_wb_mmap = (wb_mmap_fn)mg_bionic_find("mmap");
+    g_wb_munmap = (wb_munmap_fn)mg_bionic_find("munmap");
+    CHECK(open_ && close_ && unlink_ && ftruncate_ && g_wb_mmap && g_wb_munmap);
+    if (!open_ || !close_ || !unlink_ || !ftruncate_ || !g_wb_mmap || !g_wb_munmap) return;
+    mg_fs_mount("/write-back-moment", scratch);
+    host[0] = mg_sprintf("%s/big.bin", scratch);
+    host[1] = mg_sprintf("%s/small.bin", scratch);
+    for (k = 0; k < 2; k++) {
+        const size_t size = (size_t)(k ? MO_SMALL : MO_PAGES) * 4096;
+        const int fd = open_(k_name[k], 02 | 0100 | 01000, 0600);                    /* O_RDWR | O_CREAT | O_TRUNC */
+        CHECK(fd >= 0 && ftruncate_(fd, (goff)size) == 0);
+        w[k] = fd >= 0 ? (u8 *)g_wb_mmap(NULL, size, 3, 0x01, fd, 0) : NULL;         /* PROT_READ | PROT_WRITE, MAP_SHARED */
+        if (fd >= 0) close_(fd);
+        CHECK(w[k] && w[k] != (u8 *)(mg_addr)-1);
+        if (w[k] == (u8 *)(mg_addr)-1) w[k] = NULL;
+    }
+    if (w[0] && w[1]) {
+        g_mo_big = w[0];
+        g_mo_small = w[1];
+        g_mo_stop = 0;
+        g_mo_rounds = 0;
+        t = mg_thread_start(mo_writer, NULL, 256u * 1024u, "mo-writer");
+        CHECK(t != NULL);
+        for (i = 0; i < PASSES && t; i++) {
+            const u32 was = mg_mem_write_back_unsteady();
+            bool one = true;
+            /* (The 5-second pass, and the one of the app's end by turns.) */
+            if (i % 2) CHECK(mg_mem_write_back_all_until(mg_time_monotonic_ns() + 5000000000ull));
+            else mg_mem_write_back_all(4u << 20);
+            if (!mo_read(host[0], v, MO_PAGES) || !mo_read(host[1], v + MO_PAGES, MO_SMALL)) break;
+            read++;
+            if (v[0] != first) moved++;
+            first = v[0];
+            for (k = 1; k < MO_PAGES + MO_SMALL; k++) one = one && v[k] <= v[k - 1] && v[k] + 1 >= v[0];
+            for (k = 1; k < MO_PAGES + MO_SMALL; k++) {
+                const u32 far = v[k] > v[0] ? v[k] - v[0] : v[0] - v[k];
+                if (far > furthest) furthest = far;
+            }
+            /* (Written at every look there was, it was taken as found, and said so.) */
+            if (!one && mg_mem_write_back_unsteady() == was) torn++;
+        }
+        mg_atomic_xchg(&g_mo_stop, 1);
+        if (t) mg_thread_join(t);
+        say("  %d write-backs of %u rounds: %d of no one moment, the pages up to %u rounds apart; %u times written at every look", read, (unsigned)g_mo_rounds, torn,
+            (unsigned)furthest, (unsigned)(mg_mem_write_back_unsteady() - unsteady));
+        CHECK_INT(read, PASSES);
+        CHECK_INT(torn, 0);
+        CHECK(moved >= PASSES / 2);
+        CHECK(mg_mem_write_back_unsteady() - unsteady <= PASSES / 5);
+    }
+    for (k = 0; k < 2; k++) {
+        if (w[k]) CHECK(g_wb_munmap(w[k], (size_t)(k ? MO_SMALL : MO_PAGES) * 4096) == 0);
+        unlink_(k_name[k]);
+        free(host[k]);
+    }
+    CHECK(!mg_mem_file_copies());
+}
+
+/*
  * The mappings' lock is never held waiting for the descriptors' lock (bionic/mg_libc_io.c, io_lock_wanted). A thread that
  * holds the descriptors' lock and meets a page the app gave back with madvise -- a pipe's bytes copied into a buffer there --
  * is mended by the fault handler, which takes the mappings' lock. The write-back took its hold of its file under the
@@ -21910,6 +22024,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));
     GROUP("mmap_write_back_unlocked", test_mmap_write_back_unlocked(scratch));
+    GROUP("mmap_write_back_moment", test_mmap_write_back_moment(scratch));
     GROUP("mmap_lock_order", test_mmap_lock_order(scratch));
     GROUP("libc_gaps", test_libc_gaps(scratch));
     GROUP("libm_rounding", test_libm_rounding());

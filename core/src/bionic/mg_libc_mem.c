@@ -1470,6 +1470,8 @@ typedef struct region {
     size_t file_bytes;
     bool write_back;
     int file_prot;
+    /* How often bytes came into it by way of its file (copies_written): what was copied of it before one is not all it holds. */
+    u32 file_writes;
     /* A view of shared memory (mg_fd_shm_map): unmapped, not released, when its last page goes; its pages stay till then. */
     void *view;
     size_t view_size;
@@ -2113,7 +2115,9 @@ static void copies_written(const region *skip, const void *file, u64 at, const u
         if (r == skip || !mg_fd_held_same(r->file, file)) continue;
         lo = at > r->file_offset ? at : r->file_offset;
         hi = at + n < r->file_offset + r->file_bytes ? at + n : r->file_offset + r->file_bytes;
-        if (lo < hi) copy_into(r, r->base + (size_t)(lo - r->file_offset), buf + (size_t)(lo - at), (size_t)(hi - lo));
+        if (lo >= hi) continue;
+        r->file_writes++;
+        copy_into(r, r->base + (size_t)(lo - r->file_offset), buf + (size_t)(lo - at), (size_t)(hi - lo));
     }
 }
 
@@ -2204,15 +2208,26 @@ static void region_link(region *r)
     g_regions = r;
 }
 
+/* A writable shared file mapping as it was when the list was made: one write-back's worth of mg_mem_write_back_all. */
+typedef struct write_back_item {
+    region *r;
+    u32 serial;
+    size_t bytes;
+    /* Its bytes as they were at one moment (items_still), a byte for each page: whether it was there, and its file_writes by then; NULL: none made. */
+    u8 *still, *still_have;
+    u32 file_writes;
+} write_back_item;
+
 /*
  * What the app wrote into [from, from + size) of region `r` (its `serial`), back to the file, and into the file's other
  * mappings: the pages it still has, and of them those that differ from what the file holds -- most of a store's pages are as
  * they were the last time, and write_back_loop goes over them every few seconds. A chunk's pages are copied under the
  * mappings' lock, the file read and written past it; the file held apart for it (mg_fd_held_ref), as the mapping may be
  * unmapped meanwhile, and then the rest is left. With a `deadline` (mg_time_monotonic_ns; 0: none) the mappings' lock is
- * waited for no later than it: false when it gave up then. Under g_write_back_lock, the mappings' lock not held.
+ * waited for no later than it: false when it gave up then. With `still` (all of the mapping, from 0) the pages are those of its
+ * moment, unless bytes came into the mapping by way of the file since. Under g_write_back_lock, the mappings' lock not held.
  */
-static bool write_back_out(region *r, u32 serial, size_t from, size_t size, u64 deadline)
+static bool write_back_out(region *r, u32 serial, size_t from, size_t size, u64 deadline, const write_back_item *still)
 {
     void *file = NULL;
     u64 file_offset = 0;
@@ -2242,8 +2257,15 @@ static bool write_back_out(region *r, u32 serial, size_t from, size_t size, u64 
             mg_lock_release(&g_region_lock);
             break;
         }
+        if (still && (!still->still || still->bytes != r->file_bytes || still->file_writes != r->file_writes)) still = NULL;
         for (page = first; page * MG_PAGE < chunk_end; page++) {
             const size_t a = page * MG_PAGE < from ? from : page * MG_PAGE, b = (page + 1) * MG_PAGE < chunk_end ? (page + 1) * MG_PAGE : chunk_end;
+            if (still) {
+                if (b <= a || !still->still_have[page]) continue;
+                memcpy(g_page_copy + (a - at), still->still + a, b - a);
+                have |= 1u << (page - first);
+                continue;
+            }
             /* (Not a page the app unmapped, made no-access, or gave back: reading it would fault, and it holds nothing of the file's.) */
             if (b <= a || !live_has(r, page) || noaccess_has(r, page) || gone_has(r, page)) continue;
             memcpy(g_page_copy + (a - at), r->base + a, b - a);
@@ -2292,16 +2314,9 @@ static void write_back_range(void *addr, size_t len)
     mg_lock_release(&g_region_lock);
     if (!wanted) return;
     write_back_lock();
-    write_back_out(r, serial, from, len, 0);
+    write_back_out(r, serial, from, len, 0, NULL);
     write_back_unlock();
 }
-
-/* A writable shared file mapping as it was when the list was made: one write-back's worth of mg_mem_write_back_all. */
-typedef struct write_back_item {
-    region *r;
-    u32 serial;
-    size_t bytes;
-} write_back_item;
 
 /* The writable shared file mappings of up to `largest` bytes (0: all), `cap` at most, into `items`. Under the lock: one walk. */
 static u32 write_back_list(write_back_item *items, u32 cap, size_t largest)
@@ -2313,13 +2328,106 @@ static u32 write_back_list(write_back_item *items, u32 cap, size_t largest)
         items[n].r = r;
         items[n].serial = r->serial;
         items[n].bytes = r->file_bytes;
+        items[n].still = items[n].still_have = NULL;
         n++;
     }
     return n;
 }
 
 /*
- * Every writable shared file mapping written back, one at a time. The kernel's page cache holds what an app writes into such
+ * One moment's bytes. An app killed on Android leaves in its files what it had written into their mappings, all of it, as it had it at
+ * its last instruction: a mapping is the kernel's page cache. Here a write-back is a copy, and it was one of a few pages at a time, the
+ * file read and written in between, while the app's threads wrote on: a store's first page of one moment and its last of another, which the
+ * app never had. Bilibili's logger (libblog.so) maps a header, which says what blocks are full, and the blocks, and writes them every five
+ * seconds, as the write-back does. The file had a header with full blocks and those blocks empty as the app ended, and at every start from
+ * then on the library found "full" blocks of no bytes, freed each twice, and Windows ended the process for its heap (issue #160: four of
+ * four starts). MMKV keeps a store and its checksum in two files, mapped so each, and drops the store where they do not agree.
+ *
+ * So the pages are copied first, of all the mappings that go into STILL_MOST bytes together, and then looked at again until a look finds
+ * nothing changed: what the copies hold is what the mappings held between the last copy and that look. (Nothing stops the app's threads for
+ * it, and the mappings' lock is held for the while: two copies' time where nobody writes.) A mapping that is written at each of
+ * STILL_LOOKS looks is taken as it is found, as they all were, and so is one larger than STILL_MOST, a chunk at a time.
+ */
+#define STILL_MOST ((size_t)2 << 20)
+#define STILL_LOOKS 8
+static volatile i32 g_unsteady;
+u32 mg_mem_write_back_unsteady(void) { return (u32)g_unsteady; }
+
+/* The pages of the items' mappings into their `still`: whether they are of one moment. `again`: they have been copied before. Under the lock. */
+static bool items_still(write_back_item *items, u32 n, bool again)
+{
+    static volatile i32 fence;
+    u32 look, i;
+    for (look = 0; look < STILL_LOOKS; look++) {
+        bool changed = false;
+        for (i = 0; i < n; i++) {
+            write_back_item *it = &items[i];
+            const region *r = it->r;
+            size_t page, a;
+            if (!it->still) continue;
+            for (page = 0; (a = page * MG_PAGE) < it->bytes; page++) {
+                const size_t size = it->bytes - a < MG_PAGE ? it->bytes - a : MG_PAGE;
+                if (!look && !again) it->still_have[page] = live_has(r, page) && !noaccess_has(r, page) && !gone_has(r, page);
+                if (!it->still_have[page] || ((look || again) && !memcmp(it->still + a, r->base + a, size))) continue;
+                memcpy(it->still + a, r->base + a, size);
+                changed = true;
+            }
+        }
+        if (!changed) return true;
+        /* (What this look copied is read before anything the next one looks at.) */
+        mg_atomic_add(&fence, 0);
+    }
+    return false;
+}
+
+/*
+ * The first of `n` items written back, as many as their moment's bytes go into STILL_MOST, one at least; how many. `*done` false when the
+ * mappings' lock was not to be had by `deadline` (0: waited for). Under g_write_back_lock, the mappings' lock not held.
+ */
+static u32 write_back_batch(write_back_item *items, u32 n, u64 deadline, bool *done)
+{
+    size_t whole = 0, at = 0;
+    u32 took = 0, i;
+    u8 *copy = NULL;
+    while (took < n) {
+        const size_t size = MG_ALIGN_UP(items[took].bytes, MG_PAGE) + MG_ALIGN_UP(items[took].bytes / MG_PAGE + 1, 64);
+        if (whole + size > STILL_MOST) break;
+        whole += size;
+        took++;
+    }
+    /* (Not malloc's: the app may be ending for its heap, and its addresses may have run out.) */
+    if (took && (copy = (u8 *)mg_mem_alloc(whole)) != NULL) {
+        /* (Its pages are the system's work, and that not under the lock.) */
+        for (i = 0; i < whole; i += MG_PAGE) *(volatile u8 *)(copy + i) = 0;
+        if (!(!deadline ? (mg_lock_acquire(&g_region_lock), true) : write_back_regions_by(deadline))) {
+            mg_mem_release(copy, whole);
+            *done = false;
+            return took;
+        }
+        for (i = 0; i < took; i++) {
+            const size_t pages = MG_ALIGN_UP(items[i].bytes, MG_PAGE);
+            const region *r = region_still(items[i].r, items[i].serial);
+            if (r && r->file && r->write_back && r->file_bytes == items[i].bytes) {
+                items[i].still = copy + at;
+                items[i].still_have = copy + at + pages;
+                items[i].file_writes = r->file_writes;
+            }
+            at += pages + MG_ALIGN_UP(items[i].bytes / MG_PAGE + 1, 64);
+        }
+        if (!items_still(items, took, false))
+            for (i = 0; i < took; i++)
+                if (!items_still(&items[i], 1, true)) mg_atomic_add(&g_unsteady, 1);
+        mg_lock_release(&g_region_lock);
+    }
+    if (!took) took = 1;
+    for (i = 0; i < took && *done; i++)
+        if (!write_back_out(items[i].r, items[i].serial, 0, items[i].bytes, deadline, &items[i])) *done = false;
+    if (copy) mg_mem_release(copy, whole);
+    return took;
+}
+
+/*
+ * Every writable shared file mapping written back, a few at a time. The kernel's page cache holds what an app writes into such
  * a mapping, and the file has it even when the app is killed; here it was in the mapping alone until msync, munmap or the
  * app's end. A phone's app is suspended and then ended without notice, and TikTok Lite's key-value store (KEVA), which maps
  * its files so and does not msync, found them half written at the next start: 368 "fail to mark" a start on a Lumia 650
@@ -2336,9 +2444,10 @@ void mg_mem_write_back_all(size_t largest)
     mg_lock_acquire(&g_region_lock);
     n = write_back_list(items, cap, largest);
     mg_lock_release(&g_region_lock);
-    for (i = 0; i < n; i++) {
+    for (i = 0; i < n;) {
+        bool done = true;
         write_back_lock();
-        write_back_out(items[i].r, items[i].serial, 0, items[i].bytes, 0);
+        i += write_back_batch(items + i, n - i, 0, &done);
         write_back_unlock();
     }
     free(items);
@@ -2389,7 +2498,7 @@ static bool write_back_all_by(u64 deadline, const char *as)
     }
     n = write_back_list(items, cap, 0);
     mg_lock_release(&g_region_lock);
-    for (i = 0; i < n && done; i++) done = write_back_out(items[i].r, items[i].serial, 0, items[i].bytes, deadline);
+    for (i = 0; i < n && done;) i += write_back_batch(items + i, n - i, deadline, &done);
     write_back_unlock();
     free(items);
     if (!done) write_back_gave_up(as, false);
