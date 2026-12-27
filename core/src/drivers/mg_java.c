@@ -3607,6 +3607,13 @@ static void meter_census(const addr_reading *addr_cached)
                  (unsigned)(mg_g_malloc_bytes() >> 20), (unsigned)(cached >> 10), (unsigned)caches, (unsigned)(anon >> 20), (unsigned)(files >> 20), oat,
                  (unsigned)(given >> 20), (unsigned)(again >> 20), (unsigned)(bitmap_bytes >> 20), (unsigned)bitmaps, (unsigned)(big_bytes >> 20),
                  (unsigned)bigs);
+        {
+            u64 paged, paged_in;
+            const size_t used = strlen(mem);
+            mg_mem_paged_stats(&paged, &paged_in);
+            if (paged && used < sizeof(mem))
+                snprintf(mem + used, sizeof(mem) - used, "; behind a file of its own %u MB, %u of them in memory", (unsigned)(paged >> 20), (unsigned)(paged_in >> 20));
+        }
         /*
          * And the addresses: a 32-bit process has 2 GB of them, and what the next allocation needs is a stretch of them free,
          * whoever makes it. Yandex Maps ran out of them with 1.2 GB of its 2 GB of memory used, and the shell's own drawing

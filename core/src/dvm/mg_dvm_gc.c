@@ -281,7 +281,7 @@ static volatile i32 g_stop_moved;      /* goes on with each thread stopped and e
  */
 static volatile bool g_pressed;
 #define PRESSED_BELOW (160ull << 20) /* the machine's free memory under which the collector is pressed */
-#define KEEP_FREE (96ull << 20)      /* what a budget leaves the machine at least */
+#define KEEP_FREE (96ull << 20)      /* what a budget leaves the machine at least (keep_free) */
 /*
  * A collection alongside the app is behind: an allocating thread has made half a budget more than the one that asked for
  * it, or waits for it (mg_dvm_gc). Its markers then keep their usual priority until it ends, and the next one starts so
@@ -1843,19 +1843,26 @@ static void addresses_measured(void)
 /* Short of addresses: collections due to allocation stop the app while they mark, which leaves nothing made meanwhile to keep. */
 static bool addresses_short(void) { return g_addresses_free && g_addresses_free < ADDR_SHORT / g_addresses_part; }
 
+/* What a budget leaves the machine: an eighth of one of less than 768 MB, the iPad 2's 512, of which an app in front has half. */
+static u64 keep_free(void)
+{
+    const u64 physical = mg_mem_physical();
+    return physical && physical / 8 < KEEP_FREE ? physical / 8 : KEEP_FREE;
+}
+
 /*
  * What may be made before the next collection, `live` having lived through this one as it traced it: half of it, at least
- * the least; and no more than half of what the machine has free beyond KEEP_FREE (g_pressed) -- where the host does not say,
+ * the least; and no more than half of what the machine has free beyond keep_free (g_pressed) -- where the host does not say,
  * a third of what is left of the app's limit; and, the process's free addresses known, no more than a quarter of them beyond
  * ADDR_KEEP: the heap holds what lives, a budget made before a collection and up to a budget more made while it marks
  * (mg_dvm_gc), and empty arenas for the next (mg_dvm_heap_trim).
  */
 static u64 budget_after(u64 live)
 {
-    const u64 available = mg_mem_available();
+    const u64 available = mg_mem_available(), kept = keep_free();
     u64 budget = live / 2 > g_min_budget ? live / 2 : g_min_budget, room = ~(u64)0;
     if (available) {
-        room = available > KEEP_FREE ? (available - KEEP_FREE) / 2 : 0;
+        room = available > kept ? (available - kept) / 2 : 0;
     } else {
         const u64 limit = mg_mem_limit(), used = mg_mem_usage();
         if (limit) room = used < limit ? (limit - used) / 3 : 0;

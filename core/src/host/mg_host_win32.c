@@ -1116,6 +1116,14 @@ void *mg_mem_alloc(size_t size)
     places_await();
     return valloc(NULL, size, MEM_RESERVE | MEM_COMMIT, PAGE_READWRITE);
 }
+
+void *mg_mem_alloc_paged(size_t size, const char *dir)
+{
+    (void)size;
+    (void)dir;
+    return NULL;
+}
+void mg_mem_paged_stats(u64 *bytes, u64 *in_memory) { *bytes = *in_memory = 0; }
 void *mg_mem_alloc_watched(size_t size)
 {
     places_await();

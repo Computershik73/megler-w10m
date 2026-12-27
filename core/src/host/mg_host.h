@@ -165,6 +165,17 @@ MG_HOSTAPI void *mg_mem_alloc_watched(size_t size);
  * not walked): the caller makes it as before. Released with mg_mem_release.
  */
 MG_HOSTAPI void *mg_mem_alloc_fit(size_t size, bool watched);
+/*
+ * mg_mem_alloc's memory, zero to begin with, behind a file of the process's own in the folder `dir`, whose name is gone as
+ * soon as it is made (so its room on the disk is given back however the process ends): the system writes such pages out
+ * where memory runs short, and reads them back when they are next used. For what is made once, lasts, and is seldom looked
+ * at: iOS has no swap, so anonymous memory stays in memory for good there (host/mg_host_darwin.c). NULL on a host whose
+ * system does that for any memory, or that was not tried on (Windows, POSIX), and where the file could not be made or grown:
+ * the caller makes it as before. Released with mg_mem_release (its part of the file stays).
+ */
+MG_HOSTAPI void *mg_mem_alloc_paged(size_t size, const char *dir);
+/* How much of it there is, in bytes, and how much of that is in memory now. */
+MG_HOSTAPI void mg_mem_paged_stats(u64 *bytes, u64 *in_memory);
 /* For the tests: the free stretches looked at only within [lo, hi), on any host (NULL, NULL: the whole space, a 32-bit host's alone), and those known forgotten. */
 MG_HOSTAPI void mg_mem_fit_window(void *lo, void *hi);
 /* Why the host's last call on this thread failed, as the host numbers it (GetLastError, errno): for the log. */

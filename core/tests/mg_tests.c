@@ -10725,6 +10725,45 @@ static void test_bitmap_region(void)
 }
 
 /*
+ * Memory behind a file of the process's own (mg_mem_alloc_paged, host/mg_host_darwin.c): zero to begin with, each piece its
+ * own bytes, counted, and no name left in the folder. None where the host has none (Windows, POSIX), nor without a folder.
+ */
+static void test_alloc_paged(const char *dir)
+{
+    const size_t mb = (size_t)1 << 20;
+    u64 bytes, in_memory, before;
+    u8 *p[3];
+    int i, right = 0;
+    say("addresses: memory the system may write to a file and take back");
+    mg_mem_paged_stats(&before, &in_memory);
+    CHECK(mg_mem_alloc_paged(mb, "") == NULL);
+    CHECK(mg_mem_alloc_paged(mb, NULL) == NULL);
+    CHECK(mg_mem_alloc_paged(100, dir) == NULL);
+    p[0] = (u8 *)mg_mem_alloc_paged(mb, dir);
+    if (!p[0]) {
+        say("  (the host has none)");
+        mg_mem_paged_stats(&bytes, &in_memory);
+        CHECK(bytes == 0 && in_memory == 0);
+        return;
+    }
+    p[1] = (u8 *)mg_mem_alloc_paged(20 * mb, dir);
+    p[2] = (u8 *)mg_mem_alloc_paged(mb, dir);
+    CHECK(p[1] && p[2]);
+    if (!p[1] || !p[2]) return;
+    for (i = 0; i < 3; i++) right += p[i][0] == 0 && p[i][mb - 1] == 0;
+    CHECK(p[1][20 * mb - 1] == 0);
+    for (i = 0; i < 3; i++) memset(p[i], 0x21 + i, mb);
+    for (i = 0; i < 3; i++) right += p[i][0] == 0x21 + i && p[i][mb - 1] == 0x21 + i;
+    CHECK_INT(right, 6);
+    mg_mem_paged_stats(&bytes, &in_memory);
+    CHECK(bytes == before + 22 * mb);
+    CHECK(in_memory >= 3 * mb && in_memory <= bytes);
+    for (i = 0; i < 3; i++) mg_mem_release(p[i], i == 1 ? 20 * mb : mb);
+    mg_mem_paged_stats(&bytes, &in_memory);
+    CHECK(bytes == before);
+}
+
+/*
  * The smallest free stretch first (mg_mem_alloc_fit, host/mg_host_win32.c), in a window of addresses of the test's own:
  * free stretches of 1 MB and 64 KB, 3 MB, 8 MB and 16 MB between reserved megabytes. Allocations of 1 MB go into the
  * stretch of 1 MB first, then into the 3 MB one from its bottom up, then into the 8 MB one, and never into the largest:
@@ -22786,6 +22825,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stack_region", g_failed += mg_stack_tests_run(g_sink, g_sink_user, &g_checks));
     GROUP("heap", g_failed += mg_heap_tests_run(g_sink, g_sink_user, &g_checks));
     GROUP("alloc_fit", test_alloc_fit());
+    GROUP("alloc_paged", test_alloc_paged(scratch));
     GROUP("input", test_input());
     GROUP("looper_wake", test_looper_wake());
     GROUP("choreographer", test_choreographer());

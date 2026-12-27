@@ -263,3 +263,27 @@ Seen on the iPad 2 (iOS 6.1.3, 512 MB), packages 0.1.0.0-111 to 120, the owner s
 - On the core of join4-1227 (2348530a4): the ARM suite passes whole (22,700 and 22,220 checks); on the iPad the runtime and
   its collector (6,997), the write watch, the locks and the packed malloc pass. The whole of the core's tests was not run
   there on this core.
+
+## 2026-12-28: scrolling and memory, packages 121 to 127
+
+Seen on the iPad 2 (iOS 6.1.3, 512 MB): Google Play's front page scrolled by the same eight strokes from 150 s after the
+start, each package's first start.
+
+| Package | Frames a second | Main thread, ms a frame | Drawing + showing, ms | Memory to be had (kern.memorystatus_level) |
+|---|---|---|---|---|
+| 120 | 3.4 | 154 | 60.6 + 28.8 | not read |
+| 125 | 6.5 | 72 | 12.0 + 1.0 | 19% |
+| 127 | 7.5 | 51 | 16.8 + 1.6 | 34 to 29% |
+
+- The window of a Java app is drawn on the graphics processor (MGCanvasGL.m); the flag gfx-soft has CoreGraphics draw it, as
+  before. Strokes, and little else, are still CoreGraphics', kept as textures.
+- With package 122 iOS ended Google Play while Reddit was being downloaded: 331 MB in the process, 35 MB left in the
+  machine, 20 MB of addresses. No crash report is written then; the log ends in the middle of a line.
+- iOS has no swap. The runtime's tables lie behind a file of the process's own (mg_mem_alloc_paged; the flag
+  tables-in-memory: not), and the framework's DEX files and the JIT's caches are read from theirs. The kernel counts such
+  pages with those it can give, and wrote them out under pressure in a program made for that.
+- Still in memory alone in Google Play after two and a half minutes: the Java heap 101 MB, malloc 89 (78 in the default
+  zone's blocks), threads' stacks 42 of addresses, the graphics processor's buffers 26.
+- A download and its installation (Reddit, 41.6 MB to fetch, 115 MB) came to Megler's library with package 127. Whether the app
+  itself runs was not looked at.
+- Not tried: a longer use, other apps than Google Play on the graphics processor, the whole of the core's tests on the iPad.

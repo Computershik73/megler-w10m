@@ -1637,6 +1637,30 @@ static void test_shaders(void)
     call("shLinear", 7, F(0), F(0), F(8), F(0), L(NULL), L(NULL), I(0));
     CHECK_INT(g_stops, 2);
     CHECK(g_colors[0] == 0xFF000000u && g_colors[1] == 0xFF000000u);
+    /*
+     * Android goes between premultiplied colours, the shells between them as they stand (megler.h): a stop of alpha 0 takes
+     * its neighbour's colour, twice at its place between two; an alpha that changes alone, or a colour, needs nothing.
+     */
+    {
+        static const i32 out_and_in[] = { (i32)0xFFFFFFFFu, 0, (i32)0xFF2040FFu }, alone[] = { (i32)0xFFFFFFFFu, 0x00FFFFFF, (i32)0x80FFFFFFu };
+        static const i32 both[] = { (i32)0xFF0000FFu, 0x55FF0000 };
+        call("shLinear", 7, F(0), F(0), F(8), F(0), L(ints(out_and_in, 3)), L(NULL), I(0));
+        CHECK_INT(g_stops, 4);
+        CHECK_HEX(g_colors[0], 0xFFFFFFFFu);
+        CHECK_HEX(g_colors[1], 0x00FFFFFFu);
+        CHECK_HEX(g_colors[2], 0x002040FFu);
+        CHECK_HEX(g_colors[3], 0xFF2040FFu);
+        CHECK(g_positions[0] == 0 && g_positions[1] == 0.5f && g_positions[2] == 0.5f && g_positions[3] == 1);
+        call("shLinear", 7, F(0), F(0), F(8), F(0), L(ints(alone, 3)), L(NULL), I(0));
+        CHECK_INT(g_stops, 3);
+        CHECK(g_colors[0] == 0xFFFFFFFFu && g_colors[1] == 0x00FFFFFFu && g_colors[2] == 0x80FFFFFFu);
+        /* (Half way, alpha AA: blue at FF/2 and red at 55/2 of it, three parts to one.) */
+        call("shLinear", 7, F(0), F(0), F(8), F(0), L(ints(both, 2)), L(NULL), I(0));
+        CHECK_INT(g_stops, 9);
+        CHECK_HEX(g_colors[0], 0xFF0000FFu);
+        CHECK_HEX(g_colors[4], 0xAA4000BFu);
+        CHECK(g_positions[4] == 0.5f);
+    }
     mg_java_gfx_set_host(mg_gfx_standin());
     call("cvFree", 1, J(cv));
     call("bmFree", 1, J(bm));

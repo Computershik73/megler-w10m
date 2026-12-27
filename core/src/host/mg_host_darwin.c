@@ -701,10 +701,14 @@ static bool read_mended(const void *p, size_t n, bool *tried)
 /* A call that reads the app's `buf`, made again where a signal broke into it and where its pages were not there. */
 #define READING(call) ({ __typeof__(call) reading_r_; bool reading_t_ = false; do reading_r_ = (call); while (reading_r_ < 0 && (errno == EINTR || read_mended(buf, n, &reading_t_))); reading_r_; })
 
+static int g_npaged;                           /* the pieces of memory behind a file: mg_mem_alloc_paged, below */
+static void paged_forget(const void *p);
+
 void mg_mem_release(void *p, size_t size)
 {
     private_views_cut((u8 *)p, size, false);
     if (g_nwatched) watch_forget(p);
+    if (g_npaged) paged_forget(p);
     munmap(p, size);
 }
 
@@ -757,6 +761,90 @@ void *mg_mem_alloc_fit(size_t size, bool watched)
     (void)size;
     (void)watched;
     return NULL;
+}
+
+/*
+ * Memory behind a file (mg_host.h, mg_mem_alloc_paged). iOS writes no anonymous memory out: on an iPad 2 of 512 MB Google
+ * Play with Google Play services held 330 MB that could go nowhere, and the kernel ended it. A page of a file's view may be
+ * written to the file and taken; the kernel counts such pages with those it can still give.
+ *
+ * One file for the process, 16 MB larger each time it is full; each piece a view of its own.
+ */
+#define PAGED_GROW ((u64)16 << 20)
+#define PAGED_MOST 256
+static pthread_mutex_t g_paged_lock = PTHREAD_MUTEX_INITIALIZER;
+static int g_paged_fd = -1;
+static bool g_paged_off;
+static u64 g_paged_size, g_paged_used;
+static struct { u8 *at; size_t size; } g_paged[PAGED_MOST];
+
+void *mg_mem_alloc_paged(size_t size, const char *dir)
+{
+    void *p = MAP_FAILED;
+    int failed = 0;
+    if (!size || size % MG_PAGE || !dir || !dir[0]) return NULL;
+    pthread_mutex_lock(&g_paged_lock);
+    if (g_paged_fd < 0 && !g_paged_off) {
+        char path[1100];
+        snprintf(path, sizeof(path), "%s/.megler-memory-%d", dir, (int)getpid());
+        unlink(path);
+        g_paged_fd = open(path, O_RDWR | O_CREAT | O_EXCL, 0600);
+        if (g_paged_fd < 0) failed = errno;
+        else {
+            unlink(path);
+            fcntl(g_paged_fd, F_SETFD, FD_CLOEXEC);
+        }
+    }
+    if (g_paged_fd >= 0 && !g_paged_off && g_npaged < PAGED_MOST) {
+        if (g_paged_used + size > g_paged_size) {
+            const u64 to = g_paged_used + (size > PAGED_GROW ? size : PAGED_GROW);
+            if (mg_sys_ftruncate(g_paged_fd, (u32)to, (u32)(to >> 32)) == 0) g_paged_size = to;
+            else failed = errno;
+        }
+        if (g_paged_used + size <= g_paged_size) {
+            p = mm(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, g_paged_fd, (i64)g_paged_used);
+            if (p == MAP_FAILED) failed = errno;
+        }
+        if (p != MAP_FAILED) {
+            g_paged_used += size;
+            g_paged[g_npaged].at = (u8 *)p;
+            g_paged[g_npaged++].size = size;
+        }
+    }
+    if (failed && !g_paged_off) {
+        mg_warn("host: no more memory behind a file (%s, %u MB of it so far): anonymous memory from here on", strerror(failed), (unsigned)(g_paged_used >> 20));
+        g_paged_off = true;
+    }
+    pthread_mutex_unlock(&g_paged_lock);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+static void paged_forget(const void *p)
+{
+    int i;
+    pthread_mutex_lock(&g_paged_lock);
+    for (i = 0; i < g_npaged && g_paged[i].at != (const u8 *)p; i++) {}
+    if (i < g_npaged) g_paged[i] = g_paged[--g_npaged];
+    pthread_mutex_unlock(&g_paged_lock);
+}
+
+void mg_mem_paged_stats(u64 *bytes, u64 *in_memory)
+{
+    char in[256];
+    int i;
+    *bytes = *in_memory = 0;
+    pthread_mutex_lock(&g_paged_lock);
+    for (i = 0; i < g_npaged; i++) {
+        size_t at, k;
+        *bytes += g_paged[i].size;
+        for (at = 0; at < g_paged[i].size; at += sizeof(in) * MG_PAGE) {
+            const size_t part = g_paged[i].size - at < sizeof(in) * MG_PAGE ? g_paged[i].size - at : sizeof(in) * MG_PAGE;
+            if (mincore((void *)(g_paged[i].at + at), part, in) != 0) continue;
+            for (k = 0; k < part / MG_PAGE; k++)
+                if (in[k] & MINCORE_INCORE) *in_memory += MG_PAGE;
+        }
+    }
+    pthread_mutex_unlock(&g_paged_lock);
 }
 
 void mg_mem_fit_window(void *lo, void *hi)
@@ -892,11 +980,16 @@ void *__emutls_get_address(emutls_control *c)
     return a->data[index - 1];
 }
 
-/* Not known here (the tests run on whatever machine), but through a test's probe. */
+/*
+ * The kernel's own count (mg_sys_available), or a test's probe. Until 0.1.0.120 it was not known here, and the collector
+ * went by the limit the shell guesses, half of the machine's memory: Play Store with Google Play services uses more on an
+ * iPad 2, 254 MB of 251, and had the least budget, 8 MB, and a collection every 3 to 6 seconds as it scrolled.
+ */
 static u64 (*g_available_probe)(void);
 void mg_mem_set_available_probe(u64 (*available)(void)) { g_available_probe = available; }
-u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : 0; }
-u64 mg_mem_physical(void) { return 0; }
+u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : mg_sys_available(); }
+/* (Not beside a test's probe, whose machine is another one.) */
+u64 mg_mem_physical(void) { return g_available_probe ? 0 : mg_sys_physical_memory(); }
 
 /* (Linux overcommits: no commit charge of the process's to say.) */
 bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
