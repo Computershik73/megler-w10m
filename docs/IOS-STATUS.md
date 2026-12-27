@@ -299,12 +299,37 @@ device as framework/arm and framework/oat/arm. Seen on the iPad 2 (iOS 6.1.3):
 - Reddit (125 MB of DEX, Google Play services beside it in its process): its page with the search field, the account's
   picture and the count of messages came up once (134), no feed. 58% of the memory was free then where Megler's own runtime had
   left 18, and a collection's pauses were 7 to 65 ms, one of 507 before the fix of madvise.
-- It stands still in most starts: the main thread waits for a monitor, at the end of a chain of three holders, of a thread that
-  waits in Google Play services' provider for a binding that comes on the main thread. They want a process of their own
-  (`gms-process`); not seen to work here yet.
+- It stood still in most starts without compiled code: the main thread waits for a monitor, at the end of a chain of three
+  holders, of a thread that waits in Google Play services' provider for a binding that comes on the main thread.
 
 What iOS needed of the core: the image at 0x28000000 and code for a Cortex-A9; a heap of 80 MB at most and 256 KB more for a
 thread's stack; every function given to ART through mg_host_entry (r9); views of files over a reservation, run on iOS 6 alone;
 madvise that marks nothing; and a futex that wakes only who waits on the word.
 
-Not tried: code compiled ahead of time on the device or on a PC, Google Play, sound and video under ART, a longer use.
+With `art-noaot` nothing of the app's own code is compiled ahead of time; the section below has what that changes.
+
+## 2026-12-28, the night: ART with compiled code, packages 138 to 143
+
+Reddit on the iPad 2, a frame's work on the main thread on average (the same swipes), and the memory left at the least
+(kern.memorystatus_level):
+
+| Reddit's code | Google Play services | a frame | the feed after | memory left |
+|---|---|---|---|---|
+| by the JIT alone (137, 138) | in its process | 5 to 10 s | about 60 s | 26% |
+| compiled (140) | in its process | 15 ms | about 25 s | 21%, then ended by iOS as a second video began |
+| compiled (142) | in their own | 33 ms, 12 to 20 once started | about 20 s | 14%, both alive after 125 s |
+
+- **Compiled on the device** (`app/ios/MGAot.m`): an app's first start with the flag `art` shows a page with the percentage and a
+  button that opens the app at once; the app opens by itself after it. AIDA64 55 s and 128 MB at most, then its first frame
+  5.2 s after its start (14 before); Reddit 101 s and 194 MB. Two threads, the compile's heap 160 MB at most.
+- **Google Play services in a process of their own** (`gms-process`) needed three things of iOS: channels between processes (byte
+  locks made of flock, one empty file a byte, `mg_xfile_*` in mg_host_darwin.c), a start out of sight that returns at once
+  (0x8badf00d otherwise), and no OpenGL there (iOS ends the process with no report). They come some 40 s after the app's start,
+  as iOS gives them only what the app in front leaves of the processor; the calls that wait for them do not hold the main thread.
+- **The core's start**: 5 s of every app's start, on either runtime, were dladdr, asked for each of 2600 functions; 0.25 s now for
+  a program that took 9.
+- **The boot image's addresses** are held by libmgmalloc's constructor: a region of iOS's malloc stood in them at one start, and
+  ART, without its image, deleted the app's compiled code.
+
+Open: memory with both processes and a video; an app that comes back while its services were ended; sound; a longer use; ART as
+the default.
