@@ -232,6 +232,9 @@ public class Splits extends Service {
             /* As the system's installer takes a feature module: a session that inherits what the app is installed with. */
             PackageInstaller pi = getPackageManager().getPackageInstaller();
             PackageInstaller.SessionParams params = new PackageInstaller.SessionParams(PackageInstaller.SessionParams.MODE_INHERIT_EXISTING);
+            /* What the store brings to a phone by itself, and nobody here has a use for: no session, so nothing is downloaded (megler.Installs.unasked). */
+            params.setAppPackageName("com.google.ar.core");
+            try { Log.e(T, "brought by itself FAILED: session " + pi.createSession(params)); } catch (SecurityException e) { Log.i(T, "brought by itself: " + e.getMessage()); }
             params.setAppPackageName(pkg);
             int id = pi.createSession(params);
             try (PackageInstaller.Session s = pi.openSession(id)) {

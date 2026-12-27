@@ -15775,6 +15775,13 @@ public class Main extends Activity {
                     new android.content.pm.PackageInstaller.SessionParams(android.content.pm.PackageInstaller.SessionParams.MODE_FULL_INSTALL);
             params.setAppPackageName("com.example.store");
             int id = pi.createSession(params);
+            // (what the Play Store brings by itself gets no session there; in every other store it does, and so does what somebody picked)
+            final java.lang.reflect.Method unasked = Class.forName("megler.Installs").getMethod("unasked", String.class, String.class);
+            if (!(Boolean) unasked.invoke(null, "com.android.vending", "com.google.ar.core") || (Boolean) unasked.invoke(null, "com.aurora.store", "com.google.ar.core")
+                    || (Boolean) unasked.invoke(null, "com.android.vending", "org.telegram.messenger") || (Boolean) unasked.invoke(null, "com.android.vending", null)) {
+                detail = "what is brought by itself";
+                return false;
+            }
             // told of as Android tells of it, at once (Play Store asks before it writes)
             android.content.pm.PackageInstaller.SessionInfo info = pi.getSessionInfo(id);
             boolean mine = false;

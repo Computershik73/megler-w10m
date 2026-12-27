@@ -5014,6 +5014,8 @@ static int run_playstore(void)
         CHECK(find_line("I/MeglerPlaySplits: request 3 of " PLAY_CLIENT ": 1 split files copied for the app to take", 0) >= 0);
         CHECK(play_file(PLAY_FOLDER "/files/42/files.apk"));
     } else {
+        /* No session for what the store brings by itself, in Android's words where installing is forbidden; the client's is the first. */
+        CHECK(find_line("I/PlayStoreTest: brought by itself: User restriction prevents installing", 0) >= 0);
         /* The session that inherits the client's APKs: its split added beside the client's APK in the library. */
         CHECK(find_line("I/Megler: install: session 1 made for " PLAY_CLIENT ", to add to the APKs it is installed with", 0) >= 0);
         CHECK(find_line("java: the split extra is added to " PLAY_CLIENT " (split_extra.apk beside its other splits); the app has it from its next start", 0) >= 0);

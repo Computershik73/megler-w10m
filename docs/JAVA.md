@@ -5736,6 +5736,16 @@ What a Java app asks of the phone beyond its window goes to the shell through
     - `STATUS_FAILURE` after 30 minutes with neither.
 
     The session is then gone, with its files.
+  - What the Play Store brings to a phone by itself, charging and on Wi-Fi,
+    gets no session where no app here has a use for it (`Installs.unasked`):
+    the verifier of developers (`com.google.android.verifier`), the one of
+    contacts' keys, SafetyCore, and Google Play Services for AR. Each had been
+    downloaded and then put Megler's installer over the store, one after
+    another. The store is told what Android tells where installing is
+    forbidden, before it downloads. Another store, where somebody has picked
+    one of them, gets its session. (A phone maker's list for setup,
+    `android.autoinstalls.config.*`, is turned away as its session is
+    committed: the store then goes on without it.)
   - Uninstalling is handled the same way: `PackageInstaller.uninstall` (Google
     Play's Uninstall), or `ACTION_DELETE` / `ACTION_UNINSTALL_PACKAGE` of
     `package:<name>`, asks Megler (`megler_system_host.uninstall_app`). An
