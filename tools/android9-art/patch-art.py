@@ -7117,6 +7117,10 @@ patch('runtime/class_linker.cc', [
 # (monitor_lock_ is held at both calls: Megler's side takes locks of its own that nothing holds while it waits for one of ART's.)
 # And a task another thread runs: FutureTask.get parks with the task as the thread's parkBlocker, whose `runner` is the thread that runs it, null before it is run. ART's park is
 # Object.wait here (libcore's Thread.parkFor$), so it comes by Monitor::Wait. Asked only for a thread that has something to lend (MeglerLend's 2).
+# A task still in its executor's queue has no runner to lend to (-1). The executor is found by its threads -- a java.lang.Thread whose target is a ThreadPoolExecutor's
+# Worker, and in whose LinkedBlockingQueue the task is --, and all of them have the waiter's priority till it goes on (MeglerLend's 6): what stands before the task goes
+# quicker too. Where there is none such the wait ends after 4 ms as if for no reason, which Object.wait and LockSupport.park may, and FutureTask.get parks again, for
+# whoever runs the task by then.
 MONITOR_LEND = r'''// MEGLER: lend
 extern "C" {
 __attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begins) = nullptr;
@@ -7124,7 +7128,7 @@ __attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begi
 
 '''
 MONITOR_RUNNER = r'''// MEGLER: lendrunner
-// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, 0 for none.
+// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, 0 for none, -1 for a task no thread runs yet.
 static pid_t MeglerRunnerWaitedFor(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_) {
   if (MeglerLend == nullptr || self->GetPeer() == nullptr || MeglerLend(0, 2) == 0) {
     return 0;
@@ -7150,7 +7154,7 @@ static pid_t MeglerRunnerWaitedFor(Thread* self) REQUIRES_SHARED(Locks::mutator_
   }
   ObjPtr<mirror::Object> runner = runner_field->GetObject(task);
   if (runner == nullptr) {
-    return 0;
+    return -1;
   }
   // (Under the lock a thread's end needs, its native half is there where its peer says so.)
   MutexLock mu(self, *Locks::thread_list_lock_);
@@ -7158,9 +7162,96 @@ static pid_t MeglerRunnerWaitedFor(Thread* self) REQUIRES_SHARED(Locks::mutator_
   return t != nullptr && t != self ? t->GetTid() : 0;
 }
 
+// The threads of the executor in whose queue the FutureTask is that the calling thread is about to park for: their tids, how many.
+static int MeglerPoolWaitedFor(Thread* self, pid_t* tids, int most) REQUIRES_SHARED(Locks::mutator_lock_) {
+  static ArtField* blocker_field = nullptr;
+  static ArtField* target_field = nullptr;
+  static ArtField* pool_field = nullptr;
+  static ArtField* queue_field = nullptr;
+  static ArtField* head_field = nullptr;
+  static ArtField* next_field = nullptr;
+  static ArtField* item_field = nullptr;
+  ObjPtr<mirror::Class> thread_class = self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass();
+  if (blocker_field == nullptr) {
+    blocker_field = thread_class->FindDeclaredInstanceField("parkBlocker", "Ljava/lang/Object;");
+    target_field = thread_class->FindDeclaredInstanceField("target", "Ljava/lang/Runnable;");
+    if (blocker_field == nullptr || target_field == nullptr) {
+      return 0;
+    }
+  }
+  ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  ObjPtr<mirror::Object> pools[16];
+  bool has[16];
+  int n = 0, npools = 0;
+  if (task == nullptr) {
+    return 0;
+  }
+  MutexLock mu(self, *Locks::thread_list_lock_);
+  for (Thread* t : Runtime::Current()->GetThreadList()->GetList()) {
+    ObjPtr<mirror::Object> peer = t != self ? t->GetPeerFromOtherThread() : nullptr;
+    ObjPtr<mirror::Object> worker = peer != nullptr ? target_field->GetObject(peer) : nullptr;
+    if (worker == nullptr || !worker->GetClass()->DescriptorEquals("Ljava/util/concurrent/ThreadPoolExecutor$Worker;")) {
+      continue;
+    }
+    if (pool_field == nullptr) {
+      pool_field = worker->GetClass()->FindDeclaredInstanceField("this$0", "Ljava/util/concurrent/ThreadPoolExecutor;");
+      if (pool_field == nullptr) {
+        return 0;
+      }
+    }
+    ObjPtr<mirror::Object> pool = pool_field->GetObject(worker);
+    int k = 0;
+    while (k < npools && pools[k] != pool) {
+      k++;
+    }
+    if (k == npools) {
+      if (pool == nullptr || npools == static_cast<int>(arraysize(pools))) {
+        continue;
+      }
+      if (queue_field == nullptr) {
+        ObjPtr<mirror::Class> c = pool->GetClass();
+        while (c != nullptr && !c->DescriptorEquals("Ljava/util/concurrent/ThreadPoolExecutor;")) {
+          c = c->GetSuperClass();
+        }
+        queue_field = c != nullptr ? c->FindDeclaredInstanceField("workQueue", "Ljava/util/concurrent/BlockingQueue;") : nullptr;
+        if (queue_field == nullptr) {
+          return 0;
+        }
+      }
+      ObjPtr<mirror::Object> queue = queue_field->GetObject(pool);
+      pools[npools] = pool;
+      has[npools] = false;
+      if (queue != nullptr && queue->GetClass()->DescriptorEquals("Ljava/util/concurrent/LinkedBlockingQueue;")) {
+        if (head_field == nullptr) {
+          head_field = queue->GetClass()->FindDeclaredInstanceField("head", "Ljava/util/concurrent/LinkedBlockingQueue$Node;");
+        }
+        ObjPtr<mirror::Object> node = head_field != nullptr ? head_field->GetObject(queue) : nullptr;
+        if (node != nullptr && next_field == nullptr) {
+          item_field = node->GetClass()->FindDeclaredInstanceField("item", "Ljava/lang/Object;");
+          next_field = node->GetClass()->FindDeclaredInstanceField("next", "Ljava/util/concurrent/LinkedBlockingQueue$Node;");
+        }
+        // (Its locks are not taken: one taken out meanwhile names itself as the next.)
+        for (int steps = 0; node != nullptr && next_field != nullptr && item_field != nullptr && steps < 3000 && !has[npools]; steps++) {
+          ObjPtr<mirror::Object> next = next_field->GetObject(node);
+          if (next == node) {
+            break;
+          }
+          has[npools] = item_field->GetObject(node) == task;
+          node = next;
+        }
+      }
+      npools++;
+    }
+    if (has[k] && n < most) {
+      tids[n++] = t->GetTid();
+    }
+  }
+  return n;
+}
+
 '''
 patch('runtime/monitor.cc', [
-    ('lendinclude', '#include "lock_word-inl.h"\n', '#include "art_field-inl.h"  // MEGLER: lendinclude\n#include "jni_internal.h"\n', 'before'),
+    ('lendinclude', '#include "lock_word-inl.h"\n', '#include "art_field-inl.h"  // MEGLER: lendinclude\n#include "jni_internal.h"\n#include "thread_list.h"\n', 'before'),
     ('lend', 'namespace art {\n\nusing android::base::StringPrintf;\n', MONITOR_LEND, 'before'),
     ('lendwait', '''          monitor_contenders_.Wait(self);  // Still contended so wait.
 ''', '''          const int megler_owner = MeglerLend != nullptr ? owner_->GetTid() : 0;  // MEGLER: lendwait
@@ -7181,13 +7272,27 @@ patch('runtime/monitor.cc', [
   DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
 
   const int megler_runner = why == kSleeping ? 0 : MeglerRunnerWaitedFor(self);  // MEGLER: lendpark
+  pid_t megler_pool[12];
+  const int megler_npool = megler_runner == -1 ? MeglerPoolWaitedFor(self, megler_pool, arraysize(megler_pool)) : 0;
   monitor_lock_.Lock(self);
+''', 'replace'),
+    ('lendpoll', '''      if (why == kWaiting) {
+        self->GetWaitConditionVariable()->Wait(self);
+      } else {
+''', '''      if (why == kWaiting && megler_runner == -1 && megler_npool == 0) {  // MEGLER: lendpoll
+        self->GetWaitConditionVariable()->TimedWait(self, 4, 0);
+      } else if (why == kWaiting) {
+        self->GetWaitConditionVariable()->Wait(self);
+      } else {
 ''', 'replace'),
     ('lendparkbegins', '''  AppendToWaitSet(self);
   ++num_waiters_;
   int prev_lock_count = lock_count_;
 ''', '''  if (megler_runner != 0) {  // MEGLER: lendparkbegins
     MeglerLend(megler_runner, 1);
+    for (int k = 0; k < megler_npool; k++) {
+      MeglerLend(megler_pool[k], 6);
+    }
   }
 ''', 'before'),
     ('lendparkends', '''  {
