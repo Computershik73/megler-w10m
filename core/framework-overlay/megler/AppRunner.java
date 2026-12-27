@@ -252,6 +252,15 @@ public final class AppRunner {
         else if (took >= 1000000) sSteps.append(sSteps.length() == 0 ? "" : ", ").append(done).append(' ').append((took + 500000) / 1000000);
         sStepAt = now;
     }
+    /* Until the thread has ended, whoever interrupts this one meanwhile. */
+    private static void waitFor(Thread t) {
+        boolean interrupted = false;
+        for (;;) {
+            try { t.join(); break; }
+            catch (InterruptedException e) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
     private static void sayStepsBefore(String what) {
         android.util.Log.i("Megler", "start: Megler's own part before " + what + " took " + (sStepAt - sStepsBegan + 500000) / 1000000 + " ms" + (sSteps.length() == 0 ? "" : ", of it (ms) " + sSteps));
     }
@@ -266,9 +275,11 @@ public final class AppRunner {
         step("the profiles");
         android.webkit.MimeTypeMap.meglerInstallDefault();
         step("MIME types");
-        KeyStoreProvider.install();
-        IntegrityTools.installProfile();
-        step("the key store");
+        /* (The security providers, Conscrypt's library loaded for them, take 24 ms on an HP Elite x3 and wait for nothing here: beside the rest, on a thread
+           of their own, which is waited for before the app's own code.) */
+        final Thread keys = new Thread(() -> { KeyStoreProvider.install(); IntegrityTools.installProfile(); }, "Megler start");
+        keys.start();
+        step("the key store's thread");
         Looper.prepareMainLooper();
         sHandler = new Handler(Looper.getMainLooper());
         /* as RuntimeInit: every exception nothing caught is logged before any handler has it (its LoggingHandler, the pre-handler
@@ -300,8 +311,17 @@ public final class AppRunner {
         Preload.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
         PhoneSettings.started();
+        step("the settings");
         Screen.started();
-        step("the settings and the screen");
+        step("the resources and the screen");
+        installClassLoader();
+        step("the class loader");
+        waitFor(keys);
+        step("the key store");
+        // (All up to here is Megler's own, and may run while the shell still lays its window out and asks Windows what the phone is, megler_app_waits: that is
+        // waited for before anything the shell is asked, or the app's own code, comes.)
+        if (Native.waitForShell()) Screen.changed();
+        step("the shell");
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
         // that process for it. The Google app's launcher activity is in ":googleapp", and its Application builds the object
@@ -324,8 +344,6 @@ public final class AppRunner {
         Manifest.Component first = again != null ? again.first : request != null && !relayed(request) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
         step("the process");
-        installClassLoader();
-        step("the class loader");
         ClassLoader pathLoader = classLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());
@@ -1021,6 +1039,8 @@ public final class AppRunner {
         // (an app that takes GET_CONTENT itself, a file manager, asks the system's when it wants a file); and before Google
         // Play services', whose own photo picker an app may name.
         if (Pickers.start(from instanceof Activity ? (Activity) from : top(), i, request)) return;
+        // Android's account chooser (AccountManager.newChooseAccountIntent), over the app.
+        if (AccountPicker.start(from, i, request)) return;
         // An activity of Google Play services, which this app hosts (megler.MicroG.activity): it runs here, in GmsCore's class
         // scope and with its context, as GmsCore's services do -- its sign-in hands its screens objects of this process.
         final Manifest.Component hosted = MicroG.activity(i);
@@ -1200,7 +1220,7 @@ public final class AppRunner {
     /* A screen of the system's that Android's Settings asked for and Megler has not got: the user is told so. */
     private static void notHere(Intent i, Activity over) {
         android.util.Log.w("Megler", "startActivity " + i + ": a screen of the system's that is not here");
-        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, "This screen is not in Megler", android.widget.Toast.LENGTH_LONG).show());
+        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, Words.of("This screen is not in Megler"), android.widget.Toast.LENGTH_LONG).show());
     }
     /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
     private static final String PHONE_PROCESS = "com.android.phone";
@@ -1261,6 +1281,31 @@ public final class AppRunner {
                         // standard: it goes, and the activity is started again with this intent (below)
                         finishNow(existing, false);
                         break;
+                    }
+                }
+                /*
+                 * FLAG_ACTIVITY_REORDER_TO_FRONT: one of it that is there comes over the others, which stay under it, and is
+                 * given the intent, as Android has it (ActivityStarter; Task.moveActivityToFront). Until 0.1.0.1005 a second
+                 * one of it was made.
+                 */
+                if ((intent.getFlags() & (Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_CLEAR_TOP)) == Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) {
+                    Activity there = null;
+                    for (int k = sStack.size() - 1; k >= 0 && there == null; k--)
+                        if (!sStack.get(k).isFinishing() && sStack.get(k).getClass().getName().equals(real)) there = sStack.get(k);
+                    if (there != null) {
+                        final Activity was = top();
+                        if (was == there) { there.meglerNewIntent(intent); return; }
+                        if (was.isResumedMegler()) was.meglerPause();
+                        sStack.remove(there);
+                        sStack.add(there);
+                        there = ensureConfiguration(there, TO_STARTED);
+                        if (!there.meglerVisible()) { there.meglerRestart(); there.meglerStart(); }
+                        there.meglerNewIntent(intent);
+                        there.meglerResume();
+                        // (the one that was in front stops once this one covers it, as in launch)
+                        if (!there.getWindow().isFloating() && !there.getWindow().meglerIsTranslucent()) was.meglerStop();
+                        updateOrientation();
+                        return;
                     }
                 }
                 if ((intent.getFlags() & 0x20000000 /* SINGLE_TOP */) != 0 || mode == 1) {
@@ -1845,6 +1890,8 @@ public final class AppRunner {
         if (!pause) Ipc.keepNow(true);
         // Nothing laid out or drawn while the host's window is hidden, as Android draws no stopped app's windows.
         ViewRoot.hostHidden(pause);
+        // (and the jobs that wait for a phone nobody uses count from here, or stop)
+        android.app.job.JobScheduler.Impl.outOfSight(pause);
         // a result another app's activity left for this one comes first, as onActivityResult comes before onResume
         if (!pause) AppResults.resumed();
         if (!pause) windowsSettingsBack(false);

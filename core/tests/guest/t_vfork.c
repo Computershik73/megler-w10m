@@ -30,9 +30,38 @@ __attribute__((naked, noinline, returns_twice)) static int vfork_(void)
 
 static volatile int mark;
 
+/* A command given to Android's shell, which Megler has of its own (adb/mg_sh.h): what it writes comes through the child's descriptors, and its end is the child's. */
 int t_vfork_sh(void)
 {
-    static char *const argv[] = { (char *)"sh", (char *)"-c", (char *)"getprop", 0 }, *const envp[] = { 0 };
+    static char *const argv[] = { (char *)"sh", (char *)"-c", (char *)"echo out; exit 3", 0 }, *const envp[] = { 0 };
+    int p[2], pid, st = 0;
+    char b[8];
+    mark = 0;
+    if (pipe(p)) return 1;
+    pid = vfork_();
+    if (!pid) {
+        mark = 1;
+        call(NR_close, p[0], 0, 0);
+        if (call(NR_dup2, p[1], 1, 0) != 1) call(NR_exit, 99, 0, 0);
+        call(NR_close, p[1], 0, 0);
+        call(NR_execve, (long)"/system/bin/sh", (long)argv, (long)envp);
+        call(NR_exit, 97, 0, 0);
+    }
+    if (pid <= 4242) return 2;
+    if (mark != 1) return 3;
+    if (waitpid(pid, &st, 0) != pid) return 4;
+    if (st != 3 << 8) return 100 + (st >> 8);
+    if (waitpid(pid, &st, 0) != -1) return 5;
+    if (close(p[1])) return 6;
+    if (read(p[0], b, sizeof(b)) != 4 || b[0] != 'o' || b[3] != '\n') return 7;
+    if (read(p[0], b, sizeof(b)) != 0) return 8;            /* (nobody has the other end any more) */
+    return close(p[0]) ? 9 : 0;
+}
+
+/* A program that is not here. */
+int t_vfork_none(void)
+{
+    static char *const argv[] = { (char *)"su", (char *)"-c", (char *)"id", 0 }, *const envp[] = { 0 };
     int p[2], pid, st = 0;
     char b[8];
     mark = 0;
@@ -44,7 +73,7 @@ int t_vfork_sh(void)
         if (call(NR_dup2, p[1], 1, 0) != 1) call(NR_exit, 99, 0, 0);
         call(NR_close, p[1], 0, 0);
         if (call(NR_close, p[1], 0, 0) != -9) call(NR_exit, 98, 0, 0);
-        call(NR_exit, call(NR_execve, (long)"/system/bin/sh", (long)argv, (long)envp) == -2 ? 127 : 97, 0, 0);
+        call(NR_exit, call(NR_execve, (long)"/system/bin/su", (long)argv, (long)envp) == -2 ? 127 : 97, 0, 0);
     }
     if (pid <= 4242) return 2;
     if (mark != 1) return 3;

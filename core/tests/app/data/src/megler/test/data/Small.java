@@ -334,6 +334,35 @@ final class Small {
         return said.toString();
     }
 
+    /** Another package's resource table (the platform's stands for Google Play services' here) cut to two languages: read and kept the first time, viewed in its file from then on, the same byte by byte. */
+    static String tables() throws Exception {
+        final Class<?> core = Class.forName("megler.Native");
+        final java.lang.reflect.Method read = core.getMethod("readApkResourceTable", int.class, String[].class), view = core.getMethod("viewApkResourceTable", int.class, String[].class);
+        final String[] languages = { "eo", "en" };
+        final byte[] table = (byte[]) read.invoke(null, 1, languages);
+        final java.nio.ByteBuffer kept = (java.nio.ByteBuffer) view.invoke(null, 1, languages);
+        if (kept == null) return "not kept";
+        final byte[] seen = new byte[kept.remaining()];
+        final boolean direct = kept.isDirect();
+        kept.get(seen);
+        return (table.length > 1000000) + " " + direct + " " + java.util.Arrays.equals(table, seen) + " " + view.invoke(null, 1, new String[] { "tlh" }) + " " + view.invoke(null, 99, languages);
+    }
+    /** Services every phone of Android 12 and later has, of which Megler has no more than their managers, asked by code that does not look for null (by reflection: this app is built against Android 10). */
+    static String managers(Activity a) throws Exception {
+        final StringBuilder said = new StringBuilder();
+        final Class<?> index = Class.forName("android.app.appsearch.AppSearchManager"), of = Class.forName("android.app.appsearch.AppSearchManager$SearchContext");
+        final Object which = Class.forName(of.getName() + "$Builder").getMethod("build").invoke(Class.forName(of.getName() + "$Builder").getConstructor(String.class).newInstance("a"));
+        final java.util.function.Consumer<Object> told = said::append;
+        final java.util.concurrent.Executor here = Runnable::run;
+        final Object search = a.getSystemService(index);
+        index.getMethod("createSearchSession", of, java.util.concurrent.Executor.class, java.util.function.Consumer.class).invoke(search, which, here, told);
+        said.append("; ");
+        index.getMethod("createGlobalSearchSession", java.util.concurrent.Executor.class, java.util.function.Consumer.class).invoke(search, here, told);
+        final Class<?> toggles = Class.forName("android.hardware.SensorPrivacyManager"), files = Class.forName("android.security.FileIntegrityManager");
+        said.append("; ").append(toggles.getMethod("supportsSensorToggle", int.class).invoke(a.getSystemService(toggles), 1));
+        said.append(' ').append(files.getMethod("isApkVeritySupported").invoke(a.getSystemService(files)));
+        return said.toString();
+    }
     /** What the phone's motor is asked for: the test beside reads "shell: vibrate <ms>" (mg_java_tests.c, vibrations). */
     static String vibration(Activity a) throws Exception {
         final StringBuilder said = new StringBuilder();

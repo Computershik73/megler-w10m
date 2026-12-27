@@ -24,6 +24,7 @@
 #include <math.h>
 #include <mach-o/dyld.h>
 #include <mach-o/loader.h>
+#include <malloc/malloc.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <net/if.h>
@@ -74,8 +75,15 @@ static int prot_of(int prot)
     }
 }
 
+/*
+ * (Anonymous memory of the core's own carries a tag of its own, VM_MEMORY_APPLICATION_SPECIFIC_1, which Darwin's mmap takes
+ * where the descriptor would be: on the address map what the core made and has no name for is told apart from iOS's.)
+ */
+#define CORE_TAG VM_MEMORY_APPLICATION_SPECIFIC_1
+
 static void *mm(void *addr, size_t len, int prot, int flags, int fd, u64 off)
 {
+    if ((flags & MAP_ANON) && fd == -1) fd = VM_MAKE_TAG(CORE_TAG);
     return mg_sys_mmap(addr, (u32)len, prot, flags, fd, (u32)off, (u32)(off >> 32));
 }
 
@@ -357,8 +365,19 @@ static void before_writable(void *p, size_t size, int prot)
 
 bool mg_mem_commit(void *p, size_t size, int prot)
 {
+    vm_address_t at = (vm_address_t)p;
     before_writable(p, size, prot);
-    return mprotect(p, size, prot_of(prot)) == 0;
+    if (mprotect(p, size, prot_of(prot)) == 0) return true;
+    /*
+     * Nothing mapped there at all: iOS's own malloc gives a large block's pages (over 15 KB on a device of less than 1 GB)
+     * back to the system whole as it frees it (vm_deallocate), where Windows' heap keeps the range reserved and Android's
+     * keeps the pages. Fresh pages are put there only where the whole range is free -- VM_FLAGS_FIXED never takes another's
+     * place -- for what the core asks to have committed there: a freed block's page read again (bionic/mg_libc_mem.c,
+     * freed_near), zero.
+     */
+    if (errno != ENOMEM || vm_allocate(mach_task_self(), &at, size, VM_FLAGS_FIXED | VM_MAKE_TAG(CORE_TAG)) != KERN_SUCCESS) return false;
+    if (prot_of(prot) != (PROT_READ | PROT_WRITE)) mprotect(p, size, prot_of(prot));
+    return true;
 }
 
 bool mg_mem_rwx(void) { return true; }
@@ -419,12 +438,39 @@ size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *u
 static void (*g_before_system_write)(void *p, size_t size);
 void mg_mem_set_before_system_write(void (*fn)(void *p, size_t size)) { g_before_system_write = fn; }
 
+/*
+ * A page's state by Mach (vm_region_recurse_64's short facts, which walk no pages), as Windows' VirtualQuery says it: a page
+ * with any access is committed; one with none is committed -- with no access, the app's mprotect -- where its region has an
+ * object, which a page touched once gives it, and not committed where it has none: reserved (mg_mem_reserve) or given back
+ * (mg_mem_decommit: an anonymous mapping of no access put in its place), as a page no region holds is not -- where iOS's
+ * malloc gave a large block's pages back whole. (A page made no-access before it was ever touched is said not committed:
+ * Mach does not tell it apart, and nothing is in it.) The core heals pages not committed where it knows the app did not make
+ * them so: a block of the heap's read after it was freed -- the core's test "malloc: blocks read after they were freed",
+ * which ended the iPad 2's run where this said nothing; mg_mem_commit puts fresh pages where nothing is.
+ */
 bool mg_mem_page_state(const void *p, bool *committed, int *prot)
 {
-    (void)p;
-    (void)committed;
-    (void)prot;
-    return false;
+    vm_address_t at = (vm_address_t)p & ~(vm_address_t)(MG_PAGE - 1);
+    const vm_address_t want = at;
+    vm_size_t size = 0;
+    natural_t depth = 0;
+    vm_region_submap_short_info_data_64_t info;
+    mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+    if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS || at > want) {
+        *committed = false;
+        *prot = -1;
+        return true;
+    }
+    *committed = info.protection != VM_PROT_NONE || info.is_submap || info.share_mode != SM_EMPTY;
+    switch (info.protection & (VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE)) {
+    case VM_PROT_NONE: *prot = MG_PROT_NONE; break;
+    case VM_PROT_READ: *prot = MG_PROT_R; break;
+    case VM_PROT_READ | VM_PROT_WRITE: *prot = MG_PROT_RW; break;
+    case VM_PROT_READ | VM_PROT_EXECUTE: *prot = MG_PROT_RX; break;
+    case VM_PROT_READ | VM_PROT_WRITE | VM_PROT_EXECUTE: *prot = MG_PROT_RWX; break;
+    default: *prot = -1; break;
+    }
+    return true;
 }
 int mg_mem_writable(const void *p)
 {
@@ -438,7 +484,16 @@ int mg_mem_writable(const void *p)
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
-#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
+/* Whether a call that was to read [p, p + n) and could not (EFAULT) is to be made again: once, its pages made there (mg_host.h). */
+static bool read_mended(const void *p, size_t n, bool *tried)
+{
+    if (errno != EFAULT || *tried || !g_before_system_read || !n) return false;
+    *tried = true;
+    g_before_system_read(p, n);
+    return true;
+}
+/* A call that reads the app's `buf`, made again where a signal broke into it and where its pages were not there. */
+#define READING(call) ({ __typeof__(call) reading_r_; bool reading_t_ = false; do reading_r_ = (call); while (reading_r_ < 0 && (errno == EINTR || read_mended(buf, n, &reading_t_))); reading_r_; })
 
 void mg_mem_release(void *p, size_t size)
 {
@@ -928,6 +983,9 @@ typedef struct sig_args {
     void *ctx;
 } sig_args;
 
+/* The context the calling thread's interruption interrupted, while the function it was sent to runs (mg_thread_interrupted_regs). */
+static MG_THREAD_LOCAL ucontext_t *t_interrupted_ctx;
+
 static void interrupt_body(void *p)
 {
     sig_args *a = (sig_args *)p;
@@ -936,10 +994,41 @@ static void interrupt_body(void *p)
         /* (The patcher's word for a register: the thread may have been in the middle of a piece of island that keeps one
            there, and what runs here may use the word too.) */
         mg_addr scratch = g_guest_scratch;
+        ucontext_t *was = t_interrupted_ctx;
         mg_atomic_add(&g_interrupts_done, 1);
+        t_interrupted_ctx = uc;
         g_interrupt_fn();
+        t_interrupted_ctx = was;
         g_guest_scratch = scratch;
     }
+}
+
+bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
+{
+    const ucontext_t *uc = t_interrupted_ctx;
+    int i;
+    if (!uc || !uc->uc_mcontext) return false;
+    for (i = 0; i < 13; i++) regs[i] = (mg_addr)uc->uc_mcontext->__ss.__r[i];
+    regs[13] = (mg_addr)uc->uc_mcontext->__ss.__sp;
+    regs[14] = (mg_addr)uc->uc_mcontext->__ss.__lr;
+    regs[15] = (mg_addr)uc->uc_mcontext->__ss.__pc;
+    *flags = (u32)uc->uc_mcontext->__ss.__cpsr;
+    if (*flags & 0x20u) regs[15] |= 1u;
+    return true;
+}
+
+/* (Into the context of the host's own signal, which its sigreturn takes back.) */
+bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
+{
+    ucontext_t *uc = t_interrupted_ctx;
+    int i;
+    if (!uc || !uc->uc_mcontext) return false;
+    for (i = 0; i < 13; i++) uc->uc_mcontext->__ss.__r[i] = (__uint32_t)regs[i];
+    uc->uc_mcontext->__ss.__sp = (__uint32_t)regs[13];
+    uc->uc_mcontext->__ss.__lr = (__uint32_t)regs[14];
+    uc->uc_mcontext->__ss.__pc = (__uint32_t)(regs[15] & ~(mg_addr)1);
+    uc->uc_mcontext->__ss.__cpsr = (__uint32_t)flags;
+    return true;
 }
 
 static void on_interrupt(int sig, siginfo_t *si, void *ctx)
@@ -1852,9 +1941,7 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
-    ssize_t r;
-    BEFORE_SYSTEM_READ(buf, n);
-    do r = write(f->fd, buf, n); while (r < 0 && errno == EINTR);
+    const ssize_t r = READING(write(f->fd, buf, n));
     if (r < 0) SET_ERR();
     return r;
 }
@@ -1870,9 +1957,7 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 
 i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
 {
-    i32 r;
-    BEFORE_SYSTEM_READ(buf, n);
-    do r = mg_sys_pwrite(f->fd, buf, (u32)n, (u32)offset, (u32)(offset >> 32)); while (r < 0 && errno == EINTR);
+    const i32 r = READING(mg_sys_pwrite(f->fd, buf, (u32)n, (u32)offset, (u32)(offset >> 32)));
     if (r < 0) SET_ERR();
     return r;
 }
@@ -2688,7 +2773,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     socklen_t len = 0;
     ssize_t r;
     u8 *ping = NULL;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
         return -1;
@@ -2710,7 +2795,8 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
         ping[3] = (u8)sum;
         buf = ping;
     }
-    r = sendto(k->fd, buf, n, native_flags(flags) | MSG_DONTWAIT, to ? (const struct sockaddr *)&ss : NULL, len);
+    do r = sendto(k->fd, buf, n, native_flags(flags) | MSG_DONTWAIT, to ? (const struct sockaddr *)&ss : NULL, len);
+    while (r < 0 && read_mended(buf, n, &tried));
     free(ping);
     if (r < 0) {
         *err = net_err(errno == EWOULDBLOCK ? EAGAIN : errno);
@@ -3501,6 +3587,111 @@ bool mg_host_module_dump(const char *name, const char *path, mg_addr *base, size
     return false;
 }
 
+/*
+ * The app's processes as copies of this one (mg_host.h): not on iOS, where an app's processes stay scopes of this one, as
+ * before fork came to the core -- mg_host_fork refuses, saying so, and the core keeps them here. Shared memory and the
+ * processes' wake counters work within this process alone; the write watch is Windows' (nothing here).
+ */
+bool mg_host_probe_fork(const char *dir, const char *shared_dir, char *out, size_t size)
+{
+    (void)dir;
+    (void)shared_dir;
+    snprintf(out, size, "no copy of the process is made on iOS: its processes are scopes of this one");
+    return false;
+}
+
+void *mg_shared_alloc(size_t size)
+{
+    void *p = mm(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED | MAP_ANON, -1, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+static volatile i32 *g_proc_words;
+static int g_proc_nwords;
+
+bool mg_proc_events_make(int n)
+{
+    if (g_proc_words) return n <= g_proc_nwords;
+    g_proc_words = (volatile i32 *)mg_shared_alloc((size_t)n * sizeof(i32));
+    if (!g_proc_words) return false;
+    g_proc_nwords = n;
+    return true;
+}
+
+u32 mg_proc_event_seq(int i) { return g_proc_words && i >= 0 && i < g_proc_nwords ? (u32)g_proc_words[i] : 0; }
+
+void mg_proc_event_set(int i)
+{
+    if (!g_proc_words || i < 0 || i >= g_proc_nwords) return;
+    mg_atomic_add(&g_proc_words[i], 1);
+    mg_futex_wake(&g_proc_words[i], true);
+}
+
+bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
+{
+    if (!g_proc_words || i < 0 || i >= g_proc_nwords) {
+        mg_sleep_ns(timeout_ns);
+        return false;
+    }
+    if ((u32)g_proc_words[i] != seq) return true;
+    mg_futex_wait(&g_proc_words[i], (i32)seq, timeout_ns ? timeout_ns : 1);
+    return (u32)g_proc_words[i] != seq;
+}
+
+int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
+{
+    (void)child;
+    (void)host_id;
+    snprintf(why, size, "iOS: an app's process is not copied here, its processes are scopes of this one");
+    return -1;
+}
+
+void mg_host_fork_started(void) {}
+mg_hproc mg_host_parent(void) { return 0; }
+u32 mg_host_pid(void) { return (u32)getpid(); }
+
+bool mg_hproc_read(mg_hproc p, mg_addr at, void *buf, size_t n)
+{
+    (void)p; (void)at; (void)buf; (void)n;
+    return false;
+}
+
+bool mg_hproc_write(mg_hproc p, mg_addr at, const void *buf, size_t n)
+{
+    (void)p; (void)at; (void)buf; (void)n;
+    return false;
+}
+
+bool mg_hproc_ended(mg_hproc p, u64 timeout_ns, int *status)
+{
+    (void)p;
+    mg_sleep_ns(timeout_ns);
+    if (status) *status = 0;
+    return false;
+}
+
+bool mg_hproc_kill(mg_hproc p, int status)
+{
+    (void)p;
+    (void)status;
+    return false;
+}
+
+void mg_hproc_close(mg_hproc p) { (void)p; }
+mg_hproc mg_hproc_open(u32 host_id) { (void)host_id; return 0; }
+
+void mg_host_exit_now(int status)
+{
+    if ((status & 0x7f) == 0) _exit((status >> 8) & 0xff);
+    signal(status & 0x7f, SIG_DFL);
+    kill(getpid(), status & 0x7f);
+    _exit(128 + (status & 0x7f));
+}
+
+void mg_file_set_inherit(mg_file *f, bool on) { (void)f; (void)on; }
+void mg_section_set_inherit(mg_section *s, bool on) { (void)s; (void)on; }
+void mg_mem_watch_open(void *p, size_t size) { (void)p; (void)size; }
+
 bool mg_host_probe_breakpoints(char *out, size_t size)
 {
     snprintf(out, size, "not probed on this host");
@@ -3530,6 +3721,10 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
         prev_end = at + size;
         if (prev_end < at) break;
         at = prev_end;
+    }
+    if (!free_mb) {
+        *committed_mb = (u32)((free_b + reserved + committed) >> 20);
+        return true;
     }
     if (free_mb) *free_mb = (u32)(free_b >> 20);
     if (largest_free_mb) *largest_free_mb = (u32)(largest >> 20);
@@ -3671,13 +3866,6 @@ u32 mg_host_reserve_held(u32 *count)
 
 u32 mg_thread_live_count(void) { return 0; }
 
-bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
-{
-    (void)k;
-    (void)whose;
-    return false;
-}
-
 u64 mg_host_reserved_in(const void *base, size_t size)
 {
     (void)base;
@@ -3717,17 +3905,464 @@ void *mg_host_d3d11_shared_texture(void *device, int width, int height, void **h
 }
 void mg_host_d3d11_texture_free(void *texture, void *mutex) { (void)texture; (void)mutex; }
 
-bool mg_host_free_stretches(u32 *mb, int n)
+/*
+ * The regions of the address space one by one (vm_region_recurse_64 at depth 0: the shared cache of the system's libraries
+ * is one region, a submap): what lies between two regions is free. f is called with each region; false ends the walk. Its
+ * short facts, which walk no pages (the long ones count each region's resident pages, a page at a time).
+ */
+typedef bool (*region_fn)(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info, void *ctx);
+
+static vm_address_t walk_regions(region_fn f, void *ctx)
 {
-    (void)mb; (void)n;
-    return false;
+    vm_address_t at = 0x1000, end = 0x1000;
+    for (;;) {
+        vm_size_t size = 0;
+        natural_t depth = 0;
+        vm_region_submap_short_info_data_64_t info;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&info, &count) != KERN_SUCCESS) break;
+        if (!f(at, size, &info, ctx)) break;
+        end = at + size;
+        if (end < at) break;
+        at = end;
+    }
+    return end;
 }
 
-void mg_host_set_address_whose(mg_address_whose_fn whose) { (void)whose; }
+typedef struct {
+    u32 *mb;
+    int n;
+    vm_address_t prev_end;
+} stretches_ctx;
+
+static bool stretch_region(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info, void *ctx)
+{
+    stretches_ctx *c = (stretches_ctx *)ctx;
+    (void)info;
+    if (at > c->prev_end && c->n > 0) {
+        const u32 gap = (u32)((at - c->prev_end) >> 20);
+        int k;
+        if (gap > c->mb[c->n - 1]) {
+            /* In its place among the largest so far. */
+            for (k = c->n - 1; k > 0 && c->mb[k - 1] < gap; k--) c->mb[k] = c->mb[k - 1];
+            c->mb[k] = gap;
+        }
+    }
+    c->prev_end = at + size;
+    return true;
+}
+
+bool mg_host_free_stretches(u32 *mb, int n)
+{
+    stretches_ctx c;
+    int i;
+    for (i = 0; i < n; i++) mb[i] = 0;
+    c.mb = mb;
+    c.n = n;
+    c.prev_end = 0x1000;
+    walk_regions(stretch_region, &c);
+    return true;
+}
+
+/*
+ * The address space as a map, in the log, as Windows' says it (host/mg_host_win32.c): runs of regions of one owner from the
+ * bottom up, each with the address it starts at, and the free stretches between; then what each owner holds in all. An
+ * iOS 6 process on a 32-bit ARM has some 1 GB of addresses below the shared cache and the kernel's, and Chromium's WebView
+ * ran out of them in Google's sign-in on the iPad 2 (33 MB free, none of the stretches over 3 MB, 2026-12-19) with no word of
+ * who had them. Owners as the core names them (mg_host_set_address_whose: the Java heap's arenas, a library's image, an
+ * app's mapping), else as Mach says: the shared cache (a submap), an image dyld loaded, a view of a file (by its name where
+ * the kernel says it), and private memory by its tag -- malloc's, IOKit's (the graphics processor's buffers), Core
+ * Animation's, the thread stacks pthread made -- or "others" with none.
+ */
+static mg_address_whose_fn g_map_whose;
+static pthread_mutex_t g_map_lock = PTHREAD_MUTEX_INITIALIZER;
+static u64 g_map_said_at;
+static u32 g_maps_said;
+/* (Names made here -- an image's, a file's -- kept for the runs to be told apart by their labels' pointers.) */
+static char g_map_names[96][80];
+static u32 g_nmap_names;
+
+void mg_host_set_address_whose(mg_address_whose_fn whose) { g_map_whose = whose; }
+
+static const char *map_name(const char *path, const char *kind)
+{
+    const char *base = strrchr(path, '/');
+    char name[80];
+    u32 i;
+    snprintf(name, sizeof(name), "%s %s", base ? base + 1 : path, kind);
+    for (i = 0; i < g_nmap_names; i++)
+        if (!strcmp(g_map_names[i], name)) return g_map_names[i];
+    if (g_nmap_names == MG_COUNT(g_map_names)) return NULL;
+    memcpy(g_map_names[g_nmap_names], name, sizeof(name));
+    return g_map_names[g_nmap_names++];
+}
+
+static const char *tag_label(unsigned tag)
+{
+    switch (tag) {
+    case VM_MEMORY_MALLOC: case VM_MEMORY_MALLOC_SMALL: case VM_MEMORY_MALLOC_LARGE: case VM_MEMORY_MALLOC_HUGE:
+    case VM_MEMORY_REALLOC: case VM_MEMORY_MALLOC_TINY: case VM_MEMORY_MALLOC_LARGE_REUSABLE: case VM_MEMORY_MALLOC_LARGE_REUSED:
+    case VM_MEMORY_MALLOC_NANO:
+        return "malloc";
+    case VM_MEMORY_IOKIT: return "IOKit (the graphics processor's buffers)";
+    case VM_MEMORY_STACK: return "thread stacks";
+    case VM_MEMORY_GUARD: return "guard pages";
+    case VM_MEMORY_MACH_MSG: return "Mach messages";
+    case VM_MEMORY_FOUNDATION: return "Foundation";
+    case VM_MEMORY_COREGRAPHICS: case VM_MEMORY_COREGRAPHICS_SHARED: case VM_MEMORY_COREGRAPHICS_BACKINGSTORES: return "Core Graphics";
+    case VM_MEMORY_LAYERKIT: return "Core Animation";
+    case VM_MEMORY_CGIMAGE: return "CGImage";
+    case VM_MEMORY_IMAGEIO: return "ImageIO";
+    case VM_MEMORY_ATS: return "fonts (ATS)";
+    case VM_MEMORY_DYLD: case VM_MEMORY_DYLD_MALLOC: return "dyld";
+    case VM_MEMORY_GLSL: return "GLSL";
+    case VM_MEMORY_SQLITE: return "SQLite";
+    case VM_MEMORY_LIBDISPATCH: return "libdispatch";
+    case VM_MEMORY_OS_ALLOC_ONCE: return "the system's once-allocations";
+    case 0: return NULL;
+    case CORE_TAG: return "the core's, no name";
+    default: {
+        /* (By its number: what iOS's own libraries tag their memory with is not all in the SDK's list.) */
+        char n[16];
+        const char *named;
+        snprintf(n, sizeof(n), "%u", tag);
+        named = map_name(n, "(memory of that tag)");
+        return named ? named : "others with a tag";
+    }
+    }
+}
+
+typedef struct {
+    vm_address_t at;
+    u64 size;
+    const char *label;
+    u32 count;
+} map_run;
+
+typedef struct {
+    map_run *runs;
+    int nruns, max, holes[6];
+    u64 free_bytes;
+    vm_address_t prev_end;
+} map_ctx;
+
+static const char *region_label(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info)
+{
+    const char *label;
+    Dl_info dl;
+    u32 i;
+    for (i = 0; i < RESERVES; i++)
+        if (g_reserves[i].at && (vm_address_t)g_reserves[i].at <= at && at < (vm_address_t)g_reserves[i].at + ((vm_size_t)g_reserves[i].mb << 20))
+            return "the addresses kept in reserve";
+    if (info->is_submap) return "the system's shared libraries (the shared cache)";
+    if (g_map_whose && (label = g_map_whose((const void *)at, (size_t)size)) != NULL) {
+        /* (A view the core made: of which file, where the kernel says.) */
+        char path[1024], kind[72];
+        const char *named;
+        if (info->external_pager && mg_sys_region_filename((uint32_t)at, path, sizeof(path)) > 0) {
+            snprintf(kind, sizeof(kind), "(%s)", label);
+            if ((named = map_name(path, kind)) != NULL) return named;
+        }
+        return label;
+    }
+    if (dladdr((const void *)at, &dl) && dl.dli_fname && (label = map_name(dl.dli_fname, "(image)")) != NULL) return label;
+    if (info->external_pager) {
+        char path[1024];
+        /* (Its 64-bit argument laid out as iOS lays it out: host/darwin/mg_darwin_sys.c.) */
+        if (mg_sys_region_filename((uint32_t)at, path, sizeof(path)) > 0 && (label = map_name(path, "(view)")) != NULL) return label;
+        return "views of files";
+    }
+    if ((label = tag_label(info->user_tag)) != NULL) {
+        if (info->user_tag == CORE_TAG && info->protection == VM_PROT_NONE) return "the core's, no name, no access";
+        return label;
+    }
+    /* (Memory shared by a Mach memory entry -- the core's ashmem and memfd, shared mappings of no file -- apart from private.) */
+    if (info->share_mode == SM_SHARED || info->share_mode == SM_TRUESHARED || info->share_mode == SM_SHARED_ALIASED)
+        return info->protection == VM_PROT_NONE ? "shared memory, no access" : "shared memory";
+    if (info->share_mode != SM_PRIVATE && info->share_mode != SM_EMPTY) {
+        /* (By how it is shared, by number: copy-on-write 1, aliased 6.) */
+        char n[16];
+        const char *named;
+        snprintf(n, sizeof(n), "%u", (unsigned)info->share_mode);
+        named = map_name(n, "(others of that share mode)");
+        if (named) return named;
+    }
+    return info->protection == VM_PROT_NONE ? "others, no access" : "others";
+}
+
+static bool map_region(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info, void *ctx)
+{
+    map_ctx *c = (map_ctx *)ctx;
+    const char *label;
+    if (at > c->prev_end) {
+        const u64 gap = at - c->prev_end, mb = gap >> 20;
+        c->free_bytes += gap;
+        c->holes[mb < 1 ? 0 : mb < 4 ? 1 : mb < 16 ? 2 : mb < 64 ? 3 : mb < 256 ? 4 : 5]++;
+        if (gap >= 65536 && c->nruns < c->max) {
+            c->runs[c->nruns].at = c->prev_end;
+            c->runs[c->nruns].size = gap;
+            c->runs[c->nruns].label = NULL;
+            c->runs[c->nruns].count = 1;
+            c->nruns++;
+        }
+    }
+    c->prev_end = at + size;
+    label = region_label(at, size, info);
+    if (c->nruns && c->runs[c->nruns - 1].label == label && c->runs[c->nruns - 1].at + c->runs[c->nruns - 1].size == at) {
+        c->runs[c->nruns - 1].size += size;
+        c->runs[c->nruns - 1].count++;
+    } else if (c->nruns < c->max) {
+        c->runs[c->nruns].at = at;
+        c->runs[c->nruns].size = size;
+        c->runs[c->nruns].label = label;
+        c->runs[c->nruns].count = 1;
+        c->nruns++;
+    }
+    return true;
+}
+
+static void map_line_add(char *line, size_t cap, size_t *used, const char *item)
+{
+    const char *text = item;
+    if (*used + strlen(item) >= cap - 1) {
+        mg_info("addresses:   %s", line);
+        line[0] = 0;
+        *used = 0;
+        if (item[0] == ';') text = item + 2;
+    }
+    memcpy(line + *used, text, strlen(text) + 1);
+    *used += strlen(text);
+}
+
+/*
+ * What holds the addresses, by kind (mg_host.h), as Mach says it region by region: the images -- the shared cache of the
+ * system's libraries (a submap) and what dyld loaded --, the views of files and the memory shared by a Mach memory entry, and
+ * the private memory, committed where it has access and reserved where it has none. Mach has no allocation as Windows has
+ * one (VirtualAlloc's, of one base however its pages' access is set since): part of a region given another access becomes a
+ * region of its own, the second beginning in their object where the first ends (an anonymous region begins at 0 as it is
+ * made). So an allocation here is a run of private regions side by side of one tag, each beginning in its object where the
+ * one before it ends -- Mach joins no two of more than 128 KB of their own. Its owner as `whose` names it; else a thread's
+ * stack or the system's memory by its tag (malloc's, IOKit's, Core Animation's); else none: the core's memory of no owner,
+ * among which the allocations of exactly 1 MB no one has are counted (Windows' segment heap's there). The stacks of the
+ * program's header are Windows' alone: none here.
+ */
+#define CENSUS_OWNERS 6
+typedef struct census_size {
+    u32 kb, count;
+    struct { const char *whose; u32 count; } by[CENSUS_OWNERS];
+} census_size;
+
+typedef struct census_ctx {
+    mg_host_address_kinds *k;
+    mg_address_whose_fn whose;
+    census_size *seen;
+    int nseen, max;
+    u64 images, views, priv, priv_reserved, others_1mb_reserved;
+    /* The allocation being added up: where it begins and ends, its bytes and those of no access, its tag and object, and where in that the next region would go on. */
+    vm_address_t base, end;
+    u64 size, reserved, next_offset;
+    unsigned tag;
+    u32 object;
+} census_ctx;
+
+/* (Kept from one census to the next under g_map_lock: a census may be asked for on a thread of a small stack.) */
+static census_size g_census_seen[192];
+
+static void census_owner(census_size *s, const char *whose)
+{
+    int i;
+    for (i = 0; i < CENSUS_OWNERS && s->by[i].count && s->by[i].whose != whose; i++) {}
+    if (i == CENSUS_OWNERS) return;
+    s->by[i].whose = whose;
+    s->by[i].count++;
+}
+
+/* The allocation added up so far counted by its size, with its owner. */
+static void census_close(census_ctx *c)
+{
+    const char *owner;
+    u32 kb;
+    int i;
+    if (!c->size) return;
+    owner = c->whose ? c->whose((const void *)c->base, (size_t)c->size) : NULL;
+    if (!owner && c->tag && c->tag != CORE_TAG) owner = tag_label(c->tag);
+    if (!owner && c->size == ((u64)1 << 20)) {
+        c->k->others_1mb++;
+        c->others_1mb_reserved += c->reserved;
+    }
+    kb = (u32)(c->size >> 10);
+    for (i = 0; i < c->nseen && c->seen[i].kb != kb; i++) {}
+    if (i == c->nseen && c->nseen < c->max) {
+        memset(&c->seen[i], 0, sizeof(c->seen[i]));
+        c->seen[c->nseen++].kb = kb;
+    }
+    if (i < c->nseen) {
+        c->seen[i].count++;
+        census_owner(&c->seen[i], owner);
+    }
+    c->size = 0;
+}
+
+static bool census_region(vm_address_t at, vm_size_t size, const vm_region_submap_short_info_data_64_t *info, void *ctx)
+{
+    census_ctx *c = (census_ctx *)ctx;
+    Dl_info dl;
+    if (info->is_submap || (dladdr((const void *)at, &dl) && dl.dli_fname)) {
+        census_close(c);
+        c->images += size;
+        return true;
+    }
+    if (info->external_pager || info->share_mode == SM_SHARED || info->share_mode == SM_TRUESHARED || info->share_mode == SM_SHARED_ALIASED) {
+        census_close(c);
+        c->views += size;
+        return true;
+    }
+    if (info->protection == VM_PROT_NONE) c->priv_reserved += size;
+    else c->priv += size;
+    if (c->size && at == c->end && info->user_tag == c->tag && info->offset == c->next_offset &&
+        (info->object_id == c->object || !info->object_id || !c->object)) {
+        /* (The same allocation, another access: the object it has, where the part before it had none yet.) */
+        if (!c->object) c->object = info->object_id;
+    } else {
+        census_close(c);
+        c->base = at;
+        c->tag = info->user_tag;
+        c->object = info->object_id;
+        c->reserved = 0;
+    }
+    c->size += size;
+    c->end = at + size;
+    c->next_offset = info->offset + size;
+    if (info->protection == VM_PROT_NONE) c->reserved += size;
+    return true;
+}
+
+bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
+{
+    census_ctx c;
+    int i, j, o;
+    memset(k, 0, sizeof(*k));
+    memset(&c, 0, sizeof(c));
+    c.k = k;
+    c.whose = whose;
+    c.seen = g_census_seen;
+    c.max = (int)MG_COUNT(g_census_seen);
+    pthread_mutex_lock(&g_map_lock);
+    walk_regions(census_region, &c);
+    census_close(&c);
+    k->images_mb = (u32)(c.images >> 20);
+    k->views_mb = (u32)(c.views >> 20);
+    k->private_mb = (u32)(c.priv >> 20);
+    k->private_reserved_mb = (u32)(c.priv_reserved >> 20);
+    k->others_1mb_reserved_mb = (u32)(c.others_1mb_reserved >> 20);
+    /* The four sizes that hold the most, and of each the owners with the most of them (none named: NULL), as Windows' census. */
+    for (j = 0; j < 4 && c.nseen; j++) {
+        int best = -1;
+        for (i = 0; i < c.nseen; i++)
+            if (c.seen[i].count && (best < 0 || (u64)c.seen[i].kb * c.seen[i].count > (u64)c.seen[best].kb * c.seen[best].count)) best = i;
+        if (best < 0) break;
+        k->sizes[j].kb = c.seen[best].kb;
+        k->sizes[j].count = c.seen[best].count;
+        for (o = 0; o < MG_ADDRESS_OWNERS; o++) {
+            int top = -1, b;
+            for (b = 0; b < CENSUS_OWNERS; b++)
+                if (c.seen[best].by[b].count && (top < 0 || c.seen[best].by[b].count > c.seen[best].by[top].count)) top = b;
+            if (top < 0) break;
+            k->sizes[j].by[o].whose = c.seen[best].by[top].whose;
+            k->sizes[j].by[o].count = c.seen[best].by[top].count;
+            c.seen[best].by[top].count = 0;
+        }
+        c.seen[best].count = 0;
+        k->nsizes = j + 1;
+    }
+    pthread_mutex_unlock(&g_map_lock);
+    return true;
+}
 
 void mg_host_address_map(const char *why, bool always)
 {
-    (void)why; (void)always;
+    map_ctx c;
+    vm_address_t end;
+    /* (Each line with its "addresses:   " within the log's 1024 characters.) */
+    char line[1000];
+    size_t used = 0;
+    struct { const char *label; u64 size; } owners[64];
+    int nowners = 0, i, k;
+    pthread_mutex_lock(&g_map_lock);
+    if (!always) {
+        const u64 now = mg_time_monotonic_ns();
+        if ((g_map_said_at && now - g_map_said_at < 30000000000ull) || ++g_maps_said > 6) {
+            pthread_mutex_unlock(&g_map_lock);
+            return;
+        }
+        g_map_said_at = now;
+    }
+    memset(&c, 0, sizeof(c));
+    c.max = 4096;
+    c.prev_end = 0x1000;
+    c.runs = (map_run *)calloc((size_t)c.max, sizeof(*c.runs));
+    if (!c.runs) {
+        pthread_mutex_unlock(&g_map_lock);
+        return;
+    }
+    end = walk_regions(map_region, &c);
+    mg_info("addresses, %s: %u MB free in holes of <1 MB %d, 1-4 MB %d, 4-16 MB %d, 16-64 MB %d, 64-256 MB %d, more %d, below %08lx where "
+            "the regions end; the map, from the bottom up (address, MB, whose; \"free\" a stretch no one has, xN regions side by side):",
+            why ? why : "asked for", (unsigned)(c.free_bytes >> 20), c.holes[0], c.holes[1], c.holes[2], c.holes[3], c.holes[4], c.holes[5],
+            (unsigned long)end);
+    line[0] = 0;
+    for (i = 0; i < c.nruns; i++) {
+        char item[160];
+        const map_run *r = &c.runs[i];
+        snprintf(item, sizeof(item), "%s%08lx %.1f %s", used ? "; " : "", (unsigned long)r->at, (double)r->size / 1048576.0,
+                 r->label ? r->label : "free");
+        if (r->label && r->count > 1) {
+            size_t n = strlen(item);
+            snprintf(item + n, sizeof(item) - n, " x%u", (unsigned)r->count);
+        }
+        map_line_add(line, sizeof(line), &used, item);
+        /* And what each owner holds in all, for the line after the map. */
+        if (r->label) {
+            for (k = 0; k < nowners && owners[k].label != r->label; k++) {}
+            if (k < nowners) owners[k].size += r->size;
+            else if (nowners < (int)MG_COUNT(owners)) {
+                owners[nowners].label = r->label;
+                owners[nowners].size = r->size;
+                nowners++;
+            }
+        }
+    }
+    if (used) mg_info("addresses:   %s", line);
+    if (c.nruns == c.max) mg_info("addresses:   (the map ends here: more than %d runs)", c.max);
+    /* The owners, the most first. */
+    for (i = 1; i < nowners; i++)
+        for (k = i; k > 0 && owners[k - 1].size < owners[k].size; k--) {
+            const char *l = owners[k].label;
+            const u64 sz = owners[k].size;
+            owners[k] = owners[k - 1];
+            owners[k - 1].label = l;
+            owners[k - 1].size = sz;
+        }
+    line[0] = 0;
+    used = 0;
+    for (i = 0; i < nowners; i++) {
+        char item[120];
+        snprintf(item, sizeof(item), "%s%s %.1f", used ? "; " : "", owners[i].label, (double)owners[i].size / 1048576.0);
+        if (!i) mg_info("addresses: by whose, MB, the most first:");
+        map_line_add(line, sizeof(line), &used, item);
+    }
+    if (used) mg_info("addresses:   %s", line);
+    {
+        /* And of malloc's regions how much is in blocks (all its zones: the core's own allocations, mg_alloc, are among them). */
+        malloc_statistics_t st;
+        memset(&st, 0, sizeof(st));
+        malloc_zone_statistics(NULL, &st);
+        mg_info("addresses: iOS's malloc (the core's own blocks among them): %.1f MB in %u blocks, of %.1f MB its regions have taken; "
+                "the most in blocks so far %.1f MB", (double)st.size_in_use / 1048576.0, (unsigned)st.blocks_in_use,
+                (double)st.size_allocated / 1048576.0, (double)st.max_size_in_use / 1048576.0);
+    }
+    free(c.runs);
+    pthread_mutex_unlock(&g_map_lock);
 }
 
 u32 mg_host_d3d11_removed_reason(void *device)

@@ -22,6 +22,7 @@
 #include "../ndk/mg_audio.h"
 #include "../ndk/mg_egl.h"
 #include "../ndk/mg_sensors.h"
+#include "mg_apart.h"
 #include "mg_bluetooth.h"
 #include "mg_cpu.h"
 #include "mg_nfc.h"
@@ -165,6 +166,8 @@ void mg_run_ended(int status, const char *reason)
     mg_info("run: the app has ended (status %d%s%s)", status, reason ? ", " : "", reason ? reason : "");
     /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
     if (status == 0 && !reason) mg_core_app_ended_cleanly();
+    /* An app that ended for want of addresses is started again at once, its next run another than this one was: mg_apart.h. */
+    if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
     /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
     /* (Nor a copy of the process: one TikTok Lite made ended so on the BlackBerry Leap, out of the first's sight, and the next start looked through the WebView's library anew, 12 s.) */
@@ -402,6 +405,8 @@ static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);
     mg_run_ended(-1, report);
+    /* (The next process waits for this one to be gone; else the thread that faulted stands here and the shell shows what happened.) */
+    if (g_restart) mg_host_exit_now(1);
 }
 
 /* ------------------------------------------------- the app's files
@@ -828,6 +833,60 @@ bool mg_run_services_settled(const char *storage_dir)
     free(checkin);
     free(accounts);
     return is;
+}
+
+/*
+ * Android tells Google Play services of its boot once after the phone's start, and what their modules do with it is done in processes
+ * of their own: jobs and flags are written to their files, their connections and watchers live on with those processes. Here each app
+ * that hosts them was told of a boot at each of its starts, and did all of that again: some seventy services bound, their check of the
+ * device among them, which reads all of their APK (236 MB); on an HP Elite x3 half to nine tenths of what the phone's processor did in
+ * an app's first twenty seconds, and 60 to 200 MB of the app's memory. So once they are settled (above) it is for their files' sake
+ * alone, and once a day is enough: the time it was last done and their APK's size and time are kept beside their data. One of Google's
+ * own apps does it, which has the most of them running anyway, the Play Store above all; where none was opened for three days, any.
+ */
+#define BOOT_EVERY_S 86400
+#define BOOT_ANY_S (3 * 86400)
+static char *boot_note(const char *gms_apk)
+{
+    mg_stat st;
+    if (!gms_apk || !mg_path_stat(gms_apk, &st, NULL)) return NULL;
+    return mg_sprintf("%lld %lld", (long long)st.size, (long long)(st.mtime_ns / 1000000000));
+}
+
+bool mg_run_services_boot_due(const char *storage_dir, const char *gms_apk, const char *package)
+{
+    char *path = mg_sprintf("%s/services/boot-done.txt", storage_dir), *note = boot_note(gms_apk), *end = NULL;
+    const i64 now = (i64)(mg_time_realtime_ns() / 1000000000ull);
+    size_t n = 0;
+    u8 *said = mg_file_read_all(path, &n);
+    char text[96] = "";
+    i64 last;
+    bool due = true;
+    if (said) {
+        if (n >= sizeof(text)) n = sizeof(text) - 1;
+        memcpy(text, said, n);
+        text[n] = 0;
+    }
+    last = strtoll(text, &end, 10);
+    /* (A clock set back since: due, as one that was never told.) */
+    if (last > 0 && end && *end == ' ' && now >= last && note && !strcmp(end + 1, note))
+        due = now - last >= (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending") ? BOOT_EVERY_S : BOOT_ANY_S);
+    free(said);
+    free(note);
+    free(path);
+    return due;
+}
+
+void mg_run_services_boot_done(const char *storage_dir, const char *gms_apk)
+{
+    char *path = mg_sprintf("%s/services/boot-done.txt", storage_dir), *note = boot_note(gms_apk);
+    if (note) {
+        char *text = mg_sprintf("%lld %s", (long long)(mg_time_realtime_ns() / 1000000000ull), note);
+        mg_file_write_all(path, text, strlen(text));
+        free(text);
+    }
+    free(note);
+    free(path);
 }
 
 /*
@@ -1316,6 +1375,47 @@ static bool app_read(const megler_run_config *config, mg_apk_info *info)
     return ok;
 }
 
+/* The app begun before its shell was ready for it (megler.h, megler_app_waits). */
+#define SHELL_WAIT_NS (60ull * 1000000000ull)
+static struct {
+    mg_lock lock;
+    mg_cond over;
+    bool made, waits;
+} g_shell_wait = { MG_LOCK_NAMED("the app's wait for its shell") };
+
+void megler_app_waits(bool waits)
+{
+    mg_lock_acquire(&g_shell_wait.lock);
+    if (!g_shell_wait.made) {
+        mg_cond_init(&g_shell_wait.over);
+        g_shell_wait.made = true;
+    }
+    g_shell_wait.waits = waits;
+    if (!waits) mg_cond_broadcast(&g_shell_wait.over);
+    mg_lock_release(&g_shell_wait.lock);
+}
+
+void megler_app_goes(const megler_storage_host *storage)
+{
+    if (storage) mg_run_storage(megler_storage_dir(), storage);
+    megler_app_waits(false);
+}
+
+u32 mg_run_wait_for_shell(void)
+{
+    const u64 began = mg_time_monotonic_ns();
+    u64 waited = 0;
+    mg_lock_acquire(&g_shell_wait.lock);
+    while (g_shell_wait.waits && waited < SHELL_WAIT_NS) {
+        mg_cond_wait_ns(&g_shell_wait.over, &g_shell_wait.lock, SHELL_WAIT_NS - waited);
+        waited = mg_time_monotonic_ns() - began;
+    }
+    if (g_shell_wait.waits) mg_warn("run: the shell has not said that the app may go on for a minute: it does");
+    g_shell_wait.waits = false;
+    mg_lock_release(&g_shell_wait.lock);
+    return (u32)(waited / 1000000u);
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;
@@ -1490,6 +1590,13 @@ bool mg_run_start(const megler_run_config *config)
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB
      * (Asphalt 9's buffers of Mesa's that found none were 32 and 40 MB), taken before the app has made anything; the flag
      * address-reserve-<MB> takes another size, address-reserves-<N> another number (to 4), no-address-reserve none.
+     *
+     * On iOS none unless those flags ask: a 32-bit process there has 1 GB of addresses, the system's shared cache a quarter
+     * of them, and what fails as they run out is iOS's own -- a thread's stack (pthread_create), CoreFoundation's and the
+     * core's malloc, the graphics driver's -- which no reserve can be given to. Chromium's WebView in Google's sign-in on
+     * the iPad 2 could start no thread with 9 MB free beside two reserves of 48 MB (2026-12-19); and one of 32 MB, taken at
+     * the top of the largest free stretch, cut the stretch the WebView's 72 MB library went into, and it did not load with
+     * 182 MB free (2026-12-20). (Where one is kept there, the memory meter gives it back as the addresses run out.)
      */
     /* The core's big blocks (bitmaps' pixels) at the top of the free addresses (mg_base.c, "big blocks"); big-blocks-low: the heap's. */
     mg_big_set_high(!mg_flag("big-blocks-low"));
@@ -1542,7 +1649,11 @@ bool mg_run_start(const megler_run_config *config)
     /* And what a thread that waits for long gives back of its stack (host/mg_host_win32.c, mg_thread_stack_rest): stack-no-rest, nothing. */
     if (mg_flag("stack-no-rest")) mg_thread_stacks_rest_set(false);
     if (sizeof(void *) == 4 && !mg_flag("no-address-reserve")) {
+#if defined(__APPLE__)
+        int mb = 32, count = 0;
+#else
         int mb = 48, count = 2;
+#endif
         mg_flags_each("address-reserve-", reserve_size_flag, &mb);
         mg_flags_each("address-reserves-", reserve_count_flag, &count);
         if (mb > 0 && count > 0) {

@@ -18,13 +18,23 @@ typedef struct mg_nwindow_ops mg_nwindow_ops;
 
 /*
  * A layer of surface control's (mg_ndk.c) as it is drawn into its window: its hardware buffer (an AHardwareBuffer *), the
- * part of the buffer drawn, and where in the window -- left, top, right, bottom, in pixels, rows top first, as the buffer's
- * and the window's are.
+ * part of the buffer drawn, where in the window, and the part of the window it is cut to (all 0: not cut) -- left, top,
+ * right, bottom, in pixels, rows top first, as the buffer's and the window's are -- and how it is turned on its way there
+ * (NATIVE_WINDOW_TRANSFORM_*, mg_nwindow_layer_from). It is laid over what is under it by its pixels' alpha, their colours
+ * premultiplied; by none of theirs where the app said it is opaque. `alpha`: how much of the whole of it shows, 0 to 1.
+ * Without a buffer: a flat colour, not premultiplied, over the whole of its place.
  */
 typedef struct mg_nwindow_layer {
     void *buffer;
-    i32 src[4], dst[4];
+    i32 src[4], dst[4], cut[4];
+    i32 transform;
+    bool opaque;
+    float alpha;
+    float colour[3];
 } mg_nwindow_layer;
+
+/* Where in the part of a buffer a point of its place comes from, both 0 to 1 from the left and from the top: a layer's turn undone. */
+void mg_nwindow_layer_from(i32 transform, float *x, float *y);
 
 typedef struct mg_nwindow {
     volatile i32 refs;
@@ -33,6 +43,8 @@ typedef struct mg_nwindow {
     int format;
     const mg_nwindow_ops *ops;     /* a window that is not a driver's (a SurfaceView's: drivers/mg_java_ndk.c); NULL for a driver's */
     i32 dataspace;                 /* what ANativeWindow_setBuffersDataSpace said (ADataSpace); 0, UNKNOWN, before */
+    i64 time_ns;                   /* the time its app gave the next frame drawn with OpenGL ES (mg_egl_presentation_time), 0 too, where... */
+    bool timed;                    /* ...it gave one */
 } mg_nwindow;
 
 /*

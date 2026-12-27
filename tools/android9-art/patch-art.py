@@ -573,6 +573,35 @@ patch('runtime/native/java_lang_VMClassLoader.cc', [
 ''', BOOT_FRAMEWORK, 'before'),
 ])
 
+# And a DelegateLastClassLoader's: the boot class path's classes come before its own files', and here those of Megler's framework did not, where ART looks for a class itself
+# (FindClassInBaseDexClassLoader; BootClassLoader.loadClass, above, is asked where it does not know the loaders' chain). Google Play services 26 loads each of its modules with
+# one, and R8 puts into a module an empty class of a name of Android's newer than the module's minSdkVersion that one of its own extends, whose initializer throws: Play Games'
+# sign-in found that one for android.util.FloatProperty as its first button was made, and ended the app (Arknights, 2026-12-27: InflateException, NoClassDefFoundError).
+#
+# Asked at run time alone: a compile has no system class loader.
+LAST_FRAMEWORK = '''    {  // MEGLER: lastframework
+      jobject megler_system = Runtime::Current()->GetSystemClassLoader();
+      if (megler_system != nullptr) {
+        StackHandleScope<1> hs(self);
+        Handle<mirror::ClassLoader> h_system(hs.NewHandle(soa.Decode<mirror::ClassLoader>(megler_system)));
+        if (h_system.Get() != class_loader.Get() &&
+            FindClassInBaseDexClassLoader(soa, self, descriptor, hash, h_system, result) &&
+            *result != nullptr) {
+          return true;  // The class is the framework's: on Android, the boot class path's.
+        }
+      }
+    }
+
+'''
+RUNNING_ONLY += [LAST_FRAMEWORK]
+patch('runtime/class_linker.cc', [
+    ('lastframework', '''    *result = FindClassInBaseDexClassLoaderClassPath(soa, descriptor, hash, class_loader);
+    if (*result != nullptr) {
+      return true;  // Found the class in the current class loader
+    }
+''', LAST_FRAMEWORK, 'before'),
+])
+
 # A method that has become hot in a loop goes on in its compiled code from the middle of that loop (on-stack replacement, OSR): the stub below
 # lays out the compiled method's frame and jumps behind its beginning, where a method puts by the registers it uses of its caller's. At its end
 # the method takes them back from its frame all the same. The stub saved the core registers itself, and gave them back after it; not s16 to
@@ -2065,8 +2094,9 @@ patch('runtime/gc/accounting/atomic_stack.h', [
 # 0.1.0.939 (the stacks' census, by the pages touched): Facebook 100 KB (ExoPlayer), TikTok Lite 72 KB, Spotify 100 KB,
 # of some 600 threads none past 128 KB; the natives test's deep-callbacks (native and Java calling each other 150 levels
 # deep, as Meta's FlexLayout does) takes 3008 bytes a level, 451 KB. The extra is Megler's to say (MeglerSetNativeStackExtra,
-# artvm/mg_artvm.c: 768 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for, and
-# GLSurfaceView's and a render thread (their GL drivers' native code), keep the 1 MB.
+# artvm/mg_artvm.c: 512 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for,
+# GLSurfaceView's and a render thread (their GL drivers' native code), and Unity's and SDL's own, on which a game's
+# native code runs as on a main thread, keep the 1 MB.
 patch('runtime/thread.cc', [
     ('stackextradef', '''static size_t FixStackSize(size_t stack_size) {''', '''static size_t g_megler_native_stack_extra = 1 * MB;  // MEGLER: stackextradef (patch-art.py)
 
@@ -2085,7 +2115,7 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
   const size_t megler_asked = stack_size;  // MEGLER: stackextrakeep
   stack_size = FixStackSize(stack_size);
   if (g_megler_native_stack_extra < 1 * MB) {
-    // The whole 1 MB for a size the app asked for, and for the GL and render threads, whose drivers' code is deep.
+    // The whole 1 MB for a size the app asked for, for the GL and render threads, whose drivers' code is deep, and for a game's own main one.
     bool full = megler_asked != 0;
     if (!full) {
       ScopedObjectAccess soa(env);
@@ -2094,13 +2124,108 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
       if (name != nullptr && name->IsString()) {
         std::string n = name->AsString()->ToModifiedUtf8();
         full = n.compare(0, 8, "GLThread") == 0 || n.find("RenderThread") != std::string::npos ||
-            n.compare(0, 2, "GL") == 0;
+            n.compare(0, 2, "GL") == 0 || n == "UnityMain" || n == "SDLThread";
       }
     }
     if (full) {
       stack_size += 1 * MB - g_megler_native_stack_extra;
     }
   }''', 'replace'),
+])
+
+# Every thread that runs Java has a table of its local references, 512 entries, 8 KB, and it was a mapping of its own: 64 KB of the addresses on
+# Windows, which hands them out no smaller. The 350 threads of Subway Surfers held 22 MB for 3 (0.1.0.1015). They are had out of pieces of 512 KB, 64 to
+# a piece, and given back for the next thread, empty; a table that grows (Resize) goes to a mapping of its own as before.
+#   - "localtables": the pieces; "localtablestake", "localtablesgive": a thread's table's beginning and end; "localtablesgrow": the end of one that has grown.
+LOCAL_TABLES = '''// MEGLER: localtables (tools/android9-art/patch-art.py)
+// The tables of local references of the threads' first size, out of pieces that stay the process's.
+struct MeglerLocalTables {
+  static constexpr size_t kTable = 512 * sizeof(IrtEntry);  // jni_env_ext.h, kLocalsInitial
+  static constexpr size_t kPiece = 64 * kTable;
+
+  std::mutex lock;
+  std::vector<std::unique_ptr<MemMap>> pieces;
+  std::vector<uint8_t*> free;
+
+  // One of zeroes; null where there is no room for a piece more.
+  uint8_t* Take() {
+    std::lock_guard<std::mutex> mu(lock);
+    if (free.empty()) {
+      std::string error;
+      std::unique_ptr<MemMap> piece(
+          MemMap::MapAnonymous("local ref tables", nullptr, kPiece, PROT_READ | PROT_WRITE, false, false, &error));
+      if (piece == nullptr) {
+        return nullptr;
+      }
+      for (size_t at = kPiece; at != 0; at -= kTable) {
+        free.push_back(piece->Begin() + at - kTable);
+      }
+      pieces.push_back(std::move(piece));
+    }
+    uint8_t* table = free.back();
+    free.pop_back();
+    return table;
+  }
+
+  // Back again, if it is one of these.
+  void Give(uint8_t* table) {
+    std::lock_guard<std::mutex> mu(lock);
+    for (const std::unique_ptr<MemMap>& piece : pieces) {
+      if (table >= piece->Begin() && table < piece->End()) {
+        memset(table, 0, kTable);
+        free.push_back(table);
+        return;
+      }
+    }
+  }
+};
+
+static MeglerLocalTables& LocalTables() {
+  static MeglerLocalTables* tables = new MeglerLocalTables;  // (Never deleted: threads end after a process's static objects do.)
+  return *tables;
+}
+
+'''
+patch('runtime/indirect_reference_table.cc', [
+    ('localtables', '''IndirectReferenceTable::IndirectReferenceTable(size_t max_count,
+''', LOCAL_TABLES, 'before'),
+    ('localtablesincludes', '''#include <cstdlib>
+''', '''#include <memory>  // MEGLER: localtablesincludes
+#include <mutex>
+#include <vector>
+''', 'after'),
+    ('localtablestake', '''  table_mem_map_.reset(MemMap::MapAnonymous("indirect ref table", nullptr, table_bytes,
+                                            PROT_READ | PROT_WRITE, false, false, error_msg));
+''', '''  if (desired_kind == kLocal && table_bytes == MeglerLocalTables::kTable) {  // MEGLER: localtablestake
+    uint8_t* table = LocalTables().Take();
+    if (table != nullptr) {
+      table_mem_map_.reset(MemMap::MapDummy("indirect ref table", table, table_bytes));
+    }
+  }
+  if (table_mem_map_ == nullptr) {
+    table_mem_map_.reset(MemMap::MapAnonymous("indirect ref table", nullptr, table_bytes,
+                                              PROT_READ | PROT_WRITE, false, false, error_msg));
+  }
+''', 'replace'),
+    ('localtablesgive', '''IndirectReferenceTable::~IndirectReferenceTable() {
+}
+''', '''IndirectReferenceTable::~IndirectReferenceTable() {
+  if (kind_ == kLocal && table_mem_map_ != nullptr) {  // MEGLER: localtablesgive
+    uint8_t* table = table_mem_map_->Begin();
+    table_mem_map_.reset();
+    LocalTables().Give(table);
+  }
+}
+''', 'replace'),
+    ('localtablesgrow', '''  memcpy(new_map->Begin(), table_mem_map_->Begin(), table_mem_map_->Size());
+  table_mem_map_ = std::move(new_map);
+''', '''  memcpy(new_map->Begin(), table_mem_map_->Begin(), table_mem_map_->Size());
+  uint8_t* megler_table = table_mem_map_->Begin();  // MEGLER: localtablesgrow
+  table_mem_map_ = std::move(new_map);
+  if (kind_ == kLocal) {
+    LocalTables().Give(megler_table);
+  }
+''', 'replace'),
 ])
 
 # The JIT's code cache stays writable and executable for good, as Android 10's JIT has it where it cannot have two views.

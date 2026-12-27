@@ -792,7 +792,8 @@ void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
     return block;
 }
 
-void mg_patch_syscall_stack_free(void *block) { mg_mem_release((u8 *)block + MG_SC_WORDS * sizeof(mg_addr) - SC_STACK, SC_STACK); }
+/* (By its reservation: a thread that ends inside a signal's handler has the handler's block, bionic/mg_libc_misc.c, handler_words.) */
+void mg_patch_syscall_stack_free(void *block) { mg_mem_release((void *)((mg_addr *)block)[MG_SC_BASE], SC_STACK); }
 
 /* The first halfword of a 32-bit Thumb instruction. */
 static bool is_t32_first(u16 h) { return (h >> 11) >= 0x1D; }
@@ -1362,6 +1363,12 @@ bool mg_patch_lib_pristine(const mg_lib *lib)
      * over its code (bionic/mg_libc_mem.c, over_image). Its four system calls stop at hardware breakpoints on a phone.
      */
     if (!strcmp(lib->name, "libnesec.so") || (lib->soname && !strcmp(lib->soname, "libsecexe.so"))) return true;
+    /*
+     * Alibaba's SecurityGuard, libsgmainso-<version>.so: with its code patched Taobao ended at the same place of it each time a token
+     * was asked for (6.8.261102, +0x10353c), its PLT left alone or not; left as the file has it, two system calls at breakpoints, it went
+     * on (issue #54, tried by wukenadela on a phone with the flag below).
+     */
+    if (!strncmp(lib->name, "libsgmainso-", 12)) return true;
     /*
      * DroidGuard returns a shorter result if its code changes, including when its ARM syscall stub becomes a UDF.
      * The server can send a VM with another library name. Both VMs export these same JNI functions.

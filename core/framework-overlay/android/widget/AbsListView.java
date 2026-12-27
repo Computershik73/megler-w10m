@@ -2999,9 +2999,7 @@ public abstract class AbsListView extends AdapterView<ListAdapter> implements Te
             mOldItemCount = mItemCount;
             mItemCount = mAdapter.getCount();
             // Megler: and be laid out, for no touch finds a row before that. On Android a window's first traversal tells of the touch
-            // mode, at which a list lays itself out (onTouchModeChanged); and a stopped activity's views stay attached there, where
-            // here its window is taken away and comes back (Activity.meglerStop, meglerResume): every list was deaf after another
-            // activity had been over it.
+            // mode, at which a list lays itself out (onTouchModeChanged).
             requestLayout();
         }
     }

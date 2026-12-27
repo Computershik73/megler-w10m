@@ -104,6 +104,40 @@ static int mutex_notheld(sqlite3_mutex *m) { return m == NULL || m->owner != mg_
 
 static const sqlite3_mutex_methods k_mutexes = { mutex_init, mutex_end, mutex_alloc, mutex_free, mutex_enter, mutex_try, mutex_leave, mutex_held, mutex_notheld };
 
+/* ------------------------------------------------------------------ memory */
+
+/*
+ * SQLite's memory: its own way of it (mem1.c, a block of the C library's with the size before it), but for a block that finds no room. The
+ * other parts of an app are given a reserve of addresses then and asked once more (mg_make_room); SQLite asked the C library itself and told
+ * the app SQLITE_NOMEM: Subway Surfers' queries failed so for 314 KB, half a second before the reserves were given for a mapping of the
+ * game's (0.1.0.1027, HP Elite x3).
+ */
+static volatile i32 g_mem_out;                      /* (for the tests: how many of the next blocks find no room at first) */
+void mg_sqlite_mem_out(int n) { mg_atomic_xchg(&g_mem_out, n); }
+
+static void *mem_asked(u64 *was, int n)
+{
+    const size_t bytes = (size_t)n + sizeof(u64);
+    u64 *p = g_mem_out > 0 && mg_atomic_add(&g_mem_out, -1) >= 0 ? NULL : (u64 *)realloc(was, bytes);
+    if (!p && mg_make_room(bytes, "an allocation of SQLite's that found no room")) p = (u64 *)realloc(was, bytes);
+    if (!p) {
+        sqlite3_log(SQLITE_NOMEM, "failed to allocate %u bytes of memory", (unsigned)n);
+        return NULL;
+    }
+    *p = (u64)n;
+    return p + 1;
+}
+
+static void *mem_alloc(int n) { return mem_asked(NULL, n); }
+static void *mem_realloc(void *p, int n) { return mem_asked((u64 *)p - 1, n); }
+static void mem_free(void *p) { free((u64 *)p - 1); }
+static int mem_size(void *p) { return p ? (int)((const u64 *)p)[-1] : 0; }
+static int mem_round(int n) { return (n + 7) & ~7; }
+static int mem_init(void *unused) { (void)unused; return SQLITE_OK; }
+static void mem_end(void *unused) { (void)unused; }
+
+static const sqlite3_mem_methods k_memory = { mem_alloc, mem_free, mem_realloc, mem_size, mem_round, mem_init, mem_end, NULL };
+
 /* ------------------------------------------------------------------ files */
 
 /*
@@ -1130,6 +1164,7 @@ bool mg_sqlite_start(void)
     if (!state) {
         /* The mutexes must be named before SQLite makes its first one. */
         int rc = sqlite3_config(SQLITE_CONFIG_MUTEX, &k_mutexes);
+        if (rc == SQLITE_OK) rc = sqlite3_config(SQLITE_CONFIG_MALLOC, &k_memory);
         if (rc == SQLITE_OK) rc = sqlite3_config(SQLITE_CONFIG_LOG, sqlite_said, NULL);
         /* (Android's limit: four times the largest cursor window.) */
         sqlite3_soft_heap_limit64(8 << 20);

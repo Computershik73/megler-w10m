@@ -487,6 +487,19 @@ public final class Accounts {
         Authenticator(AuthenticatorDescription d, Intent i, boolean m) { description = d; intent = i; microG = m; }
     }
 
+    /** An authenticator's name for its type of account, as its package has it; the type where that cannot be read. */
+    public static String label(Authenticator a) {
+        final AuthenticatorDescription d = a.description;
+        try {
+            final Context app = AppRunner.application() != null ? AppRunner.application() : ContextImpl.app();
+            final CharSequence label = d.labelId != 0 ? app.createPackageContext(d.packageName, 0).getResources().getText(d.labelId) : null;
+            if (label != null && label.length() > 0) return label.toString();
+        } catch (Exception e) {
+            // (its type says it)
+        }
+        return "com.google".equals(d.type) ? "Google" : d.type;
+    }
+
     /*
      * The authenticators are read once. Their descriptions come from their packages' account-authenticator XML (Google Play
      * services' resources, for microG's), and they were read again at every getAuthToken and every account type asked about,

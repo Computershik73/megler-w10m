@@ -18,6 +18,7 @@
 #include "../mg_core.h"
 #include "mg_bionic.h"
 #include "mg_fd.h"
+#include "../adb/mg_sh.h"
 #include "../dvm/mg_dvm.h"
 #include "../ld/mg_ld.h"
 
@@ -714,12 +715,12 @@ void mg_proc_exit(int status)
  *
  * A vfork's child has its parent's memory, and the thread that made it waits for it: all it has of its own is what the kernel keeps of a process -- its descriptors,
  * its number, its end. Here it was a copy of the process, as fork's is: every private page counted twice, every thread stopped meanwhile. TikTok's libmetasec_ov.so
- * runs a command so once a second or two for an app's first minutes (a popen of its own: vfork, close, dup2, close, execve("/system/bin/sh"), _exit(127)), for a
- * shell that is not here -- each time 170 to 500 ms with the whole app stopped on a BlackBerry Leap, and 270 MB of its memory, till the system ended the app for
- * want of memory (2026-12-27).
+ * runs a command so once a second or two for an app's first minutes (a popen of its own: vfork, close, dup2, close, execve("/system/bin/sh"), _exit(127)) --
+ * each time 170 to 500 ms with the whole app stopped on a BlackBerry Leap, and 270 MB of its memory, till the system ended the app for want of memory (2026-12-27).
  *
  * So the system call answers 0 and the thread goes on as the child. What it does with descriptors is kept beside the process's (the numbers that are something else
- * to it, or nothing), whose own stay as they are. execve of a program that is not here is ENOENT, as ever; at its end the thread is back at its vfork, with the
+ * to it, or nothing), whose own stay as they are. execve of a program that is not here is ENOENT, as ever; of Android's shell or a command of it, it is that
+ * command, on a thread of its own with the child's descriptors (adb/mg_sh.h). At its end, or then, the thread is back at its vfork, with the
  * registers it had there and the child's number, the memory as the child left it, as Linux has it; and the child is a zombie till it is waited for. Whatever else
  * the child asks of the system, a program that can be run before all, has the copy made then and there: it goes on with its descriptors as kept, and the parent is
  * back at its vfork.
@@ -899,6 +900,19 @@ bool mg_proc_vfork_svc(u32 *regs, u32 *cpsr, mg_addr pc, mg_addr *target)
         if (is >= 0 && r < 0) r = -*err;
         break;
     case 11:                                                        /* execve */
+        /* Android's shell or a command of it: on a thread of its own, with the child's descriptors and a pid that is the child's from here on (mg_sh.h). */
+        if (mg_sh_has((const char *)(mg_addr)regs[0])) {
+            int end[3], i;
+            for (i = 0; i < 3; i++) end[i] = (is = vc_is(v, i)) < 0 ? -1 : vc_fcntl(is, VC_DUPFD_CLOEXEC, 3);
+            r = mg_sh_start((char *const *)(mg_addr)regs[1], end[0], end[1], end[2], NULL, "vfork");
+            if (r < 0) {
+                r = -*err;
+                break;
+            }
+            *target = vfork_back(g, regs, cpsr, r);
+            *err = saved;
+            return true;
+        }
         r = -mg_proc_exec_check((const char *)(mg_addr)regs[0], "execve");
         if (!r) goto copy;
         break;
@@ -982,6 +996,16 @@ static void kids_look(void)
  */
 int mg_proc_wait(int sel, int options, int *status, int *si_code)
 {
+    /* (A command of Megler's own shell, which runs in this process under a pid of its own: mg_sh.h.) */
+    if (sel > 0 && (options & W_EXITED)) {
+        int st = 0;
+        const int pid = mg_sh_wait(sel, (options & W_NOHANG) != 0, &st);
+        if (pid >= 0) {
+            if (pid && status) *status = st;
+            if (pid && si_code) *si_code = (st & 0x7f) ? 2 : 1;
+            return pid;
+        }
+    }
     for (;;) {
         u32 seq;
         int i, any = 0, result = 0, st = 0, code = 0;
@@ -1073,6 +1097,7 @@ int mg_proc_kill(int pid, int sig)
 {
     int s;
     proc *p;
+    if (sig >= 0 && sig <= 64 && mg_sh_kill(pid, sig)) return 1;
     if (!T || pid == g_pid) return 0;
     if (sig < 0 || sig > 64) {
         mg_set_errno(GE_INVAL);
@@ -1195,11 +1220,14 @@ void mg_proc_thread_stop(mg_gthread *t)
             T->p[g_self].regs_ok = 2;
         }
     }
-    mg_atomic_xchg(&t->proc_stopped, 1);
-    mg_atomic_add(&g_stopped_threads, 1);
-    while (mg_proc_stop_all) mg_futex_wait(&mg_proc_stop_all, 1, 50000000ull);
-    mg_atomic_add(&g_stopped_threads, -1);
-    mg_atomic_xchg(&t->proc_stopped, 0);
+    /* (Looked at once more when it says it goes on: a stop that began while it still said it was stopped told it nothing.) */
+    do {
+        mg_atomic_xchg(&t->proc_stopped, 1);
+        mg_atomic_add(&g_stopped_threads, 1);
+        while (mg_proc_stop_all) mg_futex_wait(&mg_proc_stop_all, 1, 50000000ull);
+        mg_atomic_add(&g_stopped_threads, -1);
+        mg_atomic_xchg(&t->proc_stopped, 0);
+    } while (mg_proc_stop_all);
 }
 
 static bool stop_take(void) { return mg_atomic_cas(&g_stopping, 0, 1) == 0; }
@@ -2251,6 +2279,7 @@ static int exec_check(const char *path, const char *how, u8 *eh)
 int mg_proc_exec_check(const char *path, const char *how)
 {
     u8 eh[64];
+    if (mg_sh_has(path)) return 0;
     return exec_check(path, how, eh);
 }
 
@@ -2266,6 +2295,17 @@ int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const c
     u64 phoff;
     bool is64 = sizeof(mg_addr) == 8;
     MG_VFORK_CALL();
+    /* Android's shell, or a command of it: Megler's own, done by this process and its end (mg_sh.h). */
+    if (mg_sh_has(path)) {
+        int status;
+        mg_fd_close_cloexec();
+        mg_signals_reset_for_exec();
+        mg_bionic_exit_fns_clear();
+        mg_bionic_env_replace(envp);
+        status = mg_sh_main(argv, 0, 1, 2, NULL) << 8;
+        mg_proc_exit(status);
+        mg_host_exit_now(status);
+    }
     e = exec_check(path, how, eh);
     if (e) {
         mg_set_errno(e);

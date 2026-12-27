@@ -93,6 +93,12 @@ bool mg_egl_gpu_is_adreno(const char *name, u32 vendor);
 /* Whether the process's OpenGL ES is Mesa's freedreno rather than ANGLE: a NativeActivity's frames are read back, not shared. */
 bool mg_egl_is_mesa(void);
 /*
+ * The time the next frame of a window's surface is of, as Java's EGLExt.eglPresentationTimeANDROID gives it: for whoever reads the window's
+ * frames with their times (an encoder's surface, an image reader's). Native code is told of no such function, as before: an engine that
+ * finds it paces its frames by it (Unity's Swappy), which has not been looked at here.
+ */
+void mg_egl_presentation_time(void *surface, i64 ns);
+/*
  * The Direct3D feature level ANGLE is to draw at in this process (D3D_FEATURE_LEVEL's numbers: 0x9300 for 9_3), known before
  * OpenGL ES loads: 0x9300 where the flag egl-level-9_3 holds the display there, else the graphics processor's own level.
  * 0 where it is not ANGLE on a graphics processor -- Mesa's freedreno asked for (the app's setting Graphics), another OpenGL
@@ -326,6 +332,8 @@ int mg_egl_sources_count(int *later);
 int mg_egl_contexts_held(void);
 /* mg_gltex.c: whether it gives ANGLE a texture's levels block-compressed (kept as DXT5 or BC1, or ETC sent so), by its name. */
 bool mg_gltex_block_compressed(u32 name);
+/* Materialize deferred 2D storage before an EGL image reads it, only in the current texture share group. */
+bool mg_gltex_prepare_image(u32 group, u32 name);
 
 /* mg_gltex.c: the wrapper a texture-making function goes through (or `host` itself for any other), and what has been asked for so far. */
 void *mg_gltex_wrap(const char *name, void *host);

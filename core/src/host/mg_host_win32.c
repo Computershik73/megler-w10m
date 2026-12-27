@@ -1101,7 +1101,14 @@ int mg_mem_writable(const void *p)
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
-#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
+/* Whether a call that was to read [p, p + n) and could not, by the error `e`, is to be made again: once, its pages made there (mg_host.h). */
+static bool read_mended(const void *p, size_t n, DWORD e, bool *tried)
+{
+    if ((e != ERROR_NOACCESS && e != ERROR_INVALID_USER_BUFFER && e != (DWORD)WSAEFAULT) || *tried || !g_before_system_read || !n) return false;
+    *tried = true;
+    g_before_system_read(p, n);
+    return true;
+}
 void mg_mem_release(void *p, size_t size) { (void)size; VirtualFree(p, 0, MEM_RELEASE); }
 void mg_icache_flush(void *p, size_t size) { FlushInstructionCache(GetCurrentProcess(), p, size); }
 void *mg_mem_alloc(size_t size)
@@ -1440,6 +1447,18 @@ struct mg_thread {
     volatile LONG interrupted;
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
+#if !defined(_M_ARM)
+    /* The alternate stack it was landed on, 0 where it was landed below where it was; and the TEB's words of its stack while
+       they say that one (interrupt_landing). */
+    mg_addr landed_lo, landed_hi;
+    mg_stack_told landed_was;
+#endif
+#if defined(_M_X64)
+    /* And the vector registers' upper halves (upper_read): whether they were read, which of them were not zero, and they. */
+    bool upper_known;
+    DWORD64 upper_of;
+    BYTE upper[256 + 64 + 512 + 1024];
+#endif
 #if defined(_M_ARM64)
     /* Its TEB, taken as it started: what x18 is in every function of its (x18_check). 0 for one the layer did not see start. */
     DWORD64 teb;
@@ -2944,8 +2963,83 @@ void mg_thread_set_x18_report(void (*fn)(mg_addr pc, mg_addr x18, mg_addr teb, u
 static void (*g_interrupt_fn)(void);
 static bool (*g_interrupt_in_guest)(mg_addr pc);
 
+#if defined(_M_X64)
+/*
+ * The upper halves of an x64 thread's vector registers -- AVX's 16 bytes over each xmm, AVX-512's registers -- are in no
+ * CONTEXT_FULL: a thread sent to the landing and put back by one had there what the code it was sent to left, zeros mostly
+ * (the vzeroupper compilers put after AVX code). Go's memmove copies more than 256 bytes through four of them, so a copy
+ * that its own preemption signal cut had zeros in it. They are read into a context of their own (CONTEXT_XSTATE), whose size
+ * is this machine's, while the thread is stopped, and laid into the record of the landing's exception, which has room for
+ * them where the processor has the registers. The functions are kernel32's from Windows 7 SP1 on, asked for by name.
+ */
+static struct {
+    BOOL (WINAPI *init)(PVOID, DWORD, PCONTEXT *, PDWORD);
+    BOOL (WINAPI *ask)(PCONTEXT, DWORD64);
+    BOOL (WINAPI *told)(PCONTEXT, PDWORD64);
+    PVOID (WINAPI *at)(PCONTEXT, DWORD, PDWORD);
+    DWORD64 of;                        /* the features this machine has of them; 0: not kept */
+    DWORD size;                        /* a context's with them */
+} g_upper;
+static const struct { DWORD feature, size; } g_upper_parts[] = { { 2, 256 }, { 5, 64 }, { 6, 512 }, { 7, 1024 } };
+
+static void upper_find(void)
+{
+    HMODULE k = GetModuleHandleW(L"kernel32.dll");
+    DWORD64 (WINAPI *enabled)(void) = k ? (DWORD64 (WINAPI *)(void))(void *)GetProcAddress(k, "GetEnabledXStateFeatures") : NULL;
+    PCONTEXT none = NULL;
+    DWORD size = 0;
+    if (g_upper.size || !enabled) return;
+    g_upper.init = (BOOL (WINAPI *)(PVOID, DWORD, PCONTEXT *, PDWORD))(void *)GetProcAddress(k, "InitializeContext");
+    g_upper.ask = (BOOL (WINAPI *)(PCONTEXT, DWORD64))(void *)GetProcAddress(k, "SetXStateFeaturesMask");
+    g_upper.told = (BOOL (WINAPI *)(PCONTEXT, PDWORD64))(void *)GetProcAddress(k, "GetXStateFeaturesMask");
+    g_upper.at = (PVOID (WINAPI *)(PCONTEXT, DWORD, PDWORD))(void *)GetProcAddress(k, "LocateXStateFeature");
+    if (!g_upper.init || !g_upper.ask || !g_upper.told || !g_upper.at) return;
+    g_upper.of = enabled() & 0xE4;
+    if (!g_upper.of || g_upper.init(NULL, CONTEXT_FULL | CONTEXT_XSTATE, &none, &size) || size < sizeof(CONTEXT) || size > 32768) g_upper.of = 0;
+    else g_upper.size = size;
+}
+
+/* The stopped thread's, into its record; `room` g_upper.size bytes of the caller's (nothing may be allocated while a thread is stopped). */
+static void upper_read(mg_thread *t, HANDLE h, void *room)
+{
+    PCONTEXT c = NULL;
+    DWORD size = g_upper.size, n, at = 0;
+    DWORD64 of = 0;
+    int i;
+    t->upper_known = false;
+    if (!g_upper.of || !g_upper.init(room, CONTEXT_XSTATE, &c, &size) || !g_upper.ask(c, g_upper.of) || !GetThreadContext(h, c) || !g_upper.told(c, &of)) return;
+    t->upper_of = of & g_upper.of;
+    for (i = 0; i < 4; at += g_upper_parts[i++].size) {
+        const void *p = t->upper_of >> g_upper_parts[i].feature & 1 ? g_upper.at(c, g_upper_parts[i].feature, &n) : NULL;
+        if (p) memcpy(t->upper + at, p, n < g_upper_parts[i].size ? n : g_upper_parts[i].size);
+    }
+    t->upper_known = true;
+}
+
+/* And back, into the record of its landing's exception, whose flags were `had`: NtContinue takes them from there. */
+static void upper_back(const mg_thread *t, PCONTEXT c, DWORD had)
+{
+    DWORD n, at = 0;
+    int i;
+    const DWORD flags = c->ContextFlags;
+    if (!t->upper_known || (had & CONTEXT_XSTATE) != CONTEXT_XSTATE) return;
+    c->ContextFlags |= CONTEXT_XSTATE;     /* (first: what is asked of a context without it is refused) */
+    if (!g_upper.ask(c, t->upper_of)) {
+        c->ContextFlags = flags;
+        return;
+    }
+    for (i = 0; i < 4; at += g_upper_parts[i++].size) {
+        void *p = t->upper_of >> g_upper_parts[i].feature & 1 ? g_upper.at(c, g_upper_parts[i].feature, &n) : NULL;
+        if (p) memcpy(p, t->upper + at, n < g_upper_parts[i].size ? n : g_upper_parts[i].size);
+    }
+}
+#endif
+
 void mg_thread_set_interrupt(void (*fn)(void), bool (*in_guest_code)(mg_addr pc))
 {
+#if defined(_M_X64)
+    upper_find();
+#endif
     g_interrupt_fn = fn;
     g_interrupt_in_guest = in_guest_code;
 }
@@ -2976,22 +3070,34 @@ static volatile LONG g_ctx_read, g_ctx_said, g_ctx_no_request;
 
 /*
  * Whether an interruption asks Windows where it stopped the thread, and leaves one it stopped in the kernel
- * (stopped_in_kernel, below): on x64 and x86, where that was proven (t_fs_access, t_signal_regs). Not on ARM32, which no
- * device has run it on: what its Windows answers CONTEXT_EXCEPTION_REQUEST is not known, and were it to say
- * CONTEXT_SERVICE_ACTIVE of a thread stopped in user mode, every interruption of guest code would be left, for ever. There
- * an interruption reads a thread's registers as 0.1.0.645 did, and takes them; whether ARM32's come back from NtContinue
- * not their own is what t_signal_regs of the phone's Self-test says.
+ * (stopped_in_kernel, below): on x64 and x86, where that was proven (t_fs_access, t_signal_regs), and on 32-bit ARM, where it
+ * was on the HP Elite x3 (W10M 15254) with a test app: a thread with a mark in each register, sent signals as fast as it
+ * handled them, as Go's collector sends them to a thread whose goroutine it wants stopped. Not asked, it was given another
+ * r11 than its own, and went on with that: 4, on its way back from the interruption before, inside NtContinue (1 to 9 times
+ * in 5000 signals); an address of the kernel's, its frame pointer, in the middle of a page fault (1 to 10 times in 4000, for a
+ * thread that touches new pages). And one stopped as a fault of its was on the way to the process's handler never came to
+ * the landing, the kernel having written over it where the fault goes: `interrupted` stayed set, and no signal reached the
+ * thread in the middle of its code again. Asked, Windows said of every one of 70,000 stops whether the thread was in user
+ * mode, in a call (NtContinue) or in an exception (a page fault too), and every register came back its own.
  *
  * On ARM64 too from 0.1.0.699, though no ARM64 Windows has run it either. Its interruptions were all left anyway, from
  * 0.1.0.673 on, by the x18 check's mistake (above): the worst this can do is what was. And with that mended they are
  * back, on the kernel whose NtContinue gave x64 registers not the thread's own; .NET's runtime asks the same of an
  * ARM64 Windows before it sends a thread elsewhere. The report below tells what it answered.
  */
-#if defined(_M_X64) || defined(_M_IX86) || defined(_M_ARM64)
+#if defined(_M_X64) || defined(_M_IX86) || defined(_M_ARM64) || defined(_M_ARM)
 #define ASK_WHERE_STOPPED 1
 #else
 #define ASK_WHERE_STOPPED 0
 #endif
+
+/*
+ * Exceptions raised with the stack pointer on no stack of the thread's own (on_exception): Windows writes an exception's
+ * records right below it, and the handlers' frames follow, some kilobytes -- over whatever is there, where the thread runs on
+ * a goroutine's stack, of two, in Go's heap. How many there were, and the last one's code, pc and address.
+ */
+static volatile LONG g_off_stack, g_off_stack_code;
+static mg_addr volatile g_off_stack_pc, g_off_stack_at;
 
 void mg_thread_interrupt_report(char *out, size_t size)
 {
@@ -3002,6 +3108,12 @@ void mg_thread_interrupt_report(char *out, size_t size)
              (long)g_int_redirected, (long)g_int_landed, (long)g_int_resumed, (long)g_int_elsewhere, (long)g_int_in_kernel, (long)g_int_busy,
              (long)g_int_no_handle, (long)g_int_suspend_failed, (long)g_int_get_failed, (long)g_int_set_failed, (long)g_int_error, (long)g_ctx_said,
              (long)g_ctx_read, !ASK_WHERE_STOPPED ? " (not asked on this processor)" : g_ctx_no_request ? " (GetThreadContext would not be asked to)" : "");
+    if (g_off_stack) {
+        size_t n = strlen(out);
+        if (n < size)
+            snprintf(out + n, size - n, "; %ld exceptions with the stack pointer on no stack of the thread's own, the last 0x%08lx at pc 0x%llx, address 0x%llx",
+                     (long)g_off_stack, (unsigned long)g_off_stack_code, (unsigned long long)g_off_stack_pc, (unsigned long long)g_off_stack_at);
+    }
 #if defined(_M_ARM64)
     {
         /* (The collector's stops among them: x18_check is theirs too.) */
@@ -3047,6 +3159,38 @@ bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
     return true;
 }
 
+bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
+{
+    mg_thread *t = t_current;
+    CONTEXT *c;
+    if (!t || !t->landed) return false;
+    c = &t->was;
+#if defined(_M_ARM)
+    memcpy(&c->R0, regs, 16 * sizeof(mg_addr));                /* (r0..r12, sp, lr, pc: whose bit 0 on_exception sets by the T bit) */
+    c->Cpsr = flags;
+#elif defined(_M_X64)
+    memcpy(&c->Rax, regs, 17 * sizeof(mg_addr));
+    c->EFlags = flags;
+#elif defined(_M_ARM64)
+    {
+        /* (x18 is the TEB's here, and what the guest's code keeps in its own is elsewhere: MG_TCB_X18.) */
+        const DWORD64 x18 = c->X18;
+        memcpy(&c->X0, regs, 33 * sizeof(mg_addr));
+        c->X18 = x18;
+    }
+    c->Cpsr = flags;
+#elif defined(_M_IX86)
+    c->Eax = regs[0]; c->Ecx = regs[1]; c->Edx = regs[2]; c->Ebx = regs[3]; c->Esp = regs[4]; c->Ebp = regs[5];
+    c->Esi = regs[6]; c->Edi = regs[7]; c->Eip = regs[8];
+    c->EFlags = flags;
+#else
+    (void)regs;
+    (void)flags;
+    return false;
+#endif
+    return true;
+}
+
 static void interrupt_landing(mg_thread *t)
 {
     ULONG_PTR arg = (ULONG_PTR)t;
@@ -3058,6 +3202,18 @@ static void interrupt_landing(mg_thread *t)
     g_interrupt_fn();
     t->landed = false;
     scratch_word_set(scratch);
+#if !defined(_M_ARM)
+    /*
+     * RaiseException, and all of Windows' until the thread is back, goes by the TEB's words of the thread's stack. _chkstk,
+     * which RtlRaiseException calls for its room for the registers, touches each page from the StackLimit there down to the
+     * place that room begins. On an alternate stack that lies below the thread's own it went down all of the thread's own,
+     * over its guard pages; each fault's dispatch did the same, until the alternate stack had ended too, and the process with
+     * it, without a word: Haven on a PC, in the starts whose Go heap lay so. So Windows is told the stack the thread is on;
+     * the handler of the exception tells it the thread's own again. (Not on a phone, whose RtlRaiseException has its room
+     * in its frame.)
+     */
+    if (t->landed_hi) mg_thread_stack_tell((void *)t->landed_lo, (void *)t->landed_lo, (void *)t->landed_hi, &t->landed_was);
+#endif
     RaiseException(EXCEPTION_MEGLER_RESUME, 0, 1, &arg);
     for (;;) Sleep(INFINITE);
 }
@@ -3098,7 +3254,9 @@ static mg_addr context_sp(const CONTEXT *c)
 /*
  * A stopped thread's registers (thread_context: `flags` of them, and on ARM64 x18, to look at), with what Windows says of
  * where it stopped (stopped_context: `what` is CONTEXT_FULL, or less; CONTEXT_EXCEPTION_REQUEST, below) where it is asked
- * (ASK_WHERE_STOPPED). A Windows that would not take the request is asked without it from then on.
+ * (ASK_WHERE_STOPPED). A Windows that would not take the request is asked without it from then on; but where it has answered
+ * before (g_ctx_reports), a refusal is that moment's alone -- once in some seven hundred stops of WhatsApp's threads on the HP
+ * Elite x3 --, and the thread is taken to be in the kernel (stopped_in_kernel).
  */
 static BOOL thread_context(HANDLE h, CONTEXT *ctx, DWORD flags)
 {
@@ -3121,6 +3279,10 @@ static BOOL thread_context(HANDLE h, CONTEXT *ctx, DWORD flags)
     return GetThreadContext(h, ctx);
 }
 
+static volatile LONG g_ctx_reports, g_ctx_refused;
+/* (An answer is refused now and then where the others are given, once in some seven hundred: it takes this many before the first answer.) */
+#define ASK_REFUSALS 16
+
 static BOOL stopped_context(HANDLE h, CONTEXT *ctx, DWORD what)
 {
     BOOL ok;
@@ -3128,8 +3290,9 @@ static BOOL stopped_context(HANDLE h, CONTEXT *ctx, DWORD what)
     ok = thread_context(h, ctx, what | (ask ? CONTEXT_EXCEPTION_REQUEST : 0));
     if (!ok && ask) {
         ok = thread_context(h, ctx, what);
-        if (ok) InterlockedExchange(&g_ctx_no_request, 1);
+        if (ok && !g_ctx_reports && InterlockedIncrement(&g_ctx_refused) >= ASK_REFUSALS) InterlockedExchange(&g_ctx_no_request, 1);
     }
+    if (ok && (ctx->ContextFlags & CONTEXT_EXCEPTION_REPORTING) && !g_ctx_reports) InterlockedExchange(&g_ctx_reports, 1);
     return ok;
 }
 
@@ -3142,21 +3305,29 @@ static BOOL stopped_context(HANDLE h, CONTEXT *ctx, DWORD what)
  * gives of those on x64 is what the code that called NtContinue had in them. Sent to the landing from there, and put back
  * with them, a thread of t_fs_access spinning in guest code (core/tests/guest/t_basic.c) found rbx 0 and rsi and rdi two
  * addresses on its stack, once in some hundred calls -- each time an interruption had found it between the one before's
- * NtContinue and its return, and only then. Such a thread is left: the signals' pump tells it again a millisecond later
- * (bionic/mg_libc_misc.c). Never so where Windows is not asked (ASK_WHERE_STOPPED).
+ * NtContinue and its return, and only then. Such a thread is let go and stopped again a few microseconds later, up to
+ * INTERRUPT_TRIES times and for no longer than INTERRUPT_NS (each stop of a thread that is not on a core waits for its turn, a
+ * busy phone's tens of milliseconds), and then left: the signals' pump tells it again a millisecond later (bionic/mg_libc_misc.c). (With
+ * the pump alone a thread that does nothing but touch new pages, and is in the kernel nine times of ten, was 13 ms in
+ * getting a signal.) Never so where Windows is not asked (ASK_WHERE_STOPPED).
  */
-#if ASK_WHERE_STOPPED
-static volatile LONG g_ctx_reports;
+#define INTERRUPT_TRIES 5
+#define INTERRUPT_NS 1000000ull
+/* What an interruption reads of a thread and puts back: every register. (CONTEXT_FULL is, but on x86, where it leaves out the x87's and the vectors'.) */
+#if defined(_M_IX86)
+#define CONTEXT_WHOLE (CONTEXT_FULL | CONTEXT_FLOATING_POINT | CONTEXT_EXTENDED_REGISTERS)
+#else
+#define CONTEXT_WHOLE CONTEXT_FULL
 #endif
-
 static bool stopped_in_kernel(const CONTEXT *ctx)
 {
 #if !ASK_WHERE_STOPPED
     (void)ctx;
     return false;
 #else
-    if (!(ctx->ContextFlags & CONTEXT_EXCEPTION_REPORTING)) return g_ctx_reports != 0;
-    if (!g_ctx_reports) InterlockedExchange(&g_ctx_reports, 1);
+    /* (A stop whose question was refused, read without it, is taken for one in the kernel from the first on.) */
+    if (!(ctx->ContextFlags & CONTEXT_EXCEPTION_REPORTING))
+        return g_ctx_reports != 0 || (!g_ctx_no_request && !(ctx->ContextFlags & CONTEXT_EXCEPTION_REQUEST));
     return (ctx->ContextFlags & (CONTEXT_SERVICE_ACTIVE | CONTEXT_EXCEPTION_ACTIVE)) != 0;
 #endif
 }
@@ -3167,14 +3338,22 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
 {
     CONTEXT ctx;
     mg_addr sp;
-    bool elsewhere;
+    int tries = 0;
+    const u64 from = mg_time_monotonic_ns();
+    bool in_guest, in_kernel, elsewhere;
     bool done = false;
     BOOL read;
     HANDLE h;
 #if defined(_M_ARM64)
     bool x18_bad;
 #endif
+#if defined(_M_X64)
+    void *room = NULL;
+#endif
     if (!t || !g_interrupt_fn || !g_interrupt_in_guest || t->id == GetCurrentThreadId()) return false;
+#if defined(_M_X64)
+    if (g_upper.of) room = _alloca(g_upper.size);
+#endif
     h = self_take(t);
     if (!h) {
         InterlockedIncrement(&g_int_no_handle);
@@ -3186,17 +3365,27 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         self_give(t);
         return false;
     }
-    if (SuspendThread(h) == (DWORD)-1) {
-        InterlockedExchange(&g_int_error, (LONG)GetLastError());
-        InterlockedIncrement(&g_int_suspend_failed);
-        InterlockedExchange(&t->interrupted, 0);
-        self_give(t);
-        return false;
-    }
-    read = stopped_context(h, &ctx, CONTEXT_FULL);
-    if (read) {
-        InterlockedIncrement(&g_ctx_read);
-        if (ctx.ContextFlags & CONTEXT_EXCEPTION_REPORTING) InterlockedIncrement(&g_ctx_said);
+    for (;;) {
+        u64 until;
+        if (SuspendThread(h) == (DWORD)-1) {
+            InterlockedExchange(&g_int_error, (LONG)GetLastError());
+            InterlockedIncrement(&g_int_suspend_failed);
+            InterlockedExchange(&t->interrupted, 0);
+            self_give(t);
+            return false;
+        }
+        read = stopped_context(h, &ctx, CONTEXT_WHOLE);
+        if (read) {
+            InterlockedIncrement(&g_ctx_read);
+            if (ctx.ContextFlags & CONTEXT_EXCEPTION_REPORTING) InterlockedIncrement(&g_ctx_said);
+        }
+        in_guest = read && g_interrupt_in_guest(context_pc(&ctx));
+        in_kernel = in_guest && stopped_in_kernel(&ctx);
+        if (!in_kernel || ++tries == INTERRUPT_TRIES || mg_time_monotonic_ns() - from > INTERRUPT_NS) break;
+        ResumeThread(h);
+        until = mg_time_monotonic_ns() + (2500ull << tries);
+        do SwitchToThread();
+        while (mg_time_monotonic_ns() < until);
     }
 #if defined(_M_ARM64)
     x18_bad = read && x18_check(t, &ctx);
@@ -3204,9 +3393,9 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
     if (!read) {
         InterlockedExchange(&g_int_error, (LONG)GetLastError());
         InterlockedIncrement(&g_int_get_failed);
-    } else if (!g_interrupt_in_guest(context_pc(&ctx))) {
+    } else if (!in_guest) {
         InterlockedIncrement(&g_int_elsewhere);
-    } else if (stopped_in_kernel(&ctx)) {
+    } else if (in_kernel) {
         InterlockedIncrement(&g_int_in_kernel);
 #if defined(_M_ARM64)
     } else if (x18_bad) {
@@ -3214,8 +3403,11 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         InterlockedIncrement(&g_int_elsewhere);
 #endif
     } else {
-        ctx.ContextFlags = CONTEXT_FULL;
+        ctx.ContextFlags = CONTEXT_WHOLE;
         t->was = ctx;
+#if defined(_M_X64)
+        upper_read(t, h, room);
+#endif
         /*
          * Nothing is written to the thread's stack from here: what lies below its stack pointer may be its guard page, which
          * only the thread itself may touch to grow the stack. It is sent to the landing as if called there, its argument in
@@ -3224,6 +3416,10 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         /* On the alternate signal stack asked for, from its top, unless the thread is on it already (mg_host.h). */
         sp = (mg_addr)context_sp(&ctx);
         elsewhere = stack_hi > stack_lo && (sp < stack_lo || sp >= stack_hi);
+#if !defined(_M_ARM)
+        t->landed_lo = elsewhere ? stack_lo : 0;
+        t->landed_hi = elsewhere ? stack_hi : 0;
+#endif
 #if defined(_M_ARM)
         /* Android code keeps nothing below its stack pointer (a signal may land there at any time); the gap is for good measure. */
         ctx.Sp = elsewhere ? (DWORD)(stack_hi & ~(mg_addr)7) : (ctx.Sp - 512) & ~7u;
@@ -3234,8 +3430,9 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         ctx.Cpsr = (ctx.Cpsr & ~0x0600FC00u) | 0x20u;
 #elif defined(_M_X64)
         /* Below the 128 bytes Android's x86_64 code may keep under its stack pointer (System V's red zone) and the gap; then
-           as after a call: 8 below a 16-byte boundary, the return address's place, with Windows' shadow space above it. */
-        ctx.Rsp = elsewhere ? ((DWORD64)stack_hi & ~(DWORD64)15) - 8 : ((ctx.Rsp - 128 - 512) & ~(DWORD64)15) - 8;
+           as after a call: 8 below a 16-byte boundary, the return address's place, with Windows' shadow space above it, the 32
+           bytes a function may write there: the stack's own, not what lies over it. */
+        ctx.Rsp = elsewhere ? ((DWORD64)stack_hi & ~(DWORD64)15) - 40 : ((ctx.Rsp - 128 - 512) & ~(DWORD64)15) - 8;
         ctx.Rcx = (DWORD64)(DWORD_PTR)t;
         ctx.Rip = (DWORD64)(DWORD_PTR)interrupt_landing;
 #elif defined(_M_IX86)
@@ -3483,8 +3680,9 @@ static volatile LONG g_stop_again, g_stop_retries, g_stop_most, g_stop_gave_up;
  * Whether this is a 64-bit Windows on an x64 processor, where the registers were seen not to be the thread's own
  * (mg_fault_set_handler). Not x86's: on a 64-bit Windows a 32-bit thread's registers are WOW64's copy of them, its own
  * there too -- the tests' thread had them all 513 times it was stopped at its loop's pc with CONTEXT_SERVICE_ACTIVE or
- * CONTEXT_EXCEPTION_ACTIVE. Nor the phone's ARM32: not seen. An ARM64 Windows' are looked at too from 0.1.0.699
- * (regs_not_its_own's ARM64 half), unseen: none has run the tests.
+ * CONTEXT_EXCEPTION_ACTIVE. Nor 32-bit ARM's, though its r11 is not the thread's own there (ASK_WHERE_STOPPED, above): it is
+ * the one register so, and no code of the own runtime's keeps an object there alone. An ARM64 Windows' are looked at too from
+ * 0.1.0.699 (regs_not_its_own's ARM64 half), unseen: none has run the tests.
  */
 static volatile LONG g_stop_look;
 
@@ -4715,7 +4913,9 @@ static void note_exception(const EXCEPTION_POINTERS *ep, const char *what)
 
 /*
  * Who was on the way to here, by what the stack holds that looks like a way
- * back into a module: not an unwinding, but it names the callers. One line.
+ * back into a module: not an unwinding, but it names the callers. The app's
+ * own code, which Windows knows no module for, as addresses, by which the
+ * lines "ld: <library> at <address>" name it. One line.
  */
 static void note_callers(mg_addr sp, const char *what)
 {
@@ -4725,20 +4925,26 @@ static void note_callers(mg_addr sp, const char *what)
     size_t n;
     int found = 0;
     mg_thread_stack_bounds(&lo, &hi);
-    sp &= ~(mg_addr)3;
+    sp &= ~(mg_addr)(sizeof(mg_addr) - 1);
     if (sp < (mg_addr)lo || sp >= (mg_addr)hi) return;
     snprintf(line, sizeof(line), "host: %s, on the stack:", what);
     n = strlen(line);
-    for (at = sp; at + 4 <= (mg_addr)hi && at < sp + 16384 && found < 24 && n + 60 < sizeof(line); at += 4) {
-        mg_addr word = *(const u32 *)at;
+    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 16384 && found < 24 && n + 60 < sizeof(line); at += sizeof(mg_addr)) {
+        mg_addr word = *(const mg_addr *)at;
 #if defined(_M_ARM)
         /* A way back into Thumb code is odd. */
         if (!(word & 1)) continue;
         word &= ~(mg_addr)1;
 #endif
         if (word < 0x10000 || word == last) continue;
-        if (!mg_host_module_at(word, module, sizeof(module), &base) || word == base) continue;
-        snprintf(line + n, sizeof(line) - n, " %s+0x%x", module, (unsigned)(word - base));
+        if (mg_host_module_at(word, module, sizeof(module), &base)) {
+            if (word == base) continue;
+            snprintf(line + n, sizeof(line) - n, " %s+0x%x", module, (unsigned)(word - base));
+        } else if (g_interrupt_in_guest && g_interrupt_in_guest(word)) {
+            snprintf(line + n, sizeof(line) - n, " %p", (void *)word);
+        } else {
+            continue;
+        }
         n = strlen(line);
         last = word;
         found++;
@@ -4934,12 +5140,33 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
                                            : c == EXCEPTION_DATATYPE_MISALIGNMENT ? MG_EXC_ALIGN
                                            : c == 0xE06D7363u ? MG_EXC_CPP
                                            : c == EXCEPTION_MEGLER_RESUME ? MG_EXC_RESUME : exception_is_traffic(c) ? MG_EXC_TRAFFIC : MG_EXC_OTHER]);
+#if defined(_M_ARM) || defined(_M_X64) || defined(_M_IX86) || defined(_M_ARM64)
+        /* (An interruption's way back is raised on the stack it landed on, the alternate one: mg_thread_interrupt_on.) */
+        if (c != EXCEPTION_MEGLER_RESUME) {
+            const NT_TIB *tib = (const NT_TIB *)NtCurrentTeb();
+            const ULONG_PTR sp = (ULONG_PTR)context_sp(ep->ContextRecord);
+            ULONG_PTR low = 0, high = 0;
+            if (sp >= (ULONG_PTR)tib->StackBase || (sp < (ULONG_PTR)tib->StackLimit && (GetCurrentThreadStackLimits(&low, &high), sp < low))) {
+                InterlockedIncrement(&g_off_stack);
+                g_off_stack_code = (LONG)c;
+                g_off_stack_pc = context_pc(ep->ContextRecord);
+                g_off_stack_at = er->NumberParameters >= 2 ? (mg_addr)er->ExceptionInformation[1] : 0;
+            }
+        }
+#endif
     }
 #if !defined(_M_ARM)
     if (er->ExceptionCode == EXCEPTION_MEGLER_RESUME && er->NumberParameters == 1) {
         /* A thread back from an interruption: every register as it was (the integer ones, the control ones, the vector ones). */
         mg_thread *t = (mg_thread *)er->ExceptionInformation[0];
+#if defined(_M_X64)
+        const DWORD had = ep->ContextRecord->ContextFlags;
+#endif
         *ep->ContextRecord = t->was;
+#if defined(_M_X64)
+        upper_back(t, ep->ContextRecord, had);
+#endif
+        if (t->landed_hi) mg_thread_stack_untell(&t->landed_was);
         InterlockedIncrement(&g_int_resumed);
         InterlockedExchange(&t->interrupted, 0);
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -5085,6 +5312,16 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         if (!g_interrupt_in_guest || !g_interrupt_in_guest(MG_ARCH_ARM32 ? (mg_addr)(DWORD_PTR)er->ExceptionAddress & ~(mg_addr)1
                                                                              : (mg_addr)(DWORD_PTR)er->ExceptionAddress)) {
             note_exception(ep, "passed on");
+            /* (The heap found corrupt, STATUS_HEAP_CORRUPTION: Windows ends the process next, and whose code gave it the block is
+               all that is left to say. Issue #160 took a test app of its own to find it.) */
+            if (er->ExceptionCode == 0xC0000374u)
+#if defined(_M_ARM) || defined(_M_ARM64)
+                note_callers((mg_addr)ep->ContextRecord->Sp, "the heap was found corrupt");
+#elif defined(_M_X64)
+                note_callers((mg_addr)ep->ContextRecord->Rsp, "the heap was found corrupt");
+#else
+                note_callers((mg_addr)ep->ContextRecord->Esp, "the heap was found corrupt");
+#endif
             return EXCEPTION_CONTINUE_SEARCH;
         }
         break;
@@ -6107,14 +6344,16 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
     DWORD put = 0;
-    BEFORE_SYSTEM_READ(buf, n);
-    if (f->append) {
-        LARGE_INTEGER zero;
-        zero.QuadPart = 0;
-        SetFilePointerEx(f->h, zero, NULL, FILE_END);
+    bool tried = false;
+    for (;;) {
+        if (f->append) {
+            LARGE_INTEGER zero;
+            zero.QuadPart = 0;
+            SetFilePointerEx(f->h, zero, NULL, FILE_END);
+        }
+        if (WriteFile(f->h, buf, (DWORD)n, &put, NULL)) return (i64)put;
+        if (!read_mended(buf, n, GetLastError(), &tried)) { SET_ERR(); return -1; }
     }
-    if (!WriteFile(f->h, buf, (DWORD)n, &put, NULL)) { SET_ERR(); return -1; }
-    return (i64)put;
 }
 
 static bool tell(mg_file *f, LARGE_INTEGER *pos)
@@ -6166,10 +6405,13 @@ i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
     DWORD put = 0;
     BOOL ok;
     DWORD e;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (!tell(f, &saved)) { SET_ERR(); return -1; }
-    ok = WriteFile(f->h, buf, (DWORD)n, &put, &ov);
-    e = GetLastError();
+    do {
+        ov = at_offset(offset);
+        ok = WriteFile(f->h, buf, (DWORD)n, &put, &ov);
+        e = GetLastError();
+    } while (!ok && read_mended(buf, n, e, &tried));
     SetFilePointerEx(f->h, saved, NULL, FILE_BEGIN);
     if (!ok) {
         if (err) *err = err_of(e);
@@ -8022,7 +8264,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     SOCKADDR_STORAGE ss;
     int len = 0, f = native_flags(flags);
     u32 done = 0;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (k->ping) return ping_send(k, buf, n, to, err);
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
@@ -8033,6 +8275,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
         r = to ? sendto(k->s, (const char *)buf + done, chunk, f, (const struct sockaddr *)&ss, len) : send(k->s, (const char *)buf + done, chunk, f);
         if (r == SOCKET_ERROR) {
             int e = WSAGetLastError();
+            if (read_mended((const char *)buf + done, (size_t)chunk, (DWORD)e, &tried)) continue;
             if (done) return (i32)done;
             *err = net_err(e);
             return -1;
@@ -9396,6 +9639,10 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
     GetNativeSystemInfo(&si);
     at = (mg_addr)si.lpMinimumApplicationAddress;
     end = (mg_addr)si.lpMaximumApplicationAddress;
+    if (!free_mb) {
+        *committed_mb = (u32)(((u64)end - (u64)at) >> 20);
+        return true;
+    }
     while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
         if (info.State == MEM_FREE) {
             free_bytes += info.RegionSize;
@@ -9654,8 +9901,9 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             const char *owner = whose ? whose(base, (size_t)current) : NULL;
             /* (A guard page in it and no owner the core knows: a thread's stack, which Windows hands out a page at a time.) */
             if (!owner && guarded) owner = "thread stacks";
-            /* (One the core made is committed whole or, Java's, of another size: with a part still reserved it is not the core's.) */
-            if (guarded && current_reserved && current == (u64)program_stack) {
+            /* (One the core made for an app's native code is committed whole, but for its last page -- an engine's threads, of bionic's 1 MB --
+                or, Java's, of another size: with more than that still reserved it is not the core's.) */
+            if (guarded && current_reserved > 0x10000 && current == (u64)program_stack) {
                 const u32 committed_kb = (u32)((current - current_reserved) >> 10);
                 k->program_stacks++;
                 k->program_stacks_committed_kb += committed_kb;

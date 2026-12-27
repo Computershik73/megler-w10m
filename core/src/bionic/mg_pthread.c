@@ -806,7 +806,7 @@ u32 mg_pthread_stack_cap(void) { return g_stack_cap_kb; }
 
 /*
  * ART's threads -- Java code's: its pool threads, its binder and HandlerThreads, the Play Store's and Google Play services'
- * some 230 -- have stacks of 832 KB (ART's 768 KB for native code beside what the thread asked, artvm/mg_artvm.c), each
+ * some 230 -- had stacks of 832 KB (ART's extra for native code beside what the thread asked, artvm/mg_artvm.c), each
  * committed whole on Windows (mg_thread_whole_stack), while "by the most each has used: 32 KB or less 153, 64 38, 128 2":
  * about 190 MB of the Play Store's 1045 MB in Windows' count as it signed in to Google (0.1.0.957), where Android counts
  * the pages touched. Theirs are committed as they grow (mg_thread_stack_lazy): their top 256 KB, then as Windows' guard
@@ -877,11 +877,31 @@ size_t mg_pthread_stack_cap_said(char *out, size_t cap)
     return at < cap ? at : cap - 1;
 }
 
+/*
+ * The stack a thread gets where its creator names no size (no attributes, or pthread_attr_init's): bionic's 1 MB -- or
+ * 512 KB in a 32-bit process of 1 GB of addresses or less (iOS: a quarter of them the system's shared cache). Chromium's
+ * WebView starts its threads with no size (base's GetDefaultThreadStackSize is 0 on Android), and with Google Play
+ * services' native ones they were some thirty of the iPad 2's 750 MB in Google's sign-in, where the addresses ran out; V8's
+ * own limit is set to match there (megler.WebViewFlags, --stack-size). A size the app asks for is given as asked.
+ */
+static size_t default_stack(void)
+{
+    static volatile size_t chosen;
+    if (!chosen) {
+        u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+        size_t size = 1024 * 1024;
+        if (sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed) && free_mb + reserved + committed <= 1100)
+            size = 512 * 1024;
+        chosen = size;
+    }
+    return chosen;
+}
+
 static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *arg)
 {
     mg_gthread *t = (mg_gthread *)mg_alloc(sizeof(*t));
     mg_thread *host = NULL;
-    size_t stack = attr && attr->stack_size ? attr->stack_size : 1024 * 1024;
+    size_t stack = attr && attr->stack_size ? attr->stack_size : default_stack();
     mg_lock_init(&t->sig_cond_lock);
     t->start = start;
     t->arg = arg;
@@ -948,6 +968,8 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         mg_gthread_release_tid(t->tid);
         free(t);
         *out = NULL;
+        /* (Where its stack found no room, what holds the addresses: at most twice a minute, mg_host_address_map.) */
+        mg_host_address_map("a thread's stack found no room", false);
         return G_EAGAIN;
     }
     mg_thread_detach(host);
@@ -1020,7 +1042,7 @@ static int g_gettid(void) { return mg_gthread_told_tid(mg_gthread_self()); }
 static int g_attr_init(g_attr *a)
 {
     memset(a, 0, sizeof(*a));
-    a->stack_size = 1024 * 1024;
+    a->stack_size = default_stack();
     a->guard_size = MG_PAGE;
     return 0;
 }

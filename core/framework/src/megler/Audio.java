@@ -24,6 +24,10 @@ public final class Audio {
     public static native void voiceStream(int v, int stream);
     public static native void streamGain(int stream, float gain);
     public static native long trackPosition(int id);
+    /** How many of them have been heard by now: the mixer's go through the shell's output and the device first. */
+    public static native long trackHeard(int id);
+    /** How long after it is mixed the app's sound is heard, in ms; 0 while that is not known. */
+    public static native int outputDelay();
     public static native int trackPending(int id);
     public static native void trackClose(int id);
     public static native int soundLoad(byte[] data);

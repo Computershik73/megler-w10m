@@ -57,6 +57,10 @@ enum {
     MARGIN = 96                /* more than one instruction becomes */
 };
 
+/* (A full barrier; the builtin is gcc's and clang's, not Microsoft's compiler's.) */
+static volatile i32 g_fence;
+static void fence(void) { mg_atomic_add(&g_fence, 0); }
+
 /* The translation's own traps: an undefined instruction each, its number the handler's. */
 enum { TRAP_EXIT = 0xE1, TRAP_SVC = 0xE2, TRAP_DO = 0xE3, TRAP_GUEST = 0xE4 };
 #define T_TRAP(n) (0xDE00u | (u32)(n))
@@ -214,7 +218,9 @@ static void a_const(sh_state *s, u32 cond, u32 rd, u32 v)
 /* The highest eight bits of k from its highest set bit on, at a shift that is a multiple of `step` (1 or 2): the shift. */
 static u32 chunk_at(u32 k, u32 step)
 {
-    u32 h = 31 - (u32)__builtin_clz(k), at = h > 7 ? h - 7 : 0;
+    u32 h = 31, at;
+    while (h && !(k >> h)) h--;
+    at = h > 7 ? h - 7 : 0;
     return (at + step - 1) & ~(step - 1);
 }
 
@@ -807,7 +813,7 @@ static sh_block *translate(mg_addr from, u32 it)
     g_used += b->size;
     g_nplaces += s.nplaces;
     b->next = g_hash[hash_of(from)];
-    __sync_synchronize();
+    fence();
     g_nblocks++;
     g_hash[hash_of(from)] = (i32)(b - g_blocks);
     return b;
@@ -998,7 +1004,7 @@ bool mg_shadow_fault(mg_fault *f)
                 at = enter(at, 0, false);
                 if (at) {
                     mg_wr32((void *)(pc + 4), (u32)at);
-                    __sync_synchronize();
+                    fence();
                     *(volatile u32 *)pc = thumb ? 0xF000F8DFu : 0xE51FF004u;
                     mg_icache_flush((void *)pc, 8);
                     g_stats.links++;
@@ -1078,6 +1084,18 @@ static bool ready(void)
 
 #if MG_HOST_DARWIN
 bool mg_shadow_can(void) { return false; }             /* (not tried there) */
+#elif MG_HOST_WINDOWS
+/*
+ * Only where the flag shadow-code asks for it. A phone whose hardware breakpoints stop no thread (the Lumia 930) patches such
+ * a library as any other, as before, and it may end the process: whether a library that guards itself is to be run from a
+ * translation here is the project owner's to decide, and it has not been tried on such a phone.
+ */
+bool mg_shadow_can(void)
+{
+    static volatile i32 asked = -1;
+    if (asked < 0) asked = mg_flag("shadow-code") ? 1 : 0;
+    return asked > 0 && ready();
+}
 #else
 bool mg_shadow_can(void) { return ready(); }
 #endif
@@ -1106,7 +1124,7 @@ bool mg_shadow_add(const u8 *at, size_t size, const u8 *seg, size_t seg_size)
         r->text_hi = (mg_addr)seg + seg_size;
         r->lo = lo;
         r->hi = hi;
-        __sync_synchronize();
+        fence();
         if (i == g_nranges) g_nranges = i + 1;
         g_stats.pages += (u32)((hi - lo) / MG_PAGE);
         done = true;

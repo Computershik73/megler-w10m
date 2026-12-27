@@ -65,6 +65,12 @@ public final class WebViewFlags {
      * WebView reads (they are not among its developer mode's flags, hence put on its command line here). The flag
      * webview-gpu-full leaves Chromium's own budgets; a 64-bit process has them always.
      *
+     * Where the process has 1 GB of addresses or less (iOS: the system's shared cache a quarter of them, some 750 MB for
+     * everything else), the tiles have 16 MB (five screens of an iPad's 1024x768) and the images 8 MB. Google's sign-in in
+     * Android Settings on the iPad 2 -- Settings, Google Play services and the WebView in one process -- had its tiles
+     * reach the 64 MB ("tile memory limits exceeded") as the page drew, the addresses ran out, and the process ended where
+     * iOS's own drawing found no memory (2026-12-19).
+     *
      * Where the display makes OpenGL ES 2 at most (Direct3D's feature level 9_3), Chromium is told of GL_OES_depth_texture,
      * without which it takes no depth together with a stencil for there and gives no page WebGL (ndk/mg_egl.c,
      * chromium_extensions); but no texture of depth can be read there (Direct3D has it from level 10 on), so pages are not
@@ -75,8 +81,13 @@ public final class WebViewFlags {
         if (sSwitches == null) {
             LinkedHashMap<String, String> s = new LinkedHashMap<>();
             if (!Abis.IS_64 && !Native.flag("webview-gpu-full")) {
-                s.put("force-gpu-mem-available-mb", "64");
-                s.put("force-gpu-mem-discardable-limit-mb", "32");
+                final int addresses = Native.addressSpaceMb();
+                final boolean few = addresses > 0 && addresses <= 1100;
+                s.put("force-gpu-mem-available-mb", few ? "16" : "64");
+                s.put("force-gpu-mem-discardable-limit-mb", few ? "8" : "32");
+                /* (And there a thread that names no stack size gets 512 KB, core/src/bionic/mg_pthread.c: V8, which counts on
+                   984 KB below where it starts, is told 400, so that deep JavaScript ends in a RangeError, not past the stack.) */
+                if (few) s.put("js-flags", "--stack-size=400");
             }
             if (EGLNative.glesVersion() < 0x30000) s.put("disable-gl-extensions", "GL_ANGLE_depth_texture,GL_OES_depth_texture");
             sSwitches = s;

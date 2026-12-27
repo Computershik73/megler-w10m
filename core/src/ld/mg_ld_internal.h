@@ -466,6 +466,15 @@ bool mg_bionic_is_system_lib(const char *soname);
 void mg_tls_syscall_stacks(void);
 void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block);
 void mg_patch_syscall_stack_free(void *stack);
+/*
+ * x86_64 and ARM64: for a signal's handler run inside a call led out (bionic/mg_libc_misc.c, handler_moved; ARM32's block is
+ * read there). mg_patch_syscall_stack_inner says whether a call of the thread's is under way (`busy`) and made on the block's
+ * stack (`on_block`: `here`, the caller's place, is on it), and makes a block of words for the handler's own calls: below
+ * `here` there, right under the block's words otherwise. NULL where none is under way or 32 KB are not left below it.
+ * mg_patch_on_stack calls fn(arg) with the stack pointer at `top`, 16 bytes aligned, and comes back on the caller's stack.
+ */
+void *mg_patch_syscall_stack_inner(void *block, mg_addr here, bool *busy, bool *on_block);
+void mg_patch_on_stack(void *arg, void (*fn)(void *), void *top);
 #define MG_TLS_STATIC_MAX 16384u
 /* A library's block given its place and module number, before relocation, which needs both. */
 bool mg_tls_register(mg_lib *lib);

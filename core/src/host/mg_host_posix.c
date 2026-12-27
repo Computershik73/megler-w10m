@@ -1199,7 +1199,16 @@ int mg_mem_writable(const void *p)
 #endif
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
-#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
+/* Whether a call that was to read [p, p + n) and could not (EFAULT) is to be made again: once, its pages made there (mg_host.h). */
+static bool read_mended(const void *p, size_t n, bool *tried)
+{
+    if (errno != EFAULT || *tried || !g_before_system_read || !n) return false;
+    *tried = true;
+    g_before_system_read(p, n);
+    return true;
+}
+/* A call that reads the app's `buf`, made again where a signal broke into it and where its pages were not there. */
+#define READING(call) ({ __typeof__(call) reading_r_; bool reading_t_ = false; do reading_r_ = (call); while (reading_r_ < 0 && (errno == EINTR || read_mended(buf, n, &reading_t_))); reading_r_; })
 
 void mg_mem_release(void *p, size_t size)
 {
@@ -1540,6 +1549,8 @@ struct mg_thread {
      */
     mg_thread_regs regs;
     volatile i32 go_on, stopped;
+    /* An interruption is on its way to it, its handler not begun yet (mg_thread_interrupt). */
+    volatile i32 interrupt_sent;
     /* How many hold it stopped now, and the lock its stops are begun and ended under (stops_lock). */
     i32 holders;
     volatile i32 stops_locked;
@@ -2213,6 +2224,49 @@ bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
     return true;
 }
 
+/* (Into the context of the host's own signal, which its sigreturn takes back.) */
+bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
+{
+    ucontext_t *uc = (ucontext_t *)t_interrupted_ctx;
+    int i;
+    if (!uc) return false;
+#if defined(__QNXNTO__) && defined(__arm__)
+    for (i = 0; i < 16; i++) uc->uc_mcontext.cpu.gpr[i] = (u32)(i == 15 ? regs[i] & ~(mg_addr)1 : regs[i]);
+    uc->uc_mcontext.cpu.spsr = flags;
+#elif defined(__arm__)
+    {
+        unsigned long *r = &uc->uc_mcontext.arm_r0;
+        for (i = 0; i < 16; i++) r[i] = (unsigned long)(i == 15 ? regs[i] & ~(mg_addr)1 : regs[i]);
+        uc->uc_mcontext.arm_cpsr = flags;
+    }
+#elif defined(__aarch64__)
+    for (i = 0; i < 31; i++) uc->uc_mcontext.regs[i] = regs[i];
+    uc->uc_mcontext.sp = regs[31];
+    uc->uc_mcontext.pc = regs[32];
+    uc->uc_mcontext.pstate = flags;
+#elif defined(__x86_64__)
+    {
+        static const int g[] = { REG_RAX, REG_RCX, REG_RDX, REG_RBX, REG_RSP, REG_RBP, REG_RSI, REG_RDI, REG_R8, REG_R9, REG_R10,
+                                 REG_R11, REG_R12, REG_R13, REG_R14, REG_R15, REG_RIP };
+        for (i = 0; i < 17; i++) uc->uc_mcontext.gregs[g[i]] = (greg_t)regs[i];
+        uc->uc_mcontext.gregs[REG_EFL] = (greg_t)flags;
+    }
+#elif defined(__i386__)
+    {
+        static const int g[] = { REG_EAX, REG_ECX, REG_EDX, REG_EBX, REG_ESP, REG_EBP, REG_ESI, REG_EDI, REG_EIP };
+        for (i = 0; i < 9; i++) uc->uc_mcontext.gregs[g[i]] = (greg_t)regs[i];
+        uc->uc_mcontext.gregs[REG_EFL] = (greg_t)flags;
+        uc->uc_mcontext.gregs[REG_UESP] = (greg_t)regs[4];
+    }
+#else
+    (void)i;
+    (void)regs;
+    (void)flags;
+    return false;
+#endif
+    return true;
+}
+
 /*
  * QNX keeps neither the VFP/NEON registers (d0-d31) nor FPSCR of a thread across a signal handler: what the handler's own code
  * leaves in them is what the interrupted code finds when it goes on (probe/neonprobe.c on the BlackBerry Leap: q0-q15 set to
@@ -2261,6 +2315,8 @@ static void VFP_BODY(on_interrupt)(int sig, siginfo_t *si, void *ctx)
 {
     int saved = errno;
     (void)sig; (void)si;
+    /* (The next may come from here on: what it is sent for may be newer than the look this one takes.) */
+    if (t_current) mg_atomic_xchg(&t_current->interrupt_sent, 0);
     /* (Where the thread was, in each processor's own context: the handler runs on its stack, below what it held.) */
 #if defined(__QNXNTO__) && defined(__arm__)
     mg_addr pc = (mg_addr)(((ucontext_t *)ctx)->uc_mcontext.cpu.gpr[ARM_REG_PC] & ~1u);
@@ -2761,12 +2817,22 @@ bool mg_breakpoints_arm(mg_thread *t)
 }
 const char *mg_breakpoints_why(void) { return ""; }
 
-/* (Whether it found the thread in guest code is not known here: true means only that it was asked.) */
+/*
+ * (Whether it found the thread in guest code is not known here: true means only that it was asked.)
+ *
+ * One at a time on its way. A real-time signal queues, and its handler holds back no other (SA_NODEFER): what four threads
+ * sent to one that had not run yet, some hundreds, all came as it ran, each a frame of the kernel's below the one before, on
+ * the stack the thread was on -- a goroutine's of 2 KB in the tests' t_small_stack: 480 of them, 420 KB down into the
+ * library's table of calls. The first of them does all there is to do.
+ */
 bool mg_thread_interrupt(mg_thread *t)
 {
     if (!t || t->gone || !g_interrupt_fn) return false;
     mg_atomic_add(&g_interrupts_asked, 1);
-    return thread_signal(t, INTERRUPT_SIGNAL) == 0;
+    if (mg_atomic_xchg(&t->interrupt_sent, 1)) return true;
+    if (thread_signal(t, INTERRUPT_SIGNAL) == 0) return true;
+    mg_atomic_xchg(&t->interrupt_sent, 0);
+    return false;
 }
 
 /* (The stack is not looked at here: mg_host.h. The core moves the guest's handler itself.) */
@@ -5427,7 +5493,6 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
     ssize_t r;
-    BEFORE_SYSTEM_READ(buf, n);
 #if defined(__QNXNTO__)
     if (f->own) {
         place_take(f);
@@ -5450,7 +5515,7 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
                 }
             }
             if (HOLDS(f)) held_out(f);
-            do r = pwrite(f->fd, buf, n, (off_t)f->ram_at); while (r < 0 && errno == EINTR);
+            r = READING(pwrite(f->fd, buf, n, (off_t)f->ram_at));
             if (r > 0) f->ram_at += (u64)r;
             else if (r < 0) SET_ERR();
             pthread_mutex_unlock(&f->place_lock);
@@ -5460,7 +5525,7 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
         pthread_mutex_unlock(&f->place_lock);
     }
 #endif
-    do r = write(f->fd, buf, n); while (r < 0 && errno == EINTR);
+    r = READING(write(f->fd, buf, n));
     if (r < 0) SET_ERR();
     if (f->written) written(f);
     return r;
@@ -5512,8 +5577,7 @@ i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
 #if defined(__QNXNTO__)
     HELD_ID(f->id);
 #endif
-    BEFORE_SYSTEM_READ(buf, n);
-    do r = pwrite(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
+    r = READING(pwrite(f->fd, buf, n, (off_t)offset));
     if (r < 0) SET_ERR();
     if (f->written) written(f);
     return r;
@@ -7314,12 +7378,13 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     struct sockaddr_storage ss;
     socklen_t len = 0;
     ssize_t r;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
         return -1;
     }
-    r = sendto(k->fd, buf, n, native_flags(flags) | MSG_NOSIGNAL | MSG_DONTWAIT, to ? (const struct sockaddr *)&ss : NULL, len);
+    do r = sendto(k->fd, buf, n, native_flags(flags) | MSG_NOSIGNAL | MSG_DONTWAIT, to ? (const struct sockaddr *)&ss : NULL, len);
+    while (r < 0 && read_mended(buf, n, &tried));
     if (r < 0) {
         *err = net_err(errno == EWOULDBLOCK ? EAGAIN : errno);
         return -1;
@@ -8832,6 +8897,7 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
             thread_note(t);
             /* (One of the parent's may have been about to stop it.) */
             t->holders = 0;
+            t->interrupt_sent = 0;             /* (one on its way to the parent's thread is not to the copy's) */
             t->stops_locked = 0;
         }
         return 0;

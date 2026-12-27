@@ -242,12 +242,13 @@ public class Resources {
                 if (t != null) return t;
             }
             String[] languages = tableLanguages();
-            byte[] data = megler.Native.readApkResourceTable(apk, languages);
-            ResTable t = new ResTable(data == null ? emptyTable() : data);
+            final ResTable whole = cutTable(apk, languages);
+            ResTable t = whole != null ? whole : new ResTable(emptyTable());
             if (splits != null) for (int s : splits) {
-                byte[] sd = megler.Native.readApkResourceTable(s, languages);
-                if (sd == null) continue;
-                try { t.merge(new ResTable(sd)); }
+                try {
+                    final ResTable st = cutTable(s, languages);
+                    if (st != null) t.merge(st);
+                }
                 catch (RuntimeException e) { android.util.Log.w("Resources", "the resources.arsc of a split of " + meglerDescribeTable(t) + " (APK " + s + "): " + e); }
             }
             synchronized (sLock) {
@@ -255,6 +256,13 @@ public class Resources {
             }
             return t;
         }
+    }
+    /* An APK's table with the resources of these languages: where it is kept since an earlier start, read there and not copied; else read, and kept. Null where the APK has none. */
+    private static ResTable cutTable(int apk, String[] languages) {
+        final java.nio.ByteBuffer v = megler.Native.viewApkResourceTable(apk, languages);
+        if (v != null) return new ResTable(v.asReadOnlyBuffer(), 0);
+        final byte[] data = megler.Native.readApkResourceTable(apk, languages);
+        return data != null ? new ResTable(data) : null;
     }
     /** English and the phone's languages, by the codes resource tables use. */
     private static String[] tableLanguages() {
@@ -307,10 +315,30 @@ public class Resources {
      * 650 when it was read: memory the phone did not have, and a collection every second or two (package 664).
      */
     private static ResTable tableOf(int apk, int dynamicId) {
+        /*
+         * Where the process has 1 GB of addresses or less (iOS: a quarter of them the system's shared cache), a big table is
+         * cut down to English and the phone's languages, as another package's is (packageTable): a view of the whole is that
+         * many addresses for the process's life. Android Settings' resources.arsc is 33 MB, mostly its strings in some
+         * ninety languages; viewed, it was 32 of the iPad 2's 750 MB in Google's sign-in, where they ran out (2026-12-19).
+         * The cut table is kept beside the APK and read from there the next time (megler.Native.readApkResourceTable).
+         */
+        if (fewAddresses() && megler.Native.apkFileLength(apk, "resources.arsc") >= (4 << 20)) {
+            byte[] cut = megler.Native.readApkResourceTable(apk, tableLanguages());
+            if (cut != null) return new ResTable(cut, dynamicId);
+        }
         java.nio.ByteBuffer v = megler.Native.mapApkFile(apk, "resources.arsc");
         if (v != null) return new ResTable(v.asReadOnlyBuffer(), dynamicId);
         byte[] d = megler.Native.readApkFile(apk, "resources.arsc");
         return d != null ? new ResTable(d, dynamicId) : null;
+    }
+    /** Whether the process has 1 GB of addresses or less (megler.Native.addressSpaceMb; 0, unknown or 64-bit, is not). */
+    private static int sFewAddresses = -1;
+    private static boolean fewAddresses() {
+        if (sFewAddresses < 0) {
+            int mb = megler.Native.addressSpaceMb();
+            sFewAddresses = mb > 0 && mb <= 1100 ? 1 : 0;
+        }
+        return sFewAddresses == 1;
     }
     private static byte[] emptyTable() { return new byte[] { 2, 0, 12, 0, 12, 0, 0, 0, 0, 0, 0, 0 }; }
     /** A table with nothing in it: the app package of the platform's own resources (meglerPlatform). */
@@ -583,8 +611,24 @@ public class Resources {
     public void getValueForDensity(int id, int density, TypedValue out, boolean resolveRefs) { getValue(id, out, resolveRefs); }
     public void getValue(String name, TypedValue out, boolean resolveRefs) { int id = getIdentifier(name, "string", null); getValue(id, out, resolveRefs); }
 
+    /** The styles whose parents are being looked up, the last one first (meglerBag). */
+    private static final class Under {
+        final int id;
+        final Under up;
+        Under(int id, Under up) { this.id = id; this.up = up; }
+        static boolean has(Under u, int id) {
+            for (; u != null; u = u.up) if (u.id == id) return true;
+            return false;
+        }
+    }
     /** A bag (style, array, plurals, attr): its items with parents' first; null when the id is not a bag. */
-    public Bag meglerBag(int id) {
+    public Bag meglerBag(int id) { return meglerBag(id, null); }
+    /*
+     * An app's styles may be each other's parents in a ring: aapt2 makes them without a word. Android's AssetManager2 takes a
+     * parent it is already under for none, so each has the items of all, and so here. Deezer's artist page has such styles;
+     * it was not opened, after some thousand calls of this one ("stack size 3MB", a Lumia 950 XL, 0.1.0.989).
+     */
+    private Bag meglerBag(int id, Under under) {
         if (id == 0) return null;
         HashMap<Integer, Bag> cache = bagCache();
         Bag cached = cache.get(id);
@@ -597,7 +641,7 @@ public class Resources {
         if (t == sFramework && mResourcesImpl.mCfg.night()) {
             int dark = nightDialog(id);
             if (dark != 0) {
-                b = meglerBag(dark);
+                b = meglerBag(dark, under);
                 cache.put(id, b);
                 return b;
             }
@@ -608,8 +652,8 @@ public class Resources {
             }
         }
         int parent = t.bagParent(e);
-        if (parent != 0 && parent != id) {
-            Bag pb = meglerBag(parent);
+        if (parent != 0 && parent != id && !Under.has(under, parent)) {
+            Bag pb = meglerBag(parent, new Under(id, under));
             if (pb != null) { for (int i = 0; i < pb.n; i++) b.put(pb.keys[i], pb.types[i], pb.data[i], pb.strings[i], pb.dens[i]); }
         }
         int n = t.bagCount(e);

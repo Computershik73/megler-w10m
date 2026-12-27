@@ -205,11 +205,13 @@ the code here is Megler's own, written from those descriptions.
 - `shell:` and `shell,v2,raw:`/`shell,v2,pty:` (shell_v2: stdin, stdout, stderr, the exit status; the window's size read
   past), and `exec:` (`adb exec-out`): Megler's own little shell -- commands joined by `;`, `&&`, `||` and `|` (what a
   command writes is the next one's input, whole), words quoted as sh quotes them, `$?`, `>`, `>>`, `<`, `2>&1`,
-  `2>/dev/null`, assignments and `export` taken and forgotten, `exec`. Interactive `adb shell` echoes what is typed, takes
-  backspace, Ctrl-C and Ctrl-D, and prompts `<device>:<folder> $ `.
+  `2>/dev/null`, `$NAME` and `${NAME}` of the environment, `#`, assignments and `export` taken and forgotten, `exec`. The
+  app itself has the same shell (`Runtime.exec`, `popen`: docs/ARCHITECTURE.md, "Android's shell and its commands").
+  Interactive `adb shell` echoes what is typed, takes backspace, Ctrl-C and Ctrl-D, and prompts `<device>:<folder> $ `.
 - Commands: `echo`, `true`, `false`, `exit`, `id`, `whoami`, `pwd`, `cd`, `uname [-a -m -r]`, `getprop [name [default]]`,
   `setprop` (refused, as to an app), `ls [-l -a -d]`, `cat`, `ps`, `pidof`, `mkdir [-p]`, `rm [-r -f]`, `rmdir`, `mv`,
-  `touch`, `date`, `sleep`, `grep [-i -v -c]` (a string, as -F), `wc [-l]`, `head`/`tail [-n N]`, `which`, `help`,
+  `touch`, `chmod`, `date`, `sleep`, `grep [-i -v -c]` (a string, as -F), `wc [-l]`, `head`/`tail [-n N]`, `which`, `file`,
+  `kill`, `ping`, `ip` (refused, as to an app), `toybox <command>`, `help`,
   `logcat`, `pm list packages [-f] [filter]`, `pm path <package>`, `pm install [-r] <file>` (below). `am`, `cmd`, `dumpsys`, `input`, `run-as` and
   `screencap` say they are phase 2's. An unknown one says `<name>: inaccessible or not found` with status 127, as
   Android's sh does.

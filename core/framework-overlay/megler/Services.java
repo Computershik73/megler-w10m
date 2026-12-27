@@ -571,7 +571,7 @@ public final class Services {
         case Context.AUDIO_SERVICE: return new android.media.AudioManager();
         case Context.VIBRATOR_SERVICE: return new android.os.Vibrator();
         case Context.VIBRATOR_MANAGER_SERVICE: return new android.os.VibratorManager();
-        case Context.CLIPBOARD_SERVICE: return new ClipboardManager();
+        case Context.CLIPBOARD_SERVICE: return new ClipboardManager(ContextImpl.app(), null);
         case Context.INPUT_METHOD_SERVICE: return new android.view.inputmethod.InputMethodManager();
         case Context.SENSOR_SERVICE: return new android.hardware.SensorManager();
         case Context.POWER_SERVICE: return new android.os.PowerManager();

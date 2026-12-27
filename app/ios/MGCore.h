@@ -38,6 +38,11 @@ static inline uint32_t MGFloatBits(float f)
    they see), the apps' data, the bundle. */
 NSString *MGApkFolder(void);
 NSString *MGDataFolder(void);
+/*
+ * Megler.app itself, where its files are (strings/, bundled/, platform-apps/): in an app of its own (MGSeparateApps.h) the
+ * bundle is /Applications/Megler-<package>.app, which has only its Info.plist, its icons and a link to Megler's executable.
+ */
+NSString *MGMeglerFolder(void);
 
 /* Once, at start: the core's configuration, its log into <data>/megler.log. False when no Android code can run here. */
 BOOL MGCoreInit(void);

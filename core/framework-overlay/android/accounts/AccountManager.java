@@ -11,8 +11,8 @@
 // the exception Android throws for it; a token is kept unless the authenticator keeps its own (customTokens). The futures
 // block as Android's do, and refuse to on the main thread while they are not done.
 //
-// What is not here: the system's account chooser (newChooseAccountIntent stays the cancelled screen it was), visibility
-// (every app sees every account), and the session API (startAddAccountSession and its kin fail as unsupported).
+// The system's account chooser (newChooseAccountIntent) is megler.AccountPicker. What is not here: visibility (every app
+// sees every account), and the session API (startAddAccountSession and its kin fail as unsupported).
 package android.accounts;
 
 import android.app.Activity;
@@ -396,7 +396,7 @@ public class AccountManager {
         android.util.Log.i(TAG, "Google Play services has not checked in yet: the sign-in waits for its check-in");
         MAIN.post(() -> {
             try {
-                android.widget.Toast.makeText(shown, "Google Play services is checking in with Google for the first time. The sign-in goes on when it is done.",
+                android.widget.Toast.makeText(shown, megler.Words.of("Google Play services is checking in with Google for the first time. The sign-in goes on when it is done."),
                     android.widget.Toast.LENGTH_LONG).show();
             } catch (Throwable t) {
                 android.util.Log.w(TAG, "the check-in's toast", t);
@@ -560,6 +560,15 @@ public class AccountManager {
         found.then(() -> {
             Account[] accounts = found.valueOrNull();
             Result<Bundle> next;
+            if (accounts != null && accounts.length > 1 && activity != null) {
+                /* (Android asks the user which.) */
+                megler.AccountPicker.choose(activity, accounts, a -> {
+                    if (a == null) { out.fail(new OperationCanceledException("no account chosen")); return; }
+                    Result<Bundle> token = (Result<Bundle>) getAuthToken(a, authTokenType, getAuthTokenOptions, activity, null, null);
+                    token.then(() -> { if (token.error() != null) out.fail(token.error()); else out.set(token.valueOrNull()); });
+                });
+                return;
+            }
             if (accounts != null && accounts.length > 0) {
                 next = (Result<Bundle>) getAuthToken(accounts[0], authTokenType, getAuthTokenOptions, activity, null, null);
             } else {
@@ -637,7 +646,7 @@ public class AccountManager {
     public void disableLocalAccountCaches() {}
     public void disableLocalUserInfoCaches() {}
 
-    /** The system account chooser's intent, as Android builds it (Megler has none: started for a result, it comes back cancelled). */
+    /** The system account chooser's intent, as Android builds it (megler.AccountPicker answers it). */
     public static Intent newChooseAccountIntent(Account selectedAccount, ArrayList<Account> allowableAccounts, String[] allowableAccountTypes,
             boolean alwaysPromptForAccount, String descriptionOverrideText, String addAccountAuthTokenType, String[] addAccountRequiredFeatures,
             Bundle addAccountOptions) {

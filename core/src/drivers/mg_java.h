@@ -103,6 +103,9 @@ const mg_jhle *mg_java_audio_natives(void);
  */
 const mg_jhle *mg_java_media_natives(void);
 void mg_java_media_set_host(const megler_codec_host *host);
+/* What was set (nothing in it where nothing was); and the natives of the encoders of pictures over it (mg_java_encode.c). */
+const megler_codec_host *mg_java_media_host(void);
+const mg_jhle *mg_java_encode_natives(void);
 /*
  * The same decoders without Java, as the natives use them, for the tests. A codec is made for a MIME type and configured
  * with what MediaFormat says (csd-0 to csd-2: NULL or empty when not there); each decode is one queued buffer with

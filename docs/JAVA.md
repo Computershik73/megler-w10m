@@ -1597,7 +1597,7 @@ the framework should not let it think (not looked into).
 | `PackageManager` knowing more than the app itself (installed APKs in the library) | QuickShortcutMaker's whole purpose | small in Java, a decision for the shell |
 | EGL and OpenGL ES from Java (`megler.EGLNative`, `GLES20` over ANGLE) | Device Info's GPU page; any `GLSurfaceView` | done (2026-10-14): "OpenGL ES from Java" above; on a phone not yet tried |
 | `megler.Web` (a `WebView`) | ads, licence and help pages in all three | done (2026-10-16): Android's System WebView, Chromium 128, in the app's process ("The WebView") |
-| Processes (`Runtime.exec`) | root checkers and file managers probing `su`, `getprop`, `sh` | answered: an app's own program (an ELF executable built position-independent, in its library or files folder) is forked and exec'd with pipes for its streams, as libcore's native does (docs/ARCHITECTURE.md, "The app's processes"); any other program is "no such program" (`error=2`), `sh`, `su` and `getprop` included (there is no `/system/bin`). An app that wants `getprop`'s output gets the exception, not an empty answer. `UNIXProcess.initIDs` is the runtime's too and does nothing: libcore's set SIGCHLD with `sigaction`, which through Facebook's sigmux hook failed, and the `InternalError` it threw ended Facebook at its first exec (package 487; the data app's "exec" step) |
+| Processes (`Runtime.exec`) | root checkers and file managers probing `su`, `getprop`, `sh` | answered: an app's own program (an ELF executable built position-independent, in its library or files folder) is forked and exec'd with pipes for its streams, as libcore's native does (docs/ARCHITECTURE.md, "The app's processes"); Android's `sh` and the commands an app asks for -- `getprop`, `cat`, `ls`, `ping`, `ps`, `id`, `logcat` and more -- are Megler's own (the same page, "Android's shell and its commands"); any other program is "no such program" (`error=2`), `su` above all. `UNIXProcess.initIDs` is the runtime's too and does nothing: libcore's set SIGCHLD with `sigaction`, which through Facebook's sigmux hook failed, and the `InternalError` it threw ended Facebook at its first exec (package 487; the data app's "exec" step) |
 | TLS (conscrypt's `libjavacrypto.so`) | anything that talks HTTPS | done (2026-10-14): the library is built like the other seven, over Android 9's own `libssl.so` ("The security providers"); TLS 1.2 on loopback and https through Android's HTTP client under qemu; on a phone not yet tried |
 | `invoke-custom`, method handles | not met in these three (d8 desugared them) | large |
 
@@ -1723,8 +1723,11 @@ next start (Megler's own uninstall forgets it at once). And:
   had 4096 and 8192).
 - Google Play services' resource table cut down (see Memory) is kept beside its
   APK in the services' shared folder, named for the table's CRC-32 and the
-  languages, and read from there by every app after the first: its 84 MB were
-  read and cut at each start, 0.7 s.
+  languages, and used from there by every app after the first: its 84 MB were
+  read and cut at each start, 0.7 s. It is viewed where it lies
+  (`Native.viewApkResourceTable`), not read into the heap: 9.6 MB of every
+  app's own memory were that, the same in each. The flag `no-table-views`
+  reads it as before. The data app's step "table-viewed" compares the two.
 
 What is left is the interpreter running the app's own start, and Google Play
 services starting in the same process beside it.
@@ -3409,9 +3412,9 @@ no native code or has it for 32-bit ARM.
   already handles, said once in the log for each class, with the methods that
   first asked (so that it can be told whether the app wants it or the
   framework's own start-up touched it): `megler.Web` (an empty rectangle).
-  (The sensors, `megler.Sensors`, are answered now: "Sensors", below.) Also not asked of the
-  shell yet: the keyboard, the clipboard (it is the app's own), sharing,
-  opening a URL, insets (zero), dark mode (no), vibration.
+  (The sensors, `megler.Sensors`, are answered now: "Sensors", below; so are
+  the keyboard, the clipboard ("The clipboard", below), sharing, URLs, insets,
+  dark mode and vibration, which this list once named.)
 - **Which way up.** The surface is whatever `megler_run_config` says as the
   app starts, upright or on its side, and whatever `megler_set_surface` says
   after that (its size, density and rotation: "The screen resized and turned",
@@ -5144,10 +5147,19 @@ messages and calls to the app as it holds them. The location (`LocationService`)
 has Windows ask the user only for an app that holds a location permission:
 `isProviderEnabled` asked Windows in the background, and Google Play services in
 an app that never wanted the location asks it of every provider, so Windows
-asked such an app's user for the location. Nothing else is refused where an app
-did not request a permission it was not given: the camera, the microphone and
-the files are Windows' to refuse, as before (an app that opens the camera
-without requesting it has Windows ask, the first time).
+asked such an app's user for the location.
+
+The microphone and the camera are refused to an app that uses them without the
+permission, asked for or not, as Android's audio and camera services do it
+(`Permissions.use`): an `AudioRecord` that is not initialized (its `Builder`
+throws), `MediaRecorder.setAudioSource` "failed.", OpenSL ES's recorder refused
+as it is realized (`mg_mic_asks`), a `SecurityException` from
+`CameraManager.openCamera` and "Fail to connect to camera service" from
+`Camera.open`. An app whose permissions come with its install and whose user has
+taken this one away hears silence and has a camera that is disabled. Until
+0.1.0.1024 only Windows' own answer counted, so that an app whose user had said
+no in Megler's App Permissions alone could still record. Google Play services'
+code in the app's process has both. Files are Windows' to refuse, as before.
 
 The shell (`player/PermissionHost.h`) decides a group three ways: the camera,
 the microphone and the location by Windows' privacy settings of the app's own
@@ -5733,6 +5745,16 @@ What a Java app asks of the phone beyond its window goes to the shell through
     - `STATUS_FAILURE` after 30 minutes with neither.
 
     The session is then gone, with its files.
+  - What the Play Store brings to a phone by itself, charging and on Wi-Fi,
+    gets no session where no app here has a use for it (`Installs.unasked`):
+    the verifier of developers (`com.google.android.verifier`), the one of
+    contacts' keys, SafetyCore, and Google Play Services for AR. Each had been
+    downloaded and then put Megler's installer over the store, one after
+    another. The store is told what Android tells where installing is
+    forbidden, before it downloads. Another store, where somebody has picked
+    one of them, gets its session. (A phone maker's list for setup,
+    `android.autoinstalls.config.*`, is turned away as its session is
+    committed: the store then goes on without it.)
   - Uninstalling is handled the same way: `PackageInstaller.uninstall` (Google
     Play's Uninstall), or `ACTION_DELETE` / `ACTION_UNINSTALL_PACKAGE` of
     `package:<name>`, asks Megler (`megler_system_host.uninstall_app`). An
@@ -6111,6 +6133,12 @@ An app reaches the same through Android's screens:
 button of App info) and `MANAGE_DEFAULT_APPS_SETTINGS` ("Default apps"),
 `megler.SystemScreens`.
 
+What these pages say, and "Open with", Android's way of picking a file, the
+passkeys' list and what is said in passing, is in the phone's language where it
+is one of the library's eight (`megler.Words`, one table with the English text
+as its key; the data app's step `own-words` looks through it). It was English
+for everybody up to 0.1.0.1014.
+
 The test app `data` checks it (`intent-filter-data`, `link-...`): its
 activity `Main$Linked` has a filter like Komi Store's (`https`,
 `github.example`, `/.*/.*`), a scheme of its own with a path prefix, `geo:`,
@@ -6309,8 +6337,8 @@ in use and free now.
 
 `android.app.job` (overlaid): the app's jobs are run, once for the app whichever
 instance of `JobScheduler` is asked. A job runs on the main thread once its
-minimum latency has passed; a network it asks for is taken to be there, and
-`JobParameters.getNetwork` is the phone's. Its service is made as the app's
+minimum latency has passed and it lacks nothing it asked for (below); the
+network of `JobParameters.getNetwork` is the phone's. Its service is made as the app's
 other services are (`megler.Services.service`), and `onStartJob` is called;
 the job ends when that answers false, at `jobFinished`, or when `dequeueWork`
 has no more work; then again after its backoff when it asks to be
@@ -6330,9 +6358,22 @@ it takes over the changes told meanwhile and runs at once for them; one with
 an override deadline runs at it, changed or not. It is watched by observers
 registered while it waits, so an app without such jobs pays nothing. WorkManager's
 content-URI work is such a job: run at once, as it was, it was scheduled again by
-each of its runs (Files by Google: job ids 30 to 1246 in a session). Not done:
-jobs persisted across runs, constraints other than the time and the content
-triggers.
+each of its runs (Files by Google: job ids 30 to 1246 in a session).
+
+What a job needs holds it back as on Android (`lacks`, looked at again by
+`conditionsChanged` when the network, the battery or the app's window changes):
+a network that satisfies its request; a charger; a battery above 15 % or on a
+charger; and a phone nobody uses (`setRequiresDeviceIdle`), which Android has
+once the screen has been dark for 31 minutes and Megler once the app's window
+has been out of sight that long while its process ran. At its override deadline
+it runs whatever is lacking; one that runs when its charger or its rest goes is
+stopped (`onStopJob`) and waits again if its service says so;
+`getPendingJobReason` says what it waits for. The log has a line for each wait.
+A charger and rest were taken to be there: the Play Store, opened on the
+charger, went at once to update apps by itself, which Android has it do at
+night -- it fetched 82 MB of Google Play services and began 1.5 GB of a game
+while its pages were being looked at, each with Megler's installer to follow.
+Not done: jobs persisted across runs, free storage as a condition.
 
 `megler.Processes`: a component the manifest puts in another process
 (`android:process`) runs in a class scope of the app's own APK
@@ -6708,7 +6749,7 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    (`--in-process-gpu`) and one renderer process (`--renderer-process-limit=1`):
    each copy of libchrome.so takes 100 MB of the 2 GB of addresses, and the
    browser leaves room for one more. Since 0.1.0.795 also no partial site
-   isolation (`--disable-site-isolation-trials`, below). Other Chromium-based
+   isolation (`--disable-site-isolation-for-policy`, below). Other Chromium-based
    apps keep a single process on a 32-bit Megler. On a 64-bit one (ARM64,
    x64), whose addresses are no limit, every Chromium-based app gets the
    same processes, without Chrome's low-end mode: in a single process
@@ -6951,7 +6992,9 @@ locked to another site does not, and Chrome starts another past the limit.
 Android's Chrome does the same on such a phone; Megler starts no process
 Chrome does not ask for.
 
-So since 0.1.0.795 Chrome's command line has `--disable-site-isolation-trials`:
+So since 0.1.0.795 Chrome's command line has the switch against it (`--disable-site-isolation-for-policy`; up to
+0.1.0.989 `--disable-site-isolation-trials`, the name about:flags has for it, of which Chrome warned at each start
+that "stability and security will suffer"):
 no site is locked to a process of its own, as Android's Chrome isolates none
 on a phone under 1900 MB, and every page shares the one renderer. Every
 process of an app shares one 2 GB of addresses here, less than such a
@@ -7247,6 +7290,32 @@ volume (a folder of one linked into `/sdcard` is part of it), the system's
 photo picker (`PICK_IMAGES`, another provider's: the system intents, branch
 `system-pickers`).
 
+### Browsing shared storage in the document picker
+
+Windows handles file and folder requests by default. In the app's Android
+**App info** screen, turn on **Android file picker** to browse its shared
+storage, including linked folders. For an app without a link to App info,
+the file `flags/android-picker` in its data folder supplies the default
+until the switch has been set for that app.
+
+The browser handles implicit `GET_CONTENT`, `OPEN_DOCUMENT` and
+`OPEN_DOCUMENT_TREE` requests. It filters files by MIME type and keeps
+multiple selections across folders. Back moves up, then cancels at the
+root. **Browse with Windows** opens the system picker with the original
+request. Cancelling there returns to the Android browser with its selections
+intact. If the Android browser fails to start, the request is cancelled.
+
+For Windows file picker diagnostics, create `flags/trace-picker` under
+Megler's LocalState. This enables synchronous log entries for dispatch,
+picker creation, the async call and its completion or HRESULT. Remove
+the flag to turn tracing off.
+
+The browser returns ExternalStorage document or tree URIs. Changes made
+through a writable document affect the original file. Windows file picks
+still return read-only copies. Explicit requests, photo and camera actions
+and the default WebView file input keep their existing handlers. Other
+apps' document providers are not enumerated.
+
 ### Media files: MediaExtractor, MediaMetadataRetriever, MediaMuxer, ExifInterface
 
 Since the version after 0.1.0.989; before, these four classes were signatures alone, and an app got
@@ -7305,6 +7374,34 @@ the profile, remote directories, stream items, writing a display photo.
 Without it every contacts sync adapter ended at once (Viber, WhatsApp: "with
 errors: databaseError"). The hello app's line "contacts client=true ..." checks
 a sync adapter's round (under qemu).
+
+### The clipboard
+
+On Android the clip lies in a service of the system, one for everybody. Here it
+lies in two places (`android.content.ClipboardManager` in the overlay): the
+whole of what the app itself put there last -- styles, HTML, links, intents,
+several things at once -- in that class, and its text on Windows' clipboard
+(`megler_keyboard_host`'s `write_clipboard` and `read_clipboard`), where other
+programs find it, the other Android apps among them. While Windows' clipboard
+has that text, the whole clip is the answer; once another program has put a
+text of its own there, that is; once it was emptied, nothing is.
+
+- What comes out is a copy each time, as out of a parcel. A link to a picture
+  or a file is put there without anybody opening it: `coerceToText`, asked with
+  no context as the older class did, ended any app that copied a picture once
+  `ClipData` was Android's own (packages 1003 to 1005, never released).
+- The clip's time (`ClipDescription.getTimestamp`) is that of the app's own
+  copy, and for another program's text the time it was first seen here, 0 when
+  it was there before the app first looked. Chromium keeps what it once read
+  and asks for that time whenever its window is given the focus (seen in
+  Chrome 159's code): told 0 for ever, it cannot know that another program
+  has put a text there since.
+- The listeners hear of the app's own changes, by a message on the main thread.
+  Of another program's Android tells only the app in front, which here is that
+  other program.
+- Pictures do not pass between Windows' clipboard and an app's yet, either way.
+
+Tested by the data app's steps `clipboard` and `clipboard-heard`.
 
 ### Notification channels
 
@@ -7909,7 +8006,10 @@ by its own where the app's come first. No app tried has done that yet.
 graphics processor (`megler_gfx_host.texture_frame` and `draw_texture`, and
 EGL shares pbuffers' textures) and the flag `no-webview-gpu` is not set (the
 flag `trace-webview` says what each of a functor's first draws left in its
-pbuffer and whether Chromium had a frame), a
+pbuffer and whether Chromium had a frame; `trace-web-addresses` which
+addresses the app opens: the scheme, the host and the path, and of the query
+the names, with the values of `client_id`, `redirect_uri` and the like alone),
+a
 WebView's canvas in a view list says it is hardware-accelerated
 (`View.drawFromParent`, `megler.WebFunctors.on`), and Chromium draws its page
 as on Android: through the platform's draw functor, AwDrawFn
@@ -8467,6 +8567,19 @@ pictures decoded, none shown). In every browser and every app's WebView.
   log says "egl: a picture ... copied into a hardware buffer on the graphics
   processor", the codec how long the first copy took, and the reader as it
   closes how many of its pictures went so.
+- **Under its page.** Chrome 158 shows its page through surface control (Android
+  10's functions of the system's compositor, `ndk/mg_ndk.c`), and a video in it
+  as a layer of its own, under the page's (`viz::OverlayStrategyUnderlay`):
+  the page has a transparent hole over it. Layers are laid over one another by
+  their alpha, then, unless the app says that one is opaque
+  (`ASurfaceTransaction_setBufferTransparency`): drawn as they are, as they
+  were here to begin with, the page's hole was black and the video under it.
+  Each has its parent's place, scale, bounds and alpha as well, its crop, its
+  turn, and a flat colour if it is given one, both where the graphics
+  processor composes them (`mg_egl_ahb_compose`) and where they are copied in
+  memory. The first frame of more than one layer is said in the log, the
+  lowest first: "surface control: the first frame of ... of more than one
+  layer".
 - **As many images as are asked for.** Chromium makes a second EGL image of a
   buffer where the page takes the video's picture itself, on a canvas or as a
   texture of WebGL's. ANGLE makes no second one of a texture (`EGL_BAD_ACCESS`),
@@ -8643,7 +8756,8 @@ what was done:
   no language, of English and of the phone's languages (`apk/mg_arsc.c`, which
   also renumbers the strings the kept resources use; `readApkResourceTable`):
   about a tenth of it. The log says each one cut ("GmsCore.apk's resource
-  table: ... KB, ... KB with the languages the app has"). The app's own table
+  table: ... KB, ... KB with the languages the app has"), and from the next
+  start on that the cut one is "viewed where it is kept". The app's own table
   stays whole, since an app may switch its language itself. The core's tests
   cut microG's GmsCore's table to two languages and compare the strings the
   kept resources have with the whole table's.
@@ -10057,11 +10171,7 @@ on a looper thread of its own and takes it back with `next()`.
   is set a touch finds no row; only laying the list out clears it. On Android
   the layout follows by itself (a window's first traversal announces the
   touch mode, and the list lays itself out on hearing it); this framework
-  has no such announcement. And it meets the case far more often than
-  Android does: it takes a stopped activity's window away and puts it back
-  on resume, where Android leaves a stopped activity's views attached. So
-  every list was deaf to touches once its activity had been covered by
-  another and come back. And one field, `mIsChildViewEnabled`: Android's own,
+  has no such announcement. And one field, `mIsChildViewEnabled`: Android's own,
   not public, which AppCompat's `DropDownListView` (every popup menu and
   spinner of an AppCompat app) takes by reflection; without it each such list
   logged a `NoSuchFieldException` with its stack. And the rows a layout puts
@@ -10794,18 +10904,35 @@ on a looper thread of its own and takes it back with `next()`.
   (package 479). The data app's "managed-dialog" step makes, shows again,
   dismisses, removes and makes again. `onDestroy` dismisses them, as
   Android's does.
-  And the activity's other windows, its dialogs and popups (application
-  windows and sub-windows; not system windows such as a toast, which outlive
-  it): hidden while it is stopped and shown again when its own window is
-  (`megler.ViewRoot.ownerStopped`, from `meglerStop` and `makeVisible`) --
-  not drawn, no touches, keys or focus, still attached, told
-  `onWindowVisibilityChanged` -- and removed once it is destroyed, with a
-  line in the log (`ViewRoot.closeAll`, as `WindowManagerGlobal.closeAll`
-  removes a destroyed activity's "leaked" windows). They were drawn all the
-  while: WhatsApp's progress dialog of its phone number screen stayed in the
-  list of windows after that screen had gone, and showed through the screens
-  after it (package 481). The data app's "dialog-of-stopped" step hides a dialog,
-  shows it again and removes it.
+  And the windows of an activity another one covers, its own, its dialogs and
+  its popups (application windows and sub-windows; not system windows such as
+  a toast, which outlive it): hidden while it is stopped and shown again when
+  it is on the screen (`megler.ViewRoot.ownerStopped`, from `meglerStop` and
+  `makeVisible`) -- neither laid out nor drawn, no touches, keys or focus,
+  what they were drawn with let go (`View.destroyHardwareResources`) -- and
+  their views stay attached, as Android leaves them: they are told
+  `onWindowVisibilityChanged(GONE)` and `onVisibilityAggregated(false)`, once,
+  and what is posted to them runs; a `SurfaceView`'s surface goes and comes
+  again, a `TextureView`'s texture stays; a layout asked for meanwhile, the
+  insets and a new configuration come to them as the window is shown again.
+  An activity's own window goes after its `onDestroy`
+  (`ActivityThread.handleDestroyActivity`), and the others it left open with
+  it, with a line in the log (`ViewRoot.closeAll`, as
+  `WindowManagerGlobal.closeAll` removes "leaked" windows). The dialogs were
+  drawn all the while to begin with: WhatsApp's progress dialog of its phone
+  number screen showed through the screens after it (package 481). And the
+  activity's own window was taken away and put back until 0.1.0.1005, every
+  view of it detached and attached again, which no app expects of a screen
+  another has covered: a Compose screen was thrown away and made anew, a
+  list's rows bound again, `View.post` waited for the screen's return, and
+  Chrome, whose animation of a page's kept picture ended as its settings came
+  over it, asked its covered window for the insets, was given null and ended
+  (HP Elite x3, 0.1.0.1003). The data app's steps "dialog-of-stopped" and
+  "covered-screen" (`Covers.java`) follow both. So an activity's views are
+  still in their window as its `onDestroy` lets go of them, as on Android, and
+  one that fails as it leaves the window fails there, where the app may catch
+  it: `removeAllViews` leaves no child behind then (Total Commander ended as it
+  was closed, once more asked for the same view with the window's end).
 - `megler/AppRunner.java`, `startActivity` with `FLAG_ACTIVITY_CLEAR_TOP` for
   an activity already in the stack, as Android does it. The activities above
   it go. Then, when its launch mode is standard and the intent has no
@@ -10816,7 +10943,9 @@ on a looper thread of its own and takes it back with `next()`.
   an alias is found by an intent that names the activity. The framework's own file kept
   the old activity whatever its mode, gave it the intent by `setIntent`
   alone, and called its `onActivityResult(-1, RESULT_CANCELED, null)`, which
-  Android never does. Instagram 333's signed-out screen, brought back so after
+  Android never does. With `FLAG_ACTIVITY_REORDER_TO_FRONT` instead the one
+  in the stack comes over the others, which stay under it, and hears
+  `onNewIntent`; it was made a second time before. Instagram 333's signed-out screen, brought back so after
   it had downloaded its Russian strings, finished on that, and with no
   activity left the app ended with status 0. The crash app's first activity,
   started through an alias, goes through both cases with `Top` before it
@@ -11816,7 +11945,7 @@ test apps are that file's layouts, styles and nine-patches.
 | `android.opengl.GLES*`, `EGLNative` | generated calls into ANGLE | (done) `drivers/mg_java_gles.c`, generated by `tools/gles-natives.py` from the declarations and Khronos' prototypes, and `drivers/mg_java_gl.c`: "OpenGL ES from Java"; the picture over OpenGL is composed in the core |
 | `megler.Web` | `WebView` | (done) not the shell's: Android's System WebView, Chromium, whose library runs as the app's code and draws in software ("The WebView") |
 | `megler.Sensors` | sensors | (done) `drivers/mg_java_sensors.c` over `ndk/mg_sensors.c` and the shell's sensors (`megler_sensor_host`, `player/SensorHost.cpp`: Windows.Devices.Sensors): "Sensors", below |
-| the keyboard, clipboard, sharing, URLs, orientation, insets | `megler.Native`'s calls to the host | (done but the clipboard, which is the app's own) `megler_keyboard_host`, `megler_system_host`, `megler_set_insets`; the screen's way up and its size: `megler_display_host` and `megler_set_surface` ("The screen resized and turned") |
+| the keyboard, clipboard, sharing, URLs, orientation, insets | `megler.Native`'s calls to the host | (done; "The clipboard" for that) `megler_keyboard_host`, `megler_system_host`, `megler_set_insets`; the screen's way up and its size: `megler_display_host` and `megler_set_surface` ("The screen resized and turned") |
 
 ### The microphone
 
@@ -11832,16 +11961,99 @@ its quanta, 32-bit float, is made 16-bit and pushed to the core
 `ByteBuffer`. A blocking read waits for what it asked for; after a second of
 nothing it is given silence, so that the app does not hang. `stop` and
 `release` let the microphone go (`micStop`). With no microphone, or after the
-user's no, a record is silence at the microphone's pace, as before. The ring
+user's no to Windows, a record is silence at the microphone's pace, as before
+(without RECORD_AUDIO there is no record: "Permissions"). The ring
 is the core's (`ndk/mg_mic.c`), shared with OpenSL ES's audio recorders
 (`ndk/mg_opensles.c`, ARCHITECTURE.md "Sound"), which native voice engines
 record through; one recording has the microphone at a time, and a later one
 takes it over.
-`hasSystemFeature` has `android.hardware.microphone`. `MediaRecorder`, which
-encodes as it records (AAC, AMR), is not done yet. The data app's step
+An app may ask to hear of places in its recording, every so many frames and
+one frame of its choice (`setPositionNotificationPeriod`,
+`setNotificationMarkerPosition`): many read what there is when they are told,
+and only then. They are told by the clock from the recording's start.
+`hasSystemFeature` has `android.hardware.microphone`. The data app's step
 `microphone` records from the harness's microphone, which hears a ramp, and
 reads it back; the harness checks it was asked for at 16000 Hz, mono, and let
 go.
+
+### Sound encoded and recorded
+
+Until the version after 0.1.0.989 there was no encoder: `MediaRecorder` was a
+class of signatures, and an app that records voice messages with it had an
+empty file. Now:
+
+- **`MediaCodec` encodes AAC LC** (`c2.android.aac.encoder`, also asked for as
+  `OMX.google.aac.encoder`), one channel or two, at AAC's rates from 8000 Hz
+  on. The encoder is VisualOn's, which was Android's own, in the core on every
+  host (`core/src/aacenc/mg_aacenc.h`, `core/third_party/vo-aacenc`), behind
+  `megler.media.AacEncoder`. As on Android, the output format comes first with
+  the stream's configuration as `csd-0`, then a buffer with it
+  (`BUFFER_FLAG_CODEC_CONFIG`), then a unit for each 1024 samples with the
+  time of its first. The sound comes out of a decoder 1600 samples late (the
+  encoder looks ahead), so at the end so much silence is encoded behind it
+  that nothing of its last word is lost. HE-AAC asked for is made as AAC LC,
+  and the stream says so.
+- **`MediaRecorder`** is Android 14's class; what is native there, the
+  recorder in the media server, is `megler.media.Recorder`: the microphone
+  through `AudioRecord`, AAC, into MP4 or 3GP (`Mp4Writer`) or as ADTS, on a
+  thread of its own; pause and resume, the loudest sample, the longest time
+  and the largest file with their messages, the next file. The states and the
+  errors in a wrong one are Android's.
+- **AMR** is not made. An app that asks for it, as most do that set little,
+  gets AAC in the same 3GP file, which every player plays. A file of AMR
+  alone, Ogg, WebM and transport streams are refused by `prepare`.
+- Native code's `AMediaCodec` encoders are these too in a Java app
+  ("Native code's decoders and media files").
+
+Tested by the core's group `aac_encoder` (tones through the encoder and back
+through libxaac: 40 dB and more above what is not them) and the data app's
+steps `aac-encoder` and `recorder`.
+
+### Films encoded and recorded
+
+An app that sends a video first makes it smaller with `MediaCodec`'s encoder
+of H.264, one that films a round message or a call has its pictures from it,
+and a camera app records with `MediaRecorder`. There was no such encoder, and
+all of them failed or were left out by their apps. Now:
+
+- **The encoders are Windows'** (`megler_codec_host.encode_open` and what goes
+  with it, megler.h; `player/PictureEncoder.cpp`): Media Foundation's encoder
+  transforms, the graphics chip's first and Microsoft's own in software where
+  there is none or it cannot be set up. A chip's works beside the program and
+  says by events when it takes a picture and has a unit. H.265 too where
+  Windows has an encoder of it. No B-frames: a unit for each picture, in their
+  order. The log says which encoder it is, and at its end how many pictures it
+  made and what each took (`encoder:`). The flag file `codec-soft-encoder`
+  takes Microsoft's.
+- **`MediaCodec`** lists them as `c2.megler.avc.encoder` and
+  `c2.megler.hevc.encoder` (`MediaCodecList`; also asked for as
+  `OMX.google.h264.encoder`), behind `megler.media.PictureEncoder` and
+  `drivers/mg_java_encode.c`. The pictures come from the app's own bytes
+  (`COLOR_FormatYUV420Flexible`, `SemiPlanar`, `Planar`, `getInputImage`; row
+  behind row, nothing between them) or from what is drawn on
+  `createInputSurface`'s surface, which is an image reader's
+  (`ReaderTexture`): OpenGL ES, a canvas, a camera session, a decoder. A
+  picture drawn with OpenGL ES has the time `eglPresentationTimeANDROID` gave
+  it. The colours are BT.601 under 720 lines and BT.709 from there. The units
+  are as Android's: the output format with `csd-0` and `csd-1` first, then a
+  buffer with both (`BUFFER_FLAG_CODEC_CONFIG`), then slices alone, unless
+  `prepend-sps-pps-to-idr-frames` was asked for. `setParameters` takes
+  `video-bitrate`, `request-sync` and `drop-input-frames`. A surface keeps no
+  more than a few pictures: one the encoder has no time for is dropped, where
+  Android's holds up who draws.
+- **`MediaRecorder`** records films into MP4 and 3GP, with the microphone's
+  sound or without, from its surface (`VideoSource.SURFACE`, what
+  `android.hardware.camera2` draws on) or from the app's `Camera`
+  (`setCamera`: the preview's pictures, as the sensor has them). H.263 and
+  MPEG-4's older pictures asked for are made as H.264. The orientation hint is
+  written into the file, and a pause is not in it. A film does not go on in
+  the next file (`setNextOutputFile`).
+
+Tested by `mg_tests --codec-windows` (`mg_codec_encode_run`: a film through
+Windows' encoder and decoder, how near each picture is to what went in) and
+the data app's steps `film-bytes`, `film-surface` and `film-recorder`, with the
+tests' stand-in encoder, which says in each unit what its picture was
+(`core/tests/mg_codec_standin.h`).
 
 ### Biometrics: Windows Hello
 
@@ -12906,6 +13118,22 @@ What the core does between an app's buffers and that call:
   5 s of decoding what its time went to, and, once, every decoder the graphics
   processor's driver has ("codec: the graphics processor's decoders, as its
   driver names them (DXVA): ...").
+  What an app's own decoder draws in memory, into a YV12 window of a
+  TextureView's (TikTok Lite's H.265), goes the same way (`put_planes`).
+  *Into the texture by `UpdateSubresource`*: written into one of three textures
+  mapped in turn, and copied from there, a VP9 picture of 720x1280 took 14 ms on
+  the HP Elite x3 at 30 a second and one of 576x1024 9 to 11 at 60; so it takes
+  2 to 4, and 7 to 9.
+  *The texture is one to be drawn to.* As one a decoder makes its pictures in
+  (0.1.0.1014), that phone's driver (Adreno 530) left parts out of the copies:
+  blocks of 32 x 16 in the upper left corner, and at ten of 24 sizes all of the
+  colours, so that a video of 540x960, 854x480 or 1080x1920 was green all over.
+  So before the first picture of each size that goes there, three of coloured
+  squares do, the last of which is read back and compared ("codec: pictures of
+  540x960 carried to the graphics processor in a texture to be drawn to come out
+  whole"); where neither kind of texture gives it whole the pictures stay in
+  memory. The flag file
+  `codec-carry-decoder` begins with a decoder's, to compare.
 - **A picture to the screen.** `renderFrame` turns the shell's picture into
   the `Bitmap` MediaCodec draws: NV12 to colour with BT.601 or BT.709, video
   range or full, as the stream says, and as Android does when it says

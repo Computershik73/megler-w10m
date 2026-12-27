@@ -171,6 +171,7 @@ public:
 private:
     static bool openThunk(void* user, int rate);
     static void writeThunk(void* user, const int16_t* samples, int frames);
+    static int delayThunk(void* user);
     static void routeThunk(void* user, int route);
     static bool volumeThunk(void* user, float level, int mute);
 
@@ -182,6 +183,7 @@ private:
 
     // The mixer's: a block to the player; false when it does not take it (the block is then dropped at its own pace).
     bool writeMedia(MediaOut& out, const int16_t* samples, int frames);
+    int delay();
 
     // The owner thread's.
     void ownerLoop();
@@ -233,6 +235,9 @@ private:
     std::atomic<bool> outputChanged_{false};
 
     // What became of the mixer's blocks.
+    // delay()'s, on the mixer's thread alone: how often it was asked of Windows.Media's player, which of them, and what it said last.
+    unsigned delayAsked_ = 0, delayOf_ = 0;
+    int delayUs_ = -1;
     std::atomic<uint64_t> blocksIn_{0}, blocksSilent_{0}, blocksQueued_{0}, blocksDropped_{0}, blocksRefused_{0};
     std::atomic<int> peak_{0}; // since the last line in the log
     // The owner thread's, for those lines.

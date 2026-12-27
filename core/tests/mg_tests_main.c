@@ -1128,6 +1128,7 @@ static int codec_windows_mode(int argc, char **argv)
     mg_codec_windows_ten_bits(1);
     failed += mg_codec_tests_h265_run(argv[2], mg_codec_windows_host(), "P010 taken where the decoder offers it", NULL, NULL, &checks);
     mg_codec_windows_ten_bits(0);
+    failed += mg_codec_encode_run(mg_codec_windows_host(), true, NULL, NULL, &checks);
     if (argc >= 5) failed += mg_codec_speed_run(argv[4], mg_codec_windows_host(), NULL, NULL, &checks);
 #ifdef MG_GFX_WINDOWS
     {
