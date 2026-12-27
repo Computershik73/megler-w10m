@@ -1790,6 +1790,19 @@ static bool prio_give(pthread_t t, int level, bool app)
     return pthread_setschedparam(t, policy, &p) == 0;
 }
 
+/*
+ * The caller is a thread of the layer's that has little to do and that at once -- it tells others that what they wait for came, a socket's data --: above every one
+ * of the app's, for as long as it runs. Started as any thread is, it was at the process's priority, below all that has a budget.
+ */
+static void prio_at_once(void)
+{
+    struct sched_param p;
+    if (g_prio_off) return;
+    memset(&p, 0, sizeof(p));
+    p.sched_priority = g_prio_base + 5;
+    pthread_setschedparam(pthread_self(), SCHED_RR, &p);
+}
+
 void mg_thread_told(mg_thread *t, const char *name)
 {
     if (name && name[0]) pthread_setname_np(t ? t->t : pthread_self(), name);
@@ -1840,13 +1853,9 @@ void mg_thread_base_here(void)
 void mg_thread_base_behind(void)
 {
     static volatile i32 done;
-    struct sched_param p;
     mg_thread *t;
     if (g_prio_base < 3 || mg_atomic_xchg(&done, 1)) return;
     g_prio_base--;
-    memset(&p, 0, sizeof(p));
-    p.sched_priority = g_prio_base;
-    pthread_setschedparam(pthread_self(), SCHED_RR, &p);
     pthread_rwlock_rdlock(&g_list_lock);
     for (t = g_list; t; t = t->list_next) if (t->placed) prio_give(t->t, t->level, t->by_app);
     pthread_rwlock_unlock(&g_list_lock);
@@ -6414,6 +6423,7 @@ static void *watch_main(void *arg)
     (void)arg;
     sigfillset(&all);
     pthread_sigmask(SIG_BLOCK, &all, NULL);
+    prio_at_once();
     for (;;) {
         int n = 0, i, r;
         mg_lock_acquire(&g_watch_lock);
