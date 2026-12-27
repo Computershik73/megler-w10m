@@ -10456,7 +10456,10 @@ public class Main extends Activity {
        every activity it hears of that is not of its own class, and Megler's picker of files never opened there (0.1.0.1014). */
     private static final StringBuilder sHeard = new StringBuilder();
     private static final android.app.Application.ActivityLifecycleCallbacks sPages = new android.app.Application.ActivityLifecycleCallbacks() {
-        private void heard(Activity a, String of) { sHeard.append(a.getClass().getSimpleName()).append(' ').append(of).append("; "); }
+        private void heard(Activity a, String of) {
+            if (a instanceof Answer) return;        // (of a step before, finished then and destroyed whenever the app gets to it)
+            sHeard.append(a.getClass().getSimpleName()).append(' ').append(of).append("; ");
+        }
         @Override public void onActivityCreated(Activity a, Bundle state) { heard(a, "created"); }
         @Override public void onActivityStarted(Activity a) { heard(a, "started"); }
         @Override public void onActivityResumed(Activity a) { heard(a, "resumed"); }
