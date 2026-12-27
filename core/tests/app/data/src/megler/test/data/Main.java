@@ -12529,8 +12529,28 @@ public class Main extends Activity {
             boolean drawnOk = bm.getPixel(15, 25) == 0xFFFFFFFF && bm.getPixel(35, 25) == 0xFFFFFFFF && bm.getPixel(25, 25) == 0
                 && bm.getPixel(45, 35) == 0;
             why.append(" drawn=").append(drawnOk);
+            /* Added paths of any length, the first into an empty path and the next after it: a picture of Lottie's with a hundred curves in a group (the Play Store's
+               microphone) was written past the end of the room there was for the path, over what lay beside it in the heap. */
+            boolean longOk = true;
+            for (int curves : new int[] { 40, 64, 65, 172, 1000, 5000 }) {
+                android.graphics.Path wave = new android.graphics.Path(), many = new android.graphics.Path();
+                wave.moveTo(0, 0);
+                for (int i = 0; i < curves; i++) wave.cubicTo(i * 2 + 1, 0, i * 2 + 1, 10, i * 2 + 2, 10);
+                wave.lineTo(curves * 2, 20);
+                wave.lineTo(0, 20);
+                wave.close();
+                for (int i = 0; i < 3; i++) many.addPath(wave, i * 3, i * 100);
+                many.computeBounds(b, true);
+                boolean ok = near(b.left, 0) && near(b.top, 0) && near(b.right, curves * 2 + 6) && near(b.bottom, 220);
+                c.drawColor(0, android.graphics.PorterDuff.Mode.CLEAR);
+                c.drawPath(many, white);
+                ok &= bm.getPixel(20, 15) == 0xFFFFFFFF && bm.getPixel(20, 25) == 0;
+                if (!ok) why.append(" curves=").append(curves).append(' ').append(b.toShortString());
+                longOk &= ok;
+            }
+            why.append(" long=").append(longOk);
             detail = why.toString();
-            return matrixOk && offsetOk && transformedOk && lastOk && nestedOk && drawnOk;
+            return matrixOk && offsetOk && transformedOk && lastOk && nestedOk && drawnOk && longOk;
         });
     }
 

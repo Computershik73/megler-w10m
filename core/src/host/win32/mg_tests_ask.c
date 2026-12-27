@@ -38,4 +38,7 @@ int mg_test_plain_refusal(void)
     return told;
 }
 
+/* Whether every block of the process's heap is as the heap left it: 0 where something was written past the end of one (core/tests/mg_gfx_tests.h). */
+int mg_test_heap_whole(void) { return HeapValidate(GetProcessHeap(), 0, NULL) != 0; }
+
 #endif

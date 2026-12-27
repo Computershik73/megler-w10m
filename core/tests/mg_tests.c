@@ -77,6 +77,15 @@
 #include "../src/aacenc/mg_aacenc.h"
 #include "../src/xaac/mg_xaac.h"
 
+/* Whether the heap is whole (mg_gfx_tests.h; declared by hand: this file has no windows.h). */
+#ifdef _WIN32
+extern void *__stdcall GetProcessHeap(void);
+extern int __stdcall HeapValidate(void *heap, unsigned long flags, const void *block);
+int mg_test_heap_whole(void) { return HeapValidate(GetProcessHeap(), 0, NULL) != 0; }
+#elif !MG_HOST_WINDOWS
+int mg_test_heap_whole(void) { return 1; }
+#endif
+
 /* (iOS, where the host's ways differ: no copy of the app's process, file times kept to the second.) */
 #if defined(__APPLE__)
 #define TESTS_ON_IOS 1
