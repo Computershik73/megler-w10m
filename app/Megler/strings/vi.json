@@ -654,6 +654,7 @@
   "settings.thanks.pedro": "Megler trên Xbox: hiển thị, đăng nhập Device Portal, khôi phục sau khi mất thiết bị đồ họa; âm thanh trò chơi không bị ngắt",
   "settings.thanks.airisu": "Megler trên PC ARM64: ngoại lệ C++ với xác thực con trỏ",
   "settings.thanks.starkka": "Môi trường chạy riêng của Android 9 (ART) trong Megler: JIT của nó và ứng dụng được biên dịch trước",
+  "settings.thanks.benli": "Trình chọn tệp kiểu Android cho ứng dụng, và hình ảnh trong trang web khi thiếu bộ nhớ",
   "settings.thanks.testers": "Người thử nghiệm",
   "settings.thanks.testers.names": "{names}, và mọi người đã gửi nhật ký",
   "settings.files.title": "Tệp",

@@ -654,6 +654,7 @@
   "settings.thanks.pedro": "Xbox 上的 Megler：画面呈现、登录设备门户、图形设备丢失后的恢复；游戏声音不再断续",
   "settings.thanks.airisu": "ARM64 电脑上的 Megler：带指针认证的 C++ 异常",
   "settings.thanks.starkka": "Megler 中的 Android 9 自带运行时（ART）：它的 JIT 和预先编译的应用",
+  "settings.thanks.benli": "为应用提供 Android 文件选择器，以及内存不足时网页图片的显示",
   "settings.thanks.testers": "测试人员",
   "settings.thanks.testers.names": "{names}，以及每一位发送日志的人",
   "settings.files.title": "文件",
