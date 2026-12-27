@@ -4905,7 +4905,9 @@ static void note_exception(const EXCEPTION_POINTERS *ep, const char *what)
 
 /*
  * Who was on the way to here, by what the stack holds that looks like a way
- * back into a module: not an unwinding, but it names the callers. One line.
+ * back into a module: not an unwinding, but it names the callers. The app's
+ * own code, which Windows knows no module for, as addresses, by which the
+ * lines "ld: <library> at <address>" name it. One line.
  */
 static void note_callers(mg_addr sp, const char *what)
 {
@@ -4915,20 +4917,26 @@ static void note_callers(mg_addr sp, const char *what)
     size_t n;
     int found = 0;
     mg_thread_stack_bounds(&lo, &hi);
-    sp &= ~(mg_addr)3;
+    sp &= ~(mg_addr)(sizeof(mg_addr) - 1);
     if (sp < (mg_addr)lo || sp >= (mg_addr)hi) return;
     snprintf(line, sizeof(line), "host: %s, on the stack:", what);
     n = strlen(line);
-    for (at = sp; at + 4 <= (mg_addr)hi && at < sp + 16384 && found < 24 && n + 60 < sizeof(line); at += 4) {
-        mg_addr word = *(const u32 *)at;
+    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 16384 && found < 24 && n + 60 < sizeof(line); at += sizeof(mg_addr)) {
+        mg_addr word = *(const mg_addr *)at;
 #if defined(_M_ARM)
         /* A way back into Thumb code is odd. */
         if (!(word & 1)) continue;
         word &= ~(mg_addr)1;
 #endif
         if (word < 0x10000 || word == last) continue;
-        if (!mg_host_module_at(word, module, sizeof(module), &base) || word == base) continue;
-        snprintf(line + n, sizeof(line) - n, " %s+0x%x", module, (unsigned)(word - base));
+        if (mg_host_module_at(word, module, sizeof(module), &base)) {
+            if (word == base) continue;
+            snprintf(line + n, sizeof(line) - n, " %s+0x%x", module, (unsigned)(word - base));
+        } else if (g_interrupt_in_guest && g_interrupt_in_guest(word)) {
+            snprintf(line + n, sizeof(line) - n, " %p", (void *)word);
+        } else {
+            continue;
+        }
         n = strlen(line);
         last = word;
         found++;
@@ -5296,6 +5304,16 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
         if (!g_interrupt_in_guest || !g_interrupt_in_guest(MG_ARCH_ARM32 ? (mg_addr)(DWORD_PTR)er->ExceptionAddress & ~(mg_addr)1
                                                                              : (mg_addr)(DWORD_PTR)er->ExceptionAddress)) {
             note_exception(ep, "passed on");
+            /* (The heap found corrupt, STATUS_HEAP_CORRUPTION: Windows ends the process next, and whose code gave it the block is
+               all that is left to say. Issue #160 took a test app of its own to find it.) */
+            if (er->ExceptionCode == 0xC0000374u)
+#if defined(_M_ARM) || defined(_M_ARM64)
+                note_callers((mg_addr)ep->ContextRecord->Sp, "the heap was found corrupt");
+#elif defined(_M_X64)
+                note_callers((mg_addr)ep->ContextRecord->Rsp, "the heap was found corrupt");
+#else
+                note_callers((mg_addr)ep->ContextRecord->Esp, "the heap was found corrupt");
+#endif
             return EXCEPTION_CONTINUE_SEARCH;
         }
         break;
