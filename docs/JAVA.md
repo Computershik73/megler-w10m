@@ -12208,6 +12208,29 @@ utterance ends in `onError` with `ERROR_NOT_INSTALLED_YET` -- what an app
 tells as "install voice data" on Android. (So the code says; no test runs
 with no voices.)
 
+### Vibration
+
+`Vibrator`, `VibrationEffect` and `View.performHapticFeedback` turn the
+phone's motor on and off (`megler.Vibration` over the shell's
+`megler_system_host.vibrate`, Windows'
+`Windows.Phone.Devices.Notification.VibrationDevice`: on for up to five
+seconds from now, or off). A single buzz, a pattern with its pauses and its
+repeat index, the predefined effects and compositions are played so, the last
+two as buzzes long enough for a motor to be felt. Another takes the place of
+the one under way, and `cancel` ends it. Arguments Android refuses are
+refused as it refuses them.
+
+- **The strength cannot be set**: Windows' motor has one, and
+  `hasAmplitudeControl` is false.
+- `hasVibrator` is false where nothing vibrates (a PC), and nothing is done.
+- **A long press is felt**, unless the view or Android's setting for touch
+  vibration says no.
+- The flag `no-vibration` leaves it out.
+
+The data app's step "vibration" has a stand-in for the shell write down what
+it is asked for, in order. The Android shell gives none of this to its core
+yet: an app there is told that nothing vibrates.
+
 ### Sensors
 
 `SensorManager` hands out the phone's sensors as Android's own
