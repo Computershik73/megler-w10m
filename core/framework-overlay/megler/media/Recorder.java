@@ -329,7 +329,7 @@ public final class Recorder {
     private void film(PictureEncoder pictures, Out out) {
         final PictureEncoder.Taker to = out::picture;
         final long[] about = new long[3];
-        long first = Long.MIN_VALUE, moved = 0, last = -1;
+        long first = Long.MIN_VALUE, moved = 0, last = -1, from = 0;
         int n = 0;
         try {
             for (;;) {
@@ -343,10 +343,10 @@ public final class Recorder {
                         if (first == Long.MIN_VALUE) { first = about[2]; moved = now - mBegan; }
                         final long time = Math.max(last + 1, (about[2] - first + moved - paused) / 1000);
                         last = time;
-                        n++;
+                        if (n++ == 0) from = time;
                         pictures.put(image, time, to);
                     } finally { ReaderTexture.giveBack(image); }
-                    if (out.of == null && full(out, last)) break;
+                    if (out.of == null && full(out, last - from)) break;
                     continue;
                 }
                 synchronized (this) { if (mStop) break; }
@@ -366,7 +366,7 @@ public final class Recorder {
             Log.i(TAG, "filmed " + n + " pictures, to " + last / 1000 + " ms");
         }
     }
-    /** A film without sound at the length or the size it may have. */
+    /** A film without sound at the length or the size it may have: `at` from its first picture on, where the file begins, as Android counts it, however long after the start that came. */
     private boolean full(Out out, long at) {
         if (mMostUs > 0 && at >= mMostUs) { mTold.event(EVENT_INFO, MediaRecorder.MEDIA_RECORDER_INFO_MAX_DURATION_REACHED, 0); return true; }
         if (mMostBytes > 0 && out.bytes + 4096 + 2L * out.largest > mMostBytes) { mTold.event(EVENT_INFO, MediaRecorder.MEDIA_RECORDER_INFO_MAX_FILESIZE_REACHED, 0); return true; }
