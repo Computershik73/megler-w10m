@@ -1437,6 +1437,12 @@ struct mg_thread {
     volatile LONG interrupted;
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
+#if !defined(_M_ARM)
+    /* The alternate stack it was landed on, 0 where it was landed below where it was; and the TEB's words of its stack while
+       they say that one (interrupt_landing). */
+    mg_addr landed_lo, landed_hi;
+    mg_stack_told landed_was;
+#endif
 #if defined(_M_X64)
     /* And the vector registers' upper halves (upper_read): whether they were read, which of them were not zero, and they. */
     bool upper_known;
@@ -3182,6 +3188,18 @@ static void interrupt_landing(mg_thread *t)
     g_interrupt_fn();
     t->landed = false;
     scratch_word_set(scratch);
+#if !defined(_M_ARM)
+    /*
+     * RaiseException, and all of Windows' until the thread is back, goes by the TEB's words of the thread's stack. _chkstk,
+     * which RtlRaiseException calls for its room for the registers, touches each page from the StackLimit there down to the
+     * place that room begins. On an alternate stack that lies below the thread's own it went down all of the thread's own,
+     * over its guard pages; each fault's dispatch did the same, until the alternate stack had ended too, and the process with
+     * it, without a word: Haven on a PC, in the starts whose Go heap lay so. So Windows is told the stack the thread is on;
+     * the handler of the exception tells it the thread's own again. (Not on a phone, whose RtlRaiseException has its room
+     * in its frame.)
+     */
+    if (t->landed_hi) mg_thread_stack_tell((void *)t->landed_lo, (void *)t->landed_lo, (void *)t->landed_hi, &t->landed_was);
+#endif
     RaiseException(EXCEPTION_MEGLER_RESUME, 0, 1, &arg);
     for (;;) Sleep(INFINITE);
 }
@@ -3384,6 +3402,10 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         /* On the alternate signal stack asked for, from its top, unless the thread is on it already (mg_host.h). */
         sp = (mg_addr)context_sp(&ctx);
         elsewhere = stack_hi > stack_lo && (sp < stack_lo || sp >= stack_hi);
+#if !defined(_M_ARM)
+        t->landed_lo = elsewhere ? stack_lo : 0;
+        t->landed_hi = elsewhere ? stack_hi : 0;
+#endif
 #if defined(_M_ARM)
         /* Android code keeps nothing below its stack pointer (a signal may land there at any time); the gap is for good measure. */
         ctx.Sp = elsewhere ? (DWORD)(stack_hi & ~(mg_addr)7) : (ctx.Sp - 512) & ~7u;
@@ -5114,6 +5136,7 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 #if defined(_M_X64)
         upper_back(t, ep->ContextRecord, had);
 #endif
+        if (t->landed_hi) mg_thread_stack_untell(&t->landed_was);
         InterlockedIncrement(&g_int_resumed);
         InterlockedExchange(&t->interrupted, 0);
         return EXCEPTION_CONTINUE_EXECUTION;

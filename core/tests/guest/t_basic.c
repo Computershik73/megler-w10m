@@ -5846,6 +5846,73 @@ long t_signal_waits(int alt)
     return g_sw.record ? 0 : -5;
 }
 
+/*
+ * An alternate signal stack at addresses below the thread's own stack, as Go's heap may lie: t_signal_alt_below(signals): a thread
+ * that spins is sent so many, its handler on that stack. 0; 1 where no such place was found; -1 the handler not set, -2 the thread
+ * not started, -3 the handler elsewhere, -8 no signal within two seconds. (Windows' stack probe goes by the thread's record of
+ * its stack: host/mg_host_win32.c, interrupt_landing.)
+ */
+static struct { volatile long there, stop, handled, elsewhere; char *stack; } g_sb;
+static void on_sb_signal(int sig, void *info, void *context)
+{
+    char here;
+    (void)sig; (void)info; (void)context;
+    if (&here < g_sb.stack || &here >= g_sb.stack + 32768) g_sb.elsewhere++;
+    g_sb.handled++;
+}
+static void *sb_spinner(void *arg)
+{
+    char here;
+    unsigned long at = (unsigned long)&here & ~0xFFFFul, down;
+    t_sc_altstack s;
+    (void)arg;
+    for (down = 0x4000000ul; !g_sb.stack && down < at && down < 0x4000000ul * 512; down += 0x4000000ul) {
+        char *m = (char *)mmap((void *)(at - down), 32768, 3, 0x22, -1, 0);
+        if (m == (char *)-1) continue;
+        if (m < &here) g_sb.stack = m;
+        else munmap(m, 32768);
+    }
+    if (g_sb.stack) {
+        memset(&s, 0, sizeof(s));
+        s.sp = g_sb.stack;
+        s.size = 32768;
+        sigaltstack(&s, 0);
+    }
+    g_sb.there = 1;
+    while (!g_sb.stop && g_sb.stack) __asm__ volatile("" ::: "memory");
+    if (g_sb.stack) {
+        s.flags = 2;                   /* SS_DISABLE */
+        sigaltstack(&s, 0);
+        munmap(g_sb.stack, 32768);
+    }
+    return 0;
+}
+long t_signal_alt_below(int signals)
+{
+    t_sigaction act = T_SIGACTION(on_sb_signal, 0, 4 | 0x10000000 | 0x08000000), old;
+    pthread_t t;
+    long until, r = 0;
+    int i;
+    memset(&g_sb, 0, sizeof(g_sb));
+    if (sigaction(12, &act, &old)) return -1;
+    if (pthread_create(&t, 0, sb_spinner, 0) != 0) {
+        sigaction(12, &old, 0);
+        return -2;
+    }
+    for (until = now_ms() + 2000; !g_sb.there && now_ms() < until;) usleep(200);
+    if (!g_sb.stack) r = 1;
+    for (i = 0; i < signals && !r; i++) {
+        until = now_ms() + 2000;
+        if (pthread_kill(t, 12)) r = -1;
+        while (!r && g_sb.handled <= i)
+            if (now_ms() > until) r = -8;
+    }
+    g_sb.stop = 1;
+    pthread_join(t, 0);
+    sigaction(12, &old, 0);
+    return r ? r : g_sb.elsewhere ? -3 : 0;
+}
+
 /* --------------------------------------------------- a thread on a small stack sent signals */
 
 /*
