@@ -15,7 +15,11 @@ public class SystemHealthManager {
     public int getMaxCpuHeadroomTidsSize() { return (meglerProps.get("MaxCpuHeadroomTidsSize") instanceof Integer ? (Integer) meglerProps.get("MaxCpuHeadroomTidsSize") : 0); }
     public void getPowerMonitorReadings(java.util.List p0, java.util.concurrent.Executor p1, android.os.OutcomeReceiver p2) {}
     public void getSupportedPowerMonitors(java.util.concurrent.Executor p0, java.util.function.Consumer p1) {}
-    public android.os.health.HealthStats takeMyUidSnapshot() { return null; }
-    public android.os.health.HealthStats takeUidSnapshot(int p0) { return null; }
-    public android.os.health.HealthStats[] takeUidSnapshots(int[] p0) { return null; }
+    public android.os.health.HealthStats takeMyUidSnapshot() { return HealthStats.ofUid(); }
+    public android.os.health.HealthStats takeUidSnapshot(int uid) { return HealthStats.ofUid(); }
+    public android.os.health.HealthStats[] takeUidSnapshots(int[] uids) {
+        final HealthStats[] all = new HealthStats[uids.length];
+        for (int i = 0; i < all.length; i++) all[i] = HealthStats.ofUid();
+        return all;
+    }
 }

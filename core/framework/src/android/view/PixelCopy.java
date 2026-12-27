@@ -87,14 +87,14 @@ public final class PixelCopy {
         SurfaceView view = source.meglerView;
         android.graphics.SurfaceTexture texture = source.meglerTexture;
         Bitmap whole = null;            /* the newest frame, or how large one on the graphics processor is */
-        int id = 0, w = 0, h = 0;
+        int id = 0, w = 0, h = 0, turn = texture != null ? texture.meglerTurn() : 0;
         if (texture != null) {
             if (texture.meglerGpuNewest()) { id = texture.meglerGpuIdGiven(); w = texture.meglerGpuWidth(); h = texture.meglerGpuHeight(); }
             else whole = texture.meglerFront();
         } else if (view != null) {
-            int[] gpu = new int[3];
+            int[] gpu = new int[4];
             whole = view.meglerFrame(gpu);
-            id = gpu[0]; w = gpu[1]; h = gpu[2];
+            id = gpu[0]; w = gpu[1]; h = gpu[2]; turn = gpu[3];
         }
         if (whole != null) { w = whole.getWidth(); h = whole.getHeight(); }
         if (w <= 0 || h <= 0) {
@@ -104,7 +104,9 @@ public final class PixelCopy {
             }
             return ERROR_SOURCE_NO_DATA;
         }
-        Canvas c = onto(dest, from != null ? from : new Rect(0, 0, w, h));
+        boolean aside = megler.media.Turn.aside(turn);
+        Canvas c = onto(dest, from != null ? from : new Rect(0, 0, aside ? h : w, aside ? w : h));
+        megler.media.Turn.canvas(c, turn, aside ? h : w, aside ? w : h);
         if (whole != null) c.drawBitmap(whole, 0, 0, new android.graphics.Paint(android.graphics.Paint.FILTER_BITMAP_FLAG));
         else c.meglerDrawTexture(id, 0, 0, w, h, 255);
         c.meglerRelease();

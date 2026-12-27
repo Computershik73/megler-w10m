@@ -229,9 +229,10 @@ public final class Hooks {
         return r.toString();
     }
 
-    /** Calls of a method on another thread. */
+    /** Calls of a method on another thread, until it is told to stop. */
     private static final class Caller extends Thread {
         final Target t;
+        volatile boolean stop;
         int wrong;
 
         Caller(Target t) {
@@ -240,7 +241,7 @@ public final class Hooks {
 
         @Override
         public void run() {
-            for (int i = 0; i < 3000; i++) {
+            for (int i = 0; i < 3000 || !stop; i++) {
                 int v = t.add(i);
                 if (v != 1 + i && v != 1 + i + 1000) wrong++;
             }
@@ -249,7 +250,8 @@ public final class Hooks {
 
     /**
      * Two threads calling a method while it is hooked and unhooked again and again: each answer the original's or the hook's,
-     * nothing thrown: "0 true".
+     * nothing thrown: "0 200". (The two go on until the last hook is off: on a phone of two cores they had both ended before
+     * this thread made its first.)
      */
     public static String threads() throws Throwable {
         Target t = new Target(1);
@@ -258,13 +260,15 @@ public final class Hooks {
         int hooks = 0;
         one.start();
         two.start();
-        while ((one.isAlive() || two.isAlive()) && hooks < 200) {
+        while (hooks < 200) {
             Hook h = Hook.on(add, Hook.RESULT);
             hooks++;
             h.off();
         }
+        one.stop = true;
+        two.stop = true;
         one.join();
         two.join();
-        return (one.wrong + two.wrong) + " " + (hooks > 0);
+        return (one.wrong + two.wrong) + " " + hooks;
     }
 }

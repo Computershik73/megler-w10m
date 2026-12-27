@@ -2345,8 +2345,52 @@ N(EN_pace) { if (surf_arg(c, 0)) pace(surf_arg(c, 0)); }
 
 N(EN_isRenderThread) { c->ret.z = t_render; }
 
-/* glesVersion(): 3.0 where the display has OpenGL ES 3 configurations, else 2.0 (also with no EGL at all: Android always has 2). */
-N(EN_glesVersion) { c->ret.i = egl_ready() && E.es3 ? 0x30000 : 0x20000; }
+static void flag_there(const char *rest, void *user)
+{
+    (void)rest;
+    *(bool *)user = true;
+}
+
+/*
+ * glesVersion(): 3.0 where the display has OpenGL ES 3 configurations, else 2.0 (also with no EGL at all: Android always has 2).
+ *
+ * On a phone as the app's last start under the same Megler found it (gles.txt), with no flag set: ANGLE and its Direct3D device
+ * are made for the answer, 60 ms of Chrome's main thread at each start on the HP Elite x3, and an app that asks
+ * (ActivityManager.getDeviceConfigurationInfo, as it starts) draws with them later, on another thread, or not at all.
+ */
+N(EN_glesVersion)
+{
+    i32 version;
+#if MG_HOST_WINDOWS && MG_ARCH_ARM32
+    char path[700], *kept, line[32];
+    size_t size = 0;
+    u32 stamp = 0, of = 0, was = 0;
+    bool flags = false;
+    if (!E.state && mg_host_module_stamp((mg_addr)(void *)&egl_ready, &stamp) && stamp) {
+        mg_flags_each("", flag_there, &flags);
+        snprintf(path, sizeof(path), "%s/gles.txt", megler_data_dir());
+        kept = flags ? NULL : (char *)mg_file_read_all(path, &size);
+        if (kept && size < sizeof(line)) {
+            memcpy(line, kept, size);
+            line[size] = 0;
+            if (sscanf(line, "%x %x", &of, &was) == 2 && of == stamp && (was == 0x20000 || was == 0x30000)) {
+                free(kept);
+                c->ret.i = (i32)was;
+                return;
+            }
+        }
+        free(kept);
+    }
+#endif
+    version = egl_ready() && E.es3 ? 0x30000 : 0x20000;
+#if MG_HOST_WINDOWS && MG_ARCH_ARM32
+    if (stamp && !flags && E.state == 1) {
+        snprintf(line, sizeof(line), "%08x %x", (unsigned)stamp, (unsigned)version);
+        mg_file_write_all(path, line, strlen(line));
+    }
+#endif
+    c->ret.i = version;
+}
 
 /* hide(): no view's frames are shown (the original's: every SurfaceView of its with EGL on it said this when it went). */
 N(EN_hide)

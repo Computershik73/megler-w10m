@@ -156,11 +156,14 @@ public final class Gsf {
         "update_url", "update_token", "update_title", "update_description", "update_size", "update_size_value",
         "update_streaming_property_files", "update_urgency"));
     private static final java.util.Map<String, String> GIVEN = java.util.Collections.singletonMap("enable_droidguard", "true");
+    /* A connection that asks a database which version it is, and waits for nobody (core/src/drivers/mg_java_sqlite.c): 0 where it cannot be opened; -1 while somebody writes. */
+    private static native long databaseAsked(String path);
+    private static native long databaseVersion(long asked);
     private static final class Gservices extends ContentProvider {
         private final Gsf gsf;
         private final ProviderInfo info;
         private volatile ContentProvider real;
-        private long db, ask;   // (that connection, and its statement)
+        private long ask;   // (that connection: databaseAsked)
         /* The database's version the provider was made at, and the last one told of (changedMeanwhile); -1: not known. */
         private long madeAt, toldOf = -1;
         private long notBefore;
@@ -176,15 +179,9 @@ public final class Gsf {
         private synchronized long version() {
             if (ask == 0) {
                 String path = gsf.context.getDatabasePath("gservices.db").getPath();
-                if (db == 0 && new File(path).isFile()) db = Sqlite.open(path, 0);
-                if (db == 0) return -1;
-                Sqlite.busyTimeout(db, 0);
-                ask = Sqlite.prepare(db, "PRAGMA data_version");
-                if (ask == 0) return -1;
+                if (new File(path).isFile()) ask = databaseAsked(path);
             }
-            long v = Sqlite.step(ask) == Sqlite.ROW ? Sqlite.columnLong(ask, 0) : -1;
-            Sqlite.reset(ask);
-            return v;
+            return ask == 0 ? -1 : databaseVersion(ask);
         }
         /* The provider, made anew where its database was changed since. */
         private synchronized ContentProvider current() {

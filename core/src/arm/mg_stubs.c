@@ -145,6 +145,11 @@ void *mg_stub(int which)
     case MG_STUB_SVC_ENTRY: return g_svc_ready ? THUMB(MG_STUB_SVC_ENTRY_OFFSET) : NULL;
     /* (signal_call(handler, sig, info, uc): a guest signal's handler, every register a function keeps kept around it: bionic/mg_libc_misc.c.) */
     case MG_STUB_SIGNAL_CALL: return THUMB(MG_STUB_SIGNAL_CALL_OFFSET);
+    /* (The kernel's user helpers as code of the core's own, and the word that says their version: arm/mg_patch.c.) */
+    case MG_STUB_KUSER_BARRIER: return THUMB(MG_STUB_KUSER_BARRIER_OFFSET);
+    case MG_STUB_KUSER_CMPXCHG: return THUMB(MG_STUB_KUSER_CMPXCHG_OFFSET);
+    case MG_STUB_KUSER_CMPXCHG64: return THUMB(MG_STUB_KUSER_CMPXCHG64_OFFSET);
+    case MG_STUB_KUSER_VERSION: return g_code + MG_SLOT_KUSER_VERSION_OFFSET;
     default: return NULL;
     }
 }

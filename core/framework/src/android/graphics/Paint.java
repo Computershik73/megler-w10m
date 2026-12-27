@@ -63,7 +63,7 @@ public class Paint {
      * A new paint draws smooth edges (since Android 12) and smooth pictures (since 10, whatever flags it is made with): an app written for
      * those makes one and draws. It had neither here, and its circles were jagged and its stretched pictures squares.
      */
-    private static final int ALWAYS = FILTER_BITMAP_FLAG | EMBEDDED_BITMAP_TEXT_FLAG;
+    private static final int ALWAYS = FILTER_BITMAP_FLAG | EMBEDDED_BITMAP_TEXT_FLAG | 0x100 /* DEV_KERN_TEXT_FLAG, hidden */;
     public Paint() { this(ANTI_ALIAS_FLAG); }
     public Paint(int flags) {
         mP[P_COLOR] = 0xFF000000;
@@ -232,7 +232,7 @@ public class Paint {
         mLocales = l;
     }
     public float getTextSize() { return f(mP[P_TEXTSIZE]); }
-    public void setTextSize(float s) { if (s > 0) pf(P_TEXTSIZE, s); }
+    public void setTextSize(float s) { if (s >= 0) pf(P_TEXTSIZE, s); }
     public float getTextScaleX() { return f(mP[P_SCALEX]); }
     public void setTextScaleX(float s) { pf(P_SCALEX, s); }
     public float getTextSkewX() { return f(mP[P_SKEWX]); }
@@ -484,7 +484,27 @@ public class Paint {
         if ((index | count) < 0 || index + count > t.length) throw new ArrayIndexOutOfBoundsException();
         getTextPath(new String(t, index, count), 0, count, x, y, path);
     }
-    public boolean hasGlyph(String s) { return true; }
+    /**
+     * Whether the text is one character -- an emoji with all that is joined to it too -- that some font has. (Always so until now: an app with emoji of
+     * its own, for those newer than the phone, had none of them drawn, and there was an empty box.) Android looks at how many glyphs the text makes; here
+     * several that are drawn as one are known by being no wider: Windows makes a family out of its members, each a glyph.
+     */
+    public boolean hasGlyph(String s) {
+        final int n = s.length();
+        int all = 0, first = 0;
+        for (int i = 0, c; i < n; i += Character.charCount(c)) {
+            c = s.codePointAt(i);
+            /* (Half of a pair, and a look without what it is of.) */
+            if (Character.isBmpCodePoint(c) && Character.isSurrogate((char) c) || i == 0 && (c >= 0xFE00 && c <= 0xFE0F || c >= 0xE0100 && c <= 0xE01EF)) return false;
+            if (i == 0) first = c;
+            all++;
+        }
+        if (n == 0 || megler.Gfx.txMissing(s, 0, n, mP, meglerFace()) > 0) return false;
+        if (all == 1) return true;
+        float one = measureText(s, 0, Character.charCount(first));
+        if (megler.Backspace.emoji(first)) one = Math.max(one, measureText("\uD83D\uDE00"));
+        return measureText(s) <= one * 1.25f;
+    }
     public float getUnderlinePosition() { return getTextSize() / 9; }
     public float getUnderlineThickness() { return getTextSize() / 18; }
     public float getStrikeThruPosition() { return -getTextSize() * 0.3f; }

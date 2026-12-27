@@ -28,7 +28,8 @@ public final class ContextImpl extends Context {
     private static ContextImpl sApp;
     private static Context sApplication;
     private static final HashMap<String, Object> sServices = new HashMap<>();
-    private static final HashMap<String, SharedPreferences> sPrefs = new HashMap<>();
+    /* By name, for this storage and for the device-protected one (getSharedPreferences). */
+    private static final HashMap<String, SharedPreferences> sPrefs = new HashMap<>(), sDevicePrefs = new HashMap<>();
     private static AssetManager sAssets;
     private static Resources sResources;
     private final Resources mResources;
@@ -65,6 +66,7 @@ public final class ContextImpl extends Context {
     public static android.app.LoadedApk packageInfoOf(Context c) {
         for (int i = 0; c != null && i < 16; i++) {
             if (c instanceof ContextImpl) return ((ContextImpl) c).mPackageInfo;
+            if (Processes.packageInfoOf(c) != null) return Processes.packageInfoOf(c);
             if (!(c instanceof ContextWrapper)) return null;
             c = ((ContextWrapper) c).getBaseContext();
         }
@@ -138,9 +140,13 @@ public final class ContextImpl extends Context {
     @Override public File getCacheDir() { return dir("cache"); }
     @Override public File getDataDir() {
         File f = mDeviceProtected ? new File(Native.dataDir(), "device_protected") : new File(Native.dataDir());
-        if (mDeviceProtected) f.mkdirs();
+        if (mDeviceProtected && !sDeviceFolderMade) {
+            f.mkdirs();
+            sDeviceFolderMade = true;
+        }
         return f;
     }
+    private static volatile boolean sDeviceFolderMade;
     @Override public boolean isDeviceProtectedStorage() { return mDeviceProtected; }
     @Override public boolean isCredentialProtectedStorage() { return !mDeviceProtected; }
     @Override public Context createDeviceProtectedStorageContext() {
@@ -166,25 +172,20 @@ public final class ContextImpl extends Context {
         f.mkdirs();
         return f;
     }
+    /* (Preferences that are there are found by their name, as Android finds their path in mSharedPrefsPaths: their folder was asked about each time, a tenth to seven tenths of a
+       millisecond on a phone, and there are apps that ask for them at every value they read.) */
     @Override public SharedPreferences getSharedPreferences(String name, int mode) {
         if (name == null) name = "null";
-        return getSharedPreferences(getSharedPreferencesPath(name), mode);
+        return android.content.MeglerSharedPreferences.named(mDeviceProtected ? sDevicePrefs : sPrefs, this, name);
+    }
+    /* Deleted, or moved from here to another storage: the file, and what is known of it. */
+    @Override public void meglerForgetPreferences(String name) {
+        final HashMap<String, SharedPreferences> known = mDeviceProtected ? sDevicePrefs : sPrefs;
+        synchronized (known) { known.remove(name); }
     }
     /* The preferences of a file, as Android's ContextImpl gives them: one object a file, whichever way it is asked for (by name
        or by file). Some 7 apps' logs of 2026-11-23 (YouTube ReVanced, Aurora Store, Yandex Maps) asked by file and had null. */
-    @Override public SharedPreferences getSharedPreferences(File file, int mode) {
-        synchronized (sPrefs) {
-            String key = file.getAbsolutePath();
-            SharedPreferences p = sPrefs.get(key);
-            if (p == null) {
-                File parent = file.getParentFile();
-                if (parent != null) parent.mkdirs();
-                p = new android.content.MeglerSharedPreferences(file);
-                sPrefs.put(key, p);
-            }
-            return p;
-        }
-    }
+    @Override public SharedPreferences getSharedPreferences(File file, int mode) { return android.content.MeglerSharedPreferences.of(file); }
     @Override public File getSharedPreferencesPath(String name) { return new File(dir("shared_prefs"), name + ".xml"); }
     /* The app's attribution source, as Android's ContextImpl has one (never null): the app's uid and process, its package and
        this context's attribution tag. Chrome, Play Store and Google's libraries in 47 other apps' logs asked for it as they

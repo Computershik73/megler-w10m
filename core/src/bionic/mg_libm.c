@@ -398,6 +398,246 @@ static gdouble g_j1(gdouble x) { return mg_gdb(bessel_j1(mg_gd(x))); }
 static gfloat g_j0f(gfloat x) { return mg_gfb((float)bessel_j0(mg_gf(x))); }
 static gfloat g_j1f(gfloat x) { return mg_gfb((float)bessel_j1(mg_gf(x))); }
 
+/*
+ * And of other orders, and of the second kind. J of order n is (1/pi) times the integral over 0 to pi of cos(n t - x sin t), whose trapezoidal sum converges
+ * geometrically once it has more points than x + n; Y of orders 0 and 1 its series up to 12 and Hankel's expansion beyond, the others by the recurrence, which is
+ * stable upwards.
+ */
+static double bessel_jn(int n, double x)
+{
+    const double pi = 3.14159265358979323846;
+    double sum = 0;
+    int k, points, sign = 1;
+    if (n < 0) {
+        n = -n;
+        if (n & 1) sign = -sign;
+    }
+    if (x < 0) {
+        x = -x;
+        if (n & 1) sign = -sign;
+    }
+    if (isinf(x)) return 0;
+    if (n == 0) return sign * bessel_j0(x);
+    if (n == 1) return sign * bessel_j1(x);
+    if (x > 1e5) {                                 /* (far out, up from the first two: stable while n < x) */
+        double a = bessel_j0(x), b = bessel_j1(x);
+        for (k = 1; k < n; k++) {
+            const double c = 2.0 * k / x * b - a;
+            a = b;
+            b = c;
+        }
+        return sign * b;
+    }
+    points = (int)x + n + 60;
+    for (k = 0; k <= points; k++) {
+        const double t = pi * k / points, v = cos(n * t - x * sin(t));
+        sum += k == 0 || k == points ? v / 2 : v;
+    }
+    return sign * sum / points;
+}
+static double bessel_y01(int n, double x)
+{
+    const double pi = 3.14159265358979323846, euler = 0.57721566490153286061;
+    double q, term, sum, h = 0;
+    int k;
+    if (isnan(x) || x < 0) return x < 0 ? NAN : x;
+    if (x == 0) return -INFINITY;
+    if (isinf(x)) return 0;
+    if (x >= 12) {
+        /* sqrt(2 / (pi x)) (P sin w + Q cos w): J's expansion with w a quarter turn less. */
+        double mu = 4.0 * n * n, p = 1, r = 0, t = 1, w = x - (n * 0.5 + 0.25) * pi;
+        for (k = 1; k < 60; k++) {
+            const double next = t * (mu - (2.0 * k - 1) * (2.0 * k - 1)) / (k * 8.0 * x);
+            if (fabs(next) >= fabs(t)) break;
+            t = next;
+            switch (k & 3) {
+            case 1: r += t; break;
+            case 2: p -= t; break;
+            case 3: r -= t; break;
+            default: p += t; break;
+            }
+        }
+        return sqrt(2 / (pi * x)) * (p * sin(w) + r * cos(w));
+    }
+    q = x * x / 4;
+    term = n ? x / 2 : 1;
+    sum = n ? term : 0;                            /* (order 1: h(k) + h(k+1), which is 1 for k = 0) */
+    for (k = 1; k < 300; k++) {
+        double add;
+        term *= -q / ((double)k * (k + n));
+        h += 1.0 / k;
+        add = term * (n ? 2 * h + 1.0 / (k + 1) : h);
+        sum += add;
+        if (fabs(add) <= 1e-17 * fabs(sum)) break;
+    }
+    if (!n) return 2 / pi * ((log(x / 2) + euler) * bessel_j0(x) - sum);
+    return 2 / pi * (log(x / 2) + euler) * bessel_j1(x) - 2 / (pi * x) - sum / pi;
+}
+static double bessel_yn(int n, double x)
+{
+    double a, b;
+    int k, sign = 1;
+    if (n < 0) {
+        n = -n;
+        if (n & 1) sign = -1;
+    }
+    if (n == 0) return bessel_y01(0, x);
+    a = bessel_y01(0, x);
+    b = bessel_y01(1, x);
+    for (k = 1; k < n && !isinf(b); k++) {
+        const double c = 2.0 * k / x * b - a;
+        a = b;
+        b = c;
+    }
+    return sign * b;
+}
+static gdouble g_jn(int n, gdouble x) { return mg_gdb(bessel_jn(n, mg_gd(x))); }
+static gfloat g_jnf(int n, gfloat x) { return mg_gfb((float)bessel_jn(n, mg_gf(x))); }
+static gdouble g_y0(gdouble x) { return mg_gdb(bessel_y01(0, mg_gd(x))); }
+static gdouble g_y1(gdouble x) { return mg_gdb(bessel_y01(1, mg_gd(x))); }
+static gfloat g_y0f(gfloat x) { return mg_gfb((float)bessel_y01(0, mg_gf(x))); }
+static gfloat g_y1f(gfloat x) { return mg_gfb((float)bessel_y01(1, mg_gf(x))); }
+static gdouble g_yn(int n, gdouble x) { return mg_gdb(bessel_yn(n, mg_gd(x))); }
+static gfloat g_ynf(int n, gfloat x) { return mg_gfb((float)bessel_yn(n, mg_gf(x))); }
+
+L1(sinh) L1(cosh) L1(tanh) L1(asinh) L1(acosh) L1(atanh) L1(exp2) L1(logb) L2(fdim)
+static i32 g_signgam;                              /* lgamma's and gamma's sign, for who asks for it (only <math.h>'s oldest users) */
+static gldouble g_lgammal_r(gldouble x, int *sign) { return mg_gldb(mg_gd(g_lgamma_r(mg_gdb(mg_gld(x)), sign))); }
+static gldouble g_nanl(const char *tag) { return mg_gldb(nan(tag)); }
+static gldouble g_nexttowardl(gldouble x, gldouble y) { return mg_gldb(nextafter(mg_gld(x), mg_gld(y))); }
+static gldouble g_remquol(gldouble x, gldouble y, int *q) { return mg_gldb(remquo(mg_gld(x), mg_gld(y), q)); }
+static gldouble g_scalblnl(gldouble x, glong n) { return mg_gldb(scalbln(mg_gld(x), (long)n)); }
+static gldouble g_significandl(gldouble x) { int e; return mg_gldb(frexp(mg_gld(x), &e) * 2.0); }
+static gfloat g_significandf(gfloat x) { int e; return mg_gfb(frexpf(mg_gf(x), &e) * 2.0f); }
+static void g_sincosl(gldouble x, gldouble *s, gldouble *c) { *s = mg_gldb(sin(mg_gld(x))); *c = mg_gldb(cos(mg_gld(x))); }
+static int g_ilogbl(gldouble x) { return ilogb(mg_gld(x)); }
+static double scalb_by(double x, double n)
+{
+    if (isnan(x) || isnan(n)) return x * n;
+    if (isinf(n)) return n > 0 ? x * n : x / -n;
+    if (n != floor(n)) return NAN;
+    return ldexp(x, n > 65000 ? 65000 : n < -65000 ? -65000 : (int)n);
+}
+static gdouble g_scalb(gdouble x, gdouble n) { return mg_gdb(scalb_by(mg_gd(x), mg_gd(n))); }
+static gfloat g_scalbf(gfloat x, gfloat n) { return mg_gfb((float)scalb_by(mg_gf(x), mg_gf(n))); }
+/* The exceptions are not to be made traps, and none is one. */
+static int g_feenableexcept(int e) { (void)e; return -1; }
+static int g_no_excepts(int e) { (void)e; return 0; }
+/* (fexcept_t is 16 bits wide on the two x86s, 32 on the ARMs.) */
+#if MG_ARCH_X86 || MG_ARCH_X86_64
+typedef u16 g_fexcept;
+#else
+typedef u32 g_fexcept;
+#endif
+static int g_except_flag(g_fexcept *flag, int e) { (void)e; if (flag) *flag = 0; return 0; }
+static int g_set_except_flag(const void *flag, int e) { (void)flag; (void)e; return 0; }
+static const u32 g_fe_dfl_env[4] = { 0 };
+
+/*
+ * <complex.h>. A complex number is passed as the structure of its two parts: a float's bits each on 32-bit ARM, returned in memory as one of more than four
+ * bytes is there; floats on the others. On 32-bit x86 one of floats comes back in edx and eax, as no structure does there: as the 64-bit number of its two parts'
+ * bits. Computed in double.
+ */
+typedef struct cplx { double re, im; } cplx;
+typedef struct gcplx { gdouble re, im; } gcplx;
+typedef struct gcplxf { gfloat re, im; } gcplxf;
+#if MG_ARCH_X86
+typedef u64 gcplxf_back;
+#else
+typedef gcplxf gcplxf_back;
+#endif
+typedef struct gcplxl { gldouble re, im; } gcplxl;
+static cplx cx(double re, double im) { cplx z; z.re = re; z.im = im; return z; }
+static cplx c_add(cplx a, cplx b) { return cx(a.re + b.re, a.im + b.im); }
+static cplx c_mul(cplx a, cplx b) { return cx(a.re * b.re - a.im * b.im, a.re * b.im + a.im * b.re); }
+static cplx c_exp(cplx z)
+{
+    const double r = exp(z.re);
+    return z.im == 0 ? cx(r, z.im) : cx(r * cos(z.im), r * sin(z.im));
+}
+static cplx c_log(cplx z) { return cx(log(hypot(z.re, z.im)), atan2(z.im, z.re)); }
+static cplx c_sqrt(cplx z)
+{
+    double t;
+    if (z.re == 0 && z.im == 0) return cx(0, z.im);
+    if (isinf(z.im)) return cx(INFINITY, z.im);
+    t = sqrt((fabs(z.re) + hypot(z.re, z.im)) / 2);
+    return z.re >= 0 ? cx(t, z.im / (2 * t)) : cx(fabs(z.im) / (2 * t), copysign(t, z.im));
+}
+static cplx c_sinh(cplx z) { return z.im == 0 ? cx(sinh(z.re), z.im) : cx(sinh(z.re) * cos(z.im), cosh(z.re) * sin(z.im)); }
+static cplx c_cosh(cplx z) { return z.im == 0 ? cx(cosh(z.re), z.re * z.im) : cx(cosh(z.re) * cos(z.im), sinh(z.re) * sin(z.im)); }
+static cplx c_tanh(cplx z)
+{
+    double d;
+    if (fabs(z.re) > 22) return cx(copysign(1, z.re), 4 * sin(z.im) * cos(z.im) * exp(-2 * fabs(z.re)));
+    d = sinh(z.re) * sinh(z.re) + cos(z.im) * cos(z.im);
+    return cx(sinh(z.re) * cosh(z.re) / d, sin(z.im) * cos(z.im) / d);
+}
+/* (f(z) = -i g(iz), for the sine's kin.) */
+static cplx c_by_i(cplx (*g)(cplx), cplx z) { const cplx w = g(cx(-z.im, z.re)); return cx(w.im, -w.re); }
+static cplx c_sin(cplx z) { return c_by_i(c_sinh, z); }
+static cplx c_cos(cplx z) { return c_cosh(cx(-z.im, z.re)); }
+static cplx c_tan(cplx z) { return c_by_i(c_tanh, z); }
+static cplx c_asinh(cplx z)
+{
+    cplx w;
+    const bool minus = z.re < 0 || (z.re == 0 && signbit(z.re));      /* (an odd function, taken where nothing cancels) */
+    if (minus) z = cx(-z.re, -z.im);
+    w = c_log(c_add(z, c_sqrt(c_add(c_mul(z, z), cx(1, 0)))));
+    return minus ? cx(-w.re, -w.im) : w;
+}
+static cplx c_acosh(cplx z)
+{
+    const cplx w = c_log(c_add(c_sqrt(cx((z.re + 1) / 2, z.im / 2)), c_sqrt(cx((z.re - 1) / 2, z.im / 2))));
+    return cx(2 * w.re, 2 * w.im);
+}
+static cplx c_atanh(cplx z)
+{
+    /* The real part a quarter of log(|1 + z|^2 / |1 - z|^2), the imaginary half the angle between the two. */
+    const double a = 1 - z.re, b = 1 + z.re, y2 = z.im * z.im;
+    return cx(log1p(4 * z.re / (a * a + y2)) / 4, atan2(2 * z.im, a * b - y2) / 2);
+}
+static cplx c_asin(cplx z) { return c_by_i(c_asinh, z); }
+static cplx c_acos(cplx z) { const cplx w = c_asin(z); return cx(1.57079632679489661923 - w.re, -w.im); }
+static cplx c_atan(cplx z) { return c_by_i(c_atanh, z); }
+static cplx c_proj(cplx z) { return isinf(z.re) || isinf(z.im) ? cx(INFINITY, copysign(0, z.im)) : z; }
+static cplx c_conj(cplx z) { return cx(z.re, -z.im); }
+static cplx c_pow(cplx a, cplx b)
+{
+    if (a.re == 0 && a.im == 0) return b.re == 0 && b.im == 0 ? cx(1, 0) : cx(0, 0);
+    return c_exp(c_mul(b, c_log(a)));
+}
+static cplx of_g(gcplx z) { return cx(mg_gd(z.re), mg_gd(z.im)); }
+static cplx of_gf(gcplxf z) { return cx(mg_gf(z.re), mg_gf(z.im)); }
+static cplx of_gl(gcplxl z) { return cx(mg_gld(z.re), mg_gld(z.im)); }
+static gcplx to_g(cplx z) { gcplx r; r.re = mg_gdb(z.re); r.im = mg_gdb(z.im); return r; }
+static gcplxf_back to_gf(cplx z)
+{
+    gcplxf r;
+    gcplxf_back b;
+    r.re = mg_gfb((float)z.re);
+    r.im = mg_gfb((float)z.im);
+    memcpy(&b, &r, sizeof(b));
+    return b;
+}
+static gcplxl to_gl(cplx z) { gcplxl r; r.re = mg_gldb(z.re); r.im = mg_gldb(z.im); return r; }
+#define C1(name, fn) \
+    static gcplx g_##name(gcplx z) { return to_g(fn(of_g(z))); } \
+    static gcplxf_back g_##name##f(gcplxf z) { return to_gf(fn(of_gf(z))); } \
+    static gcplxl g_##name##l(gcplxl z) { return to_gl(fn(of_gl(z))); }
+C1(cexp, c_exp) C1(clog, c_log) C1(csqrt, c_sqrt) C1(csin, c_sin) C1(ccos, c_cos) C1(ctan, c_tan) C1(csinh, c_sinh) C1(ccosh, c_cosh) C1(ctanh, c_tanh)
+C1(casin, c_asin) C1(cacos, c_acos) C1(catan, c_atan) C1(casinh, c_asinh) C1(cacosh, c_acosh) C1(catanh, c_atanh) C1(cproj, c_proj) C1(conj, c_conj)
+static gcplx g_cpow(gcplx a, gcplx b) { return to_g(c_pow(of_g(a), of_g(b))); }
+static gcplxf_back g_cpowf(gcplxf a, gcplxf b) { return to_gf(c_pow(of_gf(a), of_gf(b))); }
+static gcplxl g_cpowl(gcplxl a, gcplxl b) { return to_gl(c_pow(of_gl(a), of_gl(b))); }
+/* (Those that answer a real number.) */
+#define CR(name, expr) \
+    static gdouble g_##name(gcplx g) { const cplx z = of_g(g); return mg_gdb(expr); } \
+    static gfloat g_##name##f(gcplxf g) { const cplx z = of_gf(g); return mg_gfb((float)(expr)); } \
+    static gldouble g_##name##l(gcplxl g) { const cplx z = of_gl(g); return mg_gldb(expr); }
+CR(cabs, hypot(z.re, z.im)) CR(carg, atan2(z.im, z.re)) CR(creal, z.re) CR(cimag, z.im)
+#define DC(n) MG_WRAP(#n, g_##n), MG_WRAP(#n "f", g_##n##f), MG_WRAP(#n "l", g_##n##l)
+
 #define DM(n) MG_WRAP(#n, g_##n)
 
 const mg_sym mg_tab_math[] = {
@@ -431,5 +671,14 @@ const mg_sym mg_tab_math[] = {
     MG_WRAP("fegetround", g_fegetround), MG_WRAP("fesetround", g_fesetround), MG_WRAP("fegetenv", g_fenv_nop),
     MG_WRAP("fesetenv", g_fenv_nop), MG_WRAP("feholdexcept", g_fenv_nop), MG_WRAP("feupdateenv", g_fenv_nop),
     MG_WRAP("feclearexcept", g_fenv_nop_int), MG_WRAP("feraiseexcept", g_fenv_nop_int), MG_WRAP("fetestexcept", g_fenv_nop_int),
+    MG_WRAP("feenableexcept", g_feenableexcept), MG_WRAP("fedisableexcept", g_no_excepts), MG_WRAP("fegetexcept", g_no_excepts), MG_WRAP("fegetexceptflag", g_except_flag),
+    MG_WRAP("fesetexceptflag", g_set_except_flag), MG_DATA("__fe_dfl_env", g_fe_dfl_env),
+    MG_WRAP("isfinite", g_finite), MG_WRAP("isfinitef", g_finitef), MG_WRAP("isfinitel", g_finitel), MG_WRAP("isnormal", g_isnormal), MG_WRAP("isnormalf", g_isnormalf),
+    MG_WRAP("isnormall", g_isnormall), MG_WRAP("isinfl", g_isinfl), MG_WRAP("isnanl", g_isnanl),
+    DM(jn), DM(jnf), DM(y0), DM(y0f), DM(y1), DM(y1f), DM(yn), DM(ynf), MG_WRAP("gamma_r", g_lgamma_r), MG_WRAP("gammaf_r", g_lgammaf_r), MG_DATA("signgam", &g_signgam),
+    DM(scalb), DM(scalbf), DM(significandf), DM(significandl), DM(sinhl), DM(coshl), DM(tanhl), DM(asinhl), DM(acoshl), DM(atanhl), DM(exp2l), DM(logbl), DM(fdiml), DM(ilogbl),
+    DM(lgammal_r), DM(nanl), DM(nexttowardl), DM(remquol), DM(scalblnl), DM(sincosl),
+    DC(cexp), DC(clog), DC(csqrt), DC(csin), DC(ccos), DC(ctan), DC(csinh), DC(ccosh), DC(ctanh), DC(casin), DC(cacos), DC(catan), DC(casinh), DC(cacosh), DC(catanh), DC(cproj), DC(conj),
+    DC(cpow), DC(cabs), DC(carg), DC(creal), DC(cimag),
     MG_END
 };

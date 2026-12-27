@@ -86,6 +86,7 @@ public:
         Address next = guest_heap_start;
         Address fault_handler = 0;
         bool registered_trash = false;
+        std::uint32_t path_changes = 0;
         bool tested_execute = false;
     };
 

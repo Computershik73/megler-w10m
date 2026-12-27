@@ -1,0 +1,23 @@
+
+    // Megler: Java 12's exceptionallyAsync, exceptionallyCompose and exceptionallyComposeAsync, which Android has from Android 14 (API 34): the
+    // interface's (CompletionStage.java.members), as this class's own type.
+
+    public CompletableFuture<T> exceptionallyAsync(Function<Throwable, ? extends T> fn) {
+        return CompletionStage.super.exceptionallyAsync(fn).toCompletableFuture();
+    }
+
+    public CompletableFuture<T> exceptionallyAsync(Function<Throwable, ? extends T> fn, Executor executor) {
+        return CompletionStage.super.exceptionallyAsync(fn, executor).toCompletableFuture();
+    }
+
+    public CompletableFuture<T> exceptionallyCompose(Function<Throwable, ? extends CompletionStage<T>> fn) {
+        return CompletionStage.super.exceptionallyCompose(fn).toCompletableFuture();
+    }
+
+    public CompletableFuture<T> exceptionallyComposeAsync(Function<Throwable, ? extends CompletionStage<T>> fn) {
+        return CompletionStage.super.exceptionallyComposeAsync(fn).toCompletableFuture();
+    }
+
+    public CompletableFuture<T> exceptionallyComposeAsync(Function<Throwable, ? extends CompletionStage<T>> fn, Executor executor) {
+        return CompletionStage.super.exceptionallyComposeAsync(fn, executor).toCompletableFuture();
+    }

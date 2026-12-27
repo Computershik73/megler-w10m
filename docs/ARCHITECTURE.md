@@ -635,6 +635,16 @@ stays as the file has it: the reads answered at their use and the PLT. A library
 that sums the patched bytes then ends itself as before; one that sums only what
 is left gets past.
 
+**A library that can neither be changed nor run as it is** is not loaded, and
+`dlopen` and `System.load` say why (`mg_ld_unfit` in `ld/mg_ld.c`; the flag
+`load-unfit` loads it all the same). `libAIVPlayReadyLicensing.so`, Amazon's own
+PlayReady in MX Player, makes 238 system calls of its own by `svc 0`, far more
+than there are breakpoints for, and sums the code they lie in; at a sum that
+differs it brings the process down, by a fault of another kind each time. With
+not one byte of it written it came through under qemu, where its calls reach
+Linux. MX Player goes on without it, and without Amazon's protected films, for
+which Megler has no decryption module anyway.
+
 A thread given the list has every slot of its context's breakpoints and its
 watchpoint set, the slots after the list cleared (`bp_fill`): a context an
 exception made holds whatever was on the stack there, and `NtContinue` sets
@@ -677,17 +687,24 @@ Linux maps a page of code at `0xffff0000` into every ARM process, which old
 code calls for what ARMv5 had no instructions for: `__kuser_cmpxchg64`
 (`0xffff0f60`), `__kuser_memory_barrier` (`0xffff0fa0`), `__kuser_cmpxchg`
 (`0xffff0fc0`), `__kuser_get_tls` (`0xffff0fe0`), and the helpers' version
-word at `0xffff0ffc`. Windows has its kernel there, so a call faults on
+word at `0xffff0ffc`. Windows has its kernel there. GCC's `linux-atomic.c`,
+which is in every library built for ARMv5 (`armeabi`), loads those addresses
+from words beside its code, so the loader gives such a word the address of the
+core's own helper as the library loads (`patch_kuser_word` in `arm/mg_patch.c`,
+the helpers in `arm/mg_stubs.S`), and the call is a call: WeChat 6.6.7 made
+3000 a second. Only a word that a load relative to pc reads is changed; an
+address got any other way (from the library's data, or put together by
+instructions) is as before: the call faults on
 executing the helper's address; the fault handler does the helper
 (`arm/mg_kuser.c`: the swap with an interlocked operation, r0 0 and C set when
 it swapped; the thread pointer; a full barrier) and resumes at the caller's
 `lr`. A read of the version faults on reading it: the load is decoded (Thumb's
 16-bit `ldr` with an immediate or a register, `ldr.w` with 12 bits, `ldr` with
 8 bits and writeback, ARM's `ldr`), given 5, and the thread goes on past it.
-Each call is a fault, so code that calls them in a tight loop is slow, not
+Each such call is a fault, so code that calls them in a tight loop is slow, not
 wrong. The Weather Channel's `libsqliteJni.so` called the barrier and ended
 the app (package 501). `mg_tests`' "the kernel's user helpers" checks each
-helper and each form of load.
+helper and each form of load, the guest test `t_kuser` the core's own.
 
 ### A fault in another process's code
 
@@ -753,7 +770,7 @@ This passes under qemu; the Instagram run on Windows still needs verification.
 | `malloc`/`memalign`/`free` | one `free` for all; jemalloc's per-thread caches | every block has a header saying where the host's block starts; a thread that allocates fast keeps the small blocks it frees (4 KB and less, 32 KB of them at most) in a cache of its own, given back when it ends, and counts what it allocates there: threads that allocate at once wait neither for one word all of them add to nor for the host heap's lock (`bionic/mg_libc_mem.c`, "each thread's cache"; flag `no-malloc-cache`: none) |
 | file descriptors | pipes, eventfd, epoll, sockets | this layer's own table; pipes and eventfds are implemented here, sockets are the host's behind it (see "The network") |
 | paths | `/data/data/<pkg>`, `/sdcard`, `/proc/cpuinfo` | a mount table onto folders under `LocalState` (see "Files and the shared storage"); the `/proc` and `/sys` files code reads are made up |
-| signals | delivered asynchronously | between the app's own threads they are: a thread in the middle of Android code is stopped, sent to the handler and put back (`SuspendThread`, `SetThreadContext`, the vectored handler); one that waits or sleeps in this layer is woken for it. From another of the app's processes (a fork's child or parent) its agent delivers them ("The app's processes", below) |
+| signals | delivered asynchronously | between the app's own threads they are: a thread in the middle of Android code is stopped, sent to the handler and put back (`SuspendThread`, `SetThreadContext`, the vectored handler); one that waits or sleeps in this layer is woken for it. A handler of the first is given that code's registers in its ucontext, on the stack it runs on, and may leave others there, a call pushed into the code among them, which the thread goes on with, as Linux's sigreturn has it (`handler_run`, `t_signal_context`); its vector registers are put back whole, x64's with AVX's upper halves (`t_signal_vectors`); one of a thread that waited finds zeros. It runs on the thread's alternate stack where it asked for that, also inside a system call of a library's own, and then has words of its own for the calls it makes itself (`handler_moved`; not on 32-bit x86). From another of the app's processes (a fork's child or parent) its agent delivers them ("The app's processes", below) |
 | a thread's stack | all there from the start; code moves `sp` by any amount and writes | Windows hands a stack out a page at a time, through a guard page that code built for Windows touches in order. Android code does not, and a write beyond the guard page ends the process with no handler run. So the whole stack is committed, down to a guard page of its own, the first time a thread is given a guest thread pointer (`mg_thread_whole_stack`) |
 | `mmap`/`munmap` | any range of pages, unmapped in any pieces; an address asked for without `MAP_FIXED` is a hint, followed when that range is free | a reservation of the host's, which gives addresses back only whole: a region remembers which of its pages the app still has, decommits what is unmapped, and is released with its last page. A big reservation (anonymous, no access, 16 MB or more) on a 32-bit host is made of pieces of a megabyte, each a reservation of the host's, and a piece the app has unmapped all of goes back to the system at once, the region cut there: Chrome's linker reserves 192 MB for its libchrome.so (101 MB) and unmaps what the library did not take, and two such ranges kept 186 MB of a 2 GB process taken (0.1.0.782). Commit, protection and decommit go over the pieces a host allocation at a time, and `munmap` unmaps every region its range meets; `mprotect`, and `mmap` with `MAP_FIXED`, over regions that lie side by side are done region by region, as one range (Boehm's garbage collector gives a free block of its heap back so, whatever mappings it grew over: `t_mmap_over_two`). Such a reservation, and a library's image, is made at the top of what is free (`MEM_TOP_DOWN`), apart from what comes and goes at the bottom, where Windows puts everything else: a process of the app's that ends leaves its copies' range there for the next one's, where small allocations had cut the ranges of two ended copies of libchrome.so into stretches of 17 MB at most (0.1.0.792). A hint is followed where the host can reserve the range (on its 64 KB granularity): Chromium's PartitionAlloc picks the addresses of its 2 MB super pages itself, and gave up (an out-of-memory crash) when every answer was the same place. On a 32-bit host the hint of a reservation (anonymous, no access, as Chromium reserves) is followed only next to a mapping of the app's, or for Go's runtime, or when the thread's last answer was given back untouched (the caller looking for a place); otherwise it only says how to line the mapping up, and the mapping goes where Windows has room: Chromium picks its pages' addresses at random over a gigabyte, and followed in Windows's 2 GB they scattered and left no stretch of 15 MB free (issue #38). Anonymous memory mapped with no access (`PROT_NONE`) is reserved and not committed until `mprotect` gives part of it access, and mapped again over itself with no access (`MAP_FIXED`) it is decommitted, zero when it comes back, as Linux has it: Windows charges committed memory against the app whether it is touched or not, and allocators such as PartitionAlloc reserve that way. A file mapped read-only and shared, from a descriptor opened read-only, is a view of the file itself (no memory of the app's), and so is a private mapping of a regular file the Java runtime makes, copy-on-write (ART maps the DEX files stored in an APK straight from it); the same bytes mapped so again get the view there is (`view_again`; `cow_again` while none of its pages is written and no mapping of it may be written), as each of the app's processes is a class scope over its APK in the one 2 GB and ART maps a stored DEX once for each class loader: Instagram's ":fbns" mapped its 196 MB of DEX a second time and ran out of addresses (report #296; the flag `mmap-cow-own-views`: a view each). Any other mapping of a file is a copy, and a shared one is kept in step with what is written to the file through any descriptor of it (`mg_mem_file_written`), as Bolt, LMDB and SQLite with `mmap_size` read what they wrote with `pwrite` through the mapping. So is one mapped with `MAP_FIXED` over memory of the app's, where it begins at the start of that reservation or goes on from where the copy of the file there ends (`fixed_file_join`): Realm reserves 64 MB with no access for its reader's view of a database and maps the file over it page by page, and read its commits there as zeros. Anonymous memory given back with `madvise` (`MADV_DONTNEED`, `MADV_FREE`) is decommitted and stays the app's: a page touched again is committed again, zero, by the fault handler, and one the system is about to write into (a read into it) before the call; PartitionAlloc and V8 give their free pages back so, and PartitionAlloc counts on them being zero |
 | shared memory (ashmem, `memfd_create`, `ASharedMemory`) | every `MAP_SHARED` mapping of a region is the same memory | a section of the host's (`mg_section`: a pagefile-backed file mapping on Windows, `MapViewOfFileFromApp`; a memfd on Linux), of which each mapping is a view at an address of its own; the descriptor holds no view of its own, its read and write mapping what they copy for the copy (a view of its own took a region's size in address space once more while the descriptor was open: Spotify's WebView ended out of memory on an image of 126 MB). Chromium maps a region twice, once where it writes and once where it reads (Mojo's data pipes, which carry everything between its browser and its renderer); with each mapping a copy of the region, as mappings of a file still are, every page the WebView loaded arrived empty. A memfd is a file: a write past its end makes it longer, as its seals let it; a region stays its size |
@@ -1127,6 +1144,72 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   (`mg_mem_set_before_system_read`). Not on x86_64 Windows, whose exceptions are laid
   over System V's red zone, and not for a library of Go's, whose goroutines' stacks are
   a few kilobytes: their texts are filled whole when made.
+- **Straight from its file.** Where a library lies in its file as it is to lie in
+  memory -- stored in its APK on a page's edge (zipalign), or a file of its own -- the
+  views are not a section's but the file's (`mg_section_of_file`, `straight_make`), as
+  Linux's linker maps a library: charged to nobody, brought in by the system as they
+  are touched and dropped by it when memory is short. A section is charged to the app
+  whole as it is made, filled or not: of the 286 MB Viber used on a Lumia 735, whose
+  limit is 390 (195 in the background), 89 were its libraries', 33 of them filled
+  (0.1.0.989), and each page was filled at a fault of its own, which cost the start as
+  well. Only the pages the patch writes into are a copy's own: made writable, which
+  makes a page of such a view a copy as it is written, the patch's bytes and the copy's
+  own addresses put in, and made code again (`edit_pages`), as the copy is mapped: 394
+  of `libart.so`'s 1188 pages, 7 of the 17283 of the WebView's library. Not at a first
+  touch, as a section's pages are filled: a rewritten PLT entry at a page's end reads
+  its thunk's address from the next page, and while one thread made that page another
+  would read the file's own word there and jump to it. So no granule is private to a
+  copy for its absolute words any more, and a library shown whole needs nothing of the
+  fault handler.
+  - A view begins on 64 KB in the file as in memory on Windows, and an APK keeps a
+    library on a page's edge. The image therefore begins as far past a granule's edge
+    as its bytes do in the file (`straight_lead`, `mg_lib.lead`): a library's base is on
+    a page's edge, as on Android, no longer on 64 KB. The span is what lies between the
+    first such edge in the image and the last below its writable pages; the pages before
+    it are the copy's own memory, as those after it always were.
+  - Read-only segments may lie at several distances from their places in the file (lld
+    puts each a page further on): the file is shown where most of their bytes lie, and
+    the granules left have a section, of their own size, filled as touched
+    (`granule_shown`, `slot`).
+  - As before are a library deflated in its APK or stored off a page's edge, one that is
+    patched in more than three quarters of its pages (half, where a section could not be
+    filled as touched: x86_64 Windows, a library of Go's), and any on a host
+    that makes no such section (Darwin) or lets no such page run: refused their access,
+    the library is mapped again and copied (`straight_refused`). The flag
+    `ld-no-file-views` leaves it out for all.
+  - **Where an app's linker places it.** Chromium's linker on 32-bit reserves 192 MB,
+    has the browser's library put at their start (`android_dlopen_ext`,
+    `mg_ld_load_placed`) and unmaps the rest. The copy there was private, for no view
+    fits into a reservation: the 101 MB of Chrome's library for the browser and as much
+    again for each renderer, 202 of the 680 MB Chrome used on the HP Elite x3
+    (0.1.0.989). But a reservation of that size is held in pieces of 1 MB
+    (`mg_libc_mem.c`, "pieces"), and those that hold nothing of the app's but the
+    library are taken out of its mapping and given back to the host (`mg_mmap_lend`),
+    for the library's parts to be put there as anywhere else (`mg_ld_text_place`). What
+    of it lies past the last such piece stays in the app's memory. For the file to be
+    shown there, the range that linker asks for begins as far past 64 KB as the largest
+    library stored in the app's APKs does in its own, and room is left before it for the
+    island below the image (`mg_ld_placed_before`). In a range of another making the
+    copy is private, as it was. The tests: `text_placed`, with pieces of 64 KB.
+  - **While addresses change hands** nobody else may have them. A reservation given back
+    to be taken again in parts is free for that moment on Windows 10 Mobile, which has
+    no placeholders, and the app's other threads map memory all the time, at the highest
+    addresses that are free: just there. In Chrome 159 under qemu, in 3 of some 30
+    runs, one's memory went into the place of a renderer's library; the load failed, the
+    app's linker unmapped its range, and that thread's table of JNI references with it.
+    `mg_mem_hold_places` has the app's mappings and views wait for as long as it takes
+    (Windows), or keeps the old reservation until each part replaces it (POSIX,
+    `MAP_FIXED`): for a placed library, for a copy's parts (`mg_ld_text_reserve`) and
+    for the span a first copy was patched in (`mg_ld_text_make`). What the system itself
+    allocates from the bottom up can still come first where nothing below has room; the
+    library is then mapped again elsewhere, or, placed, its load fails as Android's
+    does for want of memory. A placed library that does not load after all gives the
+    app its range back before anybody else may have it (`mg_ld_text_unplace`,
+    `mg_mmap_take_back`), for its linker unmaps the whole of it then.
+  - The app's file stays open and mapped while the library is loaded. Removed, it is
+    moved aside as before; written over with `O_TRUNC`, which Windows refuses for a
+    mapped file, it is moved aside too and one of its name made
+    (`mg_host_win32.c`, `mapped_anew`).
 - **A library that is a file of its own** is read where it is, a piece at a time,
   through a handle the loader keeps for its fills (`lib_source.fh`,
   `open_lib_file`): it was read whole into a buffer, and an app's own file (not the
@@ -1137,10 +1220,48 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   "native libraries 55 MB"). As Linux's linker maps the file, a write over a
   library loaded changes what is filled of it later; a file deleted stays readable
   through the handle (`mg_path_unlink` moves a file in use aside). Its text is the
-  copy's own (no CRC-32 known: not shared with another scope's copy), and its
-  section is charged whole as any text's (see Commit below): what it saves is the
-  memory of the pages never touched and the buffer. `test_shared_text` loads
-  `libt_text.so` by its path, deletes the file and runs it.
+  copy's own (no CRC-32 known: not shared with another scope's copy).
+  `test_shared_text` loads `libt_text.so` by its path, deletes the file and runs it.
+- **A library its APK has deflated** (an app that Android's installer extracts
+  the libraries of) is read from the file it was written out to in the app's
+  library folder (`mg_ld_place_libs`, `mg_ld_note_placed`, `open_placed`), known
+  by the entry's CRC-32: its text is filled as touched and shared by the app's
+  processes, as a stored one's. It was inflated whole at every load and its text
+  filled whole: 1 to 2.4 s of a start for YouTube's `libgoogle3.so` (43 MB, all
+  of it kept in memory) and Subway Surfers' `libil2cpp.so` on users' phones. The
+  files are flushed to the disk before the index names them, and those an earlier
+  Megler wrote are summed once. The flag `ld-inflate-libs` inflates them as
+  before.
+- **What a patch found is kept for the next start** (32-bit ARM). A start went
+  over all of a library's code three times -- to count what its islands must
+  hold, to patch it, to find the patch's bytes against the file's -- and so read
+  every page of it, though the text is then filled as touched: 0.9 to 1.9 s of
+  every start that shows a page for the WebView's 69 MB. The text's record goes
+  to `<data>/apps/<package>/ld-cache` (`record_save`: the edits, the words of
+  addresses of the library's own, the islands, traps and counts; a few kilobytes
+  to some tens), and the next start makes the text of it before the library is
+  mapped (`mg_ld_text_islands`, `record_load`): the library is then mapped as
+  another scope's copy is, and of its code only the pages touched are read. A
+  record is good for the same bytes (an APK's entry by its CRC-32 and size, a
+  file of its own -- ART's libraries among them -- by its size, times and
+  number), the same build of Megler (`mg_core_image_identity`), the patcher's
+  same flags, the same layout and, for a library that reads the guest's thread
+  pointer, the same place of it; else the library is patched as before and its
+  record made again. An app's end on a fault or an abort takes the records away
+  where that start had used one (`mg_ld_records_doubted`): the next patches
+  anew, should a record have been wrong. Libraries of less
+  than 256 KB of code have none, nor those whose patch writes an address of the
+  core's (the kernel's user helpers', a system call of Go's led out), a packed one,
+  or one whose text is filled whole. "Clear cache" takes the records. And where a
+  text of the library is in the process already, another copy takes the islands'
+  size from it, not from a count over the code: each of Chrome's renderers
+  counted `libchrome.so` over. After an update of Megler, whose build a record is of,
+  the process that compiles the app's code out of its sight makes the records of the
+  libraries that the earlier build's name (`mg_ld_records_ahead`), so that the app's
+  first start need not. The flag `no-ld-records` neither reads nor writes them;
+  `ld-check-records` patches every library anew and says whether its record agrees.
+  `test_text_records` runs `libt_text.so` made of its record at other addresses,
+  compares, and spoils it.
 - **Pages of no segment's.** A library linked for 16 KB pages (the NDK's
   `libc++_shared.so` since r27, `-z max-page-size=16384`) has its code 16 KB past its
   read-only data: three pages between them in the span belong to no segment. A copy
@@ -1168,11 +1289,10 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   `ld-span-taken` and `ld-span-taken-<library's file name>` do it to that library
   once. Views of a section that run code may be
   refused in an app container: probed once (`mg_section_code_views`), and where they
-  are, every copy stays private, as before. A library placed in the app's own
-  reservation (`android_dlopen_ext`, Chromium's linker on 32-bit) keeps its private
-  copy: that reservation is not the loader's to cut.
+  are, every copy stays private, as before.
 - The flag `ld-private-copies` keeps every copy private, to compare; the flag
-  `ld-no-demand` fills every text whole when it is made.
+  `ld-no-demand` fills every text whole when it is made; the flag `ld-no-file-views`
+  shows none from its file.
 - **What a page fault does here.** The fault handler asks the loader first
   (`mg_ld_text_fault`, before anything that takes a lock or says something):
   the copy's span is found in a list read with no lock, the page filled under
@@ -1198,7 +1318,8 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
   "ld: libX.so was being linked: a thread of the app's that acts on its pages
   waited N ms for that to end".
 - **Commit.** Windows 10 Mobile has no pagefile, and what an app commits is
-  what it may use. A text's section is committed whole when it is made, and
+  what it may use. Views of a library's file are not committed at all, but for
+  the pages made a copy's own. A text's section is committed whole when it is made, and
   charged to the process that makes it (its "shared commit": a 200 MB section,
   +200 MB at once, on Windows 11) -- once for every copy; its pages take
   memory only as they are filled. The copies' views are mapped read and
@@ -1218,10 +1339,13 @@ which Windows ended. The design (`ld/mg_ld_text.c`):
 - **What is said.** The first copy: "ld: libX.so: N KB of its code and read-only
   data in a section its copies in other scopes share, filled as it is
   touched"; another copy: "N KB of text shared with scope S's copy (M KB of it
-  filled so far), K KB its own"; the memory line, "native libraries N MB, and
-  their code and read-only data X MB filled of Y MB, Z MB more mapped by their
-  copies in other scopes", and a line of its own of the largest texts ("java:
-  memory: libraries' code: libX.so N KB of M KB filled as touched, C copies").
+  filled so far), K KB its own"; one shown from its file: "N KB of its M KB of code
+  and read-only data are views of its file, P pages of them made the app's own for
+  the patch". The memory line, "native libraries N MB, and
+  their code and read-only data X MB filled of Y MB (V MB are their files' own
+  pages, but for W KB the patch changed), Z MB more mapped by their copies in
+  other scopes", and a line of its own of the largest texts ("java: memory:
+  libraries' code: libX.so N KB of M KB its own, the rest its file's, C copies").
 
 `mg_tests` checks it with `libt_text.so` (`guest/t_text.c`: 96 functions a
 page each, 128 KB of read-only data, a thread-pointer read on a page of its own
@@ -1233,6 +1357,12 @@ with 4 KB of private memory of its own (8 KB on 32-bit ARM: its PLT's
 granule), and runs on what the first filled, nothing more read; each copy's
 end gives its views back, and the text goes with the last; a third copy, of a
 text of its own again, is run by eight threads at once from its first touch.
+All of it runs twice: with the library off a page's edge in its APK, its text a
+section, and on one, its text views of the APK. `test_text_from_file` has
+libraries at each of the sixteen places an APK can have them on Windows, each
+page compared with the file and the patch (`mg_ld_text_test_differs`), in a copy
+of the process too, and the views refused their access; MSVC's build of the tests,
+which runs no guest code, maps the x86_64 libraries and looks at them.
 
 An island is the library's own bit of executable memory, within a branch's reach
 (16 MB) of its text: the thread-pointer trampolines, the PLT thunks, and a stub for
@@ -1243,6 +1373,19 @@ many as the line has room for and then how many more ("ld: libjabe.so: 1 imports
 are not provided: killpg"), where DANA's log (0.1.0.678) said only how many.
 `mg_tests` checks it on the guest libraries `libt_unres.so` and
 `libt_unres_many.so` (`guest/t_unres.c`).
+
+Of libc and libm few are left to be such. What Android's own lists
+(`libc.map.txt`, `libm.map.txt`) give an app of its ABI was looked through with
+libraries that import every name, and what was missing is in
+`bionic/mg_libc_more.c`, with the streams', the wide characters' and the
+mathematics' in their own files: SHA-1 (Unity 4's `libunity.so` hashes with
+libc's), interval timers with a thread each (`timer_create`, `setitimer`,
+`alarm`), barriers, spin locks and C11's threads, `iconv`, `glob`, `fmemopen`,
+`wprintf` and `wscanf` over 32-bit characters, 64-signal sets, complex numbers.
+What an app has no right to answers EPERM, and what a phone's kernel has not
+(System V's memory, semaphores and messages) ENOSYS, as there. Left out: the
+resolver's internals (`__ns_*`, `__res_*`), `fts`, libgcc's helpers. The group
+`libc_more` checks them.
 
 Memory an app asks for as writable and executable at once (a JIT's code heap) cannot
 exist. Such a region is writable until something executes in it and executable until
@@ -1415,7 +1558,13 @@ ANGLE's functions. This layer adds the display, the window, and the float adapte
   uploads what was written. A buffer is laid out as Android's `GraphicBuffer`
   is on 32-bit ARM, its `ANativeWindowBuffer` two words in, where ANGLE looks.
   Its formats have one plane each, which `AHardwareBuffer_lockPlanes` gives.
-  Chromium's WebView draws a page's canvases and WebGL into them.
+  Chromium's WebView draws a page's canvases and WebGL into them. As many EGL
+  images of a buffer are there as the app asks for: the one of its texture is
+  given again while it lives. A picture that is on the shell's Direct3D device
+  already -- a video's, for an image reader (`ndk/mg_image_reader.c`) -- is
+  copied into a texture that ANGLE's device shares with it, and the buffer's
+  images are then of that one (`mg_egl_ahb_picture`; docs/JAVA.md, "A page's
+  video").
 
 *Proven:* the EGL and GLES plumbing, against a stand-in; and on a phone, that ANGLE
 loads from the package and makes a display and a context (Direct3D 11 at feature
@@ -2243,6 +2392,10 @@ Spotify's native core does (`core/tests/guest/t_aaudio.c`):
 
 ### Films
 
+This is a game's that runs without Java; in a Java app `libmediandk.so`'s
+extractor and decoders are the framework's (docs/JAVA.md, "Decoders for
+MediaCodec").
+
 The core decodes nothing. An app that plays a film asks Android for an extractor
 (the film's tracks and samples) and a decoder for each track; `ndk/mg_media.c` is
 both, as `libmediandk.so`, and passes the work through. The extractor copies the
@@ -2321,7 +2474,10 @@ what 1703 has (frame readers and source groups came with 1607):
   was asked since; **the light** is the `TorchControl`'s.
 - What a camera was seen to do when opened (focus, a light) is kept in
   `LocalState\camera.txt`, so that an app that asks the package manager
-  before it opens one is told on the next start.
+  before it opens one is told on the next start. Which cameras a phone has is
+  kept beside it (`cameras-found.txt`, with the build of Windows it was found
+  under): how many there are and which way they look is answered from there,
+  and Windows asked only once one is to be opened.
 - **Threads.** The core's calls come on the app's threads, which have no COM
   apartment: each is done on a thread of the host's own in the multithreaded
   apartment while the caller waits (and given up on after 15 s, three minutes
@@ -2830,7 +2986,9 @@ The `/proc` and `/sys` files code reads to learn about the device are made up
   listed under its name, and `mprotect` of the tables' page is said to work and
   changes nothing;
 - `/proc/self/task` (a folder for each guest thread of the calling thread's
-  process, by the id `gettid()` gives it, with its `comm`, `stat` and
+  process, by the id `gettid()` gives it -- the main thread's is the process's
+  id, as on Linux, whichever of the app's processes asks, and Java's
+  `Process.myTid` says the same number --, with its `comm`, `stat` and
   `status`: the process's, with the thread's id and name) and `/proc/self/fd`
   (a link for each descriptor open now); `status` and `stat` say the
   process's real number of threads. AppGuard (Ark ReCode's protection) lists

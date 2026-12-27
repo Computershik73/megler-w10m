@@ -48,6 +48,8 @@ public final class Gfx {
     public static native void cvDrawText(long cv, String s, int start, int end, float x, float y, int[] paint, long typeface, long shader);
 
     public static native float txMeasure(String s, int start, int end, int[] paint, long typeface);
+    /** How many of the run's characters no font has: drawn as an empty box. */
+    public static native int txMissing(String s, int start, int end, int[] paint, long typeface);
     public static native float txMetrics(int[] paint, long typeface, float[] out);
     public static native void txBounds(String s, int start, int end, int[] paint, long typeface, int[] out);
     public static native int txBreak(String s, int start, int end, float maxWidth, int[] paint, long typeface, boolean words);

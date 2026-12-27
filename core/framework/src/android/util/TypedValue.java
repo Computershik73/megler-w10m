@@ -8,7 +8,7 @@ public class TypedValue {
         COMPLEX_RADIX_SHIFT = 4, COMPLEX_RADIX_MASK = 3, COMPLEX_RADIX_23p0 = 0, COMPLEX_RADIX_16p7 = 1, COMPLEX_RADIX_8p15 = 2, COMPLEX_RADIX_0p23 = 3,
         COMPLEX_MANTISSA_SHIFT = 8, COMPLEX_MANTISSA_MASK = 0xffffff;
     public static final int DATA_NULL_UNDEFINED = 0, DATA_NULL_EMPTY = 1, DENSITY_DEFAULT = 0, DENSITY_NONE = 0xffff;
-    public int type, data, assetCookie, resourceId, density, changingConfigurations, sourceResourceId;
+    public int type, data, assetCookie, resourceId, density, changingConfigurations = -1, sourceResourceId;
     public CharSequence string;
 
     private static final float MANTISSA_MULT = 1.0f / (1 << COMPLEX_MANTISSA_SHIFT);

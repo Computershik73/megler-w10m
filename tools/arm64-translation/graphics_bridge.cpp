@@ -180,6 +180,9 @@ GraphicsBridge::GraphicsBridge(GuestMemory& memory, GuestImports& imports, const
     });
     // Direct3D devices are passed only to the native graphics host.
     imports.bind("mg_host_d3d11_options", [](const auto&) { return false; });
+    // (So a video's picture for a page goes through the memory.)
+    imports.bind("mg_host_d3d11_shared_texture", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_host_d3d11_texture_free", [](const auto&) -> Address { return 0; });
 }
 
 void GraphicsBridge::enableWindowTargets() {

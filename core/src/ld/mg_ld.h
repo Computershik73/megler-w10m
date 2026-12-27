@@ -48,6 +48,10 @@ bool mg_ld_add_apk(const char *path);
  */
 #define MG_LD_MAX_SCOPES 96
 bool mg_ld_add_service_apk(const char *path, int scope);
+/* Whether a scope is another process of the app's own (its APK the app's), not another package's service. */
+bool mg_ld_scope_is_apps_own(int scope);
+/* Whether a service scope's APK is open, for libraries to be loaded of: not once its process has ended (mg_ld_unload_scope). */
+bool mg_ld_scope_open(int scope);
 int mg_ld_set_scope(int scope);
 int mg_ld_scope(void);
 /* The linker's locks a fork's child must not find held (bionic/mg_proc.c): put in `out`, how many. */
@@ -66,6 +70,10 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max);
 u64 mg_ld_scope_bytes(int scope);
 bool mg_ld_lib_holds(const mg_lib *lib, mg_addr a);
 u64 mg_ld_release_unloaded(mg_lib **libs, int n);
+/* And its service's APK closed, once nothing of it is loaded any more: with the loader's lock, as a load in another scope looks through every one. */
+void mg_ld_close_scope(int scope);
+/* mg_mem_reserve_lasting for a library, which waits for the room of a process that has just ended (mg_ends_again). */
+void *mg_ld_reserve_lasting(size_t size);
 /* The APKs added, for asset access; NULL past the last. */
 const struct mg_zip *mg_ld_apk_at(int index);
 /* A folder to look for libraries in by file name, after the APKs. */
@@ -105,6 +113,24 @@ typedef struct mg_ld_placed {
 } mg_ld_placed;
 bool mg_ld_place_libs(const struct mg_zip *const *apks, int napks, const char *abi, const char *dir, const char *index, mg_ld_placed *out);
 /*
+ * A file that holds the bytes of the library `name` the APK has deflated, that entry's CRC-32 and size: the linker reads it from there
+ * (mg_ld_place_libs says each; `name` NULL: none from now on). The flag ld-inflate-libs has it inflate the APK's as before.
+ */
+void mg_ld_note_placed(const char *name, const char *path, u32 crc, u64 size);
+/*
+ * The folder (the host's path, made when first written to) for what the patch of each of the app's large libraries found, kept so that
+ * its next start does not look through their code again (mg_ld_text.c, "a text's record on disk"; 32-bit ARM). NULL: none kept.
+ */
+void mg_ld_set_record_dir(const char *dir);
+/* The app ended on a fault: where this start took patches from those records, they go, and the next start makes them anew. */
+void mg_ld_records_doubted(void);
+/*
+ * In a process that only compiles its app's code (megler_compile_ahead_only), once it is compiled: what the patch finds in the libraries an
+ * earlier Megler's records name, the app's own, the WebView's and the runtime's, written down for this Megler's, so that the app's next start need
+ * not look through them. How many were made; 0 on processors that keep no records.
+ */
+int mg_ld_records_ahead(void);
+/*
  * The APK's library `name` (a file name: lib/<abi>/<name> of the first APK that has it, as the linker takes it; in a
  * service's scope, its APK's): the entry's size and CRC-32, and whether the APK stores it as it is -- such a library is
  * read where it lies when it is loaded, never whole in memory. False when no APK has it.
@@ -130,6 +156,8 @@ mg_lib *mg_ld_load(const char *name);
  * ld-absent-needed-loads loads it as before.
  */
 const char *mg_ld_absent_needed(const mg_lib *lib);
+/* Why the library of this name (or path) is not loaded, being one that can neither run as it is nor be changed: NULL for every other. */
+const char *mg_ld_unfit(const char *name);
 /* Run the constructors of a library and of anything it needs that has not run. */
 bool mg_ld_init(mg_lib *lib);
 /*
@@ -156,6 +184,10 @@ void *mg_ld_lib_base(const mg_lib *lib);
 const char *mg_ld_lib_name(const mg_lib *lib);
 /* The scope it was loaded in (mg_ld_set_scope): 0 the app's own, another for each copy a service or a module has of it. */
 int mg_ld_lib_scope(const mg_lib *lib);
+/* Whether the calling thread holds the loader's lock: it loads a library, or runs a constructor of one. */
+bool mg_ld_loading_here(void);
+/* The calling thread never goes back to that, its process ended by a constructor of its own (exit, abort): the lock is let go of. */
+void mg_ld_loading_left(void);
 /* The address space a library holds: its image and the code the patcher adds beside it. */
 size_t mg_ld_lib_extent(const mg_lib *lib);
 /* The library whose image -- from its first PT_LOAD's page to its last's end -- holds all of [p, p + size): NULL where none's does. */
@@ -225,6 +257,13 @@ mg_lib *mg_ld_load_runtime(const char *name);
  * (ANDROID_DLEXT_RESERVED_ADDRESS_RECURSIVE). A library already loaded is given as it is, wherever it is.
  */
 mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bool recursive, char *why, size_t why_size);
+/*
+ * How much is to be left before a big reservation that the code at `caller` maps (bionic/mg_libc_mem.c): Chromium's linker
+ * (libchromium_android_linker.so) reserves a range and places the browser's own library, the largest of its APK, at its start. The room is for the
+ * code the patcher adds below a large library, and makes the range begin as far past a multiple of 64 KB as the library's bytes
+ * do in the APK, whose pages can be shown there only then. 0 for any other caller's.
+ */
+size_t mg_ld_placed_before(const void *caller);
 /*
  * The part of [p, p + size) that a library placed in the app's range occupies -- its image and the code the patcher added
  * right after it -- as [*lo, *hi); false when none does. munmap leaves it (bionic has nothing after the image, so an app
@@ -352,6 +391,7 @@ typedef struct mg_ld_stats {
     u32 x18_writes;        /* ARM64: instructions of its code that write x18, Windows' TEB (arm64/mg_patch_arm64.c), less words its mapping symbols mark as data */
     u32 ctr_reads;         /* ARM64: reads of CTR_EL0 made MG_ARM64_CTR_EL0's (Windows refuses them in user mode) */
     u32 far_sites;         /* 32-bit ARM: of tp_reads and svc_led_out, those with no island in reach, made a jump by address (arm/mg_patch.c) */
+    u32 kuser_words;       /* 32-bit ARM: words its code loads that named the kernel's user helpers, given the core's own (arm/mg_patch.c) */
     u32 packed_pages;      /* x86_64, x86: pages of its code whose bytes were as even as enciphered ones when it was loaded, left for when it unpacks them; 32-bit ARM: those of the code its init function unpacks (arm/mg_patch.c) */
     u32 unpacked_pages;    /* of those, the ones it wrote and made executable again, walked then */
     u32 tp_late;           /* x86_64, x86: of tp_reads, those rewritten as they faulted, never seen by a walk (x86/mg_patch_x86.c) */
@@ -379,12 +419,16 @@ u64 mg_ld_image_bytes(void);
  */
 typedef struct mg_ld_text_info {
     bool shared, demand;
+    bool recorded;              /* made of the record an earlier start left of its patch (mg_ld_set_record_dir) */
     int users, first_scope;
     u64 bytes, filled, own;
+    u64 shown, edited;          /* of the span, what is views of the library's file, and of that the pages the patch writes into */
 } mg_ld_text_info;
 bool mg_ld_text_info_of(const mg_lib *lib, mg_ld_text_info *out);
 /* Over every library's text: the bytes of their spans, of them filled, and what the copies beyond each text's first did not take. */
 void mg_ld_text_totals(u64 *bytes, u64 *filled, u64 *shared);
+/* Of those bytes, what is shown from the libraries' files, each once; and the pages of it the copies made their own for the patch. */
+void mg_ld_text_shown(u64 *shown, u64 *made);
 /* The texts, the largest first, as many as `cap` has room for: "libchrome.so 61 of 217 MB filled, 3 copies; ...". False for none. */
 bool mg_ld_text_describe(char *out, size_t cap);
 /*

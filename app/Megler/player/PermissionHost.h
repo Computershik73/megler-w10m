@@ -64,6 +64,9 @@ namespace megler::app::permissionHost {
 /// gmsLocationGroup is the user's answer for Google Play services' own use of the location (gmsLocation), asked once for
 /// every app.
 int MEGLER_CB thunk(void* user, const char* group, bool ask);
+/// Asks Windows whether this package may have the location, for the app's first question (player/AskedAhead.h). On a thread of
+/// the multithreaded apartment.
+void prepare();
 
 enum class Decider { windows, megler, none };
 

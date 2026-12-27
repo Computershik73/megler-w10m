@@ -20,6 +20,7 @@
 #include <cstdlib>
 #include <cstring>
 #include <string>
+#include <thread>
 #include <vector>
 
 namespace {
@@ -149,6 +150,8 @@ const megler_gfx_host* mg_gfx_windows_host(void (*line)(const char* text, void* 
         for (const char* at = fonts; *at; at++) folder += wchar_t(static_cast<unsigned char>(*at));
         gfx.setFontFolder(folder.c_str());
     }
+    // (Its device made on another thread, as a session has it made while the app starts: the tests' first drawing finds it, or waits for it.)
+    std::thread([&gfx] { gfx.warm(); }).detach();
     host = gfx.callbacks();
     return &host;
 }
@@ -864,6 +867,53 @@ int mg_gfx_windows_check_present(const megler_gfx_host* h, void (*line)(const ch
         h->canvas_free(h->user, pc);
     }
     gfx.setWindow(window);
+    // An animation of mattes, as Lottie draws one: a layer, cleared by a rectangle larger than it is, a shape in it, and a second layer put on by DST_IN, cleared
+    // the same way, whose shape says how much of the first stays. The clearing is Direct2D's own Clear; only the DST_IN takes an effect.
+    {
+        const int aw = 480, ah = 480;
+        std::vector<uint32_t> art(size_t(aw) * ah, 0);
+        void* ac = h->canvas_new(h->user, art.data(), aw, ah, aw * 4);
+        LARGE_INTEGER frequency, t0, t1;
+        QueryPerformanceFrequency(&frequency);
+        if (ac) {
+            const float bounds[] = {40, 40, 440, 440};
+            megler_gfx_paint clear = p, red = p, mask = p;
+            clear.blend = MEGLER_GFX_BLEND_CLEAR;
+            clear.color = 0xFF000000u;
+            red.color = 0xFFC02020u;
+            red.flags = mask.flags = MEGLER_GFX_ANTI_ALIAS;
+            mask.color = 0xFF000000u;
+            auto frame = [&] {
+                h->draw_color(h->user, ac, 0xFF204060u, MEGLER_GFX_BLEND_SRC);
+                for (int k = 0; k < 3; k++) {
+                    h->save_layer(h->user, ac, bounds, 255, MEGLER_GFX_BLEND_SRC_OVER);
+                    h->draw_rect(h->user, ac, 39, 39, 441, 441, &clear, nullptr);
+                    h->draw_oval(h->user, ac, 60, 60, 420, 420, &red, nullptr);
+                    h->save_layer(h->user, ac, bounds, 255, MEGLER_GFX_BLEND_DST_IN);
+                    h->draw_rect(h->user, ac, 39, 39, 441, 441, &clear, nullptr);
+                    h->draw_round_rect(h->user, ac, 100.0f + 60 * float(k), 100, 150.0f + 60 * float(k), 380, 20, 20, &mask, nullptr);
+                    h->restore(h->user, ac);
+                    h->restore(h->user, ac);
+                }
+                return h->present(h->user, ac, 0, 0, aw, ah);
+            };
+            bool all = frame();
+            const megler::app::GfxHost::Counts begun = gfx.counts();
+            QueryPerformanceCounter(&t0);
+            for (int i = 0; i < 100; i++) all = frame() && all;
+            readWindow(shown);
+            QueryPerformanceCounter(&t1);
+            const uint64_t effects = gfx.counts().byEffects - begun.byEffects;
+            check(all && shown.size() == art.size() && shown[240 * aw + 125] == 0xFFC02020u && shown[240 * aw + 245] == 0xFFC02020u && shown[240 * aw + 155] == 0xFF204060u &&
+                      shown[240 * aw + 90] == 0xFF204060u && shown[20 * aw + 20] == 0xFF204060u,
+                  "an animation of mattes is not drawn as it is to be (red in the three strips, the ground beside them)");
+            check(effects == 300, "clearing a layer by a rectangle took an effect");
+            snprintf(text, sizeof(text), "    100 frames of three mattes each: %llu calls put on by effects, %.0f us a frame", static_cast<unsigned long long>(effects),
+                     double(t1.QuadPart - t0.QuadPart) * 1e6 / double(frequency.QuadPart) / 100.0);
+            line(text, nullptr);
+            h->canvas_free(h->user, ac);
+        }
+    }
     // What it costs here: a frame of a 720x1280 window that redraws a strip of 720x64, shown so, against the same frame
     // flushed (read back) as before. The processor is waited for once, at the end of each hundred, by reading the window.
     {
@@ -1196,6 +1246,49 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
                   "a video drawn on another canvas too was taken from under the window's views");
             h->canvas_free(h->user, snapshot);
         }
+        // Turned by quarters, as a view shows a film recorded with the phone upright: under the views all the same, whole and in its
+        // place, and a new picture is composed turned.
+        {
+            const uint32_t colours[2][4] = {{0xFFC00000u, 0xFF00C000u, 0xFF0000C0u, 0xFFC0C000u}, {0xFF800000u, 0xFF008000u, 0xFF000080u, 0xFF808000u}};
+            ID3D11Texture2D* four[2] = {};
+            for (int k = 0; k < 2; k++) {
+                std::vector<uint32_t> px(16 * 16);
+                for (int y = 0; y < 16; y++)
+                    for (int x = 0; x < 16; x++) px[size_t(y) * 16 + x] = colours[k][(y >= 8 ? 2 : 0) + (x >= 8 ? 1 : 0)];
+                D3D11_TEXTURE2D_DESC td = {};
+                green->GetDesc(&td);
+                D3D11_SUBRESOURCE_DATA data = {px.data(), 16 * 4, 0};
+                if (FAILED(device->CreateTexture2D(&td, &data, &four[k]))) four[k] = nullptr;
+            }
+            check(four[0] && four[1], "no pictures of four colours");
+            const float at[4][6] = {{1, 0, 16, 0, 1, 8}, {0, -1, 48, 1, 0, 8}, {-1, 0, 48, 0, -1, 40}, {0, 1, 16, -1, 0, 40}}, straight[6] = {1, 0, 0, 0, 1, 0};
+            // Which quarter of the picture is seen above on the left, above on the right, and below them.
+            const int seen[4][4] = {{0, 1, 2, 3}, {2, 0, 3, 1}, {3, 2, 1, 0}, {1, 3, 0, 2}};
+            auto lies = [&](int q, int k) {
+                bool ok = readWindow(shown) && shown[4 * w + 4] == 0xFFFFFFFFu && shown[24 * w + 56] == 0xFFFFFFFFu;
+                for (int i = 0; ok && i < 4; i++) ok = shown[size_t(16 + 16 * (i >> 1)) * w + size_t(24 + 16 * (i & 1))] == colours[k][seen[q][i]];
+                return ok;
+            };
+            for (int q = 0; four[0] && four[1] && q < 4; q++) {
+                char what[160];
+                h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+                h->set_matrix(h->user, cv, at[q]);
+                h->draw_texture(h->user, cv, id, 0, 0, 32, 32, 255);
+                h->set_matrix(h->user, cv, straight);
+                h->present(h->user, cv, 0, 0, w, hgt);
+                snprintf(what, sizeof(what), "a picture turned by %d quarters was not shown composed (2), or lies otherwise under the views", q);
+                check(gfx.showVideoFrame(id, four[0], 16, 16) == 2 && lies(q, 0), what);
+                snprintf(what, sizeof(what), "the next picture turned by %d quarters was not shown composed (2), or lies otherwise", q);
+                check(gfx.showVideoFrame(id, four[1], 16, 16) == 2 && lies(q, 1), what);
+                // (Drawn again whole, by a drawing of the views alone.)
+                h->draw_rect(h->user, cv, 0, 0, 2, 2, &p, nullptr);
+                snprintf(what, sizeof(what), "the views shown again have a picture turned by %d quarters lie otherwise", q);
+                check(h->present(h->user, cv, 0, 0, 2, 2) && lies(q, 1), what);
+            }
+            for (ID3D11Texture2D* t : four)
+                if (t) t->Release();
+            gfx.showVideoFrame(id, green, 16, 16);
+        }
         // Composed straight into the swap chain's back buffer (Window::back / showBack), both partial and full-screen
         // (covering the entire window so composeWindow skips the background view copy before drawing the video and UI over it).
         {
@@ -1223,6 +1316,47 @@ int mg_gfx_windows_check_video(const megler_gfx_host* h, void (*line)(const char
             check(gfx.showVideoFrame(id, blue, 16, 16) == 2 && directShown == 2 && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u &&
                       shown[8 * w + 40] == 0xFF0000C0u && shown[40 * w + 40] == 0xFFC0C000u,
                   "a new full-screen video frame composed straight into the back buffer did not update under the views");
+            // Something drawn over all of the window first, and the view with the video over all of it after (YouTube's page in
+            // full screen: its picture of the video's colours, then the player): the views open for the video whatever lies
+            // under it. And a colour that replaces all of what was drawn, and is drawn over then, in the same drawing.
+            const uint64_t halves = gfx.wipedInHalves();
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            check(gfx.wipedInHalves() == halves, "the first colour of a window's picture was drawn in two halves, with nothing under it yet to be shown");
+            megler_gfx_paint under = p;
+            under.color = 0xFF808000u;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            under.color = 0x99000000u;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            h->draw_texture(h->user, cv, id, 0, 0, w, hgt, 255);
+            h->draw_rect(h->user, cv, 4, 4, 12, 12, &p, nullptr);
+            directShown = 2;
+            check(gfx.wipedInHalves() == halves + 1, "the opening for a video over all of the window was one Clear, with something drawn under it");
+            // (The two rows in the middle, where the halves of the opening meet, have the video's two colours smoothed into one another.)
+            auto between = [&](uint32_t c) {
+                const int r = int(c >> 16 & 255), g = int(c >> 8 & 255), b = int(c & 255);
+                return abs(r - g) <= 2 && abs(r + b - 0xC0) <= 3;
+            };
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u && shown[8 * w + 40] == 0xFF0000C0u &&
+                      between(shown[(hgt / 2 - 1) * w + 60]) && between(shown[(hgt / 2) * w + 60]) && shown[(hgt - 1) * w + 2] == 0xFFC0C000u,
+                  "a video over all of the window, with something drawn under it first, is not seen");
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            h->draw_color(h->user, cv, 0xFF204060u, MEGLER_GFX_BLEND_SRC);
+            h->draw_rect(h->user, cv, 4, 4, 12, 12, &p, nullptr);
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 8] == 0xFFFF0000u && shown[2 * w + 40] == 0xFF204060u &&
+                      shown[(hgt - 2) * w + 40] == 0xFF204060u && shown[(hgt / 2) * w] == 0xFF204060u && shown[(hgt / 2 - 1) * w] == 0xFF204060u,
+                  "a colour that replaces all of a drawing under way did not");
+            // The same with a drawing by an effect before the opening (a transfer mode that is not one of Direct2D's own): it ends
+            // Direct2D's drawing, and what was drawn has not been handed to the graphics processor for that.
+            h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
+            under.color = 0xFF808000u;
+            under.blend = MEGLER_GFX_BLEND_MULTIPLY;
+            h->draw_rect(h->user, cv, 0, 0, w, hgt, &under, nullptr);
+            const uint64_t afterEffect = gfx.wipedInHalves();
+            h->draw_texture(h->user, cv, id, 0, 0, w, hgt, 255);
+            check(gfx.wipedInHalves() == afterEffect + 1, "the opening for a video over all of the window was one Clear, after a drawing by an effect");
+            check(h->present(h->user, cv, 0, 0, w, hgt) && readWindow(shown) && shown[8 * w + 40] == 0xFF0000C0u && shown[(hgt - 1) * w + 2] == 0xFFC0C000u,
+                  "a video over all of the window, with an effect drawn under it first, is not seen");
+            directShown = 2;
             // Partial video + partial view update straight into the back buffer.
             h->draw_color(h->user, cv, 0xFFFFFFFFu, MEGLER_GFX_BLEND_SRC);
             h->draw_texture(h->user, cv, id, 16, 8, 48, 40, 255);

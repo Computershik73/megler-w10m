@@ -9,7 +9,7 @@
  *
  *   code    the APK and its splits; the native libraries, unpacked (data/lib); the code compiled from it (dalvik-cache, and
  *           the DEX files inflated beside the data)
- *   cache   what Clear Cache takes: data/cache, data/code_cache, jit-cache, Android/data/<package>/cache
+ *   cache   what Clear Cache takes: data/cache, data/code_cache, jit-cache, ld-cache, Android/data/<package>/cache
  *   data    everything else of its private files and of its own part of the shared storage, its Android/obb in it
  */
 #ifndef MEGLER_STORAGE_USE_H

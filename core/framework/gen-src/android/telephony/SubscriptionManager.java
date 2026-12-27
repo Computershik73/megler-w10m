@@ -187,8 +187,15 @@ public class SubscriptionManager {
     public static java.lang.String subscriptionTypeToString(int p0) { return null; }
     public static java.lang.String usageSettingToString(int p0) { return null; }
     public void addOnOpportunisticSubscriptionsChangedListener(java.util.concurrent.Executor p0, android.telephony.SubscriptionManager.OnOpportunisticSubscriptionsChangedListener p1) {}
-    public void addOnSubscriptionsChangedListener(android.telephony.SubscriptionManager.OnSubscriptionsChangedListener p0) {}
-    public void addOnSubscriptionsChangedListener(java.util.concurrent.Executor p0, android.telephony.SubscriptionManager.OnSubscriptionsChangedListener p1) {}
+    // Megler: a listener is told once as it comes, as on Android, where apps wait for that; the subscriptions do not change here.
+    public void addOnSubscriptionsChangedListener(android.telephony.SubscriptionManager.OnSubscriptionsChangedListener l) {
+        if (l == null) return;
+        final android.os.Looper on = l.getCreatorLooper();
+        new android.os.Handler(on != null ? on : android.os.Looper.getMainLooper()).post(l::onSubscriptionsChanged);
+    }
+    public void addOnSubscriptionsChangedListener(java.util.concurrent.Executor e, android.telephony.SubscriptionManager.OnSubscriptionsChangedListener l) {
+        if (e != null && l != null) e.execute(l::onSubscriptionsChanged);
+    }
     public android.net.Uri addSubscriptionInfoRecord(java.lang.String p0, int p1) { return null; }
     public void addSubscriptionInfoRecord(java.lang.String p0, java.lang.String p1, int p2, int p3) {}
     public void addSubscriptionsIntoGroup(java.util.List p0, android.os.ParcelUuid p1) {}
@@ -281,8 +288,8 @@ public class SubscriptionManager {
     }
     public static class OnSubscriptionsChangedListener {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public OnSubscriptionsChangedListener() {}
-        public OnSubscriptionsChangedListener(android.os.Looper p0) {}
+        public OnSubscriptionsChangedListener() { this(android.os.Looper.myLooper()); }
+        public OnSubscriptionsChangedListener(android.os.Looper l) { meglerProps.put("CreatorLooper", l); }
         public android.os.Looper getCreatorLooper() { return (android.os.Looper) meglerProps.get("CreatorLooper"); }
         public void onAddListenerFailed() {}
         public void onSubscriptionsChanged() {}

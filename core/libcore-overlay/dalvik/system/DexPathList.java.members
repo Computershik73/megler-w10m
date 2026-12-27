@@ -1,0 +1,22 @@
+
+    // Megler (core/libcore-overlay): what the list says of itself, which every ClassNotFoundException of its loader has in its message, is kept until the list is another
+    // (an app that puts code of its own before its own changes dexElements by reflection). Android makes it anew each time, and asks then of each part of the app that has
+    // no code -- its language's APK, its density's -- whether it is a folder: some two thousand questions of the file system in TikTok Lite's start, which has fifteen parts
+    // and looks for classes that are not there.
+    private static final class Said {
+        final Element[] elements;
+        final List<File> libraries;
+        final String text;
+        Said(Element[] elements, List<File> libraries, String text) { this.elements = elements; this.libraries = libraries; this.text = text; }
+    }
+    private volatile Said said;
+    // System.logE and logW, which javac does not see here. (Not android.util.Log: this class is in ART's boot image, which is made of the core library alone, and one that names what is not
+    // in it is not verified there; dex2oat stops at that one, which it needs from the first moment.)
+    static void meglerLog(String how, String text, Throwable t) {
+        try {
+            if (t == null) System.class.getMethod(how, String.class).invoke(null, text);
+            else System.class.getMethod(how, String.class, Throwable.class).invoke(null, text, t);
+        } catch (ReflectiveOperationException e) {
+            System.err.println(text);
+        }
+    }

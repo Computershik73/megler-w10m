@@ -207,6 +207,29 @@ patch('runtime/class_linker.cc', [
 # path, here Megler's framework is the system class loader's. It found none: Instagram Lite asks such a class for its method
 # apply(Context, PackageManager), and the NoClassDefFoundError ended it four seconds after its start. The app's own classes
 # such a class does not find, as on Android, and what the boot class path's own files ask for is as it was.
+#
+# And it finds one again that it has found (bootloadedlookup). A DexCache keeps the classes a file's code has named in 1024
+# places, by the number of the type, and one gives way to another whose number ends alike; what has been resolved is then
+# looked up in the table of the class's loader, and has to be there: ART goes on without asking. The boot class loader's
+# has none of the framework's here, and the app ended at the next call of such a class's method.
+BOOT_LOADED_FROM = r'''// MEGLER: bootloadedfrom (tools/android9-art/patch-art.py)
+// Where a class of this DEX file finds the framework's when an app loaded it with the boot class loader; null for the files
+// of the boot class path, which have no need of it.
+static jobject MeglerLoaderForBootLoaded(ClassLinker* linker, const DexFile* dex_file) {
+  Runtime* runtime = Runtime::Current();
+  jobject system = runtime->IsAotCompiler() || !runtime->IsStarted() ? nullptr : runtime->GetSystemClassLoader();
+  const std::vector<const DexFile*>& boot = linker->GetBootClassPath();
+  return system == nullptr || std::find(boot.begin(), boot.end(), dex_file) != boot.end() ? nullptr : system;
+}
+
+'''
+BOOT_LOADED_LOOKUP = '''    if (UNLIKELY(type == nullptr) && class_loader == nullptr) {  // MEGLER: bootloadedlookup
+      jobject system = MeglerLoaderForBootLoaded(this, &dex_file);
+      if (system != nullptr) {
+        type = LookupClass(self, descriptor, hash, ObjPtr<mirror::ClassLoader>::DownCast(self->DecodeJObject(system)));
+      }
+    }
+'''
 BOOT_LOADED = r'''// MEGLER: bootloaded (tools/android9-art/patch-art.py)
 // A class of the framework named by a class that an app loaded with the boot class loader; or null, an exception pending.
 static ObjPtr<mirror::Class> MeglerFrameworkForBootLoaded(ClassLinker* linker,
@@ -214,13 +237,8 @@ static ObjPtr<mirror::Class> MeglerFrameworkForBootLoaded(ClassLinker* linker,
                                                           const char* descriptor,
                                                           Handle<mirror::DexCache> dex_cache)
     REQUIRES_SHARED(Locks::mutator_lock_) {
-  Runtime* runtime = Runtime::Current();
-  jobject system = runtime->IsAotCompiler() || !runtime->IsStarted() ? nullptr : runtime->GetSystemClassLoader();
+  jobject system = MeglerLoaderForBootLoaded(linker, dex_cache->GetDexFile());
   if (system == nullptr) {
-    return nullptr;
-  }
-  const std::vector<const DexFile*>& boot = linker->GetBootClassPath();
-  if (std::find(boot.begin(), boot.end(), dex_cache->GetDexFile()) != boot.end()) {
     return nullptr;
   }
   self->ClearException();
@@ -235,8 +253,13 @@ BOOT_LOADED_FIND = '''  if (UNLIKELY(resolved == nullptr) && class_loader == nul
     resolved = MeglerFrameworkForBootLoaded(this, self, descriptor, dex_cache);
   }
 '''
-RUNNING_ONLY = [BOOT_LOADED, BOOT_LOADED_FIND]  # Nothing dex2oat does: no app is compiled anew for it (compiler_rules).
+# Nothing dex2oat does: no app is compiled anew for it (compiler_rules).
+RUNNING_ONLY = [BOOT_LOADED_FROM, BOOT_LOADED_LOOKUP, BOOT_LOADED, BOOT_LOADED_FIND]
 patch('runtime/class_linker.cc', [
+    ('bootloadedfrom', '''ObjPtr<mirror::Class> ClassLinker::DoLookupResolvedType(dex::TypeIndex type_idx,
+''', BOOT_LOADED_FROM, 'before'),
+    ('bootloadedlookup', '''    type = LookupClass(self, descriptor, hash, class_loader.Ptr());
+''', BOOT_LOADED_LOOKUP, 'after'),
     ('bootloaded', '''ObjPtr<mirror::Class> ClassLinker::DoResolveType(dex::TypeIndex type_idx,
 ''', BOOT_LOADED, 'before'),
     ('bootloadedfind', '''  ObjPtr<mirror::Class> resolved = FindClass(self, descriptor, class_loader);
@@ -520,6 +543,237 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
     ('gctotals', 'static jlong VMDebug_countInstancesOfClass(', GC_TOTALS, 'before'),
 ])
 
+# The boot class path's loader has the framework's classes on Android, for it lies on that path. Here Megler's framework is the
+# system class loader's, and java.lang.BootClassLoader found none of it: Object.class.getClassLoader().loadClass("android...") threw, and
+# so did every loader whose parent it is. Google Play services 26 loads its modules with a loader of its own below API 29, which
+# asks the boot class path's first and its parent, that has only Google's own classes, last: no module of theirs loaded in a Flutter app on
+# a phone of Direct3D level 9_x, where Flutter is told API 28 (NoClassDefFoundError: android.content.Context; Lichess, 2026-12-24).
+#
+# BootClassLoader.loadClass asks here first, with no loader; nobody else does. What the system class loader has is looked for as ART
+# looks for an app's classes itself: the boot class path's own files first, then the framework's, no Java called and so no loader asked again.
+# The app's classes are none of it.
+BOOT_FRAMEWORK = '''  // MEGLER: bootframework
+  if (loader == nullptr && Runtime::Current()->IsStarted()) {
+    jobject system = Runtime::Current()->GetSystemClassLoader();
+    if (system != nullptr) {
+      StackHandleScope<1> hs(soa.Self());
+      c = VMClassLoader::FindClassInPathClassLoader(cl, soa, soa.Self(), descriptor.c_str(), descriptor_hash,
+                                                    hs.NewHandle(soa.Decode<mirror::ClassLoader>(system)));
+      if (c != nullptr) {
+        return soa.AddLocalReference<jclass>(c);
+      }
+    }
+  }
+
+'''
+patch('runtime/native/java_lang_VMClassLoader.cc', [
+    ('bootframework', '''  // The class wasn't loaded, yet, and our fast-path did not apply (e.g., we didn't understand the
+  // classloader chain).
+  return nullptr;
+''', BOOT_FRAMEWORK, 'before'),
+])
+
+# A method that has become hot in a loop goes on in its compiled code from the middle of that loop (on-stack replacement, OSR): the stub below
+# lays out the compiled method's frame and jumps behind its beginning, where a method puts by the registers it uses of its caller's. At its end
+# the method takes them back from its frame all the same. The stub saved the core registers itself, and gave them back after it; not s16 to
+# s31. Of those the method had used, its caller's were 0 from then on: a double or a float that compiled code kept over the call -- a constant
+# of its loop's, a coordinate, a time -- was 0 once such a method had returned. Android 9's own fault, on ARM; later versions save them, as here. Seen in the test app
+# data (a player's speed of 1.5 came as 0); an app's code runs so until it has been compiled ahead of time, and a plug-in's always.
+patch('runtime/arch/arm/quick_entrypoints_arm.S', [
+    ('osrfloats', '''    SPILL_ALL_CALLEE_SAVE_GPRS             @ Spill regs (9)
+    SAVE_SIZE=9*4
+''', '''    SPILL_ALL_CALLEE_SAVE_GPRS             @ Spill regs (9)
+    vpush  {s16-s31}                       @ MEGLER: osrfloats (tools/android9-art/patch-art.py)
+    .cfi_adjust_cfa_offset 64
+    SAVE_SIZE=9*4+16*4
+''', 'replace'),
+    ('osrfloatsself', '''    ldr    r9, [r11, #40]                  @ Move managed thread pointer into r9
+''', '''    ldr    r9, [r11, #(40+16*4)]           @ Move managed thread pointer into r9 (MEGLER: osrfloatsself)
+''', 'replace'),
+    ('osrfloatsshorty', '''    ldr    r4, [sp, #36]                   @ load shorty
+''', '''    ldr    r4, [sp, #(36+16*4)]            @ load shorty (MEGLER: osrfloatsshorty)
+''', 'replace'),
+    ('osrfloatsback', '''.Losr_exit:
+    pop    {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+''', '''.Losr_exit:
+    vpop   {s16-s31}                       @ MEGLER: osrfloatsback
+    .cfi_adjust_cfa_offset -64
+    pop    {r4, r5, r6, r7, r8, r9, r10, r11, pc}
+''', 'replace'),
+])
+
+# The first call of each method of Megler's framework that is its signature alone, said with who called it: what an app asks for that is
+# not there. Megler's own runtime says it (dvm/mg_dvm_interp.c); under ART nothing did, and since the phones run it (0.1.0.953) no log of an app showed it.
+#
+# Megler says which methods those are, by their numbers in the framework's DEX files (tools/framework-stub-bits.py, MeglerStubsSet). As its
+# class is linked such a method is given the interpreter's entry in place of its compiled code; the interpreter sees by the place of a method's
+# code that it may be one, and as it is entered the first time MeglerStubCalled is told, its bit cleared, and its compiled code is its entry from then on.
+# Nothing else is slower for it: a class of the framework's asks a bit a method as it is linked, once.
+STUBS_INCLUDE = '''#include "nth_caller_visitor.h"  // MEGLER: stubsaidinclude
+'''
+STUBS_SAID = r'''// MEGLER: stubsaid (tools/android9-art/patch-art.py)
+struct MeglerStubDex {
+  std::atomic<const DexFile*> dex;  // null until its first class is linked
+  uint32_t checksum;
+  uint32_t methods;
+  uint8_t* bits;
+};
+static MeglerStubDex g_megler_stubs[2];
+static std::atomic<int> g_megler_stub_dexes(0);
+// Where the code of those files' methods lies, for the interpreter (interpreter/interpreter.cc, stubcode): in a compact DEX file's data section, which
+// lies apart in the .vdex, or in the file itself.
+const uint16_t* g_megler_stub_lo[2] = {nullptr, nullptr};
+const uint16_t* g_megler_stub_hi[2] = {nullptr, nullptr};
+
+extern "C" {
+// A signature's first call: the method, and whose code called it.
+__attribute__((visibility("default"))) void (*MeglerStubCalled)(const char* method, const char* caller) = nullptr;
+
+// Before the runtime is made: what tools/framework-stub-bits.py wrote, the caller's to keep and changed here. How many DEX files it is of.
+__attribute__((visibility("default"))) int MeglerStubsSet(uint8_t* data, size_t size) {
+  uint32_t word[2];
+  if (size < 8 || memcmp(data, "MSTB", 4) != 0) {
+    return 0;
+  }
+  memcpy(word, data + 4, 4);
+  const uint32_t files = std::min<uint32_t>(word[0], arraysize(g_megler_stubs));
+  size_t at = 8;
+  for (uint32_t i = 0; i < files; ++i) {
+    if (size - at < 8) {
+      return 0;
+    }
+    memcpy(word, data + at, 8);
+    at += 8;
+    const size_t bytes = (static_cast<size_t>(word[1]) + 31) / 32 * 4;
+    if (size - at < bytes) {
+      return 0;
+    }
+    g_megler_stubs[i].dex.store(nullptr, std::memory_order_relaxed);
+    g_megler_stubs[i].checksum = word[0];
+    g_megler_stubs[i].methods = word[1];
+    g_megler_stubs[i].bits = data + at;
+    at += bytes;
+  }
+  g_megler_stub_dexes.store(static_cast<int>(files), std::memory_order_release);
+  return static_cast<int>(files);
+}
+}
+
+static MeglerStubDex* MeglerStubsOf(const DexFile* dex) {
+  const int n = g_megler_stub_dexes.load(std::memory_order_acquire);
+  for (int i = 0; i < n; ++i) {
+    MeglerStubDex& s = g_megler_stubs[i];
+    const DexFile* known = s.dex.load(std::memory_order_acquire);
+    if (known == dex) {
+      return &s;
+    }
+    // (By the checksum of the file it was made from: dex2oat writes a compact DEX file one of its own.)
+    if (known == nullptr && dex->GetLocationChecksum() == s.checksum && dex->NumMethodIds() == s.methods) {
+      g_megler_stub_hi[i] = reinterpret_cast<const uint16_t*>(dex->DataBegin() + dex->DataSize());
+      g_megler_stub_lo[i] = reinterpret_cast<const uint16_t*>(dex->DataBegin());
+      s.dex.store(dex, std::memory_order_release);
+      return &s;
+    }
+  }
+  return nullptr;
+}
+
+// Whether the method is a signature nobody has called yet.
+static bool MeglerStubUnsaid(ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (g_megler_stub_dexes.load(std::memory_order_relaxed) == 0) {
+    return false;
+  }
+  const MeglerStubDex* s = MeglerStubsOf(method->GetDexFile());
+  const uint32_t at = method->GetDexMethodIndex();
+  return s != nullptr && at < s->methods && ((__atomic_load_n(&s->bits[at >> 3], __ATOMIC_RELAXED) >> (at & 7)) & 1) != 0;
+}
+
+// The interpreter enters a method of the framework's: a signature's first call is said, and its compiled code is its entry from now on (of a static
+// one whose class is not initialized yet as that ends: ClassLinker::FixupStaticTrampolines asks MeglerStubUnsaid again).
+void MeglerStubEntered(Thread* self, ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_) {
+  MeglerStubDex* s = MeglerStubsOf(method->GetDexFile());
+  const uint32_t at = method->GetDexMethodIndex();
+  if (s == nullptr || at >= s->methods) {
+    return;
+  }
+  uint8_t* const byte = &s->bits[at >> 3];
+  const uint8_t bit = static_cast<uint8_t>(1u << (at & 7));
+  if ((__atomic_load_n(byte, __ATOMIC_RELAXED) & bit) == 0 ||
+      (__atomic_fetch_and(byte, static_cast<uint8_t>(~bit), __ATOMIC_RELAXED) & bit) == 0) {
+    return;
+  }
+  if (MeglerStubCalled != nullptr) {
+    NthCallerVisitor visitor(self, 1);
+    visitor.WalkStack();
+    const std::string what = method->PrettyMethod();
+    const std::string from = visitor.caller != nullptr ? visitor.caller->PrettyMethod(false) : "native code";
+    MeglerStubCalled(what.c_str(), from.c_str());
+  }
+  ClassLinker* const linker = Runtime::Current()->GetClassLinker();
+  if (linker->IsQuickToInterpreterBridge(method->GetEntryPointFromQuickCompiledCode()) &&
+      (!method->IsStatic() || method->GetDeclaringClass()->IsInitialized())) {
+    const void* code = method->GetOatMethodQuickCode(linker->GetImagePointerSize());
+    if (code != nullptr) {
+      Runtime::Current()->GetInstrumentation()->UpdateMethodsCode(method, code);
+    }
+  }
+}
+
+'''
+STUBS_ENTRY = '''  if (UNLIKELY(MeglerStubUnsaid(method))) {  // MEGLER: stubentry
+    return true;
+  }
+
+'''
+RUNNING_ONLY += [STUBS_INCLUDE, STUBS_SAID, STUBS_ENTRY]
+patch('runtime/class_linker.cc', [
+    ('stubsaidinclude', '#include "nativehelper/scoped_local_ref.h"\n', STUBS_INCLUDE, 'after'),
+    ('stubsaid', 'bool ClassLinker::ShouldUseInterpreterEntrypoint(ArtMethod* method, const void* quick_code) {\n', STUBS_SAID, 'before'),
+    ('stubentry', '''    // Doing this check avoids doing compiled/interpreter transitions.
+    return true;
+  }
+
+''', STUBS_ENTRY, 'after'),
+])
+patch('runtime/interpreter/interpreter.cc', [
+    ('stubcode', '''namespace art {
+namespace interpreter {
+''', '''namespace art {
+// MEGLER: stubcode -- whether a method's code lies in Megler's framework, some of whose methods are to be said (class_linker.cc, stubsaid).
+extern const uint16_t* g_megler_stub_lo[2];
+extern const uint16_t* g_megler_stub_hi[2];
+void MeglerStubEntered(Thread* self, ArtMethod* method) REQUIRES_SHARED(Locks::mutator_lock_);
+static ALWAYS_INLINE bool MeglerStubCode(const uint16_t* insns) {
+  return (insns >= g_megler_stub_lo[0] && insns < g_megler_stub_hi[0]) ||
+         (insns >= g_megler_stub_lo[1] && insns < g_megler_stub_hi[1]);
+}
+
+namespace interpreter {
+''', 'replace'),
+    ('stubinterp', '''  if (LIKELY(shadow_frame.GetDexPC() == 0)) {  // Entering the method, but not via deoptimization.
+''', '''    if (UNLIKELY(MeglerStubCode(accessor.Insns()))) {  // MEGLER: stubinterp
+      MeglerStubEntered(self, shadow_frame.GetMethod());
+    }
+''', 'after'),
+])
+
+# The boot class path's entries that may hold resources: jars. Megler's libcore overlay is a DEX file by itself, and
+# java.lang.VMClassLoader, which opens each entry as a jar for getResource, said so with an error and its stack at the top of
+# every app's log.
+patch('runtime/native/java_lang_VMClassLoader.cc', [
+    ('bootjars', '''  const std::vector<const DexFile*>& path =
+      Runtime::Current()->GetClassLinker()->GetBootClassPath();
+''', '''  // MEGLER: bootjars
+  std::vector<const DexFile*> path;
+  for (const DexFile* entry : Runtime::Current()->GetClassLinker()->GetBootClassPath()) {
+    const std::string whole(DexFileLoader::GetBaseLocation(entry->GetLocation()));
+    if (whole.size() < 4 || whole.compare(whole.size() - 4, 4, ".dex") != 0) {
+      path.push_back(entry);
+    }
+  }
+''', 'replace'),
+])
+
 # The heap's growth limit lowered further than the one the heap was made with, for an app whose allocations find no addresses
 # (artvm/mg_artvm.c, "the heap's tail"): MeglerHeapLimit says the limit to VMRuntime.clampGrowthLimit's next call and reads,
 # after it, the limit that came to be, whole megabytes, or 0 where nothing was lowered. The allocator is held to it first --
@@ -616,9 +870,14 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
 # getpid, exit and a fault there say that process. ART calls Megler's MeglerNativeScopeEnter with the loader's object (its
 # address: the collector here never moves objects) as a native method starts, and MeglerNativeScopeLeave as it ends
 # (every end pops the local references: PopLocalReferences). @CriticalNative methods have neither, as they have no JNIEnv.
+# MeglerNativeCallBegins is that hook since 2026-12-25, by a name of its own as it answers: not 0 where the process whose
+# code it is has ended, its libraries gone or going. The method's native code is forgotten then (UnregisterNative), and as the JNI stub
+# reads it only after this, the call asks for it anew: JavaVMExt::FindCodeForNativeMethod asks Megler in turn (MeglerCallRefused) and
+# throws what Megler's own runtime throws there (dvm/mg_dvm_interp.c), which megler.Processes knows -- where the call ran in what the library's
+# addresses held by then.
 JNI_SCOPE_DEFS = r'''// MEGLER: jniscopedefs
 extern "C" {
-__attribute__((visibility("default"))) void (*MeglerNativeScopeEnter)(void* loader) = nullptr;
+__attribute__((visibility("default"))) int (*MeglerNativeCallBegins)(void* loader) = nullptr;
 __attribute__((visibility("default"))) void (*MeglerNativeScopeLeave)() = nullptr;
 // A loader's object by its reference, for Megler to know it at MeglerNativeScopeEnter.
 __attribute__((visibility("default"))) void* MeglerObjectAddress(JNIEnv* env, jobject o) {
@@ -629,12 +888,12 @@ __attribute__((visibility("default"))) void* MeglerObjectAddress(JNIEnv* env, jo
 
 '''
 JNI_SCOPE = r'''// MEGLER: jniscope
-extern "C" void (*MeglerNativeScopeEnter)(void* loader);
+extern "C" int (*MeglerNativeCallBegins)(void* loader);
 extern "C" void (*MeglerNativeScopeLeave)();
 static inline void MeglerScopeEnter(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_) {
-  if (MeglerNativeScopeEnter == nullptr) return;
+  if (MeglerNativeCallBegins == nullptr) return;
   ArtMethod* native_method = *self->GetManagedStack()->GetTopQuickFrame();
-  MeglerNativeScopeEnter(native_method->GetDeclaringClass()->GetClassLoader());
+  if (MeglerNativeCallBegins(native_method->GetDeclaringClass()->GetClassLoader()) != 0) native_method->UnregisterNative();
 }
 static inline void MeglerScopeLeave() {
   if (MeglerNativeScopeLeave != nullptr) MeglerNativeScopeLeave();
@@ -727,8 +986,8 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
 #     count raised, its stack walked here, then let go of (ThreadList::Resume), as RequestSynchronousCheckpoint does; one that
 #     came back to Java just before is waited for 100 ms at most as above.
 # Each sample's method names are copied as it is taken (no method is read later, when its class may be gone), into fixed
-# tables of the ten seconds: no allocation a sample. While the thread waits for its looper's next message (Object.wait from
-# MessageQueue.next) it is sampled four times less often, each sample counting four. MeglerHotReport makes the ten seconds'
+# tables of the ten seconds: no allocation a sample. While the thread waits for its looper's next message (nativePollOnce, or
+# Object.wait from MessageQueue.next) it is sampled 4 to 25 times less often, each sample counting as many. MeglerHotReport makes the ten seconds'
 # lines and begins the next ten: called by Megler's own sampler thread, not ART's, it reads the tables alone.
 HOT = r'''// MEGLER: hotsampler (tools/android9-art/patch-art.py)
 namespace {
@@ -1090,8 +1349,11 @@ int HotOne(Thread* self, Hot* h, HotSample* here, HotSample** got) NO_THREAD_SAF
   return 0;
 }
 
-// Its looper's wait for the next message: Object.wait from MessageQueue.next.
+// Its looper's wait for the next message: the queue's nativePollOnce, or Object.wait from MessageQueue.next.
 bool HotIdle(const HotSample& s) {
+  if (s.state == kHotNative && s.n > 0 && strcmp(s.names[0], "android.os.MessageQueue.nativePollOnce") == 0) {
+    return true;
+  }
   if (s.state != kHotWaiting || s.n < 2) {
     return false;
   }
@@ -1111,7 +1373,9 @@ void HotLoop() {
   Thread* self = Thread::Current();
   Hot* h = g_hot;
   HotSample* here = new HotSample();
+  HotSample* rest = new HotSample();  // the last sample that found the thread waiting for a message
   uint32_t weight = 1;
+  uint32_t idle_ms = 0;  // how long it has been found so, sample after sample
   for (;;) {
     const uint32_t ms = h->interval_ms.load(std::memory_order_relaxed);
     if (ms == 0) {
@@ -1148,11 +1412,26 @@ void HotLoop() {
     if (got->owner != 0) {
       HotOwnerName(self, h, got->owner);
     }
+    const bool idle = HotIdle(*got);
+    if (idle) {
+      got->state = kHotWaiting;  // (In native code or not: it waits for a message.)
+    }
     {
       std::lock_guard<std::mutex> g(h->mu);
+      if (!idle && weight > 1) {
+        // (It left its wait some time since the sample before: the time between them is the wait's, this moment's its own.)
+        HotCount(h, *rest, weight - 1);
+        weight = 1;
+      }
       HotCount(h, *got, weight);
     }
-    weight = HotIdle(*got) ? 4 : 1;
+    if (idle) {
+      *rest = *got;
+    }
+    // (Four times less often while it waits; ten times once it has for a second and 25 times once for five: this thread's own
+    // wakes, 28 a second, were the most of a still app's once the main thread slept.)
+    idle_ms = idle ? idle_ms + weight * ms : 0;
+    weight = !idle ? 1 : idle_ms < 1000 ? 4 : idle_ms < 5000 ? 10 : 25;
   }
   runtime->DetachCurrentThread();
 }
@@ -1493,6 +1772,10 @@ patch('runtime/native/dalvik_system_VMDebug.cc', [
 # WebView's com.android.webview.chromium.DrawFunctor, in the WebView provider's loader): when no library has it, ART asks
 # Megler (MeglerFindNative, set by core/src/artvm/mg_artvm.c), which answers from its tables of host natives.
 FINDNATIVE = r'''// MEGLER: findnativehook
+// The pid of the process whose native method the calling thread is about to call, where that has ended; 0 for any other call.
+extern "C" {
+__attribute__((visibility("default"))) int (*MeglerCallRefused)() = nullptr;
+}
 extern "C" {
 __attribute__((visibility("default"))) void* (*MeglerFindNative)(const char* cls, const char* name, const char* sig,
                                                                    int is_static) = nullptr;
@@ -1502,18 +1785,40 @@ __attribute__((visibility("default"))) void* (*MeglerFindNative)(const char* cls
 
 patch('runtime/java_vm_ext.cc', [
     ('findnativehook', 'void* JavaVMExt::FindCodeForNativeMethod(ArtMethod* m) {', FINDNATIVE, 'before'),
-    ('findnativecall', '''    native_method = FindCodeForNativeMethodInAgents(m);
-  }''', '''    native_method = FindCodeForNativeMethodInAgents(m);
+    # (Of a class of the framework's, on the system class loader, before the libraries are looked in: they are Megler's, bound
+    # as each is first called, core/src/artvm/mg_artvm.c, bound_when_called.)
+    ('findnativefirst', '''  void* native_method = libraries_->FindNativeMethod(self, m, detail);
+''', '''  const int ended = MeglerCallRefused != nullptr ? MeglerCallRefused() : 0;
+  if (UNLIKELY(ended != 0)) {
+    self->ThrowNewExceptionF("Ljava/lang/IllegalStateException;", "%s: the process of its code (pid %d) has ended",
+                             m->PrettyMethod(false).c_str(), ended);
+    return nullptr;
   }
-  if (native_method == nullptr && MeglerFindNative != nullptr) {  // MEGLER: findnativecall
+  void* native_method = nullptr;  // MEGLER: findnativefirst
+  auto megler_find = [&]() REQUIRES_SHARED(Locks::mutator_lock_) -> void* {
     std::string storage;
     const char* descriptor = c->GetDescriptor(&storage);
     std::string cls(descriptor[0] == 'L' ? descriptor + 1 : descriptor);
     if (!cls.empty() && cls.back() == ';') {
       cls.pop_back();
     }
-    native_method = MeglerFindNative(cls.c_str(), m->GetName(), m->GetSignature().ToString().c_str(),
-                                     m->IsStatic() ? 1 : 0);
+    return MeglerFindNative(cls.c_str(), m->GetName(), m->GetSignature().ToString().c_str(), m->IsStatic() ? 1 : 0);
+  };
+  jobject framework = Runtime::Current()->GetSystemClassLoader();
+  if (MeglerFindNative != nullptr && framework != nullptr && c->GetClassLoader() != nullptr &&
+      self->DecodeJObject(framework) == ObjPtr<mirror::Object>(c->GetClassLoader())) {
+    native_method = megler_find();
+    if (native_method != nullptr) {
+      return native_method;
+    }
+  }
+  native_method = libraries_->FindNativeMethod(self, m, detail);
+''', 'replace'),
+    ('findnativecall', '''    native_method = FindCodeForNativeMethodInAgents(m);
+  }''', '''    native_method = FindCodeForNativeMethodInAgents(m);
+  }
+  if (native_method == nullptr && MeglerFindNative != nullptr) {  // MEGLER: findnativecall
+    native_method = megler_find();
   }''', 'replace'),
 ])
 
@@ -1577,6 +1882,64 @@ patch('runtime/oat_file_assistant.cc', [
 patch('runtime/jit/jit.cc', [
     ('jitlibrary', '''      kIsDebugBuild ? "libartd-compiler.so" : "libart-compiler.so", RTLD_NOW);''',
      '''      "libdex2oat.so", RTLD_NOW);  // MEGLER: jitlibrary''', 'replace'),
+    # And it is loaded as the first method is to be compiled, on the JIT's own thread, not by the app's main thread as the
+    # runtime is made: its 3.5 MB of code are mapped, relocated and looked through, some 0.1 s of every app's start on an HP
+    # Elite x3, whether or not anything is left to the JIT once the app is compiled ahead of time. Where it cannot be loaded,
+    # said once, nothing is compiled, as before.
+    ('lazycompiler', '''  if (jit_compiler_handle_ == nullptr && !LoadCompiler(error_msg)) {
+    return nullptr;
+  }
+''', '''  // MEGLER: lazycompiler (the compiler is loaded by MeglerCompilerReady)
+''', 'replace'),
+    ('lazycompilerready', '''bool Jit::CompileMethod(ArtMethod* method, Thread* self, bool osr) {
+  DCHECK(Runtime::Current()->UseJitCompilation());
+''', '''bool Jit::MeglerCompilerReady() {  // MEGLER: lazycompilerready
+  static std::mutex lock;
+  static bool refused = false;
+  if (LIKELY(__atomic_load_n(&jit_compiler_handle_, __ATOMIC_ACQUIRE) != nullptr)) {
+    return true;
+  }
+  std::lock_guard<std::mutex> g(lock);
+  if (jit_compiler_handle_ == nullptr && !refused) {
+    std::string error_msg;
+    if (!LoadCompiler(&error_msg)) {
+      refused = true;
+      LOG(WARNING) << "JIT: nothing is compiled: " << error_msg;
+    }
+  }
+  return jit_compiler_handle_ != nullptr;
+}
+
+bool Jit::CompileMethod(ArtMethod* method, Thread* self, bool osr) {
+  DCHECK(Runtime::Current()->UseJitCompilation());
+  if (!MeglerCompilerReady()) {
+    return false;
+  }
+''', 'replace'),
+    # (Before the task has the mutator lock: a collection does not wait for the library.)
+    ('lazycompilertask', '''  void Run(Thread* self) OVERRIDE {
+    ScopedObjectAccess soa(self);
+    if (kind_ == kCompile) {
+''', '''  void Run(Thread* self) OVERRIDE {
+    if (kind_ != kAllocateProfile) {
+      Jit::MeglerCompilerReady();  // MEGLER: lazycompilertask
+    }
+    ScopedObjectAccess soa(self);
+    if (kind_ == kCompile) {
+''', 'replace'),
+    ('lazycompilerinclude', '''#include <dlfcn.h>
+''', '''#include <dlfcn.h>
+#include <mutex>  // MEGLER: lazycompilerinclude
+''', 'replace'),
+])
+patch('runtime/jit/jit.h', [
+    ('lazycompilerdecl', '''  static bool LoadCompilerLibrary(std::string* error_msg);
+''', '''  static bool LoadCompilerLibrary(std::string* error_msg);
+
+  // MEGLER: lazycompilerdecl
+  // Whether there is a compiler: its library is loaded by the first who asks, the JIT's thread as a method is to be compiled.
+  static bool MeglerCompilerReady();
+''', 'replace'),
 ])
 # What ART compiles for ARM -- the boot image, the framework's odex, the apps' code and the JIT's -- checks null and the
 # stack's end ART's own implicit way, as on Android: the object's first access, and a load 16 KB below sp at a frame's entry
@@ -2410,8 +2773,13 @@ bool OatWriter::WriteDexFile(OutputStream* out,
     std::vector<std::string> megler_errors(oat_dex_files_.size());
     megler::ParallelFor(oat_dex_files_.size(), megler_threads_, [&](size_t i) {
       const OatDexFile& oat_dex_file = oat_dex_files_[i];
-      maps[i].reset(oat_dex_file.source_.GetZipEntry()->MapDirectlyOrExtract(
-          oat_dex_file.dex_file_location_data_, "zipped dex", &megler_errors[i]));
+      // (A DEX file that is in no APK too: Android 9's own framework for the platform's own apps, tools/android9-art-image.sh. Android leaves none of those out of the vdex.)
+      maps[i].reset(oat_dex_file.source_.IsRawFile()
+          ? MemMap::MapFile(oat_dex_file.source_.GetRawFile()->GetLength(), PROT_READ | PROT_WRITE, MAP_PRIVATE,
+                            oat_dex_file.source_.GetRawFile()->Fd(), /* start */ 0, /* low_4gb */ false,
+                            oat_dex_file.GetLocation(), &megler_errors[i])
+          : oat_dex_file.source_.GetZipEntry()->MapDirectlyOrExtract(
+                oat_dex_file.dex_file_location_data_, "zipped dex", &megler_errors[i]));
       if (maps[i] != nullptr) {
         const ArtDexFileLoader dex_file_loader;
         megler_opened[i] = dex_file_loader.Open(maps[i]->Begin(),
@@ -4272,6 +4640,19 @@ patch('runtime/class_loader_context.cc', [
   }
   return class_loader;
 }
+''', 'replace'),
+    # (An OAT file compiled with DEX files in sight that it is not to be held to, as one of the special shared library is held to none: Megler's framework, whose files lie
+    # beside each other on the class path, tools/android9-art-image.sh.)
+    ('storedspecial', '''  if (special_shared_library_) {
+    return OatFile::kSpecialSharedLibrary;
+  }
+
+  if (stored_context != nullptr) {
+''', '''  if (special_shared_library_ || (stored_context != nullptr && stored_context->special_shared_library_)) {  // MEGLER: storedspecial
+    return OatFile::kSpecialSharedLibrary;
+  }
+
+  if (stored_context != nullptr) {
 ''', 'replace'),
     ('contextchecked', '''                                Runtime::Current()->IsVerificationEnabled(),
                                 /*verify_checksum*/ true,
@@ -6268,12 +6649,18 @@ patch('runtime/dex/art_dex_file_loader.cc', [
 
 #include "base/file_magic.h"
 ''', '''#include <algorithm>  // MEGLER: extractedincludes
+#include <atomic>
+#include <memory>
 #include <mutex>
 #include <vector>
 
 #include "megler/parallel.h"
 
 ''', 'before'),
+    ('openedincludes', '''#include "dex/standard_dex_file.h"
+#include "zip_archive.h"
+''', '''#include "runtime.h"  // MEGLER: openedincludes
+''', 'after'),
     ('extractedlist', '''static constexpr OatDexFile* kNoOatDexFile = nullptr;
 ''', '''
 // MEGLER: extractedlist -- a DEX file taken out of an APK, by where it was opened from and what the APK says of it. In
@@ -6369,11 +6756,82 @@ static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& l
   });
 }
 ''', 'after'),
+    # A running app's DEX files, taken out of an APK or viewed in it, are the same memory for whoever opens the same one while
+    # it is open. The app's processes are scopes of one process here, and each had the whole APK's of its own: of an app not
+    # compiled yet Bilibili's thirty, 222 MB, four times over -- 889 of the 2048 MB a 32-bit process has addresses for, and
+    # none left as its download process began (issue #150). Nor is a file verified again that has been.
+    ('openedlist', '''bool ArtDexFileLoader::GetMultiDexChecksums(const char* filename,
+''', '''// MEGLER: openedlist -- the DEX files a running app has open, by where they were opened from and what the APK says of them.
+struct MeglerOpened {
+  std::string location;
+  uint32_t crc;
+  size_t size;
+  std::weak_ptr<MemMap> map;
+};
+
+class MeglerOpenedContainer : public DexFileContainer {
+ public:
+  explicit MeglerOpenedContainer(std::shared_ptr<MemMap> map) : map_(std::move(map)) { }
+  int GetPermissions() OVERRIDE { return map_->GetProtect(); }
+  bool IsReadOnly() OVERRIDE { return GetPermissions() == PROT_READ; }
+  bool EnableWrite() OVERRIDE { return false; }  // Others may read it.
+  bool DisableWrite() OVERRIDE { return IsReadOnly() || map_->Protect(PROT_READ); }
+
+ private:
+  const std::shared_ptr<MemMap> map_;
+};
+
+static std::mutex g_megler_opened_lock;
+static std::vector<MeglerOpened>* g_megler_opened = nullptr;
+static std::atomic<size_t> g_megler_again_files { 0u };  // Opened again, since it was last said.
+static std::atomic<size_t> g_megler_again_bytes { 0u };
+
+// The file's memory where it is open already in this app; null otherwise, and wherever no app runs.
+static std::shared_ptr<MemMap> MeglerOpenedBefore(const std::string& location, ZipEntry* entry) {
+  std::lock_guard<std::mutex> lock(g_megler_opened_lock);
+  if (g_megler_opened != nullptr) {
+    for (const MeglerOpened& one : *g_megler_opened) {
+      if (one.crc == entry->GetCrc32() && one.size == entry->GetUncompressedLength() && one.location == location) {
+        std::shared_ptr<MemMap> map = one.map.lock();
+        if (map != nullptr) {
+          g_megler_again_files++;
+          g_megler_again_bytes += one.size;
+          return map;
+        }
+      }
+    }
+  }
+  return nullptr;
+}
+
+// A file opened now, verified and read-only: whoever opens it next has this memory, for as long as somebody has it.
+static void MeglerNowOpened(const std::string& location, ZipEntry* entry, const std::shared_ptr<MemMap>& map) {
+  Runtime* runtime = Runtime::Current();
+  if (runtime == nullptr || runtime->IsAotCompiler()) {
+    return;
+  }
+  std::lock_guard<std::mutex> lock(g_megler_opened_lock);
+  if (g_megler_opened == nullptr) {
+    g_megler_opened = new std::vector<MeglerOpened>;
+  }
+  g_megler_opened->erase(std::remove_if(g_megler_opened->begin(),
+                                        g_megler_opened->end(),
+                                        [](const MeglerOpened& one) { return one.map.expired(); }),
+                         g_megler_opened->end());
+  g_megler_opened->push_back(MeglerOpened { location, entry->GetCrc32(), entry->GetUncompressedLength(), map });
+}
+
+''', 'before'),
     ('extractedhere', '''  std::unique_ptr<MemMap> map;
   if (zip_entry->IsUncompressed()) {
     if (!zip_entry->IsAlignedTo(alignof(DexFile::Header))) {
 ''', '''  const std::shared_ptr<MeglerExtracted> megler_extracted = MeglerExtract(location, zip_entry.get());  // MEGLER: extractedhere
-''', 'before'),
+  std::shared_ptr<MemMap> megler_opened = MeglerOpenedBefore(location, zip_entry.get());
+  const bool megler_again = megler_opened != nullptr;
+  std::unique_ptr<MemMap> map;
+  if (!megler_again && zip_entry->IsUncompressed()) {
+    if (!zip_entry->IsAlignedTo(alignof(DexFile::Header))) {
+''', 'replace'),
     ('extractedelse', '''  if (map == nullptr) {
     // Default path for compressed ZIP entries,
     // and fallback for stored ZIP entries.
@@ -6382,13 +6840,13 @@ static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& l
 
   if (map == nullptr) {
     *error_msg = StringPrintf("Failed to extract '%s' from '%s': %s", entry_name, location.c_str(),
-''', '''  if (map == nullptr && megler_extracted == nullptr) {  // MEGLER: extractedelse
+''', '''  if (map == nullptr && megler_extracted == nullptr && !megler_again) {  // MEGLER: extractedelse
     // Default path for compressed ZIP entries,
     // and fallback for stored ZIP entries.
     map.reset(zip_entry->ExtractToMemMap(location.c_str(), entry_name, error_msg));
   }
 
-  if (map == nullptr && megler_extracted == nullptr) {
+  if (map == nullptr && megler_extracted == nullptr && !megler_again) {
     *error_msg = StringPrintf("Failed to extract '%s' from '%s': %s", entry_name, location.c_str(),
 ''', 'replace'),
     ('extractedopened', '''  std::unique_ptr<DexFile> dex_file = OpenCommon(map->Begin(),
@@ -6405,12 +6863,15 @@ static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& l
                                                  &verify_result);
 ''', '''  // MEGLER: extractedopened
   std::unique_ptr<DexFileContainer> megler_container;
-  const uint8_t* const megler_begin = megler_extracted != nullptr ? megler_extracted->begin : map->Begin();
-  const size_t megler_size = megler_extracted != nullptr ? megler_extracted->size : map->Size();
+  if (map != nullptr) {
+    megler_opened = std::move(map);
+  }
+  const uint8_t* const megler_begin = megler_extracted != nullptr ? megler_extracted->begin : megler_opened->Begin();
+  const size_t megler_size = megler_extracted != nullptr ? megler_extracted->size : megler_opened->Size();
   if (megler_extracted != nullptr) {
     megler_container.reset(new MeglerExtractedContainer(megler_extracted));
   } else {
-    megler_container.reset(new MemMapContainer(std::move(map)));
+    megler_container.reset(new MeglerOpenedContainer(megler_opened));
   }
   std::unique_ptr<DexFile> dex_file = OpenCommon(megler_begin,
                                                  megler_size,
@@ -6419,12 +6880,35 @@ static void MeglerExtractAll(const ZipArchive& zip_archive, const std::string& l
                                                  location,
                                                  zip_entry->GetCrc32(),
                                                  kNoOatDexFile,
-                                                 verify,
-                                                 verify_checksum,
+                                                 verify && !megler_again,
+                                                 verify_checksum && !megler_again,
                                                  error_msg,
                                                  std::move(megler_container),
                                                  &verify_result);
 ''', 'replace'),
+    ('openedsaid', '''      if (i == std::numeric_limits<size_t>::max()) {
+        LOG(ERROR) << "Overflow in number of dex files!";
+        break;
+      }
+    }
+
+''', '''    const size_t megler_files = g_megler_again_files.exchange(0u);  // MEGLER: openedsaid
+    const size_t megler_bytes = g_megler_again_bytes.exchange(0u);
+    if (megler_files != 0u) {
+      LOG(INFO) << megler_files << " of the DEX files of " << location << " were open already in this app: the same memory, "
+                << megler_bytes / 1024u << " KB";
+    }
+
+''', 'after'),
+    ('openednow', '''  *error_code = ZipOpenErrorCode::kNoError;
+  return dex_file;
+}
+
+// Technically we do not have a limitation with respect to the number of dex files that can be in a
+''', '''  if (megler_opened != nullptr && !megler_again) {  // MEGLER: openednow
+    MeglerNowOpened(location, zip_entry.get(), megler_opened);
+  }
+''', 'before'),
     ('extractedahead', '''  DCHECK(dex_files != nullptr) << "DexFile::OpenFromZip: out-param is nullptr";
 ''', '''  MeglerExtractAll(zip_archive, location);  // MEGLER: extractedahead
 ''', 'after'),

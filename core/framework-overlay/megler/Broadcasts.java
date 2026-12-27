@@ -131,6 +131,8 @@ public final class Broadcasts {
         final ArrayList<Object[]> targets = new ArrayList<>();
         synchronized (sReceivers) { for (Object[] e : sReceivers) if (e[1] != null && ((IntentFilter) e[1]).hasAction(Intent.ACTION_BATTERY_CHANGED)) targets.add(e); }
         for (Object[] target : targets) ((Handler) target[3]).post(() -> { BroadcastReceiver r = (BroadcastReceiver) target[0]; if (registered(r)) r.onReceive((Context) target[2], b); });
+        // (and the jobs that wait for a charger, or run on one)
+        android.app.job.JobScheduler.Impl.conditionsChanged();
     }
     /** The battery as Android broadcasts it, from what the core says it is now. */
     public static Intent battery() {

@@ -1,0 +1,46 @@
+
+    // Megler: Java 9's results, replaceAll and replaceFirst with a function, and appendReplacement and appendTail to a StringBuilder,
+    // which Android has from Android 14 (API 34).
+
+    public Matcher appendReplacement(StringBuilder sb, String replacement) {
+        StringBuffer b = new StringBuffer();
+        appendReplacement(b, replacement);
+        sb.append(b);
+        return this;
+    }
+
+    public StringBuilder appendTail(StringBuilder sb) {
+        StringBuffer b = new StringBuffer();
+        appendTail(b);
+        sb.append(b);
+        return sb;
+    }
+
+    public String replaceAll(java.util.function.Function<MatchResult, String> replacer) {
+        java.util.Objects.requireNonNull(replacer);
+        reset();
+        StringBuffer b = new StringBuffer();
+        while (find()) {
+            appendReplacement(b, replacer.apply(this));
+        }
+        return appendTail(b).toString();
+    }
+
+    public String replaceFirst(java.util.function.Function<MatchResult, String> replacer) {
+        java.util.Objects.requireNonNull(replacer);
+        reset();
+        StringBuffer b = new StringBuffer();
+        if (find()) {
+            appendReplacement(b, replacer.apply(this));
+        }
+        return appendTail(b).toString();
+    }
+
+    public java.util.stream.Stream<MatchResult> results() {
+        java.util.ArrayList<MatchResult> all = new java.util.ArrayList<>();
+        reset();
+        while (find()) {
+            all.add(toMatchResult());
+        }
+        return all.stream();
+    }

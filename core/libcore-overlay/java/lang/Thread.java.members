@@ -66,3 +66,8 @@
             meglerDefaults = places;
         }
     }
+
+    // Megler: Java 9's onSpinWait, a hint, which Android has from Android 13 (API 33).
+
+    public static void onSpinWait() {
+    }

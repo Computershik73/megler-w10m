@@ -2,8 +2,8 @@
 // It differs in postVsyncCallback and removeVsyncCallback, which were signatures alone, the frame data they give,
 // getLooper and the frame times (getLastFrameTimeNanos and the like), which were nulls and zeros, the last frame's
 // time in a field of Android's name (mLastFrameTimeNanos), which apps read by reflection, the animations' clock, which
-// stands at the frame's time during a frame (AnimationUtils.lockAnimationClock), and the time the commit callbacks see
-// after a long frame.
+// stands at the frame's time during a frame (AnimationUtils.lockAnimationClock), the time the commit callbacks see
+// after a long frame, and when a frame comes for a callback of later: then, and not at every interval until then (schedule).
 // Everything else is the original's.
 package android.view;
 
@@ -24,6 +24,7 @@ public final class Choreographer {
     private final ArrayList<Object[]>[] mQueues = new ArrayList[5];   /* {callback (Runnable or FrameCallback), token, dueNanos} */
     private final ArrayList<Object[]> mReady = new ArrayList<>();
     private boolean mScheduled, mInFrame;
+    private long mScheduledFor;                                       /* when mDoFrame is to come, while mScheduled */
     /*
      * The last frame's time, in the field Android has kept it in since 4.1: Sentry's frame metrics read it by reflection
      * (SentryFrameMetricsCollector, getDeclaredField), and Discord's log said "Unable to get the frame timestamp from the
@@ -32,7 +33,8 @@ public final class Choreographer {
     private long mLastFrameTimeNanos;
     private final Runnable mDoFrame = this::doFrame;
 
-    private Choreographer(Looper l) { mHandler = new Handler(l); for (int i = 0; i < 5; i++) mQueues[i] = new ArrayList<>(); }
+    /* (Its messages pass a barrier: ViewRoot's waits for the frame.) */
+    private Choreographer(Looper l) { mHandler = new Handler(l, null, true); for (int i = 0; i < 5; i++) mQueues[i] = new ArrayList<>(); }
     public static Choreographer getInstance() {
         Choreographer c = sThread.get();
         if (c == null) {
@@ -44,30 +46,51 @@ public final class Choreographer {
         return c;
     }
     public static Choreographer getMainThreadInstance() { if (sMain == null) sMain = new Choreographer(Looper.getMainLooper()); return sMain; }
-    public static long getFrameDelay() { return 16; }
-    public static void setFrameDelay(long d) {}
+    /* How long an animation of somebody's own puts its next step off (ValueAnimator.setFrameDelay): said back, and taken off what is posted with it. */
+    private static volatile long sFrameDelay = 10;
+    public static long getFrameDelay() { return sFrameDelay; }
+    public static void setFrameDelay(long d) { sFrameDelay = d; }
+    public static long subtractFrameDelay(long delay) { final long d = sFrameDelay; return delay <= d ? 0 : delay - d; }
     public long getFrameTime() { return mLastFrameTimeNanos / 1_000_000L; }
     public long getFrameTimeNanos() { return mLastFrameTimeNanos; }
     public long getFrameIntervalNanos() { return FRAME_NS; }
 
     private synchronized void add(int type, Object cb, Object token, long delayMs) {
-        mQueues[type].add(new Object[] { cb, token, System.nanoTime() + delayMs * 1_000_000L });
-        schedule();
+        final long due = System.nanoTime() + delayMs * 1_000_000L;
+        mQueues[type].add(new Object[] { cb, token, due });
+        schedule(due);
     }
-    private void schedule() {
-        if (mScheduled || mInFrame) return;
+    /*
+     * A frame for a callback that is due then: an interval after the last one at the soonest, and not before anybody is. (One that
+     * was put off -- by a second, for the pause of a text that runs through its line -- had a frame come at every interval until then,
+     * with nothing to do in any.)
+     */
+    private void schedule(long due) {
+        if (mInFrame) return;                                         /* (its end looks at what waits: doFrame) */
+        final long now = System.nanoTime(), next = Math.max(due, Math.max(now, mLastFrameTimeNanos + FRAME_NS));
+        if (mScheduled) {
+            if (next >= mScheduledFor) return;
+            mHandler.removeCallbacks(mDoFrame);
+        }
         mScheduled = true;
-        long now = System.nanoTime(), next = Math.max(now, mLastFrameTimeNanos + FRAME_NS);
-        mHandler.postDelayed(mDoFrame, Math.max(0, (next - now) / 1_000_000L));
+        mScheduledFor = next;
+        /* (Whole milliseconds: a frame's interval cut short to them, one that is waited for rounded up, or it would come before anybody is due.) */
+        mHandler.postDelayed(mDoFrame, Math.max(0, (next - now + (next == due ? 999_999L : 0)) / 1_000_000L));
     }
     /* Android's own, which apps reach by reflection (TikTok Lite posts a commit callback through it). */
     private void postCallbackDelayedInternal(int type, Object action, Object token, long delayMs) { add(type, action, token, delayMs); }
-    public void postCallback(int type, Runnable r, Object token) { add(type, r, token, 0); }
-    public void postCallbackDelayed(int type, Runnable r, Object token, long delayMs) { add(type, r, token, delayMs); }
-    public void removeCallbacks(int type, Runnable r, Object token) { remove(type, r, token); }
-    public void postFrameCallback(FrameCallback cb) { add(CALLBACK_ANIMATION, cb, null, 0); }
-    public void postFrameCallbackDelayed(FrameCallback cb, long delayMs) { add(CALLBACK_ANIMATION, cb, null, delayMs); }
-    public void removeFrameCallback(FrameCallback cb) { remove(CALLBACK_ANIMATION, cb, null); }
+    public void postCallback(int type, Runnable r, Object token) { postCallbackDelayed(type, r, token, 0); }
+    public void postCallbackDelayed(int type, Runnable r, Object token, long delayMs) {
+        if (r == null) throw new IllegalArgumentException("action must not be null");
+        typed(type);
+        add(type, r, token, delayMs);
+    }
+    private static void typed(int type) { if (type < 0 || type > CALLBACK_COMMIT) throw new IllegalArgumentException("callbackType is invalid"); }
+    public void removeCallbacks(int type, Runnable r, Object token) { typed(type); remove(type, r, token); }
+    public void postFrameCallback(FrameCallback cb) { postFrameCallbackDelayed(cb, 0); }
+    /* (None is refused, as on Android: remove(null) would take every animation of the thread's away.) */
+    public void postFrameCallbackDelayed(FrameCallback cb, long delayMs) { if (cb == null) throw new IllegalArgumentException("callback must not be null"); add(CALLBACK_ANIMATION, cb, null, delayMs); }
+    public void removeFrameCallback(FrameCallback cb) { if (cb == null) throw new IllegalArgumentException("callback must not be null"); remove(CALLBACK_ANIMATION, cb, null); }
     private synchronized void remove(int type, Object cb, Object token) {
         ArrayList<Object[]> q = mQueues[type];
         for (int i = q.size() - 1; i >= 0; i--) { Object[] e = q.get(i); if ((cb == null || e[0] == cb) && (token == null || e[1] == token)) q.remove(i); }
@@ -111,19 +134,15 @@ public final class Choreographer {
             AnimationUtils.unlockAnimationClock();
             synchronized (this) {
                 mInFrame = false;
-                for (ArrayList<Object[]> queue : mQueues) {
-                    if (!queue.isEmpty()) {
-                        schedule();
-                        break;
-                    }
-                }
+                long first = Long.MAX_VALUE;
+                for (ArrayList<Object[]> queue : mQueues) for (int i = 0; i < queue.size(); i++) first = Math.min(first, (Long) queue.get(i)[2]);
+                if (first != Long.MAX_VALUE) schedule(first);
             }
         }
     }
     // ---- generated by tools/compat/fillmembers.py: the platform's members this class does not write (signatures only)
     public static android.view.Choreographer getSfInstance() { return null; }
     public static void releaseInstance() {}
-    public static long subtractFrameDelay(long p0) { return 0L; }
     /* The frame's times as Android's has them: the frame shown one interval after it began, its deadline then too. */
     public long getExpectedPresentationTimeMillis() { return (mLastFrameTimeNanos + FRAME_NS) / 1_000_000L; }
     public long getFrameDeadline() { return mLastFrameTimeNanos + FRAME_NS; }

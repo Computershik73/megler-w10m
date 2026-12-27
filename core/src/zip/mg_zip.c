@@ -48,23 +48,81 @@ static int by_name(const void *a, const void *b)
     return strcmp(((const mg_zip_entry *)a)->name, ((const mg_zip_entry *)b)->name);
 }
 
-bool mg_zip_open(mg_zip *z, const char *path, char *err, size_t errlen)
+/*
+ * A file's directory as it was read, for every archive that is open on the file. An app's APK is opened a dozen times as the
+ * app starts -- for its manifest, for the names of its DEX files, by the loader, by the driver for its resources -- and the
+ * directory of a large one has 17000 entries (RVX's, Instagram's): each opening read, named and sorted them all, and two of
+ * them, open for as long as the app runs, held them twice.
+ */
+typedef struct mg_zip_dir {
+    struct mg_zip_dir *next;
+    char *path;
+    mg_stat st;            /* the file's, as it was when it was read: another size, time or file is another directory */
+    int archives;          /* open with it */
+    mg_zip_entry *entries; /* sorted by name */
+    char *names;           /* theirs, in one block */
+    u32 count;
+} mg_zip_dir;
+
+static mg_lock g_dirs_lock = MG_LOCK_NAMED("the open archives' directories");
+static mg_zip_dir *g_dirs;
+
+mg_lock *mg_zip_fork_lock(void) { return &g_dirs_lock; }
+
+int mg_zip_directories(void)
 {
+    mg_zip_dir *dir;
+    int n = 0;
+    mg_lock_acquire(&g_dirs_lock);
+    for (dir = g_dirs; dir; dir = dir->next) n++;
+    mg_lock_release(&g_dirs_lock);
+    return n;
+}
+
+static void dir_free(mg_zip_dir *dir)
+{
+    free(dir->entries);
+    free(dir->names);
+    free(dir->path);
+    free(dir);
+}
+
+/* The directory of the file `path`, whose facts are `st`, where an archive is open with it: one more is now. (g_dirs_lock) */
+static mg_zip_dir *dir_known(const char *path, const mg_stat *st)
+{
+    mg_zip_dir *dir;
+    for (dir = g_dirs; dir; dir = dir->next)
+        if (dir->st.size == st->size && dir->st.mtime_ns == st->mtime_ns && dir->st.ctime_ns == st->ctime_ns && dir->st.id == st->id
+            && !strcmp(dir->path, path)) {
+            dir->archives++;
+            break;
+        }
+    return dir;
+}
+
+static void dir_let_go(mg_zip_dir *dir)
+{
+    mg_zip_dir **at;
+    mg_lock_acquire(&g_dirs_lock);
+    if (--dir->archives > 0) dir = NULL;
+    else {
+        for (at = &g_dirs; *at && *at != dir; at = &(*at)->next) {}
+        if (*at) *at = dir->next;
+    }
+    mg_lock_release(&g_dirs_lock);
+    if (dir) dir_free(dir);
+}
+
+/* The archive's directory, read and sorted; NULL, with the reason in `err`, when it is no archive or a damaged one. */
+static mg_zip_dir *dir_read(const mg_zip *z, char *err, size_t errlen)
+{
+    mg_zip_dir *dir = NULL;
+    char *name;
     u8 *tail = NULL, *cd = NULL;
     const u8 *d;
-    mg_stat st;
-    size_t tail_size, end_at = 0;
+    size_t tail_size, names_left, end_at = 0;
     u64 tail_off, eocd, cd_off, cd_size, total, off;
     u32 i;
-    int ferr = 0;
-    memset(z, 0, sizeof(*z));
-    mg_lock_init(&z->lock);
-    z->file = mg_file_open(path, MG_O_READ, &ferr);
-    if (!z->file || !mg_file_stat(z->file, &st)) {
-        fail(err, errlen, "the file cannot be opened");
-        goto bad;
-    }
-    z->size = st.size;
     tail_size = (size_t)(z->size > 22 + 65535 + 20 ? 22 + 65535 + 20 : z->size);
     tail_off = z->size - tail_size;
     tail = (u8 *)mg_alloc(tail_size ? tail_size : 1);
@@ -105,12 +163,20 @@ bool mg_zip_open(mg_zip *z, const char *path, char *err, size_t errlen)
     }
     /* From here on offsets are into the directory as read. */
     d = cd;
-    z->entries = (mg_zip_entry *)mg_alloc(sizeof(mg_zip_entry) * (size_t)(total ? total : 1));
+    if (total > cd_size / 46) {
+        fail(err, errlen, "central directory entry damaged");
+        goto bad;
+    }
+    dir = (mg_zip_dir *)mg_alloc(sizeof(*dir));
+    dir->entries = (mg_zip_entry *)mg_alloc(sizeof(mg_zip_entry) * (size_t)(total ? total : 1));
+    /* (Each entry takes 46 bytes there and its name, which gets a NUL here.) */
+    names_left = (size_t)(cd_size - 45 * total);
+    dir->names = name = (char *)mg_alloc(names_left + 1);
     off = 0;
     for (i = 0; i < (u32)total; i++) {
         const u8 *h;
         u16 nlen, elen, clen;
-        mg_zip_entry *e = &z->entries[z->count];
+        mg_zip_entry *e = &dir->entries[dir->count];
         if (off > cd_size || cd_size - off < 46 || mg_rd32(d + off) != 0x02014b50u) {
             fail(err, errlen, "central directory entry damaged");
             goto bad;
@@ -119,7 +185,8 @@ bool mg_zip_open(mg_zip *z, const char *path, char *err, size_t errlen)
         nlen = mg_rd16(h + 28);
         elen = mg_rd16(h + 30);
         clen = mg_rd16(h + 32);
-        if (cd_size - off - 46 < (u64)nlen + elen + clen) {
+        /* (A name that leaves too little for the entries after it: they would not fit in the directory either.) */
+        if (cd_size - off - 46 < (u64)nlen + elen + clen || (size_t)nlen + 1 > names_left) {
             fail(err, errlen, "central directory entry runs past the file");
             goto bad;
         }
@@ -145,19 +212,64 @@ bool mg_zip_open(mg_zip *z, const char *path, char *err, size_t errlen)
                 x = v + len;
             }
         }
-        e->name = (char *)mg_alloc((size_t)nlen + 1);
-        memcpy(e->name, h + 46, nlen);
-        z->count++;
+        e->name = name;
+        memcpy(name, h + 46, nlen);
+        name[nlen] = 0;
+        name += (size_t)nlen + 1;
+        names_left -= (size_t)nlen + 1;
+        dir->count++;
         off += 46 + (u64)nlen + elen + clen;
     }
-    qsort(z->entries, z->count, sizeof(mg_zip_entry), by_name);
-    z->path = mg_strdup(path);
+    qsort(dir->entries, dir->count, sizeof(mg_zip_entry), by_name);
     free(tail);
     free(cd);
-    return true;
+    return dir;
 bad:
     free(tail);
     free(cd);
+    if (dir) dir_free(dir);
+    return NULL;
+}
+
+bool mg_zip_open(mg_zip *z, const char *path, char *err, size_t errlen)
+{
+    mg_zip_dir *mine = NULL;
+    mg_stat st;
+    int ferr = 0;
+    memset(z, 0, sizeof(*z));
+    mg_lock_init(&z->lock);
+    z->file = mg_file_open(path, MG_O_READ, &ferr);
+    if (!z->file || !mg_file_stat(z->file, &st)) {
+        fail(err, errlen, "the file cannot be opened");
+        goto bad;
+    }
+    z->size = st.size;
+    mg_lock_acquire(&g_dirs_lock);
+    z->dir = dir_known(path, &st);
+    mg_lock_release(&g_dirs_lock);
+    if (!z->dir) {
+        /* (Read without the lock; the one another thread read meanwhile is taken instead, when there is one.) */
+        mine = dir_read(z, err, errlen);
+        if (!mine) goto bad;
+        mine->path = mg_strdup(path);
+        mine->st = st;
+        mg_lock_acquire(&g_dirs_lock);
+        z->dir = dir_known(path, &st);
+        if (!z->dir) {
+            z->dir = mine;
+            mine->archives = 1;
+            mine->next = g_dirs;
+            g_dirs = mine;
+            mine = NULL;
+        }
+        mg_lock_release(&g_dirs_lock);
+        if (mine) dir_free(mine);
+    }
+    z->entries = z->dir->entries;
+    z->count = z->dir->count;
+    z->path = mg_strdup(path);
+    return true;
+bad:
     mg_zip_close(z);
     return false;
 }
@@ -165,8 +277,11 @@ bad:
 void mg_zip_close(mg_zip *z)
 {
     u32 i;
-    for (i = 0; i < z->count; i++) free(z->entries[i].name);
-    free(z->entries);
+    if (z->dir) dir_let_go(z->dir);
+    else {
+        for (i = 0; i < z->count; i++) free(z->entries[i].name);
+        free(z->entries);
+    }
     free(z->path);
     if (z->file) mg_file_close(z->file);
     memset(z, 0, sizeof(*z));

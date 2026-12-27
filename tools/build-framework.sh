@@ -102,6 +102,10 @@ echo "framework: $(find "$OUT/classes" -name '*.class' | wc -l) classes compiled
 # The methods that are signatures alone, for the runtime to say when an app first calls one (tools/list-stubs.py).
 python "$ROOT/tools/list-stubs.py" "$(m "$OUT/classes")" "$(m "$OUT/sources.txt")" "$(m "$FW")" "$(m "$OVERLAY")" "$(m "$OUT/megler-stubs.txt")" \
   || { echo "tools/list-stubs.py failed" >&2; exit 1; }
+# Nothing narrower than Android has it: an app's call of TextView.onSaveInstanceState was an IllegalAccessError (tools/framework-access.py).
+for p in android-35 "$PLATFORM"; do [ -f "$SDK/platforms/$p/android.jar" ] && break; done
+python "$ROOT/tools/framework-access.py" "$(m "$SDK/platforms/$p/android.jar")" "$(m "$OUT/classes")" > "$OUT/access.txt" \
+  || { cat "$OUT/access.txt" >&2; echo "the framework has these narrower or otherwise than Android (tools/framework-access.py)" >&2; exit 1; }
 # --min-api 26 as the original: interfaces keep their default and static methods; lambdas become classes.
 "$JDK/bin/java" -cp "$(m "$D8")" com.android.tools.r8.D8 --release --min-api 26 --lib "$(m "$LIB")" --output "$(m "$OUT/dex")" "$(m "$OUT/classes.jar")" 2> "$OUT/d8.log" \
   || { head -40 "$OUT/d8.log" >&2; echo "d8 failed (build/framework/d8.log)" >&2; exit 1; }
@@ -117,6 +121,9 @@ while [ -f "$OUT/dex/classes$((PARTS + 1)).dex" ]; do
   mv "$OUT/dex/classes$PARTS.dex" "$OUT/megler-framework-classes$PARTS.dex"
 done
 rm -rf "$OUT/dex" "$OUT/classes" "$OUT/stubs" "$OUT/classes.jar"
+# And by their numbers in the DEX files, for ART (tools/framework-stub-bits.py).
+"${MEGLER_PYTHON:-python}" -I "$ROOT/tools/framework-stub-bits.py" "$(m "$OUT/megler-stubs.txt")" "$(m "$OUT/megler-stubs.bits")" "$(m "$DEX")" \
+  $(for n in $(seq 2 "$PARTS"); do m "$OUT/megler-framework-classes$n.dex"; done) || { echo "tools/framework-stub-bits.py failed" >&2; exit 1; }
 MORE=""
 if [ "$PARTS" = 2 ]; then
   MORE=" and a second DEX file of it (megler-framework-classes2.dex, $(( $(stat -c%s "$OUT/megler-framework-classes2.dex") / 1024 )) KB)"

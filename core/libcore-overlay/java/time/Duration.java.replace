@@ -1,0 +1,16 @@
+The private toSeconds() of BigDecimal has the name of Java 9's public one: named as OpenJDK 9 names it.
+<<<
+        return create(toSeconds().multiply(BigDecimal.valueOf(multiplicand)));
+===
+        return create(toBigDecimalSeconds().multiply(BigDecimal.valueOf(multiplicand)));
+>>>
+<<<
+        return create(toSeconds().divide(BigDecimal.valueOf(divisor), RoundingMode.DOWN));
+===
+        return create(toBigDecimalSeconds().divide(BigDecimal.valueOf(divisor), RoundingMode.DOWN));
+>>>
+<<<
+    private BigDecimal toSeconds() {
+===
+    private BigDecimal toBigDecimalSeconds() {
+>>>

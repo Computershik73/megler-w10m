@@ -44,6 +44,12 @@
 // Adreno 530's 4K at 30); without a DXVA decoder, what the class decodes in
 // software. The log says it once for each kind.
 //
+// VP9 and VP8, which Windows 10 Mobile has no decoder of and every Android phone
+// has, are libvpx's to decode (core/src/vpx/mg_vpx.h), on the processor, on
+// threads of its own; each picture is then written into a texture and turned
+// into colour on the graphics processor as one decoded there is, so that a view
+// shows it the same way, or handed over as NV12 in memory where it cannot be.
+//
 // Each decoder has a thread of its own in COM's multithreaded apartment, where
 // all of its Media Foundation calls are made: the threads that ask are the
 // app's, running Android code on stacks of the size the app chose (as
@@ -130,6 +136,7 @@ private:
     static void closeThunk(void* user, void* codec);
     static bool readPictureThunk(void* user, void* picture, megler_codec_picture* out);
     static int showPictureThunk(void* user, void* picture, int textureId);
+    static bool copyPictureThunk(void* user, void* picture, void* shared);
 };
 
 } // namespace megler::app

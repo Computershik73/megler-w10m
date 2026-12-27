@@ -1,6 +1,7 @@
 <?xml version="1.0" encoding="utf-8"?>
 <!-- Main's step "grid-cells": a grid whose cells leave layout_width or layout_height out, as Android lets a GridLayout's
-     children do: what is left out is wrap_content (YouTube's res/lzI.xml). The third cell says both. -->
+     children do: what is left out is wrap_content (YouTube's res/lzI.xml). The third cell says both. The fourth says that it fills
+     its column too: of a column's cells some with a weight and some without one, those with one are lost sight of on Android. -->
 <GridLayout xmlns:android="http://schemas.android.com/apk/res/android"
     android:layout_width="match_parent"
     android:layout_height="wrap_content"
@@ -17,5 +18,6 @@
     <TextView
         android:layout_height="14px"
         android:layout_columnWeight="1"
+        android:layout_gravity="fill_horizontal"
         android:text="y" />
 </GridLayout>

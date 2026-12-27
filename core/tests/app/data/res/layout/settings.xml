@@ -1,0 +1,6 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What a layout says of a text's lines and of its length (Words.java). -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="300px" android:layout_height="wrap_content" android:orientation="vertical">
+    <TextView android:layout_width="300px" android:layout_height="wrap_content" android:textSize="20px" android:text="abcdef" android:maxLength="3"
+        android:firstBaselineToTopHeight="60px" android:lastBaselineToBottomHeight="40px" android:lineHeight="50px"/>
+</LinearLayout>

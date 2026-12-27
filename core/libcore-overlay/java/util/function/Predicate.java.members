@@ -1,0 +1,7 @@
+
+    // Megler: Java 11's not, which Android has from Android 13 (API 33).
+
+    @SuppressWarnings("unchecked")
+    static <T> Predicate<T> not(Predicate<? super T> target) {
+        return (Predicate<T>) Objects.requireNonNull(target).negate();
+    }

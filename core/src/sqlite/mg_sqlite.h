@@ -15,10 +15,13 @@
  *
  * Built: thread-safe (serialized), no loading of extensions, no shared
  * libraries of any kind, temporary tables in memory, full-text search (FTS3,
- * FTS4, FTS5) as Android's own build has it. No write-ahead log: that needs
- * memory shared between connections, which this layer does not give; a
- * database asked to use one stays with its rollback journal, which is what
- * SQLite itself does on a file system without shared memory.
+ * FTS4, FTS5) as Android's own build has it. An app's own databases may have a
+ * write-ahead log, whose index its connections share as views of the -shm file
+ * (mg_sqlite.c, "the write-ahead log's shared memory"); those that every app
+ * shares, in Google Play services' folder, and those in the shared storage may
+ * not: asked for one, such a database stays with its rollback journal, which is
+ * what SQLite itself does on a file system without shared memory. The flag
+ * no-sqlite-wal: none has it.
  */
 #ifndef MG_SQLITE_H
 #define MG_SQLITE_H
@@ -52,11 +55,43 @@ void mg_sqlite_resume(void);
 /* How many threads wait to begin reading a database now, between the two. */
 int mg_sqlite_waiting(void);
 /*
+ * Text in SQL as Android's SQLite has it (mg_sqlite_text.c). _init: LIKE, lower(), upper(), REGEXP and the full-text tokenizer "icu", on every connection by
+ * itself. _android: what Android's database classes add, the collation UNICODE and the comparisons of phone numbers; _localized: LOCALIZED and PHONEBOOK
+ * for a language. Each SQLite's result.
+ */
+struct sqlite3;
+int mg_sqlite_text_init(struct sqlite3 *db);
+/* A tokenizer for FTS3 and FTS4 by its module (a sqlite3_tokenizer_module), without a look at the database (mg_sqlite3.c). */
+int mg_sqlite3_tokenizer(struct sqlite3 *db, const char *name, const void *module);
+int mg_sqlite_text_android(struct sqlite3 *db);
+int mg_sqlite_text_localized(struct sqlite3 *db, const char *locale);
+/* The two ways Android compares phone numbers, and a number's digits from its end (mg_sqlite_phone.c). */
+bool mg_phone_compare_strict(const char *a, const char *b);
+bool mg_phone_compare_loose(const char *a, const char *b, int min_match);
+void mg_phone_stripped_reversed(const char *in, char *out, const int len, int *outlen);
+/*
  * A connection (an sqlite3 *) just opened only to read a database in the write-ahead log's format, made able to read it
  * without memory shared between connections: exclusive locking mode, the log's index in its own memory, no lock taken
  * and no checkpoint at its close (mg_sqlite.c says why). Before any statement on it; false where that could not be done.
  */
 bool mg_sqlite_read_wal(void *handle);
+/*
+ * What the databases have cost so far: pieces read and written, and how often what was written had to be on the disk before the app went
+ * on, which is what a write costs (9 ms on the HP Elite x3), with the time those took. For the log (run/mg_cpu.c).
+ */
+enum {
+    MG_SQLITE_OWN,         /* the app's own databases and their journals */
+    MG_SQLITE_LOGS,        /* their write-ahead logs */
+    MG_SQLITE_SHARED,      /* the ones other apps open too, and those outside its folder */
+    MG_SQLITE_KINDS
+};
+typedef struct mg_sqlite_cost {
+    u32 reads, writes, syncs;
+    u64 sync_us;
+} mg_sqlite_cost;
+void mg_sqlite_costs(mg_sqlite_cost out[MG_SQLITE_KINDS]);
+/* Whether the database at this path of the host's may have a write-ahead log. */
+bool mg_sqlite_wal_place(const char *host);
 
 #ifdef __cplusplus
 }

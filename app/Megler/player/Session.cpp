@@ -5,6 +5,7 @@
 #include "player/BarsHost.h"
 #include "player/DisplayHost.h"
 #include "player/MediaControls.h"
+#include "player/NotificationHost.h"
 #include "player/SystemHost.h"
 #include "library/PhoneAppsList.h"
 #include "player/CameraHost.h"
@@ -229,6 +230,12 @@ megler_gfx_host gfxCallbacks(bool translated = false) {
     if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-video-drawn")) {
         shellLog::write("flag: gfx-video-drawn is on: a TextureView's video is drawn among the views, not laid under them");
         gfx.setVideoUnder(false);
+    }
+    // The flag "gfx-wipe-whole": the views' picture wiped by one Clear where all of it is, as before 995 (GfxHost::setWipeWhole):
+    // on an HP Elite x3 what had been drawn before stayed -- to compare.
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\gfx-wipe-whole")) {
+        shellLog::write("flag: gfx-wipe-whole is on: a picture is wiped whole by one Clear");
+        gfx.setWipeWhole(true);
     }
     // The flag "no-gpu-trim": what the graphics processor keeps for use again is not cut when the addresses run short
     // (GfxHost.cpp, "addresses short").
@@ -551,9 +558,9 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // such a process little memory (70 MB on the HP Elite x3, its own use 190-270 MB).
         if (!gHeadless) {
             // A Java app's android.hardware.Camera: the phone's cameras through Windows.Media.Capture (player/CameraHost.h), held
-            // upright by nature on a phone, what was learnt of them kept in LocalState.
-            CameraHost::shared().configure(platform::localStateDirectory() + L"\\camera.txt", platform::localStateDirectory() + L"\\flags",
-                                           platform::isMobile());
+            // upright by nature on a phone, what was learnt of them kept in LocalState -- there with which there are, too.
+            CameraHost::shared().configure(platform::localStateDirectory() + L"\\camera.txt", platform::localStateDirectory() + L"\\flags", platform::isMobile(),
+                                           platform::isMobile() ? platform::localStateDirectory() + L"\\cameras-found.txt" : std::wstring(), platform::osVersion());
             config.camera = CameraHost::shared().callbacks();
             // A Java app's LocationManager: the phone's location through Windows.Devices.Geolocation, or the place set in Settings
             // (player/LocationHost.h).
@@ -572,6 +579,7 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
             // Its WifiManager's scans and connection: Windows.Devices.WiFi (player/WifiHost.h), which Google Play services in the app
             // finds the phone's location from.
             config.wifi = WifiHost::shared().callbacks();
+            networkState::alsoTell([] { WifiHost::shared().networkChanged(); });
             // Its android.nfc: tags read and card emulation over Windows.Networking.Proximity and Windows.Devices.SmartCards
             // (player/NfcHost.h, docs/NFC.md); a reader's APDUs reach this session while it runs.
             config.nfc = NfcHost::shared().callbacks();
@@ -581,6 +589,16 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // `android` of the installed package, which is where tools/build-appx.sh --libcore (or --java) puts them. An app
         // with a native engine uses neither.
         config.gfx = gfxCallbacks();
+        // (Its device made meanwhile: the app's first drawing waited for it. A run with no window draws nothing.)
+        if (java && !gHeadless) {
+            std::thread([] {
+                try {
+                    winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                } catch (...) {
+                }
+                GfxHost::shared().warm();
+            }).detach();
+        }
         // The window's pictures drawn on the graphics processor are shown from there, in this window (WindowHost.h).
         GfxHost::shared().setWindow(window->gfxWindow());
         // An app's own package has them in the shared folder, where Megler put them for its build (shell/AppPackage.h).
@@ -598,6 +616,9 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         // Which way up the app wants its screen (player/DisplayHost.h); the surface's new size goes back through setSurface.
         config.display = DisplayHost::shared().callbacks();
         config.media_session = mediaControls::callbacks();
+        // The app's notifications as Windows' toasts (player/NotificationHost.h); a run with no window is for another app's request.
+        // (The flag no-notifications keeps them from Windows, to compare: the framework keeps them all the same.)
+        if (!gHeadless && !files::exists(platform::localStateDirectory() + L"\\flags\\no-notifications")) config.notifications = notificationHost::callbacks();
         config.system = systemHost::callbacks();
         config.apps_dir = gAppsDir.empty() ? nullptr : gAppsDir.c_str();
         // Windows' own fonts for the writing Android's fonts in the root have nothing for (issue #7): what draws its own text

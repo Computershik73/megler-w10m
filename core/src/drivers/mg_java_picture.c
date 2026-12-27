@@ -185,10 +185,22 @@ static g_about about(const u8 *d, size_t n)
         a.mime = "image/x-ico";
         a.alpha = true;
     } else if (n >= 12 && !memcmp(d + 4, "ftyp", 4)) {
-        if (!memcmp(d + 8, "avif", 4) || !memcmp(d + 8, "avis", 4)) a.mime = "image/avif";
-        else if (!memcmp(d + 8, "hei", 3) || !memcmp(d + 8, "hev", 3) || !memcmp(d + 8, "mif1", 4) || !memcmp(d + 8, "msf1", 4)) a.mime = "image/heif";
+        if (!memcmp(d + 8, "avif", 4) || !memcmp(d + 8, "avis", 4)) {
+            /* (Alpha is a picture of its own there, which its properties, near the file's start, name so.) */
+            static const char alpha[] = "auxiliary:alpha";
+            const size_t end = n < 8192 ? n : 8192;
+            size_t i;
+            a.mime = "image/avif";
+            for (i = 12; i + sizeof(alpha) - 1 <= end && !a.alpha; i++) a.alpha = !memcmp(d + i, alpha, sizeof(alpha) - 1);
+        } else if (!memcmp(d + 8, "hei", 3) || !memcmp(d + 8, "hev", 3) || !memcmp(d + 8, "mif1", 4) || !memcmp(d + 8, "msf1", 4)) a.mime = "image/heif";
     }
     return a;
+}
+
+bool mg_java_picture_alpha(const void *data, size_t size)
+{
+    const g_about a = about((const u8 *)data, size);
+    return !a.mime || a.alpha;
 }
 
 /* ------------------------------------------------------------------ the decoder */

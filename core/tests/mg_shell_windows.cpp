@@ -86,7 +86,10 @@
 //     through ActivateAudioInterfaceAsync, nothing set (a desktop process's answer, not an app container's);
 //   - the Probe's TPM step through the Windows Runtime (shell/TpmHello.cpp) without its flag: what it says of the system's
 //     id and of Windows Hello's keys, and that it makes no key and shows no dialog; and a device's own certificate names
-//     with their long runs of hex or base64 taken out.
+//     with their long runs of hex or base64 taken out;
+//   - an Android app's notification as a toast (player/ToastXml.h): its XML read by Windows' own reader -- the words whole,
+//     whatever is in them, the fields before the buttons, a call that rings, a quiet one's silence --, and what comes back with it
+//     when it is pressed. None is shown: that wants a package.
 //
 // A Lumia 630's Megler 0.1.0.671 was ended at every start while it made those copies on its UI thread before its window
 // was shown (library/Library.cpp); what is tested here is the way they are made since.
@@ -99,6 +102,7 @@
 #include "player/NetworkState.h"
 #include "player/PermissionHost.h"
 #include "player/PickerHost.h"
+#include "player/ToastXml.h"
 #include "player/WindowsVolume.h"
 #include "shell/AfterUpdate.h"
 #include "shell/AppPackage.h"
@@ -132,6 +136,9 @@
 #include "../third_party/zlib/zlib.h"
 
 #include <bcrypt.h>
+
+#include <winrt/Windows.Data.Xml.Dom.h>
+#include <winrt/Windows.UI.Notifications.h>
 
 #include <atomic>
 #include <cstdio>
@@ -3649,6 +3656,78 @@ void testNetwork() {
     check(told == 1, "told again with nothing changed: the core hears nothing");
 }
 
+/// An Android app's notification as a toast (player/ToastXml.h).
+void testToasts() {
+    using winrt::Windows::Data::Xml::Dom::XmlDocument;
+    using winrt::Windows::Data::Xml::Dom::XmlElement;
+    const auto read = [](const toastXml::Words& n, const std::wstring& icon, const std::wstring& picture) {
+        XmlDocument d;
+        try {
+            d.LoadXml(toastXml::make(n, icon, picture));
+        } catch (const winrt::hresult_error& e) {
+            check(false, format("toasts: Windows reads the XML (0x%08X)", unsigned(e.code().value)));
+        }
+        return d;
+    };
+    // What a path of the document leads to: an element's text or an attribute's value, "-" for nothing there.
+    const auto at = [](const XmlDocument& d, const wchar_t* path) {
+        const auto node = d.SelectSingleNode(path);
+        return node ? narrow(std::wstring(node.InnerText())) : std::string("-");
+    };
+    const auto is = [](const std::string& got, const std::string& want, const char* what) { check(got == want, std::string("toasts: ") + what + (got == want ? "" : ": \"" + got + "\", not \"" + want + "\"")); };
+
+    toastXml::Words n;
+    n.package = "com.example.talk";
+    n.label = "Talk";
+    n.key = "0123456789abcdef";
+    n.title = "A & B <c> \"d\"";
+    n.text = "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xF0\x9F\x98\x80\nsecond \x01line";
+    n.sub = "me@example.com";
+    n.whenMs = 1767225600000ll;
+    n.buttons = {{0, MEGLER_NOTIFICATION_ACTS, "Read", ""}, {1, MEGLER_NOTIFICATION_OPENS, "Open", ""}, {2, MEGLER_NOTIFICATION_REPLIES, "Reply", "Your \"words\""}};
+    XmlDocument d = read(n, L"ms-appdata:///local/notifications/a.png", L"");
+    is(at(d, L"/toast/visual/binding[@template='ToastGeneric']/text[1]"), n.title, "the title whole, with XML's own characters in it");
+    is(at(d, L"/toast/visual/binding/text[2]"), "\xD0\x9F\xD1\x80\xD0\xB8\xD0\xB2\xD0\xB5\xD1\x82 \xF0\x9F\x98\x80\nsecond line", "the text's lines, an emoji, and no control character");
+    is(at(d, L"/toast/visual/binding/text[@placement='attribution']"), "Talk \xC2\xB7 me@example.com", "the app's name stands with the subtext where the toast is Megler's");
+    is(at(d, L"/toast/@displayTimestamp"), "2026-01-01T00:00:00Z", "when it was");
+    is(at(d, L"/toast/visual/binding/image[@placement='appLogoOverride']/@src"), "ms-appdata:///local/notifications/a.png", "its icon");
+    is(at(d, L"/toast/visual/binding/image[@hint-crop]/@src") + at(d, L"/toast/visual/binding/image[not(@placement)]/@src") + at(d, L"/toast/@scenario") + at(d, L"/toast/audio"), "----",
+       "no portrait, no picture, no scenario and no word of the sound where none was asked for");
+    is(at(d, L"/toast/actions/*[1]/@id") + " " + at(d, L"/toast/actions/*[1]/@placeHolderContent"), "reply2 Your \"words\"", "the field for the reply comes first");
+    is(at(d, L"/toast/actions/action[1]/@content") + " " + at(d, L"/toast/actions/action[1]/@activationType") + " " + at(d, L"/toast/actions/action[2]/@activationType") + " " +
+           at(d, L"/toast/actions/action[3]/@activationType") + " " + at(d, L"/toast/actions/action[3]/@hint-inputId"),
+       "Read background foreground background reply2", "its buttons, of which the one that opens a page brings the app to the front");
+    const auto body = toastXml::pressed(at(d, L"/toast/@launch")), reply = toastXml::pressed(at(d, L"/toast/actions/action[3]/@arguments"));
+    check(body && body->package == n.package && body->key == n.key && body->what == MEGLER_NOTIFICATION_PRESSED && reply && reply->what == 2 && toastXml::field(reply->what) == L"reply2",
+          "toasts: what comes back when it is pressed, or its button");
+    check(!toastXml::pressed("") && !toastXml::pressed("megler-restart:com.example.talk") && !toastXml::pressed("notification;a;b") && !toastXml::pressed("notification;;b;1"),
+          "toasts: other arguments are no notification's");
+
+    n.ownPackage = true;
+    n.sub.clear();
+    n.buttons.clear();
+    n.title.clear();
+    n.how = MEGLER_NOTIFICATION_CALL | MEGLER_NOTIFICATION_ROUND;
+    d = read(n, L"ms-appdata:///local/notifications/a.png", L"ms-appdata:///local/notifications/b.jpg");
+    is(at(d, L"/toast/visual/binding/text[1]") + " " + at(d, L"/toast/visual/binding/text[@placement]") + " " + at(d, L"/toast/actions"), "Talk - -", "in a package of its own, without a title, a subtext and buttons");
+    is(at(d, L"/toast/@scenario") + " " + at(d, L"/toast/audio/@loop") + " " + at(d, L"/toast/visual/binding/image[@hint-crop='circle']/@placement") + " " + at(d, L"/toast/visual/binding/image[2]/@src"),
+       "incomingCall true appLogoOverride ms-appdata:///local/notifications/b.jpg", "a call rings, with the caller's portrait round");
+    n.how = MEGLER_NOTIFICATION_CALL | MEGLER_NOTIFICATION_SILENT;
+    is(at(read(n, L"", L""), L"/toast/audio/@silent"), "true", "a call whose app rings itself is silent");
+    n.how = MEGLER_NOTIFICATION_QUIET;
+    is(at(read(n, L"", L""), L"/toast/audio/@silent"), "true", "a quiet one is silent");
+    // The names a toast is found again by, which have a longest length before Windows 10 1703.
+    try {
+        winrt::Windows::UI::Notifications::ToastNotification toast(read(n, L"", L""));
+        toast.Tag(widen(n.key));
+        toast.Group(widen(n.key));
+        toast.SuppressPopup(true);
+        check(toast.Tag().size() == 16, "toasts: Windows takes one, with its tag and group");
+    } catch (const winrt::hresult_error& e) {
+        check(false, format("toasts: Windows takes one, with its tag and group (0x%08X)", unsigned(e.code().value)));
+    }
+}
+
 int wmain(int argc, wchar_t** argv) {
     if (argc < 2) {
         printf("usage: mg_shell_tests <scratch folder>\n");
@@ -3695,6 +3774,7 @@ int wmain(int argc, wchar_t** argv) {
     testNetwork();
     testRelaunch(root);
     testTpmHello();
+    testToasts();
     shellLog::flush();
     printf("shell: %d checks, %d failed\n", gChecks, gFailed);
     return gFailed ? 1 : 0;

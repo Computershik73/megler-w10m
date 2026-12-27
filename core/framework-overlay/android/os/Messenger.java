@@ -12,7 +12,8 @@
 // binder of their own that passes transactions on to their Messenger's, and every send to it ended in a
 // DeadObjectException -- no task of GmsCore's ran (its scheduler: "Unknown result code received: 4"), its first sync of its
 // server flags (Phenotype) among them. A message received says its sender's uid (sendingUid), as Android's does; the
-// scheduler and GmsCore's GCM check it. Everything else is the original's, unchanged.
+// scheduler and GmsCore's GCM check it. And a Handler has one such binder, whichever Messenger is made for it (of).
+// Everything else is the original's, unchanged.
 package android.os;
 
 /** A reference to a Handler other code can send messages to (in the same process here: straight to the handler). */
@@ -32,7 +33,14 @@ public final class Messenger implements Parcelable {
             return true;
         }
     }
-    public Messenger(Handler target) { mTarget = target; mBinder = new Impl(target); }
+    /** A Handler has one messenger, as Android's: two of these made for it are equal, and what an app keeps by a client's binder is found again. */
+    static IBinder of(Handler target) {
+        synchronized (target.mQueue) {
+            if (target.mMessenger == null) target.mMessenger = new Impl(target);
+            return target.mMessenger;
+        }
+    }
+    public Messenger(Handler target) { mTarget = target; mBinder = of(target); }
     public Messenger(IBinder target) { mTarget = target instanceof Impl ? ((Impl) target).target : null; mBinder = target; }
     public void send(Message message) throws RemoteException {
         if (mTarget != null) { message.sendingUid = Binder.getCallingUid(); mTarget.sendMessage(message); return; }

@@ -1,8 +1,37 @@
 package android.app;
 public final class RemoteInput implements android.os.Parcelable {
     public static final String RESULTS_CLIP_LABEL = "android.remoteinput.results", EXTRA_RESULTS_DATA = "android.remoteinput.resultsData";
-    public static android.os.Bundle getResultsFromIntent(android.content.Intent i) { return null; }
-    public static void addResultsToIntent(RemoteInput[] r, android.content.Intent i, android.os.Bundle b) {}
+    /*
+     * The answers to a reply, as Android carries them: in an intent of their own that goes along as the ClipData of the one that is
+     * sent (its label RESULTS_CLIP_LABEL). What was typed or chosen stands there under each input's key in EXTRA_RESULTS_DATA, data (a
+     * picture's Uri) by its type, and where the answer came from. Who sends the reply puts them in (megler.Notifications), and the
+     * app's receiver reads them out: getResultsFromIntent answered null, and a reply had nothing in it.
+     */
+    private static final String EXTRA_DATA_TYPE_RESULTS_DATA = "android.remoteinput.dataTypeResultsData", EXTRA_RESULTS_SOURCE = "android.remoteinput.resultsSource";
+    private static android.content.Intent resultsOf(android.content.Intent i) {
+        android.content.ClipData clip = i.getClipData();
+        if (clip == null) return null;
+        android.content.ClipDescription d = clip.getDescription();
+        if (!d.hasMimeType(android.content.ClipDescription.MIMETYPE_TEXT_INTENT) || !RESULTS_CLIP_LABEL.equals(d.getLabel())) return null;
+        return clip.getItemAt(0).getIntent();
+    }
+    private static android.content.Intent resultsFor(android.content.Intent i) { android.content.Intent r = resultsOf(i); return r != null ? r : new android.content.Intent(); }
+    private static void carry(android.content.Intent i, android.content.Intent results) { i.setClipData(android.content.ClipData.newIntent(RESULTS_CLIP_LABEL, results)); }
+    public static android.os.Bundle getResultsFromIntent(android.content.Intent i) {
+        android.content.Intent r = resultsOf(i);
+        return r == null || r.getExtras() == null ? null : r.getExtras().getBundle(EXTRA_RESULTS_DATA);
+    }
+    public static void addResultsToIntent(RemoteInput[] r, android.content.Intent i, android.os.Bundle b) {
+        android.content.Intent results = resultsFor(i);
+        android.os.Bundle all = results.getBundleExtra(EXTRA_RESULTS_DATA);
+        if (all == null) all = new android.os.Bundle();
+        for (RemoteInput in : r) {
+            Object said = b.get(in.getResultKey());
+            if (said instanceof CharSequence) all.putCharSequence(in.getResultKey(), (CharSequence) said);
+        }
+        results.putExtra(EXTRA_RESULTS_DATA, all);
+        carry(i, results);
+    }
     /*
      * What a reply of a notification's action asks for, as it was built: its result's key, label and choices, whether free text
      * and which data types are allowed, its extras. The builder kept nothing and the getters answered null or false: AndroidX's
@@ -49,9 +78,32 @@ public final class RemoteInput implements android.os.Parcelable {
     public static final int EDIT_CHOICES_BEFORE_SENDING_ENABLED = 2;
     public static final int SOURCE_CHOICE = 1;
     public static int SOURCE_FREE_FORM_INPUT;
-    public static void addDataResultToIntent(android.app.RemoteInput p0, android.content.Intent p1, java.util.Map p2) {}
-    public static java.util.Map getDataResultsFromIntent(android.content.Intent p0, java.lang.String p1) { return new java.util.HashMap(); }
-    public static int getResultsSource(android.content.Intent p0) { return 0; }
-    public static void setResultsSource(android.content.Intent p0, int p1) {}
+    public static void addDataResultToIntent(android.app.RemoteInput p0, android.content.Intent p1, java.util.Map p2) {
+        android.content.Intent results = resultsFor(p1);
+        for (Object o : p2.entrySet()) {
+            java.util.Map.Entry e = (java.util.Map.Entry) o;
+            if (e.getKey() == null) continue;
+            String key = EXTRA_DATA_TYPE_RESULTS_DATA + e.getKey();
+            android.os.Bundle all = results.getBundleExtra(key);
+            if (all == null) all = new android.os.Bundle();
+            all.putString(p0.getResultKey(), e.getValue().toString());
+            results.putExtra(key, all);
+        }
+        carry(p1, results);
+    }
+    public static java.util.Map getDataResultsFromIntent(android.content.Intent p0, java.lang.String p1) {
+        android.content.Intent r = resultsOf(p0);
+        if (r == null) return null;
+        java.util.HashMap<String, android.net.Uri> found = new java.util.HashMap<>();
+        if (r.getExtras() != null) for (String key : r.getExtras().keySet()) {
+            if (!key.startsWith(EXTRA_DATA_TYPE_RESULTS_DATA) || key.length() == EXTRA_DATA_TYPE_RESULTS_DATA.length()) continue;
+            android.os.Bundle all = r.getBundleExtra(key);
+            String uri = all != null ? all.getString(p1) : null;
+            if (uri != null && !uri.isEmpty()) found.put(key.substring(EXTRA_DATA_TYPE_RESULTS_DATA.length()), android.net.Uri.parse(uri));
+        }
+        return found.isEmpty() ? null : found;
+    }
+    public static int getResultsSource(android.content.Intent p0) { android.content.Intent r = resultsOf(p0); return r == null ? 0 : r.getIntExtra(EXTRA_RESULTS_SOURCE, 0); }
+    public static void setResultsSource(android.content.Intent p0, int p1) { android.content.Intent r = resultsFor(p0); r.putExtra(EXTRA_RESULTS_SOURCE, p1); carry(p0, r); }
     // ---- end of generated members
 }

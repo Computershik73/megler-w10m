@@ -734,11 +734,14 @@ static void end_connections(void)
  * Whether USB debugging is on: adb_enabled=1 in the shared switches' file (Settings.Global, android/provider/Settings.java),
  * read again when its size or time changed, or when this process wrote it (mg_adbd_setting_changed). Always on without one.
  */
+#define OFF_LOOK_MS 3000
 static volatile i32 g_setting_changed;
 static bool debugging_on(void)
 {
     static mg_stat seen;
+    static u64 seen_at;
     static bool on, read_once;
+    const u64 now = mg_time_realtime_ns();
     mg_stat st;
     size_t size = 0;
     u8 *text;
@@ -750,13 +753,16 @@ static bool debugging_on(void)
         return on = false;
     }
     /*
-     * (A time of the last two seconds says nothing: a file system that keeps times to the second -- iOS 6's HFS+ -- gives two
-     * writes of the same size within one second the same one, and "adb_enabled=0" is as long as "adb_enabled=1".)
+     * (What was read within two seconds of the file's time is read once more: a file system that keeps times to the second -- iOS 6's
+     * HFS+, BlackBerry 10's -- gives two writes of the same size within one second the same one, and "adb_enabled=0" is as long as
+     * "adb_enabled=1". It is the last reading's moment that counts, not this look's: a look comes every three seconds, and by then
+     * the time of a write made right after the reading is old as well. Turned off and on within a second, it stayed off so.)
      */
     if (read_once && !mg_atomic_xchg(&g_setting_changed, 0) && st.size == seen.size && st.mtime_ns == seen.mtime_ns && st.id == seen.id &&
-        (i64)(mg_time_realtime_ns() - (u64)st.mtime_ns) > 2000000000ll)
+        (i64)(seen_at - (u64)st.mtime_ns) > 2000000000ll)
         return on;
     seen = st;
+    seen_at = now;
     read_once = true;
     text = mg_file_read_all(D.opt.enabled_file, &size);
     on = false;
@@ -768,7 +774,13 @@ static bool debugging_on(void)
     return on;
 }
 
-void mg_adbd_setting_changed(void) { mg_atomic_xchg(&g_setting_changed, 1); }
+void mg_adbd_setting_changed(void)
+{
+    mg_atomic_xchg(&g_setting_changed, 1);
+    mg_lock_acquire(&D.lock);
+    mg_cond_broadcast(&D.cond);
+    mg_lock_release(&D.lock);
+}
 
 void mg_adbd_clear_keys(void)
 {
@@ -778,10 +790,17 @@ void mg_adbd_clear_keys(void)
     end_connections();
 }
 
-/* Waits up to `ms` milliseconds, in steps, while the daemon is not stopping. */
+/* Waits up to `ms` milliseconds, unless the daemon is told to stop or the setting was written in this process. */
 static void pause_ms(int ms)
 {
-    for (; ms > 0 && !D.stopping && !g_setting_changed; ms -= 100) mg_sleep_ns(100000000ull);
+    const u64 until = mg_time_monotonic_ns() + (u64)ms * 1000000ull;
+    mg_lock_acquire(&D.lock);
+    while (!D.stopping && !g_setting_changed) {
+        const u64 now = mg_time_monotonic_ns();
+        if (now >= until) break;
+        mg_cond_wait_ns(&D.cond, &D.lock, until - now);
+    }
+    mg_lock_release(&D.lock);
 }
 
 static void accept_one(mg_sock *s, const mg_sockaddr *peer)
@@ -827,7 +846,9 @@ static void MG_HOSTCB listener_main(void *arg)
                 mg_info("adb: USB debugging is off (Developer options): nothing listens");
                 said_off = true;
             }
-            pause_ms(500);
+            /* (Seldom, as this thread is in every app's process and the switch off nearly everywhere: it woke ten times a second. One
+               turned on in Settings, another process of Megler's, is found within OFF_LOOK_MS.) */
+            pause_ms(OFF_LOOK_MS);
             continue;
         }
         said_off = false;
@@ -921,6 +942,7 @@ void mg_adbd_stop(void)
         return;
     }
     D.stopping = true;
+    mg_cond_broadcast(&D.cond);
     mg_lock_release(&D.lock);
     end_connections();
     mg_thread_join(D.listener);

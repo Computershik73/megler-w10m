@@ -18,7 +18,7 @@ echo "$CORE_CFLAGS $SQL $WEBP" > "$OUT/flags"
 ir() {
   local src="$1" out="$OUT/$(echo "$1" | tr '/' '_').ll"
   if [ ! -f "$out" ] || [ "$src" -nt "$out" ] || [ -n "$(find core/include core/src core/tests -name '*.h' -newer "$out" -print -quit)" ]; then
-    "$CC" $CORE_CFLAGS $SQL $WEBP -O1 -Icore/third_party/zlib -Icore/third_party/libxaac -w -S -emit-llvm -c "$src" -o "$out"
+    "$CC" $CORE_CFLAGS $SQL $WEBP -O1 -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx -w -S -emit-llvm -c "$src" -o "$out"
   fi
 }
 export -f ir

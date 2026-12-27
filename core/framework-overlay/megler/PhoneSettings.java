@@ -192,7 +192,7 @@ public final class PhoneSettings {
             android.util.Log.i("Megler", "Display size: the apps' density " + sDensity + " dpi (the screen's own " + Native.screenDpi() + ")");
             // (the resources made so far take it, as the screen's own changes are given to them)
             android.util.DisplayMetrics m = new android.util.DisplayMetrics();
-            m.setToDefaults();
+            m.meglerScreen();
             android.content.res.Resources.meglerScreenChanged(Screen.screenNow(), m);
         }
     }

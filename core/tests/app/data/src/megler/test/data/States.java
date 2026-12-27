@@ -314,6 +314,21 @@ final class States {
     }
 
     /** With a real window: what a view shows is made to jump as the view is attached, and is let go when it is not the view's any more. */
+    /** What an app asks to know which picture a view has: the drawables of one resource have one constant state, until one is made its own. */
+    static String same(android.content.Context c) {
+        final StringBuilder bad = new StringBuilder();
+        for (int id : new int[] { R.drawable.nine, R.drawable.tint_shape, R.drawable.vector_parts, android.R.color.holo_green_light }) {
+            final Drawable a = c.getDrawable(id), b = c.getResources().getDrawable(id, null);
+            final String name = c.getResources().getResourceEntryName(id);
+            Animations.is(bad, name + ": two of one", "true true true", (a != b) + " " + (a.getConstantState() != null) + " " + (a.getConstantState() == b.getConstantState()));
+            Animations.is(bad, name + ": a copy is another", "true true", (a.getConstantState().newDrawable() != a) + " " + (a.getConstantState().newDrawable(c.getResources()).getClass() == a.getClass()));
+            Animations.is(bad, name + ": one's own", "true false", (b.mutate() == b) + " " + (a.getConstantState() == b.getConstantState()));
+        }
+        final android.widget.ImageView v = new android.widget.ImageView(c);
+        v.setImageResource(R.drawable.tint_shape);
+        Animations.is(bad, "a view's", "true false", v.getDrawable().getConstantState().equals(c.getDrawable(R.drawable.tint_shape).getConstantState()) + " " + v.getDrawable().getConstantState().equals(c.getDrawable(R.drawable.nine).getConstantState()));
+        return bad.toString();
+    }
     static void start(Activity a) {
         StringBuilder bad = new StringBuilder();
         try {

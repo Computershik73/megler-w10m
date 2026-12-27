@@ -40,7 +40,7 @@ import java.util.Map;
  *   webview-hit-test-opaqueness  HitTestOpaqueness left as the field trial testing config has it (on)
  *
  * And switches no flag of the list has, put on the WebView's command line by Megler itself (switches(), below): the
- * graphics processor's memory Chromium may take, in a 32-bit process.
+ * graphics processor's memory Chromium may take, in a 32-bit process, and the extensions a page is not to be offered.
  */
 public final class WebViewFlags {
     private WebViewFlags() {}
@@ -64,6 +64,12 @@ public final class WebViewFlags {
      * images 32 MB: Chromium's own switches force-gpu-mem-available-mb and force-gpu-mem-discardable-limit-mb, which the
      * WebView reads (they are not among its developer mode's flags, hence put on its command line here). The flag
      * webview-gpu-full leaves Chromium's own budgets; a 64-bit process has them always.
+     *
+     * Where the display makes OpenGL ES 2 at most (Direct3D's feature level 9_3), Chromium is told of GL_OES_depth_texture,
+     * without which it takes no depth together with a stencil for there and gives no page WebGL (ndk/mg_egl.c,
+     * chromium_extensions); but no texture of depth can be read there (Direct3D has it from level 10 on), so pages are not
+     * offered WEBGL_depth_texture: Chromium's own switch disable-gl-extensions. A page that finds none draws its shadows another
+     * way, or without them.
      */
     public static synchronized Map<String, String> switches() {
         if (sSwitches == null) {
@@ -72,6 +78,7 @@ public final class WebViewFlags {
                 s.put("force-gpu-mem-available-mb", "64");
                 s.put("force-gpu-mem-discardable-limit-mb", "32");
             }
+            if (EGLNative.glesVersion() < 0x30000) s.put("disable-gl-extensions", "GL_ANGLE_depth_texture,GL_OES_depth_texture");
             sSwitches = s;
         }
         return sSwitches;
@@ -153,8 +160,10 @@ public final class WebViewFlags {
                 Object back = value.invoke(line, e.getKey());
                 said.append(said.length() > 0 ? " " : "").append("--").append(e.getKey()).append('=').append(back);
             }
-            android.util.Log.i("Megler", "the WebView's command line has " + said + " (Megler's, in a 32-bit process: Chromium's graphics memory, "
-                    + "the tiles and the decoded images, is the process's addresses here; the flag webview-gpu-full leaves Chromium's own)");
+            android.util.Log.i("Megler", "the WebView's command line has " + said + " (Megler's:"
+                    + (s.containsKey("force-gpu-mem-available-mb") ? " in a 32-bit process Chromium's graphics memory, the tiles and the decoded images, is the "
+                            + "process's addresses; the flag webview-gpu-full leaves Chromium's own" : "")
+                    + (s.containsKey("disable-gl-extensions") ? (s.size() > 1 ? ";" : "") + " no texture of depth can be read where OpenGL ES is 2 at most" : "") + ")");
         } catch (Throwable t) {
             android.util.Log.w("Megler", "the WebView's switches " + s + " are not put on its command line: " + t);
         }

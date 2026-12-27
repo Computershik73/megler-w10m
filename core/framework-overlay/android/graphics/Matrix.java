@@ -8,7 +8,8 @@
 // Why. Spotify asks where its views are, to log what is seen, all the time: View.getLocationInWindow,
 // getGlobalVisibleRect and Compose's transformMatrixToGlobal, every one of them through these. Its main thread made 6 MB of
 // these arrays a second, half of all it made, and the collector ran every second and stopped it for 200 ms; once it spent
-// 34 s on input and messages and drew one frame (package 663). Everything else is the original's, unchanged.
+// 34 s on input and messages and drew one frame (package 663). A quarter turn is one exactly here (snap). Everything else is the
+// original's, unchanged.
 package android.graphics;
 
 /** A 3x3 transform, as Android keeps it: MSCALE_X, MSKEW_X, MTRANS_X / MSKEW_Y, MSCALE_Y, MTRANS_Y / MPERSP_0..2. */
@@ -59,9 +60,19 @@ public class Matrix {
     public void setTranslate(float dx, float dy) { setAffine(1, 0, dx, 0, 1, dy); }
     public void setScale(float sx, float sy, float px, float py) { setAffine(sx, 0, px - sx * px, 0, sy, py - sy * py); }
     public void setScale(float sx, float sy) { setScale(sx, sy, 0, 0); }
+    /*
+     * A sine or a cosine as Android's matrices take it (Skia's SkScalarSinSnapToZero): none where it is next to none. The cosine of a
+     * right angle is 6e-17 to Math.cos: a picture turned upright by its EXIF was "turned askew" to rectStaysRect (and lost its RGB_565),
+     * a whole turn was not isIdentity, and a rectangle clip under a canvas turned by 90 degrees (an edge's glow at the sides) was cut out
+     * by a mask on the graphics processor instead of being the plain rectangle it is.
+     */
+    static float snap(double v) {
+        float f = (float) v;
+        return Math.abs(f) <= 1f / (1 << 16) ? 0 : f;
+    }
     public void setRotate(float d, float px, float py) {
         double a = Math.toRadians(d);
-        setSinCos((float) Math.sin(a), (float) Math.cos(a), px, py);
+        setSinCos(snap(Math.sin(a)), snap(Math.cos(a)), px, py);
     }
     public void setRotate(float d) { setRotate(d, 0, 0); }
     public void setSinCos(float sin, float cos, float px, float py) { setAffine(cos, -sin, px - cos * px + sin * py, sin, cos, py - sin * px - cos * py); }
@@ -74,7 +85,7 @@ public class Matrix {
     public boolean preScale(float sx, float sy) { return preScale(sx, sy, 0, 0); }
     public boolean preRotate(float d, float px, float py) {
         double a = Math.toRadians(d);
-        float c = (float) Math.cos(a), sn = (float) Math.sin(a);
+        float c = snap(Math.cos(a)), sn = snap(Math.sin(a));
         preAffine(c, -sn, px - c * px + sn * py, sn, c, py - sn * px - c * py);
         return true;
     }
@@ -87,7 +98,7 @@ public class Matrix {
     public boolean postScale(float sx, float sy) { return postScale(sx, sy, 0, 0); }
     public boolean postRotate(float d, float px, float py) {
         double a = Math.toRadians(d);
-        float c = (float) Math.cos(a), sn = (float) Math.sin(a);
+        float c = snap(Math.cos(a)), sn = snap(Math.sin(a));
         postAffine(c, -sn, px - c * px + sn * py, sn, c, py - sn * px - c * py);
         return true;
     }

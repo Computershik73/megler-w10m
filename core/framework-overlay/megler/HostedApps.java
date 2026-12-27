@@ -673,12 +673,13 @@ public final class HostedApps {
                 return f;
             }
             @Override public SharedPreferences getSharedPreferences(String name, int mode) {
-                synchronized (prefs) {
-                    SharedPreferences p = prefs.get(name);
-                    if (p == null) { p = new android.content.MeglerSharedPreferences(new File(dir("shared_prefs"), name + ".xml")); prefs.put(name, p); }
-                    return p;
-                }
+                return android.content.MeglerSharedPreferences.named(prefs, this, name);
             }
+            @Override public File getSharedPreferencesPath(String name) { return new File(dir("shared_prefs"), name + ".xml"); }
+            @Override public void meglerForgetPreferences(String name) { synchronized (prefs) { prefs.remove(name); } }
+            @Override public boolean deleteSharedPreferences(String name) { return android.content.MeglerSharedPreferences.delete(this, name); }
+            @Override public boolean moveSharedPreferencesFrom(Context from, String name) { return android.content.MeglerSharedPreferences.move(from, this, name); }
+            @Override public boolean moveDatabaseFrom(Context from, String name) { return android.content.MeglerSharedPreferences.moveFiles(from.getDatabasePath(name), getDatabasePath(name)) != -1; }
             @Override public Context createPackageContext(String other, int flags) throws PackageManager.NameNotFoundException {
                 return pkg.equals(other) ? this : super.createPackageContext(other, flags);
             }

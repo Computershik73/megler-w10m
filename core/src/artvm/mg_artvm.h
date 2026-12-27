@@ -97,6 +97,18 @@ void *mg_artvm_out(mg_jobj *o);
 
 /* The calling thread's JNIEnv, attaching the thread to the VM when it is not yet. */
 void *mg_artvm_env(void);
+/*
+ * What ART says thread `t`, the calling one, does (art/runtime/thread_state.h; 0: it is none of ART's), and whether an address is
+ * in libart.so: for the end of one of the app's processes (bionic/mg_libc_misc.c, mg_process_may_stop).
+ */
+enum { MG_ART_TIMED_WAITING = 68, MG_ART_SLEEPING = 69, MG_ART_BLOCKED = 70, MG_ART_WAITING = 71, MG_ART_NATIVE = 91 };
+struct mg_gthread;
+int mg_artvm_thread_state(const struct mg_gthread *t);
+bool mg_artvm_is_code(mg_addr a);
+/* An object's monitor left once by the calling thread, however it was entered; false where the thread has it no more. */
+bool mg_artvm_monitor_exit(mg_jobj *o);
+/* The calling thread `t` is to end where it is: whether ART has it no more, detached where it can be. */
+bool mg_artvm_leave(const struct mg_gthread *t);
 
 /* Natives in C, as mg_dvm_register takes them: kept, and registered with ART for each class it has (mg_artvm_bind). */
 void mg_artvm_register(const mg_jhle *table);
@@ -134,6 +146,16 @@ void *mg_artvm_direct_buffer(mg_jobj *o, i64 *capacity);
 void *mg_artvm_array_address(mg_jobj *o);
 /* A host thread as one of the app's (mg_dvm_thread_attach) and its end (mg_dvm_thread_detach); an object thrown. */
 bool mg_artvm_attach(const char *name, bool daemon);
+/*
+ * Native code's own call that C answers with Java's code (a function of libmediandk's: drivers/mg_java_nmedia.c), a scope as a native
+ * method is: the arrays C makes or is given in it are its own copies, written back and forgotten as it ends, and the handles let go of.
+ * Outside a native method there is no such end, and each array would be written back and read again by every later call of the thread's.
+ */
+typedef struct mg_artvm_call { void *arrays; int n, cap; } mg_artvm_call;
+void mg_artvm_call_begin(mg_artvm_call *c);
+void mg_artvm_call_end(mg_artvm_call *c);
+/* A thread of the app's ends: one that only the layer had made known to ART is made unknown to it. */
+void mg_artvm_thread_ends(void);
 void mg_artvm_detach(void);
 void mg_artvm_throw_object(mg_jobj *e);
 /* A shared library of the app's on its own class loader (megler.Native.appLibraryPaths), and those so far ("a:b"), or NULL. */
@@ -152,6 +174,8 @@ mg_jobj *mg_artvm_throwable_loader(mg_jobj *t);
 bool mg_artvm_hot_start(void);
 bool mg_artvm_hot_say(void);
 void mg_artvm_hot_rest(bool rest);
+/* The framework's bare signatures called since it was last asked, said (drivers/mg_java.c, hot_main). */
+void mg_artvm_stubs_say(void);
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer);
 void mg_artvm_gc_totals(u64 *collections, u64 *ns);
 /* ART's collector asked for what Megler's natives want (dvm/mg_dvm_gc.c routes here): a collection, finalization, native memory made. */
@@ -195,6 +219,8 @@ bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap);
 mg_jobj *mg_artvm_pending(void);
 void mg_artvm_clear_pending(void);
 const char *mg_artvm_describe_pending(char *buf, size_t n);
+/* The pending exception's frames and its causes' (mg_dvm_pending_stacks). */
+size_t mg_artvm_pending_stacks(char *buf, size_t n);
 
 #ifdef __cplusplus
 }

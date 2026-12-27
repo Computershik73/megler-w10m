@@ -697,7 +697,7 @@ static void ctx_obb_dirs(mg_jcall *c)
     c->ret.l = a;
 }
 
-static void process_tid(mg_jcall *c) { c->ret.i = mg_gthread_self()->tid; }
+static void process_tid(mg_jcall *c) { c->ret.i = mg_gthread_told_tid(mg_gthread_self()); }
 
 /* ------------------------------------------------------------ FMOD's output
  *

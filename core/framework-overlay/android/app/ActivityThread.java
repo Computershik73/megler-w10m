@@ -133,11 +133,20 @@ public final class ActivityThread {
         AppBindData data = sCurrentActivityThread.mBoundApplication;
         return data != null ? data.info : null;
     }
+    /** Megler: the package's LoadedApk in another of the app's processes (megler.Processes), one of its own as on Android: that
+     *  process's class loader; `ai` another package's whose code runs there, null for the app's. Null before the app is bound. */
+    public static LoadedApk meglerOfProcess(ClassLoader loader, android.content.pm.ApplicationInfo ai) {
+        LoadedApk own = meglerPackageInfo();
+        if (own == null) return null;
+        return new LoadedApk(sCurrentActivityThread, ai != null ? ai : own.getApplicationInfo(), loader, loader, null, own.getResources());
+    }
+    /** Megler: that process's Application, made and attached, which its LoadedApk keeps. */
+    public static void meglerProcessApplication(LoadedApk of, Application app) { if (of != null) of.meglerApplicationMade(app); }
     /** Megler: the LoadedApk of the package `base` is the base context of (Application.attach's mLoadedApk), null for another. */
     static LoadedApk meglerPackageInfoOf(android.content.Context base) {
         ActivityThread t = sCurrentActivityThread;
         AppBindData data = t.mBoundApplication;
-        return data != null && base != null && base == t.mBoundContext ? data.info : null;
+        return data != null && base != null && base == t.mBoundContext ? data.info : megler.Processes.packageInfoOf(base);
     }
     /** Android's: the LoadedApk of a package the process has code of (here the app's own, else null). */
     public final LoadedApk peekPackageInfo(String packageName, boolean includeCode) {

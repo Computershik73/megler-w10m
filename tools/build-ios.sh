@@ -37,7 +37,7 @@ compile() {
       asm) "$CC" $ASM_FLAGS -c "$src" -o "$obj" 2> "$obj.log" || { cat "$obj.log"; return 1; } ;;
       sys) "$CC" $SYS_CFLAGS -O1 -g -c "$src" -o "$obj" 2> "$obj.log" || { cat "$obj.log"; return 1; } ;;
       shell) "$CC" $SHELL_CFLAGS -c "$src" -o "$obj" 2> "$obj.log" || { cat "$obj.log"; return 1; } ;;
-      *) "$CC" $CORE_CFLAGS $SQL $WEBP -O2 -g -Icore/third_party/zlib -Icore/third_party/libxaac $3 -c "$src" -o "$obj" 2> "$obj.log" || { cat "$obj.log"; return 1; } ;;
+      *) "$CC" $CORE_CFLAGS $SQL $WEBP -O2 -g -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx $3 -c "$src" -o "$obj" 2> "$obj.log" || { cat "$obj.log"; return 1; } ;;
     esac
     grep -v -e "unused function 'load_class_desc'" -e 'load_class_desc(const char' "$obj.log" | grep -q 'warning\|error' && cat "$obj.log" || true
   fi

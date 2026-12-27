@@ -45,6 +45,9 @@ using winrt::Windows::Security::Credentials::PasswordCredential;
 
 /// How long a scan of Windows' is waited for, and how long what is known of the state and the connection is kept.
 constexpr std::chrono::seconds scanLimit{10}, stateKept{10}, connectionKept{10};
+/// How long what is known of the connection and of the networks Windows knows is given at once, asked for again behind it
+/// (Kept::age): longer ago than that, it is waited for.
+constexpr std::chrono::seconds connectionStands{60}, knownKept{30}, knownStands{3600};
 /// How long a call of the core's waits for this host's thread at most: a scan's limit and a little.
 constexpr std::chrono::seconds callLimit{15};
 /// How long joining a network is waited for (Windows' own gives up after about 20 seconds), and turning the radio.
@@ -57,6 +60,15 @@ public:
     Worker(const Worker&) = delete;
     Worker& operator=(const Worker&) = delete;
 
+    /// `f` run on this thread, no one waiting for it.
+    void post(std::function<void()> f) {
+        {
+            std::lock_guard<std::mutex> lock(mutex_);
+            queue_.push_back(guarded(std::move(f)));
+        }
+        wake_.notify_one();
+    }
+
     /// `f` run on this thread, the caller waiting for it up to `limit`: false when it had not ended by then (it still runs,
     /// and what it fills must be the caller's to share: a shared_ptr's).
     bool run(std::function<void()> f, std::chrono::seconds limit) {
@@ -68,14 +80,8 @@ public:
         auto done = std::make_shared<Done>();
         {
             std::lock_guard<std::mutex> lock(mutex_);
-            queue_.push_back([f = std::move(f), done] {
-                try {
-                    f();
-                } catch (const winrt::hresult_error& e) {
-                    shellLog::write(format("wifi: an error of Windows' (0x%08X): %s", unsigned(e.code()), narrow(e.message()).c_str()));
-                } catch (...) {
-                    shellLog::write("wifi: an unexpected exception");
-                }
+            queue_.push_back([f = guarded(std::move(f)), done] {
+                f();
                 std::lock_guard<std::mutex> l(done->mutex);
                 done->done = true;
                 done->cv.notify_all();
@@ -87,6 +93,18 @@ public:
     }
 
 private:
+    static std::function<void()> guarded(std::function<void()> f) {
+        return [f = std::move(f)] {
+            try {
+                f();
+            } catch (const winrt::hresult_error& e) {
+                shellLog::write(format("wifi: an error of Windows' (0x%08X): %s", unsigned(e.code()), narrow(e.message()).c_str()));
+            } catch (...) {
+                shellLog::write("wifi: an unexpected exception");
+            }
+        };
+    }
+
     void loop() {
         winrt::init_apartment(winrt::apartment_type::multi_threaded);
         for (;;) {
@@ -107,8 +125,17 @@ private:
     std::thread thread_;
 };
 
+/// The questions Windows answers at once: the state, the connection, the networks it knows.
 Worker& worker() {
     // Never destroyed: an app's thread may be in a call when the process ends.
+    static Worker* const w = new Worker();
+    return *w;
+}
+
+/// What takes seconds: a scan, joining a network, turning the radio. They had one thread with the questions, which then waited
+/// for them: WifiManager.getConnectionInfo, which Android answers at once, stood behind a scan of 4.3 seconds that Google Play
+/// services had asked for, and WhatsApp's main thread with it (the HP Elite x3, 996).
+Worker& slowWorker() {
     static Worker* const w = new Worker();
     return *w;
 }
@@ -125,8 +152,22 @@ std::vector<WiFiAvailableNetwork> gLastAvailable;
 bool gHaveConnection = false, gConnected = false;
 megler_wifi_network gConnection = {};
 std::chrono::steady_clock::time_point gConnectionAt{};
+/// How often the connection may have become another (connectionChanged): what was asked before such a change is not taken for what is after it.
+unsigned gConnectionChanges = 0;
+/// The networks Windows knows, as knownThunk gives them, and when they were asked for; one is asking for them, or for the connection, now.
+bool gHaveKnown = false;
+std::string gKnown;
+int gKnownCount = 0;
+std::chrono::steady_clock::time_point gKnownAt{};
+std::atomic<bool> gKnownAsked{false}, gConnectionAsked{false};
 int gSaidState = -1;
 int gScanErrors = 0;
+
+/// (gMutex held.) What is known of the connection counts no more.
+void connectionChanged() {
+    gHaveConnection = false;
+    gConnectionChanges++;
+}
 
 const char* accessName(WiFiAccessStatus s) {
     switch (s) {
@@ -325,8 +366,8 @@ int scanNow(std::vector<megler_wifi_network>& out, long long& when) {
         std::lock_guard<std::mutex> lock(gMutex);
         gLastReport = out;
         gLastAvailable = std::move(available);
-        // (The connection's channel and security are its access point's in this report: asked again with it.)
-        gConnectionAt = {};
+        // (The connection's channel and security are its access point's in this report: asked again with it, the one there is standing till then.)
+        gConnectionAt = std::min(gConnectionAt, std::chrono::steady_clock::now() - connectionKept);
     }
     static std::atomic<int> said{0};
     if (said++ < 1)
@@ -485,9 +526,11 @@ int frequencyOfChannel(int ch) {
 /// On the worker: the network the phone is connected to by Wi-Fi, kept under gMutex.
 void connectionNow() {
     WiFiAdapter adapter{nullptr};
+    unsigned changes;
     {
         std::lock_guard<std::mutex> lock(gMutex);
         adapter = gAdapter;
+        changes = gConnectionChanges;
     }
     megler_wifi_network c = {};
     bool connected = false;
@@ -557,7 +600,8 @@ void connectionNow() {
     gHaveConnection = true;
     gConnected = connected;
     gConnection = c;
-    gConnectionAt = std::chrono::steady_clock::now();
+    // (Another network since it was asked for: this may be the one before, and the next question waits for the one there is.)
+    gConnectionAt = std::chrono::steady_clock::now() - (changes == gConnectionChanges ? std::chrono::seconds(0) : connectionStands);
 }
 
 /// On the worker: the phone joined to the network of that SSID the last report heard, the strongest (a scan made first when none
@@ -594,9 +638,10 @@ int joinNow(const std::string& ssid, const std::string& password, bool withPassw
         status = adapter.ConnectAsync(best, WiFiReconnectionKind::Automatic).get().ConnectionStatus();
     }
     {
-        // (The connection is asked again: it is this network now, or still the one before.)
+        // (The connection is asked again: it is this network now, or still the one before; and Windows may know one network more.)
         std::lock_guard<std::mutex> lock(gMutex);
-        gConnectionAt = {};
+        connectionChanged();
+        gHaveKnown = false;
     }
     shellLog::write(format("wifi: joining \"%s\": Windows says %d", ssid.c_str(), int(status)));
     switch (status) {
@@ -622,7 +667,7 @@ bool powerNow(bool on) {
             // (The state is looked at again.)
             std::lock_guard<std::mutex> lock(gMutex);
             gStateAt = {};
-            gConnectionAt = {};
+            connectionChanged();
         }
         shellLog::write(format("wifi: the radio turned %s: %s", on ? "on" : "off", done ? "done" : "refused"));
         return done;
@@ -642,7 +687,7 @@ int MEGLER_CB scanThunk(void*, megler_wifi_network* out, int max, long long* tim
         int n = -1;
     };
     auto r = std::make_shared<Result>();
-    if (!worker().run([r] { r->n = scanNow(r->networks, r->when); }, callLimit)) return -1;
+    if (!slowWorker().run([r] { r->n = scanNow(r->networks, r->when); }, callLimit)) return -1;
     const int n = std::min(r->n, max);
     for (int i = 0; i < n; i++) out[i] = r->networks[size_t(i)];
     *time_ns = r->when;
@@ -652,14 +697,19 @@ int MEGLER_CB scanThunk(void*, megler_wifi_network* out, int max, long long* tim
 bool MEGLER_CB connectionThunk(void*, megler_wifi_network* out) {
     // (Windows is asked for the access here too, which shows the user nothing: an app may ask for its connection before any scan.)
     if (state(true) != MEGLER_WIFI_ON) return false;
+    std::chrono::steady_clock::duration age;
     {
         std::lock_guard<std::mutex> lock(gMutex);
-        if (gHaveConnection && std::chrono::steady_clock::now() - gConnectionAt < connectionKept) {
-            if (gConnected) *out = gConnection;
-            return gConnected;
-        }
+        age = gHaveConnection ? std::chrono::steady_clock::now() - gConnectionAt : std::chrono::steady_clock::duration::max();
     }
-    worker().run([] { connectionNow(); }, callLimit);
+    if (age >= connectionStands) {
+        worker().run([] { connectionNow(); }, callLimit);
+    } else if (age >= connectionKept && !gConnectionAsked.exchange(true)) {
+        worker().post([] {
+            gConnectionAsked = false;
+            connectionNow();
+        });
+    }
     std::lock_guard<std::mutex> lock(gMutex);
     if (gHaveConnection && gConnected) *out = gConnection;
     return gHaveConnection && gConnected;
@@ -670,48 +720,75 @@ int MEGLER_CB joinThunk(void*, const unsigned char* ssid, int ssidSize, const ch
     auto r = std::make_shared<int>(MEGLER_WIFI_JOIN_TIMEOUT);
     const std::string name(reinterpret_cast<const char*>(ssid), size_t(ssidSize)), pw = password ? password : "";
     const bool withPassword = password != nullptr;
-    if (!worker().run([r, name, pw, withPassword] { *r = joinNow(name, pw, withPassword); }, joinLimit)) return MEGLER_WIFI_JOIN_TIMEOUT;
+    if (!slowWorker().run([r, name, pw, withPassword] { *r = joinNow(name, pw, withPassword); }, joinLimit)) return MEGLER_WIFI_JOIN_TIMEOUT;
     return *r;
 }
 
-/// The networks Windows knows, its Wi-Fi profiles (megler_wifi_host.known): "<kind>\t<name>\n" each, by the profile's
-/// authentication (open, wep, psk, eap); -1 when Windows would not say.
-int MEGLER_CB knownThunk(void*, char* out, int size) {
-    auto text = std::make_shared<std::string>();
-    auto count = std::make_shared<int>(-1);
-    if (!worker().run([text, count] {
+/// On the worker: the networks Windows knows, its Wi-Fi profiles (megler_wifi_host.known): "<kind>\t<name>\n" each, by the
+/// profile's authentication (open, wep, psk, eap), kept under gMutex; what was known stays where Windows will not say.
+void knownNow() {
+    const auto t0 = std::chrono::steady_clock::now();
+    std::string text;
+    int n = 0;
+    try {
+        for (const ConnectionProfile& p : winrt::Windows::Networking::Connectivity::NetworkInformation::GetConnectionProfiles()) {
+            if (!p.IsWlanConnectionProfile()) continue;
+            const std::string name = narrow(p.ProfileName());
+            if (name.empty()) continue;
+            std::string kind = "psk";
             try {
-                int n = 0;
-                for (const ConnectionProfile& p : winrt::Windows::Networking::Connectivity::NetworkInformation::GetConnectionProfiles()) {
-                    if (!p.IsWlanConnectionProfile()) continue;
-                    const std::string name = narrow(p.ProfileName());
-                    if (name.empty()) continue;
-                    std::string kind = "psk";
-                    try {
-                        using winrt::Windows::Networking::Connectivity::NetworkAuthenticationType;
-                        switch (p.NetworkSecuritySettings().NetworkAuthenticationType()) {
-                            case NetworkAuthenticationType::None: case NetworkAuthenticationType::Open80211: kind = "open"; break;
-                            case NetworkAuthenticationType::SharedKey80211: kind = "wep"; break;
-                            case NetworkAuthenticationType::Wpa: case NetworkAuthenticationType::Rsna: kind = "eap"; break;
-                            default: kind = "psk"; break;
-                        }
-                    } catch (const winrt::hresult_error&) {}
-                    *text += kind + "\t" + name + "\n";
-                    n++;
+                using winrt::Windows::Networking::Connectivity::NetworkAuthenticationType;
+                switch (p.NetworkSecuritySettings().NetworkAuthenticationType()) {
+                    case NetworkAuthenticationType::None: case NetworkAuthenticationType::Open80211: kind = "open"; break;
+                    case NetworkAuthenticationType::SharedKey80211: kind = "wep"; break;
+                    case NetworkAuthenticationType::Wpa: case NetworkAuthenticationType::Rsna: kind = "eap"; break;
+                    default: kind = "psk"; break;
                 }
-                *count = n;
-            } catch (const winrt::hresult_error& e) {
-                shellLog::write(format("wifi: Windows' known networks not listed (0x%08X): %s", unsigned(e.code()), narrow(e.message()).c_str()));
-            }
-        }, callLimit)) return -1;
-    if (*count < 0 || int(text->size()) >= size) return -1;
-    memcpy(out, text->c_str(), text->size() + 1);
-    return *count;
+            } catch (const winrt::hresult_error&) {}
+            text += kind + "\t" + name + "\n";
+            n++;
+        }
+    } catch (const winrt::hresult_error& e) {
+        shellLog::write(format("wifi: Windows' known networks not listed (0x%08X): %s", unsigned(e.code()), narrow(e.message()).c_str()));
+        return;
+    }
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        gKnown = std::move(text);
+        gKnownCount = n;
+        gHaveKnown = true;
+        gKnownAt = std::chrono::steady_clock::now();
+    }
+    static std::atomic<int> said{0};
+    if (said++ < 1)
+        shellLog::write(format("wifi: Windows knows %d networks, listed in %lld ms", n,
+                               (long long)std::chrono::duration_cast<std::chrono::milliseconds>(std::chrono::steady_clock::now() - t0).count()));
+}
+
+/// The networks Windows knows; -1 when it would not say. Those last heard of are given at once and asked for again behind it.
+int MEGLER_CB knownThunk(void*, char* out, int size) {
+    std::chrono::steady_clock::duration age;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        age = gHaveKnown ? std::chrono::steady_clock::now() - gKnownAt : std::chrono::steady_clock::duration::max();
+    }
+    if (age >= knownStands) {
+        worker().run([] { knownNow(); }, callLimit);
+    } else if (age >= knownKept && !gKnownAsked.exchange(true)) {
+        worker().post([] {
+            gKnownAsked = false;
+            knownNow();
+        });
+    }
+    std::lock_guard<std::mutex> lock(gMutex);
+    if (!gHaveKnown || int(gKnown.size()) >= size) return -1;
+    memcpy(out, gKnown.c_str(), gKnown.size() + 1);
+    return gKnownCount;
 }
 
 bool MEGLER_CB powerThunk(void*, bool on) {
     auto r = std::make_shared<bool>(false);
-    if (!worker().run([r, on] { *r = powerNow(on); }, powerLimit)) return false;
+    if (!slowWorker().run([r, on] { *r = powerNow(on); }, powerLimit)) return false;
     return *r;
 }
 
@@ -733,6 +810,12 @@ megler_wifi_host WifiHost::callbacks() {
     host.power = &powerThunk;
     host.known = &knownThunk;
     return host;
+}
+
+void WifiHost::networkChanged() {
+    std::lock_guard<std::mutex> lock(gMutex);
+    connectionChanged();
+    if (gHaveKnown) gKnownAt = std::min(gKnownAt, std::chrono::steady_clock::now() - knownKept);
 }
 
 std::string WifiHost::summary() {

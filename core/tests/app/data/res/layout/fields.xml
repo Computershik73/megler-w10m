@@ -1,0 +1,10 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Fields as layouts make them (Fields.java): of no kind named, of a line whatever is said of its lines, of several, a password; and a line nobody types into. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="300px" android:layout_height="wrap_content" android:orientation="vertical">
+    <EditText android:layout_width="300px" android:layout_height="wrap_content"/>
+    <EditText android:layout_width="300px" android:layout_height="wrap_content" android:inputType="text" android:maxLines="5"/>
+    <EditText android:layout_width="300px" android:layout_height="wrap_content" android:inputType="textMultiLine" android:maxLines="5"/>
+    <EditText android:layout_width="300px" android:layout_height="wrap_content" android:inputType="textPassword"/>
+    <EditText android:layout_width="300px" android:layout_height="wrap_content" android:singleLine="true"/>
+    <TextView android:layout_width="300px" android:layout_height="wrap_content" android:singleLine="true"/>
+</LinearLayout>

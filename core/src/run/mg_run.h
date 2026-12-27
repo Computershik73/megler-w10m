@@ -72,6 +72,8 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
  * google-signed-out, which megler.Accounts acts on.
  */
 bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, const char *package);
+/* Whether Google's own Play services have this device registered and a Google account is signed in. */
+bool mg_run_services_settled(const char *storage_dir);
 /*
  * What mg_run_files does next: where Google Play services have no data yet (no <storage_dir>/services/<data or
  * data-microg>/com.google.android.gms: a first start, or Clear Data just done), the mark .megler-keystore-shared is left
@@ -170,6 +172,13 @@ typedef struct mg_media_volume {
 void mg_media_volume_read(mg_media_volume *out);
 /* False when it is what it was already. A level below 0: not followed (the rest is then nothing). */
 bool mg_media_volume_set(float level, bool muted, bool settable);
+/*
+ * The app sets it: Windows is asked by `ask` (megler_audio_host.volume), whether it took it. It is so here before Windows is
+ * asked, as what Windows says of it, or of a change after it, comes later and stands. A change the app is still to be told of
+ * is then the one it has made itself: two changes of Windows' at once, a move and a mute, were told as a mute each, the
+ * second after the app had set the volume because of the first -- one that turns it up when it is muted did so twice.
+ */
+bool mg_media_volume_by_app(float level, int mute, bool (MEGLER_CB *ask)(void *user, float level, int mute), void *user);
 u32 mg_media_volume_changes(void);
 
 /* The phone's cellular side, as megler_set_cellular says it (megler.h). Until it is said: no SIM. */
@@ -225,6 +234,9 @@ void mg_run_orientation_requested(int requested);
 void mg_run_count_frame(void);
 /* The app has ended; tells the shell once. */
 void mg_run_ended(int status, const char *reason);
+/* Nothing caught an exception on the main thread, and the app's handler of such has it: should that end the process, this is what it ends for, not an exit of the
+   app's own; NULL: it goes on. */
+void mg_run_dying(const char *reason);
 /*
  * The app's own process is ending with activities still to come (megler.Restarts, from the Java exit): the shell is to start
  * the app again for them (megler_restart_asked), `activity` the first, for the log. Before the exit's mg_run_ended.

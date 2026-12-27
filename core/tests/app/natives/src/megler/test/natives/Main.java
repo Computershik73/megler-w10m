@@ -368,6 +368,18 @@ public class Main extends Activity {
             return "64x64 stride=256 format=1 rc=0".equals(told) && bm.getPixel(4, 4) == 0xFF00FF00 && bm.getPixel(20, 40) == 0xFFFF0000 && bm.getPixel(40, 4) == 0xFF0000FF
                     && bm.getPixel(15, 15) == 0xFF00FF00 && bm.getPixel(16, 16) == 0xFFFF0000 && bm.getPixel(63, 63) == 0x80FFFFFF;
         });
+        // One of two bytes a pixel and one of its alpha alone are so to native code; it writes one pixel, and the others keep what they had.
+        step("bitmap-forms", () -> {
+            Bitmap two = Bitmap.createBitmap(4, 2, Bitmap.Config.RGB_565), one = Bitmap.createBitmap(4, 2, Bitmap.Config.ALPHA_8), four = Bitmap.createBitmap(1, 1, Bitmap.Config.ARGB_8888);
+            two.setPixels(new int[] { 0xFF123456, 0xFFFFFFFF, 0xFF000000, 0xFF0000FF, 0xFF00FF00, 0xFFFF0000, 0xFF808080, 0xFF00FFFF }, 0, 4, 0, 0, 4, 2);
+            one.setPixels(new int[] { 0x80000000, 0xFF000000, 0, 0x01000000, 0x02000000, 0x03000000, 0xFE000000, 0x40000000 }, 0, 4, 0, 0, 4, 2);
+            four.setHasAlpha(false);
+            detail = Lib.forms(two, 0xF81F) + ", " + Lib.forms(one, 0x41) + ", " + Lib.forms(four, 0) + "; " + Integer.toHexString(two.getPixel(0, 0) & 0xFFF8FCF8) + " "
+                    + Integer.toHexString(two.getPixel(1, 0)) + " " + Integer.toHexString(two.getPixel(3, 1)) + ", " + Integer.toHexString(one.getPixel(0, 0)) + " " + Integer.toHexString(one.getPixel(1, 0)) + " "
+                    + Integer.toHexString(one.getPixel(3, 1));
+            return ("4x2 stride=8 format=4 flags=1 rc=0,0 one: 11aa ffff 0 1f 7e0 f800 8410 7ff, 4x2 stride=4 format=8 flags=0 rc=0,0 one: 80 ff 0 1 2 3 fe 40, "
+                    + "1x1 stride=4 format=1 flags=1 rc=0,0 one: 0; ff103450 ffff00ff ff00ffff, 80000000 41000000 40000000").equals(detail);
+        });
         // A hardware buffer of native code's as a Java HardwareBuffer (AHardwareBuffer_toHardwareBuffer), and back
         // (_fromHardwareBuffer), and a Bitmap of what it holds (Bitmap.wrapHardwareBuffer), as Office's airspace.Image draws
         // its content (issue #75); closed, it is no buffer.
@@ -382,6 +394,22 @@ public class Main extends Activity {
                     && bm != null && bm.getWidth() == 4 && bm.getPixel(0, 0) == 0xFFFF0000 && bm.getPixel(3, 1) == 0xFF00FF00 && !bm.isMutable();
             hb.close();
             return ok && hb.isClosed() && Bitmap.wrapHardwareBuffer(hb, null) == null;
+        });
+        // Native code's image reader (libmediandk's AImageReader), as Chromium has one for each video of a page: drawn on by
+        // native code through its window and by Java through its Surface (ANativeWindow_toSurface), its pictures taken (jni/images.c).
+        step("image-reader", () -> {
+            detail = Images.reader();
+            return ("made=0 again=0 refused=-10004,-10004 about=8x4,23,2 window=1 none=-30001,1,-1"
+                    + "; drawn=0 told=1,1 taken=0,-1 6x2 0,0,6,2 format=23 planes=3 timed=1 buffer=6x2,1 ff0000ff ff00ff00 yuv=52,90,5a,f0"
+                    + "; surface=1 told=4 first=ffff0000 newest=ff604020 third=-30002; quiet=4; gone=1").equals(detail);
+        });
+        // Native code's decoders and media files (libmediandk's AMediaCodec and AMediaExtractor), as VLC, Unity's films and FFmpeg have
+        // them: a film's pictures as bytes, on a surface and from callbacks, a sound, a file through a reader of its own (jni/nmedia.c).
+        step("native-media", () -> {
+            detail = Media.run(getAssets(), getCacheDir());
+            return detail.startsWith("open=0 tracks=1 video/avc 64x48 ") && detail.contains(" csd=1 rate=23.5 sample=0,1,1; c2.megler.avc.decoder encoder=0 buffers=0: 90 of 90, ended=1 formats=1 colour=21 64x48 64x48")
+                    && detail.contains("; surface=0: 90, ended=1 colour=7f000789; called back=0: 90 of 90, ended=1 formats=1 errors=0; own reader=0: 90 samples, read=1, after=-1; written=0: 90; sound=0: audio/mp4a-latm ")
+                    && detail.contains(", bytes, ended=1; threads=3, read 90 of 64x48 turned 90; shown ") && detail.endsWith(", the last 64x48 grey");
         });
         step("direct-buffer", () -> {
             ByteBuffer mine = ByteBuffer.allocateDirect(16);
@@ -449,6 +477,24 @@ public class Main extends Activity {
             System.load(libDir + "/libnatives.so");
             detail = "calls=" + Lib.onLoadCalls;
             return Lib.onLoadCalls == 1;
+        });
+        step("named-in-maps", () -> {
+            /* What maps calls a library's file opens, as on Android: the same bytes as in the library folder, not to be written (NetEase's libnesec.so reads its own so). */
+            String named = null;
+            try (java.io.BufferedReader maps = new java.io.BufferedReader(new java.io.FileReader("/proc/self/maps"))) {
+                for (String line; (line = maps.readLine()) != null;) if (line.endsWith("/libnatives.so")) named = line.substring(line.indexOf('/'));
+            }
+            File there = new File(String.valueOf(named)), here = new File(libDir, "libnatives.so");
+            boolean same = true;
+            try (FileInputStream a = new FileInputStream(there); FileInputStream b = new FileInputStream(here)) {
+                byte[] x = new byte[65536], y = new byte[65536];
+                for (int n; (n = a.read(x)) == b.read(y) && n > 0;) same &= Arrays.equals(x, y);
+            }
+            String written = "written";
+            try (FileOutputStream out = new FileOutputStream(there, true)) { out.write(0); } catch (java.io.IOException e) { written = e.getMessage(); }
+            detail = named + " " + there.length() + " of " + here.length() + " same=" + same + " " + written + " " + Arrays.toString(there.getParentFile().list());
+            return named != null && named.startsWith("/data/app/megler.test.natives-1/lib/") && there.length() == here.length() && here.length() > 1000 && same && written.contains("Permission denied")
+                    && there.getParentFile().list().length == new File(libDir).list().length;
         });
         step("own-file", () -> {
             /* A library the app unpacks for itself and loads by its path: the bytes of the second one under a name no APK has. */
@@ -535,16 +581,61 @@ public class Main extends Activity {
             }
             return false;
         });
+        step("signal-idle", () -> {
+            /*
+             * A thread that waits for its next message, and has no native looper, hears a signal at once: Unity's collector stops the
+             * threads it knows with one, the app's main thread among them, and waits for each to answer.
+             */
+            final android.os.HandlerThread t = new android.os.HandlerThread("signalled");
+            t.start();
+            final java.util.concurrent.CountDownLatch ready = new java.util.concurrent.CountDownLatch(1);
+            new android.os.Handler(t.getLooper()).post(() -> { Lib.signalMe(); ready.countDown(); });
+            boolean there = ready.await(10, java.util.concurrent.TimeUnit.SECONDS);
+            Thread.sleep(100);
+            int most = there ? Lib.signalIt(10) : -9;
+            t.quitSafely();
+            t.join(10000);
+            detail = "the longest " + most + " us";
+            return most >= 0 && most < 500000;
+        });
         step("looper-watched", () -> {
             int r = Lib.watchLooper(new Lib.LooperReport());
             detail = "watchLooper=" + r;
             return r == 1;
         });
-        step("sensors", () -> {
-            /* The phone's sensors through the NDK (jni/natives.c, watchSensors): its events come later, on this thread's looper. */
-            int r = Lib.watchSensors(new Lib.SensorReport());
-            detail = "watchSensors=" + r;
-            return r == 1;
+        step("looper-woken", () -> {
+            /*
+             * A thread whose looper native code has asked for waits in it (android.os.MessageQueue.nativePollOnce), without an end when there is no
+             * message: one posted wakes it there, one of a later time comes at its time, and a quit ends it. It looked every 8 ms.
+             */
+            final android.os.HandlerThread t = new android.os.HandlerThread("native-looper");
+            t.start();
+            final android.os.Handler h = new android.os.Handler(t.getLooper());
+            final boolean[] has = { false };
+            h.post(() -> has[0] = Lib.hasLooper());
+            long most = 0;
+            for (int i = 0; i < 10; i++) {
+                Thread.sleep(30);
+                final java.util.concurrent.CountDownLatch come = new java.util.concurrent.CountDownLatch(1);
+                final long at = System.nanoTime();
+                h.post(come::countDown);
+                if (!come.await(10, java.util.concurrent.TimeUnit.SECONDS)) { detail = "message " + i + " never came, looper " + has[0]; return false; }
+                most = Math.max(most, System.nanoTime() - at);
+            }
+            Object queue = t.getLooper().getQueue();
+            java.lang.reflect.Method polling = android.os.MessageQueue.class.getMethod("isPolling");
+            boolean waits = false;
+            for (int i = 0; i < 100 && !waits; i++) { Thread.sleep(10); waits = (Boolean) polling.invoke(queue); }
+            final java.util.concurrent.CountDownLatch later = new java.util.concurrent.CountDownLatch(1);
+            final long at = System.nanoTime();
+            final long[] came = { 0 };
+            h.postDelayed(() -> { came[0] = System.nanoTime() - at; later.countDown(); }, 80);
+            boolean delayed = later.await(10, java.util.concurrent.TimeUnit.SECONDS) && came[0] >= 79000000L;
+            t.quitSafely();
+            t.join(10000);
+            detail = "looper " + has[0] + ", the longest " + most / 100000 / 10.0 + " ms, waits " + waits + ", later " + came[0] / 1000000 + " ms, ended " + !t.isAlive()
+                + ", polling then " + polling.invoke(queue);
+            return has[0] && most < 1000000000L && waits && delayed && !t.isAlive() && !(Boolean) polling.invoke(queue);
         });
         step("gc-held", () -> {
             /* Twice: the global reference made in the first call must hold across the second's collection too. */
@@ -695,6 +786,13 @@ public class Main extends Activity {
             int calls = Lib.segvHandlerCalls();
             detail = "null " + npe + ", stack " + soe + ", the app's handler called " + calls + " times";
             return npe && soe && calls == 0 && s > 0;
+        });
+        /* (The last: what comes is in a queue of 256 events, five seconds of them, and this thread is to take them soon.) */
+        step("sensors", () -> {
+            /* The phone's sensors through the NDK (jni/natives.c, watchSensors): its events come later, on this thread's looper. */
+            int r = Lib.watchSensors(new Lib.SensorReport());
+            detail = "watchSensors=" + r;
+            return r == 1;
         });
     }
 

@@ -52,6 +52,8 @@ const char *mg_gpu_told_egl_vendor(const char *host);
  * "Qualcomm" it took the ways of Qualcomm's own driver over ANGLE, and on a Lumia 650 buttons lost their backgrounds.
  */
 bool mg_gpu_told_to_library(const char *name);
+/* Whether a library of this name is Chromium's: libwebviewchromium.so, libchrome.so or libmonochrome.so (above). */
+bool mg_gpu_chromium_library(const char *name);
 /* The flags read again and the names worked out again at the next question (the tests, between their OpenGLs). */
 void mg_gpu_forget(void);
 

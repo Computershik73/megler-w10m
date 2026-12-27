@@ -82,6 +82,10 @@ public class ContextWrapper extends Context {
     @Override public AttributionSource getAttributionSource() { return b().getAttributionSource(); }
     @Override public SharedPreferences getSharedPreferences(File file, int mode) { return b().getSharedPreferences(file, mode); }
     @Override public File getSharedPreferencesPath(String name) { return b().getSharedPreferencesPath(name); }
+    @Override public void meglerForgetPreferences(String name) { b().meglerForgetPreferences(name); }
+    @Override public boolean deleteSharedPreferences(String name) { return b().deleteSharedPreferences(name); }
+    @Override public boolean moveSharedPreferencesFrom(Context from, String name) { return b().moveSharedPreferencesFrom(from, name); }
+    @Override public boolean moveDatabaseFrom(Context from, String name) { return b().moveDatabaseFrom(from, name); }
     @Override public void registerComponentCallbacks(ComponentCallbacks c) { b().registerComponentCallbacks(c); }
     @Override public void unregisterComponentCallbacks(ComponentCallbacks c) { b().unregisterComponentCallbacks(c); }
     @Override public File getDatabasePath(String name) { return b().getDatabasePath(name); }

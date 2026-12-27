@@ -273,7 +273,8 @@ public abstract class LayoutInflater {
             String childName = childParser.getName();
             if (TAG_MERGE.equals(childName)) rInflate(childParser, parent, context, childAttrs, false);
             else {
-                View view = createViewFromTag(parent, childName, context, childAttrs);
+                // (The include's theme is in the place of the one the view it includes asks for.)
+                View view = createViewFromTag(parent, childName, context, childAttrs, themeResId != 0);
                 ViewGroup group = (ViewGroup) parent;
                 int[] ia = { android.R.attr.id, android.R.attr.visibility };
                 TypedArray a = context.obtainStyledAttributes(attrs, ia);

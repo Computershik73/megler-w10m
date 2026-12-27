@@ -1037,6 +1037,36 @@ void CoreBridge::bindHost(GuestImports& imports) {
         std::atomic_thread_fence(std::memory_order_seq_cst);
         return true;
     });
+    // Guest threads are scheduled cooperatively: nobody takes an address between its release and the next call.
+    imports.bind("mg_mem_hold_places", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_mem_places_waited", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_host_page_costs", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_host_pages_said", [](const auto&) -> Address { return 0; });
+    // A guest thread's stack is the probe's own memory, all of it there: none is given back over a long wait.
+    // And none grows by a guard page of Windows' own; the outputs of the count are zeroed by who asks. An interruption's registers are nobody's: none is made.
+    for (const auto name : {"mg_thread_stack_rest", "mg_thread_stack_back", "mg_thread_stacks_rest_set", "mg_thread_stacks_rest_on", "mg_thread_stack_lazy", "mg_thread_stacks_lazy",
+                            "mg_thread_interrupted_regs", "mg_thread_interrupted_set"})
+        imports.bind(name, [](const auto&) -> Address { return 0; });
+    imports.bind("mg_thread_stacks_resting", [this](const auto& a) {
+        for (int i = 0; i < 4; ++i)
+            if (!memory.write(a[i], std::uint32_t{}))
+                throw std::runtime_error("invalid resting stacks output");
+        return 0;
+    });
+    // The probe asks about its files by whole paths and times none of them; what it changed is always more than before.
+    imports.bind("mg_path_add_root", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_path_from_roots", [](const auto&) -> Address { return 0; });
+    imports.bind("mg_path_changes", [this](const auto&) -> Address { return ++state.path_changes; });
+    imports.bind("mg_host_call_costs", [this](const auto& a) {
+        if (!memory.write(a[0], std::array<mg_call_cost, MG_CALLS>{}))
+            throw std::runtime_error("invalid file call costs output");
+        return 0;
+    });
+    imports.bind("mg_host_memory_costs", [this](const auto& a) {
+        if (!memory.write(a[0], std::array<mg_call_cost, MG_MEMORY_CALLS>{}))
+            throw std::runtime_error("invalid memory call costs output");
+        return 0;
+    });
     imports.bind("mg_host_exception_counts", [this](const auto& a) {
         if (!memory.write(a[0], std::array<std::uint32_t, MG_EXC_KINDS>{}))
             throw std::runtime_error("invalid exception counts output");
@@ -1475,6 +1505,8 @@ void CoreBridge::bindFiles(GuestImports& imports) {
     };
     imports.bind("mg_file_map", mapFile);
     imports.bind("mg_file_read_view", mapFile);
+    // No memory is one with a file here: a database that other processes open has no write-ahead log (sqlite/mg_sqlite.c).
+    imports.bind("mg_file_map_shared", [](const auto&) { return 0; });
     // Contiguous, read-only copies are used for DEX. The core falls back to them when holed views are unavailable.
     for (auto name : {"mg_file_map_holed", "mg_file_read_view_holed"})
         imports.bind(name, [](const auto&) { return 0; });

@@ -171,9 +171,7 @@ public final class AssetManager implements AutoCloseable {
         return new AssetFileDescriptor(n, descriptor((int) (fdoff >>> 40)), fdoff & 0xFFFFFFFFFFL, len);
     }
     private static FileDescriptor descriptor(int number) {
-        FileDescriptor fd = new FileDescriptor();
-        try { java.lang.reflect.Field f = FileDescriptor.class.getDeclaredField("descriptor"); f.setAccessible(true); f.setInt(fd, number); } catch (Exception e) { }
-        return fd;
+        return megler.Fd.made(number);
     }
     public String[] getLocales() { return new String[] { "en-US" }; }
 

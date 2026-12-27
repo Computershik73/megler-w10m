@@ -1338,21 +1338,21 @@ public final class MicroG {
         @Override public Context createAttributionContext(String other) { return getBaseContext().createAttributionContext(other); }
     }
     private static final java.util.concurrent.atomic.AtomicBoolean classLoaderSaid = new java.util.concurrent.atomic.AtomicBoolean();
+    /* Its preferences by name, those of the device-protected storage and the others: one object a file, whichever of its contexts asks (android.content.MeglerSharedPreferences.of). */
+    private final HashMap<String, SharedPreferences> prefs = new HashMap<>(), devicePrefs = new HashMap<>();
+    private volatile File credentialData, deviceData;
     private final class PackageContext extends ContextWrapper {
         private final Resources resources;
         private final boolean deviceProtected;
-        private final HashMap<String, SharedPreferences> prefs;
         final boolean isLent;   /* the app's code has it (MicroG.lent) */
-        PackageContext(Resources r) { this(r, false, new HashMap<>(), false); }
-        /* (A configuration context keeps its preferences' objects: one file, one object, whichever context asks.) */
-        private PackageContext(Resources r, boolean deviceProtected, HashMap<String, SharedPreferences> prefs, boolean isLent) {
+        PackageContext(Resources r) { this(r, false, false); }
+        private PackageContext(Resources r, boolean deviceProtected, boolean isLent) {
             super(ContextImpl.app());
             resources = r;
             this.deviceProtected = deviceProtected;
-            this.prefs = prefs;
             this.isLent = isLent;
         }
-        PackageContext lent() { return new PackageContext(resources, deviceProtected, prefs, true); }
+        PackageContext lent() { return new PackageContext(resources, deviceProtected, true); }
         /*
          * A resolver of its own where their services run in a process of their own: what their screens ask of their providers
          * they ask as themselves (own). Else the app's, as ever.
@@ -1373,7 +1373,7 @@ public final class MicroG {
         @Override public Context createConfigurationContext(Configuration c) {
             Configuration config = new Configuration(resources.getConfiguration());
             if (c != null) config.updateFrom(c);
-            return new PackageContext(new Resources(resources.getAssets(), resources.getDisplayMetrics(), config), deviceProtected, prefs, isLent);
+            return new PackageContext(new Resources(resources.getAssets(), resources.getDisplayMetrics(), config), deviceProtected, isLent);
         }
         /*
          * A theme of their own, as Android's ContextImpl has: of their resources, the platform's default for their target
@@ -1435,28 +1435,38 @@ public final class MicroG {
         }
         @Override public Resources getResources() { return resources; }
         @Override public AssetManager getAssets() { return resources.getAssets(); }
+        /* (Its folder is looked for once, not at every question of one in it.) */
         @Override public File getDataDir() {
-            File data = new File(info.applicationInfo.dataDir);
+            File data = deviceProtected ? deviceData : credentialData;
+            if (data != null) return data;
+            data = new File(info.applicationInfo.dataDir);
             if (deviceProtected) data = new File(data, "device_protected");
             data.mkdirs();
+            if (deviceProtected) deviceData = data;
+            else credentialData = data;
             return data;
         }
         private File dir(String name) { File f = new File(getDataDir(), name); f.mkdirs(); return f; }
         @Override public File getDatabasePath(String name) { return name.startsWith("/") ? new File(name) : new File(dir("databases"), name); }
         @Override public boolean isDeviceProtectedStorage() { return deviceProtected; }
         @Override public boolean isCredentialProtectedStorage() { return !deviceProtected; }
-        @Override public Context createDeviceProtectedStorageContext() { return deviceProtected ? this : new PackageContext(resources, true, new HashMap<>(), isLent); }
-        @Override public Context createCredentialProtectedStorageContext() { return deviceProtected ? new PackageContext(resources, false, new HashMap<>(), isLent) : this; }
+        @Override public Context createDeviceProtectedStorageContext() { return deviceProtected ? this : new PackageContext(resources, true, isLent); }
+        @Override public Context createCredentialProtectedStorageContext() { return deviceProtected ? new PackageContext(resources, false, isLent) : this; }
         @Override public File getFilesDir() { return dir("files"); }
         @Override public File getCacheDir() { return dir("cache"); }
         @Override public File getDir(String name, int mode) { return dir("app_" + name); }
+        @Override public File getSharedPreferencesPath(String name) { return new File(dir("shared_prefs"), name + ".xml"); }
         @Override public SharedPreferences getSharedPreferences(String name, int mode) {
-            synchronized (prefs) {
-                SharedPreferences p = prefs.get(name);
-                if (p == null) { p = new android.content.MeglerSharedPreferences(new File(dir("shared_prefs"), name + ".xml")); prefs.put(name, p); }
-                return p;
-            }
+            return android.content.MeglerSharedPreferences.named(deviceProtected ? devicePrefs : prefs, this, name);
         }
+        @Override public void meglerForgetPreferences(String name) {
+            final HashMap<String, SharedPreferences> known = deviceProtected ? devicePrefs : prefs;
+            synchronized (known) { known.remove(name); }
+        }
+        /* (Of its own files: the wrapper's would ask the app's context.) */
+        @Override public boolean deleteSharedPreferences(String name) { return android.content.MeglerSharedPreferences.delete(this, name); }
+        @Override public boolean moveSharedPreferencesFrom(Context from, String name) { return android.content.MeglerSharedPreferences.move(from, this, name); }
+        @Override public boolean moveDatabaseFrom(Context from, String name) { return android.content.MeglerSharedPreferences.moveFiles(from.getDatabasePath(name), getDatabasePath(name)) != -1; }
         @Override public Context createPackageContext(String pkg, int flags) throws PackageManager.NameNotFoundException {
             return getPackageName().equals(pkg) ? this : super.createPackageContext(pkg, flags);
         }

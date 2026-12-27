@@ -252,8 +252,8 @@ public class Intent implements Cloneable, android.os.Parcelable {
     public Bundle getExtras() { return extras == null ? null : new Bundle(extras); }
     private Bundle ex() { if (extras == null) extras = new Bundle(); return extras; }
     public boolean hasExtra(String k) { return extras != null && extras.containsKey(k); }
-    public boolean hasFileDescriptors() { return false; }
-    public void setExtrasClassLoader(ClassLoader l) {}
+    public boolean hasFileDescriptors() { return extras != null && extras.hasFileDescriptors(); }
+    public void setExtrasClassLoader(ClassLoader l) { if (extras != null) extras.setClassLoader(l); }
     public Intent putExtra(String k, boolean v) { ex().putBoolean(k, v); return this; }
     public Intent putExtra(String k, byte v) { ex().putByte(k, v); return this; }
     public Intent putExtra(String k, char v) { ex().putChar(k, v); return this; }
@@ -341,7 +341,7 @@ public class Intent implements Cloneable, android.os.Parcelable {
     }
     public boolean filterEquals(Intent o) { return o != null && java.util.Objects.equals(action, o.action) && java.util.Objects.equals(data, o.data) && java.util.Objects.equals(type, o.type) && java.util.Objects.equals(identifier, o.identifier) && java.util.Objects.equals(pkg, o.pkg) && java.util.Objects.equals(component, o.component) && java.util.Objects.equals(categories, o.categories); }
     public int filterHashCode() { return java.util.Objects.hash(action, data, type, identifier, pkg, component, categories); }
-    public int describeContents() { return 0; }
+    public int describeContents() { return extras != null ? extras.describeContents() : 0; }
     public void writeToParcel(android.os.Parcel p, int f) { p.writeValue(this); }
     @Override public String toString() { return "Intent { " + (action != null ? "act=" + action + " " : "") + (categories != null ? "cat=" + categories + " " : "") + (data != null ? "dat=" + data + " " : "") + (type != null ? "typ=" + type + " " : "") + (getFlags() != 0 ? "flg=0x" + Integer.toHexString(getFlags()) + " " : "") + (component != null ? "cmp=" + component.flattenToShortString() + " " : "") + (extras != null ? "(has extras) " : "") + "}"; }
     /** An intent as a key: the same as another that filterEquals it. */
@@ -832,8 +832,127 @@ public class Intent implements Cloneable, android.os.Parcelable {
     public boolean isWebIntent() { return false; }
     public android.content.Intent maybeStripForHistory() { return this; }
     public void mergeExtras(android.content.Intent p0, android.os.BundleMerger p1) {}
-    public boolean migrateExtraStreamToClipData() { return false; }
-    public boolean migrateExtraStreamToClipData(android.content.Context p0) { return false; }
+    public boolean migrateExtraStreamToClipData() { return migrateExtraStreamToClipData(null); }
+    private boolean isImageCaptureIntent() {
+        return android.provider.MediaStore.ACTION_IMAGE_CAPTURE.equals(action) || android.provider.MediaStore.ACTION_IMAGE_CAPTURE_SECURE.equals(action)
+            || android.provider.MediaStore.ACTION_VIDEO_CAPTURE.equals(action);
+    }
+    /** What is shared, or where a picture asked for is to go, is in the intent's clip as well, as Android puts it there when an activity is started (AOSP's own). */
+    public boolean migrateExtraStreamToClipData(Context context) {
+        // Bail when someone already gave us ClipData
+        if (getClipData() != null) return false;
+
+        final String action = getAction();
+        if (ACTION_CHOOSER.equals(action)) {
+            // Inspect contained intents to see if we need to migrate extras. We
+            // don't promote ClipData to the parent, since ChooserActivity will
+            // already start the picked item as the caller, and we can't combine
+            // the flags in a safe way.
+
+            boolean migrated = false;
+            try {
+                final Intent intent = getParcelableExtra(EXTRA_INTENT);
+                if (intent != null) {
+                    migrated |= intent.migrateExtraStreamToClipData(context);
+                }
+            } catch (ClassCastException e) {
+            }
+            try {
+                final android.os.Parcelable[] intents = getParcelableArrayExtra(EXTRA_INITIAL_INTENTS);
+                if (intents != null) {
+                    for (int i = 0; i < intents.length; i++) {
+                        final Intent intent = (Intent) intents[i];
+                        if (intent != null) {
+                            migrated |= intent.migrateExtraStreamToClipData(context);
+                        }
+                    }
+                }
+            } catch (ClassCastException e) {
+            }
+            return migrated;
+
+        } else if (ACTION_SEND.equals(action)) {
+            try {
+                final android.net.Uri stream = getParcelableExtra(EXTRA_STREAM);
+                final CharSequence text = getCharSequenceExtra(EXTRA_TEXT);
+                final String htmlText = getStringExtra(EXTRA_HTML_TEXT);
+                if (stream != null || text != null || htmlText != null) {
+                    final ClipData clipData = new ClipData(
+                            null, new String[] { getType() },
+                            new ClipData.Item(text, htmlText, null, stream));
+                    setClipData(clipData);
+                    if (stream != null) {
+                        addFlags(FLAG_GRANT_READ_URI_PERMISSION);
+                    }
+                    return true;
+                }
+            } catch (ClassCastException e) {
+            }
+
+        } else if (ACTION_SEND_MULTIPLE.equals(action)) {
+            try {
+                final java.util.ArrayList<android.net.Uri> streams = getParcelableArrayListExtra(EXTRA_STREAM);
+                final java.util.ArrayList<CharSequence> texts = getCharSequenceArrayListExtra(EXTRA_TEXT);
+                final java.util.ArrayList<String> htmlTexts = getStringArrayListExtra(EXTRA_HTML_TEXT);
+                int num = -1;
+                if (streams != null) {
+                    num = streams.size();
+                }
+                if (texts != null) {
+                    if (num >= 0 && num != texts.size()) {
+                        // (Not as many of one as of another.)
+                        return false;
+                    }
+                    num = texts.size();
+                }
+                if (htmlTexts != null) {
+                    if (num >= 0 && num != htmlTexts.size()) {
+                        // (Not as many of one as of another.)
+                        return false;
+                    }
+                    num = htmlTexts.size();
+                }
+                if (num > 0) {
+                    final ClipData clipData = new ClipData(
+                            null, new String[] { getType() },
+                            makeClipItem(streams, texts, htmlTexts, 0));
+
+                    for (int i = 1; i < num; i++) {
+                        clipData.addItem(makeClipItem(streams, texts, htmlTexts, i));
+                    }
+
+                    setClipData(clipData);
+                    if (streams != null) {
+                        addFlags(FLAG_GRANT_READ_URI_PERMISSION);
+                    }
+                    return true;
+                }
+            } catch (ClassCastException e) {
+            }
+        } else if (isImageCaptureIntent()) {
+            android.net.Uri output;
+            try {
+                output = getParcelableExtra(android.provider.MediaStore.EXTRA_OUTPUT);
+            } catch (ClassCastException e) {
+                return false;
+            }
+
+            if (output != null) {
+                setClipData(ClipData.newRawUri("", output));
+                addFlags(FLAG_GRANT_WRITE_URI_PERMISSION|FLAG_GRANT_READ_URI_PERMISSION);
+                return true;
+            }
+        }
+
+        return false;
+    }
+    private static ClipData.Item makeClipItem(java.util.ArrayList<android.net.Uri> streams, java.util.ArrayList<CharSequence> texts,
+            java.util.ArrayList<String> htmlTexts, int which) {
+        android.net.Uri uri = streams != null ? streams.get(which) : null;
+        CharSequence text = texts != null ? texts.get(which) : null;
+        String htmlText = htmlTexts != null ? htmlTexts.get(which) : null;
+        return new ClipData.Item(text, htmlText, null, uri);
+    }
     public void prepareToEnterProcess(int p0, android.content.AttributionSource p1) {}
     public void prepareToEnterProcess(boolean p0, android.content.AttributionSource p1) {}
     public void prepareToLeaveProcess(android.content.Context p0) {}

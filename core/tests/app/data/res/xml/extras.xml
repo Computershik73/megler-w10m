@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What Resources.parseBundleExtras reads: the step "view-wishes" (Nested.java). -->
+<things xmlns:android="http://schemas.android.com/apk/res/android">
+    <extra android:name="text" android:value="words" />
+    <extra android:name="on" android:value="true" />
+    <other><extra android:name="hidden" android:value="1" /></other>
+    <extra android:name="number" android:value="7" />
+    <extra android:name="part" android:value="1.5" />
+</things>

@@ -33,7 +33,7 @@ public class Binder implements IBinder {
      * the app that made it -- with one slot for both, one could be told the other's caller, or its own process.
      */
     private static final java.util.concurrent.ConcurrentHashMap<Thread, int[]> sMeglerRelayed = new java.util.concurrent.ConcurrentHashMap<>();
-    private static final long RELAYED = 0x4D45474C52450001L, RELAYED_CLEARED = 0x4D45474C52450002L;
+    private static final long RELAYED = 0x4D45474C52450001L, RELAYED_CLEARED = 0x4D45474C52450002L, NOTHING_CLEARED = 0x4D45474C52450003L;
     /** @hide */
     public static void meglerCallingUid(int uid) {
         if (uid < 0) sMeglerRelayed.remove(Thread.currentThread());
@@ -55,7 +55,8 @@ public class Binder implements IBinder {
             relayed[1] = 1;
             return was ? RELAYED_CLEARED : RELAYED;
         }
-        return megler.Callers.clear(false);
+        final long token = megler.Callers.clear(false);
+        return token != 0 ? token : NOTHING_CLEARED;   // (a token is never 0 on Android)
     }
     public static final void restoreCallingIdentity(long token) {
         if (token == RELAYED || token == RELAYED_CLEARED) {
@@ -63,12 +64,13 @@ public class Binder implements IBinder {
             if (relayed != null) relayed[1] = token == RELAYED_CLEARED ? 1 : 0;
             return;
         }
-        megler.Callers.restore(token);
+        if (token != NOTHING_CLEARED) megler.Callers.restore(token);
     }
     public static final int getThreadStrictModePolicy() { return 0; }
     public static final void setThreadStrictModePolicy(int policyMask) {}
     public static final void flushPendingCommands() {}
-    public static final void joinThreadPool() {}
+    /** For a program without a loop of its own: its thread answers calls until the process ends. */
+    public static final void joinThreadPool() { for (;;) SystemClock.sleep(Integer.MAX_VALUE); }
     public static boolean isProxy(IInterface iface) { return false; }
     public void attachInterface(IInterface owner, String descriptor) { mOwner = owner; mDescriptor = descriptor; }
     public String getInterfaceDescriptor() { return mDescriptor; }

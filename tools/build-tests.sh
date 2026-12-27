@@ -153,7 +153,9 @@
 # (mg_tests --xaac, core/tests/mg_codec_tests.c): xHE-AAC with MPEG-D DRC and
 # AAC stereo, mono (in one channel) and 5.1 from core/tests/app/data/assets,
 # the PCM the same to the bit with the DRC decoder's memory fitted to the
-# stream and as libxaac estimates it, and that memory.
+# stream and as libxaac estimates it, and that memory. And libvpx's decoders
+# of VP9 and VP8 likewise (mg_tests --vpx), each picture held against
+# ffmpeg's own decoder's.
 #
 # The arm and arm64 builds run a Unity "game" through the Unity driver in a
 # process of its own (mg_tests --unity, unity-test.apk of
@@ -479,7 +481,7 @@ if [ "$MODE" = arm ]; then
     SIDE_GUEST=$!
     BUILT=1
     wsl_build "$ROOT/build/tests-arm" "$WB" arm-linux-gnueabihf-gcc \
-      "-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC -fdebug-prefix-map=$WROOT=." \
+      "-std=gnu11 -O1 -g -mthumb -march=armv7-a -mfpu=neon -mfloat-abi=hard -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC -fdebug-prefix-map=$WROOT=." \
       "-mthumb"
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash "$WROOT/build/tests-arm.sh" || BUILT=0
     GUEST_OK=1
@@ -509,6 +511,9 @@ if [ "$MODE" = arm ]; then
     # libxaac's decoder on its own: the streams of the data app (xHE-AAC with DRC, AAC stereo, mono, 5.1).
     job xaac "" "libxaac's decoder on the data app's streams"
     step "$Q --xaac '$WROOT/core/tests/app/data/assets'"
+    # libvpx's decoders of VP9 and VP8 on their own, their pictures held against ffmpeg's decoder's.
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "$Q --vpx '$WROOT/core/tests/app/data/assets'"
     # The Unity "game" through the Unity driver (an app runs once in a process: a process of its own).
     job unity "" "the Unity test game"
     note "the Unity test game (build/guest/armeabi-v7a/unity-test.apk), through megler_run"
@@ -538,6 +543,13 @@ if [ "$MODE" = arm ]; then
           # caches in this process (dvm/mg_dvm_jit_cache.c), and the checks pass with it.
           note "the Java test app hello again, on an upright surface (720 x 1280 at 320 dpi), on the JIT's caches of its first run"
           java_run hello hello "'$WROOT/build/java-pictures-upright'" 0 720x1280@320 again
+        fi
+        if [ "$app" = crash ]; then
+          for how in early handled reported; do
+            note "the Java test app crash again, its Application throwing as it starts: $how"
+            step "rm -rf $WB/java-data-crash"
+            java_run crash crash - 0 480x800@160 $how
+          done
         fi
       done
       # Two apps that work together, as Total Commander and its plug-ins do: `crossapp`, the app that asks, with `plugin` among
@@ -696,6 +708,10 @@ if [ "$MODE" = arm ]; then
         step "rm -rf $WB/java-data-webview"
         java_run webview webview - 0 480x800@160 multiprocess
         step "rm -rf $WB/java-data-webview"
+        # And once more after the WebView package's JavaScript sandbox, a process of its own (androidx.javascriptengine; run_webview).
+        note "the Java test app webview (build/guest/java/webview.apk), through megler_run: after a JavaScript sandbox"
+        java_run webview webview - 0 480x800@160 sandbox
+        step "rm -rf $WB/java-data-webview"
       else
         echo "(the Java test app webview is not run: no WebView in the Android root -- tools/webview-fetch.sh fetches it)"
       fi
@@ -770,7 +786,7 @@ elif [ "$MODE" = linux64 ]; then
     { [ -f "$ROOT/build/guest/x86_64/libt_basic.so" ] \
       && [ -z "$(find "$ROOT/core/tests/guest" "$ROOT/tools/libc-so.py" "$ROOT/tools/libc-calls.c" "$ROOT/tools/linker-calls.c" "$ROOT/tools/libart-calls.cpp" "$ROOT/tools/build-libc.sh" -type f -newer "$ROOT/build/guest/x86_64/libt_basic.so" -print -quit)" ]; } || bash "$ROOT/tools/build-guest.sh" x86_64 > /dev/null
     wsl_build "$ROOT/build/tests-linux64" "$WB" gcc \
-      "-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC -fdebug-prefix-map=$WROOT=." ""
+      "-std=gnu11 -O1 -g -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC -fdebug-prefix-map=$WROOT=." ""
     MSYS_NO_PATHCONV=1 MSYS2_ARG_CONV_EXCL="*" wsl.exe -- bash "$WROOT/build/tests-linux64.sh"
   fi
   if [ "$RUN" = 1 ]; then
@@ -810,7 +826,7 @@ elif [ "$MODE" = arm64 ]; then
     # The linux64 build's flags, for Android's ABI; atomics inline (NDK r21e's compiler-rt has no __aarch64_ldadd4_acq_rel
     # and its kin, which clang's outline atomics call).
     FLAGS=(--target=aarch64-linux-android29 "--sysroot=$SYSROOT" -std=gnu11 -O1 -g -mno-outline-atomics -Wall -Wextra -Wno-unused-parameter
-           -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC)
+           -Wno-sign-compare -Wno-format-truncation -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx -D_GNU_SOURCE $SQLITE_GCC $WEBP_GCC $INTEGRITY_GCC)
     [ "$(cat "$OUT/obj/flags" 2>/dev/null)" = "${FLAGS[*]}" ] || rm -f "$OUT/obj/"*.o
     echo "${FLAGS[*]}" > "$OUT/obj/flags"
     newest_header="$(find core/include core/src core/tests \( -name '*.h' -o -name '*.inc' \) | xargs ls -t | head -1)"
@@ -856,6 +872,8 @@ elif [ "$MODE" = arm64 ]; then
     step "rm -rf $WB/scratch-unity && qemu-aarch64 $WB/mg_tests --unity '$WROOT/build/guest/arm64-v8a/unity-test.apk' $WB/scratch-unity; s=\$?; rm -rf $WB/scratch-unity; exit \$s"
     job xaac "" "libxaac's decoder on the data app's streams"
     step "qemu-aarch64 $WB/mg_tests --xaac '$WROOT/core/tests/app/data/assets'"
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "qemu-aarch64 $WB/mg_tests --vpx '$WROOT/core/tests/app/data/assets'"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore with arm64-v8a's natives"
       note "$AGAIN, with arm64-v8a's natives (build/android9/root-arm64-v8a)"
@@ -951,7 +969,7 @@ elif [ "$MODE" = win ]; then
   # --storage-windows, --codec-windows, --camera-windows, --sensors-windows, --bluetooth-windows, --wifi-windows,
   # --speech-windows, --portal-windows, --window-windows and --angle-windows modes.)
   cl_group "$OUT/obj" /nologo /c "$OPT" /MT /W3 /std:c11 /utf-8 "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS /DMG_GFX_WINDOWS /DMG_STORAGE_WINDOWS /DMG_CODEC_WINDOWS /DMG_CAMERA_WINDOWS /DMG_SENSORS_WINDOWS /DMG_BLUETOOTH_WINDOWS /DMG_WIFI_WINDOWS /DMG_SPEECH_WINDOWS /DMG_PORTAL_WINDOWS /DMG_WINDOW_WINDOWS /DMG_ANGLE_WINDOWS /DMG_DL_TESTS "${SQLITE_CL[@]}" "${WEBP_CL[@]}" ${INTEGRITY_CL[@]+"${INTEGRITY_CL[@]}"} ${XBOX_GFX[@]+"${XBOX_GFX[@]}"} \
-    "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" -- "${CORE_W[@]}"
+    "/I$(w "$ROOT/core/third_party/zlib")" "/I$(w "$ROOT/core/third_party/libxaac")" "/I$(w "$ROOT/core/third_party/libvpx")" -- "${CORE_W[@]}"
   cl_group "$OUT/zobj" /nologo /c /O1 /MT /w "$MP" /D_CRT_SECURE_NO_WARNINGS /D_CRT_NONSTDC_NO_WARNINGS -- "${ZALL[@]}"
   # The shell's drawing itself, the very file the phone's package is built from (it is plain COM, no WinRT), and the few
   # lines that hand it to the tests: C++, with the shell's own flags.
@@ -1072,6 +1090,8 @@ elif [ "$MODE" = win ]; then
     APK="${MEGLER_TEST_APK:-$USERPROFILE/Downloads/Hollow_Knight_22.10.2022_LQ.apk}"
     DVM=(--dvm "$(w "$ROOT/build/guest/armeabi-v7a/dvm")")
     [ -f "$APK" ] && DVM+=(--dvm-apk "$APK")
+    # (Guest libraries of this processor's, which this build maps and looks at and does not run: core/tests/mg_tests.c, text_from_file.)
+    [ -f "$ROOT/build/guest/x86_64/libt_text16k.so" ] && export MG_TESTS_GUEST_LIBS="$(w "$ROOT/build/guest/x86_64")"
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
     step "rm -rf $(q "$OUT/scratch") && $(q "$T" - "$(w "$OUT/scratch")" "${DVM[@]}" ${EXTRA[@]+"${EXTRA[@]}"})"
     if [ "$LIBCORE" = 1 ]; then
@@ -1201,6 +1221,8 @@ PY
     # libxaac's decoder on its own, as on ARM.
     job xaac "" "libxaac's decoder on the data app's streams"
     step "$(q "$T" --xaac "$(w "$ROOT/core/tests/app/data/assets")")"
+    job vpx "" "libvpx's decoders on the data app's streams"
+    step "$(q "$T" --vpx "$(w "$ROOT/core/tests/app/data/assets")")"
     # Bundles of split APKs, unpacked as the shell unpacks them: the test app's and the real ones in build/bundles.
     job bundles "" "bundles of split APKs unpacked"
     step "rm -rf $(q "$OUT/scratch-bundles") && $(q "$T" --bundles "$(w "$ROOT/build/guest/java")" "$(w "$OUT/scratch-bundles")" "$(w "$ROOT/build/bundles")"); s=\$?; rm -rf $(q "$OUT/scratch-bundles"); exit \$s"

@@ -345,6 +345,9 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
 - **Starkka15** ([Anuwp](https://github.com/Starkka15/anuwp)): Android 9's own runtime, ART, under Megler in place of
   its own VM -- built from AOSP for 32-bit ARM, Megler's framework natives bridged to it, its JIT, apps and the
   framework compiled ahead of time ([docs/ART-PLAN.md](docs/ART-PLAN.md)).
+- **A-BenLi06**: Android's own way of picking files and folders, for each app that wants it
+  ([#154](https://github.com/Computershik73/megler-w10m/pull/154)), and pictures in web pages that were refused while memory is
+  short ([#155](https://github.com/Computershik73/megler-w10m/pull/155)).
 - Everyone who reports what goes wrong on GitHub (wukenadela, DimaSWE, JOHN-decm, Jevil7452,
   Xaker-USSR, dascaluvlad01-ux, msydh, sur-f0x) and everyone who sends logs and compatibility reports from their devices.
 
@@ -353,4 +356,5 @@ and is licensed here under the GPL-3.0, as [core/framework/NOTICE](core/framewor
 Megler is licensed under the GNU General Public License version 3 (LICENSE). The vendored zlib is under the zlib license; ANGLE is
 BSD; Android's libcore and framework are under the Apache License 2.0, and so is Ittiam's libxaac, Android's xHE-AAC
 decoder, with which the core decodes the AAC that Windows' decoder does not
-([core/third_party/libxaac](core/third_party/libxaac): its LICENSE and NOTICE).
+([core/third_party/libxaac](core/third_party/libxaac): its LICENSE and NOTICE). libvpx, which decodes VP9 and VP8, is the
+WebM project's, under a BSD licence ([core/third_party/libvpx](core/third_party/libvpx): its LICENSE and PATENTS).

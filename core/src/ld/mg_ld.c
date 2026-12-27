@@ -70,6 +70,13 @@ static struct {
     u8 *next, *end;
     char failed[160];
 } g_place;
+/* The least a library is that mg_ld_placed_before makes room for, and the room before it for the island below, which that of Chrome 159 takes 64 KB of. */
+#define PLACED_LEAST (16u << 20)
+#define PLACED_ISLAND (256u << 10)
+/* An image larger than this gets an island on both sides (a Thumb branch reaches 16 MB). */
+static bool g_test_fail_placed;
+static size_t g_below_from = 14u << 20;
+void mg_ld_test_below_from(size_t size) { g_below_from = size ? size : 14u << 20; }
 static int g_verbosity = 1;
 static size_t g_unresolved;
 /*
@@ -112,6 +119,16 @@ static void load_lock(void)
     g_load_owner = me;
     g_load_depth = 1;
     g_load_lift = lift;
+}
+
+/* The same where nobody loads (and the calling thread does not either); false, nothing taken, where somebody does. */
+static bool load_try(void)
+{
+    if (!mg_lock_try(&g_load_lock)) return false;
+    g_load_owner = mg_thread_self_id();
+    g_load_depth = 1;
+    g_load_lift = -1;
+    return true;
 }
 
 static void note_code_range(const u8 *map, size_t size);
@@ -248,6 +265,10 @@ static bool scope_is_apps_own(int scope)
             !strcmp(s->entries[0].name, app->entries[0].name));
 }
 
+bool mg_ld_scope_is_apps_own(int scope) { return scope_is_apps_own(scope); }
+
+bool mg_ld_scope_open(int scope) { return scope > 0 && scope < MG_LD_MAX_SCOPES && g_service_apk_ready[scope]; }
+
 static const mg_zip_entry *apk_lib(const char *name, const mg_zip **in)
 {
     const char *abi = mg_ld_abi();
@@ -376,6 +397,7 @@ static bool open_lib_file(lib_source *src, char *path)
     src->size = (size_t)st.size;
     src->path = src->owned_path = path;
     src->refill = true;
+    src->stamp = (((((u64)st.mtime_ns * 1099511628211ull) ^ (u64)st.ctime_ns) * 1099511628211ull ^ st.id) * 1099511628211ull ^ st.size) | 1;
     return true;
 }
 
@@ -389,7 +411,64 @@ static void close_lib_source(lib_source *src)
     src->path = NULL;
 }
 
-/* The library's source (lib_source): a stored entry of an APK as it lies, else the file's bytes read (*owned: to be freed). */
+/* ------------------------------------------------------------------ deflated libraries' files */
+
+/* The files mg_ld_place_libs wrote the APK's deflated libraries out to: a list, the latest first, under the loader's lock. */
+typedef struct placed_lib {
+    struct placed_lib *next;
+    char *name, *path;
+    u32 crc;
+    u64 size;
+} placed_lib;
+static placed_lib *g_placed;
+static volatile i32 g_inflate = -1;
+
+void mg_ld_note_placed(const char *name, const char *path, u32 crc, u64 size)
+{
+    placed_lib *p;
+    load_lock();
+    while (!name && (p = g_placed) != NULL) {
+        g_placed = p->next;
+        free(p->name);
+        free(p->path);
+        free(p);
+    }
+    if (name) {
+        p = (placed_lib *)mg_alloc(sizeof(*p));
+        p->name = mg_strdup(name);
+        p->path = mg_strdup(path);
+        p->crc = crc;
+        p->size = size;
+        p->next = g_placed;
+        g_placed = p;
+    }
+    load_unlock();
+}
+
+/* The entry's library read from its file: known by the entry's CRC-32, as a stored one in the APK is. */
+static bool open_placed(lib_source *src, const char *name, const mg_zip_entry *e)
+{
+    placed_lib *p;
+    if (g_inflate < 0) g_inflate = mg_flag("ld-inflate-libs") ? 1 : 0;
+    for (p = g_inflate > 0 ? NULL : g_placed; p; p = p->next) {
+        if (p->crc != e->crc || p->size != e->usize || strcmp(p->name, name)) continue;
+        if (!open_lib_file(src, mg_strdup(p->path))) return false;
+        if (src->size == e->usize) {
+            src->crc = e->crc;
+            src->keyed = true;
+            return true;
+        }
+        close_lib_source(src);
+        memset(src, 0, sizeof(*src));
+        return false;
+    }
+    return false;
+}
+
+/*
+ * The library's source (lib_source): a stored entry of an APK as it lies, a deflated one's file, else the entry's or the file's bytes read (*owned: to be freed) --
+ * with `owned` NULL none are read, and a deflated entry that has no file is not found.
+ */
 static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool *owned)
 {
     const mg_zip *z = NULL;
@@ -399,7 +478,7 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
     u64 at;
     size_t size = 0;
     memset(src, 0, sizeof(*src));
-    *owned = false;
+    if (owned) *owned = false;
     if (e) {
         /* (Known by its APK and its entry's CRC-32: a copy in another scope finds the same bytes; a stored one is read again.) */
         src->path = z->path;
@@ -412,6 +491,11 @@ static bool read_lib_file(const char *name, bool runtime, lib_source *src, bool 
             src->refill = src->keyed;
             return true;
         }
+        if (open_placed(src, name, e)) return true;
+        if (!owned) return false;
+        src->path = z->path;
+        src->crc = e->crc;
+        src->keyed = z->path != NULL;
         src->file = mg_zip_read(z, e, 0x40000000u, &size);
         src->size = size;
         *owned = src->file != NULL;
@@ -1396,7 +1480,10 @@ static u64 segment_pages_in(const mg_lib *lib, mg_addr a, mg_addr b)
     return n;
 }
 
-static MG_THREAD_LOCAL u64 t_map_steps[6];
+static MG_THREAD_LOCAL u64 t_map_steps[6];     /* (the last: how long the thread had waited for the places before, mg_mem_places_waited) */
+
+/* When this file was compiled: what a patch's record on disk is good for (mg_ld_text.c, record_build). */
+const char *mg_ld_build(void) { return __DATE__ " " __TIME__; }
 
 /*
  * The library mapped, its segments read and its code patched; NULL where it cannot be. `*again` set where it may be
@@ -1408,10 +1495,11 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     const ElfW(Ehdr) *eh = &ehdr;
     ElfW(Phdr) *ph;
     mg_lib *lib;
-    mg_ld_text *text = NULL;
+    mg_ld_text *text = NULL, *held = NULL;
     mg_addr vmin = (mg_addr)-1, vmax = 0;
     size_t isl, image, below, size = src->size;
     u64 committed = 0;
+    bool lost = false;
     int i;
     if (size < sizeof(ElfW(Ehdr)) || !src_read(src, 0, &ehdr, sizeof(ehdr)) || memcmp(eh->e_ident, "\177ELF", 4)) {
         mg_err("ld: %s: not an ELF file", name);
@@ -1474,24 +1562,28 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     lib->phnum = (int)phnum;
     lib->phdr = ph;
     t_map_steps[0] = mg_time_monotonic_ns();
+    t_map_steps[5] = mg_mem_places_waited();
     read_code_sections(lib, src, eh);
     t_map_steps[1] = mg_time_monotonic_ns();
 
     /*
      * One reservation: [island] image [island]. A Thumb branch reaches 16 MB,
      * so a library whose image is larger than that gets an island on both
-     * sides, and each patched instruction uses the nearer one.
+     * sides, and each patched instruction uses the nearer one. How large they are to be is counted over all of its code,
+     * but where another copy's text, or the record an earlier start left of one, has it (mg_ld_text_islands).
      */
-    isl = island_estimate(src, ph, (int)phnum);
+    isl = mg_ld_text_islands(lib, src, &held);
+    if (!isl) isl = island_estimate(src, ph, (int)phnum);
     image = MG_ALIGN_UP((size_t)(vmax - vmin), 65536);
-    below = image > 14u * 1024 * 1024 ? isl : 0;
+    below = image > g_below_from ? isl : 0;
     if (g_place.active && (g_place.first || g_place.recursive)) {
         /*
          * Where the app reserved (mg_ld_load_placed): the image starts at the range's start, as bionic puts it, and the
-         * upper island follows it in the range. The island below, for a large image, is a reservation of its own just
-         * under the range, within a branch's reach of the image's beginning.
+         * upper island follows it in the range.
          */
         size_t need = MG_ALIGN_UP((size_t)(vmax - vmin), MG_PAGE) + isl;
+        /* (Its upper island as far from it as anywhere else, where the range has the room: a text of it, or its record, is then of either.) */
+        if (image + isl <= (size_t)(g_place.end - g_place.next)) need = image + isl;
         g_place.first = false;
         if (need > (size_t)(g_place.end - g_place.next)) {
             snprintf(g_place.failed, sizeof(g_place.failed), "\"%s\" needs %u KB and the reserved space has %u KB", name, (unsigned)(need >> 10),
@@ -1499,27 +1591,54 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
             if (!g_place.hint) goto bad;
         } else {
             u8 *at = g_place.next;
-            image = MG_ALIGN_UP((size_t)(vmax - vmin), MG_PAGE);
+            image = need - isl;
             lib->placed = true;
             lib->map = at;
             lib->map_size = image + isl;
             lib->base = at - vmin;
             lib->island[1] = at + image;
             lib->island_size[1] = isl;
-            if (below) {
-                /*
-                 * Below the range, as near as it can be had. When nothing near is free (the app's reservation lies against
-                 * another mapping), there is none: what the patcher adds then all goes above the image, and a patch in the
-                 * image's first 16 MB that cannot reach it fails, with a line in the log (mg_island_alloc).
-                 */
-                u8 *want = (u8 *)MG_ALIGN_DOWN((mg_addr)at - below, (mg_addr)65536);
-                int k;
-                for (k = 0; k < 64 && !lib->island[0]; k++) lib->island[0] = (u8 *)mg_mem_reserve_at(want - (size_t)k * 65536, below);
-                if (lib->island[0]) lib->island_size[0] = below;
-                else mg_warn("ld: %s: no room below the reserved space for the code the patcher adds; it goes above the image", name);
-            }
             /* The range is the app's (an anonymous mapping, all of it committed); the image's pages are made writable to fill. */
             g_place.next = (u8 *)MG_ALIGN_UP((mg_addr)(at + image + isl), (mg_addr)MG_PAGE);
+        }
+    }
+    if (held && !mg_ld_text_fits(held, below + image + isl, below, isl)) {
+        mg_ld_text_let_go(held);
+        held = NULL;
+    }
+    if (lib->placed) {
+        /* Its code a text's views there too, where the reservation can be cut for them (mg_ld_text_place); else a private copy in the app's memory. */
+        if (mg_ld_text_span(lib, src)) {
+            text = held ? held : mg_ld_text_find(lib, src, below + image + isl, below, isl);
+            held = NULL;
+            if (!(text || mg_ld_text_wanted(lib, src)) || !mg_ld_text_place(lib, below, &text, &lost)) {
+                mg_ld_text_let_go(text);
+                text = NULL;
+                lib->tlo = lib->thi = 0;
+            }
+        } else {
+            lib->tlo = lib->thi = 0;
+        }
+        mg_ld_text_let_go(held);
+        held = NULL;
+        if (g_test_fail_placed) goto bad;
+        if (lost) {
+            mg_err("ld: %s: its addresses in the range the app reserved for it were taken by the system as its code was put there", name);
+            goto bad;
+        }
+        if (below && !lib->island[0]) {
+            /*
+             * The island below, for a large image, a reservation of its own under the range, as near as it can be had, within a branch's reach
+             * of the image's beginning. When nothing near is free (the app's reservation lies against another mapping), there is
+             * none: what the patcher adds then all goes above the image, and a patch in the image's first 16 MB that cannot
+             * reach it fails, with a line in the log (mg_island_alloc).
+             */
+            u8 *want = (u8 *)MG_ALIGN_DOWN((mg_addr)lib->map - below, (mg_addr)65536);
+            int k;
+            for (k = 0; k < 64 && !lib->island[0]; k++) lib->island[0] = (u8 *)mg_mem_reserve_at(want - (size_t)k * 65536, below);
+            lib->island_host = lib->island[0];
+            if (lib->island[0]) lib->island_size[0] = below;
+            else mg_warn("ld: %s: no room below the reserved space for the code the patcher adds; it goes above the image", name);
         }
     }
     if (!lib->placed) {
@@ -1529,13 +1648,14 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
          * parts round the span its text holds -- the other copy's text's views, or a reservation of its own that the patch
          * is made in, to be swapped for the views of a text of its own. Elsewhere one reservation, as before.
          */
-        if (mg_ld_text_span(lib)) {
-            text = mg_ld_text_find(lib, src, lib->map_size, below, isl);
+        if (mg_ld_text_span(lib, src)) {
+            text = held ? held : mg_ld_text_find(lib, src, lib->map_size, below, isl);
+            held = NULL;
             if (text || mg_ld_text_wanted(lib, src)) lib->map = mg_ld_text_reserve(lib, text, lib->map_size, below);
             if (!lib->map) text = NULL;
         }
         /* (At the top of what is free on a 32-bit host: an image lasts, and the next process's copy goes where one that ended was, mg_libc_mem.c.) */
-        if (!lib->map) lib->map = (u8 *)mg_mem_reserve_lasting(lib->map_size);
+        if (!lib->map) lib->map = (u8 *)mg_ld_reserve_lasting(lib->map_size);
         /* (No room: one of the reserves of addresses given back for it, and once more there, mg_host.h.) */
         if (!lib->map) {
             char why[160];
@@ -1587,7 +1707,7 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
             mg_ld_text_own_parts(lib, lo, hi, own, &n);
             for (k = 0; k < n; k++) {
                 mg_addr a = own[k][0], b = own[k][1], from = a > p->p_vaddr ? a : p->p_vaddr, to = p->p_vaddr + p->p_filesz;
-                if (!mg_mem_commit(lib->base + a, b - a, MG_PROT_RW)) {
+                if (!mg_mem_commit(lib->base + a, b - a, MG_PROT_RW) || (lib->placed && !mg_mem_protect(lib->base + a, b - a, MG_PROT_RW))) {
                     mg_err("ld: %s: out of memory mapping a %u KB segment", name, (unsigned)((b - a) >> 10));
                     goto bad;
                 }
@@ -1610,7 +1730,10 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
         }
         committed += hi - lo;
     }
-    if (text && !mg_ld_text_fill_own(lib, src)) goto bad;
+    if (text && !mg_ld_text_fill_own(lib, src)) {
+        *again = !lib->placed;
+        goto bad;
+    }
     t_map_steps[3] = mg_time_monotonic_ns();
     lib->go = go_note(lib);
     if (lib->dyn && !in_image(lib, (mg_addr)((const u8 *)lib->dyn - lib->base), 8)) lib->dyn = NULL;
@@ -1624,8 +1747,8 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
         committed += mg_ld_text_span_committed(lib);
     } else if (lib->parts && lib->thi) {
         /* The first copy: patched here, in the reservation of its span; the patch recorded and the span swapped for a text's views. */
-        if (!mg_ld_text_make(lib, src, lib->map_size, below, isl)) {
-            *again = true;
+        if (!mg_ld_text_make(lib, src, below + image + isl, below, isl)) {
+            *again = !lib->placed;
             goto bad;
         }
         if (lib->text) committed = committed - segment_pages_in(lib, lib->tlo, lib->thi) + mg_ld_text_span_committed(lib);
@@ -1638,10 +1761,13 @@ static mg_lib *map_library(const char *name, const lib_source *src, bool *again)
     mg_lock_release(&g_lock);
     return lib;
 bad:
-    /* (A placed image's range is the app's: only what the loader reserved itself is given back.) */
+    mg_ld_text_let_go(held);
+    /* (A placed image's range is the app's: only what the loader reserved itself is given back, and what was taken out of the range for it is the app's again.
+       One that was lost is somebody else's in part: no hand is laid on it.) */
     if (lib->placed) {
-        if (lib->island[0]) mg_mem_release(lib->island[0], lib->island_size[0]);
-        mg_mem_protect(lib->map, lib->map_size, MG_PROT_NONE);
+        if (lib->island_host) mg_mem_release(lib->island_host, lib->island_size[0]);
+        if (lib->lent) mg_ld_text_unplace(lib);
+        else if (!lost) mg_mem_protect(lib->map, lib->map_size, MG_PROT_NONE);
     } else if (lib->parts) {
         mg_ld_text_release(lib);
     } else if (lib->map) {
@@ -1671,22 +1797,27 @@ static bool seal_text(mg_lib *lib)
     }
     for (i = 0; i < lib->phnum; i++) {
         const ElfW(Phdr) *p = &lib->phdr[i];
-        mg_addr lo, hi;
-        int prot;
+        mg_addr lo, hi, own[2][2];
+        int prot, n = 1, k;
         if (p->p_type != PT_LOAD) continue;
         lo = MG_ALIGN_DOWN(p->p_vaddr, MG_PAGE);
         hi = MG_ALIGN_UP(p->p_vaddr + p->p_memsz, MG_PAGE);
-        /* (What its text holds has its access from the text: mg_ld_text.c. Only what follows the span is the copy's own here.) */
-        if (lib->text && lo < lib->thi) lo = lib->thi;
-        if (lo >= hi) continue;
         if ((p->p_flags & PF_X) && (p->p_flags & PF_W))
             mg_warn("ld: %s: a segment is both writable and executable; it becomes executable only, and code that rewrites itself will fault", lib->name);
         prot = (p->p_flags & PF_X) ? MG_PROT_RX : (p->p_flags & PF_W) ? MG_PROT_RW : MG_PROT_R;
-        if (prot != MG_PROT_RW && !mg_mem_protect(lib->base + lo, hi - lo, prot)) {
-            mg_err("ld: %s: cannot make a segment %s -- is the codeGeneration capability granted?", lib->name, prot == MG_PROT_RX ? "executable" : "read-only");
-            return false;
+        /* (What its text holds has its access from the text: mg_ld_text.c. Only what lies before the span and past it is the copy's own here.) */
+        own[0][0] = lo;
+        own[0][1] = hi;
+        if (lib->text) mg_ld_text_own_parts(lib, lo, hi, own, &n);
+        for (k = 0; k < n; k++) {
+            u8 *at = lib->base + own[k][0];
+            const size_t size = (size_t)(own[k][1] - own[k][0]);
+            if (prot != MG_PROT_RW && !mg_mem_protect(at, size, prot)) {
+                mg_err("ld: %s: cannot make a segment %s -- is the codeGeneration capability granted?", lib->name, prot == MG_PROT_RX ? "executable" : "read-only");
+                return false;
+            }
+            if (prot == MG_PROT_RX) mg_icache_flush(at, size);
         }
-        if (prot == MG_PROT_RX) mg_icache_flush(lib->base + lo, hi - lo);
     }
     return true;
 }
@@ -1800,10 +1931,11 @@ static void say_slow_steps(const char *name, const u64 *t, int n)
     if (t[n - 1] - t[0] < 500000000ull) return;
     for (i = 1; i < n && at < sizeof(line); i++)
         at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s %u", i > 1 ? ", " : "", k[i - 1], (unsigned)((t[i] - t[i - 1]) / 1000000u));
-    mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u",
+    mg_info("ld: %s: %u ms to load before its constructors: %s (ms); mapping: code sections read %u, reserved %u, segments %u, its text made %u; "
+            "waited for others' places %u",
             name, (unsigned)((t[n - 1] - t[0]) / 1000000u), line, (unsigned)((t_map_steps[1] - t_map_steps[0]) / 1000000u),
             (unsigned)((t_map_steps[2] - t_map_steps[1]) / 1000000u), (unsigned)((t_map_steps[3] - t_map_steps[2]) / 1000000u),
-            (unsigned)((t_map_steps[4] - t_map_steps[3]) / 1000000u));
+            (unsigned)((t_map_steps[4] - t_map_steps[3]) / 1000000u), (unsigned)((mg_mem_places_waited() - t_map_steps[5]) / 1000000u));
 }
 
 /*
@@ -1985,6 +2117,9 @@ static mg_lib *load_lib_as(const char *name, bool runtime, const char *host_path
         if (lib->stats.far_sites)
             mg_info("ld: %s: %u thread-pointer reads and system calls with no island in a branch's reach jump to theirs by its address",
                     lib->name, lib->stats.far_sites);
+        if (lib->stats.kuser_words)
+            mg_info("ld: %s: %u words of its code named the kernel's user helpers (old ARM code's atomics): given the core's own", lib->name,
+                    lib->stats.kuser_words);
 #elif MG_ARCH_X86_64 || MG_ARCH_X86
         /* (x86/mg_patch_x86.c: libcrypto's 16 were all data among its code -- ChaCha's "expand 32-byte k", AES's tables.) */
         if (lib->stats.tp_reads_failed)
@@ -2208,6 +2343,25 @@ void *mg_ld_libc_function(const char *name)
 
 mg_lib *mg_ld_load(const char *name) { return load_lib(name, false, NULL); }
 
+/*
+ * Why a library, by its file's name, is not loaded: NULL for one that is. One can neither be changed nor run as it is.
+ *
+ * libAIVPlayReadyLicensing.so, Amazon's own PlayReady (in MX Player's Amazon part): 5 MB of ARM code that makes 238 system calls of its
+ * own by svc 0 (read, close, openat, stat64, gettimeofday, fork), each of which Windows' dispatcher would answer with a status of its
+ * own, so each is made a trap (arm/mg_patch.c, patch_svc). And it sums that code as it starts, and answers a change with a fault of
+ * another kind each time: its stack spoilt, a call of itself without end, a null read. With not one byte of it written it came through under qemu,
+ * where its calls reach Linux; a phone has six hardware breakpoints for 238 sites (mg_patch_lib_pristine). It ended MX Player 3.3.1 some
+ * 20 seconds after its start, once the app's databases let Amazon's part get so far. Not loaded, that part does without its protected films, as
+ * it has to: there is no content decryption module here (android.media.MediaDrm).
+ *
+ * The flag load-unfit loads such a library all the same.
+ */
+const char *mg_ld_unfit(const char *name)
+{
+    if (strcmp(base_name(name), "libAIVPlayReadyLicensing.so") || mg_flag_kept("load-unfit")) return NULL;
+    return "it checks that its own code is as in its file, and that code makes system calls which only reach Megler once it is changed";
+}
+
 const char *mg_ld_absent_needed(const mg_lib *lib)
 {
     const char *absent = NULL;
@@ -2234,6 +2388,66 @@ bool mg_ld_placed_overlap(const void *p, size_t size, u8 **lo, u8 **hi)
     }
     mg_lock_release(&g_lock);
     return found;
+}
+
+/* The largest of the app's libraries stored in its APKs as they are, of PLACED_LEAST or more: its lead (mg_ld_text_lead_of), 0 where there is none or it cannot be told. */
+static size_t placed_lead(void)
+{
+    const char *abi = mg_ld_abi();
+    const mg_zip_entry *best = NULL;
+    char prefix[40];
+    size_t lead = 0, n;
+    lib_source src;
+    int i;
+    u32 k;
+    if (!abi) return 0;
+    n = (size_t)snprintf(prefix, sizeof(prefix), "lib/%s/", abi);
+    for (i = 0; i < g_napks; i++)
+        for (k = 0; k < g_apks[i].count; k++) {
+            const mg_zip_entry *e = &g_apks[i].entries[k];
+            if (e->method == 0 && e->usize >= PLACED_LEAST && (!best || e->usize > best->usize) && !strncmp(e->name, prefix, n) && !strchr(e->name + n, '/')) best = e;
+        }
+    if (!best || !read_lib_file(best->name + n, false, &src, NULL)) return 0;
+    {
+        ElfW(Ehdr) eh;
+        mg_lib lib;
+        memset(&lib, 0, sizeof(lib));
+        if (src_read(&src, 0, &eh, sizeof(eh)) && !memcmp(eh.e_ident, "\177ELF", 4) && eh.e_ident[4] == MG_ELFCLASS && eh.e_phnum && eh.e_phnum <= 64) {
+            lib.phnum = eh.e_phnum;
+            lib.phdr = (ElfW(Phdr) *)mg_alloc(sizeof(ElfW(Phdr)) * eh.e_phnum);
+            lib.vmin = (mg_addr)-1;
+            if (src_read(&src, eh.e_phoff, lib.phdr, sizeof(ElfW(Phdr)) * eh.e_phnum)) {
+                for (i = 0; i < lib.phnum; i++)
+                    if (lib.phdr[i].p_type == PT_LOAD && MG_ALIGN_DOWN(lib.phdr[i].p_vaddr, (mg_addr)MG_PAGE) < lib.vmin)
+                        lib.vmin = MG_ALIGN_DOWN(lib.phdr[i].p_vaddr, (mg_addr)MG_PAGE);
+                if (lib.vmin != (mg_addr)-1) lead = mg_ld_text_lead_of(&lib, &src);
+            }
+            free(lib.phdr);
+        }
+    }
+    mg_info("ld: the range the app's linker reserves for its library begins %u KB past a multiple of 64, as %s lies in the APK", (unsigned)(lead >> 10), best->name + n);
+    close_lib_source(&src);
+    free(src.guest);
+    return lead;
+}
+
+void mg_ld_test_fail_placed(bool on) { g_test_fail_placed = on; }
+static i32 g_test_before = -1;
+void mg_ld_test_placed_before(i32 bytes) { g_test_before = bytes; }
+
+size_t mg_ld_placed_before(const void *caller)
+{
+    static const char linker[] = "libchromium_android_linker";
+    static volatile i32 known = -1;
+    const mg_lib *in;
+    if (g_test_before >= 0) return (size_t)g_test_before;
+    if (!caller || !(in = mg_ld_lib_of(caller)) || strncmp(in->name, linker, sizeof(linker) - 1)) return 0;
+    if (known < 0) {
+        load_lock();
+        if (known < 0) known = (i32)placed_lead();
+        load_unlock();
+    }
+    return PLACED_ISLAND + (size_t)known;
 }
 
 mg_lib *mg_ld_load_placed(const char *name, void *at, size_t size, bool hint, bool recursive, char *why, size_t why_size)
@@ -2347,8 +2561,22 @@ bool mg_ld_init(mg_lib *lib)
 
 /* ---------------------------------------------------------------- queries */
 
+bool mg_ld_loading_here(void) { return *(volatile u32 *)&g_load_owner == mg_thread_self_id(); }
+void mg_ld_loading_left(void)
+{
+    if (!mg_ld_loading_here()) return;
+    /* (However deep: a constructor's own dlopen runs constructors. What the lock keeps is whole while one runs, as such a dlopen needs it to be. And what a
+       load in the middle of its relocation has set, where a resolver of an IFUNC's ran, is nobody's any more.) */
+    g_place.active = false;
+    g_load_guest = NULL;
+    g_load_root = NULL;
+    g_load_depth = 1;
+    load_unlock();
+}
+
 void *mg_ld_sym(mg_lib *lib, const char *name)
 {
+    if (lib && lib->gone) return NULL;
     u32 gh = gnu_hash(name), sh = sysv_hash(name);
     const ElfW(Sym) *s;
     mg_lib *l;
@@ -2381,6 +2609,8 @@ void *mg_ld_sym_among(bool runtime, const char *name, mg_lib **found_in)
 
 void *mg_ld_sym_deep(mg_lib *lib, const char *name, mg_lib **found_in)
 {
+    /* (A handle of an ended process's: ART asks each library of a loader for a native method by it.) */
+    if (lib && lib->gone) return NULL;
     u32 gh = gnu_hash(name), sh = sysv_hash(name);
     int i;
     for (i = 0; i < lib->nscope; i++) {
@@ -2442,6 +2672,22 @@ static void forget_code_range(const u8 *map, size_t size)
 }
 
 /*
+ * The directory of a scope's APK, which its own loads read and every other's look through for a library that is needed (lib_anywhere), and its file closed: nothing
+ * loads there again. With the loader's lock, as those read it; `wait`: false where nothing is done unless that is free.
+ */
+static void close_scope(int scope, bool wait)
+{
+    if (scope <= 0 || scope >= MG_LD_MAX_SCOPES || !g_service_apk_ready[scope]) return;
+    if (wait || mg_ld_loading_here()) load_lock();
+    else if (!load_try()) return;
+    if (g_service_apk_ready[scope]) {
+        g_service_apk_ready[scope] = false;
+        mg_zip_close(&g_service_apks[scope]);
+    }
+    load_unlock();
+}
+
+/*
  * The libraries of linker scope `scope` -- the copies of an isolated process of the app's that has ended, none of whose
  * threads can run their code any more (bionic/mg_libc_misc.c, mg_bionic_end_process) -- taken out of the linker's lists:
  * no lookup, dlsym, dl_iterate_phdr, unwinding or r_debug finds them from now on, and their code is no guest code. Their
@@ -2466,14 +2712,12 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max)
         if (prev) prev->so.next = next ? &next->so : NULL;
 #endif
         if (g_libs_tail == l) g_libs_tail = prev;
+        l->gone = true;
         out[n++] = l;
     }
     mg_lock_release(&g_lock);
-    /* (Its APK's directory, which only loads in this scope read, and its file: closed, as nothing loads there again.) */
-    if (scope < MG_LD_MAX_SCOPES && g_service_apk_ready[scope]) {
-        g_service_apk_ready[scope] = false;
-        mg_zip_close(&g_service_apks[scope]);
-    }
+    /* (Not waited for here: who loads may be waiting for what these libraries hold, which is given back after this. Then the last thing done.) */
+    close_scope(scope, false);
     for (i = 0; i < n; i++) {
         l = out[i];
         if (l->map) forget_code_range(l->map, l->map_size);
@@ -2482,6 +2726,16 @@ int mg_ld_unload_scope(int scope, mg_lib **out, int max)
         mg_tls_forget(l);
     }
     return n;
+}
+
+void mg_ld_close_scope(int scope) { close_scope(scope, true); }
+
+void *mg_ld_reserve_lasting(size_t size)
+{
+    mg_ends ends = mg_ends_seen();
+    void *p;
+    while (!(p = mg_mem_reserve_lasting(size)) && mg_ends_again(&ends)) {}
+    return p;
 }
 
 /* Whether `a` is in what library `lib` occupies: its reservation, or what it was placed in, and its island below. */
@@ -2507,11 +2761,14 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
     mg_lock_release(&g_lock);
     for (i = 0; i < n; i++) {
         mg_lib *l = libs[i];
+        mg_mmap_code_gone(l->map, l->map_size);
         if (l->placed) {
-            if (l->island[0]) {
-                mg_mem_release(l->island[0], l->island_size[0]);
+            if (l->island_host) {
+                mg_mem_release(l->island_host, l->island_size[0]);
                 bytes += l->island_size[0];
             }
+            /* (What it had of the app's range to itself: mg_ld_text_place.) */
+            if (l->parts) mg_ld_text_release(l);
         } else if (l->parts) {
             /* (Its addresses in parts round its text's views: mg_ld_text.c gives them back, and the text with its last copy.) */
             mg_ld_text_release(l);
@@ -2524,11 +2781,79 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
     return bytes;
 }
 
+/* Its source as a record of that kind names it (`keyed`: an APK's entry). */
+static bool ahead_source(const char *name, bool keyed, lib_source *src)
+{
+    if (!read_lib_file(name, !keyed, src, NULL)) return false;
+    if (src->keyed == keyed) return true;
+    close_lib_source(src);
+    free(src->guest);
+    return false;
+}
+
+/* One of them: found again -- of an APK's entry in the app's APKs, else the WebView package's; of a file, among the runtime's --, mapped, which patches it and keeps the record, and let go. */
+static bool record_ahead(const char *name, bool keyed)
+{
+    enum { ROOM = 64 << 20 };
+    static const char webview[] = "/system/app/webview/webview.apk";
+    const int previous = mg_ld_scope();
+    lib_source src;
+    bool found, made = false;
+    load_lock();
+    found = ahead_source(name, keyed, &src);
+    if (!found && keyed) {
+        char *apk = mg_fs_host_path(webview);
+        mg_stat st;
+        if (apk && mg_path_stat(apk, &st, NULL) && mg_ld_add_service_apk(apk, MG_LD_MAX_SCOPES - 1)) {
+            mg_ld_set_scope(MG_LD_MAX_SCOPES - 1);
+            found = ahead_source(name, true, &src);
+        }
+        free(apk);
+    }
+    if (found) {
+        /*
+         * (It is a copy of the library's, for as long as it is patched: not where the phone has not so much free. What Windows says the process may
+         * use, mg_mem_limit, tells nothing here: 70 MB for one without a window, as each compile is, and those used 500 MB and up to 1070 and
+         * went on to their end, 26 of 28 on the HP Elite x3.)
+         */
+        const u64 available = mg_mem_available();
+        if (available && available < src.size + ROOM) {
+            mg_info("ld: %s: not looked through ahead of the app's start: the phone has %u MB free", name, (unsigned)(available >> 20));
+        } else if (src.refill && !mg_ld_record_there(name, &src)) {
+            bool again = false;
+            mg_lib *lib = map_library(name, &src, &again);
+            if (lib) mg_ld_release_unloaded(&lib, 1);
+            made = lib && mg_ld_record_there(name, &src);
+        }
+        close_lib_source(&src);
+        free(src.guest);
+    }
+    mg_ld_set_scope(previous);
+    load_unlock();
+    return made;
+}
+
+int mg_ld_records_ahead(void)
+{
+    const u64 began = mg_time_monotonic_ns();
+    const char *name;
+    bool keyed;
+    int i, made = 0;
+    for (i = 0; mg_ld_record_before(i, &name, &keyed); i++) made += record_ahead(name, keyed);
+    if (i) mg_info("ld: of %d libraries an earlier Megler looked through for the app, %d looked through for this one, out of the app's sight, in %u ms",
+                   i, made, (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
+    return made;
+}
+
 bool mg_ld_is_guest_code(mg_addr pc)
 {
     i32 n = g_code_range_count, i;
     for (i = 0; i < n; i++)
-        if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) return true;
+        if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) {
+            /* (An entry taken or let go of meanwhile may have given one end of each of two ranges: read again, past a full barrier.) */
+            mg_atomic_add(&g_code_range_count, 0);
+            if (pc >= g_code_ranges[i].lo && pc < g_code_ranges[i].hi) return true;
+        }
     return false;
 }
 
@@ -2744,15 +3069,16 @@ const void *mg_ld_find_eh_frame_hdr(mg_addr pc, const u8 **lo, const u8 **hi)
 /* ------------------------------------------------------------- guest code */
 
 /*
- * Off 32-bit ARM, guest code reads its thread pointer straight from the slot the patched reads load it from (x86/, arm64/)
- * -- ARM64's code its stack guard too, at TPIDR_EL0 + 0x28 in every function with an array on its stack -- and the slot is
- * empty on a thread that has not been given its guest block: a Java thread calling its first native method, a host
- * thread with a callback. So the block is made here, before such a thread's first call into guest code. (32-bit ARM's
- * code reads its guard from a global; its threads are as they were.)
+ * Guest code reads its thread pointer straight from the slot the patched reads load it from (x86/, arm64/) -- ARM64's code
+ * its stack guard too, at TPIDR_EL0 + 0x28 in every function with an array on its stack -- and the slot is empty on a
+ * thread that has not been given its guest block: a Java thread calling its first native method, a host thread with a
+ * callback. So the block is made here, before such a thread's first call into guest code. 32-bit ARM's threads were left
+ * without (its code reads its guard from a global): an app's sound callback, on the mixer's own thread, that asked ART for
+ * its JNIEnv before anything of bionic's had made the block, read ART's slot at address 0.
  */
 mg_addr mg_code_entry(mg_addr fn)
 {
-#if !MG_ARCH_ARM32 && MG_GUEST_CODE
+#if MG_GUEST_CODE
     if (!mg_guest_tp_get()) mg_tls_thread_pointer();
 #endif
 #if defined(__APPLE__)
@@ -2836,13 +3162,14 @@ int mg_ld_after_call(mg_addr lr)
 /* The locks of the linker a fork's child must not find held (bionic/mg_proc.c): loading's, the list's, the code ranges', TLS's. */
 int mg_ld_fork_locks(mg_lock **out, int max)
 {
-    mg_lock *mine[4];
+    mg_lock *mine[5];
     int n = 0, i;
     mine[0] = &g_load_lock;
     mine[1] = &g_lock;
     mine[2] = &g_code_range_lock;
     mine[3] = mg_tls_fork_lock();
-    for (i = 0; i < 4 && n < max; i++) out[n++] = mine[i];
+    mine[4] = mg_zip_fork_lock();
+    for (i = 0; i < 5 && n < max; i++) out[n++] = mine[i];
     /* (And the texts' lists: a page of a library filled as touched in the child looks there.) */
     return n + mg_ld_text_fork_locks(out + n, max - n);
 }

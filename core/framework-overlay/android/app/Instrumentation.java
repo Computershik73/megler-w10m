@@ -140,7 +140,13 @@ public class Instrumentation {
     public void sendStringSync(java.lang.String p0) {}
     public void sendTrackballEventSync(android.view.MotionEvent p0) {}
     public void setAutomaticPerformanceSnapshots() {}
-    public void setInTouchMode(boolean p0) { meglerProps.put("InTouchMode", Boolean.valueOf(p0)); }
+    public void setInTouchMode(boolean in) {
+        final java.util.concurrent.CountDownLatch done = new java.util.concurrent.CountDownLatch(1);
+        final Runnable set = () -> { megler.ViewRoot.touchMode(in); done.countDown(); };
+        if (android.os.Looper.myLooper() == android.os.Looper.getMainLooper()) { set.run(); return; }
+        new android.os.Handler(android.os.Looper.getMainLooper()).post(set);
+        try { done.await(10, java.util.concurrent.TimeUnit.SECONDS); } catch (InterruptedException e) { Thread.currentThread().interrupt(); }
+    }
     public void start() {}
     public android.app.Activity startActivitySync(android.content.Intent p0) { return null; }
     public android.app.Activity startActivitySync(android.content.Intent p0, android.os.Bundle p1) { return null; }

@@ -2,3 +2,7 @@
     // The ImageReader whose surface this is (android.media.ImageReader, the overlay's): a camera given this surface as a
     // target (android.hardware.camera2.impl.MeglerCameraDevice) writes its pictures into the reader's images.
     public android.media.ImageReader meglerImageReader;
+    /** The Surface of a native window (ANativeWindow_toSurface; core/src/drivers/mg_java_ndk.c): of the SurfaceView's or the SurfaceTexture's it is a window of. */
+    static Surface meglerOf(Object owner) {
+        return owner instanceof SurfaceView ? ((SurfaceView) owner).getHolder().getSurface() : new Surface((android.graphics.SurfaceTexture) owner);
+    }

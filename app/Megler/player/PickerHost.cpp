@@ -49,6 +49,13 @@ struct Request {
     std::wstring folder;
     int durationS = 0, quality = -1, start = MEGLER_PICK_START_DOCUMENTS;
     std::string initial;
+    bool trace = false;
+
+    // A sudden restart can lose the log writer's last batch. Only pay for synchronous
+    // writes during diagnosis. Never include paths, filenames or the user's selection.
+    void mark(const char* stage) const {
+        if (trace) shellLog::writeNow(format("picker: request %u: %s", id, stage));
+    }
 };
 
 /// The extensions of names, for the log: never the names.
@@ -182,6 +189,7 @@ fire_and_forget showPicker(Request r) {
     std::string error;
     const Filter filter = filterFor(r.types, r.start);
     try {
+        r.mark("creating FileOpenPicker on UI thread");
         FileOpenPicker picker;
         picker.ViewMode(filter.thumbnails ? PickerViewMode::Thumbnail : PickerViewMode::List);
         picker.SuggestedStartLocation(filter.start == MEGLER_PICK_START_PICTURES  ? PickerLocationId::PicturesLibrary
@@ -190,12 +198,22 @@ fire_and_forget showPicker(Request r) {
                                                                                   : PickerLocationId::DocumentsLibrary);
         for (const std::wstring& e : filter.extensions) picker.FileTypeFilter().Append(e);
         if (r.multiple) {
-            auto files = co_await picker.PickMultipleFilesAsync();
+            r.mark("calling PickMultipleFilesAsync");
+            auto operation = picker.PickMultipleFilesAsync();
+            r.mark("PickMultipleFilesAsync returned an operation");
+            auto files = co_await operation;
+            r.mark("PickMultipleFilesAsync completed");
             for (StorageFile const& f : files) picked.push_back(f);
-        } else if (StorageFile f = co_await picker.PickSingleFileAsync()) {
-            picked.push_back(f);
+        } else {
+            r.mark("calling PickSingleFileAsync");
+            auto operation = picker.PickSingleFileAsync();
+            r.mark("PickSingleFileAsync returned an operation");
+            StorageFile f = co_await operation;
+            r.mark("PickSingleFileAsync completed");
+            if (f) picked.push_back(f);
         }
     } catch (const hresult_error& e) {
+        if (r.trace) shellLog::writeNow(format("picker: request %u: FileOpenPicker HRESULT 0x%08X", r.id, unsigned(e.code())));
         error = format("0x%08X %s", unsigned(e.code()), narrow(e.message()).c_str());
     }
     gBusy = false;
@@ -612,6 +630,7 @@ bool MEGLER_CB thunk(void*, const megler_pick_request* request) {
     if (r.kind == MEGLER_PICK_FOLDER) {
         shellLog::write(format("picker: request %u: Windows' folder picker%s", r.id, r.initial.empty() ? "" : ", opening in the library the app names"));
     } else if (r.kind == MEGLER_PICK_FILES) {
+        r.trace = files::exists(platform::localStateDirectory() + L"\\flags\\trace-picker");
         const Filter f = filterFor(r.types, r.start);
         std::string extensions;
         for (const std::wstring& e : f.extensions) extensions += (extensions.empty() ? "" : " ") + narrow(e);
@@ -623,6 +642,7 @@ bool MEGLER_CB thunk(void*, const megler_pick_request* request) {
         shellLog::write(format("camera: request %u: Windows' camera for %s%s", r.id, what(r.kind),
                                r.kind == MEGLER_PICK_VIDEO && r.durationS > 0 ? format(", at most %d s", r.durationS).c_str() : ""));
     }
+    r.mark("dispatching FileOpenPicker to UI thread");
     dispatcher.RunAsync(CoreDispatcherPriority::Normal, [r] {
         if (r.kind == MEGLER_PICK_FOLDER) showFolderPicker(r);
         else if (r.kind == MEGLER_PICK_FILES) showPicker(r);

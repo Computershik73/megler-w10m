@@ -21,6 +21,7 @@ public final class Choreographer {
     }
     public static Choreographer getInstance() { return null; }
     public void postFrameCallback(FrameCallback cb) {}
+    public void postFrameCallbackDelayed(FrameCallback cb, long delayMs) {}
     public void removeFrameCallback(FrameCallback cb) {}
     public void postVsyncCallback(VsyncCallback cb) {}
     public void removeVsyncCallback(VsyncCallback cb) {}

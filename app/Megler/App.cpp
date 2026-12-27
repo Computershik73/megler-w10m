@@ -17,12 +17,15 @@
 #include "library/Library.h"
 #include "player/AudioHost.h"
 #include "player/MediaControls.h"
+#include "player/NotificationHost.h"
 #include "player/NetworkState.h"
+#include "player/PermissionHost.h"
 #include "player/PhoneEvents.h"
 #include "player/PhoneState.h"
 #include "player/NfcHost.h"
 #include "player/PlayService.h"
 #include "player/Session.h"
+#include "player/SystemHost.h"
 #include "shell/AppPackage.h"
 #include "shell/CardProbe.h"
 #include "shell/ExtendedExecution.h"
@@ -43,6 +46,8 @@
 
 #include <chrono>
 #include <exception>
+#include <system_error>
+#include <thread>
 
 using namespace winrt;
 using namespace winrt::Windows::ApplicationModel;
@@ -293,6 +298,13 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         ensureContent();
         activate();
         if (args.Kind() == ActivationKind::Protocol && shell_) shell_->openLink(args.as<ProtocolActivatedEventArgs>().Uri());
+        // A toast of an app's, or a button on it that opens a page (player/NotificationHost.h): the app is told; one Megler plays and
+        // that does not run is started, as its own package just was.
+        if (args.Kind() == ActivationKind::ToastNotification) {
+            const std::string package = notificationHost::activated(args);
+            if (shell_ && !package.empty() && !appPackage::isSingleApp() && package != systemHost::runningPackage())
+                shell_->openLink(winrt::Windows::Foundation::Uri(appPackage::linkScheme() + L":run?package=" + widen(package)));
+        }
     }
 
     /// A background task of the package's, run in this process (Windows 10 1607's single-process model): an Android app's
@@ -309,6 +321,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             networkState::tell();
         }
         if (playService::backgroundActivated(args.TaskInstance())) return;
+        if (notificationHost::backgroundActivated(args.TaskInstance())) return;
         if (!NfcHost::backgroundActivated(args.TaskInstance())) shellLog::write("app: a background task of no kind known here");
     }
 
@@ -431,6 +444,22 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         gCoreUp = true;
         // (Apps' names are read in the phone's language.)
         startStep("telling the core the phone's language", [] { phoneState::tellLocale(); });
+        // An app's own package starts its app in a moment, which wants to know what the phone is.
+        if (appPackage::isSingleApp()) {
+            phoneState::prepare();
+            // And its app asks in a moment what Windows is slow to say (player/AskedAhead.h).
+            try {
+                std::thread([] {
+                    try {
+                        winrt::init_apartment(winrt::apartment_type::multi_threaded);
+                    } catch (...) {
+                    }
+                    notificationHost::prepare();
+                    permissionHost::prepare();
+                }).detach();
+            } catch (const std::system_error&) {
+            }
+        }
         startStep("reading the library", [] { Library::instance().load(); });
     }
 

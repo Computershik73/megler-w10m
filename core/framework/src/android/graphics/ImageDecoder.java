@@ -193,7 +193,7 @@ public final class ImageDecoder implements AutoCloseable {
             if (d.mPost != null) { d.mPost.onPostProcess(new Canvas(bm)); bm.meglerNinePatch(null, null); }
         }
         bm.setDensity(density);
-        return bm;
+        return d.mMutable ? bm : bm.meglerFixed();
     }
     /*
      * The density the bitmap will have, as Android's: none where the app asked for another size, or where the source says none; the source's own, and what shows

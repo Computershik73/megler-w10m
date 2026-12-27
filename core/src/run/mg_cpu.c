@@ -40,6 +40,7 @@
 #include "../dvm/mg_dvm_internal.h"
 #include "../bionic/mg_bionic.h"
 #include "../ld/mg_ld.h"
+#include "../sqlite/mg_sqlite.h"
 #include "../mg_core.h"
 #include "../ndk/mg_audio.h"
 #include "mg_run.h"
@@ -93,6 +94,7 @@ typedef struct cpu_acc {
     u64 self;                          /* the sampler's own thread */
     u64 known;                         /* all of the followed threads' time, the sampler's and those that ended included */
     u64 stopped_ns;                    /* how long threads were stopped to be sampled */
+    u64 lost_ns;                       /* of it, those that were running code of their own: what the profile took from them */
     u32 samples, waiting, idle, stops, kernel_samples;
 } cpu_acc;
 
@@ -111,8 +113,16 @@ static struct {
     u64 proc_began, w_proc;            /* the process's time then */
     u64 mark_at[MG_CPU_STEPS], mark_cpu[MG_CPU_STEPS];
     volatile i32 marked[MG_CPU_STEPS];
+    volatile i32 census;               /* the addresses are to be said, at the first frame */
     volatile i32 ended;
     int lines;
+    u32 stretch;                       /* the rounds this many times further apart (own_share) */
+    bool still;                        /* the last window found the app at rest: the next is a minute (own_share) */
+    u64 clocks_at;                     /* when the cores' clocks were last measured */
+    struct files_seen { mg_call_cost call[MG_CALLS]; u32 from_roots; } files, files_began;   /* the files' calls as last said (files_say), and as the profile began */
+    mg_sqlite_cost databases[MG_SQLITE_KINDS];   /* and the databases' (databases_say) */
+    u64 faults, faults_began;          /* the page faults, the same */
+    mg_call_cost memory[MG_MEMORY_CALLS], memory_began[MG_MEMORY_CALLS];     /* and the memory's calls */
 } C;
 
 /* ------------------------------------------------------------------ records */
@@ -364,6 +374,10 @@ static u8 host_module_cat(const char *name)
     size_t i;
     lower(name, low, sizeof(low));
     if (!strcmp(low, "megler-core.so") || !strcmp(low, "megler.exe") || !strcmp(low, "mg_tests.exe")) return CAT_CORE;
+#if defined(__QNXNTO__)
+    if (!strncmp(low, "megler-player", 13) || !strncmp(low, "mg_tests", 8)) return CAT_CORE;
+    if (!strcmp(low, "libglesv2.so.1") || !strcmp(low, "libegl.so.1") || !strncmp(low, "libglesv2_", 10) || !strncmp(low, "libegl_", 7) || !strncmp(low, "libgsl", 6)) return CAT_GRAPHICS;
+#endif
     for (i = 0; i < MG_COUNT(graphics); i++)
         if (!strcmp(low, graphics[i])) return CAT_GRAPHICS;
     for (i = 0; i < MG_COUNT(drivers); i++)
@@ -435,9 +449,13 @@ static meth_count *g_meth_all;         /* cpu-profile: DENSE_METHODS of them */
 #define DENSE_PCS 16384
 static struct dense_pc {
     mg_addr pc;
-    u32 n;
+    u32 n, main;                       /* all threads'; of them the app's main thread's */
 } *g_pcs;
 static u32 g_pcs_lost;
+/* ... and, on QNX, those in the program's and the system's own code once more by the calls of the program's they were under. */
+#define DENSE_PAIRS 16384
+#define BY 3
+static struct dense_pair { mg_addr by[BY], pc; u32 n; } *g_pairs;
 
 static void meth_add(meth_count *t, u32 slots, mg_dvm_method *m, bool compiled, bool coded)
 {
@@ -453,17 +471,33 @@ static void meth_add(meth_count *t, u32 slots, mg_dvm_method *m, bool compiled, 
     }
 }
 
-static void pc_add(mg_addr pc)
+static void pc_add(mg_addr pc, bool main)
 {
     u32 i = (u32)((u64)(pc >> 1) * 2654435761u) & (DENSE_PCS - 1), k;
     for (k = 0; k < 64; k++, i = (i + 1) & (DENSE_PCS - 1)) {
         if (!g_pcs[i].pc) g_pcs[i].pc = pc;
         if (g_pcs[i].pc == pc) {
             g_pcs[i].n++;
+            if (main) g_pcs[i].main++;
             return;
         }
     }
     g_pcs_lost++;
+}
+
+static void pair_add(const mg_addr *by, mg_addr pc)
+{
+    u32 i = (u32)((u64)((by[0] >> 1) ^ (by[1] << 3) ^ (by[2] << 5) ^ (pc << 7)) * 2654435761u) & (DENSE_PAIRS - 1), k;
+    for (k = 0; k < 64; k++, i = (i + 1) & (DENSE_PAIRS - 1)) {
+        if (!g_pairs[i].pc) {
+            memcpy(g_pairs[i].by, by, sizeof(g_pairs[i].by));
+            g_pairs[i].pc = pc;
+        }
+        if (g_pairs[i].pc == pc && !memcmp(g_pairs[i].by, by, sizeof(g_pairs[i].by))) {
+            g_pairs[i].n++;
+            return;
+        }
+    }
 }
 
 /* A round's samples, put to what they are once no thread is stopped. */
@@ -475,6 +509,9 @@ typedef struct pend {
     i8 kernel;
     bool coded;                        /* interpreted, its method had compiled code then */
     bool main;                         /* the app's main thread's (mg_cpu_main_thread) */
+    bool ready;                        /* QNX: it had no processor just then (mg_thread_where): not among the addresses kept */
+    u64 stopped_ns;                    /* how long the thread was stopped for it */
+    mg_addr by[BY];                    /* cpu-profile, on QNX: the program's own calls it was in (mg_host_called_from) */
 } pend;
 #define PENDING 512
 static pend g_pend[PENDING];
@@ -483,7 +520,7 @@ static u32 g_round_waiting, g_round_idle, g_round_stops;
 /* Rounds this window, and of them those while instructions were watched (g_dvm.slow: a trace, a step limit, the runtime's
    profile or its count of instructions -- nothing compiled runs then, and bytecode is all interpreted). */
 static u32 g_rounds, g_rounds_watched;
-static u64 g_round_stopped_ns;
+static u64 g_round_stopped_ns, g_round_lost_ns;
 
 /* NULL when the round's list is full. */
 static pend *pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kernel)
@@ -498,6 +535,9 @@ static pend *pend_add(cpu_rec *r, u8 cat, mg_dvm_method *m, mg_addr pc, int kern
     p->kernel = (i8)kernel;
     p->coded = false;
     p->main = false;
+    p->ready = false;
+    p->stopped_ns = 0;
+    p->by[0] = 0;
     return p;
 }
 
@@ -540,7 +580,7 @@ static void main_note(mg_addr pc, int kernel, int mod)
     }
 }
 
-#if !MG_HOST_WINDOWS
+#if !MG_HOST_WINDOWS && !defined(__QNXNTO__)
 /* A native method's own code where the thread cannot be stopped: its binding's library, or the core's C. */
 static u8 native_cat(mg_dvm_method *m)
 {
@@ -620,7 +660,21 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
         pend_add(r, CAT_DRAWING, NULL, 0, -1);
         return;
     }
-#if MG_HOST_WINDOWS
+#if defined(__QNXNTO__)
+    {
+        mg_thread_regs regs;
+        pend *p;
+        const int where = mg_thread_where(h, &regs);
+        if (where <= 0) {
+            g_round_waiting++;
+            return;
+        }
+        p = pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), -1);
+        if (p && j && (void *)j == g_main_java && doing == DVM_DOING_NATIVE) p->main = true;
+        if (p) p->ready = where == 1;
+        if (p && where == 2 && g_pairs) mg_host_called_from(regs.sp, p->by, BY);
+    }
+#elif MG_HOST_WINDOWS
     {
         /* Stopped for as long as its pc takes to read; nothing locked meanwhile. */
         mg_thread_regs regs;
@@ -635,9 +689,11 @@ static MG_HOSTCB void round_one(mg_thread *h, void *user)
              * every 25 ms; Facebook on the HP Elite x3, 878).
              */
             r->cycles_at = mg_thread_cycles(h);
-            g_round_stopped_ns += mg_time_monotonic_ns() - at;
+            at = mg_time_monotonic_ns() - at;
+            g_round_stopped_ns += at;
             g_round_stops++;
             pend *p = pend_add(r, 0, doing == DVM_DOING_NATIVE ? j->running : NULL, MG_CODE_ADDR(regs.pc), regs.kernel);
+            if (p) p->stopped_ns = at;
             if (p && j && (void *)j == g_main_java && doing == DVM_DOING_NATIVE) p->main = true;
         }
     }
@@ -698,7 +754,7 @@ static void sample_round(void)
     int i;
     g_npend = 0;
     g_round_waiting = g_round_idle = g_round_stops = 0;
-    g_round_stopped_ns = 0;
+    g_round_stopped_ns = g_round_lost_ns = 0;
     g_rounds++;
     if (g_dvm.slow) g_rounds_watched++;
     mg_thread_each(round_one, NULL);
@@ -718,8 +774,10 @@ static void sample_round(void)
                     rec_mod(p->r, mod);
                     if (!mg_ld_is_guest_code(p->pc)) place_add(p->pc);
                 }
-                if (g_pcs) pc_add(p->pc);
+                if (g_pcs && !p->ready) pc_add(p->pc, p->main);
+                if (g_pairs && p->by[0] && mod >= 0 && !mg_ld_is_guest_code(p->pc)) pair_add(p->by, p->pc);
             }
+            if (p->cat != CAT_KERNEL && p->cat != CAT_WINDOWS) g_round_lost_ns += p->stopped_ns;
             if (p->main) main_note(p->pc, p->kernel, p->kernel > 0 || mg_dvm_jit_holds(p->pc) ? -1 : mod_of(p->pc));
         }
         if (p->m && (p->cat == CAT_INTERP || p->cat == CAT_COMPILED)) {
@@ -747,6 +805,8 @@ static void sample_round(void)
     C.run.stops += g_round_stops;
     C.w.stopped_ns += g_round_stopped_ns;
     C.run.stopped_ns += g_round_stopped_ns;
+    C.w.lost_ns += g_round_lost_ns;
+    C.run.lost_ns += g_round_lost_ns;
     mg_lock_release(&g_lock);
 }
 
@@ -981,6 +1041,12 @@ static void say_exceptions(u64 wall)
                 d[MG_EXC_ILLEGAL] / secs, d[MG_EXC_BREAKPOINT] / secs,
                 (svc - was_svc) / secs, (tpb - was_tpb) / secs, (tpu - was_tpu) / secs, (plt - was_plt) / secs, d[MG_EXC_ALIGN] / secs,
                 d[MG_EXC_CPP] / secs, d[MG_EXC_RESUME] / secs, d[MG_EXC_TRAFFIC] / secs, d[MG_EXC_OTHER] / secs);
+    /* (And what became of the signals' interruptions of threads in the app's code, where there were any.) */
+    if (d[MG_EXC_RESUME]) {
+        char report[640];
+        mg_thread_interrupt_report(report, sizeof(report));
+        mg_info("cpu: threads interrupted for a signal, since the start: %s", report);
+    }
     was_wx = wx;
     was_back = back;
     was_race = race;
@@ -993,6 +1059,41 @@ static void say_exceptions(u64 wall)
     was_tpb = tpb;
     was_tpu = tpu;
     was_plt = plt;
+}
+
+/* What the memory's calls took since `last` (mg_host_memory_costs); nothing where the host does not say, or they were few and short. */
+static void memory_calls_say(const char *what, mg_call_cost last[MG_MEMORY_CALLS])
+{
+    static const char *const kinds[MG_MEMORY_CALLS] = { "addresses asked about", "taken", "given back", "protected otherwise", "views made and unmade" };
+    mg_call_cost now[MG_MEMORY_CALLS];
+    char line[400];
+    size_t at = 0;
+    u64 ns = 0;
+    u32 n = 0;
+    int k;
+    mg_host_memory_costs(now);
+    for (k = 0; k < MG_MEMORY_CALLS; k++) {
+        n += now[k].n - last[k].n;
+        ns += now[k].ns - last[k].ns;
+    }
+    if (n < 200 && ns < 50000000ull) return;
+    line[0] = 0;
+    for (k = 0; k < MG_MEMORY_CALLS && at + 70 < sizeof(line); k++)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%u %s in %.3f s", at ? "; " : "", (unsigned)(now[k].n - last[k].n), kinds[k], (double)(now[k].ns - last[k].ns) / 1e9);
+    mg_info("cpu: the memory's calls%s: %s", what, line);
+    memcpy(last, now, sizeof(now));
+}
+
+/*
+ * The pages touched that were not in the process's working set, whatever brought them there: the first touch of memory, a page
+ * of a file, one Windows had taken away or compressed. On a phone of 1 GB half of the main thread's time as an app starts is the
+ * kernel's (a Lumia 735, 0.1.0.989), and few of its stops are in a system call.
+ */
+static void faults_say(const char *what, u64 *was, u64 wall)
+{
+    const u64 now = mg_mem_page_faults(), n = now - *was;
+    if (now && n >= 1000) mg_info("cpu: page faults%s: %llu, %.0f a second", what, (unsigned long long)n, wall ? (double)n * 1e9 / (double)wall : 0.0);
+    *was = now;
 }
 
 /* A thread as the lines of the busiest name it: its Java name, else its host name, else its kind. */
@@ -1130,16 +1231,21 @@ static void say_main(void)
     memset(&g_main, 0, sizeof(g_main));
 }
 
-/* cpu-profile: LocalState\cpu-profile.txt, every method and every native pc sampled since the start. */
-static void dense_file(double seconds)
+/* cpu-profile: LocalState\cpu-profile.txt, every method and every native pc sampled since the start, the main thread's once more by themselves; and as they were at the app's
+   first frame, in cpu-profile-start.txt: what the start was. */
+static void dense_file(const char *name, double seconds)
 {
-    size_t cap = 4096 + (size_t)DENSE_METHODS * 160 + (size_t)DENSE_PCS * 64, at = 0;
+    size_t cap = 4096 + (size_t)DENSE_METHODS * 160 + (size_t)DENSE_PCS * 128 + (g_pairs ? (size_t)DENSE_PAIRS * 128 : 0), at = 0;
     char *file, path[700];
-    u32 i, pcs = 0;
+    u32 i, pcs = 0, mains = 0;
+    int of_main, k;
     if (!g_meth_all || !g_pcs) return;
     file = (char *)malloc(cap);
     if (!file) return;
-    for (i = 0; i < DENSE_PCS; i++) pcs += g_pcs[i].n;
+    for (i = 0; i < DENSE_PCS; i++) {
+        pcs += g_pcs[i].n;
+        mains += g_pcs[i].main;
+    }
     at += (size_t)snprintf(file + at, cap - at, "# Megler cpu-profile, %.0f s after it began: bytecode sampled by method (\"method interpreted "
                                                 "interpreted-with-its-code compiled class.name signature\"), native code by address (module, offset in it, count) as tools/profile-names.py "
                                                 "reads them\n", seconds);
@@ -1147,17 +1253,33 @@ static void dense_file(double seconds)
         if (g_meth_all[i].m)
             at += (size_t)snprintf(file + at, cap - at, "method %u %u %u %s.%s %s\n", (unsigned)g_meth_all[i].interp, (unsigned)g_meth_all[i].interp_coded,
                                    (unsigned)g_meth_all[i].compiled, g_meth_all[i].m->cls->name, g_meth_all[i].m->name, g_meth_all[i].m->sig);
-    at += (size_t)snprintf(file + at, cap - at, "thread 0 \"all threads\" samples %u waits 0 unknown 0\n", (unsigned)(pcs + g_pcs_lost));
-    for (i = 0; i < DENSE_PCS && at + 128 < cap; i++) {
-        int mod;
-        if (!g_pcs[i].pc) continue;
-        mod = mod_of(g_pcs[i].pc);
-        if (mod < 0) at += (size_t)snprintf(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)g_pcs[i].n);
-        else
-            at += (size_t)snprintf(file + at, cap - at, "run %s 0x%x %u\n", g_mods[mod].name, (unsigned)(g_pcs[i].pc - g_mods[mod].base),
-                                   (unsigned)g_pcs[i].n);
+    for (of_main = 0; of_main < 2; of_main++) {
+        if (of_main) at += (size_t)snprintf(file + at, cap - at, "thread 1 \"the main thread\" samples %u waits 0 unknown 0\n", (unsigned)mains);
+        else at += (size_t)snprintf(file + at, cap - at, "thread 0 \"all threads\" samples %u waits 0 unknown 0\n", (unsigned)(pcs + g_pcs_lost));
+        for (i = 0; i < DENSE_PCS && at + 128 < cap; i++) {
+            const u32 n = of_main ? g_pcs[i].main : g_pcs[i].n;
+            int mod;
+            if (!g_pcs[i].pc || !n) continue;
+            mod = mod_of(g_pcs[i].pc);
+            if (mod < 0) {
+                /* (ART's code compiled ahead of time by its file and offset in it, its JIT's by the name of its memory.) */
+                char named[160];
+                u64 off = 0;
+                if (mg_mmap_named_at((const void *)g_pcs[i].pc, named, sizeof(named), &off))
+                    at += (size_t)snprintf(file + at, cap - at, "run %s 0x%llx %u\n", named, (unsigned long long)off, (unsigned)n);
+                else at += (size_t)snprintf(file + at, cap - at, "run ? 0x%llx %u\n", (unsigned long long)g_pcs[i].pc, (unsigned)n);
+            }
+            else at += (size_t)snprintf(file + at, cap - at, "run %s 0x%x %u\n", g_mods[mod].name, (unsigned)(g_pcs[i].pc - g_mods[mod].base), (unsigned)n);
+        }
     }
-    snprintf(path, sizeof(path), "%s/cpu-profile.txt", megler_data_dir());
+    for (i = 0; g_pairs && i < DENSE_PAIRS && at + 200 < cap; i++) {
+        const int by = g_pairs[i].n ? mod_of(g_pairs[i].by[0]) : -1, in = by >= 0 ? mod_of(g_pairs[i].pc) : -1;
+        if (in < 0) continue;
+        at += (size_t)snprintf(file + at, cap - at, "under %s", g_mods[by].name);
+        for (k = 0; k < BY; k++) at += (size_t)snprintf(file + at, cap - at, "%s0x%x", k ? "," : " ", (unsigned)(g_pairs[i].by[k] ? g_pairs[i].by[k] - g_mods[by].base : 0));
+        at += (size_t)snprintf(file + at, cap - at, " %s 0x%x %u\n", g_mods[in].name, (unsigned)(g_pairs[i].pc - g_mods[in].base), (unsigned)g_pairs[i].n);
+    }
+    snprintf(path, sizeof(path), "%s/%s", megler_data_dir(), name);
     if (!mg_file_write_all(path, file, at)) mg_info("cpu: %s could not be written", path);
     free(file);
 }
@@ -1168,13 +1290,94 @@ static void say_window(const char *what, const cpu_acc *a, u64 wall, u64 proc)
     int cores = mg_cpu_count();
     split_text(text, sizeof(text), a, proc);
     mg_info("cpu: %s%.1f s, the process %.2f of %d cores (%.0f%%): %s; %u samples, %u in the kernel, %u waiting, %u stalled; the profile's "
-            "thread %.2f%% of a core, threads stopped %.3f%% of the time (%u stops)",
+            "thread %.2f%% of a core, threads stopped %.3f%% of the time (%u stops), %.3f%% in code of their own",
             what, (double)wall / 1e9, wall ? (double)proc / (double)wall : 0.0, cores, wall ? 100.0 * (double)proc / (double)wall / cores : 0.0, text,
             (unsigned)a->samples, (unsigned)a->kernel_samples, (unsigned)a->waiting, (unsigned)a->idle, share(a->self, wall),
-            share(a->stopped_ns, wall), (unsigned)a->stops);
+            share(a->stopped_ns, wall), (unsigned)a->stops, share(a->lost_ns, wall));
+}
+
+static void files_seen(struct files_seen *now)
+{
+    mg_host_call_costs(now->call);
+    now->from_roots = mg_path_from_roots();
+}
+
+/*
+ * What the app's files took since `last` (mg_host_call_costs): each kind's count, its time in all, and the time half of them
+ * took less than. Not said, and kept for the next line, while they are few and short.
+ */
+static void files_say(const char *what, struct files_seen *last)
+{
+    static const char *const kinds[MG_CALLS] = { "paths asked about", "with nothing there", "files opened", "renamed or removed", "written out to the disk" };
+    struct files_seen now;
+    char line[600];
+    size_t at = 0;
+    u64 ns = 0;
+    u32 n = 0;
+    int k, i;
+    files_seen(&now);
+    for (k = 0; k < MG_CALLS; k++) {
+        n += now.call[k].n - last->call[k].n;
+        ns += now.call[k].ns - last->call[k].ns;
+    }
+    if (n < 50 && ns < 50000000ull) return;
+    line[0] = 0;
+    for (k = 0; k < MG_CALLS && at + 120 < sizeof(line); k++) {
+        const u32 of = now.call[k].n - last->call[k].n;
+        u32 so_far = 0;
+        if (!of) continue;
+        for (i = 0; i < 15 && (so_far += now.call[k].under[i] - last->call[k].under[i]) * 2 < of; i++) {}
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%u %s in %.2f s, half of them %s %.2f ms", at ? "; " : "", (unsigned)of, kinds[k],
+                               (double)(now.call[k].ns - last->call[k].ns) / 1e9, i < 15 ? "under" : "over", 0.008 * (double)(1u << (i < 15 ? i : 14)));
+    }
+    mg_info("cpu: the files' calls%s: %s; %u of the first three from a folder kept open (the flag whole-paths: none)", what, line,
+            (unsigned)(now.from_roots - last->from_roots));
+    *last = now;
+}
+
+/* What the app's databases read, wrote and waited for the disk for since they were last said. */
+static void databases_say(void)
+{
+    static const char *const kinds[MG_SQLITE_KINDS] = { "the app's own", "their logs", "shared ones" };
+    mg_sqlite_cost now[MG_SQLITE_KINDS];
+    char line[400];
+    size_t at = 0;
+    u32 n = 0;
+    int k;
+    mg_sqlite_costs(now);
+    for (k = 0; k < MG_SQLITE_KINDS; k++) n += now[k].reads - C.databases[k].reads + now[k].writes - C.databases[k].writes;
+    if (n < 50) return;
+    line[0] = 0;
+    for (k = 0; k < MG_SQLITE_KINDS && at + 120 < sizeof(line); k++) {
+        const mg_sqlite_cost *a = &C.databases[k], *b = &now[k];
+        if (b->reads == a->reads && b->writes == a->writes && b->syncs == a->syncs) continue;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s: %u read, %u written, waited for the disk %u times, %.2f s", at ? "; " : "", kinds[k],
+                               (unsigned)(b->reads - a->reads), (unsigned)(b->writes - a->writes), (unsigned)(b->syncs - a->syncs), (double)(b->sync_us - a->sync_us) / 1e6);
+    }
+    mg_info("cpu: the databases: %s", line);
+    memcpy(C.databases, now, sizeof(now));
 }
 
 /* The window closed: its threads' time counted and said, and what bytecode and native code it sampled most. */
+/*
+ * What the profile takes itself, bounded: its rounds twice as far apart once they took more than a hundredth of a core in the
+ * window before, up to eight times, and closer again below a third of that. An app of 62 threads, a few of them always in some
+ * slow system call, was looked at 40 times a second for 4.5% of a core while it stood still (Instagram Lite on the HP Elite x3,
+ * 0.1.0.980). And an app at rest, below 15% of a core, is said once a minute, or as soon as it has used three seconds more.
+ * Neither under the flag cpu-profile.
+ */
+#define OWN_MOST_PERCENT 1.0
+#define REST_NS 60000000000ull
+#define WOKEN_NS 3000000000ull
+static void own_share(u64 self, u64 proc, u64 window)
+{
+    const double own = window ? 100.0 * (double)self / (double)window : 0.0;
+    if (C.dense || window < 1000000000ull) return;
+    if (own > OWN_MOST_PERCENT && C.stretch < 8) C.stretch *= 2;
+    else if (own < OWN_MOST_PERCENT / 3 && C.stretch > 1) C.stretch /= 2;
+    C.still = proc * 100 < window * 15;
+}
+
 static void close_window(void)
 {
     const u64 now = mg_time_monotonic_ns(), proc = mg_process_cpu_ns();
@@ -1185,6 +1388,7 @@ static void close_window(void)
     w = C.w;
     memset(&C.w, 0, sizeof(C.w));
     mg_lock_release(&g_lock);
+    own_share(w.self, proc > C.w_proc ? proc - C.w_proc : 0, now - C.w_began);
     if (C.lines++ < 2000) {
         say_window("", &w, now - C.w_began, proc > C.w_proc ? proc - C.w_proc : 0);
         say_methods(C.dense ? 16 : 8, C.dense ? 16 : 4);
@@ -1192,15 +1396,23 @@ static void close_window(void)
         say_places();
         say_threads(now - C.w_began);
         say_exceptions(now - C.w_began);
+        faults_say("", &C.faults, now - C.w_began);
+        memory_calls_say("", C.memory);
+        files_say("", &C.files);
+        databases_say();
         {
             /*
              * The cores' clocks as the window ends, measured on each (what a running thread gets there), and Windows' own
              * figures beside them: a limit under the highest may be the phone holding them back (heat, the battery), or
-             * only the power scheme's lowest allowed, which some phones give as the clock now.
+             * only the power scheme's lowest allowed, which some phones give as the clock now. The measure keeps each core
+             * busy for a moment, a fifth of a second in all: once a minute after the first, and not for an app at rest.
              */
             char clocks[1600], power[200], busy[400];
-            if (mg_host_core_clocks(clocks, sizeof(clocks)))
-                mg_info("cpu: the cores' clocks, measured on each (Windows' own now/limit/highest beside): %s", clocks);
+            if (C.dense || !C.clocks_at || (!C.still && now - C.clocks_at >= REST_NS)) {
+                C.clocks_at = now;
+                if (mg_host_core_clocks(clocks, sizeof(clocks)))
+                    mg_info("cpu: the cores' clocks, measured on each (Windows' own now/limit/highest beside): %s", clocks);
+            }
             /*
              * And what holds them back: the battery, Windows' battery saver, the cores Windows has parked, and each core's
              * busy share of the window, every process's (Windows says which core ran how much, not whose). At 15-17 % the HP
@@ -1214,7 +1426,7 @@ static void close_window(void)
     } else {
         memset(g_place, 0, sizeof(g_place));
     }
-    if (C.dense) dense_file((double)(now - C.began) / 1e9);
+    if (C.dense) dense_file("cpu-profile.txt", (double)(now - C.began) / 1e9);
     C.w_began = now;
     C.w_proc = proc;
     /* (Addresses that were in no module are looked at again: a library may have been loaded there since.) */
@@ -1223,6 +1435,8 @@ static void close_window(void)
 }
 
 /* ------------------------------------------------------------------ the app's start */
+
+bool mg_cpu_marked(int step) { return step >= 0 && step < MG_CPU_STEPS && C.marked[step] != 0; }
 
 void mg_cpu_mark(int step)
 {
@@ -1267,8 +1481,21 @@ void mg_cpu_mark(int step)
                 (unsigned)s.classes_initialised, (unsigned)j.methods);
         mg_info("cpu: startup's time, the process %.2f s of processor time to the first frame: %s", (double)proc / 1e9, text);
     }
-    /* And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line). */
-    mg_mmap_census_line("at the app's first frame");
+    files_say(" up to the first frame", &C.files_began);
+    faults_say(" up to the first frame", &C.faults_began, C.mark_at[step]);
+    memory_calls_say(" up to the first frame", C.memory_began);
+#if defined(__QNXNTO__)
+    {
+        u32 answered = 0, listed = 0;
+        mg_path_known_counts(&answered, &listed);
+        mg_info("cpu: %u questions about paths answered by heart up to the first frame, for %u folders read", (unsigned)answered, (unsigned)listed);
+    }
+#endif
+    /*
+     * And the addresses then, the app's own process started (bionic/mg_libc_mem.c, mg_mmap_census_line), by the sampler's thread at its
+     * next round: they are gone through a region at a time, 30 to 70 ms on the HP Elite x3, which every app's first picture waited for.
+     */
+    mg_atomic_xchg(&C.census, 1);
 }
 
 /* ------------------------------------------------------------------ the sampler */
@@ -1328,8 +1555,16 @@ static MG_HOSTCB void sampler(void *arg)
          * samples in their proportions (account), so rounds further apart cost the shares nothing but grain.
          */
         const bool quiet = !C.dense && g_npend == 0;
+        u64 period = C.period_ns * C.stretch;
+        /*
+         * And what a round took from threads that were running code of their own is a fiftieth of the time to the next at most.
+         * A stop is a third of a millisecond where a core is free; with every core busy, as an app starts, the thread waits for one
+         * to be stopped on and for one to go on: 1.4 to 4 ms a stop over the first twenty seconds of twelve apps on the HP Elite
+         * x3 (0.1.0.989; those stopped in system calls, who lose nothing, among them), 40 times a second of every busy thread.
+         */
+        if (!C.dense && g_round_lost_ns * 50 > period) period = g_round_lost_ns * 50 > 1000000000ull ? 1000000000ull : g_round_lost_ns * 50;
         mg_run_timer_check();
-        mg_sleep_ns(rests ? 1000000000ull : quiet ? 100000000ull : C.period_ns);
+        mg_sleep_ns(rests ? 1000000000ull : quiet && period < 100000000ull ? 100000000ull : period);
         mg_lock_acquire(&g_work);
         if (C.ended || mg_run_over()) {
             run_end();
@@ -1338,11 +1573,15 @@ static MG_HOSTCB void sampler(void *arg)
         }
         sample_round();
         now = mg_time_monotonic_ns();
-        if (now >= next) {
+        if (now >= next || (C.still && !rests && now - C.w_began >= C.window_ns && mg_process_cpu_ns() - C.w_proc >= WOKEN_NS)) {
             close_window();
-            next = now + (rests ? 60000000000ull : C.window_ns);
+            next = now + (rests || C.still ? REST_NS : C.window_ns);
         }
         mg_lock_release(&g_work);
+        if (C.census && mg_atomic_xchg(&C.census, 0)) {
+            mg_mmap_census_line("at the app's first frame");
+            if (C.dense) dense_file("cpu-profile-start.txt", (double)C.mark_at[MG_CPU_FIRST_FRAME] / 1e9);
+        }
     }
 }
 
@@ -1358,12 +1597,21 @@ void mg_cpu_start(void)
     C.dense = (env && !strcmp(env, "dense")) || mg_flag("cpu-profile");
     C.period_ns = C.dense ? 5000000ull : mg_compile_only() ? 200000000ull : 25000000ull;
     C.window_ns = C.dense ? 10000000000ull : 20000000000ull;
+    C.stretch = 1;
     if (C.dense) {
         g_meth_all = (meth_count *)mg_alloc(sizeof(meth_count) * DENSE_METHODS);
         g_pcs = (struct dense_pc *)mg_alloc(sizeof(struct dense_pc) * DENSE_PCS);
+#if defined(__QNXNTO__)
+        g_pairs = (struct dense_pair *)mg_alloc(sizeof(struct dense_pair) * DENSE_PAIRS);
+#endif
     }
     C.began = mg_time_monotonic_ns();
     C.proc_began = mg_process_cpu_ns();
+    files_seen(&C.files_began);
+    C.files = C.files_began;
+    C.faults = C.faults_began = mg_mem_page_faults();
+    mg_host_memory_costs(C.memory_began);
+    memcpy(C.memory, C.memory_began, sizeof(C.memory));
     mg_atomic_xchg(&C.state, 1);
     t = mg_thread_start(sampler, NULL, (size_t)128 << 10, "cpu");
     if (!t) {

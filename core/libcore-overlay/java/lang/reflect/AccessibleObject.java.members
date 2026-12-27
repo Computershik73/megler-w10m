@@ -1,0 +1,11 @@
+
+    // Megler: Java 9's trySetAccessible, which Android has from Android 14 (API 34): nothing of the platform's is closed off here.
+
+    public final boolean trySetAccessible() {
+        try {
+            setAccessible(true);
+            return true;
+        } catch (SecurityException e) {
+            return false;
+        }
+    }

@@ -116,9 +116,11 @@ public abstract class Context {
     public java.io.FileOutputStream openFileOutput(String name, int mode) throws java.io.FileNotFoundException { return new java.io.FileOutputStream(getFileStreamPath(name), (mode & MODE_APPEND) != 0); }
     public boolean deleteFile(String name) { return getFileStreamPath(name).delete(); }
     public String[] fileList() { String[] l = getFilesDir().list(); return l == null ? new String[0] : l; }
-    public boolean deleteSharedPreferences(String name) { return new File(sub("shared_prefs"), name + ".xml").delete(); }
-    public boolean moveSharedPreferencesFrom(Context src, String name) { return true; }
-    public boolean moveDatabaseFrom(Context src, String name) { return true; }
+    /** What a context knows of its preferences of that name is forgotten (its deleteSharedPreferences, a move of them): the next who asks has them from their file. */
+    public void meglerForgetPreferences(String name) {}
+    public boolean deleteSharedPreferences(String name) { return MeglerSharedPreferences.delete(this, name); }
+    public boolean moveSharedPreferencesFrom(Context src, String name) { return MeglerSharedPreferences.move(src, this, name); }
+    public boolean moveDatabaseFrom(Context src, String name) { return MeglerSharedPreferences.moveFiles(src.getDatabasePath(name), getDatabasePath(name)) != -1; }
     public void startActivity(Intent intent, Bundle options) { startActivity(intent); }
     public void startActivities(Intent[] intents) { for (Intent i : intents) startActivity(i); }
     public void startActivities(Intent[] intents, Bundle options) { startActivities(intents); }

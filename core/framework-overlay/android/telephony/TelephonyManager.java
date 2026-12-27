@@ -563,8 +563,9 @@ public class TelephonyManager {
     public int getCardIdForDefaultEuicc() { return 0; }
     public android.os.PersistableBundle getCarrierConfig() { return null; }
     public int getCarrierIdFromCarrierIdentifier(android.service.carrier.CarrierIdentifier p0) { return 0; }
-    public int getCarrierIdFromMccMnc(java.lang.String p0) { return 0; }
-    public int getCarrierIdFromSimMccMnc() { return 0; }
+    /* (Android's list of the world's carriers is not here: UNKNOWN_CARRIER_ID, as Android answers for one it does not know.) */
+    public int getCarrierIdFromMccMnc(java.lang.String p0) { return -1; }
+    public int getCarrierIdFromSimMccMnc() { return -1; }
     public int getCarrierIdListVersion() { return 0; }
     public java.util.List getCarrierPackageNamesForIntent(android.content.Intent p0) { return new java.util.ArrayList(); }
     public java.util.List getCarrierPackageNamesForIntentAndPhone(android.content.Intent p0, int p1) { return new java.util.ArrayList(); }
@@ -686,7 +687,7 @@ public class TelephonyManager {
     public int getSimCardState() { return 0; }
     public int getSimCardState(int p0) { return 0; }
     public int getSimCardState(int p0, int p1) { return 0; }
-    public int getSimCarrierId() { return 0; }
+    public int getSimCarrierId() { return -1; }
     public java.lang.CharSequence getSimCarrierIdName() { return null; }
     public int getSimCount() { return 0; }
     public java.util.Locale getSimLocale() { return null; }
@@ -701,7 +702,7 @@ public class TelephonyManager {
     public java.lang.String getSimServiceTable(int p0) { return null; }
     public void getSimServiceTable(int p0, java.util.concurrent.Executor p1, android.os.OutcomeReceiver p2) {}
     public java.util.Collection getSimSlotMapping() { return (megler.Fill.get(meglerFill, "SimSlotMapping") != null ? (java.util.Collection) megler.Fill.get(meglerFill, "SimSlotMapping") : new java.util.ArrayList()); }
-    public int getSimSpecificCarrierId() { return 0; }
+    public int getSimSpecificCarrierId() { return -1; }
     public java.lang.CharSequence getSimSpecificCarrierIdName() { return null; }
     public int getSimState(int p0) { return 0; }
     public int getSlotIndex() { return 0; }

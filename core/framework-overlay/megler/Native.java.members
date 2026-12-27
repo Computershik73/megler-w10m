@@ -16,10 +16,14 @@
     public static native String audioOutputName();
     /** The calling thread's Android priority (Process.setThreadPriority), -20 to 19: the host thread's after it (core/src/drivers/mg_java.c). */
     public static native void threadNice(int nice);
-    /** The same for another thread of the app's (Process.setThreadPriority(tid, priority)): false where it does not run. */
-    public static native boolean threadNiceOf(Thread t, int nice);
+    /** The app's handler has had an exception nothing caught on the main thread (megler.AppRunner.uncaughtOnMain): the app ends for it now, or goes on. */
+    public static native void dyingOver(boolean ends);
+    /** The calling thread's id as gettid() gives it, the main thread's the process's (Process.myTid). */
+    public static native int threadId();
+    /** Another thread's of the app by that id (Process.setThreadPriority(tid, priority)): false where there is none. */
+    public static native boolean threadNiceOf(int tid, int nice);
     /** That thread's Android priority as last set (Process.getThreadPriority), 0 where none was. */
-    public static native int threadNiceGet(Thread t);
+    public static native int threadNiceGet(int tid);
     /** The SIM as the shell said it (megler_set_cellular): ready (1/0), operator name, MCC+MNC, network type, roaming (1/0),
      *  separated by tabs (core/src/drivers/mg_java.c). */
     public static native String cellular();
@@ -143,6 +147,15 @@
      * is released or made inactive (megler.h, megler_media_session_host). android.media.session.MediaSession says it.
      */
     public static native void mediaSessionState(int state, long actions);
+    /** The app's notifications (megler_notification_host, core/src/drivers/mg_java.c), for megler.Notifications: whether the phone
+     *  shows them (true where the shell has none to ask); one shown, or in the place of the one with its key -- its words, its
+     *  buttons a line each ("number<tab>kind<tab>title<tab>hint"), how (megler.h, MEGLER_NOTIFICATION_*), when it came and when it goes
+     *  in ms since 1970 (0 for neither), its two pictures (ARGB) or null --; one taken away; and what the user did, "key\nwhat\nreply". */
+    public static native boolean notificationsAllowed();
+    public static native void notificationShow(String key, String title, String text, String sub, String buttons, int how, long when, long until,
+        int[] icon, int iconWidth, int iconHeight, int[] picture, int pictureWidth, int pictureHeight);
+    public static native void notificationHide(String key);
+    public static native String[] pollNotified();
     /** The phone's accent colour, ARGB, or 0 when the shell told none (megler_set_theme): the platform's accent, Material You's seed. */
     public static native int accentColor();
     /**
@@ -330,3 +343,6 @@
     public static native String inputDevices();
     /** A game controller's sticks, triggers and hat as last said (megler_gamepad_axes, megler.h's MEGLER_AXIS_* order), or null. */
     public static native float[] gamepadAxes(int device);
+    /** The core's inotify (android.os.FileObserver): what 0, one made; 1, a path watched, `arg` the events; 2, the watch `arg` ended.
+     *  A descriptor, a watch's number, 0; or -errno. */
+    public static native int inotify(int what, int fd, String path, int arg);

@@ -1,5 +1,8 @@
 /*
- * libmediandk.so: a game's films.
+ * libmediandk.so: formats, and a game's films.
+ *
+ * In a Java app native code's decoders and media files are the framework's own MediaCodec and MediaExtractor (drivers/
+ * mg_java_nmedia.c), as the table at the end has it: what follows is for a game that runs without Java.
  *
  * Android gives native code a demuxer (AMediaExtractor), which hands out a
  * file's compressed samples one at a time, and decoders (AMediaCodec), which
@@ -40,6 +43,8 @@
 #include "../jni/mg_jni.h"
 #include "../jni/mg_jni_loop.h"
 #include "../run/mg_run.h"
+#include "../drivers/mg_java_nmedia.h"
+#include "../dvm/mg_dvm.h"
 #include "mg_audio.h"
 #include "mg_egl.h"
 #include "mg_ndk.h"
@@ -113,10 +118,9 @@ static fmt_entry *fmt_entry_for(g_format *f, const char *key, char type)
 
 static g_format *g_AMediaFormat_new(void) { return (g_format *)mg_alloc(sizeof(g_format)); }
 
-static int g_AMediaFormat_delete(g_format *f)
+static void g_AMediaFormat_clear(g_format *f)
 {
-    if (!f) return AMEDIA_OK;
-    while (f->first) {
+    while (f && f->first) {
         fmt_entry *e = f->first;
         f->first = e->next;
         free(e->key);
@@ -124,6 +128,12 @@ static int g_AMediaFormat_delete(g_format *f)
         free(e->data);
         free(e);
     }
+}
+
+static int g_AMediaFormat_delete(g_format *f)
+{
+    if (!f) return AMEDIA_OK;
+    g_AMediaFormat_clear(f);
     free(f->text);
     free(f);
     return AMEDIA_OK;
@@ -149,6 +159,49 @@ static void g_AMediaFormat_setBuffer(g_format *f, const char *key, const void *d
     e->data = mg_alloc(size ? size : 1);
     if (data && size) memcpy(e->data, data, size);
     e->size = size;
+}
+
+/* A key of three or five more, as Android keeps a size and a rectangle: under one name here, each part by its own. */
+static void fmt_set_part(g_format *f, const char *key, const char *part, i32 v)
+{
+    char *name = mg_sprintf("%s-%s", key, part);
+    fmt_set_i32(f, name, v);
+    free(name);
+}
+static bool fmt_part(const g_format *f, const char *key, const char *part, i32 *v)
+{
+    char *name = mg_sprintf("%s-%s", key, part);
+    const fmt_entry *e = fmt_find(f, name, 'i');
+    free(name);
+    if (e && v) *v = e->i;
+    return e != NULL;
+}
+static const char *const k_rect[4] = { "left", "top", "right", "bottom" };
+static void g_AMediaFormat_setRect(g_format *f, const char *key, i32 left, i32 top, i32 right, i32 bottom)
+{
+    const i32 v[4] = { left, top, right, bottom };
+    int i;
+    for (i = 0; f && key && i < 4; i++) fmt_set_part(f, key, k_rect[i], v[i]);
+}
+/* ("crop" among them: MediaFormat's crop-left, crop-top, crop-right and crop-bottom.) */
+static u8 g_AMediaFormat_getRect(g_format *f, const char *key, i32 *left, i32 *top, i32 *right, i32 *bottom)
+{
+    i32 v[4];
+    int i;
+    if (!f || !key) return 0;
+    for (i = 0; i < 4; i++)
+        if (!fmt_part(f, key, k_rect[i], &v[i])) return 0;
+    if (left) *left = v[0];
+    if (top) *top = v[1];
+    if (right) *right = v[2];
+    if (bottom) *bottom = v[3];
+    return 1;
+}
+static void g_AMediaFormat_setSize(g_format *f, const char *key, size_t v) { fmt_set_i64(f, key, (i64)v); }
+/* (A double as the guest passes it: in two integer registers, its bits, on 32-bit ARM.) */
+static void g_AMediaFormat_setDouble(g_format *f, const char *key, gdouble v)
+{
+    if (f && key) fmt_entry_for(f, key, 'f')->f = (float)mg_gd(v);
 }
 
 /* A number is given as whichever kind is asked for: Android's own keys are an int in one version and a float in the next (frame-rate). */
@@ -187,6 +240,20 @@ static u8 g_AMediaFormat_getFloat(g_format *f, const char *key, float *out)
     if (out) memcpy(out, &as_float, 4);
     return 1;
 }
+static u8 g_AMediaFormat_getDouble(g_format *f, const char *key, double *out)
+{
+    double v;
+    if (!fmt_number(f, key, &v)) return 0;
+    if (out) memcpy(out, &v, 8);
+    return 1;
+}
+static u8 g_AMediaFormat_getSize(g_format *f, const char *key, size_t *out)
+{
+    double v;
+    if (!fmt_number(f, key, &v)) return 0;
+    if (out) *out = (size_t)v;
+    return 1;
+}
 static u8 g_AMediaFormat_getString(g_format *f, const char *key, const char **out)
 {
     fmt_entry *e = fmt_find(f, key, 's');
@@ -200,6 +267,119 @@ static u8 g_AMediaFormat_getBuffer(g_format *f, const char *key, void **data, si
     if (e && size) *size = e->size;
     return e != NULL;
 }
+
+/* AMediaFormat_copy(to, from): what `to` had is gone. */
+static int g_AMediaFormat_copy(g_format *to, const g_format *from)
+{
+    const fmt_entry *e;
+    if (!to || !from) return AMEDIA_ERROR_INVALID_PARAMETER;
+    if (to == from) return AMEDIA_OK;
+    g_AMediaFormat_clear(to);
+    for (e = from->first; e; e = e->next) {
+        fmt_entry *c = fmt_entry_for(to, e->key, e->type);
+        c->i = e->i;
+        c->l = e->l;
+        c->f = e->f;
+        c->size = e->size;
+        if (e->s) c->s = mg_strdup(e->s);
+        if (e->data) {
+            c->data = mg_alloc(e->size ? e->size : 1);
+            memcpy(c->data, e->data, e->size);
+        }
+    }
+    return AMEDIA_OK;
+}
+
+/* A format as bytes, for Java's (mg_media.h). */
+static u8 *put(u8 *at, const void *p, size_t n)
+{
+    memcpy(at, p, n);
+    return at + n;
+}
+
+u8 *mg_media_format_pack(const void *format, size_t *size)
+{
+    const g_format *f = (const g_format *)format;
+    const fmt_entry *e;
+    size_t n = 0;
+    u8 *all, *at;
+    for (e = f ? f->first : NULL; e; e = e->next) n += 3 + strlen(e->key) + (e->type == 's' ? 4 + strlen(e->s) : e->type == 'b' ? 4 + e->size : 8);
+    at = all = (u8 *)mg_alloc(n ? n : 1);
+    for (e = f ? f->first : NULL; e; e = e->next) {
+        const size_t length = strlen(e->key);
+        u32 bytes;
+        *at++ = (u8)(e->type == 'i' ? 1 : e->type == 'l' ? 2 : e->type == 'f' ? 3 : e->type == 's' ? 4 : 5);
+        *at++ = (u8)length;
+        *at++ = (u8)(length >> 8);
+        at = put(at, e->key, length);
+        switch (e->type) {
+        case 'i': at = put(at, &e->i, 4); break;
+        case 'l': at = put(at, &e->l, 8); break;
+        case 'f': at = put(at, &e->f, 4); break;
+        case 's':
+            bytes = (u32)strlen(e->s);
+            at = put(put(at, &bytes, 4), e->s, bytes);
+            break;
+        default:
+            bytes = (u32)e->size;
+            at = put(put(at, &bytes, 4), e->data, bytes);
+            break;
+        }
+    }
+    *size = (size_t)(at - all);
+    return all;
+}
+
+void *mg_media_format_unpack(const void *bytes, size_t size)
+{
+    const u8 *at = (const u8 *)bytes, *end = at + size;
+    g_format *f = g_AMediaFormat_new();
+    while (bytes && end - at >= 3) {
+        const int kind = at[0];
+        const size_t length = (size_t)at[1] | (size_t)at[2] << 8;
+        char *key;
+        u32 n;
+        at += 3;
+        if ((size_t)(end - at) < length) break;
+        key = (char *)mg_alloc(length + 1);
+        memcpy(key, at, length);
+        key[length] = 0;
+        at += length;
+        n = kind == 2 ? 8 : 4;
+        if ((size_t)(end - at) < n) {
+            free(key);
+            break;
+        }
+        if (kind == 1) memcpy(&fmt_entry_for(f, key, 'i')->i, at, 4);
+        else if (kind == 2) memcpy(&fmt_entry_for(f, key, 'l')->l, at, 8);
+        else if (kind == 3) memcpy(&fmt_entry_for(f, key, 'f')->f, at, 4);
+        else {
+            u32 value;
+            fmt_entry *e;
+            memcpy(&value, at, 4);
+            if ((size_t)(end - at) - 4 < value) {
+                free(key);
+                break;
+            }
+            e = fmt_entry_for(f, key, kind == 4 ? 's' : 'b');
+            if (kind == 4) {
+                e->s = (char *)mg_alloc((size_t)value + 1);
+                memcpy(e->s, at + 4, value);
+                e->s[value] = 0;
+            } else {
+                e->data = mg_alloc(value ? value : 1);
+                memcpy(e->data, at + 4, value);
+                e->size = value;
+            }
+            n = 4 + value;
+        }
+        at += n;
+        free(key);
+    }
+    return f;
+}
+
+void mg_media_format_free(void *format) { g_AMediaFormat_delete((g_format *)format); }
 
 static const char *g_AMediaFormat_toString(g_format *f)
 {
@@ -319,14 +499,46 @@ static g_media *media_open(source_read read, void *user, i64 size)
 typedef struct g_data_source {
     void *userdata;
     mg_addr read_at, get_size, close;
+    char *uri;                         /* AMediaDataSource_newUri's: an address in place of the app's functions */
 } g_data_source;
 
 static g_data_source *g_AMediaDataSource_new(void) { return (g_data_source *)mg_alloc(sizeof(g_data_source)); }
-static void g_AMediaDataSource_delete(g_data_source *s) { free(s); }
+/* (Its request headers, a name and a value in turn, are not sent.) */
+static g_data_source *g_AMediaDataSource_newUri(const char *uri, int headers, const char *const *values)
+{
+    g_data_source *s;
+    (void)headers;
+    (void)values;
+    if (!uri) return NULL;
+    s = g_AMediaDataSource_new();
+    s->uri = mg_strdup(uri);
+    return s;
+}
+static void g_AMediaDataSource_delete(g_data_source *s)
+{
+    if (s) free(s->uri);
+    free(s);
+}
 static void g_AMediaDataSource_setUserdata(g_data_source *s, void *userdata) { if (s) s->userdata = userdata; }
 static void g_AMediaDataSource_setReadAt(g_data_source *s, mg_addr fn) { if (s) s->read_at = fn; }
 static void g_AMediaDataSource_setGetSize(g_data_source *s, mg_addr fn) { if (s) s->get_size = fn; }
 static void g_AMediaDataSource_setClose(g_data_source *s, mg_addr fn) { if (s) s->close = fn; }
+/* (How much of it is there already: a file here is read as it is asked for.) */
+static void g_AMediaDataSource_setGetAvailableSize(g_data_source *s, mg_addr fn) { (void)s; (void)fn; }
+static void g_AMediaDataSource_close(g_data_source *s)
+{
+    if (s && s->close) MG_GFN(void (*)(void *), s->close)(s->userdata);
+}
+i64 mg_media_source_read(void *source, i64 at, void *buffer, size_t size)
+{
+    const g_data_source *s = (const g_data_source *)source;
+    return MG_GFN(gssize (*)(void *, i64, void *, size_t), s->read_at)(s->userdata, at, buffer, size);
+}
+i64 mg_media_source_size(void *source)
+{
+    const g_data_source *s = (const g_data_source *)source;
+    return MG_GFN(gssize (*)(void *), s->get_size)(s->userdata);
+}
 
 /* The app's AMediaDataSourceReadAt: ssize_t (void *userdata, off64_t offset, void *buffer, size_t size). */
 static i32 read_data_source(void *user, i64 offset, void *buffer, u32 size)
@@ -1144,55 +1356,152 @@ static int g_AMediaCodec_releaseOutputBufferAtTime(g_codec *c, size_t index, i64
     return g_AMediaCodec_releaseOutputBuffer(c, index, 1);
 }
 
+/* AMediaCodecActionCode_*: what an asynchronous error's action says (1 it may pass, 2 the codec can be used again once stopped). */
+static u8 g_AMediaCodecActionCode_isRecoverable(i32 action) { return action == 2; }
+static u8 g_AMediaCodecActionCode_isTransient(i32 action) { return action == 1; }
+
 /* ------------------------------------------------------------------ symbols */
 
-#define KEYS(X)                                                                                                                       \
-    X(AAC_PROFILE, "aac-profile") X(BIT_RATE, "bitrate") X(CHANNEL_COUNT, "channel-count") X(CHANNEL_MASK, "channel-mask")             \
-    X(COLOR_FORMAT, "color-format") X(DURATION, "durationUs") X(FLAC_COMPRESSION_LEVEL, "flac-compression-level")                      \
-    X(FRAME_RATE, "frame-rate") X(HEIGHT, "height") X(IS_ADTS, "is-adts") X(IS_AUTOSELECT, "is-autoselect") X(IS_DEFAULT, "is-default") \
-    X(IS_FORCED_SUBTITLE, "is-forced-subtitle") X(I_FRAME_INTERVAL, "i-frame-interval") X(LANGUAGE, "language")                         \
-    X(MAX_HEIGHT, "max-height") X(MAX_INPUT_SIZE, "max-input-size") X(MAX_WIDTH, "max-width") X(MIME, "mime")                          \
-    X(PUSH_BLANK_BUFFERS_ON_STOP, "push-blank-buffers-on-shutdown") X(REPEAT_PREVIOUS_FRAME_AFTER, "repeat-previous-frame-after")     \
-    X(ROTATION, "rotation-degrees") X(SAMPLE_RATE, "sample-rate") X(SLICE_HEIGHT, "slice-height") X(STRIDE, "stride") X(WIDTH, "width")  \
-    X(BITRATE_MODE, "bitrate-mode") X(COLOR_RANGE, "color-range") X(COLOR_STANDARD, "color-standard") X(COLOR_TRANSFER, "color-transfer") \
-    X(LATENCY, "latency") X(LEVEL, "level") X(PRIORITY, "priority") X(PROFILE, "profile") X(TEMPORAL_LAYERING, "ts-schema")             \
-    X(TEMPORAL_LAYER_ID, "temporal-layer-id") X(OPERATING_RATE, "operating-rate") X(INTRA_REFRESH_PERIOD, "intra-refresh-period")       \
-    X(CSD_0, "csd-0") X(CSD_1, "csd-1") X(CSD_2, "csd-2") X(HDR_STATIC_INFO, "hdr-static-info") X(PCM_ENCODING, "pcm-encoding")
+/* Each AMEDIAFORMAT_ and AMEDIACODEC_ symbol is a variable holding the key's text. */
+#define FORMAT(name, text) static const char *k_format_##name = text;
+#define CODEC(name, text) static const char *k_codec_##name = text;
+#include "mg_media_keys.inc"
+#undef FORMAT
+#undef CODEC
 
-/* Each AMEDIAFORMAT_KEY_ symbol is a variable holding the key's text. */
-#define X(name, text) static const char *k_key_##name = text;
-KEYS(X)
-#undef X
+/*
+ * In a Java app the framework's (drivers/mg_java_nmedia.c). An AMediaCodec's or AMediaExtractor's handle is of the one kind or the
+ * other for good: whether a Java machine runs is settled before the app's code does.
+ */
+#define JAVA mg_dvm_running()
+
+static void *n_codec_by_type(const char *mime) { return JAVA ? mg_ncodec_new(mime, 0) : (void *)g_AMediaCodec_createDecoderByType(mime); }
+static void *n_codec_by_name(const char *name) { return JAVA ? mg_ncodec_new(name, 1) : (void *)g_AMediaCodec_createCodecByName(name); }
+static void *n_encoder_by_type(const char *mime) { return JAVA ? mg_ncodec_new(mime, 2) : (void *)g_AMediaCodec_createEncoderByType(mime); }
+static int n_codec_delete(void *c) { return JAVA ? mg_ncodec_delete(c) : g_AMediaCodec_delete((g_codec *)c); }
+static int n_codec_configure(void *c, const g_format *f, void *window, void *crypto, u32 flags)
+{
+    return JAVA ? mg_ncodec_configure(c, f, (mg_nwindow *)window, flags) : g_AMediaCodec_configure((g_codec *)c, f, window, crypto, flags);
+}
+static int n_codec_start(void *c) { return JAVA ? mg_ncodec_start(c) : g_AMediaCodec_start((g_codec *)c); }
+static int n_codec_stop(void *c) { return JAVA ? mg_ncodec_stop(c) : g_AMediaCodec_stop((g_codec *)c); }
+static int n_codec_flush(void *c) { return JAVA ? mg_ncodec_flush(c) : g_AMediaCodec_flush((g_codec *)c); }
+static u8 *n_codec_input(void *c, size_t i, size_t *size) { return JAVA ? mg_ncodec_input(c, i, size) : g_AMediaCodec_getInputBuffer((g_codec *)c, i, size); }
+static u8 *n_codec_output(void *c, size_t i, size_t *size) { return JAVA ? mg_ncodec_output(c, i, size) : g_AMediaCodec_getOutputBuffer((g_codec *)c, i, size); }
+static gssize n_codec_dequeue_input(void *c, i64 us) { return JAVA ? mg_ncodec_dequeue_input(c, us) : g_AMediaCodec_dequeueInputBuffer((g_codec *)c, us); }
+static int n_codec_queue_input(void *c, size_t i, goff offset, size_t size, u64 us, u32 flags)
+{
+    return JAVA ? mg_ncodec_queue_input(c, i, offset, size, us, flags) : g_AMediaCodec_queueInputBuffer((g_codec *)c, i, offset, size, us, flags);
+}
+static gssize n_codec_dequeue_output(void *c, g_buffer_info *info, i64 us)
+{
+    return JAVA ? mg_ncodec_dequeue_output(c, (mg_ncodec_info *)info, us) : g_AMediaCodec_dequeueOutputBuffer((g_codec *)c, info, us);
+}
+static g_format *n_codec_output_format(void *c) { return JAVA ? (g_format *)mg_ncodec_format(c, 0, 0) : g_AMediaCodec_getOutputFormat((g_codec *)c); }
+static int n_codec_release(void *c, size_t i, u8 render) { return JAVA ? mg_ncodec_release_output(c, i, render != 0) : g_AMediaCodec_releaseOutputBuffer((g_codec *)c, i, render); }
+static int n_codec_release_at(void *c, size_t i, i64 ns) { return JAVA ? mg_ncodec_release_output_at(c, i, ns) : g_AMediaCodec_releaseOutputBufferAtTime((g_codec *)c, i, ns); }
+
+/* What came after Android 5's: of a game's film without Java, nothing but its answers. */
+static g_format *n_codec_input_format(void *c) { return JAVA ? (g_format *)mg_ncodec_format(c, 1, 0) : c ? g_AMediaFormat_new() : NULL; }
+static g_format *n_codec_buffer_format(void *c, size_t i) { return JAVA ? (g_format *)mg_ncodec_format(c, 2, i) : g_AMediaCodec_getOutputFormat((g_codec *)c); }
+static int n_codec_window(void *c, void *window) { return JAVA ? mg_ncodec_set_window(c, (mg_nwindow *)window) : AMEDIA_ERROR_UNSUPPORTED; }
+static int n_codec_parameters(void *c, const g_format *f) { return !c ? AMEDIA_ERROR_INVALID_OBJECT : f ? AMEDIA_OK : AMEDIA_ERROR_INVALID_PARAMETER; }
+static int n_codec_name(void *c, char **name)
+{
+    if (JAVA) return mg_ncodec_name(c, name);
+    if (!c || !name) return AMEDIA_ERROR_INVALID_PARAMETER;
+    *name = mg_strdup(((g_codec *)c)->video ? "c2.megler.avc.decoder" : "c2.megler.aac.decoder");
+    return AMEDIA_OK;
+}
+static void n_codec_name_gone(void *c, char *name) { (void)c; free(name); }
+static int n_codec_tell(void *c, mg_ncodec_told told, void *userdata) { return JAVA ? mg_ncodec_tell(c, told, userdata) : AMEDIA_ERROR_UNSUPPORTED; }
+/* (An encoder's surfaces: there are no encoders. And protected media, of which there is none either.) */
+static int n_unsupported(void) { return AMEDIA_ERROR_UNSUPPORTED; }
+static u8 n_no(void) { return 0; }
+static void *n_none(void) { return NULL; }
+static void n_nothing(void) {}
+
+static void *n_extractor(void) { return JAVA ? mg_nextractor_new() : (void *)g_AMediaExtractor_new(); }
+static int n_extractor_delete(void *x) { return JAVA ? mg_nextractor_delete(x) : g_AMediaExtractor_delete((g_extractor *)x); }
+static int n_extractor_fd(void *x, int fd, i64 offset, i64 length) { return JAVA ? mg_nextractor_open_fd(x, fd, offset, length) : g_AMediaExtractor_setDataSourceFd((g_extractor *)x, fd, offset, length); }
+static int n_extractor_path(void *x, const char *location) { return JAVA ? mg_nextractor_open(x, location) : g_AMediaExtractor_setDataSource((g_extractor *)x, location); }
+static int n_extractor_source(void *x, g_data_source *src)
+{
+    if (!JAVA) return g_AMediaExtractor_setDataSourceCustom((g_extractor *)x, src);
+    return src && src->uri ? mg_nextractor_open(x, src->uri) : src && src->read_at && src->get_size ? mg_nextractor_open_source(x, src) : AMEDIA_ERROR_INVALID_PARAMETER;
+}
+static size_t n_extractor_tracks(void *x) { return JAVA ? mg_nextractor_tracks(x) : g_AMediaExtractor_getTrackCount((g_extractor *)x); }
+static g_format *n_extractor_track(void *x, size_t i) { return JAVA ? (g_format *)mg_nextractor_track_format(x, i) : g_AMediaExtractor_getTrackFormat((g_extractor *)x, i); }
+static g_format *n_extractor_file(void *x) { return JAVA ? (g_format *)mg_nextractor_file_format(x) : x ? g_AMediaFormat_new() : NULL; }
+static int n_extractor_select(void *x, size_t i) { return JAVA ? mg_nextractor_select(x, i, true) : g_AMediaExtractor_selectTrack((g_extractor *)x, i); }
+static int n_extractor_unselect(void *x, size_t i) { return JAVA ? mg_nextractor_select(x, i, false) : g_AMediaExtractor_unselectTrack((g_extractor *)x, i); }
+static gssize n_extractor_read(void *x, u8 *buffer, size_t capacity) { return JAVA ? mg_nextractor_read(x, buffer, capacity) : g_AMediaExtractor_readSampleData((g_extractor *)x, buffer, capacity); }
+static u32 n_extractor_flags(void *x) { return JAVA ? (u32)mg_nextractor_sample(x, 2) : g_AMediaExtractor_getSampleFlags((g_extractor *)x); }
+static int n_extractor_track_index(void *x) { return JAVA ? (int)mg_nextractor_sample(x, 0) : g_AMediaExtractor_getSampleTrackIndex((g_extractor *)x); }
+static i64 n_extractor_time(void *x) { return JAVA ? mg_nextractor_sample(x, 1) : g_AMediaExtractor_getSampleTime((g_extractor *)x); }
+static gssize n_extractor_size(void *x) { return JAVA ? (gssize)mg_nextractor_sample(x, 3) : x && g_AMediaExtractor_getSampleTrackIndex((g_extractor *)x) >= 0 ? (gssize)sizeof(ticket) : -1; }
+static u8 n_extractor_advance(void *x) { return JAVA ? mg_nextractor_advance(x) : g_AMediaExtractor_advance((g_extractor *)x); }
+static int n_extractor_seek(void *x, i64 us, int mode) { return JAVA ? mg_nextractor_seek(x, us, mode) : g_AMediaExtractor_seekTo((g_extractor *)x, us, mode); }
+static i64 n_extractor_cached(void *x) { (void)x; return -1; }
+/* (What the format says of the sample itself: its time and its size.) */
+static int n_extractor_sample_format(void *x, g_format *f)
+{
+    const i64 time = n_extractor_time(x);
+    if (!f) return AMEDIA_ERROR_INVALID_PARAMETER;
+    if (n_extractor_track_index(x) < 0) return AMEDIA_ERROR_UNKNOWN;
+    fmt_set_i64(f, "timeUs", time);
+    fmt_set_i32(f, "is-sync-frame", (i32)(n_extractor_flags(x) & 1));
+    return AMEDIA_OK;
+}
 
 #define N(name, fn) { name, (void *)(fn) }
 static const mg_sym g_tab[] = {
-#define X(name, text) { "AMEDIAFORMAT_KEY_" #name, (void *)&k_key_##name },
-    KEYS(X)
-#undef X
+#define FORMAT(name, text) { "AMEDIAFORMAT_" #name, (void *)&k_format_##name },
+#define CODEC(name, text) { "AMEDIACODEC_" #name, (void *)&k_codec_##name },
+#include "mg_media_keys.inc"
+#undef FORMAT
+#undef CODEC
     N("AMediaFormat_new", g_AMediaFormat_new), N("AMediaFormat_delete", g_AMediaFormat_delete), N("AMediaFormat_toString", g_AMediaFormat_toString),
+    N("AMediaFormat_clear", g_AMediaFormat_clear), N("AMediaFormat_copy", g_AMediaFormat_copy),
     N("AMediaFormat_getInt32", g_AMediaFormat_getInt32), N("AMediaFormat_getInt64", g_AMediaFormat_getInt64), N("AMediaFormat_getFloat", g_AMediaFormat_getFloat),
+    N("AMediaFormat_getDouble", g_AMediaFormat_getDouble), N("AMediaFormat_getSize", g_AMediaFormat_getSize), N("AMediaFormat_getRect", g_AMediaFormat_getRect),
     N("AMediaFormat_getString", g_AMediaFormat_getString), N("AMediaFormat_getBuffer", g_AMediaFormat_getBuffer),
     N("AMediaFormat_setInt32", g_AMediaFormat_setInt32), N("AMediaFormat_setInt64", g_AMediaFormat_setInt64), N("AMediaFormat_setFloat", g_AMediaFormat_setFloat),
+    N("AMediaFormat_setDouble", g_AMediaFormat_setDouble), N("AMediaFormat_setSize", g_AMediaFormat_setSize), N("AMediaFormat_setRect", g_AMediaFormat_setRect),
     N("AMediaFormat_setString", g_AMediaFormat_setString), N("AMediaFormat_setBuffer", g_AMediaFormat_setBuffer),
-    N("AMediaDataSource_new", g_AMediaDataSource_new), N("AMediaDataSource_delete", g_AMediaDataSource_delete),
+    N("AMediaDataSource_new", g_AMediaDataSource_new), N("AMediaDataSource_newUri", g_AMediaDataSource_newUri), N("AMediaDataSource_delete", g_AMediaDataSource_delete),
     N("AMediaDataSource_setUserdata", g_AMediaDataSource_setUserdata), N("AMediaDataSource_setReadAt", g_AMediaDataSource_setReadAt),
     N("AMediaDataSource_setGetSize", g_AMediaDataSource_setGetSize), N("AMediaDataSource_setClose", g_AMediaDataSource_setClose),
-    N("AMediaExtractor_new", g_AMediaExtractor_new), N("AMediaExtractor_delete", g_AMediaExtractor_delete),
-    N("AMediaExtractor_setDataSource", g_AMediaExtractor_setDataSource), N("AMediaExtractor_setDataSourceFd", g_AMediaExtractor_setDataSourceFd),
-    N("AMediaExtractor_setDataSourceCustom", g_AMediaExtractor_setDataSourceCustom), N("AMediaExtractor_getTrackCount", g_AMediaExtractor_getTrackCount),
-    N("AMediaExtractor_getTrackFormat", g_AMediaExtractor_getTrackFormat), N("AMediaExtractor_selectTrack", g_AMediaExtractor_selectTrack),
-    N("AMediaExtractor_unselectTrack", g_AMediaExtractor_unselectTrack), N("AMediaExtractor_readSampleData", g_AMediaExtractor_readSampleData),
-    N("AMediaExtractor_getSampleFlags", g_AMediaExtractor_getSampleFlags), N("AMediaExtractor_getSampleTrackIndex", g_AMediaExtractor_getSampleTrackIndex),
-    N("AMediaExtractor_getSampleTime", g_AMediaExtractor_getSampleTime), N("AMediaExtractor_advance", g_AMediaExtractor_advance),
-    N("AMediaExtractor_seekTo", g_AMediaExtractor_seekTo),
-    N("AMediaCodec_createDecoderByType", g_AMediaCodec_createDecoderByType), N("AMediaCodec_createCodecByName", g_AMediaCodec_createCodecByName),
-    N("AMediaCodec_createEncoderByType", g_AMediaCodec_createEncoderByType), N("AMediaCodec_delete", g_AMediaCodec_delete),
-    N("AMediaCodec_configure", g_AMediaCodec_configure), N("AMediaCodec_start", g_AMediaCodec_start), N("AMediaCodec_stop", g_AMediaCodec_stop),
-    N("AMediaCodec_flush", g_AMediaCodec_flush), N("AMediaCodec_getInputBuffer", g_AMediaCodec_getInputBuffer),
-    N("AMediaCodec_getOutputBuffer", g_AMediaCodec_getOutputBuffer), N("AMediaCodec_dequeueInputBuffer", g_AMediaCodec_dequeueInputBuffer),
-    N("AMediaCodec_queueInputBuffer", g_AMediaCodec_queueInputBuffer), N("AMediaCodec_dequeueOutputBuffer", g_AMediaCodec_dequeueOutputBuffer),
-    N("AMediaCodec_getOutputFormat", g_AMediaCodec_getOutputFormat), N("AMediaCodec_releaseOutputBuffer", g_AMediaCodec_releaseOutputBuffer),
-    N("AMediaCodec_releaseOutputBufferAtTime", g_AMediaCodec_releaseOutputBufferAtTime),
+    N("AMediaDataSource_setGetAvailableSize", g_AMediaDataSource_setGetAvailableSize), N("AMediaDataSource_close", g_AMediaDataSource_close),
+    N("AMediaExtractor_new", n_extractor), N("AMediaExtractor_delete", n_extractor_delete),
+    N("AMediaExtractor_setDataSource", n_extractor_path), N("AMediaExtractor_setDataSourceFd", n_extractor_fd),
+    N("AMediaExtractor_setDataSourceCustom", n_extractor_source), N("AMediaExtractor_getTrackCount", n_extractor_tracks),
+    N("AMediaExtractor_getTrackFormat", n_extractor_track), N("AMediaExtractor_getFileFormat", n_extractor_file), N("AMediaExtractor_selectTrack", n_extractor_select),
+    N("AMediaExtractor_unselectTrack", n_extractor_unselect), N("AMediaExtractor_readSampleData", n_extractor_read),
+    N("AMediaExtractor_getSampleFlags", n_extractor_flags), N("AMediaExtractor_getSampleTrackIndex", n_extractor_track_index),
+    N("AMediaExtractor_getSampleTime", n_extractor_time), N("AMediaExtractor_getSampleSize", n_extractor_size), N("AMediaExtractor_advance", n_extractor_advance),
+    N("AMediaExtractor_seekTo", n_extractor_seek), N("AMediaExtractor_getCachedDuration", n_extractor_cached),
+    N("AMediaExtractor_getSampleFormat", n_extractor_sample_format), N("AMediaExtractor_getPsshInfo", n_none), N("AMediaExtractor_getSampleCryptoInfo", n_none),
+    N("AMediaCodec_createDecoderByType", n_codec_by_type), N("AMediaCodec_createCodecByName", n_codec_by_name),
+    N("AMediaCodec_createEncoderByType", n_encoder_by_type), N("AMediaCodec_delete", n_codec_delete),
+    N("AMediaCodec_configure", n_codec_configure), N("AMediaCodec_start", n_codec_start), N("AMediaCodec_stop", n_codec_stop),
+    N("AMediaCodec_flush", n_codec_flush), N("AMediaCodec_getInputBuffer", n_codec_input),
+    N("AMediaCodec_getOutputBuffer", n_codec_output), N("AMediaCodec_dequeueInputBuffer", n_codec_dequeue_input),
+    N("AMediaCodec_queueInputBuffer", n_codec_queue_input), N("AMediaCodec_dequeueOutputBuffer", n_codec_dequeue_output),
+    N("AMediaCodec_getOutputFormat", n_codec_output_format), N("AMediaCodec_releaseOutputBuffer", n_codec_release),
+    N("AMediaCodec_releaseOutputBufferAtTime", n_codec_release_at), N("AMediaCodec_getInputFormat", n_codec_input_format),
+    N("AMediaCodec_getBufferFormat", n_codec_buffer_format), N("AMediaCodec_setOutputSurface", n_codec_window), N("AMediaCodec_setParameters", n_codec_parameters),
+    N("AMediaCodec_getName", n_codec_name), N("AMediaCodec_releaseName", n_codec_name_gone), N("AMediaCodec_setAsyncNotifyCallback", n_codec_tell),
+    N("AMediaCodec_setOnFrameRenderedCallback", n_unsupported), N("AMediaCodec_queueSecureInputBuffer", n_unsupported),
+    N("AMediaCodec_createInputSurface", n_unsupported), N("AMediaCodec_createPersistentInputSurface", n_unsupported), N("AMediaCodec_setInputSurface", n_unsupported),
+    N("AMediaCodec_signalEndOfInputStream", n_unsupported), N("AMediaCodec_releaseCrypto", n_unsupported),
+    N("AMediaCodecActionCode_isRecoverable", g_AMediaCodecActionCode_isRecoverable), N("AMediaCodecActionCode_isTransient", g_AMediaCodecActionCode_isTransient),
+    N("AMediaMuxer_new", mg_nmuxer_new), N("AMediaMuxer_delete", mg_nmuxer_delete), N("AMediaMuxer_setLocation", mg_nmuxer_place),
+    N("AMediaMuxer_setOrientationHint", mg_nmuxer_turned), N("AMediaMuxer_addTrack", mg_nmuxer_track), N("AMediaMuxer_getTrackCount", mg_nmuxer_tracks),
+    N("AMediaMuxer_getTrackFormat", mg_nmuxer_format), N("AMediaMuxer_start", mg_nmuxer_start), N("AMediaMuxer_stop", mg_nmuxer_stop),
+    N("AMediaMuxer_writeSampleData", mg_nmuxer_write), N("AMediaMuxer_append", n_none),
+    N("AMediaCrypto_isCryptoSchemeSupported", n_no), N("AMediaCrypto_requiresSecureDecoderComponent", n_no), N("AMediaCrypto_new", n_none), N("AMediaCrypto_delete", n_nothing),
+    N("AMediaDrm_isCryptoSchemeSupported", n_no), N("AMediaDrm_createByUUID", n_none), N("AMediaDrm_release", n_nothing),
     MG_END
 };
 

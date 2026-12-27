@@ -28,6 +28,10 @@ how they checked it, and what is still open.
   into Direct3D 11 surfaces (IMFDXGIDeviceManager) would be the next step, once the phone's transform is known to
   support it.
 
+(Since then: `MediaExtractor` reads files, and after 0.1.0.989 MediaPlayer plays films and streams with it and MediaCodec, a
+part at a time and on the graphics processor; the way described here is left for kinds of files its readers do not know.
+docs/JAVA.md, "MediaPlayer's films and streams".)
+
 ## Streaming apps
 
 Each app was started and watched for 35 to 61 seconds. Nobody signed in, and the catalogues, feeds and players were

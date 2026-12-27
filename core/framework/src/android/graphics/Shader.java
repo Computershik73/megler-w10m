@@ -4,7 +4,7 @@ public class Shader {
     public enum TileMode { CLAMP, REPEAT, MIRROR, DECAL }
     long mNative;
     private Matrix mLocal;
-    protected Shader() {}
+    public Shader() {}
     /** The native shader, its local matrix applied. */
     public long meglerNative() { return mNative; }
     /**

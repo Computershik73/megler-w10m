@@ -1974,6 +1974,8 @@ void verifyServiceApkLater(const std::string& name) {
     static std::atomic<bool> asked{false};
     if (asked.exchange(true)) return;
     std::thread([name] {
+        // (Not while the app starts, whose processor time this would share: each of the phone's hundred packages is asked for.)
+        std::this_thread::sleep_for(std::chrono::seconds(20));
         try {
             winrt::init_apartment(winrt::apartment_type::multi_threaded);
         } catch (...) {

@@ -61,6 +61,27 @@
 // It was a popup menu under the whole view, which knew nothing of the callbacks; that is left for a view in a popup window,
 // where no action mode starts.
 //
+// And the keys, the focus and a finger's lift are the text's as on Android (doKeyDown, onKeyUp, onFocusChanged, onTouchEvent,
+// each with what it does): the arrow keys, Home, End and the page keys move the cursor and select with Shift, by words with
+// Ctrl (the movement methods of android/text/method); Tab types nothing; Shift+Delete, Shift+Insert and Ctrl+Insert cut,
+// paste and copy; Enter's listener is asked by the action of a field of one line, and as the key comes up too; the Enter of
+// a field of one line goes on to the next field. What an app selects as the focus comes stays selected (its focus listener
+// is told last, and a selection made before is kept), and so does what is selected as the focus comes to a field that
+// selects all of it: the lift of the same tap put the cursor into it. After a long press that the app's own listener took,
+// and after a drag, the lift puts no cursor and brings no keyboard.
+//
+// And a field has as many lines as its kind of input says, one or as many as are typed (a plain EditText has these); the
+// keyboard's action does what Android's does with it, the key Enter among that (onEditorAction); and the words of an error
+// (setError) are shown, in a popup under its icon, until something else is typed.
+//
+// And a movement method set to null leaves a text that is not typed into neither focusable nor clickable, as Android's
+// (setMovementMethod): it took the taps of its list's row. And setting one keeps the cursor of a text that has one.
+//
+// And a text that is longer or higher than its view is scrolled to the cursor as it moves or as the text is typed, by the
+// finger, and to where it begins where it has none (bringPointIntoView, before each frame that asks for it: onPreDraw); a
+// view that shows no more than so many lines has all of them laid out, the others below; and the page round the view is asked
+// to show the cursor. What was typed past a field's edge, or below its last line, was not seen at all.
+//
 // And the tint of the drawables beside the text has a mode, is there for drawables set later, and can be taken away
 // (megler.Tint). And the text's locales are the paint's (they were one locale kept here, and none in getTextLocales).
 // Everything else is the original's, unchanged.
@@ -107,12 +128,11 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private int mCurTextColor = 0xFF000000, mCurHintTextColor = 0x80000000;
     private int mGravity = Gravity.TOP | Gravity.START;
     private Layout mLayout, mHintLayout;
-    private int mMaxLines = Integer.MAX_VALUE, mMinLines = 0, mMaxMode, mMinMode, mMaxWidth = Integer.MAX_VALUE, mMinWidth = 0, mMaxWidthMode = 2, mMinWidthMode = 2, mMaximum = Integer.MAX_VALUE, mMinimum;
+    private int mMaxLines = Integer.MAX_VALUE, mMinLines = 0, mMaxMode = LINES, mMinMode = LINES, mMaxWidth = Integer.MAX_VALUE, mMinWidth = 0, mMaxWidthMode = 2, mMinWidthMode = 2, mMaximum = Integer.MAX_VALUE, mMinimum;
     private static final int LINES = 1, EMS = LINES, PIXELS = 2;
-    private boolean mSingleLine, mIncludePad = true, mAllCaps, mHorizontallyScrolling, mCursorVisible = true, mSelectAllOnFocus, mTextIsSelectable, mFreezesText, mLinksClickable = true;
+    private boolean mSingleLine, mIncludePad = true, mHorizontallyScrolling, mCursorVisible = true, mSelectAllOnFocus, mTextIsSelectable, mFreezesText, mLinksClickable = true;
     private TextUtils.TruncateAt mEllipsize;
     private float mSpacingMult = 1, mSpacingAdd;
-    private int mLineHeight = -1;
     private Drawable[] mDrawables = new Drawable[4];   /* left top right bottom */
     private int mDrawablePadding;
     private megler.Tint mDrawableTint;
@@ -126,7 +146,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private MovementMethod mMovement;
     private TransformationMethod mTransformation;
     private InputFilter[] mFilters = new InputFilter[0];
+    /* The app has said something of its keyboard: an action listener, options, a label (Android's InputContentType). Where it has not, every action
+       of the keyboard's is the key Enter to it. */
+    private boolean mInputContent;
+    /* The error said beside the text while it has the focus (setError), whether it was said since the last key, its icon and what that stands before. */
     private CharSequence mError;
+    private boolean mErrorChanged, mErrorOnceAttached;
+    private Drawable mErrorIcon, mBehindError;
+    private PopupWindow mErrorPopup;
     private int mAutoLinkMask;
     private boolean mLayoutDirty = true;
     /* The text changed since the layout was made (an edit, a text set): the layout is made again, at the width it was made
@@ -147,7 +174,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private int[] mAutoSizes;                       /* the sizes autosizing chooses from, ascending, px */
     private float mLetterSpacing;
     private ChangeWatcher mChangeWatcher;
+    /* An app's own way of scrolling (setScroller) and when it was last asked; the place to be shown once there is a layout for it; and whether the
+       next frame is to look at where the text is scrolled to, also when the view is in a window again. */
+    private Scroller mScroller;
+    private long mLastScroll;
+    private int mDeferScroll = -1;
+    private boolean mPreDrawRegistered, mPreDrawDetached;
 
+    private static final int[] sAsked = { android.R.attr.enabled, android.R.attr.focusable, android.R.attr.clickable, android.R.attr.longClickable };
     public TextView(Context c) { this(c, null); }
     public TextView(Context c, AttributeSet a) { this(c, a, android.R.attr.textViewStyle); }
     public TextView(Context c, AttributeSet a, int defStyleAttr) { this(c, a, defStyleAttr, 0); }
@@ -156,13 +190,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         mTextPaint.density = getResources().getDisplayMetrics().density;
         mTextPaint.setTextSize(TypedValue.applyDimension(TypedValue.COMPLEX_UNIT_SP, 14, getResources().getDisplayMetrics()));
         // text appearance from the theme, then the style's own, then the attributes in the XML
-        TypedArray ta = c.obtainStyledAttributes(attrs, megler.S.TextView, defStyleAttr, defStyleRes);
-        int appearance = ta.getResourceId(megler.S.TextView_textAppearance, -1);
+        TypedArray ta = c.obtainStyledAttributes(attrs, com.android.internal.R.styleable.TextView, defStyleAttr, defStyleRes);
+        int appearance = ta.getResourceId(com.android.internal.R.styleable.TextView_textAppearance, -1);
         if (appearance == -1) { TypedValue v = new TypedValue(); if (c.getTheme().resolveAttribute(android.R.attr.textAppearance, v, true) && v.resourceId != 0) appearance = v.resourceId; }
         if (appearance != -1 && appearance != 0) applyTextAppearance(getContext(), appearance);   // not the overridable setter: a subclass is not constructed yet
         CharSequence text = "", hint = null;
-        int inputType = EditorInfo.TYPE_NULL, ellipsize = -1, lines = -1, maxLines = -1, minLines = -1, ems = -1, maxEms = -1, minEms = -1, maxLength = -1;
-        boolean singleLine = false, password = false, editable = false, phone = false, hasNumeric = false;
+        int inputType = EditorInfo.TYPE_NULL, ellipsize = -1, lines = -1, maxLines = -1, minLines = -1, ems = -1, maxEms = -1, minEms = -1, maxLength = -1, firstToTop = -1, lastToBottom = -1, lineHeight = -1;
+        boolean singleLine = false, password = false, editable = false, phone = false, hasNumeric = false, ownFont = false, autotext = false, allCaps = mTransformation instanceof AllCapsTransformationMethod;
+        int capitalize = -1, buffer = 0, extras = 0;
         int numeric = 0;
         String digits = null, family = null;
         int typefaceIndex = -1, styleIndex = -1, weight = -1;
@@ -170,70 +205,81 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         for (int i = 0, n = ta.getIndexCount(); i < n; i++) {
             int at = ta.getIndex(i);
             switch (at) {
-            case megler.S.TextView_text: text = ta.getText(at); break;
-            case megler.S.TextView_hint: hint = ta.getText(at); break;
-            case megler.S.TextView_textSize: setRawTextSize(ta.getDimensionPixelSize(at, (int) mTextPaint.getTextSize())); break;
-            case megler.S.TextView_textColor: mTextColor = ta.getColorStateList(at); break;
-            case megler.S.TextView_textColorHint: mHintTextColor = ta.getColorStateList(at); break;
-            case megler.S.TextView_textColorLink: mLinkTextColor = ta.getColorStateList(at); break;
-            case megler.S.TextView_textStyle: styleIndex = ta.getInt(at, -1); break;
-            case megler.S.TextView_typeface: typefaceIndex = ta.getInt(at, -1); break;
-            case megler.S.TextView_fontFamily: { Typeface tf = null; try { tf = ta.getFont(at); } catch (Exception e) {} if (tf != null) mTextPaint.setTypeface(tf); else family = ta.getString(at); break; }
-            case megler.S.TextView_textFontWeight: weight = ta.getInt(at, -1); break;
-            case megler.S.TextView_gravity: mGravity = ta.getInt(at, mGravity); break;
-            case megler.S.TextView_singleLine: singleLine = ta.getBoolean(at, false); break;
-            case megler.S.TextView_maxLines: maxLines = ta.getInt(at, -1); break;
-            case megler.S.TextView_minLines: minLines = ta.getInt(at, -1); break;
-            case megler.S.TextView_lines: lines = ta.getInt(at, -1); break;
-            case megler.S.TextView_ellipsize: ellipsize = ta.getInt(at, -1); break;
-            case megler.S.TextView_inputType: inputType = ta.getInt(at, EditorInfo.TYPE_NULL); break;
-            case megler.S.TextView_imeOptions: mImeOptions = ta.getInt(at, mImeOptions); break;
-            case megler.S.TextView_imeActionLabel: mImeActionLabel = ta.getText(at); break;
-            case megler.S.TextView_imeActionId: mImeActionId = ta.getInt(at, 0); break;
-            case megler.S.TextView_privateImeOptions: mPrivateImeOptions = ta.getString(at); break;
-            case megler.S.TextView_drawableLeft: dl = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableTop: dt = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableRight: dr = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableBottom: db = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableStart: ds = ta.getDrawable(at); break;
-            case megler.S.TextView_drawableEnd: de = ta.getDrawable(at); break;
-            case megler.S.TextView_drawablePadding: mDrawablePadding = ta.getDimensionPixelSize(at, 0); break;
-            case megler.S.TextView_drawableTint: drawableTint().colours(ta.getColorStateList(at)); break;
-            case megler.S.TextView_drawableTintMode: drawableTint().mode(Drawable.parseBlendMode(ta.getInt(at, -1), null)); break;
-            case megler.S.TextView_lineSpacingExtra: mSpacingAdd = ta.getDimensionPixelSize(at, 0); break;
-            case megler.S.TextView_lineSpacingMultiplier: mSpacingMult = ta.getFloat(at, 1); break;
-            case megler.S.TextView_lineHeight: mLineHeight = ta.getDimensionPixelSize(at, -1); break;
-            case megler.S.TextView_includeFontPadding: mIncludePad = ta.getBoolean(at, true); break;
-            case megler.S.TextView_textAllCaps: mAllCaps = ta.getBoolean(at, false); break;
-            case megler.S.TextView_letterSpacing: setLetterSpacing(ta.getFloat(at, 0)); break;
-            case megler.S.TextView_shadowColor: mShadowColor = ta.getInt(at, 0); break;
-            case megler.S.TextView_shadowDx: mShadowDx = ta.getFloat(at, 0); break;
-            case megler.S.TextView_shadowDy: mShadowDy = ta.getFloat(at, 0); break;
-            case megler.S.TextView_shadowRadius: mShadowRadius = ta.getFloat(at, 0); break;
-            case megler.S.TextView_maxWidth: mMaxWidth = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxWidthMode = PIXELS; break;
-            case megler.S.TextView_minWidth: mMinWidth = ta.getDimensionPixelSize(at, 0); mMinWidthMode = PIXELS; break;
-            case megler.S.TextView_maxHeight: mMaximum = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxMode = PIXELS; break;
-            case megler.S.TextView_minHeight: mMinimum = ta.getDimensionPixelSize(at, 0); mMinMode = PIXELS; break;
-            case megler.S.TextView_ems: ems = ta.getInt(at, -1); break;
-            case megler.S.TextView_maxEms: maxEms = ta.getInt(at, -1); break;
-            case megler.S.TextView_minEms: minEms = ta.getInt(at, -1); break;
-            case megler.S.TextView_editable: editable = ta.getBoolean(at, false); break;
-            case megler.S.TextView_password: password = ta.getBoolean(at, false); break;
-            case megler.S.TextView_digits: digits = ta.getString(at); break;
-            case megler.S.TextView_numeric: numeric = ta.getInt(at, 0); hasNumeric = true; break;
-            case megler.S.TextView_phoneNumber: phone = ta.getBoolean(at, false); break;
-            case megler.S.TextView_autoLink: mAutoLinkMask = ta.getInt(at, 0); break;
-            case megler.S.TextView_linksClickable: mLinksClickable = ta.getBoolean(at, true); break;
-            case megler.S.TextView_textIsSelectable: mTextIsSelectable = ta.getBoolean(at, false); break;
-            case megler.S.TextView_cursorVisible: mCursorVisible = ta.getBoolean(at, true); break;
-            case megler.S.TextView_selectAllOnFocus: mSelectAllOnFocus = ta.getBoolean(at, false); break;
-            case megler.S.TextView_scrollHorizontally: mHorizontallyScrolling = ta.getBoolean(at, false); break;
-            case megler.S.TextView_maxLength: maxLength = ta.getInt(at, -1); break;
-            case megler.S.TextView_breakStrategy: mBreakStrategy = ta.getInt(at, 0); break;
-            case megler.S.TextView_autoSizeTextType: mAutoSizeType = ta.getInt(at, 0); break;
-            case megler.S.TextView_textScaleX: mTextPaint.setTextScaleX(ta.getFloat(at, 1)); break;
-            case megler.S.TextView_freezesText: mFreezesText = ta.getBoolean(at, false); break;
-            case megler.S.TextView_textCursorDrawable: try { mCursorDrawable = ta.getDrawable(at); } catch (Exception e) {} break;
+            case com.android.internal.R.styleable.TextView_text: text = ta.getText(at); break;
+            case com.android.internal.R.styleable.TextView_hint: hint = ta.getText(at); break;
+            case com.android.internal.R.styleable.TextView_textSize: setRawTextSize(ta.getDimensionPixelSize(at, (int) mTextPaint.getTextSize())); break;
+            case com.android.internal.R.styleable.TextView_textColor: mTextColor = ta.getColorStateList(at); break;
+            case com.android.internal.R.styleable.TextView_textColorHint: mHintTextColor = ta.getColorStateList(at); break;
+            case com.android.internal.R.styleable.TextView_textColorLink: mLinkTextColor = ta.getColorStateList(at); break;
+            case com.android.internal.R.styleable.TextView_textStyle: styleIndex = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_typeface: typefaceIndex = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_fontFamily: { Typeface tf = null; try { tf = ta.getFont(at); } catch (Exception e) {} if (tf != null) mTextPaint.setTypeface(tf); else family = ta.getString(at); ownFont = true; break; }
+            case com.android.internal.R.styleable.TextView_textFontWeight: weight = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_gravity: setGravity(ta.getInt(at, -1)); break;
+            case com.android.internal.R.styleable.TextView_singleLine: singleLine = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_maxLines: maxLines = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_minLines: minLines = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_lines: lines = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_ellipsize: ellipsize = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_inputType: inputType = ta.getInt(at, EditorInfo.TYPE_NULL); break;
+            case com.android.internal.R.styleable.TextView_imeOptions: mImeOptions = ta.getInt(at, mImeOptions); mInputContent = true; break;
+            case com.android.internal.R.styleable.TextView_imeActionLabel: mImeActionLabel = ta.getText(at); mInputContent = true; break;
+            case com.android.internal.R.styleable.TextView_imeActionId: mImeActionId = ta.getInt(at, 0); mInputContent = true; break;
+            case com.android.internal.R.styleable.TextView_privateImeOptions: setPrivateImeOptions(ta.getString(at)); break;
+            case com.android.internal.R.styleable.TextView_drawableLeft: dl = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableTop: dt = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableRight: dr = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableBottom: db = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableStart: ds = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawableEnd: de = ta.getDrawable(at); break;
+            case com.android.internal.R.styleable.TextView_drawablePadding: mDrawablePadding = ta.getDimensionPixelSize(at, 0); break;
+            case com.android.internal.R.styleable.TextView_drawableTint: drawableTint().colours(ta.getColorStateList(at)); break;
+            case com.android.internal.R.styleable.TextView_drawableTintMode: drawableTint().mode(Drawable.parseBlendMode(ta.getInt(at, -1), null)); break;
+            case com.android.internal.R.styleable.TextView_lineSpacingExtra: mSpacingAdd = ta.getDimensionPixelSize(at, 0); break;
+            case com.android.internal.R.styleable.TextView_lineSpacingMultiplier: mSpacingMult = ta.getFloat(at, 1); break;
+            case com.android.internal.R.styleable.TextView_lineHeight: lineHeight = ta.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.TextView_firstBaselineToTopHeight: firstToTop = ta.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.TextView_lastBaselineToBottomHeight: lastToBottom = ta.getDimensionPixelSize(at, -1); break;
+            case com.android.internal.R.styleable.TextView_includeFontPadding: mIncludePad = ta.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.TextView_textAllCaps: allCaps = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_letterSpacing: setLetterSpacing(ta.getFloat(at, 0)); break;
+            case com.android.internal.R.styleable.TextView_shadowColor: mShadowColor = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_shadowDx: mShadowDx = ta.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.TextView_shadowDy: mShadowDy = ta.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.TextView_shadowRadius: mShadowRadius = ta.getFloat(at, 0); break;
+            case com.android.internal.R.styleable.TextView_marqueeRepeatLimit: mMarqueeRepeatLimit = ta.getInt(at, mMarqueeRepeatLimit); break;
+            case com.android.internal.R.styleable.TextView_maxWidth: mMaxWidth = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxWidthMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_minWidth: mMinWidth = ta.getDimensionPixelSize(at, 0); mMinWidthMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_maxHeight: mMaximum = ta.getDimensionPixelSize(at, Integer.MAX_VALUE); mMaxMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_minHeight: mMinimum = ta.getDimensionPixelSize(at, 0); mMinMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_ems: ems = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_maxEms: maxEms = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_minEms: minEms = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_editable: editable = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_password: password = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_digits: digits = ta.getString(at); break;
+            case com.android.internal.R.styleable.TextView_numeric: numeric = ta.getInt(at, 0); hasNumeric = true; break;
+            case com.android.internal.R.styleable.TextView_phoneNumber: phone = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_autoLink: mAutoLinkMask = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_linksClickable: mLinksClickable = ta.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.TextView_textIsSelectable: mTextIsSelectable = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_cursorVisible: mCursorVisible = ta.getBoolean(at, true); break;
+            case com.android.internal.R.styleable.TextView_selectAllOnFocus: mSelectAllOnFocus = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_scrollHorizontally: mHorizontallyScrolling = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_maxLength: maxLength = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_breakStrategy: mBreakStrategy = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_hyphenationFrequency: mHyphenation = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_justificationMode: mJustification = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_width: mMaxWidth = mMinWidth = ta.getDimensionPixelSize(at, -1); mMaxWidthMode = mMinWidthMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_height: mMaximum = mMinimum = ta.getDimensionPixelSize(at, -1); mMaxMode = mMinMode = PIXELS; break;
+            case com.android.internal.R.styleable.TextView_autoText: autotext = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_capitalize: capitalize = ta.getInt(at, -1); break;
+            case com.android.internal.R.styleable.TextView_bufferType: buffer = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_editorExtras: extras = ta.getResourceId(at, 0); break;
+            case com.android.internal.R.styleable.TextView_autoSizeTextType: if (supportsAutoSizeText()) mAutoSizeType = ta.getInt(at, 0); break;
+            case com.android.internal.R.styleable.TextView_textScaleX: mTextPaint.setTextScaleX(ta.getFloat(at, 1)); break;
+            case com.android.internal.R.styleable.TextView_freezesText: mFreezesText = ta.getBoolean(at, false); break;
+            case com.android.internal.R.styleable.TextView_textCursorDrawable: try { mCursorDrawable = ta.getDrawable(at); } catch (Exception e) {} break;
             }
         }
         ta.recycle();
@@ -255,38 +301,73 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (ds != null) dl = ds;
         if (de != null) dr = de;
         if (dl != null || dt != null || dr != null || db != null) setCompoundDrawablesWithIntrinsicBounds(dl, dt, dr, db);
-        if (password && inputType == EditorInfo.TYPE_NULL) inputType = EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD;
-        if (phone && inputType == EditorInfo.TYPE_NULL) inputType = EditorInfo.TYPE_CLASS_PHONE;
-        if (hasNumeric && inputType == EditorInfo.TYPE_NULL) inputType = EditorInfo.TYPE_CLASS_NUMBER | ((numeric & 2) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_SIGNED : 0) | ((numeric & 4) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_DECIMAL : 0);
-        if (editable && inputType == EditorInfo.TYPE_NULL) inputType = EditorInfo.TYPE_CLASS_TEXT;
-        BufferType bt = BufferType.NORMAL;
-        if (inputType != EditorInfo.TYPE_NULL || getDefaultEditable()) {
-            mInputType = inputType != EditorInfo.TYPE_NULL ? inputType : EditorInfo.TYPE_CLASS_TEXT;
-            if (digits != null) mKeyListener = DigitsKeyListener.getInstance(digits);
-            else if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_NUMBER) mKeyListener = DigitsKeyListener.getInstance((mInputType & EditorInfo.TYPE_NUMBER_FLAG_SIGNED) != 0, (mInputType & EditorInfo.TYPE_NUMBER_FLAG_DECIMAL) != 0);
-            else if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_PHONE) mKeyListener = DialerKeyListener.getInstance();
-            else mKeyListener = TextKeyListener.getInstance();
+        /*
+         * What is typed into it, as Android's: a kind of input named says whether the text has one line, whatever is said of its lines (but not where
+         * its characters are named); a field of no kind named (a plain EditText) has as many as are typed, one only where singleLine says so. (It had
+         * one here, and took no Enter.)
+         */
+        if (inputType != EditorInfo.TYPE_NULL) singleLine = digits != null ? singleLine : !isMultilineInputType(inputType);
+        else if (digits != null) inputType = EditorInfo.TYPE_CLASS_TEXT;
+        else if (phone) inputType = EditorInfo.TYPE_CLASS_PHONE;
+        else if (hasNumeric) inputType = EditorInfo.TYPE_CLASS_NUMBER | ((numeric & 2) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_SIGNED : 0) | ((numeric & 4) != 0 ? EditorInfo.TYPE_NUMBER_FLAG_DECIMAL : 0);
+        else if (autotext || capitalize != -1) {
+            inputType = EditorInfo.TYPE_CLASS_TEXT | (autotext ? EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT : 0) | (capitalize == 1 ? EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES
+                : capitalize == 2 ? EditorInfo.TYPE_TEXT_FLAG_CAP_WORDS : capitalize == 3 ? EditorInfo.TYPE_TEXT_FLAG_CAP_CHARACTERS : 0);
+        } else if (password || editable || getDefaultEditable()) inputType = EditorInfo.TYPE_CLASS_TEXT;
+        if (password && (inputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT) inputType = inputType & ~EditorInfo.TYPE_MASK_VARIATION | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD;
+        BufferType bt = buffer == 1 ? BufferType.SPANNABLE : buffer == 2 ? BufferType.EDITABLE : BufferType.NORMAL;
+        if (extras != 0) try { setInputExtras(extras); } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) { android.util.Log.w("TextView", "Failure reading input extras", e); }
+        if (inputType != EditorInfo.TYPE_NULL) {
+            mInputType = inputType;
+            mKeyListener = digits != null ? DigitsKeyListener.getInstance(digits) : listenerFor(inputType);
             bt = BufferType.EDITABLE;
             if (getDefaultMovementMethod() != null) mMovement = getDefaultMovementMethod();
-            if ((mInputType & EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) == 0 && (mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT) singleLine = singleLine || false;
             if (isPasswordInputType(mInputType)) mTransformation = PasswordTransformationMethod.getInstance();
-            if ((mInputType & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT || (mInputType & EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) == 0) { if (lines < 0 && maxLines < 0 && (mInputType & EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE) == 0) singleLine = true; }
+            if (!ownFont && family == null && (isPasswordInputType(mInputType) || isVisiblePasswordInputType(mInputType))) setTypefaceFromAttrs(null, 3, Math.max(0, styleIndex), weight);
+            if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT)
+                mInputType = singleLine ? mInputType & ~EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE : mInputType | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
         } else if (mTextIsSelectable) { bt = BufferType.SPANNABLE; mMovement = ArrowKeyMovementMethod.getInstance(); }
         if (mAutoLinkMask != 0) bt = bt == BufferType.EDITABLE ? bt : BufferType.SPANNABLE;
         // textAllCaps from the layout or style: as Android, an all-caps transformation unless one is set already (password)
-        if (mAllCaps && mTransformation == null) mTransformation = new AllCapsTransformation();
-        if (singleLine) applySingleLine(true, mTransformation == null);
+        if (allCaps && mTransformation == null) mTransformation = new AllCapsTransformationMethod(c);
         if (lines >= 0) setLines(lines);
         else { if (maxLines >= 0) setMaxLines(maxLines); if (minLines >= 0) setMinLines(minLines); }
+        if (singleLine) applySingleLine(true, mTransformation == null);
+        /* (A line nobody types into ends in an ellipsis unless something else is said.) */
+        if (singleLine && mKeyListener == null && ellipsize == -1) ellipsize = 3;
         if (ems >= 0) setEms(ems); else { if (maxEms >= 0) setMaxEms(maxEms); if (minEms >= 0) setMinEms(minEms); }
         if (ellipsize >= 1 && ellipsize <= 4) mEllipsize = new TextUtils.TruncateAt[] { null, TextUtils.TruncateAt.START, TextUtils.TruncateAt.MIDDLE, TextUtils.TruncateAt.END, TextUtils.TruncateAt.MARQUEE }[ellipsize];
+        if (ellipsize == 4) setHorizontalFadingEdgeEnabled(true);
         if (maxLength >= 0) mFilters = new InputFilter[] { new InputFilter.LengthFilter(maxLength) };
         if (mShadowRadius > 0) mTextPaint.setShadowLayer(mShadowRadius, mShadowDx, mShadowDy, mShadowColor);
         if (mTextColor == null) mTextColor = ColorStateList.valueOf(0xFF000000);
         setText(text, bt);
         if (hint != null) setHint(hint);
+        if (firstToTop >= 0) setFirstBaselineToTopHeight(firstToTop);
+        if (lastToBottom >= 0) setLastBaselineToBottomHeight(lastToBottom);
+        if (lineHeight >= 0) setLineHeight(lineHeight);
         updateTextColors();
-        if (bt == BufferType.EDITABLE || mTextIsSelectable) { setFocusable(true); setFocusableInTouchMode(true); setClickable(true); setLongClickable(true); }
+        if (mTextIsSelectable && bt != BufferType.EDITABLE) { setFocusableInTouchMode(true); setFocusable(FOCUSABLE_AUTO); }
+        /* As Android's: a text that can be typed into, or that something moves in, can be clicked; but what the layout or the style says of that stands,
+           and what it says of the focus whatever it says of the focus in the touch mode -- an EditText with focusable="false" (a field that opens a
+           list or a calendar) takes none, and brings no keyboard. It did here. */
+        boolean moves = mMovement != null || mKeyListener != null, click = moves || isClickable(), longClick = moves || isLongClickable();
+        int focusable = getFocusable();
+        TypedArray own = c.obtainStyledAttributes(attrs, sAsked, defStyleAttr, defStyleRes);
+        for (int i = 0, n = own.getIndexCount(); i < n; i++) {
+            int at = own.getIndex(i);
+            if (at == 0) setEnabled(own.getBoolean(at, isEnabled()));      /* (a text's alone: no other view reads it) */
+            else if (at == 2) click = own.getBoolean(at, click);
+            else if (at == 3) longClick = own.getBoolean(at, longClick);
+            else {
+                android.util.TypedValue v = own.peekValue(at);
+                if (v != null) focusable = v.type != android.util.TypedValue.TYPE_INT_BOOLEAN ? v.data : v.data != 0 ? FOCUSABLE : NOT_FOCUSABLE;
+            }
+        }
+        own.recycle();
+        if (focusable != getFocusable()) setFocusable(focusable);
+        setClickable(click);
+        setLongClickable(longClick);
     }
     private void setTypefaceFromAttrs(String family, int typefaceIndex, int style, int weight) {
         Typeface tf = null;
@@ -300,26 +381,30 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setTextAppearance(int resId) { setTextAppearance(getContext(), resId); }
     @Deprecated public void setTextAppearance(Context c, int resId) { applyTextAppearance(c, resId); }
     private void applyTextAppearance(Context c, int resId) {
-        TypedArray a = c.obtainStyledAttributes(resId, megler.S.TextAppearance);
-        ColorStateList col = a.getColorStateList(megler.S.TextAppearance_textColor);
+        TypedArray a = c.obtainStyledAttributes(resId, com.android.internal.R.styleable.TextAppearance);
+        ColorStateList col = a.getColorStateList(com.android.internal.R.styleable.TextAppearance_textColor);
         if (col != null) mTextColor = col;
-        ColorStateList hint = a.getColorStateList(megler.S.TextAppearance_textColorHint);
+        ColorStateList hint = a.getColorStateList(com.android.internal.R.styleable.TextAppearance_textColorHint);
         if (hint != null) mHintTextColor = hint;
-        ColorStateList link = a.getColorStateList(megler.S.TextAppearance_textColorLink);
+        ColorStateList link = a.getColorStateList(com.android.internal.R.styleable.TextAppearance_textColorLink);
         if (link != null) mLinkTextColor = link;
-        int size = a.getDimensionPixelSize(megler.S.TextAppearance_textSize, 0);
-        if (size != 0) setRawTextSize(size);
-        String family = a.getString(megler.S.TextAppearance_fontFamily);
+        int size = a.getDimensionPixelSize(com.android.internal.R.styleable.TextAppearance_textSize, -1);
+        if (size != -1) setRawTextSize(size);       /* (0 is a size: a text not seen) */
+        String features = a.getString(com.android.internal.R.styleable.TextAppearance_fontFeatureSettings);
+        if (features != null) setFontFeatureSettings(features);
+        if (a.hasValue(com.android.internal.R.styleable.TextAppearance_elegantTextHeight)) setElegantTextHeight(a.getBoolean(com.android.internal.R.styleable.TextAppearance_elegantTextHeight, false));
+        if (a.hasValue(com.android.internal.R.styleable.TextAppearance_fallbackLineSpacing)) setFallbackLineSpacing(a.getBoolean(com.android.internal.R.styleable.TextAppearance_fallbackLineSpacing, false));
+        String family = a.getString(com.android.internal.R.styleable.TextAppearance_fontFamily);
         Typeface font = null;
-        try { if (a.peekValue(megler.S.TextAppearance_fontFamily) != null && a.peekValue(megler.S.TextAppearance_fontFamily).resourceId != 0) font = a.getFont(megler.S.TextAppearance_fontFamily); } catch (Exception e) {}
-        int tfi = a.getInt(megler.S.TextAppearance_typeface, -1), st = a.getInt(megler.S.TextAppearance_textStyle, -1), w = a.getInt(megler.S.TextAppearance_textFontWeight, -1);
+        try { if (a.peekValue(com.android.internal.R.styleable.TextAppearance_fontFamily) != null && a.peekValue(com.android.internal.R.styleable.TextAppearance_fontFamily).resourceId != 0) font = a.getFont(com.android.internal.R.styleable.TextAppearance_fontFamily); } catch (Exception e) {}
+        int tfi = a.getInt(com.android.internal.R.styleable.TextAppearance_typeface, -1), st = a.getInt(com.android.internal.R.styleable.TextAppearance_textStyle, -1), w = a.getInt(com.android.internal.R.styleable.TextAppearance_textFontWeight, -1);
         if (font != null) mTextPaint.setTypeface(font);
         else if (family != null || tfi >= 0 || st >= 0 || w >= 0) setTypefaceFromAttrs(font == null ? family : null, tfi, st >= 0 ? st : 0, w);
         // As Android's applyTextAppearance: an appearance turns all caps on, and its textAllCaps="false" changes nothing.
-        if (a.getBoolean(megler.S.TextAppearance_textAllCaps, false)) setAllCaps(true);
-        if (a.hasValue(megler.S.TextAppearance_letterSpacing)) setLetterSpacing(a.getFloat(megler.S.TextAppearance_letterSpacing, 0));
-        if (a.hasValue(megler.S.TextAppearance_shadowColor)) { mShadowColor = a.getInt(megler.S.TextAppearance_shadowColor, 0); mShadowRadius = a.getFloat(megler.S.TextAppearance_shadowRadius, 0); mShadowDx = a.getFloat(megler.S.TextAppearance_shadowDx, 0); mShadowDy = a.getFloat(megler.S.TextAppearance_shadowDy, 0); if (mShadowRadius > 0) mTextPaint.setShadowLayer(mShadowRadius, mShadowDx, mShadowDy, mShadowColor); }
-        int hl = a.getColor(megler.S.TextAppearance_textColorHighlight, 0);
+        if (a.getBoolean(com.android.internal.R.styleable.TextAppearance_textAllCaps, false)) setAllCaps(true);
+        if (a.hasValue(com.android.internal.R.styleable.TextAppearance_letterSpacing)) setLetterSpacing(a.getFloat(com.android.internal.R.styleable.TextAppearance_letterSpacing, 0));
+        if (a.hasValue(com.android.internal.R.styleable.TextAppearance_shadowColor)) { mShadowColor = a.getInt(com.android.internal.R.styleable.TextAppearance_shadowColor, 0); mShadowRadius = a.getFloat(com.android.internal.R.styleable.TextAppearance_shadowRadius, 0); mShadowDx = a.getFloat(com.android.internal.R.styleable.TextAppearance_shadowDx, 0); mShadowDy = a.getFloat(com.android.internal.R.styleable.TextAppearance_shadowDy, 0); if (mShadowRadius > 0) mTextPaint.setShadowLayer(mShadowRadius, mShadowDx, mShadowDy, mShadowColor); }
+        int hl = a.getColor(com.android.internal.R.styleable.TextAppearance_textColorHighlight, 0);
         if (hl != 0) mHighlightColor = hl;
         a.recycle();
         updateTextColors();
@@ -350,8 +435,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean setFontVariationSettings(String s) { return mTextPaint.setFontVariationSettings(s); }
     public void setElegantTextHeight(boolean b) { mTextPaint.setElegantTextHeight(b); }
     public boolean isElegantTextHeight() { return mTextPaint.isElegantTextHeight(); }
-    public void setFallbackLineSpacing(boolean b) {}
-    public boolean isFallbackLineSpacing() { return false; }
+    /* (Kept: a line is as high as the text's own font here, whatever font a letter comes from.) */
+    private boolean mFallbackSpacing = megler.Manifest.targetSdk >= 28;
+    public void setFallbackLineSpacing(boolean b) { mFallbackSpacing = b; }
+    public boolean isFallbackLineSpacing() { return mFallbackSpacing; }
     public void setTextColor(int c) { mTextColor = ColorStateList.valueOf(c); updateTextColors(); }
     public void setTextColor(ColorStateList c) { if (c == null) throw new NullPointerException(); mTextColor = c; updateTextColors(); }
     public final ColorStateList getTextColors() { return mTextColor; }
@@ -397,17 +484,12 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
      * (17.6.63) sets its text appearance after every character typed, so the next character went in before the others.
      */
     public void setAllCaps(boolean caps) {
-        mAllCaps = caps;
         TransformationMethod m = mTransformation;
-        if (caps && m == null) m = new AllCapsTransformation();
-        else if (!caps && m instanceof AllCapsTransformation) m = null;
+        if (caps && !(m instanceof AllCapsTransformationMethod)) m = new AllCapsTransformationMethod(getContext());
+        else if (!caps && m instanceof AllCapsTransformationMethod) m = null;
         setTransformationMethod(m);
     }
-    public boolean isAllCaps() { return mAllCaps; }
-    private static final class AllCapsTransformation implements TransformationMethod {
-        public CharSequence getTransformation(CharSequence s, View v) { if (s == null) return null; String up = s.toString().toUpperCase(Locale.getDefault()); if (s instanceof Spanned && up.length() == s.length()) { SpannableString ss = new SpannableString(up); TextUtils.copySpansFrom((Spanned) s, 0, s.length(), null, ss, 0); return ss; } return up; }
-        public void onFocusChanged(View v, CharSequence s, boolean f, int d, Rect p) {}
-    }
+    public boolean isAllCaps() { return mTransformation instanceof AllCapsTransformationMethod; }
     @Override protected void drawableStateChanged() { super.drawableStateChanged(); updateTextColors(); for (Drawable d : mDrawables) if (d != null && d.isStateful()) d.setState(getDrawableState()); }
     private void updateTextColors() {
         boolean inval = false;
@@ -440,19 +522,31 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
     public void setText(CharSequence text, BufferType type) {
         if (text == null) text = "";
+        /* (A text can say itself that it is to run through its view.) */
+        if (text instanceof Spanned && ((Spanned) text).getSpanStart(TextUtils.TruncateAt.MARQUEE) >= 0) {
+            setHorizontalFadingEdgeEnabled(true);
+            setEllipsize(TextUtils.TruncateAt.MARQUEE);
+        }
+        /* (Whatever the text is of: an Editable is filtered as it is edited too, but maxLength is a plain text's as well.) */
+        for (InputFilter f : mFilters) {
+            CharSequence r = f.filter(text, 0, text.length(), NOTHING, 0, 0);
+            if (r != null) text = r;
+        }
         if (!(text instanceof Spanned) && mAutoLinkMask != 0 && type == BufferType.NORMAL) type = BufferType.SPANNABLE;
         int oldLen = mText.length();
         sendBeforeTextChanged(mText, 0, oldLen, text.length());
-        if (type == BufferType.EDITABLE || mKeyListener != null) {
-            Editable t = Editable.Factory.getInstance().newEditable(text);
-            if (mFilters.length > 0) { InputFilter[] f = mFilters; t.setFilters(new InputFilter[0]); CharSequence filtered = text; for (InputFilter fi : f) { CharSequence r = fi.filter(filtered, 0, filtered.length(), new SpannedString(""), 0, 0); if (r != null) filtered = r; } if (filtered != text) t = Editable.Factory.getInstance().newEditable(filtered); t.setFilters(f); }
+        /* (One that is listened to can be edited: whoever hears afterTextChanged is given the text itself, and may change it.) */
+        if (type == BufferType.EDITABLE || mKeyListener != null || mListeners != null && !mListeners.isEmpty()) {
+            Editable t = mEditableFactory.newEditable(text);
+            filter(t);
             text = t;
-            type = BufferType.EDITABLE;
+            if (type == BufferType.EDITABLE || mKeyListener != null) type = BufferType.EDITABLE;
         } else if (type == BufferType.SPANNABLE || mMovement != null) {
-            text = Spannable.Factory.getInstance().newSpannable(text);
+            text = mSpannableFactory.newSpannable(text);
             type = BufferType.SPANNABLE;
-        } else if (!(text instanceof Spanned)) {
-            text = text.toString();
+        } else if (!(text instanceof android.text.PrecomputedText)) {
+            /* (A copy, as Android's: what the app does to its own afterwards is not seen here, and nothing of this view's is put on it.) */
+            text = TextUtils.stringOrSpannedString(text);
         }
         if (mAutoLinkMask != 0 && text instanceof Spannable && android.text.util.Linkify.addLinks((Spannable) text, mAutoLinkMask)) { if (mLinksClickable && mMovement == null) mMovement = LinkMovementMethod.getInstance(); }
         mBufferType = type;
@@ -464,10 +558,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             for (ChangeWatcher w : sp.getSpans(0, sp.length(), ChangeWatcher.class)) sp.removeSpan(w);
             if (mChangeWatcher == null) mChangeWatcher = new ChangeWatcher();
             sp.setSpan(mChangeWatcher, 0, text.length(), Spanned.SPAN_INCLUSIVE_INCLUSIVE | (100 << Spanned.SPAN_PRIORITY_SHIFT));
-            if (mMovement != null) { mMovement.initialize(this, sp); if (mText instanceof Editable && Selection.getSelectionStart(sp) < 0) Selection.setSelection(sp, text.length()); }
+            if (mMovement != null) { mMovement.initialize(this, sp); if (type == BufferType.EDITABLE && Selection.getSelectionStart(sp) < 0) Selection.setSelection(sp, text.length()); }
+            mSelectionMoved = false;   // (the movement method's own beginning is no selection the app made)
         }
-        mTransformed = mTransformation == null ? text : mTransformation.getTransformation(text, this);
-        if (mTransformed == null) mTransformed = text;
+        mTransformed = transformed(text);
         relayoutText();
         sendOnTextChanged(text, 0, oldLen, text.length());
         onTextChanged(text, 0, oldLen, text.length());
@@ -483,10 +577,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         public void beforeTextChanged(CharSequence s, int st, int c, int a) { sendBeforeTextChanged(s, st, c, a); }
         public void onTextChanged(CharSequence s, int st, int b, int c) {
             if (s == mText) {
-                mTransformed = mTransformation == null ? mText : mTransformation.getTransformation(mText, TextView.this);
+                mTransformed = transformed(mText);
                 relayoutText();
                 mBlinkStart = android.os.SystemClock.uptimeMillis();
+                int cursor = getSelectionStart();
+                if (cursor >= 0 || (mGravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM) registerForPreDraw();
+                if (cursor >= 0) bringPointIntoView(cursor);
             }
+            resetErrorChangedFlag();        /* (An error goes with the next change of the text, unless that change brings it: not with a key that changes nothing.) */
             sendOnTextChanged(s, st, b, c);
             TextView.this.onTextChanged(s, st, b, c);
         }
@@ -496,7 +594,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         // says (the Google app's Gemini field) heard nothing of it.
         public void onSpanAdded(Spannable t, Object w, int s, int e) {
             if (w == Selection.SELECTION_END || w == Selection.SELECTION_START) {
+                if (!isFocused()) mSelectionMoved = true;
                 mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();
+                if (t == mText && w == Selection.SELECTION_END) registerForPreDraw();
                 if (t == mText && (t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0) {
                     onSelectionChanged(w == Selection.SELECTION_START ? s : Selection.getSelectionStart(t), w == Selection.SELECTION_END ? s : Selection.getSelectionEnd(t));
                     selectionMoved();
@@ -507,7 +607,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         public void onSpanRemoved(Spannable t, Object w, int s, int e) { if (w instanceof android.text.style.UpdateAppearance) relayout(); }
         public void onSpanChanged(Spannable t, Object w, int os, int oe, int ns, int ne) {
             if (w == Selection.SELECTION_END || w == Selection.SELECTION_START) {
+                if (!isFocused()) mSelectionMoved = true;
                 mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();
+                if (t == mText && w == Selection.SELECTION_END) registerForPreDraw();
                 // As Android's spanChange: told once the change is whole, not of an intermediate one (Selection.setSelection's
                 // start), with the end that moved where it now is.
                 if ((t.getSpanFlags(w) & Spanned.SPAN_INTERMEDIATE) == 0) {
@@ -532,22 +634,113 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void append(CharSequence text, int start, int end) {
         if (!(mText instanceof Editable)) setText(mText, BufferType.EDITABLE);
         ((Editable) mText).append(text, start, end);
+        if (mAutoLinkMask != 0 && android.text.util.Linkify.addLinks((Spannable) mText, mAutoLinkMask) && mLinksClickable && !mTextIsSelectable && !isTextEditable()) setMovementMethod(LinkMovementMethod.getInstance());
     }
     public CharSequence getHint() { return mHint; }
     public final void setHint(CharSequence hint) { mHint = hint; mHintLayout = null; if (mText.length() == 0) relayout(); invalidate(); }
     public final void setHint(int resid) { setHint(getContext().getResources().getText(resid)); }
-    public void setError(CharSequence e) { mError = e; invalidate(); }
-    public void setError(CharSequence e, Drawable icon) { setError(e); }
+    /*
+     * An error, as Android's Editor shows it: its icon at the end of the text, and its words in a popup below that while the field has the focus. It
+     * goes as something else is typed, unless the app says it again then. (The words were not shown at all.)
+     */
+    public void setError(CharSequence e) {
+        Drawable icon = e != null ? getContext().getDrawable(megler.IR.drawable.indicator_input_error) : null;
+        if (icon != null) icon.setBounds(0, 0, icon.getIntrinsicWidth(), icon.getIntrinsicHeight());
+        setError(e, icon);
+    }
+    public void setError(CharSequence e, Drawable icon) {
+        mError = TextUtils.stringOrSpannedString(e);
+        mErrorChanged = true;
+        setErrorIcon(mError != null ? icon : null);
+        if (mError == null) { hideError(); mErrorPopup = null; }
+        else if (isFocused()) showError();
+    }
     public CharSequence getError() { return mError; }
+    private void setErrorIcon(Drawable icon) {
+        if (mErrorIcon == icon) return;
+        if (mErrorIcon != null) {
+            mErrorIcon.setCallback(null);
+            mDrawables[2] = mBehindError;
+            mBehindError = null;
+        }
+        mErrorIcon = icon;
+        if (icon != null) {
+            mBehindError = mDrawables[2];
+            mDrawables[2] = icon;
+            if (icon.isStateful()) icon.setState(getDrawableState());
+            icon.setCallback(this);
+        }
+        relayout();
+    }
+    /* The theme's bubbles, which point up at the icon, or down at it (attributes private to Android 9's resources, which Megler ships). */
+    private static final int ERROR_MESSAGE_BACKGROUND = 0x01110030;
+    private void showError() {
+        if (getWindowToken() == null) { mErrorOnceAttached = true; return; }
+        float dp = getResources().getDisplayMetrics().density;
+        if (mErrorPopup == null) {
+            TextView words = (TextView) LayoutInflater.from(getContext()).inflate(megler.IR.layout.textview_hint, null);
+            TypedValue v = new TypedValue();
+            if (getContext().getTheme().resolveAttribute(ERROR_MESSAGE_BACKGROUND, v, true) && v.resourceId != 0) words.setBackgroundResource(v.resourceId);
+            mErrorPopup = new PopupWindow(words, (int) (200 * dp + 0.5f), (int) (50 * dp + 0.5f));
+            mErrorPopup.setFocusable(false);
+            mErrorPopup.setInputMethodMode(PopupWindow.INPUT_METHOD_NEEDED);
+        }
+        sizeError();
+        ((TextView) mErrorPopup.getContentView()).setText(mError);
+        if (mErrorPopup.isShowing()) mErrorPopup.update(this, errorX(), errorY(), mErrorPopup.getWidth(), mErrorPopup.getHeight());
+        else mErrorPopup.showAsDropDown(this, errorX(), errorY(), Gravity.TOP | Gravity.LEFT);
+    }
+    private void sizeError() {
+        TextView words = (TextView) mErrorPopup.getContentView();
+        Layout l = StaticLayout.Builder.obtain(mError, 0, mError.length(), words.getPaint(), getResources().getDimensionPixelSize(megler.IR.dimen.textview_error_popup_default_width)).build();
+        float w = 0;
+        for (int i = 0; i < l.getLineCount(); i++) w = Math.max(w, l.getLineWidth(i));
+        mErrorPopup.setWidth((int) Math.ceil(w) + words.getPaddingLeft() + words.getPaddingRight());
+        mErrorPopup.setHeight(l.getHeight() + words.getPaddingTop() + words.getPaddingBottom());
+    }
+    /* Its point, 25 dp from its right edge, under the icon's middle; and its top 2 dp above the icon's bottom. */
+    private int errorX() {
+        return getWidth() - mErrorPopup.getWidth() - getPaddingRight() - (mErrorIcon != null ? dw(2) : 0) / 2 + (int) (25 * getResources().getDisplayMetrics().density + 0.5f);
+    }
+    private int errorY() {
+        int top = getCompoundPaddingTop(), h = mErrorIcon != null ? dh(2) : 0;
+        return top + (getHeight() - top - getCompoundPaddingBottom() - h) / 2 + h - getHeight() - (int) (2 * getResources().getDisplayMetrics().density + 0.5f);
+    }
+    private void hideError() {
+        if (mErrorPopup != null && mErrorPopup.isShowing()) mErrorPopup.dismiss();
+        mErrorOnceAttached = false;
+    }
+    /** Before something is typed, and after it: an error that nobody has said since is over. */
+    public void resetErrorChangedFlag() { mErrorChanged = false; }
+    public void hideErrorIfUnchanged() { if (mError != null && !mErrorChanged) setError(null, null); }
+    @Override protected boolean setFrame(int l, int t, int r, int b) {
+        boolean changed = super.setFrame(l, t, r, b);
+        if (mErrorPopup != null && mErrorPopup.isShowing() && mError != null) showError();
+        return changed;
+    }
     public final void setTransformationMethod(TransformationMethod m) { if (m == mTransformation) return; mTransformation = m; setText(mText, mBufferType); }
     public final TransformationMethod getTransformationMethod() { return mTransformation; }
+    /* One that may make the text longer (capitals: a sharp s) is told whether it can, as Android's: not where the text is edited or selected in. */
+    private CharSequence transformed(CharSequence text) {
+        if (mTransformation == null) return text;
+        if (mTransformation instanceof TransformationMethod2) ((TransformationMethod2) mTransformation).setLengthChangesAllowed(!mTextIsSelectable && !(text instanceof Editable));
+        final CharSequence t = mTransformation.getTransformation(text, this);
+        return t == null ? text : t;
+    }
     public final void setMovementMethod(MovementMethod m) {
         if (mMovement != m) {
             mMovement = m;
+            // As Android's: a text that has spans already keeps its cursor or selection, and a text that nothing moves in and nobody types
+            // into is no button (fixFocusableAndClickableSettings): the taps it would take are its row's.
             if (m != null && !(mText instanceof Spannable)) setText(mText, BufferType.SPANNABLE);
-            if (m != null && mText instanceof Spannable) m.initialize(this, (Spannable) mText);
-            setFocusable(true); setClickable(true); setLongClickable(true);
+            fixFocusableAndClickableSettings();
         }
+    }
+    private void fixFocusableAndClickableSettings() {
+        boolean takes = mMovement != null || mKeyListener != null;
+        setFocusable(takes ? FOCUSABLE : FOCUSABLE_AUTO);
+        setClickable(takes);
+        setLongClickable(takes);
     }
     public final MovementMethod getMovementMethod() { return mMovement; }
     public final void setLinksClickable(boolean w) { mLinksClickable = w; }
@@ -555,20 +748,51 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public final void setAutoLinkMask(int m) { mAutoLinkMask = m; }
     public final int getAutoLinkMask() { return mAutoLinkMask; }
     public android.text.style.URLSpan[] getUrls() { return mText instanceof Spanned ? ((Spanned) mText).getSpans(0, mText.length(), android.text.style.URLSpan.class) : new android.text.style.URLSpan[0]; }
-    public void setKeyListener(KeyListener k) { mKeyListener = k; if (k != null && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE); if (k != null) { mInputType = k.getInputType(); setFocusable(true); setFocusableInTouchMode(true); } else mInputType = EditorInfo.TYPE_NULL; }
+    public void setKeyListener(KeyListener k) {
+        mKeyListener = k;
+        if (k != null && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE);
+        if (mText instanceof Editable) filter((Editable) mText);
+        fixFocusableAndClickableSettings();
+        mInputType = k != null ? k.getInputType() : EditorInfo.TYPE_NULL;
+        if ((mInputType & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_TEXT)
+            mInputType = mSingleLine ? mInputType & ~EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE : mInputType | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE;
+        megler.InputMethods.restart(this);
+    }
     public final KeyListener getKeyListener() { return mKeyListener; }
-    public void setFilters(InputFilter[] f) { mFilters = f == null ? new InputFilter[0] : f; if (mText instanceof Editable) ((Editable) mText).setFilters(mFilters); }
+    public void setFilters(InputFilter[] f) { if (f == null) throw new IllegalArgumentException(); mFilters = f; if (mText instanceof Editable) filter((Editable) mText); }
+    private static final Spanned NOTHING = new SpannedString("");
+    /* What edits of the text go through: the view's filters, and who types into it -- a field of digits takes nothing else, pasted neither. */
+    private void filter(Editable t) {
+        InputFilter[] f = mFilters;
+        if (mKeyListener instanceof InputFilter) {
+            f = java.util.Arrays.copyOf(f, f.length + 1);
+            f[f.length - 1] = (InputFilter) mKeyListener;
+        }
+        t.setFilters(f);
+    }
     public InputFilter[] getFilters() { return mFilters; }
     /* Nothing changes when the view already is, or is not, selectable, as on Android (its Editor's flag is compared first):
        Viber's boxes of an activation code, EditTexts, are each told setTextIsSelectable(false), which left them neither
        focusable nor clickable -- a tap of one took no focus and brought no keyboard. */
-    public void setTextIsSelectable(boolean s) { if (s == mTextIsSelectable) return; mTextIsSelectable = s; setFocusableInTouchMode(s); setFocusable(s); setClickable(s); setLongClickable(s); if (s) { setMovementMethod(ArrowKeyMovementMethod.getInstance()); setText(mText, BufferType.SPANNABLE); } }
+    public void setTextIsSelectable(boolean s) {
+        if (s == mTextIsSelectable) return;
+        mTextIsSelectable = s;
+        setFocusableInTouchMode(s);
+        setFocusable(FOCUSABLE_AUTO);
+        setClickable(s);
+        setLongClickable(s);
+        setMovementMethod(s ? ArrowKeyMovementMethod.getInstance() : null);
+        setText(mText, s ? BufferType.SPANNABLE : BufferType.NORMAL);
+    }
     public boolean isTextSelectable() { return mTextIsSelectable; }
     public boolean isTextEditable() { return mText instanceof Editable && onCheckIsTextEditor() && isEnabled(); }
     public void setFreezesText(boolean f) { mFreezesText = f; }
     public boolean getFreezesText() { return mFreezesText; }
-    public void setSpannableFactory(Spannable.Factory f) {}
-    public void setEditableFactory(Editable.Factory f) {}
+    /* Who makes the text its own, an app's own kinds of it too; and the text made anew by them. */
+    private Spannable.Factory mSpannableFactory = Spannable.Factory.getInstance();
+    private Editable.Factory mEditableFactory = Editable.Factory.getInstance();
+    public final void setSpannableFactory(Spannable.Factory f) { mSpannableFactory = f; setText(mText); }
+    public final void setEditableFactory(Editable.Factory f) { mEditableFactory = f; setText(mText); }
 
     // ---- selection
     public int getSelectionStart() { return Selection.getSelectionStart(mText); }
@@ -584,8 +808,10 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getOffsetForPosition(float x, float y) {
         Layout l = currentLayout();
         if (l == null) return -1;
-        int line = l.getLineForVertical((int) (y - getTotalPaddingTop() + getScrollY()));
-        return l.getOffsetForHorizontal(line, x - getTotalPaddingLeft() + getScrollX());
+        // (As Android's: within what the view shows of the text; past its edge a finger means the text at the edge.)
+        x = Math.min(getWidth() - getTotalPaddingRight() - 1, Math.max(0, x - getTotalPaddingLeft())) + getScrollX();
+        y = Math.min(getHeight() - getTotalPaddingBottom() - 1, Math.max(0, y - getTotalPaddingTop())) + getScrollY();
+        return l.getOffsetForHorizontal(l.getLineForVertical((int) y), x);
     }
 
     // ---- lines and sizes
@@ -622,18 +848,135 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setLineSpacing(float add, float mult) { mSpacingAdd = add; mSpacingMult = mult; relayout(); }
     public float getLineSpacingExtra() { return mSpacingAdd; }
     public float getLineSpacingMultiplier() { return mSpacingMult; }
-    public void setLineHeight(int px) { mLineHeight = px; relayout(); }
+    /** Lines so high: what that is more than the font's is spacing after each, as Android has it (and stays so with another size of the text). */
+    public void setLineHeight(int px) {
+        if (px < 0) throw new IllegalArgumentException();
+        final int font = mTextPaint.getFontMetricsInt(null);
+        if (px != font) setLineSpacing(px - font, 1);
+    }
     public void setLineHeight(int unit, float h) { setLineHeight((int) TypedValue.applyDimension(unit, h, getResources().getDisplayMetrics())); }
     public int getLineHeight() { return Math.round(mTextPaint.getFontMetricsInt(null) * mSpacingMult + mSpacingAdd); }
-    public void setFirstBaselineToTopHeight(int h) {}
-    public void setLastBaselineToBottomHeight(int h) {}
-    public int getFirstBaselineToTopHeight() { return 0; }
-    public int getLastBaselineToBottomHeight() { return 0; }
+    /* So far from the first line's baseline to the view's top, and from the last one's to its bottom: by the paddings, where there is more to it than the letters themselves need. */
+    public void setFirstBaselineToTopHeight(int h) {
+        if (h < 0) throw new IllegalArgumentException();
+        final Paint.FontMetricsInt fm = mTextPaint.getFontMetricsInt();
+        final int up = mIncludePad ? fm.top : fm.ascent;
+        if (h > Math.abs(up)) setPadding(getPaddingLeft(), h + up, getPaddingRight(), getPaddingBottom());
+    }
+    public void setLastBaselineToBottomHeight(int h) {
+        if (h < 0) throw new IllegalArgumentException();
+        final Paint.FontMetricsInt fm = mTextPaint.getFontMetricsInt();
+        final int down = mIncludePad ? fm.bottom : fm.descent;
+        if (h > Math.abs(down)) setPadding(getPaddingLeft(), getPaddingTop(), getPaddingRight(), h - down);
+    }
+    public int getFirstBaselineToTopHeight() { return getPaddingTop() - mTextPaint.getFontMetricsInt().top; }
+    public int getLastBaselineToBottomHeight() { return getPaddingBottom() + mTextPaint.getFontMetricsInt().bottom; }
     public void setIncludeFontPadding(boolean p) { mIncludePad = p; relayout(); }
     public boolean getIncludeFontPadding() { return mIncludePad; }
     public void setEllipsize(TextUtils.TruncateAt w) { mEllipsize = w; relayout(); }
     public TextUtils.TruncateAt getEllipsize() { return mEllipsize; }
-    public void setMarqueeRepeatLimit(int n) {}
+    // ---- a line too long for its view running through it (ellipsize="marquee")
+    /**
+     * The text runs to the left for as long as the view has the focus or is selected, at 30 dp a second, a second copy of it coming in a third
+     * of the view's width after its end; where that has come to the beginning it stands for a while, and then once more, as often as the
+     * view says -- all as Android's TextView.Marquee. (The text had an ellipsis at its end instead, whatever the view was: the name of a
+     * long song could not be read in a player.)
+     */
+    private final class Marquee implements android.view.Choreographer.FrameCallback {
+        private static final int PAUSE = 1200;
+        private int mLeft;                              /* times to run yet, negative for no end */
+        private boolean mStarting, mRunning, mPausing;
+        private long mLast;
+        /* (By Android's name: apps set their own speed there.) */
+        private float mPixelsPerMs = 30 * getResources().getDisplayMetrics().density / 1000;
+        private float mAt, mEnd, mGhostFrom, mGhostAt, mFadeUntil, mFadeEnd;
+        private void ask(long delay) {
+            final android.view.Choreographer c = android.view.Choreographer.getInstance();
+            c.removeFrameCallback(this);
+            c.postFrameCallbackDelayed(this, delay);
+        }
+        void start(int times) {
+            if (times == 0) { stop(); return; }
+            mLeft = times;
+            final int width = marqueeRoom();
+            final float line = mLayout.getLineWidth(0), gap = width / 3f;
+            mAt = 0;
+            mGhostFrom = line - width + gap;
+            mEnd = mGhostFrom + width;
+            mGhostAt = line + gap;
+            mFadeUntil = line + width / 6f;
+            mFadeEnd = mGhostFrom + 2 * line;
+            mStarting = true;
+            mRunning = mPausing = false;
+            invalidate();
+            ask(0);
+        }
+        void stop() {
+            mStarting = mRunning = mPausing = false;
+            android.view.Choreographer.getInstance().removeFrameCallback(this);
+            if (mAt != 0) { mAt = 0; invalidate(); }
+        }
+        @Override public void doFrame(long nanos) {
+            final long now = nanos / 1000000;
+            if (mPausing) { mPausing = false; start(mLeft > 0 ? mLeft - 1 : mLeft); return; }
+            if (mStarting) { mStarting = false; mRunning = true; mLast = now; }
+            /* (Not on: whoever makes the view seen again, or gives it the focus, starts it anew.) */
+            if (!mRunning || !isAggregatedVisible() || !isFocused() && !isSelected()) return;
+            mAt += (now - mLast) * mPixelsPerMs;
+            mLast = now;
+            if (mAt > mEnd) { mAt = mEnd; mPausing = true; ask(PAUSE); } else ask(0);
+            invalidate();
+        }
+    }
+    private Marquee mMarquee;
+    private int mMarqueeRepeatLimit = 3;
+    private boolean mRestartMarquee;                    /* its layout is new: it starts again as the view is drawn next */
+    public void setMarqueeRepeatLimit(int n) { mMarqueeRepeatLimit = n; }
+    public int getMarqueeRepeatLimit() { return mMarqueeRepeatLimit; }
+    private int marqueeRoom() { return getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight(); }
+    private boolean marqueeGoes() { return mMarquee != null && (mMarquee.mStarting || mMarquee.mRunning); }
+    /* (Private, as Android's: apps' own text views have methods of these names.) */
+    private void startMarquee() {
+        if (mKeyListener != null || mLayout == null || marqueeGoes() || !isAggregatedVisible() || !isFocused() && !isSelected()) return;
+        final int room = marqueeRoom();
+        if (mLayout.getLineCount() != 1 || room <= 0 || mLayout.getLineWidth(0) <= room) return;
+        if (mMarquee == null) mMarquee = new Marquee();
+        mMarquee.start(mMarqueeRepeatLimit);
+    }
+    private void stopMarquee() { if (marqueeGoes()) mMarquee.stop(); }
+    private void startStopMarquee(boolean start) {
+        if (mEllipsize != TextUtils.TruncateAt.MARQUEE) return;
+        if (start) startMarquee(); else stopMarquee();
+    }
+    @Override public void onWindowFocusChanged(boolean focused) { super.onWindowFocusChanged(focused); startStopMarquee(focused); }
+    @Override public void onVisibilityAggregated(boolean visible) { super.onVisibilityAggregated(visible); startStopMarquee(visible); }
+    @Override public void setSelected(boolean selected) {
+        final boolean was = isSelected();
+        super.setSelected(selected);
+        if (selected != was) startStopMarquee(selected);
+    }
+    /* How strongly the line fades out at the view's sides, where it does (an XML's marquee): as far as it goes on there. */
+    private float fading(float beyond) { final int length = getHorizontalFadingEdgeLength(); return length == 0 ? 0 : Math.min(1, Math.abs(beyond) / length); }
+    @Override protected float getLeftFadingEdgeStrength() {
+        if (mEllipsize == TextUtils.TruncateAt.MARQUEE && marqueeGoes()) return mMarquee.mAt <= mMarquee.mFadeUntil ? fading(mMarquee.mAt) : 0;
+        if (getLineCount() != 1) return super.getLeftFadingEdgeStrength();
+        final float beyond = getScrollX() - getLayout().getLineLeft(0);
+        return beyond < 0 ? 0 : fading(beyond);
+    }
+    @Override protected float getRightFadingEdgeStrength() {
+        if (mEllipsize == TextUtils.TruncateAt.MARQUEE && marqueeGoes()) return fading(mMarquee.mFadeEnd - mMarquee.mAt);
+        if (getLineCount() != 1) return super.getRightFadingEdgeStrength();
+        final float beyond = getLayout().getLineRight(0) - getScrollX() - marqueeRoom();
+        return beyond < 0 ? 0 : fading(beyond);
+    }
+    /* What fades is the text, not the drawables beside it nor what is over and under it; and its shadow, which goes beyond the paddings. */
+    @Override protected int getFadeTop(boolean beyond) { return mLayout == null ? 0 : getExtendedPaddingTop() + verticalOffset() + (beyond ? getTopPaddingOffset() : 0); }
+    @Override protected int getFadeHeight(boolean beyond) { return mLayout == null ? 0 : mLayout.getHeight(); }
+    @Override protected boolean isPaddingOffsetRequired() { return mShadowRadius != 0 || mDrawables[0] != null || mDrawables[1] != null || mDrawables[2] != null || mDrawables[3] != null; }
+    @Override protected int getLeftPaddingOffset() { return getCompoundPaddingLeft() - getPaddingLeft() + (int) Math.min(0, mShadowDx - mShadowRadius); }
+    @Override protected int getTopPaddingOffset() { return (int) Math.min(0, mShadowDy - mShadowRadius); }
+    @Override protected int getBottomPaddingOffset() { return (int) Math.max(0, mShadowDy + mShadowRadius); }
+    @Override protected int getRightPaddingOffset() { return getPaddingRight() - getCompoundPaddingRight() + (int) Math.max(0, mShadowDx + mShadowRadius); }
     public void setBreakStrategy(int s) { mBreakStrategy = s; }
     public int getBreakStrategy() { return mBreakStrategy; }
     public void setHyphenationFrequency(int f) { mHyphenation = f; }
@@ -648,17 +991,27 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setTextLocales(android.os.LocaleList l) { mTextPaint.setTextLocales(l); }
     public android.os.LocaleList getTextLocales() { return mTextPaint.getTextLocales(); }
     public void setAutoSizeTextTypeWithDefaults(int t) {
+        if (!supportsAutoSizeText()) return;
+        if (t != AUTO_SIZE_TEXT_TYPE_NONE && t != AUTO_SIZE_TEXT_TYPE_UNIFORM) throw new IllegalArgumentException("Unknown auto-size text type: " + t);
         mAutoSizeType = t;
         if (t == AUTO_SIZE_TEXT_TYPE_UNIFORM) setAutoSizeRangePx(-1, -1, -1); else { mAutoSizes = null; mAutoMin = mAutoMax = mAutoStep = -1; }
         relayout();
     }
     public void setAutoSizeTextTypeUniformWithConfiguration(int min, int max, int step, int unit) {
+        if (!supportsAutoSizeText()) return;
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         float mn = TypedValue.applyDimension(unit, min, dm), mx = TypedValue.applyDimension(unit, max, dm), st = TypedValue.applyDimension(unit, step, dm);
         if (mn <= 0 || mx <= mn || st <= 0) throw new IllegalArgumentException("invalid autosize configuration: " + min + ".." + max + " step " + step);
         mAutoSizeType = AUTO_SIZE_TEXT_TYPE_UNIFORM; setAutoSizeRangePx(mn, mx, st); relayout();
     }
     public void setAutoSizeTextTypeUniformWithPresetSizes(int[] sizes, int unit) {
+        if (!supportsAutoSizeText()) return;
+        if (sizes.length == 0) {        /* (none: from the range it has) */
+            mAutoSizeType = AUTO_SIZE_TEXT_TYPE_UNIFORM;
+            setAutoSizeRangePx(mAutoMin, mAutoMax, mAutoStep);
+            relayout();
+            return;
+        }
         android.util.DisplayMetrics dm = getResources().getDisplayMetrics();
         int[] px = new int[sizes.length];
         for (int i = 0; i < sizes.length; i++) px[i] = Math.round(TypedValue.applyDimension(unit, sizes[i], dm));
@@ -686,15 +1039,16 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     private void autoSizeText(int availW, int availH) {
         if (mAutoSizeType != AUTO_SIZE_TEXT_TYPE_UNIFORM || mAutoSizes == null || mAutoSizes.length == 0 || availW <= 0 || availH <= 0 || mTransformed == null) return;
         float orig = mTextPaint.getTextSize();
+        final int room = mHorizontallyScrolling ? 1024 * 1024 : availW;     /* (one that scrolls sideways has room for any line) */
         int lo = 0, hi = mAutoSizes.length - 1, best = 0;
         while (lo <= hi) {
             int mid = (lo + hi) >>> 1;
             mTextPaint.setTextSize(mAutoSizes[mid]);
-            if (fits(availW, availH)) { best = mid; lo = mid + 1; } else hi = mid - 1;
+            if (fits(room, availH)) { best = mid; lo = mid + 1; } else hi = mid - 1;
         }
         float size = mAutoSizes[best];
         mTextPaint.setTextSize(size);
-        if (size != orig || mLayout == null || mLayout.getWidth() != availW) { makeTextLayout(availW); mHintLayout = null; }
+        if (size != orig || mLayout == null || mLayout.getWidth() != availW) { makeTextLayout(availW); if (size != orig) mHintLayout = null; }
     }
     private boolean fits(int availW, int availH) {
         CharSequence t = mTransformed;
@@ -723,6 +1077,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         for (Drawable o : mDrawables) if (o != null) o.setCallback(null);
         for (Drawable x : d) if (x != null) { x.setCallback(this); if (x.isStateful()) x.setState(getDrawableState()); }
         mDrawables = d;
+        if (mErrorIcon != null) { mBehindError = r; d[2] = mErrorIcon; mErrorIcon.setCallback(this); }
         applyDrawableTint();
         relayout();
     }
@@ -764,8 +1119,15 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int getCompoundPaddingBottom() { return getPaddingBottom() + (mDrawables[3] != null ? dh(3) + mDrawablePadding : 0); }
     public int getCompoundPaddingStart() { return getCompoundPaddingLeft(); }
     public int getCompoundPaddingEnd() { return getCompoundPaddingRight(); }
-    public int getExtendedPaddingTop() { return getCompoundPaddingTop(); }
-    public int getExtendedPaddingBottom() { return getCompoundPaddingBottom(); }
+    /* (With what a view that shows no more than so many lines of its text keeps clear of the others, which are laid out below: Android's.) */
+    public int getExtendedPaddingTop() { return getCompoundPaddingTop() + beyondLines(true); }
+    public int getExtendedPaddingBottom() { return getCompoundPaddingBottom() + beyondLines(false); }
+    private int beyondLines(boolean top) {
+        if (mMaxMode != LINES || mLayout == null || mLayout.getLineCount() <= mMaxLines) return 0;
+        int room = getHeight() - getCompoundPaddingTop() - getCompoundPaddingBottom() - mLayout.getLineTop(mMaxLines), g = mGravity & Gravity.VERTICAL_GRAVITY_MASK;
+        if (room <= 0 || g == (top ? Gravity.TOP : Gravity.BOTTOM)) return 0;
+        return g == (top ? Gravity.BOTTOM : Gravity.TOP) ? room : room / 2;
+    }
     public int getTotalPaddingLeft() { return getCompoundPaddingLeft(); }
     public int getTotalPaddingRight() { return getCompoundPaddingRight(); }
     public int getTotalPaddingStart() { return getCompoundPaddingLeft(); }
@@ -776,7 +1138,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     // ---- layout
     private void relayout() { mLayoutDirty = true; mLayoutDirtyOther = true; mHintLayout = null; requestLayout(); invalidate(); }
     /** The text changed (an edit, a text set): its layout is made again when it is asked for (currentLayout()), else at the next measure. */
-    private void relayoutText() { mLayoutDirty = true; mLayoutStale = true; mHintLayout = null; requestLayout(); invalidate(); }
+    private void relayoutText() { mLayoutDirty = true; mLayoutStale = true; requestLayout(); invalidate(); }
     /**
      * The layout of the text as it is now, as Android's is between two measures: made again at the width it was made for
      * where the text changed since (an EditText's DynamicLayout reflows within the edit, before the watchers hear of it;
@@ -793,15 +1155,17 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
     /** The text's layout made for this width: what the next measure would make, and what currentLayout() makes again. */
     private void makeTextLayout(int width) {
+        stopMarquee();
+        mRestartMarquee = true;
         mLayout = makeLayout(mTransformed, width, false);
         mLayoutWidth = width;
         mLayoutDirty = mLayoutStale = mLayoutDirtyOther = false;
     }
     /** How the layout is ellipsized: as Android's makeNewLayout (shouldEllipsize), never while the text is editable (it has a
-        key listener) -- Chrome's address bar asks END of an EditText -- and a marquee as an end ellipsis. */
+        key listener) -- Chrome's address bar asks END of an EditText -- and not where it is to run through the view: whole then. */
     private TextUtils.TruncateAt ellipsized() {
         if (mEllipsize == null || mKeyListener != null) return null;
-        return mEllipsize == TextUtils.TruncateAt.MARQUEE ? TextUtils.TruncateAt.END : mEllipsize;
+        return mEllipsize == TextUtils.TruncateAt.MARQUEE ? null : mEllipsize;
     }
     private int desiredWidth(CharSequence t) { return t == null ? 0 : (int) Math.ceil(Layout.getDesiredWidth(t, mTextPaint)); }
     private Layout makeLayout(CharSequence text, int width, boolean hint) {
@@ -809,14 +1173,12 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         int max = mMaxMode == LINES ? mMaxLines : Integer.MAX_VALUE;
         TextUtils.TruncateAt ell = ellipsized();
         Layout.Alignment align = alignment();
-        float add = mSpacingAdd, mult = mSpacingMult;
-        if (mLineHeight > 0) { int fh = mTextPaint.getFontMetricsInt(null); add = mLineHeight - fh; mult = 1; }
         boolean single = mSingleLine || max == 1;
         // A view that scrolls horizontally is laid out as wide as its text whether it has one line or more, as Android's
         // makeNewLayout does (VERY_WIDE): Chrome 158's address bar is a field of up to 5 lines (setSingleLine(false),
         // setMaxLines) that scrolls horizontally while it shows the page's address, and a long address took two lines here.
         int w = mHorizontallyScrolling && ell == null ? Math.max(width, desiredWidth(text)) : width;
-        StaticLayout.Builder b = StaticLayout.Builder.obtain(text, 0, text.length(), mTextPaint, Math.max(0, w)).setAlignment(align).setLineSpacing(add, mult).setIncludePad(mIncludePad);
+        StaticLayout.Builder b = StaticLayout.Builder.obtain(text, 0, text.length(), mTextPaint, Math.max(0, w)).setAlignment(align).setLineSpacing(mSpacingAdd, mSpacingMult).setIncludePad(mIncludePad);
         if (ell != null && (single || max < Integer.MAX_VALUE)) b.setEllipsize(ell).setEllipsizedWidth(width).setMaxLines(max);
         else if (max < Integer.MAX_VALUE) b.setMaxLines(max);
         return b.build();
@@ -835,7 +1197,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         int width;
         if (wm == MeasureSpec.EXACTLY) width = wsz;
         else {
-            int des = Math.max(desiredWidth(mTransformed), mHint != null && mText.length() == 0 ? desiredWidth(mHint) : 0);
+            /* (The hint counts whether it is seen or not, here and in the height: a field is no smaller for being typed into.) */
+            int des = Math.max(desiredWidth(mTransformed), mHint != null ? desiredWidth(mHint) : 0);
             width = des + padH;
             if (mMaxWidthMode == EMS) width = Math.min(width, mMaxWidth * getLineHeight() + padH); else width = Math.min(width, mMaxWidth);
             if (mMinWidthMode == EMS) width = Math.max(width, mMinWidth * getLineHeight() + padH); else width = Math.max(width, mMinWidth);
@@ -845,29 +1208,208 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             if (wm == MeasureSpec.AT_MOST) width = Math.min(wsz, width);
         }
         int avail = width - padH;
-        if (mLayoutDirty || mLayout == null || mLayout.getWidth() != avail && !(mHorizontallyScrolling && ellipsized() == null && mLayout.getWidth() >= avail)) {
-            makeTextLayout(avail);
-            mHintLayout = null;
-        }
-        if (mHint != null && mText.length() == 0 && (mHintLayout == null || mHintLayout.getWidth() != avail)) mHintLayout = makeLayout(mHint, avail, true);
+        /* (Where the text scrolls sideways its layout is as wide as it is, if that is more than was asked for: good for any narrower view. One
+           that was not is made anew, or a text in its middle would be in the middle of what the view was before.) */
+        final int made = mLayout == null ? -1 : mLayout.getWidth();
+        if (mLayoutDirty || made != avail && !(mHorizontallyScrolling && ellipsized() == null && made > mLayoutWidth && made >= avail)) makeTextLayout(avail);
+        if (mHint != null && (mHintLayout == null || mHintLayoutWidth != avail)) { mHintLayout = makeLayout(mHint, avail, true); mHintLayoutWidth = avail; }
         int height;
         if (hm == MeasureSpec.EXACTLY) height = hsz;
         else {
-            Layout l = mText.length() == 0 && mHintLayout != null ? mHintLayout : mLayout;
-            int lines = l.getLineCount();
-            int h = l.getLineTop(lines);
-            if (mMinMode == LINES && lines < mMinLines) h += (mMinLines - lines) * getLineHeight();
-            if (mMaxMode == LINES && lines > mMaxLines) h = l.getLineTop(mMaxLines);
-            height = h + padV;
-            if (mMaxMode == PIXELS) height = Math.min(height, mMaximum);
-            if (mMinMode == PIXELS) height = Math.max(height, mMinimum);
-            height = Math.max(height, getSuggestedMinimumHeight());
-            if (mDrawables[0] != null) height = Math.max(height, dh(0) + getPaddingTop() + getPaddingBottom());
-            if (mDrawables[2] != null) height = Math.max(height, dh(2) + getPaddingTop() + getPaddingBottom());
+            height = Math.max(desiredHeight(mLayout, true), desiredHeight(mHintLayout, mEllipsize != null));
             if (hm == MeasureSpec.AT_MOST) height = Math.min(hsz, height);
         }
         setMeasuredDimension(width, height);
         autoSizeText(width - padH, height - padV);
+        /* (Where the text can be out of the view, the next frame looks at it.) */
+        int room = height - padV;
+        if (mMaxMode == LINES && mLayout.getLineCount() > mMaxLines) room = Math.min(room, mLayout.getLineTop(mMaxLines));
+        if (mMovement != null || mLayout.getWidth() > avail || mLayout.getHeight() > room) registerForPreDraw();
+        else scrollTo(0, 0);
+    }
+    @Override protected void onLayout(boolean changed, int l, int t, int r, int b) {
+        super.onLayout(changed, l, t, r, b);
+        if (mDeferScroll < 0) return;
+        int at = mDeferScroll;
+        mDeferScroll = -1;
+        bringPointIntoView(Math.min(at, mText.length()));
+    }
+
+    // ---- scrolling to the cursor
+    private void registerForPreDraw() {
+        if (mPreDrawRegistered) return;
+        getViewTreeObserver().addOnPreDrawListener(this);
+        mPreDrawRegistered = true;
+    }
+    @Override protected void onAttachedToWindow() {
+        super.onAttachedToWindow();
+        if (mPreDrawDetached) { getViewTreeObserver().addOnPreDrawListener(this); mPreDrawDetached = false; }
+        if (mErrorOnceAttached) { mErrorOnceAttached = false; if (mError != null) showError(); }
+    }
+    /** Before a frame, once after what may have moved the text or its cursor: that is brought into the view, or the text's beginning. */
+    public boolean onPreDraw() {
+        if (mLayout == null) makeTextLayout(Math.max(0, textWidth()));
+        if (currentLayout() != null) {
+            if (mMovement == null) bringTextIntoView();
+            else {
+                int cursor = getSelectionEnd();
+                if (cursor < 0 && (mGravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM) cursor = mText.length();
+                if (cursor >= 0) bringPointIntoView(cursor);
+            }
+        }
+        getViewTreeObserver().removeOnPreDrawListener(this);
+        mPreDrawRegistered = mPreDrawDetached = false;
+        return true;
+    }
+    private Layout shownLayout() { return mText.length() == 0 && mHint != null ? mHintLayout : currentLayout(); }
+    private int textWidth() { return getWidth() - getCompoundPaddingLeft() - getCompoundPaddingRight(); }
+    private int textHeight() { return getHeight() - getExtendedPaddingTop() - getExtendedPaddingBottom(); }
+    /* 1: the line keeps its left edge, -1: its right one, 0: its middle. */
+    private static int side(Layout l, int line) {
+        switch (l.getParagraphAlignment(line)) {
+        case ALIGN_NORMAL: return l.getParagraphDirection(line);
+        case ALIGN_OPPOSITE: return -l.getParagraphDirection(line);
+        case ALIGN_LEFT: return 1;
+        case ALIGN_RIGHT: return -1;
+        default: return 0;
+        }
+    }
+    /** A text without a cursor: to where its first line begins, or to its last line where it lies at the bottom. */
+    private boolean bringTextIntoView() {
+        Layout l = shownLayout();
+        if (l == null) return false;
+        boolean bottom = (mGravity & Gravity.VERTICAL_GRAVITY_MASK) == Gravity.BOTTOM;
+        int line = bottom ? l.getLineCount() - 1 : 0, hspace = textWidth(), vspace = textHeight(), ht = l.getHeight(), side = side(l, line);
+        int left = (int) Math.floor(l.getLineLeft(line)), right = (int) Math.ceil(l.getLineRight(line)), x;
+        if (side < 0) x = right - hspace;
+        else if (side == 0 && right - left < hspace) x = (right + left) / 2 - hspace / 2;
+        else x = left;
+        int y = bottom && ht >= vspace ? ht - vspace : 0;
+        if (x == getScrollX() && y == getScrollY()) return false;
+        scrollTo(x, y);
+        return true;
+    }
+    /** The view, and what it is in, scrolled as little as shows this place of the text, with half a line's room round it where there is any. */
+    public boolean bringPointIntoView(int offset) { return bringPointIntoView(offset, false); }
+    /** `anyway`: the views round it are asked though the focus is not here. */
+    public boolean bringPointIntoView(int offset, boolean anyway) {
+        if (isLayoutRequested()) { mDeferScroll = offset; return false; }
+        Layout l = shownLayout();
+        if (l == null) return false;
+        final int line = l.getLineForOffset(offset), side = side(l, line);
+        final int x = (int) l.getPrimaryHorizontal(offset, side > 0), top = l.getLineTop(line), bottom = l.getLineTop(line + 1), ht = l.getHeight();
+        final int hspace = textWidth(), vspace = textHeight();
+        final int left = (int) Math.floor(l.getLineLeft(line));
+        int right = (int) Math.ceil(l.getLineRight(line));
+        /* (Spaces that hang over a line's end are nothing to scroll to.) */
+        if (!mHorizontallyScrolling && right - left > hspace && right > x) right = Math.max(x, left + hspace);
+        final int vroom = Math.min((bottom - top) / 2, vspace / 4), hroom = Math.min((bottom - top) / 2, hspace / 4);
+        int hs = getScrollX(), vs = getScrollY();
+        if (top - vs < vroom) vs = top - vroom;
+        if (bottom - vs > vspace - vroom) vs = bottom - (vspace - vroom);
+        if (ht - vs < vspace) vs = ht - vspace;
+        if (vs < 0) vs = 0;
+        if (side != 0) {
+            if (x - hs < hroom) hs = x - hroom;
+            if (x - hs > hspace - hroom) hs = x - (hspace - hroom);
+            /* (No empty space at the end while there is text to show, and none at the edge the line keeps at all.) */
+            if (side < 0) { if (left > hs) hs = left; if (right - hs < hspace) hs = right - hspace; }
+            else { if (right - hs < hspace) hs = right - hspace; if (left > hs) hs = left; }
+        } else if (right - left <= hspace) hs = left - (hspace - (right - left)) / 2;
+        else if (x > right - hroom) hs = right - hspace;
+        else if (x < left + hroom) hs = left;
+        else if (left > hs) hs = left;
+        else if (right < hs + hspace) hs = right - hspace;
+        else {
+            if (x - hs < hroom) hs = x - hroom;
+            if (x - hs > hspace - hroom) hs = x - (hspace - hroom);
+        }
+        boolean changed = hs != getScrollX() || vs != getScrollY();
+        if (changed) {
+            int dx = hs - getScrollX(), dy = vs - getScrollY();
+            if (mScroller == null) scrollTo(hs, vs);
+            else {
+                if (android.view.animation.AnimationUtils.currentAnimationTimeMillis() - mLastScroll > 250) {
+                    mScroller.startScroll(getScrollX(), getScrollY(), dx, dy);
+                    invalidate();
+                } else {
+                    if (!mScroller.isFinished()) mScroller.abortAnimation();
+                    scrollBy(dx, dy);
+                }
+                mLastScroll = android.view.animation.AnimationUtils.currentAnimationTimeMillis();
+            }
+        }
+        if (anyway || isFocused()) {
+            Rect r = new Rect(x - 2, top, x + 2, bottom);
+            /* (With the paddings above the first line and below the last.) */
+            r.offset(getCompoundPaddingLeft(), getExtendedPaddingTop() + ((mGravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.TOP ? verticalOffset() : 0));
+            if (line == 0) r.top -= getExtendedPaddingTop();
+            if (line == l.getLineCount() - 1) r.bottom += getExtendedPaddingBottom();
+            changed |= requestRectangleOnScreen(r);
+        }
+        return changed;
+    }
+    /** The cursor put to the nearest place that is seen, where a finger has scrolled it away. */
+    public boolean moveCursorToVisibleOffset() {
+        Layout l = currentLayout();
+        int at = getSelectionStart();
+        if (!(mText instanceof Spannable) || l == null || at != getSelectionEnd()) return false;
+        int line = l.getLineForOffset(Math.max(0, at)), top = l.getLineTop(line), bottom = l.getLineTop(line + 1), vspace = textHeight(), room = Math.min((bottom - top) / 2, vspace / 4);
+        int vs = getScrollY(), hs = getScrollX();
+        if (top < vs + room) line = l.getLineForVertical(vs + room + (bottom - top));
+        else if (bottom > vspace + vs - room) line = l.getLineForVertical(vspace + vs - room - (bottom - top));
+        int a = l.getOffsetForHorizontal(line, hs), b = l.getOffsetForHorizontal(line, textWidth() + hs);
+        int to = Math.max(Math.min(a, b), Math.min(Math.max(a, b), at));
+        if (to == at) return false;
+        Selection.setSelection((Spannable) mText, to);
+        return true;
+    }
+    public void setScroller(Scroller s) { mScroller = s; }
+    @Override public void computeScroll() {
+        if (mScroller == null || !mScroller.computeScrollOffset()) return;
+        scrollTo(mScroller.getCurrX(), mScroller.getCurrY());
+        postInvalidate();
+    }
+    @Override protected int computeHorizontalScrollRange() {
+        Layout l = currentLayout();
+        if (l == null) return super.computeHorizontalScrollRange();
+        return mSingleLine && (Gravity.getAbsoluteGravity(mGravity, 0) & Gravity.HORIZONTAL_GRAVITY_MASK) == Gravity.LEFT ? (int) l.getLineWidth(0) : l.getWidth();
+    }
+    @Override protected int computeVerticalScrollRange() { Layout l = currentLayout(); return l != null ? l.getHeight() : super.computeVerticalScrollRange(); }
+    @Override protected int computeVerticalScrollExtent() { return getHeight() - getCompoundPaddingTop() - getCompoundPaddingBottom(); }
+    public final boolean getHorizontallyScrolling() { return mHorizontallyScrolling; }
+    /** Where the cursor or the selection is, for what is looked for from here, and for the window that goes up above the keyboard. */
+    @Override public void getFocusedRect(Rect r) {
+        Layout l = currentLayout();
+        int s = getSelectionStart(), e = getSelectionEnd();
+        if (l == null || e < 0) { super.getFocusedRect(r); return; }
+        if (s < 0 || s >= e) {
+            int line = l.getLineForOffset(e), x = (int) l.getPrimaryHorizontal(e);
+            r.set(x - 2, l.getLineTop(line), x + 2, l.getLineBottom(line));
+        } else {
+            int first = l.getLineForOffset(s), last = l.getLineForOffset(e);
+            if (first == last) r.set((int) l.getPrimaryHorizontal(s), l.getLineTop(first), (int) l.getPrimaryHorizontal(e), l.getLineBottom(first));
+            else r.set(-1, l.getLineTop(first), l.getWidth() + 1, l.getLineBottom(last));
+        }
+        r.offset(getCompoundPaddingLeft(), getExtendedPaddingTop() + ((mGravity & Gravity.VERTICAL_GRAVITY_MASK) != Gravity.TOP ? verticalOffset() : 0));
+        r.bottom += getExtendedPaddingBottom();
+    }
+    @Override public boolean onGenericMotionEvent(MotionEvent e) {
+        if (mMovement != null && mText instanceof Spannable && currentLayout() != null) {
+            try { if (mMovement.onGenericMotionEvent(this, (Spannable) mText, e)) return true; }
+            catch (AbstractMethodError old) { /* (a movement method older than Android 3.1's) */ }
+        }
+        return super.onGenericMotionEvent(e);
+    }
+    private int mHintLayoutWidth;           /* what mHintLayout was made for */
+    /** How high the view is for a layout: its lines, no more (`cap`) and no fewer than are asked for, and at least the drawables beside them. */
+    private int desiredHeight(Layout l, boolean cap) {
+        if (l == null) return 0;
+        int h = Math.max(l.getHeight(cap), Math.max(mDrawables[0] != null ? dh(0) : 0, mDrawables[2] != null ? dh(2) : 0)) + getCompoundPaddingTop() + getCompoundPaddingBottom();
+        if (mMaxMode == PIXELS) h = Math.min(h, mMaximum);
+        if (mMinMode == PIXELS) h = Math.max(h, mMinimum);
+        else if (l.getLineCount() < mMinLines) h += (mMinLines - l.getLineCount()) * getLineHeight();
+        return Math.max(h, getSuggestedMinimumHeight());
     }
     @Override protected void onSizeChanged(int w, int h, int ow, int oh) { super.onSizeChanged(w, h, ow, oh); }
     private int verticalOffset() {
@@ -891,8 +1433,9 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
 
     // ---- drawing
     @Override protected void onDraw(Canvas c) {
+        if (mRestartMarquee) { mRestartMarquee = false; startStopMarquee(true); }
         int w = getWidth(), h = getHeight();
-        int cl = getCompoundPaddingLeft(), cr = getCompoundPaddingRight(), ct = getExtendedPaddingTop(), cb = getExtendedPaddingBottom();
+        int cl = getCompoundPaddingLeft(), cr = getCompoundPaddingRight(), ct = getCompoundPaddingTop(), cb = getCompoundPaddingBottom();
         int vspace = h - cb - ct, hspace = w - cr - cl;
         // compound drawables, centered on their side
         int sx = getScrollX(), sy = getScrollY();
@@ -903,7 +1446,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (mLayout == null || mLayoutDirty) { if (hspace > 0) makeTextLayout(hspace); else return; }
         Layout layout = mLayout;
         boolean hint = mText.length() == 0 && mHint != null;
-        if (hint) { if (mHintLayout == null) mHintLayout = makeLayout(mHint, hspace, true); layout = mHintLayout; }
+        if (hint) { if (mHintLayout == null) { mHintLayout = makeLayout(mHint, hspace, true); mHintLayoutWidth = hspace; } layout = mHintLayout; }
         mTextPaint.setColor(hint ? mCurHintTextColor : mCurTextColor);
         mTextPaint.drawableState = getDrawableState();
         c.save();
@@ -914,9 +1457,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
          * drawn in them on Android: VK's sign-in field, 48 px high with 28 above and below (its row's own paddings leave it
          * no more), showed no text and no hint.
          */
-        int maxScrollY = mLayout.getHeight() - (h - getCompoundPaddingTop() - getCompoundPaddingBottom());
-        c.clipRect(cl + sx, sy == 0 ? 0 : ct + sy, w - cr + sx, h + sy - (sy == maxScrollY ? 0 : cb));
-        c.translate(cl, ct + voffset);
+        int maxScrollY = mLayout.getHeight() - vspace, et = getExtendedPaddingTop(), eb = getExtendedPaddingBottom();
+        /* (And as far round it as the text's shadow goes.) */
+        float around = mShadowRadius != 0 ? 1 : 0;
+        c.clipRect(cl + sx + around * Math.min(0, mShadowDx - mShadowRadius), (sy == 0 ? 0 : et + sy) + around * Math.min(0, mShadowDy - mShadowRadius),
+                   w - cr + sx + around * Math.max(0, mShadowDx + mShadowRadius), h + sy - (sy == maxScrollY ? 0 : eb) + around * Math.max(0, mShadowDy + mShadowRadius));
+        c.translate(cl, et + voffset);
+        final boolean runs = !hint && marqueeGoes() && mMarquee.mRunning;
+        if (runs) c.translate(-mMarquee.mAt, 0);
         // the selection, then the text, then the cursor
         int ss = getSelectionStart(), se = getSelectionEnd();
         boolean focusedEditor = isFocused() && (mText instanceof Editable || mTextIsSelectable);
@@ -927,7 +1475,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
             c.drawPath(sel, mHighlightPaint);
         }
         layout.draw(c);
-        if (focusedEditor && mCursorVisible && ss >= 0 && ss == se && mText instanceof Editable) {
+        if (runs && mMarquee.mAt > mMarquee.mGhostFrom) { c.translate(mMarquee.mGhostAt, 0); layout.draw(c); }
+        if (focusedEditor && mCursorVisible && ss >= 0 && ss == se && isTextEditable()) {
             long t = android.os.SystemClock.uptimeMillis() - mBlinkStart;
             if ((t % 1000) < 500) {
                 int line = mLayout.getLineForOffset(ss);
@@ -935,22 +1484,20 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
                 int top = mLayout.getLineTop(line), bottom = mLayout.getLineBottom(line);
                 mHighlightPaint.setColor(mCursorColor != null ? mCursorColor.getDefaultColor() : accentColor());
                 float cw = Math.max(2, getResources().getDisplayMetrics().density * 2);
-                c.drawRect(x - cw / 2, top, x + cw / 2, bottom, mHighlightPaint);
+                /* (Within the view, whole, at either end of what it shows: as Android's Editor.clampHorizontalPosition.) */
+                float at = Math.max(0, x - cw / 2);
+                if (at - sx >= hspace - cw) at = Math.max(sx, hspace + sx - cw); else if (Math.abs(at - sx) <= 1) at = sx;
+                c.drawRect(at, top, at + cw, bottom, mHighlightPaint);
             }
             postInvalidateDelayed(500 - (t % 500));
         }
         c.restore();
-        if (mError != null) {
-            mHighlightPaint.setColor(0xFFD32F2F);
-            c.drawRect(sx, sy + h - Math.max(2, getResources().getDisplayMetrics().density * 2), sx + w, sy + h, mHighlightPaint);
-        }
     }
     private int accentColor() {
         TypedValue v = new TypedValue();
         if (getContext().getTheme().resolveAttribute(android.R.attr.colorAccent, v, true) && v.type >= TypedValue.TYPE_FIRST_INT) return v.data;
         return 0xFF1A73E8;
     }
-    public boolean onPreDraw() { return true; }
 
     // ---- editing
     @Override public boolean onCheckIsTextEditor() { return mInputType != EditorInfo.TYPE_NULL && mText instanceof Editable; }
@@ -962,9 +1509,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         out.actionLabel = mImeActionLabel;
         out.actionId = mImeActionId;
         out.extras = mInputExtras;
+        out.hintLocales = mHintLocales;
+        /* (Whether there is a field below and above this one; and an action the app has not named: on to that, or done, but a new line where Enter
+           makes one.) */
+        if (editor(FOCUS_DOWN)) out.imeOptions |= EditorInfo.IME_FLAG_NAVIGATE_NEXT;
+        if (editor(FOCUS_UP)) out.imeOptions |= EditorInfo.IME_FLAG_NAVIGATE_PREVIOUS;
         if ((out.imeOptions & EditorInfo.IME_MASK_ACTION) == EditorInfo.IME_ACTION_UNSPECIFIED) {
-            View next = focusSearch(FOCUS_DOWN);
-            out.imeOptions |= next != null && next != this && next.onCheckIsTextEditor() ? EditorInfo.IME_ACTION_NEXT : EditorInfo.IME_ACTION_DONE;
+            out.imeOptions |= (out.imeOptions & EditorInfo.IME_FLAG_NAVIGATE_NEXT) != 0 ? EditorInfo.IME_ACTION_NEXT : EditorInfo.IME_ACTION_DONE;
+            if (!enterGoesOn()) out.imeOptions |= EditorInfo.IME_FLAG_NO_ENTER_ACTION;
         }
         if (isMultiline()) out.imeOptions |= EditorInfo.IME_FLAG_NO_ENTER_ACTION;
         out.hintText = mHint;
@@ -972,66 +1524,127 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         out.initialCapsMode = getInputType() & (EditorInfo.TYPE_TEXT_FLAG_CAP_CHARACTERS | EditorInfo.TYPE_TEXT_FLAG_CAP_WORDS | EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES);
         return new EditableInputConnection(this);
     }
-    private boolean isMultiline() { return (mInputType & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE)) == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE); }
+    private boolean editor(int direction) { View next = focusSearch(direction); return next != null && next != this && next.onCheckIsTextEditor(); }
+    private boolean isMultiline() { return isMultilineInputType(mInputType); }
     static final class EditableInputConnection extends BaseInputConnection {
         private final TextView mView;
         EditableInputConnection(TextView v) { super(v, true); mView = v; }
         @Override public Editable getEditable() { return mView.getEditableText(); }
         @Override public boolean performContextMenuAction(int id) { return mView.onTextContextMenuItem(id); }
+        @Override public boolean clearMetaKeyStates(int s) {
+            Editable t = getEditable();
+            if (t != null && mView.getKeyListener() != null) mView.getKeyListener().clearMetaKeyState(mView, t, s);
+            return t != null;
+        }
         @Override public boolean performEditorAction(int action) { mView.onEditorAction(action); return true; }
-        @Override public boolean commitText(CharSequence t, int pos) { if (mView.getEditableText() == null) return false; return super.commitText(t, pos); }
-    }
-    public void onEditorAction(int action) {
-        if (mEditorAction != null && mEditorAction.onEditorAction(this, action, null)) return;
-        if (action == EditorInfo.IME_ACTION_NEXT) { View v = focusSearch(FOCUS_FORWARD); if (v != null && v.requestFocus(FOCUS_FORWARD)) return; }
-        if (action == EditorInfo.IME_ACTION_PREVIOUS) { View v = focusSearch(FOCUS_BACKWARD); if (v != null && v.requestFocus(FOCUS_BACKWARD)) return; }
-        if (action == EditorInfo.IME_ACTION_DONE || action == EditorInfo.IME_ACTION_GO || action == EditorInfo.IME_ACTION_SEND || action == EditorInfo.IME_ACTION_SEARCH || action == EditorInfo.IME_ACTION_NEXT) {
-            megler.InputMethods.hide();
-            if (action != EditorInfo.IME_ACTION_DONE) {
-                long t = android.os.SystemClock.uptimeMillis();
-                // The Enter key the action stands for, as Android sends it: marked as an editor action's
-                // (FLAG_EDITOR_ACTION), which onKeyDown never types into the text.
-                int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE | KeyEvent.FLAG_EDITOR_ACTION;
-                dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
-                dispatchKeyEvent(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
-            }
+        @Override public boolean commitText(CharSequence t, int pos) {
+            if (mView.getEditableText() == null) return false;
+            mView.resetErrorChangedFlag();
+            boolean took = super.commitText(t, pos);
+            mView.hideErrorIfUnchanged();
+            return took;
         }
     }
-    public void setOnEditorActionListener(OnEditorActionListener l) { mEditorAction = l; }
+    /**
+     * What the keyboard's action does, as Android's: the listener is asked first; Next and Previous take the focus on, Done closes the keyboard. Every
+     * other action, and every one of a field whose app has said nothing of its keyboard, is the key Enter, pressed and let go in the field's window
+     * once the app's turn is over: an app hears it as it does a keyboard's (its onKey listener was not asked, and the keyboard closed at Go, Send and
+     * Search before the app had answered).
+     */
+    public void onEditorAction(int action) {
+        if (mInputContent) {
+            if (mEditorAction != null && mEditorAction.onEditorAction(this, action, null)) return;
+            if (action == EditorInfo.IME_ACTION_NEXT || action == EditorInfo.IME_ACTION_PREVIOUS) {
+                int way = action == EditorInfo.IME_ACTION_NEXT ? FOCUS_FORWARD : FOCUS_BACKWARD;
+                View v = focusSearch(way);
+                if (v != null) v.requestFocus(way);
+                return;
+            }
+            if (action == EditorInfo.IME_ACTION_DONE) { if (isInputMethodTarget()) megler.InputMethods.hide(); return; }
+        }
+        megler.ViewRoot window = megler.ViewRoot.of(getRootView());
+        if (window == null) return;
+        long t = android.os.SystemClock.uptimeMillis();
+        int flags = KeyEvent.FLAG_SOFT_KEYBOARD | KeyEvent.FLAG_KEEP_TOUCH_MODE | KeyEvent.FLAG_EDITOR_ACTION;
+        window.keyFromIme(new KeyEvent(t, t, KeyEvent.ACTION_DOWN, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
+        window.keyFromIme(new KeyEvent(t, t, KeyEvent.ACTION_UP, KeyEvent.KEYCODE_ENTER, 0, 0, android.view.KeyCharacterMap.VIRTUAL_KEYBOARD, 0, flags));
+    }
+    public void setOnEditorActionListener(OnEditorActionListener l) { mEditorAction = l; mInputContent = true; }
+    /** As Android's: the kind of input says who types it, and whether the text has one line; a password is dots in letters of one width. */
     public void setInputType(int type) {
+        final boolean was = isPasswordInputType(mInputType), wasSeen = isVisiblePasswordInputType(mInputType), is = isPasswordInputType(type), seen = isVisiblePasswordInputType(type);
+        final KeyListener before = mKeyListener;
         mInputType = type;
-        KeyListener before = mKeyListener;
-        boolean multi = (type & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE)) == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE);
-        if (isPasswordInputType(type)) setTransformationMethod(PasswordTransformationMethod.getInstance());
-        else if (mTransformation instanceof PasswordTransformationMethod) setTransformationMethod(null);
-        if (type != EditorInfo.TYPE_NULL) {
-            if ((type & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_NUMBER) mKeyListener = DigitsKeyListener.getInstance((type & EditorInfo.TYPE_NUMBER_FLAG_SIGNED) != 0, (type & EditorInfo.TYPE_NUMBER_FLAG_DECIMAL) != 0);
-            else if ((type & EditorInfo.TYPE_MASK_CLASS) == EditorInfo.TYPE_CLASS_PHONE) mKeyListener = DialerKeyListener.getInstance();
-            else if (mKeyListener == null) mKeyListener = TextKeyListener.getInstance();
-            // As Android's setKeyListenerOnly: the text made editable when the listener is another. An app's own setText that
-            // sets the input type again (MAX's) gets the same listener and stops there; called each time, it never ended.
-            if (mKeyListener != before && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE);
-            if (!multi && !mSingleLine && (type & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT) applySingleLine(true, false);
+        mKeyListener = listenerFor(type);
+        // As Android's setKeyListenerOnly: the text made editable when the listener is another. An app's own setText that
+        // sets the input type again (MAX's) gets the same listener and stops there; called each time, it never ended.
+        if (mKeyListener != before && !(mText instanceof Editable)) setText(mText, BufferType.EDITABLE);
+        if (mKeyListener != before) filter((Editable) mText);
+        boolean dots = false;
+        if (is) {
+            setTransformationMethod(PasswordTransformationMethod.getInstance());
+            setTypefaceFromAttrs(null, 3, Typeface.NORMAL, -1);
+        } else {
+            if (seen) setTypefaceFromAttrs(null, 3, Typeface.NORMAL, -1);
+            else if (was || wasSeen) setTypefaceFromAttrs(null, -1, Typeface.NORMAL, -1);
+            dots = (seen || was || wasSeen) && mTransformation instanceof PasswordTransformationMethod;
+        }
+        final boolean one = !isMultilineInputType(type);
+        if (one != mSingleLine || dots) {
+            applySingleLine(one, !is);
+            if (dots && mTransformation instanceof PasswordTransformationMethod) setTransformationMethod(null);
         }
         megler.InputMethods.restart(this);
     }
+    /* Who types a kind of input. */
+    private static KeyListener listenerFor(int type) {
+        switch (type & EditorInfo.TYPE_MASK_CLASS) {
+        case EditorInfo.TYPE_CLASS_NUMBER: return DigitsKeyListener.getInstance((type & EditorInfo.TYPE_NUMBER_FLAG_SIGNED) != 0, (type & EditorInfo.TYPE_NUMBER_FLAG_DECIMAL) != 0);
+        case EditorInfo.TYPE_CLASS_PHONE: return DialerKeyListener.getInstance();
+        case EditorInfo.TYPE_CLASS_DATETIME:
+            switch (type & EditorInfo.TYPE_MASK_VARIATION) {
+            case EditorInfo.TYPE_DATETIME_VARIATION_DATE: return android.text.method.DateKeyListener.getInstance();
+            case EditorInfo.TYPE_DATETIME_VARIATION_TIME: return android.text.method.TimeKeyListener.getInstance();
+            default: return android.text.method.DateTimeKeyListener.getInstance();
+            }
+        default: return TextKeyListener.getInstance((type & EditorInfo.TYPE_TEXT_FLAG_AUTO_CORRECT) != 0, (type & EditorInfo.TYPE_TEXT_FLAG_CAP_CHARACTERS) != 0 ? TextKeyListener.Capitalize.CHARACTERS
+            : (type & EditorInfo.TYPE_TEXT_FLAG_CAP_WORDS) != 0 ? TextKeyListener.Capitalize.WORDS : (type & EditorInfo.TYPE_TEXT_FLAG_CAP_SENTENCES) != 0 ? TextKeyListener.Capitalize.SENTENCES : TextKeyListener.Capitalize.NONE);
+        }
+    }
     public void setRawInputType(int type) { mInputType = type; }
     public int getInputType() { return mInputType; }
+    private static boolean isMultilineInputType(int t) {
+        return (t & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE)) == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_FLAG_MULTI_LINE);
+    }
+    private static boolean isVisiblePasswordInputType(int t) {
+        return (t & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_MASK_VARIATION)) == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_VISIBLE_PASSWORD);
+    }
     private static boolean isPasswordInputType(int t) {
         int v = t & (EditorInfo.TYPE_MASK_CLASS | EditorInfo.TYPE_MASK_VARIATION);
         return v == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_PASSWORD) || v == (EditorInfo.TYPE_CLASS_TEXT | EditorInfo.TYPE_TEXT_VARIATION_WEB_PASSWORD) || v == (EditorInfo.TYPE_CLASS_NUMBER | EditorInfo.TYPE_NUMBER_VARIATION_PASSWORD);
     }
-    public void setImeOptions(int o) { mImeOptions = o; }
+    public void setImeOptions(int o) { mImeOptions = o; mInputContent = true; }
     public int getImeOptions() { return mImeOptions; }
-    public void setImeActionLabel(CharSequence l, int id) { mImeActionLabel = l; mImeActionId = id; }
+    public void setImeActionLabel(CharSequence l, int id) { mImeActionLabel = l; mImeActionId = id; mInputContent = true; }
     public CharSequence getImeActionLabel() { return mImeActionLabel; }
     public int getImeActionId() { return mImeActionId; }
-    public void setPrivateImeOptions(String t) { mPrivateImeOptions = t; }
+    public void setPrivateImeOptions(String t) { mPrivateImeOptions = t; mInputContent = true; }
     public String getPrivateImeOptions() { return mPrivateImeOptions; }
-    public Bundle getInputExtras(boolean create) { if (mInputExtras == null && create) mInputExtras = new Bundle(); return mInputExtras; }
-    public void setImeHintLocales(android.os.LocaleList l) {}
-    public void setShowSoftInputOnFocus(boolean s) {}
-    public boolean getShowSoftInputOnFocus() { return true; }
+    /** What the input method is told besides, from a resource of <extra> tags. */
+    public void setInputExtras(int xml) throws org.xmlpull.v1.XmlPullParserException, java.io.IOException {
+        final android.content.res.XmlResourceParser p = getResources().getXml(xml);
+        mInputExtras = new Bundle();
+        mInputContent = true;
+        getResources().parseBundleExtras(p, mInputExtras);
+    }
+    public Bundle getInputExtras(boolean create) { if (mInputExtras == null && create) { mInputExtras = new Bundle(); mInputContent = true; } return mInputExtras; }
+    /* The languages the keyboard is asked to be in; and whether it comes for the field at all: not over a calculator's own keys. */
+    private android.os.LocaleList mHintLocales;
+    private boolean mShowSoftInputOnFocus = true;
+    public void setImeHintLocales(android.os.LocaleList l) { mHintLocales = l; mInputContent = true; }
+    public android.os.LocaleList getImeHintLocales() { return mHintLocales; }
+    public final void setShowSoftInputOnFocus(boolean s) { mShowSoftInputOnFocus = s; }
+    public final boolean getShowSoftInputOnFocus() { return mShowSoftInputOnFocus; }
     /* The callbacks are kept and given back, as Android's: AppCompat's text views wrap the one given and unwrap the one they get
        back (TextViewCompat), and their getters answered null in 98 of 205 apps (stubaudit, 2026-11-23). TextActions asks them. */
     private ActionMode.Callback mCustomSelectionCallback, mCustomInsertionCallback;
@@ -1042,7 +1655,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     /* The paint's, which setFontVariationSettings sets: Material's Chip and AppCompat's text helper read it back. */
     public String getFontVariationSettings() { return mTextPaint.getFontVariationSettings(); }
     public boolean isInputMethodTarget() { return megler.InputMethods.focused() == this; }
-    public boolean didTouchFocusSelect() { return false; }
     public void beginBatchEdit() {}
     public void endBatchEdit() {}
     public void onBeginBatchEdit() {}
@@ -1050,6 +1662,16 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean onPrivateIMECommand(String a, Bundle d) { return false; }
     private android.content.ClipboardManager clipboard() {
         return (android.content.ClipboardManager) getContext().getSystemService(Context.CLIPBOARD_SERVICE);
+    }
+    /* As it comes out of a parcel: with those of its styles that can be sent, and nothing of this view's. */
+    private static CharSequence sent(CharSequence t) {
+        if (!(t instanceof Spanned)) return t.toString();
+        final android.os.Parcel p = android.os.Parcel.obtain();
+        try {
+            TextUtils.writeToParcel(t, p, 0);
+            p.setDataPosition(0);
+            return TextUtils.CHAR_SEQUENCE_CREATOR.createFromParcel(p);
+        } finally { p.recycle(); }
     }
     public boolean canCopy() {
         return isEnabled() && hasSelection() && getSelectionEnd() >= 0
@@ -1065,130 +1687,371 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public boolean onTextContextMenuItem(int id) {
         int s = Math.max(0, Math.min(getSelectionStart(), getSelectionEnd()));
         int e = Math.max(0, Math.max(getSelectionStart(), getSelectionEnd()));
-        if (id == android.R.id.selectAll && canSelectAllText()) {
+        if (id == android.R.id.selectAll && canSelectText()) {
             selectAll();
         } else if (id == android.R.id.copy && canCopy() || id == android.R.id.cut && canCut()) {
-            clipboard().setPrimaryClip(android.content.ClipData.newPlainText(null, mText.subSequence(s, e).toString()));
+            clipboard().setPrimaryClip(android.content.ClipData.newPlainText(null, sent(mTransformed.subSequence(s, e))));
             if (id == android.R.id.cut) ((Editable) mText).delete(s, e); else stopTextActionMode();
         } else if (id == android.R.id.shareText && canShare()) {
             getContext().startActivity(android.content.Intent.createChooser(new android.content.Intent(android.content.Intent.ACTION_SEND).setType("text/plain")
                     .putExtra(android.content.Intent.EXTRA_TEXT, mText.subSequence(s, e).toString()), null));
             Selection.setSelection((Spannable) mText, e);
         } else if ((id == android.R.id.paste || id == android.R.id.pasteAsPlainText) && isTextEditable()) {
-            CharSequence t = clipboard().getText();
+            final android.content.ClipData clip = clipboard().getPrimaryClip();
+            final CharSequence had = clip == null || clip.getItemCount() == 0 ? null : clip.getItemAt(0).coerceToStyledText(getContext()), t = id == android.R.id.paste || had == null ? had : had.toString();
             if (t == null || t.length() == 0) return false;
             // Collapse at the end first so the cursor follows the replacement.
             Selection.setSelection((Editable) mText, e);
-            ((Editable) mText).replace(s, e, t.toString());
+            ((Editable) mText).replace(s, e, t);
         } else return false;
         invalidate();
         return true;
     }
     @Override public boolean onKeyShortcut(int code, KeyEvent e) {
-        if (e.hasModifiers(KeyEvent.META_CTRL_ON)) {
-            switch (code) {
-            case KeyEvent.KEYCODE_A: code = android.R.id.selectAll; break;
-            case KeyEvent.KEYCODE_C: code = android.R.id.copy; break;
-            case KeyEvent.KEYCODE_X: code = android.R.id.cut; break;
-            case KeyEvent.KEYCODE_V: code = android.R.id.paste; break;
-            default: return super.onKeyShortcut(code, e);
-            }
-            // Consume even an unavailable operation: an empty clipboard must never type "v".
-            if (e.getAction() == KeyEvent.ACTION_DOWN) onTextContextMenuItem(code);
-            return true;
+        /* (What the text cannot do now is the window's to look at, whose menu may have the same shortcut.) */
+        if (e.hasModifiers(KeyEvent.META_CTRL_ON)) switch (code) {
+            case KeyEvent.KEYCODE_A: if (canSelectText()) return onTextContextMenuItem(android.R.id.selectAll); break;
+            case KeyEvent.KEYCODE_Z: if (canUndo()) return onTextContextMenuItem(android.R.id.undo); break;
+            case KeyEvent.KEYCODE_X: if (canCut()) return onTextContextMenuItem(android.R.id.cut); break;
+            case KeyEvent.KEYCODE_C: if (canCopy()) return onTextContextMenuItem(android.R.id.copy); break;
+            case KeyEvent.KEYCODE_V: if (canPaste()) return onTextContextMenuItem(android.R.id.paste); break;
+            case KeyEvent.KEYCODE_Y: if (canRedo()) return onTextContextMenuItem(android.R.id.redo); break;
+            default: break;
+        } else if (e.hasModifiers(KeyEvent.META_CTRL_ON | KeyEvent.META_SHIFT_ON)) switch (code) {
+            case KeyEvent.KEYCODE_Z: if (canRedo()) return onTextContextMenuItem(android.R.id.redo); break;
+            case KeyEvent.KEYCODE_V: if (canPaste()) return onTextContextMenuItem(android.R.id.pasteAsPlainText); break;
+            default: break;
         }
         return super.onKeyShortcut(code, e);
     }
-    @Override public boolean onKeyDown(int code, KeyEvent e) {
-        if (e.isCtrlPressed() && onKeyShortcut(code, e)) return true;
-        if (code == KeyEvent.KEYCODE_COPY) return onTextContextMenuItem(android.R.id.copy);
-        if (code == KeyEvent.KEYCODE_CUT) return onTextContextMenuItem(android.R.id.cut);
-        if (code == KeyEvent.KEYCODE_PASTE) return onTextContextMenuItem(android.R.id.paste);
-        boolean editorAction = (e.getFlags() & KeyEvent.FLAG_EDITOR_ACTION) != 0;
-        if (code == KeyEvent.KEYCODE_ENTER && onCheckIsTextEditor() && (!isMultiline() || editorAction)) {
-            if (mEditorAction != null && mEditorAction.onEditorAction(this, EditorInfo.IME_NULL, e)) return true;
-            // The Enter an editor action stands for (onEditorAction) goes into no text, as on Android (TextView.doKeyDown),
-            // and is no click unless the view has a click listener: a field of several lines whose Enter is Search searches
-            // and takes no line end.
-            if (editorAction && !hasOnClickListeners()) return true;
-            return super.onKeyDown(code, e);
+    private boolean canSelectText() {
+        return mText.length() != 0 && mText instanceof Spannable && isEnabled() && mMovement != null && mMovement.canSelectArbitrarily() && (mTextIsSelectable || isTextEditable());
+    }
+    /*
+     * The keys, as Android's TextView takes them (doKeyDown, onKeyUp). First those that ask something of the text as a whole: an editor's action,
+     * cut, copy and paste. Then its key listener, which types and deletes; then its movement method, which moves the cursor or scrolls. What is left is
+     * the view's (a click) and the window's (the focus): Tab, with Shift too, always. A key held down that has moved something stays the text's when
+     * there is nowhere left to go (mKeyMoved), and so do a keyboard's arrow keys, which would take the focus out of a field at its end; a game
+     * controller's go on to the next view.
+     */
+    private boolean mKeyMoved, mEnterDown;
+    /** Whether the key was the text's; `many`: the event of keys that came at once (onKeyMultiple), of which `e` is one. */
+    private boolean doKeyDown(int code, KeyEvent e, KeyEvent many) {
+        if (!isEnabled()) return false;
+        boolean first = e.getRepeatCount() == 0 && !KeyEvent.isModifierKey(code), plain = e.hasNoModifiers(), shift = e.hasModifiers(KeyEvent.META_SHIFT_ON);
+        if (first) mKeyMoved = false;
+        switch (code) {
+        case KeyEvent.KEYCODE_ENTER: case KeyEvent.KEYCODE_NUMPAD_ENTER:
+            if (!plain) break;
+            if (mEditorAction != null && mEditorAction.onEditorAction(this, enterAction(), e)) return mEnterDown = true;
+            // The Enter an editor action stands for (onEditorAction) goes into no text, nor does one of a field of one line; the
+            // focus goes on as it comes up (onKeyUp). It is no click unless the view has a click listener: a field of several
+            // lines whose Enter is Search searches and takes no line end.
+            if ((e.getFlags() & KeyEvent.FLAG_EDITOR_ACTION) != 0 || enterGoesOn()) return !hasOnClickListeners();
+            break;
+        case KeyEvent.KEYCODE_DPAD_CENTER: if (plain && enterGoesOn()) return false; break;
+        case KeyEvent.KEYCODE_TAB: if (plain || shift) return false; break;
+        case KeyEvent.KEYCODE_CUT: if (plain && canCut() && onTextContextMenuItem(android.R.id.cut)) return true; break;
+        case KeyEvent.KEYCODE_COPY: if (plain && canCopy() && onTextContextMenuItem(android.R.id.copy)) return true; break;
+        case KeyEvent.KEYCODE_PASTE: if (plain && canPaste() && onTextContextMenuItem(android.R.id.paste)) return true; break;
+        case KeyEvent.KEYCODE_FORWARD_DEL: if (shift && canCut() && onTextContextMenuItem(android.R.id.cut)) return true; break;
+        case KeyEvent.KEYCODE_INSERT:
+            if (shift && canPaste() && onTextContextMenuItem(android.R.id.paste)) return true;
+            if (e.hasModifiers(KeyEvent.META_CTRL_ON) && canCopy() && onTextContextMenuItem(android.R.id.copy)) return true;
+            break;
         }
-        if (mKeyListener != null && mText instanceof Editable && mKeyListener.onKeyDown(this, (Editable) mText, code, e)) return true;
-        if (mMovement != null && mText instanceof Spannable && mMovement.onKeyDown(this, (Spannable) mText, code, e)) return true;
-        if (code == KeyEvent.KEYCODE_ENTER && isMultiline() && mText instanceof Editable) { int s = Math.max(0, getSelectionStart()), en = Math.max(0, getSelectionEnd()); Selection.setSelection((Editable) mText, Math.max(s, en)); ((Editable) mText).replace(Math.min(s, en), Math.max(s, en), "\n"); return true; }
-        return super.onKeyDown(code, e);
+        if (mKeyListener != null && mText instanceof Editable) {
+            Editable t = (Editable) mText;
+            beginBatchEdit();
+            boolean typed;
+            try { typed = many != null ? mKeyListener.onKeyOther(this, t, many) : mKeyListener.onKeyDown(this, t, code, e); }
+            finally { endBatchEdit(); }
+            hideErrorIfUnchanged();
+            if (typed) return true;
+        }
+        if (mMovement != null && mText instanceof Spannable && currentLayout() != null) {
+            Spannable t = (Spannable) mText;
+            if (many != null ? mMovement.onKeyOther(this, t, many) : mMovement.onKeyDown(this, t, code, e)) {
+                if (first && many == null) mKeyMoved = true;
+                return true;
+            }
+            if (e.getSource() == InputDevice.SOURCE_KEYBOARD && code >= KeyEvent.KEYCODE_DPAD_UP && code <= KeyEvent.KEYCODE_DPAD_RIGHT) return true;
+        }
+        return mKeyMoved && !KeyEvent.isModifierKey(code);
+    }
+    /** Whether the text has one line: what can be typed into says so by its input type (which setInputType may have changed since the view was made). */
+    private boolean oneLine() { return !isMultiline() && (mSingleLine || mKeyListener != null); }
+    /** What a pressed Enter asks the editor action listener for: a field of one line its action, another nothing by name. */
+    private int enterAction() { return oneLine() ? mImeOptions & EditorInfo.IME_MASK_ACTION : EditorInfo.IME_NULL; }
+    /** Whether Enter goes on to the next field instead of into the text: where that has one line, or is an address or a subject. */
+    private boolean enterGoesOn() {
+        if (mKeyListener == null) return false;
+        if (oneLine()) return true;
+        int v = mInputType & EditorInfo.TYPE_MASK_VARIATION;
+        return v == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || v == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_SUBJECT;
+    }
+    @Override public boolean onKeyDown(int code, KeyEvent e) { return doKeyDown(code, e, null) || super.onKeyDown(code, e); }
+    /** Keys that come at once, as a text of characters does (KeyEvent.getCharacters). */
+    @Override public boolean onKeyMultiple(int code, int times, KeyEvent e) {
+        return doKeyDown(code, KeyEvent.changeAction(e, KeyEvent.ACTION_DOWN), e) || super.onKeyMultiple(code, times, e);
     }
     @Override public boolean onKeyUp(int code, KeyEvent e) {
+        if (!isEnabled()) return super.onKeyUp(code, e);
+        if (!KeyEvent.isModifierKey(code)) mKeyMoved = false;
+        if ((code == KeyEvent.KEYCODE_ENTER || code == KeyEvent.KEYCODE_NUMPAD_ENTER) && e.hasNoModifiers()) {
+            if (mEnterDown) {
+                mEnterDown = false;
+                if (mEditorAction != null && mEditorAction.onEditorAction(this, enterAction(), e)) return true;
+            }
+            boolean action = (e.getFlags() & KeyEvent.FLAG_EDITOR_ACTION) != 0;
+            if ((action || enterGoesOn()) && !hasOnClickListeners()) {
+                View next = focusSearch(FOCUS_DOWN);
+                if (next != null && next.requestFocus(FOCUS_DOWN)) { super.onKeyUp(code, e); return true; }
+                if (next == null && action) megler.InputMethods.hide();
+            }
+            return super.onKeyUp(code, e);
+        }
+        if (code == KeyEvent.KEYCODE_DPAD_CENTER && e.hasNoModifiers()) {
+            if (!hasOnClickListeners() && mMovement != null && mLayout != null && onCheckIsTextEditor() && getShowSoftInputOnFocus()) megler.InputMethods.show(this);
+            return super.onKeyUp(code, e);
+        }
         if (mKeyListener != null && mText instanceof Editable && mKeyListener.onKeyUp(this, (Editable) mText, code, e)) return true;
-        if (mMovement != null && mText instanceof Spannable && mMovement.onKeyUp(this, (Spannable) mText, code, e)) return true;
+        if (mMovement != null && mText instanceof Spannable && mLayout != null && mMovement.onKeyUp(this, (Spannable) mText, code, e)) return true;
         return super.onKeyUp(code, e);
     }
+
+    /** Whether Android has an Editor for the text, which keeps its cursor: it can be typed into, or selected. */
+    private boolean hasEditor() { return mKeyListener != null || mTextIsSelectable || mSelectAllOnFocus || onCheckIsTextEditor(); }
+    /* The selection was changed while the text had no focus: taking the focus keeps it. The focus came with this touch. The finger's lift is not
+       the text's: after a long press that something took (mDiscardUp), or as the finger has scrolled the text (mIgnoreUp, cancelLongPress). And
+       where the finger last went down, for the cursor of a text that takes the focus by it; -1 once the focus went. */
+    private boolean mSelectionMoved, mTouchFocusSelected, mDiscardUp, mIgnoreUp;
+    private int mTapped = -1;
+    /**
+     * As Android's (Editor.onFocusChanged): the cursor goes where the finger went down, the movement method has its say, and what the app selected
+     * before stands; then the whole text is selected where that is asked for. The app's focus listener is told last (super): the selection it makes is
+     * the one that stays.
+     */
     @Override protected void onFocusChanged(boolean focused, int dir, Rect prev) {
-        super.onFocusChanged(focused, dir, prev);
+        boolean spans = mText instanceof Spannable;
         if (focused) {
             mBlinkStart = android.os.SystemClock.uptimeMillis();
-            if (mText instanceof Spannable) {
+            if (spans && hasEditor()) {
+                Spannable t = (Spannable) mText;
+                int start = getSelectionStart(), end = getSelectionEnd();
+                if (mTapped >= 0) Selection.setSelection(t, Math.min(mTapped, t.length()));
+                if (mMovement != null) mMovement.onTakeFocus(this, t, dir);
+                if (mSelectionMoved && start >= 0 && end >= 0) Selection.setSelection(t, start, end);
                 if (mSelectAllOnFocus) selectAll();
-                else if (getSelectionStart() < 0) Selection.setSelection((Spannable) mText, mText.length());
-                if (mMovement != null) mMovement.onTakeFocus(this, (Spannable) mText, dir);
+                else if (onCheckIsTextEditor() && getSelectionStart() < 0) Selection.setSelection(t, t.length());
+                mTouchFocusSelected = true;
             }
-        } else stopTextActionMode();
+            if (mError != null) showError();
+            mSelectionMoved = false;
+            if (spans) MetaKeyKeyListener.resetMetaState((Spannable) mText);
+        } else {
+            mTapped = -1;
+            if (mError != null) hideError();
+            stopTextActionMode();
+        }
         if (mTransformation != null) mTransformation.onFocusChanged(this, mText, focused, dir, prev);
         invalidate();
+        super.onFocusChanged(focused, dir, prev);
     }
-    private boolean mTextLongPress;
+    public boolean didTouchFocusSelect() { return mTouchFocusSelected; }
+    /** Also what a finger that scrolls the text calls (Touch): its lift puts no cursor and brings no keyboard. */
+    @Override public void cancelLongPress() { super.cancelLongPress(); mIgnoreUp = true; }
+
     private float mDownX, mDownY;
+    /** As Android's: the movement method has the touch, and the finger's lift in a text with the focus puts the cursor there and brings the keyboard. */
     @Override public boolean onTouchEvent(MotionEvent e) {
         int a = e.getActionMasked();
         if (a == MotionEvent.ACTION_DOWN) {
-            mTextLongPress = false;
+            mTouchFocusSelected = mIgnoreUp = false;
+            // (Another button of a mouse than its first is no tap of the text: its cursor and its selection stay.)
+            mDiscardUp = e.isFromSource(InputDevice.SOURCE_MOUSE) && e.getButtonState() != 0 && !e.isButtonPressed(MotionEvent.BUTTON_PRIMARY);
+            final int taps = tapsWith(e);
             mDownX = e.getX();
             mDownY = e.getY();
-        }
-        boolean superResult = super.onTouchEvent(e);
-        // ArrowKeyMovementMethod would otherwise collapse the selection on release.
-        if (mTextLongPress && a == MotionEvent.ACTION_UP) return true;
-        if (a == MotionEvent.ACTION_UP) stopTextActionMode();
-        if ((mMovement != null || onCheckIsTextEditor()) && isEnabled() && mText instanceof Spannable && mLayout != null) {
-            boolean handled = false;
-            if (mMovement != null) handled |= mMovement.onTouchEvent(this, (Spannable) mText, e);
-            if (a == MotionEvent.ACTION_UP && isFocused() && onCheckIsTextEditor()) {
-                if (!(mMovement instanceof ArrowKeyMovementMethod)) { int off = getOffsetForPosition(e.getX(), e.getY()); if (off >= 0) Selection.setSelection((Spannable) mText, off); }
-                mBlinkStart = android.os.SystemClock.uptimeMillis(); invalidate();   // the cursor shown at once, where it stays too
-                megler.InputMethods.show(this);
-                handled = true;
+            if (mText instanceof Spannable && hasEditor()) mTapped = getOffsetForPosition(mDownX, mDownY);
+            if (taps > 1 && canSelectText() && (e.isFromSource(InputDevice.SOURCE_MOUSE) || onText(mDownX, mDownY)) && requestFocus()) {
+                stopTextActionMode();
+                mTookByTaps = take(taps == 2 ? WORDS : PARAGRAPHS, mTapped);
+                if (mTookByTaps) return true;
             }
-            if (handled) return true;
+        } else if (mTaking != NOTHING_TAKEN || a == MotionEvent.ACTION_MOVE && drawnByMouse(e)) {
+            if (a == MotionEvent.ACTION_MOVE) { takeOn(getOffsetForPosition(e.getX(), e.getY())); return true; }
+            if (a == MotionEvent.ACTION_UP || a == MotionEvent.ACTION_CANCEL) {
+                mUpAt = e.getEventTime();
+                mTaking = NOTHING_TAKEN;
+                /* (What a press has taken has its commands already; what taps or a mouse have gets them as they let go.) */
+                if (mTookByTaps) {
+                    mTookByTaps = false;
+                    if (a == MotionEvent.ACTION_UP && hasSelection()) startTextActionMode();
+                    return true;
+                }
+            }
+        } else if (a == MotionEvent.ACTION_UP) mUpAt = e.getEventTime();
+        else if (a == MotionEvent.ACTION_MOVE && !near(e)) mStrayed = true;
+        boolean superResult = super.onTouchEvent(e);
+        // The lift after a long press would take the selection from what that made or was made for.
+        if (mDiscardUp && a == MotionEvent.ACTION_UP) { mDiscardUp = false; return superResult; }
+        if (mMovement == null && !onCheckIsTextEditor() || !isEnabled() || !(mText instanceof Spannable) || mLayout == null) return superResult;
+        boolean handled = mMovement != null && mMovement.onTouchEvent(this, (Spannable) mText, e);
+        if (a == MotionEvent.ACTION_UP && !mIgnoreUp && isFocused() && (isTextEditable() || mTextIsSelectable)) {
+            int at = getOffsetForPosition(e.getX(), e.getY());
+            // (The links of a text that can be selected have no movement method of their own.)
+            if (mLinksClickable && mAutoLinkMask != 0 && mTextIsSelectable) {
+                ClickableSpan[] links = ((Spannable) mText).getSpans(at, at, ClickableSpan.class);
+                if (links.length > 0) links[0].onClick(this);
+            }
+            if (isTextEditable() && getShowSoftInputOnFocus()) megler.InputMethods.show(this);
+            stopTextActionMode();
+            // (All of it was selected as the focus came: this touch leaves it so.)
+            if (at >= 0 && mText.length() > 0 && !(mSelectAllOnFocus && didTouchFocusSelect())) Selection.setSelection((Spannable) mText, Math.min(at, mText.length()));
+            mBlinkStart = android.os.SystemClock.uptimeMillis();   // the cursor shown at once, where it stays too
+            invalidate();
+            handled = true;
         }
-        return superResult;
+        return handled || superResult;
     }
     @Override public boolean performClick() {
         boolean r = super.performClick();
-        if (onCheckIsTextEditor()) { if (!isFocused()) requestFocus(); megler.InputMethods.show(this); }
+        // (Not for the click that ends a drag of the text.)
+        if (onCheckIsTextEditor() && !mIgnoreUp) { if (!isFocused()) requestFocus(); if (mShowSoftInputOnFocus) megler.InputMethods.show(this); }
         return r;
     }
     @Override public boolean performLongClick() {
-        if (super.performLongClick()) return true;
+        // (Where anything took it, the app's own listener too, the finger's lift is not the text's.)
+        mLongClicked = true;
+        try { return mDiscardUp = super.performLongClick() || longPressed(); } finally { mLongClicked = false; }
+    }
+    /* A mouse's right button brings what can be done with the text as a menu where it was pressed, the cursor put there or the selection kept under it (a
+       long press has it over the text instead), as Android's Editor.onCreateContextMenu. */
+    private boolean mLongClicked;
+    private float mMenuX = Float.NaN, mMenuY = Float.NaN;
+    @Override public boolean showContextMenu(float x, float y) {
+        mMenuX = x;
+        mMenuY = y;
+        try { return super.showContextMenu(x, y); } finally { mMenuX = mMenuY = Float.NaN; }
+    }
+    @Override protected void onCreateContextMenu(android.view.ContextMenu menu) {
+        super.onCreateContextMenu(menu);
+        if (mLongClicked || Float.isNaN(mMenuX) || Float.isNaN(mMenuY) || !hasEditor() || !isEnabled()) return;
+        final int at = getOffsetForPosition(mMenuX, mMenuY);
+        if (at < 0) return;
+        requestFocus();
+        stopTextActionModeKeepingSelection();
+        final int start = Math.min(getSelectionStart(), getSelectionEnd()), end = Math.max(getSelectionStart(), getSelectionEnd());
+        if (mText instanceof Spannable && canSelectText() && (start == end || at < start || at > end)) Selection.setSelection((Spannable) mText, at);
+        final MenuItem.OnMenuItemClickListener picked = item -> onTextContextMenuItem(item.getItemId());
+        if (mText instanceof Editable) menu.add(Menu.NONE, android.R.id.cut, 4, android.R.string.cut).setAlphabeticShortcut('x').setEnabled(canCut()).setOnMenuItemClickListener(picked);
+        menu.add(Menu.NONE, android.R.id.copy, 5, android.R.string.copy).setAlphabeticShortcut('c').setEnabled(canCopy()).setOnMenuItemClickListener(picked);
+        if (mText instanceof Editable) menu.add(Menu.NONE, android.R.id.paste, 6, android.R.string.paste).setAlphabeticShortcut('v').setEnabled(canPaste()).setOnMenuItemClickListener(picked);
+        menu.add(Menu.NONE, android.R.id.shareText, 7, megler.IR.string.share).setEnabled(canShare()).setOnMenuItemClickListener(picked);
+        menu.add(Menu.NONE, android.R.id.selectAll, 8, android.R.string.selectAll).setAlphabeticShortcut('a').setEnabled(canSelectAllText()).setOnMenuItemClickListener(picked);
+    }
+    private boolean longPressed() {
         if (!isEnabled() || !(mText instanceof Spannable) || !(isTextEditable() || mTextIsSelectable)) return false;
         requestFocus();
         int offset = getOffsetForPosition(mDownX, mDownY);
-        /* (Within what is selected already its commands come back; beside it another word is taken.) */
-        boolean within = hasSelection() && offset >= Math.min(getSelectionStart(), getSelectionEnd()) && offset <= Math.max(getSelectionStart(), getSelectionEnd());
-        if (!within) stopTextActionMode();
-        if (!within && mText.length() > 0) {
-            if (offset < 0) selectAll();
-            else if (offset == mText.length() || Character.isWhitespace(mText.charAt(offset))) {
-                Selection.setSelection((Spannable) mText, offset);
-            } else {
-                java.text.BreakIterator words = java.text.BreakIterator.getWordInstance();
-                words.setText(mText.toString());
-                Selection.setSelection((Spannable) mText, words.preceding(offset + 1), words.following(offset));
-            }
+        /* (Beside the text the press puts the cursor there. Within what is selected already its commands come back; beside it another word is taken.) */
+        final boolean on = onText(mDownX, mDownY);
+        boolean within = on && hasSelection() && offset >= Math.min(getSelectionStart(), getSelectionEnd()) && offset <= Math.max(getSelectionStart(), getSelectionEnd());
+        if (!within) {
+            stopTextActionMode();
+            if (!on || !take(WORDS, offset)) Selection.setSelection((Spannable) mText, Math.max(0, offset));
         }
         invalidate();
-        mTextLongPress = startTextActionMode();
-        if (mTextLongPress) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
-        return mTextLongPress;
+        boolean commands = startTextActionMode();
+        if (commands) performHapticFeedback(HapticFeedbackConstants.LONG_PRESS);
+        return commands;
+    }
+
+    // ---- what a press, taps and a mouse take of the text, as Android's Editor (SelectionModifierCursorController, EditorTouchState)
+    private static final int NOTHING_TAKEN = 0, LETTERS = 1, WORDS = 2, PARAGRAPHS = 3;
+    /* By what the finger takes on as it moves, and what it took first, which stays taken; and whether taps or a mouse began it. */
+    private int mTaking, mTookFrom, mTookTo;
+    private boolean mTookByTaps;
+    /* The taps one after another: how many, when the last one came and went, and whether its finger went away from there. */
+    private int mTaps;
+    private long mDownAt, mUpAt;
+    private boolean mStrayed;
+    private boolean near(MotionEvent e) {
+        final float dx = e.getX() - mDownX, dy = e.getY() - mDownY;
+        final int slop = ViewConfiguration.get(getContext()).getScaledDoubleTapSlop();
+        return dx * dx + dy * dy < (float) slop * slop;
+    }
+    /* How many taps at one place this finger makes it: a second within the time for that, and a mouse's third. */
+    private int tapsWith(MotionEvent e) {
+        final long at = e.getEventTime(), time = ViewConfiguration.getDoubleTapTimeout();
+        final boolean again = at - mUpAt <= time && mUpAt - mDownAt <= time && (mTaps == 1 || mTaps == 2 && e.isFromSource(InputDevice.SOURCE_MOUSE));
+        final boolean there = again && !mStrayed && near(e);
+        mTaps = again ? mTaps + 1 : 1;
+        mDownAt = at;
+        mStrayed = mTookByTaps = false;
+        mTaking = NOTHING_TAKEN;
+        return there ? mTaps : 1;
+    }
+    /* A mouse that has gone off with its button held takes the letters on its way. */
+    private boolean drawnByMouse(MotionEvent e) {
+        if (!e.isFromSource(InputDevice.SOURCE_MOUSE) || !e.isButtonPressed(MotionEvent.BUTTON_PRIMARY) || mDiscardUp || mTapped < 0 || !isFocused() && !isFocusableInTouchMode() || !canSelectText()
+            || getOffsetForPosition(e.getX(), e.getY()) == mTapped) return false;
+        stopTextActionMode();
+        requestFocus();
+        return mTookByTaps = take(LETTERS, mTapped);
+    }
+    /* Whether that is on a line's letters, not beside them. */
+    private boolean onText(float x, float y) {
+        final Layout l = currentLayout();
+        if (l == null) return false;
+        final int line = l.getLineForVertical((int) Math.min(getHeight() - getTotalPaddingBottom() - 1, Math.max(0, y - getTotalPaddingTop())) + getScrollY());
+        final float at = Math.min(getWidth() - getTotalPaddingRight() - 1, Math.max(0, x - getTotalPaddingLeft())) + getScrollX();
+        return at >= l.getLineLeft(line) && at <= l.getLineRight(line);
+    }
+    /* A password, a number, an address: taken whole, whatever of it is pressed. */
+    private boolean takenWhole() {
+        final int kind = mInputType & EditorInfo.TYPE_MASK_CLASS, variation = mInputType & EditorInfo.TYPE_MASK_VARIATION;
+        return mTransformation instanceof PasswordTransformationMethod || kind == EditorInfo.TYPE_CLASS_NUMBER || kind == EditorInfo.TYPE_CLASS_PHONE || kind == EditorInfo.TYPE_CLASS_DATETIME
+            || variation == EditorInfo.TYPE_TEXT_VARIATION_URI || variation == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_ADDRESS || variation == EditorInfo.TYPE_TEXT_VARIATION_WEB_EMAIL_ADDRESS
+            || variation == EditorInfo.TYPE_TEXT_VARIATION_FILTER;
+    }
+    /* What there is at a place: a link, a word -- the one that ends there too --, else the character; or the paragraph. */
+    private int[] at(int by, int offset) {
+        final int length = mText.length();
+        if (by == LETTERS) return new int[] { offset, offset };
+        if (by == PARAGRAPHS) {
+            final int end = TextUtils.indexOf(mText, '\n', offset);
+            return new int[] { offset == 0 ? 0 : TextUtils.lastIndexOf(mText, '\n', offset - 1) + 1, end < 0 ? length : end + 1 };
+        }
+        final android.text.style.URLSpan[] links = ((Spanned) mText).getSpans(offset, offset, android.text.style.URLSpan.class);
+        if (links.length > 0) return new int[] { ((Spanned) mText).getSpanStart(links[0]), ((Spanned) mText).getSpanEnd(links[0]) };
+        final android.text.method.WordIterator words = getWordIterator();
+        words.setCharSequence(mText, offset, offset);
+        final int start = words.getBeginning(offset), end = words.getEnd(offset);
+        if (start != java.text.BreakIterator.DONE && end != java.text.BreakIterator.DONE && start != end) return new int[] { start, end };
+        final megler.Graphemes letters = new megler.Graphemes(mText.toString(), null);
+        final int after = letters.cursor(offset, Paint.CURSOR_AFTER);
+        return new int[] { letters.cursor(after, Paint.CURSOR_BEFORE), after };
+    }
+    private boolean take(int by, int offset) {
+        if (mText.length() == 0 || offset < 0 || offset > mText.length()) return false;
+        if (by != LETTERS && takenWhole()) { selectAll(); mTaking = by; mTookFrom = 0; mTookTo = mText.length(); return true; }
+        final int[] what = at(by, offset);
+        if (by != LETTERS && what[0] >= what[1]) return false;
+        mTaking = by;
+        mTookFrom = what[0];
+        mTookTo = what[1];
+        /* (The page is not to be scrolled by the finger that takes on.) */
+        if (getParent() != null) getParent().requestDisallowInterceptTouchEvent(true);
+        Selection.setSelection((Spannable) mText, what[0], what[1]);
+        return true;
+    }
+    private void takeOn(int offset) {
+        if (offset < 0 || offset > mText.length() || !(mText instanceof Spannable)) return;
+        final int[] what = at(mTaking, offset);
+        if (mTaking == LETTERS) Selection.setSelection((Spannable) mText, Math.min(mTookFrom, mText.length()), offset);
+        else Selection.setSelection((Spannable) mText, Math.min(mTookFrom, what[0]), Math.min(mText.length(), Math.max(mTookTo, what[1])));
     }
 
     // ---- the commands of the selection or of the cursor: a floating action mode of the window's, as Android's Editor starts it
@@ -1226,7 +2089,12 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         });
     }
     @Override protected void onScrollChanged(int l, int t, int ol, int ot) { super.onScrollChanged(l, t, ol, ot); if (mTextActionMode != null) mTextActionMode.invalidateContentRect(); }
-    @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); stopTextActionModeKeepingSelection(); }
+    @Override protected void onDetachedFromWindow() {
+        super.onDetachedFromWindow();
+        if (mPreDrawRegistered) { getViewTreeObserver().removeOnPreDrawListener(this); mPreDrawDetached = true; }
+        if (mError != null) hideError();
+        stopTextActionModeKeepingSelection();
+    }
     /** The back key ends them before the keyboard or the activity hears of it. */
     @Override public boolean onKeyPreIme(int code, KeyEvent e) { return code == KeyEvent.KEYCODE_BACK && handleBackInTextActionModeIfNeeded(e) || super.onKeyPreIme(code, e); }
     public boolean handleBackInTextActionModeIfNeeded(KeyEvent e) {
@@ -1313,14 +2181,14 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     }
 
     // ---- state
-    @Override protected android.os.Parcelable onSaveInstanceState() {
+    @Override public android.os.Parcelable onSaveInstanceState() {
         android.os.Parcelable s = super.onSaveInstanceState();
         if (!mFreezesText && !(mText instanceof Editable)) return s;
         SavedState ss = new SavedState(s);
         ss.text = mText.toString(); ss.selStart = getSelectionStart(); ss.selEnd = getSelectionEnd();
         return ss;
     }
-    @Override protected void onRestoreInstanceState(android.os.Parcelable s) {
+    @Override public void onRestoreInstanceState(android.os.Parcelable s) {
         if (!(s instanceof SavedState)) { super.onRestoreInstanceState(s); return; }
         SavedState ss = (SavedState) s;
         super.onRestoreInstanceState(ss.getSuperState());
@@ -1328,16 +2196,28 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
         if (ss.selStart >= 0 && mText instanceof Spannable) Selection.setSelection((Spannable) mText, Math.min(ss.selStart, mText.length()), Math.min(ss.selEnd, mText.length()));
     }
     @Override public CharSequence getAccessibilityClassName() { return TextView.class.getName(); }
+    @Override public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo i) {
+        super.onInitializeAccessibilityNodeInfoInternal(i);
+        i.setPassword(getTransformationMethod() instanceof android.text.method.PasswordTransformationMethod);
+        i.setText(android.text.TextUtils.isEmpty(getText()) ? getHint() : getTransformed());
+    }
+    @Override public void onPopulateAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent e) {
+        super.onPopulateAccessibilityEventInternal(e);
+        final CharSequence t = android.text.TextUtils.isEmpty(getText()) ? getHint() : getTransformed();
+        if (!android.text.TextUtils.isEmpty(t) && e.getText() != null) e.getText().add(t);
+    }
     public static int getTextColor(Context c, TypedArray a, int def) { return def; }
     public void setRawTextSizeMegler(float s) { setRawTextSize(s); }
-    public int getMarqueeRepeatLimit() { return 0; }
-    public boolean bringPointIntoView(int offset) { return false; }
-    public boolean moveCursorToVisibleOffset() { return false; }
-    public void cancelLongPress() {}
-    public void clearComposingText() {}
-    public boolean isSuggestionsEnabled() { return false; }
-    public void setTextClassifier(android.view.textclassifier.TextClassifier c) {}
-    public android.view.textclassifier.TextClassifier getTextClassifier() { return android.view.textclassifier.TextClassifier.NO_OP; }
+    public void clearComposingText() { if (mText instanceof Spannable) android.view.inputmethod.BaseInputConnection.removeComposingSpans((Spannable) mText); }
+    public boolean isSuggestionsEnabled() {
+        if ((mInputType & EditorInfo.TYPE_MASK_CLASS) != EditorInfo.TYPE_CLASS_TEXT || (mInputType & EditorInfo.TYPE_TEXT_FLAG_NO_SUGGESTIONS) != 0) return false;
+        final int v = mInputType & EditorInfo.TYPE_MASK_VARIATION;
+        return v == EditorInfo.TYPE_TEXT_VARIATION_NORMAL || v == EditorInfo.TYPE_TEXT_VARIATION_EMAIL_SUBJECT || v == EditorInfo.TYPE_TEXT_VARIATION_LONG_MESSAGE
+            || v == EditorInfo.TYPE_TEXT_VARIATION_SHORT_MESSAGE || v == EditorInfo.TYPE_TEXT_VARIATION_WEB_EDIT_TEXT;
+    }
+    private android.view.textclassifier.TextClassifier mTextClassifier;
+    public void setTextClassifier(android.view.textclassifier.TextClassifier c) { mTextClassifier = c; }
+    public android.view.textclassifier.TextClassifier getTextClassifier() { return mTextClassifier != null ? mTextClassifier : android.view.textclassifier.TextClassifier.NO_OP; }
     /** The paint, the direction and the line breaking a text was measured with (PrecomputedText), taken as this view's. */
     public void setTextMetricsParams(android.text.PrecomputedText.Params p) {
         mTextPaint.set(p.getTextPaint());
@@ -1367,7 +2247,6 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public static android.content.res.ColorStateList getTextColors(android.content.Context p0, android.content.res.TypedArray p1) { return null; }
     public static void preloadFontCache() {}
     public void addExtraDataToAccessibilityNodeInfo(android.view.accessibility.AccessibilityNodeInfo p0, java.lang.String p1, android.os.Bundle p2) {}
-    public boolean bringPointIntoView(int p0, boolean p1) { return false; }
     public boolean canRedo() { return false; }
     public boolean canRequestAutofill() { return false; }
     public boolean canUndo() { return false; }
@@ -1381,51 +2260,43 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public int[] getAutoSizeTextAvailableSizes() { return mAutoSizes != null ? mAutoSizes.clone() : new int[0]; }
     public java.lang.String[] getAutofillHints() { return null; }
     public android.view.autofill.AutofillValue getAutofillValue() { return null; }
-    protected int getBottomPaddingOffset() { return 0; }
     public android.view.inputmethod.CursorAnchorInfo getCursorAnchorInfo(int p0, android.view.inputmethod.CursorAnchorInfo.Builder p1, android.graphics.Matrix p2) { return null; }
-    protected int getFadeHeight(boolean p0) { return 0; }
-    protected int getFadeTop(boolean p0) { return 0; }
-    public void getFocusedRect(android.graphics.Rect p0) {}
     public int getFocusedSearchResultHighlightColor() { return (megler.Fill.get(meglerFill, "FocusedSearchResultHighlightColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultHighlightColor") : 0); }
     public int getFocusedSearchResultIndex() { return (megler.Fill.get(meglerFill, "FocusedSearchResultIndex") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "FocusedSearchResultIndex") : 0); }
     public android.text.Highlights getHighlights() { return (android.text.Highlights) megler.Fill.get(meglerFill, "Highlights"); }
     public int getHorizontalOffsetForDrawables() { return 0; }
-    public boolean getHorizontallyScrolling() { return false; }
-    public android.os.LocaleList getImeHintLocales() { return null; }
     public java.lang.CharSequence getIterableTextForAccessibility() { return null; }
-    protected float getLeftFadingEdgeStrength() { return 0f; }
-    protected int getLeftPaddingOffset() { return 0; }
     public int getLineAtCoordinate(float p0) { return 0; }
     public int getLineBreakStyle() { return 0; }
     public int getLineBreakWordStyle() { return 0; }
     public android.graphics.Paint.FontMetrics getMinimumFontMetrics() { return (android.graphics.Paint.FontMetrics) megler.Fill.get(meglerFill, "MinimumFontMetrics"); }
-    protected float getRightFadingEdgeStrength() { return 0f; }
-    protected int getRightPaddingOffset() { return 0; }
     public float getScaledTextSize() { return 0f; }
     public int getSearchResultHighlightColor() { return (megler.Fill.get(meglerFill, "SearchResultHighlightColor") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "SearchResultHighlightColor") : 0); }
     public int[] getSearchResultHighlights() { return (int[]) megler.Fill.get(meglerFill, "SearchResultHighlights"); }
-    public java.lang.String getSelectedText() { return null; }
+    public java.lang.String getSelectedText() {
+        if (!hasSelection()) return null;
+        final int a = getSelectionStart(), b = getSelectionEnd();
+        return String.valueOf(mText.subSequence(Math.min(a, b), Math.max(a, b)));
+    }
     public void getSelection(int p0, int p1, android.text.Layout.SelectionRectangleConsumer p2) {}
     public boolean getShiftDrawingOffsetForStartOverhang() { return (megler.Fill.get(meglerFill, "ShiftDrawingOffsetForStartOverhang") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "ShiftDrawingOffsetForStartOverhang") : false); }
     public java.util.Locale getSpellCheckerLocale() { return null; }
     public android.view.inputmethod.TextBoundsInfo getTextBoundsInfo(android.graphics.RectF p0) { return null; }
     public android.text.TextDirectionHeuristic getTextDirectionHeuristic() { return android.text.TextDirectionHeuristics.FIRSTSTRONG_LTR; }
-    public java.util.Locale getTextServicesLocale() { return null; }
-    protected int getTopPaddingOffset() { return 0; }
-    public int getTypefaceStyle() { return 0; }
+    public java.util.Locale getTextServicesLocale() { return java.util.Locale.getDefault(); }
+    public int getTypefaceStyle() { Typeface t = mTextPaint.getTypeface(); return t != null ? t.getStyle() : Typeface.NORMAL; }
     public boolean getUseBoundsForWidth() { return (megler.Fill.get(meglerFill, "UseBoundsForWidth") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "UseBoundsForWidth") : false); }
-    public android.text.method.WordIterator getWordIterator() { return null; }
+    /** The text's words, for the keys that go by them; each time a new one, of the text's language as it is. */
+    public android.text.method.WordIterator getWordIterator() { return new WordIterator(getTextLocale()); }
     public boolean handleClick(android.view.textclassifier.TextLinks.TextLinkSpan p0) { return false; }
-    public void hideErrorIfUnchanged() {}
     public void hideFloatingToolbar(int p0) {}
     public void hideHint() {}
     public boolean isAccessibilitySelectionExtendable() { return false; }
-    public boolean isAnyPasswordInputType() { return false; }
+    public boolean isAnyPasswordInputType() { return isPasswordInputType(mInputType) || isVisiblePasswordInputType(mInputType); }
     public boolean isAutoHandwritingEnabled() { return false; }
     public boolean isCursorVisibleFromAttr() { return false; }
     public boolean isLocalePreferredLineHeightForMinimumUsed() { return (megler.Fill.get(meglerFill, "LocalePreferredLineHeightForMinimumUsed") instanceof Boolean ? (Boolean) megler.Fill.get(meglerFill, "LocalePreferredLineHeightForMinimumUsed") : false); }
     public boolean isOffsetMappingAvailable() { return false; }
-    protected boolean isPaddingOffsetRequired() { return false; }
     public boolean isPositionVisible(float p0, float p1) { return false; }
     public boolean isStylusHandwritingAvailable() { return false; }
     public void makeNewLayout(int p0, int p1, android.text.BoringLayout.Metrics p2, android.text.BoringLayout.Metrics p3, int p4, boolean p5) {}
@@ -1435,21 +2306,15 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void onActivityResult(int p0, int p1, android.content.Intent p2) {}
     public void onCommitCompletion(android.view.inputmethod.CompletionInfo p0) {}
     public void onCommitCorrection(android.view.inputmethod.CorrectionInfo p0) {}
-    protected void onCreateContextMenu(android.view.ContextMenu p0) {}
     public void onCreateViewTranslationRequest(int[] p0, java.util.function.Consumer p1) {}
-    protected void onDetachedFromWindowInternal() {}
-    public void onInitializeAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
-    public void onInitializeAccessibilityNodeInfoInternal(android.view.accessibility.AccessibilityNodeInfo p0) {}
     public void onInputConnectionClosedInternal() {}
     public void onInputConnectionOpenedInternal(android.view.inputmethod.InputConnection p0, android.view.inputmethod.EditorInfo p1, android.os.Handler p2) {}
     public void onPerformSpellCheck() {}
-    public void onPopulateAccessibilityEventInternal(android.view.accessibility.AccessibilityEvent p0) {}
     protected void onProvideStructure(android.view.ViewStructure p0, int p1, int p2) {}
     public void onRequestCursorUpdatesInternal(int p0, int p1) {}
     public void onResolveDrawables(int p0) {}
     public void onScreenStateChanged(int p0) {}
     public int originalToTransformed(int p0, int p1) { return 0; }
-    public boolean performAccessibilityActionInternal(int p0, android.os.Bundle p1) { return false; }
     public int performHandwritingDeleteGesture(android.view.inputmethod.DeleteGesture p0) { return 0; }
     public int performHandwritingDeleteRangeGesture(android.view.inputmethod.DeleteRangeGesture p0) { return 0; }
     public int performHandwritingInsertGesture(android.view.inputmethod.InsertGesture p0) { return 0; }
@@ -1462,9 +2327,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void prepareForExtendedAccessibilitySelection() {}
     public boolean previewHandwritingGesture(android.view.inputmethod.PreviewableHandwritingGesture p0, android.os.CancellationSignal p1) { return false; }
     public boolean requestActionMode(android.view.textclassifier.TextLinks.TextLinkSpan p0) { return false; }
-    public void resetErrorChangedFlag() {}
     protected void resetResolvedDrawables() {}
-    public void sendAccessibilityEventInternal(int p0) {}
     public void setAccessibilitySelection(int p0, int p1) {}
     public void setEnforceImePolicyUser(android.os.UserHandle p0) {}
     public void setExtracting(android.view.inputmethod.ExtractedTextRequest p0) {}
@@ -1472,10 +2335,8 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setFocusedSearchResultIndex(int p0) { meglerFill = megler.Fill.put(meglerFill, "FocusedSearchResultIndex", Integer.valueOf(p0)); }
     public void setHighlights(android.text.Highlights p0) { meglerFill = megler.Fill.put(meglerFill, "Highlights", p0); }
     public void setImeConsumesInput(boolean p0) {}
-    public void setInputExtras(int p0) {}
     public void setLocalePreferredLineHeightForMinimumUsed(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "LocalePreferredLineHeightForMinimumUsed", Boolean.valueOf(p0)); }
     public void setMinimumFontMetrics(android.graphics.Paint.FontMetrics p0) { meglerFill = megler.Fill.put(meglerFill, "MinimumFontMetrics", p0); }
-    public void setScroller(android.widget.Scroller p0) {}
     public void setSearchResultHighlightColor(int p0) { meglerFill = megler.Fill.put(meglerFill, "SearchResultHighlightColor", Integer.valueOf(p0)); }
     public void setSearchResultHighlights(int[] p0) { meglerFill = megler.Fill.put(meglerFill, "SearchResultHighlights", p0); }
     public void setShiftDrawingOffsetForStartOverhang(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "ShiftDrawingOffsetForStartOverhang", Boolean.valueOf(p0)); }
@@ -1486,9 +2347,7 @@ public class TextView extends View implements ViewTreeObserver.OnPreDrawListener
     public void setUseBoundsForWidth(boolean p0) { meglerFill = megler.Fill.put(meglerFill, "UseBoundsForWidth", Boolean.valueOf(p0)); }
     public boolean shouldTrackHandwritingArea() { return false; }
     public boolean showUIForTouchScreen() { return false; }
-    protected void startMarquee() {}
-    protected void stopMarquee() {}
-    protected boolean supportsAutoSizeText() { return false; }
+    protected boolean supportsAutoSizeText() { return true; }
     public int transformedToOriginal(int p0, int p1) { return 0; }
     public boolean useDynamicLayout() { return false; }
     // ---- end of generated members

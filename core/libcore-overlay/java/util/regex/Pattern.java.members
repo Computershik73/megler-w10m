@@ -1,0 +1,12 @@
+
+    // Megler: Java 11's asMatchPredicate, which Android has from Android 14 (API 34).
+
+    public java.util.function.Predicate<String> asMatchPredicate() {
+        return s -> matcher(s).matches();
+    }
+
+    // Megler: Android 9's asPredicate's lambda, by its compiler's name for it (javac 8 and D8 give it another). ART's boot image is written by
+    // core-oj's own list of this class's methods, each looked up in the class that runs, and dex2oat stops at one that is not there.
+    public static boolean lambda$asPredicate$0(Pattern p, String s) {
+        return p.matcher(s).find();
+    }

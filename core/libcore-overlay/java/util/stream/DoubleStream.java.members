@@ -1,0 +1,32 @@
+
+    // Megler: Java 9's takeWhile, dropWhile and iterate with an end, and Java 16's mapMulti, which Android has from Android 14 (API 34).
+
+    default DoubleStream takeWhile(DoublePredicate predicate) {
+        java.util.Objects.requireNonNull(predicate);
+        return boxed().takeWhile(predicate::test).mapToDouble(Double::doubleValue);
+    }
+
+    default DoubleStream dropWhile(DoublePredicate predicate) {
+        java.util.Objects.requireNonNull(predicate);
+        return boxed().dropWhile(predicate::test).mapToDouble(Double::doubleValue);
+    }
+
+    public static DoubleStream iterate(double seed, DoublePredicate hasNext, DoubleUnaryOperator next) {
+        java.util.Objects.requireNonNull(hasNext);
+        java.util.Objects.requireNonNull(next);
+        return DoubleStream.iterate(seed, next).takeWhile(hasNext);
+    }
+
+    @FunctionalInterface
+    interface DoubleMapMultiConsumer {
+        void accept(double value, java.util.function.DoubleConsumer ic);
+    }
+
+    default DoubleStream mapMulti(DoubleMapMultiConsumer mapper) {
+        java.util.Objects.requireNonNull(mapper);
+        return flatMap(e -> {
+            DoubleStream.Builder all = DoubleStream.builder();
+            mapper.accept(e, all::accept);
+            return all.build();
+        });
+    }

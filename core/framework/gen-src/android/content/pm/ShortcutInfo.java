@@ -66,7 +66,15 @@ public final class ShortcutInfo implements android.os.Parcelable {
     public void clearIconPendingSave() {}
     public void clearImplicitRankAndRankChangedFlag() {}
     public android.content.pm.ShortcutInfo clone(int p0) { return new android.content.pm.ShortcutInfo(); }
-    public void copyNonNullFieldsFrom(android.content.pm.ShortcutInfo p0) {}
+    // Megler: what a builder was given is what is kept (meglerProps), and the manager marks what it has taken (ShortcutManager).
+    public void copyNonNullFieldsFrom(android.content.pm.ShortcutInfo s) {
+        for (java.util.Map.Entry<String, Object> e : s.meglerProps.entrySet()) if (e.getValue() != null) meglerProps.put(e.getKey(), e.getValue());
+    }
+    android.content.pm.ShortcutInfo with(String name, Object value) {
+        meglerProps.put(name, value);
+        return this;
+    }
+    private int number(String name) { return meglerProps.get(name) instanceof Integer ? (Integer) meglerProps.get(name) : 0; }
     public int describeContents() { return 0; }
     public void enforceMandatoryFields(boolean p0) {}
     public void ensureUpdatableWith(android.content.pm.ShortcutInfo p0, boolean p1) {}
@@ -78,7 +86,7 @@ public final class ShortcutInfo implements android.os.Parcelable {
     public java.util.Set getCategories() { return (meglerProps.get("Categories") != null ? (java.util.Set) meglerProps.get("Categories") : new java.util.HashSet()); }
     public java.lang.CharSequence getDisabledMessage() { return (java.lang.CharSequence) meglerProps.get("DisabledMessage"); }
     public java.lang.String getDisabledMessageResName() { return (java.lang.String) meglerProps.get("DisabledMessageResName"); }
-    public int getDisabledMessageResourceId() { return (meglerProps.get("DisabledMessageResourceId") instanceof Integer ? (Integer) meglerProps.get("DisabledMessageResourceId") : 0); }
+    public int getDisabledMessageResourceId() { return number("DisabledMessageResId"); }
     public int getDisabledReason() { return (meglerProps.get("DisabledReason") instanceof Integer ? (Integer) meglerProps.get("DisabledReason") : 0); }
     public int getExcludedFromSurfaces() { return (meglerProps.get("ExcludedFromSurfaces") instanceof Integer ? (Integer) meglerProps.get("ExcludedFromSurfaces") : 0); }
     public android.os.PersistableBundle getExtras() { return (android.os.PersistableBundle) meglerProps.get("Extras"); }
@@ -89,7 +97,10 @@ public final class ShortcutInfo implements android.os.Parcelable {
     public java.lang.String getIconUri() { return (java.lang.String) meglerProps.get("IconUri"); }
     public java.lang.String getId() { return (java.lang.String) meglerProps.get("Id"); }
     public int getImplicitRank() { return (meglerProps.get("ImplicitRank") instanceof Integer ? (Integer) meglerProps.get("ImplicitRank") : 0); }
-    public android.content.Intent getIntent() { return (android.content.Intent) meglerProps.get("Intent"); }
+    public android.content.Intent getIntent() {
+        final android.content.Intent[] all = getIntents();
+        return all == null || all.length == 0 ? null : all[all.length - 1];
+    }
     public android.os.PersistableBundle[] getIntentPersistableExtrases() { return (android.os.PersistableBundle[]) meglerProps.get("IntentPersistableExtrases"); }
     public android.content.Intent[] getIntents() { return (android.content.Intent[]) meglerProps.get("Intents"); }
     public android.content.Intent[] getIntentsNoExtras() { return (android.content.Intent[]) meglerProps.get("IntentsNoExtras"); }
@@ -97,12 +108,12 @@ public final class ShortcutInfo implements android.os.Parcelable {
     public long getLastChangedTimestamp() { return (meglerProps.get("LastChangedTimestamp") instanceof Long ? (Long) meglerProps.get("LastChangedTimestamp") : 0L); }
     public android.content.LocusId getLocusId() { return (android.content.LocusId) meglerProps.get("LocusId"); }
     public java.lang.CharSequence getLongLabel() { return (java.lang.CharSequence) meglerProps.get("LongLabel"); }
-    public int getLongLabelResourceId() { return (meglerProps.get("LongLabelResourceId") instanceof Integer ? (Integer) meglerProps.get("LongLabelResourceId") : 0); }
+    public int getLongLabelResourceId() { return number("LongLabelResId"); }
     public java.lang.String getPackage() { return (java.lang.String) meglerProps.get("Package"); }
     public android.app.Person[] getPersons() { return (android.app.Person[]) meglerProps.get("Persons"); }
     public int getRank() { return (meglerProps.get("Rank") instanceof Integer ? (Integer) meglerProps.get("Rank") : 0); }
     public java.lang.CharSequence getShortLabel() { return (java.lang.CharSequence) meglerProps.get("ShortLabel"); }
-    public int getShortLabelResourceId() { return (meglerProps.get("ShortLabelResourceId") instanceof Integer ? (Integer) meglerProps.get("ShortLabelResourceId") : 0); }
+    public int getShortLabelResourceId() { return number("ShortLabelResId"); }
     public java.lang.String getStartingThemeResName() { return (java.lang.String) meglerProps.get("StartingThemeResName"); }
     public java.lang.CharSequence getText() { return (java.lang.CharSequence) meglerProps.get("Text"); }
     public int getTextResId() { return (meglerProps.get("TextResId") instanceof Integer ? (Integer) meglerProps.get("TextResId") : 0); }
@@ -110,7 +121,7 @@ public final class ShortcutInfo implements android.os.Parcelable {
     public java.lang.CharSequence getTitle() { return (java.lang.CharSequence) meglerProps.get("Title"); }
     public int getTitleResId() { return (meglerProps.get("TitleResId") instanceof Integer ? (Integer) meglerProps.get("TitleResId") : 0); }
     public java.lang.String getTitleResName() { return (java.lang.String) meglerProps.get("TitleResName"); }
-    public android.os.UserHandle getUserHandle() { return (android.os.UserHandle) meglerProps.get("UserHandle"); }
+    public android.os.UserHandle getUserHandle() { return android.os.Process.myUserHandle(); }
     public int getUserId() { return (meglerProps.get("UserId") instanceof Integer ? (Integer) meglerProps.get("UserId") : 0); }
     public boolean hasAdaptiveBitmap() { return false; }
     public boolean hasAnyResources() { return false; }
@@ -127,7 +138,7 @@ public final class ShortcutInfo implements android.os.Parcelable {
     public boolean isDeclaredInManifest() { return (meglerProps.get("DeclaredInManifest") instanceof Boolean ? (Boolean) meglerProps.get("DeclaredInManifest") : false); }
     public boolean isDynamic() { return (meglerProps.get("Dynamic") instanceof Boolean ? (Boolean) meglerProps.get("Dynamic") : false); }
     public boolean isDynamicVisible() { return (meglerProps.get("DynamicVisible") instanceof Boolean ? (Boolean) meglerProps.get("DynamicVisible") : false); }
-    public boolean isEnabled() { return (meglerProps.get("Enabled") instanceof Boolean ? (Boolean) meglerProps.get("Enabled") : false); }
+    public boolean isEnabled() { return !Boolean.FALSE.equals(meglerProps.get("Enabled")); }
     public boolean isExcludedFromSurfaces(int p0) { return false; }
     public boolean isFloating() { return (meglerProps.get("Floating") instanceof Boolean ? (Boolean) meglerProps.get("Floating") : false); }
     public boolean isIconPendingSave() { return (meglerProps.get("IconPendingSave") instanceof Boolean ? (Boolean) meglerProps.get("IconPendingSave") : false); }
@@ -176,8 +187,8 @@ public final class ShortcutInfo implements android.os.Parcelable {
     ShortcutInfo() { this((int) 0, (java.lang.String) null, (java.lang.String) null, (android.content.ComponentName) null, (android.graphics.drawable.Icon) null, (java.lang.CharSequence) null, (int) 0, (java.lang.String) null, (java.lang.CharSequence) null, (int) 0, (java.lang.String) null, (java.lang.CharSequence) null, (int) 0, (java.lang.String) null, (java.util.Set) null, (android.content.Intent[]) null, (int) 0, (android.os.PersistableBundle) null, (long) 0L, (int) 0, (int) 0, (java.lang.String) null, (java.lang.String) null, (java.lang.String) null, (int) 0, (android.app.Person[]) null, (android.content.LocusId) null, (java.lang.String) null, (java.util.Map) null); }
     public static class Builder {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
-        public Builder(android.content.Context p0) {}
-        public Builder(android.content.Context p0, java.lang.String p1) { meglerProps.put("Id", p1); }
+        public Builder(android.content.Context c) { if (c != null) meglerProps.put("Package", c.getPackageName()); }
+        public Builder(android.content.Context c, java.lang.String id) { this(c); setId(id); }
         public android.content.pm.ShortcutInfo.Builder addCapabilityBinding(android.content.pm.Capability p0, android.content.pm.CapabilityParams p1) { return this; }
         public android.content.pm.ShortcutInfo build() { android.content.pm.ShortcutInfo x = new android.content.pm.ShortcutInfo(); x.meglerProps.putAll(meglerProps); return x; }
         public android.content.pm.ShortcutInfo.Builder setActivity(android.content.ComponentName p0) { meglerProps.put("Activity", p0); return this; }
@@ -188,13 +199,13 @@ public final class ShortcutInfo implements android.os.Parcelable {
         public android.content.pm.ShortcutInfo.Builder setExtras(android.os.PersistableBundle p0) { meglerProps.put("Extras", p0); return this; }
         public android.content.pm.ShortcutInfo.Builder setIcon(android.graphics.drawable.Icon p0) { meglerProps.put("Icon", p0); return this; }
         public android.content.pm.ShortcutInfo.Builder setId(java.lang.String p0) { meglerProps.put("Id", p0); return this; }
-        public android.content.pm.ShortcutInfo.Builder setIntent(android.content.Intent p0) { meglerProps.put("Intent", p0); return this; }
+        public android.content.pm.ShortcutInfo.Builder setIntent(android.content.Intent i) { return setIntents(new android.content.Intent[] { i }); }
         public android.content.pm.ShortcutInfo.Builder setIntents(android.content.Intent[] p0) { meglerProps.put("Intents", p0); return this; }
         public android.content.pm.ShortcutInfo.Builder setLocusId(android.content.LocusId p0) { meglerProps.put("LocusId", p0); return this; }
         public android.content.pm.ShortcutInfo.Builder setLongLabel(java.lang.CharSequence p0) { meglerProps.put("LongLabel", p0); return this; }
         public android.content.pm.ShortcutInfo.Builder setLongLabelResId(int p0) { meglerProps.put("LongLabelResId", Integer.valueOf(p0)); return this; }
         public android.content.pm.ShortcutInfo.Builder setLongLived(boolean p0) { meglerProps.put("LongLived", Boolean.valueOf(p0)); return this; }
-        public android.content.pm.ShortcutInfo.Builder setPerson(android.app.Person p0) { meglerProps.put("Person", p0); return this; }
+        public android.content.pm.ShortcutInfo.Builder setPerson(android.app.Person p) { return setPersons(new android.app.Person[] { p }); }
         public android.content.pm.ShortcutInfo.Builder setPersons(android.app.Person[] p0) { meglerProps.put("Persons", p0); return this; }
         public android.content.pm.ShortcutInfo.Builder setRank(int p0) { meglerProps.put("Rank", Integer.valueOf(p0)); return this; }
         public android.content.pm.ShortcutInfo.Builder setShortLabel(java.lang.CharSequence p0) { meglerProps.put("ShortLabel", p0); return this; }

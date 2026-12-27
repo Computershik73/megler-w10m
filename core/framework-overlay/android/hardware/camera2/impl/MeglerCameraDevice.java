@@ -273,6 +273,12 @@ public final class MeglerCameraDevice extends CameraDevice {
             if (r == null || !takesYuv(r)) continue;
             if (want == null || (long) r.getWidth() * r.getHeight() > (long) want.getWidth() * want.getHeight()) want = new Size(r.getWidth(), r.getHeight());
         }
+        // (Then a reader's for the graphics processor, which is drawn on as a view is -- Flutter's -- where the camera has that size.)
+        for (Surface o : s.outputs) {
+            ImageReader r = o.meglerImageReader;
+            if (want == null && r != null && r.meglerInColour())
+                for (Size z : mSizes) if (z.getWidth() == r.getWidth() && z.getHeight() == r.getHeight()) want = z;
+        }
         if (want != null) return want;
         Size best = mSizes[0];
         for (Size z : mSizes) if (Math.abs(z.getWidth() * z.getHeight() - 1280 * 720) < Math.abs(best.getWidth() * best.getHeight() - 1280 * 720)) best = z;
@@ -406,7 +412,7 @@ public final class MeglerCameraDevice extends CameraDevice {
         mStats.pictures++;
         List<Surface> views = null;
         for (Surface target : p.request.meglerTargets()) {
-            if (target.meglerImageReader == null) {
+            if (target.meglerImageReader == null || target.meglerImageReader.meglerInColour()) {
                 if (views == null) views = new ArrayList<>(2);
                 views.add(target);
                 continue;
@@ -548,6 +554,11 @@ public final class MeglerCameraDevice extends CameraDevice {
         if (view != null && !view.meglerFrameDrawn()) return;
         boolean front = mInfo[0] == 1;
         int orientation = ((mInfo[1] % 360) + 360) % 360, rot = front ? (360 - orientation) % 360 : orientation;
+        // An image reader's picture is as the sensor has it, neither turned nor mirrored: who takes it turns it (Android tells the view's way apart from the picture).
+        if (texture instanceof megler.media.ReaderTexture) {
+            rot = 0;
+            front = false;
+        }
         if (fw <= 0 || fh <= 0) return;
         int bw = rot % 180 == 0 ? fw : fh, bh = rot % 180 == 0 ? fh : fw;
         Bitmap b = mShown[mNext];

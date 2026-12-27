@@ -64,9 +64,16 @@ public class NinePatchDrawable extends Drawable {
                                            scaleFromDensity(r.right, from, to, true), scaleFromDensity(r.bottom, from, to, true));
     }
 
+    private float mBaseAlpha = 1; // the XML's own, under the alpha it is given
+    /** Megler: its XML's alpha, which what sets its alpha later does not take away. */
+    public void meglerBaseAlpha(float a) { mBaseAlpha = a; invalidateSelf(); }
     private boolean mirrored() { return mAutoMirrored && getLayoutDirection() == android.util.LayoutDirection.RTL; }
+    @Override public void setColorFilter(ColorFilter f) { mPaint.setColorFilter(f); invalidateSelf(); }
+    @Override public ColorFilter getColorFilter() { return mPaint.getColorFilter(); }
     @Override public void draw(Canvas c) {
-        mPaint.setColorFilter(meglerTintFilter());
+        final int alpha = mPaint.getAlpha();
+        if (mBaseAlpha != 1) mPaint.setAlpha((int) (alpha * mBaseAlpha + 0.5f));
+        boolean tinted = meglerTintOn(mPaint);
         Rect b = getBounds();
         int save = -1, from = mPatch.getDensity();
         if (c.getDensity() == 0 && from != 0 && from != mTargetDensity) {
@@ -81,6 +88,8 @@ public class NinePatchDrawable extends Drawable {
         }
         mPatch.draw(c, b, mPaint);
         if (save >= 0) c.restoreToCount(save);
+        if (tinted) mPaint.setColorFilter(null);
+        if (mBaseAlpha != 1) mPaint.setAlpha(alpha);
     }
 
     /*
@@ -92,7 +101,7 @@ public class NinePatchDrawable extends Drawable {
      */
     private NinePatchState mMeglerState;
     /* (The state it gave last, as long as nothing has changed: asked twice it is the same one, as Android's is.) */
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         NinePatchState s = mMeglerState;
         if (s == null || !s.still(this)) mMeglerState = s = new NinePatchState(this);
         return s;
@@ -101,23 +110,25 @@ public class NinePatchDrawable extends Drawable {
         private final NinePatch mPatch;
         private final Rect mPadding, mInsets;
         private final int mAlpha, mDensity;
+        private final float mBaseAlpha;
         private final boolean mFilter, mDither, mAutoMirrored;
         private final android.content.res.ColorStateList mTint;
         private final BlendMode mTintMode;
         NinePatchState(NinePatchDrawable d) {
             mPatch = d.mPatch; mPadding = d.mSourcePadding; mInsets = d.mSourceInsets;
-            mAlpha = d.getAlpha(); mDensity = d.mTargetDensity;
+            mAlpha = d.getAlpha(); mDensity = d.mTargetDensity; mBaseAlpha = d.mBaseAlpha;
             mFilter = d.mPaint.isFilterBitmap(); mDither = d.mPaint.isDither(); mAutoMirrored = d.mAutoMirrored;
             mTint = d.mTintList; mTintMode = d.mTintMode;
         }
         boolean still(NinePatchDrawable d) {
-            return mAlpha == d.getAlpha() && mDensity == d.mTargetDensity && mFilter == d.mPaint.isFilterBitmap() && mDither == d.mPaint.isDither()
+            return mAlpha == d.getAlpha() && mBaseAlpha == d.mBaseAlpha && mDensity == d.mTargetDensity && mFilter == d.mPaint.isFilterBitmap() && mDither == d.mPaint.isDither()
                 && mAutoMirrored == d.mAutoMirrored && mTint == d.mTintList && mTintMode == d.mTintMode;
         }
         @Override public Drawable newDrawable() { return newDrawable(null); }
         @Override public Drawable newDrawable(Resources r) {
             NinePatchDrawable d = new NinePatchDrawable(mPatch, mPadding, mInsets, r == null ? mDensity : resolveDensity(r, 0));
             d.mPaint.setAlpha(mAlpha);
+            d.mBaseAlpha = mBaseAlpha;
             d.mPaint.setFilterBitmap(mFilter);
             d.mPaint.setDither(mDither);
             d.mAutoMirrored = mAutoMirrored;
@@ -146,14 +157,14 @@ public class NinePatchDrawable extends Drawable {
     }
     @Override public int getIntrinsicWidth() { return mWidth; }
     @Override public int getIntrinsicHeight() { return mHeight; }
-    @Override public int getOpacity() { return mPatch.hasAlpha() || mPaint.getAlpha() < 255 ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE; }
+    @Override public int getOpacity() { return mPatch.hasAlpha() || mPaint.getAlpha() < 255 || mBaseAlpha < 1 ? PixelFormat.TRANSLUCENT : PixelFormat.OPAQUE; }
     @Override public Region getTransparentRegion() { return mPatch.getTransparentRegion(getBounds()); }
     @Override public void setAlpha(int a) { mPaint.setAlpha(a); invalidateSelf(); }
     @Override public int getAlpha() { return mPaint.getAlpha(); }
     @Override public void setDither(boolean d) { mPaint.setDither(d); invalidateSelf(); }
     @Override public void setFilterBitmap(boolean f) { mPaint.setFilterBitmap(f); invalidateSelf(); }
     @Override public boolean isFilterBitmap() { return mPaint.isFilterBitmap(); }
-    @Override public void setAutoMirrored(boolean m) { mAutoMirrored = m; }
+    @Override public void setAutoMirrored(boolean m) { if (mAutoMirrored != m) { mAutoMirrored = m; invalidateSelf(); } }
     @Override public boolean isAutoMirrored() { return mAutoMirrored; }
     public Paint getPaint() { return mPaint; }
     public void clearMutated() {}

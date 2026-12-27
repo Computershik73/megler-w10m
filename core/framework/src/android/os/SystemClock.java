@@ -5,11 +5,23 @@ public final class SystemClock {
     public static long uptimeMillis() { return megler.Native.uptimeNanos() / 1000000L; }
     public static long elapsedRealtime() { return megler.Native.uptimeNanos() / 1000000L; }
     public static long elapsedRealtimeNanos() { return megler.Native.uptimeNanos(); }
-    public static long currentThreadTimeMillis() { return uptimeMillis(); }
-    public static void sleep(long ms) { try { Thread.sleep(ms); } catch (InterruptedException e) { } }
+    /** The processor time this thread has had. */
+    public static long currentThreadTimeMillis() { return nativeThreadNanos() / 1000000L; }
+    /** Sleeps to the end: a thread interrupted meanwhile is an interrupted one afterwards. */
+    public static void sleep(long ms) {
+        final long start = uptimeMillis();
+        boolean interrupted = false;
+        for (long left = ms; ; ) {
+            try { Thread.sleep(left); } catch (InterruptedException e) { interrupted = true; }
+            left = start + ms - uptimeMillis();
+            if (left <= 0) break;
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
+    static native long nativeThreadNanos();
     public static boolean setCurrentTimeMillis(long ms) { return false; }
     public static long uptimeNanos() { return megler.Native.uptimeNanos(); }
-    public static long currentThreadTimeMicro() { return megler.Native.uptimeNanos() / 1000L; }
+    public static long currentThreadTimeMicro() { return nativeThreadNanos() / 1000L; }
     public static long currentTimeMicro() { return System.currentTimeMillis() * 1000L; }
     public static long currentNetworkTimeMillis() { return System.currentTimeMillis(); }
     public static java.time.Clock currentNetworkTimeClock() { return java.time.Clock.systemUTC(); }

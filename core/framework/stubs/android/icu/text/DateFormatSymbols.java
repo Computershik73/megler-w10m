@@ -9,6 +9,7 @@ public class DateFormatSymbols implements java.io.Serializable, Cloneable {
     public static final int NARROW = 2;
     public static final int SHORT = 3;
     public DateFormatSymbols(Class<? extends android.icu.util.Calendar> calendarClass, java.util.Locale locale) {}
+    public static DateFormatSymbols getInstance(java.util.Locale locale) { return null; }
     public String[] getAmPmStrings() { return null; }
     public String[] getMonths(int context, int width) { return null; }
     public String[] getWeekdays(int context, int width) { return null; }

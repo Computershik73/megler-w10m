@@ -637,6 +637,34 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_paint(JNIEnv *env, jclass
 }
 
 /*
+ * A Bitmap of any config through libjnigraphics: what is said of it, its first eight pixels as they lie in memory (of two bytes, one or four), and
+ * `value` written over the second. Locked twice, as a library does whose parts each lock what they draw into: both have the same memory.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Lib_forms(JNIEnv *env, jclass cls, jobject bitmap, jint value)
+{
+    AndroidBitmapInfo info;
+    void *pixels = NULL, *again = NULL;
+    char text[240];
+    int rc, second, n, i, bytes;
+    (void)cls;
+    memset(&info, 0, sizeof(info));
+    rc = AndroidBitmap_getInfo(env, bitmap, &info);
+    if (rc == ANDROID_BITMAP_RESULT_SUCCESS) rc = AndroidBitmap_lockPixels(env, bitmap, &pixels);
+    second = AndroidBitmap_lockPixels(env, bitmap, &again);
+    n = snprintf(text, sizeof(text), "%ux%u stride=%u format=%d flags=%u rc=%d,%d %s:", (unsigned)info.width, (unsigned)info.height, (unsigned)info.stride, (int)info.format,
+                 (unsigned)info.flags, rc, second, pixels == again ? "one" : "two");
+    bytes = info.format == ANDROID_BITMAP_FORMAT_RGB_565 ? 2 : info.format == ANDROID_BITMAP_FORMAT_A_8 ? 1 : 4;
+    for (i = 0; pixels && i < 8 && i < (int)(info.width * info.height); i++) {
+        uint8_t *p = (uint8_t *)pixels + (size_t)(i / (int)info.width) * info.stride + (size_t)(i % (int)info.width) * bytes;
+        n += snprintf(text + n, sizeof(text) - n, " %x", bytes == 1 ? *p : bytes == 2 ? *(uint16_t *)(void *)p : *(uint32_t *)(void *)p);
+        if (i == 1 && bytes == 1) *p = (uint8_t)value;
+        if (i == 1 && bytes == 2) *(uint16_t *)(void *)p = (uint16_t)value;
+    }
+    if (AndroidBitmap_unlockPixels(env, bitmap) != 0 || AndroidBitmap_unlockPixels(env, bitmap) != 0) snprintf(text + n, sizeof(text) - n, " not unlocked");
+    return (*env)->NewStringUTF(env, text);
+}
+
+/*
  * A hardware buffer of native code's, given to Java (AHardwareBuffer_toHardwareBuffer), as Office's ARC renderer gives its
  * content surfaces (issue #75): libandroid's functions looked up by dlsym, as Office looks them up (dlerror after each); a
  * 4x2 RGBA_8888 buffer, its pixels written through a lock -- red, the last one green --, its Java object made and the native
@@ -765,6 +793,13 @@ static int on_readable(int fd, int events, void *data)
     return 0;
 }
 
+static int64_t boottime_ns(void)
+{
+    struct timespec ts;
+    clock_gettime(CLOCK_BOOTTIME, &ts);
+    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
+}
+
 /* 0 when this thread has no looper; otherwise a pipe is watched on it, and a byte written: the callback comes with the thread's next turn. */
 JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_watchLooper(JNIEnv *env, jclass cls, jobject report)
 {
@@ -775,6 +810,61 @@ JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_watchLooper(JNIEnv *env, jcl
     g_looper_report = (*env)->NewGlobalRef(env, report);
     if (ALooper_addFd(looper, g_pipe[0], ALOOPER_POLL_CALLBACK, ALOOPER_EVENT_INPUT, on_readable, NULL) != 1) return -2;
     return write(g_pipe[1], "L", 1) == 1 ? 1 : -3;
+}
+
+JNIEXPORT jboolean JNICALL Java_megler_test_natives_Lib_hasLooper(JNIEnv *env, jclass cls)
+{
+    ALooper *looper = ALooper_forThread();
+    (void)env;
+    (void)cls;
+    /* (A descriptor without a callback, which nobody would be told of on a Java message loop's looper, is refused there.) */
+    return looper && ALooper_addFd(looper, 0, 3, ALOOPER_EVENT_INPUT, NULL, NULL) == -1;
+}
+
+/* ------------------------------------------ a signal to a thread that waits for its next message */
+
+static pthread_t g_signalled;
+static volatile int g_signals_heard;
+
+static void on_usr2(int sig)
+{
+    (void)sig;
+    if (pthread_equal(pthread_self(), g_signalled)) __sync_fetch_and_add(&g_signals_heard, 1);
+}
+
+JNIEXPORT void JNICALL Java_megler_test_natives_Lib_signalMe(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    g_signalled = pthread_self();
+}
+
+/* That thread sent a signal `times` times, as Unity's collector stops one: the longest, in microseconds, until its handler had run there; -1 where it had not in two seconds. */
+JNIEXPORT jint JNICALL Java_megler_test_natives_Lib_signalIt(JNIEnv *env, jclass cls, jint times)
+{
+    struct sigaction sa, before;
+    int64_t most = 0;
+    int i;
+    (void)env;
+    (void)cls;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_usr2;
+    if (sigaction(SIGUSR2, &sa, &before) != 0) return -2;
+    for (i = 0; i < times && most >= 0; i++) {
+        const int heard = g_signals_heard;
+        const int64_t at = boottime_ns();
+        int64_t took = 0;
+        usleep(20000);
+        if (pthread_kill(g_signalled, SIGUSR2) != 0) most = -3000;
+        while (most >= 0 && g_signals_heard == heard && took < 2000000000) {
+            usleep(200);
+            took = boottime_ns() - at;
+        }
+        if (g_signals_heard == heard && most >= 0) most = -1000;
+        else if (most >= 0 && took - 20000000 > most) most = took - 20000000;
+    }
+    sigaction(SIGUSR2, &before, NULL);
+    return (jint)(most / 1000);
 }
 
 /* ------------------------------------------------------------- the sensors */
@@ -795,13 +885,6 @@ static int64_t g_sensor_last, g_sensor_gap = INT64_MAX;
 static char g_sensor_why[160];
 
 static int sensor_near(float a, float b) { return a - b < 0.001f && b - a < 0.001f; }
-
-static int64_t boottime_ns(void)
-{
-    struct timespec ts;
-    clock_gettime(CLOCK_BOOTTIME, &ts);
-    return (int64_t)ts.tv_sec * 1000000000 + ts.tv_nsec;
-}
 
 static int on_sensors(int fd, int events, void *data)
 {

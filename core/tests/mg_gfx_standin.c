@@ -1511,6 +1511,17 @@ static MEGLER_CB float s_text_measure(void *user, const uint16_t *text, int coun
     return count > 0 ? (float)count * advance_of(paint) : 0;
 }
 
+/* (No font here has the last characters of the first private area.) */
+static MEGLER_CB int s_text_missing(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface)
+{
+    int i, missing = 0;
+    (void)user;
+    (void)paint;
+    (void)typeface;
+    for (i = 0; i < count; i++) missing += text[i] >= 0xF8F0 && text[i] <= 0xF8FF;
+    return missing;
+}
+
 static MEGLER_CB float s_text_metrics(void *user, const megler_gfx_paint *paint, void *typeface, float *out)
 {
     float up = 0.8f * paint->text_size, down = 0.2f * paint->text_size;
@@ -2178,6 +2189,7 @@ const megler_gfx_host *mg_gfx_standin(void)
         .image_encode = s_image_encode,
         .bitmap_gone = s_bitmap_gone,
         .save_layer_paint = s_save_layer_paint,
+        .text_missing = s_text_missing,
     };
     return &host;
 }

@@ -1,0 +1,9 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What layouts say of a view's edges (Edges.java): its scroll bars, how far its content fades out at them, and a line that runs through it. -->
+<LinearLayout xmlns:android="http://schemas.android.com/apk/res/android" android:layout_width="100px" android:layout_height="wrap_content" android:orientation="vertical">
+    <ScrollView android:layout_width="100px" android:layout_height="100px" android:requiresFadingEdge="vertical" android:fadingEdgeLength="30px" android:scrollbars="none"/>
+    <FrameLayout android:layout_width="100px" android:layout_height="100px" android:scrollbars="vertical|horizontal" android:scrollbarStyle="outsideOverlay" android:verticalScrollbarPosition="left"
+        android:scrollbarThumbVertical="@android:color/holo_green_light" android:scrollbarSize="8px" android:fadeScrollbars="false" android:scrollbarFadeDuration="70" android:scrollbarDefaultDelayBeforeFade="90" android:fadingEdge="horizontal"/>
+    <TextView android:layout_width="100px" android:layout_height="wrap_content" android:singleLine="true" android:ellipsize="marquee" android:marqueeRepeatLimit="marquee_forever"/>
+    <FrameLayout android:layout_width="100px" android:layout_height="10px" android:scrollIndicators="top|bottom"/>
+</LinearLayout>

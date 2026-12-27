@@ -273,7 +273,7 @@ void test_hooks(const char *fixtures, const char *guest_dir)
     CHECK_STR(thrown(), "");
     test_jni_calls();
     test_roots();
-    CHECK_STR(text_of(call("hooks/Hooks", "threads", "()Ljava/lang/String;").l), "0 true");
+    CHECK_STR(text_of(call("hooks/Hooks", "threads", "()Ljava/lang/String;").l), "0 200");
     CHECK_STR(thrown(), "");
 #if MG_GUEST_CODE
     if (g_library_calls) CHECK_INT(*g_library_calls, 0);

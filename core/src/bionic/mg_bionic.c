@@ -1,4 +1,5 @@
 /* The symbol registry, errno, guest threads' state and system properties. */
+#include "../artvm/mg_artvm.h"
 #include "mg_bionic.h"
 
 #include "../mg_core.h"
@@ -136,7 +137,15 @@ int mg_errno_of(int host_err)
 static mg_lock g_thread_lock = MG_LOCK_NAMED("the guest threads' lock");
 static u8 g_tid_used[4096];             /* a bit per thread id; ids are reused, as the kernel's are */
 static mg_gthread *g_tid_thread[32761];  /* the live thread of each id in use */
-static i32 g_tid_next = 1;
+static i32 g_tid_next = MG_APP_PID + 1;    /* (the process's own is the UI thread's: mg_gthread_set_ui) */
+static mg_gthread *volatile g_ui_thread;
+
+/* An id the app was told (mg_gthread_told_tid) as the table has it. */
+static i32 tid_of_told(i32 tid)
+{
+    mg_gthread *ui = g_ui_thread;
+    return ui && !ui->exited && tid == mg_guest_getpid() ? ui->tid : tid;
+}
 /* Who holds g_thread_lock, since when and where (the hang report): taken and let go only through these two. */
 static mg_holder g_thread_hold = MG_HOLDER_INIT;
 
@@ -240,7 +249,7 @@ void mg_stacks_census(char *out, size_t cap)
     }
     /* (And the main thread's and the render thread's, wherever they stand.) */
     for (i = 0; i < s.n && at < cap; i++)
-        if (i >= SAY && (s.v[i].tid == 1 || !strcmp(s.v[i].name, "RenderThread")))
+        if (i >= SAY && (s.v[i].tid == mg_proc_pid() || !strcmp(s.v[i].name, "RenderThread")))
             at += (size_t)snprintf(out + at, cap > at ? cap - at : 0, "; %s (%d) %u KB of %u", s.v[i].name[0] ? s.v[i].name : "?", (int)s.v[i].tid,
                                    (unsigned)used[i], (unsigned)(((u8 *)s.v[i].hi - (u8 *)s.v[i].lo) >> 10));
     /* (And the stacks of native code's threads made smaller than they asked for: mg_pthread.c, stack_capped.) */
@@ -255,6 +264,16 @@ void mg_stacks_census(char *out, size_t cap)
         if (laid)
             at += (size_t)snprintf(out + at, cap - at, "; ART's threads' stacks committed as they grow, %u so far, their top %u KB first (grown past a guard %u "
                                    "times; the flags stack-commit-kb-<N>, stack-commit-whole)", (unsigned)laid, (unsigned)mg_pthread_stack_lazy(), (unsigned)grown);
+    }
+    /* (And what those that wait have given back meanwhile: mg_thread_stack_rest.) */
+    if (at + 3 < cap) {
+        u32 now = 0, kb = 0, times = 0, failed = 0;
+        mg_thread_stacks_resting(&now, &kb, &times, &failed);
+        if (times) {
+            at += (size_t)snprintf(out + at, cap - at, "; %u threads that wait have given back %u MB of theirs for now (%u times so far; the flag stack-no-rest)",
+                                   (unsigned)now, (unsigned)(kb >> 10), (unsigned)times);
+            if (failed && at + 3 < cap) at += (size_t)snprintf(out + at, cap - at, "; %u could not be had again whole", (unsigned)failed);
+        }
     }
     (void)deepest_kb;
     free(s.v);
@@ -278,6 +297,7 @@ int mg_gthread_signal_tid(i32 tid, int sig)
 {
     mg_gthread *t, *self = mg_gthread_self();   /* (first: a thread's first call makes its record, under the lock) */
     int r;
+    tid = tid_of_told(tid);
     if (tid <= 0 || tid >= (i32)MG_COUNT(g_tid_thread)) return 3;      /* ESRCH */
     thread_lock("mg_gthread_signal_tid");
     t = g_tid_thread[tid];
@@ -306,6 +326,21 @@ mg_gthread *mg_gthread_of_tid_or_first(i32 tid)
  * here), each said to have ended and with no host thread, so that nothing sends to, stops or waits for one. The calling
  * thread's id becomes the child's pid, as a process's first thread's is on Linux, where that id is free.
  */
+/* `self`'s id is the process's from now on, where that id is free; the threads' lock held. */
+static void take_process_id(mg_gthread *self, int pid)
+{
+    if (pid <= 0 || pid >= (int)MG_COUNT(g_tid_thread) || g_tid_thread[pid] || self->tid == pid) return;
+    if (self->tid > 0 && self->tid < (i32)MG_COUNT(g_tid_thread)) {
+        g_tid_used[self->tid >> 3] &= (u8)~(1 << (self->tid & 7));
+        g_tid_thread[self->tid] = NULL;
+    }
+    self->tid = pid;
+    g_tid_used[pid >> 3] |= (u8)(1 << (pid & 7));
+    g_tid_thread[pid] = self;
+}
+
+i32 mg_gthread_told_tid(const mg_gthread *t) { return t == g_ui_thread ? mg_guest_getpid() : t->tid; }
+
 void mg_bionic_after_fork_child(int pid)
 {
     mg_gthread *self = mg_gthread_self();
@@ -318,15 +353,9 @@ void mg_bionic_after_fork_child(int pid)
         t->host = NULL;
         t->exited = 1;
     }
-    if (pid > 0 && pid < (int)MG_COUNT(g_tid_thread) && !g_tid_thread[pid] && self->tid != pid) {
-        if (self->tid > 0 && self->tid < (i32)MG_COUNT(g_tid_thread)) {
-            g_tid_used[self->tid >> 3] &= (u8)~(1 << (self->tid & 7));
-            g_tid_thread[self->tid] = NULL;
-        }
-        self->tid = pid;
-        g_tid_used[pid >> 3] |= (u8)(1 << (pid & 7));
-        g_tid_thread[pid] = self;
-    }
+    take_process_id(self, pid);
+    mg_lock_init(&self->sig_cond_lock);        /* (another thread of the parent's may have held it, to tell this one of a signal) */
+    if (g_ui_thread != self) g_ui_thread = NULL;
     thread_unlock();
     mg_signals_after_fork_child();
 }
@@ -463,6 +492,12 @@ static mg_thread *volatile g_ui_host;
 void mg_gthread_set_ui(mg_gthread *t)
 {
     g_ui_host = t ? t->sig_thread : NULL;
+    if (t) {
+        thread_lock("mg_gthread_set_ui");
+        take_process_id(t, mg_proc_pid());
+        thread_unlock();
+    }
+    g_ui_thread = t;
 #if defined(__QNXNTO__)
     if (t && t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(g_ui_host, t->nice));
 #endif
@@ -550,10 +585,54 @@ bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid
     return found;
 }
 
+/*
+ * What pthread_getname_np, prctl(PR_GET_NAME) and /proc/self/task/<tid>/comm say of a Java thread. ART names its threads so
+ * (libartbase's SetThreadName) as they start and at each Thread.setName; the kernel keeps fifteen bytes, and a longer name
+ * gives its last ones where it has a dot and no '@' (a class's, a package's), else its first. Megler's own runtime told its
+ * threads' names only to its log: every one of them had the process's here.
+ */
+void mg_gthread_name_java(const mg_thread *h, const char *name)
+{
+    const size_t n = strlen(name);
+    int i;
+    if (n >= 15 && strchr(name, '.') && !strchr(name, '@')) name += n - 15;
+    if (!h) {
+        mg_strlcpy(mg_gthread_self()->name, name, 16);
+        return;
+    }
+    thread_lock("mg_gthread_name_java");
+    for (i = 1; i < (int)MG_COUNT(g_tid_thread); i++)
+        if (g_tid_thread[i] && g_tid_thread[i]->sig_thread == h) {
+            mg_strlcpy(g_tid_thread[i]->name, name, 16);
+            break;
+        }
+    thread_unlock();
+}
+
+bool mg_gthread_set_nice_of_tid(i32 tid, int nice)
+{
+    mg_gthread *t;
+    tid = tid_of_told(tid);
+    thread_lock("mg_gthread_set_nice_of_tid");
+    t = tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) ? g_tid_thread[tid] : NULL;
+    if (t) mg_gthread_set_nice(t, nice);
+    thread_unlock();
+    return t != NULL;
+}
+int mg_gthread_nice_of_tid(i32 tid, int none)
+{
+    tid = tid_of_told(tid);
+    thread_lock("mg_gthread_nice_of_tid");
+    if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid]) none = g_tid_thread[tid]->nice;
+    thread_unlock();
+    return none;
+}
+
 mg_thread *mg_gthread_host_of_tid(i32 tid)
 {
     /* (A host thread's record lives as long as the process; the guest thread's goes at its join, hence the lock.) */
     mg_thread *h = NULL;
+    tid = tid_of_told(tid);
     thread_lock("mg_gthread_host_of_tid");
     if (tid > 0 && tid < (i32)MG_COUNT(g_tid_thread) && g_tid_thread[tid]) h = g_tid_thread[tid]->sig_thread;
     thread_unlock();
@@ -775,22 +854,31 @@ static MG_HOSTCB void stacks_observer(void *unused)
  * stands still waits, asked for when it does: trace-stacks and trace-native-stacks are read at the start and have said
  * their lines in the first minutes -- TikTok Lite stood still at a swipe after eight (0.1.0.916), nothing of its threads
  * said by then. On a thread of its own, the caller (the shell's UI thread) not held while threads are stopped and said.
+ *
+ * Under ART the native round comes first, and then ART says its own threads' stacks, as Android has it write them for an app
+ * that does not answer (SIGQUIT, to the log): for those it has every thread come to a stop, and one that does not come to it
+ * is what the native round has said by then.
  */
 static MG_HOSTCB void stacks_now(void *unused)
 {
     enum { MOST = 256 };
+    const bool art = mg_artvm_on();
     native_stack *stacks;
     int lines = 0;
     (void)unused;
-    mg_dvm_stacks_say();
+    if (!art) mg_dvm_stacks_say();
     stacks = (native_stack *)malloc(sizeof(native_stack) * MOST);
-    if (!stacks) {
+    if (stacks) {
+        mg_info("stacks: native round now, every thread that runs guest code (asked for while the app runs)");
+        stacks_round(stacks, MOST, &lines, MOST);
+        free(stacks);
+    } else {
         mg_warn("stacks: no memory for the native threads' round");
-        return;
     }
-    mg_info("stacks: native round now, every thread that runs guest code (asked for while the app runs)");
-    stacks_round(stacks, MOST, &lines, MOST);
-    free(stacks);
+    if (art) {
+        mg_info("stacks: ART's threads now (SIGQUIT)");
+        mg_signal_waited(3);
+    }
 }
 
 void mg_bionic_stacks_now(void)
@@ -2000,6 +2088,40 @@ bool mg_app_threads_give_way(void)
     return give_way != 0;
 }
 
+/*
+ * A thread the layer started (mg_thread_start: a Java thread, one of the layer's own) is about to end, and it made itself a
+ * record (mg_gthread_self): the record stays, said to have ended and with no host thread, for the host's own record goes
+ * when the thread is joined. Left to point there, it was still taken for the process's first thread where the memory freed
+ * happened to read so: a signal another of the app's processes sent this one waited there for good, and the signals' pump
+ * interrupted whatever thread that memory named, every millisecond (the core's tests on a BlackBerry DTEK50). A thread of
+ * pthread_create's has put its record away before this (mg_pthread.c, thread_finish). The runtime's own end comes first.
+ */
+static void (*volatile g_runtime_thread_end)(void);
+
+static MG_HOSTCB void host_thread_ends(void)
+{
+    void **tp;
+    mg_gthread *t;
+    if (g_runtime_thread_end) g_runtime_thread_end();
+    tp = (void **)mg_guest_tp_get();
+    t = tp ? (mg_gthread *)tp[1] : NULL;
+    if (!t || t->exited) return;
+    mg_signals_thread_gone(t);
+    thread_lock("host_thread_ends");
+    t->sig_thread = NULL;
+    mg_atomic_xchg(&t->exited, 1);
+    thread_unlock();
+    mg_futex_wake(&t->exited, true);
+    /* (Nothing uses it any more: a pthread_join of it takes it, as one of a thread of pthread_create's.) */
+    mg_atomic_cas(&t->detached, 0, 2);
+}
+
+void mg_gthread_set_runtime_end(void (*fn)(void))
+{
+    g_runtime_thread_end = fn;
+    mg_thread_set_end_hook(host_thread_ends);
+}
+
 mg_gthread *mg_gthread_self(void)
 {
     void **tp = mg_tls_thread_pointer();
@@ -2007,10 +2129,12 @@ mg_gthread *mg_gthread_self(void)
     if (t) return t;
     t = (mg_gthread *)mg_alloc(sizeof(*t));
     t->tp = tp;
+    mg_lock_init(&t->sig_cond_lock);
     t->scope_now = mg_ld_scope_ptr();
     t->tid = mg_gthread_take_tid(t);
     mg_thread_stack_bounds(&t->stack_lo, &t->stack_hi);
     t->sig_thread = mg_thread_current();
+    mg_thread_set_end_hook(host_thread_ends);
     /* The process's hardware breakpoints, if a library left as the file has it was loaded (arm/mg_patch.c). */
     mg_gthread_take_breakpoints(t);
     /*
@@ -2027,9 +2151,12 @@ mg_gthread *mg_gthread_self(void)
 
 typedef struct prop {
     char *name, *value;
+    char *before;                      /* the value it had before, for who has just been given it (mg_sysprop); it goes with the next */
+    u32 serial;
     struct prop *next;
 } prop;
 static prop *g_props;
+static volatile i32 g_props_serial;    /* a futex word: goes up with every property set */
 static mg_lock g_prop_lock = MG_LOCK_NAMED("the system properties' lock");
 
 /* The locks of this file a fork's child must not find held (mg_proc.c). */
@@ -2047,19 +2174,55 @@ void mg_sysprop_set(const char *name, const char *value)
     mg_lock_acquire(&g_prop_lock);
     for (p = g_props; p; p = p->next) {
         if (!strcmp(p->name, name)) {
-            free(p->value);
+            free(p->before);
+            p->before = p->value;
             p->value = mg_strdup(value);
-            mg_lock_release(&g_prop_lock);
-            return;
+            p->serial++;
+            break;
         }
     }
-    p = (prop *)mg_alloc(sizeof(*p));
-    p->name = mg_strdup(name);
-    p->value = mg_strdup(value);
-    p->next = g_props;
-    g_props = p;
+    if (!p) {
+        p = (prop *)mg_alloc(sizeof(*p));
+        p->name = mg_strdup(name);
+        p->value = mg_strdup(value);
+        p->serial = 1;
+        p->next = g_props;
+        g_props = p;
+    }
+    mg_atomic_add(&g_props_serial, 1);
     mg_lock_release(&g_prop_lock);
+    mg_futex_wake(&g_props_serial, true);
 }
+
+static prop *prop_of(const char *name)
+{
+    prop *p;
+    for (p = g_props; p && strcmp(p->name, name); p = p->next) {}
+    return p;
+}
+
+const char *mg_sysprop_info(const char *name)
+{
+    prop *p;
+    mg_lock_acquire(&g_prop_lock);
+    p = prop_of(name);
+    mg_lock_release(&g_prop_lock);
+    return p ? p->name : NULL;
+}
+
+u32 mg_sysprop_serial(const char *name)
+{
+    prop *p;
+    u32 s;
+    if (!name) return (u32)g_props_serial;
+    mg_lock_acquire(&g_prop_lock);
+    p = prop_of(name);
+    s = p ? p->serial : 0;
+    mg_lock_release(&g_prop_lock);
+    return s;
+}
+
+void mg_sysprop_wait(u32 any, u64 timeout_ns) { mg_gwait_as(&g_props_serial, (i32)any, timeout_ns, "a system property's change"); }
 
 const char *mg_sysprop(const char *name)
 {
@@ -2281,12 +2444,14 @@ void mg_bionic_init(void)
     mg_bionic_register(mg_tab_regex);
     /* (The unwinder of the ABIs with DWARF unwind tables: empty for armeabi-v7a, mg_unwind.c.) */
     mg_bionic_register(mg_tab_unwind);
+    mg_bionic_register(mg_tab_more);
     mg_bionic_register(mg_tab_ndk);
     mg_bionic_register(mg_tab_native_activity);
     mg_bionic_register(mg_opensles_table());
     mg_bionic_register(mg_media_table());
     mg_bionic_register(mg_aaudio_table());
     mg_bionic_register(mg_ahb_table());
+    mg_bionic_register(mg_image_reader_table());
     mg_bionic_register(mg_sensors_table());
     mg_bionic_register(mg_java_ndk_table());
     mg_bionic_register(mg_java_picture_table());

@@ -9,5 +9,7 @@ public abstract class Shape implements Cloneable {
     public boolean hasAlpha() { return true; }
     protected void onResize(float w, float h) {}
     public void getOutline(Outline o) {}
+    @Override public boolean equals(Object o) { return this == o || o != null && getClass() == o.getClass() && Float.compare(((Shape) o).mW, mW) == 0 && Float.compare(((Shape) o).mH, mH) == 0; }
+    @Override public int hashCode() { return java.util.Objects.hash(mW, mH); }
     @Override public Shape clone() throws CloneNotSupportedException { return (Shape) super.clone(); }
 }

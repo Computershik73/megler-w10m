@@ -1270,12 +1270,15 @@ static MG_NOINLINE int guarded(void *fn, mg_jobj *self_or_class, const char *sig
     /* The runtime's top frame as the call begins: an exit under the guard is the call's while it is still the top. */
     mg_dvm_thread *dt = g_dvm.running ? mg_dvm_self_existing() : NULL;
     void *volatile outer_frame = t->guard_frame;
+    /* (A fault in a constructor or a JNI_OnLoad of a library the call has loaded: what that loading held is let go of as the thread comes back.) */
+    const bool loads = mg_ld_loading_here();
     t->guard_exited = 0;
 #if !MG_ARCH_ARM32 && MG_GUEST_CODE
     /* (Called by its own name, which the compiler knows returns twice: through a pointer it would not.) */
     if (mg_setjmp(jb) != 0) {
         t->fault_guard = outer;
         t->guard_frame = outer_frame;
+        if (!loads) mg_ld_loading_left();
         return 1;
     }
 #else
@@ -1287,6 +1290,7 @@ static MG_NOINLINE int guarded(void *fn, mg_jobj *self_or_class, const char *sig
     if (MG_GFN(setjmp_stub_fn, setjmp_stub)(jb) != 0) {
         t->fault_guard = outer;
         t->guard_frame = outer_frame;
+        if (!loads) mg_ld_loading_left();
         return 1;
     }
 #endif

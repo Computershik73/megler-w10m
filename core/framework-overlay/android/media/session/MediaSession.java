@@ -361,7 +361,7 @@ public final class MediaSession {
                         int sw = Math.max(1, Math.round(art.getWidth() * scale)), sh = Math.max(1, Math.round(art.getHeight() * scale));
                         Bitmap b = scale < 1f ? Bitmap.createScaledBitmap(art, sw, sh, true) : art;
                         int[] p = new int[sw * sh];
-                        b.getPixels(p, 0, sw, 0, 0, sw, sh);
+                        b.meglerPixels(p, 0, sw, 0, 0, sw, sh);
                         // (The scaled copy is this method's own: its pixels go now, not when the collector comes to it.)
                         if (b != art) b.recycle();
                         sToldPixels = p;
@@ -389,9 +389,13 @@ public final class MediaSession {
     private static long artKey(Bitmap art) {
         int w = art.getWidth(), h = art.getHeight();
         long k = w * 31L + h;
+        int[] at = new int[1];
         try {
             for (int y = 0; y < 8; y++)
-                for (int x = 0; x < 8; x++) k = k * 1000003L + art.getPixel(x * (w - 1) / 7, y * (h - 1) / 7);
+                for (int x = 0; x < 8; x++) {
+                    art.meglerPixels(at, 0, 1, x * (w - 1) / 7, y * (h - 1) / 7, 1, 1);
+                    k = k * 1000003L + at[0];
+                }
         } catch (RuntimeException e) {
             k = k * 1000003L + System.identityHashCode(art);
         }

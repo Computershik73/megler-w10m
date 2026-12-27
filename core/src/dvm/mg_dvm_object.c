@@ -7,6 +7,7 @@
  * collector's design, and everything here goes through alloc_raw.
  */
 #include "../artvm/mg_artvm.h"
+#include "../bionic/mg_bionic.h"
 #include "mg_dvm_internal.h"
 #include "../run/mg_cpu.h"
 #include "../mg_core.h"
@@ -82,8 +83,8 @@ u64 mg_dvm_executed_all(void)
 static bool g_stacks_trace;
 static void stacks_thread_ends(mg_dvm_thread *t);
 
-/* The calling thread has ended (the host's hook, mg_thread_set_end_hook): it is no longer one of the runtime's, to be stopped or scanned. */
-static MG_HOSTCB void thread_ends(void)
+/* The calling thread has ended (mg_gthread_set_runtime_end): it is no longer one of the runtime's, to be stopped or scanned. */
+static void thread_ends(void)
 {
     mg_dvm_thread *t = t_self, **p;
     if (!t) return;
@@ -173,7 +174,7 @@ static mg_dvm_thread *make_self(size_t words)
         t->stack_hi = (mg_addr)hi;
     }
     t->c_stack_min = hi ? (mg_addr)hi : 0;
-    mg_thread_set_end_hook(thread_ends);
+    mg_gthread_set_runtime_end(thread_ends);
     /* The first segment of its frame stack (the rest when the frames need it: mg_dvm_stack_seg). */
     t->stack_max = words;
     t->stack_words = words < DVM_STACK_FIRST_WORDS ? words : DVM_STACK_FIRST_WORDS;
@@ -1421,6 +1422,8 @@ void mg_dvm_stacks_say(void)
     free(s);
 }
 
+void mg_dvm_thread_name(const mg_dvm_thread *t, char *out, size_t cap) { thread_name_copy(t, out, cap); }
+
 bool mg_dvm_thread_name_of(u32 id, char *out, size_t cap)
 {
     mg_dvm_thread *t;
@@ -1482,8 +1485,8 @@ static void stuck_frames(const monitor_sample *s, int most)
 }
 
 /*
- * Whether a sample's wait is its looper's: the first frame that is not Object.wait is MessageQueue.next, where Megler's queue
- * waits for its next message -- a main thread with nothing to do, not one that stands in a wait. The data app's main thread was
+ * Whether a sample's wait is its looper's: the first frame that is not the wait itself (Object.wait, the queue's nativePollOnce) is
+ * MessageQueue.next, where a queue waits for its next message -- a main thread with nothing to do, not one that stands in a wait. The data app's main thread was
  * said so at its start, idle.
  */
 static bool looper_idle(const monitor_sample *s);
@@ -1510,6 +1513,7 @@ static bool looper_idle(const monitor_sample *s)
     for (j = 0; j < s->frames; ++j) {
         const mg_dvm_method *m = s->methods[j];
         if (!strcmp(m->cls->name, "java/lang/Object") && !strcmp(m->name, "wait")) continue;
+        if (!strcmp(m->cls->name, "android/os/MessageQueue") && !strcmp(m->name, "nativePollOnce")) continue;
         return !strcmp(m->cls->name, "android/os/MessageQueue") && !strcmp(m->name, "next");
     }
     return false;
@@ -1706,6 +1710,7 @@ static bool wait_machinery(const mg_dvm_method *m)
 {
     const char *c = m->cls->name;
     if (!strcmp(c, "java/lang/Object")) return !strcmp(m->name, "wait");
+    if (!strcmp(c, "android/os/MessageQueue")) return !strcmp(m->name, "nativePollOnce");
     if (!strcmp(c, "java/lang/Thread")) return !strncmp(m->name, "park", 4) || !strcmp(m->name, "sleep");
     return !strcmp(c, "sun/misc/Unsafe") || !strncmp(c, "java/util/concurrent/", 21);
 }
@@ -1794,15 +1799,19 @@ static void park_leave(mg_dvm_thread *self, monitor *m)
  * thread marked parked (1) before it waits; out of it (park_leave) before anything else. Nothing here holds an object:
  * the caller's (the object waited on) is in its frame or its registers, which setjmp has put in park_regs. A function of
  * its own, never inlined, so that its caller's frame is above `park_sp`.
+ *
+ * It ends when notified, interrupted, at the deadline, or for a signal sent to the thread (`t`), as the layer's other waits do.
  */
-static MG_NOINLINE void park_wait(mg_dvm_thread *self, monitor *m, u32 seen, u64 deadline)
+static MG_NOINLINE void park_wait(mg_dvm_thread *self, mg_gthread *t, monitor *m, u32 seen, u64 deadline)
 {
     volatile mg_addr here = 0;
     if (setjmp(self->park_regs) == 0) {
         self->park_sp = (mg_addr)&here;
         mg_atomic_xchg(&self->parked, 1);
     }
-    while (m->notified == seen && !self->interrupted) {
+    mg_signal_wait_on(t, &m->cv);
+    mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
+    while (m->notified == seen && !self->interrupted && !mg_signals_ready(t)) {
         u64 now;
         if (!deadline) {
             mg_cond_wait(&m->cv, &m->mu);
@@ -1812,6 +1821,8 @@ static MG_NOINLINE void park_wait(mg_dvm_thread *self, monitor *m, u32 seen, u64
         if (now >= deadline) break;
         mg_cond_wait_ns(&m->cv, &m->mu, deadline - now);
     }
+    mg_atomic_xchg(&t->waiting, 0);
+    mg_signal_wait_on(t, NULL);
     park_leave(self, m);
     (void)here;
 }
@@ -1842,6 +1853,7 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
         u32 seen = m->notified;
         u64 started = mg_time_monotonic_ns(), deadline = ms > 0 ? started + (u64)ms * 1000000ull : 0;
         mg_dvm_thread *self = mg_dvm_self();
+        mg_gthread *t = mg_gthread_self();
         /*
          * Or until the thread is interrupted (Thread.interrupt), which Object.wait and Thread.sleep then throw for: at once
          * when it already was, as Java's do. The object is told before the flag is looked at, and Thread.interrupt sets the
@@ -1852,7 +1864,19 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
         self->waiting_caller = wait_caller(self);
         self->waiting_on = o;
         mg_atomic_xchg(&self->wait_sync, 1);
-        park_wait(self, m, seen, deadline);
+        for (;;) {
+            park_wait(self, t, m, seen, deadline);
+            if (!mg_signals_ready(t)) break;
+            /*
+             * A signal's handler runs here, the monitor free meanwhile, and the wait goes on: Unity's and Mono's collectors stop
+             * each thread they know with one and wait for it to say so, Java's threads that have called into C# among them.
+             * It ran when the thread was next notified.
+             */
+            mg_lock_release(&m->mu);
+            mg_signals_check();
+            mg_lock_acquire(&m->mu);
+            if (m->notified != seen || self->interrupted || (deadline && mg_time_monotonic_ns() >= deadline)) break;
+        }
         self->waiting_on = NULL;
         self->woken_by = m->notified != seen ? m->notifier : 0;
         self->waited_ns += mg_time_monotonic_ns() - started;
@@ -1860,6 +1884,17 @@ bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms)
     m->owner = me;
     m->count = held;
     return true;
+}
+
+void mg_dvm_wait_noted(mg_jobj *on)
+{
+    mg_dvm_thread *self = mg_dvm_self();
+    if (on) {
+        self->waiting_cls = wait_class(on);
+        self->waiting_caller = wait_caller(self);
+    }
+    self->waiting_on = on;
+    if (!on) self->woken_by = 0;
 }
 
 /*
@@ -2153,7 +2188,7 @@ int mg_dvm_pending_stack(char *buf, size_t n)
 
 size_t mg_dvm_pending_stacks(char *buf, size_t n)
 {
-    MG_ART_ROUTE(strlen(mg_artvm_describe_pending(buf, n)));
+    MG_ART_ROUTE(mg_artvm_pending_stacks(buf, n));
     mg_jobj *e = mg_dvm_self()->pending;
     const i64 *v;
     i32 frames, depth;

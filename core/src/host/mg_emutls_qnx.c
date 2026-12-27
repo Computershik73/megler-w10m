@@ -76,7 +76,8 @@ static void *made(struct __emutls_object *obj)
 
 void *__emutls_get_address(struct __emutls_object *obj)
 {
-    uintptr_t index = __atomic_load_n(&obj->loc.offset, __ATOMIC_ACQUIRE);
+    /* (No barrier: with an index the array below is this thread's own, and what it holds this thread put there.) */
+    uintptr_t index = __atomic_load_n(&obj->loc.offset, __ATOMIC_RELAXED);
     void **arr;
     if (__builtin_expect(index != 0 && g_keyed > 0, 1)) {
         arr = thread_array();

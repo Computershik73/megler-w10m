@@ -330,6 +330,13 @@ void mg_section_close(mg_section *s)
     free(s);
 }
 
+/* (No library is placed in parts here: ld/mg_ld_text.c has no views to put there.) */
+void mg_mem_hold_places(bool on) { (void)on; }
+u64 mg_mem_places_waited(void) { return 0; }
+void mg_host_pages_said(const char *when) { (void)when; }
+void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]) { memset(out, 0, sizeof(*out) * MG_MEMORY_CALLS); }
+void mg_host_page_costs(const char *file, void (*line)(const char *text, void *user), void *user) { (void)file; line("not measured on this host", user); }
+
 void *mg_mem_reserve_at(void *p, size_t size)
 {
     /* A hint, which the kernel follows when the range is free; anything else is given back. */
@@ -1293,6 +1300,11 @@ static void fault_stack_take(void)
 void mg_thread_whole_stack(void) { fault_stack_take(); }
 /* (Linux and Darwin commit a stack's pages as they are touched: nothing to lay out.) */
 void mg_thread_stack_lazy(size_t top) { (void)top; }
+bool mg_thread_stack_rest(mg_stack_rest *r) { (void)r; return false; }
+void mg_thread_stack_back(const mg_stack_rest *r) { (void)r; }
+void mg_thread_stacks_rest_set(bool on) { (void)on; }
+bool mg_thread_stacks_rest_on(void) { return false; }
+void mg_thread_stacks_resting(u32 *now, u32 *kb, u32 *times, u32 *failed) { *now = *kb = *times = *failed = 0; }
 void mg_thread_stacks_lazy(u32 *laid, u32 *grown) { *laid = *grown = 0; }
 
 /* Nothing of the host's own goes by a thread's stack limits here. */
@@ -1782,7 +1794,7 @@ bool mg_file_by_handle(const char *path, void *(*open)(void *user), void *user)
     return false;
 }
 
-mg_file *mg_file_open(const char *path, int flags, int *err)
+mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 {
     int o = 0, fd;
     mg_file *f;
@@ -1872,7 +1884,7 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
     return true;
 }
 
-bool mg_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
+bool mg_raw_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
 
 /*
  * Locks of a range of a file, each a handle's own, as Linux's locks of an open file description are (F_OFD_SETLK) and
@@ -2111,7 +2123,7 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
     return true;
 }
 
-bool mg_path_stat(const char *path, mg_stat *st, int *err)
+bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
 {
     mg_sys_stat s;
     if (mg_path_is_foreign(path)) {
@@ -2181,7 +2193,7 @@ bool mg_path_mkdir(const char *path, int *err)
     return true;
 }
 
-bool mg_path_remove(const char *path, int *err)
+bool mg_raw_path_remove(const char *path, int *err)
 {
     if (mg_path_is_foreign(path)) return mg_foreign_remove(path, false, err);
     if (unlink(path) != 0) {
@@ -2197,6 +2209,8 @@ bool mg_path_remove(const char *path, int *err)
 
 /* (unlink takes a name away at once here, whoever has the file open.) */
 void mg_path_add_trash(const char *dir) { (void)dir; }
+void mg_path_add_root(const char *dir) { (void)dir; }
+u32 mg_path_from_roots(void) { return 0; }
 
 bool mg_path_rmdir(const char *path, int *err)
 {
@@ -2205,7 +2219,7 @@ bool mg_path_rmdir(const char *path, int *err)
     return true;
 }
 
-bool mg_path_rename(const char *from, const char *to, int *err)
+bool mg_raw_path_rename(const char *from, const char *to, int *err)
 {
     if (mg_path_is_foreign(from) || mg_path_is_foreign(to)) return mg_foreign_rename(from, to, err);
     if (rename(from, to) != 0) { SET_ERR(); return false; }
@@ -3689,6 +3703,13 @@ bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms)
     (void)mutex; (void)acquire; (void)ms;
     return false;
 }
+void *mg_host_d3d11_shared_texture(void *device, int width, int height, void **handle, void **mutex)
+{
+    (void)device; (void)width; (void)height;
+    *handle = *mutex = NULL;
+    return NULL;
+}
+void mg_host_d3d11_texture_free(void *texture, void *mutex) { (void)texture; (void)mutex; }
 
 bool mg_host_free_stretches(u32 *mb, int n)
 {

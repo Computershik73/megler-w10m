@@ -119,7 +119,9 @@
 #define GL_DXT5_SRGB 0x8C4F
 #define GL_DXT1 0x83F0
 #define GL_DXT1_SRGB 0x8C4C
+#define GL_VERSION 0x1F02
 #define GL_EXTENSIONS 0x1F03
+#define GL_MAX_VARYING_VECTORS 0x8DFC
 #define GL_PIXEL_UNPACK_BUFFER 0x88EC
 #define GL_UNPACK_ROW_LENGTH 0x0CF2
 #define GL_UNPACK_SKIP_ROWS 0x0CF3
@@ -697,6 +699,7 @@ static int g_halve = -1;               /* 0: no texture halved (flag full-textur
 enum { DEC_UNKNOWN, DEC_DXT5, DEC_BC1, DEC_PLAIN, DEC_HOW = 3, DEC_LATER = 4 };
 static int g_astc_native = -1;         /* ASTC is this OpenGL's own: it has it, and the flag astc-decode is not set */
 static int g_astc_host;                /* this OpenGL names ASTC itself */
+static int g_depth_host = 1;           /* this OpenGL names GL_OES_depth_texture itself (or has not been asked) */
 static int g_astc_off = -1;            /* the flag no-astc */
 static int g_etc1_native = -1;         /* this OpenGL names ETC1 itself */
 
@@ -740,6 +743,7 @@ static void learn_formats(void)
     g_astc_host = ext && has_word(ext, "GL_KHR_texture_compression_astc_ldr");
     g_astc_native = !ext || (g_astc_host && !mg_flag("astc-decode"));
     g_etc1_native = !ext || has_word(ext, "GL_OES_compressed_ETC1_RGB8_texture");
+    g_depth_host = !ext || has_word(ext, "GL_OES_depth_texture");
     mg_info("textures: large ones can%s be kept as DXT5 here%s; ETC2 RGBA8 ones can%s be given to ANGLE as DXT5, the RGB ones%s as BC1; ASTC is %s; "
             "ETC1 is %s",
             g_can_pack ? "" : "not", g_can_pack && !g_can_pack_srgb ? " (not the sRGB ones)" : "", g_has_dxt5 ? "" : "not", g_etc_lossy ? "" : " not",
@@ -1359,15 +1363,33 @@ static void dec_storage(u32 target, i32 levels, u32 internal, i32 w, i32 h, i32 
 /* The ASTC formats an app is told this OpenGL takes (glGetIntegerv's GL_COMPRESSED_TEXTURE_FORMATS): 4x4 to 12x12, and the sRGB ones. */
 #define ASTC_FORMATS 28u
 
+#define TOLD_MOST 3
 static const char k_astc_ext[] = "GL_KHR_texture_compression_astc_ldr";
 static const char k_etc1_ext[] = "GL_OES_compressed_ETC1_RGB8_texture";
+static const char k_depth_ext[] = "GL_OES_depth_texture";
 
-/* The extensions told here beside the host's, in this order: ASTC's where it is decoded here and the host names none, ETC1's where the host names none. */
-static int told(const char *words[2])
+/*
+ * Whether the calling thread's context is of OpenGL ES 3 or later, where a texture may be one of depth with no extension: every
+ * Android graphics processor names GL_OES_depth_texture there all the same, and ANGLE over Direct3D its own alone
+ * (GL_ANGLE_depth_texture, of OpenGL ES 2 and with fewer ways to fill one). The WebView's own ANGLE, which draws over this one,
+ * makes no texture of 32 bits of depth without it (formatutilsgl.cpp), and a page's WebGL was not offered WEBGL_depth_texture.
+ */
+static bool context_of_3(void)
+{
+    const char *v = h_get_string ? (const char *)h_get_string(GL_VERSION) : NULL;
+    return v && (v = strstr(v, "OpenGL ES ")) != NULL && v[10] >= '3' && v[10] <= '9';
+}
+
+/*
+ * The extensions told here beside the host's, in this order: ASTC's where it is decoded here and the host names none, ETC1's where
+ * the host names none, and GL_OES_depth_texture in a context of OpenGL ES 3 whose host does not name it.
+ */
+static int told(const char *words[TOLD_MOST])
 {
     int n = 0;
     if (astc_decoded() && !g_astc_host) words[n++] = k_astc_ext;
     if (etc1_told()) words[n++] = k_etc1_ext;
+    if (!g_depth_host && context_of_3()) words[n++] = k_depth_ext;
     return n;
 }
 
@@ -1381,19 +1403,33 @@ static i32 host_extension_count(void)
 
 static const u8 *w_get_stringi(u32 name, u32 index)
 {
-    const char *words[2];
+    const char *words[TOLD_MOST];
     i32 n, at;
     if (name == GL_EXTENSIONS && (n = told(words)) > 0 && (at = (i32)index - host_extension_count()) >= 0 && at < n) return (const u8 *)words[at];
     return h_get_stringi(name, index);
 }
 
+/*
+ * As many varying vectors as OpenGL ES 2 promises every app (GL_MAX_VARYING_VECTORS), which is what an app is told at least:
+ * ANGLE at Direct3D's feature level 9_3 says 7, for one of the 8 goes to the position there. No Android device says fewer than 8,
+ * and Chromium's command buffer makes no context at all of fewer ("too few uniforms or varyings supported"): a WebView had no
+ * WebGL there, and none of the graphics processor's help with a page's video, whose decoder it then refused. A program that uses
+ * all 8 is refused as it is linked, as it was.
+ */
+#define VARYINGS_PROMISED 8
+
 static void w_get_integerv(u32 pname, i32 *v)
 {
-    const char *words[2];
+    const char *words[TOLD_MOST];
     i32 n = 0, at;
     int told_n;
     bool astc, etc1;
     u32 i;
+    if (pname == GL_MAX_VARYING_VECTORS && v) {
+        h_get_integerv(pname, v);
+        if (*v > 0 && *v < VARYINGS_PROMISED) *v = VARYINGS_PROMISED;
+        return;
+    }
     if (!v || (pname != GL_NUM_EXTENSIONS && pname != GL_NUM_COMPRESSED_TEXTURE_FORMATS && pname != GL_COMPRESSED_TEXTURE_FORMATS) ||
         (told_n = told(words)) == 0) {
         h_get_integerv(pname, v);
@@ -1427,7 +1463,7 @@ const u8 *mg_gltex_extensions(const u8 *host)
 {
     static const char *from[6], *kept[6];
     static mg_lock lock = MG_LOCK_INIT;
-    const char *s = (const char *)host, *found = NULL, *words[2], *add[2];
+    const char *s = (const char *)host, *found = NULL, *words[TOLD_MOST], *add[TOLD_MOST];
     size_t i, n, extra = 0;
     int k, told_n, adds = 0;
     if (!s) return host;
@@ -1723,6 +1759,18 @@ static void make_plain(u32 name, tex_info *t)
     held_set(name, count(GL_TEXTURE_2D, t->internal, 0, 0, t->w, t->h, 1, t->levels, 0, false));
     h_storage_2d(GL_TEXTURE_2D, t->levels, t->internal, t->w, t->h);
     if (rebind) h_bind_texture(GL_TEXTURE_2D, bound_now());
+}
+
+/* An EGL image can be the first use of immutable storage. ANGLE needs a real level even
+ * when the app has not uploaded pixels or attached the texture to a framebuffer yet. */
+bool mg_gltex_prepare_image(u32 group, u32 name)
+{
+    tex_info *t;
+    if (!t_ctx || !group || space()->group != group) return false;
+    t = info_of(name);
+    if (!t || t->state != S_PENDING) return false;
+    make_plain(name, t);
+    return true;
 }
 
 static void make_packed(tex_info *t, bool bc1)
@@ -2501,6 +2549,7 @@ void mg_gltex_forget_host(void)
     g_astc_native = g_etc1_native = -1;
     g_etc_native = g_etc1_named = -1;
     g_astc_host = 0;
+    g_depth_host = 1;
 }
 
 void mg_gltex_reset(void)
@@ -2534,6 +2583,7 @@ void mg_gltex_reset(void)
     g_astc_native = g_astc_off = g_etc1_native = -1;
     g_etc_native = g_etc1_named = -1;
     g_astc_host = 0;
+    g_depth_host = 1;
     g_trace_tex = -1;
     g_trace_tex_lines = 0;
     mg_lock_acquire(&g_lock);

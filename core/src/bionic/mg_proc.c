@@ -18,6 +18,7 @@
 #include "../mg_core.h"
 #include "mg_bionic.h"
 #include "mg_fd.h"
+#include "../dvm/mg_dvm.h"
 #include "../ld/mg_ld.h"
 
 #include <stdarg.h>
@@ -330,9 +331,10 @@ static void atfork_run(int which)
 /*
  * The layer's locks a child is likely to need, held by the forking thread across the copy so that none is held in the
  * child by a thread it does not have (a lock taken by another thread at that moment would be taken for good there): the
- * log's, the threads', the descriptors', the mappings', the libraries', the exit handlers'. Taken by trying, all of them
- * or none and again a moment later, so that no order among them has to be known; let go of in both after. ntdll holds the
- * heaps', the loader's and the PEB's itself across RtlCloneUserProcess on a Windows that has RtlPrepareForProcessCloning.
+ * log's, the threads', the descriptors', the mappings', the libraries', the exit handlers'; and the collector's, so that it
+ * stops no thread meanwhile (dvm/mg_dvm_gc.c, g_stop_lock). Taken by trying, all of them or none and again a moment later,
+ * so that no order among them has to be known; let go of in both after. ntdll holds the heaps', the loader's and the PEB's
+ * itself across RtlCloneUserProcess on a Windows that has RtlPrepareForProcessCloning.
  */
 static mg_lock *g_fork_locks[48];
 static int g_nfork_locks;
@@ -347,6 +349,7 @@ static void fork_locks_collect(void)
     g_nfork_locks += mg_libc_misc_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_nfork_locks += mg_net_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_nfork_locks += mg_api_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
+    g_nfork_locks += mg_dvm_gc_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
     g_fork_locks[g_nfork_locks++] = &g_proc_lock;
     g_fork_locks[g_nfork_locks++] = &g_kids_lock;
     g_nfork_locks += mg_base_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
@@ -2012,6 +2015,18 @@ int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const c
     if (e) {
         mg_set_errno(e);
         return -1;
+    }
+    /*
+     * Android's linker run as a program, what it is to load its argument: Chrome's crash handler, which lies in the APK. The file of that name here stands for the
+     * system's library alone (ld/mg_ld.c) and has no program's entry. It was jumped to all the same: an illegal instruction, and a report of a crash that was none.
+     */
+    {
+        const char *name = strrchr(path, '/') ? strrchr(path, '/') + 1 : path;
+        if (!strncmp(path, "/system/bin/", 12) && (!strcmp(name, "linker") || !strcmp(name, "linker64"))) {
+            mg_info("%s(\"%s\"): no program is started by Android's linker here (%s): the process ends with 127", how, path, argv && argv[0] && argv[1] ? argv[1] : "none named");
+            mg_proc_exit(127 << 8);
+            mg_host_exit_now(127 << 8);
+        }
     }
     entry = is64 ? (mg_addr)exec_rd64(eh + 24) : (mg_addr)mg_rd32(eh + 24);
     phoff = is64 ? exec_rd64(eh + 32) : mg_rd32(eh + 28);

@@ -410,7 +410,7 @@ public class DateFormat {
     }
 
     /** ICU's names for the Gregorian calendar in a locale: its standalone and narrow forms besides those of java.text. */
-    static android.icu.text.DateFormatSymbols getIcuDateFormatSymbols(Locale locale) {
+    public static android.icu.text.DateFormatSymbols getIcuDateFormatSymbols(Locale locale) {
         return new android.icu.text.DateFormatSymbols(android.icu.util.GregorianCalendar.class, locale);
     }
 }

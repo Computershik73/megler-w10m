@@ -1573,12 +1573,10 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
             static const char *const firebase[] = { "libmain.so", "libunity.so", "libil2cpp.so", "libFirebaseCppApp-9_1_0.so" };
             static const char *const unity[] = { "libmain.so", "libunity.so", "libil2cpp.so" };
             char *flags = mg_sprintf("%s/flags", megler_data_dir()), *flag = mg_sprintf("%s/flags/unity-driver", megler_data_dir());
-            FILE *f;
             test_engine_app_as(java_dir, scratch, "Unity-Firebase", firebase, (int)MG_COUNT(firebase), "java", "A Unity game with Firebase", NULL);
             test_engine_app_as(java_dir, scratch, "Unity", unity, (int)MG_COUNT(unity), "java", "A Unity game with an activity of its own", NULL);
             mg_path_mkdirs(flags);
-            f = fopen(flag, "w");
-            if (f) fclose(f);
+            mg_file_write_all(flag, "", 0);
             test_engine_app_as(java_dir, scratch, "Unity-driver", unity, (int)MG_COUNT(unity), "unity", "The Unity driver", NULL);
             /*
              * A Unity game whose Application makes the rest of its Java -- no DEX file of its names even its launcher activity
@@ -1618,8 +1616,7 @@ int mg_bundle_tests_run(const char *java_dir, const char *scratch, const char *r
             /* The flag java-driver goes first: the Java driver whatever the engine's own (Ark ReCode's, to try). */
             {
                 char *java = mg_sprintf("%s/flags/java-driver", megler_data_dir());
-                f = fopen(java, "w");
-                if (f) fclose(f);
+                mg_file_write_all(java, "", 0);
                 test_engine_app_as(java_dir, scratch, "Unity-java-driver", unity, (int)MG_COUNT(unity), "java", "The flag java-driver is set", NULL);
                 mg_path_remove(java, NULL);
                 free(java);

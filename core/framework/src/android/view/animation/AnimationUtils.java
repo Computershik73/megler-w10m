@@ -25,7 +25,23 @@ public class AnimationUtils {
     public static Animation loadAnimation(android.content.Context c, int id) { return c.getResources().meglerLoadAnimation(id); }
     public static Interpolator loadInterpolator(android.content.Context c, int id) { return loadInterpolator(c.getResources(), c.getTheme(), id); }
     public static Interpolator loadInterpolator(android.content.res.Resources r, android.content.res.Resources.Theme t, int id) { return megler.ResInflate.interpolator(r, t, r.getAnimation(id)); }
-    public static LayoutAnimationController loadLayoutAnimation(android.content.Context c, int id) { return new LayoutAnimationController(loadAnimation(c, id)); }
+    public static LayoutAnimationController loadLayoutAnimation(android.content.Context c, int id) {
+        final android.content.res.XmlResourceParser p = c.getResources().getAnimation(id);
+        try {
+            for (int t = p.next(); t != org.xmlpull.v1.XmlPullParser.END_DOCUMENT; t = p.next()) {
+                if (t != org.xmlpull.v1.XmlPullParser.START_TAG) continue;
+                final android.util.AttributeSet a = android.util.Xml.asAttributeSet(p);
+                if ("layoutAnimation".equals(p.getName())) return new LayoutAnimationController(c, a);
+                if ("gridLayoutAnimation".equals(p.getName())) return new GridLayoutAnimationController(c, a);
+                throw new android.view.InflateException("Unknown layout animation name: " + p.getName());
+            }
+            return null;
+        } catch (org.xmlpull.v1.XmlPullParserException | java.io.IOException e) {
+            throw new android.content.res.Resources.NotFoundException("Can't load animation resource ID #0x" + Integer.toHexString(id), e);
+        } finally {
+            p.close();
+        }
+    }
     public static Animation makeInAnimation(android.content.Context c, boolean fromLeft) { return slide(c, fromLeft ? "slide_in_left" : "slide_in_right", new DecelerateInterpolator()); }
     public static Animation makeOutAnimation(android.content.Context c, boolean toRight) { return slide(c, toRight ? "slide_out_right" : "slide_out_left", new AccelerateInterpolator()); }
     public static Animation makeInChildBottomAnimation(android.content.Context c) { return slide(c, "slide_in_child_bottom", new AccelerateInterpolator()); }

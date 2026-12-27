@@ -8,7 +8,7 @@ import java.lang.ref.WeakReference;
 
 public final class ViewStub extends View {
     public interface OnInflateListener { void onInflate(ViewStub stub, View inflated); }
-    private int mInflatedId, mLayoutResource;
+    private int mInflatedId = NO_ID, mLayoutResource;
     private WeakReference<View> mInflatedViewRef;
     private LayoutInflater mInflater;
     private OnInflateListener mInflateListener;

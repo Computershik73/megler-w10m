@@ -193,12 +193,15 @@ typedef struct looper_fd {
     int fd, ident, events;
     mg_addr callback;
     void *data;
+    struct mg_java_wait *java;         /* a listener of Java's is told, by the message loop that waits here (mg_java_wait_watch) */
 } looper_fd;
+static void java_event(struct mg_java_wait *w, int fd, int events);
 
 typedef struct mg_looper {
     volatile i32 refs;
     int wake_fd;
     volatile i32 woken;                /* ALooper_wake asked for since the poll last looked (the descriptor is a kick as well) */
+    bool callbacks_only;               /* a Java message loop's, which has nobody to tell of a descriptor without a callback */
     mg_lock lock;
     looper_fd *fds;
     int nfds, cap;
@@ -211,10 +214,11 @@ static MG_THREAD_LOCAL bool t_java_looper;     /* the thread runs a Java message
 
 static mg_looper *g_looper_prepare(int opts)
 {
-    (void)opts;
     if (!t_looper) {
         mg_looper *l = (mg_looper *)mg_alloc(sizeof(*l));
         l->refs = 1;
+        (void)opts;                                /* (ALOOPER_PREPARE_ALLOW_NON_CALLBACKS counts for nothing on such a thread: its looper is Java's there.) */
+        l->callbacks_only = t_java_looper;
         mg_lock_init(&l->lock);
         l->wake_fd = mg_fd_eventfd(0, 04000);      /* non-blocking */
         t_looper = l;
@@ -274,7 +278,10 @@ static int g_looper_add_fd(mg_looper *l, int fd, int ident, int events, mg_addr 
     int i;
     if (!l || fd < 0) return -1;
     if (callback) ident = POLL_CALLBACK;
-    else if (ident < 0) return -1;
+    else if (l->callbacks_only) {
+        mg_note_once("ndk: ALooper_addFd without a callback on the looper of a Java message loop: refused, as on Android (\"Invalid attempt to set NULL callback but not allowed for this looper.\")");
+        return -1;
+    } else if (ident < 0) return -1;
     mg_lock_acquire(&l->lock);
     for (i = 0; i < l->nfds && l->fds[i].fd != fd; i++) { }
     if (i == l->nfds) {
@@ -289,6 +296,7 @@ static int g_looper_add_fd(mg_looper *l, int fd, int ident, int events, mg_addr 
     l->fds[i].events = events;
     l->fds[i].callback = callback;
     l->fds[i].data = data;
+    l->fds[i].java = NULL;
     mg_lock_release(&l->lock);
     looper_kick(l);
     return 1;
@@ -331,8 +339,16 @@ static int looper_poll_once(mg_looper *l, int timeout_ms, int *out_fd, int *out_
         for (i = 0; i < n; i++) {
             int re = pfds[i + 1].revents, events;
             if (!re) continue;
+            /* (One closed and not taken off: Android's epoll set lets go of it by itself, and calls nobody.) */
+            if (re & 0x20) {
+                g_looper_remove_fd(l, snapshot[i].fd);
+                continue;
+            }
             events = ((re & MG_POLLIN) ? 1 : 0) | ((re & MG_POLLOUT) ? 2 : 0) | ((re & MG_POLLERR) ? 4 : 0) | ((re & MG_POLLHUP) ? 8 : 0) | ((re & 0x20) ? 16 : 0);
-            if (snapshot[i].callback) {
+            if (snapshot[i].java) {
+                called = true;
+                java_event(snapshot[i].java, snapshot[i].fd, events);
+            } else if (snapshot[i].callback) {
                 called = true;
                 if (!MG_GFN(int (*)(int, int, void *), snapshot[i].callback)(snapshot[i].fd, events, snapshot[i].data)) g_looper_remove_fd(l, snapshot[i].fd);
             } else if (l->npending < (int)MG_COUNT(l->pending)) {
@@ -390,9 +406,198 @@ int mg_looper_remove_fd(void *looper, int fd) { return g_looper_remove_fd((mg_lo
 bool mg_looper_poll_thread(void)
 {
     if (!t_looper) return false;
-    /* Callbacks of what is ready, and no waiting. A descriptor added without a callback has nobody to be reported to on such a thread. */
-    while (g_looper_poll_all(0, NULL, NULL, NULL) >= 0) { }
+    /*
+     * Callbacks of what is ready, once each, and no waiting, as Android's MessageQueue has it: what is ready still is called again at the loop's next turn. A
+     * descriptor added without a callback, before there was a Java loop here, has nobody to be reported to: it was reported over and over, the main thread in here for good.
+     */
+    looper_poll_once(t_looper, 0, NULL, NULL, NULL);
+    t_looper->npending = 0;
     return true;
+}
+
+/* ---------------------------------------------- a Java message loop's wait (mg_ndk.h) */
+
+struct mg_java_wait {
+    mg_lock lock;
+    mg_cond cond;
+    bool woken, waiting;
+    mg_looper *in;                     /* the native looper the thread waits in, while it waits in one */
+    /* Descriptors Java's listeners watch: what was asked since the thread last waited, and what has come and was not told yet. */
+    struct java_fd { int fd, events; } *asked, *come;
+    int nasked, ncome, asked_room, come_room;
+};
+
+mg_java_wait *mg_java_wait_new(void)
+{
+    mg_java_wait *w = (mg_java_wait *)mg_alloc(sizeof(*w));
+    mg_lock_init(&w->lock);
+    mg_cond_init(&w->cond);
+    return w;
+}
+
+void mg_java_wait_free(mg_java_wait *w)
+{
+    if (!w) return;
+    free(w->asked);
+    free(w->come);
+    free(w);
+}
+
+static void java_fd_put(struct java_fd **list, int *n, int *room, int fd, int events)
+{
+    if (*n == *room) {
+        *room = *room ? *room * 2 : 4;
+        *list = (struct java_fd *)mg_realloc(*list, sizeof(**list) * (size_t)*room);
+    }
+    (*list)[*n].fd = fd;
+    (*list)[(*n)++].events = events;
+}
+
+/* From any thread: the loop's thread takes it up before it next waits, and is woken to. */
+void mg_java_wait_watch(mg_java_wait *w, int fd, int events)
+{
+    if (!w) return;
+    mg_lock_acquire(&w->lock);
+    java_fd_put(&w->asked, &w->nasked, &w->asked_room, fd, events);
+    mg_lock_release(&w->lock);
+    mg_java_wait_wake(w);
+}
+
+static void java_event(mg_java_wait *w, int fd, int events)
+{
+    int i;
+    mg_lock_acquire(&w->lock);
+    for (i = 0; i < w->ncome && w->come[i].fd != fd; i++) { }
+    if (i < w->ncome) w->come[i].events |= events;
+    else java_fd_put(&w->come, &w->ncome, &w->come_room, fd, events);
+    mg_lock_release(&w->lock);
+}
+
+bool mg_java_wait_event(mg_java_wait *w, int *fd, int *events)
+{
+    bool any;
+    if (!w) return false;
+    mg_lock_acquire(&w->lock);
+    any = w->ncome > 0;
+    if (any) {
+        *fd = w->come[0].fd;
+        *events = w->come[0].events;
+        memmove(w->come, w->come + 1, sizeof(*w->come) * (size_t)--w->ncome);
+    }
+    mg_lock_release(&w->lock);
+    return any;
+}
+
+/* On the loop's own thread, its lock held: what was asked put into the thread's native looper, made if there was none. */
+static void java_watches(mg_java_wait *w)
+{
+    mg_looper *l;
+    int i, k;
+    if (!w->nasked) return;
+    if (!t_looper) g_looper_prepare(0);
+    l = t_looper;
+    mg_lock_acquire(&l->lock);
+    for (k = 0; k < w->nasked; k++) {
+        const struct java_fd a = w->asked[k];
+        for (i = 0; i < l->nfds && l->fds[i].fd != a.fd; i++) { }
+        if (!a.events) {
+            if (i < l->nfds && l->fds[i].java) l->fds[i] = l->fds[--l->nfds];
+            continue;
+        }
+        if (i == l->nfds) {
+            if (l->nfds == l->cap) {
+                l->cap = l->cap ? l->cap * 2 : 8;
+                l->fds = (looper_fd *)mg_realloc(l->fds, sizeof(looper_fd) * (size_t)l->cap);
+            }
+            l->nfds++;
+        }
+        memset(&l->fds[i], 0, sizeof(l->fds[i]));
+        l->fds[i].fd = a.fd;
+        l->fds[i].ident = POLL_CALLBACK;
+        l->fds[i].events = a.events;
+        l->fds[i].java = w;
+    }
+    w->nasked = 0;
+    mg_lock_release(&l->lock);
+}
+
+/*
+ * A signal sent to the thread ends the wait, and its handler runs before this returns, as in the layer's other waits (mg_gwait,
+ * io_wait_as, which a native looper's is): Unity's and Mono's collectors stop every thread they know with one and wait for each
+ * to say it has, the app's main thread among them once C# has run there. A thread waiting here counts as stopped for a tracer too.
+ */
+void mg_java_wait_poll(mg_java_wait *w, int timeout_ms)
+{
+    mg_looper *l;
+    const u64 until = timeout_ms > 0 ? mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull : 0;
+    bool signalled = false;
+    if (!w) return;
+    mg_lock_acquire(&w->lock);
+    java_watches(w);
+    l = t_looper;
+    if (!w->woken && timeout_ms) {
+        w->waiting = true;
+        if (l) {
+            w->in = l;
+            mg_lock_release(&w->lock);
+            /* (One callback's turn, or a wake's: the loop looks at its queue again after each.) */
+            looper_poll_once(l, timeout_ms, NULL, NULL, NULL);
+            mg_lock_acquire(&w->lock);
+            w->in = NULL;
+        } else {
+            mg_gthread *t = mg_gthread_self();
+            const u64 began = mg_time_monotonic_ns();
+            mg_stack_rest rest;
+            bool rested = false, tried = !mg_thread_stacks_rest_on();
+            mg_signal_wait_on(t, &w->cond);
+            mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
+            while (!w->woken && !mg_signals_ready(t)) {
+                const u64 now = mg_time_monotonic_ns();
+                u64 left = until ? until - now : 0;
+                if (until && now >= until) break;
+                /* (After its first second, the rest of the stack given back: mg_thread_stack_rest.) */
+                if (!tried && now - began >= MG_STACK_REST_AFTER_NS) {
+                    tried = true;
+                    rested = mg_thread_stack_rest(&rest);
+                }
+                if (!tried && (!left || left > MG_STACK_REST_AFTER_NS - (now - began))) left = MG_STACK_REST_AFTER_NS - (now - began);
+                mg_thread_wait_say("its next message (MessageQueue.nativePollOnce)");
+                if (!left) mg_cond_wait(&w->cond, &w->lock);
+                else mg_cond_wait_ns(&w->cond, &w->lock, left);
+            }
+            if (rested) mg_thread_stack_back(&rest);
+            mg_atomic_xchg(&t->waiting, 0);
+            mg_signal_wait_on(t, NULL);
+            signalled = mg_signals_ready(t);
+        }
+        w->waiting = false;
+    }
+    w->woken = false;
+    mg_lock_release(&w->lock);
+    if (signalled) mg_signals_check();
+}
+
+void mg_java_wait_wake(mg_java_wait *w)
+{
+    mg_looper *l;
+    if (!w) return;
+    mg_lock_acquire(&w->lock);
+    w->woken = true;
+    l = w->in;
+    if (w->waiting && !l) mg_cond_signal(&w->cond);
+    mg_lock_release(&w->lock);
+    /* (Loopers are never freed.) */
+    if (l) g_looper_wake(l);
+}
+
+bool mg_java_wait_polling(mg_java_wait *w)
+{
+    bool waiting;
+    if (!w) return false;
+    mg_lock_acquire(&w->lock);
+    waiting = w->waiting;
+    mg_lock_release(&w->lock);
+    return waiting;
 }
 
 /* ========================================================== AChoreographer */
@@ -1342,15 +1547,19 @@ static int g_thermal_unregister(void *m, mg_addr callback, void *data)
  * shell through the layer's own views (drivers/mg_java.c), so the layers of a window are composed here, into that window: a
  * layer made from a window (ASurfaceControl_createFromWindow) is its root, layers made under it are its children, and each
  * transaction applied draws the window again from the buffers its layers hold, siblings in their z order, by their geometry
- * (source and destination, or position, scale and crop), clipped to the window. Where the window can take a frame on the
+ * (source and destination, or position, scale and crop, and a turn), within their parents' and the window. A layer lies over
+ * what is under it by its pixels' alpha, unless the app says it is opaque: Chrome shows a page's video so, the video's
+ * buffer a layer under the page's and a transparent hole in the page over it (viz::OverlayStrategyUnderlay). Drawn without
+ * regard to alpha, as they were here to 0.1.0.1003, the page's black hole was over the video: a black field with its sound
+ * (HP Elite x3). Where the window can take a frame on the
  * graphics processor (its ops' compose: a SurfaceView's, drivers/mg_java_ndk.c), the buffers' textures are drawn into a
  * texture of the window's, which the shell shows, nothing read back, as SurfaceFlinger composes them (ndk/mg_egl.c,
  * mg_egl_ahb_compose). Else each AHardwareBuffer is read back (AHardwareBuffer_lock, ndk/mg_ahb.c) and copied into the
  * window's software buffer (ANativeWindow_lock, unlockAndPost): for Chrome's page, every frame a read-back of a 1440x2308
  * buffer, a copy, a conversion into a bitmap and that bitmap's upload, 13 MB each, and 13 MB of memory for the CPU kept for
  * every buffer of its queue, the window's own and two bitmaps -- addresses Chrome ran short of while a page was scrolled,
- * its GPU contexts lost on an allocation Direct3D refused (Megler 778, HP Elite x3). Buffers are drawn as they are, not
- * blended, and only without a transform; a layer whose buffer is of another format than 32 bits a pixel is left out. Then
+ * its GPU contexts lost on an allocation Direct3D refused (Megler 778, HP Elite x3). A layer whose buffer is of another
+ * format than 32 bits a pixel is left out. Then
  * the transaction's callbacks are called, on the thread that applied it, which the platform allows (Chromium's post
  * themselves to the thread that wants them): committed, then complete, with stats that name each layer the transaction
  * changed, no present fence and no release fences (a buffer that was drawn or copied is free as soon as the next one
@@ -1385,11 +1594,16 @@ typedef struct g_sc {
     i32 transform;
     i32 x, y;
     float sx, sy;
+    float alpha;
+    float colour[4];                   /* under its buffer and its layers; the last its alpha, 0: none */
     char name[40];
     struct g_sc *next;                 /* every layer (g_scs) */
 } g_sc;
 
-enum { CH_PARENT = 1, CH_VISIBLE = 2, CH_Z = 4, CH_BUFFER = 8, CH_GEOMETRY = 16, CH_POSITION = 32, CH_SCALE = 64, CH_CROP = 128, CH_OPAQUE = 256 };
+enum {
+    CH_PARENT = 1, CH_VISIBLE = 2, CH_Z = 4, CH_BUFFER = 8, CH_GEOMETRY = 16, CH_POSITION = 32, CH_SCALE = 64, CH_CROP = 128, CH_OPAQUE = 256,
+    CH_ALPHA = 512, CH_COLOUR = 1024, CH_TRANSFORM = 2048
+};
 
 /* What a transaction changes of one layer, until it is applied. */
 typedef struct g_change {
@@ -1403,6 +1617,7 @@ typedef struct g_change {
     i32 transform;
     i32 x, y;
     float sx, sy;
+    float alpha, colour[4];
 } g_change;
 
 typedef struct g_stransaction {
@@ -1462,7 +1677,7 @@ static g_sc *sc_new(g_sc *parent, mg_nwindow *window, const char *name)
     s->parent = parent;
     s->window = window;
     s->visible = true;
-    s->sx = s->sy = 1.0f;
+    s->sx = s->sy = s->alpha = 1.0f;
     mg_strlcpy(s->name, name ? name : "", sizeof(s->name));
     if (parent) mg_atomic_add(&parent->refs, 1);
     if (window) mg_nwindow_acquire(window);
@@ -1638,6 +1853,36 @@ static void g_st_crop(void *t, void *sc, const g_arect *crop)
     c->crop = *crop;
     c->mask |= CH_CROP;
 }
+static void g_st_turn(void *t, void *sc, i32 transform)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->transform = transform;
+    c->mask |= CH_TRANSFORM;
+}
+static float from_0_to_1(gfloat v)
+{
+    const float f = mg_gf(v);
+    return f > 1.0f ? 1.0f : f > 0.0f ? f : 0.0f;
+}
+static void g_st_alpha(void *t, void *sc, gfloat alpha)
+{
+    g_change *c = change_of(t, sc);
+    if (!c) return;
+    c->alpha = from_0_to_1(alpha);
+    c->mask |= CH_ALPHA;
+}
+static void g_st_colour(void *t, void *sc, gfloat r, gfloat g, gfloat b, gfloat alpha, i32 dataspace)
+{
+    g_change *c = change_of(t, sc);
+    (void)dataspace;
+    if (!c) return;
+    c->colour[0] = from_0_to_1(r);
+    c->colour[1] = from_0_to_1(g);
+    c->colour[2] = from_0_to_1(b);
+    c->colour[3] = from_0_to_1(alpha);
+    c->mask |= CH_COLOUR;
+}
 static void g_st_on_complete(void *tp, void *ctx, mg_addr fn)
 {
     g_stransaction *t = st_of(tp);
@@ -1656,8 +1901,8 @@ static void g_st_nothing3(void *t, void *a, void *b) { (void)t; (void)a; (void)b
 static void g_st_nothing4(void *t, void *a, void *b, void *c) { (void)t; (void)a; (void)b; (void)c; }
 static void g_st_nothing2(void *t, void *a) { (void)t; (void)a; }
 static void g_st_nothing5(void *t, void *a, void *b, void *c, void *d) { (void)t; (void)a; (void)b; (void)c; (void)d; }
-/* (Android 10's setDesiredPresentTime, 12's setBufferTransform, setFrameRateWithChangeStrategy and 14's clearFrameRate, which
-   Facebook's AV1 decoder looks up: a frame is shown when it is applied, and a buffer's transform is not drawn.) */
+/* (Android 10's setDesiredPresentTime, 12's setFrameRateWithChangeStrategy and 14's clearFrameRate, which Facebook's AV1
+   decoder looks up: a frame is shown when it is applied.) */
 static void g_st_present_time(void *t, i64 when) { (void)t; (void)when; }
 static void g_st_brightness(void *t, void *sc, gfloat a, gfloat b) { (void)t; (void)sc; (void)a; (void)b; }
 static void g_st_frame_timeline(void *t, i64 vsync_id) { (void)t; (void)vsync_id; }
@@ -1678,96 +1923,124 @@ typedef struct g_ahb_desc {
 } g_ahb_desc;
 
 /*
- * Where a layer's buffer goes in the window, by its geometry (source and destination, or position, scale and crop): the part
- * of the buffer and the place in the window, rows top first. False where nothing of it is drawn, and for a buffer of another
- * format than 32 bits a pixel.
+ * Where a layer is, as SurfaceFlinger has it: its pixel (px, py) at (x + px sx, y + py sy) of the window, its parents' places
+ * and scales in it; how much of it shows, times theirs; and the part of the window it is within: its buffer's bounds, its
+ * crop, and those of its parents.
  */
-static bool layer_rects(const g_sc *s, g_ahb_desc *d, g_arect *src, g_arect *dst)
+typedef struct g_place {
+    float x, y, sx, sy, alpha;
+    g_arect within;
+} g_place;
+
+static bool rect_empty(const g_arect *r) { return r->right <= r->left || r->bottom <= r->top; }
+static i32 nearest(float v) { return (i32)(v < 0.0f ? v - 0.5f : v + 0.5f); }
+
+/* A part of a layer (left, top, right, bottom of its own pixels) in the window. */
+static g_arect placed(const g_place *at, i32 left, i32 top, i32 right, i32 bottom)
 {
-    if (!ahb_found()) return false;
-    memset(d, 0, sizeof(*d));
-    A.describe(s->buffer, d);
-    if (d->format != 1 && d->format != 2) {     /* R8G8B8A8, R8G8B8X8: the window's own layout */
-        mg_note_once("surface control: a layer's buffer of format %u is not composed (32-bit RGBA ones are)", d->format);
-        return false;
-    }
-    if (s->transform) mg_note_once("surface control: a layer's transform %d is not done; its buffer is copied as it is", s->transform);
-    src->left = 0, src->top = 0, src->right = (i32)d->width, src->bottom = (i32)d->height;
-    if (s->has_src) *src = s->src;
-    else if (s->has_crop) *src = s->crop;
-    if (s->has_dst) *dst = s->dst;
-    else {
-        dst->left = s->x;
-        dst->top = s->y;
-        dst->right = s->x + (i32)((float)(src->right - src->left) * s->sx + 0.5f);
-        dst->bottom = s->y + (i32)((float)(src->bottom - src->top) * s->sy + 0.5f);
-    }
-    if (src->left < 0) src->left = 0;
-    if (src->top < 0) src->top = 0;
-    if (src->right > (i32)d->width) src->right = (i32)d->width;
-    if (src->bottom > (i32)d->height) src->bottom = (i32)d->height;
-    return src->right > src->left && src->bottom > src->top && dst->right > dst->left && dst->bottom > dst->top;
+    g_arect r;
+    r.left = nearest(at->x + (float)left * at->sx);
+    r.top = nearest(at->y + (float)top * at->sy);
+    r.right = nearest(at->x + (float)right * at->sx);
+    r.bottom = nearest(at->y + (float)bottom * at->sy);
+    return r;
+}
+static void cut_to(g_arect *r, const g_arect *by)
+{
+    if (r->left < by->left) r->left = by->left;
+    if (r->top < by->top) r->top = by->top;
+    if (r->right > by->right) r->right = by->right;
+    if (r->bottom > by->bottom) r->bottom = by->bottom;
 }
 
-/* The window's software buffer being drawn into (compose_cpu). */
-typedef struct g_win {
-    u8 *bits;
-    i32 width, height, stride;
-} g_win;
-
-/* Copy a layer's buffer into the window's buffer by its geometry: nearest pixel where the sizes differ, clipped to the window. */
-static void blit(const g_sc *s, void *ctx)
+/* A layer's place by its geometry -- a destination its whole buffer goes to, else its position and scale -- under `under`. `w` and `h`: its buffer's size once it is turned, 0 without one. */
+static g_place place_of(const g_sc *s, const g_place *under, i32 w, i32 h)
 {
-    const g_win *win = (const g_win *)ctx;
-    g_ahb_desc d;
-    g_arect src, dst;
-    u8 *pix = NULL;
-    i32 y, sw, sh, dw, dh, ww = win->width, wh = win->height;
-    if (!layer_rects(s, &d, &src, &dst)) return;
-    sw = src.right - src.left, sh = src.bottom - src.top, dw = dst.right - dst.left, dh = dst.bottom - dst.top;
-    if (A.lock(s->buffer, 3 /* AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN */, -1, NULL, (void **)&pix) != 0 || !pix) return;
-    for (y = dst.top < 0 ? 0 : dst.top; y < dst.bottom && y < wh; y++) {
-        const u32 *from = (const u32 *)(const void *)(pix + ((size_t)(src.top + (i64)(y - dst.top) * sh / dh) * d.stride) * 4);
-        u32 *to = (u32 *)(void *)(win->bits + (size_t)y * (size_t)win->stride * 4);
-        i32 x0 = dst.left < 0 ? 0 : dst.left, x1 = dst.right < ww ? dst.right : ww, x;
-        if (x0 >= x1) continue;
-        if (sw == dw) {
-            memcpy(to + x0, from + src.left + (x0 - dst.left), (size_t)(x1 - x0) * 4);
-        } else {
-            for (x = x0; x < x1; x++) to[x] = from[src.left + (i32)((i64)(x - dst.left) * sw / dw)];
-        }
+    g_place at = *under;
+    float x = (float)s->x, y = (float)s->y, sx = s->sx, sy = s->sy;
+    g_arect r;
+    if (s->has_dst && !rect_empty(&s->dst)) {
+        x = (float)s->dst.left;
+        y = (float)s->dst.top;
+        sx = w > 0 ? (float)(s->dst.right - s->dst.left) / (float)w : 1.0f;
+        sy = h > 0 ? (float)(s->dst.bottom - s->dst.top) / (float)h : 1.0f;
     }
-    A.unlock(s->buffer, NULL);
+    at.x += x * under->sx;
+    at.y += y * under->sy;
+    at.sx *= sx;
+    at.sy *= sy;
+    at.alpha *= s->alpha;
+    if (w > 0 && h > 0) {
+        r = placed(&at, 0, 0, w, h);
+        cut_to(&at.within, &r);
+    }
+    if (s->has_crop && !rect_empty(&s->crop)) {
+        r = placed(&at, s->crop.left, s->crop.top, s->crop.right, s->crop.bottom);
+        cut_to(&at.within, &r);
+    }
+    return at;
 }
 
-/* A layer as the graphics processor draws it (compose_gpu): added to the list, the lowest first. */
+/* What is drawn of a window, the lowest first. */
 typedef struct g_layers {
     mg_nwindow_layer *a;
     int n, cap;
 } g_layers;
 
-static void collect(const g_sc *s, void *ctx)
+static mg_nwindow_layer *layer_add(g_layers *l, const g_arect *src, const g_arect *dst, const g_arect *within, float alpha)
 {
-    g_layers *l = (g_layers *)ctx;
-    g_ahb_desc d;
-    g_arect src, dst;
-    if (!layer_rects(s, &d, &src, &dst)) return;
+    mg_nwindow_layer *x;
     if (l->n == l->cap) {
         l->cap = l->cap ? l->cap * 2 : 8;
         l->a = (mg_nwindow_layer *)mg_realloc(l->a, sizeof(*l->a) * (size_t)l->cap);
     }
-    l->a[l->n].buffer = s->buffer;
-    l->a[l->n].src[0] = src.left, l->a[l->n].src[1] = src.top, l->a[l->n].src[2] = src.right, l->a[l->n].src[3] = src.bottom;
-    l->a[l->n].dst[0] = dst.left, l->a[l->n].dst[1] = dst.top, l->a[l->n].dst[2] = dst.right, l->a[l->n].dst[3] = dst.bottom;
-    l->n++;
+    x = &l->a[l->n++];
+    memset(x, 0, sizeof(*x));
+    x->src[0] = src->left, x->src[1] = src->top, x->src[2] = src->right, x->src[3] = src->bottom;
+    x->dst[0] = dst->left, x->dst[1] = dst->top, x->dst[2] = dst->right, x->dst[3] = dst->bottom;
+    x->cut[0] = within->left, x->cut[1] = within->top, x->cut[2] = within->right, x->cut[3] = within->bottom;
+    x->alpha = alpha;
+    return x;
 }
 
-/* Under g_sc_lock: `s`'s layers under it, each given to `fn` in z order, a layer's own buffer above those under it with z < 0. */
-static void walk_tree(g_sc *s, void (*fn)(const g_sc *s, void *ctx), void *ctx, int depth)
+/* A layer's buffer: the part of it its geometry names, all of it where that is none, over the whole of its place. */
+static void buffer_add(g_layers *l, const g_sc *s, const g_ahb_desc *d, const g_place *at)
+{
+    const g_arect whole = { 0, 0, (i32)d->width, (i32)d->height };
+    const bool aside = (s->transform & 4) != 0;
+    g_arect src = whole, dst = placed(at, 0, 0, aside ? whole.bottom : whole.right, aside ? whole.right : whole.bottom);
+    mg_nwindow_layer *x;
+    if (d->format != 1 && d->format != 2) {     /* R8G8B8A8, R8G8B8X8: the window's own layout */
+        mg_note_once("surface control: a layer's buffer of format %u is not composed (32-bit RGBA ones are)", d->format);
+        return;
+    }
+    if (s->has_src) {
+        src = s->src;
+        cut_to(&src, &whole);
+        if (rect_empty(&src)) src = whole;
+    }
+    if (rect_empty(&dst)) return;
+    x = layer_add(l, &src, &dst, &at->within, at->alpha);
+    x->buffer = s->buffer;
+    x->transform = s->transform & 7;
+    x->opaque = s->opaque || d->format == 2;
+}
+
+/*
+ * Under g_sc_lock: `s` and the layers under it, the lowest first: its colour, those of a z below 0, its own buffer, and the
+ * others by their z.
+ */
+static void walk_tree(g_sc *s, const g_place *under, g_layers *l, int depth)
 {
     g_sc *kids[64], *k;
+    g_ahb_desc d;
+    g_place at;
     int n = 0, i, j;
     if (depth > 32 || !s->visible) return;
+    memset(&d, 0, sizeof(d));
+    if (s->buffer && ahb_found()) A.describe(s->buffer, &d);
+    at = place_of(s, under, (i32)(s->transform & 4 ? d.height : d.width), (i32)(s->transform & 4 ? d.width : d.height));
+    if (rect_empty(&at.within) || at.alpha <= 0.0f) return;
     for (k = g_scs; k && n < 64; k = k->next)
         if (k->parent == s) kids[n++] = k;
     /* By z; among equals the older first (the list is newest first, so reversed before the stable sort). */
@@ -1782,11 +2055,92 @@ static void walk_tree(g_sc *s, void (*fn)(const g_sc *s, void *ctx), void *ctx, 
             kids[j] = kids[j - 1];
             kids[j - 1] = x;
         }
+    if (s->colour[3] > 0.0f) {
+        mg_nwindow_layer *x = layer_add(l, &at.within, &at.within, &at.within, at.alpha * s->colour[3]);
+        memcpy(x->colour, s->colour, sizeof(x->colour));
+        x->opaque = true;
+    }
     for (i = 0; i < n; i++)
-        if (kids[i]->z < 0) walk_tree(kids[i], fn, ctx, depth + 1);
-    if (s->buffer) fn(s, ctx);
+        if (kids[i]->z < 0) walk_tree(kids[i], &at, l, depth + 1);
+    if (d.width && d.height) buffer_add(l, s, &d, &at);
     for (i = 0; i < n; i++)
-        if (kids[i]->z >= 0) walk_tree(kids[i], fn, ctx, depth + 1);
+        if (kids[i]->z >= 0) walk_tree(kids[i], &at, l, depth + 1);
+}
+
+void mg_nwindow_layer_from(i32 transform, float *x, float *y)
+{
+    /* (Flipped first, then turned a quarter clockwise, on its way there.) */
+    if (transform & 4) {
+        const float was = *x;
+        *x = *y;
+        *y = 1.0f - was;
+    }
+    if (transform & 1) *x = 1.0f - *x;
+    if (transform & 2) *y = 1.0f - *y;
+}
+
+/* `s` over `d` by its alpha, R, G, B, A in memory and the colours premultiplied; `k`: how much of it shows, in 256ths. */
+static u32 laid_over(u32 s, u32 d, u32 k)
+{
+    u32 out = 0, inv;
+    int i;
+    if (k < 256) s = ((s & 0xFF00FFu) * k >> 8 & 0xFF00FFu) | ((s >> 8 & 0xFF00FFu) * k & 0xFF00FF00u);
+    inv = 255 - (s >> 24);
+    if (!inv) return s;
+    for (i = 0; i < 32; i += 8) {
+        const u32 v = (s >> i & 255) + ((d >> i & 255) * inv + 127) / 255;
+        out |= (v > 255 ? 255 : v) << i;
+    }
+    return out;
+}
+
+/* A layer drawn into the window's software buffer: the nearest pixel where the sizes differ. */
+static void blit(const mg_nwindow_layer *l, u8 *bits, i32 ww, i32 wh, i32 stride)
+{
+    const g_arect window = { 0, 0, ww, wh }, cut = { l->cut[0], l->cut[1], l->cut[2], l->cut[3] };
+    const i32 sw = l->src[2] - l->src[0], sh = l->src[3] - l->src[1], dw = l->dst[2] - l->dst[0], dh = l->dst[3] - l->dst[1];
+    const u32 k = (u32)nearest(l->alpha * 256.0f), solid = l->opaque ? 0xFF000000u : 0;
+    g_arect r = { l->dst[0], l->dst[1], l->dst[2], l->dst[3] };
+    g_ahb_desc d;
+    u8 *pix = NULL;
+    u32 colour = 0;
+    i32 x, y;
+    cut_to(&r, &window);
+    if (!rect_empty(&cut)) cut_to(&r, &cut);
+    if (rect_empty(&r)) return;
+    memset(&d, 0, sizeof(d));
+    if (l->buffer) {
+        if (!ahb_found()) return;
+        A.describe(l->buffer, &d);
+        if (A.lock(l->buffer, 3 /* AHARDWAREBUFFER_USAGE_CPU_READ_OFTEN */, -1, NULL, (void **)&pix) != 0 || !pix) return;
+    } else {
+        colour = (u32)nearest(l->colour[0] * 255.0f) | (u32)nearest(l->colour[1] * 255.0f) << 8 | (u32)nearest(l->colour[2] * 255.0f) << 16;
+    }
+    for (y = r.top; y < r.bottom; y++) {
+        u32 *to = (u32 *)(void *)(bits + (size_t)y * (size_t)stride * 4);
+        const u32 *from = NULL;
+        if (pix && !(l->transform & 4)) {
+            const i32 row = (i32)((i64)(y - l->dst[1]) * sh / dh);
+            from = (const u32 *)(const void *)(pix + (size_t)(l->src[1] + (l->transform & 2 ? sh - 1 - row : row)) * d.stride * 4) + l->src[0];
+        }
+        if (from && sw == dw && solid && k == 256 && !(l->transform & 1)) {
+            for (x = r.left; x < r.right; x++) to[x] = from[x - l->dst[0]] | solid;
+            continue;
+        }
+        for (x = r.left; x < r.right; x++) {
+            u32 s = colour;
+            if (from) {
+                const i32 at = (i32)((i64)(x - l->dst[0]) * sw / dw);
+                s = from[l->transform & 1 ? sw - 1 - at : at];
+            } else if (pix) {
+                float fx = ((float)(x - l->dst[0]) + 0.5f) / (float)dw, fy = ((float)(y - l->dst[1]) + 0.5f) / (float)dh;
+                mg_nwindow_layer_from(l->transform, &fx, &fy);
+                s = ((const u32 *)(const void *)(pix + (size_t)(l->src[1] + (i32)(fy * (float)sh)) * d.stride * 4))[l->src[0] + (i32)(fx * (float)sw)];
+            }
+            to[x] = laid_over(s | solid, to[x], k);
+        }
+    }
+    if (pix) A.unlock(l->buffer, NULL);
 }
 
 typedef struct g_anw_buffer {
@@ -1799,20 +2153,13 @@ typedef struct g_anw_buffer {
  * The window's frame drawn from its layers on the graphics processor, by the window (its ops' compose): false where it
  * cannot be, and the frame is copied in memory (compose_cpu).
  */
-static bool compose_gpu(g_sc *root)
+static bool compose_gpu(g_sc *root, const g_layers *l, int width, int height)
 {
     static volatile i32 said;
-    g_layers l;
-    int width = 0, height = 0;
-    bool ok;
     const mg_nwindow_ops *ops = root->window->ops;
-    if (!ops || !ops->compose) return false;
-    memset(&l, 0, sizeof(l));
-    mg_nwindow_buffer_size(root->window, &width, &height);
-    if (width <= 0 || height <= 0) return false;
-    walk_tree(root, collect, &l, 0);
-    ok = ops->compose(root->window, l.a, l.n, width, height);
-    free(l.a);
+    bool ok;
+    if (!ops || !ops->compose || width <= 0 || height <= 0) return false;
+    ok = ops->compose(root->window, l->a, l->n, width, height);
     if (ok && !mg_atomic_xchg(&said, 1))
         mg_info("surface control: the layers of \"%s\" composed into its window on the graphics processor, %dx%d, the first time: "
                 "their buffers drawn into a texture the window shows, nothing read back", root->name, width, height);
@@ -1822,21 +2169,17 @@ static bool compose_gpu(g_sc *root)
 }
 
 /* The window's frame copied from its layers' buffers in memory: each read back, into the window's software buffer. */
-static void compose_cpu(g_sc *root)
+static void compose_cpu(g_sc *root, const g_layers *l)
 {
     g_anw_buffer b;
     i32 y;
+    int i;
     memset(&b, 0, sizeof(b));
     if (g_nw_lock(root->window, &b, NULL) != 0 || !b.bits) return;
     if (b.format == 1 || b.format == 2) {
         static volatile i32 said;
-        g_win win;
-        win.bits = (u8 *)b.bits;
-        win.width = b.width;
-        win.height = b.height;
-        win.stride = b.stride;
         for (y = 0; y < b.height; y++) memset((u8 *)b.bits + (size_t)y * (size_t)b.stride * 4, 0, (size_t)b.width * 4);
-        walk_tree(root, blit, &win, 0);
+        for (i = 0; i < l->n; i++) blit(&l->a[i], (u8 *)b.bits, b.width, b.height, b.stride);
         if (!mg_atomic_xchg(&said, 1))
             mg_info("surface control: the layers of \"%s\" composed into its window, %dx%d, the first time (each frame read back and copied)", root->name, b.width, b.height);
     } else {
@@ -1845,11 +2188,46 @@ static void compose_cpu(g_sc *root)
     g_nw_unlock(root->window);
 }
 
+/* The first frame of more than one layer, as it is composed: a page's video under its page, say. */
+static void layers_said(const g_sc *root, const g_layers *l)
+{
+    static volatile i32 said;
+    char text[480];
+    size_t n = 0;
+    int i;
+    if (l->n < 2 || said || mg_atomic_xchg(&said, 1)) return;
+    text[0] = 0;
+    for (i = 0; i < l->n && n < sizeof(text) - 1; i++) {
+        const mg_nwindow_layer *x = &l->a[i];
+        char what[40];
+        int k;
+        if (x->buffer) snprintf(what, sizeof(what), "a buffer's %dx%d", (int)(x->src[2] - x->src[0]), (int)(x->src[3] - x->src[1]));
+        else snprintf(what, sizeof(what), "a colour");
+        k = snprintf(text + n, sizeof(text) - n, "%s%s to %d,%d %dx%d, %s", i ? "; " : "", what, (int)x->dst[0], (int)x->dst[1], (int)(x->dst[2] - x->dst[0]),
+                     (int)(x->dst[3] - x->dst[1]), x->opaque && x->alpha >= 1.0f ? "opaque" : "by its alpha");
+        if (k < 0) break;
+        n += (size_t)k;
+    }
+    mg_info("surface control: the first frame of \"%s\" of more than one layer, the lowest first: %s", root->name, text);
+}
+
 /* A window drawn again from its layers. Under g_sc_lock. */
 static void compose(g_sc *root)
 {
+    g_layers l;
+    g_place whole;
+    int width = 0, height = 0;
     if (!root->window || !mg_nwindow_valid(root->window)) return;
-    if (!compose_gpu(root)) compose_cpu(root);
+    memset(&l, 0, sizeof(l));
+    mg_nwindow_buffer_size(root->window, &width, &height);
+    memset(&whole, 0, sizeof(whole));
+    whole.sx = whole.sy = whole.alpha = 1.0f;
+    whole.within.right = width;
+    whole.within.bottom = height;
+    walk_tree(root, &whole, &l, 0);
+    layers_said(root, &l);
+    if (!compose_gpu(root, &l, width, height)) compose_cpu(root, &l);
+    free(l.a);
 }
 
 static g_stats *stats_of(const g_stransaction *t)
@@ -1906,12 +2284,15 @@ static void g_st_apply(void *tp)
             c->mask &= ~(u32)CH_BUFFER;
         }
         if (c->mask & CH_GEOMETRY) {
-            s->src = c->src, s->dst = c->dst, s->transform = c->transform;
+            s->src = c->src, s->dst = c->dst;
             s->has_src = s->has_dst = true;
         }
+        if (c->mask & (CH_GEOMETRY | CH_TRANSFORM)) s->transform = c->transform;
+        if (c->mask & CH_ALPHA) s->alpha = c->alpha;
+        if (c->mask & CH_COLOUR) memcpy(s->colour, c->colour, sizeof(s->colour));
         if (c->mask & CH_POSITION) s->x = c->x, s->y = c->y, s->has_dst = false;
         if (c->mask & CH_SCALE) s->sx = c->sx, s->sy = c->sy, s->has_dst = false;
-        if (c->mask & CH_CROP) s->crop = c->crop, s->has_crop = true, s->has_src = false;
+        if (c->mask & CH_CROP) s->crop = c->crop, s->has_crop = true;
         r = root_of(s);
         for (k = 0; k < nroots && roots[k] != r; k++) { }
         if (r && k == nroots && nroots < 16) roots[nroots++] = r;
@@ -1933,6 +2314,8 @@ static void g_st_apply(void *tp)
 static int g_stats_fence(void *stats) { (void)stats; return -1; }
 static int g_stats_release_fence(void *stats, void *sc) { (void)stats; (void)sc; return -1; }
 static i64 g_stats_latch(void *stats) { return stats ? ((g_stats *)stats)->latch : 0; }
+/* (A buffer's fence is signalled when it is given: it was there as the frame was made.) */
+static i64 g_stats_acquire(void *stats, void *sc) { (void)sc; return g_stats_latch(stats); }
 /* The layers the transaction changed, in an array the app gives back (releaseASurfaceControls): its count before it. */
 static void g_stats_controls(void *stats, void ***out, size_t *count)
 {
@@ -1990,12 +2373,13 @@ const mg_sym mg_tab_ndk[] = {
     N("ASurfaceTransaction_setHdrMetadata_smpte2086", g_st_nothing3), N("ASurfaceTransaction_setFrameRate", g_st_nothing4),
     N("ASurfaceTransaction_setEnableBackPressure", g_st_nothing3), N("ASurfaceTransaction_setExtendedRangeBrightness", g_st_brightness),
     N("ASurfaceTransaction_setFrameTimeline", g_st_frame_timeline),
-    N("ASurfaceTransaction_setBufferTransform", g_st_nothing3), N("ASurfaceTransaction_setDesiredPresentTime", g_st_present_time),
+    N("ASurfaceTransaction_setBufferTransform", g_st_turn), N("ASurfaceTransaction_setBufferAlpha", g_st_alpha),
+    N("ASurfaceTransaction_setColor", g_st_colour), N("ASurfaceTransaction_setDesiredPresentTime", g_st_present_time),
     N("ASurfaceTransaction_setFrameRateWithChangeStrategy", g_st_nothing5), N("ASurfaceTransaction_clearFrameRate", g_st_nothing2),
     N("ASurfaceTransactionStats_getPresentFenceFd", g_stats_fence), N("ASurfaceTransactionStats_getLatchTime", g_stats_latch),
     N("ASurfaceTransactionStats_getASurfaceControls", g_stats_controls),
     N("ASurfaceTransactionStats_releaseASurfaceControls", g_stats_release_controls),
-    N("ASurfaceTransactionStats_getPreviousReleaseFenceFd", g_stats_release_fence),
+    N("ASurfaceTransactionStats_getPreviousReleaseFenceFd", g_stats_release_fence), N("ASurfaceTransactionStats_getAcquireTime", g_stats_acquire),
     N("ANativeWindow_acquire", mg_nwindow_acquire), N("ANativeWindow_release", mg_nwindow_release),
     N("ANativeWindow_getWidth", g_nw_width), N("ANativeWindow_getHeight", g_nw_height), N("ANativeWindow_getFormat", g_nw_format),
     N("ANativeWindow_setBuffersGeometry", g_nw_set_geometry), N("ANativeWindow_lock", g_nw_lock),

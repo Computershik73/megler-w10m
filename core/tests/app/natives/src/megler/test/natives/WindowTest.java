@@ -196,6 +196,7 @@ final class WindowTest {
             android.opengl.EGL14.EGL_HEIGHT, 4, android.opengl.EGL14.EGL_NONE }, 0);
         boolean javaMade = android.opengl.EGL14.eglMakeCurrent(d, pb, pb, ctx);
         boolean nativeSees = Windows.currentContext() == ctx.getNativeHandle();
+        nativeTexture();
         android.opengl.EGL14.eglMakeCurrent(d, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_SURFACE, android.opengl.EGL14.EGL_NO_CONTEXT);
         boolean nativeMade = Windows.makeCurrent(d.getNativeHandle(), ctx.getNativeHandle());
         boolean javaSees = android.opengl.EGL14.eglGetCurrentContext().equals(ctx) && android.opengl.EGL14.eglGetCurrentDisplay().equals(d);
@@ -213,6 +214,25 @@ final class WindowTest {
             && presented && swapped.contains("made=1 swapped=1") && frame.equals("#0000ff");
         return (ok ? "ok" : "FAILED") + " native=[" + inNative + "] java-made=" + javaMade + " native-sees=" + nativeSees + " native-made=" + nativeMade
             + " java-sees=" + javaSees + " presented=" + presented + " swap=[" + swapped + "] frame=" + frame;
+    }
+
+    /** Native code with a SurfaceTexture of Java's (Images.texture), and what its last frame left on the texture it was given then. */
+    private void nativeTexture() {
+        int[] t = new int[2], fb = new int[1];
+        android.opengl.GLES20.glGenTextures(2, t, 0);
+        SurfaceTexture st = new SurfaceTexture(t[0]);
+        String said = Images.texture(st, "none", t[1]);
+        java.nio.ByteBuffer px = java.nio.ByteBuffer.allocateDirect(4);
+        android.opengl.GLES20.glGenFramebuffers(1, fb, 0);
+        android.opengl.GLES20.glBindFramebuffer(android.opengl.GLES20.GL_FRAMEBUFFER, fb[0]);
+        // (The stand-in's leave: OpenGL ES samples an external texture, it draws into none.)
+        android.opengl.GLES20.glFramebufferTexture2D(android.opengl.GLES20.GL_FRAMEBUFFER, android.opengl.GLES20.GL_COLOR_ATTACHMENT0, android.opengl.GLES20.GL_TEXTURE_2D, t[1], 0);
+        android.opengl.GLES20.glReadPixels(0, 0, 1, 1, android.opengl.GLES20.GL_RGBA, android.opengl.GLES20.GL_UNSIGNED_BYTE, px);
+        android.opengl.GLES20.glBindFramebuffer(android.opengl.GLES20.GL_FRAMEBUFFER, 0);
+        android.opengl.GLES20.glDeleteFramebuffers(1, fb, 0);
+        st.release();
+        android.opengl.GLES20.glDeleteTextures(2, t, 0);
+        Log.i(T, "native-texture " + said + " pixel=" + (px.get(0) & 255) + "," + (px.get(1) & 255) + "," + (px.get(2) & 255) + "," + (px.get(3) & 255));
     }
 
     /** The middle pixel of the frame the TextureView's texture keeps now (SurfaceTexture.meglerFront), as #rrggbb. */

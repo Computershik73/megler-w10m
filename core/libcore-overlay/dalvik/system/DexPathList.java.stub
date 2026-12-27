@@ -1,0 +1,6 @@
+package dalvik.system;
+
+/** For the stand-in DexFile's signatures alone: the class itself is compiled into the overlay. */
+final class DexPathList {
+    static class Element {}
+}

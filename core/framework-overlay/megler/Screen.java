@@ -146,7 +146,7 @@ public final class Screen {
         sRotation = rotation;
         Configuration was = new Configuration(configuration()), screen = screenNow();
         DisplayMetrics metrics = new DisplayMetrics();
-        metrics.setToDefaults();
+        metrics.meglerScreen();
         systemChanged(screen);
         Resources.meglerScreenChanged(screen, metrics);
         Configuration now = new Configuration(configuration());

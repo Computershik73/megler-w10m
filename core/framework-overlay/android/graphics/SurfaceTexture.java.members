@@ -4,7 +4,12 @@
     // TextureView showing the texture draws it and the listener hears of it on its handler. Drawn into a canvas of the
     // texture's first, it would be drawn twice and, on the graphics processor, read back once a picture.
     /** A frame that is a whole bitmap: the front buffer from now on. The producer does not write into it while it is. False when released or locked. */
-    public boolean meglerPostBitmap(Bitmap b) {
+    public boolean meglerPostBitmap(Bitmap b) { return meglerPostBitmap(b, false, 0, 0); }
+    /** The same with the producer's own time for it (MediaCodec.releaseOutputBuffer's), which getTimestamp tells. */
+    public boolean meglerPostBitmap(Bitmap b, long when) { return meglerPostBitmap(b, true, when, 0); }
+    /** And one that is to be turned as it is shown (megler.media.Turn). */
+    public boolean meglerPostBitmap(Bitmap b, long when, int turn) { return meglerPostBitmap(b, true, when, turn); }
+    private boolean meglerPostBitmap(Bitmap b, boolean timed, long when, int turn) {
         synchronized (mLock) {
             if (mReleased || mLocked || b == null) return false;
             if (mFrontCanvas != null) mFrontCanvas.meglerRelease();
@@ -15,6 +20,9 @@
             mBackCanvas = null;
             mThird = null;
             mTimestamp = meglerStamp();
+            mMeglerWhen = timed ? when : mTimestamp;
+            mMeglerTurn = turn;
+            mPictureNewest = false;
         }
         android.view.View v = meglerView;
         if (v != null) v.postInvalidate();
@@ -50,7 +58,14 @@
      * window it composes (MediaCodec's pictures decoded on the graphics processor): the view is not drawn again for it, its
      * listener only told, as Android tells it of each frame.
      */
-    public void meglerGpuFrame(int id, int w, int h, boolean shown) {
+    public void meglerGpuFrame(int id, int w, int h, boolean shown) { meglerGpuFrame(id, w, h, shown, System.nanoTime(), 0); }
+    /** The producer's own time for the newest frame, or when it came. */
+    private volatile long mMeglerWhen;
+    public void meglerGpuFrame(int id, int w, int h, boolean shown, long when, int turn) {
+        mMeglerWhen = when;
+        // (Shown as the view last drew it: turned otherwise than that, it is to be drawn again.)
+        if (mMeglerTurn != turn) shown = false;
+        mMeglerTurn = turn;
         mMeglerGpuWidth = w;
         mMeglerGpuHeight = h;
         mMeglerGpuAt = System.nanoTime();
@@ -62,7 +77,7 @@
         if (l != null && hd != null) hd.post(() -> l.onFrameAvailable(this));
     }
     /** Whether the newest frame is the shell's, on the graphics processor, rather than a bitmap of this texture's (meglerFront). */
-    public boolean meglerGpuNewest() { return mMeglerGpuId != 0 && mMeglerGpuAt != 0 && mMeglerGpuAt >= getTimestamp(); }
+    public boolean meglerGpuNewest() { return mMeglerGpuId != 0 && mMeglerGpuAt != 0 && mMeglerGpuAt >= mTimestamp; }
     /** The size of the newest frame on the graphics processor (meglerGpuFrame's), 0 before the first. */
     public int meglerGpuWidth() { return mMeglerGpuWidth; }
     public int meglerGpuHeight() { return mMeglerGpuHeight; }

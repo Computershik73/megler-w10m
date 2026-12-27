@@ -1,0 +1,117 @@
+
+    // Megler: Java 9 to 12's readAllBytes, readNBytes, transferTo, nullInputStream and skipNBytes, which Android has from
+    // Android 13 and 14 (API 33, 34).
+
+    public static InputStream nullInputStream() {
+        return new InputStream() {
+            private volatile boolean closed;
+
+            private void open() throws IOException {
+                if (closed) {
+                    throw new IOException("Stream closed");
+                }
+            }
+
+            @Override
+            public int available() throws IOException {
+                open();
+                return 0;
+            }
+
+            @Override
+            public int read() throws IOException {
+                open();
+                return -1;
+            }
+
+            @Override
+            public int read(byte[] b, int off, int len) throws IOException {
+                java.util.Objects.checkFromIndexSize(off, len, b.length);
+                if (len == 0) {
+                    return 0;
+                }
+                open();
+                return -1;
+            }
+
+            @Override
+            public long skip(long n) throws IOException {
+                open();
+                return 0L;
+            }
+
+            @Override
+            public void close() throws IOException {
+                closed = true;
+            }
+        };
+    }
+
+    public byte[] readAllBytes() throws IOException {
+        return readNBytes(Integer.MAX_VALUE);
+    }
+
+    public byte[] readNBytes(int len) throws IOException {
+        if (len < 0) {
+            throw new IllegalArgumentException("len < 0");
+        }
+        final int most = Integer.MAX_VALUE - 8;
+        byte[] all = new byte[Math.min(len, 8192)];
+        int n = 0;
+        for (;;) {
+            while (n < all.length) {
+                int r = read(all, n, all.length - n);
+                if (r < 0) {
+                    return java.util.Arrays.copyOf(all, n);
+                }
+                n += r;
+            }
+            if (n == len) {
+                return all;
+            }
+            if (n == most) {
+                throw new OutOfMemoryError("Required array size too large");
+            }
+            all = java.util.Arrays.copyOf(all, (int) Math.min(Math.min(len, most), n * 2L));
+        }
+    }
+
+    public int readNBytes(byte[] b, int off, int len) throws IOException {
+        java.util.Objects.checkFromIndexSize(off, len, b.length);
+        int n = 0;
+        while (n < len) {
+            int r = read(b, off + n, len - n);
+            if (r < 0) {
+                break;
+            }
+            n += r;
+        }
+        return n;
+    }
+
+    public void skipNBytes(long n) throws IOException {
+        while (n > 0) {
+            long s = skip(n);
+            if (s > 0 && s <= n) {
+                n -= s;
+            } else if (s == 0) {
+                if (read() == -1) {
+                    throw new EOFException();
+                }
+                n--;
+            } else {
+                throw new IOException("Unable to skip exactly");
+            }
+        }
+    }
+
+    public long transferTo(OutputStream out) throws IOException {
+        java.util.Objects.requireNonNull(out, "out");
+        byte[] b = new byte[8192];
+        long all = 0;
+        for (int r; (r = read(b, 0, b.length)) >= 0; ) {
+            out.write(b, 0, r);
+            all += r;
+        }
+        return all;
+    }

@@ -18,6 +18,8 @@ public final class MediaCodecNative {
     public static native boolean renderFrame(long frame, android.graphics.Bitmap dst);
     /** A frame decoded on the graphics processor made the newest of a TextureView's texture there (SurfaceTexture.meglerGpuId): 1, for the view to draw; 2, shown already under the views; 0: renderFrame instead. */
     public static native int showFrame(long frame, int texture);
+    /** A frame as luma, `rows` rows of `stride` bytes, then U and V in turn, half as many: into a direct buffer. False when it cannot be read. */
+    public static native boolean yuvFrame(long frame, java.nio.ByteBuffer dst, int stride, int rows);
     public static native void freeFrame(long frame);
     public static native void flush(long h);
     public static native void destroy(long h);

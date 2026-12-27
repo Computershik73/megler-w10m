@@ -10,7 +10,10 @@
 #include "../src/drivers/mg_java.h"
 #include "../src/mg_base.h"
 #include "../src/host/mg_host.h"
+#include "../src/vpx/mg_vpx.h"
 #include "../src/xaac/mg_xaac.h"
+#include "mg_d3d_second.h"
+#include "zlib.h"
 
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
@@ -763,6 +766,165 @@ int mg_codec_xaac_run(const char *streams, mg_test_sink sink, void *user, int *c
     return g_failed;
 }
 
+/* ------------------------------------------------------------------------------------- libvpx itself (vpx/mg_vpx.h) */
+
+/* A picture's CRC-32, its planes' rows one after another (I420), as ffmpeg says a frame's. */
+static u32 picture_crc(const mg_vpx_picture *p)
+{
+    const int cw = (p->width + 1) / 2, ch = (p->height + 1) / 2;
+    uLong c = crc32(0, NULL, 0);
+    int y;
+    for (y = 0; y < p->height; y++) c = crc32(c, p->y + (ptrdiff_t)y * p->y_stride, (uInt)p->width);
+    for (y = 0; y < ch; y++) c = crc32(c, p->u + (ptrdiff_t)y * p->uv_stride, (uInt)cw);
+    for (y = 0; y < ch; y++) c = crc32(c, p->v + (ptrdiff_t)y * p->uv_stride, (uInt)cw);
+    return (u32)c;
+}
+
+/* Whether mg_vpx_nv12 gives the picture's planes, in rows longer than the picture, with nothing written past them. */
+static bool nv12_right(const mg_vpx_picture *p)
+{
+    const i32 cw = (p->width + 1) / 2, ch = (p->height + 1) / 2, row = p->width + 37;
+    u8 *y = (u8 *)malloc((size_t)row * (size_t)p->height), *uv = (u8 *)malloc((size_t)row * (size_t)ch);
+    bool right = y && uv;
+    i32 i, x;
+    if (right) {
+        memset(y, 0xA5, (size_t)row * (size_t)p->height);
+        memset(uv, 0xA5, (size_t)row * (size_t)ch);
+        mg_vpx_nv12(p, y, row, uv, row);
+    }
+    for (i = 0; right && i < p->height; i++) {
+        right = !memcmp(y + (size_t)i * (size_t)row, p->y + (ptrdiff_t)i * p->y_stride, (size_t)p->width);
+        for (x = p->width; right && x < row; x++) right = y[(size_t)i * (size_t)row + (size_t)x] == 0xA5;
+    }
+    for (i = 0; right && i < ch; i++) {
+        const u8 *to = uv + (size_t)i * (size_t)row, *u = p->u + (ptrdiff_t)i * p->uv_stride, *v = p->v + (ptrdiff_t)i * p->uv_stride;
+        for (x = 0; right && x < cw; x++) right = to[2 * x] == u[x] && to[2 * x + 1] == v[x];
+        for (x = 2 * cw; right && x < row; x++) right = to[x] == 0xA5;
+    }
+    free(y);
+    free(uv);
+    return right;
+}
+
+/* Samples of `s` from `from` on through `v`: how many pictures were the wanted ones, to the bit. */
+static int vpx_right(mg_vpx *v, const stream *s, int from, const u32 *want, int count, bool *nv12)
+{
+    int i, right = 0;
+    for (i = from; i < s->nsamples && i < count; i++) {
+        mg_vpx_picture p;
+        bool shown = false;
+        if (!mg_vpx_decode(v, s->samples[i].data, s->samples[i].size, &p, &shown)) {
+            say("  sample %d: %s", i, mg_vpx_error(v));
+            continue;
+        }
+        if (!shown || p.width != s->width || p.height != s->height) {
+            say("  sample %d: %s %dx%d", i, shown ? "a picture of" : "no picture;", shown ? p.width : s->width, shown ? p.height : s->height);
+            continue;
+        }
+        if (picture_crc(&p) == want[i]) right++;
+        else if (right == i - from) say("  picture %d is not what ffmpeg's decoder has: %08x, not %08x", i, picture_crc(&p), want[i]);
+        if (nv12 && !nv12_right(&p)) *nv12 = false;
+    }
+    return right;
+}
+
+/* A stream of vpx-crc.txt: every picture right to the bit, on one thread and on four, and again after samples that are damaged. */
+static void test_vpx_stream(const char *dir, const char *file, const u32 *want, int count)
+{
+    stream s;
+    int threads;
+    if (!stream_read(&s, dir, file)) {
+        CHECK(!"a stream of vpx-crc.txt can be read");
+        return;
+    }
+    say("%s: %s, %dx%d, %d samples", file, s.mime, s.width, s.height, s.nsamples);
+    CHECK(s.nsamples == count);
+    for (threads = 1; threads <= 4; threads += 3) {
+        mg_vpx *v = mg_vpx_open(!strcmp(s.mime, "video/x-vnd.on2.vp9"), threads);
+        bool nv12 = true, shown = false;
+        mg_vpx_picture p;
+        int right;
+        u8 *bad;
+        CHECK(v != NULL);
+        if (!v) break;
+        right = vpx_right(v, &s, 0, want, count, &nv12);
+        say("  on %d thread%s: %d of %d pictures as ffmpeg's decoder has them", threads, threads > 1 ? "s" : "", right, count);
+        CHECK(right == count);
+        CHECK(nv12);
+        /* Nothing, a key frame cut short, and one with its middle changed: refused with a reason, or decoded to something; and all
+           of the stream right again from its key frame on. */
+        CHECK(!mg_vpx_decode(v, s.samples[0].data, 0, &p, &shown) && !shown && mg_vpx_error(v)[0]);
+        CHECK(!mg_vpx_decode(v, s.samples[0].data, 5, &p, &shown) && !shown && mg_vpx_error(v)[0]);
+        say("  a key frame of 5 bytes: %s", mg_vpx_error(v));
+        bad = (u8 *)mg_alloc(s.samples[0].size);
+        memcpy(bad, s.samples[0].data, s.samples[0].size);
+        memset(bad + s.samples[0].size / 2, 0xFF, s.samples[0].size / 4);
+        mg_vpx_decode(v, bad, s.samples[0].size, &p, &shown);
+        mg_vpx_decode(v, s.samples[1].data, s.samples[1].size / 2, &p, &shown);
+        free(bad);
+        right = vpx_right(v, &s, 0, want, count, NULL);
+        CHECK(right == count);
+        mg_vpx_close(v);
+    }
+    stream_free(&s);
+}
+
+static MEGLER_CB bool none_supported(void *user, int kind) { (void)user, (void)kind; return false; }
+static MEGLER_CB void *none_opened(void *user, int kind, const megler_codec_format *format) { (void)user, (void)kind, (void)format; return NULL; }
+
+int mg_codec_vpx_run(const char *streams, mg_test_sink sink, void *user, int *checks)
+{
+    megler_codec_host none;
+    char *path = mg_sprintf("%s/vpx-crc.txt", streams), *text, *line, *next;
+    size_t size = 0;
+    int files = 0;
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    say("libvpx's decoders in the core (vpx/mg_vpx.h, %s) on the streams in %s", mg_vpx_version(), streams);
+    text = (char *)mg_file_read_all(path, &size);
+    free(path);
+    CHECK(text != NULL);
+    for (line = text; text && line < text + size; line = next) {
+        u32 want[64];
+        int count = 0;
+        char *word, *end = (char *)memchr(line, '\n', (size_t)(text + size - line));
+        if (!end) break;
+        *end = 0;
+        next = end + 1;
+        word = strchr(line, ' ');
+        if (!word) continue;
+        *word++ = 0;
+        while (*word && count < (int)MG_COUNT(want)) {
+            want[count++] = (u32)strtoul(word, &word, 16);
+            while (*word == ' ' || *word == '\r') word++;
+        }
+        test_vpx_stream(streams, line, want, count);
+        files++;
+    }
+    free(text);
+    CHECK(files == 3);
+    /*
+     * And through the core's MediaCodec where the shell has no decoder of them: their pictures from libvpx, in memory. They are
+     * listed all the same, as AAC is, and H.264 is not; the size said is what every phone Megler runs on decodes.
+     */
+    memset(&none, 0, sizeof(none));
+    none.supports = none_supported;
+    none.open = none_opened;
+    mg_java_media_set_host(&none);
+    {
+        megler_codec_limits l;
+        CHECK(mg_mcodec_supported("video/x-vnd.on2.vp9") && mg_mcodec_supported("video/x-vnd.on2.vp8") && !mg_mcodec_supported("video/avc"));
+        mg_mcodec_limits("video/x-vnd.on2.vp9", &l);
+        CHECK(l.max_width == 1920 && l.max_height == 1088 && l.max_rate == 30 && !l.hardware);
+    }
+    test_pictures(streams, "vp9.mgau", "VP9, by libvpx in the core");
+    test_pictures(streams, "vp8.mgau", "VP8, by libvpx in the core");
+    mg_java_media_set_host(NULL);
+    *checks += g_checks;
+    return g_failed;
+}
+
 /* ---------------------------------------------------------------------------------------------------------- speed */
 
 static void speed_of(const char *dir, const char *file)
@@ -871,6 +1033,8 @@ int mg_codec_speed_run(const char *streams, const struct megler_codec_host *host
     speed_of(streams, "speed-avc-720p.mgau");
     speed_of(streams, "speed-avc-1080p.mgau");
     speed_of(streams, "speed-hevc-1080p.mgau");
+    speed_of(streams, "speed-vp9-720p.mgau");
+    speed_of(streams, "speed-vp9-1080p.mgau");
     mg_java_media_set_host(NULL);
     *checks += g_checks;
     return g_failed;
@@ -893,33 +1057,28 @@ int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host 
 }
 
 /*
- * Pictures decoded on the graphics processor: avc.mgau through a host whose pictures stay there (MEGLER_CODEC_GPU), each
+ * Pictures decoded on the graphics processor: `file` through a host whose pictures stay there (MEGLER_CODEC_GPU), each
  * shown as the newest frame of a texture of the gfx host's (show_picture) and drawn by a canvas on the graphics processor
- * (draw_texture), as a TextureView draws a video's, and read into memory too (read_picture): the middle is the grey the
- * picture's number says both ways. 24 pictures, in order, every one of them on the graphics processor.
+ * (draw_texture), as a TextureView draws a video's, copied there into a texture of another device's (copy_picture), as an
+ * image reader's app has it, and read into memory too (read_picture): the middle is the grey the picture's number says all
+ * three ways. 24 pictures, in order, every one of them on the graphics processor.
  */
-int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, mg_test_sink sink, void *user,
-                     int *checks)
+static void gpu_pictures(const char *streams, const char *file, const struct megler_gfx_host *gfx)
 {
     enum { SIDE = 64, ID = 7 };
     stream s;
     mg_mcodec *c;
     u32 *px = (u32 *)mg_alloc(SIDE * SIDE * 4);
     void *cv;
-    int i, shown = 0, read = 0, gpu = 0, total = 0, last = -1;
+    int i, shown = 0, read = 0, gpu = 0, total = 0, last = -1, copied = 0;
     bool ordered = true;
+    mg_d3d_second *second = NULL;
     i64 info[3];
-    g_checks = g_failed = 0;
-    g_sink = sink;
-    g_sink_user = user;
-    mg_java_media_set_host(host);
-    say("pictures decoded on the graphics processor, shown from there and read back (avc.mgau)");
-    if (!stream_read(&s, streams, "avc.mgau")) {
-        CHECK(!"avc.mgau can be read");
-        mg_java_media_set_host(NULL);
+    say("pictures on the graphics processor, shown from there and read back (%s)", file);
+    if (!stream_read(&s, streams, file)) {
+        CHECK(!"the stream can be read");
         free(px);
-        *checks += g_checks;
-        return g_failed;
+        return;
     }
     cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4);
     c = open_pictures(&s, CSD);
@@ -934,7 +1093,12 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
             if (number <= last) ordered = false;
             last = number;
             if (mg_mcodec_frame_on_gpu(f)) {
-                gpu++;
+                if (!gpu++) CHECK((second = mg_d3d_second_open((int)info[1], (int)info[2])) != NULL);
+                if (second && mg_mcodec_frame_copy(f, mg_d3d_second_handle(second))) {
+                    const u32 mid = mg_d3d_second_middle(second);
+                    if (abs((int)(mid & 255) - want) <= 8 && abs((int)(mid >> 8 & 255) - want) <= 8 && abs((int)(mid >> 16 & 255) - want) <= 8) copied++;
+                    else say("  picture %d copied for another device: %08x, not %d", number, mid, want);
+                }
                 if (mg_mcodec_frame_show(f, ID)) {
                     u32 mid;
                     int r, g, b;
@@ -963,8 +1127,8 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
             mg_mcodec_free_frame(f);
         }
     }
-    say("  %d pictures, %d of them on the graphics processor, %d shown from there as they should be, %d read back as they should be", total, gpu, shown,
-        read);
+    say("  %d pictures, %d of them on the graphics processor, %d shown from there as they should be, %d read back as they should be, %d copied for another device so", total, gpu,
+        shown, read, copied);
     if (!gpu) {
         say("  (this host's pictures are not on the graphics processor: nothing more to check)");
     } else {
@@ -972,12 +1136,27 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
         CHECK(gpu == total);
         CHECK(shown == total);
         CHECK(read == total);
+        CHECK(copied == total);
     }
+    mg_d3d_second_close(second);
     if (c) mg_mcodec_destroy(c);
     if (cv) gfx->canvas_free(gfx->user, cv);
     gfx->texture_frame(gfx->user, ID, NULL, 0, 0);
     stream_free(&s);
     free(px);
+}
+
+/* H.264's, which the graphics processor decodes, and VP9's and VP8's, which libvpx does and the shell carries there. */
+int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, mg_test_sink sink, void *user,
+                     int *checks)
+{
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    mg_java_media_set_host(host);
+    gpu_pictures(streams, "avc.mgau", gfx);
+    gpu_pictures(streams, "vp9.mgau", gfx);
+    gpu_pictures(streams, "vp8.mgau", gfx);
     mg_java_media_set_host(NULL);
     *checks += g_checks;
     return g_failed;
@@ -1099,6 +1278,8 @@ int mg_codec_tests_run(const char *streams, const struct megler_codec_host *host
     test_size_change(streams);
     test_pictures(streams, "hevc.mgau", "H.265");
     test_pictures(streams, "hevc10.mgau", "H.265 Main 10");
+    test_pictures(streams, "vp9.mgau", "VP9");
+    test_pictures(streams, "vp8.mgau", "VP8");
     test_sound(streams, "aac.mgau", "AAC with its AudioSpecificConfig", false, 1024, 6500, 10000);
     test_sound(streams, "aac.mgau", "AAC with ADTS headers and nothing else", true, 1024, 6500, 10000);
     test_sound(streams, "aac-mono.mgau", "AAC, mono", false, 1024, 9500, 14000);
