@@ -890,11 +890,16 @@ void *__emutls_get_address(emutls_control *c)
     return a->data[index - 1];
 }
 
-/* Not known here (the tests run on whatever machine), but through a test's probe. */
+/*
+ * The kernel's own count (mg_sys_available), or a test's probe. Until 0.1.0.120 it was not known here, and the collector
+ * went by the limit the shell guesses, half of the machine's memory: Play Store with Google Play services uses more on an
+ * iPad 2, 254 MB of 251, and had the least budget, 8 MB, and a collection every 3 to 6 seconds as it scrolled.
+ */
 static u64 (*g_available_probe)(void);
 void mg_mem_set_available_probe(u64 (*available)(void)) { g_available_probe = available; }
-u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : 0; }
-u64 mg_mem_physical(void) { return 0; }
+u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : mg_sys_available(); }
+/* (Not beside a test's probe, whose machine is another one.) */
+u64 mg_mem_physical(void) { return g_available_probe ? 0 : mg_sys_physical_memory(); }
 
 /* (Linux overcommits: no commit charge of the process's to say.) */
 bool mg_mem_commit_charge(u64 *private_bytes, u64 *shared_bytes)
