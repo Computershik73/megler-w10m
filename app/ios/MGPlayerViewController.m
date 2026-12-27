@@ -19,6 +19,7 @@
 #include <pthread.h>
 #include <sys/mman.h>
 
+#import "MGAot.h"
 #import "MGAudio.h"
 #import "MGBackground.h"
 #import "MGCamera.h"
@@ -603,6 +604,12 @@ static void on_exit_app(void *user, int status, const char *reason)
 {
     NSString *why = reason ? [NSString stringWithUTF8String:reason] : nil;
     MGLog(@"the app ended: status %d%@%@", status, why ? @", " : @"", why ?: @"");
+    /* (The compile alone ended, badly: the app starts all the same.) */
+    if (MGAotRunning()) {
+        NSString *how = [NSString stringWithFormat:@"the compile ended with status %d%@%@", status, why ? @", " : @"", why ?: @""];
+        dispatch_async(dispatch_get_main_queue(), ^{ MGAotEnded(how); });
+        return;
+    }
     /* An app of its own that ended by itself is gone, as an Android app is: back to the home screen. */
     if (MGSeparateApk() && !why) {
         dispatch_async(dispatch_get_main_queue(), ^{ exit(0); });
@@ -970,7 +977,7 @@ static megler_display_host display_host(void)
         g_picture = _pic.layer;
         _pic.hidden = NO;
         /* (The compositor of pictures kept on the graphics processor made now, its first draw done while there are addresses.) */
-        if (g_under) dispatch_async(dispatch_get_main_queue(), ^{ MGEGLWarmCompositor(g_under); });
+        if (g_under && !MGBackgroundHeadless()) dispatch_async(dispatch_get_main_queue(), ^{ MGEGLWarmCompositor(g_under); });
         /* What a Java app asks of the phone beyond its window (MGKeyboard.m, MGSystem.m). */
         run.keyboard = [_keys host];
         run.bars = MGBarsHost();
@@ -1013,12 +1020,14 @@ static megler_display_host display_host(void)
        it starts no activity -- as Android starts a process for a service another app binds. */
     background = MGBackgroundFirstRequest();
     if (background) MGCALL1(megler_start_activity, [[@MEGLER_BACKGROUND_PREFIX stringByAppendingString:background] UTF8String]);
+    else if (java && MGAotWanted(package)) MGAotBegin(package, [_report[@"label"] isKindOfClass:[NSString class]] ? _report[@"label"] : nil, self.view);
     if (!(MGCALL1(megler_run, &run) & 1)) {
         const char *why = (const char *)(uintptr_t)MGCALL0(megler_last_error);
         if (background) MGBackgroundFailed(background, why && why[0] ? [NSString stringWithUTF8String:why] : @"it could not be started");
         on_exit_app(NULL, -1, why && why[0] ? why : "it could not be started");
         return;
     }
+    if (MGAotRunning()) return;     /* (nothing of the app runs here) */
     if (MGSeparateApk()) MGBackgroundStarted(background);
     if (background) {
         /* (No window anyone sees, no focus, no script: only the requests.) */

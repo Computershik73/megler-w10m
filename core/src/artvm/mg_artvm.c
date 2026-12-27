@@ -2913,7 +2913,7 @@ static char *aot_folder(void)
 {
     const char *r = P.root, *last = NULL, *before = NULL, *p;
     if (!r) return NULL;
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || defined(__APPLE__)
     last = strrchr(r, '/');
     if (last && last > r) return mg_sprintf("%.*s/aot", (int)(last - r), r);
     last = NULL;

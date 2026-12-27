@@ -6875,7 +6875,7 @@ static void test_aot_plan(void)
     /* The plan: a thread for each core, eight at most, on a phone of 2.5 GB or more, four at most on one of less, two on a weak
        phone; the heap 64 MB to start and 512 at most, and a swap file, always. */
     mg_aot_plan_for(3277 * mb, 4, &p);
-    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && !p.weak && p.together);
+    CHECK(p.threads == 4 && p.heap_start_mb == 64 && p.heap_max_mb == MG_AOT_HEAP_MOST_MB && p.swap && !p.weak && p.together);
     mg_aot_plan_for(2929 * mb, 8, &p);
     CHECK(p.threads == 8 && p.heap_start_mb == 64 && !p.weak && p.together);
     mg_aot_plan_for(2929 * mb, 6, &p);
@@ -6887,7 +6887,7 @@ static void test_aot_plan(void)
     mg_aot_plan_for(1925 * mb, 4, &p);
     CHECK(p.threads == 4 && p.heap_start_mb == 64 && !p.weak);
     mg_aot_plan_for(927 * mb, 4, &p);
-    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == 512 && p.swap && p.weak);
+    CHECK(p.threads == 2 && p.heap_start_mb == 64 && p.heap_max_mb == MG_AOT_HEAP_MOST_MB && p.swap && p.weak);
     say("  927 MB, 4 cores: %u threads, its heap %u MB to start and %u at most, %s", (unsigned)p.threads, (unsigned)p.heap_start_mb,
         (unsigned)p.heap_max_mb, p.swap ? "a swap file" : "no swap file");
     mg_aot_plan_for(1536 * mb, 4, &p);

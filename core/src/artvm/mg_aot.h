@@ -38,6 +38,17 @@ typedef struct mg_aot_plan {
    as Windows counts them). */
 #define MG_AOT_ROOMY_PHONE_MB 2560u
 
+/*
+ * The most the compile's heap may grow to: Android's, but for 32-bit iOS, whose process has some 500 MB of free addresses with ART
+ * in it, the largest stretch 250, and ART asks for all of the heap at once and as much again to compact it into ("Failed
+ * anonymous mmap", AIDA64 on the iPad 2). Reddit's 91 MB of DEX took 60.
+ */
+#if defined(__APPLE__)
+#define MG_AOT_HEAP_MOST_MB 160u
+#else
+#define MG_AOT_HEAP_MOST_MB 512u
+#endif
+
 /* The plan for a phone of `physical` bytes (0: not known, as a phone of more) with `cores` processors (0: not known). */
 void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out);
 /*

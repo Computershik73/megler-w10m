@@ -56,7 +56,7 @@ void mg_aot_plan_for(u64 physical, u32 cores, mg_aot_plan *out)
     out->weak = physical && physical <= ((u64)MG_AOT_WEAK_PHONE_MB << 20);
     out->threads = out->weak && most > 2 ? 2 : most;
     out->heap_start_mb = 64;
-    out->heap_max_mb = 512;
+    out->heap_max_mb = MG_AOT_HEAP_MOST_MB;
     out->swap = true;
     out->said = "the phone's";
 }
