@@ -121,6 +121,10 @@ MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would
  * refuse to write into -- the call failing -- where the app's own code faults and has them committed again.
  */
+#if defined(__QNXNTO__)
+/* Whether `size` bytes at p can be read, asked of the kernel: for a fault's report, which looks where registers point. */
+MG_HOSTAPI bool mg_mem_can_read(const void *p, size_t size);
+#endif
 MG_HOSTAPI void mg_mem_set_before_system_write(void (MG_HOSTCB *fn)(void *p, size_t size));
 /*
  * And with memory the system is about to read from (a file's or a socket's bytes written from the app's buffer): the
