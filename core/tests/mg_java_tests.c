@@ -7548,7 +7548,7 @@ static int run_data(void)
  */
 static int run_gc(void)
 {
-    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "pressure", "handles", "bitmaps", "lowered" };
+    static const char *const steps[] = { "weak", "soft", "phantom", "finalize", "resurrect", "churn", "threads", "kept", "pressure", "handles", "bitmaps", "lowered" };
     int at = -1, i, tries, weak_most = -1, released = 0;
     char text[120];
     u64 collections = 0, pause_ns = 0, live;
@@ -7556,6 +7556,22 @@ static int run_gc(void)
     uint32_t bitmaps = 0;
     expect_line("I/GcTest: onCreate", &at, 120);
     for (i = 0; i < (int)MG_COUNT(steps); i++) {
+        if (!strcmp(steps[i], "kept")) {
+            /* The slots C keeps objects in grow in number while native calls end on four threads, each of which looks whether one holds a handle of its own. */
+            static mg_jobj *slots[4000];
+            static void *between[MG_COUNT(slots)];
+            expect_line("I/GcTest: kept begins", &at, 120);
+            for (tries = 0; mg_artvm_routed() && tries < (int)MG_COUNT(slots); tries++) {
+                size_t n;
+                mg_dvm_add_root(&slots[tries]);
+                /* (Memory of the size a list of them would be in, taken and zeroed at once, and a block that a list made longer cannot grow over: one that was
+                   let go of while a thread still read it is read as nothing.) */
+                between[tries] = malloc(40);
+                for (n = 0; n < 4; n++) free(calloc((size_t)tries + 1 + n * 64, sizeof(void *)));
+                if (tries % 8 == 7) mg_sleep_ns(200000);
+            }
+            for (tries = 0; tries < (int)MG_COUNT(slots); tries++) free(between[tries]);
+        }
         if (!strcmp(steps[i], "lowered")) {
             /*
              * The addresses are few: under ART the heap, clamped at its limit, 192 MB, keeps 128 of them at the main thread's

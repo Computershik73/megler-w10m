@@ -159,8 +159,10 @@ static struct {
     int sweep_handles;                       /* all handles past which the next sweep is made */
     bool sweeping;
     volatile i32 reading;                    /* arrays of objects being read (array_read): their elements' handles are not freed meanwhile */
-    mg_jobj ***roots;                        /* slots C keeps objects in (mg_artvm_add_root) */
-    int nroots;
+    /* Slots C keeps objects in (mg_artvm_add_root), in blocks that stay where they are: calls_end looks through them without the lock while another
+       thread adds one. (One array, made longer: Arknights ended 3 s after its start on the HP Elite x3, 0.1.0.1018, reading the array of before, freed.) */
+    mg_jobj ***volatile root_blocks[256];
+    volatile i32 nroots;
     jref app_loader, m_load_class;           /* the app's PathClassLoader (AppRunner's), ClassLoader.loadClass */
     mg_addr set_app_loader;                  /* libart's MeglerSetAppLoader (tools/android9-art/patch-art.py), or 0 */
     mg_addr gc_totals;                       /* and its MeglerGcTotals, or 0 */
@@ -646,10 +648,22 @@ static void free_handle(art_obj *a)
     free(a);
 }
 
+#define ROOT_BLOCK 256
+/* (NULL: added this moment by another thread, and not seen whole yet.) */
+static mg_jobj **root_at(int i)
+{
+    mg_jobj ***const block = A.root_blocks[i / ROOT_BLOCK];
+    return block ? block[i % ROOT_BLOCK] : NULL;
+}
+
 static bool in_root(const art_obj *a)
 {
+    const int n = A.nroots;
     int i;
-    for (i = 0; i < A.nroots; i++) if (*A.roots[i] == &a->o) return true;
+    for (i = 0; i < n; i++) {
+        mg_jobj **const slot = root_at(i);
+        if (slot && *slot == &a->o) return true;
+    }
     return false;
 }
 
@@ -711,10 +725,20 @@ static void sweep(void *env)
 
 void mg_artvm_add_root(mg_jobj **slot)
 {
+    int n, b, i;
     mg_lock_acquire(&A.lock);
-    A.roots = (mg_jobj ***)realloc(A.roots, sizeof(*A.roots) * (size_t)(A.nroots + 1));
-    A.roots[A.nroots++] = slot;
+    n = A.nroots;
+    b = n / ROOT_BLOCK;
+    for (i = 0; i < n && root_at(i) != slot; i++) { }
+    if (i < n) {
+        b = 0;                             /* (there already) */
+    } else if (b < (int)MG_COUNT(A.root_blocks)) {
+        if (!A.root_blocks[b]) A.root_blocks[b] = (mg_jobj ***)calloc(ROOT_BLOCK, sizeof(mg_jobj **));
+        A.root_blocks[b][n % ROOT_BLOCK] = slot;
+        mg_atomic_add(&A.nroots, 1);       /* (a full barrier: the slot is there before the count says so) */
+    }
     mg_lock_release(&A.lock);
+    if (b >= (int)MG_COUNT(A.root_blocks)) mg_err("art: no room for one more of the slots C keeps objects in, %d there are", n);
 }
 
 /*
@@ -924,7 +948,10 @@ static void calls_end(void *env, int from)
                 del_local(env, thrown);
             }
             mg_lock_acquire(&A.lock);
-            for (i = 0; i < A.nroots; i++) if (*A.roots[i] == &a->o) *A.roots[i] = o;
+            for (i = 0; i < A.nroots; i++) {
+                mg_jobj **const slot = root_at(i);
+                if (slot && *slot == &a->o) *slot = o;
+            }
             mg_lock_release(&A.lock);
         }
         free_handle(a);
