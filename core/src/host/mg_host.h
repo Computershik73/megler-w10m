@@ -1229,6 +1229,8 @@ typedef struct mg_call_cost {
     u64 ns;
 } mg_call_cost;
 MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
+/* The files opened most since it was last asked, by folder and ending, `most` of them in words. */
+MG_HOSTAPI void mg_host_opened_most(char *out, size_t size, int most);
 /* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
 enum {
     MG_MEMORY_ASKED,       /* what is at an address (VirtualQuery) */

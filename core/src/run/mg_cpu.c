@@ -1304,7 +1304,7 @@ static void files_say(const char *what, struct files_seen *last)
 {
     static const char *const kinds[MG_CALLS] = { "paths asked about", "with nothing there", "files opened", "renamed or removed", "written out to the disk" };
     struct files_seen now;
-    char line[600];
+    char line[600], most[500];
     size_t at = 0;
     u64 ns = 0;
     u32 n = 0;
@@ -1324,8 +1324,9 @@ static void files_say(const char *what, struct files_seen *last)
         at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%u %s in %.2f s, half of them %s %.2f ms", at ? "; " : "", (unsigned)of, kinds[k],
                                (double)(now.call[k].ns - last->call[k].ns) / 1e9, i < 15 ? "under" : "over", 0.008 * (double)(1u << (i < 15 ? i : 14)));
     }
-    mg_info("cpu: the files' calls%s: %s; %u of the first three from a folder kept open (the flag whole-paths: none)", what, line,
-            (unsigned)(now.from_roots - last->from_roots));
+    mg_host_opened_most(most, sizeof(most), 5);
+    mg_info("cpu: the files' calls%s: %s; %u of the first three from a folder kept open (the flag whole-paths: none); opened most: %s", what, line,
+            (unsigned)(now.from_roots - last->from_roots), most);
     *last = now;
 }
 
