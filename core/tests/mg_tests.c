@@ -10659,8 +10659,9 @@ static void test_libc_odds(void)
     }
     /*
      * bionic's exec family, all of it there (WhatsApp's libessential.so imports execle, which was not provided in 0.1.0.734),
-     * and what each says of a program that is not here -- /system/bin/sh, as there is no /system/bin -- ENOENT, the caller
-     * going on; fexecve of no descriptor EBADF. (A program that is there is exec'd: t_fork_exec, in a fork's child.)
+     * and what each says of a program that is not here -- ENOENT, the caller going on; fexecve of no descriptor EBADF. (A
+     * program that is there is exec'd: t_fork_exec, in a fork's child. Nor is it /system/bin/sh that is asked for here: that
+     * is Megler's own shell, and an exec of it is this program's end.)
      */
     {
         typedef int (*execl_fn)(const char *, const char *, ...);
@@ -10675,7 +10676,7 @@ static void test_libc_odds(void)
         size_t k;
         static const char *const lists[] = { "execl", "execlp" }, *const vecs[] = { "execv", "execvp" }, *const vecenvs[] = { "execve", "execvpe" };
         for (k = 0; k < 2; k++) {
-            const char *path = k ? "sh" : "/system/bin/sh";
+            const char *path = k ? "no-such-program" : "/system/bin/no-such-program";
             l = (execl_fn)mg_bionic_find(lists[k]);
             v = (execv_fn)mg_bionic_find(vecs[k]);
             ve = (execve_fn)mg_bionic_find(vecenvs[k]);
@@ -10691,7 +10692,7 @@ static void test_libc_odds(void)
         l = (execl_fn)mg_bionic_find("execle");
         CHECK(l != NULL);
         *mg_errno_ptr() = 0;
-        if (l) CHECK(l("/system/bin/sh", "sh", "-c", "true", (char *)NULL, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
+        if (l) CHECK(l("/system/bin/no-such-program", "sh", "-c", "true", (char *)NULL, envp) == -1 && *mg_errno_ptr() == GE_NOENT);
         fe = (fexecve_fn)mg_bionic_find("fexecve");
         CHECK(fe != NULL);
         *mg_errno_ptr() = 0;
@@ -10707,7 +10708,7 @@ static void test_libc_odds(void)
             CHECK(f != NULL);
             if (!f) continue;
             *mg_errno_ptr() = 0;
-            CHECK(f(&pid, k ? "sh" : "/system/bin/sh", NULL, NULL, argv, envp) == GE_NOENT && pid == 12345 && *mg_errno_ptr() == 0);
+            CHECK(f(&pid, k ? "no-such-program" : "/system/bin/no-such-program", NULL, NULL, argv, envp) == GE_NOENT && pid == 12345 && *mg_errno_ptr() == 0);
         }
     }
     /*
