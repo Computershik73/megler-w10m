@@ -79,14 +79,24 @@ static void core_log(int level, const char *line, void *user)
     write_line(line);
 }
 
-/* What iOS lets a process use: it ends one that goes much past about half of the memory (jetsam), with no warning to it. */
+static uint64_t memory_usage(void);
+uint64_t mg_sys_available(void);           /* core/src/host/darwin/mg_darwin_sys.h: by the kernel's own count */
+
+/*
+ * What iOS lets a process use: it ends those it can as the memory it has left to give nears its end (jetsam), with no word to
+ * them, and has no number for one in front. So what the process uses and what can still be had but for an eighth of the
+ * memory; half of it where the kernel does not say. (Half of it always, until 0.1.0.120: Play Store with Google Play services
+ * uses 254 MB of an iPad 2's 251, was told onLowMemory while its list scrolled, and its main thread collected for 0.7 s.)
+ */
 static uint64_t memory_limit(void)
 {
     uint64_t mem = 0;
+    const uint64_t left = mg_sys_available();
     size_t len = sizeof(mem);
     int mib[2] = { CTL_HW, HW_MEMSIZE };
     if (sysctl(mib, 2, &mem, &len, NULL, 0) != 0) return 0;
-    return mem / 2;
+    if (!left) return mem / 2;
+    return memory_usage() + (left > mem / 8 ? left - mem / 8 : 0);
 }
 
 /*
