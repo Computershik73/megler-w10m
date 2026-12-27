@@ -841,6 +841,41 @@ void mg_darwin_malloc_pack_more(void)
     pthread_mutex_unlock(&one);
 }
 
+/*
+ * The addresses ART's boot image is linked to stand at (MG_ART_IMAGE_AT_IOS, bionic/mg_bionic.h), held from before iOS's
+ * frameworks start until the core asks for them: a region of theirs, 8 MB at an address iOS picks by chance, stood in them
+ * at one start of twenty or so, and ART then ran with no image and ended within seconds. By the megabyte: a bit for each
+ * still held here.
+ */
+#define IMAGE_AT 0x28000000u
+#define IMAGE_MB 32u
+static uint32_t g_image_held;
+
+void mg_darwin_image_hold(void)
+{
+    uint32_t i;
+    for (i = 0; i < IMAGE_MB; i++) {
+        vm_address_t at = IMAGE_AT + (i << 20);
+        if ((g_image_held >> i) & 1) continue;
+        if (vm_allocate(mach_task_self(), &at, 1u << 20, VM_FLAGS_FIXED) != KERN_SUCCESS) continue;
+        vm_protect(mach_task_self(), at, 1u << 20, FALSE, VM_PROT_NONE);
+        g_image_held |= 1u << i;
+    }
+}
+
+void mg_darwin_image_hold_give(const void *p, uint32_t size)
+{
+    const uintptr_t lo = (uintptr_t)p, hi = lo + size;
+    uint32_t i;
+    if (!g_image_held || hi <= IMAGE_AT || lo >= IMAGE_AT + (IMAGE_MB << 20)) return;
+    for (i = 0; i < IMAGE_MB; i++) {
+        const uintptr_t at = IMAGE_AT + (i << 20);
+        const uint32_t bit = 1u << i;
+        if (at + (1u << 20) <= lo || at >= hi) continue;
+        if (__sync_fetch_and_and(&g_image_held, ~bit) & bit) vm_deallocate(mach_task_self(), at, 1u << 20);
+    }
+}
+
 #if defined(MG_MALLOC_LIBRARY)
 /*
  * As a library of its own, the first the program loads (tools/build-ios.sh): packed before UIKit, CoreFoundation and the
@@ -849,6 +884,7 @@ void mg_darwin_malloc_pack_more(void)
  */
 __attribute__((constructor)) static void pack_first(void)
 {
+    if (access("/var/mobile/Library/Megler/flags/art", F_OK) == 0) mg_darwin_image_hold();
     mg_darwin_malloc_pack(access("/var/mobile/Library/Megler/flags/malloc-sites", F_OK) == 0);
 }
 #endif

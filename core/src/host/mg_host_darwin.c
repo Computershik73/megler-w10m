@@ -376,7 +376,9 @@ void mg_host_page_costs(const char *file, void (*line)(const char *text, void *u
 void *mg_mem_reserve_at(void *p, size_t size)
 {
     /* A hint, which the kernel follows when the range is free; anything else is given back. */
-    void *got = p ? mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) : MAP_FAILED;
+    void *got;
+    if (p) mg_darwin_image_hold_give(p, (uint32_t)size);
+    got = p ? mm(p, size, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0) : MAP_FAILED;
     if (got == MAP_FAILED) return NULL;
     if (got != p) {
         munmap(got, size);
