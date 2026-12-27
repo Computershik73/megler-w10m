@@ -5830,6 +5830,7 @@ static void network_changes(void)
 {
     static const megler_network none = { MEGLER_NETWORK_NONE, MEGLER_NETWORK_WIFI, false, false },
                                 cellular = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, false },
+                                abroad = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_CELLULAR, true, true },
                                 portal = { MEGLER_NETWORK_CONSTRAINED, MEGLER_NETWORK_WIFI, false, false },
                                 wifi = { MEGLER_NETWORK_INTERNET, MEGLER_NETWORK_WIFI, false, false };
     char text[400];
@@ -5858,6 +5859,7 @@ static void network_changes(void)
     CHECK(wait_line("I/DataTest: net-job 64 network=none deadline=true", 0, 30) >= 0);
     CHECK(find_line("I/DataTest: net-job 61 ", 0) < 0 && find_line("I/DataTest: net-job 62 ", 0) < 0 && find_line("I/DataTest: net-job 63 ", 0) < 0);
 
+    mg_wifi_standin_leave(true);
     megler_set_network(&cellular);
     snprintf(text, sizeof(text), "I/DataTest: net-default available %d cellular internet=true validated=true portal=false unmetered=false roaming=false active=true "
              "info=MOBILE/true metered=true supplicant=DISCONNECTED data=2", n + 1);
@@ -5866,6 +5868,12 @@ static void network_changes(void)
     CHECK(wait_line(text, 0, 30) >= 0);
     CHECK(wait_line("I/DataTest: net-broadcast 3 MOBILE/true type=0 noConnectivity=false failover=false", 0, 30) >= 0);
     snprintf(text, sizeof(text), "I/DataTest: net-job 61 network=%d cellular internet=true validated=true portal=false unmetered=false roaming=false deadline=false", n + 1);
+    CHECK(wait_line(text, 0, 30) >= 0);
+
+    /* On a Wi-Fi network while the Internet goes over another -- the cellular network's here, a VPN's as a rule --: WifiManager has that Wi-Fi all the same. */
+    mg_wifi_standin_leave(false);
+    megler_set_network(&abroad);
+    snprintf(text, sizeof(text), "I/DataTest: net-default caps %d cellular internet=true validated=true portal=false unmetered=false roaming=true supplicant=COMPLETED", n + 1);
     CHECK(wait_line(text, 0, 30) >= 0);
 
     megler_set_network(&portal);
@@ -5897,7 +5905,7 @@ static void network_changes(void)
 
     /* A moment for anything told twice to come, then each count: nothing more than the above, nothing on another thread. */
     mg_sleep_ns(1000000000ull);
-    CHECK(count_lines("I/DataTest: net-default available ") == 3 && count_lines("I/DataTest: net-default lost ") == 1 && count_lines("I/DataTest: net-default caps ") == 4);
+    CHECK(count_lines("I/DataTest: net-default available ") == 3 && count_lines("I/DataTest: net-default lost ") == 1 && count_lines("I/DataTest: net-default caps ") == 5);
     CHECK(count_lines("I/DataTest: net-unmetered available ") == 2 && count_lines("I/DataTest: net-unmetered lost ") == 1 && count_lines("I/DataTest: net-unmetered caps ") == 3);
     CHECK(count_lines("I/DataTest: net-broadcast ") == 5 && count_lines("I/DataTest: net-wifi-broadcast ") == 3);
     CHECK(count_lines("I/DataTest: net-timed-request ") == 1 && count_lines("I/DataTest: net-waiting-request ") == 2 && count_lines("net-cellular-request") == 0);

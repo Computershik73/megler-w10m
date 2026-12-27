@@ -111,6 +111,8 @@ int mg_wifi_standin_joins(void) { return (int)g_joins; }
 
 int mg_wifi_standin_located(void) { return (int)g_located; }
 
+void mg_wifi_standin_leave(bool away) { mg_atomic_xchg(&g_joined, away ? -1 : 0); }
+
 void mg_wifi_standin_reset(void)
 {
     mg_atomic_xchg(&g_state, MEGLER_WIFI_ON);

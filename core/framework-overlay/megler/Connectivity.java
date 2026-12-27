@@ -400,6 +400,7 @@ public final class Connectivity {
         State was = new State(before), now = now();
         int available = 0, lost = 0, capabilities = 0;
         synchronized (sLinksLock) { sLinks = null; }
+        Wifi.forget();
         final LinkProperties links = now.linkProperties();
         synchronized (sRegistrations) {
             for (Registration g : new ArrayList<>(sRegistrations)) {

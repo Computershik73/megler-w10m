@@ -4416,7 +4416,7 @@ public class Main extends Activity {
             }
 
             @Override public void onCapabilitiesChanged(android.net.Network n, android.net.NetworkCapabilities c) {
-                Log.i("DataTest", "net-default caps" + where() + " " + describe(n, c));
+                Log.i("DataTest", "net-default caps" + where() + " " + describe(n, c) + " supplicant=" + wifi.getConnectionInfo().getSupplicantState());
             }
 
             @Override public void onLost(android.net.Network n) {
