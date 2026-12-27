@@ -1012,6 +1012,11 @@ void CoreBridge::bindHost(GuestImports& imports) {
     imports.bind("mg_host_address_space", [](const auto&) { return false; });
     imports.bind("mg_host_address_census", [](const auto&) { return false; });
     imports.bind("mg_mem_page_faults", [](const auto&) { return 0; });
+    imports.bind("mg_mem_paged_stats", [this](const auto& a) {
+        if (!memory.write<std::uint64_t>(a[0], 0) || !memory.write<std::uint64_t>(a[1], 0))
+            throw std::runtime_error("invalid guest address for the paged memory's numbers");
+        return 0;
+    });
     imports.bind("mg_mem_commit_charge", [](const auto&) { return false; });
     imports.bind("mg_views_set_high", [](const auto& a) {
         if (static_cast<std::int32_t>(a[0]) > 0)
@@ -1031,6 +1036,8 @@ void CoreBridge::bindHost(GuestImports& imports) {
                       "mg_thread_base_here", "mg_thread_base_behind", "mg_file_map_own",
                       // Memory given back is closed until it is touched, as on Windows.
                       "mg_mem_touch_fills",
+                      // Memory behind a file is for a system without swap (iOS).
+                      "mg_mem_alloc_paged",
                       // No separate host reservation or file-view counters for guest mappings.
                       "mg_host_reserved_in", "mg_views_kb", "mg_views_high_made"})
         imports.bind(name, [](const auto&) -> Address { return 0; });
@@ -1324,6 +1331,13 @@ void CoreBridge::bindHost(GuestImports& imports) {
         return 0;
     });
     imports.bind("mg_lock_try", [this](const auto& a) {
+        const auto state = memory.read<Address>(a[0]);
+        if (!state)
+            throw std::runtime_error("invalid guest lock address");
+        return *state == 0 && memory.write<Address>(a[0], 1);
+    });
+    // (One thread: a lock that is not to be had now is not to be had by any deadline.)
+    imports.bind("mg_lock_acquire_by", [this](const auto& a) {
         const auto state = memory.read<Address>(a[0]);
         if (!state)
             throw std::runtime_error("invalid guest lock address");
