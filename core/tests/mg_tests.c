@@ -14092,6 +14092,12 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             CHECK_INT(r, 0);
         }
     }
+    /* And an alternate stack that lies below the thread's own. */
+    {
+        const long r = FN(lib, long (*)(int), "t_signal_alt_below")(100);
+        say("  a hundred signals to a thread whose alternate stack lies below its own: %s", r == 1 ? "no place for one found" : r ? "FAILED" : "handled there");
+        CHECK(r == 0 || r == 1);
+    }
     /* A thread on a stack of 2 KB, a goroutine's, sent SIGURG by four threads at once: nothing is written below it (its alternate
        stack takes the handler, and all of an interruption). Not looked at where an interruption is a signal of the host's own, whose
        frame the kernel lays below the thread's stack pointer: some kilobytes, and one at a time (host/mg_host_posix.c). */
