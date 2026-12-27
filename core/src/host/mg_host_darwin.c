@@ -1002,6 +1002,20 @@ bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
     return true;
 }
 
+/* (Into the context of the host's own signal, which its sigreturn takes back.) */
+bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
+{
+    ucontext_t *uc = t_interrupted_ctx;
+    int i;
+    if (!uc || !uc->uc_mcontext) return false;
+    for (i = 0; i < 13; i++) uc->uc_mcontext->__ss.__r[i] = (__uint32_t)regs[i];
+    uc->uc_mcontext->__ss.__sp = (__uint32_t)regs[13];
+    uc->uc_mcontext->__ss.__lr = (__uint32_t)regs[14];
+    uc->uc_mcontext->__ss.__pc = (__uint32_t)(regs[15] & ~(mg_addr)1);
+    uc->uc_mcontext->__ss.__cpsr = (__uint32_t)flags;
+    return true;
+}
+
 static void on_interrupt(int sig, siginfo_t *si, void *ctx)
 {
     int saved = errno;
