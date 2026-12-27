@@ -2059,6 +2059,38 @@ static mg_lock g_thunk_lock = MG_LOCK_INIT;
 static u32 g_nthunks;
 static struct { void *fn; u32 index; } g_thunk_hash[THUNK_HASH];
 
+/*
+ * The sections asked about so far, of the program itself and of iOS's shared libraries, which stay where they are: dladdr goes over
+ * all the names of an image to find the nearest, 2 ms for one of the program's on the iPad 2, and the core asks about each of its
+ * 2600 functions as it starts (5 s of every app's start, 0.1.0.0-140).
+ */
+#define SHARED_CACHE_AT 0x30000000u
+static struct { uintptr_t lo, hi; bool code; } g_sections[64];
+static volatile i32 g_nsections;
+
+static int known_section(uintptr_t at)
+{
+    int i, n = g_nsections;
+    __sync_synchronize();
+    for (i = 0; i < n; i++)
+        if (at >= g_sections[i].lo && at < g_sections[i].hi) return g_sections[i].code ? 1 : 0;
+    return -1;
+}
+
+static void section_known(uintptr_t lo, uintptr_t hi, bool code)
+{
+    static mg_lock lock = MG_LOCK_INIT;
+    mg_lock_acquire(&lock);
+    if (known_section(lo) < 0 && g_nsections < (i32)MG_COUNT(g_sections)) {
+        g_sections[g_nsections].lo = lo;
+        g_sections[g_nsections].hi = hi;
+        g_sections[g_nsections].code = code;
+        __sync_synchronize();
+        g_nsections++;
+    }
+    mg_lock_release(&lock);
+}
+
 /* Whether an address is in the code (a __text section) of a Mach-O image: a function of the program's or of iOS's. */
 static bool is_host_code(const void *p)
 {
@@ -2067,7 +2099,9 @@ static bool is_host_code(const void *p)
     const struct load_command *lc;
     uintptr_t at = (uintptr_t)p & ~(uintptr_t)1, slide = 0;
     u32 i, j;
+    int known;
     bool have_slide = false;
+    if ((known = known_section(at)) >= 0) return known != 0;
     if (!dladdr((const void *)at, &info) || !info.dli_fbase) return false;
     h = (const struct mach_header *)info.dli_fbase;
     if (h->magic != MH_MAGIC) return false;
@@ -2086,7 +2120,9 @@ static bool is_host_code(const void *p)
         for (j = 0; j < seg->nsects; j++, sect++) {
             uintptr_t lo = sect->addr + slide;
             if (at < lo || at >= lo + sect->size) continue;
-            return !strcmp(sect->sectname, "__text") && !strcmp(sect->segname, "__TEXT");
+            known = !strcmp(sect->sectname, "__text") && !strcmp(sect->segname, "__TEXT");
+            if (h == (const struct mach_header *)_dyld_get_image_header(0) || lo >= SHARED_CACHE_AT) section_known(lo, lo + sect->size, known != 0);
+            return known != 0;
         }
     }
     return false;
