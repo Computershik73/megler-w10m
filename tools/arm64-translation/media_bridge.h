@@ -20,6 +20,7 @@ private:
     struct Decoder { void* native; Address samples = 0; };
     struct Picture { void* native; megler_codec_picture guest{}; };
     struct Film { void* native; megler_media_info format; };
+    struct Encoder { void* native; Address unit = 0; };
 
     GuestMemory& memory;
     const CoreBridge& core;
@@ -31,11 +32,14 @@ private:
     std::unordered_map<Address, Decoder> decoders;
     std::unordered_map<Address, Picture> pictures;
     std::unordered_map<Address, Film> films;
+    std::unordered_map<Address, Encoder> encoders;
 
     Address borrow(const void* data, std::uint64_t bytes);
     bool putPicture(Picture& record, const megler_codec_picture& info, Address out);
     void unmapPicture(Picture& record);
     void unmapSound(Decoder& record);
+    void unmapUnit(Encoder& record);
+    template<class Bind> void bindEncoders(const Bind& bind);
 };
 
 } // namespace megler::arm64

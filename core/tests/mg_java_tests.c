@@ -7785,6 +7785,8 @@ static int run_gl(void)
        two more, GL_KHR_texture_compression_astc_ldr and GL_OES_compressed_ETC1_RGB8_texture, whose textures the core decodes:
        ndk/mg_gltex.c.) */
     CHECK(wait_line("I/GlTest: egl14 strings vendor=Megler renderer=stand-in for OpenGL ES version=OpenGL ES 2.0 (stand-in) extensions=7", 0, 30) >= 0);
+    /* And an encoder's surface drawn on with it: white, red, green and blue as light as they are in a film (BT.601), at the times the app gave them. */
+    CHECK(wait_line("I/GlTest: egl14 encoder made=true width=64 light=235,82,144,41, times=3,40003,80003,120003,", 0, 60) >= 0);
     /* The renderer, on the GL thread with its context current: created, changed, drawn, in that order. */
     expect_line("I/GlTest: created 1 thread=GLThread ", &at, 120);
     CHECK(strstr(line_at(at), "current=true version=2 config=8/16") != NULL);

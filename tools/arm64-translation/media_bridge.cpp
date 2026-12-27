@@ -37,6 +37,13 @@ void MediaBridge::unmapSound(Decoder& record) {
     }
 }
 
+void MediaBridge::unmapUnit(Encoder& record) {
+    if (record.unit) {
+        memory.unmapExternal(record.unit);
+        record.unit = 0;
+    }
+}
+
 void MediaBridge::unmapPicture(Picture& record) {
     if (record.guest.data) memory.unmapExternal(borrowAddress(record.guest.data));
     if (record.guest.chroma) memory.unmapExternal(borrowAddress(record.guest.chroma));
@@ -90,8 +97,77 @@ MediaBridge::~MediaBridge() {
         unmapSound(decoder);
         codec->close(codec->user, decoder.native);
     }
+    for (auto& [id, encoder] : encoders) {
+        unmapUnit(encoder);
+        codec->encode_close(codec->user, encoder.native);
+    }
     for (auto& [id, film] : films)
         media->close(media->user, film.native);
+}
+
+/* The encoders of pictures: the picture's planes are read where the guest has them, a unit is the host's memory, shown to the guest until its next call for that encoder. */
+template<class Bind> void MediaBridge::bindEncoders(const Bind& bind) {
+    bind(guest_codec.encode_limits, "@codec_encode_limits", [this](const auto& a) {
+        megler_codec_limits limits{};
+        return this->memory.writable(a[2], sizeof(limits)) && this->codec->encode_limits(this->codec->user, integer(a[1]), &limits) &&
+               this->memory.write(a[2], limits);
+    });
+    bind(guest_codec.encode_open, "@codec_encode_open", [this](const auto& a) -> Address {
+        const auto want = this->memory.read<megler_codec_want>(a[2]);
+        if (!want || !dimensions(want->width, want->height)) return 0;
+        void* encoder = this->codec->encode_open(this->codec->user, integer(a[1]), &*want);
+        if (!encoder) return 0;
+        const auto handle = next_handle++;
+        try { encoders.emplace(handle, Encoder{encoder}); }
+        catch (...) { this->codec->encode_close(this->codec->user, encoder); throw; }
+        return handle;
+    });
+    bind(guest_codec.encode, "@codec_encode", [this](const auto& a) {
+        const auto it = encoders.find(a[1]);
+        auto picture = this->memory.read<megler_codec_picture>(a[2]);
+        if (it == encoders.end() || !picture || picture->format != MEGLER_CODEC_NV12 || !dimensions(picture->width, picture->height) ||
+            picture->height < 2 || picture->stride < picture->width || picture->stride > max_dimension * 8 ||
+            picture->chroma_stride < picture->width || picture->chroma_stride > max_dimension * 8)
+            return false;
+        const auto* luma = this->memory.view(borrowAddress(picture->data), Address(picture->height - 1) * picture->stride + picture->width);
+        const auto* chroma = this->memory.view(borrowAddress(picture->chroma), Address(picture->height / 2 - 1) * picture->chroma_stride + picture->width);
+        if (!luma || !chroma) return false;
+        unmapUnit(it->second);
+        picture->data = reinterpret_cast<const uint8_t*>(luma);
+        picture->chroma = reinterpret_cast<const uint8_t*>(chroma);
+        return this->codec->encode(this->codec->user, it->second.native, &*picture, (a[3] & 0xff) != 0);
+    });
+    bind(guest_codec.encode_end, "@codec_encode_end", [this](const auto& a) {
+        if (const auto it = encoders.find(a[1]); it != encoders.end()) {
+            unmapUnit(it->second);
+            this->codec->encode_end(this->codec->user, it->second.native);
+        }
+        return 0;
+    });
+    bind(guest_codec.encode_pull, "@codec_encode_pull", [this](const auto& a) {
+        const auto it = encoders.find(a[1]);
+        if (it == encoders.end() || !this->memory.writable(a[2], sizeof(megler_codec_unit))) return false;
+        unmapUnit(it->second);
+        megler_codec_unit unit{};
+        if (!this->codec->encode_pull(this->codec->user, it->second.native, &unit) || !unit.data || !unit.size || unit.size > max_packet) return false;
+        it->second.unit = borrow(unit.data, unit.size);
+        if (!it->second.unit) return false;
+        unit.data = guestAddress<const uint8_t>(it->second.unit);
+        return this->memory.write(a[2], unit);
+    });
+    if (codec->encode_bits)
+        bind(guest_codec.encode_bits, "@codec_encode_bits", [this](const auto& a) {
+            if (const auto it = encoders.find(a[1]); it != encoders.end()) this->codec->encode_bits(this->codec->user, it->second.native, integer(a[2]));
+            return 0;
+        });
+    bind(guest_codec.encode_close, "@codec_encode_close", [this](const auto& a) {
+        if (const auto it = encoders.find(a[1]); it != encoders.end()) {
+            unmapUnit(it->second);
+            this->codec->encode_close(this->codec->user, it->second.native);
+            encoders.erase(it);
+        }
+        return 0;
+    });
 }
 
 MediaBridge::MediaBridge(GuestMemory& memory, GuestImports& imports, const CoreBridge& core,
@@ -221,6 +297,8 @@ MediaBridge::MediaBridge(GuestMemory& memory, GuestImports& imports, const CoreB
                 return this->memory.write(a[2], sound);
             });
     }
+
+    if (codec && codec->encode_limits && codec->encode_open && codec->encode && codec->encode_end && codec->encode_pull && codec->encode_close) bindEncoders(bind);
 
     if (media && media->open && media->close) {
         bind(guest_media.open, "@media_open", [this](const auto& a) -> Address {
