@@ -965,7 +965,7 @@ static MEGLER_CB void keyboard_hide(void *user)
 static struct {
     volatile i32 writes, reads;
     volatile i32 fail;
-    u16 text[64];
+    u16 text[256];
     volatile i32 len;
 } CB;
 
@@ -3987,7 +3987,9 @@ static int run_demos(void)
              * Moves that come faster than the frames go out batched (AppRunner.moveBatched): thirty moves of 2 pixels up
              * sent at once, held and lifted, then thirty down. The list has every move as a sample (an event's history and
              * itself), in fewer events, and is where it was. (Not up and back in one batch: the event's own place would be
-             * where the finger came down, and the list, which reads only that, would take it for a tap.)
+             * where the finger came down, and the list, which reads only that, would take it for a tap. And told once more
+             * where it is before it is lifted, as a finger held still is: how fast it went is reckoned from the last moves
+             * alone, and where the thirty did not fall into one millisecond, on a slow machine, the list was flung.)
              */
             int burst, events = 0, samples = 0, from, got;
             for (burst = 0; burst < 2; burst++) {
@@ -3996,13 +3998,15 @@ static int run_demos(void)
                 megler_touch(0, 1, (float)x, (float)start);
                 for (k = 1; k <= 30; k++) megler_touch(1, 1, (float)x, (float)(start + dir * 2 * k));
                 mg_sleep_ns(150000000ull);
+                megler_touch(1, 1, (float)x, (float)(start + dir * 60));
+                mg_sleep_ns(150000000ull);
                 megler_touch(2, 1, (float)x, (float)(start + dir * 60));
                 got = wait_line("I/DemoTest: list: a finger's moves came as ", from, 30);
                 events = samples = 0;
                 if (got >= 0) sscanf(strstr(line_at(got), "came as ") + 8, "%d events of %d samples", &events, &samples);
-                say("  thirty moves at once came to the list as %d events of %d samples", events, samples);
-                CHECK(samples == 30);
-                CHECK(events >= 1 && events < 30);
+                say("  thirty moves at once, and one more, came to the list as %d events of %d samples", events, samples);
+                CHECK(samples == 31);
+                CHECK(events >= 1 && events < 31);
                 CHECK(find_line("list: a move's samples out of order", from) < 0);
                 settle();
             }
@@ -6355,7 +6359,7 @@ static int run_data(void)
                                             headers, a decoder that fills while its pictures wait, MP3; AAC's profiles, xHE-AAC's found
                                             the AAC decoder; xHE-AAC decoded by libxaac; mono AAC in one channel, by the stand-in and
                                             by libxaac; VP9 and VP8, which the stand-in has no decoder of, by libvpx. */
-                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "table-viewed", "managers-there", "db-windows", "db-statements", "db-text", "db-log", "view-wishes", "measured-once", "backgrounds-said", "from-the-right", "platform-names", "finger-speed", "touch-uncopied", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
+                                         "codec-avc", "image-readers", "message-queue", "message-life", "small-classes", "api-access", "descriptors", "descriptors-read", "clocks", "vibration", "clipboard", "table-viewed", "managers-there", "db-windows", "db-statements", "db-text", "db-log", "view-wishes", "measured-once", "backgrounds-said", "from-the-right", "platform-names", "finger-speed", "touch-uncopied", "codec-no-surface", "film-upright", "player-film", "player-large", "player-stream", "codec-gl", "codec-vp9", "codec-vp8", "codec-avc-flush", "codec-avc-flush-stale", "codec-avc-async-flush", "codec-avc-inband", "codec-avc-async", "codec-aac", "codec-aac-adts",
                                          "codec-aac-mono", "codec-aac-mono-xaac", "codec-avc-full", "codec-size-changed", "codec-configured-again", "codec-texture-time", "codec-at-its-time", "codec-forgotten", "codec-mp3", "codec-aac-profiles", "codec-xhe",
                                          /* And a TextureView whose listener keeps its texture when it is detached: given back, and not
                                             said available again when attached again; not given back, a new one (textureview-kept-done). */
@@ -6621,6 +6625,8 @@ static int run_data(void)
     }
     snprintf(text, sizeof(text), "I/DataTest: done ok=%d failed=0", (int)MG_COUNT(steps));
     expect_line(text, &at, 60);
+    /* The clipboard's listeners, told by a message the step "clipboard" left behind. */
+    CHECK(wait_line("I/DataTest: clipboard-heard ok", 0, 60) >= 0);
     /* The window's own brightness (screen-brightness) told to the shell as it was set, and the phone's own as it ended. */
     CHECK(brightness_heard(",25,-1"));
     /* The window's FLAG_KEEP_SCREEN_ON with it, told apart from Sleep's timeout: on while it held, off as it ended. */

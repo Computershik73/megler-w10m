@@ -9403,6 +9403,7 @@ public class Main extends Activity {
             return ("true; ArrayIndexOutOfBoundsException; IllegalArgumentException IllegalArgumentException IllegalArgumentException; "
                 + "160 9223372036854775807 150; true true false").equals(detail);
         });
+        step("clipboard", () -> (detail = Clips.all(this)).isEmpty());
         step("table-viewed", () -> {
             detail = Small.tables();
             return "true true true null null".equals(detail);
