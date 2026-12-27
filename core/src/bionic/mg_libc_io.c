@@ -3826,6 +3826,11 @@ bool mg_fd_held_same(const void *a, const void *b)
     const gobj *x = (const gobj *)a, *y = (const gobj *)b;
     return x == y || (x && y && x->type == OBJ_FILE && y->type == OBJ_FILE && x->ino == y->ino && x->path && y->path && !strcmp(x->path, y->path));
 }
+u64 mg_fd_held_key(const void *held)
+{
+    const gobj *o = (const gobj *)held;
+    return o && o->type == OBJ_FILE ? (u64)o->ino : (u64)(mg_addr)o;
+}
 void mg_fd_let_go(void *held)
 {
     if (held) fd_put((gobj *)held);

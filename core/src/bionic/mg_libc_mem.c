@@ -2061,6 +2061,11 @@ static volatile i32 g_file_copies;   /* regions holding a file: while there are 
  * after a minute and some thirty hold a file, and a tenth to a quarter of its downloading thread's time was that.
  */
 static region **g_with_file;
+/*
+ * And the numbers of their files (mg_fd_held_key), one after another: a write looks at these, and at a region whose file's is its own alone. Looking at each region's
+ * file took 60 us of the lock at each of 500 writes a second with TikTok Lite's two hundred on a BlackBerry Leap: each is a line of memory or two the processor does not have.
+ */
+static u64 *g_with_file_key;
 static int g_nwith_file, g_with_file_room;
 
 static void with_file_add(region *r)
@@ -2068,7 +2073,9 @@ static void with_file_add(region *r)
     if (g_nwith_file == g_with_file_room) {
         g_with_file_room = g_with_file_room ? 2 * g_with_file_room : 64;
         g_with_file = (region **)mg_realloc(g_with_file, sizeof(*g_with_file) * (size_t)g_with_file_room);
+        g_with_file_key = (u64 *)mg_realloc(g_with_file_key, sizeof(*g_with_file_key) * (size_t)g_with_file_room);
     }
+    g_with_file_key[g_nwith_file] = mg_fd_held_key(r->file);
     g_with_file[g_nwith_file++] = r;
 }
 
@@ -2078,6 +2085,7 @@ static void with_file_drop(const region *r)
     for (i = 0; i < g_nwith_file; i++)
         if (g_with_file[i] == r) {
             g_with_file[i] = g_with_file[--g_nwith_file];
+            g_with_file_key[i] = g_with_file_key[g_nwith_file];
             return;
         }
 }
@@ -2109,10 +2117,13 @@ static void copy_into(region *r, u8 *to, const u8 *from, size_t n)
 /* `n` bytes written to `file` at `at`, into each region but `skip` that holds a copy of some of them. Under the lock. */
 static void copies_written(const region *skip, const void *file, u64 at, const u8 *buf, size_t n)
 {
+    const u64 key = mg_fd_held_key(file);
     int i;
     for (i = 0; i < g_nwith_file; i++) {
-        region *r = g_with_file[i];
+        region *r;
         u64 lo, hi;
+        if (g_with_file_key[i] != key) continue;
+        r = g_with_file[i];
         if (r == skip || !mg_fd_held_same(r->file, file)) continue;
         lo = at > r->file_offset ? at : r->file_offset;
         hi = at + n < r->file_offset + r->file_bytes ? at + n : r->file_offset + r->file_bytes;
@@ -2139,12 +2150,13 @@ void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n)
 /* `file` cut, or grown: what its mappings held as the file had it says nothing of it any more, and the next write-back reads it (region.sums). */
 void mg_mem_file_cut(void *file)
 {
+    const u64 key = mg_fd_held_key(file);
     int i;
     if (!g_file_copies) return;
     mg_lock_acquire(&g_region_lock);
     for (i = 0; i < g_nwith_file; i++) {
-        region *const r = g_with_file[i];
-        if (r->nsums && mg_fd_held_same(r->file, file)) memset(r->sums, 0, r->nsums * sizeof(u64));
+        region *const r = g_with_file_key[i] == key ? g_with_file[i] : NULL;
+        if (r && r->nsums && mg_fd_held_same(r->file, file)) memset(r->sums, 0, r->nsums * sizeof(u64));
     }
     mg_lock_release(&g_region_lock);
 }
