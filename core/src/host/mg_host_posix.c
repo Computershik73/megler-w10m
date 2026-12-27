@@ -159,14 +159,23 @@ static int qnx_stat_in(const char *dir, const char *name, struct stat *s)
 #endif
 
 #if defined(__QNXNTO__)
-/* No MAP_NORESERVE semantics on QNX; MAP_LAZY (back pages on first touch) is the closest fit for a bare reservation. */
+/*
+ * BlackBerry 10's kernel takes a private mapping into account whole as soon as one page of it is opened to be written: an 8 MB view of a file with one page patched is
+ * 8 MB less for the phone's apps, and as much again for the moment of a fork (probe/rsvprobe.c). What the home screen ends apps by is that account: TikTok Lite had
+ * 267 MB on it, 67 of them the code of the WebView's library, of which 28 KB are its own, and one fork of a library of its had the phone end it (the Leap,
+ * 2026-12-27). A MAP_LAZY one costs what of it was written, and a fork's copy nothing, as Linux has it. So every private mapping made here is one: a reservation
+ * (MG_RESERVE_EXTRA), a file's view, memory to be written.
+ */
 #ifdef MAP_LAZY
 #define MG_RESERVE_EXTRA MAP_LAZY
+#define MG_PRIVATE_EXTRA MAP_LAZY
 #else
 #define MG_RESERVE_EXTRA 0
+#define MG_PRIVATE_EXTRA 0
 #endif
 #else
 #define MG_RESERVE_EXTRA MAP_NORESERVE
+#define MG_PRIVATE_EXTRA 0
 #endif
 
 #include "mg_host_android.h"
@@ -605,7 +614,7 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
          * Android 5.1, kernel 3.4).
          */
         void *from;
-        v = mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+        v = mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MG_PRIVATE_EXTRA, -1, 0);
         if (v == MAP_FAILED) return NULL;
         if (v != at) {
             munmap(v, size);
@@ -636,7 +645,7 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
         if (!moved) return NULL;
     }
 #endif
-    v = mmap(at, size, PROT_NONE, MAP_PRIVATE | (t_holds_places ? MAP_FIXED : 0), s->fd, (off_t)offset);
+    v = mmap(at, size, PROT_NONE, MAP_PRIVATE | MG_PRIVATE_EXTRA | (t_holds_places ? MAP_FIXED : 0), s->fd, (off_t)offset);
     if (v == MAP_FAILED) return NULL;
     if (v != at) {
         munmap(v, size);
@@ -707,7 +716,7 @@ mg_section *mg_section_of_file(const char *path, bool exec)
     fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return NULL;
     if (exec) {
-        void *v = mmap(NULL, 4096, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+        void *v = mmap(NULL, 4096, PROT_READ | PROT_EXEC, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, 0);
         if (v == MAP_FAILED) {
             close(fd);
             return NULL;
@@ -738,7 +747,7 @@ int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t
 #if defined(__QNXNTO__)
     if (!s->on_file) return 0;
 #endif
-    v = mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_FIXED, s->fd, (off_t)offset);
+    v = mmap(at, size, PROT_NONE, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, s->fd, (off_t)offset);
     if (v == MAP_FAILED) {
         *head = mmap(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MAP_FIXED | MG_RESERVE_EXTRA, -1, 0) == at;
         return *head ? 0 : -1;
@@ -1188,7 +1197,7 @@ void mg_icache_flush(void *p, size_t size)
 
 void *mg_mem_alloc(size_t size)
 {
-    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    void *p = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MG_PRIVATE_EXTRA, -1, 0);
     return p == MAP_FAILED ? NULL : p;
 }
 
@@ -3656,7 +3665,7 @@ bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at)
 #if MG_WATCH_BY_PROTECTION
     if (g_nwatched && watch_overlaps(at, size)) return false;
 #endif
-    return mmap(at, size, PROT_READ, MAP_PRIVATE | MAP_FIXED, f->fd, (off_t)offset) == at;
+    return mmap(at, size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, f->fd, (off_t)offset) == at;
 }
 #endif
 
@@ -3666,7 +3675,7 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!f || !size) return NULL;
-    v = mmap(NULL, size + delta, PROT_READ, MAP_PRIVATE, f->fd, (off_t)aligned);
+    v = mmap(NULL, size + delta, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
     view_keep(f);
     views_count(size + delta, 1);
@@ -3714,7 +3723,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     head = (delta + *hole_lo + page - 1) & ~(page - 1);
     tail_at = (delta + *hole_hi) & ~(page - 1);
     if (tail_at <= head || tail_at >= whole) return NULL;
-    r = (u8 *)mmap(NULL, whole, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    r = (u8 *)mmap(NULL, whole, PROT_NONE, MAP_PRIVATE | MAP_ANONYMOUS | MG_PRIVATE_EXTRA, -1, 0);
     if (r == (u8 *)MAP_FAILED) return NULL;
     if (mmap(r, head, PROT_READ, MAP_SHARED | MAP_FIXED, f->fd, (off_t)aligned) == MAP_FAILED
         || mmap(r + tail_at, whole - tail_at, PROT_READ, MAP_SHARED | MAP_FIXED, f->fd, (off_t)(aligned + tail_at)) == MAP_FAILED) {
@@ -3762,7 +3771,7 @@ void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t
     u8 *v;
     if (!f || !size) return NULL;
     if (in_memory(f)) return mg_file_map(f, offset, size, base, mapped);       /* (its pages are there: nothing to read) */
-    v = (u8 *)mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    v = (u8 *)mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MG_PRIVATE_EXTRA, -1, 0);
     if (v == (u8 *)MAP_FAILED) return NULL;
     if (!read_into(f, aligned, v, size + delta)) {
         munmap(v, size + delta);
@@ -3787,7 +3796,7 @@ void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_
     head = (delta + *hole_lo + page - 1) & ~(page - 1);
     tail_at = (delta + *hole_hi) & ~(page - 1);
     if (tail_at <= head || tail_at >= whole) return NULL;
-    r = (u8 *)mmap(NULL, whole, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS, -1, 0);
+    r = (u8 *)mmap(NULL, whole, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MG_PRIVATE_EXTRA, -1, 0);
     if (r == (u8 *)MAP_FAILED) return NULL;
     if (!read_into(f, aligned, r, head) || !read_into(f, aligned + tail_at, r + tail_at, whole - tail_at)) {
         munmap(r, whole);
@@ -3824,7 +3833,7 @@ void *mg_file_map_code(const char *path, size_t *size)
         close(fd);
         return NULL;
     }
-    v = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, 0);
+    v = mmap(NULL, (size_t)st.st_size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, 0);
     close(fd);
     if (v == MAP_FAILED) return NULL;
     views_count((size_t)st.st_size, 1);
@@ -4239,7 +4248,7 @@ bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at)
     if (size / MG_PAGE < CODE_LOOKS || (offset & (MG_PAGE - 1))) return false;
     fd = open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
-    v = mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MAP_FIXED, fd, (off_t)offset);
+    v = mmap(at, size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, fd, (off_t)offset);
     close(fd);
     if (v == at && view_there(at, size)) return true;
     /* (The few pages just read go with it: they are not many. A view that could not be made may have taken what was there away.) */
@@ -4276,7 +4285,7 @@ static void code_bring(void)
         if (!g_code[i].path || ram_free() < (u64)g_code[i].size + (300ull << 20)) continue;
         fd = open(g_code[i].path, O_RDONLY | O_CLOEXEC);
         if (fd < 0) continue;
-        v = mmap(NULL, g_code[i].size, PROT_READ | PROT_EXEC, MAP_PRIVATE, fd, (off_t)g_code[i].offset);
+        v = mmap(NULL, g_code[i].size, PROT_READ | PROT_EXEC, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, (off_t)g_code[i].offset);
         close(fd);
         if (v == MAP_FAILED) continue;
         view_bring(v, g_code[i].size);
@@ -4301,7 +4310,7 @@ static void bring_one(int i)
     const u64 start = mg_time_monotonic_ns();
     struct stat s;
     const int fd = open(g_bring[i].path, O_RDONLY | O_CLOEXEC);
-    void *v = fd >= 0 && fstat(fd, &s) == 0 && s.st_size >= (off_t)(CODE_LOOKS * MG_PAGE) ? mmap(NULL, (size_t)s.st_size, PROT_READ, MAP_PRIVATE, fd, 0) : MAP_FAILED;
+    void *v = fd >= 0 && fstat(fd, &s) == 0 && s.st_size >= (off_t)(CODE_LOOKS * MG_PAGE) ? mmap(NULL, (size_t)s.st_size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, 0) : MAP_FAILED;
     if (fd >= 0) close(fd);
     if (v == MAP_FAILED) return;
     g_bring[i].view = v;
@@ -6050,7 +6059,7 @@ bool mg_map_open(mg_map *m, const char *path)
     fd = mg_path_is_foreign(path) ? foreign_fd(path, MG_O_READ, MG_FOREIGN_FILE, NULL) : open(path, O_RDONLY | O_CLOEXEC);
     if (fd < 0) return false;
     if (fstat(fd, &s) != 0 || s.st_size <= 0) { close(fd); return false; }
-    p = mmap(NULL, (size_t)s.st_size, PROT_READ, MAP_PRIVATE, fd, 0);
+    p = mmap(NULL, (size_t)s.st_size, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, fd, 0);
     close(fd);
     if (p == MAP_FAILED) return false;
     m->data = (const u8 *)p;
