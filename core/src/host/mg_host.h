@@ -1071,7 +1071,7 @@ MG_HOSTAPI bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length);
  * channel's signals: a process waits on a byte the other holds, and the other lets it go to wake it. Each handle's locks are
  * its own and bind every other handle, of this process too (Windows' handles; Linux's open file descriptions, F_OFD_*), so a
  * thread that waits on its own needs a handle of its own; and they go when the handle is closed or its process ends, however
- * it ends: what tells each side of the other's end. NULL with *err set where the host has no such locks (Darwin, QNX; a
+ * it ends: what tells each side of the other's end. NULL with *err set where the host has no such locks (QNX; a
  * Linux before 3.15) or cannot open the file.
  */
 typedef struct mg_xfile mg_xfile;

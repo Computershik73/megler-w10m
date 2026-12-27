@@ -38,6 +38,7 @@
 #include <signal.h>
 #include <stdio.h>
 #include <sys/event.h>
+#include <sys/file.h>
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/resource.h>
@@ -2695,20 +2696,165 @@ bool mg_file_locked_elsewhere(mg_file *f, u64 offset, u64 length)
     return l.l_type != F_UNLCK;
 }
 
-/* A channel's file between two processes (mg_host.h): none on Darwin, whose locks are the process's (no OFD kind). */
+/*
+ * A channel's file between two processes (mg_host.h). Darwin's byte ranges are the process's (F_SETLK), not a handle's, and all
+ * of a file's go as any of its descriptors is closed; the lock that is an open file's own is flock's, of the whole file. So each
+ * byte is a file of its own, empty, opened as the byte is first asked for: ".locks/<the channel file's number>/<the byte>"
+ * beside it -- by the number and not the name, as a byte is the file's: one made anew under an old name has bytes of its own.
+ * The folder goes as a handle is closed whose file has no name any more; that channel has ended then, and a byte asked for
+ * afterwards is free, as it should be.
+ */
+#define XFILE_SIGNAL SIGINFO    /* (nobody's here, and ignored where it has no handler) */
+enum { XFILE_BYTES = 8 };       /* a handle's at most: four are the most mg_ipc.c asks of one */
+struct mg_xfile {
+    int fd;
+    char *locks;                /* the folder of its bytes */
+    pthread_mutex_t lock;       /* of the table */
+    struct {
+        u64 at;
+        int fd;
+    } byte[XFILE_BYTES];
+    int bytes;
+    volatile i32 cancelled;
+    volatile i32 waiting;       /* `waiter` waits on a byte, or is about to */
+    pthread_t waiter;
+};
+static void on_xfile_signal(int sig) { (void)sig; }
+static void xfile_setup(void)
+{
+    struct sigaction sa;
+    memset(&sa, 0, sizeof(sa));
+    sa.sa_handler = on_xfile_signal;    /* (no SA_RESTART: a wait ends with EINTR) */
+    sigemptyset(&sa.sa_mask);
+    sigaction(XFILE_SIGNAL, &sa, NULL);
+}
+static pthread_once_t g_xfile_once = PTHREAD_ONCE_INIT;
+
 mg_xfile *mg_xfile_open(const char *path, u64 size, int *err)
 {
-    (void)path;
-    (void)size;
-    if (err) *err = MG_E_INVAL;
-    return NULL;
+    mg_sys_stat st;
+    const char *slash;
+    mg_xfile *f;
+    int fd = path ? open(path, O_RDWR | O_CREAT | O_CLOEXEC, 0600) : -1;
+    if (fd < 0 || mg_sys_fstat(fd, &st) != 0 || (st.size < size && mg_sys_ftruncate(fd, (u32)size, (u32)(size >> 32)) != 0)) {
+        SET_ERR();
+        if (fd >= 0) close(fd);
+        return NULL;
+    }
+    pthread_once(&g_xfile_once, xfile_setup);
+    f = (mg_xfile *)mg_alloc(sizeof(*f));
+    memset(f, 0, sizeof(*f));
+    f->fd = fd;
+    slash = strrchr(path, '/');
+    f->locks = mg_sprintf("%.*s.locks/%llu", slash ? (int)(slash + 1 - path) : 0, path, (unsigned long long)st.ino);
+    pthread_mutex_init(&f->lock, NULL);
+    if (err) *err = MG_E_OK;
+    return f;
 }
-void mg_xfile_close(mg_xfile *f) { (void)f; }
-bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms) { (void)f; (void)at; (void)timeout_ms; return false; }
-void mg_xfile_give(mg_xfile *f, u64 at) { (void)f; (void)at; }
-void mg_xfile_cancel(mg_xfile *f) { (void)f; }
-void *mg_xfile_map(mg_xfile *f, size_t size) { (void)f; (void)size; return NULL; }
-void mg_xfile_unmap(void *at, size_t size) { (void)at; (void)size; }
+
+static int xfile_byte(mg_xfile *f, u64 at, bool make)
+{
+    int i, fd = -1;
+    pthread_mutex_lock(&f->lock);
+    for (i = 0; i < f->bytes; i++)
+        if (f->byte[i].at == at) fd = f->byte[i].fd;
+    if (fd < 0 && make && f->bytes < XFILE_BYTES) {
+        char *name = mg_sprintf("%s/%llu", f->locks, (unsigned long long)at);
+        int tries;
+        /* (Again where the folder is not there yet, or another handle took it away between the two.) */
+        for (tries = 0; tries < 8 && (fd = open(name, O_RDWR | O_CREAT | O_CLOEXEC, 0600)) < 0 && errno == ENOENT; tries++) {
+            char *cut = strrchr(f->locks, '/');
+            *cut = 0;
+            mkdir(f->locks, 0700);
+            *cut = '/';
+            mkdir(f->locks, 0700);
+        }
+        free(name);
+        if (fd >= 0) {
+            f->byte[f->bytes].at = at;
+            f->byte[f->bytes++].fd = fd;
+        } else {
+            mg_warn("host: a channel's byte could not be opened in %s: %s", f->locks, strerror(errno));
+        }
+    }
+    pthread_mutex_unlock(&f->lock);
+    return fd;
+}
+
+void mg_xfile_close(mg_xfile *f)
+{
+    mg_sys_stat st;
+    int i;
+    if (!f) return;
+    for (i = 0; i < f->bytes; i++) close(f->byte[i].fd);
+    if (mg_sys_fstat(f->fd, &st) == 0 && st.nlink == 0) {
+        int why, type;
+        char name[64];
+        void *d = mg_sys_opendir(f->locks, &why);
+        while (d && mg_sys_readdir(d, name, sizeof(name), &type) > 0) {
+            char *path;
+            if (name[0] == '.') continue;
+            path = mg_sprintf("%s/%s", f->locks, name);
+            unlink(path);
+            free(path);
+        }
+        if (d) mg_sys_closedir(d);
+        rmdir(f->locks);
+    }
+    close(f->fd);
+    pthread_mutex_destroy(&f->lock);
+    free(f->locks);
+    free(f);
+}
+
+bool mg_xfile_take(mg_xfile *f, u64 at, u32 timeout_ms)
+{
+    int fd = xfile_byte(f, at, true);
+    u64 until;
+    if (fd < 0) return false;
+    if (timeout_ms == MG_XFILE_FOREVER) {
+        bool took = false;
+        f->waiter = pthread_self();
+        mg_atomic_xchg(&f->waiting, 1);
+        while (!f->cancelled && !(took = flock(fd, LOCK_EX) == 0) && errno == EINTR) { }
+        mg_atomic_xchg(&f->waiting, 0);
+        return took;
+    }
+    until = mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull;
+    for (;;) {
+        if (flock(fd, LOCK_EX | LOCK_NB) == 0) return true;
+        if (errno != EWOULDBLOCK && errno != EINTR) return false;
+        if (mg_time_monotonic_ns() >= until) return false;
+        mg_sleep_ns(1000000ull);
+    }
+}
+
+void mg_xfile_give(mg_xfile *f, u64 at)
+{
+    int fd = xfile_byte(f, at, false);
+    if (fd >= 0) flock(fd, LOCK_UN);
+}
+
+void mg_xfile_cancel(mg_xfile *f)
+{
+    mg_atomic_xchg(&f->cancelled, 1);
+    /* (A signal that comes just before the wait is lost on it: sent again until none waits.) */
+    while (f->waiting) {
+        pthread_kill(f->waiter, XFILE_SIGNAL);
+        mg_sleep_ns(1000000ull);
+    }
+}
+
+void *mg_xfile_map(mg_xfile *f, size_t size)
+{
+    void *p = mg_sys_mmap(NULL, (u32)size, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, 0, 0);
+    return p == MAP_FAILED ? NULL : p;
+}
+
+void mg_xfile_unmap(void *at, size_t size)
+{
+    if (at) munmap(at, size);
+}
 
 u32 mg_process_self_id(void) { return (u32)getpid(); }
 
