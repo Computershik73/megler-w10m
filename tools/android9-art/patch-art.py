@@ -2094,8 +2094,9 @@ patch('runtime/gc/accounting/atomic_stack.h', [
 # 0.1.0.939 (the stacks' census, by the pages touched): Facebook 100 KB (ExoPlayer), TikTok Lite 72 KB, Spotify 100 KB,
 # of some 600 threads none past 128 KB; the natives test's deep-callbacks (native and Java calling each other 150 levels
 # deep, as Meta's FlexLayout does) takes 3008 bytes a level, 451 KB. The extra is Megler's to say (MeglerSetNativeStackExtra,
-# artvm/mg_artvm.c: 768 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for, and
-# GLSurfaceView's and a render thread (their GL drivers' native code), keep the 1 MB.
+# artvm/mg_artvm.c: 512 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for,
+# GLSurfaceView's and a render thread (their GL drivers' native code), and Unity's and SDL's own, on which a game's
+# native code runs as on a main thread, keep the 1 MB.
 patch('runtime/thread.cc', [
     ('stackextradef', '''static size_t FixStackSize(size_t stack_size) {''', '''static size_t g_megler_native_stack_extra = 1 * MB;  // MEGLER: stackextradef (patch-art.py)
 
@@ -2114,7 +2115,7 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
   const size_t megler_asked = stack_size;  // MEGLER: stackextrakeep
   stack_size = FixStackSize(stack_size);
   if (g_megler_native_stack_extra < 1 * MB) {
-    // The whole 1 MB for a size the app asked for, and for the GL and render threads, whose drivers' code is deep.
+    // The whole 1 MB for a size the app asked for, for the GL and render threads, whose drivers' code is deep, and for a game's own main one.
     bool full = megler_asked != 0;
     if (!full) {
       ScopedObjectAccess soa(env);
@@ -2123,7 +2124,7 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
       if (name != nullptr && name->IsString()) {
         std::string n = name->AsString()->ToModifiedUtf8();
         full = n.compare(0, 8, "GLThread") == 0 || n.find("RenderThread") != std::string::npos ||
-            n.compare(0, 2, "GL") == 0;
+            n.compare(0, 2, "GL") == 0 || n == "UnityMain" || n == "SDLThread";
       }
     }
     if (full) {

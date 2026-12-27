@@ -805,7 +805,7 @@ u32 mg_pthread_stack_cap(void) { return g_stack_cap_kb; }
 
 /*
  * ART's threads -- Java code's: its pool threads, its binder and HandlerThreads, the Play Store's and Google Play services'
- * some 230 -- have stacks of 832 KB (ART's 768 KB for native code beside what the thread asked, artvm/mg_artvm.c), each
+ * some 230 -- had stacks of 832 KB (ART's extra for native code beside what the thread asked, artvm/mg_artvm.c), each
  * committed whole on Windows (mg_thread_whole_stack), while "by the most each has used: 32 KB or less 153, 64 38, 128 2":
  * about 190 MB of the Play Store's 1045 MB in Windows' count as it signed in to Google (0.1.0.957), where Android counts
  * the pages touched. Theirs are committed as they grow (mg_thread_stack_lazy): their top 256 KB, then as Windows' guard

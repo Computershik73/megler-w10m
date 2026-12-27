@@ -9851,8 +9851,9 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             const char *owner = whose ? whose(base, (size_t)current) : NULL;
             /* (A guard page in it and no owner the core knows: a thread's stack, which Windows hands out a page at a time.) */
             if (!owner && guarded) owner = "thread stacks";
-            /* (One the core made is committed whole or, Java's, of another size: with a part still reserved it is not the core's.) */
-            if (guarded && current_reserved && current == (u64)program_stack) {
+            /* (One the core made for an app's native code is committed whole, but for its last page -- an engine's threads, of bionic's 1 MB --
+                or, Java's, of another size: with more than that still reserved it is not the core's.) */
+            if (guarded && current_reserved > 0x10000 && current == (u64)program_stack) {
                 const u32 committed_kb = (u32)((current - current_reserved) >> 10);
                 k->program_stacks++;
                 k->program_stacks_committed_kb += committed_kb;

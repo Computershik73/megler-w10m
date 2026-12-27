@@ -1727,12 +1727,12 @@ public class Main extends Activity {
         step("input-devices", () -> (detail = InputEvents.devices()).isEmpty());
         // The frame stacks of threads Java starts: two thousand calls deep on a thread of the default size, twenty thousand
         // on one that asked for 16 MB, and a recursion without end the StackOverflowError it is on Android, caught there.
-        // (Fifteen hundred under ART, whose interpreter takes some 400 bytes of the thread's own stack a call: a thread of the
-        // default size has 796 KB here, not Android's 1041 -- artvm/mg_artvm.c, STACK_EXTRA_KB.)
+        // (Nine hundred under ART, whose interpreter takes some 500 bytes of the thread's own stack a call: a thread of the
+        // default size has 540 KB here, not Android's 1041 -- artvm/mg_artvm.c, STACK_EXTRA_KB.)
         step("thread-stack", () -> {
             final int[] got = { -1, -1 };
             final boolean[] overflow = { false };
-            final int deep = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("art").invoke(null)) ? 1500 : 2000;
+            final int deep = Boolean.TRUE.equals(Class.forName("megler.Native").getMethod("art").invoke(null)) ? 900 : 2000;
             Thread small = new Thread(() -> { got[0] = depth(deep); try { depth(Integer.MAX_VALUE); } catch (StackOverflowError e) { overflow[0] = true; } });
             Thread big = new Thread(null, () -> got[1] = depth(20000), "deep", 16 << 20);
             small.start();

@@ -696,19 +696,21 @@ void mg_artvm_add_root(mg_jobj **slot)
 }
 
 /*
- * What a Java thread's stack gets beyond what it asks for: 768 KB, not ART's 1 MB (create_vm). The deepest of Facebook's,
- * TikTok Lite's and Spotify's Java threads went 100 KB on 0.1.0.939; the natives test's deep-callbacks -- native code and
+ * What a Java thread's stack gets beyond what it asks for: 512 KB, not ART's 1 MB (create_vm). The deepest of any app's Java
+ * threads went 120 KB in 311 censuses of fifteen apps on the HP Elite x3 (0.1.0.1013 to 1015), and 244 KB in 126 of the users'
+ * reports, an app's interpreter of WebAssembly, the next of them 156; the natives test's deep-callbacks -- native code and
  * Java calling each other 150 levels deep, as Meta's FlexLayout measures a layout -- takes 3008 bytes a level under ART
- * (ART's own frames: the interpreter's, JNI's), 451 KB, and ended in StackOverflowError at 384 KB ("stack size 412KB").
- * 768 KB is that and two thirds again. The flag art-stack-kb-<N> (64 to 1024), or art-stack-1m.
+ * (ART's own frames: the interpreter's, JNI's), 451 KB, and ended in StackOverflowError at 384 KB ("stack size 412KB"). It was
+ * 768 KB up to 0.1.0.1016: with some 150 Java threads at an app's start, 37 MB more of its 2 GB of addresses. The threads that
+ * run a game's own native main -- Unity's, SDL's -- have 1 MB more, as GL and render threads have (patch-art.py,
+ * stackextrakeep). The flag art-stack-kb-<N> (64 to 1024), or art-stack-1m.
  *
- * And 512 KB for those made while the addresses run short (under 384 MB of them free, until 512 are again: drivers/mg_java.c,
- * memory_look): still more than those 451, and 256 KB less of the addresses each. Arknights ended for want of them on the HP
- * Elite x3 with 141 such stacks, 115 MB, Subway Surfers with 338 threads and some 310 MB of stacks; in all the logs of that
- * evening, up to 200 threads an app, the deepest Java thread went 120 KB. Not where a flag chose the size.
+ * And 384 KB for those made while the addresses run short (under 384 MB of them free, until 512 are again: drivers/mg_java.c,
+ * memory_look): still more than any thread of an app's was seen to use. Subway Surfers ended for want of addresses on the HP
+ * Elite x3 with 281 Java threads, 194 MB of stacks. Not where a flag chose the size.
  */
-#define STACK_EXTRA_KB 768u
-#define STACK_EXTRA_SHORT_KB 512u
+#define STACK_EXTRA_KB 512u
+#define STACK_EXTRA_SHORT_KB 384u
 static mg_addr g_set_stack_extra;           /* ART's MeglerSetNativeStackExtra; 0: none, or a flag chose the size */
 static volatile i32 g_stacks_short;
 

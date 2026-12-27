@@ -528,9 +528,11 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   global references on; Spotify no longer fills ART's table of 51200.
 - **Censuses** once a minute: the app's mappings by file and library (`mg_mmap_census`) and the threads' stacks by the
   most each used (`mg_stacks_census`); the address map (`mg_host_address_map`) where a big allocation found no room.
-- **Java threads' stacks**: ART's extra 1 MB on what a thread asks for is 768 KB (`MeglerSetNativeStackExtra`; flags
-  `art-stack-kb-<N>`, `art-stack-1m`); a thread that asked for a size, GL threads and render threads keep 1 MB. The
-  natives app's 150 levels of native and Java calls take 451 KB.
+- **Java threads' stacks**: ART's extra 1 MB on what a thread asks for is 512 KB (768 up to 0.1.0.1016), and 384 KB
+  while fewer than 384 MB of addresses are free (`MeglerSetNativeStackExtra`; flags `art-stack-kb-<N>`, `art-stack-1m`);
+  a thread that asked for a size, GL threads, render threads, Unity's and SDL's main ones keep 1 MB. The natives app's
+  150 levels of native and Java calls take 451 KB; the deepest of any app's Java threads went 244 KB (an interpreter of
+  WebAssembly, in a user's report), and 120 in fifteen apps on the HP Elite x3.
 - **Copy-on-write views** for the runtime's private mappings of files (the DEX files in APKs): no commit charge until
   written; Facebook's commit 300 MB less.
 - **Apps with 32 MB of DEX or more and a baseline profile** (Play Store, Spotify, Facebook) compiled by it (speed-profile).

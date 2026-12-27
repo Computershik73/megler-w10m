@@ -1798,10 +1798,10 @@ typedef struct mg_host_address_kinds {
      */
     u32 others_1mb, others_1mb_reserved_mb;
     /*
-     * The stacks of the size the program's header gives a thread that asks for none (1 MB), grown a page at a time, that no
-     * owner has: the threads the core did not make -- Windows' own pools', the graphics driver's, XAML's. How many, the
-     * kilobytes committed of all of them and of the one that went deepest: what a smaller size in the header would spare, and
-     * whether it would do. 0 on other hosts.
+     * The stacks of the size the program's header gives a thread that asks for none (tools/build-appx.sh: 512 KB in a 32-bit
+     * program, 1 MB else), grown a page at a time, that no owner has: the threads the core did not make -- Windows' own
+     * pools', the graphics driver's, XAML's. How many, the kilobytes committed of all of them and of the one that went
+     * deepest: whether that size does. 0 on other hosts.
      */
     u32 program_stacks, program_stack_kb, program_stacks_committed_kb, program_stacks_most_kb;
     int nsizes;
