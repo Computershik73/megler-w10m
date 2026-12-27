@@ -2199,7 +2199,7 @@ int t_fonts(void)
 int t_chrome_cmdline(void)
 {
 #if defined(__LP64__)
-    static const char want[] = "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials\n";
+    static const char want[] = "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy\n";
 #else
     static const char want[] = "chrome --single-process --in-process-gpu\n";
 #endif
