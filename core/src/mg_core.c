@@ -29,6 +29,58 @@ static bool g_inited, g_can_run;
 static void (*g_crash_hook)(const char *report);
 void (*volatile mg_main_loop_wake)(void);
 static void (*g_fault_detail)(char *out, size_t cap);
+
+/* A fault's report into the log, whole: a line there is a kilobyte at most (mg_logv), and what a report has last -- the thread, the addresses, the Java it was in -- was cut off. */
+static void report_logged(const char *report)
+{
+    while (*report) {
+        char part[1000];
+        size_t n = strlen(report), k;
+        if (n >= sizeof(part)) {
+            /* (As many of its lines as fit; one that is longer than that, in pieces.) */
+            for (k = n = sizeof(part) - 1; k > 0 && report[k] != '\n'; k--) {}
+            if (k > 0) n = k;
+        }
+        memcpy(part, report, n);
+        part[n] = 0;
+        mg_err("%s", part);
+        report += n;
+        if (*report == '\n') report++;
+    }
+}
+
+#if defined(__QNXNTO__)
+/*
+ * What of the registers are Java's objects, where ART runs the app's code: each one's class by the name the class keeps once somebody asked for it, how big the class is and
+ * how many virtual methods it has (Android 9's mirror::Class on 32-bit ARM). A fault in compiled code says no more of itself than an address; whether `this` is what the method was
+ * compiled for is seen here. An object is known by its class' class being java.lang.Class, whose class is itself.
+ */
+static void objects_said(const mg_addr *regs, char *out, size_t size)
+{
+    int i, found = 0;
+    size_t n = 0;
+    for (i = 0; i < 13 && n + 160 < size; i++) {
+        const u32 *o = (const u32 *)regs[i], *k, *c, *name;
+        if (i && regs[i] == regs[i - 1]) continue;
+        char text[96] = "?";
+        if (((mg_addr)o & 7) || (mg_addr)o < 0x10000 || !mg_mem_can_read(o, 8)) continue;
+        k = (const u32 *)(mg_addr)o[0];
+        if (((mg_addr)k & 7) || !mg_mem_can_read(k, 132)) continue;
+        c = (const u32 *)(mg_addr)k[0];
+        if (((mg_addr)c & 7) || !mg_mem_can_read(c, 4) || (mg_addr)c[0] != (mg_addr)c) continue;
+        name = (const u32 *)(mg_addr)(k == c ? o[7] : k[7]);      /* (of a class, its own) */
+        if (name && mg_mem_can_read(name, 16) && !(name[2] & 1) && (name[2] >> 1) < 4096) {
+            const u32 len = name[2] >> 1 < sizeof(text) - 1 ? name[2] >> 1 : (u32)sizeof(text) - 1;
+            if (mg_mem_can_read(name + 4, len)) {
+                memcpy(text, name + 4, len);
+                text[len] = 0;
+            }
+        }
+        n += (size_t)snprintf(out + n, size - n, "%sr%d %s%s (its class at %08x, of %u bytes, %u virtual methods, status %x)", found++ ? ", " : "\n  Java's objects: ", i,
+                              k == c ? "the class " : "", text, (unsigned)(mg_addr)k, (unsigned)k[18], (unsigned)k[30], (unsigned)k[28]);
+    }
+}
+#endif
 /* The app has ended by its own exit, cleanly (mg_core_app_ended_cleanly). */
 static volatile i32 g_ended_cleanly;
 
@@ -810,6 +862,19 @@ static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
                 snprintf(report + n, sizeof(report) - n, ", called from %s+0x%x", module,
                          (unsigned)(MG_CODE_ADDR(f->regs[MG_REG_LR >= 0 ? MG_REG_LR : 0]) - module_base));
         }
+#if defined(__QNXNTO__)
+        if (mg_artvm_on()) {
+            size_t n = strlen(report);
+            objects_said(f->regs, report + n, sizeof(report) - n);
+            /* (And the stack's first words: compiled code keeps the method it is of at sp, and what it called with above.) */
+            if (mg_mem_can_read((const void *)f->regs[MG_REG_SP], 160)) {
+                int i;
+                n = strlen(report);
+                n += (size_t)snprintf(report + n, sizeof(report) - n, "\n  the stack:");
+                for (i = 0; i < 40 && n + 12 < sizeof(report); i++) n += (size_t)snprintf(report + n, sizeof(report) - n, " %x", (unsigned)((const u32 *)f->regs[MG_REG_SP])[i]);
+            }
+        }
+#endif
         {
             /*
              * What the stack holds that looks like a way back into Android
@@ -888,7 +953,7 @@ static MG_NOINLINE bool fault_unrepaired(mg_fault *f, mg_addr pc)
                     "no crash of the app's",
                     report);
         } else {
-            mg_err("%s", report);
+            report_logged(report);
             {
                 char textures[800];
                 mg_gltex_report(textures, sizeof(textures));

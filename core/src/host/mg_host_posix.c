@@ -3335,6 +3335,14 @@ static mg_fault_handler g_fault_handler;
  * (probe/faultbench.c), at each of the thousand faults of a start.
  */
 static int g_null_fd = -1;
+bool mg_mem_can_read(const void *p, size_t size)
+{
+    ssize_t w;
+    if (g_null_fd < 0) return false;
+    do w = write(g_null_fd, p, size); while (w < 0 && errno == EINTR);
+    return w == (ssize_t)size;
+}
+
 static bool can_be_read(mg_addr at)
 {
     int fds[2];
