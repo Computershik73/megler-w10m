@@ -157,43 +157,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         } catch (const hresult_error&) {
         }
 
-        Suspending([this](auto&&, SuspendingEventArgs const& e) {
-            shellLog::write("app: suspending");
-            suspended_ = true;
-            // (From now until it resumes Megler's waits do not count the time: shell/ExtendedExecution.h, Stopwatch.)
-            extendedExecution::setSuspended(true);
-            soundSaid("as the app is suspended");
-            session::setSuspended(true);
-            if (shell_) shell_->suspending();
-            // Windows freezes the app as it is: a database lock it held would keep the other apps' Play services waiting
-            // until it came back (YouTube, suspended 16 s after its start with one, had every other app told "database is
-            // locked" for three hours: a user's Lumia 950, 696). From here until the app resumes none of its threads begins
-            // to read or write a database, and those in the middle of it are waited for. Windows says when this handler is
-            // to be done (some five seconds from now on a phone), and may end an app that is not: the databases get what is
-            // left of that once three seconds are kept for the rest of the handler (the files' second and the logs), no
-            // less than the second they had before and no more than two, and half of it where Windows gives under two.
-            long long leftMs = 5000;
-            try {
-                leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(e.SuspendingOperation().Deadline() - winrt::clock::now()).count();
-            } catch (const hresult_error&) {
-            }
-            long long databasesMs = leftMs - 3000;
-            if (databasesMs > 2000) databasesMs = 2000;
-            if (databasesMs < 1000) databasesMs = leftMs >= 2000 ? 1000 : leftMs / 2;
-            if (databasesMs < 0) databasesMs = 0;
-            shellLog::write(format("app: Windows gives %lld ms to suspend in, %d of them for the databases' locks", leftMs, int(databasesMs)));
-            if (!megler_settle_databases(int(databasesMs))) shellLog::write("app: suspended with a database still locked");
-            // And what the app wrote into its files' shared mappings, to the files: Windows may end it while it is suspended.
-            if (platform::isXbox()) shellLog::write("app: settling shared files for suspension");
-            megler_settle_files();
-            if (platform::isXbox()) shellLog::write("app: trimming graphics for suspension");
-            session::trimGraphicsForSuspend();
-            shellLog::flush();
-            // (And the log's copy in the shared folder, for Save All Logs: Windows may end the app while it is suspended.)
-            logMirror::now();
-            // (And the log where a diagnosis over USB asked for it: shell/PicturesDiag.h.)
-            picturesDiag::exportNow();
-        });
+        Suspending([this](auto&&, SuspendingEventArgs const& e) { suspending(e.SuspendingOperation()); });
         Resuming([this](auto&&, auto&&) {
             shellLog::write("app: resuming");
             goesOn();
@@ -250,6 +214,67 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         } catch (const hresult_error& e) {
             shellLog::write("app: the background's events are not there: " + narrow(e.message()));
         }
+    }
+
+    /// Windows suspends the app: at once, or, where Megler is to be kept running and Windows gives it more time yet
+    /// (shell/ExtendedExecution.h, holdOffSuspension), once that is over. The UI thread.
+    winrt::fire_and_forget suspending(SuspendingOperation operation) {
+        shellLog::write("app: suspending");
+        using extendedExecution::Kind;
+        if (extendedExecution::held() == Kind::none || extendedExecution::visible() ||
+            files::exists(platform::localStateDirectory() + L"\\flags\\no-suspend-extension")) {
+            suspendNow(operation, false);
+            co_return;
+        }
+        const auto deferral = operation.GetDeferral();
+        winrt::apartment_context ui;
+        const auto goesOn = std::make_shared<winrt::handle>(CreateEventW(nullptr, TRUE, FALSE, nullptr));
+        extendedExecution::holdOffSuspension([goesOn] { SetEvent(goesOn->get()); });
+        co_await winrt::resume_on_signal(goesOn->get());
+        co_await ui;
+        // (Shown again meanwhile, it is not suspended at all.)
+        if (extendedExecution::visible()) shellLog::write("app: shown again before it was suspended");
+        else suspendNow(operation, true);
+        deferral.Complete();
+    }
+
+    void suspendNow(SuspendingOperation const& operation, bool heldOff) {
+        suspended_ = true;
+        // (From now until it resumes Megler's waits do not count the time: shell/ExtendedExecution.h, Stopwatch.)
+        extendedExecution::setSuspended(true);
+        soundSaid("as the app is suspended");
+        session::setSuspended(true);
+        if (shell_) shell_->suspending();
+        // Windows freezes the app as it is: a database lock it held would keep the other apps' Play services waiting
+        // until it came back (YouTube, suspended 16 s after its start with one, had every other app told "database is
+        // locked" for three hours: a user's Lumia 950, 696). From here until the app resumes none of its threads begins
+        // to read or write a database, and those in the middle of it are waited for. Windows says when this handler is
+        // to be done (some five seconds from now on a phone), and may end an app that is not: the databases get what is
+        // left of that once three seconds are kept for the rest of the handler (the files' second and the logs), no
+        // less than the second they had before and no more than two, and half of it where Windows gives under two.
+        long long leftMs = 5000;
+        try {
+            leftMs = std::chrono::duration_cast<std::chrono::milliseconds>(operation.Deadline() - winrt::clock::now()).count();
+        } catch (const hresult_error&) {
+        }
+        // (Held off, the time it named is over: a session taken back leaves an app some seconds too.)
+        if (heldOff && leftMs < 4000) leftMs = 4000;
+        long long databasesMs = leftMs - 3000;
+        if (databasesMs > 2000) databasesMs = 2000;
+        if (databasesMs < 1000) databasesMs = leftMs >= 2000 ? 1000 : leftMs / 2;
+        if (databasesMs < 0) databasesMs = 0;
+        shellLog::write(format("app: Windows gives %lld ms to suspend in, %d of them for the databases' locks", leftMs, int(databasesMs)));
+        if (!megler_settle_databases(int(databasesMs))) shellLog::write("app: suspended with a database still locked");
+        // And what the app wrote into its files' shared mappings, to the files: Windows may end it while it is suspended.
+        if (platform::isXbox()) shellLog::write("app: settling shared files for suspension");
+        megler_settle_files();
+        if (platform::isXbox()) shellLog::write("app: trimming graphics for suspension");
+        session::trimGraphicsForSuspend();
+        shellLog::flush();
+        // (And the log's copy in the shared folder, for Save All Logs: Windows may end the app while it is suspended.)
+        logMirror::now();
+        // (And the log where a diagnosis over USB asked for it: shell/PicturesDiag.h.)
+        picturesDiag::exportNow();
     }
 
     /// Windows lets the process it had suspended run again: what Suspending above held back goes on. Any thread.
