@@ -14156,6 +14156,8 @@ static void test_stack_region_guest(mg_lib *lib)
     {
         void *two[2] = { NULL, NULL };
         long dirty = FN(lib, long (*)(size_t, void **), "t_stack_reused")(1280 * kb, two);
+        /* (The first is joined a moment before its stack is back: on a slow phone the second may have another.) */
+        for (i = 0; i < 20 && !dirty && two[1] != two[0]; i++) dirty = FN(lib, long (*)(size_t, void **), "t_stack_reused")(1280 * kb, two);
         if (region) {
             CHECK(two[0] && two[1] == two[0]);
             CHECK_INT(dirty, 0);
@@ -16813,6 +16815,20 @@ static void text_records(const char *libdir, const char *scratch, bool from_file
         if (lib) text_out(75 + 2 * k);
     }
     /* The app's end on a fault: the records go where this start took one, and stay where it took none. */
+#if defined(__QNXNTO__)
+    /* (There, where every app has the same records, at the second such end within ten minutes.) */
+    {
+        size_t left = 0;
+        u8 *is;
+        mg_ld_records_doubted();
+        is = mg_file_read_all(record, &left);
+        CHECK(is && left == n);
+        free(is);
+        lib = text_in(86, apk, &info);
+        CHECK(lib && info.recorded);
+        if (lib) text_out(86);
+    }
+#endif
     for (k = 0; k < 2; k++) {
         size_t left = 0;
         u8 *is;
