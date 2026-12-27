@@ -20072,6 +20072,35 @@ static void test_sqlite_log(const char *scratch)
 }
 
 /*
+ * A block of SQLite's that finds no room is asked for once more where room can be made (mg_sqlite.c, "SQLite's memory"): a reserve of addresses is
+ * given for it, and the query goes on. With no reserve left the app is told SQLITE_NOMEM, and the next query goes on.
+ */
+static void test_sqlite_room(void)
+{
+    sqlite3 *db = NULL;
+    u32 count = 9;
+    int rc;
+    say("sqlite: a block that finds no room is given a reserve of addresses");
+    CHECK(mg_sqlite_start());
+    while (mg_host_reserve_free_for(0, "the test's start")) { }
+    (void)mg_make_room((u64)1 << 40, "the test's start: what was given before it");
+    mg_host_reserve_want(1, 8);
+    CHECK_INT(mg_host_reserve_refill(), 1);
+    CHECK_INT(sqlite3_open_v2(":memory:", &db, SQLITE_OPEN_READWRITE | SQLITE_OPEN_CREATE, NULL), SQLITE_OK);
+    mg_sqlite_mem_out(1);
+    CHECK_INT(sqlite3_exec(db, "CREATE TABLE t(a); INSERT INTO t VALUES(randomblob(100000));", NULL, NULL, NULL), SQLITE_OK);
+    CHECK_INT(mg_host_reserve_held(&count), 0);
+    /* (One block that finds none SQLite may do without: every one of them, then.) */
+    mg_sqlite_mem_out(100000);
+    rc = sqlite3_exec(db, "INSERT INTO t VALUES(randomblob(200000));", NULL, NULL, NULL);
+    CHECK_INT(rc, SQLITE_NOMEM);
+    mg_sqlite_mem_out(0);
+    CHECK_INT(sqlite3_exec(db, "INSERT INTO t VALUES(randomblob(200000));", NULL, NULL, NULL), SQLITE_OK);
+    sqlite3_close(db);
+    mg_host_reserve_want(0, 0);
+}
+
+/*
  * SQL's text (mg_sqlite_text.c), without ICU here: LIKE that has no regard to the case of Latin, Cyrillic and Greek letters, its pieces between % and its
  * escape, lower() and upper(), Android's comparisons of phone numbers, and what a full-text query's dash and AND say in Android's build. With ICU: the data
  * app's step "db-text".
@@ -20373,6 +20402,7 @@ static void test_sqlite(const char *scratch)
     free(journal);
     test_sqlite_log(scratch);
     test_sqlite_text();
+    test_sqlite_room();
 }
 #else
 int mg_tests_sqlite_log(const char *db, const char *flag)
