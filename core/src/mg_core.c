@@ -1083,7 +1083,7 @@ void mg_core_stack_said(mg_addr caller, char *out, size_t size)
     }
     mg_thread_stack_bounds(&lo, &hi);
     if (sp < (mg_addr)lo || sp >= (mg_addr)hi) return;
-    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 65536 && found < 30; at += sizeof(mg_addr)) {
+    for (at = sp; at + sizeof(mg_addr) <= (mg_addr)hi && at < sp + 65536 && found < (int)(size / 30); at += sizeof(mg_addr)) {
         const mg_addr word = MG_CODE_ADDR(*(const mg_addr *)at);
         const char *lib = NULL;
         const void *sym = NULL, *lib_base = NULL;
