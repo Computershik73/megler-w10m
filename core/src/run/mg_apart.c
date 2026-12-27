@@ -30,6 +30,9 @@ typedef struct {
 
 static const char *version(void) { return A.version ? A.version : megler_version(); }
 
+/* Whether another app's process can be started from here at all (megler_system_host.background_app; the tests' other process is there by itself). */
+static bool can(void) { return A.file || mg_run_config()->system.background_app || mg_flag("ipc-host-scan"); }
+
 static char *note_path(void)
 {
     const char *dir = megler_data_dir();
@@ -71,7 +74,7 @@ static void note_write(const apart_note *n)
 bool mg_apart_wanted(void)
 {
     apart_note n;
-    if (mg_flag("no-gms-process")) return false;
+    if (!can() || mg_flag("no-gms-process")) return false;
     note_read(&n);
     if (n.refused && strcmp(n.version, version()) != 0) {
         n.refused = false;
@@ -127,7 +130,7 @@ void mg_apart_short(const char *how, u32 kb)
     /* (With them elsewhere already: the addresses were the reason, whatever comes now.) */
     if (A.began) lasted();
     if (!A.hosted || mg_atomic_xchg(&A.noted, 1)) return;
-    if (mg_flag("no-gms-process")) return;
+    if (!can() || mg_flag("no-gms-process")) return;
     note_read(&n);
     if (n.wanted || (n.refused && !strcmp(n.version, version()))) return;
     mg_host_address_space(&free_mb, &largest, &reserved, &committed);

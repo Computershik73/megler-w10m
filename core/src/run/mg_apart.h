@@ -8,7 +8,7 @@
  * its next start on: that is noted in its data as it happens (gms-apart.txt), for the process seldom lives on.
  *
  * It is let go of where it does not do: three starts in a row that did not last a minute, and their addresses not the reason.
- * Another version of Megler's tries again. The flag no-gms-process: never.
+ * Another version of Megler's tries again. The flag no-gms-process: never; nor where the shell can start no other app's process.
  */
 #ifndef MG_APART_H
 #define MG_APART_H
