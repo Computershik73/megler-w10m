@@ -2267,7 +2267,7 @@ static void both_ways(const char *scratch)
     CHECK(end && f[0] && mg_file_write(end, "abcd", 4, NULL) == 4 && mg_file_seek(f[0], 0, 2, NULL) == (i64)size + 4 && mg_file_write(f[0], "ef", 2, NULL) == 2 &&
           mg_file_write(end, "gh", 2, NULL) == 2 && mg_file_pread(f[1], got, 100, size, NULL) == 8 && !memcmp(got, "abcdefgh", 8));
     if (end) mg_file_close(end);
-    if (f[0] && f[1] && !g_package_selftest && !MG_HOST_WINDOWS) {
+    if (f[0] && f[1] && !g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
         mg_hproc child = 0;
         u32 id = 0;
         char why[200];
@@ -2344,7 +2344,7 @@ static void small_reads(const char *scratch)
     say("  %u reads, %u writes in %.2f s: %u wrong", reads, writes, (double)(mg_time_monotonic_ns() - t0) / 1e9, wrong);
     CHECK_INT((int)wrong, 0);
     /* Written by another process: a copy of this one. */
-    if (r && w && !g_package_selftest && !MG_HOST_WINDOWS) {
+    if (r && w && !g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
         mg_hproc child = 0;
         u32 id = 0;
         char why[200];
@@ -2357,7 +2357,7 @@ static void small_reads(const char *scratch)
         CHECK(mg_file_read(r, got, 4, NULL) == 4 && !memcmp(got, "copy", 4));
     }
     /* The process copied while another thread reads of the same handle all the time: what that one holds as it is copied is the copy's to have. */
-    if (r && !g_package_selftest && !MG_HOST_WINDOWS) {
+    if (r && !g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
         small_reader s = { r, 0, 0 };
         mg_thread *t = mg_thread_start(small_reads_on, &s, 64u * 1024u, "small-reads");
         int copies = 0;
@@ -2462,7 +2462,7 @@ static void test_random(const char *scratch)
     for (i = 0; i < 8 * sizeof(a); i++) ones += (a[i / 8] >> (i % 8) & 1) + (b[i / 8] >> (i % 8) & 1);
     /* (9600 bits: 4800 of them, give or take six times 49.) */
     CHECK(ones > 4500 && ones < 5100);
-    if (!g_package_selftest && !MG_HOST_WINDOWS) {
+    if (!g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
         char *path = mg_sprintf("%s/random.bin", scratch);
         mg_hproc child = 0;
         u32 id = 0;
@@ -2589,7 +2589,7 @@ static void test_file_views(const char *scratch)
             CHECK(mg_mem_protect(v, mapped, MG_PROT_NONE) && mg_mem_protect(v + 12288, 1024 * 1024, MG_PROT_R));
             CHECK(!memcmp(v + 12288, is + 12288, 1024 * 1024));
             CHECK(mg_mem_protect(v, mapped, MG_PROT_R));
-            if (!g_package_selftest && !MG_HOST_WINDOWS) {
+            if (!g_package_selftest && !MG_HOST_WINDOWS && !TESTS_ON_IOS) {
                 mg_hproc child = 0;
                 u32 id = 0;
                 char why[200];
