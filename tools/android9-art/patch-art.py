@@ -7246,6 +7246,8 @@ patch('runtime/class_linker.cc', [
 # Worker, and in whose LinkedBlockingQueue the task is --, and all of them have the waiter's priority till it goes on (MeglerLend's 6): what stands before the task goes
 # quicker too. Where there is none such the wait ends after 4 ms as if for no reason, which Object.wait and LockSupport.park may, and FutureTask.get parks again, for
 # whoever runs the task by then.
+# And a thread that is waited for itself: Thread.join, and Android's HandlerThread.getLooper, wait on the java.lang.Thread. One that has not run yet has no tid to lend to
+# (-1 as well: both ask again in a loop).
 MONITOR_LEND = r'''// MEGLER: lend
 extern "C" {
 __attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begins) = nullptr;
@@ -7253,8 +7255,9 @@ __attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begi
 
 '''
 MONITOR_RUNNER = r'''// MEGLER: lendrunner
-// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, 0 for none, -1 for a task no thread runs yet.
-static pid_t MeglerRunnerWaitedFor(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_) {
+// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, or of the thread whose peer `on` is, the object it is
+// about to wait on; 0 for none, -1 for a task no thread runs yet and for a thread that has not run yet.
+static pid_t MeglerRunnerWaitedFor(Thread* self, ObjPtr<mirror::Object> on) REQUIRES_SHARED(Locks::mutator_lock_) {
   if (MeglerLend == nullptr || self->GetPeer() == nullptr || MeglerLend(0, 2) == 0) {
     return 0;
   }
@@ -7267,24 +7270,33 @@ static pid_t MeglerRunnerWaitedFor(Thread* self) REQUIRES_SHARED(Locks::mutator_
     }
   }
   ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  ObjPtr<mirror::Object> runner = nullptr;
   if (task == nullptr) {
-    return 0;
-  }
-  ObjPtr<mirror::Class> k = task->GetClass();
-  while (k != nullptr && !k->DescriptorEquals("Ljava/util/concurrent/FutureTask;")) {
-    k = k->GetSuperClass();
-  }
-  if (k == nullptr || (runner_field == nullptr && (runner_field = k->FindDeclaredInstanceField("runner", "Ljava/lang/Thread;")) == nullptr)) {
-    return 0;
-  }
-  ObjPtr<mirror::Object> runner = runner_field->GetObject(task);
-  if (runner == nullptr) {
-    return -1;
+    // MEGLER: lendthread
+    if (on == nullptr || !self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass()->IsAssignableFrom(on->GetClass())) {
+      return 0;
+    }
+    runner = on;
+  } else {
+    ObjPtr<mirror::Class> k = task->GetClass();
+    while (k != nullptr && !k->DescriptorEquals("Ljava/util/concurrent/FutureTask;")) {
+      k = k->GetSuperClass();
+    }
+    if (k == nullptr || (runner_field == nullptr && (runner_field = k->FindDeclaredInstanceField("runner", "Ljava/lang/Thread;")) == nullptr)) {
+      return 0;
+    }
+    runner = runner_field->GetObject(task);
+    if (runner == nullptr) {
+      return -1;
+    }
   }
   // (Under the lock a thread's end needs, its native half is there where its peer says so.)
   MutexLock mu(self, *Locks::thread_list_lock_);
   Thread* t = reinterpret_cast<Thread*>(static_cast<uintptr_t>(jni::DecodeArtField(WellKnownClasses::java_lang_Thread_nativePeer)->GetLong(runner)));
-  return t != nullptr && t != self ? t->GetTid() : 0;
+  if (t == nullptr || t == self) {
+    return 0;
+  }
+  return t->GetTid() != 0 ? t->GetTid() : -1;
 }
 
 // The threads of the executor in whose queue the FutureTask is that the calling thread is about to park for: their tids, how many.
@@ -7396,7 +7408,7 @@ patch('runtime/monitor.cc', [
 ''', '''  DCHECK(self != nullptr);
   DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
 
-  const int megler_runner = why == kSleeping ? 0 : MeglerRunnerWaitedFor(self);  // MEGLER: lendpark
+  const int megler_runner = why == kSleeping ? 0 : MeglerRunnerWaitedFor(self, GetObject());  // MEGLER: lendpark
   pid_t megler_pool[12];
   const int megler_npool = megler_runner == -1 ? MeglerPoolWaitedFor(self, megler_pool, arraysize(megler_pool)) : 0;
   monitor_lock_.Lock(self);
