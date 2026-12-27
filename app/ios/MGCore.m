@@ -4,9 +4,12 @@
 #import "MGSeparateApps.h"
 #import "MGSettings.h"
 
+#include <errno.h>
 #include <mach/mach.h>
 #include <mach/mach_time.h>
 #include <pthread.h>
+#include <sys/resource.h>
+#include <sys/stat.h>
 #include <sys/sysctl.h>
 #include <time.h>
 
@@ -130,6 +133,8 @@ static uint64_t kept_bytes(void)
     return pages * vm_page_size;
 }
 
+static void count_descriptors(void);
+
 /*
  * What the process uses. Its whole resident size had every app "running short" from its start: Android Settings with Google
  * Play services has 107 MB of DEX files viewed in their APKs, and at 240 MB of 251 it was told onLowMemory, its free memory
@@ -141,7 +146,7 @@ static uint64_t kept_bytes(void)
 static uint64_t memory_usage(void)
 {
     static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
-    static uint64_t kept, resident_then, counted_at, took;
+    static uint64_t kept, resident_then, counted_at, took, descriptors_at;
     struct task_basic_info info;
     mach_msg_type_number_t count = TASK_BASIC_INFO_COUNT;
     uint64_t use;
@@ -156,12 +161,60 @@ static uint64_t memory_usage(void)
             resident_then = info.resident_size;
             counted_at = mach_absolute_time() * base.numer / base.denom;
             took = counted_at - now;
+            if (counted_at - descriptors_at > 10000000000ull) {
+                descriptors_at = counted_at;
+                count_descriptors();
+            }
         }
         pthread_mutex_unlock(&lock);
     }
     /* (Since then: what came and went, as its own.) */
     use = kept + info.resident_size > resident_then ? kept + info.resident_size - resident_then : kept;
     return use < info.resident_size ? use : info.resident_size;
+}
+
+/*
+ * How many files, sockets and pipes the process may have open. iOS starts an app with 256, where Android's has 1024 and more:
+ * Play Store with Google Play services in it had them all after eight minutes, and from then on every database, file and
+ * connection it asked for was refused (EMFILE, "I/O error"), its services failing and starting anew without end.
+ */
+static void more_descriptors(void)
+{
+    static const rlim_t want[] = { 4096, 2048, 1024, 512 };
+    struct rlimit had, now;
+    unsigned i;
+    if (getrlimit(RLIMIT_NOFILE, &had) != 0) return;
+    for (i = 0; i < sizeof(want) / sizeof(want[0]); i++) {
+        now = had;
+        now.rlim_cur = want[i];
+        if (had.rlim_cur >= want[i] || (had.rlim_max != RLIM_INFINITY && want[i] > had.rlim_max)) continue;
+        if (setrlimit(RLIMIT_NOFILE, &now) == 0) break;
+    }
+    getrlimit(RLIMIT_NOFILE, &now);
+    MGLog(@"descriptors: %llu may be open at once (%llu as iOS started the app)", (unsigned long long)now.rlim_cur, (unsigned long long)had.rlim_cur);
+}
+
+/* What is open, by kind, each time it is half as much again as when last said: a leak is seen before it ends anything. */
+static void count_descriptors(void)
+{
+    static unsigned said = 100;
+    unsigned files = 0, sockets = 0, pipes = 0, others = 0, all;
+    const int end = getdtablesize();
+    int fd;
+    for (fd = 0; fd < end; fd++) {
+        struct stat st;
+        if (fstat(fd, &st) != 0) {
+            /* (A kqueue has no stat on iOS 6.) */
+            if (errno != EBADF) others++;
+        } else if (S_ISREG(st.st_mode) || S_ISDIR(st.st_mode)) files++;
+        else if (S_ISSOCK(st.st_mode)) sockets++;
+        else if (S_ISFIFO(st.st_mode)) pipes++;
+        else others++;
+    }
+    all = files + sockets + pipes + others;
+    if (all < said + said / 2) return;
+    said = all;
+    MGLog(@"descriptors: %u open: %u files, %u sockets, %u pipes, %u others", all, files, sockets, pipes, others);
 }
 
 BOOL MGCoreInit(void)
@@ -195,6 +248,7 @@ BOOL MGCoreInit(void)
     [fm moveItemAtPath:MGLogPath() toPath:[[MGLogPath() stringByDeletingPathExtension] stringByAppendingPathExtension:@"prev.log"] error:NULL];
     g_log = fopen([MGLogPath() fileSystemRepresentation], "w");
     MGLog(@"Megler for iOS, %@ %@, %@", [UIDevice currentDevice].systemName, [UIDevice currentDevice].systemVersion, MGEGLDescribe());
+    more_descriptors();
     strlcpy(data, [MGDataFolder() fileSystemRepresentation], sizeof(data));
     strlcpy(package, [[[NSBundle mainBundle] bundlePath] fileSystemRepresentation], sizeof(package));
     config.data_dir = data;
