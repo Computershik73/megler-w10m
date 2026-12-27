@@ -4,7 +4,7 @@ import java.util.Locale;
 
 /**
  * The words of Megler's own that an app's process shows -- the pages that are Android Settings' on a phone (SystemScreens), "Open with", Android's way of picking a file
- * (DocumentPicker), the passkeys' list, what is said in passing -- in the phone's language, where it is one of those the library's own pages have (app/Megler/Strings);
+ * (DocumentPicker), the choice of an account and of a sound, the passkeys' list, what is said in passing -- in the phone's language, where it is one of those the library's own pages have (app/Megler/Strings);
  * else in English. The English text is the key; values stand in it as String.format has them.
  */
 public final class Words {
@@ -19,6 +19,15 @@ public final class Words {
         { "Remove account", "Удалить аккаунт", "Konto entfernen", "Quitar cuenta", "Supprimer le compte", "Remover conta", "Xóa tài khoản", "移除帐号" },
         { "Remove account?", "Удалить аккаунт?", "Konto entfernen?", "¿Quitar la cuenta?", "Supprimer le compte ?", "Remover a conta?", "Xóa tài khoản?", "要移除帐号吗？" },
         { "Add %s account", "Добавить аккаунт %s", "%s-Konto hinzufügen", "Añadir cuenta de %s", "Ajouter un compte %s", "Adicionar conta do %s", "Thêm tài khoản %s", "添加 %s 帐号" },
+        { "Add account", "Добавить аккаунт", "Konto hinzufügen", "Añadir cuenta", "Ajouter un compte", "Adicionar conta", "Thêm tài khoản", "添加帐号" },
+        { "Choose an account", "Выберите аккаунт", "Konto auswählen", "Elige una cuenta", "Sélectionner un compte", "Escolha uma conta", "Chọn tài khoản", "选择帐号" },
+        { "Ringtones", "Рингтоны", "Klingeltöne", "Tonos de llamada", "Sonneries", "Toques", "Nhạc chuông", "铃声" },
+        { "Notification sounds", "Звуки уведомлений", "Benachrichtigungstöne", "Sonidos de notificación", "Sons de notification", "Sons de notificação", "Âm thanh thông báo", "通知提示音" },
+        { "Alarm sounds", "Сигналы будильника", "Wecktöne", "Sonidos de alarma", "Sons de l'alarme", "Sons do alarme", "Âm thanh báo thức", "闹钟提示音" },
+        { "Default ringtone", "Рингтон по умолчанию", "Standard-Klingelton", "Tono de llamada predeterminado", "Sonnerie par défaut", "Toque padrão", "Nhạc chuông mặc định", "默认铃声" },
+        { "Default notification sound", "Звук уведомления по умолчанию", "Standard-Benachrichtigungston", "Sonido de notificación predeterminado", "Son de notification par défaut", "Som de notificação padrão", "Âm thanh thông báo mặc định", "默认通知提示音" },
+        { "Default alarm sound", "Сигнал будильника по умолчанию", "Standard-Weckton", "Sonido de alarma predeterminado", "Sonnerie d'alarme par défaut", "Som de alarme padrão", "Âm thanh báo thức mặc định", "默认闹钟提示音" },
+        { "None", "Без звука", "Ohne", "Ninguno", "Aucun", "Nenhum", "Không có", "无" },
         { "Removing %s deletes it, and what apps keep with it, from every app here.",
           "Аккаунт %s и то, что приложения хранят вместе с ним, будут удалены из всех приложений Megler.",
           "%s wird mit allem, was Apps dazu speichern, aus allen Apps in Megler gelöscht.",

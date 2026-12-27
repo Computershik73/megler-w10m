@@ -10578,6 +10578,11 @@ public class Main extends Activity {
             Log.i("DataTest", "tts-check-data " + (held ? "ok" : "FAILED") + " result=" + result + " available=" + available + " unavailable=" + unavailable);
             return;
         }
+        // (the account chooser's, which the step "account-chooser" reads)
+        if (request == 92) {
+            sChosen = result + " " + (data == null ? null : data.getStringExtra("authAccount") + " " + data.getStringExtra("accountType"));
+            return;
+        }
         // (the sound picker's answers, which the step "ringtone-picker" reads)
         if (request == 91) {
             sPickedResult = result;
@@ -19039,6 +19044,36 @@ public class Main extends Activity {
      * null; one closed, RESULT_CANCELED.
      */
     private void ringtonePicker() {
+        // Android's account chooser (AccountManager.newChooseAccountIntent, megler.AccountPicker): the accounts of the type asked for and "Add account",
+        // OK once one is checked; the one the app names checked at first; and closed with none.
+        step("account-chooser", () -> {
+            final android.accounts.AccountManager am = android.accounts.AccountManager.get(this);
+            final android.accounts.Account one = new android.accounts.Account("one", "megler.test.chosen"), two = new android.accounts.Account("two", "megler.test.chosen"),
+                                           other = new android.accounts.Account("other", "megler.test.others");
+            final StringBuilder bad = new StringBuilder();
+            Animations.is(bad, "added", true, am.addAccountExplicitly(one, null, null) && am.addAccountExplicitly(two, null, null) && am.addAccountExplicitly(other, null, null));
+            final java.lang.reflect.Field f = Class.forName("megler.AccountPicker").getDeclaredField("sShown");
+            f.setAccessible(true);
+            for (int k = 0; k < 3; k++) {
+                sChosen = "no answer";
+                startActivityForResult(android.accounts.AccountManager.newChooseAccountIntent(k == 1 ? two : null, null, new String[] { one.type }, null, null, null, null), 92);
+                final android.app.AlertDialog d = (android.app.AlertDialog) f.get(null);
+                if (d == null || !d.isShowing()) { bad.append("chooser ").append(k).append(": none shown; "); break; }
+                final android.widget.ListView list = d.getListView();
+                final android.widget.Button ok = d.getButton(android.content.DialogInterface.BUTTON_POSITIVE);
+                Animations.is(bad, "its lines, " + k, "3 one two", list.getAdapter().getCount() + " " + list.getAdapter().getItem(0) + " " + list.getAdapter().getItem(1));
+                Animations.is(bad, "checked, and OK to be pressed, " + k, k == 1 ? "1 true" : "-1 false", list.getCheckedItemPosition() + " " + ok.isEnabled());
+                if (k == 0) list.performItemClick(null, 0, 0);
+                if (k < 2) Posted.pressed(d, android.content.DialogInterface.BUTTON_POSITIVE);
+                else { d.cancel(); Posted.ended(d, true); }
+                Animations.is(bad, "answered, " + k, k == 0 ? "-1 one megler.test.chosen" : k == 1 ? "-1 two megler.test.chosen" : "0 null", sChosen);
+            }
+            am.removeAccountExplicitly(one);
+            am.removeAccountExplicitly(two);
+            am.removeAccountExplicitly(other);
+            Animations.is(bad, "still shown", null, f.get(null));
+            return (detail = bad.toString()).isEmpty();
+        });
         step("ringtone-picker", () -> {
             android.content.Intent pick = new android.content.Intent(android.media.RingtoneManager.ACTION_RINGTONE_PICKER)
                 .putExtra(android.media.RingtoneManager.EXTRA_RINGTONE_TYPE, android.media.RingtoneManager.TYPE_NOTIFICATION)
@@ -21555,6 +21590,7 @@ public class Main extends Activity {
      * denied with no one asked; the camera refused; VIBRATE, normal, granted; READ_CALENDAR, not in the manifest, denied;
      * READ_CONTACTS, refused for good in the app's App Permissions, denied with no one asked.
      */
+    private static String sChosen;
     private interface Refused { void go() throws Exception; }
     /** What it throws: the class, and of a plain RuntimeException what it says. */
     private static String refusedWith(Refused what) {

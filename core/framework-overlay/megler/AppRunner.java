@@ -1039,6 +1039,8 @@ public final class AppRunner {
         // (an app that takes GET_CONTENT itself, a file manager, asks the system's when it wants a file); and before Google
         // Play services', whose own photo picker an app may name.
         if (Pickers.start(from instanceof Activity ? (Activity) from : top(), i, request)) return;
+        // Android's account chooser (AccountManager.newChooseAccountIntent), over the app.
+        if (AccountPicker.start(from, i, request)) return;
         // An activity of Google Play services, which this app hosts (megler.MicroG.activity): it runs here, in GmsCore's class
         // scope and with its context, as GmsCore's services do -- its sign-in hands its screens objects of this process.
         final Manifest.Component hosted = MicroG.activity(i);

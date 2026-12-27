@@ -54,19 +54,19 @@ final class RingtonePicker {
         if (defaultUri == null) defaultUri = RingtoneManager.getDefaultUri(type == -1 ? RingtoneManager.TYPE_RINGTONE : type);
         Uri existing = i.getParcelableExtra(RingtoneManager.EXTRA_RINGTONE_EXISTING_URI);
         CharSequence title = i.getCharSequenceExtra(RingtoneManager.EXTRA_RINGTONE_TITLE);
-        if (title == null) title = type == RingtoneManager.TYPE_ALARM ? "Alarm sounds" : type == RingtoneManager.TYPE_NOTIFICATION ? "Notification sounds" : "Ringtones";
+        if (title == null) title = Words.of(type == RingtoneManager.TYPE_ALARM ? "Alarm sounds" : type == RingtoneManager.TYPE_NOTIFICATION ? "Notification sounds" : "Ringtones");
 
         final ArrayList<CharSequence> labels = new ArrayList<>();
         final ArrayList<Uri> uris = new ArrayList<>();
         int defaultAt = -1, silentAt = -1;
         if (i.getBooleanExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_DEFAULT, true)) {
             defaultAt = labels.size();
-            labels.add(type == RingtoneManager.TYPE_ALARM ? "Default alarm sound" : type == RingtoneManager.TYPE_NOTIFICATION ? "Default notification sound" : "Default ringtone");
+            labels.add(Words.of(type == RingtoneManager.TYPE_ALARM ? "Default alarm sound" : type == RingtoneManager.TYPE_NOTIFICATION ? "Default notification sound" : "Default ringtone"));
             uris.add(defaultUri);
         }
         if (i.getBooleanExtra(RingtoneManager.EXTRA_RINGTONE_SHOW_SILENT, true)) {
             silentAt = labels.size();
-            labels.add("None");
+            labels.add(Words.of("None"));
             uris.add(null);
         }
         int stored = sounds(over, type, labels, uris);

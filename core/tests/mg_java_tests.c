@@ -6651,7 +6651,7 @@ static int run_data(void)
                                          /* And Android's sound picker, Megler's (megler.RingtonePicker): "Default notification sound"
                                             and "None", the one checked as the app's sound is, OK's and Cancel's results, where
                                             startActivity threw and WhatsApp's "Notification tone" ended it (0.1.0.734). */
-                                         "ringtone-picker",
+                                         "account-chooser", "ringtone-picker",
                                          /* And the base context's class loader in Android's field, mClassLoader, which Chromium's
                                             BundleUtils sets by reflection (Chrome 101's start). */
                                          "context-class-loader",

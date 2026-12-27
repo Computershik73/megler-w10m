@@ -204,16 +204,8 @@ public final class SystemScreens {
         }
 
         private String labelOf(AuthenticatorDescription[] all, String type) {
-            for (AuthenticatorDescription d : all) {
-                if (!d.type.equals(type)) continue;
-                try {
-                    CharSequence label = d.labelId != 0 ? createPackageContext(d.packageName, 0).getResources().getText(d.labelId) : null;
-                    if (label != null && label.length() > 0) return label.toString();
-                } catch (Exception e) {
-                    // the authenticator's own label cannot be read: its type says it
-                }
-            }
-            return "com.google".equals(type) ? "Google" : type;
+            final megler.Accounts.Authenticator a = megler.Accounts.authenticator(type);
+            return a != null ? megler.Accounts.label(a) : "com.google".equals(type) ? "Google" : type;
         }
 
         private void confirmRemove(Account a) {
