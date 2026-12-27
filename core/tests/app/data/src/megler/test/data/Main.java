@@ -3487,10 +3487,15 @@ public class Main extends Activity {
             android.net.NetworkInfo net = cm.getNetworkInfo(android.net.ConnectivityManager.TYPE_WIFI);
             boolean scanned = wm.startScan();
             java.util.List<android.net.wifi.ScanResult> results = wm.getScanResults();
-            detail = "enabled=" + wm.isWifiEnabled() + " state=" + wm.getWifiState() + " info=" + (info == null ? null : info.getSSID() + "/" + info.getSupplicantState()
+            // (Android 12's way to the same: the network's capabilities have it, a copy; a request's of the app's own have none.)
+            java.lang.reflect.Method transport = android.net.NetworkCapabilities.class.getMethod("getTransportInfo");
+            Object asked = transport.invoke(cm.getNetworkCapabilities(cm.getActiveNetwork())), own = transport.invoke(android.net.NetworkCapabilities.class.getConstructor().newInstance());
+            boolean told = asked instanceof android.net.wifi.WifiInfo && asked != info && ((android.net.wifi.WifiInfo) asked).getFrequency() == 2437
+                    && ((android.net.wifi.WifiInfo) asked).getRssi() == -45 && "<unknown ssid>".equals(((android.net.wifi.WifiInfo) asked).getSSID()) && asked.equals(info) && own == null;
+            detail = "transport=" + told + "/" + asked + "/" + own + " enabled=" + wm.isWifiEnabled() + " state=" + wm.getWifiState() + " info=" + (info == null ? null : info.getSSID() + "/" + info.getSupplicantState()
                     + "/" + info.getRssi() + "/" + info.getFrequency() + "/" + info.getLinkSpeed() + "/" + info.getNetworkId() + "/" + info.getIpAddress()) + " dhcp=" + (dhcp == null ? null : dhcp.ipAddress) + " level=" + android.net.wifi.WifiManager.calculateSignalLevel(-50, 5)
                     + " scanned=" + scanned + " results=" + results;
-            return !scanned && results != null && results.isEmpty()
+            return told && !scanned && results != null && results.isEmpty()
                     && wm.isWifiEnabled() && wm.getWifiState() == android.net.wifi.WifiManager.WIFI_STATE_ENABLED && net != null && net.isConnected()
                     && info != null && "<unknown ssid>".equals(info.getSSID()) && info.getSupplicantState() == android.net.wifi.SupplicantState.COMPLETED
                     && "02:00:00:00:00:00".equals(info.getBSSID()) && info.getRssi() == -45 && info.getFrequency() == 2437 && info.getLinkSpeed() == 130 && info.getNetworkId() == -1 && dhcp != null && dhcp.ipAddress == info.getIpAddress()

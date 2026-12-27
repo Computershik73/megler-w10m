@@ -12407,7 +12407,9 @@ kinda awful", every minute's summary "0 of them from the satellites").
   the location, else what Android 8.1 tells others ("<unknown ssid>",
   02:00:00:00:00:00, -1); a channel nobody knows is -1. Until 2026-12-28 an app
   without the location was told a made-up 2437 MHz, and XStreaming showed "2.4
-  GHz" on a 5 GHz network (issue #161). `isScanAlwaysAvailable` stays
+  GHz" on a 5 GHz network (issue #161). `NetworkCapabilities.getTransportInfo`,
+  Android 12's way to the same, gives a copy of it without the name, but to a
+  callback with `FLAG_INCLUDE_LOCATION_INFO`. `isScanAlwaysAvailable` stays
   false: Windows scans only with the Wi-Fi on. `getSystemService("wifiscanner")`
   stays null (`WifiScanner.java` says why).
 - **Joining and the radio**, as Android's Settings does them: `connect` with a

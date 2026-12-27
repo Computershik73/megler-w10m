@@ -408,6 +408,18 @@ public final class Wifi {
         return w;
     }
 
+    /**
+     * NetworkCapabilities.getTransportInfo of the phone's Wi-Fi network, which Android 12 and later have in place of getConnectionInfo: what that says,
+     * a copy, without the network's name, BSSID and id unless a callback asked for them (`located`, FLAG_INCLUDE_LOCATION_INFO) and the app may have them.
+     * Null where there is no app yet to ask for.
+     */
+    public static WifiInfo transportInfo(boolean located) {
+        android.content.Context app = android.app.ActivityThread.currentApplication();
+        WifiManager wifi = app != null ? (WifiManager) app.getSystemService(android.content.Context.WIFI_SERVICE) : null;
+        WifiInfo w = wifi != null ? wifi.getConnectionInfo() : null;
+        return w == null ? null : w.makeCopy(located ? android.net.NetworkCapabilities.REDACT_NONE : android.net.NetworkCapabilities.REDACT_FOR_ACCESS_FINE_LOCATION);
+    }
+
     /** For megler.LocationService: how many scans Google Play services' own code asked for, and when the last (elapsedRealtime; -1: none). */
     public static int googleScans() {
         synchronized (LOCK) { return sGoogleAsked; }
