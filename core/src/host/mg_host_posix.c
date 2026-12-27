@@ -8085,19 +8085,27 @@ static pthread_mutex_t *host_lock_at(int i)
     return i < FUTEX_LINES ? &g_futex[i].m : NULL;
 }
 
+/* (As the layer's own, bionic/mg_proc.c: the one that was not to be had is waited for, and held as the others are tried.) */
 static bool host_locks_take(void)
 {
     const u64 start = mg_time_monotonic_ns();
     pthread_mutex_t *m;
-    int i;
+    int i, first = -1, next;
     pthread_once(&g_futex_once, futex_setup);
     for (;;) {
+        if (first >= 0)
+            while (pthread_mutex_trylock(host_lock_at(first)) != 0) {
+                if (mg_time_monotonic_ns() - start > 1000000000ull) return false;
+                mg_sleep_ns(50000ull);
+            }
         for (i = 0; (m = host_lock_at(i)) != NULL; i++)
-            if (pthread_mutex_trylock(m) != 0) break;
+            if (i != first && pthread_mutex_trylock(m) != 0) break;
         if (!m) return true;
-        while (i-- > 0) pthread_mutex_unlock(host_lock_at(i));
+        next = i;
+        while (i-- > 0) if (i != first) pthread_mutex_unlock(host_lock_at(i));
+        if (first >= 0) pthread_mutex_unlock(host_lock_at(first));
+        first = next;
         if (mg_time_monotonic_ns() - start > 1000000000ull) return false;
-        sched_yield();
     }
 }
 
@@ -8147,14 +8155,15 @@ static pid_t fork_host(bool *locks)
 {
     sigset_t all, old;
     pid_t pid;
-    int err;
+    int err, tries;
     procmgr_ability(0, PROCMGR_ADN_ROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_FORK, PROCMGR_ADN_NONROOT | PROCMGR_AOP_ALLOW | PROCMGR_AID_FORK,
                     PROCMGR_AID_EOL);
     sigfillset(&all);
     places_give();
     pthread_sigmask(SIG_BLOCK, &all, &old);
     *locks = host_locks_take();
-    pid = fork();
+    /* (A descriptor another thread closes as QNX gives the child its own: EBADF, and no copy. Again, a moment later.) */
+    for (tries = 0; (pid = fork()) < 0 && (errno == EBADF || errno == EINTR) && tries < 20; tries++) mg_sleep_ns(1000000ull);
     err = errno;
     if (pid == 0) {
         g_is_copy = true;

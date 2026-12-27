@@ -333,7 +333,8 @@ static void atfork_run(int which)
  * child by a thread it does not have (a lock taken by another thread at that moment would be taken for good there): the
  * log's, the threads', the descriptors', the mappings', the libraries', the exit handlers'; and the collector's, so that it
  * stops no thread meanwhile (dvm/mg_dvm_gc.c, g_stop_lock). Taken by trying, all of them or none and again a moment later,
- * so that no order among them has to be known; let go of in both after. ntdll holds the heaps', the loader's and the PEB's
+ * so that no order among them has to be known, but for the one that was not to be had, which is waited for and held as the others are tried: of some sixty locks of
+ * 300 threads one was always taken (TikTok Lite on a BlackBerry Leap, whose fork gave up after two seconds of it). Let go of in both after. ntdll holds the heaps', the loader's and the PEB's
  * itself across RtlCloneUserProcess on a Windows that has RtlPrepareForProcessCloning.
  */
 static mg_lock *g_fork_locks[48];
@@ -357,17 +358,23 @@ static void fork_locks_collect(void)
 
 static int fork_locks_take(void)
 {
-    u64 start = mg_time_monotonic_ns();
-    int i, rounds = 0;
+    const u64 start = mg_time_monotonic_ns();
+    int i, first = -1, next;
     fork_locks_collect();
     for (;;) {
+        if (first >= 0)
+            while (!mg_lock_try(g_fork_locks[first])) {
+                if (mg_time_monotonic_ns() - start > 2000000000ull) return -1;
+                mg_sleep_ns(50000ull);
+            }
         for (i = 0; i < g_nfork_locks; i++)
-            if (!mg_lock_try(g_fork_locks[i])) break;
+            if (i != first && !mg_lock_try(g_fork_locks[i])) break;
         if (i == g_nfork_locks) return i;
-        while (i-- > 0) mg_lock_release(g_fork_locks[i]);
-        rounds++;
+        next = i;
+        while (i-- > 0) if (i != first) mg_lock_release(g_fork_locks[i]);
+        if (first >= 0) mg_lock_release(g_fork_locks[first]);
+        first = next;
         if (mg_time_monotonic_ns() - start > 2000000000ull) return -1;
-        mg_sleep_ns(rounds < 20 ? 50000ull : 1000000ull);
     }
 }
 
