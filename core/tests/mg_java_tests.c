@@ -140,6 +140,7 @@
 #include "mg_codec_standin.h"
 #include "mg_gfx_standin.h"
 #include "mg_gfx_record.h"
+#include "mg_gfx_tests.h"
 #include "mg_gl_standin.h"
 #include "mg_tests.h"
 
@@ -10401,6 +10402,8 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     if (!g_any_app) CHECK(count_lines("a frame drawn in part missed") == 0);
     /* Every object the core keeps in C is known to the collector (mg_dvm_add_root's table has room for all). */
     CHECK(count_lines(" roots registered in C") == 0);
+    /* And nothing was written past the end of a block of the heap (Windows is asked; a glibc sees it itself as the block is freed, and ends the program). */
+    CHECK(mg_test_heap_whole());
     {
         /* The host (C) stacks the runtime's threads reserve, and the deepest any was seen to use: where the census would. */
         u32 threads = 0, attached = 0;
