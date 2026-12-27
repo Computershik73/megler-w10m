@@ -2486,6 +2486,79 @@ static void test_small_reads(const char *scratch)
 }
 
 /*
+ * lseek and fseek with a `whence` Linux does not know are refused, and the position stays where it was (bionic/mg_libc_io.c,
+ * mg_fd_seek): TikTok's player asks a file with some of its own, 0x7000 and others, between two reads of it.
+ */
+static void test_seek_whence(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef gssize (*rw_fn)(int, void *, size_t);
+    typedef goff (*lseek_fn)(int, goff, int);
+    typedef i64 (*lseek64_fn)(int, i64, int);
+    typedef int (*close_fn)(int);
+    typedef int (*memfd_fn)(const char *, unsigned);
+    typedef void *(*fopen_fn)(const char *, const char *);
+    typedef int (*fseek_fn)(void *, long, int);
+    typedef long (*ftell_fn)(void *);
+    typedef int (*file_fn)(void *);
+    typedef int *(*errno_fn)(void);
+    enum { EINVAL_ = 22, ENXIO_ = 6, N = 100 };
+    static const int bad[] = { 0x7000, 0x6098, 0x1000, 0x10000, 5, -1 };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    rw_fn read_ = (rw_fn)mg_bionic_find("read"), write_ = (rw_fn)mg_bionic_find("write");
+    lseek_fn lseek_ = (lseek_fn)mg_bionic_find("lseek");
+    lseek64_fn lseek64_ = (lseek64_fn)mg_bionic_find("lseek64");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    memfd_fn memfd_ = (memfd_fn)mg_bionic_find("memfd_create");
+    fopen_fn fopen_ = (fopen_fn)mg_bionic_find("fopen");
+    fseek_fn fseek_ = (fseek_fn)mg_bionic_find("fseek");
+    ftell_fn ftell_ = (ftell_fn)mg_bionic_find("ftell");
+    file_fn fgetc_ = (file_fn)mg_bionic_find("fgetc"), fclose_ = (file_fn)mg_bionic_find("fclose");
+    errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+    const char *file = "/syscall-files/whence.bin";
+    u8 all[N], b[16];
+    int k, i, fd;
+    void *f;
+    say("lseek, fseek: one that says from where in no way Linux knows is refused, the position as it was");
+    mg_fs_mount("/syscall-files", scratch);
+    CHECK(open_ && read_ && write_ && lseek_ && lseek64_ && close_ && memfd_ && fopen_ && fseek_ && ftell_ && fgetc_ && fclose_ && errno_);
+    if (!open_ || !read_ || !write_ || !lseek_ || !lseek64_ || !close_ || !memfd_ || !fopen_ || !fseek_ || !ftell_ || !fgetc_ || !fclose_ || !errno_) return;
+    for (i = 0; i < N; i++) all[i] = (u8)i;
+    /* A file being written, the same open to be read alone, and memory by a descriptor. */
+    for (k = 0; k < 3; k++) {
+        fd = k == 0 ? open_(file, 02 | 0100 | 01000, 0600) : k == 1 ? open_(file, 0, 0) : memfd_("whence", 0);
+        CHECK(fd >= 0);
+        if (fd < 0) continue;
+        if (k != 1) CHECK(write_(fd, all, N) == N && lseek_(fd, 0, 0) == 0);
+        CHECK(read_(fd, b, 10) == 10 && b[9] == 9);
+        for (i = 0; i < (int)MG_COUNT(bad); i++) {
+            *errno_() = 0;
+            CHECK(lseek64_(fd, 0, bad[i]) == -1 && *errno_() == EINVAL_);
+            *errno_() = 0;
+            CHECK(lseek_(fd, 0, bad[i]) == -1 && *errno_() == EINVAL_);
+            CHECK(read_(fd, b, 1) == 1 && b[0] == 10 + i);
+        }
+        /* SEEK_DATA and SEEK_HOLE, as of a file with no holes in it. */
+        CHECK(lseek_(fd, 20, 3) == 20 && read_(fd, b, 1) == 1 && b[0] == 20);
+        CHECK(lseek64_(fd, 20, 4) == N && read_(fd, b, 1) == 0);
+        *errno_() = 0;
+        CHECK(lseek_(fd, N, 3) == -1 && *errno_() == ENXIO_ && lseek_(fd, N, 4) == -1 && lseek_(fd, -1, 3) == -1);
+        CHECK(lseek_(fd, 0, 1) == N && lseek_(fd, -1, 2) == N - 1);
+        close_(fd);
+    }
+    f = fopen_(file, "r");
+    CHECK(f != NULL);
+    if (f) {
+        for (i = 0; i < 10; i++) CHECK(fgetc_(f) == i);
+        *errno_() = 0;
+        CHECK(fseek_(f, 0, 0x7000) == -1 && *errno_() == EINVAL_);
+        CHECK(fgetc_(f) == 10 && ftell_(f) == 11);
+        CHECK(fseek_(f, 5, 1) == 0 && fgetc_(f) == 16);
+        fclose_(f);
+    }
+}
+
+/*
  * Small writes one after another, which BlackBerry 10's host puts into the file together (mg_host_posix.c, "Small writes"): whoever looks, by the path, by another handle or by
  * this one, sees every one of them as it was made. The same steps by lot on three files and on what they should hold in memory; and four threads with files of their own.
  */
@@ -21293,6 +21366,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("small_reads", test_small_reads(scratch));
     GROUP("small_writes", test_small_writes(scratch));
+    GROUP("seek_whence", test_seek_whence(scratch));
     GROUP("random", test_random(scratch));
     GROUP("long_reads", test_long_reads(scratch));
     GROUP("apps_read", test_apps_read(scratch));

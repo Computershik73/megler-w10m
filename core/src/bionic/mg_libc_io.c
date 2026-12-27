@@ -3954,12 +3954,32 @@ static gssize g_vmsplice(int fd, const g_iovec *iov, gulong count, unsigned flag
     return -1;
 }
 
+/*
+ * lseek. One with a `whence` Linux does not know is refused (EINVAL) and the position stays where it was: TikTok's player asks
+ * a file with some of its own (lseek64(fd, 0, 0x7000)), and goes on reading. Taken for SEEK_SET or SEEK_END, as every one but
+ * 0 and 1 was, that put the file's beginning, or nothing, where its next 32 KB belonged: the videos it plays from its own
+ * files right after its start broke off in a second, sound and picture ("NAL Fbit wrong", "Too large remapped id").
+ * SEEK_DATA (3) and SEEK_HOLE (4) are answered as for a file without holes, which Linux allows any file system.
+ */
 i64 mg_fd_seek(int fd, i64 offset, int whence)
 {
     i64 r = -1;
     int err = 0;
     WITH_FD(fd, o, -1)
-    if (o->type == OBJ_FILE) {
+    if ((whence == 3 || whence == 4) && (o->type == OBJ_FILE || o->type == OBJ_MEM)) {
+        mg_stat st;
+        const u64 size = o->type == OBJ_MEM ? (u64)o->mem_size : mg_file_stat(o->file, &st) ? st.size : 0;
+        if ((u64)offset >= size) {
+            mg_set_errno(GE_NXIO);
+            fd_put(o);
+            return -1;
+        }
+        if (whence == 4) offset = (i64)size;
+        whence = 0;
+    }
+    if (whence < 0 || whence > 4) {
+        mg_set_errno(GE_INVAL);
+    } else if (o->type == OBJ_FILE) {
         r = mg_file_seek(o->file, offset, whence, &err);
         if (r < 0) mg_set_errno(mg_errno_of(err));
     } else if (o->type == OBJ_MEM) {
