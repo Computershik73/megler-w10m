@@ -132,6 +132,8 @@ int mg_mcodec_gpu_decodes(int kind);
  */
 void mg_java_compat_decide(const char *package, bool flutter, int min_sdk);
 const char *mg_java_compat_name(void);
+/* The app is told of no decoder of H.265 (MediaCodecList). */
+bool mg_java_compat_no_h265(void);
 int mg_java_compat_sdk(void);
 void mg_java_compat_props_each(void (*fn)(const char *name, const char *value, void *user), void *user);
 /*

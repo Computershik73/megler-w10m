@@ -11894,6 +11894,7 @@ static void test_compat_profiles(void)
     model[0] = 0;
     mg_java_compat_props_each(compat_prop, model);
     CHECK(mg_java_compat_sdk() == 31 && mg_java_compat_name() && !strcmp(mg_java_compat_name(), "TikTok Lite"));
+    CHECK(mg_java_compat_no_h265());
     CHECK(!strcmp(model, "Redmi Note 7S"));
     for (i = 0; mg_dvm_string_swap_at(i, &from, &to, &why); i++)
         if (!strcmp(from, "x-tt-lite-enable-h265")) swapped = !strcmp(to, "x-tt-lite-enable-h26x") && strstr(why, "TikTok Lite") != NULL;
@@ -11901,6 +11902,7 @@ static void test_compat_profiles(void)
     /* Another app, a phone that decodes H.265 there, one whose shell cannot say: nothing. */
     mg_java_compat_decide("com.zhiliaoapp.musically", false, 21);
     CHECK(mg_java_compat_sdk() == 0 && !mg_java_compat_name());
+    CHECK(!mg_java_compat_no_h265());
     g_compat_hevc_gpu = true;
     CHECK(mg_mcodec_gpu_decodes(MEGLER_CODEC_H265) == 1);
     mg_java_compat_decide("com.zhiliaoapp.musically.go", false, 21);

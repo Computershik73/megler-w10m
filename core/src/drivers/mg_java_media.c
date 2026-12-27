@@ -743,6 +743,8 @@ bool mg_mcodec_supported(const char *mime)
     int kind = kind_of(mime);
     /* (The flag codec-no-vp9: neither of the two is listed, as before there was a decoder of them -- to see what an app takes instead, and what it costs.) */
     if (is_vpx(kind) && mg_flag("codec-no-vp9")) return false;
+    /* (A compatibility profile's: mg_java_compat.c.) */
+    if (kind == MEGLER_CODEC_H265 && mg_java_compat_no_h265()) return false;
     /* (AAC, VP9 and VP8 always: what the shell does not decode, libxaac and libvpx do.) */
     return kind && g_host.open && (kind == MEGLER_CODEC_AAC || is_vpx(kind) || host_supports(kind));
 }
