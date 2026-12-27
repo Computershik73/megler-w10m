@@ -84,7 +84,7 @@ BOOT_INPUTS=$( (cat "$A9/lib-art/"*.so "$A9/root-art/framework/"*.jar "$A9/root/
 # Java heap comes after the boot image. An image that is elsewhere has every address in it written anew as ART opens it.)
 FW_CLASSES="${MEGLER_FRAMEWORK_CLASSES:-}"
 [ -z "$FW_CLASSES" ] || [ -f "$FW_CLASSES" ] || die "no $FW_CLASSES (MEGLER_FRAMEWORK_CLASSES)"
-image_at() { case "$1" in megler-framework) echo 0x4f000000 ;; megler-framework-classes2) echo 0x4fb00000 ;; esac; }
+image_at() { case "$1" in megler-framework) echo 0x4e000000 ;; megler-framework-classes2) echo 0x4f000000 ;; esac; }
 FRAMEWORK_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex; [ -z "$FW_CLASSES" ] || cat "$FW_CLASSES" "$ROOT/tools/android9-art/class-profile.py"; echo "$FARGS $FRAMEWORK") | sha256sum | cut -c1-64)
 BOOT_SAME=0
 if [ -f "$A9/image/arm/boot.oat" ] && [ "$(cat "$A9/image/arm/.inputs" 2>/dev/null)" = "$BOOT_INPUTS" ]; then
