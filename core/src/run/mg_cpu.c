@@ -1043,7 +1043,7 @@ static void say_exceptions(u64 wall)
                 d[MG_EXC_CPP] / secs, d[MG_EXC_RESUME] / secs, d[MG_EXC_TRAFFIC] / secs, d[MG_EXC_OTHER] / secs);
     /* (And what became of the signals' interruptions of threads in the app's code, where there were any.) */
     if (d[MG_EXC_RESUME]) {
-        char report[448];
+        char report[640];
         mg_thread_interrupt_report(report, sizeof(report));
         mg_info("cpu: threads interrupted for a signal, since the start: %s", report);
     }

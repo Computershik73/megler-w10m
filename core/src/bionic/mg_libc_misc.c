@@ -2724,6 +2724,14 @@ static bool g_sig_no_interrupt;
  * the signal it runs first (as mg_signals_check takes them) asked for it (SA_ONSTACK), and the stack has room for the
  * landing's frames too -- the core's, the handler's and the dispatch of the landing's exception on Windows: 16 KB. Go's
  * gsignal stacks have 32. None otherwise: it lands where the thread is, and call_handler moves the handler itself.
+ *
+ * And there where no signal of the thread's waits any more. A signal's sender and the pump both tell the thread, and what the
+ * one told it of the thread may have handled before the other comes: such an interruption finds nothing to do, but its
+ * landing's frames, with the dispatch of its exception, are some kilobytes all the same. They went below the stack pointer the
+ * thread had then: on a goroutine's stack of 2 KB, over the ones beneath it in Go's heap. WhatsApp's Psiphon tunnel (Go
+ * 1.26.5) ended so on the HP Elite x3 (0.1.0.996 to 1011), in one start of six, in its collector: the goroutine that waits
+ * two minutes to force a collection sleeps from the start on, its stack beneath the sweeper's, and the collector found no
+ * function at the return address there. The tests' t_small_stack has it.
  */
 static void kick_stack(const mg_gthread *t, mg_addr *lo, mg_addr *hi)
 {
@@ -2743,7 +2751,7 @@ static void kick_stack(const mg_gthread *t, mg_addr *lo, mg_addr *hi)
         sig = 33;
         while (!(ready_rt & SIG_RT_BIT(sig))) sig++;
     }
-    if (!sig || g_sigs[sig].handler <= 1 || !(g_sigs[sig].flags & G_SA_ONSTACK)) return;
+    if (sig && (g_sigs[sig].handler <= 1 || !(g_sigs[sig].flags & G_SA_ONSTACK))) return;
     *lo = sp;
     *hi = sp + size;
 }
@@ -2767,6 +2775,9 @@ static void sig_kick(mg_gthread *t)
     cond = t->sig_wait_cond;
     if (cond) mg_cond_broadcast(cond);
     mg_lock_release(&t->sig_cond_lock);
+    /* (Nothing to look at any more: the other who tells it came first. It is not stopped for nothing.) */
+    if (!mg_signals_sent(t) && !(t->park && !t->parked) && !(mg_proc_stop_all && !t->proc_stopped) &&
+        !((u32)g_sig_shared & ~t->sig_blocked) && !((u32)g_sig_shared_rt & ~t->sig_blocked_rt)) return;
     if (!addr && !cond && t->sig_thread && !g_sig_no_interrupt) {
         mg_addr lo = 0, hi = 0;
         kick_stack(t, &lo, &hi);

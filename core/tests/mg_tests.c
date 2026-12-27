@@ -14074,8 +14074,21 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             CHECK_INT(r, 0);
         }
     }
+    /* A thread on a stack of 2 KB, a goroutine's, sent SIGURG by four threads at once: nothing is written below it (its alternate
+       stack takes the handler, and all of an interruption). Not looked at where an interruption is a signal of the host's own, whose
+       frame the kernel lays below the thread's stack pointer: some kilobytes, and one at a time (host/mg_host_posix.c). */
     {
-        char report[448];
+        const long r = FN(lib, long (*)(int, int), "t_small_stack")(4, 3000);
+        say("  12000 signals to a thread on a stack of 2 KB: its handler ran %ld times, %ld bytes written outside that stack, as far as %ld below it", FN(lib, long (*)(int), "t_small_stack_seen")(0), r,
+            FN(lib, long (*)(int), "t_small_stack_seen")(1));
+#if MG_HOST_WINDOWS
+        CHECK_INT(r, 0);
+#else
+        CHECK(r >= 0 && FN(lib, long (*)(int), "t_small_stack_seen")(1) < 32768);
+#endif
+    }
+    {
+        char report[640];
         mg_thread_interrupt_report(report, sizeof(report));
         say("  threads interrupted in guest code: %s", report);
     }

@@ -5611,6 +5611,149 @@ const char *t_signal_context_seen(void)
     return text;
 }
 
+/* --------------------------------------------------- a thread on a small stack sent signals */
+
+/*
+ * Go runs its goroutines on stacks of two kilobytes cut from its heap, one beside the other, and sends their threads SIGURG by
+ * the hundred, from several threads at once; each thread has an alternate stack for its handlers. Nothing of a signal may go
+ * below such a stack: another goroutine's is there. t_small_stack(senders, times): a thread that spins on 2 KB in the middle of
+ * a filled block, its alternate stack set, sent SIGURG `times` times by each of `senders` threads, one straight after the other.
+ * The bytes of the block outside the 2 KB that are not as they were filled, or -1 the handler not set, -2 a thread not
+ * started, -3 no signal handled.
+ */
+long t_ss_spin(volatile long *stop, void *top);
+#if defined(__arm__)
+__asm__(".text\n"
+        ".syntax unified\n" T_SR_STATE
+        ".globl t_ss_spin\n.type t_ss_spin, %function\n" T_SR_THUMB_FUNC
+        "t_ss_spin:\n"
+        "  push {r4, lr}\n"
+        "  mov r4, sp\n"
+        "  mov sp, r1\n"
+        "1:\n"
+        "  ldr r2, [r0]\n"
+        "  cmp r2, #0\n"
+        "  beq 1b\n"
+        "  mov sp, r4\n"
+        "  pop {r4, pc}\n"
+        ".size t_ss_spin, .-t_ss_spin\n");
+#elif defined(__aarch64__)
+__asm__(".text\n"
+        ".globl t_ss_spin\n.type t_ss_spin, %function\n"
+        "t_ss_spin:\n"
+        "  stp x19, x30, [sp, #-16]!\n"
+        "  mov x19, sp\n"
+        "  mov sp, x1\n"
+        "1:\n"
+        "  ldr x2, [x0]\n"
+        "  cbz x2, 1b\n"
+        "  mov sp, x19\n"
+        "  ldp x19, x30, [sp], #16\n"
+        "  ret\n"
+        ".size t_ss_spin, .-t_ss_spin\n");
+#elif defined(__x86_64__)
+__asm__(".text\n"
+        ".globl t_ss_spin\n.type t_ss_spin, @function\n"
+        "t_ss_spin:\n"
+        "  pushq %rbx\n"
+        "  movq %rsp, %rbx\n"
+        "  movq %rsi, %rsp\n"
+        "1:\n"
+        "  movq (%rdi), %rax\n"
+        "  testq %rax, %rax\n"
+        "  jz 1b\n"
+        "  movq %rbx, %rsp\n"
+        "  popq %rbx\n"
+        "  ret\n"
+        ".size t_ss_spin, .-t_ss_spin\n");
+#else
+__asm__(".text\n"
+        ".globl t_ss_spin\n.type t_ss_spin, @function\n"
+        "t_ss_spin:\n"
+        "  pushl %ebx\n"
+        "  movl 8(%esp), %ecx\n"
+        "  movl 12(%esp), %edx\n"
+        "  movl %esp, %ebx\n"
+        "  movl %edx, %esp\n"
+        "1:\n"
+        "  movl (%ecx), %eax\n"
+        "  testl %eax, %eax\n"
+        "  jz 1b\n"
+        "  movl %ebx, %esp\n"
+        "  popl %ebx\n"
+        "  ret\n"
+        ".size t_ss_spin, .-t_ss_spin\n");
+#endif
+
+enum { T_SS_BLOCK = 65536, T_SS_TOP = 50 * 1024, T_SS_SIZE = 2048 };
+static unsigned char g_ss_block[T_SS_BLOCK] __attribute__((aligned(4096)));
+static volatile long g_ss_stop, g_ss_ready, g_ss_handled;
+static pthread_t g_ss_target;
+static int g_ss_times;
+
+static void on_ss_signal(int sig, void *info, void *context)
+{
+    (void)sig; (void)info; (void)context;
+    g_ss_handled++;
+}
+
+static void *ss_spinner(void *arg)
+{
+    t_sc_altstack s = { g_sc_stack, 0, sizeof(g_sc_stack) };
+    (void)arg;
+    sigaltstack(&s, 0);
+    g_ss_ready = 1;
+    t_ss_spin(&g_ss_stop, g_ss_block + T_SS_TOP);
+    s.flags = 2;                       /* SS_DISABLE */
+    sigaltstack(&s, 0);
+    return 0;
+}
+
+static void *ss_sender(void *arg)
+{
+    int i;
+    (void)arg;
+    for (i = 0; i < g_ss_times; i++) pthread_kill(g_ss_target, 23);
+    return 0;
+}
+
+long t_small_stack(int senders, int times)
+{
+    t_sigaction act = T_SIGACTION(on_ss_signal, 0, 4 | 0x10000000 | 0x08000000), old;
+    pthread_t s[8];
+    long until, bad = 0;
+    int i, n = 0;
+    memset(g_ss_block, 0xa5, sizeof(g_ss_block));
+    g_ss_stop = g_ss_ready = g_ss_handled = 0;
+    g_ss_times = times;
+    if (sigaction(23 /* SIGURG */, &act, &old)) return -1;
+    if (pthread_create(&g_ss_target, 0, ss_spinner, 0) != 0) {
+        sigaction(23, &old, 0);
+        return -2;
+    }
+    for (until = now_ms() + 2000; !g_ss_ready && now_ms() < until;) usleep(200);
+    usleep(2000);
+    for (i = 0; i < senders && i < 8; i++)
+        if (pthread_create(&s[n], 0, ss_sender, 0) == 0) n++;
+    for (i = 0; i < n; i++) pthread_join(s[i], 0);
+    usleep(5000);
+    g_ss_stop = 1;
+    pthread_join(g_ss_target, 0);
+    sigaction(23, &old, 0);
+    for (i = 0; i < T_SS_BLOCK; i++)
+        if ((i < T_SS_TOP - T_SS_SIZE || i >= T_SS_TOP) && g_ss_block[i] != 0xa5) bad++;
+    return n < senders ? -2 : !g_ss_handled ? -3 : bad;
+}
+
+/* How many times the handler ran for the last one, and how far below the small stack something was written (0 nowhere). */
+long t_small_stack_seen(int what)
+{
+    int i = 0;
+    if (!what) return g_ss_handled;
+    while (i < T_SS_TOP - T_SS_SIZE && g_ss_block[i] == 0xa5) i++;
+    return T_SS_TOP - T_SS_SIZE - i;
+}
+
 #if defined(__arm__)
 /*
  * A thread at a small pc (mg_tests.c, test_small_pc_report), in the library's own state. t_return_smashed ends as DANA's

@@ -2990,6 +2990,14 @@ static volatile LONG g_ctx_read, g_ctx_said, g_ctx_no_request;
 #define ASK_WHERE_STOPPED 0
 #endif
 
+/*
+ * Exceptions raised with the stack pointer on no stack of the thread's own (on_exception): Windows writes an exception's
+ * records right below it, and the handlers' frames follow, some kilobytes -- over whatever is there, where the thread runs on
+ * a goroutine's stack, of two, in Go's heap. How many there were, and the last one's code, pc and address.
+ */
+static volatile LONG g_off_stack, g_off_stack_code;
+static mg_addr volatile g_off_stack_pc, g_off_stack_at;
+
 void mg_thread_interrupt_report(char *out, size_t size)
 {
     snprintf(out, size,
@@ -2999,6 +3007,12 @@ void mg_thread_interrupt_report(char *out, size_t size)
              (long)g_int_redirected, (long)g_int_landed, (long)g_int_resumed, (long)g_int_elsewhere, (long)g_int_in_kernel, (long)g_int_busy,
              (long)g_int_no_handle, (long)g_int_suspend_failed, (long)g_int_get_failed, (long)g_int_set_failed, (long)g_int_error, (long)g_ctx_said,
              (long)g_ctx_read, !ASK_WHERE_STOPPED ? " (not asked on this processor)" : g_ctx_no_request ? " (GetThreadContext would not be asked to)" : "");
+    if (g_off_stack) {
+        size_t n = strlen(out);
+        if (n < size)
+            snprintf(out + n, size - n, "; %ld exceptions with the stack pointer on no stack of the thread's own, the last 0x%08lx at pc 0x%llx, address 0x%llx",
+                     (long)g_off_stack, (unsigned long)g_off_stack_code, (unsigned long long)g_off_stack_pc, (unsigned long long)g_off_stack_at);
+    }
 #if defined(_M_ARM64)
     {
         /* (The collector's stops among them: x18_check is theirs too.) */
@@ -4970,6 +4984,20 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
                                            : c == EXCEPTION_DATATYPE_MISALIGNMENT ? MG_EXC_ALIGN
                                            : c == 0xE06D7363u ? MG_EXC_CPP
                                            : c == EXCEPTION_MEGLER_RESUME ? MG_EXC_RESUME : exception_is_traffic(c) ? MG_EXC_TRAFFIC : MG_EXC_OTHER]);
+#if defined(_M_ARM) || defined(_M_X64) || defined(_M_IX86) || defined(_M_ARM64)
+        /* (An interruption's way back is raised on the stack it landed on, the alternate one: mg_thread_interrupt_on.) */
+        if (c != EXCEPTION_MEGLER_RESUME) {
+            const NT_TIB *tib = (const NT_TIB *)NtCurrentTeb();
+            const ULONG_PTR sp = (ULONG_PTR)context_sp(ep->ContextRecord);
+            ULONG_PTR low = 0, high = 0;
+            if (sp >= (ULONG_PTR)tib->StackBase || (sp < (ULONG_PTR)tib->StackLimit && (GetCurrentThreadStackLimits(&low, &high), sp < low))) {
+                InterlockedIncrement(&g_off_stack);
+                g_off_stack_code = (LONG)c;
+                g_off_stack_pc = context_pc(ep->ContextRecord);
+                g_off_stack_at = er->NumberParameters >= 2 ? (mg_addr)er->ExceptionInformation[1] : 0;
+            }
+        }
+#endif
     }
 #if !defined(_M_ARM)
     if (er->ExceptionCode == EXCEPTION_MEGLER_RESUME && er->NumberParameters == 1) {
