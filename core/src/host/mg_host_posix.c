@@ -1210,6 +1210,14 @@ void *mg_mem_alloc(size_t size)
     return p == MAP_FAILED ? NULL : p;
 }
 
+void *mg_mem_alloc_paged(size_t size, const char *dir)
+{
+    (void)size;
+    (void)dir;
+    return NULL;
+}
+void mg_mem_paged_stats(u64 *bytes, u64 *in_memory) { *bytes = *in_memory = 0; }
+
 /* (QNX's and Android's write watch is made of page protection, above; elsewhere none: a caller takes every page for written.) */
 void *mg_mem_alloc_watched(size_t size)
 {
