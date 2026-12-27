@@ -6731,7 +6731,7 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    (`--in-process-gpu`) and one renderer process (`--renderer-process-limit=1`):
    each copy of libchrome.so takes 100 MB of the 2 GB of addresses, and the
    browser leaves room for one more. Since 0.1.0.795 also no partial site
-   isolation (`--disable-site-isolation-trials`, below). Other Chromium-based
+   isolation (`--disable-site-isolation-for-policy`, below). Other Chromium-based
    apps keep a single process on a 32-bit Megler. On a 64-bit one (ARM64,
    x64), whose addresses are no limit, every Chromium-based app gets the
    same processes, without Chrome's low-end mode: in a single process
@@ -6974,7 +6974,9 @@ locked to another site does not, and Chrome starts another past the limit.
 Android's Chrome does the same on such a phone; Megler starts no process
 Chrome does not ask for.
 
-So since 0.1.0.795 Chrome's command line has `--disable-site-isolation-trials`:
+So since 0.1.0.795 Chrome's command line has the switch against it (`--disable-site-isolation-for-policy`; up to
+0.1.0.989 `--disable-site-isolation-trials`, the name about:flags has for it, of which Chrome warned at each start
+that "stability and security will suffer"):
 no site is locked to a process of its own, as Android's Chrome isolates none
 on a phone under 1900 MB, and every page shares the one renderer. Every
 process of an app shares one 2 GB of addresses here, less than such a
