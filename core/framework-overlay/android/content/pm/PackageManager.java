@@ -480,13 +480,30 @@ public class PackageManager {
         } catch (RuntimeException e) {}
         return new android.graphics.drawable.ColorDrawable(0);
     }
+    /*
+     * The APK file an ApplicationInfo tells of where that is no package of the phone's -- getPackageArchiveInfo's, whose name and icon
+     * a file manager shows --, else null: a package's is below /data/app, the platform's and Google's below /system and /product. Its
+     * texts and pictures are its own (megler.Native.apkText, apkIcon), whatever version of the same app the phone has.
+     */
+    static String archiveOf(ApplicationInfo a) {
+        String apk = a == null ? null : a.publicSourceDir != null ? a.publicSourceDir : a.sourceDir;
+        return apk == null || apk.startsWith("/data/app/") || apk.startsWith("/system/") || apk.startsWith("/product/") || apk.equals(megler.Native.apkPath()) ? null : apk;
+    }
     public android.graphics.drawable.Drawable getDrawable(String pkg, int res, ApplicationInfo a) {
+        String archive = res == 0 ? null : archiveOf(a);
+        if (archive != null) {
+            byte[] png = megler.Native.apkIcon(archive, res);
+            android.graphics.Bitmap b = png == null ? null : android.graphics.BitmapFactory.decodeByteArray(png, 0, png.length);
+            return b == null ? null : new android.graphics.drawable.BitmapDrawable(megler.ContextImpl.app().getResources(), b);
+        }
         // Another app's picture: one of its icons, as the shell drew it (megler.PhoneApps); this app's resources have none of it.
         if (pkg != null && !mine(pkg) && megler.PhoneApps.find(pkg) != null) return res == 0 ? null : megler.PhoneApps.icon(pkg, res);
         android.content.res.Resources r = res == 0 ? null : resourcesOf(itemPackage(pkg, a));
         try { return r != null ? r.getDrawable(res) : null; } catch (RuntimeException e) { return null; }
     }
     public CharSequence getText(String pkg, int res, ApplicationInfo a) {
+        String archive = res == 0 ? null : archiveOf(a);
+        if (archive != null) return megler.Native.apkText(archive, res);
         android.content.res.Resources r = res == 0 ? null : resourcesOf(itemPackage(pkg, a));
         try { return r != null ? r.getText(res) : null; } catch (RuntimeException e) { return null; }
     }

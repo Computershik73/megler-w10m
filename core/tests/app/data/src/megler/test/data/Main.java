@@ -10776,6 +10776,30 @@ public class Main extends Activity {
     }
 
     /**
+        // The name and the icon of an APK file, as a file manager lists it: its own resources', a text and a picture, a drawing in XML
+        // drawn; none where the number is no picture's; and the file is not held open: it can be deleted at once.
+        step("archive-label-icon", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            java.io.File copy = new java.io.File(getCacheDir(), "copy.apk");
+            try (java.io.InputStream in = new java.io.FileInputStream(getApplicationInfo().sourceDir); java.io.OutputStream out = new java.io.FileOutputStream(copy)) {
+                byte[] b = new byte[65536];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            android.content.pm.PackageInfo i = pm.getPackageArchiveInfo(copy.getPath(), 0);
+            android.content.pm.ApplicationInfo a = i.applicationInfo;
+            a.sourceDir = a.publicSourceDir = copy.getPath();
+            String label = String.valueOf(a.loadLabel(pm)), named = String.valueOf(pm.getApplicationLabel(a));
+            android.graphics.drawable.Drawable star = pm.getDrawable(i.packageName, R.drawable.star, a), drawn = pm.getDrawable(i.packageName, R.drawable.vector_parts, a),
+                none = pm.getDrawable(i.packageName, R.string.app_name, a), icon = a.loadIcon(pm);
+            android.graphics.Bitmap own = android.graphics.BitmapFactory.decodeResource(getResources(), R.drawable.star),
+                its = star instanceof android.graphics.drawable.BitmapDrawable ? ((android.graphics.drawable.BitmapDrawable) star).getBitmap() : null;
+            boolean same = its != null && its.getWidth() == own.getWidth() && its.getHeight() == own.getHeight();
+            for (int k = 0; same && k < own.getWidth(); k++) same = its.getPixel(k, own.getHeight() / 2) == own.getPixel(k, own.getHeight() / 2);
+            boolean gone = copy.delete() && !copy.exists();
+            detail = "label " + label + "/" + named + ", star " + (its == null ? "none" : its.getWidth() + "x" + its.getHeight() + (same ? " the same" : " another")) + ", drawn "
+                    + (drawn == null ? "none" : drawn.getIntrinsicWidth() + "x" + drawn.getIntrinsicHeight()) + ", of a text " + none + ", icon " + (icon != null) + ", deleted " + gone;
+            return "Megler Data".equals(label) && label.equals(named) && same && drawn != null && drawn.getIntrinsicWidth() > 0 && none == null && icon != null && gone;
+        });
      * A bitmap's bytes in its config's form, as Android gives them: ALPHA_8 one a pixel (Nova Launcher copies an icon drawn
      * into one into an array of width x height bytes), RGB_565 two in the machine's order, ARGB_8888 four, premultiplied.
      */

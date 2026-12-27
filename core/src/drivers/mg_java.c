@@ -2471,6 +2471,24 @@ N(Native_appIcon)
     c->ret.l = apps_package_ok(package) ? apps_file(mg_sprintf("%s/%s.png", J.config->apps_dir, package)) : NULL;
 }
 
+/* apkText(apk, id), apkIcon(apk, id): a text resource and an icon of an APK on disk, by its path as the app sees it (mg_apk.h). */
+N(Native_apkText)
+{
+    char *host = mg_fs_host_path(text_of(c->args[0].l)), *text = host ? mg_apk_text(host, (u32)c->args[1].i) : NULL;
+    c->ret.l = text ? mg_dvm_new_string(text) : NULL;
+    free(text);
+    free(host);
+}
+N(Native_apkIcon)
+{
+    char *host = mg_fs_host_path(text_of(c->args[0].l));
+    size_t size = 0;
+    u8 *png = host ? mg_apk_icon_picture(host, (u32)c->args[1].i, &size) : NULL;
+    c->ret.l = png ? bytes_of(png, size) : NULL;
+    free(png);
+    free(host);
+}
+
 /* appActivities(package): that app's activities as the shell described them (megler_apk_describe_activities), the bytes of
    <package>/activities.json in the same folder; null when there are none. */
 N(Native_appActivities)
@@ -3006,6 +3024,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "appsList", NULL, Native_appsList },
     { "megler/Native", "appIcon", NULL, Native_appIcon },
     { "megler/Native", "appActivities", NULL, Native_appActivities },
+    { "megler/Native", "apkText", NULL, Native_apkText },
+    { "megler/Native", "apkIcon", NULL, Native_apkIcon },
     { "megler/Native", "appServices", NULL, Native_appServices },
     { "megler/Native", "askClearDataOf", NULL, Native_askClearDataOf },
     { "megler/Native", "askClearCacheOf", NULL, Native_askClearCacheOf },

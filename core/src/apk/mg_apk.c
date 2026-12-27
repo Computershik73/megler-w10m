@@ -2714,6 +2714,24 @@ char *mg_apk_signers(const char *apk_path)
     return j.s;
 }
 
+char *mg_apk_text(const char *apk_path, u32 id)
+{
+    icon_apks *a = apks_open(apk_path, NULL, 0);
+    char text[1024] = "";
+    u32 best = 0;
+    if (a->n) arsc_string(&a->res[0], id, false, text, sizeof(text), &best);
+    apks_close(a);
+    return text[0] ? mg_sprintf("%s", text) : NULL;
+}
+
+u8 *mg_apk_icon_picture(const char *apk_path, u32 id, size_t *size)
+{
+    icon_apks *a = apks_open(apk_path, NULL, 0);
+    u8 *picture = a->n ? icon_of_id(a, id, size) : NULL;
+    apks_close(a);
+    return picture;
+}
+
 bool megler_apk_describe_activities(const char *apk_path, const char *splits_dir, const char *out_dir)
 {
     char **splits = NULL;

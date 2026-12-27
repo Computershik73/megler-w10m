@@ -252,6 +252,11 @@
     public static native boolean writeAppsFile(String name, byte[] bytes);
     /** The picture of that app's icon resource `id` (one its activities name), a PNG; null when there is none. */
     public static native byte[] appResIcon(String packageName, int id);
+    /** A text resource of an APK on disk, in the phone's language, and an icon of it as a PNG: what a file manager shows of an APK file
+     *  (PackageManager.getText and getDrawable with an ApplicationInfo of getPackageArchiveInfo's); null where it has none. The APK
+     *  is open only meanwhile: it may be renamed or deleted at once. */
+    public static native String apkText(String apk, int id);
+    public static native byte[] apkIcon(String apk, int id);
     /** What Megler last wrote of the APK it was handed under `name` (installApk): installs/<name>.txt of the same folder,
      *  "<when>\t<what>\t<why>", UTF-8 -- declined, incompatible, failed or busy; null when it has written nothing. */
     public static native byte[] appInstall(String name);
