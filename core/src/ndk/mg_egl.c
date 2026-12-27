@@ -1639,7 +1639,8 @@ static surface *window_surface(EGLSurface h)
 void mg_egl_presentation_time(void *handle, i64 ns)
 {
     surface *s = window_surface((EGLSurface)handle);
-    if (s && s->window) s->window->time_ns = ns;
+    /* (NATIVE_WINDOW_TIMESTAMP_AUTO, INT64_MIN: the time it is swapped at, as with none given.) */
+    if (s && s->window) s->window->time_ns = ns, s->window->timed = ns != (-9223372036854775807ll - 1);
 }
 
 /* The surface of EGL's that a window's own stands for now, and its size. */

@@ -357,7 +357,8 @@ public class Main extends Activity {
 
     /**
      * An encoder's surface drawn on with OpenGL ES, white, red, green and blue: each picture reaches the encoder with the time the app gave it
-     * (eglPresentationTimeANDROID), and the test's encoder says in its unit how light the picture was (core/tests/mg_codec_standin.h).
+     * (eglPresentationTimeANDROID; the first's is 0, as in every app that makes a film smaller, and 0 is a time), and the test's encoder says in
+     * its unit how light the picture was (core/tests/mg_codec_standin.h).
      */
     private void encoderSurface() throws java.io.IOException {
         android.media.MediaFormat f = android.media.MediaFormat.createVideoFormat("video/avc", 64, 48);
@@ -383,7 +384,7 @@ public class Main extends Activity {
         for (int i = 0; i < 4; i++) {
             GLES20.glClearColor(i < 2 ? 1f : 0f, i == 0 || i == 2 ? 1f : 0f, i == 0 || i == 3 ? 1f : 0f, 1f);
             GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
-            android.opengl.EGLExt.eglPresentationTimeANDROID(d, s, 3000 + i * 40000000L);
+            android.opengl.EGLExt.eglPresentationTimeANDROID(d, s, i * 40000000L);
             EGL14.eglSwapBuffers(d, s);
             SystemClock.sleep(30);
         }
