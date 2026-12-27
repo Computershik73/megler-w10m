@@ -13527,6 +13527,10 @@ static void test_stop_by_several(void)
     target = mg_thread_start(stopped_runs, NULL, 64 * 1024, "stopped");
     CHECK(target != NULL);
     if (!target) return;
+    /* (Running: a thread that has not begun cannot be stopped, on Windows, and the first of the three asked it 2,974 times before it had, on a busy PC.) */
+    for (i = 0; i < 5000 && !g_stopped_counts; i++) mg_sleep_ns(1000000ull);
+    CHECK(g_stopped_counts != 0);
+    began = mg_time_monotonic_ns();
     memset(s, 0, sizeof(s));
     for (i = 0; i < 3; i++) {
         s[i].target = target;
