@@ -8926,6 +8926,8 @@ static int run_procs(void)
     CHECK(wait_line("I/ProcsTest: seen in megler.test.procs: told from megler.test.procs:far", second, 60) > second);
     CHECK(wait_line("I/ProcsTest: seen in megler.test.procs:far: made from megler.test.procs", second, 60) > second);
     CHECK(wait_line("I/ProcsTest: seen in megler.test.procs:far: told from megler.test.procs", second, 60) > second);
+    /* Threads made by four threads at the same time (Near.threadsAtOnce): under ART each looks whose code makes it, dvm/mg_dvm_art.c, code_process_art. */
+    CHECK(wait_line("I/ProcsTest: near-service threads at once: 1600 of 1600", second, 120) > second);
     /*
      * Then Exiting, in ":exiting", whose onDestroy calls System.exit(0) as Gecko's child processes do (issue #32): that process
      * ends alone, as on Android -- the app goes on, with no FATAL EXCEPTION -- and Exiting bound again is in a fresh

@@ -1387,9 +1387,13 @@ int mg_dvm_library_scope(int scope);
 static void loading_in(int scope);
 static int library_scope_enter(void *env, void *loader)
 {
-    mg_jobj *o = loader ? mg_artvm_handle(loader) : NULL;
+    mg_artvm_call call;
+    mg_jobj *o;
     int scope = 0, depth;
     (void)env;
+    /* (In a native of ART's, Runtime.nativeLoad: the loaders' handles held till here is done, as in code_process_art, dvm/mg_dvm_art.c.) */
+    mg_artvm_call_begin(&call);
+    o = loader ? mg_artvm_handle(loader) : NULL;
     for (depth = 0; o && depth < 8; depth++) {
         mg_jvalue r;
         if ((scope = mg_dvm_library_scope(mg_dvm_loader_scope(o))) > 0) break;
@@ -1400,6 +1404,7 @@ static int library_scope_enter(void *env, void *loader)
         }
         o = r.l;
     }
+    mg_artvm_call_end(&call);
     loading_in(scope);
     return mg_ld_set_scope(scope > 0 ? scope : 0);
 }
