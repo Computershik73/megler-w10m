@@ -10611,6 +10611,7 @@ public class Main extends Activity {
                     && has.equals("truetruetruetrue falsefalsefalse")
                     && uid != android.os.Process.myUid() && "com.example.other".equals(pm.getNameForUid(uid));
         });
+        apkSigners();
         // Packages compared by their signers: those the phone has match (the app's own, the platform's, another app's); one it does
         // not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers -- Google Play services took a match of a Pixel's system
         // service with "android" for that service being there, and then did not find it.
@@ -10643,6 +10644,118 @@ public class Main extends Activity {
             if (i.hasPastSigningCertificates()) h.append(':').append(x.getClass().getMethod("getFlags").invoke(x));
         } catch (ReflectiveOperationException e) { h.append(e); }
         return "now " + names(i.getApkContentsSigners()) + " history" + h + " several " + i.hasMultipleSigners() + " replaced " + i.hasPastSigningCertificates();
+    }
+
+    /** A little-endian number, and bytes after their length, as the APK Signing Block has them. */
+    private static byte[] le(long v, int n) { byte[] b = new byte[n]; for (int i = 0; i < n; i++) b[i] = (byte) (v >> 8 * i); return b; }
+    private static byte[] all(byte[]... parts) {
+        java.io.ByteArrayOutputStream o = new java.io.ByteArrayOutputStream();
+        for (byte[] p : parts) o.write(p, 0, p.length);
+        return o.toByteArray();
+    }
+    private static byte[] lp(byte[]... parts) { byte[] b = all(parts); return all(le(b.length, 4), b); }
+    private static byte[] cert(char c) { return new byte[] { 0x30, 1, (byte) c }; }
+    /* A signer: of scheme v2 (max 0), or of v3 for the Androids min to max, with the certificates the app had before, a letter each. */
+    private static byte[] signer(String chain, int min, int max, String past) {
+        byte[] certs = {}, levels = {};
+        for (char c : chain.toCharArray()) certs = all(certs, lp(cert(c)));
+        for (int i = 0; i < past.length(); i++) levels = all(levels, lp(lp(lp(cert(past.charAt(i))), le(0x103, 4)), le(i + 1, 4), le(0x103, 4), le(0, 4)));
+        byte[] attributes = past.isEmpty() ? new byte[0] : all(lp(le(0x559f8b02, 4), le(33, 4)), lp(le(0x3ba06f8c, 4), le(1, 4), levels));
+        byte[] data = all(lp(le(0x103, 4)), lp(certs), max == 0 ? new byte[0] : all(le(min, 4), le(max, 4)), lp(attributes));
+        return lp(lp(data), le(0, 4), le(0, 4));
+    }
+    private static byte[] pair(int id, byte[]... signers) { byte[] v = lp(signers); return all(le(v.length + 4, 8), le(id, 4), v); }
+    private static byte[] der(int tag, byte[]... parts) { byte[] b = all(parts); return all(new byte[] { (byte) tag, (byte) 0x82, (byte) (b.length >> 8), (byte) b.length }, b); }
+    private static byte[] x509(int serial, String issuer) {
+        return der(0x30, der(0x30, new byte[] { (byte) 0xa0, 3, 2, 1, 2 }, new byte[] { 2, 1, (byte) serial }, der(0x30), der(0x30, issuer.getBytes()), der(0x30)));
+    }
+
+    /* An APK of the app's own manifest with those pairs in its APK Signing Block, or with a v1 signature file. */
+    private java.io.File signed(byte[] pairs, byte[] v1) throws java.io.IOException {
+        java.io.File f = new java.io.File(getCacheDir(), "signed.apk");
+        try (java.util.zip.ZipFile own = new java.util.zip.ZipFile(getApplicationInfo().sourceDir);
+             java.util.zip.ZipOutputStream z = new java.util.zip.ZipOutputStream(new java.io.FileOutputStream(f))) {
+            z.putNextEntry(new java.util.zip.ZipEntry("AndroidManifest.xml"));
+            try (java.io.InputStream in = own.getInputStream(own.getEntry("AndroidManifest.xml"))) {
+                byte[] b = new byte[8192];
+                for (int n; (n = in.read(b)) > 0; ) z.write(b, 0, n);
+            }
+            z.closeEntry();
+            if (v1 != null) { z.putNextEntry(new java.util.zip.ZipEntry("META-INF/CERT.RSA")); z.write(v1); z.closeEntry(); }
+        }
+        if (pairs == null) return f;
+        // The block goes between the entries and their list, whose place the end of the file says.
+        byte[] was = new byte[(int) f.length()];
+        try (java.io.DataInputStream in = new java.io.DataInputStream(new java.io.FileInputStream(f))) { in.readFully(was); }
+        int end = was.length - 22, list = (was[end + 16] & 255) | (was[end + 17] & 255) << 8 | (was[end + 18] & 255) << 16 | (was[end + 19] & 255) << 24;
+        byte[] size = le(pairs.length + 24, 8), block = all(size, pairs, size, "APK Sig Block 42".getBytes());
+        System.arraycopy(le(list + block.length, 4), 0, was, end + 16, 4);
+        try (java.io.FileOutputStream out = new java.io.FileOutputStream(f)) {
+            out.write(was, 0, list);
+            out.write(block);
+            out.write(was, list, was.length - list);
+        }
+        return f;
+    }
+
+    /**
+     * Whom an APK is signed by, read as Android 14 reads it (megler.ApkSigner), of an APK asked about as a file: getPackageArchiveInfo
+     * gave the certificates of the app that asked, whoever had signed the archive, and of a key that had been replaced nothing (Google
+     * Play Store's own was so, #46). One certificate for each signer, the first of its chain; the signer v3.1 or v3 has for this
+     * Android; the certificates before the key was replaced; and the signer of a v1 signature file after its issuer's certificate.
+     */
+    private void apkSigners() {
+        step("apk-signers", () -> {
+            final int v2 = 0x7109871a, v3 = 0xf05368c0, v31 = 0x1b93ad61, flags = android.content.pm.PackageManager.GET_SIGNATURES | android.content.pm.PackageManager.GET_SIGNING_CERTIFICATES;
+            byte[] maker = x509(7, "Maker"), v1 = der(0x30, new byte[] { 6, 9, 0x2a, (byte) 0x86, 0x48, (byte) 0x86, (byte) 0xf7, 0x0d, 1, 7, 2 }, der(0xa0, der(0x30, new byte[] { 2, 1, 1 }, der(0x31), der(0x30),
+                der(0xa0, x509(7, "Root"), maker), der(0x31, der(0x30, new byte[] { 2, 1, 1 }, der(0x30, der(0x30, "Maker".getBytes()), new byte[] { 2, 1, 7 })))))), two = pair(v2, signer("AR", 0, 0, ""), signer("B", 0, 0, ""));
+            String m = new android.content.pm.Signature(maker).toCharsString();
+            Object[][] cases = {
+                { "none", null, null, "null", "null" },
+                { "v1", null, v1, m, "now " + m + " history " + m + " several false replaced false" },
+                { "v2", two, null, "300141 300142", "now 300141 300142 history null several true replaced false" },
+                { "v3", all(two, pair(v3, signer("C", 24, 27, ""), signer("N", 28, Integer.MAX_VALUE, "OMN"))), null, "30014f", "now 30014e history 30014f:1 30014d:2 30014e:3 several false replaced true" },
+                { "v3.1", all(pair(v3, signer("O", 24, 32, "")), pair(v31, signer("N", 33, Integer.MAX_VALUE, "ON"))), null, "30014f", "now 30014e history 30014f:1 30014e:2 several false replaced true" },
+                { "v3.1 of an Android to come", all(pair(v31, signer("N", 36, Integer.MAX_VALUE, "ON")), pair(v3, signer("O", 24, 35, ""))), null, "30014f", "now 30014f history 30014f several false replaced false" },
+                { "a history of another", pair(v3, signer("N", 28, Integer.MAX_VALUE, "NO")), null, "30014e", "now 30014e history 30014e several false replaced false" },
+                { "cut short", java.util.Arrays.copyOf(two, 40), null, "null", "null" },
+            };
+            StringBuilder wrong = new StringBuilder();
+            for (Object[] c : cases) {
+                String apk = signed((byte[]) c[1], (byte[]) c[2]).getPath();
+                android.content.pm.PackageInfo i = getPackageManager().getPackageArchiveInfo(apk, flags), plain = getPackageManager().getPackageArchiveInfo(apk, 0);
+                String old = i == null ? "no answer" : names(i.signatures), now = i == null ? "no answer" : said(i.signingInfo);
+                if (!old.equals(c[3]) || !now.equals(c[4]) || plain == null || plain.signatures != null || plain.signingInfo != null) wrong.append(" [").append(c[0]).append(": ").append(old).append("; ").append(now).append("]");
+            }
+            // The app's own: the test apps are not signed, and Megler gives such an app one certificate of no bytes.
+            android.content.pm.PackageInfo own = getPackageManager().getPackageInfo(getPackageName(), flags);
+            detail = cases.length + " archives, wrong:" + (wrong.length() == 0 ? " none" : wrong) + "; its own: " + own.signatures.length + " of " + own.signatures[0].toByteArray().length + " bytes";
+            return wrong.length() == 0 && own.signatures.length == 1 && own.signingInfo.getSigningCertificateHistory().length == 1;
+        });
+        // What an APK file asks for and has, with the flags for it: its permissions, its activities (an alias with what it stands
+        // for), services, receivers and providers by their full names, and nothing of them without the flags.
+        step("archive-components", () -> {
+            android.content.pm.PackageManager pm = getPackageManager();
+            String apk = getApplicationInfo().sourceDir;
+            android.content.pm.PackageInfo own = pm.getPackageInfo(getPackageName(), 4096 | 1 | 2 | 4 | 8), plain = pm.getPackageArchiveInfo(apk, 0), i = pm.getPackageArchiveInfo(apk, 4096 | 1 | 2 | 4 | 8 | 512);
+            java.util.TreeSet<String> want = new java.util.TreeSet<>(), got = new java.util.TreeSet<>();
+            for (String p : own.requestedPermissions) want.add(p);
+            for (android.content.pm.ComponentInfo c : own.activities) want.add("a " + c.name + " " + c.exported);
+            for (android.content.pm.ComponentInfo c : own.services) want.add("s " + c.name + " " + c.exported);
+            for (android.content.pm.ComponentInfo c : own.receivers) want.add("r " + c.name + " " + c.exported);
+            for (android.content.pm.ProviderInfo c : own.providers) want.add("p " + c.name + " " + c.authority);
+            for (String p : i.requestedPermissions) got.add(p);
+            for (android.content.pm.ComponentInfo c : i.activities) got.add("a " + c.name + " " + c.exported);
+            for (android.content.pm.ComponentInfo c : i.services) got.add("s " + c.name + " " + c.exported);
+            for (android.content.pm.ComponentInfo c : i.receivers) got.add("r " + c.name + " " + c.exported);
+            for (android.content.pm.ProviderInfo c : i.providers) got.add("p " + c.name + " " + c.authority);
+            java.util.TreeSet<String> missing = new java.util.TreeSet<>(want), extra = new java.util.TreeSet<>(got);
+            missing.removeAll(got);
+            extra.removeAll(want);
+            detail = want.size() + " of the app's own, " + got.size() + " of its APK's; missing " + missing + ", more " + extra + "; the first activity's application " + i.activities[0].applicationInfo.packageName;
+            return want.size() > 20 && missing.isEmpty() && extra.isEmpty() && plain.requestedPermissions == null && plain.activities == null && plain.services == null
+                    && plain.receivers == null && plain.providers == null && i.activities[0].applicationInfo == i.applicationInfo;
+        });
     }
 
     /**
