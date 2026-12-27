@@ -709,7 +709,30 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
     public void removeViewAt(int index) { removeViewInternal(index, true); requestLayout(); invalidate(true); }
     public void removeViews(int start, int count) { removeViewsInternal(start, count); requestLayout(); invalidate(true); }
     public void removeAllViews() { removeAllViewsInLayout(); requestLayout(); invalidate(true); }
-    public void removeAllViewsInLayout() { removeViewsInternal(0, mChildrenCount); }
+    /*
+     * All of them: as on Android the group has none from the first moment, whatever its children do as they go. An app lets go of its views as its activity is
+     * destroyed, and one of them fails as it leaves the window (Total Commander: AndroidX's SwipeRefreshLayout, whose circle the app has just taken the background
+     * of); the app catches that and goes on. The view was still a child here, left the window once more with the activity's, and the failure there was nobody's:
+     * the app ended as it was closed.
+     */
+    public void removeAllViewsInLayout() {
+        final View[] children = mChildren;
+        final int count = mChildrenCount;
+        if (count <= 0) return;
+        final megler.ViewRoot root = mRoot;
+        final View focused = mFocused;
+        boolean had = false;
+        mChildren = new View[children.length];
+        mChildrenCount = 0;
+        meglerListInvalid();
+        if (root != null) root.meglerFocusMoves(true);
+        try {
+            for (int i = count - 1; i >= 0; i--) had |= removeViewInternal(children[i], -1, false);
+            if (had) meglerFocusRemoved(focused);
+        } finally {
+            if (root != null) root.meglerFocusMoves(false);
+        }
+    }
     /* (Several at once: the focus goes on from here when all of them are out, not to one that is about to go.) */
     private void removeViewsInternal(int start, int count) {
         if (start < 0 || count < 0 || start + count > mChildrenCount) throw new IndexOutOfBoundsException();
@@ -725,8 +748,9 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         }
     }
     /* A child out; whether the focus was in it (`alone`: and sent on from here). */
-    private boolean removeViewInternal(int index, boolean alone) {
-        View v = mChildren[index];
+    private boolean removeViewInternal(int index, boolean alone) { return removeViewInternal(mChildren[index], index, alone); }
+    /* (index -1: it is no more among the children.) */
+    private boolean removeViewInternal(View v, int index, boolean alone) {
         if (v == null) return false;
         final megler.ViewRoot root = mRoot;
         final boolean had = v == mFocused;
@@ -736,7 +760,7 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
             if (v == mFocusedInCluster) clearFocusedInCluster(v);
             for (int i = 0; i < mTouchTarget.length; i++) if (mTouchTarget[i] == v) { mTouchTarget[i] = null; mTouchTargetBits &= ~(1 << i); }
             meglerLeave(v, v.getAnimation() != null);
-            removeFromArray(index);
+            if (index >= 0) removeFromArray(index);
             if (v.hasTransientState()) childHasTransientStateChanged(v, false);
             if (!meglerTransitioning(v)) v.mParent = null;
             if (v == mDefaultFocus) clearDefaultFocus(v);

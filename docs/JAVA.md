@@ -10884,7 +10884,11 @@ on a looper thread of its own and takes it back with `next()`.
   Chrome, whose animation of a page's kept picture ended as its settings came
   over it, asked its covered window for the insets, was given null and ended
   (HP Elite x3, 0.1.0.1003). The data app's steps "dialog-of-stopped" and
-  "covered-screen" (`Covers.java`) follow both.
+  "covered-screen" (`Covers.java`) follow both. So an activity's views are
+  still in their window as its `onDestroy` lets go of them, as on Android, and
+  one that fails as it leaves the window fails there, where the app may catch
+  it: `removeAllViews` leaves no child behind then (Total Commander ended as it
+  was closed, once more asked for the same view with the window's end).
 - `megler/AppRunner.java`, `startActivity` with `FLAG_ACTIVITY_CLEAR_TOP` for
   an activity already in the stack, as Android does it. The activities above
   it go. Then, when its launch mode is standard and the intent has no

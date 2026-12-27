@@ -26,7 +26,8 @@ import android.widget.TextView;
  * hear once that they are not seen, and once that they are again; what is posted to them runs, their window's insets are
  * known, a SurfaceView's surface goes and comes, a TextureView's texture stays, a layout asked for waits; and a list is
  * touched as before once the screen is back. The covered one brought to the front lies over the other. One that ends leaves
- * its window after its onDestroy.
+ * its window after its onDestroy; and where that takes all its views out and one of them fails as it leaves the window, which
+ * the app catches, none of them is left to be taken out again.
  */
 public final class Covers {
     private static final String NAME = "covered-screen";
@@ -123,6 +124,7 @@ public final class Covers {
             is("the other one", "0 true", sAbove.word.getWindowVisibility() + " " + sAbove.word.isAttachedToWindow());
             sAbove.finish();
             when("the first screen", () -> sAbove.isDestroyed(), 100, () -> {
+                is("a view that fails as it goes, let go of by its app", "as it goes, 0 left; went 1 time", sAbove.said + "; went " + sAbove.went + " time" + (sAbove.went == 1 ? "" : "s"));
                 Log.i("DataTest", NAME + " " + (sBad.length() == 0 ? "ok" : "FAILED " + sBad));
                 sBelow = null;
                 sAbove = null;
@@ -198,12 +200,23 @@ public final class Covers {
     public static final class Above extends Activity {
         Word word;
         boolean stopped;
+        int went;
+        String said = "nothing";
+        private LinearLayout page;
         @Override protected void onCreate(Bundle state) {
             super.onCreate(state);
-            setContentView(word = new Word(this, "over it", false));
+            page = new LinearLayout(this);
+            page.addView(word = new Word(this, "over it", false));
+            page.addView(new View(this) { @Override protected void onDetachedFromWindow() { super.onDetachedFromWindow(); went++; throw new IllegalStateException("as it goes"); } }, 1, 1);
+            page.addView(new View(this), 1, 1);
+            setContentView(page);
             sAbove = this;
         }
         @Override protected void onStart() { super.onStart(); stopped = false; }
         @Override protected void onStop() { super.onStop(); stopped = true; }
+        @Override protected void onDestroy() {
+            super.onDestroy();
+            try { page.removeAllViews(); } catch (IllegalStateException e) { said = e.getMessage() + ", " + page.getChildCount() + " left"; }
+        }
     }
 }
