@@ -424,6 +424,8 @@ void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_ad
 #endif
 /* How many thread-pointer reads a file's executable bytes hold, to size the islands before mapping. */
 u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size);
+/* Tests: where the patcher's walks look next (mg_patch.c, site_next), a walk of words for `words`. */
+size_t mg_patch_test_next(const u8 *b, size_t i, size_t size, bool words);
 /* A stub for an import nothing provides: logs the name when called, returns 0. In the library's island. */
 mg_addr mg_patch_unresolved_stub(mg_lib *lib, const char *name);
 

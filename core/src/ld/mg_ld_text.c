@@ -2502,6 +2502,20 @@ void mg_ld_records_doubted(void)
     static bool all = true;
     const int taken = mg_atomic_xchg(&g_records_taken, 0);
     if (!taken || !g_record_dir) return;
+#if defined(__QNXNTO__)
+    /*
+     * (One folder for every app here: an app that ends so for a reason of its own took all the others' records with it, and each looked through the WebView's 69 MB again. The first
+     * such end is noted, and the records go at a second within ten minutes.)
+     */
+    {
+        char *noted = mg_sprintf("%s/doubted.txt", g_record_dir);
+        mg_stat st;
+        const bool again = mg_path_stat(noted, &st, NULL) && (i64)mg_time_realtime_ns() - st.mtime_ns < 600ll * 1000000000ll;
+        if (!again) mg_file_write_all(noted, "", 0);
+        free(noted);
+        if (!again) return;
+    }
+#endif
     mg_path_list(g_record_dir, record_old, &all, NULL);
     mg_info("ld: the app's end came in a start that took %d libraries' patches from records: they go, and its next start patches anew", taken);
 }

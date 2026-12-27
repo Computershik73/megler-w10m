@@ -2666,6 +2666,68 @@ static void test_small_reads(const char *scratch)
  * lseek and fseek with a `whence` Linux does not know are refused, and the position stays where it was (bionic/mg_libc_io.c,
  * mg_fd_seek): TikTok's player asks a file with some of its own, 0x7000 and others, between two reads of it.
  */
+#if MG_ARCH_ARM32
+/* Whether an instruction the patcher's walks look for begins at `p` (`word`: at a word's edge). */
+static bool patch_site_here(const u8 *p, bool word)
+{
+    const u32 h = mg_rd16(p), w = mg_rd32(p);
+    if (!word) return (h == 0xEE1D && (w >> 16 & 0x0FFF) == 0x0F70) || h == 0xDF00 || (w & 0xFFFF0FFFu) == 0xEE1D0F70u;
+    return w == 0xEF000000u || w >> 8 == 0xFFFF0Fu || (w & 0x0FB00FF0u) == 0x01000090u;
+}
+
+/*
+ * The patcher's walks over a library's code go from one place that may matter to the next, 64 bytes looked at together (mg_patch.c, site_next): none of what they look for
+ * is passed over, wherever it lies and wherever the walk begins, in code made of random halfwords with such instructions strewn in it, close to each other and at its end too.
+ */
+static void test_patch_walk(void)
+{
+    enum { SIZE = 40000 };
+    static const u32 planted[] = { 0x0F70EE1D, 0x3F70EE1D, 0xEE1D0F70, 0xEE1D2F70, 0xEF000000, 0xFFFF0FC0, 0xFFFF0FA0, 0xE1012093, 0x11432095, 0x0000DF00, 0xDF00BF00 };
+    u8 *b = (u8 *)mg_alloc(SIZE + 8), *at = (u8 *)MG_ALIGN_UP((mg_addr)b, 4);
+    u32 seed = 12345;
+    int round, passed = 0, found = 0, stops = 0;
+    size_t i, k;
+    unsigned speed[2];
+    u64 t;
+    for (round = 0; round < 24; round++) {
+        const size_t size = SIZE - 2 * (size_t)(round % 7);
+        const bool words = round & 1;
+        const size_t step = words ? 4 : 2;
+        for (i = 0; i + 2 <= SIZE; i += 2) mg_wr16(at + i, (u16)((seed = seed * 1103515245u + 12345u) >> 13));
+        for (k = 0; k < 300; k++) {
+            seed = seed * 1103515245u + 12345u;
+            i = (seed >> 8) % (SIZE - 4) & ~(size_t)1;
+            if (words) i &= ~(size_t)3;
+            seed = seed * 1103515245u + 12345u;
+            mg_wr32(at + i, planted[(seed >> 16) % MG_COUNT(planted)]);
+        }
+        mg_wr32(at + (size & ~(size_t)3) - 4, planted[round % MG_COUNT(planted)]);
+        i = 0;
+        while (i + 4 <= size) {
+            const size_t next = mg_patch_test_next(at, i, size, words);
+            for (k = i; k < next && k + 4 <= size; k += step) passed += patch_site_here(at + k, words);
+            if (next + 4 > size) break;
+            if (words && (next & 3)) passed++;
+            found += patch_site_here(at + next, words);
+            stops++;
+            i = next + step;
+        }
+    }
+    CHECK_INT(passed, 0);
+    CHECK(found > 24 * 60 && found <= stops);
+    memset(at, 0x47, SIZE);
+    for (k = 0; k < 2; k++) {
+        t = mg_time_monotonic_ns();
+        for (round = 0; round < 100; round++) passed += mg_patch_test_next(at, 4 * (size_t)(round & 3), SIZE, k != 0) != SIZE;
+        speed[k] = (unsigned)(100ull * SIZE * 1000 / (mg_time_monotonic_ns() - t + 1));
+    }
+    CHECK_INT(passed, 0);
+    say("the patcher's walk: %d places to patch in %d looked at of %d halfwords, none passed over; where there is nothing %u MB/s by halfwords, %u by words", found, stops, 24 * SIZE / 2,
+        speed[0], speed[1]);
+    free(b);
+}
+#endif
+
 static void test_seek_whence(const char *scratch)
 {
     typedef int (*open_fn)(const char *, int, int);
@@ -7865,6 +7927,127 @@ static void test_mmap_write_back_unlocked(const char *scratch)
 }
 
 /*
+ * A write-back reads the file of what the app has written into and of nothing else (region.sums): a mapping as mmap made it, and
+ * one that is as the last pass left it, cost no reading. And what it goes by misses no change: a sign turned here and there, two
+ * bytes that changed places, what was there two passes ago, a file cut and grown again under its mapping.
+ */
+static volatile i32 g_ws_calls;
+static void ws_io_hook(void) { mg_atomic_add(&g_ws_calls, 1); }
+
+static bool file_bytes_are(const char *path, const u8 *bytes, size_t n)
+{
+    u8 *buf = (u8 *)mg_alloc(n + 1);
+    int err = 0;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    bool same = f && mg_file_pread(f, buf, (u32)n, 0, &err) == (i64)n && !memcmp(buf, bytes, n);
+    if (f) mg_file_close(f);
+    free(buf);
+    return same;
+}
+
+static void test_mmap_write_back_sums(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef int (*close_fn)(int);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*ftruncate_fn)(int, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    typedef int (*msync_fn)(void *, size_t, int);
+    enum { RW = 3, SHARED = 0x01, PAGE = 4096, CHUNK = 65536, SIZE = 2 * CHUNK + 3 * PAGE + 100 };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    msync_fn msync_ = (msync_fn)mg_bionic_find("msync");
+    wb_mmap_fn mmap_ = (wb_mmap_fn)mg_bionic_find("mmap");
+    wb_munmap_fn munmap_ = (wb_munmap_fn)mg_bionic_find("munmap");
+    char *host = mg_sprintf("%s/sums.bin", scratch);
+    const char *file = "/sums-files/sums.bin";
+    u8 *w, *was;
+    u32 *words;
+    int fd, i, missed = 0;
+    say("mmap: a write-back reads the file of what was written into alone");
+    CHECK(open_ && close_ && unlink_ && ftruncate_ && pwrite_ && msync_ && mmap_ && munmap_);
+    if (!open_ || !close_ || !unlink_ || !ftruncate_ || !pwrite_ || !msync_ || !mmap_ || !munmap_) {
+        free(host);
+        return;
+    }
+    mg_fs_mount("/sums-files", scratch);
+    was = (u8 *)mg_alloc(SIZE);
+    for (i = 0; i < SIZE; i++) was[i] = (u8)(i * 7 + i / 251);
+    fd = open_(file, 02 | 0100 | 01000, 0600);                    /* O_RDWR | O_CREAT | O_TRUNC */
+    CHECK(fd >= 0 && pwrite_(fd, was, SIZE, 0) == SIZE);
+    w = fd >= 0 ? (u8 *)mmap_(NULL, SIZE, RW, SHARED, fd, 0) : NULL;
+    if (w == (u8 *)(mg_addr)-1) w = NULL;
+    CHECK(w != NULL && !memcmp(w, was, SIZE));
+    if (w) {
+        mg_mem_write_back_io_hook = ws_io_hook;
+        /* As mmap made it: nothing of the file is read. (The pass's own thread may be at it too: no count of what it finds.) */
+        g_ws_calls = 0;
+        mg_mem_write_back_all(4u << 20);
+        CHECK_INT(g_ws_calls, 0);
+        /* One byte: one chunk of the three, once; and the last, short one. */
+        w[CHUNK + 5] ^= 1;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 1 && file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK_INT(g_ws_calls, 1);
+        w[SIZE - 1] ^= 0x80;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 2 && file_bytes_are(host, w, SIZE));
+        /* What was there two passes ago. */
+        w[CHUNK + 5] ^= 1;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 3 && file_bytes_are(host, w, SIZE));
+        /* The highest bits of words near each other, and words that change places: none may add up to what was there. */
+        words = (u32 *)(void *)w;
+        for (i = 1; i <= 64; i++) {
+            const u32 kept = words[8];
+            words[8] ^= 0x80000000u;
+            words[8 + i] ^= 0x80000000u;
+            if (i & 1) words[9 + i] ^= 0x80000000u;
+            mg_mem_write_back_all(4u << 20);
+            if (!file_bytes_are(host, w, SIZE)) missed++;
+            words[8] = words[8 + i];
+            words[8 + i] = kept;
+            mg_mem_write_back_all(4u << 20);
+            if (!file_bytes_are(host, w, SIZE)) missed++;
+        }
+        CHECK_INT(missed, 0);
+        /* Written through the descriptor: the mapping has it, and so has the file; what stays the mapping's is the next pass's. */
+        CHECK(pwrite_(fd, "by descriptor", 13, CHUNK + 100) == 13 && !memcmp(w + CHUNK + 100, "by descriptor", 13));
+        mg_mem_write_back_all(4u << 20);
+        g_ws_calls = 0;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 0 && file_bytes_are(host, w, SIZE));
+        /* msync of a page in the middle, which says nothing of its chunk's others: they reach the file all the same. */
+        w[3 * PAGE] ^= 0xff;
+        w[9 * PAGE] ^= 0xff;
+        CHECK(msync_(w + 3 * PAGE, PAGE, 4 /* MS_SYNC */) == 0);
+        CHECK(!file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK(file_bytes_are(host, w, SIZE));
+        /* The file cut to nothing and grown again under its mapping, which nobody writes into: as before, its bytes come back. */
+        CHECK(ftruncate_(fd, 0) == 0 && ftruncate_(fd, SIZE) == 0 && !file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK(file_bytes_are(host, w, SIZE));
+        /* The suspension's and munmap's go by the same. */
+        w[7] ^= 1;
+        CHECK(mg_mem_write_back_all_until(mg_time_monotonic_ns() + 5000000000ull) && file_bytes_are(host, w, SIZE));
+        w[SIZE - 2] ^= 1;
+        memcpy(was, w, SIZE);
+        CHECK(munmap_(w, SIZE) == 0 && file_bytes_are(host, was, SIZE));
+        mg_mem_write_back_io_hook = NULL;
+    }
+    if (fd >= 0) close_(fd);
+    CHECK(!mg_mem_file_copies());
+    unlink_(file);
+    free(was);
+    free(host);
+}
+
+/*
  * What a write-back leaves in the files is one moment's (bionic/mg_libc_mem.c, items_still): the pages of a mapping, and of two files' that
  * belong together, as the app had them all at once, while it writes on. A thread puts the next number into the first word of each page in
  * turn, of a file of 48 pages and then of a small one, and rests for a while: so at any moment each page's number is that of the page before
@@ -7949,7 +8132,11 @@ static void test_mmap_write_back_moment(const char *scratch)
             /* (The 5-second pass, and the one of the app's end by turns.) */
             if (i % 2) CHECK(mg_mem_write_back_all_until(mg_time_monotonic_ns() + 5000000000ull));
             else mg_mem_write_back_all(4u << 20);
-            if (!mo_read(host[0], v, MO_PAGES) || !mo_read(host[1], v + MO_PAGES, MO_SMALL)) break;
+            /* (With none of the write-back thread's own under way: one that comes round waits for the pass above, and would write as this reads.) */
+            mg_mem_write_back_hold(true);
+            one = mo_read(host[0], v, MO_PAGES) && mo_read(host[1], v + MO_PAGES, MO_SMALL);
+            mg_mem_write_back_hold(false);
+            if (!one) break;
             read++;
             if (v[0] != first) moved++;
             first = v[0];
@@ -15037,6 +15224,8 @@ static void test_stack_region_guest(mg_lib *lib)
     {
         void *two[2] = { NULL, NULL };
         long dirty = FN(lib, long (*)(size_t, void **), "t_stack_reused")(1280 * kb, two);
+        /* (The first is joined a moment before its stack is back: on a slow phone the second may have another.) */
+        for (i = 0; i < 20 && !dirty && two[1] != two[0]; i++) dirty = FN(lib, long (*)(size_t, void **), "t_stack_reused")(1280 * kb, two);
         if (region) {
             CHECK(two[0] && two[1] == two[0]);
             CHECK_INT(dirty, 0);
@@ -17738,6 +17927,20 @@ static void text_records(const char *libdir, const char *scratch, bool from_file
         if (lib) text_out(75 + 2 * k);
     }
     /* The app's end on a fault: the records go where this start took one, and stay where it took none. */
+#if defined(__QNXNTO__)
+    /* (There, where every app has the same records, at the second such end within ten minutes.) */
+    {
+        size_t left = 0;
+        u8 *is;
+        mg_ld_records_doubted();
+        is = mg_file_read_all(record, &left);
+        CHECK(is && left == n);
+        free(is);
+        lib = text_in(86, apk, &info);
+        CHECK(lib && info.recorded);
+        if (lib) text_out(86);
+    }
+#endif
     for (k = 0; k < 2; k++) {
         size_t left = 0;
         u8 *is;
@@ -22459,6 +22662,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("small_reads", test_small_reads(scratch));
     GROUP("small_writes", test_small_writes(scratch));
     GROUP("seek_whence", test_seek_whence(scratch));
+#if MG_ARCH_ARM32
+    GROUP("patch_walk", test_patch_walk());
+#endif
     GROUP("random", test_random(scratch));
     GROUP("long_reads", test_long_reads(scratch));
     GROUP("apps_read", test_apps_read(scratch));
@@ -22550,6 +22756,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));
     GROUP("mmap_write_back_unlocked", test_mmap_write_back_unlocked(scratch));
+    GROUP("mmap_write_back_sums", test_mmap_write_back_sums(scratch));
     GROUP("mmap_write_back_moment", test_mmap_write_back_moment(scratch));
     GROUP("mmap_lock_order", test_mmap_lock_order(scratch));
     GROUP("libc_gaps", test_libc_gaps(scratch));

@@ -708,6 +708,8 @@ bool mg_mmap_fork_unsupported(void);
 bool mg_bionic_has_arm64_process_host(void);
 /* The same, waiting for each mapping's turn, for the mappings of up to `largest` bytes (0: all): every few seconds. */
 void mg_mem_write_back_all(size_t largest);
+/* For the tests: no write-back is begun until it is let go of again, and none is under way: the files stay as one left them. */
+void mg_mem_write_back_hold(bool on);
 /* For the tests: how many mappings were written back as they were found, not of one moment, as the app wrote into them at every look. */
 u32 mg_mem_write_back_unsteady(void);
 /* All of them, waiting for the lock no later than `deadline` (monotonic ns), false when it gave up: as the app is suspended. */
@@ -725,6 +727,8 @@ extern void (*volatile mg_mem_write_back_io_hook)(void);
  */
 bool mg_mem_file_copies(void);
 void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n);
+/* The file cut, or grown (ftruncate, an open with O_TRUNC): a mapping of it nobody wrote into since is to be written back all the same. */
+void mg_mem_file_cut(void *file);
 /* What madvise has given back to the host so far, and how much of it was touched (committed) again since. */
 void mg_mmap_given_back(u64 *given, u64 *again);
 /* The faults the mmap layer repaired, by kind, since the start: given back and touched again, repaired by another thread

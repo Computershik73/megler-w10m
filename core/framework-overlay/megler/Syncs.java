@@ -246,13 +246,15 @@ public final class Syncs {
      * lives only as long as the app, so they run when it starts.
      */
     public static void started() {
-        handler().postDelayed(() -> {
+        // (The syncs' thread is made then, and not here, where the main thread stood 0.1 to 0.25 s for its first turn to run at each start of TikTok Lite's on a BlackBerry
+        // Leap: Handler asks a HandlerThread for its looper, which is there once it runs. Nor is it waited for on the main thread then.)
+        new Handler(android.os.Looper.getMainLooper()).postDelayed(() -> new Thread(() -> handler().post(() -> {
             try {
                 request(null, null, new Bundle());
             } catch (RuntimeException e) {
                 android.util.Log.w(TAG, "the syncs at the start could not be asked for", e);
             }
-        }, 5000);
+        }), "megler-sync-start").start(), 5000);
     }
 
     /** An account added (megler.Accounts): its adapters' syncs, as Android's SyncManager starts them for an account added. */

@@ -170,7 +170,8 @@ void mg_run_ended(int status, const char *reason)
     if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
     /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
-    if (status) mg_ld_records_doubted();
+    /* (Nor a copy of the process: one TikTok Lite made ended so on the BlackBerry Leap, out of the first's sight, and the next start looked through the WebView's library anew, 12 s.) */
+    if (status && mg_proc_slot() <= 0) mg_ld_records_doubted();
 }
 
 /* ------------------------------------------------------ the battery (mg_run.h) */

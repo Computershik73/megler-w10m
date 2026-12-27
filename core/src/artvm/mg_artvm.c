@@ -1387,9 +1387,13 @@ int mg_dvm_library_scope(int scope);
 static void loading_in(int scope);
 static int library_scope_enter(void *env, void *loader)
 {
-    mg_jobj *o = loader ? mg_artvm_handle(loader) : NULL;
+    mg_artvm_call call;
+    mg_jobj *o;
     int scope = 0, depth;
     (void)env;
+    /* (In a native of ART's, Runtime.nativeLoad: the loaders' handles held till here is done, as in code_process_art, dvm/mg_dvm_art.c.) */
+    mg_artvm_call_begin(&call);
+    o = loader ? mg_artvm_handle(loader) : NULL;
     for (depth = 0; o && depth < 8; depth++) {
         mg_jvalue r;
         if ((scope = mg_dvm_library_scope(mg_dvm_loader_scope(o))) > 0) break;
@@ -1400,6 +1404,7 @@ static int library_scope_enter(void *env, void *loader)
         }
         o = r.l;
     }
+    mg_artvm_call_end(&call);
     loading_in(scope);
     return mg_ld_set_scope(scope > 0 ? scope : 0);
 }
@@ -2739,8 +2744,45 @@ static int bind_class(void *env, const char *cls_name, bool *full)
  * ART says that the calling thread begins to wait for a monitor that thread `tid` holds, or for a FutureTask it runs (1), and that this wait is over (0) (MeglerLend,
  * tools/android9-art/patch-art.py: in Monitor::Lock and Monitor::Wait, the monitor's own lock held): that thread has the waiter's priority meanwhile
  * (mg_thread_waits_for, mg_host.h). And asks whether the calling thread has one to lend (2); and says that it stops all others (3: a collector's pause), which of them it
- * waits for (5, each that runs yet: that one is hurried, mg_thread_hurry), and that they go on (4). The flag no-lending: nothing of it.
+ * waits for (5, each that runs yet: that one is hurried, mg_thread_hurry), and that they go on (4). The flag no-lending: nothing of it; no-pool-lending: not to a pool.
+ *
+ * A task still in its executor's queue has nobody to lend to yet: ART says so with -1, and lends to every thread of that executor (6, each) till the wait is over; where it does not find
+ * them it wakes the waiter after 4 ms, and asks again as it parks anew. The flag trace-task-waits: each such wait of 20 ms and more in the log, how long of it before a thread was known
+ * to run the task, and who that was, or how many had the waiter's priority.
  */
+static __thread struct { u64 since, began; u64 queued; int tid, pool; char who[40]; } t_task;
+static int g_task_trace = -1;
+
+static void task_wait(int tid, bool begins)
+{
+    const u64 now = mg_time_monotonic_ns();
+    if (begins) {
+        /* (Not the same wait still, woken to look for its runner?) */
+        if (!t_task.since || now - t_task.since > 3000000ull) {
+            t_task.began = now;
+            t_task.queued = 0;
+        }
+        t_task.since = now;
+        t_task.tid = tid;
+        t_task.pool = 0;
+        if (tid > 0 && !mg_thread_name_if_live(mg_gthread_host_of_tid(tid), t_task.who, sizeof(t_task.who))) t_task.who[0] = 0;
+        return;
+    }
+    if (t_task.tid < 0 && !t_task.pool) {
+        t_task.queued += now - t_task.since;
+    } else if (t_task.tid < 0) {
+        if (now - t_task.began >= 20000000ull)
+            mg_info("art: %s waited %u ms for a task in the queue of %d threads, which had its priority", mg_thread_name(mg_thread_current()), (unsigned)((now - t_task.began) / 1000000u), t_task.pool);
+        t_task.began = now;
+        t_task.queued = 0;
+    } else if (now - t_task.began >= 20000000ull) {
+        mg_info("art: %s waited %u ms for a task of another thread's, %u of them till %s took it up", mg_thread_name(mg_thread_current()), (unsigned)((now - t_task.began) / 1000000u), (unsigned)(t_task.queued / 1000000u),
+                t_task.who[0] ? t_task.who : "a thread");
+        t_task.began = now;
+        t_task.queued = 0;
+    }
+    t_task.since = now;
+}
 static struct { u64 began; int n; struct { int tid; char doing[120]; } of[6]; } g_stop;        /* (one at a time: ART's own locks see to that) */
 
 /* A stop that took long says so, with what the threads it waited for did as they were asked: the app's sound breaks off in one. */
@@ -2780,6 +2822,17 @@ static int monitor_waits(int tid, int what)
         stop_over();
         return 0;
     }
+    if (g_task_trace < 0) g_task_trace = mg_flag("trace-task-waits") ? 1 : 0;
+    if (what == 6) {
+        static int none = -1;
+        if (none < 0) none = mg_flag("no-pool-lending") ? 1 : 0;
+        if (none) return 0;
+        mg_thread_waits_for_too(mg_gthread_host_of_tid(tid));
+        t_task.pool++;
+        return 0;
+    }
+    if (g_task_trace) task_wait(tid, what != 0);
+    if (tid < 0 && what) return 0;
     if (what) mg_thread_waits_for(mg_gthread_host_of_tid(tid));
     else mg_thread_waits_over();
     return 0;
@@ -5402,6 +5455,12 @@ static void large_kb_flag(const char *rest, void *user)
     if (n >= 12 && n <= 4096) *(u32 *)user = (u32)n;
 }
 
+static void stacks_flag(const char *rest, void *user)
+{
+    int *every = (int *)user;
+    if (rest[0] >= '1' && rest[0] <= '9') sscanf(rest, "%d-%d", &every[0], &every[1]);
+}
+
 static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
@@ -5730,12 +5789,16 @@ static bool create_vm(void)
     HS.report = (mg_addr)mg_ld_sym(art, "MeglerHotReport");
     HS.interval = (mg_addr)mg_ld_sym(art, "MeglerHotInterval");
     trace_when_flagged();
-    /* The flag trace-stacks: ART's dump of its threads every 10 s, 60 times (tools/android9-art/patch-art.py, "dumper"). */
-    if (mg_flag("trace-stacks")) {
-        mg_addr dumper = (mg_addr)mg_ld_sym(art, "MeglerStartThreadDumper");
-        if (dumper) {
-            MG_GFN(f_v_ii, dumper)(10, 60);
-            mg_info("art: every Java thread's stack in the log every 10 s (the flag trace-stacks)");
+    /* The flag trace-stacks: ART's dump of its threads every 10 s, 60 times (tools/android9-art/patch-art.py, "dumper"); trace-stacks-<s>-<times>: as often as that, for a start. */
+    {
+        int every[2] = { mg_flag("trace-stacks") ? 10 : 0, 60 };
+        mg_flags_each("trace-stacks-", stacks_flag, every);
+        if (every[0] > 0) {
+            mg_addr dumper = (mg_addr)mg_ld_sym(art, "MeglerStartThreadDumper");
+            if (dumper) {
+                MG_GFN(f_v_ii, dumper)(every[0], every[1]);
+                mg_info("art: every Java thread's stack in the log every %d s, %d times (the flags trace-stacks, trace-stacks-<s>-<times>)", every[0], every[1]);
+            }
         }
     }
     /* The phone's time zone as libcore's default (the dvm gives TimeZone a getter before its initialiser runs). */

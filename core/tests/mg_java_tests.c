@@ -8952,6 +8952,9 @@ static int run_procs(void)
     CHECK(wait_line("E/Megler: starting megler.test.procs.Broken failed: process megler.test.procs:broken ended as its Application was made", second, 60) > second);
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard Broken: 0 null", far ? "far" : "main");
     CHECK(wait_line(line, second, 60) > second);
+    /* Threads made by four threads at the same time, while two look for a security provider (Shown.threadsAtOnce): dvm/mg_dvm_art.c, code_process_art. */
+    snprintf(line, sizeof(line), "I/ProcsTest: %s threads at once: 1000 of 1000, providers found meanwhile: true", far ? "far" : "main");
+    CHECK(wait_line(line, second, 120) > second);
     /*
      * Then an activity of each process started from the other's code with an object of the app's own class among its extras, and
      * sent another in a second intent: each is of the receiving process's class (Seen; WeChat's WebViewStubProxyUI, report #337).

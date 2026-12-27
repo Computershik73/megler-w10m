@@ -7242,6 +7242,12 @@ patch('runtime/class_linker.cc', [
 # (monitor_lock_ is held at both calls: Megler's side takes locks of its own that nothing holds while it waits for one of ART's.)
 # And a task another thread runs: FutureTask.get parks with the task as the thread's parkBlocker, whose `runner` is the thread that runs it, null before it is run. ART's park is
 # Object.wait here (libcore's Thread.parkFor$), so it comes by Monitor::Wait. Asked only for a thread that has something to lend (MeglerLend's 2).
+# A task still in its executor's queue has no runner to lend to (-1). The executor is found by its threads -- a java.lang.Thread whose target is a ThreadPoolExecutor's
+# Worker, and in whose LinkedBlockingQueue the task is --, and all of them have the waiter's priority till it goes on (MeglerLend's 6): what stands before the task goes
+# quicker too. Where there is none such the wait ends after 4 ms as if for no reason, which Object.wait and LockSupport.park may, and FutureTask.get parks again, for
+# whoever runs the task by then.
+# And a thread that is waited for itself: Thread.join, and Android's HandlerThread.getLooper, wait on the java.lang.Thread. One that has not run yet has no tid to lend to
+# (-1 as well: both ask again in a loop).
 MONITOR_LEND = r'''// MEGLER: lend
 extern "C" {
 __attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begins) = nullptr;
@@ -7249,8 +7255,9 @@ __attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begi
 
 '''
 MONITOR_RUNNER = r'''// MEGLER: lendrunner
-// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, 0 for none.
-static pid_t MeglerRunnerWaitedFor(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_) {
+// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, or of the thread whose peer `on` is, the object it is
+// about to wait on; 0 for none, -1 for a task no thread runs yet and for a thread that has not run yet.
+static pid_t MeglerRunnerWaitedFor(Thread* self, ObjPtr<mirror::Object> on) REQUIRES_SHARED(Locks::mutator_lock_) {
   if (MeglerLend == nullptr || self->GetPeer() == nullptr || MeglerLend(0, 2) == 0) {
     return 0;
   }
@@ -7263,29 +7270,125 @@ static pid_t MeglerRunnerWaitedFor(Thread* self) REQUIRES_SHARED(Locks::mutator_
     }
   }
   ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  ObjPtr<mirror::Object> runner = nullptr;
   if (task == nullptr) {
-    return 0;
-  }
-  ObjPtr<mirror::Class> k = task->GetClass();
-  while (k != nullptr && !k->DescriptorEquals("Ljava/util/concurrent/FutureTask;")) {
-    k = k->GetSuperClass();
-  }
-  if (k == nullptr || (runner_field == nullptr && (runner_field = k->FindDeclaredInstanceField("runner", "Ljava/lang/Thread;")) == nullptr)) {
-    return 0;
-  }
-  ObjPtr<mirror::Object> runner = runner_field->GetObject(task);
-  if (runner == nullptr) {
-    return 0;
+    // MEGLER: lendthread
+    if (on == nullptr || !self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass()->IsAssignableFrom(on->GetClass())) {
+      return 0;
+    }
+    runner = on;
+  } else {
+    ObjPtr<mirror::Class> k = task->GetClass();
+    while (k != nullptr && !k->DescriptorEquals("Ljava/util/concurrent/FutureTask;")) {
+      k = k->GetSuperClass();
+    }
+    if (k == nullptr || (runner_field == nullptr && (runner_field = k->FindDeclaredInstanceField("runner", "Ljava/lang/Thread;")) == nullptr)) {
+      return 0;
+    }
+    runner = runner_field->GetObject(task);
+    if (runner == nullptr) {
+      return -1;
+    }
   }
   // (Under the lock a thread's end needs, its native half is there where its peer says so.)
   MutexLock mu(self, *Locks::thread_list_lock_);
   Thread* t = reinterpret_cast<Thread*>(static_cast<uintptr_t>(jni::DecodeArtField(WellKnownClasses::java_lang_Thread_nativePeer)->GetLong(runner)));
-  return t != nullptr && t != self ? t->GetTid() : 0;
+  if (t == nullptr || t == self) {
+    return 0;
+  }
+  return t->GetTid() != 0 ? t->GetTid() : -1;
+}
+
+// The threads of the executor in whose queue the FutureTask is that the calling thread is about to park for: their tids, how many.
+static int MeglerPoolWaitedFor(Thread* self, pid_t* tids, int most) REQUIRES_SHARED(Locks::mutator_lock_) {
+  static ArtField* blocker_field = nullptr;
+  static ArtField* target_field = nullptr;
+  static ArtField* pool_field = nullptr;
+  static ArtField* queue_field = nullptr;
+  static ArtField* head_field = nullptr;
+  static ArtField* next_field = nullptr;
+  static ArtField* item_field = nullptr;
+  ObjPtr<mirror::Class> thread_class = self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass();
+  if (blocker_field == nullptr) {
+    blocker_field = thread_class->FindDeclaredInstanceField("parkBlocker", "Ljava/lang/Object;");
+    target_field = thread_class->FindDeclaredInstanceField("target", "Ljava/lang/Runnable;");
+    if (blocker_field == nullptr || target_field == nullptr) {
+      return 0;
+    }
+  }
+  ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  ObjPtr<mirror::Object> pools[16];
+  bool has[16];
+  int n = 0, npools = 0;
+  if (task == nullptr) {
+    return 0;
+  }
+  MutexLock mu(self, *Locks::thread_list_lock_);
+  for (Thread* t : Runtime::Current()->GetThreadList()->GetList()) {
+    ObjPtr<mirror::Object> peer = t != self ? t->GetPeerFromOtherThread() : nullptr;
+    ObjPtr<mirror::Object> worker = peer != nullptr ? target_field->GetObject(peer) : nullptr;
+    if (worker == nullptr || !worker->GetClass()->DescriptorEquals("Ljava/util/concurrent/ThreadPoolExecutor$Worker;")) {
+      continue;
+    }
+    if (pool_field == nullptr) {
+      pool_field = worker->GetClass()->FindDeclaredInstanceField("this$0", "Ljava/util/concurrent/ThreadPoolExecutor;");
+      if (pool_field == nullptr) {
+        return 0;
+      }
+    }
+    ObjPtr<mirror::Object> pool = pool_field->GetObject(worker);
+    int k = 0;
+    while (k < npools && pools[k] != pool) {
+      k++;
+    }
+    if (k == npools) {
+      if (pool == nullptr || npools == static_cast<int>(arraysize(pools))) {
+        continue;
+      }
+      if (queue_field == nullptr) {
+        ObjPtr<mirror::Class> c = pool->GetClass();
+        while (c != nullptr && !c->DescriptorEquals("Ljava/util/concurrent/ThreadPoolExecutor;")) {
+          c = c->GetSuperClass();
+        }
+        queue_field = c != nullptr ? c->FindDeclaredInstanceField("workQueue", "Ljava/util/concurrent/BlockingQueue;") : nullptr;
+        if (queue_field == nullptr) {
+          return 0;
+        }
+      }
+      ObjPtr<mirror::Object> queue = queue_field->GetObject(pool);
+      pools[npools] = pool;
+      has[npools] = false;
+      if (queue != nullptr && queue->GetClass()->DescriptorEquals("Ljava/util/concurrent/LinkedBlockingQueue;")) {
+        if (head_field == nullptr) {
+          head_field = queue->GetClass()->FindDeclaredInstanceField("head", "Ljava/util/concurrent/LinkedBlockingQueue$Node;");
+        }
+        ObjPtr<mirror::Object> node = head_field != nullptr ? head_field->GetObject(queue) : nullptr;
+        if (node != nullptr && next_field == nullptr) {
+          item_field = node->GetClass()->FindDeclaredInstanceField("item", "Ljava/lang/Object;");
+          next_field = node->GetClass()->FindDeclaredInstanceField("next", "Ljava/util/concurrent/LinkedBlockingQueue$Node;");
+        }
+        // (Its locks are not taken: one taken out meanwhile names itself as the next.)
+        for (int steps = 0; node != nullptr && next_field != nullptr && item_field != nullptr && steps < 3000 && !has[npools]; steps++) {
+          ObjPtr<mirror::Object> next = next_field->GetObject(node);
+          if (next == node) {
+            break;
+          }
+          has[npools] = item_field->GetObject(node) == task;
+          node = next;
+        }
+      }
+      npools++;
+    }
+    if (has[k] && n < most) {
+      tids[n++] = t->GetTid();
+    }
+  }
+  return n;
 }
 
 '''
 patch('runtime/monitor.cc', [
-    ('lendinclude', '#include "lock_word-inl.h"\n', '#include "art_field-inl.h"  // MEGLER: lendinclude\n#include "jni_internal.h"\n', 'before'),
+    ('lendinclude', '#include "lock_word-inl.h"\n', '#include "art_field-inl.h"  // MEGLER: lendinclude\n#include "jni_internal.h"\n#include "thread_list.h"\n', 'before'),
     ('lend', 'namespace art {\n\nusing android::base::StringPrintf;\n', MONITOR_LEND, 'before'),
     ('lendwait', '''          monitor_contenders_.Wait(self);  // Still contended so wait.
 ''', '''          const int megler_owner = MeglerLend != nullptr ? owner_->GetTid() : 0;  // MEGLER: lendwait
@@ -7305,14 +7408,28 @@ patch('runtime/monitor.cc', [
 ''', '''  DCHECK(self != nullptr);
   DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
 
-  const int megler_runner = why == kSleeping ? 0 : MeglerRunnerWaitedFor(self);  // MEGLER: lendpark
+  const int megler_runner = why == kSleeping ? 0 : MeglerRunnerWaitedFor(self, GetObject());  // MEGLER: lendpark
+  pid_t megler_pool[12];
+  const int megler_npool = megler_runner == -1 ? MeglerPoolWaitedFor(self, megler_pool, arraysize(megler_pool)) : 0;
   monitor_lock_.Lock(self);
+''', 'replace'),
+    ('lendpoll', '''      if (why == kWaiting) {
+        self->GetWaitConditionVariable()->Wait(self);
+      } else {
+''', '''      if (why == kWaiting && megler_runner == -1 && megler_npool == 0) {  // MEGLER: lendpoll
+        self->GetWaitConditionVariable()->TimedWait(self, 4, 0);
+      } else if (why == kWaiting) {
+        self->GetWaitConditionVariable()->Wait(self);
+      } else {
 ''', 'replace'),
     ('lendparkbegins', '''  AppendToWaitSet(self);
   ++num_waiters_;
   int prev_lock_count = lock_count_;
 ''', '''  if (megler_runner != 0) {  // MEGLER: lendparkbegins
     MeglerLend(megler_runner, 1);
+    for (int k = 0; k < megler_npool; k++) {
+      MeglerLend(megler_pool[k], 6);
+    }
   }
 ''', 'before'),
     ('lendparkends', '''  {
@@ -7361,6 +7478,128 @@ patch('runtime/thread_list.cc', [
 
 ''', 'before'),
 ])
+
+
+# Who made each global reference and who let go of it, the last of each a slot: "accessed deleted Global" ends the app where such a reference is used next, by whoever has
+# it, and says nothing of who deleted it (Play Store on a BlackBerry Leap, one start in some twenty: a thread's peer, in Thread.nativeCreate). 32 bytes a slot, of those used.
+patch('runtime/java_vm_ext.cc', [
+    ('refhistory', '''jobject JavaVMExt::AddGlobalRef(Thread* self, ObjPtr<mirror::Object> obj) {
+''', '''// MEGLER: refhistory (tools/android9-art/patch-art.py)
+struct MeglerRefNote {
+  uint32_t made, gone;
+  void* made_from;
+  void* gone_from;
+  uint32_t made_ms, gone_ms;
+  int32_t made_by, gone_by;
+};
+static MeglerRefNote g_megler_refs[51200];
+
+static MeglerRefNote* MeglerRefSlot(const void* ref) {
+  const uint32_t at = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref)) >> 4;  // (the kind's two bits and the serial's)
+  return ref != nullptr && at < arraysize(g_megler_refs) ? &g_megler_refs[at] : nullptr;
+}
+
+void MeglerRefMade(const void* ref, void* from) {
+  MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  if (n == nullptr) {
+    return;
+  }
+  n->made = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref));
+  n->made_from = from;
+  n->made_ms = static_cast<uint32_t>(MilliTime());
+  n->made_by = self != nullptr ? self->GetTid() : 0;
+}
+
+void MeglerRefGone(const void* ref, void* from) {
+  MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  if (n == nullptr) {
+    return;
+  }
+  n->gone = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref));
+  n->gone_from = from;
+  n->gone_ms = static_cast<uint32_t>(MilliTime());
+  n->gone_by = self != nullptr ? self->GetTid() : 0;
+}
+
+static std::string MeglerRefPlace(void* from) {
+  Dl_info info;
+  if (from != nullptr && dladdr(from, &info) != 0 && info.dli_fname != nullptr) {
+    return android::base::StringPrintf("%s+0x%zx", info.dli_fname,
+                                       reinterpret_cast<size_t>(from) - reinterpret_cast<size_t>(info.dli_fbase));
+  }
+  return android::base::StringPrintf("%p", from);
+}
+
+void MeglerRefSay(const void* ref, const void* page, uint32_t first, uint32_t count, uint32_t there) {
+  const MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  const uint32_t now = static_cast<uint32_t>(MilliTime());
+  uint32_t live = 0;
+  if (n == nullptr) {
+    return;
+  }
+  for (uint32_t i = first; i < first + count && i < arraysize(g_megler_refs); i++) {
+    live += g_megler_refs[i].made != 0 && g_megler_refs[i].made != g_megler_refs[i].gone ? 1 : 0;
+  }
+  LOG(ERROR) << android::base::StringPrintf(
+      "MEGLER: the reference %p, asked for by thread %d: its slot's last was %#x, made %u ms ago by thread %d from ", ref,
+      self != nullptr ? self->GetTid() : 0, n->made, now - n->made_ms, n->made_by) << MeglerRefPlace(n->made_from)
+      << android::base::StringPrintf("; and the last deleted there %#x, %u ms ago by thread %d from ", n->gone,
+                                     now - n->gone_ms, n->gone_by) << MeglerRefPlace(n->gone_from)
+      << android::base::StringPrintf("; of the %u slots of its page of the table, %p, %u hold one and %u should", count,
+                                     page, there, live);
+}
+
+''', 'before'),
+    ('refhistorymade', '''    ref = globals_.Add(kIRTFirstSegment, obj, &error_msg);
+  }
+''', '''  MeglerRefMade(ref, __builtin_return_address(0));  // MEGLER: refhistorymade
+''', 'after'),
+    ('refhistorygone', '''  {
+    WriterMutexLock mu(self, *Locks::jni_globals_lock_);
+    if (!globals_.Remove(kIRTFirstSegment, obj)) {
+''', '''  MeglerRefGone(obj, __builtin_return_address(0));  // MEGLER: refhistorygone
+''', 'before'),
+])
+patch('runtime/indirect_reference_table-inl.h', [
+    ('refsaydecl', '''namespace art {
+''', '''
+// MEGLER: refsaydecl (runtime/java_vm_ext.cc)
+void MeglerRefSay(const void* ref, const void* page, uint32_t first, uint32_t count, uint32_t there);
+''', 'after'),
+    ('refsay', '''    AbortIfNoCheckJNI(android::base::StringPrintf("JNI ERROR (app bug): accessed deleted %s %p",
+''', '''    if (kind_ == kGlobal) {
+      // MEGLER: refsay (and how many of its page's are there: none, where the page was lost and not the reference deleted)
+      const uint32_t megler_page = kPageSize / sizeof(IrtEntry), megler_first = idx / megler_page * megler_page;
+      const uint32_t megler_end = std::min(megler_first + megler_page, static_cast<uint32_t>(top_index));
+      uint32_t megler_there = 0;
+      for (uint32_t i = megler_first; i < megler_end; i++) {
+        megler_there += table_[i].GetReference()->IsNull() ? 0 : 1;
+      }
+      MeglerRefSay(iref, &table_[megler_first], megler_first, megler_end - megler_first, megler_there);
+    }
+''', 'before'),
+])
+patch('runtime/jni_internal.cc', [
+    ('refhistoryjni', '''namespace art {
+''', '''
+void MeglerRefMade(const void* ref, void* from);  // MEGLER: refhistoryjni (runtime/java_vm_ext.cc)
+void MeglerRefGone(const void* ref, void* from);
+''', 'after'),
+    ('refhistorynew', '''    ObjPtr<mirror::Object> decoded_obj = soa.Decode<mirror::Object>(obj);
+    return soa.Vm()->AddGlobalRef(soa.Self(), decoded_obj);
+''', '''    ObjPtr<mirror::Object> decoded_obj = soa.Decode<mirror::Object>(obj);
+    jobject megler_ref = soa.Vm()->AddGlobalRef(soa.Self(), decoded_obj);  // MEGLER: refhistorynew
+    MeglerRefMade(megler_ref, __builtin_return_address(0));
+    return megler_ref;
+''', 'replace'),
+    ('refhistorydelete', '''    vm->DeleteGlobalRef(self, obj);
+''', '''    MeglerRefGone(obj, __builtin_return_address(0));  // MEGLER: refhistorydelete
+''', 'after'),
+])
+
 
 
 write_patched()

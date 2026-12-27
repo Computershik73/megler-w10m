@@ -2839,14 +2839,22 @@ static int code_process_dvm(void)
 
 static int code_process_art(void)
 {
+    mg_artvm_call call;
     mg_jvalue r;
+    int scope = 0;
     r.l = NULL;
     if (!mg_artvm_in_platform_native() || mg_dvm_pending()) return 0;
-    if (!mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) {
-        mg_dvm_clear_pending();
-        return 0;
-    }
-    return mg_dvm_library_scope(mg_dvm_art_scope_of_loader(r.l));
+    /*
+     * As a native of Megler's is called: what it is given is held till its end. ART is in a native of its own here -- Thread.nativeCreate, as it makes the thread --, where
+     * the loader's handle was nobody's, and another thread's native that had it too let go of its reference as it ended, between its finding here and its use: "accessed
+     * deleted Global", and the app's end. Two threads that made threads at the same time were enough, in an app with Google Play services in it: the Play Store ended so
+     * on a BlackBerry Leap, one start in some forty.
+     */
+    mg_artvm_call_begin(&call);
+    if (mg_dvm_call_static("dalvik/system/VMStack", "getClosestUserClassLoader", "()Ljava/lang/ClassLoader;", NULL, &r)) scope = mg_dvm_library_scope(mg_dvm_art_scope_of_loader(r.l));
+    else mg_dvm_clear_pending();
+    mg_artvm_call_end(&call);
+    return scope;
 }
 
 /* libcore.io.Linux.getpid (android.system.Os.getpid): the pid of the process whose code asks, as Process.myPid says it. */

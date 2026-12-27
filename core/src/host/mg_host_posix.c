@@ -1589,7 +1589,7 @@ struct mg_thread {
     volatile bool placed, by_app;
 #if defined(__QNXNTO__)
     /* Whom it waits for, and to whom it lent its priority for that (mg_thread_waits_for); how many lend it theirs now, and the highest (g_lend_lock). */
-    mg_thread *waits_for, *lent[4];
+    mg_thread *waits_for, *lent[12];
     int nlent, lenders, lent_level;
 #endif
     /* In a copy of the process (mg_host_fork): a thread of the parent's, which is not here. Nothing is sent to it. */
@@ -1927,7 +1927,7 @@ void mg_thread_waits_for(mg_thread *owner)
     pthread_mutex_lock(&g_lend_lock);
     me->waits_for = owner;
     level = me->lenders > 0 && me->lent_level > me->level ? me->lent_level : me->level;
-    for (t = owner, n = 0; level > 0 && t && t != me && t->listed && n < (int)MG_COUNT(me->lent); t = t->waits_for) {
+    for (t = owner, n = 0; level > 0 && t && t != me && t->listed && n < 4; t = t->waits_for) {
         if (t->lenders++ == 0 || level > t->lent_level) {
             t->lent_level = level;
             if (level > t->level || t->by_app) prio_give(t->t, level > t->level ? level : t->level, false);
@@ -1939,13 +1939,32 @@ void mg_thread_waits_for(mg_thread *owner)
     pthread_rwlock_unlock(&g_list_lock);
 }
 
+void mg_thread_waits_for_too(mg_thread *t)
+{
+    mg_thread *const me = t_current;
+    int level;
+    if (!me || !t || t == me || g_prio_off) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    level = me->lenders > 0 && me->lent_level > me->level ? me->lent_level : me->level;
+    if (level > 0 && t->listed && me->nlent < (int)MG_COUNT(me->lent)) {
+        if (t->lenders++ == 0 || level > t->lent_level) {
+            t->lent_level = level;
+            if (level > t->level || t->by_app) prio_give(t->t, level > t->level ? level : t->level, false);
+        }
+        me->lent[me->nlent++] = t;
+    }
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
 bool mg_thread_can_lend(void) { return t_current && !g_prio_off && (t_current->level > 0 || t_current->lenders > 0); }
 
 void mg_thread_waits_over(void)
 {
     mg_thread *const me = t_current;
     int i;
-    if (!me || !me->waits_for) return;
+    if (!me || (!me->waits_for && !me->nlent)) return;
     pthread_rwlock_rdlock(&g_list_lock);
     pthread_mutex_lock(&g_lend_lock);
     me->waits_for = NULL;
@@ -2723,6 +2742,20 @@ bool mg_thread_doing(u32 id, char *out, size_t size)
     return true;
 }
 
+void mg_threads_doing_beside(u32 id)
+{
+    char name[32] = "", doing[340];
+    const char *end;
+    int i;
+    if (pthread_getname_np((pthread_t)id, name, sizeof(name)) != EOK || !(end = strrchr(name, '-')) || !end[1]) return;
+    for (i = 1; i < 1024; i++) {
+        char other[32] = "";
+        const char *at;
+        if (pthread_getname_np((pthread_t)i, other, sizeof(other)) != EOK || !(at = strrchr(other, '-')) || strcmp(at, end)) continue;
+        if (mg_thread_doing((u32)i, doing, sizeof(doing))) mg_info("  %s: %s", other, doing);
+    }
+}
+
 int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
 {
     procfs_status st;
@@ -2959,6 +2992,29 @@ bool mg_lock_try(mg_lock *l)
 {
     if (pthread_mutex_trylock(&l->m) != 0) return false;
     l->owner = t_current;
+    return true;
+}
+bool mg_lock_acquire_by(mg_lock *l, u64 deadline)
+{
+#if defined(__QNXNTO__)
+    struct timespec ts;
+    int r;
+    if (mg_lock_try(l)) return true;
+    ts.tv_sec = (time_t)(deadline / 1000000000ull);
+    ts.tv_nsec = (long)(deadline % 1000000000ull);
+    {
+        WAIT_BEGIN_ON(MG_WAIT_LOCK, l->name, l, l->owner);
+        r = pthread_mutex_timedlock_monotonic(&l->m, &ts);
+        WAIT_END();
+    }
+    if (r != 0) return false;
+    l->owner = t_current;
+#else
+    while (!mg_lock_try(l)) {
+        if (mg_time_monotonic_ns() >= deadline) return false;
+        mg_sleep_ns(50000ull);
+    }
+#endif
     return true;
 }
 #if defined(__QNXNTO__)
@@ -4835,17 +4891,15 @@ void mg_file_bring(const char *path, bool wait)
     else if (!mg_atomic_xchg(&g_bringing, 1) && (t = mg_thread_start(bring_main, NULL, 64 * 1024, "files ahead")) != NULL) mg_thread_detach(t);
 }
 
+/*
+ * (At the app's own priority, not below every thread of its: a page brought in is had with the process' addresses in hand, and one that waits for a processor with them keeps
+ * every mapping made and unmade meanwhile waiting -- 8.6 MB of code took 24 s beside Play Store's start, and a mapping up to half a second. So it is over in one, and what else
+ * the process asks of its memory takes half as long meanwhile: probe/lowfault.c.)
+ */
 static MG_HOSTCB void ram_main(void *arg)
 {
-    struct sched_param p;
-    int policy, turn;
+    int turn;
     (void)arg;
-    if (pthread_getschedparam(pthread_self(), &policy, &p) == 0) {
-        /* (Below every thread of the app's.) */
-        memset(&p, 0, sizeof(p));
-        p.sched_priority = g_prio_base > 2 ? g_prio_base - 1 : g_prio_base;
-        pthread_setschedparam(pthread_self(), SCHED_RR, &p);
-    }
     for (turn = 0; turn < 3; turn++) {
         const i32 me = (i32)getpid();
         i32 other;
@@ -8661,26 +8715,29 @@ static pthread_mutex_t *host_lock_at(int i)
     return i < FUTEX_LINES ? &g_futex[i].m : NULL;
 }
 
-/* (As the layer's own, bionic/mg_proc.c: the one that was not to be had is waited for, and held as the others are tried.) */
+/*
+ * (As the layer's own, bionic/mg_proc.c: the one that was not to be had is waited for, and held as the others are tried. In the
+ * kernel's queue, first of all by this thread's priority then: a look every now and then, a clock's tick of a millisecond apart
+ * here, found one that others take again and again taken each time, for a second.)
+ */
+static int g_fork_not_had;             /* which that was the last time, for the log; -1: none */
 static bool host_locks_take(void)
 {
     const u64 start = mg_time_monotonic_ns();
+    const struct timespec until = monotonic_in(1000000000ull);
     pthread_mutex_t *m;
     int i, first = -1, next;
+    g_fork_not_had = -1;
     pthread_once(&g_futex_once, futex_setup);
     for (;;) {
-        if (first >= 0)
-            while (pthread_mutex_trylock(host_lock_at(first)) != 0) {
-                if (mg_time_monotonic_ns() - start > 1000000000ull) return false;
-                mg_sleep_ns(50000ull);
-            }
+        if (first >= 0 && pthread_mutex_timedlock_monotonic(host_lock_at(first), &until) != 0) return false;
         for (i = 0; (m = host_lock_at(i)) != NULL; i++)
             if (i != first && pthread_mutex_trylock(m) != 0) break;
         if (!m) return true;
         next = i;
         while (i-- > 0) if (i != first) pthread_mutex_unlock(host_lock_at(i));
         if (first >= 0) pthread_mutex_unlock(host_lock_at(first));
-        first = next;
+        g_fork_not_had = first = next;
         if (mg_time_monotonic_ns() - start > 1000000000ull) return false;
     }
 }
@@ -8818,7 +8875,8 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
     }
 #if defined(__QNXNTO__)
     if (pid > 0 && g_fork_ms[0] + g_fork_ms[1] + g_fork_ms[2] >= 300)
-        mg_info("fork: a slow copy: the places of the files being written given %u ms, the host's locks had %u, the heap's and the copy itself %u", g_fork_ms[0], g_fork_ms[1], g_fork_ms[2]);
+        mg_info("fork: a slow copy: the places of the files being written given %u ms, the host's locks had %u (number %d last), the heap's and the copy itself %u", g_fork_ms[0], g_fork_ms[1],
+                g_fork_not_had, g_fork_ms[2]);
 #endif
     if (!locks && pid > 0) mg_warn("fork: the host's own locks were not all to be had in 1 s: the copy has them anew all the same");
     if (pid == 0) {
