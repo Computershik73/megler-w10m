@@ -583,8 +583,24 @@ public class Resources {
     public void getValueForDensity(int id, int density, TypedValue out, boolean resolveRefs) { getValue(id, out, resolveRefs); }
     public void getValue(String name, TypedValue out, boolean resolveRefs) { int id = getIdentifier(name, "string", null); getValue(id, out, resolveRefs); }
 
+    /** The styles whose parents are being looked up, the last one first (meglerBag). */
+    private static final class Under {
+        final int id;
+        final Under up;
+        Under(int id, Under up) { this.id = id; this.up = up; }
+        static boolean has(Under u, int id) {
+            for (; u != null; u = u.up) if (u.id == id) return true;
+            return false;
+        }
+    }
     /** A bag (style, array, plurals, attr): its items with parents' first; null when the id is not a bag. */
-    public Bag meglerBag(int id) {
+    public Bag meglerBag(int id) { return meglerBag(id, null); }
+    /*
+     * An app's styles may be each other's parents in a ring: aapt2 makes them without a word. Android's AssetManager2 takes a
+     * parent it is already under for none, so each has the items of all, and so here. Deezer's artist page has such styles;
+     * it was not opened, after some thousand calls of this one ("stack size 3MB", a Lumia 950 XL, 0.1.0.989).
+     */
+    private Bag meglerBag(int id, Under under) {
         if (id == 0) return null;
         HashMap<Integer, Bag> cache = bagCache();
         Bag cached = cache.get(id);
@@ -597,7 +613,7 @@ public class Resources {
         if (t == sFramework && mResourcesImpl.mCfg.night()) {
             int dark = nightDialog(id);
             if (dark != 0) {
-                b = meglerBag(dark);
+                b = meglerBag(dark, under);
                 cache.put(id, b);
                 return b;
             }
@@ -608,8 +624,8 @@ public class Resources {
             }
         }
         int parent = t.bagParent(e);
-        if (parent != 0 && parent != id) {
-            Bag pb = meglerBag(parent);
+        if (parent != 0 && parent != id && !Under.has(under, parent)) {
+            Bag pb = meglerBag(parent, new Under(id, under));
             if (pb != null) { for (int i = 0; i < pb.n; i++) b.put(pb.keys[i], pb.types[i], pb.data[i], pb.strings[i], pb.dens[i]); }
         }
         int n = t.bagCount(e);
