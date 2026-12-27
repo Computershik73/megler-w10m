@@ -92,6 +92,8 @@ void mg_audio_film_begins(void);
  * first voice. Any thread. The Java driver's sampler asks, to rest while the app is neither seen nor heard (drivers/mg_java.c).
  */
 bool mg_audio_heard_within(u32 ms);
+/* The tests' word: after how long with nothing played the mixer rests (megler_audio_host.rest), 3000 ms as Android's until then. */
+void mg_audio_rest_after(int ms);
 
 /*
  * PCM written into a stream, which waits while the stream's buffers are full: AAudio's written streams
