@@ -18,6 +18,9 @@
 #   MEGLER_QEMU_CPU     cortex-a7
 #   MEGLER_DEX2OAT_JOBS dex2oat's threads (4)
 #   MEGLER_DEX2OAT_FILTER  its compiler filter (speed)
+#   MEGLER_ANDROID9     the folder with lib-art, root-art/framework and root/framework, where image/ is made (build/android9)
+#   MEGLER_ART_BASE     where the image is to be, the core's MG_ART_IMAGE_AT for that host (0x50000000; iOS: tools/ios-art-image.sh)
+#   MEGLER_ART_VARIANT  the processor its code is for (cortex-a7, which divides: iOS's A4 and A5 do not, cortex-a9)
 #   MEGLER_BOOT_CLASSES the classes the boot image holds ready made, a file of names (tools/android9-art/boot-classes.txt, which says
 #                       what they are for); none: those the runtime itself is made of alone, as before 2026-12-27
 #   MEGLER_FRAMEWORK_CLASSES  the classes of Megler's framework that an image beside its odex holds ready made (Android's app image, oat/arm/<name>.art),
@@ -25,7 +28,9 @@
 set -euo pipefail
 ROOT="$(cd "$(dirname "$0")/.." && pwd)"
 cd "$ROOT"
-A9=build/android9
+A9="${MEGLER_ANDROID9:-build/android9}"
+BASE="${MEGLER_ART_BASE:-0x50000000}"
+VARIANT="${MEGLER_ART_VARIANT:-cortex-a7}"
 CPU="${MEGLER_QEMU_CPU:-cortex-a7}"
 JOBS="${MEGLER_DEX2OAT_JOBS:-4}"
 FILTER="${MEGLER_DEX2OAT_FILTER:-speed}"
@@ -44,8 +49,8 @@ for j in core-oj core-libart conscrypt okhttp bouncycastle apache-xml; do BOOT+=
 ARGS=""
 for d in "${BOOT[@]}"; do ARGS="$ARGS --dex-file=$d --dex-location=$d"; done
 ARGS="$ARGS --image=/data/arm/boot.art --oat-file=/data/arm/boot.oat --oat-location=/system/framework/arm/boot.oat"
-ARGS="$ARGS --instruction-set=arm --instruction-set-variant=cortex-a7 --instruction-set-features=default"
-ARGS="$ARGS --base=0x50000000 --compiler-filter=$FILTER -j$JOBS --no-generate-debug-info --no-generate-mini-debug-info"
+ARGS="$ARGS --instruction-set=arm --instruction-set-variant=$VARIANT --instruction-set-features=default"
+ARGS="$ARGS --base=$BASE --compiler-filter=$FILTER -j$JOBS --no-generate-debug-info --no-generate-mini-debug-info"
 ARGS="$ARGS --avoid-storing-invocation --runtime-arg -Xms64m --runtime-arg -Xmx512m ${MEGLER_DEX2OAT_EXTRA:-}"
 CLASSES="${MEGLER_BOOT_CLASSES:-$ROOT/tools/android9-art/boot-classes.txt}"
 CLASSES_COPY=true
@@ -70,7 +75,7 @@ FRAMEWORK=""
 for f in "$A9/root/framework/"megler-framework*.dex; do FRAMEWORK="$FRAMEWORK $(basename "$f" .dex)"; done
 BOOTCP=$(IFS=:; echo "${BOOT[*]}")
 FARGS="--boot-image=/system/framework/boot.art --stored-class-loader-context=\\& --instruction-set=arm"
-FARGS="$FARGS --instruction-set-variant=cortex-a7 --instruction-set-features=default --compiler-filter=$FILTER -j$JOBS"
+FARGS="$FARGS --instruction-set-variant=$VARIANT --instruction-set-features=default --compiler-filter=$FILTER -j$JOBS"
 FARGS="$FARGS --no-generate-debug-info --no-generate-mini-debug-info --avoid-storing-invocation"
 FARGS="$FARGS --runtime-arg -Xbootclasspath:$BOOTCP --runtime-arg -Xbootclasspath-locations:$BOOTCP"
 FARGS="$FARGS --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xmx512m ${MEGLER_DEX2OAT_EXTRA:-}"
@@ -182,7 +187,7 @@ if [ "$(cat "$A9/image/extra/.inputs" 2>/dev/null)" != "$EXTRA_INPUTS" ]; then
   FWCP=""
   for f in "$A9/root/framework/"megler-framework*.dex; do FWCP="$FWCP${FWCP:+:}/system/megler-art/$(basename "$f")"; done
   WARGS="--boot-image=/system/framework/boot.art '--class-loader-context=PCL[];PCL[$FWCP]' --instruction-set=arm"
-  WARGS="$WARGS --instruction-set-variant=cortex-a7 --instruction-set-features=default --compiler-filter=$FILTER -j$JOBS"
+  WARGS="$WARGS --instruction-set-variant=$VARIANT --instruction-set-features=default --compiler-filter=$FILTER -j$JOBS"
   WARGS="$WARGS --compact-dex-level=none --no-generate-debug-info --no-generate-mini-debug-info --avoid-storing-invocation"
   WARGS="$WARGS --runtime-arg -Xbootclasspath:$BOOTCP --runtime-arg -Xbootclasspath-locations:$BOOTCP"
   WARGS="$WARGS --runtime-arg -Xnorelocate --runtime-arg -Xms64m --runtime-arg -Xmx512m ${MEGLER_DEX2OAT_EXTRA:-}"

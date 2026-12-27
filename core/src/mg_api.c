@@ -401,7 +401,7 @@ bool megler_init(const megler_config *config)
     if (!mg_core_init()) return false;
     /* ART's boot image's addresses, held before anything else takes them (mg_mmap_hold_for_art; its base, --base in
      * tools/android9-art-image.sh). */
-    if (mg_artvm_presumed() && !mg_flag("art-no-image")) mg_mmap_hold_for_art((void *)(uintptr_t)0x50000000u);
+    if (mg_artvm_presumed() && !mg_flag("art-no-image")) mg_mmap_hold_for_art((void *)(uintptr_t)MG_ART_IMAGE_AT);
     /*
      * The flag mesa-probe: what the graphics kernel's driver lets Mesa's D3DKMT core do, step by step, on a thread of its
      * own from the start (host/mg_kmt_probe.c): a GPU that Mesa was never tried on (the Lumia 950 XL's Adreno 430), and

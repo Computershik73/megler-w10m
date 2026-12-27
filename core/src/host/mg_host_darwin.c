@@ -110,7 +110,9 @@ void *mg_mem_reserve_largest(size_t size, size_t keep)
 struct mg_section {
     u32 entry;
     u64 size;
+    int fd;                            /* a file's (mg_section_of_file), its private views the file's own: -1 not */
 };
+static bool code_views_run(void);
 
 static volatile i32 g_views_kb;
 
@@ -139,6 +141,7 @@ mg_section *mg_section_create(u64 size)
         return NULL;
     }
     s->entry = entry;
+    s->fd = -1;
     s->size = size;
     return s;
 }
@@ -237,11 +240,25 @@ static void private_views_cut(u8 *p, size_t size, bool own)
     mg_lock_release(&g_private_views_lock);
 }
 
+/* A view of a file's section, no-access, at `at`: over what is there (`over`), or where nothing is. */
+static bool file_view_at(mg_section *s, u64 offset, size_t size, void *at, bool over)
+{
+    void *v = mm(at, size, PROT_NONE, MAP_PRIVATE | (over ? MAP_FIXED : 0), s->fd, offset);
+    if (v == MAP_FAILED) return false;
+    if (v != at) {
+        munmap(v, size);
+        return false;
+    }
+    views_count(size, 1);
+    return true;
+}
+
 void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 {
     void *v;
     if (!s || !size || !at) return NULL;
     size = MG_ALIGN_UP(size, MG_PAGE);
+    if (s->fd >= 0) return file_view_at(s, offset, size, at, false) ? at : NULL;
     v = mg_sys_mem_map_at(s->entry, (u32)offset, (u32)(offset >> 32), (u32)size, at, 0);
     if (!v) return NULL;
     views_count(size, 1);
@@ -260,22 +277,30 @@ void *mg_section_map_private(mg_section *s, u64 offset, size_t size, void *at)
 }
 
 /* (A file's section for views at exact addresses: none here -- such mappings stay copies, bionic/mg_libc_mem.c's oat views.) */
+/* (To be run only where such views may be: code_views_run.) */
 mg_section *mg_section_of_file(const char *path, bool exec)
 {
-    (void)path;
-    (void)exec;
-    return NULL;
+    mg_sys_stat st;
+    mg_section *s;
+    int fd;
+    if (!path || (exec && !code_views_run()) || (fd = open(path, O_RDONLY)) < 0) return NULL;
+    fcntl(fd, F_SETFD, FD_CLOEXEC);
+    if (mg_sys_fstat(fd, &st) != 0 || (st.mode & S_IFMT_) != S_IFREG || !(s = (mg_section *)calloc(1, sizeof(*s)))) {
+        close(fd);
+        return NULL;
+    }
+    s->fd = fd;
+    s->size = (u64)st.size;
+    return s;
 }
 
 int mg_section_map_over(mg_section *s, u64 offset, size_t size, void *at, size_t whole, bool *head, bool *tail)
 {
-    (void)s;
-    (void)offset;
-    (void)size;
-    (void)at;
-    (void)whole;
     *head = *tail = true;
-    return 0;
+    if (!s || s->fd < 0 || !size || size > whole) return 0;
+    if (file_view_at(s, offset, size, at, true)) return 1;
+    *head = mm(at, size, PROT_NONE, MAP_PRIVATE | MAP_ANON | MAP_FIXED, -1, 0) == at;
+    return *head ? 0 : -1;
 }
 
 void *mg_section_unmap_reserve(void *base, size_t size)
@@ -335,7 +360,8 @@ bool mg_section_write(mg_section *s, u64 offset, const void *buf, size_t n)
 void mg_section_close(mg_section *s)
 {
     if (!s) return;
-    mg_sys_mem_free(s->entry);
+    if (s->fd >= 0) close(s->fd);
+    else mg_sys_mem_free(s->entry);
     free(s);
 }
 

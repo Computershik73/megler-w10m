@@ -2948,7 +2948,11 @@ static bool fixed_file_join(u8 *p, size_t len, int prot, int fd, u64 offset)
 #define ART_HOLD_PIECE (1u << 20)
 /* (QNX: what holding addresses costs goes by their number, 40 us a megabyte, and they are free there as ART starts, what is mapped going lower:
    the image's own and its oat file's, 33 MB of them.) */
+#if defined(__APPLE__)
+#define ART_HOLD_PIECES 32             /* (iOS: a process has 750 MB in all) */
+#else
 #define ART_HOLD_PIECES (MG_RESERVATION_PARTS ? 48 : 128)
+#endif
 static u8 *g_art_hold[ART_HOLD_PIECES];
 static u8 *g_art_hold_base;
 static volatile i32 g_art_hold_left;

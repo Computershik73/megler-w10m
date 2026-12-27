@@ -785,6 +785,17 @@ bool mg_mmap_named_at(const void *p, char *name, size_t cap, u64 *offset);
 const char *mg_mmap_view_whose(const void *base);
 /* Whether an address is in a mapping of the app's (mmap's, of a library's or of its own code): not the layer's own memory. */
 bool mg_mmap_holds(const void *p);
+/*
+ * Where ART's boot image is made for (--base in tools/android9-art-image.sh), held from the core's start. A 32-bit iOS process
+ * has nothing of its own above 0x40000000 and the system's libraries from some 0x30000000 up, and maps from the bottom: an image
+ * of its own there (tools/ios-art-image.sh), 24 MB below them.
+ */
+#define MG_ART_IMAGE_AT_IOS 0x28000000u
+#if defined(__APPLE__)
+#define MG_ART_IMAGE_AT MG_ART_IMAGE_AT_IOS
+#else
+#define MG_ART_IMAGE_AT 0x50000000u
+#endif
 /* Where Google Play services' image of classes is made for, their code right behind it (artvm/mg_artvm.c), and the room kept for the two (mg_libc_mem.c). */
 #define MG_GMS_IMAGE_AT 0x49000000u
 #define MG_GMS_IMAGE_ROOM ((size_t)56 << 20)

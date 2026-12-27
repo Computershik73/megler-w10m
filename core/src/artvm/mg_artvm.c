@@ -1292,6 +1292,12 @@ static struct {
     u32 kept, lost, all;
 } SC = { MG_LOCK_INIT };
 
+/*
+ * A function of the core's as ART is given it: ART's compiled code keeps its thread in r9 across every call, which iOS's own functions
+ * may change (mg_host_entry, a stub there that puts it back; the function itself elsewhere).
+ */
+static void *entry(void *fn) { return mg_host_entry(fn); }
+
 static void stub_called(const char *method, const char *caller)
 {
     char one[400];
@@ -1366,7 +1372,7 @@ static void stubs_set(mg_lib *art)
         free(bits);
         return;
     }
-    *called = (void *)stub_called;
+    *called = entry((void *)stub_called);
 }
 
 void mg_artvm_hot_rest(bool rest)
@@ -1705,8 +1711,14 @@ void mg_artvm_native_allocation(i64 bytes)
  * ended as a picture of 3 MB found no room while 83 MB waited behind its heap's 66 (0.1.0.1015, HP Elite x3). And where the reserves that
  * are left are smaller than what found no room.
  */
+#if defined(__APPLE__)
+/* (A 32-bit iOS process has 750 MB of addresses for everything, not 2 GB: ART ended at its start, which found no 256 of them.) */
+#define HEAP_CAPACITY_MB 128u
+#define HEAP_LIMIT_MB 96u
+#else
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
+#endif
 #define HEAP_CLEAR_MARGIN ((u64)48 << 20)
 #define HEAP_LOWEST ((u64)96 << 20)            /* the lowered limit at the least, once an allocation found no room */
 #define HEAP_LOWEST_EARLY ((u64)128 << 20)     /* and while the addresses only run short */
@@ -2718,7 +2730,7 @@ static int bind_class(void *env, const char *cls_name, bool *full)
         if (slot < 0) continue;
         ms[count].name = cn[k].name;
         ms[count].sig = cn[k].sig;
-        ms[count++].fn = k_tramps[slot];
+        ms[count++].fn = entry(k_tramps[slot]);
     }
     mg_lock_release(&g_natives_lock);
     /* (Where ART refuses them the slots stay, unused: another thread's native may have been bound since.) */
@@ -2753,7 +2765,7 @@ static void *find_native(const char *cls, const char *name, const char *sig, int
         slot = slot_new(e, cls, name, sig, is_static != 0);
         full = slot < 0 && A.nnatives >= MG_ART_SLOTS;
     }
-    if (slot >= 0) fn = k_tramps[slot];
+    if (slot >= 0) fn = entry(k_tramps[slot]);
     mg_lock_release(&g_natives_lock);
     if (full) mg_warn("art: more natives than the %d trampolines: %s.%s%s is not bound", MG_ART_SLOTS, cls, name, sig);
     if (fn && !bound_when_called(cls)) mg_info("art: %s.%s%s bound when ART asked for it (a class of a loader of its own)", cls, name, sig);
@@ -3153,6 +3165,13 @@ static void aot_files_free(aot_files *f)
 /* And that of Google Play services' code in every app, below the framework's images. */
 #define GMS_IMAGE_AT MG_GMS_IMAGE_AT
 
+/* The processor an app's code is compiled for: the phones' and qemu's divide; the A4 and the A5 of iOS's devices do not. */
+#if defined(__APPLE__)
+#define ART_VARIANT "cortex-a9"
+#else
+#define ART_VARIANT "cortex-a7"
+#endif
+
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
                        const mg_aot_plan *plan, int swap_fd, const aot_files *files)
@@ -3181,7 +3200,7 @@ static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location
     argv[argc++] = (char *)"--boot-image=/system/framework/boot.art";
     argv[argc++] = (char *)ctx;
     argv[argc++] = (char *)"--instruction-set=arm";
-    argv[argc++] = (char *)"--instruction-set-variant=cortex-a7";
+    argv[argc++] = (char *)"--instruction-set-variant=" ART_VARIANT;
     argv[argc++] = (char *)"--instruction-set-features=default";
     argv[argc++] = (char *)filter;
     argv[argc++] = threads_arg;
@@ -5280,7 +5299,7 @@ static void string_swaps_to_art(mg_lib *art)
                     "\"stringswap\"): \"%s\" stays itself (%s)", from, why);
             continue;
         }
-        *said = (void *)art_string_swapped;
+        *said = entry((void *)art_string_swapped);
         at = MG_GFN(f_i_ss, add)(from, to);
         if (at >= 0 && at < (int)MG_COUNT(g_art_swap_of)) g_art_swap_of[at] = i;
         else mg_warn("strings: ART took no more strings to give as others: \"%s\" stays itself (%s)", from, why);
@@ -5359,8 +5378,8 @@ static bool create_vm(void)
     if (art) {
         void **enter = (void **)mg_ld_sym(art, "MeglerLibraryScopeEnter"), **leave = (void **)mg_ld_sym(art, "MeglerLibraryScopeLeave");
         if (enter && leave) {
-            *enter = (void *)library_scope_enter;
-            *leave = (void *)library_scope_leave;
+            *enter = entry((void *)library_scope_enter);
+            *leave = entry((void *)library_scope_leave);
         }
         /* (By its older name it answers nothing: libraries of ART's built before 2026-12-25.) */
         enter = (void **)mg_ld_sym(art, "MeglerNativeCallBegins");
@@ -5368,19 +5387,19 @@ static bool create_vm(void)
         leave = (void **)mg_ld_sym(art, "MeglerNativeScopeLeave");
         {
             void **refused = (void **)mg_ld_sym(art, "MeglerCallRefused");
-            if (refused) *refused = (void *)call_refused;
+            if (refused) *refused = entry((void *)call_refused);
         }
         stubs_set(art);
         {
             void **find = (void **)mg_ld_sym(art, "MeglerFindNative");
-            if (find) *find = (void *)find_native;
+            if (find) *find = entry((void *)find_native);
             g_find_hook = find != NULL;
             g_bind_all = mg_flag("art-bind-all");
         }
         A.object_address = (mg_addr)mg_ld_sym(art, "MeglerObjectAddress");
         if (enter && leave && A.object_address) {
-            *enter = (void *)native_scope_enter;
-            *leave = (void *)native_scope_leave;
+            *enter = entry((void *)native_scope_enter);
+            *leave = entry((void *)native_scope_leave);
         }
     }
     if (!art || !mg_ld_init(art) || !(create = mg_ld_sym(art, "JNI_CreateJavaVM"))) {
@@ -5485,7 +5504,11 @@ static bool create_vm(void)
         options[n++].option = start;
         if (mb) mg_info("art: the heap starts with %u MB (the flag art-heap-start-<MB>)", (unsigned)mb);
     }
-    options[n++].option = "-Xmx256m";
+    {
+        static char most[24];
+        snprintf(most, sizeof(most), "-Xmx%um", HEAP_CAPACITY_MB);
+        options[n++].option = most;
+    }
     /*
      * An array or a string of 64 KB or more has a mapping of its own, not one of 12 KB as ART has it: Windows hands out addresses
      * by 64 KB, so that Subway Surfers' 767 such objects of 29 MB took 54 (0.1.0.1015), each a call to the system to make and one to
