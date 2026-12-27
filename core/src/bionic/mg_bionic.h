@@ -706,6 +706,8 @@ bool mg_mmap_fork_unsupported(void);
 bool mg_bionic_has_arm64_process_host(void);
 /* The same, waiting for each mapping's turn, for the mappings of up to `largest` bytes (0: all): every few seconds. */
 void mg_mem_write_back_all(size_t largest);
+/* For the tests: how many mappings were written back as they were found, not of one moment, as the app wrote into them at every look. */
+u32 mg_mem_write_back_unsteady(void);
 /* All of them, waiting for the lock no later than `deadline` (monotonic ns), false when it gave up: as the app is suspended. */
 bool mg_mem_write_back_all_until(u64 deadline);
 /* A look at who holds the mappings' lock (mg_holder_look), for the hang report: false when nobody does. */
