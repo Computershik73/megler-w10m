@@ -191,7 +191,33 @@ final class Recordings {
         is(bad, "its units", true, n[0] >= 5 && n[0] <= 10);
         t.quit();
         for (File f : new File[] { mp4, mobile, adts, next }) f.delete();
+        places(bad);
         return bad.length() == 0 ? "" : bad.substring(2);
+    }
+    /* An AudioRecord's places, told by the clock to an app that reads nothing until it is told: every 1600 of 16000 frames a second, and the 2400th once. */
+    private static void places(StringBuilder bad) throws Exception {
+        final HandlerThread t = new HandlerThread("places");
+        t.start();
+        final android.media.AudioRecord r = new android.media.AudioRecord(MediaRecorder.AudioSource.MIC, 16000, android.media.AudioFormat.CHANNEL_IN_MONO, android.media.AudioFormat.ENCODING_PCM_16BIT, 6400);
+        final StringBuffer told = new StringBuffer();
+        final CountDownLatch four = new CountDownLatch(4);
+        r.setRecordPositionUpdateListener(new android.media.AudioRecord.OnRecordPositionUpdateListener() {
+            @Override public void onMarkerReached(android.media.AudioRecord a) { told.append("marker "); }
+            @Override public void onPeriodicNotification(android.media.AudioRecord a) { if (four.getCount() > 0) told.append(Thread.currentThread().getName()).append(' '); four.countDown(); }
+        }, new Handler(t.getLooper()));
+        r.setPositionNotificationPeriod(1600);
+        r.setNotificationMarkerPosition(2400);
+        final long began = System.nanoTime();
+        r.startRecording();
+        is(bad, "its places in time", true, four.await(20, TimeUnit.SECONDS));
+        final long took = (System.nanoTime() - began) / 1000000;
+        r.stop();
+        is(bad, "its places", "places marker places places places ", told.toString());
+        is(bad, "not sooner than they are", true, took >= 395);
+        Thread.sleep(250);
+        is(bad, "nothing after the end", "places marker places places places ", told.toString());
+        r.release();
+        t.quit();
     }
     private interface Made { void as(MediaRecorder m) throws Exception; }
     /* What a recorder says until it says `last`, which is waited for; then stopped and let go. */

@@ -11903,6 +11903,10 @@ is the core's (`ndk/mg_mic.c`), shared with OpenSL ES's audio recorders
 (`ndk/mg_opensles.c`, ARCHITECTURE.md "Sound"), which native voice engines
 record through; one recording has the microphone at a time, and a later one
 takes it over.
+An app may ask to hear of places in its recording, every so many frames and
+one frame of its choice (`setPositionNotificationPeriod`,
+`setNotificationMarkerPosition`): many read what there is when they are told,
+and only then. They are told by the clock from the recording's start.
 `hasSystemFeature` has `android.hardware.microphone`. The data app's step
 `microphone` records from the harness's microphone, which hears a ramp, and
 reads it back; the harness checks it was asked for at 16000 Hz, mono, and let

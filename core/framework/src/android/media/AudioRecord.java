@@ -61,12 +61,50 @@ public class AudioRecord implements AudioRouting, AudioRecordingMonitor, Microph
         if (mRecording == RECORDSTATE_RECORDING) return;
         mRecording = RECORDSTATE_RECORDING; mStart = System.nanoTime();
         try { mLive = megler.Native.micStart(mRate, mChannels); } catch (Throwable t) { mLive = false; }
+        synchronized (mPlaces) { mRun++; mPeriodsTold = 0; mMarkerTold = false; tellNext(); }
     }
     public void stop() {
         if (mLive) { mLive = false; try { megler.Native.micStop(); } catch (Throwable t) {} }
         mRecording = RECORDSTATE_STOPPED;
+        synchronized (mPlaces) { mRun++; }
     }
     public void release() { stop(); mState = STATE_UNINITIALIZED; }
+    /*
+     * The places in the recording an app wants to hear of: every so many frames, and one frame of its choice. Android tells of them as the microphone
+     * comes to them, whether the app has read so far or not -- many read what there is when they are told, and only then --, so they are told by the
+     * clock from the recording's start. Each is a message on the listener's handler (its own, else the creating thread's looper, else the main one's).
+     */
+    private final Object mPlaces = new Object();
+    private OnRecordPositionUpdateListener mPlaceListener;
+    private android.os.Handler mPlaceHandler;
+    private final android.os.Looper mLooper = android.os.Looper.myLooper() != null ? android.os.Looper.myLooper() : android.os.Looper.getMainLooper();
+    private int mMarker, mPeriod, mRun;
+    private long mPeriodsTold;
+    private boolean mMarkerTold;
+    /* The next of them put on the handler, with mPlaces held; one put there for a recording that has ended, or for other places, finds mRun another. */
+    private void tellNext() {
+        if (mPlaceListener == null || mRecording != RECORDSTATE_RECORDING || mPeriod <= 0 && (mMarker <= 0 || mMarkerTold)) return;
+        final long period = mPeriod > 0 ? (mPeriodsTold + 1) * mPeriod : Long.MAX_VALUE, marker = mMarker > 0 && !mMarkerTold ? mMarker : Long.MAX_VALUE;
+        final boolean isMarker = marker <= period;
+        final int run = mRun;
+        final long at = android.os.SystemClock.uptimeMillis() - (System.nanoTime() - mStart) / 1000000 + (isMarker ? marker : period) * 1000 / mRate + 1;
+        mPlaceHandler.postAtTime(() -> {
+            final OnRecordPositionUpdateListener l;
+            synchronized (mPlaces) {
+                if (run != mRun) return;
+                if (isMarker) mMarkerTold = true; else mPeriodsTold++;
+                l = mPlaceListener;
+                tellNext();
+            }
+            if (isMarker) l.onMarkerReached(this); else l.onPeriodicNotification(this);
+        }, at);
+    }
+    /* Told from now on by other places, or somebody else: the periods that are over are not told of again. */
+    private void placesChanged() {
+        mRun++;
+        if (mRecording == RECORDSTATE_RECORDING && mPeriod > 0) mPeriodsTold = (System.nanoTime() - mStart) * mRate / 1000000000L / mPeriod;
+        tellNext();
+    }
     private void pace(int frames) { try { Thread.sleep(Math.max(1, frames * 1000L / mRate)); } catch (InterruptedException e) { Thread.currentThread().interrupt(); } }
     public int read(byte[] b, int off, int n) { return read(b, off, n, READ_BLOCKING); }
     public int read(byte[] b, int off, int n, int mode) {
@@ -102,10 +140,24 @@ public class AudioRecord implements AudioRouting, AudioRecordingMonitor, Microph
         for (int i = 0; i < got; i++) b.put(b.position() + i, tmp[i]);
         return got;
     }
-    public void setRecordPositionUpdateListener(OnRecordPositionUpdateListener l) {}
-    public void setRecordPositionUpdateListener(OnRecordPositionUpdateListener l, android.os.Handler h) {}
-    public int setNotificationMarkerPosition(int m) { return SUCCESS; }
-    public int setPositionNotificationPeriod(int p) { return SUCCESS; }
+    public void setRecordPositionUpdateListener(OnRecordPositionUpdateListener l) { setRecordPositionUpdateListener(l, null); }
+    public void setRecordPositionUpdateListener(OnRecordPositionUpdateListener l, android.os.Handler h) {
+        synchronized (mPlaces) {
+            mPlaceListener = l;
+            mPlaceHandler = l == null ? null : new android.os.Handler(h != null ? h.getLooper() : mLooper);
+            placesChanged();
+        }
+    }
+    public int setNotificationMarkerPosition(int m) {
+        if (mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
+        synchronized (mPlaces) { mMarker = m; mMarkerTold = false; placesChanged(); }
+        return SUCCESS;
+    }
+    public int setPositionNotificationPeriod(int p) {
+        if (mState == STATE_UNINITIALIZED) return ERROR_INVALID_OPERATION;
+        synchronized (mPlaces) { mPeriod = p; placesChanged(); }
+        return SUCCESS;
+    }
     public AudioDeviceInfo getRoutedDevice() { return null; }
     public boolean setPreferredDevice(AudioDeviceInfo d) { return true; }
     public AudioDeviceInfo getPreferredDevice() { return null; }
@@ -122,9 +174,9 @@ public class AudioRecord implements AudioRouting, AudioRecordingMonitor, Microph
     public android.media.AudioRecordingConfiguration getActiveRecordingConfiguration() { return null; }
     public android.media.metrics.LogSessionId getLogSessionId() { Object v = megler.Fill.get(meglerFill, "LogSessionId"); return v != null ? (android.media.metrics.LogSessionId) v : android.media.metrics.LogSessionId.LOG_SESSION_ID_NONE; }
     public android.os.PersistableBundle getMetrics() { return null; }
-    public int getNotificationMarkerPosition() { return 0; }
+    public int getNotificationMarkerPosition() { return mMarker; }
     public int getPortId() { return 0; }
-    public int getPositionNotificationPeriod() { return 0; }
+    public int getPositionNotificationPeriod() { return mPeriod; }
     public java.util.List getRoutedDevices() { return new java.util.ArrayList(); }
     public boolean isHotwordLookbackStream() { return false; }
     public boolean isHotwordStream() { return false; }
