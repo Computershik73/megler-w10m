@@ -5424,10 +5424,17 @@ static bool create_vm(void)
     /* A phone's heap settings, not ART's own defaults: ART alone leaves at most 2 MB free after a
        collection, so a busy app (TikTok Lite: 63 collections in 70 s, a heap 4% free) collects
        every second. Phones set more room than that through dalvik.vm.heap*; these are the 2 GB
-       phones' values (halved on a weak phone), with more free room at the top, which costs little at Megler's heap sizes. */
+       phones' values (halved on a weak phone), with more free room at the top, which costs little at Megler's heap sizes.
+       Twice that on BlackBerry 10: with two processors a collection takes a second or three beside what the app does, and
+       stops every thread for 0.1 to 0.2 s of it, which is heard (TikTok Lite's first 75 s: twelve of them). */
     options[n++].option = "-XX:HeapTargetUtilization=0.75";
+#if defined(__QNXNTO__)
+    options[n++].option = weak_phone ? "-XX:HeapMinFree=2m" : "-XX:HeapMinFree=8m";
+    options[n++].option = weak_phone ? "-XX:HeapMaxFree=8m" : "-XX:HeapMaxFree=32m";
+#else
     options[n++].option = "-XX:HeapMinFree=2m";
     options[n++].option = weak_phone ? "-XX:HeapMaxFree=8m" : "-XX:HeapMaxFree=16m";
+#endif
     /* No dex2oat of ART's own for a DEX the app loads with none compiled (a plug-in's, a split Megler did not compile): it
        forks and execs /system/bin/dex2oat, which is not there -- 17 tries in TikTok Lite's first seconds, 20-30 ms each on
        its main thread (0.1.0.929) -- and loads the DEX without it all the same. */
