@@ -1050,6 +1050,9 @@ i64 mg_mem_committed(const void *p, size_t size)
     i64 n = 0;
     return mem_runs(p, size, count_run, &n) ? n : -1;
 }
+/* (Windows charges what is committed, touched or not: pages given back are decommitted, and their next touch is a fault.) */
+bool mg_mem_touch_fills(void) { return false; }
+
 size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *user), void *user)
 {
     u8 *at = (u8 *)p, *end = at + size;

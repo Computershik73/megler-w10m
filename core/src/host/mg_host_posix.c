@@ -1143,10 +1143,33 @@ i64 mg_mem_touched_from(const void *lo, const void *hi)
 }
 #endif
 
+/*
+ * BlackBerry 10 takes pages back with their addresses open (posix_madvise's POSIX_MADV_DISCARD_NP; probe/madvcost.c: half of
+ * what closing them and opening them at the fault of the next touch takes, 256 MB never touched in 2 ms). Closed, each 64 KB
+ * was opened by a message to the process manager under the lock every mmap, munmap, mprotect, madvise and fault of the app's
+ * takes: up to 1.8 s of one, with TikTok Lite's 24 to 28 threads behind it (the Leap, 2026-12-27). Not for a region whose
+ * writes the collector watches: a page there that reads as zeros now has changed, and is to be told as written.
+ */
+#if defined(__QNXNTO__)
+bool mg_mem_touch_fills(void) { return true; }
+#else
+bool mg_mem_touch_fills(void) { return false; }     /* (Linux could: closed as on Windows, which is what the layer above is tried by.) */
+#endif
+
 size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *user), void *user)
 {
-    /* Decommitted as on Windows (no access until committed again, zero then), which is what the layer above is tried by. */
-    if (fn) fn((u8 *)p, size, user);
+    if (!fn) {
+#if defined(__QNXNTO__)
+#if MG_WATCH_BY_PROTECTION
+        if (g_nwatched && watch_overlaps(p, size)) return 0;
+#endif
+        return posix_madvise(p, size, POSIX_MADV_DISCARD_NP) == 0 ? size : 0;
+#else
+        return 0;
+#endif
+    }
+    /* Decommitted as on Windows: no access until committed again, zero then. */
+    fn((u8 *)p, size, user);
     return mg_mem_decommit(p, size) ? size : 0;
 }
 

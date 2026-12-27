@@ -403,9 +403,11 @@ i64 mg_mem_touched_from(const void *lo, const void *hi)
  * thread's own stack, whatever SA_ONSTACK asks (the fault stack below is never used: a probe of its own on the iPad 2,
  * SIGILL and SIGBUS alike), and a thread whose stack pointer is on a page given back -- a goroutine's stack in Go's heap,
  * freed by other code -- faulted with its frame due on that page, which the kernel cannot write: it ended the process with
- * SIGILL at once. The layer is told (`fn`) as elsewhere, and counts them given back; no fault takes one back here, so a
- * page the app writes into again is counted given back still (the census's figure is that much low).
+ * SIGILL at once. No fault says that a page was written into again, so the layer marks none as given back
+ * (mg_mem_touch_fills): marked, one written into since was taken for zero still, and giving it back again was skipped.
  */
+bool mg_mem_touch_fills(void) { return true; }
+
 size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *user), void *user)
 {
     void *q;
