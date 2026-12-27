@@ -1399,6 +1399,11 @@ static void close_window(void)
             char heap[260];
             mg_heap_look_after(mg_run_paused(), heap, sizeof(heap));
             if (heap[0]) mg_info("cpu: the heap: %s", heap);
+            {
+                char held[420];
+                mg_mem_lock_most(held, sizeof(held), 4);
+                if (held[0]) mg_info("cpu: the mappings' lock was held: %s", held);
+            }
         }
         {
             /*
