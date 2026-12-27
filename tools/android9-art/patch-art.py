@@ -7343,5 +7343,127 @@ patch('runtime/thread_list.cc', [
 ])
 
 
+# Who made each global reference and who let go of it, the last of each a slot: "accessed deleted Global" ends the app where such a reference is used next, by whoever has
+# it, and says nothing of who deleted it (Play Store on a BlackBerry Leap, one start in some twenty: a thread's peer, in Thread.nativeCreate). 32 bytes a slot, of those used.
+patch('runtime/java_vm_ext.cc', [
+    ('refhistory', '''jobject JavaVMExt::AddGlobalRef(Thread* self, ObjPtr<mirror::Object> obj) {
+''', '''// MEGLER: refhistory (tools/android9-art/patch-art.py)
+struct MeglerRefNote {
+  uint32_t made, gone;
+  void* made_from;
+  void* gone_from;
+  uint32_t made_ms, gone_ms;
+  int32_t made_by, gone_by;
+};
+static MeglerRefNote g_megler_refs[51200];
+
+static MeglerRefNote* MeglerRefSlot(const void* ref) {
+  const uint32_t at = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref)) >> 4;  // (the kind's two bits and the serial's)
+  return ref != nullptr && at < arraysize(g_megler_refs) ? &g_megler_refs[at] : nullptr;
+}
+
+void MeglerRefMade(const void* ref, void* from) {
+  MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  if (n == nullptr) {
+    return;
+  }
+  n->made = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref));
+  n->made_from = from;
+  n->made_ms = static_cast<uint32_t>(MilliTime());
+  n->made_by = self != nullptr ? self->GetTid() : 0;
+}
+
+void MeglerRefGone(const void* ref, void* from) {
+  MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  if (n == nullptr) {
+    return;
+  }
+  n->gone = static_cast<uint32_t>(reinterpret_cast<uintptr_t>(ref));
+  n->gone_from = from;
+  n->gone_ms = static_cast<uint32_t>(MilliTime());
+  n->gone_by = self != nullptr ? self->GetTid() : 0;
+}
+
+static std::string MeglerRefPlace(void* from) {
+  Dl_info info;
+  if (from != nullptr && dladdr(from, &info) != 0 && info.dli_fname != nullptr) {
+    return android::base::StringPrintf("%s+0x%zx", info.dli_fname,
+                                       reinterpret_cast<size_t>(from) - reinterpret_cast<size_t>(info.dli_fbase));
+  }
+  return android::base::StringPrintf("%p", from);
+}
+
+void MeglerRefSay(const void* ref, const void* page, uint32_t first, uint32_t count, uint32_t there) {
+  const MeglerRefNote* const n = MeglerRefSlot(ref);
+  Thread* const self = Thread::Current();
+  const uint32_t now = static_cast<uint32_t>(MilliTime());
+  uint32_t live = 0;
+  if (n == nullptr) {
+    return;
+  }
+  for (uint32_t i = first; i < first + count && i < arraysize(g_megler_refs); i++) {
+    live += g_megler_refs[i].made != 0 && g_megler_refs[i].made != g_megler_refs[i].gone ? 1 : 0;
+  }
+  LOG(ERROR) << android::base::StringPrintf(
+      "MEGLER: the reference %p, asked for by thread %d: its slot's last was %#x, made %u ms ago by thread %d from ", ref,
+      self != nullptr ? self->GetTid() : 0, n->made, now - n->made_ms, n->made_by) << MeglerRefPlace(n->made_from)
+      << android::base::StringPrintf("; and the last deleted there %#x, %u ms ago by thread %d from ", n->gone,
+                                     now - n->gone_ms, n->gone_by) << MeglerRefPlace(n->gone_from)
+      << android::base::StringPrintf("; of the %u slots of its page of the table, %p, %u hold one and %u should", count,
+                                     page, there, live);
+}
+
+''', 'before'),
+    ('refhistorymade', '''    ref = globals_.Add(kIRTFirstSegment, obj, &error_msg);
+  }
+''', '''  MeglerRefMade(ref, __builtin_return_address(0));  // MEGLER: refhistorymade
+''', 'after'),
+    ('refhistorygone', '''  {
+    WriterMutexLock mu(self, *Locks::jni_globals_lock_);
+    if (!globals_.Remove(kIRTFirstSegment, obj)) {
+''', '''  MeglerRefGone(obj, __builtin_return_address(0));  // MEGLER: refhistorygone
+''', 'before'),
+])
+patch('runtime/indirect_reference_table-inl.h', [
+    ('refsaydecl', '''namespace art {
+''', '''
+// MEGLER: refsaydecl (runtime/java_vm_ext.cc)
+void MeglerRefSay(const void* ref, const void* page, uint32_t first, uint32_t count, uint32_t there);
+''', 'after'),
+    ('refsay', '''    AbortIfNoCheckJNI(android::base::StringPrintf("JNI ERROR (app bug): accessed deleted %s %p",
+''', '''    if (kind_ == kGlobal) {
+      // MEGLER: refsay (and how many of its page's are there: none, where the page was lost and not the reference deleted)
+      const uint32_t megler_page = kPageSize / sizeof(IrtEntry), megler_first = idx / megler_page * megler_page;
+      const uint32_t megler_end = std::min(megler_first + megler_page, static_cast<uint32_t>(top_index));
+      uint32_t megler_there = 0;
+      for (uint32_t i = megler_first; i < megler_end; i++) {
+        megler_there += table_[i].GetReference()->IsNull() ? 0 : 1;
+      }
+      MeglerRefSay(iref, &table_[megler_first], megler_first, megler_end - megler_first, megler_there);
+    }
+''', 'before'),
+])
+patch('runtime/jni_internal.cc', [
+    ('refhistoryjni', '''namespace art {
+''', '''
+void MeglerRefMade(const void* ref, void* from);  // MEGLER: refhistoryjni (runtime/java_vm_ext.cc)
+void MeglerRefGone(const void* ref, void* from);
+''', 'after'),
+    ('refhistorynew', '''    ObjPtr<mirror::Object> decoded_obj = soa.Decode<mirror::Object>(obj);
+    return soa.Vm()->AddGlobalRef(soa.Self(), decoded_obj);
+''', '''    ObjPtr<mirror::Object> decoded_obj = soa.Decode<mirror::Object>(obj);
+    jobject megler_ref = soa.Vm()->AddGlobalRef(soa.Self(), decoded_obj);  // MEGLER: refhistorynew
+    MeglerRefMade(megler_ref, __builtin_return_address(0));
+    return megler_ref;
+''', 'replace'),
+    ('refhistorydelete', '''    vm->DeleteGlobalRef(self, obj);
+''', '''    MeglerRefGone(obj, __builtin_return_address(0));  // MEGLER: refhistorydelete
+''', 'after'),
+])
+
+
+
 write_patched()
 write_rules()
