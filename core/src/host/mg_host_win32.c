@@ -3940,6 +3940,14 @@ bool mg_lock_try(mg_lock *l)
     if (me) me->locks_held++;
     return true;
 }
+bool mg_lock_acquire_by(mg_lock *l, u64 deadline)
+{
+    while (!mg_lock_try(l)) {
+        if (mg_time_monotonic_ns() >= deadline) return false;
+        mg_sleep_ns(50000ull);
+    }
+    return true;
+}
 
 void mg_lock_release(mg_lock *l)
 {

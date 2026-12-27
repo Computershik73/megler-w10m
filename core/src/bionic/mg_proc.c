@@ -363,12 +363,7 @@ static int fork_locks_take(void)
     int i, first = -1, next;
     fork_locks_collect();
     for (;;) {
-        if (first >= 0)
-            while (!mg_lock_try(g_fork_locks[first])) {
-                g_fork_not_had = first;
-                if (mg_time_monotonic_ns() - start > 2000000000ull) return -1;
-                mg_sleep_ns(50000ull);
-            }
+        if (first >= 0 && !mg_lock_acquire_by(g_fork_locks[first], start + 2000000000ull)) return -1;
         for (i = 0; i < g_nfork_locks; i++)
             if (i != first && !mg_lock_try(g_fork_locks[i])) break;
         if (i == g_nfork_locks) return i;

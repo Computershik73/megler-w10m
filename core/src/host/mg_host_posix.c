@@ -2914,6 +2914,29 @@ bool mg_lock_try(mg_lock *l)
     l->owner = t_current;
     return true;
 }
+bool mg_lock_acquire_by(mg_lock *l, u64 deadline)
+{
+#if defined(__QNXNTO__)
+    struct timespec ts;
+    int r;
+    if (mg_lock_try(l)) return true;
+    ts.tv_sec = (time_t)(deadline / 1000000000ull);
+    ts.tv_nsec = (long)(deadline % 1000000000ull);
+    {
+        WAIT_BEGIN_ON(MG_WAIT_LOCK, l->name, l, l->owner);
+        r = pthread_mutex_timedlock_monotonic(&l->m, &ts);
+        WAIT_END();
+    }
+    if (r != 0) return false;
+    l->owner = t_current;
+#else
+    while (!mg_lock_try(l)) {
+        if (mg_time_monotonic_ns() >= deadline) return false;
+        mg_sleep_ns(50000ull);
+    }
+#endif
+    return true;
+}
 #if defined(__QNXNTO__)
 /*
  * In a copy of the process (mg_host_fork) the one thread there is has another number than in its parent, and QNX opens a mutex
@@ -8615,26 +8638,29 @@ static pthread_mutex_t *host_lock_at(int i)
     return i < FUTEX_LINES ? &g_futex[i].m : NULL;
 }
 
-/* (As the layer's own, bionic/mg_proc.c: the one that was not to be had is waited for, and held as the others are tried.) */
+/*
+ * (As the layer's own, bionic/mg_proc.c: the one that was not to be had is waited for, and held as the others are tried. In the
+ * kernel's queue, first of all by this thread's priority then: a look every now and then, a clock's tick of a millisecond apart
+ * here, found one that others take again and again taken each time, for a second.)
+ */
+static int g_fork_not_had;             /* which that was the last time, for the log; -1: none */
 static bool host_locks_take(void)
 {
     const u64 start = mg_time_monotonic_ns();
+    const struct timespec until = monotonic_in(1000000000ull);
     pthread_mutex_t *m;
     int i, first = -1, next;
+    g_fork_not_had = -1;
     pthread_once(&g_futex_once, futex_setup);
     for (;;) {
-        if (first >= 0)
-            while (pthread_mutex_trylock(host_lock_at(first)) != 0) {
-                if (mg_time_monotonic_ns() - start > 1000000000ull) return false;
-                mg_sleep_ns(50000ull);
-            }
+        if (first >= 0 && pthread_mutex_timedlock_monotonic(host_lock_at(first), &until) != 0) return false;
         for (i = 0; (m = host_lock_at(i)) != NULL; i++)
             if (i != first && pthread_mutex_trylock(m) != 0) break;
         if (!m) return true;
         next = i;
         while (i-- > 0) if (i != first) pthread_mutex_unlock(host_lock_at(i));
         if (first >= 0) pthread_mutex_unlock(host_lock_at(first));
-        first = next;
+        g_fork_not_had = first = next;
         if (mg_time_monotonic_ns() - start > 1000000000ull) return false;
     }
 }
@@ -8772,7 +8798,8 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
     }
 #if defined(__QNXNTO__)
     if (pid > 0 && g_fork_ms[0] + g_fork_ms[1] + g_fork_ms[2] >= 300)
-        mg_info("fork: a slow copy: the places of the files being written given %u ms, the host's locks had %u, the heap's and the copy itself %u", g_fork_ms[0], g_fork_ms[1], g_fork_ms[2]);
+        mg_info("fork: a slow copy: the places of the files being written given %u ms, the host's locks had %u (number %d last), the heap's and the copy itself %u", g_fork_ms[0], g_fork_ms[1],
+                g_fork_not_had, g_fork_ms[2]);
 #endif
     if (!locks && pid > 0) mg_warn("fork: the host's own locks were not all to be had in 1 s: the copy has them anew all the same");
     if (pid == 0) {

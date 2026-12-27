@@ -722,6 +722,8 @@ typedef struct mg_cond { pthread_cond_t c; bool monotonic; } mg_cond;
 MG_HOSTAPI void mg_lock_init(mg_lock *l);
 MG_HOSTAPI void mg_lock_acquire(mg_lock *l);
 MG_HOSTAPI bool mg_lock_try(mg_lock *l);
+/* Waited for until `deadline` (mg_time_monotonic_ns): false when it was not to be had by then. On QNX in the lock's own queue, by the thread's priority. */
+MG_HOSTAPI bool mg_lock_acquire_by(mg_lock *l, u64 deadline);
 MG_HOSTAPI void mg_lock_release(mg_lock *l);
 MG_HOSTAPI void mg_cond_init(mg_cond *c);
 MG_HOSTAPI void mg_cond_wait(mg_cond *c, mg_lock *l);
