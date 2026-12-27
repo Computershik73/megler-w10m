@@ -6247,6 +6247,8 @@ static int run_data(void)
                                          /* And a reference that comes to @null is no value in a styled attribute array: a tint that is a
                                             colour @null by day leaves the image without one (WhatsApp's settings on a PC). */
                                          "null-reference",
+                                         /* And styles that are each other's parents in a ring (Deezer's artist page). */
+                                         "styles-in-a-ring",
                                          /* And BidiFormatter wraps a text in an embedding with marks where its direction is not the
                                             context's, and gives it as it is where it is (Deezer's search). */
                                          "bidi-wrap",

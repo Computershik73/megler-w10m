@@ -13570,6 +13570,24 @@ public class Main extends Activity {
             Log.i("DataTest", "null-reference " + detail);
             return xml && plain && style && value && view && byNight;
         });
+        // Styles that are each other's parents in a ring, which aapt2 makes without a word: each has its own items and those of the
+        // others, and the ring ends where it began. Deezer's artist page has such styles, and was not opened: a StackOverflowError.
+        step("styles-in-a-ring", () -> {
+            final int[] attrs = { android.R.attr.textSize, android.R.attr.minWidth, android.R.attr.minHeight };
+            StringBuilder seen = new StringBuilder();
+            for (int style : new int[] { R.style.RingA, R.style.RingSelf }) {
+                android.content.res.TypedArray a = obtainStyledAttributes(style, attrs);
+                for (int i = 0; i < 3; i++) seen.append(a.getDimensionPixelSize(i, -1)).append(i < 2 ? "," : ";");
+                a.recycle();
+            }
+            android.content.res.Resources.Theme theme = getResources().newTheme();
+            theme.applyStyle(R.style.RingB, true);
+            android.content.res.TypedArray a = theme.obtainStyledAttributes(attrs);
+            boolean own = a.getDimensionPixelSize(0, -1) == 21 && a.getDimensionPixelSize(2, -1) == 12;
+            a.recycle();
+            detail = seen + " a theme of the second: its own first " + own;
+            return "11,13,12;-1,14,-1;".equals(seen.toString()) && own;
+        });
         // BidiFormatter wraps a text as Android's does: as it is where its direction is the context's, in an embedding with
         // marks around it where it is not. Each unicodeWrap gave null (a generated class), and Deezer's search stopped at its
         // first result: an R8 null check of what unicodeWrap gave for "title • artist".
