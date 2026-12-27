@@ -235,6 +235,8 @@ typedef struct mg_gthread {
     void *altstack_sp;
     u32 altstack_size;
     volatile i32 altstack_in;
+    /* The look it makes for signals next is that of a thread stopped in the middle of the app's code (mg_libc_misc.c, signals_interrupted). */
+    bool sig_cut;
     /* Signals sent to the thread (mg_libc_misc.c, "signals"). */
     volatile i32 sig_pending;          /* bit n-1: signal n is waiting for its handler */
     u32 sig_blocked;                   /* the thread's signal mask */

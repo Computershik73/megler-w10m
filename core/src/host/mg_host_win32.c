@@ -3044,6 +3044,38 @@ bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
     return true;
 }
 
+bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
+{
+    mg_thread *t = t_current;
+    CONTEXT *c;
+    if (!t || !t->landed) return false;
+    c = &t->was;
+#if defined(_M_ARM)
+    memcpy(&c->R0, regs, 16 * sizeof(mg_addr));                /* (r0..r12, sp, lr, pc: whose bit 0 on_exception sets by the T bit) */
+    c->Cpsr = flags;
+#elif defined(_M_X64)
+    memcpy(&c->Rax, regs, 17 * sizeof(mg_addr));
+    c->EFlags = flags;
+#elif defined(_M_ARM64)
+    {
+        /* (x18 is the TEB's here, and what the guest's code keeps in its own is elsewhere: MG_TCB_X18.) */
+        const DWORD64 x18 = c->X18;
+        memcpy(&c->X0, regs, 33 * sizeof(mg_addr));
+        c->X18 = x18;
+    }
+    c->Cpsr = flags;
+#elif defined(_M_IX86)
+    c->Eax = regs[0]; c->Ecx = regs[1]; c->Edx = regs[2]; c->Ebx = regs[3]; c->Esp = regs[4]; c->Ebp = regs[5];
+    c->Esi = regs[6]; c->Edi = regs[7]; c->Eip = regs[8];
+    c->EFlags = flags;
+#else
+    (void)regs;
+    (void)flags;
+    return false;
+#endif
+    return true;
+}
+
 static void interrupt_landing(mg_thread *t)
 {
     ULONG_PTR arg = (ULONG_PTR)t;

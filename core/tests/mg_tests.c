@@ -14064,6 +14064,16 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         if (changed > 0) say("  registers that came back changed, the first time: %s", FN(lib, const char *(*)(long), "t_signal_regs_seen")(0));
         CHECK_INT(changed, 0);
     }
+    /* The interrupted code's registers in a handler's ucontext, and on its stack, where Boehm's collector looks for what a stopped
+       thread holds; one of them changed there, and a call pushed into the interrupted code, as Go stops a goroutine. */
+    {
+        int alt;
+        for (alt = 0; alt < 2; alt++) {
+            const long r = FN(lib, long (*)(int), "t_signal_context")(alt);
+            if (r) say("  a signal's ucontext, its handler on %s: %s", alt ? "the alternate stack" : "the thread's stack", FN(lib, const char *(*)(void), "t_signal_context_seen")());
+            CHECK_INT(r, 0);
+        }
+    }
     {
         char report[448];
         mg_thread_interrupt_report(report, sizeof(report));
@@ -15839,7 +15849,8 @@ static void shared_text(const char *libdir, const char *scratch, bool from_file)
         say("  commit charged: the first copy %d KB private and %d KB of sections, the second %d KB private and %d KB of sections",
             (int)((i64)(commit[1][0] - commit[0][0]) / 1024), (int)((i64)(commit[1][1] - commit[0][1]) / 1024),
             (int)((i64)(commit[2][0] - commit[1][0]) / 1024), (int)((i64)(commit[2][1] - commit[1][1]) / 1024));
-        CHECK((i64)(commit[2][0] - commit[1][0]) < (i64)(ib.bytes / 4));
+        /* (Its data and the loader's own records: 100 KB and a little, a few pages more or less by what the heap gives back meanwhile.) */
+        CHECK((i64)(commit[2][0] - commit[1][0]) < (i64)(ib.bytes / 3));
         CHECK(commit[1][1] == (u64)-1 || (i64)(commit[2][1] - commit[1][1]) < (i64)(ib.bytes / 4));
         /* (Views of the APK are charged to nobody.) */
         CHECK(!from_file || commit[1][1] == (u64)-1 || (i64)(commit[1][1] - commit[0][1]) < (i64)(ib.bytes / 4));

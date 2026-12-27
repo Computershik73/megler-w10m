@@ -5321,6 +5321,296 @@ const char *t_signal_regs_seen(long print)
     return text;
 }
 
+/* --------------------------------------------------- the interrupted code's registers in a signal's ucontext */
+
+/*
+ * What a signal's handler finds of the code it interrupted, and what it may leave: the registers in its ucontext (SA_SIGINFO), which
+ * Linux takes back as the handler returns, and lays on the stack the handler runs on, where Boehm's collector (Unity's IL2CPP and Mono)
+ * looks for the pointers a stopped thread holds. Go's runtime stops a goroutine so: its handler pushes a call into the interrupted code.
+ *
+ *   t_sc_spin(block)        a mark in every general register but the block's and one it reads block->stop with, until that is set; then
+ *                           what they are into block->out
+ *   t_sc_pushed             what the handler pushes a call to: counts itself in the block, sets block->stop, and goes back to the
+ *                           interrupted instruction with every register as it was (as Go's asyncPreempt does)
+ *   t_signal_context(alt)   a thread in t_sc_spin sent SIGUSR2, its handler on the thread's stack or its alternate one: the marks were in
+ *                           the ucontext, the pc in the loop, every mark on the stack from the handler up; then the handler changes one
+ *                           register there and pushes the call. 0, or -1 the handler not set, -2 the thread not started, -3 a register
+ *                           of the ucontext not its mark, -4 the pc elsewhere, -5 a mark not on the stack, -6 the pushed call not made
+ *                           once, -7 the registers afterwards not as the handler left them, -8 no signal within two seconds
+ */
+enum { T_SC_MAX = 32 };
+typedef struct {
+    volatile long stop, pushed, pad[2];
+    long in[T_SC_MAX];
+    volatile long out[T_SC_MAX];
+} t_sc_block;
+void t_sc_spin(t_sc_block *b);
+void t_sc_pushed(void);
+extern const char t_sc_spin_end[] __attribute__((visibility("hidden")));
+
+#if defined(__arm__)
+/* r2-r12 and lr; the ucontext's words of them. */
+static const unsigned char g_sc_at[] = { 10, 11, 12, 13, 14, 15, 16, 17, 18, 19, 20, 22 };
+enum { T_SC_SP = 21, T_SC_LR = 22, T_SC_PC = 23, T_SC_FLAGS = 24 };
+typedef unsigned t_sc_word;
+__asm__(".text\n"
+        ".syntax unified\n" T_SR_STATE
+        ".globl t_sc_spin\n.type t_sc_spin, %function\n" T_SR_THUMB_FUNC
+        "t_sc_spin:\n"
+        "  push {r4-r11, lr}\n"
+        "  add r1, r0, #16\n"
+        "  ldm r1!, {r2-r12}\n"
+        "  ldr lr, [r1]\n"
+        "1:\n"
+        "  ldr r1, [r0]\n"
+        "  cmp r1, #0\n"
+        "  beq 1b\n"
+        ".hidden t_sc_spin_end\n.globl t_sc_spin_end\n"
+        "t_sc_spin_end:\n"
+        "  add r1, r0, #144\n"
+        "  stm r1!, {r2-r12}\n"
+        "  str lr, [r1]\n"
+        "  pop {r4-r11, pc}\n"
+        ".size t_sc_spin, .-t_sc_spin\n"
+        ".globl t_sc_pushed\n.type t_sc_pushed, %function\n" T_SR_THUMB_FUNC
+        "t_sc_pushed:\n"
+        "  str lr, [sp, #-4]!\n"
+        "  push {r0-r3, r12}\n"
+        "  mrs r12, apsr\n"
+        "  ldr r1, [r0, #4]\n"
+        "  add r1, r1, #1\n"
+        "  str r1, [r0, #4]\n"
+        "  mov r1, #1\n"
+        "  str r1, [r0]\n"
+        "  msr apsr_nzcvq, r12\n"
+        "  pop {r0-r3, r12}\n"
+        "  ldr lr, [sp, #4]\n"
+        "  ldr pc, [sp], #8\n"
+        ".size t_sc_pushed, .-t_sc_pushed\n");
+#elif defined(__aarch64__)
+/* x2-x17, x19-x28 and x30. */
+static const unsigned char g_sc_at[] = { 25, 26, 27, 28, 29, 30, 31, 32, 33, 34, 35, 36, 37, 38, 39, 40, 42, 43, 44, 45, 46, 47, 48, 49, 50, 51, 53 };
+enum { T_SC_SP = 54, T_SC_LR = 53, T_SC_PC = 55 };
+typedef unsigned long t_sc_word;
+__asm__(".text\n"
+        ".globl t_sc_spin\n.type t_sc_spin, %function\n"
+        "t_sc_spin:\n"
+        "  stp x29, x30, [sp, #-96]!\n"
+        "  stp x19, x20, [sp, #16]\n"
+        "  stp x21, x22, [sp, #32]\n"
+        "  stp x23, x24, [sp, #48]\n"
+        "  stp x25, x26, [sp, #64]\n"
+        "  stp x27, x28, [sp, #80]\n"
+        "  add x1, x0, #32\n"
+        "  ldp x2, x3, [x1], #16\n  ldp x4, x5, [x1], #16\n  ldp x6, x7, [x1], #16\n  ldp x8, x9, [x1], #16\n"
+        "  ldp x10, x11, [x1], #16\n  ldp x12, x13, [x1], #16\n  ldp x14, x15, [x1], #16\n  ldp x16, x17, [x1], #16\n"
+        "  ldp x19, x20, [x1], #16\n  ldp x21, x22, [x1], #16\n  ldp x23, x24, [x1], #16\n  ldp x25, x26, [x1], #16\n"
+        "  ldp x27, x28, [x1], #16\n  ldr x30, [x1]\n"
+        "1:\n"
+        "  ldr x1, [x0]\n"
+        "  cbz x1, 1b\n"
+        ".hidden t_sc_spin_end\n.globl t_sc_spin_end\n"
+        "t_sc_spin_end:\n"
+        "  add x1, x0, #288\n"
+        "  stp x2, x3, [x1], #16\n  stp x4, x5, [x1], #16\n  stp x6, x7, [x1], #16\n  stp x8, x9, [x1], #16\n"
+        "  stp x10, x11, [x1], #16\n  stp x12, x13, [x1], #16\n  stp x14, x15, [x1], #16\n  stp x16, x17, [x1], #16\n"
+        "  stp x19, x20, [x1], #16\n  stp x21, x22, [x1], #16\n  stp x23, x24, [x1], #16\n  stp x25, x26, [x1], #16\n"
+        "  stp x27, x28, [x1], #16\n  str x30, [x1]\n"
+        "  ldp x27, x28, [sp, #80]\n"
+        "  ldp x25, x26, [sp, #64]\n"
+        "  ldp x23, x24, [sp, #48]\n"
+        "  ldp x21, x22, [sp, #32]\n"
+        "  ldp x19, x20, [sp, #16]\n"
+        "  ldp x29, x30, [sp], #96\n"
+        "  ret\n"
+        ".size t_sc_spin, .-t_sc_spin\n"
+        /* (x1 is the loop's own: whatever it holds then, the loop ends.) */
+        ".globl t_sc_pushed\n.type t_sc_pushed, %function\n"
+        "t_sc_pushed:\n"
+        "  stp x2, x3, [sp, #-16]!\n"
+        "  ldr x2, [x0, #8]\n"
+        "  add x2, x2, #1\n"
+        "  str x2, [x0, #8]\n"
+        "  mov x2, #1\n"
+        "  str x2, [x0]\n"
+        "  ldp x2, x3, [sp], #16\n"
+        "  mov x1, x30\n"
+        "  ldr x30, [sp], #16\n"
+        "  br x1\n"
+        ".size t_sc_pushed, .-t_sc_pushed\n");
+#elif defined(__x86_64__)
+/* rcx, rdx, rsi, r8-r11, rbx, rbp, r12-r15 (the block in rdi, rax the loop's). */
+static const unsigned char g_sc_at[] = { 19, 17, 14, 5, 6, 7, 8, 16, 15, 9, 10, 11, 12 };
+enum { T_SC_SP = 20, T_SC_PC = 21 };
+typedef unsigned long t_sc_word;
+__asm__(".text\n"
+        ".globl t_sc_spin\n.type t_sc_spin, @function\n"
+        "t_sc_spin:\n"
+        "  pushq %rbx\n  pushq %rbp\n  pushq %r12\n  pushq %r13\n  pushq %r14\n  pushq %r15\n"
+        "  movq 32(%rdi), %rcx\n  movq 40(%rdi), %rdx\n  movq 48(%rdi), %rsi\n  movq 56(%rdi), %r8\n  movq 64(%rdi), %r9\n"
+        "  movq 72(%rdi), %r10\n  movq 80(%rdi), %r11\n  movq 88(%rdi), %rbx\n  movq 96(%rdi), %rbp\n  movq 104(%rdi), %r12\n"
+        "  movq 112(%rdi), %r13\n  movq 120(%rdi), %r14\n  movq 128(%rdi), %r15\n"
+        "1:\n"
+        "  movq (%rdi), %rax\n"
+        "  testq %rax, %rax\n"
+        "  jz 1b\n"
+        ".hidden t_sc_spin_end\n.globl t_sc_spin_end\n"
+        "t_sc_spin_end:\n"
+        "  movq %rcx, 288(%rdi)\n  movq %rdx, 296(%rdi)\n  movq %rsi, 304(%rdi)\n  movq %r8, 312(%rdi)\n  movq %r9, 320(%rdi)\n"
+        "  movq %r10, 328(%rdi)\n  movq %r11, 336(%rdi)\n  movq %rbx, 344(%rdi)\n  movq %rbp, 352(%rdi)\n  movq %r12, 360(%rdi)\n"
+        "  movq %r13, 368(%rdi)\n  movq %r14, 376(%rdi)\n  movq %r15, 384(%rdi)\n"
+        "  popq %r15\n  popq %r14\n  popq %r13\n  popq %r12\n  popq %rbp\n  popq %rbx\n"
+        "  ret\n"
+        ".size t_sc_spin, .-t_sc_spin\n"
+        ".globl t_sc_pushed\n.type t_sc_pushed, @function\n"
+        "t_sc_pushed:\n"
+        "  pushfq\n"
+        "  incq 8(%rdi)\n"
+        "  movq $1, (%rdi)\n"
+        "  popfq\n"
+        "  ret\n"
+        ".size t_sc_pushed, .-t_sc_pushed\n");
+#else
+/* ecx, edx, ebx, esi, ebp (the block in edi, eax the loop's). */
+static const unsigned char g_sc_at[] = { 15, 14, 13, 10, 11 };
+enum { T_SC_SP = 12, T_SC_PC = 19 };
+typedef unsigned t_sc_word;
+__asm__(".text\n"
+        ".globl t_sc_spin\n.type t_sc_spin, @function\n"
+        "t_sc_spin:\n"
+        "  pushl %ebx\n  pushl %esi\n  pushl %edi\n  pushl %ebp\n"
+        "  movl 20(%esp), %edi\n"
+        "  movl 16(%edi), %ecx\n  movl 20(%edi), %edx\n  movl 24(%edi), %ebx\n  movl 28(%edi), %esi\n  movl 32(%edi), %ebp\n"
+        "1:\n"
+        "  movl (%edi), %eax\n"
+        "  testl %eax, %eax\n"
+        "  jz 1b\n"
+        ".hidden t_sc_spin_end\n.globl t_sc_spin_end\n"
+        "t_sc_spin_end:\n"
+        "  movl %ecx, 144(%edi)\n  movl %edx, 148(%edi)\n  movl %ebx, 152(%edi)\n  movl %esi, 156(%edi)\n  movl %ebp, 160(%edi)\n"
+        "  popl %ebp\n  popl %edi\n  popl %esi\n  popl %ebx\n"
+        "  ret\n"
+        ".size t_sc_spin, .-t_sc_spin\n"
+        ".globl t_sc_pushed\n.type t_sc_pushed, @function\n"
+        "t_sc_pushed:\n"
+        "  pushfl\n"
+        "  incl 4(%edi)\n"
+        "  movl $1, (%edi)\n"
+        "  popfl\n"
+        "  ret\n"
+        ".size t_sc_pushed, .-t_sc_pushed\n");
+#endif
+
+enum { T_SC_REGS = sizeof(g_sc_at), T_SC_CHANGED = 1 };        /* the register the handler changes: r3, x3, rdx, edx */
+static t_sc_block g_sc;
+static volatile long g_sc_handled, g_sc_wrong, g_sc_missing, g_sc_pc;
+static char g_sc_stack[32768] __attribute__((aligned(16)));
+static int g_sc_alt;
+
+static void on_sc_signal(int sig, void *info, void *context)
+{
+    t_sc_word *w = (t_sc_word *)context, *at = (t_sc_word *)&w, *top;
+    t_sc_word lo = (t_sc_word)(t_word)(void *)t_sc_spin & ~(t_sc_word)1, hi = (t_sc_word)(t_word)t_sc_spin_end & ~(t_sc_word)1, pc = w[T_SC_PC], sp = w[T_SC_SP];
+    long found = 0;
+    int k;
+    (void)sig; (void)info;
+    for (k = 0; k < (int)T_SC_REGS; k++)
+        if (w[g_sc_at[k]] != (t_sc_word)g_sc.in[k]) g_sc_wrong |= 1l << k;
+    g_sc_pc = pc >= lo && pc < hi;
+    /* From here up to where the interrupted code's stack is, or to the alternate stack's end: what a collector's handler looks through.
+       (By where this runs: the layer's POSIX host moves a handler to the alternate stack on 32-bit ARM alone.) */
+    top = (char *)at >= g_sc_stack && (char *)at < g_sc_stack + sizeof(g_sc_stack) ? (t_sc_word *)(void *)(g_sc_stack + sizeof(g_sc_stack))
+                                                                                   : (t_sc_word *)(t_word)sp;
+    for (; at < top; at++)
+        for (k = 0; k < (int)T_SC_REGS; k++)
+            if (*(volatile t_sc_word *)at == (t_sc_word)g_sc.in[k]) found |= 1l << k;
+    g_sc_missing = ((1l << T_SC_REGS) - 1) & ~found;
+    if (!g_sc_wrong && g_sc_pc) {
+        w[g_sc_at[T_SC_CHANGED]] += 0x100;
+#if defined(__arm__)
+        sp -= 4;
+        *(t_sc_word *)(t_word)sp = w[T_SC_LR];
+        w[T_SC_LR] = pc | ((w[T_SC_FLAGS] & 0x20u) ? 1u : 0u);
+        w[T_SC_PC] = (t_sc_word)(t_word)(void *)t_sc_pushed & ~(t_sc_word)1;
+#elif defined(__aarch64__)
+        sp -= 16;
+        *(t_sc_word *)sp = w[T_SC_LR];
+        w[T_SC_LR] = pc;
+        w[T_SC_PC] = (t_sc_word)(void *)t_sc_pushed;
+#else
+        sp -= sizeof(t_sc_word);
+        *(t_sc_word *)(t_word)sp = pc;
+        w[T_SC_PC] = (t_sc_word)(t_word)(void *)t_sc_pushed;
+#endif
+        w[T_SC_SP] = sp;
+    } else {
+        g_sc.stop = 1;
+    }
+    g_sc_handled++;
+}
+
+typedef struct { void *sp; int flags; t_word size; } t_sc_altstack;
+int sigaltstack(const t_sc_altstack *set, t_sc_altstack *old);
+
+static void *sc_spinner(void *arg)
+{
+    t_sc_altstack s = { g_sc_stack, 0, sizeof(g_sc_stack) };
+    (void)arg;
+    if (g_sc_alt) sigaltstack(&s, 0);
+    g_sc.pad[0] = 1;
+    t_sc_spin(&g_sc);
+    s.flags = 2;                       /* SS_DISABLE */
+    if (g_sc_alt) sigaltstack(&s, 0);
+    return 0;
+}
+
+long t_signal_context(int alt)
+{
+    t_sigaction act = T_SIGACTION(on_sc_signal, 0, 4 | 0x10000000 | (alt ? 0x08000000 : 0)), old;
+    pthread_t t;
+    long until, r = 0;
+    int k;
+    memset(&g_sc, 0, sizeof(g_sc));
+    for (k = 0; k < (int)T_SC_REGS; k++)
+#if defined(__LP64__)
+        g_sc.in[k] = 0x73635a5a73635a00L + k;
+#else
+        g_sc.in[k] = 0x73635a00L + k;
+#endif
+    g_sc_handled = g_sc_wrong = g_sc_missing = g_sc_pc = 0;
+    g_sc_alt = alt;
+    if (sigaction(12, &act, &old)) return -1;
+    if (pthread_create(&t, 0, sc_spinner, 0) != 0) {
+        sigaction(12, &old, 0);
+        return -2;
+    }
+    for (until = now_ms() + 2000; !g_sc.pad[0] && now_ms() < until;) usleep(200);
+    usleep(2000);
+    if (pthread_kill(t, 12)) r = -1;
+    for (until = now_ms() + 2000; !r && !g_sc.stop;)
+        if (now_ms() > until) r = -8;
+        else usleep(200);
+    g_sc.stop = 1;
+    pthread_join(t, 0);
+    sigaction(12, &old, 0);
+    if (r) return r;
+    if (g_sc_wrong) return -3;
+    if (!g_sc_pc) return -4;
+    if (g_sc_missing) return -5;
+    if (g_sc.pushed != 1) return -6;
+    for (k = 0; k < (int)T_SC_REGS; k++)
+        if (g_sc.out[k] != g_sc.in[k] + (k == T_SC_CHANGED ? 0x100 : 0)) return -7;
+    return 0;
+}
+
+/* What the last one found: the registers wrong in the ucontext and the ones not on the stack, a bit each in t_sc_spin's order, and whether the pc was in the loop. */
+const char *t_signal_context_seen(void)
+{
+    static char text[200];
+    snprintf(text, sizeof(text), "handled %ld times, wrong 0x%lx, not on the stack 0x%lx, pc in the loop %ld, pushed %ld", g_sc_handled, g_sc_wrong, g_sc_missing, g_sc_pc, g_sc.pushed);
+    return text;
+}
+
 #if defined(__arm__)
 /*
  * A thread at a small pc (mg_tests.c, test_small_pc_report), in the library's own state. t_return_smashed ends as DANA's
@@ -6674,7 +6964,8 @@ int t_fork_mend(int signalled)
         iov.base = regs;
         iov.len = sizeof(regs);
         if (ptrace(0x4204 /* GETREGSET */, parent, (void *)1, &iov) != 0) syscall(NRP_exit, 24);
-        if (regs[t_pc_index()] != ((unsigned long)(void *)t_trap42 & ~1ul)) syscall(NRP_exit, 25);
+        /* (Bit 0 is the Thumb state's: on the other processors the function may begin at an odd address.) */
+        if (regs[t_pc_index()] != ((unsigned long)(void *)t_trap42 & ~(unsigned long)(sizeof(void *) == 4 && TRAP_SIZE == 2 && t_pc_index() == 15))) syscall(NRP_exit, 25);
         regs[t_pc_index()] += TRAP_SIZE;
         if (ptrace(0x4205 /* SETREGSET */, parent, (void *)1, &iov) != 0) syscall(NRP_exit, 26);
         if (ptrace(17 /* DETACH */, parent, 0, 0) != 0) syscall(NRP_exit, 27);

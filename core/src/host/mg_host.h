@@ -431,6 +431,12 @@ MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr s
  * code it interrupted, MG_REG_COUNT of them in mg_fault's order, and its flags. False on a thread in no interruption.
  */
 MG_HOSTAPI bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags);
+/*
+ * The registers the interrupted code is to go on with instead, once the function has returned, in the same order: what a
+ * signal's handler left in its ucontext, which Linux's sigreturn takes back (bionic/mg_libc_misc.c, handler_run). The flags
+ * are taken whole. False on a thread in no interruption, and where the host cannot (the ARM64 translator).
+ */
+MG_HOSTAPI bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags);
 /* What has become of the interruptions asked for so far, in a line: for the tests and the log. */
 MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
 /*
