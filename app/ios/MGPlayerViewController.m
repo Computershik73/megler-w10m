@@ -457,6 +457,7 @@ static void views_shown(BOOL shown)
  *   pick-S-WHAT  the picker up at second S answered (MGPickerScript): "cancel", a file by its path under /sdcard ("+" for
  *                "/"), "folder:<path>", or "shoot" for the camera; tried each second for twenty while none is up
  *   uishot-S     UIKit's windows at second S (the questions, the pickers), as shots/ui-S.png
+ *   stacks-S     where every thread of the app is at second S, in the log (megler_say_stacks): for an app that stands still
  * Each is followed two seconds later by the app's next frame, as shots/shot-tap-S.png (shot-key-S, shot-text-S, shot-turn-S;
  * three seconds after a turn).
  */
@@ -554,6 +555,11 @@ static void schedule_script(void)
                 MGLog(@"script: %d s, the picker answered %@", s, what);
                 return YES;
             }, [NSString stringWithFormat:@"%d s, no picker came up to answer %@", s, what]); });
+        } else if (sscanf(n, "stacks-%d", &s) == 1) {
+            after(s - (CFAbsoluteTimeGetCurrent() - g_started), ^{
+                MGLog(@"script: %d s, every thread's stack asked for", s);
+                MGCALL0(megler_say_stacks);
+            });
         } else if (sscanf(n, "uishot-%d", &s) == 1) {
             wait = s - (CFAbsoluteTimeGetCurrent() - g_started);
             after(wait, ^{
