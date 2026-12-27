@@ -51,7 +51,7 @@ struct mg_voice {
     bool last;                         /* it plays what waits, and then rests (mg_voice_play_out) */
     u32 feeder;                        /* the thread that queued last (mg_thread_self_id), and when */
     u64 fed_at;
-    char was[320];                     /* what that did as its sound broke off (mg_thread_doing) */
+    char was[400];                     /* what that did as its sound broke off (mg_thread_doing) */
     struct mg_voice *next;
 };
 
@@ -63,7 +63,7 @@ struct mg_voice {
 static u32 g_gaps, g_gap_frames, g_gap_longest;
 static u64 g_gaps_said;
 /* The last gap, for a line of its own once g_lock is let go: how long, and where its thread was as it began. At most 500 lines a run. */
-static struct { u32 frames; char was[320]; } g_gap;
+static struct { u32 frames; char was[400]; } g_gap;
 static u32 g_gap_lines;
 
 static void gaps_note(mg_voice *v)
@@ -100,7 +100,7 @@ static void gaps_said(void)
 /* A voice has just run dry: when it was last fed, and what its thread does. Under g_lock; a few hundredths of a millisecond, once a gap. */
 static void feeder_was(mg_voice *v)
 {
-    char doing[256];
+    char doing[340];
     v->was[0] = 0;
     if (!v->feeder || !mg_thread_doing(v->feeder, doing, sizeof(doing))) return;
     snprintf(v->was, sizeof(v->was), "last fed %u ms before it began, its thread %s", (unsigned)((mg_time_monotonic_ns() - v->fed_at) / 1000000u), doing);

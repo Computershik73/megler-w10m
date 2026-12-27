@@ -2592,18 +2592,32 @@ static int thread_status(pthread_t tid, procfs_status *st)
 
 u32 mg_thread_number(const mg_thread *t) { return (u32)t->t; }
 
+/* Where in the program a thread in a message to the process manager was called from, the innermost first (its file's symbols say what it asked for): " from 0x... 0x..." */
+static void asked_from(const procfs_status *st, char *out, size_t size)
+{
+    mg_addr from[4];
+    int i;
+    size_t at = 0;
+    out[0] = 0;
+    if (st->state != STATE_REPLY || st->blocked.connect.pid != 1) return;
+    mg_host_called_from((mg_addr)st->sp, from, (int)MG_COUNT(from));
+    for (i = 0; i < (int)MG_COUNT(from) && from[i] && at + 16 < size; i++) at += (size_t)snprintf(out + at, size - at, "%s%#x", i ? " " : " from ", (unsigned)from[i]);
+}
+
 bool mg_thread_doing(u32 id, char *out, size_t size)
 {
     static const char *const kinds[] = { "", "a lock", "a condition", "a futex", "a sleep", "a thread's end" };
     procfs_status st;
     const mg_thread *t;
     size_t at;
+    char from[80];
     out[0] = 0;
     if (thread_status((pthread_t)id, &st) != 1) return false;
+    asked_from(&st, from, sizeof(from));
     switch (st.state) {
     case STATE_RUNNING: snprintf(out, size, "running"); break;
     case STATE_READY: snprintf(out, size, "ready, no processor for it"); break;
-    case STATE_SEND: case STATE_REPLY: snprintf(out, size, "in a message to process %d", (int)st.blocked.connect.pid); break;
+    case STATE_SEND: case STATE_REPLY: snprintf(out, size, "in a message to process %d%s", (int)st.blocked.connect.pid, from); break;
     case STATE_WAITPAGE: snprintf(out, size, "waiting for a page"); break;
     case STATE_MUTEX: {
         /* (Whose it is stands in the mutex, the thread's number in the low half; and what that thread does is the reason, if this one waits long.) */
@@ -2615,8 +2629,9 @@ bool mg_thread_doing(u32 id, char *out, size_t size)
         at = strlen(out);
         if (owner && at < size && thread_status((pthread_t)owner, &of) == 1) {
             pthread_getname_np((pthread_t)owner, name, sizeof(name));
-            snprintf(out + at, size - at, " thread %u has (%s, in state %d%s%d, priority %d, at %#x)", (unsigned)owner, name, (int)of.state, of.state == STATE_REPLY ? " of a message to " : ", ",
-                     of.state == STATE_REPLY ? (int)of.blocked.connect.pid : 0, (int)of.priority, (unsigned)of.ip);
+            asked_from(&of, from, sizeof(from));
+            snprintf(out + at, size - at, " thread %u has (%s, in state %d%s%d%s, priority %d, at %#x)", (unsigned)owner, name, (int)of.state, of.state == STATE_REPLY ? " of a message to " : ", ",
+                     of.state == STATE_REPLY ? (int)of.blocked.connect.pid : 0, from, (int)of.priority, (unsigned)of.ip);
         }
         break;
     }
