@@ -8,6 +8,7 @@
 #include <mach/mach_time.h>
 #include <pthread.h>
 #include <sys/sysctl.h>
+#include <time.h>
 
 static BOOL g_ready;
 static FILE *g_log;
@@ -30,9 +31,21 @@ NSString *MGLogPath(void)
     return [MGDataFolder() stringByAppendingPathComponent:@"megler.log"];
 }
 
+/*
+ * (With a line of the clock's before the first line of each second: how long a step took is asked of a log more than anything
+ * else -- Google's page gave up on an account that came "some fifty seconds" later, which only the lines between them told.)
+ */
 static void write_line(const char *line)
 {
+    static time_t said;
+    const time_t now = time(NULL);
     pthread_mutex_lock(&g_log_lock);
+    if (g_log && now != said) {
+        struct tm t;
+        said = now;
+        localtime_r(&now, &t);
+        fprintf(g_log, "time: %02d:%02d:%02d\n", t.tm_hour, t.tm_min, t.tm_sec);
+    }
     if (g_log) {
         fputs(line, g_log);
         fputc('\n', g_log);
