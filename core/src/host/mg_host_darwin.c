@@ -1324,10 +1324,55 @@ void mg_futex_wake(volatile i32 *addr, bool all)
  * pages Go's runtime gives back with madvise (bionic/mg_libc_mem.c) -- has the frame due on that same page, which the
  * kernel cannot write, and the process ended at once, with no word of the core's (exit 139: a Go library's 1000
  * goroutines with 64 KB frames, in 3 of 10 runs). Its lowest page is a guard; it goes with the thread (the key's
- * destructor), or stays with the first one. (iOS 6 never takes a handler there: SA_ONSTACK is ignored, mg_mem_discard.
- * Kept for the iOS versions that honour it.)
+ * destructor), or stays with the first one.
+ *
+ * iOS 6 never takes a handler there (SA_ONSTACK is ignored, mg_mem_discard), so it is asked once, with a signal of the
+ * asking thread's own, and where the handler ran on the thread's stack all the same no thread is given one: 132 KB of
+ * addresses each that nothing ever used, 14 MB of them for the 108 threads of Google's sign-in on the iPad 2, which ran
+ * out of addresses.
  */
 enum { FAULT_STACK = 128 * 1024, FAULT_STACK_GUARD = 4096 };
+
+static volatile mg_addr g_alt_ran_at;
+static void alt_stack_probe(int sig) { (void)sig; g_alt_ran_at = (mg_addr)__builtin_frame_address(0); }
+
+static bool alt_stack_honoured(void)
+{
+    static volatile i32 known;          /* 0: not asked yet; 1: honoured, 2: ignored */
+    if (!known) {
+        struct sigaction sa, sa_was;
+        stack_t ss, ss_was;
+        sigset_t set, was;
+        bool on = true;
+        u8 *mem = (u8 *)malloc(65536);
+        memset(&ss, 0, sizeof(ss));
+        ss.ss_sp = mem;
+        ss.ss_size = 65536;
+        memset(&sa, 0, sizeof(sa));
+        sa.sa_handler = alt_stack_probe;
+        sa.sa_flags = SA_ONSTACK;
+        sigemptyset(&set);
+        sigaddset(&set, SIGURG);
+        g_alt_ran_at = 0;
+        if (mem && sigaltstack(&ss, &ss_was) == 0) {
+            if (sigaction(SIGURG, &sa, &sa_was) == 0) {
+                pthread_sigmask(SIG_UNBLOCK, &set, &was);
+                pthread_kill(pthread_self(), SIGURG);
+                pthread_sigmask(SIG_SETMASK, &was, NULL);
+                sigaction(SIGURG, &sa_was, NULL);
+                if (g_alt_ran_at) on = g_alt_ran_at - (mg_addr)mem < 65536;
+            }
+            if (!(ss_was.ss_flags & SS_DISABLE) && !ss_was.ss_sp) ss_was.ss_flags = SS_DISABLE;
+            sigaltstack(&ss_was, NULL);
+        }
+        free(mem);
+        known = on ? 1 : 2;
+        mg_info("host: iOS %s a signal's handler on a stack of its own: %s", on ? "takes" : "does not take",
+                on ? "each thread has one for its faults" : "no thread is given one");
+    }
+    return known == 1;
+}
+
 static pthread_key_t g_fault_stack_key;
 static pthread_once_t g_fault_stack_once = PTHREAD_ONCE_INIT;
 static MG_THREAD_LOCAL bool t_fault_stack;
@@ -1349,6 +1394,7 @@ static void fault_stack_take(void)
     u8 *base;
     if (t_fault_stack) return;
     t_fault_stack = true;
+    if (!alt_stack_honoured()) return;
     pthread_once(&g_fault_stack_once, fault_stack_key);
     base = (u8 *)mm(NULL, FAULT_STACK_GUARD + FAULT_STACK, PROT_NONE, MAP_PRIVATE | MAP_ANON, -1, 0);
     if (base == (u8 *)MAP_FAILED) return;
