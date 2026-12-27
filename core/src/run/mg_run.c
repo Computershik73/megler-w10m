@@ -809,6 +809,56 @@ bool mg_run_services_settled(const char *storage_dir)
 }
 
 /*
+ * Google Play services look through their modules' APKs ("Beginning GMS chimera module scan": a dozen opened, the resources and manifest of each read) at every start of
+ * a process of theirs, here every app's that hosts them, for as long as they have been given no flags: PhenotypeCommittedOperation.e of 26.41.31 takes a configuration
+ * version of 0 in their preferences gms_chimera_phenotype_flags for flags not looked at yet. On Android that is over some minutes after the phone's first start, when
+ * their server's flags have come. Here they may not come for weeks, an app being closed before -- in Play Store's process they never did --, and each start of Play Store
+ * had the scan beside it just as its page was made, 5 s of one of the BlackBerry Leap's two cores.
+ *
+ * So once a scan has left what it found (app_chimera/current_config.fb) the preferences are given a version, where they have none: a small number made of their APK, which
+ * no version of the server's is (they are seconds since 1970, or thereabouts). With another APK of theirs it goes again, and the next start scans. The flags, when they do
+ * come, are taken as the first ones: neither their token nor their snapshot's is there. On BlackBerry 10 but for the flag gms-scan-always; elsewhere with gms-scan-once.
+ */
+#define FLAGS_VERSION "l __phenotype_configuration_version "
+#define FLAGS_OURS 1000000u
+void mg_run_services_scanned(const char *storage_dir, const char *gms_apk)
+{
+    char *gms = mg_sprintf("%s/services/data/com.google.android.gms", storage_dir), *found = mg_sprintf("%s/device_protected/app_chimera/current_config.fb", gms), line[80];
+    /* (Their two copies of them: what waits for the user to unlock the phone, and what does not.) */
+    char *kept[2] = { mg_sprintf("%s/shared_prefs/gms_chimera_phenotype_flags.xml", gms), mg_sprintf("%s/device_protected/shared_prefs/gms_chimera_phenotype_flags.xml", gms) };
+    int i, none = 0, other = 0;
+    mg_stat st, apk;
+#if defined(__QNXNTO__)
+    const bool wanted = !mg_flag("gms-scan-always");
+#else
+    const bool wanted = mg_flag("gms-scan-once");
+#endif
+    if (wanted && !g_services_microg && gms_apk && mg_path_stat(gms_apk, &apk, NULL) && mg_path_stat(found, &st, NULL) && st.size) {
+        const u32 ours = 1 + (u32)((apk.size * 31 + (u64)(apk.mtime_ns / 1000000000)) % (FLAGS_OURS - 1));
+        snprintf(line, sizeof(line), FLAGS_VERSION "%u\n", (unsigned)ours);
+        for (i = 0; i < 2; i++) {
+            size_t n = 0;
+            u8 *text = mg_file_read_all(kept[i], &n);
+            char had[80];
+            snprintf(had, sizeof(had), "%.*s", (int)(n < sizeof(had) ? n : 0), text ? (const char *)text : "");
+            if (!text || !n) none++;
+            else if (!strncmp(had, FLAGS_VERSION, strlen(FLAGS_VERSION)) && strcmp(had, line) && strtoul(had + strlen(FLAGS_VERSION), NULL, 10) < FLAGS_OURS) other++;
+            free(text);
+        }
+        if (none == 2 && mg_file_write_all(kept[0], line, strlen(line)) && mg_file_write_all(kept[1], line, strlen(line)))
+            mg_info("run: Google Play services have looked through their modules and have no flags of their server's: they do not look again at each start (the flag gms-scan-always: they do)");
+        if (other) {
+            for (i = 0; i < 2; i++) mg_path_remove(kept[i], NULL);
+            mg_info("run: Google Play services are of another APK now: they look through their modules at this start");
+        }
+    }
+    free(kept[0]);
+    free(kept[1]);
+    free(gms);
+    free(found);
+}
+
+/*
  * The keys Google Play services make in Android's key store (megler.KeyStoreProvider) are kept with the services' data, in
  * their folder of the services' shared one: one store for the services in every app's process, as their data is one. They
  * were kept in the store of whichever app's process had made them: the services in another app found the encrypted data

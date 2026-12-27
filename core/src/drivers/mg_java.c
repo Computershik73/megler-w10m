@@ -4835,6 +4835,7 @@ static void mount_apk(void)
         if (J.config->gms_splits_dir) mount_gms_splits();
         /* (Their code compiled ahead of time, where an app's compile out of sight made it: artvm/mg_artvm.c, compile_gms.) */
         if (mg_artvm_flagged()) mg_artvm_gms_mount();
+        mg_run_services_scanned(megler_storage_dir(), J.config->gms_apk_path);
     }
     if (J.config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf"))
         mg_fs_mount("/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk", J.config->gsf_apk_path);
