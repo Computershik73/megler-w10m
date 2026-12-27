@@ -3,6 +3,7 @@
 
 #include <stdio.h>
 
+#include "../arm/mg_shadow.h"
 #include "../bionic/mg_bionic.h"
 #include "../bionic/mg_fd.h"
 #include "../mg_core.h"
@@ -1817,6 +1818,10 @@ static bool seal_text(mg_lib *lib)
                 return false;
             }
             if (prot == MG_PROT_RX) mg_icache_flush(at, size);
+#if MG_ARCH_ARM32
+            /* (Pages run from a translation of them, arm/mg_shadow.c: not to be run themselves.) */
+            if (prot == MG_PROT_RX) mg_shadow_protect(at, size);
+#endif
         }
     }
     return true;
@@ -2762,6 +2767,9 @@ u64 mg_ld_release_unloaded(mg_lib **libs, int n)
     for (i = 0; i < n; i++) {
         mg_lib *l = libs[i];
         mg_mmap_code_gone(l->map, l->map_size);
+#if MG_ARCH_ARM32
+        mg_shadow_drop(l->map, l->map_size, true);
+#endif
         if (l->placed) {
             if (l->island_host) {
                 mg_mem_release(l->island_host, l->island_size[0]);
@@ -2927,6 +2935,19 @@ mg_lib *mg_ld_lib_of(const void *addr)
             (l->placed && l->island[0] && (const u8 *)addr >= l->island[0] && (const u8 *)addr < l->island[0] + l->island_size[0]))
             return l;
     return NULL;
+}
+
+bool mg_ld_lib_imports_any(mg_lib *lib, const char *const *names)
+{
+    u32 i;
+    int k;
+    if (!lib->symtab || !lib->strtab || (lib->text && !mg_ld_text_page_in(lib->symtab, (size_t)lib->nsyms * sizeof(ElfW(Sym))))) return true;
+    for (i = 1; i < lib->nsyms; i++) {
+        const ElfW(Sym) *s = &lib->symtab[i];
+        if (s->st_shndx != 0 || !s->st_name) continue;
+        for (k = 0; names[k]; k++) if (!strcmp(lib->strtab + s->st_name, names[k])) return true;
+    }
+    return false;
 }
 
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }

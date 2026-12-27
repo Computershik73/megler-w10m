@@ -229,6 +229,7 @@ volatile i32 mg_guest_exit_now;
 
 static void g_exit(int status)
 {
+    MG_VFORK_CALL();
     if (g_virtual_process && g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) > 0) {
         run_exit_fns();
         g_virtual_process(MEGLER_PROCESS_EXIT, (u32)status, 0, 0);
@@ -258,6 +259,7 @@ static void g_exit(int status)
 /* _exit, and exit_group by number (`how`): the process's end, its exit handlers not run. */
 static void exit_now(int status, const char *how)
 {
+    MG_VFORK_CALL();
     if (g_virtual_process) g_virtual_process(MEGLER_PROCESS_EXIT, (u32)status, 0, 0);
     process_exit(status, how);
     /* Code run under a guard -- a service's native method, DroidGuard's -- ends that call instead (mg_guarded_exit_hook). */
@@ -290,6 +292,7 @@ static MG_NORETURN void guest_abort_end(void)
 
 static void g_abort(void)
 {
+    MG_VFORK_CALL();
     if (g_virtual_process) g_virtual_process(MEGLER_PROCESS_EXIT, 6, 1, 0); /* SIGABRT */
     /* (Who asked, and what the stack holds: an app's abort says nothing else, but for a message it may have set first.) */
     char where[900];
@@ -961,7 +964,10 @@ static int g_prctl(int option, unsigned long a, unsigned long b, unsigned long c
         mg_set_errno(GE_INVAL);
         return -1;
     }
-    if (option == 15 && a) mg_strlcpy(mg_gthread_self()->name, (const char *)(mg_addr)a, sizeof(mg_gthread_self()->name));   /* PR_SET_NAME */
+    if (option == 15 && a) {                       /* PR_SET_NAME */
+        mg_strlcpy(mg_gthread_self()->name, (const char *)(mg_addr)a, sizeof(mg_gthread_self()->name));
+        mg_thread_told(NULL, mg_gthread_self()->name);
+    }
     if (option == 16 && a) mg_gthread_told_name(mg_gthread_self(), (char *)(mg_addr)a, 16);                                 /* PR_GET_NAME */
     return 0;
 }
@@ -1202,6 +1208,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
         a = args[0]; b = args[1]; c = args[2]; d = args[3]; e = args[4]; f = args[5];
     }
 #endif
+    MG_VFORK_CALL();
     switch (nr) {
     case 67:                                                                                                  /* sigaction */
         if (fault_signal_refused(a, b)) return -1;
@@ -2136,6 +2143,7 @@ static u32 set_rt(gulong set) { return (u32)((u64)set >> 32); }
 
 static int g_sigaction_fn(int sig, const g_sigaction *act, g_sigaction *old)
 {
+    MG_VFORK_CALL();
     if (sig < 1 || sig > 64) {
         mg_set_errno(GE_INVAL);
         return -1;
@@ -2767,6 +2775,7 @@ static int raise_now(int sig)
  */
 static int g_raise(int sig)
 {
+    MG_VFORK_CALL();
     mg_gthread *t;
     if (sig < 1 || sig > 64) return -1;
     t = mg_gthread_self();
@@ -3667,6 +3676,7 @@ void mg_signal_waited(int sig) { keep_for_process(sig); }
 static int g_kill(int pid, int sig)
 {
     int r;
+    MG_VFORK_CALL();
     mg_trace("kill(%d, %d)", pid, sig);
     if (pid > 0 && pid != g_getpid()) {
         r = mg_proc_kill(pid, sig);
@@ -3740,8 +3750,16 @@ static int g_fork_virtual(void)
     mg_fd_unlock();
     return result;
 }
-static int g_fork(void) { return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "fork"); }
-static int g_vfork(void) { return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 | 0x4000 /* CLONE_VFORK */, NULL, NULL, "vfork"); }
+static int g_fork(void)
+{
+    MG_VFORK_CALL();
+    return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 /* SIGCHLD */, NULL, NULL, "fork");
+}
+static int g_vfork(void)
+{
+    MG_VFORK_CALL();
+    return g_virtual_process ? g_fork_virtual() : mg_proc_fork(17 | 0x4000 /* CLONE_VFORK */, NULL, NULL, "vfork");
+}
 /* daemon: forked, the parent ends with 0, the child a session's leader in "/" with 0, 1 and 2 on /dev/null, as bionic's. */
 static int g_daemon(int nochdir, int noclose)
 {
@@ -3804,6 +3822,7 @@ static int g_waitid(int idtype, int id, void *info, int options)
 static int g_clone(int (*fn)(void *), void *stack, int flags, void *arg, void *ptid, void *tls, void *ctid)
 {
     int pid;
+    MG_VFORK_CALL();
     (void)stack;
     (void)tls;
     if (flags & 0x100) {
@@ -3948,6 +3967,7 @@ static int g_posix_spawn(int *pid, const char *path, const void *actions, const 
 }
 static int g_sigprocmask(int how, const gulong *set, gulong *old)
 {
+    MG_VFORK_CALL();
     int e = mg_signal_mask(how, set, old);
     if (e) {
         mg_set_errno(e);

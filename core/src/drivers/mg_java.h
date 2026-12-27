@@ -135,6 +135,8 @@ int mg_mcodec_gpu_decodes(int kind);
  */
 void mg_java_compat_decide(const char *package, bool flutter, int min_sdk);
 const char *mg_java_compat_name(void);
+/* The app is told of no decoder of H.265 (MediaCodecList). */
+bool mg_java_compat_no_h265(void);
 int mg_java_compat_sdk(void);
 void mg_java_compat_props_each(void (*fn)(const char *name, const char *value, void *user), void *user);
 /*
@@ -159,6 +161,8 @@ bool mg_mcodec_frame_on_gpu(const mg_mframe *f);
 /* The frame's picture shown as the newest of the gfx host's texture `texture_id`, where it is on the graphics processor:
    megler_codec_host.show_picture's 0 (not), 1 (for the view to draw) or 2 (shown already, under the views). */
 int mg_mcodec_frame_show(mg_mframe *f, i32 texture_id);
+/* An app's own picture in memory shown so (megler_codec_host.put_planes), with the same results; `planes` NULL: the window of `*keep` has no more. */
+int mg_mcodec_planes_show(void **keep, const megler_codec_planes *planes, i32 texture_id);
 /* A picture into memory of the core's bitmaps (B, G, R, A, top row first), as much of it as fits. */
 bool mg_mcodec_render(const megler_codec_picture *p, void *bgra, i32 width, i32 height, i32 stride);
 /* A picture on the graphics processor copied there into a texture another Direct3D device shares (megler_codec_host.copy_picture). */

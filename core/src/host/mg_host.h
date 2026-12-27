@@ -334,8 +334,28 @@ MG_HOSTAPI void mg_thread_runs_app_code(void);
    1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
    processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
+/*
+ * The same as an app asks it of a thread of its own (its nice value): where the host's priorities are strict and nothing gives way (QNX), a level above normal is
+ * the thread's for a part of each period, and then it runs as one at normal. (Windows lifts what is kept from the processors for long, mg_thread_watch_starved.)
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_thread_set_priority_of_app(mg_thread *t, int level);
+#else
+#define mg_thread_set_priority_of_app(t, level) mg_thread_set_priority(t, level)
+#endif
+/* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */
+MG_HOSTAPI void mg_thread_told(mg_thread *t, const char *name);
 /* No priority set from here on (the flag no-thread-priorities): where the host's priorities are strict (QNX). */
 MG_HOSTAPI void mg_thread_priorities_off(void);
+/*
+ * What each thread at normal, each below it, and each of the app's above it may use of the processor in a period before it stands behind those that
+ * have used less (QNX, whose scheduler has no such thing of itself; nothing elsewhere), in milliseconds; 0 0 0 0: none.
+ */
+MG_HOSTAPI void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms);
+/* The process' priority is the calling thread's as it is now, and none of its threads has a budget (QNX): what is to stay below everything else that runs, an app's compile. */
+MG_HOSTAPI void mg_thread_base_here(void);
+/* The process' threads, those it has and will have, one priority lower than they were: behind the app in front (megler_run_behind). Once; nothing but on QNX. */
+MG_HOSTAPI void mg_thread_base_behind(void);
 /*
  * The caller lifted above the process's threads at normal for a while, and put back: what mg_thread_lift_begin answers is
  * mg_thread_lift_end's (-1: nothing was changed). Where the host's priorities are strict and its threads of one priority

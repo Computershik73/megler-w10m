@@ -17,8 +17,8 @@ extern "C" {
  * 20 a decoded picture copied for another Direct3D device (megler_codec_host.copy_picture), 21 the phone's vibration
  * (megler_system_host.vibrate), 22 where the apps' compiled code and what the loader found of their libraries is
  * kept (megler_run_config.code_dir, ld_records_dir), 23 the encoders of pictures (megler_codec_host.encode_limits to
- * encode_bits). */
-#define MEGLER_ARM64_LAUNCH_ABI 23
+ * encode_bits), 24 an app's own pictures shown as a decoder's (megler_codec_host.put_planes; none in a translated app). */
+#define MEGLER_ARM64_LAUNCH_ABI 24
 
 /* Export the launch entry point under its ABI so stale runtime DLLs are rejected before launch. */
 #define MEGLER_ARM64_EXECUTE_FOR_ABI_(abi) megler_arm64_execute_v##abi
