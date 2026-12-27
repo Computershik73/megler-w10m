@@ -167,7 +167,7 @@ export MSYS2_ARG_CONV_EXCL="*"
 # mg_kmt_probe.c, the flag mesa-probe's, which Windows 10 Mobile's ARM64 package runs on the phone's Adreno; and
 # mg_tpm_probe.c, the Probe's TPM step, which megler_probe calls; and mg_host_fork_win32.c, fork's copy of the process.)
 HOST_SRCS=(core/src/host/mg_host_win32.c core/src/host/mg_host_fork_win32.c core/src/host/mg_host_common.c core/src/host/mg_host_frame.c core/src/host/win32/mg_core_loader.c
-           core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/mg_kmt_trace.c
+           core/src/host/win32/mg_crt_bridge.c core/src/host/win32/mg_host_base.c core/src/host/win32/mg_tests_ask.c core/src/host/mg_kmt_trace.c
            core/src/host/mg_kmt_probe.c core/src/host/mg_tpm_probe.c "${GLUE#"$ROOT/"}")
 [ "$WHAT" = tests ] && HOST_SRCS+=(core/src/host/win32/mg_desktop_tests.c)
 for s in core/src/appx/*.c; do HOST_SRCS+=("$s"); done
@@ -190,6 +190,11 @@ python tools/build-coff.py "$(w "$LLVM/clang-cl.exe")" "$coff_win" "${MEGLER_COF
 if [ "$WHAT" = app ]; then exit 0; fi
 objs=()
 while IFS= read -r name; do objs+=("$coff_win\\$name"); done < "$COFF_OUT/objects.list"
+# What the core's ELF asks of its program has to be in Megler.exe too, which has every one of these files but mg_desktop_tests.c: so nothing
+# of it may be there alone. (A function of the tests was, on 2026-12-27: the test program linked, and none of the desktop packages.)
+names() { "$LLVM/llvm-nm.exe" -j "$1" "$(w "$COFF_OUT/$(grep "$2\.obj$" "$COFF_OUT/objects.list")")" | tr -d '\r' | sort -u; }
+alone="$(comm -12 <(names --undefined-only core_glue) <(names --defined-only mg_desktop_tests))"
+[ -z "$alone" ] || { echo "the core asks for what mg_desktop_tests.c alone has, and Megler.exe has not: $alone" >&2; exit 1; }
 "$LLVM/lld-link.exe" /nologo /machine:$MACHINE /subsystem:console "/out:$(w "$OUT/mg_tests.exe")" "${objs[@]}" \
   bcrypt.lib synchronization.lib ws2_32.lib iphlpapi.lib ole32.lib oleaut32.lib d3d11.lib dxgi.lib
 echo "built $OUT/mg_tests.exe"

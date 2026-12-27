@@ -12,35 +12,11 @@
 #ifndef NOMINMAX
 #define NOMINMAX
 #endif
-#include <winsock2.h>
 #include <windows.h>
 
 #include <stdio.h>
 
 #include "mg_core_loader.h"
-
-/*
- * Whether Windows tells a plain socket now that nobody listens where its datagram went: 1 or 0 (core/tests/mg_net_tests.c, which has
- * the same for the builds whose tests are Windows' own code). Called by the ELF beside this program.
- */
-int mg_test_plain_refusal(void)
-{
-    SOCKET c = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP), d = socket(AF_INET, SOCK_DGRAM, IPPROTO_UDP);
-    struct sockaddr_in a = { 0 };
-    DWORD ms = 20;
-    int len = sizeof(a), told = 0;
-    char b;
-    BOOL there;
-    a.sin_family = AF_INET;
-    a.sin_addr.s_addr = htonl(INADDR_LOOPBACK);
-    there = bind(d, (struct sockaddr *)&a, len) == 0 && getsockname(d, (struct sockaddr *)&a, &len) == 0;
-    closesocket(d);
-    if (there && setsockopt(c, SOL_SOCKET, SO_RCVTIMEO, (const char *)&ms, sizeof(ms)) == 0 && connect(c, (struct sockaddr *)&a, len) == 0 &&
-        send(c, "x", 1, 0) == 1 && recv(c, &b, 1, 0) < 0)
-        told = WSAGetLastError() == WSAECONNRESET;
-    closesocket(c);
-    return told;
-}
 
 int main(int argc, char **argv)
 {
