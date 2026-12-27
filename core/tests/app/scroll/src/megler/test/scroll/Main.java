@@ -104,6 +104,45 @@ public class Main extends Activity {
         @Override public int getOpacity() { return PixelFormat.OPAQUE; }
     }
 
+    /**
+     * F10, press by press: a TextureView of one colour over the page, then turned, set back, shrunk, moved along with its parent's
+     * layout as it is, and taken away. Its picture is drawn by its parent's list, not one of its own: each time the place it leaves is
+     * to be the page's again.
+     */
+    private android.view.TextureView texture;
+    private int textureStep;
+    private void texture() {
+        switch (textureStep++) {
+        case 0: {
+            texture = new android.view.TextureView(this);
+            texture.setSurfaceTextureListener(new android.view.TextureView.SurfaceTextureListener() {
+                @Override public void onSurfaceTextureAvailable(android.graphics.SurfaceTexture t, int w, int h) {
+                    Canvas c = texture.lockCanvas();
+                    c.drawColor(PICTURE);
+                    texture.unlockCanvasAndPost(c);
+                    texture.postDelayed(() -> say("texture shown at=" + place(texture)), 200);
+                }
+                @Override public void onSurfaceTextureSizeChanged(android.graphics.SurfaceTexture t, int w, int h) {}
+                @Override public boolean onSurfaceTextureDestroyed(android.graphics.SurfaceTexture t) { return true; }
+                @Override public void onSurfaceTextureUpdated(android.graphics.SurfaceTexture t) {}
+            });
+            FrameLayout.LayoutParams at = new FrameLayout.LayoutParams(100, 60);
+            at.setMargins(300, VIEWPORT + 150, 0, 0);
+            addContentView(texture, at);
+            return;
+        }
+        case 1: texture.setRotation(20); break;
+        case 2: texture.setRotation(0); break;
+        case 3: texture.setScaleX(0.5f); break;
+        case 4: texture.offsetLeftAndRight(-150); break;
+        default:
+            ((ViewGroup) texture.getParent()).removeView(texture);
+            break;
+        }
+        final int step = textureStep;
+        scroll.postDelayed(() -> say("texture step " + step), 200);
+    }
+
     private ImageView image(boolean crop) {
         ImageView v = new ImageView(this);
         v.setPadding(IMAGE_PADDING, IMAGE_PADDING, IMAGE_PADDING, IMAGE_PADDING);
@@ -221,6 +260,10 @@ public class Main extends Activity {
             scroll.post(() -> say("scrolled y=" + scroll.getScrollY() + " range=" + range + " a=" + place(cardA) + " b=" + place(cardB)));
             return true;
         }
+        if (keyCode == KeyEvent.KEYCODE_F10) {
+            texture();
+            return true;
+        }
         if (keyCode == KeyEvent.KEYCODE_F11) {
             say("key F11 shift=" + event.isShiftPressed() + " y=" + scroll.getScrollY());
             return true;
@@ -231,7 +274,7 @@ public class Main extends Activity {
     @Override
     public boolean dispatchKeyEvent(KeyEvent e) {
         int c = e.getKeyCode();
-        if (c != KeyEvent.KEYCODE_F11 && c != KeyEvent.KEYCODE_F12)
+        if (c != KeyEvent.KEYCODE_F10 && c != KeyEvent.KEYCODE_F11 && c != KeyEvent.KEYCODE_F12)
             say("key " + KeyEvent.keyCodeToString(c).substring(8) + " down=" + (e.getAction() == KeyEvent.ACTION_DOWN) + " repeat=" + e.getRepeatCount()
                 + " longpress=" + e.isLongPress() + " device=" + e.getDeviceId() + " source=0x" + Integer.toHexString(e.getSource()) + " fallback="
                 + ((e.getFlags() & KeyEvent.FLAG_FALLBACK) != 0) + " ctrl=" + e.hasModifiers(KeyEvent.META_CTRL_ON));

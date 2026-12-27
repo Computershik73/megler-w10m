@@ -3370,6 +3370,43 @@ static int run_scroll(void)
     CHECK(pixel(a[0], a[1]) == 0x0A1014 && pixel(a[0] + 1, a[1] + 1) == 0x0A1014 && pixel(a[0] + 2, a[1] + 2) == 0xC02020);
     CHECK(pixel(b[0], b[1]) == 0xC02020 && pixel(b[0] + 10, b[1] + 10) == 0xC02020);
     /*
+     * A TextureView turned by 20 degrees and set back, shrunk to half its width, and moved by offsetLeftAndRight (F10, Main.texture):
+     * it draws by calls in its parent's list, and the frame walk leaves what changed in a View's list to the View, which said where it
+     * is alone: the corners of a turned video, the sides of a shrunk one, stayed on the screen.
+     */
+    {
+        const u32 page = 0x0A1014, colour = 0xE0A000;
+        int t[4] = { 0, 0, 0, 0 }, cx, cy, step;
+        megler_key(140, true);
+        megler_key(140, false);
+        line = wait_line("I/ScrollTest: texture shown at=", 0, 60);
+        CHECK(line >= 0 && rect_in(line_at(line), "at", t) && t[2] == 100 && t[3] == 60);
+        cx = t[0] + 50;
+        cy = t[1] + 30;
+        settle();
+        CHECK(pixel(cx - 45, cy - 25) == colour && pixel(cx - 36, cy - 43) == page);
+        for (step = 2; step <= 6; step++) {
+            char want[48];
+            snprintf(want, sizeof(want), "I/ScrollTest: texture step %d", step);
+            megler_key(140, true);
+            megler_key(140, false);
+            CHECK(wait_line(want, 0, 60) >= 0);
+            settle();
+            if (step == 2) {          /* turned: a corner of it above its box, a corner of its box the page's */
+                CHECK(pixel(cx - 36, cy - 43) == colour && pixel(cx - 47, cy - 27) == page);
+            } else if (step == 3) {   /* set back */
+                CHECK(pixel(cx - 36, cy - 43) == page && pixel(cx + 36, cy + 43) == page && pixel(cx - 45, cy - 25) == colour);
+            } else if (step == 4) {   /* shrunk */
+                CHECK(pixel(cx - 40, cy) == page && pixel(cx + 40, cy) == page && pixel(cx, cy) == colour);
+            } else if (step == 5) {   /* moved */
+                CHECK(pixel(cx, cy) == page && pixel(cx - 20, cy) == page && pixel(cx - 150, cy) == colour);
+            } else {                  /* taken away */
+                CHECK(pixel(cx - 150, cy) == page && pixel(cx, cy) == page);
+            }
+        }
+        say("  a TextureView turned, set back, shrunk, moved and taken away: nothing of it left where it was");
+    }
+    /*
      * A keyboard and a mouse, as Android has them (issue #84): F11 with Shift held comes with its meta state; the wheel a
      * notch away from the user over the list scrolls it 64 px back (its vertical scroll factor at 160 dpi), and F11 says so;
      * the mouse moved over the top part with no button down is a hover there, ENTER (9) and MOVE (7) of a mouse, and leaving
