@@ -8918,6 +8918,9 @@ static int run_procs(void)
     CHECK(wait_line("E/Megler: starting megler.test.procs.Broken failed: process megler.test.procs:broken ended as its Application was made", second, 60) > second);
     snprintf(line, sizeof(line), "I/ProcsTest: %s heard Broken: 0 null", far ? "far" : "main");
     CHECK(wait_line(line, second, 60) > second);
+    /* Threads made by four threads at the same time, while two look for a security provider (Shown.threadsAtOnce): dvm/mg_dvm_art.c, code_process_art. */
+    snprintf(line, sizeof(line), "I/ProcsTest: %s threads at once: 1000 of 1000, providers found meanwhile: true", far ? "far" : "main");
+    CHECK(wait_line(line, second, 120) > second);
     /*
      * Then an activity of each process started from the other's code with an object of the app's own class among its extras, and
      * sent another in a second intent: each is of the receiving process's class (Seen; WeChat's WebViewStubProxyUI, report #337).
@@ -8926,8 +8929,6 @@ static int run_procs(void)
     CHECK(wait_line("I/ProcsTest: seen in megler.test.procs: told from megler.test.procs:far", second, 60) > second);
     CHECK(wait_line("I/ProcsTest: seen in megler.test.procs:far: made from megler.test.procs", second, 60) > second);
     CHECK(wait_line("I/ProcsTest: seen in megler.test.procs:far: told from megler.test.procs", second, 60) > second);
-    /* Threads made by four threads at the same time (Near.threadsAtOnce): under ART each looks whose code makes it, dvm/mg_dvm_art.c, code_process_art. */
-    CHECK(wait_line("I/ProcsTest: near-service threads at once: 1600 of 1600", second, 120) > second);
     /*
      * Then Exiting, in ":exiting", whose onDestroy calls System.exit(0) as Gecko's child processes do (issue #32): that process
      * ends alone, as on Android -- the app goes on, with no FATAL EXCEPTION -- and Exiting bound again is in a fresh
