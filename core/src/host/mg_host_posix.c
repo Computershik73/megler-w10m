@@ -3776,11 +3776,36 @@ struct mg_file {
     u64 id;                            /* the file's number */
     pthread_mutex_t place_lock;        /* its place's (place_take) */
     u32 copy;                          /* ... in which copy of the process (g_copies) */
+    u8 *held;                          /* what was written into it and is not in the file yet: held_n bytes from held_at on, since held_ns (held_out) */
+    u64 held_at, held_ns;
+    volatile u32 held_n;
+    bool fresh;                        /* made or cut to nothing by this open: small writes one after another are one */
     u8 *ahead;                         /* what was read ahead: ahead_n bytes from ahead_at on */
     u64 ahead_at, ahead_ns;
     u32 ahead_n, ahead_cap, ahead_writes;
 #endif
 };
+
+#if defined(__QNXNTO__)
+/*
+ * Small writes one after another into a file just made are one. An app's native code writes a small file a number or a name at a time -- TikTok Lite's loader a file of 540
+ * bytes in nine writes, 22 to 38 files a second for as long as its feed plays --, and each write that makes a file longer costs its writer and the file system's process a
+ * third of a millisecond here (probe/smallwrites.c: 4.2 and 3.9 ms of that file in nine writes, 1.2 and 1.3 in one). They are held back and go into the file together: once
+ * they are 8 KB, before anybody of this process looks at any file or folder or writes elsewhere in that one, as it is closed, made lasting or locked, before the process is
+ * copied or ends, and after a twentieth of a second at the latest, for another process to see.
+ */
+#define HELD_MOST 8192u
+#define HELD_SMALL 1024u                   /* a write of more goes into the file by itself */
+#define HELD_NS 50000000ull
+static volatile i32 g_smalls;                /* how many files have something held back */
+static void held_settle(u64 older_than_ns);
+static void held_out(mg_file *f);
+static void held_begins(void);
+static void place_take(mg_file *f);
+#define HELD_FIRST() do { if (g_smalls > 0) held_settle(0); } while (0)
+#else
+#define HELD_FIRST() ((void)0)
+#endif
 
 #if defined(__QNXNTO__)
 /*
@@ -3969,6 +3994,7 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!f || !size) return NULL;
+    HELD_FIRST();
     v = mmap(NULL, size + delta, PROT_READ, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
     view_keep(f);
@@ -3999,6 +4025,7 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!f || !size) return NULL;
+    HELD_FIRST();
     v = mmap(NULL, size + delta, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
     view_keep(f);
@@ -4016,6 +4043,7 @@ bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at)
      * takes 18 and all of them are -- 170 ms of the Play Store's main thread for Google Play services' image, 25 MB, probe/shmcow.c.)
      */
     if (!f || !size || (offset & (MG_PAGE - 1))) return false;
+    HELD_FIRST();
     if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, f->fd, (off_t)offset) != at) return false;
     views_count(size, 1);
     return true;
@@ -4028,6 +4056,7 @@ void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!f || !size) return NULL;
+    HELD_FIRST();
     v = mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
 #if defined(__QNXNTO__)
@@ -4048,6 +4077,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     size_t head, tail_at;
     u8 *r;
     if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
+    HELD_FIRST();
     head = (delta + *hole_lo + page - 1) & ~(page - 1);
     tail_at = (delta + *hole_hi) & ~(page - 1);
     if (tail_at <= head || tail_at >= whole) return NULL;
@@ -4098,6 +4128,7 @@ void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t
     const size_t delta = (size_t)(offset - aligned);
     u8 *v;
     if (!f || !size) return NULL;
+    HELD_FIRST();
     if (in_memory(f)) return mg_file_map(f, offset, size, base, mapped);       /* (its pages are there: nothing to read) */
     v = (u8 *)mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MG_PRIVATE_EXTRA, -1, 0);
     if (v == (u8 *)MAP_FAILED) return NULL;
@@ -4120,6 +4151,7 @@ void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_
     size_t head, tail_at;
     u8 *r;
     if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
+    HELD_FIRST();
     if (in_memory(f)) return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
     head = (delta + *hole_lo + page - 1) & ~(page - 1);
     tail_at = (delta + *hole_hi) & ~(page - 1);
@@ -4789,6 +4821,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 {
     int o = 0, fd;
     mg_file *f;
+    HELD_FIRST();
 #if defined(__QNXNTO__)
     if (!(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !mg_path_is_foreign(path)) {
         const ram_file *r = g_ram ? ram_look(path) : NULL;
@@ -4894,6 +4927,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     f->id = id;
     f->soft = regular && !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !strncmp(path, "/accounts/", 10);
     f->own = regular && (flags & MG_O_WRITE) && !(flags & MG_O_APPEND) && !strncmp(path, "/accounts/", 10);
+    f->fresh = f->own && (flags & (MG_O_CREATE | MG_O_TRUNC));
     f->snapped = regular && !strncmp(path, "/accounts/1000/", 15) && strncmp(path + 15, "removable/", 10) != 0;
     f->dev = dev;
     f->ino = ino;
@@ -4955,6 +4989,12 @@ void mg_file_close(mg_file *f)
 {
     if (!f) return;
 #if defined(__QNXNTO__)
+    if (f->held) {
+        place_take(f);
+        if (f->held_n) held_out(f);
+        pthread_mutex_unlock(&f->place_lock);
+        free(f->held);
+    }
     free(f->ahead);
     if (f->ram) {
         free(f);
@@ -5030,6 +5070,76 @@ static void place_take(mg_file *f)
     }
     pthread_mutex_lock(&f->place_lock);
 }
+
+static pthread_mutex_t g_smalls_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_smalls_wake = PTHREAD_COND_INITIALIZER;
+static bool g_smalls_thread;
+static volatile bool g_smalls_rests;
+
+/* What is held back of f into it, under its place's lock. */
+static void held_out(mg_file *f)
+{
+    u32 at = 0;
+    while (at < f->held_n) {
+        ssize_t r;
+        do r = pwrite(f->fd, f->held + at, f->held_n - at, (off_t)(f->held_at + at)); while (r < 0 && errno == EINTR);
+        if (r <= 0) {
+            static volatile i32 said;
+            if (mg_atomic_add(&said, 1) <= 5) mg_warn("files: %u bytes written in small pieces did not get into their file (%s): errno %d", (unsigned)(f->held_n - at), f->written ? f->written : "?", errno);
+            break;
+        }
+        at += (u32)r;
+    }
+    f->held_n = 0;
+    mg_atomic_add(&g_smalls, -1);
+}
+
+/* Everybody's, or what has been held for that long. */
+static void held_settle(u64 older_than_ns)
+{
+    const u64 now = older_than_ns ? mg_time_monotonic_ns() : 0;
+    mg_file *f;
+    pthread_mutex_lock(&g_written_lock);
+    for (f = g_written; f; f = f->next) {
+        if (!f->held_n) continue;
+        place_take(f);
+        if (f->held_n && (!older_than_ns || now - f->held_ns >= older_than_ns)) held_out(f);
+        pthread_mutex_unlock(&f->place_lock);
+    }
+    pthread_mutex_unlock(&g_written_lock);
+}
+
+static MG_HOSTCB void held_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_smalls_lock);
+        g_smalls_rests = true;
+        __sync_synchronize();
+        while (g_smalls <= 0) pthread_cond_wait(&g_smalls_wake, &g_smalls_lock);
+        g_smalls_rests = false;
+        pthread_mutex_unlock(&g_smalls_lock);
+        mg_sleep_ns(HELD_NS);
+        held_settle(HELD_NS / 2);
+    }
+}
+
+/* Another file has something held: the thread that sees to it that it is not for long is awake, or is woken. */
+static void held_begins(void)
+{
+    mg_atomic_add(&g_smalls, 1);
+    if (g_smalls_thread && !g_smalls_rests) return;
+    pthread_mutex_lock(&g_smalls_lock);
+    if (!g_smalls_thread) {
+        mg_thread *t = mg_thread_start(held_main, NULL, 64 * 1024, "small writes");
+        if (t) mg_thread_detach(t);
+        g_smalls_thread = t != NULL;
+    }
+    if (g_smalls_rests) pthread_cond_signal(&g_smalls_wake);
+    pthread_mutex_unlock(&g_smalls_lock);
+}
+
+void mg_files_settle(void) { HELD_FIRST(); }
 
 /*
  * A small read of a file, out of 8 KB read at once, and of 32 and 64 where one such piece was read to its end after another: a file read whole is
@@ -5110,17 +5220,19 @@ done:
 }
 #endif
 
+static i64 file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err);
 i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 {
     ssize_t r;
 #if defined(__QNXNTO__)
     int tries = 0;
     off_t at;
+    HELD_FIRST();
     if (placed(f)) {
         i64 got;
         place_take(f);
         if (placed(f)) {
-            got = mg_file_pread(f, buf, n, f->ram_at, err);
+            got = file_pread(f, buf, n, f->ram_at, err);
             if (got > 0) f->ram_at += (u64)got;
             pthread_mutex_unlock(&f->place_lock);
             return got;
@@ -5155,6 +5267,23 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
     if (f->own) {
         place_take(f);
         if (f->own) {
+            if (f->fresh && n && n <= HELD_SMALL) {
+                if (f->held_n && (f->ram_at != f->held_at + f->held_n || f->held_n + n > HELD_MOST)) held_out(f);
+                if (!f->held) f->held = (u8 *)malloc(HELD_MOST);
+                if (f->held) {
+                    const bool begins = !f->held_n;
+                    if (begins) f->held_at = f->ram_at, f->held_ns = mg_time_monotonic_ns();
+                    memcpy(f->held + f->held_n, buf, n);
+                    f->held_n += (u32)n;
+                    f->ram_at += n;
+                    if (begins) held_begins();
+                    pthread_mutex_unlock(&f->place_lock);
+                    /* (What was kept of its path is of before from here on; whoever asks for it anew has these bytes put in first.) */
+                    if (begins && f->written) written(f);
+                    return (i64)n;
+                }
+            }
+            if (f->held_n) held_out(f);
             do r = pwrite(f->fd, buf, n, (off_t)f->ram_at); while (r < 0 && errno == EINTR);
             if (r > 0) f->ram_at += (u64)r;
             else if (r < 0) SET_ERR();
@@ -5171,7 +5300,7 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
     return r;
 }
 
-i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
+static i64 file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 {
     ssize_t r;
 #if defined(__QNXNTO__)
@@ -5203,9 +5332,16 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
     return r;
 }
 
+i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
+{
+    HELD_FIRST();
+    return file_pread(f, buf, n, offset, err);
+}
+
 i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
 {
     ssize_t r;
+    HELD_FIRST();
     BEFORE_SYSTEM_READ(buf, n);
     do r = pwrite(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
@@ -5221,6 +5357,7 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
         i64 to = offset;
         if (whence == 2) {
             struct stat s;
+            HELD_FIRST();
             if (f->ram) to += (i64)f->ram->st.size;
             else if (fstat(f->fd, &s) == 0) to += (i64)s.st_size;
             else {
@@ -5250,7 +5387,9 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
 
 bool mg_file_truncate(mg_file *f, u64 size, int *err)
 {
-    bool ok = ftruncate(f->fd, (off_t)size) == 0;
+    bool ok;
+    HELD_FIRST();
+    ok = ftruncate(f->fd, (off_t)size) == 0;
     if (!ok) SET_ERR();
     if (f->written) written(f);
     else stat_forget_all();
@@ -5323,6 +5462,7 @@ static bool sync_later(mg_file *f)
 
 bool mg_raw_file_sync(mg_file *f)
 {
+    HELD_FIRST();
 #if defined(__QNXNTO__)
     if (sync_later(f)) return true;
 #endif
@@ -5505,6 +5645,7 @@ bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
     ino_t ino;
     held_lock *h;
     bool ok;
+    HELD_FIRST();
     if (g_ofd) {
         if (kernel_lock(f->fd, F_OFD_SETLK, exclusive ? F_WRLCK : F_RDLCK, offset, end) == 0) return true;
         if (errno != EINVAL) return lock_failed(err);
@@ -5547,6 +5688,7 @@ void mg_file_unlock(mg_file *f, u64 offset, u64 length)
     const u64 end = length == 0 || offset + length < offset ? UINT64_MAX : offset + length;
     dev_t dev;
     ino_t ino;
+    HELD_FIRST();
     if (g_ofd) {
         if (kernel_lock(f->fd, F_OFD_SETLK, F_UNLCK, offset, end) == 0 || errno != EINVAL) return;
         g_ofd = 0;
@@ -5786,6 +5928,7 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
         *st = f->ram->st;
         return true;
     }
+    HELD_FIRST();
 #endif
     if (fstat(f->fd, &s) != 0) return false;
     fill_stat(&s, st);
@@ -5800,6 +5943,7 @@ bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
     u64 at = 0;
     bool kept_ok = false;
     if (g_ram_trusted && path && ram_stat(path, st)) return true;
+    HELD_FIRST();
     const bool ours = path && !mg_path_is_foreign(path);
     if (ours) {
         const int known = mg_known_stat(path, st, err, &ticket);
@@ -5942,7 +6086,9 @@ static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int
 
 bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
-    bool ok = path_set_times_now(path, atime_ns, mtime_ns, err);
+    bool ok;
+    HELD_FIRST();
+    ok = path_set_times_now(path, atime_ns, mtime_ns, err);
     stat_changed(path);
     KNOWN(mg_known_ask(path));
     return ok;
@@ -5989,7 +6135,9 @@ static bool path_remove_now(const char *path, int *err)
 bool mg_raw_path_remove(const char *path, int *err)
 {
     int why = MG_E_OK;
-    bool ok = path_remove_now(path, &why);
+    bool ok;
+    HELD_FIRST();
+    ok = path_remove_now(path, &why);
     if (!ok && err) *err = why;
     stat_changed(path);
     KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why));
@@ -6050,7 +6198,9 @@ static bool path_rename_now(const char *from, const char *to, int *err)
 bool mg_raw_path_rename(const char *from, const char *to, int *err)
 {
     int why = MG_E_OK;
-    bool ok = path_rename_now(from, to, &why);
+    bool ok;
+    HELD_FIRST();
+    ok = path_rename_now(from, to, &why);
     if (!ok && err) *err = why;
 #if defined(__QNXNTO__)
     mg_stat st;
@@ -6217,6 +6367,7 @@ bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
     DIR *d;
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
+    HELD_FIRST();
 #if defined(__QNXNTO__)
     {
         /* QNX 6.6 has no fdopendir and no fstatat: the directory's descriptor read whole (mg_qnx_dir_each). */
@@ -6290,6 +6441,7 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
     DIR *d;
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
+    HELD_FIRST();
 #if defined(__QNXNTO__)
     {
         /*
@@ -8365,6 +8517,9 @@ static void host_locks_anew(void)
     /* (Nor is there the thread that makes files lasting: the next to ask starts another.) */
     pthread_cond_init(&g_sync_wake, NULL);
     g_sync_thread = false;
+    pthread_mutex_init(&g_smalls_lock, NULL);
+    pthread_cond_init(&g_smalls_wake, NULL);
+    g_smalls_thread = g_smalls_rests = false;
 }
 
 /* The places of the files open to be written, the kernel's again before the process is copied: they are the copy's and the parent's together, as Linux has them. */
@@ -8376,6 +8531,7 @@ static void places_give(void)
         if (!f->own) continue;
         place_take(f);
         if (f->own) {
+            if (f->held_n) held_out(f);
             lseek(f->fd, (off_t)f->ram_at, SEEK_SET);
             f->own = false;
         }
@@ -8546,6 +8702,7 @@ mg_hproc mg_hproc_open(u32 host_id) { return (mg_hproc)host_id; }
 
 void mg_host_exit_now(int status)
 {
+    HELD_FIRST();
     if ((status & 0x7f) == 0) _exit((status >> 8) & 0xff);
     signal(status & 0x7f, SIG_DFL);
     kill(getpid(), status & 0x7f);

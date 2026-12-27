@@ -2486,6 +2486,166 @@ static void test_small_reads(const char *scratch)
 }
 
 /*
+ * Small writes one after another, which BlackBerry 10's host puts into the file together (mg_host_posix.c, "Small writes"): whoever looks, by the path, by another handle or by
+ * this one, sees every one of them as it was made. The same steps by lot on three files and on what they should hold in memory; and four threads with files of their own.
+ */
+enum { SMALL_FILE = 60000 };
+typedef struct small_file { char *path; mg_file *f; u8 *is; u32 size, at; } small_file;
+
+static bool small_same(small_file *x, const char *how)
+{
+    size_t n = 0;
+    u8 *got = mg_file_read_all(x->path, &n);
+    const bool same = got && n == x->size && !memcmp(got, x->is, n);
+    if (!same) say("  FAIL (%s: %s has %u bytes, should have %u)", how, x->path, got ? (unsigned)n : 0u, (unsigned)x->size);
+    free(got);
+    return same;
+}
+
+static void small_grown(small_file *x, u32 to)
+{
+    if (to > x->size) {
+        memset(x->is + x->size, 0, to - x->size);
+        x->size = to;
+    }
+}
+
+static u32 small_steps(const char *folder, u32 lot, int steps)
+{
+    small_file x[3];
+    u8 buf[6000], back[6000];
+    u32 wrong = 0;
+    int i, k, err;
+    mg_stat st;
+    memset(x, 0, sizeof(x));
+    for (k = 0; k < 3; k++) {
+        x[k].path = mg_sprintf("%s/small-%u-%d", folder, (unsigned)lot, k);
+        x[k].is = (u8 *)malloc(SMALL_FILE + 6000);
+    }
+    for (i = 0; i < steps && wrong < 5; i++) {
+        small_file *const y = &x[lot % 3];
+        u32 what, n, j;
+        lot ^= lot << 13; lot ^= lot >> 17; lot ^= lot << 5;
+        what = (lot >> 8) % 32;
+        n = 1 + (lot >> 16) % (what == 0 ? 5000 : 90);
+        if (!y->f) {
+            y->f = mg_file_open(y->path, MG_O_READ | MG_O_WRITE | MG_O_CREATE | (what & 1 ? MG_O_TRUNC : 0), &err);
+            if (!y->f) return 100;
+            if (what & 1) y->size = 0;
+            y->at = 0;
+            continue;
+        }
+        for (j = 0; j < n; j++) buf[j] = (u8)(lot >> (j % 4 * 8)) + (u8)j;
+        if (what < 22) {
+            if (y->at + n > SMALL_FILE) y->at = 0, mg_file_seek(y->f, 0, 0, &err);
+            wrong += mg_file_write(y->f, buf, n, &err) != (i64)n;
+            small_grown(y, y->at);
+            memcpy(y->is + y->at, buf, n);
+            y->at += n;
+            if (y->at > y->size) y->size = y->at;
+        } else if (what == 22) {
+            const u32 at = (lot >> 4) % (y->size + 1);
+            wrong += mg_file_pwrite(y->f, buf, n, at, &err) != (i64)n;
+            memcpy(y->is + at, buf, n);
+            if (at + n > y->size) y->size = at + n;
+        } else if (what == 23) {
+            const u32 at = (lot >> 4) % (y->size + 1);
+            const i64 got = mg_file_pread(y->f, back, n, at, &err);
+            const u32 there = y->size - at < n ? y->size - at : n;
+            wrong += got != (i64)there || memcmp(back, y->is + at, there) != 0;
+        } else if (what == 24) {
+            const u32 to = (lot >> 4) % (y->size + 200);
+            wrong += mg_file_seek(y->f, (i64)to, 0, &err) != (i64)to;
+            y->at = to;
+        } else if (what == 25) {
+            wrong += mg_file_seek(y->f, 0, 2, &err) != (i64)y->size;
+            y->at = y->size;
+        } else if (what == 26) {
+            const u32 to = (lot >> 4) % (y->size + 100);
+            wrong += !mg_file_truncate(y->f, to, &err);
+            small_grown(y, to);
+            y->size = to;
+        } else if (what == 27) {
+            wrong += !mg_path_stat(y->path, &st, &err) || st.size != y->size;
+            wrong += !mg_file_stat(y->f, &st) || st.size != y->size;
+        } else if (what == 28) wrong += !small_same(y, "read while it is open");
+        else if (what == 29) wrong += !mg_file_sync(y->f);
+        else if (what == 30) {
+            char *to = mg_sprintf("%s-moved", y->path);
+            wrong += !mg_path_rename(y->path, to, &err);
+            wrong += !mg_path_rename(to, y->path, &err);
+            free(to);
+        } else {
+            mg_file_close(y->f);
+            y->f = NULL;
+            wrong += !small_same(y, "read once it is closed");
+        }
+    }
+    for (k = 0; k < 3; k++) {
+        if (x[k].f) mg_file_close(x[k].f);
+        if (x[k].size || x[k].f) wrong += !small_same(&x[k], "at the end");
+        mg_path_remove(x[k].path, &err);
+        free(x[k].path);
+        free(x[k].is);
+    }
+    return wrong;
+}
+
+typedef struct small_thread { const char *folder; u32 lot; volatile i32 wrong; } small_thread;
+static MG_HOSTCB void small_steps_thread(void *user)
+{
+    small_thread *t = (small_thread *)user;
+    t->wrong = (i32)small_steps(t->folder, t->lot, 4000);
+}
+
+static void test_small_writes(const char *scratch)
+{
+    char *folder = mg_sprintf("%s/small-writes", scratch), *path = mg_sprintf("%s/nine", folder);
+    small_thread t[4];
+    mg_thread *th[4];
+    mg_stat st;
+    mg_file *f;
+    int err, i;
+    say("small writes one after another");
+    CHECK(mg_path_mkdirs(folder));
+    f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
+    CHECK(f != NULL);
+    for (i = 0; f && i < 9; i++) CHECK(mg_file_write(f, "123456789012345678901234567890123456789012345678901234567890", 60, &err) == 60);
+    if (f) CHECK(mg_path_stat(path, &st, &err) && st.size == 540);
+    for (i = 0; f && i < 9; i++) CHECK(mg_file_write(f, "123456789012345678901234567890123456789012345678901234567890", 60, &err) == 60);
+#if !defined(_WIN32)
+    {
+        /* (And past the layer, as another process looks: a moment later they are there though nobody of this one asked.) */
+        FILE *past;
+        long n = 0;
+        mg_sleep_ns(400000000ull);
+        past = fopen(path, "rb");
+        if (past) {
+            fseek(past, 0, SEEK_END);
+            n = ftell(past);
+            fclose(past);
+        }
+        CHECK_INT(n, 1080);
+    }
+#endif
+    if (f) mg_file_close(f);
+    CHECK_INT(small_steps(folder, 2463534242u, 12000), 0);
+    for (i = 0; i < 4; i++) {
+        t[i].folder = folder;
+        t[i].lot = 88675123u + (u32)i * 7919;
+        t[i].wrong = -1;
+        th[i] = mg_thread_start(small_steps_thread, &t[i], 256 * 1024, "small writes");
+    }
+    for (i = 0; i < 4; i++) {
+        if (th[i]) mg_thread_join(th[i]);
+        CHECK_INT(t[i].wrong, 0);
+    }
+    mg_path_remove(path, &err);
+    free(path);
+    free(folder);
+}
+
+/*
  * Views of files as an app has them: read by eight threads at once from places by lot, each byte the file's; its last page's
  * rest zero; given no access and access again, in parts; a page of a private one written, the file and the rest as they were;
  * read by the system, a write out of it, and by a copy of the process.
@@ -21093,6 +21253,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
     GROUP("small_reads", test_small_reads(scratch));
+    GROUP("small_writes", test_small_writes(scratch));
     GROUP("random", test_random(scratch));
     GROUP("long_reads", test_long_reads(scratch));
     GROUP("apps_read", test_apps_read(scratch));

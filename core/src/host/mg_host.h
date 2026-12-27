@@ -1207,6 +1207,12 @@ MG_HOSTAPI void *mg_file_map_code(const char *path, size_t *size);
  */
 MG_HOSTAPI bool mg_view_holds_file(const void *base);
 
+/* What the layer holds back of small writes, for a moment, into their files (QNX alone holds any): before the process ends. */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_files_settle(void);
+#else
+#define mg_files_settle() ((void)0)
+#endif
 MG_HOSTAPI bool mg_path_stat(const char *path, mg_stat *st, int *err);
 MG_HOSTAPI bool mg_path_mkdir(const char *path, int *err);
 MG_HOSTAPI bool mg_path_mkdirs(const char *path);
