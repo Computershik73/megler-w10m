@@ -1339,6 +1339,11 @@ u64 mg_mem_available(void)
     return (u64)g_available_kb << 10;
 }
 
+/* (Windows ends an app by its own limit, or by a measure it does not say.) */
+static u64 (MG_HOSTCB *g_room_probe)(void);
+void mg_mem_set_room_probe(u64 (MG_HOSTCB *room)(void)) { g_room_probe = room; }
+u64 mg_mem_room(void) { return g_room_probe ? g_room_probe() : ~(u64)0; }
+
 u64 mg_mem_physical(void)
 {
     static volatile LONG asked;

@@ -1662,14 +1662,20 @@ N(Native_micRead)
     c->ret.i = mg_mic_read(g_mic, (i16 *)a->u.arr.data + off, want, blocking);
 }
 
-/* memoryLimit(), memoryInUse(): the process's limit (1 GB where the shell gives none, as sysconf has it) -- or the memory the
-   flag memory-<MB> tells of (mg_mem_told), which ActivityManager says too -- and its use, in bytes. */
+/* memoryLimit(), memoryInUse(), memoryFree(): the process's limit (1 GB where the shell gives none, as sysconf has it) -- or the
+   memory the flag memory-<MB> tells of (mg_mem_told), which ActivityManager says too --, its use, and what is free of it, for all
+   the system lets the app take (mg_mem_told_free), in bytes. */
 N(Native_memoryLimit)
 {
     u64 limit = mg_mem_told();
     c->ret.j = (i64)(limit ? limit : 1024ull * 1024 * 1024);
 }
 N(Native_memoryInUse) { c->ret.j = (i64)mg_mem_usage(); }
+N(Native_memoryFree)
+{
+    const u64 limit = mg_mem_told();
+    c->ret.j = (i64)mg_mem_told_free(limit ? limit : 1024ull * 1024 * 1024);
+}
 
 /* addressSpaceMb(): a 32-bit process's addresses in all, in megabytes, free, reserved and committed as the host walks them
    (mg_host_address_space): some 2048 on Windows, 1024 on iOS (the system's shared cache a quarter of them); 0 in a 64-bit
@@ -3018,6 +3024,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "micRead", NULL, Native_micRead },
     { "megler/Native", "memoryLimit", NULL, Native_memoryLimit },
     { "megler/Native", "memoryInUse", NULL, Native_memoryInUse },
+    { "megler/Native", "memoryFree", NULL, Native_memoryFree },
     { "megler/Native", "addressSpaceMb", NULL, Native_addressSpaceMb },
     { "megler/Native", "biometricAvailable", NULL, Native_biometricAvailable },
     { "megler/Native", "biometricVerify", NULL, Native_biometricVerify },
@@ -4370,10 +4377,12 @@ static bool hot_rests(void) { return mg_run_paused() && !mg_audio_heard_within(1
  *
  * The level, every ten seconds with the memory lines and every two while memory is short: by the addresses free on a 32-bit
  * host (under 384 MB moderate, 256 low, 160 -- or a largest stretch under 24 MB -- critical), by the use against the limit
- * where there is one (80%, 88%, 95%); the worse of the two. Told once as it rises, from the app's main loop (EV_MEMORY,
- * megler.AppRunner.memoryShort); onLowMemory with the critical level, and again at most once a minute while it stays; the
- * level forgotten once memory is back (512 MB of addresses free, under 70% of the limit), as ActivityManager forgets it.
- * An app's mapping refused for want of room (mg_mmap_refused) is the critical level at once.
+ * where there is one (80%, 88%, 95%); and, where the system ends an app once the whole phone runs short (BlackBerry 10), by
+ * what is left until then (mg_mem_room: under 150 MB, 90, 40), looked at twice a second as it is one question; the worst of
+ * them. Told once as it rises, from the app's main loop (EV_MEMORY, megler.AppRunner.memoryShort); onLowMemory with the
+ * critical level, and again at most once a minute while it stays; the level forgotten once memory is back (512 MB of addresses
+ * free, under 70% of the limit, 220 MB of the phone's), as ActivityManager forgets it. An app's mapping refused for want of
+ * room (mg_mmap_refused) is the critical level at once.
  *
  * And what the core itself keeps goes first: at the critical level for want of addresses the bitmaps' region where no bitmap
  * is in it (mg_base.c), and the heap's tail (artvm/mg_artvm.c), 64 MB each. Arknights ended so on the HP Elite x3 (0.1.0.974),
@@ -4391,8 +4400,10 @@ static struct {
     u64 low_at;                /* when onLowMemory was last told */
     u32 refused;               /* mg_mmap_refused at the last look */
     bool nearly_said;          /* the address map said as they were nearly gone, and not many free since */
+    int phone;                 /* the level of the phone's own memory at the last look (mg_java_room_level) */
     volatile i32 test_free, test_largest, test_used, test_limit;   /* mg_java_memory_measures_test: MB, -1 as measured */
-} P = { 0, false, { false, 0, 0, 0, 0, 0, 0, 0 }, 0, 0, false, -1, -1, -1, -1 };
+    volatile i32 test_room;    /* mg_java_memory_room_test: MB, -1 as measured */
+} P = { 0, false, { false, 0, 0, 0, 0, 0, 0, 0 }, 0, 0, false, 0, -1, -1, -1, -1, -1 };
 
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb)
 {
@@ -4401,6 +4412,7 @@ void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int 
     mg_atomic_xchg(&P.test_used, used_mb);
     mg_atomic_xchg(&P.test_limit, limit_mb);
 }
+void mg_java_memory_room_test(int mb) { mg_atomic_xchg(&P.test_room, mb); }
 
 int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u64 limit, bool *recovered)
 {
@@ -4422,6 +4434,25 @@ int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u6
     if (recovered) *recovered = back && !level;
     return level;
 }
+
+/* The same by what the phone itself has left until its system ends an app (mg_mem_room; ~0: nothing of the kind is known). */
+int mg_java_room_level(u64 room, bool *recovered)
+{
+    const int level = room < (u64)40 << 20 ? 15 : room < (u64)90 << 20 ? 10 : room < (u64)150 << 20 ? 5 : 0;
+    if (recovered) *recovered = room >= (u64)220 << 20;
+    return level;
+}
+
+/* The phone's room as a look goes by it: a test's, and none known where a test sets the other measures. */
+static u64 memory_room(void)
+{
+    const i32 test = P.test_room;
+    return test >= 0 ? (u64)(u32)test << 20 : P.test_free >= 0 || P.test_limit >= 0 ? ~(u64)0 : mg_mem_room();
+}
+
+/* Whether to look now: the phone's memory has fallen by a level since the last look. (An app takes 100 MB in a second or two, and the
+   home screen ends one as quickly.) */
+static bool memory_look_now(void) { return mg_java_room_level(memory_room(), NULL) > P.phone; }
 
 /* Whether to look again soon: memory was short at the last look, an app's mapping has been refused since, or a test sets the measures. */
 static bool memory_look_soon(void) { return P.short_seen || mg_mmap_refused() != P.refused || P.test_free >= 0 || P.test_limit >= 0; }
@@ -4467,9 +4498,10 @@ static void memory_look(u64 now)
     u32 free_mb = 0, largest = 0, reserved = 0, committed = 0, refused = mg_mmap_refused();
     bool addresses = false, recovered = false, low = false;
     u64 used = mg_mem_usage(), limit = mg_mem_limit();
-    int level;
-    bool no_room = false;
-    char why[200];
+    const u64 room = memory_room();
+    int level, phone;
+    bool no_room = false, phone_back = true;
+    char why[260];
     /* (Addresses kept in reserve had to be given to an allocation that found no room: they are out, whatever has come free since. Of the apps on the HP Elite
        x3 none but the two games that end for them ever took one -- Subway Surfers lived on with them, 90 to 140 MB free in stretches of 4 at most.) */
     {
@@ -4524,6 +4556,9 @@ static void memory_look(u64 now)
         limit = (u64)(u32)P.test_limit << 20;
     }
     level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
+    phone = P.phone = mg_java_room_level(room, &phone_back);
+    if (phone > level) level = phone;
+    if (!phone_back) recovered = false;
     /* (And where they are nearly gone, the address map: what holds them before something finds no room. On iOS that is often
        iOS's own -- CoreFoundation's malloc on the main thread -- which ends the process with no word of whose they were. Once
        each time they fall so low: a game may live there, and a run says six maps in all, which one that failed needs too.) */
@@ -4577,6 +4612,10 @@ static void memory_look(u64 now)
         size_t n = strlen(why);
         snprintf(why + n, sizeof(why) - n, "%s%u MB in use of %u", n ? "; " : "", (unsigned)(used >> 20), (unsigned)(limit >> 20));
     }
+    if (room != ~(u64)0) {
+        size_t n = strlen(why);
+        snprintf(why + n, sizeof(why) - n, "%s%u MB of the phone's left until its system ends an app", n ? "; " : "", (unsigned)(room >> 20));
+    }
     if (no_room) {
         size_t n = strlen(why);
         snprintf(why + n, sizeof(why) - n, "%s%u of the app's mappings found no room so far", n ? "; " : "", (unsigned)refused);
@@ -4618,7 +4657,7 @@ static MG_HOSTCB void hot_main(void *arg)
     bool started = !art;
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
-    P.told = 0;
+    P.told = P.phone = 0;
     P.short_seen = false;
     P.addr.valid = false;
     P.addr.at = 0;
@@ -4727,7 +4766,7 @@ static MG_HOSTCB void hot_main(void *arg)
             since = now;
         }
         /* (Memory running short: looked at with the memory lines, and every two seconds while it is.) */
-        if (now - looked_at >= (memory_look_soon() ? 2000000000ull : 10000000000ull)) {
+        if (now - looked_at >= (memory_look_soon() ? 2000000000ull : 10000000000ull) || memory_look_now()) {
             looked_at = now;
             memory_look(now);
         }
@@ -4783,7 +4822,7 @@ static MG_HOSTCB void hot_main(void *arg)
                     mg_sleep_ns(1000000000ull);
                     ++seconds;
                     /* (Memory short in the background too: an app the shell keeps running there goes on using it.) */
-                    if (seconds % (memory_look_soon() ? 2u : 10u) == 0) memory_look(mg_time_monotonic_ns());
+                    if (seconds % (memory_look_soon() ? 2u : 10u) == 0 || memory_look_now()) memory_look(mg_time_monotonic_ns());
                     if (seconds % 60 == 0) {
                         mg_dvm_made_say();
                         meter_census(&P.addr);

@@ -632,6 +632,9 @@ void *__emutls_get_address(emutls_control *c)
 static u64 (*g_available_probe)(void);
 void mg_mem_set_available_probe(u64 (*available)(void)) { g_available_probe = available; }
 u64 mg_mem_available(void) { return g_available_probe ? g_available_probe() : 0; }
+static u64 (*g_room_probe)(void);
+void mg_mem_set_room_probe(u64 (*room)(void)) { g_room_probe = room; }
+u64 mg_mem_room(void) { return g_room_probe ? g_room_probe() : ~(u64)0; }
 u64 mg_mem_physical(void) { return 0; }
 
 /* (Linux overcommits: no commit charge of the process's to say.) */

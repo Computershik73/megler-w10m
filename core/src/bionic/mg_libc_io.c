@@ -1679,11 +1679,12 @@ static char *synthetic(const char *g, size_t *size)
         tb_add(&t, "Hardware\t: Qualcomm Technologies, Inc MSM\nRevision\t: 0000\nSerial\t\t: 0000000000000000\n");
 #endif
     } else if (!strcmp(g, "/proc/meminfo")) {
-        u64 limit = mg_mem_told(), used = mg_mem_usage(); /* (the flag memory-<MB>'s, else the process's limit) */
+        u64 limit = mg_mem_told(), left;                  /* (the flag memory-<MB>'s, else the process's limit) */
         if (!limit) limit = 1024ull * 1024 * 1024;
+        left = mg_mem_told_free(limit);
         tb_add(&t, "MemTotal:       %u kB\nMemFree:        %u kB\nMemAvailable:   %u kB\nBuffers:        0 kB\nCached:         0 kB\n"
                    "SwapTotal:      0 kB\nSwapFree:       0 kB\n",
-               (unsigned)(limit >> 10), (unsigned)((limit > used ? limit - used : 0) >> 10), (unsigned)((limit > used ? limit - used : 0) >> 10));
+               (unsigned)(limit >> 10), (unsigned)(left >> 10), (unsigned)(left >> 10));
     } else if (!strcmp(g, "/proc/self/maps") || !strcmp(g, "/proc/self/smaps")) {
         const bool details = g[11] == 's';
         maps_text(&t, details);

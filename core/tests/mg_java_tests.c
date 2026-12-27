@@ -3329,8 +3329,24 @@ static int run_hello(void)
         mg_java_memory_measures_test(900, 900, 920, 1000);
         expect_line("I/HelloTest: onTrimMemory 10", &mat, 30);
         CHECK(wait_line("memory: running short (900 MB of addresses free, the largest stretch 900 MB; 920 MB in use of 1000)", before, 5) >= 0);
-        mg_java_memory_measures_test(-1, -1, -1, -1);
         CHECK(count_lines("I/HelloTest: onLowMemory") - lows == 1);
+        {
+            /* And by the phone's own memory, where its system ends an app once that runs short (BlackBerry 10's home screen): each level at once, not at the
+               next look two or ten seconds on. */
+            const int from = g_nlines;
+            u64 began;
+            mg_java_memory_measures_test(900, 900, -1, -1);
+            CHECK(wait_line("memory: room again", from, 30) >= 0);
+            began = mg_time_monotonic_ns();
+            mg_java_memory_room_test(120);
+            expect_line("I/HelloTest: onTrimMemory 5", &mat, 30);
+            mg_java_memory_room_test(35);
+            expect_line("I/HelloTest: onTrimMemory 15", &mat, 30);
+            say("  told by the phone's own memory, twice, within %.1f s", (double)(mg_time_monotonic_ns() - began) / 1e9);
+            CHECK(wait_line("35 MB of the phone's left until its system ends an app): the app is told onTrimMemory(15)", from, 5) >= 0);
+            mg_java_memory_room_test(-1);
+        }
+        mg_java_memory_measures_test(-1, -1, -1, -1);
         say("  memory running short: told onTrimMemory 5, 10 and 15 with onLowMemory by the addresses, 10 again by the use after the room");
     }
     {

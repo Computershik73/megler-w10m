@@ -5685,6 +5685,11 @@ static void test_mmap_two_ends(void)
  * the measures of X's 758 log on a Lumia 950 (the addresses free and their largest stretch every ten seconds, up to its end in
  * V8's out-of-memory crash) and of its Lumia 930 log (896 MB in use of a 900 MB limit).
  */
+static u64 g_told_room;
+static MG_HOSTCB u64 told_limit(void) { return (u64)2048 << 20; }
+static MG_HOSTCB u64 told_usage(void) { return (u64)600 << 20; }
+static MG_HOSTCB u64 told_room(void) { return g_told_room; }
+
 static void test_trim_level(void)
 {
     static const struct { u32 free_mb, largest; int want; } x758[] = {
@@ -5711,6 +5716,32 @@ static void test_trim_level(void)
     CHECK_INT(mg_java_trim_level(false, 0, 0, (u64)1300 << 20, (u64)1536 << 20, &back), 5);
     CHECK_INT(mg_java_trim_level(true, 301, 131, (u64)1400 << 20, (u64)1536 << 20, &back), 10);
     CHECK_INT(mg_java_trim_level(false, 0, 0, 0, 0, &back), 0);
+    /* By what the phone itself has left until its system ends an app; none known, nothing said. */
+    {
+        static const struct { u32 mb; int want; bool back; } rooms[] = { { 400, 0, true }, { 220, 0, true }, { 219, 0, false }, { 150, 0, false }, { 149, 5, false },
+                                                                         { 90, 5, false }, { 89, 10, false }, { 40, 10, false }, { 39, 15, false }, { 0, 15, false } };
+        for (i = 0; i < MG_COUNT(rooms); i++) {
+            CHECK_INT(mg_java_room_level((u64)rooms[i].mb << 20, &back), rooms[i].want);
+            CHECK(back == rooms[i].back);
+        }
+        CHECK_INT(mg_java_room_level(~(u64)0, &back), 0);
+        CHECK(back);
+    }
+    /* And what an app is told is free (/proc/meminfo, sysinfo, sysconf, ActivityManager): what it does not use of all there is, but no
+       more than the system lets it take: BlackBerry 10 ends an app at 150 MB available, and 2 GB less the app's own were said free. */
+    {
+        mg_mem_set_probe(told_limit, told_usage);
+        mg_mem_set_room_probe(told_room);
+        g_told_room = (u64)310 << 20;
+        CHECK(mg_mem_told_free((u64)2048 << 20) == (u64)310 << 20);
+        CHECK(mg_mem_told_free((u64)700 << 20) == (u64)100 << 20);
+        CHECK(mg_mem_told_free((u64)500 << 20) == 0);
+        g_told_room = ~(u64)0;
+        CHECK(mg_mem_told_free((u64)2048 << 20) == (u64)1448 << 20);
+        mg_mem_set_room_probe(NULL);
+        mg_mem_set_probe(NULL, NULL);
+        CHECK(mg_mem_room() > (u64)20 << 20);
+    }
     /* And when the addresses are walked again for it: a walk of 100 ms, then one of 0.7 s. */
     {
         static const struct { u32 since_ms, took_ms, free_mb, grown_mb; bool due; } walks[] = {

@@ -1508,6 +1508,22 @@ u64 mg_mem_available(void)
     return g_available_probe ? g_available_probe() : 0;
 }
 
+/* (The mark is the system's own, pageout_lo of /proc/vm/stats on a BlackBerry Leap; what is available is its vmem_avail, the size of /proc.) */
+#define QNX_APPS_END_BELOW ((u64)150 << 20)
+static u64 (*g_room_probe)(void);
+void mg_mem_set_room_probe(u64 (*room)(void)) { g_room_probe = room; }
+u64 mg_mem_room(void)
+{
+    if (g_room_probe) return g_room_probe();
+#if defined(__QNXNTO__)
+    {
+        const u64 available = qnx_available();
+        if (available) return available > QNX_APPS_END_BELOW ? available - QNX_APPS_END_BELOW : 0;
+    }
+#endif
+    return ~(u64)0;
+}
+
 u64 mg_mem_physical(void)
 {
 #if defined(__QNXNTO__)
