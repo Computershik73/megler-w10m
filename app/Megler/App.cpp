@@ -360,6 +360,17 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         }
     }
 
+    /// A PC's new window is made phone-shaped once, after it is shown: Windows does not resize it before, nor under 500 wide.
+    static void sizeNewWindow() {
+        if (platform::isMobile() || platform::isXbox()) return;
+        // Not settings.ini: an app's package reads Megler's there too.
+        auto kept = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values();
+        if (kept.HasKey(L"windowSized")) return;
+        const bool sized = winrt::Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().TryResizeView({500, 760});
+        shellLog::write(sized ? "app: new window sized 500x760" : "app: Windows did not size the new window");
+        if (sized) kept.Insert(L"windowSized", winrt::box_value(true));
+    }
+
     /// The window shown: Windows takes the splash screen away at the first frame after this. Then what the start leaves
     /// for after it: the copies of the package's Google APKs, on a thread of their own (Library::afterStart).
     void activate() {
@@ -369,6 +380,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             return;
         }
         startStep("showing the window", [] { Window::Current().Activate(); });
+        startStep("sizing a new window", [] { sizeNewWindow(); });
         startup::shown();
         try {
             Library::instance().afterStart();
@@ -476,14 +488,17 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             // (the player takes the whole display back: ui/AppShell.cpp).
             view.SetDesiredBoundsMode(ApplicationViewBoundsMode::UseVisible);
             if (!platform::isMobile() && (!platform::isXbox() || platform::asXbox())) {
-                // On a desktop (the x64 build) open phone-shaped. (An Xbox shows an app on the whole television, at 960 by 540
-                // of its pixels, whatever it asks; a PC's Megler under the flag as-xbox opens its window so.)
+                // A PC's window opens as it was left (Auto). (An Xbox shows an app on the whole television, at 960 by 540 of
+                // its pixels, whatever it asks; a PC's Megler under the flag as-xbox opens its window so.)
                 using winrt::Windows::UI::ViewManagement::ApplicationViewWindowingMode;
-                const winrt::Windows::Foundation::Size size = platform::asXbox() ? winrt::Windows::Foundation::Size(960, 540)
-                                                                                 : winrt::Windows::Foundation::Size(400, 760);
-                view.PreferredLaunchViewSize(size);
-                view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::PreferredLaunchViewSize);
-                view.TryResizeView(size);
+                if (platform::asXbox()) {
+                    const winrt::Windows::Foundation::Size size(960, 540);
+                    view.PreferredLaunchViewSize(size);
+                    view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::PreferredLaunchViewSize);
+                    view.TryResizeView(size);
+                } else {
+                    view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::Auto);
+                }
             }
         });
 
