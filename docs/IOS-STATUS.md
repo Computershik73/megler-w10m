@@ -287,3 +287,24 @@ start, each package's first start.
 - A download and its installation (Reddit, 41.6 MB to fetch, 115 MB) came to Megler's library with package 127. Whether the app
   itself runs was not looked at.
 - Not tried: a longer use, other apps than Google Play on the graphics processor, the whole of the core's tests on the iPad.
+
+## 2026-12-28: ART on iOS, packages 129 to 137
+
+With the flag `art` an app runs on Android 9's own runtime, as on Windows 10 Mobile and BlackBerry 10; without it on
+Megler's own, which stays the default here. `tools/ios-art-image.sh` makes the boot image and the framework's code
+(build/ios-art; its lib-art and root-art are to be of this core: `MEGLER_ART_FROM`), which go into the Android root on the
+device as framework/arm and framework/oat/arm. Seen on the iPad 2 (iOS 6.1.3):
+
+- AIDA64 (`art art-noaot`, package 132): up and drawn 14 s after its start, no code of its own compiled ahead of time.
+- Reddit (125 MB of DEX, Google Play services beside it in its process): its page with the search field, the account's
+  picture and the count of messages came up once (134), no feed. 58% of the memory was free then where Megler's own runtime had
+  left 18, and a collection's pauses were 7 to 65 ms, one of 507 before the fix of madvise.
+- It stands still in most starts: the main thread waits for a monitor, at the end of a chain of three holders, of a thread that
+  waits in Google Play services' provider for a binding that comes on the main thread. They want a process of their own
+  (`gms-process`); not seen to work here yet.
+
+What iOS needed of the core: the image at 0x28000000 and code for a Cortex-A9; a heap of 80 MB at most and 256 KB more for a
+thread's stack; every function given to ART through mg_host_entry (r9); views of files over a reservation, run on iOS 6 alone;
+madvise that marks nothing; and a futex that wakes only who waits on the word.
+
+Not tried: code compiled ahead of time on the device or on a PC, Google Play, sound and video under ART, a longer use.
