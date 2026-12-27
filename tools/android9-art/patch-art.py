@@ -573,6 +573,35 @@ patch('runtime/native/java_lang_VMClassLoader.cc', [
 ''', BOOT_FRAMEWORK, 'before'),
 ])
 
+# And a DelegateLastClassLoader's: the boot class path's classes come before its own files', and here those of Megler's framework did not, where ART looks for a class itself
+# (FindClassInBaseDexClassLoader; BootClassLoader.loadClass, above, is asked where it does not know the loaders' chain). Google Play services 26 loads each of its modules with
+# one, and R8 puts into a module an empty class of a name of Android's newer than the module's minSdkVersion that one of its own extends, whose initializer throws: Play Games'
+# sign-in found that one for android.util.FloatProperty as its first button was made, and ended the app (Arknights, 2026-12-27: InflateException, NoClassDefFoundError).
+#
+# Asked at run time alone: a compile has no system class loader.
+LAST_FRAMEWORK = '''    {  // MEGLER: lastframework
+      jobject megler_system = Runtime::Current()->GetSystemClassLoader();
+      if (megler_system != nullptr) {
+        StackHandleScope<1> hs(self);
+        Handle<mirror::ClassLoader> h_system(hs.NewHandle(soa.Decode<mirror::ClassLoader>(megler_system)));
+        if (h_system.Get() != class_loader.Get() &&
+            FindClassInBaseDexClassLoader(soa, self, descriptor, hash, h_system, result) &&
+            *result != nullptr) {
+          return true;  // The class is the framework's: on Android, the boot class path's.
+        }
+      }
+    }
+
+'''
+RUNNING_ONLY += [LAST_FRAMEWORK]
+patch('runtime/class_linker.cc', [
+    ('lastframework', '''    *result = FindClassInBaseDexClassLoaderClassPath(soa, descriptor, hash, class_loader);
+    if (*result != nullptr) {
+      return true;  // Found the class in the current class loader
+    }
+''', LAST_FRAMEWORK, 'before'),
+])
+
 # A method that has become hot in a loop goes on in its compiled code from the middle of that loop (on-stack replacement, OSR): the stub below
 # lays out the compiled method's frame and jumps behind its beginning, where a method puts by the registers it uses of its caller's. At its end
 # the method takes them back from its frame all the same. The stub saved the core registers itself, and gave them back after it; not s16 to

@@ -1326,7 +1326,8 @@ public class Main extends Activity {
         // A DelegateLastClassLoader over a DEX of a module's own (assets/module.dex) has its classes before its parent's: its
         // Twin, of the same name as the app's, is its own, and so is the Twin its ModuleProbe calls, as a module's own
         // classes of Google Play services are (dalvik.system's 4-argument constructor is Android 10's). A PathClassLoader
-        // over the same file, whose parent is the app's, still gives the app's.
+        // over the same file, whose parent is the app's, still gives the app's. But the framework's classes come before both: the
+        // module has an android.util.FloatProperty of its own, a stand-in of R8's kind, which nothing may take for Android's.
         step("delegate-last-scope", () -> {
             java.io.File f = new java.io.File(getCacheDir(), "module.dex");
             try (java.io.InputStream in = getAssets().open("module.dex"); java.io.OutputStream out = new java.io.FileOutputStream(f)) {
@@ -1339,8 +1340,11 @@ public class Main extends Activity {
             String own = (String) twin.getMethod("who").invoke(null);
             String inner = (String) last.loadClass("megler.test.data.ModuleProbe").getMethod("twin").invoke(null);
             String plain = (String) new dalvik.system.PathClassLoader(f.getPath(), app).loadClass("megler.test.data.Twin").getMethod("who").invoke(null);
-            detail = "own=" + own + " inner=" + inner + " app=" + Twin.who() + " plain=" + plain + " loader=" + (twin.getClassLoader() == last);
-            return "module".equals(own) && "module".equals(inner) && "app".equals(Twin.who()) && "app".equals(plain) && twin != Twin.class && twin.getClassLoader() == last;
+            String ring;
+            try { ring = (String) last.loadClass("megler.test.data.ModuleProbe").getMethod("ring").invoke(null); } catch (java.lang.reflect.InvocationTargetException e) { ring = String.valueOf(e.getCause()); }
+            boolean property = last.loadClass("android.util.FloatProperty") == android.util.FloatProperty.class;
+            detail = "own=" + own + " inner=" + inner + " app=" + Twin.who() + " plain=" + plain + " loader=" + (twin.getClassLoader() == last) + " ring=" + ring + " property=" + property;
+            return "module".equals(own) && "module".equals(inner) && "app".equals(Twin.who()) && "app".equals(plain) && twin != Twin.class && twin.getClassLoader() == last && "ring".equals(ring) && property;
         });
         // A plug-in loader of the app's whose loadClass(String) looks in its own files before its parent, the app's loader, as
         // Bilibili's Tribe bundles' does (issue #73): the module's ModuleProbe, by it, finds the module's Twin, not the app's
@@ -10772,26 +10776,6 @@ public class Main extends Activity {
             return want.size() > 20 && missing.isEmpty() && extra.isEmpty() && plain.requestedPermissions == null && plain.activities == null && plain.services == null
                     && plain.receivers == null && plain.providers == null && i.activities[0].applicationInfo == i.applicationInfo;
         });
-        // What the flag trace-web-addresses says of an address an app opens in a WebView (issue #46: which redirect_uri a sign-in is asked
-        // with): whose it is and where its answer goes, and nothing that may be the user's.
-        step("web-addresses", () -> {
-            java.lang.reflect.Method said = Class.forName("megler.WebAddresses").getDeclaredMethod("said", String.class);
-            said.setAccessible(true);
-            String[][] cases = {
-                { "https://login.example.com/consumers/v2.0/authorize?client_id=27922004-5251&redirect_uri=msauth%3A%2F%2Fcom.example%2FfcO%253D&login_hint=me%40example.org&state=S1",
-                  "https://login.example.com/consumers/v2.0/authorize?client_id=27922004-5251&redirect_uri=msauth%3A%2F%2Fcom.example%2FfcO%253D (and login_hint, state)" },
-                { "https://me:word@example.com/reset/0123456789abcdef0123456789abcdef01234567#token=1", "https://(user)@example.com/reset/(40 characters) (and a fragment)" },
-                { "http://example.com?code=1", "http://example.com (and code)" }, { "file:///android_asset/a.html", "file:///android_asset/a.html" },
-                { "data:text/html,secret", "data: (21 characters)" }, { "javascript:x('secret')", "javascript: (22 characters)" }, { "secret", "an address with no scheme (6 characters)" },
-            };
-            StringBuilder wrong = new StringBuilder();
-            for (String[] c : cases) if (!c[1].equals(said.invoke(null, c[0]))) wrong.append(" [").append(said.invoke(null, c[0])).append("]");
-            detail = cases.length + " addresses, wrong:" + (wrong.length() == 0 ? " none" : wrong);
-            return wrong.length() == 0;
-        });
-    }
-
-    /**
         // The name and the icon of an APK file, as a file manager lists it: its own resources', a text and a picture, a drawing in XML
         // drawn; none where the number is no picture's; and the file is not held open: it can be deleted at once.
         step("archive-label-icon", () -> {
@@ -10816,6 +10800,26 @@ public class Main extends Activity {
                     + (drawn == null ? "none" : drawn.getIntrinsicWidth() + "x" + drawn.getIntrinsicHeight()) + ", of a text " + none + ", icon " + (icon != null) + ", deleted " + gone;
             return "Megler Data".equals(label) && label.equals(named) && same && drawn != null && drawn.getIntrinsicWidth() > 0 && none == null && icon != null && gone;
         });
+        // What the flag trace-web-addresses says of an address an app opens in a WebView (issue #46: which redirect_uri a sign-in is asked
+        // with): whose it is and where its answer goes, and nothing that may be the user's.
+        step("web-addresses", () -> {
+            java.lang.reflect.Method said = Class.forName("megler.WebAddresses").getDeclaredMethod("said", String.class);
+            said.setAccessible(true);
+            String[][] cases = {
+                { "https://login.example.com/consumers/v2.0/authorize?client_id=27922004-5251&redirect_uri=msauth%3A%2F%2Fcom.example%2FfcO%253D&login_hint=me%40example.org&state=S1",
+                  "https://login.example.com/consumers/v2.0/authorize?client_id=27922004-5251&redirect_uri=msauth%3A%2F%2Fcom.example%2FfcO%253D (and login_hint, state)" },
+                { "https://me:word@example.com/reset/0123456789abcdef0123456789abcdef01234567#token=1", "https://(user)@example.com/reset/(40 characters) (and a fragment)" },
+                { "http://example.com?code=1", "http://example.com (and code)" }, { "file:///android_asset/a.html", "file:///android_asset/a.html" },
+                { "data:text/html,secret", "data: (21 characters)" }, { "javascript:x('secret')", "javascript: (22 characters)" }, { "secret", "an address with no scheme (6 characters)" },
+            };
+            StringBuilder wrong = new StringBuilder();
+            for (String[] c : cases) if (!c[1].equals(said.invoke(null, c[0]))) wrong.append(" [").append(said.invoke(null, c[0])).append("]");
+            detail = cases.length + " addresses, wrong:" + (wrong.length() == 0 ? " none" : wrong);
+            return wrong.length() == 0;
+        });
+    }
+
+    /**
      * A bitmap's bytes in its config's form, as Android gives them: ALPHA_8 one a pixel (Nova Launcher copies an icon drawn
      * into one into an array of width x height bytes), RGB_565 two in the machine's order, ARGB_8888 four, premultiplied.
      */

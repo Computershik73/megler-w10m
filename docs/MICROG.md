@@ -1835,6 +1835,17 @@ now, and the app's as little as before (`tools/android9-art/patch-art.py`,
 `bootframework`); a plug-in's loader whose parent it is gained the same. The data
 app's step `boot-loader-framework` checks both.
 
+A `DelegateLastClassLoader` ART knows, and looks in itself, without that loader's
+Java: the boot class path, the loader's own files, the parent. The framework came
+last there, and a module's own class of a name of Android's before it. R8 puts such
+classes into a DEX file: an empty one, whose initializer throws, for a class of
+Android's newer than the module's minSdkVersion that one of its own extends. Play
+Games' sign-in found `android.util.FloatProperty` so as it made its first button,
+and the app ended (Arknights on the HP Elite x3, 2026-12-27: `InflateException`,
+`NoClassDefFoundError` at `android.util.FloatProperty.<clinit>`). The framework's
+classes are looked for right after the boot class path's now (`patch-art.py`,
+`lastframework`; the data app's step `delegate-last-scope`).
+
 An attribution context of Google Play services' (`createAttributionContext`,
 which version 26 makes for much of its work) is its package context itself:
 `ContextWrapper` now asks its base for one, as Android's does, and the base of
