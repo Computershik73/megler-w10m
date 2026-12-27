@@ -690,7 +690,8 @@ public final class Player {
         final boolean plays;
         synchronized (mLock) {
             // (With a sound still to come -- its line not at its end -- the clock waits for the first of it.)
-            final boolean runs = playing && !mWaits && (mSound == null || mBySound || mSound.done);
+            // (Nor does it go for an app that paused since this turn began: it went on until the next one, and the place told after the pause was another a moment later.)
+            final boolean runs = playing && mPlaying && !mWaits && (mSound == null || mBySound || mSound.done);
             if (runs && mStands) { rebase(mBaseUs); mStands = false; }
             else if (!runs && !mStands) stand();
             plays = runs && mBySound;
