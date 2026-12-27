@@ -13320,6 +13320,10 @@ static void test_apart(const char *scratch)
  * to either side by turns, as its blocks end. What has been heard of a voice is behind what was mixed of it by that, goes on with the clock between
  * two chunks and never back, and is all of it 120 ms after the last was mixed. An app's film goes by it; with an output that does not
  * say, the two are one, as they were.
+ *
+ * It is asked while the sound goes on, sixty times, or as often as the first three of its four seconds leave time for: a sleep of
+ * 5 ms takes 16 where Windows does not keep to the tick a program asked for, and more where the processor is busy, and what is
+ * asked of a voice after its end tells nothing of the delay. The end is another voice's, a third of a second long.
  */
 #define OD_US 120000
 static u32 g_od_asked;
@@ -13347,14 +13351,15 @@ static void test_audio_delay(void)
 {
     megler_run_config *run = (megler_run_config *)(uintptr_t)mg_run_config();
     const megler_audio_host was = run->audio;
-    const u32 bytes = MG_AUDIO_RATE * 2 * 2;
+    const u32 bytes = MG_AUDIO_RATE * 4 * 2 * 2, part = MG_AUDIO_RATE / 3;
     i16 *pcm = (i16 *)mg_alloc(bytes);
     mg_voice *v;
     int way;
     for (way = 0; way < 2; way++) {
         int n = 0, right = 0, backwards = 0, uneven = 0, waited;
-        u64 at = 0, t = 0, end, ended;
+        u64 at = 0, t = 0, end, asked, ended;
         double furthest = 0;
+        mg_voice *last;
         say(way ? "an output that does not say when its sound is heard: what is mixed is heard" : "a voice is heard as long after it is mixed as the output says");
         memset(&run->audio, 0, sizeof(run->audio));
         run->audio.open = way ? od_open_mute : od_open;
@@ -13366,7 +13371,7 @@ static void test_audio_delay(void)
         CHECK(mg_voice_enqueue(v, pcm, bytes));
         mg_voice_set_playing(v, true);
         mg_sleep_ns(400000000ull);
-        while (n < 60) {
+        while (n < 60 && mg_voice_position(v) < MG_AUDIO_RATE * 3) {
             const u64 now = mg_time_monotonic_ns(), heard = mg_voice_heard(v), mixed = mg_voice_position(v);
             const double behind = ((double)mixed - (double)heard) * 1000.0 / MG_AUDIO_RATE;
             if (heard > mixed || (at && heard < at)) backwards++;
@@ -13385,22 +13390,33 @@ static void test_audio_delay(void)
         }
         say("  %d of %d times as far behind as is said, %d times uneven (%.1f ms at the most), %d times backwards; the delay learned: %d ms", right, n, uneven, furthest,
             backwards, mg_audio_delay_us() / 1000);
+        CHECK(n >= 10);
         CHECK(right >= n * 9 / 10);
         CHECK(backwards == 0);
         if (!way) {
             CHECK(uneven <= n / 10);
             CHECK(mg_audio_delay_us() > OD_US - 15000 && mg_audio_delay_us() < OD_US + 15000);
         }
-        /* The last of it: mixed, and heard after that. */
-        for (waited = 0; waited < 400 && mg_voice_queued(v); waited++) mg_sleep_ns(5000000ull);
-        end = mg_voice_position(v);
-        ended = mg_time_monotonic_ns();
-        CHECK_INT((int)end, MG_AUDIO_RATE);
-        if (!way) CHECK(mg_voice_heard(v) < end);
-        for (waited = 0; waited < 200 && mg_voice_heard(v) < end; waited++) mg_sleep_ns(5000000ull);
-        CHECK(mg_voice_heard(v) == end);
-        say("  its last was heard %d ms after it was mixed", (int)((mg_time_monotonic_ns() - ended) / 1000000));
+        /* The last of a short one: mixed, and heard after that. (Made before the long one goes, for the output to stay.) */
+        last = mg_voice_create(MG_AUDIO_RATE, 2, 16, false);
+        CHECK(last && mg_voice_enqueue(last, pcm, part * 2 * 2));
         mg_voice_destroy(v);
+        if (!last) break;
+        mg_voice_set_playing(last, true);
+        asked = mg_time_monotonic_ns();
+        for (waited = 0; waited < 400 && mg_voice_queued(last); waited++) {
+            asked = mg_time_monotonic_ns();
+            mg_sleep_ns(5000000ull);
+        }
+        end = mg_voice_position(last);
+        ended = mg_time_monotonic_ns();
+        CHECK_INT((int)end, (int)part);
+        /* (Within the delay of its mixing: a sleep on a busy processor may outlast that, and then there is nothing to tell by.) */
+        if (!way && ended - asked < 60000000ull) CHECK(mg_voice_heard(last) < end);
+        for (waited = 0; waited < 200 && mg_voice_heard(last) < end; waited++) mg_sleep_ns(5000000ull);
+        CHECK(mg_voice_heard(last) == end);
+        say("  its last was heard %d ms after it was mixed", (int)((mg_time_monotonic_ns() - ended) / 1000000));
+        mg_voice_destroy(last);
     }
     run->audio = was;
     /* (The next voice made has the output there was.) */
