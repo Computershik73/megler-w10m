@@ -715,6 +715,17 @@ public class Main extends Activity {
                 && pending.getTriggerContentUpdateDelay() == 600 && pending.getTriggerContentMaxDelay() == -1
                 && (plain == null || plain.getTriggerContentUris() == null);
         });
+        // A job that needs a charger waits for one, and says so when it is asked why it does not run (the test program takes the
+        // charger away and brings it: battery_changes). One that waits for a phone nobody uses is Quiet's, below.
+        step("job-conditions", () -> {
+            android.app.job.JobScheduler js = (android.app.job.JobScheduler) getSystemService(JOB_SCHEDULER_SERVICE);
+            android.content.ComponentName work = new android.content.ComponentName(this, Work.class);
+            boolean plugged = registerReceiver(null, new android.content.IntentFilter(android.content.Intent.ACTION_BATTERY_CHANGED)).getIntExtra("plugged", 0) != 0;
+            int r = js.schedule(new android.app.job.JobInfo.Builder(48, work).setRequiresCharging(true).setRequiresBatteryNotLow(true).build());
+            int none = Work.why(js, 4711), why = Work.why(js, 48);
+            detail = "result=" + r + " plugged=" + plugged + " why=" + why + " none=" + none;
+            return r == android.app.job.JobScheduler.RESULT_SUCCESS && none == -2 && why == (plugged ? 0 : 5);
+        });
         // A download enqueued in the system's download provider (content://downloads, as DownloadManager and Play Store's old
         // downloader do), from a server of this app's own on 127.0.0.1 that wants the row's cookie: its cursor's observer hears
         // it go (ContentObservable, AbstractCursor.setNotificationUri), DOWNLOAD_COMPLETE comes with its id, and its row and its
@@ -7937,6 +7948,12 @@ public class Main extends Activity {
      */
     public static final class Work extends android.app.job.JobService {
         private static int runs46, runs47;
+        private static final int[] conditioned = new int[3];
+        /** Android 14's JobScheduler.getPendingJobReason. */
+        static int why(android.app.job.JobScheduler js, int id) {
+            try { return (Integer) android.app.job.JobScheduler.class.getMethod("getPendingJobReason", int.class).invoke(js, id); }
+            catch (ReflectiveOperationException e) { return -100; }
+        }
         static android.app.job.JobInfo again(Context c) {
             return new android.app.job.JobInfo.Builder(46, new android.content.ComponentName(c, Work.class))
                     .addTriggerContentUri(new android.app.job.JobInfo.TriggerContentUri(android.net.Uri.parse("content://megler.test.data.jobs/again"),
@@ -7950,6 +7967,15 @@ public class Main extends Activity {
                 android.net.NetworkCapabilities c = n != null ? cm.getNetworkCapabilities(n) : null;
                 Log.i("DataTest", "net-job " + p.getJobId() + " network=" + (n == null ? "none" : describe(n, c)) + " deadline=" + p.isOverrideDeadlineExpired());
                 return false;
+            }
+            // Those that wait for the phone: 48 for a charger, 49 and 50 for nobody using it, 50 till its deadline. 48 and 49 go on till they are stopped.
+            if (p.getJobId() >= 48 && p.getJobId() <= 50) {
+                int run = ++conditioned[p.getJobId() - 48];
+                android.app.ActivityManager.RunningAppProcessInfo me = new android.app.ActivityManager.RunningAppProcessInfo();
+                android.app.ActivityManager.getMyMemoryState(me);
+                Log.i("DataTest", "job " + p.getJobId() + " run=" + run + " importance=" + me.importance + " deadline=" + p.isOverrideDeadlineExpired());
+                if (p.getJobId() == 49 && run == 2) new Thread(() -> jobFinished(p, false)).start();
+                return p.getJobId() != 50;
             }
             if (p.getJobId() == 41) {
                 Log.i("DataTest", "job 41 said=" + p.getExtras().getString("said") + " network=" + (p.getNetwork() != null));
@@ -7978,7 +8004,36 @@ public class Main extends Activity {
             Log.i("DataTest", "job " + p.getJobId() + " work=" + got);
             return false;
         }
-        @Override public boolean onStopJob(android.app.job.JobParameters p) { return false; }
+        /* What a stopped job says of itself afterwards is nobody's: 49, which asks to be run again, is. */
+        @Override public boolean onStopJob(final android.app.job.JobParameters p) {
+            Object reason;   /* (Android 12's) */
+            try { reason = android.app.job.JobParameters.class.getMethod("getStopReason").invoke(p); } catch (ReflectiveOperationException e) { reason = e; }
+            Log.i("DataTest", "job " + p.getJobId() + " stopped reason=" + reason);
+            new Thread(() -> jobFinished(p, false)).start();
+            return p.getJobId() == 49;
+        }
+    }
+
+    /**
+     * Jobs that want a phone nobody uses (setRequiresDeviceIdle), which is one whose app has been out of sight for 300 ms here, where Android waits for half an
+     * hour: the test program hides the app twice (jobs_of_a_resting_phone), and this is over as it is back from the second.
+     */
+    public static final class Quiet extends Activity {
+        private int back;
+        @Override protected void onCreate(Bundle state) {
+            super.onCreate(state);
+            try {
+                java.lang.reflect.Field after = Class.forName("android.app.job.JobScheduler$Impl").getDeclaredField("sRestsAfter");
+                after.setAccessible(true);
+                after.setLong(null, 300);
+            } catch (ReflectiveOperationException e) { Log.i("DataTest", "job 49 " + e); }
+            android.app.job.JobScheduler js = (android.app.job.JobScheduler) getSystemService(JOB_SCHEDULER_SERVICE);
+            android.content.ComponentName work = new android.content.ComponentName(this, Work.class);
+            js.schedule(new android.app.job.JobInfo.Builder(49, work).setRequiresDeviceIdle(true).build());
+            js.schedule(new android.app.job.JobInfo.Builder(50, work).setRequiresDeviceIdle(true).setOverrideDeadline(1000).build());
+            Log.i("DataTest", "job 49 waits for " + Work.why(js, 49));
+        }
+        @Override protected void onRestart() { super.onRestart(); if (++back == 2) finish(); }
     }
 
     /**

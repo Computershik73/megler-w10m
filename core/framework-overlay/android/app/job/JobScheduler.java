@@ -29,10 +29,18 @@
 // runs at its deadline all the same. Before, a network was taken to be there always: Play Store's download jobs ran with
 // the phone offline, and an app's work that waits for Wi-Fi ran on the cellular network.
 //
-// Not here: jobs persisted across the app's runs (setPersisted), constraints other than the time, content and the network
-// (charging, idle: taken to hold), a running job stopped when its network goes (it goes on, and fails or asks to be run
-// again as it would on a network that broke), and the deadline of a job with no content triggers and a network that is
-// there: such a job runs once it may.
+// And a job that needs a charger, a battery that is not low or a phone nobody uses (setRequiresCharging, setRequiresBatteryNotLow,
+// setRequiresDeviceIdle) waits for it, as Android's BatteryController and IdleController hold it back: a charger is one the phone
+// is on, a low battery one of 15 % or less off the charger, and the phone rests once nobody has used it for 31 minutes -- here
+// once the app's window has been out of sight that long while its process ran (outOfSight, look). One that runs as its condition
+// goes is stopped (onStopJob) and waits again if its service asks for it; at its override deadline it runs whatever is lacking.
+// They were taken to hold: the Play Store, opened on the charger, had "the phone rests and charges" at once and went to update
+// apps by itself while the user looked at it -- 82 MB of Google Play services, then 1.5 GB of a game, each with Megler's installer
+// to come over the store at its end --, which on Android it does at night (HP Elite x3, 2026-12-27).
+//
+// Not here: jobs persisted across the app's runs (setPersisted), free storage (setRequiresStorageNotLow: taken to hold), a
+// running job stopped when its network goes (it goes on, and fails or asks to be run again as it would on a network that
+// broke), and the deadline of a job with no content triggers that lacks nothing: such a job runs once it may.
 //
 // Everything else is the original's, unchanged.
 package android.app.job;
@@ -49,8 +57,8 @@ public abstract class JobScheduler {
         JobParameters params;
         Runnable planned;
         boolean running;
-        /* It came to its start and its network did not satisfy it: it waits for the network (networkChanged). */
-        boolean waitsForNetwork;
+        /* What it lacked when it came to its start, by Android's number for it (lacks), which it waits for (conditionsChanged); 0 for nothing. */
+        int waitsFor;
         /* When it was scheduled (uptime): its override deadline counts from then. */
         long scheduledAt;
         int failures, stopReason;
@@ -209,6 +217,17 @@ public abstract class JobScheduler {
             return l;
         }
         public JobInfo getPendingJob(int id) { synchronized (sJobs) { Run run = sJobs.get(id); return run != null ? run.info : null; } }
+        /** Why the job does not run (Android 14's), the first of Android's reasons that is one here. */
+        @Override public int getPendingJobReason(int id) {
+            synchronized (sJobs) {
+                Run run = sJobs.get(id);
+                if (run == null) return PENDING_JOB_REASON_INVALID_JOB_ID;
+                if (run.running) return PENDING_JOB_REASON_EXECUTING;
+                int lacks = lacks(run.info);
+                if (run.content() && !run.triggered && (lacks == 0 || lacks == PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE)) return PENDING_JOB_REASON_CONSTRAINT_CONTENT_TRIGGER;
+                return lacks != 0 ? lacks : android.os.SystemClock.uptimeMillis() < run.earliest ? PENDING_JOB_REASON_CONSTRAINT_MINIMUM_LATENCY : PENDING_JOB_REASON_UNDEFINED;
+            }
+        }
 
         private static void plan(Run run, long delay) {
             Runnable r = () -> start(run);
@@ -219,6 +238,53 @@ public abstract class JobScheduler {
             handler().postDelayed(r, Math.max(0, delay));
         }
         private static boolean current(Run run) { synchronized (sJobs) { return sJobs.get(run.info.getId()) == run; } }
+
+        /** What of the job's conditions does not hold now, by Android's number for it, in the order Android looks at them (JobStatus.getPendingJobReason); 0 when it lacks nothing. */
+        private static int lacks(JobInfo j) {
+            int[] battery = j.isRequireBatteryNotLow() || j.isRequireCharging() ? megler.Native.battery() : null;   /* level, scale, status, plugged: ACTION_BATTERY_CHANGED's */
+            if (j.isRequireBatteryNotLow() && battery[3] == 0 && battery[1] > 0 && battery[0] * 100 / battery[1] <= 15) return PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW;
+            if (j.isRequireCharging() && battery[3] == 0) return PENDING_JOB_REASON_CONSTRAINT_CHARGING;
+            if (!networkHolds(j)) return PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY;
+            if (j.isRequireDeviceIdle() && !sRests) return PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE;
+            return 0;
+        }
+        /** What is lacking, for the log. */
+        private static String lacking(int what, JobInfo j) {
+            return what == PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW ? "a battery that is not low" : what == PENDING_JOB_REASON_CONSTRAINT_CHARGING ? "a charger"
+                 : what == PENDING_JOB_REASON_CONSTRAINT_DEVICE_IDLE ? "the phone to rest" : "a network " + j.getRequiredNetwork() + ": the phone has " + megler.Connectivity.now();
+        }
+
+        /*
+         * Whether the phone rests, as Android's DeviceIdlenessTracker says it: nobody has used it for 31 minutes (its config_jobSchedulerInactivityIdleThreshold).
+         * Android counts from the screen going dark. What is told here is the app's own window going out of sight (megler.AppRunner), and it is counted from
+         * there, a minute at a time: Windows may let the hidden app sleep, and what wakes it after an hour is most likely the user coming back to it, who is
+         * told of a moment later. Minutes that did not come one after another are not the app's, and the count begins again.
+         */
+        private static long sRestsAfter = 31 * 60000L;
+        private static boolean sRests;
+        private static long sOutSince = -1, sLooked;
+        private static final Runnable LOOK = () -> look();
+        private static long step() { return Math.min(60000, sRestsAfter); }
+
+        /** The app's window went out of sight, or came back: megler.AppRunner's word, on the main thread. */
+        public static void outOfSight(boolean out) {
+            handler().removeCallbacks(LOOK);
+            sOutSince = sLooked = out ? android.os.SystemClock.elapsedRealtime() : -1;
+            if (out) { handler().postDelayed(LOOK, step()); return; }
+            if (!sRests) return;
+            sRests = false;
+            conditionsChanged();
+        }
+        private static void look() {
+            long now = android.os.SystemClock.elapsedRealtime();
+            if (sOutSince < 0) return;
+            if (now - sLooked > 2 * step()) sOutSince = now;
+            sLooked = now;
+            if (now - sOutSince < sRestsAfter) { handler().postDelayed(LOOK, step()); return; }
+            sRests = true;
+            android.util.Log.i("Megler", "jobs: the phone rests, the app has been out of sight for " + (now - sOutSince) / 1000 + " s");
+            conditionsChanged();
+        }
 
         /** Whether the phone's network satisfies the network the job needs (or it needs none). */
         private static boolean networkHolds(JobInfo j) {
@@ -235,18 +301,45 @@ public abstract class JobScheduler {
         }
 
         /**
-         * The phone's network changed (megler.Connectivity.changed, on the main thread): each job that waits for its network
-         * and is satisfied now runs.
+         * What jobs go by has changed on the phone -- its network (megler.Connectivity.changed), its battery (megler.Broadcasts.batteryChanged), whether it rests
+         * --, told on the main thread: each job that waits and lacks nothing now runs, and one that runs without the charger or the rest it asked for is stopped.
          */
-        public static void networkChanged() {
-            java.util.ArrayList<Run> ready = new java.util.ArrayList<>();
+        public static void conditionsChanged() {
+            java.util.ArrayList<Run> ready = new java.util.ArrayList<>(), over = new java.util.ArrayList<>();
             synchronized (sJobs) {
-                for (Run run : sJobs.values()) if (run.waitsForNetwork && !run.running && networkHolds(run.info)) { run.waitsForNetwork = false; ready.add(run); }
+                for (Run run : sJobs.values()) {
+                    if (run.running) {
+                        int lacks = run.params == null || run.params.isOverrideDeadlineExpired() ? 0 : lacks(run.info);
+                        if (lacks != 0 && lacks != PENDING_JOB_REASON_CONSTRAINT_CONNECTIVITY) over.add(run);
+                    } else if (run.waitsFor != 0 && lacks(run.info) == 0) { ready.add(run); }
+                }
             }
+            for (Run run : over) interrupt(run, lacks(run.info));
             for (Run run : ready) {
-                android.util.Log.i("Megler", "job " + run.info.getId() + " (" + run.info.getService().getShortClassName() + ") has its network now");
+                android.util.Log.i("Megler", "job " + run.info.getId() + " (" + run.info.getService().getShortClassName() + ") has what it waited for: " + lacking(run.waitsFor, run.info));
+                run.waitsFor = 0;
                 plan(run, 0);
             }
+        }
+
+        /*
+         * A job that runs is stopped, for what it runs under is there no more: its service is told (onStopJob), and what that answers says whether the job waits for its
+         * condition again. What the service says of the job from then on (jobFinished) is nobody's, as on Android.
+         */
+        private static void interrupt(Run run, int lacks) {
+            JobParameters p;
+            synchronized (sJobs) {
+                if (!run.running) return;
+                run.running = false;
+                run.stopReason = lacks == PENDING_JOB_REASON_CONSTRAINT_BATTERY_NOT_LOW ? JobParameters.STOP_REASON_CONSTRAINT_BATTERY_NOT_LOW
+                               : lacks == PENDING_JOB_REASON_CONSTRAINT_CHARGING ? JobParameters.STOP_REASON_CONSTRAINT_CHARGING : JobParameters.STOP_REASON_CONSTRAINT_DEVICE_IDLE;
+                p = run.params;
+            }
+            boolean again = false;
+            try { again = run.engine != null ? run.engine.onStopJob(p) : run.service.onStopJob(p); }
+            catch (Throwable t) { android.util.Log.w("Megler", "job " + run.info.getId() + ": onStopJob failed", t); }
+            android.util.Log.i("Megler", "job " + run.info.getId() + " (" + run.info.getService().getShortClassName() + ") is stopped, for it needs " + lacking(lacks, run.info) + (again ? ", and waits for it again" : ""));
+            ended(run, p, again, false);
         }
 
         private static void start(Run run) {
@@ -257,13 +350,12 @@ public abstract class JobScheduler {
                 run.planned = null;
                 if (sJobs.get(run.info.getId()) != run || run.running) return;
                 long due = deadlineOf(run), at = android.os.SystemClock.uptimeMillis();
-                boolean holds = networkHolds(run.info);
-                if (!holds && (due == 0 || at < due)) {
-                    /* As Android's ConnectivityController: held back until a network satisfies it, or its deadline comes. */
-                    if (!run.waitsForNetwork)
-                        android.util.Log.i("Megler", "job " + run.info.getId() + " (" + run.info.getService().getShortClassName() + ") waits for a network "
-                                           + run.info.getRequiredNetwork() + ": the phone has " + megler.Connectivity.now());
-                    run.waitsForNetwork = true;
+                int lacks = lacks(run.info);
+                if (lacks != 0 && (due == 0 || at < due)) {
+                    /* As Android's controllers: held back until what it needs is there, or its deadline comes. */
+                    if (run.waitsFor != lacks)
+                        android.util.Log.i("Megler", "job " + run.info.getId() + " (" + run.info.getService().getShortClassName() + ") waits for " + lacking(lacks, run.info));
+                    run.waitsFor = lacks;
                     if (due != 0) {
                         Runnable r = () -> start(run);
                         run.planned = r;
@@ -271,9 +363,9 @@ public abstract class JobScheduler {
                     }
                     return;
                 }
-                run.waitsForNetwork = false;
-                /* (At its deadline without its network: its parameters say the deadline is why.) */
-                deadline = !holds;
+                run.waitsFor = 0;
+                /* (At its deadline without what it needs: its parameters say the deadline is why.) */
+                deadline = lacks != 0;
                 run.running = true;
                 if (content) {
                     /* What was told changed is this run's; what is told from now on is the next one's. */
@@ -321,16 +413,24 @@ public abstract class JobScheduler {
         static void finished(JobParameters p, boolean reschedule) {
             Run run = p != null ? p.mRun : null;
             if (run == null) return;
+            synchronized (sJobs) {
+                /* (A run that was stopped meanwhile has nothing more to say, not even once the job runs again.) */
+                if (!run.running || p != run.params) return;
+                run.running = false;
+            }
+            ended(run, p, reschedule, true);
+        }
+
+        /* A run of the job is over: it is planned again -- after its backoff where it failed, at once (once it may) where the phone stopped it --, or forgotten. */
+        private static void ended(Run run, JobParameters p, boolean reschedule, boolean failed) {
             long again = -1;
             boolean gone = false;
             synchronized (sJobs) {
-                if (!run.running) return;
-                run.running = false;
                 if (sJobs.get(run.info.getId()) != run) return;
                 if (reschedule) {
-                    run.failures++;
+                    if (failed) run.failures++;
                     long b = Math.max(run.info.getInitialBackoffMillis(), 10000);
-                    again = Math.min(JobInfo.MAX_BACKOFF_DELAY_MILLIS,
+                    again = !failed ? 0 : Math.min(JobInfo.MAX_BACKOFF_DELAY_MILLIS,
                                      run.info.getBackoffPolicy() == JobInfo.BACKOFF_POLICY_LINEAR ? b * run.failures : b << Math.min(run.failures - 1, 20));
                     /* A job of content triggers is told the changes of the run that failed again, before those told since. */
                     if (p.mTriggeredAuthorities != null) {
@@ -365,7 +465,7 @@ public abstract class JobScheduler {
         static JobWorkItem dequeue(JobParameters p) {
             Run run = p.mRun;
             JobWorkItem w;
-            synchronized (sJobs) { w = run.running ? run.work.poll() : null; }
+            synchronized (sJobs) { w = run.running && p == run.params ? run.work.poll() : null; }
             if (w != null) { w.bumpDeliveryCount(); return w; }
             finished(p, false);
             return null;
