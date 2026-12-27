@@ -941,11 +941,14 @@ void mg_proc_thread_stop(mg_gthread *t)
             T->p[g_self].regs_ok = 2;
         }
     }
-    mg_atomic_xchg(&t->proc_stopped, 1);
-    mg_atomic_add(&g_stopped_threads, 1);
-    while (mg_proc_stop_all) mg_futex_wait(&mg_proc_stop_all, 1, 50000000ull);
-    mg_atomic_add(&g_stopped_threads, -1);
-    mg_atomic_xchg(&t->proc_stopped, 0);
+    /* (Looked at once more when it says it goes on: a stop that began while it still said it was stopped told it nothing.) */
+    do {
+        mg_atomic_xchg(&t->proc_stopped, 1);
+        mg_atomic_add(&g_stopped_threads, 1);
+        while (mg_proc_stop_all) mg_futex_wait(&mg_proc_stop_all, 1, 50000000ull);
+        mg_atomic_add(&g_stopped_threads, -1);
+        mg_atomic_xchg(&t->proc_stopped, 0);
+    } while (mg_proc_stop_all);
 }
 
 static bool stop_take(void) { return mg_atomic_cas(&g_stopping, 0, 1) == 0; }
