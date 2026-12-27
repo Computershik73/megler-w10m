@@ -252,6 +252,15 @@ public final class AppRunner {
         else if (took >= 1000000) sSteps.append(sSteps.length() == 0 ? "" : ", ").append(done).append(' ').append((took + 500000) / 1000000);
         sStepAt = now;
     }
+    /* Until the thread has ended, whoever interrupts this one meanwhile. */
+    private static void waitFor(Thread t) {
+        boolean interrupted = false;
+        for (;;) {
+            try { t.join(); break; }
+            catch (InterruptedException e) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
     private static void sayStepsBefore(String what) {
         android.util.Log.i("Megler", "start: Megler's own part before " + what + " took " + (sStepAt - sStepsBegan + 500000) / 1000000 + " ms" + (sSteps.length() == 0 ? "" : ", of it (ms) " + sSteps));
     }
@@ -266,9 +275,11 @@ public final class AppRunner {
         step("the profiles");
         android.webkit.MimeTypeMap.meglerInstallDefault();
         step("MIME types");
-        KeyStoreProvider.install();
-        IntegrityTools.installProfile();
-        step("the key store");
+        /* (The security providers, Conscrypt's library loaded for them, take 24 ms on an HP Elite x3 and wait for nothing here: beside the rest, on a thread
+           of their own, which is waited for before the app's own code.) */
+        final Thread keys = new Thread(() -> { KeyStoreProvider.install(); IntegrityTools.installProfile(); }, "Megler start");
+        keys.start();
+        step("the key store's thread");
         Looper.prepareMainLooper();
         sHandler = new Handler(Looper.getMainLooper());
         /* as RuntimeInit: every exception nothing caught is logged before any handler has it (its LoggingHandler, the pre-handler
@@ -300,10 +311,13 @@ public final class AppRunner {
         Preload.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
         PhoneSettings.started();
+        step("the settings");
         Screen.started();
-        step("the settings and the screen");
+        step("the resources and the screen");
         installClassLoader();
         step("the class loader");
+        waitFor(keys);
+        step("the key store");
         // (All up to here is Megler's own, and may run while the shell still lays its window out and asks Windows what the phone is, megler_app_waits: that is
         // waited for before anything the shell is asked, or the app's own code, comes.)
         if (Native.waitForShell()) Screen.changed();
