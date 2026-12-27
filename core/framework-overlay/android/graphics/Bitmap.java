@@ -82,9 +82,17 @@ public final class Bitmap implements android.os.Parcelable {
      * A new one, to be drawn into. Clear, but black where it can hold no alpha (RGB_565) or is said to have none; of the metrics'
      * density where they are given; and ARGB_4444, which nothing has been made in since Android 4.4, is ARGB_8888.
      */
+    /** Megler: the thread a WebView's software frame is drawn on, while it is (WebView.meglerAuxBitmap); here, not there, for an app that has no WebView not to load that class at its first bitmap. */
+    public static volatile Thread sMeglerAuxThread;
     public static Bitmap createBitmap(android.util.DisplayMetrics d, int w, int h, Config c, boolean hasAlpha) {
         if (w <= 0 || h <= 0) throw new IllegalArgumentException("width and height must be > 0");
         if (c == Config.HARDWARE) throw new IllegalArgumentException("can't create mutable bitmap with Config.HARDWARE");
+        // Megler: Chromium's bitmap of a WebView's software frame, one of the WebView's used again (WebView.meglerAuxBitmap).
+        final Thread drawn = sMeglerAuxThread;
+        if (drawn != null && drawn == Thread.currentThread() && d == null && hasAlpha) {
+            Bitmap aux = android.webkit.WebView.meglerAuxBitmap(w, h, c);
+            if (aux != null) return aux;
+        }
         long n = megler.Gfx.bmNew(w, h);
         if (n == 0) throw new OutOfMemoryError("Bitmap " + w + "x" + h);
         Bitmap b = new Bitmap(n, w, h, c == Config.ARGB_4444 ? Config.ARGB_8888 : c, true);

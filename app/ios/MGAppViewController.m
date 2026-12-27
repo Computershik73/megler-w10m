@@ -3,14 +3,16 @@
 #import "MGCore.h"
 #import "MGPlayerViewController.h"
 #import "MGSeparateApps.h"
+#import "MGPermissions.h"
 #import "MGSettings.h"
+#import "MGStrings.h"
 
 /*
  * Sections: Play; what the APK is; what to do with it (the W10M app page's: the app on the home screen, its own settings,
  * Clear data, Remove); the report's notes.
  */
 enum { S_PLAY, S_FACTS, S_ACTIONS, S_NOTES };
-enum { A_HOME, A_SETTINGS, A_CLEAR, A_REMOVE };
+enum { A_HOME, A_SETTINGS, A_PERMISSIONS, A_CLEAR, A_REMOVE };
 
 @interface MGAppViewController () <UIAlertViewDelegate> {
     BOOL _busy;                        /* the app of its own is being made or taken away */
@@ -90,7 +92,7 @@ enum { A_HOME, A_SETTINGS, A_CLEAR, A_REMOVE };
 {
     if (section == S_PLAY) return 1;
     if (section == S_FACTS) return (NSInteger)_rows.count;
-    if (section == S_ACTIONS) return [self package] ? 4 : 1;
+    if (section == S_ACTIONS) return [self package] ? 5 : 1;
     return (NSInteger)_notes.count;
 }
 
@@ -118,12 +120,12 @@ enum { A_HOME, A_SETTINGS, A_CLEAR, A_REMOVE };
         return cell;
     }
     if (ip.section == S_ACTIONS) {
-        static NSString *const titles[] = { @"Add to Home Screen", @"Settings", @"Clear data", @"Remove" };
+        static NSString *const titles[] = { @"Add to Home Screen", @"Settings", nil, @"Clear data", @"Remove" };
         int a = [self action:ip.row];
         cell = [[UITableViewCell alloc] initWithStyle:UITableViewCellStyleDefault reuseIdentifier:nil];
-        cell.textLabel.text = a == A_HOME && MGSeparateInstalled([self package]) ? @"Remove from Home Screen" : titles[a];
+        cell.textLabel.text = a == A_HOME && MGSeparateInstalled([self package]) ? @"Remove from Home Screen" : a == A_PERMISSIONS ? MGT(@"permissions.title") : titles[a];
         if (a == A_HOME && _busy) cell.textLabel.text = @"…";
-        if (a == A_SETTINGS) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
+        if (a == A_SETTINGS || a == A_PERMISSIONS) cell.accessoryType = UITableViewCellAccessoryDisclosureIndicator;
         else if (a == A_HOME) cell.textLabel.textColor = [self canRun] ? cell.textLabel.textColor : [UIColor grayColor];
         else cell.textLabel.textColor = [UIColor colorWithRed:0.75 green:0.1 blue:0.1 alpha:1];
         return cell;
@@ -162,6 +164,11 @@ enum { A_HOME, A_SETTINGS, A_CLEAR, A_REMOVE };
         UIAlertView *ask;
         if (a == A_SETTINGS) {
             [self.navigationController pushViewController:[[MGSettingsViewController alloc] initForPackage:[self package] label:self.title] animated:YES];
+            return;
+        }
+        if (a == A_PERMISSIONS) {
+            [self.navigationController pushViewController:[[MGPermissionsViewController alloc] initWithPackage:[self package] label:self.title report:_report]
+                                                 animated:YES];
             return;
         }
         if (a == A_HOME) {
@@ -205,6 +212,8 @@ enum { A_HOME, A_SETTINGS, A_CLEAR, A_REMOVE };
     if (index == a.cancelButtonIndex) return;
     if (a.tag == A_CLEAR) {
         BOOL asked = (BOOL)(MGCALL1(megler_ask_clear_data, [[self package] UTF8String]) & 1);
+        /* (And the user's answers to its permissions, as Android's Clear storage forgets them: MGPermissions.h.) */
+        for (NSString *group in MGPermissionGroups()) MGPermissionSetChoice([self package], group, nil);
         MGLog(@"app: %@'s data %@", [self package], asked ? @"is cleared when it next starts" : @"could not be asked cleared");
         [[[UIAlertView alloc] initWithTitle:asked ? @"Cleared when it starts" : @"Not cleared"
                                     message:asked ? @"The app starts afresh next time." : @"Megler could not write the ask."

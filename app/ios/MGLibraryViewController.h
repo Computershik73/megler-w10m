@@ -8,7 +8,9 @@
 /* Runs the APK of that file name in the folder at once, as its page's Play would (flag autorun). */
 - (void)runNamed:(NSString *)name;
 /* One of the checks' pages, by its name in the flag autocheck: probe, storage, net or selftest; or, for looking at Megler's
-   own screens unattended, settings, or app:<APK file name> (its page, then its settings). Megler's window is written to
-   <data>/shots/ui-<name>.png a few seconds after. */
+   own screens unattended, settings, library (the list and what is up over it), app:<APK file name> (its page, then its
+   settings), permissions:<APK file name> (its App Permissions); or ota, Settings' Check Now, its answer in the log. Megler's windows are written to <data>/shots/ui-<name>.png a few seconds after. */
 - (void)checkNamed:(NSString *)name;
+/* The answer to the question whether to install Google Play, given by the flag google-play (MGGoogle.h). */
+- (void)answerGooglePlay:(BOOL)wanted;
 @end

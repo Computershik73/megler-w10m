@@ -2901,10 +2901,22 @@ public class WebView extends AbsoluteLayout
             sMeglerDrawing = this;
             mMeglerFunctorFailed = false;
             mMeglerFunctorAsked = false;
+            // (A hardware frame Chromium draws through a bitmap of its own after all -- its "auxiliary bitmap", where it
+            // finds the platform lacks what it needs to draw on the graphics processor -- gets the WebView's own too.)
+            sMeglerAuxFor = this;
+            Bitmap.sMeglerAuxThread = Thread.currentThread();
+            Bitmap auxWas = mMeglerAux;
             try {
                 mProvider.getViewDelegate().onDraw(canvas);
             } finally {
+                Bitmap.sMeglerAuxThread = null;
+                sMeglerAuxFor = null;
                 sMeglerDrawing = null;
+            }
+            if (!mMeglerFunctorAsked && mMeglerAux != null && mMeglerAux != auxWas && !mMeglerSaidAuxHw) {
+                mMeglerSaidAuxHw = true;
+                android.util.Log.w("WebView", "Chromium drew a hardware frame through a bitmap of its own (" + mMeglerAux.getWidth() + "x"
+                        + mMeglerAux.getHeight() + "), asking for no draw functor: it found the platform lacks what it draws on the graphics processor with");
             }
             // (The flag trace-webview: whether Chromium had a frame to draw, for the first frames.)
             if (sMeglerTrace < 0) sMeglerTrace = megler.Native.flag("trace-webview") ? 1 : 0;
@@ -2915,11 +2927,51 @@ public class WebView extends AbsoluteLayout
                 // The bitmaps of software frames are not needed while the pages are drawn so.
                 if (mMeglerBitmap != null) { mMeglerBitmap.recycle(); mMeglerBitmap = null; mMeglerCanvas = null; }
                 if (mMeglerSpare != null) { mMeglerSpare.recycle(); mMeglerSpare = null; mMeglerSpareCanvas = null; }
+                if (mMeglerAux != null) { mMeglerAux.recycle(); mMeglerAux = null; }
                 return;
             }
             // Not drawn on the graphics processor: this frame in software, as before.
         }
+        // (Why a frame went in software, said once a WebView: its canvas says it is not hardware-accelerated, or the functors are off.)
+        if (!mMeglerSaidSoftware) {
+            mMeglerSaidSoftware = true;
+            android.util.Log.i("WebView", "a frame drawn in software: the canvas " + canvas.getClass().getName() + " says it is"
+                    + (canvas.isHardwareAccelerated() ? "" : " not") + " hardware-accelerated, the draw functors are " + (megler.WebFunctors.on() ? "on" : "off"));
+        }
         meglerDrawThroughBitmap(canvas);
+    }
+    private boolean mMeglerSaidSoftware, mMeglerSaidAuxHw;
+
+    // Megler: the bitmap Chromium draws a software frame into before it draws it into the canvas it is given (its "auxiliary
+    // bitmap", JavaBrowserViewRendererHelper.createBitmap: Chromium 128 draws so, and asks for no canvas's pixels through the
+    // platform's software table). It made a new one of the frame's size for every frame and left it to the collector: in
+    // Google's sign-in on the iPad 2 the caret's blinking made one of 1.6 MB twice a second, each wanting new addresses in one
+    // piece where few were left, and the collector ran each time to find room. One per WebView now, erased and given again
+    // to Bitmap.createBitmap of its size on this thread while Chromium draws a software frame (meglerDrawThroughBitmap).
+    private Bitmap mMeglerAux;
+    // (On the thread Bitmap.sMeglerAuxThread names while a software frame is drawn, Bitmap.createBitmap asks meglerAuxBitmap.)
+    private static WebView sMeglerAuxFor;
+    /** Megler: the WebView's bitmap for Chromium's software frame of w by h, erased (null: not one of those, a bitmap of its own). */
+    public static Bitmap meglerAuxBitmap(int w, int h, Bitmap.Config c) {
+        WebView v = sMeglerAuxFor;
+        // (Only of the frame's size, the part of the view drawn: anything else Chromium makes meanwhile is a bitmap of its own,
+        // never recycled here under it.)
+        if (v == null || c != Bitmap.Config.ARGB_8888 || w != v.mMeglerVisible.width() || h != v.mMeglerVisible.height()) return null;
+        Bitmap b = v.mMeglerAux;
+        if (b != null && !b.isRecycled() && b.getWidth() == w && b.getHeight() == h) {
+            megler.Gfx.bmEraseMemory(b.meglerNative(), 0);
+            return b;
+        }
+        if (b != null) b.recycle();
+        // (made as any other bitmap: not this question again meanwhile)
+        Bitmap.sMeglerAuxThread = null;
+        try {
+            b = Bitmap.createBitmap(w, h, c);
+        } finally {
+            Bitmap.sMeglerAuxThread = Thread.currentThread();
+        }
+        v.mMeglerAux = b;
+        return b;
     }
 
     // Megler: the bitmap the last software frame was drawn through (which a frame on the render thread may still be drawing),
@@ -3024,7 +3076,14 @@ public class WebView extends AbsoluteLayout
         // visible part's corner at the bitmap's.
         int save = c.save();
         c.translate(-area.left, -area.top);
-        mProvider.getViewDelegate().onDraw(c);
+        sMeglerAuxFor = this;
+        Bitmap.sMeglerAuxThread = Thread.currentThread();
+        try {
+            mProvider.getViewDelegate().onDraw(c);
+        } finally {
+            Bitmap.sMeglerAuxThread = null;
+            sMeglerAuxFor = null;
+        }
         c.restoreToCount(save);
         canvas.drawBitmap(b, area.left, area.top, null);
         mMeglerSpare = mMeglerBitmap;

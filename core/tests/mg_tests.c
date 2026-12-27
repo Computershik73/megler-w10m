@@ -72,10 +72,26 @@
 #include "../src/zip/mg_zip.h"
 #include "../src/xaac/mg_xaac.h"
 
+/* (iOS, where the host's ways differ: no copy of the app's process, file times kept to the second.) */
+#if defined(__APPLE__)
+#define TESTS_ON_IOS 1
+#else
+#define TESTS_ON_IOS 0
+#endif
+
 static int g_checks, g_failed;
 static mg_test_sink g_sink;
 /* Whether this is a package's Self-test (megler_selftest hands mg_tests_run a sink for its lines; the suites do not). */
 static bool g_package_selftest;
+
+/* Whether the host makes a section of a file (mg_section_of_file): every one but Darwin, whose views are of memory alone. */
+static bool host_file_sections(const char *path)
+{
+    mg_section *s = mg_section_of_file(path, false);
+    mg_section_close(s);
+    return s != NULL;
+}
+
 static void *g_sink_user;
 
 static void say(const char *fmt, ...)
@@ -1906,10 +1922,10 @@ static void test_unlink_open(const char *scratch)
 }
 
 /* Until a file written now has another time than the one written before it: a file's time has grains, whole seconds on BlackBerry 10
-   (probe/statgrain.c: of 29 writes 60 ms apart, 27 left every word of the stat as it was). */
+   (probe/statgrain.c: of 29 writes 60 ms apart, 27 left every word of the stat as it was) and on iOS 6's HFS+. */
 static void file_time_passes(void)
 {
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || defined(__APPLE__)
     mg_sleep_ns(1000000000ull - mg_time_realtime_ns() % 1000000000ull + 20000000ull);
 #else
     mg_sleep_ns(60000000ull);
@@ -5748,6 +5764,10 @@ static void test_mmap_oat_views(const char *scratch)
     f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
     CHECK(f && mg_file_write(f, data, OT_FILE, &err) == OT_FILE);
     if (f) mg_file_close(f);
+    if (!host_file_sections(path)) {
+        say("  (left out: the host makes no section of a file -- Darwin's views are of memory alone --, and an oat file stays a copy)");
+        goto out;
+    }
     mg_fs_mount("/oat-files", scratch);
     CHECK(mmap_ && open_ && munmap_ && mprotect_ && close_);
     if (!mmap_ || !open_ || !munmap_ || !mprotect_ || !close_) goto out;
@@ -13811,7 +13831,8 @@ static void *guest_fn(mg_lib *lib, const char *name)
  * Called by guest code on a thread of its own (t_stack_threads) with its stack as pthread_getattr_np says it and a local's
  * address: the same stack as the host says it (mg_thread_stack_bounds: on Windows the TEB's, what the system goes by) and
  * as the thread's record says it (what the collectors scan and the census counts), the local within it -- and, where the
- * threads' stacks' region is (bionic/mg_pthread.c, region_main: 32-bit ARM), one of the region's.
+ * threads' stacks' region is (bionic/mg_pthread.c, region_main: 32-bit ARM, on a host that can be told a thread's stack --
+ * not Darwin's, where a thread runs on its own), one of the region's.
  */
 static int host_stack_seen(void *lo, size_t size, void *sp)
 {
@@ -13821,7 +13842,7 @@ static int host_stack_seen(void *lo, size_t size, void *sp)
     if (blo != lo || bhi != (void *)((u8 *)lo + size)) return 0;
     if (g->stack_lo != lo || g->stack_hi != (void *)((u8 *)lo + size)) return 0;
     if ((u8 *)sp < (u8 *)lo || (u8 *)sp >= (u8 *)lo + size) return 0;
-    if (MG_ARCH_ARM32 && mg_stack_region_size() && (!mg_stack_region_has(lo) || g->region == NULL)) return 0;
+    if (MG_ARCH_ARM32 && mg_thread_stack_can_tell() && mg_stack_region_size() && (!mg_stack_region_has(lo) || g->region == NULL)) return 0;
     return 1;
 }
 
@@ -13857,9 +13878,9 @@ static void test_stack_region_guest(mg_lib *lib)
     typedef int (*seen_fn)(void *, size_t, void *);
     typedef int (*threads_fn)(int, size_t, size_t, int, seen_fn, void **, size_t *);
     threads_fn threads = (threads_fn)SYM(lib, "t_stack_threads");
-    /* (The region turned on for this test where it can be had -- 32-bit ARM's -- and put back as it was after.) */
+    /* (The region turned on for this test where it can be had -- 32-bit ARM's, the host told a thread's stack -- and put back as it was after.) */
     const u32 region_was = mg_stack_region_size();
-    const bool region = MG_ARCH_ARM32 && (mg_stack_region_set(256), mg_stack_region_size() > 0);
+    const bool region = MG_ARCH_ARM32 && mg_thread_stack_can_tell() && (mg_stack_region_set(256), mg_stack_region_size() > 0);
     const size_t kb = 1024, dflt = stack_expected(1024 * kb), small = stack_expected(832 * kb);
     mg_stack_region_info before, after;
     void *los[16], *lo1 = NULL, *lo2 = NULL, *lo3 = NULL;
@@ -14476,6 +14497,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         static bool forked_once;
         if (g_package_selftest) {
             say("  (fork is not tried in a package's Self-test)");
+        } else if (TESTS_ON_IOS) {
+            /* (iOS: an app's process is not copied, its processes are scopes of this one -- mg_host_fork refuses, saying so.) */
+            say("  (fork is not tried on iOS, where the app's processes are scopes of one)");
         } else if (!forked_once) {
             int r;
             mg_thread *dog;
@@ -16460,12 +16484,19 @@ out:
 
 static void test_text_records(const char *libdir, const char *scratch)
 {
+    char *probe = mg_sprintf("%s/libt_text.so", libdir);
+    const bool views = host_file_sections(probe);
     int k;
     for (k = 0; k < 2; k++) {
+        if (k == 1 && !views) {
+            say("guest library: libt_text.so's code views of its APK left out: the host makes no section of a file (Darwin's views are of memory alone)");
+            break;
+        }
         mg_ld_text_test_straight(k);
         text_records(libdir, scratch, k == 1);
     }
     mg_ld_text_test_straight(-1);
+    free(probe);
 }
 #endif
 
@@ -20568,8 +20599,8 @@ static void test_path_roots(const char *scratch)
     CHECK(mg_path_rename(path, other, &err) && !mg_path_stat(path, &st, &err) && err == MG_E_NOENT && mg_path_stat(other, &st, &err) && st.is_dir);
     CHECK((path_answer(rooted, "sub/b.txt") >> 32 & 0xFFFF) == MG_E_NOENT && (path_answer(rooted, "gone/b.txt") & 1));
     CHECK(mg_path_rename(other, path, &err) && (path_answer(rooted, "sub/b.txt") & 1));
-    /* And a copy of the process, to which the folder's handle is not handed down, answers as well. */
-    if (!g_package_selftest) {
+    /* And a copy of the process, to which the folder's handle is not handed down, answers as well (none on iOS: mg_host_fork). */
+    if (!g_package_selftest && !TESTS_ON_IOS) {
         mg_hproc child = 0;
         u32 host_id = 0;
         char why[200];
@@ -20599,6 +20630,13 @@ static void test_host_fork(void)
     int r, st = -1;
     if (g_package_selftest) {
         say("(the host's copy of the process is not tried in a package's Self-test)");
+        return;
+    }
+    if (TESTS_ON_IOS) {
+        /* (iOS: an app's process is not copied, its processes stay scopes of this one -- mg_host_fork refuses, saying so.) */
+        char why[200];
+        CHECK_INT(mg_host_fork(NULL, NULL, why, sizeof(why)), -1);
+        say("(no copy of the process on iOS: %s)", why);
         return;
     }
     say("the host's copy of the process: its private memory a copy, memory shared, the parent's memory, its exit status");

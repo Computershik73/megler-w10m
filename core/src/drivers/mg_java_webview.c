@@ -207,7 +207,7 @@ typedef struct sw_pixels {
 
 static aw_pixel_info *sw_access_pixels(void *env, mg_jobj *java_canvas)
 {
-    static volatile i32 said, said_none;
+    static volatile i32 said, said_none, said_why;
     mg_java_gfx_raster r;
     sw_pixels *p;
     mg_jvalue v;
@@ -215,10 +215,15 @@ static aw_pixel_info *sw_access_pixels(void *env, mg_jobj *java_canvas)
     /* Chromium hands over its own JNI reference: under ART one of ART's, made a handle here (Megler's runtime's are its
        objects already). */
     if (mg_artvm_routed()) java_canvas = mg_artvm_handle((void *)java_canvas);
-    if (!MG_RUNTIME_OBJ(java_canvas) || !mg_dvm_instance_of(java_canvas, "android/graphics/Canvas")) return NULL;
+    /* (Why none is handed over, said once: where none ever is, Chromium draws every frame into a new Bitmap of its own.) */
+    if (!MG_RUNTIME_OBJ(java_canvas) || !mg_dvm_instance_of(java_canvas, "android/graphics/Canvas")) {
+        if (mg_atomic_add(&said_why, 1) == 1) mg_info("webview: access_pixels was given %p, no Canvas of the runtime's: Chromium draws into a bitmap of its own", (void *)java_canvas);
+        return NULL;
+    }
     v.j = 0;
     if (!mg_dvm_get_field(java_canvas, "mNative", &v)) {
         mg_dvm_clear_pending();
+        if (mg_atomic_add(&said_why, 1) == 1) mg_info("webview: access_pixels: the Canvas has no mNative: Chromium draws into a bitmap of its own");
         return NULL;
     }
     if (!v.j || !mg_java_gfx_canvas_raster(v.j, &r)) {
@@ -516,6 +521,7 @@ static wv_functor *wv_find(i32 id)
 }
 
 static bool wv_start(void);
+static bool wv_egl(void);
 
 static i32 wv_query_render_mode(void) { return 0; }   /* AW_DRAW_FN_RENDER_MODE_OPENGL_ES */
 
@@ -540,6 +546,16 @@ static i32 wv_create_functor_v3(void *data, i32 version, const aw_callbacks *cb)
     mg_lock_release(&g_wv_lock);
     if (!f) mg_warn("webview: more than %d draw functors at once: Chromium's next WebView gets none", WV_FUNCTORS);
     else mg_info("webview: draw functor %d made (callbacks of version %d)", (int)id, (int)version);
+#if defined(__APPLE__)
+    /*
+     * The render thread's context made now, with the first functor, not at its first draw: a driver may take memory of its own
+     * for a context then (iOS's SGX at a context's first draw, which MGEGL makes as it makes the context), and by the first
+     * draw the page has taken the process's addresses -- the iPad 2's 1 GB ran out so in Google's sign-in. (Elsewhere at the
+     * first draw, as before: many a WebView is made and never shown, an advertisement's or a sign-in's, and ANGLE's Direct3D
+     * device for it is some 20 MB and a tenth of a second of the thread that makes the view.)
+     */
+    if (f) wv_egl();
+#endif
     return id;
 }
 

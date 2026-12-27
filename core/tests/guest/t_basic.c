@@ -1118,35 +1118,50 @@ int t_cpu_freq(void)
     return 1;
 }
 
-/* A line of /proc/self/status that starts with `key`, as the kernel writes it ("VmHWM:\t    1234 kB"): its number of
-   kB, or -1. */
-static long status_kb(const char *key)
+/* A line of /proc/self/status's text that starts with `key`, as the kernel writes it ("VmHWM:\t    1234 kB"): its number
+   of kB, or -1. */
+static long status_kb(const char *text, const char *key)
 {
-    char line[256];
-    void *f = fopen("/proc/self/status", "r");
-    long kb = -1;
-    if (!f) return -1;
-    while (kb < 0 && fgets(line, sizeof(line), f)) {
+    const char *line = text;
+    while (*line) {
         int i = 0;
         long n = 0;
         while (key[i] && line[i] == key[i]) i++;
-        if (key[i] || line[i] != ':') continue;
-        i++;
-        while (line[i] == ' ' || line[i] == '\t') i++;
-        if (line[i] < '0' || line[i] > '9') continue;
-        while (line[i] >= '0' && line[i] <= '9') n = n * 10 + (line[i++] - '0');
-        if (line[i] == ' ' && line[i + 1] == 'k' && line[i + 2] == 'B') kb = n;
+        if (!key[i] && line[i] == ':') {
+            i++;
+            while (line[i] == ' ' || line[i] == '\t') i++;
+            if (line[i] >= '0' && line[i] <= '9') {
+                while (line[i] >= '0' && line[i] <= '9') n = n * 10 + (line[i++] - '0');
+                if (line[i] == ' ' && line[i + 1] == 'k' && line[i + 2] == 'B') return n;
+            }
+        }
+        while (*line && *line != '\n') line++;
+        if (*line) line++;
     }
-    fclose(f);
-    return kb;
+    return -1;
 }
 
-/* /proc/self/status's memory lines, as Google Play services' memory metric reads them: VmHWM, VmRSS, VmPeak, VmSize
-   and VmSwap there, the high-water mark not below the resident size, the peak not below the size. 1 when so. */
+/*
+ * /proc/self/status's memory lines, as Google Play services' memory metric reads them: VmHWM, VmRSS, VmPeak, VmSize and
+ * VmSwap there, the high-water mark not below the resident size, the peak not below the size. 1 when so. All of one read:
+ * each read is the file made anew, and a resident size read after the high-water mark was read may be past it (a thread's
+ * allocations between: the iPad 2's core tests, where the mark is the most the core has seen).
+ */
 int t_proc_status(void)
 {
-    long hwm = status_kb("VmHWM"), rss = status_kb("VmRSS"), peak = status_kb("VmPeak"), size = status_kb("VmSize");
-    return hwm >= 0 && rss >= 0 && hwm >= rss && peak >= size && size >= 0 && status_kb("VmSwap") == 0;
+    char text[4096];
+    long hwm, rss, peak, size, got;
+    void *f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    got = (long)fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    if (got <= 0) return 0;
+    text[got] = 0;
+    hwm = status_kb(text, "VmHWM");
+    rss = status_kb(text, "VmRSS");
+    peak = status_kb(text, "VmPeak");
+    size = status_kb(text, "VmSize");
+    return hwm >= 0 && rss >= 0 && hwm >= rss && peak >= size && size >= 0 && status_kb(text, "VmSwap") == 0;
 }
 
 /* /proc/self/statm, the process's sizes in pages, as 2GIS's updater reads it: seven numbers on one line, the resident

@@ -36,5 +36,7 @@ BOOL MGSeparateOpen(NSString *package, NSString *activity);
 /* The activity a URL of this app's scheme asks for, nil for none or for another URL. */
 NSString *MGSeparateActivityOf(NSURL *url);
 
+/* app/ios-helper/megler-helper (setuid root) run and waited for: install, remove or update, as it says; YES when it did. */
+BOOL MGHelper(NSString *mode, NSArray *args);
 /* The APK in megler://run?apk=<file name in the library>, the URL scripts and old home-screen clips open; nil for another. */
 NSString *MGRunUrlApk(NSURL *url);

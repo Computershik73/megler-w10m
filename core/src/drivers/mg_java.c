@@ -1540,6 +1540,15 @@ N(Native_memoryLimit)
 }
 N(Native_memoryInUse) { c->ret.j = (i64)mg_mem_usage(); }
 
+/* addressSpaceMb(): a 32-bit process's addresses in all, in megabytes, free, reserved and committed as the host walks them
+   (mg_host_address_space): some 2048 on Windows, 1024 on iOS (the system's shared cache a quarter of them); 0 in a 64-bit
+   process or where they cannot be walked. For the budgets that are addresses there (megler.WebViewFlags). */
+N(Native_addressSpaceMb)
+{
+    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
+    c->ret.i = sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed) ? (i32)(free_mb + reserved + committed) : 0;
+}
+
 /*
  * The phone's check of its user (megler_biometric_host), for megler.Biometrics: whether it can, and its dialog, which
  * blocks the thread megler.Biometrics asks on until the user is done; cancel closes it from another.
@@ -2860,6 +2869,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "micRead", NULL, Native_micRead },
     { "megler/Native", "memoryLimit", NULL, Native_memoryLimit },
     { "megler/Native", "memoryInUse", NULL, Native_memoryInUse },
+    { "megler/Native", "addressSpaceMb", NULL, Native_addressSpaceMb },
     { "megler/Native", "biometricAvailable", NULL, Native_biometricAvailable },
     { "megler/Native", "biometricVerify", NULL, Native_biometricVerify },
     { "megler/Native", "biometricCancel", NULL, Native_biometricCancel },
@@ -4227,8 +4237,9 @@ static struct {
     addr_reading addr;         /* the last address-space walk (reused between 10 s walks when only commit is short, and by meter_census) */
     u64 low_at;                /* when onLowMemory was last told */
     u32 refused;               /* mg_mmap_refused at the last look */
+    bool nearly_said;          /* the address map said as they were nearly gone, and not many free since */
     volatile i32 test_free, test_largest, test_used, test_limit;   /* mg_java_memory_measures_test: MB, -1 as measured */
-} P = { 0, false, { false, 0, 0, 0, 0, 0, 0, 0 }, 0, 0, -1, -1, -1, -1 };
+} P = { 0, false, { false, 0, 0, 0, 0, 0, 0, 0 }, 0, 0, false, -1, -1, -1, -1 };
 
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb)
 {
@@ -4347,6 +4358,23 @@ static void memory_look(u64 now)
         limit = (u64)(u32)P.test_limit << 20;
     }
     level = mg_java_trim_level(addresses, free_mb, largest, used, limit, &recovered);
+    /* (And where they are nearly gone, the address map: what holds them before something finds no room. On iOS that is often
+       iOS's own -- CoreFoundation's malloc on the main thread -- which ends the process with no word of whose they were. Once
+       each time they fall so low: a game may live there, and a run says six maps in all, which one that failed needs too.) */
+    if (addresses && P.test_free < 0) {
+        if (free_mb < 64 && !P.nearly_said) {
+            P.nearly_said = true;
+            mg_host_address_map("addresses nearly gone", false);
+        } else if (free_mb >= 128) P.nearly_said = false;
+    }
+    /*
+     * And in a process of 1 GB of addresses or less (iOS), the reserve given back when fewer than 48 MB are free, to whoever
+     * comes next: there what runs out is the whole, cut into small pieces -- 31 MB free in stretches of 2 MB at most when
+     * Google's sign-in ended on the iPad 2 -- and what then needs a stretch is iOS's own, which no reserve can be given to:
+     * malloc's next region (8 MB), CoreGraphics' bitmaps. The one reserve kept there (run/mg_run.c) is that stretch.
+     */
+    if (addresses && P.test_free < 0 && free_mb < 48 && free_mb + reserved + committed <= 1100 && mg_host_reserve_held(NULL))
+        mg_host_reserve_free_for(1, "the addresses nearly gone, for iOS's own allocations: a stretch of them in one piece");
     if (refused != P.refused) {
         /* (A mapping the app asked for found no room: the addresses are out, whatever the count says.) */
         P.refused = refused;
