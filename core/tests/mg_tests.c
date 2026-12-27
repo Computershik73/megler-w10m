@@ -13324,7 +13324,9 @@ static void test_apart(const char *scratch)
 #define OD_US 120000
 static u32 g_od_asked;
 static MEGLER_CB bool od_open(void *user, int rate) { return !user && rate == MG_AUDIO_RATE; }
-static MEGLER_CB bool od_open_mute(void *user, int rate) { return !user && rate == MG_AUDIO_RATE; }
+/* (Of a body of its own: Microsoft's linker makes one function of two that are alike, and the mixer knows another output by its open.) */
+static u32 g_od_mute;
+static MEGLER_CB bool od_open_mute(void *user, int rate) { return g_od_mute++ < 1000 && !user && rate == MG_AUDIO_RATE; }
 static MEGLER_CB void od_write(void *user, const i16 *samples, int frames)
 {
     static u64 next;
@@ -13374,7 +13376,8 @@ static void test_audio_delay(void)
                 if (off > 3 || off < -3) uneven++;
                 if (fabs(off) > furthest) furthest = fabs(off);
             }
-            if (way ? heard == mixed : behind > OD_US / 1000 - 25 && behind < OD_US / 1000 + 35) right++;
+            /* (The same, but for a chunk that is mixed between the two questions.) */
+            if (way ? heard <= mixed && mixed - heard <= 2 * MG_AUDIO_CHUNK : behind > OD_US / 1000 - 25 && behind < OD_US / 1000 + 35) right++;
             at = heard;
             t = now;
             n++;
