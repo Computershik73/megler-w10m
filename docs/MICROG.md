@@ -332,6 +332,21 @@ their package with one service (`gms-own`, no microG in it) and starts it:
 "main process true application=megler.test.gmshost current=megler.test.gmshost"
 (`tools/build-tests.sh arm`).
 
+And they scan at every start of a process of theirs until they have been given
+flags: `PhenotypeCommittedOperation.e`, run once their Application is made,
+scans where `__phenotype_configuration_version` in their preferences
+`gms_chimera_phenotype_flags` is 0, which it is until flags of their server's
+were committed. In Telegram's and Spotify's processes they come within a
+minute; in Play Store's they never did (the file stays empty; why is not
+known), and each of its starts had the scan beside it as its page was made: a
+dozen APKs of modules opened, 5 s of a core on a BlackBerry Leap. With the
+flag `gms-scan-once` (by itself on BlackBerry 10) `mg_run_services_scanned`
+(core/src/run/mg_run.c) gives the preferences a small version of our own once
+a scan has left `app_chimera/current_config.fb`, and takes it away when their
+APK is another, for that start to scan. Their server's flags, when they come,
+are taken as the first. Found with `log-where-chimera module scan`: a flag file
+`log-where-<words>` has the Java stack of whoever logs a line with those words.
+
 ## Google's own Play services: their network location
 
 Google's Play services find the phone from the Wi-Fi networks around it (their

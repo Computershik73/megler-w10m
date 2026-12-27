@@ -987,6 +987,15 @@ file below a class of the other is left out, 38 of Play Store's. ART opens them 
 
 And an app's first use of each class of the framework's no longer has ART define it once more before it finds that it is there (patch-art.py, "parentfound").
 
+**Google Play services' classes ready made (2026-12-27, branch bb10-1226; by itself on BlackBerry 10, elsewhere with the flag `art-app-image`).** The counts above are of apps
+without them. With Google's own services in the process, their code compiled as it is in the package, Play Store, Telegram and Spotify each make some 3,000 of their
+classes up to the first frame and 20,000 in 45 seconds, 19,100 of them the same in all three. Now they have an image too, beside their code for every app (`GmsCore.art`, 26 MB,
+made for 0x49000000: `mg_artvm.c`, `gms_one`, `mg_artvm_gms_mount`): 116 to 178 up to the first frame and 1,500 to 1,660 in all. Their APK's own profile would not
+do: of the 31,825 classes it names a run uses 19,300, and those are half of what it makes with nothing compiled. So the package's root may bring a profile for the very
+DEX files (`profiles/<apk_dex_id>.prof`, `tools/android9-art/profiles`), made by `class-profile.py --apk` of ART's own word on what it loads (`art-verbose-class`): the
+methods of the APK's profile, and the classes that were made. `MEGLER_READY_FLAGS=art-app-image` for `tools/android9-art-ready.sh`. ART took such an image for a
+PathClassLoader alone; megler.ServiceClassLoader is one to it here too (patch-art.py, "svcimage").
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause
