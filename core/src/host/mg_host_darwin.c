@@ -4305,7 +4305,7 @@ void mg_host_address_map(const char *why, bool always)
     /* (Each line with its "addresses:   " within the log's 1024 characters.) */
     char line[1000];
     size_t used = 0;
-    struct { const char *label; u64 size; } owners[64];
+    static struct { const char *label; u64 size; } owners[256];   /* (under g_map_lock; 64 left the largest out where they came late) */
     int nowners = 0, i, k;
     pthread_mutex_lock(&g_map_lock);
     if (!always) {
