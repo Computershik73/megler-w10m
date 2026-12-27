@@ -1623,8 +1623,8 @@ N(Native_memoryInUse) { c->ret.j = (i64)mg_mem_usage(); }
    process or where they cannot be walked. For the budgets that are addresses there (megler.WebViewFlags). */
 N(Native_addressSpaceMb)
 {
-    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
-    c->ret.i = sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed) ? (i32)(free_mb + reserved + committed) : 0;
+    u32 all = 0;
+    c->ret.i = sizeof(void *) == 4 && mg_host_address_space(NULL, NULL, NULL, &all) ? (i32)all : 0;
 }
 
 /*

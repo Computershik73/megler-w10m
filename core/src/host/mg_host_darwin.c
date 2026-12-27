@@ -3720,6 +3720,10 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
         if (prev_end < at) break;
         at = prev_end;
     }
+    if (!free_mb) {
+        *committed_mb = (u32)((free_b + reserved + committed) >> 20);
+        return true;
+    }
     if (free_mb) *free_mb = (u32)(free_b >> 20);
     if (largest_free_mb) *largest_free_mb = (u32)(largest >> 20);
     if (reserved_mb) *reserved_mb = (u32)(reserved >> 20);

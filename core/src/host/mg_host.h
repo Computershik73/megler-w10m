@@ -1768,6 +1768,8 @@ MG_HOSTAPI void mg_host_d3d11_texture_free(void *texture, void *mutex);
  * process has two gigabytes, and it is the largest free stretch, not the
  * total, that decides whether the next big allocation -- anyone's, the
  * system's included -- can be made. False where it cannot be walked.
+ * With `free_mb` NULL: how much there is in all, in *committed_mb alone; on Windows without the walk, which takes 25 ms of an
+ * app's start on an HP Elite x3.
  */
 MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb);
 /*

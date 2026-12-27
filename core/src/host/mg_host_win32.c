@@ -9610,6 +9610,10 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
     GetNativeSystemInfo(&si);
     at = (mg_addr)si.lpMinimumApplicationAddress;
     end = (mg_addr)si.lpMaximumApplicationAddress;
+    if (!free_mb) {
+        *committed_mb = (u32)(((u64)end - (u64)at) >> 20);
+        return true;
+    }
     while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
         if (info.State == MEM_FREE) {
             free_bytes += info.RegionSize;
