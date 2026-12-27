@@ -2489,6 +2489,68 @@ static void test_small_reads(const char *scratch)
  * lseek and fseek with a `whence` Linux does not know are refused, and the position stays where it was (bionic/mg_libc_io.c,
  * mg_fd_seek): TikTok's player asks a file with some of its own, 0x7000 and others, between two reads of it.
  */
+#if MG_ARCH_ARM32
+/* Whether an instruction the patcher's walks look for begins at `p` (`word`: at a word's edge). */
+static bool patch_site_here(const u8 *p, bool word)
+{
+    const u32 h = mg_rd16(p), w = mg_rd32(p);
+    if (!word) return (h == 0xEE1D && (w >> 16 & 0x0FFF) == 0x0F70) || h == 0xDF00 || (w & 0xFFFF0FFFu) == 0xEE1D0F70u;
+    return w == 0xEF000000u || w >> 8 == 0xFFFF0Fu || (w & 0x0FB00FF0u) == 0x01000090u;
+}
+
+/*
+ * The patcher's walks over a library's code go from one place that may matter to the next, 64 bytes looked at together (mg_patch.c, site_next): none of what they look for
+ * is passed over, wherever it lies and wherever the walk begins, in code made of random halfwords with such instructions strewn in it, close to each other and at its end too.
+ */
+static void test_patch_walk(void)
+{
+    enum { SIZE = 40000 };
+    static const u32 planted[] = { 0x0F70EE1D, 0x3F70EE1D, 0xEE1D0F70, 0xEE1D2F70, 0xEF000000, 0xFFFF0FC0, 0xFFFF0FA0, 0xE1012093, 0x11432095, 0x0000DF00, 0xDF00BF00 };
+    u8 *b = (u8 *)mg_alloc(SIZE + 8), *at = (u8 *)MG_ALIGN_UP((mg_addr)b, 4);
+    u32 seed = 12345;
+    int round, passed = 0, found = 0, stops = 0;
+    size_t i, k;
+    unsigned speed[2];
+    u64 t;
+    for (round = 0; round < 24; round++) {
+        const size_t size = SIZE - 2 * (size_t)(round % 7);
+        const bool words = round & 1;
+        const size_t step = words ? 4 : 2;
+        for (i = 0; i + 2 <= SIZE; i += 2) mg_wr16(at + i, (u16)((seed = seed * 1103515245u + 12345u) >> 13));
+        for (k = 0; k < 300; k++) {
+            seed = seed * 1103515245u + 12345u;
+            i = (seed >> 8) % (SIZE - 4) & ~(size_t)1;
+            if (words) i &= ~(size_t)3;
+            seed = seed * 1103515245u + 12345u;
+            mg_wr32(at + i, planted[(seed >> 16) % MG_COUNT(planted)]);
+        }
+        mg_wr32(at + (size & ~(size_t)3) - 4, planted[round % MG_COUNT(planted)]);
+        i = 0;
+        while (i + 4 <= size) {
+            const size_t next = mg_patch_test_next(at, i, size, words);
+            for (k = i; k < next && k + 4 <= size; k += step) passed += patch_site_here(at + k, words);
+            if (next + 4 > size) break;
+            if (words && (next & 3)) passed++;
+            found += patch_site_here(at + next, words);
+            stops++;
+            i = next + step;
+        }
+    }
+    CHECK_INT(passed, 0);
+    CHECK(found > 24 * 60 && found <= stops);
+    memset(at, 0x47, SIZE);
+    for (k = 0; k < 2; k++) {
+        t = mg_time_monotonic_ns();
+        for (round = 0; round < 100; round++) passed += mg_patch_test_next(at, 4 * (size_t)(round & 3), SIZE, k != 0) != SIZE;
+        speed[k] = (unsigned)(100ull * SIZE * 1000 / (mg_time_monotonic_ns() - t + 1));
+    }
+    CHECK_INT(passed, 0);
+    say("the patcher's walk: %d places to patch in %d looked at of %d halfwords, none passed over; where there is nothing %u MB/s by halfwords, %u by words", found, stops, 24 * SIZE / 2,
+        speed[0], speed[1]);
+    free(b);
+}
+#endif
+
 static void test_seek_whence(const char *scratch)
 {
     typedef int (*open_fn)(const char *, int, int);
@@ -21426,6 +21488,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("small_reads", test_small_reads(scratch));
     GROUP("small_writes", test_small_writes(scratch));
     GROUP("seek_whence", test_seek_whence(scratch));
+#if MG_ARCH_ARM32
+    GROUP("patch_walk", test_patch_walk());
+#endif
     GROUP("random", test_random(scratch));
     GROUP("long_reads", test_long_reads(scratch));
     GROUP("apps_read", test_apps_read(scratch));

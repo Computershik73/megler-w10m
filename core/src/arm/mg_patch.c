@@ -40,6 +40,9 @@
 #include "../ld/mg_ld_internal.h"
 #include "mg_shadow.h"
 #include "mg_stubs.h"
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+#include <arm_neon.h>
+#endif
 
 /* (32-bit ARM's alone: x86/mg_patch_x86.c is the x86 processors'.) */
 #if MG_ARCH_ARM32
@@ -223,6 +226,62 @@ static bool is_cond_swp(u32 w)
 #endif
 
 /*
+ * The next place in the code where one of the instructions these walks look for may be: none of them begins in [i, what is given). A walk of halfwords (site_next) is for a
+ * thread pointer's read and Thumb's svc 0, a walk of words (word_next, `i` at one) for ARM's svc 0, a word that names one of the kernel's user helpers and a swap under a
+ * condition. Code is looked through 64 bytes at a time, and the walks look at the few places there are. They went from halfword to halfword before, five times over a
+ * library, and TikTok Lite, whose sixty small libraries have no record of their patch (ld/mg_ld_text.c, RECORD_FROM), spent 0.6 s of the processor on it at each start
+ * (the BlackBerry Leap, 2026-12-27).
+ */
+static bool word_mark(u32 w) { return w == 0xEF000000u || w >> 8 == 0xFFFF0Fu || (w & 0x0FB00FF0u) == 0x01000090u; }
+
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+static inline bool any_set(uint32x4_t r)
+{
+    const uint32x2_t two = vorr_u32(vget_low_u32(r), vget_high_u32(r));
+    return vget_lane_u32(vpmax_u32(two, two), 0) != 0;
+}
+#endif
+
+static size_t site_next(const u8 *b, size_t i, size_t size)
+{
+    size_t m = i;
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+    const uint16x8_t read = vdupq_n_u16(0xEE1D), svc = vdupq_n_u16(0xDF00);
+    for (; m + 64 <= size; m += 64) {
+        const uint16x8_t a = vreinterpretq_u16_u8(vld1q_u8(b + m)), c = vreinterpretq_u16_u8(vld1q_u8(b + m + 16)), d = vreinterpretq_u16_u8(vld1q_u8(b + m + 32)),
+                         e = vreinterpretq_u16_u8(vld1q_u8(b + m + 48));
+        const uint16x8_t r = vorrq_u16(vorrq_u16(vorrq_u16(vceqq_u16(a, read), vceqq_u16(a, svc)), vorrq_u16(vceqq_u16(c, read), vceqq_u16(c, svc))),
+                                       vorrq_u16(vorrq_u16(vceqq_u16(d, read), vceqq_u16(d, svc)), vorrq_u16(vceqq_u16(e, read), vceqq_u16(e, svc))));
+        if (any_set(vreinterpretq_u32_u16(r))) break;
+    }
+#endif
+    for (; m + 2 <= size; m += 2) {
+        const u32 h = mg_rd16(b + m);
+        if (h == 0xEE1D || h == 0xDF00) return h == 0xEE1D && m >= i + 2 ? m - 2 : m;        /* (an ARM read has it in its second half) */
+    }
+    return size;
+}
+
+static size_t word_next(const u8 *b, size_t i, size_t size)
+{
+    size_t m = i;
+#if defined(__ARM_NEON__) || defined(__ARM_NEON)
+    const uint32x4_t svc = vdupq_n_u32(0xEF000000u), kuser = vdupq_n_u32(0x00FFFF0Fu), of_swp = vdupq_n_u32(0x0FB00FF0u), swp = vdupq_n_u32(0x01000090u);
+    for (; m + 32 <= size; m += 32) {
+        const uint32x4_t a = vreinterpretq_u32_u8(vld1q_u8(b + m)), c = vreinterpretq_u32_u8(vld1q_u8(b + m + 16));
+        const uint32x4_t r = vorrq_u32(vorrq_u32(vceqq_u32(a, svc), vceqq_u32(vshrq_n_u32(a, 8), kuser)), vceqq_u32(vandq_u32(a, of_swp), swp));
+        const uint32x4_t s = vorrq_u32(vorrq_u32(vceqq_u32(c, svc), vceqq_u32(vshrq_n_u32(c, 8), kuser)), vceqq_u32(vandq_u32(c, of_swp), swp));
+        if (any_set(vorrq_u32(r, s))) break;
+    }
+#endif
+    for (; m + 4 <= size; m += 4)
+        if (word_mark(mg_rd32(b + m))) return m;
+    return size;
+}
+
+size_t mg_patch_test_next(const u8 *b, size_t i, size_t size, bool words) { return words ? word_next(b, i, size) : site_next(b, i, size); }
+
+/*
  * Island space the loader keeps for a library (ld/mg_ld.c, island_estimate, 16 bytes for each one counted): a thread
  * pointer's read its 12 bytes, and an ARM svc 0 the 32 of its way out, whether or not the library is one whose calls are
  * led out (that is not known yet).
@@ -232,12 +291,12 @@ u32 mg_patch_count_tp_reads(const u8 *bytes, size_t size)
     u32 n = 0;
     size_t i;
     int reg;
-    for (i = 0; i + 4 <= size; i += 2) {
-        if (is_t32_tp_read(bytes + i, &reg)) n++;
-        else if (!(i & 3) && is_a32_tp_read(bytes + i, &reg)) n++;
-        else if (!(i & 3) && mg_rd32(bytes + i) == 0xEF000000u) n += 2;
+    for (i = site_next(bytes, 0, size); i + 4 <= size; i = site_next(bytes, i + 2, size))
+        n += is_t32_tp_read(bytes + i, &reg) || (!(i & 3) && is_a32_tp_read(bytes + i, &reg));
+    for (i = word_next(bytes, 0, size); i + 4 <= size; i = word_next(bytes, i + 4, size)) {
+        if (mg_rd32(bytes + i) == 0xEF000000u) n += 2;
 #if defined(__QNXNTO__)
-        else if (!(i & 3) && is_cond_swp(mg_rd32(bytes + i))) n++;     /* (patch_cond_swp's 8 bytes) */
+        else if (is_cond_swp(mg_rd32(bytes + i))) n++;     /* (patch_cond_swp's 8 bytes) */
 #endif
     }
     return n;
@@ -429,7 +488,7 @@ static void patch_tp_reads(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
     int reg;
-    for (i = 0; i + 4 <= size; i += 2) {
+    for (i = site_next(seg, 0, size); i + 4 <= size; i = site_next(seg, i + 2, size)) {
         u8 *site = seg + i;
         bool thumb = is_t32_tp_read(site, &reg);
         if (!thumb && ((i & 3) || !is_a32_tp_read(site, &reg))) continue;
@@ -816,9 +875,9 @@ static void patch_svc(mg_lib *lib, u8 *seg, size_t size)
     u32 led_out = lib->stats.svc_led_out;
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
     trap = g_trap_svc > 0;
-    for (i = 2; i + 2 <= size; i += 2)
+    for (i = site_next(seg, 2, size); i + 2 <= size; i = site_next(seg, i + 2, size))
         if (mg_rd16(seg + i) == 0xDF00 && t_svc_numbered(seg, i) && in_code(lib, seg + i, 2)) patch_svc_site(lib, seg + i, true, trap);
-    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
+    for (i = word_next(seg, (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg), size); i + 4 <= size; i = word_next(seg, i + 4, size)) {
         const u32 w = mg_rd32(seg + i);
         bool after = false;
         /* (In the same walk, one compare more for each word.) */
@@ -1442,7 +1501,7 @@ u32 mg_patch_pristine_sites(const mg_lib *lib, const u8 *seg, size_t size, mg_pr
     u32 n = 0;
     size_t i;
     int pass, reg;
-    for (i = 2; i + 2 <= size; i += 2) {
+    for (i = site_next(seg, 2, size); i + 2 <= size; i = site_next(seg, i + 2, size)) {
         if (mg_rd16(seg + i) != 0xDF00 || !t_svc_numbered(seg, i) || !in_code(lib, seg + i, 2) || t_svc_sigreturn(seg, i)) continue;
         if (n < cap) {
             memset(&out[n], 0, sizeof(out[n]));
@@ -1452,7 +1511,7 @@ u32 mg_patch_pristine_sites(const mg_lib *lib, const u8 *seg, size_t size, mg_pr
         }
         n++;
     }
-    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
+    for (i = word_next(seg, (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg), size); i + 4 <= size; i = word_next(seg, i + 4, size)) {
         if (mg_rd32(seg + i) != 0xEF000000u || !in_code(lib, seg + i, 4) || a_svc_sigreturn(seg, i)) continue;
         if (n < cap) {
             memset(&out[n], 0, sizeof(out[n]));
@@ -1464,7 +1523,7 @@ u32 mg_patch_pristine_sites(const mg_lib *lib, const u8 *seg, size_t size, mg_pr
     }
     /* The reads whose value goes elsewhere, then those answered at their use. */
     for (pass = 0; pass < 2; pass++) {
-        for (i = 0; i + 4 <= size; i += 2) {
+        for (i = site_next(seg, 0, size); i + 4 <= size; i = site_next(seg, i + 2, size)) {
             const u8 *at = seg + i;
             bool thumb = is_t32_tp_read(at, &reg), at_use;
             size_t use = 0;
@@ -1603,7 +1662,7 @@ static void patch_cond_swp(mg_lib *lib, u8 *seg, size_t size)
 {
     size_t i;
     u32 done = 0;
-    for (i = (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg); i + 4 <= size; i += 4) {
+    for (i = word_next(seg, (size_t)(MG_ALIGN_UP((mg_addr)seg, 4) - (mg_addr)seg), size); i + 4 <= size; i = word_next(seg, i + 4, size)) {
         u8 *site = seg + i, *tr;
         u32 w = mg_rd32(site);
         i32 off;
