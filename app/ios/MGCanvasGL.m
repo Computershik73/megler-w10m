@@ -39,6 +39,7 @@
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
+#include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/time.h>
 #include <mach/mach_time.h>
@@ -405,6 +406,8 @@ static GLuint program(const char *fs)
     glBindAttribLocation(p, A_EXTRA, "a_extra");
     glBindAttribLocation(p, A_SCALE, "a_scale");
     glLinkProgram(p);
+    glDetachShader(p, f);
+    glDeleteShader(f);
     glGetProgramiv(p, GL_LINK_STATUS, &ok);
     if (!ok) {
         char log[512] = "";
@@ -430,6 +433,8 @@ static bool programs_make(void)
     g_prog_filter = program(k_fs_filter);
     if (g_prog_matrix) g_loc_matrix = glGetUniformLocation(g_prog_matrix, "u_f");
     if (g_prog_filter) g_loc_filter = glGetUniformLocation(g_prog_filter, "u_f");
+    /* (The driver's compiler keeps 7.6 MB once it has compiled, on an iPad 2; it comes back by itself for the next shader.) */
+    glReleaseShaderCompiler();
     return g_prog_color && g_prog_tex && g_prog_tint && g_prog_round && g_prog_present && g_prog_radial && g_prog_matrix && g_prog_filter;
 }
 
@@ -675,6 +680,7 @@ static gstate *top(gcan *c) { return &c->g->st[c->g->depth]; }
 static gtarget *target_of(gcan *c) { return top(c)->target ? &c->g->layers[top(c)->target - 1].t : &c->g->pic; }
 
 static int g_stencil_no;                     /* raised with each stencil made */
+static long long g_stencil_used;             /* when a drawing last asked for it (now_us) */
 static bool g_no_stencil;                    /* none is to be had: a clip more than a rectangle is its box */
 
 /*
@@ -684,6 +690,7 @@ static bool g_no_stencil;                    /* none is to be had: a clip more t
 static bool stencil_on(gcan *c)
 {
     gtarget *t = target_of(c);
+    g_stencil_used = now_us();
     if (g_stencil && (g_stencil_w != c->w || g_stencil_h != c->h)) {
         glDeleteRenderbuffers(1, &g_stencil);
         g_stencil = 0;
@@ -691,7 +698,8 @@ static bool stencil_on(gcan *c)
     if (!g_stencil) {
         glGenRenderbuffers(1, &g_stencil);
         glBindRenderbuffer(GL_RENDERBUFFER, g_stencil);
-        glRenderbufferStorage(GL_RENDERBUFFER, GL_DEPTH24_STENCIL8_OES, c->w, c->h);
+        /* (Eight bits a pixel: with a depth it would be 32, 3 MB of an iPad 2's window.) */
+        glRenderbufferStorage(GL_RENDERBUFFER, GL_STENCIL_INDEX8, c->w, c->h);
         g_stencil_w = c->w;
         g_stencil_h = c->h;
         g_stencil_no++;
@@ -701,17 +709,34 @@ static bool stencil_on(gcan *c)
     batch_flush();
     st_fbo(t->fbo, c->w, c->h);
     glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, g_stencil);
-    glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, g_stencil);
     if (glCheckFramebufferStatus(GL_FRAMEBUFFER) != GL_FRAMEBUFFER_COMPLETE) {
         static bool said;
         if (!said) MGLog(@"gpu: a framebuffer of %dx%d takes no stencil: its clips are their boxes", c->w, c->h);
         said = true;
         glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
-        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_DEPTH_ATTACHMENT, GL_RENDERBUFFER, 0);
         return false;
     }
     t->stencil = g_stencil_no;
     return true;
+}
+
+/* The stencil let go of, and every target's hold on it (a framebuffer keeps a deleted renderbuffer that it still has). */
+static void stencil_free(gpu_canvas *g)
+{
+    int i;
+    if (!g_stencil) return;
+    batch_flush();
+    for (i = -1; i < MAX_LAYERS; i++) {
+        gtarget *t = i < 0 ? &g->pic : &g->layers[i].t;
+        if (!t->fbo || !t->stencil) continue;
+        glBindFramebuffer(GL_FRAMEBUFFER, t->fbo);
+        glFramebufferRenderbuffer(GL_FRAMEBUFFER, GL_STENCIL_ATTACHMENT, GL_RENDERBUFFER, 0);
+        t->stencil = 0;
+    }
+    glDeleteRenderbuffers(1, &g_stencil);
+    g_stencil = 0;
+    g_clips_made = -1;
+    st_forget();
 }
 
 /* Unbatched drawing into the canvas's current target, within `box` (the scissor), the stencil off. */
@@ -788,6 +813,17 @@ static void upload(gcan *c, GLuint tex)
     if (!(r = rows_buf((size_t)c->w * (size_t)c->h * 4))) return;
     for (y = 0; y < c->h; y++) memcpy(r + (size_t)y * (size_t)c->w * 4, c->px + (size_t)y * (size_t)c->stride, (size_t)c->w * 4);
     glTexSubImage2D(GL_TEXTURE_2D, 0, 0, 0, c->w, c->h, GL_BGRA_EXT, GL_UNSIGNED_BYTE, r);
+}
+
+/*
+ * The memory's whole pages the kernel's to take while the picture lives in a texture: 3 MB of an iPad 2's window. Nothing
+ * reads them there before writing them -- read_back brings what a drawing of CoreGraphics or the core wants, from_gpu all.
+ */
+static void pixels_idle(gcan *c)
+{
+    const uintptr_t page = (uintptr_t)getpagesize(), at = ((uintptr_t)c->px + page - 1) & ~(page - 1);
+    const uintptr_t end = ((uintptr_t)c->px + (size_t)c->stride * (size_t)c->h) & ~(page - 1);
+    if (end > at) madvise((void *)at, end - at, MADV_FREE);
 }
 
 /* The colour filter of a paint as a program takes it: FILTER_NONE where it has none, false for one no program does. */
@@ -1186,6 +1222,7 @@ static bool to_gpu(gcan *c)
     g->st[0].clip[3] = c->h;
     g->st[0].layer = -1;
     upload(c, g->pic.tex);
+    pixels_idle(c);
     while (g_nclips > 0) free(g_clips[--g_nclips].tri);
     g_clips_made = -1;
     return true;
@@ -2366,6 +2403,7 @@ static void gone_settle(void)
             glayer *l = &g_window->g->layers[i];
             if (l->t.fbo && now - l->used > 5000000) target_free(&l->t);
         }
+    if (g_stencil && g_window && g_window->g && g_window->g->depth == 0 && now - g_stencil_used > 5000000) stencil_free(g_window->g);
     if (!g_ngone && !g_ngone_targets && !trim) return;
     pthread_mutex_lock(&g_gone_lock);
     for (i = 0; i < g_ngone_targets; i++) target_free(&g_gone_targets[i]);
@@ -2703,7 +2741,7 @@ static void shown(bool on)
 static bool present(void *canvas)
 {
     static const float pos[8] = { -1, 1, 1, 1, -1, -1, 1, -1 }, uv[8] = { 0, 0, 1, 0, 0, 1, 1, 1 }, col[4] = { 1, 1, 1, 1 };
-    static const GLenum depth_stencil[2] = { GL_DEPTH_ATTACHMENT, GL_STENCIL_ATTACHMENT };
+    static const GLenum stencil[1] = { GL_STENCIL_ATTACHMENT };
     gcan *c = C;
     long long t0, t1;
     if (!c->g) {
@@ -2742,7 +2780,7 @@ static bool present(void *canvas)
     if (c->g->pic.stencil) {
         /* (What the stencil holds is of no use to the next frame: the tiles need not be stored.) */
         st_fbo(c->g->pic.fbo, c->w, c->h);
-        glDiscardFramebufferEXT(GL_FRAMEBUFFER, 2, depth_stencil);
+        glDiscardFramebufferEXT(GL_FRAMEBUFFER, 1, stencil);
     }
     g_clips_made = -1;
     if (storage_fit()) {
