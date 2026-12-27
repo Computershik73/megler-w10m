@@ -203,6 +203,8 @@ void mg_artvm_heap_low(const char *why);
 bool mg_artvm_heap_await(void);
 void mg_artvm_heap_tick(void);
 bool mg_artvm_heap_give(const char *why);
+/* And nor did the picture after a collection: the last of what the heap may still grow into, but for 24 MB, where no reserve of addresses is left (heap_last). */
+bool mg_artvm_heap_give_last(const char *why);
 void mg_artvm_heap_said(char *out, size_t cap);
 /*
  * Whether that check has something to do: the limit still undecided, and the addresses said to run short or room made for an

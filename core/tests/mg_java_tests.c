@@ -7435,19 +7435,30 @@ static int run_gc(void)
              * next look. Then a block of malloc finds no room, and it gives what it may do without of those as well: this
              * thread waits for that look, and is told that there is room.
              */
-            bool room;
+            bool room, low = false;
+            int k;
             expect_line("I/GcTest: lowered ready", &at, 120);
-            if (mg_artvm_routed()) {
+            /* (The step pressure's pictures may have taken all the addresses there are before they were collected, as qemu lays the process out: the heap gave to 96 MB for them.) */
+            for (k = 0; k < g_nlines; k++) low = low || strstr(g_lines[k], "art: the heap's growth limit lowered from 192 MB to 96 (a picture found no room") != NULL;
+            if (mg_artvm_routed() && !low) {
                 mg_artvm_heap_low("few addresses, says the test");
-                expect_line("art: the heap's growth limit lowered from 192 MB to 128 (few addresses, says the test", &at, 60);
+                /* (To 128 MB, or twice what it holds where that is more: four busy threads had it hold 58 to 80 MB.) */
+                expect_line("(few addresses, says the test; its footprint", &at, 60);
             }
             room = mg_g_malloc_no_room(17u << 10);
             if (mg_artvm_routed()) {
                 CHECK(room);
-                expect_line("art: the heap's growth limit lowered from 128 MB to", &at, 60);
+                /*
+                 * And others find none, each given a reserve of addresses until there is none left. The heap keeps twice what it holds, 96 MB at the least, or where that leaves
+                 * nothing to give (what four busy threads have it hold differs from run to run) 24 MB more than it holds, 64 at the least.
+                 */
+                for (tries = 0; tries < 8 && mg_host_reserve_held(NULL); tries++) CHECK(mg_g_malloc_no_room(17u << 10));
+                CHECK(!mg_host_reserve_held(NULL));
+                (void)mg_g_malloc_no_room(17u << 10);
+                expect_line("(a block of the app's malloc found no room; its footprint", &at, 60);
             }
         }
-        snprintf(text, sizeof(text), "I/GcTest: %s ok%s", steps[i], mg_artvm_routed() && !strcmp(steps[i], "lowered") ? ": from 192 MB to" : "");
+        snprintf(text, sizeof(text), "I/GcTest: %s ok%s", steps[i], mg_artvm_routed() && !strcmp(steps[i], "lowered") ? ": from " : "");
         expect_line(text, &at, 600);
     }
     snprintf(text, sizeof(text), "I/GcTest: done ok=%d failed=0", (int)MG_COUNT(steps));

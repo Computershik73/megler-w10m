@@ -622,7 +622,10 @@ static gbitmap *bm_new_collecting(i64 w, i64 h)
             (int)w, (int)h, (unsigned)count, (unsigned)(bytes >> 20));
     mg_dvm_gc("a bitmap found no room", NULL);
     mg_dvm_gc_run_finalization();
-    b = bm_make(w, h, true);
+    b = bm_make(w, h, false);
+    /* (Nor then: what the heap may still grow into, before the Java throws.) */
+    if (!b && mg_artvm_routed()) mg_artvm_heap_give_last("a picture found no room after a collection");
+    if (!b) b = bm_make(w, h, true);
     mg_java_gfx_stats(&bytes, &count);
     mg_info("gfx: the bitmap of %dx%d %s after the collection (%u bitmaps hold %u MB)", (int)w, (int)h, b ? "was made" : "found no room either",
             (unsigned)count, (unsigned)(bytes >> 20));

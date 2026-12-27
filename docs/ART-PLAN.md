@@ -592,6 +592,9 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   room and nothing left to give waits for that, a quarter of a second at the most. With fewer than 160 MB of addresses
   free a first step comes before anything is refused: the same with 128 MB at the least (`mg_artvm_heap_low`). Test: the
   app gc's step "lowered".
+  Since 2026-12-27 a last step, where an allocation finds no room with that done, or with a heap whose double leaves nothing
+  to give, and no reserve of addresses is left: the heap keeps room for 24 MB more than it holds, 64 MB at the least
+  (`heap_last`). Subway Surfers ended as a picture of 3 MB found no room, 83 MB waiting behind its heap's 66.
 - **The graphics processor's keeps cut while addresses run short** (shell, GfxHost.cpp `gpuTrimForAddresses`):
   Qualcomm's driver maps the GPU's memory in 32 MB write-combined blocks that never go back (Facebook 950: 7, 238 MB).
   With the largest stretch under 32 MB, Direct2D's texture cache goes to 8 MB, the kept bitmaps to 16, no spare canvas
