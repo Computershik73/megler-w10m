@@ -7343,6 +7343,8 @@ static int run_data(void)
     /* A panel window's root view draws on the window's frame, hardware accelerated, and a SurfaceView straight in that root on
        one that does not say so (megler.ViewRoot.ScreenCanvas): where a WebView in a window of its own is drawn by its functor. */
     expect_line("I/DataTest: panel-root ok", &at, 30);
+    /* A SurfaceView with an onDraw of its own: its surface's frame under what it draws, and over it where the surface is on top. */
+    expect_line("I/DataTest: surface-own-draw ok", &at, 30);
     /* A window that takes no focus is not touch-modal (megler.ViewRoot.dispatchTouch): a touch outside it goes to the activity under it. */
     expect_line("I/DataTest: quiet-popup-touch ok", &at, 30);
     /* And its parameters given to the window manager again from its own layout ask for no other layout (megler.ViewRoot.setLayoutParams). */

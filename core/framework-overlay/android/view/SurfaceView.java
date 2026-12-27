@@ -1,6 +1,6 @@
 // Overlay of core/framework/src/android/view/SurfaceView.java (tools/build-framework.sh).
 // It differs in when the view clears its area of the window -- "punches the hole" through which a surface under the window
-// shows: only once there is something under it to see, as Android's does. Two statements of onDraw. And in that the
+// shows: only once there is something under it to see, as Android's does. Two statements of draw(). And in that the
 // surface has its size when surfaceCreated is called, so that a canvas can be had in it (sizeChanged).
 //
 // Why. Android's SurfaceView clears its area only when mDrawFinished is set, which happens when the surface's first frame
@@ -276,15 +276,21 @@ public class SurfaceView extends View {
      * surface, and draw() clears its place in the window before the view draws. It was drawn by onDraw, which an app's view may
      * have for itself without asking for this one's: Cool Reader's page (ReaderView.ReaderSurface, whose onDraw draws the page
      * on the surface with lockCanvas and no more) was never seen, the wooden table behind it alone (an iPad 2, 0.1.0.0-105).
+     * A surface over the window (setZOrderOnTop) is over what its view draws too, a background among it.
      */
     @Override public void draw(Canvas c) {
-        final int x = getScrollX(), y = getScrollY();
-        if (x != 0 || y != 0) c.translate(x, y);
-        meglerDrawSurface(c);
-        if (x != 0 || y != 0) c.translate(-x, -y);
+        final boolean over = mSubLayer > 0;
+        if (!over) meglerDrawSurface(c);
         super.draw(c);
+        if (over) meglerDrawSurface(c);
     }
     private void meglerDrawSurface(Canvas c) {
+        final int x = getScrollX(), y = getScrollY();
+        if (x != 0 || y != 0) c.translate(x, y);
+        meglerDrawFrame(c);
+        if (x != 0 || y != 0) c.translate(-x, -y);
+    }
+    private void meglerDrawFrame(Canvas c) {
         int gpu = mGpuId;
         if (gpu != 0 && mGpuAt != 0 && !mGLHole) {
             int turn = mGpuTurn, all = c.save(), w = getWidth(), h = getHeight(), vw = mGpuW, vh = mGpuH;

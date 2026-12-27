@@ -3716,7 +3716,8 @@ public class Main extends Activity {
      * A SurfaceView whose onDraw is the app's own and asks nothing of SurfaceView's, as Cool Reader's page is: the frame posted
      * on its surface is seen all the same, and what the view draws itself lies over it, as on Android, where the surface is
      * shown by the system and onDraw only draws over its hole. Read from the root drawn into a bitmap: green where the surface
-     * alone is, blue where the view drew, the root's red past it.
+     * alone is, blue where the view drew, the root's red past it. Put over the window (setZOrderOnTop), it is over what the view
+     * draws: green there too.
      */
     private void surfaceOwnDraw() {
         final android.widget.FrameLayout root = new android.widget.FrameLayout(this);
@@ -3746,9 +3747,12 @@ public class Main extends Activity {
             android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(60, 60, android.graphics.Bitmap.Config.ARGB_8888);
             root.draw(new android.graphics.Canvas(b));
             int own = b.getPixel(5, 5), frame = b.getPixel(25, 25), past = b.getPixel(50, 50);
-            boolean ok = own == 0xFF0000FF && frame == 0xFF00FF00 && past == 0xFFFF0000;
+            surface.setZOrderOnTop(true);
+            root.draw(new android.graphics.Canvas(b));
+            int over = b.getPixel(5, 5);
+            boolean ok = own == 0xFF0000FF && frame == 0xFF00FF00 && past == 0xFFFF0000 && over == 0xFF00FF00;
             Log.i("DataTest", "surface-own-draw " + (ok ? "ok" : "FAILED") + " own=" + Integer.toHexString(own) + " frame=" + Integer.toHexString(frame)
-                    + " past=" + Integer.toHexString(past));
+                    + " past=" + Integer.toHexString(past) + " over=" + Integer.toHexString(over));
             getWindowManager().removeView(root);
             quietPopup();
         }, 500);
