@@ -7614,6 +7614,7 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
             thread_note(t);
             /* (One of the parent's may have been about to stop it.) */
             t->holders = 0;
+            t->interrupt_sent = 0;             /* (one on its way to the parent's thread is not to the copy's) */
             t->stops_locked = 0;
         }
         return 0;

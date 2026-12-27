@@ -2187,9 +2187,11 @@ static void handler_run(void *arg)
     u32 flags = 0;
     const bool cut = c->cut && mg_thread_interrupted_regs(regs, &flags);
 #if MG_ARCH_ARM64
-    /* (The thread's virtual x18, ld/mg_tls.c's MG_TCB_X18, kept across the handler, as the kernel keeps the register.) */
+    /* (The thread's virtual x18, ld/mg_tls.c's MG_TCB_X18, kept across the handler, as the kernel keeps the register. Where
+       there is none -- Linux, Android -- the register is the code's own, in `regs` as the others.) */
     void **tp = mg_tls_thread_pointer(), *x18 = tp[MG_TCB_X18];
-    if (cut) regs[18] = (mg_addr)x18;
+    const bool own_x18 = mg_x18_on();
+    if (cut && own_x18) regs[18] = (mg_addr)x18;
 #endif
     /* A siginfo that says which signal, and a context with the interrupted code's registers, or nothing in it. */
     memset(info, 0, sizeof(info));
@@ -2215,8 +2217,10 @@ static void handler_run(void *arg)
         u32 now_flags = flags;
         uc_take(uc, now, &now_flags);
 #if MG_ARCH_ARM64
-        x18 = (void *)now[18];
-        now[18] = regs[18];
+        if (own_x18) {
+            x18 = (void *)now[18];
+            now[18] = regs[18];
+        }
 #endif
         if (now_flags != flags || memcmp(now, regs, sizeof(now))) mg_thread_interrupted_set(now, now_flags);
     }

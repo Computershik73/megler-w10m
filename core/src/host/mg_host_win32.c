@@ -3166,7 +3166,9 @@ static BOOL thread_context(HANDLE h, CONTEXT *ctx, DWORD flags)
     return GetThreadContext(h, ctx);
 }
 
-static volatile LONG g_ctx_reports;
+static volatile LONG g_ctx_reports, g_ctx_refused;
+/* (An answer is refused now and then where the others are given, once in some seven hundred: it takes this many before the first answer.) */
+#define ASK_REFUSALS 16
 
 static BOOL stopped_context(HANDLE h, CONTEXT *ctx, DWORD what)
 {
@@ -3175,7 +3177,7 @@ static BOOL stopped_context(HANDLE h, CONTEXT *ctx, DWORD what)
     ok = thread_context(h, ctx, what | (ask ? CONTEXT_EXCEPTION_REQUEST : 0));
     if (!ok && ask) {
         ok = thread_context(h, ctx, what);
-        if (ok && !g_ctx_reports) InterlockedExchange(&g_ctx_no_request, 1);
+        if (ok && !g_ctx_reports && InterlockedIncrement(&g_ctx_refused) >= ASK_REFUSALS) InterlockedExchange(&g_ctx_no_request, 1);
     }
     if (ok && (ctx->ContextFlags & CONTEXT_EXCEPTION_REPORTING) && !g_ctx_reports) InterlockedExchange(&g_ctx_reports, 1);
     return ok;
@@ -3191,18 +3193,22 @@ static BOOL stopped_context(HANDLE h, CONTEXT *ctx, DWORD what)
  * with them, a thread of t_fs_access spinning in guest code (core/tests/guest/t_basic.c) found rbx 0 and rsi and rdi two
  * addresses on its stack, once in some hundred calls -- each time an interruption had found it between the one before's
  * NtContinue and its return, and only then. Such a thread is let go and stopped again a few microseconds later, up to
- * INTERRUPT_TRIES times, and then left: the signals' pump tells it again a millisecond later (bionic/mg_libc_misc.c). (With
+ * INTERRUPT_TRIES times and for no longer than INTERRUPT_NS (each stop of a thread that is not on a core waits for its turn, a
+ * busy phone's tens of milliseconds), and then left: the signals' pump tells it again a millisecond later (bionic/mg_libc_misc.c). (With
  * the pump alone a thread that does nothing but touch new pages, and is in the kernel nine times of ten, was 13 ms in
  * getting a signal.) Never so where Windows is not asked (ASK_WHERE_STOPPED).
  */
 #define INTERRUPT_TRIES 5
+#define INTERRUPT_NS 1000000ull
 static bool stopped_in_kernel(const CONTEXT *ctx)
 {
 #if !ASK_WHERE_STOPPED
     (void)ctx;
     return false;
 #else
-    if (!(ctx->ContextFlags & CONTEXT_EXCEPTION_REPORTING)) return g_ctx_reports != 0;
+    /* (A stop whose question was refused, read without it, is taken for one in the kernel from the first on.) */
+    if (!(ctx->ContextFlags & CONTEXT_EXCEPTION_REPORTING))
+        return g_ctx_reports != 0 || (!g_ctx_no_request && !(ctx->ContextFlags & CONTEXT_EXCEPTION_REQUEST));
     return (ctx->ContextFlags & (CONTEXT_SERVICE_ACTIVE | CONTEXT_EXCEPTION_ACTIVE)) != 0;
 #endif
 }
@@ -3214,6 +3220,7 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
     CONTEXT ctx;
     mg_addr sp;
     int tries = 0;
+    const u64 from = mg_time_monotonic_ns();
     bool in_guest, in_kernel, elsewhere;
     bool done = false;
     BOOL read;
@@ -3249,7 +3256,7 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         }
         in_guest = read && g_interrupt_in_guest(context_pc(&ctx));
         in_kernel = in_guest && stopped_in_kernel(&ctx);
-        if (!in_kernel || ++tries == INTERRUPT_TRIES) break;
+        if (!in_kernel || ++tries == INTERRUPT_TRIES || mg_time_monotonic_ns() - from > INTERRUPT_NS) break;
         ResumeThread(h);
         until = mg_time_monotonic_ns() + (2500ull << tries);
         do SwitchToThread();
@@ -3291,8 +3298,9 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         ctx.Cpsr = (ctx.Cpsr & ~0x0600FC00u) | 0x20u;
 #elif defined(_M_X64)
         /* Below the 128 bytes Android's x86_64 code may keep under its stack pointer (System V's red zone) and the gap; then
-           as after a call: 8 below a 16-byte boundary, the return address's place, with Windows' shadow space above it. */
-        ctx.Rsp = elsewhere ? ((DWORD64)stack_hi & ~(DWORD64)15) - 8 : ((ctx.Rsp - 128 - 512) & ~(DWORD64)15) - 8;
+           as after a call: 8 below a 16-byte boundary, the return address's place, with Windows' shadow space above it, the 32
+           bytes a function may write there: the stack's own, not what lies over it. */
+        ctx.Rsp = elsewhere ? ((DWORD64)stack_hi & ~(DWORD64)15) - 40 : ((ctx.Rsp - 128 - 512) & ~(DWORD64)15) - 8;
         ctx.Rcx = (DWORD64)(DWORD_PTR)t;
         ctx.Rip = (DWORD64)(DWORD_PTR)interrupt_landing;
 #elif defined(_M_IX86)
