@@ -4485,9 +4485,13 @@ Written after Android 14's own classes, since the version after 0.1.0.989. The c
 - **Text fields**: Android's own `TextView`, `EditText` and `Editor`, and its input connections
   (`android/view/inputmethod`): selection handles, the floating toolbar with cut, copy, paste, share and what other
   apps do with a text (`ACTION_PROCESS_TEXT`), suggestions, undo and redo (Ctrl+Z, Ctrl+Y), the cursor dragged
-  by the finger, an error's popup. Taken out of them: the magnifier over a dragged handle, the translation of a screen, handwriting,
-  the system's metrics. Words are chosen by a double tap or the mouse; links are found by Android's patterns; Backspace takes an
-  emoji whole (`megler/Backspace.java`).
+  by the finger, an error's popup. Taken out of them: the translation of a screen, handwriting, the system's metrics. Words are
+  chosen by a double tap or the mouse; links are found by Android's patterns; Backspace takes an emoji whole (`megler/Backspace.java`).
+  - *The magnifier* over a dragged handle or cursor (`android/widget/Magnifier.java`): what it shows and where it stands is Android's
+    way; its picture is the window's views drawn once more, larger, into a popup of the app's own window. A window with a surface
+    in it (a film, a web page's) shows the views over it alone.
+  - *A typeface asked for twice is one* (`Typeface.create` of a family and a style): apps, and `TextView` itself, compare them to know
+    whether a text has to be laid out anew.
 - **What moves by itself.** Scroll bars, fading edges, tooltips, the marquee, the items of a list that
   come one after another, a switch's thumb. All are drawn through the Choreographer, which counts
   a frame for them only while they move.
@@ -4525,9 +4529,11 @@ What is Android's own:
 - `android.app`: `AlertDialog`, `DatePickerDialog`, `TimePickerDialog`, `ProgressDialog`, `ListActivity`, `ExpandableListActivity`.
 - `android.text`, `.style`, `.util`, `.format`: the texts, their spans, `Html` with TagSoup, `Linkify`, `Rfc822*`.
 
-What is the layer's own on purpose: `TextView`, `Editor` and the layouts of text (they stand on Windows' text and on the
-phone's keyboard), `ProgressBar`, `Switch`, `Toolbar`, `ActionMenuView`, `PopupWindow`, `PopupMenu`, `Toast` (they stand on the
-layer's windows and frames), `RemoteViews`, `Magnifier`, `SlidingDrawer`, `AnalogClock`.
+- `android.text`'s layouts and `android.widget`'s `TextView`, `EditText`, `Editor` with their helpers, `android.view.inputmethod`: over
+  the layer's own measures, line ends and keyboard ("Widgets and windows as Android 14 has them", "Text").
+
+What is the layer's own on purpose: `ProgressBar`, `Switch`, `Toolbar`, `ActionMenuView`, `PopupWindow`, `PopupMenu`, `Toast` (they
+stand on the layer's windows and frames), `RemoteViews`, `SlidingDrawer`, `AnalogClock`.
 
 **Taking one in.** The source goes to `core/framework-overlay` under its own name; the layer's class of that name goes, with
 its `.members`. Annotations for tools are dropped; whatever else is changed or cut has a comment that begins with
