@@ -113,9 +113,15 @@ MG_HOSTAPI i64 mg_mem_touched_from(const void *lo, const void *hi);
  * What an allocator done with memory gives back (madvise's MADV_DONTNEED): the committed pages of [p, p + size) that are
  * readable and writable are decommitted, each run told to `fn` first; pages of any other access are left. The bytes given
  * back. Windows says each page's access; POSIX does not, and takes all of it for readable and writable, as an allocator's
- * memory is when it gives it back.
+ * memory is when it gives it back. Without `fn` (where mg_mem_touch_fills): given back with the pages' access as it was,
+ * zero at their next touch, nobody told of it; 0 where the host would not.
  */
 MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *at, size_t n, void *user), void *user);
+/*
+ * Whether the host's memory comes page by page as it is touched, costs nothing before, and goes back with its addresses
+ * open (mg_mem_discard without `fn`): then nothing of it need be closed until its first touch, with a fault to open it.
+ */
+MG_HOSTAPI bool mg_mem_touch_fills(void);
 /*
  * Called with memory the system itself is about to write into (a file's or a socket's bytes read into a buffer the app
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would

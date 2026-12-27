@@ -9086,9 +9086,9 @@ static void test_mmap_madvise(const char *scratch)
     CHECK(madvise_(p + MB, 2 * MB, DONTNEED) == 0);
     after = mg_mem_committed(p, 4 * MB);
     CHECK(before == -1 || (before == 4 * MB && after == 2 * MB));
-    /* What the frames line says of the app's mappings (mg_mmap_usage): the 4 MB mapped, less the 2 MB given back. */
+    /* What the frames line says of the app's mappings (mg_mmap_usage): the 4 MB mapped, less the 2 MB given back -- where a page's next touch is seen. */
     mg_mmap_usage(&anon2, NULL);
-    CHECK(anon1 - anon0 == 4 * MB && anon1 - anon2 == 2 * MB);
+    CHECK(anon1 - anon0 == 4 * MB && anon1 - anon2 == (mg_mem_touch_fills() ? 0 : 2 * MB));
     say("  4 MB written, 2 MB of it given back: %lld bytes committed before, %lld after (-1: the host does not say)", (long long)before,
         (long long)after);
     CHECK(p[0] == 0x5A && p[MB - 1] == 0x5A && p[3 * MB] == 0x5A && p[4 * MB - 1] == 0x5A);
@@ -9098,6 +9098,9 @@ static void test_mmap_madvise(const char *scratch)
     CHECK(p[MB + 20 * 4096 + 7] == 1 && p[MB + 20 * 4096 + 8] == 0);
     after = mg_mem_committed(p, 4 * MB);
     CHECK(after == -1 || (after > 2 * MB && after < 3 * MB));
+    /* Given back once more, a page of them written since: that page is zero as well. */
+    CHECK(madvise_(p + MB, 2 * MB, DONTNEED) == 0);
+    CHECK(p[MB + 20 * 4096 + 7] == 0 && p[MB] == 0 && p[3 * MB] == 0x5A);
     /* The system writes into a page given back: a file read into it, past a page's start. */
     for (i = 0; i < FILE_BYTES; i++) data[i] = (u8)(i * 13 + 1);
     f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err);
