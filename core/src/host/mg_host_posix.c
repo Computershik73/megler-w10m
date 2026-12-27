@@ -2420,23 +2420,84 @@ void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
     }
 }
 
-int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
+/* A thread's state as the kernel has it: 0 none of that number, -1 it cannot be asked. */
+static int thread_status(pthread_t tid, procfs_status *st)
 {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
     static u32 of_copy;
-    procfs_status st;
-    memset(regs, 0, sizeof(*regs));
-    regs->kernel = -1;
-    if (!t || t->gone) return 0;
     if (g_own_as < 0 || of_copy != g_copies) {
         if (g_own_as >= 0) close(g_own_as);
         g_own_as = open("/proc/self/as", O_RDONLY | O_CLOEXEC);
         of_copy = g_copies;
         if (g_own_as < 0) return -1;
     }
-    memset(&st, 0, sizeof(st));
-    st.tid = (pthread_t)t->t;
-    if (devctl(g_own_as, DCMD_PROC_TIDSTATUS, &st, sizeof(st), 0) != EOK || st.tid != (pthread_t)t->t) return 0;
+    memset(st, 0, sizeof(*st));
+    st->tid = tid;
+    return devctl(g_own_as, DCMD_PROC_TIDSTATUS, st, sizeof(*st), 0) == EOK && st->tid == tid;
+}
+
+u32 mg_thread_number(const mg_thread *t) { return (u32)t->t; }
+
+bool mg_thread_doing(u32 id, char *out, size_t size)
+{
+    static const char *const kinds[] = { "", "a lock", "a condition", "a futex", "a sleep", "a thread's end" };
+    procfs_status st;
+    const mg_thread *t;
+    size_t at;
+    out[0] = 0;
+    if (thread_status((pthread_t)id, &st) != 1) return false;
+    switch (st.state) {
+    case STATE_RUNNING: snprintf(out, size, "running"); break;
+    case STATE_READY: snprintf(out, size, "ready, no processor for it"); break;
+    case STATE_SEND: case STATE_REPLY: snprintf(out, size, "in a message to process %d", (int)st.blocked.connect.pid); break;
+    case STATE_WAITPAGE: snprintf(out, size, "waiting for a page"); break;
+    case STATE_MUTEX: {
+        /* (Whose it is stands in the mutex, the thread's number in the low half; and what that thread does is the reason, if this one waits long.) */
+        const sync_t *const m = (const sync_t *)(mg_addr)st.blocked.sync.sync;
+        const u32 owner = m ? (u32)m->__owner & 0xffffu : 0;
+        char name[32] = "";
+        procfs_status of;
+        snprintf(out, size, "at the mutex %p", (const void *)m);
+        at = strlen(out);
+        if (owner && at < size && thread_status((pthread_t)owner, &of) == 1) {
+            pthread_getname_np((pthread_t)owner, name, sizeof(name));
+            snprintf(out + at, size - at, " thread %u has (%s, in state %d%s%d, priority %d, at %#x)", (unsigned)owner, name, (int)of.state, of.state == STATE_REPLY ? " of a message to " : ", ",
+                     of.state == STATE_REPLY ? (int)of.blocked.connect.pid : 0, (int)of.priority, (unsigned)of.ip);
+        }
+        break;
+    }
+    case STATE_CONDVAR: snprintf(out, size, "at a condition"); break;
+    case STATE_NANOSLEEP: snprintf(out, size, "asleep"); break;
+    case STATE_STOPPED: snprintf(out, size, "stopped"); break;
+    default: snprintf(out, size, "in state %d", (int)st.state);
+    }
+    at = strlen(out);
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (t = g_list; t && t->t != (pthread_t)id; t = t->list_next) {}
+    if (t && t->waits > 0 && at < size) {
+        const int kind = (int)t->wait_kind;
+        const char *what = t->wait_what;
+        const mg_thread *h = t->wait_holder, *x;
+        snprintf(out + at, size - at, " (%s%s%s", kind > 0 && kind < (int)MG_COUNT(kinds) ? kinds[kind] : "a wait", what ? ": " : "", what ? what : "");
+        at = strlen(out);
+        for (x = h ? g_list : NULL; x && x != h; x = x->list_next) {}
+        if (at < size) snprintf(out + at, size - at, x ? ", %s has it)" : ")", x ? x->name : "");
+        at = strlen(out);
+    }
+    pthread_rwlock_unlock(&g_list_lock);
+    if (at < size) snprintf(out + at, size - at, ", priority %d", (int)st.priority);
+    return true;
+}
+
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
+{
+    static pthread_once_t once = PTHREAD_ONCE_INIT;
+    procfs_status st;
+    int there;
+    memset(regs, 0, sizeof(*regs));
+    regs->kernel = -1;
+    if (!t || t->gone) return 0;
+    there = thread_status((pthread_t)t->t, &st);
+    if (there != 1) return there;
     if (st.state == STATE_RUNNING) {
         const u64 until = mg_time_monotonic_ns() + 500000ull;
         pthread_once(&once, where_setup);

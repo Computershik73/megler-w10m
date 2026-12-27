@@ -342,6 +342,17 @@ MG_HOSTAPI bool mg_thread_set_priority_of_app(mg_thread *t, int level);
 #else
 #define mg_thread_set_priority_of_app(t, level) mg_thread_set_priority(t, level)
 #endif
+/*
+ * What the thread of an id (mg_thread_self_id on it) does now, in words: waiting and for what, ready and not given a processor, running, and at what priority. For a line that
+ * says why something came late. False, and nothing, where the host cannot tell of a running thread's (all but QNX).
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_thread_doing(u32 id, char *out, size_t size);
+MG_HOSTAPI u32 mg_thread_number(const mg_thread *t);        /* its mg_thread_self_id */
+#else
+#define mg_thread_doing(id, out, size) ((void)(id), (out)[0] = 0, false)
+#define mg_thread_number(t) ((void)(t), 0u)
+#endif
 /* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */
 MG_HOSTAPI void mg_thread_told(mg_thread *t, const char *name);
 /* No priority set from here on (the flag no-thread-priorities): where the host's priorities are strict (QNX). */
