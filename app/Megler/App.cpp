@@ -408,16 +408,27 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         }
     }
 
-    // The flag copy-system-dlls: the phone's ntdll.dll and KERNELBASE.dll
-    // copied into LocalState, to be read on the PC with a disassembler --
-    // what an address of theirs in a crash report is, which no public
-    // symbols say for the phone's build.
+    // The flag copy-system-dlls: system files of the phone's copied into
+    // LocalState, to be read on the PC with a disassembler -- what an
+    // address of theirs in a crash report is, which no public symbols say
+    // for the phone's build, or why Windows does what it does. Which ones
+    // the flag file's text says, by their names in System32; with none,
+    // ntdll.dll and KERNELBASE.dll.
     static void copySystemDlls() {
         const std::wstring local = platform::localStateDirectory();
-        if (!files::exists(local + L"\\flags\\copy-system-dlls")) return;
-        for (const wchar_t* name : {L"ntdll.dll", L"KERNELBASE.dll"}) {
-            const bool ok = files::copy(std::wstring(L"C:\\Windows\\System32\\") + name, local + L"\\" + name);
-            shellLog::write(std::string("flags: copy-system-dlls: ") + narrow(name) + (ok ? " copied" : " could not be copied"));
+        std::string named;
+        if (!files::read(local + L"\\flags\\copy-system-dlls", named)) return;
+        std::vector<std::string> names(1);
+        for (const char c : named) {
+            // (A name alone, no path.)
+            if (std::isalnum(static_cast<unsigned char>(c)) || c == '.' || c == '_' || c == '-') names.back() += c;
+            else if (!names.back().empty()) names.emplace_back();
+        }
+        if (names.back().empty()) names.pop_back();
+        if (names.empty()) names = {"ntdll.dll", "KERNELBASE.dll"};
+        for (const std::string& name : names) {
+            const bool ok = files::copy(L"C:\\Windows\\System32\\" + widen(name), local + L"\\" + widen(name));
+            shellLog::write("flags: copy-system-dlls: " + name + (ok ? " copied" : " could not be copied"));
         }
     }
 
