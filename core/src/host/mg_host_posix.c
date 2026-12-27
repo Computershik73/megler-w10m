@@ -2480,10 +2480,23 @@ static void VFP_BODY(on_where)(int sig, siginfo_t *si, void *ctx)
 static int g_own_as = -1;              /* /proc/self/as; a copy of the process opens its own */
 /* The program's own code: [g_code_lo, g_code_hi). */
 static mg_addr g_code_lo, g_code_hi;
+/*
+ * Not by pthread_once: QNX's holds one lock of the C library's for every once of the process while the function runs, and dladdr waits for the loader's. A library's
+ * constructors run under that one, in dlopen, and libcpp's ask pthread_once: an app's start stood still for good where the graphics' libraries were being loaded as the first
+ * sample was taken (the BlackBerry Leap, one start of the Play Store in some dozens).
+ */
 static void where_setup(void)
 {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static volatile i32 done;
     struct sigaction sa;
     Dl_info info;
+    if (done) return;
+    pthread_mutex_lock(&lock);
+    if (done) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_where;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -2505,7 +2518,12 @@ static void where_setup(void)
             }
         }
     }
+    __sync_synchronize();
+    done = 1;
+    pthread_mutex_unlock(&lock);
 }
+
+static int thread_status(pthread_t tid, procfs_status *st);
 
 void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
 {
@@ -2513,6 +2531,9 @@ void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
     u32 at[400];
     ssize_t got;
     int i, n = 0;
+    procfs_status st;
+    where_setup();
+    if (g_own_as < 0) thread_status(pthread_self(), &st);      /* (what opens it) */
     memset(out, 0, sizeof(*out) * (size_t)max);
     if (!g_code_hi || !sp || g_own_as < 0 || lseek64(g_own_as, (off64_t)(sp & ~(mg_addr)3), SEEK_SET) == -1) return;
     got = read(g_own_as, at, sizeof(at));
@@ -2601,7 +2622,6 @@ bool mg_thread_doing(u32 id, char *out, size_t size)
 
 int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
 {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
     procfs_status st;
     int there;
     memset(regs, 0, sizeof(*regs));
@@ -2611,7 +2631,7 @@ int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
     if (there != 1) return there;
     if (st.state == STATE_RUNNING) {
         const u64 until = mg_time_monotonic_ns() + 500000ull;
-        pthread_once(&once, where_setup);
+        where_setup();
         t->where = 1;
         if (thread_signal(t, WHERE_SIGNAL) != 0) return 0;
         while (t->where != 2) if (mg_time_monotonic_ns() > until) return 0;
@@ -2621,7 +2641,7 @@ int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
         return 2;
     }
     if (st.state != STATE_READY) return 0;
-    pthread_once(&once, where_setup);
+    where_setup();
     regs->pc = (mg_addr)st.ip;
     regs->sp = (mg_addr)st.sp;
     return 1;
