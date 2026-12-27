@@ -3398,6 +3398,7 @@ struct mg_file {
     const struct ram_file *ram;        /* read from its copy in memory (ram_look), or open once for all (lasting_look): whose descriptor `fd` is; else NULL */
     u64 ram_at;                        /* where the next read begins, of one read by offsets (placed) */
     mg_file *next, **at;               /* among those open for writing (g_written) */
+    bool snapped;                      /* on the phone's own file system, which keeps the order of what is written (sync_later) */
     bool soft;                         /* a file of the app's or Megler's open to be read alone: its place is kept here, and small reads are read ahead (ahead_read) */
     volatile bool own;                 /* one open to be written, whose place is kept here too -- until the process is copied (places_give) */
     u64 id;                            /* the file's number */
@@ -4516,6 +4517,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     f->id = id;
     f->soft = regular && !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !strncmp(path, "/accounts/", 10);
     f->own = regular && (flags & MG_O_WRITE) && !(flags & MG_O_APPEND) && !strncmp(path, "/accounts/", 10);
+    f->snapped = regular && !strncmp(path, "/accounts/1000/", 15) && strncmp(path + 15, "removable/", 10) != 0;
     f->dev = dev;
     f->ino = ino;
     f->ided = ided;
@@ -4878,7 +4880,77 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
     return ok;
 }
 
-bool mg_raw_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
+#if defined(__QNXNTO__)
+/*
+ * What was written, made lasting (fsync). BlackBerry 10's file system is QNX's Power-Safe one (qnx6): when the power goes, every file is as it was at one moment, the last snapshot's, and it
+ * takes one by itself every ten seconds. An fsync takes one at once, of all there is: 30 to 130 ms, in which nobody's read or write goes on. An app's databases, and Google Play services'
+ * beside it, ask for sixteen a second as it starts and while it plays (TikTok Lite: 361 in 20 s, 28 s of its threads' waiting, its video and its sound late behind them). What they ask it for,
+ * that nothing later is on the disk without what was earlier, a snapshot keeps anyway. So all that are asked for within SYNC_GAP are one, which a thread takes, and nobody waits for: with the
+ * power go the last three seconds at most. Not so on a card (FAT) or for a file from elsewhere. The flag fsync-now: each as it is asked for.
+ */
+#define SYNC_GAP 3000000000ull
+static pthread_mutex_t g_sync_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_sync_wake = PTHREAD_COND_INITIALIZER;
+static int g_sync_fd = -1;                     /* a file of those whose bytes are to be made lasting: any of them stands for all */
+static bool g_sync_thread;
+
+static MG_HOSTCB void sync_main(void *arg)
+{
+    u64 last = 0;
+    (void)arg;
+    pthread_mutex_lock(&g_sync_lock);
+    for (;;) {
+        u64 now;
+        int fd;
+        while (g_sync_fd < 0) pthread_cond_wait(&g_sync_wake, &g_sync_lock);
+        now = mg_time_monotonic_ns();
+        if (last && now - last < SYNC_GAP) {
+            pthread_mutex_unlock(&g_sync_lock);
+            mg_sleep_ns(SYNC_GAP - (now - last));
+            pthread_mutex_lock(&g_sync_lock);
+        }
+        fd = g_sync_fd;
+        g_sync_fd = -1;
+        pthread_mutex_unlock(&g_sync_lock);
+        fsync(fd);
+        close(fd);
+        last = mg_time_monotonic_ns();
+        pthread_mutex_lock(&g_sync_lock);
+    }
+}
+
+static bool sync_later(mg_file *f)
+{
+    static int now = -1;
+    bool taken;
+    if (!f->snapped) return false;
+    if (now < 0) now = mg_flag("fsync-now");
+    if (now) return false;
+    pthread_mutex_lock(&g_sync_lock);
+    if (!g_sync_thread) {
+        mg_thread *t = mg_thread_start(sync_main, NULL, 64 * 1024, "files made lasting");
+        if (t) {
+            mg_thread_detach(t);
+            g_sync_thread = true;
+        }
+    }
+    if (g_sync_thread && g_sync_fd < 0 && (g_sync_fd = fcntl(f->fd, F_DUPFD, 3)) >= 0) {
+        fcntl(g_sync_fd, F_SETFD, FD_CLOEXEC);
+        pthread_cond_signal(&g_sync_wake);
+    }
+    taken = g_sync_thread && g_sync_fd >= 0;
+    pthread_mutex_unlock(&g_sync_lock);
+    return taken;
+}
+#endif
+
+bool mg_raw_file_sync(mg_file *f)
+{
+#if defined(__QNXNTO__)
+    if (sync_later(f)) return true;
+#endif
+    return fsync(f->fd) == 0;
+}
 
 /*
  * Linux's locks of an open file description (F_OFD_SETLK): each open's own and binding every other, of this process too,
@@ -7859,7 +7931,7 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
 static pthread_mutex_t *host_lock_at(int i)
 {
     static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
-                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock };
+                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock, &g_sync_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
     if (i < AHEAD_LOCKS) return &g_ahead_lock[i];
@@ -7900,6 +7972,9 @@ static void host_locks_anew(void)
     futex_setup();
     t_sleeper = NULL;
     g_sleepers_free = NULL;
+    /* (Nor is there the thread that makes files lasting: the next to ask starts another.) */
+    pthread_cond_init(&g_sync_wake, NULL);
+    g_sync_thread = false;
 }
 
 /* The places of the files open to be written, the kernel's again before the process is copied: they are the copy's and the parent's together, as Linux has them. */
