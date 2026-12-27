@@ -14076,6 +14076,12 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         if (changed > 0) say("  registers that came back changed, the first time: %s", FN(lib, const char *(*)(long), "t_signal_regs_seen")(0));
         CHECK_INT(changed, 0);
     }
+    /* And the vector registers, whole, their handler writing them all: Go's memmove copies through AVX's 32-byte ones. */
+    {
+        const long r = FN(lib, long (*)(int), "t_signal_vectors")(300);
+        say("  the vector registers over 300 signals%s: %ld bytes of them another", FN(lib, int (*)(void), "t_signal_vectors_wide")() ? ", AVX's 32 bytes each" : "", r);
+        CHECK_INT(r, 0);
+    }
     /* The interrupted code's registers in a handler's ucontext, and on its stack, where Boehm's collector looks for what a stopped
        thread holds; one of them changed there, and a call pushed into the interrupted code, as Go stops a goroutine. */
     {

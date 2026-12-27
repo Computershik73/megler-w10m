@@ -5321,6 +5321,161 @@ const char *t_signal_regs_seen(long print)
     return text;
 }
 
+/*
+ * The vector registers over a signal, whole: a thread puts a pattern into every one the processor has (x86_64: AVX's 32 bytes each
+ * where it has them; ARM: d0-d31; ARM64: q0-q31) and spins with them while it is sent `signals` signals, whose handler writes all
+ * of them, as it may on Linux, which puts every register back. The bytes that are another at the end, or -1 the handler not set,
+ * -2 the thread not started, -3 not sent, -4 no signal within two seconds. (Windows gives and takes a 32-bit x86 thread's vector
+ * registers, and the upper halves of AVX's, only where they are asked for by name: host/mg_host_win32.c, mg_thread_interrupt_on.)
+ */
+#if defined(__x86_64__)
+enum { T_SV_REGS = 16, T_SV_BYTES = 32 };
+#elif defined(__i386__)
+enum { T_SV_REGS = 8, T_SV_BYTES = 16 };
+#elif defined(__arm__)
+enum { T_SV_REGS = 32, T_SV_BYTES = 8 };
+#else
+enum { T_SV_REGS = 32, T_SV_BYTES = 16 };
+#endif
+static struct {
+    unsigned char in[T_SV_REGS * T_SV_BYTES] __attribute__((aligned(32))), out[T_SV_REGS * T_SV_BYTES] __attribute__((aligned(32)));
+    volatile long stop, there, handled, wait;
+    int wide;
+} g_sv;
+
+#if defined(__x86_64__)
+static int sv_avx(void)
+{
+    unsigned a = 1, b, c = 0, d;
+    __asm__ volatile("cpuid" : "+a"(a), "=b"(b), "+c"(c), "=d"(d));
+    if (!(c & (1u << 27)) || !(c & (1u << 28))) return 0;
+    __asm__ volatile("xgetbv" : "=a"(a), "=d"(d) : "c"(0));
+    return (a & 6) == 6;
+}
+#define T_SV_16(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7) X(8) X(9) X(10) X(11) X(12) X(13) X(14) X(15)
+#define T_SV_CLOBBERS "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7", "xmm8", "xmm9", "xmm10", "xmm11", "xmm12", "xmm13", "xmm14", "xmm15"
+#define T_SV_YL(n) "vmovdqu 32*" #n "(%0), %%ymm" #n "\n"
+#define T_SV_YS(n) "vmovdqu %%ymm" #n ", 32*" #n "(%1)\n"
+#define T_SV_XL(n) "movdqu 32*" #n "(%0), %%xmm" #n "\n"
+#define T_SV_XS(n) "movdqu %%xmm" #n ", 32*" #n "(%1)\n"
+#define T_SV_XZ(n) "pxor %%xmm" #n ", %%xmm" #n "\n"
+static void *sv_spin(void *arg)
+{
+    (void)arg;
+    if (g_sv.wide)
+        __asm__ volatile(T_SV_16(T_SV_YL) "movq $1, 8(%2)\n1: cmpq $0, (%2)\n je 1b\n" T_SV_16(T_SV_YS) "vzeroupper\n"
+                         : : "r"(g_sv.in), "r"(g_sv.out), "r"(&g_sv.stop) : "memory", "cc", T_SV_CLOBBERS);
+    else
+        __asm__ volatile(T_SV_16(T_SV_XL) "movq $1, 8(%2)\n1: cmpq $0, (%2)\n je 1b\n" T_SV_16(T_SV_XS)
+                         : : "r"(g_sv.in), "r"(g_sv.out), "r"(&g_sv.stop) : "memory", "cc", T_SV_CLOBBERS);
+    return 0;
+}
+static void sv_write_all(void)
+{
+    if (g_sv.wide) __asm__ volatile("vzeroall\n" : : : T_SV_CLOBBERS);
+    else __asm__ volatile(T_SV_16(T_SV_XZ) : : : T_SV_CLOBBERS);
+}
+#elif defined(__i386__)
+#define T_SV_8(X) X(0) X(1) X(2) X(3) X(4) X(5) X(6) X(7)
+#define T_SV_CLOBBERS "xmm0", "xmm1", "xmm2", "xmm3", "xmm4", "xmm5", "xmm6", "xmm7"
+#define T_SV_XL(n) "movdqu 16*" #n "(%0), %%xmm" #n "\n"
+#define T_SV_XS(n) "movdqu %%xmm" #n ", 16*" #n "(%1)\n"
+#define T_SV_XZ(n) "pxor %%xmm" #n ", %%xmm" #n "\n"
+static void *sv_spin(void *arg)
+{
+    (void)arg;
+    __asm__ volatile(T_SV_8(T_SV_XL) "movl $1, 4(%2)\n1: cmpl $0, (%2)\n je 1b\n" T_SV_8(T_SV_XS)
+                     : : "r"(g_sv.in), "r"(g_sv.out), "r"(&g_sv.stop) : "memory", "cc", T_SV_CLOBBERS);
+    return 0;
+}
+static void sv_write_all(void) { __asm__ volatile(T_SV_8(T_SV_XZ) : : : T_SV_CLOBBERS); }
+#elif defined(__arm__)
+#define T_SV_CLOBBERS "q0", "q1", "q2", "q3", "q4", "q5", "q6", "q7", "q8", "q9", "q10", "q11", "q12", "q13", "q14", "q15"
+static void *sv_spin(void *arg)
+{
+    const unsigned char *in = g_sv.in;
+    unsigned char *out = g_sv.out;
+    long one = 1;
+    (void)arg;
+    __asm__ volatile("vldmia %0!, {d0-d15}\n vldmia %0, {d16-d31}\n str %2, [%3, #4]\n"
+                     "1: ldr %2, [%3]\n cmp %2, #0\n beq 1b\n"
+                     "vstmia %1!, {d0-d15}\n vstmia %1, {d16-d31}\n"
+                     : "+r"(in), "+r"(out), "+r"(one) : "r"(&g_sv.stop) : "memory", "cc", T_SV_CLOBBERS);
+    return 0;
+}
+static void sv_write_all(void)
+{
+    __asm__ volatile("vmov.i8 q0, #0\n vmov.i8 q1, #0\n vmov.i8 q2, #0\n vmov.i8 q3, #0\n vmov.i8 q4, #0\n vmov.i8 q5, #0\n"
+                     "vmov.i8 q6, #0\n vmov.i8 q7, #0\n vmov.i8 q8, #0\n vmov.i8 q9, #0\n vmov.i8 q10, #0\n vmov.i8 q11, #0\n"
+                     "vmov.i8 q12, #0\n vmov.i8 q13, #0\n vmov.i8 q14, #0\n vmov.i8 q15, #0\n" : : : T_SV_CLOBBERS);
+}
+#else
+#define T_SV_PAIRS(X) X(0, 1) X(2, 3) X(4, 5) X(6, 7) X(8, 9) X(10, 11) X(12, 13) X(14, 15) \
+                      X(16, 17) X(18, 19) X(20, 21) X(22, 23) X(24, 25) X(26, 27) X(28, 29) X(30, 31)
+#define T_SV_CLOBBERS "v0", "v1", "v2", "v3", "v4", "v5", "v6", "v7", "v8", "v9", "v10", "v11", "v12", "v13", "v14", "v15", \
+                      "v16", "v17", "v18", "v19", "v20", "v21", "v22", "v23", "v24", "v25", "v26", "v27", "v28", "v29", "v30", "v31"
+#define T_SV_QL(a, b) "ldp q" #a ", q" #b ", [%0], #32\n"
+#define T_SV_QS(a, b) "stp q" #a ", q" #b ", [%1], #32\n"
+#define T_SV_QZ(a, b) "movi v" #a ".16b, #0\n movi v" #b ".16b, #0\n"
+static void *sv_spin(void *arg)
+{
+    const unsigned char *in = g_sv.in;
+    unsigned char *out = g_sv.out;
+    long one = 1;
+    (void)arg;
+    __asm__ volatile(T_SV_PAIRS(T_SV_QL) "str %2, [%3, #8]\n1: ldr %2, [%3]\n cbz %2, 1b\n" T_SV_PAIRS(T_SV_QS)
+                     : "+r"(in), "+r"(out), "+r"(one) : "r"(&g_sv.stop) : "memory", "cc", T_SV_CLOBBERS);
+    return 0;
+}
+static void sv_write_all(void) { __asm__ volatile(T_SV_PAIRS(T_SV_QZ) : : : T_SV_CLOBBERS); }
+#endif
+
+static void on_sv_signal(int sig, void *info, void *context)
+{
+    (void)sig; (void)info; (void)context;
+    sv_write_all();
+    g_sv.handled++;
+}
+
+long t_signal_vectors(int signals)
+{
+    t_sigaction act = T_SIGACTION(on_sv_signal, 0, 4 | 0x10000000), old;
+    pthread_t t;
+    long until, spin, r = 0;
+    int i;
+    memset(&g_sv, 0, sizeof(g_sv));
+    for (i = 0; i < (int)sizeof(g_sv.in); i++) g_sv.in[i] = (unsigned char)(i * 7 + 0x35) | 1;
+#if defined(__x86_64__)
+    g_sv.wide = sv_avx();
+#endif
+    if (sigaction(12, &act, &old)) return -1;
+    if (pthread_create(&t, 0, sv_spin, 0) != 0) {
+        sigaction(12, &old, 0);
+        return -2;
+    }
+    for (until = now_ms() + 2000; !g_sv.there && now_ms() < until;) usleep(200);
+    if (!g_sv.there) r = -2;
+    for (i = 0; i < signals && !r; i++) {
+        until = now_ms() + 2000;
+        if (pthread_kill(t, 12)) r = -3;
+        while (!r && g_sv.handled <= i)
+            if (now_ms() > until) r = -4;
+        for (spin = (long)(i % 32) * 600; spin > 0; spin--) g_sv.wait++;
+    }
+    g_sv.stop = 1;
+    pthread_join(t, 0);
+    sigaction(12, &old, 0);
+    if (r) return r;
+    for (i = 0; i < (int)sizeof(g_sv.in); i++)
+#if defined(__x86_64__)
+        if (g_sv.wide || i % 32 < 16)
+#endif
+            r += g_sv.in[i] != g_sv.out[i];
+    return r;
+}
+/* Whether the last run looked at all 32 bytes of each (AVX's). */
+int t_signal_vectors_wide(void) { return g_sv.wide; }
+
 /* --------------------------------------------------- the interrupted code's registers in a signal's ucontext */
 
 /*
@@ -6222,9 +6377,10 @@ static void jni_flush(unsigned char *start, unsigned char *end)
 #endif
 }
 
-/* The jump to `to` a hook writes at `at` (`thumb`: in Thumb state, with `to` a Thumb address); its length. */
-static size_t jni_jump(unsigned char *at, size_t to, int thumb)
+/* The jump to `to` a hook writes at `place`, its bytes into `at` (`thumb`: in Thumb state, with `to` a Thumb address); its length. */
+static size_t jni_jump(unsigned char *at, const unsigned char *place, size_t to, int thumb)
 {
+    (void)place;
 #if defined(__arm__)
     unsigned op = 0xe51ff004u;                                      /* ldr pc, [pc, #-4] */
     unsigned short op16[2] = { 0xf8df, 0xf000 };                    /* ldr.w pc, [pc, #0] */
@@ -6247,7 +6403,7 @@ static size_t jni_jump(unsigned char *at, size_t to, int thumb)
     memcpy(at + 6, &to, 8);
     return 14;
 #else
-    int rel = (int)(to - ((size_t)at + 5));                         /* jmp rel32 */
+    int rel = (int)(to - ((size_t)place + 5));                      /* jmp rel32 */
     (void)thumb;
     at[0] = 0xe9;
     memcpy(at + 1, &rel, 4);
@@ -6270,13 +6426,13 @@ int t_jni_hook(void **env)
     want = get_version(env);
     if (want != 0x10006) return -1;
     /* The trampoline: the instructions the jump will cover, then a jump back past them. */
-    n = jni_jump(jump, (size_t)jni_hook, thumb);
+    n = jni_jump(jump, code, (size_t)jni_hook, thumb);
     if (((size_t)code & 4095) + n > 4096 || (thumb && ((size_t)code & 3))) return -2;
     tramp = mmap(0, 4096, 3, 0x22, -1, 0);
     if (tramp == (void *)-1) return -3;
     memcpy(saved, code, n);
     memcpy(tramp, saved, n);
-    jni_jump(tramp + n, ((size_t)(code + n)) | (size_t)thumb, thumb);
+    jni_jump(tramp + n, tramp + n, ((size_t)(code + n)) | (size_t)thumb, thumb);
     jni_flush(tramp, tramp + 32);
     if (mprotect(tramp, 4096, 5)) result = -4;
     jni_original = (int (*)(void **))((size_t)tramp | (size_t)thumb);
