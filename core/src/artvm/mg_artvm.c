@@ -29,6 +29,8 @@ void mg_mmap_art_ahead(const char *root);
 /* The places the app's own image (beside its compiled code) was made for, its own and the code's, held for ART from now on; and what of them it has not asked for given back. */
 void mg_mmap_art_app(const char *host_code, const char *code);
 void mg_mmap_art_app_opened(void);
+/* What was held so for the framework's own images and not asked for by the time ART has started: anyone's again. */
+void mg_mmap_art_started(void);
 #if MG_ARCH_ARM32
 static void own_profile_begin(void);
 #endif
@@ -4652,6 +4654,23 @@ bool mg_artvm_add_apk(const char *host_path)
     return mg_artvm_add_path(host_path);
 }
 
+/*
+ * The framework's classes ready made, as an app's own are (APP_IMAGE_WANTED): "....art" beside the odex of a DEX file of Megler's framework, where the root has one
+ * (tools/android9-art-image.sh, MEGLER_FRAMEWORK_CLASSES). ART looks for it there itself as it opens the odex, for the system class loader. An app of the platform's
+ * own goes without: some of its classes are Android's own under a name the framework has a stand-in of (mg_artvm_fill_standins), and one in the image would be found first.
+ * The flag art-no-framework-image leaves them out.
+ */
+static struct { char *guest, *host; } g_framework_image[4];
+static int g_nframework_images;
+
+static void framework_images_mount(void)
+{
+    int i;
+    if (P.fill_standins || !APP_IMAGE_WANTED() || mg_flag("art-no-framework-image")) return;
+    for (i = 0; i < g_nframework_images; i++) mg_fs_mount_host_file(g_framework_image[i].guest, g_framework_image[i].host);
+    if (g_nframework_images) mg_info("art: classes of the framework's ready made, in %d image%s", g_nframework_images, g_nframework_images == 1 ? "" : "s");
+}
+
 bool mg_artvm_add_path(const char *host_path)
 {
     mg_stat st;
@@ -4693,6 +4712,15 @@ bool mg_artvm_add_path(const char *host_path)
                     free(e);
                 }
                 free(host);
+            }
+            {
+                char *image = mg_sprintf("%soat/arm/%s.art", folder, stem);
+                if (g_nframework_images < (int)MG_COUNT(g_framework_image) && mg_path_stat(image, &st, NULL) && !st.is_dir) {
+                    g_framework_image[g_nframework_images].host = image;
+                    g_framework_image[g_nframework_images++].guest = mg_sprintf("/system/megler-art/oat/arm/%s.art", stem);
+                } else {
+                    free(image);
+                }
             }
             free(stem);
             free(folder);
@@ -5083,6 +5111,7 @@ static bool create_vm(void)
         }
         args.n = n;
     }
+    framework_images_mount();
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
     rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);
     free(boot_path); free(boot_locations); free(class_path);
@@ -5092,6 +5121,7 @@ static bool create_vm(void)
         P.starting = false;
         return false;
     }
+    mg_mmap_art_started();
     mg_info("art: ART started; %d of Megler's natives registered%s", mg_artvm_bind(),
             g_find_hook && !g_bind_all ? ", the framework's bound as each is first called (the flag art-bind-all: all now)" : "");
     /* The main thread's sampler, started from the main thread once it is known (mg_artvm_hot_start). */
