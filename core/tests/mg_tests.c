@@ -2568,7 +2568,14 @@ static u32 small_steps(const char *folder, u32 lot, int steps)
         } else if (what == 27) {
             wrong += !mg_path_stat(y->path, &st, &err) || st.size != y->size;
             wrong += !mg_file_stat(y->f, &st) || st.size != y->size;
-        } else if (what == 28) wrong += !small_same(y, "read while it is open");
+        } else if (what == 28) {
+            /* (By its path, and by another name of it.) */
+            char *plain = y->path;
+            if (lot & 0x80000000u) y->path = mg_sprintf("%s/./%s", folder, strrchr(plain, '/') + 1);
+            wrong += !small_same(y, "read while it is open");
+            if (y->path != plain) free(y->path);
+            y->path = plain;
+        }
         else if (what == 29) wrong += !mg_file_sync(y->f);
         else if (what == 30) {
             char *to = mg_sprintf("%s-moved", y->path);
@@ -2629,6 +2636,35 @@ static void test_small_writes(const char *scratch)
     }
 #endif
     if (f) mg_file_close(f);
+    /* Opened to be cut to nothing: nothing in it for whoever asks, before a byte is written and after; by another name too. */
+    {
+        char *other = mg_sprintf("%s/./nine", folder);
+        mg_file *g;
+        size_t n = 1;
+        u8 *got;
+        CHECK((f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err)) != NULL);
+        CHECK(mg_path_stat(path, &st, &err) && st.size == 0);
+        if (f) mg_file_close(f);
+        CHECK(mg_file_write_all(path, "0123456789", 10));
+        CHECK((f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err)) != NULL);
+        CHECK(f && mg_file_write(f, "abc", 3, &err) == 3);
+        got = mg_file_read_all(other, &n);
+        CHECK(got && n == 3 && !memcmp(got, "abc", 3));
+        free(got);
+        CHECK(f && mg_file_write(f, "def", 3, &err) == 3);
+        CHECK((g = mg_file_open(other, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err)) != NULL);
+        CHECK(g && mg_file_write(g, "Z", 1, &err) == 1);
+        if (g) mg_file_close(g);
+        got = mg_file_read_all(path, &n);
+        CHECK(got && n == 1 && got[0] == 'Z');
+        free(got);
+        if (f) mg_file_close(f);
+        CHECK(mg_path_stat(path, &st, &err) && st.size == 1);
+        CHECK((f = mg_file_open(path, MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC, &err)) != NULL);
+        if (f) mg_file_close(f);
+        CHECK(mg_path_stat(path, &st, &err) && st.size == 0);
+        free(other);
+    }
     CHECK_INT(small_steps(folder, 2463534242u, 12000), 0);
     for (i = 0; i < 4; i++) {
         t[i].folder = folder;

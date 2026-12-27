@@ -3779,6 +3779,8 @@ struct mg_file {
     u8 *held;                          /* what was written into it and is not in the file yet: held_n bytes from held_at on, since held_ns (held_out) */
     u64 held_at, held_ns;
     volatile u32 held_n;
+    volatile bool cut;                 /* it was opened to be cut to nothing, and is as long as it was yet: cut_from bytes */
+    u64 cut_from;
     bool fresh;                        /* made or cut to nothing by this open: small writes one after another are one */
     u8 *ahead;                         /* what was read ahead: ahead_n bytes from ahead_at on */
     u64 ahead_at, ahead_ns;
@@ -3791,20 +3793,31 @@ struct mg_file {
  * Small writes one after another into a file just made are one. An app's native code writes a small file a number or a name at a time -- TikTok Lite's loader a file of 540
  * bytes in nine writes, 22 to 38 files a second for as long as its feed plays --, and each write that makes a file longer costs its writer and the file system's process a
  * third of a millisecond here (probe/smallwrites.c: 4.2 and 3.9 ms of that file in nine writes, 1.2 and 1.3 in one). They are held back and go into the file together: once
- * they are 8 KB, before anybody of this process looks at any file or folder or writes elsewhere in that one, as it is closed, made lasting or locked, before the process is
+ * they are 8 KB, before anybody of this process looks at that file or at a folder's or writes elsewhere in it, as it is closed, made lasting or locked, before the process is
  * copied or ends, and after a twentieth of a second at the latest, for another process to see.
+ *
+ * And a file opened to be cut to nothing is cut as the first of them goes into it, if it is longer than they are: until then whoever reads it has all of what it was, and then all
+ * of what it is. On Android such a file is cut and whole again within some microseconds; here it was for milliseconds, and who read it meanwhile found nothing in it.
  */
 #define HELD_MOST 8192u
 #define HELD_SMALL 1024u                   /* a write of more goes into the file by itself */
 #define HELD_NS 50000000ull
 static volatile i32 g_smalls;                /* how many files have something held back */
 static void held_settle(u64 older_than_ns);
+static bool held_settle_of(const char *path, u64 id);
 static void held_out(mg_file *f);
 static void held_begins(void);
 static void place_take(mg_file *f);
+static void written(mg_file *f);
+#define HOLDS(f) ((f)->held_n || (f)->cut)
+/* Before `path` is looked at: what is held of it goes in. (By another name of the same file it is found out by its number: HELD_ID.) */
+#define HELD_PATH(path) do { if (g_smalls > 0) held_settle_of(path, 0); } while (0)
+#define HELD_ID(id) (g_smalls > 0 && (id) && held_settle_of(NULL, id))
 #define HELD_FIRST() do { if (g_smalls > 0) held_settle(0); } while (0)
 #else
 #define HELD_FIRST() ((void)0)
+#define HELD_PATH(path) ((void)0)
+#define HELD_ID(id) false
 #endif
 
 #if defined(__QNXNTO__)
@@ -4821,7 +4834,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 {
     int o = 0, fd;
     mg_file *f;
-    HELD_FIRST();
+    HELD_PATH(path);
 #if defined(__QNXNTO__)
     if (!(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !mg_path_is_foreign(path)) {
         const ram_file *r = g_ram ? ram_look(path) : NULL;
@@ -4847,8 +4860,8 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         }
     }
     u32 ticket = 0;
-    bool regular = false, heard = false, ided = false;
-    u64 id = 0;
+    bool regular = false, heard = false, ided = false, cut = false;
+    u64 id = 0, was = 0;
     dev_t dev = 0;
     ino_t ino = 0;
     /* (What the file is, of a folder known by heart: the open need not ask it again. An empty one may be a pipe.) */
@@ -4877,7 +4890,12 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         else if (flags & MG_O_WRITE) o = O_WRONLY;
         else o = O_RDONLY;
         if (flags & MG_O_CREATE) o |= O_CREAT;
+#if defined(__QNXNTO__)
+        cut = (flags & MG_O_TRUNC) && (flags & MG_O_WRITE) && !(flags & MG_O_APPEND) && !strncmp(path, "/accounts/", 10);
+        if ((flags & MG_O_TRUNC) && !cut) o |= O_TRUNC;
+#else
         if (flags & MG_O_TRUNC) o |= O_TRUNC;
+#endif
         if (flags & MG_O_APPEND) o |= O_APPEND;
         if (flags & MG_O_EXCL) o |= O_EXCL;
         fd = AGAIN(open(path, o | O_CLOEXEC, 0666));
@@ -4903,6 +4921,17 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
             return NULL;
         }
 #if defined(__QNXNTO__)
+        if (cut && (!said || !S_ISREG(st.st_mode))) {
+            ftruncate(fd, 0);
+            cut = false;
+        }
+        if (cut) {
+            /* (What another opened by another name has written goes in before it is cut.) */
+            if (HELD_ID((u64)st.st_ino)) fstat(fd, &st);
+            was = (u64)st.st_size;
+            cut = was > 0;
+            st.st_size = 0;                    /* (what it is to everybody who asks from here on) */
+        }
         if (said) {
             regular = S_ISREG(st.st_mode);
             id = (u64)st.st_ino;
@@ -4944,6 +4973,13 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         pthread_mutex_unlock(&g_written_lock);
         stat_forget(path);
     }
+    if (cut) {
+        f->cut_from = was;
+        f->held_ns = mg_time_monotonic_ns();
+        f->cut = true;
+        held_begins();
+        written(f);
+    } else HELD_ID(id);                        /* (another name of a file that somebody writes) */
 #endif
     if (err) *err = MG_E_OK;
     return f;
@@ -4989,9 +5025,9 @@ void mg_file_close(mg_file *f)
 {
     if (!f) return;
 #if defined(__QNXNTO__)
-    if (f->held) {
+    if (f->held || f->cut) {
         place_take(f);
-        if (f->held_n) held_out(f);
+        if (HOLDS(f)) held_out(f);
         pthread_mutex_unlock(&f->place_lock);
         free(f->held);
     }
@@ -5080,6 +5116,11 @@ static volatile bool g_smalls_rests;
 static void held_out(mg_file *f)
 {
     u32 at = 0;
+    /* (Cut first, unless what it is to have from its beginning is here: that goes over what it had, and it is cut behind it.) */
+    if (f->cut && (!f->held_n || f->held_at)) {
+        ftruncate(f->fd, 0);
+        f->cut = false;
+    }
     while (at < f->held_n) {
         ssize_t r;
         do r = pwrite(f->fd, f->held + at, f->held_n - at, (off_t)(f->held_at + at)); while (r < 0 && errno == EINTR);
@@ -5090,6 +5131,8 @@ static void held_out(mg_file *f)
         }
         at += (u32)r;
     }
+    if (f->cut && f->cut_from > at) ftruncate(f->fd, (off_t)at);
+    f->cut = false;
     f->held_n = 0;
     mg_atomic_add(&g_smalls, -1);
 }
@@ -5101,12 +5144,31 @@ static void held_settle(u64 older_than_ns)
     mg_file *f;
     pthread_mutex_lock(&g_written_lock);
     for (f = g_written; f; f = f->next) {
-        if (!f->held_n) continue;
+        if (!HOLDS(f)) continue;
         place_take(f);
-        if (f->held_n && (!older_than_ns || now - f->held_ns >= older_than_ns)) held_out(f);
+        if (HOLDS(f) && (!older_than_ns || now - f->held_ns >= older_than_ns)) held_out(f);
         pthread_mutex_unlock(&f->place_lock);
     }
     pthread_mutex_unlock(&g_written_lock);
+}
+
+/* What is held of one file, by its path or by its number. Whether there was any. */
+static bool held_settle_of(const char *path, u64 id)
+{
+    bool any = false;
+    mg_file *f;
+    pthread_mutex_lock(&g_written_lock);
+    for (f = g_written; f; f = f->next) {
+        if (!HOLDS(f) || (path ? strcmp(f->written, path) != 0 : f->id != id)) continue;
+        place_take(f);
+        if (HOLDS(f)) {
+            held_out(f);
+            any = true;
+        }
+        pthread_mutex_unlock(&f->place_lock);
+    }
+    pthread_mutex_unlock(&g_written_lock);
+    return any;
 }
 
 static MG_HOSTCB void held_main(void *arg)
@@ -5227,7 +5289,7 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 #if defined(__QNXNTO__)
     int tries = 0;
     off_t at;
-    HELD_FIRST();
+    HELD_ID(f->id);
     if (placed(f)) {
         i64 got;
         place_take(f);
@@ -5271,8 +5333,9 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
                 if (f->held_n && (f->ram_at != f->held_at + f->held_n || f->held_n + n > HELD_MOST)) held_out(f);
                 if (!f->held) f->held = (u8 *)malloc(HELD_MOST);
                 if (f->held) {
-                    const bool begins = !f->held_n;
-                    if (begins) f->held_at = f->ram_at, f->held_ns = mg_time_monotonic_ns();
+                    const bool begins = !HOLDS(f);
+                    if (!f->held_n) f->held_at = f->ram_at;
+                    if (begins) f->held_ns = mg_time_monotonic_ns();
                     memcpy(f->held + f->held_n, buf, n);
                     f->held_n += (u32)n;
                     f->ram_at += n;
@@ -5283,7 +5346,7 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
                     return (i64)n;
                 }
             }
-            if (f->held_n) held_out(f);
+            if (HOLDS(f)) held_out(f);
             do r = pwrite(f->fd, buf, n, (off_t)f->ram_at); while (r < 0 && errno == EINTR);
             if (r > 0) f->ram_at += (u64)r;
             else if (r < 0) SET_ERR();
@@ -5334,14 +5397,18 @@ static i64 file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 
 i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 {
-    HELD_FIRST();
+#if defined(__QNXNTO__)
+    HELD_ID(f->id);
+#endif
     return file_pread(f, buf, n, offset, err);
 }
 
 i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
 {
     ssize_t r;
-    HELD_FIRST();
+#if defined(__QNXNTO__)
+    HELD_ID(f->id);
+#endif
     BEFORE_SYSTEM_READ(buf, n);
     do r = pwrite(f->fd, buf, n, (off_t)offset); while (r < 0 && errno == EINTR);
     if (r < 0) SET_ERR();
@@ -5935,7 +6002,7 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
     return true;
 }
 
-bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
+static bool path_stat_now(const char *path, mg_stat *st, int *err)
 {
     struct stat s;
 #if defined(__QNXNTO__)
@@ -5943,7 +6010,6 @@ bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
     u64 at = 0;
     bool kept_ok = false;
     if (g_ram_trusted && path && ram_stat(path, st)) return true;
-    HELD_FIRST();
     const bool ours = path && !mg_path_is_foreign(path);
     if (ours) {
         const int known = mg_known_stat(path, st, err, &ticket);
@@ -5991,6 +6057,15 @@ bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
     }
     fill_stat(&s, st);
     return true;
+}
+
+bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
+{
+    bool ok;
+    HELD_PATH(path);
+    ok = path_stat_now(path, st, err);
+    if (ok && HELD_ID(st->id)) ok = path_stat_now(path, st, err);
+    return ok;
 }
 
 static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
@@ -8531,7 +8606,7 @@ static void places_give(void)
         if (!f->own) continue;
         place_take(f);
         if (f->own) {
-            if (f->held_n) held_out(f);
+            if (HOLDS(f)) held_out(f);
             lseek(f->fd, (off_t)f->ram_at, SEEK_SET);
             f->own = false;
         }
