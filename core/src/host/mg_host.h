@@ -343,6 +343,27 @@ MG_HOSTAPI bool mg_thread_set_priority_of_app(mg_thread *t, int level);
 #define mg_thread_set_priority_of_app(t, level) mg_thread_set_priority(t, level)
 #endif
 /*
+ * The caller begins to wait for something `owner` holds, and its wait is over: where the host's priorities are strict (QNX), what holds it has the waiter's priority
+ * meanwhile, if that is above normal, and so has what the holder waits for itself. One wait of a thread's at a time. Nothing elsewhere.
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_thread_waits_for(mg_thread *owner);
+MG_HOSTAPI void mg_thread_waits_over(void);
+MG_HOSTAPI bool mg_thread_can_lend(void);          /* whether the caller's priority is above normal */
+/*
+ * The caller stops all other threads of the runtime's, a collector's pause, and lets them go on: above every one of the app's in between, for all of them wait for it. And one it
+ * waits for, that runs yet: above them too, till all go on.
+ */
+MG_HOSTAPI void mg_thread_stops_others(bool begins);
+MG_HOSTAPI void mg_thread_hurry(mg_thread *t);
+#else
+#define mg_thread_waits_for(owner) ((void)(owner))
+#define mg_thread_waits_over() ((void)0)
+#define mg_thread_can_lend() false
+#define mg_thread_stops_others(begins) ((void)(begins))
+#define mg_thread_hurry(t) ((void)(t))
+#endif
+/*
  * What the thread of an id (mg_thread_self_id on it) does now, in words: waiting and for what, ready and not given a processor, running, and at what priority. For a line that
  * says why something came late. False, and nothing, where the host cannot tell of a running thread's (all but QNX).
  */

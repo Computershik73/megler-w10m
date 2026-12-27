@@ -2668,6 +2668,58 @@ static int bind_class(void *env, const char *cls_name, bool *full)
     return count;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * ART says that the calling thread begins to wait for a monitor that thread `tid` holds, or for a FutureTask it runs (1), and that this wait is over (0) (MeglerLend,
+ * tools/android9-art/patch-art.py: in Monitor::Lock and Monitor::Wait, the monitor's own lock held): that thread has the waiter's priority meanwhile
+ * (mg_thread_waits_for, mg_host.h). And asks whether the calling thread has one to lend (2); and says that it stops all others (3: a collector's pause), which of them it
+ * waits for (5, each that runs yet: that one is hurried, mg_thread_hurry), and that they go on (4). The flag no-lending: nothing of it.
+ */
+static struct { u64 began; int n; struct { int tid; char doing[120]; } of[6]; } g_stop;        /* (one at a time: ART's own locks see to that) */
+
+/* A stop that took long says so, with what the threads it waited for did as they were asked: the app's sound breaks off in one. */
+static void stop_over(void)
+{
+    const u64 took = mg_time_monotonic_ns() - g_stop.began;
+    char line[1000];
+    size_t at = 0;
+    int i;
+    if (!g_stop.began || took < 120000000ull) return;
+    line[0] = 0;
+    for (i = 0; i < g_stop.n && i < (int)MG_COUNT(g_stop.of) && at < sizeof(line) - 200; i++)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%d %s", i ? "; " : "", g_stop.of[i].tid, g_stop.of[i].doing);
+    mg_info("art: all threads were stopped for %u ms, %d of them ran as it began: %s", (unsigned)(took / 1000000u), g_stop.n, line);
+}
+static int monitor_waits(int tid, int what)
+{
+    if (what == 2) return mg_thread_can_lend();
+    if (what == 5) {
+        mg_thread *const host = mg_gthread_host_of_tid(tid);
+        if (g_stop.n < (int)MG_COUNT(g_stop.of)) {
+            g_stop.of[g_stop.n].tid = tid;
+            if (!host || !mg_thread_doing(mg_thread_number(host), g_stop.of[g_stop.n].doing, sizeof(g_stop.of[0].doing))) g_stop.of[g_stop.n].doing[0] = 0;
+        }
+        g_stop.n++;
+        mg_thread_hurry(host);
+        return 0;
+    }
+    if (what == 3) {
+        mg_thread_stops_others(true);
+        g_stop.n = 0;
+        g_stop.began = mg_time_monotonic_ns();
+        return 0;
+    }
+    if (what == 4) {
+        mg_thread_stops_others(false);
+        stop_over();
+        return 0;
+    }
+    if (what) mg_thread_waits_for(mg_gthread_host_of_tid(tid));
+    else mg_thread_waits_over();
+    return 0;
+}
+#endif
+
 /*
  * ART asks (MeglerFindNative, tools/android9-art/patch-art.py) for a native method as it is first called: one of the
  * framework's classes (bound_when_called), before any library is looked in, or one no library has, of a class that bind_class
@@ -5306,6 +5358,12 @@ static bool create_vm(void)
             g_find_hook = find != NULL;
             g_bind_all = mg_flag("art-bind-all");
         }
+#if defined(__QNXNTO__)
+        {
+            void **lend = (void **)mg_ld_sym(art, "MeglerLend");
+            if (lend && !mg_flag("no-lending")) *lend = (void *)monitor_waits;
+        }
+#endif
         A.object_address = (mg_addr)mg_ld_sym(art, "MeglerObjectAddress");
         if (enter && leave && A.object_address) {
             *enter = (void *)native_scope_enter;

@@ -1550,6 +1550,11 @@ struct mg_thread {
     /* Its level as last asked (mg_thread_set_priority), and whether it ever was. */
     volatile i32 level;
     volatile bool placed, by_app;
+#if defined(__QNXNTO__)
+    /* Whom it waits for, and to whom it lent its priority for that (mg_thread_waits_for); how many lend it theirs now, and the highest (g_lend_lock). */
+    mg_thread *waits_for, *lent[4];
+    int nlent, lenders, lent_level;
+#endif
     /* In a copy of the process (mg_host_fork): a thread of the parent's, which is not here. Nothing is sent to it. */
     volatile i32 gone;
     /*
@@ -1808,21 +1813,28 @@ void mg_thread_told(mg_thread *t, const char *name)
     if (name && name[0]) pthread_setname_np(t ? t->t : pthread_self(), name);
 }
 
+/* A thread's priority against what others lend it. */
+static pthread_mutex_t g_lend_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static bool prio_set(mg_thread *t, int level, bool app)
 {
+    bool lent, given;
     mg_thread *of = t ? t : t_current;
     if (level < -2) level = -2;
     if (level > 3) level = 3;
     if (level <= 0) app = false;                /* (the same whoever asks) */
-    if (of) {
-        /* (Asked again for what it has: a thread's budget is not made anew by that.) */
-        if (of->level == level && of->by_app == app && of->placed) return !g_prio_off;
-        of->level = level;
-        of->by_app = app;
-        of->placed = true;
-    }
-    if (g_prio_off) return false;
-    return prio_give(t ? t->t : pthread_self(), level, app);
+    if (!of) return !g_prio_off && prio_give(pthread_self(), level, app);
+    pthread_mutex_lock(&g_lend_lock);
+    /* (Asked again for what it has: a thread's budget is not made anew by that.) */
+    given = of->level == level && of->by_app == app && of->placed;
+    of->level = level;
+    of->by_app = app;
+    of->placed = true;
+    /* (What it is lent now it keeps till that is over: lend_end.) */
+    lent = of->lenders > 0;
+    if (!given && !lent && !g_prio_off) given = prio_give(t ? t->t : pthread_self(), level, app);
+    pthread_mutex_unlock(&g_lend_lock);
+    return !g_prio_off && (given || lent);
 }
 bool mg_thread_set_priority(mg_thread *t, int level) { return prio_set(t, level, false); }
 bool mg_thread_set_priority_of_app(mg_thread *t, int level) { return prio_set(t, level, true); }
@@ -1861,16 +1873,112 @@ void mg_thread_base_behind(void)
     pthread_rwlock_unlock(&g_list_lock);
 }
 
+/*
+ * A priority lent. The app's UI thread waits for a lock that a thread of its background pool holds, and that one waits for a processor behind everything above it:
+ * Android's kernel has no lending of priorities in such a wait either, but shares the processors by weight, and has eight of them. TikTok Lite's UI thread stood 5.7
+ * of ten seconds at the monitor of its settings' store, and an app that stands so does not answer a finger (the BlackBerry Leap, two processors, 2026-12-27).
+ *
+ * The holder runs at the waiter's level, for as long as it is waited for, with no budget to use up; and so does whom the holder waits for itself, four deep. The
+ * threads of a level at normal lend nothing: theirs is the holder's own. The locks here are held for some instructions and one call of the kernel's.
+ */
+void mg_thread_waits_for(mg_thread *owner)
+{
+    mg_thread *const me = t_current, *t;
+    int level, n;
+    if (!me || !owner || owner == me || g_prio_off) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    me->waits_for = owner;
+    level = me->lenders > 0 && me->lent_level > me->level ? me->lent_level : me->level;
+    for (t = owner, n = 0; level > 0 && t && t != me && t->listed && n < (int)MG_COUNT(me->lent); t = t->waits_for) {
+        if (t->lenders++ == 0 || level > t->lent_level) {
+            t->lent_level = level;
+            if (level > t->level || t->by_app) prio_give(t->t, level > t->level ? level : t->level, false);
+        }
+        me->lent[n++] = t;
+    }
+    me->nlent = n;
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+bool mg_thread_can_lend(void) { return t_current && !g_prio_off && (t_current->level > 0 || t_current->lenders > 0); }
+
+void mg_thread_waits_over(void)
+{
+    mg_thread *const me = t_current;
+    int i;
+    if (!me || !me->waits_for) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    me->waits_for = NULL;
+    for (i = 0; i < me->nlent; i++) {
+        mg_thread *const t = me->lent[i];
+        /* (One that ended meanwhile has nothing to give back: its record is there as long as the process is.) */
+        if (--t->lenders == 0 && t->listed) prio_give(t->t, t->level, t->by_app);
+    }
+    me->nlent = 0;
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+/* Above all of the app's: what everybody waits for. */
+static void prio_above(pthread_t t)
+{
+    struct sched_param p;
+    memset(&p, 0, sizeof(p));
+    p.sched_priority = g_prio_base + 4;
+    pthread_setschedparam(t, SCHED_RR, &p);
+}
+
+/* The threads a stop waits for (mg_thread_hurry), under g_lend_lock: lent to, as by one that waits for them, until the stop is over. */
+static mg_thread *g_hurried[64];
+static int g_nhurried;
+
+void mg_thread_hurry(mg_thread *t)
+{
+    if (!t || g_prio_off) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    if (t->listed && g_nhurried < (int)MG_COUNT(g_hurried)) {
+        t->lenders++;
+        t->lent_level = 3;
+        prio_above(t->t);
+        g_hurried[g_nhurried++] = t;
+    }
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+void mg_thread_stops_others(bool begins)
+{
+    mg_thread *const me = t_current;
+    if (g_prio_off) return;
+    if (begins) {
+        prio_above(pthread_self());
+        return;
+    }
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    while (g_nhurried > 0) {
+        mg_thread *const t = g_hurried[--g_nhurried];
+        if (--t->lenders == 0 && t->listed) prio_give(t->t, t->level, t->by_app);
+    }
+    if (!me || !me->lenders) prio_give(pthread_self(), me ? (int)me->level : 0, me && me->by_app);
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
 int mg_thread_lift_begin(void)
 {
     const int level = t_current ? (int)t_current->level : 0;
-    if (g_prio_off || level > 0) return -1;
+    if (g_prio_off || level > 0 || (t_current && t_current->lenders > 0)) return -1;
     return prio_give(pthread_self(), 1, false) ? level + 2 : -1;
 }
 
 void mg_thread_lift_end(int was)
 {
-    if (was >= 0) prio_give(pthread_self(), was - 2, false);
+    if (was >= 0 && !(t_current && t_current->lenders > 0)) prio_give(pthread_self(), was - 2, false);
 }
 #else
 void mg_thread_told(mg_thread *t, const char *name) { (void)t; (void)name; }
