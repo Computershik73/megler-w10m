@@ -1187,6 +1187,53 @@ bool mg_artvm_hot_start(void)
     return true;
 }
 
+/*
+ * The flag art-trace-<from>-<to>: every Java thread's stack sampled by ART itself (what android.os.Debug.startMethodTracingSampling does) every 4 ms, from
+ * so many ms after ART has started to so many: megler-art.trace in the app's data folder, which tools/art-trace.py adds up -- which thread was in which
+ * methods, and when. Every thread is stopped for each sample: what it shows is where the time goes, not how much of it.
+ */
+static int g_trace_ms[2];
+
+static void trace_flag(const char *rest, void *user)
+{
+    int from = 0, to = 0;
+    (void)user;
+    if (sscanf(rest, "%d-%d", &from, &to) == 2 && from >= 0 && to > from) {
+        g_trace_ms[0] = from;
+        g_trace_ms[1] = to;
+    }
+}
+
+static MG_HOSTCB void trace_main(void *package)
+{
+    char *path = mg_sprintf("/data/data/%s/megler-art.trace", (const char *)package);
+    mg_jvalue v[5];
+    mg_sleep_ns((u64)g_trace_ms[0] * 1000000);
+    if (mg_run_over() || !mg_artvm_attach("Megler trace", true)) return;
+    memset(v, 0, sizeof(v));
+    v[0].l = mg_artvm_new_string(path);
+    v[1].i = 24 << 20;
+    v[3].z = 1;
+    v[4].i = 4000;
+    if (mg_artvm_call_static("dalvik/system/VMDebug", "startMethodTracingFilename", "(Ljava/lang/String;IIZI)V", v, NULL)) {
+        mg_info("art: every Java thread's stack sampled every 4 ms into %s, for %d ms (the flag art-trace-<from>-<to>)", path, g_trace_ms[1] - g_trace_ms[0]);
+        mg_sleep_ns((u64)(g_trace_ms[1] - g_trace_ms[0]) * 1000000);
+        mg_artvm_call_static("dalvik/system/VMDebug", "stopMethodTracing", "()V", NULL, NULL);
+        mg_info("art: ... sampled");
+    } else {
+        mg_warn("art: the stacks could not be sampled (the flag art-trace-<from>-<to>)");
+    }
+    mg_artvm_detach();
+    free(path);
+}
+
+static void trace_when_flagged(void)
+{
+    mg_thread *t;
+    mg_flags_each("art-trace-", trace_flag, NULL);
+    if (g_trace_ms[1] && (t = mg_thread_start(trace_main, mg_strdup(mg_fs_package()), 256u << 10, "art-trace")) != NULL) mg_thread_detach(t);
+}
+
 bool mg_artvm_hot_say(void)
 {
     static char text[3200];            /* (hot_main's alone) */
@@ -5350,6 +5397,7 @@ static bool create_vm(void)
     HS.start = (mg_addr)mg_ld_sym(art, "MeglerHotStart");
     HS.report = (mg_addr)mg_ld_sym(art, "MeglerHotReport");
     HS.interval = (mg_addr)mg_ld_sym(art, "MeglerHotInterval");
+    trace_when_flagged();
     /* The flag trace-stacks: ART's dump of its threads every 10 s, 60 times (tools/android9-art/patch-art.py, "dumper"). */
     if (mg_flag("trace-stacks")) {
         mg_addr dumper = (mg_addr)mg_ld_sym(art, "MeglerStartThreadDumper");
