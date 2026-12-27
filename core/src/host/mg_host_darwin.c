@@ -2279,15 +2279,40 @@ void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_
 }
 
 /*
- * No view of a file to be run here: iOS checks a file's executable pages against a code signature as they are touched, and
- * the JIT's cache files have none (a jailbreak lets anonymous memory be written and run, not that). The JIT's cache is
- * read into memory instead (dvm/mg_dvm_jit_cache.c), as where a host refuses the view.
+ * iOS checks a file's executable pages against a code signature as they are touched, and the JIT's cache files have none; a
+ * jailbreak may lift that. On an iPad 2 with iOS 6.1.3 it has: 512 pages of a file with no signature ran from a view of it,
+ * private and shared, for root and for mobile. Where it has not, iOS ends the process at the first such page and nothing can
+ * catch it, so a view is run only on the version it was seen to run on (iOS 6, Darwin 13); elsewhere the JIT's cache is
+ * copied to memory (dvm/mg_dvm_jit_cache.c), as where a host refuses the view.
  */
+static bool code_views_run(void)
+{
+    static volatile i32 is = -1;
+    if (is < 0) {
+        char release[32] = "";
+        size_t n = sizeof(release) - 1;
+        is = sysctlbyname("kern.osrelease", release, &n, NULL, 0) == 0 && atoi(release) == 13;
+    }
+    return is > 0;
+}
+
 void *mg_file_map_code(const char *path, size_t *size)
 {
-    (void)path;
-    (void)size;
-    return NULL;
+    mg_file *f;
+    mg_stat st;
+    void *v = NULL;
+    int err;
+    if (!path || !code_views_run() || !(f = mg_file_open(path, MG_O_READ, &err))) return NULL;
+    if (mg_file_stat(f, &st) && st.size > 0 && st.size <= 0x7FFFFFFFu) {
+        v = mm(NULL, (size_t)st.size, PROT_READ | PROT_EXEC, MAP_PRIVATE, f->fd, 0);
+        if (v == MAP_FAILED) v = NULL;
+        else {
+            views_count((size_t)st.size, 1);
+            *size = (size_t)st.size;
+        }
+    }
+    mg_file_close(f);
+    return v;
 }
 
 static int err_of(int e)
