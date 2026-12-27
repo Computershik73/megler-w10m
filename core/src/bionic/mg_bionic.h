@@ -778,6 +778,9 @@ bool mg_mmap_named_at(const void *p, char *name, size_t cap, u64 *offset);
 const char *mg_mmap_view_whose(const void *base);
 /* Whether an address is in a mapping of the app's (mmap's, of a library's or of its own code): not the layer's own memory. */
 bool mg_mmap_holds(const void *p);
+/* Where Google Play services' image of classes is made for, their code right behind it (artvm/mg_artvm.c), and the room kept for the two (mg_libc_mem.c). */
+#define MG_GMS_IMAGE_AT 0x49000000u
+#define MG_GMS_IMAGE_ROOM ((size_t)56 << 20)
 /*
  * The app's mappings of regular files (mmap's, not shared memory), as /proc/self/maps and /proc/self/map_files say them:
  * a run of pages each, the file's offset at its start, the inode, PROT_* and MAP_SHARED as mapped, the guest path the file

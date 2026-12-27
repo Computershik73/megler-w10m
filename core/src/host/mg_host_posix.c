@@ -3687,8 +3687,12 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
 #if defined(__QNXNTO__)
 bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at)
 {
-    if (!f || !size || f->ram || (offset & (MG_PAGE - 1))) return false;
-    if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_FIXED, f->fd, (off_t)offset) != at) return false;
+    /*
+     * (One kept in memory too, of its object there: a page is made the process' own as it is first looked at, 7 us, where a page copied into fresh memory
+     * takes 18 and all of them are -- 170 ms of the Play Store's main thread for Google Play services' image, 25 MB, probe/shmcow.c.)
+     */
+    if (!f || !size || (offset & (MG_PAGE - 1))) return false;
+    if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, f->fd, (off_t)offset) != at) return false;
     views_count(size, 1);
     return true;
 }

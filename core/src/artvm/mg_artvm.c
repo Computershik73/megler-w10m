@@ -3038,7 +3038,7 @@ static void aot_files_free(aot_files *f)
 #endif
 #define APP_IMAGE_AT 0x40000000u
 /* And that of Google Play services' code in every app, below the framework's images. */
-#define GMS_IMAGE_AT 0x49000000u
+#define GMS_IMAGE_AT MG_GMS_IMAGE_AT
 
 static i32 dex2oat_one(mg_addr entry, const char *dex_file, const char *location, const char *oat, const char *ctx, const char *classpath_dir,
                        const char *profile, const char *filter, const char *boot_option, const char *locations_option, bool compact,
