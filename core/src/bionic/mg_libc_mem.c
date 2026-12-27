@@ -2011,6 +2011,31 @@ static MG_HOSTCB void before_system_write(void *p, size_t size)
 }
 
 static volatile i32 g_file_copies;   /* regions holding a file: while there are none, a write to a file looks for none */
+/*
+ * Which they are, under the mappings' lock: each write to a file looks through these alone. It went through every region, of which TikTok Lite has seven thousand
+ * after a minute and some thirty hold a file, and a tenth to a quarter of its downloading thread's time was that.
+ */
+static region **g_with_file;
+static int g_nwith_file, g_with_file_room;
+
+static void with_file_add(region *r)
+{
+    if (g_nwith_file == g_with_file_room) {
+        g_with_file_room = g_with_file_room ? 2 * g_with_file_room : 64;
+        g_with_file = (region **)mg_realloc(g_with_file, sizeof(*g_with_file) * (size_t)g_with_file_room);
+    }
+    g_with_file[g_nwith_file++] = r;
+}
+
+static void with_file_drop(const region *r)
+{
+    int i;
+    for (i = 0; i < g_nwith_file; i++)
+        if (g_with_file[i] == r) {
+            g_with_file[i] = g_with_file[--g_nwith_file];
+            return;
+        }
+}
 
 /* Bytes copied into a region's pages, which the app may hold read-only: made writable for the copy, then given back the
    access they had. Pages the app unmapped, and pages not committed, are left. Under the lock. */
@@ -2039,10 +2064,11 @@ static void copy_into(region *r, u8 *to, const u8 *from, size_t n)
 /* `n` bytes written to `file` at `at`, into each region but `skip` that holds a copy of some of them. Under the lock. */
 static void copies_written(const region *skip, const void *file, u64 at, const u8 *buf, size_t n)
 {
-    region *r;
-    for (r = g_regions; r; r = r->next) {
+    int i;
+    for (i = 0; i < g_nwith_file; i++) {
+        region *r = g_with_file[i];
         u64 lo, hi;
-        if (r == skip || !r->file || !mg_fd_held_same(r->file, file)) continue;
+        if (r == skip || !mg_fd_held_same(r->file, file)) continue;
         lo = at > r->file_offset ? at : r->file_offset;
         hi = at + n < r->file_offset + r->file_bytes ? at + n : r->file_offset + r->file_bytes;
         if (lo < hi) copy_into(r, r->base + (size_t)(lo - r->file_offset), buf + (size_t)(lo - at), (size_t)(hi - lo));
@@ -2874,6 +2900,7 @@ static bool fixed_file_join(u8 *p, size_t len, int prot, int fd, u64 offset)
     if (r && !r->view && p == r->base && !r->file) {
         r->file = held;
         held = NULL;
+        with_file_add(r);
         r->file_offset = offset;
         r->file_bytes = len;
         r->file_prot = host_prot(prot);
@@ -3777,6 +3804,7 @@ static void region_drop(region *r)
     region **link;
     for (link = &g_regions; *link && *link != r; link = &(*link)->next) {}
     if (*link) *link = r->next;
+    if (r->file) with_file_drop(r);
     region_free(r);
 }
 
@@ -4372,6 +4400,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             if (!r->file_bytes) {
                 fixed_dropped = r->file;
                 if (r->write_back) mg_atomic_add(&g_write_backs, -1);
+                with_file_drop(r);
                 r->file = NULL;
                 r->write_back = false;
             }
@@ -4587,6 +4616,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 r->write_back = (prot & G_PROT_WRITE) != 0;
                 r->file_prot = host_prot(prot);
                 if (r->file) mg_atomic_add(&g_file_copies, 1);
+                if (r->file) with_file_add(r);
                 if (r->file && r->write_back) mg_atomic_add(&g_write_backs, 1);
             }
             mg_lock_release(&g_region_lock);
@@ -4777,6 +4807,7 @@ bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_h
         ok = region_cut(r, from, to - from, true) != 0;
     } else {
         *link = r->next;
+        if (r->file) with_file_drop(r);
         mg_mem_hold_places(true);
         region_release(r);
         region_free(r);
@@ -4904,6 +4935,7 @@ static int g_munmap(void *addr, size_t len)
                 t_refused[t_refused_at++ % REFUSED_KEPT] = r->base;
             }
             *link = r->next;
+            if (r->file) with_file_drop(r);
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
             if (r->oat) {
                 mg_atomic_add(&g_oat_count, -1);
