@@ -1040,6 +1040,200 @@ int mg_codec_speed_run(const char *streams, const struct megler_codec_host *host
     return g_failed;
 }
 
+/* ----------------------------------------------------------------- pictures encoded */
+
+typedef struct units {
+    u8 *bytes[64];
+    size_t size[64];
+    i64 time_us[64];
+    bool key[64];
+    int n;
+} units;
+
+/* Picture `n` of a film: a slope of light that wanders, a bright square on its way over it, and colours that change from top to bottom. */
+static void enc_picture(u8 *nv12, int w, int h, int n)
+{
+    int x, y;
+    const int sx = (n * 7) % (w - w / 8), sy = (n * 3) % (h - h / 8);
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) nv12[y * w + x] = (u8)(x >= sx && x < sx + w / 8 && y >= sy && y < sy + h / 8 ? 220 : 40 + ((x + 2 * n) % w) * 120 / w + y * 40 / h);
+    for (y = 0; y < h / 2; y++)
+        for (x = 0; x < w / 2; x++) {
+            nv12[w * h + y * w + 2 * x] = (u8)(90 + y * 70 / (h / 2));
+            nv12[w * h + y * w + 2 * x + 1] = (u8)(160 - x * 60 / (w / 2));
+        }
+}
+
+/* How near `b` is to `a`, in decibels: 10 log10(255^2 / the mean square of what they differ by). */
+static double enc_near(const u8 *a, int as, const u8 *b, int bs, int w, int h)
+{
+    double sum = 0;
+    int x, y;
+    for (y = 0; y < h; y++)
+        for (x = 0; x < w; x++) {
+            const double d = (double)a[y * as + x] - b[y * bs + x];
+            sum += d * d;
+        }
+    sum /= (double)w * h;
+    return sum <= 0 ? 99 : 10 * log10(255.0 * 255.0 / sum);
+}
+
+static void enc_pulls(const megler_codec_host *host, void *e, units *all)
+{
+    megler_codec_unit u;
+    memset(&u, 0, sizeof(u));
+    while (all->n < (int)MG_COUNT(all->bytes) && host->encode_pull(host->user, e, &u)) {
+        all->bytes[all->n] = (u8 *)mg_alloc(u.size ? u.size : 1);
+        memcpy(all->bytes[all->n], u.data, u.size);
+        all->size[all->n] = u.size;
+        all->time_us[all->n] = u.time_us;
+        all->key[all->n] = u.key;
+        all->n++;
+    }
+}
+
+/* The first NAL unit's type, and whether one of the type `want` is there. */
+static int enc_nal(const u8 *b, size_t n, bool h264, int want, bool *has)
+{
+    int first = -1;
+    size_t i;
+    *has = false;
+    for (i = 0; i + 3 < n; i++) {
+        int type;
+        if (b[i] || b[i + 1] || b[i + 2] != 1) continue;
+        type = h264 ? b[i + 3] & 31 : b[i + 3] >> 1 & 63;
+        if (first < 0) first = type;
+        if (type == want) *has = true;
+        i += 2;
+    }
+    return first;
+}
+
+static void test_encoded(const megler_codec_host *host, int kind, int w, int h)
+{
+    enum { PICTURES = 40, EVERY = 15, ASKED = 20 };
+    const bool h264 = kind == MEGLER_CODEC_H264;
+    megler_codec_want want;
+    megler_codec_format format;
+    megler_codec_picture p;
+    units all;
+    u8 *film = (u8 *)mg_alloc((size_t)w * h * 3 / 2);
+    void *e, *d;
+    int i, keys = 0, since = 0, longest = 0, seen = 0, fed = 0;
+    size_t bytes = 0;
+    double worst = 99, sum = 0, worst_colour = 99;
+    u64 t;
+    memset(&all, 0, sizeof(all));
+    memset(&want, 0, sizeof(want));
+    want.width = w;
+    want.height = h;
+    want.rate = 30;
+    want.bits = w * h * 4;
+    want.key_every = EVERY;
+    want.matrix = h >= 720 ? MEGLER_CODEC_BT709 : MEGLER_CODEC_BT601;
+    e = host->encode_open(host->user, kind, &want);
+    CHECK(e != NULL);
+    if (!e) {
+        free(film);
+        return;
+    }
+    t = mg_time_monotonic_ns();
+    for (i = 0; i < PICTURES; i++) {
+        enc_picture(film, w, h, i);
+        memset(&p, 0, sizeof(p));
+        p.format = MEGLER_CODEC_NV12;
+        p.width = w;
+        p.height = h;
+        p.data = film;
+        p.stride = w;
+        p.chroma = film + (size_t)w * h;
+        p.chroma_stride = w;
+        p.matrix = want.matrix;
+        p.time_us = (i64)i * 1000000 / 30;
+        if (!host->encode(host->user, e, &p, i == ASKED)) break;
+        fed++;
+        enc_pulls(host, e, &all);
+    }
+    host->encode_end(host->user, e);
+    enc_pulls(host, e, &all);
+    t = mg_time_monotonic_ns() - t;
+    host->encode_close(host->user, e);
+    CHECK(fed == PICTURES);
+    CHECK(all.n == PICTURES);
+    for (i = 0; i < all.n; i++) {
+        bool slice, sets;
+        CHECK(all.time_us[i] == (i64)i * 1000000 / 30);
+        enc_nal(all.bytes[i], all.size[i], h264, h264 ? 5 : 19, &slice);
+        enc_nal(all.bytes[i], all.size[i], h264, h264 ? 7 : 32, &sets);
+        bytes += all.size[i];
+        if (all.key[i]) {
+            keys++;
+            since = 0;
+            CHECK(sets && (slice || !h264));
+        } else if (++since > longest) longest = since;
+    }
+    CHECK(all.n && all.key[0]);
+    CHECK(all.n <= ASKED || all.key[ASKED]);
+    CHECK(keys >= PICTURES / EVERY && longest < EVERY + 1);
+    /* (A film as plain as this takes fewer bits than it may.) */
+    CHECK(bytes * 8 < (size_t)want.bits * PICTURES / 30 * 2);
+    memset(&format, 0, sizeof(format));
+    format.width = w;
+    format.height = h;
+    d = host->open(host->user, kind, &format);
+    CHECK(d != NULL);
+    for (i = 0; d && i <= all.n; i++) {
+        void *picture;
+        if (i < all.n) CHECK(host->push(host->user, d, all.bytes[i], all.size[i], all.time_us[i]));
+        else host->drain(host->user, d);
+        while ((picture = host->pull_picture(host->user, d, &p)) != NULL) {
+            if (p.format == MEGLER_CODEC_NV12 && p.width == w && p.height == h) {
+                double near;
+                enc_picture(film, w, h, seen);
+                near = enc_near(film, w, p.data, p.stride, w, h);
+                sum += near;
+                if (near < worst) worst = near;
+                near = enc_near(film + (size_t)w * h, w, p.chroma, p.chroma_stride, w, h / 2);
+                if (near < worst_colour) worst_colour = near;
+                CHECK(p.time_us == (i64)seen * 1000000 / 30);
+            } else CHECK(p.format == MEGLER_CODEC_NV12 && p.width == w && p.height == h);
+            seen++;
+            host->release_picture(host->user, picture);
+        }
+    }
+    if (d) host->close(host->user, d);
+    CHECK(seen == PICTURES);
+    CHECK(worst > 28 && worst_colour > 30);
+    say("  %s, %dx%d: %d pictures in %.1f ms each, %d kbit a second of %d asked, %d of them stand alone; decoded again %.1f dB near on the whole, %.1f at the worst, colour %.1f", h264 ? "H.264" : "H.265", w, h, all.n,
+        (double)t / 1e6 / PICTURES, (int)(bytes * 8 * 30 / PICTURES / 1000), want.bits / 1000, keys, seen ? sum / seen : 0.0, worst, worst_colour);
+    for (i = 0; i < all.n; i++) free(all.bytes[i]);
+    free(film);
+}
+
+int mg_codec_encode_run(const struct megler_codec_host *host, bool there, mg_test_sink sink, void *user, int *checks)
+{
+    static const int sizes[][2] = { { 320, 240 }, { 480, 854 }, { 1280, 720 } };
+    int kind;
+    size_t i;
+    g_checks = g_failed = 0;
+    g_sink = sink;
+    g_sink_user = user;
+    say("pictures encoded, and decoded again");
+    for (kind = MEGLER_CODEC_H264; kind <= MEGLER_CODEC_H265; kind++) {
+        megler_codec_limits l;
+        memset(&l, 0, sizeof(l));
+        if (!host->encode_limits || !host->encode_limits(host->user, kind, &l)) {
+            say("  no encoder of %s here", kind == MEGLER_CODEC_H264 ? "H.264" : "H.265");
+            CHECK(!there || kind != MEGLER_CODEC_H264);
+            continue;
+        }
+        CHECK(l.max_width >= 1280 && l.max_height >= 720 && l.max_rate >= 30);
+        for (i = 0; i < MG_COUNT(sizes); i++) test_encoded(host, kind, sizes[i][0], sizes[i][1]);
+    }
+    *checks += g_checks;
+    return g_failed;
+}
+
 int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host *host, const char *how, mg_test_sink sink, void *user, int *checks)
 {
     char name[200];

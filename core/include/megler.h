@@ -637,6 +637,33 @@ typedef struct megler_media_host {
  * once, and so may release_picture. All of it may be left zero: no decoder
  * is listed then, and an app that asks for one is told there is none, as on
  * a phone without them.
+ *
+ * And encoders of pictures, for an app that records or sends a film: its
+ * MediaCodec's, and MediaRecorder's. All six may be left zero, and none is
+ * listed then.
+ *
+ *   encode_limits what `limits` is for a decoder: whether there is an encoder
+ *                 of this kind (H.264, H.265), how large its pictures may be
+ *                 and how many a second. False for none. Asked once for each
+ *                 kind.
+ *   encode_open   an encoder for `want`, or NULL. It gives no picture that is
+ *                 to be decoded before one shown earlier (no B-frames): its
+ *                 units come out in the order of the pictures.
+ *   encode        one picture, in NV12 and of the encoder's size
+ *                 (megler_codec_picture as a decoder gives one: `data`,
+ *                 `chroma`, their strides, `time_us`); `key`: one that stands
+ *                 alone is wanted of it. Its memory is the caller's again when
+ *                 this returns. False when the encoder failed, which the shell
+ *                 says in its log.
+ *   encode_end    no more pictures: what the encoder holds back comes out of
+ *                 the pulls that follow.
+ *   encode_pull   the next access unit into *unit, in Annex-B; true when there
+ *                 was one. A unit that stands alone (`key`) has the parameter
+ *                 sets in front of it. Its bytes stay until the next call for
+ *                 that encoder.
+ *   encode_close  the encoder is done with.
+ *
+ * As with the decoders, the calls for one encoder come one at a time.
  */
 enum { MEGLER_CODEC_H264 = 1, MEGLER_CODEC_H265 = 2, MEGLER_CODEC_AAC = 3, MEGLER_CODEC_MP3 = 4, MEGLER_CODEC_VP9 = 5, MEGLER_CODEC_VP8 = 6 };
 enum { MEGLER_CODEC_NV12 = 1, MEGLER_CODEC_RGBA = 2, MEGLER_CODEC_BGRA = 3, MEGLER_CODEC_GPU = 4 };
@@ -671,6 +698,21 @@ typedef struct megler_codec_limits {
     bool hardware;                     /* the graphics processor's decoder (DXVA) */
 } megler_codec_limits;
 
+typedef struct megler_codec_want {
+    int width, height;                 /* both even */
+    int rate;                          /* pictures a second, as the app says: what bits are shared out by */
+    int bits;                          /* a second */
+    int key_every;                     /* at least one in so many pictures stands alone; 0: the first only, and those asked for */
+    int matrix;                        /* MEGLER_CODEC_BT601 or _BT709: how the pictures become colour, for the stream to say */
+} megler_codec_want;
+
+typedef struct megler_codec_unit {
+    const uint8_t *data;
+    size_t size;
+    int64_t time_us MEGLER_ALIGN8;
+    bool key;
+} megler_codec_unit;
+
 typedef struct megler_codec_host {
     void *user;
     int reorder;
@@ -687,6 +729,12 @@ typedef struct megler_codec_host {
     int (MEGLER_CB *show_picture)(void *user, void *picture, int texture_id);
     bool (MEGLER_CB *limits)(void *user, int kind, megler_codec_limits *limits);
     bool (MEGLER_CB *copy_picture)(void *user, void *picture, void *shared);
+    bool (MEGLER_CB *encode_limits)(void *user, int kind, megler_codec_limits *limits);
+    void *(MEGLER_CB *encode_open)(void *user, int kind, const megler_codec_want *want);
+    bool (MEGLER_CB *encode)(void *user, void *encoder, const megler_codec_picture *picture, bool key);
+    void (MEGLER_CB *encode_end)(void *user, void *encoder);
+    bool (MEGLER_CB *encode_pull)(void *user, void *encoder, megler_codec_unit *unit);
+    void (MEGLER_CB *encode_close)(void *user, void *encoder);
 } megler_codec_host;
 
 /*
