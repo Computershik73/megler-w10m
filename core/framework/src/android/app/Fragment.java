@@ -91,7 +91,17 @@ public class Fragment implements android.content.ComponentCallbacks2, View.OnCre
     public void setUserVisibleHint(boolean v) { mUserVisibleHint = v; }
     public boolean getUserVisibleHint() { return mUserVisibleHint; }
     private LoaderManagerImpl mLoaders;
-    public LoaderManager getLoaderManager() { if (mLoaders == null) mLoaders = new LoaderManagerImpl(true); return mLoaders; }
+    private boolean mLoadersStarted;
+    public LoaderManager getLoaderManager() { if (mLoaders == null) mLoaders = new LoaderManagerImpl(toString(), null, mLoadersStarted); return mLoaders; }
+    /* The fragment's loaders follow it (FragmentManager), as Android's Fragment has them: started with it, stopped with it, what they have given again to a view
+       made anew, and let go of with it. They ran on: Android's Settings, its Storage opened and left at once, ended as the sizes came to a page that was gone. */
+    void meglerLoadersStart() {
+        if (!mLoadersStarted) { mLoadersStarted = true; if (mLoaders != null) mLoaders.doStart(); }
+        if (mLoaders != null) mLoaders.doReportStart();
+    }
+    void meglerLoadersStop() { if (mLoadersStarted) { mLoadersStarted = false; if (mLoaders != null) mLoaders.doStop(); } }
+    void meglerLoadersViewGone() { if (mLoaders != null) mLoaders.doReportNextStart(); }
+    void meglerLoadersGone() { if (mLoaders != null) mLoaders.doDestroy(); mLoaders = null; mLoadersStarted = false; }
     public void startActivity(Intent i) { mActivity.startActivity(i); }
     public void startActivity(Intent i, Bundle o) { mActivity.startActivity(i, o); }
     public void startActivityForResult(Intent i, int r) { startActivityForResult(i, r, null); }

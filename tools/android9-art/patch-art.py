@@ -573,6 +573,35 @@ patch('runtime/native/java_lang_VMClassLoader.cc', [
 ''', BOOT_FRAMEWORK, 'before'),
 ])
 
+# And a DelegateLastClassLoader's: the boot class path's classes come before its own files', and here those of Megler's framework did not, where ART looks for a class itself
+# (FindClassInBaseDexClassLoader; BootClassLoader.loadClass, above, is asked where it does not know the loaders' chain). Google Play services 26 loads each of its modules with
+# one, and R8 puts into a module an empty class of a name of Android's newer than the module's minSdkVersion that one of its own extends, whose initializer throws: Play Games'
+# sign-in found that one for android.util.FloatProperty as its first button was made, and ended the app (Arknights, 2026-12-27: InflateException, NoClassDefFoundError).
+#
+# Asked at run time alone: a compile has no system class loader.
+LAST_FRAMEWORK = '''    {  // MEGLER: lastframework
+      jobject megler_system = Runtime::Current()->GetSystemClassLoader();
+      if (megler_system != nullptr) {
+        StackHandleScope<1> hs(self);
+        Handle<mirror::ClassLoader> h_system(hs.NewHandle(soa.Decode<mirror::ClassLoader>(megler_system)));
+        if (h_system.Get() != class_loader.Get() &&
+            FindClassInBaseDexClassLoader(soa, self, descriptor, hash, h_system, result) &&
+            *result != nullptr) {
+          return true;  // The class is the framework's: on Android, the boot class path's.
+        }
+      }
+    }
+
+'''
+RUNNING_ONLY += [LAST_FRAMEWORK]
+patch('runtime/class_linker.cc', [
+    ('lastframework', '''    *result = FindClassInBaseDexClassLoaderClassPath(soa, descriptor, hash, class_loader);
+    if (*result != nullptr) {
+      return true;  // Found the class in the current class loader
+    }
+''', LAST_FRAMEWORK, 'before'),
+])
+
 # A method that has become hot in a loop goes on in its compiled code from the middle of that loop (on-stack replacement, OSR): the stub below
 # lays out the compiled method's frame and jumps behind its beginning, where a method puts by the registers it uses of its caller's. At its end
 # the method takes them back from its frame all the same. The stub saved the core registers itself, and gave them back after it; not s16 to
@@ -2065,8 +2094,9 @@ patch('runtime/gc/accounting/atomic_stack.h', [
 # 0.1.0.939 (the stacks' census, by the pages touched): Facebook 100 KB (ExoPlayer), TikTok Lite 72 KB, Spotify 100 KB,
 # of some 600 threads none past 128 KB; the natives test's deep-callbacks (native and Java calling each other 150 levels
 # deep, as Meta's FlexLayout does) takes 3008 bytes a level, 451 KB. The extra is Megler's to say (MeglerSetNativeStackExtra,
-# artvm/mg_artvm.c: 768 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for, and
-# GLSurfaceView's and a render thread (their GL drivers' native code), keep the 1 MB.
+# artvm/mg_artvm.c: 512 KB, the flags art-stack-kb-<N> and art-stack-1m); a thread the app asked a size for,
+# GLSurfaceView's and a render thread (their GL drivers' native code), and Unity's and SDL's own, on which a game's
+# native code runs as on a main thread, keep the 1 MB.
 patch('runtime/thread.cc', [
     ('stackextradef', '''static size_t FixStackSize(size_t stack_size) {''', '''static size_t g_megler_native_stack_extra = 1 * MB;  // MEGLER: stackextradef (patch-art.py)
 
@@ -2085,7 +2115,7 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
   const size_t megler_asked = stack_size;  // MEGLER: stackextrakeep
   stack_size = FixStackSize(stack_size);
   if (g_megler_native_stack_extra < 1 * MB) {
-    // The whole 1 MB for a size the app asked for, and for the GL and render threads, whose drivers' code is deep.
+    // The whole 1 MB for a size the app asked for, for the GL and render threads, whose drivers' code is deep, and for a game's own main one.
     bool full = megler_asked != 0;
     if (!full) {
       ScopedObjectAccess soa(env);
@@ -2094,13 +2124,108 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
       if (name != nullptr && name->IsString()) {
         std::string n = name->AsString()->ToModifiedUtf8();
         full = n.compare(0, 8, "GLThread") == 0 || n.find("RenderThread") != std::string::npos ||
-            n.compare(0, 2, "GL") == 0;
+            n.compare(0, 2, "GL") == 0 || n == "UnityMain" || n == "SDLThread";
       }
     }
     if (full) {
       stack_size += 1 * MB - g_megler_native_stack_extra;
     }
   }''', 'replace'),
+])
+
+# Every thread that runs Java has a table of its local references, 512 entries, 8 KB, and it was a mapping of its own: 64 KB of the addresses on
+# Windows, which hands them out no smaller. The 350 threads of Subway Surfers held 22 MB for 3 (0.1.0.1015). They are had out of pieces of 512 KB, 64 to
+# a piece, and given back for the next thread, empty; a table that grows (Resize) goes to a mapping of its own as before.
+#   - "localtables": the pieces; "localtablestake", "localtablesgive": a thread's table's beginning and end; "localtablesgrow": the end of one that has grown.
+LOCAL_TABLES = '''// MEGLER: localtables (tools/android9-art/patch-art.py)
+// The tables of local references of the threads' first size, out of pieces that stay the process's.
+struct MeglerLocalTables {
+  static constexpr size_t kTable = 512 * sizeof(IrtEntry);  // jni_env_ext.h, kLocalsInitial
+  static constexpr size_t kPiece = 64 * kTable;
+
+  std::mutex lock;
+  std::vector<std::unique_ptr<MemMap>> pieces;
+  std::vector<uint8_t*> free;
+
+  // One of zeroes; null where there is no room for a piece more.
+  uint8_t* Take() {
+    std::lock_guard<std::mutex> mu(lock);
+    if (free.empty()) {
+      std::string error;
+      std::unique_ptr<MemMap> piece(
+          MemMap::MapAnonymous("local ref tables", nullptr, kPiece, PROT_READ | PROT_WRITE, false, false, &error));
+      if (piece == nullptr) {
+        return nullptr;
+      }
+      for (size_t at = kPiece; at != 0; at -= kTable) {
+        free.push_back(piece->Begin() + at - kTable);
+      }
+      pieces.push_back(std::move(piece));
+    }
+    uint8_t* table = free.back();
+    free.pop_back();
+    return table;
+  }
+
+  // Back again, if it is one of these.
+  void Give(uint8_t* table) {
+    std::lock_guard<std::mutex> mu(lock);
+    for (const std::unique_ptr<MemMap>& piece : pieces) {
+      if (table >= piece->Begin() && table < piece->End()) {
+        memset(table, 0, kTable);
+        free.push_back(table);
+        return;
+      }
+    }
+  }
+};
+
+static MeglerLocalTables& LocalTables() {
+  static MeglerLocalTables* tables = new MeglerLocalTables;  // (Never deleted: threads end after a process's static objects do.)
+  return *tables;
+}
+
+'''
+patch('runtime/indirect_reference_table.cc', [
+    ('localtables', '''IndirectReferenceTable::IndirectReferenceTable(size_t max_count,
+''', LOCAL_TABLES, 'before'),
+    ('localtablesincludes', '''#include <cstdlib>
+''', '''#include <memory>  // MEGLER: localtablesincludes
+#include <mutex>
+#include <vector>
+''', 'after'),
+    ('localtablestake', '''  table_mem_map_.reset(MemMap::MapAnonymous("indirect ref table", nullptr, table_bytes,
+                                            PROT_READ | PROT_WRITE, false, false, error_msg));
+''', '''  if (desired_kind == kLocal && table_bytes == MeglerLocalTables::kTable) {  // MEGLER: localtablestake
+    uint8_t* table = LocalTables().Take();
+    if (table != nullptr) {
+      table_mem_map_.reset(MemMap::MapDummy("indirect ref table", table, table_bytes));
+    }
+  }
+  if (table_mem_map_ == nullptr) {
+    table_mem_map_.reset(MemMap::MapAnonymous("indirect ref table", nullptr, table_bytes,
+                                              PROT_READ | PROT_WRITE, false, false, error_msg));
+  }
+''', 'replace'),
+    ('localtablesgive', '''IndirectReferenceTable::~IndirectReferenceTable() {
+}
+''', '''IndirectReferenceTable::~IndirectReferenceTable() {
+  if (kind_ == kLocal && table_mem_map_ != nullptr) {  // MEGLER: localtablesgive
+    uint8_t* table = table_mem_map_->Begin();
+    table_mem_map_.reset();
+    LocalTables().Give(table);
+  }
+}
+''', 'replace'),
+    ('localtablesgrow', '''  memcpy(new_map->Begin(), table_mem_map_->Begin(), table_mem_map_->Size());
+  table_mem_map_ = std::move(new_map);
+''', '''  memcpy(new_map->Begin(), table_mem_map_->Begin(), table_mem_map_->Size());
+  uint8_t* megler_table = table_mem_map_->Begin();  // MEGLER: localtablesgrow
+  table_mem_map_ = std::move(new_map);
+  if (kind_ == kLocal) {
+    LocalTables().Give(megler_table);
+  }
+''', 'replace'),
 ])
 
 # The JIT's code cache stays writable and executable for good, as Android 10's JIT has it where it cannot have two views.
@@ -6944,6 +7069,170 @@ static bool g_megler_keep_context = false;
       }
       ArtDexFileLoader::MeglerKeepExtracted(g_megler_keep_context, thread_count_);
 ''', 'replace'),
+])
+
+# An app image (--app-image-file): the classes an app's profile names, loaded and linked, for ART to map as the app starts. Its writer takes the app's
+# class loader for the only one with classes; Megler's framework has a loader of its own, the app's parent, and the libraries of an
+# older Android another. Their classes are none of the image's (PruneAppImageClassInternal), and neither are their tables.
+patch('dex2oat/linker/image_writer.h', [
+    ('apploaderfield', '''  std::unordered_set<mirror::ClassLoader*> class_loaders_;
+''', '''
+  // MEGLER: apploaderfield -- the loader of the DEX files that are compiled; those with a class table beside it are its parents.
+  mirror::ClassLoader* megler_app_loader_ = nullptr;
+''', 'after'),
+])
+patch('dex2oat/linker/image_writer.cc', [
+    ('apploaderchild', '''      DCHECK(class_loader_ == nullptr);
+      class_loader_ = class_loader;
+''', '''      // MEGLER: apploaderchild -- the one that is no other's parent.
+      bool megler_parent = false;
+      for (ObjPtr<mirror::ClassLoader> child = class_loader_; child != nullptr; child = child->GetParent()) {
+        megler_parent |= child == class_loader;
+      }
+      if (!megler_parent) {
+        class_loader_ = class_loader;
+      }
+''', 'replace'),
+    ('apploaderkept', '''    DCHECK_EQ(class_loader != nullptr, compile_app_image_);
+''', '''    megler_app_loader_ = class_loader.Ptr();  // MEGLER: apploaderkept
+''', 'after'),
+    ('apploadercaches', '''    // Pass the class loader associated with the DexCache. This can either be
+''', '''    if (!IsInBootImage(dex_cache.Ptr()) &&  // MEGLER: apploadercaches -- (the framework's go with its classes)
+        dex_file_oat_index_map_.find(dex_cache->GetDexFile()) == dex_file_oat_index_map_.end()) {
+      continue;
+    }
+''', 'before'),
+    ('apploadertable', '''      if (class_loader->GetClassTable() != nullptr) {
+''', '''      if (class_loader->GetClassTable() != nullptr && class_loader == megler_app_loader_) {  // MEGLER: apploadertable
+''', 'replace'),
+])
+
+# And one such image in a process: another of the app's processes that is hosted in this one opens the app's code for a loader of its own (megler.Processes). ART
+# put the image in a second time, at another place, every address in it written anew, and then found the loader none it knows: 0.4 s for nothing. That
+# loader's classes are made as they are asked for.
+patch('runtime/oat_file_assistant.cc', [
+    ('apploaderonce', '''  std::string error_msg;
+  ScopedObjectAccess soa(Thread::Current());
+  std::unique_ptr<gc::space::ImageSpace> ret =
+''', '''  std::string error_msg;
+  ScopedObjectAccess soa(Thread::Current());
+  // MEGLER: apploaderonce
+  for (gc::space::ContinuousSpace* space : Runtime::Current()->GetHeap()->GetContinuousSpaces()) {
+    if (space->IsImageSpace() && art_file == space->GetName()) {
+      return nullptr;
+    }
+  }
+  std::unique_ptr<gc::space::ImageSpace> ret =
+''', 'replace'),
+])
+
+# An image of classes named by a list (--image-classes, tools/android9-art-image.sh). A class that an earlier DEX file of the boot class path has too -- Megler's
+# libcore overlay is ahead of Android's files -- is that file's: the later one's methods of the same name are none of the image's, and the writer ended on
+# the first that the overlay's class has not (Duration.toSeconds of core-oj.jar).
+patch('dex2oat/linker/oat_writer.cc', [
+    ('imageclassof', '''    return writer_->GetCompilerDriver()->IsImageClass(class_descriptor);
+''', '''    if (!writer_->GetCompilerDriver()->IsImageClass(class_descriptor)) {
+      return false;
+    }
+    // MEGLER: imageclassof -- the class of that name is this DEX file's, not an earlier one's.
+    Thread* self = Thread::Current();
+    ObjPtr<mirror::Class> klass = class_linker_->LookupResolvedType(
+        dex_file_->GetClassDef(class_def_index_).class_idx_,
+        class_linker_->FindDexCache(self, *dex_file_),
+        class_loader_);
+    return klass == nullptr || &klass->GetDexFile() == dex_file_;
+''', 'replace'),
+])
+
+# What an app runs on this phone, noted as it runs by ART's profile saver (core/src/artvm/mg_artvm.c, own_profile_ready) into a file that begins as the profile the
+# app's APK brings. The DEX files that profile names are made the opened files' own first, each known by its checksum, as for a compile ("profilekeys"): else what is
+# noted would stand beside them, and a compile take one of the two. And what the start came to is written as soon as it is known: ART waits for the JIT to have
+# compiled something more, which in an app compiled ahead of time comes late or never.
+patch('runtime/jit/profile_compilation_info.h', [
+    ('ownprofilenames', '''  bool UpdateProfileKeys(const std::vector<std::unique_ptr<const DexFile>>& dex_files);
+''', '''
+  // MEGLER: ownprofilenames -- the DEX files that both have, by their checksums, named as `other` names them.
+  void MeglerNamesOf(const ProfileCompilationInfo& other);
+''', 'after'),
+])
+patch('runtime/jit/profile_compilation_info.cc', [
+    ('ownprofilenamesbody', '''bool ProfileCompilationInfo::UpdateProfileKeys(
+''', '''// MEGLER: ownprofilenamesbody
+void ProfileCompilationInfo::MeglerNamesOf(const ProfileCompilationInfo& other) {
+  for (const DexFileData* dex_data : other.info_) {
+    MeglerNameDexFile(dex_data->profile_key, dex_data->checksum);
+  }
+}
+
+''', 'before'),
+])
+patch('runtime/jit/profile_saver.cc', [
+    ('ownprofilejust', '''void ProfileSaver::Run() {
+''', '''// MEGLER: ownprofilejust -- the start's classes and methods have just been looked through: not again for the save that follows (the saver's thread alone).
+static bool g_megler_just_fetched = false;
+
+''', 'before'),
+    ('ownprofileatonce', '''  FetchAndCacheResolvedClassesAndMethods(/*startup*/ true);
+''', '''  if (!ShuttingDown(self)) {  // MEGLER: ownprofileatonce
+    g_megler_just_fetched = true;
+    ProcessProfilingInfo(/*force_save*/false, /*number_of_new_methods*/nullptr);
+  }
+''', 'after'),
+    ('ownprofilefetched', '''  FetchAndCacheResolvedClassesAndMethods(/*startup*/ false);
+''', '''  if (g_megler_just_fetched) {  // MEGLER: ownprofilefetched
+    g_megler_just_fetched = false;
+  } else {
+    FetchAndCacheResolvedClassesAndMethods(/*startup*/ false);
+  }
+''', 'replace'),
+    ('ownprofilekeys', '''      uint64_t last_save_number_of_methods = info.GetNumberOfMethods();
+''', '''      {  // MEGLER: ownprofilekeys
+        auto megler_noted = profile_cache_.find(filename);
+        if (megler_noted != profile_cache_.end()) {
+          info.MeglerNamesOf(*megler_noted->second);
+        }
+      }
+''', 'before'),
+])
+
+# A class of a parent's that the parent has made already. The system class loader has Megler's framework, and every app's loader is below it, so an app's first use of
+# each of the framework's classes comes this way. ART went on to define the class once more -- memory for it, its DEX file's cache looked up, its lock -- and found as it put it into
+# the loader's table that it was there. On Android the parent is the boot class path, whose classes it does look up first (FindClassInBootClassLoaderClassPath).
+PARENT_FOUND = '''      {  // MEGLER: parentfound
+        ObjPtr<mirror::Class> found = LookupClass(soa.Self(), descriptor, hash, class_loader.Get());
+        if (found != nullptr) {
+          ret = EnsureResolved(soa.Self(), descriptor, found);
+          if (ret == nullptr) {
+            CHECK(soa.Self()->IsExceptionPending()) << descriptor;
+            soa.Self()->ClearException();
+          }
+          return false;
+        }
+      }
+'''
+RUNNING_ONLY += [PARENT_FOUND]
+patch('runtime/class_linker.cc', [
+    ('parentfound', '''      ObjPtr<mirror::Class> klass = DefineClass(soa.Self(),
+                                                descriptor,
+                                                hash,
+                                                class_loader,
+                                                *cp_dex_file,
+                                                *dex_class_def);
+''', PARENT_FOUND, 'before'),
+])
+
+
+# An image of the classes beside the code of a DEX file that a megler.ServiceClassLoader opens (--app-image-file: Google Play services' in every app, artvm/mg_artvm.c,
+# GMS_IMAGE_AT): the class linker takes one for a PathClassLoader alone, by its exact class, and else gives it back, mapped and with every address in it written anew.
+#   - "svcimage": the loader is a PathClassLoader here too (as in "svcpath").
+SERVICE_IMAGE = ''' &&
+        !MeglerIsServiceClassLoader(soa, class_loader->GetClass())  // MEGLER: svcimage
+    '''
+RUNNING_ONLY += [SERVICE_IMAGE]
+patch('runtime/class_linker.cc', [
+    ('svcimage', ''') {
+      *error_msg = StringPrintf("Unknown class loader type %s",
+''', SERVICE_IMAGE, 'before'),
 ])
 
 

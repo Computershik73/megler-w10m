@@ -41,6 +41,8 @@ typedef ssize_t (*get_size)(void *user);
     X(bool_t, AMediaFormat_getRect, (void *, const char *, int32_t *, int32_t *, int32_t *, int32_t *)) \
     X(bool_t, AMediaFormat_getDouble, (void *, const char *, double *))                       \
     X(void, AMediaFormat_setDouble, (void *, const char *, double))                           \
+    X(void, AMediaFormat_setInt32, (void *, const char *, int32_t))                           \
+    X(void, AMediaFormat_setString, (void *, const char *, const char *))                     \
     X(void *, AMediaDataSource_new, (void))                                                   \
     X(void, AMediaDataSource_delete, (void *))                                                \
     X(void, AMediaDataSource_setUserdata, (void *, void *))                                   \
@@ -179,6 +181,66 @@ static void decode(void *x, void *codec, tally *t, int video, int window)
     }
 }
 
+/* Five pictures of 64x48, each of a grey of its own, made H.264 of: the units that came, the keys among them, the codec's own data. */
+static void encode(char *text, size_t room)
+{
+    const int32_t w = 64, h = 48;
+    const int64_t give = now_ms() + 20000;
+    void *f = p_AMediaFormat_new(), *codec = p_AMediaCodec_createEncoderByType("video/avc"), *csd = NULL;
+    int given = 0, units = 0, keys = 0, config = 0, ended = 0, rc;
+    int64_t last = -1;
+    size_t csd_size = 0;
+    if (!codec) {
+        snprintf(text, room, "none");
+        return;
+    }
+    p_AMediaFormat_setString(f, "mime", "video/avc");
+    p_AMediaFormat_setInt32(f, "width", w);
+    p_AMediaFormat_setInt32(f, "height", h);
+    p_AMediaFormat_setInt32(f, "color-format", 21);
+    p_AMediaFormat_setInt32(f, "bitrate", 200000);
+    p_AMediaFormat_setInt32(f, "frame-rate", 30);
+    p_AMediaFormat_setInt32(f, "i-frame-interval", 10);
+    rc = p_AMediaCodec_configure(codec, f, NULL, NULL, 1);     /* AMEDIACODEC_CONFIGURE_FLAG_ENCODE */
+    if (!rc) rc = p_AMediaCodec_start(codec);
+    while (!rc && !ended && now_ms() < give) {
+        info i;
+        ssize_t at = given <= 5 ? p_AMediaCodec_dequeueInputBuffer(codec, 0) : -1;
+        if (at >= 0) {
+            size_t size = 0;
+            uint8_t *to = p_AMediaCodec_getInputBuffer(codec, (size_t)at, &size);
+            if (given == 5 || !to || size < (size_t)(w * h * 3 / 2)) {
+                p_AMediaCodec_queueInputBuffer(codec, (size_t)at, 0, 0, 0, 4);
+                given = 6;
+            } else {
+                memset(to, 40 + 30 * given, (size_t)(w * h));
+                memset(to + w * h, 128, (size_t)(w * h / 2));
+                p_AMediaCodec_queueInputBuffer(codec, (size_t)at, 0, (size_t)(w * h * 3 / 2), (uint64_t)(given * 33333), 0);
+                given++;
+            }
+        }
+        at = p_AMediaCodec_dequeueOutputBuffer(codec, &i, 10000);
+        if (at == -2) {
+            void *of = p_AMediaCodec_getOutputFormat(codec);
+            p_AMediaFormat_getBuffer(of, "csd-0", &csd, &csd_size);
+            p_AMediaFormat_delete(of);
+        }
+        if (at < 0) continue;
+        if (i.flags & 4) ended = 1;
+        if (i.flags & 2) config++;
+        else if (i.size > 0 && i.time_us > last) {
+            units++;
+            keys += i.flags & 1;
+            last = i.time_us;
+        }
+        p_AMediaCodec_releaseOutputBuffer(codec, (size_t)at, 0);
+    }
+    p_AMediaCodec_stop(codec);
+    p_AMediaCodec_delete(codec);
+    p_AMediaFormat_delete(f);
+    snprintf(text, room, "%d: %d units, %d key, config=%d csd=%d ended=%d", rc, units, keys, config, csd_size > 4, ended);
+}
+
 /* The asynchronous way: all of it in the codec's own callbacks. */
 typedef struct async_run {
     void *x;
@@ -251,7 +313,7 @@ static void *own_thread(void *out)
 JNIEXPORT jstring JNICALL Java_megler_test_natives_Media_film(JNIEnv *env, jclass cls, jobject surface, jint fd, jlong from, jlong length, jint sound, jlong sound_from, jlong sound_length, jint again)
 {
     const char *missing = look_up(), *mime = "";
-    char text[1400], *name = NULL;
+    char text[1400], made[120], *name = NULL;
     size_t at = 0, csd = 0;
     void *x, *f, *g, *codec, *source, *csd0 = NULL;
     ANativeWindow *window;
@@ -292,7 +354,8 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Media_film(JNIEnv *env, jclas
         return (*env)->NewStringUTF(env, text);
     }
     p_AMediaCodec_getName(codec, &name);
-    SAY("; %s encoder=%d", name ? name : "?", p_AMediaCodec_createEncoderByType(mime) != NULL);
+    encode(made, sizeof(made));
+    SAY("; %s encoder=%s", name ? name : "?", made);
     p_AMediaCodec_releaseName(codec, name);
     memset(&t, 0, sizeof(t));
     rc = p_AMediaCodec_configure(codec, g, NULL, NULL, 0);

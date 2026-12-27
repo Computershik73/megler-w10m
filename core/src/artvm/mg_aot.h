@@ -117,6 +117,12 @@ bool mg_aot_vdex_kept(const char *path);
 /* Whether the last compile, of which `was` (`n` bytes) is the stamp file's text, was of the same DEX files as the one that
    `stamp` begins: the base's, or with `splits` the splits' too. */
 bool mg_aot_same_dex(const char *was, size_t n, const char *stamp, bool splits);
+/*
+ * An app that is given another of its splits after it was compiled -- a feature module Google Play brings when the app asks
+ * for it, TikTok Lite's own code among them -- has the base it had, and so that base's code. How much of the stamp file's
+ * text `was` (`n` bytes) is what `stamp` says, where the splits' words alone are others; 0 where more is, or nothing.
+ */
+size_t mg_aot_same_but_splits(const char *was, size_t n, const char *stamp);
 /* The id of the framework that a file of notes is of, or a file of facts; 0 where the file is neither. */
 u64 mg_aot_framework_of(const char *path);
 /* Where the facts of the framework `id` are for every app, in `aot`. */

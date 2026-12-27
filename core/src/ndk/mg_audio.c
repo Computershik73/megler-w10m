@@ -33,6 +33,7 @@ struct mg_voice {
     u32 frac;                          /* 16.16 fraction between that frame and the next */
     u32 step;                          /* source frames per output frame, 16.16 */
     float pitch;                       /* mg_voice_set_speed: in `step` already */
+    float speed;                       /* and how fast its frames go by, the pitch in it */
     mg_stretch *stretch;               /* what changes its speed besides, NULL: nothing does */
     u32 unfed;                         /* chunks in a row in which the stretcher wanted more than there was */
     u64 heard;                         /* with a stretcher: `position` less what that holds */
@@ -49,6 +50,8 @@ struct mg_voice {
     u32 dry;                           /* frames of silence since it ran dry while playing (0: it has not) */
     bool edge;                         /* it played to the end of the last chunk and had no more then */
     bool last;                         /* it plays what waits, and then rests (mg_voice_play_out) */
+    u64 due, due_at;                   /* mg_voice_heard: where it was at the end of the last chunk it is in, and when that is heard (0: not known) */
+    u64 told;                          /* and the most that has said */
     struct mg_voice *next;
 };
 
@@ -470,6 +473,74 @@ static void record(const i16 *out, u32 frames)
     }
 }
 
+/*
+ * When the app's sound is heard. After each chunk written the shell's output says how long it is from now to that chunk's end at the
+ * ear (megler_audio_host.delay); with how many frames were written so far that is when the output's first frame would have been
+ * heard, `OUT.zero`: one time for as long as the output plays without a break. The output's word is off by some milliseconds from
+ * chunk to chunk -- its blocks end by tens of them -- and `zero` goes a sixteenth of the way to it each time (a quarter at first, while the
+ * output fills), and all of it where it is out by more than 60 ms for ten chunks in a row: another output, or a break in this one.
+ *
+ * Before, what was mixed was said to be heard at once: AudioTrack.getTimestamp gave the mixer's place, getLatency 0, and a player that keeps
+ * its pictures to the sound by those (ExoPlayer, TikTok's) was ahead of it by all that waits after the mixer.
+ */
+static struct {
+    u64 frames;                        /* written since the output was opened */
+    i64 zero;                          /* the monotonic clock's ns */
+    i32 learned, out;                  /* how often it was asked and knew; how often in a row it was far off */
+    volatile i32 delay_us;             /* -1: not known */
+    i32 low, high;                     /* the output's own word since `said_at` */
+    u64 said_at;
+    volatile i32 anew;                 /* another output has been opened: nothing of this is known of it */
+} OUT = { 0, 0, 0, 0, -1, 0, 0, 0, 0 };
+
+static void delay_learned(const megler_run_config *run)
+{
+    const u64 now = mg_time_monotonic_ns();
+    const int us = run->audio.delay ? run->audio.delay(run->audio.user) : -1;
+    mg_voice *v;
+    i64 due;
+    if (mg_atomic_xchg(&OUT.anew, 0)) {
+        OUT.learned = OUT.out = 0;
+        OUT.frames = OUT.said_at = 0;
+        OUT.delay_us = -1;
+    }
+    OUT.frames += MG_AUDIO_CHUNK;
+    if (us >= 0) {
+        const i64 zero = (i64)now + (i64)us * 1000 - (i64)(OUT.frames * 1000000000ull / MG_AUDIO_RATE), off = zero - OUT.zero;
+        if (!OUT.learned) OUT.zero = zero;
+        else if (off > 60000000 || off < -60000000) {
+            if (++OUT.out >= 10) OUT.zero = zero, OUT.out = 0;
+        } else {
+            OUT.zero += off / (OUT.learned < 32 ? 4 : 16);
+            OUT.out = 0;
+        }
+        if (!OUT.learned || us < OUT.low) OUT.low = us;
+        if (!OUT.learned || us > OUT.high) OUT.high = us;
+        if (OUT.learned < 1000000) OUT.learned++;
+    }
+    if (!OUT.learned) return;
+    due = OUT.zero + (i64)(OUT.frames * 1000000000ull / MG_AUDIO_RATE);
+    {
+        const i64 delay = (due - (i64)now) / 1000;
+        OUT.delay_us = (i32)(delay < 0 ? 0 : delay > 5000000 ? 5000000 : delay);
+    }
+    mg_lock_acquire(&g_lock);
+    for (v = g_voices; v; v = v->next)
+        if (!v->dead && v->mixed_to) {
+            v->due = v->stretch ? v->heard : v->position;
+            v->due_at = (u64)due;
+        }
+    mg_lock_release(&g_lock);
+    /* (Said a second after the first sound, and every five minutes: what an app's pictures are kept to.) */
+    if (OUT.learned == 100 || (OUT.said_at && now - OUT.said_at > 300000000000ull)) {
+        mg_info("audio: the app's sound is heard %d ms after it is mixed (the output's own word: %d to %d ms)", OUT.delay_us / 1000, OUT.low / 1000, OUT.high / 1000);
+        OUT.said_at = now;
+        OUT.low = OUT.high = us >= 0 ? us : OUT.delay_us;
+    }
+}
+
+int mg_audio_delay_us(void) { return OUT.delay_us; }
+
 static MG_HOSTCB void mixer_thread(void *arg)
 {
     static float mix[MG_AUDIO_CHUNK * 2];
@@ -583,6 +654,7 @@ static MG_HOSTCB void mixer_thread(void *arg)
             record(out, MG_AUDIO_CHUNK);
             /* Silence is written too: the output paces the mixer, and write returns when there is room for more. */
             run->audio.write(run->audio.user, out, MG_AUDIO_CHUNK);
+            delay_learned(run);
         } else {
             u64 now;
             next += 10000000ull;
@@ -615,6 +687,7 @@ static void ensure_mixer(void)
         g_open_asked = true;
         g_open_tried = run->audio.open;
         g_host_open = run->audio.open && run->audio.open(run->audio.user, MG_AUDIO_RATE);
+        mg_atomic_xchg(&OUT.anew, 1);
         if (!g_host_open) mg_warn("audio: no output; the app's sound is consumed silently");
     }
     /*
@@ -640,7 +713,7 @@ mg_voice *mg_voice_create(int rate, int channels, int bits, bool is_float)
     v->is_float = is_float;
     v->frame_bytes = (u32)(channels * bits / 8);
     v->step = (u32)(((u64)rate << 16) / MG_AUDIO_RATE);
-    v->gain = v->gain_l = v->gain_r = v->pitch = 1.0f;
+    v->gain = v->gain_l = v->gain_r = v->pitch = v->speed = 1.0f;
     v->stream = 3;
     v->max_queue = MAX_QUEUE;
     ensure_mixer();
@@ -773,6 +846,7 @@ bool mg_voice_set_speed(mg_voice *v, float speed, float pitch)
     ok = v->stretch || (tempo >= 0.999f && tempo <= 1.001f);
     if (ok) {
         v->pitch = pitch;
+        v->speed = speed;
         set_step(v);
         /* (Once made, it stays as the voice goes back to its own speed: what it holds goes on into what follows.) */
         if (v->stretch) mg_stretch_tempo(v->stretch, tempo);
@@ -794,6 +868,26 @@ u32 mg_voice_queued(mg_voice *v) { return v->count; }
 u32 mg_voice_played(mg_voice *v) { return v->played; }
 u64 mg_voice_position(mg_voice *v) { return v->stretch ? v->heard : v->position; }
 u32 mg_voice_held(mg_voice *v) { return v->stretch ? (u32)(v->position - v->heard) : 0; }
+
+u64 mg_voice_heard(mg_voice *v)
+{
+    const u64 now = mg_time_monotonic_ns();
+    u64 at;
+    mg_lock_acquire(&g_lock);
+    at = v->stretch ? v->heard : v->position;
+    if (v->due_at) {
+        u64 heard = v->due;
+        if (now < v->due_at) {
+            const double yet = (double)(v->due_at - now) * 1e-9 * (double)v->rate * (double)v->speed;
+            heard = yet < (double)heard ? heard - (u64)yet : 0;
+        }
+        if (heard < at) at = heard;
+    }
+    if (at < v->told) at = v->told;
+    v->told = at;
+    mg_lock_release(&g_lock);
+    return at;
+}
 
 void mg_audio_tap(void (*fn)(void *user, const float *mix, int frames), void *user)
 {

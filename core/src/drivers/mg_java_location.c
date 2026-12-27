@@ -68,6 +68,19 @@ bool mg_jlocation_last(megler_location *fix)
     return g_host.last && g_host.last(g_host.user, fix);
 }
 
+/*
+ * there(): whether the phone has a location to find at all, for its features (PackageManager.hasSystemFeature). Of a shell that has the calls, its answer
+ * to `access` is only waited for where none has come yet and it may be that there is none: Windows' always has one, and finding out whether an app may have it
+ * took 45 to 95 ms of the main thread as Subway Surfers and Lichess started.
+ */
+N(Location_there)
+{
+#if defined(_WIN32)
+    c->ret.z = g_host.access != NULL;
+#else
+    c->ret.z = g_host.access && (g_said_access >= 0 ? g_said_access : mg_jlocation_access(false)) != MEGLER_LOCATION_NONE;
+#endif
+}
 /* access(boolean ask) */
 N(Location_access) { c->ret.i = mg_jlocation_access(c->args[0].i != 0); }
 /* start(int intervalMs) */
@@ -100,6 +113,7 @@ N(Location_last)
 
 static const mg_jhle k_location[] = {
     { "megler/LocationNative", "access", NULL, Location_access },
+    { "megler/LocationNative", "there", NULL, Location_there },
     { "megler/LocationNative", "start", NULL, Location_start },
     { "megler/LocationNative", "stop", NULL, Location_stop },
     { "megler/LocationNative", "last", NULL, Location_last },

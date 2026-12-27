@@ -170,6 +170,8 @@ void publish() {
         shellLog::write("shared folders: Megler's added folders listed for the separate apps in " + narrow(listFile()));
 }
 
+bool any() { return !listed().empty(); }
+
 void offer(bool all, std::function<void(int, int)> done) {
     const std::vector<Folder> megler = listed();
     if (megler.empty()) {

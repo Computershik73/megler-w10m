@@ -23,7 +23,7 @@ package android.media;
 
 import java.util.ArrayList;
 
-/** The decoders Megler has (see MediaCodecInfo): H.264, HEVC, VP9 and VP8 video, AAC and MP3 audio. No encoders. */
+/** The codecs Megler has (see MediaCodecInfo): decoders of H.264, HEVC, VP9 and VP8 video, AAC and MP3 audio; an encoder of AAC, and Windows' encoders of H.264 and HEVC. */
 public final class MediaCodecList {
     public static final int REGULAR_CODECS = 0, ALL_CODECS = 1;
     private static MediaCodecInfo[] sInfos;
@@ -50,9 +50,22 @@ public final class MediaCodecList {
                 l.add(new MediaCodecInfo("c2.megler.mp3.decoder", false, MediaCodecInfo.CodecCapabilities.audio(MediaFormat.MIMETYPE_AUDIO_MPEG, 2, new int[0])));
             for (String kind : megler.media.Sounds.KINDS)
                 l.add(new MediaCodecInfo("c2.megler." + kind.substring(6).replace('-', '.') + ".decoder", false, MediaCodecInfo.CodecCapabilities.sound(kind, 8, kind.startsWith("audio/g711") ? 48000 : 655350)));
+            l.add(new MediaCodecInfo("c2.android.aac.encoder", true, MediaCodecInfo.CodecCapabilities.encoder(MediaFormat.MIMETYPE_AUDIO_AAC, 2,
+                new int[] { MediaCodecInfo.CodecProfileLevel.AACObjectLC }, megler.media.AacEncoder.RATES, 8000, 320000)));
+            pictures(l, "c2.megler.avc.encoder", MediaFormat.MIMETYPE_VIDEO_AVC, new int[] { MediaCodecInfo.CodecProfileLevel.AVCProfileConstrainedBaseline,
+                MediaCodecInfo.CodecProfileLevel.AVCProfileBaseline, MediaCodecInfo.CodecProfileLevel.AVCProfileMain });
+            pictures(l, "c2.megler.hevc.encoder", MediaFormat.MIMETYPE_VIDEO_HEVC, new int[] { MediaCodecInfo.CodecProfileLevel.HEVCProfileMain });
             sInfos = l.toArray(new MediaCodecInfo[0]);
         }
         return sInfos;
+    }
+    /** The shell's encoder of pictures of a kind, where it has one (megler.media.PictureEncoder). */
+    private static void pictures(ArrayList<MediaCodecInfo> l, String name, String mime, int[] profiles) {
+        final int[] most = new int[4];
+        if (!megler.media.PictureEncoder.limits(mime, most)) return;
+        final MediaCodecInfo i = new MediaCodecInfo(name, true, MediaCodecInfo.CodecCapabilities.pictures(mime, profiles, new MediaCodecInfo.VideoCapabilities(mime, most[0], most[1], most[2])));
+        i.mMeglerSoftware = most[3] == 0;
+        l.add(i);
     }
     private static void vpx(ArrayList<MediaCodecInfo> l, String name, String mime, int profile) {
         if (!megler.MediaCodecNative.supported(mime)) return;
@@ -80,10 +93,17 @@ public final class MediaCodecList {
     public String findDecoderForFormat(MediaFormat f) {
         String mime = f.getString(MediaFormat.KEY_MIME);
         if (mime == null) return null;
+        return find(mime, f, false);
+    }
+    private static String find(String mime, MediaFormat f, boolean encoder) {
         for (MediaCodecInfo i : infos()) {
+            if (i.isEncoder() != encoder) continue;
             for (String t : i.getSupportedTypes()) if (t.equalsIgnoreCase(mime) && i.getCapabilitiesForType(t).isFormatSupported(f)) return i.getName();
         }
         return null;
     }
-    public String findEncoderForFormat(MediaFormat f) { return null; }
+    public String findEncoderForFormat(MediaFormat f) {
+        final String mime = f.getString(MediaFormat.KEY_MIME);
+        return mime == null ? null : find(mime, f, true);
+    }
 }

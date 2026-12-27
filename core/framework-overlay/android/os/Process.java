@@ -38,7 +38,10 @@ public class Process {
      * with its modules changed (ChimeraModuleLdr: "Module config changed, forcing restart due to module ..."). On Android
      * that is GmsCore's process; here it is the app's, and WhatsApp closed under its first screen two seconds after Google
      * Play services had loaded a new module (690, a Lumia 650). Their call ends nothing here: the app goes on, and its next
-     * start has their new modules. A pid other than the process's names no process here. Who ends the app is in the log.
+     * start has their new modules. Nor does that of a module of theirs the app's client library has loaded, their loader of
+     * modules, which ends the app on Android too -- there they take new modules in as the phone lies unused, here as an app is
+     * opened: Via closed 8 s after its start on the HP Elite x3 (0.1.0.1020, DynamiteLoaderV2Impl: "Module config changed").
+     * A pid other than the process's names no process here. Who ends the app is in the log.
      *
      * The app's own call ends the process there and then and does not return, as Android's (a SIGKILL): the code after it
      * is written to never run. Returning from it, with the app only asked to finish, left libGDX's AndroidGraphics.pause
@@ -53,7 +56,7 @@ public class Process {
             android.util.Log.w("Megler", "Process.killProcess(" + pid + "): no process of that id here; nothing ended");
             return;
         }
-        if (megler.MicroG.calledByHosted()) {
+        if (megler.MicroG.calledByHosted() || megler.MicroG.calledByModule()) {
             android.util.Log.w("Megler", "Process.killProcess: Google Play services' own code ends their process to start them again; "
                 + "here that process is the app's, which goes on", new Throwable("asked here"));
             return;

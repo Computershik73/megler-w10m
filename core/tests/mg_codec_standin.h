@@ -12,6 +12,11 @@
  * turned. Each AAC packet is 1024 frames of sound at the rate and channels opened
  * with, each MP3 push 1152; the samples are a 440 Hz tone at a quarter of full scale. Its H.264 decoder's limits are a
  * weak phone's, 720p at 30 (said as 720 x 1280); for the other kinds it cannot say.
+ *
+ * And an encoder of H.264, no other: a unit for each picture, one later than it (the last at the end), with the mark
+ * between pictures (an access unit delimiter) and, where it stands alone, an SPS and a PPS in front of its slice. The slice
+ * says what the picture was: the mean light of its four quarters, above and below, left and right, and of its two colours. The
+ * decoder draws a unit of the encoder's so.
  */
 #ifndef MG_CODEC_STANDIN_H
 #define MG_CODEC_STANDIN_H
@@ -28,6 +33,7 @@ int mg_codec_standin_luma(int64_t time_us);
 
 typedef struct mg_codec_standin_counts {
     int opened, closed, pushed, refused, flushed, drained, pictures_out, pictures_released;
+    int encoders_opened, encoders_closed, encoded, bits; /* (bits: what the last encoder was told last) */
 } mg_codec_standin_counts;
 void mg_codec_standin_counts_get(mg_codec_standin_counts *out);
 

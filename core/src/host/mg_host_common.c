@@ -267,6 +267,15 @@ bool mg_path_mkdirs(const char *path)
     return ok;
 }
 
+#if !defined(__QNXNTO__)
+/* (BlackBerry 10's: mg_host_posix.c.) */
+bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at)
+{
+    (void)f; (void)offset; (void)size; (void)at;
+    return false;
+}
+#endif
+
 u8 *mg_file_read_all(const char *path, size_t *size)
 {
     mg_file *f = mg_file_open(path, MG_O_READ, NULL);
@@ -278,7 +287,9 @@ u8 *mg_file_read_all(const char *path, size_t *size)
         mg_file_close(f);
         return NULL;
     }
-    buf = (u8 *)mg_alloc((size_t)st.size + 1);
+    /* (Not made zero first: it is all written now.) */
+    buf = (u8 *)malloc((size_t)st.size + 1);
+    if (!buf) buf = (u8 *)mg_alloc((size_t)st.size + 1);
     while (got < (size_t)st.size) {
         i64 r = mg_file_read(f, buf + got, (size_t)st.size - got, NULL);
         if (r <= 0) break;

@@ -252,6 +252,15 @@ public final class AppRunner {
         else if (took >= 1000000) sSteps.append(sSteps.length() == 0 ? "" : ", ").append(done).append(' ').append((took + 500000) / 1000000);
         sStepAt = now;
     }
+    /* Until the thread has ended, whoever interrupts this one meanwhile. */
+    private static void waitFor(Thread t) {
+        boolean interrupted = false;
+        for (;;) {
+            try { t.join(); break; }
+            catch (InterruptedException e) { interrupted = true; }
+        }
+        if (interrupted) Thread.currentThread().interrupt();
+    }
     private static void sayStepsBefore(String what) {
         android.util.Log.i("Megler", "start: Megler's own part before " + what + " took " + (sStepAt - sStepsBegan + 500000) / 1000000 + " ms" + (sSteps.length() == 0 ? "" : ", of it (ms) " + sSteps));
     }
@@ -266,9 +275,11 @@ public final class AppRunner {
         step("the profiles");
         android.webkit.MimeTypeMap.meglerInstallDefault();
         step("MIME types");
-        KeyStoreProvider.install();
-        IntegrityTools.installProfile();
-        step("the key store");
+        /* (The security providers, Conscrypt's library loaded for them, take 24 ms on an HP Elite x3 and wait for nothing here: beside the rest, on a thread
+           of their own, which is waited for before the app's own code.) */
+        final Thread keys = new Thread(() -> { KeyStoreProvider.install(); IntegrityTools.installProfile(); }, "Megler start");
+        keys.start();
+        step("the key store's thread");
         Looper.prepareMainLooper();
         sHandler = new Handler(Looper.getMainLooper());
         /* as RuntimeInit: every exception nothing caught is logged before any handler has it (its LoggingHandler, the pre-handler
@@ -300,8 +311,17 @@ public final class AppRunner {
         Preload.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
         PhoneSettings.started();
+        step("the settings");
         Screen.started();
-        step("the settings and the screen");
+        step("the resources and the screen");
+        installClassLoader();
+        step("the class loader");
+        waitFor(keys);
+        step("the key store");
+        // (All up to here is Megler's own, and may run while the shell still lays its window out and asks Windows what the phone is, megler_app_waits: that is
+        // waited for before anything the shell is asked, or the app's own code, comes.)
+        if (Native.waitForShell()) Screen.changed();
+        step("the shell");
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
         // that process for it. The Google app's launcher activity is in ":googleapp", and its Application builds the object
@@ -324,8 +344,6 @@ public final class AppRunner {
         Manifest.Component first = again != null ? again.first : request != null && !relayed(request) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
         step("the process");
-        installClassLoader();
-        step("the class loader");
         ClassLoader pathLoader = classLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());
@@ -1200,7 +1218,7 @@ public final class AppRunner {
     /* A screen of the system's that Android's Settings asked for and Megler has not got: the user is told so. */
     private static void notHere(Intent i, Activity over) {
         android.util.Log.w("Megler", "startActivity " + i + ": a screen of the system's that is not here");
-        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, "This screen is not in Megler", android.widget.Toast.LENGTH_LONG).show());
+        if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, Words.of("This screen is not in Megler"), android.widget.Toast.LENGTH_LONG).show());
     }
     /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
     private static final String PHONE_PROCESS = "com.android.phone";

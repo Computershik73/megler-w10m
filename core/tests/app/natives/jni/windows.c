@@ -403,6 +403,45 @@ JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureLock(JNIEnv *e
     return (*env)->NewStringUTF(env, text);
 }
 
+/*
+ * The same surface drawn in software in YV12, 32 x 16, as TikTok Lite's own decoder draws its videos: a grey frame and then one
+ * of the quarters' colours as BT.601 has them. V's plane comes before U's, each at half the size with rows of half the
+ * luma's, to the next 16 bytes (android.graphics.ImageFormat.YV12). What the last lock and post gave.
+ */
+JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_textureYv12(JNIEnv *env, jclass cls, jobject surface)
+{
+    static const uint8_t grey[3] = { 126, 128, 128 }, colours[4][3] = { { 81, 90, 240 }, { 145, 54, 34 }, { 41, 240, 110 }, { 235, 128, 128 } };
+    ANativeWindow *win = ANativeWindow_fromSurface(env, surface);
+    ANativeWindow_Buffer buffer;
+    char text[120];
+    int geometry, rc = -99, post = -99, n, x, y;
+    (void)cls;
+    if (!win) return (*env)->NewStringUTF(env, "no window");
+    geometry = ANativeWindow_setBuffersGeometry(win, 32, 16, 0x32315659);
+    memset(&buffer, 0, sizeof(buffer));
+    for (n = 0; n < 2; n++) {
+        memset(&buffer, 0, sizeof(buffer));
+        rc = ANativeWindow_lock(win, &buffer, NULL);
+        if (rc == 0) {
+            const int half = (buffer.stride / 2 + 15) & ~15;
+            uint8_t *luma = (uint8_t *)buffer.bits, *v = luma + (size_t)buffer.stride * (size_t)buffer.height, *u = v + (size_t)half * (size_t)(buffer.height / 2);
+            for (y = 0; y < buffer.height; y++)
+                for (x = 0; x < buffer.width; x++) luma[y * buffer.stride + x] = (n ? colours[quarter_of(x, y, buffer.width, buffer.height)] : grey)[0];
+            for (y = 0; y < buffer.height / 2; y++)
+                for (x = 0; x < buffer.width / 2; x++) {
+                    const uint8_t *of = n ? colours[quarter_of(x, y, buffer.width / 2, buffer.height / 2)] : grey;
+                    u[y * half + x] = of[1];
+                    v[y * half + x] = of[2];
+                }
+            post = ANativeWindow_unlockAndPost(win);
+        }
+    }
+    snprintf(text, sizeof(text), "%dx%d stride=%d format=0x%x geometry=%d rc=%d post=%d", buffer.width, buffer.height, buffer.stride, (unsigned)buffer.format,
+             geometry, rc, post);
+    ANativeWindow_release(win);
+    return (*env)->NewStringUTF(env, text);
+}
+
 /* `frames` more frames on that surface, drawn and posted as textureLock draws and posts its one: what each lock and post gave. */
 JNIEXPORT jstring JNICALL Java_megler_test_natives_Windows_texturePost(JNIEnv *env, jclass cls, jobject surface, jint frames)
 {

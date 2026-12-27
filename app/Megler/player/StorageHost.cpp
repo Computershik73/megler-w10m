@@ -129,6 +129,7 @@ struct Counts {
     Detour deleteByBroker; // not deleted through a handle at all, and the broker's DeleteAsync asked
     Detour folderNotMoved; // a folder not moved to another folder by renaming
     Detour heldByAnother;  // an open refused because something else had the file, and asked again a moment later
+    Detour madeNotGiven;   // a file made and its handle refused, asked of the file itself
 };
 Counts gCounts;
 
@@ -663,6 +664,7 @@ std::string StorageHost::summary() {
         {c.deleteByBroker, "not deleted through a handle, and Windows.Storage's own deleting asked for"},
         {c.folderNotMoved, "a folder not moved to another folder by renaming (the app was told EXDEV)"},
         {c.heldByAnother, "an open refused because something else had the file, and asked again a moment later"},
+        {c.madeNotGiven, "a file made and its handle refused, and asked of the file itself"},
     };
     for (const auto& d : detours)
         if (d.detour.times.load()) text += format("; %s %u times, first with 0x%08X", d.what, d.detour.times.load(), d.detour.first.load());
@@ -879,6 +881,22 @@ HANDLE StorageHost::openOnWorker(const Roots& roots, int root, const std::wstrin
         gCounts.attributesOnly.taken(refused);
         h = ownHandle(item, HAO_READ_ATTRIBUTES, hr);
         if (!h) h = ownHandle(item, HAO_READ, hr);
+    } else if ((flags & MEGLER_STORAGE_CREATE) && errorOf(refused) != MEGLER_STORAGE_EXISTS && errorOf(refused) != MEGLER_STORAGE_BUSY) {
+        // Asked to make a file, the broker refused, and the file is there: at the top of an SD card (D:\, Material Files on
+        // an Alcatel, issue #157) it was made, of no bytes, and the app told that it was not. So the file itself is asked for
+        // its handle, as Windows.Storage's own way to a file it has made. (One that was there before and may not be written
+        // is refused so, too.)
+        h = ownHandle(item, accessOf(flags), hr);
+        gCounts.madeNotGiven.taken(refused);
+        static std::atomic<int> said{0};
+        if (said.fetch_add(1) < 5)
+            shellLog::write(format("storage: \"%s\" is there after its making was refused (0x%08X); the file itself %s", narrow(shown(roots[size_t(root)].link.name, path)).c_str(),
+                                   unsigned(refused), h ? "gives its handle" : format("refuses too (0x%08X)", unsigned(hr)).c_str()));
+        if (h && (flags & MEGLER_STORAGE_TRUNCATE)) {
+            FILE_END_OF_FILE_INFO end = {};
+            SetFileInformationByHandle(h, FileEndOfFileInfo, &end, sizeof(end));
+        }
+        if (!h) hr = refused;
     } else {
         hr = refused;
     }

@@ -18,6 +18,7 @@
 #include "../mg_core.h"
 #include "mg_bionic.h"
 #include "mg_fd.h"
+#include "../adb/mg_sh.h"
 #include "../dvm/mg_dvm.h"
 #include "../ld/mg_ld.h"
 
@@ -333,7 +334,8 @@ static void atfork_run(int which)
  * child by a thread it does not have (a lock taken by another thread at that moment would be taken for good there): the
  * log's, the threads', the descriptors', the mappings', the libraries', the exit handlers'; and the collector's, so that it
  * stops no thread meanwhile (dvm/mg_dvm_gc.c, g_stop_lock). Taken by trying, all of them or none and again a moment later,
- * so that no order among them has to be known; let go of in both after. ntdll holds the heaps', the loader's and the PEB's
+ * so that no order among them has to be known, but for the one that was not to be had, which is waited for and held as the others are tried: of some sixty locks of
+ * 300 threads one was always taken (TikTok Lite on a BlackBerry Leap, whose fork gave up after two seconds of it). Let go of in both after. ntdll holds the heaps', the loader's and the PEB's
  * itself across RtlCloneUserProcess on a Windows that has RtlPrepareForProcessCloning.
  */
 static mg_lock *g_fork_locks[48];
@@ -357,17 +359,23 @@ static void fork_locks_collect(void)
 
 static int fork_locks_take(void)
 {
-    u64 start = mg_time_monotonic_ns();
-    int i, rounds = 0;
+    const u64 start = mg_time_monotonic_ns();
+    int i, first = -1, next;
     fork_locks_collect();
     for (;;) {
+        if (first >= 0)
+            while (!mg_lock_try(g_fork_locks[first])) {
+                if (mg_time_monotonic_ns() - start > 2000000000ull) return -1;
+                mg_sleep_ns(50000ull);
+            }
         for (i = 0; i < g_nfork_locks; i++)
-            if (!mg_lock_try(g_fork_locks[i])) break;
+            if (i != first && !mg_lock_try(g_fork_locks[i])) break;
         if (i == g_nfork_locks) return i;
-        while (i-- > 0) mg_lock_release(g_fork_locks[i]);
-        rounds++;
+        next = i;
+        while (i-- > 0) if (i != first) mg_lock_release(g_fork_locks[i]);
+        if (first >= 0) mg_lock_release(g_fork_locks[first]);
+        first = next;
         if (mg_time_monotonic_ns() - start > 2000000000ull) return -1;
-        mg_sleep_ns(rounds < 20 ? 50000ull : 1000000ull);
     }
 }
 
@@ -460,9 +468,36 @@ bool mg_proc_copy_fits(u64 limit, u64 physical, u64 usage, u64 commit)
     return usage + commit + (64ull << 20) <= limit;
 }
 
+/* A free entry of the table and a pid for it, a child of this process's with its group, session and name; -1: none left. The table's lock held. */
+static int slot_new(int ppid, int exit_signal)
+{
+    proc *me = &T->p[g_self], *c;
+    int i, slot = -1, pid;
+    for (i = 0; i < PROC_MAX && slot < 0; i++)
+        if (T->p[i].state == P_FREE && T->p[i].pid == 0) slot = i;
+    if (slot < 0) return -1;
+    do {
+        pid = T->next_pid++;
+        if (T->next_pid >= 29999) T->next_pid = PROC_PID_BASE;
+    } while (slot_of(pid) >= 0);
+    c = &T->p[slot];
+    memset((void *)c, 0, sizeof(*c));
+    c->pid = pid;
+    c->ppid = ppid;
+    c->exit_signal = exit_signal;
+    c->pgid = me->pgid;
+    c->sid = me->sid;
+    c->dumpable = me->dumpable;
+    c->state = P_RUNNING;
+    memcpy(c->comm, me->comm, sizeof(c->comm));
+    memcpy(c->cmdline, me->cmdline, sizeof(c->cmdline));
+    c->cmdline_len = me->cmdline_len;
+    return slot;
+}
+
 int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
 {
-    int exit_signal = (int)(flags & 0xff), slot = -1, pid = 0, held, r, i;
+    int exit_signal = (int)(flags & 0xff), slot, pid = 0, held, r;
     mg_hproc child = 0;
     u32 host_id = 0;
     char why[200] = "";
@@ -494,28 +529,10 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     atfork_run(0);
     table_lock();
     me = &T->p[g_self];
-    for (i = 0; i < PROC_MAX; i++)
-        if (T->p[i].state == P_FREE && T->p[i].pid == 0) {
-            slot = i;
-            break;
-        }
+    slot = slot_new((flags & CL_PARENT) ? me->ppid : g_pid, exit_signal);
     if (slot >= 0) {
-        do {
-            pid = T->next_pid++;
-            if (T->next_pid >= 29999) T->next_pid = PROC_PID_BASE;
-        } while (slot_of(pid) >= 0);
         c = &T->p[slot];
-        memset((void *)c, 0, sizeof(*c));
-        c->pid = pid;
-        c->ppid = (flags & CL_PARENT) ? me->ppid : g_pid;
-        c->exit_signal = exit_signal;
-        c->pgid = me->pgid;
-        c->sid = me->sid;
-        c->dumpable = me->dumpable;
-        c->state = P_RUNNING;
-        memcpy(c->comm, me->comm, sizeof(c->comm));
-        memcpy(c->cmdline, me->cmdline, sizeof(c->cmdline));
-        c->cmdline_len = me->cmdline_len;
+        pid = c->pid;
         /* Its tracer's, when the tracer asked to follow forks (PTRACE_O_TRACEFORK...): it starts stopped. */
         traced_event = me->tracer && (me->trace_opts & ((flags & CL_VFORK) ? PO_TRACEVFORK : exit_signal == SIG_CHLD ? PO_TRACEFORK : PO_TRACECLONE));
         if (traced_event || (flags & CL_PTRACE && me->tracer)) {
@@ -689,6 +706,256 @@ void mg_proc_exit(int status)
     }
 }
 
+/* ------------------------------------------------------------ a vfork's child in its parent's thread */
+
+#if MG_ARCH_ARM32
+/*
+ * vfork by its number: the child's part run by the thread that made it, in this very process, till it runs a program or ends.
+ *
+ * A vfork's child has its parent's memory, and the thread that made it waits for it: all it has of its own is what the kernel keeps of a process -- its descriptors,
+ * its number, its end. Here it was a copy of the process, as fork's is: every private page counted twice, every thread stopped meanwhile. TikTok's libmetasec_ov.so
+ * runs a command so once a second or two for an app's first minutes (a popen of its own: vfork, close, dup2, close, execve("/system/bin/sh"), _exit(127)) --
+ * each time 170 to 500 ms with the whole app stopped on a BlackBerry Leap, and 270 MB of its memory, till the system ended the app for want of memory (2026-12-27).
+ *
+ * So the system call answers 0 and the thread goes on as the child. What it does with descriptors is kept beside the process's (the numbers that are something else
+ * to it, or nothing), whose own stay as they are. execve of a program that is not here is ENOENT, as ever; of Android's shell or a command of it, it is that
+ * command, on a thread of its own with the child's descriptors (adb/mg_sh.h). At its end, or then, the thread is back at its vfork, with the
+ * registers it had there and the child's number, the memory as the child left it, as Linux has it; and the child is a zombie till it is waited for. Whatever else
+ * the child asks of the system, a program that can be run before all, has the copy made then and there: it goes on with its descriptors as kept, and the parent is
+ * back at its vfork.
+ *
+ * For a system call by its number alone (mg_core.c: at a patched svc's trap the thread's registers are all to be had), of a library that has no exec, _exit or dup2
+ * from libc: one that has them calls them in the child's part, and has the copy at once. The flag vfork-copies has it for every one.
+ */
+enum { VC_FDS = 96, VC_DUPFD = 0, VC_GETFD = 1, VC_SETFD = 2, VC_DUPFD_CLOEXEC = 1030, VC_O_CLOEXEC = 02000000 };
+typedef struct vfork_child {
+    u32 regs[16], cpsr;                     /* as at the vfork: where the parent goes on, */
+    mg_addr back;                           /* and at what address */
+    bool ours;                              /* what is called of libc's now the layer calls, not the child */
+    int n;
+    struct { int fd, is; bool cloexec; } d[VC_FDS];     /* its descriptor `fd` is the parent's `is`; -1: closed */
+} vfork_child;
+
+volatile i32 mg_vfork_children;
+static volatile i32 g_vforks_in_place;
+
+typedef int (*vc_fcntl_fn)(int, int, uintptr_t);
+typedef int (*vc_dup3_fn)(int, int, int);
+typedef int (*vc_close_fn)(int);
+typedef long (*vc_write_fn)(int, const void *, size_t);
+static int vc_fcntl(int fd, int cmd, int arg) { return ((vc_fcntl_fn)mg_bionic_find("fcntl"))(fd, cmd, (uintptr_t)arg); }
+
+/* The parent's descriptor that the child has as `fd`, -1 for none. */
+static int vc_is(const vfork_child *v, int fd)
+{
+    int i;
+    for (i = 0; i < v->n; i++) if (v->d[i].fd == fd) return v->d[i].is;
+    return fd >= 0 && vc_fcntl(fd, VC_GETFD, 0) >= 0 ? fd : -1;
+}
+
+static bool vc_set(vfork_child *v, int fd, int is, bool cloexec)
+{
+    int i;
+    for (i = 0; i < v->n && v->d[i].fd != fd; i++) {}
+    if (i == VC_FDS) return false;
+    if (i == v->n) v->n++;
+    v->d[i].fd = fd;
+    v->d[i].is = is;
+    v->d[i].cloexec = cloexec;
+    return true;
+}
+
+static bool vfork_begin(mg_gthread *g, u32 *regs, const u32 *cpsr, mg_addr pc, mg_addr back)
+{
+    static const char *const own[] = { "_exit", "_Exit", "execve", "execv", "execvp", "execvpe", "execl", "execlp", "execle", "dup2", "dup3", NULL };
+    static int copies = -1;
+    mg_lib *lib = mg_ld_lib_of((const void *)pc);
+    vfork_child *v;
+    if (copies < 0) copies = mg_flag("vfork-copies") || mg_flag("no-fork") ? 1 : 0;
+    if (copies || !lib || mg_ld_lib_imports_any(lib, own) || mg_bionic_has_arm64_process_host() || !table_ready() || T->p[g_self].tracer) return false;
+    v = (vfork_child *)calloc(1, sizeof(*v));
+    if (!v) return false;
+    memcpy(v->regs, regs, sizeof(v->regs));
+    if (cpsr) v->cpsr = *cpsr;
+    v->back = back;
+    g->vfork_child = v;
+    mg_atomic_add(&mg_vfork_children, 1);
+    regs[0] = 0;
+    return true;
+}
+
+static void vfork_over(mg_gthread *g)
+{
+    free(g->vfork_child);
+    g->vfork_child = NULL;
+    mg_atomic_add(&mg_vfork_children, -1);
+}
+
+/* The thread's registers as at its vfork, with what that answers; the address it goes on at. */
+static mg_addr vfork_back(mg_gthread *g, u32 *regs, u32 *cpsr, int answer)
+{
+    vfork_child *v = (vfork_child *)g->vfork_child;
+    const mg_addr back = v->back;
+    memcpy(regs, v->regs, sizeof(v->regs));
+    if (cpsr) *cpsr = v->cpsr;
+    regs[0] = (u32)answer;
+    vfork_over(g);
+    return back;
+}
+
+/* The child a process of its own after all, its descriptors as it left them: 0 there, in the parent its pid or -errno. */
+static int vfork_copy(mg_gthread *g)
+{
+    vfork_child *v = (vfork_child *)g->vfork_child;
+    int by[VC_FDS], pid, i;
+    v->ours = true;
+    pid = mg_proc_fork(SIG_CHLD | CL_VFORK, NULL, NULL, "vfork");
+    if (pid) return pid < 0 ? -*mg_errno_ptr() : pid;
+    /* (What is another's now is put by first: a number may be both.) */
+    for (i = 0; i < v->n; i++) by[i] = v->d[i].is >= 0 && v->d[i].is != v->d[i].fd ? vc_fcntl(v->d[i].is, VC_DUPFD, 256) : -1;
+    for (i = 0; i < v->n; i++) if (v->d[i].is < 0) ((vc_close_fn)mg_bionic_find("close"))(v->d[i].fd);
+    for (i = 0; i < v->n; i++) {
+        if (by[i] >= 0) {
+            ((vc_dup3_fn)mg_bionic_find("dup3"))(by[i], v->d[i].fd, v->d[i].cloexec ? VC_O_CLOEXEC : 0);
+            ((vc_close_fn)mg_bionic_find("close"))(by[i]);
+        } else if (v->d[i].is == v->d[i].fd) {
+            vc_fcntl(v->d[i].fd, VC_SETFD, v->d[i].cloexec ? 1 : 0);
+        }
+    }
+    vfork_over(g);
+    mg_atomic_xchg(&mg_vfork_children, 0);      /* (the copy has this one thread) */
+    return 0;
+}
+
+/* The child's end, no process made of it: a zombie of the table's, the pid the vfork answers; -errno where the table is full. */
+static int vfork_ended(int status)
+{
+    int slot, pid = -GE_AGAIN;
+    table_lock();
+    slot = slot_new(g_pid, SIG_CHLD);
+    if (slot >= 0) {
+        pid = T->p[slot].pid;
+        proc_ended(slot, (status & 0xff) << 8);
+    }
+    table_unlock();
+    if (mg_atomic_add(&g_vforks_in_place, 1) == 1)
+        mg_info("vfork: its child's part was run in the thread that made it, and no copy of the process made: it ended with %d (said once)", status & 0xff);
+    return pid;
+}
+
+/*
+ * A system call by number at its trap (mg_core.c), its registers in `regs`, the svc at `pc`, *target where the thread goes on after it: a vfork, or a call of a
+ * thread that runs a vfork's child. True where it is answered here, with regs, *cpsr and *target as the thread is to go on; false for the call to be made as any.
+ */
+bool mg_proc_vfork_svc(u32 *regs, u32 *cpsr, mg_addr pc, mg_addr *target)
+{
+    mg_gthread *g = mg_gthread_self();
+    vfork_child *v = (vfork_child *)g->vfork_child;
+    int *err = mg_errno_ptr();
+    const int saved = *err, a = (int)regs[0], b = (int)regs[1];
+    int r = 0, is, fd;
+    if (!v) return regs[7] == 190 && vfork_begin(g, regs, cpsr, pc, *target);
+    v->ours = true;
+    switch (regs[7]) {
+    case 1:                                                         /* exit, exit_group */
+    case 248:
+        *target = vfork_back(g, regs, cpsr, vfork_ended(a));
+        *err = saved;
+        return true;
+    case 6:                                                         /* close */
+        if (vc_is(v, a) < 0) r = -GE_BADF;
+        else if (!vc_set(v, a, -1, false)) goto copy;
+        break;
+    case 63:                                                        /* dup2, dup3 */
+    case 358:
+        is = vc_is(v, a);
+        if (is < 0 || b < 0) r = -GE_BADF;
+        else if (a == b) r = regs[7] == 63 ? b : -GE_INVAL;
+        else if (!vc_set(v, b, is, regs[7] == 358 && (regs[2] & VC_O_CLOEXEC))) goto copy;
+        else r = b;
+        break;
+    case 41:                                                        /* dup, fcntl */
+    case 55:
+    case 221:
+        is = vc_is(v, a);
+        if (is < 0) {
+            r = -GE_BADF;
+        } else if (regs[7] == 41 || b == VC_DUPFD || b == VC_DUPFD_CLOEXEC) {
+            for (fd = regs[7] == 41 ? 0 : (int)regs[2]; vc_is(v, fd) >= 0; fd++) {}
+            if (!vc_set(v, fd, is, regs[7] != 41 && b == VC_DUPFD_CLOEXEC)) goto copy;
+            r = fd;
+        } else if (b == VC_GETFD || b == VC_SETFD) {
+            int i;
+            for (i = 0; i < v->n && v->d[i].fd != a; i++) {}
+            if (b == VC_GETFD) r = i < v->n ? v->d[i].cloexec : vc_fcntl(a, VC_GETFD, 0);
+            else if (!vc_set(v, a, is, (regs[2] & 1) != 0)) goto copy;
+        } else {
+            goto copy;
+        }
+        break;
+    case 4:                                                         /* write */
+        is = vc_is(v, a);
+        r = is < 0 ? -GE_BADF : (int)((vc_write_fn)mg_bionic_find("write"))(is, (const void *)(mg_addr)regs[1], (size_t)regs[2]);
+        if (is >= 0 && r < 0) r = -*err;
+        break;
+    case 11:                                                        /* execve */
+        /* Android's shell or a command of it: on a thread of its own, with the child's descriptors and a pid that is the child's from here on (mg_sh.h). */
+        if (mg_sh_has((const char *)(mg_addr)regs[0])) {
+            int end[3], i;
+            for (i = 0; i < 3; i++) end[i] = (is = vc_is(v, i)) < 0 ? -1 : vc_fcntl(is, VC_DUPFD_CLOEXEC, 3);
+            r = mg_sh_start((char *const *)(mg_addr)regs[1], end[0], end[1], end[2], NULL, "vfork");
+            if (r < 0) {
+                r = -*err;
+                break;
+            }
+            *target = vfork_back(g, regs, cpsr, r);
+            *err = saved;
+            return true;
+        }
+        r = -mg_proc_exec_check((const char *)(mg_addr)regs[0], "execve");
+        if (!r) goto copy;
+        break;
+    default:
+    copy:
+        r = vfork_copy(g);
+        *err = saved;
+        if (!r) return false;
+        *target = vfork_back(g, regs, cpsr, r);
+        return true;
+    }
+    v->ours = false;
+    *err = saved;
+    regs[0] = (u32)r;
+    return true;
+}
+
+/*
+ * A function of libc's that asks something of the system, called in such a child's part (MG_VFORK_CALL, mg_bionic.h): the copy is made, and the call goes on there.
+ * The parent, which is in the middle of the function, goes back to its vfork from a fault of its own (mg_core.c): the handler has the thread's registers to set.
+ */
+#define VFORK_BACK 0x00000E4Cu              /* (in the page at 0, which nothing is ever in) */
+void mg_proc_vfork_call(void)
+{
+    mg_gthread *g = mg_gthread_self();
+    int r;
+    if (!g->vfork_child || ((vfork_child *)g->vfork_child)->ours) return;
+    r = vfork_copy(g);
+    if (!r) return;
+    ((vfork_child *)g->vfork_child)->regs[0] = (u32)r;
+    for (;;) (void)*(volatile u32 *)(mg_addr)VFORK_BACK;
+}
+
+bool mg_proc_vfork_fault(mg_fault *f)
+{
+    mg_gthread *g;
+    if (f->address != VFORK_BACK || !f->regs) return false;
+    g = mg_gthread_self();
+    if (!g->vfork_child) return false;
+    mg_fault_resume_at(f, vfork_back(g, f->regs, f->cpsr, (int)((vfork_child *)g->vfork_child)->regs[0]));
+    return true;
+}
+#endif
+
 /* ------------------------------------------------------------ waits */
 
 static bool wait_selects(const proc *p, int sel)
@@ -728,6 +995,16 @@ static void kids_look(void)
  */
 int mg_proc_wait(int sel, int options, int *status, int *si_code)
 {
+    /* (A command of Megler's own shell, which runs in this process under a pid of its own: mg_sh.h.) */
+    if (sel > 0 && (options & W_EXITED)) {
+        int st = 0;
+        const int pid = mg_sh_wait(sel, (options & W_NOHANG) != 0, &st);
+        if (pid >= 0) {
+            if (pid && status) *status = st;
+            if (pid && si_code) *si_code = (st & 0x7f) ? 2 : 1;
+            return pid;
+        }
+    }
     for (;;) {
         u32 seq;
         int i, any = 0, result = 0, st = 0, code = 0;
@@ -819,6 +1096,7 @@ int mg_proc_kill(int pid, int sig)
 {
     int s;
     proc *p;
+    if (sig >= 0 && sig <= 64 && mg_sh_kill(pid, sig)) return 1;
     if (!T || pid == g_pid) return 0;
     if (sig < 0 || sig > 64) {
         mg_set_errno(GE_INVAL);
@@ -941,11 +1219,14 @@ void mg_proc_thread_stop(mg_gthread *t)
             T->p[g_self].regs_ok = 2;
         }
     }
-    mg_atomic_xchg(&t->proc_stopped, 1);
-    mg_atomic_add(&g_stopped_threads, 1);
-    while (mg_proc_stop_all) mg_futex_wait(&mg_proc_stop_all, 1, 50000000ull);
-    mg_atomic_add(&g_stopped_threads, -1);
-    mg_atomic_xchg(&t->proc_stopped, 0);
+    /* (Looked at once more when it says it goes on: a stop that began while it still said it was stopped told it nothing.) */
+    do {
+        mg_atomic_xchg(&t->proc_stopped, 1);
+        mg_atomic_add(&g_stopped_threads, 1);
+        while (mg_proc_stop_all) mg_futex_wait(&mg_proc_stop_all, 1, 50000000ull);
+        mg_atomic_add(&g_stopped_threads, -1);
+        mg_atomic_xchg(&t->proc_stopped, 0);
+    } while (mg_proc_stop_all);
 }
 
 static bool stop_take(void) { return mg_atomic_cas(&g_stopping, 0, 1) == 0; }
@@ -1997,6 +2278,7 @@ static int exec_check(const char *path, const char *how, u8 *eh)
 int mg_proc_exec_check(const char *path, const char *how)
 {
     u8 eh[64];
+    if (mg_sh_has(path)) return 0;
     return exec_check(path, how, eh);
 }
 
@@ -2011,6 +2293,18 @@ int mg_proc_exec(const char *path, char *const *argv, char *const *envp, const c
     u32 phnum, phent;
     u64 phoff;
     bool is64 = sizeof(mg_addr) == 8;
+    MG_VFORK_CALL();
+    /* Android's shell, or a command of it: Megler's own, done by this process and its end (mg_sh.h). */
+    if (mg_sh_has(path)) {
+        int status;
+        mg_fd_close_cloexec();
+        mg_signals_reset_for_exec();
+        mg_bionic_exit_fns_clear();
+        mg_bionic_env_replace(envp);
+        status = mg_sh_main(argv, 0, 1, 2, NULL) << 8;
+        mg_proc_exit(status);
+        mg_host_exit_now(status);
+    }
     e = exec_check(path, how, eh);
     if (e) {
         mg_set_errno(e);

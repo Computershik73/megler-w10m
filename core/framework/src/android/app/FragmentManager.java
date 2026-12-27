@@ -51,11 +51,11 @@ public class FragmentManager {
         } else if (state < old) {
             for (Fragment f : new ArrayList<>(mAdded)) {
                 if (state < HOST_RESUMED && f.mResumed) { f.onPause(); f.mResumed = false; }
-                if (state < HOST_STARTED && f.mStarted) { f.onStop(); f.mStarted = false; }
+                if (state < HOST_STARTED && f.mStarted) { f.onStop(); f.mStarted = false; f.meglerLoadersStop(); }
             }
             if (state == HOST_NONE) for (Fragment f : new ArrayList<>(mAdded)) {
                 if (f.mView != null) { f.onDestroyView(); f.mView = null; }
-                f.onDestroy(); f.onDetach();
+                f.onDestroy(); f.meglerLoadersGone(); f.onDetach();
             }
         }
     }
@@ -73,7 +73,7 @@ public class FragmentManager {
             }
             f.onViewStateRestored(saved);
         }
-        if (mHostState >= HOST_STARTED && !f.mStarted) { f.onStart(); f.mStarted = true; }
+        if (mHostState >= HOST_STARTED && !f.mStarted) { f.onStart(); f.mStarted = true; f.meglerLoadersStart(); }
         if (mHostState >= HOST_RESUMED && !f.mResumed) { f.onResume(); f.mResumed = true; }
     }
     public FragmentTransaction beginTransaction() { return new Tx(); }
@@ -230,9 +230,9 @@ public class FragmentManager {
         f.mRemoving = true;
         menuChanged(f);
         if (f.mResumed) { f.onPause(); f.mResumed = false; }
-        if (f.mStarted) { f.onStop(); f.mStarted = false; }
+        if (f.mStarted) { f.onStop(); f.mStarted = false; f.meglerLoadersStop(); }
         if (f.mView != null) { f.onDestroyView(); if (f.mView.getParent() instanceof ViewGroup) ((ViewGroup) f.mView.getParent()).removeView(f.mView); f.mView = null; }
-        f.onDestroy(); f.onDetach();
+        f.onDestroy(); f.meglerLoadersGone(); f.onDetach();
         f.mAdded = false; f.mMeglerActivityCreated = false;
     }
     /** A <fragment class=... android:id=...> in a layout. */

@@ -55,6 +55,7 @@ typedef struct {
     int sdk;                   /* Build.VERSION.SDK_INT, or 0 */
     const char *const *props;  /* "name=value" system properties, the Build fields among them; NULL-ended */
     const char *const *swaps;  /* "old=new" string constants of its code (mg_dvm_string_swap_add); NULL-ended */
+    bool no_h265;              /* and MediaCodecList names no decoder of H.265 */
     const char *gives;         /* what it is told, for the log */
     const char *because;       /* why, for the log */
 } compat_profile;
@@ -73,18 +74,27 @@ static const char *const k_tiktok_lite_props[] = {
     NULL,
 };
 
-/* (The same length, a header name its server ignores.) */
+/*
+ * (The same length, a header name its server ignores.) That header is the small app's its base is, which runs until Google
+ * Play has brought the rest: "df_edit_filter", 40 MB of code, TikTok Lite itself. That one does not send it, its videos come
+ * as H.265 with H.264 beside, and its server says to it, of the model below, that both are to be decoded by the phone. Where
+ * the phone has no decoder of H.265 of its own, the one MediaCodec gives is a program as the app's own is, and the app holds
+ * it for a chip's: it waits for its first picture for seconds as it starts, gives it up, and begins again with its own
+ * (BlackBerry Leap: 9 samples taken, no picture shown). So none is said to be there (no_h265), which is so, and the app
+ * decodes H.265 itself from the first video on: 25 to 30 frames a second there, of 576x1024.
+ */
 static const char *const k_tiktok_lite_swaps[] = { "x-tt-lite-enable-h265=x-tt-lite-enable-h26x", NULL };
 
 static const compat_profile k_profiles[] = {
-    { "com.zhiliaoapp.musically.go", "TikTok Lite", NEEDS_NO_GPU_H265, 31, k_tiktok_lite_props, k_tiktok_lite_swaps,
-      "of a Redmi Note 7S (xiaomi lavender) on API 31, its request header x-tt-lite-enable-h265 under another name",
-      "this phone decodes no H.265 on its graphics processor: its videos come as H.264 then, which Megler's MediaCodec decodes there" },
+    { "com.zhiliaoapp.musically.go", "TikTok Lite", NEEDS_NO_GPU_H265, 31, k_tiktok_lite_props, k_tiktok_lite_swaps, true,
+      "of a Redmi Note 7S (xiaomi lavender) on API 31, its request header x-tt-lite-enable-h265 under another name, no decoder of H.265 in MediaCodecList",
+      "this phone decodes no H.265 on its graphics processor: its videos come as H.264 where its server lets them, which Megler's MediaCodec "
+      "decodes there, and those of H.265 are its own decoder's" },
 };
 
 /* (Any app's: by what it is built with, not by its package.) */
 static const compat_profile k_flutter_9_x = {
-    NULL, "Flutter", 0, 28, NULL, NULL, "of API 28, Android 9 (Megler's runtime's own), where Flutter's engine draws with Skia",
+    NULL, "Flutter", 0, 28, NULL, NULL, false, "of API 28, Android 9 (Megler's runtime's own), where Flutter's engine draws with Skia",
     "ANGLE draws at Direct3D feature level 9_x here, whose shaders hold none of Impeller's gradients, blurs and filters"
 };
 
@@ -126,6 +136,8 @@ void mg_java_compat_decide(const char *package, bool flutter, int min_sdk)
 }
 
 const char *mg_java_compat_name(void) { return g_applied ? g_applied->name : NULL; }
+
+bool mg_java_compat_no_h265(void) { return g_applied && g_applied->no_h265; }
 
 int mg_java_compat_sdk(void) { return g_applied ? g_applied->sdk : 0; }
 

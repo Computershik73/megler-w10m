@@ -43,6 +43,8 @@ typedef struct mg_nwindow {
     int format;
     const mg_nwindow_ops *ops;     /* a window that is not a driver's (a SurfaceView's: drivers/mg_java_ndk.c); NULL for a driver's */
     i32 dataspace;                 /* what ANativeWindow_setBuffersDataSpace said (ADataSpace); 0, UNKNOWN, before */
+    i64 time_ns;                   /* the time its app gave the next frame drawn with OpenGL ES (mg_egl_presentation_time), 0 too, where... */
+    bool timed;                    /* ...it gave one */
 } mg_nwindow;
 
 /*

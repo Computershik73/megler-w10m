@@ -230,6 +230,7 @@ struct mg_lib {
      */
     mg_ld_text *text;
     bool text_made;            /* the copy that made its text (the others map it) */
+    bool text_spanned;         /* its span shown from the file of its patched pages (mg_ld_text.c, span_show; BlackBerry 10) */
     mg_addr tlo, thi;
     mg_addr lead;              /* how far past a view's granule its first page is: as its bytes are in its file, which its text then shows (mg_ld_text.c) */
     mg_ld_part *parts;
@@ -412,6 +413,11 @@ typedef struct mg_pristine_site {
     i32 offset;        /* its offset from the register */
 } mg_pristine_site;
 u32 mg_patch_pristine_sites(const mg_lib *lib, const u8 *seg, size_t size, mg_pristine_site *out, u32 cap);
+/*
+ * The instructions that put the guest's thread pointer in `reg`, changing nothing else, written at `out` (24 bytes at the
+ * most): how many bytes they are, 0 where the host's thread block is not to be read so.
+ */
+u32 mg_patch_tp_code(u8 *out, bool thumb, int reg);
 /* A site answered at its use, recorded as the loader records it (for the tests): `use` with bit 0 set for Thumb. */
 void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_addr use, i32 offset);
 #endif

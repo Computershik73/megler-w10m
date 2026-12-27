@@ -1118,35 +1118,50 @@ int t_cpu_freq(void)
     return 1;
 }
 
-/* A line of /proc/self/status that starts with `key`, as the kernel writes it ("VmHWM:\t    1234 kB"): its number of
-   kB, or -1. */
-static long status_kb(const char *key)
+/* A line of /proc/self/status's text that starts with `key`, as the kernel writes it ("VmHWM:\t    1234 kB"): its number
+   of kB, or -1. */
+static long status_kb(const char *text, const char *key)
 {
-    char line[256];
-    void *f = fopen("/proc/self/status", "r");
-    long kb = -1;
-    if (!f) return -1;
-    while (kb < 0 && fgets(line, sizeof(line), f)) {
+    const char *line = text;
+    while (*line) {
         int i = 0;
         long n = 0;
         while (key[i] && line[i] == key[i]) i++;
-        if (key[i] || line[i] != ':') continue;
-        i++;
-        while (line[i] == ' ' || line[i] == '\t') i++;
-        if (line[i] < '0' || line[i] > '9') continue;
-        while (line[i] >= '0' && line[i] <= '9') n = n * 10 + (line[i++] - '0');
-        if (line[i] == ' ' && line[i + 1] == 'k' && line[i + 2] == 'B') kb = n;
+        if (!key[i] && line[i] == ':') {
+            i++;
+            while (line[i] == ' ' || line[i] == '\t') i++;
+            if (line[i] >= '0' && line[i] <= '9') {
+                while (line[i] >= '0' && line[i] <= '9') n = n * 10 + (line[i++] - '0');
+                if (line[i] == ' ' && line[i + 1] == 'k' && line[i + 2] == 'B') return n;
+            }
+        }
+        while (*line && *line != '\n') line++;
+        if (*line) line++;
     }
-    fclose(f);
-    return kb;
+    return -1;
 }
 
-/* /proc/self/status's memory lines, as Google Play services' memory metric reads them: VmHWM, VmRSS, VmPeak, VmSize
-   and VmSwap there, the high-water mark not below the resident size, the peak not below the size. 1 when so. */
+/*
+ * /proc/self/status's memory lines, as Google Play services' memory metric reads them: VmHWM, VmRSS, VmPeak, VmSize and
+ * VmSwap there, the high-water mark not below the resident size, the peak not below the size. 1 when so. All of one read:
+ * each read is the file made anew, and a resident size read after the high-water mark was read may be past it (a thread's
+ * allocations between: the iPad 2's core tests, where the mark is the most the core has seen).
+ */
 int t_proc_status(void)
 {
-    long hwm = status_kb("VmHWM"), rss = status_kb("VmRSS"), peak = status_kb("VmPeak"), size = status_kb("VmSize");
-    return hwm >= 0 && rss >= 0 && hwm >= rss && peak >= size && size >= 0 && status_kb("VmSwap") == 0;
+    char text[4096];
+    long hwm, rss, peak, size, got;
+    void *f = fopen("/proc/self/status", "r");
+    if (!f) return 0;
+    got = (long)fread(text, 1, sizeof(text) - 1, f);
+    fclose(f);
+    if (got <= 0) return 0;
+    text[got] = 0;
+    hwm = status_kb(text, "VmHWM");
+    rss = status_kb(text, "VmRSS");
+    peak = status_kb(text, "VmPeak");
+    size = status_kb(text, "VmSize");
+    return hwm >= 0 && rss >= 0 && hwm >= rss && peak >= size && size >= 0 && status_kb(text, "VmSwap") == 0;
 }
 
 /* /proc/self/statm, the process's sizes in pages, as 2GIS's updater reads it: seven numbers on one line, the resident
@@ -5766,6 +5781,138 @@ const char *t_signal_context_seen(void)
     return text;
 }
 
+/*
+ * And of a thread that waits: the ucontext has no code of its to show, a pc of 0, but the stack pointer it had, which Mono's
+ * collector (Xamarin, .NET for Android) scans the thread's stack from. t_signal_waits(alt): a thread in nanosleep sent
+ * SIGUSR2, its handler on the thread's stack or its alternate one. 0, or -1 the handler not set, -2 the thread not started,
+ * -8 no signal within two seconds, -3 a pc, -4 the stack pointer above the thread's waiting function, or 64 KB below it, -5
+ * (ARM64) the first record after the registers not the vector registers', which Mono asserts.
+ */
+static struct { volatile long there, mark, handled, sp, pc, record, end; int alt; } g_sw;
+static char g_sw_stack[32768] __attribute__((aligned(16)));
+static void on_sw_signal(int sig, void *info, void *context)
+{
+    const t_sc_word *w = (const t_sc_word *)context;
+    (void)sig; (void)info;
+    g_sw.sp = (long)w[T_SC_SP];
+    g_sw.pc = (long)w[T_SC_PC];
+#if defined(__aarch64__)
+    g_sw.record = ((const unsigned *)((const char *)context + 464))[0] == 0x46508001u && ((const unsigned *)((const char *)context + 464))[1] == 528;
+#else
+    g_sw.record = 1;
+#endif
+    g_sw.handled++;
+}
+static void *sw_waiter(void *arg)
+{
+    volatile char mark = 0;
+    t_sc_altstack s;
+    (void)arg;
+    memset(&s, 0, sizeof(s));
+    s.sp = g_sw_stack;
+    s.size = sizeof(g_sw_stack);
+    if (g_sw.alt) sigaltstack(&s, 0);
+    g_sw.mark = (long)&mark;
+    g_sw.there = 1;
+    while (!g_sw.end) usleep(5000000);
+    s.flags = 2;                       /* SS_DISABLE */
+    if (g_sw.alt) sigaltstack(&s, 0);
+    return 0;
+}
+long t_signal_waits(int alt)
+{
+    t_sigaction act = T_SIGACTION(on_sw_signal, 0, 4 | (alt ? 0x08000000 : 0)), old;
+    pthread_t t;
+    long until, r = 0;
+    memset(&g_sw, 0, sizeof(g_sw));
+    g_sw.alt = alt;
+    if (sigaction(12, &act, &old)) return -1;
+    if (pthread_create(&t, 0, sw_waiter, 0) != 0) {
+        sigaction(12, &old, 0);
+        return -2;
+    }
+    for (until = now_ms() + 2000; !g_sw.there && now_ms() < until;) usleep(200);
+    usleep(20000);                     /* (in its sleep by now) */
+    g_sw.end = 1;                      /* (the signal ends the sleep, and it the loop) */
+    if (pthread_kill(t, 12)) r = -1;
+    for (until = now_ms() + 2000; !r && !g_sw.handled;)
+        if (now_ms() > until) r = -8;
+        else usleep(200);
+    pthread_join(t, 0);
+    sigaction(12, &old, 0);
+    if (r) return r;
+    if (g_sw.pc) return -3;
+    if (g_sw.sp >= g_sw.mark || g_sw.mark - g_sw.sp > 65536) return -4;
+    return g_sw.record ? 0 : -5;
+}
+
+/*
+ * An alternate signal stack at addresses below the thread's own stack, as Go's heap may lie: t_signal_alt_below(signals): a thread
+ * that spins is sent so many, its handler on that stack. 0; 1 where no such place was found; -1 the handler not set, -2 the thread
+ * not started, -3 the handler elsewhere, -8 no signal within two seconds. (Windows' stack probe goes by the thread's record of
+ * its stack: host/mg_host_win32.c, interrupt_landing.)
+ */
+static struct { volatile long there, stop, handled, elsewhere; char *stack; } g_sb;
+static void on_sb_signal(int sig, void *info, void *context)
+{
+    char here;
+    (void)sig; (void)info; (void)context;
+    if (&here < g_sb.stack || &here >= g_sb.stack + 32768) g_sb.elsewhere++;
+    g_sb.handled++;
+}
+static void *sb_spinner(void *arg)
+{
+    char here;
+    unsigned long at = (unsigned long)&here & ~0xFFFFul, down;
+    t_sc_altstack s;
+    (void)arg;
+    for (down = 0x4000000ul; !g_sb.stack && down < at && down < 0x4000000ul * 512; down += 0x4000000ul) {
+        char *m = (char *)mmap((void *)(at - down), 32768, 3, 0x22, -1, 0);
+        if (m == (char *)-1) continue;
+        if (m < &here) g_sb.stack = m;
+        else munmap(m, 32768);
+    }
+    if (g_sb.stack) {
+        memset(&s, 0, sizeof(s));
+        s.sp = g_sb.stack;
+        s.size = 32768;
+        sigaltstack(&s, 0);
+    }
+    g_sb.there = 1;
+    while (!g_sb.stop && g_sb.stack) __asm__ volatile("" ::: "memory");
+    if (g_sb.stack) {
+        s.flags = 2;                   /* SS_DISABLE */
+        sigaltstack(&s, 0);
+        munmap(g_sb.stack, 32768);
+    }
+    return 0;
+}
+long t_signal_alt_below(int signals)
+{
+    t_sigaction act = T_SIGACTION(on_sb_signal, 0, 4 | 0x10000000 | 0x08000000), old;
+    pthread_t t;
+    long until, r = 0;
+    int i;
+    memset(&g_sb, 0, sizeof(g_sb));
+    if (sigaction(12, &act, &old)) return -1;
+    if (pthread_create(&t, 0, sb_spinner, 0) != 0) {
+        sigaction(12, &old, 0);
+        return -2;
+    }
+    for (until = now_ms() + 2000; !g_sb.there && now_ms() < until;) usleep(200);
+    if (!g_sb.stack) r = 1;
+    for (i = 0; i < signals && !r; i++) {
+        until = now_ms() + 2000;
+        if (pthread_kill(t, 12)) r = -1;
+        while (!r && g_sb.handled <= i)
+            if (now_ms() > until) r = -8;
+    }
+    g_sb.stop = 1;
+    pthread_join(t, 0);
+    sigaction(12, &old, 0);
+    return r ? r : g_sb.elsewhere ? -3 : 0;
+}
+
 /* --------------------------------------------------- a thread on a small stack sent signals */
 
 /*
@@ -7397,22 +7544,62 @@ int t_fork_pipe(void)
 }
 
 /*
- * t_popen: popen and pclose as bionic's where /system/bin/sh cannot be run (none here): the stream is there and reads
- * nothing, pclose says the shell's 127; a write stream likewise; pclose of a stream popen did not make is -1 ECHILD.
+ * t_popen: popen and pclose as bionic's, their shell Megler's own (adb/mg_sh.h): what a command says is read and pclose gives its
+ * status -- a property, words through a pipe, commands in a line and in lines, a variable, quotes, 127 for a command that is
+ * not there, as su is not --; what is written goes to the command; pclose of a stream popen did not make is -1 ECHILD. And
+ * system, and a fork's child that execs /system/bin/sh by itself. `dir`: a folder to write in. 100 and more: the case.
  */
 void *popen(const char *, const char *);
 int pclose(void *);
+int system(const char *);
+int setenv(const char *, const char *, int);
+int fputs(const char *, void *);
+int fork(void);
+int execl(const char *, const char *, ...);
 
-int t_popen(void)
+int t_popen(const char *dir)
 {
-    char buf[16];
-    void *fp = popen("getprop ro.build.fingerprint", "r"), *other;
-    if (!fp) return 1;
-    if (fread(buf, 1, sizeof(buf), fp) != 0) return 2;
-    if (pclose(fp) != 127 << 8) return 3;
-    fp = popen("cat > /dev/null", "we");
-    if (!fp) return 4;
-    if (pclose(fp) != 127 << 8) return 5;
+    static const struct { const char *cmd, *says; int status; } c[] = {
+        { "echo a b  c | wc -l", "1\n", 0 },
+        { "echo one; echo two\necho 'three  4' # five\n\n", "one\ntwo\nthree  4\n", 0 },
+        { "echo \"$T_POPEN-${T_POPEN}\" '$T_POPEN' \\$T_POPEN $T_POPEN_NONE.", "yes-yes $T_POPEN $T_POPEN .\n", 0 },
+        { "false", "", 1 << 8 },
+        { "true && echo and || echo or; exit 3; echo after", "and\n", 3 << 8 },
+        { "no-such-thing 2>/dev/null", "", 127 << 8 },
+        { "su -c id 2>&1", "/system/bin/sh: su: inaccessible or not found\n", 127 << 8 },
+        { "/system/bin/toybox echo toy", "toy\n", 0 },
+        { "which sh su", "/system/bin/sh\n", 1 << 8 },
+    };
+    char buf[256], path[256];
+    unsigned i, n;
+    int status, pid;
+    void *fp, *other;
+    setenv("T_POPEN", "yes", 1);
+    for (i = 0; i < sizeof(c) / sizeof(c[0]); i++) {
+        fp = popen(c[i].cmd, "r");
+        if (!fp) return 100 + (int)i;
+        n = (unsigned)fread(buf, 1, sizeof(buf) - 1, fp);
+        buf[n] = 0;
+        if (strcmp(buf, c[i].says)) return 120 + (int)i;
+        if (pclose(fp) != c[i].status) return 140 + (int)i;
+    }
+    /* What is written goes to the command; its file is there once pclose has waited for it. */
+    snprintf(path, sizeof(path), "cat > %s/popen.txt", dir);
+    fp = popen(path, "we");
+    if (!fp || fputs("written\n", fp) < 0) return 2;
+    if (pclose(fp) != 0) return 3;
+    snprintf(path, sizeof(path), "%s/popen.txt", dir);
+    fp = fopen(path, "r");
+    if (!fp || !fgets(buf, sizeof(buf), fp) || strcmp(buf, "written\n")) return 4;
+    fclose(fp);
+    unlink(path);
+    if (system(0) != 1 || system("exit 7") != 7 << 8 || system("true") != 0) return 5;
+    pid = fork();
+    if (pid == 0) {
+        execl("/system/bin/sh", "sh", "-c", "exit 5", (char *)0);
+        _exit(9);
+    }
+    if (pid < 0 || waitpid(pid, &status, 0) != pid || status != 5 << 8) return 9;
     if (popen("true", "x") || *__errno() != 22) return 6;
     other = fopen("/proc/self/status", "r");
     if (!other) return 7;

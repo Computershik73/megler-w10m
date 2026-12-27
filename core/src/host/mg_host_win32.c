@@ -1098,7 +1098,14 @@ int mg_mem_writable(const void *p)
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); } while (0)
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
-#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
+/* Whether a call that was to read [p, p + n) and could not, by the error `e`, is to be made again: once, its pages made there (mg_host.h). */
+static bool read_mended(const void *p, size_t n, DWORD e, bool *tried)
+{
+    if ((e != ERROR_NOACCESS && e != ERROR_INVALID_USER_BUFFER && e != (DWORD)WSAEFAULT) || *tried || !g_before_system_read || !n) return false;
+    *tried = true;
+    g_before_system_read(p, n);
+    return true;
+}
 void mg_mem_release(void *p, size_t size) { (void)size; VirtualFree(p, 0, MEM_RELEASE); }
 void mg_icache_flush(void *p, size_t size) { FlushInstructionCache(GetCurrentProcess(), p, size); }
 void *mg_mem_alloc(size_t size)
@@ -1437,6 +1444,12 @@ struct mg_thread {
     volatile LONG interrupted;
     bool landed;                       /* it runs what it was sent to, `was` what it left: written and read by the thread alone */
     CONTEXT was;
+#if !defined(_M_ARM)
+    /* The alternate stack it was landed on, 0 where it was landed below where it was; and the TEB's words of its stack while
+       they say that one (interrupt_landing). */
+    mg_addr landed_lo, landed_hi;
+    mg_stack_told landed_was;
+#endif
 #if defined(_M_X64)
     /* And the vector registers' upper halves (upper_read): whether they were read, which of them were not zero, and they. */
     bool upper_known;
@@ -1878,6 +1891,10 @@ void mg_thread_set_app(mg_thread *t)
 
 /* (Windows' priorities are kept: the watch of starved threads lifts one kept from running.) */
 void mg_thread_priorities_off(void) { }
+void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
+void mg_thread_base_here(void) { }
+void mg_thread_base_behind(void) { }
+void mg_thread_told(mg_thread *t, const char *name) { (void)t; (void)name; }
 /* (Windows lifts a starved thread itself, and the watch of starved threads does: mg_thread_watch_starved.) */
 int mg_thread_lift_begin(void) { return -1; }
 void mg_thread_lift_end(int was) { (void)was; }
@@ -3182,6 +3199,18 @@ static void interrupt_landing(mg_thread *t)
     g_interrupt_fn();
     t->landed = false;
     scratch_word_set(scratch);
+#if !defined(_M_ARM)
+    /*
+     * RaiseException, and all of Windows' until the thread is back, goes by the TEB's words of the thread's stack. _chkstk,
+     * which RtlRaiseException calls for its room for the registers, touches each page from the StackLimit there down to the
+     * place that room begins. On an alternate stack that lies below the thread's own it went down all of the thread's own,
+     * over its guard pages; each fault's dispatch did the same, until the alternate stack had ended too, and the process with
+     * it, without a word: Haven on a PC, in the starts whose Go heap lay so. So Windows is told the stack the thread is on;
+     * the handler of the exception tells it the thread's own again. (Not on a phone, whose RtlRaiseException has its room
+     * in its frame.)
+     */
+    if (t->landed_hi) mg_thread_stack_tell((void *)t->landed_lo, (void *)t->landed_lo, (void *)t->landed_hi, &t->landed_was);
+#endif
     RaiseException(EXCEPTION_MEGLER_RESUME, 0, 1, &arg);
     for (;;) Sleep(INFINITE);
 }
@@ -3384,6 +3413,10 @@ bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi)
         /* On the alternate signal stack asked for, from its top, unless the thread is on it already (mg_host.h). */
         sp = (mg_addr)context_sp(&ctx);
         elsewhere = stack_hi > stack_lo && (sp < stack_lo || sp >= stack_hi);
+#if !defined(_M_ARM)
+        t->landed_lo = elsewhere ? stack_lo : 0;
+        t->landed_hi = elsewhere ? stack_hi : 0;
+#endif
 #if defined(_M_ARM)
         /* Android code keeps nothing below its stack pointer (a signal may land there at any time); the gap is for good measure. */
         ctx.Sp = elsewhere ? (DWORD)(stack_hi & ~(mg_addr)7) : (ctx.Sp - 512) & ~7u;
@@ -5114,6 +5147,7 @@ static LONG CALLBACK on_exception(EXCEPTION_POINTERS *ep)
 #if defined(_M_X64)
         upper_back(t, ep->ContextRecord, had);
 #endif
+        if (t->landed_hi) mg_thread_stack_untell(&t->landed_was);
         InterlockedIncrement(&g_int_resumed);
         InterlockedExchange(&t->interrupted, 0);
         return EXCEPTION_CONTINUE_EXECUTION;
@@ -6281,14 +6315,16 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
     DWORD put = 0;
-    BEFORE_SYSTEM_READ(buf, n);
-    if (f->append) {
-        LARGE_INTEGER zero;
-        zero.QuadPart = 0;
-        SetFilePointerEx(f->h, zero, NULL, FILE_END);
+    bool tried = false;
+    for (;;) {
+        if (f->append) {
+            LARGE_INTEGER zero;
+            zero.QuadPart = 0;
+            SetFilePointerEx(f->h, zero, NULL, FILE_END);
+        }
+        if (WriteFile(f->h, buf, (DWORD)n, &put, NULL)) return (i64)put;
+        if (!read_mended(buf, n, GetLastError(), &tried)) { SET_ERR(); return -1; }
     }
-    if (!WriteFile(f->h, buf, (DWORD)n, &put, NULL)) { SET_ERR(); return -1; }
-    return (i64)put;
 }
 
 static bool tell(mg_file *f, LARGE_INTEGER *pos)
@@ -6340,10 +6376,13 @@ i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
     DWORD put = 0;
     BOOL ok;
     DWORD e;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (!tell(f, &saved)) { SET_ERR(); return -1; }
-    ok = WriteFile(f->h, buf, (DWORD)n, &put, &ov);
-    e = GetLastError();
+    do {
+        ov = at_offset(offset);
+        ok = WriteFile(f->h, buf, (DWORD)n, &put, &ov);
+        e = GetLastError();
+    } while (!ok && read_mended(buf, n, e, &tried));
     SetFilePointerEx(f->h, saved, NULL, FILE_BEGIN);
     if (!ok) {
         if (err) *err = err_of(e);
@@ -8196,7 +8235,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     SOCKADDR_STORAGE ss;
     int len = 0, f = native_flags(flags);
     u32 done = 0;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (k->ping) return ping_send(k, buf, n, to, err);
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
@@ -8207,6 +8246,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
         r = to ? sendto(k->s, (const char *)buf + done, chunk, f, (const struct sockaddr *)&ss, len) : send(k->s, (const char *)buf + done, chunk, f);
         if (r == SOCKET_ERROR) {
             int e = WSAGetLastError();
+            if (read_mended((const char *)buf + done, (size_t)chunk, (DWORD)e, &tried)) continue;
             if (done) return (i32)done;
             *err = net_err(e);
             return -1;
@@ -9570,6 +9610,10 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
     GetNativeSystemInfo(&si);
     at = (mg_addr)si.lpMinimumApplicationAddress;
     end = (mg_addr)si.lpMaximumApplicationAddress;
+    if (!free_mb) {
+        *committed_mb = (u32)(((u64)end - (u64)at) >> 20);
+        return true;
+    }
     while (at < end && VirtualQuery((LPCVOID)at, &info, sizeof(info)) == sizeof(info) && info.RegionSize) {
         if (info.State == MEM_FREE) {
             free_bytes += info.RegionSize;
@@ -9828,8 +9872,9 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
             const char *owner = whose ? whose(base, (size_t)current) : NULL;
             /* (A guard page in it and no owner the core knows: a thread's stack, which Windows hands out a page at a time.) */
             if (!owner && guarded) owner = "thread stacks";
-            /* (One the core made is committed whole or, Java's, of another size: with a part still reserved it is not the core's.) */
-            if (guarded && current_reserved && current == (u64)program_stack) {
+            /* (One the core made for an app's native code is committed whole, but for its last page -- an engine's threads, of bionic's 1 MB --
+                or, Java's, of another size: with more than that still reserved it is not the core's.) */
+            if (guarded && current_reserved > 0x10000 && current == (u64)program_stack) {
                 const u32 committed_kb = (u32)((current - current_reserved) >> 10);
                 k->program_stacks++;
                 k->program_stacks_committed_kb += committed_kb;

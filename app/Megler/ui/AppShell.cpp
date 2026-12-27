@@ -37,6 +37,8 @@
 
 #include <cmath>
 
+#include <winrt/Windows.Devices.Sensors.h>
+
 namespace megler::app::ui {
 
 using i18n::t;
@@ -47,6 +49,20 @@ namespace {
 /// Who asked to install or uninstall, as a dialog names it: the request through Megler's link has no app's name, and the
 /// log's words for it ("An app of the phone's own") are said in the language.
 std::string shownFrom(const std::string& from) { return from == "An app of the phone's own" ? t("shell.phoneApp") : from; }
+
+/// Whether the phone lies on its back or its face, where nothing says which way up it is held.
+bool lyingFlat() {
+    namespace sensors = winrt::Windows::Devices::Sensors;
+    try {
+        const auto sensor = sensors::SimpleOrientationSensor::GetDefault();
+        if (!sensor) return false;
+        const auto way = sensor.GetCurrentOrientation();
+        return way == sensors::SimpleOrientation::Faceup || way == sensors::SimpleOrientation::Facedown;
+    } catch (const winrt::hresult_error&) {
+        return false;
+    }
+}
+
 } // namespace
 using namespace winrt::Windows::UI::Xaml;
 using namespace winrt::Windows::UI::Xaml::Controls;
@@ -159,7 +175,10 @@ UIElement AppShell::root() {
     }
     buildChrome();
     buildTabBar();
-    showTop();
+    // (Not where the app's page is the first there is, openAtOnce: the start's picture has the phone's bars gone, and asked for again before the window
+    // was shown they did not come -- Via on an HP Elite x3, 0.1.0.1019, told that nothing is covered.)
+    leftToOpen_ = opensAtOnce();
+    if (!leftToOpen_) showTop();
     // The screen saver, over all of it, and the input that keeps it away.
     saver_ = std::make_unique<ScreenSaver>(root_, [this] {
         refreshChrome();
@@ -236,6 +255,7 @@ void AppShell::applyVisibleBounds() {
     covered.Bottom = sane((window.Y + window.Height) - (visible.Y + visible.Height));
     // A full-screen page (the player) has the whole display, under the bars where they are, and is told what they cover.
     if (root_) root_.Padding(fullScreen_ ? Thickness{} : covered);
+    barsCoverSomething_ = covered.Left > 0 || covered.Top > 0 || covered.Right > 0 || covered.Bottom > 0;
     if (fullScreen_ && !stacks_.empty() && !currentStack().pages.empty())
         currentStack().pages.back()->barsCover(covered.Left, covered.Top, covered.Right, covered.Bottom);
 }
@@ -254,7 +274,7 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
     // for another orientation while its start went on --, and Windows' AutoRotationPreferences then wrote through null in
     // CoreUIComponents.dll and ended the process (HP Elite x3, 994).
     if (!windowVisible_) return;
-    const bool turn = fullScreen != fullScreen_ || orientations != orientations_;
+    const bool turn = fullScreen != fullScreen_ || orientations != orientations_, asked = orientations_ != 0;
     fullScreen_ = fullScreen;
     orientations_ = orientations;
     hideStatus_ = hideStatus;
@@ -266,8 +286,23 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
             // The library is a portrait screen; a full-screen page says which ways up it may be shown -- the player as its
             // app asks (a game lying down, an app as its activity in front wants it, or as the phone is held), 0 being
             // any. Off a phone there is nothing to turn back to: no preference.
-            DisplayInformation::AutoRotationPreferences(fullScreen ? DisplayOrientations(orientations)
-                                                                   : (platform::isMobile() ? DisplayOrientations::Portrait : DisplayOrientations::None));
+            auto wanted = fullScreen ? DisplayOrientations(orientations)
+                                     : (platform::isMobile() ? DisplayOrientations::Portrait : DisplayOrientations::None);
+            // An app that had asked for one way up (a film, lying down) lets go of it: Android turns the display to how its sensor
+            // said the phone was held last. Windows leaves it until its sensor says something, which it does not of a phone that
+            // lies on a table: Via's page stayed lying down after its film (HP Elite x3, 0.1.0.1016). The way up the display had
+            // before is asked for there first, and none again once it is so (turnedBack).
+            turningBack_ = DisplayOrientations::None;
+            if (fullScreen && platform::isMobile()) {
+                const auto now = DisplayInformation::GetForCurrentView().CurrentOrientation();
+                if (orientations && !asked) {
+                    heldBefore_ = now;
+                } else if (!orientations && asked && heldBefore_ != DisplayOrientations::None && heldBefore_ != now && lyingFlat()) {
+                    wanted = turningBack_ = heldBefore_;
+                    turningSince_ = std::chrono::steady_clock::now();
+                }
+            }
+            DisplayInformation::AutoRotationPreferences(wanted);
         } catch (const hresult_error& e) {
             shellLog::write("ui: AutoRotationPreferences failed: " + narrow(e.message()));
         }
@@ -324,6 +359,21 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
                                        : hideStatus   ? ", the status bar hidden, the navigation bar shown"
                                                       : ", the phone's bars shown"));
     applyVisibleBounds();
+}
+
+bool AppShell::barsAreThere(bool again) {
+    applyVisibleBounds();
+    if (!platform::isMobile() || !fullScreen_ || hideStatus_ || barsCoverSomething_) return true;
+    if (again) {
+        shellLog::write("ui: the phone's bars cover nothing of the window: asked for again");
+        try {
+            ApplicationView::GetForCurrentView().ExitFullScreenMode();
+            if (ApiInformation::IsTypePresent(L"Windows.UI.ViewManagement.StatusBar")) StatusBar::GetForCurrentView().ShowAsync();
+        } catch (const hresult_error& e) {
+            shellLog::write("ui: they could not be asked for: " + narrow(e.message()));
+        }
+    }
+    return false;
 }
 
 void AppShell::buildChrome() {
@@ -577,6 +627,36 @@ bool AppShell::openSingleApp() {
 }
 
 /*
+ * An app's own package on a phone opens its app before its window is shown, not after: the player's page is the first there is, and
+ * the app is begun under it (PlayerScreen::beginEarly), Android's runtime and the framework starting while Windows lays the page out
+ * and says what the phone is -- 0.6 s of every start on an HP Elite x3, one after the other. As ever (openSingleApp) where something
+ * comes before the app: files Megler handed over, folders of Megler's to be offered, Play Store without its services. The flag
+ * no-early-start: as ever always.
+ */
+bool AppShell::opensAtOnce() {
+    if (!appPackage::isSingleApp() || singleAppOpened_ || !platform::isMobile() || !appPackage::singleAppProblem().empty()) return false;
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\no-early-start")) return false;
+    const auto entry = Library::instance().find(appPackage::singleAppId());
+    if (!entry || !entry->analysed || entry->report.engine != "java" || !arm64Runtime::canPlay(*entry) || arm64Runtime::canRun(*entry)) return false;
+    if (entry->report.package == "com.android.vending" && !appPackage::hasGoogleServices()) return false;
+    return !appPackage::handoverWaits() && !(sharedFolders::any() && sharedFolders::wantedBy(entry->report));
+}
+
+void AppShell::openAtOnce() {
+    const bool opens = opensAtOnce();
+    // (Meant to be opened as the screens were made, and not now: the start's page then, as ever.)
+    if (!opens && leftToOpen_) showTop();
+    leftToOpen_ = false;
+    if (!opens) return;
+    const auto entry = Library::instance().find(appPackage::singleAppId());
+    singleAppOpened_ = true;
+    shellLog::write("app package: opening " + entry->report.package + " before the window is shown");
+    push(makePlayerScreen(*this, entry->id));
+    if (!currentStack().pages.back()->beginEarly()) shellLog::write("app package: the app is begun once the window has its shape, which is not known from before");
+    lookQuickly();
+}
+
+/*
  * The start of an app does not wait for the poll: four times a second, it had each step of a start wait for its next turn, up to a
  * quarter of a second each -- the app opened once the phone's folders are known, its window's size seen twice in a row -- 0.4 to 0.6 s
  * of every start on an HP Elite x3.
@@ -605,6 +685,21 @@ void AppShell::quickLook() {
     if ((!more || GetTickCount64() > quickUntil_) && quickTimer_) quickTimer_.Stop();
 }
 
+void AppShell::turnedBack() {
+    using namespace winrt::Windows::Graphics::Display;
+    if (turningBack_ == DisplayOrientations::None || !windowVisible_) return;
+    try {
+        if (DisplayInformation::GetForCurrentView().CurrentOrientation() != turningBack_ &&
+            std::chrono::steady_clock::now() - turningSince_ < std::chrono::seconds(2))
+            return;
+        turningBack_ = DisplayOrientations::None;
+        if (fullScreen_ && !orientations_) DisplayInformation::AutoRotationPreferences(DisplayOrientations::None);
+    } catch (const hresult_error& e) {
+        turningBack_ = DisplayOrientations::None;
+        shellLog::write("ui: the display turned back: AutoRotationPreferences failed: " + narrow(e.message()));
+    }
+}
+
 void AppShell::poll() {
     const auto began = std::chrono::steady_clock::now();
     try {
@@ -614,6 +709,7 @@ void AppShell::poll() {
         const bool covered = saver_ && saver_->shown() && !stacks_.empty() && !currentStack().pages.back()->fullScreen();
         if (!stacks_.empty() && !covered) currentStack().pages.back()->refresh();
         if (!covered) refreshChrome();
+        turnedBack();
         updateDisplayRequest();
         updateScreenSaver();
         platform::sampleMemory();

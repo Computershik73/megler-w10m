@@ -7,6 +7,7 @@ import android.opengl.GLSurfaceView;
 import android.os.Bundle;
 import android.os.Handler;
 import android.os.Looper;
+import android.os.SystemClock;
 import android.util.Log;
 import android.view.Gravity;
 import android.view.SurfaceHolder;
@@ -351,6 +352,60 @@ public class Main extends Activity {
         } catch (Throwable t) {
             Log.i(T, "egl14 FAILED: " + t);
         }
+        try { encoderSurface(); } catch (Throwable t) { Log.i(T, "egl14 encoder FAILED: " + t, t); }
+    }
+
+    /**
+     * An encoder's surface drawn on with OpenGL ES, white, red, green and blue: each picture reaches the encoder with the time the app gave it
+     * (eglPresentationTimeANDROID; the first's is 0, as in every app that makes a film smaller, and 0 is a time), and the test's encoder says in
+     * its unit how light the picture was (core/tests/mg_codec_standin.h).
+     */
+    private void encoderSurface() throws java.io.IOException {
+        android.media.MediaFormat f = android.media.MediaFormat.createVideoFormat("video/avc", 64, 48);
+        f.setInteger(android.media.MediaFormat.KEY_BIT_RATE, 100000);
+        f.setInteger(android.media.MediaFormat.KEY_FRAME_RATE, 25);
+        f.setInteger(android.media.MediaFormat.KEY_I_FRAME_INTERVAL, 10);
+        f.setInteger(android.media.MediaFormat.KEY_COLOR_FORMAT, android.media.MediaCodecInfo.CodecCapabilities.COLOR_FormatSurface);
+        android.media.MediaCodec c = android.media.MediaCodec.createEncoderByType("video/avc");
+        c.configure(f, null, null, android.media.MediaCodec.CONFIGURE_FLAG_ENCODE);
+        android.view.Surface to = c.createInputSurface();
+        c.start();
+        android.opengl.EGLDisplay d = EGL14.eglGetDisplay(EGL14.EGL_DEFAULT_DISPLAY);
+        android.opengl.EGLConfig[] configs = new android.opengl.EGLConfig[1];
+        EGL14.eglChooseConfig(d, new int[] { EGL14.EGL_RENDERABLE_TYPE, EGL14.EGL_OPENGL_ES2_BIT, EGL14.EGL_RED_SIZE, 8, EGL14.EGL_GREEN_SIZE, 8, EGL14.EGL_BLUE_SIZE, 8,
+                android.opengl.EGLExt.EGL_RECORDABLE_ANDROID, 1, EGL14.EGL_NONE }, 0, configs, 0, 1, new int[1], 0);
+        android.opengl.EGLContext ctx = EGL14.eglCreateContext(d, configs[0], EGL14.EGL_NO_CONTEXT, new int[] { EGL14.EGL_CONTEXT_CLIENT_VERSION, 2, EGL14.EGL_NONE }, 0);
+        android.opengl.EGLSurface s = EGL14.eglCreateWindowSurface(d, configs[0], to, new int[] { EGL14.EGL_NONE }, 0);
+        int[] width = new int[1];
+        EGL14.eglQuerySurface(d, s, EGL14.EGL_WIDTH, width, 0);
+        boolean made = EGL14.eglMakeCurrent(d, s, s, ctx);
+        StringBuilder light = new StringBuilder(), times = new StringBuilder();
+        android.media.MediaCodec.BufferInfo info = new android.media.MediaCodec.BufferInfo();
+        for (int i = 0; i < 4; i++) {
+            GLES20.glClearColor(i < 2 ? 1f : 0f, i == 0 || i == 2 ? 1f : 0f, i == 0 || i == 3 ? 1f : 0f, 1f);
+            GLES20.glClear(GLES20.GL_COLOR_BUFFER_BIT);
+            android.opengl.EGLExt.eglPresentationTimeANDROID(d, s, i * 40000000L);
+            EGL14.eglSwapBuffers(d, s);
+            SystemClock.sleep(30);
+        }
+        c.signalEndOfInputStream();
+        long until = SystemClock.uptimeMillis() + 20000;
+        for (boolean ended = false; !ended && SystemClock.uptimeMillis() < until;) {
+            int out = c.dequeueOutputBuffer(info, 10000);
+            if (out < 0) continue;
+            ended = (info.flags & android.media.MediaCodec.BUFFER_FLAG_END_OF_STREAM) != 0;
+            ByteBuffer b = c.getOutputBuffer(out);
+            if (info.size > 0 && (info.flags & android.media.MediaCodec.BUFFER_FLAG_CODEC_CONFIG) == 0) {
+                for (int i = 0; i + 3 < info.size; i++) if (b.get(i) == 'M' && b.get(i + 1) == 'G') { light.append(b.get(i + 2) & 0xFF).append(','); break; }
+                times.append(info.presentationTimeUs).append(',');
+            }
+            c.releaseOutputBuffer(out, false);
+        }
+        EGL14.eglMakeCurrent(d, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_SURFACE, EGL14.EGL_NO_CONTEXT);
+        EGL14.eglDestroySurface(d, s);
+        EGL14.eglDestroyContext(d, ctx);
+        c.release();
+        Log.i(T, "egl14 encoder made=" + made + " width=" + width[0] + " light=" + light + " times=" + times);
     }
 
     /* ------------------------------------------------ EGL10 on a TextureView */

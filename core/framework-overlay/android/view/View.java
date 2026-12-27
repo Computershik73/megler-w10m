@@ -1541,8 +1541,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setX(float x) { setTranslationX(x - mLeft); }
     public void setY(float y) { setTranslationY(y - mTop); }
     public void setZ(float z) { setTranslationZ(z - mElevation); }
-    public void offsetLeftAndRight(int o) { if (o != 0) { mLeft += o; mRight += o; invalidateParent(); } }
-    public void offsetTopAndBottom(int o) { if (o != 0) { mTop += o; mBottom += o; invalidateParent(); } }
+    public void offsetLeftAndRight(int o) { if (o != 0) { meglerMoves(); mLeft += o; mRight += o; invalidateParent(); } }
+    public void offsetTopAndBottom(int o) { if (o != 0) { meglerMoves(); mTop += o; mBottom += o; invalidateParent(); } }
     public void getHitRect(Rect out) {
         if (hasIdentityMatrix()) out.set(mLeft, mTop, mRight, mBottom);
         else { RectF r = new RectF(0, 0, getWidth(), getHeight()); getMatrix().mapRect(r); r.offset(mLeft, mTop); out.set((int) Math.floor(r.left), (int) Math.floor(r.top), (int) Math.ceil(r.right), (int) Math.ceil(r.bottom)); }
@@ -1694,22 +1694,30 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setTranslationY(float t) { if (t != mTranslationY) { invalidateParent(); mTranslationY = t; mMatrixDirty = true; invalidateParent(); } }
     public float getTranslationZ() { return mTranslationZ; }
     public void setTranslationZ(float t) { if (t != mTranslationZ) { mTranslationZ = number(t, "translationZ"); meglerRaised(); } }
+    /**
+     * Megler: what is about to move the view: the place it leaves drawn again, where the frame walk (megler.Gfx.damage) does
+     * not find it -- of a view that draws through no list of its own but by calls in its parent's (meglerListable: a
+     * TextureView, a SurfaceView, a WebView), and of every view where the walk is turned off. The walk leaves what changed in
+     * a View's list to the View, and these said only where they are now: a video in a TextureView turned by 20 degrees and
+     * set back left its corners on the screen, as one shrunk by setScaleX for a sheet of comments leaves its sides.
+     */
+    private void meglerMoves() { if (!meglerListable() || !megler.ViewRoot.meglerNodeDamage()) invalidateParent(); }
     public float getScaleX() { return mScaleX; }
-    public void setScaleX(float s) { if (s != mScaleX) { mScaleX = number(s, "scaleX"); mMatrixDirty = true; invalidateParent(); } }
+    public void setScaleX(float s) { if (s != mScaleX) { meglerMoves(); mScaleX = number(s, "scaleX"); mMatrixDirty = true; invalidateParent(); } }
     public float getScaleY() { return mScaleY; }
-    public void setScaleY(float s) { if (s != mScaleY) { mScaleY = number(s, "scaleY"); mMatrixDirty = true; invalidateParent(); } }
+    public void setScaleY(float s) { if (s != mScaleY) { meglerMoves(); mScaleY = number(s, "scaleY"); mMatrixDirty = true; invalidateParent(); } }
     public float getRotation() { return mRotation; }
-    public void setRotation(float r) { if (r != mRotation) { mRotation = r; mMatrixDirty = true; invalidateParent(); } }
+    public void setRotation(float r) { if (r != mRotation) { meglerMoves(); mRotation = r; mMatrixDirty = true; invalidateParent(); } }
     public float getRotationX() { return mRotationX; }
-    public void setRotationX(float r) { if (r != mRotationX) { mRotationX = r; mMatrixDirty = true; invalidateParent(); } }
+    public void setRotationX(float r) { if (r != mRotationX) { meglerMoves(); mRotationX = r; mMatrixDirty = true; invalidateParent(); } }
     public float getRotationY() { return mRotationY; }
-    public void setRotationY(float r) { if (r != mRotationY) { mRotationY = r; mMatrixDirty = true; invalidateParent(); } }
+    public void setRotationY(float r) { if (r != mRotationY) { meglerMoves(); mRotationY = r; mMatrixDirty = true; invalidateParent(); } }
     public float getPivotX() { return (mPrivateFlags & PFLAG_HAS_PIVOT) != 0 ? mPivotX : getWidth() / 2f; }
     public float getPivotY() { return (mPrivateFlags & PFLAG_HAS_PIVOT) != 0 ? mPivotY : getHeight() / 2f; }
-    public void setPivotX(float p) { if ((mPrivateFlags & PFLAG_HAS_PIVOT) == 0) mPivotY = getHeight() / 2f; mPrivateFlags |= PFLAG_HAS_PIVOT; mPivotX = p; mMatrixDirty = true; invalidateParent(); }
-    public void setPivotY(float p) { if ((mPrivateFlags & PFLAG_HAS_PIVOT) == 0) mPivotX = getWidth() / 2f; mPrivateFlags |= PFLAG_HAS_PIVOT; mPivotY = p; mMatrixDirty = true; invalidateParent(); }
+    public void setPivotX(float p) { meglerMoves(); if ((mPrivateFlags & PFLAG_HAS_PIVOT) == 0) mPivotY = getHeight() / 2f; mPrivateFlags |= PFLAG_HAS_PIVOT; mPivotX = p; mMatrixDirty = true; invalidateParent(); }
+    public void setPivotY(float p) { meglerMoves(); if ((mPrivateFlags & PFLAG_HAS_PIVOT) == 0) mPivotX = getWidth() / 2f; mPrivateFlags |= PFLAG_HAS_PIVOT; mPivotY = p; mMatrixDirty = true; invalidateParent(); }
     public boolean isPivotSet() { return (mPrivateFlags & PFLAG_HAS_PIVOT) != 0; }
-    public void resetPivot() { mPrivateFlags &= ~PFLAG_HAS_PIVOT; mMatrixDirty = true; invalidateParent(); }
+    public void resetPivot() { meglerMoves(); mPrivateFlags &= ~PFLAG_HAS_PIVOT; mMatrixDirty = true; invalidateParent(); }
     public void setCameraDistance(float d) {}
     public float getCameraDistance() { return 1280; }
     /* A transition's own matrix (AndroidX's ChangeTransform, a shared element between two fragments): over the view as it is drawn, before its own
@@ -2053,6 +2061,13 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     private boolean meglerDefer() {
         android.graphics.RenderNode n = mMeglerNode;
+        // (A window's own view, which has no list: what it draws itself is compared as a part of the frame.)
+        if (n == null && mParent == null && mRoot != null && mRoot.getView() == this && mVisibility == VISIBLE && mAnimation == null && megler.ViewRoot.meglerNodeDamage()) {
+            meglerListInvalid();
+            if (!sQuiet) meglerTellParents(this, this);
+            mRoot.meglerOwnAsked();
+            return true;
+        }
         if (n == null || mRoot == null || !n.hasDisplayList() || (mVisibility != VISIBLE && mAnimation == null) || !megler.ViewRoot.meglerNodeDamage())
             return false;
         meglerListInvalid();
