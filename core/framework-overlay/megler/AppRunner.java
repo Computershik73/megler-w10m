@@ -302,6 +302,12 @@ public final class AppRunner {
         PhoneSettings.started();
         Screen.started();
         step("the settings and the screen");
+        installClassLoader();
+        step("the class loader");
+        // (All up to here is Megler's own, and may run while the shell still lays its window out and asks Windows what the phone is, megler_app_waits: that is
+        // waited for before anything the shell is asked, or the app's own code, comes.)
+        if (Native.waitForShell()) Screen.changed();
+        step("the shell");
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
         // that process for it. The Google app's launcher activity is in ":googleapp", and its Application builds the object
@@ -324,8 +330,6 @@ public final class AppRunner {
         Manifest.Component first = again != null ? again.first : request != null && !relayed(request) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
         step("the process");
-        installClassLoader();
-        step("the class loader");
         ClassLoader pathLoader = classLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());

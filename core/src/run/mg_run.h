@@ -115,6 +115,8 @@ char *mg_run_own_storage(const char *data_dir, const char *package);
  * The links and their names are copied. Not while an app runs.
  */
 void mg_run_storage(const char *data_dir, const megler_storage_host *storage);
+/* The app's own code waits here, on its main thread, for the shell that began it early (megler_app_waits): how long it did, in milliseconds. */
+u32 mg_run_wait_for_shell(void);
 /*
  * The shell's own picture of a file in one of its links (megler_storage_host.thumbnail), `host_path` the file's host path
  * (mg_fs_host_path: a foreign one), `size` and `mode` as megler.h has them: asked for, and waited for up to `timeout_ms`.

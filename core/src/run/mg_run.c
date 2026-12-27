@@ -1362,6 +1362,47 @@ static bool app_read(const megler_run_config *config, mg_apk_info *info)
     return ok;
 }
 
+/* The app begun before its shell was ready for it (megler.h, megler_app_waits). */
+#define SHELL_WAIT_NS (60ull * 1000000000ull)
+static struct {
+    mg_lock lock;
+    mg_cond over;
+    bool made, waits;
+} g_shell_wait = { MG_LOCK_NAMED("the app's wait for its shell") };
+
+void megler_app_waits(bool waits)
+{
+    mg_lock_acquire(&g_shell_wait.lock);
+    if (!g_shell_wait.made) {
+        mg_cond_init(&g_shell_wait.over);
+        g_shell_wait.made = true;
+    }
+    g_shell_wait.waits = waits;
+    if (!waits) mg_cond_broadcast(&g_shell_wait.over);
+    mg_lock_release(&g_shell_wait.lock);
+}
+
+void megler_app_goes(const megler_storage_host *storage)
+{
+    if (storage) mg_run_storage(megler_storage_dir(), storage);
+    megler_app_waits(false);
+}
+
+u32 mg_run_wait_for_shell(void)
+{
+    const u64 began = mg_time_monotonic_ns();
+    u64 waited = 0;
+    mg_lock_acquire(&g_shell_wait.lock);
+    while (g_shell_wait.waits && waited < SHELL_WAIT_NS) {
+        mg_cond_wait_ns(&g_shell_wait.over, &g_shell_wait.lock, SHELL_WAIT_NS - waited);
+        waited = mg_time_monotonic_ns() - began;
+    }
+    if (g_shell_wait.waits) mg_warn("run: the shell has not said that the app may go on for a minute: it does");
+    g_shell_wait.waits = false;
+    mg_lock_release(&g_shell_wait.lock);
+    return (u32)(waited / 1000000u);
+}
+
 bool mg_run_start(const megler_run_config *config)
 {
     static mg_apk_info info;

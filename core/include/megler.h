@@ -2793,6 +2793,18 @@ MEGLER_API bool megler_run(const megler_run_config *config);
  */
 MEGLER_API void megler_android_root_ahead(const char *android_root);
 /*
+ * A Java app begun before everything is ready for it: after megler_app_waits(true), megler_run starts the app as ever -- its
+ * files, Android's runtime, the framework's own first steps, 0.4 s on an HP Elite x3 -- and stops before the first line of the
+ * app's own code until megler_app_goes. A shell calls megler_run so while its window is still being laid out and the system is
+ * being asked what the phone is. What it tells meanwhile is what the app finds as it starts: the surface (megler_set_surface;
+ * megler_run's need only be what it will most likely be), what covers it, the activity asked for (megler_start_activity), the
+ * network, the battery. megler_app_goes takes the phone's folders too, for a shell that finds them meanwhile
+ * (megler_run_config.storage, empty then); NULL: those of megler_run stay. An app nobody lets go goes on by itself after a
+ * minute, with a line in the log. An app with an engine of its own does not wait.
+ */
+MEGLER_API void megler_app_waits(bool waits);
+MEGLER_API void megler_app_goes(const megler_storage_host *storage);
+/*
  * Whether the app runs. When it ends this turns false first and on_exit is
  * called second, in that order always: inside on_exit and after it, this is
  * false. So a shell that is told by on_exit may act on "no app runs" at once

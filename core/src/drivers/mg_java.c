@@ -1411,6 +1411,42 @@ static void surface_news(void)
     push_event(EV_SURFACE, (int)s.seq, 0, 0);
 }
 
+/* The surface an app starts on, which is no news to it: how the NDK describes the device to its native code (AConfiguration). Whether it is another than before. */
+static bool surface_first(void)
+{
+    mg_surface s;
+    bool other;
+    mg_run_surface(&s);
+    other = s.seq != J.surface_seq;
+    J.surface_seq = s.seq;
+    mg_configuration_set(s.width, s.height, told_dpi(&s));
+    return other;
+}
+
+/* What an app starts with is not news to it; what it becomes afterwards is (battery_news, network_news, audio_output_news; the volume, media_volume_news, it reads when it first asks). */
+static void no_news_yet(void)
+{
+    J.battery_changes = mg_battery_changes();
+    mg_battery_read(&J.battery);
+    J.network_changes = mg_network_changes();
+    mg_network_read(&J.network);
+    J.audio_output_changes = mg_audio_output_changes();
+    mg_audio_output_read(&J.audio_output);
+    J.media_volume_changes = mg_media_volume_changes();
+}
+
+/*
+ * waitForShell(): the app's own code is about to begin; where the shell began the app before it was ready for it (megler_app_waits), it is waited for here,
+ * and what it told meanwhile is what the app starts with. Whether the screen is another than the one the framework has read.
+ */
+N(Native_waitForShell)
+{
+    const u32 ms = mg_run_wait_for_shell();
+    no_news_yet();
+    c->ret.z = surface_first();
+    if (ms) mg_info("java: the app's own code waited %u ms for the window and what the phone is%s", (unsigned)ms, c->ret.z ? ": the screen is another than it was begun with" : "");
+}
+
 /*
  * pollInput(): what has happened since the last call, as int[1 + 6n] --
  * n, then (phase, id, x bits, y bits) for each, then each timestamp as two words. Called by the main
@@ -2985,6 +3021,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "adbClearKeys", NULL, Native_adbClearKeys },
     { "megler/Native", "gmsPackage", NULL, Native_gmsPackage },
     { "megler/Native", "screenWidth", NULL, Native_screenWidth },
+    { "megler/Native", "waitForShell", NULL, Native_waitForShell },
     { "megler/Native", "screenHeight", NULL, Native_screenHeight },
     { "megler/Native", "density", NULL, Native_density },
     { "megler/Native", "screenDpi", NULL, Native_screenDpi },
@@ -5789,17 +5826,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     if (config->gms_apk_path && strcmp(J.package, "com.google.android.gms") && strcmp(J.package, gms_package()))
         mg_artvm_note_gms(config->gms_apk_path, config->gms_splits_dir);
     if (config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf")) mg_artvm_note_gsf(config->gsf_apk_path);
-    /* The battery the app starts with is not news to it; what it becomes afterwards is (battery_news). */
-    J.battery_changes = mg_battery_changes();
-    mg_battery_read(&J.battery);
-    /* And the network likewise (network_news). */
-    J.network_changes = mg_network_changes();
-    mg_network_read(&J.network);
-    /* And the sound's output (audio_output_news). */
-    J.audio_output_changes = mg_audio_output_changes();
-    mg_audio_output_read(&J.audio_output);
-    /* And Windows' volume (media_volume_news): the app reads it as it is when it first asks (Native.mediaVolume). */
-    J.media_volume_changes = mg_media_volume_changes();
+    no_news_yet();
     probe = mg_sprintf("%s/framework/core-oj.dex", J.root);
     if (!mg_path_stat(probe, &st, NULL)) {
         mg_run_set_error("this app is Java, and the files to run Java (Android's libcore and the framework) are not in %s", J.root);
@@ -5818,13 +5845,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
      */
     if (!mg_run_active()) mg_run_surface_start(config->width, config->height, config->density_dpi, config->rotation);
     J.orientation = -2;
-    {
-        mg_surface sf;
-        mg_run_surface(&sf);
-        J.surface_seq = sf.seq;
-        /* The device as the NDK describes it to the app's native code (AConfiguration): this surface. */
-        mg_configuration_set(sf.width, sf.height, sf.density_dpi > 0 ? sf.density_dpi : 160);
-    }
+    surface_first();
     /* A stack the size Android gives an app's main thread would be 8 MB; bytecode's frames are not on it, and 4 is room for libcore's native code. */
     J.main = mg_thread_start(main_thread, NULL, 4u << 20, "android-main");
     return J.main != NULL;

@@ -2384,6 +2384,27 @@ static void gms_settled(const char *apk, bool told)
     if (told) mg_run_services_boot_done(megler_storage_dir(), apk);
 }
 
+/*
+ * An app begun before its shell's window is laid out (megler_app_waits): on a screen taken to lie down, and told once the framework is up and
+ * has read that one -- 0.3 s after the runtime is at the app's class loader -- the one it is to have. Not a line of the app's own comes before that.
+ */
+static bool g_begin_early;
+static mg_thread *g_early;
+static int g_early_at = -1;
+static MG_HOSTCB void let_go(void *arg)
+{
+    int tries;
+    (void)arg;
+    for (tries = 0; tries < 12000 && find_line("java: starting ", 0) < 0; tries++) mg_sleep_ns(10000000ull);
+    mg_sleep_ns(1500000000ull);
+    CHECK(find_line("I/HelloTest:", 0) < 0);
+    megler_set_surface(g_screen_w, g_screen_h, g_screen_dpi, 0);
+    mg_lock_acquire(&g_log_lock);
+    g_early_at = g_nlines;
+    mg_lock_release(&g_log_lock);
+    megler_app_goes(NULL);
+}
+
 static bool start(const char *apk, const char *android_root)
 {
     static megler_run_config cfg;
@@ -2649,6 +2670,13 @@ static bool start(const char *apk, const char *android_root)
         free(path);
     } else if (g_play_store) megler_start_activity(g_lvl_store ? MEGLER_BACKGROUND_PREFIX "megler.PlayLicensing." LVL_CLIENT : MEGLER_BACKGROUND_PREFIX "megler.PlaySplits." PLAY_CLIENT);
     if (g_procs_alias) procs_request();
+    if (g_begin_early) {
+        cfg.width = g_screen_h;
+        cfg.height = g_screen_w;
+        cfg.rotation = 1;
+        megler_app_waits(true);
+        g_early = mg_thread_start(let_go, NULL, 256u << 10, "the shell is ready");
+    }
     if (megler_run(&cfg)) return true;
 #if !MG_HOST_ARM32
     {
@@ -3091,6 +3119,14 @@ static int run_hello(void)
 
     /* The start, in Android's order: the Application first, then the activity's three steps, the views found by their ids in between. */
     expect_line("I/HelloTest: App.onCreate package=megler.test.hello", &at, 120);
+    /* (Begun before its shell was ready, on a screen lying down: held until it was, and this line, its first, after that.) */
+    if (g_early) {
+        CHECK(g_early_at >= 0 && at >= g_early_at);
+        CHECK(find_line("ms for the window and what the phone is: the screen is another than it was begun with", 0) >= 0);
+        say("  begun before its shell was ready: %s", line_at(find_line("java: the app's own code waited", 0)));
+        mg_thread_join(g_early);
+        g_early = NULL;
+    }
     /* Its class loader: a PathClassLoader over the APK, the one loader of all its classes, which finds the APK's other files too; the system's classes name Android's boot loader. */
     expect_line("I/HelloTest: loader=dalvik.system.PathClassLoader same=true manifest=true loads=true missing=true system=java.lang.BootClassLoader apk=true", &at, 60);
     expect_line("I/HelloTest: onCreate app=1 state=none", &at, 60);
@@ -10117,6 +10153,8 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     g_crash_app = !strcmp(which, "crash");
     g_camera_app = !strcmp(which, "camera");
     g_gl_app = !strcmp(which, "gl");
+    /* (hello is begun before its shell is ready for it.) */
+    g_begin_early = !strcmp(which, "hello");
     g_webview_app = !strcmp(which, "webview");
     g_bluetooth_app = !strcmp(which, "bluetooth");
     g_nfc_app = !strcmp(which, "nfc");

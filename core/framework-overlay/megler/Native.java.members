@@ -45,6 +45,8 @@
     /** A 32-bit process's addresses in all, in megabytes: some 2048 on Windows, 1024 on iOS; 0 in a 64-bit process or where
      *  they cannot be walked (core/src/drivers/mg_java.c). */
     public static native int addressSpaceMb();
+    /** The app's own code is about to begin: waits for a shell that began the app before it was ready for it (megler_app_waits). Whether the screen is another than before. */
+    public static native boolean waitForShell();
     public static native int biometricAvailable();
     public static native int biometricVerify(String message);
     public static native void biometricCancel();
