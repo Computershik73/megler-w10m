@@ -27,6 +27,15 @@
 #include "mg_nfc.h"
 #include "mg_storage_use.h"
 
+/* thread-budgets-<ms>-<ms below normal>-<ms the period>[-<ms above normal, 30>] (mg_thread_budgets) */
+static void budgets_flag(const char *rest, void *user)
+{
+    int normal = 0, below = 0, period = 0, above = 30;
+    (void)user;
+    if (sscanf(rest, "%d-%d-%d-%d", &normal, &below, &period, &above) >= 3 && normal >= 0 && below >= 0 && above >= 0 && period > normal && period > below && period > above)
+        mg_thread_budgets(normal, below, above, period);
+}
+
 static megler_run_config g_config;
 static char *g_apk_path;
 /* The app's splits as one list, what megler_run_config gave in a folder and as paths (g_config.split_apks points here). */
@@ -1456,6 +1465,10 @@ bool mg_run_start(const megler_run_config *config)
     if (mg_app_threads_give_way() && !mg_compile_only() && !mg_flag("no-starved-watch")) mg_thread_watch_starved(100000000ull);
     /* (The flag no-thread-priorities: every thread at the process's priority, where the host's are strict -- QNX.) */
     if (mg_flag("no-thread-priorities")) mg_thread_priorities_off();
+    /* (There too: what a thread may use before it stands behind the others, mg_host.h; an app's compile, all of it, where its process was put.) */
+    if (mg_compile_only()) mg_thread_base_here();
+    else if (mg_flag("no-thread-budgets")) mg_thread_budgets(0, 0, 0, 0);
+    else mg_flags_each("thread-budgets-", budgets_flag, NULL);
     if (mg_flag("trace-waits")) mg_bionic_waits_start();
     /*
      * Addresses kept in reserve for an allocation that finds no room, in a 32-bit process (mg_host.h): two stretches of 48 MB

@@ -1357,9 +1357,9 @@ bool mg_mem_flush_writes(void)
         static const int prios[] = { 63, 40, 30, 21 };
         for (i = 0; i < (int)MG_COUNT(prios) && !raised; i++) {
             if (prios[i] <= was.sched_priority) break;
-            high = was;
+            memset(&high, 0, sizeof(high));
             high.sched_priority = prios[i];
-            raised = pthread_setschedparam(pthread_self(), policy, &high) == 0;
+            raised = pthread_setschedparam(pthread_self(), SCHED_RR, &high) == 0;
         }
     }
     mask = 1u;
@@ -1547,8 +1547,9 @@ struct mg_thread {
     volatile i32 stops;
     volatile u64 stop_from, stopped_ns;
     volatile i32 users;
-    /* Its level as last asked (mg_thread_set_priority). */
+    /* Its level as last asked (mg_thread_set_priority), and whether it ever was. */
     volatile i32 level;
+    volatile bool placed, by_app;
     /* In a copy of the process (mg_host_fork): a thread of the parent's, which is not here. Nothing is sent to it. */
     volatile i32 gone;
     /*
@@ -1726,14 +1727,34 @@ void mg_thread_runs_app_code(void) { }
  * priority take the processor in turn, 4 ms each. Every thread of an app ran at the process's priority (10), and nothing an
  * app asked was done: the Play Store's main thread, among 150 threads at that priority, waited for a turn after each call
  * that blocked -- a stat of one of its files took 4 to 50 ms where the host's own costs 0.6, 466 of them 17 s in 10 s on
- * the BlackBerry Leap. So a level above normal is that many priorities above the process's (the app's UI thread, its render
- * thread, its audio). One below normal is the process's still: below it, a thread is never run while those above it keep
- * both processors busy -- not as Linux's nice values, which give each a share -- and the layer has spins (a Java object's
- * thin lock, a guest's FILE) that wait for a thread to go on. A thread mg_thread_start starts runs at the process's
- * priority, not its creator's (QNX's threads inherit it). The flag no-thread-priorities: none of it (mg_run.c).
+ * the BlackBerry Leap. So a level above normal is that many priorities above the others' (the app's UI thread, its render
+ * thread, its audio).
+ *
+ * The threads at normal still waited for each other so. One that blocks for a moment goes to the end of the line, behind those that keep the
+ * processors busy: with six of these an open, fstat, read and close of a small file takes 86 ms, with twelve 184, and alone 0.4
+ * (probe/sporadic.c); in the 13 s of a start of the Play Store its threads waited 30 s in all for a thousand such calls, half of them threads
+ * the app has put in the background. Linux lets a thread that has used little run before those that have used much. The like of it here is
+ * SCHED_SPORADIC: a thread stands one priority above the process's until it has used its budget, some milliseconds of the processor in a
+ * period, and at the process's for what is left of the period. So what asks for little is answered at once, and what is busy shares the
+ * rest; none waits longer than a period for its next budget, a lock's holder among them. (Of the threads at the lower of the two priorities one
+ * runs until it blocks or has a budget again: not in turns. So a long period makes the collector's stops longer: 47 ms on average with 200 ms, 34
+ * with 100, 29 in turns.) Play Store's first page of content, four starts each in turn on the Leap: 6.4 s in turns, 6.1 with 10 ms of 50, 5.8 to 6.2 of 100, 5.8 of 200.
+ *
+ * A thread below normal has a budget too, and is not kept from the processor by those above it, as it would be at a priority of its own below theirs: the layer
+ * has spins (a Java object's thin lock, a guest's FILE) that wait for a thread to go on, and what an app puts in the background is as often what its first page
+ * waits for. A thread mg_thread_start starts has the budget of one at normal, not its creator's priority (QNX's threads inherit it). The flag no-thread-budgets: none, those
+ * threads in turns as before; thread-budgets-<ms>-<ms below normal>-<ms the period>-<ms above normal>: others; no-thread-priorities: nothing of all this (mg_run.c).
+ *
+ * A thread the app itself puts above normal (mg_thread_set_priority_of_app: nice -4 and less) is there for a budget too, a larger one, and at the process's priority
+ * for what is left of the period. On Android such a thread has a greater weight, and the rest go on beside it; here it kept them from the processors as long as it
+ * ran. TikTok Lite's player waits for a video's data in a loop without a pause, each turn a message to its looper's thread: with the UI thread's work of them the two
+ * had both processors for good, and the threads that were to bring the data never ran -- the app stood still at a swipe, every second time (the Leap, 2026-12-27).
+ * The UI thread, and the layer's own threads (mg_thread_set_priority), are above normal without a budget.
  */
 static int g_prio_base = 10;
 static bool g_prio_off;
+static int g_budget_ms = 10, g_budget_back_ms = 10, g_budget_above_ms = 30, g_budget_period_ms = 100;
+#define BUDGET_BLOCKS 1000             /* a thread that blocks more often than this in a period is out of its budget too */
 
 __attribute__((constructor)) static void prio_base_init(void)
 {
@@ -1742,44 +1763,88 @@ __attribute__((constructor)) static void prio_base_init(void)
     if (pthread_getschedparam(pthread_self(), &policy, &p) == 0) g_prio_base = p.sched_priority;
 }
 
-bool mg_thread_set_priority(mg_thread *t, int level)
+/* How a thread of that level is scheduled (`app`: the app asked for it): the policy, its parameters in p. */
+static int prio_of_level(int level, bool app, struct sched_param *p)
+{
+    const int budget = level > 0 ? g_budget_above_ms : level < 0 ? g_budget_back_ms : g_budget_ms;
+    memset(p, 0, sizeof(*p));
+    p->sched_priority = g_prio_base;
+    if (g_prio_off) return SCHED_RR;
+    if (level > 0) {
+        p->sched_priority += level + (g_budget_ms > 0 ? 1 : 0);
+        if (!app) return SCHED_RR;
+    }
+    if (budget <= 0) return SCHED_RR;
+    if (level <= 0) p->sched_priority++;
+    p->sched_ss_low_priority = g_prio_base;
+    p->sched_ss_max_repl = BUDGET_BLOCKS;
+    p->sched_ss_repl_period.tv_nsec = (long)g_budget_period_ms * 1000000;
+    p->sched_ss_init_budget.tv_nsec = (long)budget * 1000000;
+    return SCHED_SPORADIC;
+}
+
+static bool prio_give(pthread_t t, int level, bool app)
 {
     struct sched_param p;
-    int policy, want;
-    pthread_t pt = t ? t->t : pthread_self();
+    const int policy = prio_of_level(level, app, &p);
+    return pthread_setschedparam(t, policy, &p) == 0;
+}
+
+void mg_thread_told(mg_thread *t, const char *name)
+{
+    if (name && name[0]) pthread_setname_np(t ? t->t : pthread_self(), name);
+}
+
+static bool prio_set(mg_thread *t, int level, bool app)
+{
+    mg_thread *of = t ? t : t_current;
     if (level < -2) level = -2;
     if (level > 3) level = 3;
-    if (t) t->level = level;
-    else if (t_current) t_current->level = level;
+    if (level <= 0) app = false;                /* (the same whoever asks) */
+    if (of) {
+        /* (Asked again for what it has: a thread's budget is not made anew by that.) */
+        if (of->level == level && of->by_app == app && of->placed) return !g_prio_off;
+        of->level = level;
+        of->by_app = app;
+        of->placed = true;
+    }
     if (g_prio_off) return false;
-    want = g_prio_base + (level > 0 ? level : 0);
-    if (pthread_getschedparam(pt, &policy, &p) != 0) return false;
-    if (p.sched_priority == want) return true;
-    p.sched_priority = want;
-    return pthread_setschedparam(pt, policy, &p) == 0;
+    return prio_give(t ? t->t : pthread_self(), level, app);
 }
+bool mg_thread_set_priority(mg_thread *t, int level) { return prio_set(t, level, false); }
+bool mg_thread_set_priority_of_app(mg_thread *t, int level) { return prio_set(t, level, true); }
 
 void mg_thread_priorities_off(void) { g_prio_off = true; }
 
-int mg_thread_lift_begin(void)
+void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms)
+{
+    g_budget_ms = normal_ms;
+    g_budget_back_ms = background_ms;
+    g_budget_above_ms = above_ms;
+    if (period_ms > 0) g_budget_period_ms = period_ms;
+}
+
+void mg_thread_base_here(void)
 {
     struct sched_param p;
-    int policy, was;
-    if (g_prio_off || pthread_getschedparam(pthread_self(), &policy, &p) != 0 || p.sched_priority > g_prio_base) return -1;
-    was = p.sched_priority;
-    p.sched_priority = g_prio_base + 1;
-    return pthread_setschedparam(pthread_self(), policy, &p) == 0 ? was : -1;
+    int policy;
+    if (pthread_getschedparam(pthread_self(), &policy, &p) == 0) g_prio_base = p.sched_priority;
+    mg_thread_budgets(0, 0, 0, 0);
+}
+
+int mg_thread_lift_begin(void)
+{
+    const int level = t_current ? (int)t_current->level : 0;
+    if (g_prio_off || level > 0) return -1;
+    return prio_give(pthread_self(), 1, false) ? level + 2 : -1;
 }
 
 void mg_thread_lift_end(int was)
 {
-    struct sched_param p;
-    int policy;
-    if (was < 0 || pthread_getschedparam(pthread_self(), &policy, &p) != 0) return;
-    p.sched_priority = was;
-    pthread_setschedparam(pthread_self(), policy, &p);
+    if (was >= 0) prio_give(pthread_self(), was - 2, false);
 }
 #else
+void mg_thread_told(mg_thread *t, const char *name) { (void)t; (void)name; }
 bool mg_thread_set_priority(mg_thread *t, int level)
 {
     (void)t;
@@ -1787,6 +1852,8 @@ bool mg_thread_set_priority(mg_thread *t, int level)
     return false;
 }
 void mg_thread_priorities_off(void) { }
+void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
+void mg_thread_base_here(void) { }
 int mg_thread_lift_begin(void) { return -1; }
 void mg_thread_lift_end(int was) { (void)was; }
 #endif
@@ -2180,10 +2247,12 @@ static void flag_wait(mg_thread *t, int want)
         }
 #if defined(__QNXNTO__)
         if (spins == 64 && pthread_getschedparam(t->t, &policy, &was) == 0 && pthread_getschedparam(pthread_self(), &mine_policy, &mine) == 0 &&
-            was.sched_priority < mine.sched_priority) {
-            struct sched_param up = was;
-            up.sched_priority = mine.sched_priority;
-            boosted = pthread_setschedparam(t->t, policy, &up) == 0;
+            was.sched_curpriority <= mine.sched_curpriority) {
+            /* (By what each stands at now, a thread out of its budget at the lower of its two; and above this one, not in its line.) */
+            struct sched_param up;
+            memset(&up, 0, sizeof(up));
+            up.sched_priority = mine.sched_curpriority + 1;
+            boosted = pthread_setschedparam(t->t, SCHED_RR, &up) == 0;
         }
         {
             struct timespec ts = { 0, 50000 };
@@ -2417,15 +2486,13 @@ mg_thread *mg_thread_start(mg_thread_fn fn, void *arg, size_t stack_size, const 
     if (stack_size) pthread_attr_setstacksize(&a, stack_size < 65536 ? 65536 : stack_size);
 #if defined(__QNXNTO__)
     {
-        /* (At the process's priority, whatever its creator's is now: mg_thread_set_priority.) */
+        /* (As one at normal, whatever its creator is now: mg_thread_set_priority.) */
         struct sched_param sp;
-        int policy;
-        if (pthread_getschedparam(pthread_self(), &policy, &sp) == 0 && sp.sched_priority != g_prio_base) {
-            sp.sched_priority = g_prio_base;
-            pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
-            pthread_attr_setschedpolicy(&a, policy);
-            pthread_attr_setschedparam(&a, &sp);
-        }
+        const int policy = prio_of_level(0, false, &sp);
+        pthread_attr_setinheritsched(&a, PTHREAD_EXPLICIT_SCHED);
+        pthread_attr_setschedpolicy(&a, policy);
+        pthread_attr_setschedparam(&a, &sp);
+        t->placed = true;
     }
 #endif
     if (pthread_create(&t->t, &a, thread_main, t) != 0) {
@@ -4356,9 +4423,11 @@ static MG_HOSTCB void ram_main(void *arg)
     struct sched_param p;
     int policy, turn;
     (void)arg;
-    if (pthread_getschedparam(pthread_self(), &policy, &p) == 0 && p.sched_priority > 2) {
-        p.sched_priority--;
-        pthread_setschedparam(pthread_self(), policy, &p);
+    if (pthread_getschedparam(pthread_self(), &policy, &p) == 0) {
+        /* (Below every thread of the app's.) */
+        memset(&p, 0, sizeof(p));
+        p.sched_priority = g_prio_base > 2 ? g_prio_base - 1 : g_prio_base;
+        pthread_setschedparam(pthread_self(), SCHED_RR, &p);
     }
     for (turn = 0; turn < 3; turn++) {
         const i32 me = (i32)getpid();

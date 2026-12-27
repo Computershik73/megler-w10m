@@ -1059,7 +1059,10 @@ static int g_getattr_np(mg_gthread *t, g_attr *a)
 
 static int g_setname_np(mg_gthread *t, const char *name)
 {
-    if (t && name) mg_strlcpy(t->name, name, sizeof(t->name));
+    if (t && name) {
+        mg_strlcpy(t->name, name, sizeof(t->name));
+        if (t->host || t == mg_gthread_self()) mg_thread_told(t == mg_gthread_self() ? NULL : t->host, t->name);
+    }
     return 0;
 }
 static int g_getname_np(mg_gthread *t, char *buf, size_t n)

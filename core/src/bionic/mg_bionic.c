@@ -518,8 +518,10 @@ void mg_gthread_set_nice(mg_gthread *t, int nice)
     if (nice < -20) nice = -20;
     if (nice > 19) nice = 19;
     t->nice = nice;
-    if (t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(host, nice));
-    else if (host) mg_thread_set_priority(host, mg_gthread_level_of_nice(host, nice));
+    if (t != mg_gthread_self() && !host) return;
+    /* (The UI thread's is its own for good; another's, where the host's priorities are strict, for a part of the time: mg_host.h.) */
+    if (host && host == g_ui_host) mg_thread_set_priority(t == mg_gthread_self() ? NULL : host, mg_gthread_level_of_nice(host, nice));
+    else mg_thread_set_priority_of_app(t == mg_gthread_self() ? NULL : host, mg_gthread_level_of_nice(host, nice));
 }
 
 /*
