@@ -1111,6 +1111,46 @@ static void top_name(const top_thread *t, char *out, size_t cap)
     if (!t->h) mg_strlcpy(out + strlen(out), " (ended)", cap - strlen(out));
 }
 
+#if defined(__APPLE__)
+/*
+ * A thread of the busiest that runs a service's own libraries and next to nothing else is let run at the lowest priority, as
+ * place_observer (bionic/mg_bionic.c) has it on Windows: on Android it is another process's work, Google Play services'. Its
+ * DroidGuard took 25 to 50% of one of an iPad 2's two cores for as long as Reddit or Google Play was open. One that runs
+ * other code again goes back to the level it had. (A thread's record outlives it on this host, mg_thread_detach.)
+ */
+static struct { mg_thread *h; int was; } g_lowered[TOP_THREADS];
+
+static void services_lowered(u64 wall)
+{
+    int k, i;
+    for (k = 0; k < g_ntop; k++) {
+        const top_thread *t = &g_top[k];
+        char name[64];
+        u32 all = 0;
+        if (!t->h) continue;
+        for (i = 0; i < CAT_COUNT; i++) all += t->n[i];
+        for (i = 0; i < TOP_THREADS && g_lowered[i].h != t->h; i++) {}
+        if (i < TOP_THREADS) {
+            if (t->n[CAT_SERVICE_LIB] * 2 >= all) continue;
+            mg_thread_set_priority(t->h, g_lowered[i].was);
+            g_lowered[i].h = NULL;
+            continue;
+        }
+        if (all < 20 || t->n[CAT_SERVICE_LIB] * 10 < all * 8 || (t->user + t->kernel) * 10 < wall) continue;
+        for (i = 0; i < TOP_THREADS && g_lowered[i].h; i++) {
+            char gone[24];
+            if (!mg_thread_name_if_live(g_lowered[i].h, gone, sizeof(gone))) break;
+        }
+        if (i == TOP_THREADS) break;
+        g_lowered[i].h = t->h;
+        g_lowered[i].was = mg_thread_priority(t->h, NULL);
+        top_name(t, name, sizeof(name));
+        mg_info("cpu: %s runs a service's libraries alone: at the lowest priority from here on (it was at %d)", name, g_lowered[i].was);
+        mg_thread_set_priority(t->h, -2);
+    }
+}
+#endif
+
 /*
  * The window's busiest threads (top_take): each its share of a core, the kernel's part of it, how many times a second it
  * came out of a wait, and what its samples found it doing most; then the threads that woke most, with what the latest of
@@ -1126,6 +1166,9 @@ static void say_threads(u64 wall)
     int k, part = 0;
     const double secs = wall ? (double)wall / 1e9 : 1.0;
     if (!g_ntop && !g_nwoke) return;
+#if defined(__APPLE__)
+    services_lowered(wall);
+#endif
     at = (size_t)snprintf(line, sizeof(line), "cpu: the busiest threads of %u, by their time in %.1f s:", (unsigned)g_threads_seen, secs);
     for (k = 0; k < g_ntop; k++) {
         const top_thread *t = &g_top[k];

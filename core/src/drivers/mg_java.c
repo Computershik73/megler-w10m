@@ -4611,6 +4611,8 @@ static MG_HOSTCB void hot_main(void *arg)
      * of its own -- and once at the first frame, what they hold of its start: it was lost among the waits that come after it.
      */
     const bool art = mg_artvm_routed();
+    /* (On two cores or fewer every 20 ms, idle or not: every 5 took 6 to 12% of one of an iPad 2's, whose app wanted both.) */
+    const bool seldom = !art && mg_cpu_count() <= 2 && !mg_flag("hot-often");
     bool started = !art;
     (void)arg;
     /* (Memory running short: nothing told this app yet; what was refused before it ran is not its news.) */
@@ -4633,8 +4635,8 @@ static MG_HOSTCB void hot_main(void *arg)
          * within 20 ms, every 5 from then on. Under ART, whose sampler takes the samples (above), twice a second, for the
          * memory's look and the ten seconds' lines alone.
          */
-        const u32 weight = art ? 100 : idle_before ? 4 : 1;
-        mg_sleep_ns(art ? started ? 500000000ull : 100000000ull : idle_before ? 20000000ull : 5000000ull);
+        const u32 weight = art ? 100 : idle_before || seldom ? 4 : 1;
+        mg_sleep_ns(art ? started ? 500000000ull : 100000000ull : idle_before || seldom ? 20000000ull : 5000000ull);
         idle_before = false;
         /* An app that has ended has no main thread to sample: the sampler ends with it, and wakes an ended app's process no more. */
         if (mg_run_over()) return;
