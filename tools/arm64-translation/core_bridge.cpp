@@ -1029,6 +1029,8 @@ void CoreBridge::bindHost(GuestImports& imports) {
                       // What QNX's strict priorities need: each app thread's level, name and time. And no file is mapped over the caller's own pages.
                       "mg_thread_set_priority_of_app", "mg_thread_told", "mg_thread_budgets",
                       "mg_thread_base_here", "mg_thread_base_behind", "mg_file_map_own",
+                      // Memory given back is closed until it is touched, as on Windows.
+                      "mg_mem_touch_fills",
                       // No separate host reservation or file-view counters for guest mappings.
                       "mg_host_reserved_in", "mg_views_kb", "mg_views_high_made"})
         imports.bind(name, [](const auto&) -> Address { return 0; });
@@ -1063,6 +1065,11 @@ void CoreBridge::bindHost(GuestImports& imports) {
     imports.bind("mg_host_call_costs", [this](const auto& a) {
         if (!memory.write(a[0], std::array<mg_call_cost, MG_CALLS>{}))
             throw std::runtime_error("invalid file call costs output");
+        return 0;
+    });
+    imports.bind("mg_host_opened_most", [this](const auto& a) {
+        if (a[1] && !memory.write(a[0], std::uint8_t{}))
+            throw std::runtime_error("invalid opened files output");
         return 0;
     });
     imports.bind("mg_host_memory_costs", [this](const auto& a) {

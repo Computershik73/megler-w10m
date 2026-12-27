@@ -1204,7 +1204,7 @@ static int g_asset_read(g_asset *a, void *buf, size_t n)
 static i64 g_asset_seek64(g_asset *a, i64 offset, int whence)
 {
     i64 at;
-    if (!a) return -1;
+    if (!a || whence < 0 || whence > 2) return -1;
     at = whence == 0 ? offset : whence == 1 ? (i64)a->pos + offset : (i64)a->size + offset;
     if (at < 0 || (u64)at > a->size) return -1;
     a->pos = (u64)at;

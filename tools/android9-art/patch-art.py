@@ -7236,5 +7236,132 @@ patch('runtime/class_linker.cc', [
 ])
 
 
+# A monitor another thread holds: Megler is told of the wait as it begins and as it ends, with the holder's tid (MeglerLend, set by core/src/artvm/mg_artvm.c on BlackBerry 10
+# alone, null elsewhere). Priorities are strict there and the processors two: what holds a monitor the app's main thread waits for stood behind every thread above it, 5.7 s of
+# ten in TikTok Lite's first half minute, and has the waiter's priority meanwhile. Each turn of Lock's loop tells of its own wait: the holder may be another by then, or none.
+# (monitor_lock_ is held at both calls: Megler's side takes locks of its own that nothing holds while it waits for one of ART's.)
+# And a task another thread runs: FutureTask.get parks with the task as the thread's parkBlocker, whose `runner` is the thread that runs it, null before it is run. ART's park is
+# Object.wait here (libcore's Thread.parkFor$), so it comes by Monitor::Wait. Asked only for a thread that has something to lend (MeglerLend's 2).
+MONITOR_LEND = r'''// MEGLER: lend
+extern "C" {
+__attribute__((visibility("default"))) int (*MeglerLend)(int owner_tid, int begins) = nullptr;
+}
+
+'''
+MONITOR_RUNNER = r'''// MEGLER: lendrunner
+// The tid of the thread that runs the java.util.concurrent.FutureTask the calling thread is about to park for, 0 for none.
+static pid_t MeglerRunnerWaitedFor(Thread* self) REQUIRES_SHARED(Locks::mutator_lock_) {
+  if (MeglerLend == nullptr || self->GetPeer() == nullptr || MeglerLend(0, 2) == 0) {
+    return 0;
+  }
+  static ArtField* blocker_field = nullptr;
+  static ArtField* runner_field = nullptr;
+  if (blocker_field == nullptr) {
+    blocker_field = self->DecodeJObject(WellKnownClasses::java_lang_Thread)->AsClass()->FindDeclaredInstanceField("parkBlocker", "Ljava/lang/Object;");
+    if (blocker_field == nullptr) {
+      return 0;
+    }
+  }
+  ObjPtr<mirror::Object> task = blocker_field->GetObject(self->GetPeer());
+  if (task == nullptr) {
+    return 0;
+  }
+  ObjPtr<mirror::Class> k = task->GetClass();
+  while (k != nullptr && !k->DescriptorEquals("Ljava/util/concurrent/FutureTask;")) {
+    k = k->GetSuperClass();
+  }
+  if (k == nullptr || (runner_field == nullptr && (runner_field = k->FindDeclaredInstanceField("runner", "Ljava/lang/Thread;")) == nullptr)) {
+    return 0;
+  }
+  ObjPtr<mirror::Object> runner = runner_field->GetObject(task);
+  if (runner == nullptr) {
+    return 0;
+  }
+  // (Under the lock a thread's end needs, its native half is there where its peer says so.)
+  MutexLock mu(self, *Locks::thread_list_lock_);
+  Thread* t = reinterpret_cast<Thread*>(static_cast<uintptr_t>(jni::DecodeArtField(WellKnownClasses::java_lang_Thread_nativePeer)->GetLong(runner)));
+  return t != nullptr && t != self ? t->GetTid() : 0;
+}
+
+'''
+patch('runtime/monitor.cc', [
+    ('lendinclude', '#include "lock_word-inl.h"\n', '#include "art_field-inl.h"  // MEGLER: lendinclude\n#include "jni_internal.h"\n', 'before'),
+    ('lend', 'namespace art {\n\nusing android::base::StringPrintf;\n', MONITOR_LEND, 'before'),
+    ('lendwait', '''          monitor_contenders_.Wait(self);  // Still contended so wait.
+''', '''          const int megler_owner = MeglerLend != nullptr ? owner_->GetTid() : 0;  // MEGLER: lendwait
+          if (megler_owner != 0) {
+            MeglerLend(megler_owner, 1);
+          }
+          monitor_contenders_.Wait(self);  // Still contended so wait.
+          if (megler_owner != 0) {
+            MeglerLend(megler_owner, 0);
+          }
+''', 'replace'),
+    ('lendrunner', 'void Monitor::Wait(Thread* self, int64_t ms, int32_t ns,\n                   bool interruptShouldThrow, ThreadState why) {\n', MONITOR_RUNNER, 'before'),
+    ('lendpark', '''  DCHECK(self != nullptr);
+  DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
+
+  monitor_lock_.Lock(self);
+''', '''  DCHECK(self != nullptr);
+  DCHECK(why == kTimedWaiting || why == kWaiting || why == kSleeping);
+
+  const int megler_runner = why == kSleeping ? 0 : MeglerRunnerWaitedFor(self);  // MEGLER: lendpark
+  monitor_lock_.Lock(self);
+''', 'replace'),
+    ('lendparkbegins', '''  AppendToWaitSet(self);
+  ++num_waiters_;
+  int prev_lock_count = lock_count_;
+''', '''  if (megler_runner != 0) {  // MEGLER: lendparkbegins
+    MeglerLend(megler_runner, 1);
+  }
+''', 'before'),
+    ('lendparkends', '''  {
+    // We reset the thread's wait_monitor_ field after transitioning back to runnable so
+''', '''  if (megler_runner != 0) {  // MEGLER: lendparkends
+    MeglerLend(megler_runner, 0);
+  }
+
+''', 'before'),
+])
+
+
+# And a stop of all threads: the one that makes it -- the collector's, at a background thread's priority -- is above the app's for as long (MeglerLend's 3 and 4). What does
+# not wait for it, a player's decoders, kept the processors from it meanwhile: a pause of TikTok Lite's took 572 ms on a BlackBerry Leap, and its sound broke off for 507.
+# And so is each thread that runs yet and is to stop (5, with its tid), till it does: 1.3 s of a pause was the wait for one that had no processor to come to its next check on.
+patch('runtime/thread_list.cc', [
+    ('lendstopdecl', 'namespace art {\n\nusing android::base::StringPrintf;\n', 'extern "C" int (*MeglerLend)(int owner_tid, int begins);  // MEGLER: lendstopdecl (runtime/monitor.cc)\n\n', 'before'),
+    ('lendstop', '''  {
+    ScopedTrace trace("Suspending mutator threads");
+''', '''  if (MeglerLend != nullptr) {  // MEGLER: lendstop
+    MeglerLend(0, 3);
+  }
+''', 'before'),
+    ('lendstophurry', '''        thread->ClearSuspendBarrier(&pending_threads);
+        pending_threads.FetchAndSubSequentiallyConsistent(1);
+      }
+    }
+  }
+
+  // Wait for the barrier to be passed by all runnable threads. This wait
+''', '''        thread->ClearSuspendBarrier(&pending_threads);
+        pending_threads.FetchAndSubSequentiallyConsistent(1);
+      } else if (MeglerLend != nullptr) {  // MEGLER: lendstophurry
+        MeglerLend(thread->GetTid(), 5);
+      }
+    }
+  }
+
+  // Wait for the barrier to be passed by all runnable threads. This wait
+''', 'replace'),
+    ('lendstopover', '''  if (self != nullptr) {
+    VLOG(threads) << *self << " ResumeAll complete";
+''', '''  if (MeglerLend != nullptr) {  // MEGLER: lendstopover
+    MeglerLend(0, 4);
+  }
+
+''', 'before'),
+])
+
+
 write_patched()
 write_rules()

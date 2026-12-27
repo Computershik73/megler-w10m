@@ -2734,6 +2734,58 @@ static int bind_class(void *env, const char *cls_name, bool *full)
     return count;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * ART says that the calling thread begins to wait for a monitor that thread `tid` holds, or for a FutureTask it runs (1), and that this wait is over (0) (MeglerLend,
+ * tools/android9-art/patch-art.py: in Monitor::Lock and Monitor::Wait, the monitor's own lock held): that thread has the waiter's priority meanwhile
+ * (mg_thread_waits_for, mg_host.h). And asks whether the calling thread has one to lend (2); and says that it stops all others (3: a collector's pause), which of them it
+ * waits for (5, each that runs yet: that one is hurried, mg_thread_hurry), and that they go on (4). The flag no-lending: nothing of it.
+ */
+static struct { u64 began; int n; struct { int tid; char doing[120]; } of[6]; } g_stop;        /* (one at a time: ART's own locks see to that) */
+
+/* A stop that took long says so, with what the threads it waited for did as they were asked: the app's sound breaks off in one. */
+static void stop_over(void)
+{
+    const u64 took = mg_time_monotonic_ns() - g_stop.began;
+    char line[1000];
+    size_t at = 0;
+    int i;
+    if (!g_stop.began || took < 120000000ull) return;
+    line[0] = 0;
+    for (i = 0; i < g_stop.n && i < (int)MG_COUNT(g_stop.of) && at < sizeof(line) - 200; i++)
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%d %s", i ? "; " : "", g_stop.of[i].tid, g_stop.of[i].doing);
+    mg_info("art: all threads were stopped for %u ms, %d of them ran as it began: %s", (unsigned)(took / 1000000u), g_stop.n, line);
+}
+static int monitor_waits(int tid, int what)
+{
+    if (what == 2) return mg_thread_can_lend();
+    if (what == 5) {
+        mg_thread *const host = mg_gthread_host_of_tid(tid);
+        if (g_stop.n < (int)MG_COUNT(g_stop.of)) {
+            g_stop.of[g_stop.n].tid = tid;
+            if (!host || !mg_thread_doing(mg_thread_number(host), g_stop.of[g_stop.n].doing, sizeof(g_stop.of[0].doing))) g_stop.of[g_stop.n].doing[0] = 0;
+        }
+        g_stop.n++;
+        mg_thread_hurry(host);
+        return 0;
+    }
+    if (what == 3) {
+        mg_thread_stops_others(true);
+        g_stop.n = 0;
+        g_stop.began = mg_time_monotonic_ns();
+        return 0;
+    }
+    if (what == 4) {
+        mg_thread_stops_others(false);
+        stop_over();
+        return 0;
+    }
+    if (what) mg_thread_waits_for(mg_gthread_host_of_tid(tid));
+    else mg_thread_waits_over();
+    return 0;
+}
+#endif
+
 /*
  * ART asks (MeglerFindNative, tools/android9-art/patch-art.py) for a native method as it is first called: one of the
  * framework's classes (bound_when_called), before any library is looked in, or one no library has, of a class that bind_class
@@ -3414,13 +3466,15 @@ static u64 apk_dex_id(const char *host_apk)
     return h;
 }
 
-/* The compiled code of the app's splits (compile_app) taken away: a compile of them that never ended. */
-static void remove_split_oats(const char *pkg)
+/* The compiled code of the app's splits (compile_app) taken away, but for those of `keep` (a bit each, by their number): of a compile that never ended. */
+static void remove_split_oats(const char *pkg, u32 keep)
 {
     int k;
     for (k = 0; k < P.nsplits; k++) {
-        char *oat = split_oat_path(pkg, k);
-        char *host = mg_fs_host_path(oat);
+        char *oat, *host;
+        if (k < 32 && (keep >> k & 1)) continue;
+        oat = split_oat_path(pkg, k);
+        host = mg_fs_host_path(oat);
         if (host) {
             char *vdex = beside_oat(host, "vdex");
             char *notes = beside_oat(host, "notes");
@@ -3441,21 +3495,23 @@ static void remove_split_oats(const char *pkg)
 /*
  * The splits with DEX files that the code beside `host_oat` was compiled with, in the order the app's class loader has them,
  * in "....splits": a line each, its DEX files' id and its name. A split's code is compiled against the base and the splits
- * before it, so one that is given to the app later leaves the code of those before it what it was.
+ * before it, so one that is given to the app later leaves the code of those before it what it was. Written as each of them is
+ * done with, `text` what it has so far: the compile's process may be ended before the last, and what was compiled stays then.
  */
-static void splits_noted(const char *host_oat, bool all)
+static void split_noted(const char *host_oat, char **text, int k)
 {
-    char *path = beside_oat(host_oat, "splits"), *text = mg_strdup("");
-    int k;
-    for (k = 0; k < P.nsplits; k++) {
-        char *more;
-        if (!apk_has_dex(P.split_hosts[k])) continue;
-        more = mg_sprintf("%s%016llx %s\n", text, (unsigned long long)apk_dex_id(P.split_hosts[k]), P.split_names[k]);
-        free(text);
-        text = more;
-    }
-    if (!all || !mg_file_write_all(path, text, strlen(text))) mg_path_remove(path, NULL);
-    free(text);
+    char *path = beside_oat(host_oat, "splits");
+    char *more = mg_sprintf("%s%016llx %s\n", *text ? *text : "", (unsigned long long)apk_dex_id(P.split_hosts[k]), P.split_names[k]);
+    free(*text);
+    *text = more;
+    if (!mg_file_write_all(path, more, strlen(more))) mg_path_remove(path, NULL);
+    free(path);
+}
+
+static void splits_forgotten(const char *host_oat)
+{
+    char *path = beside_oat(host_oat, "splits");
+    mg_path_remove(path, NULL);
     free(path);
 }
 
@@ -3569,7 +3625,7 @@ static u64 ready_code(const char *pkg, const char *stamp, const char *host_oat, 
         checks_gone(host_oat);
         verified_done(host_oat);
         code_done(host_oat);
-        remove_split_oats(pkg);
+        remove_split_oats(pkg, 0);
     }
     for (i = 0; ok && i < MG_COUNT(files); i++) {
         /* (Beside its name until it is whole: another of the app's processes may be doing the same.) */
@@ -3918,6 +3974,9 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         while (n && (before[n - 1] == '\n' || before[n - 1] == '\r')) n--;
         if (suspended) {
             mg_info("art: the app's last compile was cut off by Megler's suspension or its going out of sight: not counted (%u so far)", (unsigned)cutoffs);
+        } else if (n >= 16 && !memcmp(before + n - 16, "; splits started", 16)) {
+            /* (Its base was whole by then. Each split has a count of its own: mg_aot_split_begins, below.) */
+            mg_info("art: the app's last compile was cut off among its splits, the base compiled: not counted (%u so far)", (unsigned)cutoffs);
         } else {
             char *last = mg_sprintf("%.*s", (int)n, (const char *)before);
             cutoffs++;
@@ -4043,20 +4102,32 @@ stamped:
         size_t tail_n = before_size - strlen(stamp);
         const bool cut = mg_aot_stamp_cut((const char *)before, before_size);
         while (tail_n && (tail[tail_n - 1] == '\n' || tail[tail_n - 1] == '\r')) tail_n--;
-        if (tail_n >= 16 && !memcmp(tail + tail_n - 16, "; splits started", 16)) {
-            /* The base compiled, and its splits begun and never ended (dex2oat ended the process): theirs go, maybe cut
-               short; they run by the JIT. */
-            char *line = mg_sprintf("%.*s; the splits' compile ended unfinished\n", (int)(before_size - (size_t)((const char *)before + before_size - (tail + tail_n)) - 16),
-                                    (const char *)before);
-            remove_split_oats(pkg);
+        if (mg_aot_splits_left((const char *)before, before_size) && level != MG_AOT_NONE) {
+            /*
+             * The base compiled, and its splits begun and not all done: the process was ended meanwhile, by the phone or by who
+             * opened the app. What is whole stays, by the list of them, the rest goes, maybe cut short. The app's start says it
+             * wanted; the compile, out of sight, goes on with the splits that are left. They were left to the JIT for good: TikTok
+             * Lite's on a BlackBerry Leap, 46 MB of DEX files inflated from their APKs into its memory at every start, 1.5 s of it.
+             */
+            const char *end = (const char *)memchr(tail, ';', tail_n);
+            const u32 whole_ones = splits_still(host_oat, pkg);
+            snprintf(base_said, sizeof(base_said), "%.*s", end && end > tail + 2 ? (int)(end - tail - 2) : 0, tail + 2);
+            remove_split_oats(pkg, whole_ones);
             remove_swap(host_oat);
-            mg_file_write_all(stamp_path, line, strlen(line));
-            mg_warn("art: the app's splits were being compiled ahead of time when the process ended: their code goes, they run by the JIT");
-            mg_info("art: the app's code: %s", line);
-            snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
-            result = MEGLER_COMPILED_ALREADY;
-            free(line);
-            goto out;
+            if (!here) {
+                aot_wanted(pkg);
+                mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
+                mg_info("art: the compile of the app's splits was not over as its process ended: its base's code is taken, and that of the splits that were done; "
+                        "Megler compiles the others at its next look");
+                mg_mmap_art_app(host_oat, oat);
+                app_code_bring(host_oat, false);
+                if (dex_id && level == MG_AOT_FULL && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, true);
+                snprintf(said, said_size, "%s", base_said);
+                result = MEGLER_COMPILED_ALREADY;
+                goto out;
+            }
+            base_kept = true;
+            splits_kept = whole_ones;
         } else if (cut && !here) {
             /* The app started after a compile of it -- the shell's out of sight, or one at a start with the flag
                art-aot-at-start -- whose process ended before it was over: its files, maybe cut short, go; it runs by the JIT,
@@ -4072,7 +4143,7 @@ stamped:
                     "compiles it again");
             snprintf(said, said_size, "a compile was not over: the app runs by the JIT");
             goto out;
-        } else if (!cut) {
+        } else if (!cut && !base_kept) {
             mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
             if (!only) {
                 mg_mmap_art_app(host_oat, oat);
@@ -4093,15 +4164,18 @@ stamped:
      * says it wanted; the compile, out of sight, does the splits that need it (below). Until then such an app ran without
      * any of its code: TikTok Lite on a BlackBerry Leap, 763 ms a frame while it started.
      */
-    {
+    if (!base_kept) {
         const size_t at = level == MG_AOT_FULL && !mg_flag("art-aot-anew") ? mg_aot_same_but_splits((const char *)before, before_size, stamp) : 0;
         const char *tail = at ? (const char *)before + at : NULL, *end = tail ? (const char *)memchr(tail, ';', before_size - at) : NULL;
         mg_stat oat_st;
-        if (tail && !mg_aot_stamp_cut((const char *)before, before_size) && has_text(tail, before_size - at, ": compiled in ") &&
-            !has_text(tail, before_size - at, "splits started") && !has_text(tail, before_size - at, "ended unfinished") &&
+        if (tail && (!mg_aot_stamp_cut((const char *)before, before_size) || mg_aot_splits_left((const char *)before, before_size)) &&
+            has_text(tail, before_size - at, ": compiled in ") &&
+            (!has_text(tail, before_size - at, "ended unfinished") || mg_aot_splits_left((const char *)before, before_size)) &&
             mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size) {
             if (!end) end = (const char *)before + before_size;
             snprintf(base_said, sizeof(base_said), "%.*s", (int)(end - tail - 2), tail + 2);
+            /* (And that compile's splits were cut off as well: what it has not listed goes.) */
+            if (mg_aot_splits_left((const char *)before, before_size)) remove_split_oats(pkg, splits_still(host_oat, pkg));
             if (!here) {
                 aot_wanted(pkg);
                 mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
@@ -4119,7 +4193,7 @@ stamped:
         }
     }
     /* An app Megler's package brings, with its code (ready_code): nothing to compile. */
-    if (!mg_flag("art-aot-anew")) {
+    if (!base_kept && !mg_flag("art-aot-anew")) {
         const u64 bytes = ready_code(pkg, stamp, host_oat, stamp_path);
         if (bytes) {
             facts = mg_sprintf("%s/framework/arm/framework.facts", P.root);
@@ -4151,7 +4225,8 @@ stamped:
             checks_gone(host_oat);
             verified_done(host_oat);
             code_done(host_oat);
-            remove_split_oats(pkg);
+            remove_split_oats(pkg, 0);
+            splits_forgotten(host_oat);
             mg_aot_facts_drop(dir, pkg);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(vdex);
@@ -4297,7 +4372,8 @@ stamped:
             if (k < 32 && (splits_kept >> k & 1)) n++;
             else work += mg_aot_work(apk_dex_bytes(P.split_hosts[k]), speed);
         }
-        mg_info("art: the app's splits alone are others than it was compiled with: its base's code stays as it is (%s), and that of %d splits", base_said, n);
+        mg_info("art: the app's splits alone are to be compiled, new to it or left by a compile that was not over: its base's code stays as it is (%s), and that of %d splits",
+                base_said, n);
         mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
         mg_info("art: dex2oat by %s", plan_said);
         mg_aot_progress_plan(work);
@@ -4457,9 +4533,12 @@ stamped:
         const u64 ts = mg_time_monotonic_ns();
         char *base_path = mg_sprintf("/data/app/%s-1/base.apk", pkg);
         char *on_loader = g_app_libraries ? mg_sprintf("%s:%s", g_app_libraries, base_path) : mg_strdup(base_path), *base_line;
+        char *noted = NULL, *now_path = beside_oat(host_oat, "splits-now");     /* those done with; the one at hand, and how often it was begun */
         int compiled = 0, tried = 0, k;
         mg_fs_mount(base_path, host_apk);
         free(base_path);
+        if (!splits_kept) splits_forgotten(host_oat);
+        if (suspended) mg_path_remove(now_path, NULL);     /* (nor is that one's split counted) */
         /* (Said before they begin, as the base's compile is: one the process ended during is known at the next start.) */
         base_line = mg_sprintf("%s: %s; splits started", stamp, said);
         mg_file_write_all(stamp_path, base_line, strlen(base_line));
@@ -4481,6 +4560,19 @@ stamped:
                 free(location);
                 tried++;
                 compiled++;
+                split_noted(host_oat, &noted, k);
+                continue;
+            }
+            if (mg_aot_split_begins(now_path, apk_dex_id(P.split_hosts[k]), P.split_names[k]) >= 2) {
+                char *more = mg_sprintf("%s:%s", on_loader, location);
+                mg_warn("art: the process ended twice as the split %s was compiled: it runs interpreted and by the JIT", P.split_names[k]);
+                mg_fs_mount(location, P.split_hosts[k]);
+                free(on_loader);
+                on_loader = more;
+                free(file);
+                free(location);
+                tried++;
+                split_noted(host_oat, &noted, k);
                 continue;
             }
             guest = mg_strdup(location);
@@ -4501,6 +4593,9 @@ stamped:
                                    boot_option, locations_option, compact, &plan, -1, &split_files);
             if (split_rc == 0) compiled++;
             else mg_warn("art: dex2oat did not compile the split %s (%d): it runs interpreted and by the JIT", P.split_names[k], (int)split_rc);
+            mg_path_remove(now_path, NULL);
+            if (split_rc != 0) remove_split_oats(pkg, k < 32 ? ~(1u << k) : ~0u);
+            split_noted(host_oat, &noted, k);
             if (split_host) {
                 verified_done(split_host);
                 code_done(split_host);
@@ -4530,11 +4625,13 @@ stamped:
             char *line;
             free(verifier_said);
             verifier_said = verifier_words(rules, verified_sum, compiled && compiled == tried ? splits_sum(pkg, false) : 0);
-            splits_noted(host_oat, compiled && compiled == tried);
             line = mg_sprintf("%s: %s%s\n", stamp, said, verifier_said);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
         }
+        mg_path_remove(now_path, NULL);
+        free(now_path);
+        free(noted);
         free(on_loader);
     }
     /* (Once nothing here needs the last framework's any more: no other app's code may be of that.) */
@@ -5377,6 +5474,12 @@ static bool create_vm(void)
             g_find_hook = find != NULL;
             g_bind_all = mg_flag("art-bind-all");
         }
+#if defined(__QNXNTO__)
+        {
+            void **lend = (void **)mg_ld_sym(art, "MeglerLend");
+            if (lend && !mg_flag("no-lending")) *lend = (void *)monitor_waits;
+        }
+#endif
         A.object_address = (mg_addr)mg_ld_sym(art, "MeglerObjectAddress");
         if (enter && leave && A.object_address) {
             *enter = (void *)native_scope_enter;
@@ -5576,13 +5679,19 @@ static bool create_vm(void)
         int compiled = MEGLER_COMPILE_NONE;
         snprintf(said, sizeof(said), "the app's code is not compiled ahead of time with the flag art-no-image, art-int or art-nojit");
         if (mg_compile_only()) mg_thread_runs_app_code(); /* (below normal: mg_app_threads_give_way) */
+#if defined(__QNXNTO__)
+        /* (First here: they are every app's, take some seconds where a compile takes minutes, and an app opened meanwhile ends this process.) */
+        if (mg_compile_only()) mg_ld_records_ahead();
+#endif
         if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit")) compiled = compile_app(boot_path, boot_locations, said, sizeof(said));
         /* Started for that alone (megler_compile_ahead_only): Google Play services' code too where no app compiled it yet
            (compile_gms); the app's runtime is not made; the process ends. */
         if (mg_compile_only()) {
             if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit") && !mg_flag("art-noaot"))
                 compile_gms(boot_path, boot_locations, said, sizeof(said));
+#if !defined(__QNXNTO__)
             mg_ld_records_ahead();
+#endif
             mg_aot_progress_end();
             mg_compile_only_done(compiled, said);
         }

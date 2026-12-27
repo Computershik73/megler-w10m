@@ -11,6 +11,9 @@
 #endif
 #endif
 #define _FILE_OFFSET_BITS 64
+#if defined(__QNXNTO__)
+#include "mg_heap_qnx.h"
+#endif
 #include "mg_host.h"
 #include "mg_host_known.h"
 
@@ -1140,10 +1143,33 @@ i64 mg_mem_touched_from(const void *lo, const void *hi)
 }
 #endif
 
+/*
+ * BlackBerry 10 takes pages back with their addresses open (posix_madvise's POSIX_MADV_DISCARD_NP; probe/madvcost.c: half of
+ * what closing them and opening them at the fault of the next touch takes, 256 MB never touched in 2 ms). Closed, each 64 KB
+ * was opened by a message to the process manager under the lock every mmap, munmap, mprotect, madvise and fault of the app's
+ * takes: up to 1.8 s of one, with TikTok Lite's 24 to 28 threads behind it (the Leap, 2026-12-27). Not for a region whose
+ * writes the collector watches: a page there that reads as zeros now has changed, and is to be told as written.
+ */
+#if defined(__QNXNTO__)
+bool mg_mem_touch_fills(void) { return true; }
+#else
+bool mg_mem_touch_fills(void) { return false; }     /* (Linux could: closed as on Windows, which is what the layer above is tried by.) */
+#endif
+
 size_t mg_mem_discard(void *p, size_t size, void (*fn)(u8 *at, size_t n, void *user), void *user)
 {
-    /* Decommitted as on Windows (no access until committed again, zero then), which is what the layer above is tried by. */
-    if (fn) fn((u8 *)p, size, user);
+    if (!fn) {
+#if defined(__QNXNTO__)
+#if MG_WATCH_BY_PROTECTION
+        if (g_nwatched && watch_overlaps(p, size)) return 0;
+#endif
+        return posix_madvise(p, size, POSIX_MADV_DISCARD_NP) == 0 ? size : 0;
+#else
+        return 0;
+#endif
+    }
+    /* Decommitted as on Windows: no access until committed again, zero then. */
+    fn((u8 *)p, size, user);
     return mg_mem_decommit(p, size) ? size : 0;
 }
 
@@ -1561,6 +1587,11 @@ struct mg_thread {
     /* Its level as last asked (mg_thread_set_priority), and whether it ever was. */
     volatile i32 level;
     volatile bool placed, by_app;
+#if defined(__QNXNTO__)
+    /* Whom it waits for, and to whom it lent its priority for that (mg_thread_waits_for); how many lend it theirs now, and the highest (g_lend_lock). */
+    mg_thread *waits_for, *lent[4];
+    int nlent, lenders, lent_level;
+#endif
     /* In a copy of the process (mg_host_fork): a thread of the parent's, which is not here. Nothing is sent to it. */
     volatile i32 gone;
     /*
@@ -1819,21 +1850,28 @@ void mg_thread_told(mg_thread *t, const char *name)
     if (name && name[0]) pthread_setname_np(t ? t->t : pthread_self(), name);
 }
 
+/* A thread's priority against what others lend it. */
+static pthread_mutex_t g_lend_lock = PTHREAD_MUTEX_INITIALIZER;
+
 static bool prio_set(mg_thread *t, int level, bool app)
 {
+    bool lent, given;
     mg_thread *of = t ? t : t_current;
     if (level < -2) level = -2;
     if (level > 3) level = 3;
     if (level <= 0) app = false;                /* (the same whoever asks) */
-    if (of) {
-        /* (Asked again for what it has: a thread's budget is not made anew by that.) */
-        if (of->level == level && of->by_app == app && of->placed) return !g_prio_off;
-        of->level = level;
-        of->by_app = app;
-        of->placed = true;
-    }
-    if (g_prio_off) return false;
-    return prio_give(t ? t->t : pthread_self(), level, app);
+    if (!of) return !g_prio_off && prio_give(pthread_self(), level, app);
+    pthread_mutex_lock(&g_lend_lock);
+    /* (Asked again for what it has: a thread's budget is not made anew by that.) */
+    given = of->level == level && of->by_app == app && of->placed;
+    of->level = level;
+    of->by_app = app;
+    of->placed = true;
+    /* (What it is lent now it keeps till that is over: lend_end.) */
+    lent = of->lenders > 0;
+    if (!given && !lent && !g_prio_off) given = prio_give(t ? t->t : pthread_self(), level, app);
+    pthread_mutex_unlock(&g_lend_lock);
+    return !g_prio_off && (given || lent);
 }
 bool mg_thread_set_priority(mg_thread *t, int level) { return prio_set(t, level, false); }
 bool mg_thread_set_priority_of_app(mg_thread *t, int level) { return prio_set(t, level, true); }
@@ -1872,16 +1910,121 @@ void mg_thread_base_behind(void)
     pthread_rwlock_unlock(&g_list_lock);
 }
 
+/*
+ * A priority lent. The app's UI thread waits for a lock that a thread of its background pool holds, and that one waits for a processor behind everything above it:
+ * Android's kernel has no lending of priorities in such a wait either, but shares the processors by weight, and has eight of them. TikTok Lite's UI thread stood 5.7
+ * of ten seconds at the monitor of its settings' store, and an app that stands so does not answer a finger (the BlackBerry Leap, two processors, 2026-12-27).
+ *
+ * The holder runs at the waiter's level, for as long as it is waited for, with no budget to use up; and so does whom the holder waits for itself, four deep. The
+ * threads of a level at normal lend nothing: theirs is the holder's own. The locks here are held for some instructions and one call of the kernel's.
+ */
+void mg_thread_waits_for(mg_thread *owner)
+{
+    mg_thread *const me = t_current, *t;
+    int level, n;
+    if (!me || !owner || owner == me || g_prio_off) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    me->waits_for = owner;
+    level = me->lenders > 0 && me->lent_level > me->level ? me->lent_level : me->level;
+    for (t = owner, n = 0; level > 0 && t && t != me && t->listed && n < (int)MG_COUNT(me->lent); t = t->waits_for) {
+        if (t->lenders++ == 0 || level > t->lent_level) {
+            t->lent_level = level;
+            if (level > t->level || t->by_app) prio_give(t->t, level > t->level ? level : t->level, false);
+        }
+        me->lent[n++] = t;
+    }
+    me->nlent = n;
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+bool mg_thread_can_lend(void) { return t_current && !g_prio_off && (t_current->level > 0 || t_current->lenders > 0); }
+
+void mg_thread_waits_over(void)
+{
+    mg_thread *const me = t_current;
+    int i;
+    if (!me || !me->waits_for) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    me->waits_for = NULL;
+    for (i = 0; i < me->nlent; i++) {
+        mg_thread *const t = me->lent[i];
+        /* (One that ended meanwhile has nothing to give back: its record is there as long as the process is.) */
+        if (--t->lenders == 0 && t->listed) prio_give(t->t, t->level, t->by_app);
+    }
+    me->nlent = 0;
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+/* Above all of the app's: what everybody waits for. */
+static void prio_above(pthread_t t)
+{
+    struct sched_param p;
+    memset(&p, 0, sizeof(p));
+    p.sched_priority = g_prio_base + 4;
+    pthread_setschedparam(t, SCHED_RR, &p);
+}
+
+/* The threads a stop waits for (mg_thread_hurry), under g_lend_lock: lent to, as by one that waits for them, until the stop is over. */
+static mg_thread *g_hurried[64];
+static int g_nhurried;
+
+void mg_thread_hurry(mg_thread *t)
+{
+    if (!t || g_prio_off) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    if (t->listed && g_nhurried < (int)MG_COUNT(g_hurried)) {
+        t->lenders++;
+        t->lent_level = 3;
+        prio_above(t->t);
+        g_hurried[g_nhurried++] = t;
+    }
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+void mg_thread_stops_others(bool begins)
+{
+    mg_thread *const me = t_current;
+    if (g_prio_off) return;
+    if (begins) {
+        prio_above(pthread_self());
+        return;
+    }
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    while (g_nhurried > 0) {
+        mg_thread *const t = g_hurried[--g_nhurried];
+        if (--t->lenders == 0 && t->listed) prio_give(t->t, t->level, t->by_app);
+    }
+    if (!me || !me->lenders) prio_give(pthread_self(), me ? (int)me->level : 0, me && me->by_app);
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
+/* (No lock taken: called in a copy of the process too, where another thread's hand may have been on any.) */
+void mg_thread_before_all(bool begins)
+{
+    const mg_thread *const me = t_current;
+    if (g_prio_off) return;
+    if (begins) prio_above(pthread_self());
+    else if (!me || !me->lenders) prio_give(pthread_self(), me ? (int)me->level : 0, me && me->by_app);
+}
+
 int mg_thread_lift_begin(void)
 {
     const int level = t_current ? (int)t_current->level : 0;
-    if (g_prio_off || level > 0) return -1;
+    if (g_prio_off || level > 0 || (t_current && t_current->lenders > 0)) return -1;
     return prio_give(pthread_self(), 1, false) ? level + 2 : -1;
 }
 
 void mg_thread_lift_end(int was)
 {
-    if (was >= 0) prio_give(pthread_self(), was - 2, false);
+    if (was >= 0 && !(t_current && t_current->lenders > 0)) prio_give(pthread_self(), was - 2, false);
 }
 #else
 void mg_thread_told(mg_thread *t, const char *name) { (void)t; (void)name; }
@@ -2425,10 +2568,23 @@ static void VFP_BODY(on_where)(int sig, siginfo_t *si, void *ctx)
 static int g_own_as = -1;              /* /proc/self/as; a copy of the process opens its own */
 /* The program's own code: [g_code_lo, g_code_hi). */
 static mg_addr g_code_lo, g_code_hi;
+/*
+ * Not by pthread_once: QNX's holds one lock of the C library's for every once of the process while the function runs, and dladdr waits for the loader's. A library's
+ * constructors run under that one, in dlopen, and libcpp's ask pthread_once: an app's start stood still for good where the graphics' libraries were being loaded as the first
+ * sample was taken (the BlackBerry Leap, one start of the Play Store in some dozens).
+ */
 static void where_setup(void)
 {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static volatile i32 done;
     struct sigaction sa;
     Dl_info info;
+    if (done) return;
+    pthread_mutex_lock(&lock);
+    if (done) {
+        pthread_mutex_unlock(&lock);
+        return;
+    }
     memset(&sa, 0, sizeof(sa));
     sa.sa_sigaction = on_where;
     sa.sa_flags = SA_SIGINFO | SA_RESTART;
@@ -2450,7 +2606,12 @@ static void where_setup(void)
             }
         }
     }
+    __sync_synchronize();
+    done = 1;
+    pthread_mutex_unlock(&lock);
 }
+
+static int thread_status(pthread_t tid, procfs_status *st);
 
 void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
 {
@@ -2458,6 +2619,9 @@ void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
     u32 at[400];
     ssize_t got;
     int i, n = 0;
+    procfs_status st;
+    where_setup();
+    if (g_own_as < 0) thread_status(pthread_self(), &st);      /* (what opens it) */
     memset(out, 0, sizeof(*out) * (size_t)max);
     if (!g_code_hi || !sp || g_own_as < 0 || lseek64(g_own_as, (off64_t)(sp & ~(mg_addr)3), SEEK_SET) == -1) return;
     got = read(g_own_as, at, sizeof(at));
@@ -2476,26 +2640,101 @@ void mg_host_called_from(mg_addr sp, mg_addr *out, int max)
     }
 }
 
-int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
+/* A thread's state as the kernel has it: 0 none of that number, -1 it cannot be asked. */
+static int thread_status(pthread_t tid, procfs_status *st)
 {
-    static pthread_once_t once = PTHREAD_ONCE_INIT;
     static u32 of_copy;
-    procfs_status st;
-    memset(regs, 0, sizeof(*regs));
-    regs->kernel = -1;
-    if (!t || t->gone) return 0;
     if (g_own_as < 0 || of_copy != g_copies) {
         if (g_own_as >= 0) close(g_own_as);
         g_own_as = open("/proc/self/as", O_RDONLY | O_CLOEXEC);
         of_copy = g_copies;
         if (g_own_as < 0) return -1;
     }
-    memset(&st, 0, sizeof(st));
-    st.tid = (pthread_t)t->t;
-    if (devctl(g_own_as, DCMD_PROC_TIDSTATUS, &st, sizeof(st), 0) != EOK || st.tid != (pthread_t)t->t) return 0;
+    memset(st, 0, sizeof(*st));
+    st->tid = tid;
+    return devctl(g_own_as, DCMD_PROC_TIDSTATUS, st, sizeof(*st), 0) == EOK && st->tid == tid;
+}
+
+u32 mg_thread_number(const mg_thread *t) { return (u32)t->t; }
+
+/* Where in the program a thread in a message to the process manager was called from, the innermost first (its file's symbols say what it asked for): " from 0x... 0x..." */
+static void asked_from(const procfs_status *st, char *out, size_t size)
+{
+    mg_addr from[4];
+    int i;
+    size_t at = 0;
+    out[0] = 0;
+    if (st->state != STATE_REPLY || st->blocked.connect.pid != 1) return;
+    mg_host_called_from((mg_addr)st->sp, from, (int)MG_COUNT(from));
+    for (i = 0; i < (int)MG_COUNT(from) && from[i] && at + 16 < size; i++) at += (size_t)snprintf(out + at, size - at, "%s%#x", i ? " " : " from ", (unsigned)from[i]);
+}
+
+bool mg_thread_doing(u32 id, char *out, size_t size)
+{
+    static const char *const kinds[] = { "", "a lock", "a condition", "a futex", "a sleep", "a thread's end" };
+    procfs_status st;
+    const mg_thread *t;
+    size_t at;
+    char from[80];
+    out[0] = 0;
+    if (thread_status((pthread_t)id, &st) != 1) return false;
+    asked_from(&st, from, sizeof(from));
+    switch (st.state) {
+    case STATE_RUNNING: snprintf(out, size, "running"); break;
+    case STATE_READY: snprintf(out, size, "ready, no processor for it"); break;
+    case STATE_SEND: case STATE_REPLY: snprintf(out, size, "in a message to process %d%s", (int)st.blocked.connect.pid, from); break;
+    case STATE_WAITPAGE: snprintf(out, size, "waiting for a page"); break;
+    case STATE_MUTEX: {
+        /* (Whose it is stands in the mutex, the thread's number in the low half; and what that thread does is the reason, if this one waits long.) */
+        const sync_t *const m = (const sync_t *)(mg_addr)st.blocked.sync.sync;
+        const u32 owner = m ? (u32)m->__owner & 0xffffu : 0;
+        char name[32] = "";
+        procfs_status of;
+        snprintf(out, size, "at the mutex %p", (const void *)m);
+        at = strlen(out);
+        if (owner && at < size && thread_status((pthread_t)owner, &of) == 1) {
+            pthread_getname_np((pthread_t)owner, name, sizeof(name));
+            asked_from(&of, from, sizeof(from));
+            snprintf(out + at, size - at, " thread %u has (%s, in state %d%s%d%s, priority %d, at %#x)", (unsigned)owner, name, (int)of.state, of.state == STATE_REPLY ? " of a message to " : ", ",
+                     of.state == STATE_REPLY ? (int)of.blocked.connect.pid : 0, from, (int)of.priority, (unsigned)of.ip);
+        }
+        break;
+    }
+    case STATE_CONDVAR: snprintf(out, size, "at a condition"); break;
+    case STATE_NANOSLEEP: snprintf(out, size, "asleep"); break;
+    case STATE_STOPPED: snprintf(out, size, "stopped"); break;
+    default: snprintf(out, size, "in state %d", (int)st.state);
+    }
+    at = strlen(out);
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (t = g_list; t && t->t != (pthread_t)id; t = t->list_next) {}
+    if (t && t->waits > 0 && at < size) {
+        const int kind = (int)t->wait_kind;
+        const char *what = t->wait_what;
+        const mg_thread *h = t->wait_holder, *x;
+        snprintf(out + at, size - at, " (%s%s%s", kind > 0 && kind < (int)MG_COUNT(kinds) ? kinds[kind] : "a wait", what ? ": " : "", what ? what : "");
+        at = strlen(out);
+        for (x = h ? g_list : NULL; x && x != h; x = x->list_next) {}
+        if (at < size) snprintf(out + at, size - at, x ? ", %s has it)" : ")", x ? x->name : "");
+        at = strlen(out);
+    }
+    pthread_rwlock_unlock(&g_list_lock);
+    if (at < size) snprintf(out + at, size - at, ", priority %d", (int)st.priority);
+    return true;
+}
+
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
+{
+    procfs_status st;
+    int there;
+    memset(regs, 0, sizeof(*regs));
+    regs->kernel = -1;
+    if (!t || t->gone) return 0;
+    there = thread_status((pthread_t)t->t, &st);
+    if (there != 1) return there;
     if (st.state == STATE_RUNNING) {
         const u64 until = mg_time_monotonic_ns() + 500000ull;
-        pthread_once(&once, where_setup);
+        where_setup();
         t->where = 1;
         if (thread_signal(t, WHERE_SIGNAL) != 0) return 0;
         while (t->where != 2) if (mg_time_monotonic_ns() > until) return 0;
@@ -2505,7 +2744,7 @@ int mg_thread_where(mg_thread *t, mg_thread_regs *regs)
         return 2;
     }
     if (st.state != STATE_READY) return 0;
-    pthread_once(&once, where_setup);
+    where_setup();
     regs->pc = (mg_addr)st.ip;
     regs->sp = (mg_addr)st.sp;
     return 1;
@@ -3130,7 +3369,31 @@ u32 mg_tls_alloc_ending(void (*end)(void *value))
     return (u32)k;
 }
 void mg_tls_set_ending(u32 key, void *value) { pthread_setspecific((pthread_key_t)key, value); }
+#if defined(__QNXNTO__)
+const char *mg_heap_kind(void)
+{
+    mg_heap_state s;
+    mg_heap_counts(&s);
+    return s.libc ? "the C library's own heap" : "Megler's own heap (host/mg_heap_qnx.c)";
+}
+
+void mg_heap_look_after(bool all, char *out, size_t size)
+{
+    mg_heap_state s;
+    char wrong[80] = "";
+    mg_heap_tidy(all);
+    mg_heap_counts(&s);
+    if (s.twice || s.wild || s.refused)
+        snprintf(wrong, sizeof(wrong), "; %u blocks freed twice and %u that were none left alone; %u KB refused", (unsigned)s.twice, (unsigned)s.wild, (unsigned)(s.refused >> 10));
+    if (s.libc) snprintf(out, size, "the C library's");
+    else
+        snprintf(out, size, "%u MB in pages in use, %u MB of free ones kept, %u MB given back so far, in %u chunks; %u blocks of more than 1 MB, %u MB, and %u MB kept%s",
+                 (unsigned)(s.used >> 20), (unsigned)(s.kept >> 20), (unsigned)(s.given_back >> 20), (unsigned)s.chunks, (unsigned)s.big, (unsigned)(s.big_bytes >> 20),
+                 (unsigned)(s.big_kept_bytes >> 20), wrong);
+}
+#else
 const char *mg_heap_kind(void) { return "the C library's own heap"; }
+#endif
 
 /* ------------------------------------------------- the guest thread pointer */
 
@@ -3588,11 +3851,14 @@ u64 mg_time_monotonic_ns(void)
 u64 mg_time_ticks(void) { return mg_time_monotonic_ns(); }
 u64 mg_ticks_ns(u64 ticks) { return ticks; }
 
+static i64 g_ahead_ns;                 /* mg_time_ahead */
+void mg_time_ahead(i64 ns) { g_ahead_ns = ns; }
+
 u64 mg_time_realtime_ns(void)
 {
     struct timespec ts;
     clock_gettime(CLOCK_REALTIME, &ts);
-    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec;
+    return (u64)ts.tv_sec * 1000000000ull + (u64)ts.tv_nsec + (u64)g_ahead_ns;
 }
 
 i32 mg_time_utc_offset(i64 unix_seconds, bool *dst)
@@ -3623,11 +3889,49 @@ struct mg_file {
     u64 id;                            /* the file's number */
     pthread_mutex_t place_lock;        /* its place's (place_take) */
     u32 copy;                          /* ... in which copy of the process (g_copies) */
+    u8 *held;                          /* what was written into it and is not in the file yet: held_n bytes from held_at on, since held_ns (held_out) */
+    u64 held_at, held_ns;
+    volatile u32 held_n;
+    volatile bool cut;                 /* it was opened to be cut to nothing, and is as long as it was yet: cut_from bytes */
+    u64 cut_from;
+    bool fresh;                        /* made or cut to nothing by this open: small writes one after another are one */
     u8 *ahead;                         /* what was read ahead: ahead_n bytes from ahead_at on */
     u64 ahead_at, ahead_ns;
     u32 ahead_n, ahead_cap, ahead_writes;
 #endif
 };
+
+#if defined(__QNXNTO__)
+/*
+ * Small writes one after another into a file just made are one. An app's native code writes a small file a number or a name at a time -- TikTok Lite's loader a file of 540
+ * bytes in nine writes, 22 to 38 files a second for as long as its feed plays --, and each write that makes a file longer costs its writer and the file system's process a
+ * third of a millisecond here (probe/smallwrites.c: 4.2 and 3.9 ms of that file in nine writes, 1.2 and 1.3 in one). They are held back and go into the file together: once
+ * they are 8 KB, before anybody of this process looks at that file or at a folder's or writes elsewhere in it, as it is closed, made lasting or locked, before the process is
+ * copied or ends, and after a twentieth of a second at the latest, for another process to see.
+ *
+ * And a file opened to be cut to nothing is cut as the first of them goes into it, if it is longer than they are: until then whoever reads it has all of what it was, and then all
+ * of what it is. On Android such a file is cut and whole again within some microseconds; here it was for milliseconds, and who read it meanwhile found nothing in it.
+ */
+#define HELD_MOST 8192u
+#define HELD_SMALL 1024u                   /* a write of more goes into the file by itself */
+#define HELD_NS 50000000ull
+static volatile i32 g_smalls;                /* how many files have something held back */
+static void held_settle(u64 older_than_ns);
+static bool held_settle_of(const char *path, u64 id);
+static void held_out(mg_file *f);
+static void held_begins(void);
+static void place_take(mg_file *f);
+static void written(mg_file *f);
+#define HOLDS(f) ((f)->held_n || (f)->cut)
+/* Before `path` is looked at: what is held of it goes in. (By another name of the same file it is found out by its number: HELD_ID.) */
+#define HELD_PATH(path) do { if (g_smalls > 0) held_settle_of(path, 0); } while (0)
+#define HELD_ID(id) (g_smalls > 0 && (id) && held_settle_of(NULL, id))
+#define HELD_FIRST() do { if (g_smalls > 0) held_settle(0); } while (0)
+#else
+#define HELD_FIRST() ((void)0)
+#define HELD_PATH(path) ((void)0)
+#define HELD_ID(id) false
+#endif
 
 #if defined(__QNXNTO__)
 /*
@@ -3816,6 +4120,7 @@ void *mg_file_map(mg_file *f, u64 offset, size_t size, void **base, size_t *mapp
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!f || !size) return NULL;
+    HELD_FIRST();
     v = mmap(NULL, size + delta, PROT_READ, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
     view_keep(f);
@@ -3846,6 +4151,7 @@ void *mg_file_map_cow(mg_file *f, u64 offset, size_t size, void **base, size_t *
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!f || !size) return NULL;
+    HELD_FIRST();
     v = mmap(NULL, size + delta, PROT_READ, MAP_PRIVATE | MG_PRIVATE_EXTRA, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
     view_keep(f);
@@ -3863,6 +4169,7 @@ bool mg_file_map_own(mg_file *f, u64 offset, size_t size, void *at)
      * takes 18 and all of them are -- 170 ms of the Play Store's main thread for Google Play services' image, 25 MB, probe/shmcow.c.)
      */
     if (!f || !size || (offset & (MG_PAGE - 1))) return false;
+    HELD_FIRST();
     if (mmap(at, size, PROT_READ | PROT_WRITE, MAP_PRIVATE | MG_PRIVATE_EXTRA | MAP_FIXED, f->fd, (off_t)offset) != at) return false;
     views_count(size, 1);
     return true;
@@ -3875,6 +4182,7 @@ void *mg_file_map_shared(mg_file *f, u64 offset, size_t size, void **base, size_
     size_t delta = (size_t)(offset - aligned);
     void *v;
     if (!f || !size) return NULL;
+    HELD_FIRST();
     v = mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_SHARED, f->fd, (off_t)aligned);
     if (v == MAP_FAILED) return NULL;
 #if defined(__QNXNTO__)
@@ -3895,6 +4203,7 @@ void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, si
     size_t head, tail_at;
     u8 *r;
     if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
+    HELD_FIRST();
     head = (delta + *hole_lo + page - 1) & ~(page - 1);
     tail_at = (delta + *hole_hi) & ~(page - 1);
     if (tail_at <= head || tail_at >= whole) return NULL;
@@ -3945,6 +4254,7 @@ void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t
     const size_t delta = (size_t)(offset - aligned);
     u8 *v;
     if (!f || !size) return NULL;
+    HELD_FIRST();
     if (in_memory(f)) return mg_file_map(f, offset, size, base, mapped);       /* (its pages are there: nothing to read) */
     v = (u8 *)mmap(NULL, size + delta, PROT_READ | PROT_WRITE, MAP_PRIVATE | MAP_ANONYMOUS | MG_PRIVATE_EXTRA, -1, 0);
     if (v == (u8 *)MAP_FAILED) return NULL;
@@ -3967,6 +4277,7 @@ void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_
     size_t head, tail_at;
     u8 *r;
     if (!f || !size || *hole_lo >= *hole_hi || *hole_hi >= size) return NULL;
+    HELD_FIRST();
     if (in_memory(f)) return mg_file_map_holed(f, offset, size, hole_lo, hole_hi, bases, sizes);
     head = (delta + *hole_lo + page - 1) & ~(page - 1);
     tail_at = (delta + *hole_hi) & ~(page - 1);
@@ -4636,6 +4947,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
 {
     int o = 0, fd;
     mg_file *f;
+    HELD_PATH(path);
 #if defined(__QNXNTO__)
     if (!(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !mg_path_is_foreign(path)) {
         const ram_file *r = g_ram ? ram_look(path) : NULL;
@@ -4661,8 +4973,8 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         }
     }
     u32 ticket = 0;
-    bool regular = false, heard = false, ided = false;
-    u64 id = 0;
+    bool regular = false, heard = false, ided = false, cut = false;
+    u64 id = 0, was = 0;
     dev_t dev = 0;
     ino_t ino = 0;
     /* (What the file is, of a folder known by heart: the open need not ask it again. An empty one may be a pipe.) */
@@ -4691,7 +5003,12 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         else if (flags & MG_O_WRITE) o = O_WRONLY;
         else o = O_RDONLY;
         if (flags & MG_O_CREATE) o |= O_CREAT;
+#if defined(__QNXNTO__)
+        cut = (flags & MG_O_TRUNC) && (flags & MG_O_WRITE) && !(flags & MG_O_APPEND) && !strncmp(path, "/accounts/", 10);
+        if ((flags & MG_O_TRUNC) && !cut) o |= O_TRUNC;
+#else
         if (flags & MG_O_TRUNC) o |= O_TRUNC;
+#endif
         if (flags & MG_O_APPEND) o |= O_APPEND;
         if (flags & MG_O_EXCL) o |= O_EXCL;
         fd = AGAIN(open(path, o | O_CLOEXEC, 0666));
@@ -4717,6 +5034,17 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
             return NULL;
         }
 #if defined(__QNXNTO__)
+        if (cut && (!said || !S_ISREG(st.st_mode))) {
+            ftruncate(fd, 0);
+            cut = false;
+        }
+        if (cut) {
+            /* (What another opened by another name has written goes in before it is cut.) */
+            if (HELD_ID((u64)st.st_ino)) fstat(fd, &st);
+            was = (u64)st.st_size;
+            cut = was > 0;
+            st.st_size = 0;                    /* (what it is to everybody who asks from here on) */
+        }
         if (said) {
             regular = S_ISREG(st.st_mode);
             id = (u64)st.st_ino;
@@ -4741,6 +5069,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     f->id = id;
     f->soft = regular && !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !strncmp(path, "/accounts/", 10);
     f->own = regular && (flags & MG_O_WRITE) && !(flags & MG_O_APPEND) && !strncmp(path, "/accounts/", 10);
+    f->fresh = f->own && (flags & (MG_O_CREATE | MG_O_TRUNC));
     f->snapped = regular && !strncmp(path, "/accounts/1000/", 15) && strncmp(path + 15, "removable/", 10) != 0;
     f->dev = dev;
     f->ino = ino;
@@ -4757,6 +5086,13 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
         pthread_mutex_unlock(&g_written_lock);
         stat_forget(path);
     }
+    if (cut) {
+        f->cut_from = was;
+        f->held_ns = mg_time_monotonic_ns();
+        f->cut = true;
+        held_begins();
+        written(f);
+    } else HELD_ID(id);                        /* (another name of a file that somebody writes) */
 #endif
     if (err) *err = MG_E_OK;
     return f;
@@ -4802,6 +5138,12 @@ void mg_file_close(mg_file *f)
 {
     if (!f) return;
 #if defined(__QNXNTO__)
+    if (f->held || f->cut) {
+        place_take(f);
+        if (HOLDS(f)) held_out(f);
+        pthread_mutex_unlock(&f->place_lock);
+        free(f->held);
+    }
     free(f->ahead);
     if (f->ram) {
         free(f);
@@ -4877,6 +5219,102 @@ static void place_take(mg_file *f)
     }
     pthread_mutex_lock(&f->place_lock);
 }
+
+static pthread_mutex_t g_smalls_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_smalls_wake = PTHREAD_COND_INITIALIZER;
+static bool g_smalls_thread;
+static volatile bool g_smalls_rests;
+
+/* What is held back of f into it, under its place's lock. */
+static void held_out(mg_file *f)
+{
+    u32 at = 0;
+    /* (Cut first, unless what it is to have from its beginning is here: that goes over what it had, and it is cut behind it.) */
+    if (f->cut && (!f->held_n || f->held_at)) {
+        ftruncate(f->fd, 0);
+        f->cut = false;
+    }
+    while (at < f->held_n) {
+        ssize_t r;
+        do r = pwrite(f->fd, f->held + at, f->held_n - at, (off_t)(f->held_at + at)); while (r < 0 && errno == EINTR);
+        if (r <= 0) {
+            static volatile i32 said;
+            if (mg_atomic_add(&said, 1) <= 5) mg_warn("files: %u bytes written in small pieces did not get into their file (%s): errno %d", (unsigned)(f->held_n - at), f->written ? f->written : "?", errno);
+            break;
+        }
+        at += (u32)r;
+    }
+    if (f->cut && f->cut_from > at) ftruncate(f->fd, (off_t)at);
+    f->cut = false;
+    f->held_n = 0;
+    mg_atomic_add(&g_smalls, -1);
+}
+
+/* Everybody's, or what has been held for that long. */
+static void held_settle(u64 older_than_ns)
+{
+    const u64 now = older_than_ns ? mg_time_monotonic_ns() : 0;
+    mg_file *f;
+    pthread_mutex_lock(&g_written_lock);
+    for (f = g_written; f; f = f->next) {
+        if (!HOLDS(f)) continue;
+        place_take(f);
+        if (HOLDS(f) && (!older_than_ns || now - f->held_ns >= older_than_ns)) held_out(f);
+        pthread_mutex_unlock(&f->place_lock);
+    }
+    pthread_mutex_unlock(&g_written_lock);
+}
+
+/* What is held of one file, by its path or by its number. Whether there was any. */
+static bool held_settle_of(const char *path, u64 id)
+{
+    bool any = false;
+    mg_file *f;
+    pthread_mutex_lock(&g_written_lock);
+    for (f = g_written; f; f = f->next) {
+        if (!HOLDS(f) || (path ? strcmp(f->written, path) != 0 : f->id != id)) continue;
+        place_take(f);
+        if (HOLDS(f)) {
+            held_out(f);
+            any = true;
+        }
+        pthread_mutex_unlock(&f->place_lock);
+    }
+    pthread_mutex_unlock(&g_written_lock);
+    return any;
+}
+
+static MG_HOSTCB void held_main(void *arg)
+{
+    (void)arg;
+    for (;;) {
+        pthread_mutex_lock(&g_smalls_lock);
+        g_smalls_rests = true;
+        __sync_synchronize();
+        while (g_smalls <= 0) pthread_cond_wait(&g_smalls_wake, &g_smalls_lock);
+        g_smalls_rests = false;
+        pthread_mutex_unlock(&g_smalls_lock);
+        mg_sleep_ns(HELD_NS);
+        held_settle(HELD_NS / 2);
+    }
+}
+
+/* Another file has something held: the thread that sees to it that it is not for long is awake, or is woken. */
+static void held_begins(void)
+{
+    mg_atomic_add(&g_smalls, 1);
+    if (g_smalls_thread && !g_smalls_rests) return;
+    pthread_mutex_lock(&g_smalls_lock);
+    if (!g_smalls_thread) {
+        mg_thread *t = mg_thread_start(held_main, NULL, 64 * 1024, "small writes");
+        if (t) mg_thread_detach(t);
+        g_smalls_thread = t != NULL;
+    }
+    if (g_smalls_rests) pthread_cond_signal(&g_smalls_wake);
+    pthread_mutex_unlock(&g_smalls_lock);
+}
+
+void mg_files_settle(void) { HELD_FIRST(); }
 
 /*
  * A small read of a file, out of 8 KB read at once, and of 32 and 64 where one such piece was read to its end after another: a file read whole is
@@ -4957,17 +5395,19 @@ done:
 }
 #endif
 
+static i64 file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err);
 i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 {
     ssize_t r;
 #if defined(__QNXNTO__)
     int tries = 0;
     off_t at;
+    HELD_ID(f->id);
     if (placed(f)) {
         i64 got;
         place_take(f);
         if (placed(f)) {
-            got = mg_file_pread(f, buf, n, f->ram_at, err);
+            got = file_pread(f, buf, n, f->ram_at, err);
             if (got > 0) f->ram_at += (u64)got;
             pthread_mutex_unlock(&f->place_lock);
             return got;
@@ -5001,6 +5441,24 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
     if (f->own) {
         place_take(f);
         if (f->own) {
+            if (f->fresh && n && n <= HELD_SMALL) {
+                if (f->held_n && (f->ram_at != f->held_at + f->held_n || f->held_n + n > HELD_MOST)) held_out(f);
+                if (!f->held) f->held = (u8 *)malloc(HELD_MOST);
+                if (f->held) {
+                    const bool begins = !HOLDS(f);
+                    if (!f->held_n) f->held_at = f->ram_at;
+                    if (begins) f->held_ns = mg_time_monotonic_ns();
+                    memcpy(f->held + f->held_n, buf, n);
+                    f->held_n += (u32)n;
+                    f->ram_at += n;
+                    if (begins) held_begins();
+                    pthread_mutex_unlock(&f->place_lock);
+                    /* (What was kept of its path is of before from here on; whoever asks for it anew has these bytes put in first.) */
+                    if (begins && f->written) written(f);
+                    return (i64)n;
+                }
+            }
+            if (HOLDS(f)) held_out(f);
             r = READING(pwrite(f->fd, buf, n, (off_t)f->ram_at));
             if (r > 0) f->ram_at += (u64)r;
             else if (r < 0) SET_ERR();
@@ -5017,7 +5475,7 @@ i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
     return r;
 }
 
-i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
+static i64 file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 {
     ssize_t r;
 #if defined(__QNXNTO__)
@@ -5049,9 +5507,21 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
     return r;
 }
 
+i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
+{
+#if defined(__QNXNTO__)
+    HELD_ID(f->id);
+#endif
+    return file_pread(f, buf, n, offset, err);
+}
+
 i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
 {
-    const ssize_t r = READING(pwrite(f->fd, buf, n, (off_t)offset));
+    ssize_t r;
+#if defined(__QNXNTO__)
+    HELD_ID(f->id);
+#endif
+    r = READING(pwrite(f->fd, buf, n, (off_t)offset));
     if (r < 0) SET_ERR();
     if (f->written) written(f);
     return r;
@@ -5065,6 +5535,7 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
         i64 to = offset;
         if (whence == 2) {
             struct stat s;
+            HELD_FIRST();
             if (f->ram) to += (i64)f->ram->st.size;
             else if (fstat(f->fd, &s) == 0) to += (i64)s.st_size;
             else {
@@ -5094,7 +5565,9 @@ i64 mg_file_seek(mg_file *f, i64 offset, int whence, int *err)
 
 bool mg_file_truncate(mg_file *f, u64 size, int *err)
 {
-    bool ok = ftruncate(f->fd, (off_t)size) == 0;
+    bool ok;
+    HELD_FIRST();
+    ok = ftruncate(f->fd, (off_t)size) == 0;
     if (!ok) SET_ERR();
     if (f->written) written(f);
     else stat_forget_all();
@@ -5167,6 +5640,7 @@ static bool sync_later(mg_file *f)
 
 bool mg_raw_file_sync(mg_file *f)
 {
+    HELD_FIRST();
 #if defined(__QNXNTO__)
     if (sync_later(f)) return true;
 #endif
@@ -5349,6 +5823,7 @@ bool mg_file_lock(mg_file *f, u64 offset, u64 length, bool exclusive, int *err)
     ino_t ino;
     held_lock *h;
     bool ok;
+    HELD_FIRST();
     if (g_ofd) {
         if (kernel_lock(f->fd, F_OFD_SETLK, exclusive ? F_WRLCK : F_RDLCK, offset, end) == 0) return true;
         if (errno != EINVAL) return lock_failed(err);
@@ -5391,6 +5866,7 @@ void mg_file_unlock(mg_file *f, u64 offset, u64 length)
     const u64 end = length == 0 || offset + length < offset ? UINT64_MAX : offset + length;
     dev_t dev;
     ino_t ino;
+    HELD_FIRST();
     if (g_ofd) {
         if (kernel_lock(f->fd, F_OFD_SETLK, F_UNLCK, offset, end) == 0 || errno != EINVAL) return;
         g_ofd = 0;
@@ -5630,13 +6106,14 @@ bool mg_file_stat(mg_file *f, mg_stat *st)
         *st = f->ram->st;
         return true;
     }
+    HELD_FIRST();
 #endif
     if (fstat(f->fd, &s) != 0) return false;
     fill_stat(&s, st);
     return true;
 }
 
-bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
+static bool path_stat_now(const char *path, mg_stat *st, int *err)
 {
     struct stat s;
 #if defined(__QNXNTO__)
@@ -5691,6 +6168,15 @@ bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
     }
     fill_stat(&s, st);
     return true;
+}
+
+bool mg_raw_path_stat(const char *path, mg_stat *st, int *err)
+{
+    bool ok;
+    HELD_PATH(path);
+    ok = path_stat_now(path, st, err);
+    if (ok && HELD_ID(st->id)) ok = path_stat_now(path, st, err);
+    return ok;
 }
 
 static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
@@ -5786,7 +6272,9 @@ static bool path_set_times_now(const char *path, i64 atime_ns, i64 mtime_ns, int
 
 bool mg_path_set_times(const char *path, i64 atime_ns, i64 mtime_ns, int *err)
 {
-    bool ok = path_set_times_now(path, atime_ns, mtime_ns, err);
+    bool ok;
+    HELD_FIRST();
+    ok = path_set_times_now(path, atime_ns, mtime_ns, err);
     stat_changed(path);
     KNOWN(mg_known_ask(path));
     return ok;
@@ -5833,7 +6321,9 @@ static bool path_remove_now(const char *path, int *err)
 bool mg_raw_path_remove(const char *path, int *err)
 {
     int why = MG_E_OK;
-    bool ok = path_remove_now(path, &why);
+    bool ok;
+    HELD_FIRST();
+    ok = path_remove_now(path, &why);
     if (!ok && err) *err = why;
     stat_changed(path);
     KNOWN(ok ? mg_known_gone(path) : mg_known_refused(path, why));
@@ -5894,7 +6384,9 @@ static bool path_rename_now(const char *from, const char *to, int *err)
 bool mg_raw_path_rename(const char *from, const char *to, int *err)
 {
     int why = MG_E_OK;
-    bool ok = path_rename_now(from, to, &why);
+    bool ok;
+    HELD_FIRST();
+    ok = path_rename_now(from, to, &why);
     if (!ok && err) *err = why;
 #if defined(__QNXNTO__)
     mg_stat st;
@@ -6061,6 +6553,7 @@ bool mg_path_list(const char *path, mg_dir_cb cb, void *user, int *err)
     DIR *d;
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
+    HELD_FIRST();
 #if defined(__QNXNTO__)
     {
         /* QNX 6.6 has no fdopendir and no fstatat: the directory's descriptor read whole (mg_qnx_dir_each). */
@@ -6134,6 +6627,7 @@ bool mg_path_list_stat(const char *path, mg_dir_stat_cb cb, void *user, int *err
     DIR *d;
     struct dirent *e;
     bool foreign = mg_path_is_foreign(path);
+    HELD_FIRST();
 #if defined(__QNXNTO__)
     {
         /*
@@ -8210,6 +8704,9 @@ static void host_locks_anew(void)
     /* (Nor is there the thread that makes files lasting: the next to ask starts another.) */
     pthread_cond_init(&g_sync_wake, NULL);
     g_sync_thread = false;
+    pthread_mutex_init(&g_smalls_lock, NULL);
+    pthread_cond_init(&g_smalls_wake, NULL);
+    g_smalls_thread = g_smalls_rests = false;
 }
 
 /* The places of the files open to be written, the kernel's again before the process is copied: they are the copy's and the parent's together, as Linux has them. */
@@ -8221,6 +8718,7 @@ static void places_give(void)
         if (!f->own) continue;
         place_take(f);
         if (f->own) {
+            if (HOLDS(f)) held_out(f);
             lseek(f->fd, (off_t)f->ram_at, SEEK_SET);
             f->own = false;
         }
@@ -8233,8 +8731,11 @@ static void places_give(void)
  * fork(2) of QNX: the child has the calling thread alone, whatever the parent has, and what MAP_SHARED maps stays shared; its
  * private memory is a copy. A process needs the ability PROCMGR_AID_FORK for it, which it may give itself.
  */
+static u32 g_fork_ms[3];               /* of the last copy: the files' places given, the locks had, the copy itself */
 static pid_t fork_host(bool *locks)
 {
+    const u64 t0 = mg_time_monotonic_ns();
+    u64 t1, t2;
     sigset_t all, old;
     pid_t pid;
     int err, tries;
@@ -8243,7 +8744,9 @@ static pid_t fork_host(bool *locks)
     sigfillset(&all);
     places_give();
     pthread_sigmask(SIG_BLOCK, &all, &old);
+    t1 = mg_time_monotonic_ns();
     *locks = host_locks_take();
+    t2 = mg_time_monotonic_ns();
     /* (A descriptor another thread closes as QNX gives the child its own: EBADF, and no copy. Again, a moment later.) */
     for (tries = 0; (pid = fork()) < 0 && (errno == EBADF || errno == EINTR) && tries < 20; tries++) mg_sleep_ns(1000000ull);
     err = errno;
@@ -8252,8 +8755,11 @@ static pid_t fork_host(bool *locks)
         g_copies++;
         host_locks_anew();
         mg_known_copied(*locks);
-    } else if (*locks) {
-        host_locks_give();
+    } else {
+        if (*locks) host_locks_give();
+        g_fork_ms[0] = (u32)((t1 - t0) / 1000000u);
+        g_fork_ms[1] = (u32)((t2 - t1) / 1000000u);
+        g_fork_ms[2] = (u32)((mg_time_monotonic_ns() - t2) / 1000000u);
     }
     pthread_sigmask(SIG_SETMASK, &old, NULL);
     errno = err;
@@ -8310,6 +8816,10 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
         snprintf(why, size, "fork: %s", strerror(errno));
         return -1;
     }
+#if defined(__QNXNTO__)
+    if (pid > 0 && g_fork_ms[0] + g_fork_ms[1] + g_fork_ms[2] >= 300)
+        mg_info("fork: a slow copy: the places of the files being written given %u ms, the host's locks had %u, the heap's and the copy itself %u", g_fork_ms[0], g_fork_ms[1], g_fork_ms[2]);
+#endif
     if (!locks && pid > 0) mg_warn("fork: the host's own locks were not all to be had in 1 s: the copy has them anew all the same");
     if (pid == 0) {
         mg_thread *t = t_current, *o;
@@ -8392,6 +8902,7 @@ mg_hproc mg_hproc_open(u32 host_id) { return (mg_hproc)host_id; }
 
 void mg_host_exit_now(int status)
 {
+    HELD_FIRST();
     if ((status & 0x7f) == 0) _exit((status >> 8) & 0xff);
     signal(status & 0x7f, SIG_DFL);
     kill(getpid(), status & 0x7f);

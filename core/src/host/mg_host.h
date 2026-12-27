@@ -113,9 +113,15 @@ MG_HOSTAPI i64 mg_mem_touched_from(const void *lo, const void *hi);
  * What an allocator done with memory gives back (madvise's MADV_DONTNEED): the committed pages of [p, p + size) that are
  * readable and writable are decommitted, each run told to `fn` first; pages of any other access are left. The bytes given
  * back. Windows says each page's access; POSIX does not, and takes all of it for readable and writable, as an allocator's
- * memory is when it gives it back.
+ * memory is when it gives it back. Without `fn` (where mg_mem_touch_fills): given back with the pages' access as it was,
+ * zero at their next touch, nobody told of it; 0 where the host would not.
  */
 MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *at, size_t n, void *user), void *user);
+/*
+ * Whether the host's memory comes page by page as it is touched, costs nothing before, and goes back with its addresses
+ * open (mg_mem_discard without `fn`): then nothing of it need be closed until its first touch, with a fault to open it.
+ */
+MG_HOSTAPI bool mg_mem_touch_fills(void);
 /*
  * Called with memory the system itself is about to write into (a file's or a socket's bytes read into a buffer the app
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would
@@ -346,6 +352,41 @@ MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
 MG_HOSTAPI bool mg_thread_set_priority_of_app(mg_thread *t, int level);
 #else
 #define mg_thread_set_priority_of_app(t, level) mg_thread_set_priority(t, level)
+#endif
+/*
+ * The caller begins to wait for something `owner` holds, and its wait is over: where the host's priorities are strict (QNX), what holds it has the waiter's priority
+ * meanwhile, if that is above normal, and so has what the holder waits for itself. One wait of a thread's at a time. Nothing elsewhere.
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_thread_waits_for(mg_thread *owner);
+MG_HOSTAPI void mg_thread_waits_over(void);
+MG_HOSTAPI bool mg_thread_can_lend(void);          /* whether the caller's priority is above normal */
+/*
+ * The caller stops all other threads of the runtime's, a collector's pause, and lets them go on: above every one of the app's in between, for all of them wait for it. And one it
+ * waits for, that runs yet: above them too, till all go on.
+ */
+MG_HOSTAPI void mg_thread_stops_others(bool begins);
+MG_HOSTAPI void mg_thread_hurry(mg_thread *t);
+/* This thread before every other of the app's from `begins` to its end, for what they all wait for: the process copied with the layer's locks in its hands (bionic/mg_proc.c). */
+MG_HOSTAPI void mg_thread_before_all(bool begins);
+#else
+#define mg_thread_waits_for(owner) ((void)(owner))
+#define mg_thread_waits_over() ((void)0)
+#define mg_thread_can_lend() false
+#define mg_thread_stops_others(begins) ((void)(begins))
+#define mg_thread_before_all(begins) ((void)(begins))
+#define mg_thread_hurry(t) ((void)(t))
+#endif
+/*
+ * What the thread of an id (mg_thread_self_id on it) does now, in words: waiting and for what, ready and not given a processor, running, and at what priority. For a line that
+ * says why something came late. False, and nothing, where the host cannot tell of a running thread's (all but QNX).
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_thread_doing(u32 id, char *out, size_t size);
+MG_HOSTAPI u32 mg_thread_number(const mg_thread *t);        /* its mg_thread_self_id */
+#else
+#define mg_thread_doing(id, out, size) ((void)(id), (out)[0] = 0, false)
+#define mg_thread_number(t) ((void)(t), 0u)
 #endif
 /* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */
 MG_HOSTAPI void mg_thread_told(mg_thread *t, const char *name);
@@ -799,6 +840,16 @@ MG_HOSTAPI void mg_tls_set_ending(u32 key, void *value);
 /* What the C runtime's malloc takes its blocks from, in words for the log: on Windows its heap's kind ("the segment heap",
    "the NT heap"), read from the heap's own header. */
 MG_HOSTAPI const char *mg_heap_kind(void);
+/*
+ * Called every ten seconds: what that heap keeps of the system's memory and has not needed since goes back, by halves; `all`,
+ * whatever it does not need now (the app is out of sight). How it stands in words, "" where the host's heap sees to that
+ * itself (everywhere but on QNX).
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_heap_look_after(bool all, char *out, size_t size);
+#else
+#define mg_heap_look_after(all, out, size) ((void)(all), (void)((out)[0] = 0))
+#endif
 
 /* ------------------------------------------------- the guest thread pointer
  *
@@ -984,6 +1035,10 @@ MG_HOSTAPI u64 mg_time_monotonic_ns(void);
 MG_HOSTAPI u64 mg_time_ticks(void);
 MG_HOSTAPI u64 mg_ticks_ns(u64 ticks);
 MG_HOSTAPI u64 mg_time_realtime_ns(void);         /* since the Unix epoch */
+/* The wall clock that far ahead of the phone's for this process from now on: what an app does once a day is seen when it is wanted (the flag clock-ahead-<hours>; QNX). */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_time_ahead(i64 ns);
+#endif
 /* Offset of local time from UTC in seconds at `unix_seconds`, and whether DST is on. */
 MG_HOSTAPI i32 mg_time_utc_offset(i64 unix_seconds, bool *dst);
 
@@ -1169,6 +1224,12 @@ MG_HOSTAPI void *mg_file_map_code(const char *path, size_t *size);
  */
 MG_HOSTAPI bool mg_view_holds_file(const void *base);
 
+/* What the layer holds back of small writes, for a moment, into their files (QNX alone holds any): before the process ends. */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_files_settle(void);
+#else
+#define mg_files_settle() ((void)0)
+#endif
 MG_HOSTAPI bool mg_path_stat(const char *path, mg_stat *st, int *err);
 MG_HOSTAPI bool mg_path_mkdir(const char *path, int *err);
 MG_HOSTAPI bool mg_path_mkdirs(const char *path);
@@ -1209,6 +1270,8 @@ typedef struct mg_call_cost {
     u64 ns;
 } mg_call_cost;
 MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
+/* The files opened most since it was last asked, by folder and ending, `most` of them in words. */
+MG_HOSTAPI void mg_host_opened_most(char *out, size_t size, int most);
 /* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
 enum {
     MG_MEMORY_ASKED,       /* what is at an address (VirtualQuery) */

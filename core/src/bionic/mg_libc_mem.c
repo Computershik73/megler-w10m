@@ -1732,7 +1732,31 @@ bool mg_mmap_fork_unsupported(void)
  * stuck for good (a fault met under the lock, whose handling maps).
  */
 static mg_holder g_region_hold = MG_HOLDER_INIT;
-static void region_taken(const char *site) { mg_holder_take(&g_region_hold, site); }
+/*
+ * How long each place has held it since last asked (mg_mem_lock_most), and at the most: every mmap, munmap, mprotect and madvise of the app's, and ART's big arrays, wait for
+ * whoever has it. Written with the lock held.
+ */
+static struct { const char *site; u32 n; u64 ns, most; } g_region_held[32];
+static u64 g_region_since;
+static void region_taken(const char *site)
+{
+    mg_holder_take(&g_region_hold, site);
+    g_region_since = mg_time_monotonic_ns();
+}
+static void region_let_go(void)
+{
+    const u64 took = mg_time_monotonic_ns() - g_region_since;
+    const char *site = g_region_hold.what;
+    int i;
+    for (i = 0; i < (int)MG_COUNT(g_region_held) && g_region_held[i].site && g_region_held[i].site != site; i++) {}
+    if (site && i < (int)MG_COUNT(g_region_held)) {
+        g_region_held[i].site = site;
+        g_region_held[i].n++;
+        g_region_held[i].ns += took;
+        if (took > g_region_held[i].most) g_region_held[i].most = took;
+    }
+    mg_holder_let_go(&g_region_hold);
+}
 static void region_wanted(const char *site)
 {
     static volatile i32 said;
@@ -1742,10 +1766,28 @@ static void region_wanted(const char *site)
 }
 #define mg_lock_acquire(l) ((l) == &g_region_lock ? (region_wanted(__func__), mg_lock_acquire(l), region_taken(__func__)) : mg_lock_acquire(l))
 #define mg_lock_try(l) ((l) == &g_region_lock ? (mg_lock_try(l) ? (region_taken(__func__), true) : false) : mg_lock_try(l))
-#define mg_lock_release(l) ((l) == &g_region_lock ? mg_holder_let_go(&g_region_hold) : (void)0, mg_lock_release(l))
+#define mg_lock_release(l) ((l) == &g_region_lock ? region_let_go() : (void)0, mg_lock_release(l))
 
 bool mg_mem_lock_look(mg_hold_seen *seen) { return mg_holder_look(&g_region_hold, seen, NULL, 0); }
 bool mg_mem_lock_mine(void) { return mg_holder_mine(&g_region_hold); }
+
+/* The places that held it longest in all since this was asked last, `most` of them in words; "" where nobody did for a millisecond. */
+void mg_mem_lock_most(char *out, size_t size, int most)
+{
+    size_t at = 0;
+    out[0] = 0;
+    mg_lock_acquire(&g_region_lock);
+    while (most-- > 0 && at + 90 < size) {
+        int i, k = 0;
+        for (i = 1; i < (int)MG_COUNT(g_region_held); i++) if (g_region_held[i].ns > g_region_held[k].ns) k = i;
+        if (g_region_held[k].ns < 1000000u) break;
+        at += (size_t)snprintf(out + at, size - at, "%s%s %u times, %u ms, %u at most", at ? ", " : "", g_region_held[k].site, (unsigned)g_region_held[k].n, (unsigned)(g_region_held[k].ns / 1000000u),
+                               (unsigned)(g_region_held[k].most / 1000000u));
+        g_region_held[k].ns = 0;
+    }
+    memset(g_region_held, 0, sizeof(g_region_held));
+    mg_lock_release(&g_region_lock);
+}
 
 void mg_g_mapped_addresses(u64 *spanned, u64 *reserved)
 {
@@ -4100,7 +4142,9 @@ static u8 *oat_cut(u8 *p, size_t size)
  * capacity), the 574 MB Windows counted in Spotify's compile (HP Elite x3, 0.1.0.952); and the spaces nothing gives back
  * stayed committed whole, touched or not: the live and mark bitmaps (capacity / 64 each: 8 MB for dex2oat's 512 MB, 4 MB
  * for an app's 256), the allocation and live stacks (8 MB each), the card table. The flag mmap-zero-committed: committed
- * at once, as before.
+ * at once, as before; and so where a page costs nothing before its first touch (mg_mem_touch_fills): there each 64 KB of
+ * ART's heap opened by itself was a fault, a call of the system's under the mappings' lock, and one more piece for the
+ * system to keep.
  */
 #define ZERO_LAZY_MIN ((size_t)1 << 20)
 static volatile i32 g_zero_lazy_on = -1;
@@ -4109,7 +4153,7 @@ static u64 g_zero_lazy_bytes;               /* mapped so, under g_region_lock: f
 static bool zero_lazy_wanted(int fd, size_t size)
 {
     if (size < ZERO_LAZY_MIN) return false;
-    if (g_zero_lazy_on < 0) g_zero_lazy_on = mg_flag("mmap-zero-committed") ? 0 : 1;
+    if (g_zero_lazy_on < 0) g_zero_lazy_on = mg_mem_touch_fills() || mg_flag("mmap-zero-committed") ? 0 : 1;
     return g_zero_lazy_on && mg_fd_shm_zero(fd);
 }
 
@@ -6367,10 +6411,15 @@ static size_t gone_kept(region *r, size_t offset, size_t size, size_t *failed)
 
 static int g_madvise(void *addr, size_t len, int advice)
 {
+    /*
+     * (Where memory goes back with its addresses open -- QNX, Darwin -- nothing is marked, no fault follows, and the lock is
+     * not held over the host's call: a thread that unmaps the same pages meanwhile is the app's own race, as on Linux.)
+     */
+    const bool open = mg_mem_touch_fills();
     u8 *p = (u8 *)addr, *end;
     size_t given = 0, kept = 0, failed = 0;
     u64 total = 0, again = 0, go_kept = 0;
-    bool say = false, go;
+    bool say = false, go, closed = false;
     if ((mg_addr)p & (MG_PAGE - 1)) {
         mg_set_errno(GE_INVAL);
         return -1;
@@ -6393,9 +6442,22 @@ static int g_madvise(void *addr, size_t len, int advice)
         if (r->base + r->size < stop) stop = r->base + r->size;
         /* (What is given back already, or was not touched since it was mapped, is as it is to be: ART gives its whole new heap back, 256 MB.) */
         if (r->anon && !r->view && !r->file && !all_gone(r, (size_t)(p - r->base), (size_t)(stop - p))) {
-            size_t discarded = mg_mem_discard(p, (size_t)(stop - p), given_back, r);
+            size_t discarded = 0;
+            if (open) {
+                mem_note('D', p, (size_t)(stop - p));
+                mg_lock_release(&g_region_lock);
+                discarded = mg_mem_discard(p, (size_t)(stop - p), NULL, NULL);
+                mg_lock_acquire(&g_region_lock);
+                /* (Not so here: closed, as on Windows, if it is the app's still.) */
+                r = discarded ? NULL : region_of(p);
+                if (r && (r->base + r->size < stop || !r->anon || r->view || r->file)) r = NULL;
+            }
+            if (!discarded && r) {
+                discarded = mg_mem_discard(p, (size_t)(stop - p), given_back, r);
+                closed = closed || discarded;
+                if (go && discarded) kept += gone_kept(r, (size_t)(p - r->base), (size_t)(stop - p), &failed);
+            }
             given += discarded;
-            if (go && discarded) kept += gone_kept(r, (size_t)(p - r->base), (size_t)(stop - p), &failed);
         }
         p = stop;
     }
@@ -6409,7 +6471,7 @@ static int g_madvise(void *addr, size_t len, int advice)
         go_kept = g_kept;
     }
     mg_lock_release(&g_region_lock);
-    if (given) system_reads_and_writes();
+    if (closed) system_reads_and_writes();
     if (failed) {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) <= 4)

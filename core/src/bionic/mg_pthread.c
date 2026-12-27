@@ -1096,6 +1096,10 @@ static int g_setname_np(mg_gthread *t, const char *name)
     if (t && name) {
         mg_strlcpy(t->name, name, sizeof(t->name));
         if (t->host || t == mg_gthread_self()) mg_thread_told(t == mg_gthread_self() ? NULL : t->host, t->name);
+#if defined(__QNXNTO__)
+        /* (ART's helpers of the collector have work in its pauses alone, which every thread waits for: mg_thread_stops_others.) */
+        if (!strncmp(name, "Heap thread poo", 15) && (t->host || t == mg_gthread_self())) mg_thread_set_priority(t == mg_gthread_self() ? NULL : t->host, 3);
+#endif
     }
     return 0;
 }
