@@ -3352,6 +3352,7 @@ public class Main extends Activity {
         screenBrightness();
         fragmentStateKept();
         fragmentLoaders();
+        moduleEndsNothing();
         wifiConfigurationNew();
         telephonyDefault();
         sslCertificate();
@@ -19295,6 +19296,32 @@ public class Main extends Activity {
                     + " arg " + arg + " restored " + restored + ", left " + (fm.findFragmentByTag("state-test") != null);
             return saved != null && mine.size() == 1 && again instanceof StateFragment && other && "seven".equals(arg) && "kept seven".equals(restored)
                     && fm.findFragmentByTag("state-test") == null;
+        });
+    }
+
+    /*
+     * A module of Google Play services' that the app's client library has loaded (Dynamite) ends what it takes for a process to start again with their new modules,
+     * and the app goes on: a class out of a file in their folder of modules, by a class loader of its own, asks for it. (The app's own ends it: the crash app's.)
+     */
+    public static final class EndsProcess {
+        public static String now() {
+            android.os.Process.killProcess(android.os.Process.myPid());
+            return "goes on";
+        }
+    }
+    private void moduleEndsNothing() {
+        step("module-ends-nothing", () -> {
+            final java.io.File folder = new java.io.File(getCacheDir(), "app_chimera/m/00000002"), apk = new java.io.File(folder, "Loader.apk");
+            folder.mkdirs();
+            try (java.io.InputStream in = new java.io.FileInputStream(getApplicationInfo().sourceDir); java.io.OutputStream out = new java.io.FileOutputStream(apk)) {
+                final byte[] b = new byte[1 << 16];
+                for (int n; (n = in.read(b)) > 0; ) out.write(b, 0, n);
+            }
+            final Class<?> c = new dalvik.system.PathClassLoader(apk.getPath(), Object.class.getClassLoader()).loadClass(EndsProcess.class.getName());
+            detail = "its own class " + (c != EndsProcess.class) + ", ";
+            detail += c.getMethod("now").invoke(null);
+            apk.delete();
+            return detail.endsWith("goes on");
         });
     }
 

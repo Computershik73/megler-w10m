@@ -719,6 +719,15 @@ public final class MicroG {
         if (g == null || g.loader == null) return false;
         return !GooglePackages.GMS.equals(Native.packageName()) && isGmsLoader(dalvik.system.VMStack.getClosestUserClassLoader());
     }
+    /**
+     * Whether the code that called is a module of Google Play services' own in the app's process, wherever they themselves run: what the app's client library loads out of
+     * their files (Dynamite: the measurement module, the loader of the others), each APK by a class loader of its own. The closest class loader up the stack is of a file in
+     * their folder of modules.
+     */
+    public static boolean calledByModule() {
+        final ClassLoader l = dalvik.system.VMStack.getClosestUserClassLoader();
+        return l instanceof dalvik.system.BaseDexClassLoader && l != AppRunner.classLoader() && l.toString().contains("/app_chimera/m/");
+    }
     private synchronized ClassLoader loader() {
         if (loader == null) try {
             loader = new ServiceClassLoader(APK);

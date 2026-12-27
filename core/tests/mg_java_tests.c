@@ -6673,7 +6673,7 @@ static int run_data(void)
                                             shell's stand-in hears it, below). */
                                          "screen-brightness",
                                          /* And a framework fragment's state kept for the activity made in its place. */
-                                         "fragment-state-kept", "fragment-loaders",
+                                         "fragment-state-kept", "fragment-loaders", "module-ends-nothing",
                                          /* And a WifiConfiguration made as Android makes one. */
                                          "wifi-configuration-new",
                                          /* And Android's hidden TelephonyManager.getDefault, the application's. */
