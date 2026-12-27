@@ -10519,12 +10519,13 @@ static void test_appx_manifest(void)
                                            "android.permission.READ_MEDIA_VISUAL_USER_SELECTED" };
     static const char *const bluetooth[] = { "android.permission.BLUETOOTH_SCAN", "android.permission.BLUETOOTH_CONNECT", "android.permission.INTERNET" };
     static const char *const bluetooth_old[] = { "android.permission.BLUETOOTH", "android.permission.BLUETOOTH_ADMIN" };
-    /* Transit's: the location, no Wi-Fi permission of its own (Google Play services in the app scans for it); and the Wi-Fi's
-       alone, without the location, and the background location alone, which give no scans. */
+    /* Transit's: the location, no Wi-Fi permission of its own (Google Play services in the app scans for it); the Wi-Fi's state
+       without the location, for the connection's channel; and turning the Wi-Fi and the background location alone, which ask none. */
     static const char *const transit[] = { "android.permission.ACCESS_FINE_LOCATION", "android.permission.ACCESS_COARSE_LOCATION",
                                            "android.permission.INTERNET", "android.permission.ACCESS_NETWORK_STATE" };
     static const char *const wifi_alone[] = { "android.permission.ACCESS_WIFI_STATE", "android.permission.CHANGE_WIFI_STATE",
                                               "android.permission.ACCESS_BACKGROUND_LOCATION" };
+    static const char *const wifi_none[] = { "android.permission.ACCESS_NETWORK_STATE", "android.permission.ACCESS_BACKGROUND_LOCATION" };
     static const char *const nearby_wifi[] = { "android.permission.NEARBY_WIFI_DEVICES" };
     /* An app of calls (imo Lite's): the microphone, and Android's permission to say where a call's sound goes. */
     static const char *const calls[] = { "android.permission.INTERNET", "android.permission.RECORD_AUDIO", "android.permission.MODIFY_AUDIO_SETTINGS" };
@@ -10604,10 +10605,11 @@ static void test_appx_manifest(void)
     CHECK_INT((int)mg_appx_capabilities(NULL, 0, true), MG_APPX_CAP_PICTURES | MG_APPX_CAP_CHAT);
     CHECK_INT((int)mg_appx_capabilities(devices, (int)MG_COUNT(devices), false),
               MG_APPX_CAP_PICTURES | MG_APPX_CAP_VIDEOS | MG_APPX_CAP_LOCATION | MG_APPX_CAP_WIFI | MG_APPX_CAP_MICROPHONE | MG_APPX_CAP_CALL_HISTORY);
-    /* The Wi-Fi's networks with the location, which Android gives them to, or with Android 13's NEARBY_WIFI_DEVICES; not with the
-       Wi-Fi's own permissions alone, nor with the background location alone. */
+    /* The Wi-Fi with the location, which Android gives a scan's networks to, or with Android 13's NEARBY_WIFI_DEVICES, or with the
+       Wi-Fi's state, which it gives the connection's channel to; not with the background location alone. */
     CHECK_INT((int)mg_appx_capabilities(transit, (int)MG_COUNT(transit), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_NETWORK | MG_APPX_CAP_LOCATION | MG_APPX_CAP_WIFI);
-    CHECK_INT((int)mg_appx_capabilities(wifi_alone, (int)MG_COUNT(wifi_alone), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_LOCATION);
+    CHECK_INT((int)mg_appx_capabilities(wifi_alone, (int)MG_COUNT(wifi_alone), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_LOCATION | MG_APPX_CAP_WIFI);
+    CHECK_INT((int)mg_appx_capabilities(wifi_none, (int)MG_COUNT(wifi_none), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_LOCATION);
     CHECK_INT((int)mg_appx_capabilities(nearby_wifi, (int)MG_COUNT(nearby_wifi), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_WIFI);
     /* Bluetooth's: Android 12's permissions of nearby devices, and the Androids' before it. */
     CHECK_INT((int)mg_appx_capabilities(bluetooth, (int)MG_COUNT(bluetooth), false), MG_APPX_CAP_PICTURES | MG_APPX_CAP_NETWORK | MG_APPX_CAP_BLUETOOTH);

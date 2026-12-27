@@ -1924,7 +1924,7 @@ static int wifi_windows_mode(int argc, char **argv)
             break;
         }
     checks++;
-    if (mg_jwifi_connection(&c))
+    if (mg_jwifi_connection(&c, true))
         printf("  connected to \"%.*s\" (%012llx, %d dBm, %d MHz, physical layer %d, %d/%d Mbit/s receive/transmit)\n", c.ssid_size, (const char *)c.ssid,
                c.bssid, c.rssi_dbm, c.frequency_mhz, c.phy, c.rx_mbps, c.tx_mbps);
     else

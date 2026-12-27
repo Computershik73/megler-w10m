@@ -70,6 +70,7 @@ public final class Wifi {
     private static int sState = -1;
     private static long sStateAt;
     private static WifiInfo sConnection;
+    private static boolean sConnectionLocated;
     private static long sConnectionAt = Long.MIN_VALUE / 2;
     private static int sSaid;
     private static final java.util.HashSet<String> sSaidOnce = new java.util.HashSet<>();
@@ -375,17 +376,19 @@ public final class Wifi {
     }
 
     /**
-     * WifiManager.getConnectionInfo: the network the phone is connected to, with its name, BSSID, signal and channel where the
-     * app may have the location (Android 8.1's rule), else as Android tells an app without it; `ip` its address.
+     * WifiManager.getConnectionInfo: the network the phone is connected to, with its signal, channel, standard and rates; its name, its BSSID
+     * and its network id only where the app may have the location (Android 8.1's rule: WifiInfo's copy for an app without it leaves those
+     * three out and nothing else). `ip` its address. An app without it was told a made-up 2437 MHz: XStreaming showed "2.4 GHz" on a 5 GHz
+     * network (issue #161).
      */
     public static WifiInfo connection(int ip) {
-        if (refusal() != null) return WifiInfo.meglerConnected(ip);
+        boolean located = refusal() == null;
         long now = SystemClock.elapsedRealtime();
         synchronized (LOCK) {
-            if (sConnection != null && now - sConnectionAt < CONNECTION_MS && sConnection.getIpAddress() == ip) return sConnection;
+            if (sConnection != null && now - sConnectionAt < CONNECTION_MS && sConnection.getIpAddress() == ip && sConnectionLocated == located) return sConnection;
         }
         long[] meta = new long[WifiNative.M_SIZE];
-        Object[] c = WifiNative.connection(meta);
+        Object[] c = WifiNative.connection(meta, located);
         WifiInfo w;
         if (c == null) {
             w = WifiInfo.meglerConnected(ip);
@@ -396,7 +399,9 @@ public final class Wifi {
             w = WifiInfo.meglerConnected(ip, WifiSsid.fromBytes(octets), bssid != 0 ? mac(bssid) : "02:00:00:00:00:00", v[WifiNative.I_RSSI],
                                          v[WifiNative.I_FREQUENCY], standard(v[WifiNative.I_PHY]), v[WifiNative.I_RX_MBPS], v[WifiNative.I_TX_MBPS]);
         }
+        if (!located) w.meglerUnlocated();
         synchronized (LOCK) {
+            sConnectionLocated = located;
             sConnection = w;
             sConnectionAt = now;
         }

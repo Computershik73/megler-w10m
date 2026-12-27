@@ -12402,9 +12402,12 @@ kinda awful", every minute's summary "0 of them from the satellites").
   the network's name whatever the location, as Android 9 lets it. Google Play services in the app scans for it: the app's
   permission is what counts. The Wi-Fi's own permissions are not asked of the
   app (Transit, which asks Google Play services for the location, names
-  neither). `getConnectionInfo`'s network has its name (quoted), BSSID, signal
-  and channel where the app may have the location, else what Android 8.1 tells
-  others ("<unknown ssid>", 02:00:00:00:00:00). `isScanAlwaysAvailable` stays
+  neither). `getConnectionInfo`'s network has its signal, channel, standard and
+  rates for every app, and its name (quoted), BSSID and id where the app may have
+  the location, else what Android 8.1 tells others ("<unknown ssid>",
+  02:00:00:00:00:00, -1); a channel nobody knows is -1. Until 2026-12-28 an app
+  without the location was told a made-up 2437 MHz, and XStreaming showed "2.4
+  GHz" on a 5 GHz network (issue #161). `isScanAlwaysAvailable` stays
   false: Windows scans only with the Wi-Fi on. `getSystemService("wifiscanner")`
   stays null (`WifiScanner.java` says why).
 - **Joining and the radio**, as Android's Settings does them: `connect` with a

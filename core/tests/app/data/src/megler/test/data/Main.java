@@ -3488,12 +3488,12 @@ public class Main extends Activity {
             boolean scanned = wm.startScan();
             java.util.List<android.net.wifi.ScanResult> results = wm.getScanResults();
             detail = "enabled=" + wm.isWifiEnabled() + " state=" + wm.getWifiState() + " info=" + (info == null ? null : info.getSSID() + "/" + info.getSupplicantState()
-                    + "/" + info.getRssi() + "/" + info.getIpAddress()) + " dhcp=" + (dhcp == null ? null : dhcp.ipAddress) + " level=" + android.net.wifi.WifiManager.calculateSignalLevel(-50, 5)
+                    + "/" + info.getRssi() + "/" + info.getFrequency() + "/" + info.getLinkSpeed() + "/" + info.getNetworkId() + "/" + info.getIpAddress()) + " dhcp=" + (dhcp == null ? null : dhcp.ipAddress) + " level=" + android.net.wifi.WifiManager.calculateSignalLevel(-50, 5)
                     + " scanned=" + scanned + " results=" + results;
             return !scanned && results != null && results.isEmpty()
                     && wm.isWifiEnabled() && wm.getWifiState() == android.net.wifi.WifiManager.WIFI_STATE_ENABLED && net != null && net.isConnected()
                     && info != null && "<unknown ssid>".equals(info.getSSID()) && info.getSupplicantState() == android.net.wifi.SupplicantState.COMPLETED
-                    && "02:00:00:00:00:00".equals(info.getBSSID()) && info.getRssi() == -50 && info.getLinkSpeed() > 0 && dhcp != null && dhcp.ipAddress == info.getIpAddress()
+                    && "02:00:00:00:00:00".equals(info.getBSSID()) && info.getRssi() == -45 && info.getFrequency() == 2437 && info.getLinkSpeed() == 130 && info.getNetworkId() == -1 && dhcp != null && dhcp.ipAddress == info.getIpAddress()
                     && android.net.wifi.WifiManager.calculateSignalLevel(-50, 5) == 4 && android.net.wifi.WifiManager.calculateSignalLevel(-100, 5) == 0
                     && android.net.wifi.WifiManager.calculateSignalLevel(-80, 5) == 1;
         });
@@ -19840,22 +19840,26 @@ public class Main extends Activity {
         step("wifi-join", () -> {
             Class<?> n = Class.forName("megler.WifiNative");
             java.lang.reflect.Method join = n.getMethod("join", byte[].class, String.class), power = n.getMethod("power", boolean.class),
-                                     state = n.getMethod("state", boolean.class), connection = n.getMethod("connection", long[].class);
+                                     state = n.getMethod("state", boolean.class), connection = n.getMethod("connection", long[].class, boolean.class);
             java.nio.charset.Charset utf8 = java.nio.charset.StandardCharsets.UTF_8;
             int open = (Integer) join.invoke(null, "\u041a\u0430\u0444\u0435".getBytes(utf8), null);
-            Object[] c = (Object[]) connection.invoke(null, (Object) new long[2]);
+            Object[] c = (Object[]) connection.invoke(null, new long[2], true);
             String joined = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
+            // (and WifiManager's word of it for this app, which may not have the location: the channel, the signal and the standard, not the name)
+            Thread.sleep(2100);
+            android.net.wifi.WifiInfo w = ((android.net.wifi.WifiManager) getApplicationContext().getSystemService(WIFI_SERVICE)).getConnectionInfo();
+            String told = w.getFrequency() + " " + w.getRssi() + " " + android.net.wifi.WifiInfo.class.getMethod("getWifiStandard").invoke(w) + " " + w.getSSID() + " " + w.getBSSID() + " " + w.getNetworkId();
             int wrong = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "not-it"), missing = (Integer) join.invoke(null, "Nowhere".getBytes(utf8), null);
             int right = (Integer) join.invoke(null, "Megler Test".getBytes(utf8), "megler-test");
-            c = (Object[]) connection.invoke(null, (Object) new long[2]);
+            c = (Object[]) connection.invoke(null, new long[2], true);
             String back = c != null ? new String((byte[]) c[1], 0, ((int[]) c[2])[0], utf8) : null;
             boolean off = (Boolean) power.invoke(null, false);
             int offState = (Integer) state.invoke(null, false);
             boolean on = (Boolean) power.invoke(null, true);
             int onState = (Integer) state.invoke(null, false);
             detail = "open " + open + " joined " + joined + ", wrong " + wrong + ", missing " + missing + ", right " + right + " back " + back + ", off " + off + "/" + offState
-                     + ", on " + on + "/" + onState;
-            return open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
+                     + ", on " + on + "/" + onState + ", told " + told;
+            return "5180 -67 5 <unknown ssid> 02:00:00:00:00:00 -1".equals(told) && open == 0 && "\u041a\u0430\u0444\u0435".equals(joined) && wrong == 2 && missing == 3 && right == 0 && "Megler Test".equals(back) && off && offState == 2
                    && on && onState == 1;
         });
     }

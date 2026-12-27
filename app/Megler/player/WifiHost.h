@@ -4,7 +4,7 @@
 // is connected to. Google Play services in the app finds the phone's location from a scan's networks, as on Android.
 //
 //   state      Windows' access to the Wi-Fi (WiFiAdapter.RequestAccessAsync, asked when the core says so: nothing is shown
-//              to the user for it; the package declares wiFiControl), its first Wi-Fi adapter (FindAllAdaptersAsync), and
+//              to the user for it, but on Windows 11 from 24H2 on; the package declares wiFiControl), its first Wi-Fi adapter (FindAllAdaptersAsync), and
 //              its radio's state (Windows.Devices.Radios, where Windows tells it): ON, OFF, DENIED, NONE or UNKNOWN. Looked
 //              at again after a scan fails, and at most every ten seconds while it is not ON.
 //   scan       WiFiAdapter.ScanAsync, waited for ten seconds at most, then its NetworkReport: each network's BSSID (Windows
@@ -12,11 +12,13 @@
 //              comes as Windows decoded it), NetworkRssiInDecibelMilliwatts, ChannelCenterFrequencyInKilohertz, its
 //              SecuritySettings' authentication and cipher, PhyKind and NetworkKind, and the report's Timestamp.
 //   connection the network adapter's connected profile (GetConnectedProfileAsync) where it is a Wi-Fi one: its SSID
-//              (WlanConnectionProfileDetails.GetConnectedSsid); its BSSID, signal, channel and security those of the
-//              strongest access point of that SSID in the last scan (Windows says not which one the phone is associated
-//              with), else the signal from the profile's bars. The core asks for it from an app's getConnectionInfo, which
-//              some apps call over and over, many on their main thread: what is known is given at once, and asked for again
-//              behind it when it is ten seconds old. Waited for: the first time, after the network changed, and after a minute.
+//              (WlanConnectionProfileDetails.GetConnectedSsid); its BSSID as the WLAN service says it, else as the adapter's
+//              locality (NetworkInformation.GetLanIdentifiers) -- a phone's WLAN service refuses every app --; its signal,
+//              channel and security those of that BSSID in Windows' report of its last scan, or in that of one scan made for it
+//              behind the asker; with no BSSID those of the strongest access point of that SSID. The core asks for it from an app's
+//              getConnectionInfo, which some apps call over and over, many on their main thread: what is known is given at once,
+//              and asked for again behind it when it is ten seconds old. Waited for: the first time, after the network changed,
+//              and after a minute. For an app that may not have the location nothing is asked that would have Windows ask for it.
 //   known      the networks Windows knows, its Wi-Fi profiles: the same way, half a minute and an hour.
 //
 // The core's calls come on the framework's own thread for the Wi-Fi ("megler-wifi") and on the app's threads for the

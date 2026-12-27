@@ -2476,12 +2476,14 @@ MEGLER_API void megler_bluetooth_push(const megler_bluetooth_event *event);
  *                be made (the state is not ON, or Windows' scan failed). *time_ns: when Windows' report was made,
  *                nanoseconds since 1970 (UTC). It waits for Windows' scan, a few seconds at most; the core asks no more often
  *                than every ten seconds.
- *   connection(out)  the network the phone is connected to by Wi-Fi: true, with as much of it as Windows says -- its SSID; the
+ *   connection(out, located)  the network the phone is connected to by Wi-Fi: true, with as much of it as Windows says -- its SSID; the
  *                access point it is associated with, its BSSID, physical layer, signal and the link's rates (rx_mbps, tx_mbps)
  *                as Windows' WLAN service has the connection, and its channel and security as the last scan heard that BSSID
  *                (where Windows does not say the association: the access point of that SSID the scan heard with the
  *                connection's signal bars, the strongest such, and the adapter's speeds); false when the phone is not on
- *                Wi-Fi. May be NULL.
+ *                Wi-Fi. `located`: whether the app may know where the phone is. One that may not is told the channel, the signal
+ *                and the rates, as on Android, but Windows is asked nothing for it that would ask the user for the location
+ *                (Windows 11 from 24H2 on does, once for each app): frequency_mhz and phy are 0 then, not known. May be NULL.
  *   join(ssid, ssid_size, password)  the phone joined to that network, as Android's WifiManager.connect asks it (Android's
  *                Settings' Wi-Fi: a network tapped, its password given): Windows' WiFiAdapter.ConnectAsync with the network of
  *                that SSID the last scan heard (the strongest), the password where one is given (NULL for none: an open
@@ -2535,7 +2537,7 @@ typedef struct megler_wifi_host {
     void *user;
     int (MEGLER_CB *state)(void *user, bool ask);
     int (MEGLER_CB *scan)(void *user, megler_wifi_network *out, int max, long long *time_ns);
-    bool (MEGLER_CB *connection)(void *user, megler_wifi_network *out);
+    bool (MEGLER_CB *connection)(void *user, megler_wifi_network *out, bool located);
     int (MEGLER_CB *join)(void *user, const unsigned char *ssid, int ssid_size, const char *password);
     bool (MEGLER_CB *power)(void *user, bool on);
     int (MEGLER_CB *known)(void *user, char *out, int size);
