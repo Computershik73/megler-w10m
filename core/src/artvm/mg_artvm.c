@@ -2694,8 +2694,9 @@ static void dex_size_one(const mg_zip_entry *e, void *user)
  * methods; compiled whole, 187 MB of code. The profile's bytes (malloc'd), NULL where the app is not large or has no such
  * profile; `dex_bytes` the DEX's size either way.
  *
- * Or a profile Megler's package brings for these very DEX files, <root>/profiles/<apk_dex_id>.prof, which goes before the APK's
- * (tools/android9-art/profiles: Google Play services', whose APK's names a third of the classes they run and as many again they do not).
+ * Or, with `brought`, a profile Megler's package brings for these very DEX files, <root>/profiles/<apk_dex_id>.prof, which goes before
+ * the APK's (tools/android9-art/profiles: Google Play services', whose APK's has 15,000 of the 49,000 methods they run in an app's
+ * process, and names half of the classes they make there and as many again that they do not).
  */
 static bool profile_is(const u8 *p, size_t n);
 
@@ -2710,7 +2711,7 @@ static u8 *brought_profile(u64 dex_id, size_t *size)
     return NULL;
 }
 
-static u8 *app_profile(const char *host_apk, size_t *size, u64 *dex_bytes, u64 *dex_id)
+static u8 *app_profile(const char *host_apk, bool brought, size_t *size, u64 *dex_bytes, u64 *dex_id)
 {
     mg_zip z;
     char err[200];
@@ -2724,7 +2725,7 @@ static u8 *app_profile(const char *host_apk, size_t *size, u64 *dex_bytes, u64 *
     *dex_id = 0xcbf29ce484222325ull;
     mg_zip_each(&z, "classes", dex_crc_one, dex_id);
     mg_zip_each(&z, "classes", dex_size_one, dex_bytes);
-    if (*dex_bytes >= LARGE_DEX) data = brought_profile(*dex_id, size);
+    if (brought && *dex_bytes >= LARGE_DEX) data = brought_profile(*dex_id, size);
     if (!data && *dex_bytes >= LARGE_DEX && (e = mg_zip_find(&z, "assets/dexopt/baseline.prof")) != NULL && e->usize <= (4u << 20)) {
         data = mg_zip_read(&z, e, 4u << 20, size);
         if (data && (*size < 17 || memcmp(data, "pro\0" "010\0", 8) != 0)) {
@@ -3299,6 +3300,7 @@ static void aot_wanted(const char *pkg)
 #define OWN_STARTS_AGAIN 5u                 /* starts noted after a compile by it, and then compared with what that had */
 #define OWN_STARTS_MOST 12u                 /* and not noted beyond these, compiled again or not */
 static char *g_own_profile;                 /* the guest's path of it, where this run is noted */
+static char *g_gms_apk, *g_gms_splits_dir, *g_gsf_apk;   /* Google Play services' APKs, where the app has them in its process (mg_artvm_note_gms) */
 
 typedef struct own_profile {
     u64 dex;                                /* the DEX files it is of; 0: there is none */
@@ -3411,7 +3413,7 @@ static void own_profile_ready(const char *pkg, const char *oat, const char *host
         char *own = beside_oat(host_oat, "own");
         size_t n = 0;
         u64 bytes = 0, id = 0;
-        u8 *brought = app_profile(host_apk, &n, &bytes, &id);
+        u8 *brought = app_profile(host_apk, true, &n, &bytes, &id);
         if (mg_file_write_all(own, brought ? brought : (const u8 *)"", brought ? n : 0)) {
             o->dex = dex;
             o->size = o->first = brought ? (u32)n : 0;
@@ -3439,23 +3441,43 @@ static void own_profile_failed(const char *host_oat, u64 dex)
     free(own);
 }
 
-/* The app's class loader is made: ART is told of the app and of the file. */
-static void own_profile_begin(void)
+/* ART is told to note what of the APK `apk` runs in the file `file` (paths of the guest's; the file is there). */
+static bool noted_into(const char *file, const char *apk)
 {
     mg_jvalue a[2], ret;
-    char *apk;
-    if (!g_own_profile) return;
+    bool ok = false;
     memset(a, 0, sizeof(a));
-    apk = mg_sprintf("/data/app/%s-1/base.apk", mg_fs_package());
-    a[0].l = mg_artvm_new_string(g_own_profile);
+    a[0].l = mg_artvm_new_string(file);
     a[1].l = mg_artvm_new_array("[Ljava/lang/String;", 1);
     if (a[0].l && a[1].l && a[1].l->u.oarr.len == 1) {
         a[1].l->u.oarr.v[0] = mg_artvm_new_string(apk);
-        if (mg_artvm_call_static("dalvik/system/VMRuntime", "registerAppInfo", "(Ljava/lang/String;[Ljava/lang/String;)V", a, &ret))
-            mg_info("art: what the app runs is noted for its next compile (%s)", g_own_profile);
+        ok = mg_artvm_call_static("dalvik/system/VMRuntime", "registerAppInfo", "(Ljava/lang/String;[Ljava/lang/String;)V", a, &ret);
     }
     mg_artvm_clear_pending();
-    free(apk);
+    return ok;
+}
+
+/*
+ * What Google Play services run in this app's process noted too, for the profile Megler's package brings of theirs (brought_profile; tools/android9-art/class-profile.py --apk):
+ * with the flag art-note-gms, into dalvik-cache/arm/gms.noted of the app's data, 45 seconds after the start -- as what the app itself runs is then.
+ */
+#define GMS_NOTED "/data/dalvik-cache/arm/gms.noted"
+static bool gms_noted_wanted(void) { return g_gms_apk && mg_flag("art-note-gms"); }
+
+/* The app's class loader is made: ART is told of the app and of the file. */
+static void own_profile_begin(void)
+{
+    if (g_own_profile) {
+        char *apk = mg_sprintf("/data/app/%s-1/base.apk", mg_fs_package());
+        if (noted_into(g_own_profile, apk)) mg_info("art: what the app runs is noted for its next compile (%s)", g_own_profile);
+        free(apk);
+    }
+    if (gms_noted_wanted()) {
+        char *host = mg_fs_host_path(GMS_NOTED);
+        if (host && mg_file_write_all(host, "", 0) && noted_into(GMS_NOTED, "/system/priv-app/GmsCore/GmsCore.apk"))
+            mg_info("art: what Google Play services run in this app's process is noted 45 s after its start (%s)", host);
+        free(host);
+    }
 }
 
 /*
@@ -3595,7 +3617,8 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         u8 *id = mg_file_read_all(id_path, &id_size);
         u64 dex = 0;
         /* (A large app by its own profile: the filter speed-profile and the profile's hash say so. A light compile has none.) */
-        if (id) profile = app_profile(host_apk, &profile_size, &dex_bytes, &dex);
+        /* (What Google Play services run in their own process, where they are hardly ever, is their APK's profile's to say.) */
+        if (id) profile = app_profile(host_apk, !gms_own_package(pkg), &profile_size, &dex_bytes, &dex);
         dex_id = dex;
         /* (Or by what it ran here, own_profile_ready. An app whose APK brings no profile is compiled whole all the same, unless it is very large.) */
         if (id && dex && level == MG_AOT_FULL && images && OWN_PROFILE_WANTED()) {
@@ -4142,7 +4165,6 @@ out:
  * Compiled against Megler's framework as the class loader's parent, as an app's base is. Twice tried at most for one
  * <id> (a process ended during it, or dex2oat failed), then left; the folders of other ids go once one is compiled.
  */
-static char *g_gms_apk, *g_gms_splits_dir, *g_gsf_apk;
 
 void mg_artvm_note_gsf(const char *host_apk)
 {
@@ -4345,7 +4367,7 @@ static u64 gms_work(void)
         u64 dex_bytes = 0, id = 0;
         u8 *profile = NULL;
         mg_aot_plan_here(&plan, said, sizeof(said));
-        if (plan.together && !(text && size && atoi((const char *)text) >= 1)) profile = app_profile(g_gms_apk, &profile_size, &dex_bytes, &id);
+        if (plan.together && !(text && size && atoi((const char *)text) >= 1)) profile = app_profile(g_gms_apk, true, &profile_size, &dex_bytes, &id);
         work = mg_aot_work(dex_bytes ? dex_bytes : apk_dex_bytes(g_gms_apk), profile ? "--compiler-filter=speed-profile" : quicken);
         free(profile);
         n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
@@ -4475,7 +4497,7 @@ static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char 
     aot_files files = { 0 };
     size_t profile_size = 0;
     u64 dex_bytes = 0, id = 0;
-    u8 *profile = plan->together && take ? app_profile(host_apk, &profile_size, &dex_bytes, &id) : NULL;
+    u8 *profile = plan->together && take ? app_profile(host_apk, true, &profile_size, &dex_bytes, &id) : NULL;
     i32 rc;
     if (kept) {
         files.verified = mg_sprintf("/data/megler-aot/verified-%d.vdex", ++number);
@@ -5142,8 +5164,9 @@ static bool create_vm(void)
         mg_aot_progress_end();
     }
     /* What the app runs is noted this time (own_profile_ready): its classes twelve seconds after it starts, whether its code is compiled ahead of time or not. */
-    if (g_own_profile) {
-        static const char *const own[] = { "-Xjitsaveprofilinginfo", "-Xps-save-resolved-classes-delay-ms:12000", "-Xps-min-save-period-ms:60000", "-Xps-profile-aot-code" };
+    if (g_own_profile || gms_noted_wanted()) {
+        const char *const own[] = { "-Xjitsaveprofilinginfo", gms_noted_wanted() ? "-Xps-save-resolved-classes-delay-ms:45000" : "-Xps-save-resolved-classes-delay-ms:12000",
+                                    "-Xps-min-save-period-ms:60000", "-Xps-profile-aot-code" };
         size_t k;
         for (k = 0; k < MG_COUNT(own); k++) {
             options[n].option = own[k];
