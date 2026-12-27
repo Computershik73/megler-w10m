@@ -37,6 +37,8 @@
 
 #include <cmath>
 
+#include <winrt/Windows.Devices.Sensors.h>
+
 namespace megler::app::ui {
 
 using i18n::t;
@@ -47,6 +49,20 @@ namespace {
 /// Who asked to install or uninstall, as a dialog names it: the request through Megler's link has no app's name, and the
 /// log's words for it ("An app of the phone's own") are said in the language.
 std::string shownFrom(const std::string& from) { return from == "An app of the phone's own" ? t("shell.phoneApp") : from; }
+
+/// Whether the phone lies on its back or its face, where nothing says which way up it is held.
+bool lyingFlat() {
+    namespace sensors = winrt::Windows::Devices::Sensors;
+    try {
+        const auto sensor = sensors::SimpleOrientationSensor::GetDefault();
+        if (!sensor) return false;
+        const auto way = sensor.GetCurrentOrientation();
+        return way == sensors::SimpleOrientation::Faceup || way == sensors::SimpleOrientation::Facedown;
+    } catch (const winrt::hresult_error&) {
+        return false;
+    }
+}
+
 } // namespace
 using namespace winrt::Windows::UI::Xaml;
 using namespace winrt::Windows::UI::Xaml::Controls;
@@ -254,7 +270,7 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
     // for another orientation while its start went on --, and Windows' AutoRotationPreferences then wrote through null in
     // CoreUIComponents.dll and ended the process (HP Elite x3, 994).
     if (!windowVisible_) return;
-    const bool turn = fullScreen != fullScreen_ || orientations != orientations_;
+    const bool turn = fullScreen != fullScreen_ || orientations != orientations_, asked = orientations_ != 0;
     fullScreen_ = fullScreen;
     orientations_ = orientations;
     hideStatus_ = hideStatus;
@@ -266,8 +282,23 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
             // The library is a portrait screen; a full-screen page says which ways up it may be shown -- the player as its
             // app asks (a game lying down, an app as its activity in front wants it, or as the phone is held), 0 being
             // any. Off a phone there is nothing to turn back to: no preference.
-            DisplayInformation::AutoRotationPreferences(fullScreen ? DisplayOrientations(orientations)
-                                                                   : (platform::isMobile() ? DisplayOrientations::Portrait : DisplayOrientations::None));
+            auto wanted = fullScreen ? DisplayOrientations(orientations)
+                                     : (platform::isMobile() ? DisplayOrientations::Portrait : DisplayOrientations::None);
+            // An app that had asked for one way up (a film, lying down) lets go of it: Android turns the display to how its sensor
+            // said the phone was held last. Windows leaves it until its sensor says something, which it does not of a phone that
+            // lies on a table: Via's page stayed lying down after its film (HP Elite x3, 0.1.0.1016). The way up the display had
+            // before is asked for there first, and none again once it is so (turnedBack).
+            turningBack_ = DisplayOrientations::None;
+            if (fullScreen && platform::isMobile()) {
+                const auto now = DisplayInformation::GetForCurrentView().CurrentOrientation();
+                if (orientations && !asked) {
+                    heldBefore_ = now;
+                } else if (!orientations && asked && heldBefore_ != DisplayOrientations::None && heldBefore_ != now && lyingFlat()) {
+                    wanted = turningBack_ = heldBefore_;
+                    turningSince_ = std::chrono::steady_clock::now();
+                }
+            }
+            DisplayInformation::AutoRotationPreferences(wanted);
         } catch (const hresult_error& e) {
             shellLog::write("ui: AutoRotationPreferences failed: " + narrow(e.message()));
         }
@@ -605,6 +636,21 @@ void AppShell::quickLook() {
     if ((!more || GetTickCount64() > quickUntil_) && quickTimer_) quickTimer_.Stop();
 }
 
+void AppShell::turnedBack() {
+    using namespace winrt::Windows::Graphics::Display;
+    if (turningBack_ == DisplayOrientations::None || !windowVisible_) return;
+    try {
+        if (DisplayInformation::GetForCurrentView().CurrentOrientation() != turningBack_ &&
+            std::chrono::steady_clock::now() - turningSince_ < std::chrono::seconds(2))
+            return;
+        turningBack_ = DisplayOrientations::None;
+        if (fullScreen_ && !orientations_) DisplayInformation::AutoRotationPreferences(DisplayOrientations::None);
+    } catch (const hresult_error& e) {
+        turningBack_ = DisplayOrientations::None;
+        shellLog::write("ui: the display turned back: AutoRotationPreferences failed: " + narrow(e.message()));
+    }
+}
+
 void AppShell::poll() {
     const auto began = std::chrono::steady_clock::now();
     try {
@@ -614,6 +660,7 @@ void AppShell::poll() {
         const bool covered = saver_ && saver_->shown() && !stacks_.empty() && !currentStack().pages.back()->fullScreen();
         if (!stacks_.empty() && !covered) currentStack().pages.back()->refresh();
         if (!covered) refreshChrome();
+        turnedBack();
         updateDisplayRequest();
         updateScreenSaver();
         platform::sampleMemory();

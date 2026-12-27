@@ -193,6 +193,8 @@ private:
     void closeDialog(int button);
     void showTop();
     void applyFullScreen(bool fullScreen, unsigned orientations, bool hideStatus, bool hideNavigation, bool lightStatus);
+    /// The display's turn back to how it was before a page asked for one way up, over: it turns as the device is held again.
+    void turnedBack();
     void applyVisibleBounds();
     void poll();
     /// The dialog's moving part (DialogSpec::live) asked and shown, the dialog closed when it says so.
@@ -211,6 +213,9 @@ private:
     bool dialogOpen_ = false;
     bool fullScreen_ = false;
     unsigned orientations_ = 0; // a full-screen page's DisplayOrientations, as last asked of the display
+    // The way up the display had before a page asked for one, and the one it is being turned back to (None: it is not): applyFullScreen.
+    winrt::Windows::Graphics::Display::DisplayOrientations heldBefore_{}, turningBack_{};
+    std::chrono::steady_clock::time_point turningSince_{};
     bool hideStatus_ = false, hideNavigation_ = false, lightStatus_ = false;
     bool displayRequestActive_ = false;
     std::unique_ptr<ScreenSaver> saver_;
