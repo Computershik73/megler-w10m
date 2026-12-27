@@ -4361,8 +4361,9 @@ static int run_demos(void)
             if (i == 0) bytecode = v;
         }
         say("  the whole run's parts add up to %.1f%% of the process's time, bytecode %.1f%%", sum, bytecode);
-        CHECK(sum > 90.0 && sum < 115.0 && bytecode > 0.5 && strlen(w) < 1000);
-        CHECK(find_line("cpu: bytecode, ", 0) >= 0);
+        /* (Under ART no bytecode is run by Megler's own runtime: its share is 0, and there is no line of it.) */
+        CHECK(sum > 90.0 && sum < 115.0 && (mg_artvm_routed() || bytecode > 0.5) && strlen(w) < 1000);
+        CHECK(mg_artvm_routed() || find_line("cpu: bytecode, ", 0) >= 0);
         if (start >= 0) say("  %s", s);
         if (whole >= 0) say("  %s", w);
     }
