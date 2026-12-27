@@ -18,6 +18,7 @@
 #import <MobileCoreServices/MobileCoreServices.h>
 #import <UIKit/UIKit.h>
 
+#include <libkern/OSAtomic.h>
 #include <pthread.h>
 
 #import "MGCore.h"
@@ -249,7 +250,43 @@ typedef struct mgshader {
     CGImageRef image;
     CGAffineTransform m;
     uint32_t first_color;
+    uint32_t *table;                   /* linear, radial: 256 colours along it, premultiplied B, G, R, A (MGGfxShaderGradient) */
+    unsigned serial;
+    uint32_t id, version;              /* SH_BITMAP: the bitmap's */
 } mgshader;
+
+/* The colours from 0 to 1 in 256 steps: between two stops as they stand, premultiplied afterwards (megler.h, SHADERS). */
+static uint32_t *table_of(const uint32_t *colors, const float *positions, int count)
+{
+    uint32_t *table = (uint32_t *)malloc(256 * sizeof(uint32_t));
+    int i, k = 0, n;
+    if (!table) return NULL;
+    for (i = 0; i < 256; i++) {
+        const float t = (float)i / 255;
+        float at, next, f, v[4];
+        while (k < count - 1 && (positions ? positions[k + 1] : (float)(k + 1) / (count - 1)) <= t) k++;
+        at = positions ? positions[k] : (float)k / (count - 1);
+        if (k == count - 1 || t <= at) {
+            f = 0;
+        } else {
+            next = positions ? positions[k + 1] : (float)(k + 1) / (count - 1);
+            f = next > at ? (t - at) / (next - at) : 0;
+        }
+        for (n = 0; n < 4; n++) {
+            const float a = (float)((colors[k] >> (8 * n)) & 255), b = k < count - 1 ? (float)((colors[k + 1] >> (8 * n)) & 255) : a;
+            v[n] = a + (b - a) * f;
+        }
+        for (n = 0; n < 3; n++) v[n] = v[n] * v[3] / 255;
+        table[i] = (uint32_t)(v[0] + 0.5f) | (uint32_t)(v[1] + 0.5f) << 8 | (uint32_t)(v[2] + 0.5f) << 16 | (uint32_t)(v[3] + 0.5f) << 24;
+    }
+    return table;
+}
+
+static unsigned next_serial(void)
+{
+    static volatile int32_t n;
+    return (unsigned)OSAtomicIncrement32(&n);
+}
 
 static CGGradientRef gradient_of(const uint32_t *colors, const float *positions, int count)
 {
@@ -279,6 +316,8 @@ static void *g_shader_linear(void *user, float x0, float y0, float x1, float y1,
     s->p1 = CGPointMake(x1, y1);
     s->m = CGAffineTransformIdentity;
     s->first_color = colors[0];
+    s->table = table_of(colors, positions, count);
+    s->serial = next_serial();
     return s;
 }
 
@@ -292,6 +331,8 @@ static void *g_shader_radial(void *user, float cx, float cy, float radius, const
     s->radius = radius;
     s->m = CGAffineTransformIdentity;
     s->first_color = colors[0];
+    s->table = table_of(colors, positions, count);
+    s->serial = next_serial();
     return s;
 }
 
@@ -342,6 +383,8 @@ static void *g_shader_bitmap(void *user, const megler_gfx_image *image, int tile
     s->tile = tile;
     s->image = image_of(image, true);
     s->m = CGAffineTransformIdentity;
+    s->id = image->id;
+    s->version = image->version;
     return s;
 }
 
@@ -357,7 +400,43 @@ static void g_shader_free(void *user, void *shader)
     if (!s) return;
     if (s->gradient) CGGradientRelease(s->gradient);
     if (s->image) CGImageRelease(s->image);
+    free(s->table);
     free(s);
+}
+
+/* The drawing's coordinates to the shader's own, row by row. */
+static bool inverse_of(const mgshader *s, double *inv)
+{
+    CGAffineTransform i;
+    if (s->m.a * s->m.d - s->m.b * s->m.c == 0) return false;
+    i = CGAffineTransformInvert(s->m);
+    inv[0] = i.a, inv[1] = i.c, inv[2] = i.tx, inv[3] = i.b, inv[4] = i.d, inv[5] = i.ty;
+    return true;
+}
+
+bool MGGfxShaderGradient(const void *shader, MGGradient *out)
+{
+    const mgshader *s = (const mgshader *)shader;
+    if (!s || !s->table || (s->kind != SH_LINEAR && s->kind != SH_RADIAL) || !inverse_of(s, out->inv)) return false;
+    out->kind = s->kind == SH_LINEAR ? MG_GRADIENT_LINEAR : MG_GRADIENT_RADIAL;
+    out->tile = s->tile;
+    out->a = s->p0.x;
+    out->b = s->p0.y;
+    out->c = s->kind == SH_LINEAR ? s->p1.x : s->radius;
+    out->d = s->kind == SH_LINEAR ? s->p1.y : 0;
+    out->table = s->table;
+    out->serial = s->serial;
+    return true;
+}
+
+bool MGGfxShaderPattern(const void *shader, MGPattern *out)
+{
+    const mgshader *s = (const mgshader *)shader;
+    if (!s || s->kind != SH_BITMAP || !s->id || !inverse_of(s, out->inv)) return false;
+    out->id = s->id;
+    out->version = s->version;
+    out->tile = s->tile;
+    return true;
 }
 
 /* Fills the clip with a shader, the CTM being the drawing's (canvas matrix applied). */
@@ -743,17 +822,118 @@ static CTLineRef line_of(const uint16_t *text, int count, const megler_gfx_paint
     return line;
 }
 
+/*
+ * The lines made last, kept: the framework measures a text several times over as it lays it out, and the render thread then
+ * draws it in frame after frame, and a line of CoreText's is a tenth of a millisecond and more to make on an iPad 2. Known by
+ * the text and what of the paint has a say in where its glyphs go. All of it under g_text_lock; an entry in use by a drawing
+ * (MGGfxTextRun) is let go of after it.
+ */
+typedef struct mgline {
+    struct mgline *next;               /* in its bucket */
+    uint32_t hash, used;
+    int count, users;
+    bool dropped;                      /* out of the table: freed with its last user */
+    void *face;
+    float size, scale, skew, spacing;
+    CTLineRef line;
+    float width;
+    int glyphs;                        /* -1: not asked for yet, -2: not to be drawn glyph by glyph */
+    MGGlyphAt *at;
+    uint16_t text[];
+} mgline;
+#define LINES 512
+#define LINE_TEXT 400                  /* longer ones are made each time */
+static mgline *g_lines[256];
+static int g_nlines;
+static uint32_t g_line_clock;
+
+static void line_free(mgline *l)
+{
+    if (l->line) CFRelease(l->line);
+    free(l->at);
+    free(l);
+}
+
+/* Out of the table: the oldest half, or all of them. */
+static void lines_drop(bool all)
+{
+    int i;
+    for (i = 0; i < 256; i++) {
+        mgline **at = &g_lines[i];
+        while (*at) {
+            mgline *l = *at;
+            if (!all && g_line_clock - l->used < LINES / 2) {
+                at = &l->next;
+                continue;
+            }
+            *at = l->next;
+            g_nlines--;
+            if (l->users) l->dropped = true;
+            else line_free(l);
+        }
+    }
+}
+
+/* The text's line, its user counted (line_let). */
+static mgline *line_kept(const uint16_t *text, int count, const megler_gfx_paint *p, void *typeface)
+{
+    uint32_t h = 2166136261u, bits;
+    mgline *l;
+    int i;
+    for (i = 0; i < count; i++) h = (h ^ text[i]) * 16777619u;
+    memcpy(&bits, &p->text_size, 4);
+    h = (h ^ bits) * 16777619u;
+    h = (h ^ (uint32_t)(uintptr_t)typeface) * 16777619u;
+    h ^= h >> 15;
+    if (count <= LINE_TEXT)
+        for (l = g_lines[h & 255]; l; l = l->next)
+            if (l->hash == h && l->count == count && l->face == typeface && l->size == p->text_size && l->scale == p->text_scale_x && l->skew == p->text_skew_x &&
+                l->spacing == p->letter_spacing && !memcmp(l->text, text, sizeof(uint16_t) * (size_t)count)) {
+                l->used = ++g_line_clock;
+                l->users++;
+                return l;
+            }
+    l = (mgline *)calloc(1, sizeof(*l) + sizeof(uint16_t) * (size_t)count);
+    if (!l) return NULL;
+    l->line = line_of(text, count, p, typeface);
+    l->width = (float)CTLineGetTypographicBounds(l->line, NULL, NULL, NULL);
+    l->hash = h;
+    l->count = count;
+    l->face = typeface;
+    l->size = p->text_size;
+    l->scale = p->text_scale_x;
+    l->skew = p->text_skew_x;
+    l->spacing = p->letter_spacing;
+    l->glyphs = -1;
+    l->used = ++g_line_clock;
+    l->users = 1;
+    memcpy(l->text, text, sizeof(uint16_t) * (size_t)count);
+    if (count > LINE_TEXT) {
+        l->dropped = true;
+        return l;
+    }
+    if (g_nlines >= LINES) lines_drop(false);
+    l->next = g_lines[h & 255];
+    g_lines[h & 255] = l;
+    g_nlines++;
+    return l;
+}
+
+static void line_let(mgline *l)
+{
+    if (l && --l->users == 0 && l->dropped) line_free(l);
+}
+
 static float g_text_measure(void *user, const uint16_t *text, int count, const megler_gfx_paint *p, void *typeface)
 {
-    CTLineRef line;
-    double w;
+    mgline *l;
+    float w = 0;
     if (count <= 0) return 0;
     pthread_mutex_lock(&g_text_lock);
-    line = line_of(text, count, p, typeface);
-    w = CTLineGetTypographicBounds(line, NULL, NULL, NULL);
-    CFRelease(line);
+    if ((l = line_kept(text, count, p, typeface)) != NULL) w = l->width;
+    line_let(l);
     pthread_mutex_unlock(&g_text_lock);
-    return (float)w;
+    return w;
 }
 
 static float g_text_metrics(void *user, const megler_gfx_paint *p, void *typeface, float *out)
@@ -805,14 +985,17 @@ static void g_text_bounds(void *user, const uint16_t *text, int count, const meg
 
 static void g_text_widths(void *user, const uint16_t *text, int count, const megler_gfx_paint *p, void *typeface, float *out)
 {
-    CTLineRef line;
+    mgline *line;
     CFArrayRef runs;
     CFIndex r, nr;
     memset(out, 0, sizeof(float) * (size_t)(count > 0 ? count : 0));
     if (count <= 0) return;
     pthread_mutex_lock(&g_text_lock);
-    line = line_of(text, count, p, typeface);
-    runs = CTLineGetGlyphRuns(line);
+    if (!(line = line_kept(text, count, p, typeface))) {
+        pthread_mutex_unlock(&g_text_lock);
+        return;
+    }
+    runs = CTLineGetGlyphRuns(line->line);
     nr = CFArrayGetCount(runs);
     for (r = 0; r < nr; r++) {
         CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, r);
@@ -826,7 +1009,7 @@ static void g_text_widths(void *user, const uint16_t *text, int count, const meg
         free(adv);
         free(idx);
     }
-    CFRelease(line);
+    line_let(line);
     pthread_mutex_unlock(&g_text_lock);
 }
 
@@ -905,6 +1088,196 @@ static void g_draw_text(void *user, void *canvas, const uint16_t *text, int coun
     }
     CGContextRestoreGState(cg);
     CFRelease(line);
+}
+
+/* ------------------------------------------------ glyphs for the graphics processor's drawing (MGCanvasGL.m) */
+
+/*
+ * The fonts of the runs asked for, each once (a fallback's CTFont is another object with every line), numbered from 0, with
+ * the times all were let go of in the number's upper half: what stands for a glyph elsewhere is never another font's.
+ */
+#define FONTS 192
+static CTFontRef g_run_fonts[FONTS];
+static int g_nrun_fonts;
+static uint32_t g_run_times;
+
+static uint32_t font_number(CTFontRef font)
+{
+    int i;
+    for (i = 0; i < g_nrun_fonts; i++)
+        if (g_run_fonts[i] == font || CFEqual(g_run_fonts[i], font)) return g_run_times << 16 | (uint32_t)i;
+    if (g_nrun_fonts == FONTS) {
+        /* (The lines kept have the numbers in them.) */
+        for (i = 0; i < FONTS; i++) CFRelease(g_run_fonts[i]);
+        g_nrun_fonts = 0;
+        g_run_times = (g_run_times + 1) & 0xFFFF;
+        lines_drop(true);
+    }
+    g_run_fonts[g_nrun_fonts] = (CTFontRef)CFRetain(font);
+    return g_run_times << 16 | (uint32_t)g_nrun_fonts++;
+}
+
+static void line_glyphs(mgline *l)
+{
+    CFArrayRef runs = CTLineGetGlyphRuns(l->line);
+    const CFIndex nr = CFArrayGetCount(runs);
+    const uint32_t times = g_run_times;
+    CFIndex r, total = 0, n = 0;
+    for (r = 0; r < nr; r++) total += CTRunGetGlyphCount((CTRunRef)CFArrayGetValueAtIndex(runs, r));
+    l->glyphs = -2;
+    if (!(l->at = (MGGlyphAt *)malloc(sizeof(MGGlyphAt) * (size_t)(total + 1)))) return;
+    for (r = 0; r < nr; r++) {
+        CTRunRef run = (CTRunRef)CFArrayGetValueAtIndex(runs, r);
+        const CFIndex k = CTRunGetGlyphCount(run);
+        CTFontRef font = (CTFontRef)CFDictionaryGetValue(CTRunGetAttributes(run), kCTFontAttributeName);
+        CGGlyph *g;
+        CGPoint *at;
+        uint32_t number;
+        CFIndex i;
+        /* (Pictures for letters -- emoji -- have colours of their own: CoreGraphics draws such a text whole.) */
+        if (!font || (CTFontGetSymbolicTraits(font) & kCTFontColorGlyphsTrait)) return;
+        number = font_number(font);
+        if (g_run_times != times) return;    /* (every font let go of: this line is out of the table, and drawn whole) */
+        g = (CGGlyph *)malloc(sizeof(CGGlyph) * (size_t)(k + 1));
+        at = (CGPoint *)malloc(sizeof(CGPoint) * (size_t)(k + 1));
+        CTRunGetGlyphs(run, CFRangeMake(0, 0), g);
+        CTRunGetPositions(run, CFRangeMake(0, 0), at);
+        for (i = 0; i < k; i++) {
+            l->at[n].font = number;
+            l->at[n].glyph = g[i];
+            l->at[n].x = (float)at[i].x;
+            l->at[n++].y = -(float)at[i].y;
+        }
+        free(g);
+        free(at);
+    }
+    l->glyphs = (int)n;
+}
+
+int MGGfxTextRun(const uint16_t *text, int count, const megler_gfx_paint *p, void *typeface, float *shift, const MGGlyphAt **out, void **hold)
+{
+    mgline *l;
+    int n = -1;
+    *hold = NULL;
+    if (count <= 0) return 0;
+    pthread_mutex_lock(&g_text_lock);
+    if ((l = line_kept(text, count, p, typeface)) != NULL) {
+        if (l->glyphs == -1) line_glyphs(l);
+        if (l->glyphs >= 0) {
+            n = l->glyphs;
+            *out = l->at;
+            *hold = l;
+            /* (As g_draw_text places it.) */
+            *shift = p->text_align == MEGLER_GFX_ALIGN_CENTER ? -l->width / 2 : p->text_align == MEGLER_GFX_ALIGN_RIGHT ? -l->width : 0;
+            if (p->letter_spacing != 0) *shift += p->letter_spacing * p->text_size * p->text_scale_x / 2;
+        } else {
+            line_let(l);
+        }
+    }
+    pthread_mutex_unlock(&g_text_lock);
+    return n;
+}
+
+void MGGfxTextRunDone(void *hold)
+{
+    if (!hold) return;
+    pthread_mutex_lock(&g_text_lock);
+    line_let((mgline *)hold);
+    pthread_mutex_unlock(&g_text_lock);
+}
+
+bool MGGfxGlyphMask(uint32_t number, uint16_t glyph, float scale, float fx, float fy, float bold, bool smooth, uint8_t *mask, int side, int *w, int *h, int *left, int *top)
+{
+    static CGContextRef cg;
+    static uint8_t *px;
+    static int cg_side;
+    const int i = (int)(number & 0xFFFF);
+    CTFontRef font = NULL;
+    CGGlyph g = glyph;
+    CGRect box;
+    CGFloat grow;
+    int x0, y0, bw, bh, up, l, r, t, b, y;
+    *w = *h = *left = *top = 0;
+    pthread_mutex_lock(&g_text_lock);
+    if (number >> 16 == g_run_times && i < g_nrun_fonts) font = (CTFontRef)CFRetain(g_run_fonts[i]);
+    pthread_mutex_unlock(&g_text_lock);
+    if (!font) return false;
+    if (!cg || cg_side != side) {
+        if (cg) CGContextRelease(cg);
+        free(px);
+        cg = NULL;
+        px = (uint8_t *)calloc((size_t)side, (size_t)side);
+        if (px) cg = CGBitmapContextCreate(px, (size_t)side, (size_t)side, 8, (size_t)side, NULL, kCGImageAlphaOnly);
+        cg_side = side;
+        if (!cg) {
+            CFRelease(font);
+            return false;
+        }
+        CGContextSetAllowsFontSubpixelPositioning(cg, true);
+        CGContextSetShouldSubpixelPositionFonts(cg, true);
+        CGContextSetAllowsFontSubpixelQuantization(cg, false);
+        CGContextSetShouldSubpixelQuantizeFonts(cg, false);
+        CGContextSetShouldSmoothFonts(cg, false);
+    }
+    CTFontGetBoundingRectsForGlyphs(font, kCTFontDefaultOrientation, &g, &box, 1);
+    if (CGRectIsNull(box) || box.size.width <= 0 || box.size.height <= 0) {
+        CFRelease(font);
+        return true;
+    }
+    /* The box in pixels, y up, with room for what it does not say: the smoothing, a slant, the thickening. */
+    grow = 2 + bold * scale + (CGAffineTransformIsIdentity(CTFontGetMatrix(font)) ? 0 : 0.3f * CTFontGetSize(font) * scale);
+    x0 = (int)floor(box.origin.x * scale + fx - grow);
+    bw = (int)ceil((box.origin.x + box.size.width) * scale + fx + grow) - x0;
+    y0 = (int)floor(box.origin.y * scale - fy - grow);
+    up = (int)ceil((box.origin.y + box.size.height) * scale - fy + grow);
+    bh = up - y0;
+    if (bw > side || bh > side) {
+        CFRelease(font);
+        return false;
+    }
+    /* (Rows from the top: the glyph's box in the context's top left corner, whose y goes up from the bottom.) */
+    for (y = 0; y < bh; y++) memset(px + y * side, 0, (size_t)bw);
+    CGContextSaveGState(cg);
+    CGContextClipToRect(cg, CGRectMake(0, side - bh, bw, bh));
+    CGContextTranslateCTM(cg, fx - x0, side - up - fy);
+    CGContextScaleCTM(cg, scale, scale);
+    CGContextSetTextMatrix(cg, CGAffineTransformIdentity);
+    CGContextSetShouldAntialias(cg, smooth);
+    CGContextSetTextDrawingMode(cg, bold > 0 ? kCGTextFillStroke : kCGTextFill);
+    CGContextSetLineWidth(cg, bold);
+    CGContextSetAlpha(cg, 1);
+    {
+        const CGPoint at = { 0, 0 };
+        CTFontDrawGlyphs(font, &g, &at, 1, cg);
+    }
+    CGContextRestoreGState(cg);
+    CFRelease(font);
+    /* What of it has ink. */
+    for (t = 0; t < bh; t++) {
+        for (l = 0; l < bw && !px[t * side + l]; l++) { }
+        if (l < bw) break;
+    }
+    if (t == bh) return true;
+    for (b = bh; b > t; b--) {
+        for (l = 0; l < bw && !px[(b - 1) * side + l]; l++) { }
+        if (l < bw) break;
+    }
+    l = bw;
+    r = 0;
+    for (y = t; y < b; y++) {
+        const uint8_t *row = px + y * side;
+        int x;
+        for (x = 0; x < l; x++)
+            if (row[x]) l = x;
+        for (x = bw; x > r; x--)
+            if (row[x - 1]) r = x;
+    }
+    for (y = t; y < b; y++) memcpy(mask + (y - t) * side, px + y * side + l, (size_t)(r - l));
+    *w = r - l;
+    *h = b - t;
+    *left = x0 + l;
+    *top = t - up;
+    return true;
 }
 
 /* ------------------------------------------------------------ image files */
@@ -1149,6 +1522,20 @@ int MGGfxComposeUnder(void *layer, int window_w, int window_h, CGImageRef *image
     pthread_mutex_unlock(&g_gpu_lock);
     return n;
 }
+
+unsigned MGGfxPictureHold(int id)
+{
+    unsigned tex = 0;
+    int i;
+    pthread_mutex_lock(&g_gpu_lock);
+    pthread_mutex_lock(&g_pics_lock);
+    if (id > 0 && (i = pic_slot(id, NO)) >= 0) tex = g_pics[i].tex[g_pics[i].front];
+    pthread_mutex_unlock(&g_pics_lock);
+    if (!tex) pthread_mutex_unlock(&g_gpu_lock);
+    return tex;
+}
+
+void MGGfxPictureLet(void) { pthread_mutex_unlock(&g_gpu_lock); }
 
 static void g_bitmap_gone(void *user, uint32_t id) { }
 static bool g_present(void *user, void *canvas, int x, int y, int width, int height) { return false; }

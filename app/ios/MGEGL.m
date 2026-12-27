@@ -1771,6 +1771,17 @@ void MGEGLFinish(void)
     pthread_mutex_unlock(&g_lock);
 }
 
+EAGLContext *MGEGLSharedContext(void)
+{
+    EAGLContext *ctx;
+    if (!g_initialized && !e_Initialize(&g_display_token, NULL, NULL)) return nil;
+    ctx = [[EAGLContext alloc] initWithAPI:g_api sharegroup:g_root.sharegroup];
+    if (!ctx) return nil;
+    warm(ctx);
+    mg_darwin_malloc_pack_more();
+    return ctx;
+}
+
 NSString *MGEGLDescribe(void)
 {
     EAGLContext *probe = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];

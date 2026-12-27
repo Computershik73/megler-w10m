@@ -23,6 +23,7 @@
 #import "MGBackground.h"
 #import "MGCamera.h"
 #import "MGCodec.h"
+#import "MGCanvasGL.h"
 #import "MGCore.h"
 #import "MGGoogle.h"
 #import "MGEGL.h"
@@ -161,6 +162,7 @@ static BOOL g_hold, g_parked;
 
 void MGPlayerHold(BOOL hold)
 {
+    MGCanvasHold(hold);
     pthread_mutex_lock(&g_hold_lock);
     g_hold = hold;
     pthread_cond_broadcast(&g_hold_cond);
@@ -224,7 +226,7 @@ static CGImageRef shown_picture(CGImageRef pic)
     CGImageRef under = NULL, out = NULL;
     CGContextRef cg;
     CGColorSpaceRef rgb;
-    if (!g_under || !g_under_shown) return CGImageRetain(pic);
+    if (!g_under || !g_under_shown || MGCanvasShown()) return CGImageRetain(pic);
     if (!MGGfxComposeUnder((__bridge void *)g_under, w, h, &under) || !under) return CGImageRetain(pic);
     rgb = CGColorSpaceCreateDeviceRGB();
     cg = CGBitmapContextCreate(NULL, (size_t)w, (size_t)h, 8, 0, rgb, kCGImageAlphaPremultipliedFirst | kCGBitmapByteOrder32Little);
@@ -246,9 +248,19 @@ static void shoot_picture(void)
     double t;
     CGImageRef img;
     NSString *asked;
-    pthread_mutex_lock(&g_pic_lock);
-    img = g_pic_last ? CGImageRetain(g_pic_last) : NULL;
-    pthread_mutex_unlock(&g_pic_lock);
+    /* (Drawn on the graphics processor, the window is read back only for a shot that is due.) */
+    if (MGCanvasShown()) {
+        t = CFAbsoluteTimeGetCurrent() - g_started;
+        pthread_mutex_lock(&g_ask_lock);
+        asked = g_shot_asked;
+        pthread_mutex_unlock(&g_ask_lock);
+        if (!asked && g_shot_next >= 0 && (g_shot_next >= (int)(sizeof(at) / sizeof(at[0])) || t < at[g_shot_next])) return;
+        img = MGCanvasShot();
+    } else {
+        pthread_mutex_lock(&g_pic_lock);
+        img = g_pic_last ? CGImageRetain(g_pic_last) : NULL;
+        pthread_mutex_unlock(&g_pic_lock);
+    }
     if (!img) return;
     asked = take_asked();
     if (asked) {
@@ -339,6 +351,7 @@ static void w_present_pixels(void *user, const void *pixels, int width, int heig
     CGImageRef img;
     bool post;
     if (!pixels) return;
+    MGCanvasCovered();
     MGGfxWindowPixels(pixels);
     if (!(buf = pic_buffer_take(bytes))) {
         if (++g_pic_left_out <= 3 || g_pic_left_out % 100 == 0)
@@ -393,6 +406,41 @@ static void w_present_pixels(void *user, const void *pixels, int width, int heig
             [CATransaction commit];
             CGImageRelease(show);
         });
+}
+
+/*
+ * The window's pictures are drawn and shown on the graphics processor from now on (MGCanvasGL.m), in a layer of their own over
+ * the one present_pixels fills -- whose last picture and buffers, 3 MB each on an iPad 2, are let go of --, or that one is seen again.
+ */
+static CALayer *g_views;
+
+static void views_shown(BOOL shown)
+{
+    int i;
+    [CATransaction begin];
+    [CATransaction setDisableActions:YES];
+    g_views.hidden = !shown;
+    if (shown) {
+        g_picture.contents = nil;
+        if (g_under) g_under.hidden = YES;
+        g_under_shown = NO;
+        g_picture.opaque = YES;
+        g_picture.backgroundColor = [UIColor blackColor].CGColor;
+    }
+    [CATransaction commit];
+    MGLog(@"window: the app's views are shown %@", shown ? @"by the graphics processor" : @"from their memory");
+    if (!shown) return;
+    pthread_mutex_lock(&g_pic_lock);
+    if (g_pic_last) CGImageRelease(g_pic_last);
+    g_pic_last = NULL;
+    pthread_mutex_unlock(&g_pic_lock);
+    pthread_mutex_lock(&g_pic_buf_lock);
+    for (i = 0; i < PIC_BUFFERS; i++) {
+        if (g_pic_buf[i].used || !g_pic_buf[i].at) continue;
+        munmap(g_pic_buf[i].at, g_pic_buf[i].size);
+        g_pic_buf[i].at = NULL;
+    }
+    pthread_mutex_unlock(&g_pic_buf_lock);
 }
 
 /*
@@ -754,6 +802,19 @@ static megler_display_host display_host(void)
     _pic.backgroundColor = [UIColor blackColor];
     _pic.layer.contentsGravity = kCAGravityResize;
     [root addSubview:_pic];
+    /* And over that one, the same window drawn on the graphics processor (MGCanvasGL.h), once it is. */
+    {
+        MGGLView *views = [[MGGLView alloc] initWithFrame:root.bounds];
+        views.autoresizingMask = UIViewAutoresizingFlexibleWidth | UIViewAutoresizingFlexibleHeight;
+        views.userInteractionEnabled = NO;
+        views.layer.contentsScale = [UIScreen mainScreen].scale;
+        ((CAEAGLLayer *)views.layer).opaque = YES;
+        ((CAEAGLLayer *)views.layer).drawableProperties = @{ kEAGLDrawablePropertyRetainedBacking: @NO,
+                                                             kEAGLDrawablePropertyColorFormat: kEAGLColorFormatRGBA8 };
+        views.layer.hidden = YES;
+        [root addSubview:views];
+        g_views = views.layer;
+    }
     root.multipleTouchEnabled = YES;
     /* Android's Back, which iOS has no key for: a small button in the corner. */
     _back = [UIButton buttonWithType:UIButtonTypeCustom];
@@ -823,6 +884,7 @@ static megler_display_host display_host(void)
     w = (int)lround(g_layer_w * fit);
     h = (int)lround(g_layer_h * fit);
     dpi = (int)lround(160 * scale * fit);
+    MGCanvasLayer((CAEAGLLayer *)g_views);
     MGLog(@"screen: turned to Android's rotation %d: the app's surface %dx%d at %d dpi", rotation, w, h, dpi);
     MGCALL4(megler_set_surface, w, h, dpi, rotation);
 }
@@ -896,7 +958,8 @@ static megler_display_host display_host(void)
     if (java) {
         strlcpy(root_dir, [android_root() fileSystemRepresentation], sizeof(root_dir));
         run.android_root = root_dir;
-        run.gfx = MGGfxHost([android_root() stringByAppendingPathComponent:@"fonts"]);
+        run.gfx = MGCanvasHost(MGGfxHost([android_root() stringByAppendingPathComponent:@"fonts"]), views_shown);
+        MGCanvasLayer((CAEAGLLayer *)g_views);
         run.window.present_pixels = w_present_pixels;
         g_picture = _pic.layer;
         _pic.hidden = NO;
