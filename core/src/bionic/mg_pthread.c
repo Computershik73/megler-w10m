@@ -676,6 +676,7 @@ static MG_HOSTCB void thread_main(void *p)
     /* (An app's thread, which the watch of starved threads may lift: below normal from here where they give way.) */
     if (mg_app_threads_give_way()) mg_thread_runs_app_code();
     else mg_thread_set_app(t->sig_thread);
+    if (t->nice) mg_gthread_set_nice(t, t->nice);                /* (its creator's: g_create) */
     mg_ld_set_scope(t->ld_scope);
     t->scope_now = mg_ld_scope_ptr();
     /* (Made by a process that ended meanwhile: it runs none of that process's code, and stops at once, mg_signals_check.) */
@@ -907,6 +908,17 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         const mg_gthread *self = mg_gthread_self();
         t->sig_blocked = self->sig_blocked;
         t->sig_blocked_rt = self->sig_blocked_rt;
+#if defined(__QNXNTO__)
+        /*
+         * And its creator's nice value, as Linux has it (a Java thread sets its own as it starts, ART's doing). TikTok Lite's thread of a video's decoder, at an audio
+         * thread's -16, makes four that do the work: at normal they had a fifth of the processors a second after the start, with everything else the app and Google
+         * Play services were at, and the video five pictures a second (the BlackBerry Leap, 2026-12-27). Not the UI thread's: its is the system's own doing for the
+         * app in front (mg_java.c). On Windows a thread above normal runs before every other as long as it likes: not there.
+         */
+        if (!mg_gthread_is_ui(self)) t->nice = self->nice;
+        /* (A thread of a video player's library: mg_bionic.c.) */
+        if (t->nice > -8 && mg_gthread_of_video(mg_ld_lib_of((const void *)start))) t->nice = -8;
+#endif
     }
     t->tid = mg_gthread_take_tid(t);
     /* Before the thread runs: pthread_create's caller may use the id at once, and so may the new thread. */

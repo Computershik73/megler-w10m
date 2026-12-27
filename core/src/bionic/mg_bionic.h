@@ -355,6 +355,7 @@ void mg_gthread_set_nice(mg_gthread *t, int nice);
 int mg_gthread_level_of_nice(const mg_thread *host, int nice);
 /* `t` is the app's UI thread, its main thread: at nice 0 to 9 it runs at normal, not below (mg_bionic.c, g_ui_host); and its id is the process's from then on. */
 void mg_gthread_set_ui(mg_gthread *t);
+bool mg_gthread_is_ui(const mg_gthread *t);
 /*
  * A process's first thread has the process's id on Linux: gettid() == getpid() is how native code knows the main thread (Chromium's, Matrix's, npth's), and
  * Process.myTid() == Process.myPid() how Java's does. The UI thread has it here (mg_gthread_set_ui), the threads made after it the ids that follow; and as it is
@@ -373,6 +374,9 @@ bool mg_gthread_set_nice_of_host(mg_thread *h, int nice);
 int mg_gthread_nice_of_host(mg_thread *h, int none);
 /* The thread of the caller feeds an audio track: it has an audio thread's priority from now on, unless it asked for more. */
 void mg_gthread_feeds_audio(void);
+/* The caller, code at `caller`, writes a video's pictures into a window: that library is a player, and its threads are at the display's priority (QNX); whether `lib` is one. */
+void mg_gthread_feeds_video(const void *caller);
+bool mg_gthread_of_video(const mg_lib *lib);
 /*
  * The host's hardware breakpoints given to the calling guest thread, `t`, if it has fewer than the host has now: where a
  * thread starts and where it calls native code from Java, so that one the loader could not give them to (stopped, it would

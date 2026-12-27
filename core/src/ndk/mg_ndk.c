@@ -112,7 +112,12 @@ static int g_nw_set_geometry(mg_nwindow *w, int width, int height, int format)
 
 static int g_nw_lock(mg_nwindow *w, void *buffer, void *dirty)
 {
-    if (w && w->ops && w->ops->lock) return w->ops->lock(w, buffer, (i32 *)dirty);
+    if (w && w->ops && w->ops->lock) {
+        const int r = w->ops->lock(w, buffer, (i32 *)dirty);
+        /* (Planes of luma and chroma, YV12: a video's picture, of a decoder of the app's own.) */
+        if (r == 0 && buffer && ((const i32 *)buffer)[3] == 0x32315659) mg_gthread_feeds_video((const void *)MG_HOST_CALLER());
+        return r;
+    }
     mg_note_once("ANativeWindow_lock: the app's whole window is drawn with OpenGL ES alone here; a software buffer is refused");
     return -1;
 }
