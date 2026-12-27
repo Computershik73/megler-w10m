@@ -1876,6 +1876,8 @@ public final class AppRunner {
         if (!pause) Ipc.keepNow(true);
         // Nothing laid out or drawn while the host's window is hidden, as Android draws no stopped app's windows.
         ViewRoot.hostHidden(pause);
+        // (and the jobs that wait for a phone nobody uses count from here, or stop)
+        android.app.job.JobScheduler.Impl.outOfSight(pause);
         // a result another app's activity left for this one comes first, as onActivityResult comes before onResume
         if (!pause) AppResults.resumed();
         if (!pause) windowsSettingsBack(false);
