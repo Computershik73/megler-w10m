@@ -8385,6 +8385,41 @@ static int rounding_doubles(u64 *out)
     return n;
 }
 
+#if defined(__arm__) && !defined(__APPLE__) && !MG_HOST_WINDOWS
+/* sdiv r0,r0,r1 and udiv, in Thumb code and in ARM code; and with r2 not 0 one in an IT block whose other two instructions are add r0,#100 and, for r2 0, mov r0,#5. */
+__asm__(".text\n.balign 4\n"
+        ".thumb\n.thumb_func\n.type mg_t_sdiv,%function\nmg_t_sdiv: .short 0xFB90,0xF0F1,0x4770\n.balign 4\n"
+        ".thumb_func\n.type mg_t_udiv,%function\nmg_t_udiv: .short 0xFBB0,0xF0F1,0x4770\n.balign 4\n"
+        ".thumb_func\n.type mg_t_itdiv,%function\nmg_t_itdiv: .short 0x2A00,0xBF1A,0xFB90,0xF0F1,0x3064,0x2005,0x4770\n.balign 4\n"
+        ".arm\n.type mg_t_sdiv_arm,%function\nmg_t_sdiv_arm: .word 0xE710F110,0xE12FFF1E\n"
+        ".type mg_t_udiv_arm,%function\nmg_t_udiv_arm: .word 0xE730F110,0xE12FFF1E\n"
+#if defined(__thumb__)
+        ".thumb\n"
+#endif
+);
+extern i32 mg_t_sdiv(i32 a, i32 b), mg_t_sdiv_arm(i32 a, i32 b), mg_t_itdiv(i32 a, i32 b, i32 does);
+extern u32 mg_t_udiv(u32 a, u32 b), mg_t_udiv_arm(u32 a, u32 b);
+
+/* The processor's division, by itself or -- where it has none: qemu's cortex-a9, the first Z10's -- done for it where it stops (mg_host_posix.c, divided). */
+static void test_divided(void)
+{
+    static const i32 a[] = { 0, 1, -1, 7, -7, 100, -100, 2147483647, (i32)0x80000000, 123456789, -987654321 };
+    int i, k;
+    say("the processor divides: %s", mg_cpu_arm_divide() ? "itself" : "no: each done as it stops there");
+    for (i = 0; i < (int)MG_COUNT(a); i++)
+        for (k = 0; k < (int)MG_COUNT(a); k++) {
+            const i32 x = a[i], y = a[k], s = !y ? 0 : x == (i32)0x80000000 && y == -1 ? x : (i32)((i64)x / y);
+            const u32 u = !y ? 0 : (u32)((u64)(u32)x / (u32)y);
+            CHECK_INT(mg_t_sdiv(x, y), s);
+            CHECK_INT(mg_t_sdiv_arm(x, y), s);
+            CHECK_INT((i32)mg_t_udiv((u32)x, (u32)y), (i32)u);
+            CHECK_INT((i32)mg_t_udiv_arm((u32)x, (u32)y), (i32)u);
+            CHECK_INT(mg_t_itdiv(x, y, 1), (i32)((u32)s + 100u));
+            CHECK_INT(mg_t_itdiv(x, y, 0), 5);
+        }
+}
+#endif
+
 #if defined(__APPLE__)
 /*
  * iOS 6's libm as the reference, but where it is wrong (an iPad 2 with iOS 6.1.3, FPSCR's FZ off): its floor and ceil make
@@ -21019,6 +21054,9 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("mmap_lock_order", test_mmap_lock_order(scratch));
     GROUP("libc_gaps", test_libc_gaps(scratch));
     GROUP("libm_rounding", test_libm_rounding());
+#if defined(__arm__) && !defined(__APPLE__) && !MG_HOST_WINDOWS
+    GROUP("divided", test_divided());
+#endif
     GROUP("inotify", test_inotify(scratch));
     GROUP("mmap_madvise", test_mmap_madvise(scratch));
 #if MG_HOST_WINDOWS

@@ -2474,8 +2474,16 @@ int mg_cpu_count(void)
 }
 
 #if defined(__QNXNTO__) && defined(__arm__)
-/* QNX has no getauxval; BB10 SoCs are Krait/Cortex-A (MSM8960 etc.), which have Thumb hardware divide (SDIV/UDIV). */
-bool mg_cpu_arm_divide(void) { return true; }
+/*
+ * QNX has no getauxval; its system page says what the processors are. BlackBerry 10's phones have Kraits, which divide, but for one: the first Z10 (STL100-1), whose
+ * OMAP 4470 is two Cortex-A9. (By the part's number too, should the kernel not say it of one that does.)
+ */
+bool mg_cpu_arm_divide(void)
+{
+    const struct cpuinfo_entry *const c = SYSPAGE_ENTRY(cpuinfo);
+    const u32 part = (u32)c->cpu >> 4 & 0xFFFu;
+    return (c->flags & ARM_CPU_FLAG_IDIV) || (u32)c->cpu >> 24 != 0x41 || !(part == 0xC05 || part == 0xC08 || part == 0xC09);
+}
 #elif defined(__arm__)
 #include <sys/auxv.h>
 /* HWCAP_IDIVT, which qemu-arm sets as the processor it plays has it: not for -cpu cortex-a9, a Surface RT's. */
@@ -3131,10 +3139,58 @@ static bool can_be_read(mg_addr at)
 }
 #endif
 
+#if defined(__arm__)
+/*
+ * A division by the processor (SDIV, UDIV) on one that has none (mg_cpu_arm_divide), done here: ART's boot image, the framework's code and Google Play services' are compiled
+ * before the phone is known, for those that divide, and an app may have its own. Windows does it for a program by itself. `g`: the registers, `psr` the status word. True: the
+ * quotient is where it was to go, and the pc past the instruction.
+ */
+static bool divided(mg_addr *g, u32 *psr)
+{
+    const u32 pc = (u32)g[15] & ~1u;
+    u32 n, m, q, to, it;
+    bool sign;
+    if (mg_cpu_arm_divide()) return false;
+    if (*psr & 0x20) {
+        const u32 a = ((const u16 *)(uintptr_t)pc)[0], b = ((const u16 *)(uintptr_t)pc)[1];
+        if ((a & 0xFFD0u) != 0xFB90u || (b & 0xF0F0u) != 0xF0F0u) return false;
+        sign = !(a & 0x20u);
+        n = a & 15u;
+        to = b >> 8 & 15u;
+        m = b & 15u;
+    } else {
+        const u32 a = *(const u32 *)(uintptr_t)pc;
+        if ((a & 0x0FD0F0F0u) != 0x0710F010u || a >> 28 == 15u) return false;
+        sign = !(a & 0x00200000u);
+        n = a & 15u;
+        to = a >> 16 & 15u;
+        m = a >> 8 & 15u;
+    }
+    if (to == 13 || to == 15 || n == 13 || n == 15 || m == 13 || m == 15) return false;
+    n = (u32)g[n];
+    m = (u32)g[m];
+    q = !m ? 0 : !sign ? n / m : n == 0x80000000u && m == 0xFFFFFFFFu ? n : (u32)((i32)n / (i32)m);
+    g[to] = (mg_addr)q;
+    g[15] = (mg_addr)(pc + 4);
+    /* (One in an IT block: the block goes on after it. Its state is bits 26, 25 and 15 to 10.) */
+    it = (*psr >> 25 & 3u) | (*psr >> 8 & 0xFCu);
+    if ((*psr & 0x20) && it) {
+        it = it & 7u ? (it & 0xE0u) | (it << 1 & 0x1Fu) : 0;
+        *psr = (*psr & ~0x0600FC00u) | (it & 3u) << 25 | (it & 0xFCu) << 8;
+    }
+    return true;
+}
+#endif
+
 VFP_KEPT_HANDLER(on_signal)
 static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
 {
     mg_fault f;
+#if defined(__QNXNTO__) && defined(__arm__)
+    if (sig == SIGILL && divided((mg_addr *)&((ucontext_t *)ctx)->uc_mcontext.cpu.gpr[0], (u32 *)&((ucontext_t *)ctx)->uc_mcontext.cpu.spsr)) return;
+#elif defined(__arm__)
+    if (sig == SIGILL && divided((mg_addr *)&((ucontext_t *)ctx)->uc_mcontext.arm_r0, (u32 *)&((ucontext_t *)ctx)->uc_mcontext.arm_cpsr)) return;
+#endif
     memset(&f, 0, sizeof(f));
     f.kind = sig == SIGILL ? MG_FAULT_ILLEGAL : (sig == SIGSEGV || sig == SIGBUS) ? MG_FAULT_ACCESS : MG_FAULT_OTHER;
     /* A trap (bkpt: a compiler's __builtin_trap, Chromium's CHECK) is given the number Windows gives a breakpoint, which the
