@@ -6639,6 +6639,21 @@ static void test_aot_facts(const char *scratch)
         { "apk 5 dex 1f", false, false },
         { "apk 5 6 boot 7 8 filter speed dex: compiled in 3.0 s", false, false },
     };
+    /* The app given another split after it was compiled: how much of what is there is its stamp, the splits' words apart. */
+    static const char same[] = "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed-profile profile 8";
+    static const struct {
+        const char *was;
+        size_t is;
+    } o[] = {
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed-profile profile 8: compiled in 3.0 s\n", sizeof(same) - 1 },
+        { "apk 5 dex 1f splits 0 cb libraries 3 image 9 filter speed-profile profile 8: compiled in 3.0 s\n", sizeof(same) - 1 - 4 },  /* none before */
+        { "apk 5 dex 1f splits 2 7 ctx2 libraries 3 image 9 filter speed-profile profile 8: compiled in 3.0 s\n", 0 },               /* the same */
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 4 filter speed-profile profile 8: compiled in 3.0 s\n", 0 },               /* another boot image too */
+        { "apk 5 dex 1e splits 1 6 ctx2 libraries 3 image 9 filter speed-profile profile 8: compiled in 3.0 s\n", 0 },               /* another base */
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed: compiled in 3.0 s\n", 0 },                                 /* another filter */
+        { "apk 5 dex 1f splits 1 6 ctx2 libraries 3 image 9 filter speed-profile profile 8", 0 },                                    /* nothing said of it */
+        { "apk 5 dex 1f splits 1 6", 0 },
+    };
     u8 file[24] = { 'M', 'G', 'F', 'R', 'A', 'M', 'E', '1', 0xef, 0xcd, 0xab, 0x89, 0x67, 0x45, 0x23, 0x01, 7 };
     const u64 first = 0x0123456789abcdefull, second = 0x0123456789abcdeeull;
     char *aot = mg_sprintf("%s/aot-facts", scratch), *a = mg_sprintf("%s/a.facts", scratch), *b = mg_sprintf("%s/b.facts", scratch);
@@ -6653,6 +6668,8 @@ static void test_aot_facts(const char *scratch)
         CHECK(mg_aot_same_dex(k[i].was, strlen(k[i].was), next, true) == k[i].splits);
     }
     CHECK(!mg_aot_same_dex(NULL, 0, next, false) && !mg_aot_same_dex(next, strlen(next), NULL, false));
+    for (i = 0; i < MG_COUNT(o); i++) CHECK_INT(mg_aot_same_but_splits(o[i].was, strlen(o[i].was), next), o[i].is);
+    CHECK(!mg_aot_same_but_splits(NULL, 0, next) && !mg_aot_same_but_splits(k[5].was, strlen(k[5].was), "apk 5 6 boot 7 8 filter speed dex"));
     /* A stamp by sizes and times says nothing of the DEX files, though the two are alike. */
     CHECK(!mg_aot_same_dex(k[5].was, strlen(k[5].was), "apk 5 6 boot 7 8 filter speed dex", false));
     /* Whose they are: the facts' own id, the notes'; no one's of another file, one too short or none. */

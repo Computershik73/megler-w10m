@@ -3372,6 +3372,59 @@ static void remove_split_oats(const char *pkg)
     }
 }
 
+/*
+ * The splits with DEX files that the code beside `host_oat` was compiled with, in the order the app's class loader has them,
+ * in "....splits": a line each, its DEX files' id and its name. A split's code is compiled against the base and the splits
+ * before it, so one that is given to the app later leaves the code of those before it what it was.
+ */
+static void splits_noted(const char *host_oat, bool all)
+{
+    char *path = beside_oat(host_oat, "splits"), *text = mg_strdup("");
+    int k;
+    for (k = 0; k < P.nsplits; k++) {
+        char *more;
+        if (!apk_has_dex(P.split_hosts[k])) continue;
+        more = mg_sprintf("%s%016llx %s\n", text, (unsigned long long)apk_dex_id(P.split_hosts[k]), P.split_names[k]);
+        free(text);
+        text = more;
+    }
+    if (!all || !mg_file_write_all(path, text, strlen(text))) mg_path_remove(path, NULL);
+    free(text);
+    free(path);
+}
+
+/* Those of the app's splits now (a bit each, by their number) whose code is still what it was compiled as. */
+static u32 splits_still(const char *host_oat, const char *pkg)
+{
+    char *path = beside_oat(host_oat, "splits");
+    size_t size = 0;
+    char *text = (char *)mg_file_read_all(path, &size), *at = text;
+    u32 still = 0;
+    int k;
+    for (k = 0; at && k < P.nsplits && k < 32; k++) {
+        char *line, *oat, *host;
+        mg_stat st;
+        size_t n;
+        if (!apk_has_dex(P.split_hosts[k])) continue;
+        line = mg_sprintf("%016llx %s\n", (unsigned long long)apk_dex_id(P.split_hosts[k]), P.split_names[k]);
+        n = strlen(line);
+        if ((size_t)(text + size - at) < n || memcmp(at, line, n)) {
+            free(line);
+            break;                                         /* (this one and all after it have others before them now) */
+        }
+        at += n;
+        free(line);
+        oat = split_oat_path(pkg, k);
+        host = mg_fs_host_path(oat);
+        if (host && mg_path_stat(host, &st, NULL) && st.size) still |= 1u << k;
+        free(host);
+        free(oat);
+    }
+    free(text);
+    free(path);
+    return still;
+}
+
 /* The image of the app's classes beside its code, which is of that code alone. */
 static void image_gone(const char *host_oat)
 {
@@ -3741,6 +3794,9 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
     u64 dex_id = 0;
     own_profile own = { 0 };
     bool by_own = false, whole = false; /* compiled by the profile of its own runs here; that for its image of classes alone, the code all of it */
+    bool base_kept = false;             /* its splits alone are others: the base's code stays, */
+    u32 splits_kept = 0;                /* and that of these */
+    char base_said[160] = "";
     snprintf(said, said_size, "nothing compiled");
     if (mg_flag("art-noaot") || !pkg || !pkg[0] || !P.app) {
         snprintf(said, said_size, "the app's code is not compiled ahead of time here (the flag art-noaot, or no app)");
@@ -3964,6 +4020,38 @@ stamped:
         /* (Begun and cut off, counted above: compiled again now, light where it was cut off too often.) */
         retry = true;
     }
+    /*
+     * Only its splits are others than it was compiled with: Google Play has brought the app one it asked for (TikTok Lite's
+     * own code comes so, after its first start). The base's code is of the base alone, and ART looks itself whether a
+     * split's is still that split's, among those the class loader has before it. So the app's start takes what there is and
+     * says it wanted; the compile, out of sight, does the splits that need it (below). Until then such an app ran without
+     * any of its code: TikTok Lite on a BlackBerry Leap, 763 ms a frame while it started.
+     */
+    {
+        const size_t at = level == MG_AOT_FULL && !mg_flag("art-aot-anew") ? mg_aot_same_but_splits((const char *)before, before_size, stamp) : 0;
+        const char *tail = at ? (const char *)before + at : NULL, *end = tail ? (const char *)memchr(tail, ';', before_size - at) : NULL;
+        mg_stat oat_st;
+        if (tail && !mg_aot_stamp_cut((const char *)before, before_size) && has_text(tail, before_size - at, ": compiled in ") &&
+            !has_text(tail, before_size - at, "splits started") && !has_text(tail, before_size - at, "ended unfinished") &&
+            mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size) {
+            if (!end) end = (const char *)before + before_size;
+            snprintf(base_said, sizeof(base_said), "%.*s", (int)(end - tail - 2), tail + 2);
+            if (!here) {
+                aot_wanted(pkg);
+                mg_info("art: the app's code: %.*s", (int)before_size, (const char *)before);
+                mg_info("art: the app has other splits than it was compiled with: its base's code is taken, and that of the splits before them; "
+                        "Megler compiles the others at its next look");
+                mg_mmap_art_app(host_oat, oat);
+                app_code_bring(host_oat, false);
+                if (dex_id && images && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, true);
+                snprintf(said, said_size, "%s", base_said);
+                result = MEGLER_COMPILED_ALREADY;
+                goto out;
+            }
+            base_kept = true;
+            splits_kept = splits_still(host_oat, pkg);
+        }
+    }
     /* An app Megler's package brings, with its code (ready_code): nothing to compile. */
     if (!mg_flag("art-aot-anew")) {
         const u64 bytes = ready_code(pkg, stamp, host_oat, stamp_path);
@@ -4082,20 +4170,24 @@ stamped:
             mg_aot_verifier_same(was, before_size, stamp, rules, false, &base);
             mg_aot_verifier_same(was, before_size, stamp, rules, true, &splits);
         }
-        if (verified_aside(host_oat, left, base)) files.verified = beside_oat(oat, "verified");
+        if (base_kept) {
+            char *found = verified_file(host_oat);
+            verified_sum = mg_aot_vdex_sum(found);
+            free(found);
+        } else if (verified_aside(host_oat, left, base)) files.verified = beside_oat(oat, "verified");
         else base = 0;
         files.checks = beside_oat(oat, "checks");
         if (splits && splits_sum(pkg, left) != splits) splits = 0;
         for (k = 0; k < P.nsplits; k++) {
             char *split = split_oat_path(pkg, k), *host = mg_fs_host_path(split);
-            if (host && verified_aside(host, left, splits ? split_sum(pkg, k, left) : 0)) verified_splits |= 1u << k;
+            if (!(k < 32 && (splits_kept >> k & 1)) && host && verified_aside(host, left, splits ? split_sum(pkg, k, left) : 0)) verified_splits |= 1u << k;
             free(host);
             free(split);
         }
         if (files.verified || verified_splits) mg_info("art: what the verifier found of the app's classes at its last compile is taken where it still holds");
         /* (Or what was found of these very DEX files elsewhere: with Megler's package, which brings the app; or, of Google Play
            services', at the compile of their code for every app, compile_gms.) */
-        else {
+        else if (!base_kept) {
             char *kept = gms_own_package(pkg) && (!cut || left) ? gms_verified_had(host_apk, rules) : ready_verified(host_apk, rules);
             if (kept) {
                 files.verified = mg_strdup("/data/megler-aot/verified.vdex");
@@ -4115,21 +4207,43 @@ stamped:
         keeps = aot && level == MG_AOT_FULL && !compact && mg_aot_framework_of(facts);
         {
             const bool taken = keeps && (!cut || left) && !mg_flag("art-aot-anew");
-            const bool code = code_aside(host_oat, aot, taken && mg_aot_same_dex(was, before_size, stamp, false), left);
+            const bool code = !base_kept && code_aside(host_oat, aot, taken && mg_aot_same_dex(was, before_size, stamp, false), left);
             for (k = 0; k < P.nsplits; k++) {
                 char *split = split_oat_path(pkg, k), *host = mg_fs_host_path(split);
-                if (host && code_aside(host, aot, taken && mg_aot_same_dex(was, before_size, stamp, true), left)) code_splits |= 1u << k;
+                if (!(k < 32 && (splits_kept >> k & 1)) && host && code_aside(host, aot, taken && mg_aot_same_dex(was, before_size, stamp, true), left))
+                    code_splits |= 1u << k;
                 free(host);
                 free(split);
             }
             if (keeps) {
                 mg_fs_mount(FACTS_FOLDER_GUEST, aot);
-                code_files(oat, host_oat, code, &files);
+                if (!base_kept) code_files(oat, host_oat, code, &files);
             }
             if (code || code_splits) mg_info("art: the code of the app's last compile is taken for the methods that Megler's new framework does not come to");
         }
     }
-    {
+    if (base_kept) {
+        char *line;
+        u64 work = only ? gms_work() : 0;
+        int k, n = 0;
+        for (k = 0; k < P.nsplits; k++) {
+            if (!apk_has_dex(P.split_hosts[k])) continue;
+            if (k < 32 && (splits_kept >> k & 1)) n++;
+            else work += mg_aot_work(apk_dex_bytes(P.split_hosts[k]), speed);
+        }
+        mg_info("art: the app's splits alone are others than it was compiled with: its base's code stays as it is (%s), and that of %d splits", base_said, n);
+        mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
+        mg_info("art: dex2oat by %s", plan_said);
+        mg_aot_progress_plan(work);
+        mg_aot_watch_begin(pkg);
+        free(verifier_said);
+        verifier_said = verifier_words(rules, verified_sum, 0);
+        line = mg_sprintf("%s: %s%s\n", stamp, base_said, verifier_said);
+        mg_file_write_all(stamp_path, line, strlen(line));
+        free(line);
+        snprintf(said, said_size, "%s", base_said);
+        result = MEGLER_COMPILED;
+    } else {
         /* Said before it begins, so that an app ended during the compile is known for it at its next start (above). */
         {
             char *line = mg_sprintf("%s%s: started%s", stamp, verifier_said, !only ? "" : retry ? " out of sight again" : " out of sight");
@@ -4222,7 +4336,7 @@ stamped:
         }
         if (swap_host) mg_path_remove(swap_host, NULL);
     }
-    {
+    if (!base_kept) {
         mg_stat oat_st;
         bool made = rc == 0 && mg_path_stat(host_oat, &oat_st, NULL) && oat_st.size > 0;
         char *line, *verified_now = verified_file(host_oat);
@@ -4292,6 +4406,17 @@ stamped:
             if (!apk_has_dex(P.split_hosts[k])) continue;
             file = mg_sprintf("split_%s.apk", P.split_names[k]);
             location = mg_sprintf("/data/app/%s-1/%s", pkg, file);
+            if (k < 32 && (splits_kept >> k & 1)) {        /* (its code stays; the next ones are compiled against it) */
+                char *more = mg_sprintf("%s:%s", on_loader, location);
+                mg_fs_mount(location, P.split_hosts[k]);
+                free(on_loader);
+                on_loader = more;
+                free(file);
+                free(location);
+                tried++;
+                compiled++;
+                continue;
+            }
             guest = mg_strdup(location);
             split_oat = split_oat_path(pkg, k);
             split_host = mg_fs_host_path(split_oat);
@@ -4339,6 +4464,7 @@ stamped:
             char *line;
             free(verifier_said);
             verifier_said = verifier_words(rules, verified_sum, compiled && compiled == tried ? splits_sum(pkg, false) : 0);
+            splits_noted(host_oat, compiled && compiled == tried);
             line = mg_sprintf("%s: %s%s\n", stamp, said, verifier_said);
             mg_file_write_all(stamp_path, line, strlen(line));
             free(line);
