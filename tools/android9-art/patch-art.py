@@ -2133,6 +2133,101 @@ static size_t FixStackSize(size_t stack_size) {''', 'replace'),
   }''', 'replace'),
 ])
 
+# Every thread that runs Java has a table of its local references, 512 entries, 8 KB, and it was a mapping of its own: 64 KB of the addresses on
+# Windows, which hands them out no smaller. The 350 threads of Subway Surfers held 22 MB for 3 (0.1.0.1015). They are had out of pieces of 512 KB, 64 to
+# a piece, and given back for the next thread, empty; a table that grows (Resize) goes to a mapping of its own as before.
+#   - "localtables": the pieces; "localtablestake", "localtablesgive": a thread's table's beginning and end; "localtablesgrow": the end of one that has grown.
+LOCAL_TABLES = '''// MEGLER: localtables (tools/android9-art/patch-art.py)
+// The tables of local references of the threads' first size, out of pieces that stay the process's.
+struct MeglerLocalTables {
+  static constexpr size_t kTable = 512 * sizeof(IrtEntry);  // jni_env_ext.h, kLocalsInitial
+  static constexpr size_t kPiece = 64 * kTable;
+
+  std::mutex lock;
+  std::vector<std::unique_ptr<MemMap>> pieces;
+  std::vector<uint8_t*> free;
+
+  // One of zeroes; null where there is no room for a piece more.
+  uint8_t* Take() {
+    std::lock_guard<std::mutex> mu(lock);
+    if (free.empty()) {
+      std::string error;
+      std::unique_ptr<MemMap> piece(
+          MemMap::MapAnonymous("local ref tables", nullptr, kPiece, PROT_READ | PROT_WRITE, false, false, &error));
+      if (piece == nullptr) {
+        return nullptr;
+      }
+      for (size_t at = kPiece; at != 0; at -= kTable) {
+        free.push_back(piece->Begin() + at - kTable);
+      }
+      pieces.push_back(std::move(piece));
+    }
+    uint8_t* table = free.back();
+    free.pop_back();
+    return table;
+  }
+
+  // Back again, if it is one of these.
+  void Give(uint8_t* table) {
+    std::lock_guard<std::mutex> mu(lock);
+    for (const std::unique_ptr<MemMap>& piece : pieces) {
+      if (table >= piece->Begin() && table < piece->End()) {
+        memset(table, 0, kTable);
+        free.push_back(table);
+        return;
+      }
+    }
+  }
+};
+
+static MeglerLocalTables& LocalTables() {
+  static MeglerLocalTables* tables = new MeglerLocalTables;  // (Never deleted: threads end after a process's static objects do.)
+  return *tables;
+}
+
+'''
+patch('runtime/indirect_reference_table.cc', [
+    ('localtables', '''IndirectReferenceTable::IndirectReferenceTable(size_t max_count,
+''', LOCAL_TABLES, 'before'),
+    ('localtablesincludes', '''#include <cstdlib>
+''', '''#include <memory>  // MEGLER: localtablesincludes
+#include <mutex>
+#include <vector>
+''', 'after'),
+    ('localtablestake', '''  table_mem_map_.reset(MemMap::MapAnonymous("indirect ref table", nullptr, table_bytes,
+                                            PROT_READ | PROT_WRITE, false, false, error_msg));
+''', '''  if (desired_kind == kLocal && table_bytes == MeglerLocalTables::kTable) {  // MEGLER: localtablestake
+    uint8_t* table = LocalTables().Take();
+    if (table != nullptr) {
+      table_mem_map_.reset(MemMap::MapDummy("indirect ref table", table, table_bytes));
+    }
+  }
+  if (table_mem_map_ == nullptr) {
+    table_mem_map_.reset(MemMap::MapAnonymous("indirect ref table", nullptr, table_bytes,
+                                              PROT_READ | PROT_WRITE, false, false, error_msg));
+  }
+''', 'replace'),
+    ('localtablesgive', '''IndirectReferenceTable::~IndirectReferenceTable() {
+}
+''', '''IndirectReferenceTable::~IndirectReferenceTable() {
+  if (kind_ == kLocal && table_mem_map_ != nullptr) {  // MEGLER: localtablesgive
+    uint8_t* table = table_mem_map_->Begin();
+    table_mem_map_.reset();
+    LocalTables().Give(table);
+  }
+}
+''', 'replace'),
+    ('localtablesgrow', '''  memcpy(new_map->Begin(), table_mem_map_->Begin(), table_mem_map_->Size());
+  table_mem_map_ = std::move(new_map);
+''', '''  memcpy(new_map->Begin(), table_mem_map_->Begin(), table_mem_map_->Size());
+  uint8_t* megler_table = table_mem_map_->Begin();  // MEGLER: localtablesgrow
+  table_mem_map_ = std::move(new_map);
+  if (kind_ == kLocal) {
+    LocalTables().Give(megler_table);
+  }
+''', 'replace'),
+])
+
 # The JIT's code cache stays writable and executable for good, as Android 10's JIT has it where it cannot have two views.
 # Android 9 makes the whole cache (16 MB of -Xjitmaxsize:32m) writable for each method it commits and executable again
 # after, by mprotect: under Megler each such pair committed the cache's every page, set its access twice, walked it for

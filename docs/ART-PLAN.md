@@ -433,7 +433,7 @@ process larger (0.9 to 1.15 GB of the 1.5 GB Windows allows, against about 0.9):
 **Milestone 6, the JIT, and apps compiled ahead of time (0.1.0.248 to 0.1.0.250).** ART is the default where the Android root has it
 (`lib-art/libart.so`, on Windows: `mg_artvm_set_root`); the flag `dvm` puts an app back on Megler's VM, the flag `art`
 puts one on ART elsewhere (the qemu test runs, Android, BB10, iOS).
-- The JIT is on (`-Xusejit:true`, a 32 MB cache; the flag `art-nojit` turns it off). Its compiler is the one in
+- The JIT is on (`-Xusejit:true`, a 16 MB cache; the flag `art-nojit` turns it off). Its compiler is the one in
   `libdex2oat.so` (patch `jitlibrary`). ART 9's ARM code generator knew implicit stack-overflow checks alone, a probe that
   needs a fault delivered to ART, which Megler does not do yet: compiled code checks the stack explicitly
   (`explicitsetter`, `jitexplicit`, `explicitso`, `nosodcheck`), the boot image's too. The test app `jit` checks compiled
@@ -571,6 +571,11 @@ space), 939 6 (a 9 MB bitmap found no room), 940 3.5 (a crash in libxaac), 941 t
   many and whose, and a fault report of a capped thread out of stack what it asked for. A capped thread that needs more
   runs out of stack: the phone's sweep of apps says whether any does.
 
+- **ART's own small and middling mappings** (2026-12-27). Windows hands out addresses by 64 KB. An array or a string has a
+  mapping of its own from 64 KB on, not from 12 (`-XX:LargeObjectThreshold`; the flag `art-large-kb-<N>`): Subway Surfers'
+  767 of them, 29 MB, took 54, each a call to the system to make and one to let go. And the threads' tables of local
+  references, 8 KB each, come out of pieces of 512 KB (`patch-art.py`, `localtables`): 350 threads' took 22 MB. The JIT's
+  cache is 16 MB at the most, not 32: it is reserved, and committed, whole.
 - **The heap's tail** (2026-12-20, branch fbmap-1220). ART reserves its heap's capacity (-Xmx256m) whole; Facebook's
   heap never took more than 138-155 MB of it, while on 950 its largest free stretch fell to 7 MB. The heap now starts with
   Android's growth limit (-XX:HeapGrowthLimit=192m, `art-heap-limit-<MB>`, 0 for none) on a main space of 1 MB pieces

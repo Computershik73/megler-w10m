@@ -4931,12 +4931,17 @@ static void jnitrace_flag(const char *rest, void *user)
 }
 
 static void verbose_flag(const char *rest, void *user) { snprintf((char *)user, 40, "-verbose:%s", rest); }
+static void large_kb_flag(const char *rest, void *user)
+{
+    const int n = atoi(rest);
+    if (n >= 12 && n <= 4096) *(u32 *)user = (u32)n;
+}
 
 static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
     char *lib_dir, *path, *boot_path, *boot_locations, *class_path;
-    jvm_option options[48];
+    jvm_option options[64];
     jvm_init_args args;
     mg_lib *art;
     void *create, *vm = NULL, *env = NULL;
@@ -5089,11 +5094,13 @@ static bool create_vm(void)
         } else {
             /* ART's JIT (milestone 6): the app's methods that run often compiled as they run, by the compiler libdex2oat.so
                holds (patch-art.py, "jitlibrary"), with explicit null and stack checks ("jitexplicit"). Its code cache grows
-               to 32 MB at most, half ART's default: the whole range is reserved up front, and the 950's apps are short of
-               addresses before they are short of memory. On a weak phone (MG_AOT_WEAK_PHONE_MB or less, where Windows gives
-               each app a 390 MB commit limit and apps are compiled ahead of time), 8 MB saves 24 MB of committed memory. */
+               to 16 MB at most, a quarter of ART's default: the whole range is reserved up front, and committed, and an app
+               is short of addresses before it is short of memory. Spotify, compiled by its profile, had 1067 methods
+               compiled as they ran in its first 24 s, 2.2 MB of the cache; a cache that is full lets go of what does not
+               run. (32 MB up to 0.1.0.1016.) On a weak phone (MG_AOT_WEAK_PHONE_MB or less, where Windows gives each app a
+               390 MB commit limit) 8 MB. */
             options[n++].option = "-Xusejit:true";
-            options[n++].option = weak_phone ? "-Xjitmaxsize:8m" : "-Xjitmaxsize:32m";
+            options[n++].option = weak_phone ? "-Xjitmaxsize:8m" : "-Xjitmaxsize:16m";
             mg_info("art: the JIT on%s", weak_phone ? " (8 MB cache on a weak phone)" : "");
         }
     }
@@ -5111,6 +5118,18 @@ static bool create_vm(void)
         if (mb) mg_info("art: the heap starts with %u MB (the flag art-heap-start-<MB>)", (unsigned)mb);
     }
     options[n++].option = "-Xmx256m";
+    /*
+     * An array or a string of 64 KB or more has a mapping of its own, not one of 12 KB as ART has it: Windows hands out addresses
+     * by 64 KB, so that Subway Surfers' 767 such objects of 29 MB took 54 (0.1.0.1015), each a call to the system to make and one to
+     * let go, with its pages faulted in anew. The smaller ones are the main space's, in runs of pages it keeps. The flag art-large-kb-<N>.
+     */
+    {
+        static char large[40];
+        u32 kb = 64;
+        mg_flags_each("art-large-kb-", large_kb_flag, &kb);
+        snprintf(large, sizeof(large), "-XX:LargeObjectThreshold=%uk", (unsigned)kb);
+        options[n++].option = large;
+    }
     /* The heap's growth limit below its capacity, its main space in pieces (see "the heap's tail"). */
     {
         static char limit[40];
