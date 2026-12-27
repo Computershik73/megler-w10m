@@ -2673,7 +2673,7 @@ static int bind_class(void *env, const char *cls_name, bool *full)
  * ART says that the calling thread begins to wait for a monitor that thread `tid` holds, or for a FutureTask it runs (1), and that this wait is over (0) (MeglerLend,
  * tools/android9-art/patch-art.py: in Monitor::Lock and Monitor::Wait, the monitor's own lock held): that thread has the waiter's priority meanwhile
  * (mg_thread_waits_for, mg_host.h). And asks whether the calling thread has one to lend (2); and says that it stops all others (3: a collector's pause), which of them it
- * waits for (5, each that runs yet: that one is hurried, mg_thread_hurry), and that they go on (4). The flag no-lending: nothing of it.
+ * waits for (5, each that runs yet: that one is hurried, mg_thread_hurry), and that they go on (4). The flag no-lending: nothing of it; no-pool-lending: not to a pool.
  *
  * A task still in its executor's queue has nobody to lend to yet: ART says so with -1, and lends to every thread of that executor (6, each) till the wait is over; where it does not find
  * them it wakes the waiter after 4 ms, and asks again as it parks anew. The flag trace-task-waits: each such wait of 20 ms and more in the log, how long of it before a thread was known
@@ -2753,6 +2753,9 @@ static int monitor_waits(int tid, int what)
     }
     if (g_task_trace < 0) g_task_trace = mg_flag("trace-task-waits") ? 1 : 0;
     if (what == 6) {
+        static int none = -1;
+        if (none < 0) none = mg_flag("no-pool-lending") ? 1 : 0;
+        if (none) return 0;
         mg_thread_waits_for_too(mg_gthread_host_of_tid(tid));
         t_task.pool++;
         return 0;
