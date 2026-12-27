@@ -39,6 +39,11 @@ int mg_test_plain_refusal(void)
 }
 
 /* Whether every block of the process's heap is as the heap left it: 0 where something was written past the end of one (core/tests/mg_gfx_tests.h). */
+#if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
 int mg_test_heap_whole(void) { return HeapValidate(GetProcessHeap(), 0, NULL) != 0; }
+#else
+/* (In a package, which has the tests and never runs them: the SDK keeps HeapValidate from an app.) */
+int mg_test_heap_whole(void) { return 1; }
+#endif
 
 #endif
