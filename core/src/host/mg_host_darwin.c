@@ -12,6 +12,7 @@
 #if defined(__APPLE__)
 
 #include "mg_host.h"
+#include "darwin/mg_darwin_malloc.h"
 #include "darwin/mg_darwin_sys.h"
 
 #include <arpa/inet.h>
@@ -4295,6 +4296,8 @@ bool mg_host_address_census(mg_host_address_kinds *k, mg_address_whose_fn whose)
     return true;
 }
 
+static void malloc_site_said(const char *line) { mg_info("addresses:   malloc %s", line); }
+
 void mg_host_address_map(const char *why, bool always)
 {
     map_ctx c;
@@ -4376,6 +4379,14 @@ void mg_host_address_map(const char *why, bool always)
         mg_info("addresses: iOS's malloc (the core's own blocks among them): %.1f MB in %u blocks, of %.1f MB its regions have taken; "
                 "the most in blocks so far %.1f MB", (double)st.size_in_use / 1048576.0, (unsigned)st.blocks_in_use,
                 (double)st.size_allocated / 1048576.0, (double)st.max_size_in_use / 1048576.0);
+    }
+    {
+        u32 in_blocks = 0, blocks = 0, taken = 0;
+        mg_darwin_malloc_held(&in_blocks, &blocks, &taken);
+        if (blocks) mg_info("addresses: of it packed (host/darwin/mg_darwin_malloc.c): %.1f MB in %u blocks on %.1f MB of addresses", (double)in_blocks / 1048576.0,
+                            (unsigned)blocks, (double)taken / 1048576.0);
+        mg_darwin_malloc_zones(malloc_site_said);
+        mg_darwin_malloc_sites(malloc_site_said, 40);
     }
     free(c.runs);
     pthread_mutex_unlock(&g_map_lock);

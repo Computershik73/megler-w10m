@@ -354,4 +354,5 @@ Megler is licensed under the GNU General Public License version 3 (LICENSE). The
 BSD; Android's libcore and framework are under the Apache License 2.0, and so is Ittiam's libxaac, Android's xHE-AAC
 decoder, with which the core decodes the AAC that Windows' decoder does not
 ([core/third_party/libxaac](core/third_party/libxaac): its LICENSE and NOTICE). libvpx, which decodes VP9 and VP8, is the
-WebM project's, under a BSD licence ([core/third_party/libvpx](core/third_party/libvpx): its LICENSE and PATENTS).
+WebM project's, under a BSD licence ([core/third_party/libvpx](core/third_party/libvpx): its LICENSE and PATENTS). Doug Lea's malloc, which packs iOS's
+([core/third_party/dlmalloc](core/third_party/dlmalloc)), is in the public domain.

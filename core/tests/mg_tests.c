@@ -27,6 +27,7 @@
 #include "mg_bluetooth_tests.h"
 #include "mg_wifi_tests.h"
 #include "mg_stack_tests.h"
+#include "mg_darwin_malloc_tests.h"
 #include "mg_storage_tests.h"
 #include "mg_tests.h"
 
@@ -21110,6 +21111,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     mg_path_mkdirs(scratch);
     if (getenv("MG_TESTS_ONLY") && getenv("MG_TESTS_ONLY")[0]) say("(only the groups %s: MG_TESTS_ONLY)", getenv("MG_TESTS_ONLY"));
     GROUP("host", test_host(scratch));
+    GROUP("darwin_malloc", g_failed += mg_darwin_malloc_tests_run(g_sink, g_sink_user, &g_checks));
     GROUP("host_fork", test_host_fork());
     GROUP("path_roots", test_path_roots(scratch));
     GROUP("stat_follows", test_stat_follows(scratch));
