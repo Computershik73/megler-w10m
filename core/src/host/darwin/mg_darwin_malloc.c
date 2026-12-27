@@ -161,7 +161,8 @@ static void broken(void)
 #include "../../../third_party/dlmalloc/malloc.c"
 #pragma clang diagnostic pop
 
-static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
+/* (First-fit, as the core's locks are and why: host/mg_host.h, MG_MUTEX_INIT. Every thread of the process allocates under it.) */
+static pthread_mutex_t g_lock = { 0x32AAABA3, { 0 } };
 /* The zones packed: the default one, and those iOS's libraries made for themselves (mg_darwin_malloc_pack_more), each with its own functions as they were. */
 typedef struct kept {
     malloc_zone_t *z;

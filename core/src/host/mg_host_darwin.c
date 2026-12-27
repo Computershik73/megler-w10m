@@ -1529,7 +1529,12 @@ bool mg_cpu_arm_divide(void)
     return known == 1;
 }
 
-void mg_lock_init(mg_lock *l) { pthread_mutex_init(&l->m, NULL); }
+/* (First-fit: mg_host.h, MG_MUTEX_INIT.) */
+void mg_lock_init(mg_lock *l)
+{
+    static const pthread_mutex_t fresh = MG_MUTEX_INIT;
+    l->m = fresh;
+}
 
 /* (A lock another thread holds is a wait, mg_thread_waiting; who takes it is written down, `owner`, the holder a wait names.) */
 void mg_lock_acquire(mg_lock *l)
@@ -1598,7 +1603,7 @@ i64 mg_atomic_cas64(volatile i64 *p, i64 expect, i64 value) { return __sync_val_
 static struct futex_bucket {
     pthread_mutex_t m;
     pthread_cond_t c;
-} g_futex[FUTEX_BUCKETS] = { [0 ... FUTEX_BUCKETS - 1] = { PTHREAD_MUTEX_INITIALIZER, PTHREAD_COND_INITIALIZER } };
+} g_futex[FUTEX_BUCKETS] = { [0 ... FUTEX_BUCKETS - 1] = { MG_MUTEX_INIT, PTHREAD_COND_INITIALIZER } };
 
 static struct futex_bucket *bucket_of(volatile i32 *addr) { return &g_futex[(((uintptr_t)addr >> 2) * 2654435761u) >> 26]; }
 

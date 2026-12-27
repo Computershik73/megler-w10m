@@ -858,6 +858,73 @@ static MG_HOSTCB void hu_joiner(void *arg)
     mg_atomic_xchg(&g_hu_joined, 1);
 }
 
+/*
+ * The layer's lock with a thread more than there are cores for it: nothing of what is counted under it is lost, made as a
+ * static one and by mg_lock_init, and waited on with a condition; and how often it was had, for the log -- where each taking
+ * is handed on in turn it is a switch of threads each time (iOS's own mutex: mg_host.h, MG_MUTEX_INIT).
+ */
+typedef struct lock_many {
+    mg_lock *l;
+    mg_cond *c;
+    volatile u32 *sum;
+    volatile i32 *left;
+} lock_many;
+#define LOCK_ROUNDS 20000u
+
+static MG_HOSTCB void lock_many_main(void *arg)
+{
+    lock_many *m = (lock_many *)arg;
+    volatile u32 x = 0;
+    u32 i, k;
+    for (i = 0; i < LOCK_ROUNDS; i++) {
+        mg_lock_acquire(m->l);
+        *m->sum = *m->sum + 1;
+        mg_lock_release(m->l);
+        for (k = 0; k < 100; k++) x += k;
+    }
+    mg_lock_acquire(m->l);
+    if (--*m->left == 0) mg_cond_broadcast(m->c);
+    mg_lock_release(m->l);
+}
+
+static void test_lock_many(void)
+{
+    static mg_lock fixed = MG_LOCK_NAMED("the lock test's");
+    mg_lock made;
+    mg_cond c;
+    int way;
+    say("a lock that more threads want than there are cores");
+    mg_lock_init(&made);
+    for (way = 0; way < 2; way++) {
+        const int n = mg_cpu_count() + 4 > 12 ? 12 : mg_cpu_count() + 4;
+        mg_thread *th[12];
+        volatile u32 sum = 0;
+        volatile i32 left = n;
+        lock_many m;
+        u64 from;
+        int i;
+        bool in_time = true;
+        mg_cond_init(&c);
+        m.l = way ? &made : &fixed;
+        m.c = &c;
+        m.sum = &sum;
+        m.left = &left;
+        from = mg_time_monotonic_ns();
+        for (i = 0; i < n; i++) {
+            th[i] = mg_thread_start(lock_many_main, &m, (size_t)64 << 10, "lock many");
+            CHECK(th[i] != NULL);
+        }
+        mg_lock_acquire(m.l);
+        while (left && in_time) in_time = mg_cond_wait_ns(&c, m.l, 60000000000ull);
+        mg_lock_release(m.l);
+        from = mg_time_monotonic_ns() - from;
+        for (i = 0; i < n; i++)
+            if (th[i]) mg_thread_join(th[i]);
+        say("  %s: %d threads, taken %u times, %.0f a second", way ? "made by mg_lock_init" : "a static one", n, (unsigned)sum, (double)sum * 1e9 / (double)(from ? from : 1));
+        CHECK(sum == LOCK_ROUNDS * (u32)n && !left);
+    }
+}
+
 static void test_thread_held_up(void)
 {
     hu_probe p;
@@ -21848,6 +21915,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("thread_list", test_thread_list());
     GROUP("wait_said", test_wait_said());
     GROUP("getcpu_yield", test_getcpu_yield());
+    GROUP("lock_many", test_lock_many());
     GROUP("thread_held_up", test_thread_held_up());
     GROUP("starved_watch", test_starved_watch());
     GROUP("lock_holder_lifted", test_lock_holder_lifted());
