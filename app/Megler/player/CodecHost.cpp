@@ -65,7 +65,11 @@ namespace {
 
 using codec::started;
 
+/// Not a kind of the core's: what an app's own decoder draws in memory (CodecHost::putPlanesThunk).
+const int kAppsOwn = -1;
+
 const char* kindName(int kind) {
+    if (kind == kAppsOwn) return "YV12";
     switch (kind) {
     case MEGLER_CODEC_H264: return "H.264";
     case MEGLER_CODEC_H265: return "H.265";
@@ -79,6 +83,8 @@ const char* kindName(int kind) {
 
 /// VP9 and VP8: libvpx's (core/src/vpx/mg_vpx.h), not Media Foundation's.
 bool isVpx(int kind) { return kind == MEGLER_CODEC_VP9 || kind == MEGLER_CODEC_VP8; }
+/// Those whose pictures the processor makes, and which are carried to the graphics processor from there.
+bool isCarried(int kind) { return isVpx(kind) || kind == kAppsOwn; }
 
 /// "an H.264 decoder", "a VP9 decoder": for the log.
 const char* article(int kind) { return isVpx(kind) ? "a" : "an"; }
@@ -923,7 +929,7 @@ struct CodecHost::Codec {
             // memory, and the next goes there again once the app has let some go.)
             if (!overBudget++)
                 shellLog::write(format("codec: %s (%s): pictures held on the graphics processor reached %lld MB: one is %s instead (said once)", kindName(kind),
-                                       name.c_str(), (long long)(gPictureBytes.load() >> 20), isVpx(kind) ? "kept in memory" : "read back"));
+                                       name.c_str(), (long long)(gPictureBytes.load() >> 20), isCarried(kind) ? "kept in memory" : "read back"));
             return false;
         }
         return true;
@@ -1009,7 +1015,7 @@ struct CodecHost::Codec {
         if (!pictures++)
             shellLog::write(format("codec: the first %s picture from %s, %dx%d on the graphics processor (decoded %dx%d, %s), at %lld ms", kindName(kind),
                                    name.c_str(), visibleWidth, visibleHeight, frameWidth, frameHeight,
-                                   isVpx(kind) ? "carried there" : format("slice %u of the decoder's texture", slice).c_str(), (long long)(timeUs / 1000)));
+                                   isCarried(kind) ? "carried there" : format("slice %u of the decoder's texture", slice).c_str(), (long long)(timeUs / 1000)));
         gpuPictures++;
         std::lock_guard<std::mutex> lock(mutex);
         ready.push_back(picture.release());
@@ -1083,7 +1089,8 @@ struct CodecHost::Codec {
         return true;
     }
 
-    /// libvpx's picture written into a texture and turned into colour from there (turnIntoColour). False where that cannot be done.
+    /// libvpx's picture, or an app's own, written into a texture and turned into colour from there (turnIntoColour). False where
+    /// that cannot be done.
     bool carry(const mg_vpx_picture& pic, int64_t timeUs) {
         GpuVideo& g = *video;
         const uint64_t from = nowNs();
@@ -1101,7 +1108,7 @@ struct CodecHost::Codec {
         if (FAILED(hr)) {
             fail(format("no NV12 texture of %dx%d to carry its pictures to the graphics processor in (0x%08X): kept in memory instead", frameWidth, frameHeight,
                         unsigned(hr)));
-            videoFailed(&g, "a texture for libvpx's pictures", hr);
+            videoFailed(&g, "a texture to carry pictures in", hr);
             uploads = Uploads();
             gpuOff = true;
             return false;
@@ -1745,6 +1752,7 @@ megler_codec_host CodecHost::callbacks() {
     host.close = &closeThunk;
     host.read_picture = &readPictureThunk;
     host.show_picture = &showPictureThunk;
+    host.put_planes = &putPlanesThunk;
     host.copy_picture = &copyPictureThunk;
     host.limits = &limitsThunk;
     PictureEncoder::add(host);
@@ -2126,6 +2134,52 @@ int CodecHost::showPictureThunk(void*, void* picture, int textureId) {
     auto* p = static_cast<Picture*>(picture);
     if (p->info.format != MEGLER_CODEC_GPU || !p->slot.texture) return 0;
     return GfxHost::shared().showVideoFrame(textureId, p->slot.texture.get(), p->info.width, p->info.height);
+}
+
+/// A picture an app's own decoder drew in memory, into a YV12 window of a view's: TikTok Lite's ByteVC1 draws all its videos'
+/// so. Carried to the graphics processor and turned into colours there as libvpx's are, by a codec of the window's own that has
+/// no decoder in it, and shown as the newest of the view's texture, under the views where they lie over it. The core turned
+/// each into colours on the processor before, and every one was a drawing of the whole window. 0 where it cannot be: the core
+/// does as it did.
+int CodecHost::putPlanesThunk(void*, void** keep, const megler_codec_planes* planes, int textureId) {
+    auto* c = static_cast<Codec*>(*keep);
+    if (!planes) {
+        *keep = nullptr;
+        if (c && c->pictures)
+            shellLog::write(format("codec: the window of the app's own decoder is gone after %llu pictures on the graphics processor, %.2f ms each to be carried there and turned into colours",
+                                   (unsigned long long)c->pictures, double(c->colourNs) / 1e6 / double(c->pictures)));
+        delete c;
+        return 0;
+    }
+    const int w = planes->width, h = planes->height;
+    if (textureId <= 0 || w <= 0 || h <= 0 || ((w | h) & 1) || !planes->y || !planes->u || !planes->v || planes->y_stride < w || planes->uv_stride < w / 2) return 0;
+    if (!c) {
+        c = new Codec();
+        c->kind = kAppsOwn;
+        c->name = "the app's own decoder";
+        *keep = c;
+    }
+    c->vpxDevice();
+    if (!c->gpu || c->gpuOff) return 0;
+    mg_vpx_picture pic = {};
+    pic.width = c->frameWidth = c->visibleWidth = w;
+    pic.height = c->frameHeight = c->visibleHeight = h;
+    pic.y = planes->y;
+    pic.u = planes->u;
+    pic.v = planes->v;
+    pic.y_stride = planes->y_stride;
+    pic.uv_stride = planes->uv_stride;
+    if (c->vp && c->matrix != planes->matrix) c->dropProcessor();
+    pic.matrix = c->matrix = planes->matrix;
+    if (!c->roomOnGpu("drawn from memory") || !c->carry(pic, 0)) return 0;
+    std::unique_ptr<Picture> picture;
+    {
+        std::lock_guard<std::mutex> lock(c->mutex);
+        if (c->ready.empty()) return 0;
+        picture.reset(c->ready.back());
+        c->ready.pop_back();
+    }
+    return showPictureThunk(nullptr, picture.get(), textureId);
 }
 
 /// A picture for a texture of ANGLE's device's, which has its keyed mutex free for this: opened on the picture's device, and the

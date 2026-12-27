@@ -726,6 +726,46 @@ static MEGLER_CB bool standin_texture_frame(void *user, int id, void *share_hand
 }
 
 /*
+ * megler_codec_host.put_planes with the stand-in: a YV12 picture native code drew in software on a view's window, kept as the
+ * picture of the view's id, for the view to draw (angle_draw_texture); its colours as BT.601 has them, in video range. `*keep`
+ * is the window's until it is gone.
+ */
+static struct {
+    volatile i32 put, gone;
+} PLANES;
+
+static MEGLER_CB int standin_put_planes(void *user, void **keep, const megler_codec_planes *p, int texture_id)
+{
+    u8 *rgba;
+    int x, y, k;
+    bool ok;
+    (void)user;
+    if (!p) {
+        if (*keep == &PLANES) mg_atomic_add(&PLANES.gone, 1);
+        *keep = NULL;
+        return 0;
+    }
+    rgba = (u8 *)malloc((size_t)p->width * (size_t)p->height * 4);
+    if (!rgba) return 0;
+    for (y = 0; y < p->height; y++)
+        for (x = 0; x < p->width; x++) {
+            /* (texture_keep takes the rows bottom first, as OpenGL has them.) */
+            u8 *to = rgba + ((size_t)(p->height - 1 - y) * (size_t)p->width + (size_t)x) * 4;
+            const int c = 298 * (p->y[(size_t)y * (size_t)p->y_stride + (size_t)x] - 16), at = y / 2 * p->uv_stride + x / 2, d = p->u[at] - 128, e = p->v[at] - 128;
+            const int rgb[3] = { (c + 409 * e + 128) >> 8, (c - 100 * d - 208 * e + 128) >> 8, (c + 516 * d + 128) >> 8 };
+            for (k = 0; k < 3; k++) to[k] = (u8)(rgb[k] < 0 ? 0 : rgb[k] > 255 ? 255 : rgb[k]);
+            to[3] = 255;
+        }
+    mg_lock_acquire(&AT.lock);
+    ok = texture_keep(texture_id, p->width, p->height, rgba);
+    mg_lock_release(&AT.lock);
+    free(rgba);
+    *keep = &PLANES;
+    if (ok) mg_atomic_add(&PLANES.put, 1);
+    return ok ? 1 : 0;
+}
+
+/*
  * megler_gfx_host.gl_frame with ANGLE itself (a game's window surface): the frame taken as a shell takes it, the core having
  * let go of its keyed mutex meanwhile, and read back for the window's picture (gl_compose) at a layer's first frame and then
  * every two seconds -- MG_JAVA_ANGLE_READBACK=every: each frame -- so that what the game's thread does for a frame, which
@@ -2365,6 +2405,9 @@ static bool start(const char *apk, const char *android_root)
         /* And in `gl`, with the stand-in; its second run's shell keeps none. */
         cfg.gfx.texture_frame = standin_texture_frame;
         cfg.gfx.draw_texture = angle_draw_texture;
+    } else if (!GL.refuse) {
+        /* Else those alone an app's own decoder drew in memory (put_planes, below). */
+        cfg.gfx.draw_texture = angle_draw_texture;
     }
     if (getenv("MG_GFX_RECORD") && *getenv("MG_GFX_RECORD")) g_recording = mg_gfx_record_wrap(&cfg.gfx, getenv("MG_GFX_RECORD"));
     cfg.keyboard.show = keyboard_show;
@@ -2407,6 +2450,8 @@ static bool start(const char *apk, const char *android_root)
     cfg.apps_dir = phone_apps_fixture();
     /* Decoders for MediaCodec that decode nothing but take samples only as a real one must have them (mg_codec_standin.c). */
     cfg.codec = *mg_codec_standin();
+    /* And the pictures an app's own decoder draws in memory, kept as a phone's shell keeps them; `natives`' second run's keeps none. */
+    if (!AT.on && !GL.refuse) cfg.codec.put_planes = standin_put_planes;
     /* (The pickers app has them too: the package manager answers a camera app's intents where the device has a camera.) */
     if (g_camera_app || g_pickers_app) cfg.camera = *mg_camera_standin();
     /* The phone in Moscow, the location on (mg_location_standin.c). */
@@ -4283,6 +4328,21 @@ static bool quarters_shown(const int r[4], const u32 want[4], int seconds)
     return quarters_are(r, want);
 }
 
+/* Waits up to `seconds` for a rectangle of the window to show them within twelve steps a channel, as colours made of a video's do. */
+static bool quarters_near(const int r[4], const u32 want[4], int seconds)
+{
+    int tries, i, s, off = 1;
+    for (tries = 0; tries <= seconds * 20 && off && (running() || !tries); tries++) {
+        if (tries) mg_sleep_ns(50000000ull);
+        for (i = off = 0; i < 4; i++) {
+            const u32 got = pixel(r[0] + (i % 2) * r[2] / 2 + r[2] / 4, r[1] + (i / 2) * r[3] / 2 + r[3] / 4);
+            for (s = 0; s < 24; s += 8)
+                if (abs((int)(got >> s & 255) - (int)(want[i] >> s & 255)) > 12) off++;
+        }
+    }
+    return !off;
+}
+
 /*
  * Native code on SurfaceViews (core/tests/app/natives: WindowTest, jni/windows.c), after the other steps. A render thread of
  * the library's own draws with EGL on the window ANativeWindow_fromSurface gave for the left view's surface, Asphalt 9's way
@@ -4444,6 +4504,15 @@ static void natives_windows(const int tap_at[2])
     CHECK(find_line("I/NativesWindow: render: window 2 surface 64x32 made=1 current=1 format=2 lock=-22", 0) >= 0);
     CHECK(quarters_shown(egl, second, 30));
     CHECK(quarters_shown(lock, painted, 30));
+    /*
+     * The texture drawn in software in YV12 meanwhile, as an app's own video decoder draws it (TikTok Lite's): both frames the
+     * shell's as they are where it takes them (put_planes), its listener told and the view drawn with the newest; in the run
+     * whose shell takes none, turned into colours by the core.
+     */
+    CHECK(find_line("I/NativesWindow: texture-yv12 32x16 stride=32 format=0x32315659 geometry=0 rc=0 post=0", 0) >= 0);
+    CHECK(rect_in(line_at(wait_line("I/NativesWindow: phase 4 ", 0, 1)), "texture", texture) && quarters_near(texture, painted, 30));
+    CHECK(PLANES.put == (GL.refuse ? 0 : 2));
+    CHECK((find_line("java: the YV12 frames native code draws on ", 0) >= 0) == !GL.refuse);
     write_picture("natives-5");
 }
 

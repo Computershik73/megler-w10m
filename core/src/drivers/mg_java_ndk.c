@@ -722,7 +722,7 @@ static bool post_planes(view_window *w)
 {
     megler_codec_planes p;
     mg_jobj *owner = owner_of(w);
-    mg_jvalue ret, args[5];
+    mg_jvalue ret, args[6];
     const i32 cstride = yv12_chroma_stride(w->bstride);
     int id, shown;
     if (w->bformat != FORMAT_YV12 || !owner || ((w->bw | w->bh) & 1)) return false;
@@ -770,7 +770,8 @@ static bool post_planes(view_window *w)
         args[2].i = w->bh;
         args[3].z = shown == 2;
         args[4].j = (i64)mg_time_monotonic_ns();
-        if (!mg_dvm_call_virtual(w->texture, "meglerGpuFrame", "(IIIZJ)V", args, NULL)) mg_dvm_clear_pending();
+        args[5].i = 0;                                     /* (not turned: megler.media.Turn) */
+        if (!mg_dvm_call_virtual(w->texture, "meglerGpuFrame", "(IIIZJI)V", args, NULL)) mg_dvm_clear_pending();
     } else {
         args[0].i = w->bw;
         args[1].i = w->bh;

@@ -1257,7 +1257,7 @@ int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host 
  * image reader's app has it, and read into memory too (read_picture): the middle is the grey the picture's number says all
  * three ways. 24 pictures, in order, every one of them on the graphics processor.
  */
-static void gpu_pictures(const char *streams, const char *file, const struct megler_gfx_host *gfx)
+static bool gpu_pictures(const char *streams, const char *file, const struct megler_gfx_host *gfx)
 {
     enum { SIDE = 64, ID = 7 };
     stream s;
@@ -1272,7 +1272,7 @@ static void gpu_pictures(const char *streams, const char *file, const struct meg
     if (!stream_read(&s, streams, file)) {
         CHECK(!"the stream can be read");
         free(px);
-        return;
+        return false;
     }
     cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4);
     c = open_pictures(&s, CSD);
@@ -1338,9 +1338,81 @@ static void gpu_pictures(const char *streams, const char *file, const struct meg
     gfx->texture_frame(gfx->user, ID, NULL, 0, 0);
     stream_free(&s);
     free(px);
+    return gpu > 0;
 }
 
-/* H.264's, which the graphics processor decodes, and VP9's and VP8's, which libvpx does and the shell carries there. */
+/*
+ * The pictures an app's own decoder draws in memory (put_planes): YV12 ones of four colours, a quarter of the picture each,
+ * their rows longer than the picture, shown as the newest frame of a texture of the gfx host's and drawn from there by a
+ * canvas: three of one size, the colours moved on by one each time, and one of another size. Every quarter has its colour.
+ * Then the window is gone. `taken`: libvpx's pictures were carried to the graphics processor here, and so these must be.
+ */
+static void gpu_planes(const struct megler_gfx_host *gfx, bool taken)
+{
+    enum { SIDE = 64, ID = 9 };
+    static const u8 yuv[4][3] = { { 81, 90, 240 }, { 145, 54, 34 }, { 41, 240, 110 }, { 235, 128, 128 } }; /* BT.601's red, green, blue and white */
+    static const u32 rgb[4] = { 0xFF0000u, 0x00FF00u, 0x0000FFu, 0xFFFFFFu };
+    static const int sizes[4][2] = { { 576, 1024 }, { 576, 1024 }, { 576, 1024 }, { 798, 576 } };
+    u32 *px = (u32 *)mg_alloc(SIDE * SIDE * 4);
+    void *cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4), *keep = NULL;
+    int n, right = 0, shown = 0;
+    say("the pictures an app's own decoder draws in memory, shown from the graphics processor");
+    CHECK(cv != NULL);
+    for (n = 0; cv && n < 4; n++) {
+        const int w = sizes[n][0], h = sizes[n][1], ys = ((w + 15) & ~15) + 32, cs = ((w / 2 + 15) & ~15) + 16;
+        u8 *y = (u8 *)mg_alloc((size_t)ys * (size_t)h), *u = (u8 *)mg_alloc((size_t)cs * (size_t)(h / 2)), *v = (u8 *)mg_alloc((size_t)cs * (size_t)(h / 2));
+        megler_codec_planes p;
+        int row, x, q, s;
+        memset(y, 16, (size_t)ys * (size_t)h);
+        memset(u, 0, (size_t)cs * (size_t)(h / 2));
+        memset(v, 255, (size_t)cs * (size_t)(h / 2));
+        for (row = 0; row < h; row++)
+            for (x = 0; x < w; x++) y[row * ys + x] = yuv[((row >= h / 2) * 2 + (x >= w / 2) + n) & 3][0];
+        for (row = 0; row < h / 2; row++)
+            for (x = 0; x < w / 2; x++) {
+                const u8 *of = yuv[((row >= h / 4) * 2 + (x >= w / 4) + n) & 3];
+                u[row * cs + x] = of[1];
+                v[row * cs + x] = of[2];
+            }
+        memset(&p, 0, sizeof(p));
+        p.width = w, p.height = h;
+        p.y = y, p.u = u, p.v = v;
+        p.y_stride = ys, p.uv_stride = cs;
+        p.matrix = MEGLER_CODEC_BT601;
+        s = mg_mcodec_planes_show(&keep, &p, ID);
+        /* (Copied before it came back: what the app draws next is not the picture shown.) */
+        memset(y, 16, (size_t)ys * (size_t)h);
+        free(y), free(u), free(v);
+        if (!s) continue;
+        shown++;
+        gfx->draw_color(gfx->user, cv, 0xFF000000u, MEGLER_GFX_BLEND_SRC);
+        gfx->draw_texture(gfx->user, cv, ID, 0, 0, SIDE, SIDE, 255);
+        gfx->flush(gfx->user, cv);
+        for (q = 0; q < 4; q++) {
+            const u32 want = rgb[(q + n) & 3], have = px[(SIDE / 4 + (q >> 1) * SIDE / 2) * SIDE + SIDE / 4 + (q & 1) * SIDE / 2];
+            int k, off = 0;
+            for (k = 0; k < 24; k += 8)
+                if (abs((int)(have >> k & 255) - (int)(want >> k & 255)) > 12) off++;
+            if (off) say("  picture %d of %dx%d, quarter %d: %08x, not %06x", n, w, h, q, have, want);
+            else right++;
+        }
+    }
+    if (!taken && !shown) {
+        say("  (this host's pictures are not carried to the graphics processor: nothing more to check)");
+    } else {
+        say("  %d of 4 pictures taken, %d of their 16 quarters in their colours", shown, right);
+        CHECK(shown == 4);
+        CHECK(right == 16);
+        CHECK(keep != NULL);
+    }
+    mg_mcodec_planes_show(&keep, NULL, 0);
+    CHECK(keep == NULL);
+    if (cv) gfx->canvas_free(gfx->user, cv);
+    gfx->texture_frame(gfx->user, ID, NULL, 0, 0);
+    free(px);
+}
+
+/* H.264's, which the graphics processor decodes, and VP9's and VP8's, which libvpx does and the shell carries there; and an app's own. */
 int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, const struct megler_gfx_host *gfx, mg_test_sink sink, void *user,
                      int *checks)
 {
@@ -1350,7 +1422,7 @@ int mg_codec_gpu_run(const char *streams, const struct megler_codec_host *host, 
     mg_java_media_set_host(host);
     gpu_pictures(streams, "avc.mgau", gfx);
     gpu_pictures(streams, "vp9.mgau", gfx);
-    gpu_pictures(streams, "vp8.mgau", gfx);
+    gpu_planes(gfx, gpu_pictures(streams, "vp8.mgau", gfx));
     mg_java_media_set_host(NULL);
     *checks += g_checks;
     return g_failed;
