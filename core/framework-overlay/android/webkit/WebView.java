@@ -3010,12 +3010,13 @@ public class WebView extends AbsoluteLayout
     /**
      * Megler: WebViewDelegate.drawWebViewFunctor, Chromium's functor to be drawn on the hardware-accelerated canvas the
      * WebView in onDraw gave it: drawn now, the part of the view the window shows, on the WebView's render thread
-     * (megler.WebFunctors.draw), and the shell's picture of it recorded where that part is. False: no WebView's onDraw is
-     * under way on this thread with such a canvas.
+     * (megler.WebFunctors.draw), and the shell's picture of it recorded where that part is. In another view's onDraw:
+     * meglerDrawElsewhere. False: not such a canvas.
      */
     static boolean meglerDrawFunctor(Canvas canvas, int functor) {
         WebView v = sMeglerDrawing;
-        if (v == null || !canvas.isHardwareAccelerated()) return false;
+        if (!canvas.isHardwareAccelerated()) return false;
+        if (v == null) return meglerDrawElsewhere(canvas, functor);
         v.mMeglerFunctorAsked = true;
         Rect a = v.mMeglerVisible;
         long drawn = megler.WebFunctors.draw(functor, a.left, a.top, a.width(), a.height());
@@ -3038,13 +3039,49 @@ public class WebView extends AbsoluteLayout
             v.mMeglerPicture = drawn;
             v.mMeglerPictureAt.set(a);
         }
-        int id = (int) drawn;
+        meglerDrawPicture(canvas, drawn, a);
+        return true;
+    }
+
+    // Megler: a functor's picture (megler.WebFunctors.draw's answer) drawn. The part `a` is at the surface's top left: the whole
+    // surface drawn from the part's corner, clipped to the part.
+    private static void meglerDrawPicture(Canvas canvas, long drawn, Rect a) {
         int pw = (int) (drawn >>> 32) & 0xFFFF, ph = (int) (drawn >>> 48) & 0xFFFF;
-        // The part is at the surface's top left: the whole surface drawn from the part's corner, clipped to the part.
         int save = canvas.save();
         canvas.clipRect(a);
-        canvas.meglerDrawTexture(id, a.left, a.top, a.left + pw, a.top + ph, 255);
+        canvas.meglerDrawTexture((int) drawn, a.left, a.top, a.left + pw, a.top + ph, 255);
         canvas.restoreToCount(save);
+    }
+
+    // Megler: the functor another view drew last, its picture and the part it is of (meglerDrawElsewhere, on the UI thread).
+    private static int sMeglerElsewhereOf;
+    private static long sMeglerElsewhere;
+    private static final Rect sMeglerElsewhereAt = new Rect();
+
+    /*
+     * Megler: a functor drawn in the onDraw of a view that is no WebView. A page's element in full screen is a view of Chromium's
+     * own (AwContents' FullScreenView), which the app puts into its window (WebChromeClient.onShowCustomView), and the page is
+     * drawn in it as it was in the WebView. The part is what the canvas shows of it. Refused, each frame threw, and a video in
+     * full screen was black, with its sound (Via on an HP Elite x3, 0.1.0.1013).
+     */
+    private static boolean meglerDrawElsewhere(Canvas canvas, int functor) {
+        if (!megler.WebFunctors.on()) return false;
+        Rect a = canvas.getClipBounds();
+        if (!a.intersect(0, 0, canvas.getWidth(), canvas.getHeight())) return true;
+        long drawn = megler.WebFunctors.draw(functor, a.left, a.top, a.width(), a.height());
+        if (drawn == megler.WebFunctors.BUSY) {
+            // (Its next frame is asked for by Chromium: a film's, or what the finger does.)
+            if (sMeglerElsewhereOf != functor) return true;
+            drawn = sMeglerElsewhere;
+            a = sMeglerElsewhereAt;
+        } else {
+            megler.WebFunctors.drew((int) drawn != 0);
+            if ((int) drawn == 0) return true;
+            sMeglerElsewhereOf = functor;
+            sMeglerElsewhere = drawn;
+            sMeglerElsewhereAt.set(a);
+        }
+        meglerDrawPicture(canvas, drawn, a);
         return true;
     }
 
