@@ -7097,5 +7097,19 @@ patch('runtime/class_linker.cc', [
 ])
 
 
+# An image of the classes beside the code of a DEX file that a megler.ServiceClassLoader opens (--app-image-file: Google Play services' in every app, artvm/mg_artvm.c,
+# GMS_IMAGE_AT): the class linker takes one for a PathClassLoader alone, by its exact class, and else gives it back, mapped and with every address in it written anew.
+#   - "svcimage": the loader is a PathClassLoader here too (as in "svcpath").
+SERVICE_IMAGE = ''' &&
+        !MeglerIsServiceClassLoader(soa, class_loader->GetClass())  // MEGLER: svcimage
+    '''
+RUNNING_ONLY += [SERVICE_IMAGE]
+patch('runtime/class_linker.cc', [
+    ('svcimage', ''') {
+      *error_msg = StringPrintf("Unknown class loader type %s",
+''', SERVICE_IMAGE, 'before'),
+])
+
+
 write_patched()
 write_rules()

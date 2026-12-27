@@ -2840,6 +2840,16 @@ int mg_ld_records_ahead(void)
     bool keyed;
     int i, made = 0;
     for (i = 0; mg_ld_record_before(i, &name, &keyed); i++) made += record_ahead(name, keyed);
+#if defined(__QNXNTO__)
+    /*
+     * And the WebView's library in any case: here the records are one folder for every app, and the first of them to show a page after Megler was installed looked through its
+     * 69 MB as it started, 14 s of a BlackBerry Leap's (TikTok Lite, 2026-12-27).
+     */
+    if (record_ahead("libwebviewchromium.so", true)) {
+        made++;
+        mg_info("ld: libwebviewchromium.so looked through for every app, out of their sight, in %u ms", (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
+    }
+#endif
     if (i) mg_info("ld: of %d libraries an earlier Megler looked through for the app, %d looked through for this one, out of the app's sight, in %u ms",
                    i, made, (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
     return made;

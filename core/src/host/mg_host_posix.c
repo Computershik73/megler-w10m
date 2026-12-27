@@ -1379,9 +1379,12 @@ static u64 qnx_usage(void)
         procfs_mapinfo *maps = NULL;
         u64 sum = 0;
         if (fd >= 0 && devctl(fd, DCMD_PROC_MAPINFO, NULL, 0, &n) == EOK && n > 0) {
-            maps = (procfs_mapinfo *)malloc(sizeof(*maps) * (size_t)(n + 64));
-            if (maps && devctl(fd, DCMD_PROC_MAPINFO, maps, (int)(sizeof(*maps) * (size_t)(n + 64)), &n) == EOK) {
-                for (i = 0; i < n; i++)
+            /* (It answers how many there are, not how many it gave: an app that has mapped more than the room for them meanwhile -- TikTok Lite as its feed begins -- ended on
+               a read past the last.) */
+            const int room = n + 256;
+            maps = (procfs_mapinfo *)malloc(sizeof(*maps) * (size_t)room);
+            if (maps && devctl(fd, DCMD_PROC_MAPINFO, maps, (int)(sizeof(*maps) * (size_t)room), &n) == EOK) {
+                for (i = 0; i < n && i < room; i++)
                     if ((maps[i].flags & MAP_PRIVATE) && (maps[i].flags & PROT_WRITE) && !(maps[i].flags & MAP_LAZY)) sum += maps[i].size;
             }
             free(maps);
@@ -2531,8 +2534,16 @@ int mg_cpu_count(void)
 }
 
 #if defined(__QNXNTO__) && defined(__arm__)
-/* QNX has no getauxval; BB10 SoCs are Krait/Cortex-A (MSM8960 etc.), which have Thumb hardware divide (SDIV/UDIV). */
-bool mg_cpu_arm_divide(void) { return true; }
+/*
+ * QNX has no getauxval; its system page says what the processors are. BlackBerry 10's phones have Kraits, which divide, but for one: the first Z10 (STL100-1), whose
+ * OMAP 4470 is two Cortex-A9. (By the part's number too, should the kernel not say it of one that does.)
+ */
+bool mg_cpu_arm_divide(void)
+{
+    const struct cpuinfo_entry *const c = SYSPAGE_ENTRY(cpuinfo);
+    const u32 part = (u32)c->cpu >> 4 & 0xFFFu;
+    return (c->flags & ARM_CPU_FLAG_IDIV) || (u32)c->cpu >> 24 != 0x41 || !(part == 0xC05 || part == 0xC08 || part == 0xC09);
+}
 #elif defined(__arm__)
 #include <sys/auxv.h>
 /* HWCAP_IDIVT, which qemu-arm sets as the processor it plays has it: not for -cpu cortex-a9, a Surface RT's. */
@@ -3188,10 +3199,58 @@ static bool can_be_read(mg_addr at)
 }
 #endif
 
+#if defined(__arm__)
+/*
+ * A division by the processor (SDIV, UDIV) on one that has none (mg_cpu_arm_divide), done here: ART's boot image, the framework's code and Google Play services' are compiled
+ * before the phone is known, for those that divide, and an app may have its own. Windows does it for a program by itself. `g`: the registers, `psr` the status word. True: the
+ * quotient is where it was to go, and the pc past the instruction.
+ */
+static bool divided(mg_addr *g, u32 *psr)
+{
+    const u32 pc = (u32)g[15] & ~1u;
+    u32 n, m, q, to, it;
+    bool sign;
+    if (mg_cpu_arm_divide()) return false;
+    if (*psr & 0x20) {
+        const u32 a = ((const u16 *)(uintptr_t)pc)[0], b = ((const u16 *)(uintptr_t)pc)[1];
+        if ((a & 0xFFD0u) != 0xFB90u || (b & 0xF0F0u) != 0xF0F0u) return false;
+        sign = !(a & 0x20u);
+        n = a & 15u;
+        to = b >> 8 & 15u;
+        m = b & 15u;
+    } else {
+        const u32 a = *(const u32 *)(uintptr_t)pc;
+        if ((a & 0x0FD0F0F0u) != 0x0710F010u || a >> 28 == 15u) return false;
+        sign = !(a & 0x00200000u);
+        n = a & 15u;
+        to = a >> 16 & 15u;
+        m = a >> 8 & 15u;
+    }
+    if (to == 13 || to == 15 || n == 13 || n == 15 || m == 13 || m == 15) return false;
+    n = (u32)g[n];
+    m = (u32)g[m];
+    q = !m ? 0 : !sign ? n / m : n == 0x80000000u && m == 0xFFFFFFFFu ? n : (u32)((i32)n / (i32)m);
+    g[to] = (mg_addr)q;
+    g[15] = (mg_addr)(pc + 4);
+    /* (One in an IT block: the block goes on after it. Its state is bits 26, 25 and 15 to 10.) */
+    it = (*psr >> 25 & 3u) | (*psr >> 8 & 0xFCu);
+    if ((*psr & 0x20) && it) {
+        it = it & 7u ? (it & 0xE0u) | (it << 1 & 0x1Fu) : 0;
+        *psr = (*psr & ~0x0600FC00u) | (it & 3u) << 25 | (it & 0xFCu) << 8;
+    }
+    return true;
+}
+#endif
+
 VFP_KEPT_HANDLER(on_signal)
 static void VFP_BODY(on_signal)(int sig, siginfo_t *si, void *ctx)
 {
     mg_fault f;
+#if defined(__QNXNTO__) && defined(__arm__)
+    if (sig == SIGILL && divided((mg_addr *)&((ucontext_t *)ctx)->uc_mcontext.cpu.gpr[0], (u32 *)&((ucontext_t *)ctx)->uc_mcontext.cpu.spsr)) return;
+#elif defined(__arm__)
+    if (sig == SIGILL && divided((mg_addr *)&((ucontext_t *)ctx)->uc_mcontext.arm_r0, (u32 *)&((ucontext_t *)ctx)->uc_mcontext.arm_cpsr)) return;
+#endif
     memset(&f, 0, sizeof(f));
     f.kind = sig == SIGILL ? MG_FAULT_ILLEGAL : (sig == SIGSEGV || sig == SIGBUS) ? MG_FAULT_ACCESS : MG_FAULT_OTHER;
     /* A trap (bkpt: a compiler's __builtin_trap, Chromium's CHECK) is given the number Windows gives a breakpoint, which the
@@ -3396,6 +3455,7 @@ struct mg_file {
     const struct ram_file *ram;        /* read from its copy in memory (ram_look), or open once for all (lasting_look): whose descriptor `fd` is; else NULL */
     u64 ram_at;                        /* where the next read begins, of one read by offsets (placed) */
     mg_file *next, **at;               /* among those open for writing (g_written) */
+    bool snapped;                      /* on the phone's own file system, which keeps the order of what is written (sync_later) */
     bool soft;                         /* a file of the app's or Megler's open to be read alone: its place is kept here, and small reads are read ahead (ahead_read) */
     volatile bool own;                 /* one open to be written, whose place is kept here too -- until the process is copied (places_give) */
     u64 id;                            /* the file's number */
@@ -4514,6 +4574,7 @@ mg_file *mg_raw_file_open(const char *path, int flags, int *err)
     f->id = id;
     f->soft = regular && !(flags & (MG_O_WRITE | MG_O_CREATE | MG_O_TRUNC | MG_O_APPEND)) && !strncmp(path, "/accounts/", 10);
     f->own = regular && (flags & MG_O_WRITE) && !(flags & MG_O_APPEND) && !strncmp(path, "/accounts/", 10);
+    f->snapped = regular && !strncmp(path, "/accounts/1000/", 15) && strncmp(path + 15, "removable/", 10) != 0;
     f->dev = dev;
     f->ino = ino;
     f->ided = ided;
@@ -4876,7 +4937,77 @@ bool mg_file_truncate(mg_file *f, u64 size, int *err)
     return ok;
 }
 
-bool mg_raw_file_sync(mg_file *f) { return fsync(f->fd) == 0; }
+#if defined(__QNXNTO__)
+/*
+ * What was written, made lasting (fsync). BlackBerry 10's file system is QNX's Power-Safe one (qnx6): when the power goes, every file is as it was at one moment, the last snapshot's, and it
+ * takes one by itself every ten seconds. An fsync takes one at once, of all there is: 30 to 130 ms, in which nobody's read or write goes on. An app's databases, and Google Play services'
+ * beside it, ask for sixteen a second as it starts and while it plays (TikTok Lite: 361 in 20 s, 28 s of its threads' waiting, its video and its sound late behind them). What they ask it for,
+ * that nothing later is on the disk without what was earlier, a snapshot keeps anyway. So all that are asked for within SYNC_GAP are one, which a thread takes, and nobody waits for: with the
+ * power go the last three seconds at most. Not so on a card (FAT) or for a file from elsewhere. The flag fsync-now: each as it is asked for.
+ */
+#define SYNC_GAP 3000000000ull
+static pthread_mutex_t g_sync_lock = PTHREAD_MUTEX_INITIALIZER;
+static pthread_cond_t g_sync_wake = PTHREAD_COND_INITIALIZER;
+static int g_sync_fd = -1;                     /* a file of those whose bytes are to be made lasting: any of them stands for all */
+static bool g_sync_thread;
+
+static MG_HOSTCB void sync_main(void *arg)
+{
+    u64 last = 0;
+    (void)arg;
+    pthread_mutex_lock(&g_sync_lock);
+    for (;;) {
+        u64 now;
+        int fd;
+        while (g_sync_fd < 0) pthread_cond_wait(&g_sync_wake, &g_sync_lock);
+        now = mg_time_monotonic_ns();
+        if (last && now - last < SYNC_GAP) {
+            pthread_mutex_unlock(&g_sync_lock);
+            mg_sleep_ns(SYNC_GAP - (now - last));
+            pthread_mutex_lock(&g_sync_lock);
+        }
+        fd = g_sync_fd;
+        g_sync_fd = -1;
+        pthread_mutex_unlock(&g_sync_lock);
+        fsync(fd);
+        close(fd);
+        last = mg_time_monotonic_ns();
+        pthread_mutex_lock(&g_sync_lock);
+    }
+}
+
+static bool sync_later(mg_file *f)
+{
+    static int now = -1;
+    bool taken;
+    if (!f->snapped) return false;
+    if (now < 0) now = mg_flag("fsync-now");
+    if (now) return false;
+    pthread_mutex_lock(&g_sync_lock);
+    if (!g_sync_thread) {
+        mg_thread *t = mg_thread_start(sync_main, NULL, 64 * 1024, "files made lasting");
+        if (t) {
+            mg_thread_detach(t);
+            g_sync_thread = true;
+        }
+    }
+    if (g_sync_thread && g_sync_fd < 0 && (g_sync_fd = fcntl(f->fd, F_DUPFD, 3)) >= 0) {
+        fcntl(g_sync_fd, F_SETFD, FD_CLOEXEC);
+        pthread_cond_signal(&g_sync_wake);
+    }
+    taken = g_sync_thread && g_sync_fd >= 0;
+    pthread_mutex_unlock(&g_sync_lock);
+    return taken;
+}
+#endif
+
+bool mg_raw_file_sync(mg_file *f)
+{
+#if defined(__QNXNTO__)
+    if (sync_later(f)) return true;
+#endif
+    return fsync(f->fd) == 0;
+}
 
 /*
  * Linux's locks of an open file description (F_OFD_SETLK): each open's own and binding every other, of this process too,
@@ -7857,7 +7988,7 @@ bool mg_proc_event_wait(int i, u32 seq, u64 timeout_ns)
 static pthread_mutex_t *host_lock_at(int i)
 {
     static pthread_mutex_t *const own[] = { &g_views_lock, &g_watch_mx, &g_stat_kept_lock, &g_held_lock, &g_pair_lock, &g_ifs_lock, &g_reserve_lock,
-                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock };
+                                            &g_sleepers_lock, &g_written_lock, &g_ram_lock, &g_random_lock, &g_sync_lock };
     if (i < (int)MG_COUNT(own)) return own[i];
     i -= (int)MG_COUNT(own);
     if (i < AHEAD_LOCKS) return &g_ahead_lock[i];
@@ -7898,6 +8029,9 @@ static void host_locks_anew(void)
     futex_setup();
     t_sleeper = NULL;
     g_sleepers_free = NULL;
+    /* (Nor is there the thread that makes files lasting: the next to ask starts another.) */
+    pthread_cond_init(&g_sync_wake, NULL);
+    g_sync_thread = false;
 }
 
 /* The places of the files open to be written, the kernel's again before the process is copied: they are the copy's and the parent's together, as Linux has them. */

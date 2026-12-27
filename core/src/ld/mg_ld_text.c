@@ -1491,7 +1491,8 @@ bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src)
     size_t g;
     int i;
 #if MG_ARCH_ARM32 && defined(__QNXNTO__)
-    const bool all = whole(t);
+    /* (The system's libraries alone, a dozen of them: an app's own that is copied so would leave its file too.) */
+    const bool all = src->fh && mg_file_in_memory(src->fh) && whole(t);
     const int how = all ? span_show(lib, t) : SPAN_NONE;
     shown = how == SPAN_SHOWN;
 #endif
@@ -1894,7 +1895,7 @@ bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t
 #if MG_ARCH_ARM32
         record_made(t, lib, src);
 #if defined(__QNXNTO__)
-        span_later(t, lib->base + t->tlo);
+        if (src->fh && mg_file_in_memory(src->fh)) span_later(t, lib->base + t->tlo);
 #endif
 #endif
         text_free(t);
