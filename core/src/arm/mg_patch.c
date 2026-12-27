@@ -1305,6 +1305,12 @@ bool mg_patch_lib_pristine(const mg_lib *lib)
      */
     if (!strcmp(lib->name, "libnesec.so") || (lib->soname && !strcmp(lib->soname, "libsecexe.so"))) return true;
     /*
+     * Alibaba's SecurityGuard, libsgmainso-<version>.so: with its code patched Taobao ended at the same place of it each time a token
+     * was asked for (6.8.261102, +0x10353c), its PLT left alone or not; left as the file has it, two system calls at breakpoints, it went
+     * on (issue #54, tried by wukenadela on a phone with the flag below).
+     */
+    if (!strncmp(lib->name, "libsgmainso-", 12)) return true;
+    /*
      * DroidGuard returns a shorter result if its code changes, including when its ARM syscall stub becomes a UDF.
      * The server can send a VM with another library name. Both VMs export these same JNI functions.
      */

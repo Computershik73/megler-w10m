@@ -15683,6 +15683,8 @@ static void test_droidguard_syscall(const mg_lib *basic)
         memset(&nis, 0, sizeof(nis));
         nis.name = (char *)"libnesec.so";
         CHECK(mg_patch_lib_pristine(&nis));
+        nis.name = (char *)"libsgmainso-6.8.261102.so";
+        CHECK(mg_patch_lib_pristine(&nis));
         nis.name = (char *)"libnesec2.so";
         nis.soname = (char *)"libsecexe.so";
         CHECK(mg_patch_lib_pristine(&nis));
