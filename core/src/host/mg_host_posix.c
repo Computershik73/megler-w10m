@@ -4891,17 +4891,15 @@ void mg_file_bring(const char *path, bool wait)
     else if (!mg_atomic_xchg(&g_bringing, 1) && (t = mg_thread_start(bring_main, NULL, 64 * 1024, "files ahead")) != NULL) mg_thread_detach(t);
 }
 
+/*
+ * (At the app's own priority, not below every thread of its: a page brought in is had with the process' addresses in hand, and one that waits for a processor with them keeps
+ * every mapping made and unmade meanwhile waiting -- 8.6 MB of code took 24 s beside Play Store's start, and a mapping up to half a second. So it is over in one, and what else
+ * the process asks of its memory takes half as long meanwhile: probe/lowfault.c.)
+ */
 static MG_HOSTCB void ram_main(void *arg)
 {
-    struct sched_param p;
-    int policy, turn;
+    int turn;
     (void)arg;
-    if (pthread_getschedparam(pthread_self(), &policy, &p) == 0) {
-        /* (Below every thread of the app's.) */
-        memset(&p, 0, sizeof(p));
-        p.sched_priority = g_prio_base > 2 ? g_prio_base - 1 : g_prio_base;
-        pthread_setschedparam(pthread_self(), SCHED_RR, &p);
-    }
     for (turn = 0; turn < 3; turn++) {
         const i32 me = (i32)getpid();
         i32 other;
