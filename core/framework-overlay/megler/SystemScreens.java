@@ -122,10 +122,10 @@ public final class SystemScreens {
     public static final class AddAccount extends Activity {
         @Override protected void onCreate(Bundle saved) {
             super.onCreate(saved);
-            LinearLayout column = page(this, "Add account");
+            LinearLayout column = page(this, Words.of("Add account"));
             String[] types = getIntent().getStringArrayExtra("account_types");
             final String type = types != null && types.length > 0 ? types[0] : "com.google";
-            add(this, column, text(this, "com.google".equals(type) ? "Signing in to Google\u2026" : "Adding an account\u2026", 17, false, 1f), 0);
+            add(this, column, text(this, "com.google".equals(type) ? Words.of("Signing in to Google…") : Words.of("Adding an account…"), 17, false, 1f), 0);
             // (Made again, for a turned screen: the request goes on by itself.)
             if (saved != null) return;
             AccountManager.get(this).addAccount(type, null, null, null, this, f -> {
