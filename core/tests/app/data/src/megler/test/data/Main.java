@@ -10348,8 +10348,53 @@ public class Main extends Activity {
             new Thread(() -> {
                 try { look((android.app.ActivityManager) getSystemService(ACTIVITY_SERVICE)); }
                 catch (Throwable t) { Log.i("DataTest", "importance FAILED: " + said + ", " + t); }
+                try { asked(); }
+                catch (Throwable t) { Log.i("DataTest", "window-asked FAILED: " + t); }
                 runOnUiThread(this::finish);
             }, "importance").start();
+        }
+        /*
+         * The window's own view invalidated whole, as apps do for a change of any view in it (Discord's do in every step of a
+         * fade, and had all of the screen drawn again each time): nothing changed, and nothing is drawn; a view faded, and its box
+         * is; a picture written that nobody else says changed, and its box is. How much of the screen each frame drew.
+         */
+        private void asked() throws Exception {
+            final java.lang.reflect.Field drawn = Class.forName("megler.ViewRoot").getDeclaredField("sRedrawn");
+            drawn.setAccessible(true);
+            final android.widget.FrameLayout box = new android.widget.FrameLayout(this);
+            final android.view.View fades = new android.view.View(this);
+            final android.graphics.Bitmap picture = android.graphics.Bitmap.createBitmap(40, 40, android.graphics.Bitmap.Config.ARGB_8888);
+            final android.widget.ImageView shows = new android.widget.ImageView(this);
+            fades.setBackgroundColor(0xFF2040C0);
+            picture.eraseColor(0xFFC02020);
+            shows.setImageBitmap(picture);
+            box.addView(fades, new android.widget.FrameLayout.LayoutParams(60, 60));
+            android.widget.FrameLayout.LayoutParams p = new android.widget.FrameLayout.LayoutParams(40, 40);
+            p.leftMargin = 100;
+            p.topMargin = 200;
+            box.addView(shows, p);
+            runOnUiThread(() -> setContentView(box));
+            Thread.sleep(600);
+            final int none = asked(drawn, () -> {}), again = asked(drawn, () -> {});
+            final int faded = asked(drawn, () -> fades.setAlpha(0.5f)), written = asked(drawn, () -> picture.eraseColor(0xFF20C020));
+            final boolean ok = none == 0 && again == 0 && faded >= 3600 && faded <= 64 * 64 && written >= 1600 && written <= 44 * 44;
+            Log.i("DataTest", "window-asked " + (ok ? "ok" : "FAILED") + ": " + none + " " + again + ", a view faded " + faded + ", a picture written " + written);
+        }
+        private int asked(java.lang.reflect.Field drawn, Runnable change) throws Exception {
+            final java.util.concurrent.SynchronousQueue<Integer> said = new java.util.concurrent.SynchronousQueue<>();
+            runOnUiThread(() -> {
+                change.run();
+                getWindow().getDecorView().invalidate();
+                // (At the start of the frame after that one: what that one drew.)
+                final android.view.Choreographer c = android.view.Choreographer.getInstance();
+                c.postFrameCallback(t -> c.postFrameCallback(u -> {
+                    int n = -1;
+                    try { n = drawn.getInt(null); } catch (IllegalAccessException e) { }
+                    final int area = n;
+                    new Thread(() -> { try { said.put(area); } catch (InterruptedException e) { } }).start();
+                }));
+            });
+            return said.take();
         }
         private boolean is(android.app.ActivityManager am, int importance) throws Exception {
             android.app.ActivityManager.RunningAppProcessInfo me = new android.app.ActivityManager.RunningAppProcessInfo();

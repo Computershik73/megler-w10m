@@ -2061,6 +2061,13 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      */
     private boolean meglerDefer() {
         android.graphics.RenderNode n = mMeglerNode;
+        // (A window's own view, which has no list: what it draws itself is compared as a part of the frame.)
+        if (n == null && mParent == null && mRoot != null && mRoot.getView() == this && mVisibility == VISIBLE && mAnimation == null && megler.ViewRoot.meglerNodeDamage()) {
+            meglerListInvalid();
+            if (!sQuiet) meglerTellParents(this, this);
+            mRoot.meglerOwnAsked();
+            return true;
+        }
         if (n == null || mRoot == null || !n.hasDisplayList() || (mVisibility != VISIBLE && mAnimation == null) || !megler.ViewRoot.meglerNodeDamage())
             return false;
         meglerListInvalid();

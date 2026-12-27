@@ -6180,6 +6180,8 @@ static void importance_out_of_sight(int *at)
     expect_line("I/DataTest: importance in front now", at, 60);
     megler_set_paused(false);
     expect_line("I/DataTest: importance ok: 100 400 300 125 300 400 100;", at, 60);
+    /* And that screen's own view invalidated whole: what did not change is not drawn again (Sight.asked). */
+    expect_line("I/DataTest: window-asked ok", at, 30);
     expect_line("D/Megler: finish megler.test.data.Main$Sight", at, 30);
 }
 
