@@ -492,6 +492,41 @@ static bool near_word(u32 got, u32 want, int slack)
     return true;
 }
 
+/* The same WebP pictures by libwebp's C alone and by its NEON, where the build has it (webp/mg_webp_config.h): the same to the last bit, at their own size and smaller. */
+static void test_webp_ways(void)
+{
+    static const struct { const u8 *data; size_t size; } files[] = {
+        { k_webp_lossless, sizeof(k_webp_lossless) }, { k_webp_lossy, sizeof(k_webp_lossy) }, { k_webp_lossy_alpha, sizeof(k_webp_lossy_alpha) },
+        { k_webp_anim, sizeof(k_webp_anim) }, { k_webp_anim_part, sizeof(k_webp_anim_part) },
+    };
+    int i, k, same = 0, asked = 0;
+    if (!mg_webp_plain(false)) {
+        say("drawing natives: WebP -- libwebp's C alone in this build");
+        return;
+    }
+    for (i = 0; i < (int)(sizeof(files) / sizeof(files[0])); i++) {
+        int w = 0, h = 0;
+        CHECK(mg_webp_size(files[i].data, files[i].size, &w, &h) && w > 0 && h > 0 && w <= 512 && h <= 512);
+        for (k = 1; k <= 3; k++) {
+            const int tw = (w + k - 1) / k, th = (h + k - 1) / k;
+            const size_t bytes = (size_t)tw * (size_t)th * 4;
+            u8 *a = (u8 *)calloc(1, bytes), *b = (u8 *)calloc(1, bytes);
+            bool first, second;
+            mg_webp_plain(true);
+            first = mg_webp_decode(files[i].data, files[i].size, a, tw, th, tw * 4);
+            mg_webp_plain(false);
+            second = mg_webp_decode(files[i].data, files[i].size, b, tw, th, tw * 4);
+            CHECK(first && second);
+            asked++;
+            if (!memcmp(a, b, bytes)) same++;
+            free(a);
+            free(b);
+        }
+    }
+    say("drawing natives: WebP -- %d of %d readings by NEON the same as by C", same, asked);
+    CHECK_INT(same, asked);
+}
+
 /*
  * WebP pictures are decoded by the core itself, before the shell is asked (webp/mg_webp.h): the stand-in here reads PNG
  * and nothing else, as the phone's decoder reads no WebP. Five small files (tools/webp-fixtures.py), through
@@ -3734,6 +3769,7 @@ int mg_gfx_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     mg_java_gfx_stats(&bytes0, &count0);
     test_bitmaps();
     test_webp();
+    test_webp_ways();
     test_native_pictures();
     test_picture_parts();
     test_canvas();
