@@ -2269,12 +2269,12 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
     ssize_t r;
     int tries = 0;
     /* (A read refused has moved the file's place by what it had brought: put back before it is asked again.) */
-    const off_t at = g_nwatched && watch_overlaps(buf, n) ? lseek(f->fd, 0, SEEK_CUR) : (off_t)-1;
+    const i64 at = g_nwatched && watch_overlaps(buf, n) ? mg_sys_lseek(f->fd, 0, 0, SEEK_CUR) : -1;
     BEFORE_SYSTEM_WRITE(buf, n);
     for (;;) {
         do r = read(f->fd, buf, n); while (r < 0 && errno == EINTR);
         if (r >= 0 || !watch_again(buf, n, &tries)) break;
-        if (at >= 0) lseek(f->fd, at, SEEK_SET);
+        if (at >= 0) mg_sys_lseek(f->fd, (u32)at, (u32)((u64)at >> 32), SEEK_SET);
     }
     if (r < 0) SET_ERR();
     return r;
