@@ -1379,9 +1379,12 @@ static u64 qnx_usage(void)
         procfs_mapinfo *maps = NULL;
         u64 sum = 0;
         if (fd >= 0 && devctl(fd, DCMD_PROC_MAPINFO, NULL, 0, &n) == EOK && n > 0) {
-            maps = (procfs_mapinfo *)malloc(sizeof(*maps) * (size_t)(n + 64));
-            if (maps && devctl(fd, DCMD_PROC_MAPINFO, maps, (int)(sizeof(*maps) * (size_t)(n + 64)), &n) == EOK) {
-                for (i = 0; i < n; i++)
+            /* (It answers how many there are, not how many it gave: an app that has mapped more than the room for them meanwhile -- TikTok Lite as its feed begins -- ended on
+               a read past the last.) */
+            const int room = n + 256;
+            maps = (procfs_mapinfo *)malloc(sizeof(*maps) * (size_t)room);
+            if (maps && devctl(fd, DCMD_PROC_MAPINFO, maps, (int)(sizeof(*maps) * (size_t)room), &n) == EOK) {
+                for (i = 0; i < n && i < room; i++)
                     if ((maps[i].flags & MAP_PRIVATE) && (maps[i].flags & PROT_WRITE) && !(maps[i].flags & MAP_LAZY)) sum += maps[i].size;
             }
             free(maps);
