@@ -706,6 +706,7 @@ public class WebView extends AbsoluteLayout
      */
     public void loadUrl(String url, Map<String, String> additionalHttpHeaders) {
         checkThread();
+        megler.WebAddresses.asked("loadUrl", url);
         mProvider.loadUrl(url, additionalHttpHeaders);
     }
 
@@ -718,6 +719,7 @@ public class WebView extends AbsoluteLayout
      */
     public void loadUrl(String url) {
         checkThread();
+        megler.WebAddresses.asked("loadUrl", url);
         mProvider.loadUrl(url);
     }
 
@@ -732,6 +734,7 @@ public class WebView extends AbsoluteLayout
      */
     public void postUrl(String url, byte[] postData) {
         checkThread();
+        megler.WebAddresses.asked("postUrl", url);
         if (URLUtil.isNetworkUrl(url)) {
             if (url.startsWith("https://www.google.com/recaptcha/")) {
                 Log.i("RecaptchaWebView", "POST " + Uri.parse(url).getPath() + " bytes=" + (postData == null ? 0 : postData.length));

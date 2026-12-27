@@ -10756,6 +10756,23 @@ public class Main extends Activity {
             return want.size() > 20 && missing.isEmpty() && extra.isEmpty() && plain.requestedPermissions == null && plain.activities == null && plain.services == null
                     && plain.receivers == null && plain.providers == null && i.activities[0].applicationInfo == i.applicationInfo;
         });
+        // What the flag trace-web-addresses says of an address an app opens in a WebView (issue #46: which redirect_uri a sign-in is asked
+        // with): whose it is and where its answer goes, and nothing that may be the user's.
+        step("web-addresses", () -> {
+            java.lang.reflect.Method said = Class.forName("megler.WebAddresses").getDeclaredMethod("said", String.class);
+            said.setAccessible(true);
+            String[][] cases = {
+                { "https://login.example.com/consumers/v2.0/authorize?client_id=27922004-5251&redirect_uri=msauth%3A%2F%2Fcom.example%2FfcO%253D&login_hint=me%40example.org&state=S1",
+                  "https://login.example.com/consumers/v2.0/authorize?client_id=27922004-5251&redirect_uri=msauth%3A%2F%2Fcom.example%2FfcO%253D (and login_hint, state)" },
+                { "https://me:word@example.com/reset/0123456789abcdef0123456789abcdef01234567#token=1", "https://(user)@example.com/reset/(40 characters) (and a fragment)" },
+                { "http://example.com?code=1", "http://example.com (and code)" }, { "file:///android_asset/a.html", "file:///android_asset/a.html" },
+                { "data:text/html,secret", "data: (21 characters)" }, { "javascript:x('secret')", "javascript: (22 characters)" }, { "secret", "an address with no scheme (6 characters)" },
+            };
+            StringBuilder wrong = new StringBuilder();
+            for (String[] c : cases) if (!c[1].equals(said.invoke(null, c[0]))) wrong.append(" [").append(said.invoke(null, c[0])).append("]");
+            detail = cases.length + " addresses, wrong:" + (wrong.length() == 0 ? " none" : wrong);
+            return wrong.length() == 0;
+        });
     }
 
     /**

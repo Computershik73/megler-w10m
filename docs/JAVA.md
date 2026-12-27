@@ -7991,7 +7991,10 @@ by its own where the app's come first. No app tried has done that yet.
 graphics processor (`megler_gfx_host.texture_frame` and `draw_texture`, and
 EGL shares pbuffers' textures) and the flag `no-webview-gpu` is not set (the
 flag `trace-webview` says what each of a functor's first draws left in its
-pbuffer and whether Chromium had a frame), a
+pbuffer and whether Chromium had a frame; `trace-web-addresses` which
+addresses the app opens: the scheme, the host and the path, and of the query
+the names, with the values of `client_id`, `redirect_uri` and the like alone),
+a
 WebView's canvas in a view list says it is hardware-accelerated
 (`View.drawFromParent`, `megler.WebFunctors.on`), and Chromium draws its page
 as on Android: through the platform's draw functor, AwDrawFn
