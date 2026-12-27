@@ -121,11 +121,16 @@ MG_HOSTAPI size_t mg_mem_discard(void *p, size_t size, void (MG_HOSTCB *fn)(u8 *
  * gave): the layer above commits pages of it that it gave back (bionic/mg_libc_mem.c, madvise), which the system would
  * refuse to write into -- the call failing -- where the app's own code faults and has them committed again.
  */
+#if defined(__QNXNTO__)
+/* Whether `size` bytes at p can be read, asked of the kernel: for a fault's report, which looks where registers point. */
+MG_HOSTAPI bool mg_mem_can_read(const void *p, size_t size);
+#endif
 MG_HOSTAPI void mg_mem_set_before_system_write(void (MG_HOSTCB *fn)(void *p, size_t size));
 /*
- * And with memory the system is about to read from (a file's or a socket's bytes written from the app's buffer): the
- * loader fills pages of a library's code and read-only data not filled yet (ld/mg_ld_text.c), which the system would
- * otherwise find no-access -- the call failing -- where the app's own code faults and has them filled.
+ * And with memory the system could not read from (a file's or a socket's bytes written from the app's buffer): pages of it
+ * that nobody has touched since they were mapped, or that were given back, are made there, zero, as the app's own first
+ * touch makes them, and the call is made once more. Asked after the call has failed, not before each: it is rare, and it
+ * costs a walk of the mappings.
  */
 MG_HOSTAPI void mg_mem_set_before_system_read(void (MG_HOSTCB *fn)(const void *p, size_t size));
 /* Whether the page at `p` is committed, and its access (MG_PROT_*, -1 for any other): false where the host cannot say (POSIX). */
@@ -333,8 +338,28 @@ MG_HOSTAPI void mg_thread_runs_app_code(void);
    1 above normal, 2 highest, 3 time-critical (a thread that stops others for a moment, and must let them go at once: the
    processor's profile); t NULL for the caller. False where the host has no such priorities. */
 MG_HOSTAPI bool mg_thread_set_priority(mg_thread *t, int level);
+/*
+ * The same as an app asks it of a thread of its own (its nice value): where the host's priorities are strict and nothing gives way (QNX), a level above normal is
+ * the thread's for a part of each period, and then it runs as one at normal. (Windows lifts what is kept from the processors for long, mg_thread_watch_starved.)
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI bool mg_thread_set_priority_of_app(mg_thread *t, int level);
+#else
+#define mg_thread_set_priority_of_app(t, level) mg_thread_set_priority(t, level)
+#endif
+/* The name the system's own tools show a thread by (QNX: pidin, the kernel's trace); NULL for the caller. Nothing elsewhere. */
+MG_HOSTAPI void mg_thread_told(mg_thread *t, const char *name);
 /* No priority set from here on (the flag no-thread-priorities): where the host's priorities are strict (QNX). */
 MG_HOSTAPI void mg_thread_priorities_off(void);
+/*
+ * What each thread at normal, each below it, and each of the app's above it may use of the processor in a period before it stands behind those that
+ * have used less (QNX, whose scheduler has no such thing of itself; nothing elsewhere), in milliseconds; 0 0 0 0: none.
+ */
+MG_HOSTAPI void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms);
+/* The process' priority is the calling thread's as it is now, and none of its threads has a budget (QNX): what is to stay below everything else that runs, an app's compile. */
+MG_HOSTAPI void mg_thread_base_here(void);
+/* The process' threads, those it has and will have, one priority lower than they were: behind the app in front (megler_run_behind). Once; nothing but on QNX. */
+MG_HOSTAPI void mg_thread_base_behind(void);
 /*
  * The caller lifted above the process's threads at normal for a while, and put back: what mg_thread_lift_begin answers is
  * mg_thread_lift_end's (-1: nothing was changed). Where the host's priorities are strict and its threads of one priority
@@ -423,7 +448,8 @@ MG_HOSTAPI bool mg_thread_interrupt(mg_thread *t);
  * mg_thread_interrupt has it land. As Linux sets up a signal's frame. Nothing of the landing then goes below the stack the
  * thread was on: a goroutine's of Go's, two to eight kilobytes cut from its heap, had the landing's frames, the handler's
  * and the dispatch of the landing's exception written below it. On the POSIX host, whose interruption is a signal of its
- * own, the stack is not looked at (the core moves the guest's handler itself: bionic/mg_libc_misc.c, call_handler).
+ * own, the stack is not looked at: the kernel's frame and the host's handler's go below the thread's stack pointer, wherever
+ * that is (the core moves the guest's handler itself: bionic/mg_libc_misc.c, call_handler).
  */
 MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi);
 /*
@@ -431,6 +457,12 @@ MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr s
  * code it interrupted, MG_REG_COUNT of them in mg_fault's order, and its flags. False on a thread in no interruption.
  */
 MG_HOSTAPI bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags);
+/*
+ * The registers the interrupted code is to go on with instead, once the function has returned, in the same order: what a
+ * signal's handler left in its ucontext, which Linux's sigreturn takes back (bionic/mg_libc_misc.c, handler_run). The flags
+ * are taken whole. False on a thread in no interruption, and where the host cannot (the ARM64 translator).
+ */
+MG_HOSTAPI bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags);
 /* What has become of the interruptions asked for so far, in a line: for the tests and the log. */
 MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
 /*
@@ -1736,6 +1768,8 @@ MG_HOSTAPI void mg_host_d3d11_texture_free(void *texture, void *mutex);
  * process has two gigabytes, and it is the largest free stretch, not the
  * total, that decides whether the next big allocation -- anyone's, the
  * system's included -- can be made. False where it cannot be walked.
+ * With `free_mb` NULL: how much there is in all, in *committed_mb alone; on Windows without the walk, which takes 25 ms of an
+ * app's start on an HP Elite x3.
  */
 MG_HOSTAPI bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb, u32 *committed_mb);
 /*
@@ -1791,10 +1825,10 @@ typedef struct mg_host_address_kinds {
      */
     u32 others_1mb, others_1mb_reserved_mb;
     /*
-     * The stacks of the size the program's header gives a thread that asks for none (1 MB), grown a page at a time, that no
-     * owner has: the threads the core did not make -- Windows' own pools', the graphics driver's, XAML's. How many, the
-     * kilobytes committed of all of them and of the one that went deepest: what a smaller size in the header would spare, and
-     * whether it would do. 0 on other hosts.
+     * The stacks of the size the program's header gives a thread that asks for none (tools/build-appx.sh: 512 KB in a 32-bit
+     * program, 1 MB else), grown a page at a time, that no owner has: the threads the core did not make -- Windows' own
+     * pools', the graphics driver's, XAML's. How many, the kilobytes committed of all of them and of the one that went
+     * deepest: whether that size does. 0 on other hosts.
      */
     u32 program_stacks, program_stack_kb, program_stacks_committed_kb, program_stacks_most_kb;
     int nsizes;

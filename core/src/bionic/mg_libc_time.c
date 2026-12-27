@@ -157,6 +157,8 @@ static int g_nanosleep(const g_timespec *req, g_timespec *rem)
 
 static int g_clock_nanosleep(int clock, int flags, const g_timespec *req, g_timespec *rem)
 {
+    /* (No such clock, or a thread's own processor time, which bionic refuses to sleep by; and no such time.) */
+    if (clock == 3 || clock > 11 || !req || req->tv_sec < 0 || req->tv_nsec < 0 || req->tv_nsec >= 1000000000) return GE_INVAL;
     if (flags & 1) {                               /* TIMER_ABSTIME */
         u64 now = clock == 0 ? mg_time_realtime_ns() : mg_time_monotonic_ns();
         u64 at = (u64)(gulong)req->tv_sec * 1000000000ull + (u64)(gulong)req->tv_nsec;

@@ -676,6 +676,7 @@ static MG_HOSTCB void thread_main(void *p)
     /* (An app's thread, which the watch of starved threads may lift: below normal from here where they give way.) */
     if (mg_app_threads_give_way()) mg_thread_runs_app_code();
     else mg_thread_set_app(t->sig_thread);
+    if (t->nice) mg_gthread_set_nice(t, t->nice);                /* (its creator's: g_create) */
     mg_ld_set_scope(t->ld_scope);
     t->scope_now = mg_ld_scope_ptr();
     /* (Made by a process that ended meanwhile: it runs none of that process's code, and stops at once, mg_signals_check.) */
@@ -805,7 +806,7 @@ u32 mg_pthread_stack_cap(void) { return g_stack_cap_kb; }
 
 /*
  * ART's threads -- Java code's: its pool threads, its binder and HandlerThreads, the Play Store's and Google Play services'
- * some 230 -- have stacks of 832 KB (ART's 768 KB for native code beside what the thread asked, artvm/mg_artvm.c), each
+ * some 230 -- had stacks of 832 KB (ART's extra for native code beside what the thread asked, artvm/mg_artvm.c), each
  * committed whole on Windows (mg_thread_whole_stack), while "by the most each has used: 32 KB or less 153, 64 38, 128 2":
  * about 190 MB of the Play Store's 1045 MB in Windows' count as it signed in to Google (0.1.0.957), where Android counts
  * the pages touched. Theirs are committed as they grow (mg_thread_stack_lazy): their top 256 KB, then as Windows' guard
@@ -927,6 +928,17 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         const mg_gthread *self = mg_gthread_self();
         t->sig_blocked = self->sig_blocked;
         t->sig_blocked_rt = self->sig_blocked_rt;
+#if defined(__QNXNTO__)
+        /*
+         * And its creator's nice value, as Linux has it (a Java thread sets its own as it starts, ART's doing). TikTok Lite's thread of a video's decoder, at an audio
+         * thread's -16, makes four that do the work: at normal they had a fifth of the processors a second after the start, with everything else the app and Google
+         * Play services were at, and the video five pictures a second (the BlackBerry Leap, 2026-12-27). Not the UI thread's: its is the system's own doing for the
+         * app in front (mg_java.c). On Windows a thread above normal runs before every other as long as it likes: not there.
+         */
+        if (!mg_gthread_is_ui(self)) t->nice = self->nice;
+        /* (A thread of a video player's library: mg_bionic.c.) */
+        if (t->nice > -8 && mg_gthread_of_video(mg_ld_lib_of((const void *)start))) t->nice = -8;
+#endif
     }
     t->tid = mg_gthread_take_tid(t);
     /* Before the thread runs: pthread_create's caller may use the id at once, and so may the new thread. */
@@ -1081,7 +1093,10 @@ static int g_getattr_np(mg_gthread *t, g_attr *a)
 
 static int g_setname_np(mg_gthread *t, const char *name)
 {
-    if (t && name) mg_strlcpy(t->name, name, sizeof(t->name));
+    if (t && name) {
+        mg_strlcpy(t->name, name, sizeof(t->name));
+        if (t->host || t == mg_gthread_self()) mg_thread_told(t == mg_gthread_self() ? NULL : t->host, t->name);
+    }
     return 0;
 }
 static int g_getname_np(mg_gthread *t, char *buf, size_t n)

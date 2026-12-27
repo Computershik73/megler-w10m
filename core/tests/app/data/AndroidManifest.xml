@@ -89,6 +89,8 @@
         <activity android:name=".Covers$Above" android:exported="false" />
         <!-- How important the app is to the system, seen, out of sight and with a service (started so by the test's C side too). -->
         <activity android:name=".Main$Sight" android:exported="true" />
+        <!-- Jobs that wait for a phone nobody uses. -->
+        <activity android:name=".Main$Quiet" android:exported="true" />
         <service android:name=".Main$Plays" android:exported="false" />
         <service android:name=".MediaBrowsing$Music" android:exported="false">
             <intent-filter>

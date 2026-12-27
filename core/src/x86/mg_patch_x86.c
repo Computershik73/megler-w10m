@@ -456,6 +456,7 @@ enum {
     SC_LIMIT,                          /* the lowest address of the stack for system calls, below it the guard */
     SC_BASE,                           /* its reservation */
     SC_SAVED_BASE, SC_SAVED_LIMIT, SC_SAVED_DEALLOC,  /* the TEB's while it says the block's stack */
+    SC_BUSY,                           /* how many calls through the block are under way (the core's alone) */
     SC_WORDS = 16
 };
 
@@ -477,37 +478,80 @@ void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
     return block;
 }
 
-void mg_patch_syscall_stack_free(void *block) { mg_mem_release((u8 *)block + SC_WORDS * sizeof(mg_addr) - SC_STACK, SC_STACK); }
+/* (By its reservation: a thread that ends inside a signal's handler has the handler's block, mg_patch_syscall_stack_inner's.) */
+void mg_patch_syscall_stack_free(void *block) { mg_mem_release((void *)((mg_addr *)block)[SC_BASE], SC_STACK); }
+
+void *mg_patch_syscall_stack_inner(void *words, mg_addr here, bool *busy, bool *on_block)
+{
+    const mg_addr *block = (const mg_addr *)words;
+    mg_addr *inner, at;
+    *busy = block && block[SC_BUSY] > 0;
+    *on_block = *busy && here >= block[SC_BASE] && here < (mg_addr)block;
+    if (!*busy) return NULL;
+    at = (*on_block ? here - 4096 : (mg_addr)block - 1024) & ~(mg_addr)15;
+    if (at < block[SC_LIMIT] + 32 * 1024) return NULL;
+    inner = (mg_addr *)at;
+    memset(inner, 0, SC_WORDS * sizeof(mg_addr));
+    inner[SC_OWN_LO] = block[SC_OWN_LO];
+    inner[SC_OWN_HI] = block[SC_OWN_HI];
+    inner[SC_LIMIT] = block[SC_LIMIT];
+    inner[SC_BASE] = block[SC_BASE];
+    return inner;
+}
+
+/* rdi the argument, rsi the function, rdx the stack's top. */
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl mg_patch_on_stack\n"
+        ".hidden mg_patch_on_stack\n"
+        ".type mg_patch_on_stack, @function\n"
+        "mg_patch_on_stack:\n"
+        "pushq %rbp\n"
+        "movq %rsp, %rbp\n"
+        "movq %rdx, %rsp\n"
+        "callq *%rsi\n"
+        "movq %rbp, %rsp\n"
+        "popq %rbp\n"
+        "ret\n"
+        ".size mg_patch_on_stack, .-mg_patch_on_stack\n");
 
 /*
  * The call the entry makes, in System V's convention on the stack it chose (`on_block`: the block's). The thread's record
  * (mg_gthread) may be made by this call, with the bounds Windows says of the thread's stack, which while the TEB says
  * the block's stack are that one's: it is given the thread's own instead.
  */
-long mg_x86_syscall_call(long nr, const long args[6], const mg_addr *block, long on_block)
+long mg_x86_syscall_call(long nr, const long args[6], mg_addr *block, long on_block)
 {
-    /* (The site: the piece of island it goes on from, which is the library's.) */
+    /* (The site: the piece of island it goes on from, which is the library's. Under way: a signal's handler run inside it is
+       given words of its own for its calls, mg_patch_syscall_stack_inner.) */
+    long r;
 #if defined(MG_CORE_ELF)
     void **tp = on_block ? (void **)mg_guest_tp_get() : NULL;
     bool made = tp && !tp[1];
-    long r = mg_bionic_syscall(nr, args, block[SC_GO_ON]);
+#else
+    (void)on_block;
+#endif
+    block[SC_BUSY]++;
+    r = mg_bionic_syscall(nr, args, block[SC_GO_ON]);
+    block[SC_BUSY]--;
+#if defined(MG_CORE_ELF)
     if (made && tp[1]) {
         mg_gthread *g = (mg_gthread *)tp[1];
         g->stack_lo = (void *)block[SC_SAVED_DEALLOC];
         g->stack_hi = (void *)block[SC_SAVED_BASE];
     }
-    return r;
-#else
-    (void)on_block;
-    return mg_bionic_syscall(nr, args, block[SC_GO_ON]);
 #endif
+    return r;
 }
 
 /*
  * The entry: from a site's piece of island, r11 the guest's thread pointer, rcx where to go on, everything else as at the
  * syscall. The block's words are at their SC_* places, 8 bytes each; the registers pushed below the flags and rax, rbp
  * pointing at them: r15 0, r14 8, r13 16, r12 24, r10 32, r9 40, r8 48, rdi 56, rsi 64, rbp 72, rbx 80, rdx 88, rax 96,
- * the flags 104. On Windows the thread's own stack is [DeallocationStack, StackBase) of its TEB (gs:0x1478, gs:8), and
+ * the flags 104; and below them the guest's sp (-8) and where it goes on (-16), out of the block, which they are put back
+ * into on the way out: a call made by a signal's handler that runs inside this one writes them again. The first call then
+ * went back to where the handler's last had been made, over frames long gone: Haven's libgojni.so ended as Go's SIGURG found
+ * a thread in a system call, "executing at" an address of its stack (issue #153). On Windows the thread's own stack is [DeallocationStack, StackBase) of its TEB (gs:0x1478, gs:8), and
  * the TEB is told the block's while it is used: StackBase the block, StackLimit (gs:0x10) its limit, DeallocationStack
  * its reservation.
  */
@@ -550,6 +594,8 @@ __asm__(".text\n"
         "pushq %r9\n pushq %r10\n pushq %r12\n pushq %r13\n pushq %r14\n pushq %r15\n"
         "cld\n"
         "movq %rsp, %rbp\n"
+        "pushq 0(%r11)\n"                          /* SC_GUEST_SP, SC_GO_ON: this call's */
+        "pushq 8(%r11)\n"
         "movq %r11, %rbx\n"
         "movq %rcx, %r12\n"
         "testq %r12, %r12\n"
@@ -600,6 +646,8 @@ __asm__(".text\n"
         SC_TEB_OUT
         "8:\n"
         "movq %rbx, %r11\n"
+        "movq -8(%rbp), %rax\n movq %rax, 0(%r11)\n"
+        "movq -16(%rbp), %rax\n movq %rax, 8(%r11)\n"
         "movq %rbp, %rsp\n"
         "popq %r15\n popq %r14\n popq %r13\n popq %r12\n popq %r10\n popq %r9\n"
         "popq %r8\n popq %rdi\n popq %rsi\n popq %rbp\n popq %rbx\n popq %rdx\n"

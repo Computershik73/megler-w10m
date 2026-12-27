@@ -2416,9 +2416,11 @@ static u8 *icon_of_id(icon_apks *a, u32 id, size_t *size)
 }
 
 /*
- * The certificates an APK is signed with, as megler.ApkSigner reads the running app's own: the APK Signing Block's v3
- * signer, else its v2 one, else the v1 PKCS#7 file under META-INF (.RSA, .DSA, .EC). Each is written into `j` as a JSON
- * string of its DER in hex digits (what android.content.pm.Signature(String) takes). How many were written.
+ * Whom an APK says it is signed by, as Android 14 reads it and megler.ApkSigner reads the running app's own (the two stay
+ * alike): each signer's certificate and, where the key was replaced (the proof of rotation of the APK Signature Scheme v3),
+ * every certificate the app has had. Out of the APK Signing Block -- scheme v3.1's signer for the framework's Android, else
+ * v3's, else v2's signers -- else out of the v1 signature files under META-INF (.RSA, .DSA, .EC). Nothing is verified, and
+ * no install asks this: an APK of any signature goes over any other.
  */
 typedef struct cspan {
     const u8 *p;
@@ -2442,30 +2444,72 @@ static bool cspan_lp(cspan *s, cspan *out)
     return true;
 }
 
-static void cert_hex(mg_jbuf *j, const u8 *der, size_t n, int written)
+#define SIGNERS_MAX 16
+#define FRAMEWORK_SDK 34u /* what the framework says it is (Build.VERSION.SDK_INT) */
+
+typedef struct apk_signers {
+    cspan now[SIGNERS_MAX];    /* each signer's certificate, DER */
+    cspan past[SIGNERS_MAX];   /* where the key was replaced: all the app has had, the oldest first, the one in use last */
+    u32 flags[SIGNERS_MAX];    /* what each of those may still do */
+    int nnow, npast, scheme;   /* scheme: 1 (META-INF), 2 or 3; 0: none read */
+    u8 *kept[SIGNERS_MAX];     /* what the spans lie in */
+    int nkept;
+} apk_signers;
+
+/* A signer's certificate out of its signed data, which stands after the digests: the first of its chain, as Android takes it. */
+static bool signer_cert(cspan *signed_data, cspan *cert)
 {
-    static const char digits[] = "0123456789abcdef";
-    char *hex = (char *)mg_alloc(n * 2 + 1);
-    size_t k;
-    for (k = 0; k < n; k++) {
-        hex[2 * k] = digits[der[k] >> 4];
-        hex[2 * k + 1] = digits[der[k] & 15];
-    }
-    hex[2 * n] = 0;
-    if (written) mg_jraw(j, ",");
-    mg_jstr(j, hex);
-    free(hex);
+    cspan digests, chain;
+    return cspan_lp(signed_data, &digests) && cspan_lp(signed_data, &chain) && cspan_lp(&chain, cert);
 }
 
-static int certs_of_block(const mg_zip *z, mg_jbuf *j)
+static bool same_span(cspan a, cspan b) { return a.n == b.n && !memcmp(a.p, b.p, a.n); }
+
+static void signers_v2(cspan block, apk_signers *out)
 {
-    u8 *tail, foot[24], *blk = NULL;
+    cspan all, signer, data, cert;
+    if (!cspan_lp(&block, &all)) return;
+    while (out->nnow < SIGNERS_MAX && cspan_lp(&all, &signer))
+        if (cspan_lp(&signer, &data) && signer_cert(&data, &cert)) out->now[out->nnow++] = cert;
+    if (out->nnow) out->scheme = 2;
+}
+
+/* The signer of scheme v3 (or v3.1) for the framework's Android, with the certificates it had before. */
+static void signers_v3(cspan block, apk_signers *out)
+{
+    cspan all, signer, data, cert, attributes, a, level, of_level;
+    if (!cspan_lp(&block, &all)) return;
+    while (cspan_lp(&all, &signer)) {
+        if (!cspan_lp(&signer, &data) || !signer_cert(&data, &cert) || data.n < 8) continue;
+        if (FRAMEWORK_SDK < cle32(data.p) || FRAMEWORK_SDK > cle32(data.p + 4)) continue;
+        data.p += 8;
+        data.n -= 8;
+        out->now[0] = cert;
+        out->nnow = 1;
+        out->scheme = 3;
+        if (!cspan_lp(&data, &attributes)) return;
+        while (cspan_lp(&attributes, &a)) {
+            if (a.n < 8 || cle32(a.p) != 0x3ba06f8cu) continue;        /* (its id, then its form's version) */
+            a.p += 8;
+            a.n -= 8;
+            while (out->npast < SIGNERS_MAX && cspan_lp(&a, &level) && cspan_lp(&level, &of_level) && level.n >= 4 &&
+                   cspan_lp(&of_level, &out->past[out->npast]))
+                out->flags[out->npast++] = cle32(level.p);
+        }
+        /* (The last is the one in use, or Android refuses the APK: then nothing is said of the others.) */
+        if (out->npast && !same_span(out->past[out->npast - 1], cert)) out->npast = 0;
+        return;
+    }
+}
+
+static void signers_of_block(const mg_zip *z, apk_signers *out)
+{
+    u8 *tail, foot[24], *blk;
     size_t tn = (size_t)(z->size < 65557 ? z->size : 65557), i;
     long eocd = -1;
     u64 cd, size;
-    cspan b, v2 = {0}, v3 = {0}, s, signers, signer, signed_data, digests, certs, c;
-    int written = 0;
-    if (tn < 22) return 0;
+    cspan b, v2 = {0}, v3 = {0}, v31 = {0};
+    if (tn < 22) return;
     tail = (u8 *)mg_alloc(tn);
     if (!mg_zip_pread(z, z->size - tn, tail, tn)) goto done;
     for (i = tn - 22 + 1; i-- > 0;)
@@ -2479,28 +2523,29 @@ static int certs_of_block(const mg_zip *z, mg_jbuf *j)
     if (memcmp(foot + 8, "APK Sig Block 42", 16)) goto done;
     size = cle64(foot);
     if (size < 24 || size > cd || size > (16u << 20)) goto done;
-    blk = (u8 *)mg_alloc((size_t)size - 24);
+    out->kept[out->nkept++] = blk = (u8 *)mg_alloc((size_t)size - 24 + 1);
     if (!mg_zip_pread(z, cd - size, blk, (size_t)size - 24)) goto done;
     b.p = blk;
     b.n = (size_t)size - 24;
     while (b.n >= 12) {
-        u64 plen = cle64(b.p);
-        u32 id = cle32(b.p + 8);
+        const u64 plen = cle64(b.p);
+        const u32 id = cle32(b.p + 8);
+        cspan v;
         if (plen < 4 || plen - 4 > b.n - 12) break;
-        if (id == 0x7109871au) { v2.p = b.p + 12; v2.n = (size_t)plen - 4; }
-        if (id == 0xf05368c0u) { v3.p = b.p + 12; v3.n = (size_t)plen - 4; }
-        b.p += 12 + (size_t)plen - 4;
-        b.n -= 12 + (size_t)plen - 4;
+        v.p = b.p + 12;
+        v.n = (size_t)plen - 4;
+        if (id == 0x7109871au) v2 = v;
+        if (id == 0xf05368c0u) v3 = v;
+        if (id == 0x1b93ad61u) v31 = v;
+        b.p += 12 + v.n;
+        b.n -= 12 + v.n;
     }
-    s = v3.p ? v3 : v2;
-    if (!s.p || !cspan_lp(&s, &signers) || !cspan_lp(&signers, &signer) || !cspan_lp(&signer, &signed_data) ||
-        !cspan_lp(&signed_data, &digests) || !cspan_lp(&signed_data, &certs))
-        goto done;
-    while (certs.n && cspan_lp(&certs, &c)) cert_hex(j, c.p, c.n, written++);
+    /* (v3.1 holds the signers of the newer Androids alone: for one it has none for, v3's is Android's answer.) */
+    if (v31.p) signers_v3(v31, out);
+    if (!out->nnow && v3.p) signers_v3(v3, out);
+    if (!out->nnow && v2.p) signers_v2(v2, out);
 done:
-    free(blk);
     free(tail);
-    return written;
 }
 
 /* One DER element off the front of `s`: its tag, its contents, and the whole of it. */
@@ -2525,7 +2570,8 @@ static bool der_next(cspan *s, u8 *tag, cspan *val, cspan *whole)
 }
 
 typedef struct v1_find {
-    const mg_zip_entry *e;
+    const mg_zip_entry *e[SIGNERS_MAX];
+    int n;
 } v1_find;
 
 /* Whether `s` is `upper` (letters in capitals) in either case. */
@@ -2540,32 +2586,150 @@ static void v1_each(const mg_zip_entry *e, void *user)
 {
     v1_find *f = (v1_find *)user;
     const char *dot = strrchr(e->name, '.');
-    if (f->e || !dot || strlen(e->name) < 10 || strchr(e->name + 9, '/')) return;
-    if (same_ascii(dot, ".RSA") || same_ascii(dot, ".DSA") || same_ascii(dot, ".EC")) f->e = e;
+    if (f->n == SIGNERS_MAX || !dot || strlen(e->name) < 10 || strchr(e->name + 9, '/')) return;
+    if (same_ascii(dot, ".RSA") || same_ascii(dot, ".DSA") || same_ascii(dot, ".EC")) f->e[f->n++] = e;
 }
 
-static int certs_of_v1(const mg_zip *z, mg_jbuf *j)
+/*
+ * The certificate a PKCS #7 signature file was signed with: of those it carries, in whatever order, the one its first SignerInfo
+ * names by issuer and serial number, as Android's JAR verifier finds it; the first where none is named.
+ *   ContentInfo { contentType, [0] SignedData { version, digestAlgorithms, encapContentInfo, [0] certificates, [1] crls, signerInfos } }
+ */
+static bool p7_signer(cspan file, cspan *cert)
+{
+    cspan ci, x, sd, certs = {0}, signers = {0}, signer, named, issuer = {0}, serial = {0}, whole;
+    u8 tag;
+    cert->p = NULL;
+    cert->n = 0;
+    if (!der_next(&file, &tag, &ci, NULL) || tag != 0x30 || !der_next(&ci, &tag, NULL, NULL) || tag != 0x06 ||
+        !der_next(&ci, &tag, &x, NULL) || tag != 0xa0 || !der_next(&x, &tag, &sd, NULL) || tag != 0x30 ||
+        !der_next(&sd, &tag, NULL, NULL) || !der_next(&sd, &tag, NULL, NULL) || !der_next(&sd, &tag, NULL, NULL))
+        return false;
+    while (der_next(&sd, &tag, &x, NULL)) {
+        if (tag == 0xa0) certs = x;
+        if (tag == 0x31) signers = x;
+    }
+    /* SignerInfo { version, { issuer, serialNumber }, ... } */
+    if (!der_next(&signers, &tag, &signer, NULL) || !der_next(&signer, &tag, NULL, NULL) || !der_next(&signer, &tag, &named, NULL) ||
+        !der_next(&named, &tag, NULL, &issuer) || !der_next(&named, &tag, NULL, &serial))
+        issuer.n = serial.n = 0;
+    while (der_next(&certs, &tag, &x, &whole)) {
+        cspan tbs, number, by;
+        if (tag != 0x30) continue;
+        if (!cert->p) *cert = whole;
+        if (!serial.n) break;
+        /* Certificate { tbsCertificate { [0] version, serialNumber, signature, issuer, ... }, ... } */
+        if (!der_next(&x, &tag, &tbs, NULL) || !der_next(&tbs, &tag, NULL, &number)) continue;
+        if (tag == 0xa0 && !der_next(&tbs, &tag, NULL, &number)) continue;
+        if (!der_next(&tbs, &tag, NULL, NULL) || !der_next(&tbs, &tag, NULL, &by)) continue;
+        if (same_span(number, serial) && same_span(by, issuer)) {
+            *cert = whole;
+            break;
+        }
+    }
+    return cert->p != NULL;
+}
+
+static void signers_of_v1(const mg_zip *z, apk_signers *out)
 {
     v1_find f = {0};
-    size_t n = 0;
-    u8 *p7, tag;
-    cspan s, ci, sd, x, whole;
-    int written = 0;
+    int i;
     mg_zip_each(z, "META-INF/", v1_each, &f);
-    if (!f.e || !(p7 = mg_zip_read(z, f.e, 1u << 20, &n))) return 0;
-    s.p = p7;
-    s.n = n;
-    /* ContentInfo { contentType, [0] SignedData { version, digestAlgorithms, encapContentInfo, [0] certificates, ... } } */
-    if (der_next(&s, &tag, &ci, NULL) && tag == 0x30 && der_next(&ci, &tag, NULL, NULL) && tag == 0x06 &&
-        der_next(&ci, &tag, &x, NULL) && tag == 0xa0 && der_next(&x, &tag, &sd, NULL) && tag == 0x30 &&
-        der_next(&sd, &tag, NULL, NULL) && der_next(&sd, &tag, NULL, NULL) && der_next(&sd, &tag, NULL, NULL)) {
-        cspan certs;
-        if (der_next(&sd, &tag, &certs, NULL) && tag == 0xa0)
-            while (certs.n && der_next(&certs, &tag, NULL, &whole))
-                if (tag == 0x30) cert_hex(j, whole.p, whole.n, written++);
+    for (i = 0; i < f.n && out->nnow < SIGNERS_MAX && out->nkept < SIGNERS_MAX; i++) {
+        cspan file;
+        file.p = out->kept[out->nkept] = mg_zip_read(z, f.e[i], 1u << 20, &file.n);
+        if (!file.p) continue;
+        out->nkept++;
+        if (p7_signer(file, &out->now[out->nnow])) out->nnow++;
     }
-    free(p7);
-    return written;
+    if (out->nnow) out->scheme = 1;
+}
+
+/* A certificate as a JSON string of its DER in hex digits, what android.content.pm.Signature(String) takes. */
+static void cert_hex(mg_jbuf *j, cspan der)
+{
+    static const char digits[] = "0123456789abcdef";
+    char *hex = (char *)mg_alloc(der.n * 2 + 1);
+    size_t k;
+    for (k = 0; k < der.n; k++) {
+        hex[2 * k] = digits[der.p[k] >> 4];
+        hex[2 * k + 1] = digits[der.p[k] & 15];
+    }
+    hex[2 * der.n] = 0;
+    mg_jstr(j, hex);
+    free(hex);
+}
+
+/*
+ * An APK's signers into the JSON object `j` is in the middle of: "certificates", each signer's; "signature_scheme" where it has any; and
+ * "certificate_history" where its key was replaced: { "certificate", "flags" }, the oldest first (megler.PhoneApps reads them).
+ */
+static void signers_json(const mg_zip *z, mg_jbuf *j)
+{
+    apk_signers *s = (apk_signers *)mg_alloc(sizeof(*s));
+    int i;
+    memset(s, 0, sizeof(*s));
+    signers_of_block(z, s);
+    if (!s->nnow) signers_of_v1(z, s);
+    mg_jkey(j, "certificates", false);
+    mg_jraw(j, "[");
+    for (i = 0; i < s->nnow; i++) {
+        if (i) mg_jraw(j, ",");
+        cert_hex(j, s->now[i]);
+    }
+    mg_jraw(j, "]");
+    if (s->scheme) {
+        mg_jkey(j, "signature_scheme", false);
+        mg_jint(j, s->scheme);
+    }
+    if (s->npast) {
+        mg_jkey(j, "certificate_history", false);
+        for (i = 0; i < s->npast; i++) {
+            mg_jraw(j, i ? ",{" : "[{");
+            mg_jkey(j, "certificate", true);
+            cert_hex(j, s->past[i]);
+            mg_jkey(j, "flags", false);
+            mg_jint(j, (long long)s->flags[i]);
+            mg_jraw(j, "}");
+        }
+        mg_jraw(j, "]");
+    }
+    for (i = 0; i < s->nkept; i++) free(s->kept[i]);
+    free(s);
+}
+
+char *mg_apk_signers(const char *apk_path)
+{
+    char err[200];
+    mg_jbuf j;
+    mg_zip z;
+    memset(&j, 0, sizeof(j));
+    if (!mg_zip_open(&z, apk_path, err, sizeof(err))) return NULL;
+    mg_jraw(&j, "{");
+    mg_jkey(&j, "apk", true);
+    mg_jstr(&j, apk_path);
+    signers_json(&z, &j);
+    mg_jraw(&j, "}");
+    mg_zip_close(&z);
+    return j.s;
+}
+
+char *mg_apk_text(const char *apk_path, u32 id)
+{
+    icon_apks *a = apks_open(apk_path, NULL, 0);
+    char text[1024] = "";
+    u32 best = 0;
+    if (a->n) arsc_string(&a->res[0], id, false, text, sizeof(text), &best);
+    apks_close(a);
+    return text[0] ? mg_sprintf("%s", text) : NULL;
+}
+
+u8 *mg_apk_icon_picture(const char *apk_path, u32 id, size_t *size)
+{
+    icon_apks *a = apks_open(apk_path, NULL, 0);
+    u8 *picture = a->n ? icon_of_id(a, id, size) : NULL;
+    apks_close(a);
+    return picture;
 }
 
 bool megler_apk_describe_activities(const char *apk_path, const char *splits_dir, const char *out_dir)
@@ -2604,10 +2768,8 @@ bool megler_apk_describe_activities(const char *apk_path, const char *splits_dir
             mg_jraw(&c->out, "[");
         }
         mg_jraw(&c->out, "]");
-        mg_jkey(&c->out, "certificates", false);
-        mg_jraw(&c->out, "[");
-        if (!certs_of_block(&a->zips[0], &c->out)) certs_of_v1(&a->zips[0], &c->out);
-        mg_jraw(&c->out, "]}");
+        signers_json(&a->zips[0], &c->out);
+        mg_jraw(&c->out, "}");
         mg_path_mkdirs(out_dir);
         path = mg_sprintf("%s/activities.json", out_dir);
         ok = mg_file_write_all(path, c->out.s, c->out.n);

@@ -407,6 +407,7 @@ android.icu.text.DisplayContext
 android.icu.text.DisplayContext$Type
 android.icu.text.Edits
 android.icu.text.IDNA
+android.icu.text.IDNA$Info
 android.icu.text.LanguageBreakEngine
 android.icu.text.MeasureFormat$ImmutableNumberFormat
 android.icu.text.MeasureFormat$UnitDataSink
@@ -715,6 +716,7 @@ com.android.org.bouncycastle.crypto.DataLengthException
 com.android.org.bouncycastle.crypto.Digest
 com.android.org.bouncycastle.crypto.ExtendedDigest
 com.android.org.bouncycastle.crypto.InvalidCipherTextException
+com.android.org.bouncycastle.crypto.Mac
 com.android.org.bouncycastle.crypto.OutputLengthException
 com.android.org.bouncycastle.crypto.PBEParametersGenerator
 com.android.org.bouncycastle.crypto.RuntimeCryptoException
@@ -724,7 +726,9 @@ com.android.org.bouncycastle.crypto.digests.AndroidDigestFactoryInterface
 com.android.org.bouncycastle.crypto.digests.AndroidDigestFactoryOpenSSL
 com.android.org.bouncycastle.crypto.digests.OpenSSLDigest
 com.android.org.bouncycastle.crypto.digests.OpenSSLDigest$MD5
+com.android.org.bouncycastle.crypto.digests.OpenSSLDigest$SHA1
 com.android.org.bouncycastle.crypto.engines.AESEngine
+com.android.org.bouncycastle.crypto.generators.PKCS5S2ParametersGenerator
 com.android.org.bouncycastle.crypto.paddings.BlockCipherPadding
 com.android.org.bouncycastle.crypto.paddings.PKCS7Padding
 com.android.org.bouncycastle.crypto.paddings.PaddedBufferedBlockCipher
@@ -784,7 +788,10 @@ com.android.org.bouncycastle.jcajce.provider.symmetric.DES$Mappings
 com.android.org.bouncycastle.jcajce.provider.symmetric.DESede
 com.android.org.bouncycastle.jcajce.provider.symmetric.DESede$Mappings
 com.android.org.bouncycastle.jcajce.provider.symmetric.PBEPBKDF2
+com.android.org.bouncycastle.jcajce.provider.symmetric.PBEPBKDF2$BasePBKDF2
+com.android.org.bouncycastle.jcajce.provider.symmetric.PBEPBKDF2$BasePBKDF2WithHmacSHA1
 com.android.org.bouncycastle.jcajce.provider.symmetric.PBEPBKDF2$Mappings
+com.android.org.bouncycastle.jcajce.provider.symmetric.PBEPBKDF2$PBKDF2WithHmacSHA1UTF8
 com.android.org.bouncycastle.jcajce.provider.symmetric.PBEPKCS12
 com.android.org.bouncycastle.jcajce.provider.symmetric.PBEPKCS12$Mappings
 com.android.org.bouncycastle.jcajce.provider.symmetric.PBES2AlgorithmParameters
@@ -820,6 +827,8 @@ com.android.org.bouncycastle.jce.provider.BouncyCastleProviderConfiguration
 com.android.org.bouncycastle.jce.provider.CertStoreCollectionSpi
 com.android.org.bouncycastle.util.Arrays
 com.android.org.bouncycastle.util.Encodable
+com.android.org.bouncycastle.util.Integers
+com.android.org.bouncycastle.util.Memoable
 com.android.org.bouncycastle.util.Pack
 com.android.org.bouncycastle.util.Strings
 com.android.org.bouncycastle.util.Strings$1
@@ -854,6 +863,7 @@ com.android.org.conscrypt.ExternalSession
 com.android.org.conscrypt.ExternalSession$Provider
 com.android.org.conscrypt.FileClientSessionCache
 com.android.org.conscrypt.FileClientSessionCache$Impl
+com.android.org.conscrypt.GCMParameters
 com.android.org.conscrypt.Hex
 com.android.org.conscrypt.InternalUtil
 com.android.org.conscrypt.JSSEProvider
@@ -893,6 +903,7 @@ com.android.org.conscrypt.OpenSSLContextImpl$TLSv12
 com.android.org.conscrypt.OpenSSLECGroupContext
 com.android.org.conscrypt.OpenSSLECKeyFactory
 com.android.org.conscrypt.OpenSSLECPointContext
+com.android.org.conscrypt.OpenSSLECPrivateKey
 com.android.org.conscrypt.OpenSSLECPublicKey
 com.android.org.conscrypt.OpenSSLKey
 com.android.org.conscrypt.OpenSSLKeyHolder
@@ -914,6 +925,7 @@ com.android.org.conscrypt.OpenSSLSignature$1
 com.android.org.conscrypt.OpenSSLSignature$EngineType
 com.android.org.conscrypt.OpenSSLSignature$RSAPKCS1Padding
 com.android.org.conscrypt.OpenSSLSignature$SHA1RSA
+com.android.org.conscrypt.OpenSSLSignature$SHA256ECDSA
 com.android.org.conscrypt.OpenSSLSignature$SHA256RSA
 com.android.org.conscrypt.OpenSSLSocketFactoryImpl
 com.android.org.conscrypt.OpenSSLSocketImpl
@@ -1069,6 +1081,7 @@ java.io.ObjectStreamException
 java.io.ObjectStreamField
 java.io.OutputStream
 java.io.OutputStreamWriter
+java.io.PipedOutputStream
 java.io.PrintStream
 java.io.PrintWriter
 java.io.PushbackInputStream
@@ -1458,6 +1471,7 @@ java.nio.channels.ByteChannel
 java.nio.channels.Channel
 java.nio.channels.Channels
 java.nio.channels.Channels$1
+java.nio.channels.Channels$WritableByteChannelImpl
 java.nio.channels.ClosedByInterruptException
 java.nio.channels.ClosedChannelException
 java.nio.channels.DatagramChannel
@@ -1503,6 +1517,7 @@ java.nio.charset.MalformedInputException
 java.nio.charset.StandardCharsets
 java.nio.charset.UnsupportedCharsetException
 java.nio.file.CopyOption
+java.nio.file.DirectoryStream
 java.nio.file.DirectoryStream$Filter
 java.nio.file.FileAlreadyExistsException
 java.nio.file.FileSystem
@@ -1515,6 +1530,7 @@ java.nio.file.NoSuchFileException
 java.nio.file.OpenOption
 java.nio.file.Path
 java.nio.file.Paths
+java.nio.file.SecureDirectoryStream
 java.nio.file.StandardOpenOption
 java.nio.file.Watchable
 java.nio.file.attribute.AttributeView
@@ -1636,8 +1652,10 @@ java.security.interfaces.RSAPublicKey
 java.security.spec.AlgorithmParameterSpec
 java.security.spec.ECField
 java.security.spec.ECFieldFp
+java.security.spec.ECGenParameterSpec
 java.security.spec.ECParameterSpec
 java.security.spec.ECPoint
+java.security.spec.ECPrivateKeySpec
 java.security.spec.ECPublicKeySpec
 java.security.spec.EllipticCurve
 java.security.spec.EncodedKeySpec
@@ -1915,6 +1933,7 @@ java.util.HashMap$HashIterator
 java.util.HashMap$HashMapSpliterator
 java.util.HashMap$KeyIterator
 java.util.HashMap$KeySet
+java.util.HashMap$KeySpliterator
 java.util.HashMap$Node
 java.util.HashMap$TreeNode
 java.util.HashMap$ValueIterator
@@ -2073,6 +2092,10 @@ java.util.concurrent.BlockingQueue
 java.util.concurrent.BrokenBarrierException
 java.util.concurrent.Callable
 java.util.concurrent.CancellationException
+java.util.concurrent.CompletableFuture$AltResult
+java.util.concurrent.CompletableFuture$AsynchronousCompletionTask
+java.util.concurrent.CompletableFuture$Completion
+java.util.concurrent.CompletionStage
 java.util.concurrent.ConcurrentHashMap
 java.util.concurrent.ConcurrentHashMap$BaseIterator
 java.util.concurrent.ConcurrentHashMap$BulkTask
@@ -2253,6 +2276,7 @@ java.util.function.BinaryOperator
 java.util.function.BooleanSupplier
 java.util.function.Consumer
 java.util.function.DoubleBinaryOperator
+java.util.function.DoubleFunction
 java.util.function.DoubleSupplier
 java.util.function.DoubleUnaryOperator
 java.util.function.Function
@@ -2295,6 +2319,7 @@ java.util.jar.Manifest$FastInputStream
 java.util.logging.ConsoleHandler
 java.util.logging.ErrorManager
 java.util.logging.FileHandler$MeteredStream
+java.util.logging.Filter
 java.util.logging.Formatter
 java.util.logging.Handler
 java.util.logging.Level
@@ -2331,6 +2356,7 @@ java.util.regex.Pattern
 java.util.regex.PatternSyntaxException
 java.util.stream.-$$Lambda$Collectors$0y_EMl863H_U7B4kxyGscB4vAag
 java.util.stream.-$$Lambda$Collectors$f0IPpRuyw9HZC8FIP30mNjUUUhw
+java.util.stream.-$$Lambda$MatchOps$_LtFSpSMfVwoPv-8p_1cMGGcaHA
 java.util.stream.-$$Lambda$bjSXRjZ5UYwAzkW-XPKwqbJ9BRQ
 java.util.stream.-$$Lambda$ihOtgw0eLCrsEBOphyN7SwoAlDg
 java.util.stream.-$$Lambda$opQ7JxjVCJzqzgTxGU3LVtqC7is
@@ -2350,6 +2376,10 @@ java.util.stream.FindOps$FindSink
 java.util.stream.FindOps$FindSink$OfRef
 java.util.stream.IntStream
 java.util.stream.LongStream
+java.util.stream.MatchOps
+java.util.stream.MatchOps$1MatchSink
+java.util.stream.MatchOps$BooleanTerminalSink
+java.util.stream.MatchOps$MatchOp
 java.util.stream.PipelineHelper
 java.util.stream.ReduceOps
 java.util.stream.ReduceOps$1
@@ -2410,7 +2440,9 @@ javax.crypto.Cipher$SpiAndProviderUpdater
 javax.crypto.Cipher$Transform
 javax.crypto.CipherSpi
 javax.crypto.IllegalBlockSizeException
+javax.crypto.JarVerifier
 javax.crypto.JceSecurity
+javax.crypto.JceSecurity$1
 javax.crypto.KeyGenerator
 javax.crypto.KeyGeneratorSpi
 javax.crypto.Mac
@@ -2718,6 +2750,7 @@ sun.nio.fs.NativeBuffer$Deallocator
 sun.nio.fs.NativeBuffers
 sun.nio.fs.UnixChannelFactory$Flags
 sun.nio.fs.UnixConstants
+sun.nio.fs.UnixDirectoryStream
 sun.nio.fs.UnixException
 sun.nio.fs.UnixFileAttributeViews
 sun.nio.fs.UnixFileAttributeViews$Basic
@@ -2730,6 +2763,7 @@ sun.nio.fs.UnixFileSystemProvider
 sun.nio.fs.UnixMountEntry
 sun.nio.fs.UnixNativeDispatcher
 sun.nio.fs.UnixPath
+sun.nio.fs.UnixSecureDirectoryStream
 sun.nio.fs.Util
 sun.reflect.misc.ReflectUtil
 sun.security.action.GetBooleanAction

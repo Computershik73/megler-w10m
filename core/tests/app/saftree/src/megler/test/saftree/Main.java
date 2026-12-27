@@ -15,6 +15,8 @@ import android.widget.LinearLayout;
 import android.widget.ScrollView;
 import android.widget.TextView;
 
+import java.io.File;
+import java.io.FileOutputStream;
 import java.io.IOException;
 import java.io.InputStream;
 import java.io.OutputStream;
@@ -26,6 +28,7 @@ import java.util.UUID;
 public class Main extends Activity {
     private TextView report;
     private Button choose;
+    private Uri samples;
     private final ArrayList<Uri> created = new ArrayList<>();
     private String step;
 
@@ -37,6 +40,35 @@ public class Main extends Activity {
         panel.setPadding(pad, pad, pad, pad);
         ScrollView scroll = new ScrollView(this);
         scroll.addView(panel);
+        Button settings = new Button(this);
+        settings.setText("应用信息 · 切换 Android 文件选择器");
+        settings.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                startActivity(new Intent("android.settings.APPLICATION_DETAILS_SETTINGS",
+                        Uri.fromParts("package", getPackageName(), null)));
+            }
+        });
+        panel.addView(settings);
+        Button single = new Button(this);
+        single.setText("选择一张图片");
+        single.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                pickAndroid(new Intent(Intent.ACTION_GET_CONTENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("image/*"), 2);
+            }
+        });
+        panel.addView(single);
+        Button many = new Button(this);
+        many.setText("跨目录多选图片和 PDF");
+        many.setOnClickListener(new View.OnClickListener() {
+            @Override public void onClick(View v) {
+                pickAndroid(new Intent(Intent.ACTION_OPEN_DOCUMENT)
+                        .addCategory(Intent.CATEGORY_OPENABLE).setType("*/*")
+                        .putExtra(Intent.EXTRA_MIME_TYPES, new String[] { "image/*", "application/pdf" })
+                        .putExtra(Intent.EXTRA_ALLOW_MULTIPLE, true), 3);
+            }
+        });
+        panel.addView(many);
         choose = new Button(this);
         choose.setText("选择测试文件夹");
         panel.addView(choose);
@@ -44,25 +76,91 @@ public class Main extends Activity {
         report.setTextSize(17);
         panel.addView(report);
         setContentView(scroll);
+        single.setEnabled(false);
+        many.setEnabled(false);
+        try {
+            prepareSamples();
+            single.setEnabled(true);
+            many.setEnabled(true);
+            report.setText("✓ 已准备样本。请先在应用信息中开启 Android 文件选择器。\n"
+                    + "单选 first.png。多选先勾选 first.png，再进 More 勾选 sample.pdf，点打开。");
+        } catch (Exception e) { report.setText("准备样本失败 " + e); }
         choose.setEnabled(false);
         try {
             final Intent pick = getSystemService(StorageManager.class).getPrimaryStorageVolume().createOpenDocumentTreeIntent();
             Uri initial = pick.getParcelableExtra(DocumentsContract.EXTRA_INITIAL_URI);
             require(DocumentsContract.buildRootUri("com.android.externalstorage.documents", "primary").equals(initial)
                     && pick.getBooleanExtra("android.provider.extra.SHOW_ADVANCED", false), "初始 URI 异常");
-            report.setText("✓ 存储卷初始 URI\n请选择空目录。测试将创建临时文件并在结束时清理。若提示已添加，请完全关闭 Megler SAF，重新打开后再次选择同一目录。");
+            line("\n✓ 存储卷初始 URI。目录测试请新建一个空文件夹。");
             choose.setOnClickListener(new View.OnClickListener() {
-                @Override public void onClick(View v) { startActivityForResult(pick, 1); }
+                @Override public void onClick(View v) { pickAndroid(pick, 1); }
             });
             choose.setEnabled(true);
         } catch (Exception e) { report.setText("存储卷失败 " + e); }
     }
 
+    // This device test must not fall through to the Windows picker when the switch is off.
+    private void pickAndroid(Intent intent, int request) {
+        if (!getSharedPreferences("megler-documents", MODE_PRIVATE).getBoolean("android-picker", false)) {
+            report.setText("请先点击应用信息，开启 Android 文件选择器后返回。");
+            return;
+        }
+        if (request != 1) intent.putExtra(DocumentsContract.EXTRA_INITIAL_URI, samples);
+        startActivityForResult(intent, request);
+    }
+
+    private void prepareSamples() throws IOException {
+        File external = getExternalFilesDir(null);
+        require(external != null, "共享存储不可用");
+        File base = new File(external, "PickerTest");
+        File more = new File(base, "More");
+        require(more.mkdirs() || more.isDirectory(), "无法创建样本目录");
+        sample(base, "first.png");
+        sample(more, "second.png");
+        sample(more, "sample.pdf");
+        sample(base, "hidden.txt");
+        samples = DocumentsContract.buildDocumentUri("com.android.externalstorage.documents",
+                "primary:Android/data/" + getPackageName() + "/files/PickerTest");
+    }
+
+    private void sample(File folder, String name) throws IOException {
+        File file = new File(folder, name);
+        if (file.createNewFile()) {
+            try (InputStream in = getAssets().open(name); OutputStream out = new FileOutputStream(file)) {
+                byte[] buffer = new byte[1024];
+                for (int n; (n = in.read(buffer)) > 0;) out.write(buffer, 0, n);
+            } catch (IOException e) {
+                file.delete();
+                throw e;
+            }
+        }
+        require(file.isFile() && file.length() > 0, "样本不可读 " + name);
+    }
+
     @Override protected void onActivityResult(int request, int result, Intent data) {
         super.onActivityResult(request, result, data);
+        if (request == 2 || request == 3) {
+            if (result == RESULT_CANCELED) { report.setText("已取消"); return; }
+            try {
+                require(data != null && (data.getFlags() & Intent.FLAG_GRANT_READ_URI_PERMISSION) != 0, "缺少读取授权");
+                boolean persist = (data.getFlags() & Intent.FLAG_GRANT_PERSISTABLE_URI_PERMISSION) != 0;
+                require(persist == (request == 3), "持久授权不符");
+                android.content.ClipData clip = data.getClipData();
+                int count = clip == null ? 1 : clip.getItemCount();
+                require(count > 0 && (request == 3 || count == 1), "数量错误");
+                for (int n = 0; n < count; n++) {
+                    Uri uri = clip == null ? data.getData() : clip.getItemAt(n).getUri();
+                    String type = getContentResolver().getType(uri);
+                    require(type != null && (type.startsWith("image/") || (request == 3 && type.equals("application/pdf"))), "类型错误");
+                    try (InputStream in = getContentResolver().openInputStream(uri)) { require(in != null && in.read() >= 0, "文件为空"); }
+                }
+                report.setText("✓ 类型、授权和读取通过，共 " + count + " 个文件");
+            } catch (Exception e) { report.setText("文件测试失败 " + e); }
+            return;
+        }
         if (request != 1) return;
         if (result != RESULT_OK || data == null || data.getData() == null) {
-            report.setText("未返回目录。若刚添加，请完全关闭 Megler SAF，重新打开并选择同一目录。");
+            report.setText("未返回目录。");
             return;
         }
         final Uri tree = data.getData();

@@ -21,6 +21,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     }
     public static abstract class StreamEventCallback { public void onTearDown(AudioTrack t) {} public void onPresentationEnded(AudioTrack t) {} public void onDataRequest(AudioTrack t, int sizeInFrames) {} }
     private final int mRate, mChannels, mEncoding, mMode, mBufferBytes, mSession;
+    private int mHeldFrames; /* the most that is written ahead */
     private int mId = -1, mState, mPlayState = PLAYSTATE_STOPPED, mLoopCount, mMarker, mPeriod;
     private float mVolume = 1, mL = 1, mR = 1;
     /* Android's stream it plays in, whose volume the mixer applies to it (AudioManager: the phone's volumes). */
@@ -46,7 +47,7 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
             meglerStream();
             mState = mId >= 0 ? STATE_INITIALIZED : STATE_UNINITIALIZED;
             // As much written ahead as the app asked for, a tenth of a second at least (the track's own until now).
-            if (mId >= 0) megler.Audio.trackBuffer(mId, Math.max(mRate / 10, bufferSizeInBytes / Math.max(1, frameBytes())));
+            if (mId >= 0) mHeldFrames = megler.Audio.trackBuffer(mId, Math.max(mRate / 10, bufferSizeInBytes / Math.max(1, frameBytes())));
         }
         else { mStatic = new byte[Math.max(0, bufferSizeInBytes)]; mState = STATE_NO_STATIC_DATA; }
     }
@@ -176,7 +177,19 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
         if (TRACE && System.currentTimeMillis() - mTraceAt > 1000) { mTraceAt = System.currentTimeMillis(); android.util.Log.d("AudioTrack", "track " + mId + " (" + mRate + " Hz, encoding " + mEncoding + ", " + (mPlayState == PLAYSTATE_PLAYING ? "playing" : "paused") + ") at frame " + p + ", " + mWritten + " bytes written, pending " + (mId >= 0 ? megler.Audio.trackPending(mId) : -1)); }
         return p;
     }
-    public boolean getTimestamp(AudioTimestamp ts) { if (mId < 0) return false; ts.framePosition = getPlaybackHeadPosition(); ts.nanoTime = System.nanoTime(); return true; }
+    /**
+     * The frame that is heard now, behind the head by what waits after the mixer; none while nothing has been heard yet, nor once
+     * stopped, as on Android. (It was the head's, and a film's pictures were ahead of their sound by the output's delay: ExoPlayer keeps
+     * them to this.)
+     */
+    public boolean getTimestamp(AudioTimestamp ts) {
+        if (mId < 0 || mPlayState == PLAYSTATE_STOPPED) return false;
+        final long heard = megler.Audio.trackHeard(mId) - mBase;
+        if (heard <= 0) return false;
+        ts.framePosition = heard;
+        ts.nanoTime = System.nanoTime();
+        return true;
+    }
     public int setLoopPoints(int start, int end, int loopCount) { mLoopCount = loopCount; return SUCCESS; }
     public int reloadStaticData() { return SUCCESS; }
     public int setStereoVolume(float l, float r) { mL = l; mR = r; applyVolume(); return SUCCESS; }
@@ -363,7 +376,11 @@ public class AudioTrack implements AudioRouting, VolumeAutomation {
     public android.media.AudioAttributes getAudioAttributes() { return null; }
     public float getAudioDescriptionMixLeveldB() { return (megler.Fill.get(meglerFill, "AudioDescriptionMixLeveldB") instanceof Float ? (Float) megler.Fill.get(meglerFill, "AudioDescriptionMixLeveldB") : 0f); }
     public int getDualMonoMode() { return (megler.Fill.get(meglerFill, "DualMonoMode") instanceof Integer ? (Integer) megler.Fill.get(meglerFill, "DualMonoMode") : 0); }
-    public int getLatency() { return 0; }
+    /** How long what is written now is heard after, in ms, where the track is full: its buffer, and the output's delay after the mixer. */
+    public int getLatency() {
+        final int frames = mHeldFrames > 0 ? mHeldFrames : mMode == MODE_STREAM ? getBufferSizeInFrames() : 0;
+        return (int) (frames * 1000L / Math.max(1, getPlaybackRate())) + megler.Audio.outputDelay();
+    }
     public android.media.metrics.LogSessionId getLogSessionId() { Object v = megler.Fill.get(meglerFill, "LogSessionId"); return v != null ? (android.media.metrics.LogSessionId) v : android.media.metrics.LogSessionId.LOG_SESSION_ID_NONE; }
     public android.os.PersistableBundle getMetrics() { return null; }
     protected int getNativeFrameCount() { return 0; }

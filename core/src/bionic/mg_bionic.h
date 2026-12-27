@@ -235,6 +235,8 @@ typedef struct mg_gthread {
     void *altstack_sp;
     u32 altstack_size;
     volatile i32 altstack_in;
+    /* The look it makes for signals next is that of a thread stopped in the middle of the app's code (mg_libc_misc.c, signals_interrupted). */
+    bool sig_cut;
     /* Signals sent to the thread (mg_libc_misc.c, "signals"). */
     volatile i32 sig_pending;          /* bit n-1: signal n is waiting for its handler */
     u32 sig_blocked;                   /* the thread's signal mask */
@@ -304,6 +306,7 @@ typedef struct mg_gthread {
     /* Its stack to be committed as it grows, from its top this many KB (mg_pthread.c, stack_lazy_kb: ART's threads), 0 whole. */
     u32 stack_lazy_kb;
     struct mg_gthread *next;
+    void *vfork_child;                 /* the vfork whose child's part it runs, in this process (mg_proc.c); NULL: none */
 } mg_gthread;
 
 /* The calling thread's guest state, made on first use (a host thread that walks into guest code is adopted). */
@@ -354,6 +357,7 @@ void mg_gthread_set_nice(mg_gthread *t, int nice);
 int mg_gthread_level_of_nice(const mg_thread *host, int nice);
 /* `t` is the app's UI thread, its main thread: at nice 0 to 9 it runs at normal, not below (mg_bionic.c, g_ui_host); and its id is the process's from then on. */
 void mg_gthread_set_ui(mg_gthread *t);
+bool mg_gthread_is_ui(const mg_gthread *t);
 /*
  * A process's first thread has the process's id on Linux: gettid() == getpid() is how native code knows the main thread (Chromium's, Matrix's, npth's), and
  * Process.myTid() == Process.myPid() how Java's does. The UI thread has it here (mg_gthread_set_ui), the threads made after it the ids that follow; and as it is
@@ -372,6 +376,9 @@ bool mg_gthread_set_nice_of_host(mg_thread *h, int nice);
 int mg_gthread_nice_of_host(mg_thread *h, int none);
 /* The thread of the caller feeds an audio track: it has an audio thread's priority from now on, unless it asked for more. */
 void mg_gthread_feeds_audio(void);
+/* The caller, code at `caller`, writes a video's pictures into a window: that library is a player, and its threads are at the display's priority (QNX); whether `lib` is one. */
+void mg_gthread_feeds_video(const void *caller);
+bool mg_gthread_of_video(const mg_lib *lib);
 /*
  * The host's hardware breakpoints given to the calling guest thread, `t`, if it has fewer than the host has now: where a
  * thread starts and where it calls native code from Java, so that one the loader could not give them to (stopped, it would
@@ -778,6 +785,9 @@ bool mg_mmap_named_at(const void *p, char *name, size_t cap, u64 *offset);
 const char *mg_mmap_view_whose(const void *base);
 /* Whether an address is in a mapping of the app's (mmap's, of a library's or of its own code): not the layer's own memory. */
 bool mg_mmap_holds(const void *p);
+/* Where Google Play services' image of classes is made for, their code right behind it (artvm/mg_artvm.c), and the room kept for the two (mg_libc_mem.c). */
+#define MG_GMS_IMAGE_AT 0x49000000u
+#define MG_GMS_IMAGE_ROOM ((size_t)56 << 20)
 /*
  * The app's mappings of regular files (mmap's, not shared memory), as /proc/self/maps and /proc/self/map_files say them:
  * a run of pages each, the file's offset at its start, the inode, PROT_* and MAP_SHARED as mapped, the guest path the file
@@ -933,6 +943,20 @@ void mg_stacks_census(char *out, size_t cap);
  */
 int mg_proc_fork(u32 clone_flags, void *ptid, void *ctid, const char *how);
 bool mg_proc_copy_fits(u64 limit, u64 physical, u64 usage, u64 commit);   /* in what the app may use (mg_proc.c) */
+#if MG_ARCH_ARM32
+/*
+ * A vfork's child whose part the thread that made it runs in this process (mg_proc.c): how many there are now; a system call by number at its trap, and a fault that
+ * takes the parent back (mg_core.c). MG_VFORK_CALL stands first in the functions of libc's that ask something of the system for the process: called in such a part,
+ * they have the copy of the process made after all, and go on in it.
+ */
+extern volatile i32 mg_vfork_children;
+bool mg_proc_vfork_svc(u32 *regs, u32 *cpsr, mg_addr pc, mg_addr *target);
+bool mg_proc_vfork_fault(mg_fault *f);
+void mg_proc_vfork_call(void);
+#define MG_VFORK_CALL() do { if (mg_vfork_children) mg_proc_vfork_call(); } while (0)
+#else
+#define MG_VFORK_CALL() ((void)0)
+#endif
 int mg_proc_wait(int sel, int options, int *status, int *si_code);
 /* kill of another process of the app's: 1 done, 0 not one of the table's (the caller goes on as before), -1 with errno. */
 int mg_proc_kill(int pid, int sig);

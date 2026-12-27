@@ -36,6 +36,10 @@
 #   libt_svc.so, libt_svc_diag.so, libt_svc_arm.so
 #                      armeabi-v7a: direct ARM EABI system calls (t_svc.c), Thumb and ARM; arm64-v8a: libt_svc.so and
 #                      libt_svc_diag.so, svc 0 led out to the core, and left traps by the flag trap-svc
+#   libt_vfork.so      armeabi-v7a: vfork by its number and what its child does by numbers (t_vfork.c)
+#   libt_shadow.so, libt_shadow_plain.so
+#                      armeabi-v7a: code of every kind whose meaning is where it lies (t_shadow_shapes.S, t_shadow.c), in a library that is
+#                      left as its file has it, its pages run from a translation (arm/mg_shadow.c), and in one patched as any other
 #   libt_x18.so, libt_x18_plain.so
 #                      arm64-v8a only: code that uses x18 as a register of its own (t_x18.c), in every form; the tests
 #                      load the first with x18 made virtual (arm64/mg_x18_arm64.c), the second without, as the reference
@@ -145,6 +149,17 @@ if [ "$ABI" = armeabi-v7a ]; then
   "$CLANG" "${COMMON[@]}" -mthumb -Wl,--hash-style=both   -Wl,-soname,libt_svc.so -o "$(w "$OUT/libt_svc.so")" "$(w "$SRC/t_svc.c")" "${SYS[@]}"
   "$CLANG" "${COMMON[@]}" -mthumb -Wl,--hash-style=both   -Wl,-soname,libt_svc_diag.so -o "$(w "$OUT/libt_svc_diag.so")" "$(w "$SRC/t_svc.c")" "${SYS[@]}"
   "$CLANG" "${COMMON[@]}" -marm -Wl,--hash-style=both   -Wl,-soname,libt_svc_arm.so -o "$(w "$OUT/libt_svc_arm.so")" "$(w "$SRC/t_svc.c")" "${SYS[@]}"
+  "$CLANG" "${COMMON[@]}" -mthumb -Wl,--hash-style=both   -Wl,-soname,libt_vfork.so -o "$(w "$OUT/libt_vfork.so")" "$(w "$SRC/t_vfork.c")" "${SYS[@]}"
+  # Code of every kind that is to do the same from a translation of it, twice: patched as any library's, and left as the file has it.
+  SHADOW="$ROOT/build/guest/shadow"
+  mkdir -p "$SHADOW"
+  for kind in thumb arm; do
+    "$CLANG" "${COMMON[@]}" -Wno-unused-command-line-argument -Wno-everything "-m$kind" "-Dwork=work_${kind:0:1}" -c -o "$(w "$SHADOW/$kind.o")" "$(w "$SRC/t_shadow.c")"
+  done
+  "$CLANG" "${COMMON[@]}" -Wno-unused-command-line-argument -mthumb "-Dwork=work_p" -DPRISTINE -Wno-everything -c -o "$(w "$SHADOW/pristine.o")" "$(w "$SRC/t_shadow.c")"
+  "$CLANG" "${COMMON[@]}" -Wno-unused-command-line-argument -Wno-everything -c -o "$(w "$SHADOW/shapes.o")" "$(w "$SRC/t_shadow_shapes.S")"
+  "$CLANG" "${COMMON[@]}" -Wl,-z,notext -Wl,--hash-style=both -Wl,-soname,libt_shadow_plain.so -o "$(w "$OUT/libt_shadow_plain.so")" "$(w "$SHADOW/thumb.o")" "$(w "$SHADOW/arm.o")" "$(w "$SHADOW/shapes.o")" "${SYS[@]}"
+  "$CLANG" "${COMMON[@]}" -Wl,-z,notext -Wl,--hash-style=both -Wl,-soname,libt_shadow.so -o "$(w "$OUT/libt_shadow.so")" "$(w "$SHADOW/thumb.o")" "$(w "$SHADOW/arm.o")" "$(w "$SHADOW/shapes.o")" "$(w "$SHADOW/pristine.o")" "${SYS[@]}"
   "$CLANG" "${COMMON[@]}" -marm -Wl,--hash-style=both   -Wl,-soname,libt_pristine.so -o "$(w "$OUT/libt_pristine.so")" "$(w "$SRC/t_pristine.c")" "${SYS[@]}"
 elif [ "$ABI" = arm64-v8a ]; then
   # ARM64's svc 0 led out to the core through pieces of island (arm64/mg_patch_arm64.c), and the flag trap-svc's traps.

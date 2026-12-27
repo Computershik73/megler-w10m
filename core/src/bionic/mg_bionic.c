@@ -503,6 +503,8 @@ void mg_gthread_set_ui(mg_gthread *t)
 #endif
 }
 
+bool mg_gthread_is_ui(const mg_gthread *t) { return t && t == g_ui_thread; }
+
 int mg_gthread_level_of_nice(const mg_thread *host, int nice)
 {
     const int level = priority_of_nice(nice);
@@ -518,8 +520,10 @@ void mg_gthread_set_nice(mg_gthread *t, int nice)
     if (nice < -20) nice = -20;
     if (nice > 19) nice = 19;
     t->nice = nice;
-    if (t == mg_gthread_self()) mg_thread_set_priority(NULL, mg_gthread_level_of_nice(host, nice));
-    else if (host) mg_thread_set_priority(host, mg_gthread_level_of_nice(host, nice));
+    if (t != mg_gthread_self() && !host) return;
+    /* (The UI thread's is its own for good; another's, where the host's priorities are strict, for a part of the time: mg_host.h.) */
+    if (host && host == g_ui_host) mg_thread_set_priority(t == mg_gthread_self() ? NULL : host, mg_gthread_level_of_nice(host, nice));
+    else mg_thread_set_priority_of_app(t == mg_gthread_self() ? NULL : host, mg_gthread_level_of_nice(host, nice));
 }
 
 /*
@@ -565,6 +569,58 @@ void mg_gthread_feeds_audio(void)
         mg_gthread_set_nice(t, -16);
     }
 }
+
+/*
+ * A video player of an app's own: the library whose code writes a video's pictures into a window (ndk/mg_ndk.c). Where the host's priorities are strict, and two
+ * processors are all there is (QNX), its threads are at the display's priority from then on, nice -8, those it has and those it will make, but for one that is
+ * higher: the picture is what the user looks at. TikTok Lite puts its player's threads at -16 from the second video on, and leaves the first's at 0: beside all that
+ * the app and Google Play services begin with, the first showed five to twelve pictures a second and the second thirty (the BlackBerry Leap, 2026-12-27).
+ */
+#if defined(__QNXNTO__)
+enum { VIDEO_LIBS = 4, VIDEO_NICE = -8 };
+static mg_lib *volatile g_video_libs[VIDEO_LIBS];
+
+bool mg_gthread_of_video(const mg_lib *lib)
+{
+    int i;
+    for (i = 0; lib && i < VIDEO_LIBS; i++) if (g_video_libs[i] == lib) return true;
+    return false;
+}
+
+typedef struct video_raise {
+    const mg_lib *lib;
+    int n;
+} video_raise;
+
+static void video_raise_one(mg_gthread *t, void *user)
+{
+    video_raise *r = (video_raise *)user;
+    if (t->nice <= VIDEO_NICE || !t->start || t->exited || mg_ld_lib_of((const void *)t->start) != r->lib) return;
+    mg_gthread_set_nice(t, VIDEO_NICE);
+    r->n++;
+}
+
+void mg_gthread_feeds_video(const void *caller)
+{
+    mg_gthread *t = mg_gthread_self();
+    mg_lib *lib = mg_ld_lib_of(caller);
+    video_raise r;
+    int i;
+    if (!lib) return;
+    if (t->nice > VIDEO_NICE) mg_gthread_set_nice(t, VIDEO_NICE);
+    if (mg_gthread_of_video(lib)) return;
+    for (i = 0; i < VIDEO_LIBS && g_video_libs[i]; i++) {}
+    if (i == VIDEO_LIBS) return;
+    g_video_libs[i] = lib;
+    r.lib = lib;
+    r.n = 0;
+    mg_gthreads_each(video_raise_one, &r);
+    mg_info("video: %s writes a video's pictures into a window: its threads are at the display's priority from now on, %d of them there already", mg_ld_lib_name(lib), r.n);
+}
+#else
+bool mg_gthread_of_video(const mg_lib *lib) { (void)lib; return false; }
+void mg_gthread_feeds_video(const void *caller) { (void)caller; }
+#endif
 
 bool mg_gthread_name_of_host(const mg_thread *h, char *out, size_t cap, i32 *tid)
 {

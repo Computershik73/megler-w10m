@@ -38,6 +38,7 @@
 #include "../bionic/mg_bionic.h"
 #include "../host/mg_host.h"
 #include "../ld/mg_ld_internal.h"
+#include "mg_shadow.h"
 #include "mg_stubs.h"
 
 /* (32-bit ARM's alone: x86/mg_patch_x86.c is the x86 processors'.) */
@@ -254,88 +255,87 @@ static bool in_code(const mg_lib *lib, const u8 *at, size_t n)
 }
 
 /*
- * The same through a chain of loads from a fixed address (mg_guest_tp_chain: QNX), `count` offsets after the first load:
+ * The guest's thread pointer read into `reg`, wherever the instructions are (mg_ld_internal.h): the host's thread block,
+ * and the word in it, or a chain of loads from a fixed address (mg_guest_tp_chain: QNX), `count` offsets after the first:
  *
- *     movw reg, #lo(start) ; movt reg, #hi(start) ; ldr reg, [reg] ; ldr reg, [reg, #offsets[i]]... ; b back
+ *     mrc p15, 0, reg, c13, c0, opc2 ; [bic reg, reg, #3 ;] ldr reg, [reg, #offset]
+ *     movw reg, #lo(start) ; movt reg, #hi(start) ; ldr reg, [reg] ; ldr reg, [reg, #offsets[i]]...
  *
  * Only `reg` changes, as with the coprocessor read: no flags, no other register.
  */
-static bool patch_tp_read_chain(mg_lib *lib, u8 *site, bool thumb, int reg, mg_addr start, const u32 *offsets, int count)
+static u8 *tp_load(u8 *p, bool thumb, u32 r, u32 offset)
 {
-    u32 lo = (u32)start & 0xFFFF, hi = (u32)start >> 16, r = (u32)reg;
-    size_t size = 8 + 4 * (size_t)(count + 1) + 4;
-    u8 *tr = mg_island_alloc(lib, (mg_addr)site, size, thumb ? (1u << 24) - 32 : (1u << 25) - 32);
-    u8 *p;
-    int i;
-    if (!tr) return false;
-    p = tr;
     if (thumb) {
-        /* movw (T3) / movt (T1): imm16 = imm4:i:imm3:imm8 */
-        mg_wr16(p + 0, (u16)(0xF240 | ((lo >> 1) & 0x400) | (lo >> 12)));
-        mg_wr16(p + 2, (u16)(((lo << 4) & 0x7000) | (r << 8) | (lo & 0xFF)));
-        mg_wr16(p + 4, (u16)(0xF2C0 | ((hi >> 1) & 0x400) | (hi >> 12)));
-        mg_wr16(p + 6, (u16)(((hi << 4) & 0x7000) | (r << 8) | (hi & 0xFF)));
-        p += 8;
-        for (i = -1; i < count; i++) {
-            mg_wr16(p, (u16)(0xF8D0 | r));                         /* ldr.w reg, [reg, #imm12] */
-            mg_wr16(p + 2, (u16)((r << 12) | (i < 0 ? 0 : offsets[i])));
-            p += 4;
-        }
-        return t32_b_w(p, (mg_addr)p, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
+        mg_wr16(p, (u16)(0xF8D0 | r));                             /* ldr.w reg, [reg, #imm12] */
+        mg_wr16(p + 2, (u16)((r << 12) | offset));
+    } else {
+        mg_wr32(p, 0xE5900000u | (r << 16) | (r << 12) | offset);  /* ldr reg, [reg, #imm12] */
     }
-    mg_wr32(p + 0, 0xE3000000u | ((lo >> 12) << 16) | (r << 12) | (lo & 0xFFF));  /* movw */
-    mg_wr32(p + 4, 0xE3400000u | ((hi >> 12) << 16) | (r << 12) | (hi & 0xFFF));  /* movt */
-    p += 8;
-    for (i = -1; i < count; i++) {
-        mg_wr32(p, 0xE5900000u | (r << 16) | (r << 12) | (i < 0 ? 0 : offsets[i]));  /* ldr reg, [reg, #imm12] */
-        p += 4;
-    }
-    return a32_b(p, (mg_addr)p, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
+    return p + 4;
 }
 
-/* One read made a branch to the island, which reads the guest's thread pointer: false when it could not be. */
+u32 mg_patch_tp_code(u8 *out, bool thumb, int reg)
+{
+    u32 opc2 = 0, offset = 0, offsets[3], r = (u32)reg;
+    mg_addr start = 0;
+    int count = 0, i;
+    u8 *p = out;
+    if (mg_guest_tp_chain(&start, offsets, &count) && count >= 0 && count <= 3) {
+        const u32 lo = (u32)start & 0xFFFF, hi = (u32)start >> 16;
+        if (thumb) {
+            /* movw (T3) / movt (T1): imm16 = imm4:i:imm3:imm8 */
+            mg_wr16(p + 0, (u16)(0xF240 | ((lo >> 1) & 0x400) | (lo >> 12)));
+            mg_wr16(p + 2, (u16)(((lo << 4) & 0x7000) | (r << 8) | (lo & 0xFF)));
+            mg_wr16(p + 4, (u16)(0xF2C0 | ((hi >> 1) & 0x400) | (hi >> 12)));
+            mg_wr16(p + 6, (u16)(((hi << 4) & 0x7000) | (r << 8) | (hi & 0xFF)));
+        } else {
+            mg_wr32(p + 0, 0xE3000000u | ((lo >> 12) << 16) | (r << 12) | (lo & 0xFFF));  /* movw */
+            mg_wr32(p + 4, 0xE3400000u | ((hi >> 12) << 16) | (r << 12) | (hi & 0xFFF));  /* movt */
+        }
+        p = tp_load(p + 8, thumb, r, 0);
+        for (i = 0; i < count; i++) p = tp_load(p, thumb, r, offsets[i]);
+        return (u32)(p - out);
+    }
+    if (!mg_guest_tp_where(&opc2, &offset)) return 0;
+    if (thumb) {
+        mg_wr16(p + 0, 0xEE1D);                                    /* mrc p15, 0, reg, c13, c0, opc2 */
+        mg_wr16(p + 2, (u16)((r << 12) | 0x0F10 | (opc2 << 5)));
+        p += 4;
+        if (TP_MASKED) {
+            mg_wr16(p + 0, (u16)(0xF020 | r));                     /* bic.w reg, reg, #3 */
+            mg_wr16(p + 2, (u16)((r << 8) | 3));
+            p += 4;
+        }
+    } else {
+        mg_wr32(p, 0xEE1D0F10u | (r << 12) | (opc2 << 5));
+        p += 4;
+        if (TP_MASKED) {
+            mg_wr32(p, 0xE3C00003u | (r << 16) | (r << 12));       /* bic reg, reg, #3 */
+            p += 4;
+        }
+    }
+    return (u32)(tp_load(p, thumb, r, offset) - out);
+}
+
 /* The tests' way to the far form without a library of 64 MB: no island taken to be in a branch's reach. */
 static bool g_far_only;
 void mg_patch_set_far_only(bool on) { g_far_only = on; }
 
+/* One read made a branch to the island, which reads the guest's thread pointer and branches back: false when it could not be. */
 static bool patch_tp_read(mg_lib *lib, u8 *site, bool thumb, int reg)
 {
-    u32 opc2 = 0, offset = 0, offsets[3];
-    mg_addr start = 0;
-    int count = 0;
-    u8 *tr;
-    u8 *at;
-    if (mg_guest_tp_chain(&start, offsets, &count) && count >= 0 && count <= 3)
-        return patch_tp_read_chain(lib, site, thumb, reg, start, offsets, count);
-    if (!mg_guest_tp_where(&opc2, &offset) || g_far_only) return false;
-    tr = mg_island_alloc(lib, (mg_addr)site, TP_MASKED ? 16 : 12, thumb ? (1u << 24) - 16 : (1u << 25) - 16);
+    u8 code[24], *tr, *back;
+    const u32 size = mg_patch_tp_code(code, thumb, reg);
+    u32 opc2, offset;
+    /* (Where a chain of loads gives it there is no far form: the tests' word is not for that.) */
+    if (!size || (g_far_only && mg_guest_tp_where(&opc2, &offset))) return false;
+    tr = mg_island_alloc(lib, (mg_addr)site, size + 4, thumb ? (1u << 24) - 32 : (1u << 25) - 32);
     if (!tr) return false;
-    at = tr;
-    if (thumb) {
-        /* mrc p15, 0, reg, c13, c0, opc2 ; [bic.w reg, reg, #3 ;] ldr.w reg, [reg, #offset] ; b.w back */
-        mg_wr16(at + 0, 0xEE1D);
-        mg_wr16(at + 2, (u16)((reg << 12) | 0x0F10 | (opc2 << 5)));
-        at += 4;
-        if (TP_MASKED) {
-            mg_wr16(at + 0, (u16)(0xF020 | reg));
-            mg_wr16(at + 2, (u16)((reg << 8) | 3));
-            at += 4;
-        }
-        mg_wr16(at + 0, (u16)(0xF8D0 | reg));
-        mg_wr16(at + 2, (u16)((reg << 12) | offset));
-        at += 4;
-        /* The site is untouched when its own branch could not be encoded (it is written last). */
-        return t32_b_w(at, (mg_addr)at, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
-    }
-    mg_wr32(at, 0xEE1D0F10u | ((u32)reg << 12) | (opc2 << 5));
-    at += 4;
-    if (TP_MASKED) {
-        mg_wr32(at, 0xE3C00003u | ((u32)reg << 16) | ((u32)reg << 12));   /* bic reg, reg, #3 */
-        at += 4;
-    }
-    mg_wr32(at, 0xE5900000u | ((u32)reg << 16) | ((u32)reg << 12) | offset);
-    at += 4;
-    return a32_b(at, (mg_addr)at, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
+    memcpy(tr, code, size);
+    back = tr + size;
+    /* The site is untouched when its own branch could not be encoded (it is written last). */
+    if (thumb) return t32_b_w(back, (mg_addr)back, (mg_addr)site + 4) && t32_b_w(site, (mg_addr)site, (mg_addr)tr);
+    return a32_b(back, (mg_addr)back, (mg_addr)site + 4) && a32_b(site, (mg_addr)site, (mg_addr)tr);
 }
 
 /*
@@ -733,7 +733,8 @@ void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
     return block;
 }
 
-void mg_patch_syscall_stack_free(void *block) { mg_mem_release((u8 *)block + MG_SC_WORDS * sizeof(mg_addr) - SC_STACK, SC_STACK); }
+/* (By its reservation: a thread that ends inside a signal's handler has the handler's block, bionic/mg_libc_misc.c, handler_words.) */
+void mg_patch_syscall_stack_free(void *block) { mg_mem_release((void *)((mg_addr *)block)[MG_SC_BASE], SC_STACK); }
 
 /* The first halfword of a 32-bit Thumb instruction. */
 static bool is_t32_first(u16 h) { return (h >> 11) >= 0x1D; }
@@ -841,7 +842,7 @@ bool mg_patch_svc_target(mg_addr pc, mg_addr *target)
 {
     mg_lib *lib = mg_ld_lib_of((const void *)pc);
     mg_svc_site *site;
-    if (!lib) return written_svc_target(pc, target) || copied_svc_target(pc, target);
+    if (!lib) return mg_shadow_svc_target(pc, target) || written_svc_target(pc, target) || copied_svc_target(pc, target);
     for (site = lib->svc_sites; site; site = site->next) {
         bool thumb = (site->pc & 1) != 0;
         if ((site->pc & ~(mg_addr)1) != pc || site->tp_reg >= 0) continue;
@@ -1304,6 +1305,12 @@ bool mg_patch_lib_pristine(const mg_lib *lib)
      */
     if (!strcmp(lib->name, "libnesec.so") || (lib->soname && !strcmp(lib->soname, "libsecexe.so"))) return true;
     /*
+     * Alibaba's SecurityGuard, libsgmainso-<version>.so: with its code patched Taobao ended at the same place of it each time a token
+     * was asked for (6.8.261102, +0x10353c), its PLT left alone or not; left as the file has it, two system calls at breakpoints, it went
+     * on (issue #54, tried by wukenadela on a phone with the flag below).
+     */
+    if (!strncmp(lib->name, "libsgmainso-", 12)) return true;
+    /*
      * DroidGuard returns a shorter result if its code changes, including when its ARM syscall stub becomes a UDF.
      * The server can send a VM with another library name. Both VMs export these same JNI functions.
      */
@@ -1504,14 +1511,22 @@ void mg_patch_record_tp_at_use(mg_lib *lib, u8 *site, bool thumb, int reg, mg_ad
 }
 
 /*
- * `stops`: whether a hardware breakpoint stops a thread on this host (mg_breakpoints_stop). Where none does, the sites that
- * would take one -- system calls, reads whose value goes elsewhere -- are patched as in any other library, for at a
- * breakpoint that does not stop them a system call goes to Windows' own dispatcher and a read gives the processor's
- * number; what needs none stays as the file has it: the reads answered at their use, the PLT.
+ * `stops`: whether a hardware breakpoint stops a thread on this host (mg_breakpoints_stop). Where none does, the pages of
+ * the sites that would take one -- system calls, reads whose value goes elsewhere -- are run from a translation of them
+ * (arm/mg_shadow.c), where that can be; elsewhere those sites are patched as in any other library, for at a breakpoint that
+ * does not stop them a system call goes to Windows' own dispatcher and a read gives the processor's number. What needs
+ * none stays as the file has it: the reads answered at their use, the PLT. (A read is answered at its use where what the
+ * host's register gives is no address: Windows' is a processor's number, QNX's 0. Linux's is a thread's own there.)
  */
+#if MG_HOST_WINDOWS || defined(__QNXNTO__)
+enum { TP_READ_FAULTS = 1 };
+#else
+enum { TP_READ_FAULTS = 0 };
+#endif
 static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
 {
-    u32 svc = 0, tp = 0, at_use = 0, patched = 0, n, k;
+    u32 svc = 0, tp = 0, at_use = 0, patched = 0, shadowed = 0, n, k;
+    const bool shadow = !stops && mg_shadow_can();
     mg_pristine_site *sites;
     bool trap;
     if (g_trap_svc < 0) g_trap_svc = mg_flag("trap-svc") ? 1 : 0;
@@ -1523,12 +1538,14 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
     for (k = 0; k < n; k++) {
         const mg_pristine_site *s = &sites[k];
         u8 *at = seg + s->at;
-        if (s->at_use) {
+        if (s->at_use && (TP_READ_FAULTS || !shadow)) {
             mg_patch_record_tp_at_use(lib, at, s->thumb, s->reg, (mg_addr)(seg + s->use) | (s->thumb ? 1u : 0u), s->offset);
             at_use++;
         } else if (stops && watch_site(lib, at, s->thumb, s->svc ? -1 : s->reg)) {
             if (s->svc) svc++;
             else tp++;
+        } else if (shadow && mg_shadow_add(at, s->svc && s->thumb ? 2 : 4, seg, size)) {
+            shadowed++;
         } else if (s->svc) {
             patch_svc_site(lib, at, s->thumb, trap);
             patched++;
@@ -1540,6 +1557,14 @@ static void watch_segment(mg_lib *lib, u8 *seg, size_t size, bool stops)
         }
     }
     free(sites);
+    if (shadow) {
+        mg_info("ld: %s is left as the file has it, as it sums its own code: the pages of %u of its system calls and thread-pointer "
+                "reads are run from a translation (no hardware breakpoint stops a thread here), %u thread-pointer reads are answered "
+                "at their value's first use", lib->name, (unsigned)shadowed, (unsigned)at_use);
+        if (patched)
+            mg_warn("ld: %s: %u more patched as in any other library: if it sums them, it ends the process", lib->name, (unsigned)patched);
+        return;
+    }
     if (!stops) {
         mg_warn("ld: %s sums its own code, but no hardware breakpoint stops a thread here: its %u system calls and thread-pointer "
                 "reads that would take one are patched as in any other library (if it sums them, it ends the process), %u "
@@ -1615,15 +1640,16 @@ u32 mg_patch_env(const mg_lib *lib)
 
 /*
  * Whether `lib` is left as the file has it where it can be: one to be (mg_patch_lib_pristine) on a host with hardware
- * breakpoints. Its sites take breakpoints there where one has been seen to stop a thread (mg_breakpoints_stop, tried the
- * first time such a library loads); where none stops -- its system calls went to Windows' dispatcher, which answered them
- * with a status of its own, and DroidGuard's exit_group came back on a Lumia 930 -- those sites are patched, and what
- * needs no breakpoint stays as the file has it (watch_segment). Either way its private copy is patched after relocation
+ * breakpoints, or that runs code from a translation of it (mg_shadow_can). Its sites take breakpoints where one has been
+ * seen to stop a thread (mg_breakpoints_stop, tried the first time such a library loads); where none stops -- its system
+ * calls went to Windows' dispatcher, which answered them with a status of its own, and DroidGuard's exit_group came back on
+ * a Lumia 930 -- their pages are run from a translation, or those sites are patched where that cannot be, and what needs no
+ * breakpoint stays as the file has it (watch_segment). Either way its private copy is patched after relocation
  * (ld/mg_ld_text.c).
  */
 bool mg_patch_lib_watched(const mg_lib *lib)
 {
-    return mg_breakpoints_available() && mg_patch_lib_pristine(lib);
+    return mg_patch_lib_pristine(lib) && (mg_breakpoints_available() || mg_shadow_can());
 }
 
 /* ------------------------------------------------ code a library's init function unpacks */

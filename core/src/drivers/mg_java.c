@@ -43,9 +43,11 @@
 #include "../run/mg_cpu.h"
 #include "../run/mg_ipc.h"
 #include "../run/mg_storage_use.h"
+#include "../run/mg_apart.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
 #include "../adb/mg_adbd.h"
+#include "../adb/mg_sh.h"
 #include "../apk/mg_arsc.h"
 #include "mg_java.h"
 #include "mg_java_gfx.h"
@@ -207,6 +209,38 @@ static const char *text_of(mg_jobj *s)
 static volatile i32 g_theme_accent, g_theme_night;
 
 /*
+ * Who says a line of the log: with a file "log-where-<words>" in the flags folder each of the app's lines (and Google Play services') that has those words is followed by the
+ * Java stack of the thread that logged it ("java.lang.Exception: Stack trace", System.err). Up to four such files.
+ */
+static char g_log_where[4][80];
+static volatile i32 g_log_wheres = -1;
+
+static void log_where_one(const char *rest, void *user)
+{
+    int *n = (int *)user;
+    if (*n < (int)MG_COUNT(g_log_where) && rest[0]) snprintf(g_log_where[(*n)++], sizeof(g_log_where[0]), "%s", rest);
+}
+
+static void log_where(const char *msg)
+{
+    static MG_THREAD_LOCAL bool inside;
+    int i;
+    if (g_log_wheres < 0) {
+        int n = 0;
+        mg_flags_each("log-where-", log_where_one, &n);
+        g_log_wheres = n;
+    }
+    for (i = 0; i < g_log_wheres && !inside; i++)
+        if (strstr(msg, g_log_where[i])) {
+            mg_jvalue r;
+            r.j = 0;
+            inside = true;
+            if (!mg_dvm_call_static("java/lang/Thread", "dumpStack", "()V", NULL, &r)) mg_dvm_clear_pending();
+            inside = false;
+        }
+}
+
+/*
  * log(int priority, String tag, String msg): Android's priorities, 2 verbose to 7 assert, as logcat letters them. A line of
  * the layer's log holds 1 KB, and a message with a stack trace is longer: it goes in pieces, each cut at the end of one of its
  * lines, the first with the tag; at most 64. Cut at 1 KB, Yandex Maps' crash said its cause's class and half its message and
@@ -231,6 +265,7 @@ N(Native_log)
         at += n;
         if (at < len && msg[at] == '\n') at++;
     } while (at < len && ++piece < 64);
+    if (g_log_wheres) log_where(msg);
 }
 
 static mg_jobj *bytes_of(const u8 *data, size_t size)
@@ -979,14 +1014,28 @@ N(SystemClock_threadNanos) { c->ret.j = (i64)mg_thread_cpu_ns(NULL); }
  * is quiet: MicroG.boot asks for the flag gms-no-boot first and is told that it is there; later, on the main thread, it is
  * called again and told that it is not. A first sign-in waits for their check-in: nothing is put off before there was one.
  *
- * On BlackBerry 10, but for the flag gms-boot-at-once; elsewhere with the flag gms-boot-later.
+ * On BlackBerry 10 and Windows, but for the flag gms-boot-at-once; elsewhere with the flag gms-boot-later.
+ *
+ * And when that time has come, it is all of a boot only where one is owed (mg_run_services_boot_due: once a day); else MicroG.boot,
+ * which asks for that as the flag gms-boot-messages, only has the connection made that the app's cloud messages come over.
  */
 #define BOOT_AFTER_NS 8000000000ull     /* after the first frame, no sooner */
 #define BOOT_QUIET_NS 2000000000ull     /* so long the process has used less than */
 #define BOOT_QUIET_OF 3                 /* ... a third of a core */
 #define BOOT_LATEST_NS 45000000000ull   /* a game that draws all the time is never quiet: then all the same */
+#define BOOT_TAKES_LEAST_NS 12000000000ull /* done, when the process is quiet again after it, no sooner (an HP Elite x3: 10 to 11 s of work) ... */
+#define BOOT_TAKES_NS 40000000000ull    /* ... or, never quiet, when it has lived so long after it */
 enum { BOOT_NOT_ASKED, BOOT_HELD, BOOT_DUE, BOOT_DONE };
 static volatile i32 g_gms_boot;
+static volatile i32 g_gms_boot_whole;   /* 0 not asked yet, 1 all of a boot is owed here, 2 the messages alone */
+
+static bool gms_boot_messages(void)
+{
+    if (!g_gms_boot_whole)
+        g_gms_boot_whole = g_gms_boot != BOOT_NOT_ASKED && !mg_flag_kept("gms-boot-whole")
+            && !mg_run_services_boot_due(megler_storage_dir(), mg_run_config()->gms_apk_path, mg_fs_package()) ? 2 : 1;
+    return g_gms_boot_whole == 2;
+}
 
 static MG_HOSTCB void gms_boot_wait(void *arg)
 {
@@ -1011,14 +1060,34 @@ static MG_HOSTCB void gms_boot_wait(void *arg)
     }
     mg_atomic_xchg(&g_gms_boot, BOOT_DUE);
     main_wake();
+    if (gms_boot_messages()) {
+        mg_info("java: ... and are not told of Android's boot here: it was done today; what the app's cloud messages need is there now, %.1f s after its start asked for it",
+                (double)(mg_time_monotonic_ns() - held) / 1e9);
+        return;
+    }
     mg_info("java: Google Play services are told of Android's boot now, %.1f s after they asked for it", (double)(mg_time_monotonic_ns() - held) / 1e9);
+    {
+        /* (Written down as done only then: an app closed in the middle of it leaves it to the next one.) */
+        const u64 told = mg_time_monotonic_ns();
+        for (;;) {
+            u64 now;
+            at = mg_time_monotonic_ns();
+            cpu = mg_process_cpu_ns();
+            for (now = at; now - at < BOOT_QUIET_NS; now = mg_time_monotonic_ns()) {
+                mg_sleep_ns(500000000ull);
+                if (mg_run_over()) return;
+            }
+            if (now - told >= BOOT_TAKES_NS || (now - told >= BOOT_TAKES_LEAST_NS && (mg_process_cpu_ns() - cpu) * BOOT_QUIET_OF < now - at)) break;
+        }
+    }
+    mg_run_services_boot_done(megler_storage_dir(), mg_run_config()->gms_apk_path);
 }
 
 /* Whether MicroG.boot is to leave it for now (the caller says so to it as the flag gms-no-boot). */
 static bool gms_boot_hold(void)
 {
     mg_thread *t;
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || MG_HOST_WINDOWS
     if (mg_flag_kept("gms-boot-at-once")) return false;
 #else
     if (!mg_flag_kept("gms-boot-later")) return false;
@@ -1052,7 +1121,16 @@ static void gms_boot_news(void)
 N(Native_flag)
 {
     const char *name = text_of(c->args[0].l);
-    c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold());
+    c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold()) || (name && !strcmp(name, "gms-boot-messages") && gms_boot_messages());
+}
+/* gmsApart(what): Google Play services in a process of their own for an app that needs its addresses (run/mg_apart.h): 0 whether this app is to have
+   them so, 1 a run that has them so begins, 2 they run in this process. */
+N(Native_gmsApart)
+{
+    const i32 what = c->args[0].i;
+    c->ret.z = what == 0 && mg_apart_wanted();
+    if (what == 1) mg_apart_begins();
+    else if (what == 2) mg_apart_hosted();
 }
 N(Native_systemProperty)
 {
@@ -1333,6 +1411,42 @@ static void surface_news(void)
     push_event(EV_SURFACE, (int)s.seq, 0, 0);
 }
 
+/* The surface an app starts on, which is no news to it: how the NDK describes the device to its native code (AConfiguration). Whether it is another than before. */
+static bool surface_first(void)
+{
+    mg_surface s;
+    bool other;
+    mg_run_surface(&s);
+    other = s.seq != J.surface_seq;
+    J.surface_seq = s.seq;
+    mg_configuration_set(s.width, s.height, told_dpi(&s));
+    return other;
+}
+
+/* What an app starts with is not news to it; what it becomes afterwards is (battery_news, network_news, audio_output_news; the volume, media_volume_news, it reads when it first asks). */
+static void no_news_yet(void)
+{
+    J.battery_changes = mg_battery_changes();
+    mg_battery_read(&J.battery);
+    J.network_changes = mg_network_changes();
+    mg_network_read(&J.network);
+    J.audio_output_changes = mg_audio_output_changes();
+    mg_audio_output_read(&J.audio_output);
+    J.media_volume_changes = mg_media_volume_changes();
+}
+
+/*
+ * waitForShell(): the app's own code is about to begin; where the shell began the app before it was ready for it (megler_app_waits), it is waited for here,
+ * and what it told meanwhile is what the app starts with. Whether the screen is another than the one the framework has read.
+ */
+N(Native_waitForShell)
+{
+    const u32 ms = mg_run_wait_for_shell();
+    no_news_yet();
+    c->ret.z = surface_first();
+    if (ms) mg_info("java: the app's own code waited %u ms for the window and what the phone is%s", (unsigned)ms, c->ret.z ? ": the screen is another than it was begun with" : "");
+}
+
 /*
  * pollInput(): what has happened since the last call, as int[1 + 6n] --
  * n, then (phase, id, x bits, y bits) for each, then each timestamp as two words. Called by the main
@@ -1545,8 +1659,8 @@ N(Native_memoryInUse) { c->ret.j = (i64)mg_mem_usage(); }
    process or where they cannot be walked. For the budgets that are addresses there (megler.WebViewFlags). */
 N(Native_addressSpaceMb)
 {
-    u32 free_mb = 0, largest = 0, reserved = 0, committed = 0;
-    c->ret.i = sizeof(void *) == 4 && mg_host_address_space(&free_mb, &largest, &reserved, &committed) ? (i32)(free_mb + reserved + committed) : 0;
+    u32 all = 0;
+    c->ret.i = sizeof(void *) == 4 && mg_host_address_space(NULL, NULL, NULL, &all) ? (i32)all : 0;
 }
 
 /*
@@ -2404,6 +2518,24 @@ N(Native_appIcon)
     c->ret.l = apps_package_ok(package) ? apps_file(mg_sprintf("%s/%s.png", J.config->apps_dir, package)) : NULL;
 }
 
+/* apkText(apk, id), apkIcon(apk, id): a text resource and an icon of an APK on disk, by its path as the app sees it (mg_apk.h). */
+N(Native_apkText)
+{
+    char *host = mg_fs_host_path(text_of(c->args[0].l)), *text = host ? mg_apk_text(host, (u32)c->args[1].i) : NULL;
+    c->ret.l = text ? mg_dvm_new_string(text) : NULL;
+    free(text);
+    free(host);
+}
+N(Native_apkIcon)
+{
+    char *host = mg_fs_host_path(text_of(c->args[0].l));
+    size_t size = 0;
+    u8 *png = host ? mg_apk_icon_picture(host, (u32)c->args[1].i, &size) : NULL;
+    c->ret.l = png ? bytes_of(png, size) : NULL;
+    free(png);
+    free(host);
+}
+
 /* appActivities(package): that app's activities as the shell described them (megler_apk_describe_activities), the bytes of
    <package>/activities.json in the same folder; null when there are none. */
 N(Native_appActivities)
@@ -2889,6 +3021,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "adbClearKeys", NULL, Native_adbClearKeys },
     { "megler/Native", "gmsPackage", NULL, Native_gmsPackage },
     { "megler/Native", "screenWidth", NULL, Native_screenWidth },
+    { "megler/Native", "waitForShell", NULL, Native_waitForShell },
     { "megler/Native", "screenHeight", NULL, Native_screenHeight },
     { "megler/Native", "density", NULL, Native_density },
     { "megler/Native", "screenDpi", NULL, Native_screenDpi },
@@ -2939,6 +3072,8 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "appsList", NULL, Native_appsList },
     { "megler/Native", "appIcon", NULL, Native_appIcon },
     { "megler/Native", "appActivities", NULL, Native_appActivities },
+    { "megler/Native", "apkText", NULL, Native_apkText },
+    { "megler/Native", "apkIcon", NULL, Native_apkIcon },
     { "megler/Native", "appServices", NULL, Native_appServices },
     { "megler/Native", "askClearDataOf", NULL, Native_askClearDataOf },
     { "megler/Native", "askClearCacheOf", NULL, Native_askClearCacheOf },
@@ -2981,6 +3116,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "presentRect", NULL, Native_presentRect },
     { "megler/Native", "checkPartial", NULL, Native_checkPartial },
     { "megler/Native", "flag", NULL, Native_flag },
+    { "megler/Native", "gmsApart", NULL, Native_gmsApart },
     { "megler/Native", "listFolder", NULL, Native_listFolder },
     { "megler/Native", "storageThumbnail", NULL, Native_storageThumbnail },
     { "megler/Native", "askClearData", NULL, Native_askClearData },
@@ -4293,12 +4429,16 @@ static u64 memory_held(u64 used) { return used + ((u64)mg_views_kb() << 10); }
  * for no more than a twentieth of a core, and a hundredth. (An app may spend them quickly: X's WebView went from 433 MB free to
  * 84 in seventy seconds. So as soon as it holds 48 MB more than at the last walk it is as if they were short, twenty seconds at the
  * most, and with less than 1 GB free a minute is the longest wait.)
+ *
+ * And an app that stands still spends none, with fewer than 512 MB free as well: while it holds what it did at the last walk, to
+ * 4 MB, and 256 are free, a hundredth of a core is enough, and twenty seconds the longest wait. (Facebook left alone on the HP Elite
+ * x3, 479 MB free: its walks took 5% of a core for as long as it was looked at, of the 25 it used in all; 0.1.0.1008.)
  */
 bool mg_java_walk_due(u64 since, u64 took, u32 free_mb, u64 grown)
 {
     u64 wait;
     if (free_mb < 512 || grown >= (u64)48 << 20) {
-        wait = cost_wait(took, 20, 2);
+        wait = cost_wait(took, free_mb >= 256 && grown < (u64)4 << 20 ? 100 : 20, 2);
         return since >= (wait > 20000000000ull ? 20000000000ull : wait);
     }
     wait = cost_wait(took, 100, 10);
@@ -4313,6 +4453,15 @@ static void memory_look(u64 now)
     int level;
     bool no_room = false;
     char why[200];
+    /* (Addresses kept in reserve had to be given to an allocation that found no room: they are out, whatever has come free since. Of the apps on the HP Elite
+       x3 none but the two games that end for them ever took one -- Subway Surfers lived on with them, 90 to 140 MB free in stretches of 4 at most.) */
+    {
+        static u32 most;
+        u32 count = 0;
+        mg_host_reserve_held(&count);
+        if (count > most) most = count;
+        else if (count < most) mg_apart_short("an allocation found no room but in the addresses kept in reserve", 0);
+    }
     if (P.test_free >= 0) {
         free_mb = (u32)P.test_free;
         largest = P.test_largest >= 0 ? (u32)P.test_largest : free_mb;
@@ -4367,9 +4516,11 @@ static void memory_look(u64 now)
     /* (And where they are nearly gone, the address map: what holds them before something finds no room. On iOS that is often
        iOS's own -- CoreFoundation's malloc on the main thread -- which ends the process with no word of whose they were. Once
        each time they fall so low: a game may live there, and a run says six maps in all, which one that failed needs too.) */
+    mg_apart_tick();
     if (addresses && P.test_free < 0) {
         if (free_mb < 64 && !P.nearly_said) {
             P.nearly_said = true;
+            mg_apart_short("few of the process's addresses were left", 0);
             mg_host_address_map("addresses nearly gone", false);
         } else if (free_mb >= 128) P.nearly_said = false;
     }
@@ -4906,6 +5057,7 @@ static void mount_apk(void)
         if (J.config->gms_splits_dir) mount_gms_splits();
         /* (Their code compiled ahead of time, where an app's compile out of sight made it: artvm/mg_artvm.c, compile_gms.) */
         if (mg_artvm_flagged()) mg_artvm_gms_mount();
+        mg_run_services_scanned(megler_storage_dir(), J.config->gms_apk_path);
     }
     if (J.config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf"))
         mg_fs_mount("/system/priv-app/GoogleServicesFramework/GoogleServicesFramework.apk", J.config->gsf_apk_path);
@@ -5181,6 +5333,7 @@ static void apply_profile(void)
         if (mg_dvm_set_static("android/os/Build$VERSION", "SDK_INT", v)) {
             snprintf(level, sizeof(level), "%d", native_level(sdk));
             mg_sysprop_set("ro.build.version.sdk", level);
+            mg_sh_set_sdk(sdk);
             if (native_level(sdk) > sdk)
                 mg_info("java: the app is told it runs on API %d (%s), its native code API %d, the framework's: the app runs on Android API %d "
                         "and later (its minSdkVersion)", sdk, from, native_level(sdk), J.min_sdk);
@@ -5333,6 +5486,7 @@ static void register_natives(void)
     mg_dvm_register(mg_java_audio_natives());
     mg_java_media_set_host(&J.config->codec);
     mg_dvm_register(mg_java_media_natives());
+    mg_dvm_register(mg_java_encode_natives());
     mg_java_camera_set_host(&J.config->camera);
     mg_dvm_register(mg_java_camera_natives());
     mg_java_location_set_host(&J.config->location);
@@ -5496,6 +5650,7 @@ static MG_HOSTCB void main_thread(void *arg)
             }
 #endif
             mg_sysprop_set("ro.build.version.sdk", level);
+            mg_sh_set_sdk((int)sdk.i);
         } else {
             mg_dvm_clear_pending();
         }
@@ -5686,17 +5841,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
     if (config->gms_apk_path && strcmp(J.package, "com.google.android.gms") && strcmp(J.package, gms_package()))
         mg_artvm_note_gms(config->gms_apk_path, config->gms_splits_dir);
     if (config->gsf_apk_path && strcmp(J.package, "com.google.android.gsf")) mg_artvm_note_gsf(config->gsf_apk_path);
-    /* The battery the app starts with is not news to it; what it becomes afterwards is (battery_news). */
-    J.battery_changes = mg_battery_changes();
-    mg_battery_read(&J.battery);
-    /* And the network likewise (network_news). */
-    J.network_changes = mg_network_changes();
-    mg_network_read(&J.network);
-    /* And the sound's output (audio_output_news). */
-    J.audio_output_changes = mg_audio_output_changes();
-    mg_audio_output_read(&J.audio_output);
-    /* And Windows' volume (media_volume_news): the app reads it as it is when it first asks (Native.mediaVolume). */
-    J.media_volume_changes = mg_media_volume_changes();
+    no_news_yet();
     probe = mg_sprintf("%s/framework/core-oj.dex", J.root);
     if (!mg_path_stat(probe, &st, NULL)) {
         mg_run_set_error("this app is Java, and the files to run Java (Android's libcore and the framework) are not in %s", J.root);
@@ -5715,13 +5860,7 @@ static bool java_start(const megler_run_config *config, const mg_apk_info *info)
      */
     if (!mg_run_active()) mg_run_surface_start(config->width, config->height, config->density_dpi, config->rotation);
     J.orientation = -2;
-    {
-        mg_surface sf;
-        mg_run_surface(&sf);
-        J.surface_seq = sf.seq;
-        /* The device as the NDK describes it to the app's native code (AConfiguration): this surface. */
-        mg_configuration_set(sf.width, sf.height, sf.density_dpi > 0 ? sf.density_dpi : 160);
-    }
+    surface_first();
     /* A stack the size Android gives an app's main thread would be 8 MB; bytecode's frames are not on it, and 4 is room for libcore's native code. */
     J.main = mg_thread_start(main_thread, NULL, 4u << 20, "android-main");
     return J.main != NULL;

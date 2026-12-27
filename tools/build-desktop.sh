@@ -68,6 +68,8 @@ XBOX_BUILD="${MEGLER_APPX_XBOX:-0}"
 [ "$XBOX_BUILD" = 1 ] && OUT="$ROOT/build/desktop-xbox-$ARCH"
 mkdir -p "$OUT/elf" "$OUT/coff" "$OUT/app/coff"
 cd "$ROOT"
+# What the shell calls of the core's is given to it (MEGLER_API): seen here for the tests' program too, which links no shell.
+python tools/shell-calls.py || { echo "the shell of a PC's package would not link (above)" >&2; exit 1; }
 # (clang.exe is handed the ELF's paths as msys writes them, /c/...: tools/build-appx.sh, which calls this, has turned
 # msys's conversion of them off for its own tools. Megler.exe's half turns it off again below.)
 unset MSYS2_ARG_CONV_EXCL

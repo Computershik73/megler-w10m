@@ -432,7 +432,7 @@ public class AccountManager {
         android.util.Log.i(TAG, "Google Play services has not checked in yet: the sign-in waits for its check-in");
         MAIN.post(() -> {
             try {
-                android.widget.Toast.makeText(shown, "Google Play services is checking in with Google for the first time. The sign-in goes on when it is done.",
+                android.widget.Toast.makeText(shown, megler.Words.of("Google Play services is checking in with Google for the first time. The sign-in goes on when it is done."),
                     android.widget.Toast.LENGTH_LONG).show();
             } catch (Throwable t) {
                 android.util.Log.w(TAG, "the check-in's toast", t);

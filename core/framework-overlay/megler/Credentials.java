@@ -687,7 +687,7 @@ public final class Credentials {
         }
 
         @Override String what() { return "a passkey request"; }
-        @Override String title() { return rpId != null ? "Sign in to " + rpId : "Choose a sign-in"; }
+        @Override String title() { return rpId != null ? Words.of("Sign in to %s", rpId) : Words.of("Choose a sign-in"); }
         @Override boolean onlyImmediate() { return immediate; }
 
         @Override void begin(int k, CancellationSignal signal, OutcomeReceiver receiver) {
@@ -716,13 +716,13 @@ public final class Credentials {
             BeginGetCredentialResponse r = (BeginGetCredentialResponse) answer;
             Provider p = providers.get(k);
             for (CredentialEntry e : r.getCredentialEntries())
-                out.add(new Entry(Entry.CREDENTIAL, p, label(e.getSlice(), "A passkey"), intentOf(e.getSlice()), e.getBeginGetCredentialOptionId()));
+                out.add(new Entry(Entry.CREDENTIAL, p, label(e.getSlice(), Words.of("A passkey")), intentOf(e.getSlice()), e.getBeginGetCredentialOptionId()));
             for (Action a : r.getAuthenticationActions())
-                out.add(new Entry(Entry.AUTHENTICATION, p, label(a.getSlice(), "Unlock your passkeys"), intentOf(a.getSlice()), null));
+                out.add(new Entry(Entry.AUTHENTICATION, p, label(a.getSlice(), Words.of("Unlock your passkeys")), intentOf(a.getSlice()), null));
             RemoteEntry remote = r.getRemoteCredentialEntry();
-            if (remote != null) out.add(new Entry(Entry.REMOTE, p, label(remote.getSlice(), "Use a passkey on another device"), intentOf(remote.getSlice()), null));
+            if (remote != null) out.add(new Entry(Entry.REMOTE, p, label(remote.getSlice(), Words.of("Use a passkey on another device")), intentOf(remote.getSlice()), null));
             for (Action a : r.getActions())
-                out.add(new Entry(Entry.ACTION, p, label(a.getSlice(), "More options"), intentOf(a.getSlice()), null));
+                out.add(new Entry(Entry.ACTION, p, label(a.getSlice(), Words.of("More options")), intentOf(a.getSlice()), null));
         }
 
         /*
@@ -805,7 +805,7 @@ public final class Credentials {
         }
 
         @Override String what() { return "a request to make a passkey"; }
-        @Override String title() { return rpId != null ? "Save a passkey for " + rpId : "Save a passkey"; }
+        @Override String title() { return rpId != null ? Words.of("Save a passkey for %s", rpId) : Words.of("Save a passkey"); }
 
         @Override void begin(int k, CancellationSignal signal, OutcomeReceiver receiver) {
             Provider p = providers.get(k);
@@ -818,9 +818,9 @@ public final class Credentials {
             BeginCreateCredentialResponse r = (BeginCreateCredentialResponse) answer;
             Provider p = providers.get(k);
             for (CreateEntry e : r.getCreateEntries())
-                out.add(new Entry(Entry.CREDENTIAL, p, label(e.getSlice(), "Save a passkey"), intentOf(e.getSlice()), null));
+                out.add(new Entry(Entry.CREDENTIAL, p, label(e.getSlice(), Words.of("Save a passkey")), intentOf(e.getSlice()), null));
             RemoteEntry remote = r.getRemoteCreateEntry();
-            if (remote != null) out.add(new Entry(Entry.REMOTE, p, label(remote.getSlice(), "Save a passkey on another device"), intentOf(remote.getSlice()), null));
+            if (remote != null) out.add(new Entry(Entry.REMOTE, p, label(remote.getSlice(), Words.of("Save a passkey on another device")), intentOf(remote.getSlice()), null));
         }
 
         @Override Intent fillIn(Entry e) {

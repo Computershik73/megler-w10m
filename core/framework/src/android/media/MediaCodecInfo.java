@@ -6,8 +6,8 @@ import java.util.Set;
 
 /**
  * A codec the device has. Megler decodes H.264 and HEVC video and AAC (and MP3) audio through the phone's decoders, VP9 and
- * VP8 video by libvpx (core/src/drivers/mg_java_media.c); MediaCodecList lists those, with capabilities like a phone's
- * decoders.
+ * VP8 video by libvpx (core/src/drivers/mg_java_media.c), and encodes AAC (megler.media.AacEncoder); MediaCodecList lists
+ * those, with capabilities like a phone's codecs.
  */
 @SuppressWarnings({"unchecked", "rawtypes"})
 public final class MediaCodecInfo {
@@ -141,6 +141,24 @@ public final class MediaCodecInfo {
             c.mAudio = new AudioCapabilities(maxChannels);
             return c;
         }
+        /** An encoder of sound: the rates it takes, and from how many bits a second to how many. */
+        static CodecCapabilities encoder(String mime, int maxChannels, int[] profiles, int[] rates, int leastBits, int mostBits) {
+            final CodecCapabilities c = audio(mime, maxChannels, profiles);
+            c.mAudio.mRates = rates;
+            c.mAudio.mBits = new Range<>(leastBits, mostBits);
+            c.mEncoder = new EncoderCapabilities();
+            return c;
+        }
+        /** An encoder of pictures: from a surface, or from the app's own bytes in the usual orders. */
+        static CodecCapabilities pictures(String mime, int[] profiles, VideoCapabilities video) {
+            final CodecCapabilities c = video(mime, profiles, video);
+            c.colorFormats = new int[] { COLOR_FormatSurface, COLOR_FormatYUV420Flexible, COLOR_FormatYUV420SemiPlanar, COLOR_FormatYUV420Planar };
+            c.mFeatures.clear();
+            c.mEncoder = new EncoderCapabilities();
+            c.mEncoder.mPictures = true;
+            return c;
+        }
+        private EncoderCapabilities mEncoder;
         /** Sound that is taken at any rate up to one. */
         static CodecCapabilities sound(String mime, int maxChannels, int mostRate) { final CodecCapabilities c = audio(mime, maxChannels, new int[0]); c.mAudio.mMostRate = mostRate; return c; }
         public static CodecCapabilities createFromProfileLevel(String mime, int profile, int level) {
@@ -150,7 +168,7 @@ public final class MediaCodecInfo {
         public String getMimeType() { return mMime; }
         public VideoCapabilities getVideoCapabilities() { return mVideo; }
         public AudioCapabilities getAudioCapabilities() { return mAudio; }
-        public EncoderCapabilities getEncoderCapabilities() { return null; }
+        public EncoderCapabilities getEncoderCapabilities() { return mEncoder; }
         public int getMaxSupportedInstances() { return 16; }
         public MediaFormat getDefaultFormat() { MediaFormat f = new MediaFormat(); f.setString(MediaFormat.KEY_MIME, mMime); return f; }
         public boolean isFeatureSupported(String name) { return mFeatures.contains(name); }
@@ -656,10 +674,12 @@ public final class MediaCodecInfo {
         int mMostRate;
         AudioCapabilities(int maxChannels) { mMaxChannels = maxChannels; }
         protected AudioCapabilities() { this(8); }
-        public Range<Integer> getBitrateRange() { return new Range<>(8000, 510000); }
-        public int[] getSupportedSampleRates() { return mMostRate > 0 ? null : RATES.clone(); }
-        public Range<Integer>[] getSupportedSampleRateRanges() { if (mMostRate > 0) return new Range[] { new Range<>(1, mMostRate) }; Range<Integer>[] r = new Range[RATES.length]; for (int i = 0; i < RATES.length; i++) r[i] = new Range<>(RATES[i], RATES[i]); return r; }
-        public boolean isSampleRateSupported(int rate) { if (mMostRate > 0) return rate >= 1 && rate <= mMostRate; for (int r : RATES) if (r == rate) return true; return false; }
+        int[] mRates = RATES;
+        Range<Integer> mBits = new Range<>(8000, 510000);
+        public Range<Integer> getBitrateRange() { return mBits; }
+        public int[] getSupportedSampleRates() { return mMostRate > 0 ? null : mRates.clone(); }
+        public Range<Integer>[] getSupportedSampleRateRanges() { if (mMostRate > 0) return new Range[] { new Range<>(1, mMostRate) }; Range<Integer>[] r = new Range[mRates.length]; for (int i = 0; i < mRates.length; i++) r[i] = new Range<>(mRates[i], mRates[i]); return r; }
+        public boolean isSampleRateSupported(int rate) { if (mMostRate > 0) return rate >= 1 && rate <= mMostRate; for (int r : mRates) if (r == rate) return true; return false; }
         public int getMaxInputChannelCount() { return mMaxChannels; }
         public int getMinInputChannelCount() { return 1; }
         public Range<Integer>[] getInputChannelCountRanges() { return new Range[] { new Range<>(1, mMaxChannels) }; }
@@ -675,8 +695,10 @@ public final class MediaCodecInfo {
         protected EncoderCapabilities() {}
         public Range<Integer> getComplexityRange() { return new Range<>(0, 0); }
         public Range<Integer> getQualityRange() { return new Range<>(0, 0); }
-        public boolean isBitrateModeSupported(int m) { return false; }
+        boolean mPictures;
+        /* (Sound: so many bits a second, some saved up for a harder moment. Pictures: about so many over a while.) */
+        public boolean isBitrateModeSupported(int m) { return m == BITRATE_MODE_CBR || mPictures && m == BITRATE_MODE_VBR; }
         public void getDefaultFormat(MediaFormat f) {}
-        public boolean supportsFormat(MediaFormat f) { return false; }
+        public boolean supportsFormat(MediaFormat f) { final int m = f.getInteger(MediaFormat.KEY_BITRATE_MODE, BITRATE_MODE_CBR); return isBitrateModeSupported(m); }
     }
 }

@@ -143,6 +143,13 @@ int mg_apk_list_splits(const char *dir, char ***paths);
 void mg_apk_free_list(char **paths, int n);
 void mg_apk_info_free(mg_apk_info *info);
 const char *mg_apk_meta_value(const mg_apk_info *info, const char *name);
+/* Whom the APK says it is signed by, as the description of its activities has it (megler.h: "certificates", "signature_scheme",
+ * "certificate_history"), in a JSON object of its own, malloc'd; NULL when it cannot be opened. */
+char *mg_apk_signers(const char *apk_path);
+/* Text resource `id` of an APK in the phone's language, malloc'd; its icon resource `id` as a picture (a PNG; a WebP and an XML one made
+ * one), malloc'd; NULL where it has none. Each opens the APK and closes it. */
+char *mg_apk_text(const char *apk_path, u32 id);
+u8 *mg_apk_icon_picture(const char *apk_path, u32 id, size_t *size);
 /* The drawable at `path` of the APK (an adaptive icon, a vector, ...) drawn as an icon: a PNG, malloc'd, or NULL (mg_icon.h). */
 u8 *mg_apk_icon_draw(const char *apk_path, const char *path, size_t *size);
 

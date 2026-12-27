@@ -15,9 +15,11 @@
 #include "mg_fd.h"
 
 #include "../mg_core.h"
+#include "../arm/mg_shadow.h"
 #include "../artvm/mg_artvm.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
+#include "../run/mg_apart.h"
 
 typedef struct ghdr {
     u32 offset;            /* from the host block's start to the guest pointer */
@@ -647,7 +649,7 @@ static bool no_room(size_t bytes, mg_addr caller)
     }
     /* (Under ART the heap's tail goes at the next check, where the heap does not need it: artvm/mg_artvm.c, "the heap's tail".
        With nothing else to give, that is waited for a moment.) */
-    mg_artvm_heap_out("a block of the app's malloc found no room");
+    mg_artvm_heap_out("a block of the app's malloc found no room", bytes);
     return mg_make_room(bytes, "a block of the app's malloc that found no room") || mg_artvm_heap_await();
 }
 
@@ -1777,6 +1779,31 @@ u64 mg_mmap_kept_unmapped(void)
  * app has are marked. g_gone counts them in every region, so that nothing is looked up while there are none. Under the lock.
  */
 static volatile i32 g_gone;
+/*
+ * And by the megabyte of the addresses they are in (of 64-bit addresses several share a count): whether there is one near some address is asked before each
+ * read of a file (before_system_write), and was found out by a walk through the app's mappings, nine hundred of them in the Play Store.
+ */
+static volatile i32 g_gone_in[4096];
+
+static bool gone_near(const void *p, size_t size)
+{
+    mg_addr a;
+    if (size >> 20 >= 4095) return true;
+    for (a = (mg_addr)p >> 20; a <= ((mg_addr)p + size - 1) >> 20; a++) if (g_gone_in[a & 4095] > 0) return true;
+    return false;
+}
+
+/* The eight pages from `at` on whose bits are in `change`, counted in or out. */
+static void gone_count(mg_addr at, u8 change, bool on)
+{
+    int k;
+    if (at >> 20 == (at + 8 * MG_PAGE - 1) >> 20) {
+        mg_atomic_add(&g_gone_in[(at >> 20) & 4095], on ? (i32)bits_of(change) : -(i32)bits_of(change));
+        return;
+    }
+    for (k = 0; k < 8; k++) if (change >> k & 1) mg_atomic_add(&g_gone_in[((at + (mg_addr)k * MG_PAGE) >> 20) & 4095], on ? 1 : -1);
+}
+
 static void gone_mark(region *r, size_t offset, size_t size, bool on)
 {
     const size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
@@ -1791,6 +1818,7 @@ static void gone_mark(region *r, size_t offset, size_t size, bool on)
         if (!change) continue;
         r->gone[b] ^= change;
         n += bits_of(change);
+        gone_count((mg_addr)r->base + (mg_addr)b * 8 * MG_PAGE, change, on);
         /* (Not given back any more: not a zero page untouched either.) */
         if (!on && r->zero && (r->zero[b] & change)) {
             r->zero_pages -= bits_of((u8)(r->zero[b] & change));
@@ -1962,7 +1990,7 @@ static MG_HOSTCB void before_system_write(void *p, size_t size)
     u8 *at = (u8 *)p, *end = at + size;
     region *r;
     bool held;
-    if (!g_gone || !size) return;
+    if (!g_gone || !size || !gone_near(p, size)) return;
     /*
      * A thread that holds the lock already goes on under it. The write-back read the file into g_file_chunk under the lock,
      * and the host's read asks here first: once the app had given pages back (madvise -- Chromium's PartitionAlloc and V8 do
@@ -1983,7 +2011,45 @@ static MG_HOSTCB void before_system_write(void *p, size_t size)
     if (!held) mg_lock_release(&g_region_lock);
 }
 
+/*
+ * And memory the system was to read from, and could not (mg_mem_set_before_system_read): an array of Java's that nobody has
+ * touched since it was made, written to a file -- `out.write(new byte[8192])`, a file's length made of zeroes. The app's
+ * own reading would have found zeroes there; write and send said EIO.
+ */
+static MG_HOSTCB void before_system_read(const void *p, size_t size) { before_system_write((void *)p, size); }
+
+static void system_reads_and_writes(void)
+{
+    mg_mem_set_before_system_write(before_system_write);
+    mg_mem_set_before_system_read(before_system_read);
+}
+
 static volatile i32 g_file_copies;   /* regions holding a file: while there are none, a write to a file looks for none */
+/*
+ * Which they are, under the mappings' lock: each write to a file looks through these alone. It went through every region, of which TikTok Lite has seven thousand
+ * after a minute and some thirty hold a file, and a tenth to a quarter of its downloading thread's time was that.
+ */
+static region **g_with_file;
+static int g_nwith_file, g_with_file_room;
+
+static void with_file_add(region *r)
+{
+    if (g_nwith_file == g_with_file_room) {
+        g_with_file_room = g_with_file_room ? 2 * g_with_file_room : 64;
+        g_with_file = (region **)mg_realloc(g_with_file, sizeof(*g_with_file) * (size_t)g_with_file_room);
+    }
+    g_with_file[g_nwith_file++] = r;
+}
+
+static void with_file_drop(const region *r)
+{
+    int i;
+    for (i = 0; i < g_nwith_file; i++)
+        if (g_with_file[i] == r) {
+            g_with_file[i] = g_with_file[--g_nwith_file];
+            return;
+        }
+}
 
 /* Bytes copied into a region's pages, which the app may hold read-only: made writable for the copy, then given back the
    access they had. Pages the app unmapped, and pages not committed, are left. Under the lock. */
@@ -2012,10 +2078,11 @@ static void copy_into(region *r, u8 *to, const u8 *from, size_t n)
 /* `n` bytes written to `file` at `at`, into each region but `skip` that holds a copy of some of them. Under the lock. */
 static void copies_written(const region *skip, const void *file, u64 at, const u8 *buf, size_t n)
 {
-    region *r;
-    for (r = g_regions; r; r = r->next) {
+    int i;
+    for (i = 0; i < g_nwith_file; i++) {
+        region *r = g_with_file[i];
         u64 lo, hi;
-        if (r == skip || !r->file || !mg_fd_held_same(r->file, file)) continue;
+        if (r == skip || !mg_fd_held_same(r->file, file)) continue;
         lo = at > r->file_offset ? at : r->file_offset;
         hi = at + n < r->file_offset + r->file_bytes ? at + n : r->file_offset + r->file_bytes;
         if (lo < hi) copy_into(r, r->base + (size_t)(lo - r->file_offset), buf + (size_t)(lo - at), (size_t)(hi - lo));
@@ -2847,6 +2914,7 @@ static bool fixed_file_join(u8 *p, size_t len, int prot, int fd, u64 offset)
     if (r && !r->view && p == r->base && !r->file) {
         r->file = held;
         held = NULL;
+        with_file_add(r);
         r->file_offset = offset;
         r->file_bytes = len;
         r->file_prot = host_prot(prot);
@@ -2898,7 +2966,7 @@ static volatile i32 g_art_hold_left;
  * ("dalvik-ElfFile reservation for <file>"). What the thread has not come to yet when ART wants it, ART's thread copies as before.
  */
 enum { AHEAD_NONE, AHEAD_LISTED, AHEAD_COPYING, AHEAD_THERE, AHEAD_PLACE /* (addresses alone, no code: the app's own, mg_mmap_art_app) */ };
-enum { AHEAD_FILES = 4, AHEAD_APP = 3 };
+enum { AHEAD_FILES = 5, AHEAD_APP = 3, AHEAD_GMS = 4 };
 typedef struct ahead_file {
     volatile i32 state;
     u8 *lo, *hi;                       /* its code's pages */
@@ -2930,6 +2998,49 @@ static void ahead_settle(const void *p, size_t size, bool gone)
     }
 }
 
+#if MG_RESERVATION_PARTS
+/*
+ * The place of Google Play services' image of classes, and of their code behind it (mg_mmap_art_gms; MG_GMS_IMAGE_AT), held from the start too:
+ * they are opened when the app first comes to them, a second after its start, and by then a view of the app's APK stood there -- in nine starts of
+ * the Play Store of ten on the BlackBerry Leap (0.1.0.43), whose Google Play services then made every class anew. The app's own place is
+ * asked for before anything of its size is mapped.
+ */
+static struct { u8 *at, *end; } g_gms_hold;
+
+static void gms_hold_begin(void)
+{
+    u8 *const at = (u8 *)mg_mem_reserve_at((void *)(uintptr_t)MG_GMS_IMAGE_AT, MG_GMS_IMAGE_ROOM);
+    if (!at) {
+        mg_info("art: the place of Google Play services' image (%x) is taken at the start", MG_GMS_IMAGE_AT);
+        return;
+    }
+    g_gms_hold.at = at;
+    g_gms_hold.end = at + MG_GMS_IMAGE_ROOM;
+}
+
+/* What of it no one has taken, anyone's again: they are opened, or addresses have run short. */
+static bool gms_hold_give(void)
+{
+    u8 *const at = g_gms_hold.at;
+    if (!at) return false;
+    g_gms_hold.at = NULL;
+    if (at < g_gms_hold.end) mg_mem_release(at, (size_t)(g_gms_hold.end - at));
+    return true;
+}
+
+/* Addresses reserved at `p`, out of those held where they are. */
+static u8 *held_or_reserved(void *p, size_t size)
+{
+    u8 *const at = (u8 *)p;
+    if (!g_gms_hold.at || at < g_gms_hold.at || at > g_gms_hold.end || size > (size_t)(g_gms_hold.end - at)) return (u8 *)mg_mem_reserve_at(p, size);
+    if (at > g_gms_hold.at) mg_mem_release(g_gms_hold.at, (size_t)(at - g_gms_hold.at));
+    g_gms_hold.at = at + size;
+    return at;
+}
+#else
+static bool gms_hold_give(void) { return false; }
+#endif
+
 void mg_mmap_hold_for_art(void *base)
 {
     int i, held = 0;
@@ -2945,6 +3056,9 @@ void mg_mmap_hold_for_art(void *base)
     g_art_hold_left = held;
     mg_info("art: %d MB of addresses held at %p for the boot image (%d of %d pieces free at the start)", held,
             base, held, ART_HOLD_PIECES);
+#if MG_RESERVATION_PARTS
+    if (!mg_flag("art-no-gms-image")) gms_hold_begin();
+#endif
 }
 
 /* The pieces free again held again (dex2oat's runtime, run before the app's, gave the image's addresses back: mg_artvm.c). */
@@ -3087,10 +3201,11 @@ out:
 #endif
 
 /*
- * Images of classes that ART opens beside an oat file (Android's app images): two of the framework's, its DEX files' (tools/android9-art-image.sh, MEGLER_FRAMEWORK_CLASSES), and
- * the app's own (mg_mmap_art_app). Each was made for one place, its header says it and its code's, and both are held from before ART starts.
+ * Images of classes that ART opens beside an oat file (Android's app images): two of the framework's, its DEX files' (tools/android9-art-image.sh, MEGLER_FRAMEWORK_CLASSES),
+ * the app's own (mg_mmap_art_app) and that of Google Play services' code in every app (mg_mmap_art_gms). Each was made for one place, its header says it and its code's, and
+ * both are held from before ART starts.
  */
-enum { IMAGE_APP = 2, IMAGES = 3 };
+enum { IMAGE_APP = 2, IMAGE_GMS = 3, IMAGES = 4 };
 static struct { u8 *at; size_t size; } g_art_image[IMAGES];
 
 #if MG_RESERVATION_PARTS
@@ -3106,7 +3221,7 @@ static u8 *image_place(int which, const char *path, size_t *code_size)
     if (f) mg_file_close(f);
     if (!ok || g_art_image[which].at) return NULL;
     g_art_image[which].size = MG_ALIGN_UP((size_t)head[3], (size_t)MG_PAGE);
-    g_art_image[which].at = (u8 *)mg_mem_reserve_at((void *)(uintptr_t)head[2], g_art_image[which].size);
+    g_art_image[which].at = held_or_reserved((void *)(uintptr_t)head[2], g_art_image[which].size);
     *code_size = (size_t)(head[8] - head[5]);
     return (u8 *)(uintptr_t)head[5];
 }
@@ -3160,28 +3275,53 @@ void mg_mmap_art_ahead(const char *root)
  * ART has every address in the image to write anew as it opens it: the place it was made for otherwise lies in what is the Java heap's here, so all of it was read in,
  * 0.65 s before Play Store's first frame on the BlackBerry Leap, and all its pages written.
  */
-void mg_mmap_art_app(const char *host_code, const char *code)
-{
 #if MG_RESERVATION_PARTS
+static bool image_and_code_place(int which, int ahead, const char *host_code, const char *code, const char *whose)
+{
     char *image = mg_sprintf("%.*s.art", (int)(strrchr(host_code, '.') - host_code), host_code);
-    ahead_file *const a = &g_ahead[AHEAD_APP];
+    ahead_file *const a = &g_ahead[ahead];
     size_t size = 0;
-    u8 *const at = a->state == AHEAD_NONE ? image_place(IMAGE_APP, image, &size) : NULL;
+    u8 *const at = a->state == AHEAD_NONE ? image_place(which, image, &size) : NULL;
     free(image);
-    if (!at) return;
+    if (!at) return false;
     memset(a, 0, sizeof(*a));
     a->size = MG_ALIGN_UP(size, (size_t)65536);
-    a->at = (u8 *)mg_mem_reserve_at(at, a->size);
+    a->at = held_or_reserved(at, a->size);
     if (a->at) {
         a->name = mg_sprintf("dalvik-ElfFile reservation for %s", code);
         a->state = AHEAD_PLACE;
         g_aheads++;
     }
-    mg_info("art: the app's image, %u KB, %s at the place it was made for (%p), and its code, %u KB, %s at %p", (unsigned)(g_art_image[IMAGE_APP].size >> 10),
-            g_art_image[IMAGE_APP].at ? "to be" : "not to be had", (void *)g_art_image[IMAGE_APP].at, (unsigned)(a->size >> 10), a->at ? "to be" : "not to be had", (void *)at);
+    mg_info("art: %s image, %u KB, %s at the place it was made for (%p), and its code, %u KB, %s at %p", whose, (unsigned)(g_art_image[which].size >> 10),
+            g_art_image[which].at ? "to be" : "not to be had", (void *)g_art_image[which].at, (unsigned)(a->size >> 10), a->at ? "to be" : "not to be had", (void *)at);
+    return g_art_image[which].at != NULL;
+}
+#endif
+
+void mg_mmap_art_app(const char *host_code, const char *code)
+{
+#if MG_RESERVATION_PARTS
+    image_and_code_place(IMAGE_APP, AHEAD_APP, host_code, code, "the app's");
 #else
     (void)host_code;
     (void)code;
+#endif
+}
+
+/*
+ * The same of Google Play services' code in every app and the image beside it. They are opened when the app first comes to them, so what is held here is held until then. False
+ * where the image cannot be where it was made for: anywhere else it is better not opened at all. (Where nothing is held, ART asks for the place itself.)
+ */
+bool mg_mmap_art_gms(const char *host_code, const char *code)
+{
+#if MG_RESERVATION_PARTS
+    const bool there = image_and_code_place(IMAGE_GMS, AHEAD_GMS, host_code, code, "Google Play services'");
+    gms_hold_give();
+    return there;
+#else
+    (void)host_code;
+    (void)code;
+    return true;
 #endif
 }
 
@@ -3678,6 +3818,7 @@ static void region_drop(region *r)
     region **link;
     for (link = &g_regions; *link && *link != r; link = &(*link)->next) {}
     if (*link) *link = r->next;
+    if (r->file) with_file_drop(r);
     region_free(r);
 }
 
@@ -3983,6 +4124,8 @@ void mg_mmap_zero_lazy(u64 *mapped, u64 *touched)
 }
 
 #define FRESH_FROM ((size_t)256 << 10)
+/* The largest mapping the Java heap's addresses may make room for: its growth limit less what it keeps at the least, and a little more (artvm/mg_artvm.c). */
+#define HEAP_GIVES_MOST ((size_t)160 << 20)
 
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
@@ -4273,6 +4416,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             if (!r->file_bytes) {
                 fixed_dropped = r->file;
                 if (r->write_back) mg_atomic_add(&g_write_backs, -1);
+                with_file_drop(r);
                 r->file = NULL;
                 r->write_back = false;
             }
@@ -4387,15 +4531,18 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (p && searching && !lasting && was_refused(p, reserve)) p = answer_again(p, reserve, align, !go);
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
            for a probe bigger than every reserve. Under ART the heap's tail goes at the next check, where the heap does not
-           need it: artvm/mg_artvm.c, "the heap's tail". Not for a probe of a huge size.) */
-        if (!p && reserve <= ((size_t)64 << 20)) {
+           need it: artvm/mg_artvm.c, "the heap's tail", up to 160 MB of it in one stretch. Arknights asks for a block of 64 MB, which
+           il2cpp's collector maps with a little more: it was refused at once and the game wrote at 0, the heap's 96 MB given back
+           0.2 s too late, for another mapping (0.1.0.1016, HP Elite x3). Not for a probe of a huge size.) */
+        if (!p && reserve <= HEAP_GIVES_MOST) {
             static volatile i32 census_said;
-            mg_artvm_heap_out("an app's mapping found no room");
+            mg_artvm_heap_out("an app's mapping found no room", reserve);
             /* (Who holds the addresses: out_census.) */
             out_census(&census_said, "an app's mapping");
         }
+        if (!p && gms_hold_give()) p = (u8 *)reserve_app(reserve, lasting, !go);
         if (!p && mg_make_room(reserve, "an app's mapping that found no room")) p = (u8 *)reserve_app(reserve, lasting, !go);
-        if (!p && reserve <= ((size_t)64 << 20) && mg_artvm_heap_await()) p = (u8 *)reserve_app(reserve, lasting, !go);
+        if (!p && reserve <= HEAP_GIVES_MOST && mg_artvm_heap_await()) p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
         if (p && lasting) {
             int tries, made = -1;
@@ -4406,6 +4553,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (!p || (!lazy_path && !zero_lazy && !shm_none && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
             /* (No room for an ordinary mapping: the app is told its memory runs short, mg_mmap_refused. A probe of a huge size is no news.) */
             if (!p && reserve <= ((size_t)32 << 20)) mg_atomic_add(&g_mmap_refusals, 1);
+            /* (And noted for its next start, where Google Play services are in its process: run/mg_apart.h.) */
+            if (!p && reserve <= HEAP_GIVES_MOST) mg_apart_short("a mapping of the app's", (u32)(reserve >> 10));
             if (p) mg_mem_release(p, reserve);
             free(lazy_path);
             mg_set_errno(GE_NOMEM);
@@ -4439,7 +4588,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             g_zero_lazy_bytes += size;
         }
         mg_lock_release(&g_region_lock);
-        if (zero_lazy) mg_mem_set_before_system_write(before_system_write);
+        if (zero_lazy) system_reads_and_writes();
     }
     if (lazy_path) {
         mg_stat st;
@@ -4487,6 +4636,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
                 r->write_back = (prot & G_PROT_WRITE) != 0;
                 r->file_prot = host_prot(prot);
                 if (r->file) mg_atomic_add(&g_file_copies, 1);
+                if (r->file) with_file_add(r);
                 if (r->file && r->write_back) mg_atomic_add(&g_write_backs, 1);
             }
             mg_lock_release(&g_region_lock);
@@ -4677,6 +4827,7 @@ bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_h
         ok = region_cut(r, from, to - from, true) != 0;
     } else {
         *link = r->next;
+        if (r->file) with_file_drop(r);
         mg_mem_hold_places(true);
         region_release(r);
         region_free(r);
@@ -4804,6 +4955,7 @@ static int g_munmap(void *addr, size_t len)
                 t_refused[t_refused_at++ % REFUSED_KEPT] = r->base;
             }
             *link = r->next;
+            if (r->file) with_file_drop(r);
             if (r->file && r->write_back) mg_atomic_add(&g_write_backs, -1);
             if (r->oat) {
                 mg_atomic_add(&g_oat_count, -1);
@@ -5334,6 +5486,10 @@ static int g_mprotect(void *addr, size_t len, int prot)
          */
         owned = mg_ld_wait_linked(p);
         if (owned) mg_ld_text_settle(p, size);
+#if MG_ARCH_ARM32
+        /* (Of pages run from a translation of them, arm/mg_shadow.c, what was made of them so far.) */
+        if (owned && (prot & (G_PROT_WRITE | G_PROT_EXEC))) mg_shadow_drop(p, size, false);
+#endif
     }
     mg_trace("mprotect(%p, %u, prot %d)%s", addr, (unsigned)len, prot, owned ? "" : " -- not the app's memory, left alone");
     if (!owned) {
@@ -5475,6 +5631,9 @@ static int g_mprotect(void *addr, size_t len, int prot)
         return -1;
     }
     if (prot & G_PROT_EXEC) mg_icache_flush(p, size);
+#if MG_ARCH_ARM32
+    if (prot & G_PROT_EXEC) mg_shadow_protect(p, size);
+#endif
     return 0;
 }
 
@@ -6250,7 +6409,7 @@ static int g_madvise(void *addr, size_t len, int advice)
         go_kept = g_kept;
     }
     mg_lock_release(&g_region_lock);
-    if (given) mg_mem_set_before_system_write(before_system_write);
+    if (given) system_reads_and_writes();
     if (failed) {
         static volatile i32 said;
         if (mg_atomic_add(&said, 1) <= 4)

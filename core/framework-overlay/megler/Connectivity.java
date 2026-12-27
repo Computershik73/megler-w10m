@@ -419,7 +419,7 @@ public final class Connectivity {
         boolean sent = broadcast(was, now);
         android.util.Log.i(TAG, "the network is now " + now + " (it was " + was + "): " + available + " callback(s) told it is available, " + lost + " that one was lost, "
                            + capabilities + " its capabilities" + (sent ? "; CONNECTIVITY_ACTION sent" : ""));
-        try { android.app.job.JobScheduler.Impl.networkChanged(); } catch (Throwable t) { android.util.Log.w(TAG, "the jobs that wait for a network were not looked at again", t); }
+        try { android.app.job.JobScheduler.Impl.conditionsChanged(); } catch (Throwable t) { android.util.Log.w(TAG, "the jobs that wait for a network were not looked at again", t); }
     }
 
     /** CONNECTIVITY_ACTION (and the Wi-Fi's NETWORK_STATE_CHANGED_ACTION) for the change from `was` to `now`; whether one was sent. */

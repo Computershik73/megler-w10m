@@ -684,6 +684,19 @@ calls an app's main thread stood in while Windows made up its mind. Android answ
 
 The line "start: Megler's own part before the app's Application took N ms, of it (ms) ..." names what is left before the app's own code.
 
+**The app beside the window** (2026-12-27). Of what was left on the HP Elite x3 (0.1.0.1015), 0.75 to 1.0 s went by from the
+shell's first line until ART was up: the window shown, its shape waited for and what the phone is asked first, the runtime
+after them. An app's own package (one app, a phone, an app in Java) begins its app now before its window is shown
+(`AppShell::opensAtOnce`, `PlayerScreen::beginEarly`): the core is told that the shell will say when it is ready
+(`megler_app_waits`), and starts ART, the framework and the app's class loader meanwhile, with the surface's size as the last
+start had it at that shape of the screen (`LocalState\shapes.txt`). Before the app's first own code `AppRunner.run` waits for the
+shell's word (`megler_app_goes`), which comes once the window has its shape and the phone's bars are there, with whatever has
+changed since. The key store is made on a thread of its own, and NFC, the location, the count of the process's addresses and
+the theme's colours of the phone's accent are no longer asked of Windows at each start. From the shell's first line to the
+first picture, two starts each without and with it (the flag `no-early-start` leaves it out; 0.1.0.1019): Settings 1.54 and
+1.14 s, Via 1.76 and 1.29, Telegram 2.95 and 2.50, Spotify 3.16 and 2.87, Subway Surfers 2.29 and 2.08; WhatsApp's 2.48 and
+2.53 say nothing (its two were 2.94 and 2.12); the first activity began 0.27 to 0.43 s sooner in all of them.
+
 ## A game on ANGLE: Minecraft's GL thread (2026-12-16)
 
 Minecraft 1.14.60 on the Lumia 950 XL (ARM64, ANGLE over Qualcomm's desktop Direct3D 11 driver) made 12 frames a second

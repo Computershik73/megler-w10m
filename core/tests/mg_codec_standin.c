@@ -115,6 +115,15 @@ static void add_sound(decoder *d, int frames, int64_t time_us)
     d->blocks_tail = &b->next;
 }
 
+/* What a slice of the stand-in's encoder says of its picture: six bytes behind "MG"; NULL for another's. */
+static const u8 *encoded_slice(const u8 *p, size_t n)
+{
+    size_t i;
+    for (i = 0; i + 12 <= n; i++)
+        if (!p[i] && !p[i + 1] && p[i + 2] == 1 && ((p[i + 3] & 0x1f) == 5 || (p[i + 3] & 0x1f) == 1)) return p[i + 4] == 'M' && p[i + 5] == 'G' ? p + i + 6 : NULL;
+    return NULL;
+}
+
 static MEGLER_CB bool push(void *user, void *codec, const uint8_t *data, size_t size, int64_t time_us)
 {
     decoder *d = (decoder *)codec;
@@ -130,11 +139,18 @@ static MEGLER_CB bool push(void *user, void *codec, const uint8_t *data, size_t 
         d->fresh = false;
         pic = (picture *)mg_alloc(sizeof(*pic) + luma + chroma);
         memset(pic->pixels, mg_codec_standin_luma(time_us), luma);
+        memset(pic->pixels + luma, 128, chroma);
         if (d->width == 64 && d->height == 32) {
             int y;
             for (y = 0; y < 16; y++) memset(pic->pixels + (size_t)y * 64, 235, 32);
         }
-        memset(pic->pixels + luma, 128, chroma);
+        {
+            const u8 *said = encoded_slice(data, size);
+            int x, y;
+            for (y = 0; said && y < d->height; y++)
+                for (x = 0; x < d->width; x++) pic->pixels[(size_t)y * d->width + x] = said[(y >= d->height / 2) * 2 + (x >= d->width / 2)];
+            for (x = 0; said && x < (int)chroma; x++) pic->pixels[luma + x] = said[4 + (x & 1)];
+        }
         pic->p.format = MEGLER_CODEC_NV12;
         pic->p.width = d->width;
         pic->p.height = d->height;
@@ -252,9 +268,131 @@ static MEGLER_CB bool limits(void *user, int kind, megler_codec_limits *out)
     return true;
 }
 
+/* ----------------------------------------------------------------- the encoder */
+
+typedef struct unit {
+    struct unit *next;
+    megler_codec_unit u;
+    u8 bytes[80];
+} unit;
+
+typedef struct encoder {
+    megler_codec_want want;
+    int since;                         /* pictures since the last that stands alone; -1 before the first */
+    unit *held, *units, **tail, *handed;
+} encoder;
+
+static MEGLER_CB void *encode_open(void *user, int kind, const megler_codec_want *want)
+{
+    encoder *e;
+    megler_codec_limits l;
+    if (!limits(user, kind, &l) || want->width < 16 || want->height < 16 || want->bits <= 0 || want->rate <= 0) return NULL;
+    e = (encoder *)mg_alloc(sizeof(*e));
+    memset(e, 0, sizeof(*e));
+    e->want = *want;
+    e->since = -1;
+    e->tail = &e->units;
+    count(&g_counts.encoders_opened);
+    return e;
+}
+
+static u8 mean(const u8 *p, int stride, int step, int x0, int y0, int x1, int y1)
+{
+    i64 sum = 0, n = 0;
+    int x, y;
+    for (y = y0; y < y1; y++)
+        for (x = x0; x < x1; x++, n++) sum += p[(size_t)y * stride + x * step];
+    return (u8)(n ? (sum + n / 2) / n : 0);
+}
+
+static MEGLER_CB bool encode(void *user, void *encoder_, const megler_codec_picture *p, bool key)
+{
+    static const u8 mark[] = { 0, 0, 0, 1, 9, 0x10 }, sets[] = { 0, 0, 0, 1, 0x67, 0x42, 0xC0, 0x1E, 0xD9, 0, 0, 0, 1, 0x68, 0xCE, 0x3C, 0x80 };
+    encoder *e = (encoder *)encoder_;
+    const int w = e->want.width, h = e->want.height;
+    unit *u;
+    u8 *at;
+    (void)user;
+    if (p->format != MEGLER_CODEC_NV12 || p->width != w || p->height != h) return false;
+    count(&g_counts.encoded);
+    u = (unit *)mg_alloc(sizeof(*u));
+    memset(u, 0, sizeof(*u));
+    u->u.key = key || e->since < 0 || (e->want.key_every > 0 && e->since + 1 >= e->want.key_every);
+    e->since = u->u.key ? 0 : e->since + 1;
+    at = u->bytes;
+    memcpy(at, mark, sizeof(mark));
+    at += sizeof(mark);
+    if (u->u.key) {
+        memcpy(at, sets, sizeof(sets));
+        at += sizeof(sets);
+    }
+    memcpy(at, "\0\0\1", 3);
+    at[3] = u->u.key ? 0x65 : 0x41;
+    at[4] = 'M';
+    at[5] = 'G';
+    at[6] = mean(p->data, p->stride, 1, 0, 0, w / 2, h / 2);
+    at[7] = mean(p->data, p->stride, 1, w / 2, 0, w, h / 2);
+    at[8] = mean(p->data, p->stride, 1, 0, h / 2, w / 2, h);
+    at[9] = mean(p->data, p->stride, 1, w / 2, h / 2, w, h);
+    at[10] = mean(p->chroma, p->chroma_stride, 2, 0, 0, w / 2, h / 2);
+    at[11] = mean(p->chroma + 1, p->chroma_stride, 2, 0, 0, w / 2, h / 2);
+    at[12] = 0x80;
+    u->u.size = (size_t)(at + 13 - u->bytes);
+    u->u.data = u->bytes;
+    u->u.time_us = p->time_us;
+    if (e->held) {
+        *e->tail = e->held;
+        e->tail = &e->held->next;
+    }
+    e->held = u;
+    return true;
+}
+
+static MEGLER_CB void encode_end(void *user, void *encoder_)
+{
+    encoder *e = (encoder *)encoder_;
+    (void)user;
+    if (!e->held) return;
+    *e->tail = e->held;
+    e->tail = &e->held->next;
+    e->held = NULL;
+}
+
+static MEGLER_CB bool encode_pull(void *user, void *encoder_, megler_codec_unit *out)
+{
+    encoder *e = (encoder *)encoder_;
+    (void)user;
+    free(e->handed);
+    e->handed = e->units;
+    if (!e->handed) return false;
+    e->units = e->handed->next;
+    if (!e->units) e->tail = &e->units;
+    *out = e->handed->u;
+    return true;
+}
+
+static MEGLER_CB void encode_close(void *user, void *encoder_)
+{
+    encoder *e = (encoder *)encoder_;
+    megler_codec_unit u;
+    encode_end(user, e);
+    while (encode_pull(user, e, &u)) { }
+    free(e);
+    count(&g_counts.encoders_closed);
+}
+
+static MEGLER_CB void encode_bits(void *user, void *encoder_, int bits)
+{
+    (void)user;
+    ((encoder *)encoder_)->want.bits = bits;
+    mg_lock_acquire(&g_lock);
+    g_counts.bits = bits;
+    mg_lock_release(&g_lock);
+}
+
 const megler_codec_host *mg_codec_standin(void)
 {
     static const megler_codec_host host = { NULL, 4, supports, open_decoder, push, drain, pull_picture, release_picture, pull_sound, flush, close_decoder,
-                                            NULL, NULL, limits };
+                                            NULL, NULL, limits, NULL, limits, encode_open, encode, encode_end, encode_pull, encode_close, encode_bits };
     return &host;
 }

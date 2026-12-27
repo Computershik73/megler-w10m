@@ -686,7 +686,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     SOCKADDR_STORAGE ss;
     int len = 0, f = native_flags(flags);
     u32 done = 0;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (k->ping) return ping_send(k, buf, n, to, err);
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
@@ -697,6 +697,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
         r = to ? sendto(k->s, (const char *)buf + done, chunk, f, (const struct sockaddr *)&ss, len) : send(k->s, (const char *)buf + done, chunk, f);
         if (r == SOCKET_ERROR) {
             int e = WSAGetLastError();
+            if (read_mended((const char *)buf + done, (size_t)chunk, (DWORD)e, &tried)) continue;
             if (done) return (i32)done;
             *err = net_err(e);
             return -1;

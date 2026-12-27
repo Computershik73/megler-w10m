@@ -688,7 +688,16 @@ int mg_mem_writable(const void *p)
 #define BEFORE_SYSTEM_WRITE(p, n) do { if (g_before_system_write && (n)) g_before_system_write((p), (n)); if (g_nwatched && (n)) watch_system_write((p), (n)); } while (0)
 static void (*g_before_system_read)(const void *p, size_t size);
 void mg_mem_set_before_system_read(void (*fn)(const void *p, size_t size)) { g_before_system_read = fn; }
-#define BEFORE_SYSTEM_READ(p, n) do { if (g_before_system_read && (n)) g_before_system_read((p), (n)); } while (0)
+/* Whether a call that was to read [p, p + n) and could not (EFAULT) is to be made again: once, its pages made there (mg_host.h). */
+static bool read_mended(const void *p, size_t n, bool *tried)
+{
+    if (errno != EFAULT || *tried || !g_before_system_read || !n) return false;
+    *tried = true;
+    g_before_system_read(p, n);
+    return true;
+}
+/* A call that reads the app's `buf`, made again where a signal broke into it and where its pages were not there. */
+#define READING(call) ({ __typeof__(call) reading_r_; bool reading_t_ = false; do reading_r_ = (call); while (reading_r_ < 0 && (errno == EINTR || read_mended(buf, n, &reading_t_))); reading_r_; })
 
 void mg_mem_release(void *p, size_t size)
 {
@@ -1136,6 +1145,10 @@ bool mg_thread_set_priority(mg_thread *t, int level)
 void mg_thread_watch_starved(u64 after_ns) { (void)after_ns; }
 void mg_thread_set_app(mg_thread *t) { (void)t; }
 void mg_thread_priorities_off(void) { mg_atomic_xchg(&g_prio_off, 1); }
+void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
+void mg_thread_base_here(void) { }
+void mg_thread_base_behind(void) { }
+void mg_thread_told(mg_thread *t, const char *name) { (void)t; (void)name; }
 int mg_thread_lift_begin(void) { return -1; }
 void mg_thread_lift_end(int was) { (void)was; }
 int mg_thread_priority(mg_thread *t, u32 *lifts)
@@ -1287,6 +1300,20 @@ bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags)
     regs[15] = (mg_addr)uc->uc_mcontext->__ss.__pc;
     *flags = (u32)uc->uc_mcontext->__ss.__cpsr;
     if (*flags & 0x20u) regs[15] |= 1u;
+    return true;
+}
+
+/* (Into the context of the host's own signal, which its sigreturn takes back.) */
+bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags)
+{
+    ucontext_t *uc = t_interrupted_ctx;
+    int i;
+    if (!uc || !uc->uc_mcontext) return false;
+    for (i = 0; i < 13; i++) uc->uc_mcontext->__ss.__r[i] = (__uint32_t)regs[i];
+    uc->uc_mcontext->__ss.__sp = (__uint32_t)regs[13];
+    uc->uc_mcontext->__ss.__lr = (__uint32_t)regs[14];
+    uc->uc_mcontext->__ss.__pc = (__uint32_t)(regs[15] & ~(mg_addr)1);
+    uc->uc_mcontext->__ss.__cpsr = (__uint32_t)flags;
     return true;
 }
 
@@ -2255,9 +2282,7 @@ i64 mg_file_read(mg_file *f, void *buf, size_t n, int *err)
 
 i64 mg_file_write(mg_file *f, const void *buf, size_t n, int *err)
 {
-    ssize_t r;
-    BEFORE_SYSTEM_READ(buf, n);
-    do r = write(f->fd, buf, n); while (r < 0 && errno == EINTR);
+    const ssize_t r = READING(write(f->fd, buf, n));
     if (r < 0) SET_ERR();
     return r;
 }
@@ -2274,9 +2299,7 @@ i64 mg_file_pread(mg_file *f, void *buf, size_t n, u64 offset, int *err)
 
 i64 mg_file_pwrite(mg_file *f, const void *buf, size_t n, u64 offset, int *err)
 {
-    i32 r;
-    BEFORE_SYSTEM_READ(buf, n);
-    do r = mg_sys_pwrite(f->fd, buf, (u32)n, (u32)offset, (u32)(offset >> 32)); while (r < 0 && errno == EINTR);
+    const i32 r = READING(mg_sys_pwrite(f->fd, buf, (u32)n, (u32)offset, (u32)(offset >> 32)));
     if (r < 0) SET_ERR();
     return r;
 }
@@ -3092,7 +3115,7 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
     socklen_t len = 0;
     ssize_t r;
     u8 *ping = NULL;
-    BEFORE_SYSTEM_READ(buf, n);
+    bool tried = false;
     if (to && !(len = addr_to_native(to, &ss))) {
         *err = MG_NE_AFNOSUPPORT;
         return -1;
@@ -3114,7 +3137,8 @@ i32 mg_sock_send(mg_sock *k, const void *buf, u32 n, int flags, const mg_sockadd
         ping[3] = (u8)sum;
         buf = ping;
     }
-    r = sendto(k->fd, buf, n, native_flags(flags) | MSG_DONTWAIT, to ? (const struct sockaddr *)&ss : NULL, len);
+    do r = sendto(k->fd, buf, n, native_flags(flags) | MSG_DONTWAIT, to ? (const struct sockaddr *)&ss : NULL, len);
+    while (r < 0 && read_mended(buf, n, &tried));
     free(ping);
     if (r < 0) {
         *err = net_err(errno == EWOULDBLOCK ? EAGAIN : errno);
@@ -4053,6 +4077,10 @@ bool mg_host_address_space(u32 *free_mb, u32 *largest_free_mb, u32 *reserved_mb,
         prev_end = at + size;
         if (prev_end < at) break;
         at = prev_end;
+    }
+    if (!free_mb) {
+        *committed_mb = (u32)((free_b + reserved + committed) >> 20);
+        return true;
     }
     if (free_mb) *free_mb = (u32)(free_b >> 20);
     if (largest_free_mb) *largest_free_mb = (u32)(largest >> 20);

@@ -56,6 +56,13 @@ MEGLER_API int mg_codec_xaac_run(const char *streams, mg_test_sink sink, void *u
  * that has no decoder at all. mg_tests --vpx.
  */
 MEGLER_API int mg_codec_vpx_run(const char *streams, mg_test_sink sink, void *user, int *checks);
+/*
+ * Pictures encoded by the host (megler_codec_host.encode_open and what goes with it) and decoded again by it, H.264 and, where it has an
+ * encoder, H.265: a unit for each picture, at its time and in order; one that stands alone at the start, where it was asked for and as often as was
+ * said, with the parameter sets in front of it; the bits near what was asked; and each picture as it went in, near enough. `there`: an H.264
+ * encoder is expected.
+ */
+MEGLER_API int mg_codec_encode_run(const struct megler_codec_host *host, bool there, mg_test_sink sink, void *user, int *checks);
 /* Only the tests of H.265, Main and Main 10 (`how` says in their names what is different about the host this time). */
 int mg_codec_tests_h265_run(const char *streams, const struct megler_codec_host *host, const char *how, mg_test_sink sink, void *user, int *checks);
 

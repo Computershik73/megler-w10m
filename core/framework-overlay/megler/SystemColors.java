@@ -101,7 +101,44 @@ public final class SystemColors {
         return has(id) ? sColors[id - FIRST] : 0;
     }
 
+    /*
+     * They are the same for every app of the phone until its accent colour is another, and making them takes 56 ms on an HP Elite x3,
+     * of the main thread as Chrome starts: the first app that asks leaves them in the services' shared folder for the others.
+     */
     private static int[] make(int seed) {
+        final java.io.File kept = new java.io.File("/data/megler-services/palette-1-" + Integer.toHexString(seed));
+        final int n = LAST - FIRST + 1;
+        try {
+            byte[] b = readWhole(kept, 4 * n);
+            if (b.length == 4 * n) {
+                int[] out = new int[n];
+                java.nio.ByteBuffer.wrap(b).asIntBuffer().get(out);
+                return out;
+            }
+        } catch (java.io.IOException | RuntimeException e) {
+            // (none yet)
+        }
+        int[] out = makeAll(seed);
+        final java.io.File part = new java.io.File(kept.getPath() + "." + android.os.Process.myPid() + "." + System.nanoTime());
+        try {
+            java.nio.ByteBuffer b = java.nio.ByteBuffer.allocate(4 * n);
+            b.asIntBuffer().put(out);
+            part.getParentFile().mkdirs();
+            try (java.io.FileOutputStream to = new java.io.FileOutputStream(part)) { to.write(b.array()); }
+            if (!part.renameTo(kept)) part.delete();
+        } catch (java.io.IOException | RuntimeException e) {
+            part.delete();
+        }
+        return out;
+    }
+    /* (Not java.nio.file's, whose first use is a start's 25 ms of its own.) */
+    private static byte[] readWhole(java.io.File f, int most) throws java.io.IOException {
+        byte[] b = new byte[most + 1];
+        int n = 0;
+        try (java.io.FileInputStream in = new java.io.FileInputStream(f)) { for (int k; n < b.length && (k = in.read(b, n, b.length - n)) > 0; ) n += k; }
+        return java.util.Arrays.copyOf(b, n);
+    }
+    private static int[] makeAll(int seed) {
         int[] out = new int[LAST - FIRST + 1];
         int at = 0;
         for (int p = 0; p < 5; p++)
