@@ -375,6 +375,29 @@ static u32 tc_bin_bytes(u32 b)
 #define TC_CACHED 1u
 static void host_release(void *p) { free((u8 *)p - (HDR(p)->offset & ~TC_CACHED)); }
 
+/*
+ * The last small blocks that went into no cache (their thread has none, or no room in it), marked as a cache's are and kept a while before the
+ * host's heap has them: a block freed twice is found so, and the second time left alone and said. Android's jemalloc (up to Android 10) finds
+ * no such thing, it puts the block into the thread's tcache a second time, and apps with such a fault go on there; Windows' heap ends the
+ * process at once, with nothing in the log but c0000374. Bilibili's logger frees a block of no bytes twice, on threads it has just made
+ * (issue #160).
+ */
+#define RECENT 256
+static void *volatile g_recent[RECENT];
+static volatile i32 g_recent_next;
+
+/* `p` kept; the one it takes the place of, whose turn it is to go back to the host, or NULL. */
+static void *recent_put(void *p)
+{
+    void *volatile *at = &g_recent[(u32)mg_atomic_add(&g_recent_next, 1) % RECENT];
+    void *was;
+    HDR(p)->offset |= TC_CACHED;
+    do was = *at;
+    while (mg_atomic_cas_ptr(at, was, p) != was);
+    if (was) HDR(was)->offset &= ~TC_CACHED;
+    return was;
+}
+
 /* The `n` blocks of bin b freed longest ago given back to the host. */
 static void bin_release(tcache *tc, u32 b, u32 n)
 {
@@ -1135,7 +1158,11 @@ void mg_g_free(void *p)
     }
     if (HDR(p)->offset & TC_CACHED) {
         static volatile i32 said;
-        if (mg_atomic_add(&said, 1) <= 5) mg_warn("malloc: duplicate free of cached block %p (%u bytes)", p, (unsigned)size);
+        if (mg_atomic_add(&said, 1) <= 5) {
+            char by[200];
+            say_code(by, sizeof(by), (mg_addr)CALLER());
+            mg_warn("malloc: duplicate free of cached block %p (%u bytes), by %s: left alone", p, (unsigned)size, by);
+        }
         malloc_out(t, was);
         return;
     }
@@ -1149,7 +1176,8 @@ void mg_g_free(void *p)
     } else {
         mg_atomic_add(&g_malloced, -(i32)size);
     }
-    host_free(p);
+    if (USABLE(size) <= BIG_BLOCK && HDR(p)->offset <= 2 * BIG_ALIGN) p = recent_put(p);
+    if (p) host_free(p);
     malloc_out(t, was);
 }
 

@@ -11583,6 +11583,54 @@ static MG_HOSTCB void malloc_leaver_main(void *arg)
 }
 
 /*
+ * A small block freed twice by a thread without a cache of its own is left alone the second time (bionic/mg_libc_mem.c, recent_put), as one in
+ * a cache is: Android's malloc notices neither, and the host's heap ends the process for the first (Windows' with c0000374, glibc's with an abort),
+ * as it did for Bilibili's logger, whose new threads free a block of no bytes twice (issue #160). Nobody is given such a block twice.
+ */
+static int g_twice_wrong;
+static MG_HOSTCB void twice_thread(void *arg)
+{
+    static const size_t k_size[] = { 0, 1, 8, 9, 24, 100, 200, 256 };
+    void *(*gmalloc)(size_t) = (void *(*)(size_t))mg_bionic_find("malloc");
+    void (*gfree)(void *) = (void (*)(void *))mg_bionic_find("free");
+    void *many[600];
+    u32 s, i, round;
+    (void)arg;
+    if (!gmalloc || !gfree) {
+        g_twice_wrong++;
+        return;
+    }
+    for (round = 0; round < 3; round++)
+        for (s = 0; s < MG_COUNT(k_size); s++) {
+            u8 *p = (u8 *)gmalloc(k_size[s]), *a, *b;
+            gfree(p);
+            gfree(p);
+            a = (u8 *)gmalloc(k_size[s]);
+            b = (u8 *)gmalloc(k_size[s]);
+            if (!a || !b || a == b) g_twice_wrong++;
+            gfree(a);
+            gfree(b);
+            gfree(a);
+        }
+    /* (And more than are kept, so that each goes back to the host once.) */
+    for (i = 0; i < MG_COUNT(many); i++) many[i] = gmalloc(i % 300);
+    for (i = 0; i < MG_COUNT(many); i++) gfree(many[i]);
+}
+
+static void test_malloc_twice(void)
+{
+    mg_thread *t;
+    say("a small block freed twice by a thread without a cache: the second time nothing is done");
+    g_twice_wrong = 0;
+    mg_g_malloc_caches_allow(0);
+    t = mg_thread_start(twice_thread, NULL, 256u * 1024u, "twice");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    mg_g_malloc_caches_allow(-1);
+    CHECK_INT(g_twice_wrong, 0);
+}
+
+/*
  * Who made the app's malloc's blocks, and of what sizes (mg_libc_mem.c, made_marked), as the memory lines say it: nothing
  * said under the least asked for, and nothing counted afresh then; 4 MB in blocks of 64 KB said as made, all of them to
  * 128 KB, and counted afresh after.
@@ -22150,6 +22198,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("libc_more", g_failed += mg_libc_more_tests_run(scratch, g_sink, g_sink_user, &g_checks));
     GROUP("malloc_threads", test_malloc_threads());
     GROUP("malloc_made", test_malloc_made());
+    GROUP("malloc_twice", test_malloc_twice());
     GROUP("malloc_map_from", test_malloc_map_from());
     GROUP("malloc_gaps", test_malloc_gaps());
     GROUP("threads_by_name", test_threads_by_name());
