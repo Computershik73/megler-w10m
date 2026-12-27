@@ -22,7 +22,9 @@
 #include <condition_variable>
 #include <cstring>
 #include <deque>
+#include <map>
 #include <string>
+#include <tuple>
 #include <vector>
 
 namespace megler::app {
@@ -534,16 +536,19 @@ std::atomic<int64_t> gPictureBytes{0};
 /// processor reads.
 ///
 /// That one is a texture to be drawn to. As one a decoder makes its pictures in (up to 0.1.0.1014) the HP Elite x3's driver (Adreno 530)
-/// left blocks of 32 by 16 in the upper left corner out of the copies: green ones in TikTok Lite's videos, dark ones in Instagram Lite's.
+/// left parts out of the copies: blocks of 32 by 16 in the upper left corner, and at many sizes all of the colours, so that a video was green
+/// all over (540x960, 854x480). What other drivers do with either is looked at as it is first used (Codec::comesOutWhole). The flag
+/// codec-carry-decoder: a decoder's to begin with, to compare.
 struct Uploads {
     winrt::com_ptr<ID3D11Texture2D> written[3];
     winrt::com_ptr<ID3D11Texture2D> read;
     int next = 0, width = 0, height = 0;
-    bool decoders = false; // a decoder's texture after all: the driver has no NV12 one to be drawn to, or its video processor does not read it
+    bool decoders = false; // a decoder's texture after all: the driver has no NV12 one to be drawn to, or pictures do not come out whole of it
 
     HRESULT make(ID3D11Device* device, int w, int h) {
+        static const bool flagged = files::exists(platform::localStateDirectory() + L"\\flags\\codec-carry-decoder");
         if (read && w == width && h == height) return S_OK;
-        empty(decoders);
+        empty(decoders || flagged);
         D3D11_TEXTURE2D_DESC desc = {};
         desc.Width = UINT(w);
         desc.Height = UINT(h);
@@ -964,16 +969,9 @@ struct CodecHost::Codec {
         return turnIntoColour(texture.get(), slice, time / 10);
     }
 
-    /// The same of a slice of any NV12 texture on `video`'s device.
-    bool turnIntoColour(ID3D11Texture2D* texture, UINT slice, int64_t timeUs) {
-        // (The video processor uses the immediate context: under GfxHost's lock, however the decoder's own calls are made.)
-        DeviceLock device(true);
-        const uint64_t from = nowNs();
-        struct Spent {
-            uint64_t& into;
-            uint64_t from;
-            ~Spent() { into += nowNs() - from; }
-        } spent{colourNs, from};
+    /// A slice of any NV12 texture on `video`'s device turned into colour, into a texture of the pool's: `made`, the caller's. The caller
+    /// holds GfxHost's lock, however the decoder's own calls are made: the video processor uses the immediate context.
+    bool colour(ID3D11Texture2D* texture, UINT slice, GpuPool::Slot& made) {
         if (!videoProcessor()) return false;
         GpuVideo& g = *video;
         ID3D11VideoProcessorInputView* input = inputView(texture, slice);
@@ -1015,6 +1013,21 @@ struct CodecHost::Codec {
             gpuOff = true;
             return false;
         }
+        made = std::move(out);
+        return true;
+    }
+
+    /// The same, queued as a picture (MEGLER_CODEC_GPU).
+    bool turnIntoColour(ID3D11Texture2D* texture, UINT slice, int64_t timeUs) {
+        DeviceLock device(true);
+        const uint64_t from = nowNs();
+        struct Spent {
+            uint64_t& into;
+            uint64_t from;
+            ~Spent() { into += nowNs() - from; }
+        } spent{colourNs, from};
+        GpuPool::Slot out;
+        if (!colour(texture, slice, out)) return false;
         auto picture = std::make_unique<Picture>();
         picture->pool = pool;
         picture->slot = std::move(out);
@@ -1103,6 +1116,76 @@ struct CodecHost::Codec {
         return true;
     }
 
+    /// Whether pictures carried there in `uploads` come out whole on this device at this size: three of coloured squares are carried and
+    /// turned into colour, one after the other as a video's are, their colours moved on by one each time, and every second point of the last
+    /// looked at (the Adreno 530's driver had the first of a decoder's texture whole at some sizes, and left blocks out of the next). Once for
+    /// each size and kind of texture, some 30 ms; true where it could not be tried. Under GfxHost's lock.
+    bool comesOutWhole() {
+        enum { SQUARE = 64, EDGE = 3, APART = 60 };
+        static const uint8_t yuv[4][3] = {{81, 90, 240}, {41, 240, 110}, {210, 16, 146}, {235, 128, 128}}; // BT.601's red, blue, yellow and white
+        static const uint8_t bgr[4][3] = {{0, 0, 255}, {255, 0, 0}, {0, 255, 255}, {255, 255, 255}};
+        static std::map<std::tuple<int, int, bool>, bool> looked;
+        const auto key = std::make_tuple(frameWidth, frameHeight, uploads.decoders);
+        const auto known = looked.find(key);
+        if (known != looked.end()) return known->second;
+        int turn = 0;
+        const auto square = [&turn](int x, int y) { return (x / SQUARE + y / SQUARE * 2 + y / SQUARE / 2 + turn) & 3; };
+        GpuVideo& g = *video;
+        const uint64_t from = nowNs();
+        D3D11_MAPPED_SUBRESOURCE at = {};
+        std::vector<uint8_t> chroma(size_t(frameWidth) + 1);
+        GpuPool::Slot out;
+        for (; turn < 3; turn++) {
+            ID3D11Texture2D* const written = uploads.written[turn].get();
+            if (FAILED(g.immediate->Map(written, 0, D3D11_MAP_WRITE, 0, &at))) break;
+            for (int y = 0; y < frameHeight; y++) {
+                uint8_t* const row = static_cast<uint8_t*>(at.pData) + size_t(y) * at.RowPitch;
+                for (int x = 0; x < frameWidth; x += SQUARE) memset(row + x, yuv[square(x, y)][0], size_t(std::min(int(SQUARE), frameWidth - x)));
+            }
+            for (int y = 0; y < frameHeight / 2; y++) {
+                for (int x = 0; y % (SQUARE / 2) == 0 && x < frameWidth; x += 2)
+                    chroma[size_t(x)] = yuv[square(x, y * 2)][1], chroma[size_t(x) + 1] = yuv[square(x, y * 2)][2];
+                memcpy(static_cast<uint8_t*>(at.pData) + size_t(frameHeight + y) * at.RowPitch, chroma.data(), size_t(frameWidth));
+            }
+            g.immediate->Unmap(written, 0);
+            g.immediate->CopyResource(uploads.read.get(), written);
+            pool->give(std::move(out));
+            out = GpuPool::Slot();
+            if (!colour(uploads.read.get(), 0, out)) return !(vpEnumerator && !inputView(uploads.read.get(), 0));
+        }
+        turn--; // (the last one's colours)
+        if (!out.texture) return true;
+        D3D11_TEXTURE2D_DESC desc = {};
+        out.texture->GetDesc(&desc);
+        desc.Usage = D3D11_USAGE_STAGING;
+        desc.BindFlags = 0;
+        desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
+        winrt::com_ptr<ID3D11Texture2D> back;
+        int points = 0, wrong = 0;
+        if (SUCCEEDED(g.device->CreateTexture2D(&desc, nullptr, back.put()))) {
+            g.immediate->CopyResource(back.get(), out.texture.get());
+            if (SUCCEEDED(g.immediate->Map(back.get(), 0, D3D11_MAP_READ, 0, &at))) {
+                for (int y = EDGE; y < visibleHeight - EDGE; y += 2) {
+                    if (y % SQUARE < EDGE || y % SQUARE >= SQUARE - EDGE) continue;
+                    const uint8_t* const row = static_cast<const uint8_t*>(at.pData) + size_t(y) * at.RowPitch;
+                    for (int x = EDGE; x < visibleWidth - EDGE; x += 2) {
+                        if (x % SQUARE < EDGE || x % SQUARE >= SQUARE - EDGE) continue;
+                        const uint8_t *const is = row + size_t(x) * 4, *const wants = bgr[square(x, y)];
+                        points++;
+                        if (abs(is[0] - wants[0]) > APART || abs(is[1] - wants[1]) > APART || abs(is[2] - wants[2]) > APART) wrong++;
+                    }
+                }
+                g.immediate->Unmap(back.get(), 0);
+            }
+        }
+        pool->give(std::move(out));
+        if (!points) return true;
+        shellLog::write(format("codec: pictures of %dx%d carried to the graphics processor in a texture %s come out %s (%d of the %d points looked at are not as they "
+                               "should be; %.0f ms)", frameWidth, frameHeight, uploads.decoders ? "as a decoder has them" : "to be drawn to", wrong ? "NOT WHOLE" : "whole", wrong,
+                               points, double(nowNs() - from) / 1e6));
+        return looked[key] = !wrong;
+    }
+
     /// libvpx's picture, or an app's own, written into a texture and turned into colour from there (turnIntoColour). False where
     /// that cannot be done.
     bool carry(const mg_vpx_picture& pic, int64_t timeUs) {
@@ -1114,6 +1197,18 @@ struct CodecHost::Codec {
         {
             DeviceLock lock(true);
             hr = uploads.make(g.device.get(), frameWidth, frameHeight);
+            if (SUCCEEDED(hr) && !comesOutWhole()) {
+                if (!uploads.decoders) {
+                    uploads.empty(true);
+                    hr = uploads.make(g.device.get(), frameWidth, frameHeight);
+                }
+                if (SUCCEEDED(hr) && !comesOutWhole()) {
+                    fail(format("pictures of %dx%d do not come out whole of this graphics processor's driver: kept in memory instead", frameWidth, frameHeight));
+                    uploads = Uploads();
+                    gpuOff = true;
+                    return false;
+                }
+            }
             if (SUCCEEDED(hr)) {
                 written = uploads.written[uploads.next].get();
                 hr = g.immediate->Map(written, 0, D3D11_MAP_WRITE, 0, &to);
@@ -1135,9 +1230,7 @@ struct CodecHost::Codec {
         g.immediate->CopyResource(uploads.read.get(), written);
         uploads.next = (uploads.next + 1) % 3;
         colourNs += nowNs() - from;
-        const bool turned = turnIntoColour(uploads.read.get(), 0, timeUs);
-        if (!turned && vpEnumerator && !uploads.decoders && !inputView(uploads.read.get(), 0)) uploads.empty(true);
-        return turned;
+        return turnIntoColour(uploads.read.get(), 0, timeUs);
     }
 
     /// The first output type of this subtype the decoder offers, or null.
