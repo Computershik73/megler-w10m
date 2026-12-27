@@ -7200,5 +7200,43 @@ patch('runtime/monitor.cc', [
 ])
 
 
+# And a stop of all threads: the one that makes it -- the collector's, at a background thread's priority -- is above the app's for as long (MeglerLend's 3 and 4). What does
+# not wait for it, a player's decoders, kept the processors from it meanwhile: a pause of TikTok Lite's took 572 ms on a BlackBerry Leap, and its sound broke off for 507.
+# And so is each thread that runs yet and is to stop (5, with its tid), till it does: 1.3 s of a pause was the wait for one that had no processor to come to its next check on.
+patch('runtime/thread_list.cc', [
+    ('lendstopdecl', 'namespace art {\n\nusing android::base::StringPrintf;\n', 'extern "C" int (*MeglerLend)(int owner_tid, int begins);  // MEGLER: lendstopdecl (runtime/monitor.cc)\n\n', 'before'),
+    ('lendstop', '''  {
+    ScopedTrace trace("Suspending mutator threads");
+''', '''  if (MeglerLend != nullptr) {  // MEGLER: lendstop
+    MeglerLend(0, 3);
+  }
+''', 'before'),
+    ('lendstophurry', '''        thread->ClearSuspendBarrier(&pending_threads);
+        pending_threads.FetchAndSubSequentiallyConsistent(1);
+      }
+    }
+  }
+
+  // Wait for the barrier to be passed by all runnable threads. This wait
+''', '''        thread->ClearSuspendBarrier(&pending_threads);
+        pending_threads.FetchAndSubSequentiallyConsistent(1);
+      } else if (MeglerLend != nullptr) {  // MEGLER: lendstophurry
+        MeglerLend(thread->GetTid(), 5);
+      }
+    }
+  }
+
+  // Wait for the barrier to be passed by all runnable threads. This wait
+''', 'replace'),
+    ('lendstopover', '''  if (self != nullptr) {
+    VLOG(threads) << *self << " ResumeAll complete";
+''', '''  if (MeglerLend != nullptr) {  // MEGLER: lendstopover
+    MeglerLend(0, 4);
+  }
+
+''', 'before'),
+])
+
+
 write_patched()
 write_rules()
