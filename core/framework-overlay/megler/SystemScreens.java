@@ -28,6 +28,8 @@
 //    credentials), are said not to be installed (issue #103).
 //  - the files received over Bluetooth (com.android.bluetooth.action.TransferHistory, the screen of Android's Bluetooth app
 //    that Android's Settings opens at Files received via Bluetooth): none, as Windows receives them and tells no app of it.
+//  - the sign-in another app asked Google Play services' own app for (AddAccount; android.accounts.AccountManager): not an
+//    intent's, but asked for by its class as megler.AppRunner.startRequested asks for an app's activities.
 // They are made from their classes, not by the app's component factory: on Android they are the Settings app's.
 package megler;
 
@@ -60,6 +62,7 @@ public final class SystemScreens {
                         DEFAULT_APPS = DefaultApps.class.getName(), SETTINGS_SEARCH = SettingsSearch.class.getName(),
                         REQUEST_ROLE = RequestRole.class.getName(), INSTALL_CERTIFICATE = InstallCertificate.class.getName(),
                         BLUETOOTH_FILES = BluetoothFiles.class.getName();
+    public static final String ADD_ACCOUNT = AddAccount.class.getName();
 
     /** The screen of these that `i` asks for, by class, or null. */
     static String screenFor(Intent i) {
@@ -97,7 +100,7 @@ public final class SystemScreens {
 
     static boolean isScreen(String cls) {
         return ACCOUNTS.equals(cls) || APP_INFO.equals(cls) || OPEN_BY_DEFAULT.equals(cls) || DEFAULT_APPS.equals(cls) || SETTINGS_SEARCH.equals(cls)
-            || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls);
+            || REQUEST_ROLE.equals(cls) || INSTALL_CERTIFICATE.equals(cls) || BLUETOOTH_FILES.equals(cls) || ADD_ACCOUNT.equals(cls);
     }
 
     /** What the manifest would say of such an activity: the platform's theme (Settings' own for what only Settings opens), no more. */
@@ -107,6 +110,31 @@ public final class SystemScreens {
         c.kind = "activity";
         c.theme = SETTINGS_SEARCH.equals(cls) || BLUETOOTH_FILES.equals(cls) ? android.R.style.Theme_DeviceDefault_Settings : android.R.style.Theme_DeviceDefault;
         return c;
+    }
+
+    /**
+     * An account of `account_types`' first type added, in the process of the app that has the authenticator: another app's
+     * AccountManager.addAccount asked for it here, where the sign-in has the process's addresses for itself
+     * (android.accounts.AccountManager, elsewhere). Its result is whether one was added, and the app that asked is in front
+     * again as it finishes (megler.AppResults); that one finds the account among those all apps share.
+     */
+    public static final class AddAccount extends Activity {
+        @Override protected void onCreate(Bundle saved) {
+            super.onCreate(saved);
+            LinearLayout column = page(this, "Add account");
+            String[] types = getIntent().getStringArrayExtra("account_types");
+            final String type = types != null && types.length > 0 ? types[0] : "com.google";
+            add(this, column, text(this, "com.google".equals(type) ? "Signing in to Google\u2026" : "Adding an account\u2026", 17, false, 1f), 0);
+            // (Made again, for a turned screen: the request goes on by itself.)
+            if (saved != null) return;
+            AccountManager.get(this).addAccount(type, null, null, null, this, f -> {
+                String name = null;
+                try { name = f.getResult().getString(AccountManager.KEY_ACCOUNT_NAME); }
+                catch (Exception e) { android.util.Log.i("Megler", "the account was not added: " + e); }
+                setResult(name != null ? RESULT_OK : RESULT_CANCELED);
+                finish();
+            }, null);
+        }
     }
 
     // ---- what both screens are made of
