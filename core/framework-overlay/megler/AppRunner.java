@@ -1894,7 +1894,13 @@ public final class AppRunner {
                 android.util.Log.w("Megler", "onLowMemory of " + c.getClass().getName(), e);
             }
         }
-        Runtime.getRuntime().gc();
+        // (Not here: Runtime.gc returns when the collection has ended, and Reddit's main thread stood in it for 1 to 5 s each time
+        // on an iPad 2, once a minute while the addresses stayed short. ART's own goes on alongside the app.)
+        Thread collection = new Thread("low memory") {
+            @Override public void run() { Runtime.getRuntime().gc(); }
+        };
+        collection.setDaemon(true);
+        collection.start();
     }
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
