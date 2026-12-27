@@ -2675,10 +2675,11 @@ static int bind_class(void *env, const char *cls_name, bool *full)
  * (mg_thread_waits_for, mg_host.h). And asks whether the calling thread has one to lend (2); and says that it stops all others (3: a collector's pause), which of them it
  * waits for (5, each that runs yet: that one is hurried, mg_thread_hurry), and that they go on (4). The flag no-lending: nothing of it.
  *
- * A task still in its executor's queue has nobody to lend to: ART says so with -1, wakes the waiter after 4 ms, and asks again as it parks anew. The flag trace-task-waits: each such
- * wait of 20 ms and more in the log, how long of it in the queue, and who ran the task.
+ * A task still in its executor's queue has nobody to lend to yet: ART says so with -1, and lends to every thread of that executor (6, each) till the wait is over; where it does not find
+ * them it wakes the waiter after 4 ms, and asks again as it parks anew. The flag trace-task-waits: each such wait of 20 ms and more in the log, how long of it before a thread was known
+ * to run the task, and who that was, or how many had the waiter's priority.
  */
-static __thread struct { u64 since, began; u64 queued; int tid; char who[40]; } t_task;
+static __thread struct { u64 since, began; u64 queued; int tid, pool; char who[40]; } t_task;
 static int g_task_trace = -1;
 
 static void task_wait(int tid, bool begins)
@@ -2692,11 +2693,17 @@ static void task_wait(int tid, bool begins)
         }
         t_task.since = now;
         t_task.tid = tid;
+        t_task.pool = 0;
         if (tid > 0 && !mg_thread_name_if_live(mg_gthread_host_of_tid(tid), t_task.who, sizeof(t_task.who))) t_task.who[0] = 0;
         return;
     }
-    if (t_task.tid < 0) {
+    if (t_task.tid < 0 && !t_task.pool) {
         t_task.queued += now - t_task.since;
+    } else if (t_task.tid < 0) {
+        if (now - t_task.began >= 20000000ull)
+            mg_info("art: %s waited %u ms for a task in the queue of %d threads, which had its priority", mg_thread_name(mg_thread_current()), (unsigned)((now - t_task.began) / 1000000u), t_task.pool);
+        t_task.began = now;
+        t_task.queued = 0;
     } else if (now - t_task.began >= 20000000ull) {
         mg_info("art: %s waited %u ms for a task of another thread's, %u of them till %s took it up", mg_thread_name(mg_thread_current()), (unsigned)((now - t_task.began) / 1000000u), (unsigned)(t_task.queued / 1000000u),
                 t_task.who[0] ? t_task.who : "a thread");
@@ -2745,8 +2752,13 @@ static int monitor_waits(int tid, int what)
         return 0;
     }
     if (g_task_trace < 0) g_task_trace = mg_flag("trace-task-waits") ? 1 : 0;
+    if (what == 6) {
+        mg_thread_waits_for_too(mg_gthread_host_of_tid(tid));
+        t_task.pool++;
+        return 0;
+    }
     if (g_task_trace) task_wait(tid, what != 0);
-    if (tid < 0) return 0;
+    if (tid < 0 && what) return 0;
     if (what) mg_thread_waits_for(mg_gthread_host_of_tid(tid));
     else mg_thread_waits_over();
     return 0;

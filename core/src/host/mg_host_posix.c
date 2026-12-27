@@ -1578,7 +1578,7 @@ struct mg_thread {
     volatile bool placed, by_app;
 #if defined(__QNXNTO__)
     /* Whom it waits for, and to whom it lent its priority for that (mg_thread_waits_for); how many lend it theirs now, and the highest (g_lend_lock). */
-    mg_thread *waits_for, *lent[4];
+    mg_thread *waits_for, *lent[12];
     int nlent, lenders, lent_level;
 #endif
     /* In a copy of the process (mg_host_fork): a thread of the parent's, which is not here. Nothing is sent to it. */
@@ -1916,7 +1916,7 @@ void mg_thread_waits_for(mg_thread *owner)
     pthread_mutex_lock(&g_lend_lock);
     me->waits_for = owner;
     level = me->lenders > 0 && me->lent_level > me->level ? me->lent_level : me->level;
-    for (t = owner, n = 0; level > 0 && t && t != me && t->listed && n < (int)MG_COUNT(me->lent); t = t->waits_for) {
+    for (t = owner, n = 0; level > 0 && t && t != me && t->listed && n < 4; t = t->waits_for) {
         if (t->lenders++ == 0 || level > t->lent_level) {
             t->lent_level = level;
             if (level > t->level || t->by_app) prio_give(t->t, level > t->level ? level : t->level, false);
@@ -1928,13 +1928,32 @@ void mg_thread_waits_for(mg_thread *owner)
     pthread_rwlock_unlock(&g_list_lock);
 }
 
+void mg_thread_waits_for_too(mg_thread *t)
+{
+    mg_thread *const me = t_current;
+    int level;
+    if (!me || !t || t == me || g_prio_off) return;
+    pthread_rwlock_rdlock(&g_list_lock);
+    pthread_mutex_lock(&g_lend_lock);
+    level = me->lenders > 0 && me->lent_level > me->level ? me->lent_level : me->level;
+    if (level > 0 && t->listed && me->nlent < (int)MG_COUNT(me->lent)) {
+        if (t->lenders++ == 0 || level > t->lent_level) {
+            t->lent_level = level;
+            if (level > t->level || t->by_app) prio_give(t->t, level > t->level ? level : t->level, false);
+        }
+        me->lent[me->nlent++] = t;
+    }
+    pthread_mutex_unlock(&g_lend_lock);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
 bool mg_thread_can_lend(void) { return t_current && !g_prio_off && (t_current->level > 0 || t_current->lenders > 0); }
 
 void mg_thread_waits_over(void)
 {
     mg_thread *const me = t_current;
     int i;
-    if (!me || !me->waits_for) return;
+    if (!me || (!me->waits_for && !me->nlent)) return;
     pthread_rwlock_rdlock(&g_list_lock);
     pthread_mutex_lock(&g_lend_lock);
     me->waits_for = NULL;

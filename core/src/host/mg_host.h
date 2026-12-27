@@ -358,6 +358,8 @@ MG_HOSTAPI bool mg_thread_set_priority_of_app(mg_thread *t, int level);
  */
 #if defined(__QNXNTO__)
 MG_HOSTAPI void mg_thread_waits_for(mg_thread *owner);
+/* And for `t` beside it, one of several of which any may do what the caller waits for (the threads of a pool); till mg_thread_waits_over, which is for all of them. */
+MG_HOSTAPI void mg_thread_waits_for_too(mg_thread *t);
 MG_HOSTAPI void mg_thread_waits_over(void);
 MG_HOSTAPI bool mg_thread_can_lend(void);          /* whether the caller's priority is above normal */
 /*
@@ -370,6 +372,7 @@ MG_HOSTAPI void mg_thread_hurry(mg_thread *t);
 MG_HOSTAPI void mg_thread_before_all(bool begins);
 #else
 #define mg_thread_waits_for(owner) ((void)(owner))
+#define mg_thread_waits_for_too(t) ((void)(t))
 #define mg_thread_waits_over() ((void)0)
 #define mg_thread_can_lend() false
 #define mg_thread_stops_others(begins) ((void)(begins))
