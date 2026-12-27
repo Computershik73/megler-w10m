@@ -304,6 +304,7 @@ typedef struct mg_gthread {
     /* Its stack to be committed as it grows, from its top this many KB (mg_pthread.c, stack_lazy_kb: ART's threads), 0 whole. */
     u32 stack_lazy_kb;
     struct mg_gthread *next;
+    void *vfork_child;                 /* the vfork whose child's part it runs, in this process (mg_proc.c); NULL: none */
 } mg_gthread;
 
 /* The calling thread's guest state, made on first use (a host thread that walks into guest code is adopted). */
@@ -936,6 +937,20 @@ void mg_stacks_census(char *out, size_t cap);
  */
 int mg_proc_fork(u32 clone_flags, void *ptid, void *ctid, const char *how);
 bool mg_proc_copy_fits(u64 limit, u64 physical, u64 usage, u64 commit);   /* in what the app may use (mg_proc.c) */
+#if MG_ARCH_ARM32
+/*
+ * A vfork's child whose part the thread that made it runs in this process (mg_proc.c): how many there are now; a system call by number at its trap, and a fault that
+ * takes the parent back (mg_core.c). MG_VFORK_CALL stands first in the functions of libc's that ask something of the system for the process: called in such a part,
+ * they have the copy of the process made after all, and go on in it.
+ */
+extern volatile i32 mg_vfork_children;
+bool mg_proc_vfork_svc(u32 *regs, u32 *cpsr, mg_addr pc, mg_addr *target);
+bool mg_proc_vfork_fault(mg_fault *f);
+void mg_proc_vfork_call(void);
+#define MG_VFORK_CALL() do { if (mg_vfork_children) mg_proc_vfork_call(); } while (0)
+#else
+#define MG_VFORK_CALL() ((void)0)
+#endif
 int mg_proc_wait(int sel, int options, int *status, int *si_code);
 /* kill of another process of the app's: 1 done, 0 not one of the table's (the caller goes on as before), -1 with errno. */
 int mg_proc_kill(int pid, int sig);

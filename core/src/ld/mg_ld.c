@@ -2937,6 +2937,19 @@ mg_lib *mg_ld_lib_of(const void *addr)
     return NULL;
 }
 
+bool mg_ld_lib_imports_any(mg_lib *lib, const char *const *names)
+{
+    u32 i;
+    int k;
+    if (!lib->symtab || !lib->strtab || (lib->text && !mg_ld_text_page_in(lib->symtab, (size_t)lib->nsyms * sizeof(ElfW(Sym))))) return true;
+    for (i = 1; i < lib->nsyms; i++) {
+        const ElfW(Sym) *s = &lib->symtab[i];
+        if (s->st_shndx != 0 || !s->st_name) continue;
+        for (k = 0; names[k]; k++) if (!strcmp(lib->strtab + s->st_name, names[k])) return true;
+    }
+    return false;
+}
+
 void *mg_ld_lib_base(const mg_lib *lib) { return lib->base; }
 size_t mg_ld_lib_span(const mg_lib *lib) { return (size_t)lib->vmax; }
 

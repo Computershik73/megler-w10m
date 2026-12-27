@@ -15372,6 +15372,111 @@ static void test_swp(mg_lib *lib)
 #endif
 
 #if MG_ARCH_ARM32
+/*
+ * vfork by its number: the child's part run in the thread that made it, no copy of the process made (bionic/mg_proc.c), as TikTok's libmetasec_ov.so has it for
+ * a command every second or two; and the copy made after all where the child asks for something else. What each step is: guest/t_vfork.c.
+ */
+static void test_vfork_in_place(void)
+{
+    static const char *const fns[] = { "t_vfork_sh", "t_vfork_fds", "t_vfork_regs", "t_vfork_copy", "t_vfork_libc", "t_vfork_sh" };
+    mg_lib *lib = mg_ld_load("libt_vfork.so");
+    size_t i;
+    say("guest library: a vfork's child in its parent's thread");
+    CHECK(lib != NULL && mg_ld_init(lib));
+    if (!lib) return;
+    for (i = 0; i < MG_COUNT(fns); i++) {
+        const int r = FN(lib, int (*)(void), fns[i])();
+        if (r) say("  %s: step %d", fns[i], r);
+        CHECK_INT(r, 0);
+    }
+    CHECK_INT(mg_vfork_children, 0);
+}
+
+/*
+ * A library left as its file has it, all its code run from a translation (arm/mg_shadow.c), against the same code patched as any other library's: the same
+ * numbers of every function (guest/t_shadow_shapes.S, t_shadow.c), the file's bytes still there; from four threads at once; and after the translation was dropped.
+ * (Two are told what they are to come to: a system call and a read of the thread pointer under a condition, in ARM code, which no compiler makes, are left as they
+ * are in a patched library, and only the translation answers them.)
+ */
+static const char *const g_shadow_shapes[] = { "sh_t_pcs", "sh_t_adds", "sh_t_its", "sh_t_tables", "sh_t_calls", "sh_t_vfp", "sh_t_svc", "sh_t_junk", "sh_t_lr", "sh_t_tp", "sh_t_wide",
+                                               "sh_a_pcs", "sh_a_conds", "sh_a_tables", "sh_a_vfp", "sh_a_svc", "sh_a_tp", "sh_a_lr" };
+static const char *const g_shadow_works[] = { "work_t", "work_a" };
+enum { SHADOW_ARGS = 24, SHADOW_SEEDS = 6 };
+static bool shadow_tp(size_t i) { return strstr(g_shadow_shapes[i], "_tp") != NULL; }       /* (gives the thread's own pointer) */
+static u32 g_shadow_shape[MG_COUNT(g_shadow_shapes)][SHADOW_ARGS], g_shadow_work[MG_COUNT(g_shadow_works)][SHADOW_SEEDS];
+static mg_lib *g_shadow_lib;
+static volatile i32 g_shadow_wrong;
+static MG_HOSTCB void shadow_thread(void *unused)
+{
+    size_t i;
+    int k;
+    (void)unused;
+    /* (Not work_t and work_a: they have their table and seed in the library's data.) */
+    for (k = 0; k < SHADOW_ARGS; k++)
+        for (i = 0; i < MG_COUNT(g_shadow_shapes); i++)
+            if (FN(g_shadow_lib, u32 (*)(int), g_shadow_shapes[i])(k) != (shadow_tp(i) ? (u32)(mg_addr)mg_guest_tp_get() : g_shadow_shape[i][k])) mg_atomic_add(&g_shadow_wrong, 1);
+}
+
+static void test_shadow(void)
+{
+    static u8 mem[2048], was[256 * 1024];
+    mg_lib *plain = mg_ld_load("libt_shadow_plain.so"), *lib = mg_ld_load("libt_shadow.so");
+    mg_shadow_stats st;
+    mg_thread *t[4];
+    const u8 *text;
+    size_t i, size, at;
+    u32 pages;
+    int k, turn;
+    say("guest library: a library's code run from a translation, its bytes left as they are");
+    CHECK(plain != NULL && lib != NULL && mg_ld_init(plain) && mg_ld_init(lib));
+    if (!plain || !lib || !mg_shadow_can()) return;
+    for (i = 0; i < MG_COUNT(g_shadow_shapes); i++)
+        for (k = 0; k < SHADOW_ARGS; k++)
+            g_shadow_shape[i][k] = !strcmp(g_shadow_shapes[i], "sh_a_svc") ? 0 : shadow_tp(i) ? (u32)(mg_addr)mg_guest_tp_get() : FN(plain, u32 (*)(int), g_shadow_shapes[i])(k);
+    for (i = 0; i < MG_COUNT(g_shadow_works); i++)
+        for (k = 0; k < SHADOW_SEEDS; k++) g_shadow_work[i][k] = FN(plain, u32 (*)(u32, u8 *, u32), g_shadow_works[i])((u32)k * 77 + 1, mem, 1500);
+    {
+        mg_addr from = ~(mg_addr)0, to = 0;
+        for (k = 0; k < lib->ncode; k++) {
+            if (lib->code[k][0] < from) from = lib->code[k][0];
+            if (lib->code[k][1] > to) to = lib->code[k][1];
+        }
+        CHECK(from < to);
+        if (from >= to) return;
+        text = lib->base + from;
+        size = (size_t)(to - from);
+    }
+    CHECK(size <= sizeof(was));
+    if (size > sizeof(was)) return;
+    memcpy(was, text, size);
+    CHECK(mg_shadow_add(text, size, text, size));
+    pages = mg_shadow_protect(text, size);
+    CHECK(pages >= 3);
+    g_shadow_lib = lib;
+    for (turn = 0; turn < 2; turn++) {
+        for (i = 0; i < MG_COUNT(g_shadow_shapes); i++)
+            for (k = 0; k < SHADOW_ARGS; k++) {
+                const u32 r = FN(lib, u32 (*)(int), g_shadow_shapes[i])(k);
+                if (r != g_shadow_shape[i][k]) say("  %s(%d): %x, not %x", g_shadow_shapes[i], k, r, g_shadow_shape[i][k]);
+                CHECK(r == g_shadow_shape[i][k]);
+            }
+        for (i = 0; i < MG_COUNT(g_shadow_works); i++)
+            for (k = 0; k < SHADOW_SEEDS; k++) CHECK(FN(lib, u32 (*)(u32, u8 *, u32), g_shadow_works[i])((u32)k * 77 + 1, mem, 1500) == g_shadow_work[i][k]);
+        /* (The second turn anew: what was translated is forgotten, the pages stay shut.) */
+        if (!turn) mg_shadow_drop(text, size, false);
+    }
+    g_shadow_wrong = 0;
+    mg_shadow_drop(text, size, false);
+    for (k = 0; k < 4; k++) t[k] = mg_thread_start(shadow_thread, NULL, 512 * 1024, "shadow");
+    for (k = 0; k < 4; k++) if (t[k]) mg_thread_join(t[k]);
+    CHECK_INT(g_shadow_wrong, 0);
+    mg_shadow_get_stats(&st);
+    say("  %u pages, %u blocks, %u bytes of translation, %u fetches answered, %u ways out led on", st.pages, st.blocks, st.bytes, st.fetches, st.links);
+    CHECK(st.blocks > 50 && st.links > 50);
+    for (at = 0; at < size && text[at] == was[at]; at++) {}
+    CHECK(at == size);
+}
+
 static void test_droidguard_syscall(const mg_lib *basic)
 {
     mg_lib *lib;
@@ -17777,6 +17882,8 @@ static void test_guest(const char *libdir, const char *scratch)
 
 #if MG_ARCH_ARM32
     test_droidguard_syscall(basic);
+    test_vfork_in_place();
+    test_shadow();
     test_pristine_sites();
     test_pristine_tp_use();
     /* Both ISAs must return the shim pid (4242), never the host kernel's pid.

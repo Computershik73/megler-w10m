@@ -430,6 +430,8 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         if (mg_shadow_fault(f)) return true;
         pc = MG_CODE_ADDR(f->regs[MG_REG_PC]);
     }
+    /* The parent of a vfork's child that has a copy of the process of its own now goes back to its vfork (bionic/mg_proc.c). */
+    if (mg_vfork_children && f->kind == MG_FAULT_ACCESS && mg_proc_vfork_fault(f)) return true;
 #endif
 #if MG_ARCH_X86_64 || MG_ARCH_X86
     /*
@@ -509,6 +511,12 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         if (mg_patch_svc_target(pc, &target)) {
             u32 nr = f->regs[7], args[4];
             pc = mg_shadow_pc(pc);                     /* (one in a translation: the library's place, in what is said) */
+            /* A vfork, and what its child does, in this very thread (bionic/mg_proc.c). */
+            if ((nr == 190 || mg_vfork_children) && mg_proc_vfork_svc((u32 *)f->regs, f->cpsr, pc, &target)) {
+                mg_atomic_add(&g_trap_svc_calls, 1);
+                mg_fault_resume_at(f, target);
+                return true;
+            }
             if (nr == 248 && exit_contained(f, (int)f->regs[0], "exit_group")) return true;
             args[0] = f->regs[0];
             args[1] = f->regs[1];

@@ -2797,6 +2797,7 @@ static int g_open(const char *path, int flags, int mode)
     mg_stat st;
     int fd, err = 0, hf = 0, acc = flags & G_O_ACCMODE, mf;
     (void)mode;
+    MG_VFORK_CALL();
     mg_trace("open(%s, 0x%x)", path ? path : "(null)", (unsigned)flags);
     if (path && *path) open_counted(path);
     if (!path || !*path) {
@@ -2993,6 +2994,7 @@ static int g_close(int fd)
 {
     gobj *o;
     bool unavailable;
+    MG_VFORK_CALL();
     io_init();
     if (fd < 0 || fd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
@@ -7163,8 +7165,10 @@ static i32 ino_read(gobj *o, void *buf, u32 n)
 
 static int g_dup_at(int fd, int at_least, bool cloexec)
 {
-    gobj *o = fd_get(fd);
+    gobj *o;
     int nfd;
+    MG_VFORK_CALL();
+    o = fd_get(fd);
     if (!o) {
         mg_set_errno(GE_BADF);
         return -1;
@@ -7186,6 +7190,7 @@ static int g_dup(int fd) { return g_dup_at(fd, 0, false); }
 static int g_dup3(int fd, int nfd, int flags)
 {
     gobj *o, *old;
+    MG_VFORK_CALL();
     if (nfd < 0 || nfd >= MAX_FDS) {
         mg_set_errno(GE_BADF);
         return -1;
