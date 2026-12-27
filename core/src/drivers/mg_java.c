@@ -206,6 +206,38 @@ static const char *text_of(mg_jobj *s)
 static volatile i32 g_theme_accent, g_theme_night;
 
 /*
+ * Who says a line of the log: with a file "log-where-<words>" in the flags folder each of the app's lines (and Google Play services') that has those words is followed by the
+ * Java stack of the thread that logged it ("java.lang.Exception: Stack trace", System.err). Up to four such files.
+ */
+static char g_log_where[4][80];
+static volatile i32 g_log_wheres = -1;
+
+static void log_where_one(const char *rest, void *user)
+{
+    int *n = (int *)user;
+    if (*n < (int)MG_COUNT(g_log_where) && rest[0]) snprintf(g_log_where[(*n)++], sizeof(g_log_where[0]), "%s", rest);
+}
+
+static void log_where(const char *msg)
+{
+    static MG_THREAD_LOCAL bool inside;
+    int i;
+    if (g_log_wheres < 0) {
+        int n = 0;
+        mg_flags_each("log-where-", log_where_one, &n);
+        g_log_wheres = n;
+    }
+    for (i = 0; i < g_log_wheres && !inside; i++)
+        if (strstr(msg, g_log_where[i])) {
+            mg_jvalue r;
+            r.j = 0;
+            inside = true;
+            if (!mg_dvm_call_static("java/lang/Thread", "dumpStack", "()V", NULL, &r)) mg_dvm_clear_pending();
+            inside = false;
+        }
+}
+
+/*
  * log(int priority, String tag, String msg): Android's priorities, 2 verbose to 7 assert, as logcat letters them. A line of
  * the layer's log holds 1 KB, and a message with a stack trace is longer: it goes in pieces, each cut at the end of one of its
  * lines, the first with the tag; at most 64. Cut at 1 KB, Yandex Maps' crash said its cause's class and half its message and
@@ -230,6 +262,7 @@ N(Native_log)
         at += n;
         if (at < len && msg[at] == '\n') at++;
     } while (at < len && ++piece < 64);
+    if (g_log_wheres) log_where(msg);
 }
 
 static mg_jobj *bytes_of(const u8 *data, size_t size)
