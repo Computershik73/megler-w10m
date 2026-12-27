@@ -1021,7 +1021,8 @@ N(SystemClock_threadNanos) { c->ret.j = (i64)mg_thread_cpu_ns(NULL); }
 #define BOOT_QUIET_NS 2000000000ull     /* so long the process has used less than */
 #define BOOT_QUIET_OF 3                 /* ... a third of a core */
 #define BOOT_LATEST_NS 45000000000ull   /* a game that draws all the time is never quiet: then all the same */
-#define BOOT_TAKES_NS 40000000000ull    /* done, when the app has lived so long after it */
+#define BOOT_TAKES_LEAST_NS 12000000000ull /* done, when the process is quiet again after it, no sooner (an HP Elite x3: 10 to 11 s of work) ... */
+#define BOOT_TAKES_NS 40000000000ull    /* ... or, never quiet, when it has lived so long after it */
 enum { BOOT_NOT_ASKED, BOOT_HELD, BOOT_DUE, BOOT_DONE };
 static volatile i32 g_gms_boot;
 static volatile i32 g_gms_boot_whole;   /* 0 not asked yet, 1 all of a boot is owed here, 2 the messages alone */
@@ -1064,10 +1065,17 @@ static MG_HOSTCB void gms_boot_wait(void *arg)
     }
     mg_info("java: Google Play services are told of Android's boot now, %.1f s after they asked for it", (double)(mg_time_monotonic_ns() - held) / 1e9);
     {
+        /* (Written down as done only then: an app closed in the middle of it leaves it to the next one.) */
         const u64 told = mg_time_monotonic_ns();
-        while (mg_time_monotonic_ns() - told < BOOT_TAKES_NS) {
-            mg_sleep_ns(1000000000ull);
-            if (mg_run_over()) return;
+        for (;;) {
+            u64 now;
+            at = mg_time_monotonic_ns();
+            cpu = mg_process_cpu_ns();
+            for (now = at; now - at < BOOT_QUIET_NS; now = mg_time_monotonic_ns()) {
+                mg_sleep_ns(500000000ull);
+                if (mg_run_over()) return;
+            }
+            if (now - told >= BOOT_TAKES_NS || (now - told >= BOOT_TAKES_LEAST_NS && (mg_process_cpu_ns() - cpu) * BOOT_QUIET_OF < now - at)) break;
         }
     }
     mg_run_services_boot_done(megler_storage_dir(), mg_run_config()->gms_apk_path);

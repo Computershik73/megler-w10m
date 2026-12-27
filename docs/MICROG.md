@@ -225,7 +225,7 @@ quiet for two, or after 45 seconds in any case, one of two things happens:
   days have gone by without. What their modules do with it for their files'
   sake -- their jobs, their server's flags, the check-in -- is done then.
   `services/boot-done.txt` says when it last was, and with which APK, once the
-  app has lived for 40 seconds after it;
+  process is quiet again 12 seconds or more after it, or has lived for 40;
 - else their service that keeps the connection cloud messages come over
   (`com.google.android.gms.gcm.GcmService`) is started, for an app whose
   manifest takes such messages (`MicroG.messages`). Their boot work had made
