@@ -819,6 +819,16 @@ MG_HOSTAPI void mg_tls_set_ending(u32 key, void *value);
 /* What the C runtime's malloc takes its blocks from, in words for the log: on Windows its heap's kind ("the segment heap",
    "the NT heap"), read from the heap's own header. */
 MG_HOSTAPI const char *mg_heap_kind(void);
+/*
+ * Called every ten seconds: what that heap keeps of the system's memory and has not needed since goes back, by halves; `all`,
+ * whatever it does not need now (the app is out of sight). How it stands in words, "" where the host's heap sees to that
+ * itself (everywhere but on QNX).
+ */
+#if defined(__QNXNTO__)
+MG_HOSTAPI void mg_heap_look_after(bool all, char *out, size_t size);
+#else
+#define mg_heap_look_after(all, out, size) ((void)(all), (void)((out)[0] = 0))
+#endif
 
 /* ------------------------------------------------- the guest thread pointer
  *

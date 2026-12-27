@@ -1396,6 +1396,11 @@ static void close_window(void)
         files_say("", &C.files);
         databases_say();
         {
+            char heap[260];
+            mg_heap_look_after(mg_run_paused(), heap, sizeof(heap));
+            if (heap[0]) mg_info("cpu: the heap: %s", heap);
+        }
+        {
             /*
              * The cores' clocks as the window ends, measured on each (what a running thread gets there), and Windows' own
              * figures beside them: a limit under the highest may be the phone holding them back (heat, the battery), or

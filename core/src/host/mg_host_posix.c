@@ -11,6 +11,9 @@
 #endif
 #endif
 #define _FILE_OFFSET_BITS 64
+#if defined(__QNXNTO__)
+#include "mg_heap_qnx.h"
+#endif
 #include "mg_host.h"
 #include "mg_host_known.h"
 
@@ -3233,7 +3236,30 @@ u32 mg_tls_alloc_ending(void (*end)(void *value))
     return (u32)k;
 }
 void mg_tls_set_ending(u32 key, void *value) { pthread_setspecific((pthread_key_t)key, value); }
+#if defined(__QNXNTO__)
+const char *mg_heap_kind(void)
+{
+    mg_heap_state s;
+    mg_heap_counts(&s);
+    return s.libc ? "the C library's own heap" : "Megler's own heap (host/mg_heap_qnx.c)";
+}
+
+void mg_heap_look_after(bool all, char *out, size_t size)
+{
+    mg_heap_state s;
+    char wrong[80] = "";
+    mg_heap_tidy(all);
+    mg_heap_counts(&s);
+    if (s.twice || s.wild) snprintf(wrong, sizeof(wrong), "; %u blocks freed twice and %u that were none left alone", (unsigned)s.twice, (unsigned)s.wild);
+    if (s.libc) snprintf(out, size, "the C library's");
+    else
+        snprintf(out, size, "%u MB in pages in use, %u MB of free ones kept, %u MB given back so far, in %u chunks; %u blocks of more than 1 MB, %u MB, and %u MB kept%s",
+                 (unsigned)(s.used >> 20), (unsigned)(s.kept >> 20), (unsigned)(s.given_back >> 20), (unsigned)s.chunks, (unsigned)s.big, (unsigned)(s.big_bytes >> 20),
+                 (unsigned)(s.big_kept_bytes >> 20), wrong);
+}
+#else
 const char *mg_heap_kind(void) { return "the C library's own heap"; }
+#endif
 
 /* ------------------------------------------------- the guest thread pointer */
 
