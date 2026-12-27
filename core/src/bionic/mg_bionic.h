@@ -719,6 +719,8 @@ extern void (*volatile mg_mem_write_back_io_hook)(void);
  */
 bool mg_mem_file_copies(void);
 void mg_mem_file_written(void *file, u64 at, const void *buf, size_t n);
+/* The file cut, or grown (ftruncate, an open with O_TRUNC): a mapping of it nobody wrote into since is to be written back all the same. */
+void mg_mem_file_cut(void *file);
 /* What madvise has given back to the host so far, and how much of it was touched (committed) again since. */
 void mg_mmap_given_back(u64 *given, u64 *again);
 /* The faults the mmap layer repaired, by kind, since the start: given back and touched again, repaired by another thread

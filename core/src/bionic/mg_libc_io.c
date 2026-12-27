@@ -2922,6 +2922,7 @@ static int g_open(const char *path, int flags, int mode)
             mg_set_errno(why);
             return -1;
         }
+        if ((flags & G_O_TRUNC) && acc && existed && o->type == OBJ_FILE && mg_mem_file_copies()) mg_mem_file_cut(o);
         /* What its watches and its directory's are told (inotify, below): a file made, one emptied by O_TRUNC, the open. */
         if (g_ino_watches) {
             if (o->type == OBJ_FILE && (flags & G_O_CREAT) && !existed) ino_path(g, G_IN_CREATE, 0, false);
@@ -4298,6 +4299,7 @@ static int g_ftruncate64(int fd, i64 size)
         mg_set_errno(mg_errno_of(err));
     } else {
         r = 0;
+        if (mg_mem_file_copies()) mg_mem_file_cut(o);
     }
     if (!r && g_ino_watches) ino_path(o->path, G_IN_MODIFY, 0, false);
     fd_put(o);

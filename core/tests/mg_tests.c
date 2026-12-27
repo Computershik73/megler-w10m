@@ -7594,6 +7594,127 @@ static void test_mmap_write_back_unlocked(const char *scratch)
 }
 
 /*
+ * A write-back reads the file of what the app has written into and of nothing else (region.sums): a mapping as mmap made it, and
+ * one that is as the last pass left it, cost no reading. And what it goes by misses no change: a sign turned here and there, two
+ * bytes that changed places, what was there two passes ago, a file cut and grown again under its mapping.
+ */
+static volatile i32 g_ws_calls;
+static void ws_io_hook(void) { mg_atomic_add(&g_ws_calls, 1); }
+
+static bool file_bytes_are(const char *path, const u8 *bytes, size_t n)
+{
+    u8 *buf = (u8 *)mg_alloc(n + 1);
+    int err = 0;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    bool same = f && mg_file_pread(f, buf, (u32)n, 0, &err) == (i64)n && !memcmp(buf, bytes, n);
+    if (f) mg_file_close(f);
+    free(buf);
+    return same;
+}
+
+static void test_mmap_write_back_sums(const char *scratch)
+{
+    typedef int (*open_fn)(const char *, int, int);
+    typedef int (*close_fn)(int);
+    typedef int (*unlink_fn)(const char *);
+    typedef int (*ftruncate_fn)(int, goff);
+    typedef gssize (*pwrite_fn)(int, const void *, size_t, goff);
+    typedef int (*msync_fn)(void *, size_t, int);
+    enum { RW = 3, SHARED = 0x01, PAGE = 4096, CHUNK = 65536, SIZE = 2 * CHUNK + 3 * PAGE + 100 };
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    unlink_fn unlink_ = (unlink_fn)mg_bionic_find("unlink");
+    ftruncate_fn ftruncate_ = (ftruncate_fn)mg_bionic_find("ftruncate");
+    pwrite_fn pwrite_ = (pwrite_fn)mg_bionic_find("pwrite");
+    msync_fn msync_ = (msync_fn)mg_bionic_find("msync");
+    wb_mmap_fn mmap_ = (wb_mmap_fn)mg_bionic_find("mmap");
+    wb_munmap_fn munmap_ = (wb_munmap_fn)mg_bionic_find("munmap");
+    char *host = mg_sprintf("%s/sums.bin", scratch);
+    const char *file = "/sums-files/sums.bin";
+    u8 *w, *was;
+    u32 *words;
+    int fd, i, missed = 0;
+    say("mmap: a write-back reads the file of what was written into alone");
+    CHECK(open_ && close_ && unlink_ && ftruncate_ && pwrite_ && msync_ && mmap_ && munmap_);
+    if (!open_ || !close_ || !unlink_ || !ftruncate_ || !pwrite_ || !msync_ || !mmap_ || !munmap_) {
+        free(host);
+        return;
+    }
+    mg_fs_mount("/sums-files", scratch);
+    was = (u8 *)mg_alloc(SIZE);
+    for (i = 0; i < SIZE; i++) was[i] = (u8)(i * 7 + i / 251);
+    fd = open_(file, 02 | 0100 | 01000, 0600);                    /* O_RDWR | O_CREAT | O_TRUNC */
+    CHECK(fd >= 0 && pwrite_(fd, was, SIZE, 0) == SIZE);
+    w = fd >= 0 ? (u8 *)mmap_(NULL, SIZE, RW, SHARED, fd, 0) : NULL;
+    if (w == (u8 *)(mg_addr)-1) w = NULL;
+    CHECK(w != NULL && !memcmp(w, was, SIZE));
+    if (w) {
+        mg_mem_write_back_io_hook = ws_io_hook;
+        /* As mmap made it: nothing of the file is read. (The pass's own thread may be at it too: no count of what it finds.) */
+        g_ws_calls = 0;
+        mg_mem_write_back_all(4u << 20);
+        CHECK_INT(g_ws_calls, 0);
+        /* One byte: one chunk of the three, once; and the last, short one. */
+        w[CHUNK + 5] ^= 1;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 1 && file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK_INT(g_ws_calls, 1);
+        w[SIZE - 1] ^= 0x80;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 2 && file_bytes_are(host, w, SIZE));
+        /* What was there two passes ago. */
+        w[CHUNK + 5] ^= 1;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 3 && file_bytes_are(host, w, SIZE));
+        /* The highest bits of words near each other, and words that change places: none may add up to what was there. */
+        words = (u32 *)(void *)w;
+        for (i = 1; i <= 64; i++) {
+            const u32 kept = words[8];
+            words[8] ^= 0x80000000u;
+            words[8 + i] ^= 0x80000000u;
+            if (i & 1) words[9 + i] ^= 0x80000000u;
+            mg_mem_write_back_all(4u << 20);
+            if (!file_bytes_are(host, w, SIZE)) missed++;
+            words[8] = words[8 + i];
+            words[8 + i] = kept;
+            mg_mem_write_back_all(4u << 20);
+            if (!file_bytes_are(host, w, SIZE)) missed++;
+        }
+        CHECK_INT(missed, 0);
+        /* Written through the descriptor: the mapping has it, and so has the file; what stays the mapping's is the next pass's. */
+        CHECK(pwrite_(fd, "by descriptor", 13, CHUNK + 100) == 13 && !memcmp(w + CHUNK + 100, "by descriptor", 13));
+        mg_mem_write_back_all(4u << 20);
+        g_ws_calls = 0;
+        mg_mem_write_back_all(4u << 20);
+        CHECK(g_ws_calls == 0 && file_bytes_are(host, w, SIZE));
+        /* msync of a page in the middle, which says nothing of its chunk's others: they reach the file all the same. */
+        w[3 * PAGE] ^= 0xff;
+        w[9 * PAGE] ^= 0xff;
+        CHECK(msync_(w + 3 * PAGE, PAGE, 4 /* MS_SYNC */) == 0);
+        CHECK(!file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK(file_bytes_are(host, w, SIZE));
+        /* The file cut to nothing and grown again under its mapping, which nobody writes into: as before, its bytes come back. */
+        CHECK(ftruncate_(fd, 0) == 0 && ftruncate_(fd, SIZE) == 0 && !file_bytes_are(host, w, SIZE));
+        mg_mem_write_back_all(4u << 20);
+        CHECK(file_bytes_are(host, w, SIZE));
+        /* The suspension's and munmap's go by the same. */
+        w[7] ^= 1;
+        CHECK(mg_mem_write_back_all_until(mg_time_monotonic_ns() + 5000000000ull) && file_bytes_are(host, w, SIZE));
+        w[SIZE - 2] ^= 1;
+        memcpy(was, w, SIZE);
+        CHECK(munmap_(w, SIZE) == 0 && file_bytes_are(host, was, SIZE));
+        mg_mem_write_back_io_hook = NULL;
+    }
+    if (fd >= 0) close_(fd);
+    CHECK(!mg_mem_file_copies());
+    unlink_(file);
+    free(was);
+    free(host);
+}
+
+/*
  * The mappings' lock is never held waiting for the descriptors' lock (bionic/mg_libc_io.c, io_lock_wanted). A thread that
  * holds the descriptors' lock and meets a page the app gave back with madvise -- a pipe's bytes copied into a buffer there --
  * is mended by the fault handler, which takes the mappings' lock. The write-back took its hold of its file under the
@@ -21595,6 +21716,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("host_font_names", test_host_font_names(scratch));
     GROUP("mmap_file_written", test_mmap_file_written(scratch));
     GROUP("mmap_write_back_unlocked", test_mmap_write_back_unlocked(scratch));
+    GROUP("mmap_write_back_sums", test_mmap_write_back_sums(scratch));
     GROUP("mmap_lock_order", test_mmap_lock_order(scratch));
     GROUP("libc_gaps", test_libc_gaps(scratch));
     GROUP("libm_rounding", test_libm_rounding());
