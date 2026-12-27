@@ -1777,6 +1777,31 @@ u64 mg_mmap_kept_unmapped(void)
  * app has are marked. g_gone counts them in every region, so that nothing is looked up while there are none. Under the lock.
  */
 static volatile i32 g_gone;
+/*
+ * And by the megabyte of the addresses they are in (of 64-bit addresses several share a count): whether there is one near some address is asked before each
+ * read of a file (before_system_write), and was found out by a walk through the app's mappings, nine hundred of them in the Play Store.
+ */
+static volatile i32 g_gone_in[4096];
+
+static bool gone_near(const void *p, size_t size)
+{
+    mg_addr a;
+    if (size >> 20 >= 4095) return true;
+    for (a = (mg_addr)p >> 20; a <= ((mg_addr)p + size - 1) >> 20; a++) if (g_gone_in[a & 4095] > 0) return true;
+    return false;
+}
+
+/* The eight pages from `at` on whose bits are in `change`, counted in or out. */
+static void gone_count(mg_addr at, u8 change, bool on)
+{
+    int k;
+    if (at >> 20 == (at + 8 * MG_PAGE - 1) >> 20) {
+        mg_atomic_add(&g_gone_in[(at >> 20) & 4095], on ? (i32)bits_of(change) : -(i32)bits_of(change));
+        return;
+    }
+    for (k = 0; k < 8; k++) if (change >> k & 1) mg_atomic_add(&g_gone_in[((at + (mg_addr)k * MG_PAGE) >> 20) & 4095], on ? 1 : -1);
+}
+
 static void gone_mark(region *r, size_t offset, size_t size, bool on)
 {
     const size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
@@ -1791,6 +1816,7 @@ static void gone_mark(region *r, size_t offset, size_t size, bool on)
         if (!change) continue;
         r->gone[b] ^= change;
         n += bits_of(change);
+        gone_count((mg_addr)r->base + (mg_addr)b * 8 * MG_PAGE, change, on);
         /* (Not given back any more: not a zero page untouched either.) */
         if (!on && r->zero && (r->zero[b] & change)) {
             r->zero_pages -= bits_of((u8)(r->zero[b] & change));
@@ -1962,7 +1988,7 @@ static MG_HOSTCB void before_system_write(void *p, size_t size)
     u8 *at = (u8 *)p, *end = at + size;
     region *r;
     bool held;
-    if (!g_gone || !size) return;
+    if (!g_gone || !size || !gone_near(p, size)) return;
     /*
      * A thread that holds the lock already goes on under it. The write-back read the file into g_file_chunk under the lock,
      * and the host's read asks here first: once the app had given pages back (madvise -- Chromium's PartitionAlloc and V8 do
