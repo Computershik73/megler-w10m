@@ -31,6 +31,7 @@
  * eglClientWaitSyncKHR, which says how it takes its 64-bit one.
  */
 #import "MGEGL.h"
+#import "MGBackground.h"
 
 #import "MGCore.h"
 
@@ -280,6 +281,11 @@ static EGLBoolean e_Initialize(void *d, EGLint *major, EGLint *minor)
 {
     if (!good_display(d)) {
         set_error(EGL_BAD_DISPLAY);
+        return 0;
+    }
+    /* (iOS ends a process that asks anything of OpenGL while it is out of sight: none there until it is shown.) */
+    if (!g_initialized && MGBackgroundHeadless()) {
+        set_error(EGL_NOT_INITIALIZED);
         return 0;
     }
     pthread_mutex_lock(&g_lock);
@@ -1784,10 +1790,12 @@ EAGLContext *MGEGLSharedContext(void)
 
 NSString *MGEGLDescribe(void)
 {
-    EAGLContext *probe = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
-    EAGLContext *was = [EAGLContext currentContext];
+    EAGLContext *probe, *was;
     NSString *out;
     int version = 3;
+    if (MGBackgroundHeadless()) return @"started out of sight, OpenGL ES not asked";
+    probe = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES3];
+    was = [EAGLContext currentContext];
     if (!probe) {
         probe = [[EAGLContext alloc] initWithAPI:kEAGLRenderingAPIOpenGLES2];
         version = 2;
