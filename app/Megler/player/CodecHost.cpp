@@ -531,18 +531,18 @@ int adrenoNumber(const std::string& adapter) {
 /// costs on the graphics processor, which on a phone is the phone's memory.
 std::atomic<int64_t> gPictureBytes{0};
 
-/// The way of a picture libvpx has decoded to the graphics processor: a few NV12 textures the processor writes in turn (each
-/// is written again once the copy out of it is done, so that a write need not wait for the one before), and one the video
-/// processor reads.
+/// The way of a picture libvpx has decoded to the graphics processor: memory of the process's it is written into as NV12, and a texture
+/// Direct3D copies that into, which the video processor reads. (Written into one of three textures mapped in turn and copied from there, a
+/// picture of 720x1280 took 14 ms on the HP Elite x3 at 30 a second, one of 576x1024 9 to 11 at 60; so it takes 2 to 4, and 7 to 9.)
 ///
-/// That one is a texture to be drawn to. As one a decoder makes its pictures in (up to 0.1.0.1014) the HP Elite x3's driver (Adreno 530)
-/// left parts out of the copies: blocks of 32 by 16 in the upper left corner, and at many sizes all of the colours, so that a video was green
+/// It is a texture to be drawn to. In one as a decoder makes its pictures in (up to 0.1.0.1014) that phone's driver (Adreno 530) left
+/// parts out of the copies: blocks of 32 by 16 in the upper left corner, and at many sizes all of the colours, so that a video was green
 /// all over (540x960, 854x480). What other drivers do with either is looked at as it is first used (Codec::comesOutWhole). The flag
 /// codec-carry-decoder: a decoder's to begin with, to compare.
 struct Uploads {
-    winrt::com_ptr<ID3D11Texture2D> written[3];
+    std::vector<uint8_t> written; // the picture's rows of brightness, `width` apart, and those of its colours behind them
     winrt::com_ptr<ID3D11Texture2D> read;
-    int next = 0, width = 0, height = 0;
+    int width = 0, height = 0;
     bool decoders = false; // a decoder's texture after all: the driver has no NV12 one to be drawn to, or pictures do not come out whole of it
 
     HRESULT make(ID3D11Device* device, int w, int h) {
@@ -565,15 +565,20 @@ struct Uploads {
             read = nullptr;
             hr = device->CreateTexture2D(&desc, nullptr, read.put());
         }
-        desc.Usage = D3D11_USAGE_STAGING;
-        desc.BindFlags = 0;
-        desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
-        for (auto& t : written)
-            if (SUCCEEDED(hr)) hr = device->CreateTexture2D(&desc, nullptr, t.put());
-        if (FAILED(hr)) empty(decoders);
-        else width = w, height = h;
+        if (FAILED(hr)) {
+            empty(decoders);
+            return hr;
+        }
+        width = w;
+        height = h;
+        written.resize(size_t(w) * size_t(h) * 3 / 2);
         return hr;
     }
+
+    uint8_t* colours() { return written.data() + size_t(width) * size_t(height); }
+
+    /// What is written, into the texture. Under GfxHost's lock.
+    void bring(ID3D11DeviceContext* context) { context->UpdateSubresource(read.get(), 0, nullptr, written.data(), UINT(width), 0); }
 
     void empty(bool as) {
         *this = Uploads();
@@ -1132,35 +1137,29 @@ struct CodecHost::Codec {
         const auto square = [&turn](int x, int y) { return (x / SQUARE + y / SQUARE * 2 + y / SQUARE / 2 + turn) & 3; };
         GpuVideo& g = *video;
         const uint64_t from = nowNs();
-        D3D11_MAPPED_SUBRESOURCE at = {};
-        std::vector<uint8_t> chroma(size_t(frameWidth) + 1);
         GpuPool::Slot out;
         for (; turn < 3; turn++) {
-            ID3D11Texture2D* const written = uploads.written[turn].get();
-            if (FAILED(g.immediate->Map(written, 0, D3D11_MAP_WRITE, 0, &at))) break;
             for (int y = 0; y < frameHeight; y++) {
-                uint8_t* const row = static_cast<uint8_t*>(at.pData) + size_t(y) * at.RowPitch;
+                uint8_t* const row = uploads.written.data() + size_t(y) * size_t(frameWidth);
                 for (int x = 0; x < frameWidth; x += SQUARE) memset(row + x, yuv[square(x, y)][0], size_t(std::min(int(SQUARE), frameWidth - x)));
             }
             for (int y = 0; y < frameHeight / 2; y++) {
-                for (int x = 0; y % (SQUARE / 2) == 0 && x < frameWidth; x += 2)
-                    chroma[size_t(x)] = yuv[square(x, y * 2)][1], chroma[size_t(x) + 1] = yuv[square(x, y * 2)][2];
-                memcpy(static_cast<uint8_t*>(at.pData) + size_t(frameHeight + y) * at.RowPitch, chroma.data(), size_t(frameWidth));
+                uint8_t* const row = uploads.colours() + size_t(y) * size_t(frameWidth);
+                for (int x = 0; x < frameWidth; x += 2) row[x] = yuv[square(x, y * 2)][1], row[x + 1] = yuv[square(x, y * 2)][2];
             }
-            g.immediate->Unmap(written, 0);
-            g.immediate->CopyResource(uploads.read.get(), written);
+            uploads.bring(g.immediate.get());
             pool->give(std::move(out));
             out = GpuPool::Slot();
             if (!colour(uploads.read.get(), 0, out)) return !(vpEnumerator && !inputView(uploads.read.get(), 0));
         }
         turn--; // (the last one's colours)
-        if (!out.texture) return true;
         D3D11_TEXTURE2D_DESC desc = {};
         out.texture->GetDesc(&desc);
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_READ;
         winrt::com_ptr<ID3D11Texture2D> back;
+        D3D11_MAPPED_SUBRESOURCE at = {};
         int points = 0, wrong = 0;
         if (SUCCEEDED(g.device->CreateTexture2D(&desc, nullptr, back.put()))) {
             g.immediate->CopyResource(back.get(), out.texture.get());
@@ -1192,8 +1191,6 @@ struct CodecHost::Codec {
         GpuVideo& g = *video;
         const uint64_t from = nowNs();
         HRESULT hr = S_OK;
-        D3D11_MAPPED_SUBRESOURCE to = {};
-        ID3D11Texture2D* written = nullptr;
         {
             DeviceLock lock(true);
             hr = uploads.make(g.device.get(), frameWidth, frameHeight);
@@ -1209,10 +1206,6 @@ struct CodecHost::Codec {
                     return false;
                 }
             }
-            if (SUCCEEDED(hr)) {
-                written = uploads.written[uploads.next].get();
-                hr = g.immediate->Map(written, 0, D3D11_MAP_WRITE, 0, &to);
-            }
         }
         if (FAILED(hr)) {
             fail(format("no NV12 texture of %dx%d to carry its pictures to the graphics processor in (0x%08X): kept in memory instead", frameWidth, frameHeight,
@@ -1223,12 +1216,9 @@ struct CodecHost::Codec {
             return false;
         }
         // (Written without the lock: the views are drawn meanwhile.)
-        uint8_t* const luma = static_cast<uint8_t*>(to.pData);
-        mg_vpx_nv12(&pic, luma, int32_t(to.RowPitch), luma + size_t(to.RowPitch) * size_t(frameHeight), int32_t(to.RowPitch));
+        mg_vpx_nv12(&pic, uploads.written.data(), frameWidth, uploads.colours(), frameWidth);
         DeviceLock lock(true);
-        g.immediate->Unmap(written, 0);
-        g.immediate->CopyResource(uploads.read.get(), written);
-        uploads.next = (uploads.next + 1) % 3;
+        uploads.bring(g.immediate.get());
         colourNs += nowNs() - from;
         return turnIntoColour(uploads.read.get(), 0, timeUs);
     }
