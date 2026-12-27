@@ -230,6 +230,7 @@ struct mg_lib {
      */
     mg_ld_text *text;
     bool text_made;            /* the copy that made its text (the others map it) */
+    bool text_spanned;         /* its span shown from the file of its patched pages (mg_ld_text.c, span_show; BlackBerry 10) */
     mg_addr tlo, thi;
     mg_addr lead;              /* how far past a view's granule its first page is: as its bytes are in its file, which its text then shows (mg_ld_text.c) */
     mg_ld_part *parts;

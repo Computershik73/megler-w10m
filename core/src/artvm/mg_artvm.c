@@ -29,6 +29,11 @@ void mg_mmap_art_ahead(const char *root);
 /* The places the app's own image (beside its compiled code) was made for, its own and the code's, held for ART from now on; and what of them it has not asked for given back. */
 void mg_mmap_art_app(const char *host_code, const char *code);
 void mg_mmap_art_app_opened(void);
+/* What was held so for the framework's own images and not asked for by the time ART has started: anyone's again. */
+void mg_mmap_art_started(void);
+#if MG_ARCH_ARM32
+static void own_profile_begin(void);
+#endif
 
 #if MG_ARCH_ARM32
 
@@ -1829,6 +1834,7 @@ void mg_artvm_set_app_loader(mg_jobj *loader)
     }
     A.app_loader = loader ? new_global(env, mg_artvm_ref(loader)) : NULL;
     if (loader) mg_mmap_art_app_opened();
+    if (loader) own_profile_begin();
     if (old) MG_GFN(f_v_er, FN(env, J_DeleteGlobalRef))(env, old);
     /* Class.forName from the framework finds the app's classes too, as in Megler's runtime (patch-art.py, "forname"). */
     if (A.set_app_loader) MG_GFN(f_v_er, A.set_app_loader)(env, A.app_loader);
@@ -3255,6 +3261,184 @@ static void aot_wanted(const char *pkg)
 }
 
 /*
+ * What an app runs on this phone, noted by ART as it runs (its profile saver, as on Android; patch-art.py, "ownprofile"): the classes of the app's first seconds and the
+ * methods it interpreted or had compiled by the JIT, added to the profile its APK brings, in the file "....own" beside its code. Once the app has one it is compiled by it,
+ * and its image made of those classes ("....used" is the copy its code was compiled by, whose sum the stamp says). Most of the classes an app's start makes are in no
+ * profile of its APK's -- of Play Store's up to its first frame 1,034 of 1,217 --, and many an app brings none: then all its code is compiled as before, with an image now.
+ * "....own.txt": the DEX files it is all of (apk_dex_id), how many starts were noted since the last compile by it, how long the file was before any was and that copy is.
+ *
+ * Noted are an app's first starts after such a compile, not all of them: ART goes through every class the app has for it, once twelve seconds after the start and then at
+ * most once a minute while the JIT finds something new to compile. The app is said wanted, for Megler to compile it at its next look (aot_wanted), after the first start
+ * noted, and again after some more where they brought a good deal. The flag art-own-profile has it where it is not by itself (BlackBerry 10), art-no-own-profile not.
+ */
+#if defined(__QNXNTO__)
+#define OWN_PROFILE_WANTED() (!mg_flag("art-no-own-profile"))
+#else
+#define OWN_PROFILE_WANTED() (mg_flag("art-own-profile"))
+#endif
+#define OWN_STARTS_AGAIN 5u                 /* starts noted after a compile by it, and then compared with what that had */
+#define OWN_STARTS_MOST 12u                 /* and not noted beyond these, compiled again or not */
+static char *g_own_profile;                 /* the guest's path of it, where this run is noted */
+
+typedef struct own_profile {
+    u64 dex;                                /* the DEX files it is of; 0: there is none */
+    u32 starts, first;                      /* the starts noted since the last compile by it; how long the file was before any was */
+    u64 size, used;                         /* how long it is, and how long what the code was compiled by was; 0: by none */
+} own_profile;
+
+static void own_profile_gone(const char *host_oat)
+{
+    static const char *const ends[] = { "own", "own.txt", "used" };
+    size_t i;
+    for (i = 0; i < MG_COUNT(ends); i++) {
+        char *path = beside_oat(host_oat, ends[i]);
+        mg_path_remove(path, NULL);
+        free(path);
+    }
+}
+
+/* What there is of it, for these DEX files; another version's of the app goes. */
+static void own_profile_look(const char *host_oat, u64 dex, own_profile *o)
+{
+    char *path = beside_oat(host_oat, "own.txt"), line[120];
+    size_t n = 0;
+    char *text = (char *)mg_file_read_all(path, &n);
+    unsigned long long of = 0, used = 0;
+    unsigned starts = 0, first = 0;
+    mg_stat st;
+    free(path);
+    memset(o, 0, sizeof(*o));
+    if (!text) return;
+    snprintf(line, sizeof(line), "%.*s", (int)n, text);
+    free(text);
+    path = beside_oat(host_oat, "own");
+    if (sscanf(line, "dex %llx starts %u first %u used %llu", &of, &starts, &first, &used) == 4 && of == dex && mg_path_stat(path, &st, NULL)) {
+        o->dex = dex;
+        o->starts = starts;
+        o->first = first;
+        o->size = st.size;
+        o->used = used;
+    } else {
+        own_profile_gone(host_oat);
+    }
+    free(path);
+}
+
+static void own_profile_say(const char *host_oat, const own_profile *o)
+{
+    char *path = beside_oat(host_oat, "own.txt");
+    char *line = mg_sprintf("dex %016llx starts %u first %u used %llu\n", (unsigned long long)o->dex, (unsigned)o->starts, (unsigned)o->first, (unsigned long long)o->used);
+    mg_file_write_all(path, line, strlen(line));
+    free(line);
+    free(path);
+}
+
+/* A whole profile of Android 9's: its head says how long what follows is (ART writes it in place, and a process may end over it). */
+static bool profile_is(const u8 *p, size_t n)
+{
+    return p && n > 17 && !memcmp(p, "pro\0" "010\0", 8) && n - 17 == ((size_t)p[13] | (size_t)p[14] << 8 | (size_t)p[15] << 16 | (size_t)p[16] << 24);
+}
+
+/* Whether what was noted is worth a compile: something was, and the code is by none of it, or by an eighth less after OWN_STARTS_AGAIN more starts. */
+static bool own_profile_ripe(const own_profile *o)
+{
+    return o->dex && o->size > o->first && (!o->used || (o->starts >= OWN_STARTS_AGAIN && o->size > o->used + o->used / 8));
+}
+
+/*
+ * The app's own profile its code is compiled by, or NULL. In a process that compiles (`here`) that is what has been noted by now, where it is worth a compile
+ * (own_profile_ripe) or there is to be one whatever it says (`anyway`); else what the last compile had.
+ */
+static u8 *own_profile_of(const char *host_oat, own_profile *o, bool here, bool anyway, size_t *n)
+{
+    char *used;
+    u8 *data = NULL;
+    *n = 0;
+    if (!o->dex) return NULL;
+    used = beside_oat(host_oat, "used");
+    if (here && (own_profile_ripe(o) || (anyway && o->size > o->first))) {
+        char *own = beside_oat(host_oat, "own");
+        data = mg_file_read_all(own, n);
+        free(own);
+        /* (The count of the starts begins anew with it. One that is not longer than it was at first ART found broken and began anew, without the APK's: not that.) */
+        if (profile_is(data, *n) && *n > o->first && mg_file_write_all(used, data, *n)) {
+            o->starts = 0;
+            o->used = *n;
+            own_profile_say(host_oat, o);
+        } else {
+            free(data);
+            data = NULL;
+        }
+    }
+    if (!data && o->used) data = mg_file_read_all(used, n);
+    free(used);
+    if (!profile_is(data, *n)) {
+        free(data);
+        data = NULL;
+        *n = 0;
+    }
+    return data;
+}
+
+/* The app starts: what it runs is noted this time too, and it is said wanted where what was noted before is worth a compile. `code`: it is compiled as things are. */
+static void own_profile_ready(const char *pkg, const char *oat, const char *host_oat, const char *host_apk, u64 dex, own_profile *o, bool code)
+{
+    if (code && own_profile_ripe(o)) {
+        aot_wanted(pkg);
+        mg_info("art: what the app ran at its last starts is noted (%llu bytes): Megler compiles it by that at its next look", (unsigned long long)o->size);
+    }
+    if (!o->dex) {
+        char *own = beside_oat(host_oat, "own");
+        size_t n = 0;
+        u64 bytes = 0, id = 0;
+        u8 *brought = app_profile(host_apk, &n, &bytes, &id);
+        if (mg_file_write_all(own, brought ? brought : (const u8 *)"", brought ? n : 0)) {
+            o->dex = dex;
+            o->size = o->first = brought ? (u32)n : 0;
+        }
+        free(brought);
+        free(own);
+    }
+    if (o->dex && o->starts < OWN_STARTS_MOST) {
+        o->starts++;
+        own_profile_say(host_oat, o);
+        free(g_own_profile);
+        g_own_profile = beside_oat(oat, "own");
+    }
+}
+
+/* A compile by it failed: it goes, and none is noted for this version of the app any more. */
+static void own_profile_failed(const char *host_oat, u64 dex)
+{
+    own_profile o = { 0 };
+    char *own = beside_oat(host_oat, "own");
+    o.dex = dex;
+    o.starts = OWN_STARTS_MOST;
+    own_profile_gone(host_oat);
+    if (mg_file_write_all(own, "", 0)) own_profile_say(host_oat, &o);
+    free(own);
+}
+
+/* The app's class loader is made: ART is told of the app and of the file. */
+static void own_profile_begin(void)
+{
+    mg_jvalue a[2], ret;
+    char *apk;
+    if (!g_own_profile) return;
+    memset(a, 0, sizeof(a));
+    apk = mg_sprintf("/data/app/%s-1/base.apk", mg_fs_package());
+    a[0].l = mg_artvm_new_string(g_own_profile);
+    a[1].l = mg_artvm_new_array("[Ljava/lang/String;", 1);
+    if (a[0].l && a[1].l && a[1].l->u.oarr.len == 1) {
+        a[1].l->u.oarr.v[0] = mg_artvm_new_string(apk);
+        if (mg_artvm_call_static("dalvik/system/VMRuntime", "registerAppInfo", "(Ljava/lang/String;[Ljava/lang/String;)V", a, &ret))
+            mg_info("art: what the app runs is noted for its next compile (%s)", g_own_profile);
+    }
+    mg_artvm_clear_pending();
+    free(apk);
+}
+
+/*
  * The app's own code compiled ahead of time (docs/ART-PLAN.md, milestone 6), as Android's installd has dex2oat do it when
  * an app is installed: the JIT compiles only what runs often, and an app's start is code that runs once, all of it
  * interpreted (TikTok Lite's first frame 24.7 s with the JIT, 22.7 s without). Done before the app's runtime is made, by
@@ -3304,6 +3488,9 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
     i32 rc;
     const char *compact_why = "";
     bool compact = false;
+    u64 dex_id = 0;
+    own_profile own = { 0 };
+    bool by_own = false, whole = false; /* compiled by the profile of its own runs here; that for its image of classes alone, the code all of it */
     snprintf(said, said_size, "nothing compiled");
     if (mg_flag("art-noaot") || !pkg || !pkg[0] || !P.app) {
         snprintf(said, said_size, "the app's code is not compiled ahead of time here (the flag art-noaot, or no app)");
@@ -3387,6 +3574,23 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
         u64 dex = 0;
         /* (A large app by its own profile: the filter speed-profile and the profile's hash say so. A light compile has none.) */
         if (id) profile = app_profile(host_apk, &profile_size, &dex_bytes, &dex);
+        dex_id = dex;
+        /* (Or by what it ran here, own_profile_ready. An app whose APK brings no profile is compiled whole all the same, unless it is very large.) */
+        if (id && dex && level == MG_AOT_FULL && APP_IMAGE_WANTED() && OWN_PROFILE_WANTED()) {
+            char image_word[32];
+            size_t n = 0;
+            u8 *mine;
+            snprintf(image_word, sizeof(image_word), " image %016llx", (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size));
+            own_profile_look(host_oat, dex, &own);
+            mine = own_profile_of(host_oat, &own, here, !before || !has_text((const char *)before, before_size, image_word), &n);
+            if (mine) {
+                by_own = true;
+                whole = !profile && dex_bytes < VERY_LARGE_DEX;
+                free(profile);
+                profile = mine;
+                profile_size = n;
+            }
+        }
         if (level != MG_AOT_FULL) {
             free(profile);
             profile = NULL;
@@ -3414,7 +3618,7 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                 char *with = mg_sprintf("apk %llu dex %016llx splits %d %016llx%s libraries %016llx image %016llx%s filter %s profile %016llx%s",
                                         (unsigned long long)apk_st.size, (unsigned long long)dex, P.nsplits, (unsigned long long)splits,
                                         P.nsplits ? " ctx2" : "", (unsigned long long)app_libraries_id(),
-                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), compact ? " cdex" : "", speed_profile + 18,
+                                        (unsigned long long)fnv64(0xcbf29ce484222325ull, id, id_size), compact ? " cdex" : "", (whole ? speed : speed_profile) + 18,
                                         (unsigned long long)fnv64(0xcbf29ce484222325ull, profile, profile_size), APP_IMAGE_WANTED() ? " classes" : "");
                 /* ("classes": with an image of them beside it; an app compiled without is compiled again, most of its code taken as it is.) */
                 size_t was_size = 0;
@@ -3430,7 +3634,7 @@ static int compile_app(const char *boot_option, const char *locations_option, ch
                 } else {
                     free(stamp);
                     stamp = with;
-                    filter = speed_profile;
+                    filter = whole ? speed : speed_profile;
                 }
             }
             free(id);
@@ -3501,6 +3705,7 @@ stamped:
                 mg_mmap_art_app(host_oat, oat);
                 app_code_bring(host_oat, false);
             }
+            if (!only && dex_id && level == MG_AOT_FULL && APP_IMAGE_WANTED() && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, true);
             snprintf(said, said_size, "%.*s", (int)tail_n > 2 ? (int)tail_n - 2 : 0, tail_n > 2 ? tail + 2 : "");
             result = MEGLER_COMPILED_ALREADY;
             goto out;
@@ -3566,6 +3771,7 @@ stamped:
         aot_wanted(pkg);
         mg_info("art: the app's code is not compiled ahead of time yet: it runs by the JIT; Megler compiles it out of sight "
                 "(the flag art-aot-at-start: now, before the app starts)");
+        if (dex_id && APP_IMAGE_WANTED() && OWN_PROFILE_WANTED()) own_profile_ready(pkg, oat, host_oat, host_apk, dex_id, &own, false);
         snprintf(said, said_size, "not compiled yet: Megler compiles it out of sight");
         goto out;
     }
@@ -3689,6 +3895,9 @@ stamped:
                 free(profile_guest);
                 profile_guest = NULL;
                 filter = speed;
+            } else if (by_own) {
+                mg_info("art: the app is compiled by what it ran here (%u bytes of a profile%s): %s, and an image of its classes", (unsigned)profile_size,
+                        whole ? "" : ", its APK's in it", whole ? "all its code" : "the methods named there, the rest verified and quickened");
             } else {
                 mg_info("art: the app's DEX is %s (%llu MB): compiled by its own profile (assets/dexopt/baseline.prof, %u bytes), "
                         "its hot methods, the rest verified and quickened", dex_bytes >= VERY_LARGE_DEX ? "very large" : "large",
@@ -3788,6 +3997,7 @@ stamped:
                            vdex_kb, level == MG_AOT_LIGHT ? ", light (quickened only)" : "");
         else snprintf(said, said_size, "dex2oat failed (%d)", (int)rc);
         result = made ? MEGLER_COMPILED : MEGLER_COMPILE_FAILED;
+        if (!made && by_own) own_profile_failed(host_oat, dex_id);
         if (made && only) app_code_bring(host_oat, true);
         /* (The flag art-keep-verified: of any app, for tools/android9-art-ready.sh.) */
         if (made && (gms_own_package(pkg) || mg_flag("art-keep-verified"))) {
@@ -4444,6 +4654,23 @@ bool mg_artvm_add_apk(const char *host_path)
     return mg_artvm_add_path(host_path);
 }
 
+/*
+ * The framework's classes ready made, as an app's own are (APP_IMAGE_WANTED): "....art" beside the odex of a DEX file of Megler's framework, where the root has one
+ * (tools/android9-art-image.sh, MEGLER_FRAMEWORK_CLASSES). ART looks for it there itself as it opens the odex, for the system class loader. An app of the platform's
+ * own goes without: some of its classes are Android's own under a name the framework has a stand-in of (mg_artvm_fill_standins), and one in the image would be found first.
+ * The flag art-no-framework-image leaves them out.
+ */
+static struct { char *guest, *host; } g_framework_image[4];
+static int g_nframework_images;
+
+static void framework_images_mount(void)
+{
+    int i;
+    if (P.fill_standins || !APP_IMAGE_WANTED() || mg_flag("art-no-framework-image")) return;
+    for (i = 0; i < g_nframework_images; i++) mg_fs_mount_host_file(g_framework_image[i].guest, g_framework_image[i].host);
+    if (g_nframework_images) mg_info("art: classes of the framework's ready made, in %d image%s", g_nframework_images, g_nframework_images == 1 ? "" : "s");
+}
+
 bool mg_artvm_add_path(const char *host_path)
 {
     mg_stat st;
@@ -4485,6 +4712,15 @@ bool mg_artvm_add_path(const char *host_path)
                     free(e);
                 }
                 free(host);
+            }
+            {
+                char *image = mg_sprintf("%soat/arm/%s.art", folder, stem);
+                if (g_nframework_images < (int)MG_COUNT(g_framework_image) && mg_path_stat(image, &st, NULL) && !st.is_dir) {
+                    g_framework_image[g_nframework_images].host = image;
+                    g_framework_image[g_nframework_images++].guest = mg_sprintf("/system/megler-art/oat/arm/%s.art", stem);
+                } else {
+                    free(image);
+                }
             }
             free(stem);
             free(folder);
@@ -4602,11 +4838,13 @@ static void jnitrace_flag(const char *rest, void *user)
     while ((p = strchr(p, '.')) != NULL) *p = '/';
 }
 
+static void verbose_flag(const char *rest, void *user) { snprintf((char *)user, 40, "-verbose:%s", rest); }
+
 static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
     char *lib_dir, *path, *boot_path, *boot_locations, *class_path;
-    jvm_option options[40];
+    jvm_option options[48];
     jvm_init_args args;
     mg_lib *art;
     void *create, *vm = NULL, *env = NULL;
@@ -4823,6 +5061,12 @@ static bool create_vm(void)
     }
     /* The flag art-verbose: ART's own word of its start, its image and oat files, its heap and collections (VLOG). */
     if (mg_flag("art-verbose")) options[n++].option = "-verbose:startup,image,heap,oat,gc";
+    /* The flag art-verbose-<part>: ART's word of one part of it, by its own name (class: each class as it is made, and of which file; profiler, jit, verifier). */
+    {
+        static char part[40];
+        mg_flags_each("art-verbose-", verbose_flag, part);
+        if (part[0]) options[n++].option = part;
+    }
     /* The flag art-jnitrace-<part of a class's name, com.netease.nis>: ART's own trace of the JNI calls made by the native methods of such classes, its CheckJNI on for it. It
        says what a library asks for by name: one that looks for a method Android has and Megler has not clears the exception, and nothing else tells of it. */
     {
@@ -4857,6 +5101,17 @@ static bool create_vm(void)
         }
         mg_aot_progress_end();
     }
+    /* What the app runs is noted this time (own_profile_ready): its classes twelve seconds after it starts, whether its code is compiled ahead of time or not. */
+    if (g_own_profile) {
+        static const char *const own[] = { "-Xjitsaveprofilinginfo", "-Xps-save-resolved-classes-delay-ms:12000", "-Xps-min-save-period-ms:60000", "-Xps-profile-aot-code" };
+        size_t k;
+        for (k = 0; k < MG_COUNT(own); k++) {
+            options[n].option = own[k];
+            options[n++].extra = NULL;
+        }
+        args.n = n;
+    }
+    framework_images_mount();
     mg_info("art: starting ART: %s; %s", boot_path, class_path);
     rc = MG_GFN(i32 (*)(void **, void **, void *), create)(&vm, &env, &args);
     free(boot_path); free(boot_locations); free(class_path);
@@ -4866,6 +5121,7 @@ static bool create_vm(void)
         P.starting = false;
         return false;
     }
+    mg_mmap_art_started();
     mg_info("art: ART started; %d of Megler's natives registered%s", mg_artvm_bind(),
             g_find_hook && !g_bind_all ? ", the framework's bound as each is first called (the flag art-bind-all: all now)" : "");
     /* The main thread's sampler, started from the main thread once it is known (mg_artvm_hot_start). */

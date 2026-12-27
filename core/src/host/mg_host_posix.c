@@ -4151,7 +4151,7 @@ bool mg_file_code_shown(const char *path, u64 offset, size_t size, void *at)
     return false;
 }
 
-#define CODE_KEPT 8
+#define CODE_KEPT 24
 static struct { char *path; u64 offset; size_t size; } g_code[CODE_KEPT];
 static volatile i32 g_ncode;
 

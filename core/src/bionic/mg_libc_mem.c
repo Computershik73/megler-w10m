@@ -3023,8 +3023,9 @@ static MG_HOSTCB void ahead_main(void *arg)
 }
 
 /*
- * One of them put in the list: `host`, an oat file, whose first loadable segment goes to `begin` (NULL: anywhere, for the
- * reservation of that name). False where it is not in memory, or no such file, or its place cannot be had.
+ * One of them put in the list: `host`, an oat file, whose first loadable segment goes to `begin` -- the boot image's, in what is held; with a `name`, the
+ * reservation of that name is there, or anywhere where `begin` is NULL or not to be had. False where it is not in memory, or no such file, or its place
+ * cannot be had.
  */
 static bool ahead_list(ahead_file *a, char *host, u8 *begin, char *name)
 {
@@ -3054,7 +3055,9 @@ static bool ahead_list(ahead_file *a, char *host, u8 *begin, char *name)
     if (!size || (offset & (MG_PAGE - 1)) || (vaddr & (MG_PAGE - 1)) || (first & (MG_PAGE - 1))) goto out;
     if (name) {
         a->size = (size_t)MG_ALIGN_UP(last - first, (u64)65536);
-        if (!(begin = a->at = (u8 *)mg_mem_reserve(a->size))) goto out;
+        a->at = begin ? (u8 *)mg_mem_reserve_at(begin, a->size) : NULL;
+        if (!a->at) a->at = (u8 *)mg_mem_reserve(a->size);
+        if (!(begin = a->at)) goto out;
     }
     a->lo = begin + (size_t)(vaddr - first);
     a->hi = a->lo + MG_ALIGN_UP((size_t)size, MG_PAGE);
@@ -3083,6 +3086,43 @@ out:
 }
 #endif
 
+/*
+ * Images of classes that ART opens beside an oat file (Android's app images): two of the framework's, its DEX files' (tools/android9-art-image.sh, MEGLER_FRAMEWORK_CLASSES), and
+ * the app's own (mg_mmap_art_app). Each was made for one place, its header says it and its code's, and both are held from before ART starts.
+ */
+enum { IMAGE_APP = 2, IMAGES = 3 };
+static struct { u8 *at; size_t size; } g_art_image[IMAGES];
+
+#if MG_RESERVATION_PARTS
+/* The place of the image in the file `path` held; where its code is to be (NULL: there is no such image, or it cannot be there), and how long that is. */
+static u8 *image_place(int which, const char *path, size_t *code_size)
+{
+    u32 head[9];
+    int err = 0;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    /* (ART 9's ImageHeader: magic, version, image_begin_, image_size_, oat_checksum_, oat_file_begin_, oat_data_begin_, oat_data_end_, oat_file_end_...) */
+    const bool ok = f && mg_file_pread(f, head, sizeof(head), 0, &err) == (i64)sizeof(head) && !memcmp(head, "art\n", 4) && head[2] && !((head[2] | head[5]) & (MG_PAGE - 1)) &&
+                    head[5] >= head[2] + head[3] && head[8] > head[5];
+    if (f) mg_file_close(f);
+    if (!ok || g_art_image[which].at) return NULL;
+    g_art_image[which].size = MG_ALIGN_UP((size_t)head[3], (size_t)MG_PAGE);
+    g_art_image[which].at = (u8 *)mg_mem_reserve_at((void *)(uintptr_t)head[2], g_art_image[which].size);
+    *code_size = (size_t)(head[8] - head[5]);
+    return (u8 *)(uintptr_t)head[5];
+}
+#endif
+
+/* ART has started, and has what it asked for of the framework's images' places. */
+void mg_mmap_art_started(void)
+{
+    int i;
+    for (i = 0; i < IMAGE_APP; i++) {
+        u8 *const at = g_art_image[i].at;
+        g_art_image[i].at = NULL;
+        if (at) mg_mem_release(at, g_art_image[i].size);
+    }
+}
+
 void mg_mmap_art_ahead(const char *root)
 {
 #if MG_RESERVATION_PARTS
@@ -3098,9 +3138,14 @@ void mg_mmap_art_ahead(const char *root)
     free(path);
     if (!ok || !g_art_hold_base || g_aheads || g_ahead[0].host) return;
     if (!ahead_list(&g_ahead[0], mg_sprintf("%s/framework/arm/boot.oat", root), (u8 *)(uintptr_t)head[5], NULL)) return;
-    for (i = 0; i < MG_COUNT(framework); i++)
-        ahead_list(&g_ahead[1 + i], mg_sprintf("%s/framework/oat/arm/%s.odex", root, framework[i]), NULL,
+    for (i = 0; i < MG_COUNT(framework); i++) {
+        char *image = mg_sprintf("%s/framework/oat/arm/%s.art", root, framework[i]);
+        size_t size = 0;
+        u8 *const at = mg_flag("art-no-app-image") || mg_flag("art-no-framework-image") ? NULL : image_place((int)i, image, &size);
+        free(image);
+        ahead_list(&g_ahead[1 + i], mg_sprintf("%s/framework/oat/arm/%s.odex", root, framework[i]), at,
                    mg_sprintf("dalvik-ElfFile reservation for /system/megler-art/oat/arm/%s.odex", framework[i]));
+    }
     t = mg_thread_start(ahead_main, NULL, 64 * 1024, "ART's code");
     if (t) mg_thread_detach(t);
 #else
@@ -3115,33 +3160,25 @@ void mg_mmap_art_ahead(const char *root)
  * ART has every address in the image to write anew as it opens it: the place it was made for otherwise lies in what is the Java heap's here, so all of it was read in,
  * 0.65 s before Play Store's first frame on the BlackBerry Leap, and all its pages written.
  */
-static struct { u8 *at; size_t size; } g_app_image;
-
 void mg_mmap_art_app(const char *host_code, const char *code)
 {
 #if MG_RESERVATION_PARTS
     char *image = mg_sprintf("%.*s.art", (int)(strrchr(host_code, '.') - host_code), host_code);
     ahead_file *const a = &g_ahead[AHEAD_APP];
-    u32 head[9];
-    int err = 0;
-    mg_file *f = mg_file_open(image, MG_O_READ, &err);
-    const bool ok = f && mg_file_pread(f, head, sizeof(head), 0, &err) == (i64)sizeof(head) && !memcmp(head, "art\n", 4) && head[2] && !((head[2] | head[5]) & (MG_PAGE - 1)) &&
-                    head[5] >= head[2] + head[3] && head[8] > head[5];
-    if (f) mg_file_close(f);
+    size_t size = 0;
+    u8 *const at = a->state == AHEAD_NONE ? image_place(IMAGE_APP, image, &size) : NULL;
     free(image);
-    if (!ok || g_app_image.at || a->state != AHEAD_NONE) return;
-    g_app_image.size = MG_ALIGN_UP((size_t)head[3], (size_t)MG_PAGE);
-    g_app_image.at = (u8 *)mg_mem_reserve_at((void *)(uintptr_t)head[2], g_app_image.size);
+    if (!at) return;
     memset(a, 0, sizeof(*a));
-    a->size = MG_ALIGN_UP((size_t)(head[8] - head[5]), (size_t)65536);
-    a->at = (u8 *)mg_mem_reserve_at((void *)(uintptr_t)head[5], a->size);
+    a->size = MG_ALIGN_UP(size, (size_t)65536);
+    a->at = (u8 *)mg_mem_reserve_at(at, a->size);
     if (a->at) {
         a->name = mg_sprintf("dalvik-ElfFile reservation for %s", code);
         a->state = AHEAD_PLACE;
         g_aheads++;
     }
-    mg_info("art: the app's image, %u KB, %s at %08x, and its code, %u KB, %s at %08x", (unsigned)(g_app_image.size >> 10), g_app_image.at ? "to be" : "is not to be had",
-            (unsigned)head[2], (unsigned)(a->size >> 10), a->at ? "to be" : "is not to be had", (unsigned)head[5]);
+    mg_info("art: the app's image, %u KB, %s at the place it was made for (%p), and its code, %u KB, %s at %p", (unsigned)(g_art_image[IMAGE_APP].size >> 10),
+            g_art_image[IMAGE_APP].at ? "to be" : "not to be had", (void *)g_art_image[IMAGE_APP].at, (unsigned)(a->size >> 10), a->at ? "to be" : "not to be had", (void *)at);
 #else
     (void)host_code;
     (void)code;
@@ -3153,9 +3190,9 @@ void mg_mmap_art_app_opened(void)
 {
 #if MG_RESERVATION_PARTS
     ahead_file *const a = &g_ahead[AHEAD_APP];
-    u8 *const image = g_app_image.at;
-    g_app_image.at = NULL;
-    if (image) mg_mem_release(image, g_app_image.size);
+    u8 *const image = g_art_image[IMAGE_APP].at;
+    g_art_image[IMAGE_APP].at = NULL;
+    if (image) mg_mem_release(image, g_art_image[IMAGE_APP].size);
     if (mg_atomic_cas(&a->state, AHEAD_PLACE, AHEAD_NONE) == AHEAD_PLACE) {
         if (a->at) mg_mem_release(a->at, a->size);
         a->at = NULL;
@@ -3981,12 +4018,13 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         mg_set_errno(GE_INVAL);
         return G_MAP_FAILED;
     }
-    /* (The app's own image, asked for at the place it was made for: mg_mmap_art_app.) */
-    if (addr && (u8 *)addr == g_app_image.at && size == g_app_image.size && !offset && !(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) &&
-        (prot & 7) == (G_PROT_READ | G_PROT_WRITE)) {
-        p = g_app_image.at;
-        g_app_image.at = NULL;
-        if (mg_fd_file_map_own(fd, offset, len, p)) {
+    /* (An image of classes, the app's own or the framework's, asked for at the place it was made for and held: see mg_mmap_art_app.) */
+    if (addr && ((mg_addr)addr & (MG_PAGE - 1)) == 0 && !offset && !(flags & (G_MAP_SHARED | G_MAP_FIXED | G_MAP_ANONYMOUS)) && (prot & 7) == (G_PROT_READ | G_PROT_WRITE)) {
+        int k;
+        for (k = 0; k < IMAGES && !(g_art_image[k].at == (u8 *)addr && g_art_image[k].size == size); k++) { }
+        p = k < IMAGES ? g_art_image[k].at : NULL;
+        if (p) g_art_image[k].at = NULL;
+        if (p && mg_fd_file_map_own(fd, offset, len, p)) {
             r = (region *)mg_alloc(sizeof(*r));
             r->base = p;
             r->size = size;
@@ -4001,7 +4039,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             mg_lock_release(&g_region_lock);
             return p;
         }
-        mg_mem_release(p, size);
+        if (p) mg_mem_release(p, size);
     }
     if (go_up_front_refused(len, prot, flags)) {
         mg_set_errno(GE_NOMEM);

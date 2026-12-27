@@ -957,6 +957,36 @@ An idea left: the framework's classes made, not only verified, as Android's zygo
 linker had 8% of Via's start. It would need both DEX files in one OAT file, and would cost each app the memory of the classes it never
 asks for, unless a profile names those most apps do.
 
+**The boot class path's classes ready made (2026-12-27, branch bb10-1226).** The boot image was made without a list of classes, and dex2oat
+then puts none in but the few the runtime itself is made of (1.6 MB of `boot.art`): each app made the others again at each of its starts. Of
+the 3,428 classes Play Store makes up to its first frame (the flag `art-verbose-class`) 1,040 were the boot class path's, of Settings' 2,962
+in all 1,000; and an app's own image can hold no class below one that is not in the boot image. `tools/android9-art/boot-classes.txt` names
+2,896 now: Android 9's own `preloaded-classes` as far as they are there, and what else those two apps make where nothing runs as it is
+initialized (dex2oat runs an initializer as it makes the image, and what it found stays: the file says which class showed it). `boot.art` is
+3.7 MB, of which an app's own memory is what it writes into. Up to Play Store's first frame 44 are left of the 1,040, and Megler's key
+store step takes 60 ms under qemu for 110. The boot image being another, everything compiled against it is compiled again once.
+
+What a start makes then: of Play Store's 2,318 classes 1,218 are its own (1,034 in no profile of its APK's: see the next paragraph) and 855
+the framework's, which the idea above is about.
+
+**What an app runs here, noted (2026-12-27, branch bb10-1226; the flag `art-own-profile`, with `art-app-image`; by itself on BlackBerry 10).**
+ART's profile saver, as Android has it: twelve seconds after an app starts, the classes it has made and the methods it interpreted or had
+compiled by the JIT, added to the profile its APK brings, in `....own` beside its code (`mg_artvm.c`, `own_profile_ready`; patch-art.py,
+"ownprofile": saved at once, and under the names the opened files have). Once there is one the app is said wanted, and its next compile goes
+by it. An app whose APK brings no profile has all its code compiled as before and an image of classes now. Play Store's 1,217 classes of its
+own up to the first frame become 203, Settings' 758 in all 93; all of the first frame's, with the boot image's above, 3,428 become 1,295.
+Not measured on a phone yet.
+
+**The framework's classes ready made (2026-12-27, branch bb10-1226; the root of BlackBerry 10 alone so far).** The idea above: an app image beside each of the
+framework's two odex, of the 1,168 classes that two or more of six apps made in their first seconds (`tools/android9-art/framework-classes.txt`;
+`MEGLER_FRAMEWORK_CLASSES` for `tools/android9-art-image.sh`, which makes them, 2.4 and 0.5 MB). They need no common OAT file: a class of one
+file below a class of the other is left out, 38 of Play Store's. ART opens them by itself where they are mounted beside the odex (`mg_artvm.c`,
+`framework_images_mount`), in 1.5 ms under qemu; not for an app of the platform's own, some of whose classes are Android's under a stand-in's name. Of the
+855 framework classes of Play Store's start some 90 are made, and up to its first frame 729 classes in all of the 3,428. The flag
+`art-no-framework-image`. On Windows they would be put elsewhere than they were made for (0x4F000000), and their addresses written anew: not tried.
+
+And an app's first use of each class of the framework's no longer has ART define it once more before it finds that it is there (patch-art.py, "parentfound").
+
 ## How to tell it worked
 
 The numbers in "Why", taken again with the `art` flag: TikTok Lite's Java heap and address space at the feed, the pause

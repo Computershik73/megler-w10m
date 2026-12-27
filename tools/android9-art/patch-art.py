@@ -7001,6 +7001,101 @@ patch('runtime/oat_file_assistant.cc', [
 ''', 'replace'),
 ])
 
+# An image of classes named by a list (--image-classes, tools/android9-art-image.sh). A class that an earlier DEX file of the boot class path has too -- Megler's
+# libcore overlay is ahead of Android's files -- is that file's: the later one's methods of the same name are none of the image's, and the writer ended on
+# the first that the overlay's class has not (Duration.toSeconds of core-oj.jar).
+patch('dex2oat/linker/oat_writer.cc', [
+    ('imageclassof', '''    return writer_->GetCompilerDriver()->IsImageClass(class_descriptor);
+''', '''    if (!writer_->GetCompilerDriver()->IsImageClass(class_descriptor)) {
+      return false;
+    }
+    // MEGLER: imageclassof -- the class of that name is this DEX file's, not an earlier one's.
+    Thread* self = Thread::Current();
+    ObjPtr<mirror::Class> klass = class_linker_->LookupResolvedType(
+        dex_file_->GetClassDef(class_def_index_).class_idx_,
+        class_linker_->FindDexCache(self, *dex_file_),
+        class_loader_);
+    return klass == nullptr || &klass->GetDexFile() == dex_file_;
+''', 'replace'),
+])
+
+# What an app runs on this phone, noted as it runs by ART's profile saver (core/src/artvm/mg_artvm.c, own_profile_ready) into a file that begins as the profile the
+# app's APK brings. The DEX files that profile names are made the opened files' own first, each known by its checksum, as for a compile ("profilekeys"): else what is
+# noted would stand beside them, and a compile take one of the two. And what the start came to is written as soon as it is known: ART waits for the JIT to have
+# compiled something more, which in an app compiled ahead of time comes late or never.
+patch('runtime/jit/profile_compilation_info.h', [
+    ('ownprofilenames', '''  bool UpdateProfileKeys(const std::vector<std::unique_ptr<const DexFile>>& dex_files);
+''', '''
+  // MEGLER: ownprofilenames -- the DEX files that both have, by their checksums, named as `other` names them.
+  void MeglerNamesOf(const ProfileCompilationInfo& other);
+''', 'after'),
+])
+patch('runtime/jit/profile_compilation_info.cc', [
+    ('ownprofilenamesbody', '''bool ProfileCompilationInfo::UpdateProfileKeys(
+''', '''// MEGLER: ownprofilenamesbody
+void ProfileCompilationInfo::MeglerNamesOf(const ProfileCompilationInfo& other) {
+  for (const DexFileData* dex_data : other.info_) {
+    MeglerNameDexFile(dex_data->profile_key, dex_data->checksum);
+  }
+}
+
+''', 'before'),
+])
+patch('runtime/jit/profile_saver.cc', [
+    ('ownprofilejust', '''void ProfileSaver::Run() {
+''', '''// MEGLER: ownprofilejust -- the start's classes and methods have just been looked through: not again for the save that follows (the saver's thread alone).
+static bool g_megler_just_fetched = false;
+
+''', 'before'),
+    ('ownprofileatonce', '''  FetchAndCacheResolvedClassesAndMethods(/*startup*/ true);
+''', '''  if (!ShuttingDown(self)) {  // MEGLER: ownprofileatonce
+    g_megler_just_fetched = true;
+    ProcessProfilingInfo(/*force_save*/false, /*number_of_new_methods*/nullptr);
+  }
+''', 'after'),
+    ('ownprofilefetched', '''  FetchAndCacheResolvedClassesAndMethods(/*startup*/ false);
+''', '''  if (g_megler_just_fetched) {  // MEGLER: ownprofilefetched
+    g_megler_just_fetched = false;
+  } else {
+    FetchAndCacheResolvedClassesAndMethods(/*startup*/ false);
+  }
+''', 'replace'),
+    ('ownprofilekeys', '''      uint64_t last_save_number_of_methods = info.GetNumberOfMethods();
+''', '''      {  // MEGLER: ownprofilekeys
+        auto megler_noted = profile_cache_.find(filename);
+        if (megler_noted != profile_cache_.end()) {
+          info.MeglerNamesOf(*megler_noted->second);
+        }
+      }
+''', 'before'),
+])
+
+# A class of a parent's that the parent has made already. The system class loader has Megler's framework, and every app's loader is below it, so an app's first use of
+# each of the framework's classes comes this way. ART went on to define the class once more -- memory for it, its DEX file's cache looked up, its lock -- and found as it put it into
+# the loader's table that it was there. On Android the parent is the boot class path, whose classes it does look up first (FindClassInBootClassLoaderClassPath).
+PARENT_FOUND = '''      {  // MEGLER: parentfound
+        ObjPtr<mirror::Class> found = LookupClass(soa.Self(), descriptor, hash, class_loader.Get());
+        if (found != nullptr) {
+          ret = EnsureResolved(soa.Self(), descriptor, found);
+          if (ret == nullptr) {
+            CHECK(soa.Self()->IsExceptionPending()) << descriptor;
+            soa.Self()->ClearException();
+          }
+          return false;
+        }
+      }
+'''
+RUNNING_ONLY += [PARENT_FOUND]
+patch('runtime/class_linker.cc', [
+    ('parentfound', '''      ObjPtr<mirror::Class> klass = DefineClass(soa.Self(),
+                                                descriptor,
+                                                hash,
+                                                class_loader,
+                                                *cp_dex_file,
+                                                *dex_class_def);
+''', PARENT_FOUND, 'before'),
+])
+
 
 write_patched()
 write_rules()

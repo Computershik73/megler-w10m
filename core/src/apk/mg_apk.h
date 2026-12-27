@@ -108,9 +108,10 @@ typedef struct mg_apk_info {
      * loader of the split it uses (<uses-split>) or the base's, and the base's loader has none of them (Chrome 158).
      */
     bool isolated_splits;
-    /* The splits the app was read with (mg_apk_read_app), by their names, in the order given, and which are feature splits. */
+    /* The splits the app was read with (mg_apk_read_app), by their names, in the order given, which are feature splits, and the place each has among those given. */
     char splits[MG_APK_MAX_SPLITS][96];
     bool split_feature[MG_APK_MAX_SPLITS];
+    int split_given[MG_APK_MAX_SPLITS];
     int nsplits;
     /* What the unpacking of the bundle the app came in left out (its record, core/src/apk/mg_bundle.h): the splits' names. */
     char left_out[32][96];
