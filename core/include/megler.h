@@ -2000,6 +2000,9 @@ typedef struct megler_display_host {
  *   vibrate      The phone's vibration (android.os.Vibrator; megler.Vibration has the patterns): on for `ms` milliseconds from now, in place of what it
  *                did, five seconds at the most; 0: off; below 0: nothing changed. What it answers: 1 where there is one, 0 where nothing vibrates (a
  *                PC). At once, on any thread. Left NULL: none.
+ *   pointer      The mouse pointer's shape over the app's window (View.setPointerIcon, View.onResolvePointerIcon), as it changes: Android's number for it,
+ *                android.view.PointerIcon.TYPE_* -- 0 none is shown, 1000 the arrow, 1002 a hand, 1008 a text's beam, 1010 to 1021 the others; a
+ *                picture of the app's own is said as the arrow. The app's main thread; returns at once. Left NULL: the shell's own pointer stays.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -2070,6 +2073,7 @@ typedef struct megler_system_host {
     int (MEGLER_CB *background_app)(void *user, const char *package, const char *request, int what);
     bool (MEGLER_CB *install_folder)(void *user, const char *host_path, const char *name);
     int (MEGLER_CB *vibrate)(void *user, int ms);
+    void (MEGLER_CB *pointer)(void *user, int shape);
 } megler_system_host;
 
 /*

@@ -1984,6 +1984,13 @@ static MEGLER_CB int system_vibrate(void *user, int ms)
     return 1;
 }
 
+/* The mouse pointer's shape (megler_system_host.pointer), a line for each change (the data app's page "pointer"). */
+static MEGLER_CB void system_pointer(void *user, int shape)
+{
+    (void)user;
+    mg_info("shell: pointer %d", shape);
+}
+
 /*
  * The shell's part in one app starting another's activity: what is heard is the package and the activity's class. The request
  * may carry more after the class -- '~' and the name of the file the app wrote the whole intent into (megler.PhoneApps) --
@@ -2490,6 +2497,7 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.adb_key = system_adb_key;
     cfg.system.background_app = system_background;
     cfg.system.vibrate = system_vibrate;
+    cfg.system.pointer = system_pointer;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
     if (g_pickers_app || g_webview_app) cfg.system.pick = system_pick;
@@ -7354,6 +7362,19 @@ static int run_data(void)
     expect_line("I/DataTest: panel-root ok", &at, 30);
     /* A SurfaceView with an onDraw of its own: its surface's frame under what it draws, and over it where the surface is on top. */
     expect_line("I/DataTest: surface-own-draw ok", &at, 30);
+    /* The mouse from view to view: the pointer's shape each asks for, a line of the shell's for each change (Pointing.java). */
+    {
+        const char *want = " 1002 1000 1008 1000 1002 1008 1004 1003 1007 1000 0 1002 1008 1000 1013 1000";
+        char heard[256] = "";
+        int i = at, shape;
+        expect_line("I/DataTest: pointer-shapes over true true refused refused refused refused refused true true true true", &at, 30);
+        while ((i = find_line("shell: pointer ", i + 1)) >= 0 && i < at) {
+            const char *p = strstr(line_at(i), "shell: pointer ");
+            if (p && sscanf(p, "shell: pointer %d", &shape) == 1 && strlen(heard) < sizeof(heard) - 12) sprintf(heard + strlen(heard), " %d", shape);
+        }
+        g_checks++;
+        if (strcmp(heard, want)) { g_failed++; say("  FAIL: the mouse's pointer was%s, not%s", heard, want); }
+    }
     /* Children that come, go and are hidden in a group that animates that (LayoutTransition): what is heard, seen and where they stand meanwhile. */
     expect_line("I/DataTest: layout-transition-runs ok", &at, 30);
     /* A window that takes no focus is not touch-modal (megler.ViewRoot.dispatchTouch): a touch outside it goes to the activity under it. */

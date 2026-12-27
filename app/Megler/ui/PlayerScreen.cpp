@@ -1351,6 +1351,10 @@ private:
         keyboardAttached_ = true;
         KeyboardHost::shared().attach([this](int kind, int flags, int enter) { showKeyboard(kind, flags, enter); }, [this] { putKeyboardAway(false); });
         BarsHost::shared().attach([this](int bars) { barsWanted(bars); });
+        inputDevices::showPointerBy([this](int shape) {
+            pointerShape_ = shape;
+            showPointer();
+        });
         DisplayHost::shared().attach([this](int requested) { orientationWanted(requested); });
         makeEditContext();
         try {
@@ -1519,6 +1523,9 @@ private:
         keyboardAttached_ = false;
         KeyboardHost::shared().detach();
         BarsHost::shared().detach();
+        inputDevices::showPointerBy(nullptr);
+        pointerShape_ = inputDevices::pointerArrow;
+        showPointer();
         DisplayHost::shared().detach();
         try {
             auto pane = winrt::Windows::UI::ViewManagement::InputPane::GetForCurrentView();
@@ -2074,6 +2081,7 @@ private:
                         inputDevices::mouseUsed();
                         session::mouse(MEGLER_MOUSE_HOVER, x, y, 0);
                         hovering_ = true;
+                        showPointer();
                     }
                 }
                 return;
@@ -2418,6 +2426,20 @@ private:
         if (!hovering_ || mouseButtons_) return;
         hovering_ = false;
         session::mouse(MEGLER_MOUSE_LEAVE, 0, 0, 0);
+        showPointer();
+    }
+
+    /// The mouse's pointer as the app wants it (inputDevices::showPointerBy) while the mouse is over the app, the arrow anywhere else.
+    void showPointer() {
+        if (cursorHidden_) return;   // (an Xbox's, away while the controller is the app's)
+        const int shape = hovering_ || mouseButtons_ ? pointerShape_ : inputDevices::pointerArrow;
+        if (shape == pointerShown_) return;
+        try {
+            Window::Current().CoreWindow().PointerCursor(inputDevices::cursorOf(shape));
+            pointerShown_ = shape;
+        } catch (const hresult_error&) {
+            // (No window any more.)
+        }
     }
 
     /// The mouse's buttons held in `point`, as Android's MotionEvent.BUTTON_* (MEGLER_BUTTON_*).
@@ -2453,6 +2475,7 @@ private:
         surfacePoint(position, x, y);
         mouseButtons_ = 0;
         session::mouse(MEGLER_MOUSE_BUTTONS, x, y, 0.0f);
+        showPointer();
     }
 
     /*
@@ -2643,6 +2666,8 @@ private:
     bool mediaControlsFailed_ = false; // Windows' media controls refused something (said once)
     bool inputDevices_ = false;   // the keyboard, the mouse and the controllers are said and read (inputDevices::start)
     int mouseButtons_ = 0;        // the mouse's buttons held over the app (MEGLER_BUTTON_*), sent with MEGLER_MOUSE_BUTTONS
+    // The pointer's shape the app wants under the mouse (Android's TYPE_*), and the one the window has now.
+    int pointerShape_ = inputDevices::pointerArrow, pointerShown_ = inputDevices::pointerArrow;
     bool menuShown_ = false;
     bool settingsShown_ = false; // an app's own package: its settings are over the menu
     bool endShown_ = false;

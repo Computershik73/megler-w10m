@@ -3295,6 +3295,22 @@ no native code or has it for 32-bit ARM.
   text field has the text service, whose text the typing keys are, only the
   others (arrows, Home, End, the page keys, Delete, Insert, Tab, F1 to F12, any
   key with Ctrl); Escape stays its menu. Pointer capture is not there.
+- **The mouse's pointer has the shape the app gives it.** After each move of
+  the mouse, hovering or with a button held, the view under it is asked
+  (`View.onResolvePointerIcon`, from the window's root down as Android's
+  `ViewGroup` goes: `ViewRoot.pointerMoved`), and asked again where the mouse
+  rests as a view is given another shape -- Chromium's WebView has the shape
+  of what its page shows there set on itself some time after the move. A
+  change goes to the shell with Android's number (`megler_system_host.pointer`,
+  `PointerIcon.TYPE_*`), which shows Windows' nearest cursor while the mouse is
+  over the app, and the arrow anywhere else (`inputDevices::cursorOf`,
+  `ui/PlayerScreen.cpp`). Buttons, spinners and image buttons that can be
+  pressed have a hand, as have links in a text; text that is edited or can be
+  selected a beam; a layout's `android:pointerIcon` is read. A picture of the
+  app's own (`PointerIcon.create`, `load`) is kept, and shown as the arrow:
+  Windows takes a cursor from a UWP app only out of its own resources. It was
+  always the arrow before. The data app's page "pointer" moves the mouse over
+  a view of each kind.
 - **Input devices** (issues #84, #91). The shell says the devices it has with
   `megler_input_device` -- the keyboard (id 2) and the mouse (3) while Windows
   says they are there or as soon as one is used, game controllers from id 16

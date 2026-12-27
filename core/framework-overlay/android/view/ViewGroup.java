@@ -1671,6 +1671,20 @@ public abstract class ViewGroup extends View implements ViewParent, ViewManager 
         }
         return handled;
     }
+    /* What the child under the pointer says of its shape, the top one first; where none says anything, what is said of this group. */
+    @Override public PointerIcon onResolvePointerIcon(MotionEvent e, int index) {
+        final float x = e.getX(index), y = e.getY(index);
+        View[] order = meglerTouchOrder();
+        for (int i = order.length - 1; i >= 0; i--) {
+            View c = order[i];
+            if (c == null || (c.getVisibility() != VISIBLE && c.getAnimation() == null) || !isTransformedTouchPointInView(x, y, c, null)) continue;
+            MotionEvent to = toChild(e, c);
+            PointerIcon p = c.onResolvePointerIcon(to, index);
+            to.recycle();
+            if (p != null) return p;
+        }
+        return super.onResolvePointerIcon(e, index);
+    }
     private static final float[] sPt = new float[2];
     /** Whether (x, y) in this group's coordinates falls in the child, and the point in the child's coordinates. */
     protected boolean isTransformedTouchPointInView(float x, float y, View child, PointF outLocal) {

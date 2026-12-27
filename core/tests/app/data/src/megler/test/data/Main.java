@@ -3773,9 +3773,12 @@ public class Main extends Activity {
             Log.i("DataTest", "surface-own-draw " + (ok ? "ok" : "FAILED") + " own=" + Integer.toHexString(own) + " frame=" + Integer.toHexString(frame)
                     + " past=" + Integer.toHexString(past) + " over=" + Integer.toHexString(over));
             getWindowManager().removeView(root);
-            layoutTransition();
+            pointer();
         }, 500);
     }
+
+    /** The mouse pointer's shape over views of every kind (Pointing.java). */
+    private void pointer() { Pointing.start(this, this::layoutTransition); }
 
     /**
      * A group whose children are animated as they come, go and are hidden (LayoutTransition), as animateLayoutChanges="true" has it: what each child's listener hears and

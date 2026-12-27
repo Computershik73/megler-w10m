@@ -2209,6 +2209,13 @@ N(Vibration_nativeVibrate)
     c->ret.i = s->vibrate && !mg_flag("no-vibration") ? s->vibrate(s->user, c->args[0].i) : 0;
 }
 
+/* nativePointer(shape): the mouse pointer over the app's window looks so now (megler_system_host.pointer). */
+N(ViewRoot_nativePointer)
+{
+    const megler_system_host *s = &J.config->system;
+    if (s->pointer) s->pointer(s->user, c->args[0].i);
+}
+
 /* launchApp(package, activity): another app the phone has, started; true when the shell started it. */
 N(Native_launchApp)
 {
@@ -3112,6 +3119,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
     { "megler/Native", "traffic", NULL, Native_traffic },
     { "megler/Vibration", "nativeVibrate", "(I)I", Vibration_nativeVibrate },
+    { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
     { "megler/Native", "exit", NULL, Native_exit },
     { "megler/Native", "backDone", NULL, Native_backDone },

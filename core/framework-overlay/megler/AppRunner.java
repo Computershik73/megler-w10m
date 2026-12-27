@@ -1578,6 +1578,14 @@ public final class AppRunner {
         if (!sHovering) ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_ENTER, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
         sHovering = true;
         ViewRoot.dispatchGeneric(MotionEvent.meglerMouse(MotionEvent.ACTION_HOVER_MOVE, x, y, sButtons, 0, sKeyboardMeta, 0f, 0f));
+        pointerAgain();
+    }
+    /* The shape of the mouse's pointer where it is now, hovering or held down (ViewRoot.pointerMoved). */
+    static void pointerAgain() {
+        if (!sHovering && (sButtons & POINTER_BUTTONS) == 0) return;
+        final MotionEvent e = MotionEvent.meglerMouse(sHovering ? MotionEvent.ACTION_HOVER_MOVE : MotionEvent.ACTION_MOVE, sMouseX, sMouseY, sButtons, 0, sKeyboardMeta, 0f, 0f);
+        ViewRoot.pointerMoved(e);
+        e.recycle();
     }
     /*
      * The mouse's buttons are `buttons` now (MEGLER_MOUSE_BUTTONS), at (x, y), as Android's CursorInputMapper and InputDispatcher
@@ -1632,6 +1640,7 @@ public final class AppRunner {
         }
         sButtons = buttons;
         if (!down && wasDown) hover(x, y);
+        else pointerAgain();
         // The buttons Back and Forward are those keys too, as Android's mouse has them (CursorInputMapper's synthesizeButtonKeys).
         int pressed = buttons & ~was, released = was & ~buttons;
         if ((released & MotionEvent.BUTTON_BACK) != 0) back(0);
@@ -2042,7 +2051,9 @@ public final class AppRunner {
         MotionEvent m = sMoves;
         if (m == null) return;
         sMoves = null;
+        final boolean mouse = m.isFromSource(android.view.InputDevice.SOURCE_MOUSE);
         ViewRoot.dispatchTouch(m);
+        if (mouse) pointerAgain();
     }
 
     static final class ViewRootDispatch {

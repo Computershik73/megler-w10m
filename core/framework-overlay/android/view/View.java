@@ -450,6 +450,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             case com.android.internal.R.styleable.View_transformPivotY: setPivotY(a.getDimension(at, 0)); break;
             case com.android.internal.R.styleable.View_contentDescription: mContentDescription = a.getText(at); break;
             case com.android.internal.R.styleable.View_tooltipText: setTooltipText(a.getText(at)); break;
+            case com.android.internal.R.styleable.View_pointerIcon: {
+                final int icon = a.getResourceId(at, 0), type = a.getInt(at, 1 /* PointerIcon.TYPE_NOT_SPECIFIED */);
+                if (icon != 0) setPointerIcon(PointerIcon.load(mContext.getResources(), icon));
+                else if (type != 1) setPointerIcon(PointerIcon.getSystemIcon(mContext, type));
+                break;
+            }
+            case com.android.internal.R.styleable.View_accessibilityHeading: setAccessibilityHeading(a.getBoolean(at, false)); break;
+            case com.android.internal.R.styleable.View_screenReaderFocusable: setScreenReaderFocusable(a.getBoolean(at, false)); break;
             case com.android.internal.R.styleable.View_foreground: mForeground = a.getDrawable(at); break;
             case com.android.internal.R.styleable.View_stateListAnimator: { int r = a.getResourceId(at, 0); if (r != 0) setStateListAnimator(android.animation.AnimatorInflater.loadStateListAnimator(mContext, r)); break; }
             case com.android.internal.R.styleable.View_foregroundGravity: mForegroundGravity = a.getInt(at, Gravity.FILL); break;
@@ -2942,9 +2950,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public final void cancelPendingInputEvents() { dispatchCancelPendingInputEvents(); }
     protected void dispatchCancelPendingInputEvents() { onCancelPendingInputEvents(); }
     public void onCancelPendingInputEvents() { if (mPendingClick != null) removeCallbacks(mPendingClick); cancelLongPress(); }
-    public void setPointerIcon(PointerIcon p) {}
-    public PointerIcon getPointerIcon() { return null; }
-    public PointerIcon onResolvePointerIcon(MotionEvent e, int i) { return null; }
+    /* The mouse pointer's shape over it, null: the one it has anyway (megler.ViewRoot asks as the mouse moves, and as this changes). */
+    private PointerIcon mPointerIcon;
+    public void setPointerIcon(PointerIcon p) { mPointerIcon = p; if (mRoot != null) megler.ViewRoot.pointerAgain(); }
+    public PointerIcon getPointerIcon() { return mPointerIcon; }
+    public PointerIcon onResolvePointerIcon(MotionEvent e, int i) { return mPointerIcon; }
     public void releasePointerCapture() {}
     public void requestPointerCapture() {}
     public boolean hasPointerCapture() { return false; }
