@@ -13108,6 +13108,22 @@ What the core does between an app's buffers and that call:
   5 s of decoding what its time went to, and, once, every decoder the graphics
   processor's driver has ("codec: the graphics processor's decoders, as its
   driver names them (DXVA): ...").
+  What an app's own decoder draws in memory, into a YV12 window of a
+  TextureView's (TikTok Lite's H.265), goes the same way (`put_planes`).
+  *Into the texture by `UpdateSubresource`*: written into one of three textures
+  mapped in turn, and copied from there, a VP9 picture of 720x1280 took 14 ms on
+  the HP Elite x3 at 30 a second and one of 576x1024 9 to 11 at 60; so it takes
+  2 to 4, and 7 to 9.
+  *The texture is one to be drawn to.* As one a decoder makes its pictures in
+  (0.1.0.1014), that phone's driver (Adreno 530) left parts out of the copies:
+  blocks of 32 x 16 in the upper left corner, and at ten of 24 sizes all of the
+  colours, so that a video of 540x960, 854x480 or 1080x1920 was green all over.
+  So before the first picture of each size that goes there, three of coloured
+  squares do, the last of which is read back and compared ("codec: pictures of
+  540x960 carried to the graphics processor in a texture to be drawn to come out
+  whole"); where neither kind of texture gives it whole the pictures stay in
+  memory. The flag file
+  `codec-carry-decoder` begins with a decoder's, to compare.
 - **A picture to the screen.** `renderFrame` turns the shell's picture into
   the `Bitmap` MediaCodec draws: NV12 to colour with BT.601 or BT.709, video
   range or full, as the stream says, and as Android does when it says

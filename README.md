@@ -358,4 +358,5 @@ BSD; Android's libcore and framework are under the Apache License 2.0, and so is
 decoder, with which the core decodes the AAC that Windows' decoder does not
 ([core/third_party/libxaac](core/third_party/libxaac): its LICENSE and NOTICE), and VisualOn's AAC encoder, with which apps
 record sound ([core/third_party/vo-aacenc](core/third_party/vo-aacenc): its NOTICE). libvpx, which decodes VP9 and VP8, is the
-WebM project's, under a BSD licence ([core/third_party/libvpx](core/third_party/libvpx): its LICENSE and PATENTS).
+WebM project's, under a BSD licence ([core/third_party/libvpx](core/third_party/libvpx): its LICENSE and PATENTS). TagSoup, with
+which Android reads HTML into text, is John Cowan's, under the Apache License 2.0, and stb_vorbis Sean Barrett's, in the public domain.
