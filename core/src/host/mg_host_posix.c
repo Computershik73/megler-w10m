@@ -1995,6 +1995,15 @@ void mg_thread_stops_others(bool begins)
     pthread_rwlock_unlock(&g_list_lock);
 }
 
+/* (No lock taken: called in a copy of the process too, where another thread's hand may have been on any.) */
+void mg_thread_before_all(bool begins)
+{
+    const mg_thread *const me = t_current;
+    if (g_prio_off) return;
+    if (begins) prio_above(pthread_self());
+    else if (!me || !me->lenders) prio_give(pthread_self(), me ? (int)me->level : 0, me && me->by_app);
+}
+
 int mg_thread_lift_begin(void)
 {
     const int level = t_current ? (int)t_current->level : 0;
@@ -8657,8 +8666,11 @@ static void places_give(void)
  * fork(2) of QNX: the child has the calling thread alone, whatever the parent has, and what MAP_SHARED maps stays shared; its
  * private memory is a copy. A process needs the ability PROCMGR_AID_FORK for it, which it may give itself.
  */
+static u32 g_fork_ms[3];               /* of the last copy: the files' places given, the locks had, the copy itself */
 static pid_t fork_host(bool *locks)
 {
+    const u64 t0 = mg_time_monotonic_ns();
+    u64 t1, t2;
     sigset_t all, old;
     pid_t pid;
     int err, tries;
@@ -8667,7 +8679,9 @@ static pid_t fork_host(bool *locks)
     sigfillset(&all);
     places_give();
     pthread_sigmask(SIG_BLOCK, &all, &old);
+    t1 = mg_time_monotonic_ns();
     *locks = host_locks_take();
+    t2 = mg_time_monotonic_ns();
     /* (A descriptor another thread closes as QNX gives the child its own: EBADF, and no copy. Again, a moment later.) */
     for (tries = 0; (pid = fork()) < 0 && (errno == EBADF || errno == EINTR) && tries < 20; tries++) mg_sleep_ns(1000000ull);
     err = errno;
@@ -8676,8 +8690,11 @@ static pid_t fork_host(bool *locks)
         g_copies++;
         host_locks_anew();
         mg_known_copied(*locks);
-    } else if (*locks) {
-        host_locks_give();
+    } else {
+        if (*locks) host_locks_give();
+        g_fork_ms[0] = (u32)((t1 - t0) / 1000000u);
+        g_fork_ms[1] = (u32)((t2 - t1) / 1000000u);
+        g_fork_ms[2] = (u32)((mg_time_monotonic_ns() - t2) / 1000000u);
     }
     pthread_sigmask(SIG_SETMASK, &old, NULL);
     errno = err;
@@ -8734,6 +8751,10 @@ int mg_host_fork(mg_hproc *child, u32 *host_id, char *why, size_t size)
         snprintf(why, size, "fork: %s", strerror(errno));
         return -1;
     }
+#if defined(__QNXNTO__)
+    if (pid > 0 && g_fork_ms[0] + g_fork_ms[1] + g_fork_ms[2] >= 300)
+        mg_info("fork: a slow copy: the places of the files being written given %u ms, the host's locks had %u, the heap's and the copy itself %u", g_fork_ms[0], g_fork_ms[1], g_fork_ms[2]);
+#endif
     if (!locks && pid > 0) mg_warn("fork: the host's own locks were not all to be had in 1 s: the copy has them anew all the same");
     if (pid == 0) {
         mg_thread *t = t_current, *o;

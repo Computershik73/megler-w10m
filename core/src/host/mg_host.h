@@ -366,11 +366,14 @@ MG_HOSTAPI bool mg_thread_can_lend(void);          /* whether the caller's prior
  */
 MG_HOSTAPI void mg_thread_stops_others(bool begins);
 MG_HOSTAPI void mg_thread_hurry(mg_thread *t);
+/* This thread before every other of the app's from `begins` to its end, for what they all wait for: the process copied with the layer's locks in its hands (bionic/mg_proc.c). */
+MG_HOSTAPI void mg_thread_before_all(bool begins);
 #else
 #define mg_thread_waits_for(owner) ((void)(owner))
 #define mg_thread_waits_over() ((void)0)
 #define mg_thread_can_lend() false
 #define mg_thread_stops_others(begins) ((void)(begins))
+#define mg_thread_before_all(begins) ((void)(begins))
 #define mg_thread_hurry(t) ((void)(t))
 #endif
 /*

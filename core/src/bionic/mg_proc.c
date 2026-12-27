@@ -356,6 +356,7 @@ static void fork_locks_collect(void)
     g_nfork_locks += mg_base_fork_locks(g_fork_locks + g_nfork_locks, 48 - g_nfork_locks);
 }
 
+static int g_fork_not_had;              /* the lock that was not to be had last (its number in g_fork_locks) */
 static int fork_locks_take(void)
 {
     const u64 start = mg_time_monotonic_ns();
@@ -364,6 +365,7 @@ static int fork_locks_take(void)
     for (;;) {
         if (first >= 0)
             while (!mg_lock_try(g_fork_locks[first])) {
+                g_fork_not_had = first;
                 if (mg_time_monotonic_ns() - start > 2000000000ull) return -1;
                 mg_sleep_ns(50000ull);
             }
@@ -373,7 +375,7 @@ static int fork_locks_take(void)
         next = i;
         while (i-- > 0) if (i != first) mg_lock_release(g_fork_locks[i]);
         if (first >= 0) mg_lock_release(g_fork_locks[first]);
-        first = next;
+        g_fork_not_had = first = next;
         if (mg_time_monotonic_ns() - start > 2000000000ull) return -1;
     }
 }
@@ -552,6 +554,8 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
     mg_ld_text_fork(true, false);
     mg_mmap_fork_inherit(true);
     mg_fd_fork_pipes(slot);
+    /* (With those in this thread's hands the others stand: it goes before them until it has let go.) */
+    mg_thread_before_all(true);
     held = fork_locks_take();
     /* (The table's own lock too, last: no other thread of this process holds it in the copy.) */
     table_lock();
@@ -566,6 +570,7 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
            one child in 79 waited for it at its first line). */
         mg_log_set_tap(NULL);
         if (held > 0) fork_locks_give(held);
+        mg_thread_before_all(false);
         g_self = slot;
         g_pid = pid;
         memset(g_kids, 0, sizeof(g_kids));
@@ -600,7 +605,8 @@ int mg_proc_fork(u32 flags, void *ptid, void *ctid, const char *how)
         return 0;
     }
     if (held > 0) fork_locks_give(held);
-    else if (held < 0) mg_warn("%s: the layer's locks were not all to be had in 2 s: the copy is made without them", how);
+    mg_thread_before_all(false);
+    if (held < 0) mg_warn("%s: the layer's locks were not all to be had in 2 s: the copy is made without them (number %d of %d, at %p, last)", how, g_fork_not_had, g_nfork_locks, (void *)g_fork_locks[g_fork_not_had]);
     mg_fd_fork_inherit(false);
     mg_ld_text_fork(false, false);
     mg_mmap_fork_inherit(false);
