@@ -1832,6 +1832,26 @@ void mg_thread_base_here(void)
     mg_thread_budgets(0, 0, 0, 0);
 }
 
+/*
+ * An app started out of sight for another's request is a process of its own at the same priority, and with two processors took half of them from the app in front:
+ * TikTok Lite asks the Play Store for a module of its own a minute after its start, and the Play Store's start stood beside the video for two minutes. One lower, a
+ * thread with a budget of it is level with those of the app in front that have used theirs: it goes on, on what is left.
+ */
+void mg_thread_base_behind(void)
+{
+    static volatile i32 done;
+    struct sched_param p;
+    mg_thread *t;
+    if (g_prio_base < 3 || mg_atomic_xchg(&done, 1)) return;
+    g_prio_base--;
+    memset(&p, 0, sizeof(p));
+    p.sched_priority = g_prio_base;
+    pthread_setschedparam(pthread_self(), SCHED_RR, &p);
+    pthread_rwlock_rdlock(&g_list_lock);
+    for (t = g_list; t; t = t->list_next) if (t->placed) prio_give(t->t, t->level, t->by_app);
+    pthread_rwlock_unlock(&g_list_lock);
+}
+
 int mg_thread_lift_begin(void)
 {
     const int level = t_current ? (int)t_current->level : 0;
@@ -1854,6 +1874,7 @@ bool mg_thread_set_priority(mg_thread *t, int level)
 void mg_thread_priorities_off(void) { }
 void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
 void mg_thread_base_here(void) { }
+void mg_thread_base_behind(void) { }
 int mg_thread_lift_begin(void) { return -1; }
 void mg_thread_lift_end(int was) { (void)was; }
 #endif
@@ -4399,6 +4420,8 @@ static MG_HOSTCB void bring_main(void *arg)
     mg_sleep_ns(15000000000ull);
     for (i = 0; i < g_nbring; i++) if (g_bring[i].view) munmap(g_bring[i].view, g_bring[i].size);
 }
+
+bool mg_flag(const char *name);           /* (mg_core.h) */
 
 void mg_file_bring(const char *path, bool wait)
 {

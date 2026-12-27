@@ -2742,6 +2742,11 @@ MEGLER_API void megler_android_root_ahead(const char *android_root);
  * it before reading what it stores.
  */
 MEGLER_API bool megler_running(void);
+/*
+ * This process runs an app out of sight for a request of the app in front (megler_system_host.background_app, started so on the other side): its threads
+ * stand behind that one's from now on, where the host's scheduler does not see to it itself (BlackBerry 10; nothing elsewhere). For good.
+ */
+MEGLER_API void megler_run_behind(void);
 MEGLER_API const char *megler_last_error(void);
 /*
  * Which OpenGL ES the app draws with (megler_run_config.gles): "mesa", Mesa's freedreno, whose shared textures

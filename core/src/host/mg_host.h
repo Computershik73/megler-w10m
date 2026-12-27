@@ -353,6 +353,8 @@ MG_HOSTAPI void mg_thread_priorities_off(void);
 MG_HOSTAPI void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms);
 /* The process' priority is the calling thread's as it is now, and none of its threads has a budget (QNX): what is to stay below everything else that runs, an app's compile. */
 MG_HOSTAPI void mg_thread_base_here(void);
+/* The process' threads, those it has and will have, one priority lower than they were: behind the app in front (megler_run_behind). Once; nothing but on QNX. */
+MG_HOSTAPI void mg_thread_base_behind(void);
 /*
  * The caller lifted above the process's threads at normal for a while, and put back: what mg_thread_lift_begin answers is
  * mg_thread_lift_end's (-1: nothing was changed). Where the host's priorities are strict and its threads of one priority

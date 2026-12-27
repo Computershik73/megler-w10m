@@ -804,6 +804,7 @@ void mg_thread_set_app(mg_thread *t) { (void)t; }
 void mg_thread_priorities_off(void) { }
 void mg_thread_budgets(int normal_ms, int background_ms, int above_ms, int period_ms) { (void)normal_ms; (void)background_ms; (void)above_ms; (void)period_ms; }
 void mg_thread_base_here(void) { }
+void mg_thread_base_behind(void) { }
 void mg_thread_told(mg_thread *t, const char *name) { (void)t; (void)name; }
 int mg_thread_lift_begin(void) { return -1; }
 void mg_thread_lift_end(int was) { (void)was; }

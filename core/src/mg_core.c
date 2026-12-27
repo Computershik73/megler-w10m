@@ -1040,6 +1040,7 @@ bool megler_probe_breakpoints(char *out, size_t size)
 }
 
 void megler_say_stacks(void) { mg_bionic_stacks_now(); }
+void megler_run_behind(void) { mg_thread_base_behind(); }
 
 bool megler_thread_where(unsigned thread_id, char *out, size_t size)
 {
