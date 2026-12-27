@@ -342,8 +342,25 @@ public:
         return view_;
     }
 
+    /*
+     * The app begun before this page is laid out (session::start, `early`): in the shape the page came out with the last time the display was
+     * as it is now and the app asked to be held so. Once the page is laid out it is looked at as ever (settle), and the app is told what is
+     * another -- before the first line of its own code, which waits for that.
+     */
+    bool beginEarly() override {
+        if (started_ || !host_ || !java_ || !platform::isMobile() || session::snapshot().state != session::State::idle) return false;
+        if (!keptShape(earlyWidth_, earlyHeight_, earlyRotation_) || !shapeFits(earlyWidth_, earlyHeight_)) return false;
+        early_ = true;
+        start(earlyWidth_, earlyHeight_);
+        return true;
+    }
+
     /// Until the app is started: its window looked at, which starts it once it has its shape.
     bool starting() override {
+        if (early_ && !settled_) {
+            settle();
+            return !settled_;
+        }
         if (started_ || !host_ || session::snapshot().state != session::State::idle) return false;
         turnWindow();
         waitForShape();
@@ -353,6 +370,8 @@ public:
     void appeared() override {
         // (What the phone is, which the start waits for, asked of Windows meanwhile.)
         phoneState::prepare();
+        // (How the display is before the app's wish turns it, which the shape it ends up with is kept by.)
+        if (shapeKey_.empty()) shapeKey_ = shapeKey();
         attachKeyboard();
         if (platform::isXbox() && !padTimer_) {
             padTimer_ = DispatcherTimer();
@@ -421,6 +440,7 @@ public:
     void refresh() override {
         const session::Snapshot snap = session::snapshot();
         running_ = snap.state == session::State::running;
+        if (early_ && !settled_) settle();
         if (snap.state == session::State::idle && !started_) {
             turnWindow();
             waitForShape();
@@ -491,6 +511,25 @@ private:
     /// app the surface it would have had: what is on the glass is then
     /// stretched, and the pictures an auto run takes are right.
     void waitForShape() {
+        if (!shapeHeld()) return;
+        const double width = host_.ActualWidth(), height = host_.ActualHeight();
+        // (An upright app waits the same way for the display to be upright: it is, coming from the library, unless the
+        // phone was lying on its side under a game a moment ago.)
+        if (shapeFits(width, height)) {
+            start(width, height);
+            keepShape(width, height);
+        } else if (std::chrono::steady_clock::now() - waitingSince_ >= std::chrono::seconds(3)) {
+            if (landscapeOnly(orientations()) && files::exists(platform::localStateDirectory() + L"\\flags\\as-landscape")) {
+                shellLog::write("player: the screen did not turn; the app gets a landscape surface all the same (the flag as-landscape)");
+                start(height, width);
+            } else {
+                start(width, height);
+            }
+        }
+    }
+
+    /// Whether the page has held its size as long as a start waits for: an eighth of a second where it covers the window, a third where it does not.
+    bool shapeHeld() {
         const double width = host_.ActualWidth(), height = host_.ActualHeight();
         const auto now = std::chrono::steady_clock::now();
         if (width != lastWidth_ || height != lastHeight_ || shapeSince_ == std::chrono::steady_clock::time_point{}) {
@@ -501,19 +540,72 @@ private:
         }
         const auto window = Window::Current().Bounds();
         const bool whole = std::abs(width - window.Width) < 1 && std::abs(height - window.Height) < 1;
-        if (width <= 0 || height <= 0 || now - shapeSince_ < std::chrono::milliseconds(whole ? 125 : 333)) return;
-        // (An upright app waits the same way for the display to be upright: it is, coming from the library, unless the
-        // phone was lying on its side under a game a moment ago.)
-        if (shapeFits(width, height)) {
-            start(width, height);
-        } else if (now - waitingSince_ >= std::chrono::seconds(3)) {
-            if (landscapeOnly(orientations()) && files::exists(platform::localStateDirectory() + L"\\flags\\as-landscape")) {
-                shellLog::write("player: the screen did not turn; the app gets a landscape surface all the same (the flag as-landscape)");
-                start(height, width);
-            } else {
-                start(width, height);
-            }
+        return width > 0 && height > 0 && now - shapeSince_ >= std::chrono::milliseconds(whole ? 125 : 333);
+    }
+
+    /// The page under an app begun early: waited for as a start waits for it, three seconds at most for one that does not turn as the app
+    /// asks; then the app is told the surface it came out with, where that is another, and what the phone's bars cover, and may go on.
+    void settle() {
+        const auto state = session::snapshot().state;
+        if (state != session::State::starting && state != session::State::running) {
+            settled_ = true;
+            return;
         }
+        const double width = host_.ActualWidth(), height = host_.ActualHeight();
+        const bool held = shapeHeld(), late = std::chrono::steady_clock::now() - waitingSince_ >= std::chrono::seconds(3);
+        if (!late && (!held || !shapeFits(width, height))) return;
+        settled_ = true;
+        const int rotation = currentRotation();
+        if (width > 0 && height > 0 && (width != windowW_ || height != windowH_ || rotation != rotation_)) {
+            shellLog::write(format("player: the page came out %.0fx%.0f DIPs, turned %d degrees, not %.0fx%.0f turned %d as the app was begun with", width, height,
+                                   rotation * 90, windowW_, windowH_, rotation_ * 90));
+            followWindow(true);
+        }
+        if (held && shapeFits(width, height)) keepShape(width, height);
+        for (int& inset : insets_) inset = -1;
+        tellInsets();
+        session::windowReady();
+    }
+
+    /*
+     * The shape the page came out with, by how the display was before (its pixels, its scale, which way up) and how the app asks to be held:
+     * one line each in LocalState\\shapes.txt, "<key> <width> <height> <rotation>".
+     */
+    std::string shapeKey() {
+        try {
+            auto info = winrt::Windows::Graphics::Display::DisplayInformation::GetForCurrentView();
+            return format("%ux%u@%d:%u>%u", unsigned(info.ScreenWidthInRawPixels()), unsigned(info.ScreenHeightInRawPixels()), int(info.RawPixelsPerViewPixel() * 100 + 0.5),
+                          unsigned(info.CurrentOrientation()), orientations());
+        } catch (const hresult_error&) {
+            return "?";
+        }
+    }
+    static std::wstring shapesFile() { return platform::localStateDirectory() + L"\\shapes.txt"; }
+    bool keptShape(double& width, double& height, int& rotation) {
+        std::string text;
+        if (shapeKey_.empty() || shapeKey_ == "?" || !files::read(shapesFile(), text)) return false;
+        const size_t at = text.find(shapeKey_ + " ");
+        return at != std::string::npos && (!at || text[at - 1] == '\n') &&
+               sscanf_s(text.c_str() + at + shapeKey_.size(), " %lf %lf %d", &width, &height, &rotation) == 3 && width >= 100 && height >= 100 && width <= 10000 &&
+               height <= 10000 && rotation >= 0 && rotation <= 3;
+    }
+    void keepShape(double width, double height) {
+        if (!java_ || !appPackage::isSingleApp() || !platform::isMobile() || shapeKey_.empty() || shapeKey_ == "?") return;
+        const int rotation = currentRotation();
+        double w = 0, h = 0;
+        int r = -1;
+        if (keptShape(w, h, r) && std::abs(w - width) < 0.01 && std::abs(h - height) < 0.01 && r == rotation) return;
+        std::string text, kept;
+        files::read(shapesFile(), text);
+        for (size_t at = 0; at < text.size();) {
+            size_t end = text.find('\n', at);
+            if (end == std::string::npos) end = text.size();
+            const std::string line = text.substr(at, end - at);
+            at = end + 1;
+            if (!line.empty() && line.compare(0, shapeKey_.size() + 1, shapeKey_ + " ") != 0 && kept.size() < 2000) kept += line + "\n";
+        }
+        files::write(shapesFile(), kept + format("%s %.4f %.4f %d\n", shapeKey_.c_str(), width, height, rotation));
+        shellLog::write(format("player: the page's shape kept for the app's next start: %s, %.0fx%.0f DIPs, turned %d degrees", shapeKey_.c_str(), width, height, rotation * 90));
     }
 
     // MARK: Which way up, and the window's changes
@@ -731,8 +823,8 @@ private:
         if (scale <= 0) scale = 1.0;
         // The window the surface is made of, and the part of it the surface is for (all of it, but on a window that does not
         // turn and is not of the shape the app asks for: areaFor).
-        windowW_ = host_.ActualWidth();
-        windowH_ = host_.ActualHeight();
+        windowW_ = early_ ? width : host_.ActualWidth();
+        windowH_ = early_ ? height : host_.ActualHeight();
         seenWidth_ = windowW_;
         seenHeight_ = windowH_;
         const double panelWidth = width, panelHeight = height;
@@ -772,10 +864,11 @@ private:
         // it 560, and its apps would be 411 units wide, as they are here.)
         const double dpi = (java_ ? 160.0 * scale : (rawDpi > 0 ? rawDpi : logicalDpi * 160.0 / 96.0)) * shrink;
         const int density = std::max(120, std::min(640, int(dpi + 0.5)));
-        const int rotation = currentRotation();
-        shellLog::write(format("player: panel %.0fx%.0f DIPs at scale %.2f (%.0fx%.0f pixels, %.0f dpi), render cap %d -> surface %dx%d, "
+        const int rotation = early_ ? earlyRotation_ : currentRotation();
+        shellLog::write(format("player: panel %.0fx%.0f DIPs%s at scale %.2f (%.0fx%.0f pixels, %.0f dpi), render cap %d -> surface %dx%d, "
                                "density %d, turned %d degrees",
-                               width, height, scale, pixelWidth, pixelHeight, rawDpi, cap, surfaceWidth, surfaceHeight, density, rotation * 90));
+                               width, height, early_ ? " (as the last time: it is not laid out yet)" : "", scale, pixelWidth, pixelHeight, rawDpi, cap, surfaceWidth,
+                               surfaceHeight, density, rotation * 90));
         // What the surface follows the window with from now on (followWindow): the same pixels for a DIP and the same density,
         // as Android keeps a window's density when it is resized -- the render cap is the start's.
         pixelsPerDip_ = scale * shrink;
@@ -796,7 +889,7 @@ private:
                 shellLog::write("player: Xbox gamepad at startup: " + narrow(e.message()));
             }
         }
-        if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation, initialPad)) {
+        if (!session::start(*entry, panel_, surfaceWidth, surfaceHeight, density, rotation, initialPad, early_)) {
             failBeforeStart(i18n::t("player.alreadyRan"));
             return;
         }
@@ -2522,6 +2615,11 @@ private:
     bool hovering_ = false;       // the mouse hovers over the app (MEGLER_MOUSE_HOVER said, no LEAVE since)
 
     bool started_ = false;
+    // Begun before the page was laid out (beginEarly), and the page looked at since (settle); what the page was taken to be; what its shape is kept by.
+    bool early_ = false, settled_ = false;
+    double earlyWidth_ = 0, earlyHeight_ = 0;
+    int earlyRotation_ = 0;
+    std::string shapeKey_;
     bool running_ = false;
     bool busyUp_ = true; // the busy overlay is up (showBusy): Megler's screen, not yet the app's window
     std::chrono::steady_clock::time_point playAt_{}; // when the app was started (start)

@@ -22,6 +22,9 @@ namespace megler::app::ui::sharedFolders {
 /// as before.
 bool wantedBy(const ApkReport& report);
 
+/// Whether Megler lists any folder of its own at all.
+bool any();
+
 /// Megler itself: writes its added folders into the shared folder, where the separate apps read them. Nothing in a
 /// separate app, or before the storage host's search is over. On the UI thread.
 void publish();

@@ -281,11 +281,20 @@ void prepare() {
     });
 }
 
-void tell() {
+void tellAtOnce() {
     tellLocale();
     tellTheme();
     prepare();
+}
+
+void await() {
+    prepare();
     gAnswered.wait();
+}
+
+void tell() {
+    tellAtOnce();
+    await();
 }
 
 } // namespace megler::app::phoneState

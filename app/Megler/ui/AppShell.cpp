@@ -608,6 +608,30 @@ bool AppShell::openSingleApp() {
 }
 
 /*
+ * An app's own package on a phone opens its app before its window is shown, not after: the player's page is the first there is, and
+ * the app is begun under it (PlayerScreen::beginEarly), Android's runtime and the framework starting while Windows lays the page out
+ * and says what the phone is -- 0.6 s of every start on an HP Elite x3, one after the other. As ever (openSingleApp) where something
+ * comes before the app: files Megler handed over, folders of Megler's to be offered, Play Store without its services. The flag
+ * no-early-start: as ever always.
+ */
+void AppShell::openAtOnce() {
+    if (!appPackage::isSingleApp() || singleAppOpened_ || !platform::isMobile() || !appPackage::singleAppProblem().empty()) return;
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\no-early-start")) {
+        shellLog::write("app package: the flag no-early-start: the app is opened once its window is there");
+        return;
+    }
+    const auto entry = Library::instance().find(appPackage::singleAppId());
+    if (!entry || !entry->analysed || entry->report.engine != "java" || !arm64Runtime::canPlay(*entry) || arm64Runtime::canRun(*entry)) return;
+    if (entry->report.package == "com.android.vending" && !appPackage::hasGoogleServices()) return;
+    if (appPackage::handoverWaits() || (sharedFolders::any() && sharedFolders::wantedBy(entry->report))) return;
+    singleAppOpened_ = true;
+    shellLog::write("app package: opening " + entry->report.package + " before the window is shown");
+    push(makePlayerScreen(*this, entry->id));
+    if (!currentStack().pages.back()->beginEarly()) shellLog::write("app package: the app is begun once the window has its shape, which is not known from before");
+    lookQuickly();
+}
+
+/*
  * The start of an app does not wait for the poll: four times a second, it had each step of a start wait for its next turn, up to a
  * quarter of a second each -- the app opened once the phone's folders are known, its window's size seen twice in a row -- 0.4 to 0.6 s
  * of every start on an HP Elite x3.

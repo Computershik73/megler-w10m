@@ -140,6 +140,10 @@ struct Surface {
 };
 Surface gSurface, gSurfaceWaiting;
 
+// An app begun early (start) waits for its window (windowReady).
+bool gEarly = false, gWindowReady = false;
+std::condition_variable gWindowReadyCame;
+
 megler_arm64_event arm64Surface(const Surface& surface) {
     return {MEGLER_ARM64_SURFACE, {surface.width, surface.height, surface.dpi, surface.rotation}, 0, 0};
 }
@@ -363,8 +367,21 @@ std::shared_ptr<AudioHost> audio() {
     return gAudio;
 }
 
+void windowReady() {
+    bool java;
+    {
+        std::lock_guard<std::mutex> lock(gMutex);
+        if (!gEarly || gWindowReady) return;
+        gWindowReady = true;
+        java = gBackgroundAudio;
+    }
+    gWindowReadyCame.notify_all();
+    // (Windows gives an extended execution session to an app in front, which it was not yet.)
+    if (java && !gHeadless) keepRunning();
+}
+
 bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPanel const& panel, int width, int height,
-           int densityDpi, int rotation, bool gamepadConnected) {
+           int densityDpi, int rotation, bool gamepadConnected, bool early) {
     std::shared_ptr<WindowHost> window;
     std::shared_ptr<AudioHost> audio;
     auto arm64 = arm64Runtime::canRun(apk) ? std::make_shared<arm64Runtime::Controls>() : nullptr;
@@ -389,6 +406,8 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         gMediaPlays = false;
         gSurface = Surface{width, height, densityDpi, rotation};
         gSurfaceWaiting = Surface{};
+        gEarly = early;
+        gWindowReady = false;
         // The other apps the phone has, for a launcher (library/PhoneAppsList.h), where the folder is there.
         const std::wstring apps = phoneAppsList::folder();
         gAppsDir = !apps.empty() && files::exists(apps + L"\\apps.txt") ? narrow(apps) : std::string();
@@ -442,13 +461,14 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
     audio->setMedia(gBackgroundAudio && !gHeadless);
     // (And, a Java app, it is to run on minimized: Keeps Running's session, above. Not a run with no window, which Windows
     // keeps for the connection it serves, and which ends with it.)
-    if (gBackgroundAudio && !gHeadless) keepRunning();
+    if (gBackgroundAudio && !gHeadless && !early) keepRunning();
     // The sound output takes a second and a half to build the first time:
     // begun now, at the rate the core's mixer runs at, it is there before the
     // app's first sound. (A run with no window makes none: it plays nothing, and Windows allows it little memory.)
     if (!gHeadless) audio->prepare(44100);
     // The phone's time zone and battery, which an app asks the layer for.
-    phoneState::tell();
+    if (early) phoneState::tellAtOnce();
+    else phoneState::tell();
     shellLog::write(format("session: starting %s (%s%s) at %dx%d, %d dpi, turned %d degrees", apk.id.c_str(), apk.report.package.c_str(),
                            apk.report.splits.empty() ? "" : format(", with %u splits", unsigned(apk.report.splits.size())).c_str(), width, height,
                            densityDpi, rotation * 90));
@@ -487,7 +507,7 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
                         (xboxMesa ? "Mesa D3D12 (experimental)" : gles == "mesa" ? "Mesa freedreno" : "ANGLE") +
                         (start.why.empty() ? std::string() : " -- " + start.why));
     }
-    std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant, gles, gamepadConnected] {
+    std::thread([window, audio, width, height, densityDpi, rotation, playStore, java, messages, calls, permissions, ownVariant, gles, gamepadConnected, early] {
         // The flags a diagnosis over USB asked for, in place before the run reads them (shell/PicturesDiag.h).
         picturesDiag::waitForFlags();
         gGamepadRequested.store(false);
@@ -551,7 +571,8 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         config.media = MediaHost::shared().callbacks();
         // A Java app's MediaCodec: Media Foundation's decoder transforms, one sample at a time (player/CodecHost.h).
         config.codec = CodecHost::shared().callbacks();
-        config.storage = StorageHost::shared().callbacks();
+        // (Which waits for the phone's folders to be found: an app begun early is given them as it goes on.)
+        if (!early) config.storage = StorageHost::shared().callbacks();
         // The phone's devices -- cameras, location, microphone, Windows Hello, voices, sensors, Bluetooth, Wi-Fi, NFC -- for a run
         // that is shown. A run with no window for another app's request (setHeadless: the Play Store for a licence check) has
         // none of them, as the core lets a run have none: their hosts look the phone over as they start, and Windows allows
@@ -646,7 +667,9 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
         config.gles = gles.c_str();
         config.on_exit = &onExit;
         config.user = nullptr;
+        if (early) megler_app_waits(true);
         const bool started = megler_run(&config);
+        if (early && !started) megler_app_waits(false);
         // (An app that did not start plays nothing: its sound host, which is kept, lets go of its output.)
         if (!started && audio) audio->end();
         Surface waiting;
@@ -671,6 +694,23 @@ bool start(const ApkEntry& apk, winrt::Windows::UI::Xaml::Controls::SwapChainPan
             shellLog::write(format("session: the surface asked for while the app started: %dx%d, %d dpi, turned %d degrees", waiting.width,
                                    waiting.height, waiting.dpi, waiting.rotation * 90));
             megler_set_surface(waiting.width, waiting.height, waiting.dpi, waiting.rotation);
+        }
+        if (early) {
+            // What the app's own code waits for: its window laid out, what the phone is, the phone's folders.
+            const ULONGLONG began = GetTickCount64();
+            {
+                std::unique_lock<std::mutex> lock(gMutex);
+                if (!gWindowReadyCame.wait_for(lock, std::chrono::seconds(20), [] { return gWindowReady || gSnapshot.state != State::running; }))
+                    shellLog::write("session: the window has not its shape after 20 s: the app goes on without");
+            }
+            const ULONGLONG window = GetTickCount64() - began;
+            phoneState::await();
+            const ULONGLONG phone = GetTickCount64() - began;
+            const megler_storage_host folders = StorageHost::shared().callbacks();
+            megler_app_goes(&folders);
+            shellLog::write(format("session: the app may go on, begun before its window: that had its shape %llu ms after the core took the app, what the phone is was "
+                                   "known after %llu ms, its folders after %llu ms",
+                                   window, phone, GetTickCount64() - began));
         }
         // The phone's text messages and calls from now on, for the app (megler_sms_received, megler_call_logged): those its
         // permissions ask for. An app that asks for neither has Windows asked for neither store.

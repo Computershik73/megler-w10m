@@ -64,6 +64,8 @@ public:
     /// Asked right after the page is shown and then every few hundredths of a second for as long as it says true
     /// (AppShell::lookQuickly): the page waits for something that a start waits for (the player, for its window's shape).
     virtual bool starting() { return false; }
+    /// Has an app begin before the page is laid out, where it can be told what shape the page will have. False: it starts as ever.
+    virtual bool beginEarly() { return false; }
     virtual void appeared() {}
     virtual void disappeared() {}
 
@@ -227,6 +229,11 @@ private:
     bool singleAppOpened_ = false;  // an app's own package: its app has been opened (shell/AppPackage.h)
     /// Opens it as soon as the library has it read and the phone's folders are known. False: there is nothing to wait for.
     bool openSingleApp();
+public:
+    /// An app's own package, as its screens are made and before its window is shown: its app opened at once, where nothing comes before it.
+    void openAtOnce();
+
+private:
     /// The quick timer, 40 times a second, while an app's start waits for something: its opening, the page's starting().
     void lookQuickly();
     void quickLook();
