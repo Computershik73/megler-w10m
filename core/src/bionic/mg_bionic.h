@@ -495,8 +495,6 @@ u32 mg_g_yields(void);
 void mg_gsleep(u64 ns);
 /* Whether the app's threads give way to the shell's (mg_thread_runs_app_code): off with the flag "normal-priority". */
 bool mg_app_threads_give_way(void);
-/* The level such threads run at: below normal (-1), or the lowest (-2) in a process of Windows' that only compiles. */
-int mg_app_threads_level(void);
 /* The flag trace-cpu: a thread that says every five seconds how much of the processor the app had, and its busiest threads. */
 void mg_bionic_cpu_trace_start(void);
 /*

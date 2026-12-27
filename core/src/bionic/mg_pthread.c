@@ -674,12 +674,8 @@ static MG_HOSTCB void thread_main(void *p)
     /* The process's hardware breakpoints, if a library left as the file has it was loaded (arm/mg_patch.c). */
     mg_gthread_take_breakpoints(t);
     /* (An app's thread, which the watch of starved threads may lift: below normal from here where they give way.) */
-    if (mg_app_threads_give_way()) {
-        mg_thread_runs_app_code();
-        if (mg_app_threads_level() < -1) mg_thread_set_priority(NULL, mg_app_threads_level());
-    } else {
-        mg_thread_set_app(t->sig_thread);
-    }
+    if (mg_app_threads_give_way()) mg_thread_runs_app_code();
+    else mg_thread_set_app(t->sig_thread);
     if (t->nice) mg_gthread_set_nice(t, t->nice);                /* (its creator's: g_create) */
     mg_ld_set_scope(t->ld_scope);
     t->scope_now = mg_ld_scope_ptr();

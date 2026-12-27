@@ -5737,11 +5737,7 @@ static bool create_vm(void)
         char said[200];
         int compiled = MEGLER_COMPILE_NONE;
         snprintf(said, sizeof(said), "the app's code is not compiled ahead of time with the flag art-no-image, art-int or art-nojit");
-        if (mg_compile_only()) {
-            /* (It gives way to every other app: mg_app_threads_give_way.) */
-            mg_thread_runs_app_code();
-            if (mg_app_threads_level() < -1) mg_thread_set_priority(NULL, mg_app_threads_level());
-        }
+        if (mg_compile_only()) mg_thread_runs_app_code(); /* (below normal: mg_app_threads_give_way) */
 #if defined(__QNXNTO__)
         /* (First here: they are every app's, take some seconds where a compile takes minutes, and an app opened meanwhile ends this process.) */
         if (mg_compile_only()) mg_ld_records_ahead();
