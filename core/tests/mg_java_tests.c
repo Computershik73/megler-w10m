@@ -2308,6 +2308,26 @@ static void procs_request(void)
     free(dir);
 }
 
+/*
+ * gms-host's runs "messages" and "boot": Google Play services settled, as on a phone in use -- they have registered it, and a Google
+ * account is signed in --, and told of Android's boot today by another app (`told`), or never (run_gms_host).
+ */
+static void gms_settled(const char *apk, bool told)
+{
+    static const char registered[] = "s android_id 123\n", accounts[] = "{\"accounts\":[{\"name\":\"someone@example.com\",\"type\":\"com.google\"}]}";
+    char *dirs[3] = { mg_sprintf("%s/services/data/com.google.android.gms/shared_prefs", megler_storage_dir()),
+                      mg_sprintf("%s/services/data/accounts", megler_storage_dir()), mg_sprintf("%s/flags", megler_data_dir()) };
+    char *files[3] = { mg_sprintf("%s/Checkin.xml", dirs[0]), mg_sprintf("%s/accounts.json", dirs[1]), mg_sprintf("%s/gms-boot-later", dirs[2]) };
+    int i;
+    for (i = 0; i < 3; i++) mg_path_mkdirs(dirs[i]);
+    CHECK(mg_file_write_all(files[0], registered, sizeof(registered) - 1) && mg_file_write_all(files[1], accounts, sizeof(accounts) - 1) && mg_file_write_all(files[2], "", 0));
+    for (i = 0; i < 3; i++) {
+        free(files[i]);
+        free(dirs[i]);
+    }
+    if (told) mg_run_services_boot_done(megler_storage_dir(), apk);
+}
+
 static bool start(const char *apk, const char *android_root)
 {
     static megler_run_config cfg;
@@ -2315,6 +2335,7 @@ static bool start(const char *apk, const char *android_root)
     memset(&cfg, 0, sizeof(cfg));
     cfg.apk_path = apk;
     cfg.gms_apk_path = gms_apk(&cfg.gms_splits_dir);
+    if (g_script_count && (!strcmp(g_script[0], "messages") || !strcmp(g_script[0], "boot"))) gms_settled(cfg.gms_apk_path, g_script[0][0] == 'm');
     cfg.gsf_apk_path = getenv("MG_JAVA_GSF_APK");
     cfg.splits_dir = g_splits_dir;
     cfg.android_root = android_root;
@@ -9157,6 +9178,27 @@ static int run_gms_host(void)
                         "work, has not begun attaching it in a quarter of a second: their Application is attached on the asking thread", 0) >= 0);
         say("  %s", at >= 0 ? line_at(at) : "a provider asked while the main thread is busy: nothing said");
         CHECK(find_line("FATAL EXCEPTION", 0) < 0);
+        return g_failed;
+    }
+    /*
+     * Run as "messages" and as "boot" (each ends here): the services settled, nothing of their boot is done while the app starts
+     * (drivers/mg_java.c, gms_boot_hold). Once it is quiet, they are told of the boot where that is owed them, and where another
+     * app had them told today the connection for the app's cloud messages is all that is asked for.
+     */
+    if (g_script_count && (!strcmp(g_script[0], "messages") || !strcmp(g_script[0], "boot"))) {
+        const bool messages = g_script[0][0] == 'm';
+        CHECK(wait_line("java: ... not yet: their boot work waits until the app has started and is quiet", 0, 600) >= 0);
+        CHECK(find_line("I/GmsOwnTest: told of the boot", 0) < 0 && find_line("I/GmsOwnTest: messages' service started", 0) < 0);
+        if (messages) {
+            CHECK(wait_line("I/GmsOwnTest: messages' service started, for null", 0, 600) >= 0);
+            CHECK(find_line("java: ... and are not told of Android's boot here: it was done today", 0) >= 0);
+            CHECK(find_line("I/GmsOwnTest: told of the boot", 0) < 0);
+        } else {
+            CHECK(wait_line("I/GmsOwnTest: told of the boot: android.intent.action.BOOT_COMPLETED", 0, 600) >= 0);
+            CHECK(find_line("I/GmsOwnTest: messages' service started", 0) < 0);
+        }
+        CHECK(find_line("FATAL EXCEPTION", 0) < 0);
+        say("  Google Play services settled, their boot %s", messages ? "done today by another app: the messages' connection alone" : "owed: told of it once the app was quiet");
         return g_failed;
     }
     CHECK(wait_line("I/GmsOwnTest: main process true application=megler.test.gmshost current=megler.test.gmshost", 0, 600) >= 0);

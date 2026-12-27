@@ -1001,6 +1001,23 @@ public final class MicroG {
         p.edit().putBoolean("checkin_enable_service", true).commit();
         android.util.Log.i("MicroG", "device registration turned on (checkin_enable_service), as Play Store needs it; microG's settings turn it off");
     }
+    /** GmsCore's service that keeps the connection cloud messages come over (mtalk.google.com), in one of its own processes on Android from the phone's start on. */
+    private static final String MESSAGES = "com.google.android.gms.gcm.GcmService";
+    /**
+     * What an app needs of that boot at each of its starts: the connection, which their boot work has made, for the messages
+     * of an app that takes any -- a service of Firebase's kind or a receiver of Google Cloud Messaging's in its manifest. (The app
+     * itself has it made only where it asks for a new token, which it seldom does: WhatsApp and Spotify never were connected
+     * without that work.)
+     */
+    private void messages() {
+        boolean takes = takes(Manifest.services, "com.google.firebase.MESSAGING_EVENT") || takes(Manifest.receivers, "com.google.android.c2dm.intent.RECEIVE");
+        android.util.Log.i("MicroG", "Google Play services: " + (takes ? "the connection for the app's cloud messages is asked for" : "the app takes no cloud messages, no connection is made for them"));
+        if (takes) start(context, new Intent().setClassName(GooglePackages.GMS, MESSAGES));
+    }
+    private static boolean takes(List<Manifest.Component> list, String action) {
+        for (Manifest.Component c : list) for (Manifest.Filter f : c.filters) if (f.actions.contains(action)) return true;
+        return false;
+    }
     /**
      * Android's boot as microG would have heard it: BOOT_COMPLETED to its receivers that list it, once in each process that
      * hosts it, when microG's code first runs there (its Application is made: an app that only asks whether microG is there
@@ -1022,6 +1039,8 @@ public final class MicroG {
                 + android.app.ActivityThread.currentPackageName() + " (the flag gms-no-boot): their modules' boot work and their check-in are not run here");
             return;
         }
+        // (Done today by another app, or by this one: the core says, when it is asked for this flag -- drivers/mg_java.c, gms_boot_messages.)
+        if (Native.flag("gms-boot-messages")) { messages(); return; }
         registrationOn();
         for (Receiver r : receivers) {
             if (!r.info.enabled) continue;

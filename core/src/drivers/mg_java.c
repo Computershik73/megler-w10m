@@ -1012,14 +1012,27 @@ N(SystemClock_threadNanos) { c->ret.j = (i64)mg_thread_cpu_ns(NULL); }
  * is quiet: MicroG.boot asks for the flag gms-no-boot first and is told that it is there; later, on the main thread, it is
  * called again and told that it is not. A first sign-in waits for their check-in: nothing is put off before there was one.
  *
- * On BlackBerry 10, but for the flag gms-boot-at-once; elsewhere with the flag gms-boot-later.
+ * On BlackBerry 10 and Windows, but for the flag gms-boot-at-once; elsewhere with the flag gms-boot-later.
+ *
+ * And when that time has come, it is all of a boot only where one is owed (mg_run_services_boot_due: once a day); else MicroG.boot,
+ * which asks for that as the flag gms-boot-messages, only has the connection made that the app's cloud messages come over.
  */
 #define BOOT_AFTER_NS 8000000000ull     /* after the first frame, no sooner */
 #define BOOT_QUIET_NS 2000000000ull     /* so long the process has used less than */
 #define BOOT_QUIET_OF 3                 /* ... a third of a core */
 #define BOOT_LATEST_NS 45000000000ull   /* a game that draws all the time is never quiet: then all the same */
+#define BOOT_TAKES_NS 40000000000ull    /* done, when the app has lived so long after it */
 enum { BOOT_NOT_ASKED, BOOT_HELD, BOOT_DUE, BOOT_DONE };
 static volatile i32 g_gms_boot;
+static volatile i32 g_gms_boot_whole;   /* 0 not asked yet, 1 all of a boot is owed here, 2 the messages alone */
+
+static bool gms_boot_messages(void)
+{
+    if (!g_gms_boot_whole)
+        g_gms_boot_whole = g_gms_boot != BOOT_NOT_ASKED && !mg_flag_kept("gms-boot-whole")
+            && !mg_run_services_boot_due(megler_storage_dir(), mg_run_config()->gms_apk_path, mg_fs_package()) ? 2 : 1;
+    return g_gms_boot_whole == 2;
+}
 
 static MG_HOSTCB void gms_boot_wait(void *arg)
 {
@@ -1044,14 +1057,27 @@ static MG_HOSTCB void gms_boot_wait(void *arg)
     }
     mg_atomic_xchg(&g_gms_boot, BOOT_DUE);
     main_wake();
+    if (gms_boot_messages()) {
+        mg_info("java: ... and are not told of Android's boot here: it was done today; what the app's cloud messages need is there now, %.1f s after its start asked for it",
+                (double)(mg_time_monotonic_ns() - held) / 1e9);
+        return;
+    }
     mg_info("java: Google Play services are told of Android's boot now, %.1f s after they asked for it", (double)(mg_time_monotonic_ns() - held) / 1e9);
+    {
+        const u64 told = mg_time_monotonic_ns();
+        while (mg_time_monotonic_ns() - told < BOOT_TAKES_NS) {
+            mg_sleep_ns(1000000000ull);
+            if (mg_run_over()) return;
+        }
+    }
+    mg_run_services_boot_done(megler_storage_dir(), mg_run_config()->gms_apk_path);
 }
 
 /* Whether MicroG.boot is to leave it for now (the caller says so to it as the flag gms-no-boot). */
 static bool gms_boot_hold(void)
 {
     mg_thread *t;
-#if defined(__QNXNTO__)
+#if defined(__QNXNTO__) || MG_HOST_WINDOWS
     if (mg_flag_kept("gms-boot-at-once")) return false;
 #else
     if (!mg_flag_kept("gms-boot-later")) return false;
@@ -1085,7 +1111,7 @@ static void gms_boot_news(void)
 N(Native_flag)
 {
     const char *name = text_of(c->args[0].l);
-    c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold());
+    c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold()) || (name && !strcmp(name, "gms-boot-messages") && gms_boot_messages());
 }
 N(Native_systemProperty)
 {

@@ -212,6 +212,32 @@ check-in are not run there (the Android ID is the one another app's check-in,
 Play Store's, left in the services' shared folder); the log says "Google Play
 services are not told of Android's boot in the process of ...".
 
+So once they are settled -- they have registered the device, and a Google
+account is signed in (`mg_run_services_settled`) -- an app's start does without
+it (`gms_boot_hold`, `drivers/mg_java.c`; on Windows and BlackBerry 10, but for
+the flag `gms-boot-at-once`; elsewhere with `gms-boot-later`). When the app has
+shown its first picture, eight seconds have gone by and its process has been
+quiet for two, or after 45 seconds in any case, one of two things happens:
+
+- the boot is told after all, where it is owed
+  (`mg_run_services_boot_due`): once a day, or with another APK of theirs, by
+  one of Google's own apps, the Play Store above all; by any app when three
+  days have gone by without. What their modules do with it for their files'
+  sake -- their jobs, their server's flags, the check-in -- is done then.
+  `services/boot-done.txt` says when it last was, and with which APK, once the
+  app has lived for 40 seconds after it;
+- else their service that keeps the connection cloud messages come over
+  (`com.google.android.gms.gcm.GcmService`) is started, for an app whose
+  manifest takes such messages (`MicroG.messages`). Their boot work had made
+  that connection in every app; an app itself has it made only where it asks for
+  a new token. Without it WhatsApp and Spotify were never connected.
+
+Before they are settled everything is as it was, at once: a first sign-in waits
+for the check-in. The flag `gms-boot-whole` has the whole boot told in an app
+whether it is owed or not. On an HP Elite x3 (0.1.0.1013) an app's first twenty
+seconds took 0.5 to 2.2 of the processor's four cores without the boot, 2.7 to
+3.1 with it, and Spotify's first picture came after 2.2 seconds instead of 4.0.
+
 ## Accounts
 
 `android.accounts.AccountManager` keeps accounts in

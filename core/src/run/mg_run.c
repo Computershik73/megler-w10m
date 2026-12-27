@@ -809,6 +809,60 @@ bool mg_run_services_settled(const char *storage_dir)
 }
 
 /*
+ * Android tells Google Play services of its boot once after the phone's start, and what their modules do with it is done in processes
+ * of their own: jobs and flags are written to their files, their connections and watchers live on with those processes. Here each app
+ * that hosts them was told of a boot at each of its starts, and did all of that again: some seventy services bound, their check of the
+ * device among them, which reads all of their APK (236 MB); on an HP Elite x3 half to nine tenths of what the phone's processor did in
+ * an app's first twenty seconds, and 60 to 200 MB of the app's memory. So once they are settled (above) it is for their files' sake
+ * alone, and once a day is enough: the time it was last done and their APK's size and time are kept beside their data. One of Google's
+ * own apps does it, which has the most of them running anyway, the Play Store above all; where none was opened for three days, any.
+ */
+#define BOOT_EVERY_S 86400
+#define BOOT_ANY_S (3 * 86400)
+static char *boot_note(const char *gms_apk)
+{
+    mg_stat st;
+    if (!gms_apk || !mg_path_stat(gms_apk, &st, NULL)) return NULL;
+    return mg_sprintf("%lld %lld", (long long)st.size, (long long)(st.mtime_ns / 1000000000));
+}
+
+bool mg_run_services_boot_due(const char *storage_dir, const char *gms_apk, const char *package)
+{
+    char *path = mg_sprintf("%s/services/boot-done.txt", storage_dir), *note = boot_note(gms_apk), *end = NULL;
+    const i64 now = (i64)(mg_time_realtime_ns() / 1000000000ull);
+    size_t n = 0;
+    u8 *said = mg_file_read_all(path, &n);
+    char text[96] = "";
+    i64 last;
+    bool due = true;
+    if (said) {
+        if (n >= sizeof(text)) n = sizeof(text) - 1;
+        memcpy(text, said, n);
+        text[n] = 0;
+    }
+    last = strtoll(text, &end, 10);
+    /* (A clock set back since: due, as one that was never told.) */
+    if (last > 0 && end && *end == ' ' && now >= last && note && !strcmp(end + 1, note))
+        due = now - last >= (!strncmp(package, "com.google.", 11) || !strcmp(package, "com.android.vending") ? BOOT_EVERY_S : BOOT_ANY_S);
+    free(said);
+    free(note);
+    free(path);
+    return due;
+}
+
+void mg_run_services_boot_done(const char *storage_dir, const char *gms_apk)
+{
+    char *path = mg_sprintf("%s/services/boot-done.txt", storage_dir), *note = boot_note(gms_apk);
+    if (note) {
+        char *text = mg_sprintf("%lld %s", (long long)(mg_time_realtime_ns() / 1000000000ull), note);
+        mg_file_write_all(path, text, strlen(text));
+        free(text);
+    }
+    free(note);
+    free(path);
+}
+
+/*
  * Google Play services look through their modules' APKs ("Beginning GMS chimera module scan": a dozen opened, the resources and manifest of each read) at every start of
  * a process of theirs, here every app's that hosts them, for as long as they have been given no flags: PhenotypeCommittedOperation.e of 26.41.31 takes a configuration
  * version of 0 in their preferences gms_chimera_phenotype_flags for flags not looked at yet. On Android that is over some minutes after the phone's first start, when

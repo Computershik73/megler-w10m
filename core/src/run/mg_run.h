@@ -74,6 +74,12 @@ void mg_run_files(const char *data_dir, const char *storage_dir, const char *pac
 bool mg_run_clear_data_if_asked(const char *data_dir, const char *storage_dir, const char *package);
 /* Whether Google's own Play services have this device registered and a Google account is signed in. */
 bool mg_run_services_settled(const char *storage_dir);
+/*
+ * Whether Google Play services are owed Android's boot in this app's process, `package`'s, and that it was done there: once a day, or
+ * with another APK of theirs, by one of Google's own apps, or by any that is there after three days without.
+ */
+bool mg_run_services_boot_due(const char *storage_dir, const char *gms_apk, const char *package);
+void mg_run_services_boot_done(const char *storage_dir, const char *gms_apk);
 /* An app's start with Google Play services of the APK `gms_apk`: whether they are to look through their modules at it again. Before their code runs. */
 void mg_run_services_scanned(const char *storage_dir, const char *gms_apk);
 /*
