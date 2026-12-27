@@ -2263,6 +2263,12 @@ static void write_back_unlock(void)
     mg_lock_release(&g_write_back_lock);
 }
 
+void mg_mem_write_back_hold(bool on)
+{
+    if (on) write_back_lock();
+    else write_back_unlock();
+}
+
 /* `r`, if it is still in the list with its `serial`: a region looked at under the lock before, which may have gone since. Under the lock. */
 static region *region_still(const region *r, u32 serial)
 {

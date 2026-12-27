@@ -7973,7 +7973,11 @@ static void test_mmap_write_back_moment(const char *scratch)
             /* (The 5-second pass, and the one of the app's end by turns.) */
             if (i % 2) CHECK(mg_mem_write_back_all_until(mg_time_monotonic_ns() + 5000000000ull));
             else mg_mem_write_back_all(4u << 20);
-            if (!mo_read(host[0], v, MO_PAGES) || !mo_read(host[1], v + MO_PAGES, MO_SMALL)) break;
+            /* (With none of the write-back thread's own under way: one that comes round waits for the pass above, and would write as this reads.) */
+            mg_mem_write_back_hold(true);
+            one = mo_read(host[0], v, MO_PAGES) && mo_read(host[1], v + MO_PAGES, MO_SMALL);
+            mg_mem_write_back_hold(false);
+            if (!one) break;
             read++;
             if (v[0] != first) moved++;
             first = v[0];
