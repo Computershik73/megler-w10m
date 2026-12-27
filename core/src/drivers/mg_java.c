@@ -4453,6 +4453,15 @@ static void memory_look(u64 now)
     int level;
     bool no_room = false;
     char why[200];
+    /* (Addresses kept in reserve had to be given to an allocation that found no room: they are out, whatever has come free since. Of the apps on the HP Elite
+       x3 none but the two games that end for them ever took one -- Subway Surfers lived on with them, 90 to 140 MB free in stretches of 4 at most.) */
+    {
+        static u32 most;
+        u32 count = 0;
+        mg_host_reserve_held(&count);
+        if (count > most) most = count;
+        else if (count < most) mg_apart_short("an allocation found no room but in the addresses kept in reserve", 0);
+    }
     if (P.test_free >= 0) {
         free_mb = (u32)P.test_free;
         largest = P.test_largest >= 0 ? (u32)P.test_largest : free_mb;
