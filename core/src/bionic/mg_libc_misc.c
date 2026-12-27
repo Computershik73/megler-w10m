@@ -2225,12 +2225,40 @@ static void handler_run(void *arg)
 #endif
 }
 
-#if MG_ARCH_ARM32
+#define HANDLER_MOVES (MG_ARCH_ARM32 || ((MG_ARCH_X86_64 || MG_ARCH_ARM64) && MG_GUEST_CODE))
+#if HANDLER_MOVES
 typedef void (*handler_stack_fn)(void *arg, void (*fn)(void *), void *top);
 
 /*
- * The handler moved where Linux runs it, on 32-bit ARM (the stub that changes stacks, mg_stubs.S's on_stack, is that
- * processor's): false where nothing is to be moved, and call_handler calls it where it is.
+ * The words for the calls a handler makes by number while it runs inside such a call of the thread's (handler_moved, below):
+ * whether one is under way and made on the block's stack, and a block of words of the handler's own; NULL where there is no
+ * room for one.
+ */
+static void *handler_words(void *words, mg_addr here, bool *busy, bool *on_block)
+{
+#if MG_ARCH_ARM32
+    mg_addr *block = (mg_addr *)words, *sub, at;
+    *busy = block && block[MG_SC_BUSY] > 0;
+    *on_block = *busy && here >= block[MG_SC_BASE] && here < (mg_addr)block;
+    if (!*busy) return NULL;
+    at = (*on_block ? here - 4096 : (mg_addr)block - 1024) & ~(mg_addr)7;
+    /* (Room for the handler's calls left, 32 KB at least; else they share the first's words, as before.) */
+    if (at < block[MG_SC_LIMIT] + 32 * 1024) return NULL;
+    sub = (mg_addr *)at;
+    memset(sub, 0, MG_SC_WORDS * sizeof(mg_addr));
+    sub[MG_SC_OWN_LO] = block[MG_SC_OWN_LO];
+    sub[MG_SC_OWN_HI] = block[MG_SC_OWN_HI];
+    sub[MG_SC_LIMIT] = block[MG_SC_LIMIT];
+    sub[MG_SC_BASE] = block[MG_SC_BASE];
+    return sub;
+#else
+    return mg_patch_syscall_stack_inner(words, here, busy, on_block);
+#endif
+}
+
+/*
+ * The handler moved where Linux runs it: false where nothing is to be moved, and call_handler calls it where it is. (Not on
+ * 32-bit x86, whose `int 0x80` of a library's own is made at the fault it gives, and which has no way to change stacks here.)
  *
  * - One that asked for the thread's alternate signal stack (SA_ONSTACK) runs on it, from its top, unless the thread is on
  *   it already (sigaltstack). Go's runtime sets up its own for each of its threads, its gsignal stack, and its handler
@@ -2241,8 +2269,8 @@ typedef void (*handler_stack_fn)(void *arg, void (*fn)(void *), void *top);
  *   is within it, is told the part of the thread's own stack in use meanwhile (the runtime's outer stacks, as for Java's
  *   on_more_stack in dvm/mg_dvm_interp.c).
  *
- * - One run inside a system call of a library's own led out to the core (arm/mg_stubs.S, mg_stub_svc_entry: Go's way to
- *   the kernel) finds that call's words in the thread's block for system calls (ld/mg_tls.c, MG_TCB_SYSCALL) -- the way
+ * - One run inside a system call of a library's own led out to the core (arm/mg_stubs.S, mg_stub_svc_entry, and the entries
+ *   of x86/mg_patch_x86.c and arm64/mg_patch_arm64.c: Go's way to the kernel) finds that call's words in the thread's block for system calls (ld/mg_tls.c, MG_TCB_SYSCALL) -- the way
  *   back to its library, the guest's sp and flags -- and its frames, where the call is made on the block's stack. A call
  *   of the handler's own by svc wrote its words over the first's, and on another stack than the block's made it from the
  *   block's top, over the first's frames: the first then went back to the handler's place. So the handler is given words of
@@ -2253,35 +2281,26 @@ typedef void (*handler_stack_fn)(void *arg, void (*fn)(void *), void *top);
 static bool handler_moved(handler_call *c)
 {
     mg_gthread *t = mg_gthread_self();
+#if MG_ARCH_ARM32
     void *stub = mg_stub(MG_STUB_ON_STACK);
+#else
+    void *stub = (void *)mg_patch_on_stack;
+#endif
     void **tp = (void **)mg_guest_tp_get();
-    mg_addr here = (mg_addr)&t, top, at;
-    mg_addr *block = tp ? (mg_addr *)tp[MG_TCB_SYSCALL] : NULL, *sub = NULL;
+    mg_addr here = (mg_addr)&t, top;
+    void *block = tp ? tp[MG_TCB_SYSCALL] : NULL, *sub;
     bool alt = (c->a->flags & G_SA_ONSTACK) && t->altstack_sp && t->altstack_size && !on_altstack(t, here);
-    bool busy = block && block[MG_SC_BUSY] > 0;
-    bool on_block = busy && here >= block[MG_SC_BASE] && here < (mg_addr)block;
+    bool busy = false, on_block = false;
     mg_dvm_thread *d = NULL;
     int n = 0;
-    if (!stub || (!alt && !busy)) return false;
-    if (busy) {
-        at = (on_block ? here - 4096 : (mg_addr)block - 1024) & ~(mg_addr)7;
-        /* (Room for the handler's calls left, 32 KB at least; else they share the first's words, as before.) */
-        if (at >= block[MG_SC_LIMIT] + 32 * 1024) {
-            sub = (mg_addr *)at;
-            memset(sub, 0, MG_SC_WORDS * sizeof(mg_addr));
-            sub[MG_SC_OWN_LO] = block[MG_SC_OWN_LO];
-            sub[MG_SC_OWN_HI] = block[MG_SC_OWN_HI];
-            sub[MG_SC_LIMIT] = block[MG_SC_LIMIT];
-            sub[MG_SC_BASE] = block[MG_SC_BASE];
-        } else if (!alt) {
-            return false;
-        }
-    }
+    if (!stub) return false;
+    sub = handler_words(block, here, &busy, &on_block);
+    if (!alt && !sub) return false;
     if (sub) tp[MG_TCB_SYSCALL] = sub;
     if (!alt && !on_block) {
         handler_run(c);
     } else {
-        top = alt ? ((mg_addr)t->altstack_sp + t->altstack_size) & ~(mg_addr)7 : sub ? (mg_addr)sub : here - 4096;
+        top = alt ? ((mg_addr)t->altstack_sp + t->altstack_size) & ~(mg_addr)15 : (mg_addr)sub;
         if (alt && (d = mg_dvm_self_existing()) != NULL && (n = d->nouter) < DVM_C_STACKS && here >= d->stack_lo && here < d->stack_hi) {
             d->outer_lo[n] = here - 512 > d->stack_lo ? here - 512 : d->stack_lo;
             d->outer_hi[n] = d->stack_hi;
@@ -2300,7 +2319,7 @@ static bool handler_moved(handler_call *c)
 #endif
 
 /*
- * A signal's handler called on the thread: where Linux would run it (handler_moved, 32-bit ARM's), or where the thread is.
+ * A signal's handler called on the thread: where Linux would run it (handler_moved), or where the thread is.
  * One the thread's interruption landed on its alternate signal stack for (mg_thread_interrupt_on, sig_kick) is on it.
  */
 static void call_handler(const g_sigaction *a, int sig, bool cut)
@@ -2311,7 +2330,7 @@ static void call_handler(const g_sigaction *a, int sig, bool cut)
     c.a = a;
     c.sig = sig;
     c.cut = cut;
-#if MG_ARCH_ARM32
+#if HANDLER_MOVES
     if (handler_moved(&c)) return;
 #endif
     t = mg_gthread_self();

@@ -14657,14 +14657,6 @@ static void test_go_stack(void)
         say("  ARM svc led out: %u calls, %u of them on a stack for system calls", made - made0, on - on0);
         CHECK(made - made0 == 1305 && on - on0 >= 500 && on - on0 < made - made0);
     }
-    /*
-     * SIGURG, Go's async preemption, sent by tgkill to a thread on a goroutine's stack whose handler asked for its alternate
-     * signal stack (SA_ONSTACK): run on that stack, spinning and inside a futex wait led out to the core, its own call by
-     * number inside the wait's coming back right (t_go_arm_altstack). WhatsApp's libgojni.so threw "non-Go code set up
-     * signal handler without SA_ONSTACK flag" and ended (HP Elite x3, 0.1.0.886).
-     */
-    say("  a signal's handler on the thread's alternate signal stack (SA_ONSTACK), spinning and inside a call led out");
-    CHECK_INT(FN(go, long (*)(void), "t_go_arm_altstack")(), 0);
 #else
     /* (Its calls of three arguments and of six: t_go_syscall3, t_go_syscall6.) */
     CHECK_INT(st.svc_sites, 2);
@@ -14673,6 +14665,14 @@ static void test_go_stack(void)
     CHECK_INT(st.svc_led_out, 2);
 #endif
 #endif
+    /*
+     * SIGURG, Go's async preemption, sent by tgkill to a thread on a goroutine's stack whose handler asked for its alternate
+     * signal stack (SA_ONSTACK): run on that stack, spinning and inside a futex wait led out to the core, its own calls by
+     * number inside the wait's coming back right, and the wait's (t_go_altstack). WhatsApp's libgojni.so threw "non-Go code
+     * set up signal handler without SA_ONSTACK flag" and ended (HP Elite x3, 0.1.0.886).
+     */
+    say("  a signal's handler on the thread's alternate signal stack (SA_ONSTACK), spinning and inside a call led out");
+    CHECK_INT(FN(go, long (*)(void), "t_go_altstack")(), 0);
 #if MG_ARCH_ARM32
     /* Its ARM reads of the thread pointer, Go's load_g's way, through the island: the guest's. */
     CHECK(FN(go, mg_addr (*)(mg_addr), "t_go_arm_tp_add")(8) == (mg_addr)mg_guest_tp_get() + 8);

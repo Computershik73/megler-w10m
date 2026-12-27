@@ -733,7 +733,8 @@ void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
     return block;
 }
 
-void mg_patch_syscall_stack_free(void *block) { mg_mem_release((u8 *)block + MG_SC_WORDS * sizeof(mg_addr) - SC_STACK, SC_STACK); }
+/* (By its reservation: a thread that ends inside a signal's handler has the handler's block, bionic/mg_libc_misc.c, handler_words.) */
+void mg_patch_syscall_stack_free(void *block) { mg_mem_release((void *)((mg_addr *)block)[MG_SC_BASE], SC_STACK); }
 
 /* The first halfword of a 32-bit Thumb instruction. */
 static bool is_t32_first(u16 h) { return (h >> 11) >= 0x1D; }

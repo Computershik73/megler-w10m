@@ -219,6 +219,9 @@ handler that asked for the thread's own. `t_small_stack` (`core/tests/guest/
 t_basic.c`): four threads send 12,000 signals to one that spins on 2 KB in the
 middle of a filled block. Before, on this PC (x64), 3,165 bytes were written
 outside those 2 KB, as far as 3,400 below them; now none, in 48,000 signals.
+WhatsApp itself, opened over and over for 38 seconds each time on the HP Elite
+x3: 5 of 37 starts ended before it (packages 1009 to 1011), none of 27 with it
+(1012, 1013).
 
 On the POSIX host an interruption is a signal of the host's own, and its frame,
 the kernel's, goes below the stack pointer whatever stack that is on. There it
@@ -233,3 +236,20 @@ interrupted while the kernel had it came back with another r11 than its own
 (`host/mg_host_win32.c`, ASK_WHERE_STOPPED); and a signal's handler was given a
 ucontext of zeros (`handler_run`), so that Go never stopped a goroutine at once
 and sent the signal again.
+
+## On a PC: the call the signal found the thread in
+
+Haven, whose `libgojni.so` is Go's too, ended on x64 as a connection was added
+(0.1.0.989, issue #153): "executing at" an address 0x68 above the stack
+pointer, the return address of `runtime.sighandler`'s call of `sigsend` at the
+stack pointer itself. A return had taken the frame pointer kept beside it. The
+signal had found the thread in a system call by number, which is led out to the
+core; Go's handler, run inside it, asks `sigaltstack` where it is, by number
+too. The entry of such calls (`x86/mg_patch_x86.c`) kept a call's way back in
+the thread's block, one for all its calls. So the first call went back to where
+the handler's last one had been made, in a frame that others had used since.
+
+32-bit ARM had this mended with the handler's stack, above. `handler_moved` does
+it for x86_64 and ARM64 as well now: the handler on its alternate stack, and a
+block of words of its own for its calls. `t_go_altstack` (`core/tests/guest/
+t_go.c`) is the test, on all three.
