@@ -750,6 +750,8 @@ static MEGLER_CB void s_clip_rect(void *user, void *canvas, float left, float to
         const float path[13] = { MEGLER_GFX_PATH_MOVE, left, top, MEGLER_GFX_PATH_LINE, right, top, MEGLER_GFX_PATH_LINE, right, bottom, MEGLER_GFX_PATH_LINE, left, bottom, MEGLER_GFX_PATH_CLOSE };
         if (clip_by(v, path, 13, MEGLER_GFX_WINDING, op)) return;
     }
+    /* (What a shell sees to itself is not to be cut out by its box here.) */
+    if (v->boxes && op != MEGLER_GFX_CLIP_INTERSECT) return;
     pixel_box(s->m, left, top, right, bottom, box);
     if (op == MEGLER_GFX_CLIP_INTERSECT) {
         clip_to(s, box);
@@ -1441,7 +1443,7 @@ static MEGLER_CB void s_clip_path(void *user, void *canvas, const float *path, i
     i32 i, box[4];
     (void)user;
     if (clip_by(v, path, count, fill, op)) return;
-    if (op != MEGLER_GFX_CLIP_INTERSECT && (s->m[1] != 0 || s->m[3] != 0 || s->cuts >= MAX_CUTS)) return;
+    if (op != MEGLER_GFX_CLIP_INTERSECT && (v->boxes || s->m[1] != 0 || s->m[3] != 0 || s->cuts >= MAX_CUTS)) return;
     memset(&p, 0, sizeof(p));
     points_path(&p, path, count);
     for (i = 0; i < p.n; i++) {
