@@ -466,7 +466,7 @@ public final class MicroG {
          */
         if (remote()) {
             // (Their own process runs them, gms-process: here their manifest alone is read, to tell what is theirs.)
-            android.util.Log.i("MicroG", "Google Play services run in a process of their own (the flag gms-process): " + Native.packageName()
+            android.util.Log.i("MicroG", "Google Play services run in a process of their own: " + Native.packageName()
                 + " reaches them over a channel (megler.Ipc)");
         } else runsHere();
         context = new PackageContext(resources);
@@ -1126,13 +1126,22 @@ public final class MicroG {
      * Settled at the first ask and once for the process -- some of their services here and some there would be two of them for one
      * app: there, where their package's process has said that it takes channels (Ipc.hostLevel); else here, and that process is
      * asked later, for the apps that start after this one.
+     *
+     * An app goes that way by the flag, or because its addresses ran out in an earlier run with their code in it (Native.gmsApart):
+     * for that one their process is waited for where it has said nothing yet, as the app would end here once more. Not Google's own
+     * apps, whose sign-in and store have been run in the one way alone.
      */
     private static volatile Boolean sRemote;
     private static synchronized boolean settleRemote() {
         if (sRemote != null) return sRemote;
-        if (!Native.flag("gms-process") || GooglePackages.GMS.equals(Native.packageName())) return sRemote = false;
+        final String me = Native.packageName();
+        if (GooglePackages.GMS.equals(me)) return sRemote = false;
+        final boolean flag = Native.flag("gms-process"), needs = !flag && !me.startsWith("com.google.") && !"com.android.vending".equals(me) && Native.gmsApart(0);
+        if (!flag && !needs) return sRemote = false;
         if (!installed()) return false;     // (they may be installed while this app runs)
+        if (needs) Native.gmsApart(1);
         int level = Ipc.hostLevel(GooglePackages.GMS);
+        if (level == 0 && needs) level = Ipc.askNow(GooglePackages.GMS, NEEDS_WAIT_MS);
         if (level == 0) {
             android.util.Log.i("MicroG", "Google Play services run in this app's process: that of their own has not said that it takes channels"
                 + " (its package is of an older Megler's, or has not run since it was installed)");
@@ -1140,6 +1149,7 @@ public final class MicroG {
         }
         return sRemote = level > 0;
     }
+    private static final int NEEDS_WAIT_MS = 12000;
     /**
      * Their own process was asked for and did not come: they run in this app's from here on, as without the flag, and what waited
      * for that process is asked here (Ipc.hostedHere). What it said of itself is taken back, and it is asked again later.
@@ -1156,6 +1166,7 @@ public final class MicroG {
     private void runsHere() {
         if (microg()) return;
         info.applicationInfo.processName = Processes.own();
+        Native.gmsApart(2);
         android.util.Log.i("MicroG", "Google Play services' application runs in this process, " + info.applicationInfo.processName + ", as its main one");
     }
     private static Intent theirs(Intent i) {

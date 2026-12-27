@@ -43,6 +43,7 @@
 #include "../run/mg_cpu.h"
 #include "../run/mg_ipc.h"
 #include "../run/mg_storage_use.h"
+#include "../run/mg_apart.h"
 #include "../zip/mg_zip.h"
 #include "mg_driver.h"
 #include "../adb/mg_adbd.h"
@@ -1121,6 +1122,15 @@ N(Native_flag)
 {
     const char *name = text_of(c->args[0].l);
     c->ret.z = mg_flag_kept(name) || (name && !strcmp(name, "gms-no-boot") && gms_boot_hold()) || (name && !strcmp(name, "gms-boot-messages") && gms_boot_messages());
+}
+/* gmsApart(what): Google Play services in a process of their own for an app that needs its addresses (run/mg_apart.h): 0 whether this app is to have
+   them so, 1 a run that has them so begins, 2 they run in this process. */
+N(Native_gmsApart)
+{
+    const i32 what = c->args[0].i;
+    c->ret.z = what == 0 && mg_apart_wanted();
+    if (what == 1) mg_apart_begins();
+    else if (what == 2) mg_apart_hosted();
 }
 N(Native_systemProperty)
 {
@@ -3069,6 +3079,7 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "presentRect", NULL, Native_presentRect },
     { "megler/Native", "checkPartial", NULL, Native_checkPartial },
     { "megler/Native", "flag", NULL, Native_flag },
+    { "megler/Native", "gmsApart", NULL, Native_gmsApart },
     { "megler/Native", "listFolder", NULL, Native_listFolder },
     { "megler/Native", "storageThumbnail", NULL, Native_storageThumbnail },
     { "megler/Native", "askClearData", NULL, Native_askClearData },
@@ -4453,9 +4464,11 @@ static void memory_look(u64 now)
     /* (And where they are nearly gone, the address map: what holds them before something finds no room. On iOS that is often
        iOS's own -- CoreFoundation's malloc on the main thread -- which ends the process with no word of whose they were. Once
        each time they fall so low: a game may live there, and a run says six maps in all, which one that failed needs too.) */
+    mg_apart_tick();
     if (addresses && P.test_free < 0) {
         if (free_mb < 64 && !P.nearly_said) {
             P.nearly_said = true;
+            mg_apart_short("few of the process's addresses were left", 0);
             mg_host_address_map("addresses nearly gone", false);
         } else if (free_mb >= 128) P.nearly_said = false;
     }

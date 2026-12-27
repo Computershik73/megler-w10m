@@ -168,6 +168,14 @@ What there is now:
   is made anew as the app comes back, and is no reason to run them in the app. Where Windows refuses five times in half a
   minute, with the app in front, the channel is given up as if their process had ended, so that no call waits for good.
   `tools/gms-process-apps.sh asleep` and `stuck` suspend their process so;
+- an app goes that way by itself once its addresses ran out with them in it (`core/src/run/mg_apart.h`): an allocation of its
+  was refused, or fewer than 64 MB were left. That is noted in its data as it happens (`gms-apart.txt`), and its next start has
+  them in their own process, which is waited for up to 12 s where it has not said yet that it takes channels. In an app's
+  process they take some 250 MB of its 2 GB of addresses: Subway Surfers on an HP Elite x3 (0.1.0.1017) ended after 90 s with
+  them in it, and played on at 60 frames a second, 150 MB free, with them apart. Three starts in a row that do not last a
+  minute, their addresses not the reason, and they run in the app again until another version of Megler's. Not Google's own
+  apps (`com.google.`..., the Play Store). The flag `no-gms-process`: never. `tools/gms-process-apps.sh short`, the mg_tests
+  group `apart`;
 - what an app starts, stops and sends there, and what they send it, arrives in the order it was asked in;
 - a broadcast their process sends to all, or to its own package, reaches the receivers of it in the app as well: those of
   their screens, which run there, and, of one sent to all, the app's own. The app tells their process which of their actions

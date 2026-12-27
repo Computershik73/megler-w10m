@@ -22,6 +22,7 @@
 #include "../ndk/mg_audio.h"
 #include "../ndk/mg_egl.h"
 #include "../ndk/mg_sensors.h"
+#include "mg_apart.h"
 #include "mg_bluetooth.h"
 #include "mg_cpu.h"
 #include "mg_nfc.h"
@@ -153,6 +154,8 @@ void mg_run_ended(int status, const char *reason)
     mg_info("run: the app has ended (status %d%s%s)", status, reason ? ", " : "", reason ? reason : "");
     /* (A fault of a thread that runs on as the process ends after a clean exit is then no crash of the app's: mg_core.h.) */
     if (status == 0 && !reason) mg_core_app_ended_cleanly();
+    /* An app that ended for want of addresses is started again at once, its next run another than this one was: mg_apart.h. */
+    if (status && reason && !mg_run_restart_wanted() && mg_apart_starts_again()) mg_run_restart_asked("Google Play services to be in a process of their own");
     if (g_config.on_exit) g_config.on_exit(g_config.user, status, reason);
     /* (Last: a thread that faulted holding a lock this needs stops here, its end told.) */
     if (status) mg_ld_records_doubted();
@@ -389,6 +392,8 @@ static void on_crash(const char *report)
 {
     mg_atomic_xchg(&g_crashing, 1);
     mg_run_ended(-1, report);
+    /* (The next process waits for this one to be gone; else the thread that faulted stands here and the shell shows what happened.) */
+    if (g_restart) mg_host_exit_now(1);
 }
 
 /* ------------------------------------------------- the app's files

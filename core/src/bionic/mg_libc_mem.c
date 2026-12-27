@@ -19,6 +19,7 @@
 #include "../artvm/mg_artvm.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../ld/mg_ld.h"
+#include "../run/mg_apart.h"
 
 typedef struct ghdr {
     u32 offset;            /* from the host block's start to the guest pointer */
@@ -4523,6 +4524,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (!p || (!lazy_path && !zero_lazy && !shm_none && ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) && !mg_mem_commit(p, size, MG_PROT_RW))) {
             /* (No room for an ordinary mapping: the app is told its memory runs short, mg_mmap_refused. A probe of a huge size is no news.) */
             if (!p && reserve <= ((size_t)32 << 20)) mg_atomic_add(&g_mmap_refusals, 1);
+            /* (And noted for its next start, where Google Play services are in its process: run/mg_apart.h.) */
+            if (!p && reserve <= HEAP_GIVES_MOST) mg_apart_short("a mapping of the app's", (u32)(reserve >> 10));
             if (p) mg_mem_release(p, reserve);
             free(lazy_path);
             mg_set_errno(GE_NOMEM);

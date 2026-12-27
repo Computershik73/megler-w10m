@@ -66,6 +66,7 @@
 #endif
 #include "../src/ndk/mg_ndk.h"
 #include "../src/run/mg_run.h"
+#include "../src/run/mg_apart.h"
 #include "../src/run/mg_ipc.h"
 #include "../src/appx/mg_appx.h"
 #include "../src/apk/mg_arsc.h"
@@ -13254,6 +13255,67 @@ static void test_audio_speed(void)
 }
 
 /*
+ * Google Play services out of the process of an app whose addresses ran out with them in it (run/mg_apart.h): nothing is noted of a
+ * run without them; of one with them the first want of addresses is, and the next start has them elsewhere. A start that does not last
+ * is counted; three in a row, and they run in the app again, until another version of Megler's. One that lasts, or whose own
+ * addresses run short, is not counted.
+ */
+static void test_apart(const char *scratch)
+{
+    char *file = mg_sprintf("%s/apart.txt", scratch), *text;
+    size_t n = 0;
+    int i;
+    say("Google Play services in a process of their own for an app whose addresses ran out");
+    mg_path_remove(file, NULL);
+    mg_apart_test(file, "0.1.0.1", 1);
+    CHECK(!mg_apart_wanted());
+    mg_apart_short("a mapping of the app's", 65540);
+    CHECK(!mg_apart_wanted());
+    mg_apart_hosted();
+    mg_apart_short("a mapping of the app's", 65540);
+    /* (And that run, should it end with a fault, is followed by another at once: once.) */
+    CHECK(mg_apart_starts_again() && !mg_apart_starts_again());
+    text = (char *)mg_file_read_all(file, &n);
+    CHECK(text && n > 40 && !memcmp(text, "apart wanted starts 0 megler 0.1.0.1\na mapping of the app's of 65540 KB was refused, with ", 90));
+    free(text);
+    CHECK(mg_apart_wanted());
+    /* Three starts that end at once. */
+    for (i = 0; i < 3; i++) {
+        mg_apart_test(file, "0.1.0.1", 1);
+        CHECK(mg_apart_wanted());
+        mg_apart_begins();
+        mg_apart_tick();
+    }
+    mg_apart_test(file, "0.1.0.1", 1);
+    CHECK(!mg_apart_wanted());
+    /* (A want of addresses with them in the app again changes nothing for this version; the next one tries.) */
+    mg_apart_hosted();
+    mg_apart_short("few of the process's addresses were left", 0);
+    CHECK(!mg_apart_wanted());
+    mg_apart_test(file, "0.1.0.2", 1);
+    CHECK(mg_apart_wanted());
+    /* Two that end at once, one that lasts, and two more: still so. */
+    for (i = 0; i < 5; i++) {
+        mg_apart_test(file, "0.1.0.2", 1);
+        CHECK(mg_apart_wanted());
+        mg_apart_begins();
+        if (i == 2) mg_sleep_ns(1100000000ull);
+        mg_apart_tick();
+    }
+    /* And one more that ends for want of addresses all the same. */
+    mg_apart_test(file, "0.1.0.2", 1);
+    CHECK(mg_apart_wanted());
+    mg_apart_begins();
+    mg_apart_short("a mapping of the app's", 1024);
+    CHECK(!mg_apart_starts_again());
+    mg_apart_test(file, "0.1.0.2", 1);
+    CHECK(mg_apart_wanted());
+    mg_apart_test(NULL, NULL, 0);
+    mg_path_remove(file, NULL);
+    free(file);
+}
+
+/*
  * When a voice is heard (mg_voice_heard): with an output that says what it was given last is heard 120 ms on, its word 8 ms off
  * to either side by turns, as its blocks end. What has been heard of a voice is behind what was mixed of it by that, goes on with the clock between
  * two chunks and never back, and is all of it 120 ms after the last was mixed. An app's film goes by it; with an output that does not
@@ -21818,6 +21880,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("audio_continuity", test_audio_continuity());
     GROUP("audio_speed", test_audio_speed());
     GROUP("audio_delay", test_audio_delay());
+    GROUP("apart", test_apart(scratch));
     GROUP("aac_encoder", test_aac_encoder());
     GROUP("xaac_short_of_memory", test_xaac_short_of_memory());
     GROUP("xaac_flush_short_of_memory", test_xaac_flush_short_of_memory());

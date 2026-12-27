@@ -287,7 +287,7 @@ void onExit(void*, int status, const char* reason) {
     const bool again = megler_restart_asked();
     std::string notAgain;
     if (again) {
-        shellLog::write("session: the app ends to be started again, a new process, for the activities its process ended with");
+        shellLog::write("session: the app ends to be started again, in a new process");
         notAgain = systemHost::startAgain(systemHost::runningPackage());
         shellLog::write(notAgain.empty() ? std::string("session: the app is to be started again") : "session: the app cannot be started again: " + notAgain);
     }

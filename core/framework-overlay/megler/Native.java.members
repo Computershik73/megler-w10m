@@ -292,6 +292,11 @@
     public static native void mediaSessionMetadata(String title, String artist, String album, int[] art, int artWidth, int artHeight);
     /** A switch for trying something on the phone (core: mg_flag): on when a file of that name is in the data folder's flags. */
     public static native boolean flag(String name);
+    /**
+     * Google Play services in a process of their own for an app that needs its addresses (core/src/run/mg_apart.h): 0 whether
+     * this app is to have them so, for they ran out in an earlier run; 1 such a run begins; 2 they run in this process.
+     */
+    public static native boolean gmsApart(int what);
     /** The native property store, shared with bionic's __system_property_* entry points. */
     public static native String systemProperty(String name);
     public static native void setSystemProperty(String name, String value);
