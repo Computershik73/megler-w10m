@@ -45,6 +45,15 @@
 #include <time.h>
 #include <ucontext.h>
 #include <unistd.h>
+
+/*
+ * A call of the host's made again while a signal broke into it (EINTR): the layer's own signals stop and go on threads
+ * (the collector's, the processor's profile), and an open, a stat, a rename... that one met failed with EINTR -- an I/O
+ * error to the app, as err_of has no name for it. Play Store's value stores, Google Play services' databases and
+ * preferences found "open failed: EIO" a dozen times a minute on the BlackBerry Leap (QNX).
+ */
+#define AGAIN(call) ({ __typeof__(call) again_r_; do again_r_ = (call); while (again_r_ < 0 && errno == EINTR); again_r_; })
+
 #if defined(__QNXNTO__)
 /*
  * QNX (BlackBerry 10, ARMv7): no epoll, no Linux syscall() wrappers, no
@@ -105,6 +114,36 @@ int dirfd(DIR *dirp);
 #define TCP_KEEPCNT (-1)
 #endif
 #include <limits.h>
+/*
+ * On QNX every one of these, wherever this file calls it: each is a message to a server, which a signal's coming takes back, and there is no
+ * SA_RESTART. With open, stat and rename alone made again, a lock on a database was refused once in some hundred ("disk I/O error (code 3850)" to the
+ * app, SQLITE_IOERR_LOCK), and a file opened to be read once in some hundred was not there (FileNotFoundException, "I/O error": its fstat); the
+ * test app megler.test.natives had one of the two at every run.
+ */
+#define fcntl(...) AGAIN(fcntl(__VA_ARGS__))
+#define stat(path, st) AGAIN(stat(path, st))
+#define lstat(path, st) AGAIN(lstat(path, st))
+#define fstat(fd, st) AGAIN(fstat(fd, st))
+#define statvfs(path, st) AGAIN(statvfs(path, st))
+#define fstatvfs(fd, st) AGAIN(fstatvfs(fd, st))
+#define lseek(fd, at, from) AGAIN(lseek(fd, at, from))
+#define ftruncate(fd, size) AGAIN(ftruncate(fd, size))
+#define fsync(fd) AGAIN(fsync(fd))
+#define unlink(path) AGAIN(unlink(path))
+#define rename(from, to) AGAIN(rename(from, to))
+#define mkdir(path, mode) AGAIN(mkdir(path, mode))
+#define rmdir(path) AGAIN(rmdir(path))
+#define access(path, how) AGAIN(access(path, how))
+#define chmod(path, mode) AGAIN(chmod(path, mode))
+#define fchmod(fd, mode) AGAIN(fchmod(fd, mode))
+#define link(from, to) AGAIN(link(from, to))
+#define symlink(from, to) AGAIN(symlink(from, to))
+#define readlink(path, to, size) AGAIN(readlink(path, to, size))
+#define dup(fd) AGAIN(dup(fd))
+#define shm_open(name, how, mode) AGAIN(shm_open(name, how, mode))
+#define shm_unlink(name) AGAIN(shm_unlink(name))
+#define opendir(path) ({ DIR *again_d_; do again_d_ = opendir(path); while (!again_d_ && errno == EINTR); again_d_; })
+
 /* QNX libc lacks fstatat/fdopendir/accept4 (prototypes exist, symbols don't),
  * so entries are stat'd by their full path. */
 static int qnx_stat_in(const char *dir, const char *name, struct stat *s)
@@ -3793,14 +3832,6 @@ void *mg_file_map_code(const char *path, size_t *size)
     return v;
 }
 
-/*
- * A call of the host's made again while a signal broke into it (EINTR): the layer's own signals stop and go on threads
- * (the collector's, the processor's profile), and an open, a stat, a rename... that one met failed with EINTR -- an I/O
- * error to the app, as err_of has no name for it. Play Store's value stores, Google Play services' databases and
- * preferences found "open failed: EIO" a dozen times a minute on the BlackBerry Leap (QNX).
- */
-#define AGAIN(call) ({ __typeof__(call) again_r_; do again_r_ = (call); while (again_r_ < 0 && errno == EINTR); again_r_; })
-
 static int err_of(int e)
 {
     switch (e) {
@@ -3815,7 +3846,12 @@ static int err_of(int e)
     case ENOTEMPTY: return MG_E_NOTEMPTY;
     case EBUSY: return MG_E_BUSY;
     case EXDEV: return MG_E_XDEV;
-    default: return MG_E_IO;
+    default: {
+        /* (What has no name of its own here is said: an app that is told of an I/O error tells no more.) */
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) <= 20) mg_warn("host: a file's call failed with errno %d (%s), an I/O error to the app", e, strerror(e));
+        return MG_E_IO;
+    }
     }
 }
 #define SET_ERR() do { if (err) *err = err_of(errno); } while (0)
@@ -5113,6 +5149,10 @@ static bool lock_failed(int *err)
     }
     /* (A file system without locks: as if granted.) */
     if (errno == ENOLCK || errno == EOPNOTSUPP || errno == EINVAL) return true;
+    {
+        static volatile i32 said;
+        if (mg_atomic_add(&said, 1) <= 10) mg_warn("host: a lock on a file was refused: errno %d (%s)", errno, strerror(errno));
+    }
     if (err) *err = errno == EBADF ? MG_E_ACCESS : MG_E_IO;
     return false;
 }
