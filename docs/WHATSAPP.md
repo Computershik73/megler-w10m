@@ -190,3 +190,46 @@ the stack on Windows all the same).
 What to look for in WhatsApp's next log: no `E/GoLog` lines "signal 23
 received but handler not on signal stack"; the app running on past its home
 screen, its Psiphon lines (`W/proxy_service`) going on.
+
+## A signal handled already, and Go's small stacks (2026-12-27)
+
+WhatsApp ended by itself some eight to sixteen seconds after its start, in one
+start of five (HP Elite x3: 0.1.0.996, 1008; 2 of 14 with 1009, 3 of 12 with
+1011), each time at the same instruction of `libgojni.so`
+(`runtime.(*unwinder).next`, reading 0xa4 of a null pointer). Go's collector was
+walking a sleeping goroutine's stack and found no function at the return address
+there; what it reads then to say so, `gp.m.incgo`, a sleeping goroutine does not
+have. The goroutine was the same one every time: by its address the eighth `g`
+the runtime makes, which is `forcegchelper`'s. It sleeps from the start on until
+two minutes pass without a collection, and its stack of 2 KB is cut from Go's heap
+right before the sweeper's, beneath it.
+
+Two tell a thread of a signal: who sends it (`tgkill`) and the signals' pump,
+woken for it. What the one told, the thread may have handled before the other
+comes, and the second interruption then found no signal waiting; where it lands
+was chosen by the waiting signal's flags (`kick_stack`), and without one it was
+below the stack pointer the thread had. On Windows the landing's frames and the
+dispatch of the exception it goes back by take some three kilobytes. On a
+goroutine's stack that is over the ones beneath it. Go's collector sends its
+threads thirty to fifty such signals a second.
+
+Now a thread with nothing to look at is not interrupted, and one that has an
+alternate signal stack is interrupted there, unless the signal waiting has a
+handler that asked for the thread's own. `t_small_stack` (`core/tests/guest/
+t_basic.c`): four threads send 12,000 signals to one that spins on 2 KB in the
+middle of a filled block. Before, on this PC (x64), 3,165 bytes were written
+outside those 2 KB, as far as 3,400 below them; now none, in 48,000 signals.
+
+On the POSIX host an interruption is a signal of the host's own, and its frame,
+the kernel's, goes below the stack pointer whatever stack that is on. There it
+was worse: such signals queue, and the four threads' came all at once, each
+frame below the one before, 480 of them, down into the library's table of calls.
+Now one is on its way at a time (`mg_thread_interrupt`); that one, with its
+handler, still writes up to 1.5 KB below a small stack. BlackBerry 10, iOS and
+Android as hosts have that, and Go's goroutines with them.
+
+What was found on the way, and does not end WhatsApp: on 32-bit ARM a thread
+interrupted while the kernel had it came back with another r11 than its own
+(`host/mg_host_win32.c`, ASK_WHERE_STOPPED); and a signal's handler was given a
+ucontext of zeros (`handler_run`), so that Go never stopped a goroutine at once
+and sent the signal again.
