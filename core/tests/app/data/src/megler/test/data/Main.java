@@ -3351,6 +3351,7 @@ public class Main extends Activity {
         animationScales();
         screenBrightness();
         fragmentStateKept();
+        fragmentLoaders();
         wifiConfigurationNew();
         telephonyDefault();
         sslCertificate();
@@ -19295,6 +19296,53 @@ public class Main extends Activity {
             return saved != null && mine.size() == 1 && again instanceof StateFragment && other && "seven".equals(arg) && "kept seven".equals(restored)
                     && fm.findFragmentByTag("state-test") == null;
         });
+    }
+
+    /*
+     * A framework fragment's loaders follow it, as Android's do: what one has loaded comes while the fragment is there, once, and is reset as it goes; one still
+     * at work as its fragment goes gives it nothing any more. Android's Settings, its Storage opened and left at once, ended as the sizes came to a page that was
+     * gone (report 378). What came is said in the line "fragment-loaders-came".
+     */
+    private void fragmentLoaders() {
+        step("fragment-loaders", () -> {
+            final android.app.FragmentManager fm = getFragmentManager();
+            final LoaderFragment stays = new LoaderFragment(), goes = new LoaderFragment();
+            goes.wait = 400;
+            fm.beginTransaction().add(stays, "loads-stays").add(goes, "loads-goes").commitNow();
+            text.post(() -> {
+                final boolean there = goes.getLoaderManager().getLoader(1) != null;
+                fm.beginTransaction().remove(goes).commitNow();
+                text.postDelayed(() -> {
+                    final String came = stays.came.toString();
+                    fm.beginTransaction().remove(stays).commitNow();
+                    final boolean right = there && "loaded there;".equals(came) && "loaded there;reset;".equals(stays.came.toString()) && goes.came.length() == 0;
+                    Log.i("DataTest", "fragment-loaders-came " + (right ? "ok" : "FAILED") + ": " + there + ", " + stays.came + " and of the one that went: " + goes.came);
+                }, 900);
+            });
+            return fm.findFragmentByTag("loads-goes") == goes;
+        });
+    }
+
+    public static class LoaderFragment extends android.app.Fragment implements android.app.LoaderManager.LoaderCallbacks<String> {
+        final StringBuilder came = new StringBuilder();
+        int wait = 20;
+        @Override public void onActivityCreated(Bundle state) {
+            super.onActivityCreated(state);
+            getLoaderManager().initLoader(1, null, this);
+        }
+        @Override public android.content.Loader<String> onCreateLoader(int id, Bundle args) {
+            return new android.content.AsyncTaskLoader<String>(getActivity()) {
+                private String mResult;
+                @Override protected void onStartLoading() { if (mResult != null) deliverResult(mResult); else forceLoad(); }
+                @Override public String loadInBackground() {
+                    try { Thread.sleep(wait); } catch (InterruptedException e) { return "interrupted"; }
+                    return "loaded";
+                }
+                @Override public void deliverResult(String r) { mResult = r; super.deliverResult(r); }
+            };
+        }
+        @Override public void onLoadFinished(android.content.Loader<String> loader, String data) { came.append(data).append(isAdded() ? " there;" : " gone;"); }
+        @Override public void onLoaderReset(android.content.Loader<String> loader) { came.append("reset;"); }
     }
 
     public static class StateFragment extends android.app.Fragment {

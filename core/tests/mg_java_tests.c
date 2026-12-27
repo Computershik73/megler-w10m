@@ -6218,6 +6218,8 @@ static void importance_out_of_sight(int *at)
     expect_line("I/DataTest: importance ok: 100 400 300 125 300 400 100;", at, 60);
     /* And that screen's own view invalidated whole: what did not change is not drawn again (Sight.asked). */
     expect_line("I/DataTest: window-asked ok", at, 30);
+    /* (Said a second after the steps, whatever is said meanwhile.) */
+    CHECK(wait_line("I/DataTest: fragment-loaders-came ok", 0, 30) >= 0);
     expect_line("D/Megler: finish megler.test.data.Main$Sight", at, 30);
 }
 
@@ -6671,7 +6673,7 @@ static int run_data(void)
                                             shell's stand-in hears it, below). */
                                          "screen-brightness",
                                          /* And a framework fragment's state kept for the activity made in its place. */
-                                         "fragment-state-kept",
+                                         "fragment-state-kept", "fragment-loaders",
                                          /* And a WifiConfiguration made as Android makes one. */
                                          "wifi-configuration-new",
                                          /* And Android's hidden TelephonyManager.getDefault, the application's. */
