@@ -1055,8 +1055,11 @@ static void path_free(gpath *p)
 static void path_put(gpath *p, int verb, const float *xy, int count)
 {
     if (p->n + 1 + count > p->cap) {
+        /* (`count` is a whole built path's in path_append, not a verb's few: twice the room may not be enough.) */
         i32 cap = p->cap * 2 + 64;
-        float *v = (float *)mg_alloc(sizeof(float) * (size_t)cap);
+        float *v;
+        if (cap < p->n + 1 + count) cap = p->n + 1 + count + 64;
+        v = (float *)mg_alloc(sizeof(float) * (size_t)cap);
         memcpy(v, p->v, sizeof(float) * (size_t)p->n);
         path_free(p);
         p->v = v;
