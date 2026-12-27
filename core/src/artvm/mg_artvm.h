@@ -198,7 +198,7 @@ void mg_artvm_native_allocation(i64 bytes);
  */
 void mg_artvm_heap_bound(bool large_heap);
 void mg_artvm_heap_short(const char *why);
-void mg_artvm_heap_out(const char *why);
+void mg_artvm_heap_out(const char *why, u64 bytes);      /* (`bytes`: what it wanted, 0 where that is no matter) */
 void mg_artvm_heap_low(const char *why);
 bool mg_artvm_heap_await(void);
 void mg_artvm_heap_tick(void);

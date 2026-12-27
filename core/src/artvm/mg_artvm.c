@@ -1675,7 +1675,8 @@ void mg_artvm_native_allocation(i64 bytes)
  *
  * And a last one, once an allocation finds no room with that done, or with a heap whose double leaves nothing to give, and no reserve of
  * addresses is left either: the heap keeps room for 24 MB more than it holds, and the rest is the system's (heap_last). Subway Surfers
- * ended as a picture of 3 MB found no room while 83 MB waited behind its heap's 66 (0.1.0.1015, HP Elite x3).
+ * ended as a picture of 3 MB found no room while 83 MB waited behind its heap's 66 (0.1.0.1015, HP Elite x3). And where the reserves that
+ * are left are smaller than what found no room.
  */
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
@@ -1704,6 +1705,7 @@ static struct {
     u32 given;                     /* mg_room_given as the heap was clamped, or lowered early */
     const char *volatile low_why;  /* the addresses said to be few (a literal), NULL while they were not */
     const char *volatile out_why;  /* the allocation that found no room since the last step (a literal), NULL while none did */
+    volatile bool out_big;         /* and it wanted more than any reserve of addresses holds */
     u64 again, last_again;         /* a heap too big for it is looked at again then; the same for the last step */
     u32 main;                      /* the app's main thread, by number */
 } H;
@@ -1808,10 +1810,10 @@ static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
     return true;
 }
 
-/* Whether the last of it may go: an allocation found no room since the last step, and there is no reserve of addresses to give. */
+/* Whether the last of it may go: an allocation found no room since the last step, and there is no reserve of addresses to give, or none as big as it. */
 static bool heap_last(void)
 {
-    return H.out_why && H.lowered != HEAP_LOWER_LAST && !mg_host_reserve_held(NULL) && mg_time_monotonic_ns() >= H.last_again;
+    return H.out_why && H.lowered != HEAP_LOWER_LAST && (H.out_big || !mg_host_reserve_held(NULL)) && mg_time_monotonic_ns() >= H.last_again;
 }
 
 /*
@@ -1862,7 +1864,11 @@ static bool heap_lower_step(void *env, const char *why, u64 least, u64 footprint
     }
     H.now_mb = got >> 20;
     *again = 0;
-    if (step >= HEAP_LOWER_OUT) H.out_why = NULL;   /* (done for: the next that finds none asks for the last step) */
+    /* (Done for: the next that finds none asks for the last step.) */
+    if (step >= HEAP_LOWER_OUT) {
+        H.out_why = NULL;
+        H.out_big = false;
+    }
     mg_room_note();
     H.given = mg_room_given();
     addresses[0] = 0;
@@ -1892,8 +1898,11 @@ void mg_artvm_heap_short(const char *why)
     mg_atomic_cas_ptr((void *volatile *)(void *)&H.short_why, NULL, (void *)why);
 }
 
-void mg_artvm_heap_out(const char *why)
+void mg_artvm_heap_out(const char *why, u64 bytes)
 {
+    u32 count = 0;
+    const u32 held = mg_host_reserve_held(&count);
+    if (count && bytes > ((u64)(held / count) << 20)) H.out_big = true;
     if (H.decided != HEAP_CLAMPED) mg_artvm_heap_short(why);
     else if (!H.out_why) mg_atomic_cas_ptr((void *volatile *)(void *)&H.out_why, NULL, (void *)why);
 }
@@ -1991,7 +2000,7 @@ bool mg_artvm_heap_give_last(const char *why)
     void *env;
     u64 footprint;
     if (!H.limit_mb || H.decided != HEAP_CLAMPED || !A.on || !(env = live_env()) || !heap_methods(env)) return false;
-    mg_artvm_heap_out(why);
+    mg_artvm_heap_out(why, 0);
     footprint = heap_footprint(env);
     return footprint && heap_last() && heap_lower(env, why, HEAP_LAST_LEAST, footprint);
 }
@@ -5694,7 +5703,7 @@ void mg_artvm_run_finalization(void) { }
 void mg_artvm_native_allocation(i64 bytes) { (void)bytes; }
 void mg_artvm_heap_bound(bool large_heap) { (void)large_heap; }
 void mg_artvm_heap_short(const char *why) { (void)why; }
-void mg_artvm_heap_out(const char *why) { (void)why; }
+void mg_artvm_heap_out(const char *why, u64 bytes) { (void)why; (void)bytes; }
 void mg_artvm_heap_low(const char *why) { (void)why; }
 bool mg_artvm_heap_await(void) { return false; }
 void mg_artvm_heap_tick(void) { }

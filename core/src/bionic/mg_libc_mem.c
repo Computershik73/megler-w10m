@@ -648,7 +648,7 @@ static bool no_room(size_t bytes, mg_addr caller)
     }
     /* (Under ART the heap's tail goes at the next check, where the heap does not need it: artvm/mg_artvm.c, "the heap's tail".
        With nothing else to give, that is waited for a moment.) */
-    mg_artvm_heap_out("a block of the app's malloc found no room");
+    mg_artvm_heap_out("a block of the app's malloc found no room", bytes);
     return mg_make_room(bytes, "a block of the app's malloc that found no room") || mg_artvm_heap_await();
 }
 
@@ -4095,6 +4095,8 @@ void mg_mmap_zero_lazy(u64 *mapped, u64 *touched)
 }
 
 #define FRESH_FROM ((size_t)256 << 10)
+/* The largest mapping the Java heap's addresses may make room for: its growth limit less what it keeps at the least, and a little more (artvm/mg_artvm.c). */
+#define HEAP_GIVES_MOST ((size_t)160 << 20)
 
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
@@ -4499,16 +4501,18 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         if (p && searching && !lasting && was_refused(p, reserve)) p = answer_again(p, reserve, align, !go);
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
            for a probe bigger than every reserve. Under ART the heap's tail goes at the next check, where the heap does not
-           need it: artvm/mg_artvm.c, "the heap's tail". Not for a probe of a huge size.) */
-        if (!p && reserve <= ((size_t)64 << 20)) {
+           need it: artvm/mg_artvm.c, "the heap's tail", up to 160 MB of it in one stretch. Arknights asks for a block of 64 MB, which
+           il2cpp's collector maps with a little more: it was refused at once and the game wrote at 0, the heap's 96 MB given back
+           0.2 s too late, for another mapping (0.1.0.1016, HP Elite x3). Not for a probe of a huge size.) */
+        if (!p && reserve <= HEAP_GIVES_MOST) {
             static volatile i32 census_said;
-            mg_artvm_heap_out("an app's mapping found no room");
+            mg_artvm_heap_out("an app's mapping found no room", reserve);
             /* (Who holds the addresses: out_census.) */
             out_census(&census_said, "an app's mapping");
         }
         if (!p && gms_hold_give()) p = (u8 *)reserve_app(reserve, lasting, !go);
         if (!p && mg_make_room(reserve, "an app's mapping that found no room")) p = (u8 *)reserve_app(reserve, lasting, !go);
-        if (!p && reserve <= ((size_t)64 << 20) && mg_artvm_heap_await()) p = (u8 *)reserve_app(reserve, lasting, !go);
+        if (!p && reserve <= HEAP_GIVES_MOST && mg_artvm_heap_await()) p = (u8 *)reserve_app(reserve, lasting, !go);
         /* (A big reservation made pieces where it is, see "pieces"; somewhere else, whole, should the range be lost meanwhile.) */
         if (p && lasting) {
             int tries, made = -1;
