@@ -511,7 +511,7 @@ private:
     /// app the surface it would have had: what is on the glass is then
     /// stretched, and the pictures an auto run takes are right.
     void waitForShape() {
-        if (!shapeHeld()) return;
+        if (!shapeHeld() || !barsThere()) return;
         const double width = host_.ActualWidth(), height = host_.ActualHeight();
         // (An upright app waits the same way for the display to be upright: it is, coming from the library, unless the
         // phone was lying on its side under a game a moment ago.)
@@ -543,6 +543,15 @@ private:
         return width > 0 && height > 0 && now - shapeSince_ >= std::chrono::milliseconds(whole ? 125 : 333);
     }
 
+    /// Whether the phone's bars are where the page has them, for the app to be told what they cover before its first layout: waited for half a second
+    /// at most, and asked for once more meanwhile.
+    bool barsThere() {
+        const auto now = std::chrono::steady_clock::now();
+        const bool first = barsSince_ == std::chrono::steady_clock::time_point{};
+        if (first) barsSince_ = now;
+        return shell_.barsAreThere(first) || now - barsSince_ >= std::chrono::milliseconds(500);
+    }
+
     /// The page under an app begun early: waited for as a start waits for it, three seconds at most for one that does not turn as the app
     /// asks; then the app is told the surface it came out with, where that is another, and what the phone's bars cover, and may go on.
     void settle() {
@@ -553,15 +562,19 @@ private:
         }
         const double width = host_.ActualWidth(), height = host_.ActualHeight();
         const bool held = shapeHeld(), late = std::chrono::steady_clock::now() - waitingSince_ >= std::chrono::seconds(3);
-        if (!late && (!held || !shapeFits(width, height))) return;
+        if (!late && (!held || !shapeFits(width, height) || !barsThere())) return;
         settled_ = true;
         const int rotation = currentRotation();
-        if (width > 0 && height > 0 && (width != windowW_ || height != windowH_ || rotation != rotation_)) {
+        if (width > 0 && height > 0 && (std::abs(width - windowW_) > 0.01 || std::abs(height - windowH_) > 0.01 || rotation != rotation_)) {
             shellLog::write(format("player: the page came out %.0fx%.0f DIPs, turned %d degrees, not %.0fx%.0f turned %d as the app was begun with", width, height,
                                    rotation * 90, windowW_, windowH_, rotation_ * 90));
             followWindow(true);
         }
         if (held && shapeFits(width, height)) keepShape(width, height);
+        if (width > 0 && height > 0) {
+            windowW_ = width;
+            windowH_ = height;
+        }
         for (int& inset : insets_) inset = -1;
         tellInsets();
         session::windowReady();
@@ -2617,6 +2630,7 @@ private:
     bool started_ = false;
     // Begun before the page was laid out (beginEarly), and the page looked at since (settle); what the page was taken to be; what its shape is kept by.
     bool early_ = false, settled_ = false;
+    std::chrono::steady_clock::time_point barsSince_{};     // the phone's bars waited for (barsThere)
     double earlyWidth_ = 0, earlyHeight_ = 0;
     int earlyRotation_ = 0;
     std::string shapeKey_;

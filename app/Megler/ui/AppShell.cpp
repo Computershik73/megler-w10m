@@ -175,7 +175,9 @@ UIElement AppShell::root() {
     }
     buildChrome();
     buildTabBar();
-    showTop();
+    // (Not where the app's page is the first there is, openAtOnce: the start's picture has the phone's bars gone, and asked for again before the window
+    // was shown they did not come -- Via on an HP Elite x3, 0.1.0.1019, told that nothing is covered.)
+    if (!opensAtOnce()) showTop();
     // The screen saver, over all of it, and the input that keeps it away.
     saver_ = std::make_unique<ScreenSaver>(root_, [this] {
         refreshChrome();
@@ -252,6 +254,7 @@ void AppShell::applyVisibleBounds() {
     covered.Bottom = sane((window.Y + window.Height) - (visible.Y + visible.Height));
     // A full-screen page (the player) has the whole display, under the bars where they are, and is told what they cover.
     if (root_) root_.Padding(fullScreen_ ? Thickness{} : covered);
+    barsCoverSomething_ = covered.Left > 0 || covered.Top > 0 || covered.Right > 0 || covered.Bottom > 0;
     if (fullScreen_ && !stacks_.empty() && !currentStack().pages.empty())
         currentStack().pages.back()->barsCover(covered.Left, covered.Top, covered.Right, covered.Bottom);
 }
@@ -355,6 +358,21 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
                                        : hideStatus   ? ", the status bar hidden, the navigation bar shown"
                                                       : ", the phone's bars shown"));
     applyVisibleBounds();
+}
+
+bool AppShell::barsAreThere(bool again) {
+    applyVisibleBounds();
+    if (!platform::isMobile() || !fullScreen_ || hideStatus_ || barsCoverSomething_) return true;
+    if (again) {
+        shellLog::write("ui: the phone's bars cover nothing of the window: asked for again");
+        try {
+            ApplicationView::GetForCurrentView().ExitFullScreenMode();
+            if (ApiInformation::IsTypePresent(L"Windows.UI.ViewManagement.StatusBar")) StatusBar::GetForCurrentView().ShowAsync();
+        } catch (const hresult_error& e) {
+            shellLog::write("ui: they could not be asked for: " + narrow(e.message()));
+        }
+    }
+    return false;
 }
 
 void AppShell::buildChrome() {
@@ -614,16 +632,18 @@ bool AppShell::openSingleApp() {
  * comes before the app: files Megler handed over, folders of Megler's to be offered, Play Store without its services. The flag
  * no-early-start: as ever always.
  */
-void AppShell::openAtOnce() {
-    if (!appPackage::isSingleApp() || singleAppOpened_ || !platform::isMobile() || !appPackage::singleAppProblem().empty()) return;
-    if (files::exists(platform::localStateDirectory() + L"\\flags\\no-early-start")) {
-        shellLog::write("app package: the flag no-early-start: the app is opened once its window is there");
-        return;
-    }
+bool AppShell::opensAtOnce() {
+    if (!appPackage::isSingleApp() || singleAppOpened_ || !platform::isMobile() || !appPackage::singleAppProblem().empty()) return false;
+    if (files::exists(platform::localStateDirectory() + L"\\flags\\no-early-start")) return false;
     const auto entry = Library::instance().find(appPackage::singleAppId());
-    if (!entry || !entry->analysed || entry->report.engine != "java" || !arm64Runtime::canPlay(*entry) || arm64Runtime::canRun(*entry)) return;
-    if (entry->report.package == "com.android.vending" && !appPackage::hasGoogleServices()) return;
-    if (appPackage::handoverWaits() || (sharedFolders::any() && sharedFolders::wantedBy(entry->report))) return;
+    if (!entry || !entry->analysed || entry->report.engine != "java" || !arm64Runtime::canPlay(*entry) || arm64Runtime::canRun(*entry)) return false;
+    if (entry->report.package == "com.android.vending" && !appPackage::hasGoogleServices()) return false;
+    return !appPackage::handoverWaits() && !(sharedFolders::any() && sharedFolders::wantedBy(entry->report));
+}
+
+void AppShell::openAtOnce() {
+    if (!opensAtOnce()) return;
+    const auto entry = Library::instance().find(appPackage::singleAppId());
     singleAppOpened_ = true;
     shellLog::write("app package: opening " + entry->report.package + " before the window is shown");
     push(makePlayerScreen(*this, entry->id));

@@ -232,8 +232,14 @@ private:
 public:
     /// An app's own package, as its screens are made and before its window is shown: its app opened at once, where nothing comes before it.
     void openAtOnce();
+    /// Whether the phone's bars are where the page in front has them, looked at now: gone, or covering something of it, which the page is told
+    /// (barsCover). `again`: where they are not, they are asked for once more.
+    bool barsAreThere(bool again);
 
 private:
+    /// Whether openAtOnce opens the app: known before any page is shown, so that the app's is the first.
+    bool opensAtOnce();
+    bool barsCoverSomething_ = false;
     /// The quick timer, 40 times a second, while an app's start waits for something: its opening, the page's starting().
     void lookQuickly();
     void quickLook();
