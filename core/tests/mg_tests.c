@@ -9912,6 +9912,43 @@ static void test_bitmap_region(void)
     say("  given up for an allocation once nothing is in it, not made again");
 
     /*
+     * And with something in it, what nothing is in, a megabyte a piece, where a stretch of that holds the allocation: of 8 MB with 1 MB at the top and 1.5 MB below it the 5 MB at the
+     * bottom go, and an allocation has them. The blocks stay as they are, the next one goes where big blocks go, and what a block leaves goes after it, the last with all there is.
+     */
+    CHECK(mg_big_region_for_tests(0, 0));
+    CHECK(mg_big_region_for_tests(8, 0));
+    a = (u8 *)mg_big_alloc_pixels(mb, whose);
+    b = (u8 *)mg_big_alloc_pixels(mb + mb / 2, whose);
+    base = a ? a - 7 * mb : NULL;
+    CHECK(base && b == base + 5 * mb + mb / 2);
+    if (a) memset(a, 0x5a, mb);
+    if (b) memset(b, 0xa5, mb + mb / 2);
+    CHECK(!mg_big_region_give_free(6 * mb, "the test, more than a stretch holds"));
+    CHECK(mg_big_region_give_free(3 * mb, "the test's allocation"));
+    CHECK(mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK_INT((u32)(size >> 20), 3);
+    CHECK_INT((u32)(used >> 10), 2560);
+    CHECK_INT(blocks, 2);
+    CHECK(base && mg_big_whose(base) == NULL && mg_big_whose(a) == whose && strcmp(mg_big_whose(base + 5 * mb), "the bitmaps' region") == 0);
+    c = base ? (u8 *)mg_mem_reserve_at(base, 5 * mb) : NULL;
+    CHECK(base && c == base);
+    if (c) mg_mem_release(c, 5 * mb);
+    d = (u8 *)mg_big_alloc_pixels(mb, whose);
+    CHECK(d != NULL && base && (d < base + 5 * mb || d >= base + 8 * mb));
+    for (i = 0, zero = true; a && b && i < mb; i += 997) zero = zero && a[i] == 0x5a && b[i] == 0xa5;
+    CHECK(zero);
+    mg_big_free(b);
+    CHECK(mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    CHECK_INT((u32)(size >> 20), 1);
+    mg_big_free(d);
+    mg_big_free(a);
+    CHECK(!mg_big_region_stats(&used, &size, &blocks, &past, &largest));
+    c = base ? (u8 *)mg_mem_reserve_at(base, 8 * mb) : NULL;
+    CHECK(base && c == base);
+    if (c) mg_mem_release(c, 8 * mb);
+    say("  with two blocks in it: the 5 MB nothing was in given back, then what each block leaves");
+
+    /*
      * Reserved only once the live pixels in such blocks come to its threshold (here 4 MB): a block of 3 MB goes where big
      * blocks go and no region is made; the next, of 2 MB, makes 5 MB live and the region, and is its first block, at its
      * top. Given back, the first counts out of the live pixels: a block of 3 MB then fits the 3 MB below it.
