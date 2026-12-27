@@ -41,6 +41,11 @@ static void say(const char *fmt, ...)
 
 #if defined(__arm__) && !defined(_WIN32)
 #define MG_HEAP_TEST 1
+/* (On BlackBerry 10 the program has the heap itself too, under these names.) */
+#define mg_heap_tidy tested_heap_tidy
+#define mg_heap_counts tested_heap_counts
+#define mg_heap_check tested_heap_check
+#define mg_heap_block_size tested_heap_block_size
 #include "../src/host/mg_heap_qnx.c"
 
 #include <sys/wait.h>
