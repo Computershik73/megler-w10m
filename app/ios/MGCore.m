@@ -59,13 +59,16 @@ static void write_line(const char *line)
 
 void MGLog(NSString *format, ...)
 {
-    va_list ap;
-    NSString *s;
-    va_start(ap, format);
-    s = [[NSString alloc] initWithFormat:format arguments:ap];
-    va_end(ap);
-    write_line([[@"shell: " stringByAppendingString:s] UTF8String]);
-    NSLog(@"%@", s);
+    /* (From any thread: the core's have no autorelease pool.) */
+    @autoreleasepool {
+        va_list ap;
+        NSString *s;
+        va_start(ap, format);
+        s = [[NSString alloc] initWithFormat:format arguments:ap];
+        va_end(ap);
+        write_line([[@"shell: " stringByAppendingString:s] UTF8String]);
+        NSLog(@"%@", s);
+    }
 }
 
 /* The core's lines, from any of its threads. */

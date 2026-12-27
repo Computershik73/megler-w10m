@@ -619,6 +619,8 @@ static mgface *face_for(int kind, int weight, bool italic)
 
 static void *g_typeface_create(void *user, const char *family, int generic, int weight, bool italic)
 {
+    /* (face_for's strings: the core's threads have no pool of their own.) */
+    @autoreleasepool {
     int kind = generic == MEGLER_GFX_MONOSPACE ? 2 : generic == MEGLER_GFX_SERIF ? 1 : 0;
     mgface *f;
     if (family && strstr(family, "condensed")) kind = 3;
@@ -627,10 +629,12 @@ static void *g_typeface_create(void *user, const char *family, int generic, int 
     f = face_for(kind, weight, italic);
     pthread_mutex_unlock(&g_text_lock);
     return f;
+    }
 }
 
 static void *g_typeface_derive(void *user, void *typeface, int weight, bool italic)
 {
+    @autoreleasepool {
     mgface *base = typeface ? (mgface *)typeface : NULL, *f;
     pthread_mutex_lock(&g_text_lock);
     if (base && base->kind == 5) {
@@ -644,6 +648,7 @@ static void *g_typeface_derive(void *user, void *typeface, int weight, bool ital
     }
     pthread_mutex_unlock(&g_text_lock);
     return f;
+    }
 }
 
 static void *g_typeface_from_data(void *user, const void *data, size_t size)
@@ -708,18 +713,32 @@ static CFStringRef text_of(const uint16_t *text, int count)
     return s;
 }
 
+/*
+ * The attributes a text is laid out with (the caller releases them). Made and let go of by hand: the core's threads, which
+ * measure and draw every text, have no autorelease pool, and an object left to one stays, with its font, till the thread ends.
+ */
+static CFDictionaryRef attributes_of(const megler_gfx_paint *p, void *typeface, bool spaced)
+{
+    CFMutableDictionaryRef d = CFDictionaryCreateMutable(NULL, 0, &kCFTypeDictionaryKeyCallBacks, &kCFTypeDictionaryValueCallBacks);
+    CFDictionarySetValue(d, kCTFontAttributeName, ct_font((mgface *)typeface, p));
+    CFDictionarySetValue(d, kCTForegroundColorFromContextAttributeName, kCFBooleanTrue);
+    if (spaced && p->letter_spacing != 0) {
+        const float kern = p->letter_spacing * p->text_size * p->text_scale_x;
+        CFNumberRef n = CFNumberCreate(NULL, kCFNumberFloatType, &kern);
+        CFDictionarySetValue(d, kCTKernAttributeName, n);
+        CFRelease(n);
+    }
+    return d;
+}
+
 static CTLineRef line_of(const uint16_t *text, int count, const megler_gfx_paint *p, void *typeface)
 {
     CFStringRef s = text_of(text, count);
-    CTFontRef font = ct_font((mgface *)typeface, p);
-    CFAttributedStringRef as;
-    CTLineRef line;
-    NSMutableDictionary *attrs = [NSMutableDictionary dictionaryWithObjectsAndKeys:(__bridge id)font, (id)kCTFontAttributeName,
-                                                      (id)kCFBooleanTrue, (id)kCTForegroundColorFromContextAttributeName, nil];
-    if (p->letter_spacing != 0) attrs[(id)kCTKernAttributeName] = @(p->letter_spacing * p->text_size * p->text_scale_x);
-    as = CFAttributedStringCreate(NULL, s, (__bridge CFDictionaryRef)attrs);
-    line = CTLineCreateWithAttributedString(as);
+    CFDictionaryRef attrs = attributes_of(p, typeface, true);
+    CFAttributedStringRef as = CFAttributedStringCreate(NULL, s, attrs);
+    CTLineRef line = CTLineCreateWithAttributedString(as);
     CFRelease(as);
+    CFRelease(attrs);
     CFRelease(s);
     return line;
 }
@@ -817,7 +836,7 @@ static int g_text_break(void *user, const uint16_t *text, int count, float max_w
     CFStringRef s;
     CFAttributedStringRef as;
     CTTypesetterRef ts;
-    NSDictionary *attrs;
+    CFDictionaryRef attrs;
     for (i = 0; i < count; i++)
         if (text[i] == '\n') {
             lf = i;
@@ -827,8 +846,9 @@ static int g_text_break(void *user, const uint16_t *text, int count, float max_w
     if (upto <= 0) return lf >= 0 ? 1 : 0;
     pthread_mutex_lock(&g_text_lock);
     s = text_of(text, upto);
-    attrs = @{ (id)kCTFontAttributeName: (__bridge id)ct_font((mgface *)typeface, p) };
-    as = CFAttributedStringCreate(NULL, s, (__bridge CFDictionaryRef)attrs);
+    attrs = attributes_of(p, typeface, false);
+    as = CFAttributedStringCreate(NULL, s, attrs);
+    CFRelease(attrs);
     ts = CTTypesetterCreateWithAttributedString(as);
     n = (int)(words ? CTTypesetterSuggestLineBreak(ts, 0, max_width) : CTTypesetterSuggestClusterBreak(ts, 0, max_width));
     if (words && n > 0) {
@@ -940,6 +960,7 @@ static bool g_image_decode(void *user, const void *data, size_t size, void *pixe
 static bool g_image_encode(void *user, const void *pixels, int width, int height, int stride, int format, int quality, megler_gfx_write write,
                            void *sink)
 {
+    @autoreleasepool {
     megler_gfx_image im = { pixels, width, height, stride, 0, 0 };
     CGImageRef img = image_of(&im, false);
     NSMutableData *out = [NSMutableData data];
@@ -953,6 +974,7 @@ static bool g_image_encode(void *user, const void *pixels, int width, int height
     if (dst) CFRelease(dst);
     if (img) CGImageRelease(img);
     return ok && write(sink, out.bytes, out.length);
+    }
 }
 
 /* ------------------------------------------- pictures on the graphics processor (MGGfx.h) */
