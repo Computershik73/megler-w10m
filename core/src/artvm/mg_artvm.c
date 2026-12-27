@@ -127,6 +127,7 @@ typedef struct art_obj {
     char etype;                    /* an array's element type ('L' for objects), 0 otherwise */
     bool dirty;                    /* in the thread's list of arrays to write back */
     bool in_place;                 /* an array of numbers whose `data` is the Java heap's own (array_at) */
+    bool of_call;                  /* a call's own (call_handle): gone as the native call it was made in ends */
     volatile i32 pins;             /* native calls running that used it (each thread's outermost call, once) */
 } art_obj;
 
@@ -134,6 +135,7 @@ typedef struct art_native {
     mg_jhle_fn fn;
     char *cls, *name, *sig;
     char shorty[64];               /* return type first, then each parameter's ('L' for any reference) */
+    char kinds[64];                /* and of each a call's own handle does for, which (ref_kind) */
     bool is_static;
     mg_jclass *jc;
 } art_native;
@@ -188,18 +190,39 @@ static struct {
 
 static bool create_vm(void);
 
-static MG_THREAD_LOCAL void *t_env;
-static MG_THREAD_LOCAL art_obj **t_dirty;
-static MG_THREAD_LOCAL int t_ndirty, t_dirty_cap;
 /*
- * The handles the thread's native calls have used, pinned (strong) until its outermost call returns, when each no other
- * call has pinned and no root holds is let go of (weak): what C holds of an object is the call's, as the dvm's natives
- * held theirs, and an object only Java keeps is collected as Java lets go of it. A thread not in a native call (a
- * driver's) pins nothing: what it uses is let go of by a sweep, two sweeps after its last use.
+ * What each thread has of its own here, one variable: each of a thread's is looked up apart where the compiler has none of
+ * the system's to give it (QNX: host/mg_emutls_qnx.c), and a native call goes to these twenty times.
  */
-static MG_THREAD_LOCAL art_obj **t_pins;
-static MG_THREAD_LOCAL int t_npins, t_pins_cap, t_depth;
+typedef struct art_thread {
+    void *env;
+    art_obj **dirty;
+    int ndirty, dirty_cap;
+    /*
+     * The handles the thread's native calls have used, pinned (strong) until its outermost call returns, when each no other
+     * call has pinned and no root holds is let go of (weak): what C holds of an object is the call's, as the dvm's natives
+     * held theirs, and an object only Java keeps is collected as Java lets go of it. A thread not in a native call (a
+     * driver's) pins nothing: what it uses is let go of by a sweep, two sweeps after its last use.
+     */
+    art_obj **pins;
+    int npins, pins_cap, depth;
+    u32 copy_fails;
+    art_obj **calls;               /* the calls' own handles (call_handle), the innermost call's last */
+    int ncalls, calls_cap;
+} art_thread;
+static MG_THREAD_LOCAL art_thread t_art;
+#define t_env (t_art.env)
+#define t_dirty (t_art.dirty)
+#define t_ndirty (t_art.ndirty)
+#define t_dirty_cap (t_art.dirty_cap)
+#define t_pins (t_art.pins)
+#define t_npins (t_art.npins)
+#define t_pins_cap (t_art.pins_cap)
+#define t_depth (t_art.depth)
+#define t_copy_fails (t_art.copy_fails)
 static void pin(art_obj *a);
+static char ref_kind(const char *type);
+static mg_jobj *call_handle(void *env, jref ref, char kind);
 
 bool mg_artvm_on(void) { return A.on; }
 
@@ -365,7 +388,6 @@ static void dirty(art_obj *a)
  * APPLICATION: buf == null ... from int megler.Audio.trackWriteBytes" (Facebook's ExoPlayer on 0.1.0.951, its addresses
  * short: the largest free stretch 8-35 MB for ten minutes).
  */
-static MG_THREAD_LOCAL u32 t_copy_fails;
 static MG_THREAD_LOCAL char t_copy_failed[160];
 
 static void array_copy_failed(art_obj *a, u32 len, int esz)
@@ -816,6 +838,97 @@ static mg_jobj *handle_local(void *env, jref r)
     return o;
 }
 
+/*
+ * A call's own handles: of the strings and the arrays of numbers that come to a native as its arguments, or are made in it or given
+ * to it by Java. Such a handle holds the call's own reference and ends with the call. An ordinary one is found again by its
+ * object: made, it asks for the object's identity, its class's name and a global reference, and as the call ends for a weak one in its
+ * place, 50 us in all on a BlackBerry Leap -- a cell of text read from a database, two calls and one string made, took 52 (0.1.0.43): the Play Store's
+ * main thread waited half a second before its first frame for a table of the apps it knows. Nothing looks for a string or an array by its object
+ * afterwards: what C keeps of one it keeps in a root (mg_artvm_add_root), which gets an ordinary handle as the call ends (calls_end), or as a copy of what it holds.
+ *
+ * A string's characters are read when they are asked for, in the form they are asked for in. The flag art-handles-all: ordinary handles, as before.
+ */
+#define CALLS_MOST 1024            /* past so many in a thread's calls the ordinary ones, whose references go at once: a native that makes them by the thousand */
+static int g_handles_all = -1;
+static mg_jclass *g_call_class[128];         /* by kind: java/lang/String's, [B's ... */
+
+/* What of a call's own handles a declared type's is: 's' a string's, an element's type an array of numbers', 0 none. */
+static char ref_kind(const char *type)
+{
+    if (type[0] == '[') return prim_index(type[1]) >= 0 ? type[1] : 0;
+    return !strncmp(type, "Ljava/lang/String;", 18) ? 's' : 0;
+}
+
+static bool call_handles(void)
+{
+    if (g_handles_all < 0) g_handles_all = mg_flag("art-handles-all") ? 1 : 0;
+    return !g_handles_all;
+}
+
+static mg_jobj *call_handle(void *env, jref ref, char kind)
+{
+    art_thread *const t = &t_art;
+    const int k = kind & 127;
+    art_obj *a;
+    if (!ref) return NULL;
+    a = (art_obj *)calloc(1, sizeof(*a));
+    a->of_call = true;
+    a->ref = a->strong = ref;
+    a->o.refs = 1;
+    a->o.permanent = true;
+    if (!g_call_class[k]) {
+        const char array[3] = { '[', kind, 0 };
+        g_call_class[k] = mg_jni_class(kind == 's' ? "java/lang/String" : array, NULL);
+    }
+    a->o.cls = g_call_class[k];
+    if (t->ncalls == t->calls_cap) {
+        t->calls_cap = t->calls_cap ? t->calls_cap * 2 : 32;
+        t->calls = (art_obj **)realloc(t->calls, sizeof(*t->calls) * (size_t)t->calls_cap);
+    }
+    t->calls[t->ncalls++] = a;
+    if (kind == 's') {
+        a->o.kind = MG_J_STRING;
+        a->o.u.str.len16 = -1;
+    } else {
+        a->o.kind = MG_J_PRIM_ARRAY;
+        a->etype = kind;
+        array_read(env, a);
+    }
+    return &a->o;
+}
+
+/* A string's or an array's local reference, made in a native or given to it by Java: the call's own handle where there is a call, else as handle_local. */
+static mg_jobj *handle_new(void *env, jref r, char kind)
+{
+    if (kind && t_art.depth > 0 && t_art.ncalls < CALLS_MOST && call_handles()) return call_handle(env, r, kind);
+    return handle_local(env, r);
+}
+
+/* A native call's end: the handles made in it, from the `from`th on. */
+static void calls_end(void *env, int from)
+{
+    art_thread *const t = &t_art;
+    while (t->ncalls > from) {
+        art_obj *a = t->calls[--t->ncalls];
+        if (A.nroots && in_root(a)) {
+            /* (Something kept: an ordinary handle there in its place. Its making calls Java, which may not be with an exception pending.) */
+            const jref thrown = exc(env) ? (jref)(mg_addr)MG_GFN(f_w_e, FN(env, J_ExceptionOccurred))(env) : NULL;
+            mg_jobj *o;
+            int i;
+            if (thrown) exc_clear(env);
+            o = mg_artvm_handle(a->ref);
+            if (thrown) {
+                MG_GFN(f_w_err0, FN(env, J_Throw))(env, thrown, NULL);
+                del_local(env, thrown);
+            }
+            mg_lock_acquire(&A.lock);
+            for (i = 0; i < A.nroots; i++) if (*A.roots[i] == &a->o) *A.roots[i] = o;
+            mg_lock_release(&A.lock);
+        }
+        free_handle(a);
+    }
+}
+
 /* ---------------------------------------------------------------- values */
 
 static u64 to_jvalue(char t, mg_jvalue v)
@@ -864,6 +977,20 @@ static bool shorty_of(const char *sig, char *out, size_t n)
     return true;
 }
 
+/* The kind of a call's own handle for each of a signature's parameters (ref_kind), after the return type's place, as shorty_of has them. */
+static void kinds_of(const char *sig, char *out, size_t n)
+{
+    const char *p = sig + 1;
+    size_t k = 1;
+    memset(out, 0, n);
+    while (*p && *p != ')' && k < n) {
+        out[k++] = ref_kind(p);
+        while (*p == '[') p++;
+        if (*p == 'L' && !(p = strchr(p, ';'))) return;
+        p++;
+    }
+}
+
 static u64 *args_of(const char *sig, const mg_jvalue *args, u64 *buf, int cap)
 {
     char sh[64];
@@ -895,7 +1022,8 @@ bool mg_artvm_call_static(const char *cls, const char *name, const char *sig, co
     w = call_a(env, c, m, sh[0], args_of(sig, args, buf, 32), true);
     del_local(env, c);
     if (!after_call(env)) return false;
-    if (ret) *ret = from_word(env, sh[0], w, true);
+    if (ret && sh[0] == 'L') ret->l = handle_new(env, (jref)(mg_addr)w, ref_kind(strchr(sig, ')') + 1));
+    else if (ret) *ret = from_word(env, sh[0], w, true);
     return true;
 }
 
@@ -913,7 +1041,8 @@ bool mg_artvm_call_virtual(mg_jobj *self, const char *name, const char *sig, con
     mg_artvm_flush();
     w = call_a(env, mg_artvm_ref(self), m, sh[0], args_of(sig, args, buf, 32), false);
     if (!after_call(env)) return false;
-    if (ret) *ret = from_word(env, sh[0], w, true);
+    if (ret && sh[0] == 'L') ret->l = handle_new(env, (jref)(mg_addr)w, ref_kind(strchr(sig, ')') + 1));
+    else if (ret) *ret = from_word(env, sh[0], w, true);
     return true;
 }
 
@@ -957,24 +1086,37 @@ mg_jobj *mg_artvm_new_string(const char *utf8)
 {
     void *env = mg_artvm_env();
     if (!env || !utf8) return NULL;
-    return handle_local(env, MG_GFN(f_r_es, FN(env, J_NewStringUTF))(env, utf8));
+    return handle_new(env, MG_GFN(f_r_es, FN(env, J_NewStringUTF))(env, utf8), 's');
 }
 
 mg_jobj *mg_artvm_new_string_utf16(const u16 *chars, i32 len)
 {
     void *env = mg_artvm_env();
     if (!env) return NULL;
-    return handle_local(env, MG_GFN(f_r_epw, FN(env, J_NewString))(env, chars, (u32)len));
+    return handle_new(env, MG_GFN(f_r_epw, FN(env, J_NewString))(env, chars, (u32)len), 's');
 }
 
 const u16 *mg_artvm_string_utf16(mg_jobj *s, i32 *len)
 {
     if (!s || s->kind != MG_J_STRING) { if (len) *len = 0; return NULL; }
+    if (((art_obj *)s)->of_call && !s->u.str.u16) {
+        void *const env = t_env;
+        const u32 n = MG_GFN(f_w_err0, FN(env, J_GetStringLength))(env, ((art_obj *)s)->ref, NULL);
+        s->u.str.u16 = (u16 *)malloc(sizeof(u16) * ((size_t)n + 1));
+        MG_GFN(f_v_erwwp, FN(env, J_GetStringRegion))(env, ((art_obj *)s)->ref, 0, n, s->u.str.u16);
+        s->u.str.u16[n] = 0;
+        s->u.str.len16 = (i32)n;
+    }
     if (len) *len = s->u.str.len16;
     return s->u.str.u16;
 }
 
-const char *mg_artvm_string_utf8(mg_jobj *s) { return s && s->kind == MG_J_STRING ? s->u.str.utf8 : NULL; }
+const char *mg_artvm_string_utf8(mg_jobj *s)
+{
+    if (!s || s->kind != MG_J_STRING) return NULL;
+    if (((art_obj *)s)->of_call && !s->u.str.utf8) s->u.str.utf8 = string_chars(t_env, ((art_obj *)s)->ref);
+    return s->u.str.utf8;
+}
 
 void *mg_artvm_vm(void) { return A.vm; }
 
@@ -1204,14 +1346,23 @@ static void library_scope_leave(int previous)
  */
 #define SCOPED_LOADERS 32
 static void *g_scope_loader[SCOPED_LOADERS];  /* by scope: its loader's object, as ART has it */
-static MG_THREAD_LOCAL int t_scope_stack[64];
-static MG_THREAD_LOCAL int t_scope_depth;
-static MG_THREAD_LOCAL u16 t_scope_counted[64]; /* the process each is counted in, 0 for none, and what else is to be known of the call: */
+static volatile int g_scopes_end;              /* past the last that has one: an app's own native method looks through them at each call */
+/*
+ * A thread's own, of the native methods it is in. One variable of the thread's, found once a call: each of a thread's variables is looked up where the
+ * compiler has none of the system's to give it (QNX: host/mg_emutls_qnx.c), and the sixteen looks of a call's way in and out were a fortieth of the
+ * processor's time in the Play Store's start.
+ */
+#define SCOPES_DEEP 64
+typedef struct native_scopes {
+    int depth;
+    bool platform;                             /* the one running is one of the boot class path's, of no loader; kept with the scope on the stack */
+    int stack[SCOPES_DEEP];
+    u16 counted[SCOPES_DEEP];                  /* the process each is counted in, 0 for none, and what else is to be known of the call: */
+} native_scopes;
+static MG_THREAD_LOCAL native_scopes t_scopes;
 #define COUNT_LOADING 0x8000                   /* counted by its library's loading */
 #define COUNT_REFUSED 0x4000                   /* of a process that has ended: no native code is found for it */
 #define COUNT_SCOPE 0xFF
-/* Whether the native method running is one of the boot class path's, of no loader; kept with the scope on that stack. */
-static MG_THREAD_LOCAL bool t_platform_native;
 #define SCOPE_PLATFORM_NATIVE 0x40000000
 int mg_artvm_thread_state(const mg_gthread *t)
 {
@@ -1230,7 +1381,7 @@ bool mg_artvm_in_platform_native(void)
      * dump, asked for by SIGQUIT, reads /proc/self/task/<tid>/stat with the thread runnable --, where no Java may be called.
      */
     const u16 *const *env;
-    if (!t_platform_native || !(env = (const u16 *const *)mg_artvm_env())) return false;
+    if (!t_scopes.platform || !(env = (const u16 *const *)mg_artvm_env())) return false;
     return env[1] && env[1][1] == MG_ART_NATIVE;
 }
 /* The loader of the outermost frame of an exception's backtrace that is an app's or a service's code (MeglerThrowableLoader),
@@ -1247,58 +1398,66 @@ void mg_artvm_note_scope_loader(mg_jobj *loader, int scope)
     void *env = mg_artvm_env();
     if (scope <= 0 || scope >= SCOPED_LOADERS || !env || !A.object_address || !loader) return;
     g_scope_loader[scope] = MG_GFN(f_p_er, A.object_address)(env, mg_artvm_ref(loader));
+    if (scope >= g_scopes_end) g_scopes_end = scope + 1;
 }
 static int native_scope_enter(void *loader)
 {
+    native_scopes *const t = &t_scopes;
+    const int at = t->depth;
     int scope = 0, i, previous, ended = 0;
     if (loader)
-        for (i = 1; i < SCOPED_LOADERS; i++)
+        for (i = 1; i < g_scopes_end; i++)
             if (g_scope_loader[i] == loader) { scope = i; break; }
     previous = mg_ld_set_scope(scope);
-    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) {
-        t_scope_stack[t_scope_depth] = previous | (t_platform_native ? SCOPE_PLATFORM_NATIVE : 0);
-        t_scope_counted[t_scope_depth] = 0;
+    if (at < SCOPES_DEEP) {
+        t->stack[at] = previous | (t->platform ? SCOPE_PLATFORM_NATIVE : 0);
+        t->counted[at] = 0;
         if (scope && mg_bionic_process_pid(scope)) {
             mg_bionic_process_code(scope, 1);
-            t_scope_counted[t_scope_depth] = (u16)scope;
+            t->counted[at] = (u16)scope;
         }
     }
     /* (Asked once it is counted: the process's end says so first and looks at the counts then.) */
     if (scope && mg_bionic_scope_ended(scope)) {
         ended = 1;
-        if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) t_scope_counted[t_scope_depth] |= COUNT_REFUSED;
+        if (at < SCOPES_DEEP) t->counted[at] |= COUNT_REFUSED;
     }
-    t_scope_depth++;
-    t_platform_native = !loader;
+    t->depth = at + 1;
+    t->platform = !loader;
     return ended;
 }
 static void native_scope_leave(void)
 {
-    if (t_scope_depth <= 0) return;
-    t_scope_depth--;
-    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) {
-        const u16 counted = t_scope_counted[t_scope_depth];
+    native_scopes *const t = &t_scopes;
+    const int at = t->depth - 1;
+    if (at < 0) return;
+    t->depth = at;
+    if (at < SCOPES_DEEP) {
+        const u16 counted = t->counted[at];
+        const int was = t->stack[at];
         if (counted & COUNT_SCOPE) mg_bionic_process_code(counted & COUNT_SCOPE, -1);
         if (counted & COUNT_LOADING) mg_bionic_process_loading(counted & COUNT_SCOPE, -1);
-        mg_ld_set_scope(t_scope_stack[t_scope_depth] & ~SCOPE_PLATFORM_NATIVE);
-        t_platform_native = (t_scope_stack[t_scope_depth] & SCOPE_PLATFORM_NATIVE) != 0;
+        mg_ld_set_scope(was & ~SCOPE_PLATFORM_NATIVE);
+        t->platform = (was & SCOPE_PLATFORM_NATIVE) != 0;
     }
 }
 /* The native method running (Runtime.nativeLoad) loads a library of the process of `scope` (library_scope_enter): counted in it to its end. */
 static void loading_in(int scope)
 {
-    const int at = t_scope_depth - 1;
-    if (scope <= 0 || at < 0 || at >= (int)MG_COUNT(t_scope_counted) || t_scope_counted[at] || !mg_bionic_process_pid(scope)) return;
+    native_scopes *const t = &t_scopes;
+    const int at = t->depth - 1;
+    if (scope <= 0 || at < 0 || at >= SCOPES_DEEP || t->counted[at] || !mg_bionic_process_pid(scope)) return;
     mg_bionic_process_code(scope, 1);
-    t_scope_counted[at] = (u16)(scope | COUNT_LOADING);
+    t->counted[at] = (u16)(scope | COUNT_LOADING);
     mg_bionic_process_loading(scope, 1);
 }
 /* For JavaVMExt::FindCodeForNativeMethod (patch-art.py, MeglerCallRefused): the pid of the process whose native method the thread is in, where that was refused. */
 static int call_refused(void)
 {
-    const int at = t_scope_depth - 1;
-    if (at < 0 || at >= (int)MG_COUNT(t_scope_counted) || !(t_scope_counted[at] & COUNT_REFUSED)) return 0;
-    return mg_bionic_process_pid(t_scope_counted[at] & COUNT_SCOPE);
+    const native_scopes *const t = &t_scopes;
+    const int at = t->depth - 1;
+    if (at < 0 || at >= SCOPES_DEEP || !(t->counted[at] & COUNT_REFUSED)) return 0;
+    return mg_bionic_process_pid(t->counted[at] & COUNT_SCOPE);
 }
 
 bool mg_artvm_monitor_exit(mg_jobj *o)
@@ -1321,7 +1480,7 @@ bool mg_artvm_leave(const mg_gthread *t)
     const int state = mg_artvm_thread_state(t);
     void *env;
     if (!state) return true;
-    if (state != MG_ART_NATIVE || t_scope_depth > 0 || !A.vm || !(env = live_env())) return false;
+    if (state != MG_ART_NATIVE || t_scopes.depth > 0 || !A.vm || !(env = live_env())) return false;
     /* (An exception it left goes with it: ART would hand it to the handler of uncaught ones, the app's.) */
     MG_GFN(f_w_e, FN(env, J_ExceptionClear))(env);
     unpin_all(env);
@@ -1903,7 +2062,7 @@ mg_jobj *mg_artvm_new_array(const char *array_class, i32 len)
         del_local(env, c);
     }
     if (exc(env)) return NULL;
-    return handle_local(env, a);
+    return handle_new(env, a, ref_kind(array_class));
 }
 
 /* ---------------------------------------------------------------- fields, found by name */
@@ -2166,7 +2325,9 @@ static u64 bridge_words(int slot, W32)
     return bridge(slot, w);
 }
 
-#define T1(n) static u64 tramp_##n(W32) { return bridge_words(n, A32); }
+/* The slot's index from the base-4 number its trampoline carries: a 1, then six base-4 digits, as a decimal number. */
+#define SLOT(n) ((n) % 10 + (n) / 10 % 10 * 4 + (n) / 100 % 10 * 16 + (n) / 1000 % 10 * 64 + (n) / 10000 % 10 * 256 + (n) / 100000 % 10 * 1024)
+#define T1(n) static u64 tramp_##n(W32) { return bridge_words(SLOT(n), A32); }
 #define T4(n) T1(n##0) T1(n##1) T1(n##2) T1(n##3)
 #define T16(n) T4(n##0) T4(n##1) T4(n##2) T4(n##3)
 #define T64(n) T16(n##0) T16(n##1) T16(n##2) T16(n##3)
@@ -2182,45 +2343,35 @@ T1024(10) T1024(11)
 #define R1024(n) R256(n##0) R256(n##1) R256(n##2) R256(n##3)
 static void *const k_tramps[MG_ART_SLOTS] = { R1024(10) R1024(11) };
 
-/* The slot's index from the base-4 number its trampoline carries (1, then six base-4 digits as a decimal number). */
-static int slot_index(int n)
-{
-    int index = 0, place = 1;
-    while (n >= 10) {
-        index += (n % 10) * place;
-        place *= 4;
-        n /= 10;
-    }
-    return index;
-}
-
 static u64 bridge(int slot, const u32 *w)
 {
-    art_native *nat = &A.natives[slot_index(slot)];
+    const art_native *nat = &A.natives[slot];
+    art_thread *const t = &t_art;
     void *env = (void *)(mg_addr)w[0];
-    void *saved_env = t_env;
-    art_obj **saved_dirty = t_dirty;
-    int saved_ndirty = t_ndirty, saved_cap = t_dirty_cap;
+    void *saved_env = t->env;
+    art_obj **saved_dirty = t->dirty;
+    const int saved_ndirty = t->ndirty, saved_cap = t->dirty_cap, calls_from = t->ncalls;
+    const bool own = call_handles();
     mg_jvalue args[64];
     mg_jcall c;
     int ncrn = 2, nsaa = 0, i;
     u64 result = 0;
     u32 fails_before;
     bool arg_failed;
-    t_env = env;
-    t_dirty = NULL;
-    t_ndirty = t_dirty_cap = 0;
-    t_depth++;
-    fails_before = t_copy_fails;
+    t->env = env;
+    t->dirty = NULL;
+    t->ndirty = t->dirty_cap = 0;
+    t->depth++;
+    fails_before = t->copy_fails;
     memset(&c, 0, sizeof(c));
     c.cls = nat->jc;
     c.name = nat->name;
     c.sig = nat->sig;
     c.self = nat->is_static ? NULL : mg_artvm_handle((jref)(mg_addr)w[1]);
     for (i = 1; nat->shorty[i] && i - 1 < (int)MG_COUNT(args); i++) {
-        char t = nat->shorty[i];
+        const char type = nat->shorty[i];
         u64 v;
-        if (t == 'J' || t == 'D') {
+        if (type == 'J' || type == 'D') {
             if (ncrn & 1) ncrn++;
             if (ncrn + 2 <= 4) { v = (u64)w[ncrn] | ((u64)w[ncrn + 1] << 32); ncrn += 2; }
             else { ncrn = 4; if (nsaa & 1) nsaa++; v = (u64)w[4 + nsaa] | ((u64)w[5 + nsaa] << 32); nsaa += 2; }
@@ -2229,31 +2380,38 @@ static u64 bridge(int slot, const u32 *w)
         } else {
             v = w[4 + nsaa++];
         }
-        args[i - 1] = from_word(env, t, v, false);
+        if (nat->kinds[i] && own) {
+            args[i - 1].j = 0;
+            args[i - 1].l = call_handle(env, (jref)(mg_addr)v, nat->kinds[i]);
+        } else {
+            args[i - 1] = from_word(env, type, v, false);
+        }
     }
     c.args = args;
     /* (An argument that could not be had -- an array whose copy found no memory, array_copy_failed: the native does not run
        on the empty copy, and the caller gets OutOfMemoryError, below.) */
-    arg_failed = t_copy_fails != fails_before;
+    arg_failed = t->copy_fails != fails_before;
     if (!arg_failed) nat->fn(&c);
     if (!arg_failed && !exc(env)) {
         char r = nat->shorty[0];
-        if (r == 'L') result = (u64)(mg_addr)new_local(env, mg_artvm_ref(c.ret.l));
+        /* (A call's own handle holds a reference of this very call's: given back as it is.) */
+        if (r == 'L') result = (u64)(mg_addr)(c.ret.l && ((art_obj *)c.ret.l)->of_call ? ((art_obj *)c.ret.l)->ref : new_local(env, mg_artvm_ref(c.ret.l)));
         else if (r != 'V') result = to_jvalue(r, c.ret);
         /* (Sign- or zero-extended, as a 32-bit result's word is read.) */
         if (r == 'Z' || r == 'B' || r == 'C' || r == 'S' || r == 'I' || r == 'F' || r == 'L') result &= 0xFFFFFFFFull;
     }
     flush_and_forget(env);
-    free(t_dirty);
-    if (--t_depth == 0) unpin_all(env);
+    free(t->dirty);
+    calls_end(env, calls_from);
+    if (--t->depth == 0) unpin_all(env);
     /* An array's copy that found no memory, an argument's or one the native asked for itself: the caller gets
        OutOfMemoryError as the native returns -- after the write-backs and the pins, JNI calls that may not run with an
        exception pending. */
-    if (t_copy_fails != fails_before && !exc(env)) mg_artvm_throw_msg("java/lang/OutOfMemoryError", t_copy_failed);
-    t_env = saved_env;
-    t_dirty = saved_dirty;
-    t_ndirty = saved_ndirty;
-    t_dirty_cap = saved_cap;
+    if (t->copy_fails != fails_before && !exc(env)) mg_artvm_throw_msg("java/lang/OutOfMemoryError", t_copy_failed);
+    t->env = saved_env;
+    t->dirty = saved_dirty;
+    t->ndirty = saved_ndirty;
+    t->dirty_cap = saved_cap;
     return result;
 }
 
@@ -2417,6 +2575,7 @@ static int slot_new(const mg_jhle *e, const char *cls, const char *name, const c
 {
     art_native *nat = &A.natives[A.nnatives];
     if (A.nnatives >= MG_ART_SLOTS || !shorty_of(sig, nat->shorty, sizeof(nat->shorty))) return -1;
+    kinds_of(sig, nat->kinds, sizeof(nat->kinds));
     nat->fn = e->fn;
     nat->cls = mg_strdup(cls);
     nat->name = mg_strdup(name);
