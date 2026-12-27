@@ -6319,8 +6319,8 @@ in use and free now.
 
 `android.app.job` (overlaid): the app's jobs are run, once for the app whichever
 instance of `JobScheduler` is asked. A job runs on the main thread once its
-minimum latency has passed; a network it asks for is taken to be there, and
-`JobParameters.getNetwork` is the phone's. Its service is made as the app's
+minimum latency has passed and it lacks nothing it asked for (below); the
+network of `JobParameters.getNetwork` is the phone's. Its service is made as the app's
 other services are (`megler.Services.service`), and `onStartJob` is called;
 the job ends when that answers false, at `jobFinished`, or when `dequeueWork`
 has no more work; then again after its backoff when it asks to be
@@ -6340,9 +6340,22 @@ it takes over the changes told meanwhile and runs at once for them; one with
 an override deadline runs at it, changed or not. It is watched by observers
 registered while it waits, so an app without such jobs pays nothing. WorkManager's
 content-URI work is such a job: run at once, as it was, it was scheduled again by
-each of its runs (Files by Google: job ids 30 to 1246 in a session). Not done:
-jobs persisted across runs, constraints other than the time and the content
-triggers.
+each of its runs (Files by Google: job ids 30 to 1246 in a session).
+
+What a job needs holds it back as on Android (`lacks`, looked at again by
+`conditionsChanged` when the network, the battery or the app's window changes):
+a network that satisfies its request; a charger; a battery above 15 % or on a
+charger; and a phone nobody uses (`setRequiresDeviceIdle`), which Android has
+once the screen has been dark for 31 minutes and Megler once the app's window
+has been out of sight that long while its process ran. At its override deadline
+it runs whatever is lacking; one that runs when its charger or its rest goes is
+stopped (`onStopJob`) and waits again if its service says so;
+`getPendingJobReason` says what it waits for. The log has a line for each wait.
+A charger and rest were taken to be there: the Play Store, opened on the
+charger, went at once to update apps by itself, which Android has it do at
+night -- it fetched 82 MB of Google Play services and began 1.5 GB of a game
+while its pages were being looked at, each with Megler's installer to follow.
+Not done: jobs persisted across runs, free storage as a condition.
 
 `megler.Processes`: a component the manifest puts in another process
 (`android:process`) runs in a class scope of the app's own APK
