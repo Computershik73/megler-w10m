@@ -333,7 +333,7 @@ public class PackageManager {
         // The phone's location, where the shell can find it (megler.LocationNative, core/src/drivers/mg_java_location.c): GPS and
         // the network's alike, as LocationManager offers both.
         if (name.equals(FEATURE_LOCATION) || name.equals(FEATURE_LOCATION_GPS) || name.equals(FEATURE_LOCATION_NETWORK))
-            return megler.LocationNative.access(false) != megler.LocationNative.NONE;
+            return megler.LocationNative.there();
         // The phone's check of its user (megler.Biometrics, Windows Hello: the iris, a fingerprint, the PIN) stands for a
         // fingerprint sensor, as FingerprintManager and BiometricPrompt use it.
         if (name.equals(FEATURE_FINGERPRINT)) return megler.Biometrics.available() != megler.Biometrics.NONE;
