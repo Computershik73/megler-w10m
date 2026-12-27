@@ -516,7 +516,7 @@ typedef struct megler_media_host {
  * An app that plays video or music through android.media.MediaCodec
  * (ExoPlayer does, and apps that use MediaCodec themselves) reads the file
  * itself and hands the decoder one sample at a time: an access unit of H.264
- * or H.265 (one picture), a packet of AAC or MP3. The layer takes the samples
+ * or H.265 (one picture), a frame of VP9 or VP8, a packet of AAC or MP3. The layer takes the samples
  * in all the forms Android lets an app hand them over -- start codes or
  * length prefixes, parameter sets in the stream or apart from it as the
  * codec-specific data, ADTS headers or none -- and asks the shell for the
@@ -525,13 +525,17 @@ typedef struct megler_media_host {
  *
  *   supports      whether a decoder of this kind (MEGLER_CODEC_*) is there.
  *                 Asked when an app first lists the decoders (MediaCodecList),
- *                 once for each kind; the app is shown those that are.
+ *                 once for each kind; the app is shown those that are. AAC,
+ *                 VP9 and VP8 it is shown whatever the answer: the layer has
+ *                 decoders of its own for them (libxaac, libvpx), whose pictures
+ *                 it draws from memory.
  *   open          a decoder for `format`, or NULL. Pictures: `width` and
  *                 `height` are what the app said (0 when it did not), and
  *                 `config` is the stream's parameter sets in Annex-B (each NAL
  *                 unit after a start code 00 00 00 01) -- SPS and PPS for
  *                 H.264, VPS, SPS and PPS for H.265 -- or nothing when the app
- *                 has not given them yet. Sound: `sample_rate` and `channels`
+ *                 has not given them yet, and for VP9 and VP8, which have none.
+ *                 Sound: `sample_rate` and `channels`
  *                 are the stream's (never 0), and `config` is AAC's
  *                 AudioSpecificConfig (always there for AAC: the layer makes
  *                 one when the app gave none) or, for MP3, nothing.
@@ -539,7 +543,9 @@ typedef struct megler_media_host {
  *                 one access unit in Annex-B; the first after open and after
  *                 each flush has the parameter sets in front of its slices
  *                 (the layer puts them there when the app's did not have
- *                 them), and a later one has them when they change. AAC: one
+ *                 them), and a later one has them when they change. VP9, VP8:
+ *                 a frame, or the frames of a VP9 superframe, as they are in
+ *                 the file. AAC: one
  *                 raw access unit, no ADTS header. MP3: one or more whole
  *                 frames. True when it was taken (what it decodes to may come
  *                 out later); false when the decoder failed on it, which the
@@ -566,6 +572,14 @@ typedef struct megler_media_host {
  *                 the window it composes, and the view need not be drawn
  *                 again. 0 when it cannot be: the layer then reads it and
  *                 draws it as a picture in memory.
+ *   copy_picture  optional: a MEGLER_CODEC_GPU picture copied, on the
+ *                 graphics processor, into a texture of another Direct3D
+ *                 device's: `shared` is the shared handle of one of the
+ *                 picture's size, B8G8R8A8, with a keyed mutex (key 0) that
+ *                 is free, acquired for the copy and let go of again. For an
+ *                 app that draws a video with OpenGL ES itself, as a page's
+ *                 is by Chromium. False when it cannot be: the layer then
+ *                 reads it.
  *   pull_sound    the next block of 16-bit sound into *sound, true; false when
  *                 none is ready. Its samples stay until the next call for that
  *                 decoder.
@@ -574,7 +588,7 @@ typedef struct megler_media_host {
  *                 app has sought to a key frame).
  *   close         the decoder is done with.
  *   limits        optional: how large and how fast the pictures of a kind's
- *                 decoder (H.264, H.265) may be on this device, as a phone's
+ *                 decoder (H.264, H.265, VP9, VP8) may be on this device, as a phone's
  *                 media_codecs.xml says it for its own: true with *limits
  *                 filled, false when the shell cannot say. `max_width` x
  *                 `max_height` is the largest picture, the longer side first
@@ -624,7 +638,7 @@ typedef struct megler_media_host {
  * is listed then, and an app that asks for one is told there is none, as on
  * a phone without them.
  */
-enum { MEGLER_CODEC_H264 = 1, MEGLER_CODEC_H265 = 2, MEGLER_CODEC_AAC = 3, MEGLER_CODEC_MP3 = 4 };
+enum { MEGLER_CODEC_H264 = 1, MEGLER_CODEC_H265 = 2, MEGLER_CODEC_AAC = 3, MEGLER_CODEC_MP3 = 4, MEGLER_CODEC_VP9 = 5, MEGLER_CODEC_VP8 = 6 };
 enum { MEGLER_CODEC_NV12 = 1, MEGLER_CODEC_RGBA = 2, MEGLER_CODEC_BGRA = 3, MEGLER_CODEC_GPU = 4 };
 enum { MEGLER_CODEC_BT601 = 1, MEGLER_CODEC_BT709 = 2 };
 
@@ -672,6 +686,7 @@ typedef struct megler_codec_host {
     bool (MEGLER_CB *read_picture)(void *user, void *picture, megler_codec_picture *out);
     int (MEGLER_CB *show_picture)(void *user, void *picture, int texture_id);
     bool (MEGLER_CB *limits)(void *user, int kind, megler_codec_limits *limits);
+    bool (MEGLER_CB *copy_picture)(void *user, void *picture, void *shared);
 } megler_codec_host;
 
 /*
@@ -1407,6 +1422,11 @@ typedef struct megler_storage_host {
  *                  with none of its own (the second half of a surrogate pair,
  *                  a combining mark, the later letters of a ligature unless
  *                  the system splits it) gets 0. They add up to text_measure.
+ *   text_missing   (may be NULL) how many glyphs of the run neither the face
+ *                  nor any the shell falls back to has: those it draws as an
+ *                  empty box. 0: none, as it is taken for without this. (An
+ *                  app asks for each emoji newer than the phone and draws
+ *                  it with a font of its own then: Paint.hasGlyph.)
  *   text_path      (may be NULL) the outlines of the run's glyphs, for
  *                  Paint.getTextPath: draw_path's stream (verbs and absolute
  *                  coordinates as floats in the machine's order), handed to
@@ -1655,6 +1675,8 @@ typedef struct megler_gfx_host {
     bool (MEGLER_CB *image_decode_part)(void *user, const void *data, size_t size, const int *part, void *pixels, int width, int height, int stride);
     /* Optional: a layer put onto the picture through a colour filter (save_layer_paint, above). */
     void (MEGLER_CB *save_layer_paint)(void *user, void *canvas, const float *bounds, const megler_gfx_paint *paint);
+    /* Optional: how many of a run's glyphs would be the box that stands for one that no font has (see TEXT above). */
+    int (MEGLER_CB *text_missing)(void *user, const uint16_t *text, int count, const megler_gfx_paint *paint, void *typeface);
 } megler_gfx_host;
 
 /*
@@ -1898,6 +1920,9 @@ typedef struct megler_display_host {
  *                app's package: "<package>.apks" for several APKs, "<package>.apk" for one. True: the shell has it, as with
  *                install_apk, and removes what it does not keep; false: it took nothing, all is where it was, and install_apk
  *                is called as above. Left NULL: the same as false. The app's thread.
+ *   vibrate      The phone's vibration (android.os.Vibrator; megler.Vibration has the patterns): on for `ms` milliseconds from now, in place of what it
+ *                did, five seconds at the most; 0: off; below 0: nothing changed. What it answers: 1 where there is one, 0 where nothing vibrates (a
+ *                PC). At once, on any thread. Left NULL: none.
  */
 enum { MEGLER_PERMISSION_UNDECIDED = 0, MEGLER_PERMISSION_GRANTED = 1, MEGLER_PERMISSION_DENIED = 2, MEGLER_PERMISSION_DENIED_FIXED = 3 };
 enum { MEGLER_BACKGROUND_END = 0, MEGLER_BACKGROUND_START = 1, MEGLER_BACKGROUND_STATE = 2 };
@@ -1967,6 +1992,7 @@ typedef struct megler_system_host {
     int (MEGLER_CB *adb_key)(void *user, const char *fingerprint, const char *comment);
     int (MEGLER_CB *background_app)(void *user, const char *package, const char *request, int what);
     bool (MEGLER_CB *install_folder)(void *user, const char *host_path, const char *name);
+    int (MEGLER_CB *vibrate)(void *user, int ms);
 } megler_system_host;
 
 /*
@@ -1988,6 +2014,58 @@ typedef struct megler_media_session_host {
     void (MEGLER_CB *metadata)(void *user, const char *title, const char *artist, const char *album, const uint32_t *art, int art_w,
                      int art_h);
 } megler_media_session_host;
+
+/*
+ * A Java app's notifications (android.app.NotificationManager), for the phone to show as its own: Windows' toasts and its
+ * action centre. The framework keeps them as Android's system does and decides which of them are for the user to see, and how
+ * (megler.Notifications); the host shows those, and says what the user did with them (megler_notification_answer).
+ *   allowed   Whether the user lets the phone show the app's notifications (Windows' settings), which is what the app is told
+ *             (NotificationManager.areNotificationsEnabled).
+ *   show      One to show, or to put in the place of the one shown with the same key. All of it is the call's: copied, or gone.
+ *   hide      The one with this key taken away, if it is still there.
+ * All of them come on the app's threads and must return at once. Left NULL, the app runs and its notifications are only kept.
+ * The words are the user's: they belong in no log.
+ */
+enum {
+    MEGLER_NOTIFICATION_QUIET = 1,  /* no banner and no sound: it is there to be found */
+    MEGLER_NOTIFICATION_SILENT = 2, /* a banner without a sound */
+    MEGLER_NOTIFICATION_CALL = 4,   /* a call comes in: it stays and rings until it is answered or taken away */
+    MEGLER_NOTIFICATION_ALARM = 8,  /* an alarm rings */
+    MEGLER_NOTIFICATION_ROUND = 16  /* its icon is somebody's portrait, shown round */
+};
+/* What a button does: opens one of the app's pages (its window is to come to the front); acts without it; or takes words first. */
+enum { MEGLER_NOTIFICATION_OPENS = 0, MEGLER_NOTIFICATION_ACTS = 1, MEGLER_NOTIFICATION_REPLIES = 2 };
+enum { MEGLER_NOTIFICATION_BUTTONS = 5 };
+typedef struct megler_notification_button {
+    int number;                     /* megler_notification_answer's `what` for it */
+    int kind;                       /* MEGLER_NOTIFICATION_OPENS, _ACTS or _REPLIES */
+    const char *title, *hint;       /* what it says; what the field for the words says (or "") */
+} megler_notification_button;
+typedef struct megler_notification {
+    const char *key;                /* sixteen digits, its name in every call */
+    const char *title, *text, *sub; /* UTF-8, "" for none; `text` may have several lines; `sub` stands apart (an account, a chat) */
+    int how;                        /* MEGLER_NOTIFICATION_* */
+    long long when_ms, until_ms;    /* when what it tells of was, and when it goes by itself: ms since 1970 (UTC), 0 for neither */
+    const uint32_t *icon, *picture; /* 0xAARRGGBB, row by row, or NULL */
+    int icon_w, icon_h, picture_w, picture_h;
+    int button_count;
+    megler_notification_button buttons[MEGLER_NOTIFICATION_BUTTONS];
+} megler_notification;
+typedef struct megler_notification_host {
+    void *user;
+    bool (MEGLER_CB *allowed)(void *user);
+    void (MEGLER_CB *show)(void *user, const megler_notification *n);
+    void (MEGLER_CB *hide)(void *user, const char *key);
+} megler_notification_host;
+/*
+ * The user pressed the notification itself (`what` MEGLER_NOTIFICATION_PRESSED), put it away (_PUT_AWAY), or pressed the button
+ * of that number, with the words typed for it (`reply`, else NULL). The app does what it asked for on its main thread: starts its
+ * page, once its window is back if it is hidden, or its receiver. False when no Java app runs: one that is started because its
+ * notification was pressed has its page opened by megler_start_activity, given MEGLER_NOTIFICATION_PREFIX and the key.
+ */
+enum { MEGLER_NOTIFICATION_PRESSED = -1, MEGLER_NOTIFICATION_PUT_AWAY = -2 };
+#define MEGLER_NOTIFICATION_PREFIX "megler.notification:"
+MEGLER_API bool megler_notification_answer(const char *key, int what, const char *reply);
 
 /*
  * The phone's location, for a Java app's android.location.LocationManager.
@@ -2572,6 +2650,8 @@ typedef struct megler_run_config {
     megler_display_host display;
     /* What a Java app's media session says it plays (see megler_media_session_host). May be left NULL. */
     megler_media_session_host media_session;
+    /* A Java app's notifications (see megler_notification_host). May be left NULL. */
+    megler_notification_host notifications;
     /* What a Java app asks of the phone beyond its window: links, sharing, installing, other apps (see megler_system_host). May be left NULL. */
     megler_system_host system;
     /*
@@ -2611,6 +2691,17 @@ typedef struct megler_run_config {
     /* The app has ended: by its own exit (status), by a crash (reason names it), or by megler_stop. Called once, from any thread. */
     void (MEGLER_CB *on_exit)(void *user, int status, const char *reason);
     void *user;
+    /*
+     * Where the app's code compiled ahead of time is kept (ART's dalvik cache), for a shell that has it compiled by a process without the
+     * app's own data folder: on BlackBerry 10 that is the app's sandbox's alone, and Megler's library compiles the code as it installs the
+     * app, into Megler's shared folder. NULL: beside the app's data, where a process of the app's own compiles it (megler_compile_ahead_only).
+     */
+    const char *code_dir;
+    /*
+     * Where the loader keeps what it found of libraries' patches (ld/mg_ld_text.c), for every app alike: the Android root's libraries are
+     * the same ones in all of them, and looking through the WebView's takes 15 s on BlackBerry 10. NULL: each app its own, beside its data.
+     */
+    const char *ld_records_dir;
 } megler_run_config;
 
 /*
@@ -2618,6 +2709,12 @@ typedef struct megler_run_config {
  * the log and in megler_last_error, when it cannot start.
  */
 MEGLER_API bool megler_run(const megler_run_config *config);
+/*
+ * What an app that runs from this Android root (megler_run_config.android_root, the same path) needs of it begun at once: to be called
+ * after megler_init by a shell that knows a Java app is what it will run and has its window still to make. On BlackBerry 10 ART's code
+ * is copied to its place meanwhile, on the other core. Without the call megler_run begins with it.
+ */
+MEGLER_API void megler_android_root_ahead(const char *android_root);
 /*
  * Whether the app runs. When it ends this turns false first and on_exit is
  * called second, in that order always: inside on_exit and after it, this is

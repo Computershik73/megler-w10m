@@ -10,7 +10,9 @@ public class DisplayMetrics {
     public int widthPixels, heightPixels, densityDpi;
     public float density, scaledDensity, xdpi, ydpi;
     public DisplayMetrics() {}
-    public void setToDefaults() {
+    public void setToDefaults() { meglerScreen(); widthPixels = heightPixels = 0; }
+    /** The screen's own size and density now: what Display and Resources begin with. */
+    public void meglerScreen() {
         widthPixels = megler.Native.screenWidth();
         heightPixels = megler.Native.screenHeight();
         density = megler.Native.density();
@@ -19,6 +21,8 @@ public class DisplayMetrics {
         xdpi = ydpi = densityDpi;
     }
     public boolean equals(DisplayMetrics o) { return o != null && widthPixels == o.widthPixels && heightPixels == o.heightPixels && densityDpi == o.densityDpi && density == o.density; }
+    @Override public boolean equals(Object o) { return o instanceof DisplayMetrics && equals((DisplayMetrics) o); }
+    @Override public int hashCode() { return widthPixels * heightPixels * densityDpi; }
     @Override public String toString() { return "DisplayMetrics{density=" + density + ", width=" + widthPixels + ", height=" + heightPixels + ", scaledDensity=" + scaledDensity + "}"; }
     public void setTo(DisplayMetrics o) {
         widthPixels = o.widthPixels; heightPixels = o.heightPixels; densityDpi = o.densityDpi;

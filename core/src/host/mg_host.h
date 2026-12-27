@@ -56,6 +56,17 @@ MG_HOSTAPI void *mg_mem_reserve(size_t size);
 /* The same at exactly `p` (64 KB aligned), or NULL when any of it is taken. */
 MG_HOSTAPI void *mg_mem_reserve_at(void *p, size_t size);
 /*
+ * From mg_mem_hold_places(true) to mg_mem_hold_places(false), on one thread and for a moment: what it gives back (mg_mem_release, mg_section_unmap)
+ * nobody has before it has taken it again (mg_mem_reserve_at, mg_section_map_private there), for addresses that change from
+ * one allocation to others. On POSIX what is given back stays reserved, and what is put there replaces it (MAP_FIXED): all of it
+ * is to be taken again. Windows 10 Mobile has no placeholders, so for that moment the addresses are free, and the host's own
+ * allocations at the top of what is free -- the app's mappings and views -- wait; what the system allocates from the bottom up could still
+ * take some, where nothing below has room. No other of the host's functions that give addresses may be called meanwhile, nor anything logged.
+ */
+MG_HOSTAPI void mg_mem_hold_places(bool on);
+/* How long the calling thread has waited in all for others to let go of the places: for the log. */
+MG_HOSTAPI u64 mg_mem_places_waited(void);
+/*
  * The same at the highest free range that holds it: Windows otherwise takes the lowest (MEM_TOP_DOWN); POSIX's mmap places
  * downward from the top as it is, and this is mg_mem_reserve there. For what is big and lasts, kept apart from the many small
  * allocations that come and go at the bottom (bionic/mg_libc_mem.c, mg_mem_reserve_lasting).
@@ -204,8 +215,8 @@ MG_HOSTAPI void *mg_section_map_private(mg_section *s, u64 offset, size_t size, 
  * read only otherwise. Such a view is the file's pages until a page of it is written -- which Windows charges to no
  * process's commit, where a copy of the bytes is the process's own -- and holds the file while it is mapped
  * (mg_view_holds_file). Views go no further than the file's end. NULL where the file cannot be had so (Windows: one the
- * app may not run, or another package's) or the host makes none (Darwin). Closed by mg_section_close; its views stay.
- * ART's compiled code (bionic/mg_libc_mem.c, "oat views").
+ * app may not run, or another package's; POSIX: one on a file system that runs nothing) or the host makes none (Darwin).
+ * Closed by mg_section_close; its views stay. ART's compiled code (bionic/mg_libc_mem.c, "oat views"), and libraries' (ld/mg_ld_text.c).
  */
 MG_HOSTAPI mg_section *mg_section_of_file(const char *path, bool exec);
 /*
@@ -412,7 +423,8 @@ MG_HOSTAPI bool mg_thread_interrupt(mg_thread *t);
  * mg_thread_interrupt has it land. As Linux sets up a signal's frame. Nothing of the landing then goes below the stack the
  * thread was on: a goroutine's of Go's, two to eight kilobytes cut from its heap, had the landing's frames, the handler's
  * and the dispatch of the landing's exception written below it. On the POSIX host, whose interruption is a signal of its
- * own, the stack is not looked at (the core moves the guest's handler itself: bionic/mg_libc_misc.c, call_handler).
+ * own, the stack is not looked at: the kernel's frame and the host's handler's go below the thread's stack pointer, wherever
+ * that is (the core moves the guest's handler itself: bionic/mg_libc_misc.c, call_handler).
  */
 MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr stack_hi);
 /*
@@ -420,6 +432,12 @@ MG_HOSTAPI bool mg_thread_interrupt_on(mg_thread *t, mg_addr stack_lo, mg_addr s
  * code it interrupted, MG_REG_COUNT of them in mg_fault's order, and its flags. False on a thread in no interruption.
  */
 MG_HOSTAPI bool mg_thread_interrupted_regs(mg_addr *regs, u32 *flags);
+/*
+ * The registers the interrupted code is to go on with instead, once the function has returned, in the same order: what a
+ * signal's handler left in its ucontext, which Linux's sigreturn takes back (bionic/mg_libc_misc.c, handler_run). The flags
+ * are taken whole. False on a thread in no interruption, and where the host cannot (the ARM64 translator).
+ */
+MG_HOSTAPI bool mg_thread_interrupted_set(const mg_addr *regs, u32 flags);
 /* What has become of the interruptions asked for so far, in a line: for the tests and the log. */
 MG_HOSTAPI void mg_thread_interrupt_report(char *out, size_t size);
 /*
@@ -485,6 +503,15 @@ MG_HOSTAPI bool mg_thread_suspend(mg_thread *t, mg_thread_regs *out);
  */
 MG_HOSTAPI bool mg_thread_there(mg_thread *t);
 MG_HOSTAPI void mg_thread_resume(mg_thread *t);
+/*
+ * Where another thread that runs, or is ready to, is: its pc and sp, for the processor's profile, without stopping it. 2 one that runs, on
+ * the other processor, asked by a signal; 1 one that is ready and has no processor just now, where the kernel left it -- as often
+ * as not a call that waited, not where its time goes --; 0 one that waits, or did not say in half a millisecond. (QNX alone: -1 on
+ * every other host.)
+ */
+int mg_thread_where(mg_thread *t, mg_thread_regs *regs);
+/* The calls a thread is in, of the host's own program: the first return addresses into its code on the stack from `sp` up, `max` at most, zeros after them (QNX). */
+void mg_host_called_from(mg_addr sp, mg_addr *out, int max);
 /*
  * The callers of a stopped thread's frame, by the host's own unwinding tables (a DLL's .pdata on Windows ARM): up to `max`
  * return addresses into `out`, the frame's caller first; the number found. `stack` is a copy of the thread's stack taken
@@ -708,6 +735,30 @@ MG_HOSTAPI void mg_thread_whole_stack(void);
 MG_HOSTAPI void mg_thread_stack_lazy(size_t top);
 /* How many stacks were laid out so, and how many times one grew past its guard by more than a page. */
 MG_HOSTAPI void mg_thread_stacks_lazy(u32 *laid, u32 *grown);
+/*
+ * A long wait's stack given back (Windows, a 32-bit process): what the calling thread does not use of a stack committed for Android
+ * code (mg_thread_whole_stack, mg_thread_stack_lazy), all but its lowest 64 KB, while it waits in the layer's own code, which
+ * Windows' guard page is enough for. True where it was -- `r` says what, for mg_thread_stack_back, which the thread calls before it goes
+ * back to any of the app's code --, false where nothing was worth it, or on another host. For a wait that has lasted
+ * MG_STACK_REST_AFTER_NS; mg_futex_wait does it by itself.
+ */
+typedef struct mg_stack_rest {
+    void *from, *limit, *high;         /* what was given back begins at, the limit there was, and the stack's top, which says which stack it is */
+    u32 kb;
+    bool lazy;
+} mg_stack_rest;
+#define MG_STACK_REST_AFTER_NS 1000000000ull
+MG_HOSTAPI bool mg_thread_stack_rest(mg_stack_rest *r);
+MG_HOSTAPI void mg_thread_stack_back(const mg_stack_rest *r);
+/* Whether any does (1 as a 32-bit process does by itself, 0 never: the flag stack-no-rest; the tests set 1 on any). */
+MG_HOSTAPI void mg_thread_stacks_rest_set(bool on);
+MG_HOSTAPI bool mg_thread_stacks_rest_on(void);
+/* How many threads' stacks are given back so now, how much of them in KB, how often it was done, and how often it could not be had again. */
+MG_HOSTAPI void mg_thread_stacks_resting(u32 *now, u32 *kb, u32 *times, u32 *failed);
+#if MG_HOST_WINDOWS
+/* For the tests: the memory of stacks given back is refused the next `times` times it is asked for again. */
+MG_HOSTAPI void mg_thread_stack_test_refuse(int times);
+#endif
 
 /* Thread-local slots of the host's own. */
 MG_HOSTAPI u32 mg_tls_alloc(void);
@@ -869,6 +920,9 @@ typedef struct mg_fault {
     /* No fetch and not said to be a write, by a host that cannot say a write (qemu-user: no fault status), at an address
        that can be read: a write, where the page is one written and run by turns (mg_core.c). */
     bool write_unknown;
+    /* The page is a view of a file's, and its bytes could not be read (Windows' in-page error: a disk that fails, a card
+       taken out): an access that nothing makes good. */
+    bool unread;
     mg_addr *regs;         /* MG_REG_COUNT of them, writable; NULL where the host cannot say */
     u32 *cpsr;             /* the flags (CPSR, EFLAGS, PSTATE), writable */
 } mg_fault;
@@ -1023,6 +1077,40 @@ MG_HOSTAPI void *mg_file_map_holed(mg_file *f, u64 offset, size_t size, size_t *
 MG_HOSTAPI void *mg_file_read_view(mg_file *f, u64 offset, size_t size, void **base, size_t *mapped);
 MG_HOSTAPI void *mg_file_read_view_holed(mg_file *f, u64 offset, size_t size, size_t *hole_lo, size_t *hole_hi, void *bases[2], size_t sizes[2]);
 /*
+ * The Android root's files, those that apps' starts read, kept in memory between the runs of apps, for a host whose file system
+ * gives a file's pages slowly (QNX: BlackBerry 10; host/mg_host_posix.c says how and why): `root` as the paths that will be
+ * opened begin, at most `most_mb` MB of them. Asked once, before the first of them is opened. Nothing elsewhere.
+ * mg_ram_files_counts: how many files of it this run was given from memory, and their bytes.
+ */
+/*
+ * mg_file_in_memory: whether an open file is one of them. mg_file_map_over: a view of such a file's [offset, offset + size) put at
+ * `at`, over whatever the process has mapped there (both on a page's edge): read-only, private -- a page made writable later is a
+ * copy of its own --, and not to be run. False, nothing done, for any other file or elsewhere.
+ */
+#if defined(__QNXNTO__)
+void mg_ram_files_root(const char *root, u32 most_mb);
+void mg_ram_files_counts(u32 *files, u64 *bytes);
+bool mg_file_in_memory(const mg_file *f);
+bool mg_file_map_over(mg_file *f, u64 offset, size_t size, void *at);
+#else
+#define mg_ram_files_root(root, most_mb) ((void)(root), (void)(most_mb))
+#define mg_file_in_memory(f) ((void)(f), false)
+#define mg_file_map_over(f, offset, size, at) ((void)(f), (void)(offset), (void)(size), (void)(at), false)
+#endif
+/* Whether the host runs no memory that two mappings share but a file's (QNX), so that a library's code is no section's: ld/mg_ld_text.c. */
+#if defined(__QNXNTO__)
+#define MG_CODE_ONLY_OF_FILES 1
+#else
+#define MG_CODE_ONLY_OF_FILES 0
+#endif
+/* Whether part of a reservation can be given back (mg_mem_release), the rest staying: Windows' is given back whole. (Said of the
+   hosts where the difference is felt: BlackBerry 10 takes 0.2 ms for each mapping made.) */
+#if defined(__QNXNTO__)
+#define MG_RESERVATION_PARTS 1
+#else
+#define MG_RESERVATION_PARTS 0
+#endif
+/*
  * A view of a whole file that may be read and run, not written, backed by the file: its pages the same for every process
  * that maps it (the JIT's caches, dvm/mg_dvm_jit_cache.c). Opened and mapped by its path, *size the file's. NULL where the
  * host refuses it (Windows wants the file opened to be run, and an app container the codeGeneration capability) or the
@@ -1048,7 +1136,76 @@ MG_HOSTAPI bool mg_path_remove(const char *path, int *err);        /* a file */
  */
 MG_HOSTAPI void mg_path_add_trash(const char *dir);
 MG_HOSTAPI bool mg_path_rmdir(const char *path, int *err);
+/*
+ * A folder the app's files lie in, kept open from now on: what a path below it is, and a file below it opened to be read, is
+ * asked of the system from there, not by the whole path (mg_host_win32.c, root_of). The answers are the same. Up to six;
+ * nothing on POSIX hosts.
+ */
+MG_HOSTAPI void mg_path_add_root(const char *dir);
+/* How many such questions and openings were answered from one of those folders so far. */
+MG_HOSTAPI u32 mg_path_from_roots(void);
 MG_HOSTAPI bool mg_path_rename(const char *from, const char *to, int *err);
+/*
+ * What the files' calls cost: those by a path and the flushes, each kind counted, with the time from the call to its return
+ * (in which the thread may have lost its core: the middle one says more than the sum) and how many took under 8 us, 16, 32
+ * and so on. The processor's profile says them each window (run/mg_cpu.c): half of an app's processor time as it starts is
+ * Windows' on a phone, and nothing said how much of that its files are. Timed in mg_host_common.c, over the hosts' own.
+ */
+enum {
+    MG_CALL_STAT,          /* a path asked about */
+    MG_CALL_STAT_NONE,     /* one where there is nothing */
+    MG_CALL_OPEN,          /* a file opened or made, or not */
+    MG_CALL_MOVE,          /* renamed, removed */
+    MG_CALL_SYNC,          /* written out to the disk */
+    MG_CALLS
+};
+typedef struct mg_call_cost {
+    u32 n;
+    u32 under[16];         /* [i]: those that took under 8 us << i, and no less than half of that; the last, all above */
+    u64 ns;
+} mg_call_cost;
+MG_HOSTAPI void mg_host_call_costs(mg_call_cost out[MG_CALLS]);
+/* And what the memory's calls cost, those of the host's own (Windows; zeros elsewhere): count and time alone. */
+enum {
+    MG_MEMORY_ASKED,       /* what is at an address (VirtualQuery) */
+    MG_MEMORY_TAKEN,       /* reserved, committed */
+    MG_MEMORY_GIVEN,       /* given back */
+    MG_MEMORY_PROTECTED,   /* another protection */
+    MG_MEMORY_VIEWED,      /* a section or a file mapped, or no more */
+    MG_MEMORY_CALLS
+};
+MG_HOSTAPI void mg_host_memory_costs(mg_call_cost out[MG_MEMORY_CALLS]);
+/*
+ * What is at `path`, a file or all of a folder, is not changed by anybody while this process runs: the app's APKs, the Android root. A host
+ * that keeps the answers of mg_path_stat for a while keeps those long (QNX: host/mg_host_posix.c).
+ */
+#if defined(__QNXNTO__)
+void mg_path_lasting(const char *path);
+/*
+ * All that is in the folder `path` is changed by this core's processes alone (an app's own files, the services' shared data), or
+ * by nobody (the Android root): it is known by heart once it was asked about first (host/mg_host_known.c), for `keep_ms` until it is
+ * read anew, 0 for as long as the process runs. Nothing on other hosts. mg_path_known_counts: how many questions were answered so, and how
+ * many folders read for them.
+ */
+void mg_path_known(const char *path, u32 keep_ms);
+void mg_path_known_counts(u32 *answered, u32 *listed);
+/* What was written into a shared view of a file (mg_file_map_shared) in [p, p + size) put into the file, where the host does not have it there at once (QNX). */
+void mg_view_write_out(const void *p, size_t size);
+/* (The core's test: `change` is called once, between the system's next answer to a mg_path_stat and its keeping.) */
+void mg_path_stat_test_meanwhile(void (*change)(void *user), void *user);
+#else
+#define mg_path_lasting(path) ((void)(path))
+#define mg_path_known(path, keep_ms) ((void)(path), (void)(keep_ms))
+#define mg_view_write_out(p, size) ((void)(p), (void)(size))
+#endif
+/* Moves on each time this process has made or emptied a file, renamed or removed one, in a folder of flags (a path with "flags" in
+   it): the list of them the core keeps (mg_api.c) has not changed since by it. */
+MG_HOSTAPI u32 mg_path_changes(void);
+MG_HOSTAPI bool mg_raw_path_stat(const char *path, mg_stat *st, int *err);
+MG_HOSTAPI mg_file *mg_raw_file_open(const char *path, int flags, int *err);
+MG_HOSTAPI bool mg_raw_file_sync(mg_file *f);
+MG_HOSTAPI bool mg_raw_path_remove(const char *path, int *err);
+MG_HOSTAPI bool mg_raw_path_rename(const char *from, const char *to, int *err);
 /*
  * A file made read-only or writable again, as chmod takes the write bits away and gives them back: Windows' read-only
  * attribute, or the owner's write bit. A directory is left as it is (true). The file stays removable and replaceable by
@@ -1438,6 +1595,10 @@ MG_HOSTAPI bool mg_host_kmt_probe(const char *package_dir, const char *data_dir,
  * public key or id is written. Windows alone: elsewhere one line says so.
  */
 MG_HOSTAPI void mg_host_tpm_probe(const char *data_dir, void (MG_HOSTCB *line)(const char *text, void *user), void *user);
+/* What bringing a page in costs here, touched one by one and asked for many at a time (the flag probe-pages), said line by line; `file`: one of 16 MB or more. */
+/* And whose the pages in use now are, each of which took a fault at least, the most first (the same flag), into the log. */
+MG_HOSTAPI void mg_host_pages_said(const char *when);
+MG_HOSTAPI void mg_host_page_costs(const char *file, void (MG_HOSTCB *line)(const char *text, void *user), void *user);
 /*
  * The linker's time stamp of the module an address is in (a PE file's TimeDateStamp), which its build's map says at its top
  * ("Timestamp is ..."): which build a report's module+offset addresses are of. False where there is none (an ELF, POSIX).
@@ -1550,6 +1711,13 @@ MG_HOSTAPI bool mg_host_gpu_adapter(char *name, size_t size, u32 *vendor);
  * time, and where there is no DXGI.
  */
 MG_HOSTAPI bool mg_host_keyed_mutex(void *mutex, bool acquire, u32 ms);
+/*
+ * A texture of a Direct3D 11 device's (an ID3D11Device *) for another device to write into: B, G, R, A, to be sampled and drawn
+ * into, shared with a keyed mutex, which no device holds yet. The ID3D11Texture2D *; its shared handle, the texture's for as
+ * long as it is there, in *handle, and its IDXGIKeyedMutex * in *mutex. NULL where there is none to be had, or no Direct3D.
+ */
+MG_HOSTAPI void *mg_host_d3d11_shared_texture(void *device, int width, int height, void **handle, void **mutex);
+MG_HOSTAPI void mg_host_d3d11_texture_free(void *texture, void *mutex);
 /*
  * The process's address space, in megabytes: how much is free, the largest
  * free stretch, and how much is reserved without being committed. A 32-bit

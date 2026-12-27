@@ -31,6 +31,6 @@ public abstract class InCallService extends android.app.Service {
     public void setAudioRoute(int p0) { meglerProps.put("AudioRoute", Integer.valueOf(p0)); }
     public void setMuted(boolean p0) { meglerProps.put("Muted", Boolean.valueOf(p0)); }
     public static abstract class VideoCall {
-        protected VideoCall() {}
+        public VideoCall() {}
     }
 }

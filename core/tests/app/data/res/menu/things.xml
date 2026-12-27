@@ -1,0 +1,23 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- What a menu's XML says of its items (Menus.java): their categories, a group one of which is checked, the method of a click, shortcuts and descriptions; an item with a
+     menu in it, whose own items are not of its group. -->
+<menu xmlns:android="http://schemas.android.com/apk/res/android">
+    <item android:id="@+id/menu_system" android:title="system" android:menuCategory="system"/>
+    <group android:id="@+id/menu_one_of" android:checkableBehavior="single">
+        <item android:id="@+id/menu_red" android:title="red" android:checked="true"/>
+        <item android:id="@+id/menu_green" android:title="green"/>
+        <item android:id="@+id/menu_plain" android:title="plain" android:checkable="false"/>
+    </group>
+    <item android:id="@+id/menu_second" android:title="secondary" android:menuCategory="secondary" android:titleCondensed="2nd"/>
+    <item android:id="@+id/menu_named" android:title="named" android:onClick="menuPicked" android:alphabeticShortcut="n" android:numericShortcut="6"
+        android:contentDescription="described" android:tooltipText="told"/>
+    <group android:id="@+id/menu_hidden" android:visible="false" android:checkableBehavior="all">
+        <item android:id="@+id/menu_more" android:title="more" android:icon="@drawable/night_arrow">
+            <menu>
+                <item android:id="@+id/menu_deep" android:title="deep"/>
+                <item android:id="@+id/menu_deeper" android:title="deeper"><menu><item android:title="deepest"/></menu></item>
+            </menu>
+        </item>
+        <item android:id="@+id/menu_after" android:title="after"/>
+    </group>
+</menu>

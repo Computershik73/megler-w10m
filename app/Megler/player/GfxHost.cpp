@@ -356,6 +356,7 @@ struct State {
     uint64_t lostAtTicks = 0;            // when the device last was found lost (lossMutex)
     uint32_t recoveryUnitMs = 1000;      // the unit the waits between tries are in (GfxHost::setRecoveryDelays)
     bool videoUnder = true;              // a TextureView's video drawn on the window's canvas goes under the views (setVideoUnder)
+    std::atomic<bool> wipeWhole{false};  // a picture is wiped whole by one Clear, as before (Surface::wipe; setWipeWhole)
 #if !MG_MOBILE_GRAPHICS
     std::atomic<bool> xboxSharedFrames{false};      // require a confirmed handoff for shared textures on Xbox
 #endif
@@ -506,6 +507,9 @@ struct State {
 
     std::atomic<uint64_t> clipSerial{1};
     std::atomic<uint64_t> canvases{0}, sessions{0}, direct{0}, composed{0}, layers{0}, runsShaped{0}, runsReused{0}, notes{0}, partTargets{0};
+    /// Direct2D's drawings on the graphics processor that have ended (EndDraw), how many of them had when a picture was last
+    /// shown -- those have gone to it for certain --, and the pictures wiped in two halves because one might not have (Surface::wipe).
+    std::atomic<uint64_t> drawingsEnded{0}, drawingsShown{0}, wipedInHalves{0};
     std::atomic<uint64_t> layerBlurs{0}; // layers put onto the picture blurred (save_layer_blur)
     std::atomic<uint64_t> layerPixels{0}; // the layers' extents, each cleared, drawn into and laid onto the picture
     // Where the drawing's time goes, in performance-counter ticks, and how much it moved: a line in the log every 5 s
@@ -1265,6 +1269,8 @@ struct GpuContext {
     ID2D1Image* target = nullptr; // dc's target now (the surface holds the reference)
     Surface* owner = nullptr;     // the surface drawing through it now
     bool inDraw = false;          // between BeginDraw and EndDraw
+    uint64_t session = 0;         // the drawing going on, or the last one: one more at each BeginDraw
+    uint64_t lastEnded = 0;       // which of all drawings the last of its own that ended was (State::drawingsEnded)
 
     // Direct2D's effects, which belong to the context that made them: one for each place an effect can have in one
     // call's graph (GfxHost.cpp, "Putting a drawing together on the graphics processor"), made when first needed.
@@ -1450,6 +1456,7 @@ struct Surface {
     Box gpuAhead;               // drawn on the processor and not yet read back into the memory
     Box memAhead;               // in the memory and not yet uploaded
     bool window = false;        // a window's picture, shown without the memory (present): its read-backs are counted apart
+    uint64_t drawnIn = 0;       // the drawing of its context's (GpuContext::session) it was last drawn on in; 0: never (wipe)
 
     Box bounds() const {
         Box b;
@@ -1665,6 +1672,31 @@ struct Surface {
         if (!gc) return;
         box.intersect(bounds());
         gpuAhead.include(box);
+        drawnIn = gc->session;
+    }
+
+    /// Every pixel of `box` (of the canvas's pixels) made `colour`, whatever was drawn there before; the clip on the render
+    /// target is taken off. By Direct2D's Clear, which an axis-aligned clip bounds -- and in two halves where the box is all
+    /// of the picture and something has been drawn on it: a Clear of the whole picture is done as the clearing of the render
+    /// target, and on an HP Elite x3 (Windows 10 Mobile 15254, Adreno 530) that came before what had been drawn, not after it.
+    /// YouTube's video in full screen was hidden so: its page draws a picture of the video's colours over all of the screen,
+    /// under the player, then the player's SurfaceView opens the views for the video -- all of the screen again --, and the
+    /// picture stayed there, over the video. A part of the picture is cleared by drawing into it, which keeps its place.
+    /// What was drawn counts until a picture has been shown after its EndDraw: a drawing by an effect ends Direct2D's (BeginDraw
+    /// follows), and hands nothing to the graphics processor yet.
+    void wipe(const Box& box, const D2D1_COLOR_F& colour) {
+        popClip();
+        rt->SetTransform(Matrix3x2F::Identity());
+        const bool before = gc && drawnIn && ((gc->inDraw && drawnIn == gc->session) || gc->lastEnded > G().drawingsShown.load());
+        const bool halves = before && box.covers(bounds()) && box.height() > 1 && !G().wipeWhole.load(std::memory_order_relaxed);
+        if (halves) ++G().wipedInHalves;
+        const int middle = halves ? box.t + box.height() / 2 : box.b;
+        for (int top = box.t, bottom = middle; top < box.b; top = bottom, bottom = box.b) {
+            rt->PushAxisAlignedClip(D2D1::RectF(float(box.l - ox), float(top - oy), float(box.r - ox), float(bottom - oy)), D2D1_ANTIALIAS_MODE_ALIASED);
+            rt->Clear(colour);
+            rt->PopAxisAlignedClip();
+        }
+        drew(box);
     }
 
     /// The context is to draw into another surface: this one's clip is
@@ -1694,6 +1726,7 @@ struct Surface {
         if (!gc->inDraw) {
             gc->dc->BeginDraw();
             gc->inDraw = true;
+            ++gc->session;
             ++G().sessions;
         }
         gc->owner = this;
@@ -1895,6 +1928,7 @@ void GpuContext::finish(int why) {
         const HRESULT hr = dc->EndDraw();
         const uint64_t took = ticksNow() - from;
         State& s = G();
+        lastEnded = ++s.drawingsEnded;
         s.endTicks += took;
         s.endsBy[why]++;
         s.endTicksBy[why] += took;
@@ -3046,9 +3080,7 @@ bool gpuPut(Canvas& cv, Surface& target, const Box& box, ID2D1Image* a, ID2D1Ima
                 // Every pixel covered whole: the mode alone; CLEAR leaves nothing.
                 if (!moded) {
                     if (!target.begin()) return false;
-                    target.useBoxClip(box);
-                    target.rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-                    target.drew(box);
+                    target.wipe(box, D2D1::ColorF(0, 0, 0, 0));
                     ++G().byEffects;
                     return true;
                 }
@@ -4366,6 +4398,29 @@ struct Composition {
         int id = 0;
         Box rect, clip;              // in the window's (the views') pixels
         uint64_t order = 0;          // later ones over earlier ones: the order the views last drew them in
+        int quarters = 0;            // how many quarters clockwise the picture is turned in `rect`: a film recorded with the phone upright
+
+        /// What the picture is drawn into, and by which matrix, so that it lies turned in `rect`.
+        D2D1_RECT_F from() const {
+            const float w = float(rect.r - rect.l), h = float(rect.b - rect.t);
+            return quarters & 1 ? D2D1::RectF(0.0f, 0.0f, h, w) : D2D1::RectF(0.0f, 0.0f, w, h);
+        }
+        Matrix3x2F lay() const {
+            const float l = float(rect.l), t = float(rect.t), r = float(rect.r), b = float(rect.b);
+            switch (quarters) {
+            case 1: return Matrix3x2F(0.0f, 1.0f, -1.0f, 0.0f, r, t);
+            case 2: return Matrix3x2F(-1.0f, 0.0f, 0.0f, -1.0f, r, b);
+            case 3: return Matrix3x2F(0.0f, -1.0f, 1.0f, 0.0f, l, b);
+            default: return Matrix3x2F(1.0f, 0.0f, 0.0f, 1.0f, l, t);
+            }
+        }
+        /// The quarters clockwise a canvas's matrix turns by; -1 for one that does anything but turn by quarters, move and scale.
+        static int quartersOf(const Matrix3x2F& m) {
+            const float straight = std::fabs(m._11) + std::fabs(m._22), aside = std::fabs(m._12) + std::fabs(m._21);
+            if (aside <= straight * 1e-5f) return m._11 > 0.0f && m._22 > 0.0f ? 0 : m._11 < 0.0f && m._22 < 0.0f ? 2 : -1;
+            if (straight <= aside * 1e-5f) return m._12 > 0.0f && m._21 < 0.0f ? 1 : m._12 < 0.0f && m._21 > 0.0f ? 3 : -1;
+            return -1;
+        }
     };
     std::mutex mutex;
     bool layered = false;            // frames or places have come: present keeps the views and composes the window here
@@ -4721,8 +4776,10 @@ bool composeWindow(ID2D1Bitmap1* onto, Box part) {
         dc->SetTransform(turned);
         const D2D1_RECT_F open = D2D1::RectF(float(b.l), float(b.t), float(b.r), float(b.b));
         dc->PushAxisAlignedClip(open, D2D1_ANTIALIAS_MODE_ALIASED);
-        const D2D1_RECT_F at = D2D1::RectF(float(vd.v.rect.l), float(vd.v.rect.t), float(vd.v.rect.r), float(vd.v.rect.b));
-        dc->DrawBitmap(vd.frame.get(), &at, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+        const D2D1_RECT_F from = vd.v.from();
+        dc->SetTransform(vd.v.lay() * turned);
+        dc->DrawBitmap(vd.frame.get(), &from, 1.0f, D2D1_INTERPOLATION_MODE_LINEAR, nullptr, nullptr);
+        dc->SetTransform(turned);
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_SOURCE_OVER);
         dc->DrawBitmap(c.views.get(), &open, 1.0f, D2D1_INTERPOLATION_MODE_NEAREST_NEIGHBOR, &open, nullptr);
         dc->SetPrimitiveBlend(D2D1_PRIMITIVE_BLEND_COPY);
@@ -4959,7 +5016,9 @@ bool showStraight(const GfxHost::Window& window) {
             only->rect.width(), only->rect.height(), only->rect.l, only->rect.t, (unsigned long long)c.straightShown.load(), (unsigned long long)c.composedShown.load());
     }
     ++c.straightShown;
+    const uint64_t ended = s.drawingsEnded.load();
     window.showBack(window.user);
+    s.drawingsShown.store(ended);
     return true;
 }
 
@@ -5018,6 +5077,7 @@ bool showComposed(Box part, bool fresh) {
         if (direct && c.dc) c.dc->SetTarget(nullptr);
         return false;
     }
+    const uint64_t ended = s.drawingsEnded.load();
     if (direct) {
         // No context keeps the buffer as its target between pictures: resizing the swap chain's buffers wants every reference gone.
         if (c.dc) c.dc->SetTarget(nullptr);
@@ -5030,6 +5090,7 @@ bool showComposed(Box part, bool fresh) {
         window.show(window.user, texture.get());
 #endif
     }
+    s.drawingsShown.store(ended);
     return true;
 }
 
@@ -5795,33 +5856,28 @@ void drawTexture(void*, void* canvas, int id, float l, float t, float r, float b
             std::lock_guard<std::mutex> lock(s.windowMutex);
             windowCanvas = s.windowCanvas == cv->serial && s.window.target;
         }
-        // A video's picture drawn upright and whole onto the window's own canvas (not into a layer of it, no shape of a clip,
-        // no turn): the window is composed of the picture and the views over it, as of an OpenGL ES view's frames, and here
+        // A video's picture drawn whole onto the window's own canvas (not into a layer of it, no shape of a clip, turned by
+        // quarters at most, as a film recorded with the phone upright is): the window is composed of the picture and the views over it, as of an OpenGL ES view's frames, and here
         // the views get a hole where it shows. A new picture then needs the views neither drawn again nor shown from them,
         // only the composition (GfxHost::showVideoFrame), as a SurfaceView's surface on Android or a video's layer in
         // Chromium. Its place is taken as the list is drawn, so it follows the view through a scroll that only moves it; it is
         // the window's once this drawing of the views is shown (present), whose hole it is.
-        const bool straight = m._12 == 0.0f && m._21 == 0.0f && m._11 > 0.0f && m._22 > 0.0f;
-        if (topFirst && alpha >= 255 && s.videoUnder && windowCanvas && target == &cv->base && !cv->clip().g && straight) {
+        const int quarters = Composition::Video::quartersOf(m);
+        if (topFirst && alpha >= 255 && s.videoUnder && windowCanvas && target == &cv->base && !cv->clip().g && quarters >= 0) {
             Composition::Video v;
             v.id = id;
-            v.rect.l = int(std::lround(l * m._11 + m._31));
-            v.rect.t = int(std::lround(t * m._22 + m._32));
-            v.rect.r = int(std::lround(r * m._11 + m._31));
-            v.rect.b = int(std::lround(b * m._22 + m._32));
+            v.quarters = quarters;
+            const D2D1_POINT_2F one = m.TransformPoint(D2D1::Point2F(l, t)), other = m.TransformPoint(D2D1::Point2F(r, b));
+            v.rect.l = int(std::lround(std::min(one.x, other.x)));
+            v.rect.t = int(std::lround(std::min(one.y, other.y)));
+            v.rect.r = int(std::lround(std::max(one.x, other.x)));
+            v.rect.b = int(std::lround(std::max(one.y, other.y)));
             v.clip = v.rect;
             v.clip.intersect(cv->clip().box);
             v.clip.intersect(target->bounds());
             if (v.clip.empty()) return;
-            target->popClip();
-            target->rt->SetTransform(Matrix3x2F::Identity());
-            target->rt->PushAxisAlignedClip(D2D1::RectF(float(v.clip.l - target->ox), float(v.clip.t - target->oy), float(v.clip.r - target->ox),
-                                                        float(v.clip.b - target->oy)),
-                                             D2D1_ANTIALIAS_MODE_ALIASED);
-            target->rt->Clear(D2D1::ColorF(0, 0, 0, 0));
-            target->rt->PopAxisAlignedClip();
+            target->wipe(v.clip, D2D1::ColorF(0, 0, 0, 0));
             target->setMatrix(cv->matrix);
-            target->drew(v.clip);
             Composition& c = composition();
             std::lock_guard<std::mutex> lock(c.mutex);
             c.layered = true;
@@ -6058,6 +6114,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             gpuFailed("ID2D1DeviceContext::EndDraw", hr, d);
             return;
         }
+        const uint64_t ended = s.drawingsEnded.load();
         if (direct) {
             s.windowDirect = true;
             window.showBack(window.user);
@@ -6068,6 +6125,7 @@ bool present(void*, void* canvas, int x, int y, int width, int height) {
             window.show(window.user, texture.get());
 #endif
         }
+        s.drawingsShown.store(ended);
         base.window = true;
         ++s.shown;
         s.showTicks += ticksNow() - from;
@@ -6484,9 +6542,7 @@ void drawColor(void*, void* canvas, uint32_t color, int blend) {
                 // begins so), and Direct2D's Clear, which an axis-aligned clip bounds, is the whole of it.
                 if (box.covers(target->memAhead)) target->memAhead = Box();
                 if (!target->begin()) return;
-                target->useClip(clip);
-                target->rt->Clear(blend == MEGLER_GFX_BLEND_CLEAR ? D2D1::ColorF(0, 0, 0, 0) : colorOf(color));
-                target->drew(box);
+                target->wipe(box, blend == MEGLER_GFX_BLEND_CLEAR ? D2D1::ColorF(0, 0, 0, 0) : colorOf(color));
                 ++G().direct;
                 return;
             }
@@ -6521,6 +6577,60 @@ void drawColor(void*, void* canvas, uint32_t color, int blend) {
     });
 }
 
+/// The pixels between two edges of a rectangle, `a` before `b`, of those from `lo` up to `hi`: an edge past those is theirs. False where an edge
+/// that is to be smooth lies within a pixel, which it covers in part.
+bool wholePixels(float a, float b, int lo, int hi, bool smooth, int* from, int* to) {
+    const auto edge = [&](float at, int* pixel) {
+        if (at <= float(lo)) {
+            *pixel = lo;
+        } else if (at >= float(hi)) {
+            *pixel = hi;
+        } else if (smooth) {
+            const float whole = std::round(at);
+            if (std::fabs(at - whole) > 1.0f / 256) return false;
+            *pixel = int(whole);
+        } else {
+            *pixel = int(std::ceil(at - 0.5f)); // (not smoothed, a pixel is in where its middle is)
+        }
+        return true;
+    };
+    return edge(a, from) && edge(b, to);
+}
+
+/// A filled rectangle of one colour that takes the place of what is under it -- by CLEAR, or by SRC -- on the graphics processor: Direct2D's Clear within
+/// it, as a drawColor of that kind is, where its edges are pixels' or lie past the clip's. True when it was drawn so.
+///
+/// An animation of mattes, Lottie's, clears each of its layers by a rectangle larger than the layer as it begins it. Put on as another mode each took a copy
+/// of the picture and two surfaces more, 1.1 ms on the HP Elite x3: six in each frame of WhatsApp's first page, a third of what the frame took.
+bool wipedRect(Canvas& cv, const Ink& ink, const megler_gfx_paint& paint, const Shader* shader) {
+    if ((paint.blend != MEGLER_GFX_BLEND_CLEAR && paint.blend != MEGLER_GFX_BLEND_SRC) || ink.style != MEGLER_GFX_FILL) return false;
+    if (paint.blend == MEGLER_GFX_BLEND_SRC && (shader || hasFilter(paint))) return false;
+    if (paint.shadow_radius > 0 && (paint.shadow_color >> 24) != 0) return false;
+    Surface* target = cv.target();
+    const Clip& clip = cv.clip();
+    if (!target || !target->gc || clip.g || !scalesOnly(cv.matrix)) return false;
+    Box box = clip.box;
+    box.intersect(target->bounds());
+    if (box.empty()) return true;
+    const D2D1_POINT_2F p = cv.matrix.TransformPoint(D2D1::Point2F(ink.box.left, ink.box.top));
+    const D2D1_POINT_2F q = cv.matrix.TransformPoint(D2D1::Point2F(ink.box.right, ink.box.bottom));
+    const bool smooth = (paint.flags & MEGLER_GFX_ANTI_ALIAS) != 0;
+    int l, t, r, b;
+    if (!wholePixels(std::min(p.x, q.x), std::max(p.x, q.x), box.l, box.r, smooth, &l, &r) ||
+        !wholePixels(std::min(p.y, q.y), std::max(p.y, q.y), box.t, box.b, smooth, &t, &b))
+        return false;
+    if (l >= r || t >= b) return true;
+    box.l = l;
+    box.t = t;
+    box.r = r;
+    box.b = b;
+    if (box.covers(target->memAhead)) target->memAhead = Box();
+    if (!target->begin()) return true;
+    target->wipe(box, paint.blend == MEGLER_GFX_BLEND_CLEAR ? D2D1::ColorF(0, 0, 0, 0) : colorOf(paint.color));
+    ++G().direct;
+    return true;
+}
+
 void drawRect(void*, void* canvas, float left, float top, float right, float bottom, const megler_gfx_paint* given, void* shader) {
     Canvas* cv = canvasOf(canvas);
     if (!cv || !given) return;
@@ -6536,6 +6646,7 @@ void drawRect(void*, void* canvas, float left, float top, float right, float bot
         ink.r = right;
         ink.b = bottom;
         inkStroke(ink, *paint);
+        if (wipedRect(*cv, ink, *paint, shaderOf(shader))) return;
         paintInk(*cv, ink, *paint, shaderOf(shader));
     });
 }
@@ -8481,6 +8592,17 @@ float textMeasure(void*, const uint16_t* text, int count, const megler_gfx_paint
     return width;
 }
 
+/// How many of the run's glyphs are the font's for a character it has not: the first of every font.
+int textMissing(void*, const uint16_t* text, int count, const megler_gfx_paint* paint, void* typeface) {
+    int missing = 0;
+    if (!paint) return 0;
+    guarded("text_missing", [&] {
+        if (std::shared_ptr<Shaped> shaped = shapedRun(typeface, *paint, text, count))
+            for (const TextRun& run : shaped->plain) missing += int(std::count(run.glyphs.begin(), run.glyphs.end(), 0));
+    });
+    return missing;
+}
+
 float textMetrics(void*, const megler_gfx_paint* paint, void* typeface, float* out) {
     float spacing = 0;
     if (out) out[0] = out[1] = out[2] = out[3] = out[4] = 0;
@@ -9736,6 +9858,16 @@ void GfxHost::setCopying(bool copying) {
     s.copyingAsked = copying;
 }
 
+void GfxHost::warm() {
+    if (!started()) return;
+    // (And the families of android.graphics.Typeface's constants, which every app's first text asks for, beside the default
+    // one that was made with the rest: their files are opened and read.)
+    guarded("warm", [] {
+        androidFamily(androidFamilyIndex("serif", MEGLER_GFX_SERIF));
+        androidFamily(androidFamilyIndex("monospace", MEGLER_GFX_MONOSPACE));
+    });
+}
+
 void GfxHost::setDrawing(Drawing drawing) {
     State& s = G();
     std::lock_guard<std::mutex> lock(s.startMutex);
@@ -9851,6 +9983,10 @@ bool GfxHost::videoSupport() {
     const GpuDevice* d = gpuDev();
     return device() && d && d->videoSupport;
 }
+
+void GfxHost::setWipeWhole(bool whole) { G().wipeWhole.store(whole, std::memory_order_relaxed); }
+
+uint64_t GfxHost::wipedInHalves() const { return G().wipedInHalves.load(); }
 
 void GfxHost::setVideoUnder(bool under) {
     State& s = G();
@@ -10168,6 +10304,7 @@ megler_gfx_host GfxHost::callbacks() {
     host.draw_canvas = &drawCanvas;
     host.canvas_discard = &canvasDiscard;
     host.save_layer_paint = &saveLayerPaint;
+    host.text_missing = &textMissing;
     return host;
 }
 

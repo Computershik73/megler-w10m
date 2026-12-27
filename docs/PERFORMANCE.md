@@ -93,7 +93,9 @@ Java thread. **graphics**: ANGLE, Mesa, Direct3D, DXGI, Direct2D, DirectWrite an
 its other DLLs' **user** code, and the followed threads' **kernel** time. **no module**: code in no module and not compiled
 by Megler's JIT (V8's). **not seen**: native code outside Java where no thread is stopped (the POSIX test hosts). **not
 sampled**: a thread's time no sample caught. **other threads**: the process's time beyond the threads followed. **profile**:
-the sampler's own thread. "waiting" and "stalled" count the looks that found a thread in a wait of the layer's and one that
+the sampler's own thread. "threads stopped" is the time from asking a thread to stop to letting it go: one in a system call
+stops as that returns and loses nothing, so that what the profile takes from the app is the part "in code of their own", and a
+round is followed by the next no sooner than fifty times that. "waiting" and "stalled" count the looks that found a thread in a wait of the layer's and one that
 had not run since the last look.
 
 `tools/cpu-report.py` turns logs (a `megler.log`, a folder of them, a Save All Logs ZIP, a test suite's output) into a
@@ -118,15 +120,16 @@ Play Store's main thread left frames undrawn for 12 s (0.1.0.957). There the mai
 (`tools/android9-art/patch-art.py`, "hotsampler"; started from `megler.Native.mainStarted`, `mg_artvm_hot_start`): a thread
 of ART's own takes, every 10 ms, the thread's state and the top 8 frames of its Java stack -- through a checkpoint the thread
 runs at its next suspend point while it runs Java, or at once, its suspend count raised, while it is in native code, waiting
-or blocked -- with the object a wait or a monitor's entry is on and the monitor's holder; every 40 ms while it waits for its
-looper's next message, each such sample counting 4. `hot_main` says three lines every 10 s in place of its own:
+or blocked -- with the object a wait or a monitor's entry is on and the monitor's holder; while it waits for its looper's
+next message every 40 ms, every 100 once it has for a second and every 250 once for five, each such sample counting 4, 10 or
+25. `hot_main` says three lines every 10 s in place of its own:
 
     hot: the main thread (ART), 990 samples in 10 s: runnable 30%, waiting 39%, blocked 30%
     hot: the main thread (ART), 990 samples, where it was: 30% runnable in megler.test.jit.Hot.spin from
         megler.test.jit.Hot.run; 30% blocked in megler.test.jit.Hot.blocked to enter the monitor of a megler.test.jit.Hot$Gate
         from megler.test.jit.Hot.run, held by thread 12 "hot-holder"; 30% waiting in java.lang.Object.wait on a
-        megler.test.jit.Hot$Bell from megler.test.jit.Hot.waits; 9% waiting in java.lang.Object.wait on a
-        android.os.MessageQueue from android.os.MessageQueue.next (its looper's wait for a message)
+        megler.test.jit.Hot$Bell from megler.test.jit.Hot.waits; 9% waiting in android.os.MessageQueue.nativePollOnce
+        from android.os.MessageQueue.next (its looper's wait for a message)
     hot: the main thread (ART), 990 samples, the methods most in its top 8 frames: 100% android.os.Looper.loop, ...
 
 (each a line of the log). The states are ART's: runnable (running Java), native, waiting (`Object.wait`, parked), sleeping,
@@ -536,6 +539,36 @@ the portal among it).
 7. *Megler's own watchers woke an idle process*: the main thread's sampler 200 times a second, the processor's profile and
    the watch of starved threads 40 each, on screen or not. Now 50, 10 and 4 while there is nothing to see
    (01b63028, 1b59e27b, 25b8fdd4).
+8. *A progress ring nobody saw* (found 2026-12-25, in every Megler until 0.1.0.989). Over a still page the screen saver's
+   lines gave the shell's own UI thread 10 to 22% of a core (Android's Settings, Facebook, Instagram Lite, WeChat: two
+   minutes with nothing drawn) and Megler's Library after an Update All 20 to 30%; the threads the profile does not know,
+   the shell's, had 63 to 83% of what the process took. The player's ring under the busy overlay was left active when the
+   overlay was collapsed at the app's first picture, and the Library's bar of the work on the apps when its card was: XAML
+   goes on with such an animation at every frame. Measured on a PC with Windows' own XAML (a ring of 36, five seconds each,
+   the UI thread's cycles): shown 205 million, under a collapsed parent 192, stopped 0.1; a bar 340, 319, 0.1; a page taken
+   out of the window 0.6; the same text set four times a second 63, the timer alone 24 to 41. They are stopped with what
+   hides them now (`setRunning`, ui/Theme.h), and the saver's lines say what the shell's polls take of the UI thread.
+9. *A main loop that looked instead of waiting* (2026-12-25). An app with nothing to do had its main thread awake 65 to 120
+   times a second, 3 to 5% of a core, for the shell's touches (`pollInput`, every 8 ms at most) and for a native looper's
+   descriptors; so had each thread with a native looper -- two more in the process of Google Play services, 9% of a core
+   between the three. It waits in `android.os.MessageQueue.nativePollOnce` now, Android's own name for it: what the shell
+   has for it wakes it there (`main_wake`, drivers/mg_java.c), as a message or a descriptor does (`mg_java_wait`,
+   ndk/mg_ndk.h), and it looks four times a second for what changes without a wake (the battery, the network, the volume).
+   A touch no longer waits up to 8 ms for its turn. The frames' line says "idle" on ART too, whose Object.wait it could not
+   count.
+10. *Threads that woke for what is not there* (2026-12-25), in every app: the controllers' reading thread 125 times a second
+   without a controller (player/InputDevices.cpp: it waits for one now), the adb daemon's listener ten times a second with
+   USB debugging off (every three seconds now, and at once where the switch is this process's), ART's sampler of the main
+   thread 28 times a second while that slept (4 once it has for five seconds). Left: XAudio2's engine, made with every app
+   and playing nothing in most, 4 million cycles a second on a PC (a ninth of the ring's), nothing once stopped
+   (`StopEngine`; it plays again within a millisecond there) -- to be tried on a phone first.
+11. *What Megler measures with* (2026-12-25). Over a still Instagram Lite the thread "hot" took 9.7% of a core -- walking the
+   address space for the look at the memory and for its lines, some thousand pieces of it several times, every ten seconds
+   -- and the profile's own 4.5%; in a small app the two took 1 to 3%, and the cores' clocks a fifth of a second every
+   twenty. They keep to a hundredth of a core each now: the walks come no oftener than that allows (`cost_wait`,
+   drivers/mg_java.c; a twentieth while addresses are short), the profile's rounds go up to eight times further apart
+   (`own_share`, run/mg_cpu.c), the clocks are measured once a minute, and an app at rest is said once a minute, not every
+   ten and twenty seconds.
 
 **The lines that say it from 0.1.0.891 on** (each window, beside the old ones; their form, the numbers made up):
 
@@ -558,6 +591,98 @@ one-cycle operations there, 100 ms of it on the first core of each cluster (5 ms
 thread gets. Windows' own figures stand beside it, and they are not the clock everywhere: on the Lumia 950 XL's arm64
 port "960/959/1958" for the Cortex-A57s is the balanced scheme's lowest allowed (49% of 1958), while its own tracing
 (Kernel-Pep frequency changes) shows them at up to 1958 MHz under load.
+
+## The stacks of threads that wait (2026-12-25)
+
+Android code moves its stack pointer by any amount and touches nothing between, so on
+Windows a thread that runs it has its stack committed ahead: whole, or, ART's threads,
+the top 256 KB and the lowest 64 (`mg_thread_whole_stack`, `mg_thread_stack_lazy`).
+That is memory Windows counts against the app, used or not. Viber on a Lumia 735
+(0.1.0.989, 1 GB of memory) had 87 threads, none of which had used more than 40 KB, and
+was ended in the background for its 285 MB of the 195 allowed there; a7ex-turcan counted
+103 to 162 such threads in TikTok Lite on a Lumia 830
+([#147](https://github.com/Computershik73/megler-w10m/pull/147)).
+
+A thread in one of the layer's waits runs none of the app's code, and what runs below
+it there, the core's and Windows' own, feels its way down a page at a time, which a
+guard page answers. So a wait that has lasted a second gives back what lies more than
+16 KB below the thread's frames, but for the lowest 64 KB, where ART's page at the end
+of a stack is, and takes it again before the thread goes on (`mg_thread_stack_rest`,
+`mg_thread_stack_back`): 84 KB of 320 stay, or of a megabyte. It is done in the waits
+on a word (`mg_futex_wait`, which are ART's, the C library's locks and conditions),
+those for descriptors (`io_wait_as`: a thread that nothing has come for in a second)
+and a message loop's. The main thread wakes too often for it; its 4 MB are committed as
+they grow, the top megabyte first. In a 32-bit process only; the flag `stack-no-rest`
+leaves it out. The memory lines say "N threads that wait have given back M MB of theirs
+for now". Not taken from #147 is a smaller top for the threads that run: one call of
+native code with a frame larger than the guard would end the app without a word.
+
+A thread that waits for sockets also looked at them again five times a second, for a
+change nobody told of; once nothing has come for two seconds it looks once a second.
+
+## An app's start before its code runs (2026-12-25)
+
+Via's start on the HP Elite x3 (0.1.0.989, its own log, seconds after the tap; every app's was alike): 1.6 s of the 3.5 to
+its first frame went by before the core was asked to run it.
+
+| at | what |
+|---|---|
+| 0.11 | the shell's window is shown; the phone's folders are looked for on a thread of their own until 0.27 |
+| 0.42 | the poll, four times a second, sees that they are known and opens the app: "ui: showing Via" 0.44 |
+| 0.59 | the window has its size, without the phone's bars |
+| 0.97 | the poll has seen that size twice in a row: the surface's size is decided |
+| 1.52 | what the phone is has been asked of Windows, on the UI thread, one thing after another: the time zone 0.09 s, the outputs and the battery, the SIM 0.26, the network 0.07 |
+| 1.60 | "run: mark.via.gp" |
+
+Now a timer of its own looks after a start 40 times a second (`AppShell::lookQuickly`): the app is opened as the folders are
+known, and started once the panel covers the window and has held its size for an eighth of a second (`PlayerScreen::
+waitForShape`; a third where it does not cover it). What the phone is, is asked on a thread of its own as soon as the core is
+up (`phoneState::prepare`), and the start waits for the rest of it, if any. The check that Google Play services' package is
+still installed, which asks Windows for each of the phone's hundred packages, waits twenty seconds. On ART, Megler's preload
+reads one of the system's certificates and not all of them twice (megler/Preload.java: 0.5 to 2.5 s of a fast core beside
+the app's start on users' phones). *To be measured on the phone: some 0.9 s a start.*
+
+And in the app's own part, 0.30 s of the main thread between "launch mark.via.Shell" and the first canvas were Direct3D's
+device, Direct2D and DirectWrite made at the first drawing (GfxHost.cpp, `start`): they are made on a thread of the shell's
+from the moment the session begins (`GfxHost::warm`), and the main thread waits for what is left of it.
+
+**The files.** In the profiles of fourteen apps' first twenty seconds on that phone, the place in Windows' code threads were
+found in most was `NtQueryFullAttributesFile`: what is this path? A plain app asks some 900 times before its first frame, one
+with Google Play services 8000 times in its first two or three minutes (under qemu); reckoned from the profiles, 0.6 to 0.9 ms
+each. What was done, and what was not:
+
+- `C:\Data` is another volume mounted there, so that Windows follows each path as far as that, begins again on the volume, and
+  goes through ten folders to the app's. Asked from the app's folder's handle (`mg_path_add_root`, `mg_host_win32.c`) a
+  question took 6 us in place of 14 on a PC, through such a mount point, where there is nothing, and 11 in place of 20 for
+  a file. The flag `whole-paths` leaves it out. On the phone (0.1.0.996) half of the questions took less than 0.13 ms in
+  place of 0.26, a tenth to a fifth of a second in all before the first frame either way: no start is seen to be faster for it.
+- One question in five before the first frame was the core's own, for a flag: the flags' folder is listed instead.
+- Half of the questions of an app with Google Play services come again within a tenth of a second (SQLite's `-wal` and
+  `-journal`, Play services' own configuration). They are asked of Windows again all the same: BlackBerry's host keeps the
+  answers for half a second (`mg_host_posix.c`), which would answer 51% of them, but then what another process changed is seen
+  late. Not taken for Windows unless the phone shows that what is left is worth it.
+
+The line "the files' calls", at the first frame and with each window, says how many paths were asked about, how many files
+opened, renamed or removed and written out to the disk, in how much time in all, and the time half of them took less than: a
+thread may lose its core inside a call, so that the sum says more than the calls cost.
+
+The line "the memory's calls" beside it says the same of what is asked of Windows about memory: what is at an address, memory
+taken, given back and protected otherwise, views of files and sections made and unmade. On users' weak phones a third to a
+half of a start's processor time is the kernel's (Viber on a Lumia 735: 11.5 s of 25), and what is neither of the two lines
+nor the page faults' is something else's: threads waited for and woken, sockets, the graphics.
+
+**What an app asks of Windows as it starts** (2026-12-26). The lines "hot: ... where it was" of 996's starts on the HP Elite x3 name the
+calls an app's main thread stood in while Windows made up its mind. Android answers each from what it knows already:
+
+| asked | stood | now |
+|---|---|---|
+| `WifiManager.getConnectionInfo` | behind a scan of 4.3 s of Google Play services', WhatsApp's main thread for 2 s of it | the shell's Wi-Fi has a thread for questions beside the one that scans, joins and turns the radio, and gives what it knows, asking again behind it (`WifiHost.cpp`) |
+| a `NetworkCallback` registered | 30 ms each, the others waiting; Chrome registers six before its first picture, Google Play services twenty | the network's `LinkProperties` are looked up before the lock and stand for five seconds or until the network changes (`megler/Connectivity.java`), the name servers for one (`mg_net_dns_servers`) |
+| whether there is a camera | 0.1 to 0.6 s, in nearly every app | a phone's cameras are those an earlier start found (`LocalState\cameras-found.txt`) until one is to be opened |
+| `areNotificationsEnabled` | 0.04 to 0.2 s | asked by the shell as the app's package starts (`AskedAhead.h`), and again once the app is in front again |
+| the location's permission | 0.05 to 0.09 s | the same; the log's words of it no longer wait for |
+
+The line "start: Megler's own part before the app's Application took N ms, of it (ms) ..." names what is left before the app's own code.
 
 ## A game on ANGLE: Minecraft's GL thread (2026-12-16)
 

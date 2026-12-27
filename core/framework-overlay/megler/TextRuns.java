@@ -41,6 +41,14 @@ public final class TextRuns {
         }
         return w;
     }
+    /** How wide the ellipsis is that stands for the text from `at` on: in that text's style. */
+    public static float ellipsis(CharSequence text, int at, TextPaint paint) {
+        if (!(text instanceof Spanned)) return paint.measureText("\u2026");
+        TextPaint wp = sWork.get();
+        wp.set(paint);
+        for (MetricAffectingSpan m : ((Spanned) text).getSpans(at, Math.min(at + 1, text.length()), MetricAffectingSpan.class)) if (!(m instanceof ReplacementSpan)) m.updateMeasureState(wp);
+        return wp.measureText("\u2026");
+    }
     public static void draw(Canvas c, CharSequence text, int start, int end, float x, float baseline, int top, int bottom, TextPaint paint) {
         if (end <= start) return;
         String s = text.toString();
@@ -65,6 +73,12 @@ public final class TextRuns {
             }
             w = wp.measureText(s, i, next);
             if (wp.bgColor != 0) { Paint bg = new Paint(); bg.setColor(wp.bgColor); c.drawRect(x, top, x + w, bottom, bg); }
+            if (wp.underlineColor != 0) {   // (one of a colour and a thickness of its own: a suggestion's)
+                Paint line = new Paint(Paint.ANTI_ALIAS_FLAG);
+                line.setColor(wp.underlineColor);
+                float under = baseline + wp.baselineShift + wp.getUnderlinePosition();
+                c.drawRect(x, under, x + w, under + Math.max(1, wp.getUnderlineThickness()), line);
+            }
             c.drawText(s, i, next, x, baseline + wp.baselineShift, wp);
             x += w;
             i = next;

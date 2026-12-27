@@ -96,7 +96,7 @@ public class SurfaceTexture {
                 mBackCanvas = null;
                 mBack = null;
             }
-            mLocked = false; mTimestamp = meglerStamp();
+            mLocked = false; mTimestamp = meglerStamp(); mMeglerWhen = mTimestamp; mPictureNewest = false; mMeglerTurn = 0;
             mLock.notifyAll();
         }
         android.view.View v = meglerView;
@@ -171,17 +171,89 @@ public class SurfaceTexture {
      * showed black where a frame was cleared to nothing -- KMPlayer's subtitles' texture over the whole video (issue #77).
      */
     private long mMeglerGl;
-    private long mLatched = -1;
+    private long mLatched = -1, mLatchedWhen;
+    /* By how much the newest frame is to be turned as it is shown (megler.media.Turn: a film recorded upright), and that of the one updateTexImage took. */
+    private volatile int mMeglerTurn, mLatchedTurn;
+    public int meglerTurn() { return mMeglerTurn; }
     private static native long meglerTexImage(long state, int tex, Bitmap frame);
     private static native void meglerTexGone(long state, boolean gl);
+    /*
+     * A decoder's pictures that are on the graphics processor stay there for a consumer with OpenGL ES (mg_java_ndk.c): in the
+     * hardware buffers of a reader of this texture's own, made once a first frame has shown on which display the app draws, and
+     * updateTexImage makes the app's texture an image of the newest one's. mPictures: that reader; mPictureNewest (under
+     * mLock): the newest frame is in it, not in mFront.
+     */
+    private megler.media.ReaderTexture mPictures;
+    private boolean mPictureNewest, mPicturesOff;
+    private static native int meglerTexDisplay(long state);
+    private static native boolean meglerTexPicture(long state, int tex, long image);
+    /** MediaCodec's picture, w x h, with the time it was released for: false where it is to come as a bitmap (meglerPostBitmap). */
+    public boolean meglerPicture(long frame, int w, int h, long when, int turn) {
+        megler.media.ReaderTexture r;
+        synchronized (mLock) {
+            if (mReleased || mLocked || mPicturesOff || meglerView != null) return false;
+            r = mPictures;
+            if (r == null) {
+                if (mTex == 0 || mMeglerGl == 0) return false;
+                int display = meglerTexDisplay(mMeglerGl);
+                if (display < 0) return false;
+                mPictures = r = megler.media.ReaderTexture.forTexture(display);
+            }
+        }
+        if (!r.meglerFrame(frame, w, h, when)) return false;
+        synchronized (mLock) {
+            if (mReleased) return true;
+            mPictureNewest = true;
+            mTimestamp = meglerStamp();
+            mMeglerWhen = when;
+            mMeglerTurn = turn;
+            // (The bitmaps of the frames before: no one shows them any more.)
+            if (!mLocked) {
+                releaseCanvases();
+                mFront = mBack = mThird = null;
+            }
+        }
+        OnFrameAvailableListener l = mListener;
+        android.os.Handler h2 = mHandler;
+        if (l != null && h2 != null) h2.post(() -> l.onFrameAvailable(this));
+        return true;
+    }
     public void updateTexImage() {
         if (mReleased) throw new IllegalStateException("updateTexImage on a released SurfaceTexture");
         Bitmap f;
-        long t;
-        synchronized (mLock) { f = mFront; t = mTimestamp; }
-        if (mTex == 0 || f == null || t == mLatched) return;
+        long t, when;
+        megler.media.ReaderTexture r;
+        int turn;
+        synchronized (mLock) { f = mFront; t = mTimestamp; when = mMeglerWhen; r = mPictureNewest ? mPictures : null; turn = mMeglerTurn; }
+        if (mTex == 0 || t == mLatched) return;
+        if (r != null || f != null) mLatchedTurn = turn;
+        if (r != null) {
+            boolean there;
+            // (With the reader held: release, on another thread, waits before it lets go of the picture shown.)
+            synchronized (r) {
+                long[] about = new long[3];
+                long image = r.newest(about);
+                if (image == 0) return;
+                there = meglerTexPicture(mMeglerGl, mTex, image);
+                r.shown(image, there);
+                mLatched = t;
+                // (The picture's own time, for one may have come since the time was looked at.)
+                mLatchedWhen = about[2] != 0 ? about[2] : when;
+            }
+            if (!there) {
+                // No image of its buffer is to be had here: the pictures come as bitmaps from now on.
+                synchronized (mLock) { mPicturesOff = true; mPictures = null; mPictureNewest = false; }
+                r.close();
+            }
+            return;
+        }
+        if (f == null) return;
         mLatched = t;
+        mLatchedWhen = when;
         mMeglerGl = meglerTexImage(mMeglerGl, mTex, f);
+        // (The texture is no picture's any more.)
+        r = mPictures;
+        if (r != null) r.shown(0, true);
     }
     public void releaseTexImage() {}
     /** Its context current, as Android asks: the layer's texture and image of this context go with it. */
@@ -192,29 +264,35 @@ public class SurfaceTexture {
         mTex = 0;
     }
     public void attachToGLContext(int tex) { mTex = tex; mLatched = -1; }
-    /** As Android's for a whole buffer: texture coordinates turned upside down, the buffer's rows being top first. */
+    /** As Android's for a whole buffer: texture coordinates turned upside down, the buffer's rows being top first, and by as much as the film says. */
     private boolean mMeglerTransformSaid;
     public void getTransformMatrix(float[] m) {
         // (Said once a texture: an app that asks draws the texture's frames with OpenGL ES itself, with this matrix, which
         // is the whole frame turned upside down -- no crop, the frame being its picture's size.)
+        int turn = mTex != 0 ? mLatchedTurn : mMeglerTurn;
         if (!mMeglerTransformSaid) {
             mMeglerTransformSaid = true;
             int w, h;
             synchronized (mLock) { w = mFront != null ? mFront.getWidth() : 0; h = mFront != null ? mFront.getHeight() : 0; }
             android.util.Log.i("MeglerMedia", "SurfaceTexture@" + Integer.toHexString(System.identityHashCode(this)) + " (" + (meglerView != null ? "shown by a "
                 + meglerView.getClass().getName() : "shown by no view") + ", its frame " + w + "x" + h + "): the app asks for its transform matrix (the "
-                + "whole frame, upside down), and draws its frames itself");
+                + "whole frame, upside down" + (turn != 0 ? ", turned by " + turn : "") + "), and draws its frames itself");
         }
-        android.opengl.Matrix.setIdentityM(m, 0);
-        m[5] = -1f;
-        m[13] = 1f;
+        megler.media.Turn.matrix(m, turn);
     }
-    public long getTimestamp() { return mTimestamp; }
+    /**
+     * The producer's time for the frame updateTexImage last took (a decoder's pictures have the time they were released for, or their own:
+     * players tell them apart by it), or when it came; without OpenGL ES, for a TextureView's, the newest frame's.
+     */
+    public long getTimestamp() { return mTex != 0 ? mLatchedWhen : mMeglerWhen; }
     public int getDataSpace() { return 0; }
     public boolean isSingleBuffered() { return false; }
     public void release() {
         // (No context may be current: the layer's memory for the texture goes, its OpenGL objects stay with their context.)
         if (mMeglerGl != 0) { meglerTexGone(mMeglerGl, false); mMeglerGl = 0; }
+        megler.media.ReaderTexture pictures;
+        synchronized (mLock) { pictures = mPictures; mPictures = null; mPictureNewest = false; }
+        if (pictures != null) pictures.close();
         synchronized (mLock) {
             if (mReleased) return;
             mReleased = true;

@@ -1,0 +1,64 @@
+
+    // Megler: the reads, writes and comparisons of Java 9's memory modes, which Android has from Android 13 (API 33), made of the
+    // volatile ones Android 9 has: each at least as strong as its name asks. Alipay ended on AtomicReference.compareAndExchange
+    // (report #350).
+
+    public final int getPlain() {
+        return get();
+    }
+
+    public final int getOpaque() {
+        return get();
+    }
+
+    public final int getAcquire() {
+        return get();
+    }
+
+    public final void setPlain(int newValue) {
+        set(newValue);
+    }
+
+    public final void setOpaque(int newValue) {
+        set(newValue);
+    }
+
+    public final void setRelease(int newValue) {
+        lazySet(newValue);
+    }
+
+    public final int compareAndExchange(int expectedValue, int newValue) {
+        for (;;) {
+            if (compareAndSet(expectedValue, newValue)) {
+                return expectedValue;
+            }
+            int now = get();
+            if (now != expectedValue) {
+                return now;
+            }
+        }
+    }
+
+    public final int compareAndExchangeAcquire(int expectedValue, int newValue) {
+        return compareAndExchange(expectedValue, newValue);
+    }
+
+    public final int compareAndExchangeRelease(int expectedValue, int newValue) {
+        return compareAndExchange(expectedValue, newValue);
+    }
+
+    public final boolean weakCompareAndSetPlain(int expectedValue, int newValue) {
+        return compareAndSet(expectedValue, newValue);
+    }
+
+    public final boolean weakCompareAndSetVolatile(int expectedValue, int newValue) {
+        return compareAndSet(expectedValue, newValue);
+    }
+
+    public final boolean weakCompareAndSetAcquire(int expectedValue, int newValue) {
+        return compareAndSet(expectedValue, newValue);
+    }
+
+    public final boolean weakCompareAndSetRelease(int expectedValue, int newValue) {
+        return compareAndSet(expectedValue, newValue);
+    }

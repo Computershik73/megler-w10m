@@ -342,6 +342,96 @@ static void test_lazy_stack(void)
 }
 #endif
 
+#if defined(_WIN32)
+/*
+ * A thread that waits for long gives back what it does not use of its stack (mg_thread_stack_rest), and has all of it again when it goes
+ * on: a stack committed whole, and one committed as it grows, each through a wait on a word (mg_futex_wait), which does it after
+ * the first second, by itself. In between no more is committed than what the thread uses, some pages below it and the
+ * lowest 64 KB; after, StackLimit and the committed bytes are what they were, and 400 KB of frames go down it. A short wait changes nothing, nor
+ * does any where it is switched off. Where Windows refuses the memory as the wait ends, the stack is had again at the end of the next one, a short one.
+ */
+typedef struct rest_run {
+    bool lazy, refused;
+    volatile i32 word, there, on, leave;
+    ULONG_PTR low, high;
+    void *volatile limit_before, *volatile limit_after, *volatile limit_refused;
+    volatile i32 deep;
+} rest_run;
+
+static MG_HOSTCB void rest_main(void *p)
+{
+    rest_run *r = (rest_run *)p;
+    NT_TIB *tib = (NT_TIB *)NtCurrentTeb();
+    if (r->lazy) mg_thread_stack_lazy(256 * KB);
+    else mg_thread_whole_stack();
+    GetCurrentThreadStackLimits(&r->low, &r->high);
+    r->limit_before = tib->StackLimit;
+    mg_atomic_xchg(&r->there, 1);
+    mg_futex_wake(&r->there, true);
+    while (!mg_atomic_add(&r->word, 0)) mg_futex_wait(&r->word, 0, 0);
+    if (r->refused) {
+        r->limit_refused = tib->StackLimit;
+        mg_futex_wait(&r->on, 0, 1000000ull);
+    }
+    r->limit_after = tib->StackLimit;
+    r->deep = lazy_frames(100);
+    mg_atomic_xchg(&r->on, 1);
+    while (!mg_atomic_add(&r->leave, 0)) mg_sleep_ns(1000000ull);
+}
+
+static void test_resting_stack(void)
+{
+    const bool was = mg_thread_stacks_rest_on();
+    int k;
+    for (k = 0; k < 4; k++) {
+        rest_run r;
+        mg_thread *t;
+        i64 before, during = -1, after;
+        u32 now = 0, kb = 0, times = 0, failed = 0, times0 = 0, failed0 = 0, now0 = 0, kb0 = 0;
+        int i;
+        memset(&r, 0, sizeof(r));
+        r.lazy = k == 1;
+        r.refused = k == 3;
+        mg_thread_stacks_rest_set(k != 2);
+        mg_thread_stacks_resting(&now0, &kb0, &times0, &failed0);
+        t = mg_thread_start(rest_main, &r, MB, "resting stack");
+        CHECK(t != NULL);
+        if (!t) continue;
+        while (!mg_atomic_add(&r.there, 0)) mg_futex_wait(&r.there, 0, 100000000ull);
+        before = mg_mem_committed((const void *)r.low, (size_t)(r.high - r.low));
+        mg_sleep_ns(300000000ull);
+        CHECK(mg_mem_committed((const void *)r.low, (size_t)(r.high - r.low)) == before);
+        for (i = 0; i < 40 && (during < 0 || during == before); i++) {
+            mg_sleep_ns(k == 2 ? 40000000ull : 100000000ull);
+            during = mg_mem_committed((const void *)r.low, (size_t)(r.high - r.low));
+        }
+        mg_thread_stacks_resting(&now, &kb, &times, &failed);
+        if (r.refused) mg_thread_stack_test_refuse(1);
+        mg_atomic_xchg(&r.word, 1);
+        mg_futex_wake(&r.word, true);
+        while (!mg_atomic_add(&r.on, 0)) mg_sleep_ns(1000000ull);
+        after = mg_mem_committed((const void *)r.low, (size_t)(r.high - r.low));
+        mg_atomic_xchg(&r.leave, 1);
+        mg_thread_join(t);
+        say("  a thread that waits, its stack committed %s%s: %d KB of it, %d while it waited, %d after", r.lazy ? "as it grows" : "whole",
+            k == 2 ? ", nothing given back" : r.refused ? ", what was given back refused at first" : "", (int)(before >> 10), (int)(during >> 10), (int)(after >> 10));
+        CHECK_INT(r.deep, 100);
+        if (k == 2) {
+            CHECK(during == before && times == times0);
+            continue;
+        }
+        CHECK(during > 64 * 1024 - 2 * 4096 && during <= 64 * 1024 + 40 * 1024);
+        CHECK(now == now0 + 1 && times == times0 + 1 && failed == failed0 && kb > kb0 + 100);
+        CHECK(r.limit_after == r.limit_before);
+        CHECK(after >= before);
+        mg_thread_stacks_resting(&now, &kb, &times, &failed);
+        CHECK(now == now0 && kb == kb0 && failed == failed0 + r.refused);
+        CHECK(!r.refused || (u8 *)r.limit_refused > (u8 *)r.limit_before + 256 * KB);
+    }
+    mg_thread_stacks_rest_set(was);
+}
+#endif
+
 #if defined(_WIN32) && defined(_M_X64)
 #if WINAPI_FAMILY_PARTITION(WINAPI_PARTITION_DESKTOP)
 #define STACK_TESTS_X64 1
@@ -507,6 +597,7 @@ int mg_stack_tests_run(mg_test_sink sink, void *user, int *checks)
     test_region_threads();
 #if defined(_WIN32)
     test_lazy_stack();
+    test_resting_stack();
 #endif
 #if defined(STACK_TESTS_X64)
     test_told_x64();

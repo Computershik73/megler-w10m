@@ -45,6 +45,8 @@
 // And the window's action modes (megler.ActionModes): started by a view of it, asked of its callback first; the contextual bar takes
 // the action bar's place, or lies above the content or over it (meglerActionModeBar); the back key ends that one first.
 //
+// And getBackground is the window's own background, as Android's decor has it: the outline a raised window's shadow is made of.
+//
 // Everything else is the original's, unchanged.
 package megler;
 
@@ -83,12 +85,17 @@ public final class DecorView extends FrameLayout {
         super(c);
         mWindow = w;
         setWillNotDraw(false);
+        /* As PhoneWindow sets its decor: the focus is for what is in it, and is looked for within it. */
+        setDescendantFocusability(FOCUS_AFTER_DESCENDANTS);
+        setIsRootNamespace(true);
         TypedArray a = c.obtainStyledAttributes(S.Window);
         mCloseOnTouchOutside = a.getBoolean(S.Window_windowCloseOnTouchOutside, false);
         mMinWidthMajor = copy(a.peekValue(S.Window_windowMinWidthMajor));
         mMinWidthMinor = copy(a.peekValue(S.Window_windowMinWidthMinor));
         a.recycle();
     }
+    @Override public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcher() { return mWindow.getOnBackInvokedDispatcher(); }
+    @Override public android.window.OnBackInvokedDispatcher findOnBackInvokedDispatcherForChild(View child, View requester) { return mWindow.getOnBackInvokedDispatcher(); }
     public static WindowInsetsController fallbackInsetsController() {
         if (sFallback == null) sFallback = new WindowInsetsController() {
             public void show(int t) {} public void hide(int t) {} public void setSystemBarsAppearance(int a, int m) {} public int getSystemBarsAppearance() { return 0; }
@@ -148,6 +155,8 @@ public final class DecorView extends FrameLayout {
         invalidate();
         requestLayout();
     }
+    /** The window's, as Android's: a dialog's shadow is of this one's outline. */
+    @Override public Drawable getBackground() { return mBackground != null ? mBackground : super.getBackground(); }
     @Override protected boolean verifyDrawable(Drawable who) { return who == mBackground || super.verifyDrawable(who); }
     /*
      * The whole window asked to be drawn again: the 50th time, the 100th, 200th, 400th and 800th said with who asked, in the
@@ -216,6 +225,10 @@ public final class DecorView extends FrameLayout {
             mTitle.setTitleTextColor(Color.luminance(bg) > 0.5f ? 0xDE000000 : 0xFFFFFFFF);
             mTitle.setTitle(title != null ? title : "");
             mTitle.setBackgroundColor(bg);
+            /* As high as the theme's action bar stands, whose shadow lies on the content (Android's WindowDecorActionBar). */
+            android.content.res.TypedArray s = c.obtainStyledAttributes(null, new int[] { android.R.attr.elevation }, android.R.attr.actionBarStyle, 0);
+            mTitle.setElevation(s.getDimensionPixelSize(0, 0));
+            s.recycle();
             mActionBar = mTitle;
             mStack.addView(mTitle, new LinearLayout.LayoutParams(LayoutParams.MATCH_PARENT, h));
         }
@@ -275,6 +288,30 @@ public final class DecorView extends FrameLayout {
     @Override public ActionMode startActionMode(ActionMode.Callback cb, int type) { return modes().start(this, cb, type); }
     @Override public ActionMode startActionModeForChild(View from, ActionMode.Callback cb) { return startActionModeForChild(from, cb, ActionMode.TYPE_PRIMARY); }
     @Override public ActionMode startActionModeForChild(View from, ActionMode.Callback cb, int type) { return modes().start(from, cb, type); }
+    /* The window's one context menu (Android's DecorView, PhoneWindow): made by the view it is for and by those it is in, shown where that was
+       pressed; the window's callback hears what is picked, and then that the menu has gone. */
+    private Runnable mContextMenuAway;
+    @Override public boolean showContextMenuForChild(View from) { return !isShowingContextMenuWithCoords() && contextMenu(from, Float.NaN, Float.NaN); }
+    @Override public boolean showContextMenuForChild(View from, float x, float y) { return contextMenu(from, x, y); }
+    private boolean contextMenu(View from, float x, float y) {
+        closeContextMenu();
+        final MenuImpl menu = new MenuImpl(getContext());
+        from.createContextMenu(menu);
+        final Runnable[] mine = new Runnable[1];
+        mine[0] = android.widget.PopupMenu.showContextMenu(getContext(), from, menu, x, y,
+            item -> mWindow.getCallback() != null && mWindow.getCallback().onMenuItemSelected(Window.FEATURE_CONTEXT_MENU, item),
+            () -> {
+                if (mContextMenuAway == mine[0]) mContextMenuAway = null;
+                if (mWindow.getCallback() != null) mWindow.getCallback().onPanelClosed(Window.FEATURE_CONTEXT_MENU, menu);
+            });
+        mContextMenuAway = mine[0];
+        return mine[0] != null;
+    }
+    public void closeContextMenu() {
+        final Runnable away = mContextMenuAway;
+        mContextMenuAway = null;
+        if (away != null) away.run();
+    }
     /**
      * The contextual bar of an action mode, put where Android's window layouts have it: in the action bar's place; else above
      * the content, or over it when the theme says so (windowActionModeOverlay) or the content reaches under the status bar.
@@ -455,6 +492,12 @@ public final class DecorView extends FrameLayout {
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyEvent(e) : super.dispatchKeyEvent(e);
     }
+    /* (A key with Ctrl, Alt or Meta that no view took as a key: the focused view is asked for it as a shortcut, then the activity.) */
+    @Override public boolean dispatchKeyShortcutEvent(KeyEvent e) {
+        Window.Callback cb = mWindow.getCallback();
+        return cb != null && !mWindow.isDestroyed() ? cb.dispatchKeyShortcutEvent(e) : super.dispatchKeyShortcutEvent(e);
+    }
+    public boolean superDispatchKeyShortcutEvent(KeyEvent e) { return super.dispatchKeyShortcutEvent(e); }
     @Override public boolean dispatchGenericMotionEvent(MotionEvent e) {
         Window.Callback cb = mWindow.getCallback();
         return cb != null && !mWindow.isDestroyed() ? cb.dispatchGenericMotionEvent(e) : super.dispatchGenericMotionEvent(e);
@@ -463,7 +506,9 @@ public final class DecorView extends FrameLayout {
     public boolean superDispatchKeyEvent(KeyEvent e) {
         if (e.getKeyCode() == KeyEvent.KEYCODE_BACK && mModes != null && mModes.back(e)) return true;
         if (super.dispatchKeyEvent(e)) return true;
-        return false;
+        /* (Before the activity's own onKeyDown: the listeners for keys that no view took, View.addOnUnhandledKeyEventListener.) */
+        ViewRoot r = ViewRoot.of(this);
+        return r != null && r.dispatchUnhandledKeyEvent(e);
     }
     public boolean superDispatchGenericMotionEvent(MotionEvent e) { return super.dispatchGenericMotionEvent(e); }
     @Override public void onWindowFocusChanged(boolean f) { super.onWindowFocusChanged(f); Window.Callback cb = mWindow.getCallback(); if (cb != null && !mWindow.isDestroyed()) cb.onWindowFocusChanged(f); if (mModes != null) mModes.windowFocus(f); }

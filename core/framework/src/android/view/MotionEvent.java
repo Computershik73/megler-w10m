@@ -45,7 +45,12 @@ public final class MotionEvent extends InputEvent {
     private int[] ids;
     /* Each pointer's tool (PointerProperties.toolType); null: the source's (a mouse's, or a finger's). */
     private int[] tools;
-    private float[] xs, ys;             /* in the receiving view's coordinates */
+    private float[] xs, ys;             /* in the receiving view's coordinates, less (ox, oy) */
+    /*
+     * How far the event has been moved since its places were written: offsetLocation adds here alone, so that an event goes down the tree of views
+     * and back up as itself (ViewGroup.dispatchToChild), each group moving it to its child's place and back, to the last bit what it was.
+     */
+    private float ox, oy;
     private float[] rxs, rys;           /* on the screen */
     /*
      * Each pointer's axes other than X and Y, as the PointerCoords it was made with (its x and y not read); null: the
@@ -63,7 +68,7 @@ public final class MotionEvent extends InputEvent {
     private static final int MAX_HISTORY = 256;
     private int hcount;
     private long[] htimes;
-    private float[] hxs, hys, hrxs, hrys;
+    private float[] hxs, hys, hrxs, hrys;       /* (hxs and hys less (ox, oy) too) */
     private java.util.HashMap<String, Object> meglerFill; /* made at the first set (megler.Fill) */
 
     private static int sNextId;
@@ -166,7 +171,7 @@ public final class MotionEvent extends InputEvent {
         e.downTime = o.downTime; e.eventTime = o.eventTime; e.action = o.action; e.count = o.count; e.ids = o.ids.clone(); e.xs = o.xs.clone(); e.ys = o.ys.clone();
         e.rxs = o.rxs.clone(); e.rys = o.rys.clone(); e.source = o.source; e.buttonState = o.buttonState; e.flags = o.flags; e.metaState = o.metaState;
         e.edgeFlags = o.edgeFlags; e.deviceId = o.deviceId; e.displayId = o.displayId; e.classification = o.classification; e.actionButton = o.actionButton;
-        e.xPrecision = o.xPrecision; e.yPrecision = o.yPrecision; e.id = o.id;
+        e.xPrecision = o.xPrecision; e.yPrecision = o.yPrecision; e.id = o.id; e.ox = o.ox; e.oy = o.oy;
         if (o.tools != null) e.tools = o.tools.clone();
         // (A wheel's amounts go with the copy each parent hands its child: they were lost, and every ACTION_SCROLL said 0.)
         if (o.axes != null) {
@@ -230,10 +235,10 @@ public final class MotionEvent extends InputEvent {
         return bits;
     }
     public final int findPointerIndex(int id) { for (int i = 0; i < count; i++) if (ids[i] == id) return i; return -1; }
-    public final float getX() { return xs[0]; }
-    public final float getY() { return ys[0]; }
-    public final float getX(int i) { return xs[i]; }
-    public final float getY(int i) { return ys[i]; }
+    public final float getX() { return xs[0] + ox; }
+    public final float getY() { return ys[0] + oy; }
+    public final float getX(int i) { return xs[i] + ox; }
+    public final float getY(int i) { return ys[i] + oy; }
     public final float getRawX() { return rxs[0]; }
     public final float getRawY() { return rys[0]; }
     public float getRawX(int i) { return rxs[i]; }
@@ -278,7 +283,7 @@ public final class MotionEvent extends InputEvent {
             out.pressure = axis(AXIS_PRESSURE, i); out.size = 0.1f;
             out.touchMajor = out.touchMinor = out.toolMajor = out.toolMinor = 10f;
         }
-        out.x = xs[i]; out.y = ys[i];
+        out.x = getX(i); out.y = getY(i);
     }
     public final void getPointerProperties(int i, PointerProperties out) { out.id = ids[i]; out.toolType = getToolType(i); }
     /** Pointer i's tool: what it was made with; Megler's touches a finger, its mouse events a mouse. */
@@ -295,8 +300,8 @@ public final class MotionEvent extends InputEvent {
     public final float getHistoricalX(int h) { return getHistoricalX(0, h); }
     public final float getHistoricalY(int h) { return getHistoricalY(0, h); }
     /* (A sample out of range is the current one, as these were before there was a history: Android's throws.) */
-    public final float getHistoricalX(int p, int h) { return h >= 0 && h < hcount ? hxs[h * count + p] : getX(p); }
-    public final float getHistoricalY(int p, int h) { return h >= 0 && h < hcount ? hys[h * count + p] : getY(p); }
+    public final float getHistoricalX(int p, int h) { return h >= 0 && h < hcount ? hxs[h * count + p] + ox : getX(p); }
+    public final float getHistoricalY(int p, int h) { return h >= 0 && h < hcount ? hys[h * count + p] + oy : getY(p); }
     public final float getHistoricalAxisValue(int axis, int p, int h) {
         if (axis == AXIS_X) return getHistoricalX(p, h);
         if (axis == AXIS_Y) return getHistoricalY(p, h);
@@ -325,12 +330,10 @@ public final class MotionEvent extends InputEvent {
         out.x = getHistoricalX(p, h); out.y = getHistoricalY(p, h);
         if (axes == null) out.pressure = 1f;
     }
-    /* Megler: a sample's place on the screen, for VelocityTracker, which goes by the screen. */
-    final float meglerHistoricalRawX(int p, int h) { return h >= 0 && h < hcount ? hrxs[h * count + p] : getRawX(p); }
-    final float meglerHistoricalRawY(int p, int h) { return h >= 0 && h < hcount ? hrys[h * count + p] : getRawY(p); }
 
     /** Android's: the current sample into the history, and pointer 0 at (x, y) of this event's coordinates the current. */
     public final void addBatch(long eventTime, float x, float y, float pressure, float size, int metaState) {
+        placed();
         float[] nx = xs.clone(), ny = ys.clone();
         nx[0] = x; ny[0] = y;
         addSample(eventTime, nx, ny, false);
@@ -339,6 +342,7 @@ public final class MotionEvent extends InputEvent {
     }
     /** Android's: the current sample into the history, and every pointer where `coords` says the current. */
     public final void addBatch(long eventTime, PointerCoords[] coords, int metaState) {
+        placed();
         float[] nx = xs.clone(), ny = ys.clone();
         for (int i = 0; i < count && i < coords.length; i++) { nx[i] = coords[i].x; ny[i] = coords[i].y; }
         addSample(eventTime, nx, ny, false);
@@ -371,6 +375,7 @@ public final class MotionEvent extends InputEvent {
      * screen (`screen`), the other of the two kept as far from them as the current sample's are.
      */
     private void addSample(long t, float[] nx, float[] ny, boolean screen) {
+        placed();
         int n = count;
         if (hcount == MAX_HISTORY) {
             System.arraycopy(htimes, 1, htimes, 0, hcount - 1);
@@ -414,13 +419,17 @@ public final class MotionEvent extends InputEvent {
     public final int getDisplayId() { return displayId; }
     public void setDisplayId(int d) { displayId = d; }
     public int getId() { return id; }
-    public final void offsetLocation(float dx, float dy) {
-        if (dx == 0 && dy == 0) return;
-        for (int i = 0; i < count; i++) { xs[i] += dx; ys[i] += dy; }
-        for (int i = 0, n = hcount * count; i < n; i++) { hxs[i] += dx; hys[i] += dy; }
+    public final void offsetLocation(float dx, float dy) { ox += dx; oy += dy; }
+    /* What it was moved by written into its places, for what goes through them all. */
+    private void placed() {
+        if (ox == 0 && oy == 0) return;
+        for (int i = 0; i < count; i++) { xs[i] += ox; ys[i] += oy; }
+        for (int i = 0, n = hcount * count; i < n; i++) { hxs[i] += ox; hys[i] += oy; }
+        ox = oy = 0;
     }
-    public final void setLocation(float x, float y) { offsetLocation(x - xs[0], y - ys[0]); }
+    public final void setLocation(float x, float y) { offsetLocation(x - getX(), y - getY()); }
     public final void transform(android.graphics.Matrix m) {
+        placed();
         float[] p = new float[2];
         for (int i = 0; i < count; i++) { p[0] = xs[i]; p[1] = ys[i]; m.mapPoints(p); xs[i] = p[0]; ys[i] = p[1]; }
         for (int i = 0, n = hcount * count; i < n; i++) { p[0] = hxs[i]; p[1] = hys[i]; m.mapPoints(p); hxs[i] = p[0]; hys[i] = p[1]; }
@@ -429,6 +438,7 @@ public final class MotionEvent extends InputEvent {
     /** Android's (hidden): every pointer's coordinates and sizes times `scale`. */
     public void scale(float scale) {
         if (scale == 1f) return;
+        placed();
         for (int i = 0; i < count; i++) {
             xs[i] *= scale; ys[i] *= scale; rxs[i] *= scale; rys[i] *= scale;
             if (axes != null) { PointerCoords c = axes[i]; c.size *= scale; c.touchMajor *= scale; c.touchMinor *= scale; c.toolMajor *= scale; c.toolMinor *= scale; }
@@ -474,6 +484,7 @@ public final class MotionEvent extends InputEvent {
     public void cancel() { setAction(ACTION_CANCEL); flags |= FLAG_CANCELED; }
     /** Android's (hidden): a copy without history, each pointer within the bounds given. */
     public MotionEvent clampNoHistory(float left, float top, float right, float bottom) {
+        placed();
         MotionEvent e = obtainNoHistory(this);
         for (int i = 0; i < count; i++) {
             float x = Math.max(left, Math.min(right, xs[i])), y = Math.max(top, Math.min(bottom, ys[i]));
@@ -483,7 +494,7 @@ public final class MotionEvent extends InputEvent {
     }
     /** Android's (hidden): whether every pointer is within the bounds given. */
     public boolean isWithinBoundsNoHistory(float left, float top, float right, float bottom) {
-        for (int i = 0; i < count; i++) if (xs[i] < left || xs[i] > right || ys[i] < top || ys[i] > bottom) return false;
+        for (int i = 0; i < count; i++) if (getX(i) < left || getX(i) > right || getY(i) < top || getY(i) > bottom) return false;
         return true;
     }
     /** Android's (hidden): a hover action. */
@@ -508,8 +519,8 @@ public final class MotionEvent extends InputEvent {
     public boolean isTargetAccessibilityFocus() { return (flags & FLAG_TARGET_ACCESSIBILITY_FOCUS) != 0; }
     public void setTargetAccessibilityFocus(boolean b) { flags = b ? flags | FLAG_TARGET_ACCESSIBILITY_FOCUS : flags & ~FLAG_TARGET_ACCESSIBILITY_FOCUS; }
     /** The mouse cursor's place, for a mouse's event: its pointer's; NaN for any other (AMOTION_EVENT_INVALID_CURSOR_POSITION). */
-    public float getXCursorPosition() { return isFromSource(InputDevice.SOURCE_MOUSE) ? xs[0] : Float.NaN; }
-    public float getYCursorPosition() { return isFromSource(InputDevice.SOURCE_MOUSE) ? ys[0] : Float.NaN; }
+    public float getXCursorPosition() { return isFromSource(InputDevice.SOURCE_MOUSE) ? getX() : Float.NaN; }
+    public float getYCursorPosition() { return isFromSource(InputDevice.SOURCE_MOUSE) ? getY() : Float.NaN; }
     public float getXDispatchLocation(int i) { return getX(i); }
     public float getYDispatchLocation(int i) { return getY(i); }
     /** The display's rotation the event's coordinates are in: unknown (-1) here, as for an event the app made. */
@@ -606,8 +617,8 @@ public final class MotionEvent extends InputEvent {
     @Override public String toString() {
         StringBuilder b = new StringBuilder("MotionEvent { action=").append(actionToString(action));
         for (int i = 0; i < count; i++) {
-            b.append(", id[").append(i).append("]=").append(ids[i]).append(", x[").append(i).append("]=").append(xs[i]).append(", y[").append(i)
-             .append("]=").append(ys[i]).append(", toolType[").append(i).append("]=").append(toolTypeToString(getToolType(i)));
+            b.append(", id[").append(i).append("]=").append(ids[i]).append(", x[").append(i).append("]=").append(getX(i)).append(", y[").append(i)
+             .append("]=").append(getY(i)).append(", toolType[").append(i).append("]=").append(toolTypeToString(getToolType(i)));
         }
         b.append(", buttonState=").append(buttonStateToString(buttonState)).append(", classification=").append(classificationToString(classification))
          .append(", metaState=").append(KeyEvent.metaStateToString(metaState)).append(", flags=0x").append(Integer.toHexString(flags))

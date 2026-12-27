@@ -1,0 +1,97 @@
+<<<
+    @Override public String toString() {
+        List<File> allNativeLibraryDirectories = new ArrayList<>(nativeLibraryDirectories);
+===
+    @Override public String toString() {
+        final Said last = said;
+        final Element[] elements = dexElements;
+        if (last != null && last.elements == elements && last.libraries.equals(nativeLibraryDirectories)) return last.text;
+        final String text = said(elements);
+        said = new Said(elements, new ArrayList<>(nativeLibraryDirectories), text);
+        return text;
+    }
+
+    private String said(Element[] dexElements) {
+        List<File> allNativeLibraryDirectories = new ArrayList<>(nativeLibraryDirectories);
+>>>
+<<<
+                System.logE("Unable to load dex file: " + buf, suppressed);
+===
+                DexPathList.meglerLog("logE", "Unable to load dex file: " + buf, suppressed);
+>>>
+<<<
+                      System.logE("Unable to load dex file: " + file, suppressed);
+===
+                      DexPathList.meglerLog("logE", "Unable to load dex file: " + file, suppressed);
+>>>
+<<<
+              System.logW("ClassLoader referenced unknown path: " + file);
+===
+              DexPathList.meglerLog("logW", "ClassLoader referenced unknown path: " + file, null);
+>>>
+<<<
+            if (path == null || path.isDirectory()) {
+                initialized = true;
+                return;
+            }
+
+            try {
+                urlHandler = new ClassPathURLStreamHandler(path.getPath());
+            } catch (IOException ioe) {
+                /*
+                 * Note: ZipException (a subclass of IOException)
+                 * might get thrown by the ZipFile constructor
+                 * (e.g. if the file isn't actually a zip/jar
+                 * file).
+                 */
+                System.logE("Unable to open zip file: " + path, ioe);
+===
+            if (path == null || path.isDirectory()) {
+                initialized = true;
+                return;
+            }
+
+            try {
+                urlHandler = new ClassPathURLStreamHandler(path.getPath());
+            } catch (IOException ioe) {
+                /*
+                 * Note: ZipException (a subclass of IOException)
+                 * might get thrown by the ZipFile constructor
+                 * (e.g. if the file isn't actually a zip/jar
+                 * file).
+                 */
+                DexPathList.meglerLog("logE", "Unable to open zip file: " + path, ioe);
+>>>
+<<<
+            if (zipDir == null) {
+                initialized = true;
+                return;
+            }
+
+            try {
+                urlHandler = new ClassPathURLStreamHandler(path.getPath());
+            } catch (IOException ioe) {
+                /*
+                 * Note: ZipException (a subclass of IOException)
+                 * might get thrown by the ZipFile constructor
+                 * (e.g. if the file isn't actually a zip/jar
+                 * file).
+                 */
+                System.logE("Unable to open zip file: " + path, ioe);
+===
+            if (zipDir == null) {
+                initialized = true;
+                return;
+            }
+
+            try {
+                urlHandler = new ClassPathURLStreamHandler(path.getPath());
+            } catch (IOException ioe) {
+                /*
+                 * Note: ZipException (a subclass of IOException)
+                 * might get thrown by the ZipFile constructor
+                 * (e.g. if the file isn't actually a zip/jar
+                 * file).
+                 */
+                DexPathList.meglerLog("logE", "Unable to open zip file: " + path, ioe);
+>>>

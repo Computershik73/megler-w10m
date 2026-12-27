@@ -200,7 +200,7 @@ public final class Downloads extends ContentProvider {
 
     @Override public ParcelFileDescriptor openFile(Uri uri, String mode) throws java.io.FileNotFoundException {
         for (Row r : rows(uri, null, null))
-            if (r.data != null) return ParcelFileDescriptor.open(new File(r.data), ParcelFileDescriptor.parseMode(mode));
+            if (r.data != null) return ParcelFileDescriptor.open(new File(r.data), ParcelFileDescriptor.parseMode("w".equals(mode) ? "wt" : mode));
         throw new java.io.FileNotFoundException("no downloaded file for " + uri);
     }
 

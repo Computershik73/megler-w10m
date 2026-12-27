@@ -1,0 +1,10 @@
+
+    // Megler: Java 11's of, which Android has from Android 14 (API 34).
+
+    public static Path of(String first, String... more) {
+        return FileSystems.getDefault().getPath(first, more);
+    }
+
+    public static Path of(URI uri) {
+        return Paths.get(uri);
+    }

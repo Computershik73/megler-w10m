@@ -9,3 +9,59 @@
         java.util.List<?> list = java.util.Collections.unmodifiableList(Arrays.asList(Arrays.copyOf(items, items.length, Object[].class)));
         return (java.util.List<T>) list;
     }
+
+    // Megler: Java 9's takeWhile, dropWhile, ofNullable and iterate with an end, and Java 16's mapMulti, which Android has from Android 14 (API 34).
+
+    default Stream<T> takeWhile(Predicate<? super T> predicate) {
+        return StreamSupport.stream(new WhileSpliterators<>(spliterator(), predicate, true), isParallel()).onClose(this::close);
+    }
+
+    default Stream<T> dropWhile(Predicate<? super T> predicate) {
+        return StreamSupport.stream(new WhileSpliterators<>(spliterator(), predicate, false), isParallel()).onClose(this::close);
+    }
+
+    public static <T> Stream<T> ofNullable(T t) {
+        return t == null ? Stream.empty() : Stream.of(t);
+    }
+
+    public static <T> Stream<T> iterate(T seed, Predicate<? super T> hasNext, UnaryOperator<T> next) {
+        java.util.Objects.requireNonNull(hasNext);
+        java.util.Objects.requireNonNull(next);
+        return Stream.iterate(seed, next).takeWhile(hasNext);
+    }
+
+    default <R> Stream<R> mapMulti(java.util.function.BiConsumer<? super T, ? super java.util.function.Consumer<R>> mapper) {
+        java.util.Objects.requireNonNull(mapper);
+        return flatMap(e -> {
+            java.util.ArrayList<R> all = new java.util.ArrayList<>();
+            mapper.accept(e, (java.util.function.Consumer<R>) all::add);
+            return all.stream();
+        });
+    }
+
+    default IntStream mapMultiToInt(java.util.function.BiConsumer<? super T, ? super java.util.function.IntConsumer> mapper) {
+        java.util.Objects.requireNonNull(mapper);
+        return flatMapToInt(e -> {
+            IntStream.Builder all = IntStream.builder();
+            mapper.accept(e, (java.util.function.IntConsumer) all::accept);
+            return all.build();
+        });
+    }
+
+    default LongStream mapMultiToLong(java.util.function.BiConsumer<? super T, ? super java.util.function.LongConsumer> mapper) {
+        java.util.Objects.requireNonNull(mapper);
+        return flatMapToLong(e -> {
+            LongStream.Builder all = LongStream.builder();
+            mapper.accept(e, (java.util.function.LongConsumer) all::accept);
+            return all.build();
+        });
+    }
+
+    default DoubleStream mapMultiToDouble(java.util.function.BiConsumer<? super T, ? super java.util.function.DoubleConsumer> mapper) {
+        java.util.Objects.requireNonNull(mapper);
+        return flatMapToDouble(e -> {
+            DoubleStream.Builder all = DoubleStream.builder();
+            mapper.accept(e, (java.util.function.DoubleConsumer) all::accept);
+            return all.build();
+        });
+    }

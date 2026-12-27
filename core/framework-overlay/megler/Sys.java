@@ -98,13 +98,7 @@ final class Sys {
         return (String) os("readlink", new Class<?>[] { String.class }, "/proc/self/fd/" + number(fd));
     }
     static int number(FileDescriptor fd) throws IOException {
-        try {
-            java.lang.reflect.Field d = FileDescriptor.class.getDeclaredField("descriptor");
-            d.setAccessible(true);
-            return d.getInt(fd);
-        } catch (ReflectiveOperationException e) {
-            throw new IOException("descriptor", e);
-        }
+        return Fd.of(fd);
     }
     /** How it was opened: its access mode and flags. */
     static int flags(FileDescriptor fd) throws IOException {

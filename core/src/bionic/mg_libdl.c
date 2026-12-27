@@ -180,6 +180,22 @@ char *mg_dl_zip_entry_library(const char *path, char *why, size_t why_size)
 static void *open_from(const char *name, int flags, const void *caller);
 int mg_dvm_service_apk_scope(const char *apk);
 
+/* A library of a process that has ended is not loaded any more: nothing would run its code to the end. Nor is one that cannot run here (mg_ld_unfit). */
+static bool load_refused(const char *name)
+{
+    const char *unfit = mg_ld_unfit(name);
+    if (unfit) {
+        snprintf(g_dlerror, sizeof(g_dlerror), "dlopen failed: library \"%s\" does not run here: %s", name, unfit);
+        g_dlerror_set = true;
+        mg_note_once("ld: %s is not loaded: %s", name, unfit);
+        return true;
+    }
+    if (!mg_bionic_load_refused()) return false;
+    snprintf(g_dlerror, sizeof(g_dlerror), "dlopen failed: library \"%s\": the process of its code (pid %d) has ended", name, mg_bionic_process_pid(mg_ld_scope()));
+    g_dlerror_set = true;
+    return true;
+}
+
 static void *g_dlopen(const char *name, int flags) { return open_from(name, flags, DL_CALLER()); }
 
 static void *open_from(const char *name, int flags, const void *caller)
@@ -245,6 +261,7 @@ static void *open_from(const char *name, int flags, const void *caller)
         }
     }
     lib = mg_ld_find_lib(base);
+    if (!lib && load_refused(name)) return NULL;
     if (!lib && (own = mg_dl_own_library(name, NULL)) != NULL) {
         /* A file of the app's own, by its path: that file, as bionic opens it. */
         lib = mg_ld_load_file_at(own, name);
@@ -355,6 +372,7 @@ static void *g_android_dlopen_ext(const char *name, int flags, const void *info)
     base = base ? base + 1 : name;
     if (mg_bionic_is_system_lib(base)) return open_from(name, flags, caller);
     lib = mg_ld_find_lib(base);
+    if (!lib && load_refused(name)) return NULL;
     if (!lib && (x->flags & (DLEXT_RESERVED_ADDRESS | DLEXT_RESERVED_ADDRESS_HINT)) && x->reserved_addr) {
         if (!mg_ld_has_lib(base)) {
             set_error("dlopen failed: library \"%s\" not found", name);

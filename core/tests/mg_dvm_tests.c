@@ -1031,6 +1031,15 @@ static void test_jit_cache(const char *scratch)
         else say("  (the view's bytes changed under the run: left out, a file's view does not run code here -- mg_file_map_code)");
         code_view = view != NULL;
     }
+#if defined(__QNXNTO__)
+    /* (QNX lets nobody write a file while a view of it may be run -- EBUSY, probe/textbusy.c --, so what runs from one does not change so.) */
+    if (code_view) {
+        mg_file *w = mg_file_open(path, MG_O_WRITE, NULL);
+        CHECK(w == NULL);
+        if (w) mg_file_close(w);
+        code_view = w != NULL;
+    }
+#endif
     if (code_view) {
         size_t n = 0;
         u8 *f = mg_file_read_all(path, &n);

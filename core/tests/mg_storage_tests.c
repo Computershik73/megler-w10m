@@ -924,6 +924,23 @@ static void test_clear_services_data(const char *data)
     CHECK(mg_path_stat(mark, &st, NULL) && !mg_path_stat(dir, &st, NULL));
     free(dir);
     free(mark);
+    /* Whether an app's start may leave their boot work for later (mg_java.c, gms_boot_hold): the device registered and a Google account there. */
+    say("Google Play services settled: the device has checked in and a Google account is signed in");
+    p = mg_sprintf("%s/services/data/com.google.android.gms/shared_prefs", data);
+    dir = mg_sprintf("%s/services/data/accounts", data);
+    mark = mg_sprintf("%s/Checkin.xml", p);
+    CHECK(mg_path_mkdirs(p) && mg_path_mkdirs(dir));
+    free(p);
+    p = mg_sprintf("%s/accounts.json", dir);
+    CHECK(!mg_run_services_settled(data));
+    CHECK(mg_file_write_all(mark, "s android_id 123\n", 17) && !mg_run_services_settled(data));
+    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.example\"}]}", 39) && !mg_run_services_settled(data));
+    CHECK(mg_file_write_all(p, "{\"accounts\":[{\"type\":\"com.google\"}]}", 38) && mg_run_services_settled(data));
+    CHECK(mg_file_write_all(mark, "s digest x\n", 11) && !mg_run_services_settled(data));
+    CHECK(mg_path_remove(p, NULL) && mg_path_remove(mark, NULL));
+    free(p);
+    free(dir);
+    free(mark);
 }
 
 /*
@@ -1196,6 +1213,15 @@ static void test_layout(const char *data)
     host.rename = counted_rename;
     host.thumbnail = g_inner.thumbnail ? counted_thumbnail : NULL;
     mg_run_files(data, data, PKG, &host);
+    /*
+     * The other apps' parts are looked for once a path may be in one, and not for one of the app's own part, there or not: every
+     * start asked for Megler's own folder there, and spent 0.05 to 0.3 s of its main thread on them on users' phones.
+     */
+    CHECK(mg_fs_other_apps_waiting());
+    CHECK(stat_errno("/sdcard/Android/data/" PKG "/no-such") == GE_NOENT && is_dir("/sdcard/Android/data/" PKG "/files"));
+    read_dir("/sdcard/Android/data/" PKG, &seen);
+    CHECK(times(&seen, "files") == 1 && mg_fs_other_apps_waiting());
+    CHECK(is_dir("/sdcard/Android/data/com.other.game") && !mg_fs_other_apps_waiting());
 
     /* Five names, one place. */
     CHECK(put("/sdcard/one.txt", "one place"));

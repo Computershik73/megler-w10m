@@ -26,4 +26,5 @@ public class SparseIntArray implements Cloneable {
     public void clear() { n = 0; }
     public int[] copyKeys() { return java.util.Arrays.copyOf(k, n); }
     @Override public SparseIntArray clone() { try { SparseIntArray c = (SparseIntArray) super.clone(); c.k = k.clone(); c.v = v.clone(); return c; } catch (CloneNotSupportedException e) { throw new AssertionError(e); } }
+    @Override public String toString() { final StringBuilder b = new StringBuilder("{"); for (int i = 0; i < n; i++) b.append(i > 0 ? ", " : "").append(k[i]).append('=').append(v[i]); return b.append('}').toString(); }
 }

@@ -289,7 +289,7 @@ public class DrawableContainer extends Drawable implements Drawable.Callback {
      * several of Megler's drawables have no constant state where Android's have.
      */
     private ContainerState mMeglerState;
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         if (mMeglerState == null) mMeglerState = new ContainerState(this);
         return mMeglerState;
     }

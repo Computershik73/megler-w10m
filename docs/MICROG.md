@@ -1782,6 +1782,18 @@ with a DEX of its own (`module-src/`, carried as `assets/module.dex`): a
 `DelegateLastClassLoader` gets the module's `Twin`, a `PathClassLoader` whose
 parent is the app's gets the app's.
 
+Under ART each loader looks for itself, as on Android. Google's own one, used below
+API 29, asks the boot class path's loader for a name first, then its own files, and
+last its parent, which has Google's classes alone: on Android the framework lies on
+the boot class path. Here it is the system class loader's, and
+`java.lang.BootClassLoader` found none of it, so no module loaded where an app is
+told an API below 29 -- Flutter's apps on a phone of Direct3D level 9_x, which are
+told 28 (`NoClassDefFoundError: android.content.Context`, and no Cronet for Google
+Play services; seen with Lichess, 2026-12-24). It has the framework's classes too
+now, and the app's as little as before (`tools/android9-art/patch-art.py`,
+`bootframework`); a plug-in's loader whose parent it is gained the same. The data
+app's step `boot-loader-framework` checks both.
+
 An attribution context of Google Play services' (`createAttributionContext`,
 which version 26 makes for much of its work) is its package context itself:
 `ContextWrapper` now asks its base for one, as Android's does, and the base of

@@ -12,6 +12,8 @@ public class Handler {
      */
     final Looper mLooper;
     final MessageQueue mQueue;
+    /** Its messenger, made by the first that asks for one (Messenger.of). */
+    IBinder mMessenger;
     final Callback mCallback;
     final boolean mAsynchronous;
     public Handler() { this(Looper.myLooper() != null ? Looper.myLooper() : Looper.getMainLooper(), null); }
@@ -26,7 +28,7 @@ public class Handler {
         mCallback = cb;
         mAsynchronous = async;
     }
-    public static Handler createAsync(Looper l) { return new Handler(l); }
+    public static Handler createAsync(Looper l) { return new Handler(l, null, true); }
     public final Looper getLooper() { return mLooper; }
     public void handleMessage(Message msg) {}
     public void dispatchMessage(Message msg) {
@@ -40,7 +42,8 @@ public class Handler {
         // call, which can be on this same main thread. This also happens when microG runs
         // as its own app (for example, its reCAPTCHA test), not just inside a client.
         // Delivering Volley's response to that main queue would deadlock it.
-        if (ms == 0 && mLooper == Looper.getMainLooper()
+        /* (A task that is null is an empty message, as on Android.) */
+        if (ms == 0 && r != null && mLooper == Looper.getMainLooper()
                 && r.getClass().getName().equals("com.android.volley.ExecutorDelivery$ResponseDeliveryRunnable")
                 && (r.getClass().getClassLoader() instanceof megler.ServiceClassLoader
                     || "com.google.android.gms".equals(megler.Native.packageName()))) {
@@ -51,16 +54,25 @@ public class Handler {
     }
     public final boolean postDelayed(Runnable r, Object token, long ms) { Message m = Message.obtain(this, r); m.obj = token; return sendMessageDelayed(m, ms); }
     public final boolean postAtTime(Runnable r, long uptime) { return sendMessageAtTime(Message.obtain(this, r), uptime); }
-    public final boolean postAtFrontOfQueue(Runnable r) { return mQueue.enqueue(Message.obtain(this, r), 0); }
+    public final boolean postAtFrontOfQueue(Runnable r) { return enqueue(Message.obtain(this, r), 0); }
     public final boolean sendMessage(Message m) { return sendMessageDelayed(m, 0); }
     public final boolean sendEmptyMessage(int what) { return sendMessage(Message.obtain(this, what)); }
     public final boolean sendEmptyMessageDelayed(int what, long ms) { return sendMessageDelayed(Message.obtain(this, what), ms); }
     // As on Android, every send and post that is not to the front of the queue goes through sendMessageAtTime, which an app's
     // Handler may override (TikTok's privacy hooks do: Helios's BPEA wraps it).
     public final boolean sendMessageDelayed(Message m, long ms) { return sendMessageAtTime(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
-    public boolean sendMessageAtTime(Message m, long uptime) { m.target = this; return mQueue.enqueue(m, uptime); }
-    public final void removeCallbacks(Runnable r) { mQueue.remove(this, r, 0, false, null); }
-    public final void removeCallbacks(Runnable r, Object token) { mQueue.remove(this, r, 0, false, token); }
+    public boolean sendMessageAtTime(Message m, long uptime) { return enqueue(m, uptime); }
+    private boolean enqueue(Message m, long uptime) {
+        m.target = this;
+        if (mAsynchronous) m.setAsynchronous(true);
+        return mQueue.enqueue(m, uptime);
+    }
+    /*
+     * A callback that is null takes nothing away, as on Android. It took every message of the handler's to 0.1.0.989: apps have this call for a task they may
+     * not have made yet, as a page closes for one, and what else waited in that handler -- a time-out, the next step of a loading -- was gone without a word.
+     */
+    public final void removeCallbacks(Runnable r) { if (r != null) mQueue.remove(this, r, 0, false, null); }
+    public final void removeCallbacks(Runnable r, Object token) { if (r != null) mQueue.remove(this, r, 0, false, token); }
     public final void removeMessages(int what) { mQueue.remove(this, null, what, true, null); }
     public final void removeMessages(int what, Object obj) { mQueue.remove(this, null, what, true, obj); }
     public final void removeCallbacksAndMessages(Object token) { mQueue.remove(this, null, 0, false, token); }
@@ -70,27 +82,30 @@ public class Handler {
     public final Message obtainMessage(int what, Object obj) { return Message.obtain(this, what, obj); }
     public final Message obtainMessage(int what, int a1, int a2) { return Message.obtain(this, what, a1, a2); }
     public final Message obtainMessage(int what, int a1, int a2, Object obj) { return Message.obtain(this, what, a1, a2, obj); }
-    public Handler(Callback cb, boolean async) { this(cb); }
-    public Handler(Looper l, Callback cb, boolean async, boolean shared) { this(l, cb); }
-    public Handler(boolean async) { this(); }
-    public static Handler createAsync(Looper l, Callback cb) { return new Handler(l, cb); }
+    public Handler(Callback cb, boolean async) { this(Looper.myLooper() != null ? Looper.myLooper() : Looper.getMainLooper(), cb, async); }
+    public Handler(Looper l, Callback cb, boolean async, boolean shared) { this(l, cb, async); }
+    public Handler(boolean async) { this((Callback) null, async); }
+    public static Handler createAsync(Looper l, Callback cb) {
+        if (cb == null) throw new NullPointerException("callback must not be null");
+        return new Handler(l, cb, true);
+    }
     private static Handler sMain;
     public static synchronized Handler getMain() { if (sMain == null) sMain = new Handler(Looper.getMainLooper()); return sMain; }
     public static Handler mainIfNull(Handler h) { return h != null ? h : getMain(); }
     public final boolean postAtTime(Runnable r, Object token, long uptime) { Message m = Message.obtain(this, r); m.obj = token; return sendMessageAtTime(m, uptime); }
-    public final boolean postDelayed(Runnable r, int what, long ms) { Message m = Message.obtain(this, r); m.what = what; return mQueue.enqueue(m, SystemClock.uptimeMillis() + Math.max(0, ms)); }
+    public final boolean postDelayed(Runnable r, int what, long ms) { Message m = Message.obtain(this, r); m.what = what; return sendMessageDelayed(m, ms); }
     public final boolean sendEmptyMessageAtTime(int what, long uptime) { return sendMessageAtTime(Message.obtain(this, what), uptime); }
-    public final boolean sendMessageAtFrontOfQueue(Message m) { m.target = this; return mQueue.enqueue(m, 0); }
+    public final boolean sendMessageAtFrontOfQueue(Message m) { return enqueue(m, 0); }
     public final boolean executeOrSendMessage(Message m) { if (Looper.myLooper() == mLooper) { dispatchMessage(m); return true; } return sendMessage(m); }
     public final boolean hasCallbacks(Runnable r) { return mQueue.hasCallback(this, r); }
     public final boolean hasMessages(int what, Object obj) { return mQueue.has(this, what, obj, false); }
     public final boolean hasEqualMessages(int what, Object obj) { return mQueue.has(this, what, obj, true); }
     public final boolean hasMessagesOrCallbacks() { return mQueue.hasAny(this); }
-    public final void removeEqualMessages(int what, Object obj) { removeMessages(what, obj); }
-    public final void removeCallbacksAndEqualMessages(Object token) { removeCallbacksAndMessages(token); }
+    public final void removeEqualMessages(int what, Object obj) { mQueue.removeEqual(this, what, true, obj); }
+    public final void removeCallbacksAndEqualMessages(Object token) { mQueue.removeEqual(this, 0, false, token); }
     public String getMessageName(Message m) { return m.callback != null ? m.callback.getClass().getName() : "0x" + Integer.toHexString(m.what); }
     public String getTraceName(Message m) { return getClass().getName() + ": " + getMessageName(m); }
-    public final void dump(android.util.Printer pw, String prefix) { pw.println(prefix + this); }
+    public final void dump(android.util.Printer pw, String prefix) { pw.println(prefix + this + " @ " + SystemClock.uptimeMillis()); mLooper.dump(pw, prefix + "  "); }
     public final void dumpMine(android.util.Printer pw, String prefix) { dump(pw, prefix); }
     /** Runs r on this handler's thread and waits for it (Android's hidden runWithScissors). */
     public final boolean runWithScissors(Runnable r, long timeout) {

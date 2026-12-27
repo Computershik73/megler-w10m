@@ -240,39 +240,68 @@ public final class AppRunner {
         }
     }
 
+    /*
+     * How long each part of a start took that is Megler's own, for the log: what comes before the app's Application (0.3 to 0.4 s of every app's start on the HP Elite x3, 996)
+     * and between its onCreate and its first activity. Those under a millisecond are not named.
+     */
+    private static final StringBuilder sSteps = new StringBuilder();
+    private static long sStepsBegan, sStepAt;
+    private static void step(String done) {
+        final long now = System.nanoTime(), took = now - sStepAt;
+        if (done == null) { sSteps.setLength(0); sStepsBegan = now; }
+        else if (took >= 1000000) sSteps.append(sSteps.length() == 0 ? "" : ", ").append(done).append(' ').append((took + 500000) / 1000000);
+        sStepAt = now;
+    }
+    private static void sayStepsBefore(String what) {
+        android.util.Log.i("Megler", "start: Megler's own part before " + what + " took " + (sStepAt - sStepsBegan + 500000) / 1000000 + " ms" + (sSteps.length() == 0 ? "" : ", of it (ms) " + sSteps));
+    }
+
     public static void run(String activityClass, String applicationClass) throws Exception {
+        step(null);
+        /* As ActivityThread.main: no stack trace is taken as a file, a socket or a database is opened, for a warning should it never be closed. libcore
+           begins with that on, and each open of a FileInputStream here walked its thread's whole stack. */
+        dalvik.system.CloseGuard.setEnabled(false);
         // Watched from here, Application.onCreate and all: an app that stays on "starting" says in the log where its main thread is.
         Native.mainStarted();
+        step("the profiles");
         android.webkit.MimeTypeMap.meglerInstallDefault();
+        step("MIME types");
         KeyStoreProvider.install();
         IntegrityTools.installProfile();
+        step("the key store");
         Looper.prepareMainLooper();
         sHandler = new Handler(Looper.getMainLooper());
         /* as RuntimeInit: every exception nothing caught is logged before any handler has it (its LoggingHandler, the pre-handler
            Thread.dispatchUncaughtException calls first), as the handler an app sets may end the process without a word -- Weather
            Channel's (Taboola's, under Chromium's) calls System.exit(0); and there is always a default handler (apps wrap it and
            call through). Android's kills the app; this one lets the thread end, as Megler did before. */
-        UncaughtLogger uncaught = new UncaughtLogger();
+        UncaughtLogger uncaught = sUncaught;
         try { Thread.class.getMethod("setUncaughtExceptionPreHandler", Thread.UncaughtExceptionHandler.class).invoke(null, uncaught.logging); }
         catch (ReflectiveOperationException e) { android.util.Log.w("Megler", "no pre-handler for uncaught exceptions: " + e); }
         if (Thread.getDefaultUncaughtExceptionHandler() == null) Thread.setDefaultUncaughtExceptionHandler(uncaught);
         // As RuntimeInit.commonInit: the system property http.agent, the user agent HttpURLConnection and apps' own clients send.
         // It was not set, and TikTok 37's start read it and ended on its null (NetWorkInjectImpl.getUserAgentString).
         if (System.getProperty("http.agent") == null) System.setProperty("http.agent", defaultUserAgent());
+        step("the looper and handlers");
         Manifest.read();
+        step("the manifest");
         // The app's targetSdkVersion told to the runtime, as handleBindApplication tells it: libcore's compatibility checks
         // read it, and it was 10000 (in development) for every app -- WeChat 6.7.3's Tinker calls Runtime.loadLibrary(String,
         // ClassLoader), which libcore refuses only above 24, and the app ended at its start.
         dalvik.system.VMRuntime.getRuntime().setTargetSdkVersion(Manifest.targetSdk);
+        android.os.Message.updateCheckRecycle(Manifest.targetSdk);
         // And its heap's growth limit, as handleBindApplication has it: clamped without largeHeap (Native.heapBound).
         Native.heapBound(Manifest.largeHeap);
+        step("the heap's limit");
         // (the languages and the animator scale Android's Settings set for every app, before any of its code: megler.Look)
         Look.started();
+        step("the look");
         // (the locale's formats made beside the start, as the zygote has them made on Android: megler.Preload)
         Preload.started();
         // (Display size's density, as Android's window manager gives it to every app: megler.PhoneSettings)
         PhoneSettings.started();
         Screen.started();
+        step("the settings and the screen");
         // The process the app runs as, named before any of its code runs (megler.Processes.started): the one the manifest names
         // for the activity it is started for -- the one another app asked for, else its launcher activity -- as Android starts
         // that process for it. The Google app's launcher activity is in ":googleapp", and its Application builds the object
@@ -281,6 +310,7 @@ public final class AppRunner {
         // process of the first of them, which it starts in place of its launcher activity.
         Restarts.Again again = Restarts.take();
         String request = again != null ? null : Native.requestedActivity();
+        step("restarts");
         // (Google Play services in a process of their own, megler.Ipc: a channel another app's process made to this one is
         // taken up at once, before the Application is made -- the other app waits for that, and each of its calls waits here
         // for what it needs; and an app that uses them asks for their process at once, which is there by the app's first ask.
@@ -290,29 +320,39 @@ public final class AppRunner {
         // (and channels made for this process that no shell asks it to take up: the tests' two processes)
         Ipc.scanIfAsked();
         Ipc.warmGms();
+        step("channels");
         Manifest.Component first = again != null ? again.first : request != null && !relayed(request) ? askedFor(request) : null;
         Processes.started(first != null ? first : Manifest.activity(activityClass));
+        step("the process");
         installClassLoader();
+        step("the class loader");
         ClassLoader pathLoader = classLoader();
         // (the flag cronet-netlog: Cronet's own network log of an app that carries Cronet, hooked before any of its code runs)
         CronetNetLog.install(classLoader());
         // Bound to the app, as handleBindApplication first sets mBoundApplication: what PairIP's factory reads (ActivityThread).
         android.app.ActivityThread.meglerBound(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader);
+        step("the binding");
         installComponentFactory();
+        step("the component factory");
         ContextImpl base = ContextImpl.app();
+        step("the context");
         // The process is bound to the package as Android's handleBindApplication binds it, before the Application is made:
         // ActivityThread.mBoundApplication and its LoadedApk, which code reads by reflection and JNI (android.app.LoadedApk).
         android.app.ActivityThread.meglerBind(android.content.pm.ApplicationInfo.self(), Processes.current(), pathLoader, classLoader(), sFactory, base, providerInfos());
         // (and the base context has that LoadedApk in mPackageInfo, as Android's ContextImpl of the package has: megler.ContextImpl)
         ContextImpl.packageBound(android.app.ActivityThread.meglerPackageInfo());
+        step("the package");
         // As Android's handleBindApplication, before the app's code can make anything of TLS: the user's folder of authorities
         // for conscrypt's TrustedCertificateStore (AndroidCAStore's "user:" aliases, megler.UserCerts), and the app's network
         // security configuration.
         UserCerts.bind();
         android.security.net.config.NetworkSecurityConfigProvider.install(base);
+        step("network security");
         // The security providers are as a fresh process of the app's has them: its other processes, each with a list of its
         // own here, begin with them so (megler.Processes.providersReady).
         Processes.providersReady();
+        step("the security providers");
+        sayStepsBefore("the app's Application");
         String appCls = applicationClass != null ? applicationClass : Manifest.applicationClass;
         // The Application is made and attached by the process's Instrumentation, as Android's LoadedApk.makeApplication has
         // it made (android.app.Instrumentation.newApplication, overlaid: the component factory makes it, applicationMade
@@ -343,12 +383,17 @@ public final class AppRunner {
         Native.startStep(2);
         android.app.ActivityThread.meglerInstrumentation().callApplicationOnCreate(app);
         Native.startStep(3);
+        step(null);
         synchronized (sCreatedLock) { sCreated = true; sCreatedLock.notifyAll(); }
         Syncs.started();
+        step("syncs");
         Installs.sweep(app);
+        step("installs");
         // (the AID groups of its HostApduServices registered with the phone, as Android's NFC service registers an installed
         // app's: megler.Nfc. Nothing for an app with none.)
         Nfc.appStarted();
+        step("NFC");
+        if (sSteps.length() > 0) sayStepsBefore("the first activity");
         Manifest.Component launcher = Manifest.activity(activityClass);
         Intent main = new Intent(Intent.ACTION_MAIN).addCategory(Intent.CATEGORY_LAUNCHER);
         // started through the launcher's alias, the activity's component is the alias (Android compares that, not the class, when
@@ -485,6 +530,55 @@ public final class AppRunner {
     static final Thread.UncaughtExceptionHandler SERVICE_THREAD_ENDS = (t, e) ->
         android.util.Log.e("Megler", Processes.threadsOf(Native.thrownInService(e)) + " thread " + t.getName()
             + " ended with an uncaught exception; on Android its process would, and the app goes on", e);
+    private static final UncaughtLogger sUncaught = new UncaughtLogger();
+
+    /* What nothing caught on the main thread, while the app's handler has it (uncaughtOnMain); null once the main loop runs again. */
+    private static volatile Throwable sDying;
+    /** The app ends for an exception nothing caught, whatever its handler does (megler.Restarts). */
+    static boolean dying() { return sDying != null; }
+    /**
+     * Nothing caught `t` on the main thread, and it has ended AppRunner.run (drivers/mg_java.c, which has said it in the log). Android's runtime hands it to the
+     * thread's handler of uncaught exceptions as the thread ends of it: the one the app has set, if any -- a crash reporter that keeps its report, one that
+     * starts the app again or shows a page of its own and ends the process, one that goes back into the main loop (a "never crash" library) and the app
+     * goes on. Here the app ended without a word to it. The reason stays the exception, however the handler ends the process; one that is not back in ten
+     * seconds, nor in the main loop, is not waited for. What the app ends for is answered: `t`, or what came out of the loop that ran again, null where that
+     * ended as an app's does.
+     */
+    public static Throwable uncaughtOnMain(Throwable t) {
+        final Thread main = Thread.currentThread();
+        Thread.UncaughtExceptionHandler h = main.getUncaughtExceptionHandler();
+        if (h == null || h == main.getThreadGroup()) h = Thread.getDefaultUncaughtExceptionHandler();
+        if (h == null || h instanceof UncaughtLogger) return t;
+        android.util.Log.i("Megler", "the main thread's exception goes to the app's handler of uncaught ones, " + h.getClass().getName());
+        sUncaught.logging.logged = t;
+        sDying = t;
+        final Thread watch = new Thread(() -> {
+            for (int i = 0; i < 100 && sDying == t; i++) android.os.SystemClock.sleep(100);
+            if (sDying != t) return;
+            android.util.Log.w("Megler", "the app's handler of uncaught exceptions is not back in ten seconds: the app ends without it");
+            Native.dyingOver(true);
+        }, "uncaught-watch");
+        watch.setDaemon(true);
+        watch.start();
+        Throwable last = t;
+        try {
+            h.uncaughtException(main, t);
+            if (sDying == null) last = null;
+        } catch (Throwable more) {
+            // (Android's default handler, Megler's here, is at the end of most chains, and throws it again on this thread.)
+            if (sDying == null) last = more;
+        }
+        sDying = null;
+        return last;
+    }
+    /** Looper.loop on the main thread: begun by the app's handler, it is the app that goes on, as on Android. */
+    public static void loops() {
+        if (sDying == null) return;
+        android.util.Log.i("Megler", "the app's handler of uncaught exceptions goes back into the main loop: the app goes on");
+        sDying = null;
+        Native.dyingOver(false);
+    }
+
     static final class UncaughtLogger implements Thread.UncaughtExceptionHandler {
         final UncaughtLogging logging = new UncaughtLogging();
         public void uncaughtException(Thread t, Throwable e) {
@@ -829,8 +923,8 @@ public final class AppRunner {
         // (not an activity, but an app's requests for its feature modules or its licence checks, in the Play Store:
         // megler.PlaySplits, megler.PlayLicensing)
         if (PlaySplits.requested(request) || PlayLicensing.requested(request)) return;
-        // (a channel another app's process made to this one: megler.Ipc)
-        if (Ipc.requested(request)) return;
+        // (a channel another app's process made to this one: megler.Ipc; a notification of an earlier run of the app)
+        if (Ipc.requested(request) || Notifications.requested(request)) return;
         Intent i = requested(request);
         if (i == null) return;
         AppResults.requested(i.getComponent().getClassName());
@@ -866,7 +960,7 @@ public final class AppRunner {
     public static boolean startedInBackground() { return sBackground; }
 
     private static boolean relayed(String request) {
-        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER);
+        return request.startsWith(PlaySplits.MARKER) || request.startsWith(PlayLicensing.MARKER) || request.startsWith(Ipc.MARKER) || request.startsWith(Notifications.MARKER);
     }
     private static Manifest.Component askedFor(String request) {
         int at = request.indexOf('~');
@@ -893,6 +987,7 @@ public final class AppRunner {
     }
     /** Context.startActivity: an activity of the app's own, or something the host can open (a web page, mail, the store). */
     public static void startActivity(Context from, Intent i, int request, Bundle opts) {
+        i.migrateExtraStreamToClipData(from);
         // FLAG_ACTIVITY_FORWARD_RESULT: the activity started takes this one's place as its caller's, as on Android -- its result
         // goes to whoever started this one, which gives its own up. GmsCore's UnpackingRedirectActivity starts the sign-in so,
         // and finishes.
@@ -1046,6 +1141,14 @@ public final class AppRunner {
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
             return;
         }
+        // The app's own page of its notifications, or of one channel of them: Windows' page of them, where the package the app runs in
+        // has its switch (megler.Notifications).
+        if ("android.settings.APP_NOTIFICATION_SETTINGS".equals(action) || "android.settings.CHANNEL_NOTIFICATION_SETTINGS".equals(action)) {
+            android.util.Log.d("Megler", "startActivity " + action + " -> Windows' settings of notifications (ms-settings:notifications)");
+            Native.openUrl("ms-settings:notifications");
+            awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
+            return;
+        }
         // Android's "free up space" (StorageManager.ACTION_MANAGE_STORAGE, the Storage Manager app's on a phone): Megler's own page
         // of what can go (ui/FreeSpaceScreen.cpp), which has a link to Windows' storage settings; the shell opens Megler on it
         // (player/SystemHost.cpp), or Windows' settings where it cannot. Android's Settings opens it from Storage's "Free up
@@ -1158,6 +1261,31 @@ public final class AppRunner {
                         // standard: it goes, and the activity is started again with this intent (below)
                         finishNow(existing, false);
                         break;
+                    }
+                }
+                /*
+                 * FLAG_ACTIVITY_REORDER_TO_FRONT: one of it that is there comes over the others, which stay under it, and is
+                 * given the intent, as Android has it (ActivityStarter; Task.moveActivityToFront). Until 0.1.0.1005 a second
+                 * one of it was made.
+                 */
+                if ((intent.getFlags() & (Intent.FLAG_ACTIVITY_REORDER_TO_FRONT | Intent.FLAG_ACTIVITY_CLEAR_TOP)) == Intent.FLAG_ACTIVITY_REORDER_TO_FRONT) {
+                    Activity there = null;
+                    for (int k = sStack.size() - 1; k >= 0 && there == null; k--)
+                        if (!sStack.get(k).isFinishing() && sStack.get(k).getClass().getName().equals(real)) there = sStack.get(k);
+                    if (there != null) {
+                        final Activity was = top();
+                        if (was == there) { there.meglerNewIntent(intent); return; }
+                        if (was.isResumedMegler()) was.meglerPause();
+                        sStack.remove(there);
+                        sStack.add(there);
+                        there = ensureConfiguration(there, TO_STARTED);
+                        if (!there.meglerVisible()) { there.meglerRestart(); there.meglerStart(); }
+                        there.meglerNewIntent(intent);
+                        there.meglerResume();
+                        // (the one that was in front stops once this one covers it, as in launch)
+                        if (!there.getWindow().isFloating() && !there.getWindow().meglerIsTranslucent()) was.meglerStop();
+                        updateOrientation();
+                        return;
                     }
                 }
                 if ((intent.getFlags() & 0x20000000 /* SINGLE_TOP */) != 0 || mode == 1) {
@@ -1336,6 +1464,7 @@ public final class AppRunner {
             if (phase != 1 && phase != 16 && (phase != 14 || (id & 15) == 4)) more = true;
             float x = Float.intBitsToFloat(ev[3 + 4 * k]), y = Float.intBitsToFloat(ev[4 + 4 * k]);
             try {
+                ViewRoot.imeKeysNow();
                 // Anything but a finger: the moves kept before it go out first (moveBatched).
                 if (phase >= 4) movesDispatched();
                 if (phase == 5) { back(id); continue; }
@@ -1351,6 +1480,7 @@ public final class AppRunner {
                 if (phase == 15) { android.view.InputDevice.meglerDevicesChanged(); continue; }
                 if (phase == 16) { PhoneSettings.input(); joystick(id); continue; }
                 if (phase == 17) { ViewRoot.redrawEverything("the shell asked"); continue; }
+                if (phase == 18) { Notifications.deliver(); continue; }
                 if (phase == 4) {
                     PhoneSettings.input();
                     key(id, ev[3 + 4 * k], ev[4 + 4 * k]);
@@ -1728,6 +1858,10 @@ public final class AppRunner {
     }
     private static void hostPause(boolean pause) {
         if (pause == sPausedByHost) return;
+        hostPaused(pause);
+        if (!pause) ViewRoot.hostFocused(true);
+    }
+    private static void hostPaused(boolean pause) {
         if (pause) sHides++;
         sPausedByHost = pause;
         // (Before anything the app asks from here on: it is in front, or no longer.)
@@ -1736,6 +1870,8 @@ public final class AppRunner {
         if (!pause) Ipc.keepNow(true);
         // Nothing laid out or drawn while the host's window is hidden, as Android draws no stopped app's windows.
         ViewRoot.hostHidden(pause);
+        // (and the jobs that wait for a phone nobody uses count from here, or stop)
+        android.app.job.JobScheduler.Impl.outOfSight(pause);
         // a result another app's activity left for this one comes first, as onActivityResult comes before onResume
         if (!pause) AppResults.resumed();
         if (!pause) windowsSettingsBack(false);
@@ -1752,6 +1888,7 @@ public final class AppRunner {
         Activity a = top();
         if (pause) {
             if (a != null && a.isResumedMegler()) a.meglerPause();
+            ViewRoot.hostFocused(false);
             /*
              * The host pauses the app only when its window is hidden whole (minimized, the screen off, the app suspended), and
              * the activities still started stop then, as Android stops those no one sees; Compose's recomposer stops its frame
@@ -1793,6 +1930,8 @@ public final class AppRunner {
         }
         if (!a.meglerStarted()) { a.meglerRestart(); a.meglerStart(); }
         if (!a.isResumedMegler()) a.meglerResume();
+        // (A notification pressed while the window was hidden: its page.)
+        Notifications.resumed();
     }
     /** The fingers on the screen now, in screen pixels (x, y pairs into `out`): how many (Show taps, megler.ViewRoot). */
     static int touchesNow(float[] out) {

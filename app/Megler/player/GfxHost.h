@@ -180,6 +180,11 @@ public:
     typedef void (*LineFn)(const char* line, void* user);
     void setLog(LineFn fn, void* user);
 
+    /// Direct2D, DirectWrite and the graphics processor's device made now, on the calling thread, rather than at the app's
+    /// first drawing on its main thread, which waits for what is left of it: a third of a second of a start on an HP Elite x3.
+    /// After the settings below.
+    void warm();
+
     /// Where canvases are drawn: on the graphics processor where there is a
     /// device for it (the default), on WARP (Direct3D's software device,
     /// which draws as a graphics processor would: for a test on a machine
@@ -301,6 +306,11 @@ public:
     /// window's composition, the views drawing a hole for it (the default),
     /// or is drawn among them as a bitmap. Before the first drawing.
     void setVideoUnder(bool under);
+    /// A picture wiped whole after something was drawn on it is wiped by one Clear, as before 995, instead of in two halves
+    /// (GfxHost.cpp, Surface::wipe): to compare.
+    void setWipeWhole(bool whole);
+    /// How many pictures have been wiped in two halves so far (for the tests: a PC's driver shows no difference).
+    uint64_t wipedInHalves() const;
     /// Whether every OpenGL ES frame is copied out of its texture and the copy waited for (the flag gl-copy-frames), where a
     /// texture of Mesa's ring that comes again is otherwise drawn from as it is. Before the first frame.
     void setCopyFrames(bool copy);

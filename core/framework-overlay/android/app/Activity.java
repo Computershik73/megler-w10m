@@ -27,10 +27,11 @@
 // And the managed dialogs, showDialog, dismissDialog and removeDialog, which did nothing: WhatsApp asks whether the phone
 // number is right through showDialog(21), and nothing came of tapping Next. onDestroy dismisses them, as Android's does.
 //
-// And the activity's other windows, its dialogs and popups: hidden while it is stopped and shown again when it is on the
-// screen (meglerStop, makeVisible; megler.ViewRoot.ownerStopped), and removed once it is destroyed (ViewRoot.closeAll), as
-// Android's window manager does with a token's windows. A dialog stayed in the list of windows after its activity had
-// gone: WhatsApp's progress dialog of its phone number screen showed through the code screen.
+// And the activity's windows, its own, its dialogs and its popups: hidden while it is stopped and shown again when it is on
+// the screen (meglerStop, makeVisible; megler.ViewRoot.ownerStopped), their views attached all the while, and removed once
+// it is destroyed (ViewRoot.closeAll), as Android's window manager does with a token's windows. A dialog stayed in the list
+// of windows after its activity had gone: WhatsApp's progress dialog of its phone number screen showed through the code
+// screen. The activity's own was taken away as it stopped, and its views detached.
 //
 // And getComponentName: the component the activity was started as (the manifest's), not its class, which an app's component
 // factory chooses; AppRunner.recreate makes that component again, with the state the activity saved, as Android does.
@@ -259,14 +260,21 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
             each(c -> c.onActivityPostStopped(this));
         }
         if (keepWindows) return;
-        if (mParent == null && mWindow != null && mWindow.peekDecorView() != null) { megler.ViewRoot r = megler.ViewRoot.of(mWindow.peekDecorView()); if (r != null) r.remove(); }
-        /* its dialogs and popups hidden with it, as Android hides the windows of a token not visible (makeVisible shows them) */
+        /*
+         * Its window is hidden, and its dialogs and popups with it, as Android hides the windows of a token that is not visible;
+         * its views stay attached to it (makeVisible shows them again). To 0.1.0.1005 the window was taken away and put back,
+         * and all its views detached and attached with it, which Android never does to a screen another covers: what was posted
+         * to them waited for its return, a Compose screen was thrown away and made anew, and Chrome, asking its covered
+         * window's decor for the insets, was given none and ended.
+         */
         if (!mWindowsHidden) { mWindowsHidden = true; megler.ViewRoot.ownerStopped(this, true); }
     }
     public final void meglerDestroy() {
         instrumentation().callActivityOnDestroy(this);
         if (mWindow != null) mWindow.meglerDestroy();
-        /* the windows it left open go with it, as ActivityThread.handleDestroyActivity has WindowManagerGlobal.closeAll remove them */
+        /* its window goes after its onDestroy, and those it left open with it, as ActivityThread.handleDestroyActivity removes them (WindowManagerGlobal.closeAll) */
+        final megler.ViewRoot own = mParent == null && mWindow != null && mWindow.peekDecorView() != null ? megler.ViewRoot.of(mWindow.peekDecorView()) : null;
+        if (own != null) own.remove();
         megler.ViewRoot.closeAll(this);
     }
     final void meglerPerformDestroy() {
@@ -285,7 +293,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void meglerBack() { onBackPressedMegler(); }
     /* Whether it was started and not stopped since (AppRunner starts the activity below again when not); its window may be waiting (mStartedActivity). */
     public final boolean meglerVisible() { return mStarted || windowShown(); }
-    private boolean windowShown() { return mWindow != null && mWindow.peekDecorView() != null && megler.ViewRoot.of(mWindow.peekDecorView()) != null; }
+    private boolean windowShown() {
+        final megler.ViewRoot r = mWindow != null && mWindow.peekDecorView() != null ? megler.ViewRoot.of(mWindow.peekDecorView()) : null;
+        return r != null && !r.hidden();
+    }
     public final Activity meglerCaller() { return mCaller; }
     public final int meglerRequestCode() { return mRequestCode; }
     /** The package that started it (getReferrer); set by AppRunner where that is not the app. */
@@ -400,19 +411,13 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         Bundle views = state != null ? state.getBundle(WINDOW_HIERARCHY_TAG) : null;
         if (views != null) meglerRestoreViews(views);
     }
-    private static final String WINDOW_HIERARCHY_TAG = "android:viewHierarchyState", VIEWS_TAG = "android:views", FOCUSED_ID_TAG = "android:focusedViewId";
+    private static final String WINDOW_HIERARCHY_TAG = "android:viewHierarchyState";
     /* The window's views' state, as PhoneWindow.saveHierarchyState: each view with an id that saves something, and the focused one; null with no window. */
     private Bundle meglerSaveViews() {
         View decor = mWindow != null ? mWindow.peekDecorView() : null;
         if (decor == null) return null;
         try {
-            android.util.SparseArray<android.os.Parcelable> states = new android.util.SparseArray<>();
-            decor.saveHierarchyState(states);
-            Bundle b = new Bundle();
-            b.putSparseParcelableArray(VIEWS_TAG, states);
-            View focused = decor.findFocus();
-            if (focused != null && focused.getId() != View.NO_ID) b.putInt(FOCUSED_ID_TAG, focused.getId());
-            return b;
+            return mWindow.saveHierarchyState();
         } catch (RuntimeException e) {
             android.util.Log.w("Megler", "the views of " + getClass().getName() + " could not save their state", e);
             return null;
@@ -422,11 +427,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         View decor = mWindow != null ? mWindow.peekDecorView() : null;
         if (decor == null) return;
         try {
-            android.util.SparseArray<android.os.Parcelable> states = b.getSparseParcelableArray(VIEWS_TAG);
-            if (states != null) decor.restoreHierarchyState(states);
-            int id = b.getInt(FOCUSED_ID_TAG, View.NO_ID);
-            View focused = id != View.NO_ID ? decor.findViewById(id) : null;
-            if (focused != null) focused.requestFocus();
+            mWindow.restoreHierarchyState(b);
         } catch (RuntimeException e) {
             android.util.Log.w("Megler", "the views of " + getClass().getName() + " could not have their state back", e);
         }
@@ -520,7 +521,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public final void meglerChanging(int changes) { mChangingConfigurations = true; mChangingConfigFlags = changes; }
     /* What it retains for the activity made again in its place (onRetainNonConfigurationInstance), and that one's having it. */
     public final Object meglerRetain() { return onRetainNonConfigurationInstance(); }
-    public final void meglerSetRetained(Object retained) { mLastNonConfig = retained; }
+    public final void meglerSetRetained(Object retained) { mLastNonConfig = retained; mMadeAgain = true; }
+    private boolean mMadeAgain;
+    /* Made in the place of one that was there already. */
+    public final boolean meglerMadeAgain() { return mMadeAgain; }
     /* The manifest's component it was started as (null for one an app made itself). */
     public final megler.Manifest.Component meglerInfo() { return mInfo; }
     /* The configuration it last met (megler.Screen); null before it is created. */
@@ -869,7 +873,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         View decor = w.peekDecorView();
         return e.dispatch(this, decor != null ? decor.getKeyDispatcherState() : null, this);
     }
-    public boolean dispatchKeyShortcutEvent(KeyEvent e) { return onKeyShortcut(e.getKeyCode(), e); }
+    public boolean dispatchKeyShortcutEvent(KeyEvent e) {
+        onUserInteraction();
+        return getWindow().superDispatchKeyShortcutEvent(e) || onKeyShortcut(e.getKeyCode(), e);
+    }
     public boolean dispatchTouchEvent(MotionEvent e) {
         if (e.getActionMasked() == MotionEvent.ACTION_DOWN) onUserInteraction();
         if (getWindow().superDispatchTouchEvent(e)) return true;
@@ -894,7 +901,10 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         return false;
     }
     public boolean onKeyMultiple(int code, int n, KeyEvent e) { return false; }
-    public boolean onKeyShortcut(int code, KeyEvent e) { return false; }
+    public boolean onKeyShortcut(int code, KeyEvent e) {
+        android.app.ActionBar bar = getActionBar();
+        return bar != null && bar.onKeyShortcut(code, e);
+    }
     public void onBackPressed() {
         if (mActionBar != null && mActionBar.collapseActionView()) return;
         if (mFragments != null && mFragments.popBackStackImmediate()) return;
@@ -927,10 +937,11 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     }
     public boolean onMenuOpened(int f, Menu m) { return true; }
     public boolean onMenuItemSelected(int f, MenuItem item) {
-        if (f != Window.FEATURE_OPTIONS_PANEL) return onContextItemSelected(item);
+        if (f == Window.FEATURE_CONTEXT_MENU) return onContextItemSelected(item) || mFragments != null && mFragments.meglerContextItemSelected(item);
+        if (f != Window.FEATURE_OPTIONS_PANEL) return false;
         return onOptionsItemSelected(item) || (mFragments != null && mFragments.meglerOptionsItemSelected(item));
     }
-    public void onPanelClosed(int f, Menu m) {}
+    public void onPanelClosed(int f, Menu m) { if (f == Window.FEATURE_CONTEXT_MENU) onContextMenuClosed(m); else if (f == Window.FEATURE_OPTIONS_PANEL) onOptionsMenuClosed(m); }
     public boolean onCreateOptionsMenu(Menu m) { return true; }
     public boolean onPrepareOptionsMenu(Menu m) { return true; }
     public boolean onOptionsItemSelected(MenuItem item) { if (item.getItemId() == android.R.id.home && mInfo != null && mInfo.parentActivity != null) return onNavigateUp(); return false; }
@@ -942,7 +953,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public void registerForContextMenu(View v) { v.setOnCreateContextMenuListener(this); }
     public void unregisterForContextMenu(View v) { v.setOnCreateContextMenuListener(null); }
     public void openContextMenu(View v) { v.showContextMenu(); }
-    public void closeContextMenu() {}
+    public void closeContextMenu() { getWindow().closePanel(Window.FEATURE_CONTEXT_MENU); }
     public boolean onContextItemSelected(MenuItem item) { return false; }
     public void onContextMenuClosed(Menu m) {}
     /* The window's own (megler.ActionModes), which asks onWindowStartingActionMode first and puts the contextual bar where the

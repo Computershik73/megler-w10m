@@ -13,6 +13,7 @@
  * (ld/mg_tls.c) and an mg_gthread, which is also its pthread_t.
  */
 #include "mg_bionic.h"
+#include "../artvm/mg_artvm.h"
 #include "../dvm/mg_dvm_internal.h"
 #include "../arm/mg_stubs.h"
 
@@ -576,12 +577,18 @@ static void run_key_destructors(mg_gthread *t)
             void *v = t->keys[i];
             mg_addr dtor = g_keys[i].dtor;
             if (!v || !g_keys[i].used || t->key_seq[i] != g_keys[i].seq) continue;
+            if (!round && dtor && mg_artvm_is_code(dtor)) {
+                /* (ART's own, which ends the app for a thread it still knows, comes after the app's: one of those may be to make it unknown.) */
+                any = true;
+                continue;
+            }
             t->keys[i] = NULL;
             if (dtor) {
                 MG_GFN(void (*)(void *), dtor)(v);
                 any = true;
             }
         }
+        if (!round) mg_artvm_thread_ends();
         if (!any) break;
     }
 }
@@ -874,6 +881,7 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
     mg_gthread *t = (mg_gthread *)mg_alloc(sizeof(*t));
     mg_thread *host = NULL;
     size_t stack = attr && attr->stack_size ? attr->stack_size : 1024 * 1024;
+    mg_lock_init(&t->sig_cond_lock);
     t->start = start;
     t->arg = arg;
     /* (Its start's library's scope, else its creator's: Chrome's renderer makes its threads from libchrome.so's copy.) */
@@ -881,6 +889,9 @@ static int g_create(mg_gthread **out, const g_attr *attr, mg_addr start, void *a
         mg_lib *in = mg_ld_lib_of((const void *)start);
         const size_t asked = stack;
         t->ld_scope = in ? mg_ld_lib_scope(in) : mg_ld_scope();
+        /* (A Java thread, made by ART in Thread.nativeCreate: the process's whose Java code starts it, as Megler's own runtime has it. Its native
+           code's own threads are that by their scope.) */
+        if (in && mg_artvm_is_code(start)) t->java_home = mg_bionic_code_process();
         stack = stack_capped(stack, in);
         if (stack != asked) t->stack_asked_kb = (u32)(asked >> 10);
         t->stack_lazy_kb = stack_lazy_kb(in);
@@ -991,8 +1002,8 @@ static int g_detach(mg_gthread *t)
 
 static mg_gthread *g_self(void) { return mg_gthread_self(); }
 static int g_equal(mg_gthread *a, mg_gthread *b) { return a == b; }
-static int g_gettid_np(mg_gthread *t) { return t ? t->tid : -1; }
-static int g_gettid(void) { return mg_gthread_self()->tid; }
+static int g_gettid_np(mg_gthread *t) { return t ? mg_gthread_told_tid(t) : -1; }
+static int g_gettid(void) { return mg_gthread_told_tid(mg_gthread_self()); }
 
 static int g_attr_init(g_attr *a)
 {
@@ -1054,7 +1065,8 @@ static int g_setname_np(mg_gthread *t, const char *name)
 static int g_getname_np(mg_gthread *t, char *buf, size_t n)
 {
     if (!t) return G_ESRCH;
-    mg_strlcpy(buf, t->name, n);
+    if (n < 16) return GE_RANGE;
+    mg_gthread_told_name(t, buf, n);
     return 0;
 }
 static int g_kill(mg_gthread *t, int sig) { return mg_signal_send(t, sig); }

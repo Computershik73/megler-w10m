@@ -159,16 +159,24 @@ public class ContentResolver {
         ContentProvider p = provider(u);
         if (p != null) {
             // (Closing the stream closes the descriptor, as Android's AssetFileDescriptor.createOutputStream does: a provider
-            // hears that what was written is done -- the media provider reads the file's size and headers then.)
-            android.os.ParcelFileDescriptor pfd = p.openFile(u, mode);
-            if (pfd != null) return new android.os.ParcelFileDescriptor.AutoCloseOutputStream(pfd);
+            // hears that what was written is done -- the media provider reads the file's size and headers then. Asked of
+            // openAssetFile, as Android asks: a provider may write that one alone.)
+            android.content.res.AssetFileDescriptor fd = p.openAssetFile(u, mode);
+            try { if (fd != null) return fd.createOutputStream(); } catch (java.io.IOException e) { throw new java.io.FileNotFoundException("Unable to create stream"); }
         }
         throw new java.io.FileNotFoundException("No content provider: " + u);
     }
     public final android.os.ParcelFileDescriptor openFileDescriptor(Uri u, String mode) throws java.io.FileNotFoundException {
         if (SCHEME_FILE.equals(u.getScheme())) return android.os.ParcelFileDescriptor.open(new java.io.File(u.getPath()), android.os.ParcelFileDescriptor.parseMode(mode));
         ContentProvider p = provider(u);
-        if (p != null) return p.openFile(u, mode);
+        if (p != null) {
+            /* (As Android's: the provider's openAssetFile is asked, and a part of a file is no file to give.) */
+            android.content.res.AssetFileDescriptor fd = p.openAssetFile(u, mode);
+            if (fd == null) return null;
+            if (fd.getDeclaredLength() < 0) return fd.getParcelFileDescriptor();
+            try { fd.close(); } catch (java.io.IOException ignored) {}
+            throw new java.io.FileNotFoundException("Not a whole file");
+        }
         if (SCHEME_ANDROID_RESOURCE.equals(u.getScheme())) {   /* (a part of the APK) */
             try { openAssetFileDescriptor(u, mode).close(); } catch (java.io.FileNotFoundException e) { throw e; } catch (java.io.IOException ignored) {}
             throw new java.io.FileNotFoundException("Not a whole file");

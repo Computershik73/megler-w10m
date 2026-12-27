@@ -507,12 +507,12 @@ public class ActivityManager {
     public int getUidProcessCapabilities(int p0) { return 0; }
     public int getUidProcessState(int p0) { return 0; }
     public void holdLock(android.os.IBinder p0, int p1) {}
-    public boolean isActivityStartAllowedOnDisplay(android.content.Context p0, int p1, android.content.Intent p2) { return false; }
+    public boolean isActivityStartAllowedOnDisplay(android.content.Context c, int display, android.content.Intent i) { return display == android.view.Display.DEFAULT_DISPLAY; }
     public boolean isInLockTaskMode() { return false; }
     public boolean isProcessFrozen(int p0) { return false; }
     public boolean isProfileForeground(android.os.UserHandle p0) { return false; }
     public boolean isTaskMoveAllowedOnDisplay(int p0) { return false; }
-    public boolean isUserRunning(int p0) { return false; }
+    public boolean isUserRunning(int user) { return user == 0; }
     public boolean isVrModePackageEnabled(android.content.ComponentName p0) { return false; }
     public void killProcessesWhenImperceptible(int[] p0, java.lang.String p1) {}
     public void killUid(int p0, java.lang.String p1) {}

@@ -27,7 +27,7 @@ static int g_log_write(int prio, const char *tag, const char *text)
 static int g_log_vprint(int prio, const char *tag, const char *fmt, va_list ap)
 {
     char line[1024];
-    vsnprintf(line, sizeof(line), fmt, ap);
+    mg_guest_vsnprintf(line, sizeof(line), fmt, ap);
     return g_log_write(prio, tag, line);
 }
 
@@ -65,7 +65,7 @@ static void g_log_assert(const char *cond, const char *tag, const char *fmt, ...
     if (fmt) {
         va_list ap;
         va_start(ap, fmt);
-        vsnprintf(line, sizeof(line), fmt, ap);
+        mg_guest_vsnprintf(line, sizeof(line), fmt, ap);
         va_end(ap);
     }
     mg_guest_fatal("F/%s: assertion failed: %s %s", tag ? tag : "", cond ? cond : "", line);

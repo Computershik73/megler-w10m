@@ -835,13 +835,45 @@ u32 mg_g_malloc_gaps(u32 *blocks)
     return pieces;
 }
 
+/*
+ * A block the app has freed and reads again. On Android its page stays: jemalloc, and scudo after it, keep the pages small
+ * blocks lay in, or give back what is in them at most (madvise, and they read as zeros), and code with such a mistake in it
+ * runs so for years. Windows' heap decommits them, and the read ended the app: Discord 233.12 closes a database and closes it
+ * once more as its object goes; SQLite looks into what was the handle, finds that it is none and says SQLITE_MISUSE -- on
+ * Android; here, as soon as a message was sent, "access violation in libkv_storage.so" (report #347). So a page of the
+ * heap's that is not there, in a megabyte in which a block of the app's was freed, is committed again when it is read, zero
+ * (fix_fault_kind). The heap commits it itself as it needs it, there or not. The megabytes by their numbers and one more, a
+ * place each: 0 is none. (By their numbers alone the first megabyte was in every empty table: a read through null had "its
+ * page" committed, which at null is a page anywhere Windows likes, and was run again, and so on until no address was left --
+ * and ART reads through null wherever compiled code meets a null reference. TikTok Lite did not start on 994, on an HP Elite
+ * x3, and Facebook had 117 MB in one piece where it had 868.)
+ */
+static u32 g_freed_mb[4096];
+static volatile i32 g_freed_reads;
+static void freed_at(const void *p)
+{
+    const u32 mb = (u32)((mg_addr)p >> 20);
+    if (g_freed_mb[mb & 4095] != mb + 1) g_freed_mb[mb & 4095] = mb + 1;
+}
+static bool freed_near(mg_addr at)
+{
+    const u32 mb = (u32)(at >> 20);
+    /* (Below 64 KB nothing is ever anybody's: a null pointer, and what is read a little past one.) */
+    return at >= 0x10000 && g_freed_mb[mb & 4095] == mb + 1;
+}
+u32 mg_g_malloc_freed_reads(void) { return (u32)g_freed_reads; }
+
 /* The host's part of a block given back: a mapping of its own whole, a gap's to its piece, else the host's heap's block. */
 static void host_free(void *p)
 {
     const u32 off = HDR(p)->offset;
     if (off & MAPPED) mg_mem_release((u8 *)p - (off & ~MAPPED), mapped_span(off & ~MAPPED, HDR(p)->size));
     else if (off & GAP) gap_free(p);
-    else free((u8 *)p - off);
+    else {
+        freed_at(p);
+        freed_at((u8 *)p + HDR(p)->size);
+        free((u8 *)p - off);
+    }
 }
 
 /* The host's heap's bytes, zeroed for calloc's, asked for once more where room was made for them; or `raw`, a block of its, grown or shrunk to them, there or elsewhere. */
@@ -859,6 +891,7 @@ static u8 *host_grown(u8 *raw, size_t bytes, mg_addr caller)
 {
     u8 *grown = g_host_out ? NULL : (u8 *)realloc(raw, bytes);
     if (!grown && no_room(bytes, caller) && !g_host_out) grown = (u8 *)realloc(raw, bytes);
+    if (grown && grown != raw) freed_at(raw);
     return grown;
 }
 
@@ -1500,9 +1533,15 @@ static void region_name(region *r, int fd, u64 offset, int prot, int flags)
  * less than a megabyte is kept. The host takes commit, protection and decommit over such a region a reservation at a time
  * (host/mg_host_win32.c, by_allocation). On a 64-bit host addresses are not short, and a reservation stays whole there
  * (mg_mmap_set_pieces has the tests try pieces anywhere).
+ *
+ * And a library placed in such a reservation (android_dlopen_ext) has the pieces it lies in to itself (mg_mmap_lend): its code can
+ * be views there, which no reservation may hold.
  */
-#define PIECE (1u << 20)
+static u32 g_piece = 1u << 20;              /* (smaller in the tests, mg_mmap_set_piece_size: their libraries are) */
+#define PIECE g_piece
 #define PIECED_MIN (16u << 20)
+
+void mg_mmap_set_piece_size(u32 size) { g_piece = size ? size : 1u << 20; }
 
 static volatile i32 g_pieces = -1;          /* -1: as the host is (pieces on a 32-bit one); 0 or 1: as the tests set it */
 static u64 g_pieces_given;                  /* the bytes of pieces given back so far (mg_mmap_pieces_given) */
@@ -1547,17 +1586,28 @@ static size_t piece_count(size_t size) { return (size + PIECE - 1) / PIECE; }
 static int pieces_make(u8 *p, size_t size)
 {
     size_t k, n = piece_count(size);
+    int made = 1;
+    if (MG_RESERVATION_PARTS) return 1;     /* (one reservation, whose pieces are given back out of it) */
+    /* (With the places held: the range is at the top of what is free, where the other threads' mappings would go meanwhile.) */
+    mg_mem_hold_places(true);
     mg_mem_release(p, size);
     for (k = 0; k < n; k++)
         if (mg_mem_reserve_at(p + k * PIECE, piece_size(size, k)) != p + k * PIECE) break;
-    if (k == n) return 1;
-    while (k-- > 0) mg_mem_release(p + k * PIECE, piece_size(size, k));
-    return mg_mem_reserve_at(p, size) == p ? 0 : -1;
+    if (k < n) {
+        while (k-- > 0) mg_mem_release(p + k * PIECE, piece_size(size, k));
+        made = mg_mem_reserve_at(p, size) == p ? 0 : -1;
+    }
+    mg_mem_hold_places(false);
+    return made;
 }
 
 /* Pieces [from, to) of a pieced region of `size` bytes at `base`, given back to the host. */
 static void pieces_release(u8 *base, size_t size, size_t from, size_t to)
 {
+    if (MG_RESERVATION_PARTS && from < to) {
+        mg_mem_release(base + from * PIECE, (to - 1 - from) * PIECE + piece_size(size, to - 1));
+        return;
+    }
     for (; from < to; from++) mg_mem_release(base + from * PIECE, piece_size(size, from));
 }
 
@@ -1629,17 +1679,34 @@ static void *reserve_app(size_t size, bool lasting, bool app)
     return lasting || (app && app_high()) ? mg_mem_reserve_lasting(size) : mg_mem_reserve(size);
 }
 
+/* How many of a byte's bits are set. (MSVC compiles this too, which has no __builtin_popcount.) */
+static u32 bits_of(u8 b)
+{
+    b = (u8)(b - ((b >> 1) & 0x55));
+    b = (u8)((b & 0x33) + ((b >> 2) & 0x33));
+    return (u32)((b + (b >> 4)) & 0x0F);
+}
+
+/* Of byte `b` of a page bitmap, the bits of pages [page, end) (page < end, one of them in it). */
+static u8 bits_in(size_t b, size_t page, size_t end)
+{
+    u8 in = 0xFF;
+    if (b == page >> 3) in &= (u8)(0xFFu << (page & 7));
+    if (b == (end - 1) >> 3) in &= (u8)(0xFFu >> (7 - ((end - 1) & 7)));
+    return in;
+}
+
 /* Marks the pages of [offset, offset + size) of a region as the app's or not; both are multiples of a page. */
 static void region_mark(region *r, size_t offset, size_t size, bool on)
 {
-    size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
-    for (; page < end; page++) {
-        u8 bit = (u8)(1u << (page & 7));
-        bool was = (r->live[page >> 3] & bit) != 0;
-        if (was == on) continue;
-        r->live[page >> 3] ^= bit;
-        if (on) r->live_pages++;
-        else r->live_pages--;
+    const size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
+    size_t b;
+    for (b = page >> 3; page < end && b <= (end - 1) >> 3; b++) {
+        const u8 in = bits_in(b, page, end), change = (u8)((on ? ~r->live[b] : r->live[b]) & in);
+        if (!change) continue;
+        r->live[b] ^= change;
+        if (on) r->live_pages += bits_of(change);
+        else r->live_pages -= bits_of(change);
     }
 }
 
@@ -1712,25 +1779,38 @@ u64 mg_mmap_kept_unmapped(void)
 static volatile i32 g_gone;
 static void gone_mark(region *r, size_t offset, size_t size, bool on)
 {
-    size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
+    const size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
+    u32 n = 0;
+    size_t b;
     if (!r->gone) {
         if (!on) return;
         r->gone = (u8 *)mg_alloc(r->size / MG_PAGE / 8 + 1);
     }
-    for (; page < end; page++) {
-        u8 bit = (u8)(1u << (page & 7));
-        bool was = (r->gone[page >> 3] & bit) != 0;
-        if (was == on || (on && !(r->live[page >> 3] & bit))) continue;
-        r->gone[page >> 3] ^= bit;
-        if (on) r->gone_pages++;
-        else r->gone_pages--;
-        mg_atomic_add(&g_gone, on ? 1 : -1);
+    for (b = page >> 3; page < end && b <= (end - 1) >> 3; b++) {
+        const u8 in = bits_in(b, page, end), change = (u8)(in & (on ? r->live[b] & ~r->gone[b] : r->gone[b]));
+        if (!change) continue;
+        r->gone[b] ^= change;
+        n += bits_of(change);
         /* (Not given back any more: not a zero page untouched either.) */
-        if (!on && r->zero && (r->zero[page >> 3] & bit)) {
-            r->zero[page >> 3] &= (u8)~bit;
-            r->zero_pages--;
+        if (!on && r->zero && (r->zero[b] & change)) {
+            r->zero_pages -= bits_of((u8)(r->zero[b] & change));
+            r->zero[b] &= (u8)~change;
         }
     }
+    if (on) r->gone_pages += n;
+    else r->gone_pages -= n;
+    if (n) mg_atomic_add(&g_gone, on ? (i32)n : -(i32)n);
+}
+
+/* Whether every page the app has in [offset, offset + size) of a region is given back already. */
+static bool all_gone(const region *r, size_t offset, size_t size)
+{
+    const size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
+    size_t b;
+    if (!r->gone || page >= end) return false;
+    for (b = page >> 3; b <= (end - 1) >> 3; b++)
+        if (r->live[b] & ~r->gone[b] & bits_in(b, page, end)) return false;
+    return true;
 }
 
 static bool gone_has(const region *r, size_t page) { return r->gone && (r->gone[page >> 3] & (1u << (page & 7))) != 0; }
@@ -1738,20 +1818,72 @@ static bool gone_has(const region *r, size_t page) { return r->gone && (r->gone[
 /* Marks pages of [offset, offset + size) of a region as no-access by the app's own choice or not. Under the lock. */
 static void noaccess_mark(region *r, size_t offset, size_t size, bool on)
 {
-    size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE;
+    size_t page = offset / MG_PAGE, end = (offset + size) / MG_PAGE, b;
     if (!r->noaccess) {
         if (!on) return;
         r->noaccess = (u8 *)mg_alloc(r->size / MG_PAGE / 8 + 1);
     }
     if (end > r->size / MG_PAGE) end = r->size / MG_PAGE;
-    for (; page < end; page++) {
-        u8 bit = (u8)(1u << (page & 7));
-        if (on) r->noaccess[page >> 3] |= bit;
-        else r->noaccess[page >> 3] &= (u8)~bit;
+    for (b = page >> 3; page < end && b <= (end - 1) >> 3; b++) {
+        if (on) r->noaccess[b] |= bits_in(b, page, end);
+        else r->noaccess[b] &= (u8)~bits_in(b, page, end);
     }
 }
 
 static bool noaccess_has(const region *r, size_t page) { return r->noaccess && (r->noaccess[page >> 3] & (1u << (page & 7))) != 0; }
+
+/*
+ * What the app made read-only of its anonymous memory, for a host that cannot say a page's access (mg_mem_page_state: every one but
+ * Windows). A fault at a page the app has is taken there for one this layer left without its access, which it is given
+ * (fix_fault_kind): a write into a page the app itself made read-only went on so, where Linux tells the app of it. With more
+ * of them than there is room for the oldest is forgotten, and is as it was. Under the lock.
+ */
+#define RO_MOST 256
+static struct { mg_addr lo, hi; } g_ro[RO_MOST];
+static u32 g_nro, g_ro_oldest;
+
+static void ro_add(mg_addr lo, mg_addr hi)
+{
+    u32 i;
+    for (i = 0; i < g_nro; i++) {
+        if (g_ro[i].hi == lo) g_ro[i].hi = hi;
+        else if (g_ro[i].lo == hi) g_ro[i].lo = lo;
+        else continue;
+        return;
+    }
+    i = g_nro < RO_MOST ? g_nro++ : g_ro_oldest++ % RO_MOST;
+    g_ro[i].lo = lo;
+    g_ro[i].hi = hi;
+}
+
+static void ro_mark(const u8 *p, size_t size, bool on)
+{
+    const mg_addr lo = (mg_addr)p, hi = lo + size;
+    u32 i;
+    for (i = 0; i < g_nro; i++) {
+        const mg_addr was_lo = g_ro[i].lo, was_hi = g_ro[i].hi;
+        if (was_hi <= lo || was_lo >= hi) continue;
+        if (was_lo < lo) {
+            g_ro[i].hi = lo;
+            if (was_hi > hi) ro_add(hi, was_hi);
+        } else if (was_hi > hi) {
+            g_ro[i].lo = hi;
+        } else {
+            g_ro[i--] = g_ro[--g_nro];
+        }
+    }
+    if (on && size) ro_add(lo, hi);
+}
+
+static bool ro_has(const u8 *page)
+{
+    u32 i;
+    for (i = 0; i < g_nro; i++) if ((mg_addr)page >= g_ro[i].lo && (mg_addr)page < g_ro[i].hi) return true;
+    return false;
+}
+
+/* Whether an access asked for is one to read, not to write. */
+static bool only_read(int prot) { return (prot & 7) && !(prot & G_PROT_WRITE); }
 static bool live_has(const region *r, size_t page) { return (r->live[page >> 3] & (1u << (page & 7))) != 0; }
 
 /*
@@ -2746,17 +2878,66 @@ static bool fixed_file_join(u8 *p, size_t len, int prot, int fd, u64 offset)
  * it comes (g_mmap_common), so that the rest stays held.
  */
 #define ART_HOLD_PIECE (1u << 20)
-#define ART_HOLD_PIECES 128
+/* (QNX: what holding addresses costs goes by their number, 40 us a megabyte, and they are free there as ART starts, what is mapped going lower:
+   the image's own and its oat file's, 33 MB of them.) */
+#define ART_HOLD_PIECES (MG_RESERVATION_PARTS ? 48 : 128)
 static u8 *g_art_hold[ART_HOLD_PIECES];
 static u8 *g_art_hold_base;
 static volatile i32 g_art_hold_left;
+
+/*
+ * ART's code copied to its place ahead of ART, by a thread of its own, on a host that lets no file it keeps in memory be run (QNX:
+ * mg_ram_files_root) and lets part of a reservation go (MG_RESERVATION_PARTS): the boot image's, 14 MB, and the framework's two
+ * files', 9. ART's main thread copied them itself as it mapped each .text, 330 of the 900 ms ART's start took on the BlackBerry
+ * Leap, with the second core idle.
+ *
+ * Where the boot image's go is known before ART is there: the image's header says the address its oat file was made for, in
+ * the range held for it. ART asks for a reservation at that address for the whole file, which is then made of the addresses held as
+ * they are, that code in them (ahead_adopt); the .text it maps over them finds itself there (ahead_there). The framework's files go
+ * anywhere: addresses are reserved for each here, and are what ART is answered as it asks for that file's reservation, which it names
+ * ("dalvik-ElfFile reservation for <file>"). What the thread has not come to yet when ART wants it, ART's thread copies as before.
+ */
+enum { AHEAD_NONE, AHEAD_LISTED, AHEAD_COPYING, AHEAD_THERE };
+enum { AHEAD_FILES = 3 };
+typedef struct ahead_file {
+    volatile i32 state;
+    u8 *lo, *hi;                       /* its code's pages */
+    u64 offset;                        /* and the file's bytes they hold: from here, */
+    size_t bytes;                      /* so many */
+    char *host;                        /* the file */
+    char *name;                        /* its reservation's, where it goes anywhere; NULL: the boot image's */
+    u8 *at;                            /* and the addresses reserved for that, until ART has them */
+    size_t size;
+} ahead_file;
+static ahead_file g_ahead[AHEAD_FILES];
+static volatile i32 g_aheads;          /* how many of them are something */
+
+/* Whoever changes pages that thread writes waits for it first; `gone`: they are to be there no more. */
+static void ahead_settle(const void *p, size_t size, bool gone)
+{
+    int i;
+    if (!g_aheads) return;
+    for (i = 0; i < AHEAD_FILES; i++) {
+        ahead_file *a = &g_ahead[i];
+        if (a->state == AHEAD_NONE || (const u8 *)p >= a->hi || (const u8 *)p + size <= a->lo) continue;
+        if (mg_atomic_cas(&a->state, AHEAD_LISTED, AHEAD_NONE) == AHEAD_LISTED) {
+            mg_atomic_add(&g_aheads, -1);
+            continue;
+        }
+        while (a->state == AHEAD_COPYING) mg_sleep_ns(1000000);
+        if (gone && mg_atomic_cas(&a->state, AHEAD_THERE, AHEAD_NONE) == AHEAD_THERE) mg_atomic_add(&g_aheads, -1);
+    }
+}
 
 void mg_mmap_hold_for_art(void *base)
 {
     int i, held = 0;
     if (sizeof(void *) != 4 || g_art_hold_base) return;
     g_art_hold_base = (u8 *)base;
-    for (i = 0; i < ART_HOLD_PIECES; i++) {
+    /* (All of it at once where parts of it can be given back.) */
+    if (MG_RESERVATION_PARTS && mg_mem_reserve_at(base, (size_t)ART_HOLD_PIECES * ART_HOLD_PIECE) == base)
+        for (; held < ART_HOLD_PIECES; held++) g_art_hold[held] = g_art_hold_base + (size_t)held * ART_HOLD_PIECE;
+    for (i = held; i < ART_HOLD_PIECES; i++) {
         g_art_hold[i] = (u8 *)mg_mem_reserve_at(g_art_hold_base + (size_t)i * ART_HOLD_PIECE, ART_HOLD_PIECE);
         if (g_art_hold[i]) held++;
     }
@@ -2788,6 +2969,7 @@ void mg_mmap_hold_for_art_drop(void)
 {
     int i, given = 0;
     if (!g_art_hold_base) return;
+    if (g_ahead[0].lo) ahead_settle(g_ahead[0].lo, 1, true);
     mg_lock_acquire(&g_region_lock);
     for (i = 0; i < ART_HOLD_PIECES; i++) {
         if (!g_art_hold[i]) continue;
@@ -2800,6 +2982,208 @@ void mg_mmap_hold_for_art_drop(void)
     if (given) mg_info("art: %d MB of the boot image's addresses given back: the app runs on Megler's VM", given);
 }
 
+static u32 oat_le16(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8; }
+static u32 oat_le32(const u8 *p) { return oat_le16(p) | oat_le16(p + 2) << 16; }
+
+#if MG_RESERVATION_PARTS
+static MG_HOSTCB void ahead_main(void *arg)
+{
+    int i;
+    (void)arg;
+    for (i = 0; i < AHEAD_FILES; i++) {
+        ahead_file *a = &g_ahead[i];
+        const size_t size = (size_t)(a->hi - a->lo);
+        size_t done = 0;
+        int err = 0;
+        mg_file *f;
+        bool ok;
+        if (mg_atomic_cas(&a->state, AHEAD_LISTED, AHEAD_COPYING) != AHEAD_LISTED) continue;
+        f = mg_file_open(a->host, MG_O_READ, &err);
+        ok = f && mg_mem_commit(a->lo, size, MG_PROT_RW);
+        while (ok && done < a->bytes) {
+            const size_t left = a->bytes - done, piece = left < ((size_t)1 << 20) ? left : (size_t)1 << 20;
+            ok = mg_file_pread(f, a->lo + done, piece, a->offset + done, &err) == (i64)piece;
+            done += piece;
+        }
+        ok = ok && mg_mem_protect(a->lo, size, MG_PROT_RX);
+        if (ok) mg_icache_flush(a->lo, size);
+        else mg_mem_decommit(a->lo, size);
+        if (f) mg_file_close(f);
+        if (!ok) mg_atomic_add(&g_aheads, -1);
+        mg_atomic_xchg(&a->state, ok ? AHEAD_THERE : AHEAD_NONE);
+    }
+}
+
+/*
+ * One of them put in the list: `host`, an oat file, whose first loadable segment goes to `begin` (NULL: anywhere, for the
+ * reservation of that name). False where it is not in memory, or no such file, or its place cannot be had.
+ */
+static bool ahead_list(ahead_file *a, char *host, u8 *begin, char *name)
+{
+    u8 elf[64], ph[32 * 16];
+    u64 first = 0, last = 0, offset = 0, size = 0, vaddr = 0;
+    int err = 0;
+    u32 i, count;
+    mg_stat st;
+    bool any = false, ok = false;
+    mg_file *f = mg_file_open(host, MG_O_READ, &err);
+    memset(&st, 0, sizeof(st));
+    memset(a, 0, sizeof(*a));
+    if (!f || !mg_file_in_memory(f) || !mg_file_stat(f, &st) || mg_file_pread(f, elf, sizeof(elf), 0, &err) != (i64)sizeof(elf) || memcmp(elf, "\177ELF\1\1", 6) ||
+        oat_le16(elf + 42) != 32 || (count = oat_le16(elf + 44)) > 16 || mg_file_pread(f, ph, count * 32, oat_le32(elf + 28), &err) != (i64)(count * 32)) goto out;
+    for (i = 0; i < count; i++) {
+        const u8 *h = ph + i * 32;
+        const u64 end = MG_ALIGN_UP((u64)oat_le32(h + 8) + oat_le32(h + 20), (u64)MG_PAGE);
+        if (oat_le32(h) != 1) continue;          /* PT_LOAD */
+        if (!any) first = oat_le32(h + 8);
+        any = true;
+        if (end > last) last = end;
+        if (!(oat_le32(h + 24) & 1) || size) continue;   /* PF_X */
+        offset = oat_le32(h + 4);
+        vaddr = oat_le32(h + 8);
+        size = oat_le32(h + 16);
+    }
+    if (!size || (offset & (MG_PAGE - 1)) || (vaddr & (MG_PAGE - 1)) || (first & (MG_PAGE - 1))) goto out;
+    if (name) {
+        a->size = (size_t)MG_ALIGN_UP(last - first, (u64)65536);
+        if (!(begin = a->at = (u8 *)mg_mem_reserve(a->size))) goto out;
+    }
+    a->lo = begin + (size_t)(vaddr - first);
+    a->hi = a->lo + MG_ALIGN_UP((size_t)size, MG_PAGE);
+    a->offset = offset;
+    /* (To the last page's end, as a mapping of the file shows it, or the file's.) */
+    a->bytes = (size_t)(a->hi - a->lo);
+    if (offset + a->bytes > st.size) a->bytes = (size_t)size;
+    if (!name) {
+        /* (In what is held, all of it.) */
+        if (a->lo < g_art_hold_base || a->hi > g_art_hold_base + (size_t)ART_HOLD_PIECES * ART_HOLD_PIECE) goto out;
+        for (i = 0; i < ART_HOLD_PIECES; i++)
+            if (g_art_hold_base + (size_t)(i + 1) * ART_HOLD_PIECE > a->lo && g_art_hold_base + (size_t)i * ART_HOLD_PIECE < a->hi && !g_art_hold[i]) goto out;
+    }
+    a->host = host;
+    a->name = name;
+    a->state = AHEAD_LISTED;
+    g_aheads++;
+    ok = true;
+out:
+    if (f) mg_file_close(f);
+    if (!ok) {
+        free(host);
+        free(name);
+    }
+    return ok;
+}
+#endif
+
+void mg_mmap_art_ahead(const char *root)
+{
+#if MG_RESERVATION_PARTS
+    static const char *const framework[] = { "megler-framework", "megler-framework-classes2" };
+    char *path = mg_sprintf("%s/framework/arm/boot.art", root);
+    u32 head[9], i;
+    int err = 0;
+    mg_file *f = mg_file_open(path, MG_O_READ, &err);
+    mg_thread *t;
+    /* (ART 9's ImageHeader: magic, version, image_begin_, image_size_, oat_checksum_, oat_file_begin_...) */
+    const bool ok = f && mg_file_pread(f, head, sizeof(head), 0, &err) == (i64)sizeof(head) && !memcmp(head, "art\n", 4);
+    if (f) mg_file_close(f);
+    free(path);
+    if (!ok || !g_art_hold_base || g_aheads || g_ahead[0].host) return;
+    if (!ahead_list(&g_ahead[0], mg_sprintf("%s/framework/arm/boot.oat", root), (u8 *)(uintptr_t)head[5], NULL)) return;
+    for (i = 0; i < MG_COUNT(framework); i++)
+        ahead_list(&g_ahead[1 + i], mg_sprintf("%s/framework/oat/arm/%s.odex", root, framework[i]), NULL,
+                   mg_sprintf("dalvik-ElfFile reservation for /system/megler-art/oat/arm/%s.odex", framework[i]));
+    t = mg_thread_start(ahead_main, NULL, 64 * 1024, "ART's code");
+    if (t) mg_thread_detach(t);
+#else
+    (void)root;
+#endif
+}
+
+/* The one of them a reservation asked for is for: at the boot image's address, all of its code in it; or by its name. */
+static ahead_file *ahead_for(const u8 *addr, size_t size, int fd)
+{
+    char *name = NULL;
+    ahead_file *found = NULL;
+    int i;
+    for (i = 0; i < AHEAD_FILES && !found; i++) {
+        ahead_file *a = &g_ahead[i];
+        if (a->state == AHEAD_NONE) continue;
+        if (!a->name) {
+            if (addr && addr <= a->lo && addr + size >= a->hi) found = a;
+        } else if (!addr && a->at && MG_ALIGN_UP(size, (size_t)65536) == a->size && (name || (fd >= 0 && (name = mg_fd_shm_name(fd)) != NULL)) && !strcmp(name, a->name)) {
+            found = a;
+        }
+    }
+    free(name);
+    return found;
+}
+
+/* The addresses [addr, addr + size), that code in them, the caller's: those of them held given to it as they are, the others reserved. NULL, all given back, where one could not be. */
+static u8 *ahead_adopt(u8 *addr, size_t size)
+{
+    u8 *const end = addr + size;
+    u8 *at = addr;
+    bool ok = true;
+    mg_lock_acquire(&g_region_lock);
+    while (at < end) {
+        const bool inside = at >= g_art_hold_base && at < g_art_hold_base + (size_t)ART_HOLD_PIECES * ART_HOLD_PIECE;
+        const size_t i = inside ? (size_t)(at - g_art_hold_base) / ART_HOLD_PIECE : 0;
+        u8 *const piece = g_art_hold_base + i * ART_HOLD_PIECE, *const next = !inside ? (at < g_art_hold_base ? g_art_hold_base : end) : piece + ART_HOLD_PIECE;
+        u8 *const to = next < end ? next : end;
+        if (inside && g_art_hold[i]) {
+            if (piece < at) mg_mem_release(piece, (size_t)(at - piece));
+            if (next > to) mg_mem_release(to, (size_t)(next - to));
+            g_art_hold[i] = NULL;
+            g_art_hold_left--;
+        } else if (mg_mem_reserve_at(at, (size_t)(to - at)) != at) {
+            ok = false;
+            break;
+        }
+        at = to;
+    }
+    mg_lock_release(&g_region_lock);
+    if (ok) return addr;
+    /* (Taken by another: what was had of it goes, and its pieces as for any mapping there.) */
+    ahead_settle(addr, size, true);
+    if (at > addr) mg_mem_release(addr, (size_t)(at - addr));
+    return NULL;
+}
+
+static ahead_file *ahead_is(const u8 *p, size_t len, int prot, u64 offset)
+{
+    int i;
+    for (i = 0; g_aheads && i < AHEAD_FILES; i++) {
+        ahead_file *a = &g_ahead[i];
+        if (a->state != AHEAD_NONE && p == a->lo && offset == a->offset && MG_ALIGN_UP(len, (size_t)MG_PAGE) == (size_t)(a->hi - a->lo) &&
+            (prot & 7) == (G_PROT_READ | G_PROT_EXEC)) return a;
+    }
+    return NULL;
+}
+
+/* Whether what is to be mapped at `p`, over memory of the app's, is that code, there already: waited for where it is just being copied. */
+static bool ahead_there(const u8 *p, size_t len, int prot, int flags, int fd, u64 offset)
+{
+    ahead_file *a = ahead_is(p, len, prot, offset);
+    char *path, *host;
+    const u64 began = mg_time_monotonic_ns();
+    u32 ino = 0;
+    bool same, there;
+    if (!a || (flags & (G_MAP_SHARED | G_MAP_ANONYMOUS)) || !(path = mg_fd_file_path(fd, &ino))) return false;
+    host = mg_fs_host_path(path);
+    same = host && !strcmp(host, a->host);
+    if (!same) mg_info("mmap: ART's code at %p, copied ahead of %s, is mapped of %s: read again", (void *)p, a->host, host ? host : path);
+    free(path);
+    free(host);
+    ahead_settle(p, 1, false);
+    there = mg_atomic_xchg(&a->state, AHEAD_NONE) == AHEAD_THERE;
+    if (there) mg_atomic_add(&g_aheads, -1);
+    if (same && there)
+        mg_info("mmap: %u KB of ART's code, of %s, copied to %p ahead of it (%u ms waited for)", (unsigned)(len >> 10), strrchr(a->host, '/') + 1, (void *)p,
+                (unsigned)((mg_time_monotonic_ns() - began) / 1000000u));
+    return same && there;
+}
+
 static void art_hold_give(const u8 *addr, size_t len)
 {
     size_t i, first, last;
@@ -2810,10 +3194,15 @@ static void art_hold_give(const u8 *addr, size_t len)
     if (last >= ART_HOLD_PIECES) last = ART_HOLD_PIECES - 1;
     mg_lock_acquire(&g_region_lock);
     for (i = first; i <= last; i++) {
+        size_t n = 1;
         if (!g_art_hold[i]) continue;
-        mg_mem_release(g_art_hold[i], ART_HOLD_PIECE);
-        g_art_hold[i] = NULL;
-        g_art_hold_left--;
+        while (MG_RESERVATION_PARTS && i + n <= last && g_art_hold[i + n]) n++;
+        mg_mem_release(g_art_hold[i], n * ART_HOLD_PIECE);
+        for (; n > 0; n--, i++) {
+            g_art_hold[i] = NULL;
+            g_art_hold_left--;
+        }
+        i--;
     }
     mg_lock_release(&g_region_lock);
 }
@@ -3097,8 +3486,6 @@ static bool oat_on(void)
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller);
 static u8 *bits_from(const u8 *bits, size_t from, size_t count, u32 *set);
 
-static u32 oat_le16(const u8 *p) { return (u32)p[0] | (u32)p[1] << 8; }
-static u32 oat_le32(const u8 *p) { return oat_le16(p) | oat_le16(p + 2) << 16; }
 static u64 oat_le64(const u8 *p) { return (u64)oat_le32(p) | (u64)oat_le32(p + 4) << 32; }
 
 /*
@@ -3370,10 +3757,15 @@ static void *oat_fixed(u8 *addr, size_t size, size_t len, int prot, int flags, i
     st.size = 0;
     view = host && mg_path_stat(host, &st, NULL) && !st.is_dir ? oat_extent(fd, st.size, &exec, &plain) : 0;
     if (view >= OAT_MIN && exec && !(s = mg_section_of_file(host, true))) {
-        /* (Not to be run from the file here: a view of what is only read.) */
+        /* (Not to be run from the file here: a view of what is only read. QNX runs no code out of an app's file.) */
         static volatile i32 said;
-        if (!mg_atomic_xchg(&said, 1))
+        if (!mg_atomic_xchg(&said, 1)) {
+#if defined(__QNX__)
+            mg_info("mmap: ART's code runs out of a copy in memory, its oat files' other parts are views (%s the first)", path);
+#else
             mg_warn("mmap: ART's oat file %s could not be opened to be run here: its views are read-only, its .text a copy", path);
+#endif
+        }
         view = MG_ALIGN_DOWN(plain, (size_t)MG_VIEW_GRANULE);
         exec = false;
     }
@@ -3488,12 +3880,19 @@ void mg_mmap_zero_lazy(u64 *mapped, u64 *touched)
     mg_lock_release(&g_region_lock);
 }
 
+#define FRESH_FROM ((size_t)256 << 10)
+
 static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, u64 offset, mg_addr caller)
 {
     size_t size = MG_ALIGN_UP(len, MG_PAGE), reserve = MG_ALIGN_UP(len, 65536);
     region *r;
     u8 *p;
-    art_hold_give((const u8 *)addr, reserve);
+    /* (ART's reservation for an oat file of its own whose code is there already: see "ART's code".) */
+    ahead_file *const ahead = g_aheads && !(flags & G_MAP_FIXED) && !(prot & 7) ? ahead_for((const u8 *)addr, size, fd) : NULL;
+    if (!ahead) {
+        if (addr && !((flags & G_MAP_FIXED) && ahead_is((const u8 *)addr, len, prot, offset))) ahead_settle(addr, size, (flags & G_MAP_FIXED) != 0);
+        art_hold_give((const u8 *)addr, reserve);
+    }
     /*
      * A private mapping of shared memory (ashmem, memfd) is anonymous memory for madvise: its pages given back are zero
      * when next touched. On Linux they are the region's again, and ART maps its heap so (MemMap over a new ashmem region,
@@ -3511,6 +3910,8 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
     char *lazy_path = NULL;
     mg_file *lazy = NULL;
     u64 lazy_size = 0;
+    /* (Mapped over other memory: what is not read of the file is made zero after the reading; what is, not before it as well.) */
+    bool stale = false;
     if (!len) {
         mg_set_errno(GE_INVAL);
         return G_MAP_FAILED;
@@ -3752,6 +4153,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             }
         }
         if (!(flags & G_MAP_ANONYMOUS) && !private_shm) r->anon = false;
+        ro_mark((const u8 *)addr, size, r->anon && only_read(prot));
         if ((prot & 7) || !(flags & G_MAP_ANONYMOUS)) r->opened = true;
         mem_note(!(prot & 7) ? 'N' : 'A', addr, size);
         view = r->view != NULL;
@@ -3771,15 +4173,34 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             free(lazy_path);
             lazy_path = NULL;
         }
+        /* (The boot image's code, there already.) */
+        if (!lazy_path && !view && ahead_there(p, len, prot, flags, fd, offset)) {
+            mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, copied ahead", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
+            return p;
+        }
+        /* (Not to be written nor run, of a file the host keeps in memory: the file's own pages there, nothing copied -- on QNX the vdex
+           of ART's boot image, 11 MB, and of the framework, 7.) */
+        if (!lazy_path && !view && !(flags & G_MAP_ANONYMOUS) && !private_shm && (prot & 7) == G_PROT_READ && mg_fd_file_map_over(fd, offset, len, p)) {
+            mg_trace("mmap(%p, %u, prot %d, flags 0x%x, fd %d) -> %p, a view of the file in memory", addr, (unsigned)len, prot, (unsigned)flags, fd, (void *)p);
+            return p;
+        }
         if (lazy_path) {
             /* (Filled as touched: what was there given back, see lazy_add.) */
             mg_mem_decommit(p, size);
         } else {
+            /*
+             * (Zero pages in the place of what is there: those of a big mapping fresh ones of the host's, given back and committed anew,
+             * which are zero as they are touched, not all of them written now. ART's boot image alone has 11 MB so for a moment, the
+             * place its oat file keeps for the DEX files, which their vdex is then mapped over; the framework's, 7.)
+             */
+            const bool zero = (flags & G_MAP_ANONYMOUS) || (private_shm && mg_fd_shm_zero(fd));
+            const bool fresh = zero && !view && size >= FRESH_FROM && mg_mem_decommit(p, size);
             if (!mg_mem_commit(p, size, MG_PROT_RW) || !mg_mem_protect(p, size, MG_PROT_RW)) {
                 mg_set_errno(GE_NOMEM);
                 return G_MAP_FAILED;
             }
-            memset(p, 0, size);
+            if (zero && !fresh) memset(p, 0, size);
+            else stale = !zero;
         }
     } else {
         /*
@@ -3798,15 +4219,30 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         const bool go = site && mg_ld_lib_is_go(mg_ld_lib_of((const void *)MG_CODE_ADDR(site)));
         /* (Shared memory never written, mapped privately, readable and writable: committed as touched, see zero_lazy_wanted.) */
         const bool zero_lazy = private_shm && !lazy_path && host_prot(prot) == MG_PROT_RW && zero_lazy_wanted(fd, size);
+        /* (Before the range an app's linker reserves for its library some room is left, and so that the range begins as far past 64 KB as the
+           library's bytes do in the APK, whose pages are then shown there: mg_ld_placed_before. The pages before it are the app's no more
+           than if it had unmapped them.) */
+        const size_t before = !addr && pieces_wanted(reserve, prot, flags) ? mg_ld_placed_before((const void *)MG_CODE_ADDR(caller)) : 0;
         size_t align = 0;
         bool pieced = false;
+        reserve += MG_ALIGN_UP(before, 65536);
         t_answer_refused = false;
         /* (A search over: the last answer was kept. Its refused places are forgotten.) */
         if (!searching) memset(t_refused, 0, sizeof(t_refused));
         p = NULL;
-        if (addr && !((mg_addr)addr & 0xFFFF)) {
+        if (ahead && !addr && reserve == ahead->size) {
+            p = ahead->at;
+            ahead->at = NULL;
+        }
+        /* (On any page's edge where a reservation may begin on one: ART's heap right after its boot image, which was reserved at that
+           hint's refusal somewhere else, given back, and asked for again with none -- 30 ms for its 256 MB on the BlackBerry Leap.) */
+        if (addr && !((mg_addr)addr & (MG_RESERVATION_PARTS ? MG_PAGE - 1 : 0xFFFF))) {
             if (hint_followed((const u8 *)addr, reserve, prot, flags, searching, caller)) {
-                p = (u8 *)mg_mem_reserve_at(addr, reserve);
+                if (ahead) p = ahead_adopt((u8 *)addr, reserve);
+                if (!p) {
+                    if (ahead) art_hold_give((const u8 *)addr, reserve);
+                    p = (u8 *)mg_mem_reserve_at(addr, reserve);
+                }
                 if (p) mg_atomic_add(&g_hints_followed, 1);
             }
             /* (Not under mg_mmap_set_follow_hints(2), 0.1.0.758's way, to compare: where the address is not free, anywhere.) */
@@ -3815,8 +4251,12 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             else if (!p) mg_atomic_add(&g_hints_passed, 1);
         }
         if (!p && !addr && go_lined_up(len, prot, flags)) p = reserve_lined_up(reserve, GO_ARENA, false, false);
-        /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends".) */
-        if (!p) p = (u8 *)reserve_app(reserve, lasting, !go);
+        /* (The app's at the top of what is free with what lasts, on a 32-bit host: see "the two ends". What finds no room there waits for that of a process that
+           has just ended, should it be on its way back: mg_ends_again. Not for a probe of a huge size, which is answered no everywhere.) */
+        if (!p) {
+            mg_ends ends = mg_ends_seen();
+            while (!(p = (u8 *)reserve_app(reserve, lasting, !go)) && reserve <= ((size_t)256 << 20) && mg_ends_again(&ends)) {}
+        }
         /* (The very place the caller has just given back untouched, again: somewhere else, see answer_again.) */
         if (p && searching && !lasting && was_refused(p, reserve)) p = answer_again(p, reserve, align, !go);
         /* (No room: one of the reserves of addresses given back for it, and the mapping tried once more there, mg_host.h; none
@@ -3853,14 +4293,16 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
         r->path_shared = (flags & G_MAP_SHARED) != 0;
         region_maker(r, caller);
         r->live = (u8 *)mg_alloc(reserve / MG_PAGE / 8 + 1);
-        region_mark(r, 0, size, true);
-        if (!(prot & 7)) noaccess_mark(r, 0, size, true);
+        region_mark(r, before, size, true);
+        if (!(prot & 7)) noaccess_mark(r, before, size, true);
         r->opened = (prot & 7) || !(flags & G_MAP_ANONYMOUS);
         if (!(flags & G_MAP_ANONYMOUS)) region_name(r, fd, offset, prot, flags);
         if (private_shm) r->shm_name = mg_fd_shm_name(fd);
         t_last_answer = p;
+        p += before;
         mg_lock_acquire(&g_region_lock);
         region_link(r);
+        if (r->anon && only_read(prot)) ro_mark(p, size, true);
         /* (Its pages as madvise leaves them: the app's, uncommitted, zero when first touched.) */
         if (zero_lazy) {
             gone_mark(r, 0, size, true);
@@ -3899,6 +4341,7 @@ static void *g_mmap_common(void *addr, size_t len, int prot, int flags, int fd, 
             if (n <= 0) break;
             got += (size_t)n;
         }
+        if (stale && got < size) memset(p + got, 0, size - got);
         if ((flags & G_MAP_SHARED) && (flags & G_MAP_FIXED)) {
             if (!fixed_file_join(p, len, prot, fd, offset))
                 mg_note_once("mmap: a shared file mapping over memory already mapped, elsewhere than where the region's copy of a file starts or "
@@ -4011,11 +4454,14 @@ static u8 *bits_from(const u8 *bits, size_t from, size_t count, u32 *set)
  * has no page of any more, given back to the host, and the region cut there (see "pieces"): those inside the range, and
  * the one at either end of it where the app had unmapped the rest of that piece before. They are one run: the region
  * then begins after it, ends before it, or ends before it with what follows a region of its own. Not the whole region,
- * which the caller gives back as a whole. Under the lock. The bytes given back.
+ * which the caller gives back as a whole. Under the lock. The bytes given back. `hold`: the places are held as they are given back, for the
+ * caller to let go of (mg_mem_hold_places); nothing is allocated after that.
  */
-static size_t region_cut(region *r, size_t offset, size_t size)
+static size_t region_cut(region *r, size_t offset, size_t size, bool hold)
 {
     size_t n = piece_count(r->size), first = offset / PIECE, last = (offset + size + PIECE - 1) / PIECE, lo, hi, cut_lo, cut_hi;
+    u8 *const base = r->base;
+    const size_t whole = r->size;
     region *t;
     if (!r->pieced || r->view || r->file || !size) return 0;
     if (last > n) last = n;
@@ -4025,8 +4471,6 @@ static size_t region_cut(region *r, size_t offset, size_t size)
     if (lo >= hi || (lo == 0 && hi == n)) return 0;
     cut_lo = lo * PIECE;
     cut_hi = hi == n ? r->size : hi * PIECE;
-    pieces_release(r->base, r->size, lo, hi);
-    g_pieces_given += cut_hi - cut_lo;
     if (hi < n) {
         /* What follows the run: a region of its own, as Linux splits a mapping that loses pages in its middle -- or, the run at the
            region's start, the region itself, moved up. */
@@ -4057,15 +4501,112 @@ static size_t region_cut(region *r, size_t offset, size_t size)
             t->serial = r->serial;
             *r = *t;
             free(t);
-            return cut_hi - cut_lo;
+        } else {
+            r->live_pages -= t->live_pages;
+            r->gone_pages -= t->gone_pages;
+            r->zero_pages -= t->zero_pages;
+            region_link(t);
         }
-        r->live_pages -= t->live_pages;
-        r->gone_pages -= t->gone_pages;
-        r->zero_pages -= t->zero_pages;
-        region_link(t);
     }
-    r->size = cut_lo;
+    if (lo) r->size = cut_lo;
+    if (hold) mg_mem_hold_places(true);
+    pieces_release(base, whole, lo, hi);
+    g_pieces_given += cut_hi - cut_lo;
     return cut_hi - cut_lo;
+}
+
+/*
+ * For the loader, which places a library in a reservation of the app's (ld/mg_ld_text.c, mg_ld_text_place): those of its pieces that
+ * hold no page of the app's outside [at, at + size) are taken out of the app's mapping, as if it had unmapped them, and given
+ * back to the host, for the library's views and reservations to be put there at once: [*lo, *hi), and the caller lets go of the places
+ * (mg_mem_hold_places) once they are. Only where they hold all of [need_lo, need_hi); false, nothing done, where they do not, or the
+ * range is not in one reservation of pieces.
+ */
+bool mg_mmap_lend(void *at, size_t size, const void *need_lo, const void *need_hi, u8 **lo, u8 **hi)
+{
+    region *r, **link;
+    size_t n, first, last, offset, end, from, to;
+    bool ok = false;
+    mg_lock_acquire(&g_region_lock);
+    for (link = &g_regions; (r = *link) != NULL && !((u8 *)at >= r->base && (u8 *)at < r->base + r->size); link = &r->next) { }
+    if (!r || !r->pieced || r->view || r->file || size > r->size - (size_t)((u8 *)at - r->base)) goto out;
+    offset = (size_t)((u8 *)at - r->base);
+    end = offset + size;
+    n = piece_count(r->size);
+    first = offset / PIECE;
+    if (!region_dead(r, first * PIECE, offset - first * PIECE)) first++;
+    /* (And those before it that hold none, which are the room left there, mg_ld_placed_before: nothing else would give them back.) */
+    while (first && region_dead(r, (first - 1) * PIECE, PIECE)) first--;
+    last = end / PIECE;
+    if (last < n && region_dead(r, end, last * PIECE + piece_size(r->size, last) - end)) last++;
+    if (first >= last) goto out;
+    from = first * PIECE;
+    to = last == n ? r->size : last * PIECE;
+    *lo = r->base + from;
+    *hi = r->base + to;
+    if ((const u8 *)need_lo < *lo || (const u8 *)need_hi > *hi) goto out;
+    gone_mark(r, from, to - from, false);
+    region_mark(r, from, to - from, false);
+    if (r->live_pages) {
+        ok = region_cut(r, from, to - from, true) != 0;
+    } else {
+        *link = r->next;
+        mg_mem_hold_places(true);
+        region_release(r);
+        region_free(r);
+        ok = true;
+    }
+out:
+    mg_lock_release(&g_region_lock);
+    return ok;
+}
+
+void mg_mmap_take_back(u8 *lo, u8 *hi, u8 *app)
+{
+    /* (Whole, or by 64 KB where some of it is somebody else's by now: each run that is there a mapping of its own. They join the
+       app's once the places are let go of: whoever has the mappings' lock may want those. What lies before the app's is nobody's, and
+       is free again then as well.) */
+    u8 *const first = lo + ((app > lo ? (size_t)(app - lo) : 0) & ~(size_t)65535);
+    const bool before = first > lo && mg_mem_reserve_at(lo, (size_t)(first - lo)) == lo;
+    region *made = NULL, *r;
+    u8 *at = first;
+    while (at < hi) {
+        size_t size = at == first ? (size_t)(hi - first) : 65536;
+        bool there = mg_mem_reserve_at(at, size) == at;
+        if (!there && size > 65536) {
+            size = 65536;
+            there = mg_mem_reserve_at(at, size) == at;
+        }
+        if (there) {
+            const size_t from = at < app ? (size_t)(app - at) : 0;
+            /* (Not mg_alloc: out of memory it takes one of the host's reserves of addresses, whose lock others hold as they wait for the places.) */
+            r = (region *)calloc(1, sizeof(*r));
+            if (r) {
+                r->live = (u8 *)calloc(1, size / MG_PAGE / 8 + 1);
+                r->noaccess = (u8 *)calloc(1, size / MG_PAGE / 8 + 1);
+            }
+            if (r && r->live && r->noaccess) {
+                r->base = at;
+                r->size = size;
+                region_mark(r, from, size - from, true);
+                noaccess_mark(r, from, size - from, true);
+                r->next = made;
+                made = r;
+            } else if (r) {
+                /* (Reserved still, and nobody's: as much is lost as cannot be written down.) */
+                region_free(r);
+            }
+        }
+        at += size;
+    }
+    mg_mem_hold_places(false);
+    if (before) mg_mem_release(lo, (size_t)(first - lo));
+    mg_lock_acquire(&g_region_lock);
+    while ((r = made) != NULL) {
+        made = r->next;
+        region_link(r);
+    }
+    mg_lock_release(&g_region_lock);
 }
 
 u64 mg_mmap_pieces_given(void)
@@ -4083,6 +4624,7 @@ static int g_munmap(void *addr, size_t len)
     size_t size = MG_ALIGN_UP(len, MG_PAGE);
     u8 *keep_lo, *keep_hi, *at, *end;
     mg_trace("munmap(%p, %u)", addr, (unsigned)len);
+    ahead_settle(addr, size, true);
     lazy_forget(addr, size);
     /* (System calls of code the app wrote there, made the core's, are no longer: mg_patch_code_written.) */
     if (size) mg_patch_code_forget((const u8 *)addr, size);
@@ -4109,8 +4651,8 @@ static int g_munmap(void *addr, size_t len)
      * be several regions here, cut where it lost pieces in its middle: region_cut.)
      */
     while (at < end) {
-        u8 *next = end;
-        size_t offset, n;
+        u8 *next = end, *whole_from;
+        size_t offset, n, whole;
         mg_lock_acquire(&g_region_lock);
         for (link = &g_regions; (r = *link) != NULL; link = &r->next) {
             if (at >= r->base && at < r->base + r->size) break;
@@ -4125,6 +4667,7 @@ static int g_munmap(void *addr, size_t len)
         n = (size_t)(end - at) < r->size - offset ? (size_t)(end - at) : r->size - offset;
         at += n;
         gone_mark(r, offset, n, false);
+        ro_mark(r->base + offset, n, false);
         region_mark(r, offset, n, false);
         if (!r->live_pages) {
             /* The last of it: the reservation goes back. (This thread's last answer, untouched: refused, see hint_followed.) */
@@ -4153,7 +4696,22 @@ static int g_munmap(void *addr, size_t len)
          * (region_cut). (Under the lock: once it is let go another thread may unmap the rest, and the addresses may be
          * someone else's the moment after.)
          */
-        if (!r->view) mg_mem_decommit(r->base + offset, n);
+        whole_from = r->base + offset;
+        whole = 0;
+        if (!r->view) {
+            u8 *const base = r->base;
+            size_t lo = offset, hi = offset;
+            /* (Those of its pieces that go whole need not be emptied first, where a piece is no reservation of its own.) */
+            if (MG_RESERVATION_PARTS && r->pieced && !r->file) {
+                lo = MG_ALIGN_UP(offset, (size_t)PIECE);
+                hi = offset + n == r->size ? offset + n : MG_ALIGN_DOWN(offset + n, (size_t)PIECE);
+                if (hi <= lo) lo = hi = offset;
+            }
+            whole_from = base + lo;
+            whole = hi - lo;
+            if (lo > offset) mg_mem_decommit(base + offset, lo - offset);
+            if (offset + n > hi) mg_mem_decommit(base + hi, offset + n - hi);
+        }
         /* (An oat view's pages unmapped: no access, as the reservation's that no segment was mapped over.) */
         else if (r->oat && mg_mem_protect(r->base + offset, n, MG_PROT_NONE)) oat_prots(r, offset, n, 0);
         mem_note('U', r->base + offset, n);
@@ -4161,7 +4719,8 @@ static int g_munmap(void *addr, size_t len)
             /* (Said, the first times, where it is much: Chrome's linker's range, of which its library took half.) */
             static volatile i32 said;
             const char *whose = r->pieced ? owner_name(r->maker, r->go) : NULL;
-            size_t cut = region_cut(r, offset, n);
+            size_t cut = region_cut(r, offset, n, false);
+            if (whole && !cut) mg_mem_decommit(whole_from, whole);
             mg_lock_release(&g_region_lock);
             if (cut >= PIECED_MIN / 2 && mg_atomic_add(&said, 1) <= 16)
                 mg_info("mmap: %u MB of a reservation (%s) that the app unmapped are the system's again, given back a megabyte at a time",
@@ -4279,7 +4838,7 @@ static void *g_mremap(void *old, size_t old_size, size_t new_size, int flags)
 
 /*
  * Pages of the app's libraries (not mmap'd memory, so no region's) asked to be writable and executable at once: an inline
- * hook patching the app's own code. Few, and never given back: a hook stays as long as the library. Under g_region_lock.
+ * hook patching the app's own code. Few, and kept as long as the library (mg_mmap_code_gone). Under g_region_lock.
  *
  * What the pages held when asked for so is kept (before) until they are made not writable again, and what the app changed
  * in them is said then, by library, function and offset: the patch of each hook, in the log.
@@ -4301,15 +4860,43 @@ static bool wx_code_add(u8 *p, size_t size)
     for (i = 0; i < g_wx_code_count; i++)
         if (p >= g_wx_code[i].lo && p + size <= g_wx_code[i].hi) break;
     if (i == g_wx_code_count) {
-        if (g_wx_code_count == MG_COUNT(g_wx_code)) return false;
+        for (i = 0; i < g_wx_code_count && g_wx_code[i].lo; i++) {}
+        if (i == MG_COUNT(g_wx_code)) return false;
         g_wx_code[i].lo = p;
         g_wx_code[i].hi = p + size;
         g_wx_code[i].before = NULL;
-        g_wx_code_count++;
+        if (i == g_wx_code_count) g_wx_code_count++;
     }
     if (!g_wx_code[i].before && (g_wx_code[i].before = malloc((size_t)(g_wx_code[i].hi - g_wx_code[i].lo))) != NULL)
         memcpy(g_wx_code[i].before, g_wx_code[i].lo, (size_t)(g_wx_code[i].hi - g_wx_code[i].lo));
     return true;
+}
+
+/*
+ * A library's addresses given back: what the app patched in it is no more, and what comes to lie there next is another's. Kept
+ * past the library, the range of its hook was taken for the next one's there, and copied whole as a page of that was made
+ * writable: 548 KB of which three pages were still mapped (the core's tests on a BlackBerry Leap, once in two runs).
+ */
+void mg_mmap_code_gone(const void *at, size_t size)
+{
+    const u8 *lo = (const u8 *)at, *hi = lo + size;
+    u32 i;
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < g_wx_code_count; i++) {
+        if (!g_wx_code[i].lo || g_wx_code[i].lo >= hi || g_wx_code[i].hi <= lo) continue;
+        free(g_wx_code[i].before);
+        g_wx_code[i].lo = g_wx_code[i].hi = g_wx_code[i].before = NULL;
+    }
+    mg_lock_release(&g_region_lock);
+}
+
+u32 mg_mmap_code_kept(void)
+{
+    u32 i, n = 0;
+    mg_lock_acquire(&g_region_lock);
+    for (i = 0; i < g_wx_code_count; i++) n += g_wx_code[i].lo != NULL;
+    mg_lock_release(&g_region_lock);
+    return n;
 }
 
 static void hex_of(char *out, const u8 *b, size_t n)
@@ -4592,6 +5179,7 @@ static int g_mprotect(void *addr, size_t len, int prot)
         mg_set_errno(GE_INVAL);
         return -1;
     }
+    ahead_settle(addr, size, false);
     lazy_settle(p, size);
     /* (Over an oat view and what lies next to it -- the rest of ART's reservation, a region of its own: each in turn.) */
     if (g_oat_count && size) {
@@ -4687,6 +5275,7 @@ static int g_mprotect(void *addr, size_t len, int prot)
             size_t off = (size_t)(p - r->base), n = size < r->size - off ? size : r->size - off;
             if (r->gone_pages) gone_mark(r, off, n, false);
             noaccess_mark(r, off, n, !(prot & 7));
+            ro_mark(p, n, r->anon && only_read(prot));
             if (r->oat) oat_prots(r, off, n, prot);
             if (prot & 7) r->opened = true;
             if (r->file) r->file_prot = host_prot(prot);
@@ -5001,7 +5590,7 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
         if (r && r->anon && !r->view && !r->file && !r->wx) {
             size_t index = (size_t)(page - r->base) / MG_PAGE;
             known = mg_mem_page_state(page, &committed, &prot);
-            if (live_has(r, index) && !noaccess_has(r, index)) {
+            if (live_has(r, index) && !noaccess_has(r, index) && (known || !ro_has(page))) {
                 /* Not committed: committed again, zero. Committed with no access, which the app did not ask for: given it back. */
                 if (!known || !committed) heal = mg_mem_commit(page, MG_PAGE, MG_PROT_RW);
                 else if (prot == MG_PROT_NONE) heal = mg_mem_protect(page, MG_PAGE, MG_PROT_RW);
@@ -5012,10 +5601,27 @@ static bool fix_fault_kind(mg_addr address, bool write, bool exec, mg_addr pc)
         mg_lock_release(&g_region_lock);
         if (heal) {
             static volatile i32 said;
-            if (mg_atomic_add(&said, 1) <= 8)
+            /* (Where the host does not say a page's state, two threads that touch one given back at once look so: the second's fault, too late.) */
+            if (!known) {
+                if (mg_atomic_add(&said, 1) <= 2)
+                    mg_info("mmap: a fault at %08x, a page of the app's that is there or lost its access: given it (this host does not say which); its last changes:%s",
+                            (unsigned)address, events[0] ? events : " none kept");
+            } else if (mg_atomic_add(&said, 1) <= 8)
                 mg_warn("mmap: a page of the app's at %08x was %s and not marked given back (%s), %s; its last changes:%s", (unsigned)(mg_addr)page,
                         known && committed ? "committed with no access" : "not committed", write ? "written" : "read",
                         known && committed ? "given access again" : "committed again", events[0] ? events : " none kept");
+            mg_atomic_add(&g_fixed_heal, 1);
+            return true;
+        }
+        /* A page of the heap's, in which the app has freed a block and reads it again (g_freed_mb). */
+        if (!write && !r && freed_near(address) && mg_mem_page_state(page, &committed, &prot) && !committed && mg_mem_commit(page, MG_PAGE, MG_PROT_RW)) {
+            if (mg_atomic_add(&g_freed_reads, 1) <= 8) {
+                const char *lib = NULL;
+                const void *base = NULL, *sym = NULL;
+                mg_ld_symbol_at((const void *)pc, &lib, &sym, &base);
+                mg_warn("malloc: %s+0x%x read %08x, in a block the app has freed: its page, which the heap had given back, is there again, zero (on "
+                        "Android it stays)", lib ? lib : "code of no library", (unsigned)(base ? pc - (mg_addr)base : pc), (unsigned)address);
+            }
             mg_atomic_add(&g_fixed_heal, 1);
             return true;
         }
@@ -5198,6 +5804,24 @@ void mg_mmap_files_free(mg_mmap_file *files, u32 count)
     u32 i;
     for (i = 0; i < count; i++) free(files[i].path);
     free(files);
+}
+
+bool mg_mmap_named_at(const void *p, char *name, size_t cap, u64 *offset)
+{
+    region *r;
+    bool is = false;
+    size_t i;
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(p);
+    if (r && (r->path || r->shm_name)) {
+        const char *slash = r->path ? strrchr(r->path, '/') : NULL;
+        mg_strlcpy(name, slash ? slash + 1 : r->path ? r->path : r->shm_name, cap);
+        *offset = (u64)((const u8 *)p - r->base) + (r->path ? r->path_offset : 0);
+        is = true;
+    }
+    mg_lock_release(&g_region_lock);
+    for (i = 0; is && name[i]; i++) if (name[i] == ' ') name[i] = '-';
+    return is;
 }
 
 const char *mg_mmap_whose(const void *base)
@@ -5482,7 +6106,8 @@ static int g_madvise(void *addr, size_t len, int advice)
             continue;
         }
         if (r->base + r->size < stop) stop = r->base + r->size;
-        if (r->anon && !r->view && !r->file) {
+        /* (What is given back already, or was not touched since it was mapped, is as it is to be: ART gives its whole new heap back, 256 MB.) */
+        if (r->anon && !r->view && !r->file && !all_gone(r, (size_t)(p - r->base), (size_t)(stop - p))) {
             size_t discarded = mg_mem_discard(p, (size_t)(stop - p), given_back, r);
             given += discarded;
             if (go && discarded) kept += gone_kept(r, (size_t)(p - r->base), (size_t)(stop - p), &failed);
@@ -5519,6 +6144,7 @@ static int g_msync(void *addr, size_t len, int flags)
 {
     (void)flags;
     write_back_range(addr, len);
+    mg_view_write_out(addr, len);
     return 0;
 }
 static int g_mincore(void *addr, size_t len, u8 *vec)

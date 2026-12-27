@@ -1,0 +1,55 @@
+
+    // Megler: Java 10's transferTo and Java 11's nullReader, which Android has from Android 13 (API 33).
+
+    public static Reader nullReader() {
+        return new Reader() {
+            private volatile boolean closed;
+
+            private void open() throws IOException {
+                if (closed) {
+                    throw new IOException("Stream closed");
+                }
+            }
+
+            @Override
+            public int read() throws IOException {
+                open();
+                return -1;
+            }
+
+            @Override
+            public int read(char[] c, int off, int len) throws IOException {
+                java.util.Objects.checkFromIndexSize(off, len, c.length);
+                open();
+                return len == 0 ? 0 : -1;
+            }
+
+            @Override
+            public boolean ready() throws IOException {
+                open();
+                return false;
+            }
+
+            @Override
+            public long skip(long n) throws IOException {
+                open();
+                return 0L;
+            }
+
+            @Override
+            public void close() {
+                closed = true;
+            }
+        };
+    }
+
+    public long transferTo(Writer out) throws IOException {
+        java.util.Objects.requireNonNull(out, "out");
+        char[] c = new char[8192];
+        long all = 0;
+        for (int r; (r = read(c, 0, c.length)) >= 0; ) {
+            out.write(c, 0, r);
+            all += r;
+        }
+        return all;
+    }

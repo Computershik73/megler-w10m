@@ -133,7 +133,7 @@ WEBP="${MEGLER_WEBP:-$ROOT/build/webp}"
 # another way there, mg_host_android.c).
 FLAGS=(--target=$TRIPLE$API "--sysroot=$SYSROOT" "${ARCH_FLAGS[@]}" -std=gnu11 -O2 -g -fPIC -femulated-tls
   -fno-omit-frame-pointer -ffunction-sections -fdata-sections
-  -D_GNU_SOURCE -DMG_HOST_ANDROID=1 -Icore/include -Icore/third_party/zlib -Icore/third_party/libxaac "${OPT[@]}"
+  -D_GNU_SOURCE -DMG_HOST_ANDROID=1 -Icore/include -Icore/third_party/zlib -Icore/third_party/libxaac -Icore/third_party/libvpx "${OPT[@]}"
   -Wall -Wextra -Wno-unused-parameter -Wno-sign-compare -Wno-missing-field-initializers -Wno-format-truncation
   -Wno-unknown-warning-option -Werror=implicit-function-declaration -Werror=int-conversion
   -Werror=incompatible-function-pointer-types -Werror=unguarded-availability -Werror=partial-availability)

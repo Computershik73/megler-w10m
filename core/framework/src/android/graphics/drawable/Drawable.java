@@ -30,7 +30,7 @@ public abstract class Drawable {
     public abstract void draw(Canvas c);
     public void setAlpha(int a) {}
     public int getAlpha() { return 255; }
-    public void setColorFilter(ColorFilter f) { mColorFilter = f; }
+    public void setColorFilter(ColorFilter f) { mColorFilter = f; invalidateSelf(); }
     public void setColorFilter(int color, PorterDuff.Mode m) { setColorFilter(new PorterDuffColorFilter(color, m)); }
     public ColorFilter getColorFilter() { return mColorFilter; }
     public void clearColorFilter() { setColorFilter(null); }
@@ -96,13 +96,24 @@ public abstract class Drawable {
         if (mTintList == null) return null;
         return new BlendModeColorFilter(mTintList.getColorForState(getState(), mTintList.getDefaultColor()), mTintMode);
     }
+    /*
+     * For a drawable whose paint an app can have (getPaint): a colour filter is the paint's own, whoever put it there, and the tint's goes on it
+     * for one drawing, where it has none. True: it was put on, and is to be taken off after the drawing. (The paint's was written over at every
+     * drawing: an icon greyed with getPaint().setColorFilter had its own colours.)
+     */
+    boolean meglerTintOn(Paint paint) {
+        if (mTintList == null || paint.getColorFilter() != null) return false;
+        paint.setColorFilter(meglerTintFilter());
+        return true;
+    }
     void updateTint() {}
     public void setHotspot(float x, float y) {}
     public void setHotspotBounds(int l, int t, int r, int b) {}
     public void getHotspotBounds(Rect out) { out.set(mBounds); }
 
     public boolean isStateful() { return mTintList != null && mTintList.isStateful(); }
-    public boolean hasFocusStateSpecified() { return false; }
+    /** Whether what is drawn says itself that the focus is there (View draws a highlight where nothing does). */
+    public boolean hasFocusStateSpecified() { return mTintList != null && mTintList.hasFocusStateSpecified(); }
     public boolean setState(int[] state) {
         if (!java.util.Arrays.equals(mState, state)) { mState = state; return onStateChange(state); }
         return false;
@@ -123,8 +134,31 @@ public abstract class Drawable {
     public boolean getPadding(Rect padding) { padding.set(0, 0, 0, 0); return false; }
     public Insets getOpticalInsets() { return Insets.NONE; }
     public void getOutline(Outline o) { o.setRect(getBounds()); o.setAlpha(0); }
-    public Drawable mutate() { return this; }
-    public ConstantState getConstantState() { return null; }
+    /**
+     * Megler: what the drawables of one resource have in common until they are made their own (mutate): one constant state, as Android's Resources hands
+     * out drawables of one state from its cache. An app asks it which picture a view has -- "is this button the filled star?" -- by
+     * view.getDrawable().getConstantState() == getDrawable(R.drawable.star).getConstantState(), and it never was. A copy is of the one that was asked last.
+     */
+    public static final class Same extends ConstantState {
+        private ConstantState now;
+        @Override public Drawable newDrawable() { return now.newDrawable(); }
+        @Override public Drawable newDrawable(Resources res) { return now.newDrawable(res); }
+        @Override public Drawable newDrawable(Resources res, Resources.Theme t) { return now.newDrawable(res, t); }
+        @Override public int getChangingConfigurations() { return now.getChangingConfigurations(); }
+        @Override public boolean canApplyTheme() { return now.canApplyTheme(); }
+    }
+    private Same mMeglerSame;
+    public final void meglerSame(Same s) { mMeglerSame = s; }
+    public Drawable mutate() { mMeglerSame = null; return this; }
+    /* (A container's has its children, which an app may change by it: each its own.) */
+    public ConstantState getConstantState() {
+        final ConstantState own = meglerState();
+        if (mMeglerSame == null || own == null || own instanceof DrawableContainer.DrawableContainerState) return own;
+        mMeglerSame.now = own;
+        return mMeglerSame;
+    }
+    /** This kind's constant state, null where it has none. */
+    protected ConstantState meglerState() { return null; }
     public boolean canApplyTheme() { return false; }
     public void applyTheme(Resources.Theme t) {}
     public Region getTransparentRegion() { return null; }

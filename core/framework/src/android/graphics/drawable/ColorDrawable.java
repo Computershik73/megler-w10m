@@ -31,7 +31,7 @@ public class ColorDrawable extends Drawable {
     }
     @Override public void getOutline(Outline o) { o.setRect(getBounds()); o.setAlpha(getAlpha() / 255f); }
     /* The colour as it is used, the one it was made of, and the tint, as they are when the state is asked for (a copy had the last alone). */
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         final int base = mBase, use = mUse;
         final android.content.res.ColorStateList tint = mTintList;
         final BlendMode mode = mTintMode;

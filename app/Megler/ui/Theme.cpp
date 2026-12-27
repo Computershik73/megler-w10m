@@ -816,6 +816,14 @@ void setVisible(UIElement const& element, bool visible) {
     if (element) element.Visibility(visible ? Visibility::Visible : Visibility::Collapsed);
 }
 
+void setRunning(ProgressBar const& bar, bool running) {
+    if (bar && bar.IsIndeterminate() != running) bar.IsIndeterminate(running);
+}
+
+void setRunning(ProgressRing const& ring, bool running) {
+    if (ring && ring.IsActive() != running) ring.IsActive(running);
+}
+
 // MARK: LineList
 
 LineList::LineList(size_t capacity) : capacity_(capacity) {

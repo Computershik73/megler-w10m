@@ -3,7 +3,16 @@ package android.view;
 public class ViewConfiguration {
     private final float d;
     private ViewConfiguration(float density) { d = density; }
-    public static ViewConfiguration get(android.content.Context c) { return new ViewConfiguration(megler.Native.density()); }
+    /** @deprecated of no screen: get(Context). */
+    @Deprecated public ViewConfiguration() { this(1); }
+    /* (One for all, as Android keeps one for each density: it is asked for at every turn.) */
+    private static ViewConfiguration sLast;
+    public static ViewConfiguration get(android.content.Context c) {
+        final float density = megler.Native.density();
+        ViewConfiguration v = sLast;
+        if (v == null || v.d != density) sLast = v = new ViewConfiguration(density);
+        return v;
+    }
     public static int getScrollBarSize() { return 4; }
     public int getScaledScrollBarSize() { return (int) (4 * d + 0.5f); }
     public static int getScrollBarFadeDuration() { return 250; }
@@ -41,7 +50,8 @@ public class ViewConfiguration {
     public int getScaledOverscrollDistance() { return 0; }
     public int getScaledOverflingDistance() { return (int) (6 * d + 0.5f); }
     public static int getMaximumDrawingCacheSize() { return 480 * 800 * 4; }
-    public int getScaledMaximumDrawingCacheSize() { return getMaximumDrawingCacheSize(); }
+    /* As much as the screen is, four bytes a pixel. */
+    public int getScaledMaximumDrawingCacheSize() { return 4 * megler.Native.screenWidth() * megler.Native.screenHeight(); }
     public boolean hasPermanentMenuKey() { return false; }
     public boolean shouldShowMenuShortcutsWhenKeyboardPresent() { return false; }
     public static long getDefaultActionModeHideDuration() { return 2000; }
@@ -53,38 +63,40 @@ public class ViewConfiguration {
     public static final int MIN_TEXT_CURSOR_BLINK_INTERVAL_MS = 333;
     public static final int NO_BLINK_TEXT_CURSOR_BLINK_INTERVAL_MS = 0;
     public static final int NO_HAPTIC_SCROLL_TICK_INTERVAL = 2147483647;
-    public static float getAmbiguousGestureMultiplier() { return 0f; }
-    public static int getDoubleTapSlop() { return 0; }
-    public static int getHoverTooltipHideShortTimeout() { return 0; }
-    public static int getHoverTooltipHideTimeout() { return 0; }
-    public static int getHoverTooltipShowTimeout() { return 0; }
-    public static int getLongPressTooltipHideTimeout() { return 0; }
-    public static long getSendRecurringAccessibilityEventsInterval() { return 0L; }
+    public static float getAmbiguousGestureMultiplier() { return 2f; }
+    public static int getDoubleTapSlop() { return 100; }
+    public static int getHoverTooltipHideShortTimeout() { return 3000; }
+    public static int getHoverTooltipHideTimeout() { return 15000; }
+    public static int getHoverTooltipShowTimeout() { return 500; }
+    public static int getLongPressTooltipHideTimeout() { return 1500; }
+    public static long getSendRecurringAccessibilityEventsInterval() { return 100L; }
     public static void resetCacheForTesting() {}
     public static void setInstanceForTesting(android.content.Context p0, android.view.ViewConfiguration p1) {}
-    public long getAccessibilityShortcutKeyTimeout() { return 0L; }
-    public long getAccessibilityShortcutKeyTimeoutAfterConfirmation() { return 0L; }
-    public long getDeviceGlobalActionKeyTimeout() { return 0L; }
-    public int getDoubleTapMinTimeMillis() { return 0; }
-    public int getDoubleTapTimeoutMillis() { return 0; }
+    public long getAccessibilityShortcutKeyTimeout() { return 3000L; }
+    public long getAccessibilityShortcutKeyTimeoutAfterConfirmation() { return 1000L; }
+    public long getDeviceGlobalActionKeyTimeout() { return 500L; }
+    public int getDoubleTapMinTimeMillis() { return getDoubleTapMinTime(); }
+    public int getDoubleTapTimeoutMillis() { return getDoubleTapTimeout(); }
     public int getHapticScrollFeedbackTickInterval(int p0, int p1, int p2) { return 0; }
-    public int getLongPressTimeoutMillis() { return 0; }
-    public int getMultiPressTimeoutMillis() { return 0; }
-    public float getScaledAmbiguousGestureMultiplier() { return 0f; }
-    public int getScaledDoubleTapTouchSlop() { return 0; }
-    public int getScaledHandwritingGestureLineMargin() { return 0; }
-    public int getScaledHandwritingSlop() { return 0; }
-    public int getScaledMaximumFlingVelocity(int p0, int p1, int p2) { return 0; }
-    public int getScaledMinScrollbarTouchTarget() { return 0; }
-    public int getScaledMinimumFlingVelocity(int p0, int p1, int p2) { return 0; }
-    public int getScaledScrollFactor() { return 0; }
+    public int getLongPressTimeoutMillis() { return getLongPressTimeout(); }
+    public int getMultiPressTimeoutMillis() { return getMultiPressTimeout(); }
+    public float getScaledAmbiguousGestureMultiplier() { return 2f; }
+    public int getScaledDoubleTapTouchSlop() { return getScaledTouchSlop(); }
+    public int getScaledHandwritingGestureLineMargin() { return (int) (16 * d + 0.5f); }
+    public int getScaledHandwritingSlop() { return (int) (2 * d + 0.5f); }
+    public int getScaledMinScrollbarTouchTarget() { return (int) (48 * d + 0.5f); }
+    /* (Of a device that is there and has the axis; none is flung by another.) */
+    private static boolean flings(int device, int axis, int source) { InputDevice i = InputDevice.getDevice(device); return i != null && i.getMotionRange(axis, source) != null; }
+    public int getScaledMaximumFlingVelocity(int device, int axis, int source) { return flings(device, axis, source) ? getScaledMaximumFlingVelocity() : Integer.MIN_VALUE; }
+    public int getScaledMinimumFlingVelocity(int device, int axis, int source) { return flings(device, axis, source) ? getScaledMinimumFlingVelocity() : Integer.MAX_VALUE; }
+    public int getScaledScrollFactor() { return (int) getScaledVerticalScrollFactor(); }
     public long getScreenshotChordKeyTimeout() { return 0L; }
-    public float getScrollFrictionAmount() { return 0f; }
-    public int getSmartSelectionInitializedTimeout() { return 0; }
-    public int getSmartSelectionInitializingTimeout() { return 0; }
-    public int getTapTimeoutMillis() { return 0; }
-    public int getTextCursorBlinkIntervalMillis() { return 0; }
-    public boolean isFadingMarqueeEnabled() { return false; }
+    public float getScrollFrictionAmount() { return getScrollFriction(); }
+    public int getSmartSelectionInitializedTimeout() { return 200; }
+    public int getSmartSelectionInitializingTimeout() { return 500; }
+    public int getTapTimeoutMillis() { return getTapTimeout(); }
+    public int getTextCursorBlinkIntervalMillis() { return DEFAULT_TEXT_CURSOR_BLINK_INTERVAL_MS; }
+    public boolean isFadingMarqueeEnabled() { return true; }
     public boolean isHapticScrollFeedbackEnabled(int p0, int p1, int p2) { return false; }
     public boolean isPreferKeepClearForFocusEnabled() { return false; }
     public boolean isViewBasedRotaryEncoderHapticScrollFeedbackEnabled() { return false; }

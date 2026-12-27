@@ -304,6 +304,7 @@ enum {
     SC_X18,                            /* Windows: the guest's x18 while x18 holds the TEB, before the frame has it */
     SC_TEB,                            /* Windows: the thread's TEB (MG_TCB_HOST), 0 where it is not known */
     SC_TRANSLATED,                     /* x64 guest stack bounds, no Windows ARM64 TEB */
+    SC_BUSY,                           /* how many calls through the block are under way (the core's alone) */
     SC_WORDS = 16
 };
 
@@ -342,7 +343,44 @@ void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block)
     return block;
 }
 
-void mg_patch_syscall_stack_free(void *block) { mg_mem_release((u8 *)block + SC_WORDS * sizeof(mg_addr) - SC_STACK, SC_STACK); }
+/* (By its reservation: a thread that ends inside a signal's handler has the handler's block, mg_patch_syscall_stack_inner's.) */
+void mg_patch_syscall_stack_free(void *block) { mg_mem_release((void *)((mg_addr *)block)[SC_BASE], SC_STACK); }
+
+void *mg_patch_syscall_stack_inner(void *words, mg_addr here, bool *busy, bool *on_block)
+{
+    const mg_addr *block = (const mg_addr *)words;
+    mg_addr *inner, at;
+    *busy = block && block[SC_BUSY] > 0;
+    *on_block = *busy && here >= block[SC_BASE] && here < (mg_addr)block;
+    if (!*busy) return NULL;
+    at = (*on_block ? here - 4096 : (mg_addr)block - 1024) & ~(mg_addr)15;
+    if (at < block[SC_LIMIT] + 32 * 1024) return NULL;
+    inner = (mg_addr *)at;
+    memset(inner, 0, SC_WORDS * sizeof(mg_addr));
+    inner[SC_OWN_LO] = block[SC_OWN_LO];
+    inner[SC_OWN_HI] = block[SC_OWN_HI];
+    inner[SC_LIMIT] = block[SC_LIMIT];
+    inner[SC_BASE] = block[SC_BASE];
+    inner[SC_TEB] = block[SC_TEB];
+    inner[SC_TRANSLATED] = block[SC_TRANSLATED];
+    return inner;
+}
+
+/* x0 the argument, x1 the function, x2 the stack's top. */
+__asm__(".text\n"
+        ".p2align 4\n"
+        ".globl mg_patch_on_stack\n"
+        ".hidden mg_patch_on_stack\n"
+        ".type mg_patch_on_stack, %function\n"
+        "mg_patch_on_stack:\n"
+        "stp x29, x30, [sp, #-16]!\n"
+        "mov x29, sp\n"
+        "mov sp, x2\n"
+        "blr x1\n"
+        "mov sp, x29\n"
+        "ldp x29, x30, [sp], #16\n"
+        "ret\n"
+        ".size mg_patch_on_stack, .-mg_patch_on_stack\n");
 
 /*
  * The call the entry makes, on the stack it chose (`on_block`: the block's): `frame` x0..x30 as at the svc and its sp
@@ -385,7 +423,10 @@ long mg_arm64_syscall_call(const mg_addr *frame, mg_addr back, mg_addr *block, l
 #endif
     for (i = 0; i < 6; i++) args[i] = (long)frame[i];
     mg_core_count_svc(on_block != 0);
+    /* (Under way: a signal's handler run inside it is given words of its own for its calls, mg_patch_syscall_stack_inner.) */
+    block[SC_BUSY]++;
     result = mg_bionic_syscall((long)frame[8], args, site);
+    block[SC_BUSY]--;
 #if defined(MG_CORE_ELF)
     if (made && tp[1]) {
         mg_gthread *g = (mg_gthread *)tp[1];

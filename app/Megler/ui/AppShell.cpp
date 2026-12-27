@@ -107,6 +107,7 @@ static void watchUiThread(winrt::Windows::UI::Core::CoreDispatcher dispatcher) {
 
 AppShell::~AppShell() {
     if (timer_) timer_.Stop();
+    if (quickTimer_) quickTimer_.Stop();
 }
 
 AppShell::Stack& AppShell::currentStack() { return *stacks_[size_t(selectedTab_)]; }
@@ -217,6 +218,7 @@ UIElement AppShell::root() {
     timer_.Interval(std::chrono::milliseconds(250));
     timer_.Tick([this](auto&&, auto&&) { poll(); });
     timer_.Start();
+    if (appPackage::isSingleApp()) lookQuickly();
     return root_;
 }
 
@@ -247,6 +249,11 @@ void AppShell::applyFullScreen(bool fullScreen, unsigned orientations, bool hide
     if (fullScreen == fullScreen_ && orientations == orientations_ && hideStatus == hideStatus_ && hideNavigation == hideNavigation_ &&
         lightStatus == lightStatus_)
         return;
+    // Out of sight nothing of the phone's is asked for: it is kept as it was, and what differs is asked for once the window is
+    // seen again (VisibilityChanged). An app goes on behind another -- Facebook, left a few seconds after it was opened, asked
+    // for another orientation while its start went on --, and Windows' AutoRotationPreferences then wrote through null in
+    // CoreUIComponents.dll and ended the process (HP Elite x3, 994).
+    if (!windowVisible_) return;
     const bool turn = fullScreen != fullScreen_ || orientations != orientations_;
     fullScreen_ = fullScreen;
     orientations_ = orientations;
@@ -429,6 +436,7 @@ void AppShell::showTop() {
     page->appeared();
     page->refresh();
     refreshChrome();
+    if (page->starting()) lookQuickly();
 }
 
 void AppShell::refreshChrome() {
@@ -446,16 +454,19 @@ void AppShell::refreshChrome() {
     setVisible(navigationBar_, !full);
     setVisible(tabBar_, !full);
     const bool canGoBack = stack.pages.size() > 1;
-    titleText_.Text(hs(page->title()));
+    // (Only a title that is another: XAML lays a text out again that is given again, and this comes four times a second.)
+    if (const hstring title = hs(page->title()); titleText_.Text() != title) titleText_.Text(title);
     setVisible(backButton_, canGoBack);
     titleText_.Margin(ThicknessHelper::FromLengths(canGoBack ? 4 : 16, 0, 8, 0));
     auto item = page->toolbarItem();
     if (toolbarHost_.Content() != item) toolbarHost_.Content(item);
+    if (backShown_ == int(canGoBack)) return;
     try {
         using winrt::Windows::UI::Core::AppViewBackButtonVisibility;
         using winrt::Windows::UI::Core::SystemNavigationManager;
         SystemNavigationManager::GetForCurrentView().AppViewBackButtonVisibility(
             canGoBack ? AppViewBackButtonVisibility::Visible : AppViewBackButtonVisibility::Collapsed);
+        backShown_ = canGoBack;
     } catch (...) {
     }
 }
@@ -529,7 +540,73 @@ void AppShell::selectTab(int tab) {
     showTop();
 }
 
+// An app's own package opens its app as soon as the library has it read: straight into the player when it can
+// run here, else its page, which says why not. Before the player, Megler's folders the app has not got are offered
+// (ui/SharedFolders.h), once the phone's folders are known, to an app that asks for the storage.
+// Where what Megler put in the shared folder for it is not there (no shared folder, its APK or Android's files
+// missing), the app is not opened, and its
+// screen says why and what to do (ui/StartScreen.cpp): it showed the splash screen's picture for ever.
+bool AppShell::openSingleApp() {
+    if (!appPackage::isSingleApp() || singleAppOpened_) return false;
+    if (!appPackage::singleAppProblem().empty()) {
+        singleAppOpened_ = true;
+        return false;
+    }
+    const auto entry = Library::instance().find(appPackage::singleAppId());
+    if (entry && entry->analysed && (!arm64Runtime::canPlay(*entry) || StorageHost::shared().searched())) {
+        singleAppOpened_ = true;
+        shellLog::write("app package: opening " + entry->report.package);
+        const std::string id = entry->id;
+        if (arm64Runtime::canPlay(*entry) && playStoreCanStart(entry->report.package)) {
+            // The app's private files Megler handed over when it made this package, taken first (shell/AppPackage.h).
+            std::weak_ptr<AppShell> weak = weak_from_this();
+            const bool offerFolders = sharedFolders::wantedBy(entry->report);
+            runInBackground([] { appPackage::takeHandover(); },
+                            [weak, id, offerFolders] {
+                                auto play = [weak, id](int, int) {
+                                    if (auto self = weak.lock()) self->push(makePlayerScreen(*self, id));
+                                };
+                                if (offerFolders) sharedFolders::offer(false, play);
+                                else play(0, 0);
+                            });
+        } else {
+            push(makeAppDetailScreen(*this, id));
+        }
+    }
+    return !singleAppOpened_;
+}
+
+/*
+ * The start of an app does not wait for the poll: four times a second, it had each step of a start wait for its next turn, up to a
+ * quarter of a second each -- the app opened once the phone's folders are known, its window's size seen twice in a row -- 0.4 to 0.6 s
+ * of every start on an HP Elite x3.
+ */
+void AppShell::lookQuickly() {
+    if (!quickTimer_) {
+        quickTimer_ = DispatcherTimer();
+        quickTimer_.Interval(std::chrono::milliseconds(25));
+        quickTimer_.Tick([this](auto&&, auto&&) { quickLook(); });
+    }
+    quickUntil_ = GetTickCount64() + 20000;
+    if (!quickTimer_.IsEnabled()) quickTimer_.Start();
+}
+
+void AppShell::quickLook() {
+    bool more = false;
+    try {
+        more = openSingleApp();
+        if (!stacks_.empty() && currentStack().pages.back()->starting()) more = true;
+    } catch (const hresult_error& e) {
+        shellLog::write("ui: an app's start could not be looked after (the poll goes on with it): " + narrow(e.message()));
+    } catch (const std::exception& e) {
+        shellLog::write(std::string("ui: an app's start could not be looked after (the poll goes on with it): ") + e.what());
+    }
+    // (Something that keeps a start waiting for twenty seconds is the poll's to look after.)
+    if ((!more || GetTickCount64() > quickUntil_) && quickTimer_) quickTimer_.Stop();
+}
+
 void AppShell::poll() {
+    const auto began = std::chrono::steady_clock::now();
     try {
         // Under the screen saver one of Megler's own pages is not looked at: it is not refreshed (it is again, and its chrome,
         // the moment the saver goes: AppShell::refreshChrome through the saver's word). The player's refresh goes on: it
@@ -555,36 +632,7 @@ void AppShell::poll() {
         if (windowVisible_) separateApps::takeUpCutOff(*this);
         // A newer Megler on GitHub, for this Windows and processor: offered, downloaded and installed (ui/Ota.h).
         ota::tick(*this);
-        // An app's own package opens its app as soon as the library has it read: straight into the player when it can
-        // run here, else its page, which says why not. Before the player, Megler's folders the app has not got are offered
-        // (ui/SharedFolders.h), once the phone's folders are known, to an app that asks for the storage.
-        // Where what Megler put in the shared folder for it is not there (no shared folder, its APK or Android's files
-        // missing), the app is not opened, and its
-        // screen says why and what to do (ui/StartScreen.cpp): it showed the splash screen's picture for ever.
-        if (appPackage::isSingleApp() && !singleAppOpened_ && !appPackage::singleAppProblem().empty()) singleAppOpened_ = true;
-        if (appPackage::isSingleApp() && !singleAppOpened_) {
-            const auto entry = Library::instance().find(appPackage::singleAppId());
-            if (entry && entry->analysed && (!arm64Runtime::canPlay(*entry) || StorageHost::shared().searched())) {
-                singleAppOpened_ = true;
-                shellLog::write("app package: opening " + entry->report.package);
-                const std::string id = entry->id;
-                if (arm64Runtime::canPlay(*entry) && playStoreCanStart(entry->report.package)) {
-                    // The app's private files Megler handed over when it made this package, taken first (shell/AppPackage.h).
-                    std::weak_ptr<AppShell> weak = weak_from_this();
-                    const bool offerFolders = sharedFolders::wantedBy(entry->report);
-                    runInBackground([] { appPackage::takeHandover(); },
-                                    [weak, id, offerFolders] {
-                                        auto play = [weak, id](int, int) {
-                                            if (auto self = weak.lock()) self->push(makePlayerScreen(*self, id));
-                                        };
-                                        if (offerFolders) sharedFolders::offer(false, play);
-                                        else play(0, 0);
-                                    });
-                } else {
-                    push(makeAppDetailScreen(*this, id));
-                }
-            }
-        }
+        openSingleApp();
         // Megler given no shared folder says so once a run: none of its apps can be installed as an app of its own, and where
         // Megler should be then (shell/Placement.h). On a memory card with a shared folder it has nothing to say (since
         // 0.1.0.699: Windows keeps one shared folder for a publisher's packages wherever they are). The Library says it above
@@ -616,6 +664,7 @@ void AppShell::poll() {
     } catch (const std::exception& e) {
         shellLog::write(std::string("ui: refresh failed: ") + e.what());
     }
+    if (saver_) saver_->polled(uint64_t(std::chrono::duration_cast<std::chrono::microseconds>(std::chrono::steady_clock::now() - began).count()));
 }
 
 void AppShell::updateDisplayRequest() {
@@ -686,6 +735,8 @@ void AppShell::watchInput() {
         if (saver_ && !e.Visible()) saver_->dismiss("Megler went out of sight");
         // (Seen again: its screens have been looked at only from now.)
         if (saver_ && e.Visible()) saver_->input();
+        // (And the orientation and the bars its app asked for meanwhile: applyFullScreen.)
+        if (e.Visible()) refreshChrome();
     });
     Window::Current().Activated([this](auto&&, winrt::Windows::UI::Core::WindowActivatedEventArgs const& e) {
         windowActive_ = e.WindowActivationState() != winrt::Windows::UI::Core::CoreWindowActivationState::Deactivated;
@@ -1483,10 +1534,12 @@ void AppShell::openLink(winrt::Windows::Foundation::Uri const& uri) {
 
 void AppShell::suspending() {
     if (timer_) timer_.Stop();
+    if (quickTimer_) quickTimer_.Stop();
 }
 
 void AppShell::resuming() {
     if (timer_) timer_.Start();
+    if (quickTimer_) lookQuickly();
 }
 
 } // namespace megler::app::ui

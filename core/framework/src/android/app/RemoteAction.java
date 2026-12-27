@@ -22,6 +22,13 @@ public final class RemoteAction implements android.os.Parcelable {
     public void setEnabled(boolean p0) { mEnabled = p0; }
     public void setShouldShowIcon(boolean p0) { mShouldShowIcon = p0; }
     public boolean shouldShowIcon() { return mShouldShowIcon; }
+    @Override public boolean equals(Object x) {
+        if (this == x) return true;
+        if (!(x instanceof RemoteAction)) return false;
+        final RemoteAction o = (RemoteAction) x;
+        return mEnabled == o.mEnabled && mShouldShowIcon == o.mShouldShowIcon && mIcon.equals(o.mIcon) && mTitle.equals(o.mTitle) && mContentDescription.equals(o.mContentDescription) && mActionIntent.equals(o.mActionIntent);
+    }
+    @Override public int hashCode() { return java.util.Objects.hash(mIcon, mTitle, mContentDescription, mActionIntent, mEnabled, mShouldShowIcon); }
     @Override public RemoteAction clone() {
         RemoteAction a = new RemoteAction(mIcon, mTitle, mContentDescription, mActionIntent);
         a.mEnabled = mEnabled; a.mShouldShowIcon = mShouldShowIcon;

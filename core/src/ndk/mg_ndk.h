@@ -18,13 +18,23 @@ typedef struct mg_nwindow_ops mg_nwindow_ops;
 
 /*
  * A layer of surface control's (mg_ndk.c) as it is drawn into its window: its hardware buffer (an AHardwareBuffer *), the
- * part of the buffer drawn, and where in the window -- left, top, right, bottom, in pixels, rows top first, as the buffer's
- * and the window's are.
+ * part of the buffer drawn, where in the window, and the part of the window it is cut to (all 0: not cut) -- left, top,
+ * right, bottom, in pixels, rows top first, as the buffer's and the window's are -- and how it is turned on its way there
+ * (NATIVE_WINDOW_TRANSFORM_*, mg_nwindow_layer_from). It is laid over what is under it by its pixels' alpha, their colours
+ * premultiplied; by none of theirs where the app said it is opaque. `alpha`: how much of the whole of it shows, 0 to 1.
+ * Without a buffer: a flat colour, not premultiplied, over the whole of its place.
  */
 typedef struct mg_nwindow_layer {
     void *buffer;
-    i32 src[4], dst[4];
+    i32 src[4], dst[4], cut[4];
+    i32 transform;
+    bool opaque;
+    float alpha;
+    float colour[3];
 } mg_nwindow_layer;
+
+/* Where in the part of a buffer a point of its place comes from, both 0 to 1 from the left and from the top: a layer's turn undone. */
+void mg_nwindow_layer_from(i32 transform, float *x, float *y);
 
 typedef struct mg_nwindow {
     volatile i32 refs;
@@ -144,6 +154,25 @@ void mg_input_queue_destroy(mg_input_queue *q);
  */
 void mg_looper_java_thread(void);
 bool mg_looper_poll_thread(void);
+/*
+ * Where a Java message loop waits for its next message, as Android's does in its native looper (android.os.MessageQueue.nativePollOnce):
+ * until it is woken -- a message is the first now, or the shell has something for the main loop --, until a descriptor native code
+ * watches on the thread's looper is ready, whose callback is then run here, or until the time (ms; below 0, none) is over. A wake while
+ * nobody waits is kept, and the next wait is over at once: what comes between the loop's last look at its queue and its wait is not
+ * missed. Made by any thread, waited in by one; freed once neither that thread nor a waker has it.
+ */
+typedef struct mg_java_wait mg_java_wait;
+mg_java_wait *mg_java_wait_new(void);
+void mg_java_wait_free(mg_java_wait *w);
+void mg_java_wait_poll(mg_java_wait *w, int timeout_ms);
+void mg_java_wait_wake(mg_java_wait *w);
+bool mg_java_wait_polling(mg_java_wait *w);
+/*
+ * A descriptor that a listener of Java's watches on this loop (MessageQueue.addOnFileDescriptorEventListener), from any thread; events as
+ * ALooper's (1 input, 2 output, 4 error), 0: no more. And what has come of those, one at a time, for the loop to tell: false when there is nothing.
+ */
+void mg_java_wait_watch(mg_java_wait *w, int fd, int events);
+bool mg_java_wait_event(mg_java_wait *w, int *fd, int *events);
 /* ALooper_addFd and ALooper_removeFd, for the NDK's other objects that watch a descriptor on an app's looper (mg_sensors.c's event queues). */
 int mg_looper_add_fd(void *looper, int fd, int ident, int events, mg_addr callback, void *data);
 int mg_looper_remove_fd(void *looper, int fd);

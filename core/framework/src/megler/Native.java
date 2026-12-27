@@ -28,6 +28,8 @@ public final class Native {
     /** The NDK looper of this thread: made with the Java one, and its callbacks run between messages. */
     public static native void nativeLooperPrepare();
     public static native boolean nativeLooperPoll();
+    /** Where the main thread's loop waits (android.os.MessageQueue.nativeInit's): what the shell has for it wakes it there. */
+    public static native void mainLoopWaits(long ptr);
     /** Class.getClassLoader for the app's own classes. */
     public static native void setAppClassLoader(ClassLoader loader);
     public static native String dataDir();
@@ -53,7 +55,6 @@ public final class Native {
     public static native void setOrientation(int androidOrientation);
     public static native int[] insets();
     public static native boolean nightMode();                // the phone is in dark mode                     // left, top, right, bottom of the screen the app must keep clear
-    public static native void vibrate(long ms);
     /** Whether the screen is to stay on while the app runs (megler.h, megler_display_host.keep_awake; megler.PhoneSettings). */
     public static native void keepScreenAwake(boolean awake);
     public static native void openUrl(String url);

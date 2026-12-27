@@ -130,6 +130,10 @@ static MEGLER_CB bool push(void *user, void *codec, const uint8_t *data, size_t 
         d->fresh = false;
         pic = (picture *)mg_alloc(sizeof(*pic) + luma + chroma);
         memset(pic->pixels, mg_codec_standin_luma(time_us), luma);
+        if (d->width == 64 && d->height == 32) {
+            int y;
+            for (y = 0; y < 16; y++) memset(pic->pixels + (size_t)y * 64, 235, 32);
+        }
         memset(pic->pixels + luma, 128, chroma);
         pic->p.format = MEGLER_CODEC_NV12;
         pic->p.width = d->width;

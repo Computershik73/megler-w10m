@@ -215,6 +215,34 @@ __asm__(".text\n"
         "  pop {r4, r7, pc}\n"
         ".size t_go_arm_on_stack, .-t_go_arm_on_stack\n"
 
+        /* Go's clock (runtime.nanotime1 of sys_linux_arm.s): the vDSO's function where it has one, the call by number where not, and
+           the two meet at the instruction after the svc, which a branch goes to. */
+        ".globl t_go_arm_clock\n.type t_go_arm_clock, %function\n"
+        "t_go_arm_clock:\n"
+        "  push {r3, r4, r7, lr}\n"
+        "  cmp r0, #0\n"
+        "  beq 1f\n"
+        "  blx r0\n"
+        "  b 2f\n"
+        "1: mov r7, #20\n"
+        "  svc #0\n"
+        "2: add r0, r0, #1000\n"
+        "  pop {r3, r4, r7, pc}\n"
+        ".size t_go_arm_clock, .-t_go_arm_clock\n"
+
+        /* An svc a branch goes to, before an instruction another goes to: neither can be the second word of a jump. */
+        ".globl t_go_arm_retry\n.type t_go_arm_retry, %function\n"
+        "t_go_arm_retry:\n"
+        "  push {r4, r7, r8, lr}\n"
+        "  subs r4, r0, #0\n"
+        "  mov r7, #20\n"
+        "  beq 2f\n"
+        "1: svc #0\n"
+        "2: subs r4, r4, #1\n"
+        "  bgt 1b\n"
+        "  pop {r4, r7, r8, pc}\n"
+        ".size t_go_arm_retry, .-t_go_arm_retry\n"
+
         /* Reads of the thread pointer in ARM state, as Go's load_g makes them: one followed by an add, one by a load of a
            literal by pc (the guest's thread pointer plus 12). */
         ".globl t_go_arm_tp_add\n.type t_go_arm_tp_add, %function\n"
@@ -277,6 +305,8 @@ long t_go_arm_getpid(void);
 void t_go_arm_keep(unsigned *out);
 long t_go_arm_sc6(long nr, long a, long b, long c, long d, long e, long f);
 long t_go_arm_on_stack(void *top);
+long t_go_arm_clock(long (*vdso)(void));
+long t_go_arm_retry(long times);
 /* (Go's runtime's own way, ARM's svc 0 led out to the core, for the calls of six arguments.) */
 #define t_go_syscall6 t_go_arm_sc6
 #else
@@ -438,7 +468,9 @@ long t_go_arm_svc(void)
     munmap(pages, 5 * 8192);
     return 0;
 }
+#endif
 
+#if defined(__arm__) || defined(__x86_64__) || defined(__aarch64__)
 /*
  * A signal for a handler that asked for the thread's alternate signal stack (SA_ONSTACK), as Go's runtime sets up its
  * gsignal stack and its handlers, all by number from its own code (rt_sigaction, sigaltstack, gettid, tgkill, futex), and
@@ -452,7 +484,10 @@ long t_go_arm_svc(void)
  *   - waiting in a futex by number, which is led out to the core and made on the thread's stack for system calls: the same,
  *     and the handler's own call by number (getpid) inside that call comes back right, and so does the wait's.
  *
- * The handler is called through a trampoline that keeps none of r4-r11 and d8-d15, as Go's cgoSigtramp keeps r11 not:
+ * (x86_64 and ARM64 the same: Haven's libgojni.so ended on x64 as its handler's own calls, sigaltstack among them, had
+ * written over where the call it interrupted was to go back to, issue #153.)
+ *
+ * On 32-bit ARM the handler is called through a trampoline that keeps none of r4-r11 and d8-d15, as Go's cgoSigtramp keeps r11 not:
  * the core's frames around it must not care (bionic/mg_libc_misc.c, handler_run; 887 wrote into libgojni.so's code).
  * In the handler sigaltstack says SS_ONSTACK, and refuses a change (EPERM). Then SS_DISABLE takes the stack away, as Go's
  * runtime gives it back when a thread ends, and sigaltstack says SS_DISABLE. 0, or the step that failed:
@@ -461,17 +496,28 @@ long t_go_arm_svc(void)
  *   allowed, 3 its getpid by number)   10 never waiting   11 the second handler never ran   12 not on the alternate stack
  *   the second time (100 + what it saw wrong)   13 the wait came back wrong   14 SS_DISABLE not taken   15 the thread's end
  */
-enum { NR_gettid = 224, NR_tgkill = 268, NR_rt_sigaction = 174, NR_sigaltstack = 186, NR_futex = 240, NR_getpid_arm = 20,
-       ALT_SIZE = 32 * 1024, GSTACK_SIZE = 16 * 1024, SIGURG_ = 23, SA_ONSTACK_ = 0x08000000, SA_SIGINFO_ = 4, SA_RESTART_ = 0x10000000 };
+#if defined(__arm__)
+enum { NR_gettid = 224, NR_tgkill = 268, NR_rt_sigaction = 174, NR_sigaltstack = 186, NR_futex = 240, NR_getpid_ = 20, NR_nanosleep = 162 };
+#define alt_sc6 t_go_arm_sc6
+#elif defined(__x86_64__)
+enum { NR_gettid = 186, NR_tgkill = 234, NR_rt_sigaction = 13, NR_sigaltstack = 131, NR_futex = 202, NR_getpid_ = 39, NR_nanosleep = 35 };
+#define alt_sc6 t_go_syscall6
+#else
+enum { NR_gettid = 178, NR_tgkill = 131, NR_rt_sigaction = 134, NR_sigaltstack = 132, NR_futex = 98, NR_getpid_ = 172, NR_nanosleep = 101 };
+#define alt_sc6 t_go_syscall6
+#endif
+enum { ALT_SIZE = 32 * 1024, GSTACK_SIZE = 16 * 1024, SIGURG_ = 23, SA_ONSTACK_ = 0x08000000, SA_SIGINFO_ = 4, SA_RESTART_ = 0x10000000 };
 
-typedef struct { void *sp; int flags; unsigned size; } t_alt_stack;
+typedef struct { void *sp; int flags; unsigned long size; } t_alt_stack;
 typedef struct { void (*handler)(int, void *, void *); unsigned long flags; void (*restorer)(void); unsigned mask[2]; } t_ksigaction;
 
 static unsigned char *g_alt, *g_gstack;
 static volatile long g_alt_tid, g_alt_phase, g_alt_handled, g_alt_where[3], g_alt_bad[3];
 static volatile int g_alt_word;
+static long g_alt_pid;
 
 void t_go_alt_handler(int sig, void *info, void *uc);
+#if defined(__arm__)
 void t_go_arm_clobber_tramp(int sig, void *info, void *uc);
 
 /*
@@ -495,6 +541,7 @@ __asm__(".text\n"
         "  bx lr\n"
         ".size t_go_arm_clobber_tramp, .-t_go_arm_clobber_tramp\n"
         ".thumb\n");
+#endif
 
 void t_go_alt_handler(int sig, void *info, void *uc)
 {
@@ -504,12 +551,12 @@ void t_go_alt_handler(int sig, void *info, void *uc)
     (void)sig; (void)info; (void)uc;
     if (n < 3) g_alt_where[n] = (long)&here;
     memset(&o, 0, sizeof(o));
-    if (t_go_arm_sc6(NR_sigaltstack, 0, (long)&o, 0, 0, 0, 0) != 0 || o.flags != 1 /* SS_ONSTACK */) bad = 1;
+    if (alt_sc6(NR_sigaltstack, 0, (long)&o, 0, 0, 0, 0) != 0 || o.flags != 1 /* SS_ONSTACK */) bad = 1;
     ss.sp = g_alt;
     ss.flags = 0;
     ss.size = ALT_SIZE;
-    if (!bad && t_go_arm_sc6(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0) != -1 /* EPERM */) bad = 2;
-    if (!bad && t_go_arm_sc6(NR_getpid_arm, 0, 0, 0, 0, 0, 0) != g_go_pid) bad = 3;
+    if (!bad && alt_sc6(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0) != -1 /* EPERM */) bad = 2;
+    if (!bad && alt_sc6(NR_getpid_, 0, 0, 0, 0, 0, 0) != g_alt_pid) bad = 3;
     if (n < 3) g_alt_bad[n] = bad;
     g_alt_handled = n + 1;
 }
@@ -530,7 +577,7 @@ static long alt_wait(long arg)
     g_alt_phase = 2;
     for (rounds = 0; rounds < 100 && g_alt_handled < 2; rounds++) {
         long timeout[2] = { 0, 50000000 };          /* 50 ms */
-        r = t_go_arm_sc6(NR_futex, (long)&g_alt_word, 0 /* FUTEX_WAIT */, 0, (long)timeout, 0, 0);
+        r = alt_sc6(NR_futex, (long)&g_alt_word, 0 /* FUTEX_WAIT */, 0, (long)timeout, 0, 0);
         if (r != 0 && r != -4 /* EINTR */ && r != -110 /* ETIMEDOUT */ && r != -11 /* EAGAIN */) return 13;
     }
     return 0;
@@ -544,8 +591,8 @@ static void *alt_thread(void *arg)
     ss.sp = g_alt;
     ss.flags = 0;
     ss.size = ALT_SIZE;
-    if (t_go_arm_sc6(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0) != 0) return (void *)4L;
-    g_alt_tid = t_go_arm_sc6(NR_gettid, 0, 0, 0, 0, 0, 0);
+    if (alt_sc6(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0) != 0) return (void *)4L;
+    g_alt_tid = alt_sc6(NR_gettid, 0, 0, 0, 0, 0, 0);
     t_go_on_stack(g_gstack + GSTACK_SIZE, alt_spin, 0);
     r = t_go_on_stack(g_gstack + GSTACK_SIZE, alt_wait, 0);
     if (r) return (void *)r;
@@ -553,7 +600,7 @@ static void *alt_thread(void *arg)
     ss.flags = 2;                                   /* SS_DISABLE */
     ss.size = 0;
     memset(&o, 0, sizeof(o));
-    if (t_go_arm_sc6(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0) != 0 || t_go_arm_sc6(NR_sigaltstack, 0, (long)&o, 0, 0, 0, 0) != 0 ||
+    if (alt_sc6(NR_sigaltstack, (long)&ss, 0, 0, 0, 0, 0) != 0 || alt_sc6(NR_sigaltstack, 0, (long)&o, 0, 0, 0, 0) != 0 ||
         o.flags != 2)
         return (void *)14L;
     return 0;
@@ -564,41 +611,45 @@ static int alt_wait_for(volatile long *what, long value)
     long i;
     for (i = 0; i < 400 && *what < value; i++) {
         long ts[2] = { 0, 10000000 };               /* 10 ms */
-        t_go_arm_sc6(162 /* nanosleep */, (long)ts, 0, 0, 0, 0, 0);
+        alt_sc6(NR_nanosleep, (long)ts, 0, 0, 0, 0, 0);
     }
     return *what >= value;
 }
 
 static int alt_on_it(long where) { return where >= (long)g_alt && where < (long)g_alt + ALT_SIZE; }
 
-long t_go_arm_altstack(void)
+long t_go_altstack(void)
 {
     t_ksigaction act, old;
     t_pthread t;
     void *res = (void *)-1L;
     long r = 0;
-    g_go_pid = getpid();
+    g_alt_pid = getpid();
     g_alt = (unsigned char *)mmap(0, ALT_SIZE + GSTACK_SIZE, 3, 0x22, -1, 0);
     if (g_alt == (unsigned char *)-1) return 1;
     g_gstack = g_alt + ALT_SIZE;
     g_alt_tid = g_alt_phase = g_alt_handled = 0;
     g_alt_word = 0;
     memset(&act, 0, sizeof(act));
+#if defined(__arm__)
     act.handler = t_go_arm_clobber_tramp;
+#else
+    act.handler = t_go_alt_handler;
+#endif
     act.flags = SA_ONSTACK_ | SA_SIGINFO_ | SA_RESTART_;
-    if (t_go_arm_sc6(NR_rt_sigaction, SIGURG_, (long)&act, (long)&old, 8, 0, 0) != 0) return 2;
+    if (alt_sc6(NR_rt_sigaction, SIGURG_, (long)&act, (long)&old, 8, 0, 0) != 0) return 2;
     if (pthread_create(&t, 0, alt_thread, 0) != 0) r = 3;
     else {
         if (!alt_wait_for(&g_alt_phase, 1) || !g_alt_tid) r = 5;
-        else if (t_go_arm_sc6(NR_tgkill, g_go_pid, g_alt_tid, SIGURG_, 0, 0, 0) != 0) r = 6;
+        else if (alt_sc6(NR_tgkill, g_alt_pid, g_alt_tid, SIGURG_, 0, 0, 0) != 0) r = 6;
         else if (!alt_wait_for(&g_alt_handled, 1)) r = 7;
         else if (!alt_on_it(g_alt_where[0])) r = 8;
         else if (g_alt_bad[0]) r = 90 + g_alt_bad[0];
         else if (!alt_wait_for(&g_alt_phase, 2)) r = 10;
         else {
             long ts[2] = { 0, 20000000 };           /* 20 ms: in its wait by then */
-            t_go_arm_sc6(162 /* nanosleep */, (long)ts, 0, 0, 0, 0, 0);
-            if (t_go_arm_sc6(NR_tgkill, g_go_pid, g_alt_tid, SIGURG_, 0, 0, 0) != 0) r = 6;
+            alt_sc6(NR_nanosleep, (long)ts, 0, 0, 0, 0, 0);
+            if (alt_sc6(NR_tgkill, g_alt_pid, g_alt_tid, SIGURG_, 0, 0, 0) != 0) r = 6;
             else if (!alt_wait_for(&g_alt_handled, 2)) r = 11;
             else if (!alt_on_it(g_alt_where[1])) r = 12;
             else if (g_alt_bad[1]) r = 100 + g_alt_bad[1];
@@ -608,7 +659,7 @@ long t_go_arm_altstack(void)
         pthread_join(t, &res);
         if (!r && res) r = (long)res;
     }
-    t_go_arm_sc6(NR_rt_sigaction, SIGURG_, (long)&old, 0, 8, 0, 0);
+    alt_sc6(NR_rt_sigaction, SIGURG_, (long)&old, 0, 8, 0, 0);
     munmap(g_alt, ALT_SIZE + GSTACK_SIZE);
     return r;
 }

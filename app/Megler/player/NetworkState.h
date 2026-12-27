@@ -42,6 +42,9 @@ bool now(megler_network& out);
 bool current(megler_network& out);
 /// Tells the core what Windows says now when it has changed since it was last told (and says it in the log).
 void tell();
+/// `changed` called at each tell() before it asks, whatever comes of it: the phone may be on another network of the same kind (the Wi-Fi's host, whose word of the connection
+/// counts no more then). One; from the thread Windows' word comes on.
+void alsoTell(void (*changed)());
 /// tell() now and at every change of Windows' from now on, for as long as the process lives; the first call does it, the
 /// others nothing.
 void watch();

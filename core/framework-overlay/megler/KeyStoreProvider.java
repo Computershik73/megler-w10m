@@ -79,6 +79,108 @@ public final class KeyStoreProvider extends Provider {
         sInstalled = true;
         try { Security.addProvider(new KeyStoreProvider()); } catch (Throwable t) { android.util.Log.w("Megler", "AndroidKeyStore not installed: " + t); }
         try { Security.addProvider(new BCWorkaround()); } catch (Throwable t) { android.util.Log.w("Megler", "AndroidKeyStoreBCWorkaround not installed: " + t); }
+        try {
+            java.lang.reflect.Field ask = javax.crypto.Cipher.class.getDeclaredField("meglerStoreCipher");
+            ask.setAccessible(true);
+            ask.set(null, (java.util.function.BiFunction<String[], Key, javax.crypto.CipherSpi>) KeyStoreProvider::oaep);
+        } catch (Throwable t) { android.util.Log.w("Megler", "AndroidKeyStore: RSA with OAEP padding as the other providers have it: " + t); }
+    }
+
+    /** The store's cipher for RSA with OAEP padding (parts: "RSA", "ECB", "OAEPWithSHA-256AndMGF1Padding") and a key of it; null for any other. */
+    private static javax.crypto.CipherSpi oaep(String[] parts, Key key) {
+        if (!(key instanceof java.security.interfaces.RSAKey) || !(key instanceof PublicKey || key instanceof PrivateKey) || !"RSA".equalsIgnoreCase(parts[0])) return null;
+        final String said = parts[2].toUpperCase(Locale.ROOT);
+        final String digest = said.equals("OAEPPADDING") || said.contains("SHA-1A") || said.contains("SHA1A") ? "SHA-1" : said.contains("224") ? "SHA-224" : said.contains("256") ? "SHA-256"
+                : said.contains("384") ? "SHA-384" : said.contains("512") ? "SHA-512" : null;
+        return digest == null || aliasHolding(key, key instanceof PublicKey) == null ? null : new Oaep(parts[2], digest);
+    }
+
+    /**
+     * RSA with OAEP padding and a key of the store, where the app has said no more than that: Android's store makes the padding's mask (MGF1) with SHA-1
+     * whatever the digest is, for keymasters knew nothing else. Apps count on it: they give the public key's cipher just that, and the private key's
+     * nothing (Amazon's sign-in library, com.amazon.identity.auth.device: its own store's key). The other providers take the digest for the mask too, and
+     * so did Megler until 2026-12-26: what an app had encrypted that way could not be decrypted ("OAEP_DECODING_ERROR"), and Amazon Music had no number
+     * for its device to sign in with (issue #112). What an app encrypted then with nothing said on either side is decrypted still, as it was made.
+     */
+    static final class Oaep extends javax.crypto.CipherSpi {
+        private final String mPadding, mDigest;
+        private javax.crypto.Cipher mCipher;
+        private int mOp;
+        private Key mKey;
+        private SecureRandom mRandom;
+        /* What it has been given to decrypt so far, for the older way. */
+        private final ByteArrayOutputStream mGiven = new ByteArrayOutputStream(512);
+
+        Oaep(String padding, String digest) { mPadding = padding; mDigest = digest; }
+
+        private javax.crypto.Cipher of(String mask) throws InvalidKeyException {
+            try {
+                javax.crypto.Cipher c = javax.crypto.Cipher.getInstance("RSA/ECB/" + mPadding);
+                java.security.spec.MGF1ParameterSpec mgf = new java.security.spec.MGF1ParameterSpec(mask);
+                c.init(mOp, mKey, new javax.crypto.spec.OAEPParameterSpec(mDigest, "MGF1", mgf, javax.crypto.spec.PSource.PSpecified.DEFAULT), mRandom);
+                return c;
+            } catch (InvalidKeyException e) { throw e; } catch (GeneralSecurityException e) { throw new InvalidKeyException(e); }
+        }
+        /** As an older Megler encrypted it; null where that was no other way. */
+        private javax.crypto.Cipher older() { try { return "SHA-1".equals(mDigest) ? null : of(mDigest); } catch (InvalidKeyException e) { return null; } }
+
+        @Override protected void engineSetMode(String m) {}
+        @Override protected void engineSetPadding(String p) {}
+        @Override protected int engineGetBlockSize() { return mCipher.getBlockSize(); }
+        @Override protected int engineGetOutputSize(int n) { return mCipher.getOutputSize(n); }
+        @Override protected byte[] engineGetIV() { return null; }
+        @Override protected AlgorithmParameters engineGetParameters() { return mCipher.getParameters(); }
+        @Override protected void engineInit(int op, Key k, SecureRandom r) throws InvalidKeyException {
+            mOp = op; mKey = k; mRandom = r;
+            mGiven.reset();
+            mCipher = of("SHA-1");
+        }
+        /* (Javax's Cipher asks the store for none with parameters.) */
+        @Override protected void engineInit(int op, Key k, AlgorithmParameterSpec p, SecureRandom r) throws InvalidKeyException, InvalidAlgorithmParameterException {
+            if (p != null) throw new InvalidAlgorithmParameterException("Unsupported parameter spec: " + p);
+            engineInit(op, k, r);
+        }
+        @Override protected void engineInit(int op, Key k, AlgorithmParameters p, SecureRandom r) throws InvalidKeyException, InvalidAlgorithmParameterException {
+            if (p != null) throw new InvalidAlgorithmParameterException("Unsupported parameters: " + p);
+            engineInit(op, k, r);
+        }
+        @Override protected byte[] engineUpdate(byte[] in, int off, int len) { mGiven.write(in, off, len); return null; }
+        @Override protected int engineUpdate(byte[] in, int off, int len, byte[] out, int outOff) { mGiven.write(in, off, len); return 0; }
+        @Override protected byte[] engineDoFinal(byte[] in, int off, int len) throws javax.crypto.IllegalBlockSizeException, javax.crypto.BadPaddingException {
+            if (in != null && len > 0) mGiven.write(in, off, len);
+            final byte[] all = mGiven.toByteArray();
+            mGiven.reset();
+            try {
+                return mCipher.doFinal(all);
+            } catch (javax.crypto.BadPaddingException e) {
+                final javax.crypto.Cipher older = mOp == javax.crypto.Cipher.DECRYPT_MODE ? older() : null;
+                // (One that has failed may hold what it was given.)
+                try { mCipher = of("SHA-1"); } catch (InvalidKeyException x) { throw e; }
+                if (older == null) throw e;
+                try { return older.doFinal(all); } catch (javax.crypto.BadPaddingException x) { throw e; }
+            }
+        }
+        @Override protected int engineDoFinal(byte[] in, int off, int len, byte[] out, int outOff) throws javax.crypto.ShortBufferException, javax.crypto.IllegalBlockSizeException, javax.crypto.BadPaddingException {
+            final byte[] b = engineDoFinal(in, off, len);
+            if (b.length > out.length - outOff) throw new javax.crypto.ShortBufferException(b.length + " bytes for " + (out.length - outOff));
+            System.arraycopy(b, 0, out, outOff, b.length);
+            return b.length;
+        }
+        @Override protected byte[] engineWrap(Key k) throws javax.crypto.IllegalBlockSizeException, InvalidKeyException { return mCipher.wrap(k); }
+        @Override protected Key engineUnwrap(byte[] w, String algorithm, int type) throws InvalidKeyException, NoSuchAlgorithmException {
+            try {
+                return mCipher.unwrap(w, algorithm, type);
+            } catch (InvalidKeyException e) {
+                final javax.crypto.Cipher older = older();
+                mCipher = of("SHA-1");
+                if (older == null) throw e;
+                try { return older.unwrap(w, algorithm, type); } catch (InvalidKeyException x) { throw e; }
+            }
+        }
+        @Override protected int engineGetKeySize(Key k) throws InvalidKeyException {
+            if (!(k instanceof java.security.interfaces.RSAKey)) throw new InvalidKeyException("not an RSA key: " + k);
+            return ((java.security.interfaces.RSAKey) k).getModulus().bitLength();
+        }
     }
 
     // ---- the keys: alias -> key (and for a pair, its public key), kept in a file: an app's in its own data, Google Play

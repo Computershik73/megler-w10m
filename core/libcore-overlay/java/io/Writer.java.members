@@ -1,0 +1,30 @@
+
+    // Megler: Java 11's nullWriter, which Android has from Android 13 (API 33).
+
+    public static Writer nullWriter() {
+        return new Writer() {
+            private volatile boolean closed;
+
+            private void open() throws IOException {
+                if (closed) {
+                    throw new IOException("Stream closed");
+                }
+            }
+
+            @Override
+            public void write(char[] c, int off, int len) throws IOException {
+                java.util.Objects.checkFromIndexSize(off, len, c.length);
+                open();
+            }
+
+            @Override
+            public void flush() throws IOException {
+                open();
+            }
+
+            @Override
+            public void close() throws IOException {
+                closed = true;
+            }
+        };
+    }

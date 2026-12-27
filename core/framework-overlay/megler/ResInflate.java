@@ -1,6 +1,6 @@
 // Overlay of core/framework/src/megler/ResInflate.java (tools/build-framework.sh).
-// It differs in these places. The mask layer of a <ripple> is handed to the RippleDrawable before it is left out of the
-// layers that are drawn. And an <adaptive-icon> is an AdaptiveIconDrawable (its background, foreground and monochrome
+// It differs in these places. The mask of a <ripple> is one of its layers, by its id, as the RippleDrawable of this overlay
+// takes it, and its radius is read. And an <adaptive-icon> is an AdaptiveIconDrawable (its background, foreground and monochrome
 // layers), where it was a LayerDrawable of its layers: launchers ask an icon whether it is adaptive, and draw it masked.
 // And an <inset>'s insets may be fractions of the drawable's bounds ("10%"), as Android 8 and later read them
 // (InsetDrawable.getInset: the value's type first, then a fraction or a dimension); the original read every one with
@@ -25,8 +25,8 @@
 // Why. Android's commonest ripple is one with nothing in it but a mask -- item_background_material, which is
 // ?attr/selectableItemBackground and the selector of every ListView: <ripple><item android:id="@android:id/mask">...</item>
 // </ripple>. The mask is not drawn; it says where the ripple may show, which for these is the view's own rectangle. The
-// original's inflater leaves the mask layer out, rightly, but never tells the RippleDrawable it had one. With no mask and
-// no layers the drawable takes itself for an unbounded ripple (a borderless icon button's) and draws its highlight as a
+// original's inflater left the mask layer out and never told the RippleDrawable it had one. With no mask and
+// no layers the drawable took itself for an unbounded ripple (a borderless icon button's) and drew its highlight as a
 // disc of half its longer side round its middle: for a pressed row of a list, a grey disc as wide as the screen over the
 // rows above and below it.
 package megler;
@@ -152,29 +152,49 @@ public final class ResInflate {
         case "ripple": {
             TypedArray a = attrs(r, t, set, S.RippleDrawable);
             ColorStateList c = a.getColorStateList(S.RippleDrawable_color);
+            int radius = a.getDimensionPixelSize(S.RippleDrawable_radius, RippleDrawable.RADIUS_AUTO);
             a.recycle();
             RippleDrawable rd = new RippleDrawable(c != null ? c : ColorStateList.valueOf(0x1F000000), null, null);
+            rd.setRadius(radius);
             layers(r, p, t, set, rd);
             return rd;
         }
-        case "bitmap": case "nine-patch": {
+        case "bitmap": {
             TypedArray a = attrs(r, t, set, S.BitmapDrawable);
             Drawable src = a.getDrawable(S.BitmapDrawable_src);
-            int gravity = a.getInt(S.BitmapDrawable_gravity, android.view.Gravity.FILL);
-            int tile = a.getInt(S.BitmapDrawable_tileMode, -1);
             Tint tint = Tint.of(a, S.BitmapDrawable_tint, S.BitmapDrawable_tintMode);
-            float alpha = a.getFloat(S.BitmapDrawable_alpha, 1f);
-            boolean aa = a.getBoolean(S.BitmapDrawable_antialias, false);
+            Drawable made = src;
+            if (src instanceof BitmapDrawable) {
+                BitmapDrawable d = new BitmapDrawable(r, ((BitmapDrawable) src).getBitmap());
+                made = d;
+                if (a.hasValue(S.BitmapDrawable_mipMap)) d.setMipMap(a.getBoolean(S.BitmapDrawable_mipMap, false));
+                d.setAutoMirrored(a.getBoolean(S.BitmapDrawable_autoMirrored, false));
+                d.meglerBaseAlpha(a.getFloat(S.BitmapDrawable_alpha, 1));
+                d.setAntiAlias(a.getBoolean(S.BitmapDrawable_antialias, d.hasAntiAlias()));
+                d.setFilterBitmap(a.getBoolean(S.BitmapDrawable_filter, d.isFilterBitmap()));
+                d.setDither(a.getBoolean(S.BitmapDrawable_dither, d.getPaint().isDither()));
+                d.setGravity(a.getInt(S.BitmapDrawable_gravity, android.view.Gravity.FILL));
+                /* (tileMode for both ways, then one for each; "disabled" is -1.) */
+                int both = a.getInt(S.BitmapDrawable_tileMode, -2), x = a.getInt(S.BitmapDrawable_tileModeX, both), y = a.getInt(S.BitmapDrawable_tileModeY, both);
+                d.setTileModeXY(tile(x), tile(y));
+            }
             a.recycle();
             skip(p);
-            if (src instanceof BitmapDrawable) {
-                BitmapDrawable bd = new BitmapDrawable(r, ((BitmapDrawable) src).getBitmap());
-                bd.setGravity(gravity);
-                bd.setAntiAlias(aa);
-                if (tile >= 0) { Shader.TileMode m = tile == 1 ? Shader.TileMode.REPEAT : tile == 2 ? Shader.TileMode.MIRROR : Shader.TileMode.CLAMP; bd.setTileModeXY(m, m); }
-                if (alpha != 1f) bd.setAlpha(Math.round(alpha * 255));
-                return Tint.apply(tint, bd, bd.getState());
+            return made == null ? null : Tint.apply(tint, made, made.getState());
+        }
+        case "nine-patch": {
+            TypedArray a = attrs(r, t, set, S.NinePatchDrawable);
+            Drawable src = a.getDrawable(S.NinePatchDrawable_src);
+            Tint tint = Tint.of(a, S.NinePatchDrawable_tint, S.NinePatchDrawable_tintMode);
+            if (src instanceof NinePatchDrawable) {
+                NinePatchDrawable d = (NinePatchDrawable) src.mutate();
+                src = d;
+                d.setDither(a.getBoolean(S.NinePatchDrawable_dither, false));
+                d.setAutoMirrored(a.getBoolean(S.NinePatchDrawable_autoMirrored, false));
+                d.meglerBaseAlpha(a.getFloat(S.NinePatchDrawable_alpha, 1));
             }
+            a.recycle();
+            skip(p);
             return src == null ? null : Tint.apply(tint, src, src.getState());
         }
         case "inset": {
@@ -214,7 +234,10 @@ public final class ResInflate {
             Drawable d = a.getDrawable(S.RotateDrawable_drawable);
             RotateDrawable rd = new RotateDrawable();
             rd.setFromDegrees(a.getFloat(S.RotateDrawable_fromDegrees, 0)); rd.setToDegrees(a.getFloat(S.RotateDrawable_toDegrees, 360));
-            rd.setPivotX(fraction(a, S.RotateDrawable_pivotX, 0.5f)); rd.setPivotY(fraction(a, S.RotateDrawable_pivotY, 0.5f));
+            /* (A part of it as "50%", or pixels.) */
+            TypedValue x = a.peekValue(S.RotateDrawable_pivotX), y = a.peekValue(S.RotateDrawable_pivotY);
+            if (x != null) { rd.setPivotXRelative(x.type == TypedValue.TYPE_FRACTION); rd.setPivotX(x.type == TypedValue.TYPE_FRACTION ? x.getFraction(1, 1) : x.getFloat()); }
+            if (y != null) { rd.setPivotYRelative(y.type == TypedValue.TYPE_FRACTION); rd.setPivotY(y.type == TypedValue.TYPE_FRACTION ? y.getFraction(1, 1) : y.getFloat()); }
             a.recycle();
             if (d == null) d = child(r, p, t); else skip(p);
             rd.setDrawable(d);
@@ -356,6 +379,7 @@ public final class ResInflate {
         if (v.type == TypedValue.TYPE_FLOAT) return v.getFloat();
         return def;
     }
+    private static Shader.TileMode tile(int mode) { return mode == 0 ? Shader.TileMode.CLAMP : mode == 1 ? Shader.TileMode.REPEAT : mode == 2 ? Shader.TileMode.MIRROR : null; }
     /** Skip to the end of the current element. */
     static void skip(XmlPullParser p) throws Exception {
         int depth = p.getDepth(), t;
@@ -386,6 +410,16 @@ public final class ResInflate {
 
     private static LayerDrawable layers(Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set, LayerDrawable into) throws Exception {
         LayerDrawable ld = into != null ? into : new LayerDrawable(new Drawable[0]);
+        /* (A ripple's layers are stacked unless it says otherwise.) */
+        if (ld instanceof android.graphics.drawable.RippleDrawable) ld.setPaddingMode(LayerDrawable.PADDING_MODE_STACK);
+        TypedArray own = attrs(r, t, set, LAYERS);
+        int padS = own.getDimensionPixelOffset(5, -1), padE = own.getDimensionPixelOffset(6, -1), padT = own.getDimensionPixelOffset(1, -1), padB = own.getDimensionPixelOffset(3, -1);
+        if (padS >= 0 || padE >= 0) ld.setPaddingRelative(padS, padT, padE, padB);
+        else ld.setPadding(own.getDimensionPixelOffset(0, -1), padT, own.getDimensionPixelOffset(2, -1), padB);
+        ld.setOpacity(own.getInt(4, android.graphics.PixelFormat.UNKNOWN));
+        ld.setPaddingMode(own.getInt(8, ld.getPaddingMode()));
+        boolean mirrored = own.getBoolean(7, false);
+        own.recycle();
         int depth = p.getDepth() + 1, tt;
         while ((tt = p.next()) != XmlPullParser.END_DOCUMENT && (p.getDepth() >= depth || tt != XmlPullParser.END_TAG)) {
             if (tt != XmlPullParser.START_TAG || p.getDepth() > depth || !"item".equals(p.getName())) continue;
@@ -400,17 +434,19 @@ public final class ResInflate {
             a.recycle();
             if (d == null) d = child(r, p, t);
             if (d == null) continue;
-            if (into instanceof RippleDrawable && id == android.R.id.mask) { ((RippleDrawable) into).meglerSetMask(d); continue; }   // Megler: see the top of the file
             int i = ld.addLayer(d);
-            if (s != Integer.MIN_VALUE) l = s;
-            if (e != Integer.MIN_VALUE) rt = e;
             ld.setLayerInset(i, l, tp, rt, b);
-            if (w > 0 || h > 0) ld.setLayerSize(i, w, h);
+            if (s != Integer.MIN_VALUE) ld.setLayerInsetStart(i, s);
+            if (e != Integer.MIN_VALUE) ld.setLayerInsetEnd(i, e);
+            if (w >= 0 || h >= 0) ld.setLayerSize(i, w, h);
             if (g != 0) ld.setLayerGravity(i, g);
             ld.setId(i, id);
         }
+        if (mirrored) ld.setAutoMirrored(true);
         return ld;
     }
+    private static final int[] LAYERS = { android.R.attr.paddingLeft, android.R.attr.paddingTop, android.R.attr.paddingRight, android.R.attr.paddingBottom, android.R.attr.opacity,
+        android.R.attr.paddingStart, android.R.attr.paddingEnd, android.R.attr.autoMirrored, android.R.attr.paddingMode };
 
     private static Drawable shape(Resources r, XmlPullParser p, Resources.Theme t, AttributeSet set) throws Exception {
         GradientDrawable g = new GradientDrawable();

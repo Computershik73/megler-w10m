@@ -701,6 +701,8 @@ const mg_sym mg_tab_str[] = {
     MG_WRAP("bcmp", g_bcmp), MG_WRAP("index", g_index), MG_WRAP("rindex", g_rindex), MG_WRAP("ffs", g_ffs),
     MG_WRAP("__memcpy_chk", g_memcpy_chk), MG_WRAP("__memmove_chk", g_memmove_chk), MG_WRAP("__memset_chk", g_memset_chk),
     MG_WRAP("__strcpy_chk", g_strcpy_chk), MG_WRAP("__strncpy_chk", g_strncpy_chk), MG_WRAP("__strncpy_chk2", g_strncpy_chk2),
+    /* (What a checked one has more, the sizes of what it writes and reads, is left unread.) */
+    MG_WRAP("__stpncpy_chk", g_stpncpy), MG_WRAP("__stpncpy_chk2", g_stpncpy), MG_WRAP("__mempcpy_chk", g_mempcpy),
     MG_WRAP("__strcat_chk", g_strcat_chk), MG_WRAP("__strncat_chk", g_strncat_chk), MG_WRAP("__strlen_chk", g_strlen_chk),
     MG_WRAP("__strchr_chk", g_strchr_chk), MG_WRAP("__strrchr_chk", g_strrchr_chk), MG_WRAP("__strlcpy_chk", g_strlcpy_chk),
     MG_WRAP("__strlcat_chk", g_strlcat_chk), MG_WRAP("__memchr_chk", g_memchr_chk), MG_WRAP("__memrchr_chk", g_memrchr_chk),

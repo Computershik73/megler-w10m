@@ -108,7 +108,7 @@ static MG_HOSTCB void beside_entry(const char *name, const mg_stat *st, void *us
        files beside it Megler's own about the app, this record among them.) */
     if (!st->is_dir || !strcmp(name, ".") || !strcmp(name, "..") || !strcmp(name, "data") || !strcmp(name, "sdcard")) return;
     if (!strcmp(name, "dalvik-cache")) p->code += below(p->path, name);
-    else if (!strcmp(name, "jit-cache")) p->cache += below(p->path, name);
+    else if (!strcmp(name, "jit-cache") || !strcmp(name, "ld-cache")) p->cache += below(p->path, name);
     else p->data += below(p->path, name);
 }
 

@@ -15,6 +15,7 @@
 #include "../mg_core.h"
 #include "../host/mg_host.h"
 #include "../ld/mg_ld.h"
+#include "../ld/mg_ld_internal.h"
 #include "../zip/mg_zip.h"
 #include "../apk/mg_apk.h"
 #include "mg_aot.h"
@@ -23,6 +24,8 @@
 void mg_mmap_hold_for_art_again(void);
 /* mg_libc_mem.c: the boot image's addresses given back where ART is not chosen (mg_artvm_set_root). */
 void mg_mmap_hold_for_art_drop(void);
+/* The boot image's code of ART's files at `root` copied to its place now, on another thread, where the host is one for which that saves the main thread the time (bionic/mg_libc_mem.c). */
+void mg_mmap_art_ahead(const char *root);
 
 #if MG_ARCH_ARM32
 
@@ -39,7 +42,7 @@ enum {
     J_SetStaticField0 = 154, J_NewString = 163, J_GetStringLength = 164, J_NewStringUTF = 167,
     J_GetStringUTFLength = 168, J_GetArrayLength = 171, J_NewObjectArray = 172, J_GetObjectArrayElement = 173,
     J_SetObjectArrayElement = 174, J_NewPrimArray0 = 175, J_GetPrimArrayRegion0 = 199, J_SetPrimArrayRegion0 = 207,
-    J_RegisterNatives = 215, J_GetStringRegion = 220, J_GetStringUTFRegion = 221,
+    J_RegisterNatives = 215, J_MonitorExit = 218, J_GetStringRegion = 220, J_GetStringUTFRegion = 221,
     J_GetPrimitiveArrayCritical = 222, J_ReleasePrimitiveArrayCritical = 223, J_NewWeakGlobalRef = 226, J_DeleteWeakGlobalRef = 227, J_ExceptionCheck = 228,
     J_NewDirectByteBuffer = 229, J_GetDirectBufferAddress = 230, J_GetDirectBufferCapacity = 231,
 };
@@ -143,6 +146,7 @@ static struct {
     u32 released_live;                       /* handles of live strings and arrays let go of, unused (sweep) */
     int sweep_handles;                       /* all handles past which the next sweep is made */
     bool sweeping;
+    volatile i32 reading;                    /* arrays of objects being read (array_read): their elements' handles are not freed meanwhile */
     mg_jobj ***roots;                        /* slots C keeps objects in (mg_artvm_add_root) */
     int nroots;
     jref app_loader, m_load_class;           /* the app's PathClassLoader (AppRunner's), ClassLoader.loadClass */
@@ -162,6 +166,7 @@ static char *g_app_libraries, *g_app_library_hosts;
 /* The driver's start, put off until ART is needed (mg_artvm_prepare). */
 static struct {
     bool routed, starting, failed, app;
+    mg_addr art_lo, art_hi;            /* libart.so, where it lies */
     bool fill_standins;                /* an app of the platform's own: Megler's stand-ins give their names to Android 9's */
     char *apk;                         /* the app's APK, the first the driver adds once the app follows (its host path) */
     char *root;
@@ -195,14 +200,36 @@ bool mg_artvm_on(void) { return A.on; }
  * TikTok Lite's native thread pools do just that; a t_env kept past it wrote into freed memory
  * (IndirectReferenceTable::Add). ART's GetEnv is a read of the thread's slot, cheap enough to ask
  * each time.
+ *
+ * Of a thread that has run Android code, that is: the slot is one of bionic's, behind the thread
+ * pointer, and a thread of Megler's own or the shell's has none. Megler's render thread, which
+ * makes a bitmap now and then and counts its pixels toward ART's next collection, read the slot
+ * of address 0 when the count was full at that moment: Google's app ended so, 41 s after it was
+ * opened, and YouTube's (HP Elite x3, 0.1.0.994 and 995; the fault at 0x1c in libart.so).
  */
 static void *live_env(void)
 {
     void *env = NULL;
     if (!A.vm) return t_env;
+    if (!mg_guest_tp_get()) return t_env = NULL;
     if (MG_GFN(f_w_vpw, VMFN(A.vm, V_GetEnv))(A.vm, &env, 0x00010006) != 0) env = NULL;
     t_env = env;
     return env;
+}
+
+/*
+ * Whether this thread is known to ART only because the layer called Java on it: native code's own call that is Java's here
+ * (AMediaCodec's, drivers/mg_java_nmedia.c), on a thread of the app's that never asked for a JNIEnv. ART ends the app for a
+ * thread that goes and has not been made unknown to it ("Native thread exited without calling DetachCurrentThread"), and
+ * that thread's code knows nothing of it: the layer does it (mg_artvm_thread_ends, as the thread's keys are let go of).
+ */
+static MG_THREAD_LOCAL bool t_lent;
+
+void mg_artvm_thread_ends(void)
+{
+    if (!t_lent) return;
+    t_lent = false;
+    mg_artvm_detach();
 }
 
 void *mg_artvm_env(void)
@@ -212,9 +239,11 @@ void *mg_artvm_env(void)
     if (!A.vm && P.routed && !P.starting && !P.failed) create_vm();
     if (live_env()) return t_env;
     if (!A.vm) return NULL;
+    mg_tls_thread_pointer(); /* (this thread's first step towards Android code, if it had taken none) */
     if (MG_GFN(f_w_vpw, VMFN(A.vm, V_GetEnv))(A.vm, &env, 0x00010006) != 0 || !env) {
         env = NULL;
         if (MG_GFN(f_w_vpp, VMFN(A.vm, V_AttachCurrentThread))(A.vm, &env, NULL) != 0) return NULL;
+        t_lent = true;
     }
     t_env = env;
     return env;
@@ -360,11 +389,26 @@ static void array_read(void *env, art_obj *a)
             a->o.u.oarr.v = v;
             a->o.u.oarr.len = len;
         }
+        /*
+         * Each element gets a handle, and each past SWEEP_AT has the handles swept (mg_artvm_handle): thousands of elements, several times. Outside a native,
+         * where nothing is pinned, the array's own handle was let go of by the second sweep and freed by the fourth, as one unused since, while it was being
+         * filled: a StackOverflowError's trace, read for the sentence the app's end is told by, ended the app on a write into freed memory at its element 8175
+         * of 16366 (NetEase Music and IThome on 0.1.0.980 and 0.1.0.989), and nothing said where the recursion was. The array is pinned while it is read, no
+         * live element's handle is freed meanwhile, and all count as used when the last is.
+         */
+        mg_atomic_add(&a->pins, 1);
+        mg_atomic_add(&A.reading, 1);
         for (i = 0; i < len; i++) {
             jref e = MG_GFN(f_r_erw, FN(env, J_GetObjectArrayElement))(env, a->ref, i);
             a->o.u.oarr.v[i] = mg_artvm_handle(e);
             del_local(env, e);
         }
+        mg_lock_acquire(&A.lock);
+        a->used = A.sweeps;
+        for (i = 0; i < len; i++) if (a->o.u.oarr.v[i]) ((art_obj *)a->o.u.oarr.v[i])->used = A.sweeps;
+        mg_atomic_add(&a->pins, -1);
+        mg_atomic_add(&A.reading, -1);
+        mg_lock_release(&A.lock);
     } else {
         int esz = prim_size(a->etype);
         if (a->o.u.arr.len != len || !a->o.u.arr.data) {
@@ -511,6 +555,27 @@ static void unpin_all(void *env)
     t_npins = 0;
 }
 
+void mg_artvm_call_begin(mg_artvm_call *c)
+{
+    c->arrays = t_dirty;
+    c->n = t_ndirty;
+    c->cap = t_dirty_cap;
+    t_dirty = NULL;
+    t_ndirty = t_dirty_cap = 0;
+    t_depth++;
+}
+
+void mg_artvm_call_end(mg_artvm_call *c)
+{
+    void *env = live_env();
+    if (env) flush_and_forget(env);
+    free(t_dirty);
+    t_dirty = (art_obj **)c->arrays;
+    t_ndirty = c->n;
+    t_dirty_cap = c->cap;
+    if (--t_depth == 0 && env) unpin_all(env);
+}
+
 static void free_handle(art_obj *a)
 {
     if (a->o.kind == MG_J_STRING) { free(a->o.u.str.utf8); free(a->o.u.str.u16); }
@@ -556,7 +621,7 @@ static void sweep(void *env)
                 demoted++;
             } else if (!a->strong && !a->pins && a->weak &&
                        (same(env, a->weak, NULL) ||
-                        (A.sweeps - a->used >= RELEASE_SWEEPS && !a->dirty &&
+                        (A.sweeps - a->used >= RELEASE_SWEEPS && !a->dirty && !A.reading &&
                          (a->o.kind == MG_J_STRING || a->o.kind == MG_J_PRIM_ARRAY || a->o.kind == MG_J_OBJ_ARRAY) && !in_root(a)))) {
                 if (A.sweeps - a->used >= RELEASE_SWEEPS && !same(env, a->weak, NULL)) released++;
                 else freed++;
@@ -885,6 +950,7 @@ bool mg_artvm_attach(const char *name, bool daemon)
     args.version = 0x00010006;
     args.name = name;
     args.group = NULL;
+    mg_tls_thread_pointer();
     if (MG_GFN(f_w_vpp, VMFN(A.vm, daemon ? V_AttachCurrentThreadAsDaemon : V_AttachCurrentThread))(A.vm, &env, &args) != 0 || !env) return false;
     t_env = env;
     return true;
@@ -956,6 +1022,95 @@ bool mg_artvm_hot_say(void)
     return true;
 }
 
+/*
+ * The first call of each of the framework's methods that are signatures alone, with who called it (patch-art.py, stubsaid): kept as ART tells them, on
+ * the thread that calls, and said with the ten seconds' lines, several on a line. What an app asked for that is not there: Megler's own runtime
+ * says each at once ("api: ... is a stub here"). The flag no-stub-report leaves them out.
+ */
+static struct {
+    mg_lock lock;
+    char text[16384];
+    size_t used;
+    u32 kept, lost, all;
+} SC = { MG_LOCK_INIT };
+
+static void stub_called(const char *method, const char *caller)
+{
+    char one[400];
+    int n = snprintf(one, sizeof(one), "%s <- %s\n", method ? method : "?", caller ? caller : "?");
+    if (n <= 0) return;
+    if (n >= (int)sizeof(one)) {
+        n = (int)sizeof(one) - 1;
+        one[n - 1] = '\n';
+    }
+    mg_lock_acquire(&SC.lock);
+    SC.all++;
+    if (SC.used + (size_t)n <= sizeof(SC.text)) {
+        memcpy(SC.text + SC.used, one, (size_t)n);
+        SC.used += (size_t)n;
+        SC.kept++;
+    } else {
+        SC.lost++;
+    }
+    mg_lock_release(&SC.lock);
+}
+
+void mg_artvm_stubs_say(void)
+{
+    char *text, *p, *next, line[960];
+    size_t used, at = 0;
+    u32 lost, all, on_line = 0;
+    if (!SC.used) return;
+    text = (char *)malloc(sizeof(SC.text) + 1);
+    if (!text) return;
+    mg_lock_acquire(&SC.lock);
+    used = SC.used;
+    memcpy(text, SC.text, used);
+    lost = SC.lost;
+    all = SC.all;
+    SC.used = 0;
+    SC.kept = SC.lost = 0;
+    mg_lock_release(&SC.lock);
+    text[used] = 0;
+    for (p = text; p && *p; p = next) {
+        size_t n;
+        next = strchr(p, '\n');
+        if (next) *next++ = 0;
+        n = strlen(p);
+        if (on_line && at + n + 2 >= sizeof(line)) {
+            mg_info("api: stubs called: %s", line);
+            on_line = 0;
+        }
+        if (!on_line) at = 0;
+        at += (size_t)snprintf(line + at, sizeof(line) - at, "%s%s", on_line ? "; " : "", p);
+        on_line++;
+    }
+    if (on_line) mg_info("api: stubs called: %s", line);
+    mg_info("api: %u of the framework's signatures called so far, each said once with who called it first%s", (unsigned)all, lost ? "; more came at once than could be kept" : "");
+    free(text);
+}
+
+/* Which they are (tools/framework-stub-bits.py), given to ART before it is made; ART changes the bytes, which stay. */
+static void stubs_set(mg_lib *art)
+{
+    const mg_addr set = (mg_addr)mg_ld_sym(art, "MeglerStubsSet");
+    void **called = (void **)mg_ld_sym(art, "MeglerStubCalled");
+    char *path;
+    u8 *bits;
+    size_t size = 0;
+    if (!set || !called || mg_flag("no-stub-report")) return;
+    path = mg_sprintf("%s/framework/megler-stubs.bits", P.root);
+    bits = mg_file_read_all(path, &size);
+    free(path);
+    if (!bits) return;
+    if (MG_GFN(i32 (*)(u8 *, size_t), set)(bits, size) <= 0) {
+        mg_warn("art: framework/megler-stubs.bits is not what ART takes: what an app asks for that is not there is not said");
+        free(bits);
+        return;
+    }
+    *called = (void *)stub_called;
+}
+
 void mg_artvm_hot_rest(bool rest)
 {
     if (!HS.ms || !HS.interval) return;
@@ -971,6 +1126,7 @@ void mg_artvm_hot_rest(bool rest)
  */
 int mg_dvm_loader_scope(mg_jobj *loader);
 int mg_dvm_library_scope(int scope);
+static void loading_in(int scope);
 static int library_scope_enter(void *env, void *loader)
 {
     mg_jobj *o = loader ? mg_artvm_handle(loader) : NULL;
@@ -986,24 +1142,46 @@ static int library_scope_enter(void *env, void *loader)
         }
         o = r.l;
     }
+    loading_in(scope);
     return mg_ld_set_scope(scope > 0 ? scope : 0);
 }
-static void library_scope_leave(int previous) { mg_ld_set_scope(previous); }
+static void library_scope_leave(int previous)
+{
+    /* (Its JNI_OnLoad comes next, in the same native method: in its process's scope too, which that method's end leaves, native_scope_leave.) */
+    if (!mg_gthread_self()->loading) mg_ld_set_scope(previous);
+}
 
 /*
  * The linker's scope around every native method's call (ART's JniMethodStart and its end: tools/android9-art/patch-art.py,
  * "jniscope"), by the loader of the method's class, as Megler's runtime sets it (dvm/mg_dvm_interp.c): a scope loader's
  * object (its address; the collector never moves one) is known from openApk under ART (mg_artvm_note_scope_loader), any
  * other is the app's own, scope 0. The scope before is kept on a stack of the thread's own for the call's end.
+ *
+ * And a call of the code of one of the app's other processes is counted for as long as it is under way, whatever it calls
+ * (mg_bionic_process_code): the end of that process waits for it before the libraries go (process_end_main). Not counted, a
+ * thread was seen there only while its scope was the process's -- not in what the call made Java do, nor in a library's
+ * JNI_OnLoad, which ART calls in Runtime.nativeLoad, a method of the boot class path's -- and the library went from under it.
  */
 #define SCOPED_LOADERS 32
 static void *g_scope_loader[SCOPED_LOADERS];  /* by scope: its loader's object, as ART has it */
 static MG_THREAD_LOCAL int t_scope_stack[64];
 static MG_THREAD_LOCAL int t_scope_depth;
+static MG_THREAD_LOCAL u16 t_scope_counted[64]; /* the process each is counted in, 0 for none, and what else is to be known of the call: */
+#define COUNT_LOADING 0x8000                   /* counted by its library's loading */
+#define COUNT_REFUSED 0x4000                   /* of a process that has ended: no native code is found for it */
+#define COUNT_SCOPE 0xFF
 /* Whether the native method running is one of the boot class path's, of no loader; kept with the scope on that stack. */
 static MG_THREAD_LOCAL bool t_platform_native;
 #define SCOPE_PLATFORM_NATIVE 0x40000000
-#define ART_THREAD_NATIVE 91 /* art/runtime/thread_state.h: kNative */
+int mg_artvm_thread_state(const mg_gthread *t)
+{
+    /* (Bionic's TLS slot 7, TLS_SLOT_ART_THREAD_SELF: the thread's art::Thread, which begins with flags and state, 16 bits each.) */
+    const volatile u16 *self;
+    if (!P.art_hi || !t->tp || !(self = (const volatile u16 *)t->tp[7])) return 0;
+    return self[1];
+}
+bool mg_artvm_is_code(mg_addr a) { return a >= P.art_lo && a < P.art_hi; }
+
 bool mg_artvm_in_platform_native(void)
 {
     /*
@@ -1013,7 +1191,7 @@ bool mg_artvm_in_platform_native(void)
      */
     const u16 *const *env;
     if (!t_platform_native || !(env = (const u16 *const *)mg_artvm_env())) return false;
-    return env[1] && env[1][1] == ART_THREAD_NATIVE;
+    return env[1] && env[1][1] == MG_ART_NATIVE;
 }
 /* The loader of the outermost frame of an exception's backtrace that is an app's or a service's code (MeglerThrowableLoader),
    or NULL: none such, or libcore has dropped the backtrace. */
@@ -1030,25 +1208,86 @@ void mg_artvm_note_scope_loader(mg_jobj *loader, int scope)
     if (scope <= 0 || scope >= SCOPED_LOADERS || !env || !A.object_address || !loader) return;
     g_scope_loader[scope] = MG_GFN(f_p_er, A.object_address)(env, mg_artvm_ref(loader));
 }
-static void native_scope_enter(void *loader)
+static int native_scope_enter(void *loader)
 {
-    int scope = 0, i, previous;
+    int scope = 0, i, previous, ended = 0;
     if (loader)
         for (i = 1; i < SCOPED_LOADERS; i++)
             if (g_scope_loader[i] == loader) { scope = i; break; }
     previous = mg_ld_set_scope(scope);
-    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) t_scope_stack[t_scope_depth] = previous | (t_platform_native ? SCOPE_PLATFORM_NATIVE : 0);
+    if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) {
+        t_scope_stack[t_scope_depth] = previous | (t_platform_native ? SCOPE_PLATFORM_NATIVE : 0);
+        t_scope_counted[t_scope_depth] = 0;
+        if (scope && mg_bionic_process_pid(scope)) {
+            mg_bionic_process_code(scope, 1);
+            t_scope_counted[t_scope_depth] = (u16)scope;
+        }
+    }
+    /* (Asked once it is counted: the process's end says so first and looks at the counts then.) */
+    if (scope && mg_bionic_scope_ended(scope)) {
+        ended = 1;
+        if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) t_scope_counted[t_scope_depth] |= COUNT_REFUSED;
+    }
     t_scope_depth++;
     t_platform_native = !loader;
+    return ended;
 }
 static void native_scope_leave(void)
 {
     if (t_scope_depth <= 0) return;
     t_scope_depth--;
     if (t_scope_depth < (int)MG_COUNT(t_scope_stack)) {
+        const u16 counted = t_scope_counted[t_scope_depth];
+        if (counted & COUNT_SCOPE) mg_bionic_process_code(counted & COUNT_SCOPE, -1);
+        if (counted & COUNT_LOADING) mg_bionic_process_loading(counted & COUNT_SCOPE, -1);
         mg_ld_set_scope(t_scope_stack[t_scope_depth] & ~SCOPE_PLATFORM_NATIVE);
         t_platform_native = (t_scope_stack[t_scope_depth] & SCOPE_PLATFORM_NATIVE) != 0;
     }
+}
+/* The native method running (Runtime.nativeLoad) loads a library of the process of `scope` (library_scope_enter): counted in it to its end. */
+static void loading_in(int scope)
+{
+    const int at = t_scope_depth - 1;
+    if (scope <= 0 || at < 0 || at >= (int)MG_COUNT(t_scope_counted) || t_scope_counted[at] || !mg_bionic_process_pid(scope)) return;
+    mg_bionic_process_code(scope, 1);
+    t_scope_counted[at] = (u16)(scope | COUNT_LOADING);
+    mg_bionic_process_loading(scope, 1);
+}
+/* For JavaVMExt::FindCodeForNativeMethod (patch-art.py, MeglerCallRefused): the pid of the process whose native method the thread is in, where that was refused. */
+static int call_refused(void)
+{
+    const int at = t_scope_depth - 1;
+    if (at < 0 || at >= (int)MG_COUNT(t_scope_counted) || !(t_scope_counted[at] & COUNT_REFUSED)) return 0;
+    return mg_bionic_process_pid(t_scope_counted[at] & COUNT_SCOPE);
+}
+
+bool mg_artvm_monitor_exit(mg_jobj *o)
+{
+    void *const env = live_env();
+    bool ok;
+    if (!env || !o) return false;
+    ok = MG_GFN(i32 (*)(void *, jref), FN(env, J_MonitorExit))(env, mg_artvm_ref(o)) == 0;
+    if (exc(env)) exc_clear(env);                 /* (IllegalMonitorStateException) */
+    return ok;
+}
+
+/*
+ * The calling thread is about to stop for good, its process ended (bionic/mg_libc_misc.c, process_thread_end): true where ART knows nothing of
+ * it any more and it may end -- it never did, or it is detached now, in native code with none of Java's below it (kNative, no call of a native
+ * method under way). A thread with Java's frames stays, and waits: a collection reads them.
+ */
+bool mg_artvm_leave(const mg_gthread *t)
+{
+    const int state = mg_artvm_thread_state(t);
+    void *env;
+    if (!state) return true;
+    if (state != MG_ART_NATIVE || t_scope_depth > 0 || !A.vm || !(env = live_env())) return false;
+    /* (An exception it left goes with it: ART would hand it to the handler of uncaught ones, the app's.) */
+    MG_GFN(f_w_e, FN(env, J_ExceptionClear))(env);
+    unpin_all(env);
+    MG_GFN(i32 (*)(void *), VMFN(A.vm, V_DetachCurrentThread))(A.vm);
+    t_env = NULL;
+    return mg_artvm_thread_state(t) == 0;
 }
 
 /*
@@ -1179,7 +1418,7 @@ void mg_artvm_native_allocation(i64 bytes)
  * before the first mapping that found no room, both reserves gone within 0.3 s of it, malloc's 17 KB refused 4 s later).
  * Not for a heap whose double is near the limit as it is: Facebook's keeps what it may grow into, and an app told that its
  * memory is out by a limit of Megler's making is no better off. A thread whose allocation found no room, with nothing left
- * to give, waits a moment for the main thread to come to it (mg_artvm_heap_await): its loop looks every 8 ms.
+ * to give, waits a moment for the main thread to come to it (mg_artvm_heap_await), and wakes its loop for that.
  *
  * A first step of it comes before that: with fewer than 160 MB of addresses free the clamped heap's limit goes down to twice
  * what it holds, 128 MB at the least (mg_artvm_heap_low, drivers/mg_java.c's memory_look). On 0.1.0.978 Arknights' heap gave
@@ -1202,6 +1441,7 @@ static struct {
     const char *volatile short_why; /* why the addresses were said to run short (a literal), NULL while they are not */
     u32 held_most;                 /* the reserves of addresses held at the most so far, MB */
     u64 footprint;                 /* the heap's footprint as it was decided */
+    bool binding;                  /* it is being decided as the app is bound */
     jref m_total, m_clamp, m_clear;
     /* Once clamped: the limit lowered (heap_lower). */
     volatile u32 *set;             /* libart's MeglerHeapLimit; NULL in one without it */
@@ -1220,6 +1460,22 @@ static void heap_limit_flag(const char *rest, void *user)
     long n = strtol(rest, &end, 10);
     if (end != rest && n >= 0 && n <= (long)HEAP_CAPACITY_MB) *(u32 *)user = (u32)n;
 }
+
+static void heap_start_flag(const char *rest, void *user)
+{
+    const int mb = atoi(rest);
+    if (mb >= 4 && mb <= 192) *(u32 *)user = (u32)mb;
+}
+
+/*
+ * What ART's heap starts with, but on a weak phone. On BlackBerry 10, whose two cores are the app's start's whole, more: each collection is 150 to 300 ms
+ * of one of them, a fourteenth of Play Store's first 12 s, and one of the four goes (its front page after 9.7 s for 10.1).
+ */
+#if defined(__QNXNTO__)
+#define HEAP_START_MB 48u
+#else
+#define HEAP_START_MB 16u
+#endif
 
 /* The growth limit the heap is made with (the flags art-heap-limit-<MB>, 0 or the capacity for none), its main space in pieces then. */
 static u32 heap_limit_choose(void)
@@ -1275,7 +1531,8 @@ static bool heap_decide(void *env, bool clamp, const char *why, u64 footprint)
     bool said;
     if (mg_atomic_cas(&H.decided, HEAP_OPEN, clamp ? HEAP_CLAMPED : HEAP_CLEARED) != HEAP_OPEN) return false;
     H.footprint = footprint;
-    said = mg_host_address_space(&free0, &largest0, &reserved, &committed);
+    /* (Not as the app is bound: the addresses are gone through twice for it, a call for each of some thousand regions, at every start.) */
+    said = !H.binding && mg_host_address_space(&free0, &largest0, &reserved, &committed);
     call_a(env, A.vmruntime, clamp ? H.m_clamp : H.m_clear, 'V', NULL, false);
     if (exc(env)) exc_clear(env);
     if (clamp) {
@@ -1387,6 +1644,7 @@ bool mg_artvm_heap_await(void)
     const u32 given = mg_room_given();
     const u64 until = mg_time_monotonic_ns() + 250000000ull;
     if (!mg_artvm_heap_wanted() || mg_thread_self_id() == H.main || mg_atomic_add(&times, 1) > 16) return false;
+    if (mg_main_loop_wake) mg_main_loop_wake();
     while (mg_room_given() == given && mg_artvm_heap_wanted() && mg_time_monotonic_ns() < until) mg_sleep_ns(5000000ull);
     return mg_room_given() != given;
 }
@@ -1399,7 +1657,9 @@ void mg_artvm_heap_bound(bool large_heap)
     /* (The flag art-heap-large: as an app with largeHeap, its tail kept for it -- to try Facebook's way with another app.) */
     if (!large_heap && mg_flag("art-heap-large")) large_heap = true;
     if (!large_heap) {
+        H.binding = true;
         heap_decide(env, true, "the app has no largeHeap: as Android clamps it as it binds the app", heap_footprint(env));
+        H.binding = false;
         return;
     }
     mg_info("art: the heap's growth limit %u MB of its %u (largeHeap): the %u MB past it kept for the heap until its footprint comes within "
@@ -1807,6 +2067,40 @@ const char *mg_artvm_describe_pending(char *buf, size_t n)
     return buf;
 }
 
+/*
+ * Its frames and its causes', as Megler's own runtime says them (mg_dvm_pending_stacks), from Java: megler.Thrown. What is pending stays so. (The exception
+ * alone was said here, with no frame: an app that ended in its Application's start, before the main loop, whose Looper says a trace, left a log that did not
+ * tell where -- in every report since apps' Java runs on ART, 0.1.0.953.) Where Java cannot say them, the exception and its causes as before.
+ */
+size_t mg_artvm_pending_stacks(char *buf, size_t n)
+{
+    void *env = mg_artvm_env();
+    jref e, c, m, s = NULL;
+    if (!n) return 0;
+    buf[0] = 0;
+    if (!env || !exc(env)) return 0;
+    e = MG_GFN(f_r_er, FN(env, J_ExceptionOccurred))(env, NULL);
+    exc_clear(env);
+    c = find_class(env, "megler/Thrown");
+    m = c ? MG_GFN(f_r_errs, FN(env, J_GetStaticMethodID))(env, c, "stacks", "(Ljava/lang/Throwable;)Ljava/lang/String;") : NULL;
+    if (m && !exc(env)) {
+        const u64 arg = (u64)(mg_addr)e;
+        s = (jref)(mg_addr)call_a(env, c, m, 'L', &arg, true);
+        if (s && !exc(env)) {
+            char *text = string_chars(env, s);
+            mg_strlcpy(buf, text, n);
+            free(text);
+        }
+    }
+    exc_clear(env);
+    del_local(env, s);
+    del_local(env, c);
+    MG_GFN(f_w_err0, FN(env, J_Throw))(env, e, NULL);
+    del_local(env, e);
+    if (!buf[0]) mg_artvm_describe_pending(buf, n);
+    return strlen(buf);
+}
+
 /* ---------------------------------------------------------------- ART calling C: the trampolines */
 
 /*
@@ -1926,19 +2220,37 @@ static u64 bridge(int slot, const u32 *w)
 typedef struct { const char *name, *sig; void *fn; } jni_native_method;
 static int bind_class(void *env, const char *cls_name, bool *full);
 
+/* (Of the tables and the natives bound: ART asks for one, find_native, with its mutator lock held, so that whoever holds this
+   lock calls nothing of ART's.) */
+static mg_lock g_natives_lock = MG_LOCK_NAMED("ART's natives' lock");
+static bool g_find_hook, g_bind_all;         /* libart asks for natives (MeglerFindNative); the flag art-bind-all */
+
+/*
+ * A class whose natives are bound as each is first called, ART asking for it (find_native): the framework's. Bound ahead, as
+ * the runtime started, they had android.opengl's eight classes loaded and 1300 methods looked through by reflection at every
+ * app's start, a quarter of the time ART took to start, for the few an app calls. Libcore's classes have natives of their own by then,
+ * which the tables' are to take the place of: theirs are registered at the start.
+ */
+static bool bound_when_called(const char *cls)
+{
+    if (!g_find_hook || g_bind_all) return false;
+    return !strncmp(cls, "megler/", 7) || (!strncmp(cls, "android/", 8) && strncmp(cls, "android/system/", 15) && strncmp(cls, "android/icu/", 12));
+}
+
 void mg_artvm_register(const mg_jhle *table)
 {
     if (!table) return;
-    mg_lock_acquire(&A.lock);
+    mg_lock_acquire(&g_natives_lock);
     A.tables = (const mg_jhle **)realloc((void *)A.tables, sizeof(*A.tables) * (size_t)(A.ntables + 1));
     A.tables[A.ntables++] = table;
-    mg_lock_release(&A.lock);
+    mg_lock_release(&g_natives_lock);
     /* After the start: the classes this table names (each once). */
     if (A.on) {
         void *env = mg_artvm_env();
         const mg_jhle *e, *f;
         bool full = false;
         for (e = table; env && e->cls && !full; e++) {
+            if (bound_when_called(e->cls)) continue;
             for (f = table; f < e; f++) if (!strcmp(f->cls, e->cls)) break;
             if (f == e) bind_class(env, e->cls, &full);
         }
@@ -1997,31 +2309,79 @@ static int class_natives(void *env, jref cls, class_native **out)
     return found;
 }
 
+/* The tables' entries by class, those of one class as they are preferred: the last table's first, a table's own in its order. */
+static struct table_entry { const mg_jhle *e; int order; } *g_entries;
+static int g_nentries, g_entries_of;         /* how many, of how many tables */
+
+static int entry_order(const void *a, const void *b)
+{
+    const struct table_entry *x = (const struct table_entry *)a, *y = (const struct table_entry *)b;
+    const int c = strcmp(x->e->cls, y->e->cls);
+    return c ? c : x->order < y->order ? -1 : x->order > y->order;
+}
+
+/* With g_natives_lock held. */
+static void entries_sorted(void)
+{
+    const mg_jhle *e;
+    int t, n = 0;
+    if (g_entries_of == A.ntables) return;
+    for (t = 0; t < A.ntables; t++) for (e = A.tables[t]; e->cls; e++) n++;
+    free(g_entries);
+    g_entries = (struct table_entry *)mg_alloc(sizeof(*g_entries) * (size_t)(n ? n : 1));
+    g_nentries = 0;
+    for (t = A.ntables - 1; t >= 0; t--)
+        for (e = A.tables[t]; e->cls; e++) {
+            g_entries[g_nentries].order = g_nentries;
+            g_entries[g_nentries++].e = e;
+        }
+    qsort(g_entries, (size_t)g_nentries, sizeof(*g_entries), entry_order);
+    g_entries_of = A.ntables;
+}
+
 /*
  * The entry that answers a native of the class: the last table's that names it, with its signature or none; else the last
  * that names no method (every native of the class: an absent feature's stand-in).
  */
 static const mg_jhle *entry_for(const char *cls, const char *name, const char *sig)
 {
-    int t, pass;
-    for (pass = 0; pass < 2; pass++) {
-        for (t = A.ntables - 1; t >= 0; t--) {
-            const mg_jhle *e;
-            for (e = A.tables[t]; e->cls; e++) {
-                if (strcmp(e->cls, cls)) continue;
-                if (pass == 0 ? (e->name && !strcmp(e->name, name) && (!e->sig || !strcmp(e->sig, sig))) : !e->name) return e;
-            }
-        }
+    int lo = 0, hi, pass, i;
+    entries_sorted();
+    hi = g_nentries;
+    while (lo < hi) {
+        const int mid = lo + (hi - lo) / 2;
+        if (strcmp(g_entries[mid].e->cls, cls) < 0) lo = mid + 1;
+        else hi = mid;
     }
+    for (pass = 0; pass < 2; pass++)
+        for (i = lo; i < g_nentries && !strcmp(g_entries[i].e->cls, cls); i++) {
+            const mg_jhle *e = g_entries[i].e;
+            if (pass == 0 ? (e->name && !strcmp(e->name, name) && (!e->sig || !strcmp(e->sig, sig))) : !e->name) return e;
+        }
     return NULL;
 }
 
-static bool is_bound(const char *cls, const char *name, const char *sig)
+/* The slot a native is bound in, -1 for none; with g_natives_lock held, as slot_new below. */
+static int slot_of(const char *cls, const char *name, const char *sig)
 {
     int i;
     for (i = 0; i < A.nnatives; i++)
-        if (!strcmp(A.natives[i].cls, cls) && !strcmp(A.natives[i].name, name) && !strcmp(A.natives[i].sig, sig)) return true;
-    return false;
+        if (!strcmp(A.natives[i].name, name) && !strcmp(A.natives[i].cls, cls) && !strcmp(A.natives[i].sig, sig)) return i;
+    return -1;
+}
+
+/* A slot for a native a table's entry answers; -1 where there is none left, or its signature cannot be read. */
+static int slot_new(const mg_jhle *e, const char *cls, const char *name, const char *sig, bool is_static)
+{
+    art_native *nat = &A.natives[A.nnatives];
+    if (A.nnatives >= MG_ART_SLOTS || !shorty_of(sig, nat->shorty, sizeof(nat->shorty))) return -1;
+    nat->fn = e->fn;
+    nat->cls = mg_strdup(cls);
+    nat->name = mg_strdup(name);
+    nat->sig = mg_strdup(sig);
+    nat->is_static = is_static;
+    nat->jc = mg_jni_class(cls, NULL);
+    return A.nnatives++;
 }
 
 /* Every native of the class that a table answers and that is not registered yet, registered in one call. */
@@ -2030,34 +2390,27 @@ static int bind_class(void *env, const char *cls_name, bool *full)
     jref cls = find_class(env, cls_name);
     class_native *cn;
     jni_native_method *ms;
-    int n, k, count = 0, first = A.nnatives;
+    int n, k, count = 0;
     if (!cls) return 0;
     n = class_natives(env, cls, &cn);
     ms = (jni_native_method *)calloc((size_t)(n ? n : 1), sizeof(*ms));
+    mg_lock_acquire(&g_natives_lock);
     for (k = 0; k < n; k++) {
         const mg_jhle *e = entry_for(cls_name, cn[k].name, cn[k].sig);
-        art_native *nat;
-        if (!e || is_bound(cls_name, cn[k].name, cn[k].sig)) continue;
+        int slot;
+        if (!e || slot_of(cls_name, cn[k].name, cn[k].sig) >= 0) continue;
         if (A.nnatives >= MG_ART_SLOTS) { *full = true; break; }
-        nat = &A.natives[A.nnatives];
-        if (!shorty_of(cn[k].sig, nat->shorty, sizeof(nat->shorty))) continue;
-        nat->fn = e->fn;
-        nat->cls = mg_strdup(cls_name);
-        nat->name = mg_strdup(cn[k].name);
-        nat->sig = mg_strdup(cn[k].sig);
-        nat->is_static = cn[k].is_static;
-        nat->jc = mg_jni_class(cls_name, NULL);
-        ms[count].name = nat->name;
-        ms[count].sig = nat->sig;
-        ms[count].fn = k_tramps[A.nnatives];
-        count++;
-        A.nnatives++;
+        slot = slot_new(e, cls_name, cn[k].name, cn[k].sig, cn[k].is_static);
+        if (slot < 0) continue;
+        ms[count].name = cn[k].name;
+        ms[count].sig = cn[k].sig;
+        ms[count++].fn = k_tramps[slot];
     }
+    mg_lock_release(&g_natives_lock);
+    /* (Where ART refuses them the slots stay, unused: another thread's native may have been bound since.) */
     if (count && (MG_GFN(f_w_erpw, FN(env, J_RegisterNatives))(env, cls, ms, (u32)count) != 0 || exc(env))) {
         exc_clear(env);
         mg_warn("art: %s's natives were not registered", cls_name);
-        for (k = first; k < A.nnatives; k++) { free(A.natives[k].cls); free(A.natives[k].name); free(A.natives[k].sig); }
-        A.nnatives = first;
         count = 0;
     }
     for (k = 0; k < n; k++) { free(cn[k].name); free(cn[k].sig); }
@@ -2068,34 +2421,28 @@ static int bind_class(void *env, const char *cls_name, bool *full)
 }
 
 /*
- * ART asks (MeglerFindNative, tools/android9-art/patch-art.py) for a native method no library has: one of a class that
- * bind_class could not find by name, being in a loader of its own (the WebView provider's). Its trampoline, from the
- * tables; NULL for none. On ART's thread, its mutator lock held: Megler's own bookkeeping only, no JNI.
+ * ART asks (MeglerFindNative, tools/android9-art/patch-art.py) for a native method as it is first called: one of the
+ * framework's classes (bound_when_called), before any library is looked in, or one no library has, of a class that bind_class
+ * could not find by name, being in a loader of its own (the WebView provider's). Its trampoline, from the tables; NULL for
+ * none. On ART's thread, its mutator lock held: Megler's own bookkeeping only, no JNI.
  */
 static void *find_native(const char *cls, const char *name, const char *sig, int is_static)
 {
     const mg_jhle *e;
-    art_native *nat;
     void *fn = NULL;
-    int i;
+    bool full = false;
+    int slot;
     if (!cls || !name || !sig) return NULL;
-    mg_lock_acquire(&A.lock);
-    for (i = 0; i < A.nnatives && !fn; i++)
-        if (!strcmp(A.natives[i].cls, cls) && !strcmp(A.natives[i].name, name) && !strcmp(A.natives[i].sig, sig)) fn = k_tramps[i];
-    if (!fn && (e = entry_for(cls, name, sig)) != NULL && A.nnatives < MG_ART_SLOTS) {
-        nat = &A.natives[A.nnatives];
-        if (shorty_of(sig, nat->shorty, sizeof(nat->shorty))) {
-            nat->fn = e->fn;
-            nat->cls = mg_strdup(cls);
-            nat->name = mg_strdup(name);
-            nat->sig = mg_strdup(sig);
-            nat->is_static = is_static != 0;
-            nat->jc = mg_jni_class(cls, NULL);
-            fn = k_tramps[A.nnatives++];
-        }
+    mg_lock_acquire(&g_natives_lock);
+    slot = slot_of(cls, name, sig);
+    if (slot < 0 && (e = entry_for(cls, name, sig)) != NULL) {
+        slot = slot_new(e, cls, name, sig, is_static != 0);
+        full = slot < 0 && A.nnatives >= MG_ART_SLOTS;
     }
-    mg_lock_release(&A.lock);
-    if (fn) mg_info("art: %s.%s%s bound when ART asked for it (a class of a loader of its own)", cls, name, sig);
+    if (slot >= 0) fn = k_tramps[slot];
+    mg_lock_release(&g_natives_lock);
+    if (full) mg_warn("art: more natives than the %d trampolines: %s.%s%s is not bound", MG_ART_SLOTS, cls, name, sig);
+    if (fn && !bound_when_called(cls)) mg_info("art: %s.%s%s bound when ART asked for it (a class of a loader of its own)", cls, name, sig);
     return fn;
 }
 
@@ -2112,6 +2459,7 @@ int mg_artvm_bind(void)
         for (e = A.tables[t]; e->cls && !full; e++) {
             for (i = 0; i < nseen; i++) if (!strcmp(seen[i], e->cls)) break;
             if (i < nseen) continue;
+            if (bound_when_called(e->cls)) continue;
             seen = (char **)realloc(seen, sizeof(*seen) * (size_t)(nseen + 1));
             seen[nseen++] = (char *)e->cls;
             bound += bind_class(env, e->cls, &full);
@@ -2177,20 +2525,27 @@ bool mg_artvm_routed(void) { return P.routed; }
 
 /*
  * Megler runs apps on ART where its Android root has ART: on Windows (the phones and the RT package) when the root has
- * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it). The flag dvm puts an
- * app on Megler's own VM, to tell the two apart when an app misbehaves; the flag art puts it on ART anywhere else (the
- * test runs under qemu, tools/android9-art-app.sh; Megler on Android, BB10 and iOS, whose packages carry no ART yet).
+ * lib-art/libart.so (tools/dvm-android-root.sh puts it there where tools/android9-art.sh built it), and on BlackBerry 10. The
+ * flag dvm puts an app on Megler's own VM, to tell the two apart when an app misbehaves; the flag art puts it on ART anywhere
+ * else (the test runs under qemu, tools/android9-art-app.sh; Megler on Android and iOS, whose packages carry no ART yet).
  * Decided when the Java driver knows its root (mg_artvm_set_root); before that only presumed (mg_artvm_presumed), for
  * the boot image's addresses held from megler_init, which are given back where ART is not chosen after all.
  */
 static volatile i32 g_art_chosen = -1;
+#if defined(__QNXNTO__)
+#define ART_WHERE_IT_IS 1
+#define ART_UNVERIFIED 1
+#else
+#define ART_WHERE_IT_IS MG_HOST_WINDOWS
+#define ART_UNVERIFIED 0
+#endif
 
 bool mg_artvm_presumed(void)
 {
     if (g_art_chosen >= 0) return g_art_chosen == 1;
     if (mg_flag("dvm")) return false;
     if (mg_flag("art")) return true;
-    return MG_HOST_WINDOWS != 0;
+    return ART_WHERE_IT_IS != 0;
 }
 
 void mg_artvm_set_root(const char *root)
@@ -2199,7 +2554,7 @@ void mg_artvm_set_root(const char *root)
     if (g_art_chosen >= 0) return;
     if (mg_flag("dvm")) on = false;
     else if (mg_flag("art")) on = true;
-    else if (MG_HOST_WINDOWS && root && root[0]) {
+    else if (ART_WHERE_IT_IS && root && root[0]) {
         char *lib = mg_sprintf("%s/lib-art/libart.so", root);
         mg_stat st;
         on = mg_path_stat(lib, &st, NULL) && st.size > 0;
@@ -2208,6 +2563,7 @@ void mg_artvm_set_root(const char *root)
     g_art_chosen = on ? 1 : 0;
     if (on) mg_info("art: the app runs on Android's own runtime, ART (the flag dvm puts it on Megler's VM)");
     else mg_mmap_hold_for_art_drop();
+    if (on && root && !mg_flag("art-no-image")) mg_mmap_art_ahead(root);
     /* Started to compile the app's code alone (megler_compile_ahead_only): on Megler's own runtime there is none to compile. */
     if (!on && mg_compile_only()) mg_compile_only_done(MEGLER_COMPILE_NONE, "the app runs on Megler's own runtime: nothing to compile ahead of time");
 }
@@ -2215,11 +2571,17 @@ void mg_artvm_set_root(const char *root)
 bool mg_artvm_flagged(void) { return g_art_chosen == 1; }
 
 /* Where the shell looks for apps whose code is to be compiled ahead of time (<shared>/aot/<package>.wanted): the shared
-   folder's, P.root being <shared>/android/<root> in an app's own package; NULL in Megler's own package. */
+   folder's, P.root being <shared>/android/<root> in an app's own package; NULL in Megler's own package. On BlackBerry 10 there is one
+   root for every app, <shared>/android: the folder beside it. */
 static char *aot_folder(void)
 {
     const char *r = P.root, *last = NULL, *before = NULL, *p;
     if (!r) return NULL;
+#if defined(__QNXNTO__)
+    last = strrchr(r, '/');
+    if (last && last > r) return mg_sprintf("%.*s/aot", (int)(last - r), r);
+    last = NULL;
+#endif
     for (p = r; *p; p++)
         if (*p == '/' || *p == '\\') {
             if (p[1]) {
@@ -3644,7 +4006,16 @@ static u64 gms_work(void)
     tries = mg_sprintf("%s/tries", dir);
     text = mg_file_read_all(tries, &size);
     if (!done && !(text && size && atoi((const char *)text) >= 2)) {
-        work = mg_aot_work(apk_dex_bytes(g_gms_apk), quicken);
+        /* (By its own profile at the first try, where the phone has the memory: gms_one.) */
+        mg_aot_plan plan;
+        char said[320];
+        size_t profile_size = 0;
+        u64 dex_bytes = 0, id = 0;
+        u8 *profile = NULL;
+        mg_aot_plan_here(&plan, said, sizeof(said));
+        if (plan.together && !(text && size && atoi((const char *)text) >= 1)) profile = app_profile(g_gms_apk, &profile_size, &dex_bytes, &id);
+        work = mg_aot_work(dex_bytes ? dex_bytes : apk_dex_bytes(g_gms_apk), profile ? "--compiler-filter=speed-profile" : quicken);
+        free(profile);
         n = g_gms_splits_dir ? mg_apk_list_splits(g_gms_splits_dir, &paths) : 0;
         for (i = 0; i < n; i++) work += mg_aot_work(apk_dex_bytes(paths[i]), quicken);
         mg_apk_free_list(paths, n);
@@ -3755,21 +4126,47 @@ static MG_HOSTCB void gms_verified_old_one(const char *name, bool is_dir, void *
 /*
  * One of their APKs compiled for every app: `host_apk`, which dex2oat reads as `dex_file` and apps have at `location`, into
  * `oat` (guest paths); what the verifier found of it before taken where `take`, and what it finds kept. 1 where it went.
+ *
+ * GmsCore by its own profile (app_profile): its 108 MB of DEX are far too much to compile, and none of it was: all of its code
+ * was interpreted in every app that uses it, and the JIT compiled what ran most of it anew at each start -- a seventh of the
+ * processor time of Telegram's first ten seconds on the HP Elite x3 (996, the flag cpu-profile), beside the app's own start.
+ * Its build says which methods are worth it: 15021 of 950,000 (26.41.31). The code is in Megler's package (tools/
+ * android9-art-ready.sh); for a GmsCore that has updated itself the phone makes it, where it has the memory to verify the
+ * DEX files together (mg_aot.h) and at the first try -- else none, as before.
  */
 static int gms_one(mg_lib *lib, mg_addr entry, const char *host_apk, const char *dex_file, const char *location, const char *oat, const char *ctx,
                    const char *filter, const char *boot_option, const char *locations_option, const mg_aot_plan *plan, bool take)
 {
     static int number;
     const char *rules = verifier_rules(lib);
-    char *kept = take ? gms_verified_had(host_apk, rules) : NULL, *host_oat;
+    char *kept = take ? gms_verified_had(host_apk, rules) : NULL, *host_oat, *profile_guest = NULL, *profile_host = NULL;
     aot_files files = { 0 };
+    size_t profile_size = 0;
+    u64 dex_bytes = 0, id = 0;
+    u8 *profile = plan->together && take ? app_profile(host_apk, &profile_size, &dex_bytes, &id) : NULL;
     i32 rc;
     if (kept) {
         files.verified = mg_sprintf("/data/megler-aot/verified-%d.vdex", ++number);
         mg_fs_mount(files.verified, kept);
     }
+    if (profile) {
+        profile_guest = beside_oat(oat, "prof");
+        profile_host = mg_fs_host_path(profile_guest);
+        if (!profile_host || !mg_file_write_all(profile_host, profile, profile_size)) {
+            free(profile_guest);
+            profile_guest = NULL;
+        }
+        free(profile);
+    }
+    if (profile_guest) {
+        filter = "--compiler-filter=speed-profile";
+        mg_info("art: %s is compiled by its own profile (%u bytes)", location, (unsigned)profile_size);
+    }
     dex2oat_begins(lib, mg_aot_work(apk_dex_bytes(host_apk), filter));
-    rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, NULL, filter, boot_option, locations_option, false, plan, -1, &files);
+    rc = dex2oat_one(entry, dex_file, location, oat, ctx, NULL, profile_guest, filter, boot_option, locations_option, false, plan, -1, &files);
+    if (profile_host) mg_path_remove(profile_host, NULL);
+    free(profile_guest);
+    free(profile_host);
     if (rc == 0 && (host_oat = mg_fs_host_path(oat)) != NULL) {
         char *vdex = beside_oat(host_oat, "vdex");
         keep_gms_verified(vdex, host_apk, rules);
@@ -3852,7 +4249,7 @@ static void compile_gms(const char *boot_option, const char *locations_option, c
     mg_fs_mount("/data/megler-aot-gms", dir);
     mg_fs_mount("/data/megler-aot/GmsCore.apk", g_gms_apk);
     mg_info("art: Google Play services' code is compiled ahead of time now, once for every app (%s)", dir);
-    /* (dex2oat's threads and heap by the phone's memory, as for an app's; no swap file: quickened, it compiles no code.) */
+    /* (dex2oat's threads and heap by the phone's memory, as for an app's; no swap file: quickened it compiles no code, by its profile little of it.) */
     mg_aot_plan_here(&plan, plan_said, sizeof(plan_said));
     plan.swap = false;
     mg_info("art: dex2oat by %s", plan_said);
@@ -4113,11 +4510,19 @@ static void string_swaps_to_art(mg_lib *art)
 typedef struct { const char *option; void *extra; } jvm_option;
 typedef struct { i32 version, n; jvm_option *options; u8 ignore_unrecognized; } jvm_init_args;
 
+/* (ART looks for the part in a class's descriptor, com/netease/nis: a flag is a file's name, so it has dots.) */
+static void jnitrace_flag(const char *rest, void *user)
+{
+    char *p = (char *)user;
+    snprintf(p, 160, "-Xjnitrace:%s", rest);
+    while ((p = strchr(p, '.')) != NULL) *p = '/';
+}
+
 static bool create_vm(void)
 {
     static const char *const boot[] = { "core-oj", "core-libart", "conscrypt", "okhttp", "bouncycastle", "apache-xml" };
     char *lib_dir, *path, *boot_path, *boot_locations, *class_path;
-    jvm_option options[28];
+    jvm_option options[40];
     jvm_init_args args;
     mg_lib *art;
     void *create, *vm = NULL, *env = NULL;
@@ -4139,6 +4544,10 @@ static bool create_vm(void)
        (bionic/mg_libc_misc.c, mg_signal_runtime_fault; tools/android9-art/sigchain.cc). Its handlers are there once the
        runtime's fault manager is made (Runtime::Init); before that it takes no fault. */
     if (art) mg_signal_set_runtime_handler((mg_addr)mg_ld_sym(art, "MeglerHandleFault"));
+    if (art) {
+        P.art_lo = (mg_addr)mg_ld_lib_base(art);
+        P.art_hi = P.art_lo + (mg_addr)mg_ld_lib_span(art);
+    }
     if (art) A.set_app_loader = (mg_addr)mg_ld_sym(art, "MeglerSetAppLoader");
     /*
      * A Java thread's stack: STACK_EXTRA_KB more than it asks for, not ART's 1 MB (tools/android9-art/patch-art.py,
@@ -4166,11 +4575,20 @@ static bool create_vm(void)
             *enter = (void *)library_scope_enter;
             *leave = (void *)library_scope_leave;
         }
-        enter = (void **)mg_ld_sym(art, "MeglerNativeScopeEnter");
+        /* (By its older name it answers nothing: libraries of ART's built before 2026-12-25.) */
+        enter = (void **)mg_ld_sym(art, "MeglerNativeCallBegins");
+        if (!enter) enter = (void **)mg_ld_sym(art, "MeglerNativeScopeEnter");
         leave = (void **)mg_ld_sym(art, "MeglerNativeScopeLeave");
+        {
+            void **refused = (void **)mg_ld_sym(art, "MeglerCallRefused");
+            if (refused) *refused = (void *)call_refused;
+        }
+        stubs_set(art);
         {
             void **find = (void **)mg_ld_sym(art, "MeglerFindNative");
             if (find) *find = (void *)find_native;
+            g_find_hook = find != NULL;
+            g_bind_all = mg_flag("art-bind-all");
         }
         A.object_address = (mg_addr)mg_ld_sym(art, "MeglerObjectAddress");
         if (enter && leave && A.object_address) {
@@ -4269,7 +4687,15 @@ static bool create_vm(void)
     options[n++].option = "-Xgc:CMS";
     options[n++].option = "-XX:BackgroundGC=CMS";
     options[n++].option = "-XX:DisableHSpaceCompactForOOM";
-    options[n++].option = weak_phone ? "-Xms8m" : "-Xms16m";
+    /* What may be allocated before the first collection (the flag art-heap-start-<MB>: Telegram's comes before its first frame, 97 ms on another core of the HP Elite x3). */
+    {
+        static char start[24];
+        u32 mb = 0;
+        mg_flags_each("art-heap-start-", heap_start_flag, &mb);
+        snprintf(start, sizeof(start), "-Xms%um", (unsigned)(mb ? mb : weak_phone ? 8u : HEAP_START_MB));
+        options[n++].option = start;
+        if (mb) mg_info("art: the heap starts with %u MB (the flag art-heap-start-<MB>)", (unsigned)mb);
+    }
     options[n++].option = "-Xmx256m";
     /* The heap's growth limit below its capacity, its main space in pieces (see "the heap's tail"). */
     {
@@ -4300,8 +4726,30 @@ static bool create_vm(void)
         options[n++].option = locale;
         mg_info("art: the language and region %s (user.locale)", mg_locale_tag());
     }
+    /*
+     * The app's bytecode not verified as it runs, on a slow phone (BlackBerry 10): what Android's Developer options have for debuggable apps
+     * ("Verify bytecode of debuggable apps", ActivityManager's DISABLE_VERIFIER). A class whose methods name others that are not in the
+     * app is left for the run by dex2oat, which could not resolve them, and verified at every start as it is first used; of a method that
+     * names a thousand classes every one is loaded for it. TikTok Lite's main thread spent 5 s of its start so on the Leap: its first
+     * frame came after 11.6 s with it and 8.0 without. The flags art-verify and art-no-verify say it either way.
+     */
+    if (mg_flag("art-no-verify") || (ART_UNVERIFIED && !mg_flag("art-verify"))) {
+        options[n++].option = "-Xverify:none";
+        mg_info("art: the app's bytecode is not verified as it runs (the flag art-verify: it is)");
+    }
     /* The flag art-verbose: ART's own word of its start, its image and oat files, its heap and collections (VLOG). */
     if (mg_flag("art-verbose")) options[n++].option = "-verbose:startup,image,heap,oat,gc";
+    /* The flag art-jnitrace-<part of a class's name, com.netease.nis>: ART's own trace of the JNI calls made by the native methods of such classes, its CheckJNI on for it. It
+       says what a library asks for by name: one that looks for a method Android has and Megler has not clears the exception, and nothing else tells of it. */
+    {
+        static char trace[160];
+        mg_flags_each("art-jnitrace-", jnitrace_flag, trace);
+        if (trace[0]) {
+            options[n++].option = "-Xcheck:jni";
+            options[n++].option = trace;
+            mg_info("art: %s, with CheckJNI (the flag art-jnitrace-<part of a class's name>)", trace);
+        }
+    }
     for (i = 0; i < (size_t)n; i++) options[i].extra = NULL;
     args.version = 0x00010006;
     args.n = n;
@@ -4319,6 +4767,7 @@ static bool create_vm(void)
         if (mg_compile_only()) {
             if (mg_flag("art-no-image") == false && !mg_flag("art-int") && !mg_flag("art-nojit") && !mg_flag("art-noaot"))
                 compile_gms(boot_path, boot_locations, said, sizeof(said));
+            mg_ld_records_ahead();
             mg_aot_progress_end();
             mg_compile_only_done(compiled, said);
         }
@@ -4333,7 +4782,8 @@ static bool create_vm(void)
         P.starting = false;
         return false;
     }
-    mg_info("art: ART started; %d of Megler's natives registered", mg_artvm_bind());
+    mg_info("art: ART started; %d of Megler's natives registered%s", mg_artvm_bind(),
+            g_find_hook && !g_bind_all ? ", the framework's bound as each is first called (the flag art-bind-all: all now)" : "");
     /* The main thread's sampler, started from the main thread once it is known (mg_artvm_hot_start). */
     HS.start = (mg_addr)mg_ld_sym(art, "MeglerHotStart");
     HS.report = (mg_addr)mg_ld_sym(art, "MeglerHotReport");
@@ -4365,6 +4815,13 @@ bool mg_artvm_start(void *vm, void *env) { (void)vm; (void)env; return false; }
 bool mg_artvm_on(void) { return false; }
 bool mg_artvm_routed(void) { return false; }
 bool mg_artvm_flagged(void) { return false; }
+int mg_artvm_thread_state(const mg_gthread *t) { (void)t; return 0; }
+bool mg_artvm_is_code(mg_addr a) { (void)a; return false; }
+bool mg_artvm_monitor_exit(mg_jobj *o) { (void)o; return false; }
+bool mg_artvm_leave(const mg_gthread *t) { (void)t; return true; }
+void mg_artvm_thread_ends(void) {}
+void mg_artvm_call_begin(mg_artvm_call *c) { (void)c; }
+void mg_artvm_call_end(mg_artvm_call *c) { (void)c; }
 bool mg_artvm_presumed(void) { return false; }
 void mg_artvm_set_root(const char *root)
 {
@@ -4424,6 +4881,7 @@ bool mg_artvm_in_platform_native(void) { return false; }
 bool mg_artvm_hot_start(void) { return false; }
 bool mg_artvm_hot_say(void) { return false; }
 void mg_artvm_hot_rest(bool rest) { (void)rest; }
+void mg_artvm_stubs_say(void) {}
 mg_jobj *mg_artvm_throwable_loader(mg_jobj *t) { (void)t; return NULL; }
 struct mg_thread *mg_artvm_host_of_peer(mg_jobj *peer) { (void)peer; return NULL; }
 void mg_artvm_gc_totals(u64 *collections, u64 *ns)
@@ -4459,5 +4917,6 @@ bool mg_artvm_throw_fmt(const char *cls, const char *fmt, va_list ap) { (void)cl
 mg_jobj *mg_artvm_pending(void) { return NULL; }
 void mg_artvm_clear_pending(void) { }
 const char *mg_artvm_describe_pending(char *buf, size_t n) { (void)buf; (void)n; return NULL; }
+size_t mg_artvm_pending_stacks(char *buf, size_t n) { (void)buf; (void)n; return 0; }
 
 #endif

@@ -9,6 +9,7 @@
  *       --dvm-android runs the runtime's tests on Android's own libcore from
  *       that folder, not on the built-in java.lang
  *   mg_tests --dvm-only <fixtures dir> <scratch dir> <android root | -> [trace] [guest library dir]
+ *   mg_tests --gfx-only <scratch dir> <android root | ->
  *       only the Dalvik runtime's tests: on Android's own libcore from that root
  *       (tools/dvm-android-root.sh makes one), or with "-" on the built-in java.lang
  *   mg_tests --gl-only <scratch dir> <android root | ->
@@ -111,6 +112,9 @@
  *       mode, ANGLE's translated shaders kept in the scratch folder's angle-cache and loaded again alone (gl3_shader_cache):
  *       in a new folder, then at a start after, then with every entry damaged -- three processes, one folder.
  *       Only in the build tools/build-tests.sh win makes; any other says so and does nothing
+ *   mg_tests --vpx <streams dir>
+ *       libvpx's decoders of VP9 and VP8 in the core on the streams there, on their own (mg_codec_tests.h, mg_codec_vpx_run):
+ *       every picture held against ffmpeg's own decoder's
  *   mg_tests --xaac <streams dir>
  *       libxaac's decoder in the core on the streams there (core/tests/app/data/assets), on its own (mg_codec_tests.h,
  *       mg_codec_xaac_run): xHE-AAC with MPEG-D DRC and AAC stereo, mono (its channels said three ways) and 5.1, each in
@@ -2429,6 +2433,11 @@ int main(int argc, char **argv)
         printf("%d checks, %d failed\n", checks, failed);
         return failed ? 1 : 0;
     }
+    if (argc >= 3 && !strcmp(argv[1], "--vpx")) {
+        int checks = 0, failed = mg_codec_vpx_run(argv[2], NULL, NULL, &checks);
+        printf("%d checks, %d failed\n", checks, failed);
+        return failed ? 1 : 0;
+    }
     if (argc >= 4 && !strcmp(argv[1], "--bundles")) {
         /* The scratch folder is the data folder too: a bundle's expansion files go into the app's storage under it. */
         megler_config config;
@@ -2453,6 +2462,7 @@ int main(int argc, char **argv)
         return ok ? 0 : 1;
     }
     if (argc >= 4 && !strcmp(argv[1], "--sqlite-hold")) return mg_tests_sqlite_hold(argv[2], argv[3]);
+    if (argc >= 4 && !strcmp(argv[1], "--sqlite-log")) return mg_tests_sqlite_log(argv[2], argv[3]);
     if (argc >= 3 && !strcmp(argv[1], "--ipc-serve")) return mg_tests_ipc_serve(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "--ipc-ask")) return mg_tests_ipc_ask(argv[2]);
     if (argc >= 3 && !strcmp(argv[1], "--adbd"))
@@ -2557,6 +2567,23 @@ int main(int argc, char **argv)
             return 1;
         }
         failed = mg_gl_natives_tests_run(NULL, NULL, &checks);
+        printf("%d checks, %d failed\n", checks, failed);
+        return failed ? 1 : 0;
+    }
+    if (argc >= 4 && !strcmp(argv[1], "--gfx-only")) {
+        /* Only megler.Gfx's natives' tests, with the runtime they need started for them: <scratch> <android root | ->. */
+        megler_config config;
+        int checks = 0, failed;
+        memset(&config, 0, sizeof(config));
+        config.data_dir = argv[2];
+        config.package_dir = argv[2];
+        megler_init(&config);
+        if (!(argv[3][0] == '-' && !argv[3][1] ? mg_dvm_start(NULL, 0) : mg_dvm_start_android(argv[3]))) {
+            printf("the runtime did not start\n");
+            return 1;
+        }
+        mg_gfx_natives_tests_set_scratch(argv[2]);
+        failed = mg_gfx_natives_tests_run(NULL, NULL, &checks);
         printf("%d checks, %d failed\n", checks, failed);
         return failed ? 1 : 0;
     }

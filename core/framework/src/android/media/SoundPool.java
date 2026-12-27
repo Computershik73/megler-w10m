@@ -59,6 +59,7 @@ public class SoundPool {
     public int load(AssetFileDescriptor afd, int priority) {
         if (afd == null) return 0;
         final FileDescriptor fd = afd.getFileDescriptor(); final long off = afd.getStartOffset(), len = afd.getDeclaredLength() /* none (-1): read to the end */; final String asset = afd.meglerAssetName();
+        if (asset == null) return load(fd, off, len, priority);
         return enqueue(() -> {
             int n = fd != null ? megler.Audio.fdOf(fd) : -1;
             if (n >= 0) return megler.Audio.soundLoadFd(n, off, len);
@@ -66,7 +67,12 @@ public class SoundPool {
             return -1;
         });
     }
-    public int load(FileDescriptor fd, long offset, long length, int priority) { final int n = megler.Audio.fdOf(fd); return enqueue(() -> megler.Audio.soundLoadFd(n, offset, length)); }
+    /* (By a duplicate, as Android's: the app closes its own once this has returned, and the sound is read later.) */
+    public int load(FileDescriptor fd, long offset, long length, int priority) {
+        final android.os.ParcelFileDescriptor own;
+        try { own = android.os.ParcelFileDescriptor.dup(fd); } catch (java.io.IOException | RuntimeException e) { android.util.Log.e("SoundPool", "error loading a sound: " + e); return 0; }
+        return enqueue(() -> { try { return megler.Audio.soundLoadFd(own.getFd(), offset, length); } finally { own.close(); } });
+    }
     public boolean unload(int soundId) { Integer m; synchronized (mLock) { m = mSamples.remove(soundId); } if (m != null) megler.Audio.soundUnload(m); return m != null; }
     public int play(int soundId, float leftVolume, float rightVolume, int priority, int loop, float rate) {
         Integer m;

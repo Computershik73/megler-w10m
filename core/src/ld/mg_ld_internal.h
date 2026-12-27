@@ -51,6 +51,7 @@ typedef struct lib_source {
     char *owned_path;           /* that path where the loader made it (a file's): freed with the source */
     char *guest;                /* an app's file's path as the app knows it (a folder of mg_ld_load_file_at's), or NULL: the loader frees it */
     u32 crc;
+    u64 stamp;                  /* a file of its own: what tells it from another and from itself written anew (its size, times and number), 0 where not known */
     bool keyed, refill;
 } lib_source;
 bool mg_ld_src_read(const lib_source *s, u64 off, void *dst, size_t n);
@@ -173,9 +174,12 @@ struct mg_lib {
 
     /* Code the patcher adds, within a branch's reach of the text: [0] below the image, [1] above it. */
     u8 *island[2];
+    u8 *island_host;           /* a placed library's [0]: the host's reservation it is in, of island_size[0] bytes */
+    u8 *lent, *lent_end;       /* a placed library's: what mg_mmap_lend took out of the app's mapping for it */
     size_t island_size[2], island_used[2], island_committed[2];
 
     bool relocated, sealed, inited, initing;
+    bool gone;                 /* its process has ended and its image with it (mg_ld_unload_scope): nothing is to be looked for in it */
     bool debug_listed;         /* in the linker's list of libraries (mg_ld_debug.c) */
     int service_scope;         /* service loader namespace; zero for the client and boot */
     bool runtime;              /* one of Android's own (mg_ld_load_runtime), not the app's: the two never see each other */
@@ -227,6 +231,7 @@ struct mg_lib {
     mg_ld_text *text;
     bool text_made;            /* the copy that made its text (the others map it) */
     mg_addr tlo, thi;
+    mg_addr lead;              /* how far past a view's granule its first page is: as its bytes are in its file, which its text then shows (mg_ld_text.c) */
     mg_ld_part *parts;
     int nparts;
     u8 *text_seen, *text_app;
@@ -241,22 +246,51 @@ struct mg_lib {
 
 /*
  * The shared code (mg_ld_text.c), for map_library: the span [tlo, thi) of a library's image its text would hold, set in
- * lib (false: none of a view's granule); the text of another copy with these very bytes and layout, NULL for none; whether
- * this copy is to make one; its addresses reserved in parts round its text (a scratch reservation of the span for a copy
- * that makes one, else the views of `t`): NULL where they could not be had, the caller reserves them whole as before.
+ * lib with how far past a granule's edge the image is to begin (false: none of a view's granule); the text of another copy with
+ * these very bytes and layout, NULL for none; whether this copy is to make one; its addresses reserved in parts round its text
+ * (a scratch reservation of the span for a copy that makes one, else the views of `t`): NULL where they could not be had,
+ * the caller reserves them whole as before.
  */
-bool mg_ld_text_span(mg_lib *lib);
+bool mg_ld_text_span(mg_lib *lib, const lib_source *src);
+/*
+ * How large the library's islands are to be where that is known without counting over its code: by a text of it in the process, or
+ * by the record on disk of one an earlier start made -- a text is made of that now, *held: the library's own copy's to map as
+ * mg_ld_text_find's, or to let go. 0 where neither is.
+ */
+size_t mg_ld_text_islands(mg_lib *lib, const lib_source *src, mg_ld_text **held);
+/* A copy's hold of a text given up: the text goes with the last. */
+void mg_ld_text_let_go(mg_ld_text *t);
 mg_ld_text *mg_ld_text_find(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl);
 bool mg_ld_text_wanted(mg_lib *lib, const lib_source *src);
 u8 *mg_ld_text_reserve(mg_lib *lib, mg_ld_text *t, size_t map_size, size_t below);
+/*
+ * The same for a library the app placed in a reservation of its own, at lib->map: true when its addresses there are in parts, its island of `below`
+ * bytes before the image among them, a copy of *text's or for one of its own to be made (as a private copy, lib->thi 0, where they could not
+ * be had again); false where they are the app's memory as before, or, *lost, nobody's any more.
+ */
+bool mg_ld_text_place(mg_lib *lib, size_t below, mg_ld_text **text, bool *lost);
+/* One so placed that did not load after all: its addresses the app's again. */
+void mg_ld_text_unplace(mg_lib *lib);
+/* (The tests: images from this size on have an island below them too, 0: as they do; and what is left before any big reservation, -1: as it is.) */
+void mg_ld_test_below_from(size_t size);
+void mg_ld_test_placed_before(i32 bytes);
+/* (And placed libraries fail to load once their addresses are taken out of the app's range, as for want of memory.) */
+void mg_ld_test_fail_placed(bool on);
+/* (And `fn` called in mg_ld_text_place, its addresses given back and not taken again yet; it may call no function of the host's that gives any.) */
+void mg_ld_text_test_gap(void (*fn)(void));
+/* Whether a text is of this layout (its islands as far from the image). */
+bool mg_ld_text_fits(const mg_ld_text *t, size_t map_size, size_t below, size_t isl);
+/* How far past a granule's edge the library is to begin for its file to be shown there: its headers read (phdr, phnum, vmin). */
+size_t mg_ld_text_lead_of(const mg_lib *lib, const lib_source *src);
 /* A copy of `t`'s: whether the segment's pages [lo, hi) (by address from base) outside its text are its own to commit and read. */
 void mg_ld_text_own_parts(const mg_lib *lib, mg_addr lo, mg_addr hi, mg_addr out[2][2], int *n);
-/* A copy of a text's, its segments read: the pages of its text with addresses of its own, and its code past the text, as the text's are. */
+/* A copy of a text's, its segments read: the pages of its text with addresses of its own, and its code outside the text, as the text's
+   are. False where it could not be read, or its file's views were refused their access: it is mapped again. */
 bool mg_ld_text_fill_own(mg_lib *lib, const lib_source *src);
 /*
  * The first copy: patched where it is mapped, the patch recorded, its text made and its span swapped for its views. False
- * only where its span was taken by another allocation in the moment it was given back for the views: the library is then
- * mapped again, at other addresses (map_library's caller).
+ * only where its span was taken by another allocation in the moment it was given back for the views, or the views of its file were
+ * refused the access its code is to have: the library is then mapped again, at other addresses (map_library's caller).
  */
 bool mg_ld_text_make(mg_lib *lib, const lib_source *src, size_t map_size, size_t below, size_t isl);
 /* A copy of a text's: its islands, traps and counts as the first copy's patch made them. */
@@ -267,12 +301,40 @@ void mg_ld_text_release(mg_lib *lib);
 u64 mg_ld_text_span_committed(const mg_lib *lib);
 /* Tests: texts made from now on with their second granule each copy's own, as 32-bit ARM's PLT makes one (any processor). */
 void mg_ld_text_test_own(bool on);
+/* Tests: libraries shown from their files where they can be (1), or never (0: a section's copy of them); -1: as the flags say. */
+void mg_ld_text_test_straight(int on);
+/* Tests: texts filled and patched as touched on a host that refuses it for the app's code (x86_64 Windows: the core's own code alone then touches them). */
+void mg_ld_text_test_demand(bool on);
+/* Tests: the views of libraries' files are refused their access while this is on. */
+void mg_ld_text_test_refuse(bool on);
+/* Tests: this many times there is no memory for the pages of such a view that the patch writes into. */
+void mg_ld_text_test_no_memory(int times);
+/* Tests: how many of the pages of a copy's span do not hold what they are to (its file's bytes, the patch's, its own addresses), of *looked; -1 where it has no text or its file is gone. */
+int mg_ld_text_test_differs(const mg_lib *lib, int *looked);
 /*
  * Tests: the next `times` first copies' spans taken by an allocation of the tests' own in the moment they are given back
  * for their text's views, as another thread's mapping takes one (mg_ld_text_make); mg_ld_text_test_spans_free gives those
  * back. How many were taken so far.
  */
 void mg_ld_text_test_take_spans(int times);
+/*
+ * Tests: records kept of texts of `size` bytes and more (0: as many as ever); every text made anew and compared with its record
+ * (the flag ld-check-records); how many agreed so far, and how many did not.
+ */
+void mg_ld_text_test_record_from(size_t size);
+void mg_ld_text_test_records_checked(bool on);
+void mg_ld_text_test_records_counted(int *agreed, int *differed);
+/*
+ * The libraries the records of an earlier build of Megler's name, the i-th of them (an APK's entry, or a file of its own); false past the
+ * last. Gathered by mg_ld_records_note_before, as the folder is named in a process that only compiles (mg_compile_only). And whether
+ * the library has a record of this build.
+ */
+void mg_ld_records_note_before(void);
+bool mg_ld_record_before(int i, const char **name, bool *keyed);
+bool mg_ld_record_there(const char *name, const lib_source *src);
+/* When the patcher and the loader were compiled: a record on disk is good for one build of them. */
+const char *mg_patch_build(void);
+const char *mg_ld_build(void);
 int mg_ld_text_test_spans_taken(void);
 void mg_ld_text_test_spans_free(void);
 /* 32-bit ARM's patcher: a word at `at` written with an address of the library's own, which another copy's differs in. */
@@ -395,6 +457,15 @@ bool mg_bionic_is_system_lib(const char *soname);
 void mg_tls_syscall_stacks(void);
 void *mg_patch_syscall_stack_new(void *own_lo, void *own_hi, void *host_block);
 void mg_patch_syscall_stack_free(void *stack);
+/*
+ * x86_64 and ARM64: for a signal's handler run inside a call led out (bionic/mg_libc_misc.c, handler_moved; ARM32's block is
+ * read there). mg_patch_syscall_stack_inner says whether a call of the thread's is under way (`busy`) and made on the block's
+ * stack (`on_block`: `here`, the caller's place, is on it), and makes a block of words for the handler's own calls: below
+ * `here` there, right under the block's words otherwise. NULL where none is under way or 32 KB are not left below it.
+ * mg_patch_on_stack calls fn(arg) with the stack pointer at `top`, 16 bytes aligned, and comes back on the caller's stack.
+ */
+void *mg_patch_syscall_stack_inner(void *block, mg_addr here, bool *busy, bool *on_block);
+void mg_patch_on_stack(void *arg, void (*fn)(void *), void *top);
 #define MG_TLS_STATIC_MAX 16384u
 /* A library's block given its place and module number, before relocation, which needs both. */
 bool mg_tls_register(mg_lib *lib);

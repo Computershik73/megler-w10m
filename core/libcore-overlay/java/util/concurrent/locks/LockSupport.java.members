@@ -1,0 +1,6 @@
+
+    // Megler: Java 14's setCurrentBlocker, which Android has from Android 14 (API 34).
+
+    public static void setCurrentBlocker(Object blocker) {
+        setBlocker(Thread.currentThread(), blocker);
+    }

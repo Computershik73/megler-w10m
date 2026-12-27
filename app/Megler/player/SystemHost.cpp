@@ -19,6 +19,9 @@
 
 #include <winrt/Windows.ApplicationModel.DataTransfer.h>
 
+#include <roapi.h>
+
+#include <atomic>
 #include <chrono>
 #include <condition_variable>
 #include <memory>
@@ -223,6 +226,43 @@ int backgroundAppThunk(void*, const char* package, const char* request, int what
     return playService::backgroundApp(package ? package : "", request ? request : "", what);
 }
 
+/*
+ * Windows.Phone.Devices.Notification.VibrationDevice, the phone's motor: on for up to five seconds, or off. Declared here from the phone
+ * contract's metadata (winmdidl's IDL of Windows.Phone.PhoneContract.winmd), as player/AudioHost.cpp declares AudioRoutingManager: the SDK's
+ * C++/WinRT headers have no projection of the contract. A PC has no such class.
+ */
+struct __declspec(uuid("1B4A6595-CFCD-4E08-92FB-C1906D04498C")) __declspec(novtable) IVibrationDevice : ::IInspectable {
+    virtual HRESULT __stdcall Vibrate(int64_t duration) = 0; // (a TimeSpan: hundreds of nanoseconds)
+    virtual HRESULT __stdcall Cancel() = 0;
+};
+struct __declspec(uuid("332FD2F1-1C69-4C91-949E-4BB67A85BDC7")) __declspec(novtable) IVibrationDeviceStatics : ::IInspectable {
+    virtual HRESULT __stdcall GetDefault(IVibrationDevice** device) = 0;
+};
+
+/// The motor, or none; kept for good. Asked for on a thread of the multithreaded apartment: the app's own are in none.
+IVibrationDevice* openMotor() {
+    IVibrationDevice* device = nullptr;
+    std::thread([&device] {
+        winrt::init_apartment();
+        const winrt::hstring name = L"Windows.Phone.Devices.Notification.VibrationDevice";
+        winrt::com_ptr<IVibrationDeviceStatics> statics;
+        HRESULT hr = RoGetActivationFactory(static_cast<HSTRING>(winrt::get_abi(name)), __uuidof(IVibrationDeviceStatics), statics.put_void());
+        if (SUCCEEDED(hr)) hr = statics->GetDefault(&device);
+        shellLog::write(device ? std::string("system: the phone's vibration is there") : format("system: nothing vibrates here (0x%08X)", unsigned(hr)));
+    }).join();
+    return device;
+}
+
+// megler_system_host.vibrate.
+int vibrateThunk(void*, int ms) {
+    static IVibrationDevice* const motor = openMotor();
+    if (!motor) return 0;
+    const HRESULT hr = ms > 0 ? motor->Vibrate(int64_t(ms > 5000 ? 5000 : ms) * 10000) : ms == 0 ? motor->Cancel() : S_OK;
+    static std::atomic<bool> said{false};
+    if (FAILED(hr) && !said.exchange(true)) shellLog::write(format("system: the phone's vibration refused (0x%08X)", unsigned(hr)));
+    return 1;
+}
+
 bool launchAppThunk(void*, const char* package, const char* activity) {
     const std::string p = package ? package : "", a = activity ? activity : "";
     if (p.empty()) return false;
@@ -332,6 +372,7 @@ megler_system_host callbacks() {
     host.pick = &pickerHost::thunk;
     host.adb_key = &adbKeyThunk;
     host.background_app = &backgroundAppThunk;
+    host.vibrate = &vibrateThunk;
     return host;
 }
 

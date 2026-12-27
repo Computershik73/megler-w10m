@@ -21,7 +21,9 @@
 //
 // An exit with nothing to come ends the app as before. A record older than a minute is not taken (the shell could not start
 // the app again then, and the user's next start is the launcher's), and an app that has asked so ten times in a row, each
-// within a minute of its start, ends the eleventh time, as it would only go round.
+// within a minute of its start, ends the eleventh time, as it would only go round; one that ends for an exception nothing caught
+// (AppRunner.uncaughtOnMain: its handler started an activity, a page that says so or its first one again, and ended the process)
+// the second time.
 package megler;
 
 import android.content.Intent;
@@ -102,7 +104,7 @@ public final class Restarts {
         }
         if (again.isEmpty()) return false;
         boolean quick = System.currentTimeMillis() - STARTED < FRESH_MS;
-        if (quick && sInARow >= IN_A_ROW) {
+        if (quick && sInARow >= (AppRunner.dying() ? 1 : IN_A_ROW)) {
             android.util.Log.w(TAG, "the app's process " + ending + " ends with " + classes.get(classes.size() - 1) + " to come, and it has been started"
                 + " again for that " + sInARow + " times in a row, each within a minute of its start: it ends");
             return false;

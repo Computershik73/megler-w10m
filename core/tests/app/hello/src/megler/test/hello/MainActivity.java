@@ -106,8 +106,11 @@ public class MainActivity extends Activity {
         android.graphics.drawable.Drawable thumb = sw.getThumbDrawable(), track = sw.getTrackDrawable();
         if (thumb != null) thumb.getPadding(thumbPad);
         if (track != null) track.getPadding(trackPad);
+        /* (The thumb's picture says how much of it is empty at its sides, its optical insets: the track gives it that much room at least.) */
+        android.graphics.Insets empty = thumb == null ? android.graphics.Insets.NONE : thumb.getOpticalInsets();
+        int room = Math.max(trackPad.left, empty.left) + Math.max(trackPad.right, empty.right);
         Log.i("HelloTest", "switch width=" + sw.getMeasuredWidth() + " height=" + sw.getMeasuredHeight() + " thumb=" + (thumb == null ? -1 : thumb.getIntrinsicWidth() - thumbPad.left - thumbPad.right)
-                + " trackpad=" + (trackPad.left + trackPad.right) + " track=" + (track == null ? -1 : track.getIntrinsicWidth()));
+                + " trackpad=" + room + " track=" + (track == null ? -1 : track.getIntrinsicWidth()));
     }
 
     @Override

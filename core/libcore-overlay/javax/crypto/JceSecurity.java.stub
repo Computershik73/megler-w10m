@@ -1,0 +1,6 @@
+package javax.crypto;
+
+/** For javac alone: the platform's own class at run time. */
+final class JceSecurity {
+    static final java.security.SecureRandom RANDOM = null;
+}

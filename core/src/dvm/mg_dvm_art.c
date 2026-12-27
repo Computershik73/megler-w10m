@@ -193,16 +193,32 @@ void mg_dvm_loader_roots(void (*fn)(mg_jobj *, void *), void *user) {
         if (d && d->loader) fn(d->loader, user);
     }
 }
-/* The scope of the service loader that opened this APK, or 0. */
+/* The scope of the service loader that opened this APK, or 0. (Not one whose process has ended: no library is loaded there again.) */
 static int service_apk_scope(const char *source)
 {
     int i;
-    for (i = 1; i < SERVICE_SCOPES; i++) if (g_service_apks[i] && !strcmp(g_service_apks[i], source)) return i;
+    for (i = 1; i < SERVICE_SCOPES; i++) if (g_service_apks[i] && mg_ld_scope_open(i) && !strcmp(g_service_apks[i], source)) return i;
     return 0;
 }
 
-/* The same, for others: the scope whose service loader opened the APK of this guest path, or 0 (bionic/mg_libdl.c). */
-int mg_dvm_service_apk_scope(const char *apk) { return apk ? service_apk_scope(apk) : 0; }
+/*
+ * The same, for others: the scope of the APK of this guest path to load a library of it in, or 0 for the one the linker is in
+ * (bionic/mg_libdl.c). Several loaders may have opened one APK: the app's WebView and each process of the WebView package's (its
+ * renderer's, its JavaScript sandbox's: megler.Processes.webView), and each of the app's own processes. The one the linker is in
+ * now is meant where it is one of them, and the app's own APK asked for in the app's process is the app's. The first of them was
+ * given whoever asked: under Android's runtime the sandbox's process ran in the app's copy of Chromium's library and started a
+ * thread pool of its own there, and the app's WebView, started later, waited in its start for good -- YouTube ReVanced Extended,
+ * which solves YouTube's challenges in that sandbox, stood so with its video playing on (report #329).
+ */
+int mg_dvm_service_apk_scope(const char *apk)
+{
+    const int now = mg_ld_scope();
+    int scope;
+    if (!apk) return 0;
+    if (now > 0 && now < SERVICE_SCOPES && g_service_apks[now] && !strcmp(g_service_apks[now], apk)) return now;
+    scope = service_apk_scope(apk);
+    return now == 0 && scope > 0 && mg_ld_scope_is_apps_own(scope) ? 0 : scope;
+}
 
 /* Whether a loader puts dex files of its own on the app's path: the app's, or a plug-in loader of the app's. */
 static bool loader_on_app_path(mg_jobj *l)
@@ -919,6 +935,11 @@ static MG_HOSTCB void thread_main(void *arg)
     }
     guest_done = mg_time_monotonic_ns();
     t->peer = peer;
+    {
+        char name[80];
+        mg_dvm_thread_name(t, name, sizeof(name));
+        mg_gthread_name_java(NULL, name);
+    }
     mg_atomic_add(&g_thread_count, 1);
     thread_set_peer_word(peer, (i64)(mg_addr)t);
     {
@@ -1053,6 +1074,21 @@ N(Thread_nativeHoldsLock)
 /* An index into Thread.State: NEW, RUNNABLE once started, and TERMINATED once it has ended (its nativePeer gone, end_peer). */
 N(Thread_nativeGetStatus) { c->ret.i = !c->args[0].z ? 0 : thread_of(c->self) ? 1 : 5; }
 N(Thread_nothing) { (void)c; }
+/* setName() on a thread that runs: its name for native code too (mg_gthread_name_java). */
+N(Thread_nativeSetName)
+{
+    mg_jobj *lock = thread_get(c->self, TF_LOCK).l;
+    mg_dvm_thread *t;
+    /* (Under its lock, as Thread_nativeInterrupt: the thread is there until the lock is let go.) */
+    if (lock) mg_dvm_monitor_enter(lock);
+    t = thread_of(c->self);
+    if ((mg_addr)t > 1) {              /* (else not begun, and takes its name as it does; or ended) */
+        char name[80];
+        mg_dvm_thread_name(t, name, sizeof(name));
+        mg_gthread_name_java(t == mg_dvm_self() ? NULL : t->host, name);
+    }
+    if (lock) mg_dvm_monitor_exit(lock);
+}
 N(Thread_yield)
 {
     (void)c;
@@ -2145,6 +2181,29 @@ N(VMClassLoader_getBootClassPathEntries)
     c->ret.l = a;
 }
 
+/*
+ * The collector's figures, numbered as ART's (VMDebug's art.gc.*): 0 its collections, 1 their time in ms, 4 and 5 those that stopped the app --
+ * the same here, and the time they stopped it. The bytes (2, 3) and the rates (6, 7) are not counted.
+ */
+static mg_jobj *runtime_stat(int id)
+{
+    u64 n = 0, ns = 0;
+    char t[24];
+    mg_dvm_gc_totals(&n, &ns);
+    if (id == 6 || id == 7) return mg_dvm_new_string("0:0");
+    snprintf(t, sizeof(t), "%llu", (unsigned long long)(id == 0 || id == 4 ? n : id == 1 || id == 5 ? ns / 1000000u : 0));
+    return mg_dvm_new_string(t);
+}
+
+N(VMDebug_getRuntimeStatInternal) { c->ret.l = c->args[0].i >= 0 && c->args[0].i < 8 ? runtime_stat(c->args[0].i) : NULL; }
+N(VMDebug_getRuntimeStatsInternal)
+{
+    int i;
+    mg_jobj *a = mg_dvm_new_array("[Ljava/lang/String;", 8);
+    for (i = 0; a && i < 8; i++) a->u.oarr.v[i] = runtime_stat(i);
+    c->ret.l = a;
+}
+
 N(VMRuntime_classPath) { c->ret.l = mg_dvm_new_string("."); }
 N(VMRuntime_vmVersion) { c->ret.l = mg_dvm_new_string("2.1.0"); }
 N(VMRuntime_vmLibrary) { c->ret.l = mg_dvm_new_string("libart.so"); }
@@ -2850,7 +2909,7 @@ static const mg_jhle k_art[] = {
     { "java/lang/Thread", "nativeInterrupt", NULL, Thread_nativeInterrupt },
     { "java/lang/Thread", "nativeHoldsLock", NULL, Thread_nativeHoldsLock },
     { "java/lang/Thread", "nativeGetStatus", NULL, Thread_nativeGetStatus },
-    { "java/lang/Thread", "nativeSetName", NULL, Thread_nothing },
+    { "java/lang/Thread", "nativeSetName", NULL, Thread_nativeSetName },
     { "java/lang/Thread", "nativeSetPriority", NULL, Thread_nothing },
     { "java/lang/Thread", "sleep", "(Ljava/lang/Object;JI)V", Thread_sleep },
     { "java/lang/Thread", "yield", NULL, Thread_yield },
@@ -2878,6 +2937,8 @@ static const mg_jhle k_art[] = {
 
     { "dalvik/system/VMRuntime", "bootClassPath", NULL, VMRuntime_bootClassPath },
     { "dalvik/system/VMRuntime", "classPath", NULL, VMRuntime_classPath },
+    { "dalvik/system/VMDebug", "getRuntimeStatInternal", "(I)Ljava/lang/String;", VMDebug_getRuntimeStatInternal },
+    { "dalvik/system/VMDebug", "getRuntimeStatsInternal", "()[Ljava/lang/String;", VMDebug_getRuntimeStatsInternal },
     { "dalvik/system/VMRuntime", "vmVersion", NULL, VMRuntime_vmVersion },
     { "dalvik/system/VMRuntime", "vmLibrary", NULL, VMRuntime_vmLibrary },
     { "dalvik/system/VMRuntime", "vmInstructionSet", NULL, VMRuntime_instructionSet },

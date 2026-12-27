@@ -283,6 +283,8 @@ void mg_dvm_gc_set_helper_wakes(void (*fn)(void));
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop));
 void mg_dvm_gc_set_stop_watch(u32 ticks);
 u32 mg_dvm_gc_stops_given_up(void);
+/* The lock of its stops, for a copy of the process (bionic/mg_proc.c, fork_locks_take): the locks written to `out`, how many. */
+int mg_dvm_gc_fork_locks(struct mg_lock **out, int max);
 const char *mg_dvm_gc_stop_given_up_step(void);
 /*
  * Windows suspends the app (frozen: true) or resumes it (false), as the shell tells the core (mg_api.c): a stop's clock goes

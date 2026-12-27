@@ -21,12 +21,22 @@
 #define SQLITE_TEMP_STORE 3
 /* As Android builds it, where an app's schema or its queries would notice. */
 #define SQLITE_ENABLE_FTS3 1
-#define SQLITE_ENABLE_FTS3_PARENTHESIS 1
+/* (Not SQLITE_ENABLE_FTS3_PARENTHESIS, which Android's has not: with it "cat -dog" and "a AND b" say something else to MATCH.) */
 #define SQLITE_ENABLE_FTS4 1
 #define SQLITE_ENABLE_FTS5 1
 #define SQLITE_DEFAULT_AUTOVACUUM 1
 #define SQLITE_DEFAULT_JOURNAL_SIZE_LIMIT 1048576
 #define SQLITE_HAVE_ISNAN 1
+/*
+ * And where its migrations would: with SQLite's own way of today ALTER TABLE ... RENAME writes the new name into the other tables' foreign keys and
+ * refuses where a view or a trigger names a table that is gone for the moment, which is how an app that makes a table anew leaves its schema halfway.
+ */
+#define SQLITE_DEFAULT_LEGACY_ALTER_TABLE 1
+#define SQLITE_ALLOW_ROWID_IN_VIEW 1
+/* LIKE, lower(), upper(), REGEXP and the tokenizer "icu" as Android's build with ICU has them (mg_sqlite_text.c), on every connection. */
+#define SQLITE_EXTRA_AUTOEXT mg_sqlite_text_init
+/* The pages all of the connections keep in memory share one limit (sqlite3_soft_heap_limit64, mg_sqlite.c). */
+#define SQLITE_ENABLE_MEMORY_MANAGEMENT 1
 
 /* It is somebody else's code, and compiles with warnings of its own at the levels this core is built at. */
 #if defined(_MSC_VER)
@@ -46,6 +56,18 @@
 #pragma GCC diagnostic ignored "-Wtype-limits"
 #endif
 #include "sqlite3.c"
+
+/*
+ * A tokenizer of the core's for FTS3 and FTS4 (mg_sqlite_text.c), put where FTS3 keeps them, which nothing outside of this file can. SQL's own way there,
+ * SELECT fts3_tokenizer(name, module), reads the database's file first, as every SELECT of a new connection's does: one opened while another connection
+ * wrote was refused, "database is locked", before it had so much as a busy timeout.
+ */
+int mg_sqlite3_tokenizer(sqlite3 *db, const char *name, const void *module)
+{
+    FuncDef *f = sqlite3FindFunction(db, "fts3_tokenizer", 2, SQLITE_UTF8, 0);
+    if (!f || !f->pUserData) return SQLITE_ERROR;
+    return sqlite3Fts3HashInsert((Fts3Hash *)f->pUserData, name, (int)strlen(name) + 1, (void *)module) ? SQLITE_NOMEM : SQLITE_OK;
+}
 #if defined(_MSC_VER)
 #pragma warning(pop)
 #elif defined(__GNUC__)

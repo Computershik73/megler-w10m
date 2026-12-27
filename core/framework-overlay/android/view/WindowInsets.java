@@ -105,6 +105,14 @@ public final class WindowInsets {
     public Insets getMandatorySystemGestureInsets() { return getInsets(Type.mandatorySystemGestures()); }
     public Insets getTappableElementInsets() { return getInsets(Type.tappableElement()); }
     public android.view.RoundedCorner getRoundedCorner(int p) { return null; }
+    /* (The same: what gives a view the ones it has already -- a CoordinatorLayout, a toolbar that collapses -- is not to lay out its page anew for it.) */
+    @Override public boolean equals(Object x) {
+        if (this == x) return true;
+        if (!(x instanceof WindowInsets)) return false;
+        final WindowInsets o = (WindowInsets) x;
+        return mConsumed == o.mConsumed && mCutoutConsumed == o.mCutoutConsumed && mSystem.equals(o.mSystem) && mIme.equals(o.mIme) && java.util.Objects.equals(mCutout, o.mCutout) && mFrame.equals(o.mFrame);
+    }
+    @Override public int hashCode() { return java.util.Objects.hash(mSystem, mIme, mConsumed, mCutout, mCutoutConsumed, mFrame); }
     @Override public String toString() { return "WindowInsets{systemWindowInsets=" + mSystem + " ime=" + mIme + (mConsumed ? " consumed" : "") + "}"; }
     public static final class Builder {
         /* Each kind apart, as getInsets(types) tells them of insets: the status bar's top, the navigation bar's other edges. */

@@ -133,11 +133,11 @@ public class AnimatedVectorDrawable extends Drawable implements Animatable2, Dra
     @Override public boolean onLayoutDirectionChanged(int d) { return mVector != null && mVector.setLayoutDirection(d); }
     @Override public void setAutoMirrored(boolean m) { if (mVector != null) mVector.setAutoMirrored(m); }
     @Override public boolean isAutoMirrored() { return mVector != null && mVector.isAutoMirrored(); }
-    @Override public Drawable mutate() { if (mVector != null) mVector.mutate(); return this; }
+    @Override public Drawable mutate() { if (mVector != null) mVector.mutate(); return super.mutate(); }
     @Override public void applyTheme(Resources.Theme t) { if (mVector != null) mVector.applyTheme(t); }
     @Override public boolean canApplyTheme() { return mVector != null && mVector.canApplyTheme(); }
     @Override public void getOutline(Outline o) { if (mVector != null) mVector.getOutline(o); }
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         final Drawable v = mVector;
         final Motion m = mMotion;
         return new ConstantState() {

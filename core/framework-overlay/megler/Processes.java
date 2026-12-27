@@ -106,6 +106,9 @@ public final class Processes {
             this.isolated = isolated;
             this.context = new ProcessContext(this, ContextImpl.app());
         }
+        /* The package's LoadedApk in this process, as each process of Android's has one. */
+        private android.app.LoadedApk mLoaded;
+        synchronized android.app.LoadedApk loaded() { if (mLoaded == null) mLoaded = android.app.ActivityThread.meglerOfProcess(loader, appInfo); return mLoaded; }
         public boolean isolated() { return isolated; }
         public ClassLoader classLoader() { return loader; }
         public Application application() { return app; }
@@ -401,11 +404,11 @@ public final class Processes {
         return true;
     }
 
-    /** Whether `t` is the refusal of a call into an ended isolated process's native code (mg_dvm_interp.c), which the main thread drops with that process's work. */
+    /** Whether `t` is the refusal of a call into an ended isolated process's native code (mg_dvm_interp.c), or to load a library of it, which the main thread drops with that process's work. */
     public static boolean endedCodeRefused(Throwable t) {
-        String m = t instanceof IllegalStateException ? t.getMessage() : null;
+        String m = t instanceof IllegalStateException || t instanceof UnsatisfiedLinkError ? t.getMessage() : null;
         if (m == null || !m.contains(": the process of its code (pid ") || !m.endsWith(") has ended")) return false;
-        droppedSaid(m.substring(m.indexOf("(pid ")), "a message whose code called into it (" + m + ")");
+        droppedSaid(m.substring(m.indexOf("(pid "), m.length() - " has ended".length()), "a message whose code called into it (" + m + ")");
         return true;
     }
 
@@ -701,6 +704,7 @@ public final class Processes {
                 : (Application) s.loader.loadClass(cls).getDeclaredConstructor().newInstance();
             a.meglerAttach(s.context);
             s.app = a;
+            android.app.ActivityThread.meglerProcessApplication(s.loaded(), a);
             // (Its providers after its Application's attach and before its onCreate, as handleBindApplication installs them.)
             if (!isolated && appInfo == null) installDeferred(s);
             android.util.Log.i("Megler", "process " + process + ": a class scope of its own, and its Application, " + cls);
@@ -917,7 +921,7 @@ public final class Processes {
     private static Object adaptParcelable(android.os.Parcelable v, ClassLoader l) {
         android.os.Parcel p = android.os.Parcel.obtain();
         try {
-            p.writeParcelable(v, 0);
+            p.meglerWriteItself(v);   // (its descriptors go over, Parcel.meglerMoves)
             p.setDataPosition(0);
             Object o = p.readParcelable(l);
             return o != null ? o : v;
@@ -939,10 +943,29 @@ public final class Processes {
 
     /** The context of a process's scope: the app's (or an activity's base, Scope.activityBase), but for the class loader, the
      *  Application and the ActivityManager. */
-    private static final class ProcessContext extends ContextWrapper {
+    static final class ProcessContext extends ContextWrapper {
         private final Scope scope;
         private ActivityManager activities;
-        ProcessContext(Scope scope, Context base) { super(base); this.scope = scope; }
+        /*
+         * Android's ContextImpl fields that code reads by reflection, as megler.ContextImpl has them: Alipay's quinox reads
+         * mPackageInfo of its Application's base context in every process, and ":tools" ended there ("No field mPackageInfo in
+         * class Lmegler/Processes$ProcessContext;", report #350). The LoadedApk is this process's; Resources put into the
+         * field are the context's from then on, as on Android.
+         */
+        android.app.LoadedApk mPackageInfo;
+        final android.app.ActivityThread mMainThread = android.app.ActivityThread.currentActivityThread();
+        private android.content.res.Resources mResources;
+        private Context mOuterContext;
+        ProcessContext(Scope scope, Context base) {
+            super(base);
+            this.scope = scope;
+            mPackageInfo = scope.loaded();
+            mResources = base.getResources();
+            mOuterContext = this;
+        }
+        final void setOuterContext(Context c) { mOuterContext = c; }
+        final Context getOuterContext() { return mOuterContext; }
+        @Override public android.content.res.Resources getResources() { return mResources != null ? mResources : super.getResources(); }
         @Override public ClassLoader getClassLoader() { return scope.loader; }
         @Override public android.content.pm.ApplicationInfo getApplicationInfo() {
             return scope.appInfo != null ? scope.appInfo : super.getApplicationInfo();
@@ -983,6 +1006,9 @@ public final class Processes {
             return ours(super.createContextForSplit(split));
         }
     }
+
+    /** The LoadedApk of the process a context of one of the app's other processes is of; null for any other context. */
+    public static android.app.LoadedApk packageInfoOf(Context c) { return c instanceof ProcessContext ? ((ProcessContext) c).mPackageInfo : null; }
 
     /** An ActivityManager that has the process running with this pid named as the scope's. */
     private static final class ProcessActivityManager extends ActivityManager {

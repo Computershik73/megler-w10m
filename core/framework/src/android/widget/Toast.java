@@ -37,6 +37,7 @@ public class Toast {
         WindowManager.LayoutParams p = new WindowManager.LayoutParams();
         p.width = ViewGroup.LayoutParams.WRAP_CONTENT; p.height = ViewGroup.LayoutParams.WRAP_CONTENT;
         p.type = WindowManager.LayoutParams.TYPE_TOAST;
+        p.windowAnimations = megler.IR.style.Animation_Toast;
         p.flags = WindowManager.LayoutParams.FLAG_NOT_FOCUSABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCHABLE | WindowManager.LayoutParams.FLAG_NOT_TOUCH_MODAL;
         p.gravity = t.mGravity; p.x = t.mX; p.y = t.mY;
         p.horizontalMargin = t.mHorizontalMargin; p.verticalMargin = t.mVerticalMargin;

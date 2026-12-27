@@ -5,8 +5,9 @@ import java.util.HashSet;
 import java.util.Set;
 
 /**
- * A codec the device has. Megler decodes H.264 and HEVC video and AAC (and MP3) audio through the phone's decoders
- * (core/src/drivers/mg_java_media.c); MediaCodecList lists those, with capabilities like a phone's hardware decoders.
+ * A codec the device has. Megler decodes H.264 and HEVC video and AAC (and MP3) audio through the phone's decoders, VP9 and
+ * VP8 video by libvpx (core/src/drivers/mg_java_media.c); MediaCodecList lists those, with capabilities like a phone's
+ * decoders.
  */
 @SuppressWarnings({"unchecked", "rawtypes"})
 public final class MediaCodecInfo {
@@ -15,6 +16,8 @@ public final class MediaCodecInfo {
     private final String[] mTypes;
     private final CodecCapabilities[] mCaps;
     private final boolean mEncoder;
+    /** A picture decoder on the processor (libvpx's of VP9 and VP8), as c2.android.vp9.decoder is on a phone without another. */
+    boolean mMeglerSoftware;
     MediaCodecInfo(String name, boolean encoder, CodecCapabilities... caps) {
         mName = name; mEncoder = encoder; mCaps = caps; mTypes = new String[caps.length];
         for (int i = 0; i < caps.length; i++) mTypes[i] = caps[i].mMime;
@@ -25,11 +28,11 @@ public final class MediaCodecInfo {
     public boolean isAlias() { return false; }
     public boolean isEncoder() { return mEncoder; }
     // Audio decoders are software, as Android's are (c2.android.aac.decoder, c2.android.mp3.decoder: software only, not
-    // the vendor's); the video decoders stand for a phone's hardware ones.
-    private boolean audioOnly() { for (CodecCapabilities c : mCaps) if (c.mAudio == null) return false; return mCaps.length > 0; }
-    public boolean isHardwareAccelerated() { return !audioOnly(); }
-    public boolean isSoftwareOnly() { return audioOnly(); }
-    public boolean isVendor() { return !audioOnly(); }
+    // the vendor's), and so are VP9's and VP8's; the other video decoders stand for a phone's hardware ones.
+    private boolean software() { if (mMeglerSoftware) return true; for (CodecCapabilities c : mCaps) if (c.mAudio == null) return false; return mCaps.length > 0; }
+    public boolean isHardwareAccelerated() { return !software(); }
+    public boolean isSoftwareOnly() { return software(); }
+    public boolean isVendor() { return !software(); }
     public int getSecurityModel() { return SECURITY_MODEL_SANDBOXED; }
     public String[] getSupportedTypes() { return mTypes.clone(); }
     public CodecCapabilities getCapabilitiesForType(String type) {
@@ -138,6 +141,8 @@ public final class MediaCodecInfo {
             c.mAudio = new AudioCapabilities(maxChannels);
             return c;
         }
+        /** Sound that is taken at any rate up to one. */
+        static CodecCapabilities sound(String mime, int maxChannels, int mostRate) { final CodecCapabilities c = audio(mime, maxChannels, new int[0]); c.mAudio.mMostRate = mostRate; return c; }
         public static CodecCapabilities createFromProfileLevel(String mime, int profile, int level) {
             CodecCapabilities c = mime.startsWith("video/") ? video(mime, new int[][] { { profile, level } }, VideoCapabilities.forLevel(mime, level)) : audio(mime, 8, new int[] { profile }); return c;
         }
@@ -504,13 +509,24 @@ public final class MediaCodecInfo {
             { CodecProfileLevel.HEVCMainTierLevel41, 1920, 1080, 60, 20000 }, { CodecProfileLevel.HEVCMainTierLevel5, 3840, 2160, 30, 25000 },
             { CodecProfileLevel.HEVCMainTierLevel51, 3840, 2160, 60, 40000 }, { CodecProfileLevel.HEVCMainTierLevel52, 3840, 2160, 120, 60000 },
         };
+        static final int[][] LEVELS_VP9 = {
+            { CodecProfileLevel.VP9Level1, 256, 144, 15, 200 }, { CodecProfileLevel.VP9Level11, 320, 180, 30, 800 },
+            { CodecProfileLevel.VP9Level2, 426, 240, 30, 1800 }, { CodecProfileLevel.VP9Level21, 640, 360, 30, 3600 },
+            { CodecProfileLevel.VP9Level3, 854, 480, 30, 7200 }, { CodecProfileLevel.VP9Level31, 1280, 720, 30, 12000 },
+            { CodecProfileLevel.VP9Level4, 1920, 1080, 30, 18000 }, { CodecProfileLevel.VP9Level41, 1920, 1080, 60, 30000 },
+            { CodecProfileLevel.VP9Level5, 3840, 2160, 30, 60000 }, { CodecProfileLevel.VP9Level51, 3840, 2160, 60, 120000 },
+            { CodecProfileLevel.VP9Level52, 3840, 2160, 120, 180000 },
+        };
+        /* (VP8's levels are its bitstream's versions and say nothing of a size: version 0, what every encoder writes, at any.) */
+        static final int[][] LEVELS_VP8 = { { CodecProfileLevel.VP8Level_Version0, 176, 144, 15, 100000 } };
         private static final int MAX_FPS = 240;
         private final int mLong, mShort, mRate, mMaxBlocks, mMaxFps, mLevel, mBitrate;
         private final long mBlocksPerSecond;
 
         static int blocks(int w, int h) { return ((w + 15) / 16) * ((h + 15) / 16); }
         static int[][] levels(String mime) {
-            return MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(mime) ? LEVELS_AVC : MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(mime) ? LEVELS_HEVC : null;
+            return MediaFormat.MIMETYPE_VIDEO_AVC.equalsIgnoreCase(mime) ? LEVELS_AVC : MediaFormat.MIMETYPE_VIDEO_HEVC.equalsIgnoreCase(mime) ? LEVELS_HEVC
+                 : MediaFormat.MIMETYPE_VIDEO_VP9.equalsIgnoreCase(mime) ? LEVELS_VP9 : MediaFormat.MIMETYPE_VIDEO_VP8.equalsIgnoreCase(mime) ? LEVELS_VP8 : null;
         }
 
         /** For `mime`, pictures of at most longSide x shortSide (either way up) at `rate` frames a second at that size. */
@@ -636,12 +652,14 @@ public final class MediaCodecInfo {
     public static final class AudioCapabilities {
         private static final int[] RATES = { 7350, 8000, 11025, 12000, 16000, 22050, 24000, 32000, 44100, 48000, 64000, 88200, 96000 };
         private final int mMaxChannels;
+        /* 0: only those of RATES. */
+        int mMostRate;
         AudioCapabilities(int maxChannels) { mMaxChannels = maxChannels; }
         protected AudioCapabilities() { this(8); }
         public Range<Integer> getBitrateRange() { return new Range<>(8000, 510000); }
-        public int[] getSupportedSampleRates() { return RATES.clone(); }
-        public Range<Integer>[] getSupportedSampleRateRanges() { Range<Integer>[] r = new Range[RATES.length]; for (int i = 0; i < RATES.length; i++) r[i] = new Range<>(RATES[i], RATES[i]); return r; }
-        public boolean isSampleRateSupported(int rate) { for (int r : RATES) if (r == rate) return true; return false; }
+        public int[] getSupportedSampleRates() { return mMostRate > 0 ? null : RATES.clone(); }
+        public Range<Integer>[] getSupportedSampleRateRanges() { if (mMostRate > 0) return new Range[] { new Range<>(1, mMostRate) }; Range<Integer>[] r = new Range[RATES.length]; for (int i = 0; i < RATES.length; i++) r[i] = new Range<>(RATES[i], RATES[i]); return r; }
+        public boolean isSampleRateSupported(int rate) { if (mMostRate > 0) return rate >= 1 && rate <= mMostRate; for (int r : RATES) if (r == rate) return true; return false; }
         public int getMaxInputChannelCount() { return mMaxChannels; }
         public int getMinInputChannelCount() { return 1; }
         public Range<Integer>[] getInputChannelCountRanges() { return new Range[] { new Range<>(1, mMaxChannels) }; }

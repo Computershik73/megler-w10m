@@ -46,11 +46,16 @@ ARGS="$ARGS --avoid-storing-invocation --runtime-arg -Xms64m --runtime-arg -Xmx5
 # Then Megler's framework, which ART runs from the system class path as /system/megler-art/<name> (mg_artvm.c,
 # mg_artvm_add_path), compiled against that image: an odex and a vdex for each of its DEX files, for that path, which
 # ART takes from /system/megler-art/oat/arm/ (build/android9/image/oat/arm here; the root's framework/oat/arm). The
-# class loader context is "&", which ART does not hold an odex to: the class path's order is the driver's.
+# class loader context kept is "&", which ART does not hold an odex to: the class path's order is the driver's.
+# Each is compiled with the others in sight (--class-loader-context; --stored-class-loader-context is what is kept). Until
+# 2026-12-26 each was compiled alone: what one names of the other was not there for the compiler. 1551 of the 7600 classes,
+# View, Context, Activity, Handler and Drawable among them, could not be verified for it, nor the 359 of the second file whose
+# superclass is in the first (TextView, FrameLayout): verified on the phone at each start of each app, a sixth of Via's; and
+# every call and field across the two went the slow way. (An app's own classes were not: its compile has both in sight.)
 FRAMEWORK=""
 for f in "$A9/root/framework/"megler-framework*.dex; do FRAMEWORK="$FRAMEWORK $(basename "$f" .dex)"; done
 BOOTCP=$(IFS=:; echo "${BOOT[*]}")
-FARGS="--boot-image=/system/framework/boot.art --class-loader-context=\\& --instruction-set=arm"
+FARGS="--boot-image=/system/framework/boot.art --stored-class-loader-context=\\& --instruction-set=arm"
 FARGS="$FARGS --instruction-set-variant=cortex-a7 --instruction-set-features=default --compiler-filter=$FILTER -j$JOBS"
 FARGS="$FARGS --no-generate-debug-info --no-generate-mini-debug-info --avoid-storing-invocation"
 FARGS="$FARGS --runtime-arg -Xbootclasspath:$BOOTCP --runtime-arg -Xbootclasspath-locations:$BOOTCP"
@@ -103,16 +108,29 @@ else
 fi
 # (One wsl.exe per file: wsl.exe hands the command to a shell of its own, which would expand a loop's variable first.)
 mkdir -p "$A9/image/oat/arm"
-for f in $FRAMEWORK; do
+PARTS=$FRAMEWORK
+# (All of them in the root before the first is compiled, and none of what an earlier build compiled: a state it noted of a class would be taken for this one's.)
+[ -z "$PARTS" ] || MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
+  cp -u $WB/android-root/framework/megler-framework*.dex $WB/android-root/megler-art/
+  rm -f $WB/android-root/megler-art/oat/arm/megler-framework*"
+for f in $PARTS; do
+  SIGHT=""
+  for g in $PARTS; do [ "$g" = "$f" ] || SIGHT="$SIGHT${SIGHT:+:}/system/megler-art/$g.dex"; done
   MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
-    cp -u $WB/android-root/framework/$f.dex $WB/android-root/megler-art/
     echo '=== $f, against the boot image ==='
     cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
         $WB/android-root $OUT --dex-file=/system/megler-art/$f.dex --dex-location=/system/megler-art/$f.dex \
-        --oat-file=/data/oat/arm/$f.odex $FARGS
+        --oat-file=/data/oat/arm/$f.odex '--class-loader-context=PCL[$SIGHT]' $FARGS
     cp $OUT/oat/arm/$f.odex $OUT/oat/arm/$f.vdex '$R/$A9/image/oat/arm/'" \
     2>&1 | tee -a "$A9/art-image.log"
 done
+# (Every class of theirs verified, but a few that name what Megler leaves out on purpose.)
+if [ -n "$PARTS" ]; then
+  FILES=()
+  for f in $PARTS; do FILES+=("$(cygpath -m "$A9/image/oat/arm/$f.odex")" "$(cygpath -m "$A9/root/framework/$f.dex")"); done
+  "${MEGLER_PYTHON:-python}" -I "$(cygpath -m "$ROOT/tools/android9-art/states.py")" --most 20 "${FILES[@]}" 2>&1 | tee -a "$A9/art-image.log"
+  [ "${PIPESTATUS[0]}" = 0 ] || die "the framework's classes were not verified as they were compiled"
+fi
 # And what else runs in an app's process from the root with no compiled code of its own -- the WebView's Java
 # (app/webview/webview.apk, which megler.ServiceClassLoader loads) and Apache's legacy HTTP client
 # (framework/org.apache.http.legacy.dex) -- compiled against the boot image with Megler's framework as their loader's parent,
@@ -120,9 +138,10 @@ done
 # odex from oat/<isa> beside it. Without, their classes were verified as they were first used, at every start of every app.
 # With Apache's, which is compiled against nothing but the framework, the framework is described as the compiler sees it
 # (--megler-describe-framework, tools/android9-art/include/megler/framework_facts.h): framework/arm/framework.facts, by
-# which an app's code is taken from its last compile after an update of Megler's (core/src/artvm/mg_aot.h).
+# which an app's code is taken from its last compile after an update of Megler's (core/src/artvm/mg_aot.h). The framework's
+# odex are where ART looks for them meanwhile, as they are for an app's compile on the phone: they say which of its classes verified.
 # Made again only when they, the boot image or the framework changed (image/extra/.inputs).
-EXTRA_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex "$A9/root/app/webview/webview.apk" "$A9/root/framework/org.apache.http.legacy.dex" 2>/dev/null; echo facts) | sha256sum | cut -c1-64)
+EXTRA_INPUTS=$( (echo "$BOOT_INPUTS"; cat "$A9/root/framework/"megler-framework*.dex "$A9/root/app/webview/webview.apk" "$A9/root/framework/org.apache.http.legacy.dex" "$A9/root/framework/"platform-*.dex 2>/dev/null; echo "$FRAMEWORK_INPUTS facts platform") | sha256sum | cut -c1-64)
 if [ "$(cat "$A9/image/extra/.inputs" 2>/dev/null)" != "$EXTRA_INPUTS" ]; then
   rm -rf "$A9/image/extra"
   mkdir -p "$A9/image/extra/framework/arm"
@@ -146,15 +165,41 @@ if [ "$(cat "$A9/image/extra/.inputs" 2>/dev/null)" != "$EXTRA_INPUTS" ]; then
     MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
       mkdir -p $WB/android-root/megler-art $WB/android-root/$folder $OUT/oat/arm
       cp -u '$R/$A9/root/framework/'megler-framework*.dex $WB/android-root/megler-art/
+      mkdir -p $WB/android-root/megler-art/oat/arm
+      cp '$R/$A9/image/oat/arm/'megler-framework*.odex '$R/$A9/image/oat/arm/'megler-framework*.vdex $WB/android-root/megler-art/oat/arm/
       cp -u '$R/$A9/root/$rel' $WB/android-root/$rel
       echo '=== $rel, against the boot image and the framework ==='
       cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
           $WB/android-root $OUT --dex-file=/system/$rel --dex-location=/system/$rel --oat-file=/data/oat/arm/$name.odex $WARGS $DESCRIBE
+      rm -r $WB/android-root/megler-art/oat
       cp $OUT/oat/arm/$name.odex $OUT/oat/arm/$name.vdex '$R/$A9/image/extra/$folder/oat/arm/'
       $FACTS" \
       2>&1 | tee -a "$A9/art-image.log"
     [ -f "$A9/image/extra/$folder/oat/arm/$name.odex" ] || EXTRA_MADE=0
   done
+  # And Android 9's own framework, which an app of the platform's own (Android's Settings) has on its class path after Megler's
+  # (drivers/mg_java.c, add_platform_framework): what the verifier finds of its classes alone, its code left in the DEX files,
+  # which would be 60 MB compiled. Without, ART went over all 24 MB of them at each start of Settings, a tenth of its time (996).
+  PLATFORM=""
+  for f in "$A9/root/framework/"platform-*.dex; do [ -f "$f" ] && PLATFORM="$PLATFORM $(basename "$f" .dex)"; done
+  if [ -n "$PLATFORM" ]; then
+    MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
+      mkdir -p $WB/android-root/megler-art $OUT/oat/arm
+      cp -u '$R/$A9/root/framework/'platform-*.dex $WB/android-root/megler-art/"
+    for f in $PLATFORM; do
+      SIGHT="$FWCP"
+      for g in $PLATFORM; do [ "$g" = "$f" ] || SIGHT="$SIGHT:/system/megler-art/$g.dex"; done
+      MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "set -e
+        echo '=== $f, verified ==='
+        cd $WB && time qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --dex2oat $WB/android-root/lib-art $WB/android-root/lib \
+            $WB/android-root $OUT --dex-file=/system/megler-art/$f.dex --dex-location=/system/megler-art/$f.dex \
+            --oat-file=/data/oat/arm/$f.odex '--class-loader-context=PCL[$SIGHT]' ${FARGS/--compiler-filter=$FILTER/--compiler-filter=verify} --compact-dex-level=none --copy-dex-files=false --megler-fill-standins
+        cp $OUT/oat/arm/$f.odex $OUT/oat/arm/$f.vdex '$R/$A9/image/extra/framework/oat/arm/'" \
+        2>&1 | tee -a "$A9/art-image.log"
+      [ -f "$A9/image/extra/framework/oat/arm/$f.odex" ] || EXTRA_MADE=0
+    done
+    MSYS_NO_PATHCONV=1 wsl.exe -- bash -c "rm -f $WB/android-root/megler-art/platform-*.dex"
+  fi
   [ -f "$A9/image/extra/framework/arm/framework.facts" ] || EXTRA_MADE=0
   [ "$EXTRA_MADE" = 1 ] && echo "$EXTRA_INPUTS" > "$A9/image/extra/.inputs"
 else

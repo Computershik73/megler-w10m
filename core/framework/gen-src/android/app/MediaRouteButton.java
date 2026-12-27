@@ -12,5 +12,7 @@ public class MediaRouteButton extends android.view.View {
     public void setExtendedSettingsClickListener(android.view.View.OnClickListener p0) { meglerProps.put("ExtendedSettingsClickListener", p0); }
     public void setRouteTypes(int p0) { meglerProps.put("RouteTypes", Integer.valueOf(p0)); }
     public void showDialog() {}
+    @Override public void onAttachedToWindow() { super.onAttachedToWindow(); }
+    @Override public void onDetachedFromWindow() { super.onDetachedFromWindow(); }
     MediaRouteButton() { this((android.content.Context) null); }
 }

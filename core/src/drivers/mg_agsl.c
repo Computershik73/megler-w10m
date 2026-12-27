@@ -24,7 +24,7 @@
 
 #define L 32                            /* lanes: pixels run at once */
 #define MAX_CHILD 16
-#define MAX_PARAMS 16
+#define MAX_PARAMS 64
 #define MAX_DEPTH 8                     /* inputs that are programs, nested */
 #define MAX_CALLS 32                    /* calls nested (none recurse in a valid program) */
 #define MAX_TURNS 65536                 /* a loop's turns in one run of L pixels */

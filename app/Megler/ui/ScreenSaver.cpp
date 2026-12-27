@@ -37,12 +37,14 @@ constexpr double markSide = 44, wordSize = 34;
 
 } // namespace
 
-ScreenSaver::Cpu ScreenSaver::cpuNow() {
+ScreenSaver::Cpu ScreenSaver::cpuNow() const {
     Cpu cpu;
     cpu.at = GetTickCount64();
     FILETIME created{}, ended{}, kernel{}, user{};
     if (GetProcessTimes(GetCurrentProcess(), &created, &ended, &kernel, &user)) cpu.process = milliseconds(kernel) + milliseconds(user);
     if (GetThreadTimes(GetCurrentThread(), &created, &ended, &kernel, &user)) cpu.thread = milliseconds(kernel) + milliseconds(user);
+    cpu.polls = polls_;
+    cpu.polling = polling_;
     return cpu;
 }
 
@@ -50,8 +52,10 @@ std::string ScreenSaver::cpuBetween(const Cpu& from, const Cpu& to) {
     if (from.at == 0 || to.at <= from.at) return "the processor's time not measured";
     // (Windows counts a thread's time at each tick of its clock, some 15.6 ms: over minutes that is near enough.)
     const double wall = double(to.at - from.at), process = double(to.process - from.process), thread = double(to.thread - from.thread);
-    return format("Megler's process took %.2f s of the processor (%.2f%% of one core), its UI thread %.2f s (%.2f%%)", process / 1000,
-                  100 * process / wall, thread / 1000, 100 * thread / wall);
+    const uint64_t polls = to.polls - from.polls;
+    return format("Megler's process took %.2f s of the processor (%.2f%% of one core), its UI thread %.2f s (%.2f%%), %.2f s of it in the shell's %llu polls (%.1f ms each)",
+                  process / 1000, 100 * process / wall, thread / 1000, 100 * thread / wall, double(to.polling - from.polling) / 1e6, (unsigned long long)polls,
+                  polls ? double(to.polling - from.polling) / 1000 / double(polls) : 0.0);
 }
 
 ScreenSaver::ScreenSaver(Grid root, std::function<void()> changed) : root_(std::move(root)), changed_(std::move(changed)) {}

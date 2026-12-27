@@ -45,6 +45,7 @@ megler_network gCurrent{};
 bool gHaveProfile = false;
 std::atomic<bool> gSaidRefusal{false};
 std::once_flag gWatch;
+std::atomic<void (*)()> gAlso{nullptr};
 
 } // namespace
 
@@ -99,7 +100,10 @@ bool current(megler_network& out) {
     return true;
 }
 
+void alsoTell(void (*changed)()) { gAlso = changed; }
+
 void tell() {
+    if (const auto also = gAlso.load()) also();
     std::lock_guard<std::mutex> lock(gTellMutex);
     megler_network n = {};
     if (!now(n)) return;

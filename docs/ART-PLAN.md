@@ -240,6 +240,13 @@ libcore's jars in `framework/art`). What it took:
   first called and a class whose static initialiser fails is failed for good, where the dvm looked again. They are
   bound a class at a time, the class's native methods found by reflection (which, unlike JNI's lookups, does not
   initialise it); a table entry with no method name answers every native of its class (an absent feature's).
+  *Since 2026-12-25 that is so for libcore's classes alone:* ART asks Megler for a native as it is first called
+  (`MeglerFindNative`, `find_native`), and the framework's classes (`megler/`, `android/`) are bound that way. Ahead of
+  time, every app's start loaded android.opengl's eight classes and looked 1300 methods through by reflection, 0.16 s of
+  the 0.53 ART took to start under qemu. The flag `art-bind-all` binds them all at the start again.
+- **The JIT's compiler loaded when there is something to compile** (2026-12-25, `MeglerCompilerReady` in
+  `tools/android9-art/patch-art.py`): by the JIT's own thread, before its first task takes the mutator lock, not by the
+  main thread as the runtime is made (`libdex2oat.so`, 3.5 MB: 0.06 s of those 0.53, some 0.1 on an HP Elite x3).
 - **Megler's stand-in libart.so** (the JNI tables and entry points some apps look up in maps) is not loaded with the
   flag: the real one is.
 - **The collector is CMS, not concurrent copying**: ART is built with no read barrier (`tools/android9-art.sh`) and
@@ -350,6 +357,10 @@ collector for good. A light per-thread listing helped find it: the flag `trace-s
 and top frame every 10 seconds (`MeglerStartThreadDumper`; it takes only the thread list's lock, as `ThreadList::Dump`
 blocks on a thread that never checks in). `tools/android9-art-app.sh` takes such flags in `MEGLER_ART_FLAGS`.
 
+What a library asks of Android through JNI is in the log with the flag `art-jnitrace-<part of a class's name>` (`com.netease.nis`): ART's own
+`-Xjnitrace` for the native methods of such classes, its CheckJNI on for it. A library that looks for a method Megler has not clears the exception,
+and nothing else tells of it.
+
 **Milestone 3, 2026-12-17: every test app runs on ART** (`tools/android9-art-app.sh <app>`, under qemu): natives 154 checks,
 gc 24, hello 89, procs 60, isoproc 53, bluetooth 57, nfc 33, wifi 33, camera 45, gl 93, crossapp 58 and plugin 27 (run as
 the harness pairs them), phoenix's four runs (23, 22, 21, 22) and webview 85 (AOSP's Chromium 128 WebView,
@@ -366,7 +377,8 @@ What it took, beyond the steps above:
   `VMStack.getClosestUserClassLoader` (the process of the code asking, `megler.Processes.current`, `code_scope`).
   And a class that an app loads with the boot class loader (`new DexFile(its APK).loadClass(name, null)`, as Facebook's
   apps load helpers of theirs to be let call hidden members) finds the framework's classes through the system loader
-  (`MeglerFrameworkForBootLoaded` in `ClassLinker::DoResolveType`); the app's own it does not, as on Android.
+  (`MeglerFrameworkForBootLoaded` in `ClassLinker::DoResolveType`); the app's own it does not, as on Android. What it has
+  found it finds there again (`bootloadedlookup`): the `DexCache` forgets a class when another takes its place, one of 1024.
   The app's processes share ART's boot class table: what such a class came from (its file's `DexCache`) is visited again
   in a collection's pause (`strongrootsnew`), as nothing logs it and the second process's belongs to the table alone.
 - **`System.exit` in one of the app's other processes ends that process alone** (`Runtime.nativeExit` under ART,
@@ -460,6 +472,13 @@ took 30.7 s before the first frame; the next starts 5.5-5.7 s (Megler's VM 3.95 
   The framework's DEX changes with most builds, and then every app is compiled again.
 - The JIT's code cache stays writable and executable (patch `jitrwxcreate`, `jitrwxscope`): Android 9 turned the whole
   16 MB of it for each method committed, which under Megler committed, walked and flushed all of it each time.
+- **Numbers that came as 0 (2026-12-26, patch `osrfloats`).** A method that grows hot in a loop goes on in its compiled code
+  from the middle of the loop (on-stack replacement). Android 9's stub for it on ARM gives the core registers back to the
+  caller and not `s16` to `s31`: of those the method uses, the caller's were 0 once it returned. Compiled code keeps a
+  `double` or a `float` in them over a call, so a constant of a loop's, a time or a coordinate was 0 from then on.
+  In every version since the JIT came (0.1.0.248), wherever an app's code is not compiled ahead of time: before
+  its compile is over, in a plug-in's DEX files. The test app jit's step osr-floats. Found with the data app: a player asked for
+  one and a half times the speed got 0.
 
 **Faults handed to ART, implicit checks on (2026-12-20).** ART's compiled code -- the boot image, the framework's odex, the
 apps' code and the JIT's -- checks null and the stack's end ART's own way, as on Android: a null object's first access
@@ -905,6 +924,38 @@ more than one that took the last one's verification, where a class of the framew
 Parcelable since 0.1.0.968: two branches that give one or the other meet in a Parcelable now, and met in an Object before). What
 is not noted was not needed for the verdict. Per-stage times are in the log, "dex2oat's stages, in seconds: ...", under qemu and
 on the phone. A change that makes the verifier note other things must be asked itself with an altered framework.
+
+**What was left to each start to verify (2026-12-26, branches next-1226).** The flag `cpu-profile` on the HP Elite x3 (0.1.0.996): of the
+processor time of Via's start the class verifier had 16%, of Settings' 8% and ART's DEX file verifier 10%; of Telegram's first ten seconds,
+Google Play services' beside it in the process, the interpreter had 10% and the JIT's compiler 4%. Compiled apps should have none of the first
+two.
+
+* *The framework, each half without the other.* Megler's framework is two DEX files since it outgrew one (`tools/build-framework.sh`), and
+  `tools/android9-art-image.sh` compiled each by itself. A class that names what the compiler was not given is not verified there but on
+  the phone, as the app runs (state 9 in the OAT file): 1551 of the 7600 were left so, View,
+  Context, Activity, Resources, Handler and Drawable among them, and 359 of the second file could not be looked at, for their superclass is
+  in the first (TextView, FrameLayout). (An app's own classes that extend them were not: its compile has both files in sight, and
+  verifies again what it needs of them. Google Play services' in 997 say so.) The calls and fields across the two files went by
+  name each time. dex2oat gets the other files in the class loader's context now; what
+  is kept in the odex is still "&", a context ART holds nothing to (`--stored-class-loader-context=&`: patch-art.py, `storedspecial`).
+  7636 classes verify and three do not, which name what Megler leaves out; `tools/android9-art/states.py` counts them at every
+  build and ends it where more than twenty are left. Under qemu, the same but for this: Files by Google's first frame after 3.80 s in
+  place of 4.25, Telegram's 5.38 for 5.73, their main threads 8 to 10% less busy.
+* *An app's code.* A method of a class that is not verified is compiled into no caller, so the framework's facts, by which an app's
+  code is taken from its last compile, say of each class whether it verified (`framework_facts.h`). (Each app is compiled whole
+  once after the next release in any case: the compiler is another since 994.)
+* *Google Play services by their own profile.* GmsCore's code for every app was quickened, 108 MB of DEX being too much to compile whole, and
+  for a DEX file that stays in its APK that is no more than verified: all of it ran in the interpreter, with a call into the runtime
+  for each field, and the JIT compiled what ran most at each start. Its APK has a profile, as apps' do (15021 methods of
+  950,000): compiled so with Megler's package (GmsCore.odex 3.5 MB before, 10.6 now), and on the phone for a GmsCore that has updated
+  itself, where the memory allows (`gms_one`). Under qemu an app with them takes 12% less of the processor in its second start's
+  first 20 s.
+* *Android 9's own framework*, 24 MB on the class path of the platform's own apps, has an odex each now with what the verifier found
+  (0.6 MB in all; `platform-framework*.dex`): Settings' first frame 1.52 s for 2.18.
+
+An idea left: the framework's classes made, not only verified, as Android's zygote has them -- an app image beside its odex --, for the class
+linker had 8% of Via's start. It would need both DEX files in one OAT file, and would cost each app the memory of the classes it never
+asks for, unless a profile names those most apps do.
 
 ## How to tell it worked
 

@@ -29,12 +29,11 @@ public class ColorStateListDrawable extends Drawable implements Drawable.Callbac
     @Override public int getOpacity() { int a = color() >>> 24; return a == 255 ? PixelFormat.OPAQUE : a == 0 ? PixelFormat.TRANSPARENT : PixelFormat.TRANSLUCENT; }
     @Override public boolean isStateful() { return mColors != null && mColors.isStateful(); }
     @Override protected boolean onStateChange(int[] state) { invalidateSelf(); return isStateful(); }
-    public boolean hasFocusStateSpecified() { return false; }
-    @Override public Drawable mutate() { return this; }
+    @Override public boolean hasFocusStateSpecified() { return mColors != null && mColors.hasFocusStateSpecified(); }
     /* Megler: the constant state, which Android's has: a copy is a drawable of these colours, at this one's alpha and colour
        filter as they are when the copy is asked for (DrawableWrapper says why a drawable Android gives a state has one). */
     private ConstantState mMeglerState;
-    @Override public ConstantState getConstantState() {
+    @Override protected ConstantState meglerState() {
         if (mMeglerState == null) mMeglerState = new ConstantState() {
             @Override public Drawable newDrawable() {
                 ColorStateListDrawable c = new ColorStateListDrawable(mColors);

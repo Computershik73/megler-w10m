@@ -13,9 +13,12 @@ extern "C" {
 /* What the running Java app has done so far: pictures handed to the shell, and turns of its main loop that asked for input. */
 typedef struct mg_java_stats {
     volatile i32 frames;
-    volatile i32 polls;
+    volatile i32 polls;                /* turns of the main loop */
+    volatile i32 idle_ms;              /* what it has waited in them for something to do, the wait it is in now among it */
 } mg_java_stats;
 void mg_java_get_stats(mg_java_stats *out);
+/* A file of the apps folder (megler_run_config.apps_dir), whole: read again only where it is not the one read before (mg_java.c). Freed by who asks; NULL where there is none. */
+u8 *mg_java_apps_read(const char *path, size_t *size);
 /*
  * For the tests: every frame a window draws in part (its dirty region) is checked against the same frame drawn whole, and a
  * difference is a line in the log ("ViewRoot: ... drawn in part missed"). Set before the app starts. Costs a second drawing
@@ -44,6 +47,8 @@ const struct mg_zip *mg_java_apk(int number);
  * the surface it covers. From any thread; queued for the app's main thread. Nothing happens when no Java app runs.
  */
 void mg_java_text(const char *utf8);
+/* megler_notification_answer: queued for the app's main thread (megler.Notifications, Native.pollNotified); false when no Java app runs. */
+bool mg_java_notified(const char *key, int what, const char *reply);
 /* megler_sms_received, megler_call_logged: queued for the app's main thread (megler.Phone, Native.pollPhone). */
 void mg_java_phone_sms(const char *from, const char *body, i64 time_ms);
 void mg_java_phone_call(const char *number, i64 time_ms, int type, int duration_s);
@@ -67,6 +72,8 @@ void mg_java_set_theme(uint32_t accent_argb, bool night);
  * by, in MB (-1: as measured; the limit's -1 leaves the use measured too).
  */
 int mg_java_trim_level(bool addresses, u32 free_mb, u32 largest_mb, u64 used, u64 limit, bool *recovered);
+/* Whether the address space is to be walked again for it: `since` ns after a walk that took `took` ns and found `free_mb` MB free, the app holding `grown` bytes more. */
+bool mg_java_walk_due(u64 since, u64 took, u32 free_mb, u64 grown);
 void mg_java_memory_measures_test(int free_mb, int largest_mb, int used_mb, int limit_mb);
 /*
  * The threads by name, as the census says them ("java: threads by name"): the runtime's by their java.lang.Thread's names,
@@ -76,8 +83,17 @@ bool mg_java_threads_by_name(char *out, size_t cap);
 
 /* mg_java_sqlite.c: megler.Sqlite's native methods, on the SQLite compiled into the core -- or, in a build without it, their refusal. */
 const mg_jhle *mg_java_sqlite_natives(void);
+const mg_jhle *mg_java_window_natives(void);
 /* android.app.NativeActivity and android.view.InputQueue: an app's own activity on top of NativeActivity (mg_java_ndk.c). */
 const mg_jhle *mg_java_ndk_natives(void);
+/* megler.media.ReaderTexture: the pictures of image readers, native code's and Java's (mg_java_images.c). */
+const mg_jhle *mg_java_images_natives(void);
+const mg_jhle *mg_java_nmedia_natives(void);   /* drivers/mg_java_nmedia.c: native code's decoders and media files */
+/* The Surface of a native window that is a view's or a texture's, as ANativeWindow_toSurface gives it; NULL for one that is neither. */
+struct mg_nwindow;
+struct mg_jobj *mg_java_window_surface(struct mg_nwindow *w);
+/* The android.hardware.HardwareBuffer of an AHardwareBuffer, which takes a reference of its own (mg_java_ndk.c); NULL for none. */
+mg_jobj *mg_java_hardware_buffer(void *buffer);
 /* megler.Audio: AudioTrack, MediaPlayer and SoundPool (mg_java_audio.c). */
 const mg_jhle *mg_java_audio_natives(void);
 
@@ -142,6 +158,10 @@ bool mg_mcodec_frame_on_gpu(const mg_mframe *f);
 int mg_mcodec_frame_show(mg_mframe *f, i32 texture_id);
 /* A picture into memory of the core's bitmaps (B, G, R, A, top row first), as much of it as fits. */
 bool mg_mcodec_render(const megler_codec_picture *p, void *bgra, i32 width, i32 height, i32 stride);
+/* A picture on the graphics processor copied there into a texture another Direct3D device shares (megler_codec_host.copy_picture). */
+bool mg_mcodec_frame_copy(mg_mframe *f, void *shared);
+/* The same in Android's order, R, G, B, A. */
+bool mg_mcodec_render_rgba(const megler_codec_picture *p, void *rgba, i32 width, i32 height, i32 stride);
 void mg_mcodec_free_frame(mg_mframe *f);
 void mg_mcodec_flush(mg_mcodec *c);
 /* Whether the codec has failed for good (its AAC decoder could not be made again at a flush): MediaCodec's error state. */
@@ -163,6 +183,8 @@ void mg_java_camera_set_host(const megler_camera_host *host);
  * whether the app may have it (MEGLER_LOCATION_*, the user asked first with `ask`), start and stop, the newest fix.
  */
 const mg_jhle *mg_java_location_natives(void);
+/* megler.Rs (mg_java_rs.c): the loops of RenderScript's intrinsics. */
+const mg_jhle *mg_java_rs_natives(void);
 void mg_java_location_set_host(const megler_location_host *host);
 int mg_jlocation_access(bool ask);
 bool mg_jlocation_start(int interval_ms);

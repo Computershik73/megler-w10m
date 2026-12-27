@@ -241,6 +241,33 @@ public class Main extends Activity {
         return s;
     }
 
+    // Three alike: each is gone over into its compiled code in the middle of its loop once (OSR), the first time it is called.
+    static double wavesOne(int n, double step) {
+        double s = 0, w = step * 2 * Math.PI, half = step / 2;
+        for (int i = 0; i < n; i++) s += Math.sin(i * w) * half + Math.cos(i * half);
+        return s;
+    }
+
+    static double wavesTwo(int n, double step) {
+        double s = 0, w = step * 2 * Math.PI, half = step / 2;
+        for (int i = 0; i < n; i++) s += Math.sin(i * w) * half + Math.cos(i * half);
+        return s;
+    }
+
+    static double wavesThree(int n, double step) {
+        double s = 0, w = step * 2 * Math.PI, half = step / 2;
+        for (int i = 0; i < n; i++) s += Math.sin(i * w) * half + Math.cos(i * half);
+        return s;
+    }
+
+    // What it keeps over the call: three numbers, in the registers for floats a method gives back as they were.
+    static double keeps(int which, double a, float b) {
+        double c = a * 3 + 1, e = a - b;
+        float d = b * 5 + 1;
+        double w = which == 1 ? wavesOne(300000, a) : which == 2 ? wavesTwo(300000, a) : which == 3 ? wavesThree(300000, a) : 0;
+        return (w != w ? 1e9 : 0) + c + d * 100 + e * 10000;
+    }
+
     // String constants that Megler's flags string-swap-megler-swap-before=megler-swap-after and
     // string-swap-megler-swap-late=megler-swap-later may give as others (mg_java_tests.c, run_jit, says which it expects).
     static String swapConst() {
@@ -319,6 +346,21 @@ public class Main extends Activity {
             for (int i = 0; i < 3000000; i++) b += (i % 13) * (long) (i & 0xFFFF) ^ i;
             detail = a == b ? null : a + " against " + b;
             return a == b;
+        });
+        /*
+         * Compiled code keeps a double and a float over a call of a method that is gone over into compiled code in its loop: Android 9's
+         * stub for that gave the registers for floats back as 0 (tools/android9-art/patch-art.py, osrfloats).
+         */
+        step("osr-floats", () -> {
+            final double due = 0.25 * 3 + 1 + (1.5f * 5 + 1) * 100 + (0.25 - 1.5f) * 10000;
+            int wrong = 0;
+            for (int r = 0; r < 40; r++) {
+                for (int i = 0; i < 2000; i++) if (keeps(0, 0.25, 1.5f) != due) wrong++;
+                pause();
+            }
+            double one = keeps(1, 0.25, 1.5f), two = keeps(2, 0.25, 1.5f), three = keeps(3, 0.25, 1.5f);
+            detail = one + ", " + two + ", " + three + ", each of them " + due + (wrong > 0 ? "; " + wrong + " wrong before" : "");
+            return wrong == 0 && one == due && two == due && three == due;
         });
         step("null", () -> {
             Box b = new Box(4);

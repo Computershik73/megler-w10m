@@ -974,6 +974,8 @@ bool mg_dvm_thread_name_of_host(const mg_thread *h, char *out, size_t cap, u32 *
 bool mg_dvm_waits_for(mg_dvm_thread *waiter, u32 holder);
 /* A thread as a report names it: its java.lang.Thread's name in quotes (ASCII; another character a ?), or "thread N". */
 void mg_dvm_thread_label(const mg_dvm_thread *t, char *out, size_t n);
+/* The name of its java.lang.Thread alone, empty for none (the caller holds the VM lock, or the thread is its own). */
+void mg_dvm_thread_name(const mg_dvm_thread *t, char *out, size_t cap);
 void mg_dvm_call_trace_add(const char *prefix);
 void mg_dvm_call_trace_within_add(const char *prefix);
 /* mg_dvm_class.c: whether a framework method is one of the signatures alone of megler-stubs.txt (mg_dvm_stubs_load). */
@@ -1321,6 +1323,11 @@ void mg_dvm_monitor_enter(mg_jobj *o);
 /* False when the calling thread does not hold it. */
 bool mg_dvm_monitor_exit(mg_jobj *o);
 bool mg_dvm_monitor_wait(mg_jobj *o, i64 ms);
+/*
+ * The calling thread waits in native code for its message queue `on` (android.os.MessageQueue.nativePollOnce), noted as a wait() on
+ * it is, for the lines that say where the main thread waits; NULL: no longer.
+ */
+void mg_dvm_wait_noted(mg_jobj *on);
 bool mg_dvm_monitor_notify(mg_jobj *o, bool all);
 void mg_dvm_monitor_interrupt(mg_dvm_thread *t);
 

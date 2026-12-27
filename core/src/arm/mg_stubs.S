@@ -378,6 +378,61 @@ mg_stub_signal_call:
     vpop    {d8-d15}
     pop     {r4-r12, pc}
 
+@ The kernel's user helpers (mg_kuser.h) as code of the core's own: a library that names them in the words its code loads
+@ is given these addresses there as it loads (arm/mg_patch.c, patch_kuser), and calls them as it would the kernel's, from
+@ ARM or Thumb code, lr the way back. None changes a register Linux's keeps: the barrier none at all, the two exchanges
+@ r0, r3 and the flags.
+    .align 2
+    .global mg_stub_kuser_barrier
+    .thumb_func
+mg_stub_kuser_barrier:
+    dmb     ish
+    bx      lr
+
+@ int __kuser_cmpxchg(int oldval, int newval, volatile int *ptr): r0 0 and C set where *ptr was oldval and is newval now.
+    .align 2
+    .global mg_stub_kuser_cmpxchg
+    .thumb_func
+mg_stub_kuser_cmpxchg:
+    dmb     ish
+1:  ldrex   r3, [r2]
+    subs    r3, r3, r0
+    bne     2f
+    strex   r3, r1, [r2]
+    cmp     r3, #0
+    bne     1b
+2:  dmb     ish
+    rsbs    r0, r3, #0
+    bx      lr
+
+@ int __kuser_cmpxchg64(const int64_t *oldval, const int64_t *newval, volatile int64_t *ptr), as the other.
+    .align 2
+    .global mg_stub_kuser_cmpxchg64
+    .thumb_func
+mg_stub_kuser_cmpxchg64:
+    push    {r4-r9}
+    ldrd    r4, r5, [r0]
+    ldrd    r6, r7, [r1]
+    dmb     ish
+1:  ldrexd  r8, r9, [r2]
+    eors    r3, r8, r4
+    bne     2f
+    eors    r3, r9, r5
+    bne     2f
+    strexd  r3, r6, r7, [r2]
+    cmp     r3, #0
+    bne     1b
+2:  dmb     ish
+    rsbs    r0, r3, #0
+    pop     {r4-r9}
+    bx      lr
+
+@ The helpers' version (__kuser_helper_version, a word that is read): MG_KUSER_VERSION.
+    .align 2
+    .global mg_slot_kuser_version
+mg_slot_kuser_version:
+    .word   5
+
     .align 2
     .global mg_stub_end
 mg_stub_end:

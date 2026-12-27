@@ -116,6 +116,51 @@ static void *spinner(void *arg)
     return NULL;
 }
 
+/*
+ * Four more, none of them stopped where it would hold up the others: a thread that asks Java of its classes all the time, as a renderer does in its
+ * JNI_OnLoad, is nearly always in the middle of the machine's own code, which a collection waits for (mg_process_may_stop).
+ */
+static JavaVM *g_vm;
+static volatile unsigned g_asked;
+
+static void *asker(void *arg)
+{
+    JNIEnv *env = NULL;
+    (void)arg;
+    if ((*g_vm)->AttachCurrentThread(g_vm, &env, NULL) != 0) return NULL;
+    for (;;) {
+        jclass c = (*env)->FindClass(env, "java/util/HashMap");
+        if (!c || !(*env)->GetMethodID(env, c, "containsKey", "(Ljava/lang/Object;)Z")) return NULL;
+        (*env)->DeleteLocalRef(env, c);
+        g_asked++;
+    }
+    return NULL;
+}
+
+/* A native method that does not come back, as the one Chrome's renderer runs its main thread in. */
+JNIEXPORT void JNICALL Java_megler_test_isoproc_Lib_stay(JNIEnv *env, jclass cls)
+{
+    (void)env;
+    (void)cls;
+    forever(NULL);
+}
+
+/* How often they have asked so far. */
+JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_ask(JNIEnv *env, jclass cls)
+{
+    int i;
+    (void)cls;
+    if (!g_vm) {
+        (*env)->GetJavaVM(env, &g_vm);
+        for (i = 0; i < 4; i++) {
+            pthread_t t;
+            if (pthread_create(&t, NULL, asker, NULL) != 0) return -1;
+            pthread_detach(t);
+        }
+    }
+    return (jint)g_asked;
+}
+
 JNIEXPORT jint JNICALL Java_megler_test_isoproc_Lib_hold(JNIEnv *env, jclass cls)
 {
     void *(*fns[4])(void *) = { forever, sleeper, timed, spinner };

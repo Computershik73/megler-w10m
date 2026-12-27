@@ -1,0 +1,4 @@
+<?xml version="1.0" encoding="utf-8"?>
+<layer-list xmlns:android="http://schemas.android.com/apk/res/android" android:paddingMode="stack" android:paddingStart="6px" android:paddingEnd="14px">
+    <item android:drawable="@android:color/white"/>
+</layer-list>

@@ -3059,7 +3059,7 @@ public final class R {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public plurals() {}
     }
-    public static final class styleable {
+    public static class styleable {
         private final java.util.HashMap<String, Object> meglerProps = new java.util.HashMap<>();
         public static int[] AbsListView = megler.Styleables.get("AbsListView");
         public static final int AbsListView_cacheColorHint = 6;

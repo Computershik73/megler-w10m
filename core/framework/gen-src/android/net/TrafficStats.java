@@ -31,10 +31,19 @@ public class TrafficStats {
     public TrafficStats() {}
     public static void attachSocketTagger() {}
     public static void clearRateLimitCaches() {}
-    public static void clearThreadStatsTag() {}
-    public static void clearThreadStatsUid() {}
+    // Megler: a thread's tag and user are what was set on it, -1 at first, as on Android; what is counted by them is nobody's here.
+    private static final ThreadLocal<int[]> sThread = new ThreadLocal<int[]>() {
+        @Override protected int[] initialValue() { return new int[] { -1, -1 }; }
+    };
+    public static void clearThreadStatsTag() { sThread.get()[0] = -1; }
+    public static void clearThreadStatsUid() { sThread.get()[1] = -1; }
     public static void closeQuietly(android.net.INetworkStatsSession p0) {}
-    public static int getAndSetThreadStatsTag(int p0) { return 0; }
+    public static int getAndSetThreadStatsTag(int tag) {
+        final int[] t = sThread.get();
+        final int was = t[0];
+        t[0] = tag;
+        return was;
+    }
     public static long getIfaceStats(java.lang.String p0, int p1) { return 0L; }
     public static long getLoopbackRxBytes() { return 0L; }
     public static long getLoopbackRxPackets() { return 0L; }
@@ -48,8 +57,8 @@ public class TrafficStats {
     public static long getMobileTxPackets() { return 0L; }
     public static long getRxBytes(java.lang.String p0) { return 0L; }
     public static long getRxPackets(java.lang.String p0) { return 0L; }
-    public static int getThreadStatsTag() { return 0; }
-    public static int getThreadStatsUid() { return 0; }
+    public static int getThreadStatsTag() { return sThread.get()[0]; }
+    public static int getThreadStatsUid() { return sThread.get()[1]; }
     public static long getTotalRxBytes() { return 0L; }
     public static long getTotalRxPackets() { return 0L; }
     public static long getTotalStats(int p0) { return 0L; }
@@ -75,12 +84,12 @@ public class TrafficStats {
     public static void init(android.content.Context p0) {}
     public static void reinitRateLimitCacheForTest() {}
     public static void setServiceForTest(android.net.INetworkStatsService p0) {}
-    public static void setThreadStatsTag(int p0) {}
+    public static void setThreadStatsTag(int tag) { sThread.get()[0] = tag; }
     public static void setThreadStatsTagApp() {}
     public static void setThreadStatsTagBackup() {}
     public static void setThreadStatsTagDownload() {}
     public static void setThreadStatsTagRestore() {}
-    public static void setThreadStatsUid(int p0) {}
+    public static void setThreadStatsUid(int uid) { sThread.get()[1] = uid; }
     public static void setThreadStatsUidSelf() {}
     public static void setTimeSupplierForTest(java.util.function.LongSupplier p0) {}
     public static void startDataProfiling(android.content.Context p0) {}

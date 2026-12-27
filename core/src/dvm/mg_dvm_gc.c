@@ -35,8 +35,9 @@
 
 /* ------------------------------------------------------------ the C roots */
 
-/* (A Java app's GL threads take 32, the window's layers 8, native code's windows of SurfaceViews 48: 64 was not enough.) */
-#define MAX_ROOTS 256
+/* (A Java app's GL threads take 32, the window's layers 8, native code's windows 256: 64 of them, of a view, a texture and two
+   bitmaps each.) */
+#define MAX_ROOTS 512
 static mg_jobj **g_roots[MAX_ROOTS];
 static volatile i32 g_nroots;
 
@@ -1117,6 +1118,21 @@ static u32 g_given_up_ms;
 static int g_given_up_running;         /* stops given up one after another */
 static volatile i32 g_retry_at;        /* when allocations may ask for a collection again, in ms of the clock (0: now) */
 static void (*volatile g_in_stop)(int stop);        /* the tests': called by the collecting thread with the threads stopped */
+/*
+ * Held from before a stop's first thread is stopped until its last is let go, and by a thread that makes a copy of the process
+ * (bionic/mg_proc.c, fork_locks_take): neither begins while the other is under way. A copy waits for the C library's own
+ * locks, malloc's among them, and where a stop is a signal it holds the signals back as it does (mg_host_fork): with a thread
+ * stopped inside malloc the copy waited for that one, the stop for the thread that made the copy, and the app stood still
+ * until the watch gave the stop up, 5 s later (1 copy in some 2500 of the test app forks under load, on a BlackBerry DTEK50).
+ */
+static mg_lock g_stop_lock = MG_LOCK_NAMED("the collector's stop");
+
+int mg_dvm_gc_fork_locks(mg_lock **out, int max)
+{
+    if (max < 1) return 0;
+    out[0] = &g_stop_lock;
+    return 1;
+}
 
 void mg_dvm_gc_set_in_stop(void (*fn)(int stop)) { g_in_stop = fn; }
 void mg_dvm_gc_set_stop_watch(u32 ticks) { mg_atomic_xchg(&g_watch_ticks, ticks ? (i32)ticks : WATCH_TICKS); }
@@ -1284,13 +1300,24 @@ static void stop_threads(void)
         g_nstopped = 0;
         return;
     }
+    mg_lock_acquire(&g_stop_lock);
     window_open();
     g_stop_next = 0;
     g_nheld = 0;
     mg_dvm_gc_share(stop_some, NULL);
-    for (i = 0; i < g_nstopped; i++)
-        if (g_stopped[i].t) g_stopped[kept++] = g_stopped[i];
-    g_nstopped = kept;
+    /*
+     * Those gone left out, and what the watch goes by moved with them, under its lock: with a thread gone from the middle of
+     * the list, a stop given up let the last thread go twice and one after the gone never (threads_let_go).
+     */
+    mg_lock_acquire(&g_watch_lock);
+    for (i = 0; i < g_nstopped; i++) {
+        if (!g_stopped[i].t) continue;
+        g_stop_host[kept] = g_stop_host[i];
+        g_stop_state[kept] = g_stop_state[i];
+        g_stopped[kept++] = g_stopped[i];
+    }
+    g_nstopped = g_stop_listed = kept;
+    mg_lock_release(&g_watch_lock);
 }
 
 /*
@@ -1307,6 +1334,7 @@ static bool resume_threads(void)
         g_stop_next = 0;
         mg_dvm_gc_share(resume_some, NULL);
         mg_atomic_xchg(&g_window, WINDOW_NONE);
+        mg_lock_release(&g_stop_lock);
         if (t_cycle) marker_priority();
         g_given_up_running = 0;
         mg_atomic_xchg(&g_retry_at, 0);
@@ -1316,6 +1344,7 @@ static bool resume_threads(void)
     mg_lock_acquire(&g_watch_lock);
     mg_atomic_xchg(&g_window, WINDOW_NONE);
     mg_lock_release(&g_watch_lock);
+    mg_lock_release(&g_stop_lock);
     if (t_cycle) marker_priority();
     g_stop_failed = true;
     snprintf(g_stop_failed_why, sizeof(g_stop_failed_why), "nothing moved for %u ms with the threads stopped (%s): they were let go",

@@ -1,0 +1,14 @@
+
+    // Megler: Java 9's ofInstant and toEpochSecond, which Android has from Android 14 (API 34).
+
+    public static LocalTime ofInstant(Instant instant, ZoneId zone) {
+        Objects.requireNonNull(instant, "instant");
+        Objects.requireNonNull(zone, "zone");
+        return LocalDateTime.ofInstant(instant, zone).toLocalTime();
+    }
+
+    public long toEpochSecond(LocalDate date, ZoneOffset offset) {
+        Objects.requireNonNull(date, "date");
+        Objects.requireNonNull(offset, "offset");
+        return date.toEpochDay() * 86400L + toSecondOfDay() - offset.getTotalSeconds();
+    }

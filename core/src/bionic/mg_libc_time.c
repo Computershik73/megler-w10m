@@ -762,25 +762,6 @@ static int g_settimeofday(const void *tv, const void *tz)
     mg_set_errno(GE_PERM);
     return -1;
 }
-/* No interval timer is ever armed (no SIGALRM is sent): getitimer says so, and setitimer's old one was none. Each
-   struct itimerval is two timevals. */
-static int g_getitimer(int which, g_timeval *cur)
-{
-    (void)which;
-    if (cur) memset(cur, 0, 2 * sizeof(g_timeval));
-    return 0;
-}
-static int g_setitimer(int which, const g_timeval *set, g_timeval *old)
-{
-    (void)set;
-    return g_getitimer(which, old);
-}
-static unsigned g_alarm(unsigned s) { (void)s; return 0; }
-static int g_timer_fail(void)
-{
-    mg_set_errno(GE_NOSYS);
-    return -1;
-}
 
 void mg_time_init(void)
 {
@@ -802,8 +783,6 @@ const mg_sym mg_tab_time[] = {
     MG_WRAP("strftime", g_strftime), MG_WRAP("strftime_l", g_strftime_l), MG_WRAP("strptime", g_strptime), MG_WRAP("strptime_l", g_strptime_l),
     MG_WRAP("asctime", g_asctime), MG_WRAP("asctime_r", g_asctime_r),
     MG_WRAP("ctime", g_ctime), MG_WRAP("ctime_r", g_ctime_r), MG_WRAP("tzset", g_tzset), MG_WRAP("settimeofday", g_settimeofday),
-    MG_WRAP("getitimer", g_getitimer), MG_WRAP("setitimer", g_setitimer), MG_WRAP("alarm", g_alarm),
-    MG_WRAP("timer_create", g_timer_fail), MG_WRAP("timer_settime", g_timer_fail), MG_WRAP("timer_delete", g_timer_fail),
     MG_DATA("timezone", &g_timezone), MG_DATA("daylight", &g_daylight), MG_DATA("tzname", g_tzname),
     MG_END
 };

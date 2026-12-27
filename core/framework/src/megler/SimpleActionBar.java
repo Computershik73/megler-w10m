@@ -127,6 +127,8 @@ public final class SimpleActionBar extends ActionBar {
     }
     public void setDisplayShowCustomEnabled(boolean e) {}
     public void setBackgroundDrawable(Drawable d) { View v = bar(); if (v != null) v.setBackground(d); }
+    @Override public void setElevation(float e) { View v = bar(); if (v != null) v.setElevation(e); }
+    @Override public float getElevation() { View v = bar(); return v != null ? v.getElevation() : 0; }
     public View getCustomView() { return mCustom; }
     public CharSequence getTitle() { return mTitle; } public CharSequence getSubtitle() { return mSubtitle; }
     public void setTitle(CharSequence t) {

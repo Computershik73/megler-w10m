@@ -18,6 +18,7 @@
 
 #include "../elf/mg_elf.h"
 #include "../mg_core.h"
+#include "../ndk/mg_egl.h"
 #include "mg_fd.h"
 
 /* --------------------------------------------------------------- the paths
@@ -344,6 +345,9 @@ int mg_fs_host_fonts(const char *guest_root, const char *list, const char *made,
     return used;
 }
 
+static char g_code_dir[700];
+void mg_fs_set_code_dir(const char *dir) { mg_strlcpy(g_code_dir, dir ? dir : "", sizeof(g_code_dir)); }
+
 void mg_fs_configure(const char *package, const char *internal_dir, const char *external_dir)
 {
     static const char *const own[] = { "data", "obb" };
@@ -372,13 +376,14 @@ void mg_fs_configure(const char *package, const char *internal_dir, const char *
     /*
      * ART's dalvik cache (/data/dalvik-cache/arm, where it looks for an app's code compiled ahead of time, by its APK's path:
      * data@app@<package>-1@base.apk@classes.dex and .vdex): a folder beside the app's data, not in it, so that clearing the
-     * app's data keeps its compiled code and the app sees none of it (docs/ART-PLAN.md, milestone 6).
+     * app's data keeps its compiled code and the app sees none of it (docs/ART-PLAN.md, milestone 6). Or where the shell says
+     * (mg_fs_set_code_dir).
      */
     {
         const char *slash = strrchr(internal_dir, '/'), *back = strrchr(internal_dir, '\\');
         if (back > slash) slash = back;
-        if (slash) {
-            h = mg_sprintf("%.*s/dalvik-cache", (int)(slash - internal_dir), internal_dir);
+        if (slash || g_code_dir[0]) {
+            h = g_code_dir[0] ? mg_sprintf("%s/dalvik-cache", g_code_dir) : mg_sprintf("%.*s/dalvik-cache", (int)(slash - internal_dir), internal_dir);
             p = mg_sprintf("%s/arm", h);
             mg_path_mkdirs(p);
             free(p);
@@ -467,6 +472,8 @@ void mg_fs_other_apps(void (*find)(void *user), void *user)
     mg_atomic_xchg(&g_others_wanted, find ? 1 : 0);
     mg_lock_release(&g_others_lock);
 }
+
+bool mg_fs_other_apps_waiting(void) { return g_others_wanted != 0; }
 
 /*
  * What a normalized path is to the apps' own parts of the shared storage: 0 nothing, 1 the folder they are listed in
@@ -629,6 +636,14 @@ static char *comm_name(void)
     return mg_sprintf("%.15s", name);
 }
 
+void mg_gthread_told_name(const mg_gthread *t, char *out, size_t cap)
+{
+    char *process = t->name[0] ? NULL : comm_name();
+    if (cap > 16) cap = 16;
+    mg_strlcpy(out, process ? process : t->name, cap);
+    free(process);
+}
+
 /* A path that begins with one of the shared storage's other names, said with its own; else the path as it is. Takes `g`. */
 static char *without_alias(char *g)
 {
@@ -787,7 +802,9 @@ static bool leads_to_mount(const char *g)
     size_t len = strlen(g), i;
     i32 k, n;
     if (len == 1) return g_nmounts > 0;
-    if (apps_part_of(g)) others_mount();
+    /* (Below the folder the apps' parts are listed in, and below nothing in one of them: a missing folder of the app's own part,
+       Megler's for its install sessions, had every other app's looked for at each start, 0.05 to 0.3 s of the main thread.) */
+    if (apps_part_of(g) == 1) others_mount();
     n = g_nmounts;
     for (k = 0; k < n; k++) {
         const mount *m = MOUNT_AT(k);
@@ -1297,8 +1314,10 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * and one renderer process serves every tab: each copy of libchrome.so is 100 MB of the 2 GB of addresses a process has on
  * the phone, which have room for two beside the rest and hardly for a third.
  *
- * And no site of its own process: --disable-site-isolation-trials, the partial site isolation Android's Chrome leaves out
- * on a phone under 1900 MB. On the HP Elite x3 (3.2 GB) Chrome locked its renderer to a site that sent
+ * And no site of its own process: --disable-site-isolation-for-policy, the partial site isolation Android's Chrome leaves out
+ * on a phone under 1900 MB. (Chromium has a second name for the same, --disable-site-isolation-trials, for a user who sets it in
+ * about:flags: with it each start of Chrome said "You are using an unsupported feature flag ... Stability and security will
+ * suffer", up to 0.1.0.989. The user set nothing.) On the HP Elite x3 (3.2 GB) Chrome locked its renderer to a site that sent
  * Cross-Origin-Opener-Policy (Google's search, DuckDuckGo's) or where a password was typed, and the limit of one renderer
  * gives way to that lock: the next site had a process started for it past the limit, whose copy of libchrome.so found no
  * 101 MB of addresses left in one piece (0.1.0.794: browserbench.org from DuckDuckGo's results, "no address space for 101
@@ -1312,7 +1331,7 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  *
  * On a 64-bit Megler (ARM64, x64: Windows 10 Mobile's ARM64 builds, a PC) every Chromium-based app has its renderer in a
  * process of its own so (chromium_processes), with Chrome's --in-process-gpu, --renderer-process-limit=1 and
- * --disable-site-isolation-trials but not its low-end mode: its addresses are no limit there, and a single process fails
+ * --disable-site-isolation-for-policy but not its low-end mode: its addresses are no limit there, and a single process fails
  * Chromium's own checks. Microsoft Edge's renderer, on a thread of the browser's, added an observer to a registry of the
  * browser's as its first navigation committed (RenderFrameImpl::DidCommitNavigation, a function-local static's first use),
  * and Chromium's ObserverList::AddObserver checked that it was the registry's own sequence: brk at libchrome.so+0x6d5b5f8
@@ -1324,8 +1343,14 @@ static void map_files_list(void (*add)(const char *name, void *user), void *user
  * samples for every path and canvas -- 128x128, 512x16, a canvas of 1472x608 and its stencil, each four times its pixels --
  * and Direct3D's memory grew by 150 MB in four minutes, in the addresses Chrome ran out of (HP Elite x3, 0.1.0.802). The flag
  * chrome-msaa leaves it to Chrome, as before 0.1.0.804.
+ *
+ * And where the graphics processor's Direct3D is below feature level 10_1 (OpenGL ES 2 at most: 9_3 on most Lumias), a browser
+ * offers no page textures of depth (--disable-gl-extensions): none can be read there, though the browser is told of
+ * GL_OES_depth_texture, without which it gives no page WebGL at all (ndk/mg_egl.c, chromium_extensions). The WebView has the
+ * same from megler.WebViewFlags.
  */
 #define CHROME_COMMAND_LINE "/data/local/chrome-command-line"
+#define NO_DEPTH_TEXTURES " --disable-gl-extensions=GL_ANGLE_depth_texture,GL_OES_depth_texture"
 
 static bool chrome_itself(void)
 {
@@ -1400,8 +1425,10 @@ static i32 process_of_scope(int scope)
 static void task_one(mg_gthread *t, void *user)
 {
     task_list *l = (task_list *)user;
-    if (l->n >= (int)MG_COUNT(l->tids) || t->exited || process_of_scope(t->ld_scope) != l->pid) return;
-    l->tids[l->n] = t->tid;
+    /* (The UI thread is the main thread of each of the app's processes: mg_gthread_told_tid.) */
+    const bool main_one = mg_gthread_told_tid(t) == mg_guest_getpid();
+    if (l->n >= (int)MG_COUNT(l->tids) || t->exited || (!main_one && process_of_scope(t->ld_scope) != l->pid)) return;
+    l->tids[l->n] = main_one ? l->pid : t->tid;
     mg_strlcpy(l->names[l->n], t->name, sizeof(l->names[0]));
     l->n++;
 }
@@ -1857,11 +1884,13 @@ static char *synthetic(const char *g, size_t *size)
         else if (!strcmp(leaf, "physical_package_id")) tb_add(&t, "0\n");
         else return NULL;
     } else if (!strcmp(g, CHROME_COMMAND_LINE)) {
+        const int level = mg_egl_angle_level_ahead();
+        const char *depth = level > 0 && level < 0xA100 ? NO_DEPTH_TEXTURES : "";
         if (chrome_itself())
-            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials --enable-low-end-device-mode%s\n",
-                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0");
-        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-trials\n");
-        else tb_add(&t, "chrome --single-process --in-process-gpu\n");
+            tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy --enable-low-end-device-mode%s%s\n",
+                   mg_flag("chrome-msaa") ? "" : " --gpu-rasterization-msaa-sample-count=0", depth);
+        else if (chromium_processes()) tb_add(&t, "chrome --in-process-gpu --renderer-process-limit=1 --disable-site-isolation-for-policy%s\n", depth);
+        else tb_add(&t, "chrome --single-process --in-process-gpu%s\n", depth);
     } else {
         return NULL;
     }
@@ -2316,7 +2345,8 @@ u32 mg_fd_lock_taken_under_mappings(void) { return (u32)g_io_under_mappings; }
 /*
  * A wait that looks at an announcing object looks again after this at the latest: a change its module failed to announce
  * is seen within it, as the many other changes, which each woke every waiter, made it seen before. (Their callers work out
- * their own limits: a wait that ends so is one more look.)
+ * their own limits: a wait that ends so is one more look.) Of a thread that nothing has come for in two seconds, once a second:
+ * an app that stands still has a dozen such threads, each a connection kept open.
  */
 static u64 io_announced_look_ns(void)
 {
@@ -2327,6 +2357,10 @@ static u64 io_announced_look_ns(void)
     if (translated < 0) translated = !strcmp(mg_host_name(), "win32-x64-arm64-translated");
     if (translated) return 8000000ull;
 #endif
+    {
+        const mg_gthread *t = mg_gthread_self();
+        if (t->io_spell && mg_time_monotonic_ns() - t->io_spell > 2000000000ull) return 1000000000ull;
+    }
     return 200000000ull;
 }
 typedef struct io_waiter {
@@ -3115,11 +3149,30 @@ static int io_wait_as(io_waiter *w, u64 ns)
     g_waiters = w;
     t->sig_wait_cond = w->cond;
     /* (A thread of a process that ends meanwhile goes back to none of its code: mg_gwait says how.) */
-    mg_atomic_xchg(&t->waiting, 1);
+    mg_atomic_xchg(&t->waiting, mg_process_waits_as(t));
     if (!mg_signals_ready(t)) {
+        /*
+         * A thread nothing has come for in a second gives the rest of its stack back while it goes on waiting (mg_thread_stack_rest). A
+         * wait longer than that is cut there, and ends as if woken, for its caller to look again: what changed meanwhile
+         * is seen by that look, as a condition's signal between two waits would not be.
+         */
+        const u64 now = mg_time_monotonic_ns();
+        mg_stack_rest rest;
+        bool rested = false;
+        u64 cut = 0;
+        if (!t->io_spell) t->io_spell = now;
+        if (mg_thread_stacks_rest_on()) {
+            const u64 been = now - t->io_spell;
+            if (been >= MG_STACK_REST_AFTER_NS) rested = (!ns || ns >= 100000000ull) && mg_thread_stack_rest(&rest);
+            else if (!ns || ns > MG_STACK_REST_AFTER_NS - been) cut = MG_STACK_REST_AFTER_NS - been;
+        }
         mg_thread_wait_say("the app's wait for descriptors (poll, epoll, a socket's read)");
-        if (ns) ok = mg_cond_wait_ns(w->cond, &g_io_lock, ns);
+        if (cut) ok = mg_cond_wait_ns(w->cond, &g_io_lock, cut);
+        else if (ns) ok = mg_cond_wait_ns(w->cond, &g_io_lock, ns);
         else mg_cond_wait(w->cond, &g_io_lock);
+        if (rested) mg_thread_stack_back(&rest);
+        if (ok) t->io_spell = 0;
+        else if (cut) ok = true;
     }
     mg_atomic_xchg(&t->waiting, 0);
     t->sig_wait_cond = NULL;
@@ -4123,6 +4176,18 @@ void *mg_fd_file_map_cow(int fd, u64 offset, size_t len, void **base, size_t *ma
     return p;
 }
 
+bool mg_fd_file_map_over(int fd, u64 offset, size_t len, void *at)
+{
+    bool made = false;
+    mg_stat st;
+    size_t n;
+    WITH_FD(fd, o, false)
+    if (o->type == OBJ_FILE && (o->flags & G_O_ACCMODE) == 0 && mg_file_in_memory(o->file) && mg_file_stat(o->file, &st) && (n = view_bytes(&st, offset, len)) != 0)
+        made = mg_file_map_over(o->file, offset, n, at);
+    fd_put(o);
+    return made;
+}
+
 /* (To the file's end where the length goes past it within its last page, view_bytes: the DEX dex2oat copied into the vdex.) */
 void *mg_fd_file_map_shared(int fd, u64 offset, size_t len, void **base, size_t *mapped)
 {
@@ -4382,6 +4447,15 @@ static u32 file_ino(const char *host_path)
         mg_lock_release(&g_io_lock);
     }
     return ino;
+}
+
+bool mg_fs_host_file_open(const char *host_path)
+{
+    bool open;
+    mg_lock_acquire(&g_io_lock);
+    open = ino_open(ino_of_key(path_hash(host_path))) > 0;
+    mg_lock_release(&g_io_lock);
+    return open;
 }
 
 /*
@@ -5202,7 +5276,7 @@ static gssize g_readlink(const char *path, char *buf, size_t n)
         char to[48];
         size_t len;
         if (path[6] == 's') snprintf(to, sizeof(to), "%d", (int)pid);
-        else snprintf(to, sizeof(to), "%d/task/%d", (int)pid, (int)mg_gthread_self()->tid);
+        else snprintf(to, sizeof(to), "%d/task/%d", (int)pid, (int)mg_gthread_told_tid(mg_gthread_self()));
         len = strlen(to);
         if (len > n) len = n;
         memcpy(buf, to, len);
@@ -5776,7 +5850,7 @@ static g_dir *g_opendir_listed(const char *path)
     /* What is mounted below it is in it, whether or not the host's folder has an entry of that name. */
     glen = strlen(g);
     any_case = !strncmp(g, EXTERNAL, EXTERNAL_LEN) && (!g[EXTERNAL_LEN] || g[EXTERNAL_LEN] == '/');
-    if (apps_part_of(g)) others_mount();
+    if (apps_part_of(g) == 1) others_mount();
     for (k = 0; k < g_nmounts; k++) {
         const mount *m = MOUNT_AT(k);
         if (m->glen <= glen || (glen > 1 && m->guest[glen] != '/') || !mount_same(m, g, glen)) continue;
@@ -7407,21 +7481,24 @@ static int ready_locked(gobj *o, int events)
  * `interruptible`: a signal handled meanwhile ends the wait with EINTR, as
  * poll, select and epoll_wait do on Linux whatever the handler asked for.
  * The layer's own callers (the looper) go on waiting instead. `mask`: the
- * signal mask while waiting (ppoll, pselect, epoll_pwait), a sigset_t: an
- * unsigned long, whose signals 1 to 32 are what is kept of it here.
+ * signal mask while waiting (ppoll, pselect, epoll_pwait), of 64 signals. One
+ * that was held back and that it lets through ends the wait where nothing is
+ * ready, as Linux has it: the mask's change and the wait are one step.
  */
 typedef int (*ready_check)(void *ctx, bool *looks_itself);
 
-static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interruptible, const gulong *mask)
+static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interruptible, const u64 *mask)
 {
     u64 deadline = timeout_ms > 0 ? mg_time_monotonic_ns() + (u64)timeout_ms * 1000000ull : 0;
     mg_gthread *t = mask ? mg_gthread_self() : NULL;
-    u32 saved = 0;
+    u32 saved = 0, saved_rt = 0;
     int result;
     io_init();
     if (t) {
         saved = t->sig_blocked;
-        t->sig_blocked = (u32)*mask;
+        saved_rt = t->sig_blocked_rt;
+        t->sig_blocked = (u32)(*mask & ~(1ull << 8 | 1ull << 18));             /* (SIGKILL and SIGSTOP are never held back.) */
+        t->sig_blocked_rt = (u32)(*mask >> 32);
     }
     mg_lock_acquire(&g_io_lock);
     for (;;) {
@@ -7459,7 +7536,15 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
             const u64 look = io_announced_look_ns();
             if (!left || left > look) left = look;
         }
-        w = io_wait_as(&me, left);
+        if (t && mg_signals_shared_open(t)) {
+            const i32 handled = t->sig_handled;
+            mg_lock_release(&g_io_lock);
+            mg_signals_check();
+            mg_lock_acquire(&g_io_lock);
+            w = t->sig_handled != handled ? MG_FD_HANDLER_RAN : MG_FD_WOKEN;
+        } else {
+            w = io_wait_as(&me, left);
+        }
         if (interruptible && w >= MG_FD_HANDLER_RAN) {
             result = -1;
             break;
@@ -7468,6 +7553,7 @@ static int wait_ready(ready_check check, void *ctx, int timeout_ms, bool interru
     mg_lock_release(&g_io_lock);
     if (t) {
         t->sig_blocked = saved;
+        t->sig_blocked_rt = saved_rt;
         if (mg_signals_ready(t)) mg_signals_check();
     }
     if (result < 0) mg_set_errno(GE_INTR);
@@ -7526,7 +7612,17 @@ static int timeout_of(gtime sec, glong frac, i64 per_ms)
     return ms > 0x7FFFFFFF ? 0x7FFFFFFF : (int)ms;
 }
 
-static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const gulong *mask)
+/*
+ * The ones that take a mask, by its 64 signals (Android's ppoll64, pselect64 and epoll_pwait64, and the calls by number), and by a sigset_t: an unsigned long, whose
+ * real-time signals on 32-bit Android are let through, as bionic makes the kernel's set of it.
+ */
+static const u64 *mask_wide(const gulong *mask, u64 *wide)
+{
+    if (!mask) return NULL;
+    *wide = *mask;
+    return wide;
+}
+static int g_ppoll64(mg_pollfd *fds, unsigned count, const g_timespec *ts, const u64 *mask)
 {
     poll_ctx c;
     int ms = ts ? timeout_of(ts->tv_sec, ts->tv_nsec, 1000000) : -1;
@@ -7538,13 +7634,18 @@ static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const g
     c.count = (int)count;
     return wait_ready(poll_check, &c, ms, true, mask);
 }
+static int g_ppoll(mg_pollfd *fds, unsigned count, const g_timespec *ts, const gulong *mask)
+{
+    u64 wide;
+    return g_ppoll64(fds, count, ts, mask_wide(mask, &wide));
+}
 
 /*
  * select: bionic's fd_set is 1024 bits in longs, and on a little-endian processor descriptor n is bit n % 32 of the
  * 32-bit word n / 32 whatever a long's width, which is how they are read here; what is cleared of them is whole longs,
  * as Linux clears them. Readable, writable and exceptional are what Linux makes of poll's bits.
  */
-static int select_wait(int nfds, u32 *rd, u32 *wr, u32 *ex, int timeout_ms, const gulong *mask)
+static int select_wait(int nfds, u32 *rd, u32 *wr, u32 *ex, int timeout_ms, const u64 *mask)
 {
     mg_pollfd *p;
     poll_ctx c;
@@ -7608,9 +7709,14 @@ static int g_select(int nfds, u32 *rd, u32 *wr, u32 *ex, g_timeval *tv)
     return r;
 }
 
-static int g_pselect(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const gulong *mask)
+static int g_pselect64(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const u64 *mask)
 {
     return select_wait(nfds, rd, wr, ex, ts ? timeout_of(ts->tv_sec, ts->tv_nsec, 1000000) : -1, mask);
+}
+static int g_pselect(int nfds, u32 *rd, u32 *wr, u32 *ex, const g_timespec *ts, const gulong *mask)
+{
+    u64 wide;
+    return g_pselect64(nfds, rd, wr, ex, ts, mask_wide(mask, &wide));
 }
 
 /*
@@ -7767,7 +7873,7 @@ static int epoll_check(void *ctx, bool *looks_itself)
     return got;
 }
 
-static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, const gulong *mask)
+static int g_epoll_pwait64(int epfd, g_epoll_event *out, int max, int timeout_ms, const u64 *mask)
 {
     epoll_ctx c;
     int got;
@@ -7785,7 +7891,12 @@ static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, 
     return got;
 }
 
-static int g_epoll_wait(int epfd, g_epoll_event *out, int max, int timeout_ms) { return g_epoll_pwait(epfd, out, max, timeout_ms, NULL); }
+static int g_epoll_pwait(int epfd, g_epoll_event *out, int max, int timeout_ms, const gulong *mask)
+{
+    u64 wide;
+    return g_epoll_pwait64(epfd, out, max, timeout_ms, mask_wide(mask, &wide));
+}
+static int g_epoll_wait(int epfd, g_epoll_event *out, int max, int timeout_ms) { return g_epoll_pwait64(epfd, out, max, timeout_ms, NULL); }
 
 /*
  * eventfd and eventfd2: flags other than EFD_SEMAPHORE, EFD_NONBLOCK and EFD_CLOEXEC are refused with EINVAL, as Linux
@@ -8100,7 +8211,7 @@ const mg_sym mg_tab_io[] = {
     IO("read", g_read), IO("write", g_write), IO("__read_chk", g_read), IO("__write_chk", g_write),
     IO("pread", g_pread), IO("pread64", g_pread64), IO("pwrite", g_pwrite), IO("pwrite64", g_pwrite64),
     IO("__pread_chk", g_pread_chk), IO("__pread64_chk", g_pread64_chk), IO("__umask_chk", g_umask_chk),
-    IO("__pwrite64_chk", g_pwrite64_chk), IO("__pwrite_chk", g_pwrite_chk), IO("__readlink_chk", g_readlink_chk),
+    IO("__pwrite64_chk", g_pwrite64_chk), IO("__pwrite_chk", g_pwrite_chk), IO("__readlink_chk", g_readlink_chk), IO("__readlinkat_chk", g_readlinkat_said), IO("__getcwd_chk", g_getcwd),
     IO("sendfile", g_sendfile), IO("sendfile64", g_sendfile64), IO("posix_fallocate64", g_posix_fallocate64), IO("splice", g_io_nosys),
     IO("mkfifo", g_mkfifo), IO("mkfifoat", g_mkfifoat), IO("mknod", g_mknod), IO("mknodat", g_mknodat),
     IO("pathconf", g_pathconf), IO("fpathconf", g_fpathconf),
@@ -8144,8 +8255,8 @@ const mg_sym mg_tab_io[] = {
     IO("eventfd_read", g_eventfd_read), IO("eventfd_write", g_eventfd_write), IO("fchmodat", g_fchmodat),
     IO("timerfd_create", g_timerfd_create), IO("timerfd_settime", g_timerfd_settime), IO("timerfd_gettime", g_timerfd_gettime), IO("dup", g_dup), IO("dup2", g_dup2), IO("dup3", g_dup3),
     IO("fcntl", g_fcntl), IO("__fcntl64", g_fcntl), IO("ioctl", g_ioctl), IO("isatty", g_isatty),
-    IO("poll", g_poll), IO("__poll_chk", g_poll), IO("ppoll", g_ppoll), IO("__ppoll_chk", g_ppoll), IO("select", g_select),
-    IO("pselect", g_pselect), IO("epoll_create", g_epoll_create), IO("epoll_create1", g_epoll_create1), IO("epoll_ctl", g_epoll_ctl),
-    IO("epoll_wait", g_epoll_wait), IO("epoll_pwait", g_epoll_pwait),
+    IO("poll", g_poll), IO("__poll_chk", g_poll), IO("ppoll", g_ppoll), IO("__ppoll_chk", g_ppoll), IO("ppoll64", g_ppoll64), IO("__ppoll64_chk", g_ppoll64), IO("select", g_select),
+    IO("pselect", g_pselect), IO("pselect64", g_pselect64), IO("epoll_create", g_epoll_create), IO("epoll_create1", g_epoll_create1), IO("epoll_ctl", g_epoll_ctl),
+    IO("epoll_wait", g_epoll_wait), IO("epoll_pwait", g_epoll_pwait), IO("epoll_pwait64", g_epoll_pwait64),
     MG_END
 };

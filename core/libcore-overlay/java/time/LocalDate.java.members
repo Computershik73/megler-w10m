@@ -1,0 +1,41 @@
+
+    // Megler: Java 9's EPOCH, ofInstant, toEpochSecond and datesUntil, which Android has from Android 14 (API 34).
+
+    public static final LocalDate EPOCH = LocalDate.of(1970, 1, 1);
+
+    public static LocalDate ofInstant(Instant instant, ZoneId zone) {
+        Objects.requireNonNull(instant, "instant");
+        Objects.requireNonNull(zone, "zone");
+        return LocalDateTime.ofInstant(instant, zone).toLocalDate();
+    }
+
+    public long toEpochSecond(LocalTime time, ZoneOffset offset) {
+        Objects.requireNonNull(time, "time");
+        Objects.requireNonNull(offset, "offset");
+        return toEpochDay() * 86400L + time.toSecondOfDay() - offset.getTotalSeconds();
+    }
+
+    public java.util.stream.Stream<LocalDate> datesUntil(LocalDate endExclusive) {
+        long end = endExclusive.toEpochDay(), start = toEpochDay();
+        if (end < start) {
+            throw new IllegalArgumentException(endExclusive + " < " + this);
+        }
+        return java.util.stream.LongStream.range(start, end).mapToObj(LocalDate::ofEpochDay);
+    }
+
+    public java.util.stream.Stream<LocalDate> datesUntil(LocalDate endExclusive, Period step) {
+        if (step.isZero()) {
+            throw new IllegalArgumentException("step is zero");
+        }
+        long months = step.toTotalMonths(), days = step.getDays();
+        if ((months < 0 && days > 0) || (months > 0 && days < 0)) {
+            throw new IllegalArgumentException("period months and days are of opposite sign");
+        }
+        boolean on = months > 0 || days > 0;
+        if (!isEqual(endExclusive) && isBefore(endExclusive) != on) {
+            throw new IllegalArgumentException(endExclusive + (on ? " < " : " > ") + this);
+        }
+        // (Each n steps from this one, as Java counts them: a month's steps from the 31st come back to the 31st.)
+        return java.util.stream.LongStream.iterate(0, n -> plusMonths(months * n).plusDays(days * n).isBefore(endExclusive) == on
+                && !plusMonths(months * n).plusDays(days * n).isEqual(endExclusive), n -> n + 1).mapToObj(n -> plusMonths(months * n).plusDays(days * n));
+    }

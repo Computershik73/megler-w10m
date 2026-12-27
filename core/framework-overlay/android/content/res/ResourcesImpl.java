@@ -53,6 +53,7 @@ public class ResourcesImpl {
     /** Another package's table, where the AssetManager is that package's (megler.MicroG, megler.Gsf), its splits' merged into it; null for the app's own. */
     final ResTable mPackageTable;
     final HashMap<Integer, Drawable.ConstantState> mDrawableCache = new HashMap<>();
+    final android.util.SparseArray<java.lang.ref.WeakReference<Drawable.Same>> mMeglerSame = new android.util.SparseArray<>();
     final HashMap<Integer, ColorStateList> mColorCache = new HashMap<>();
     final HashMap<Integer, Typeface> mFontCache = new HashMap<>();
     /** Styles' bags by id, made once (Resources.meglerBag). */
@@ -70,7 +71,7 @@ public class ResourcesImpl {
     public ResourcesImpl(AssetManager assets, DisplayMetrics metrics, Configuration config, android.view.DisplayAdjustments displayAdjustments) {
         mAssets = assets;
         mPlatformOnly = assets.meglerPlatformOnly();
-        mMetrics.setToDefaults();
+        mMetrics.meglerScreen();
         if (metrics != null) mMetrics.setTo(metrics);
         /* a configuration given here overrides the device's only where it says something (Android's updateFrom) */
         if (config != null) mConfiguration.updateFrom(config);

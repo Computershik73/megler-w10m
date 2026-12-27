@@ -260,6 +260,7 @@ private:
     void showDraft() {
         const auto& p = palette();
         setVisible(logBar_, false);
+        setRunning(logBar_, false);
         const std::string error = prepared_->error();
         const report::Draft& d = prepared_->draft();
         // The facts, as report.json has them.
@@ -355,6 +356,7 @@ private:
                 prepared_ = report::prepare(subject_);
                 shownDraft_ = false;
                 setVisible(logBar_, true);
+                setRunning(logBar_, true);
                 viewButton_.IsEnabled(false);
                 logText_.Foreground(brush(palette().onSurface));
                 updateSend();

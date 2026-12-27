@@ -1,0 +1,11 @@
+package dalvik.system;
+
+/** A stand-in for javac (the platform's own class runs): what DexPathList calls of it, which android.jar hides. */
+public final class DexFile {
+    DexFile(java.io.File file, ClassLoader loader, DexPathList.Element[] elements) throws java.io.IOException {}
+    DexFile(java.nio.ByteBuffer buf) throws java.io.IOException {}
+    static DexFile loadDex(String sourcePathName, String outputPathName, int flags, ClassLoader loader, DexPathList.Element[] elements) throws java.io.IOException { return null; }
+    void setTrusted() {}
+    public String getName() { return null; }
+    public Class<?> loadClassBinaryName(String name, ClassLoader loader, java.util.List<Throwable> suppressed) { return null; }
+}
