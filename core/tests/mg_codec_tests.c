@@ -1344,7 +1344,8 @@ static bool gpu_pictures(const char *streams, const char *file, const struct meg
 /*
  * The pictures an app's own decoder draws in memory (put_planes): YV12 ones of four colours, a quarter of the picture each,
  * their rows longer than the picture, shown as the newest frame of a texture of the gfx host's and drawn from there by a
- * canvas: three of one size, the colours moved on by one each time, and one of another size. Every quarter has its colour.
+ * canvas: three of one size, the colours moved on by one each time, and one of another size. Every quarter has its colour, and
+ * the upper left corner all of its (where an Adreno 530's driver left blocks out of the copies to a decoder's texture).
  * Then the window is gone. `taken`: libvpx's pictures were carried to the graphics processor here, and so these must be.
  */
 static void gpu_planes(const struct megler_gfx_host *gfx, bool taken)
@@ -1355,7 +1356,7 @@ static void gpu_planes(const struct megler_gfx_host *gfx, bool taken)
     static const int sizes[4][2] = { { 576, 1024 }, { 576, 1024 }, { 576, 1024 }, { 798, 576 } };
     u32 *px = (u32 *)mg_alloc(SIDE * SIDE * 4);
     void *cv = gfx->canvas_new(gfx->user, px, SIDE, SIDE, SIDE * 4), *keep = NULL;
-    int n, right = 0, shown = 0;
+    int n, right = 0, shown = 0, whole = 0;
     say("the pictures an app's own decoder draws in memory, shown from the graphics processor");
     CHECK(cv != NULL);
     for (n = 0; cv && n < 4; n++) {
@@ -1396,13 +1397,24 @@ static void gpu_planes(const struct megler_gfx_host *gfx, bool taken)
             if (off) say("  picture %d of %dx%d, quarter %d: %08x, not %06x", n, w, h, q, have, want);
             else right++;
         }
+        /* Each of its points one of the canvas': the corner of 64 by 64. */
+        gfx->draw_texture(gfx->user, cv, ID, 0, 0, (float)w, (float)h, 255);
+        gfx->flush(gfx->user, cv);
+        for (q = x = 0; q < SIDE * SIDE; q++) {
+            int k, off = 0;
+            for (k = 0; k < 24; k += 8)
+                if (abs((int)(px[q] >> k & 255) - (int)(rgb[n & 3] >> k & 255)) > 12) off++;
+            if (off && !x++) say("  picture %d of %dx%d: %08x at %d,%d of its corner, not %06x", n, w, h, px[q], q % SIDE, q / SIDE, rgb[n & 3]);
+        }
+        if (!x) whole++;
     }
     if (!taken && !shown) {
         say("  (this host's pictures are not carried to the graphics processor: nothing more to check)");
     } else {
-        say("  %d of 4 pictures taken, %d of their 16 quarters in their colours", shown, right);
+        say("  %d of 4 pictures taken, %d of their 16 quarters in their colours, %d of their corners whole", shown, right, whole);
         CHECK(shown == 4);
         CHECK(right == 16);
+        CHECK(whole == 4);
         CHECK(keep != NULL);
     }
     mg_mcodec_planes_show(&keep, NULL, 0);

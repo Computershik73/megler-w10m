@@ -532,14 +532,18 @@ std::atomic<int64_t> gPictureBytes{0};
 /// The way of a picture libvpx has decoded to the graphics processor: a few NV12 textures the processor writes in turn (each
 /// is written again once the copy out of it is done, so that a write need not wait for the one before), and one the video
 /// processor reads.
+///
+/// That one is a texture to be drawn to. As one a decoder makes its pictures in (up to 0.1.0.1014) the HP Elite x3's driver (Adreno 530)
+/// left blocks of 32 by 16 in the upper left corner out of the copies: green ones in TikTok Lite's videos, dark ones in Instagram Lite's.
 struct Uploads {
     winrt::com_ptr<ID3D11Texture2D> written[3];
     winrt::com_ptr<ID3D11Texture2D> read;
     int next = 0, width = 0, height = 0;
+    bool decoders = false; // a decoder's texture after all: the driver has no NV12 one to be drawn to, or its video processor does not read it
 
     HRESULT make(ID3D11Device* device, int w, int h) {
         if (read && w == width && h == height) return S_OK;
-        *this = Uploads();
+        empty(decoders);
         D3D11_TEXTURE2D_DESC desc = {};
         desc.Width = UINT(w);
         desc.Height = UINT(h);
@@ -548,17 +552,27 @@ struct Uploads {
         desc.Format = DXGI_FORMAT_NV12;
         desc.SampleDesc.Count = 1;
         desc.Usage = D3D11_USAGE_DEFAULT;
-        // (As a decoder's own textures are, which the video processor reads on every driver that has one.)
-        desc.BindFlags = D3D11_BIND_DECODER;
+        desc.BindFlags = decoders ? D3D11_BIND_DECODER : D3D11_BIND_RENDER_TARGET;
         HRESULT hr = device->CreateTexture2D(&desc, nullptr, read.put());
+        if (FAILED(hr) && !decoders) {
+            decoders = true;
+            desc.BindFlags = D3D11_BIND_DECODER;
+            read = nullptr;
+            hr = device->CreateTexture2D(&desc, nullptr, read.put());
+        }
         desc.Usage = D3D11_USAGE_STAGING;
         desc.BindFlags = 0;
         desc.CPUAccessFlags = D3D11_CPU_ACCESS_WRITE;
         for (auto& t : written)
             if (SUCCEEDED(hr)) hr = device->CreateTexture2D(&desc, nullptr, t.put());
-        if (FAILED(hr)) *this = Uploads();
+        if (FAILED(hr)) empty(decoders);
         else width = w, height = h;
         return hr;
+    }
+
+    void empty(bool as) {
+        *this = Uploads();
+        decoders = as;
     }
 };
 
@@ -1121,7 +1135,9 @@ struct CodecHost::Codec {
         g.immediate->CopyResource(uploads.read.get(), written);
         uploads.next = (uploads.next + 1) % 3;
         colourNs += nowNs() - from;
-        return turnIntoColour(uploads.read.get(), 0, timeUs);
+        const bool turned = turnIntoColour(uploads.read.get(), 0, timeUs);
+        if (!turned && vpEnumerator && !uploads.decoders && !inputView(uploads.read.get(), 0)) uploads.empty(true);
+        return turned;
     }
 
     /// The first output type of this subtype the decoder offers, or null.
