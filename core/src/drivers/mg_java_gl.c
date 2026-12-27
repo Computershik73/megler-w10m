@@ -3287,10 +3287,11 @@ N(E14_queryContext)
 N(E14_waitGL) { u32 (*f)(void) = (u32(*)(void))e14(E14_WAIT_GL); c->ret.z = !f || f(); }
 N(E14_waitNative) { u32 (*f)(EGLint) = (u32(*)(EGLint))e14(E14_WAIT_NATIVE); c->ret.z = !f || f(c->args[0].i); }
 N(E14_swapBuffers) { u32 (*f)(EGLDisplay, EGLSurface) = (u32(*)(EGLDisplay, EGLSurface))e14(E14_SWAP_BUFFERS); c->ret.z = f && f(e14_handle(c, 0), e14_handle(c, 1)); }
-/* EGLExt.eglPresentationTimeANDROID: where this EGL has none, the frame is shown when it is swapped, and the call is taken. */
+/* EGLExt.eglPresentationTimeANDROID: where this EGL has none, the frame is shown when it is swapped, and the time goes with it to who reads it (mg_egl_presentation_time). */
 N(E14_presentationTime)
 {
     u32 (*f)(EGLDisplay, EGLSurface, i64) = (u32(*)(EGLDisplay, EGLSurface, i64))e14(E14_PRESENTATION_TIME);
+    mg_egl_presentation_time(e14_handle(c, 1), c->args[2].j);
     c->ret.z = !f || f(e14_handle(c, 0), e14_handle(c, 1), c->args[2].j);
 }
 

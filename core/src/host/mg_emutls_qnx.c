@@ -8,6 +8,10 @@
  * first use, a per-thread array of pointers kept as a pthread key's value), with the per-thread array read straight from
  * QNX's thread storage: _cpupage_ptr->tls->__keydata[key], 12 ns (the same chain the guest's thread pointer is read by,
  * mg_host_posix.c, mg_guest_tp_chain). Defined here, it takes libgcc's place in the link.
+ *
+ * That is with all it reads in the nearest cache: ten words of as many lines of it, and in an app that starts most are not there -- 2.7% of the
+ * processor's time in the Play Store's start, the calls themselves aside. So the way there is kept together: what is the same for every thread in one line of its own
+ * (where the CPU page is, the key), and arrays all of one size, which need not be asked how long they are.
  */
 #if defined(__QNXNTO__)
 
@@ -29,9 +33,15 @@ struct __emutls_object {
     void *templ;
 };
 
-/* The per-thread array: arr[0] is how many slots follow it. */
-static pthread_key_t g_key;
-static volatile int g_keyed;                     /* 1 made, -1 could not be */
+/* The per-thread array: arr[0] is how many slots follow it, SLOTS at least. */
+#define SLOTS 480                                /* (more variables than the player has: one past them goes the long way) */
+static struct {
+    struct _thread_local_storage *volatile *tls; /* &_cpupage_ptr->tls, NULL until there is a key */
+    unsigned key;
+    int keyed;                                   /* 1 made, -1 could not be */
+} g_way __attribute__((aligned(64)));
+#define g_key g_way.key
+#define g_keyed g_way.keyed
 static pthread_mutex_t g_lock = PTHREAD_MUTEX_INITIALIZER;
 static uintptr_t g_count;
 
@@ -49,16 +59,15 @@ static void thread_ended(void *p)
 static void make_key(void)
 {
     pthread_mutex_lock(&g_lock);
-    if (!g_keyed) g_keyed = pthread_key_create(&g_key, thread_ended) == 0 ? 1 : -1;
+    if (!g_keyed) {
+        pthread_key_t key;
+        const int made = pthread_key_create(&key, thread_ended) == 0 ? 1 : -1;
+        if (made > 0) g_key = (unsigned)key;
+        g_keyed = made;
+        __sync_synchronize();
+        if (made > 0) g_way.tls = (struct _thread_local_storage *volatile *)&_cpupage_ptr->tls;
+    }
     pthread_mutex_unlock(&g_lock);
-}
-
-/* This thread's array, read through the CPU page: NULL when it has none yet. */
-static inline void **thread_array(void)
-{
-    struct _thread_local_storage *t = *(struct _thread_local_storage *volatile *)&_cpupage_ptr->tls;
-    if ((unsigned)g_key >= t->__numkeys || !t->__keydata) return NULL;
-    return (void **)t->__keydata[g_key];
 }
 
 /* A variable's storage for this thread, made the first time: aligned, its initial value copied (or zero). */
@@ -74,15 +83,11 @@ static void *made(struct __emutls_object *obj)
     return p;
 }
 
-void *__emutls_get_address(struct __emutls_object *obj)
+/* A variable's address where the short way did not find it: the key, the variable's index, the thread's array or the variable itself still to be made. */
+static __attribute__((noinline)) void *long_way(struct __emutls_object *obj)
 {
-    /* (No barrier: with an index the array below is this thread's own, and what it holds this thread put there.) */
-    uintptr_t index = __atomic_load_n(&obj->loc.offset, __ATOMIC_RELAXED);
+    uintptr_t index = __atomic_load_n(&obj->loc.offset, __ATOMIC_ACQUIRE);
     void **arr;
-    if (__builtin_expect(index != 0 && g_keyed > 0, 1)) {
-        arr = thread_array();
-        if (arr && index <= (uintptr_t)arr[0] && arr[index]) return arr[index];
-    }
     if (g_keyed <= 0) make_key();
     if (g_keyed < 0) abort();
     if (!index) {
@@ -96,7 +101,7 @@ void *__emutls_get_address(struct __emutls_object *obj)
     }
     arr = (void **)pthread_getspecific(g_key);
     if (!arr || index > (uintptr_t)arr[0]) {
-        uintptr_t old = arr ? (uintptr_t)arr[0] : 0, size = index + 32;
+        uintptr_t old = arr ? (uintptr_t)arr[0] : 0, size = index + 32 < SLOTS ? SLOTS : index + 32;
         void **grown = (void **)realloc(arr, sizeof(void *) * (size + 1));
         if (!grown) abort();
         memset(grown + old + 1, 0, sizeof(void *) * (size - old));
@@ -106,6 +111,25 @@ void *__emutls_get_address(struct __emutls_object *obj)
     }
     if (!arr[index]) arr[index] = made(obj);
     return arr[index];
+}
+
+void *__emutls_get_address(struct __emutls_object *obj)
+{
+    /* (No barrier: with an index the array below is this thread's own, and what it holds this thread put there.) */
+    const uintptr_t index = __atomic_load_n(&obj->loc.offset, __ATOMIC_RELAXED);
+    struct _thread_local_storage *volatile *const at = g_way.tls;
+    if (__builtin_expect(index - 1 < SLOTS && at != NULL, 1)) {
+        struct _thread_local_storage *const t = *at;
+        const unsigned key = g_way.key;
+        if (__builtin_expect(key < t->__numkeys && t->__keydata != NULL, 1)) {
+            void **const arr = (void **)t->__keydata[key];
+            if (__builtin_expect(arr != NULL, 1)) {
+                void *const v = arr[index];
+                if (__builtin_expect(v != NULL, 1)) return v;
+            }
+        }
+    }
+    return long_way(obj);
 }
 
 #endif

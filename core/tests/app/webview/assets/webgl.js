@@ -316,6 +316,8 @@
     g.getError();
 
     said.push('varyings=' + g.getParameter(g.MAX_VARYING_VECTORS), 'texture=' + g.getParameter(g.MAX_TEXTURE_SIZE), 'samples=' + g.getParameter(g.SAMPLES),
-            'depth=' + g.getParameter(g.DEPTH_BITS), 'stencil=' + g.getParameter(g.STENCIL_BITS), 'extensions=' + g.getSupportedExtensions().join(','));
+            'depth=' + g.getParameter(g.DEPTH_BITS), 'stencil=' + g.getParameter(g.STENCIL_BITS),
+            // (Apart from the list, which is longer than a line of the log.)
+            'depth-textures=' + (g.getExtension('WEBGL_depth_texture') != null), 'extensions=' + g.getSupportedExtensions().join(','));
     return (bad.length ? 'FAILED ' : 'ok ') + good + ' of ' + all + ' ' + bad.concat(said).join(' ');
 })()

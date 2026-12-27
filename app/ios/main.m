@@ -99,6 +99,17 @@ static BOOL g_databases_settled;
         }
     }
     {
+        /* Flag google-play: "yes" or "no", the answer to the question whether to install Google Play (MGGoogle.h), as an
+           unattended run gives it; read once and removed. */
+        NSString *flag = [MGDataFolder() stringByAppendingPathComponent:@"flags/google-play"];
+        NSString *answer = [[NSString stringWithContentsOfFile:flag encoding:NSUTF8StringEncoding error:NULL]
+            stringByTrimmingCharactersInSet:[NSCharacterSet whitespaceAndNewlineCharacterSet]];
+        if ([answer isEqualToString:@"yes"] || [answer isEqualToString:@"no"]) {
+            [[NSFileManager defaultManager] removeItemAtPath:flag error:NULL];
+            dispatch_async(dispatch_get_main_queue(), ^{ [self.library answerGooglePlay:[answer isEqualToString:@"yes"]]; });
+        }
+    }
+    {
         /* Flag autocheck: likewise, one of the checks' pages by its name (probe, storage, net, selftest). */
         NSString *flag = [MGDataFolder() stringByAppendingPathComponent:@"flags/autocheck"];
         NSString *name = [[NSString stringWithContentsOfFile:flag encoding:NSUTF8StringEncoding error:NULL]

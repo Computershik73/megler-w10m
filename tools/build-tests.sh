@@ -322,6 +322,18 @@ declare -A JOB_TAGS=() JOB_BODY=() JOB_WHAT=()
 CUR_JOB=""
 job() { CUR_JOB="$1"; JOB_NAMES+=("$1"); JOB_TAGS[$1]=" $1 ${2:-} "; JOB_WHAT[$1]="${3:-}"; JOB_BODY[$1]=""; }
 step() { JOB_BODY[$CUR_JOB]+="( $1 ) || st=1"$'\n'; }
+# told <command>: a run of the core's, which says at its end how many checks there were. One that ended sooner has not
+# passed, whatever its exit status: an exec of Android's shell among its checks, which had expected that there is none,
+# was the program's end, with the shell's 0, and the runs passed without all that came after it.
+TOLD='told() {
+  local out s
+  out="$(mktemp)"
+  "$@" 2>&1 | tee "$out"
+  s=${PIPESTATUS[0]}
+  grep -aqE "^[0-9]+ checks, [0-9]+ failed" "$out" || { echo "  FAIL the run ended (exit status $s) before it said its result: what follows the last line above was not run"; s=1; }
+  rm -f "$out"
+  return $s
+}'
 note() { JOB_BODY[$CUR_JOB]+="echo $(printf '%q' "$1")"$'\n'; }
 named() { # <name>: --only names it, or names nothing
   local t
@@ -351,7 +363,7 @@ run_jobs() { # <the repository's folder, as the jobs' shell sees it> <a folder o
   : > "$dir/jobs"
   for n in "${JOB_NAMES[@]}"; do
     selected "$n" || continue
-    printf 'st=0\n%sexit $st\n' "${JOB_BODY[$n]}" > "$dir/$n.sh"
+    printf 'st=0\n%s\n%sexit $st\n' "$TOLD" "${JOB_BODY[$n]}" > "$dir/$n.sh"
     echo "$n" >> "$dir/jobs"
     count=$((count + 1))
   done
@@ -499,11 +511,11 @@ if [ "$MODE" = arm ]; then
     DVMAPK="\$([ -f $WB/mg.apk ] && echo --dvm-apk $WB/mg.apk)"
     # (The layer's log is the program's standard error: a job's output is both, joined inside WSL, where lines stay whole.)
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
-    step "rm -rf $WB/scratch && $Q $G $WB/scratch $DVMAPK ${EXTRA[*]:-}"
+    step "rm -rf $WB/scratch && told $Q $G $WB/scratch $DVMAPK ${EXTRA[*]:-}"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore"
       note "$AGAIN"
-      step "rm -rf $WB/scratch-libcore && $Q $G $WB/scratch-libcore --dvm-android $WB/android-root $DVMAPK ${EXTRA[*]:-}"
+      step "rm -rf $WB/scratch-libcore && told $Q $G $WB/scratch-libcore --dvm-android $WB/android-root $DVMAPK ${EXTRA[*]:-}"
     fi
     # Bundles of split APKs, unpacked as the shell unpacks them.
     job bundles "" "bundles of split APKs unpacked"
@@ -615,7 +627,8 @@ if [ "$MODE" = arm ]; then
       # user allows them it, and none where the user refuses it (`deny`), the user asked once (mg_java_tests.c, run_gms_host).
       if [ -f "$ROOT/build/guest/java/gms-own.apks" ] && [ -f "$ROOT/build/guest/java/gms-host.apk" ]; then
         job gms-host "gms-own java" "Google's own Play services hosted"
-        for answer in allow deny busy; do
+        # And `messages` and `boot`, each ending there too: their boot work put off till the app is quiet, and done or left out.
+        for answer in allow deny busy messages boot; do
           # (The second run asks their provider while the main thread stands on a latch, the first while it waits for a monitor,
           # the third -- which ends there -- while it is busy: their Application is attached once a run, so one run cannot show
           # two of them. Main.askWhileMainStands, Main.askWhileMainBusy.)
@@ -623,6 +636,8 @@ if [ "$MODE" = arm ]; then
           [ "$answer" = busy ] && stands="MG_TEST_GMS_MAIN_BUSY=1 "
           if [ "$answer" = busy ]; then
             note "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): their provider asked while the main thread is busy"
+          elif [ "$answer" = messages ] || [ "$answer" = boot ]; then
+            note "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): what is done of Android's boot in an app ($answer)"
           else
             note "the Java test app gms-host (build/guest/java/gms-host.apk), hosting the stand-in for Google's own Play services (gms-own.apks): their own location, the user's answer $answer"
           fi
@@ -793,13 +808,13 @@ elif [ "$MODE" = linux64 ]; then
     # (The Dalvik runtime's DEX fixtures are every ABI's: build-dvm-fixtures.sh keeps them beside armeabi-v7a's libraries.)
     DVM="--dvm '$WROOT/build/guest/armeabi-v7a/dvm'"
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
-    step "rm -rf $WB/scratch && $WB/mg_tests '$WROOT/build/guest/x86_64' $WB/scratch $DVM ${EXTRA[*]:-}"
+    step "rm -rf $WB/scratch && told $WB/mg_tests '$WROOT/build/guest/x86_64' $WB/scratch $DVM ${EXTRA[*]:-}"
     job unity "" "Unity native library paths"
     step "rm -rf $WB/scratch-unity && $WB/mg_tests --unity '$WROOT/build/guest/x86_64/unity-test.apk' $WB/scratch-unity"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore with x86_64's natives"
       note "$AGAIN, with x86_64's natives (build/android9/root-x86_64)"
-      step "rm -rf $WB/scratch-libcore && $WB/mg_tests '$WROOT/build/guest/x86_64' $WB/scratch-libcore $DVM --dvm-android $WB/android-root ${EXTRA[*]:-}"
+      step "rm -rf $WB/scratch-libcore && told $WB/mg_tests '$WROOT/build/guest/x86_64' $WB/scratch-libcore $DVM --dvm-android $WB/android-root ${EXTRA[*]:-}"
     fi
     [ "$LIST" = 1 ] && { list_jobs; exit 0; }
     # Android's root copied into WSL's own disk first: the Windows drive is slow from there, and ICU maps 24 MB of it.
@@ -866,7 +881,7 @@ elif [ "$MODE" = arm64 ]; then
       || { echo "no qemu-aarch64 in WSL (sudo apt install qemu-user)" >&2; exit 1; }
     DVM="--dvm '$WROOT/build/guest/armeabi-v7a/dvm'"
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
-    step "rm -rf $WB/scratch && qemu-aarch64 $WB/mg_tests '$WROOT/build/guest/arm64-v8a' $WB/scratch $DVM ${EXTRA[*]:-}"
+    step "rm -rf $WB/scratch && told qemu-aarch64 $WB/mg_tests '$WROOT/build/guest/arm64-v8a' $WB/scratch $DVM ${EXTRA[*]:-}"
     job unity "" "the Unity test game"
     note "the Unity test game (build/guest/arm64-v8a/unity-test.apk), through megler_run"
     step "rm -rf $WB/scratch-unity && qemu-aarch64 $WB/mg_tests --unity '$WROOT/build/guest/arm64-v8a/unity-test.apk' $WB/scratch-unity; s=\$?; rm -rf $WB/scratch-unity; exit \$s"
@@ -877,7 +892,7 @@ elif [ "$MODE" = arm64 ]; then
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore with arm64-v8a's natives"
       note "$AGAIN, with arm64-v8a's natives (build/android9/root-arm64-v8a)"
-      step "rm -rf $WB/scratch-libcore && qemu-aarch64 $WB/mg_tests '$WROOT/build/guest/arm64-v8a' $WB/scratch-libcore $DVM --dvm-android $WB/android-root ${EXTRA[*]:-}"
+      step "rm -rf $WB/scratch-libcore && told qemu-aarch64 $WB/mg_tests '$WROOT/build/guest/arm64-v8a' $WB/scratch-libcore $DVM --dvm-android $WB/android-root ${EXTRA[*]:-}"
     fi
     [ "$LIST" = 1 ] && { list_jobs; exit 0; }
     # The program, and Android's root, copied into WSL's own disk first: the Windows drive is slow from there, and ICU maps
@@ -1008,7 +1023,7 @@ elif [ "$MODE" = win ]; then
   # build's Device Portal client (shell/DevicePortal.cpp: Windows.Web.Http), with the tests that drive it against the mock
   # portal (core/tests/mg_portal_windows.cpp); no package but the Xbox's has the client (tools/build-appx.sh --xbox).
   STORAGE_SRC=("$(w "$ROOT/app/Megler/player/StorageHost.cpp")" "$(w "$ROOT/app/Megler/shell/Strings.cpp")" "$(w "$ROOT/core/tests/mg_storage_windows.cpp")"
-               "$(w "$ROOT/app/Megler/player/CodecHost.cpp")" "$(w "$ROOT/core/tests/mg_codec_windows.cpp")"
+               "$(w "$ROOT/app/Megler/player/CodecHost.cpp")" "$(w "$ROOT/app/Megler/player/PictureEncoder.cpp")" "$(w "$ROOT/core/tests/mg_codec_windows.cpp")"
                "$(w "$ROOT/app/Megler/player/MediaHost.cpp")"
                "$(w "$ROOT/app/Megler/player/CameraHost.cpp")" "$(w "$ROOT/core/tests/mg_camera_windows.cpp")"
                "$(w "$ROOT/app/Megler/player/SensorHost.cpp")" "$(w "$ROOT/core/tests/mg_sensors_windows.cpp")"
@@ -1019,7 +1034,7 @@ elif [ "$MODE" = win ]; then
                "$(w "$ROOT/app/Megler/player/WindowHost.cpp")" "$(w "$ROOT/core/tests/mg_window_windows.cpp")")
   INCLUDE="$INCLUDE;$(w "$SDK/Include/$SDKV/winrt");$(w "$SDK/Include/$SDKV/cppwinrt")" \
     cl_group "$OUT/storageobj" "${GFX_FLAGS[@]}" /Zc:__cplusplus /bigobj /DWINAPI_FAMILY=WINAPI_FAMILY_APP /O1 "$MP" -- "${STORAGE_SRC[@]}"
-  for obj in StorageHost Strings mg_storage_windows CodecHost mg_codec_windows MediaHost CameraHost mg_camera_windows SensorHost mg_sensors_windows BluetoothHost mg_bluetooth_windows WifiHost mg_wifi_windows SpeechHost mg_speech_windows DevicePortal mg_portal_windows WindowHost mg_window_windows; do
+  for obj in StorageHost Strings mg_storage_windows CodecHost PictureEncoder mg_codec_windows MediaHost CameraHost mg_camera_windows SensorHost mg_sensors_windows BluetoothHost mg_bluetooth_windows WifiHost mg_wifi_windows SpeechHost mg_speech_windows DevicePortal mg_portal_windows WindowHost mg_window_windows; do
     [ -f "$OUT/storageobj/$obj.obj" ] || { echo "compile failed: $obj.cpp" >&2; exit 1; }
   done
   # The shell's start and its copies (shell/Files.cpp, ShellLog.cpp, Startup.cpp, BundledApks.cpp and Strings.cpp), its
@@ -1093,11 +1108,11 @@ elif [ "$MODE" = win ]; then
     # (Guest libraries of this processor's, which this build maps and looks at and does not run: core/tests/mg_tests.c, text_from_file.)
     [ -f "$ROOT/build/guest/x86_64/libt_text16k.so" ] && export MG_TESTS_GUEST_LIBS="$(w "$ROOT/build/guest/x86_64")"
     job core "" "the tests, the Dalvik runtime on its built-in java.lang"
-    step "rm -rf $(q "$OUT/scratch") && $(q "$T" - "$(w "$OUT/scratch")" "${DVM[@]}" ${EXTRA[@]+"${EXTRA[@]}"})"
+    step "rm -rf $(q "$OUT/scratch") && told $(q "$T" - "$(w "$OUT/scratch")" "${DVM[@]}" ${EXTRA[@]+"${EXTRA[@]}"})"
     if [ "$LIBCORE" = 1 ]; then
       job libcore "" "the tests again, the runtime on Android's libcore"
       note "$AGAIN"
-      step "rm -rf $(q "$OUT/scratch-libcore") && $(q "$T" - "$(w "$OUT/scratch-libcore")" "${DVM[@]}" --dvm-android "$(w "$ROOT/build/android9/root")" ${EXTRA[@]+"${EXTRA[@]}"})"
+      step "rm -rf $(q "$OUT/scratch-libcore") && told $(q "$T" - "$(w "$OUT/scratch-libcore")" "${DVM[@]}" --dvm-android "$(w "$ROOT/build/android9/root")" ${EXTRA[@]+"${EXTRA[@]}"})"
     fi
     # The shell's drawing: its scenes on this machine's graphics processor, as PNG files in build/gfx-pictures (and in
     # memory without one, which its first line says); then, without the files, in memory by Direct2D's software

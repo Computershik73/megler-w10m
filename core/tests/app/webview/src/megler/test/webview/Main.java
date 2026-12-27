@@ -123,6 +123,12 @@ public class Main extends Activity {
         web.addJavascriptInterface(new Bridge(), "megler");
         web.setWebViewClient(new Client());
         web.setWebChromeClient(new WebChromeClient() {
+            // (Both, or Chromium tells the page that nothing of it can be shown in full screen.)
+            @Override
+            public void onShowCustomView(android.view.View view, CustomViewCallback callback) { fullShown(view, callback); }
+            @Override
+            public void onHideCustomView() { fullHidden(); }
+
             @Override
             public boolean onConsoleMessage(ConsoleMessage m) {
                 Log.i(T, "console " + m.message());
@@ -483,6 +489,48 @@ public class Main extends Activity {
         });
     }
 
+    /**
+     * The page's video in full screen, played on: a tap on it asks for that ("full-at", where to tap), and Chromium gives the app a
+     * view of its own for its window (onShowCustomView), in which the page is drawn from then on ("full", for the test to look at).
+     * The test's key ends it, and the page is in its WebView again ("full-left").
+     */
+    private android.view.View fullView;
+    private WebChromeClient.CustomViewCallback fullCallback;
+    private void fullVideo() {
+        web.evaluateJavascript("(function(){ var v = document.getElementById('v'), r = v.getBoundingClientRect(), d = window.devicePixelRatio; v.play();"
+                + " document.addEventListener('click', function() { v.requestFullscreen().catch(function(e) { document.title = 'refused ' + e; }); }, { once: true });"
+                + " return [r.left + r.width / 2, r.top + r.height / 2].map(function(n) { return Math.round(n * d); }).join(','); })()", value -> {
+            int[] at = new int[2];
+            web.getLocationOnScreen(at);
+            String[] n = value.replace("\"", "").split(",");
+            Log.i(T, "full-at " + (at[0] + Integer.parseInt(n[0])) + "," + (at[1] + Integer.parseInt(n[1])));
+            main.postDelayed(() -> { if (fullView == null) Log.i(T, "full FAILED nothing shown, " + web.getTitle()); }, 15000);
+        });
+    }
+    private void fullShown(android.view.View view, WebChromeClient.CustomViewCallback callback) {
+        fullView = view;
+        fullCallback = callback;
+        ((android.view.ViewGroup) getWindow().getDecorView()).addView(view, new android.view.ViewGroup.LayoutParams(
+                android.view.ViewGroup.LayoutParams.MATCH_PARENT, android.view.ViewGroup.LayoutParams.MATCH_PARENT));
+        main.postDelayed(() -> web.evaluateJavascript("(function(){ var v = document.getElementById('v'), r = v.getBoundingClientRect(); v.pause(); return (document.fullscreenElement === v) + ' ' + v.currentTime.toFixed(2)"
+                + " + ' video=' + [r.left, r.top, r.width, r.height].join(',') + ' page=' + innerWidth + 'x' + innerHeight; })()",
+                value -> main.postDelayed(() -> {
+            int[] at = new int[2];
+            view.getLocationOnScreen(at);
+            Log.i(T, "full " + (String.valueOf(value).contains("true ") ? "ok " : "FAILED ") + value.replace("\"", "") + " " + view.getClass().getName()
+                    + " at=" + at[0] + "," + at[1] + "," + view.getWidth() + "," + view.getHeight());
+            stage = 21;
+        }, 600)), 1200);
+    }
+    private void fullHidden() {
+        ((android.view.ViewGroup) getWindow().getDecorView()).removeView(fullView);
+        fullCallback.onCustomViewHidden();
+        main.postDelayed(() -> {
+            Log.i(T, "full-left ok");
+            stage = 22;
+        }, 1200);
+    }
+
     @Override
     public boolean dispatchKeyEvent(android.view.KeyEvent e) {
         if (stage == 10 && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F12) {
@@ -493,6 +541,17 @@ public class Main extends Activity {
             return true;
         }
         if (stage == 14 && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F12) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
+                stage = 20;
+                fullVideo();
+            }
+            return true;
+        }
+        if (stage == 21 && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F12) {
+            if (e.getAction() == android.view.KeyEvent.ACTION_UP) web.evaluateJavascript("document.exitFullscreen()", null);
+            return true;
+        }
+        if (stage == 22 && e.getKeyCode() == android.view.KeyEvent.KEYCODE_F12) {
             if (e.getAction() == android.view.KeyEvent.ACTION_UP) {
                 stage = 15;
                 dismiss();
@@ -1180,7 +1239,8 @@ public class Main extends Activity {
     private static final String VIDEO = "<!DOCTYPE html><html><head>"
             + "<meta name=\"viewport\" content=\"width=device-width, initial-scale=1\"><title>video</title>"
             + "<style>html, body { margin: 0; height: 100%; background: #1e78c8; }"
-            + " #v { position: absolute; left: 40px; top: 40px; width: 240px; height: 180px; object-fit: fill; }</style></head>"
+            + " #v { position: absolute; left: 40px; top: 40px; width: 240px; height: 180px; object-fit: fill; }"
+            + " #v:fullscreen { object-fit: contain; background: #000; }</style></head>"
             + "<body><video id=\"v\" src=\"/clip.mp4\" muted loop playsinline autoplay></video></body></html>";
 
     /**

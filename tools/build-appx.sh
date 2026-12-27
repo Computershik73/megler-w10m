@@ -623,6 +623,11 @@ echo mg_dvm_interpret > "$BUILD/link/order.txt"
 # (On the desktop the interpreter is in the core's ELF, which this link does not see.)
 ORDER=("/ORDER:@$(w "$BUILD/link/order.txt")")
 [ "$DESKTOP" = 1 ] && ORDER=()
+# The stack of a thread that names no size is what the program's header says, link's 1 MB: Windows' own pools', XAML's, the graphics driver's, some
+# fifty in every app. The deepest of them used 320 KB (the log's "others' stacks of the program's"). In a 32-bit process, whose 2 GB of addresses a
+# large game fills, they get 512 KB.
+STACK=()
+case "$MACHINE" in [aA][rR][mM]|[xX]86) STACK=(/STACK:0x80000) ;; esac
 if [ "$VS2017" = 1 ]; then
   # (VS 2017: the processor affinity its Concurrency Runtime asks for, tools/vs2017/mg_vs2017_link.c.)
   mkdir -p "$OBJ/vs2017"
@@ -635,7 +640,7 @@ fi
 for o in "${OBJS_W[@]}"; do printf '"%s"\n' "$o"; done > "$BUILD/link/objects.rsp"
 "$LINK" /nologo "@$(w "$BUILD/link/objects.rsp")" "/OUT:$(w "$BUILD/link/Megler.exe")" "/PDB:$(w "$BUILD/link/Megler.pdb")" \
   "/MAP:$(w "$BUILD/link/Megler.map")" ${ORDER[@]+"${ORDER[@]}"} /DEBUG /OPT:REF /OPT:ICF /INCREMENTAL:NO \
-  /APPCONTAINER /SUBSYSTEM:WINDOWS "/MACHINE:$MACHINE" /DYNAMICBASE /NXCOMPAT /MANIFEST:NO \
+  /APPCONTAINER /SUBSYSTEM:WINDOWS "/MACHINE:$MACHINE" /DYNAMICBASE /NXCOMPAT /MANIFEST:NO ${STACK[@]+"${STACK[@]}"} \
   WindowsApp.lib OneCoreUAP.lib d3d11.lib dxgi.lib mfplat.lib mfreadwrite.lib mfuuid.lib d2d1.lib dwrite.lib \
   /DELAYLOAD:oleaut32.dll /DELAYLOAD:xaudio2_9.dll /DELAYLOAD:mfplat.dll /DELAYLOAD:mfreadwrite.dll \
   /DELAYLOAD:d2d1.dll /DELAYLOAD:dwrite.dll /DELAYLOAD:mmdevapi.dll delayimp.lib \

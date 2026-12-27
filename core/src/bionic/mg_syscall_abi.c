@@ -8,10 +8,11 @@
  * tools/syscall-numbers.py from the NDK's headers) and given ARM's, and what that ABI passes differently is made ARM's:
  *
  *   - the 64-bit ABIs pass a 64-bit offset or length in one register, where ARM's has it in two after a pad: pread64,
- *     pwrite64, ftruncate, fallocate;
+ *     pwrite64, ftruncate, truncate, fallocate, readahead, preadv and pwritev (in two with no pad);
  *   - their mmap takes its offset in bytes, ARM's mmap2 in pages;
  *   - their statfs and fstatfs take no size of the buffer, which ARM's statfs64 and fstatfs64 have before it;
- *   - x86 passes a 64-bit offset in the two words after the count, with no pad: pread64, pwrite64, ftruncate64.
+ *   - x86 passes a 64-bit offset in the two words after the count, with no pad: pread64, pwrite64, ftruncate64, truncate64,
+ *     readahead.
  */
 #include "../mg_core.h"
 #include "mg_bionic.h"
@@ -45,10 +46,20 @@ long mg_syscall_abi_to_arm(long nr, long a[6])
         a[5] = (long)((u64)a[3] >> 32);
         a[3] = 0;
         break;
-    case 194: /* ftruncate: fd, length */
+    case 193: case 194: /* truncate, ftruncate: path or fd, length */
         a[2] = (long)(u32)a[1];
         a[3] = (long)((u64)a[1] >> 32);
         a[1] = 0;
+        break;
+    case 225: /* readahead: fd, offset, count */
+        a[4] = a[2];
+        a[2] = (long)(u32)a[1];
+        a[3] = (long)((u64)a[1] >> 32);
+        a[1] = 0;
+        break;
+    case 361: case 362: /* preadv, pwritev: fd, pieces, how many, offset */
+        a[4] = (long)((u64)a[3] >> 32);
+        a[3] = (long)(u32)a[3];
         break;
     case 352: { /* fallocate: fd, mode, offset, length */
         u64 offset = (u64)a[2], length = (u64)a[3];
@@ -76,7 +87,13 @@ long mg_syscall_abi_to_arm(long nr, long a[6])
         a[4] = a[3];
         a[3] = 0;
         break;
-    case 194: /* ftruncate64: fd, low, high */
+    case 193: case 194: /* truncate64, ftruncate64: path or fd, low, high */
+        a[3] = a[2];
+        a[2] = a[1];
+        a[1] = 0;
+        break;
+    case 225: /* readahead: fd, low, high, count */
+        a[4] = a[3];
         a[3] = a[2];
         a[2] = a[1];
         a[1] = 0;

@@ -65,6 +65,14 @@ u32 mg_voice_queued(mg_voice *v);
 u32 mg_voice_played(mg_voice *v);
 /* Frames of the voice's own format played since it was created. */
 u64 mg_voice_position(mg_voice *v);
+/*
+ * And those that have been heard by now, which are fewer: what is mixed waits in the shell's output and in the device before it is heard
+ * (megler_audio_host.delay). It goes on evenly between two chunks, never back, and comes to mg_voice_position a while after the voice's last.
+ * The same as that where the output does not say.
+ */
+u64 mg_voice_heard(mg_voice *v);
+/* How long after it is mixed the app's sound is heard, in microseconds, as last learned; -1 while it is not known. */
+int mg_audio_delay_us(void);
 /* What that will be once all that waits has been played. */
 u64 mg_voice_end(mg_voice *v);
 /* Those taken from its queue and not heard yet, for its speed is being changed. */
@@ -106,6 +114,7 @@ bool mg_pcm_speed(mg_pcm *p, int rate, float speed, float pitch);
 void mg_pcm_volume(mg_pcm *p, float left, float right);
 void mg_pcm_stream(mg_pcm *p, int stream);  /* Android's stream it plays in (mg_voice_set_stream) */
 u64 mg_pcm_position(mg_pcm *p);           /* frames played */
+u64 mg_pcm_heard(mg_pcm *p);              /* frames heard by now (mg_voice_heard) */
 int mg_pcm_pending(mg_pcm *p);            /* frames written and not yet heard */
 void mg_pcm_close(mg_pcm *p);
 

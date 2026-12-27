@@ -941,6 +941,41 @@ static void test_clear_services_data(const char *data)
     free(p);
     free(dir);
     free(mark);
+    /* And whether a boot is owed them at all: once a day by Google's own apps, by any after three, by whoever comes first with another APK. */
+    say("Google Play services' boot: once a day, by one of Google's own apps, or by any after three days, and with another APK");
+    {
+        char *apk = mg_sprintf("%s/gms.apk", data), text[96];
+        const i64 now = (i64)(mg_time_realtime_ns() / 1000000000ull);
+        const char *rest;
+        size_t n = 0;
+        u8 *said;
+        mark = mg_sprintf("%s/services/boot-done.txt", data);
+        CHECK(mg_file_write_all(apk, "0123456789", 10));
+        CHECK(mg_run_services_boot_due(data, apk, "com.android.vending") && mg_run_services_boot_due(data, apk, "com.example"));
+        mg_run_services_boot_done(data, apk);
+        CHECK(!mg_run_services_boot_due(data, apk, "com.android.vending") && !mg_run_services_boot_due(data, apk, "com.example"));
+        said = mg_file_read_all(mark, &n);
+        CHECK(said && n > 12 && n < 60);
+        snprintf(text, sizeof(text), "%.*s", (int)n, said ? (const char *)said : "");
+        free(said);
+        rest = strchr(text, ' ');
+        CHECK(rest);
+        if (rest) {
+            char old[96];
+            snprintf(old, sizeof(old), "%lld%s", (long long)(now - 86400 - 60), rest);
+            CHECK(mg_file_write_all(mark, old, strlen(old)) && mg_run_services_boot_due(data, apk, "com.android.vending")
+                  && mg_run_services_boot_due(data, apk, "com.google.android.googlequicksearchbox") && !mg_run_services_boot_due(data, apk, "com.example"));
+            snprintf(old, sizeof(old), "%lld%s", (long long)(now - 3 * 86400 - 60), rest);
+            CHECK(mg_file_write_all(mark, old, strlen(old)) && mg_run_services_boot_due(data, apk, "com.example"));
+            snprintf(old, sizeof(old), "%lld%s", (long long)(now + 86400), rest);
+            CHECK(mg_file_write_all(mark, old, strlen(old)) && mg_run_services_boot_due(data, apk, "com.example"));
+            CHECK(mg_file_write_all(mark, text, strlen(text)) && !mg_run_services_boot_due(data, apk, "com.android.vending"));
+        }
+        CHECK(mg_file_write_all(apk, "01234567890", 11) && mg_run_services_boot_due(data, apk, "com.android.vending") && mg_run_services_boot_due(data, apk, "com.example"));
+        CHECK(mg_path_remove(apk, NULL) && mg_path_remove(mark, NULL));
+        free(apk);
+        free(mark);
+    }
 }
 
 /*

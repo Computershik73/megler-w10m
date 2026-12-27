@@ -229,7 +229,8 @@ public final class Player {
      */
     private void keepToSound() {
         if (!mBySound || mTrack < 0 || mStands || mRate <= 0) return;
-        final long bySound = mSoundUs + (megler.Audio.trackPosition(mTrack) - mSoundFrames) * 1000000 / mRate, now = positionLocked(), out = bySound - now;
+        // (What is heard, not what is mixed: the pictures are seen with their sound. Until the first of it is heard the clock is at its beginning.)
+        final long bySound = mSoundUs + Math.max(0, megler.Audio.trackHeard(mTrack) - mSoundFrames) * 1000000 / mRate, now = positionLocked(), out = bySound - now;
         rebase(Math.abs(out) > 70000 ? bySound : now + out / 16);
     }
 
@@ -689,7 +690,8 @@ public final class Player {
         final boolean plays;
         synchronized (mLock) {
             // (With a sound still to come -- its line not at its end -- the clock waits for the first of it.)
-            final boolean runs = playing && !mWaits && (mSound == null || mBySound || mSound.done);
+            // (Nor does it go for an app that paused since this turn began: it went on until the next one, and the place told after the pause was another a moment later.)
+            final boolean runs = playing && mPlaying && !mWaits && (mSound == null || mBySound || mSound.done);
             if (runs && mStands) { rebase(mBaseUs); mStands = false; }
             else if (!runs && !mStands) stand();
             plays = runs && mBySound;

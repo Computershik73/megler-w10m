@@ -168,6 +168,14 @@ What there is now:
   is made anew as the app comes back, and is no reason to run them in the app. Where Windows refuses five times in half a
   minute, with the app in front, the channel is given up as if their process had ended, so that no call waits for good.
   `tools/gms-process-apps.sh asleep` and `stuck` suspend their process so;
+- an app goes that way by itself once its addresses ran out with them in it (`core/src/run/mg_apart.h`): an allocation of its
+  was refused, or fewer than 64 MB were left. That is noted in its data as it happens (`gms-apart.txt`), and its next start has
+  them in their own process, which is waited for up to 12 s where it has not said yet that it takes channels. In an app's
+  process they take some 250 MB of its 2 GB of addresses: Subway Surfers on an HP Elite x3 (0.1.0.1017) ended after 90 s with
+  them in it, and played on at 60 frames a second, 150 MB free, with them apart. Three starts in a row that do not last a
+  minute, their addresses not the reason, and they run in the app again until another version of Megler's. Not Google's own
+  apps (`com.google.`..., the Play Store). The flag `no-gms-process`: never. `tools/gms-process-apps.sh short`, the mg_tests
+  group `apart`;
 - what an app starts, stops and sends there, and what they send it, arrives in the order it was asked in;
 - a broadcast their process sends to all, or to its own package, reaches the receivers of it in the app as well: those of
   their screens, which run there, and, of one sent to all, the app's own. The app tells their process which of their actions
@@ -211,6 +219,32 @@ services of no boot in that app's process: their modules' boot work and their
 check-in are not run there (the Android ID is the one another app's check-in,
 Play Store's, left in the services' shared folder); the log says "Google Play
 services are not told of Android's boot in the process of ...".
+
+So once they are settled -- they have registered the device, and a Google
+account is signed in (`mg_run_services_settled`) -- an app's start does without
+it (`gms_boot_hold`, `drivers/mg_java.c`; on Windows and BlackBerry 10, but for
+the flag `gms-boot-at-once`; elsewhere with `gms-boot-later`). When the app has
+shown its first picture, eight seconds have gone by and its process has been
+quiet for two, or after 45 seconds in any case, one of two things happens:
+
+- the boot is told after all, where it is owed
+  (`mg_run_services_boot_due`): once a day, or with another APK of theirs, by
+  one of Google's own apps, the Play Store above all; by any app when three
+  days have gone by without. What their modules do with it for their files'
+  sake -- their jobs, their server's flags, the check-in -- is done then.
+  `services/boot-done.txt` says when it last was, and with which APK, once the
+  process is quiet again 12 seconds or more after it, or has lived for 40;
+- else their service that keeps the connection cloud messages come over
+  (`com.google.android.gms.gcm.GcmService`) is started, for an app whose
+  manifest takes such messages (`MicroG.messages`). Their boot work had made
+  that connection in every app; an app itself has it made only where it asks for
+  a new token. Without it WhatsApp and Spotify were never connected.
+
+Before they are settled everything is as it was, at once: a first sign-in waits
+for the check-in. The flag `gms-boot-whole` has the whole boot told in an app
+whether it is owed or not. On an HP Elite x3 (0.1.0.1013) an app's first twenty
+seconds took 0.5 to 2.2 of the processor's four cores without the boot, 2.7 to
+3.1 with it, and Spotify's first picture came after 2.2 seconds instead of 4.0.
 
 ## Accounts
 
@@ -331,6 +365,21 @@ for, and one asked for a hundred times in ten seconds is said, with what asked
 their package with one service (`gms-own`, no microG in it) and starts it:
 "main process true application=megler.test.gmshost current=megler.test.gmshost"
 (`tools/build-tests.sh arm`).
+
+And they scan at every start of a process of theirs until they have been given
+flags: `PhenotypeCommittedOperation.e`, run once their Application is made,
+scans where `__phenotype_configuration_version` in their preferences
+`gms_chimera_phenotype_flags` is 0, which it is until flags of their server's
+were committed. In Telegram's and Spotify's processes they come within a
+minute; in Play Store's they never did (the file stays empty; why is not
+known), and each of its starts had the scan beside it as its page was made: a
+dozen APKs of modules opened, 5 s of a core on a BlackBerry Leap. With the
+flag `gms-scan-once` (by itself on BlackBerry 10) `mg_run_services_scanned`
+(core/src/run/mg_run.c) gives the preferences a small version of our own once
+a scan has left `app_chimera/current_config.fb`, and takes it away when their
+APK is another, for that start to scan. Their server's flags, when they come,
+are taken as the first. Found with `log-where-chimera module scan`: a flag file
+`log-where-<words>` has the Java stack of whoever logs a line with those words.
 
 ## Google's own Play services: their network location
 
@@ -1793,6 +1842,17 @@ Play services; seen with Lichess, 2026-12-24). It has the framework's classes to
 now, and the app's as little as before (`tools/android9-art/patch-art.py`,
 `bootframework`); a plug-in's loader whose parent it is gained the same. The data
 app's step `boot-loader-framework` checks both.
+
+A `DelegateLastClassLoader` ART knows, and looks in itself, without that loader's
+Java: the boot class path, the loader's own files, the parent. The framework came
+last there, and a module's own class of a name of Android's before it. R8 puts such
+classes into a DEX file: an empty one, whose initializer throws, for a class of
+Android's newer than the module's minSdkVersion that one of its own extends. Play
+Games' sign-in found `android.util.FloatProperty` so as it made its first button,
+and the app ended (Arknights on the HP Elite x3, 2026-12-27: `InflateException`,
+`NoClassDefFoundError` at `android.util.FloatProperty.<clinit>`). The framework's
+classes are looked for right after the boot class path's now (`patch-art.py`,
+`lastframework`; the data app's step `delegate-last-scope`).
 
 An attribution context of Google Play services' (`createAttributionContext`,
 which version 26 makes for much of its work) is its package context itself:

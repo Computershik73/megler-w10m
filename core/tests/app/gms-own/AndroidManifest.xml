@@ -36,6 +36,14 @@
             </intent-filter>
             <meta-data android:name="serviceVersion" android:value="2" />
         </service>
+        <!-- What keeps the connection cloud messages come over, by the name GmsCore's has; and a receiver of Android's boot, by which
+             their modules' work begins (megler.MicroG.boot): each says when it is asked. -->
+        <service android:name="com.google.android.gms.gcm.GcmService" android:exported="true" />
+        <receiver android:name="megler.test.gmsown.Boot" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.BOOT_COMPLETED" />
+            </intent-filter>
+        </receiver>
         <service android:name="megler.test.gmsown.Probe" android:exported="true">
             <intent-filter>
                 <action android:name="megler.test.gmsown.PROBE" />

@@ -32,6 +32,10 @@
  * POSIX specific includes
  */
 #include <time.h>
+#if defined(__APPLE__)
+/* (Megler: iOS 6 has no clock_gettime -- iOS 10 brought it --, and its SDKs before 10 name no CLOCK_MONOTONIC: gettimeofday.) */
+#include <sys/time.h>
+#endif
 
 /* timersub is not provided by msys at this time. */
 #ifndef timersub_ns
@@ -58,6 +62,11 @@ struct vpx_usec_timer {
 static INLINE void vpx_usec_timer_start(struct vpx_usec_timer *t) {
 #if defined(_WIN32)
   QueryPerformanceCounter(&t->begin);
+#elif defined(__APPLE__)
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  t->begin.tv_sec = tv.tv_sec;
+  t->begin.tv_nsec = (long)tv.tv_usec * 1000;
 #elif defined(CLOCK_MONOTONIC_RAW)
   clock_gettime(CLOCK_MONOTONIC_RAW, &t->begin);
 #else
@@ -68,6 +77,11 @@ static INLINE void vpx_usec_timer_start(struct vpx_usec_timer *t) {
 static INLINE void vpx_usec_timer_mark(struct vpx_usec_timer *t) {
 #if defined(_WIN32)
   QueryPerformanceCounter(&t->end);
+#elif defined(__APPLE__)
+  struct timeval tv;
+  gettimeofday(&tv, NULL);
+  t->end.tv_sec = tv.tv_sec;
+  t->end.tv_nsec = (long)tv.tv_usec * 1000;
 #elif defined(CLOCK_MONOTONIC_RAW)
   clock_gettime(CLOCK_MONOTONIC_RAW, &t->end);
 #else

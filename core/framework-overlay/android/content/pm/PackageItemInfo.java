@@ -37,7 +37,8 @@ public class PackageItemInfo {
     }
     public android.graphics.drawable.Drawable loadIcon(PackageManager pm) {
         // Another app the phone has: its icon as the phone has it (megler.PhoneApps); the app's own resources have none of it.
-        if (packageName != null && !packageName.equals(megler.Native.packageName())) {
+        // (Not that of an APK file somewhere, which may be another version of it: its own.)
+        if (packageName != null && !packageName.equals(megler.Native.packageName()) && PackageManager.archiveOf(getApplicationInfo()) == null) {
             android.graphics.drawable.Drawable d = megler.PhoneApps.icon(packageName, icon);
             if (d != null) return d;
         }

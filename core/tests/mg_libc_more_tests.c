@@ -217,6 +217,23 @@ static void test_wide(void)
         CHECK_STR(N(out), "3.14 1.235e+04 0.5 0x1234");
         CHECK(swprintf_(out, 4, W("%s"), "too long") == -1);
         CHECK_STR(N(out), "too");
+        /*
+         * A format of 16-bit characters, as Microsoft Office's code has them, L"%d" and what lies behind it: one character that is none, and
+         * then more. Nothing of the buffer is written, nor behind it (the 5 is Office's own, for a buffer of 4).
+         */
+        {
+            static const u16 theirs[] = { '%', 'd', 0, 'S', 'o', 'f', 't', 'w', 'a', 'r', 'e', 0, 'O', 'f', 'f', 'i', 'c', 'e', 0, 0, 0, 0 };
+            wc buffer[8];
+            int k;
+            for (k = 0; k < 8; k++) buffer[k] = 0x55AA55AAu;
+            mg_set_errno(0);
+            CHECK(swprintf_(buffer, 5, (const wc *)(const void *)theirs, 12345) == -1 && *mg_errno_ptr() == 84 /* EILSEQ */);
+            for (k = 0; k < 8 && buffer[k] == 0x55AA55AAu; k++) {}
+            CHECK(k == 8);
+            /* A half of a pair is written up to, and the call fails: Android reads its own UTF-8 back, and finds none there. */
+            CHECK(swprintf_(buffer, 5, W("a%lcb"), (wc)0xD800) == -1 && buffer[0] == 'a' && buffer[2] == 0x55AA55AAu);
+            CHECK(swprintf_(buffer, 0, W("a")) == -1 && *mg_errno_ptr() == 22 /* EINVAL */);
+        }
     }
     if (swscanf_) {
         int a = 0, b = 0, at = 0;

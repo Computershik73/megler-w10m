@@ -31,6 +31,11 @@ void mg_mic_stop(u32 token);
  * over from.
  */
 int mg_mic_read(u32 token, i16 *out, int want, bool blocking);
+/*
+ * Whether the app may record as its user decided (Android's RECORD_AUDIO; megler.Permissions.use), asked by native code's
+ * recorders as they are realized: 0 yes; 1 silence, and no word of it; -1 no recorder. NULL in an app without Java: yes.
+ */
+extern int (*mg_mic_asks)(void);
 
 #ifdef __cplusplus
 }

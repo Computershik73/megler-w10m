@@ -220,7 +220,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
         each(c -> c.onActivityPreStarted(this));
         mCalled = false; instrumentation().callActivityOnStart(this); mStarted = true;
         fragmentHost(FragmentManager.HOST_STARTED);
-        if (mLoaders != null) mLoaders.doStart();
+        if (mLoaders != null) { mLoaders.doStart(); mLoaders.doReportStart(); }
         each(c -> c.onActivityPostStarted(this));
     }
     public final void meglerRestart() { instrumentation().callActivityOnRestart(this); }
@@ -481,7 +481,9 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     private ArrayList<Application.ActivityLifecycleCallbacks> callbacks() {
         ArrayList<Application.ActivityLifecycleCallbacks> r;
         synchronized (mLifecycleCallbacks) { r = new ArrayList<>(mLifecycleCallbacks); }
-        if (mApplication != null) {
+        // (A page of Megler's own, the picker of files or "App info", is on the app's Application here and another app's in
+        // another process on Android. Material Files ends every activity its callbacks hear of that is not of its own class.)
+        if (mApplication != null && !(mOtherProcess && mApplication == megler.AppRunner.application())) {
             ArrayList<Application.ActivityLifecycleCallbacks> a = mApplication.meglerLifecycleCallbacks();
             synchronized (a) { r.addAll(a); }
         }
@@ -815,7 +817,7 @@ public class Activity extends ContextThemeWrapper implements Window.Callback, Ke
     public FragmentManager getFragmentManager() { if (mFragments == null) mFragments = new FragmentManager(this); return mFragments; }
     public void onAttachFragment(Fragment f) {}
     private LoaderManagerImpl mLoaders;
-    public LoaderManager getLoaderManager() { if (mLoaders == null) mLoaders = new LoaderManagerImpl(mStarted); return mLoaders; }
+    public LoaderManager getLoaderManager() { if (mLoaders == null) mLoaders = new LoaderManagerImpl("(root)", null, mStarted); return mLoaders; }
     /*
      * The activity's managed dialogs (showDialog, dismissDialog, removeDialog), as Android keeps them: made once by
      * onCreateDialog(id, args), kept by id, prepared (onPrepareDialog) and shown at each showDialog. They did nothing here:

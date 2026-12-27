@@ -20,6 +20,9 @@
 #
 #   MEGLER_WSL_BUILD    where mg_tests was built (~/megler-build)
 #   MEGLER_QEMU_CPU     cortex-a7
+#   MEGLER_READY_FLAGS  flags of the core's for the compile of Google Play services' code for every app: art-app-image has their classes in an image beside
+#                       it, which BlackBerry 10 maps where it was made for (artvm/mg_artvm.c, GMS_IMAGE_AT). Which they are: the root's
+#                       profiles/<apk_dex_id>.prof (tools/android9-art/profiles), else those their APK's own profile names.
 set -euo pipefail
 HERE="$(cd "$(dirname "$0")/.." && pwd)"
 die() { echo "android9-art-ready: $*" >&2; exit 1; }
@@ -40,7 +43,8 @@ MSYS_NO_PATHCONV=1 wsl.exe -e bash -c "grep -q art-keep-verified $WB/mg_tests" |
 rm -rf "$ANDROID/ready"
 mkdir -p "$CACHE"
 ROOT_INPUTS=$( (cat "$ANDROID/lib-art/"*.so "$ANDROID/framework/arm/boot.id" "$HERE/core/src/artvm/mg_artvm.c" "$HERE/core/src/artvm/mg_aot.c" "$HERE/core/src/artvm/mg_aot.h"
-                sha256sum < "$HERE/tools/android9-art-ready.sh"; echo "$CPU") | sha256sum | cut -c1-64)
+                sha256sum < "$HERE/tools/android9-art-ready.sh"; echo "$CPU ${MEGLER_READY_FLAGS:-}"
+                [ ! -d "$ANDROID/profiles" ] || cat "$ANDROID/profiles/"*.prof) | sha256sum | cut -c1-64)
 
 # The root once, for all (a run of its own shared folder each, its android/now a link to it: the core finds <shared>/aot from
 # the name an app's own package has the root by, <shared>/android/<name>).
@@ -62,7 +66,7 @@ made() {
   rm -rf "${CACHE:?}/$name"; mkdir -p "$CACHE/$name"
   local copies=""; local a; for a in "${apks[@]}" ; do copies+="cp '$(w "$STAGE")/$a' \$A/; "; done
   MSYS_NO_PATHCONV=1 wsl.exe -e bash -c "set -e
-    W=$WB/ready/$name; A=\$W/apks; T0=\$(date +%s)
+    W=$WB/ready/$name; A=\$W/apks; T0=\$(date +%s); FLAGS=; READY_FLAGS='${MEGLER_READY_FLAGS:-}'
     rm -rf \$W; mkdir -p \$W/android \$A \$W/out; ln -s $WB/ready/root \$W/android/now
     $copies cp '$(w "$HELLO")' \$A/
     run() { # run <folder> <APK> [variables]: the APK's code compiled as its package's process does it
@@ -70,6 +74,7 @@ made() {
       # (Under the emulator the core does not know how much memory there is, and compiles as for the smallest phone: Google Play
       # services' code without their profile, artvm/mg_artvm.c, gms_one.)
       mkdir -p \$D/flags; touch \$D/flags/art \$D/flags/art-compile-only \$D/flags/art-keep-verified \$D/flags/art-aot-memory-4096
+      for f in \$FLAGS; do touch \$D/flags/\$f; done
       (cd $WB; env \"\$@\" timeout 1500 qemu-arm -cpu $CPU -L /usr/arm-linux-gnueabihf $WB/mg_tests --java any \$P \$D \$W/android/now - 0 720x1280@320 > \$D.log 2>&1) || true
       grep -a -E 'art: (the app.s code compiled|dex2oat did not|[0-9]+ of [0-9]+ APKs|compiled ahead of time alone)' \$D.log | cut -c1-200 | sed 's/^/    /' || true
     }
@@ -92,6 +97,7 @@ made gms 'com.google.android.gms/code.dex' $GMS $GSF -- '
     cp $C $W/out/com.google.android.gms/code.dex; cp ${C%.dex}.vdex $W/out/com.google.android.gms/code.vdex
     cp ${C%.dex}.notes $W/out/com.google.android.gms/code.notes; cp $C.megler $W/out/com.google.android.gms/stamp
     grep -q ": compiled in " $C.megler
+    FLAGS=$READY_FLAGS
     run every $A/hello.apk MG_JAVA_GMS_APK=$A/PrebuiltGmsCore.apk MG_JAVA_GSF_APK=$A/GoogleServicesFramework.apk
     grep -q -E "^([0-9]+) of \1 APKs " $W/aot/gms-*/done; rm -f $W/aot/gms-*/tries; cp -r $W/aot/gms-* $W/out/' &
 A=$!

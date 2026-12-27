@@ -178,7 +178,26 @@ public final class InputMethods {
         if (line.equals(sRefused)) return;
         android.util.Log.i("Megler", "keyboard: " + (sRefused = line));
     }
-    public static boolean hide() { boolean was = sShown; sShown = sExplicit = sForced = false; sAsked = null; sAskedView = null; Native.showKeyboard(false, 0, 0); return was; }
+    public static boolean hide() {
+        boolean was = sShown;
+        /* (Who sent the keyboard away, in a line: in Google's sign-in on the iPad 2 it went the moment it came up, with no word
+           of why.) */
+        if (was) android.util.Log.i("Megler", "keyboard: sent away by " + callers());
+        sShown = sExplicit = sForced = false; sAsked = null; sAskedView = null; Native.showKeyboard(false, 0, 0); return was;
+    }
+    /** The first frames above this class and the input method manager's, as "Class.method <- Class.method ...". */
+    private static String callers() {
+        StringBuilder b = new StringBuilder();
+        int n = 0;
+        for (StackTraceElement e : new Throwable().getStackTrace()) {
+            String c = e.getClassName();
+            if (c.equals(InputMethods.class.getName()) || c.equals("android.view.inputmethod.InputMethodManager")) continue;
+            if (n++ > 0) b.append(" <- ");
+            b.append(c).append('.').append(e.getMethodName());
+            if (n == 6) break;
+        }
+        return b.toString();
+    }
     /** Sent away, unless it was asked for more firmly than the flags allow for (InputMethodManager.HIDE_IMPLICIT_ONLY, HIDE_NOT_ALWAYS). */
     public static boolean hide(int flags) {
         if ((flags & android.view.inputmethod.InputMethodManager.HIDE_IMPLICIT_ONLY) != 0 && (sExplicit || sForced)) return false;

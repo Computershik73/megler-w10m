@@ -1597,7 +1597,7 @@ the framework should not let it think (not looked into).
 | `PackageManager` knowing more than the app itself (installed APKs in the library) | QuickShortcutMaker's whole purpose | small in Java, a decision for the shell |
 | EGL and OpenGL ES from Java (`megler.EGLNative`, `GLES20` over ANGLE) | Device Info's GPU page; any `GLSurfaceView` | done (2026-10-14): "OpenGL ES from Java" above; on a phone not yet tried |
 | `megler.Web` (a `WebView`) | ads, licence and help pages in all three | done (2026-10-16): Android's System WebView, Chromium 128, in the app's process ("The WebView") |
-| Processes (`Runtime.exec`) | root checkers and file managers probing `su`, `getprop`, `sh` | answered: an app's own program (an ELF executable built position-independent, in its library or files folder) is forked and exec'd with pipes for its streams, as libcore's native does (docs/ARCHITECTURE.md, "The app's processes"); any other program is "no such program" (`error=2`), `sh`, `su` and `getprop` included (there is no `/system/bin`). An app that wants `getprop`'s output gets the exception, not an empty answer. `UNIXProcess.initIDs` is the runtime's too and does nothing: libcore's set SIGCHLD with `sigaction`, which through Facebook's sigmux hook failed, and the `InternalError` it threw ended Facebook at its first exec (package 487; the data app's "exec" step) |
+| Processes (`Runtime.exec`) | root checkers and file managers probing `su`, `getprop`, `sh` | answered: an app's own program (an ELF executable built position-independent, in its library or files folder) is forked and exec'd with pipes for its streams, as libcore's native does (docs/ARCHITECTURE.md, "The app's processes"); Android's `sh` and the commands an app asks for -- `getprop`, `cat`, `ls`, `ping`, `ps`, `id`, `logcat` and more -- are Megler's own (the same page, "Android's shell and its commands"); any other program is "no such program" (`error=2`), `su` above all. `UNIXProcess.initIDs` is the runtime's too and does nothing: libcore's set SIGCHLD with `sigaction`, which through Facebook's sigmux hook failed, and the `InternalError` it threw ended Facebook at its first exec (package 487; the data app's "exec" step) |
 | TLS (conscrypt's `libjavacrypto.so`) | anything that talks HTTPS | done (2026-10-14): the library is built like the other seven, over Android 9's own `libssl.so` ("The security providers"); TLS 1.2 on loopback and https through Android's HTTP client under qemu; on a phone not yet tried |
 | `invoke-custom`, method handles | not met in these three (d8 desugared them) | large |
 
@@ -1723,8 +1723,11 @@ next start (Megler's own uninstall forgets it at once). And:
   had 4096 and 8192).
 - Google Play services' resource table cut down (see Memory) is kept beside its
   APK in the services' shared folder, named for the table's CRC-32 and the
-  languages, and read from there by every app after the first: its 84 MB were
-  read and cut at each start, 0.7 s.
+  languages, and used from there by every app after the first: its 84 MB were
+  read and cut at each start, 0.7 s. It is viewed where it lies
+  (`Native.viewApkResourceTable`), not read into the heap: 9.6 MB of every
+  app's own memory were that, the same in each. The flag `no-table-views`
+  reads it as before. The data app's step "table-viewed" compares the two.
 
 What is left is the interpreter running the app's own start, and Google Play
 services starting in the same process beside it.
@@ -5144,10 +5147,19 @@ messages and calls to the app as it holds them. The location (`LocationService`)
 has Windows ask the user only for an app that holds a location permission:
 `isProviderEnabled` asked Windows in the background, and Google Play services in
 an app that never wanted the location asks it of every provider, so Windows
-asked such an app's user for the location. Nothing else is refused where an app
-did not request a permission it was not given: the camera, the microphone and
-the files are Windows' to refuse, as before (an app that opens the camera
-without requesting it has Windows ask, the first time).
+asked such an app's user for the location.
+
+The microphone and the camera are refused to an app that uses them without the
+permission, asked for or not, as Android's audio and camera services do it
+(`Permissions.use`): an `AudioRecord` that is not initialized (its `Builder`
+throws), `MediaRecorder.setAudioSource` "failed.", OpenSL ES's recorder refused
+as it is realized (`mg_mic_asks`), a `SecurityException` from
+`CameraManager.openCamera` and "Fail to connect to camera service" from
+`Camera.open`. An app whose permissions come with its install and whose user has
+taken this one away hears silence and has a camera that is disabled. Until
+0.1.0.1024 only Windows' own answer counted, so that an app whose user had said
+no in Megler's App Permissions alone could still record. Google Play services'
+code in the app's process has both. Files are Windows' to refuse, as before.
 
 The shell (`player/PermissionHost.h`) decides a group three ways: the camera,
 the microphone and the location by Windows' privacy settings of the app's own
@@ -6120,6 +6132,12 @@ An app reaches the same through Android's screens:
 `APP_OPEN_BY_DEFAULT_SETTINGS` for its package ("Open by default", also a
 button of App info) and `MANAGE_DEFAULT_APPS_SETTINGS` ("Default apps"),
 `megler.SystemScreens`.
+
+What these pages say, and "Open with", Android's way of picking a file, the
+passkeys' list and what is said in passing, is in the phone's language where it
+is one of the library's eight (`megler.Words`, one table with the English text
+as its key; the data app's step `own-words` looks through it). It was English
+for everybody up to 0.1.0.1014.
 
 The test app `data` checks it (`intent-filter-data`, `link-...`): its
 activity `Main$Linked` has a filter like Komi Store's (`https`,
@@ -7988,7 +8006,10 @@ by its own where the app's come first. No app tried has done that yet.
 graphics processor (`megler_gfx_host.texture_frame` and `draw_texture`, and
 EGL shares pbuffers' textures) and the flag `no-webview-gpu` is not set (the
 flag `trace-webview` says what each of a functor's first draws left in its
-pbuffer and whether Chromium had a frame), a
+pbuffer and whether Chromium had a frame; `trace-web-addresses` which
+addresses the app opens: the scheme, the host and the path, and of the query
+the names, with the values of `client_id`, `redirect_uri` and the like alone),
+a
 WebView's canvas in a view list says it is hardware-accelerated
 (`View.drawFromParent`, `megler.WebFunctors.on`), and Chromium draws its page
 as on Android: through the platform's draw functor, AwDrawFn
@@ -8735,7 +8756,8 @@ what was done:
   no language, of English and of the phone's languages (`apk/mg_arsc.c`, which
   also renumbers the strings the kept resources use; `readApkResourceTable`):
   about a tenth of it. The log says each one cut ("GmsCore.apk's resource
-  table: ... KB, ... KB with the languages the app has"). The app's own table
+  table: ... KB, ... KB with the languages the app has"), and from the next
+  start on that the cut one is "viewed where it is kept". The app's own table
   stays whole, since an app may switch its language itself. The core's tests
   cut microG's GmsCore's table to two languages and compare the strings the
   kept resources have with the whole table's.
@@ -11939,16 +11961,99 @@ its quanta, 32-bit float, is made 16-bit and pushed to the core
 `ByteBuffer`. A blocking read waits for what it asked for; after a second of
 nothing it is given silence, so that the app does not hang. `stop` and
 `release` let the microphone go (`micStop`). With no microphone, or after the
-user's no, a record is silence at the microphone's pace, as before. The ring
+user's no to Windows, a record is silence at the microphone's pace, as before
+(without RECORD_AUDIO there is no record: "Permissions"). The ring
 is the core's (`ndk/mg_mic.c`), shared with OpenSL ES's audio recorders
 (`ndk/mg_opensles.c`, ARCHITECTURE.md "Sound"), which native voice engines
 record through; one recording has the microphone at a time, and a later one
 takes it over.
-`hasSystemFeature` has `android.hardware.microphone`. `MediaRecorder`, which
-encodes as it records (AAC, AMR), is not done yet. The data app's step
+An app may ask to hear of places in its recording, every so many frames and
+one frame of its choice (`setPositionNotificationPeriod`,
+`setNotificationMarkerPosition`): many read what there is when they are told,
+and only then. They are told by the clock from the recording's start.
+`hasSystemFeature` has `android.hardware.microphone`. The data app's step
 `microphone` records from the harness's microphone, which hears a ramp, and
 reads it back; the harness checks it was asked for at 16000 Hz, mono, and let
 go.
+
+### Sound encoded and recorded
+
+Until the version after 0.1.0.989 there was no encoder: `MediaRecorder` was a
+class of signatures, and an app that records voice messages with it had an
+empty file. Now:
+
+- **`MediaCodec` encodes AAC LC** (`c2.android.aac.encoder`, also asked for as
+  `OMX.google.aac.encoder`), one channel or two, at AAC's rates from 8000 Hz
+  on. The encoder is VisualOn's, which was Android's own, in the core on every
+  host (`core/src/aacenc/mg_aacenc.h`, `core/third_party/vo-aacenc`), behind
+  `megler.media.AacEncoder`. As on Android, the output format comes first with
+  the stream's configuration as `csd-0`, then a buffer with it
+  (`BUFFER_FLAG_CODEC_CONFIG`), then a unit for each 1024 samples with the
+  time of its first. The sound comes out of a decoder 1600 samples late (the
+  encoder looks ahead), so at the end so much silence is encoded behind it
+  that nothing of its last word is lost. HE-AAC asked for is made as AAC LC,
+  and the stream says so.
+- **`MediaRecorder`** is Android 14's class; what is native there, the
+  recorder in the media server, is `megler.media.Recorder`: the microphone
+  through `AudioRecord`, AAC, into MP4 or 3GP (`Mp4Writer`) or as ADTS, on a
+  thread of its own; pause and resume, the loudest sample, the longest time
+  and the largest file with their messages, the next file. The states and the
+  errors in a wrong one are Android's.
+- **AMR** is not made. An app that asks for it, as most do that set little,
+  gets AAC in the same 3GP file, which every player plays. A file of AMR
+  alone, Ogg, WebM and transport streams are refused by `prepare`.
+- Native code's `AMediaCodec` encoders are these too in a Java app
+  ("Native code's decoders and media files").
+
+Tested by the core's group `aac_encoder` (tones through the encoder and back
+through libxaac: 40 dB and more above what is not them) and the data app's
+steps `aac-encoder` and `recorder`.
+
+### Films encoded and recorded
+
+An app that sends a video first makes it smaller with `MediaCodec`'s encoder
+of H.264, one that films a round message or a call has its pictures from it,
+and a camera app records with `MediaRecorder`. There was no such encoder, and
+all of them failed or were left out by their apps. Now:
+
+- **The encoders are Windows'** (`megler_codec_host.encode_open` and what goes
+  with it, megler.h; `player/PictureEncoder.cpp`): Media Foundation's encoder
+  transforms, the graphics chip's first and Microsoft's own in software where
+  there is none or it cannot be set up. A chip's works beside the program and
+  says by events when it takes a picture and has a unit. H.265 too where
+  Windows has an encoder of it. No B-frames: a unit for each picture, in their
+  order. The log says which encoder it is, and at its end how many pictures it
+  made and what each took (`encoder:`). The flag file `codec-soft-encoder`
+  takes Microsoft's.
+- **`MediaCodec`** lists them as `c2.megler.avc.encoder` and
+  `c2.megler.hevc.encoder` (`MediaCodecList`; also asked for as
+  `OMX.google.h264.encoder`), behind `megler.media.PictureEncoder` and
+  `drivers/mg_java_encode.c`. The pictures come from the app's own bytes
+  (`COLOR_FormatYUV420Flexible`, `SemiPlanar`, `Planar`, `getInputImage`; row
+  behind row, nothing between them) or from what is drawn on
+  `createInputSurface`'s surface, which is an image reader's
+  (`ReaderTexture`): OpenGL ES, a canvas, a camera session, a decoder. A
+  picture drawn with OpenGL ES has the time `eglPresentationTimeANDROID` gave
+  it. The colours are BT.601 under 720 lines and BT.709 from there. The units
+  are as Android's: the output format with `csd-0` and `csd-1` first, then a
+  buffer with both (`BUFFER_FLAG_CODEC_CONFIG`), then slices alone, unless
+  `prepend-sps-pps-to-idr-frames` was asked for. `setParameters` takes
+  `video-bitrate`, `request-sync` and `drop-input-frames`. A surface keeps no
+  more than a few pictures: one the encoder has no time for is dropped, where
+  Android's holds up who draws.
+- **`MediaRecorder`** records films into MP4 and 3GP, with the microphone's
+  sound or without, from its surface (`VideoSource.SURFACE`, what
+  `android.hardware.camera2` draws on) or from the app's `Camera`
+  (`setCamera`: the preview's pictures, as the sensor has them). H.263 and
+  MPEG-4's older pictures asked for are made as H.264. The orientation hint is
+  written into the file, and a pause is not in it. A film does not go on in
+  the next file (`setNextOutputFile`).
+
+Tested by `mg_tests --codec-windows` (`mg_codec_encode_run`: a film through
+Windows' encoder and decoder, how near each picture is to what went in) and
+the data app's steps `film-bytes`, `film-surface` and `film-recorder`, with the
+tests' stand-in encoder, which says in each unit what its picture was
+(`core/tests/mg_codec_standin.h`).
 
 ### Biometrics: Windows Hello
 
@@ -13013,6 +13118,22 @@ What the core does between an app's buffers and that call:
   5 s of decoding what its time went to, and, once, every decoder the graphics
   processor's driver has ("codec: the graphics processor's decoders, as its
   driver names them (DXVA): ...").
+  What an app's own decoder draws in memory, into a YV12 window of a
+  TextureView's (TikTok Lite's H.265), goes the same way (`put_planes`).
+  *Into the texture by `UpdateSubresource`*: written into one of three textures
+  mapped in turn, and copied from there, a VP9 picture of 720x1280 took 14 ms on
+  the HP Elite x3 at 30 a second and one of 576x1024 9 to 11 at 60; so it takes
+  2 to 4, and 7 to 9.
+  *The texture is one to be drawn to.* As one a decoder makes its pictures in
+  (0.1.0.1014), that phone's driver (Adreno 530) left parts out of the copies:
+  blocks of 32 x 16 in the upper left corner, and at ten of 24 sizes all of the
+  colours, so that a video of 540x960, 854x480 or 1080x1920 was green all over.
+  So before the first picture of each size that goes there, three of coloured
+  squares do, the last of which is read back and compared ("codec: pictures of
+  540x960 carried to the graphics processor in a texture to be drawn to come out
+  whole"); where neither kind of texture gives it whole the pictures stay in
+  memory. The flag file
+  `codec-carry-decoder` begins with a decoder's, to compare.
 - **A picture to the screen.** `renderFrame` turns the shell's picture into
   the `Bitmap` MediaCodec draws: NV12 to colour with BT.601 or BT.709, video
   range or full, as the stream says, and as Android does when it says
