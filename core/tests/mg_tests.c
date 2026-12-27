@@ -4760,6 +4760,113 @@ static void test_syscall_fds(const char *scratch)
     }
 }
 
+/*
+ * And what else the C library here has, asked for by number, as Go's and Rust's code and static programs ask: the working
+ * directory (Jump VPN's tunnel asks for chdir so, a site report), pieces written and read at once (Go's net.Buffers) and at a
+ * place, one file sent into another, a size cut by the file's name, a link, the ids, the clocks. Where the kernel answers
+ * otherwise than the C library -- getpriority's 20 less the value, clock_nanosleep's error in errno -- as the kernel does.
+ */
+static void test_syscall_more(const char *scratch)
+{
+    typedef int (*close_fn)(int);
+    typedef int *(*errno_fn)(void);
+    typedef int (*open_fn)(const char *, int, unsigned);
+    const char *dir = "/syscall-more", *file = "/syscall-more/pieces.bin", *other = "/syscall-more/sent.bin", *name = "/syscall-more/a-link";
+    close_fn close_ = (close_fn)mg_bionic_find("close");
+    errno_fn errno_ = (errno_fn)mg_bionic_find("__errno");
+    open_fn open_ = (open_fn)mg_bionic_find("open");
+    struct { const void *base; size_t len; } out[2], in[2];
+    char was[512] = "", now[64], a[8] = { 0 }, b[8] = { 0 };
+    u8 st[160], usage[160] = { 0 };
+    gulong ts[2] = { 0, 0 };
+    u32 ids[3] = { 9, 9, 9 };
+    int fd, to, wd, k;
+    i64 from = 1;
+    if (sizeof(long) < sizeof(void *)) return;                 /* (said by the test above) */
+    g_sys = (syscall_fn)mg_bionic_find("syscall");
+    if (!g_sys || !close_ || !errno_ || !open_) return;
+    mg_fs_mount(dir, scratch);
+    say("syscall() by number: chdir, fchdir, writev, readv, pwritev, preadv, sendfile, truncate, symlink, the ids, the clocks");
+#if MG_ARCH_ARM32
+#define TRUNCATE_(path, len) sys(193, (long)(mg_addr)(path), 0, len, 0, 0, 0)
+#define READAHEAD_(fd, at, n) sys(225, fd, 0, at, 0, n, 0)
+#elif defined(MG_GUEST_LP64) && MG_GUEST_LP64
+#define TRUNCATE_(path, len) sys(193, (long)(mg_addr)(path), len, 0, 0, 0, 0)
+#define READAHEAD_(fd, at, n) sys(225, fd, at, n, 0, 0, 0)
+#else
+#define TRUNCATE_(path, len) sys(193, (long)(mg_addr)(path), len, 0, 0, 0, 0)
+#define READAHEAD_(fd, at, n) sys(225, fd, at, 0, n, 0, 0)
+#endif
+    /* The working directory: by its name, and by a descriptor of it. */
+    CHECK(sys(183, (long)(mg_addr)was, sizeof(was), 0, 0, 0, 0) > 0);
+    CHECK(sys(12, (long)(mg_addr)dir, 0, 0, 0, 0, 0) == 0);
+    CHECK(sys(183, (long)(mg_addr)now, sizeof(now), 0, 0, 0, 0) == (long)strlen(dir) + 1 && !strcmp(now, dir));
+    wd = open_(dir, 0, 0);
+    CHECK(wd >= 0 && sys(12, (long)(mg_addr)"/", 0, 0, 0, 0, 0) == 0 && sys(133, wd, 0, 0, 0, 0, 0) == 0);
+    now[0] = 0;
+    CHECK(sys(183, (long)(mg_addr)now, sizeof(now), 0, 0, 0, 0) > 0 && !strcmp(now, dir));
+    if (wd >= 0) close_(wd);
+    CHECK(sys(12, (long)(mg_addr)"/syscall-more/none", 0, 0, 0, 0, 0) == -1 && *errno_() == 2);
+    CHECK(sys(12, (long)(mg_addr)(was[0] ? was : "/"), 0, 0, 0, 0, 0) == 0);
+
+    /* Pieces: "abc" and "defg" written, "XY" over them at 2, "Gg" read from 5 on and what there is in two. */
+    fd = open_(file, 02 | 0100 | 01000, 0600);                 /* O_RDWR | O_CREAT | O_TRUNC */
+    out[0].base = "abc"; out[0].len = 3;
+    out[1].base = "defg"; out[1].len = 4;
+    CHECK(fd >= 0 && sys(146, fd, (long)(mg_addr)out, 2, 0, 0, 0) == 7);
+    out[0].base = "X"; out[0].len = 1;
+    out[1].base = "Y"; out[1].len = 1;
+    CHECK(sys(362, fd, (long)(mg_addr)out, 2, 2, 0, 0) == 2);
+    in[0].base = a; in[0].len = 4;
+    in[1].base = b; in[1].len = 7;
+    CHECK(sys(361, fd, (long)(mg_addr)in, 2, 1, 0, 0) == 6 && !memcmp(a, "bXYe", 4) && !memcmp(b, "fg", 2));
+    CHECK(sys(19, fd, 0, 0, 0, 0, 0) == 0 && sys(145, fd, (long)(mg_addr)in, 2, 0, 0, 0) == 7 && !memcmp(a, "abXY", 4) && !memcmp(b, "efg", 3));
+    CHECK(READAHEAD_(fd, 0, 4096) == 0);
+
+    /* Sent into another file from 1 on, the offset moved with it; that file cut to 2 by its name. */
+    to = open_(other, 02 | 0100 | 01000, 0600);
+    CHECK(to >= 0 && sys(239, to, fd, (long)(mg_addr)&from, 3, 0, 0) == 3 && from == 4);
+#if MG_ARCH_ARM32 || MG_ARCH_X86
+    {
+        long at = 4;
+        CHECK(sys(187, to, fd, (long)(mg_addr)&at, 100, 0, 0) == 3 && at == 7);
+    }
+#endif
+    if (to >= 0) close_(to);
+    if (fd >= 0) close_(fd);
+    CHECK(TRUNCATE_(other, 2) == 0);
+    fd = open_(other, 0, 0);
+    memset(st, 0, sizeof(st));
+    CHECK(fd >= 0 && sys(197, fd, (long)(mg_addr)st, 0, 0, 0, 0) == 0 && mg_rd32(st + (MG_ARCH_X86 ? 44 : 48)) == 2);
+    CHECK(sys(3, fd, (long)(mg_addr)a, 4, 0, 0, 0) == 2 && !memcmp(a, "bX", 2));
+    if (fd >= 0) close_(fd);
+#undef TRUNCATE_
+#undef READAHEAD_
+    /* A link by its own name, made and read, where this host makes one (where the ABI has the call without a folder, that one). */
+    k = abi_nr(83) >= 0 ? (int)sys(83, (long)(mg_addr)"pieces.bin", (long)(mg_addr)name, 0, 0, 0, 0) : (int)sys(331, (long)(mg_addr)"pieces.bin", -100, (long)(mg_addr)name, 0, 0, 0);
+    memset(now, 0, sizeof(now));
+    {
+        int (*symlink_)(const char *, const char *) = (int (*)(const char *, const char *))mg_bionic_find("symlink");
+        const int by_name = symlink_("pieces.bin", "/syscall-more/b-link");
+        say("  a link: by number %d, by name %d", k, by_name);
+        CHECK(k == by_name);
+        CHECK(k != 0 || (sys(332, -100, (long)(mg_addr)name, (long)(mg_addr)now, sizeof(now), 0, 0) == 10 && !strcmp(now, "pieces.bin")));
+    }
+
+    CHECK(sys(132, 0, 0, 0, 0, 0, 0) > 0 && sys(147, 0, 0, 0, 0, 0, 0) > 0);
+    CHECK(sys(209, (long)(mg_addr)&ids[0], (long)(mg_addr)&ids[1], (long)(mg_addr)&ids[2], 0, 0, 0) == 0 && ids[0] == ids[1] && ids[0] != 9);
+    CHECK(sys(205, 0, 0, 0, 0, 0, 0) >= 0);
+    CHECK(sys(96, 0, 0, 0, 0, 0, 0) == 20);
+    CHECK(sys(77, 0, (long)(mg_addr)usage, 0, 0, 0, 0) == 0);
+    CHECK(sys(256, (long)(mg_addr)&k, 0, 0, 0, 0, 0) == sys(224, 0, 0, 0, 0, 0, 0));
+    CHECK(sys(264, 1 /* CLOCK_MONOTONIC */, (long)(mg_addr)ts, 0, 0, 0, 0) == 0 && (ts[0] || ts[1]));
+    ts[0] = 0;
+    ts[1] = 1000000;
+    CHECK(sys(265, 1, 0, (long)(mg_addr)ts, 0, 0, 0) == 0);
+    *errno_() = 0;
+    CHECK(sys(265, 99, 0, (long)(mg_addr)ts, 0, 0, 0) == -1 && *errno_() == 22);
+}
+
 static void test_mmap_commit(void)
 {
     typedef void *(*mmap_fn)(void *, size_t, int, int, int, goff);
@@ -21352,6 +21459,7 @@ int mg_tests_run(const char *libdir, const char *scratch, mg_test_sink sink, voi
     GROUP("palette", test_palette());
     GROUP("pem", test_pem());
     GROUP("syscall_fds", test_syscall_fds(scratch));
+    GROUP("syscall_more", test_syscall_more(scratch));
     GROUP("mmap_commit", test_mmap_commit());
     GROUP("mmap_pieces", test_mmap_pieces());
     GROUP("mmap_heap_pieces", test_mmap_heap_pieces());

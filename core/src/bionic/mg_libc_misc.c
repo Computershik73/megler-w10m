@@ -1167,6 +1167,22 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     typedef int (*rlimit_fn)(int, void *);
     typedef int (*prlimit_fn)(int, int, const void *, void *);
 #if MG_GUEST_CODE && !MG_ARCH_ARM32
+    typedef int (*path_ids_fn)(const char *, int, int);
+    typedef int (*path_len_fn)(const char *, i64);
+    typedef int (*three_fn)(int, int, int);
+    typedef int (*buf3_fn)(void *, void *, void *);
+    typedef long (*times_fn)(void *);
+    typedef gssize (*iov_fn)(int, const void *, int);
+    typedef gssize (*iov_at_fn)(int, const void *, int, i64);
+    typedef gssize (*sendfile_fn)(int, int, i64 *, size_t);
+    typedef int (*mem_len_fn)(void *, size_t);
+    typedef void *(*mremap_fn)(void *, size_t, size_t, int, void *);
+    typedef gssize (*readahead_fn)(int, i64, size_t);
+    typedef int (*itimer_fn)(int, const void *, void *);
+    typedef int (*select_fn)(int, void *, void *, void *, void *);
+    typedef int (*linkat_fn)(int, const char *, int, const char *, int);
+    typedef int (*symlinkat_fn)(const char *, int, const char *);
+    typedef int (*clock_nanosleep_fn)(int, int, const void *, void *);
     {
         /* Another ABI's number and arguments, made 32-bit ARM's, which the calls below are written in (mg_syscall_abi.c). */
         long args[6], arm;
@@ -1194,6 +1210,7 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
     case 385: return ((memfd_fn)mg_bionic_find("memfd_create"))((const char *)(mg_addr)a, (unsigned)b);           /* memfd_create */
     case 20: return g_getpid();                                            /* getpid */
     case 224: {                                                           /* gettid */
+    case 256:                                                             /* set_tid_address: gettid's answer (the word is not cleared at the thread's end) */
         const i64 child = g_virtual_process ? g_virtual_process(MEGLER_PROCESS_CHILD_TID, 0, 0, 0) : 0;
         return child > 0 ? (long)child : mg_gthread_told_tid(mg_gthread_self());
     }
@@ -1490,6 +1507,73 @@ static long g_syscall(long nr, long a, long b, long c, long d, long e, long f)
         mg_set_errno(GE_PERM);
         return -1;
     /* prctl as libc's: Go's runtime names its mappings by number (see g_prctl). */
+    /*
+     * And what else the C library here has, for code that is not C -- Go's and Rust's, static programs' --, which asks for it by
+     * number: each as the call of that name does it. Go's net.Buffers writes a connection's pieces with writev, os.Chdir is
+     * chdir (Jump VPN's tunnel, a site report). Where the kernel answers otherwise than the C library, it is made the kernel's.
+     */
+    case 8: return ((open_fn)mg_bionic_find("open"))((const char *)(mg_addr)a, 0x241 /* O_WRONLY, O_CREAT, O_TRUNC */, (unsigned)b);  /* creat */
+    case 9: return ((path2_fn)mg_bionic_find("link"))((const char *)(mg_addr)a, (const char *)(mg_addr)b);                /* link */
+    case 12: return ((path_fn)mg_bionic_find("chdir"))((const char *)(mg_addr)a);                                        /* chdir */
+    case 15: return ((path_int_fn)mg_bionic_find("chmod"))((const char *)(mg_addr)a, (int)b);                            /* chmod */
+    case 16: case 198: return ((path_ids_fn)mg_bionic_find("lchown"))((const char *)(mg_addr)a, (int)b, (int)c);         /* lchown, lchown32 */
+    case 34: {                                                                                                           /* nice: 0, not the new value */
+        mg_set_errno(0);
+        return ((fd_fn)mg_bionic_find("nice"))((int)a) == -1 && *mg_errno_ptr() ? -1 : 0;
+    }
+    case 36: ((void (*)(void))mg_bionic_find("sync"))(); return 0;                                                       /* sync */
+    case 43: return ((times_fn)mg_bionic_find("times"))((void *)(mg_addr)a);                                             /* times */
+    case 57: return ((fd2_fn)mg_bionic_find("setpgid"))((int)a, (int)b);                                                 /* setpgid */
+    case 65: return ((id_fn)mg_bionic_find("getpgrp"))();                                                                /* getpgrp */
+    case 66: return ((id_fn)mg_bionic_find("setsid"))();                                                                 /* setsid */
+    case 77: return ((fd_buf_fn)mg_bionic_find("getrusage"))((int)a, (void *)(mg_addr)b);                                /* getrusage */
+    case 83: return ((path2_fn)mg_bionic_find("symlink"))((const char *)(mg_addr)a, (const char *)(mg_addr)b);          /* symlink */
+    case 92: return ((path_len_fn)mg_bionic_find("truncate64"))((const char *)(mg_addr)a, (i64)b);                       /* truncate */
+    case 93: return ((ftruncate64_fn)mg_bionic_find("ftruncate64"))((int)a, (i64)b);                                     /* ftruncate */
+    case 96: {                                                                                                           /* getpriority: 20 less it */
+        int nice;
+        mg_set_errno(0);
+        nice = ((fd2_fn)mg_bionic_find("getpriority"))((int)a, (int)b);
+        return nice == -1 && *mg_errno_ptr() ? -1 : 20 - nice;
+    }
+    case 97: return ((three_fn)mg_bionic_find("setpriority"))((int)a, (int)b, (int)c);                                   /* setpriority */
+    case 104: return ((itimer_fn)mg_bionic_find("setitimer"))((int)a, (const void *)(mg_addr)b, (void *)(mg_addr)c);     /* setitimer */
+    case 105: return ((fd_buf_fn)mg_bionic_find("getitimer"))((int)a, (void *)(mg_addr)b);                               /* getitimer */
+    case 132: return ((fd_fn)mg_bionic_find("getpgid"))((int)a);                                                         /* getpgid */
+    case 133: return ((fd_fn)mg_bionic_find("fchdir"))((int)a);                                                          /* fchdir */
+    case 142: return ((select_fn)mg_bionic_find("select"))((int)a, (void *)(mg_addr)b, (void *)(mg_addr)c, (void *)(mg_addr)d, (void *)(mg_addr)e);  /* _newselect */
+    case 144: return ((mprotect_fn)mg_bionic_find("msync"))((void *)(mg_addr)a, (size_t)b, (int)c);                      /* msync */
+    case 145: return ((iov_fn)mg_bionic_find("readv"))((int)a, (const void *)(mg_addr)b, (int)c);                        /* readv */
+    case 146: return ((iov_fn)mg_bionic_find("writev"))((int)a, (const void *)(mg_addr)b, (int)c);                       /* writev */
+    case 147: return ((fd_fn)mg_bionic_find("getsid"))((int)a);                                                          /* getsid */
+    case 150: return ((mem_len_fn)mg_bionic_find("mlock"))((void *)(mg_addr)a, (size_t)b);                               /* mlock */
+    case 151: return ((mem_len_fn)mg_bionic_find("munlock"))((void *)(mg_addr)a, (size_t)b);                             /* munlock */
+    case 163: return (long)(mg_addr)((mremap_fn)mg_bionic_find("mremap"))((void *)(mg_addr)a, (size_t)b, (size_t)c, (int)d, (void *)(mg_addr)e);  /* mremap */
+    case 182: case 212: return ((path_ids_fn)mg_bionic_find("chown"))((const char *)(mg_addr)a, (int)b, (int)c);         /* chown, chown32 */
+    case 187: {                                                                                                          /* sendfile: its offset a long */
+        i64 at = c ? *(const long *)(mg_addr)c : 0;
+        const gssize r = ((sendfile_fn)mg_bionic_find("sendfile64"))((int)a, (int)b, c ? &at : NULL, (size_t)d);
+        if (c && r >= 0) *(long *)(mg_addr)c = (long)at;
+        return (long)r;
+    }
+    case 239: return ((sendfile_fn)mg_bionic_find("sendfile64"))((int)a, (int)b, (i64 *)(mg_addr)c, (size_t)d);          /* sendfile64 */
+    case 193: return ((path_len_fn)mg_bionic_find("truncate64"))((const char *)(mg_addr)a, (i64)(((u64)(u32)d << 32) | (u32)c));  /* truncate64 */
+    case 205: return ((fd_buf_fn)mg_bionic_find("getgroups"))((int)a, (void *)(mg_addr)b);                               /* getgroups32 */
+    case 209: return ((buf3_fn)mg_bionic_find("getresuid"))((void *)(mg_addr)a, (void *)(mg_addr)b, (void *)(mg_addr)c);  /* getresuid32 */
+    case 211: return ((buf3_fn)mg_bionic_find("getresgid"))((void *)(mg_addr)a, (void *)(mg_addr)b, (void *)(mg_addr)c);  /* getresgid32 */
+    case 225: return ((readahead_fn)mg_bionic_find("readahead"))((int)a, (i64)(((u64)(u32)d << 32) | (u32)c), (size_t)e);  /* readahead: fd, a pad, the offset, count */
+    case 264: return ((fd_buf_fn)mg_bionic_find("clock_getres"))((int)a, (void *)(mg_addr)b);                            /* clock_getres */
+    case 265: {                                                                                                          /* clock_nanosleep: its error is errno's here */
+        const int r = ((clock_nanosleep_fn)mg_bionic_find("clock_nanosleep"))((int)a, (int)b, (const void *)(mg_addr)c, (void *)(mg_addr)d);
+        if (!r) return 0;
+        mg_set_errno(r);
+        return -1;
+    }
+    case 269: return ((path_buf_fn)mg_bionic_find("utimes"))((const char *)(mg_addr)a, (void *)(mg_addr)b);              /* utimes */
+    case 330: return ((linkat_fn)mg_bionic_find("linkat"))((int)a, (const char *)(mg_addr)b, (int)c, (const char *)(mg_addr)d, (int)e);  /* linkat */
+    case 331: return ((symlinkat_fn)mg_bionic_find("symlinkat"))((const char *)(mg_addr)a, (int)b, (const char *)(mg_addr)c);  /* symlinkat */
+    case 361: return ((iov_at_fn)mg_bionic_find("preadv64"))((int)a, (const void *)(mg_addr)b, (int)c, (i64)(((u64)(u32)e << 32) | (u32)d));   /* preadv */
+    case 362: return ((iov_at_fn)mg_bionic_find("pwritev64"))((int)a, (const void *)(mg_addr)b, (int)c, (i64)(((u64)(u32)e << 32) | (u32)d));  /* pwritev */
     case 172: return g_prctl((int)a, (unsigned long)b, (unsigned long)c, (unsigned long)d, (unsigned long)e);          /* prctl */
     default:
         syscall_unanswered(nr, a, b, c, d, t_syscall_site ? (const void *)t_syscall_site : SYSCALL_CALLER());

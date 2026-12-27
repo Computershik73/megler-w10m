@@ -51,7 +51,11 @@ ABIS = [
 # 32-bit ARM's name -> the 64-bit ABIs' name of the same call.
 LP64_NAMES = {'mmap2': 'mmap', 'stat64': 'stat', 'lstat64': 'lstat', 'fstat64': 'fstat', 'fstatat64': 'newfstatat',
               'fcntl64': 'fcntl', 'ftruncate64': 'ftruncate', 'statfs64': 'statfs', 'fstatfs64': 'fstatfs', 'ugetrlimit': 'getrlimit',
-              'getuid32': 'getuid', 'getgid32': 'getgid', 'geteuid32': 'geteuid', 'getegid32': 'getegid', 'fchown32': 'fchown'}
+              'getuid32': 'getuid', 'getgid32': 'getgid', 'geteuid32': 'geteuid', 'getegid32': 'getegid', 'fchown32': 'fchown',
+              'truncate64': 'truncate', 'sendfile64': 'sendfile', 'getgroups32': 'getgroups', 'getresuid32': 'getresuid',
+              'getresgid32': 'getresgid', 'chown32': 'chown', 'lchown32': 'lchown', '_newselect': 'select'}
+# ARM's calls whose arguments are a 32-bit long where the 64-bit ABIs' call of that name takes 64 bits: theirs is ARM's other one.
+NOT_LP64 = ('truncate', 'ftruncate', 'sendfile')
 
 src = open(os.path.join(root, 'core', 'src', 'bionic', 'mg_libc_misc.c'), encoding='utf-8').read()
 body = src[src.index('static long g_syscall(long nr'):]
@@ -74,6 +78,8 @@ for macro, abi, table, lp64 in ABIS:
     for n in handled:
         name = arm_name[n]
         theirs = LP64_NAMES.get(name, name) if lp64 else name
+        if lp64 and name in NOT_LP64:
+            continue
         if theirs not in table:
             absent.append(name)
             continue
