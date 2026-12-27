@@ -196,15 +196,38 @@ public final class AppRunner {
     /** The app's class loader, as Android gives every app: a PathClassLoader over its APK and splits. Its classes say they come from
      *  it (Class.getClassLoader), and resources in the APKs are found through it. */
     public static ClassLoader classLoader() { return sLoader != null ? sLoader : AppRunner.class.getClassLoader(); }
+    private static ClassLoader makeClassLoader() throws Exception {
+        String libraries = Native.appLibraryPaths();
+        StringBuilder path = new StringBuilder(libraries != null ? libraries + java.io.File.pathSeparatorChar : "").append(Native.apkPath());
+        String[] splits = Native.splitPaths();
+        // (none of the splits for an app that loads them in isolation: each feature split has a loader of its own, Splits)
+        if (splits != null && splits.length > 0 && !Manifest.isolatedAtOnce()) for (String sp : splits) path.append(java.io.File.pathSeparatorChar).append(sp);
+        // (ApplicationInfo.nativeLibraryDir, which is made of the manifest)
+        return (ClassLoader) Class.forName("dalvik.system.PathClassLoader").getConstructor(String.class, String.class, ClassLoader.class)
+                .newInstance(path.toString(), Native.dataDir() + "/lib", AppRunner.class.getClassLoader());
+    }
+    /*
+     * The app's class loader is made from run()'s first moment on by a thread of its own, while the main thread reads the manifest and the rest: over TikTok Lite's base
+     * and its 24 splits it takes 0.3 s of a BlackBerry Leap's start, half of all that is Megler's before the app's Application, and the phone has two processors. The
+     * main thread waits for what is left of it (a FutureTask, whose thread has the waiter's priority meanwhile: MeglerLend). The flag no-loader-ahead: as before.
+     */
+    private static java.util.concurrent.FutureTask<ClassLoader> sLoaderAhead;
+    private static void classLoaderAhead() {
+        if (Native.flag("no-loader-ahead")) return;
+        sLoaderAhead = new java.util.concurrent.FutureTask<>(AppRunner::makeClassLoader);
+        new Thread(sLoaderAhead, "Megler loader").start();
+    }
     private static void installClassLoader() {
         try {
-            String libraries = Native.appLibraryPaths();
-            StringBuilder path = new StringBuilder(libraries != null ? libraries + java.io.File.pathSeparatorChar : "").append(Native.apkPath());
-            String[] splits = Native.splitPaths();
-            // (none of the splits for an app that loads them in isolation: each feature split has a loader of its own, Splits)
-            if (splits != null && !Splits.isolated()) for (String sp : splits) path.append(java.io.File.pathSeparatorChar).append(sp);
-            sLoader = (ClassLoader) Class.forName("dalvik.system.PathClassLoader").getConstructor(String.class, String.class, ClassLoader.class)
-                    .newInstance(path.toString(), android.content.pm.ApplicationInfo.self().nativeLibraryDir, AppRunner.class.getClassLoader());
+            boolean interrupted = false;
+            while (sLoaderAhead != null && sLoader == null) {
+                try { sLoader = sLoaderAhead.get(); }
+                catch (InterruptedException e) { interrupted = true; }
+                catch (java.util.concurrent.ExecutionException e) { break; }       // (made again here, and what is wrong said)
+            }
+            sLoaderAhead = null;
+            if (interrupted) Thread.currentThread().interrupt();
+            if (sLoader == null) sLoader = makeClassLoader();
             Native.setAppClassLoader(sLoader);
             Thread.currentThread().setContextClassLoader(sLoader);
         } catch (Throwable t) { android.util.Log.w("Megler", "the app's class loader: " + t); }
@@ -272,6 +295,7 @@ public final class AppRunner {
         dalvik.system.CloseGuard.setEnabled(false);
         // Watched from here, Application.onCreate and all: an app that stays on "starting" says in the log where its main thread is.
         Native.mainStarted();
+        classLoaderAhead();
         step("the profiles");
         android.webkit.MimeTypeMap.meglerInstallDefault();
         step("MIME types");
