@@ -755,8 +755,14 @@ void mg_artvm_add_root(mg_jobj **slot)
  * memory_look): still more than any thread of an app's was seen to use. Subway Surfers ended for want of addresses on the HP
  * Elite x3 with 281 Java threads, 194 MB of stacks. Not where a flag chose the size.
  */
+#if defined(__APPLE__)
+/* (A 32-bit iOS process: 256 KB, a little over the deepest seen; Reddit's 120 threads had 67 of its 750 MB of addresses, and ended for want of them.) */
+#define STACK_EXTRA_KB 256u
+#define STACK_EXTRA_SHORT_KB 256u
+#else
 #define STACK_EXTRA_KB 512u
 #define STACK_EXTRA_SHORT_KB 384u
+#endif
 static mg_addr g_set_stack_extra;           /* ART's MeglerSetNativeStackExtra; 0: none, or a flag chose the size */
 static volatile i32 g_stacks_short;
 
@@ -1712,9 +1718,10 @@ void mg_artvm_native_allocation(i64 bytes)
  * are left are smaller than what found no room.
  */
 #if defined(__APPLE__)
-/* (A 32-bit iOS process has 750 MB of addresses for everything, not 2 GB: ART ended at its start, which found no 256 of them.) */
-#define HEAP_CAPACITY_MB 128u
-#define HEAP_LIMIT_MB 96u
+/* (A 32-bit iOS process has 750 MB of addresses for everything, not 2 GB: ART ended at its start, which found no 256 of them.
+   Reddit's heap was 22 to 31 MB with its first page, Google Play services in it.) */
+#define HEAP_CAPACITY_MB 80u
+#define HEAP_LIMIT_MB 72u
 #else
 #define HEAP_CAPACITY_MB 256u
 #define HEAP_LIMIT_MB 192u
