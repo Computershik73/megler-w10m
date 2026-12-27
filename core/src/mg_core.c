@@ -368,6 +368,16 @@ static MG_HOSTCB void x18_said(mg_addr pc, mg_addr x18, mg_addr teb, u32 thread,
 }
 #endif
 
+/* A thread sent elsewhere from a fault in an IT block of Thumb's leaves the block: what it goes on at is under no condition. */
+static void out_of_it(mg_fault *f)
+{
+#if MG_ARCH_ARM32
+    if (f->cpsr) *f->cpsr &= ~0x0600FC00u;
+#else
+    (void)f;
+#endif
+}
+
 /*
  * The thread of fault `f` sent to longjmp(jb, 1), its arguments as the processor's convention passes them -- in registers,
  * or on x86 on the stack -- with the stub longjmp (32-bit ARM) or the core's own of the guest's convention: back to a
@@ -400,6 +410,7 @@ static bool resume_at_guard(mg_fault *f, mg_addr *jb)
     f->regs[0] = (mg_addr)jb;
     f->regs[1] = 1;
 #endif
+    out_of_it(f);
     mg_fault_resume_at(f, (mg_addr)longjmp_stub);
     return true;
 }
@@ -427,6 +438,7 @@ static bool resume_at_call(mg_fault *f, void (*fn)(int), int arg)
     f->regs[0] = (mg_addr)(unsigned)arg;
     f->regs[MG_REG_SP] = (f->regs[MG_REG_SP] - 256) & ~(mg_addr)15;
 #endif
+    out_of_it(f);
     mg_fault_resume_at(f, (mg_addr)fn);
     return true;
 }
@@ -512,6 +524,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
                             : !f->write && mg_kuser_read(f->address, (const u8 *)pc, thumb, f->regs, &resume);
         if (done) {
             static volatile i32 said;
+            if (!f->exec) mg_kuser_it_step(f->cpsr);
             if (!said && !mg_atomic_xchg(&said, 1))
                 mg_info("the kernel's user helpers at 0xffff0000 are called (old ARM code's atomics, barrier, TLS): each call is a fault, done in its place");
             mg_fault_resume_at(f, resume);
@@ -563,6 +576,11 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
         if (mg_patch_svc_target(pc, &target)) {
             u32 nr = f->regs[7], args[4];
             pc = mg_shadow_pc(pc);                     /* (one in a translation: the library's place, in what is said) */
+            /* (One in an IT block: made if its condition holds, and the thread on after it in the block.) */
+            if (!mg_kuser_it_step(f->cpsr)) {
+                mg_fault_resume_at(f, target);
+                return true;
+            }
             /* A vfork, and what its child does, in this very thread (bionic/mg_proc.c). */
             if ((nr == 190 || mg_vfork_children) && mg_proc_vfork_svc((u32 *)f->regs, f->cpsr, pc, &target)) {
                 mg_atomic_add(&g_trap_svc_calls, 1);
@@ -584,7 +602,7 @@ static MG_HOSTCB bool on_fault(mg_fault *f)
            trap (udf #0xa8): the guest's thread pointer. */
         if (mg_patch_tp_target(pc, &reg, &target)) {
             mg_atomic_add(&g_bp_tp_reads, 1);
-            f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
+            if (mg_kuser_it_step(f->cpsr)) f->regs[reg] = (u32)(mg_addr)mg_guest_tp_get();
             mg_fault_resume_at(f, target);
             return true;
         }
