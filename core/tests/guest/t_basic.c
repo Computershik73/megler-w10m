@@ -5781,6 +5781,71 @@ const char *t_signal_context_seen(void)
     return text;
 }
 
+/*
+ * And of a thread that waits: the ucontext has no code of its to show, a pc of 0, but the stack pointer it had, which Mono's
+ * collector (Xamarin, .NET for Android) scans the thread's stack from. t_signal_waits(alt): a thread in nanosleep sent
+ * SIGUSR2, its handler on the thread's stack or its alternate one. 0, or -1 the handler not set, -2 the thread not started,
+ * -8 no signal within two seconds, -3 a pc, -4 the stack pointer above the thread's waiting function, or 64 KB below it, -5
+ * (ARM64) the first record after the registers not the vector registers', which Mono asserts.
+ */
+static struct { volatile long there, mark, handled, sp, pc, record, end; int alt; } g_sw;
+static char g_sw_stack[32768] __attribute__((aligned(16)));
+static void on_sw_signal(int sig, void *info, void *context)
+{
+    const t_sc_word *w = (const t_sc_word *)context;
+    (void)sig; (void)info;
+    g_sw.sp = (long)w[T_SC_SP];
+    g_sw.pc = (long)w[T_SC_PC];
+#if defined(__aarch64__)
+    g_sw.record = ((const unsigned *)((const char *)context + 464))[0] == 0x46508001u && ((const unsigned *)((const char *)context + 464))[1] == 528;
+#else
+    g_sw.record = 1;
+#endif
+    g_sw.handled++;
+}
+static void *sw_waiter(void *arg)
+{
+    volatile char mark = 0;
+    t_sc_altstack s;
+    (void)arg;
+    memset(&s, 0, sizeof(s));
+    s.sp = g_sw_stack;
+    s.size = sizeof(g_sw_stack);
+    if (g_sw.alt) sigaltstack(&s, 0);
+    g_sw.mark = (long)&mark;
+    g_sw.there = 1;
+    while (!g_sw.end) usleep(5000000);
+    s.flags = 2;                       /* SS_DISABLE */
+    if (g_sw.alt) sigaltstack(&s, 0);
+    return 0;
+}
+long t_signal_waits(int alt)
+{
+    t_sigaction act = T_SIGACTION(on_sw_signal, 0, 4 | (alt ? 0x08000000 : 0)), old;
+    pthread_t t;
+    long until, r = 0;
+    memset(&g_sw, 0, sizeof(g_sw));
+    g_sw.alt = alt;
+    if (sigaction(12, &act, &old)) return -1;
+    if (pthread_create(&t, 0, sw_waiter, 0) != 0) {
+        sigaction(12, &old, 0);
+        return -2;
+    }
+    for (until = now_ms() + 2000; !g_sw.there && now_ms() < until;) usleep(200);
+    usleep(20000);                     /* (in its sleep by now) */
+    g_sw.end = 1;                      /* (the signal ends the sleep, and it the loop) */
+    if (pthread_kill(t, 12)) r = -1;
+    for (until = now_ms() + 2000; !r && !g_sw.handled;)
+        if (now_ms() > until) r = -8;
+        else usleep(200);
+    pthread_join(t, 0);
+    sigaction(12, &old, 0);
+    if (r) return r;
+    if (g_sw.pc) return -3;
+    if (g_sw.sp >= g_sw.mark || g_sw.mark - g_sw.sp > 65536) return -4;
+    return g_sw.record ? 0 : -5;
+}
+
 /* --------------------------------------------------- a thread on a small stack sent signals */
 
 /*

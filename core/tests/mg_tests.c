@@ -14386,6 +14386,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
             CHECK_INT(r, 0);
         }
     }
+    /* And a waiting thread's: no pc, and the stack pointer it had, from which Mono's collector scans its stack. */
+    CHECK_INT(FN(lib, long (*)(int), "t_signal_waits")(0), 0);
+    CHECK_INT(FN(lib, long (*)(int), "t_signal_waits")(1), 0);
     /* A thread on a stack of 2 KB, a goroutine's, sent SIGURG by four threads at once: nothing is written below it (its alternate
        stack takes the handler, and all of an interruption). Not looked at where an interruption is a signal of the host's own, whose
        frame the kernel lays below the thread's stack pointer: some kilobytes, and one at a time (host/mg_host_posix.c). */
