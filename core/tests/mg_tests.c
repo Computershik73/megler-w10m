@@ -14589,8 +14589,9 @@ static void test_library(mg_lib *lib, const char *what, const char *scratch)
         /* (Within half the gigabyte, where its random addresses spread over all of it, 1001 MB under qemu: the host's own
            placement decides the rest, 141 MB to 259 there. Not on an Android phone, where the process is an app's, its
            addresses cut up by ART's spaces and the zygote's libraries before the core's first mapping: the kernel puts
-           each in the highest hole it fits, 1003 MB to 1275 apart on an Xperia Z Ultra -- said, not checked.) */
-#if !defined(MG_HOST_ANDROID)
+           each in the highest hole it fits, 1003 MB to 1275 apart on an Xperia Z Ultra -- said, not checked. Nor on BlackBerry
+           10, whose kernel gives each mapping a place of its own choosing: 1060 MB.) */
+#if !defined(MG_HOST_ANDROID) && !defined(__QNXNTO__)
         if (sizeof(void *) == 4) CHECK(sc[0] < 512);
 #endif
     }
@@ -15053,6 +15054,14 @@ static void test_go_stack(void)
  * address as an instruction there, which ended Haven (report #361). The sixth (t_go_arm_retry), with a branch to it and one
  * to the instruction after it, is a trap.
  */
+/* How many of a library's two reads of the thread pointer are taken to have no island in reach: none where the pointer is found by a chain of loads (QNX), whose reads
+   the tests' switch leaves as they are (arm/mg_patch.c, patch_tp_read). */
+static int tp_reads_far(void)
+{
+    u32 opc2 = 0, offset = 0;
+    return mg_guest_tp_where(&opc2, &offset) ? 2 : 0;
+}
+
 static void test_go_far(void)
 {
     mg_lib *go;
@@ -15064,7 +15073,7 @@ static void test_go_far(void)
     CHECK(go && mg_ld_init(go));
     if (!go) return;
     mg_ld_get_stats(go, &st);
-    CHECK_INT(st.far_sites, 7);
+    CHECK_INT(st.far_sites, 5 + tp_reads_far());
     CHECK_INT(st.tp_reads, 2);
     CHECK_INT(st.tp_reads_failed, 0);
     CHECK_INT(st.svc_sites, 7);
@@ -15096,7 +15105,7 @@ static void test_tp_trapped(void)
     CHECK(lib && mg_ld_init(lib));
     if (!lib) return;
     mg_ld_get_stats(lib, &st);
-    CHECK_INT(st.tp_trapped, 2);
+    CHECK_INT(st.tp_trapped, tp_reads_far());
     CHECK_INT(st.tp_reads, 2);
     CHECK_INT(st.tp_reads_failed, 0);
     CHECK(FN(lib, void *(*)(void), "tx_tp")() == (void *)mg_tls_thread_pointer());
@@ -16192,13 +16201,14 @@ static MG_HOSTCB void text_race(void *arg)
 
 /*
  * Threads whose faults at such pages the loader counts in one place (ld/mg_ld_text.c's retries: by the thread's number
- * modulo 64): the first says which, the others of it stay, whoever else is made ends at once. Each runs the copy of the
- * round with the others, page after page from its first touch.
+ * modulo 64): the first says which, the others of it stay, whoever else is made ends at once -- or stands aside till there
+ * are enough of them, where a thread's number is given again as soon as it has ended (QNX: no two of one place in turn). Each
+ * runs the copy of the round with the others, page after page from its first touch.
  */
-enum { SLOT_RACERS = 6, SLOT_ROUNDS = 100 };
+enum { SLOT_RACERS = 6, SLOT_ROUNDS = 100, SLOT_ASIDE = 64 * SLOT_RACERS };
 typedef struct slot_race {
     mg_lib *volatile lib;
-    volatile i32 slot, in, made, round, done, bad;
+    volatile i32 slot, in, made, round, done, bad, aside;
 } slot_race;
 
 static MG_HOSTCB void slot_racer(void *arg)
@@ -16211,6 +16221,7 @@ static MG_HOSTCB void slot_racer(void *arg)
     stays = r->slot == slot;
     if (stays) mg_atomic_add(&r->in, 1);
     mg_atomic_add(&r->made, 1);
+    while (!stays && mg_atomic_add(&r->aside, 0)) mg_sleep_ns(1000000ull);
     while (stays) {
         while (mg_atomic_add(&r->round, 0) == round) mg_thread_yield();
         round = mg_atomic_add(&r->round, 0);
@@ -16418,18 +16429,24 @@ unload:
      */
     if (demand) {
         slot_race r;
-        mg_thread *stay[SLOT_RACERS + 1];
-        int made = 0, in = 0, i, rounds = 0;
+        mg_thread *stay[SLOT_RACERS + 1], *aside[SLOT_ASIDE];
+        int made = 0, in = 0, i, rounds = 0, naside = 0;
         memset(&r, 0, sizeof(r));
         r.slot = -1;
-        while (in < SLOT_RACERS && made < 4096) {
+#if defined(__QNXNTO__)
+        r.aside = 1;
+#endif
+        while (in < SLOT_RACERS && made < 4096 && naside < SLOT_ASIDE) {
             mg_thread *th = mg_thread_start(slot_racer, &r, 256u * 1024u, "slot-racer");
             if (!th) break;
             made++;
             while (mg_atomic_add(&r.made, 0) < made) mg_thread_yield();
             if (mg_atomic_add(&r.in, 0) > in) stay[in++] = th;
+            else if (r.aside) aside[naside++] = th;
             else mg_thread_join(th);
         }
+        mg_atomic_xchg(&r.aside, 0);
+        while (naside > 0) mg_thread_join(aside[--naside]);
         CHECK_INT(in, SLOT_RACERS);
         for (i = 1; i <= SLOT_ROUNDS; i++) {
             if (!mg_ld_add_service_apk(apk, 64)) break;
