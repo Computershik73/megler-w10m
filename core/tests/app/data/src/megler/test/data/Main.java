@@ -2617,6 +2617,16 @@ public class Main extends Activity {
         });
         // Typeface.Builder(String path), added in Android 8: loads the same font face as Builder(File), throws on null,
         // and falls back when the file is absent.
+        /* A family's name is one typeface, which apps compare: the default for one Android has not; and bold is 300 more than the family's own weight. */
+        step("typeface-families", () -> {
+            final android.graphics.Typeface medium = android.graphics.Typeface.create("sans-serif-medium", 0), bold = android.graphics.Typeface.create(medium, android.graphics.Typeface.BOLD);
+            detail = (android.graphics.Typeface.create("serif", 0) == android.graphics.Typeface.SERIF) + " " + (android.graphics.Typeface.create("monospace", 0) == android.graphics.Typeface.MONOSPACE) + " "
+                + (android.graphics.Typeface.create((String) null, 0) == android.graphics.Typeface.DEFAULT) + " " + (android.graphics.Typeface.create("nobody's", 0) == android.graphics.Typeface.DEFAULT) + " "
+                + (android.graphics.Typeface.create("sans-serif-medium", 0) == medium) + " " + (android.graphics.Typeface.create(android.graphics.Typeface.DEFAULT, android.graphics.Typeface.BOLD) == android.graphics.Typeface.DEFAULT_BOLD)
+                + "; " + medium.getWeight() + " " + bold.getWeight() + " " + android.graphics.Typeface.create("sans-serif-light", android.graphics.Typeface.BOLD).getWeight() + " "
+                + android.graphics.Typeface.create(bold, android.graphics.Typeface.BOLD_ITALIC).getWeight() + " " + android.graphics.Typeface.DEFAULT_BOLD.getWeight();
+            return "true true true true true true; 500 800 600 800 700".equals(detail);
+        });
         step("typeface-path", () -> {
             java.io.File font = new java.io.File("/system/fonts/ComingSoon.ttf");
             android.graphics.Typeface byPath = new android.graphics.Typeface.Builder(font.getPath()).build();

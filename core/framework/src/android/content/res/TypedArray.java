@@ -52,7 +52,8 @@ public class TypedArray implements AutoCloseable {
         TypedValue t = v(i);
         if (t == null || t.type == TypedValue.TYPE_NULL) return null;
         if (t.type == TypedValue.TYPE_STRING) return t.string;
-        if (t.type == TypedValue.TYPE_REFERENCE && t.resourceId != 0) { try { return mRes.getText(t.resourceId); } catch (Resources.NotFoundException e) { return null; } }
+        /* (A reference to what is no text, a style say: "@" and its number, as Android says.) */
+        if (t.type == TypedValue.TYPE_REFERENCE && t.resourceId != 0) { try { return mRes.getText(t.resourceId); } catch (Resources.NotFoundException e) { return t.coerceToString(); } }
         return t.coerceToString();
     }
     public String getString(int i) { CharSequence s = getText(i); return s == null ? null : s.toString(); }
@@ -177,7 +178,8 @@ public class TypedArray implements AutoCloseable {
         TypedValue t = v(i);
         if (t == null || t.type == TypedValue.TYPE_NULL) return null;
         if (t.resourceId != 0) { try { return mRes.getFont(t.resourceId); } catch (Exception e) { return null; } }
-        if (t.type == TypedValue.TYPE_STRING) return Typeface.create(String.valueOf(t.string), Typeface.NORMAL);
+        /* (A family's name is no font of the app's: null, as Android says, and the one who asked makes a typeface of the name. A text view whose own android:typeface
+           stands against its appearance's family took the family.) */
         return null;
     }
     @Override public String toString() { return "TypedArray" + java.util.Arrays.toString(mValues); }

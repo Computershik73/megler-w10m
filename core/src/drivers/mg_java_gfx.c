@@ -184,6 +184,7 @@ typedef struct gface {
     void *host;                        /* NULL: the shell's default face */
     i32 weight;
     bool italic;
+    i32 base;                          /* its family's own weight, which bold adds 300 to: minikin's fBaseWeight */
 } gface;
 
 static megler_gfx_host G;
@@ -222,7 +223,7 @@ static void bm_wait_presented(gbitmap *b)
 }
 static u64 g_bytes;
 static u32 g_count, g_next_id;
-static gface g_default_face = { TF_MAGIC, NULL, 400, false };
+static gface g_default_face = { TF_MAGIC, NULL, 400, false, 400 };
 static struct derived {
     gface *from, *made;
     i32 weight;
@@ -5900,7 +5901,7 @@ static gface *tf_new(void *host, i32 weight, bool italic)
     gface *f = (gface *)mg_alloc(sizeof(*f));
     f->magic = TF_MAGIC;
     f->host = host;
-    f->weight = weight < 1 ? 1 : weight > 999 ? 999 : weight;
+    f->weight = f->base = weight < 1 ? 1 : weight > 999 ? 999 : weight;
     f->italic = italic;
     return f;
 }
@@ -5943,10 +5944,12 @@ N(G_tfDefault) { c->ret.j = handle(&g_default_face); }
 N(G_tfDerive)
 {
     gface *from = tf_of(c->args[0].j), *made = NULL;
-    i32 style = c->args[1].i, weight = c->args[2].i > 0 ? c->args[2].i : (style & 1) ? 700 : 400, i;
+    i32 style = c->args[1].i, weight, i;
     bool italic = (style & 2) != 0;
     void *host = NULL;
     if (!from) from = &g_default_face;
+    /* (Bold is 300 more than the family's own, as Android has it: 700 of the usual ones, 800 of a medium one.) */
+    weight = c->args[2].i > 0 ? c->args[2].i : from->base + ((style & 1) ? 300 : 0);
     if (weight > 999) weight = 999;
     mg_lock_acquire(&g_lock);
     for (i = 0; i < g_nderived && !made; i++)
@@ -5955,6 +5958,7 @@ N(G_tfDerive)
     if (!made) {
         if (HAS(typeface_derive)) GFX(host = G.typeface_derive(G.user, from->host, weight, italic));
         made = tf_new(host, weight, italic);
+        made->base = from->base;
         mg_lock_acquire(&g_lock);
         if (g_nderived == g_cap_derived) {
             g_cap_derived = g_cap_derived * 2 + 16;
