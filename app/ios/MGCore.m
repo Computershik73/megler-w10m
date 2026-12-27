@@ -5,6 +5,7 @@
 #import "MGSettings.h"
 
 #include <mach/mach.h>
+#include <mach/mach_time.h>
 #include <pthread.h>
 #include <sys/sysctl.h>
 
@@ -69,12 +70,68 @@ static uint64_t memory_limit(void)
     return mem / 2;
 }
 
+/*
+ * The resident pages of the files the process has mapped that nothing was written into: iOS takes such a page back whenever
+ * it needs one and reads it from its file again, so they are no memory the process keeps. The regions by Mach's short facts,
+ * and the pages of the files' alone counted (the long facts look for each page of a region).
+ */
+static uint64_t clean_file_bytes(void)
+{
+    vm_address_t at = 0x1000;
+    uint64_t pages = 0;
+    for (;;) {
+        vm_size_t size = 0;
+        natural_t depth = 0;
+        vm_region_submap_short_info_data_64_t brief;
+        mach_msg_type_number_t count = VM_REGION_SUBMAP_SHORT_INFO_COUNT_64;
+        if (vm_region_recurse_64(mach_task_self(), &at, &size, &depth, (vm_region_recurse_info_t)&brief, &count) != KERN_SUCCESS) break;
+        if (brief.external_pager && !brief.is_submap) {
+            vm_address_t same = at;
+            vm_size_t whole = 0;
+            vm_region_submap_info_data_64_t full;
+            depth = 0;
+            count = VM_REGION_SUBMAP_INFO_COUNT_64;
+            if (vm_region_recurse_64(mach_task_self(), &same, &whole, &depth, (vm_region_recurse_info_t)&full, &count) == KERN_SUCCESS && same == at &&
+                full.pages_resident > full.pages_dirtied)
+                pages += full.pages_resident - full.pages_dirtied;
+        }
+        if (at + size <= at) break;
+        at += size;
+    }
+    return pages * vm_page_size;
+}
+
+/*
+ * What the process uses, as iOS would have to find it elsewhere: its resident memory without the clean pages of files. An
+ * app's DEX and Google Play services' are viewed in their APKs, 107 MB of them in Android Settings on the iPad 2, and
+ * counted with the rest they had every app "running short" from its start -- told onLowMemory, its free memory said 0 MB
+ * (AIDA64), the Java heap's budget cut (dvm/mg_dvm_gc.c) -- at 240 MB of 251, half of it pages iOS may take. The files'
+ * part is looked up anew after two seconds at the most: it walks the address space.
+ */
 static uint64_t memory_usage(void)
 {
+    static pthread_mutex_t lock = PTHREAD_MUTEX_INITIALIZER;
+    static uint64_t clean, counted_at;
     struct task_basic_info info;
     mach_msg_type_number_t count = TASK_BASIC_INFO_COUNT;
+    uint64_t kept;
     if (task_info(mach_task_self(), TASK_BASIC_INFO, (task_info_t)&info, &count) != KERN_SUCCESS) return 0;
-    return info.resident_size;
+    if (pthread_mutex_trylock(&lock) == 0) {
+        static mach_timebase_info_data_t base;
+        uint64_t now;
+        if (!base.denom) mach_timebase_info(&base);
+        now = mach_absolute_time() * base.numer / base.denom;
+        if (!counted_at || now - counted_at > 2000000000ull) {
+            clean = clean_file_bytes();
+            counted_at = now;
+        }
+        kept = clean;
+        pthread_mutex_unlock(&lock);
+    } else {
+        /* (Another thread is counting: what it counted before.) */
+        kept = clean;
+    }
+    return info.resident_size > kept ? info.resident_size - kept : info.resident_size;
 }
 
 BOOL MGCoreInit(void)
