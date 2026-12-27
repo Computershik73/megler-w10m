@@ -7353,6 +7353,8 @@ static int run_data(void)
     expect_line("I/DataTest: panel-root ok", &at, 30);
     /* A SurfaceView with an onDraw of its own: its surface's frame under what it draws, and over it where the surface is on top. */
     expect_line("I/DataTest: surface-own-draw ok", &at, 30);
+    /* Children that come, go and are hidden in a group that animates that (LayoutTransition): what is heard, seen and where they stand meanwhile. */
+    expect_line("I/DataTest: layout-transition-runs ok", &at, 30);
     /* A window that takes no focus is not touch-modal (megler.ViewRoot.dispatchTouch): a touch outside it goes to the activity under it. */
     expect_line("I/DataTest: quiet-popup-touch ok", &at, 30);
     /* And its parameters given to the window manager again from its own layout ask for no other layout (megler.ViewRoot.setLayoutParams). */

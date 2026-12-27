@@ -11125,6 +11125,20 @@ on a looper thread of its own and takes it back with `next()`.
   "hardware-accelerated" checks the view, its list's canvas, a SurfaceView's
   and a bitmap's. (A WebView whose page is drawn through the draw functor
   says it is: "The WebView".)
+  And a group whose children are animated as they come and go
+  (`LayoutTransition`, `animateLayoutChanges="true"` in a layout) has that
+  run: Android 14's own class (the overlay's `android.animation`), which had
+  been one that kept what it was given and did nothing -- a child was there or
+  gone at once, and an app that waits for a listener's `endTransition` heard
+  nothing. `ViewGroup` tells it of each child added, taken out, shown and
+  hidden and of each layout, is not laid out itself while its children are
+  moved by it, and lays them out once at the end if that was asked for
+  meanwhile; a child taken out keeps its parent and its window, and one hidden
+  is drawn on, until its animation is over (the way of `startViewTransition`).
+  What a layout moved begins to move after that layout and before the picture
+  of it (`megler.ViewRoot.startTransitions`), so that the first picture has it
+  where it was. The data app's step "layout-transition-runs" looks at what is
+  heard, where the others stand and what is drawn, at eight moments.
   And the window's frames are drawn and shown by a render thread, as
   Android's RenderThread draws what the UI thread recorded:
   `megler.ViewRoot.drawAll` records a frame -- every window, the part of the

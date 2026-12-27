@@ -1073,7 +1073,7 @@ public final class ViewRoot implements ViewParent {
         for (ViewRoot r : roots) {
             if (r.mRemoved || r.mOwnerStopped) continue;
             final boolean waits = r.mObserver.dispatchOnPreDraw();
-            if (waits) scheduleFrame(); else r.mHeldSince = 0;
+            if (waits) scheduleFrame(); else { r.mHeldSince = 0; r.startTransitions(); }
             if (!waits || !r.heldBack(now)) { any = true; continue; }
             if (r.mCame) continue;
             if (shown == roots) shown = new ArrayList<>(roots);
@@ -1086,6 +1086,21 @@ public final class ViewRoot implements ViewParent {
         Native.frameMark(3, sRedrawn);
     }
 
+    /*
+     * The layout transitions whose views were moved by the layout that is to be drawn (LayoutTransition, by way of ViewGroup.requestTransitionStart): they
+     * begin after it and before the picture, which has the views where they were.
+     */
+    private ArrayList<android.animation.LayoutTransition> mTransitions;
+    public void requestTransitionStart(android.animation.LayoutTransition t) {
+        if (mTransitions == null) mTransitions = new ArrayList<>();
+        if (!mTransitions.contains(t)) mTransitions.add(t);
+    }
+    private void startTransitions() {
+        if (mTransitions == null || mTransitions.isEmpty()) return;
+        ArrayList<android.animation.LayoutTransition> begun = mTransitions;
+        mTransitions = null;
+        for (android.animation.LayoutTransition t : begun) t.startChangingAnimations();
+    }
     /*
      * An OnPreDrawListener that says false holds its window's frame back, as on Android: what was seen last stays -- as an app starts, its splash, which
      * androidx's SplashScreen.setKeepOnScreenCondition keeps so until the app has something to show; it was seen half made. All windows are one picture

@@ -3754,8 +3754,76 @@ public class Main extends Activity {
             Log.i("DataTest", "surface-own-draw " + (ok ? "ok" : "FAILED") + " own=" + Integer.toHexString(own) + " frame=" + Integer.toHexString(frame)
                     + " past=" + Integer.toHexString(past) + " over=" + Integer.toHexString(over));
             getWindowManager().removeView(root);
-            quietPopup();
+            layoutTransition();
         }, 500);
+    }
+
+    /**
+     * A group whose children are animated as they come, go and are hidden (LayoutTransition), as animateLayoutChanges="true" has it: what each child's listener hears and
+     * in what order; the children beside it stand where they were in the first picture and move from there; one taken out or hidden is drawn until its animation is over,
+     * the one taken out still in its group until then; and with the animations over everything is where the layout has it.
+     */
+    private void layoutTransition() {
+        final android.widget.FrameLayout root = new android.widget.FrameLayout(this);
+        final android.widget.LinearLayout group = new android.widget.LinearLayout(this);
+        group.setOrientation(android.widget.LinearLayout.VERTICAL);
+        root.addView(group, new android.widget.FrameLayout.LayoutParams(60, 60));
+        final android.view.View[] v = new android.view.View[3];
+        final int[] colours = { 0xFFFF0000, 0xFF00FF00, 0xFF0000FF };
+        for (int i = 0; i < 3; i++) {
+            v[i] = new android.view.View(this);
+            v[i].setBackgroundColor(colours[i]);
+            if (i > 0) group.addView(v[i], new android.widget.LinearLayout.LayoutParams(60, 20));
+        }
+        final android.animation.LayoutTransition t = new android.animation.LayoutTransition();
+        t.setDuration(300);
+        for (int k = 0; k < 4; k++) t.setStartDelay(k, 0);
+        final StringBuilder heard = new StringBuilder();
+        t.addTransitionListener(new android.animation.LayoutTransition.TransitionListener() {
+            private String one(android.view.View w, int type) { return " " + type + (w == v[0] ? "a" : w == v[1] ? "b" : w == v[2] ? "c" : w == group ? "g" : "?"); }
+            @Override public void startTransition(android.animation.LayoutTransition l, android.view.ViewGroup g, android.view.View w, int type) { heard.append(one(w, type)).append('+'); }
+            @Override public void endTransition(android.animation.LayoutTransition l, android.view.ViewGroup g, android.view.View w, int type) { heard.append(one(w, type)).append('-'); }
+        });
+        group.setLayoutTransition(t);
+        final android.view.WindowManager.LayoutParams lp = new android.view.WindowManager.LayoutParams(60, 60,
+                android.view.WindowManager.LayoutParams.TYPE_APPLICATION_PANEL, 0, android.graphics.PixelFormat.TRANSLUCENT);
+        lp.token = getWindow().getDecorView().getWindowToken();
+        getWindowManager().addView(root, lp);
+        final android.os.Handler h = new android.os.Handler();
+        final StringBuilder said = new StringBuilder();
+        /* Where the three stand, whether they are drawn at the top, whose child the first is, and what was heard since. */
+        final java.util.function.Consumer<String> look = when -> {
+            android.graphics.Bitmap b = android.graphics.Bitmap.createBitmap(60, 60, android.graphics.Bitmap.Config.ARGB_8888);
+            root.draw(new android.graphics.Canvas(b));
+            int top = b.getPixel(30, 2);
+            said.append(when).append(": ").append(v[1].getTop() == 0 ? "at 0" : v[1].getTop() == 20 ? "at 20" : v[1].getTop() > 0 && v[1].getTop() < 20 ? "between" : "?")
+                .append((top & 0xFF0000) != 0 ? " seen" : " unseen").append(v[0].getParent() == group ? " in" : " out").append(group.indexOfChild(v[0]) >= 0 ? " child" : " none")
+                .append(t.isRunning() ? " runs" : " still").append(heard).append("; ");
+            heard.setLength(0);
+        };
+        final android.view.ViewTreeObserver.OnDrawListener[] first = new android.view.ViewTreeObserver.OnDrawListener[1];
+        final int[] tops = { -1 };
+        h.postDelayed(() -> {
+            group.addView(v[0], 0, new android.widget.LinearLayout.LayoutParams(60, 20));
+            // (The first picture after it: the others where they were.)
+            root.getViewTreeObserver().addOnDrawListener(first[0] = () -> { if (tops[0] < 0) tops[0] = v[1].getTop(); });
+        }, 300);
+        h.postDelayed(() -> look.accept("added"), 450);
+        h.postDelayed(() -> { look.accept("there"); v[0].setVisibility(android.view.View.GONE); }, 1000);
+        h.postDelayed(() -> look.accept("hiding"), 1150);
+        h.postDelayed(() -> { look.accept("hidden"); v[0].setVisibility(android.view.View.VISIBLE); }, 1700);
+        h.postDelayed(() -> { look.accept("shown"); group.removeView(v[0]); }, 2400);
+        h.postDelayed(() -> look.accept("leaving"), 2550);
+        h.postDelayed(() -> {
+            look.accept("gone");
+            final String want = "added: between seen in child runs 2a+ 0b+ 0c+; there: at 20 seen in child still 2a- 0b- 0c-; hiding: between seen in child runs 3a+ 1b+ 1c+; "
+                    + "hidden: at 0 unseen in child still 3a- 1b- 1c-; shown: at 20 seen in child still 2a+ 0b+ 0c+ 2a- 0b- 0c-; leaving: between seen in none runs 3a+ 1b+ 1c+; "
+                    + "gone: at 0 unseen out none still 3a- 1b- 1c-; ";
+            boolean ok = want.equals(said.toString()) && tops[0] == 0;
+            Log.i("DataTest", "layout-transition-runs " + (ok ? "ok" : "FAILED") + " first=" + tops[0] + " " + said);
+            getWindowManager().removeView(root);
+            quietPopup();
+        }, 3100);
     }
 
     private boolean touchSeen;
