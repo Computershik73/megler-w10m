@@ -7007,6 +7007,26 @@ static void test_aot_cutoffs(const char *scratch)
     for (i = 0; i < MG_COUNT(cut); i++) CHECK(mg_aot_stamp_cut(cut[i], strlen(cut[i])));
     for (i = 0; i < MG_COUNT(ended); i++) CHECK(!mg_aot_stamp_cut(ended[i], strlen(ended[i])));
     CHECK(!mg_aot_stamp_cut(NULL, 0) && !mg_aot_stamp_cut("", 0));
+    /* Of these, the two whose base was compiled and whose splits were not all of them. */
+    for (i = 0; i < MG_COUNT(cut); i++) CHECK(mg_aot_splits_left(cut[i], strlen(cut[i])) == (i == 3));
+    for (i = 0; i < MG_COUNT(ended); i++) CHECK(mg_aot_splits_left(ended[i], strlen(ended[i])) == (i == 3));
+    CHECK(!mg_aot_splits_left(NULL, 0) && !mg_aot_splits_left("", 0) && !mg_aot_splits_left("; splits", 8));
+    /* How often a split's compile was begun with no end: of one split and its DEX files at a time. */
+    {
+        char *now = mg_sprintf("%s/aot.splits-now", scratch);
+        mg_path_remove(now, NULL);
+        CHECK_INT(mg_aot_split_begins(now, 0x1234u, "df_edit filter"), 0);
+        CHECK_INT(mg_aot_split_begins(now, 0x1234u, "df_edit filter"), 1);
+        CHECK_INT(mg_aot_split_begins(now, 0x1234u, "df_edit filter"), 2);
+        CHECK_INT(mg_aot_split_begins(now, 0x1235u, "df_edit filter"), 0);
+        CHECK_INT(mg_aot_split_begins(now, 0x1235u, "df_edit filters"), 0);
+        CHECK_INT(mg_aot_split_begins(now, 0x1235u, "df_edit filters"), 1);
+        CHECK(mg_path_remove(now, NULL));
+        CHECK_INT(mg_aot_split_begins(now, 0x1235u, "df_edit filters"), 0);
+        CHECK(mg_file_write_all(now, "nothing", 7) && mg_aot_split_begins(now, 1, "x") == 0 && mg_aot_split_begins(now, 1, "x") == 1);
+        mg_path_remove(now, NULL);
+        free(now);
+    }
     /* The level: whole, light after two cut off, none after four; the flags either way, art-aot-full first. */
     CHECK(mg_aot_level_for(0, false, false, &why) == MG_AOT_FULL && why && !why[0]);
     CHECK(mg_aot_level_for(1, false, false, &why) == MG_AOT_FULL && strstr(why, "once"));
