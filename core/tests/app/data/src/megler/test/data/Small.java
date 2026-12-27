@@ -378,7 +378,7 @@ final class Small {
         v.cancel();
         // One takes the place of another, and what cannot be is refused as Android refuses it, or said in the log alone.
         v.vibrate(new long[] { 0, 4000 }, 0);
-        Thread.sleep(50);
+        Thread.sleep(300);      // (Its own thread asks for it: on a machine with every core busy, not within 50 ms.)
         v.vibrate(new long[] { 100, 71 }, -1);
         Thread.sleep(300);
         v.vibrate(0);

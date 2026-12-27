@@ -35,7 +35,25 @@ public class Main extends Activity {
         boolean run() throws Throwable;
     }
 
+    /*
+     * Some steps alone, to look at them while they are written, never in a suite: with the flag only-steps those that have a flag step-<name>, and of what goes on once
+     * the app is there the methods that have a flag ui-<method>, each with all that follows it.
+     */
+    private static boolean flagged(String name) {
+        try { return (Boolean) Class.forName("megler.Native").getMethod("flag", String.class).invoke(null, name); } catch (Exception e) { return false; }
+    }
+    private static final boolean sOnly = flagged("only-steps");
+    private void someAlone() {
+        for (java.lang.reflect.Method m : Main.class.getDeclaredMethods()) {
+            if (m.getParameterTypes().length != 0 || !flagged("ui-" + m.getName())) continue;
+            new android.os.Handler().postDelayed(() -> {
+                try { m.invoke(this); } catch (Exception e) { Log.w("DataTest", "ui-" + m.getName(), e); }
+            }, 700);
+        }
+        Log.i("DataTest", "only-steps over");
+    }
     private void step(String name, Step s) {
+        if (sOnly && !flagged("step-" + name)) return;
         boolean held;
         detail = null;
         try {
@@ -3409,6 +3427,7 @@ public class Main extends Activity {
         dexOpenedTwice();
         Log.i("DataTest", "done ok=" + ok + " failed=" + failed);
         doneLogged = true;
+        if (sOnly) { someAlone(); return; }
         mediaSession();
         new android.os.Handler().postDelayed(this::popup, 700);
     }
