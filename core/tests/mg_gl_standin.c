@@ -226,13 +226,13 @@ static MG_GLAPI const char *e_QueryString(void *d, int name)
     if (name == 0x3055 && g_blackberry) return BLACKBERRY_EGL_EXTENSIONS;
 #if MG_MOBILE_GRAPHICS
     return name == 0x3055 ? "EGL_KHR_no_config_context EGL_KHR_surfaceless_context EGL_KHR_create_context EGL_ANGLE_query_surface_pointer "
-                            "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_ANDROID_blob_cache"
+                            "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_ANGLE_surface_orientation EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_ANDROID_blob_cache"
            : name == 0x3053 ? "Megler (stand-in)"
                             : "1.5 (stand-in)";
 }
 #else
 #define STANDIN_EGL_EXTENSIONS "EGL_KHR_no_config_context EGL_KHR_surfaceless_context EGL_KHR_create_context EGL_ANGLE_query_surface_pointer " \
-                               "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_ANDROID_blob_cache"
+                               "EGL_ANGLE_surface_d3d_texture_2d_share_handle EGL_ANGLE_surface_orientation EGL_KHR_image_base EGL_KHR_gl_texture_2D_image EGL_ANDROID_blob_cache"
     if (name == 0x3055) return g_mesa_sharing ? STANDIN_EGL_EXTENSIONS " EGL_KHR_fence_sync" : STANDIN_EGL_EXTENSIONS;
 #undef STANDIN_EGL_EXTENSIONS
     return name == 0x3053 ? "Megler (stand-in)" : "1.5 (stand-in)";

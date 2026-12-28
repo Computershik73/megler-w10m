@@ -5462,9 +5462,28 @@ static bool has_ext(const char *list, const char *name)
     return false;
 }
 
+/* A name taken out of a list of extensions, in its place. */
+static void without_ext(char *list, const char *name)
+{
+    const size_t n = strlen(name);
+    char *at = list;
+    while ((at = strstr(at, name)) != NULL) {
+        if ((at == list || at[-1] == ' ') && (at[n] == ' ' || at[n] == 0)) {
+            memmove(at, at + n + (at[n] == ' '), strlen(at + n + (at[n] == ' ')) + 1);
+            return;
+        }
+        at += n;
+    }
+}
+
 /*
  * ANGLE's extensions and the layer's own: fence syncs (below), and the two of hardware buffers where ANGLE has what they
  * are made of.
+ *
+ * And one of ANGLE's on Direct3D that no Android device names and the layer's windows do not do: EGL_ANGLE_surface_orientation,
+ * a window whose first row is the lowest. Chromium asks for one wherever it is named, and draws all of a page the other way
+ * round for it: Microsoft Edge 139 showed its first page upside down, which it draws into a TextureView (an HP Elite x3,
+ * 0.1.0.1034). Its web pages, and Chrome's, go by surface control, which has no window of EGL's.
  */
 static const char *layer_extensions(const char *angle)
 {
@@ -5478,6 +5497,7 @@ static const char *layer_extensions(const char *angle)
     if (g_ext_from != angle || !g_ext) {
         char *ext = (char *)mg_alloc(strlen(angle) + sizeof(fences) + sizeof(buffers));
         strcpy(ext, angle);
+        without_ext(ext, "EGL_ANGLE_surface_orientation");
         if (!has_ext(angle, "EGL_KHR_fence_sync")) strcat(ext, fences);
         if (images) strcat(ext, buffers);
         /* (One made before may still be read by whoever asked for it then: it is kept.) */

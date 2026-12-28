@@ -401,7 +401,7 @@ static void test_version(void)
     const char *(*query)(void *, int) = (const char *(*)(void *, int))mg_egl_resolve("eglQueryString");
     void *d;
     int major = 0, minor = 0;
-    const char *version;
+    const char *version, *ext;
     say("EGL: the version an app is told, of an EGL 1.5 without fence syncs");
     CHECK(get_display && init && query);
     if (!get_display || !init || !query) return;
@@ -411,6 +411,10 @@ static void test_version(void)
     say("  EGL %d.%d, \"%s\"", major, minor, version ? version : "(none)");
     CHECK(major == 1 && minor == 4);
     CHECK(version && !strncmp(version, "1.4", 3));
+    /* And the display's extensions: without the windows upside down of ANGLE's on Direct3D, which the stand-in names too and Chromium would draw a page the other way round for. */
+    ext = query(d, 0x3055);
+    say("  \"%s\"", ext ? ext : "(none)");
+    CHECK(ext && strstr(ext, "EGL_KHR_image_base") && !strstr(ext, "EGL_ANGLE_surface_orientation") && !strstr(ext, "  ") && ext[0] != ' ');
 }
 
 /*
