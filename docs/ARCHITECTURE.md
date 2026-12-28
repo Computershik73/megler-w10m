@@ -2003,9 +2003,22 @@ drawn through a bitmap, and `saveLayer` puts its layer on unfiltered.
   is animated has another matrix every frame.
 - In memory the same arithmetic a pixel at a time (`throughMatrix`).
 
+**RenderEffects.** What Android's `RenderEffect` makes of a node's picture before it is put
+where the node is (`RenderNode.setRenderEffect`; a View's is its node's, and Compose's `Modifier.blur`
+and `graphicsLayer` give a layer's node one) is drawn by the core (`mg_java_gfx.c`, "a node's
+RenderEffect"), from the outside in, by layers inside each other: a blur is a layer the shell blurs, a
+colour filter one it puts on by a paint, what is moved is drawn moved, what is blended is a layer put on
+another. Only a `RuntimeShader` over the picture needs the picture itself: that is drawn into a bitmap at
+the canvas's scale and the program run over it on the processor (`mg_agsl.c`), for what of the canvas can
+be drawn on; one that takes more than 25 ms of a frame is run on fewer pixels from the next one on. An
+effect keeps what it is made of as it was: a shader's uniforms set later change nothing in it
+(`mg_agsl_copy`). The node's clips, alpha and layer paint are for what the effect makes, as on Android. The
+frame walk takes all an effect draws for changed where anything in the node changed.
+
 **Blur.** A view with Android's `RenderEffect.createBlurEffect`
 (`View.setRenderEffect`) is drawn into a layer that is put onto the picture
-blurred: megler.h's `save_layer_blur`, from `View.drawFromParent` through
+blurred: megler.h's `save_layer_blur`, from its node's effect or, for one with no list of its own (a
+TextureView, a WebView), from `View.drawFromParent` through
 `Canvas.meglerSaveLayerBlur` (all overlaid). The radii are Android's, and the
 blur's standard deviation is Skia's, 0.57735 * radius + 0.5, grown with the
 matrix's scale as a shadow's is. Past the layer's edge is transparent for
@@ -2022,9 +2035,9 @@ blurred as if nothing lay beyond that part, and the part's edge was seen.
 - In memory: three box blurs each way, which make the same Gaussian at the
   same cost whatever its width.
 
-A blur of a blur, or two chained, is one blur of both, their deviations added
-as squares. Other kinds of effect are drawn as if absent. The log's `gfx:`
-line counts the layers blurred. The scene "25-layer-blur" checks both paths
+For a view with no list of its own a blur of a blur, or two chained, is one blur of
+both, their deviations added as squares, and other kinds of effect are left out. The
+log's `gfx:` line counts the layers blurred. The scene "25-layer-blur" checks both paths
 on the PC: a square inside a layer comes out soft, its colour a little past
 its edges and not far, nothing beyond the layer; a square that fills its layer
 stays solid to the edge when clamped and fades there with DECAL. Instagram's

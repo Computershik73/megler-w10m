@@ -137,6 +137,7 @@
 #define SH_MAGIC 0x31444853u
 #define DL_MAGIC 0x31534c44u
 #define RN_MAGIC 0x31444e52u
+#define FX_MAGIC 0x31584645u
 
 typedef struct gcanvas gcanvas;
 typedef struct gdlist gdlist;
@@ -1702,6 +1703,8 @@ struct gdlist {
     bool kids;
 };
 
+typedef struct geffect geffect;
+
 /* A RenderNode: the list it draws and what it draws it with, as the Java last handed it over (rnSet). */
 typedef struct gnode {
     u32 magic;
@@ -1717,6 +1720,7 @@ typedef struct gnode {
     i32 flags;                         /* RN_* */
     i32 layer_alpha;                   /* 0..255: the alpha a layer of the node is put on with */
     i32 layer_paint[P_COUNT_MATRIX];            /* the layer's paint, as Paint.mP (RN_LAYER_PAINT); zeros after it when it has no colour matrix */
+    geffect *fx;                       /* what is made of its picture before it is put on (rnEffect), or NULL */
     u32 ver;                           /* one more each time rnSet changes a property, and at rnDiscard */
     /* What its shadow is drawn from (shade_of): how high it stands (elevation and translationZ), its outline's alpha and the two
        shadows' colours (rnShadow); and its outline as the caster: none, a rectangle with round corners, or another shape and its box. */
@@ -1898,6 +1902,7 @@ static void rn_ref(gnode *n)
 }
 
 static void rn_unref(gnode *n);
+static void fx_unref(geffect *e);
 
 /* The last owner is gone: what the list refers to is let go of, and the list goes. */
 static void dl_unref(gdlist *l)
@@ -1951,6 +1956,7 @@ static void rn_unref(gnode *n)
     if (!last) return;
     dl_unref(n->list);
     dl_unref(n->seen_list);
+    fx_unref(n->fx);
     free(n->outline_path);
     n->magic = 0;
     free(n);
@@ -4117,13 +4123,368 @@ static MG_NOINLINE void node_through_filter(gcanvas *v, const gnode *n, gdlist *
     list_play(v, l, depth);
 }
 
+/* ------------------------------------------------------- a node's RenderEffect */
+
+/*
+ * What Android's RenderEffect makes of the picture a node draws before it is put where the node is (android.graphics.RenderEffect
+ * and RenderNode.setRenderEffect, overlaid; a View's effect is its node's; Compose's Modifier.blur and graphicsLayer give a
+ * layer's node one). An effect is a tree: each kind does its part to what its input gives, and an effect with no input takes the
+ * node's own picture, cut to the node's size as the layer is that Android draws it into. It is drawn from the outside in, by
+ * layers inside each other: a blur is a layer the shell blurs, a colour filter one it puts on by a paint, what is moved is drawn
+ * moved, what is blended is a layer put on another. Only a RuntimeShader needs the picture itself: that is drawn into a bitmap,
+ * and the program run over it (mg_agsl.c).
+ *
+ * A node's effects were left out, whatever they were, and of a View's all but the blur.
+ */
+enum { FX_BLUR = 1, FX_PAINT, FX_OFFSET, FX_LIST, FX_BLEND, FX_PROGRAM, FX_CHAIN };
+#define FX_DEPTH 48                    /* effects made of effects, deeper than this, are what they are made of */
+#define FX_PROGRAM_NS 25000000.0f      /* what a program may take of a frame before it is run on fewer pixels */
+
+struct geffect {
+    u32 magic;
+    i32 refs;                          /* the Java's RenderEffect, the effects made of it, each node that has it */
+    i32 kind, deep;
+    float f[3];                        /* FX_BLUR: Android's radii, and whether the edge is carried on; FX_OFFSET: how far */
+    i32 paint[P_COUNT_MATRIX];         /* FX_PAINT: the colour filter, FX_BLEND: the mode, in Paint.mP's places */
+    gdlist *list;                      /* FX_LIST: what is there in the picture's place, a bitmap or a shader's colours everywhere */
+    mg_agsl *rs;                       /* FX_PROGRAM: the RuntimeShader as it was when the effect was made, */
+    char *child;                       /* the input of its that is given the picture (NULL: none), */
+    float ns_pixel;                    /* and how long a pixel took it last */
+    bool ran_away;
+    geffect *in, *in2;                 /* FX_BLEND: what is under, and what is put on it; FX_CHAIN: the outer effect and the inner */
+};
+
+/* What an effect without an input is given: another effect's picture, or in the end the node's. */
+typedef struct fx_from {
+    const geffect *fx;
+    const struct fx_from *from;        /* what that effect is given in its turn */
+    gdlist *list;                      /* the node's list and its size, where fx is NULL */
+    float w, h;
+    int depth;
+} fx_from;
+
+static geffect *fx_of(i64 h)
+{
+    geffect *e = (geffect *)pointer(h);
+    return e && e->magic == FX_MAGIC ? e : NULL;
+}
+
+static geffect *fx_ref(geffect *e)
+{
+    if (!e) return NULL;
+    mg_lock_acquire(&g_lock);
+    e->refs++;
+    mg_lock_release(&g_lock);
+    return e;
+}
+
+static void fx_unref(geffect *e)
+{
+    bool last;
+    if (!e) return;
+    mg_lock_acquire(&g_lock);
+    last = --e->refs == 0;
+    mg_lock_release(&g_lock);
+    if (!last) return;
+    dl_unref(e->list);
+    mg_agsl_free(e->rs);
+    free(e->child);
+    fx_unref(e->in);
+    fx_unref(e->in2);
+    e->magic = 0;
+    free(e);
+}
+
+static bool fx_reach(const geffect *e, const fx_from *from, float *r);
+static void fx_play(gcanvas *v, const geffect *e, const fx_from *from);
+
+/* How far round a layer's own pixels its blur is seen, for one of Android's radii: three standard deviations, and one for the edge. */
+static float blur_reach(float radius) { return radius > 0 ? 3 * (0.57735f * radius + 0.5f) + 1 : 0; }
+
+/* The box an effect's input draws in, in the node's coordinates. False: it can draw anywhere. */
+static bool fx_input_reach(const geffect *in, const fx_from *from, float *r)
+{
+    if (in) return fx_reach(in, from, r);
+    if (from->fx) return fx_reach(from->fx, from->from, r);
+    r[0] = r[1] = 0;
+    r[2] = from->w;
+    r[3] = from->h;
+    return true;
+}
+
+/* Whether a colour filter gives colour to a pixel that has none. */
+static bool filter_fills(const i32 *paint)
+{
+    gpaint p;
+    paint_unpack(paint, P_COUNT_MATRIX, &p);
+    if (p.p.filter_matrix) return matrixed(p.p.filter_matrix, 0) >> 24 != 0;
+    return p.p.filter_mode >= 0 && filtered(p.p.filter_mode, p.p.filter_color, 0) >> 24 != 0;
+}
+
+/* The box an effect draws in. False: it can draw anywhere, and only the clip bounds it. */
+static bool fx_reach(const geffect *e, const fx_from *from, float *r)
+{
+    float s[4];
+    switch (e->kind) {
+    case FX_BLUR:
+        if (!fx_input_reach(e->in, from, r)) return false;
+        /* (With its edge carried on it ends where the picture does.) */
+        if (e->f[2] == 0 && r[2] > r[0] && r[3] > r[1]) {
+            r[0] -= blur_reach(e->f[0]);
+            r[1] -= blur_reach(e->f[1]);
+            r[2] += blur_reach(e->f[0]);
+            r[3] += blur_reach(e->f[1]);
+        }
+        return true;
+    case FX_PAINT: return !filter_fills(e->paint) && fx_input_reach(e->in, from, r);
+    case FX_OFFSET:
+        if (!fx_input_reach(e->in, from, r)) return false;
+        r[0] += e->f[0];
+        r[1] += e->f[1];
+        r[2] += e->f[0];
+        r[3] += e->f[1];
+        return true;
+    case FX_BLEND:
+        if (!fx_input_reach(e->in, from, r) || !fx_input_reach(e->in2, from, s)) return false;
+        if (s[0] < r[0]) r[0] = s[0];
+        if (s[1] < r[1]) r[1] = s[1];
+        if (s[2] > r[2]) r[2] = s[2];
+        if (s[3] > r[3]) r[3] = s[3];
+        return true;
+    case FX_CHAIN: {
+        fx_from inner;
+        memset(&inner, 0, sizeof(inner));
+        inner.fx = e->in2;
+        inner.from = from;
+        return fx_reach(e->in, &inner, r);
+    }
+    default: return false;
+    }
+}
+
+/* What an effect is given, drawn. */
+static void fx_input(gcanvas *v, const geffect *in, const fx_from *from)
+{
+    i32 d = v->depth;
+    if (in) {
+        fx_play(v, in, from);
+        return;
+    }
+    if (from->fx) {
+        fx_play(v, from->fx, from->from);
+        return;
+    }
+    cv_save(v, NULL, false, 255, MEGLER_GFX_BLEND_SRC_OVER, NULL);
+    if (cv_clip_rect(v, 0, 0, from->w, from->h, MEGLER_GFX_CLIP_INTERSECT)) list_play(v, from->list, from->depth);
+    while (v->depth > d) cv_restore(v);
+}
+
+/* One program at a time: a node drawn on the screen can be drawn into a bitmap of the app's meanwhile, with the same instance of it. */
+static mg_lock g_fx_run = MG_LOCK_NAMED("a RenderEffect's program");
+
+/*
+ * A RuntimeShader over the picture it is given (RenderEffect.createRuntimeShaderEffect), or over nothing (createShaderEffect with
+ * one). The picture is drawn into a bitmap at the canvas's scale, whole, since the program may look at any of it; the program is run
+ * for what of the canvas can be drawn on, its coordinates the node's, and what it makes is drawn as a bitmap. One that takes too
+ * long for a frame is run on fewer pixels from the next one on (fx.ns_pixel). One that ran away leaves the picture as it was.
+ */
+static MG_NOINLINE void fx_program(gcanvas *v, geffect *e, const fx_from *from)
+{
+    const float *clip = cv_state(v)->clip;
+    float inv[6], at[4], from_box[4], src[4], dst[4], m[6], own[6], scale, k, det;
+    i32 x0, y0, w, h, sx = 0, sy = 0;
+    gbitmap *in = NULL, *out;
+    gcanvas *t;
+    gpaint p;
+    bool ok;
+    u64 t0;
+    if (e->ran_away || !matrix_invert(cv_state(v)->m, inv)) {
+        fx_input(v, NULL, from);
+        return;
+    }
+    matrix_box(inv, clip[0], clip[1], clip[2], clip[3], at);
+    det = cv_state(v)->m[0] * cv_state(v)->m[4] - cv_state(v)->m[1] * cv_state(v)->m[3];
+    scale = (float)sqrt(fabs((double)det));
+    if (!(scale > 0.25f)) scale = 0.25f;
+    if (scale > 4) scale = 4;
+    for (;;) {
+        double pixels = (double)(at[2] - at[0]) * scale * (double)(at[3] - at[1]) * scale;
+        if ((pixels <= 3 << 20 && pixels * e->ns_pixel <= FX_PROGRAM_NS) || scale < 0.1f) break;
+        scale *= 0.7f;
+    }
+    x0 = whole(floor(at[0] * scale));
+    y0 = whole(floor(at[1] * scale));
+    w = whole(ceil(at[2] * scale)) - x0;
+    h = whole(ceil(at[3] * scale)) - y0;
+    if (w <= 0 || h <= 0 || (double)w * h > 16 << 20) return;
+    k = 1 / scale;
+    if (e->child) {
+        i32 sw, sh;
+        if (!fx_input_reach(NULL, from, from_box)) memcpy(from_box, at, sizeof(at));
+        sx = whole(floor(from_box[0] * scale));
+        sy = whole(floor(from_box[1] * scale));
+        sw = whole(ceil(from_box[2] * scale)) - sx;
+        sh = whole(ceil(from_box[3] * scale)) - sy;
+        if (sw > 0 && sh > 0 && (double)sw * sh <= 16 << 20) in = bm_new(sw, sh);
+        if (in) {
+            t = cv_make(in);
+            matrix_identity(m);
+            m[0] = m[4] = scale;
+            m[2] = (float)-sx;
+            m[5] = (float)-sy;
+            cv_matrix(t, m, true, NULL);
+            fx_input(t, NULL, from);
+            bm_settle(in);
+            cv_free(t);
+        }
+    }
+    out = bm_new(w, h);
+    if (!out) {
+        if (in) bm_free(in);
+        return;
+    }
+    m[0] = m[4] = k;
+    m[1] = m[3] = 0;
+    m[2] = (float)x0 * k;
+    m[5] = (float)y0 * k;
+    own[0] = own[4] = scale;
+    own[1] = own[3] = 0;
+    own[2] = (float)-sx;
+    own[5] = (float)-sy;
+    mg_lock_acquire(&g_fx_run);
+    if (e->child && in) mg_agsl_child_image(e->rs, e->child, (const u32 *)(const void *)in->px, in->w, in->h, in->stride, 0, 0, 3, 3, true, own);
+    else if (e->child) mg_agsl_child_none(e->rs, e->child);
+    t0 = mg_time_monotonic_ns();
+    ok = mg_agsl_render(e->rs, (u32 *)(void *)out->px, w, h, out->stride, m);
+    t0 = mg_time_monotonic_ns() - t0;
+    mg_lock_release(&g_fx_run);
+    e->ns_pixel = (float)t0 / (float)((double)w * h);
+    if (in) bm_free(in);
+    mg_note_once("gfx: a RenderEffect's AGSL program is run here, over %dx%d pixels in %.1f ms (said once)", (int)w, (int)h, (double)t0 / 1e6);
+    if (ok) {
+        bm_changed(out);
+        paint_unpack(NULL, 0, &p);
+        p.p.flags = scale != 1 ? MEGLER_GFX_FILTER_BITMAP : 0;
+        src[0] = src[1] = 0;
+        src[2] = (float)w;
+        src[3] = (float)h;
+        dst[0] = (float)x0 * k;
+        dst[1] = (float)y0 * k;
+        dst[2] = (float)(x0 + w) * k;
+        dst[3] = (float)(y0 + h) * k;
+        draw_bitmap(v, out, src, dst, &p, NULL);
+    } else {
+        e->ran_away = true;
+        mg_warn("gfx: a RenderEffect's AGSL program ran away (a loop of too many turns, or inputs nested too deep): its picture is drawn without it");
+        fx_input(v, NULL, from);
+    }
+    bm_free(out);
+}
+
+/* An effect drawn: its part done to what it is given. */
+static void fx_play(gcanvas *v, const geffect *e, const fx_from *from)
+{
+    const i32 d = v->depth;
+    float r[4], m[6];
+    bool boxed;
+    gpaint p;
+    if (cv_state(v)->empty) return;
+    boxed = fx_reach(e, from, r);
+    if (boxed && (!(r[2] > r[0]) || !(r[3] > r[1]))) return;
+    switch (e->kind) {
+    case FX_BLUR:
+        /* (A picture whose edge is carried on is its layer's whole; else the layer has room for the blur round it.) */
+        if (e->f[0] > 0 || e->f[1] > 0) cv_save(v, boxed ? r : NULL, true, 255, MEGLER_GFX_BLEND_SRC_OVER, e->f);
+        fx_input(v, e->in, from);
+        break;
+    case FX_PAINT:
+        paint_unpack(e->paint, P_COUNT_MATRIX, &p);
+        p.p.color = 0xFF000000u;
+        p.p.blend = MEGLER_GFX_BLEND_SRC_OVER;
+        cv_save_layer(v, boxed ? r : NULL, &p.p);
+        fx_input(v, e->in, from);
+        break;
+    case FX_OFFSET:
+        cv_save(v, NULL, false, 255, MEGLER_GFX_BLEND_SRC_OVER, NULL);
+        matrix_identity(m);
+        m[2] = e->f[0];
+        m[5] = e->f[1];
+        cv_matrix(v, m, false, NULL);
+        fx_input(v, e->in, from);
+        break;
+    case FX_LIST: list_play(v, e->list, from->depth + 1); break;
+    case FX_BLEND:
+        paint_unpack(e->paint, P_COUNT, &p);
+        p.p.color = 0xFF000000u;
+        p.p.filter_mode = -1;
+        p.p.filter_matrix = NULL;
+        cv_save(v, boxed ? r : NULL, true, 255, MEGLER_GFX_BLEND_SRC_OVER, NULL);
+        fx_input(v, e->in, from);
+        cv_save_layer(v, boxed ? r : NULL, &p.p);
+        fx_input(v, e->in2, from);
+        break;
+    case FX_PROGRAM: fx_program(v, (geffect *)(uintptr_t)e, from); break;
+    case FX_CHAIN: {
+        fx_from inner;
+        memset(&inner, 0, sizeof(inner));
+        inner.fx = e->in2;
+        inner.from = from;
+        inner.depth = from->depth;
+        fx_play(v, e->in, &inner);
+        break;
+    }
+    default: break;
+    }
+    while (v->depth > d) cv_restore(v);
+}
+
+/* What an effect made of a node's list is given: the list, cut to the node's size. */
+static void fx_own(fx_from *own, gdlist *l, float w, float h, int depth)
+{
+    memset(own, 0, sizeof(*own));
+    own->list = l;
+    own->w = w;
+    own->h = h;
+    own->depth = depth;
+}
+
+/*
+ * A node drawn through its effect. The clips of the node cut what the effect makes, not what it is made of, and its layer's alpha,
+ * mode and filter are for that too; a translucent node is not cut to its bounds (RenderNodeDrawable, setViewProperties). What the
+ * frame walk found of the nodes in it is where they draw without the effect: none is left out by it.
+ */
+static MG_NOINLINE void node_through_effect(gcanvas *v, const gnode *n, gdlist *l, float w, float h, int depth)
+{
+    gcanvas *culled = t_cull_v;
+    float r[4];
+    bool boxed;
+    fx_from own;
+    gpaint p;
+    fx_own(&own, l, w, h, depth);
+    if ((n->flags & RN_CLIP_BOUNDS) && n->alpha >= 1) cv_clip_rect(v, 0, 0, w, h, MEGLER_GFX_CLIP_INTERSECT);
+    if (n->flags & RN_CLIP_RECT) cv_clip_rect(v, n->clip[0], n->clip[1], n->clip[2], n->clip[3], MEGLER_GFX_CLIP_INTERSECT);
+    if (n->flags & RN_CLIP_OUTLINE) node_clip_outline(v, n);
+    if (cv_state(v)->empty) return;
+    paint_unpack(n->flags & RN_LAYER_PAINT ? n->layer_paint : NULL, P_COUNT_MATRIX, &p);
+    p.p.color = (p.p.color & 0x00FFFFFFu) | (u32)n->layer_alpha << 24;
+    if (n->layer_alpha < 255 || p.p.blend != MEGLER_GFX_BLEND_SRC_OVER || p.p.filter_mode >= 0 || p.p.filter_matrix) {
+        boxed = fx_reach(n->fx, &own, r);
+        if (boxed && (!(r[2] > r[0]) || !(r[3] > r[1]))) return;
+        cv_save_layer(v, boxed ? r : NULL, &p.p);
+    }
+    t_cull_v = NULL;
+    fx_play(v, n->fx, &own);
+    t_cull_v = culled;
+}
+
 /*
  * A node drawn on a canvas as Android's RenderNodeDrawable draws it, with
  * the properties it has now: moved to (left, top), through its matrix; a
  * layer when it has one or is translucent, bounded by its own rectangle (and
  * its clip rectangle), put on with its alpha and the layer paint's mode;
  * otherwise clipped to its bounds when it clips to them, and to its clip
- * rectangle; then to its outline; then its list. Nothing is drawn of a node
+ * rectangle; then to its outline; then its list, through its effect when it
+ * has one (node_through_effect). Nothing is drawn of a node
  * with no list, no alpha, or an outline to clip to that is empty.
  */
 static void node_play(gcanvas *v, gnode *live, int depth)
@@ -4143,6 +4504,7 @@ static void node_play(gcanvas *v, gnode *live, int depth)
     l = live->list;
     if (l) l->refs++;
     copy = *live;
+    if (copy.fx) copy.fx->refs++;
     if (copy.outline_path && copy.outline_n > 0) {
         float *to = copy.outline_n <= (i32)MG_COUNT(outline_path) ? outline_path : (outline_made = (float *)mg_alloc(sizeof(float) * (size_t)copy.outline_n));
         memcpy(to, copy.outline_path, sizeof(float) * (size_t)copy.outline_n);
@@ -4156,6 +4518,7 @@ static void node_play(gcanvas *v, gnode *live, int depth)
     }
     if (!l || !(n->alpha > 0) || ((flags & RN_CLIP_OUTLINE) && !n->outline_kind) || ((flags & RN_LAYER) && blend == MEGLER_GFX_BLEND_DST)) {
         dl_unref(l);
+        fx_unref(copy.fx);
         free(outline_made);
         return;
     }
@@ -4168,6 +4531,7 @@ static void node_play(gcanvas *v, gnode *live, int depth)
         (t_cull_v == v && copy.seen_no == t_cull_no && !copy.seen_multi && (!copy.seen_any || !rects_meet(copy.seen_box, cv_state(v)->clip)))) {
         if (!cv_state(v)->empty) g_culled++;
         dl_unref(l);
+        fx_unref(copy.fx);
         free(outline_made);
         return;
     }
@@ -4180,6 +4544,14 @@ static void node_play(gcanvas *v, gnode *live, int depth)
     if (flags & RN_IDENTITY) memcpy(through, at, sizeof(through));
     else matrix_concat(at, n->m, through);
     cv_matrix(v, through, false, NULL);
+    if (n->fx) {
+        node_through_effect(v, n, l, w, h, depth);
+        while (v->depth > d0) cv_restore(v);
+        dl_unref(l);
+        fx_unref(copy.fx);
+        free(outline_made);
+        return;
+    }
     if (flags & RN_LAYER) {
         bounds[0] = bounds[1] = 0;
         bounds[2] = w;
@@ -5245,6 +5617,8 @@ static void walk_diff(const gnode *n, gdlist *was, gdlist *now, const wstate *ns
  */
 static void walk_node(gnode *live, const wstate *at, int mode, int depth, gbox *out)
 {
+    fx_from given;
+    gbox before;
     gnode n;
     gdlist *l, *was;
     wstate ns;
@@ -5258,6 +5632,7 @@ static void walk_node(gnode *live, const wstate *at, int mode, int depth, gbox *
     l = live->list;
     if (l) l->refs++;
     n = *live;
+    if (n.fx) n.fx->refs++;
     if (n.outline_kind == 2 && n.outline_path && n.outline_n > 0) ob_any = path_hull(n.outline_path, n.outline_n, ob);
     mg_lock_release(&g_lock);
     W.nodes++;
@@ -5267,14 +5642,22 @@ static void walk_node(gnode *live, const wstate *at, int mode, int depth, gbox *
     }
     draws = l && n.alpha > 0 && !((n.flags & RN_CLIP_OUTLINE) && !n.outline_kind) && !((n.flags & RN_LAYER) && blend == MEGLER_GFX_BLEND_DST);
     /* (A layer put on by another mode than SRC_OVER, or through a colour filter, changes all of it whatever is drawn into it.) */
-    all = (n.flags & RN_LAYER) && (blend != MEGLER_GFX_BLEND_SRC_OVER || filter >= 0);
+    all = n.fx || ((n.flags & RN_LAYER) && (blend != MEGLER_GFX_BLEND_SRC_OVER || filter >= 0));
     to[2] = n.left;
     to[5] = n.top;
     matrix_concat(at->m, to, ns.m);
     if (!(n.flags & RN_IDENTITY)) matrix_concat(ns.m, n.m, ns.m);
     lc[0] = lc[1] = -WALK_FAR;
     lc[2] = lc[3] = WALK_FAR;
-    if (n.flags & (RN_LAYER | RN_CLIP_BOUNDS)) {
+    /* (An effect draws as far as it reaches, and is cut to the node's bounds as node_through_effect cuts it.) */
+    if (n.fx) {
+        fx_own(&given, l, n.right - n.left, n.bottom - n.top, depth);
+        if (fx_reach(n.fx, &given, r)) {
+            rect_and(lc, r);
+            clips = true;
+        }
+    }
+    if (n.fx ? (n.flags & RN_CLIP_BOUNDS) && n.alpha >= 1 : (n.flags & (RN_LAYER | RN_CLIP_BOUNDS)) != 0) {
         r[0] = r[1] = 0;
         r[2] = n.right - n.left;
         r[3] = n.bottom - n.top;
@@ -5304,7 +5687,10 @@ static void walk_node(gnode *live, const wstate *at, int mode, int depth, gbox *
         }
     }
     if (!(ns.clip[2] > ns.clip[0]) || !(ns.clip[3] > ns.clip[1])) draws = false;
-    ns.whole = at->whole;
+    ns.whole = at->whole || n.fx;
+    /* (What changes in a node with an effect changes all the effect draws, wherever in it that is.) */
+    before = W.damage;
+    if (n.fx) memset(&W.damage, 0, sizeof(W.damage));
     /*
      * Any node moved, changed in its properties or new is damaged, a View's too: a View moved by offsetTopAndBottom, as a
      * ListView scrolls its rows, says only where it now is, and the place it left was the list's whole invalidation's
@@ -5336,6 +5722,10 @@ static void walk_node(gnode *live, const wstate *at, int mode, int depth, gbox *
     } else if (draws) {
         walk_list(l, &ns, mode, depth + 1, &box);
         if (all) box_add(&box, ns.clip);
+    }
+    if (n.fx) {
+        if (W.damage.any && draws) box_add(&W.damage, ns.clip);
+        box_add_box(&W.damage, &before);
     }
     mg_lock_acquire(&g_lock);
     was = live->seen_list;
@@ -5371,6 +5761,7 @@ static void walk_node(gnode *live, const wstate *at, int mode, int depth, gbox *
     }
     mg_lock_release(&g_lock);
     dl_unref(was);
+    fx_unref(n.fx);
     box_add_box(out, &box);
 }
 
@@ -6514,6 +6905,92 @@ N(G_rsRender)
     bm_changed(b);
 }
 
+/* ----------------------------------------------------- Gfx: RenderEffects */
+
+/*
+ * (int kind, float[3] or null, int[] paint or null, long list, long in, long in2) -> long: a RenderEffect's half here, one of FX_*
+ * with what the kind takes (geffect); the list and the effects it is made of are held. An effect made of effects too deep is the
+ * one it is made of.
+ */
+N(G_fxNew)
+{
+    const float *f = (const float *)elements(c->args[1].l, 'F', 3);
+    const i32 *paint = (const i32 *)elements(c->args[2].l, 'I', P_COUNT);
+    gdlist *l = dl_of(c->args[3].j);
+    geffect *in = fx_of(c->args[4].j), *in2 = fx_of(c->args[5].j), *e;
+    i32 kind = c->args[0].i, deep = 1, i;
+    if (kind < FX_BLUR || kind > FX_CHAIN || kind == FX_PROGRAM || (kind == FX_LIST && !l) || (kind == FX_CHAIN && (!in || !in2)) ||
+        ((kind == FX_PAINT || kind == FX_BLEND) && !paint))
+        return;
+    if (in) deep = in->deep + 1;
+    if (in2 && in2->deep >= deep) deep = in2->deep + 1;
+    if (deep > FX_DEPTH) {
+        mg_note_once("gfx: RenderEffects made of each other more than %d deep: what is beyond is left out", FX_DEPTH);
+        c->ret.j = handle(fx_ref(in ? in : in2));
+        return;
+    }
+    e = (geffect *)mg_alloc(sizeof(*e));
+    e->magic = FX_MAGIC;
+    e->refs = 1;
+    e->kind = kind;
+    e->deep = deep;
+    for (i = 0; f && i < 3; i++) e->f[i] = number(f[i], 0);
+    if (paint) {
+        const bool matrix = paint[P_CFMODE] == CF_MATRIX;
+        memcpy(e->paint, paint, sizeof(i32) * (matrix && length_of(c->args[2].l) >= P_COUNT_MATRIX ? P_COUNT_MATRIX : P_COUNT));
+        if (matrix && length_of(c->args[2].l) < P_COUNT_MATRIX) e->paint[P_CFMODE] = -1;
+    }
+    if (l) dl_ref(l);
+    e->list = l;
+    e->in = fx_ref(in);
+    e->in2 = fx_ref(in2);
+    c->ret.j = handle(e);
+}
+
+/* (long rs, String input or null) -> long: a RuntimeShader as an effect, as its uniforms and inputs are now; 0 where the program has no such input. */
+N(G_fxProgram)
+{
+    mg_agsl *s = rs_of(c->args[0].j);
+    const char *name = c->args[1].l ? mg_dvm_string_utf8(c->args[1].l) : NULL;
+    geffect *e;
+    size_t n;
+    if (!s || (name && mg_agsl_kind(s, name) != MG_AGSL_SHADER)) return;
+    s = mg_agsl_copy(s);
+    if (!s) return;
+    e = (geffect *)mg_alloc(sizeof(*e));
+    e->magic = FX_MAGIC;
+    e->refs = 1;
+    e->kind = FX_PROGRAM;
+    e->deep = 1;
+    e->rs = s;
+    if (name) {
+        n = strlen(name) + 1;
+        e->child = (char *)mg_alloc(n);
+        memcpy(e->child, name, n);
+    }
+    c->ret.j = handle(e);
+}
+
+/* (long effect): the Java's RenderEffect is gone. The effect stays while a node or another effect has it. */
+N(G_fxFree) { fx_unref(fx_of(c->args[0].j)); }
+
+/* (long node, long effect or 0): RenderNode.setRenderEffect, handed over with the node's properties (rnSet). */
+N(G_rnEffect)
+{
+    gnode *n = rn_of(c->args[0].j);
+    geffect *e = fx_ref(fx_of(c->args[1].j)), *old;
+    if (!n) {
+        fx_unref(e);
+        return;
+    }
+    mg_lock_acquire(&g_lock);
+    old = n->fx;
+    n->fx = e;
+    if (old != e) n->ver++;
+    mg_lock_release(&g_lock);
+    fx_unref(old);
+}
+
 /* ------------------------------------------------------------- Gfx: paths */
 
 /* (float[] path, int n, float[4] out): Path.computeBounds. Zeros for a path with nothing in it. */
@@ -7048,6 +7525,10 @@ static const mg_jhle k_gfx[] = {
     { "megler/Gfx", "rnSet", "(J[F[I[F[I)V", G_rnSet },
     { "megler/Gfx", "rnShadow", "(JFFII)V", G_rnShadow },
     { "megler/Gfx", "rnDefer", "(JZ)V", G_rnDefer },
+    { "megler/Gfx", "rnEffect", "(JJ)V", G_rnEffect },
+    { "megler/Gfx", "fxNew", "(I[F[IJJJ)J", G_fxNew },
+    { "megler/Gfx", "fxProgram", "(JLjava/lang/String;)J", G_fxProgram },
+    { "megler/Gfx", "fxFree", "(J)V", G_fxFree },
     { "megler/Gfx", "damage", "(JII[IZZ)Z", G_damage },
     { "megler/Gfx", "rnBytes", "(J)J", G_rnBytes },
     { NULL, NULL, NULL, NULL },

@@ -22,7 +22,8 @@
 //    manager does: a window with a scroll container is resized.
 //  - meglerWillNotDraw, which the original does not have: setWillNotDraw's flag, set without calling it, for ViewGroup's
 //    constructor (overlaid; see there).
-//  - setRenderEffect is kept, and drawFromParent draws a view whose effect blurs into a layer that is put onto what is under
+//  - setRenderEffect is the view's node's (android.graphics.RenderNode, overlaid), which is drawn through it. A view with no
+//    list of its own is drawn into a layer that is put onto what is under
 //    it blurred (Canvas.meglerSaveLayerBlur, the shell's save_layer_blur), at the view's alpha. The original did nothing with
 //    it, and Instagram's sign-up screen, pastel patches blurred into one another, was hard-edged bands.
 //  - makeOptionalFitsSystemWindows is kept (ViewGroup's passes it to the children), and a view so marked that fits system
@@ -2162,6 +2163,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (!sQuiet && (!self || mVisibility == VISIBLE || mAnimation != null)) meglerTellParents(this, this);
         meglerDamage(l, t, r, b, self);
     }
+    private static final float MEGLER_FAR = 1 << 20;
     /** Megler: that rectangle of the view's box drawn again on the screen, every list as it is (meglerDirty without the lists). */
     final void meglerDamage(float l, float t, float r, float b, boolean self) {
         megler.ViewRoot root = mRoot;
@@ -2171,6 +2173,8 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         View v = this;
         for (;;) {
             if (v.mAnimation != null) { root.invalidate(this); return; }
+            // (What changes in a view drawn through an effect changes all of what the effect makes, as far as nothing cuts it.)
+            if (v.mRenderEffect != null) box.set(-MEGLER_FAR, -MEGLER_FAR, MEGLER_FAR, MEGLER_FAR);
             ViewGroup p = v.mParent;
             if (p != null && p.getClipChildren() && !box.intersect(0, 0, v.getWidth(), v.getHeight())) return;
             if (!v.hasIdentityMatrix()) v.getMatrix().mapRect(box);
@@ -2344,9 +2348,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (mClipBounds != null) c.clipRect(mClipBounds);
         if (mRevealClip != null) { Path p = new Path(); p.addCircle(mRevealClip[0], mRevealClip[1], mRevealClip[2], Path.Direction.CW); c.clipPath(p); }
         // Megler: a view drawn through a list of its own is clipped to its outline by its node (meglerNodeOutline). One with no
-        // list, or blurred, is clipped here, its background's bounds made its size first, as its draw makes them.
+        // list is clipped here, its background's bounds made its size first, as its draw makes them.
         boolean listed = w > 0 && h > 0 && meglerListable() && meglerListsOn();
-        if (getClipToOutline() && mOutlineProvider != null && (!listed || meglerBlurred())) {
+        if (getClipToOutline() && mOutlineProvider != null && !listed) {
             if (mBackground != null) mBackground.setBounds(0, 0, w, h);
             Outline o = new Outline();
             o.setAlpha(1f);
@@ -2365,8 +2369,9 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         if (sMeglerTraceDraw) meglerTraceDraw(c, parent, alpha, null);
         /* a view with a layer (software or hardware) draws into one of its own, as Android's: its blending (a DST_IN mask, a CLEAR)
            then stays inside it instead of reaching what is under it in the window */
-        /* a view with a blur RenderEffect draws into a layer that is put onto what is under it blurred (the shell's save_layer_blur) */
-        if (meglerBlurred()) {
+        /* a view with a blur RenderEffect and no list draws into a layer that is put onto what is under it blurred (the shell's
+           save_layer_blur); one with a list is drawn through its effect by its node */
+        if (!listed && mRenderEffect != null && mRenderEffect.meglerBlurs()) {
             int a = Math.round(alpha * 255);
             if (mLayerPaint != null) a = a * mLayerPaint.getAlpha() / 255;
             c.meglerSaveLayerBlur(0, 0, w, h, a, mRenderEffect.meglerBlurX(), mRenderEffect.meglerBlurY(), mRenderEffect.meglerClamp());
@@ -2475,6 +2480,7 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
             n.meglerSetView();
             n.setElevation(mElevation);
             n.setTranslationZ(mTranslationZ);
+            if (mRenderEffect != null) n.setRenderEffect(mRenderEffect);
             mMeglerNode = n;
         }
         return n;
@@ -2573,14 +2579,14 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
      * whose bounds were empty when the parent recorded the card. Its outline was a rectangle of nothing, and neither the card
      * nor its button was ever drawn, scrolled to or not (0.1.0.685, a Lumia 650).
      *
-     * A blurred view is clipped by its parent still (drawFromParent): Android clips the blurred picture to the outline, not
-     * what is blurred. The Outline is one for all (the main thread's), as Android's AttachInfo has one.
+     * What a view's RenderEffect makes of it is clipped so, not what it is made of (mg_java_gfx.c, node_through_effect), as on
+     * Android. The Outline is one for all (the main thread's), as Android's AttachInfo has one.
      */
     private static final Outline sMeglerOutline = new Outline();
     /** The node has the view's outline as it was when its list was recorded last: a view neither clipped to it nor raised does without. */
     private boolean mMeglerOutlined;
     private void meglerNodeOutline(android.graphics.RenderNode n) {
-        boolean clip = getClipToOutline() && !meglerBlurred();
+        boolean clip = getClipToOutline();
         mMeglerOutlined = mOutlineProvider != null && (clip || getZ() > 0);
         if (!mMeglerOutlined) {
             n.meglerViewOutline(null, false);
@@ -2592,9 +2598,6 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
         mOutlineProvider.getOutline(this, o);
         n.meglerViewOutline(o, clip);
     }
-
-    /** Whether the view is drawn blurred, through a layer of the shell's (drawFromParent): its RenderEffect's blur. */
-    private boolean meglerBlurred() { return mRenderEffect != null && mRenderEffect.meglerBlurs(); }
 
     /**
      * Megler: before a frame, every invalid list of this view's subtree under a valid one recorded again where it stands. One
@@ -3743,10 +3746,11 @@ public class View implements Drawable.Callback, KeyEvent.Callback, android.view.
     public void setOpticalInsets(android.graphics.Insets p0) { meglerFill = megler.Fill.put(meglerFill, "OpticalInsets", p0); }
     public void setPendingCredentialRequest(android.credentials.GetCredentialRequest p0, android.os.OutcomeReceiver p1) {}
     public void setPreferKeepClearRects(java.util.List p0) { meglerFill = megler.Fill.put(meglerFill, "PreferKeepClearRects", p0); }
-    /** The view drawn through its effect: a blur is drawn (drawFromParent), its other kinds are not (android.graphics.RenderEffect, overlaid). */
+    /** The view drawn through its effect, by its node (meglerNode); of one with no list, a TextureView or a WebView, a blur alone (drawFromParent). */
     public void setRenderEffect(android.graphics.RenderEffect effect) {
         if (effect == mRenderEffect) return;
         mRenderEffect = effect;
+        if (mMeglerNode != null) mMeglerNode.setRenderEffect(effect);
         invalidateParent();
         invalidate(true);
     }

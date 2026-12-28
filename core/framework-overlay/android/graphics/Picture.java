@@ -38,6 +38,8 @@ public class Picture {
         if (mList != 0) megler.Gfx.dlFree(mList);
         mList = list;
     }
+    /** Megler: what was recorded, the core's list, for who holds it on by itself (RenderEffect). */
+    long meglerList() { return mList; }
     public int getWidth() { return w; }
     public int getHeight() { return h; }
     public boolean requiresHardwareAcceleration() { return false; }

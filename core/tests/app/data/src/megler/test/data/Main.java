@@ -20918,6 +20918,12 @@ public class Main extends Activity {
         step("states", () -> (detail = States.all(this)).isEmpty());
         step("list-positions", () -> (detail = Lists.all(this)).isEmpty());
         step("outlines", () -> (detail = Outlines.all(this)).isEmpty());
+        /*
+         * RenderEffects, of a node and of a view: a blur, a colour filter, an offset, a bitmap, a shader, two blended or chained, a
+         * RuntimeShader over the picture; and a part drawn alone is what the whole has there. A node's drew nothing of any (Compose's
+         * Modifier.blur), a view's nothing but a blur (#129).
+         */
+        step("render-effects", () -> (detail = Effects.all(this)).isEmpty());
         step("shadows", () -> (detail = Shadows.all(this)).isEmpty());
         step("resource-addresses", () -> (detail = Addresses.all(this)).isEmpty());
         step("nine-patches", () -> (detail = NinePatches.all(this)).isEmpty());
