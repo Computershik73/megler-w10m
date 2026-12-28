@@ -42,6 +42,7 @@ int eraseApp(const std::string& package, const std::string& prefix);
 /// pixels of 1280x720 for a GPU that was sized for games of its day.
 constexpr const char* renderCap = "megler.renderCap";
 constexpr int renderCapDefault = 1280;
+inline int renderCapDefaultFor(bool pc) { return pc ? 0 : renderCapDefault; }
 
 /// Where an app is told the phone is (player/LocationHost.h): "phone", where
 /// Windows finds it, or "set", the place in locationPlace instead -- for
@@ -69,6 +70,9 @@ constexpr const char* gles = "megler.gles";
 /// Whether apps are told the phone is dark (Configuration.uiMode's night, player/PhoneState.h): "light", "dark", or
 /// empty: as Windows' theme is.
 constexpr const char* appTheme = "megler.appTheme";
+
+/// A PC's window: "portrait", or "landscape" or empty.
+constexpr const char* windowShape = "megler.windowShape";
 
 /// Which Google Play services an app starts with (shell/AppPackage.h, serviceApk): "google", Google's own, or "microg",
 /// microG's, which takes far less memory and has fewer of Google's APIs. Empty: Google's own.
