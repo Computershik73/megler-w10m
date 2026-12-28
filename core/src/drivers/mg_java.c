@@ -2213,6 +2213,9 @@ N(Native_openUrl)
     if (s->open_url) s->open_url(s->user, text_of(c->args[0].l));
 }
 
+/* webTabs(): whether a browser's Custom Tab is to be a screen of the app's own (megler_system_host.web_tabs, megler.BrowserTab). */
+N(Native_webTabs) { c->ret.z = J.config->system.web_tabs; }
+
 /* installApk(path, name): an APK or a bundle of APKs the app wants installed, by its path in the app's files; true when the shell took it. */
 N(Native_installApk)
 {
@@ -2239,12 +2242,19 @@ N(Native_installFolder)
     free(host);
 }
 
-/* nativeVibrate(ms): the phone's vibration on for so long, 0: off, below 0 only whether there is one (megler_system_host.vibrate). */
+/*
+ * nativeVibrate(ms, strength): the phone's vibration on for so long, 0: off, below 0 only whether there is one, as strongly as 1 to 255 say, -1 as it does by itself
+ * (megler_system_host.vibrate_at, or vibrate where its strength is not to be set). nativeStrengths(): whether it is.
+ */
 N(Vibration_nativeVibrate)
 {
     const megler_system_host *s = &J.config->system;
-    c->ret.i = s->vibrate && !mg_flag("no-vibration") ? s->vibrate(s->user, c->args[0].i) : 0;
+    if (mg_flag("no-vibration")) c->ret.i = 0;
+    else if (s->vibrate_at) c->ret.i = s->vibrate_at(s->user, c->args[0].i, c->args[1].i);
+    else c->ret.i = s->vibrate ? s->vibrate(s->user, c->args[0].i) : 0;
 }
+
+N(Vibration_nativeStrengths) { c->ret.z = J.config->system.vibrate_at != NULL; }
 
 /* nativePointer(shape): the mouse pointer over the app's window looks so now (megler_system_host.pointer). */
 N(ViewRoot_nativePointer)
@@ -2993,19 +3003,23 @@ N(Native_backDone)
     mg_lock_release(&B.lock);
 }
 
-/* Native.toBack(): the app went to the back (AppRunner.moveTaskToBack). */
+/* Native.toBack(): the app went to the back (AppRunner.moveTaskToBack). Where the shell can put its window behind (megler_system_host.to_back) it does. */
 N(Native_toBack)
 {
+    const megler_system_host *s = &J.config->system;
     bool late;
     (void)c;
     back_init();
     mg_lock_acquire(&B.lock);
     late = !B.waiting;
-    if (late) B.late_ns = mg_time_monotonic_ns();
-    else B.left = B.sent;
+    if (!late) B.left = B.sent;
+    else if (!s->to_back) B.late_ns = mg_time_monotonic_ns();
     mg_cond_broadcast(&B.cond);
     mg_lock_release(&B.lock);
-    if (late) mg_info("java: the app went to the back with no Back waiting: the next Back within five seconds is the system's");
+    if (late && s->to_back) {
+        mg_info("java: the app went to the back by itself: the shell puts its window behind");
+        s->to_back(s->user);
+    } else if (late) mg_info("java: the app went to the back with no Back waiting: the next Back within five seconds is the system's");
 }
 
 N(Native_requestGamepad) {
@@ -3160,9 +3174,11 @@ static const mg_jhle k_native[] = {
     { "megler/Native", "paletteTone", NULL, Native_paletteTone },
     { "megler/Native", "dnsServers", NULL, Native_dnsServers },
     { "megler/Native", "traffic", NULL, Native_traffic },
-    { "megler/Vibration", "nativeVibrate", "(I)I", Vibration_nativeVibrate },
+    { "megler/Vibration", "nativeVibrate", "(II)I", Vibration_nativeVibrate },
+    { "megler/Vibration", "nativeStrengths", "()Z", Vibration_nativeStrengths },
     { "megler/ViewRoot", "nativePointer", "(I)V", ViewRoot_nativePointer },
     { "megler/Native", "openUrl", NULL, Native_openUrl },
+    { "megler/Native", "webTabs", NULL, Native_webTabs },
     { "megler/Native", "exit", NULL, Native_exit },
     { "megler/Native", "backDone", NULL, Native_backDone },
     { "megler/Native", "toBack", NULL, Native_toBack },
@@ -6333,20 +6349,24 @@ static void java_stop(void)
 /* The surface is another (mg_run_set_surface): the main loop looks at it at once (surface_news). */
 static void java_resize(void) { main_wake(); }
 
-static int java_back(unsigned quiet_ms, unsigned max_ms)
+static int java_back(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*answered)(int verdict, void *user), void *user)
 {
-    const u64 ms = 1000000ull, start = mg_time_monotonic_ns();
+    const u64 ms = 1000000ull, start = mg_time_monotonic_ns(), tell_by = start + (u64)by_ms * ms;
     u64 quiet_from = 0;
     int verdict = MEGLER_BACK_TAKEN;
-    bool answered;
+    bool got_answer, told = !answered;
     u32 seq;
-    if (!java_runs()) return MEGLER_BACK_TAKEN;
+    if (!java_runs()) {
+        if (answered) answered(MEGLER_BACK_TAKEN, user);
+        return MEGLER_BACK_TAKEN;
+    }
     back_init();
     mg_lock_acquire(&B.lock);
     if (B.late_ns && start - B.late_ns < 5000 * ms) {
         B.late_ns = 0;
         mg_lock_release(&B.lock);
         mg_info("java: Back after the app went to the back by itself: the system's, not the app's");
+        if (answered) answered(MEGLER_BACK_LEAVE, user);
         return MEGLER_BACK_LEAVE;
     }
     B.late_ns = 0;
@@ -6377,13 +6397,24 @@ static int java_back(unsigned quiet_ms, unsigned max_ms)
         }
         /* No answer in time, or nothing more within quiet_ms of a quiet one: the app's. */
         if (now >= until) break;
+        /* (Whoever has to say by then whose the key is hears that it is the app's: it is slow, or said nothing new yet and may leave a moment
+           later, as one whose Back goes on to JavaScript or Dart. The shell's own call, not under the lock the main thread answers by.) */
+        if (!told && now >= tell_by) {
+            told = true;
+            mg_lock_release(&B.lock);
+            answered(MEGLER_BACK_TAKEN, user);
+            mg_lock_acquire(&B.lock);
+            continue;
+        }
+        if (!told && tell_by < until) until = tell_by;
         mg_cond_wait_ns(&B.cond, &B.lock, until - now);
     }
-    answered = B.answered == seq;
+    got_answer = B.answered == seq;
     B.waiting = false;
     mg_lock_release(&B.lock);
+    if (!told) answered(verdict, user);
     mg_info("java: Back: %s, in %u ms", verdict == MEGLER_BACK_LEAVE ? "the app went to the back" : verdict == MEGLER_BACK_ENDED ? "the app ended its last activity"
-            : quiet_from ? "the app showed nothing new" : answered ? "the app took it" : "no answer in time", (unsigned)((mg_time_monotonic_ns() - start) / ms));
+            : quiet_from ? "the app showed nothing new" : got_answer ? "the app took it" : "no answer in time", (unsigned)((mg_time_monotonic_ns() - start) / ms));
     return verdict;
 }
 

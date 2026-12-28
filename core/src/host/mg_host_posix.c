@@ -8011,6 +8011,65 @@ static int prefix_of(const struct sockaddr *mask, int family)
     return n;
 }
 
+#if defined(__QNXNTO__)
+/*
+ * BlackBerry 10's networking service keeps each interface's name servers in a PPS object besides,
+ * /pps/services/networking/interfaces/<interface> ("connected:b:true", "nameservers:json:[\"192.168.0.254\"]"). The
+ * connected interfaces' first, then any other's that has name servers; each address once.
+ */
+static int qnx_dns_servers(char (*out)[48], int max)
+{
+    static const char *const dir = "/pps/services/networking/interfaces";
+    int n = 0, pass;
+    for (pass = 0; pass < 2 && n < max; pass++) {
+        DIR *d = opendir(dir);
+        struct dirent *e;
+        if (!d) break;
+        while (n < max && (e = readdir(d)) != NULL) {
+            char path[300], buf[2048], addr[64];
+            const char *p, *end;
+            bool connected;
+            FILE *f;
+            size_t len;
+            if (e->d_name[0] == '.') continue;
+            snprintf(path, sizeof(path), "%s/%s", dir, e->d_name);
+            f = fopen(path, "r");
+            if (!f) continue;
+            len = fread(buf, 1, sizeof(buf) - 1, f);
+            fclose(f);
+            buf[len] = 0;
+            connected = strstr(buf, "connected:b:true") != NULL || strstr(buf, "up:b:true") != NULL;
+            if ((pass == 0) != connected) continue;
+            p = strstr(buf, "nameservers:json:");
+            if (!p) continue;
+            p += 17;
+            end = strchr(p, '\n');
+            if (!end) end = p + strlen(p);
+            while (p < end && n < max) {
+                const char *q = memchr(p, '"', (size_t)(end - p)), *r;
+                unsigned char probe[16];
+                int i;
+                bool seen = false;
+                if (!q) break;
+                r = memchr(q + 1, '"', (size_t)(end - q - 1));
+                if (!r) break;
+                if ((size_t)(r - q - 1) < sizeof(addr)) {
+                    memcpy(addr, q + 1, (size_t)(r - q - 1));
+                    addr[r - q - 1] = 0;
+                    if (inet_pton(AF_INET, addr, probe) == 1 || inet_pton(AF_INET6, addr, probe) == 1) {
+                        for (i = 0; i < n && !seen; i++) seen = !strcmp(out[i], addr);
+                        if (!seen) mg_strlcpy(out[n++], addr, sizeof(out[0]));
+                    }
+                }
+                p = r + 1;
+            }
+        }
+        closedir(d);
+    }
+    return n;
+}
+#endif
+
 /* The name servers of /etc/resolv.conf, in its order, each once. */
 #if defined(__QNXNTO__)
 /*
@@ -8042,7 +8101,8 @@ int mg_net_dns_servers(char (*out)[48], int max)
         }
         named = false;
     }
-    return n;
+    /* (None there: the networking service's word of them, interface by interface.) */
+    return n ? n : qnx_dns_servers(out, max);
 }
 #else
 int mg_net_dns_servers(char (*out)[48], int max)

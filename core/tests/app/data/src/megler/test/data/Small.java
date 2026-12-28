@@ -432,6 +432,16 @@ final class Small {
         said.append("; ").append(view.isHapticFeedbackEnabled()).append(' ').append(view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS));
         view.setHapticFeedbackEnabled(false);
         said.append(' ').append(view.performHapticFeedback(android.view.HapticFeedbackConstants.LONG_PRESS));
+        // As strongly as asked, where the phone can.
+        said.append("; ").append(v.hasAmplitudeControl());
+        Thread.sleep(60);
+        v.vibrate(android.os.VibrationEffect.createWaveform(new long[] { 41, 42, 43 }, new int[] { 100, 0, 255 }, -1));
+        Thread.sleep(300);
+        // (A click at half its strength: Android 11's, which the SDK this is made with has not.)
+        final Object half = android.os.VibrationEffect.class.getMethod("startComposition").invoke(null);
+        half.getClass().getMethod("addPrimitive", int.class, float.class).invoke(half, 1, 0.5f);
+        v.vibrate((android.os.VibrationEffect) half.getClass().getMethod("compose").invoke(half));
+        Thread.sleep(100);
         return said.toString();
     }
 }

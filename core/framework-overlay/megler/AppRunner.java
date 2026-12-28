@@ -128,7 +128,9 @@ public final class AppRunner {
      */
     private static final java.util.Set<String> PERMISSION_SCREENS = new java.util.HashSet<>(java.util.Arrays.asList(
         "android.intent.action.MANAGE_PERMISSIONS", "android.intent.action.MANAGE_APP_PERMISSIONS", "android.intent.action.MANAGE_PERMISSION_APPS",
-        "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE"));
+        "android.intent.action.REVIEW_PERMISSIONS", "android.intent.action.REVIEW_PERMISSION_USAGE", "android.intent.action.MANAGE_PERMISSION_USAGE",
+        "android.intent.action.MANAGE_APP_PERMISSION", "android.intent.action.REVIEW_PERMISSION_HISTORY", "android.intent.action.REVIEW_PERMISSION_DECISIONS",
+        "android.intent.action.AUTO_REVOKE_PERMISSIONS", Intent.ACTION_MANAGE_UNUSED_APPS));
     /*
      * Android's screens where the phone's lock is set (DevicePolicyManager.ACTION_SET_NEW_PASSWORD, Settings' security page)
      * and its fingerprints or face enrolled: Windows' sign-in options, where the phone's PIN and Windows Hello are set up --
@@ -647,7 +649,7 @@ public final class AppRunner {
         java.util.ArrayList<ProviderInfo> list = new java.util.ArrayList<>();
         for (Manifest.Component p : ordered) {
             ProviderInfo info = new ProviderInfo();
-            info.name = p.name; info.authority = p.authorities; info.packageName = Native.packageName(); info.exported = p.exported; info.metaData = p.metaData; info.grantUriPermissions = p.grantUriPermissions;
+            info.name = p.name; info.authority = Manifest.authorities(p); info.packageName = Native.packageName(); info.exported = p.exported; info.metaData = p.metaData; info.grantUriPermissions = p.grantUriPermissions;
             info.splitName = p.split;
             info.initOrder = p.initOrder;
             info.applicationInfo = android.content.pm.ApplicationInfo.self();
@@ -1172,6 +1174,7 @@ public final class AppRunner {
         if (u != null && (Intent.ACTION_VIEW.equals(action) || Intent.ACTION_SENDTO.equals(action) || action == null || "android.intent.action.DIAL".equals(action))) {
             String s = u.toString();
             if (s.startsWith("market://")) s = "https://play.google.com/store/apps/" + s.substring(9);
+            if (BrowserTab.takes(i)) { tab(from, i, request); return; }
             Native.openUrl(s);
             return;
         }
@@ -1222,7 +1225,7 @@ public final class AppRunner {
         // of what can go (ui/FreeSpaceScreen.cpp), which has a link to Windows' storage settings; the shell opens Megler on it
         // (player/SystemHost.cpp), or Windows' settings where it cannot. Android's Settings opens it from Storage's "Free up
         // space" and ended on the ActivityNotFoundException below (report #278).
-        if ("android.os.storage.action.MANAGE_STORAGE".equals(action)) {
+        if ("android.os.storage.action.MANAGE_STORAGE".equals(action) || Intent.ACTION_MANAGE_PACKAGE_STORAGE.equals(action)) {
             android.util.Log.d("Megler", "startActivity " + i + " -> Megler's page of what can be freed (megler:storage)");
             Native.openUrl("megler:storage");
             awaitWindowsPage(from instanceof Activity ? (Activity) from : top(), request);
@@ -1247,12 +1250,14 @@ public final class AppRunner {
             return;
         }
         boolean system = "android".equals(pkg) || "com.android.settings".equals(pkg) || "com.android.permissioncontroller".equals(pkg)
-            || "com.android.certinstaller".equals(pkg)
+            || "com.google.android.permissioncontroller".equals(pkg) || "com.android.certinstaller".equals(pkg)
             || (action != null && (action.startsWith("android.settings.") || action.startsWith("android.provider.Settings") || PERMISSION_SCREENS.contains(action)));
         if (system) {
             final Activity caller = from instanceof Activity ? (Activity) from : top();
             if (request >= 0 && caller != null) sHandler.post(() -> caller.meglerActivityResult(request, Activity.RESULT_CANCELED, null));
-            else if (Native.platformApp()) notHere(i, caller);
+            /* (Play Store's settings have a row for the apps not used for long, and name Google's permission controller: it ended there with
+               ActivityNotFoundException, on a BlackBerry Passport. Whoever tapped it is told why nothing opens.) */
+            else if (Native.platformApp() || Intent.ACTION_MANAGE_UNUSED_APPS.equals(action)) notHere(i, caller);
             return;
         }
         // Android's own Settings expects no such exception where it opens a screen of another of the system's apps: on a phone each is
@@ -1270,6 +1275,18 @@ public final class AppRunner {
     private static void notHere(Intent i, Activity over) {
         android.util.Log.w("Megler", "startActivity " + i + ": a screen of the system's that is not here");
         if (over != null) sHandler.post(() -> android.widget.Toast.makeText(over, Words.of("This screen is not in Megler"), android.widget.Toast.LENGTH_LONG).show());
+    }
+    /** A browser's Custom Tab as a screen of the app's, on top of whoever opened it (megler.BrowserTab). */
+    static void tab(Context from, Intent i, int request) {
+        final Activity caller = from instanceof Activity ? (Activity) from : top();
+        final Intent intent = new Intent(i);
+        sHandler.post(() -> {
+            try { launch(BrowserTab.NAME, intent, caller, request, SystemScreens.component(BrowserTab.NAME)); }
+            catch (Throwable t) {
+                android.util.Log.e("Megler", "a browser's tab was not opened", t);
+                Native.openUrl(intent.getDataString());
+            }
+        });
     }
     /* The process of Android's phone app, where the platform's telephony stack lives (startOwn). */
     private static final String PHONE_PROCESS = "com.android.phone";

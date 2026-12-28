@@ -297,12 +297,18 @@ MEGLER_API char *megler_bundle_unpack(const char *bundle_path, const char *apk_p
  *                                                             Android/data/<package>/files (getExternalFilesDir), or
  *                                                             into Android/data/<package> where it starts with files/
  *                                                             or cache/
+ *     data/data/<package>/..., data/user/0/<package>/...      the app's private files (/data/data/<package>), but for lib/
+ *     (Android/)data/<package>/shared_prefs/..., databases/, app_webview/, no_backup/, code_cache/, app_textures/,
+ *     device_protected/, and <package>/ before one of these   the same, as no app has them in Android/data
+ *
+ * The private files wait for the app in `storage_dir`/put-data/<package> and are put in their place as it next starts, each
+ * over the one that was there: only its own process may write there, and only before its databases are open.
  *
  * A folder every file of the ZIP is in, as a ZIP made of a folder has one ("Grand Theft Auto Vice City/" over a game's
  * files), is left out first, unless it is one of those above (Android, sdcard, storage, obb, data, the package), files or
  * cache. Another package's folders, and paths that would leave the app's, are left out. Files there already are written
  * over.
- * { "ok": true, "files": 3, "obbs": 1, "bytes": 123, "to": "<the app's storage>" } or { "ok": false, "error": "..." }.
+ * { "ok": true, "files": 3, "obbs": 1, "private": 0, "bytes": 123, "to": "<the app's storage>" } or { "ok": false, "error": "..." }.
  * Takes as long as the files take to write: not on the UI thread. Freed with megler_free.
  */
 MEGLER_API char *megler_data_zip_install(const char *zip_path, const char *storage_dir, const char *package,
@@ -1946,6 +1952,12 @@ typedef struct megler_display_host {
  * shell does it on its own thread. Any call left NULL: the app runs, and the log says what it asked.
  *   open_url     A link to open, UTF-8: what the app starts with Intent.ACTION_VIEW (or SENDTO, DIAL) when none of its own
  *                activities takes it -- an http(s) page, mailto:, tel:, a Play Store page (market:// made https://).
+ *   web_tabs     The browser open_url's web pages open in brings nobody back to the app, as BlackBerry 10's does not: a page an app
+ *                opens in a browser's Custom Tab, most of all to sign in, is shown on top of the app then, in the WebView
+ *                (megler.BrowserTab). False: open_url has it, as every other page.
+ *   to_back      The app goes to the back by itself (Activity.moveTaskToBack, an intent for the phone's home screen) while the shell
+ *                waits for no Back of its own: the shell puts its window behind, as the phone does with one of its own apps. NULL
+ *                where an app's shell cannot, as on Windows 10 Mobile: the next Back within five seconds is the system's then.
  *   share_text   Text the app shares (ACTION_SEND with EXTRA_TEXT), and its subject or NULL.
  *   install_apk  An APK or a bundle of APKs (megler_bundle_unpack) the app wants installed, a host path the shell can read
  *                (in the app's data folder or the shared storage): what it opens with ACTION_VIEW or
@@ -2021,6 +2033,8 @@ typedef struct megler_display_host {
  *   vibrate      The phone's vibration (android.os.Vibrator; megler.Vibration has the patterns): on for `ms` milliseconds from now, in place of what it
  *                did, five seconds at the most; 0: off; below 0: nothing changed. What it answers: 1 where there is one, 0 where nothing vibrates (a
  *                PC). At once, on any thread. Left NULL: none.
+ *   vibrate_at   The same as strongly as an app asks (VibrationEffect's amplitude): `strength` 1 to 255, or -1, as strongly as the phone does by itself.
+ *                Left NULL: its strength is not to be set (Vibrator.hasAmplitudeControl says so), and `vibrate` is called for all.
  *   pointer      The mouse pointer's shape over the app's window (View.setPointerIcon, View.onResolvePointerIcon), as it changes: Android's number for it,
  *                android.view.PointerIcon.TYPE_* -- 0 none is shown, 1000 the arrow, 1002 a hand, 1008 a text's beam, 1010 to 1021 the others; a
  *                picture of the app's own is said as the arrow. The app's main thread; returns at once. Left NULL: the shell's own pointer stays.
@@ -2121,6 +2135,9 @@ typedef struct megler_system_host {
     void *(MEGLER_CB *open_saved)(void *user, const char *path, int flags, int kind, int *error);
     bool (MEGLER_CB *remove_saved)(void *user, const char *path, int *error);
     bool (MEGLER_CB *share)(void *user, const megler_share *what);
+    int (MEGLER_CB *vibrate_at)(void *user, int ms, int strength);
+    bool web_tabs;
+    void (MEGLER_CB *to_back)(void *user);
 } megler_system_host;
 
 /*
@@ -2989,6 +3006,14 @@ MEGLER_API void megler_gamepad_axes(int device_id, const float *axes);
  */
 enum { MEGLER_BACK_TAKEN = 0, MEGLER_BACK_LEAVE = 1, MEGLER_BACK_ENDED = 2 };
 MEGLER_API int megler_back(unsigned quiet_ms, unsigned max_ms);
+/*
+ * megler_back_answered: as megler_back, for a shell that has to say soon whether the key is the app's -- BlackBerry 10's navigator takes
+ * one answer for each press of a Classic's Back, waits some 150 ms for it, and goes home where it is false or late. `answered` is
+ * called once, before this returns and on its thread: as soon as the app has gone to the back (MEGLER_BACK_LEAVE), ended its last
+ * activity (MEGLER_BACK_ENDED) or taken the key (MEGLER_BACK_TAKEN: a page or a dialog went); and where by_ms have gone by with none of
+ * these, with MEGLER_BACK_TAKEN. What this returns may be MEGLER_BACK_LEAVE all the same then: the shell puts the app away itself.
+ */
+MEGLER_API int megler_back_answered(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*answered)(int verdict, void *user), void *user);
 /* The touch keyboard's half of text entry, for a Java app: see megler_keyboard_host. Any thread. */
 MEGLER_API void megler_text_commit(const char *utf8);
 MEGLER_API void megler_text_key(int key);

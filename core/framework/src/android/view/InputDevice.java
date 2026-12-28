@@ -250,6 +250,19 @@ public final class InputDevice implements android.os.Parcelable {
         @Override public void vibrate(android.os.VibrationEffect e) {}
         @Override public void cancel() {}
     };
+    /**
+     * The vibrators of the device, never null: as getVibrator() the phone's one for the touch screen, and none (no ids) for the others. Chromium's
+     * GamepadDevice asks it as the first key or button of what it takes for a gamepad goes to a WebView (ContentUiEventHandler.dispatchKeyEvent) and
+     * calls getVibratorIds() on it without looking for null: with null the app ended there (Brochure on a BlackBerry Classic, 0.1.0.51).
+     */
+    public android.os.VibratorManager getVibratorManager() { return id == MEGLER_TOUCHSCREEN ? new android.os.VibratorManager() : NO_VIBRATORS; }
+    private static final android.os.VibratorManager NO_VIBRATORS = new android.os.VibratorManager() {
+        @Override public int[] getVibratorIds() { return new int[0]; }
+        @Override public android.os.Vibrator getVibrator(int id) { return NO_VIBRATOR; }
+        @Override public android.os.Vibrator getDefaultVibrator() { return NO_VIBRATOR; }
+        @Override public void vibrate(android.os.CombinedVibration v) {}
+        @Override public void cancel() {}
+    };
     @Override public String toString() {
         return "Input Device " + id + ": " + name + "\n  Descriptor: " + descriptor + "\n  Generation: " + generation + "\n  Location: "
             + (isExternal() ? "external" : "built-in") + "\n  Keyboard Type: " + (keyboardType == KEYBOARD_TYPE_ALPHABETIC ? "alphabetic"
@@ -281,7 +294,6 @@ public final class InputDevice implements android.os.Parcelable {
     public java.lang.String getKeyboardLayoutType() { return null; }
     public android.hardware.lights.LightsManager getLightsManager() { return null; }
     public android.hardware.SensorManager getSensorManager() { return null; }
-    public android.os.VibratorManager getVibratorManager() { return null; }
     public android.view.InputDevice.ViewBehavior getViewBehavior() { return null; }
     public boolean hasBattery() { return false; }
     public boolean hasSensor() { return false; }

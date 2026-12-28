@@ -1527,6 +1527,125 @@ out:
     mg_gl_standin_set_angle_images(false, false);
 }
 
+/* A context of its own current with no surface on another thread, while this one has its own so: whether it was, and what it was told of. */
+static struct { void *d, *ctx; bool made; void *surface; } g_aside;
+static MG_HOSTCB void aside_run(void *arg)
+{
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef void *(*current_fn)(int);
+    make_fn make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    current_fn surface = (current_fn)mg_egl_resolve("eglGetCurrentSurface");
+    (void)arg;
+    g_aside.made = make(g_aside.d, NULL, NULL, g_aside.ctx) != 0;
+    g_aside.surface = surface(0x3059);
+    make(g_aside.d, NULL, NULL, NULL);
+}
+
+/*
+ * BlackBerry 10's EGL (mg_gl_standin_set_blackberry), which makes no context current without a surface and no EGL image of
+ * a texture it finds incomplete: Chromium's ANGLE asks for both all the same, and has both (mg_egl.c, stand_in_for_none and
+ * texture_image_complete). A pbuffer for each context, made once and gone with it; the app told of none; and the
+ * texture's filter and what was bound as the app left them.
+ */
+static void test_blackberry(void)
+{
+    typedef void *(*display_fn)(void *);
+    typedef unsigned (*init_fn)(void *, int *, int *);
+    typedef unsigned (*choose_fn)(void *, const int *, void **, int, int *);
+    typedef void *(*create_fn)(void *, void *, void *, const int *);
+    typedef unsigned (*make_fn)(void *, void *, void *, void *);
+    typedef unsigned (*destroy_fn)(void *, void *);
+    typedef void *(*current_fn)(int);
+    typedef void *(*image_fn)(void *, void *, unsigned, void *, const int *);
+    typedef void (*names_fn)(i32, u32 *);
+    typedef void (*bind_fn)(u32, u32);
+    typedef void (*tex_image_fn)(u32, i32, i32, i32, i32, i32, u32, u32, const void *);
+    typedef void (*param_fn)(u32, u32, i32 *);
+    typedef void (*get_fn)(u32, i32 *);
+    static const int es2[] = { 0x3098, 2, 0x3038 };
+    static const u8 rgba[64] = { 9 };
+    display_fn get_display;
+    init_fn initialize;
+    choose_fn choose;
+    create_fn create;
+    make_fn make;
+    destroy_fn destroy, destroy_image;
+    current_fn surface;
+    image_fn create_image;
+    names_fn gen;
+    bind_fn bind;
+    tex_image_fn tex_image;
+    param_fn param;
+    get_fn get;
+    mg_gl_standin_stats before, during, after;
+    mg_thread *t;
+    void *d, *config = NULL, *ctx, *told, *image;
+    u32 tex[2] = { 0, 0 };
+    int major = 0, minor = 0, n = 0;
+    i32 filter = 0, bound = 0;
+    say("BlackBerry 10's EGL: contexts current with no surface, and images of incomplete textures");
+    mg_gl_standin_set_blackberry(true);
+    mg_egl_set_provider(mg_gl_standin);
+    get_display = (display_fn)mg_egl_resolve("eglGetDisplay");
+    initialize = (init_fn)mg_egl_resolve("eglInitialize");
+    choose = (choose_fn)mg_egl_resolve("eglChooseConfig");
+    create = (create_fn)mg_egl_resolve("eglCreateContext");
+    make = (make_fn)mg_egl_resolve("eglMakeCurrent");
+    destroy = (destroy_fn)mg_egl_resolve("eglDestroyContext");
+    destroy_image = (destroy_fn)mg_egl_resolve("eglDestroyImageKHR");
+    surface = (current_fn)mg_egl_resolve("eglGetCurrentSurface");
+    create_image = (image_fn)mg_egl_resolve("eglCreateImageKHR");
+    gen = (names_fn)mg_egl_resolve("glGenTextures");
+    bind = (bind_fn)mg_egl_resolve("glBindTexture");
+    tex_image = (tex_image_fn)mg_egl_resolve("glTexImage2D");
+    param = (param_fn)mg_egl_resolve("glGetTexParameteriv");
+    get = (get_fn)mg_egl_resolve("glGetIntegerv");
+    CHECK(get_display && initialize && choose && create && make && destroy && destroy_image && surface && create_image && gen && bind && tex_image && param && get);
+    if (!get_display || !initialize || !choose || !create || !make || !destroy || !destroy_image || !surface || !create_image || !gen || !bind || !tex_image ||
+        !param || !get)
+        goto out;
+    d = get_display(NULL);
+    CHECK(d && initialize(d, &major, &minor) && choose(d, NULL, &config, 1, &n) && n == 1);
+    mg_gl_standin_stats_get(&before);
+    ctx = create(d, config, NULL, es2);
+    memset(&g_aside, 0, sizeof(g_aside));
+    g_aside.d = d;
+    g_aside.ctx = create(d, config, NULL, es2);
+    CHECK(ctx && g_aside.ctx);
+    if (!ctx || !g_aside.ctx) goto out;
+    CHECK(make(d, NULL, NULL, ctx));
+    told = surface(0x3059);
+    CHECK(!told && !surface(0x305A));
+    t = mg_thread_start(aside_run, NULL, 0, "aside");
+    CHECK(t != NULL);
+    if (t) mg_thread_join(t);
+    CHECK(g_aside.made && !g_aside.surface);
+    CHECK(make(d, NULL, NULL, NULL) && make(d, NULL, NULL, ctx));
+    mg_gl_standin_stats_get(&during);
+    CHECK(during.surfaces_alive - before.surfaces_alive == 2);
+    gen(2, tex);
+    bind(0x0DE1, tex[0]);
+    tex_image(0x0DE1, 0, 0x1908, 4, 4, 0, 0x1908, 0x1401, rgba);
+    bind(0x0DE1, tex[1]);
+    image = create_image(d, ctx, 0x30B1, (void *)(mg_addr)tex[0], NULL);
+    get(0x8069, &bound);
+    CHECK(image != NULL && (u32)bound == tex[1]);
+    bind(0x0DE1, tex[0]);
+    param(0x0DE1, 0x2801, &filter);
+    CHECK_HEX((u32)filter, 0x2702);
+    if (image) CHECK(destroy_image(d, image));
+    CHECK(destroy(d, g_aside.ctx));
+    CHECK(destroy(d, ctx));
+    mg_gl_standin_stats_get(&after);
+    CHECK(after.surfaces_alive == before.surfaces_alive && after.contexts_alive == before.contexts_alive);
+    say("  two contexts current so at once, on two threads: %s; surfaces for them %d, left after them %d; an image of a texture without mipmaps %s, its filter 0x%x after it",
+        g_aside.made ? "yes" : "NO", (int)(during.surfaces_alive - before.surfaces_alive), (int)(after.surfaces_alive - before.surfaces_alive), image ? "made" : "NOT made",
+        (unsigned)filter);
+out:
+    mg_gl_standin_set_blackberry(false);
+    mg_egl_set_provider(mg_gl_standin);
+}
+
 /*
  * The stand-in's textures of one and two bytes a pixel (GL_ALPHA, GL_LUMINANCE, GL_LUMINANCE_ALPHA), read through a
  * framebuffer object as OpenGL samples them: alpha alone over black, luminance as grey, rows as the unpack alignment lays
@@ -3984,6 +4103,7 @@ int mg_gl_natives_tests_run(mg_test_sink sink, void *user, int *checks)
     test_buffer_images_hold();
     test_compressed_images();
     test_texture_images_kept();
+    test_blackberry();
     test_texture_formats();
     test_astc_textures();
     test_dec_packed();

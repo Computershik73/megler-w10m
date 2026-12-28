@@ -108,12 +108,14 @@ public final class MeglerCameraDevice extends CameraDevice {
                                         + android.os.Process.myUid() + ") cannot open camera \"" + id + "\" without camera permission");
         MeglerCameraDevice d = new MeglerCameraDevice(index, id, callback, executor);
         Thread t = new Thread(() -> {
+            if (use == megler.Permissions.GRANTED) MeglerCameras.cameraOpens(index);
             long h = use == megler.Permissions.GRANTED ? megler.CameraNative.open(index) : 0;
             synchronized (d.mLock) {
                 d.mHandle = h;
                 if (h == 0) d.mClosed = true;
             }
             if (h == 0) {
+                if (use == megler.Permissions.GRANTED) MeglerCameras.cameraCloses(index);
                 Log.e(TAG, "camera " + id + " could not be opened");
                 executor.execute(() -> callback.onError(d, StateCallback.ERROR_CAMERA_DISABLED));
             } else {
@@ -261,6 +263,7 @@ public final class MeglerCameraDevice extends CameraDevice {
             megler.CameraNative.close(h);
             Log.i(TAG, "camera " + mId + " closed");
             mExecutor.execute(() -> mCallback.onClosed(this));
+            MeglerCameras.cameraCloses(mIndex);
         }
     }
 

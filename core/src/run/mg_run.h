@@ -40,7 +40,7 @@ void mg_run_gamepad_axes(int device_id, const float *axes);
 char *mg_run_input_devices(void);
 /* A game controller's axes as last said (MEGLER_GAMEPAD_AXES of them): false where no game controller has that id. */
 bool mg_run_gamepad_axes_now(int device_id, float *axes);
-int mg_run_back(unsigned quiet_ms, unsigned max_ms);
+int mg_run_back(unsigned quiet_ms, unsigned max_ms, unsigned by_ms, void (*answered)(int verdict, void *user), void *user);
 void mg_run_set_paused(bool paused);
 void mg_run_set_focused(bool focused);
 /* How many times the app's window has had the focus again (mg_run_set_focused true): a refusal of Windows' kept until then (the camera's) is asked again. */
@@ -98,6 +98,13 @@ bool mg_run_clear_data_asked(const char *storage_dir, const char *package);
  */
 bool mg_run_clear_cache_if_asked(const char *data_dir, const char *storage_dir, const char *package);
 bool mg_run_clear_cache_asked(const char *storage_dir, const char *package);
+/*
+ * And last, the app's private files Install Data from ZIP left for it (megler_data_zip_install: <storage_dir>/put-data/<package>)
+ * put in their place, each over the one that was there; a database's journals of before (-journal, -wal, -shm) go, as they
+ * are another's. True when there were any.
+ */
+#define MG_RUN_PUT_DATA "put-data"
+bool mg_run_put_data_if_there(const char *data_dir, const char *storage_dir, const char *package);
 /* Whether a package is one of Google Play services' (or a microG of another name): its private files are in the shared folder's
    services, every app's to read. */
 bool mg_run_service_package(const char *package);

@@ -1196,6 +1196,7 @@ public class Main extends Activity {
         // Megler's page of what can go opens (the test sees the core say so), no ActivityNotFoundException (report #278).
         step("manage-storage", () -> {
             startActivity(new android.content.Intent("android.os.storage.action.MANAGE_STORAGE"));
+            startActivity(new android.content.Intent("android.intent.action.MANAGE_PACKAGE_STORAGE"));
             return true;
         });
         // An ordered broadcast with a result receiver, as Play Store sends its own receivers one when it takes an install up:
@@ -7483,8 +7484,11 @@ public class Main extends Activity {
             }
             try (android.content.res.AssetFileDescriptor afd = cr.openTypedAssetFileDescriptor(file, "text/*", null)) { said.append(' ').append(afd.getLength()); }
             try { cr.openTypedAssetFileDescriptor(file, "image/*", null).close(); said.append(" any"); } catch (java.io.FileNotFoundException e) { said.append(" refused"); }
+            final android.content.pm.ProviderInfo by = getPackageManager().resolveContentProvider("megler.test.streams", 0);
+            said.append(' ').append(by == null ? "unknown" : by.authority).append(' ')
+                .append(getPackageManager().getProviderInfo(new android.content.ComponentName(this, Streams.class), 0).authority);
             detail = said.toString();
-            return detail.equals("piped: through written 7 refused");
+            return detail.equals("piped: through written 7 refused megler.test.streams megler.test.streams");
         });
         /*
          * A CursorWindow through a parcel as the DataHolder of Google Play services writes its windows: the array in place, each
@@ -9843,7 +9847,7 @@ public class Main extends Activity {
         step("vibration", () -> {
             detail = Small.vibration(this);
             return ("true; ArrayIndexOutOfBoundsException; IllegalArgumentException IllegalArgumentException IllegalArgumentException; "
-                + "160 9223372036854775807 150; true true false").equals(detail);
+                + "160 9223372036854775807 150; true true false; true").equals(detail);
         });
         step("foreground-padding", () -> "10 8 90 102 false true false true".equals(detail = Small.foreground(this)));
         step("phone-and-memory", () -> "1 1 1 1 1 1 true false true true".equals(detail = Small.phoneAndMemory(this)));
@@ -21261,7 +21265,7 @@ public class Main extends Activity {
 
     /*
      * A sound's name as Android's Settings shows it under its row in Sound: the hidden Ringtone.getTitle, "None" for no sound,
-     * "Default (None)" for the default sound's address followed, "Unknown" for it not followed.
+     * "Default (Megler Marimba)" for the default sound's address followed, "Unknown" for it not followed.
      */
     private void ringtoneTitle() {
         step("ringtone-title", () -> {
@@ -21271,21 +21275,79 @@ public class Main extends Activity {
             // (the platform's own words, in the language the app has: framework-res's ringtone_silent and the others)
             android.content.res.Resources sys = android.content.res.Resources.getSystem();
             String none = sys.getString(sys.getIdentifier("ringtone_silent", "string", "android")), unknown = sys.getString(sys.getIdentifier("ringtone_unknown", "string", "android"));
-            String def = sys.getString(sys.getIdentifier("ringtone_default_with_actual", "string", "android"), none);
+            String def = sys.getString(sys.getIdentifier("ringtone_default_with_actual", "string", "android"), "Megler Marimba");
             boolean english = "en".equals(java.util.Locale.getDefault().getLanguage());
             detail = silent + " / " + followed + " / " + unfollowed;
-            return none.equals(silent) && def.equals(followed) && unknown.equals(unfollowed) && (!english || "None".equals(silent) && "Default (None)".equals(followed) && "Unknown".equals(unfollowed));
+            return none.equals(silent) && def.equals(followed) && unknown.equals(unfollowed)
+                    && (!english || "None".equals(silent) && "Default (Megler Marimba)".equals(followed) && "Unknown".equals(unfollowed));
+        });
+        // The phone's default sounds (megler.Sounds): what each address opens, their rows in MediaStore's internal volume, RingtoneManager's list of them, and a
+        // Ringtone that plays, stops and plays again -- an app that plays the default sound itself got null for one and ended.
+        step("default-sounds", () -> {
+            final StringBuilder bad = new StringBuilder();
+            final int[] types = { android.media.RingtoneManager.TYPE_RINGTONE, android.media.RingtoneManager.TYPE_NOTIFICATION, android.media.RingtoneManager.TYPE_ALARM };
+            final String[] titles = { "Megler Marimba", "Megler Bells", "Megler Alarm" }, columns = { "is_ringtone", "is_notification", "is_alarm" };
+            final android.net.Uri internal = android.provider.MediaStore.Audio.Media.INTERNAL_CONTENT_URI;
+            for (int k = 0; k < types.length; k++) {
+                final android.net.Uri def = android.media.RingtoneManager.getDefaultUri(types[k]), actual = android.media.RingtoneManager.getActualDefaultRingtoneUri(this, types[k]);
+                Animations.is(bad, titles[k] + "'s address", internal + "/" + (k + 1), String.valueOf(actual));
+                for (android.net.Uri u : new android.net.Uri[] { def, actual, android.net.Uri.parse(def + "_cache") })
+                    try (java.io.InputStream in = getContentResolver().openInputStream(u)) {
+                        final byte[] head = new byte[44];
+                        int n = in.read(head), most = 0;
+                        final byte[] some = new byte[8192];
+                        for (int got = in.read(some); got > 0; got = 0) for (int i = 1; i < got; i += 2) most = Math.max(most, Math.abs(some[i]));
+                        Animations.is(bad, u + " is a sound", "44 RIFF WAVE data true", n + " " + new String(head, 0, 4) + " " + new String(head, 8, 4) + " " + new String(head, 36, 4) + " " + (most > 20 && most < 120));
+                    }
+                try (android.database.Cursor c = getContentResolver().query(internal, new String[] { "_id", "title", "duration", "_data", "mime_type" }, columns[k] + " != 0", null, null)) {
+                    Animations.is(bad, "rows of " + columns[k], 1, c.getCount());
+                    if (c.moveToFirst()) {
+                        Animations.is(bad, "its row", (k + 1) + " " + titles[k] + " audio/x-wav", c.getLong(0) + " " + c.getString(1) + " " + c.getString(4));
+                        Animations.is(bad, "its file", true, new File(c.getString(3)).length() > 40000);
+                        final android.media.MediaPlayer p = android.media.MediaPlayer.create(this, def);
+                        Animations.is(bad, "a player of it", true, p != null && Math.abs(p.getDuration() - c.getInt(2)) < 60);
+                        if (p != null) p.release();
+                    }
+                }
+            }
+            final android.media.RingtoneManager all = new android.media.RingtoneManager(this);
+            all.setType(android.media.RingtoneManager.TYPE_ALL);
+            final android.database.Cursor list = all.getCursor();
+            int own = 0;
+            for (int k = 0; k < list.getCount(); k++) if (all.getRingtoneUri(k).toString().startsWith(internal.toString())) own++;
+            Animations.is(bad, "the manager's own of them, and where the alarm's is", "3 true", own + " " + (all.getRingtonePosition(android.net.Uri.withAppendedPath(internal, "3")) >= 0));
+            final android.media.Ringtone r = android.media.RingtoneManager.getRingtone(this, android.media.RingtoneManager.getDefaultUri(android.media.RingtoneManager.TYPE_NOTIFICATION));
+            r.play();
+            Animations.is(bad, "it plays", true, r.isPlaying());
+            r.stop();
+            Animations.is(bad, "stopped", false, r.isPlaying());
+            r.setStreamType(android.media.AudioManager.STREAM_ALARM);
+            Animations.is(bad, "its stream", android.media.AudioManager.STREAM_ALARM, r.getStreamType());
+            r.play();
+            Animations.is(bad, "it plays again", true, r.isPlaying());
+            r.stop();
+            final android.media.Ringtone none = android.media.RingtoneManager.getRingtone(this, android.net.Uri.parse("content://media/internal/audio/media/99"));
+            none.play();
+            Animations.is(bad, "one that is not there", false, none.isPlaying());
+            android.media.RingtoneManager.setActualDefaultRingtoneUri(this, android.media.RingtoneManager.TYPE_ALARM, android.net.Uri.withAppendedPath(internal, "2"));
+            Animations.is(bad, "another made the alarm's", titles[1], android.media.Ringtone.class.getMethod("getTitle", android.content.Context.class, android.net.Uri.class, boolean.class, boolean.class)
+                .invoke(null, this, android.media.RingtoneManager.getActualDefaultRingtoneUri(this, android.media.RingtoneManager.TYPE_ALARM), true, true));
+            android.media.RingtoneManager.setActualDefaultRingtoneUri(this, android.media.RingtoneManager.TYPE_ALARM, android.net.Uri.withAppendedPath(internal, "3"));
+            return (detail = bad.toString()).isEmpty();
         });
     }
 
     /*
-     * The permission controller's screens, which Megler has none of (Android's Settings' "App permissions"), opening nothing
-     * instead of throwing ActivityNotFoundException.
+     * The permission controller's screens, which Megler has none of (Android's Settings' "App permissions", Play Store's "Permissions for
+     * unused apps", which names Google's controller), opening nothing instead of throwing ActivityNotFoundException.
      */
     private void permissionScreens() {
         step("permission-screens", () -> {
             startActivity(new android.content.Intent("android.intent.action.MANAGE_PERMISSIONS"));
             startActivity(new android.content.Intent("android.intent.action.MANAGE_APP_PERMISSIONS").putExtra("android.intent.extra.PACKAGE_NAME", getPackageName()));
+            startActivity(new android.content.Intent("android.intent.action.AUTO_REVOKE_PERMISSIONS", android.net.Uri.parse("package:" + getPackageName())));
+            startActivity(new android.content.Intent("android.intent.action.MANAGE_UNUSED_APPS").addFlags(android.content.Intent.FLAG_ACTIVITY_NEW_TASK)
+                .setClassName("com.google.android.permissioncontroller", "com.android.permissioncontroller.permission.ui.ManagePermissionsActivity"));
             return true;
         });
     }

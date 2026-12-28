@@ -2957,9 +2957,10 @@ public class WebView extends AbsoluteLayout
     /** Megler: the WebView's bitmap for Chromium's software frame of w by h, erased (null: not one of those, a bitmap of its own). */
     public static Bitmap meglerAuxBitmap(int w, int h, Bitmap.Config c) {
         WebView v = sMeglerAuxFor;
+        if (v == null) return megler.FullPage.auxBitmap(w, h, c);
         // (Only of the frame's size, the part of the view drawn: anything else Chromium makes meanwhile is a bitmap of its own,
         // never recycled here under it.)
-        if (v == null || c != Bitmap.Config.ARGB_8888 || w != v.mMeglerVisible.width() || h != v.mMeglerVisible.height()) return null;
+        if (c != Bitmap.Config.ARGB_8888 || w != v.mMeglerVisible.width() || h != v.mMeglerVisible.height()) return null;
         Bitmap b = v.mMeglerAux;
         if (b != null && !b.isRecycled() && b.getWidth() == w && b.getHeight() == h) {
             megler.Gfx.bmEraseMemory(b.meglerNative(), 0);

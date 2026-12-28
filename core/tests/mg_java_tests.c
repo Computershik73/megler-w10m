@@ -2123,11 +2123,33 @@ static MEGLER_CB int system_permission(void *user, const char *group, bool ask)
     return state;
 }
 
-/* The phone's vibration (megler_system_host.vibrate), a line for each time it is asked (the data app's step "vibration"). */
-static MEGLER_CB int system_vibrate(void *user, int ms)
+/* megler_back_answered's: how often it was told, what the last time, and how long after `from`. */
+typedef struct back_heard {
+    int times, verdict;
+    u64 from;
+    int after_ms;
+} back_heard;
+static void heard_back(int verdict, void *user)
+{
+    back_heard *h = (back_heard *)user;
+    h->times++;
+    h->verdict = verdict;
+    h->after_ms = (int)((mg_time_monotonic_ns() - h->from) / 1000000ull);
+}
+
+/* The app went to the back by itself (megler_system_host.to_back; webview's run "tab", whose shell is as BlackBerry 10's). */
+static MEGLER_CB void system_to_back(void *user)
 {
     (void)user;
-    if (ms >= 0) mg_info("shell: vibrate %d", ms);
+    mg_info("shell: the app's window put away");
+}
+
+/* The phone's vibration (megler_system_host.vibrate_at), a line for each time it is asked (the data app's step "vibration"). */
+static MEGLER_CB int system_vibrate_at(void *user, int ms, int strength)
+{
+    (void)user;
+    if (ms >= 0 && strength > 0) mg_info("shell: vibrate %d at %d", ms, strength);
+    else if (ms >= 0) mg_info("shell: vibrate %d", ms);
     return 1;
 }
 
@@ -2648,7 +2670,10 @@ static bool start(const char *apk, const char *android_root)
     cfg.system.permission = system_permission;
     cfg.system.adb_key = system_adb_key;
     cfg.system.background_app = system_background;
-    cfg.system.vibrate = system_vibrate;
+    cfg.system.vibrate_at = system_vibrate_at;
+    /* (webview's run "tab": a shell whose browser brings nobody back to an app, as BlackBerry 10's.) */
+    cfg.system.web_tabs = g_webview_app && g_script_count && !strcmp(g_script[0], "tab");
+    if (cfg.system.web_tabs) cfg.system.to_back = system_to_back;
     cfg.system.pointer = system_pointer;
     /* The phone's picker and camera, answered by the test for the pickers app and the WebView's file input (system_pick); any
        other app has none here. */
@@ -3547,17 +3572,28 @@ static int run_hello(void)
      * Back is the app's and the next, a moment later, the system's without reaching the app; then after 150 ms, within the
      * wait. Nothing finished: hidden then, the activity is paused and stopped, shown again started and resumed; and the
      * user's stop takes it down.
+     *
+     * And whoever has to say soon whose the key is (megler_back_answered, a BlackBerry Classic's) hears it once: that it is the
+     * app's, at the time it named, of the first, which has said nothing by then; that the app left, of the second, as soon as it does.
      */
     {
-        int answer = megler_back(400, 10000);
+        back_heard h = { 0, -1, mg_time_monotonic_ns() };
+        int answer = megler_back_answered(400, 10000, 100, heard_back, &h);
         expect_line("I/HelloTest: back 1 handed on for 900 ms", &at, 10);
         CHECK(answer == MEGLER_BACK_TAKEN);
+        CHECK(h.times == 1 && h.verdict == MEGLER_BACK_TAKEN && h.after_ms >= 100 && h.after_ms < 400);
         expect_line("java: the app went to the back with no Back waiting", &at, 10);
-        answer = megler_back(400, 10000);
+        memset(&h, 0, sizeof(h));
+        answer = megler_back_answered(400, 10000, 100, heard_back, &h);
         CHECK(answer == MEGLER_BACK_LEAVE && find_line("I/HelloTest: back 2", at) < 0);
-        answer = megler_back(400, 10000);
+        CHECK(h.times == 1 && h.verdict == MEGLER_BACK_LEAVE);
+        memset(&h, 0, sizeof(h));
+        h.from = mg_time_monotonic_ns();
+        answer = megler_back_answered(400, 10000, 5000, heard_back, &h);
         expect_line("I/HelloTest: back 2 handed on for 150 ms", &at, 10);
         CHECK(answer == MEGLER_BACK_LEAVE && running());
+        CHECK(h.times == 1 && h.verdict == MEGLER_BACK_LEAVE && h.after_ms < 5000);
+        say("  who has to say soon whose Back is heard that the app left after %d ms", h.after_ms);
         say("  Back on the first screen: the app's and then the system's when the app went to the back late, the system's when soon");
         /*
          * A Back the app answers by starting the phone's home screen (ACTION_MAIN with CATEGORY_HOME), as Facebook's sign-in
@@ -6852,7 +6888,7 @@ static int run_data(void)
                                             Network & internet). */
                                          "wifi-network-sticky",
                                          /* And a sound's title, "None" and "Default (None)" (Settings' Sound). */
-                                         "ringtone-title",
+                                         "ringtone-title", "default-sounds",
                                          /* And the permission controller's screens opening nothing instead of throwing (Settings'
                                             "App permissions"). */
                                          "permission-screens",
@@ -7035,9 +7071,9 @@ static int run_data(void)
         expect_line(text, &at, 60);
     }
     /* What the step "vibration" had the phone's motor do, in order: a buzz; a pattern's two; a call's again and again, and off; one called off by another that
-       begins with a pause; a long press. */
+       begins with a pause; a long press; and as strongly as asked, a pattern's two and half a click. */
     {
-        static const char *const buzzes[] = { "50", "61", "82", "33", "33", "33", "0", "4000", "0", "71", "30" };
+        static const char *const buzzes[] = { "50", "61", "82", "33", "33", "33", "0", "4000", "0", "71", "30", "41 at 100", "43 at 255", "20 at 128" };
         int at = -1, k;
         for (k = 0; k < (int)MG_COUNT(buzzes); k++) {
             snprintf(text, sizeof(text), "shell: vibrate %s", buzzes[k]);
@@ -7082,8 +7118,11 @@ static int run_data(void)
     CHECK(find_line("cmp=com.android.settings/.password.SetNewPasswordActivity } -> Windows' sign-in options", 0) >= 0);
     CHECK(find_line("java: the app opens ms-settings:signinoptions", 0) >= 0);
     /* Android's "free up space" (the step manage-storage: StorageManager.ACTION_MANAGE_STORAGE) opened Megler's page of what
-       can go, where Android's Settings' Storage ended on an ActivityNotFoundException (report #278). */
-    CHECK(find_line("-> Megler's page of what can be freed (megler:storage)", 0) >= 0);
+       can go, where Android's Settings' Storage ended on an ActivityNotFoundException (report #278); and so did the older name of it,
+       MANAGE_PACKAGE_STORAGE, which Play Store has. */
+    CHECK(count_lines("-> Megler's page of what can be freed (megler:storage)") >= 2);
+    /* Play Store's row of the apps not used for long names Google's permission controller (the step permission-screens): said not to be here. */
+    CHECK(find_line("com.android.permissioncontroller.permission.ui.ManagePermissionsActivity }: a screen of the system's that is not here", 0) >= 0);
     CHECK(find_line("java: the app opens megler:storage", 0) >= 0);
     /* android.test.base was put on its class path before its code, as for an app made for Android 10 or before (mg_java.c). */
     CHECK(count_lines("java: the app's class path has android.test.base (JUnit 3's junit.framework, android.test) before its own code") == 1);
@@ -8483,7 +8522,7 @@ static bool camera_shown(const int r[4], const int want[4], int seconds)
  * known colours, numbered. The app checks what it is given -- the information, the parameters as Android keeps them, the
  * buffers in their order (a too-small one taken off and the frame given as null, as Android's JNI does), each frame's every
  * byte, the threads the callbacks come on (the opener's looper; the main one for an opener without), a slow preview callback
- * missing frames rather than queueing them, autofocus and its cancelling, the torch, stop and release -- and says how each
+ * missing frames rather than queueing them, autofocus and its cancelling, the torch, stop and release, Camera2's torch -- and says how each
  * step went. The test looks at the window while each preview runs: the back camera's picture in the SurfaceView turned 90
  * degrees (its orientation, as the app set the display's), the front camera's in the TextureView mirrored and then turned,
  * as Android shows a front camera; then it taps, and the app goes on. The TextureView is framed as VK mp3 mod frames its QR
@@ -8494,7 +8533,7 @@ static bool camera_shown(const int r[4], const int want[4], int seconds)
 static int run_camera(void)
 {
     static const char *const steps[] = { "permission", "features", "info", "open", "busy", "parameters", "orientation", "buffers" };
-    static const char *const after[] = { "preview", "autofocus", "torch", "callback", "one-shot", "stop", "release", "camera2" };
+    static const char *const after[] = { "preview", "autofocus", "torch", "callback", "one-shot", "stop", "release", "camera2", "flashlight" };
     /* Top left, top right, bottom left, bottom right: the back camera's quarters turned 90 degrees; the front's mirrored, then turned 90. */
     static const int back[4] = { CQ_B, CQ_R, CQ_W, CQ_G }, front[4] = { CQ_W, CQ_G, CQ_B, CQ_R };
     mg_camera_standin_counts k;
@@ -9940,6 +9979,48 @@ static int run_app(void)
  * whose boxes must be whole in the picture, and a key that lets the app go on. Chromium's start under qemu takes minutes
  * of class linking and its first page seconds: the waits are long.
  */
+/*
+ * The run "tab": a page an app opens in a browser's Custom Tab, where the shell says that its browser brings nobody back
+ * (megler_system_host.web_tabs). It is a screen of Megler's on top of the app's (megler.BrowserTab), the page under a bar of the
+ * colour the app asked for; the page's redirect to the app's scheme opens the app's activity for it, and the one that opened
+ * the tab has the address, the tab gone; Back closes one, which its caller hears; and an Auth Tab's result is the address it
+ * waited for. The phone's browser is asked for none of it. And the app, sent to the back by itself at the end, is put away by such a shell.
+ */
+static int run_webview_tab(void)
+{
+    const int bar[4] = { 60, 4, g_screen_w - 120, 6 }, body[4] = { 0, 100, g_screen_w, g_screen_h - 110 };
+    int k, turn, line, pages = -1;
+    CHECK(wait_line("a browser's tab of Megler's: http://127.0.0.1", 0, 600) >= 0);
+    for (turn = 0; turn < 2; turn++) {
+        line = wait_line("I/WebViewTest: tab-agent ", pages + 1, 600);
+        CHECK(line >= 0 && strstr(line_at(line), "tab-agent ok"));
+        if (line < 0) return g_failed;
+        if (!turn) say("  %s", strstr(line_at(line), "tab-agent "));
+        pages = line;
+        for (k = 0; k < 240 && count_colour(body, 0x1E78C8) < body[2] * body[3] * 9 / 10; k++) mg_sleep_ns(250000000ull);
+        settle();
+        write_picture(turn ? "webview-tab-2" : "webview-tab-1");
+        say("  the tab: %d of %d pixels of its bar the app's colour, %d of %d under it the page's", count_colour(bar, 0x1DB954), bar[2] * bar[3], count_colour(body, 0x1E78C8), body[2] * body[3]);
+        CHECK(count_colour(bar, 0x1DB954) == bar[2] * bar[3]);
+        CHECK(count_colour(body, 0x1E78C8) >= body[2] * body[3] * 9 / 10);
+        if (!turn) {
+            tap(g_screen_w / 2, g_screen_h / 2);
+            CHECK(wait_line("I/WebViewTest: tab-back android.intent.action.VIEW meglertest://tab?code=xyz42 browsable=true", 0, 300) >= 0);
+            CHECK(wait_line("I/WebViewTest: tab ok url=meglertest://tab?code=xyz42", 0, 60) >= 0);
+            CHECK(find_line("D/Megler: finish megler.BrowserTab", 0) >= 0);
+        } else {
+            CHECK(megler_back(400, 10000) >= 0);
+            CHECK(wait_line("I/WebViewTest: tab-closed ok", 0, 120) >= 0);
+        }
+    }
+    CHECK(wait_line("I/WebViewTest: tab-auth ok url=meglerauth://done?state=7", 0, 300) >= 0);
+    CHECK(wait_line("java: the app went to the back by itself: the shell puts its window behind", 0, 60) >= 0);
+    CHECK(wait_line("shell: the app's window put away", 0, 10) >= 0);
+    CHECK(find_line("java: the app opens ", 0) < 0);
+    CHECK(find_line("E/Looper: uncaught exception", 0) < 0);
+    return g_failed;
+}
+
 static int run_webview(void)
 {
     static const char *const steps[] = { "provider", "load", "bridge", "draw", "draw-node", "canvas", "js", "cookies-manager", "cookies", "redirect" };
@@ -9949,6 +10030,7 @@ static int run_webview(void)
     /* (The second run, the script's "multiprocess", has the flag webview-multiprocess: mg_tests_java_run.) */
     const bool multi = g_script_count && !strcmp(g_script[0], "multiprocess"), sandbox = g_script_count && !strcmp(g_script[0], "sandbox");
     expect_line("I/WebViewTest: onCreate", &at, 120);
+    if (g_script_count && !strcmp(g_script[0], "tab")) return run_webview_tab();
     /*
      * The run "sandbox" (Sandbox.java): the WebView package's JavaScript sandbox, bound as androidx.javascriptengine binds it, runs
      * scripts in a process of its own -- a copy of Chromium's library of its own, which goes with it --, and the app's first
@@ -10467,10 +10549,11 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
         free(flags);
     }
     /* webview's other runs: with the flag webview-multiprocess, its renderer in a process of its own; and with the WebView
-       package's JavaScript sandbox before the first WebView (run_webview; the app asks for the flag test-js-sandbox). */
-    if (!strcmp(which, "webview") && g_script_count && (!strcmp(g_script[0], "multiprocess") || !strcmp(g_script[0], "sandbox"))) {
+       package's JavaScript sandbox before the first WebView (run_webview; the app asks for the flag test-js-sandbox); and with nothing
+       but a browser's tab (run_webview_tab; test-browser-tab). */
+    if (!strcmp(which, "webview") && g_script_count && (!strcmp(g_script[0], "multiprocess") || !strcmp(g_script[0], "sandbox") || !strcmp(g_script[0], "tab"))) {
         char *flags = mg_sprintf("%s/flags", megler_data_dir()),
-             *flag = mg_sprintf("%s/flags/%s", megler_data_dir(), strcmp(g_script[0], "sandbox") ? "webview-multiprocess" : "test-js-sandbox");
+             *flag = mg_sprintf("%s/flags/%s", megler_data_dir(), !strcmp(g_script[0], "tab") ? "test-browser-tab" : strcmp(g_script[0], "sandbox") ? "webview-multiprocess" : "test-js-sandbox");
         mg_path_mkdirs(flags);
         mg_file_write_all(flag, "", 0);
         free(flags);
@@ -10659,7 +10742,10 @@ int mg_tests_java_run(const char *which, const char *apk, const char *android_ro
     }
     /* An app that shows pictures and composes no OpenGL frames has them shown from its canvas (megler_gfx_host.present). */
     if (W.pictures > 0 && count_lines("java: the app draws with EGL on a view") == 0) CHECK(W.from_canvas > 0);
-    if (!g_any_app) CHECK(count_lines("a frame drawn in part missed") == 0);
+    /* (In the webview app's run "tab" the bar over the page is drawn alone while Chromium has a newer page than the window shows; the check draws that one, and its own frame comes next.) */
+    if (!g_any_app)
+        CHECK(count_lines("a frame drawn in part missed") ==
+              (g_webview_app && g_script_count && !strcmp(g_script[0], "tab") ? count_lines(" pixels, in 0,55-480,800 (the part drawn was [0,5") : 0));
     /* Every object the core keeps in C is known to the collector (mg_dvm_add_root's table has room for all). */
     CHECK(count_lines(" roots registered in C") == 0);
     /* And nothing was written past the end of a block of the heap (Windows is asked; a glibc sees it itself as the block is freed, and ends the program). */

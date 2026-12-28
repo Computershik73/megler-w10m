@@ -13,5 +13,14 @@
                 <category android:name="android.intent.category.LAUNCHER" />
             </intent-filter>
         </activity>
+        <!-- (Where a page in a browser's tab brings the user back: the run "tab".) -->
+        <activity android:name=".Back" android:exported="true">
+            <intent-filter>
+                <action android:name="android.intent.action.VIEW" />
+                <category android:name="android.intent.category.DEFAULT" />
+                <category android:name="android.intent.category.BROWSABLE" />
+                <data android:scheme="meglertest" android:host="tab" />
+            </intent-filter>
+        </activity>
     </application>
 </manifest>

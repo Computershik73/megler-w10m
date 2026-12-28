@@ -1,13 +1,13 @@
 package android.os;
 
-/** The phone's vibration (megler.Vibration): one-shots and patterns; its strength is not to be set. */
+/** The phone's vibration (megler.Vibration): one-shots and patterns, and how strongly where the phone can. */
 public class Vibrator {
     public static final int VIBRATION_EFFECT_SUPPORT_UNKNOWN = 0, VIBRATION_EFFECT_SUPPORT_YES = 1, VIBRATION_EFFECT_SUPPORT_NO = 2;
     public interface OnVibratorStateChangedListener { void onVibratorStateChanged(boolean isVibrating); }
     public Vibrator() {}
     public int getId() { return 0; }
     public boolean hasVibrator() { return megler.Vibration.there(); }
-    public boolean hasAmplitudeControl() { return false; }
+    public boolean hasAmplitudeControl() { return megler.Vibration.strengths(); }
     public boolean hasFrequencyControl() { return false; }
     public boolean areVibrationFeaturesSupported(VibrationEffect effect) { return false; }
     public int areAllEffectsSupported(int... effectIds) { return VIBRATION_EFFECT_SUPPORT_NO; }
