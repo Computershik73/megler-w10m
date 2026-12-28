@@ -41,6 +41,7 @@
 #include "player/PhoneState.h"
 #include "player/Session.h"
 #include "player/StorageHost.h"
+#include "player/SystemHost.h"
 #include "player/WindowHost.h"
 #include "shell/AppPackage.h"
 #include "shell/Files.h"
