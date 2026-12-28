@@ -33,6 +33,7 @@
 #include "shell/LogMirror.h"
 #include "shell/PicturesDiag.h"
 #include "shell/Platform.h"
+#include "shell/WindowShape.h"
 #include "shell/Report.h"
 #include "shell/Settings.h"
 #include "shell/ShellLog.h"
@@ -385,6 +386,23 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
         }
     }
 
+    /// Once, and again after the setting changes. Windows does not resize a window before it is shown.
+    static void sizeNewWindow() {
+        if (platform::isMobile() || platform::isXbox()) return;
+        const bool wide = settings::get(settings::windowShape, "") != "portrait";
+        const winrt::hstring shape = wide ? L"landscape" : L"portrait";
+        // Not settings.ini: an app's package reads Megler's there too.
+        auto kept = winrt::Windows::Storage::ApplicationData::Current().LocalSettings().Values();
+        const auto last = kept.TryLookup(L"windowSized");
+        // (No text: a Megler before the setting, which made windows portrait.)
+        if (last && winrt::unbox_value_or<winrt::hstring>(last, L"portrait") == shape) return;
+        const auto size = wide ? windowShape::landscape() : windowShape::portrait();
+        const bool sized = winrt::Windows::UI::ViewManagement::ApplicationView::GetForCurrentView().TryResizeView(size);
+        shellLog::write(format("app: the window is given its shape, %.0fx%.0f DIPs: %s", double(size.Width), double(size.Height),
+                               sized ? "done" : "Windows would not"));
+        if (sized) kept.Insert(L"windowSized", winrt::box_value(shape));
+    }
+
     /// The window shown: Windows takes the splash screen away at the first frame after this. Then what the start leaves
     /// for after it: the copies of the package's Google APKs, on a thread of their own (Library::afterStart).
     void activate() {
@@ -394,6 +412,7 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             return;
         }
         startStep("showing the window", [] { Window::Current().Activate(); });
+        startStep("sizing a new window", [] { sizeNewWindow(); });
         startup::shown();
         try {
             Library::instance().afterStart();
@@ -512,14 +531,17 @@ struct App : ApplicationT<App, Markup::IXamlMetadataProvider> {
             // (the player takes the whole display back: ui/AppShell.cpp).
             view.SetDesiredBoundsMode(ApplicationViewBoundsMode::UseVisible);
             if (!platform::isMobile() && (!platform::isXbox() || platform::asXbox())) {
-                // On a desktop (the x64 build) open phone-shaped. (An Xbox shows an app on the whole television, at 960 by 540
-                // of its pixels, whatever it asks; a PC's Megler under the flag as-xbox opens its window so.)
+                // (An Xbox shows an app on the whole television, at 960 by 540 of its pixels, whatever it asks; a PC's Megler
+                // under the flag as-xbox opens its window so.)
                 using winrt::Windows::UI::ViewManagement::ApplicationViewWindowingMode;
-                const winrt::Windows::Foundation::Size size = platform::asXbox() ? winrt::Windows::Foundation::Size(960, 540)
-                                                                                 : winrt::Windows::Foundation::Size(400, 760);
-                view.PreferredLaunchViewSize(size);
-                view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::PreferredLaunchViewSize);
-                view.TryResizeView(size);
+                if (platform::asXbox()) {
+                    const winrt::Windows::Foundation::Size size(960, 540);
+                    view.PreferredLaunchViewSize(size);
+                    view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::PreferredLaunchViewSize);
+                    view.TryResizeView(size);
+                } else {
+                    view.PreferredLaunchWindowingMode(ApplicationViewWindowingMode::Auto);
+                }
             }
         });
 

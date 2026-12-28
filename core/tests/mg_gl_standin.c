@@ -73,7 +73,7 @@ typedef struct sb_context {
     int version;
     float clear[4];
     i32 viewport[4];
-    u32 program, array_buffer, pack_buffer, texture;
+    u32 program, array_buffer, element_buffer, pack_buffer, texture;
     i32 fb, read_fb, pack_align, unpack_align;
     u32 error;
     sb_attr attr[MAX_VARS];
@@ -208,6 +208,13 @@ static MG_GLAPI int e_GetError(void)
     int e = t_egl_error;
     t_egl_error = 0x3000;
     return e;
+}
+/* (EGL_KHR_debug's, which the client extensions name: Chromium 139 calls it as they do.) */
+static MG_GLAPI int e_DebugMessageControl(void *callback, const void *attribs)
+{
+    (void)callback;
+    (void)attribs;
+    return 0x3000;
 }
 static MG_GLAPI const char *e_QueryString(void *d, int name)
 {
@@ -884,14 +891,22 @@ static MG_GLAPI void g_BindBuffer(u32 target, u32 name)
 {
     if (!t_ctx) return;
     if (target == GL_ARRAY_BUFFER) t_ctx->array_buffer = name;
+    else if (target == GL_ELEMENT_ARRAY_BUFFER) t_ctx->element_buffer = name;
     else if (target == GL_PIXEL_PACK_BUFFER) t_ctx->pack_buffer = name;
-    else if (target != GL_ELEMENT_ARRAY_BUFFER) g_error(GL_INVALID_ENUM);
+    else g_error(GL_INVALID_ENUM);
+}
+/* The buffer bound to a target, 0 where none is (or its name is past the table). */
+static u32 bound_buffer(u32 target)
+{
+    u32 b = !t_ctx ? 0 : target == GL_ARRAY_BUFFER ? t_ctx->array_buffer : target == GL_ELEMENT_ARRAY_BUFFER ? t_ctx->element_buffer
+                       : target == GL_PIXEL_PACK_BUFFER ? t_ctx->pack_buffer : 0;
+    return b < MAX_OBJECTS ? b : 0;
 }
 static MG_GLAPI void g_BufferData(u32 target, intptr_t size, const void *data, u32 usage)
 {
-    u32 b = !t_ctx ? 0 : target == GL_ARRAY_BUFFER ? t_ctx->array_buffer : target == GL_PIXEL_PACK_BUFFER ? t_ctx->pack_buffer : 0;
+    u32 b = bound_buffer(target);
     (void)usage;
-    if (!b || b >= MAX_OBJECTS) {
+    if (!b) {
         g_error(GL_INVALID_OPERATION);
         return;
     }
@@ -899,6 +914,13 @@ static MG_GLAPI void g_BufferData(u32 target, intptr_t size, const void *data, u
     S.buffers[b].data = (u8 *)calloc(1, size > 0 ? (size_t)size : 1);
     S.buffers[b].size = (size_t)size;
     if (data && size > 0) memcpy(S.buffers[b].data, data, (size_t)size);
+}
+static MG_GLAPI void g_BufferSubData(u32 target, intptr_t offset, intptr_t size, const void *data)
+{
+    u32 b = bound_buffer(target);
+    if (!b) g_error(GL_INVALID_OPERATION);
+    else if (offset < 0 || size < 0 || (size_t)offset + (size_t)size > S.buffers[b].size) g_error(GL_INVALID_VALUE);
+    else if (data && size > 0) memcpy(S.buffers[b].data + offset, data, (size_t)size);
 }
 static MG_GLAPI void g_GenTextures(i32 n, u32 *names)
 {
@@ -1365,6 +1387,14 @@ static MG_GLAPI void g_DrawArrays(u32 mode, i32 first, i32 count)
     S.stats.draws++;
     mg_lock_release(&g_lock);
 }
+/* By indices nothing is drawn: Chromium's browsers and Unity's games ask for it, whose shaders the stand-in cannot run either. */
+static MG_GLAPI void g_DrawElements(u32 mode, i32 count, u32 type, const void *indices)
+{
+    (void)mode;
+    (void)count;
+    (void)type;
+    (void)indices;
+}
 
 /* Reads into a pixel pack buffer when one is bound, and garbage from a framebuffer object: the core must leave neither for its own reads. */
 static MG_GLAPI void g_ReadPixels(i32 x, i32 y, i32 w, i32 h, u32 format, u32 type, void *data)
@@ -1494,9 +1524,10 @@ static MG_GLAPI void g_GetIntegerv(u32 name, i32 *v)
     case GL_PIXEL_PACK_BUFFER_BINDING: *v = (i32)t_ctx->pack_buffer; break;
     case GL_CURRENT_PROGRAM: *v = (i32)t_ctx->program; break;
     case GL_ARRAY_BUFFER_BINDING: *v = (i32)t_ctx->array_buffer; break;
+    case 0x8895: *v = (i32)t_ctx->element_buffer; break;   /* GL_ELEMENT_ARRAY_BUFFER_BINDING */
     case GL_TEXTURE_BINDING_2D: *v = (i32)t_ctx->texture; break;
     /* (One unit, whichever is asked for: the stand-in binds a context's textures in one place.) */
-    case 0x8B4D: *v = 8; break;                     /* GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS */
+    case 0x8B4D: *v = g_complete ? 32 : 8; break;   /* GL_MAX_COMBINED_TEXTURE_IMAGE_UNITS: no fewer than a shader's 16 there */
     case 0x84E0: *v = 0x84C0; break;                /* GL_ACTIVE_TEXTURE: GL_TEXTURE0 */
     default:
         if (!(g_complete && complete_integer(name, v))) *v = 0;
@@ -1616,7 +1647,6 @@ static bool complete_integer(u32 name, i32 *v)
     case 0x851C: case 0x84E8: *v = 4096; return true;           /* MAX_CUBE_MAP_TEXTURE_SIZE, MAX_RENDERBUFFER_SIZE */
     case 0x0D3A: v[0] = v[1] = 4096; return true;               /* MAX_VIEWPORT_DIMS */
     case 0x8872: case 0x8B4C: *v = 16; return true;             /* MAX_TEXTURE_IMAGE_UNITS, MAX_VERTEX_TEXTURE_IMAGE_UNITS */
-    case 0x8B4D: *v = 32; return true;                          /* MAX_COMBINED_TEXTURE_IMAGE_UNITS */
     case 0x8DFB: *v = 256; return true;                         /* MAX_VERTEX_UNIFORM_VECTORS */
     case 0x8DFD: *v = 224; return true;                         /* MAX_FRAGMENT_UNIFORM_VECTORS */
     case 0x8DFC: *v = 15; return true;                          /* MAX_VARYING_VECTORS */
@@ -1757,6 +1787,7 @@ void *mg_gl_standin(const char *name)
         { "eglGetPlatformDisplayEXT", (void *)e_GetPlatformDisplay }, { "eglGetPlatformDisplay", (void *)e_GetPlatformDisplayAttrib },
         { "eglGetDisplay", (void *)e_GetDisplay }, { "eglInitialize", (void *)e_Initialize },
         { "eglTerminate", (void *)e_Terminate }, { "eglGetError", (void *)e_GetError }, { "eglQueryString", (void *)e_QueryString },
+        { "eglDebugMessageControlKHR", (void *)e_DebugMessageControl },
         { "eglChooseConfig", (void *)e_ChooseConfig }, { "eglGetConfigAttrib", (void *)e_GetConfigAttrib }, { "eglCreateContext", (void *)e_CreateContext },
         { "eglDestroyContext", (void *)e_DestroyContext }, { "eglCreatePbufferSurface", (void *)e_CreatePbuffer },
         { "eglDestroySurface", (void *)e_DestroySurface }, { "eglMakeCurrent", (void *)e_MakeCurrent }, { "eglGetCurrentContext", (void *)e_GetCurrentContext },
@@ -1779,7 +1810,8 @@ void *mg_gl_standin(const char *name)
         { "glGetActiveUniform", (void *)g_GetActiveUniform }, { "glUniform1f", (void *)g_Uniform1f }, { "glUniform1i", (void *)g_Uniform1i },
         { "glUniform4f", (void *)g_Uniform4f }, { "glUniform4fv", (void *)g_Uniform4fv }, { "glUniformMatrix4fv", (void *)g_UniformMatrix4fv },
         { "glGenBuffers", (void *)g_GenBuffers }, { "glDeleteBuffers", (void *)g_DeleteBuffers }, { "glBindBuffer", (void *)g_BindBuffer },
-        { "glBufferData", (void *)g_BufferData }, { "glGenTextures", (void *)g_GenTextures }, { "glDeleteTextures", (void *)g_DeleteTextures },
+        { "glBufferData", (void *)g_BufferData }, { "glBufferSubData", (void *)g_BufferSubData },
+        { "glDrawElements", (void *)g_DrawElements }, { "glGenTextures", (void *)g_GenTextures }, { "glDeleteTextures", (void *)g_DeleteTextures },
         { "glBindTexture", (void *)g_BindTexture }, { "glTexImage2D", (void *)g_TexImage2D }, { "glIsTexture", (void *)g_IsTexture },
         { "glTexParameteri", (void *)g_TexParameteri }, { "glGetTexParameteriv", (void *)g_GetTexParameteriv }, { "glPixelStorei", (void *)g_PixelStorei }, { "glBindFramebuffer", (void *)g_BindFramebuffer },
         { "glEnable", (void *)g_OneEnum }, { "glDisable", (void *)g_OneEnum }, { "glActiveTexture", (void *)g_OneEnum }, { "glCullFace", (void *)g_OneEnum },

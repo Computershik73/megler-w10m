@@ -5535,11 +5535,76 @@ void mg_mem_scope_usage(int scope, u64 *own, u64 *views)
 }
 
 /*
+ * A shared mapping of a file that mremap makes longer is the file's after it too, as on Linux: made anew with its new length,
+ * so that what the file has behind the old end is there and what is written to the file later comes into it (region.file), and
+ * the old one unmapped, what the app wrote into it in the file by then. SQLite lengthens its mapping of a database so as the
+ * database grows (unixRemapfile). Copied into memory of its own, the new part zero, as any other block is here, the mapping
+ * showed SQLite zeros and old pages, its own last commits not among them: Opera's store of its tabs had lost three of its five
+ * tables a second after it was made, and the browser ended as it used it (Opera 93.2, whose SQLite is Chromium's).
+ *
+ * The descriptor the new one is made by is the held file's, of its own, closed at once; a view of a file, which holds none,
+ * is found again by its path. NULL where `old` is no such mapping, or its file is no more: a block like any other.
+ */
+static void *file_remap(u8 *old, size_t size, size_t new_size, mg_addr caller)
+{
+    void *held = NULL, *p;
+    char *path = NULL, *host;
+    u64 offset = 0;
+    u32 ino = 0;
+    int prot = G_PROT_READ, fd = -1;
+    region *r;
+    mg_lock_acquire(&g_region_lock);
+    r = region_of(old);
+    if (r && r->file && (size_t)(old - r->base) < r->file_bytes) {
+        held = mg_fd_held_ref(r->file);
+        offset = r->file_offset + (u64)(old - r->base);
+        if (r->write_back) prot |= G_PROT_WRITE;
+    } else if (r && r->view && r->path && r->path_shared) {
+        path = mg_strdup(r->path);
+        ino = r->path_ino;
+        offset = r->path_offset + (u64)(old - r->base);
+        prot = r->path_prot;
+    }
+    mg_lock_release(&g_region_lock);
+    if (held) {
+        write_back_range(old, size);
+        fd = mg_fd_install(held, true);
+        if (fd < 0) mg_fd_let_go(held);
+    } else if (path) {
+        host = mg_fs_host_path(path);
+        fd = host ? mg_fd_open_host(host, MG_O_READ | (prot & G_PROT_WRITE ? MG_O_WRITE : 0)) : -1;
+        free(host);
+    }
+    if (fd < 0) {
+        free(path);
+        if (!held) return NULL;
+        mg_set_errno(GE_NOMEM);
+        return G_MAP_FAILED;
+    }
+    p = g_mmap_common(NULL, new_size, prot, G_MAP_SHARED, fd, offset, caller);
+    mg_fd_close(fd);
+    if (p != G_MAP_FAILED) {
+        g_munmap(old, size);
+        /* (Opened by its host path the file has no guest path to give: the old mapping's.) */
+        mg_lock_acquire(&g_region_lock);
+        r = path ? region_of(p) : NULL;
+        if (r && !r->path) {
+            r->path = path;
+            r->path_ino = ino;
+            path = NULL;
+        }
+        mg_lock_release(&g_region_lock);
+    }
+    free(path);
+    return p;
+}
+
+/*
  * mremap, as allocators use it to shrink or grow a block they mapped (NSS's arenas, Chromium's): shrinking unmaps the
  * tail; growing moves the block (MREMAP_MAYMOVE) to a new private anonymous mapping, readable and writable, with the old
  * bytes copied, since nothing here grows a mapping in place; without MREMAP_MAYMOVE growing fails with ENOMEM, which a
- * caller must expect on Linux too when the pages after are taken. MREMAP_FIXED is not done. A shared file mapping moved
- * so is a private copy from then on.
+ * caller must expect on Linux too when the pages after are taken. MREMAP_FIXED is not done. A shared mapping of a file
+ * stays one (file_remap); one of shared memory moved so is a private copy from then on.
  */
 static void *g_mremap(void *old, size_t old_size, size_t new_size, int flags)
 {
@@ -5558,6 +5623,7 @@ static void *g_mremap(void *old, size_t old_size, size_t new_size, int flags)
         mg_set_errno(GE_NOMEM);
         return G_MAP_FAILED;
     }
+    if ((p = file_remap((u8 *)old, o, new_size, (mg_addr)CALLER())) != NULL) return p;
     p = g_mmap_common(NULL, n, G_PROT_READ | G_PROT_WRITE, 0x02 | G_MAP_ANONYMOUS, -1, 0, (mg_addr)CALLER());   /* MAP_PRIVATE */
     if (p == G_MAP_FAILED) return p;
     memcpy(p, old, o);

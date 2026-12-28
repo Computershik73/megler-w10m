@@ -1069,6 +1069,20 @@ descriptor's position, grown through another descriptor, with a page
 unmapped, and through a writable mapping's `msync`; with the copies not kept
 in step six of its checks fail.
 
+And it is the file's still when `mremap` makes it longer (`file_remap`,
+`bionic/mg_libc_mem.c`): mapped anew with its new length, what the app wrote
+into the old one in the file by then. SQLite with `mmap_size` makes its
+mapping of a database longer so as the database grows (`unixRemapfile`).
+Until 0.1.0.1029 the longer one was memory of its own, a copy of the old
+part with zeros behind it, which nothing kept in step: SQLite read its own
+last commits as old pages and zeros and wrote the next ones over them. Opera
+93.2, whose SQLite is Chromium's, ended soon after every start: the
+file of its tabs had two of the five tables made in it, and a page of a lost
+one. The test is `t_mremap_file`. (Viber asks its own SQLite for such a
+mapping, `PRAGMA mmap_size=`, and that library, `libsqliteX.so` 3.45.1,
+calls `mremap`: its "database disk image is malformed", below, is likely
+this. Not tried with an account.)
+
 **Names Windows refuses.** Android allows any character in a file's name but
 '/', and apps use that: MX Player's Amazon SDK names a database after an ARN,
 `arn:aws:remote-config:us-west-2:...:apiz0o87_ConfigurationCache.db`, and on
@@ -5724,6 +5738,12 @@ carried forward and stopped at the duration); "session-controller-command"
 "session-remote-volume" (a `VolumeProvider` set and adjusted through the
 controller, then the stream again); "rating".
 
+A player of before Android 5 has none: a `RemoteControlClient`, which says what plays,
+and a receiver for a headset's buttons (`AudioManager.registerRemoteControlClient`,
+`registerMediaButtonEventReceiver`). They are Android 14's own classes, which make a
+media session of the two (`MediaSessionLegacyHelper`): what is pressed on Windows'
+controls or a headset comes to the receiver as keys. Pandora 5.0 is such a player.
+
 ### Installing, and the phone's other apps
 
 What a Java app asks of the phone beyond its window goes to the shell through
@@ -6637,7 +6657,9 @@ in the log ("I/EventLog: sqlite_db_corrupt: <path>"), and the core's lines of
 what goes wrong with a database's file -- a write cut short, a flush refused,
 two libraries' locks on it -- now come for a file SQLite locks whatever its
 name, where they came only for names that end in `.db`, `.sqlite` or
-`.sqlite3` (`sqlite_lock_at`, bionic/mg_libc_io.c).
+`.sqlite3` (`sqlite_lock_at`, bionic/mg_libc_io.c). (What Megler gave it was
+likely not what the file held: a mapping of the database made longer by
+`mremap`, "A file mapped shared shows what is written to it" above.)
 
 Each such process has a list of security providers of its own, as on Android,
 where `java.security.Security`'s list is the process's: what `insertProviderAt`,
@@ -6765,14 +6787,15 @@ process is a scope inside the app's (`megler.Processes`), and the pieces were:
    (`--in-process-gpu`) and one renderer process (`--renderer-process-limit=1`):
    each copy of libchrome.so takes 100 MB of the 2 GB of addresses, and the
    browser leaves room for one more. Since 0.1.0.795 also no partial site
-   isolation (`--disable-site-isolation-for-policy`, below). Other Chromium-based
-   apps keep a single process on a 32-bit Megler. On a 64-bit one (ARM64,
-   x64), whose addresses are no limit, every Chromium-based app gets the
-   same processes, without Chrome's low-end mode: in a single process
-   Microsoft Edge's renderer added an observer to a registry of the
-   browser's at its first navigation's commit and ended at Chromium's check
-   that it was the registry's own sequence (Lumia 950 XL, 0.1.0.817). The
-   flag `chromium-single-process` keeps such an app in one process.
+   isolation (`--disable-site-isolation-for-policy`, below). Every other
+   Chromium-based app gets the same processes, without Chrome's low-end
+   mode: in a single process Microsoft Edge's renderer added an observer to
+   a registry of the browser's at its first navigation's commit and ended at
+   Chromium's check that it was the registry's own sequence (a Lumia 950 XL,
+   0.1.0.817 on ARM64). A 32-bit Megler kept all but Chrome in a single
+   process up to 0.1.0.1029, for its 2 GB of addresses, and there Edge 159
+   ended at the same check (a Lumia 950 XL, 0.1.0.989). The flag
+   `chromium-single-process` keeps such an app in one process.
 
 On the phone (0.1.0.759, the Elite x3): Chrome binds its renderer as
 `SandboxedProcessService0` instance "0", which is made in

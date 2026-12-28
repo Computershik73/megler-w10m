@@ -12886,7 +12886,10 @@ public class Main extends Activity {
      * getApplication(); currentApplication() and AppGlobals.getInitialApplication(). All are the app's Application, here and
      * on the thread DataApplication.onCreate started, as Android sets them before the Application's onCreate -- and none of
      * them in its attachBaseContext, as Android sets them once makeApplication has attached it (Mir Pay's protection checks
-     * mInitialApplication is null there), while getSystemContext() answers there already.
+     * mInitialApplication is null there), while getSystemContext() answers there already. And before the Application has its
+     * base context, the base context names no Application that cannot answer yet as the application's context: Yandex Browser
+     * asks Google's library of feature modules what is installed there, which asked such a one for its PackageManager and ended
+     * the app. (A context without a base throws Android's NullPointerException.)
      */
     private void activityThreadApplication() {
         step("activity-thread-application", () -> {
@@ -12904,10 +12907,12 @@ public class Main extends Activity {
             Object fromGetter = at.getMethod("getApplication").invoke(thread);
             Object fromCurrent = at.getMethod("currentApplication").invoke(null);
             Object fromGlobals = Class.forName("android.app.AppGlobals").getMethod("getInitialApplication").invoke(null);
-            detail = "application " + app + ", in its attachBaseContext: " + DataApplication.applicationInAttach + ", in its onCreate: "
+            detail = "application " + app + ", before it had its base context: " + DataApplication.contextBeforeAttach
+                    + ", in its attachBaseContext: " + DataApplication.applicationInAttach + ", in its onCreate: "
                     + DataApplication.seenInOnCreate + "; field " + fromField + ", all " + apps + ", getApplication " + fromGetter
                     + ", currentApplication " + fromCurrent + ", AppGlobals " + fromGlobals;
-            return app instanceof DataApplication && "field true current true".equals(DataApplication.seenInOnCreate)
+            return app instanceof DataApplication && "usable, NullPointerException".equals(DataApplication.contextBeforeAttach)
+                    && "field true current true".equals(DataApplication.seenInOnCreate)
                     && "field null current null all false system true".equals(DataApplication.applicationInAttach) && current.get(null) == thread
                     && fromField == app && apps != null && apps.contains(app) && fromGetter == app && fromCurrent == app && fromGlobals == app;
         });

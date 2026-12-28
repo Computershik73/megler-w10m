@@ -7456,6 +7456,8 @@ static int run_data(void)
     CHECK(wait_line("I/DataTest: heard-of ok", 0, 90) >= 0);
     /* A screen another covers: its window hidden, its views attached all the while (Covers.java; Activity.meglerStop). */
     CHECK(wait_line("I/DataTest: covered-screen ok", 0, 90) >= 0);
+    /* A player of before Android 5: a RemoteControlClient and a receiver for the buttons, which are a media session's since (Players.java). */
+    CHECK(wait_line("I/DataTest: old-player ok", 0, 90) >= 0);
     notifications_shown(run);
     /* And the battery an app reads is the core's (mg_battery_read): a full one on mains when nothing was set, in the second run the one set before it. */
     CHECK(find_line(run == 2 && want == 2 ? "I/DataTest: battery is level=37/100 status=3 plugged=0 health=2 voltage=3712 temperature=301 present=true technology=Li-poly capacity=37 charging=false"
