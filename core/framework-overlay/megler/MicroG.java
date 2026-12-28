@@ -989,7 +989,7 @@ public final class MicroG {
             else for (IntentFilter f : r.filters) if (f.hasAction(intent.getAction()) && f.matchCategories(intent.getCategories()) == null) takes = true;
             if (!takes) continue;
             final Intent copy = new Intent(intent);
-            new Handler(Looper.getMainLooper()).post(() -> {
+            Later.onMain(() -> {
                 try {
                     BroadcastReceiver b = (BroadcastReceiver) loader().loadClass(r.info.name).newInstance();
                     b.onReceive(application(), copy);
@@ -1217,7 +1217,7 @@ public final class MicroG {
             if (g.bindings.containsKey(conn)) return true;
             g.bindings.put(conn, pending);
         }
-        new Handler(Looper.getMainLooper()).post(() -> {
+        Later.onMain(() -> {
             synchronized (g.bindings) { if (g.bindings.get(conn) != pending) return; }
             ComponentName name = new ComponentName(GooglePackages.GMS, e.info.name);
             try {
