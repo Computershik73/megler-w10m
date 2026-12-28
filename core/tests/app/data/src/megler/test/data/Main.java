@@ -4238,8 +4238,8 @@ public class Main extends Activity {
                     && pm.checkPermission(read, getPackageName()) == (first ? denied : granted) && pm.checkPermission(calendar, getPackageName()) == denied
                     && asked.contains(read) && !asked.contains(write) && (vibrateFlags & android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0
                     && ((readFlags & android.content.pm.PackageInfo.REQUESTED_PERMISSION_GRANTED) != 0) == !first
-                    && cameraInfo.protectionLevel == android.content.pm.PermissionInfo.PROTECTION_DANGEROUS && "android.permission-group.CAMERA".equals(cameraInfo.group)
-                    && vibrateInfo.protectionLevel == android.content.pm.PermissionInfo.PROTECTION_NORMAL;
+                    && cameraInfo.protectionLevel % 16 == android.content.pm.PermissionInfo.PROTECTION_DANGEROUS && "android.permission-group.CAMERA".equals(cameraInfo.group)
+                    && vibrateInfo.protectionLevel % 16 == android.content.pm.PermissionInfo.PROTECTION_NORMAL;
             /* The request (answered later, onRequestPermissionsResult); and a second while it is answered, told at once it was cancelled. */
             requestPermissions(PERMISSIONS, 77);
             cancelled = false;
@@ -11102,16 +11102,18 @@ public class Main extends Activity {
                     && uid != android.os.Process.myUid() && "com.example.other".equals(pm.getNameForUid(uid));
         });
         apkSigners();
-        // Packages compared by their signers: those the phone has match (the app's own, the platform's, another app's); one it does
-        // not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers -- Google Play services took a match of a Pixel's system
+        // Packages compared by their signers: the app's own is neither the platform's nor another app's (each matched every other until 0.1.0.1034); one the
+        // phone does not have is SIGNATURE_UNKNOWN_PACKAGE, as Android answers -- Google Play services took a match of a Pixel's system
         // service with "android" for that service being there, and then did not find it.
         step("check-signatures", () -> {
             android.content.pm.PackageManager pm = getPackageManager();
             int own = pm.checkSignatures(getPackageName(), "android"), other = pm.checkSignatures(getPackageName(), "com.example.other");
             int pixel = pm.checkSignatures("com.google.android.pixelsystemservice", "android"), none = pm.checkSignatures(getPackageName(), "megler.test.none");
             int uids = pm.checkSignatures(android.os.Process.myUid(), android.os.Process.myUid());
-            detail = "own=" + own + " other=" + other + " pixel=" + pixel + " none=" + none + " uids=" + uids;
-            return own == android.content.pm.PackageManager.SIGNATURE_MATCH && other == android.content.pm.PackageManager.SIGNATURE_MATCH
+            int strangers = pm.checkSignatures("com.example.other", "android"), self = pm.checkSignatures(getPackageName(), getPackageName()), apart = pm.checkSignatures(android.os.Process.myUid(), android.os.Process.SYSTEM_UID);
+            detail = "own=" + own + " other=" + other + " pixel=" + pixel + " none=" + none + " uids=" + uids + " self=" + self + " apart=" + apart + " strangers=" + strangers;
+            /* (This APK is signed by nobody, as the tests make it.) */
+            return own == android.content.pm.PackageManager.SIGNATURE_FIRST_NOT_SIGNED && other == own && self == 0 && apart == own && strangers == android.content.pm.PackageManager.SIGNATURE_NO_MATCH
                     && pixel == android.content.pm.PackageManager.SIGNATURE_UNKNOWN_PACKAGE && none == android.content.pm.PackageManager.SIGNATURE_UNKNOWN_PACKAGE
                     && uids == android.content.pm.PackageManager.SIGNATURE_MATCH;
         });
@@ -21794,8 +21796,19 @@ public class Main extends Activity {
             try { pm.getPermissionGroupInfo("com.example.nowhere.permission-group.X", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { noGroup = true; }
             detail = "camera " + camera.packageName + "/" + camera.group + " own " + own.packageName + " group " + (group == null ? null : group.name + "/" + group.packageName)
                     + " unknown " + unknown + " noGroup " + noGroup;
+            /* And what each is: its name and what it is for, in words, out of the platform's own manifest; how far it reaches; those of a group, and every group. */
+            boolean nameless = false, there = false, groups = false;
+            try { pm.getPermissionInfo("android.permission.NONE_OF_THAT_NAME", 0); } catch (android.content.pm.PackageManager.NameNotFoundException e) { nameless = true; }
+            for (android.content.pm.PermissionInfo x : pm.queryPermissionsByGroup(camera.group, 0)) there |= x.name.equals(camera.name);
+            for (android.content.pm.PermissionGroupInfo x : pm.getAllPermissionGroups(0)) groups |= x.name.equals(camera.group);
+            android.content.pm.PermissionInfo[] defined = pm.getPackageInfo(getPackageName(), android.content.pm.PackageManager.GET_PERMISSIONS).permissions;
+            CharSequence label = camera.loadLabel(pm), why = camera.loadDescription(pm), grouped = group == null ? null : group.loadLabel(pm);
+            int levels = camera.protectionLevel % 16 * 100 + own.protectionLevel * 10 + pm.getPermissionInfo(android.Manifest.permission.VIBRATE, 0).protectionLevel % 16;
+            detail += ", " + label + " (" + why + ") in " + grouped + " " + levels + " " + own.loadLabel(pm) + " " + (defined == null ? null : defined.length) + " " + nameless + there + groups;
             return "android".equals(camera.packageName) && getPackageName().equals(own.packageName) && group != null && camera.group.equals(group.name)
-                    && "android".equals(group.packageName) && unknown && noGroup;
+                    && "android".equals(group.packageName) && unknown && noGroup && nameless && there && groups && levels == 120 && defined != null && defined.length == 1
+                    && label.length() > 0 && !label.toString().equals(camera.name) && why != null && why.length() > label.length() && grouped != null && !grouped.toString().equals(group.name)
+                    && own.loadLabel(pm).toString().equals(getString(R.string.app_name));
         });
     }
 

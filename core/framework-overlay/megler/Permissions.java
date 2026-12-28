@@ -77,6 +77,9 @@ public final class Permissions {
         group("activity_recognition", "ACTIVITY_RECOGNITION");
     }
 
+    /** Every dangerous permission of Android 14's. */
+    static java.util.Set<String> dangerous() { return GROUPS.keySet(); }
+
     /** Whether `group` (in small letters, as groupOf says it) is one of Android's groups of dangerous permissions. */
     public static boolean isGroup(String group) { return group != null && GROUPS.containsValue(group); }
 
